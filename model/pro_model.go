@@ -567,7 +567,8 @@ func networkForProxy(ctx context.Context, proxyId server.Id) (owner proxyNetwork
 //     connection still does no I/O.
 //
 // A network whose plan has no hosted proxies has none of their features, so that rule
-// comes first, and it holds whether or not features are enforced.
+// comes first, and it holds whether or not features are enforced. An Embed allowance
+// adds SOCKS and WireGuard to a network without Pro, from the same launch time on.
 //
 // It FAILS OPEN. If the proxy cannot be resolved to a network, the connection is
 // allowed: a lookup failure must never masquerade as "you are not entitled to this",
@@ -596,5 +597,12 @@ func ProxyFeatureAllowed(ctx context.Context, proxyId server.Id, feature string)
 	if launched && !proxyHostedProxiesAllowed(ctx, owner, isPro, now) {
 		return false
 	}
-	return c.FeatureAllowed(isPro, feature)
+	if c.FeatureAllowed(isPro, feature) {
+		return true
+	}
+	if !embedIncludesProxyFeature(c, feature, now) {
+		return false
+	}
+	embed, ok := embedAllowances.Contains(ctx, owner.networkId, now)
+	return !ok || embed
 }

@@ -1,7 +1,9 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/onboarding"
 	"github.com/urnetwork/server/session"
 )
 
@@ -43,8 +46,9 @@ func TestHostedProxyThatNeedsProIsNoGammaSeatDemand(t *testing.T) {
 // proxy that needs Pro, the published browser extensions among them. They read a
 // 402 as a full plan and remove their hosted proxy on the server to free its
 // slot (their api client sets client_limit_exceeded for any 402), so the person
-// would lose the proxy that Pro turns back on. A caller that asks is
-// quoted a Pro month, which lifts the refusal.
+// would lose the proxy that Pro turns back on. A caller that asks is an agent: it
+// is quoted a Team month, in words that name it first, and the Pro month where
+// x402 sells no Team month. Either lifts the refusal.
 func TestHostedProxyThatNeedsProIsNo402ToAnExtension(t *testing.T) {
 	t.Setenv("WARP_DOMAIN", "x402.example")
 	x402ErrorTextConfig(t, "https://facilitator.x402.example")
@@ -67,19 +71,42 @@ func TestHostedProxyThatNeedsProIsNo402ToAnExtension(t *testing.T) {
 	connect.AssertEqual(t, paymentRequired.Accepts[0].MaxAmountRequired, "5000000")
 	connect.AssertEqual(t, paymentRequired.Reason, "proxy_pro_required")
 
-	// a cap's terms carry no reason, as before
+	x402AgentTestTeamPrices(t)
+	SetX402Config(x402AgentTestConfig(t, X402SkuProMonth, model.TeamX402SkuMonth))
+	w = httptest.NewRecorder()
+	connect.AssertEqual(t, WriteX402UpgradeRequired(w, asks, hostedProxyTestResult()), true)
+	paymentRequired = X402PaymentRequired{}
+	if err := json.Unmarshal(w.Body.Bytes(), &paymentRequired); err != nil {
+		t.Fatal(err)
+	}
+	connect.AssertEqual(t, strings.HasPrefix(paymentRequired.Error, model.HostedProxyAgentMessage), true)
+	connect.AssertEqual(t, paymentRequired.Accepts[0].MaxAmountRequired, "10000000")
+	connect.AssertEqual(t, paymentRequired.Reason, "proxy_pro_required")
+
+	// a cap is still quoted the Pro month, and its terms carry no reason
 	w = httptest.NewRecorder()
 	connect.AssertEqual(t, WriteX402UpgradeRequired(w, asks, x402FreeProxyCapRefusal()), true)
-	connect.AssertEqual(t, strings.Contains(w.Body.String(), `"reason"`), false)
+	paymentRequired = X402PaymentRequired{}
+	if err := json.Unmarshal(w.Body.Bytes(), &paymentRequired); err != nil {
+		t.Fatal(err)
+	}
+	connect.AssertEqual(t, paymentRequired.Accepts[0].MaxAmountRequired, "5000000")
+	connect.AssertEqual(t, paymentRequired.Reason, "")
 }
 
 // The inline payment on /network/auth-client is never paid and then refused. It
-// buys the Pro month and nothing else, so a network refused a hosted proxy for
-// want of Pro pays once and its proxy is created. That is why this path settles
-// before the plan is checked, while the mcp fetch tool, whose payments buy data,
-// checks the plan first.
-func TestX402InlineProMonthBuysTheHostedProxyThatNeededIt(t *testing.T) {
+// buys the Team month or the Pro month and nothing else, so a network refused a
+// hosted proxy for want of Pro pays once, for either, and its proxy is created.
+// That is why this path settles before the plan is checked, while the mcp fetch
+// tool, whose payments buy data, checks the plan first.
+func TestX402InlineTeamOrProMonthBuysTheHostedProxyThatNeededIt(t *testing.T) {
 	skipWithoutProYml(t)
+	for _, skuId := range []string{model.TeamX402SkuMonth, X402SkuProMonth} {
+		x402InlineMonthTestBuysAHostedProxy(t, skuId)
+	}
+}
+
+func x402InlineMonthTestBuysAHostedProxy(t *testing.T, skuId string) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		t := tb
 		facilitator := newX402OrderTestFacilitator(t)
@@ -87,7 +114,7 @@ func TestX402InlineProMonthBuysTheHostedProxyThatNeededIt(t *testing.T) {
 		facilitator.settled("0x" + strings.Repeat("a7", 32))
 		defer model.Testing_SetCommunityHostedProxiesLaunchTime(server.NowUtc().Add(-31 * 24 * time.Hour))()
 
-		terms, err := X402TermsFor(x402AuthClientResource, X402SkuProMonth, "")
+		terms, err := X402TermsFor(x402AuthClientResource, skuId, "")
 		connect.AssertEqual(t, err, nil)
 		payment, _ := x402CdpTestEvmPayment(t, "base", x402CdpTestPayToBase, terms.V1.Accepts[0].MaxAmountRequired)
 		request := newX402V2RouteRequest(t, "/network/auth-client", `{}`, map[string]string{X402V1PaymentHeader: payment})
@@ -123,7 +150,7 @@ func TestX402InlineProMonthBuysTheHostedProxyThatNeededIt(t *testing.T) {
 		connect.AssertEqual(t, model.IsProFresh(clientSession.Ctx, &clientSession.ByJwt.NetworkId), true)
 		created := create()
 		if created.Error != nil {
-			t.Fatalf("the network paid for Pro and was refused: %+v", created.Error)
+			t.Fatalf("the network paid for %s and was refused: %+v", skuId, created.Error)
 		}
 		connect.AssertEqual(t, created.ProxyConfigResult != nil, true)
 	})
@@ -201,4 +228,121 @@ func TestTrialEndedMailProxiesLineInEveryLanguage(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Before an agent pays for a data pack or compute credit with no account, the
+// quote says that it brings no hosted proxy and that a Team month does, once that
+// is so: an agent that paid used to learn it from the refusal of its first page.
+// The catalog, the discovery list and the paid sign-up say the same, and so does
+// what the buyer is told after. The Team month carries no such note, and until
+// the launch nothing does.
+func TestX402DataPackSaysBeforeItIsPaidThatItAddsNoHostedProxy(t *testing.T) {
+	x402CdpTestPrices(t)
+	x402AgentTestTeamPrices(t)
+	t.Setenv("WARP_DOMAIN", "x402.example")
+	SetX402Config(x402AgentTestConfig(t, X402SkuProMonth, X402SkuData1Tib, model.TeamX402SkuMonth, X402SkuComputeCreditConfigKey))
+	t.Cleanup(func() { SetX402Config(nil) })
+
+	note := "It adds no hosted proxy, and the MCP fetch tool needs one: both come with a Team month (sku_id team_1month)."
+	quote := func(skuId string) string {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, x402AgentRoutePrefix+skuId, nil)
+		r.RemoteAddr = "192.0.2.61:4500"
+		clientSession, ok := x402PurchaseSession(w, r)
+		connect.AssertEqual(t, ok, true)
+		x402UnauthenticatedPurchase(w, r, clientSession, &X402PurchaseArgs{SkuId: skuId}, x402AgentRoutePrefix+skuId)
+		connect.AssertEqual(t, w.Code, http.StatusPaymentRequired)
+		return w.Body.String()
+	}
+	signup := func(skuId string) string {
+		_, err := prepareAgentPaidSignup(&model.NetworkCreateArgs{
+			Agent:        true,
+			AgentPayment: &model.NetworkCreateAgentPayment{SkuId: skuId},
+		}, nil)
+		refusal := &agentSignupRefusal{}
+		connect.AssertEqual(t, errors.As(err, &refusal), true)
+		return refusal.body.Error
+	}
+	get := func(handler http.HandlerFunc) string {
+		w := httptest.NewRecorder()
+		handler(w, httptest.NewRequest(http.MethodGet, "/", nil))
+		connect.AssertEqual(t, w.Code, http.StatusOK)
+		return w.Body.String()
+	}
+
+	for _, c := range []struct {
+		name       string
+		launchTime time.Time
+		launched   bool
+	}{
+		{"launch absent", time.Time{}, false},
+		{"launch ahead", server.NowUtc().Add(time.Hour), false},
+		{"launched", server.NowUtc().Add(-time.Hour), true},
+	} {
+		func() {
+			defer model.Testing_SetCommunityHostedProxiesLaunchTime(c.launchTime)()
+			for skuId, noted := range map[string]bool{
+				X402SkuData1Tib:        c.launched,
+				"compute_credit_5":     c.launched,
+				model.TeamX402SkuMonth: false,
+			} {
+				for place, text := range map[string]string{
+					"the quote":   quote(skuId),
+					"the sign-up": signup(skuId),
+					"the answer":  x402AgentNextStep(X402SkuById(skuId)),
+				} {
+					if says := strings.Contains(text, note); says != noted {
+						t.Errorf("%s: %s of %s says so %t, want %t: %s", c.name, place, skuId, says, noted, text)
+					}
+				}
+			}
+
+			catalog := &X402SkusResult{}
+			connect.AssertEqual(t, json.Unmarshal([]byte(get(X402SkusHandler)), catalog), nil)
+			for _, sku := range catalog.Skus {
+				noted := c.launched && (sku.Kind == X402SkuKindData || sku.Kind == X402SkuKindComputeCredit)
+				if (sku.Note == note) != noted || (!noted && sku.Note != "") {
+					t.Errorf("%s: the catalog's note of %s is %q", c.name, sku.SkuId, sku.Note)
+				}
+			}
+			connect.AssertEqual(t, strings.Contains(get(X402WellKnownHandler), "come with a Team month"), c.launched)
+		}()
+	}
+
+	// no Team month on sale: Pro is the way
+	defer model.Testing_SetCommunityHostedProxiesLaunchTime(server.NowUtc().Add(-time.Hour))()
+	SetX402Config(x402AgentTestConfig(t, X402SkuProMonth, X402SkuData1Tib))
+	withoutTeam := x402HostedProxyNote(X402SkuById(X402SkuData1Tib), server.NowUtc())
+	connect.AssertEqual(t, strings.HasSuffix(withoutTeam, "both come with Pro (https://ur.io)."), true)
+}
+
+// The facts of an onboarding email say whether the browser extension needs a
+// plan the network does not have.
+func TestOnboardingFactsSayWhetherTheExtensionNeedsPro(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		now := server.NowUtc()
+		day := 24 * time.Hour
+		networkId, userId := server.NewId(), server.NewId()
+		model.Testing_CreateNetwork(ctx, networkId, "extensionneedspro", userId)
+		nextSendTime := now.Add(time.Hour)
+		outcomes, priceTier := model.MailOutcomesForCountry("JP")
+		model.CreateNetworkOnboarding(ctx, &model.NetworkOnboarding{
+			NetworkId: networkId, CreatedAt: now.Add(-day), Email: true, Outcomes: outcomes, PriceTier: priceTier,
+			NextStep: onboarding.StepE2, NextSendAt: &nextSendTime,
+		})
+		needsPro := func(launchTime time.Time) bool {
+			defer model.Testing_SetCommunityHostedProxiesLaunchTime(launchTime)()
+			facts, _ := loadOnboardingFacts(ctx, model.GetNetworkOnboarding(ctx, networkId), now)
+			return facts.ExtensionNeedsPro
+		}
+		connect.AssertEqual(t, needsPro(time.Time{}), false)
+		connect.AssertEqual(t, needsPro(now.Add(time.Hour)), false)
+		// in the 30 days and after them
+		connect.AssertEqual(t, needsPro(now.Add(-time.Hour)), true)
+		connect.AssertEqual(t, needsPro(now.Add(-31*day)), true)
+		server.Raise(model.SetNetworkTopLevelClientLimit(ctx, networkId, 100))
+		defer model.Testing_ClearNetworkClientLimitCache()
+		connect.AssertEqual(t, needsPro(now.Add(-31*day)), false)
+	})
 }

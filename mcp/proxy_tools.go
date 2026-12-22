@@ -204,20 +204,24 @@ func proxyCreateTool(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.
 			"Anyone holding these urls or auth_token can use the proxy, so keep them out of logs and shared text. " +
 			"Call proxy_release with proxy_id when you are done.",
 	}
+	if endStep := hostedProxyEndStep(authClientResult.Plan); endStep != "" {
+		out.NextStep += " " + endStep
+	}
 	return structuredToolResult(fmt.Sprintf("Created a proxy at %s", locationName), out)
 }
 
 // The answer to a refused create: the refusal's words, and for a network whose
 // hosted proxies need Pro the reason and how it gets Pro.
 func proxyCreateRefusedResult(refusal *model.AuthNetworkClientError, listingSafe bool) *mcpsdk.CallToolResult {
-	result := fetchErrorResult(refusal.Message)
 	if refusal.Reason != model.ReasonProxyProRequired {
-		return result
+		return fetchErrorResult(refusal.Message)
 	}
+	message, nextStep := proRequiredAnswer(listingSafe)
+	result := fetchErrorResult(message)
 	out := &ProxyCreateRefusal{
 		Reason:   refusal.Reason,
-		Message:  refusal.Message,
-		NextStep: proRequiredNextStep(listingSafe),
+		Message:  message,
+		NextStep: nextStep,
 	}
 	result.Content = append(result.Content, &mcpsdk.TextContent{Text: out.NextStep})
 	result.StructuredContent = out

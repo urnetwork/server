@@ -47,9 +47,11 @@ func hostedProxyTestX402(t *testing.T) {
 }
 
 // fetch and proxy_create say the same of a network whose hosted proxies need
-// Pro: the refusal's words, which name Pro and the Embed plan, its reason, and
-// how to get Pro. fetch quotes nothing for it, though the Team month is on sale
-// and quoted at the proxy cap, since fetch takes no payment from such a network.
+// Pro: words that name the Team month first, since agents buy Teams and not Pro,
+// then Pro for a person and the Embed plan, the refusal's reason, and where to
+// buy the Team month. fetch quotes nothing for it, though the Team month is on
+// sale and quoted at the proxy cap, since fetch takes no payment from such a
+// network. Where x402 does not sell the Team month they say what a person does.
 func TestHostedProxyThatNeedsProIsRefusedWithoutTerms(t *testing.T) {
 	hostedProxyTestX402(t)
 	atCap := newUpgradeRequired(&model.AuthNetworkClientError{UpgradeRequired: true, ClientLimitExceeded: true, Message: "at the cap"})
@@ -61,21 +63,22 @@ func TestHostedProxyThatNeedsProIsRefusedWithoutTerms(t *testing.T) {
 		t.Fatal("a hosted proxy that needs Pro was quoted")
 	}
 
-	nextStep := "A person on the account gets Pro at https://ur.io, then call again. Or buy a Pro month by x402 at POST /x402/purchase, sku_id pro_1month."
+	message := "Hosted proxies are part of Team and Pro. An agent buys a Team month by x402; a person gets Pro at ur.io. Running many proxies? Ask about the Embed plan: ur.io/embed"
+	nextStep := "Buy a Team month by x402 at POST /x402/purchase, sku_id team_1month, then call again. Or a person on the account gets Pro at https://ur.io."
 	result, out, err := fetchUpgradeResult(upgrade)
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, result.IsError, true)
 	connect.AssertEqual(t, out.Reason, "proxy_pro_required")
 	connect.AssertEqual(t, out.NextStep, nextStep)
 	connect.AssertEqual(t, out.X402Version, 0)
-	connect.AssertEqual(t, resultText(result), model.HostedProxyProRequiredMessage+"\n"+nextStep)
+	connect.AssertEqual(t, resultText(result), message+"\n"+nextStep)
 
 	created := proxyCreateRefusedResult(hostedProxyTestRefusal(), false)
 	connect.AssertEqual(t, created.IsError, true)
-	connect.AssertEqual(t, resultText(created), model.HostedProxyProRequiredMessage+"\n"+nextStep)
+	connect.AssertEqual(t, resultText(created), message+"\n"+nextStep)
 	connect.AssertEqual(t, *created.StructuredContent.(*ProxyCreateRefusal), ProxyCreateRefusal{
 		Reason:   "proxy_pro_required",
-		Message:  model.HostedProxyProRequiredMessage,
+		Message:  message,
 		NextStep: nextStep,
 	})
 
@@ -84,10 +87,35 @@ func TestHostedProxyThatNeedsProIsRefusedWithoutTerms(t *testing.T) {
 	connect.AssertEqual(t, resultText(other), "at the cap")
 	connect.AssertEqual(t, other.StructuredContent == nil, true)
 
-	// x402 off: a person gets Pro, and no purchase is named
-	controller.SetX402Config(nil)
-	_, out, _ = fetchUpgradeResult(upgrade)
-	connect.AssertEqual(t, out.NextStep, MsgProRequiredNextStep)
+	// the Pro month alone on sale, then x402 off: a person gets Pro, and no
+	// purchase is named
+	proMonthAlone := fetchX402TestConfig(t, "https://facilitator.x402.example")
+	for _, c := range []*controller.X402Config{proMonthAlone, nil} {
+		controller.SetX402Config(c)
+		result, out, _ = fetchUpgradeResult(upgrade)
+		connect.AssertEqual(t, out.NextStep, MsgProRequiredNextStep)
+		connect.AssertEqual(t, resultText(result), model.HostedProxyProRequiredMessage+"\n"+MsgProRequiredNextStep)
+	}
+}
+
+// What a new proxy's answer adds in the 30 days: when the proxy stops, how it is
+// kept and the Embed plan, in words a store's client may be shown.
+func TestNewHostedProxySaysWhenItStops(t *testing.T) {
+	connect.AssertEqual(t, hostedProxyEndStep(nil), "")
+	endStep := hostedProxyEndStep(&model.HostedProxiesPlan{
+		HostedProxies:        model.HostedProxiesGrace,
+		HostedProxiesEndTime: time.Date(2027, 2, 19, 17, 0, 0, 0, time.UTC),
+	})
+	for _, says := range []string{"until 2027-02-19 17:00 UTC", "Team or Pro", "ur.io/embed"} {
+		if !strings.Contains(endStep, says) {
+			t.Errorf("%q lacks %q", endStep, says)
+		}
+	}
+	for _, word := range listingSafeTestForbidden {
+		if strings.Contains(endStep, word) {
+			t.Errorf("%q has %q", endStep, word)
+		}
+	}
 }
 
 // A store's client is told the same with no payment in it.
@@ -227,6 +255,13 @@ func TestFetchRefusesANetworkThatNeedsProBeforeItPays(t *testing.T) {
 			_, settles, _, _ := facilitator.counts()
 			connect.AssertEqual(t, settles, 1)
 			connect.AssertEqual(t, 0 < model.GetActiveTransferBalanceByteCount(ctx, networkId), true)
+
+			// a proxy created now says when it stops
+			created := &ProxyCreateResult{}
+			if result := callStructured(t, clientSession, "proxy_create", map[string]any{}, created); result.IsError {
+				t.Fatalf("proxy_create in the 30 days: %s", resultText(result))
+			}
+			connect.AssertEqual(t, strings.Contains(created.NextStep, now.Add(29*day).Format("2006-01-02 15:04 UTC")), true)
 		}()
 
 		// data does not help either: with a pack held, the page is refused

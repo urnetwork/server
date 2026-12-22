@@ -101,7 +101,7 @@ func listingSafeFetchShortResult(upgrade *upgradeRequired) (*mcpsdk.CallToolResu
 	}
 	nextStep := "Reuse an existing signed_proxy_id, or ask the network's owner to add balance or a plan for it at https://ur.io, then call again."
 	if upgrade.reason == model.ReasonProxyProRequired {
-		nextStep = proRequiredNextStep(true)
+		message, nextStep = proRequiredAnswer(true)
 	}
 	out := &FetchResult{
 		Resources: []*FetchResourceEntry{},

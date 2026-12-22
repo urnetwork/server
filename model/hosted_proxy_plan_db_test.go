@@ -2,6 +2,8 @@ package model
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -380,6 +382,165 @@ func TestHostedProxyFeaturesInTheGrace(t *testing.T) {
 				defer Testing_SetCommunityHostedProxiesLaunchTime(step.launchTime)()
 				connect.AssertEqual(t, ProxyFeatureAllowed(ctx, proxyId, FeatureHttpsProxy), step.https)
 				connect.AssertEqual(t, ProxyFeatureAllowed(ctx, proxyId, FeatureSocksProxy), false)
+			}()
+		}
+	})
+}
+
+// A new hosted proxy's answer names the end of the 30 days while they run, in
+// the fields of GET /network/proxies, so a program that creates proxies and never
+// lists them learns of it. It is absent before the launch, for a network with
+// Pro or an Embed allowance, and beside any client that is no hosted proxy. The
+// answer had no such field: such a program first learned of it from a refusal.
+func TestHostedProxyCreateSaysWhenTheGraceEnds(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer Testing_ClearNetworkClientLimitCache()
+		defer Testing_LiftProxyClientLimits()()
+		ctx := context.Background()
+		launchTime := server.NowUtc().Truncate(time.Second).Add(-24 * time.Hour)
+		networkId, userSession := testProxyLimitNetwork(ctx)
+		hostedProxyTestSetNetworkCreateTime(ctx, networkId, launchTime.Add(-time.Second))
+
+		connect.AssertEqual(t, testAuthProxyClient(t, userSession).Plan == nil, true)
+
+		defer Testing_SetCommunityHostedProxiesLaunchTime(launchTime)()
+		created := testAuthProxyClient(t, userSession)
+		connect.AssertEqual(t, created.Error == nil, true)
+		if created.Plan == nil {
+			t.Fatal("a proxy created in the grace does not say when it ends")
+		}
+		connect.AssertEqual(t, created.Plan.HostedProxies, HostedProxiesGrace)
+		connect.AssertEqual(t, created.Plan.HostedProxiesEndTime.Equal(launchTime.Add(30*24*time.Hour)), true)
+		answer, err := json.Marshal(created)
+		connect.AssertEqual(t, err, nil)
+		says := `"plan":{"hosted_proxies":"grace","hosted_proxies_end_time":"` + launchTime.Add(30*24*time.Hour).UTC().Format(time.RFC3339) + `"}`
+		if !strings.Contains(string(answer), says) {
+			t.Fatalf("the answer lacks %s: %s", says, answer)
+		}
+		connect.AssertEqual(t, testAuthDeviceClient(t, userSession).Plan == nil, true)
+
+		server.Raise(SetNetworkTopLevelClientLimit(ctx, networkId, 100))
+		connect.AssertEqual(t, testAuthProxyClient(t, userSession).Plan == nil, true)
+		ClearNetworkTopLevelClientLimit(ctx, networkId)
+		connect.AssertEqual(t, testAuthProxyClient(t, userSession).Plan != nil, true)
+		testProxyLimitAddPro(t, ctx, networkId)
+		connect.AssertEqual(t, testAuthProxyClient(t, userSession).Plan == nil, true)
+	})
+}
+
+// From the launch on, an Embed allowance has Pro's rate of proxy creates, and the
+// refusal past it offers no upgrade. Until then it has the free plan's rate, as
+// before, and a network without an allowance keeps that.
+func TestEmbedAllowanceHasProsProxyCreateRateOnceLaunched(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer Testing_ClearNetworkClientLimitCache()
+		defer Testing_SetProxyClientLimits(0, 0)()
+		defer Testing_SetProxyClientCreatesPerMinute(1, 3)()
+		ctx := context.Background()
+		launchTime := server.NowUtc().Truncate(time.Second).Add(-24 * time.Hour)
+		createNow := time.Unix(1_762_320_010, 0)
+		defer Testing_SetProxyClientCreateNow(func() time.Time { return createNow })()
+
+		// what the network creates in one minute, and the refusal that ends it
+		createsInAMinute := func(userSession *session.ClientSession) (int, *AuthNetworkClientError) {
+			t.Helper()
+			createNow = createNow.Add(time.Minute)
+			for count := range 10 {
+				if created := testAuthProxyClient(t, userSession); created.Error != nil {
+					return count, created.Error
+				}
+			}
+			t.Fatal("no create was refused")
+			return 0, nil
+		}
+		for _, c := range []struct {
+			name       string
+			launchTime time.Time
+			embed      bool
+			creates    int
+			pro        bool
+		}{
+			{"an allowance before the launch", time.Time{}, true, 1, false},
+			{"an allowance after the launch", launchTime, true, 3, true},
+			{"no allowance after the launch", launchTime, false, 1, false},
+		} {
+			func() {
+				networkId, userSession := testProxyLimitNetwork(ctx)
+				hostedProxyTestSetNetworkCreateTime(ctx, networkId, launchTime.Add(-time.Hour))
+				if c.embed {
+					server.Raise(SetNetworkTopLevelClientLimit(ctx, networkId, 1000))
+				}
+				defer Testing_SetCommunityHostedProxiesLaunchTime(c.launchTime)()
+				creates, refusal := createsInAMinute(userSession)
+				if creates != c.creates {
+					t.Fatalf("%s: %d creates in a minute, want %d", c.name, creates, c.creates)
+				}
+				connect.AssertEqual(t, refusal.ClientLimitExceeded, true)
+				connect.AssertEqual(t, refusal.Reason, "")
+				connect.AssertEqual(t, refusal.UpgradeRequired, !c.pro)
+				connect.AssertEqual(t, refusal.Message, proxyClientCreateRateMessage(c.creates, c.pro))
+			}()
+		}
+	})
+}
+
+// With the plan's features enforced, an Embed allowance has SOCKS and WireGuard
+// from the launch on, at issuance and at the proxy, and the proxies list does not
+// call one it used Pro's. OpenVPN stays Pro's. Before the launch, and without an
+// allowance, all three are.
+func TestEmbedAllowanceHasSocksAndWireguardOnceLaunched(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer Testing_ClearNetworkClientLimitCache()
+		defer Testing_LiftProxyClientLimits()()
+		ctx := context.Background()
+		c := Pro()
+		free, pro := c.Free, c.Pro
+		c.Free.HttpsProxy, c.Free.SocksProxy, c.Free.WireguardProxy, c.Free.OpenVpnProxy = true, false, false, false
+		c.Pro.HttpsProxy, c.Pro.SocksProxy, c.Pro.WireguardProxy, c.Pro.OpenVpnProxy = true, true, true, true
+		defer func() { c.Free, c.Pro = free, pro }()
+		defer Testing_SetEnforceFeatures(true)()
+
+		launchTime := server.NowUtc().Truncate(time.Second).Add(-24 * time.Hour)
+		for _, step := range []struct {
+			name       string
+			launchTime time.Time
+			embed      bool
+			included   bool
+		}{
+			{"an allowance before the launch", time.Time{}, true, false},
+			{"an allowance after the launch", launchTime, true, true},
+			{"no allowance after the launch", launchTime, false, false},
+		} {
+			func() {
+				networkId, userSession := testProxyLimitNetwork(ctx)
+				hostedProxyTestSetNetworkCreateTime(ctx, networkId, launchTime.Add(-time.Hour))
+				if step.embed {
+					server.Raise(SetNetworkTopLevelClientLimit(ctx, networkId, 100))
+				}
+				defer Testing_SetCommunityHostedProxiesLaunchTime(step.launchTime)()
+				proxyId := testAuthProxyClient(t, userSession).ProxyConfigResult.ProxyId
+				for feature, included := range map[string]bool{
+					FeatureHttpsProxy:     true,
+					FeatureSocksProxy:     step.included,
+					FeatureWireguardProxy: step.included,
+					FeatureOpenVpnProxy:   false,
+				} {
+					if issued := NetworkFeatureAllowed(ctx, networkId, feature); issued != included {
+						t.Errorf("%s: %s issued %t, want %t", step.name, feature, issued, included)
+					}
+					if used := ProxyFeatureAllowed(ctx, proxyId, feature); used != included {
+						t.Errorf("%s: %s used %t, want %t", step.name, feature, used, included)
+					}
+				}
+
+				uses := NewProxyFeatureUses(ctx, DefaultProxyFeatureUseSettings())
+				defer uses.Close()
+				uses.Note(proxyId, FeatureSocksProxy, server.NowUtc())
+				uses.Flush(ctx)
+				listed, err := GetNetworkProxies(userSession)
+				connect.AssertEqual(t, err, nil)
+				connect.AssertEqual(t, len(listed.Clients), 1)
+				connect.AssertEqual(t, len(listed.Clients[0].ProFeatures) == 0, step.included)
 			}()
 		}
 	})

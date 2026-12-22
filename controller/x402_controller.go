@@ -465,6 +465,9 @@ type X402Sku struct {
 	Seats int `json:"seats,omitempty"`
 	// compute credit: the dollars of compute the sku credits
 	CreditUsd float64 `json:"credit_usd,omitempty"`
+	// Note is what the sku leaves out that its buyer may expect
+	// (x402HostedProxyNote), in the catalog only
+	Note string `json:"note,omitempty"`
 }
 
 // X402Skus is everything purchasable over x402, with prices and amounts from pro.yml
@@ -1654,8 +1657,9 @@ func x402TransactionGrantedInConn(connOwner server.PgConn, ctx context.Context, 
 }
 
 // WriteX402UpgradeRequired turns an "upgrade required" auth result into a 402 with
-// payment terms, so an agent that asked for them can pay for a Pro month inline
-// and retry the SAME request. Returns true when it wrote the response.
+// payment terms, so an agent that asked for them can pay for a Pro month inline, or
+// for a Team month where hosted proxies need Pro, and retry the SAME request.
+// Returns true when it wrote the response.
 //
 // It is a no-op (false) when the result is not upgrade-required, when the caller
 // did not ask for terms (X402QuotesClient), or when x402 is off or cannot quote --
@@ -1672,10 +1676,16 @@ func WriteX402UpgradeRequired(w http.ResponseWriter, r *http.Request, result *mo
 		return false
 	}
 
+	skuId, message := X402SkuProMonth, result.Error.Message
+	if teamSkuId := X402FetchProxyCapSkuId(); teamSkuId != "" && result.Error.Reason == model.ReasonProxyProRequired {
+		// agents buy Teams, not Pro (owner 2026-12-18), and a Team month has
+		// Pro's hosted proxies
+		skuId, message = teamSkuId, model.HostedProxyAgentMessage
+	}
 	terms, err := X402TermsFor(
 		x402AuthClientResource,
-		X402SkuProMonth,
-		result.Error.Message,
+		skuId,
+		message,
 	)
 	if err != nil {
 		// cannot quote (e.g. the Pro price is not filled in) -- fall back to the
@@ -1721,8 +1731,8 @@ const x402AuthClientResource = "/network/auth-client"
 
 // X402SettleInlineUpgrade settles a payment presented on a gated request: the
 // agent was quoted 402, signed a payment, and retried the same request with it
-// in PAYMENT-SIGNATURE (v2) or X-PAYMENT (v1). Settling grants Pro, so the
-// handler that runs next sees an upgraded network and simply succeeds.
+// in PAYMENT-SIGNATURE (v2) or X-PAYMENT (v1). Settling grants Pro (a Team month's
+// too), so the handler that runs next sees an upgraded network and simply succeeds.
 //
 // Returns true to continue handling the request (no payment presented, or the payment
 // settled). Returns false when it has already written an error response.
@@ -1764,14 +1774,29 @@ func X402SettleInlineUpgrade(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 
-	result, err := X402Purchase(
-		clientSession.Ctx,
-		clientSession.ByJwt.NetworkId,
-		payment,
-		// the key behind the caller's credential holds the payment to its caps
-		&X402PurchaseArgs{SkuId: X402SkuProMonth, ApiKeyId: model.AgentKeyOfSession(clientSession)},
-		x402AuthClientResource,
-	)
+	// the key behind the caller's credential holds the payment to its caps
+	purchase := &X402PurchaseArgs{SkuId: X402SkuProMonth, ApiKeyId: model.AgentKeyOfSession(clientSession)}
+	var result *X402PurchaseResult
+	if teamSkuId := X402FetchProxyCapSkuId(); teamSkuId != "" && model.HostedProxiesPartOfPro(server.NowUtc()) {
+		// the refusal quoted either: a Team month where hosted proxies need
+		// Pro, and a Pro month at every other limit
+		result, err = X402PurchaseMatching(
+			clientSession.Ctx,
+			clientSession.ByJwt.NetworkId,
+			payment,
+			purchase,
+			[]string{teamSkuId, X402SkuProMonth},
+			x402AuthClientResource,
+		)
+	} else {
+		result, err = X402Purchase(
+			clientSession.Ctx,
+			clientSession.ByJwt.NetworkId,
+			payment,
+			purchase,
+			x402AuthClientResource,
+		)
+	}
 	if err != nil {
 		glog.Errorf("[x402]inline upgrade failed: %s\n", err)
 		writeX402PurchaseError(w, err)
@@ -2343,7 +2368,7 @@ func x402AuthenticatedPurchase(w http.ResponseWriter, r *http.Request, clientSes
 		terms, err := X402TermsFor(
 			resource,
 			purchase.SkuId,
-			fmt.Sprintf("payment required for %s", purchase.SkuId),
+			x402WithHostedProxyNote(fmt.Sprintf("payment required for %s", purchase.SkuId), X402SkuById(purchase.SkuId)),
 		)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -2404,6 +2429,10 @@ func X402SkusHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	c := X402()
+	skus := X402Skus()
+	for _, sku := range skus {
+		sku.Note = x402HostedProxyNote(sku, server.NowUtc())
+	}
 	networkIds := map[string]string{}
 	for _, network := range c.Networks {
 		if caip2, ok := x402Caip2Network(network); ok {
@@ -2416,7 +2445,7 @@ func X402SkusHandler(w http.ResponseWriter, r *http.Request) {
 		Networks:     c.Networks,
 		NetworkIds:   networkIds,
 		Asset:        c.Asset,
-		Skus:         X402Skus(),
+		Skus:         skus,
 	})
 	if err != nil {
 		http.Error(w, "Could not encode skus.", http.StatusInternalServerError)

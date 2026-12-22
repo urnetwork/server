@@ -64,6 +64,8 @@ type acquiredProxy struct {
 	// the request actually left from
 	location string
 	created  bool
+	// with a proxy just created that stops at a known time
+	plan *model.HostedProxiesPlan
 }
 
 // Raised when the network's plan refuses the egress. When x402 is enabled the
@@ -102,22 +104,36 @@ func newUpgradeRequired(refusal *model.AuthNetworkClientError) *upgradeRequired 
 // too, so fetch asks this before it settles a payment or quotes one: a network
 // that pays for data here would still load nothing.
 func hostedProxyUpgradeRequired(clientSession *session.ClientSession) *upgradeRequired {
-	refusal := model.HostedProxyRefusal(clientSession.Ctx, clientSession.ByJwt.NetworkId, server.NowUtc())
+	_, refusal := model.HostedProxyAdmission(clientSession.Ctx, clientSession.ByJwt.NetworkId, server.NowUtc())
 	if refusal == nil {
 		return nil
 	}
 	return newUpgradeRequired(refusal)
 }
 
-// What the caller of a network whose hosted proxies need Pro does next. Neither
-// fetch nor proxy_create takes a payment for it, so an agent that pays by x402
-// is sent to the purchase route; a listing-safe client is told of no payment
-// (listing_safe.go).
-func proRequiredNextStep(listingSafe bool) string {
-	if !listingSafe && controller.X402Enabled() && controller.X402SkuById(controller.X402SkuProMonth) != nil {
-		return MsgProRequiredNextStep + MsgProRequiredX402NextStep
+// What the caller of a network whose hosted proxies need Pro is told, and what
+// it does next. While x402 sells the Team month both name it first: a caller of
+// these tools is an agent. Neither fetch nor proxy_create takes a payment for
+// it, so the agent is sent to the purchase route. A listing-safe client is told
+// of no payment (listing_safe.go).
+func proRequiredAnswer(listingSafe bool) (message string, nextStep string) {
+	if !listingSafe && controller.X402Enabled() && controller.X402FetchProxyCapSkuId() != "" {
+		return model.HostedProxyAgentMessage, MsgTeamRequiredNextStep
 	}
-	return MsgProRequiredNextStep
+	return model.HostedProxyProRequiredMessage, MsgProRequiredNextStep
+}
+
+// What the answer to a new proxy says when the proxy stops at a known time, "" for
+// one that does not. No payment is named, so a listing-safe client is told the
+// same.
+func hostedProxyEndStep(plan *model.HostedProxiesPlan) string {
+	if plan == nil {
+		return ""
+	}
+	return fmt.Sprintf(
+		"Without a Team or Pro plan (https://ur.io) this proxy works until %s. Running many proxies? Ask about the Embed plan: ur.io/embed.",
+		plan.HostedProxiesEndTime.UTC().Format("2006-01-02 15:04 UTC"),
+	)
 }
 
 type sealedProxyHandle struct {
@@ -290,6 +306,7 @@ func createProxy(
 		proxyClient:   &proxyClient,
 		location:      locationName,
 		created:       true,
+		plan:          authClientResult.Plan,
 	}, nil, nil
 }
 

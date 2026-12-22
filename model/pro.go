@@ -917,11 +917,19 @@ func (c *ProConfig) FeatureAllowed(pro bool, feature string) bool {
 }
 
 // NetworkFeatureAllowed is FeatureAllowed for a network, resolving its Pro
-// entitlement. Services that only have a networkId (proxy, connect) use this.
+// entitlement and, for the features it has, its Embed allowance
+// (hosted_proxy_plan.go). Services that only have a networkId (proxy, connect) use this.
 func NetworkFeatureAllowed(ctx context.Context, networkId server.Id, feature string) bool {
 	if !Pro().EnforceFeatures {
 		// dark: skip the Pro lookup entirely
 		return true
 	}
-	return Pro().FeatureAllowed(IsPro(ctx, &networkId), feature)
+	if Pro().FeatureAllowed(IsPro(ctx, &networkId), feature) {
+		return true
+	}
+	if !embedIncludesProxyFeature(Pro(), feature, server.NowUtc()) {
+		return false
+	}
+	_, embed := networkClientLimitOverride(ctx, networkId)
+	return embed
 }

@@ -19,9 +19,15 @@ import (
 //
 // hostedProxiesPlanAt is the one place the rule is written. Everything that
 // enforces or reports it asks one of its readers:
-//   - creating: HostedProxyRefusal and hostedProxyReissueRefusalInTx
+//   - creating: HostedProxyAdmission and hostedProxyReissueRefusalInTx
 //   - using: ProxyFeatureAllowed and ProxyHostedAllowed
-//   - reporting: NetworkHostedProxies (GET /network/proxies)
+//   - reporting: NetworkHostedProxies (GET /network/proxies), and a new hosted
+//     proxy's answer in the 30 days (AuthNetworkClientResult.Plan)
+//
+// An Embed plan is for running many proxies, so with its allowance come, from
+// the launch time on, Pro's rate of proxy creates and Pro's SOCKS and WireGuard
+// (embedIncludesProxyFeature). OpenVPN, unique exits and residential exits stay
+// Pro's.
 //
 // The rule is never a proxy cap of 0: a cap of 0 is unlimited
 // (network_client_proxy_limit.go). It deletes nothing, and the proxies list
@@ -50,6 +56,12 @@ const ReasonProxyProRequired = "proxy_pro_required"
 // the extension and where Pro is.
 const HostedProxyProRequiredMessage = "Hosted proxies, including the browser extension, are part of Pro. Get Pro at ur.io. Running many proxies? Ask about the Embed plan: ur.io/embed"
 
+// HostedProxyAgentMessage is what an agent that buys by x402 is told in place
+// of HostedProxyProRequiredMessage, while x402 sells the Team month: agents buy
+// Teams, not Pro (owner 2026-12-18), and a Team month has Pro's hosted proxies
+// (GrantTeamX402MonthInTx).
+const HostedProxyAgentMessage = "Hosted proxies are part of Team and Pro. An agent buys a Team month by x402; a person gets Pro at ur.io. Running many proxies? Ask about the Embed plan: ur.io/embed"
+
 // CommunityHostedProxyGrace is how long after the launch a network that
 // existed by then keeps its hosted proxy without Pro.
 const CommunityHostedProxyGrace = 30 * 24 * time.Hour
@@ -66,6 +78,27 @@ type HostedProxies struct {
 // Allowed reports whether the network may create and use hosted proxies.
 func (self HostedProxies) Allowed() bool {
 	return self.State != HostedProxiesProRequired
+}
+
+// HostedProxiesPlan is HostedProxies as a new hosted proxy's answer writes it,
+// in the names GET /network/proxies uses (NetworkProxiesPlan).
+type HostedProxiesPlan struct {
+	// HostedProxiesGrace, the only state a new proxy's answer reports
+	HostedProxies string `json:"hosted_proxies"`
+	// when the grace ends, in UTC
+	HostedProxiesEndTime time.Time `json:"hosted_proxies_end_time"`
+}
+
+// The plan beside a new hosted proxy: nil unless the proxy stops at a known
+// time, so a program that creates proxies learns of the end before it comes.
+func (self HostedProxies) newProxyPlan() *HostedProxiesPlan {
+	if self.State != HostedProxiesGrace {
+		return nil
+	}
+	return &HostedProxiesPlan{
+		HostedProxies:        self.State,
+		HostedProxiesEndTime: self.EndTime,
+	}
 }
 
 // The rule. included is Pro or an Embed allowance. A zero networkCreateTime is
@@ -150,15 +183,31 @@ func HostedProxiesPartOfPro(now time.Time) bool {
 	return hostedProxiesLaunched(Pro().CommunityHostedProxiesLaunchTime, now)
 }
 
-// HostedProxyRefusal is the refusal of a network that may not create a hosted
-// proxy, or be handed one it has, at now; nil when it may. A network that just
-// bought Pro can still have its old plan in a cache, so Pro is read again
-// before a refusal.
-func HostedProxyRefusal(ctx context.Context, networkId server.Id, now time.Time) *AuthNetworkClientError {
-	if NetworkHostedProxies(ctx, networkId, now).Allowed() || IsProFresh(ctx, &networkId) {
-		return nil
+// HostedProxyAdmission is what a network that asks for a hosted proxy at now is
+// answered: its hosted proxies, and the refusal when it may not have one, nil
+// when it may. A network that just bought Pro can still have its old plan in a
+// cache, so Pro is read again before a refusal.
+func HostedProxyAdmission(ctx context.Context, networkId server.Id, now time.Time) (HostedProxies, *AuthNetworkClientError) {
+	hostedProxies := NetworkHostedProxies(ctx, networkId, now)
+	if hostedProxies.Allowed() {
+		return hostedProxies, nil
 	}
-	return hostedProxyProRequiredRefusal()
+	if IsProFresh(ctx, &networkId) {
+		return HostedProxies{State: HostedProxiesIncluded}, nil
+	}
+	return hostedProxies, hostedProxyProRequiredRefusal()
+}
+
+// Whether an Embed allowance has a proxy feature at now that is otherwise
+// Pro's: SOCKS and WireGuard, once hosted proxies are a part of Pro. False for a
+// feature every plan has, or none.
+func embedIncludesProxyFeature(c *ProConfig, feature string, now time.Time) bool {
+	switch feature {
+	case FeatureSocksProxy, FeatureWireguardProxy:
+		return hostedProxiesLaunched(c.CommunityHostedProxiesLaunchTime, now) && c.ProOnlyFeature(feature)
+	default:
+		return false
+	}
 }
 
 // The refusal of a new token for a hosted proxy's own client, or nil. A client

@@ -246,10 +246,10 @@ func x402WithAgentDiscovery(terms *X402Terms, skuId string) *X402Terms {
 	if !x402AgentPreAuthSku(sku) {
 		return terms
 	}
-	description := fmt.Sprintf(
+	description := x402WithHostedProxyNote(fmt.Sprintf(
 		"%s by x402, for an agent. With no account, paying makes an agent-only URnetwork network and answers its agent key once.",
 		sku.Description,
-	)
+	), sku)
 	if 500 < len(description) {
 		description = description[:500]
 	}
@@ -331,7 +331,7 @@ func x402UnauthenticatedPurchase(w http.ResponseWriter, r *http.Request, clientS
 		terms, err := X402TermsFor(
 			resource,
 			sku.SkuId,
-			fmt.Sprintf("payment required for %s; paying without an account makes an agent-only network and answers its key once", sku.SkuId),
+			x402WithHostedProxyNote(fmt.Sprintf("payment required for %s; paying without an account makes an agent-only network and answers its key once", sku.SkuId), sku),
 		)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -502,10 +502,21 @@ func x402AgentPurchaseStep(networkId server.Id, step string, do func()) (failed 
 // which administers nothing (router.AllowAgentKeys), so the answer says so and
 // names what does: a buyer that kept only the key would have a network nobody
 // can manage or recover.
-const x402AgentNextStep = "Keep the api_key and the seedphrase: neither is shown again. " +
-	"Sign in with the key as Authorization: Bearer <api_key>, or exchange it at /oauth/token (grant_type client_credentials, client_id urn_agent_<api_key_id>) for the hosted MCP. " +
-	"The key opens clients and proxies, buys, and reads its own usage. It cannot administer the network: those routes answer it 403. " +
-	"To administer the network, make another key or recover it, sign in with the seedphrase: POST /auth/login with {\"seedphrase\": \"...\"} answers the network's token in network.by_jwt."
+//
+// Once hosted proxies are a part of Pro, a pack or compute credit opens none, and
+// the answer says so again (x402HostedProxyNote): the buyer was told before it
+// paid.
+func x402AgentNextStep(sku *X402Sku) string {
+	opens := "The key opens clients and proxies, buys, and reads its own usage. "
+	if note := x402HostedProxyNote(sku, server.NowUtc()); note != "" {
+		opens = "The key opens clients, buys, and reads its own usage. What you bought adds data or compute. " + note + " "
+	}
+	return "Keep the api_key and the seedphrase: neither is shown again. " +
+		"Sign in with the key as Authorization: Bearer <api_key>, or exchange it at /oauth/token (grant_type client_credentials, client_id urn_agent_<api_key_id>) for the hosted MCP. " +
+		opens +
+		"It cannot administer the network: those routes answer it 403. " +
+		"To administer the network, make another key or recover it, sign in with the seedphrase: POST /auth/login with {\"seedphrase\": \"...\"} answers the network's token in network.by_jwt."
+}
 
 // Answers an agent's purchase with no account whose payment settled, or was
 // broadcast (settleResponse): the network it made, its seedphrase and a key
@@ -544,7 +555,7 @@ func x402AnswerAgentPurchase(
 			AgentOnly:   true,
 		},
 		Seedphrase: network.Seedphrase,
-		NextStep:   x402AgentNextStep,
+		NextStep:   x402AgentNextStep(sku),
 	}
 	if settleResponse.pending() {
 		answer.Pending = true
@@ -592,14 +603,18 @@ func X402WellKnownHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "x402 is not enabled.", http.StatusNotFound)
 		return
 	}
+	instructions := []string{
+		"URnetwork sells agents a Team month, data packs and compute credit over x402, chain-neutral.",
+		"POST a resource with no account to be quoted its terms (402); pay them, and the answer makes an agent-only network and gives its agent key and its seedphrase once. The key uses the network and buys for it; only the seedphrase administers it.",
+		"Signed in (Authorization: Bearer <agent key>), the same routes buy for that network. GET /x402/skus lists every sku and price.",
+	}
+	if model.HostedProxiesPartOfPro(server.NowUtc()) && X402FetchProxyCapSkuId() != "" {
+		instructions = append(instructions, "Hosted proxies and the MCP fetch tool come with a Team month; a data pack or compute credit alone adds neither.")
+	}
 	wellKnown := &X402WellKnown{
-		Version:   1,
-		Resources: []string{},
-		Instructions: strings.Join([]string{
-			"URnetwork sells agents a Team month, data packs and compute credit over x402, chain-neutral.",
-			"POST a resource with no account to be quoted its terms (402); pay them, and the answer makes an agent-only network and gives its agent key and its seedphrase once. The key uses the network and buys for it; only the seedphrase administers it.",
-			"Signed in (Authorization: Bearer <agent key>), the same routes buy for that network. GET /x402/skus lists every sku and price.",
-		}, " "),
+		Version:      1,
+		Resources:    []string{},
+		Instructions: strings.Join(instructions, " "),
 	}
 	for _, sku := range x402AgentPreAuthSkus() {
 		resourceUrl, err := x402ResourceUrl(x402AgentRoutePrefix + sku.SkuId)

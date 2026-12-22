@@ -275,6 +275,10 @@ type AuthNetworkClientResult struct {
 	ClientId          *server.Id              `json:"client_id,omitempty"`
 	Error             *AuthNetworkClientError `json:"error,omitempty"`
 	ProxyConfigResult *ProxyConfigResult      `json:"proxy_config_result,omitempty"`
+	// with a new hosted proxy that stops at a known time: its network has no
+	// Pro, and hosted proxies are becoming a part of it (hosted_proxy_plan.go).
+	// Absent for every other client and at every other time.
+	Plan *HostedProxiesPlan `json:"plan,omitempty"`
 }
 
 type AuthNetworkClientError struct {
@@ -500,8 +504,11 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 		// Hosted proxies are part of Pro (hosted_proxy_plan.go). Refused before
 		// the rest of the request is looked at, so a refusal looks up no exit and
 		// spends neither the network's proxy cap nor its create rate.
+		hostedProxies := HostedProxies{}
 		if authClient.ProxyConfig != nil {
-			if refusal := HostedProxyRefusal(clientSession.Ctx, clientSession.ByJwt.NetworkId, server.NowUtc()); refusal != nil {
+			var refusal *AuthNetworkClientError
+			hostedProxies, refusal = HostedProxyAdmission(clientSession.Ctx, clientSession.ByJwt.NetworkId, server.NowUtc())
+			if refusal != nil {
 				authClientResult = &AuthNetworkClientResult{Error: refusal}
 				return
 			}
@@ -867,8 +874,12 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 		// a proxy create over the network's rate is refused here, before any db
 		// work, once the plan is known; a registration is decided in the tx,
 		// where a retained one still answers
-		if !validateParent && registration == nil && proxyCreateRateExceeded(isPro) {
-			authClientResult = &AuthNetworkClientResult{Error: proxyClientCreateRateRefusal(isPro, proxyCreateCountedAt)}
+		//
+		// An Embed allowance has Pro's rate once hosted proxies are a part of
+		// Pro: it is the plan for running many
+		embedProxyCreateRate := proxyLimitOverridden && HostedProxiesPartOfPro(server.NowUtc())
+		if proProxyCreateRate := isPro || embedProxyCreateRate; !validateParent && registration == nil && proxyCreateRateExceeded(proProxyCreateRate) {
+			authClientResult = &AuthNetworkClientResult{Error: proxyClientCreateRateRefusal(proProxyCreateRate, proxyCreateCountedAt)}
 			return
 		}
 		// one registration per network per process waits for the network's
@@ -927,8 +938,8 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 					return
 				}
 			}
-			if proxyCreateRateExceeded(isPro) {
-				authClientResult = &AuthNetworkClientResult{Error: proxyClientCreateRateRefusal(isPro, proxyCreateCountedAt)}
+			if proProxyCreateRate := isPro || embedProxyCreateRate; proxyCreateRateExceeded(proProxyCreateRate) {
+				authClientResult = &AuthNetworkClientResult{Error: proxyClientCreateRateRefusal(proProxyCreateRate, proxyCreateCountedAt)}
 				return
 			}
 			// the network's hosted proxy cap, 0 for none or for a client that is
@@ -1317,6 +1328,9 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 				authClientResult.ProxyConfigResult = &ProxyConfigResult{
 					ProxyClient:    *proxyClient,
 					OpenVpnProfile: proxyClient.createdOpenVpnProfile,
+				}
+				if !isPro {
+					authClientResult.Plan = hostedProxies.newProxyPlan()
 				}
 				if uniqueExitAssignment != nil {
 					authClientResult.ProxyConfigResult.Exit = proxyExitFromAssignment(
@@ -3158,13 +3172,6 @@ func addProxyProFeaturesToClientList(ctx context.Context, networkId server.Id, r
 			uses = nil
 		}
 	}
-	for _, client := range result.Clients {
-		var proxyUses map[string]time.Time
-		if client.ProxyClient != nil {
-			proxyUses = uses[client.ProxyClient.ProxyId]
-		}
-		client.ProFeatures = proxyClientProFeatures(c, client.ProxyClient, proxyUses, now)
-	}
 	hostedProxies := NetworkHostedProxies(ctx, networkId, now)
 	result.Plan = &NetworkProxiesPlan{
 		Pro:                 IsProNetwork(ctx, networkId),
@@ -3173,6 +3180,21 @@ func addProxyProFeaturesToClientList(ctx context.Context, networkId server.Id, r
 	}
 	if !hostedProxies.EndTime.IsZero() {
 		result.Plan.HostedProxiesEndTime = &hostedProxies.EndTime
+	}
+	// included without Pro is an Embed allowance: a proxy loses none of the
+	// features it has, so they are not listed as Pro's
+	embed := hostedProxies.State == HostedProxiesIncluded && !result.Plan.Pro
+	for _, client := range result.Clients {
+		var proxyUses map[string]time.Time
+		if client.ProxyClient != nil {
+			proxyUses = uses[client.ProxyClient.ProxyId]
+		}
+		client.ProFeatures = proxyClientProFeatures(c, client.ProxyClient, proxyUses, now)
+		if embed {
+			client.ProFeatures = slices.DeleteFunc(client.ProFeatures, func(feature string) bool {
+				return embedIncludesProxyFeature(c, feature, now)
+			})
+		}
 	}
 }
 

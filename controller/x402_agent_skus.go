@@ -635,6 +635,34 @@ func X402FetchProxyCapSkuId() string {
 	return ""
 }
 
+// What a data pack or compute credit says before it is paid, once hosted proxies
+// are a part of Pro: an agent that bought one to use a proxy would find it
+// refused. "" for any other sku, and until then.
+func x402HostedProxyNote(sku *X402Sku, now time.Time) string {
+	if sku == nil || !model.HostedProxiesPartOfPro(now) {
+		return ""
+	}
+	switch sku.Kind {
+	case X402SkuKindData, X402SkuKindComputeCredit:
+	default:
+		return ""
+	}
+	note := "It adds no hosted proxy, and the MCP fetch tool needs one: "
+	if skuId := X402FetchProxyCapSkuId(); skuId != "" {
+		return note + "both come with a Team month (sku_id " + skuId + ")."
+	}
+	return note + "both come with Pro (https://ur.io)."
+}
+
+// text, a sentence with or without its period, with what the sku leaves out.
+func x402WithHostedProxyNote(text string, sku *X402Sku) string {
+	note := x402HostedProxyNote(sku, server.NowUtc())
+	if note == "" {
+		return text
+	}
+	return strings.TrimSuffix(text, ".") + ". " + note
+}
+
 // The data pack fetch offers a network out of data: the smallest x402 sells,
 // which a client at its $1 default cap can pay when it is data_256gib; ""
 // when x402 sells none.

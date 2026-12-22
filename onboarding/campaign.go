@@ -225,6 +225,10 @@ type Facts struct {
 	// the desktop habit email (e2_widget/desktop) has a Brevo template: until
 	// the release uploads it, a desktop network's E2 is skipped as before
 	DesktopTemplate bool
+	// the browser extension's hosted proxies are a part of Pro, which this
+	// network does not have (model.NetworkHostedProxies): no email sends it to
+	// the extension, in the 30 days that still work either
+	ExtensionNeedsPro bool
 	// an answer to the feedback step: the app's feedback form
 	// (account_feedback, feedback.submitted) or a one-tap answer from the
 	// feedback email (feedback.tapped)
@@ -447,8 +451,9 @@ func Decide(step string, f Facts) Decision {
 			// with the computer; the web: the extension pinned to the
 			// toolbar, once the extension is linked (widget.added on the
 			// web). Each once its template is uploaded
-			// (mmm/ONBOARDING-RETENTION.md P18)
-			if f.DesktopTemplate && (f.Platform != PlatformWeb || f.WidgetAdded) {
+			// (mmm/ONBOARDING-RETENTION.md P18), and the extension's only
+			// to a network that may use it
+			if f.DesktopTemplate && (f.Platform != PlatformWeb || f.WidgetAdded && !f.ExtensionNeedsPro) {
 				d := send(TemplateE2Widget, VariantDesktop)
 				d.Browser = f.Platform == PlatformWeb
 				return d

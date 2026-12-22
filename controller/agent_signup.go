@@ -133,14 +133,14 @@ func prepareAgentPaidSignup(networkCreate *model.NetworkCreateArgs, clientSessio
 		return nil, errors.New("400 A further seat needs a Team month: buy team_1month at sign-up.")
 	}
 	if agentPayment.Payment == "" {
-		terms, err := X402TermsFor(agentSignupResource, sku.SkuId, fmt.Sprintf("payment required for %s", sku.SkuId))
+		terms, err := X402TermsFor(agentSignupResource, sku.SkuId, x402WithHostedProxyNote(fmt.Sprintf("payment required for %s", sku.SkuId), sku))
 		if err != nil {
 			return nil, err
 		}
 		return nil, &agentSignupRefusal{
 			status: http.StatusPaymentRequired,
 			body: &agentSignupPaymentBody{
-				Error:           fmt.Sprintf("Pay for %s and send the payment as agent_payment.payment.", sku.SkuId),
+				Error:           x402WithHostedProxyNote(fmt.Sprintf("Pay for %s and send the payment as agent_payment.payment.", sku.SkuId), sku),
 				Reason:          "payment_required",
 				SkuId:           sku.SkuId,
 				X402:            terms.V1,
