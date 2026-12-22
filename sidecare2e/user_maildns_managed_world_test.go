@@ -45,6 +45,8 @@ const (
 	maildnsManagedReportHost = "rpt.reports.example"
 
 	maildnsManagedDay = 24 * time.Hour
+	// What each provider writes in the mail of its reports.
+	maildnsManagedReportText = "Questions about this report reach Dorothea at the postmaster desk."
 )
 
 type maildnsManagedSettings struct {
@@ -140,8 +142,16 @@ func runMaildnsManaged(t *testing.T, caseId string, settings *maildnsManagedSett
 		defer cancel()
 		acme := &maildnsManaged{settings: settings, run: run, world: world, domainOwners: map[string]string{}}
 		defer acme.close(t)
+		// the report host reads the counts of a report and seals its mail (DESIGN §14.8, D-SMTP-23), so nothing of the
+		// servers' may hold what a provider wrote beside them
+		const reportText = "the text of a report's mail"
+		closing.Plant(closing.currentCapture(), reportText, maildnsManagedReportText)
+		closing.settings.Privacy.UnshownKindReasons[reportText] = "a provider sends it to the report host, and the apps show what the reports count"
 		acme.open(ctx, t)
 		story(ctx, t, acme)
+		if acme.reportCount == 0 {
+			t.Fatal("no report reached the report host, so the close looks for a text nobody sent")
+		}
 		closing.finish(ctx, t)
 	})
 }
@@ -893,7 +903,7 @@ func (self *maildnsManaged) report(ctx context.Context, t testing.TB, domain str
 			self.reportCount++
 			deliveries <- &delivery{feed: feed, args: &sidecartest.DmarcReportArgs{
 				Recipient: self.reportAddress, ReportId: fmt.Sprintf("maildns-%s-%d", domain, self.reportCount),
-				Begin: self.today.AddDate(0, 0, -day), Records: records(day, reporter),
+				Begin: self.today.AddDate(0, 0, -day), Records: records(day, reporter), Text: maildnsManagedReportText,
 			}}
 		}
 	}

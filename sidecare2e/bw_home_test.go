@@ -96,7 +96,8 @@ type bwApp struct {
 	sidecarId sidecar.Id
 	// the disk a Community receiver keeps the network's store on, nil for a device that holds none
 	disk *bwStoreDisk
-	// takes the device's approval gate down again
+	// the device's approval gate, and what takes it down again
+	stock  *sidecar.ApprovalGate
 	ungate func()
 }
 
@@ -254,7 +255,9 @@ func (self *bwApp) becomeStore(ctx context.Context, t testing.TB) {
 		if mode := core.StorageMode(); mode != sidecar.StorageModeNetwork {
 			return fmt.Errorf("its storage is %s", mode)
 		}
-		return nil
+		// the config follows the store in a moment, and until then no act of Dana's has a state to stand on
+		_, err := core.AclLog()
+		return err
 	})
 }
 
@@ -300,6 +303,7 @@ func (self *bwApp) takeActs(ctx context.Context, t testing.TB) {
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	var running sync.WaitGroup
 	running.Go(func() { stock.Inbox().Run(runCtx) })
+	self.stock = stock
 	removeOwn := core.InstallGate(&worldDeviceGate{next: stock, approved: bwOwnActs()})
 	self.ungate = sync.OnceFunc(func() {
 		removeOwn()
@@ -709,7 +713,12 @@ type bwRepoCreate struct {
 // The repos the network's log makes, in its order.
 func (self *bwApp) repoCreates(t testing.TB) []*bwRepoCreate {
 	t.Helper()
-	client := self.app.Core().ConfigFollower().Client()
+	return bwRepoCreates(t, self.app.Core().ConfigFollower().Client())
+}
+
+// The repos the log client follows makes, in its order.
+func bwRepoCreates(t testing.TB, client *sidecar.ConfigClient) []*bwRepoCreate {
+	t.Helper()
 	creates := []*bwRepoCreate{}
 	for _, read := range client.BridgeEntries(1, client.Pin().GetVersion()) {
 		entry, signed, create := &bridge.AuthEntry{}, &bridge.Signed{}, &protocol.RepoCreate{}
@@ -827,6 +836,8 @@ type bwCase struct {
 	statements []string
 	files      []*caseRepoFile
 	draws      map[string]int64
+	// whether her devices went out through volunteers' exits (caseNetwork.carried)
+	carried bool
 }
 
 // Runs steps in a home of its own on the variant the environment names, then closes the case. Everything it opened is
@@ -938,7 +949,7 @@ func (self *bwCase) close(ctx context.Context, t testing.TB) {
 	}
 	self.closing.expect(&caseNetwork{
 		network: self.Network, client: self.Receiver.app.Core().ConfigFollower().Client(), deviceNames: deviceNames,
-		files: self.files, draws: self.draws, community: self.settings.Variant == userVariantStore,
+		files: self.files, draws: self.draws, community: self.settings.Variant == userVariantStore, carried: self.carried,
 		statements: append(statements, self.statements...),
 	})
 	self.closing.finish(ctx, t)

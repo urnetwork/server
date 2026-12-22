@@ -71,6 +71,15 @@ func runUserFind2(t *testing.T, run *userVariantRun) {
 		journey.designateIndexers(ctx, t)
 		journey.searchOlder(ctx, t)
 		journey.loseIndexers(ctx, t)
+		world.loseStore(ctx, t, journey.farm, func() {
+			// the phone's own index answers with the store away
+			typed := searchUserFindRemote(ctx, t, world.phone.app, &sdk.SidecarSearchQuery{
+				Text: userFindWord, RepoIds: journey.repoIds(t), Scope: sdk.SidecarSearchScopeLatest,
+			})
+			if !slices.Equal(typed.names, []string{userFindSpringPath}) {
+				t.Fatalf("with its store away the phone shows %s", typed)
+			}
+		})
 		journey.searchAcme(ctx, t)
 		if run.Variant == userVariantStore {
 			// acme is hosted; Dana's own network asks the hosted services nothing
@@ -188,20 +197,12 @@ func (self *userFind2Journey) designateIndexers(ctx context.Context, t testing.T
 	t.Helper()
 	if self.Nas != nil {
 		// the store keeps its store and gives search up, so that the phone can lose every indexer and still read
-		terminal := self.Nas.Terminal(ctx, t, "indexer", "add", "--services=mail,mirror")
-		terminal.Await("[y/N] ")
-		terminal.Answer("yes")
-		terminal.Finish()
+		answerUserFind(ctx, t, self.Nas, "indexer", "add", "--services=mail,mirror").Finish()
 	}
 	self.indexers = map[string]*userVariantNative{}
 	for _, native := range []*userVariantNative{self.Laptop, self.AddNative(ctx, t, userFindAttic)} {
-		if words, err := native.run(ctx, "mail", "enable"); err != nil {
-			t.Fatalf("ur mail enable on the %s: %v\n%s", native.Name, err, words)
-		}
-		terminal := native.Terminal(ctx, t, "indexer", "add", "--scope=member", "--services=search")
-		terminal.Await("[y/N] ")
-		terminal.Answer("yes")
-		terminal.Finish()
+		enableUserFindMail(ctx, t, native)
+		answerUserFind(ctx, t, native, "indexer", "add", "--scope=member", "--services=search").Finish()
 		self.indexers[native.Binding.SidecarId.String()] = native
 	}
 	for id, native := range self.indexers {
@@ -617,6 +618,11 @@ func runUserFind2Lies(t *testing.T, run *userVariantRun) {
 			alone.hits[userFindGatePath].State != sdk.SidecarSearchHitConfirmed {
 			t.Fatalf("the phone's own index shows %s: %+v", alone, alone.hits[userFindDecoyPath])
 		}
+		world.loseStore(ctx, t, farm, func() {
+			if away := look(sdk.SidecarSearchScopeLatest, userFindWord); !slices.Equal(away.names, alone.names) {
+				t.Fatalf("with its store away the phone shows %s", away)
+			}
+		})
 
 		// honest: the match is verified by the device that holds its text, and the false one goes
 		var found *userFindRemote
