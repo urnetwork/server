@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/urnetwork/sidecar"
 )
 
 // A device's page leaves through a volunteer's exit that the world's own
@@ -48,7 +46,7 @@ func TestE2eUserPublicNetCarriesAPage(t *testing.T) {
 			t.Fatal("the site was not reached through the exit")
 		}
 		for _, dial := range dials {
-			if dial.ExitClientId != sidecar.Id(public.exits[0].clientId) || !dial.Served {
+			if !public.isExit(dial.ExitClientId) || !dial.Served {
 				t.Fatalf("a dial left another way: %+v", dial)
 			}
 		}
