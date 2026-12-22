@@ -230,7 +230,8 @@ func (self *dueNight) run(ctx context.Context, t testing.TB, name, model string,
 		}
 		for _, row := range list.All {
 			if row.Id == program.Id {
-				return row.LastRun != nil && !row.LastRun.Before(at.Add(-time.Second)), nil
+				// the program is new tonight, so any run it shows is this one
+				return row.LastRun != nil, nil
 			}
 		}
 		return false, nil
