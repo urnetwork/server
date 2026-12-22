@@ -47,8 +47,9 @@ const (
 	// how often a device asks api for its limits here, for the 15 minutes of a person's
 	userHome8LimitsInterval = 2 * time.Second
 	// how long a device may take to show a grace that changed
-	userHome8ShownLimit = time.Minute
-	userHome8FilePath   = "planner.txt"
+	userHome8ShownLimit   = time.Minute
+	userHome8FilePath     = "planner.txt"
+	userHome8PlanDuration = 200 * 24 * time.Hour
 )
 
 // HOME-8: Sam cancels Pro, Dana's card fails, Acme's Pro ends for a reason no store gives, Lee's grace is found late,
@@ -628,10 +629,11 @@ func (self *userHome8Journey) requireDeleted(ctx context.Context, networks ...*u
 	self.jobs.run(ctx)
 }
 
-// The network takes a compute plan, which keeps its hosted store.
+// The network takes a compute plan, which keeps its hosted store. The plan starts on real time, and runs long enough to
+// be in force on the world's day too.
 func (self *userHome8Journey) buyHosting(ctx context.Context, network *userHome8Network) {
 	self.t.Helper()
-	if err := sidecart3.GrantComputePlan(ctx, network.NetworkId, 30*24*time.Hour); err != nil {
+	if err := sidecart3.GrantComputePlan(ctx, network.NetworkId, userHome8PlanDuration); err != nil {
 		self.t.Fatal(err)
 	}
 }
