@@ -80,8 +80,8 @@ func newTmplInstallHost(t testing.TB, repositories map[string]map[string]string)
 		stray: map[string]map[string]string{}, fixes: map[sidecar.Id][]tmplInstallFix{}, requests: map[sidecar.Id][]sidecar.ProgramTemplateFixRequest{}, reviews: map[sidecar.Id][]*sidecar.ProgramTemplateRunReview{}, open: map[sidecar.Id]int{}}
 }
 
-// Names the stand-in in a device's own settings, and runs its schedules on the calendar the tests move. A world gives
-// every device its services' own time, which its proofs and writes keep.
+// Names the stand-in in a device's own settings, and runs its schedules and its agents on the calendar the tests move.
+// A device whose settings name no clock keeps the services' own time, without which they refuse what it signs.
 func (self *tmplInstallHost) configure(settings *sidecar.SidecarSettings) {
 	program := sidecar.DefaultProgramSettings()
 	if settings.Program != nil {
@@ -91,6 +91,7 @@ func (self *tmplInstallHost) configure(settings *sidecar.SidecarSettings) {
 	program.TemplateHost = self
 	program.SetScheduleClockForTest(settings.Clock)
 	settings.Harness.SetClockForTest(settings.Clock)
+	settings.Clock = nil
 	settings.Program = program
 }
 

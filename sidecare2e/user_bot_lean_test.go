@@ -246,7 +246,7 @@ func checkUserBot7WorkspaceEvents(ctx context.Context, t testing.TB, events <-ch
 				}
 				if !event.Decode("toolCallId", &id) || !event.Decode("toolName", &name) || !event.Decode("isError", &failed) || failed ||
 					!event.Decode("result", &result) || len(result.Content) != 1 || result.Content[0] == nil || result.Content[0].Type() != sidecar.HarnessPiBlockText {
-					t.Fatal("the SDK did not deliver a successful typed workspace result")
+					t.Fatalf("the SDK did not deliver a successful typed workspace result: %s", line)
 				}
 				wantName := "read"
 				if id == "rename-note" {

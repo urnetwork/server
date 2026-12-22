@@ -261,6 +261,12 @@ func userBot11Prompted(agent *userParAgent, prompt string, turn *computetest.Scr
 	return turn
 }
 
+// turn as agent's answer to callId's result, whatever notes of the Harness's own follow it.
+func userBot11After(agent *userParAgent, callId string, turn *computetest.ScriptedTurn) *computetest.ScriptedTurn {
+	turn.Match = &computetest.ScriptedMatch{Model: agent.model, AfterToolCallId: callId}
+	return turn
+}
+
 // turn answering in words.
 func userBot11Said(turn *computetest.ScriptedTurn, answer string) *computetest.ScriptedTurn {
 	turn.Text = []string{answer}
@@ -435,6 +441,10 @@ func (self *userBot11Desk) testStuck(ctx context.Context, t testing.TB) {
 	repoId := desk.laptop.source(ctx, t, pathTexts)
 	desk.build.clone(ctx, t, repoId, container.root)
 	awaitPassiveVaultT3(t, ctx, "Sam's pick on her enclave", func(ctx context.Context) (bool, error) {
+		// the enclave takes the phone's writes once it knows the phone
+		if err := desk.build.core.ConfigFollower().Client().CatchUp(ctx); err != nil {
+			return false, err
+		}
 		settings, err := desk.build.core.InferModelsSettings(ctx)
 		return err == nil && settings.Picks[string(sidecar.PickerHardBug)] == userBot11Pair, err
 	})
@@ -459,11 +469,11 @@ func (self *userBot11Desk) testStuck(ctx context.Context, t testing.TB) {
 			"goal": "The tests pass", "done": "go test passes", "first_pass": []string{"work"}, "deadline": "in an hour",
 			"steps": []map[string]any{{"id": "work", "title": "Mend what the tests name", "makes": []string{"sum.go"}, "state": string(sidecar.AgentWorkDoing)}},
 		})),
-		agent.after("plan", test("test-1")), agent.after("test-1", test("test-2")), agent.after("test-2", test("test-3")),
+		userBot11After(agent, "plan", test("test-1")), userBot11After(agent, "test-1", test("test-2")), userBot11After(agent, "test-2", test("test-3")),
 		look, userBot11Advice(userBot11Mentor, advice, consult),
 		agent.told("[Mentor "+userBot11Mentor+"]", calls(userBot9Call(t, "mend", "edit", map[string]any{"path": "sum.go",
 			"edits": []map[string]string{{"oldText": "return a - b", "newText": "return a + b"}}}))),
-		agent.after("mend", test("test-4")), agent.after("test-4", &computetest.ScriptedTurn{Text: []string{answer}}),
+		userBot11After(agent, "mend", test("test-4")), userBot11After(agent, "test-4", &computetest.ScriptedTurn{Text: []string{answer}}),
 		userBot11Advice(userBot11Mentor, "PASS", delivery))
 	from := agent.prompt(t, prompt)
 
@@ -613,6 +623,7 @@ func TestE2eUserBot11(t *testing.T) {
 	withUserBot11Desk(t, true, func(ctx context.Context, t testing.TB, sam *userBot11Desk) {
 		phone := sam.desk.openPhone(ctx, t)
 		defer phone.close(t)
+		prepareUserBotFileRecord(ctx, t, phone.app.Core())
 		sam.pay(ctx, t, phone.app.Core())
 		sam.testPicks(ctx, t, phone)
 		sam.testStuck(ctx, t)
@@ -643,7 +654,7 @@ func TestE2eUserBot11Limits(t *testing.T) {
 			return calls(userBot9Call(t, id, "read", map[string]any{"path": missing}))
 		}
 		prompt := sam.canary("How many crates did we count?")
-		sam.script(t, userBot11Prompted(alone, prompt, read("read-1")), alone.after("read-1", read("read-2")), alone.after("read-2", read("read-3")),
+		sam.script(t, userBot11Prompted(alone, prompt, read("read-1")), userBot11After(alone, "read-1", read("read-2")), userBot11After(alone, "read-2", read("read-3")),
 			userBot11Said(alone.told(stuck, &computetest.ScriptedTurn{}), "Nobody wrote the count down."))
 		from := alone.prompt(t, prompt)
 		events := alone.settled(t, from)
@@ -670,7 +681,7 @@ func TestE2eUserBot11Limits(t *testing.T) {
 				advice = append(advice, sam.canary(fmt.Sprintf("Turn layer %d by a quarter.", index)))
 				turns = append(turns, userBot11Advice(userBot11Mentor, advice[index-1], nil))
 			}
-			turns = append(turns, asks.after(fmt.Sprintf("ask-%d", index), next))
+			turns = append(turns, userBot11After(asks, fmt.Sprintf("ask-%d", index), next))
 		}
 		sam.script(t, append(turns, userBot11Advice(userBot11Mentor, "PASS", nil))...)
 		from = asks.prompt(t, prompt)
@@ -702,7 +713,7 @@ func TestE2eUserBot11Limits(t *testing.T) {
 		thrifty := laptop.openSpec(ctx, t, &sidecar.HarnessAgentSpec{Name: "sam-thrifty", Model: userBot11Worker, Budget: budget})
 		prompt = sam.canary("How should we label the crates?")
 		sam.script(t, userBot11Prompted(thrifty, prompt, ask("ask-thrifty", "Is one label enough?")),
-			thrifty.after("ask-thrifty", userBot11Said(&computetest.ScriptedTurn{}, "Label two sides.")), userBot11Advice(userBot11Mentor, "PASS", nil))
+			userBot11After(thrifty, "ask-thrifty", userBot11Said(&computetest.ScriptedTurn{}, "Label two sides.")), userBot11Advice(userBot11Mentor, "PASS", nil))
 		from = thrifty.prompt(t, prompt)
 		events = thrifty.settled(t, from)
 		if call := userParCallOf(t, events, from, "ask-thrifty"); !call.failed || !strings.Contains(call.text, "the remaining budget is reserved for delivery") {

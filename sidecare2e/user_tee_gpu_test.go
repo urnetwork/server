@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -37,7 +38,8 @@ type userTeeGpuState struct {
 }
 
 // The seller's machines in state: one with no GPU, which is sound, and two with GPUs, each on a chip and with GPUs nobody
-// has read before, so neither the device nor the broker's cache holds anything of theirs.
+// has read before, so neither the device nor the broker's cache holds anything of theirs. What a run fetched of the last
+// ones for its next call lapses with its nonces.
 func (self *userTeeWorld) listGpuMachines(state *userTeeGpuState) []*computetest.FakeTeeInstance {
 	self.t.Helper()
 	service := self.seller.service
@@ -71,6 +73,7 @@ func (self *userTeeWorld) listGpuMachines(state *userTeeGpuState) []*computetest
 	for _, instance := range listed {
 		instance.Withdraw()
 	}
+	self.seller.clock.Advance(service.Settings().NonceLifetime)
 	return machines
 }
 
@@ -130,8 +133,27 @@ func (self *userTeeWorld) requireNvidiaBehindBroker(route *userTeeHeardRoute) {
 	}
 }
 
+// What the app says and asks once text is refused, which she leaves there, or how the agent ended where it asks nothing.
+func (self *userTeeAgent) refusal(ctx context.Context, text string) string {
+	t := self.person.world.t
+	t.Helper()
+	after := self.send(text)
+	events := self.person.events.until(ctx, self.id, after, sidecar.HarnessEventUiRequest, sidecar.HarnessEventAgentSettled)
+	question := events[len(events)-1].UiRequest()
+	if question == nil {
+		turn := self.await(ctx, after)
+		return fmt.Sprintf("no question, the answer %q and the failure %q", turn.answer, turn.failure)
+	}
+	if err := self.person.view.RespondUi(question.Id, `{"cancelled":true}`); err != nil {
+		t.Fatal(err)
+	}
+	self.await(ctx, after)
+	return question.Title + ": " + question.Message
+}
+
 // Her agent and ur infer are refused while the seller's machines are in state, with one sound machine short of the two a
-// call needs, and nothing is sent. NVIDIA found what the state is, over the nonce its machine's key and the device's challenge give.
+// call needs, and nothing is sent. NVIDIA found what the state is, over the nonce its machine's key and the device's
+// challenge give. A state that does not hold fails the case, and the next is still tried.
 func (self *userTeePerson) requireGpuRefused(ctx context.Context, agent *userTeeAgent, state *userTeeGpuState) {
 	world := self.world
 	t := world.t
@@ -140,11 +162,24 @@ func (self *userTeePerson) requireGpuRefused(ctx context.Context, agent *userTee
 	service := world.seller.service
 	reads, answered := len(service.EvidenceReads()), len(world.seller.evidence.NrasCalls())
 	refusal := fmt.Sprintf("verified 1 of 3 independently listed TEE instances, need 2 (%s)", state.check)
-	agent.requireRefused(ctx, "File the harbor's lease.", sidecar.InferErrorTeeUnverified, refusal)
-	self.requireInferRefused(ctx, userTeeModel, sidecar.InferErrorTeeUnverified, refusal)
+	sent, requests := world.sentCounts()
+	said := map[string]string{"the app": agent.refusal(ctx, "File the harbor's lease.")}
+	output, err := runUserCliWithoutTty(self.cli.command(ctx, self.cli.executable, "infer", "--model="+userTeeModel, "File the harbor's lease."))
+	if err == nil {
+		t.Errorf("%s: ur infer was answered", state.name)
+	}
+	said["ur infer"] = string(output)
+	for surface, text := range said {
+		if !strings.Contains(text, string(sidecar.InferErrorTeeUnverified)) || !strings.Contains(text, refusal) {
+			t.Errorf("%s: %s says %q, wanted %s naming %q", state.name, surface, text, sidecar.InferErrorTeeUnverified, refusal)
+		}
+	}
+	if nextSent, nextRequests := world.sentCounts(); nextSent != sent || nextRequests != requests {
+		t.Errorf("%s: %d sealed requests and %d calls were sent", state.name, nextRequests-requests, nextSent-sent)
+	}
 
 	if state.fault != "" && service.GpuFaultCount(state.fault) == 0 || state.wrapper != "" && service.FaultCount(string(state.wrapper)) == 0 {
-		t.Fatalf("%s: no machine presented it", state.name)
+		t.Errorf("%s: no machine presented it", state.name)
 	}
 	nonces := []string{}
 	for _, read := range service.EvidenceReads()[reads:] {
@@ -154,11 +189,12 @@ func (self *userTeePerson) requireGpuRefused(ctx context.Context, agent *userTee
 	}
 	calls := world.seller.evidence.NrasCalls()[answered:]
 	if state.asked != (0 < len(calls)) {
-		t.Fatalf("%s: NVIDIA was asked %d times, wanted any %t", state.name, len(calls), state.asked)
+		t.Errorf("%s: NVIDIA was asked %d times, wanted any %t", state.name, len(calls), state.asked)
 	}
 	for _, call := range calls {
 		if call.Err != nil || call.GpuCount != state.gpus || call.Passed != (len(state.claims) == 0) || !slices.Equal(call.Failed, state.claims) || !slices.Contains(nonces, call.Nonce) {
-			t.Fatalf("%s: NVIDIA read %d GPUs of nonce %s, failing %q, %v; wanted %d failing %q", state.name, call.GpuCount, call.Nonce, call.Failed, call.Err, state.gpus, state.claims)
+			t.Errorf("%s: NVIDIA read %d GPUs of nonce %s, its own %t, failing %q, %v; wanted %d failing %q", state.name, call.GpuCount, call.Nonce,
+				slices.Contains(nonces, call.Nonce), call.Failed, call.Err, state.gpus, state.claims)
 		}
 	}
 	world.reached(state.name)
@@ -213,18 +249,20 @@ func TestE2eUserTee11(t *testing.T) {
 		agent.requireServed(ctx, "Juniper canary: file the lease.", "Maple canary: filed.", userTeeRegion)
 		world.cutAt(ctx, 0, 3, dana)
 
+		// a run of its own asks of these, since the first keeps the machines it began on
+		asking := dana.newAgent("asking", userTeeModel, sidecar.HarnessHedgeOff)
 		for _, state := range states[:3] {
-			dana.requireGpuRefused(ctx, agent, state)
+			dana.requireGpuRefused(ctx, asking, state)
 		}
 		world.cutAt(ctx, 1, 3, dana)
 		for _, state := range states[3:] {
-			dana.requireGpuRefused(ctx, agent, state)
+			dana.requireGpuRefused(ctx, asking, state)
 		}
 
 		// Holds: NVIDIA finds nothing wrong with these machines, and their CPUs' report data covers none of their GPUs'
 		// reports, so nothing says the GPUs are the machines' own.
 		for _, gpus := range []int{1, userTeeGpuCount} {
-			dana.requireGpuRefused(ctx, agent, &userTeeGpuState{name: fmt.Sprintf("uncovered-%d", gpus), gpus: gpus, asked: true, claims: []string{}, check: gpu})
+			dana.requireGpuRefused(ctx, asking, &userTeeGpuState{name: fmt.Sprintf("uncovered-%d", gpus), gpus: gpus, asked: true, claims: []string{}, check: gpu})
 		}
 		world.requireNvidiaBehindBroker(route)
 
@@ -234,7 +272,7 @@ func TestE2eUserTee11(t *testing.T) {
 		agent.requireServed(ctx, "File it now.", "Filed.", userTeeRegion)
 		world.seller.clock.Advance(25 * time.Hour)
 		dana.fetchPolicy(ctx)
-		dana.requireGpuRefused(ctx, agent, &userTeeGpuState{name: "next-day", gpus: 1, asked: true, claims: []string{}, check: gpu})
+		dana.requireGpuRefused(ctx, asking, &userTeeGpuState{name: "next-day", gpus: 1, asked: true, claims: []string{}, check: gpu})
 		intel, err := url.Parse(world.seller.evidence.AttestSettings().CollateralIntelPcsUrl)
 		if err != nil {
 			world.t.Fatal(err)
