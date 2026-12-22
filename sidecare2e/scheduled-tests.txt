@@ -93,7 +93,6 @@ full stack - sidecare2e TestE2eReleaseKitChecksRootsCopyAgain TestE2eReleaseKitG
 user stack default sidecare2e TestE2eUserDay4
 user stack default sidecare2e TestE2eUserDay2
 user stack default sidecare2e TestE2eUserDay3 tags=sidecar_native_s5
-user stack hosted sidecare2e TestE2eUserFind2
 user stack hosted sidecare2e TestE2eUserFind2Archive
 user stack store sidecare2e TestE2eUserHome3SignedDiskHolder
 user stack hosted sidecare2e TestE2eUserTeam4
