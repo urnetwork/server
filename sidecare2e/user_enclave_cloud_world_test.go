@@ -99,6 +99,8 @@ type userEnc5Sam struct {
 	gcp     *sidecartest.FakeGcp
 	aws     *sidecartest.FakeAws
 	clock   *userEnc5Clock
+	// the scheduled run, whose chaos adds an outage; nil for none
+	stock *userParStock
 
 	stateLock sync.Mutex
 	// the text of each invite a VM read, a secret nothing but the VM's cloud may hold
@@ -188,6 +190,30 @@ func (self *userEnc5Sam) hear(value any) {
 	defer self.stateLock.Unlock()
 	self.answers.Write(data)
 	self.answers.WriteByte('\n')
+}
+
+// Under chaos, takes down once the store that keeps the records of Sam's machines, and goes on when each device reads them
+// again.
+func (self *userEnc5Sam) outage(ctx context.Context, t testing.TB, devices ...*userEnc5Device) {
+	t.Helper()
+	if self.stock == nil || !self.stock.chaos || self.stock.cuts != 0 {
+		return
+	}
+	block := self.world.Block(WorldBlockEvs)
+	runCount := block.RunCount()
+	if err := self.world.Stop(WorldBlockEvs); err != nil {
+		t.Fatal(err)
+	}
+	if err := self.world.Start(WorldBlockEvs); err != nil {
+		t.Fatal(err)
+	}
+	if block.RunCount() != runCount+1 {
+		t.Fatalf("the store ran %d times across its outage", block.RunCount()-runCount)
+	}
+	for _, device := range devices {
+		device.awaitVault(ctx, t)
+	}
+	self.stock.cuts++
 }
 
 // One device Sam sets his clouds up from: an app, on its own local core (the phone) or over a daemon's control session
@@ -810,6 +836,7 @@ func (self *userEnc5Sam) boot(ctx context.Context, t testing.TB, cloud string, s
 	if err := device.EnrollOnline(ctx, credential); err != nil {
 		t.Fatalf("the VM's enrollment with its invite: %v", err)
 	}
+	userEnc5Follow(ctx, t, device)
 	identity := device.Sidecar().Identity()
 	safety, err := device.Sidecar().SafetyNumber()
 	if identity == nil || err != nil || safety == "" {
@@ -828,6 +855,16 @@ func (self *userEnc5Sam) boot(ctx context.Context, t testing.TB, cloud string, s
 		t.Fatal(err)
 	}
 	return vm
+}
+
+// The enrolled VM follows its network's log, as ur's daemon in it does, so it learns there that it was admitted.
+func userEnc5Follow(ctx context.Context, t testing.TB, device *sidecart3.T3Sidecar) {
+	t.Helper()
+	replica, err := device.Sidecar().OpenMemberReplica(ctx)
+	if err != nil {
+		t.Fatalf("follow the network's log on the VM: %v", err)
+	}
+	t.Cleanup(replica.Close)
 }
 
 // The approvals Sam decides on this device.

@@ -1953,10 +1953,18 @@ func (self *dueCapacityTurn) await(ctx context.Context, t testing.TB, what strin
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, dueStartBound)
 	defer cancel()
-	select {
-	case <-self.stall.Reached():
-	case <-ctx.Done():
-		t.Fatalf("the agent never came to %s: %v", what, ctx.Err())
+	// The world is still whole then, and shows what the agent waits for.
+	quiet := time.NewTimer(dueStartBound / 2)
+	defer quiet.Stop()
+	for {
+		select {
+		case <-self.stall.Reached():
+			return
+		case <-quiet.C:
+			t.Logf("the agent has not come to %s in %s. The Harness's goroutines:\n%s", what, dueStartBound/2, dueHarnessStacks())
+		case <-ctx.Done():
+			t.Fatalf("the agent never came to %s: %v", what, ctx.Err())
+		}
 	}
 }
 

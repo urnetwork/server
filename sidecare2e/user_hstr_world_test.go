@@ -95,6 +95,7 @@ func runUserHstr(t *testing.T, args *userHstrArgs, run func(ctx context.Context,
 	}
 	runUserBot7(t, bot, func(ctx context.Context, t testing.TB, dana *userBot7Dana) {
 		self := &userHstrDana{userBot7Dana: dana}
+		serveUserHarnessShow(t, self.desk.daemon, self.desk.core)
 		if len(args.plan) != 0 {
 			self.joinPlan(ctx, t, args)
 		}
@@ -474,6 +475,10 @@ func (self *userHstrDana) checkCard(ctx context.Context, t testing.TB, run *user
 	})
 	if index == -1 || states[index].Strength != run.strength {
 		t.Errorf("the app's card of %s says %+v, want a %s harness", run.name, states, run.strength)
+	}
+	// the terminal reads the run from the person's record
+	if err := self.desk.record.Flush(ctx); err != nil {
+		t.Fatal(err)
 	}
 	title := map[sidecar.HarnessStrength]string{sidecar.HarnessStrengthStrong: "Strong harness", sidecar.HarnessStrengthWeak: "Weak harness"}[run.strength]
 	shown := self.desk.mustRun(ctx, "harness", "show", run.agent.Run().Id().String())
