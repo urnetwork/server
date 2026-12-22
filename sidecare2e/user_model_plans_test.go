@@ -587,6 +587,9 @@ func runUserPlanAgent(t testing.TB, ctx context.Context, app *sdk.Sidecar, devic
 	}
 }
 
+// How a scan names the person's record: its entries of one kind, whose number follows.
+const userPlanRecordSource = "the record's entries of kind "
+
 // What the person's record holds, one body for each kind of entry, as device reads it.
 func userPlanRecord(t testing.TB, ctx context.Context, device *userPlanDevice, vault sidecar.Id) map[string][]byte {
 	t.Helper()
@@ -597,7 +600,7 @@ func userPlanRecord(t testing.TB, ctx context.Context, device *userPlanDevice, v
 	}
 	bodies := map[string][]byte{}
 	for _, entry := range record.Reader().Entries(vault) {
-		name := fmt.Sprintf("the record's entries of kind %d", entry.Kind)
+		name := fmt.Sprintf("%s%d", userPlanRecordSource, entry.Kind)
 		bodies[name] = append(append(bodies[name], entry.Body...), '\n')
 	}
 	if len(bodies) == 0 {
