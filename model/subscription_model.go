@@ -4309,18 +4309,7 @@ func contractParticipantsWithUsageOriginInTx(
 
 	result, err := tx.Query(
 		ctx,
-		`
-			SELECT
-				source_network_id,
-				source_id,
-				destination_network_id,
-				destination_id,
-				payer_network_id,
-				companion_contract_id,
-				stream_id
-			FROM transfer_contract
-			WHERE contract_id = $1
-		`,
+		renderContractIdDays(contractParticipantOwnerSql, contractId),
 		contractId,
 	)
 	server.WithPgResult(result, err, func() {
@@ -4348,14 +4337,30 @@ func contractParticipantsWithUsageOriginInTx(
 	}, usageOriginIsSource)
 }
 
+// A contract's parties, payer and stream, bound to its day
+// (contract_id_day_bound.go).
+var contractParticipantOwnerSql = boundContractIdEqualities(`
+			SELECT
+				source_network_id,
+				source_id,
+				destination_network_id,
+				destination_id,
+				payer_network_id,
+				companion_contract_id,
+				stream_id
+			FROM transfer_contract
+			WHERE contract_id = $1
+		`, "contract_id = $1", 1)
+
 // The retained participants of a contract: its stream's members, read only
-// when the contract has a stream, then its extenders.
-const (
-	contractParticipantStreamSql = `SELECT contract_participant.client_id,contract_participant.network_id
+// when the contract has a stream, then its extenders. Both are bound to the
+// contract's day.
+var (
+	contractParticipantStreamSql = boundContractIdEqualities(`SELECT contract_participant.client_id,contract_participant.network_id
             FROM transfer_contract INNER JOIN contract_participant ON
                 contract_participant.stream_id=transfer_contract.stream_id
-            WHERE transfer_contract.contract_id=$1`
-	contractParticipantExtenderSql = `SELECT client_id,network_id FROM contract_extender WHERE contract_id=$1`
+            WHERE transfer_contract.contract_id=$1`, "transfer_contract.contract_id=$1", 1)
+	contractParticipantExtenderSql = boundContractIdEqualities(`SELECT client_id,network_id FROM contract_extender WHERE contract_id=$1`, "contract_id=$1", 1)
 )
 
 // Reuse only the locked contract's header. Shared stream membership is not
@@ -4363,7 +4368,7 @@ const (
 func contractParticipantsFromOwnerInTx(ctx context.Context, tx server.PgTx, contractId server.Id, owner contractParticipantOwner, usageOriginIsSource *bool) ([]ContractParticipant, server.Id, error) {
 	retained := []ContractParticipant{}
 	read := func(query string) {
-		rows, err := tx.Query(ctx, query, contractId)
+		rows, err := tx.Query(ctx, renderContractIdDays(query, contractId), contractId)
 		server.WithPgResult(rows, err, func() {
 			for rows.Next() {
 				var participant ContractParticipant
@@ -4490,7 +4495,10 @@ func allocateContractParticipantPayouts(
 // The escrows are charged in the funding order (transfer_balance_funding_order.go):
 // a contract that a paid Pro grant and a later grant funded together charges the
 // paid Pro grant first, as admission reserved it first.
-const settlementEscrowReadSql = `
+// The escrow read is bound to the contract's day (contract_id_day_bound.go), as
+// settlementReservationRowsSQL's: its contract id is the outer row's, so
+// without the bound even a custom plan keeps every escrow partition.
+var settlementEscrowReadSql = `
     SELECT
         selected_escrow.balance_id,
         selected_escrow.balance_byte_count,
@@ -4500,7 +4508,7 @@ const settlementEscrowReadSql = `
     CROSS JOIN LATERAL (
         SELECT balance_id, balance_byte_count
         FROM transfer_escrow
-        WHERE contract_id = requested_contract.contract_id
+        WHERE contract_id = requested_contract.contract_id AND ` + contractIdDaysBoundSql("contract_id") + `
         OFFSET 0
     ) AS selected_escrow
     CROSS JOIN LATERAL (
