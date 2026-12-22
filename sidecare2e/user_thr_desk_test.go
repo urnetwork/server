@@ -220,15 +220,6 @@ func thrRow(t testing.TB, review *sidecar.ThreadReview, name string, is func(*si
 	return found, kind
 }
 
-// Whether each of names is an open thread of repository's.
-func thrOpen(t testing.TB, review *sidecar.ThreadReview, repository string, names ...string) bool {
-	t.Helper()
-	return !slices.ContainsFunc(names, func(name string) bool {
-		row, _ := thrBranchRow(t, review, repository, name)
-		return row == nil || row.State != "open" && row.State != "gone unmerged"
-	})
-}
-
 // Drops a thread in an app: the sheet the person reads, then their yes. It answers the sheet.
 func thrDropInApp(t testing.TB, app *sdk.Sidecar, id string) *sidecar.ThreadPreview {
 	t.Helper()
@@ -437,4 +428,32 @@ func (self *thrConsole) choose(ctx context.Context, text string) {
 	for !strings.Contains(row, text) {
 		row = self.step(ctx, userPar12Down)
 	}
+}
+
+// Moves the selection down to the row that reads text and nothing else.
+func (self *thrConsole) chooseRow(ctx context.Context, text string) {
+	self.t.Helper()
+	screen := self.await(ctx, self.t, "the row "+text, func(screen *userPar12Screen) bool {
+		_, at := self.selected(screen)
+		return 0 < at && slices.Contains(self.rows(screen), text)
+	})
+	row, _ := self.selected(screen)
+	for row != text {
+		row = self.step(ctx, userPar12Down)
+	}
+}
+
+// Drops the thread whose row holds text, in the review the pill opens, and waits for the review to come back.
+func (self *thrConsole) drop(ctx context.Context, badge string, text string) {
+	self.t.Helper()
+	self.openReview(ctx, badge)
+	self.choose(ctx, text)
+	self.press(self.t, userPar12Enter)
+	self.chooseRow(ctx, "Drop")
+	self.press(self.t, userPar12Enter)
+	self.chooseRow(ctx, "Confirm drop")
+	self.press(self.t, userPar12Enter)
+	self.await(ctx, self.t, "the review again", func(screen *userPar12Screen) bool {
+		return strings.HasPrefix(screen.rows[1], "Left open · ") && screen.rows[1] != "Left open · "+badge
+	})
 }
