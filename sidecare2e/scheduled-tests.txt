@@ -731,11 +731,17 @@ user stack hosted sidecare2e TestE2eUserMail4Agent tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserAttach7
 user stack default sidecare2e TestE2eUserAttach8 TestE2eUserAttach8Waits
 user stack default sidecare2e TestE2eUserAttach9
+user stack default sidecare2e TestE2eUserThr12
+user stack default sidecare2e TestE2eUserThr13
 user stack default sidecare2e TestE2eUserHstr6 TestE2eUserHstr6LongRun
 user stack default sidecare2e TestE2eUserHstr7 TestE2eUserHstr7Later
 user stack default sidecare2e TestE2eUserHstr8
 user stack default sidecare2e TestE2eUserHstr9
 user stack default sidecare2e TestE2eUserHstr10 TestE2eUserHstr10Limits
+user stack default sidecare2e TestE2eUserThr7
+user stack default sidecare2e TestE2eUserAttach7
+user stack default sidecare2e TestE2eUserAttach8 TestE2eUserAttach8Waits
+user stack default sidecare2e TestE2eUserAttach9
 user stack default sidecare2e TestE2eUserAttach10
 user stack default sidecare2e TestE2eUserAttach11
 user stack default sidecare2e TestE2eUserAttach12
