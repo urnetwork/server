@@ -175,6 +175,7 @@ user stack default sidecare2e TestE2eUserBot14Target
 user stack default sidecare2e TestE2eUserBot14Enclave
 user stack default sidecare2e TestE2eUserBot9
 user stack default sidecare2e TestE2eUserBot9CutAnswers
+user stack default sidecare2e TestE2eUserBot9DeferredTools
 user stack default sidecare2e TestE2eUserBot9Weak
 user stack default sidecare2e TestE2eUserBot10Calendar
 user stack default sidecare2e TestE2eUserBot10Laptop

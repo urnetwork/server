@@ -60,6 +60,9 @@ type cacheStackSettings struct {
 	Priors         []sidecar.ComputePolicyCachePrior
 	BurstCap       time.Duration
 	PolicyLifetime time.Duration
+	// Whether the Messages model reads a deferred tool where a result refers to it, as Anthropic's does, and not where it
+	// is listed (computetest.FakePrefixCacheSettings.DeferredOutsidePrefix).
+	DeferredOutsidePrefix bool
 }
 
 // CACHE-12's and CACHE-15's prices: a write at 1.25 and 2 times the input's, a read at 0.1.
@@ -209,6 +212,7 @@ func (self *cacheStackWorld) extend(t testing.TB, clock *directFixtureClock,
 	apis := map[string]sidecar.InferApiForm{cacheStackMarkedPart: sidecar.InferApiMessages, cacheStackBreakpointPart: sidecar.InferApiResponses}
 	marked := computetest.DefaultFakePrefixCacheSettings(computetest.FakePrefixCacheMessages)
 	marked.Lifetime, marked.LongLifetime = settings.Lifetime, settings.LongLifetime
+	marked.DeferredOutsidePrefix = settings.DeferredOutsidePrefix
 	breakpoints := computetest.DefaultFakePrefixCacheSettings(computetest.FakePrefixCacheResponses)
 	breakpoints.Explicit, breakpoints.Lifetime = true, settings.BreakpointLifetime
 	caches := map[sidecar.InferApiForm]*computetest.FakePrefixCache{}
