@@ -35,8 +35,10 @@ type userToolWorldSettings struct {
 	ComputerCount int
 	// Turns on the network's mail, which a computer behind the desk's receives and
 	// the phone reads.
-	Mail    bool
-	Timeout time.Duration
+	Mail bool
+	// Grants the network's policy has beside its mail's, in the one save: another waits out the minute of a network's saves.
+	MailGrants []string
+	Timeout    time.Duration
 	// Nil takes one exit.
 	Public *userPublicNetSettings
 	// Adjusts the hosted services before they start.
@@ -152,7 +154,7 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 		}
 		computer := self.network.Owner()
 		if settings.Mail {
-			self.mail = openUserToolMail(ctx, t, self.computeLedgerWorld, self.network)
+			self.mail = openUserToolMail(ctx, t, self.computeLedgerWorld, self.network, settings.MailGrants...)
 		}
 		if root == "" {
 			root = userSdkOwnerRoot(self.network.NetworkId, self.network.OwnerUserId)
