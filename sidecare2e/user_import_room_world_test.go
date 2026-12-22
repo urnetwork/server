@@ -30,6 +30,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -125,6 +126,7 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	self := &userImportRoomWorld{settings: settings, markers: filepath.Join(t.TempDir(), "markers"),
 		rooms: map[*enclaveRoom]*userImportRoom{}, names: map[sidecar.Id]string{}}
 	openUserFlHarnessPaths(t)
+	logToolFailures(t)
 	self.newGitHost(t)
 	tool := defaultUserToolWorldSettings()
 	tool.Name, tool.Timeout = settings.Name, settings.Timeout
@@ -149,6 +151,25 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 		if err := self.git.Err(); err != nil {
 			t.Errorf("the git host was asked for what it doesn't serve: %v", err)
 		}
+	})
+}
+
+// Logs why each tool call of the process failed, until the test ends: the harness that made the call is not told.
+func logToolFailures(t testing.TB) {
+	var lock sync.Mutex
+	ended := false
+	mcp.SetTestToolFailed(func(name string, err error) {
+		lock.Lock()
+		defer lock.Unlock()
+		if !ended {
+			t.Logf("%s failed: %v", name, err)
+		}
+	})
+	t.Cleanup(func() {
+		mcp.SetTestToolFailed(nil)
+		lock.Lock()
+		defer lock.Unlock()
+		ended = true
 	})
 }
 
