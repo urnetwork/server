@@ -249,7 +249,7 @@ func (self *tierExpiryWorld) endPaygo(ctx context.Context, network *WorldNetwork
 // promotion does not, whoever may pay is told 30 and 7 days ahead, and at the date what no reserve holds lapses.
 func TestE2eUserTier30(t *testing.T) {
 	requireUserSdkFixture(t)
-	closing := newTierClose(t, "TIER-30", true)
+	closing := newTierWholeClose(t, "TIER-30", true)
 	git := requireTierReserveGit(t)
 	qualification := readTierQualification(t, "TIER-30", "default", 1)
 	marketClock := &tierReserveJobClock{}
@@ -568,8 +568,7 @@ func TestE2eUserTier30(t *testing.T) {
 			t.Fatalf("Sam's store still takes uploads (%v):\n%s", err, printed)
 		}
 		world.download("Sam's laptop", terminal, "download", map[string][]byte{filmPath: film})
-		closing.Screens().Reads("Sam's phone", "the balance", func(context.Context) (string, error) { return phone.app.Compute().Balance() })
-		closing.Screens().Says("Sam's phone", "the balance", fmt.Sprintf(`"state":%q`, sidecar.ComputeAccountStateSuspended), `"storage_delete_time":`)
+		closing.tierAppSays("Sam's phone", "the balance", phone.app.Compute().Balance, fmt.Sprintf(`"state":%q`, sidecar.ComputeAccountStateSuspended), `"storage_delete_time":`)
 		// what each network's devices wrote of their own config
 		ownConfig := map[string]int64{sidecar.QuotaMeterEvs: 1}
 		closing.expect(

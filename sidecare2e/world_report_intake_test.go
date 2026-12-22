@@ -20,10 +20,11 @@
 //	         receiver's checks ask, where main's intake asks the process's resolver (the World's header), so the
 //	         internet sender's reports verify under its zone's key
 //
-// What main gives the intake beside these and the world does not, each closed as main's intake is without it: role
-// mail's notice check at api on the same bearer (main's platformNoticeFiler), so no role mail files a notice; and
-// SMTP-M9-15's join and SMTP-M9-16's ladder over the X-UR-Ref keys (main's report_join.go), which the feedback-loop
-// fixture opts into for the private Internet MX. Without that fixture, ARF reports and role mail are unattributed.
+// What main gives the intake beside these is a world's own choice, each closed as main's intake is without it: role
+// mail's notice check at api on the same bearer (main's platformNoticeFiler), under WorldSettings.roleMailNotices,
+// without which no role mail files a notice; and SMTP-M9-15's join and SMTP-M9-16's ladder over the X-UR-Ref keys
+// (main's report_join.go), which the feedback-loop fixture opts into for the private Internet MX. Without that fixture,
+// ARF reports and role mail are unattributed.
 //
 // Every intake of the world's counts its answers by outcome (World.PlatformReportOutcomes), what a report case
 // reconciles its deliveries against.
@@ -31,6 +32,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -180,14 +182,83 @@ func (self *World) platformReportIntake(ctx context.Context, mxEdge *mxedgeservi
 	if err != nil {
 		return nil, nil, fmt.Errorf("the platform intake: %w", err)
 	}
-	return &worldPlatformIntake{intake: intake, root: worldReportName(settings.Root), outcomes: self.reportOutcomes}, groups, nil
+	platform := &worldPlatformIntake{intake: intake, root: worldReportName(settings.Root), outcomes: self.reportOutcomes}
+	if self.settings.roleMailNotices {
+		gate, err := server.NewAbuseNoticeGateClient(&server.AbuseNoticeGateClientArgs{
+			ApiUrl:     self.apiOrigin(),
+			Bearer:     self.bearer(server.InternalGateCallerMxedgePlatform),
+			HttpClient: self.apiClient(),
+		})
+		if err != nil {
+			return nil, nil, fmt.Errorf("the platform intake's notice gate: %w", err)
+		}
+		platform.notices = &worldNoticeFiler{
+			gate:            gate,
+			verifier:        smtpedgeservice.NewSmtpDkimVerifier(settings, deps.Txt, nil, host.Clock),
+			headerByteCount: settings.ReportHeaderByteCount,
+			root:            platform.root,
+		}
+	}
+	return platform, groups, nil
 }
 
-// The intake as the platform listener reaches it, as main's platformReportIntake with no notice check: role mail the
-// intake could not make a case of is unread, which the listener answers with plan-ABUSE-auto-reply's 550 when every
-// recipient's ends so, and everything else it finished with is taken. Safe for concurrent use, as the intake is.
+// Role mail's notice check at api, as main's platformNoticeFiler makes it: the DKIM verdicts on the message's own header
+// block, and nothing else of it, on the platform listener's bearer. main also keeps a message's answer for its next
+// recipient; the world's role mail names one.
+type worldNoticeFiler struct {
+	gate            *server.AbuseNoticeGateClient
+	verifier        *smtpedgeservice.SmtpDkimVerifier
+	headerByteCount int
+	// <root>, lowercased
+	root string
+}
+
+// Whether api filed the mail to localPart as a notice. An error is a check that could not finish or api not filing now.
+func (self *worldNoticeFiler) file(ctx context.Context, localPart string, raw []byte) (bool, error) {
+	if self == nil {
+		return false, nil
+	}
+	end := bytes.Index(raw[:min(len(raw), self.headerByteCount)], []byte("\r\n\r\n"))
+	if end < 0 {
+		return false, nil
+	}
+	bodyHash, err := self.verifier.NewBodyHash(raw[:end+4])
+	if err != nil {
+		return false, nil
+	}
+	bodyHash.Write(raw)
+	results, err := self.verifier.Verify(ctx, bodyHash)
+	if err != nil {
+		return false, err
+	}
+	format := self.gate.Format()
+	signatures := []*server.AbuseNoticeGateSignature{}
+	mayPage := false
+	for _, result := range results[:min(len(results), format.SignatureMaxCount)] {
+		signature := &server.AbuseNoticeGateSignature{Domain: result.Domain, Result: result.Result}
+		if !format.DomainValid(signature.Domain) {
+			signature.Domain = ""
+		}
+		mayPage = mayPage || signature.Result == server.AbuseNoticeDkimResultPass || signature.Result == server.AbuseNoticeDkimResultTempError
+		signatures = append(signatures, signature)
+	}
+	if !mayPage {
+		return false, nil
+	}
+	result, err := self.gate.FileNotice(ctx, &server.AbuseNoticeGateArgs{RecipientLocalPart: localPart, Root: self.root, Signatures: signatures})
+	if err != nil {
+		return false, fmt.Errorf("report intake: a role mail's notice was not judged: %w", err)
+	}
+	return result.Notice, nil
+}
+
+// The intake as the platform listener reaches it, as main's platformReportIntake: role mail the intake could not make a
+// case of, and api did not file as a notice, is unread, which the listener answers with plan-ABUSE-auto-reply's 550 when
+// every recipient's ends so, and everything else it finished with is taken. Safe for concurrent use, as the intake is.
 type worldPlatformIntake struct {
 	intake *smtpedgeservice.SmtpReportIntake
+	// nil where the world files no notices
+	notices *worldNoticeFiler
 	// <root>, lowercased, whose abuse@ and postmaster@ are role mail
 	root     string
 	outcomes *worldReportOutcomes
@@ -209,7 +280,15 @@ func (self *worldPlatformIntake) Accept(ctx context.Context, message *mxedgeserv
 	self.outcomes.add(outcome)
 	local, domain, ok := strings.Cut(strings.ToLower(message.Recipient), "@")
 	role := ok && (local == "abuse" || local == "postmaster") && strings.TrimSuffix(domain, ".") == self.root
-	if role && outcome != smtpedgeservice.SmtpReportOutcomeCase {
+	if !role {
+		return mxedgeservice.PlatformOutcomeTaken, nil
+	}
+	notice, err := self.notices.file(ctx, local, message.Raw)
+	if err != nil {
+		self.outcomes.add(worldReportOutcomeFailed)
+		return 0, err
+	}
+	if outcome != smtpedgeservice.SmtpReportOutcomeCase && !notice {
 		return mxedgeservice.PlatformOutcomeUnread, nil
 	}
 	return mxedgeservice.PlatformOutcomeTaken, nil

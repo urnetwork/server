@@ -1,0 +1,15 @@
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && !(linux && sidecar_native_s5)
+
+package sidecare2e
+
+import "testing"
+
+func runUserFind1(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
+
+func runUserFind2(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
+
+func runUserFind2Lies(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
+
+func runUserFind3(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
+
+func runUserFind4(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
