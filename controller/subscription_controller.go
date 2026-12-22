@@ -3960,11 +3960,11 @@ func CreateSolanaPaymentIntent(
 
 	// a plan that renews would charge for the days this one pays for
 	// (crypto_pay_running_plan.go)
-	if refusal := oneTimePlanRefusal(clientSession.Ctx, clientSession.ByJwt.NetworkId); refusal != "" {
+	if refusal := oneTimePlanRefusal(clientSession.Ctx, clientSession.ByJwt.NetworkId); refusal != nil {
 		return &SolanaPaymentIntentResult{
 			Error: &SolanaPaymentIntentError{
-				Code:    PurchaseErrorCodeAlreadySubscribed,
-				Message: refusal,
+				Code:    refusal.Code,
+				Message: refusal.Message,
 			},
 		}, nil
 	}

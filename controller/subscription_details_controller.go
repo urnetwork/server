@@ -503,10 +503,12 @@ func boolPtr(b bool) *bool {
 
 // Carries the raw fields used by billing views and deletion discovery.
 type stripeCustomerSubscription struct {
-	Id                string            `json:"id"`
-	Status            string            `json:"status"`
-	CancelAtPeriodEnd bool              `json:"cancel_at_period_end"`
-	Metadata          map[string]string `json:"metadata"`
+	Id                string `json:"id"`
+	Status            string `json:"status"`
+	CancelAtPeriodEnd bool   `json:"cancel_at_period_end"`
+	// when it is canceled for a date, unix seconds; 0 for none
+	CancelAt int64             `json:"cancel_at"`
+	Metadata map[string]string `json:"metadata"`
 	// the customer Stripe bills it to: an id, or the object when expanded
 	Customer json.RawMessage `json:"customer,omitempty"`
 	// the card it charges: an id, or the object when expanded; null for none
@@ -688,6 +690,10 @@ func stripeListCustomerSubscriptions(ctx context.Context, customerId string) ([]
 	return subs, nil
 }
 
+// stripeSubscriptionFromInvoice's error for an invoice Stripe has that billed
+// no subscription.
+var errStripeInvoiceNoSubscription = errors.New("the invoice has no subscription")
+
 // stripeSubscriptionFromInvoice resolves the subscription an invoice billed
 // (the renewal's transaction id is the invoice id). Its customer is the
 // invoice's: an invoice whose subscription names another customer is an
@@ -708,7 +714,7 @@ func stripeSubscriptionFromInvoice(ctx context.Context, invoiceId string) (*stri
 		return nil, fmt.Errorf("invoice %s: %w", invoiceId, err)
 	}
 	if invoice.Subscription == nil || invoice.Subscription.Id == "" {
-		return nil, fmt.Errorf("invoice %s has no subscription", invoiceId)
+		return nil, fmt.Errorf("invoice %s: %w", invoiceId, errStripeInvoiceNoSubscription)
 	}
 	invoiceCustomerId := stripeIdFromRaw(invoice.Customer)
 	switch subCustomerId := stripeIdFromRaw(invoice.Subscription.Customer); {

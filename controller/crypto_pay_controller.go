@@ -862,8 +862,8 @@ func CreateCryptoPaymentIntent(
 		// a plan that renews would charge for the days this one pays for: no
 		// invoice, and an open one is not handed out again
 		// (crypto_pay_running_plan.go)
-		if refusal := oneTimePlanRefusal(clientSession.Ctx, networkId); refusal != "" {
-			return cryptoIntentError(PurchaseErrorCodeAlreadySubscribed, refusal), nil
+		if refusal := oneTimePlanRefusal(clientSession.Ctx, networkId); refusal != nil {
+			return cryptoIntentError(refusal.Code, refusal.Message), nil
 		}
 		// the price comes from pro.yml, keyed by the plan and the caller's
 		// regional tier. Neither is ever taken from the client: the tier is
@@ -1608,8 +1608,8 @@ func CryptoPaymentRequote(
 		// no payment is seen yet: a plan that renews since the invoice was
 		// made refuses a new amount, as it refuses a new invoice. A payment of
 		// the amount already given is still credited
-		if refusal := oneTimePlanRefusal(ctx, *intent.NetworkId); refusal != "" {
-			return cryptoIntentError(PurchaseErrorCodeAlreadySubscribed, refusal), nil
+		if refusal := oneTimePlanRefusal(ctx, *intent.NetworkId); refusal != nil {
+			return cryptoIntentError(refusal.Code, refusal.Message), nil
 		}
 	}
 	if !cryptoAssetEnabled(config, intent.Asset) {

@@ -234,9 +234,9 @@ Refusals, in the order they are checked:
 | `guest_sign_in_required` | plans only: the network has no sign-in method |
 | `offer_unavailable` | `yearly_onboarding` while the welcome offer is not redeemable |
 | `rate_limited` | more than 10 intents a minute for this network (shared with `/solana/payment-intent`) |
-| `already_subscribed` | plans only: another Pro plan of the network renews (a card, App Store or Google Play subscription, or a plan paid with Gamma), so both would be paid for the same days. Nothing is made, and an open invoice is not returned again. Not refused beside a plan that charges nothing again: canceled for the end of its period, its renewal failed and being retried, Gamma with its renewal off, a coin plan, a gift, a manual grant. A store that can't be asked while its plan runs counts as renewing |
+| `already_subscribed` | plans only: another Pro plan of the network renews (a card, App Store or Google Play subscription, or a plan paid with Gamma), so both would be paid for the same days. Nothing is made, and an open invoice is not returned again. A free trial that isn't canceled renews. The message says where to cancel. Not refused beside a plan that charges nothing again: a plan or a trial canceled for the end of its period, its renewal failed and being retried, Gamma with its renewal off, a coin plan, a gift, a manual grant. Data packs and gifts are never refused for it |
 | `asset_unavailable` | the coin cannot be quoted now: fewer than two fresh rates, rates more than 3% apart, the scanner or its source lagging (such a coin is in `unavailable_assets`, not `assets`), the address pool empty, too many open invoices |
-| `start_failed` | a database failure; a retry may work |
+| `start_failed` | a database failure, or (plans only) the store of the network's running plan could not say whether it renews; a retry may work |
 
 An open invoice of this network for the same asset, item and delivery (not credited, not expired, nothing in
 review) is returned again, with the same address and quote and a new `status_token` (every token handed out stays
@@ -429,8 +429,9 @@ it has one and that token is the one the invoice was made with.
 
 - Allowed only while nothing was received (`pending` or `expired`) and the invoice is not closed; otherwise
   `invalid_request`. An unknown invoice or token is `invalid_request`.
-- A plan's invoice whose network has another plan that renews is `already_subscribed`, as a new invoice is. Its status
-  answers as before, and a payment of the amount already given is credited.
+- A plan's invoice whose network has another plan that renews is `already_subscribed`, as a new invoice is, and
+  `start_failed` while that plan's store can't be asked. Its status answers as before, and a payment of the amount
+  already given is credited.
 - Every coin but USDC: a new rate, amount and expiry for the **same address**; the old quote is kept in the
   history. A coin that cannot be quoted now is `asset_unavailable`: the same refusal, from the same cached decision,
   as a new invoice's, and the coin is in `unavailable_assets` of `/pay/crypto/assets` meanwhile.
