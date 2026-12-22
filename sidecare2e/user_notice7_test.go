@@ -491,6 +491,9 @@ func TestE2eUserNotice7(t *testing.T) {
 		ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)
 		defer cancel()
 
+		// each sign-in is a session of its own, so that a change can end the others and keep the one it was made in
+		defer session.Testing_SetSessionCreationEnabled(true)()
+
 		// 1. Cleo has a network of her own beside the Team, Ana's own network is the Team, and Uri knows none of them.
 		team := world.newTeam(ctx, t, "notice-fields", 0)
 		ana, ben := team.ana, team.ben

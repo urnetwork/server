@@ -953,7 +953,7 @@ func TestE2eUserHuman7Presence(t *testing.T) {
 			t.Fatalf("the laptop's agent made %d model calls, want 3", len(calls))
 		}
 		if answer := userHumanLastMessage(t, calls[2]); !strings.Contains(answer, refusal) {
-			t.Fatalf("a device with no presence check told its agent %s", answer)
+			t.Fatalf("a device with no presence check told its agent %s; %s", answer, userHumanDeviceFacts(t, laptop, dana.phone.app.Core(), laptopName, calls[2]))
 		}
 
 		// so is Codex, attached to the laptop's ur over MCP, and as nothing it should send again
@@ -969,6 +969,30 @@ func TestE2eUserHuman7Presence(t *testing.T) {
 		}
 		stock.pass()
 	})
+}
+
+// What the laptop's own verified log says of the phone, for a failure that turns on it: whether it stands and may
+// approve, its presence keys, and whether the names of the newest head reached the laptop's run.
+func userHumanDeviceFacts(t testing.TB, laptop *sidecar.Sidecar, phone *sidecar.Sidecar, laptopName string, call *computetest.ScriptedCall) string {
+	t.Helper()
+	phoneId, client := phone.Identity().SidecarId, laptop.ConfigFollower().Client()
+	if client == nil {
+		return "the laptop's configuration does not stand"
+	}
+	state := client.State()
+	acl, err := state.Acl()
+	if err != nil {
+		return "the laptop's policy does not read: " + err.Error()
+	}
+	request, err := json.Marshal(call.Request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := state.SidecarRow(phoneId)
+	return fmt.Sprintf("the laptop at %d, base %d head %d, fork %v: phone admitted %t capable %t consented %t capabilities %d ephemeral %t not after %d; "+
+		"%d presence keys; the run names the laptop %t",
+		state.Pin().GetVersion(), state.Base().GetFoldedThrough(), state.Base().GetConfigVersion(), client.Fork(), row != nil, acl.ApprovalCapable(phoneId),
+		acl.Consented(phoneId), row.GetCapabilities(), row.GetEphemeral(), row.GetNotAfter(), len(state.LiveKeys(phoneId)), strings.Contains(string(request), laptopName))
 }
 
 // What Needs you and the run's card read about the agent.

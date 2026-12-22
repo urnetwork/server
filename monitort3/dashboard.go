@@ -111,27 +111,32 @@ func (self *T3Dashboard) Panels() []*T3DashboardPanel {
 	return slices.Clone(self.panels)
 }
 
-// nil when, at a time past the series' start, each panel shows exactly the samples want gives its id, and want names
-// every panel. series are a MetricsHistory's, sampled each interval.
-func (self *T3Dashboard) Check(ctx context.Context, series []*sidecartest.PromtoolSeries, interval time.Duration, at time.Duration, want map[int][]*sidecartest.PromtoolSample) error {
+// The promtool test file that passes when, at a time past the series' start, each panel shows exactly the samples want
+// gives its id, and want names every panel. series are a MetricsHistory's, sampled each interval.
+func (self *T3Dashboard) TestFile(series []*sidecartest.PromtoolSeries, interval time.Duration, at time.Duration, want map[int][]*sidecartest.PromtoolSample) ([]byte, error) {
 	expressions := []*sidecartest.PromtoolExpression{}
 	for _, panel := range self.panels {
 		samples, ok := want[panel.Id]
 		if !ok {
-			return fmt.Errorf("%w: nothing is said of panel %d", ErrT3DashboardPanels, panel.Id)
+			return nil, fmt.Errorf("%w: nothing is said of panel %d", ErrT3DashboardPanels, panel.Id)
 		}
 		expressions = append(expressions, &sidecartest.PromtoolExpression{Expr: panel.Expr, EvalTime: sidecartest.PromtoolDuration(at), Samples: samples})
 	}
 	if len(want) != len(self.panels) {
-		return fmt.Errorf("%w: %d are expected of %d", ErrT3DashboardPanels, len(want), len(self.panels))
+		return nil, fmt.Errorf("%w: %d are expected of %d", ErrT3DashboardPanels, len(want), len(self.panels))
+	}
+	return json.Marshal(sidecartest.NewPromtoolTestFile(interval, series, expressions...))
+}
+
+// nil when the pinned promtool passes TestFile's.
+func (self *T3Dashboard) Check(ctx context.Context, series []*sidecartest.PromtoolSeries, interval time.Duration, at time.Duration, want map[int][]*sidecartest.PromtoolSample) error {
+	encoded, err := self.TestFile(series, interval, at, want)
+	if err != nil {
+		return err
 	}
 	version, err := exec.CommandContext(ctx, self.settings.Promtool, "--version").CombinedOutput()
 	if err != nil || !strings.HasPrefix(string(version), "promtool, version "+self.settings.PromtoolVersion+" ") {
 		return fmt.Errorf("%w: %s names %q", ErrT3DashboardPromtool, T3PromtoolVariable, self.settings.Promtool)
-	}
-	encoded, err := json.Marshal(sidecartest.NewPromtoolTestFile(interval, series, expressions...))
-	if err != nil {
-		return err
 	}
 	folder, err := os.MkdirTemp("", "t3-dashboard-")
 	if err != nil {

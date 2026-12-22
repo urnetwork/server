@@ -119,6 +119,7 @@ type safeDesk struct {
 	model         *computetest.ScriptedModel
 	check         *safeDeskCheck
 	release       *computetest.FakeComputePolicy
+	signed        *computetest.FakeSignedPolicy
 	policy        *computetest.FakePolicyDevice
 	// every device's copy of the policy, the laptop's first
 	policies []*computetest.FakePolicyDevice
@@ -136,6 +137,8 @@ type safeDesk struct {
 	// what the network's ACL document was saved with
 	compute string
 	grants  []string
+	// safeDeskArgs.Device, for a computer enrolled later
+	device func(name string, settings *sidecar.SidecarSettings)
 	// safeDeskArgs.Methods
 	methods func(running *sidecar.Sidecar) []*sidecar.DaemonMethod
 }
@@ -221,7 +224,7 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 			args.Opened(ctx, t, world)
 		}
 		desk := &safeDesk{settings: settings, world: world, model: model, outside: newWorldOutside(t, nil), limitsClock: newSafeDeskClock(),
-			compute: args.Compute, grants: args.Grants, atTerminal: map[sidecar.Id]bool{}}
+			compute: args.Compute, grants: args.Grants, device: args.Device, atTerminal: map[sidecar.Id]bool{}}
 		desk.enroll(ctx, t, args, space)
 		defer desk.phone.close(t)
 		desk.installPolicy(t, args.Policy)
@@ -329,7 +332,7 @@ func (self *safeDesk) installPolicy(t testing.TB, change func(policy *sidecar.Co
 	if err != nil {
 		t.Fatal(err)
 	}
-	self.release = release
+	self.release, self.signed = release, signed
 	for _, core := range []*sidecar.Sidecar{self.laptop.Sidecar(), self.spare.Sidecar(), self.phone.app.Core()} {
 		device, err := release.NewDevice(&computetest.FakePolicyDeviceArgs{Release: signed})
 		if err != nil {

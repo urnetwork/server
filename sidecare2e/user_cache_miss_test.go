@@ -73,7 +73,13 @@ func cache19Label(miss *sidecar.InferCacheMiss) string {
 // or a provider's miss; the labels stay in the run's own record and on its usage, and reach no server and no charge.
 func TestE2eUserCache19(t *testing.T) {
 	qualification := cacheQualificationFor(t, "CACHE-19")
-	executable := buildUserGatewayUr(t)
+	closing := qualification.close(t, &cacheRunChecks{
+		once:   "the case holds the app's usages and labels to the seller's calls and to the signed run's, one for one",
+		money:  "the case holds one charge for each call the seller served and the balance to their sum, to the nano-USD (checkLedger)",
+		record: "Dana's phone verifies the run's signed entries and reads the same labels from them (openRecord)",
+	})
+	closing.settings.Privacy.UnshownKindReasons["cache summary"] = "a run that ends beside a summary call never puts that summary in place; the case finds the one it did in the app and in the next call"
+	executable := cache21DeskUr(t)
 	path := &cache19Path{}
 	runCacheTeeCase(t, executable, &cacheTeeArgs{
 		agent: "dana-inventory", lifetime: cache19Lifetime,
@@ -172,7 +178,7 @@ func TestE2eUserCache19(t *testing.T) {
 			t.Fatalf("the run compacted %d times", len(compactions))
 		}
 		served := run()
-		title, _, _ := strings.Cut(compactions[0].Summary, " ledger holds")
+		title := cacheTeeSummaryTitle(compactions[0])
 		compacted := slices.IndexFunc(served, func(call *cacheTeeServedCall) bool { return strings.Contains(call.request.text(1), title) })
 		if compacted < 0 || want[compacted] != "" {
 			t.Fatalf("the compaction took effect at call %d", compacted+1)
@@ -219,8 +225,8 @@ func TestE2eUserCache19(t *testing.T) {
 		// compaction's branch copies the turns it keeps (§7.4), each the same message again and no new call.
 		recorded, seen := []string{}, map[string]bool{}
 		for _, node := range self.openRecord(ctx).Nodes {
-			if node.Body == nil {
-				t.Fatal("an entry of the signed run is away")
+			if node.Body == nil || node.Invalid != nil || node.State != sidecar.RecordEntryLive {
+				t.Fatalf("an entry of the signed run is away or does not verify: %v", node.Invalid)
 			}
 			entry := &struct {
 				Message json.RawMessage `json:"message"`
@@ -245,8 +251,10 @@ func TestE2eUserCache19(t *testing.T) {
 		self.checkCache19Charges(ctx)
 		self.checkPrivacy()
 		t.Logf("%d calls labeled %v", calls, labels)
+		closing.Screens().Says(cache21DeskLaptop, cache21DeskView, title)
+		closing.Screens().Says(cache21DeskLaptop, cacheRunTerminal, "cache miss: provider miss, ")
+		closing.finish(ctx, t)
 	})
-	qualification.report(t)
 }
 
 // The call whose label is text.
