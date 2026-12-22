@@ -203,6 +203,17 @@ func (self *userImportRoomWorld) egressOf(ctx context.Context, room *userImportR
 	return read.File.Egress, nil
 }
 
+// Applies to a room the egress mode its sponsor holds for it, as its daemon does before it serves: until then the
+// product answers no file to an enclave's harness, since it can't say what the file could reach (DESIGN-COMPUTE 7.8).
+func (self *userImportRoomWorld) applyEgress(ctx context.Context, t testing.TB, room *userImportRoom) {
+	t.Helper()
+	mode, err := self.egressOf(ctx, room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	(&par15RoomEdge{}).installMode(ctx, t, room.room.guest.Sidecar(), sidecar.EnclaveEgressMode(mode))
+}
+
 // Has the import fetch a page as its harness's shell does.
 func (self *userImportRoomWay) fetch(ctx context.Context, target string) (string, error) {
 	return self.room.exec(ctx, map[string]string{"HTTPS_PROXY": self.address, "https_proxy": self.address, "CURL_CA_BUNDLE": self.ca},
@@ -273,6 +284,8 @@ func (self *userImportRoomWorld) RestoreImport(ctx context.Context, target sidec
 		next.claim, next.target = prior.claim, target
 		next.install, next.trust, next.pack = prior.install, prior.trust, prior.pack
 		next.archive, next.snapshot, next.seal = prior.archive, prior.snapshot, prior.seal
+		// what is observed of it from here on, a start the owner undoes included
+		next.revision = sidecar.NewId()
 	}()
 	// the owner compares what is there with what Dana's import was installed with, and nothing of another starts
 	if found := sidecar.ProgramSha256(sha256.Sum256(next.archive)); found != snapshot {

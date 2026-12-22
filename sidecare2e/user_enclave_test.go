@@ -1,12 +1,15 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// ENC-5, an indexer in my own cloud: Sam's phone and his laptop's daemon each run the real wizard over the real Google
+// Cloud and AWS adapters against the fake clouds (user_enclave_cloud_world_test.go). The live legs need test accounts of
+// both clouds and are not run here.
 
 package sidecare2e
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -14,574 +17,559 @@ import (
 	"testing"
 	"time"
 
-	"github.com/urnetwork/server/model"
-	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
-	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// The real one-use network invite and the anchor carried in the fixture's
-// startup data. Cloud credentials travel through a separate TLS connection.
-type cloudIndexerFixtureInvite struct {
-	AuthKey string                       `json:"invite"`
-	Anchor  *sidecar.SidecarEnrollAnchor `json:"anchor"`
-}
+// How long one step of the journey may take: a create polls every five seconds while it waits for Sam.
+const userEnc5StepTimeout = 90 * time.Second
 
-// Exercises ENC-5's hosted bootstrap and teardown. The fixture supplies cloud
-// calls and startup metadata for the pending CloudSetup and cloud boot paths.
-// The guest takes an ordinary indexer designation.
-func TestE2eUserEnc5FakeCloudEnrollmentBoundary(t *testing.T) {
-	runCloudIndexerFixture(t, false)
-}
-
-// ENC-5 exercises both private provider lifecycles and the admitted guest's
-// production EVS mirror. Reopening the guest verifies the retained signed
-// snapshot before its next sync.
+// Sam builds, runs and deletes an indexer in each of his clouds from each of his devices.
 func TestE2eUserEnc5(t *testing.T) {
-	runCloudIndexerFixture(t, true)
-}
-
-func runCloudIndexerFixture(t *testing.T, checkMirror bool) {
-	t.Helper()
+	requireUserSdkFixture(t)
+	stock := readUserParStockOn(t, "TestE2eUserEnc5", "fake-clouds")
+	defer stock.report(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world := newComputeLedgerWorld(t)
+		world, space := newUserSdkWorld(t)
 		defer world.Close()
-		ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)
+		defer space.Close()
+		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
-		capture := world.T3().Net().Capture()
-		api := world.T3().Api()
-		api.SetApiHook(func(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
-			if body := request.Body; body != nil {
-				data, err := io.ReadAll(body)
-				body.Close()
-				if err != nil {
-					return nil, err
-				}
-				request.Body = io.NopCloser(bytes.NewReader(data))
-				capture.Add(sidecartest.PrivacyClassHandler, request.URL.Path, data)
-			}
-			for _, values := range request.Header {
-				for _, value := range values {
-					capture.Add(sidecartest.PrivacyClassHandler, request.URL.Path, []byte(value))
-				}
-			}
-			return serve()
+		sam := newUserEnc5Sam(ctx, t, world, space, "sam", false, nil)
+		laptop := sam.openLaptop(ctx, t)
+		phone := sam.openPhone(ctx, t, nil)
+		defer func() { phone.phone.close(t) }()
+
+		sam.requireNothingBeforeCreate(ctx, t, phone, laptop)
+
+		// one stack on each cloud from each device
+		phoneGoogle, laptopAws := sam.buildPair(ctx, t, phone, sidecar.CloudGcp, laptop, sidecar.CloudAws)
+		phoneAws, laptopGoogle := sam.buildPair(ctx, t, phone, sidecar.CloudAws, laptop, sidecar.CloudGcp)
+		all := []*userEnc5Machine{phoneGoogle, laptopAws, phoneAws, laptopGoogle}
+		sam.requireClosedMachines(t, all)
+		sam.requireNoAgentTool(ctx, t)
+
+		for _, machine := range []*userEnc5Machine{phoneGoogle, laptopAws} {
+			machine.stopResizeStart(ctx, t)
+		}
+		phoneGoogle.requireKeyKeepsTo(ctx, t, laptopGoogle)
+		laptopAws.requireKeyKeepsTo(ctx, t, phoneAws)
+
+		// the phone lets go of its own AWS machine, which the laptop cannot sign in to
+		phoneAws.delete(ctx, t, phone)
+
+		sam.requireSignInHere(ctx, t, laptop, phoneGoogle, phone, laptopGoogle)
+		laptop.revoke(ctx, t, phone.core.Identity().SidecarId)
+		sam.awaitProviders(ctx, t, phoneGoogle, 1)
+		if resource := laptop.requireState(ctx, t, phoneGoogle.stack, "running"); resource.SidecarId.String() != phoneGoogle.vm.id.String() {
+			t.Fatalf("the laptop lost the machine as the phone was removed: %+v", resource)
+		}
+
+		sam.requireCloudStops(ctx, t, laptop, phoneGoogle, laptopAws)
+		sam.requireQuotaRefusesSecond(ctx, t, laptop, phoneGoogle)
+
+		for _, machine := range []*userEnc5Machine{phoneGoogle, laptopGoogle, laptopAws} {
+			machine.delete(ctx, t, laptop)
+		}
+		if left := sam.gcp.Resources(); len(left) != 0 {
+			t.Errorf("Google Cloud still holds %v after Sam deleted every machine", left)
+		}
+		// a stack whose record is gone is refused before any page opens
+		opened := laptop.browser.count()
+		laptop.refused(ctx, t, "sign in to a deleted machine", sidecar.CloudCodeUnknownStack, func(setup *sdk.SidecarCloudSetup, callback sdk.SidecarResultCallback) {
+			setup.SignInTo(phoneGoogle.stack, callback)
 		})
-		defer api.SetApiHook(nil)
-		for _, offer := range []struct {
-			cloud   string
-			monthly int64
-		}{
-			{cloud: "gcp", monthly: 21_000_000_000},
-			{cloud: "aws", monthly: 28_000_000_000},
-		} {
-			cloud := newCloudIndexerFixture(t, offer.cloud, offer.monthly, capture)
-			exerciseCloudIndexerFixture(ctx, t, world, cloud, checkMirror)
+		if laptop.browser.count() != opened {
+			t.Error("a deleted machine's sign-in opened the browser")
 		}
-		if capture.ItemCount(sidecartest.PrivacyClassHandler) == 0 || capture.ItemCount(sidecartest.PrivacyClassLog) == 0 {
-			t.Fatal("the cloud credential scan has no captured API requests or device logs")
-		}
-		for _, finding := range capture.Scan() {
-			if strings.HasPrefix(finding.Needle, "cloud credential ") {
-				t.Errorf("a fixture credential reached %s", finding.Class)
-			}
-		}
+		sam.requirePrivate(t, phone, laptop)
+		stock.completed = true
 	})
 }
 
-// Starts Sam's two real member devices, provisions a fixture VM, has the
-// guest spend its invite, and compares its serial output before approval.
-func exerciseCloudIndexerFixture(ctx context.Context, t testing.TB, world *computeLedgerWorld, cloud *cloudIndexerFixture, checkMirror bool) {
+// A machine Sam made, and the device he made it from.
+type userEnc5Machine struct {
+	sam    *userEnc5Sam
+	cloud  string
+	maker  *userEnc5Device
+	stack  *sdk.Id
+	id     sidecar.Id
+	planId *sdk.Id
+	create *userEnc5Create
+	vm     *userEnc5Vm
+	// what its record names in the cloud, read once it runs
+	resources *sidecar.CloudStackResources
+	// the devices that can read its VM
+	readers []*userEnc5Device
+}
+
+// Clouds, the sign-in and the plan make and bill nothing, a project outside the sign-in and a selection after its lapse
+// are refused, and neither leaves a credential.
+func (self *userEnc5Sam) requireNothingBeforeCreate(ctx context.Context, t testing.TB, devices ...*userEnc5Device) {
 	t.Helper()
-	person, err := world.NewPerson(ctx, "sam-"+cloud.cloud)
-	if err != nil {
-		t.Fatal(err)
-	}
-	network, err := world.T3().AddNetworkOf(ctx, &sidecart3.T3NetworkOf{
-		Name: person.Name, NetworkId: person.PersonalNetworkId, OwnerUserId: person.UserId,
-		OwnerMemberId: sidecar.Id(person.UserId), Root: person.PersonalRoot,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	devices, err := network.AddSidecars(ctx, 2, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	phone, laptop := devices[0], devices[1]
-	if err := network.Bootstrap(ctx, phone); err != nil {
-		t.Fatal(err)
-	}
-	if err := network.Admit(ctx, devices[1:]); err != nil {
-		t.Fatal(err)
-	}
-	world.awaitApiProjection(ctx, laptop)
-	client := world.client(laptop)
-	before, err := client.Balance(ctx)
-	if err != nil || before == nil || before.BalanceNanoUsd != 0 || before.HeldNanoUsd != 0 {
-		t.Fatalf("initial compute balance: %+v, %v", before, err)
-	}
-	plan := cloud.request(ctx, t, cloud.setupToken, cloudIndexerFixtureRequest{Action: "plan"}, http.StatusOK)
-	if plan.Cloud != cloud.cloud || plan.MonthlyNanoUsd != cloud.monthlyNanoUsd || plan.Resource != nil {
-		t.Fatalf("%s's read-only plan: %+v", cloud.cloud, plan)
-	}
-	if count, present := cloud.resources(); count != 0 || present {
-		t.Fatalf("%s made resources during planning", cloud.cloud)
-	}
-	phoneCore := phone.Sidecar()
-	anchor, err := phoneCore.Anchor()
-	if err != nil || anchor == nil {
-		t.Fatalf("read Sam's enrolled network anchor: %v", err)
-	}
-	pin := phone.Follower().Client().Pin()
-	status, response, err := world.T3().Api().Call(ctx, http.MethodPost, "/network/auth-keys", person.PersonalRoot, &model.CreateAuthKeyArgs{
-		DurationSeconds: int64((5 * time.Minute) / time.Second), MaxUses: 1,
-	})
-	var invite model.CreateAuthKeyResult
-	if err != nil || status != http.StatusOK || json.Unmarshal(response, &invite) != nil || invite.AuthKey == "" || invite.Error != nil {
-		t.Fatalf("create the one-use invite: HTTP %d, %v", status, err)
-	}
-	startup, err := json.Marshal(cloudIndexerFixtureInvite{
-		AuthKey: invite.AuthKey,
-		Anchor:  &sidecar.SidecarEnrollAnchor{GenesisSha256: anchor.GenesisSha256, HeadVersion: pin.GetVersion(), HeadChain: pin.GetChain()},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	world.T3().Net().Capture().Add(sidecartest.PrivacyClassHandler, "cloud guest startup", startup)
-	stackId := "sam-" + cloud.cloud + "-indexer"
-	create := cloudIndexerFixtureRequest{Action: "create", StackId: stackId, Size: "fixture-small", Startup: startup}
-	cloud.request(ctx, t, cloud.setupToken, create, http.StatusServiceUnavailable)
-	created := cloud.request(ctx, t, cloud.setupToken, create, http.StatusOK).Resource
-	if count, present := cloud.resources(); count != 1 || !present || created == nil || created.State != "running" ||
-		created.VmId == "" || created.DiskId == "" || created.NetworkId == "" || created.InboundRules != 0 || created.BilledSeconds != 0 {
-		t.Fatalf("%s's resumed create: %d applied creates, resource %+v", cloud.cloud, count, created)
-	}
-	trace := cloud.history()
-	wantTrace := []cloudIndexerFixtureCall{
-		{action: "plan", status: http.StatusOK},
-		{action: "create", stackId: stackId, status: http.StatusServiceUnavailable},
-		{action: "create", stackId: stackId, status: http.StatusOK},
-	}
-	if !slices.Equal(trace, wantTrace) {
-		t.Fatalf("%s plan and create trace: %+v", cloud.cloud, trace)
-	}
-	second := create
-	second.StackId += "-second"
-	cloud.request(ctx, t, cloud.phoneToken, second, http.StatusForbidden)
-	cloud.request(ctx, t, cloud.setupToken, second, http.StatusTooManyRequests)
-	startup, err = cloud.guestStartup()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var guestInvite cloudIndexerFixtureInvite
-	if err := json.Unmarshal(startup, &guestInvite); err != nil {
-		t.Fatal(err)
-	}
-	openGuest := func(name string) *sidecart3.T3Sidecar {
-		t.Helper()
-		t3 := world.T3()
-		guest, err := sidecart3.StartT3Sidecar(t3.Context(), t3.Net(), name, t3.Api(), t3.Exchange(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return guest
-	}
-	guest := openGuest(stackId)
-	defer guest.Close()
-	if err := guest.EnrollOnline(ctx, &sidecar.SidecarEnrollCredential{AuthKey: guestInvite.AuthKey, Anchor: guestInvite.Anchor}); err != nil {
-		t.Fatalf("enroll the %s guest from its startup data: %v", cloud.cloud, err)
-	}
-	spent := openGuest(stackId + "-repeat")
-	defer spent.Close()
-	err = spent.EnrollOnline(ctx, &sidecar.SidecarEnrollCredential{AuthKey: guestInvite.AuthKey, Anchor: guestInvite.Anchor})
-	var refused *sidecar.SidecarApiError
-	if !errors.As(err, &refused) || refused.Status != http.StatusUnauthorized || refused.Code != model.NetworkEnrollCodeAuthKeyInvalid || spent.Sidecar().Identity() != nil {
-		t.Fatalf("spend the %s invite again: %v", cloud.cloud, err)
-	}
-	guestCore := guest.Sidecar()
-	guestIdentity := guestCore.Identity()
-	number, err := guestCore.SafetyNumber()
-	if err != nil || number == "" || guestIdentity == nil || guestCore.Admitted() {
-		t.Fatalf("the %s guest before its approval: %v", cloud.cloud, err)
-	}
-	cloud.guestSerial(cloudIndexerFixtureSerial{SidecarId: guestIdentity.SidecarId, SafetyNumber: number})
-	call := func(token, action string, want int) cloudIndexerFixtureReply {
-		return cloud.request(ctx, t, token, cloudIndexerFixtureRequest{Action: action, StackId: stackId}, want)
-	}
-	serial := call(cloud.phoneToken, "serial", http.StatusOK).Serial
-	if serial == nil || serial.SidecarId != guestIdentity.SidecarId || serial.SafetyNumber != number {
-		t.Fatalf("%s's serial console names a different device", cloud.cloud)
-	}
-	replica, err := guestCore.OpenMemberReplica(ctx)
-	if err != nil || replica == nil || replica.Evs() != nil {
-		t.Fatalf("the %s guest's replica before approval: %v", cloud.cloud, err)
-	}
-	approvalId, err := phoneCore.OpenAdmission(&sidecar.SidecarAdmissionRequest{
-		SidecarId: serial.SidecarId, MemberId: network.MemberId(), IdentityPublicKey: guestIdentity.IdentityPublicKey,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	pending, err := phoneCore.PendingApprovals()
-	if err != nil || !slices.ContainsFunc(pending, func(item *sidecar.SidecarApprovalItem) bool {
-		return item != nil && item.ApprovalId == approvalId && item.SidecarId != nil && *item.SidecarId == serial.SidecarId && item.SafetyNumber == serial.SafetyNumber
-	}) {
-		t.Fatalf("Sam's pending approval did not match the %s console: %v", cloud.cloud, err)
-	}
-	if err := phoneCore.DecideApproval(ctx, approvalId, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); err != nil {
-		t.Fatalf("admit the compared %s device: %v", cloud.cloud, err)
-	}
-	if _, err := guestCore.ConfigFollower().WaitStanding(ctx); err != nil || !guestCore.Admitted() || replica.Evs() == nil {
-		t.Fatalf("the approved %s guest did not stand: %v", cloud.cloud, err)
-	}
-	scope := protocol.IndexerScope_INDEXER_SCOPE_NETWORK
-	if err := guestCore.DesignateIndexer(ctx, scope, []protocol.IndexerService{protocol.IndexerService_INDEXER_SERVICE_MIRROR}, false,
-		guestCore.ConfigFollower().CurrentConfigKey, sidecar.SidecarActConfirmed, nil); err != nil {
-		t.Fatalf("designate Sam's %s guest as an indexer: %v", cloud.cloud, err)
-	}
-	laptopCore := laptop.Sidecar()
-	laptopConfig := laptop.Follower().Client()
-	if err := laptopConfig.CatchUp(ctx); err != nil {
-		t.Fatal(err)
-	}
-	isIndexer := func() bool {
-		indexers, err := laptopCore.Indexers()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return slices.ContainsFunc(indexers, func(indexer sidecar.ConfigIndexer) bool {
-			return indexer.SidecarId == serial.SidecarId && indexer.Scope == scope
+	pickers := map[*userEnc5Device]*userEnc5Picker{}
+	for _, device := range devices {
+		google, aws, opened := len(self.gcp.Calls()), len(self.aws.Calls()), device.browser.count()
+		answer, err := userEnc5Answer(ctx, t, device, "list the clouds", func(callback connect.ApiCallback[*sdk.SidecarBytes]) {
+			device.app.CloudSetup().Clouds(callback)
 		})
+		offers := []*sidecar.CloudOffer{}
+		if err != nil || answer == nil || !answer.Ok || json.Unmarshal(answer.Data, &offers) != nil || len(offers) != 2 ||
+			offers[0].Cloud != sidecar.CloudAws || offers[1].Cloud != sidecar.CloudGcp {
+			t.Fatalf("Sam's %s offers other clouds: %+v, %v", device.name, answer, err)
+		}
+		if len(self.gcp.Calls()) != google || len(self.aws.Calls()) != aws || device.browser.count() != opened {
+			t.Errorf("listing the clouds on Sam's %s reached one, or opened the browser", device.name)
+		}
+		picker := device.projects(ctx, t)
+		if !*picker.Projects[0].BillingEnabled {
+			t.Error("the project's billing shows as off")
+		}
+		device.refused(ctx, t, "pick a project outside the sign-in", sidecar.CloudCodeInvalid, func(setup *sdk.SidecarCloudSetup, callback sdk.SidecarResultCallback) {
+			setup.SignInProject(picker.SignInId, "another-home-project", callback)
+		})
+		pickers[device] = picker
+
+		plan := device.plan(ctx, t, userEnc5Spec(sidecar.CloudAws))
+		monthlyVm := int64(userEnc5AwsSmallNanoUsd) * 730 / 1000
+		monthlyDisk := int64(userEnc5AwsDiskNanoUsd) * (plan.Spec.DiskByteCount >> 30) * 730 / 1000
+		if plan.MachineType != "m6a.large" || plan.Currency != "USD" || plan.ShapeMicros != monthlyVm || plan.DiskMicros != monthlyDisk ||
+			plan.MonthlyMicros != monthlyVm+monthlyDisk || monthlyDisk == 0 {
+			t.Errorf("AWS's price on Sam's %s: %+v, want %d and %d micro-USD a month", device.name, plan, monthlyVm, monthlyDisk)
+		}
 	}
-	if !isIndexer() {
-		t.Fatalf("Sam's laptop did not see the %s indexer designation", cloud.cloud)
+	// a sign-in's ten minutes pass before he picks
+	self.clock.Skip(11 * time.Minute)
+	for _, device := range devices {
+		device.refused(ctx, t, "pick the project after the sign-in lapsed", sidecar.CloudCodeSignIn, func(setup *sdk.SidecarCloudSetup, callback sdk.SidecarResultCallback) {
+			setup.SignInProject(pickers[device].SignInId, userEnc5Project, callback)
+		})
+		if kept := device.inventory(ctx, t); len(kept) != 0 {
+			t.Errorf("a refused sign-in left %d credentials on Sam's %s", len(kept), device.name)
+		}
 	}
-	var mirror *userEnc5MirrorWitness
-	if checkMirror {
-		mirror = newUserEnc5MirrorWitness(ctx, t, network, phone, laptop, guestCore, replica)
-	}
-	cloud.clock.Advance(2 * time.Minute)
-	stopped := call(cloud.phoneToken, "stop", http.StatusOK).Resource
-	if stopped == nil || stopped.State != "stopped" || stopped.BilledSeconds != 120 || stopped.StopReason != "requested" {
-		t.Fatalf("%s's requested stop: %+v", cloud.cloud, stopped)
-	}
-	if err := guestCore.CloseAndWait(ctx); err != nil || replica.Evs() != nil {
-		t.Fatalf("the stopped %s guest still exposes a replica: %v", cloud.cloud, err)
-	}
-	cloud.clock.Advance(time.Minute)
-	resize := cloudIndexerFixtureRequest{Action: "resize", StackId: stackId, Size: "fixture-large"}
-	resized := cloud.request(ctx, t, cloud.phoneToken, resize, http.StatusOK).Resource
-	if resized == nil || resized.Size != resize.Size || resized.DiskId != created.DiskId || resized.BilledSeconds != 120 {
-		t.Fatalf("%s's resized indexer: %+v", cloud.cloud, resized)
-	}
-	started := call(cloud.phoneToken, "start", http.StatusOK).Resource
-	if mirror != nil && (started == nil || started.State != "running" || started.VmId != created.VmId || started.DiskId != created.DiskId ||
-		started.NetworkId != created.NetworkId || started.Size != resize.Size || started.BilledSeconds != stopped.BilledSeconds) {
-		t.Fatalf("%s did not restart the same resized fixture stack: %+v", cloud.cloud, started)
-	}
-	if err := guest.Restart(ctx); err != nil {
-		t.Fatal(err)
-	}
-	guestCore = guest.Sidecar()
-	replica, err = guestCore.OpenMemberReplica(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := guestCore.ConfigFollower().WaitStanding(ctx); err != nil || !guestCore.Admitted() ||
-		guestCore.Identity().SidecarId != serial.SidecarId || replica.Evs() == nil {
-		t.Fatalf("the %s guest did not reopen with the same standing identity: %v", cloud.cloud, err)
-	}
-	if mirror != nil {
-		mirror.reopen(ctx, t, guestCore, replica, laptop)
-	}
-	call(cloud.laptopToken, "status", http.StatusForbidden)
-	call(cloud.phoneToken, "share-with-laptop", http.StatusOK)
-	call(cloud.laptopToken, "status", http.StatusOK)
-	cloud.request(ctx, t, cloud.laptopToken, cloudIndexerFixtureRequest{Action: "stop", StackId: "another-stack"}, http.StatusForbidden)
-	revokeCloudIndexerFixtureDevice(ctx, t, laptopCore, laptopConfig, phoneCore.Identity().SidecarId)
-	network.Retire(phone)
-	call(cloud.laptopToken, "revoke-phone", http.StatusOK)
-	call(cloud.phoneToken, "status", http.StatusForbidden)
-	cloud.clock.Advance(time.Minute)
-	cloud.stopForBilling()
-	outage := call(cloud.laptopToken, "status", http.StatusOK).Resource
-	if outage == nil || outage.State != "stopped" || outage.StopReason != "billing" || outage.BilledSeconds != 180 {
-		t.Fatalf("%s's billing stop: %+v", cloud.cloud, outage)
-	}
-	if err := guestCore.CloseAndWait(ctx); err != nil || replica.Evs() != nil {
-		t.Fatalf("the %s guest remains available after billing stopped it: %v", cloud.cloud, err)
-	}
-	if _, err := network.FileStatement(ctx, laptop, bridge.SignedType_SIGNED_INDEXER_SET, &protocol.IndexerSet{
-		SidecarId: serial.SidecarId.Bytes(), Scope: scope, Retire: true,
-	}); err != nil || isIndexer() {
-		t.Fatalf("retire the stopped %s indexer: %v", cloud.cloud, err)
-	}
-	revokeCloudIndexerFixtureDevice(ctx, t, laptopCore, laptopConfig, serial.SidecarId)
-	call(cloud.laptopToken, "delete", http.StatusOK)
-	call(cloud.laptopToken, "status", http.StatusNotFound)
-	if count, present := cloud.resources(); count != 1 || present {
-		t.Fatalf("%s did not tear down its single stack", cloud.cloud)
-	}
-	if _, err := cloud.guestStartup(); err == nil {
-		t.Fatalf("%s still holds guest startup after deletion", cloud.cloud)
-	}
-	if mirror != nil {
-		mirror.verifyRetained(ctx, t, laptop)
-	}
-	world.awaitApiProjection(ctx, laptop)
-	after, err := client.Balance(ctx)
-	if err != nil || after == nil || after.BalanceNanoUsd != before.BalanceNanoUsd || after.HeldNanoUsd != 0 || after.Version != before.Version {
-		t.Fatalf("%s's billed VM changed the compute balance: %+v, %v", cloud.cloud, after, err)
+	if made := self.gcp.Resources(); len(made) != 0 || self.pagesApproved(t, devices) != 0 {
+		t.Fatalf("something was made before Create: %v", made)
 	}
 }
 
-// Revokes the device through a confirmed act on the surviving member device.
-func revokeCloudIndexerFixtureDevice(ctx context.Context, t testing.TB, laptop *sidecar.Sidecar, config *sidecar.ConfigClient, deviceId sidecar.Id) {
+// How many quick-create pages the devices opened.
+func (self *userEnc5Sam) pagesApproved(t testing.TB, devices []*userEnc5Device) int {
 	t.Helper()
-	plan, err := laptop.PreviewDeviceRevoke(ctx, deviceId, "lost", time.Time{}, 0)
-	if err != nil {
-		t.Fatal(err)
+	pages := 0
+	for _, device := range devices {
+		device.browser.stateLock.Lock()
+		pages += len(device.browser.returns)
+		device.browser.stateLock.Unlock()
 	}
-	result, err := laptop.RevokeDevicePlan(ctx, plan.PlanId, nil, sidecar.SidecarActConfirmed, nil)
-	if err != nil || result == nil || result.Entry == nil {
-		t.Fatalf("revoke %s: %+v, %v", deviceId, result, err)
-	}
-	state, err := config.WaitFor(ctx, result.Entry.GetVersion())
-	if err != nil || state == nil || state.Sidecar(deviceId) == nil || state.Sidecar(deviceId).Row.GetRevokedAt() == 0 {
-		t.Fatalf("the verified config did not revoke %s: %v", deviceId, err)
-	}
+	return pages
 }
 
-const userEnc5NotebookPath = "notebooks/indexer.txt"
-
-type userEnc5MirrorWitness struct {
-	repoId, refId sidecar.Id
-	writer        *sidecar.SidecarIdentity
-	firstClient   *sidecar.EvsClient
-	designation   sidecar.ConfigIndexer
-	head          *sidecar.EvsMirrorRef
-	versions      []userEnc5NotebookVersion
-}
-
-type userEnc5NotebookVersion struct {
-	ack       *sidecar.EvsWriteResult
-	body      string
-	statement []byte
-}
-
-// The laptop witnesses both the phone's signed admission and the guest's own
-// sealed indexer designation before writing the first mirrored revision.
-func newUserEnc5MirrorWitness(ctx context.Context, t testing.TB, network *sidecart3.T3Network, phone, laptop *sidecart3.T3Device,
-	guest *sidecar.Sidecar, replica *sidecar.MemberReplica) *userEnc5MirrorWitness {
+// Two machines made at once, one from each device, so their waits overlap.
+func (self *userEnc5Sam) buildPair(ctx context.Context, t testing.TB, first *userEnc5Device, firstCloud string, second *userEnc5Device, secondCloud string) (*userEnc5Machine, *userEnc5Machine) {
 	t.Helper()
-	identity := guest.Identity()
-	phoneId, laptopId := phone.Sidecar().Identity().SidecarId, laptop.Sidecar().Identity().SidecarId
-	if identity == nil || identity.SidecarId == phoneId || identity.SidecarId == laptopId || phoneId == laptopId {
-		t.Fatal("the mirror requires separate admitted guest, approver, and writer identities")
-	}
-	designation := readUserEnc5Designation(ctx, t, laptop.Sidecar(), identity)
-	state := laptop.Follower().VerifiedState()
-	row := state.SidecarRow(identity.SidecarId)
-	if row == nil || row.GetAdmittedAt() == 0 || row.GetAdmittedAt() >= designation.At || row.GetRevokedAt() != 0 ||
-		!worldAdmissionKeyEqual(state.IdentityKey(identity.SidecarId), identity.IdentityPublicKey) || !bytes.Equal(row.GetMemberId(), phone.MemberId.Bytes()) ||
-		len(row.GetAdmissionSigners()) != 1 || !bytes.Equal(row.GetAdmissionSigners()[0], phoneId.Bytes()) {
-		t.Fatal("Sam's laptop did not verify the phone's exact guest admission before the mirror designation")
-	}
-	repo, err := network.CreateRepo(ctx, laptop, protocol.RepoKind_REPO_KIND_GENERAL)
-	if err != nil {
-		t.Fatalf("create Sam's hosted notebook repo: %v", err)
-	}
-	pin, err := network.Grant(ctx, laptop, repo.RepoId(), identity.SidecarId, protocol.RepoGrantRole_REPO_GRANT_ROLE_READER)
-	if err != nil {
-		t.Fatalf("file the guest's confirmed notebook reader grant: %v", err)
-	}
-	if _, err := replica.Config().WaitFor(ctx, pin.GetVersion()); err != nil {
-		t.Fatalf("the guest did not follow the signed notebook grant: %v", err)
-	}
-	client := replica.Evs()
-	witness := &userEnc5MirrorWitness{
-		repoId: repo.RepoId(), writer: laptop.Sidecar().Identity(), firstClient: client, designation: designation,
-	}
-	witness.refId = waitUserEnc5MirrorRef(ctx, t, client.Repo(witness.repoId))
-	witness.writeAndSync(ctx, t, repo, client, strings.Repeat("Sam's notebook before the requested stop.\n", 1600))
-	return witness
-}
-
-// Opens the signed service list on the observing device with its own config keys.
-func readUserEnc5Designation(ctx context.Context, t testing.TB, observer *sidecar.Sidecar, identity *sidecar.SidecarIdentity) sidecar.ConfigIndexer {
-	t.Helper()
-	follower := observer.ConfigFollower()
-	if err := follower.Client().CatchUp(ctx); err != nil {
-		t.Fatalf("refresh the verified indexer designation: %v", err)
-	}
-	indexers, err := observer.Indexers()
-	if err != nil || len(indexers) != 1 {
-		t.Fatalf("read the one verified mirror designation: %v", err)
-	}
-	indexer := indexers[0]
-	if indexer.SidecarId != identity.SidecarId || indexer.Signer != identity.SidecarId || indexer.NetworkId != identity.NetworkId ||
-		indexer.At == 0 || indexer.Scope != protocol.IndexerScope_INDEXER_SCOPE_NETWORK {
-		t.Fatal("the observer did not see the guest's own signed network designation")
-	}
-	services, err := indexer.OpenServices(follower.RepoKeyAt)
-	if err != nil || !slices.Equal(services, []protocol.IndexerService{protocol.IndexerService_INDEXER_SERVICE_MIRROR}) {
-		t.Fatalf("the observer could not open exactly the signed MIRROR service: %v", err)
-	}
-	return indexer
-}
-
-// Config already includes the reader grant. Wait for the member replica's
-// native GKM client to derive the main ref from the repo key it receives.
-func waitUserEnc5MirrorRef(ctx context.Context, t testing.TB, repo *sidecar.EvsRepo) sidecar.Id {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 2*userEnc5StepTimeout)
 	defer cancel()
-	for {
-		refId, err := repo.RefIdOf(ctx, nil)
-		if err == nil {
-			if refId == (sidecar.Id{}) {
-				t.Fatal("the guest derived an empty notebook ref")
-			}
-			return refId
-		}
-		if !errors.Is(err, sidecar.ErrGkmUnavailable) && !errors.Is(err, sidecar.ErrGkmKeyMissing) {
-			t.Fatalf("derive the notebook's main ref: %v", err)
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("the guest did not obtain the notebook generation: %v", err)
-		case <-time.After(200 * time.Millisecond):
-		}
+	one, two := self.begin(ctx, t, first, firstCloud), self.begin(ctx, t, second, secondCloud)
+	for _, machine := range []*userEnc5Machine{one, two} {
+		machine.vm = self.boot(ctx, t, machine.cloud, machine.stack, "")
+	}
+	for _, machine := range []*userEnc5Machine{one, two} {
+		machine.maker.approve(ctx, t, machine.vm)
+	}
+	for _, machine := range []*userEnc5Machine{one, two} {
+		machine.finish(ctx, t)
+	}
+	return one, two
+}
+
+// Sam signs in, sees the plan and creates. The plan is spent by that one act.
+func (self *userEnc5Sam) begin(ctx context.Context, t testing.TB, device *userEnc5Device, cloud string) *userEnc5Machine {
+	t.Helper()
+	if cloud == sidecar.CloudGcp {
+		device.signInGoogle(ctx, t)
+	}
+	plan := device.plan(ctx, t, userEnc5Spec(cloud))
+	machine := &userEnc5Machine{sam: self, cloud: cloud, maker: device, planId: plan.PlanId, readers: []*userEnc5Device{device}}
+	machine.create = device.create(ctx, t, plan.PlanId)
+	machine.stack = machine.create.stack
+	machine.id = userEnc5Id(t, machine.stack)
+	device.refuseCreate(ctx, t, plan.PlanId, sidecar.CloudCodeInvalid)
+	return machine
+}
+
+// A create refused before it names a stack.
+func (self *userEnc5Device) refuseCreate(ctx context.Context, t testing.TB, planId *sdk.Id, code string) {
+	t.Helper()
+	create := newUserEnc5Create(self, nil)
+	self.app.CloudSetup().Create(planId, create)
+	if resource := create.failed(ctx, t, code); resource.ResourceId != nil {
+		t.Fatalf("a refused plan named a machine: %+v", resource)
 	}
 }
 
-func (self *userEnc5MirrorWitness) writeAndSync(ctx context.Context, t testing.TB, writer *sidecar.EvsRepo, guest *sidecar.EvsClient, body string) {
+// The create ends with the machine Sam approved running, its record naming the VM's own device.
+func (self *userEnc5Machine) finish(ctx context.Context, t testing.TB) {
 	t.Helper()
-	ack, err := writer.Write(ctx, &sidecar.EvsWriteArgs{
-		Path: userEnc5NotebookPath, Versioning: sidecar.EvsVersioningOn, ForceCheckpoint: true,
-		Content: strings.NewReader(body), Size: int64(len(body)),
+	resource := self.create.running(ctx, t)
+	if resource.SidecarId.String() != self.vm.id.String() || resource.Cloud != self.cloud || resource.Kind != sidecar.CloudKindIndexer ||
+		resource.HoldsStore || resource.EnclaveId != nil {
+		t.Fatalf("Sam's %s runs another machine than the one that booted: %+v", self.maker.name, resource)
+	}
+	userEnc5Await(ctx, t, "the VM sees that Sam admitted it", func() bool { return self.vm.device.Sidecar().Admitted() })
+	wizard, err := userEnc5Wizard(self.maker.core)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := wizard.Status(ctx, self.id)
+	if err != nil || status.Record == nil || status.Record.Resources == nil {
+		t.Fatalf("read the machine's record: %+v, %v", status, err)
+	}
+	self.resources = status.Record.Resources
+	userEnc5Await(ctx, t, "the network lists the machine as its indexer", func() bool {
+		if err := self.maker.core.ConfigFollower().Client().CatchUp(ctx); err != nil {
+			t.Fatal(err)
+		}
+		indexers, err := self.maker.core.Indexers()
+		if err != nil {
+			t.Fatalf("read the network's indexers: %v", err)
+		}
+		return slices.ContainsFunc(indexers, func(indexer sidecar.ConfigIndexer) bool { return indexer.SidecarId == self.vm.id })
 	})
-	expected := uint64(len(self.versions) + 1)
-	if err != nil || ack == nil || ack.PushId == (sidecar.Id{}) || ack.Version != expected || ack.PathVersion != expected {
-		t.Fatalf("commit Sam's notebook version %d: %v", expected, err)
-	}
-	entry := userEnc5NotebookVersion{ack: ack, body: body}
-	self.readVersion(ctx, t, guest.Repo(self.repoId), entry)
-	mirror, err := sidecar.NewEvsMirror(guest, self.repoId, nil)
-	if err != nil {
-		t.Fatalf("open the guest's production mirror: %v", err)
-	}
-	synced, err := mirror.Sync(ctx)
-	if err != nil || synced == nil || synced.VersionCount != 1 || synced.MissingCount != 0 || len(synced.LowerRefIds) != 0 {
-		t.Fatalf("mirror precisely notebook version %d: %+v, %v", expected, synced, err)
-	}
-	head, held, err := mirror.Store().Ref(self.refId)
-	pin, pinned, pinErr := guest.Pins().Pin(self.repoId, self.refId)
-	if err != nil || !held || head == nil || head.Version != expected || pinErr != nil || !pinned || pin == nil ||
-		pin.Version != expected || pin.Chain != head.Chain || self.head != nil && self.head.Chain == head.Chain {
-		t.Fatalf("the mirror did not reach the independently read signed head %d: %v, %v", expected, err, pinErr)
-	}
-	segments, err := mirror.Store().List(sidecar.EvsMirrorSegments, nil)
-	if err != nil || len(segments) < int(expected) {
-		t.Fatalf("the mirror did not hold the notebook's sealed checkpoints: %v", err)
-	}
-	self.head = head
-	entry.statement = self.readMirrorStatement(ctx, t, guest, mirror.Store(), entry)
-	self.versions = append(self.versions, entry)
-}
-
-func (self *userEnc5MirrorWitness) readVersion(ctx context.Context, t testing.TB, repo *sidecar.EvsRepo, entry userEnc5NotebookVersion) {
-	t.Helper()
-	var body bytes.Buffer
-	info, err := repo.ReadVersion(ctx, &sidecar.EvsReadArgs{
-		Path: userEnc5NotebookPath, RefId: &self.refId, Version: entry.ack.PathVersion, Fresh: true,
-	}, &body)
-	if err != nil || info == nil || info.RefId != self.refId || info.PushId != entry.ack.PushId || info.Version != entry.ack.PathVersion ||
-		info.CommitVersion != entry.ack.Version || info.SignerSidecarId != self.writer.SidecarId || info.ClientId != self.writer.ClientId ||
-		body.String() != entry.body {
-		t.Fatalf("read Sam's exact signed notebook version %d: %v", entry.ack.Version, err)
+	if shown := self.maker.inventory(ctx, t)[self.stack.String()]; shown == nil || shown.State != "running" {
+		t.Fatalf("Sam's %s does not list the machine it made as running: %+v", self.maker.name, shown)
 	}
 }
 
-func (self *userEnc5MirrorWitness) readMirrorStatement(ctx context.Context, t testing.TB, client *sidecar.EvsClient,
-	store *sidecar.EvsMirrorStore, entry userEnc5NotebookVersion) []byte {
+// Every machine starts with its invite and nothing of Sam's sign-in, and no rule lets anything in.
+func (self *userEnc5Sam) requireClosedMachines(t testing.TB, machines []*userEnc5Machine) {
 	t.Helper()
-	input, err := store.Open(sidecar.EvsMirrorStatementKey(self.refId, entry.ack.Version))
-	if err != nil {
-		t.Fatalf("open the saved signed notebook push: %v", err)
-	}
-	defer input.Close()
-	limit := sidecar.DefaultEvsFormatSettings().StatementMaxByteCount
-	wire, err := io.ReadAll(io.LimitReader(input, int64(limit)+1))
-	if err != nil || len(wire) == 0 || len(wire) > limit {
-		t.Fatalf("read the bounded signed notebook push: %v", err)
-	}
-	statement, err := client.Verifier().VerifyStatement(ctx, wire, self.repoId, self.refId)
-	if err != nil || statement == nil || !bytes.Equal(statement.Push.GetPushId(), entry.ack.PushId.Bytes()) ||
-		!bytes.Equal(statement.Push.GetSignerSidecarId(), self.writer.SidecarId.Bytes()) ||
-		!bytes.Equal(statement.Push.GetClientId(), self.writer.ClientId.Bytes()) || statement.Push.GetBaseVersion()+1 != entry.ack.Version {
-		t.Fatalf("the saved statement did not verify against Sam's exact push receipt: %v", err)
-	}
-	return wire
-}
-
-// The guest's new replica opens the old ref and authenticates its stored
-// records and checkpoint before any call that could sync them again.
-func (self *userEnc5MirrorWitness) reopen(ctx context.Context, t testing.TB, guest *sidecar.Sidecar, replica *sidecar.MemberReplica, laptop *sidecart3.T3Device) {
-	t.Helper()
-	designation := readUserEnc5Designation(ctx, t, guest, guest.Identity())
-	if designation.At != self.designation.At || !bytes.Equal(designation.SealedServices, self.designation.SealedServices) ||
-		!bytes.Equal(designation.Nonce, self.designation.Nonce) {
-		t.Fatal("the reopened guest did not hold the original signed mirror designation")
-	}
-	client := replica.Evs()
-	if client == nil || client == self.firstClient {
-		t.Fatal("the restarted guest did not reopen the mirror through its new EVS client")
-	}
-	mirror, err := sidecar.NewEvsMirror(client, self.repoId, nil)
-	if err != nil {
-		t.Fatalf("reopen the kept production mirror: %v", err)
-	}
-	head, held, err := mirror.Store().Ref(self.refId)
-	if err != nil || !held || head == nil || head.Version != self.head.Version || head.Chain != self.head.Chain {
-		t.Fatalf("the restarted guest did not retain the exact mirror ref before syncing: %v", err)
-	}
-	checked, err := mirror.Check(ctx)
-	if err != nil || checked == nil || checked.ObjectCount == 0 || len(checked.Failures) != 0 {
-		t.Fatalf("the restarted guest could not authenticate the stored mirror history: %+v, %v", checked, err)
-	}
-	for _, entry := range self.versions {
-		if wire := self.readMirrorStatement(ctx, t, client, mirror.Store(), entry); !bytes.Equal(wire, entry.statement) {
-			t.Fatal("the reopened mirror did not retain the exact original signed push bytes")
+	tokens := self.gcp.IssuedTokens()
+	for _, machine := range machines {
+		text := ""
+		if machine.cloud == sidecar.CloudGcp {
+			data, err := json.Marshal(self.gcp.InstanceMetadata(userEnc5Instance(machine.id)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			text = string(data)
+		} else if data, ok := self.aws.UserData(machine.id); ok {
+			text = data
+		}
+		if text == "" {
+			t.Errorf("the machine on %s has no startup data to check", machine.cloud)
+		}
+		for i, token := range tokens {
+			if strings.Contains(text, token) {
+				t.Errorf("the startup data on %s holds Google token %d", machine.cloud, i)
+			}
 		}
 	}
-	writer, err := laptop.EvsClient()
-	if err != nil {
-		t.Fatalf("reopen Sam's notebook writer after the provider resize: %v", err)
+	for _, resource := range self.gcp.Resources() {
+		if strings.HasPrefix(resource, "firewall:") {
+			t.Errorf("the wizard opened a port: %s", resource)
+		}
 	}
-	self.writeAndSync(ctx, t, writer.Repo(self.repoId), client, strings.Repeat("Sam's next notebook revision on the resized mirror.\n", 1600))
 }
 
-func (self *userEnc5MirrorWitness) verifyRetained(ctx context.Context, t testing.TB, laptop *sidecart3.T3Device) {
+// The tools an agent on Sam's laptop has, none of which reaches the wizard or a stack's key.
+func (self *userEnc5Sam) requireNoAgentTool(ctx context.Context, t testing.TB) {
 	t.Helper()
-	if len(self.versions) != 2 {
-		t.Fatal("the mirror must have one signed notebook push from each running period")
-	}
-	state := laptop.Follower().VerifiedState()
-	row := state.SidecarRow(self.designation.SidecarId)
-	if row == nil || row.GetRevokedAt() <= self.designation.At ||
-		slices.ContainsFunc(state.Indexers(), func(indexer sidecar.ConfigIndexer) bool { return indexer.SidecarId == self.designation.SidecarId }) {
-		t.Fatal("Sam's laptop did not verify the mirror's retirement and later signed revocation")
-	}
-	reader, err := laptop.EvsClient()
+	session, closeSession, err := openAgentsMcp(ctx, self.network.Owner(), "sam-agent")
 	if err != nil {
-		t.Fatalf("open Sam's retained notebook after provider deletion: %v", err)
+		t.Fatal(err)
 	}
-	for _, entry := range self.versions {
-		self.readVersion(ctx, t, reader.Repo(self.repoId), entry)
+	defer closeSession()
+	tools, err := session.ListTools(ctx, nil)
+	if err != nil || len(tools.Tools) == 0 {
+		t.Fatalf("list the agent's tools: %v", err)
 	}
-	t.Logf("the approved cloud mirror reopened its signed head at version 1, reached version %d after resize, and left both signed revisions readable after removal", self.head.Version)
+	for _, tool := range tools.Tools {
+		if strings.HasPrefix(tool.Name, "cloud") || strings.Contains(tool.Name, "stack") {
+			t.Errorf("an agent is given the tool %s", tool.Name)
+		}
+	}
+}
+
+// Sam stops the machine, moves it to a larger size and starts it.
+func (self *userEnc5Machine) stopResizeStart(ctx context.Context, t testing.TB) {
+	t.Helper()
+	device := self.maker
+	device.do(ctx, t, "stop the machine", func(setup *sdk.SidecarCloudSetup, callback sdk.SidecarResultCallback) {
+		setup.Stop(self.stack, callback)
+	})
+	stopped := self.awaitState(ctx, t, device, "stopped")
+	if stopped.Reason != "" {
+		t.Errorf("Sam's own stop on %s shows a reason of the cloud's: %q", self.cloud, stopped.Reason)
+	}
+	const grownByteCount = 64 << 30
+	device.do(ctx, t, "resize the machine", func(setup *sdk.SidecarCloudSetup, callback sdk.SidecarResultCallback) {
+		setup.Resize(self.stack, "cpu-4", grownByteCount, callback)
+	})
+	device.do(ctx, t, "start the machine", func(setup *sdk.SidecarCloudSetup, callback sdk.SidecarResultCallback) {
+		setup.Start(self.stack, callback)
+	})
+	if resource := self.awaitState(ctx, t, device, "running"); resource.Size != "cpu-4" || resource.DiskByteCount != grownByteCount {
+		t.Errorf("the resized machine on %s: %+v", self.cloud, resource)
+	}
+	if self.cloud == sidecar.CloudAws {
+		if _, machineType, diskGiB, ok := self.sam.aws.Vm(self.id); !ok || machineType != "m6a.xlarge" || diskGiB != 64 {
+			t.Errorf("AWS runs %s with %d GiB after the resize", machineType, diskGiB)
+		}
+	} else if instance, _ := self.sam.gcp.Instance(userEnc5Instance(self.id)); !strings.HasSuffix(fmt.Sprint(instance["machineType"]), "/n2d-standard-4") {
+		t.Errorf("Google Cloud runs %v after the resize", instance["machineType"])
+	}
+}
+
+// Waits until device shows the machine in state.
+func (self *userEnc5Machine) awaitState(ctx context.Context, t testing.TB, device *userEnc5Device, state string) *sdk.SidecarCloudResource {
+	t.Helper()
+	var last *sdk.SidecarCloudResource
+	userEnc5Await(ctx, t, "Sam's "+device.name+" shows the machine "+state, func() bool {
+		resource, err := device.resource(ctx, t, self.stack)
+		if err != nil {
+			t.Fatalf("read the machine on Sam's %s: %v", device.name, err)
+		}
+		last = resource
+		return resource.State == state
+	})
+	return last
+}
+
+// The key kept for this machine is refused by the cloud on another machine of the same account, and on anything new.
+func (self *userEnc5Machine) requireKeyKeepsTo(ctx context.Context, t testing.TB, other *userEnc5Machine) {
+	t.Helper()
+	if self.cloud == sidecar.CloudAws {
+		adapter, err := self.maker.core.NewCloudAwsAdapterOn(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		crossed := *self.resources
+		crossed.Names = other.resources.Names
+		calls := len(self.sam.aws.Calls())
+		if err := adapter.Stop(ctx, &crossed); err == nil {
+			t.Error("AWS let one machine's key stop another")
+		}
+		if refused := self.sam.aws.Calls()[calls:]; !slices.ContainsFunc(refused, func(call *sidecartest.FakeAwsCall) bool {
+			return call.Action == "StopInstances" && call.Refused != ""
+		}) {
+			t.Error("AWS never refused the other machine's stop")
+		}
+		return
+	}
+	base := self.sam.gcp.EndpointUrls()[sidecar.CloudGcpServiceCompute] + "/compute/v1/projects/" + userEnc5Project + "/zones/" + other.resources.Names["zone"] + "/instances"
+	client := &http.Client{Transport: self.sam.gcp.Transport()}
+	call := func(method, url, token, body string) (int, string) {
+		request, err := http.NewRequestWithContext(ctx, method, url, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set("Content-Type", "application/json")
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		if _, err := io.Copy(io.Discard, response.Body); err != nil {
+			t.Fatal(err)
+		}
+		calls := self.sam.gcp.Calls()
+		for i := len(calls) - 1; 0 <= i; i-- {
+			if strings.HasSuffix(url, calls[i].Path) {
+				return response.StatusCode, calls[i].Principal
+			}
+		}
+		return response.StatusCode, ""
+	}
+	kept := 0
+	for i, token := range self.sam.gcp.IssuedTokens() {
+		// a read of a VM nobody has tells whose token this is, and harms nothing
+		_, principal := call(http.MethodGet, fmt.Sprintf("%s/enc5-probe-%d", base, i), token, "")
+		if !strings.HasPrefix(principal, "service_account") {
+			continue
+		}
+		if strings.Contains(principal, other.resources.Names["service_account"]) {
+			continue
+		}
+		kept++
+		if status, _ := call(http.MethodPost, base+"/"+userEnc5Instance(other.id)+"/stop", token, ""); status != http.StatusForbidden {
+			t.Errorf("Google Cloud answered %d to a stop of another machine by this one's key", status)
+		}
+		if status, _ := call(http.MethodPost, base, token, `{"name":"enc5-other"}`); status != http.StatusForbidden {
+			t.Errorf("Google Cloud answered %d to a new machine by a kept key", status)
+		}
+	}
+	if kept == 0 {
+		t.Error("the kept key was never used, so its refusal was not checked")
+	}
+}
+
+// The laptop signs in to the phone's Google machine and the phone to the laptop's, through control and local calls. The
+// record alone is read before the browser opens, and an id, a cloud or a region that is not the stack's opens nothing.
+func (self *userEnc5Sam) requireSignInHere(ctx context.Context, t testing.TB, laptop *userEnc5Device, phoneGoogle *userEnc5Machine, phone *userEnc5Device, laptopGoogle *userEnc5Machine) {
+	t.Helper()
+	for _, visit := range []struct {
+		device  *userEnc5Device
+		machine *userEnc5Machine
+	}{{device: laptop, machine: phoneGoogle}, {device: phone, machine: laptopGoogle}} {
+		device, machine := visit.device, visit.machine
+		// the record names the machine and its VM stays unread: this device holds no key for it
+		if resource, err := device.resource(ctx, t, machine.stack); userEnc5Code(err) != sidecar.CloudCodeSignIn && (resource == nil || resource.Code != sidecar.CloudCodeSignIn) {
+			t.Errorf("Sam's %s read a machine it has no key for: %+v, %v", device.name, resource, err)
+		}
+		opened, called := device.browser.count(), len(self.gcp.Calls())
+		device.refused(ctx, t, "sign in to a machine nobody made", sidecar.CloudCodeUnknownStack, func(setup *sdk.SidecarCloudSetup, callback sdk.SidecarResultCallback) {
+			setup.SignInTo(sdk.NewId(), callback)
+		})
+		for _, wrong := range []*sidecar.CloudSignInBeginArgs{
+			{StackId: machine.id, Cloud: sidecar.CloudGcp, Region: "europe-west1"},
+			{StackId: machine.id, Cloud: sidecar.CloudAws, Region: userEnc5AwsRegion},
+		} {
+			var err error
+			if device.socket != "" {
+				_, err = device.control(ctx, t, sidecar.DaemonMethodCloudSignInBegin, &sidecar.DaemonCloudSignInBeginParams{CloudSignInBeginArgs: *wrong}, false)
+			} else {
+				wizard, wizardErr := userEnc5Wizard(device.core)
+				if wizardErr != nil {
+					t.Fatal(wizardErr)
+				}
+				_, err = wizard.SignInBegin(ctx, wrong)
+			}
+			if userEnc5Code(err) != sidecar.CloudCodeInvalid {
+				t.Errorf("a sign-in for %s in %s on Sam's %s answered %v", wrong.Cloud, wrong.Region, device.name, err)
+			}
+		}
+		if device.browser.count() != opened || len(self.gcp.Calls()) != called {
+			t.Errorf("a refused sign-in on Sam's %s opened the browser or reached the cloud", device.name)
+		}
+		device.do(ctx, t, "sign in here", func(setup *sdk.SidecarCloudSetup, callback sdk.SidecarResultCallback) {
+			setup.SignInTo(machine.stack, callback)
+		})
+		machine.readers = append(machine.readers, device)
+		if resource := machine.awaitState(ctx, t, device, "running"); resource.SidecarId == nil || resource.SidecarId.String() != machine.vm.id.String() {
+			t.Errorf("Sam's %s reads another machine after its sign-in: %+v", device.name, resource)
+		}
+		self.awaitProviders(ctx, t, machine, 2)
+	}
+	if _, err := laptop.control(ctx, t, sidecar.DaemonMethodCloudShare, &sidecar.DaemonCloudStackParams{StackId: laptopGoogle.id}, true); userEnc5Code(err) != sidecar.CloudCodeNotShared {
+		t.Errorf("a confirmed share answered %v", err)
+	}
+}
+
+// Waits until Google trusts exactly count of Sam's devices for the machine.
+func (self *userEnc5Sam) awaitProviders(ctx context.Context, t testing.TB, machine *userEnc5Machine, count int) {
+	t.Helper()
+	pool := machine.resources.Names["pool"]
+	userEnc5Await(ctx, t, fmt.Sprintf("Google trusts %d of Sam's devices for the machine", count), func() bool {
+		return len(self.gcp.Providers(pool)) == count
+	})
+}
+
+// Each cloud stops its machine for a payment problem. The app shows the cloud's own words, a start is refused as the
+// cloud refuses it, and the machine starts again once Sam has paid.
+func (self *userEnc5Sam) requireCloudStops(ctx context.Context, t testing.TB, laptop *userEnc5Device, google, aws *userEnc5Machine) {
+	t.Helper()
+	start := func(machine *userEnc5Machine) func(*sdk.SidecarCloudSetup, sdk.SidecarResultCallback) {
+		return func(setup *sdk.SidecarCloudSetup, callback sdk.SidecarResultCallback) {
+			setup.Start(machine.stack, callback)
+		}
+	}
+	self.gcp.StopForBilling()
+	self.aws.HoldAccount()
+	for _, stop := range []struct {
+		machine *userEnc5Machine
+		words   string
+	}{{machine: google, words: sidecartest.FakeGcpBillingStop}, {machine: aws, words: sidecartest.FakeAwsAccountStop}} {
+		if resource := stop.machine.awaitState(ctx, t, laptop, "stopped"); resource.Reason != stop.words {
+			t.Errorf("the stop %s made shows as %q, want its words %q", stop.machine.cloud, resource.Reason, stop.words)
+		}
+		laptop.refused(ctx, t, "start the held machine", sidecar.CloudCodeRefused, start(stop.machine))
+	}
+	self.gcp.SetBilling(true)
+	self.aws.ReleaseAccount()
+	// AWS's own quota holds the stopped machine once more
+	self.aws.SetQuotaSpent(true)
+	if err := laptop.refused(ctx, t, "start past the quota", sidecar.CloudCodeRefused, start(aws)); !strings.Contains(err.Error(), "VcpuLimitExceeded") {
+		t.Errorf("AWS's quota shows as %v", err)
+	}
+	self.aws.SetQuotaSpent(false)
+	for _, machine := range []*userEnc5Machine{google, aws} {
+		laptop.do(ctx, t, "start the machine once paid", start(machine))
+		if resource := machine.awaitState(ctx, t, laptop, "running"); resource.Reason != "" {
+			t.Errorf("a running machine on %s still shows the stop: %q", machine.cloud, resource.Reason)
+		}
+	}
+}
+
+// Google's quota refuses a second machine in its own words. The first is untouched, and deleting the refused one removes
+// what its create had made.
+func (self *userEnc5Sam) requireQuotaRefusesSecond(ctx context.Context, t testing.TB, laptop *userEnc5Device, first *userEnc5Machine) {
+	t.Helper()
+	before := self.gcp.Resources()
+	self.gcp.SetQuotaSpent(true)
+	defer self.gcp.SetQuotaSpent(false)
+	laptop.signInGoogle(ctx, t)
+	create := laptop.create(ctx, t, laptop.plan(ctx, t, userEnc5Spec(sidecar.CloudGcp)).PlanId)
+	if resource := create.failed(ctx, t, sidecar.CloudCodeRefused); !strings.Contains(resource.Message, "QUOTA_EXCEEDED") {
+		t.Errorf("Google's quota shows as %q", resource.Message)
+	}
+	if instance, _ := self.gcp.Instance(userEnc5Instance(userEnc5Id(t, create.stack))); instance != nil {
+		t.Error("a machine runs past the quota")
+	}
+	laptop.requireState(ctx, t, first.stack, "running")
+	laptop.do(ctx, t, "delete what the refused create made", func(setup *sdk.SidecarCloudSetup, callback sdk.SidecarResultCallback) {
+		setup.Delete(create.stack, false, callback)
+	})
+	after := self.gcp.Resources()
+	slices.Sort(before)
+	slices.Sort(after)
+	if !slices.Equal(before, after) {
+		t.Errorf("the refused create left %v beside %v", after, before)
+	}
+}
+
+// Sam deletes the machine from device: its own device is removed first, and Google asks for a sign-in again before it
+// lets go of what the kept key cannot delete.
+func (self *userEnc5Machine) delete(ctx context.Context, t testing.TB, device *userEnc5Device) {
+	t.Helper()
+	act := func(setup *sdk.SidecarCloudSetup, callback sdk.SidecarResultCallback) {
+		setup.Delete(self.stack, false, callback)
+	}
+	device.refused(ctx, t, "delete a machine still admitted", sidecar.CloudCodeRevokeFirst, act)
+	device.revoke(ctx, t, self.vm.id)
+	var err error
+	userEnc5Await(ctx, t, "Sam's "+device.name+" sees the machine's device removed", func() bool {
+		err = device.act(ctx, t, "delete the machine", act)
+		return userEnc5Code(err) != sidecar.CloudCodeRevokeFirst
+	})
+	if self.cloud == sidecar.CloudGcp && userEnc5Code(err) == sidecar.CloudCodeSignIn {
+		device.do(ctx, t, "sign in to finish the delete", func(setup *sdk.SidecarCloudSetup, callback sdk.SidecarResultCallback) {
+			setup.SignInTo(self.stack, callback)
+		})
+		err = device.act(ctx, t, "finish the delete", act)
+	}
+	if err != nil {
+		t.Fatalf("delete the machine on %s from Sam's %s: %v", self.cloud, device.name, err)
+	}
+	if _, err := device.resource(ctx, t, self.stack); userEnc5Code(err) != sidecar.CloudCodeUnknownStack {
+		t.Errorf("the deleted machine still reads on Sam's %s: %v", device.name, err)
+	}
+	if device.inventory(ctx, t)[self.stack.String()] != nil {
+		t.Errorf("Sam's %s keeps a credential for the deleted machine", device.name)
+	}
+	if self.cloud == sidecar.CloudAws && !self.sam.aws.VolumeAndAnchorsGone(self.id) {
+		t.Error("AWS still holds the deleted machine's disk or trust anchor")
+	}
+	for _, reader := range self.readers {
+		if reader == device || reader.core.Identity() == nil || !reader.core.Admitted() {
+			continue
+		}
+		// a device that had signed in too now lists it as deleted
+		if shown := reader.inventory(ctx, t)[self.stack.String()]; shown != nil && shown.State != "deleted" {
+			t.Errorf("Sam's %s shows the deleted machine as %+v", reader.name, shown)
+		}
+	}
 }

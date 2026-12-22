@@ -37,6 +37,7 @@ const (
 // pays for writing the context there the run keeps its model, and at one over it changes.
 func TestE2eUserCache24(t *testing.T) {
 	stock := readCache21DeskStock(t, "CACHE-24")
+	closing := newCache21DeskClose(t, "CACHE-24", cache21DeskSellerMoney)
 	requireUserSdkFixture(t)
 	executable := cache21DeskUr(t)
 	costly := &cache21DeskModel{part: "cache-costly", api: sidecar.InferApiChatCompletions, efforts: []string{"off"},
@@ -45,7 +46,7 @@ func TestE2eUserCache24(t *testing.T) {
 		inputPrice: 1_000_000, readPrice: 100_000, outputPrice: 3_000_000}
 	quick := &cache21DeskModel{part: "cache-quick", api: sidecar.InferApiChatCompletions, efforts: []string{"off"},
 		inputPrice: 200_000, readPrice: 20_000, outputPrice: 600_000}
-	runCache21DeskSellerCase(t, []*cache21DeskModel{costly, cheaper, quick}, func(ctx context.Context, world *cache21DeskSeller) {
+	runCache21DeskSellerCase(t, []*cache21DeskModel{costly, cheaper, quick}, nil, func(ctx context.Context, world *cache21DeskSeller) {
 		t := world.t
 		desk, caller := world.desk(ctx, executable, "dana-switch")
 		canary := world.T3().Net().Capture().CanaryText("CACHE-24 notes")
@@ -162,7 +163,8 @@ func TestE2eUserCache24(t *testing.T) {
 		world.checkCharges(ctx, caller, shown)
 		stock.at(ctx, desk, agent.Run().Id(), 1, 2)
 		desk.close(agent)
-		checkCache21DeskPrivacy(t, world.World)
+		closing.Screens().Says(cache21DeskLaptop, cache21DeskView, "I have read the notes.", "Nine.", "It is a Monday.")
+		closing.finish(ctx, t)
 		stock.finish(t)
 	})
 }

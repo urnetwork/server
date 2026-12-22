@@ -301,12 +301,14 @@ func (self *due27Build) requireClean(t testing.TB) {
 type due27Step struct {
 	id, title, state string
 	later            bool
-	after            []string
-	makes            []string
-	estimate         int
+	// left for the person to ask for, where the Harness starts what was agreed for later once there is time (§35.7)
+	offered  bool
+	after    []string
+	makes    []string
+	estimate int
 }
 
-// A plan in the shape work_plan takes. Later work is agreed, each item its step's title.
+// A plan in the shape work_plan takes. Later work is agreed unless it is only offered, each item its step's title.
 func due27Plan(done string, minutes int, deadline string, steps ...due27Step) map[string]any {
 	first, later, rows := []string{}, []map[string]any{}, []map[string]any{}
 	for _, step := range steps {
@@ -319,7 +321,11 @@ func due27Plan(done string, minutes int, deadline string, steps ...due27Step) ma
 		}
 		if step.later {
 			row["pass"] = "later"
-			later = append(later, map[string]any{"text": step.title, "kind": "do", "why": "Agreed for later"})
+			kind, why := "do", "Agreed for later"
+			if step.offered {
+				kind, why = "offer", "Offered for later"
+			}
+			later = append(later, map[string]any{"text": step.title, "kind": kind, "why": why})
 		} else {
 			first = append(first, step.id)
 		}
@@ -500,7 +506,8 @@ func checkDue27Scope(ctx context.Context, t testing.TB, build *due27Build, code 
 	login := due27Step{id: "login", title: "Fix the login", state: "doing", makes: []string{"login.py"}, estimate: 4}
 	check := due27Step{id: "check", title: "Check the login", state: "todo", after: []string{"login"}, estimate: 1}
 	help := due27Step{id: "help", title: "Write the help page", state: "todo", after: []string{"check"}, makes: []string{"help.md"}, estimate: 20}
-	cut := func(step due27Step) due27Step { step.later = true; return step }
+	// what is cut is offered, so the run ends with the login and leaves the help page to Dana
+	cut := func(step due27Step) due27Step { step.later, step.offered = true, true; return step }
 	did := func(step due27Step) due27Step { step.state = "done"; return step }
 	plan := func(done string, steps ...due27Step) map[string]any {
 		return due27Plan(done, 25, "10 minutes", steps...)

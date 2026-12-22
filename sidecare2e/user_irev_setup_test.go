@@ -6,6 +6,8 @@ package sidecare2e
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -155,8 +157,33 @@ func chooseUserReviewer(t testing.TB, view *sdk.SidecarHarness, agent, model str
 	}
 }
 
-// Fails where a private value stands anywhere the hosted services keep or
-// pass it.
+// The shared close (README.md) of a case that runs in one world: made after
+// the case's qualification and before its world and its folders. money says
+// where the case itself reads what was charged.
+func closeUserReview(t *testing.T, name, money string) *caseClose {
+	t.Helper()
+	closing := newCaseClose(t, name, nil)
+	closing.leaveOut("the case holds each call the models took to its script, one for one", sidecartest.CaseCheckOnce)
+	closing.leaveOut(money, sidecartest.CaseCheckMoney)
+	closing.leaveOut("a review stands in its run's sealed session and signs nothing in the network's log", sidecartest.CaseCheckRecord)
+	return closing
+}
+
+// The case's last step: words, each by its kind, stood in what the person's
+// device showed, and nowhere the hosted services keep or pass them.
+func finishUserReview(ctx context.Context, t testing.TB, closing *caseClose, device, shown string, words map[string]string) {
+	t.Helper()
+	const view = "the app's view of the runs"
+	for kind, word := range words {
+		closing.Plant(closing.currentCapture(), kind, word)
+	}
+	closing.Screens().Showed(device, view, shown)
+	closing.Screens().Says(device, view, slices.Sorted(maps.Values(words))...)
+	closing.finish(ctx, t)
+}
+
+// The privacy check alone, for a case of more than one world. Fails where a
+// private value stands anywhere the hosted services keep or pass it.
 func checkUserReviewPrivate(t testing.TB, world *World, values map[string]string) {
 	t.Helper()
 	capture := world.T3().Net().Capture()

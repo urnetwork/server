@@ -43,7 +43,7 @@ const (
 )
 
 // The names the checks call their tools by.
-var tmplCiPrograms = []string{"uv", "cargo", "gremlins", "go", "deadcode", "knip", "vitest", "gradle"}
+var tmplCiPrograms = []string{"uv", "cargo", "gremlins", "go", "deadcode", "knip", "vitest", "stryker", "gradle"}
 
 // The tools the deployment holds, at the versions whose licences and checksums it verified. A release that names
 // another can't be installed from here.
@@ -59,7 +59,7 @@ var tmplCiReports = map[string]string{
 	"pytest": "tests.xml", "Hypothesis": "tests.xml",
 	"cargo-nextest": "target/nextest/ci/junit.xml", "proptest": "target/nextest/ci/junit.xml",
 	"Gradle": "build/test-results/test/TEST-schedule.xml", "Kotest": "build/test-results/test/TEST-schedule.xml",
-	"Gremlins": "mutants.json", "cargo-mutants": "mutants.out/outcomes.json", "PIT": "build/reports/pitest/mutations.xml",
+	"Gremlins": "mutants.json", "cargo-mutants": "mutants.out/outcomes.json", "PIT": "build/reports/pitest/mutations.xml", "StrykerJS": "reports/mutation/mutation.json",
 }
 
 type tmplCiWorld struct {
@@ -73,8 +73,9 @@ type tmplCiWorld struct {
 	path string
 }
 
-// Runs the case called name in that world, in a process of its own.
-func runTmplCi(t *testing.T, name string, body func(ctx context.Context, t testing.TB, world *tmplCiWorld)) {
+// Runs the case called name in that world, in a process of its own. No hosted service may come to hold any of private's
+// values.
+func runTmplCi(t *testing.T, name string, private map[string]string, body func(ctx context.Context, t testing.TB, world *tmplCiWorld)) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	qualification := qualifyUserReview(t, name, 1)
@@ -85,6 +86,7 @@ func runTmplCi(t *testing.T, name string, body func(ctx context.Context, t testi
 		world := newTmplCiWorld(ctx, enclaves, directory)
 		qualification.checkpoint(enclaves.t, enclaves.World)
 		body(ctx, enclaves.t, world)
+		checkUserReviewPrivate(enclaves.t, enclaves.World, private)
 		qualification.finish(enclaves.t)
 	})
 	if !ran && !t.Failed() {
@@ -122,6 +124,14 @@ func newTmplCiWorld(ctx context.Context, enclaves *computeEnclaveWorld, director
 		if err := os.WriteFile(filepath.Join(tools, name), fmt.Appendf(nil, "#!/bin/sh\nexec python3 -I -B %s %s \"$@\"\n", script, name), 0o700); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// what StrykerJS runs on
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatalf("a CI runner has Node.js: %v", err)
+	}
+	if err := os.Symlink(node, filepath.Join(tools, "node")); err != nil {
+		t.Fatal(err)
 	}
 	self.path = tools + ":/usr/local/bin:/usr/bin:/bin"
 
@@ -434,7 +444,7 @@ func (self *tmplCiEnclave) ReadTemplateChecks(ctx context.Context, scope sidecar
 	return self.checks(scope), ctx.Err()
 }
 
-// See sidecar.ProgramTemplateReportReader. Nothing in the product evaluates a rule (TestE2eUserTmpl15).
+// See sidecar.ProgramTemplateReportReader. TMPL-15 has the world of user_tmpl_checks_world_test.go.
 func (self *tmplCiEnclave) ReadTemplateReport(ctx context.Context, scope sidecar.ProgramTemplateReadScope) (*sidecar.ProgramTemplateReportEvidence, error) {
 	return nil, sidecar.ErrProgramTemplateUnavailable
 }
