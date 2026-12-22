@@ -23189,11 +23189,13 @@ establish:
   Checkout charged another amount or currency before more gift sessions are
   made. Never fulfil an order from the record alone, and never make or edit
   codes by hand. §2.21 reads only Stripe's records and never pages it.
-- `payment-second-subscription` (WARN): a new card subscription was credited
-  while another card subscription covered the same account, so the customer
-  pays two card plans that renew. A checkout is refused in that state, but only
-  when it is made, so two checkouts opened before either was paid can both be
-  paid. Another store's plan is no reason: its renewal is turned off. The
+- `payment-second-subscription` (WARN): the free trial of a new card
+  subscription started while another card subscription covered the same account,
+  so the customer will pay two card plans that renew. A checkout is refused in
+  that state, but only when it is made, so two checkouts opened before either
+  was finished can both be. A second one that is paid is no reason, and neither
+  is another store's plan: the paid days start after the others, and the other
+  plan's renewal is turned off. The
   credit of the second one's first invoice records it once per invoice, as a
   `payment_reconciliation_event` with store `stripe`, action
   `second_subscription` and the invoice as evidence; its details carry the new

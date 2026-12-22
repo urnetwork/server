@@ -145,10 +145,11 @@ const (
 	// dispute. Written once per invoice by the credit path, for the webhook and
 	// the reconciler alike (controller stripeCreditInvoicePaidInTx), for support.
 	PaymentReconcileActionCreditWithheld = "credit_withheld"
-	// A new Stripe subscription was credited while another one covered the
-	// network, so the customer pays twice. The checkout
+	// A new Stripe subscription's free trial was credited while another one
+	// covered the network, so the customer will pay twice. The checkout
 	// refuses that when it is made, but two checkouts opened before either was
-	// paid can both be paid. Evidence is the new subscription's first invoice;
+	// finished can both be. One that is paid records nothing: the other's renewal
+	// is turned off. Evidence is the new subscription's first invoice;
 	// network_id is the network; details name the new subscription and the
 	// market of the other one. Written once per invoice by the credit
 	// (controller stripeCreditInvoicePaidInTx). Nothing is refunded or canceled:

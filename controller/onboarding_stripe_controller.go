@@ -583,7 +583,10 @@ const stripeAlreadySubscribedMessage = "You already have an active Pro subscript
 // abandoned (still pending, no payment method) does not count, and neither
 // does one refused for its card (subscription_stripe_card_check.go), whatever
 // card it holds now; each is canceled and replaced by
-// stripeCancelPendingPaymentSheetSubscriptions.
+// stripeCancelPendingPaymentSheetSubscriptions. One whose first payment Stripe is
+// still taking doesn't count either (the owner, 2026-12-22: a payment is never
+// blocked): both are credited if both are paid, one after the other, and one of
+// them is turned off (crypto_other_plan.go).
 func stripeSubscriptionBlocksNewPurchase(sub *stripe.Subscription) bool {
 	if sub == nil {
 		return false
@@ -597,7 +600,8 @@ func stripeSubscriptionBlocksNewPurchase(sub *stripe.Subscription) bool {
 		(sub.DefaultPaymentMethod == nil || stripeCardCheckRefused(sub)) {
 		return false
 	}
-	return true
+	first := sub.LatestInvoice
+	return first == nil || first.BillingReason != stripe.InvoiceBillingReasonSubscriptionCreate || first.Status != stripe.InvoiceStatusOpen
 }
 
 // stripeNewSubscriptionRefusal is the message a new card subscription is
@@ -637,10 +641,12 @@ func stripeCustomerSubscriptionBills(customerId string) bool {
 	if customerId == "" {
 		return false
 	}
-	iter := subscription.List(&stripe.SubscriptionListParams{
+	params := &stripe.SubscriptionListParams{
 		Customer: stripe.String(customerId),
 		Status:   stripe.String("all"),
-	})
+	}
+	params.AddExpand("data.latest_invoice")
+	iter := subscription.List(params)
 	for iter.Next() {
 		if stripeSubscriptionBlocksNewPurchase(iter.Subscription()) {
 			return true

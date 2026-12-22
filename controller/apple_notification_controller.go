@@ -372,7 +372,7 @@ func ProcessAppleNotification(
 		// outcome and no refund of its own
 		appleRecordOnboardingOutcome(ctx, notification.NotificationType, transaction, processed, revokedNetworkIds)
 		if autoRenewStatus, ok := appleControllerInt64Claim(notification.RenewalInfo, "autoRenewStatus"); ok {
-			otherPlanRenewalChanged(ctx, transaction.networkId, model.SubscriptionMarketApple, autoRenewStatus == 1)
+			otherPlanRenewalChanged(ctx, transaction.networkId, model.SubscriptionMarketApple, "", autoRenewStatus == 1)
 		}
 	}
 	return processed, returnErr

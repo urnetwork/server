@@ -140,7 +140,7 @@ func TestCardPlanBesideAPaidPlanStartsAfterItAndChargesThen(t *testing.T) {
 					t.Fatalf("beside an App Store plan the balance says %+v", said)
 				}
 				// the customer cancels it there
-				otherPlanRenewalChanged(ctx, networkId, market, false)
+				otherPlanRenewalChanged(ctx, networkId, market, "", false)
 				connect.AssertEqual(t, cardOtherPlanTestBalance(clientSession), (*CryptoOtherPlan)(nil))
 			case model.SubscriptionMarketGamma:
 				connect.AssertEqual(t, gammaAccountRenews(model.GetGammaAccount(ctx, networkId)), false)

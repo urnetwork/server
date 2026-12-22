@@ -34,6 +34,9 @@ func TestStripeSubscriptionBlocksNewPurchase(t *testing.T) {
 	card := &stripe.PaymentMethod{ID: "pm_1"}
 	pending := map[string]string{stripeMetadataPaymentSheet: stripePaymentSheetPending}
 	attached := map[string]string{stripeMetadataPaymentSheet: stripePaymentSheetAttached}
+	open := func(reason stripe.InvoiceBillingReason) *stripe.Invoice {
+		return &stripe.Invoice{ID: "in_1", Status: stripe.InvoiceStatusOpen, BillingReason: reason}
+	}
 
 	tests := []struct {
 		name string
@@ -47,6 +50,8 @@ func TestStripeSubscriptionBlocksNewPurchase(t *testing.T) {
 		{"paid sheet before its webhook", &stripe.Subscription{Status: stripe.SubscriptionStatusActive, Metadata: pending, DefaultPaymentMethod: card}, true},
 		{"abandoned yearly sheet in trial", &stripe.Subscription{Status: stripe.SubscriptionStatusTrialing, Metadata: pending}, false},
 		{"incomplete monthly sheet", &stripe.Subscription{Status: stripe.SubscriptionStatusIncomplete, Metadata: pending}, false},
+		{"its first payment still being taken", &stripe.Subscription{Status: stripe.SubscriptionStatusActive, LatestInvoice: open(stripe.InvoiceBillingReasonSubscriptionCreate)}, false},
+		{"its renewal still being taken", &stripe.Subscription{Status: stripe.SubscriptionStatusActive, LatestInvoice: open(stripe.InvoiceBillingReasonSubscriptionCycle)}, true},
 		{"canceled", &stripe.Subscription{Status: stripe.SubscriptionStatusCanceled, DefaultPaymentMethod: card}, false},
 		{"incomplete expired", &stripe.Subscription{Status: stripe.SubscriptionStatusIncompleteExpired}, false},
 		{"unpaid", &stripe.Subscription{Status: stripe.SubscriptionStatusUnpaid}, false},

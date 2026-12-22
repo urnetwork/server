@@ -479,9 +479,9 @@ func TestCoinCreditAsksToCancelAnAppStorePlan(t *testing.T) {
 			// the customer cancels it
 			states[handle] = &subscriptionStoreState{Active: true, AutoRenew: &no, CancelAtPeriodEnd: true, EndTime: &paidEnd}
 			if entry.byNotification {
-				otherPlanRenewalChanged(ctx, networkId, model.SubscriptionMarketApple, true)
+				otherPlanRenewalChanged(ctx, networkId, model.SubscriptionMarketApple, "", true)
 				connect.AssertEqual(t, otherPlanTestBalance(clientSession) != nil, true)
-				otherPlanRenewalChanged(ctx, networkId, model.SubscriptionMarketApple, false)
+				otherPlanRenewalChanged(ctx, networkId, model.SubscriptionMarketApple, "", false)
 				connect.AssertEqual(t, otherPlanTestBalance(clientSession), (*CryptoOtherPlan)(nil))
 			}
 			result = otherRenewalsTestRun(t, ctx, networkId)

@@ -1324,7 +1324,7 @@ func playWebhook(
 				}
 				networkId = boundNetworkId
 			}
-			otherPlanRenewalChanged(clientSession.Ctx, networkId, model.SubscriptionMarketGoogle, playSubscriptionRenews(sub))
+			otherPlanRenewalChanged(clientSession.Ctx, networkId, model.SubscriptionMarketGoogle, "", playSubscriptionRenews(sub))
 
 			minExpiryTime := sub.LineItems[0].RequireExpiryTime()
 			for _, item := range sub.LineItems[1:] {

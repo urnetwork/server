@@ -1486,8 +1486,9 @@ func stripeCreditInvoicePaidInTx(
 	// the period's data: the full Pro grant for the cycle it starts
 	model.GrantProCycleInTx(tx, ctx, networkId)
 	now := server.NowUtc()
-	stripeRecordSecondSubscriptionInTx(tx, ctx, credit, invoice, now)
-	if startsPaidPlan {
+	if !startsPaidPlan {
+		stripeRecordSecondSubscriptionInTx(tx, ctx, credit, invoice, now)
+	} else {
 		taskSession := session.NewLocalClientSession(ctx, "0.0.0.0:0", nil)
 		if 0 < wait {
 			scheduleMoveStripeRenewalInTx(tx, taskSession, credit, invoiceId, now)
@@ -1505,15 +1506,15 @@ func stripeCreditInvoicePaidInTx(
 }
 
 // stripeRecordSecondSubscriptionInTx records for an operator, once per invoice,
-// a new card subscription that starts while another one bills the network: the
-// customer pays twice. stripeNewSubscriptionRefusal refuses that when a checkout
-// is made, so two checkouts opened before either was paid can both be paid, and
-// only the credit sees the second. It runs after the credit's own rows and under
-// the network's cycle lock (model.OtherSubscriptionRunsInTx), so of two credits at
-// once the later one finds the earlier. The credit stands: nothing is refunded or
-// canceled here, since only the customer knows which one to keep. A renewal, a
-// plan switch and a window that is already over record nothing, and neither does
-// another store's plan, whose renewal is turned off (crypto_other_plan.go).
+// a card subscription whose free trial starts while another one bills the network:
+// the customer will pay twice. stripeNewSubscriptionRefusal refuses that when a
+// checkout is made, so two checkouts opened before either was finished can both be,
+// and only the credit sees the second. It runs after the credit's own rows and
+// under the network's cycle lock (model.OtherSubscriptionRunsInTx), so of two
+// credits at once the later one finds the earlier. Nothing is canceled here, since
+// a trial paid for nothing. A paid one is not recorded: its days start after the
+// other's, whose renewal is turned off (crypto_other_plan.go), as another store's
+// is. A renewal, a plan switch and a window that is already over record nothing.
 func stripeRecordSecondSubscriptionInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -1542,7 +1543,7 @@ func stripeRecordSecondSubscriptionInTx(
 			"other_market": model.SubscriptionMarketStripe,
 		},
 	})
-	glog.Warningf("[sub]invoice %s starts a second card subscription; credited, and recorded for an operator\n", invoice.Id)
+	glog.Warningf("[sub]invoice %s starts the free trial of a second card subscription; credited, and recorded for an operator\n", invoice.Id)
 }
 
 // ----- refunds / disputes (UPGRADE.md §2 S7) -----
