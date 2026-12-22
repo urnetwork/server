@@ -683,7 +683,7 @@ func TestCryptoScannerLateAndUnderpaid(t *testing.T) {
 		shortIntent = model.GetCryptoPaymentIntent(ctx, short.IntentId)
 		connect.AssertEqual(t, shortIntent.CreditedAt != nil, true)
 		connect.AssertEqual(t, *shortIntent.CreditedUsdNanoCents <= model.UsdToNanoCents(20), true)
-		connect.AssertEqual(t, *shortIntent.CreditedUsdNanoCents >= cryptoAcceptValueNanoCents(model.UsdToNanoCents(20), 99.5), true)
+		connect.AssertEqual(t, *shortIntent.CreditedUsdNanoCents >= DefaultCryptoPayShortfallConfig().AcceptValueNanoCents(model.UsdToNanoCents(20)), true)
 	})
 }
 

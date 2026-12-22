@@ -33,6 +33,9 @@ type residentContractManager struct {
 	readContract  func(context.Context, server.Id, server.Id) residentContractAllowance
 	readsClosed   bool
 	readWorkers   sync.WaitGroup
+	// The exchange's goroutines for background refreshes. Nil in a manager a
+	// test builds by hand. Set at construction.
+	refreshers *residentContractRefreshers
 	// Nil in production. Tests pause after the first clock sample and before
 	// taking the map lock, without relying on scheduling of a blocked mutex.
 	beforeCheckLockForTest func()
@@ -147,7 +150,7 @@ func (self *residentContractManager) HasActiveContract(sourceId, destinationId s
 		// A refresh that raises has already released its read, and the next
 		// check reads again, so its raise ends the refresh only. The cached
 		// allowance keeps its own deadline either way.
-		go server.HandleError(func() { self.performActiveContractRead(pair, sourceId, destinationId) })
+		self.refreshers.start(func() { self.performActiveContractRead(pair, sourceId, destinationId) })
 		return time.Now().Before(cachedDeadline)
 	}
 	return self.performActiveContractRead(pair, sourceId, destinationId)

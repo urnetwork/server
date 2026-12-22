@@ -48,12 +48,10 @@ func TestSolanaPlanDuration(t *testing.T) {
 }
 
 // TestSolanaUnderpaymentIsRefused pins the amount check, which is the whole reason the
-// quote is recorded.
-//
-// underpaid := tolerance < expected - received
+// quote is recorded (crypto_pay_shortfall.go).
 func TestSolanaUnderpaymentIsRefused(t *testing.T) {
 	underpaid := func(expected float64, received float64) bool {
-		return solanaAmountTolerance < expected-received
+		return !DefaultCryptoPayShortfallConfig().AcceptsUsdc(expected, received)
 	}
 
 	// the exact price is fine
@@ -64,8 +62,9 @@ func TestSolanaUnderpaymentIsRefused(t *testing.T) {
 	connect.AssertEqual(t, underpaid(5, 40), false)
 	connect.AssertEqual(t, underpaid(40, 100), false)
 
-	// float dust is absorbed, not treated as a shortfall
+	// float dust and a few cents are absorbed, not treated as a shortfall
 	connect.AssertEqual(t, underpaid(40, 39.999), false)
+	connect.AssertEqual(t, underpaid(5, 4.96), false)
 
 	// a real shortfall is refused. THIS is the case that used to buy a year:
 	// the old code accepted anything >= 40 and granted a year regardless.
@@ -91,7 +90,7 @@ func TestSolanaMonthlyPaymentIsNoLongerIgnored(t *testing.T) {
 	connect.AssertEqual(t, monthlyPrice < oldHardcodedMinimum, true) // ...so $5 was dropped
 
 	// now: a $5 payment against a $5 quote is accepted, and buys a MONTH
-	connect.AssertEqual(t, solanaAmountTolerance < monthlyPrice-monthlyPrice, false)
+	connect.AssertEqual(t, DefaultCryptoPayShortfallConfig().AcceptsUsdc(monthlyPrice, monthlyPrice), true)
 	connect.AssertEqual(t, solanaPlanDuration(model.SolanaPlanMonthly), 30*24*time.Hour)
 }
 

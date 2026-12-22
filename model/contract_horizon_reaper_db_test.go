@@ -27,6 +27,8 @@ type horizonTestContract struct {
 	dispute bool
 	settled bool
 	unswept bool
+	// its usage is exactly zero bytes
+	zeroByte bool
 	// the sweep's payment; nil is unpaid
 	paymentId *server.Id
 	// the sweep's settlement; nil settles at the close, or at creation for a
@@ -71,6 +73,9 @@ func insertHorizonTestContracts(t testing.TB, ctx context.Context, f netEscrowOr
 					usage = &contractUsageSnapshot{Version: 1, ByteCount: 1024, Providers: []contractProviderUsage{
 						{ClientId: f.destinationId, NetworkId: f.destinationNetworkId, ByteCount: 1024},
 					}}
+					if contract.zeroByte {
+						usage.ByteCount, usage.Providers[0].ByteCount = 0, 0
+					}
 				}
 			}
 			var closeTime *time.Time

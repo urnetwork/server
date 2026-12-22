@@ -39,30 +39,80 @@ func TestSignupCohortFromTheRequest(t *testing.T) {
 	}
 }
 
-// A burst is BurstThreshold or more email sign-ups in one UTC hour with the
-// same platform, language and price tier: every one of them is likely bot,
-// the first included. Other hours, signatures and sign-ups without an email
-// don't count toward it.
+// A burst is its platform's threshold or more email sign-ups in one UTC hour
+// with the same platform, language and price tier: every one of them is
+// likely bot, the first included. The API's threshold is BurstThreshold and
+// an app's AppBurstThreshold; a browser's sign-ups never burst. Other hours,
+// signatures and sign-ups without an email don't count toward it.
 func TestSignatureBursts(t *testing.T) {
 	settings := DefaultSignupCohortSettings()
 	hour := time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)
 	signups := []CohortSignup{}
-	burst := func(n int, at time.Time, platform string, locale string, priceTier string, email bool) {
+	wants := []bool{}
+	burst := func(n int, at time.Time, platform string, locale string, priceTier string, email bool, want bool) {
 		for i := 0; i < n; i++ {
-			signups = append(signups, CohortSignup{Email: email, CreatedAt: at.Add(time.Duration(i) * time.Minute), Platform: platform, Locale: locale, PriceTier: priceTier})
+			signups = append(signups, CohortSignup{Email: email, CreatedAt: at.Add(time.Duration(i) * time.Second), Platform: platform, Locale: locale, PriceTier: priceTier})
+			wants = append(wants, want)
 		}
 	}
-	burst(settings.BurstThreshold, hour, PlatformWeb, "", "standard", true)  // 0..9: a burst
-	burst(settings.BurstThreshold-1, hour, "ios", "", "standard", true)      // under the threshold
-	burst(settings.BurstThreshold-1, hour, "ios", "", "regional", true)      // another tier: not with them
-	burst(5, hour, "android", "zh-CN", "regional", true)                     // half in this hour
-	burst(5, hour.Add(time.Hour), "android", "zh-CN", "regional", true)      // half in the next
-	burst(settings.BurstThreshold+5, hour, "android", "", "standard", false) // no email: not counted
+	burst(settings.BurstThreshold, hour, "", "en", "standard", true, true)              // the API's: a burst
+	burst(settings.BurstThreshold-1, hour, "", "en", "regional", true, false)           // another tier: not with them
+	burst(5, hour, "", "zh", "regional", true, false)                                   // half in this hour
+	burst(5, hour.Add(time.Hour), "", "zh", "regional", true, false)                    // half in the next
+	burst(settings.AppBurstThreshold, hour, "linux", "", "standard", true, true)        // an app's: a burst
+	burst(settings.AppBurstThreshold-1, hour, "ios", "en", "standard", true, false)     // under an app's threshold
+	burst(settings.AppBurstThreshold+5, hour, PlatformWeb, "", "standard", true, false) // a browser's never bursts
+	burst(settings.BurstThreshold+5, hour, "", "en", "premium", false, false)           // no email: not counted
 	bursts := SignatureBursts(signups, settings)
 	for i, s := range signups {
-		want := i < settings.BurstThreshold
-		if bursts[i] != want {
-			t.Errorf("sign-up %d (%s %q %s email=%t at %s): burst %t, want %t", i, s.Platform, s.Locale, s.PriceTier, s.Email, s.CreatedAt.Format(time.Kitchen), bursts[i], want)
+		if bursts[i] != wants[i] {
+			t.Errorf("sign-up %d (%q %q %s email=%t at %s): burst %t, want %t", i, s.Platform, s.Locale, s.PriceTier, s.Email, s.CreatedAt.Format(time.Kitchen), bursts[i], wants[i])
+		}
+	}
+}
+
+// The burst key reads the price tier and the template locale in place of the
+// country and the reported language since 2026-12-10, so one key-hour holds a
+// whole tier of countries: an ordinary busy hour of app or browser sign-ups,
+// each labelled human by its request, filled it past the threshold of 10 it
+// was calibrated with and was read as a farm (on 2026-11-19..25, 30,343
+// request-human email sign-ups, who unsubscribed as often as the human
+// cohort). Such an hour is no burst; an API hour of the same size still is,
+// and an app hour of a farm's size too.
+func TestABusyHourOfPeopleUnderThePriceTierKeyIsNoBurst(t *testing.T) {
+	settings := DefaultSignupCohortSettings()
+	hour := time.Date(2026, 11, 22, 15, 0, 0, 0, time.UTC)
+	busy := func(platform string, n int) []CohortSignup {
+		signups := make([]CohortSignup, n)
+		for i := range signups {
+			signups[i] = CohortSignup{Email: true, CreatedAt: hour.Add(time.Duration(i) * time.Second), Platform: platform, Locale: "en", PriceTier: "standard", RequestCohort: CohortHuman}
+		}
+		return signups
+	}
+	for _, c := range []struct {
+		platform string
+		n        int
+		burst    bool
+	}{
+		{"ios", 49, false},
+		{"android", 99, false},
+		{PlatformWeb, 400, false},
+		{"", 49, true},
+		{"linux", 410, true},
+	} {
+		signups := busy(c.platform, c.n)
+		bursts := SignatureBursts(signups, settings)
+		for i, s := range signups {
+			if bursts[i] != c.burst {
+				t.Fatalf("%d %q sign-ups in one hour: sign-up %d burst %t, want %t", c.n, c.platform, i, bursts[i], c.burst)
+			}
+			want := CohortHuman
+			if c.burst {
+				want = CohortBot
+			}
+			if got := Cohort(s, bursts[i]); got != want {
+				t.Fatalf("%d %q sign-ups in one hour: sign-up %d is %s, want %s", c.n, c.platform, i, got, want)
+			}
 		}
 	}
 }
