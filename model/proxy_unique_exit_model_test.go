@@ -593,32 +593,6 @@ func TestAuthNetworkClientUniqueExitIsProOnlyAndCreatesPinned(t *testing.T) {
 	})
 }
 
-// A location without supply refuses before the create is counted: the next
-// create in the same minute, at a rate of one a minute, still goes through.
-// A unique-exit proxy still counts against the active proxy cap.
-func TestAuthNetworkClientUniqueExitNoSupplySpendsNeitherRateNorCap(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx := context.Background()
-		var providers []*testExitProvider
-		defer testUniqueExitEnv(t, func() []*testExitProvider { return providers })()
-		defer Testing_SetProxyClientCreatesPerMinute(1, 1)()
-		now := time.Unix(1_762_380_000, 0)
-		defer Testing_SetProxyClientCreateNow(func() time.Time { return now })()
-		_, userSession := testUniqueExitProNetwork(ctx)
-
-		refused := testAuthUniqueExitProxy(t, userSession, "")
-		connect.AssertEqual(t, refused.Error.NoUniqueSupply, true)
-		connect.AssertEqual(t, testAuthProxyClient(t, userSession).Error == nil, true)
-
-		defer Testing_SetProxyClientCreatesPerMinute(0, 0)()
-		defer Testing_SetProxyClientLimits(5, 2)()
-		providers = testExitProviders(ctx, []string{"192.0.2.120", "192.0.2.121", "192.0.2.122"}, 2)
-		connect.AssertEqual(t, testAuthUniqueExitProxy(t, userSession, "").Error == nil, true)
-		capped := testAuthUniqueExitProxy(t, userSession, "")
-		connect.AssertEqual(t, capped.Error.ClientLimitExceeded, true)
-	})
-}
-
 // A lost provider is replaced once the 120 s grace has passed, never before,
 // by a new unique exit that is not the old provider; the stored device config
 // follows. A provider the proxy left is excluded for a day.

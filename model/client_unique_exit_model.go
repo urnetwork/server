@@ -501,7 +501,7 @@ func SetClientExit(args *ClientExitArgs, clientSession *session.ClientSession) (
 		glog.Infof("[upe]draw for device %s: %s\n", clientId, err)
 	}
 	noSupply := func() *ClientExitResult {
-		proxyUniqueExitAllocations.WithLabelValues("no_supply").Inc()
+		countUniqueExitNoSupply(ctx, drawSpecs)
 		message := uniqueExitNoSupplyError(args.ExitClass).Message
 		if current != nil {
 			message += " The device keeps its current exit."
