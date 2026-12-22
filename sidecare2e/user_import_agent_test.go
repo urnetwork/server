@@ -256,9 +256,9 @@ func TestE2eUserImp10(t *testing.T) {
 		}
 
 		// Also: her record keeps each of the three with what became of it
-		world.requireRecorded(ctx, t, room, written, sidecar.ApprovalStatusSpent)
-		world.requireRecorded(ctx, t, room, sent, sidecar.ApprovalStatusDenied)
-		world.requireRecorded(ctx, t, room, left, sidecar.ApprovalStatusExpired)
+		world.requireRecorded(ctx, t, written, sidecar.ApprovalStatusSpent)
+		world.requireRecorded(ctx, t, sent, sidecar.ApprovalStatusDenied)
+		world.requireRecorded(ctx, t, left, sidecar.ApprovalStatusExpired)
 		if standing("late.md") != "" {
 			t.Fatal("a call nobody decided in time wrote its file")
 		}

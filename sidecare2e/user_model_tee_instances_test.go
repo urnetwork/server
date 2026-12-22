@@ -165,7 +165,7 @@ func TestE2eUserModel4(t *testing.T) {
 		// The policy's freshness ticket lapses with no newer one, then a new
 		// policy no longer names the seller, though the catalog still does.
 		world.clock.Advance(15 * 24 * time.Hour)
-		dana.refused(ctx, chat, sent, "the policy's ticket lapsed", userModel4Unlisted)
+		dana.refused(ctx, chat, sent, "the policy's ticket lapsed", "freshness ticket lapsed")
 		withdrawUserModelTeePolicy(t, world.directComputeWorld, dana.caller.policyDevice, world.clock)
 		dana.refused(ctx, chat, sent, "the seller is withdrawn", userModel4Unlisted)
 		dana.refusedInTerminal(ctx, sent, userModel4Unlisted)
