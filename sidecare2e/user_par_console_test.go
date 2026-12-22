@@ -29,6 +29,7 @@ import (
 const (
 	// what the console clears the screen with before each frame
 	userPar12Clear     = "\x1b[2J"
+	userPar12Up        = "\x1b[A"
 	userPar12Down      = "\x1b[B"
 	userPar12Right     = "\x1b[C"
 	userPar12Escape    = "\x1b"
@@ -112,7 +113,9 @@ type userPar12Console struct {
 	drained chan struct{}
 
 	stateLock sync.Mutex
-	frame     string
+	// everything the window painted, and what of it since the screen was last cleared
+	output strings.Builder
+	frame  string
 	// how many frames the window painted
 	frameCount int
 	changed    chan struct{}
@@ -163,6 +166,7 @@ func startUserPar12Console(t testing.TB, command *exec.Cmd, agent string) *userP
 func (self *userPar12Console) paint(output string) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	self.output.WriteString(output)
 	before := strings.Count(self.frame, userPar12Clear)
 	self.frame += output
 	self.frameCount += strings.Count(self.frame, userPar12Clear) - before
@@ -171,6 +175,13 @@ func (self *userPar12Console) paint(output string) {
 	}
 	close(self.changed)
 	self.changed = make(chan struct{})
+}
+
+// Everything the window painted since it opened, for what must never have been on it.
+func (self *userPar12Console) whole() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.output.String()
 }
 
 func (self *userPar12Console) painted() string {
