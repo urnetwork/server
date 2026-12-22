@@ -35,8 +35,10 @@ const (
 	userHome9Laptop  = "sam-laptop"
 	userHome9Phone   = "sam-phone"
 	userHome9Desktop = "sam-desktop"
+	userHome9Tablet  = "sam-tablet"
 )
 
+// What a HOME-9 journey runs with.
 type userHome9Settings struct {
 	Variant string
 	// Sam's devices that can prove mail to the outside, which a phone never can.
@@ -50,6 +52,7 @@ type userHome9Settings struct {
 	Timeout time.Duration
 }
 
+// Both of Sam's computers prove, and nobody outside writes.
 func defaultUserHome9Settings(variant string) *userHome9Settings {
 	return &userHome9Settings{Variant: variant, Proves: []string{userHome9Laptop, userHome9Desktop}, Timeout: 9 * time.Minute}
 }
@@ -106,13 +109,6 @@ func userHome9Prove(core *sidecar.SidecarSettings) {
 func newUserHome9(t testing.TB, run *userVariantRun, closing *caseClose, settings *userHome9Settings) *userHome9 {
 	t.Helper()
 	self := &userHome9{run: run, closing: closing, privacy: newUserVariantPrivacy(t), sam: newCasePerson(closing, "sam", nil), links: map[string]*sidecartest.CaseLink{}}
-	for _, name := range []string{userHome9Laptop, userHome9Phone, userHome9Desktop} {
-		link, err := sidecartest.NewCaseLink(closing.Log(), name, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		self.links[name] = link
-	}
 	home := defaultBwHomeSettings(settings.Variant)
 	home.LocalPart, home.WithoutPhone, home.Timeout = "sam", true, settings.Timeout
 	home.Blocks = append(slices.Clone(home.Blocks), WorldBlockSmtpedge)
@@ -134,7 +130,7 @@ func newUserHome9(t testing.TB, run *userVariantRun, closing *caseClose, setting
 		}
 	}
 	home.AdjustMail = func(name string, mail *sidecar.MailSettings) {
-		if name == userHome9Phone {
+		if name == userHome9Phone || name == userHome9Tablet {
 			mail.Profile = sidecar.MailHostProfileIos
 		}
 		// who receives, and what a paired device's mail holds, are read again within seconds
@@ -169,9 +165,14 @@ func newUserHome9(t testing.TB, run *userVariantRun, closing *caseClose, setting
 	return self
 }
 
-// Opens a device of Sam's, an island of its own until it is joined to a store, and names it in his account.
+// Opens a device of Sam's on a link of its own, an island until it is joined to a store, and names it in his account.
 func (self *userHome9) open(t testing.TB, name string, hostClass string, receives bool) *bwApp {
 	t.Helper()
+	link, err := sidecartest.NewCaseLink(self.closing.Log(), name, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.links[name] = link
 	device := self.openApp(self.ctx, t, name, hostClass, receives)
 	self.name(t, device)
 	return device
@@ -322,6 +323,7 @@ type userHome9Letter struct {
 	id int
 }
 
+// A message somebody is about to write, whose subject and text are found nowhere else.
 func (self *userHome9) letter(what string, to string) *userHome9Letter {
 	self.letterCount += 1
 	word := userHome9Words[self.letterCount%len(userHome9Words)]
@@ -333,6 +335,7 @@ func (self *userHome9) letter(what string, to string) *userHome9Letter {
 // What each letter speaks of, a word a person would look for.
 var userHome9Words = []string{"teapot", "lantern", "bicycle", "umbrella", "accordion", "hammock", "telescope", "marmalade", "snowplough", "trampoline"}
 
+// Counts a message among those Sam's mailbox has to hold at the end.
 func (self *userHome9) keep(letter *userHome9Letter) {
 	self.letters, self.subjects = append(self.letters, letter), append(self.subjects, letter.Subject)
 }
@@ -408,6 +411,7 @@ type userHome9Friend struct {
 	address string
 }
 
+// Opens Rosa's network, where her laptop proves what she writes.
 func (self *userHome9) openRosa(t testing.TB) {
 	t.Helper()
 	check := func(err error) {
@@ -593,6 +597,7 @@ func (self *userHome9) row(t testing.TB, device *bwApp, request string, subject 
 	return row
 }
 
+// The first page of an inbox, as the app asks for it.
 const userHome9Inbox = `{"folder":"inbox","limit":50}`
 
 // Sam opens a message on the device and reads it, which the close compares with what was written.
@@ -601,6 +606,7 @@ func (self *userHome9) reads(t testing.TB, device *bwApp, letter *userHome9Lette
 	return self.readsIn(t, device, userHome9Inbox, letter)
 }
 
+// reads, in the list a request names.
 func (self *userHome9) readsIn(t testing.TB, device *bwApp, request string, letter *userHome9Letter) *sidecar.MailInboxRead {
 	t.Helper()
 	row := self.row(t, device, request, letter.Subject)
@@ -635,6 +641,7 @@ func (self *userHome9) finds(t testing.TB, device *bwApp, letter *userHome9Lette
 	})
 }
 
+// A message Sam is about to write.
 func (self *userHome9) draft(what string, to ...string) *sdk.SidecarDraft {
 	recipients := sdk.NewStringList()
 	for _, address := range to {
@@ -704,6 +711,7 @@ func (self *userHome9) answers(t testing.TB, device *bwApp, draft *sdk.SidecarDr
 	self.answered = append(self.answered, draft.Subject)
 }
 
+// Holds the shop's server to one copy of a message of Sam's, over TLS and to the address he wrote to.
 func (self *userHome9) requireTaken(t testing.TB, draft *sdk.SidecarDraft) {
 	t.Helper()
 	taken := []*sidecartest.MxTransaction{}
@@ -895,6 +903,45 @@ func (self *userHome9Friend) network9() *caseNetwork {
 	}
 }
 
+// The statements of the device that turned the mail on.
+func (self *userHome9) mailOn(receiver *bwApp) []string {
+	statements := []string{}
+	for _, kind := range []string{"key_register", "repo_create(mailcfg)", "repo_create(vault)", "repo_create(mailbox)"} {
+		statements = append(statements, kind+" by "+receiver.Name)
+	}
+	return statements
+}
+
+// The log of a store that receives, and that the other devices joined in turn.
+func (self *userHome9) storeLog(holder *bwApp, joined ...*bwApp) []string {
+	statements := append([]string{"indexer_set by " + holder.Name}, self.mailOn(holder)...)
+	for _, device := range joined {
+		statements = append(statements, "sidecar_admit by "+holder.Name, "key_register by "+device.Name)
+	}
+	return statements
+}
+
+// Closes the case over the log of the first device, which holds the mail: the devices admitted to it and what they
+// signed there, and Rosa's network beside it where she wrote.
+func (self *userHome9) finish(t testing.TB, admitted []*bwApp, statements []string) {
+	t.Helper()
+	self.privacy.Check(self.ctx, t)
+	names := map[sidecar.Id]string{}
+	for _, device := range admitted {
+		names[device.sidecarId] = device.Name
+	}
+	networks := []*caseNetwork{{
+		network: self.Network, client: admitted[0].app.Core().ConfigFollower().Client(), community: true, reached: true,
+		deviceNames: names, statements: statements,
+	}}
+	if self.rosa != nil {
+		networks = append(networks, self.rosa.network9())
+	}
+	self.closing.expect(networks...)
+	self.closing.finish(self.ctx, t)
+	self.run.Complete()
+}
+
 // The laptop's island holds Sam's mail and his phone has an island of its own.
 func runUserHome9Island(t *testing.T, run *userVariantRun) {
 	t.Helper()
@@ -972,19 +1019,9 @@ func runUserHome9Island(t *testing.T, run *userVariantRun) {
 		home.requireInbox(t, phone)
 		home.requireInbox(t, laptop)
 
-		home.privacy.Check(ctx, t)
 		home.closes(t, laptop, phone)
-		closing.expect(&caseNetwork{
-			network: home.Network, client: laptop.app.Core().ConfigFollower().Client(), community: true,
-			deviceNames: map[sidecar.Id]string{laptop.sidecarId: laptop.Name, phone.sidecarId: phone.Name},
-			statements: []string{
-				"key_register by " + laptop.Name, "repo_create(mailcfg) by " + laptop.Name, "repo_create(vault) by " + laptop.Name,
-				"repo_create(mailbox) by " + laptop.Name, "sidecar_admit by " + laptop.Name, "indexer_set by " + laptop.Name,
-				"sidecar_admit by " + laptop.Name, "key_register by " + phone.Name,
-			},
-		}, home.rosa.network9())
-		closing.finish(ctx, t)
-		run.Complete()
+		home.finish(t, []*bwApp{laptop, phone}, append(home.mailOn(laptop),
+			"sidecar_admit by "+laptop.Name, "indexer_set by "+laptop.Name, "sidecar_admit by "+laptop.Name, "key_register by "+phone.Name))
 	})
 }
 
@@ -996,7 +1033,6 @@ func runUserHome9Store(t *testing.T, run *userVariantRun) {
 		settings := defaultUserHome9Settings(userVariantStore)
 		settings.Senders = true
 		home := newUserHome9(t, run, closing, settings)
-		ctx := home.ctx
 		laptop := home.open(t, userHome9Laptop, sdk.SidecarHostClassDesktop, true)
 		home.receiveOn(t, laptop)
 		home.ageMail(t)
@@ -1046,18 +1082,7 @@ func runUserHome9Store(t *testing.T, run *userVariantRun) {
 			home.requireInbox(t, device)
 		}
 
-		home.privacy.Check(ctx, t)
 		home.closes(t, laptop, phone, desktop)
-		closing.expect(&caseNetwork{
-			network: home.Network, client: laptop.app.Core().ConfigFollower().Client(), community: true,
-			deviceNames: map[sidecar.Id]string{laptop.sidecarId: laptop.Name, phone.sidecarId: phone.Name, desktop.sidecarId: desktop.Name},
-			statements: []string{
-				"indexer_set by " + laptop.Name, "key_register by " + laptop.Name, "repo_create(mailcfg) by " + laptop.Name,
-				"repo_create(vault) by " + laptop.Name, "repo_create(mailbox) by " + laptop.Name, "sidecar_admit by " + laptop.Name,
-				"key_register by " + phone.Name, "sidecar_admit by " + laptop.Name, "key_register by " + desktop.Name,
-			},
-		}, home.rosa.network9())
-		closing.finish(ctx, t)
-		run.Complete()
+		home.finish(t, []*bwApp{laptop, phone, desktop}, home.storeLog(laptop, phone, desktop))
 	})
 }
