@@ -682,6 +682,7 @@ var userHstrKeys = map[string][]string{
 // See INTEGRATION.md, HSTR-2's Holds. The release's own texts, the console's, the terminal's help and every one a model
 // reads among them, name a strength only as a strong or a weak harness.
 func TestE2eUserHstr2Texts(t *testing.T) {
+	reportUserCase(t, "HSTR-2", "hosted")
 	module := exec.CommandContext(t.Context(), "go", "list", "-mod=readonly", "-m", "-f", "{{.Dir}}", "github.com/urnetwork/sidecar")
 	module.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off")
 	dir, err := module.Output()
@@ -697,6 +698,7 @@ func TestE2eUserHstr2Texts(t *testing.T) {
 // every screen of each locale. Their strings are the localizations checkout beside the site's, UR_SITE1_FRONTEND_ROOT,
 // as TEE-14 reads them.
 func TestE2eUserHstr2Strings(t *testing.T) {
+	reportUserCase(t, "HSTR-2", "hosted")
 	frontend := os.Getenv("UR_SITE1_FRONTEND_ROOT")
 	if frontend == "" {
 		t.Skip("the apps' strings need UR_SITE1_FRONTEND_ROOT, a site checkout with the localizations checkout beside it: not read")

@@ -224,3 +224,7 @@ TestE2eUserHome3TwoClaimants	host-table	store5
 TestE2eUserHome3MovesOver	host-table	store5
 TestE2eUserHome4	host-table	store5
 TestE2eUserFind3	host-table	store5
+TestE2eUserLife3	host-table	store5
+TestE2eUserLife4	host-table	store5
+TestE2eUserNotice2	site	mmm/ur.io/react
+TestE2eUserNotice4	site	mmm/ur.io/react
