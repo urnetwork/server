@@ -462,6 +462,8 @@ func newT3World(t testing.TB, settings *T3WorldSettings, net *sidecartest.Net) (
 			os.Unsetenv("WARP_DOMAIN")
 		}
 	})
+	// api refuses every keyed request while its vault holds no pepper (router's idempotency.yml), a sign-up among them
+	self.closes = append(self.closes, server.Vault.PushSimpleResource("idempotency.yml", []byte("idempotency_pepper: "+rand.Text()+"\n")))
 
 	if net != nil {
 		self.net = net

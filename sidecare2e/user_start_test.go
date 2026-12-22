@@ -26,6 +26,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // START-1's hosted enrollment path, from the phone's first unlock to its
@@ -38,6 +39,10 @@ func TestE2eUserStart1HostedEnrollment(t *testing.T) {
 // Dana signs up and anchors her first device. Her SDK app follows the signed
 // admission and retains its identity and private file across an app restart.
 func TestE2eUserStart1(t *testing.T) {
+	if os.Getenv("SIDECAR_E2E_VARIANT") == userVariantIsland {
+		runUserStart1Island(t, newUserVariantRun(t, "START-1", userVariantIsland))
+		return
+	}
 	qualification := readUserStart1Qualification(t)
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
@@ -47,6 +52,7 @@ func TestE2eUserStart1(t *testing.T) {
 
 func runUserStart1Enrollment(t *testing.T, signedOnboarding bool, qualification *userStart1Qualification) {
 	t.Helper()
+	closing := newCaseClose(t, "START-1", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		timeout := 90 * time.Second
@@ -60,6 +66,7 @@ func runUserStart1Enrollment(t *testing.T, signedOnboarding bool, qualification 
 			mailbox = newUserStart1SignupMailbox(t)
 		}
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+			settings.CaseClose = closing
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
 			if signedOnboarding {
 				settings.NetworkCount = 0
@@ -72,6 +79,10 @@ func runUserStart1Enrollment(t *testing.T, signedOnboarding bool, qualification 
 		var credential string
 		if signedOnboarding {
 			network, credential = signUpUserStart1(ctx, t, world, space, mailbox)
+			// the hosted store is a compute plan's (§48.11), which T3's own networks are given and a signed-up one buys
+			if err := sidecart3.GrantComputePlan(ctx, network.NetworkId, world.settings.T3.NetworkBalanceDuration); err != nil {
+				t.Fatalf("give Dana's account its compute plan: %v", err)
+			}
 		} else {
 			var err error
 			network, err = world.T3().AddNetwork(ctx, "dana")
@@ -83,12 +94,16 @@ func runUserStart1Enrollment(t *testing.T, signedOnboarding bool, qualification 
 			t.Fatalf("give Dana's fixture its hosted plan: %v", err)
 		}
 		requireUserEnrollmentCount(ctx, t, network.NetworkId, userEnrollmentCount{})
+		closing.Effects().Read("enrollment", func(ctx context.Context) ([]string, error) {
+			return caseEnrolledSidecars(ctx, network.NetworkId)
+		})
 
 		var first *sidecart3.T3Device
 		var phone *userSdkPhone
 		want := userEnrollmentCount{identities: 1, bindings: 1, children: 1}
 		if signedOnboarding {
 			first = bootstrapUserStart1(ctx, t, network)
+			closing.Effects().Did("enrollment", first.Sidecar().Identity().SidecarId.String())
 			requireUserEnrollmentCount(ctx, t, network.NetworkId, userEnrollmentCount{identities: 1, bindings: 1})
 			phone = openUserSdkPhoneWithRoot(ctx, t, space, credential, sdk.SidecarComponentEvs)
 			want.identities++
@@ -105,6 +120,7 @@ func runUserStart1Enrollment(t *testing.T, signedOnboarding bool, qualification 
 		if err != nil {
 			t.Fatalf("parse the SDK's sidecar ID: %v", err)
 		}
+		closing.Effects().Did("enrollment", original.String())
 		requireUserEnrollmentCount(ctx, t, network.NetworkId, want)
 		bindings, err := model.GetSidecarCurrentClients(ctx, []server.Id{sidecarId})
 		if err != nil {
@@ -140,7 +156,9 @@ func runUserStart1Enrollment(t *testing.T, signedOnboarding bool, qualification 
 		var signed *userStart1SignedDevice
 		if signedOnboarding {
 			signed = admitUserStart1Phone(ctx, t, network, first, phone)
+			signed.arrangeClose(t, closing, world, network, first)
 			signed.write(ctx, t, phone.app)
+			closing.Effects().Did("file version", caseFileVersion(userStart1PrivatePath, 1, "phone"))
 			if qualification != nil {
 				qualification.captureFile(ctx, t, first, phone.app, signed)
 				qualification.checkFile(ctx, t, world, userStart1OwnerReadsAfterWrite)
@@ -175,7 +193,9 @@ func runUserStart1Enrollment(t *testing.T, signedOnboarding bool, qualification 
 		}
 		if signedOnboarding {
 			signed.verify(ctx, t, reopened)
-			signed.read(ctx, t, reopened)
+			opened := signed.read(ctx, t, reopened)
+			closing.Screens().Showed("phone", "note", userStart1PrivatePath+"\n"+string(opened.Data))
+			closing.Screens().Says("phone", "note", userStart1PrivatePath, userStart1PrivateBody)
 			registered, err := model.GetPushToken(ctx, binding.ClientId)
 			if err != nil || registered == nil || registered.Token != pushToken || registered.Platform != sdk.SidecarPushPlatformApns ||
 				registered.Rev != pushRow.Rev || registered.RemovedTime != nil {
@@ -201,7 +221,69 @@ func runUserStart1Enrollment(t *testing.T, signedOnboarding bool, qualification 
 		if qualification != nil {
 			qualification.finish(t, world)
 		}
+
+		closing.Screens().Reads("phone", "state", func(ctx context.Context) (string, error) {
+			return unrecoverable.GetState() + " " + unrecoverable.GetStateReason(), nil
+		})
+		closing.Screens().Says("phone", "state", string(sidecar.SidecarStateUnenrolled), string(sidecar.SidecarReasonKeystoreLost))
+		if !signedOnboarding {
+			const covered = "this enrollment signs no genesis and writes nothing of Dana's: TestE2eUserStart1 reads it over her whole first run"
+			closing.LeaveOut(sidecartest.CaseCheckPrivacy, covered)
+			closing.LeaveOut(sidecartest.CaseCheckMoney, covered)
+			closing.LeaveOut(sidecartest.CaseCheckRecord, covered)
+		} else {
+			closing.TurnOn(sidecartest.CaseCheckMoney, sidecartest.CaseCheckRecord)
+		}
+		closing.TurnOn(sidecartest.CaseCheckOnce, sidecartest.CaseCheckScreen)
+		closing.turnOnWorld(t)
+		closing.CheckWorld(ctx)
 	})
+}
+
+// What the shared close reads of Dana's first run: her note where no server may have it, its one version, the bytes it
+// drew, the record both devices signed, and both devices showing it.
+func (self *userStart1SignedDevice) arrangeClose(t testing.TB, closing *caseClose, world *World, network *sidecart3.T3Network,
+	first *sidecart3.T3Device,
+) {
+	t.Helper()
+	capture := world.T3().Net().Capture()
+	closing.Plant(capture, "note", userStart1PrivateBody)
+	closing.Plant(capture, "note's path", userStart1PrivatePath)
+	names := map[sidecar.Id]string{self.ownerId: "first device", self.identity.SidecarId: "phone"}
+	reader := func() (*sidecar.EvsRepo, error) {
+		evs, err := first.EvsClient()
+		if err != nil {
+			return nil, err
+		}
+		if self.fileRepo == nil {
+			return nil, errors.New("Dana has no repo yet")
+		}
+		repoId, err := sidecar.ParseId(self.fileRepo.String())
+		if err != nil {
+			return nil, err
+		}
+		return evs.Repo(repoId), nil
+	}
+	closing.Effects().Read("file version", func(ctx context.Context) ([]string, error) {
+		repo, err := reader()
+		if err != nil {
+			return nil, err
+		}
+		return caseFileVersions(ctx, repo, names, userStart1PrivatePath)
+	})
+	closing.transferLedger(network).DrawsAtLeast(sidecar.QuotaMeterEvs+" "+network.Name, network.Name, int64(len(userStart1PrivateBody)))
+	record := closing.authorityRecord("Dana's network", first.Follower().Client(), names)
+	record.Holds("sidecar_admit", "by first device")
+	record.Holds("repo_create", "by phone")
+	closing.Screens().Reads("first device", "note", func(ctx context.Context) (string, error) {
+		repo, err := reader()
+		if err != nil {
+			return "", err
+		}
+		_, body, err := userStart1ReadFreshFile(ctx, repo)
+		return string(body), err
+	})
+	closing.Screens().Says("first device", "note", userStart1PrivateBody)
 }
 
 // The only signup substitute is delivery of the live verification message.
@@ -489,7 +571,7 @@ func (self *userStart1SignedDevice) write(ctx context.Context, t testing.TB, app
 	self.version, self.commit = file.Version, file.CommitVersion
 }
 
-func (self *userStart1SignedDevice) read(ctx context.Context, t testing.TB, app *sdk.Sidecar) {
+func (self *userStart1SignedDevice) read(ctx context.Context, t testing.TB, app *sdk.Sidecar) *sdk.SidecarBytes {
 	t.Helper()
 	evs := app.GetEvs()
 	if evs == nil {
@@ -500,6 +582,7 @@ func (self *userStart1SignedDevice) read(ctx context.Context, t testing.TB, app 
 		string(file.Data) != userStart1PrivateBody || file.Version != self.version || file.CommitVersion != self.commit {
 		t.Fatal("Dana's restarted SDK app did not verify the file version it originally signed")
 	}
+	return file
 }
 
 type userEnrollmentCount struct {

@@ -7,14 +7,16 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -23,12 +25,12 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 )
@@ -38,9 +40,10 @@ const userRecoveryCliEnv = "UR_START5_CLI"
 // The original device goes away. The replacement waits out the complete hosted
 // window and reads both the old vault note and the file from its own profile.
 func TestE2eUserHostedRecoversLostDevice(t *testing.T) {
+	closing := newCaseClose(t, "START-5", nil)
 	binary := requireUserRecoveryCli(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, space, clock := newUserRecoveryWorld(t)
+		world, space, clock := newUserRecoveryWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 3*time.Minute)
@@ -51,6 +54,7 @@ func TestE2eUserHostedRecoversLostDevice(t *testing.T) {
 		data := seedUserRecoveryData(ctx, t, network)
 		rotation := rotateUserRecoveryCode(ctx, t, laptop.Sidecar(), network.MemberId(), false)
 		defer clear(rotation.Words)
+		closing.plantRecoveryCode(rotation.Words)
 		laptop.Close()
 
 		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
@@ -79,6 +83,8 @@ func TestE2eUserHostedRecoversLostDevice(t *testing.T) {
 		}
 		pending := cli.enter(ctx, t, rotation.Words)
 		window := checkUserRecoveryWindow(t, pending, network.MemberId(), clock.Now())
+		closing.Screens().Showed("terminal", "recovery", pending.shown)
+		closing.Screens().Says("terminal", "recovery", "recovery filed as proposal "+hex.EncodeToString(window.StatementId))
 		assertUserRecoveryHeld(t, fresh)
 		clock.advanceTo(window.ActivatesAfter.Add(-time.Minute))
 		early := activateUserRecovery(ctx, t, network.NetworkId, window.StatementId)
@@ -116,7 +122,7 @@ func TestE2eUserHostedRecoversLostDevice(t *testing.T) {
 		if anchor, err := fresh.Anchor(); err != nil || anchor == nil || !bytes.Equal(anchor.GenesisSha256, genesis[:]) {
 			t.Fatalf("the recovered phone is not anchored at Dana's signed genesis: %v", err)
 		}
-		assertUserRecoveryData(ctx, t, phone.app, data)
+		assertUserRecoveryData(ctx, t, closing, phone.app, data)
 		plan, err := fresh.PreviewDeviceRevoke(ctx, oldSidecarId, "lost", time.Time{}, 0)
 		if err != nil {
 			t.Fatalf("preview removal of the lost laptop: %v", err)
@@ -130,15 +136,30 @@ func TestE2eUserHostedRecoversLostDevice(t *testing.T) {
 		if err != nil || state.Sidecar(oldSidecarId) == nil || state.Sidecar(oldSidecarId).Row.GetRevokedAt() == 0 {
 			t.Fatalf("the signed device list does not mark the lost laptop revoked: %v", err)
 		}
+		closing.Screens().Reads("recovered phone", "devices", func(ctx context.Context) (string, error) {
+			return casePersonDevices(phone.app)()
+		})
+		closing.Screens().Says("recovered phone", "devices", casePersonDeviceLine(oldSidecarId.String(), sdk.SidecarDeviceRevoked, false),
+			casePersonDeviceLine(fresh.Identity().SidecarId.String(), sdk.SidecarDeviceLive, true))
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: client,
+			deviceNames: map[sidecar.Id]string{oldSidecarId: "laptop", fresh.Identity().SidecarId: "recovered phone"},
+			files: []*caseRepoFile{{repo: fresh.EvsClient().Repo(data.repoId), path: userRecoveryPath,
+				versions: []*caseFileWrite{{"laptop", len(userRecoveryFile)}}}},
+			statements: append(slices.Clone(userRecoveryDataStatements), "recovery_bind by laptop",
+				"sidecar_admit by "+caseRecoverySigner, "sidecar_revoke by recovered phone"),
+		})
+		closing.finish(ctx, t)
 	})
 }
 
 // A real SDK approval vetoes the challenger's hosted recovery. Compromise
 // rotation retires the old words before a fresh candidate can use the new ones.
 func TestE2eUserHostedVetoesRecovery(t *testing.T) {
+	closing := newCaseClose(t, "START-5", nil)
 	binary := requireUserRecoveryCli(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, space, clock := newUserRecoveryWorld(t)
+		world, space, clock := newUserRecoveryWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 3*time.Minute)
@@ -150,6 +171,7 @@ func TestE2eUserHostedVetoesRecovery(t *testing.T) {
 		userFindAdmitPhone(ctx, t, laptop, owner.app)
 		rotation := rotateUserRecoveryCode(ctx, t, laptop.Sidecar(), network.MemberId(), false)
 		defer clear(rotation.Words)
+		closing.plantRecoveryCode(rotation.Words)
 
 		challenger := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
 		defer challenger.close(t)
@@ -177,25 +199,12 @@ func TestE2eUserHostedVetoesRecovery(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatalf("the SDK did not raise the recovery window event: %v", ctx.Err())
 		}
-		approvals := owner.app.GetApprovals()
-		pending := approvals.GetPending()
-		var veto *sdk.SidecarApprovalItem
-		if pending != nil {
-			for i := range pending.Len() {
-				item := pending.Get(i)
-				if item.Kind == sdk.SidecarApprovalKindRecoveryWindow && bytes.Equal(item.ProposalId, window.StatementId) {
-					veto = item
-					break
-				}
-			}
-		}
-		if veto == nil || veto.ApprovalId == nil || veto.SidecarId == nil || veto.SidecarId.String() != challengerId ||
-			veto.Decisions == nil || !veto.Decisions.Contains(sdk.SidecarDecisionDeny) {
+		veto := newCasePerson(closing, "dana", nil).decline(ctx, t, "phone", owner.app, &casePersonCard{
+			Kind: sdk.SidecarApprovalKindRecoveryWindow, Reads: []string{challengerId},
+		})
+		if !bytes.Equal(veto.ProposalId, window.StatementId) || veto.SidecarId == nil || veto.SidecarId.String() != challengerId {
 			t.Fatal("the owner did not see the veto for the challenger's exact proposal")
 		}
-		s12SdkResult(ctx, t, "veto the challenger's recovery", func(callback sdk.SidecarResultCallback) {
-			approvals.Decide(veto.ApprovalId, sdk.SidecarDecisionDeny, callback)
-		})
 		if err := ownerConfig.CatchUp(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -204,6 +213,7 @@ func TestE2eUserHostedVetoesRecovery(t *testing.T) {
 		}
 		newCode := rotateUserRecoveryCode(ctx, t, laptop.Sidecar(), network.MemberId(), true)
 		defer clear(newCode.Words)
+		closing.plantRecoveryCode(newCode.Words)
 		if !newCode.Compromise || !bytes.Equal(newCode.PreviousKeySha256, rotation.KeySha256) || bytes.Equal(newCode.KeySha256, rotation.KeySha256) {
 			t.Fatal("the compromise rotation did not replace the exposed binding")
 		}
@@ -241,15 +251,40 @@ func TestE2eUserHostedVetoesRecovery(t *testing.T) {
 				errors.Join(answer.err, answer.exit)
 		})
 		assertUserRecoveryHeld(t, challenger.app.Core())
+
+		replacementId := replacement.app.Core().Identity().SidecarId
+		if err := ownerConfig.CatchUp(ctx); err != nil {
+			t.Fatal(err)
+		}
+		closing.Screens().Reads("phone", "devices", func(ctx context.Context) (string, error) {
+			return casePersonDevices(owner.app)()
+		})
+		closing.Screens().Says("phone", "devices", casePersonDeviceLine(replacementId.String(), sdk.SidecarDeviceLive, false))
+		closing.Effects().Refused("admission to "+network.Name, "challenger")
+		closing.leaveOut("the veto stores and sends nothing of Dana's that a balance pays for: TestE2eUserHostedRecoversLostDevice reads the ledger",
+			sidecartest.CaseCheckMoney)
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: ownerConfig,
+			deviceNames: map[sidecar.Id]string{
+				laptop.Sidecar().Identity().SidecarId: "laptop", owner.app.Core().Identity().SidecarId: "phone", replacementId: "replacement",
+			},
+			statements: []string{
+				"sidecar_admit by laptop", "recovery_bind by laptop", "sidecar_admit by " + caseRecoverySigner, "recovery_veto by phone",
+				"recovery_rebind by laptop", "sidecar_admit by " + caseRecoverySigner,
+			},
+		})
+		closing.finish(ctx, t)
 	})
 }
 
 // A message delivered before both of the original devices went away remains
 // readable in the same member mailbox after hosted recovery.
 func TestE2eUserHostedRecoversMailbox(t *testing.T) {
+	closing := newCaseClose(t, "START-5", nil)
 	binary := requireUserRecoveryCli(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space, clock := newUserRecoveryWorld(t, func(settings *WorldSettings) {
+			closing.join(settings)
 			settings.Blocks = append(settings.Blocks, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge)
 		})
 		defer world.Close()
@@ -268,6 +303,10 @@ func TestE2eUserHostedRecoversMailbox(t *testing.T) {
 		readArgs := &sidecar.MailReadArgs{Id: messageId, Month: sidecar.MailYearMonthOf(entry.Entry.GetTime())}
 		rotation := rotateUserRecoveryCode(ctx, t, network.Owner().Sidecar(), network.MemberId(), false)
 		defer clear(rotation.Words)
+		closing.plantRecoveryCode(rotation.Words)
+		deviceNames := map[sidecar.Id]string{
+			network.Owner().Sidecar().Identity().SidecarId: "laptop", network.Clients[1].Sidecar().Identity().SidecarId: "mail receiver",
+		}
 		for _, device := range network.Clients {
 			device.Close()
 		}
@@ -298,9 +337,57 @@ func TestE2eUserHostedRecoversMailbox(t *testing.T) {
 			if err != nil {
 				return false, err
 			}
+			closing.Screens().Showed("recovered phone", "message", message.Entry.GetSubject()+"\n"+message.Text)
 			return message.RepoId == mailbox.MailboxId && message.Entry.GetSubject() == subject &&
 				strings.TrimSpace(message.Text) == body && message.Trust == sidecar.MailTrustUntrusted, nil
 		})
+
+		capture := world.T3().Net().Capture()
+		closing.Plant(capture, "message subject", subject)
+		closing.Plant(capture, "message body", body)
+		closing.Screens().Says("recovered phone", "message", subject, body)
+		closing.inboxMessages(core.Mail, subject)
+		deviceNames[core.Identity().SidecarId] = "recovered phone"
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: core.ConfigFollower().Client(), deviceNames: deviceNames,
+			statements: append(slices.Clone(userRecoveryMailStatements), "recovery_bind by laptop", "sidecar_admit by "+caseRecoverySigner),
+		})
+		closing.finish(ctx, t)
+	})
+}
+
+// The log of openUserMailInbox's network: its second device, then the zone's and the mailbox's repos.
+var userRecoveryMailStatements = []string{"sidecar_admit by laptop"}
+
+// The code the person wrote down, which no server may learn. They type it with no echo, so no device shows it.
+func (self *caseClose) plantRecoveryCode(words []string) {
+	const kind = "recovery code"
+	self.settings.Privacy.UnshownKindReasons[kind] = "the person types it from paper, and the terminal does not echo it"
+	self.Plant(self.currentCapture(), kind, strings.Join(words, " "))
+}
+
+// Holds the inbox openMail reads to one message of each of subjects.
+func (self *caseClose) inboxMessages(openMail func() (*sidecar.MailClient, error), subjects ...string) {
+	for _, subject := range subjects {
+		self.Effects().Did("inbox message", subject)
+	}
+	self.Effects().Read("inbox message", func(ctx context.Context) ([]string, error) {
+		mail, err := openMail()
+		if err != nil {
+			return nil, err
+		}
+		page, err := mail.List(ctx, &sidecar.MailListArgs{Folder: sidecar.MailFolderInbox, Limit: 2 * len(subjects)})
+		if err != nil {
+			return nil, err
+		}
+		if page.Next != nil || page.Unreadable != 0 {
+			return nil, fmt.Errorf("the inbox holds more than the case sent, or %d it cannot read", page.Unreadable)
+		}
+		keys := []string{}
+		for _, entry := range page.Entries {
+			keys = append(keys, entry.Entry.GetSubject())
+		}
+		return keys, nil
 	})
 }
 
@@ -318,43 +405,20 @@ func requireUserRecoveryCli(t *testing.T) string {
 	return binary
 }
 
-// The sequencer and activation worker share a calendar that can advance without
-// expiring the platform's TLS certificates or service tokens.
-type userRecoveryClock struct {
-	sidecar.RealClock
-	offset atomic.Int64
-}
-
-// The shifted calendar still follows real elapsed time between advances.
-func (self *userRecoveryClock) Now() time.Time {
-	return time.Now().Add(time.Duration(self.offset.Load()))
-}
-
-// Moves the calendar to the test's next recovery deadline.
-func (self *userRecoveryClock) advanceTo(at time.Time) {
-	self.offset.Store(int64(time.Until(at)))
-}
-
 // The hosted sequencer comes from the normal constructor over the world's first
-// cluster and real write budget, with the test calendar on its private host copy.
-func newUserRecoveryWorld(t testing.TB, configure ...func(*WorldSettings)) (*World, *sdk.NetworkSpace, *userRecoveryClock) {
+// cluster and real write budget, on the world's shared clock.
+func newUserRecoveryWorld(t testing.TB, configure ...func(*WorldSettings)) (*World, *sdk.NetworkSpace, *caseWorldClock) {
 	t.Helper()
-	clock := &userRecoveryClock{}
 	world, space := newUserSdkWorld(t, configure...)
-	host := *world.T3().Host()
-	host.Clock = clock
-	if budget := world.T3().ApiWriteBudget(); budget != nil {
-		host.Budget = budget
-	}
-	cluster, err := host.Blobs.FirstCluster()
-	if err != nil {
-		t.Fatal(err)
-	}
-	settings := model.NewApiConfigLogSettings()
-	sequencer := controller.NewHostedConfigLogSequencer(&host, cluster, settings)
-	model.SetConfigLogSequencer(sequencer)
-	world.T3().OnClose(model.InstallWorkerConfigLogSequencer(sequencer))
-	return world, space, clock
+	return world, space, installUserRecoveryClock(t, world)
+}
+
+// Puts api's log of world on its shared clock, which the test moves.
+func installUserRecoveryClock(t testing.TB, world *World) *caseWorldClock {
+	t.Helper()
+	clock := newCaseWorldClock(t, world.settings.CaseClose)
+	clock.runSequencer(world)
+	return clock
 }
 
 // Enrolls Dana's only initial sidecar in this test network.
@@ -478,6 +542,9 @@ const userRecoveryPath = "household.txt"
 const userRecoveryFile = "Dana's file before the laptop was lost"
 const userRecoveryNote = "Dana's signed vault note before losing the laptop"
 
+// What seedUserRecoveryData signs: the shared repo with its grant, then the vault's.
+var userRecoveryDataStatements = []string{"repo_create by laptop", "repo_grant by laptop", "repo_create by laptop"}
+
 // The donor commits both values before it goes offline.
 func seedUserRecoveryData(ctx context.Context, t testing.TB, network *WorldNetwork) userRecoveryData {
 	t.Helper()
@@ -518,9 +585,13 @@ func seedUserRecoveryData(ctx context.Context, t testing.TB, network *WorldNetwo
 	return userRecoveryData{repoId: repoId, vaultId: vaultId, noteId: refs[0].EntryId}
 }
 
-// Reads the old data using the replacement's SDK client and verified vault reader.
-func assertUserRecoveryData(ctx context.Context, t testing.TB, phone *sdk.Sidecar, data userRecoveryData) {
+// Reads the old data using the replacement's SDK client and verified vault reader, and tells the close what it showed.
+func assertUserRecoveryData(ctx context.Context, t testing.TB, closing *caseClose, phone *sdk.Sidecar, data userRecoveryData) {
 	t.Helper()
+	closing.Plant(closing.currentCapture(), "file", userRecoveryFile)
+	closing.Plant(closing.currentCapture(), "vault note", userRecoveryNote)
+	closing.Screens().Says("recovered phone", "file", userRecoveryFile)
+	closing.Screens().Says("recovered phone", "vault note", userRecoveryNote)
 	repoId, err := sdk.ParseId(data.repoId.String())
 	if err != nil {
 		t.Fatal(err)
@@ -532,6 +603,7 @@ func assertUserRecoveryData(ctx context.Context, t testing.TB, phone *sdk.Sideca
 		if result.Error != nil || result.Result == nil || !result.Result.Ok || !bytes.Equal(result.Result.Data, []byte(userRecoveryFile)) {
 			t.Fatalf("the recovered phone could not read Dana's original file: %v", result.Error)
 		}
+		closing.Screens().Showed("recovered phone", "file", string(result.Result.Data))
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
@@ -548,6 +620,7 @@ func assertUserRecoveryData(ctx context.Context, t testing.TB, phone *sdk.Sideca
 		if entry.EntryId == data.noteId && entry.State == sidecar.RecordEntryLive && len(entry.SignedBytes) > 0 {
 			var note protocol.CoordinationBody
 			if err := proto.Unmarshal(entry.Body, &note); err == nil && note.Text == userRecoveryNote {
+				closing.Screens().Showed("recovered phone", "vault note", note.Text)
 				return
 			}
 		}
@@ -571,6 +644,8 @@ type userRecoveryCliResult struct {
 	err      error
 	exit     error
 	filed    bool
+	// everything the terminal said
+	shown string
 }
 
 // Registers only the two CLI calls this app-host adapter needs.
@@ -707,6 +782,7 @@ func (self *userRecoveryCli) enter(ctx context.Context, t testing.TB, words []st
 	select {
 	case result := <-self.results:
 		result.exit = exit
+		result.shown = output.String()
 		result.filed = bytes.Contains(output.Bytes(), []byte("recovery filed as proposal"))
 		return result
 	default:
