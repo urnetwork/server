@@ -37,6 +37,8 @@ type cache17Run struct {
 	*cacheTeeWorld
 	// the calls the runs have made so far: one a message, and one for the answer to a question
 	callCount int
+	// the call whose question waits for Dana, nil when none does; its tokens are shown once she answers
+	asked *computetest.FakeTeeCall
 }
 
 // Sends Dana's next message gap after the last answer, and answers the one call it made (next).
@@ -104,8 +106,7 @@ func (self *cache17Run) ask(ctx context.Context) *sidecar.HarnessQuestionRequest
 			return false, err
 		}
 		cards = []*sidecar.HarnessQuestionRequest{}
-		return raw != "" && json.Unmarshal([]byte(raw), &cards) == nil && len(cards) == 1 &&
-			len(self.screen.of(sidecar.HarnessEventUsage)) == self.callCount, nil
+		return raw != "" && json.Unmarshal([]byte(raw), &cards) == nil && len(cards) == 1, nil
 	})
 	if !cards[0].Attended || cards[0].Working || len(cards[0].Questions) != 1 || cards[0].Questions[0].Question != question {
 		t.Fatalf("the app shows %+v", cards[0])
@@ -136,20 +137,42 @@ func (self *cache17Run) checkKept(call *computetest.FakeTeeCall, instanceId stri
 	if record.Usage.ReadTokenCount != want || int64(call.Usage.CachedInputTokens) != want {
 		t.Fatalf("call %d read %d tokens from its instance's cache, want %d", self.callCount, record.Usage.ReadTokenCount, want)
 	}
-	usages := self.screen.of(sidecar.HarnessEventUsage)
-	if len(usages) != self.callCount {
-		t.Fatalf("the app showed %d usages for %d calls", len(usages), self.callCount)
+	if self.asked == call {
+		// a turn shows its tokens when its tools have ended, which Dana's answer ends
+		self.checkShownCount(self.callCount - 1)
+		return
 	}
-	var input, cached uint64
-	shown := usages[len(usages)-1]
-	if !shown.Decode("inputTokens", &input) || !shown.Decode("cachedTokens", &cached) ||
-		input != call.Usage.InputTokens || cached != call.Usage.CachedInputTokens {
-		t.Fatalf("the app showed %d tokens, %d cached, for call %d; the seller served %+v", input, cached, self.callCount, call.Usage)
+	self.checkShownCount(self.callCount)
+	if self.asked != nil {
+		self.checkShown(self.asked, self.callCount-1, false)
+		self.asked = nil
 	}
 	// An instance the run moved to holds nothing of it: the one call the app calls a provider's miss.
+	self.checkShown(call, self.callCount, !warm && 1 < self.callCount)
+}
+
+// Holds the app to have shown count calls' tokens so far.
+func (self *cache17Run) checkShownCount(count int) {
+	t := self.t
+	t.Helper()
+	if usages := self.screen.of(sidecar.HarnessEventUsage); len(usages) != count {
+		t.Fatalf("the app showed %d usages after %d calls, want %d", len(usages), self.callCount, count)
+	}
+}
+
+// Holds what the app showed of the numbered call to what the seller served, and to a provider's miss only where missed.
+func (self *cache17Run) checkShown(call *computetest.FakeTeeCall, number int, missed bool) {
+	t := self.t
+	t.Helper()
+	var input, cached uint64
+	shown := self.screen.of(sidecar.HarnessEventUsage)[number-1]
+	if !shown.Decode("inputTokens", &input) || !shown.Decode("cachedTokens", &cached) ||
+		input != call.Usage.InputTokens || cached != call.Usage.CachedInputTokens {
+		t.Fatalf("the app showed %d tokens, %d cached, for call %d; the seller served %+v", input, cached, number, call.Usage)
+	}
 	miss := shown.CacheMiss()
-	if moved := !warm && 1 < self.callCount; moved != (miss != nil) || moved && miss.Kind != sidecar.InferCacheMissProvider {
-		t.Fatalf("the app labeled call %d's cache %+v", self.callCount, miss)
+	if missed != (miss != nil) || missed && miss.Kind != sidecar.InferCacheMissProvider {
+		t.Fatalf("the app labeled call %d's cache %+v", number, miss)
 	}
 }
 
@@ -198,7 +221,8 @@ func TestE2eUserCache17(t *testing.T) {
 			self.checkKept(self.call(ctx, cache17Gap, false), kept.InstanceId, true)
 		}
 		var card *sidecar.HarnessQuestionRequest
-		self.checkKept(self.next(ctx, cache17Gap, false, func() { card = self.ask(ctx) }), kept.InstanceId, true)
+		self.asked = self.next(ctx, cache17Gap, false, func() { card = self.ask(ctx) })
+		self.checkKept(self.asked, kept.InstanceId, true)
 		if fault == 1 {
 			// while the run waits for her
 			restart()
