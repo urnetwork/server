@@ -301,9 +301,14 @@ type userFlTerminal struct {
 // question that never came is an error. One that was not expected is declined
 // and is an error too, since the person here agrees to nothing unread.
 func (self *userGatewayCli) converse(ctx context.Context, answers []userFlAnswer, args ...string) *userFlTerminal {
+	return self.converseSized(ctx, nil, answers, args...)
+}
+
+// As converse, on a terminal that has a size, as a person's window has and a shell of another device's needs.
+func (self *userGatewayCli) converseSized(ctx context.Context, size *pty.Winsize, answers []userFlAnswer, args ...string) *userFlTerminal {
 	const yesOrNo = "[y/N] "
 	cmd := self.command(ctx, self.executable, args...)
-	terminal, err := pty.Start(cmd)
+	terminal, err := pty.StartWithSize(cmd, size)
 	if err != nil {
 		return &userFlTerminal{err: fmt.Errorf("open a terminal for ur %v: %w", args, err)}
 	}
