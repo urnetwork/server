@@ -402,6 +402,15 @@ func (self *userPlanWorld) installCore(t testing.TB, ctx context.Context, name s
 			t.Fatal(err)
 		}
 	}
+	// A device signs an agent's calls into the person's record once it has read its own stream there, which its record's
+	// loop does on a running ur. A call from before that is a gap.
+	record, err := core.Record()
+	if err == nil {
+		err = record.PrepareDirectWrites(ctx)
+	}
+	if err != nil {
+		t.Fatalf("%s's own stream in the record: %v", name, err)
+	}
 	installed := &userPlanDevice{Name: name, core: core, world: self, infer: infer, policy: policy, leaf: leaf}
 	self.devices = append(self.devices, installed)
 	return installed
