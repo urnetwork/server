@@ -261,7 +261,7 @@ func TestE2eUserDue14(t *testing.T) {
 				{Model: string(due14Drifting), Family: "synthetic-drifting", ProviderModelId: version},
 			}
 		})
-		parPublishTeeModels(t, ctx, world, map[string]uint64{due14Fresh: 1_000_000_000, string(due14Steady): 1_000_000_000, string(due14Drifting): 1_000_000_000})
+		parPublishTeeModels(t, ctx, world, map[string]int64{due14Fresh: 1_000_000_000, string(due14Steady): 1_000_000_000, string(due14Drifting): 1_000_000_000})
 		model, err := computetest.NewScriptedModel(nil)
 		if err != nil {
 			t.Fatal(err)

@@ -143,6 +143,8 @@ type due14Worker struct {
 	sidecar.InferRouter
 	t     testing.TB
 	model *computetest.ScriptedModel
+	// an enclave's worker has a shell in place of the file tools
+	shell bool
 
 	stateLock sync.Mutex
 	due14Work
@@ -189,7 +191,11 @@ func (self *due14Worker) plan() *computetest.ScriptedToolCall {
 // What the worker does about what it just heard, and how long that takes it.
 func (self *due14Worker) next(heard string, phaseOnly bool) (time.Duration, string, []*computetest.ScriptedToolCall) {
 	write := func(path, text string) *computetest.ScriptedToolCall {
-		return dueWrite(self.t, fmt.Sprintf("write-%d", self.calls), path, text)
+		id := fmt.Sprintf("write-%d", self.calls)
+		if self.shell {
+			return dueCall(self.t, id, "bash", map[string]string{"command": fmt.Sprintf("printf '%%s\\n' '%s' > /workspace/%s", strings.TrimSuffix(text, "\n"), path)})
+		}
+		return dueWrite(self.t, id, path, text)
 	}
 	if !self.planned {
 		self.planned = true
@@ -263,6 +269,8 @@ type due14Bench struct {
 type due14Host struct {
 	*par16Host
 	worker *due14Worker
+	// where an enclave's agents work, one trial after another
+	shared string
 }
 
 // The host of an arm's settings on a task's profile.
@@ -276,12 +284,17 @@ func (self *due14Bench) host(ctx context.Context, setting, arm string, profile h
 		served, spare := computetest.ScriptedManifestModel(string(self.style)), computetest.ScriptedManifestModel("spare")
 		served.HarnessStrength, served.HarnessSettings = sidecar.HarnessStrengthStrong, settings
 		host := &due14Host{}
-		host.par16Host = newPar16Host(self.t, ctx, par16Strong, profile, served, spare)
+		// its image holds no repository, so a trial has files to check and no commits to make
+		held := sidecar.NewHarnessProcessContainerForTest(self.t, self.t.TempDir())
+		host.par16Host = newPar16HostIn(self.t, ctx, par16Strong, profile, due29Container{held: held}, served, spare)
+		if profile == harnessbench.ProfileEnclave {
+			host.shared = held.Workspace()
+		}
 		router, err := host.model.Router(nil)
 		if err != nil {
 			self.t.Fatal(err)
 		}
-		host.worker = &due14Worker{InferRouter: router, t: self.t, model: host.model}
+		host.worker = &due14Worker{InferRouter: router, t: self.t, model: host.model, shell: host.shared != ""}
 		host.par16Host.worker = host.worker
 		self.hosts[key] = host
 	}
@@ -306,18 +319,34 @@ type due14Result struct {
 	estimated   time.Duration
 }
 
+// Leaves nothing of the last trial in the enclave's workspace.
+func due14Empty(workspace string) error {
+	entries, err := os.ReadDir(workspace)
+	for _, entry := range entries {
+		err = errors.Join(err, os.RemoveAll(filepath.Join(workspace, entry.Name())))
+	}
+	return err
+}
+
 // Runs one trial to its end.
 func (self *due14Host) try(ctx context.Context, style due14Style, request harnessbench.CalibrationRequest, window time.Duration, arm due14Arm) (*due14Result, error) {
 	task := style.task(request.TaskId, window)
 	self.worker.begin(style, task, arm.skeleton)
 	self.trials++
-	agent, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: fmt.Sprintf("trial-%d", self.trials), Model: "local-" + string(style) + "-off",
-		Tools: []string{"read", "write", sidecar.AgentToolWorkPlan}})
+	spec := &sidecar.HarnessAgentSpec{Name: fmt.Sprintf("trial-%d", self.trials), Model: "local-" + string(style) + "-off",
+		Tools: []string{"read", "write", sidecar.AgentToolWorkPlan}}
+	workspace := self.shared
+	if workspace != "" {
+		if err := due14Empty(workspace); err != nil {
+			return nil, err
+		}
+		spec.Tools, spec.Test = []string{"bash", sidecar.AgentToolWorkPlan}, "test -s /workspace/"+due14Core
+	}
+	agent, err := self.harness.NewAgent(ctx, spec)
 	if err != nil {
 		return nil, err
 	}
-	workspace := ""
-	if entries, err := os.ReadDir(self.parent); err == nil && len(entries) == 1 {
+	if entries, err := os.ReadDir(self.parent); workspace == "" && err == nil && len(entries) == 1 {
 		workspace = filepath.Join(self.parent, entries[0].Name())
 	}
 	first := len(self.model.Calls())

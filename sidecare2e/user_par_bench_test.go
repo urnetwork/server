@@ -454,6 +454,12 @@ type par16Member struct {
 // Opens a Harness for profile over a fresh vault. on and off are the two arms' models.
 func newPar16Host(t testing.TB, ctx context.Context, style par16Style, profile harnessbench.Profile, on, off *sidecar.InferManifestModel) *par16Host {
 	t.Helper()
+	return newPar16HostIn(t, ctx, style, profile, &par16Container{}, on, off)
+}
+
+// The same with the container its enclave agents work in.
+func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile harnessbench.Profile, container sidecar.HarnessContainer, on, off *sidecar.InferManifestModel) *par16Host {
+	t.Helper()
 	clock := sidecar.RealClock{}
 	host := &par16Host{t: t, style: style, profile: profile, parent: t.TempDir(), events: make(chan *sidecar.HarnessEvent, 4096), running: map[string]time.Time{}}
 	host.person = &par16Person{host: host, callbacks: map[int]sidecar.ApprovalUpdateFunction{}, statuses: map[sidecar.Id]*sidecar.ApprovalStatus{}, runs: map[sidecar.Id]sidecar.Id{}}
@@ -558,7 +564,7 @@ func newPar16Host(t testing.TB, ctx context.Context, style par16Style, profile h
 		},
 	}
 	if profile == harnessbench.ProfileEnclave {
-		args.Container = &par16Container{}
+		args.Container = container
 	}
 	if host.harness, err = sidecar.NewHarness(args); err != nil {
 		t.Fatal(err)
