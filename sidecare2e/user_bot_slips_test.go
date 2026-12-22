@@ -27,6 +27,8 @@ const (
 	userBot9WideLines = 2000
 	// the context the bench measured for the model, in tokens
 	userBot9WorkingBudget = 48_000
+	// what the enclave's model holds, so that no summary is begun while it reads the log
+	userBot9WideBudget = 2 * userBot9WorkingBudget
 	// how many source files are large, about 2,400 tokens each
 	userBot9LargeFiles = 24
 	// what a refusal or a tool's error may take of the model's context
@@ -423,8 +425,9 @@ type userBot9View struct {
 	from, to int
 }
 
-// Reads the capped result of callId, which must be whole lines of the two ends and name what was left out.
-func readUserBot9View(t testing.TB, call *computetest.ScriptedCall, callId string) *userBot9View {
+// Reads the capped result of callId, which must be whole lines of the two ends and name what was left out. budget is the
+// working budget of the model it went to.
+func readUserBot9View(t testing.TB, call *computetest.ScriptedCall, callId string, budget int) *userBot9View {
 	t.Helper()
 	view := &userBot9View{text: userBot9Result(t, call, callId)}
 	marker, notice := userBot9Marker.FindStringSubmatch(view.text), userBot9Notice.FindStringSubmatch(view.text)
@@ -435,7 +438,7 @@ func readUserBot9View(t testing.TB, call *computetest.ScriptedCall, callId strin
 	fmt.Sscan(notice[2], &view.from)
 	fmt.Sscan(notice[3], &view.to)
 	// what a turn may hold of one result: an eighth of the working budget, at four bytes a token
-	if limit := userBot9WorkingBudget / 8 * 4; limit+1024 < len(view.text) {
+	if limit := budget / 8 * 4; limit+1024 < len(view.text) {
 		t.Fatalf("the turn holds %d bytes of the long result, want about %d", len(view.text), limit)
 	}
 	return view
@@ -454,7 +457,7 @@ func testUserBot9LongRun(ctx context.Context, t testing.TB, agent *userParAgent,
 
 	reader.begin(t, "Read the build log. "+constraint, desk.script, "read", map[string]any{"path": log})
 	logCall := reader.lastId
-	view := readUserBot9View(t, reader.step(t, "read", map[string]any{"path": "clone/go.mod"}), logCall)
+	view := readUserBot9View(t, reader.step(t, "read", map[string]any{"path": "clone/go.mod"}), logCall, userBot9WorkingBudget)
 	if !strings.HasPrefix(view.text, repo.log[0]+"\n"+repo.log[1]+"\n") || !strings.Contains(view.text, repo.log[userBot9WideLines-1]) ||
 		strings.Contains(view.text, repo.log[view.from-1]) || strings.Contains(view.text, repo.log[view.to-1]) {
 		t.Fatalf("the log came back without its first and last lines, or with one it says it left out:\n%.300s", view.text)
@@ -767,7 +770,7 @@ func testUserBot9EnclaveLog(ctx context.Context, t testing.TB, desk *userParDesk
 	defer reader.close()
 	reader.begin(t, "Which package fails in the middle of build.log?", desk.planned, "bash", map[string]any{"command": "cat build.log"})
 	logCall := reader.lastId
-	view := readUserBot9View(t, reader.step(t, "read", map[string]any{"path": "go.mod"}), logCall)
+	view := readUserBot9View(t, reader.step(t, "read", map[string]any{"path": "go.mod"}), logCall, userBot9WideBudget)
 	if view.from > 18_000 || view.to < 18_400 || !strings.Contains(view.text, repo.log[0]) || !strings.Contains(view.text, repo.log[userBot9LogLines-1]) {
 		t.Fatalf("the log came back without its ends, or leaves out only %d to %d", view.from, view.to)
 	}
@@ -789,10 +792,10 @@ func testUserBot9EnclaveLog(ctx context.Context, t testing.TB, desk *userParDesk
 
 // Sam's agent on a cheap model in a strong harness: its bad calls, its loop and its long results.
 func TestE2eUserBot9(t *testing.T) {
-	// the enclave reads the log under its model's whole window, so no summary is begun beside it
 	const name, wide = "slips", "roomy"
 	args := &userParDeskArgs{Who: "sam", Build: newUserParContainer(t), Models: []*sidecar.InferManifestModel{
-		userBot9Model(name, sidecar.HarnessStrengthStrong), userParDeskModel(wide, sidecar.HarnessStrengthStrong)}}
+		userBot9Model(name, sidecar.HarnessStrengthStrong), userBot9Model(wide, sidecar.HarnessStrengthStrong)}}
+	args.Models[1].Amplifiers.WorkingBudget = userBot9WideBudget
 	withUserParDesk(t, "BOT-9", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		serveUserBotShow(t, desk.laptop)
 		model := userParDeskModelName(name)
