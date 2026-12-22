@@ -3641,10 +3641,17 @@ func (self *dueStack) openAgent(ctx context.Context, t testing.TB, view *sdk.Sid
 	opened.events = &dueEvents{changed: make(chan struct{})}
 	subscription := view.AddListener(opened.events)
 	return opened, func() {
-		if received, _, err := opened.events.read(); t.Failed() {
+		received, _, err := opened.events.read()
+		if t.Failed() {
 			t.Logf("what the run did, %v:\n%s", err, dueTrail(received))
 		}
 		subscription.Close()
+		// a helper in the agent's own workspace holds it open until Dana closes that helper too
+		for _, child := range dueOpenChildren(received) {
+			if err := view.Close(child); err != nil {
+				t.Errorf("close the helper %s: %v", child, err)
+			}
+		}
 		if err := view.Close(id); err != nil {
 			t.Errorf("close Dana's agent: %v", err)
 		}
@@ -3671,6 +3678,22 @@ func (self *dueAgent) await(ctx context.Context, t testing.TB, what string, foun
 			t.Fatalf("wait for %s: %v", what, ctx.Err())
 		}
 	}
+}
+
+// The children a run launched that have not exited, in the order they were launched.
+func dueOpenChildren(received []*sidecar.HarnessEvent) []string {
+	open := []string{}
+	for _, event := range received {
+		child := ""
+		switch {
+		case event.Type != sidecar.HarnessEventAgentSpawned && event.Type != sidecar.HarnessEventAgentExited, !event.Decode("child", &child):
+		case event.Type == sidecar.HarnessEventAgentSpawned:
+			open = append(open, child)
+		default:
+			open = slices.DeleteFunc(open, func(launched string) bool { return launched == child })
+		}
+	}
+	return open
 }
 
 // What a run's agents did, for a failure to read: each event with its agent, and a wait or an end with its cause.
