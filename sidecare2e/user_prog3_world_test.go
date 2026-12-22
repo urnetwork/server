@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -70,6 +71,7 @@ type prog3World struct {
 	*userVariantWorld
 	settings *prog3Settings
 	run      *userVariantRun
+	closing  *caseClose
 	random   *rand.Rand
 	privacy  *userVariantPrivacy
 	clock    *dueClock
@@ -94,6 +96,8 @@ type prog3World struct {
 	vault  sidecar.Id
 	// The checklist's version before any agent changed it.
 	baseline uint64
+	// What Dana calls each of her devices that signs.
+	names map[sidecar.Id]string
 }
 
 func (self *prog3World) laptopCore() *sidecar.Sidecar { return self.laptop.app.Core() }
@@ -120,8 +124,9 @@ func newProg3Model(t testing.TB) *computetest.ScriptedModel {
 func withProg3World(t *testing.T, run *userVariantRun, play func(testing.TB, context.Context, *prog3World)) {
 	t.Helper()
 	requireUserSdkFixture(t)
+	closing := closeTmpl(t, "PROG-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		self := &prog3World{settings: defaultProg3Settings(), run: run, random: rand.New(rand.NewPCG(run.Seed, 3)),
+		self := &prog3World{settings: defaultProg3Settings(), run: run, closing: closing, random: rand.New(rand.NewPCG(run.Seed, 3)),
 			privacy: newUserVariantPrivacy(t), clock: newDueClock(), links: newDueHostLinks(), model: newProg3Model(t), buildModel: newProg3Model(t)}
 		sidecar.UseInferReleaseManifestForTest(t, self.model.Manifest())
 		directory := userReviewRuntimeDirectory(t)
@@ -160,7 +165,29 @@ func withProg3World(t *testing.T, run *userVariantRun, play func(testing.TB, con
 			}
 		}
 		self.checkServers(ctx, t)
+		self.closes(t)
+		closing.finish(ctx, t)
+		run.Complete()
 	})
+}
+
+// What the shared close (README.md) reads of the case: the checklist's two versions, and Dana's one approval, on her
+// laptop and on her phone. A network with a store of its own leaves nothing in the hosted one.
+func (self *prog3World) closes(t testing.TB) {
+	t.Helper()
+	const version = "file version"
+	effects := self.closing.Effects()
+	effects.Did(version, caseFileVersion(prog3ChecklistPath, self.baseline, tmplLaptop))
+	effects.Did(version, caseFileVersion(prog3ChecklistPath, self.baseline+1, tmplLaptop))
+	notes := self.phoneCore().EvsClient().Repo(self.repoId)
+	effects.Read(version, func(ctx context.Context) ([]string, error) {
+		return caseFileVersions(ctx, notes, self.names, prog3ChecklistPath)
+	})
+	tmplRecord(self.closing, "Dana's vault", self.vault, self.names, progApproval(tmplLaptop), self.writer, self.reader)
+	if self.run.Variant == userVariantStore {
+		ids := append(slices.Collect(maps.Keys(self.names)), self.Nas.Binding.SidecarId)
+		self.closing.keepsItsOwnStore(self.Network, ids, self.repoId, self.vault)
+	}
 }
 
 // One of Dana's apps, on the case's clock and a machine of its own.
@@ -209,9 +236,11 @@ func (self *prog3World) openDevices(ctx context.Context, t testing.TB, directory
 	laptop, build, phone := self.laptopCore(), self.build.app.Core(), self.phoneCore()
 	devices := []*sidecar.Sidecar{laptop, build, phone}
 	readers := devices
+	self.names = map[sidecar.Id]string{phone.Identity().SidecarId: tmplPhone, laptop.Identity().SidecarId: tmplLaptop, build.Identity().SidecarId: prog3BuildName}
 	if self.run.Variant == userVariantHosted {
 		self.tablet = self.AddPhone(ctx, t)
 		readers = append(slices.Clone(devices), self.tablet.app.Core())
+		self.names[self.tablet.app.Core().Identity().SidecarId] = prog3TabletName
 	}
 	self.AllowPhoneApprovals(ctx, t)
 	self.NameDevice(ctx, t, laptop.Identity().SidecarId, prog3LaptopName)
@@ -457,6 +486,8 @@ func (self *prog3World) terminalShows(ctx context.Context, t testing.TB, program
 			t.Errorf("ur does not show %q:\nls: %s\nshow: %s", word, line, shown)
 		}
 	}
+	sayUserReview(prog3LaptopName, "ur program ls", line, words...)
+	sayUserReview(prog3LaptopName, "ur program show", shown, words...)
 	return shown
 }
 
@@ -478,6 +509,7 @@ func (self *prog3World) menuShows(ctx context.Context, t testing.TB, program sid
 			row := snapshot.Programs.Get(i)
 			if row.ProgramId == program.String() {
 				if holds(row) {
+					sayUserReview(prog3LaptopName, "the desktop menu", row.Name+", "+row.Group, row.Name)
 					return nil
 				}
 				return fmt.Errorf("the menu shows %+v", *row)

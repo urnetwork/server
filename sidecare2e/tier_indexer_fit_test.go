@@ -36,12 +36,27 @@ import (
 
 // The release workload with five years of mail and the full burst.
 func TestE2eTier12(t *testing.T) {
+	tierRestartMemoryPeak(t)
 	runTierIndexer(t, 5*365, 100, 24, nil)
 }
 
 // A short archive with the same five distinct mailbox grants and full burst.
 func TestE2eTierIndexerPath(t *testing.T) {
+	tierRestartMemoryPeak(t)
 	runTierIndexer(t, 2, 100, 1, nil)
+}
+
+// Starts the process's memory peak over, which the schedule's earlier tests in the same process would otherwise raise.
+// Where the system cannot, the peak counts from the process's start, the stricter reading.
+func tierRestartMemoryPeak(t *testing.T) {
+	t.Helper()
+	debug.FreeOSMemory()
+	if runtime.GOOS != "linux" {
+		return
+	}
+	if err := os.WriteFile("/proc/self/clear_refs", []byte("5"), 0o200); err != nil {
+		t.Logf("the memory peak counts from the process's start: %v", err)
+	}
 }
 
 // A received message and its deadline on the wall clock.

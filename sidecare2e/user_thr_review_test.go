@@ -103,6 +103,7 @@ func (self *thrReviewer) await(ctx context.Context, t testing.TB, desk *due6Desk
 		review = next
 		return holds(review), nil
 	})
+	thrShowed(self.name, thrCloseReview, thrReviewText(review))
 	return review
 }
 

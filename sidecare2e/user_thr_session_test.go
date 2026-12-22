@@ -81,7 +81,7 @@ func newThrSessions(ctx context.Context, t testing.TB, desk *thrDesk) *thrSessio
 			desk.logLaptop(t)
 		}
 	})
-	thr4NameDevices(ctx, t, desk)
+	desk.nameDevices(ctx, thr4Laptop, thr4Phone)
 	laptop, phone := desk.desk.core, desk.phone.app.Core()
 	policies, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Seed: t.Name(), Clock: sidecar.RealClock{}})
 	if err != nil {
