@@ -7,6 +7,7 @@
 package sidecare2e
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -211,6 +212,8 @@ type userBot7Dana struct {
 	policyGate  *sidecar.ComputePolicyGate
 	// Each write of the status of one of the desk's agents.
 	statusWrites chan error
+	// The network's price of an output token, zero for the cache world's.
+	outputNanoUsd uint64
 
 	stateLock sync.Mutex
 	scripts   map[string]*userBot7Script
@@ -358,8 +361,9 @@ func (self *userBot7Dana) cost(usages []*sidecar.InferUsage) uint64 {
 	if !self.paid() {
 		return total
 	}
+	output := cmp.Or(self.outputNanoUsd, uint64(cacheTeeOutputNanoUsd))
 	for _, usage := range usages {
-		total += (usage.InputTokens-usage.CachedTokens)*cacheTeeInputNanoUsd + usage.CachedTokens*cacheTeeCachedNanoUsd + usage.OutputTokens*cacheTeeOutputNanoUsd
+		total += (usage.InputTokens-usage.CachedTokens)*cacheTeeInputNanoUsd + usage.CachedTokens*cacheTeeCachedNanoUsd + usage.OutputTokens*output
 	}
 	return total
 }
@@ -393,13 +397,20 @@ type userBot7Args struct {
 	closing *caseClose
 	// The TEE seller of the paid models, nil where the weak model is the laptop's own.
 	tee *teeComputeWorldSettings
+	// Its price of an output token where the seller's settings change it, and the person's credit; zero keeps this world's.
+	outputNanoUsd  uint64
+	fundingNanoUsd int64
+	// Changes a computer's settings after the world's own, and gives the laptop's daemon more methods; nil does neither.
+	configure func(name string, device *sidecar.SidecarSettings)
+	methods   func(device *sidecart3.T3Device) []*sidecar.DaemonMethod
 }
 
 // Runs a journey of Dana's in its world.
 func runUserBot7(t *testing.T, args *userBot7Args, run func(ctx context.Context, t testing.TB, dana *userBot7Dana)) {
 	t.Helper()
 	closing, paid := args.closing, args.tee != nil
-	dana := &userBot7Dana{closing: closing, model: userParDeskModelName(userBot7Weak), scripts: map[string]*userBot7Script{}, statusWrites: make(chan error, 1)}
+	dana := &userBot7Dana{closing: closing, model: userParDeskModelName(userBot7Weak), scripts: map[string]*userBot7Script{}, statusWrites: make(chan error, 1),
+		outputNanoUsd: args.outputNanoUsd}
 	weak := userParDeskModel(userBot7Weak, sidecar.HarnessStrengthWeak)
 	weak.ContextWindow = userBot7Window
 	loop := userParDeskModel(userBot7Loop, sidecar.HarnessStrengthWeak)
@@ -410,14 +421,21 @@ func runUserBot7(t *testing.T, args *userBot7Args, run func(ctx context.Context,
 	settings := defaultUserToolWorldSettings()
 	settings.Name, settings.Timeout, settings.Models = args.name, 9*time.Minute, models
 	settings.ConfigureWorld = closing.join
-	settings.DeskMethods = func(*sidecart3.T3Device) []*sidecar.DaemonMethod {
-		return sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: t.Context()})
+	settings.DeskMethods = func(device *sidecart3.T3Device) []*sidecar.DaemonMethod {
+		methods := sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: t.Context()})
+		if args.methods != nil {
+			methods = append(methods, args.methods(device)...)
+		}
+		return methods
 	}
 	skill := sidecar.DefaultSkillSettings()
 	dana.clock = sidecartest.NewFakeClock(time.Now().UTC().Add(-sidecar.AgentSummaryInterval(skill.SummaryMinutes, skill)))
 	settings.ConfigureComputer = func(name string, device *sidecar.SidecarSettings) {
 		if dana.paid() {
 			dana.tee.configureDirectDevice(name, device)
+		}
+		if args.configure != nil {
+			args.configure(name, device)
 		}
 		device.Skill = skill
 		sidecar.UseAgentStatusWriterForTest(t, skill, dana.clock, func(_ sidecar.AgentName, err error) {
@@ -447,7 +465,7 @@ func runUserBot7(t *testing.T, args *userBot7Args, run func(ctx context.Context,
 		}
 		desk.model = &userToolModel{ScriptedModel: model, runs: desk.model.runs}
 		if paid {
-			dana.joinPaid(ctx, t)
+			dana.joinPaid(ctx, t, cmp.Or(args.fundingNanoUsd, int64(userBot7Funding)))
 		}
 		if err := desk.core.SetInferLocalEngine(&userBot7Engine{userToolModel: desk.model, t: t, dana: dana}); err != nil {
 			t.Fatal(err)
@@ -457,7 +475,7 @@ func runUserBot7(t *testing.T, args *userBot7Args, run func(ctx context.Context,
 }
 
 // Funds Dana's network and gives her laptop the signed policy, the catalog and the path to the seller's machines.
-func (self *userBot7Dana) joinPaid(ctx context.Context, t testing.TB) {
+func (self *userBot7Dana) joinPaid(ctx context.Context, t testing.TB, funding int64) {
 	t.Helper()
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -466,7 +484,7 @@ func (self *userBot7Dana) joinPaid(ctx context.Context, t testing.TB) {
 	})
 	networkId, laptop := self.network.NetworkId, self.network.Owner()
 	self.tee.ledger.allowNetwork(networkId)
-	self.paidLot(ctx, networkId, userBot7Funding)
+	self.paidLot(ctx, networkId, funding)
 	if _, err := self.SaveAclPolicy(ctx, self.network, laptop, self.tee.teeSettings.AclPolicy); err != nil {
 		t.Fatalf("save the Owner's compute policy: %v", err)
 	}
@@ -529,6 +547,22 @@ func (self *userBot7Dana) pushRepo(ctx context.Context, t testing.TB, files map[
 // Opens an agent in the app, and answers it with its private folder.
 func (self *userBot7Dana) open(t testing.TB, spec map[string]any) (sidecar.HarnessAgent, string) {
 	t.Helper()
+	encoded, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ""
+	folder := self.openedFolder(t, func() {
+		if id, err = self.desk.view.NewAgent(string(encoded)); err != nil {
+			t.Fatalf("open %v in the app: %v", spec["name"], err)
+		}
+	})
+	return userBotFileAgent(t, self.desk.core, id), folder
+}
+
+// The private folder of the one agent open starts.
+func (self *userBot7Dana) openedFolder(t testing.TB, open func()) string {
+	t.Helper()
 	workspaces := filepath.Join(filepath.Dir(self.desk.cli.home), "work")
 	folders := func() map[string]bool {
 		entries, err := os.ReadDir(workspaces)
@@ -542,14 +576,7 @@ func (self *userBot7Dana) open(t testing.TB, spec map[string]any) (sidecar.Harne
 		return names
 	}
 	before := folders()
-	encoded, err := json.Marshal(spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, err := self.desk.view.NewAgent(string(encoded))
-	if err != nil {
-		t.Fatalf("open %v in the app: %v", spec["name"], err)
-	}
+	open()
 	opened := []string{}
 	for name := range folders() {
 		if !before[name] {
@@ -559,7 +586,7 @@ func (self *userBot7Dana) open(t testing.TB, spec map[string]any) (sidecar.Harne
 	if len(opened) != 1 {
 		t.Fatalf("the agent opened %d folders", len(opened))
 	}
-	return userBotFileAgent(t, self.desk.core, id), filepath.Join(workspaces, opened[0])
+	return filepath.Join(workspaces, opened[0])
 }
 
 // What the app showed of agent from event from until its run settled with stop. Where the run's budget ends it, Dana
@@ -612,6 +639,11 @@ func (self *userBot7Dana) prompt(ctx context.Context, t testing.TB, agent sideca
 		t.Fatalf("prompt %s: %v", agent.Name(), err)
 	}
 	return self.settled(ctx, t, agent, from, stop)
+}
+
+// The meter the app draws from the event of a prompt's turn, whose text the model alone reads.
+func userBot7ShownMeter(turn int, turnCap int) string {
+	return fmt.Sprintf(`"promptTurn":%d,"turnCap":%d,`, turn, turnCap)
 }
 
 // The one line a turn of a prompt capped at turnCap ends with: counters and nothing the agent should do.

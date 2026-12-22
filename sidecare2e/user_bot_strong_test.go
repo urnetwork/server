@@ -359,7 +359,7 @@ func sortUserBot8Notes(ctx context.Context, t testing.TB, sam *userBot8Sam, note
 	})
 	const screen = "sorting the notes"
 	sam.closing.Screens().Showed("phone", screen, strings.Join(result.lines, "\n"))
-	sam.closing.Screens().Says("phone", screen, bot8SortedAnswer, "[sidecar] turn 1 of 100 | ", " | local, no charge | ")
+	sam.closing.Screens().Says("phone", screen, bot8SortedAnswer, userBot7ShownMeter(1, userBot8TurnCap), `"billing":"local"`)
 	return &userBot8Sorted{agent: agent, result: result}
 }
 
@@ -447,7 +447,7 @@ func workUserBot8Notes(ctx context.Context, t testing.TB, sam *userBot8Sam, agen
 	}
 	const screen = "the long run"
 	sam.closing.Screens().Showed("phone", screen, strings.Join(slices.Concat(first.lines, result.lines), "\n"))
-	sam.closing.Screens().Says("phone", screen, "[sidecar] turn 100 of 100 | ", sidecar.HarnessStopMaxTurns)
+	sam.closing.Screens().Says("phone", screen, userBot7ShownMeter(userBot8TurnCap, userBot8TurnCap), sidecar.HarnessStopMaxTurns)
 	return result
 }
 
@@ -479,7 +479,7 @@ func planUserBot8Notes(ctx context.Context, t testing.TB, sam *userBot8Sam) (sid
 	}
 	const screen = "the run that kept a plan"
 	sam.closing.Screens().Showed("phone", screen, strings.Join(result.lines, "\n"))
-	sam.closing.Screens().Says("phone", screen, "[sidecar] turn 40 of 40 | ", sidecar.HarnessStopMaxTurns)
+	sam.closing.Screens().Says("phone", screen, userBot7ShownMeter(40, 40), sidecar.HarnessStopMaxTurns)
 	return agent, result
 }
 
@@ -636,7 +636,7 @@ func runUserBot8Laptop(t *testing.T, closing *caseClose, schedule *userBotSchedu
 		checkUserBot7Money(ctx, t, dana, opening, account)
 		const screen = "the app's view of the runs"
 		closing.Screens().Showed("laptop", screen, dana.desk.events.shown())
-		closing.Screens().Says("laptop", screen, "[sidecar] turn 1 of 100 | ", "[sidecar] turn 1 of 1,000 | ", "I asked to open tomorrow's page.", "It is written.")
+		closing.Screens().Says("laptop", screen, userBot7ShownMeter(1, 100), userBot7ShownMeter(1, 1000), "I asked to open tomorrow's page.", "It is written.")
 		closing.finish(ctx, t)
 		schedule.finish(t)
 	})
@@ -684,7 +684,14 @@ func (self *userBot7Dana) release(ctx context.Context, t testing.TB, model strin
 	if err != nil {
 		t.Fatalf("build the bench's policy: %v", err)
 	}
-	signed, err := world.fakePolicy.Sign(built.Policy, computetest.FakePolicySignerPolicy)
+	self.publish(ctx, t, built.Policy)
+}
+
+// Signs policy, which the broker holds at once and the laptop fetches.
+func (self *userBot7Dana) publish(ctx context.Context, t testing.TB, policy *sidecar.ComputePolicy) {
+	t.Helper()
+	world := self.tee
+	signed, err := world.fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -698,7 +705,7 @@ func (self *userBot7Dana) release(ctx context.Context, t testing.TB, model strin
 	}
 	verified, err := verifier.Verify(signed.Document, signed.Signature, world.clock.Now())
 	if err != nil {
-		t.Fatalf("the broker's copy of the bench's policy: %v", err)
+		t.Fatalf("the broker's copy of the next policy: %v", err)
 	}
 	world.policy = signed
 	world.tickets.Publish(signed)
@@ -711,7 +718,7 @@ func (self *userBot7Dana) release(ctx context.Context, t testing.TB, model strin
 		err = fetcher.Fetch(ctx)
 	}
 	if err != nil || self.policyStore.HighestSeen() != signed.Version {
-		t.Fatalf("the laptop did not take the bench's policy: %v", err)
+		t.Fatalf("the laptop did not take the next policy: %v", err)
 	}
 }
 

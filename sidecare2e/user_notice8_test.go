@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -135,13 +136,19 @@ func newNotice8Android(ctx context.Context, t testing.TB, space *sdk.NetworkSpac
 	settings.HostClass = sdk.SidecarHostClassAndroid
 	settings.StateDir = t.TempDir()
 	settings.Components.Add(sdk.SidecarComponentEvs)
+	dir := t.TempDir()
+	storageDir := filepath.Join(dir, "space")
+	if err := os.Mkdir(storageDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sdk.SetSpaceStorageForTest(t, space, storageDir)
 	return &notice8Android{
 		userSdkPhone: &userSdkPhone{space: space, settings: settings, keyStore: &s12SdkKeyStore{values: map[string]string{}}},
 		clientJwt:    parent.ByClientJwt,
 		instanceId:   sdk.NewId(),
 		networkId:    boundId,
 		keys:         &notice8Keys{values: map[string]string{}},
-		forwardDir:   filepath.Join(t.TempDir(), "forward"),
+		forwardDir:   filepath.Join(dir, "forward"),
 	}
 }
 
@@ -215,7 +222,7 @@ func (self *notice8Android) requireClosed(ctx context.Context, t testing.TB, rea
 	}
 }
 
-// The files forwarding keeps on the phone, by their paths under its directory.
+// The files forwarding keeps on the phone: its own directory's and the posture's under the space's storage.
 func (self *notice8Android) forwardFiles(t testing.TB) []string {
 	t.Helper()
 	files := []string{}

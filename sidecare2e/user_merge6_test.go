@@ -90,12 +90,7 @@ func runMerge6(t *testing.T, name string, checkpointCount int, body func(ctx con
 // The same world for the case qualification names, which its close is then for.
 func runMerge6For(t *testing.T, qualification *userReviewQualification, body func(ctx context.Context, t testing.TB, world *merge6World, qualification *userReviewQualification)) {
 	caseName, _, _ := strings.Cut(qualification.name, " ")
-	closeSettings := defaultCaseCloseSettings(caseName)
-	closeSettings.Close.Leftovers.SharedGoroutines = append(closeSettings.Close.Leftovers.SharedGoroutines, &sidecartest.CaseSharedGoroutine{
-		Frame: "pebble/v2/va.VAImpl.processTasks", Rest: "chan receive",
-		Reason: "the validation loop of the local ACME server, which its library gives no way to end",
-	})
-	closing := newCaseClose(t, caseName, closeSettings)
+	closing := newCaseClose(t, caseName, defaultPebbleCaseCloseSettings(caseName))
 	closing.leaveOut("the case counts each copied, removed and kept row by its table", sidecartest.CaseCheckOnce)
 	closing.leaveOut("the case moves the ledger's clock and reads the closed account's own totals", sidecartest.CaseCheckMoney)
 	closing.leaveOut("a deleted Team's signed log goes with it", sidecartest.CaseCheckRecord)
