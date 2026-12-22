@@ -1,0 +1,346 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// TEE-12: the places sidecar never pays for work in, by a seller's own word, and the seller's written commitment to keep
+// its hosts out of them.
+package sidecare2e
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+	"github.com/urnetwork/sidecar/work"
+)
+
+// A model the seller lists beside its first, whose machines it says are in region, at percent of the first one's price.
+type userTeeOffer struct {
+	part    string
+	region  string
+	percent int64
+	model   *computetest.FakeInferenceModel
+}
+
+func (self *userTeeOffer) name() string {
+	return userTeeSlug + "-" + self.part + "-off"
+}
+
+// Has the seller serve offers and the broker list them.
+func (self *userTeeWorld) listOffers(ctx context.Context, offers []*userTeeOffer) {
+	self.t.Helper()
+	for index, offer := range offers {
+		model := *self.seller.model
+		model.ModelId, model.CanonicalModel = fmt.Sprintf("5f0f4a52-7d5c-4a53-9a5b-6d1f0c9e2b%02x", index), offer.part
+		model.InputMicroUsdPerMillion = model.InputMicroUsdPerMillion * offer.percent / 100
+		model.OutputMicroUsdPerMillion = model.OutputMicroUsdPerMillion * offer.percent / 100
+		model.CachedInputMicroUsdPerMillion = model.CachedInputMicroUsdPerMillion * offer.percent / 100
+		offer.model = &model
+		machines := userTeeMachinesIn(2, offer.region)
+		for _, machine := range machines {
+			machine.Id = offer.part + "-" + machine.Id
+		}
+		if err := self.seller.service.AddModel(&computetest.FakeTeeModel{Model: offer.model, Instances: machines}); err != nil {
+			self.t.Fatal(err)
+		}
+		self.authority.models = append(self.authority.models, offer.model)
+	}
+	self.publishPolicy(nil)
+	self.editCatalog(ctx, func(answer *protocol.InferCatalogAnswer) {
+		for _, offer := range offers {
+			answer.Models = append(answer.Models, self.listedModel(offer.model, offer.region))
+		}
+	})
+}
+
+// Every surface refuses offer under rule before anything leaves the device: the list, ur, a new agent and a running
+// one's switch. None of them names a place, the machines' or hers.
+func (self *userTeePerson) requireExcluded(ctx context.Context, running *userTeeAgent, offer *userTeeOffer, rule string) {
+	t := self.world.t
+	t.Helper()
+	reads := len(self.world.seller.service.EvidenceReads())
+	calls, requests := self.world.sentCounts()
+	said := map[string]string{}
+
+	listing := &sidecar.InferModelsListing{}
+	if err := json.Unmarshal([]byte(self.ur(ctx, "models", "--json")), listing); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range listing.Entries {
+		if entry.Name == offer.name() {
+			said["ur models"] = entry.Unavailable
+		}
+	}
+	output, err := runUserCliWithoutTty(self.cli.command(ctx, self.cli.executable, "infer", "--model="+offer.name(), "File the harbor's lease."))
+	if err == nil || !strings.Contains(string(output), string(sidecar.InferErrorModelRefused)) {
+		t.Fatalf("ur infer on %s: %q, %v", offer.name(), output, err)
+	}
+	said["ur infer"] = string(output)
+	if _, err := self.view.NewAgent(`{"name":"excluded","model":"` + offer.name() + `"}`); err != nil {
+		said["a new agent"] = err.Error()
+	}
+	if err := self.view.SetModel(running.id, offer.name()); err != nil {
+		said["a switch"] = err.Error()
+	}
+	for _, surface := range []string{"ur models", "ur infer", "a new agent", "a switch"} {
+		if !strings.Contains(said[surface], rule) {
+			t.Fatalf("%s says %q of %s, wanted %q", surface, said[surface], offer.name(), rule)
+		}
+		for _, place := range []string{offer.region, self.world.region.String(), "United States"} {
+			if strings.Contains(said[surface], place) {
+				t.Fatalf("%s names a place, %s: %q", surface, place, said[surface])
+			}
+		}
+	}
+	if nextCalls, nextRequests := self.world.sentCounts(); nextCalls != calls || nextRequests != requests {
+		t.Fatalf("a refused machine was sent %d requests and opened %d calls", nextRequests-requests, nextCalls-calls)
+	}
+	if next := len(self.world.seller.service.EvidenceReads()); next != reads {
+		t.Fatalf("the device asked for the evidence of a refused machine %d times", next-reads)
+	}
+}
+
+// The seller as the broker's hourly read finds it: what it serves now, its own word for where, at the price URnetwork
+// pays. No build reads a catalog from Chutes yet, so the read is the one part of the hour a stand-in answers.
+type userTeeListedSeller struct {
+	computeservice.ComputeProviderBase
+	models func() []*computeservice.ComputeProviderModel
+}
+
+// See computeservice.ComputeProvider.
+func (self *userTeeListedSeller) Catalog(context.Context) (*computeservice.ComputeProviderCatalog, error) {
+	return &computeservice.ComputeProviderCatalog{Provider: self.ProviderId, GammaNanoUsd: 1_000_000_000, Models: self.models()}, nil
+}
+
+// The taskworker's compute_provider_prices on clock, over the broker's own stores, policy and settings.
+func (self *userTeeWorld) installPrices(clock sidecar.Clock, regions map[string]string) {
+	self.t.Helper()
+	id := computeservice.ComputeProviderIdChutes
+	seller := &userTeeListedSeller{ComputeProviderBase: computeservice.ComputeProviderBase{ProviderId: id}, models: func() []*computeservice.ComputeProviderModel {
+		models := []*computeservice.ComputeProviderModel{}
+		for _, model := range self.authority.models {
+			// the 1.20 markup back to the listed price
+			cost := func(microUsd int64) int64 { return microUsd * 1000 * 5 / 6 }
+			models = append(models, &computeservice.ComputeProviderModel{
+				ModelId: model.ModelId, Label: sidecar.ComputeLabelAp, Efforts: []sidecar.InferEffort{sidecar.InferEffortOff},
+				ContextWindow: userTeeWindow, MaxOutput: userTeeMaxOutput, Tools: true, Modalities: []sidecar.InferModality{sidecar.InferModalityText},
+				Holder: "anonymous", Region: regions[model.ModelId], ServingCodeUnmeasured: true,
+				InputNanoGammaPerMillion: cost(model.InputMicroUsdPerMillion), OutputNanoGammaPerMillion: cost(model.OutputMicroUsdPerMillion),
+				CachedInputNanoGammaPerMillion: cost(model.CachedInputMicroUsdPerMillion),
+				Cache: &computeservice.ComputeProviderCache{
+					Mode: sidecar.InferCacheModeAutomatic, MinPrefixTokens: 1024, StepTokens: 128, HonorsSalt: true, ReportsCached: true, BillsCached: true,
+				},
+			})
+		}
+		return models
+	}}
+	args := &computeservice.ComputeProviderRegistryArgs{Settings: self.settings.Providers, Db: self.env.Db, Policy: self.verified.Load, Clock: clock,
+		HttpClient: self.provider.HttpClient(), HotkeySigner: self.signer, SecretFile: func(string) ([]byte, error) {
+			return fmt.Appendf(nil, "engy:\n  receipt_keys: [%x]\n", self.provider.ReceiptKey()), nil
+		}}
+	if err := computeservice.SetComputeProviderRegistryTestAdapters(args, map[computeservice.ComputeProviderId]computeservice.ComputeProviderConstructor{
+		id: func(*computeservice.ComputeProviderArgs) (computeservice.ComputeProvider, error) { return seller, nil },
+	}); err != nil {
+		self.t.Fatal(err)
+	}
+	registry, err := computeservice.NewComputeProviderRegistry(args)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	db, err := self.env.Db()
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	job, err := computeservice.NewComputeProviderPricesJob(&computeservice.ComputeProviderPricesJobArgs{
+		Registry: registry, Db: db, Policy: self.verified.Load, Clock: clock, Log: self.serviceLog.Logger("compute_provider_prices"),
+		TeeEligibility: func(_ context.Context, policy *sidecar.ComputePolicy, _ *sidecar.ComputePolicyProvider) time.Time {
+			return policy.NotAfter()
+		},
+	})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	self.t.Cleanup(work.InstallComputeProviderPrices(job.Run))
+}
+
+// One hour's compute_provider_prices, then what the broker's newest catalog lists, by canonical name.
+func (self *userTeeWorld) hourlyPrices(ctx context.Context) []string {
+	self.t.Helper()
+	registered := work.RegisteredJob(work.ComputeJobProviderPrices)
+	if registered == nil {
+		self.t.Fatal("the taskworker binds no compute_provider_prices")
+	}
+	if next, err := registered.Run(ctx, nil); err != nil || next != nil {
+		self.t.Fatalf("compute_provider_prices left %q, %v", next, err)
+	}
+	db, err := self.env.Db()
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	versions, err := computeservice.NewComputeCatalogStore(db, self.settings.Broker).Newest(ctx, 1)
+	if err != nil || len(versions) != 1 {
+		self.t.Fatalf("read the broker's catalog: %v", err)
+	}
+	listed := []string{}
+	for _, model := range versions[0].Answer.GetModels() {
+		listed = append(listed, model.GetProvider()+"-"+model.GetModel())
+	}
+	slices.Sort(listed)
+	return listed
+}
+
+// Waits until ur models lists name or no longer does, once her device's catalog is past its age: it lists what it holds
+// and reads the next one beside.
+func (self *userTeePerson) awaitListed(ctx context.Context, name string, listed bool) {
+	self.world.t.Helper()
+	self.world.seller.clock.Advance(sidecar.DefaultInferSettings().RemoteCatalogMaxAge)
+	for {
+		listing := &sidecar.InferModelsListing{}
+		if err := json.Unmarshal([]byte(self.ur(ctx, "models", "--json")), listing); err != nil {
+			self.world.t.Fatal(err)
+		}
+		if slices.ContainsFunc(listing.Entries, func(entry *sidecar.InferModelsEntry) bool { return entry.Name == name }) == listed {
+			return
+		}
+		if ctx.Err() != nil {
+			self.world.t.Fatalf("ur models lists %s %t: %v", name, !listed, ctx.Err())
+		}
+	}
+}
+
+// See INTEGRATION.md, TEE-12.
+func TestE2eUserTee12(t *testing.T) {
+	const place = "Portugal"
+	const interval = 90 * 24 * time.Hour
+	// sixty days after launch, when the seller's second check falls due
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	launched := now.Add(-60 * 24 * time.Hour)
+	runUserTeeCase(t, 12, &userTeeWorldArgs{
+		Instances: userTeeMachinesIn(3, place), Region: place, FirstTokenP95: 2 * time.Second, SharedClock: true, GateTime: now.Add(-2 * interval),
+		Broker: func(settings *computeservice.ComputeEngineSettings) {
+			settings.Providers.PlacesCommitmentTime = launched
+			// a gate's result and a new catalog are read at the next question, not within half a minute of it
+			settings.Providers.StatusMaxAge, settings.Broker.CatalogCacheMaxAge = 0, 0
+		},
+	}, func(ctx context.Context, world *userTeeWorld) {
+		const sanctions = "a paid host is excluded by the sanctions rule"
+		const concern = "a paid host is excluded by the country-of-concern rule"
+		excluded := []*userTeeOffer{
+			{part: "eastmodel", region: "Iran", percent: 10}, {part: "coastmodel", region: "Crimea", percent: 50}, {part: "deltamodel", region: "China", percent: 300},
+		}
+		silent := &userTeeOffer{part: "plainmodel", percent: 100}
+		world.listOffers(ctx, append(slices.Clone(excluded), silent))
+		dana := world.addPerson(ctx, "user-tee-12-dana")
+		balance, err := world.client(dana.device).Balance(ctx)
+		if err != nil {
+			world.t.Fatal(err)
+		}
+
+		// Step 1: Portugal's machines serve. The others are refused whatever they ask, and nothing is held for them.
+		agent := dana.newAgent("harbor", userTeeModel, sidecar.HarnessHedgeOff)
+		for _, offer := range excluded {
+			rule := sanctions
+			if offer.region == "China" {
+				rule = concern
+			}
+			dana.requireExcluded(ctx, agent, offer, rule)
+		}
+		if after, err := world.client(dana.device).Balance(ctx); err != nil || after.BalanceNanoUsd != balance.BalanceNanoUsd || after.HeldNanoUsd != 0 {
+			world.t.Fatalf("refused machines left %+v, %v, wanted %+v", after, err, balance)
+		}
+		agent.requireServed(ctx, "Juniper canary: file the harbor's lease.", "Maple canary: filed.", place)
+
+		// Also: machines whose seller says nothing of where they are serve, as an anonymous holder's do.
+		unsaid := dana.newAgent("anywhere", silent.name(), sidecar.HarnessHedgeOff)
+		unsaid.requireServed(ctx, "File the copy too.", "The copy is filed.", "")
+		world.cutAt(ctx, 0, 3, dana)
+
+		// Step 2: before launch the seller's check asked it for nothing in writing, and it stayed listed.
+		db, err := world.env.Db()
+		if err != nil {
+			world.t.Fatal(err)
+		}
+		id := computeservice.ComputeProviderIdChutes
+		store := computeservice.NewComputeProviderStore(db, world.settings.Providers)
+		check := func(passed bool, commitment string, at time.Time) (*computeservice.ComputeProviderRow, error) {
+			return store.RecordGate(ctx, id, &computeservice.ComputeProviderGateResult{
+				Gate: computeservice.ComputeProviderGateAny, Passed: passed, By: "rota-a", Evidence: "a synthetic check", PlacesCommitment: commitment,
+			}, at)
+		}
+		row, err := check(true, "", now.Add(-interval))
+		if err != nil || row.Status != computeservice.ComputeProviderStatusGated || !row.RecheckDue(interval).Equal(now) {
+			world.t.Fatalf("the check before launch left %+v, %v, the next due %s", row, err, now)
+		}
+		regions := map[string]string{userTeeModelId: place}
+		for _, offer := range excluded {
+			regions[offer.model.ModelId] = offer.region
+		}
+		clock := sidecartest.NewFakeClock(now)
+		world.installPrices(clock, regions)
+		before := world.hourlyPrices(ctx)
+		own := userTeeSlug + "-" + userTeeModelPart
+		if !slices.Contains(before, own) || !slices.Contains(before, userTeeSlug+"-"+silent.part) {
+			world.t.Fatalf("the hour before the check lists %v", before)
+		}
+
+		// The next check is past launch: without the commitment it cannot pass, so the rota records that it failed.
+		if _, err := check(true, "", now); !errors.Is(err, computeservice.ErrComputeProviderPlacesCommitment) {
+			world.t.Fatalf("a check with no written commitment passed: %v", err)
+		}
+		if row, err = check(false, "", now); err != nil || row.Status != computeservice.ComputeProviderStatusOut || len(row.History) != 3 {
+			world.t.Fatalf("the failed check left %+v, %v", row, err)
+		}
+		// her device still lists it, and the broker takes no new work for it
+		agent.requireRefused(ctx, "File one more.", sidecar.InferErrorCapacity, "")
+		clock.Advance(time.Hour)
+		out := world.hourlyPrices(ctx)
+		if slices.ContainsFunc(out, func(name string) bool { return strings.HasPrefix(name, userTeeSlug+"-") }) || len(out) == 0 {
+			world.t.Fatalf("the hour after the failed check lists %v", out)
+		}
+		dana.awaitListed(ctx, userTeeModel, false)
+		agent.requireRefused(ctx, "File it now?", sidecar.InferErrorModelRefused, "the model does not resolve in the catalog")
+		world.cutAt(ctx, 1, 3, dana)
+
+		// Its commitment, in writing, passes the check, and the day's next build lists it again.
+		if row, err = check(true, "commitment-2027-02", now.Add(24*time.Hour)); err != nil || row.Status != computeservice.ComputeProviderStatusGated ||
+			row.LastGate(computeservice.ComputeProviderGateAny).PlacesCommitment != "commitment-2027-02" {
+			world.t.Fatalf("the check with the commitment left %+v, %v", row, err)
+		}
+		clock.Advance(25 * time.Hour)
+		if back := world.hourlyPrices(ctx); !slices.Equal(back, before) {
+			world.t.Fatalf("the build after the commitment lists %v, wanted %v", back, before)
+		}
+		dana.awaitListed(ctx, userTeeModel, true)
+		agent.requireServed(ctx, "And now?", "Filed too.", place)
+		dana.requireUnavailable(ctx, sanctions, excluded[0].name(), excluded[1].name())
+		dana.requireUnavailable(ctx, concern, excluded[2].name())
+		world.cutAt(ctx, 2, 3, dana)
+
+		world.requireScriptSpent(0)
+		for _, call := range world.seller.service.Calls() {
+			if slices.ContainsFunc(excluded, func(offer *userTeeOffer) bool { return offer.model.ModelId == call.ModelId }) {
+				world.t.Fatalf("a machine in an excluded place opened a call of %s", call.ModelId)
+			}
+		}
+		if calls := dana.modelCalls(ctx); len(calls) != 3 {
+			world.t.Fatalf("the record holds %d model calls, wanted the three answered: %s", len(calls), dana.recordState())
+		}
+		world.requireLedger(ctx, directFixtureFunding, dana)
+		world.requirePrivate(map[string]string{"TEE-12 prompt": "Juniper canary", "TEE-12 answer": "Maple canary"})
+	})
+}
+
+// TEE-12's step 3: a named custodian in a country of concern.
+func TestE2eUserTee12Custodian(t *testing.T) {
+	t.Skip("not run: no device takes custody evidence. AttestVerifier's custody verifier is nil in every build (DESIGN-COMPUTE §19 holds " +
+		"attest-m15-02, ctest-m15-01 and infer-m15-02), so no custodian and no place it is in is ever read, and none can be refused for it. " +
+		"The refusal itself, inferTeeCustody.refusal, is held by sidecar's TestTeePlacementExcludedPlace")
+}

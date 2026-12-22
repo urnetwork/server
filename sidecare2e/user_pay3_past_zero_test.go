@@ -87,6 +87,8 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 				map[string]any{"objective": userTool1Objective, "queries": []string{userTool1Query}}),
 			userTool4Answered("search", userPay3RanOut, userPay3ZeroAnswer),
 		)
+		// The answer to a task that names a file is graded on the same local model.
+		dueGrade(t, desk.model.ScriptedModel, computetest.ScriptedModelDefaultName, userPay3ZeroAnswer, userPay3Notes)
 		turn := desk.prompt(ctx, agent, ask)
 		if turn.answer != userPay3ZeroAnswer || len(turn.parked) != 0 {
 			t.Fatalf("the agent on the local model answered %q with %d parked calls", turn.answer, len(turn.parked))

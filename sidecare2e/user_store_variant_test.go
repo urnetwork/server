@@ -119,13 +119,9 @@ func runUserStore1Native(t *testing.T, run *userVariantRun) {
 
 		// a branch and a tag come and go
 		second.run(ctx, t, "push", "origin", "HEAD:refs/heads/draft", "HEAD:refs/tags/snapshot")
-		if refs := first.run(ctx, t, "ls-remote", "origin", "refs/heads/draft", "refs/tags/snapshot"); refs != merged+"\trefs/heads/draft\n"+merged+"\trefs/tags/snapshot" {
-			t.Fatalf("the other clone does not see the pushed branch and tag: %s", refs)
-		}
+		first.awaitRefs(ctx, t, "the pushed branch and tag", merged+"\trefs/heads/draft\n"+merged+"\trefs/tags/snapshot", "refs/heads/draft", "refs/tags/snapshot")
 		second.run(ctx, t, "push", "origin", ":refs/heads/draft", ":refs/tags/snapshot")
-		if refs := first.run(ctx, t, "ls-remote", "origin", "refs/heads/draft", "refs/tags/snapshot"); refs != "" {
-			t.Fatalf("the other clone still sees the deleted branch and tag: %s", refs)
-		}
+		first.awaitRefs(ctx, t, "the branch and tag gone", "", "refs/heads/draft", "refs/tags/snapshot")
 
 		// history by another committer goes in by import alone
 		second.run(ctx, t, "switch", "--quiet", "-c", "unregistered")
@@ -263,7 +259,7 @@ func (self *userStore1Journey) arrangeClose(ctx context.Context, t testing.TB, c
 		},
 		files: files,
 		statements: []string{
-			"sidecar_admit by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "repo_admin by phone",
+			"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "repo_admin by phone",
 		},
 	})
 }
@@ -365,6 +361,16 @@ func (self *userStore1Clone) try(ctx context.Context, args ...string) (string, e
 	command.Env = append(append([]string(nil), self.env...), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0")
 	output, err := command.CombinedOutput()
 	return string(output), err
+}
+
+// Waits until the remote shows this clone want for refs. The device's daemon asks the store for its branches as git
+// opens its session, so what another device pushed shows with no wait for the hourly look.
+func (self *userStore1Clone) awaitRefs(ctx context.Context, t testing.TB, what string, want string, refs ...string) {
+	t.Helper()
+	userRecoveryWait(ctx, t, what+" on the other clone's remote", func() (bool, error) {
+		shown := self.run(ctx, t, append([]string{"ls-remote", "origin"}, refs...)...)
+		return shown == want, fmt.Errorf("it shows %q", shown)
+	})
 }
 
 // On store, the notice of a push in the phone's app, within the limit of pushed where it is given.
@@ -537,8 +543,13 @@ func (self *userStore1Journey) checkpoint(ctx context.Context, t testing.TB, at 
 	}
 	restore := self.stopHolder(ctx, t)
 	// an island's own `ur` starts its daemon again for the read (§5.9)
-	if err := read(); (err == nil) != (self.world.Phone == nil) {
-		t.Fatalf("with the daemon of the device that holds the store stopped, the repo's read ended with %v", err)
+	if self.world.Phone == nil {
+		userRecoveryWait(ctx, t, "the repo from the daemon its reader started", func() (bool, error) {
+			err := read()
+			return err == nil, err
+		})
+	} else if read() == nil {
+		t.Fatal("the repo reads while the device that holds its store is off")
 	}
 	restore()
 	self.run.AddFaults(1)

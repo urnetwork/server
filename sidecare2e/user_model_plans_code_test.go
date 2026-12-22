@@ -194,6 +194,7 @@ func TestE2eUserModel8(t *testing.T) {
 // login's place only after Sam was shown both names.
 func TestE2eUserModel8Accounts(t *testing.T) {
 	requireUserSdkFixture(t)
+	qualification := readUserPlanQualification(t, "MODEL-8", 1, "default")
 	executable := buildUserGatewayUr(t)
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -281,6 +282,7 @@ func TestE2eUserModel8Accounts(t *testing.T) {
 			}
 		}
 		answerBoth("after both sign-ins")
+		qualification.at(t, ctx, plans, 0, server)
 		plans.lapsed(func() {
 			renewals := userPlanRenewals(issuer)
 			answerBoth("once the token lapsed")
@@ -336,6 +338,7 @@ func TestE2eUserModel8Accounts(t *testing.T) {
 		requireUserPlanReferrer(t, plans)
 		runUserPlanAgent(t, ctx, app, phone, grok, userPlanGrokModel)
 		plans.checkTokens(t, userPlanRecord(t, ctx, phone, sam.vault))
+		qualification.complete()
 	})
 }
 

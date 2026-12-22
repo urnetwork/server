@@ -118,6 +118,26 @@ func (self *userTierStorageJobs) run(ctx context.Context) {
 	}
 }
 
+// Lets the ledger's clock reach until, running each job at the time it is due: a shred's passes are seconds and
+// minutes apart, well inside the hour between two charges.
+func (self *userTierStorageJobs) runUntil(ctx context.Context, until time.Time) {
+	self.t.Helper()
+	for {
+		self.run(ctx)
+		now := self.world.clock.Now()
+		if !now.Before(until) {
+			return
+		}
+		next := until
+		for _, request := range self.tasks.Pending() {
+			if now.Before(request.RunAt) && request.RunAt.Before(next) {
+				next = request.RunAt
+			}
+		}
+		self.world.clock.AdvanceTo(next)
+	}
+}
+
 // The repo's object as its cluster holds it.
 func (self *userTierStorageJobs) repo(ctx context.Context, networkId server.Id, repoId sidecar.Id) *protocol.EvsRepoObject {
 	self.t.Helper()
@@ -180,7 +200,7 @@ func (self *userTierStorageWorld) setPlan(ctx context.Context, networkId server.
 
 // How a suspended store ended.
 type userTierStorageEnd struct {
-	// The last suspension and when the last of its files were gone, on the ledger's clock.
+	// The last suspension and the deletion it led to, on the ledger's clock.
 	suspendedAt time.Time
 	deletedAt   time.Time
 	// The days each warning mail of that suspension gave.
@@ -189,14 +209,15 @@ type userTierStorageEnd struct {
 
 // Passes the hours from a suspension until the store is deleted, running the worker's deletions as they come due and
 // checking every hour: the charge is the counted bytes' price and all of it comes from the reserve, the balance never
-// falls below zero, and balance and reserve together lose exactly the charge. The repo deleted at repoDeletedAt stays
-// counted until its 7 days end and leaves the count then. The store is deleted once each of repoIds is shredded.
+// falls below zero, and balance and reserve together lose exactly the charge. The bytes of the repo deleted at
+// repoDeletedAt must stay counted until its 7 days end and leave the count then. evs may add records of its own to the
+// count, less than a file in all.
 //
 // The shred can return part of the reserve to the balance, which lifts the suspension for as long as that lasts
 // (§9.9: a balance above zero). The 30 days then start again at the next suspension, still paid ahead. Once that
 // suspension's first warning is out the worker misses missedHourCount hours, which nobody is charged for.
 func (self *userTierStorageWorld) runDown(ctx context.Context, owner *userTierStorageOwner, jobs *userTierStorageJobs, mailbox *pay3BillingMailbox,
-	repoIds []sidecar.Id, reserveNanoUsd int64, repoDeletedAt time.Time, missedHourCount int,
+	reserveNanoUsd int64, repoDeletedAt time.Time, missedHourCount int,
 ) *userTierStorageEnd {
 	self.t.Helper()
 	networkId := owner.network.NetworkId
@@ -204,42 +225,46 @@ func (self *userTierStorageWorld) runDown(ctx context.Context, owner *userTierSt
 	defer mailSession.Cancel()
 	end := &userTierStorageEnd{suspendedAt: self.clock.Now()}
 	total, held := reserveNanoUsd, self.stored(ctx, networkId)
+	most := held + int64(self.storage.FileByteCount)
 	drawn := self.reserve(ctx, networkId).DrawnNanoUsd
 	shredded, shreds, suspended, missed := false, 0, true, 0
 	// Twice the design's 30 days and the repo's 7: a store still there then is never deleted.
 	for hour := range 24 * 74 {
-		self.clock.AdvanceTo(self.clock.Now().Truncate(time.Hour).Add(time.Hour))
-		jobs.run(ctx)
+		jobs.runUntil(ctx, self.clock.Now().Truncate(time.Hour).Add(time.Hour))
 		if count := jobs.tasks.RunCount(evsservice.EvsShredTaskName); count != shreds {
 			shreds = count
 			counted, now := self.count(ctx, networkId), self.clock.Now()
 			self.t.Logf("shred %d, %s after the repo's deletion: the store counts %d bytes, %d before", count, now.Sub(repoDeletedAt), counted, held)
-			if held < counted {
-				self.t.Fatalf("a shred left the store counting %d bytes, more than the %d before it", counted, held)
+			if most < counted {
+				self.t.Fatalf("a shred left the store counting %d bytes, of at most %d", counted, most)
 			}
 			if counted < held {
 				if now.Before(repoDeletedAt.Add(7 * 24 * time.Hour)) {
 					self.t.Fatalf("the deleted repo's bytes left the store after %s", now.Sub(repoDeletedAt))
 				}
-				shredded, held = true, counted
+				shredded, most = true, counted+int64(self.storage.FileByteCount)
 			}
-			// The files are gone here. The job's own mark follows a look later, and never where the reserve's return
-			// ended the suspension first.
-			if !slices.ContainsFunc(repoIds, func(repoId sidecar.Id) bool {
-				return jobs.repo(ctx, networkId, repoId).GetState() != protocol.EvsRepoState_EVS_REPO_SHREDDED
-			}) {
-				end.deletedAt = now
-				if !suspended || end.deletedAt.Sub(end.suspendedAt) < 30*24*time.Hour {
-					self.t.Fatalf("the store was deleted %s after its suspension", end.deletedAt.Sub(end.suspendedAt))
-				}
-				return end
+			held = counted
+		}
+		if deletedAt := self.storageDeletedAt(ctx, networkId); deletedAt != nil {
+			end.deletedAt = *deletedAt
+			if !shredded || end.deletedAt.Sub(end.suspendedAt) < 30*24*time.Hour {
+				self.t.Fatalf("the store was deleted %s after its suspension", end.deletedAt.Sub(end.suspendedAt))
 			}
+			return end
 		}
 		if missed < missedHourCount && shredded && slices.Contains(end.warnedDays, 14) {
 			missed += 1
 			continue
 		}
+		before := self.stored(ctx, networkId)
 		self.bookHour(ctx, networkId)
+		reserve, after := self.reserve(ctx, networkId), self.stored(ctx, networkId)
+		if reserve == nil || reserve.HeldBytes == nil || *reserve.HeldBytes != before && *reserve.HeldBytes != after ||
+			*reserve.HeldBytes < held || most < *reserve.HeldBytes {
+			self.t.Fatalf("hour %d after the suspension: the reserve %+v is not for the %d to %d bytes counted, of %d at the hour before", hour+1, reserve, before, after, held)
+		}
+		held = *reserve.HeldBytes
 		charge := self.hourPrice(held)
 		if suspended && total < charge {
 			// The hour that ended the balance took its shortfall from the reserve, so the last hour takes what is left.
@@ -251,12 +276,11 @@ func (self *userTierStorageWorld) runDown(ctx context.Context, owner *userTierSt
 		}
 		total -= charge
 		drawn += charge
-		reserve := self.reserve(ctx, networkId)
 		balance, err := computeledger.ComputeBalanceOf(self.env, ctx, self.settings, operator.Id(networkId))
 		if err != nil {
 			self.t.Fatal(err)
 		}
-		if reserve == nil || balance.BalanceNanoUsd < 0 || balance.BalanceNanoUsd+reserve.AmountNanoUsd != total || reserve.DrawnNanoUsd != drawn {
+		if balance.BalanceNanoUsd < 0 || balance.BalanceNanoUsd+reserve.AmountNanoUsd != total || reserve.DrawnNanoUsd != drawn {
 			self.t.Fatalf("hour %d after the suspension, %s after the repo's deletion: the balance is %d nano-USD and the reserve %+v for %d bytes; want %d in all with %d drawn for %d bytes",
 				hour+1, self.clock.Now().Sub(repoDeletedAt), balance.BalanceNanoUsd, reserve, self.stored(ctx, networkId), total, drawn, held)
 		}

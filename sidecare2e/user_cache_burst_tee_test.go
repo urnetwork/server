@@ -37,6 +37,12 @@ func userCache9System(t testing.TB, request *userCache7Request) string {
 // Schedules the program daily at due from the laptop's app; Dana approves it on her phone.
 func (self *userCache9Program) scheduleDaily(ctx context.Context, t testing.TB, dana *userTeePerson, due time.Time) {
 	t.Helper()
+	self.schedule(ctx, t, dana, "daily "+due.Format("15:04"))
+}
+
+// Schedules the program by trigger, in UTC, from the laptop's app; Dana approves it on her phone.
+func (self *userCache9Program) schedule(ctx context.Context, t testing.TB, dana *userTeePerson, trigger string) {
+	t.Helper()
 	gate, err := dana.world.InstallApprovalGate(ctx, dana.device)
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +56,7 @@ func (self *userCache9Program) scheduleDaily(ctx context.Context, t testing.TB, 
 	}
 	t.Cleanup(remove)
 	draft, err := json.Marshal(&sidecar.ProgramPageScheduleRequest{
-		Trigger: "daily " + due.Format("15:04"), Zone: "UTC", Runner: dana.running.Identity().SidecarId.String(), RunnerName: "Dana's laptop",
+		Trigger: trigger, Zone: "UTC", Runner: dana.running.Identity().SidecarId.String(), RunnerName: "Dana's laptop",
 		Tools: []string{"read", "ls"}, RunBudgetNanoUsd: 1_000_000_000, MonthBudgetNanoUsd: 10_000_000_000,
 	})
 	if err != nil {
@@ -58,7 +64,7 @@ func (self *userCache9Program) scheduleDaily(ctx context.Context, t testing.TB, 
 	}
 	text, err := self.app.Programs().ReviewSchedule(self.id.String(), string(draft))
 	if err != nil {
-		t.Fatalf("review the daily schedule: %v", err)
+		t.Fatalf("review the schedule %s: %v", trigger, err)
 	}
 	review := &sidecar.ProgramPageScheduleReview{}
 	if err := json.Unmarshal([]byte(text), review); err != nil || review.ReviewId == "" {
@@ -67,7 +73,7 @@ func (self *userCache9Program) scheduleDaily(ctx context.Context, t testing.TB, 
 	file := func(want string) *sidecar.ProgramPageScheduleFiled {
 		text, err := self.app.Programs().Schedule(review.ReviewId)
 		if err != nil {
-			t.Fatalf("file the daily schedule: %v", err)
+			t.Fatalf("file the schedule %s: %v", trigger, err)
 		}
 		filed := &sidecar.ProgramPageScheduleFiled{}
 		if err := json.Unmarshal([]byte(text), filed); err != nil || filed.State != want {

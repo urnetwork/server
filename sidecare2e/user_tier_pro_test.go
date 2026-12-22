@@ -10,12 +10,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -157,6 +157,19 @@ type tierProView struct {
 	proByteCount model.ByteCount
 }
 
+// Whether the view's caps are caps, but for where the network stores: a compute
+// plan's store is hosted on its credits with no quota, and Pro's and
+// Community's are on their own devices (§48.11).
+func (self *tierProView) keeps(caps map[string]int64, hosted bool) bool {
+	const storage = "storage"
+	want := maps.Clone(caps)
+	want[storage] = 0
+	if hosted {
+		want[storage] = -1
+	}
+	return maps.Equal(self.limits, want)
+}
+
 // Shows network as its owner's device and app read it at instant.
 func (self *tierDesk) viewPro(ctx context.Context, device *sidecart3.T3Device, networkId server.Id, bearer string, instant time.Time) *tierProView {
 	t := self.t
@@ -235,6 +248,11 @@ func TestE2eUserTier8(t *testing.T) {
 		defer worldInstallTeamData(tierProDataByteCount)()
 		defer model.Testing_SetProPriceTiers(model.Testing_ProPriceTier(model.PriceTierStandard, 5, tierProYearCents/100))()
 		defer world.openProStripe()()
+		// Each look is at one instant, so the server reads where a network stores
+		// then rather than what it read up to five seconds before.
+		hosting := model.DefaultNetworkDowngradeGraceSettings()
+		hosting.SnapshotTtl = 0
+		defer model.Testing_SetNetworkDowngradeGraceSettings(hosting)()
 		began := world.clock.Now()
 		plans := tierStoresPlans()
 		mini, pro := plans[0], plans[1]
@@ -332,8 +350,8 @@ func TestE2eUserTier8(t *testing.T) {
 		if community.tier != model.NetworkTierFree || community.proByteCount != 0 || caps.tier != model.NetworkTierPro || caps.proByteCount != tierProDataByteCount {
 			t.Fatalf("before any plan Sam has %+v and Dana %+v", community, caps)
 		}
-		if reflect.DeepEqual(community.limits, caps.limits) {
-			t.Fatalf("Pro's caps are Community's: %v", caps.limits)
+		if !caps.keeps(caps.limits, false) || !community.keeps(community.limits, false) || maps.Equal(community.limits, caps.limits) {
+			t.Fatalf("before any plan Pro's caps are %v and Community's %v", caps.limits, community.limits)
 		}
 		for _, network := range []*WorldNetwork{dana, sam, mia} {
 			if lots := world.lots(ctx, network.Owner(), began); len(lots) != 0 {
@@ -353,7 +371,7 @@ func TestE2eUserTier8(t *testing.T) {
 			if row := world.stripePlan(danaSubscription); row.Status != "active" || row.Items.Data[0].Price.UnitAmount != tierProYearCents {
 				t.Fatalf("a move the processor never heard of left %+v", row)
 			}
-			if now := look(dana, server.NowUtc()); !reflect.DeepEqual(now.limits, caps.limits) {
+			if now := look(dana, server.NowUtc()); !now.keeps(caps.limits, false) {
 				t.Fatalf("a move the processor never heard of changed Dana's caps to %+v", now)
 			}
 		}
@@ -362,7 +380,7 @@ func TestE2eUserTier8(t *testing.T) {
 		if checkoutUrl, err := danaLaptop.compute.Subscribe(mini.tier); err != nil || checkoutUrl != "" {
 			t.Fatalf("Dana's move to Compute Mini opened %q, %v", checkoutUrl, err)
 		}
-		if between := look(dana, server.NowUtc()); between.tier != model.NetworkTierPro || !reflect.DeepEqual(between.limits, caps.limits) {
+		if between := look(dana, server.NowUtc()); between.tier != model.NetworkTierPro || !between.keeps(caps.limits, false) {
 			t.Fatalf("while the processor's event is on its way Dana has %+v", between)
 		}
 		deliverComputeStripeEvent(t, ctx, world.stripe, "invoice.paid")
@@ -433,7 +451,7 @@ func TestE2eUserTier8(t *testing.T) {
 		// the boundary they were on.
 		now := server.NowUtc()
 		for _, network := range []*WorldNetwork{dana, sam, mia} {
-			if held := look(network, now); held.tier != model.NetworkTierPro || !reflect.DeepEqual(held.limits, caps.limits) || held.proByteCount != tierProDataByteCount {
+			if held := look(network, now); held.tier != model.NetworkTierPro || !held.keeps(caps.limits, true) || held.proByteCount != tierProDataByteCount {
 				t.Fatalf("%s with a plan has %+v, want Pro's %+v", network.Name, held, caps)
 			}
 		}
@@ -511,7 +529,7 @@ func TestE2eUserTier8(t *testing.T) {
 		for _, instant := range []time.Time{
 			danaChain[1].Add(-time.Minute), danaChain[1].Add(time.Minute), danaChain[2].Add(-time.Minute), danaChain[2].Add(time.Minute), danaChain[3].Add(-time.Minute),
 		} {
-			if held := look(dana, instant); held.tier != model.NetworkTierPro || !reflect.DeepEqual(held.limits, caps.limits) || held.proByteCount < tierProDataByteCount {
+			if held := look(dana, instant); held.tier != model.NetworkTierPro || !held.keeps(caps.limits, true) || held.proByteCount < tierProDataByteCount {
 				t.Fatalf("at %s Dana has %+v, want Pro's %+v", instant, held, caps)
 			}
 		}
@@ -523,7 +541,7 @@ func TestE2eUserTier8(t *testing.T) {
 			t.Fatal(err)
 		}
 		stores.notify(ctx, apple.Notifications(), "DID_CHANGE_RENEWAL_STATUS/AUTO_RENEW_DISABLED")
-		if held := look(sam, samPeriods[2].Add(-time.Minute)); held.tier != model.NetworkTierPro || !reflect.DeepEqual(held.limits, caps.limits) || held.proByteCount != tierProDataByteCount {
+		if held := look(sam, samPeriods[2].Add(-time.Minute)); held.tier != model.NetworkTierPro || !held.keeps(caps.limits, true) || held.proByteCount != tierProDataByteCount {
 			t.Fatalf("Sam cancelled, and in the month he paid for has %+v", held)
 		}
 		world.advance(samPeriods[2].Add(25 * time.Hour).Sub(world.clock.Now()))
@@ -532,7 +550,7 @@ func TestE2eUserTier8(t *testing.T) {
 		}
 		stores.notify(ctx, apple.Notifications(), "EXPIRED/VOLUNTARY")
 		sweep(world.clock.Now())
-		if held := look(sam, world.clock.Now()); held.tier != model.NetworkTierFree || !reflect.DeepEqual(held.limits, community.limits) || held.proByteCount != 0 || len(held.markets) != 0 {
+		if held := look(sam, world.clock.Now()); held.tier != model.NetworkTierFree || !held.keeps(community.limits, false) || held.proByteCount != 0 || len(held.markets) != 0 {
 			t.Fatalf("after his period Sam has %+v, want Community's %+v", held, community)
 		}
 		world.requireProChain(ctx, "Sam's network", sam.NetworkId, samPeriods...)
@@ -567,7 +585,7 @@ func TestE2eUserTier8(t *testing.T) {
 			{instant: playMonth(last).Add(-time.Minute), markets: []string{model.SubscriptionMarketComputeTier}},
 		} {
 			held := look(mia, expected.instant)
-			if held.tier != model.NetworkTierPro || !reflect.DeepEqual(held.limits, caps.limits) {
+			if held.tier != model.NetworkTierPro || !held.keeps(caps.limits, true) {
 				t.Fatalf("at %s Mia has %+v, want Pro's %+v", expected.instant, held, caps)
 			}
 			if expected.instant.Before(miaEnd) && !slices.Equal(held.markets, expected.markets) {

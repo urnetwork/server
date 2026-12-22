@@ -33,8 +33,9 @@ import (
 // How long build1's admission stands, past the weeks a case moves through.
 const tmplChecksRunnerLife = 60 * 24 * time.Hour
 
-// How long a case waits for the runs of one due time, past the minute a schedule leaves before it reads again.
-const tmplChecksRunWait = 150 * time.Second
+// How long a case waits for the runs of one due time. A run proves its schedule against the vault before every step,
+// hundreds of reads that take turns on one runner, so six schedules due at the same minute take minutes together.
+const tmplChecksRunWait = 5 * time.Minute
 
 type tmplChecksWorld struct {
 	*World
@@ -218,7 +219,11 @@ func (self *tmplChecksWorld) addRunner(ctx context.Context, t testing.TB) {
 		defer self.host.stateLock.Unlock()
 		self.host.runner = identity.SidecarId
 	}()
-	userProgramWriter(ctx, t, self.room)
+	record := userProgramWriter(ctx, t, self.room)
+	// its daemon's follower runs the record, which carries what a schedule came to back to the vault
+	if _, err := core.AddComponent(sidecar.NewRecordComponent(record)); err != nil {
+		t.Fatalf("run %s's record: %v", tmplChecksRunner, err)
+	}
 	userProgramHarness(t, core, self.model)
 	self.host.installOn(ctx, t, core)
 	stop, err := core.HostReportedEnclaveProgramsForTest(ctx, enclaveId, self.reports.add)

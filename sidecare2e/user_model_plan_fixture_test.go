@@ -9,6 +9,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -220,6 +221,8 @@ type userPlanWorld struct {
 	devices   []*userPlanDevice
 	exits     int
 	store     userPlanStore
+	// The folder each app the SDK opened keeps its store and its record in (watchApp).
+	appFolders []string
 }
 
 // Where the people of a case keep their content, which a case takes away once.
@@ -228,6 +231,8 @@ type userPlanStore interface {
 	start(t testing.TB, ctx context.Context)
 	// What a device's read answers while it is away.
 	requireAway(t testing.TB, err error)
+	// Whether a device reads its own content all the same, from a store of its own.
+	readsOn() bool
 }
 
 // The hosted store: api's evs block.
@@ -253,6 +258,11 @@ func (self *userPlanHostedStore) start(t testing.TB, ctx context.Context) {
 	if self.world.Block(WorldBlockEvs).RunCount() != 2 {
 		t.Fatal("storage did not come back once")
 	}
+}
+
+// See userPlanStore.
+func (self *userPlanHostedStore) readsOn() bool {
+	return false
 }
 
 // See userPlanStore.
@@ -391,6 +401,15 @@ func (self *userPlanWorld) installCore(t testing.TB, ctx context.Context, name s
 		if err := core.SetInferLocalEngine(local); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// A device signs an agent's calls into the person's record once it has read its own stream there, which its record's
+	// loop does on a running ur. A call from before that is a gap.
+	record, err := core.Record()
+	if err == nil {
+		err = record.PrepareDirectWrites(ctx)
+	}
+	if err != nil {
+		t.Fatalf("%s's own stream in the record: %v", name, err)
 	}
 	installed := &userPlanDevice{Name: name, core: core, world: self, infer: infer, policy: policy, leaf: leaf}
 	self.devices = append(self.devices, installed)
@@ -814,6 +833,35 @@ func (self *userPlanDevice) modelCalls(t testing.TB, ctx context.Context, vault 
 	return calls
 }
 
+// For a failure: which entries self has read, by writer and kind, and what the writers' logs say of a gap. It names no
+// content.
+func (self *userPlanDevice) recorded(vault sidecar.Id, writers ...*userPlanDevice) string {
+	record, err := self.Sidecar().Record()
+	if err != nil {
+		return err.Error()
+	}
+	names := map[string]string{}
+	var gaps strings.Builder
+	for _, writer := range writers {
+		names[string(writer.Sidecar().Identity().SidecarId.Bytes())] = writer.Name
+		for _, line := range self.world.T3().Net().Capture().Bodies(sidecartest.PrivacyClassLog, userPlanLogSource(writer.Name)) {
+			if bytes.Contains(line, []byte("did not record")) || bytes.Contains(line, []byte("[record]")) {
+				fmt.Fprintf(&gaps, "\n%s: %s", writer.Name, line)
+			}
+		}
+	}
+	counts := map[string]int{}
+	for _, entry := range record.Reader().Entries(vault) {
+		if entry.Header == nil || entry.Header.Header == nil {
+			counts["an entry with no header"]++
+			continue
+		}
+		writer := string(entry.Header.Header.GetWriterSidecarId())
+		counts[fmt.Sprintf("%s's %s (%s)", cmp.Or(names[writer], "another device"), entry.Kind(), entry.State)]++
+	}
+	return fmt.Sprintf("It read %v; the logs say:%s", counts, gaps.String())
+}
+
 // The Responses requests a company took, with no other operation among them.
 func userPlanCalls(t testing.TB, api *computetest.FakePlanApi) []computetest.FakePlanRequest {
 	t.Helper()
@@ -852,13 +900,20 @@ func (self *userPlanWorld) tokens() [][]byte {
 	return tokens
 }
 
-// No credential of either company is in a store, a block's log or a device's log, nor in extra.
+// No credential of either company is where checkSecrets looks, nor in extras.
 func (self *userPlanWorld) checkTokens(t testing.TB, extras ...map[string][]byte) {
 	t.Helper()
 	tokens := self.tokens()
 	if len(tokens) < 2 {
 		t.Fatalf("the scan has %d credentials to look for", len(tokens))
 	}
+	self.checkSecrets(t, tokens, extras...)
+}
+
+// None of tokens, and no key or secret the world knows, is where it may not be: a store, a block's log, a device's log,
+// an app's folder or extras.
+func (self *userPlanWorld) checkSecrets(t testing.TB, tokens [][]byte, extras ...map[string][]byte) {
+	t.Helper()
 	stores, err := sidecart3.CaptureStores(self.T3().Net(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -869,7 +924,12 @@ func (self *userPlanWorld) checkTokens(t testing.TB, extras ...map[string][]byte
 		self.serviceLog.AddSecret("plan token", token)
 	}
 	for _, device := range self.devices {
-		capture.Add(sidecartest.PrivacyClassLog, "the log of "+device.Name, []byte(strings.Join(self.SidecarLogLines(device.Name), "\n")))
+		if len(capture.Bodies(sidecartest.PrivacyClassLog, userPlanLogSource(device.Name))) == 0 {
+			t.Fatalf("the scan has no line of %s's log", device.Name)
+		}
+	}
+	for _, folder := range self.appFolders {
+		capture.AddDirectory(sidecartest.PrivacyClassStore, folder)
 	}
 	for _, extra := range extras {
 		for name, body := range extra {
@@ -882,12 +942,15 @@ func (self *userPlanWorld) checkTokens(t testing.TB, extras ...map[string][]byte
 			// (DESIGN-COMPUTE 6.6)
 			salt := finding.Needle == "cache_salt" && finding.Form == "hex" &&
 				(finding.Source == userPlanContextSource || strings.HasPrefix(finding.Source, userPlanRecordSource))
-			if !salt && !userRecordApprovalMxFleetKey(finding) {
+			// the public half of a key a locked device seals new records to
+			spool := finding.Needle == "spool_public_key" && finding.Class == sidecartest.PrivacyClassStore && strings.Contains(finding.Source, "/ingest/spool-epoch/")
+			if !salt && !spool && !userRecordApprovalMxFleetKey(finding) {
 				t.Errorf("a plan credential or secret is where it may not be: %s", finding)
 			}
 		}
 	}
-	if objects, keys, rows := stores.Counts(); objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
+	// People whose devices are apps here keep their content on those devices, so the hosted store has none of it.
+	if objects, keys, rows := stores.Counts(); (objects == 0) != (len(self.appFolders) != 0) || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
 		t.Fatalf("the scan read %d objects, %d Redis keys and %d rows: %v", objects, keys, rows, stores.Errors())
 	}
 }
@@ -964,7 +1027,7 @@ func readUserPlanQualification(t *testing.T, name string, checkpoints int, varia
 }
 
 // Takes storage away at the checkpoint this seed names and brings it back: device reads its person's logins before,
-// is refused meanwhile, and reads the same ones after.
+// meets the outage as its store has it, and reads the same ones after.
 func (self *userPlanQualification) at(t testing.TB, ctx context.Context, world *userPlanWorld, checkpoint int, device *userPlanDevice) {
 	t.Helper()
 	if self == nil || !self.chaos || self.checkpoint != checkpoint {
@@ -981,10 +1044,12 @@ func (self *userPlanQualification) at(t testing.TB, ctx context.Context, world *
 	world.store.stop(t)
 	var body bytes.Buffer
 	_, err = evs.Repo(vault).ReadHead(ctx, &sidecar.EvsReadArgs{Path: sidecar.MemberHarnessConfigPath, Fresh: true, MaxByteCount: 1024 * 1024}, &body)
-	if err == nil || body.Len() != 0 {
+	if readsOn := world.store.readsOn(); (err == nil) != readsOn || (body.Len() != 0) != readsOn {
 		t.Fatalf("a read answered %d bytes with storage away: %v", body.Len(), err)
 	}
-	world.store.requireAway(t, err)
+	if err != nil {
+		world.store.requireAway(t, err)
+	}
 	world.store.start(t, ctx)
 	userRecoveryWait(ctx, t, "the same logins after the outage", func() (bool, error) {
 		after, err := device.Sidecar().PlanViews(ctx)
