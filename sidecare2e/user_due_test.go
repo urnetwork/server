@@ -1283,43 +1283,49 @@ func TestE2eUserDue5(t *testing.T) {
 		delivered := results[3].Branch
 		stack.container.wantTree(ctx, t, delivered, map[string]string{dueBuildLogin: dueBuildFixed, dueBuildEmpty: dueBuildNoEmpty, dueBuildDocs: dueDocsText})
 		take := filepath.Join(t.TempDir(), "take")
-		stack.container.git(ctx, t, "clone", "-q", "--branch", delivered, "--", stack.container.repository(), take)
+		stack.container.git(ctx, t, "clone", "-q", "--branch", delivered, "--", stack.container.Workspace(), take)
 		dueIn(ctx, t, take, "make", "test")
 		if held := stack.container.git(ctx, t, "show", "main:"+dueBuildLogin); held+"\n" != dueBuildBroken {
 			t.Fatal("the run moved Dana's own branch")
 		}
-		if left, err := filepath.Glob(filepath.Join(stack.container.root, "tmp", "ur-later-*")); err != nil || len(left) != 0 {
+		if left, err := filepath.Glob(filepath.Join(filepath.Dir(stack.container.Workspace()), "tmp", "*")); err != nil || len(left) != 0 {
 			t.Fatalf("the later items left %q behind: %v", left, err)
 		}
 	})
 }
 
-// DUE-5, also. An item that changes the first pass's own work is offered on a branch of its own, though its checks pass,
-// and one still open at the deadline is put back.
+// DUE-5, also. An item may change the first pass's own work: it is kept where the checks pass and run every line it
+// touches, and offered on a branch of its own where they pass without reaching one. An item still open at the deadline
+// is put back.
 func TestE2eUserDue5Offered(t *testing.T) {
 	executable := dueTerminal(t)
 	withDueOptions(t, &dueOptions{Build: true}, func(t testing.TB, ctx context.Context, stack *dueStack) {
 		machine, closeMachine := stack.daemonOf(ctx, t, executable, stack.build.Sidecar())
 		defer closeMachine()
-		agent, closeAgent := machine.openAgent(ctx, t, "build-names", dueWorker, "bash", "work_plan")
+		agent, closeAgent := machine.openChoice(ctx, t, &dueChoice{Name: "build-names", Model: dueWorker, Tools: []string{"bash", "work_plan"}, Test: dueBuildUnittest})
 		defer closeAgent()
 		stack.clock.advanceTo(t, stack.start)
 		script, plan := stack.script(dueWorker), dueBuildPlan()
-		plan.Later = []dueLater{{Text: "Name the arguments", Why: "Easier to read.", Kind: "do"}, plan.Later[1]}
-		names := plan.Steps[3]
-		names.Id, names.Title = "names", "Name the arguments"
-		plan.Steps = []dueStep{plan.Steps[0], names, plan.Steps[2]}
+		docsItem, docsStep := plan.Later[1], plan.Steps[2]
+		plan.Later, plan.Steps = nil, plan.Steps[:1]
+		for _, item := range []struct{ id, title string }{{"names", "Name the arguments"}, {"guard", "Refuse an empty password at once"}} {
+			plan.Later = append(plan.Later, dueLater{Text: item.title, Why: "Easier to read.", Kind: "do"})
+			plan.Steps = append(plan.Steps, dueStep{Id: item.id, Title: item.title, State: "todo", Pass: "later", Estimate: 2, Makes: []string{dueBuildLogin}})
+		}
+		plan.Later, plan.Steps = append(plan.Later, docsItem), append(plan.Steps, docsStep)
 		fix := agent.beginBuild(ctx, t, script, plan)
 		report := script.turn(t, "The right password signs in again.")
 		fix.stall.Release()
 		script.request(ctx, t, report)
 		first := agent.firstPass(ctx, t)
 		done := plan.with(map[string]string{"fix": "done", "names": "done"})
-		named := agent.buildLater(ctx, t, script, report, done, "Name the arguments", "names", dueBuildLogin, dueBuildNamed)
+		names := agent.buildLater(ctx, t, script, report, done, "Name the arguments", "names", dueBuildLogin, dueBuildNamed)
+		done = done.with(map[string]string{"guard": "done"})
+		guard := agent.buildLater(ctx, t, script, names, done, "Refuse an empty password at once", "guard", dueBuildLogin, dueBuildGuard)
 
 		// the docs are still being written when 40 minutes are over
 		docs := script.turn(t, "", dueCall(t, "docs-write", "bash", map[string]string{"command": dueShellWrite(dueBuildDocs, dueDocsText)}))
-		named.stall.Release()
+		guard.stall.Release()
 		script.request(ctx, t, docs)
 		stack.clock.advanceTo(t, agent.deadline(t).Due.Add(time.Minute))
 		docs.stall.Release()
@@ -1327,15 +1333,16 @@ func TestE2eUserDue5Offered(t *testing.T) {
 			t.Fatal(err)
 		}
 		view := stack.recorded(ctx, t, prepareUserBotFileRecord(ctx, t, stack.build.Sidecar()), stack.laptopRecord, agent.agent)
-		results := dueWantPasses(t, view, stack.build.Sidecar().Identity().SidecarId, "delivered", "tried, not kept", "tried, not kept")
-		if offered := results[1]; !strings.Contains(offered.Detail, "Offer this change separately.") {
-			t.Fatalf("the change to the first pass's own work came to %+v", offered)
-		}
+		results := dueWantPasses(t, view, stack.build.Sidecar().Identity().SidecarId, "delivered", "kept", "tried, not kept", "tried, not kept")
 		stack.container.wantTree(ctx, t, results[1].Branch, map[string]string{dueBuildLogin: dueBuildNamed})
-		if late := results[2]; late.Checks != "failed" || !strings.Contains(late.Detail, "stopped before the checks could finish") {
+		if offered := results[2]; !strings.Contains(offered.Detail, "Offer this change separately.") {
+			t.Fatalf("the change no test reaches came to %+v", offered)
+		}
+		stack.container.wantTree(ctx, t, results[2].Branch, map[string]string{dueBuildLogin: dueBuildGuard})
+		if late := results[3]; late.Checks != "failed" || !strings.Contains(late.Detail, "stopped before the checks could finish") {
 			t.Fatalf("the item open at the deadline came to %+v", late)
 		}
-		if clock := agent.deadline(t); clock.LaterKept != 0 || clock.Phase != "stop" {
+		if clock := agent.deadline(t); clock.LaterKept != 1 || clock.Phase != "stop" {
 			t.Fatalf("the run ended in %s with %d later items kept", clock.Phase, clock.LaterKept)
 		}
 		stack.container.wantTree(ctx, t, first.Branch, map[string]string{dueBuildLogin: dueBuildFixed})
@@ -3445,6 +3452,8 @@ type dueChoice struct {
 	Model  string   `json:"model"`
 	Mentor string   `json:"mentor,omitempty"`
 	Tools  []string `json:"tools"`
+	// the check a repository's own daemon configures, which no app chooses
+	Test string `json:"-"`
 }
 
 // Opens a named agent on the phone and puts the broken login code in its workspace.
@@ -3471,6 +3480,16 @@ func (self *dueStack) openAgent(ctx context.Context, t testing.TB, view *sdk.Sid
 	spec, err := json.Marshal(choice)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if choice.Test != "" {
+		harness, err := core.Harness()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: choice.Name, Model: choice.Model, Mentor: choice.Mentor, Tools: choice.Tools, Test: choice.Test}); err != nil {
+			t.Fatal(err)
+		}
+		spec = []byte(`{"name":"` + choice.Name + `"}`)
 	}
 	id, err := view.NewAgent(string(spec))
 	if err != nil {

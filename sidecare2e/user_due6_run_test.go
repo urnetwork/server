@@ -32,12 +32,25 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// Real time with the test's moves added.
+type due6Calendar struct {
+	sidecar.RealClock
+	offset atomic.Int64
+}
+
+func (self *due6Calendar) Now() time.Time {
+	return time.Now().Add(time.Duration(self.offset.Load()))
+}
+
+func (self *due6Calendar) advanceTo(at time.Time) {
+	self.offset.Store(int64(time.Until(at)))
+}
+
 // A device calendar that follows real time between the test's moves. A wait
 // for an absolute time ends when either reaches it, so a job's cutoff fires at
 // the run's deadline without the test waiting for it.
 type due6Clock struct {
-	sidecar.RealClock
-	offset    atomic.Int64
+	due6Calendar
 	stateLock sync.Mutex
 	waits     map[*due6Wait]time.Time
 }
@@ -49,11 +62,6 @@ type due6Wait struct {
 
 func newDue6Clock() *due6Clock {
 	return &due6Clock{waits: map[*due6Wait]time.Time{}}
-}
-
-// See sidecar.Clock.
-func (self *due6Clock) Now() time.Time {
-	return time.Now().Add(time.Duration(self.offset.Load()))
 }
 
 // See sidecar.ClockAt.
@@ -94,7 +102,7 @@ func (self *due6Clock) take(wait *due6Wait) bool {
 
 // Moves the calendar forward, ending each wait it passes in time order.
 func (self *due6Clock) moveTo(at time.Time) {
-	self.offset.Store(int64(time.Until(at)))
+	self.advanceTo(at)
 	self.stateLock.Lock()
 	due := []*due6Wait{}
 	for wait, limit := range self.waits {
