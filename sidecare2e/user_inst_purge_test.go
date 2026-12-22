@@ -99,6 +99,8 @@ func requireUserOffKept(t testing.TB, on *userOffComputer, before map[string]str
 			}
 		}
 	}
+	// the data opens with it
+	on.RequireKeys(t, 1)
 }
 
 // Holds that a screen names the data kept, by its folder and its size.
@@ -111,8 +113,8 @@ func requireUserOffKeptNamed(t testing.TB, on *userOffComputer, screen string) {
 }
 
 // Takes ur and its data off the computer at a terminal: the plan names the store apart with its size, ur says what it
-// holds and how to keep it, and only a typed yes to its loss and one to the sign-out delete it. args is uninstall.sh's,
-// and answers the ones before ur's own questions.
+// holds and how to keep it, and only a typed yes to its loss and one to the sign-out delete it, with ur's item in the
+// key store. args is uninstall.sh's, and answers the ones before ur's own questions.
 func (self *userOffComputer) Purge(ctx context.Context, t testing.TB, args string, holds string, keep string, answers ...userOffAnswer) {
 	t.Helper()
 	execs := len(self.Execs())
@@ -138,12 +140,14 @@ func (self *userOffComputer) Purge(ctx context.Context, t testing.TB, args strin
 	if !self.Exists(self.Store()) {
 		t.Fatalf("%s: the store went before the person confirmed the sign-out", self.Name)
 	}
+	self.RequireKeys(t, 1)
 	self.Type(t, terminal, "yes")
 	screen = self.Finish(ctx, t, terminal, 0)
 	t.Logf("%s:\n%s\nur ran as %q", self.Name, screen, self.UrRan(execs))
 	if self.Exists(self.State()) {
 		t.Errorf("%s: %s is still there after the purge: %q", self.Name, self.State(), userOffFiles(t, self, self.State(), nil))
 	}
+	self.RequireKeys(t, 0)
 	if _, rest, _ := strings.Cut(screen, "\nRemoved:\n"); !strings.Contains(rest, self.State()+", after this device signed out") {
 		t.Errorf("%s: the summary does not say the data went after the sign-out:\n%s", self.Name, screen)
 	}
@@ -185,7 +189,9 @@ func TestE2eUserInst17(t *testing.T) {
 
 		island := func(name string) *userOffComputer {
 			on := world.NewComputer(ctx, tb, name, computetest.FakeInstallByScript, nil, "claude")
+			on.StandKeyStore(tb)
 			on.SignIn(ctx, tb)
+			on.RequireKeys(tb, 1)
 			on.AwaitStorage(ctx, tb, sidecar.StorageModeIsland)
 			on.Do(ctx, tb, 0, "ur", "install", "--yes", "claude")
 			return on
