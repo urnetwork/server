@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/nginx"
 )
 
@@ -179,13 +180,17 @@ type FrontServerSettings struct {
 // api's names, every other name being TLS 1.3 only), the front's requests
 // identified for the identity limit by their bearer tokens
 // (frontRequestIdentifier), which only an interface whose rate_limit turns
-// the identity limit on asks for, and its api connections counted by key
+// the identity limit on asks for, the directory's known extenders
+// (model.KnownExtenderAddress) allowed what the config gives them
+// (server.ExtenderLimitFanOut), and its api connections counted by key
 // exchange. A setting that nginx has too belongs in nginx.PublicFrontSettings,
 // where the parity harness compares it
 // (TestFrontDefaultSettingsAddOnlyConnectsOwnToThePublicOnes).
 func DefaultFrontServerSettings() *FrontServerSettings {
 	frontSettings := nginx.PublicFrontSettings()
 	frontSettings.Limit.IdentifyRequest = newFrontRequestIdentifier().identify
+	frontSettings.Limit.KnownExtender = model.KnownExtenderAddress
+	frontSettings.Limit.ExtenderLimitFanOut = server.ExtenderLimitFanOut()
 	frontSettings.Tls.ApiConnectionObserver = countFrontApiKeyExchange
 	return &FrontServerSettings{
 		Front:                     frontSettings,

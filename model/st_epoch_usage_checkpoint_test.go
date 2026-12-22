@@ -55,9 +55,15 @@ func (self *stEpochUsageMemoryStore) Read(ctx context.Context, key string, throu
 	return nil, false, nil
 }
 
-func (self *stEpochUsageMemoryStore) Put(ctx context.Context, key string, through time.Time, data []byte) error {
+func (self *stEpochUsageMemoryStore) Put(ctx context.Context, key string, through time.Time, data []byte, replace bool) error {
 	self.lock.Lock()
 	defer self.lock.Unlock()
+	if at := slices.IndexFunc(self.saved[key], func(checkpoint stEpochUsageMemoryCheckpoint) bool { return checkpoint.through.Equal(through) }); 0 <= at {
+		if replace {
+			self.saved[key][at].data = bytes.Clone(data)
+		}
+		return nil
+	}
 	self.saved[key] = append(self.saved[key], stEpochUsageMemoryCheckpoint{through: through, data: bytes.Clone(data)})
 	return nil
 }

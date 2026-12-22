@@ -32,6 +32,7 @@ func snapshotTestSearchSettings(settings *SearchLocalSettings, searchType Search
 		ctx: ctx, cancel: cancel, initialSync: initial,
 		impl:     NewSearchDbWithMinAliasLength("synthetic_snapshot", searchType, minAliasLength),
 		settings: settings,
+		near:     newSearchLocalNear(searchType, settings),
 	}
 }
 

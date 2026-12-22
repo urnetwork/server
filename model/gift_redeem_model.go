@@ -549,22 +549,25 @@ func NetworkLastGiftWindowEnd(ctx context.Context, networkId server.Id) (end tim
 // The networks one reconciliation run lists.
 const rebaseQueuedGiftYearsBatchSize = 1000
 
-// RebaseQueuedGiftYears is the hourly reconciliation of the gift year queue. A
+// RebaseQueuedGiftYears is the hourly reconciliation of the queue of Pro terms
+// that wait: gift years, and terms paid once with a coin (queuedProMarkets). A
 // gift year redeemed while the network had paid Pro is queued after that cover
-// (giftProCoverEndInTx). When the cover then ends early (a store refund or
-// revocation, a card period cut, a refunded gift year ahead of it), the queued
-// years would leave the network without Pro until their start. So for every
-// network with a gift year queued after `now` and no paid cover at `now`
-// (giftPaidCoverSql), its queued gift years are re-based to start at `now`,
-// back to back in their order, each keeping its length: the renewal, its Pro
-// marker and the code's window move together, and the cycle the first year
-// starts is granted. A network re-based has cover at `now`, so a second run
-// changes nothing; a network still covered keeps its queue. Returns the
-// networks re-based with the number of years each moved; their Pro cache is
-// refreshed. A make-good stacked after the years slides up behind them, in the
-// re-base's transaction (slideStackedMakeGoodsInTx): before, it kept its
-// start, and the network was out of Pro from the last year's new end until
-// then.
+// (giftProCoverEndInTx), and so is a coin term (PaidProCoverEndInTx). When the
+// cover then ends early (a store refund or revocation, a card period cut, a
+// refunded gift year ahead of it), the queued terms would leave the network
+// without Pro until their start. So for every network with a term queued after
+// `now` and no paid cover at `now` (giftPaidCoverSql), its queued terms are
+// re-based to start at `now`, back to back in their order, each keeping its
+// length: the renewal, its Pro marker and a gift code's window move together,
+// and the cycle the first one starts is granted. A coin term's grace moves with
+// it, and the next term starts at its paid end. A network re-based has cover at
+// `now`, so a second run changes nothing; a network still covered keeps its
+// queue. Returns the networks re-based with the number of terms each moved;
+// their Pro cache is refreshed. The name is the scheduled task's, from when
+// only gifts waited. A make-good stacked after the terms slides up behind
+// them, in the re-base's transaction (slideStackedMakeGoodsInTx): before, it
+// kept its start, and the network was out of Pro from the last term's new end
+// until then.
 func RebaseQueuedGiftYears(ctx context.Context, now time.Time) (rebased map[server.Id]int) {
 	rebased = map[server.Id]int{}
 	for _, networkId := range rebaseQueuedGiftYearCandidates(ctx, now) {
@@ -573,7 +576,7 @@ func RebaseQueuedGiftYears(ctx context.Context, now time.Time) (rebased map[serv
 			count = rebaseQueuedGiftYearsOfNetwork(ctx, networkId, now)
 		}, func(err error) {
 			// the next run tries again
-			glog.Errorf("[gift]could not re-base the queued gift years of network %s: %s\n", networkId, err)
+			glog.Errorf("[gift]could not re-base the queued Pro terms of network %s: %s\n", networkId, err)
 		})
 		if 0 < count {
 			rebased[networkId] = count
@@ -583,7 +586,8 @@ func RebaseQueuedGiftYears(ctx context.Context, now time.Time) (rebased map[serv
 	return
 }
 
-// The networks with a gift year queued after now and no paid cover at now.
+// The networks with a gift year or a coin term queued after now and no paid
+// cover at now.
 func rebaseQueuedGiftYearCandidates(ctx context.Context, now time.Time) (networkIds []server.Id) {
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
@@ -596,7 +600,7 @@ func rebaseQueuedGiftYearCandidates(ctx context.Context, now time.Time) (network
 					$1 < queued.end_time AND
 					$1 < queued.start_time AND
 					queued.start_time < queued.end_time AND
-					queued.market = $3 AND
+					queued.market = ANY($5) AND
 					NOT EXISTS (
 						SELECT 1
 						FROM subscription_renewal cover
@@ -612,6 +616,7 @@ func rebaseQueuedGiftYearCandidates(ctx context.Context, now time.Time) (network
 			SubscriptionTypeSupporter,
 			SubscriptionMarketGift,
 			rebaseQueuedGiftYearsBatchSize,
+			queuedProMarkets,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
@@ -624,19 +629,25 @@ func rebaseQueuedGiftYearCandidates(ctx context.Context, now time.Time) (network
 	return
 }
 
-// A queued gift year as the re-base reads it.
-type queuedGiftYear struct {
-	balanceCodeId server.Id
+// A queued term as the re-base reads it.
+type queuedProTerm struct {
+	market        SubscriptionMarket
+	transactionId string
+	// a gift year's code; nil for a coin term
+	balanceCodeId *server.Id
 	markerId      server.Id
 	startTime     time.Time
 	endTime       time.Time
+	// where the next term starts: a gift year's end, a coin term's end less its
+	// grace
+	paidEndTime time.Time
 }
 
-// Re-bases one network's queued gift years to start at now, under its payment
-// lock and its cycle lock (the redeem path's), with the ownership every writer
-// of a granted balance takes, in one transaction: all of the network's years
-// move, or none. Returns the years moved; 0 when the network is gone, is
-// covered again, or another writer holds a marker (the next run tries again).
+// Re-bases one network's queued terms to start at now, under its payment lock
+// and its cycle lock (the credit paths'), with the ownership every writer of a
+// granted balance takes, in one transaction: all of the network's terms move,
+// or none. Returns the terms moved; 0 when the network is gone, is covered
+// again, or another writer holds a marker (the next run tries again).
 func rebaseQueuedGiftYearsOfNetwork(ctx context.Context, networkId server.Id, now time.Time) (count int) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		count = 0
@@ -669,39 +680,40 @@ func rebaseQueuedGiftYearsOfNetwork(ctx context.Context, networkId server.Id, no
 			return
 		}
 
-		years := []*queuedGiftYear{}
+		terms := []*queuedProTerm{}
 		codeIds := []server.Id{}
 		result, err := tx.Query(
 			ctx,
 			`
-				SELECT transaction_id, start_time, end_time
+				SELECT market, COALESCE(transaction_id, ''), start_time, end_time, COALESCE(paid_end_time, end_time)
 				FROM subscription_renewal
 				WHERE
 					network_id = $1 AND
 					subscription_type = $2 AND
-					market = $3 AND
+					market = ANY($3) AND
 					$4 < start_time AND
 					start_time < end_time
 				ORDER BY start_time, end_time
 			`,
 			networkId,
 			SubscriptionTypeSupporter,
-			SubscriptionMarketGift,
+			queuedProMarkets,
 			now,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
-				var transactionId string
-				year := &queuedGiftYear{}
-				server.Raise(result.Scan(&transactionId, &year.startTime, &year.endTime))
-				balanceCodeId, parseErr := server.ParseId(transactionId)
-				server.Raise(parseErr)
-				year.balanceCodeId = balanceCodeId
-				years = append(years, year)
-				codeIds = append(codeIds, balanceCodeId)
+				term := &queuedProTerm{}
+				server.Raise(result.Scan(&term.market, &term.transactionId, &term.startTime, &term.endTime, &term.paidEndTime))
+				if term.market == SubscriptionMarketGift {
+					balanceCodeId, parseErr := server.ParseId(term.transactionId)
+					server.Raise(parseErr)
+					term.balanceCodeId = &balanceCodeId
+					codeIds = append(codeIds, balanceCodeId)
+				}
+				terms = append(terms, term)
 			}
 		})
-		if len(years) == 0 {
+		if len(terms) == 0 {
 			return
 		}
 
@@ -727,13 +739,17 @@ func rebaseQueuedGiftYearsOfNetwork(ctx context.Context, networkId server.Id, no
 			}
 		})
 		markerIds := []server.Id{}
-		for _, year := range years {
-			markerId, ok := markers[year.balanceCodeId]
-			if !ok {
-				server.Raise(fmt.Errorf("the queued gift year of code %s has no redeemed code", year.balanceCodeId))
+		for _, term := range terms {
+			if term.balanceCodeId == nil {
+				term.markerId = queuedCoinTermMarkerInTx(tx, ctx, networkId, term)
+			} else {
+				markerId, ok := markers[*term.balanceCodeId]
+				if !ok {
+					server.Raise(fmt.Errorf("the queued gift year of code %s has no redeemed code", term.balanceCodeId))
+				}
+				term.markerId = markerId
 			}
-			year.markerId = markerId
-			markerIds = append(markerIds, markerId)
+			markerIds = append(markerIds, term.markerId)
 		}
 		admitted, ownershipErr := tryTransferBalanceOwnershipInTx(ctx, tx, markerIds)
 		server.Raise(ownershipErr)
@@ -742,9 +758,10 @@ func rebaseQueuedGiftYearsOfNetwork(ctx context.Context, networkId server.Id, no
 		}
 
 		startTime := now
-		for _, year := range years {
-			endTime := startTime.Add(year.endTime.Sub(year.startTime))
-			// in start order, so a moved year's window is never another's yet
+		for _, term := range terms {
+			endTime := startTime.Add(term.endTime.Sub(term.startTime))
+			paidEndTime := startTime.Add(term.paidEndTime.Sub(term.startTime))
+			// in start order, so a moved term's window is never another's yet
 			renewalTag := server.RaisePgResult(tx.Exec(
 				ctx,
 				`
@@ -752,23 +769,24 @@ func rebaseQueuedGiftYearsOfNetwork(ctx context.Context, networkId server.Id, no
 					SET
 						start_time = $5,
 						end_time = $6,
-						paid_end_time = $6
+						paid_end_time = $9
 					WHERE
 						network_id = $1 AND
 						subscription_type = $2 AND
 						market = $3 AND
-						transaction_id = $4 AND
+						COALESCE(transaction_id, '') = $4 AND
 						start_time = $7 AND
 						end_time = $8
 				`,
 				networkId,
 				SubscriptionTypeSupporter,
-				SubscriptionMarketGift,
-				year.balanceCodeId.String(),
+				term.market,
+				term.transactionId,
 				startTime,
 				endTime,
-				year.startTime,
-				year.endTime,
+				term.startTime,
+				term.endTime,
+				paidEndTime,
 			))
 			markerTag := server.RaisePgResult(tx.Exec(
 				ctx,
@@ -784,39 +802,75 @@ func rebaseQueuedGiftYearsOfNetwork(ctx context.Context, networkId server.Id, no
 						start_time = $5 AND
 						end_time = $6
 				`,
-				year.markerId,
+				term.markerId,
 				networkId,
 				startTime,
 				endTime,
-				year.startTime,
-				year.endTime,
+				term.startTime,
+				term.endTime,
 			))
 			if renewalTag.RowsAffected() != 1 || markerTag.RowsAffected() != 1 {
-				server.Raise(fmt.Errorf("the queued gift year of code %s changed while it was re-based", year.balanceCodeId))
+				server.Raise(fmt.Errorf("the queued %s term %s changed while it was re-based", term.market, term.transactionId))
 			}
-			server.RaisePgResult(tx.Exec(
-				ctx,
-				`
-					UPDATE transfer_balance_code
-					SET
-						start_time = $2,
-						end_time = $3
-					WHERE balance_code_id = $1 AND redeem_balance_id = $4
-				`,
-				year.balanceCodeId,
-				startTime,
-				endTime,
-				year.markerId,
-			))
-			startTime = endTime
+			if term.balanceCodeId != nil {
+				server.RaisePgResult(tx.Exec(
+					ctx,
+					`
+						UPDATE transfer_balance_code
+						SET
+							start_time = $2,
+							end_time = $3
+						WHERE balance_code_id = $1 AND redeem_balance_id = $4
+					`,
+					term.balanceCodeId,
+					startTime,
+					endTime,
+					term.markerId,
+				))
+			}
+			startTime = paidEndTime
 		}
 
-		// the data of the cycle the first year now starts
+		// the data of the cycle the first term now starts
 		GrantProCycleInTx(tx, ctx, networkId)
-		// a make-good stacked after the years slides up behind them: they
+		// a make-good stacked after the terms slides up behind them: they
 		// moved up, and left a gap before it (payment_make_good_slide_model.go)
-		slideStackedMakeGoodsInTx(tx, ctx, networkId, years[0].startTime, now)
-		count = len(years)
+		slideStackedMakeGoodsInTx(tx, ctx, networkId, terms[0].startTime, now)
+		count = len(terms)
 	}, server.TxReadCommitted, server.OptNoRetry())
 	return
+}
+
+// The Pro marker of a queued coin term: the network's Pro balance with the
+// term's exact window, which the credit wrote beside its renewal. An unlinked
+// payment keeps no other link to it. A queued term starts later than now, so
+// no cycle's grant has its window yet. Raises when none has it, or more than
+// one.
+func queuedCoinTermMarkerInTx(tx server.PgTx, ctx context.Context, networkId server.Id, term *queuedProTerm) (markerId server.Id) {
+	count := 0
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT balance_id
+			FROM transfer_balance
+			WHERE
+				network_id = $1 AND
+				pro AND
+				start_time = $2 AND
+				end_time = $3
+		`,
+		networkId,
+		term.startTime,
+		term.endTime,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			server.Raise(result.Scan(&markerId))
+			count += 1
+		}
+	})
+	if count != 1 {
+		server.Raise(fmt.Errorf("the queued %s term %s has %d Pro markers, want 1", term.market, term.transactionId, count))
+	}
+	return markerId
 }

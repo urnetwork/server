@@ -371,7 +371,7 @@ func newFront(ctx context.Context, routeTable *RouteTable, revision string, depe
 	}
 	for _, routeInterface := range routeTable.Interfaces {
 		frontInterface := &frontInterface{
-			limits: newLimitInterface(routeInterface),
+			limits: newLimitInterface(routeInterface, settings.Limit.ExtenderLimitFanOut),
 		}
 		frontInterface.httpsHandler = &routeHttpHandler{
 			front:          front,
@@ -493,7 +493,8 @@ func (self *Front) unknownInterfaceHandler(interfaceName string) http.Handler {
 // Admits one QUIC connection from addr on the interface, under alt's
 // per-address connection cap (D8): the interface's rate_limit.net_connections,
 // counted per (interface name, normalized client IP) apart from HTTP
-// concurrency, with exclude_subnets exempt and zero meaning no cap. nameClass
+// concurrency, with exclude_subnets exempt, a known extender's address allowed
+// more (LimitSettings.KnownExtender) and zero meaning no cap. nameClass
 // is the class the connection was dispatched by, NameClassApi or
 // NameClassConnect, and each class is counted apart against the cap, so an
 // address's api connections never refuse its connect transport (LBALTOPT2
@@ -519,7 +520,7 @@ func (self *Front) AcquireQuicConnection(interfaceName string, addr netip.Addr, 
 	}
 	release, outcome := self.limits.acquireQuicConnection(frontInterface.limits, addr, quicClass)
 	if outcome != limitOutcomeAdmitted {
-		self.metrics.limitRefusals.WithLabelValues(outcome.String(), limitDefaultZone, nameClass.String(), limitRateClassDefault).Inc()
+		self.metrics.limitRefusals.WithLabelValues(outcome.String(), limitDefaultZone, nameClass.String(), self.limits.refusalRateClass(frontInterface.limits, addr)).Inc()
 		return nil, false
 	}
 	if quicClass == limitQuicClassConnect {

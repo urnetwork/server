@@ -443,6 +443,29 @@
           "legendFormat": "{{method}}"
         }
       ]
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "other plans' renewals after a coin payment / h by store and outcome",
+      "description": "What became of a plan that still renewed when a coin plan was credited (controller/crypto_other_plan.go), by store: turned_off (the server turned the renewal off), left_to_customer (only the customer can, in the App Store; counted once a plan) and failed (one attempt that failed to read the store's plans or to turn a renewal off; tried again at least hourly while the coin plan runs, so one plan can count many times). A failure that lasts is also recorded as a payment reconciliation event (other_renewal_left_on).",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 61
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (store, outcome) (increase(urnetwork_crypto_pay_other_renewals_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[1h]))",
+          "legendFormat": "{{store}} {{outcome}}"
+        }
+      ]
     }
   ]
 }

@@ -86,12 +86,12 @@ type StLedgerV2EpochReadSettings struct {
 	PrecomputeSlowSlice time.Duration
 	// The same for a slice that ended more than two batches and the lag ago,
 	// which only a read that is behind still has to read. Its pages have left
-	// the database's memory, so it takes longer: on Main, on 2026-12-22 during
-	// a base backup, an hour slice seven hours old took 100 s against a usual
-	// 42. A read from the epoch's start that paused after each such slice would
-	// take days. That read runs for hours, so it also pauses after any old slice
-	// that finds the database saturated (server.DbSaturation). Zero uses
-	// PrecomputeSlowSlice alone.
+	// the database's memory, so it takes longer: on Main, in the week to
+	// 2026-12-22, the first hour slice of a batch, seven hours old, often took 60
+	// to 105 s against a usual 42. A read from the epoch's start that paused
+	// after each such slice would take days. That read runs for hours, so it also
+	// pauses after any old slice that finds the database saturated
+	// (server.DbSaturation). Zero uses PrecomputeSlowSlice alone.
 	PrecomputeSlowOldSlice time.Duration
 	// How long a paused precompute chain waits before it reads again.
 	PrecomputeSlowDelay time.Duration
@@ -209,11 +209,15 @@ const StLedgerV2AlertUsageFromStart = "v2_usage_read_from_start"
 // Counts the problems epoch usage reads have with their stored checkpoints
 // (stLedgerV2UsageCheckpointProblems), and raises an alert for an epoch read
 // from its start: that can take longer than a commit window of 4 hours. On
-// Main, on 2026-12-22 during a base backup, 12 minutes of closes were read in 18
-// to 27 s and one whole hour in 100 s; 169 such hours are 2.4 to 4.7 hours. The
-// first read of an epoch finds none, so a
-// missing checkpoint counts only once the epoch is two batches past the time
-// its first one was due, and never for a read that starts there on purpose.
+// Main, on 2026-12-22, 12 minutes of closes were read in 18 to 27 s and one
+// whole hour in 100 s; 169 such hours are 2.4 to 4.7 hours. The first read of an
+// epoch finds none, so a missing checkpoint counts only once the epoch is two
+// batches past the time its first one was due, and never for a read that starts
+// there on purpose.
+//
+// The time of each kind's last problem is exported beside its count: a problem
+// met before a new process's first scrape is no increase of a counter, and a
+// restart is when an epoch's read looks for its checkpoints again.
 func stLedgerV2UsageCheckpointReport(cfg *StConfig, settings *StLedgerV2EpochReadSettings, onPurpose bool) func(problem *model.StEpochUsageCheckpointProblem) {
 	return func(problem *model.StEpochUsageCheckpointProblem) {
 		age := stLedgerV2EpochReadNow().Sub(problem.EarningStart)
@@ -221,6 +225,7 @@ func stLedgerV2UsageCheckpointReport(cfg *StConfig, settings *StLedgerV2EpochRea
 			return
 		}
 		stLedgerV2UsageCheckpointProblems.WithLabelValues(problem.Kind).Inc()
+		stLedgerV2UsageCheckpointProblemTime.WithLabelValues(problem.Kind).Set(stLedgerV2Timestamp(stLedgerV2EpochReadNow()))
 		why := ""
 		switch problem.Kind {
 		case model.StEpochUsageCheckpointMissing:
@@ -246,7 +251,8 @@ func stLedgerV2CheckpointScope(cfg *StConfig) string {
 
 // The epoch usage checkpoints, kept in the ledger object store
 // (stLedgerV2Store) under st/v2/usage-checkpoint/<epoch>/<inputs>/, one object
-// per checkpoint, named by the close time it reads through and never replaced.
+// per checkpoint, named by the close time it reads through and replaced only
+// when a read could not use it.
 type stLedgerV2CheckpointStore struct{}
 
 const stLedgerV2CheckpointSuffix = ".bin"
@@ -306,7 +312,7 @@ func (stLedgerV2CheckpointStore) Read(ctx context.Context, key string, through t
 	return data, err == nil, err
 }
 
-func (stLedgerV2CheckpointStore) Put(ctx context.Context, key string, through time.Time, data []byte) error {
+func (stLedgerV2CheckpointStore) Put(ctx context.Context, key string, through time.Time, data []byte, replace bool) error {
 	store, err := stLedgerV2Store()
 	if err != nil {
 		return err
@@ -321,8 +327,12 @@ func (stLedgerV2CheckpointStore) Put(ctx context.Context, key string, through ti
 	if err := errors.Join(writeErr, tmp.Close()); err != nil {
 		return err
 	}
+	objectKey := stLedgerV2CheckpointObjectKey(store, key, through)
+	if replace {
+		return store.Put(ctx, objectKey, tmpPath, "application/octet-stream")
+	}
 	// an equal name holds the same totals
-	_, err = store.PutIfAbsent(ctx, stLedgerV2CheckpointObjectKey(store, key, through), tmpPath, "application/octet-stream")
+	_, err = store.PutIfAbsent(ctx, objectKey, tmpPath, "application/octet-stream")
 	return err
 }
 

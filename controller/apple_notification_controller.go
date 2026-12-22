@@ -34,6 +34,9 @@ const appleMaximumSubscriptionDuration = 2 * 366 * 24 * time.Hour
 const appleGracePeriodSubtype = "GRACE_PERIOD"
 const appleStatusBillingGrace = 4
 
+// A failed renewal is retried, for up to 60 days, without an entitlement.
+const appleStatusBillingRetry = 3
+
 // The subscription status of a transaction the App Store refunded or revoked
 // from Family Sharing.
 const appleStatusRevoked = 5
@@ -365,6 +368,9 @@ func ProcessAppleNotification(
 		// a family member is no customer of the onboarding funnel: no trial
 		// outcome and no refund of its own
 		appleRecordOnboardingOutcome(ctx, notification.NotificationType, transaction, processed, revokedNetworkIds)
+		if autoRenewStatus, ok := appleControllerInt64Claim(notification.RenewalInfo, "autoRenewStatus"); ok {
+			cryptoOtherPlanRenewalChanged(ctx, transaction.networkId, model.SubscriptionMarketApple, autoRenewStatus == 1)
+		}
 	}
 	return processed, returnErr
 }

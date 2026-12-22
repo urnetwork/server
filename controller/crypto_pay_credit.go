@@ -14,7 +14,10 @@ package controller
 //  3. a plan: the renewal (market monero / zcash / solana), the Pro transfer
 //     balance with the USD value as subsidy revenue, then the price tier on
 //     the renewal and the welcome offer's redemption -- inside the
-//     transaction, on every path (the Solana reconciler used to skip both)
+//     transaction, on every path (the Solana reconciler used to skip both).
+//     The term starts where the Pro the network has paid for ends
+//     (model.PaidProCoverEndInTx), so a payment that comes while another plan
+//     runs buys its days after it
 //  4. a data pack to a network: a pro = false balance and the applied note
 //  5. a data pack as a code: the balance code, emailed through the account
 //     message outbox when the invoice has an email; a gift order's invoice
@@ -204,14 +207,16 @@ func cryptoCreditIntentInTx(
 	case plan:
 		networkId := *intent.NetworkId
 		_, transactionId := model.CryptoPaymentRenewalHandle(intent)
-		paidEndTime := now.Add(solanaPlanDuration(intent.Item))
+		// after the days the network has paid for already
+		startTime := model.PaidProCoverEndInTx(tx, ctx, networkId, now)
+		paidEndTime := startTime.Add(solanaPlanDuration(intent.Item))
 		endTime := paidEndTime.Add(manualPaymentGracePeriod)
 		// a failure past the one-shot raises: committing a credited
 		// invoice without its grant would lose the payment
 		server.Raise(model.AddSubscriptionRenewalInTx(tx, ctx, &model.SubscriptionRenewal{
 			NetworkId:          networkId,
 			SubscriptionType:   model.SubscriptionTypeSupporter,
-			StartTime:          now,
+			StartTime:          startTime,
 			EndTime:            endTime,
 			NetRevenue:         credit.usdNanoCents,
 			SubscriptionMarket: market,
@@ -222,7 +227,7 @@ func cryptoCreditIntentInTx(
 		// marker holds no data (SupporterPeriodTransferBalance)
 		transferBalance := &model.TransferBalance{
 			NetworkId:             networkId,
-			StartTime:             now,
+			StartTime:             startTime,
 			EndTime:               endTime,
 			StartBalanceByteCount: SupporterPeriodTransferBalance,
 			SubsidyNetRevenue:     credit.usdNanoCents,
@@ -232,8 +237,12 @@ func cryptoCreditIntentInTx(
 		model.AddTransferBalanceInTx(ctx, tx, transferBalance)
 		balanceId = &transferBalance.BalanceId
 		// the term's data: the full Pro grant for the cycle it starts, and
-		// monthly from there to the term's end (the sweep)
+		// monthly from there to the term's end (the sweep, which also grants
+		// the first cycle of a term that starts later)
 		model.GrantProCycleInTx(tx, ctx, networkId)
+		// another plan that renews would charge for days this one pays for
+		// (crypto_other_plan.go)
+		scheduleTurnOffOtherRenewalsInTx(tx, clientSession, networkId, now)
 		// the regional tier and the welcome offer, in the credit's
 		// transaction on every path
 		model.SetSubscriptionRenewalPriceTierByTransactionInTx(tx, ctx, networkId, market, transactionId, intent.Tier)
