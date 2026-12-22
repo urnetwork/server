@@ -81,6 +81,13 @@ func TestE2eUserAttach16(t *testing.T) {
 		world.public.expectWindowEnds(closing, 100)
 		wire := &attach16Wire{}
 		world.enclaves.extension.client = wire.over(world.enclaves.extension.client)
+		// the broker follows the newest signed policy, as Dana's devices do
+		parFollowPolicy(world.compute)
+		if err := world.Restart(worldBlockComputeLedger); err != nil {
+			t.Fatal(err)
+		}
+		world.compute.awaitBroker(ctx)
+		world.compute.awaitCaller(ctx, world.desk.device)
 
 		// 1.
 		room := attach16Pins(ctx, t, world, closing, disclosure)

@@ -674,7 +674,6 @@ func newHimpEnclaves(t testing.TB, seed string) *himpEnclaves {
 	if enclaves.provider, err = computetest.NewFakeEnclaveProvider(&computetest.FakeEnclaveProviderArgs{Tee: tee, Seed: seed}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(enclaves.provider.Close)
 	return enclaves
 }
 

@@ -289,36 +289,50 @@ func requireUserHomeRevoked(t testing.TB, what string, stream userHomeStream) {
 	}
 }
 
-// Pairs the `ur` device with the phone's island as their person does, a screen in each hand: the phone opens pairing,
-// `ur pair add` offers it, both show one number, and each gets its yes. It answers the device's island as the phone's
-// list named it, which a dial of its store has to name.
+// Pairs the `ur` device with the phone's island as their person does, a screen in each hand: both open pairing, which is
+// when each lists the other, `ur pair add` offers it, both show one number, and each gets its yes. It answers the
+// device's island as the phone's list named it, which a dial of its store has to name.
 func pairUserHome(ctx context.Context, t testing.TB, native *userVariantNative, phone *userSdkPhone) *sidecar.IslandPairingCandidate {
 	t.Helper()
 	core, pairings := phone.app.Core(), phone.app.Storage().Pairings()
 	phoneId, nativeId := core.Identity().SidecarId, native.Binding.SidecarId
+	opening := native.Terminal(ctx, t, "pair", "add")
+	opening.Await("[y/N] ")
+	opening.Answer("yes")
+	if words := opening.Finish(); !strings.Contains(words, "pairing is open on this device until ") {
+		t.Fatalf("ur pair add on the %s does not say pairing is open: %q", native.Name, words)
+	}
 	userVariantResult(ctx, t, "open pairing on the phone", func(callback sdk.SidecarResultCallback) { pairings.Open(callback) })
 	var candidate *sidecar.IslandPairingCandidate
-	userRecoveryWait(ctx, t, "each device on the other's list", func() (bool, error) {
-		listed, err := core.IslandPairings(ctx)
-		if err != nil {
-			return false, err
-		}
-		at := slices.IndexFunc(listed.Candidates, func(each *sidecar.IslandPairingCandidate) bool { return each.SidecarId == nativeId })
-		if at < 0 {
-			return false, fmt.Errorf("the phone lists %d candidates and not the %s", len(listed.Candidates), native.Name)
-		}
-		candidate = listed.Candidates[at]
+	listing, cancel := context.WithTimeout(ctx, home2Notice)
+	defer cancel()
+	for candidate == nil {
 		output, err := native.run(ctx, "pair", "ls")
-		if err != nil || !strings.Contains(output, phoneId.String()) {
-			return false, fmt.Errorf("the %s does not list the phone: %v %s", native.Name, err, output)
+		onPhone, phoneErr := core.IslandPairings(ctx)
+		if err != nil || phoneErr != nil {
+			t.Fatalf("list the devices to pair with: on the %s %v %s, on the phone %v", native.Name, err, output, phoneErr)
 		}
-		return true, nil
-	})
+		at := slices.IndexFunc(onPhone.Candidates, func(each *sidecar.IslandPairingCandidate) bool { return each.SidecarId == nativeId })
+		if 0 <= at && strings.Contains(output, phoneId.String()) {
+			candidate = onPhone.Candidates[at]
+			continue
+		}
+		missing := fmt.Sprintf("the phone lists %d devices, the %s among them: %t; the %s lists\n%s", len(onPhone.Candidates), native.Name, 0 <= at, native.Name, output)
+		select {
+		case <-listing.Done():
+			t.Fatalf("each device on the other's list: %v: %s", listing.Err(), missing)
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 
 	adding := native.Terminal(ctx, t, "pair", "add", phoneId.String())
 	adding.Await("[y/N] ")
 	adding.Answer("yes")
-	number := userVariantNumber(t, adding.Await("[y/N] "))
+	number := strings.Join(home2Group.FindAllString(adding.Await(home2Question), -1), "")
+	adding.Await("[y/N] ")
+	if len(number) != 60 {
+		t.Fatalf("ur pair add on the %s shows no pairing number: %q", native.Name, number)
+	}
 	awaitUserHomePairing(ctx, t, phone, nativeId, "incoming", "confirming")
 	peerId, err := sdk.ParseId(nativeId.String())
 	if err != nil {

@@ -337,10 +337,11 @@ func TestE2eUserPick17(t *testing.T) {
 			t.Fatal(err)
 		}
 		// a child's answer is read by the independent reviewer, of another family where Dana has one (§49.9)
-		if err := world.engines[desktop.device].Script(safeReviewerTurn()); err != nil {
+		reviewer := world.engines[desktop.device]
+		if err := reviewer.Script(safeReviewerTurn()); err != nil {
 			t.Fatal(err)
 		}
-		from := len(world.chutes.Calls())
+		from, reviewed := len(world.chutes.Calls()), len(reviewer.Calls())
 		desktop.exchange(t, ctx, lead, userPickQuestion, ask, helped)
 		if refused := world.toolResult(t, "launch-pair"); !strings.Contains(refused, string(sidecar.InferErrorModelRefused)) || strings.Contains(refused, "launched") {
 			t.Errorf("a launch that names a mentor answers %q", refused)
@@ -354,14 +355,17 @@ func TestE2eUserPick17(t *testing.T) {
 		if calls := world.asked(userPickQwenBig, from); len(calls) != 0 {
 			t.Errorf("the mentor nobody paired took %d calls", len(calls))
 		}
+		if calls := reviewer.Calls()[reviewed:]; len(calls) != 1 || calls[0].Name != userPickGemma26b || !userPickHolds(calls[0], "Nine crates.") {
+			t.Errorf("Dana's own models took %d calls to review the helper's answer, want one of %s", len(calls), userPickGemma26b)
+		}
 		if mentors := desktop.mentors(t); mentors.Default != "" || len(mentors.Agents) != 0 {
 			t.Errorf("Dana's mentors are %+v", mentors)
 		}
 		qualification.at(t, ctx, world.userPlanWorld, 1, desktop.device)
 
 		claude.close(t)
-		world.checkCalls(t, ctx, closing, phone.device, dana.vault, userPickQwen+" tee", userPickQwen+" tee", userPickQwen+" tee", userPickQwen+" tee",
-			userPickQwen+" tee", userPickQwen+" tee", userPickQwen+" tee", userPickQwen+" tee", userPickGemma26b+" local", userPickQwen+" tee")
+		// the record keeps a review with the run it judged, as no call of the agent's (§49.14)
+		world.checkCalls(t, ctx, closing, phone.device, dana.vault, slices.Repeat([]string{userPickQwen + " tee"}, 9)...)
 		unspent()
 		world.checkNoPlans(t)
 		closing.finish(ctx, t)

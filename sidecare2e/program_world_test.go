@@ -145,7 +145,13 @@ func (self *programWorld) turns(t testing.TB, turns ...*computetest.ScriptedTurn
 // A mail_send of one of the member's own aliases to another.
 func (self *programWorld) send(t testing.TB, id, to, subject, text string) *computetest.ScriptedToolCall {
 	t.Helper()
-	args, err := json.Marshal(map[string]any{"from_alias": self.sender, "to": []string{to}, "subject": subject, "text": text})
+	return self.sendTo(t, id, []string{to}, subject, text)
+}
+
+// A mail_send of one of the member's own aliases to each of to.
+func (self *programWorld) sendTo(t testing.TB, id string, to []string, subject, text string) *computetest.ScriptedToolCall {
+	t.Helper()
+	args, err := json.Marshal(map[string]any{"from_alias": self.sender, "to": to, "subject": subject, "text": text})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,6 +348,18 @@ func (self *programWorld) requirePaused(ctx context.Context, t testing.TB, parke
 		if !strings.Contains(shown.Text, word) {
 			t.Fatalf("the phone's notice does not name %q: %s", word, shown.Text)
 		}
+	}
+}
+
+// The pause limit passes with nobody's decision, which ends the parked call unrun.
+func (self *programWorld) expirePause(ctx context.Context, t testing.TB, parked *sidecar.HarnessParkedCall) {
+	t.Helper()
+	self.calendar.expire(ctx, t, parked.Expires)
+	resumed := self.await(ctx, t, "the pause limit to end the parked call", func(event *sidecar.HarnessEvent) bool {
+		return event.Type == sidecar.HarnessEventCallResumed
+	})
+	if call := resumed.ParkedCall(); call == nil || call.Id != parked.Id || call.Outcome != sidecar.HarnessParkedExpired {
+		t.Fatalf("the pause limit ended the parked call as %+v; %s", call, self.standing())
 	}
 }
 

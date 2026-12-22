@@ -63,12 +63,8 @@ func TestE2eUserMaildns1(t *testing.T) {
 				t.Errorf("%s: the draw of %s's label took %d writes, not one: %+v", what, network.name, len(rows), rows)
 				return
 			}
-			wrote := maildnsSetRecords{}
-			for _, record := range rows[0].Upserts {
-				wrote[record.Owner+" "+dns.TypeToString[record.Type]] = record.Rdata
-			}
-			if want := maildnsSetOff(network.apex, network.reports); !wrote.equal(want) {
-				t.Errorf("%s: the draw of %s's label wrote %v, not %v", what, network.name, wrote, want)
+			if want := maildnsSetOff(network.apex, network.reports); !maildnsSetRowWrites(rows[0], want) {
+				t.Errorf("%s: the draw of %s's label wrote %+v, not %v", what, network.name, rows[0].Upserts, want)
 			}
 		}
 		wantDraw("Dana's laptop reads its label", dana, drawn)
@@ -553,11 +549,14 @@ func TestE2eUserMaildns4ScopeRemoved(t *testing.T) {
 	t.Skip("nothing removes a Team scope: its retirement has no format, and no head may drop a scope its base holds (DESIGN-DEFER.md, Retiring a Team scope; owner decision 678)")
 }
 
-// Whether row writes exactly want's records.
+// Whether want's records are all that row writes with a value. A row's records without one name what an edge answers
+// itself, its own addresses above all.
 func maildnsSetRowWrites(row *dnsservice.DnsJournalRow, want maildnsSetRecords) bool {
 	wrote := maildnsSetRecords{}
 	for _, record := range row.Upserts {
-		wrote[record.Owner+" "+dns.TypeToString[record.Type]] = record.Rdata
+		if len(record.Rdata) != 0 {
+			wrote[record.Owner+" "+dns.TypeToString[record.Type]] = record.Rdata
+		}
 	}
 	return wrote.equal(want)
 }

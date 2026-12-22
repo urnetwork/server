@@ -198,6 +198,7 @@ func TestE2eUserBw8(t *testing.T) {
 		dana := newCasePerson(bw.closing, "dana", nil)
 		public.start(ctx, bw.World)
 		defer public.close()
+		bw.carried = true
 		public.expectWindowEnds(bw.closing, 40)
 
 		harbor, orchard := bw.Domains.Get(t, "harbor.example"), bw.Domains.Get(t, "orchard.example")

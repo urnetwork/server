@@ -202,10 +202,16 @@ type templateRepository struct {
 
 // One check the enclave ran for a template.
 type templateCheckRun struct {
-	runner     sidecar.Id
 	repository string
 	tool       string
 	version    string
+	run        sidecar.Id
+}
+
+// One checkout of the enclave's that a device asked the host for. run is zero for an install or an update.
+type templateOpening struct {
+	device     sidecar.Id
+	repository string
 	run        sidecar.Id
 }
 
@@ -241,6 +247,8 @@ type templateHost struct {
 	offers     map[sidecar.Id]int
 	deliveries []*templateDelivery
 	checks     []templateCheckRun
+	// each checkout it opened, by the device that asked for it
+	openings []templateOpening
 	// each scheduled run whose private result it keeps
 	retained []sidecar.ProgramTemplateRunScope
 	changed  chan struct{}
@@ -301,7 +309,15 @@ func (self *templateHost) offer(owner sidecar.ProgramTemplateOwner, repository, 
 // One device's side of the host, over the provision source that launches its enclaves, or none.
 type templateProvider struct {
 	sidecar.EnclaveProvisionSource
-	host *templateHost
+	host   *templateHost
+	device sidecar.Id
+}
+
+// Keeps which device asked for the checkout of scope, which no part of the scope says.
+func (self *templateProvider) opened(scope sidecar.ProgramTemplateRunScope) {
+	self.host.stateLock.Lock()
+	defer self.host.stateLock.Unlock()
+	self.host.openings = append(self.host.openings, templateOpening{device: self.device, repository: scope.Repository, run: scope.RunId})
 }
 
 // See sidecar.ProgramTemplateProvider.
@@ -326,11 +342,13 @@ func (self *templateProvider) TemplateInstalled(ctx context.Context, owner sidec
 
 // See sidecar.ProgramTemplateProvider.
 func (self *templateProvider) OpenTemplateInstall(ctx context.Context, checkout sidecar.ProgramTemplateCheckout) (sidecar.ProgramTemplateInstaller, error) {
+	self.opened(checkout.Scope)
 	return &templateInstaller{templateGuest: templateGuest{host: self.host, checkout: checkout}}, ctx.Err()
 }
 
 // See sidecar.ProgramTemplateProvider.
 func (self *templateProvider) OpenTemplateRun(ctx context.Context, checkout sidecar.ProgramTemplateCheckout) (sidecar.ProgramTemplateChecker, error) {
+	self.opened(checkout.Scope)
 	return &templateChecker{templateGuest: templateGuest{host: self.host, checkout: checkout}}, ctx.Err()
 }
 
@@ -364,7 +382,7 @@ func (self *templateGuest) check(check sidecar.ProgramTemplateCheck) ([]byte, in
 	self.host.stateLock.Lock()
 	defer self.host.stateLock.Unlock()
 	scope := self.checkout.Scope
-	self.host.checks = append(self.host.checks, templateCheckRun{runner: scope.RunnerId, repository: scope.Repository, tool: check.Tool, version: check.Version, run: scope.RunId})
+	self.host.checks = append(self.host.checks, templateCheckRun{repository: scope.Repository, tool: check.Tool, version: check.Version, run: scope.RunId})
 	report, clean := templateCleanReports[check.Reader]
 	if !clean {
 		return nil, 0, sidecar.ErrProgramTemplateUnavailable
@@ -481,6 +499,17 @@ func (self *templateHost) delivered(repository string) []*templateDelivery {
 	return slices.DeleteFunc(slices.Clone(self.deliveries), func(delivery *templateDelivery) bool { return delivery.repository != repository })
 }
 
+// Every delivery so far, by its repository and its title.
+func (self *templateHost) titles() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	titles := []string{}
+	for _, delivery := range self.deliveries {
+		titles = append(titles, delivery.repository+": "+delivery.Title)
+	}
+	return titles
+}
+
 // Sets the enclave that runs the checks, or none for the zero id.
 func (self *templateHost) runsIn(runner sidecar.Id, name string) {
 	self.stateLock.Lock()
@@ -529,6 +558,19 @@ func (self *templateHost) ran(repository, tool string) (runs []sidecar.ProgramTe
 	return runs, versions
 }
 
+// The devices that opened a checkout for a scheduled run, one for each run.
+func (self *templateHost) runDevices() []sidecar.Id {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	devices := []sidecar.Id{}
+	for _, opening := range self.openings {
+		if opening.run != (sidecar.Id{}) {
+			devices = append(devices, opening.device)
+		}
+	}
+	return devices
+}
+
 // The version of tool at each of its checks by a scheduled run of a repository, whether or not the run ended well.
 func (self *templateHost) scheduled(repository, tool string) []string {
 	self.stateLock.Lock()
@@ -574,7 +616,7 @@ func installTemplateHost(t testing.TB, ctx context.Context, core *sidecar.Sideca
 	if err != nil {
 		t.Fatal(err)
 	}
-	remove, err := core.InstallEnclaveProvisioner(&templateProvider{host: host}, &sidecar.EnclaveLifecycle{Sidecar: core, Store: store,
+	remove, err := core.InstallEnclaveProvisioner(&templateProvider{host: host, device: core.Identity().SidecarId}, &sidecar.EnclaveLifecycle{Sidecar: core, Store: store,
 		Keeper: &sidecar.EnclaveKeeper{Store: store, Clock: sidecar.RealClock{}, Observe: func(context.Context, sidecar.EnclaveLifecycleTarget) (*sidecar.EnclaveKeeperObservation, error) {
 			return nil, sidecar.ErrEnclaveSettingsUnavailable
 		}}})
