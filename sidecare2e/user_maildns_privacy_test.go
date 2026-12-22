@@ -11,10 +11,13 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -25,8 +28,10 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/monitor"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/dnsservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
@@ -434,16 +439,26 @@ func (self *maildnsPrivate) passDay(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatalf("a receiver's TLS report: %v", err)
 	}
+	canary := newMaildnsPrivateCanary(t, self.hosts)
 	now := time.Now()
-	for hour := range 4 {
-		if hour != 0 {
+	for quarter := range 4 {
+		if quarter != 0 {
 			self.elapse(ctx, t, maildnsManagedDay/4)
 		}
 		self.checkNow(ctx, t, self.phone)
-		if _, err := self.hosts.RunMonitor(ctx, now.Add(time.Duration(hour)*maildnsManagedDay/4)); err != nil {
+		at := now.Add(time.Duration(quarter) * maildnsManagedDay / 4)
+		alerts, err := self.hosts.RunMonitor(ctx, at)
+		if err != nil {
 			t.Fatalf("the monitor's checks of mail records: %v", err)
 		}
+		// what the rota is told is as public as a log
+		told, err := json.Marshal(append(alerts, canary.run(ctx, t, at)...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		self.capture.Add(sidecartest.PrivacyClassLog, "the monitor's alerts", told)
 	}
+	canary.check(t)
 	self.nextCheck(ctx, t, maildnsManagedDay+self.settings.DailyJitter)
 	own := self.phone.wantCard(ctx, t, self.domain())
 	for i := range own.Records.Len() {
@@ -457,6 +472,114 @@ func (self *maildnsPrivate) passDay(ctx context.Context, t testing.TB) {
 	if count := self.alarmCount.Load(); count != 0 {
 		t.Fatalf("Sam's zone watch raised %d alarms over records he asked for", count)
 	}
+}
+
+// The site monitor's daily mailbox canary beside Sam's mail: the monitor's own signal and both ends of its socket. The
+// operators' network that sends its test messages is no part of this code, so the case stands in for it, and keeps all
+// it is ever told: a day and a route.
+type maildnsPrivateCanary struct {
+	settings *monitor.DnsCanarySettings
+	signal   monitor.Signal
+	source   *worldDnsLogSource
+	// what each day's delivery by each route was asked
+	deliveryCounts map[string]int
+}
+
+func newMaildnsPrivateCanary(t testing.TB, hosts *WorldDnsHosts) *maildnsPrivateCanary {
+	t.Helper()
+	// the socket's folder is the operator's alone, by the path the monitor resolves
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dnsSettings := *hosts.dnsSettings
+	if err := dnsSettings.SetSendingAddresses([]dnsservice.DnsSendingAddress{{Address: hosts.world.settings.LbAddress, Name: "o1.out.reports.example."}}); err != nil {
+		t.Fatal(err)
+	}
+	settings := monitor.DefaultDnsCanarySettings()
+	settings.Dns = &dnsSettings
+	domain := "operators." + strings.TrimSuffix(hosts.world.dnssec.root, ".")
+	settings.MailAuth = &monitor.MailAuthSettings{
+		Socket: filepath.Join(folder, "s"), NetworkDomain: domain, BurnerDomain: "reply." + domain,
+		Gmail: "gmail.example", Outlook: "outlook.example", Yahoo: "yahoo.example",
+	}
+	return &maildnsPrivateCanary{
+		settings: settings, signal: monitor.NewDnsCanarySignal(), source: &worldDnsLogSource{hosts: hosts}, deliveryCounts: map[string]int{},
+	}
+}
+
+// One tick of the site's monitor at now. Its alerts are the DNS canary's too, which this world runs no host for.
+func (self *maildnsPrivateCanary) run(ctx context.Context, t testing.TB, now time.Time) monitor.Alerts {
+	t.Helper()
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: self.settings.MailAuth.Socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan error, 1)
+	go func() {
+		conn, err := listener.AcceptUnix()
+		if err == nil {
+			err = monitor.ServeMailAuth(ctx, conn, now, self.settings, self)
+		}
+		served <- err
+	}()
+	alerts, err := self.signal.Run(ctx, monitor.SignalSettings{
+		Environment: "e2e", Source: self.source, LogServices: []string{"taskworker"}, DnsCanary: self.settings,
+		Now: func() time.Time { return now },
+	})
+	listener.Close()
+	// a later tick of a day already done asks for nothing
+	if serveErr := <-served; err != nil || serveErr != nil && !errors.Is(serveErr, net.ErrClosed) {
+		t.Fatalf("the mailbox canary: %v, %v", err, serveErr)
+	}
+	for _, alert := range alerts {
+		if alert.Class == "mail-dns-authentication" {
+			t.Fatalf("the mailbox canary warns of %s: %s", alert.Target, alert.Symptom)
+		}
+	}
+	return alerts
+}
+
+// See monitor.MailAuthSender.
+func (self *maildnsPrivateCanary) SendOnce(_ context.Context, day string, route monitor.MailAuthRoute) (monitor.MailAuthReceipt, error) {
+	self.deliveryCounts[fmt.Sprintf("%s %+v", day, route)]++
+	return &maildnsPrivateReceipt{canary: self, day: day, route: route}, nil
+}
+
+// Every route of a day was used once: the network's own address and a burner, at three providers.
+func (self *maildnsPrivateCanary) check(t testing.TB) {
+	t.Helper()
+	if count := len(self.deliveryCounts); count == 0 || count%6 != 0 {
+		t.Errorf("the mailbox canary sent %v", self.deliveryCounts)
+	}
+	for delivery, count := range self.deliveryCounts {
+		if count != 1 {
+			t.Errorf("the mailbox canary sent %s %d times", delivery, count)
+		}
+	}
+}
+
+type maildnsPrivateReceipt struct {
+	canary *maildnsPrivateCanary
+	day    string
+	route  monitor.MailAuthRoute
+}
+
+// See monitor.MailAuthReceipt.
+func (self *maildnsPrivateReceipt) Delivery() (string, monitor.MailAuthRoute) {
+	return self.day, self.route
+}
+
+// The field a provider adds to a message that passes.
+func (self *maildnsPrivateReceipt) AuthenticationResults(context.Context) (string, bool, error) {
+	domain := self.canary.settings.MailAuth.NetworkDomain
+	if self.route.Burner {
+		domain = self.canary.settings.MailAuth.BurnerDomain
+	}
+	return self.route.Provider + ".example; spf=pass; dkim=pass header.d=" + domain + "; dmarc=pass", false, nil
 }
 
 // The labels no third party may learn.
