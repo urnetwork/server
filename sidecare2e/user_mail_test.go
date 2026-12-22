@@ -387,6 +387,31 @@ func verifyUserMailShopCodes(t testing.TB, ctx context.Context, client *sidecar.
 	}
 }
 
+// MAIL-5: a shared inbox for a few people, on every variant. The journey is runUserMail5, which needs the devices' own apps
+// and the stock `ur` a Linux build with tags=sidecar_testhooks,sidecar_native_s5 has.
+func TestE2eUserMail5(t *testing.T) {
+	runUserMail5(t)
+}
+
+// What MAIL-5 asks of admin@ beyond its being nobody's to take: DESIGN.md §15.8 gives a Team's to an autogroup:admin group
+// repo and a person's own network's to its owner's mailbox, and postmaster@ and abuse@ with it.
+func TestE2eUserMail5Admin(t *testing.T) {
+	t.Skip("no network has an admin@ inbox yet: nothing calls MailConfig.CreateAddress for an admin record or creates a repo whose inbox is admin, so admin@, postmaster@ and abuse@ are refused as unknown on every network")
+}
+
+// MAIL-6: mail that tidies itself, on every variant. The journey is runUserMail6, which needs the devices' own apps in a
+// Linux build with tags=sidecar_testhooks,sidecar_native_s5.
+func TestE2eUserMail6(t *testing.T) {
+	runUserMail6(t)
+}
+
+// What MAIL-6 asks beyond the rule: the model Sam picks for spam, on its device or in an enclave, with each verdict
+// naming it and how sure it was, and a report of a spam message with its switch and its opt-in for the sender's
+// provider. DESIGN.md keeps both decided ahead of their code.
+func TestE2eUserMail6ModelAndReport(t *testing.T) {
+	t.Skip("no spam model or report can be chosen yet: the sdk's inbox names no model for a verdict (sidecar_mail_inbox.go, B20), nothing hands a message to a model for one, and api takes no report of a member's mail")
+}
+
 // MAIL-7: an ordinary mail client beside the phone, on every variant. The journey is runUserMail7, which needs the stock
 // `ur` a Linux build with tags=sidecar_testhooks,sidecar_native_s5 has.
 func TestE2eUserMail7(t *testing.T) {
@@ -994,14 +1019,8 @@ func awaitMailAppPage(t testing.TB, ctx context.Context, client *sidecar.MailCli
 	}
 }
 
-// MAIL-5 covers the hosted shared inbox with separately enrolled Team members.
-func TestE2eUserMail5(t *testing.T) {
-	if variant := os.Getenv("SIDECAR_E2E_VARIANT"); variant != "" && variant != "hosted" {
-		t.Skipf("the MAIL-5 %s fixture is pending", variant)
-	}
-	qualification := readUserMail5Qualification(t)
-	if qualification != nil {
-		t.Cleanup(func() { qualification.report(t) })
-	}
-	runUserMailGroup(t, true, qualification)
+// MAIL-8: a Team that runs its own mail front. The journey is runUserMail8, which needs the devices' own apps and the
+// stock `ur` a Linux build with tags=sidecar_testhooks,sidecar_native_s5 has.
+func TestE2eUserMail8(t *testing.T) {
+	runUserMail8(t)
 }

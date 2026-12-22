@@ -379,7 +379,7 @@ func testUserHstr10Limits(ctx context.Context, t testing.TB, desk *userParDesk) 
 		reports = append(reports, userHstr10Report(t, "report-"+service[4:], service+" does not answer", "its port is closed", false))
 	}
 	reports = append(reports, userHstr10Report(t, "report-token", "the label service refuses "+secret, "it answered 401 to "+secret, false))
-	desk.script(t,
+	desk.planned(t,
 		agent.prompted(prompt, reports...),
 		agent.then("report-token", userBot12Does(userHstr10Report(t, "report-sixth", "the lamp does not answer", "its port is closed", false))),
 		agent.then("report-sixth", userBot12Said("Five services need you.")))

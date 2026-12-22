@@ -27,6 +27,7 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	covered("api-11", "Redis enrollment attempt histories",
 		`network_enroll\.\{(enroll_key_`+caseRedisId+`\}\.(global|address\.`+caseRedisHash+`)|address_`+caseRedisHash+`\}\.address)`)
 	covered("api-11", "{dpop_<client_id>} (proof jti)", `\{dpop_`+caseRedisId+`\}[A-Za-z0-9_-]+`)
+	covered("api-14", "report attempts per caller address hash", `abuse_report\.\{address_`+caseRedisHash+`\}\.address`)
 	covered("connect-1", "the Redis contract-hole projection (existing)",
 		`contract-hole:v2:\{(`+caseRedisId+`:`+caseRedisId+`\}:(count|members|closed|publication|oversized)|refresh\}:ready)`)
 	covered("connect-1", "the Redis contract_create_request record for retries", `contract_create_request:\{`+caseRedisId+`\}:`+caseRedisId)
@@ -55,6 +56,8 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 		"those that can do each thing a search asks for",
 		`\{provider_(hard_exclusions(:[0-9]+:[0-9]+)?|capability_(dualstack|tcp)|post_quantum_positive|modern)\}`)
 	earlier("model/search_provider_stats_model.go: how often each provider came up in an hour's searches", `search_provider_match(\.[0-9]+|_periods)`)
+	earlier("model/egress_index.go: the providers whose latest checks keep them out of every search, whole and by shard",
+		`\{provider_hard_exclusions(:[0-9]+:[0-9]+)?\}`)
 	earlier("model/network_client_resident_model.go: a client's resident", `ncr_`+caseRedisId)
 	earlier("model/subscription_model.go: a network's plan and balances",
 		`pro_versioned:`+caseRedisId+`|\{account_balance_`+caseRedisId+`\}(np|npbc)`)

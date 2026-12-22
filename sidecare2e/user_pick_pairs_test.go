@@ -108,6 +108,7 @@ func TestE2eUserPick12(t *testing.T) {
 		note     = "The cellar holds 42 boxes in March and 17 in April."
 		advice   = "March, by 25 boxes."
 		march    = "March has the most boxes."
+		standIn  = "April is 25 short."
 		april    = "April is short by 25 boxes."
 		exit     = sidecar.ModelEgress("auto:ca")
 	)
@@ -293,17 +294,19 @@ func TestE2eUserPick12(t *testing.T) {
 		}
 
 		// Step 4: the plan's limit meets a consult in the middle of the run. The worker reads on and gives its answer while
-		// Dana is still being asked. She picks the model on her desktop, which reviews the answer in the mentor's place.
+		// Dana is still being asked. She picks the model on her desktop, which gives the worker's next consult its advice. The
+		// run had its mentor's one review of finished work in step 3 (D-HSTR-13).
 		reset := time.Now().Add(time.Hour).Truncate(time.Second)
 		held := computetest.NewScriptedStall(0)
 		defer held.Release()
-		final := userPick12Says(april)
-		final.Stall = held
+		again := userPick12Call("ask-again", "mentor_ask", `{"question":"By how many boxes is April short?"}`)
+		again.Stall = held
 		world.answerQwen(t, userPick12Call("ask-april", "mentor_ask", `{"question":"Is April short?"}`),
-			userPick12Call("read-again", "read", `{"path":"cellar.txt"}`), final)
+			userPick12Call("read-again", "read", `{"path":"cellar.txt"}`), again, userPick12Says(april))
 		answerUserPickPlan(t, world.companies.chat, "gpt-6.2-sol", computetest.FakePlanTurn{Status: 429, ResetAt: reset})
-		desktop.answerLocal(t, userPickGemma26b, "PASS")
-		if err := chat.view.Prompt(chat.id, "And how short is April? "+world.T3().Net().Capture().CanaryText(userPickQuestion)); err != nil {
+		desktop.answerLocal(t, userPickGemma26b, standIn)
+		asked = "And how short is April? " + world.T3().Net().Capture().CanaryText(userPickQuestion)
+		if err := chat.view.Prompt(chat.id, asked); err != nil {
 			t.Fatal(err)
 		}
 		var question *sidecar.HarnessUiRequest
@@ -351,12 +354,12 @@ func TestE2eUserPick12(t *testing.T) {
 		checkTags("At the plan's limit", phone, desktop, other)
 		chat.choose(t, question, sidecar.PlanLimitLocalMentor)
 		until("the stand-in", func(event *sidecar.HarnessEvent) bool {
-			standIn := ""
-			if event.Type != sidecar.HarnessEventPlanLimit || !event.Decode("standIn", &standIn) {
+			stands := ""
+			if event.Type != sidecar.HarnessEventPlanLimit || !event.Decode("standIn", &stands) {
 				return false
 			}
-			if standIn != userPickGemma26b {
-				t.Errorf("%s stands in for the mentor", standIn)
+			if stands != userPickGemma26b {
+				t.Errorf("%s stands in for the mentor", stands)
 			}
 			return true
 		})
@@ -364,10 +367,15 @@ func TestE2eUserPick12(t *testing.T) {
 		if err := chat.settled(ctx, april); err != nil {
 			t.Fatal(err)
 		}
-		closing.Screens().Showed(desktop.name, chat.name+" at the limit", strings.Join(slices.Concat([]string{question.Title, question.Message}, question.Options, []string{april}), "\n"))
+		closing.Screens().Showed(desktop.name, chat.name+" at the limit", strings.Join(slices.Concat([]string{asked, question.Title, question.Message}, question.Options, []string{april}), "\n"))
 		closing.Screens().Says(desktop.name, chat.name+" at the limit", slices.Concat([]string{resets}, options, []string{april})...)
-		if local := world.engines[desktop.device].Calls(); len(local) != 1 || !slices.ContainsFunc(userPick12Heard(local[0]), func(text string) bool { return strings.Contains(text, april) }) {
-			t.Errorf("the stand-in reviewed %d answers", len(local))
+		if local := world.engines[desktop.device].Calls(); len(local) != 1 || !slices.ContainsFunc(userPick12Heard(local[0]), func(text string) bool {
+			return strings.Contains(text, "By how many boxes is April short?")
+		}) {
+			t.Errorf("the stand-in took %d consults, want the worker's second question", len(local))
+		}
+		if last := world.chutes.Calls(); !slices.ContainsFunc(userPick12Heard(last[len(last)-1]), func(text string) bool { return strings.Contains(text, standIn) }) {
+			t.Error("the worker answered without the stand-in's advice")
 		}
 		if count := len(userPlanCalls(t, world.companies.chat)); count != 3 || world.chutes.Remaining() != 0 {
 			t.Errorf("ChatGPT was asked %d times, and %d of the worker's turns are left", count, world.chutes.Remaining())
@@ -382,7 +390,7 @@ func TestE2eUserPick12(t *testing.T) {
 		want := slices.Repeat([]string{userPickQwen + " tee"}, 2*attempts)
 		want = append(want, userPickGrokBig+" plan", userPickGrokBig+" plan",
 			userPickQwen+" tee", userPickQwen+" tee", userPickSol+" plan", userPickQwen+" tee", userPickSol+" plan",
-			userPickQwen+" tee", userPickQwen+" tee", userPickQwen+" tee", userPickGemma26b+" local")
+			userPickQwen+" tee", userPickQwen+" tee", userPickQwen+" tee", userPickGemma26b+" local", userPickQwen+" tee")
 		world.checkCalls(t, ctx, closing, phone.device, dana.vault, want...)
 		unspent()
 		world.checkUnnamed(t)

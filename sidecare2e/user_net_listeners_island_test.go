@@ -137,8 +137,9 @@ func runUserNet6Island(t *testing.T, run *userVariantRun) {
 		if err := desktop.app.AckDisclosure(net6Disclosure); err != nil {
 			t.Fatalf("Dana acknowledges publishing on the desktop: %v", err)
 		}
-		if row := phone.ask(t, ctx, desktop); row.Waiting != "device" || len(row.Entries) != 0 {
-			t.Errorf("before Dana confirmed the desktop's first list her phone shows %+v", row)
+		unconfirmed := net6AskUnconfirmed(func() *sidecar.ListenersAppDevice { return phone.ask(t, ctx, desktop) })
+		if unconfirmed.Waiting != "device" || len(unconfirmed.Entries) != 0 {
+			t.Errorf("before Dana confirmed the desktop's first list her phone shows %s", userBot4Json(t, unconfirmed))
 		}
 		own := net6IslandRow(desktop.list(t), desktop.sidecarId())
 		if own == nil || net6PortEntry(own, net6DevPort) == nil || net6PortEntry(own, 3002) == nil {

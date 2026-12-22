@@ -45,6 +45,28 @@ type userAttachDesk struct {
 	clock *parClock
 }
 
+// Puts a device's sessions on the case's clock. A step of it ends no claim, nor
+// a check of one that was at the store when the clock moved: a session that
+// cannot check its claim is withdrawn (QD-2166).
+func userAttachClock(core *sidecar.SidecarSettings, clock *parClock) {
+	core.Clock = clock
+	if core.Harness == nil {
+		core.Harness = sidecar.DefaultHarnessSettings()
+	}
+	core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = userAttachClaim, userAttachClaim
+	core.Harness.SessionClaimRenewAfter, core.Harness.SessionClaimTimeout = userAttachClaim/2, userAttachClaim/2
+}
+
+// Dana's phone, whose app also shows what waits for her approval.
+func newUserAttachPhone(t testing.TB, ctx context.Context, executable string, device *userFlDevice) *userFlPhone {
+	t.Helper()
+	phone := newUserFlPhone(t, ctx, executable, device)
+	running := device.Sidecar()
+	phone.app = net6SdkApp(t, ctx, running, slices.Concat(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), userFlPersonMethods(),
+		userReviewApprovalMethods(running), sidecar.DaemonApprovalsAppMethods()))
+	return phone
+}
+
 // Runs one case at the desk, and its shared close after it.
 func withUserAttachDesk(t *testing.T, settings *userAttachDeskSettings, run func(context.Context, testing.TB, *userAttachDesk)) {
 	t.Helper()
@@ -63,12 +85,7 @@ func withUserAttachDesk(t *testing.T, settings *userAttachDeskSettings, run func
 		clock := newParClock()
 		team := newUserFlTeam(t, ctx, world, executable)
 		team.configure = func(_ string, core *sidecar.SidecarSettings) {
-			core.Clock = clock
-			if core.Harness == nil {
-				core.Harness = sidecar.DefaultHarnessSettings()
-			}
-			core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = userAttachClaim, userAttachClaim
-			core.Harness.SessionClaimRenewAfter = userAttachClaim / 2
+			userAttachClock(core, clock)
 			if settings.Configure != nil {
 				settings.Configure(core)
 			}
@@ -77,7 +94,7 @@ func withUserAttachDesk(t *testing.T, settings *userAttachDeskSettings, run func
 		dana := setUpUserFlMember(t, ctx, world, nil, devices...)
 		dana.closeRuns(closing)
 		desk := &userAttachDesk{team: team, clock: clock, userBot6Desk: &userBot6Desk{world: world, closing: closing, dana: dana,
-			phone: newUserFlPhone(t, ctx, executable, devices[0]), laptop: newUserFlLaptop(t, ctx, executable, devices[1], nil)}}
+			phone: newUserAttachPhone(t, ctx, executable, devices[0]), laptop: newUserFlLaptop(t, ctx, executable, devices[1], nil)}}
 		for _, binary := range settings.Installed {
 			desk.laptop.install(t, ctx, binary)
 		}

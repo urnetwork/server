@@ -261,7 +261,7 @@ func TestE2eUserScope7(t *testing.T) {
 		desk.offered(ctx, t)
 
 		// A release where the hook of all six passed.
-		sidecar.OpenAttachedReleaseForTest(t, userPar12Commit, userPar12Hooks(userBot6Harnesses)...)
+		sidecar.OpenAttachedLaunchReleaseForTest(t, userPar12Commit, userPar12Hooks(userBot6Harnesses)...)
 		for _, binary := range scope7Later {
 			desk.refused(ctx, t, "a harness version 1 does not launch with", scope7Harness(binary), networkId, scope7Paths[binary]...)
 		}
@@ -404,6 +404,19 @@ func (self *scope7Desk) working(ctx context.Context, t testing.TB, task string) 
 	}
 	self.phone.await(ctx, t, session, run, "the run at work again", func(card *sidecar.DaemonRunCard) bool { return card.State == "started" })
 
+	// it asks once more, and Dana answers at the laptop: the phone's card waits until the run says that it goes on
+	if answer, err := self.host.PermissionFor(ctx, session.relay, session.name, "hook", delivery.Thread, "Bash", "go vet ./pages", false); err != nil || answer != "" {
+		t.Fatalf("the session's own question was answered %q: %v", answer, err)
+	}
+	asked = self.phone.await(ctx, t, session, run, "the session's own question", func(card *sidecar.DaemonRunCard) bool { return card.State == "waiting" && card.Prompt != nil })
+	if asked.Prompt.Text != "go vet ./pages" || asked.Prompt.Relayed {
+		t.Fatalf("the phone shows the session's own question as %+v", asked.Prompt)
+	}
+	if err := self.host.Resumed(ctx, session.relay, session.name); err != nil {
+		t.Fatalf("the second command ended: %v", err)
+	}
+	self.phone.await(ctx, t, session, run, "the run at work after Dana's own answer", func(card *sidecar.DaemonRunCard) bool { return card.State == "started" })
+
 	// a quiet stretch: the laptop looks at its sessions every second and speaks after five minutes
 	steps, reminded := self.progress(ctx, t, run)
 	if len(reminded) != 0 {
@@ -450,7 +463,7 @@ func (self *scope7Desk) working(ctx context.Context, t testing.TB, task string) 
 		t.Fatalf("the finished run's card reads %+v", card)
 	}
 	ended, _ := self.progress(ctx, t, run)
-	if want := []string{"request", "queued", "started", "prompt", "answer", "progress"}; !slices.Equal(steps, want) || !slices.Equal(ended, append(want, "result")) {
+	if want := []string{"request", "queued", "started", "prompt", "answer", "prompt", "progress"}; !slices.Equal(steps, want) || !slices.Equal(ended, append(want, "result")) {
 		t.Fatalf("the run's thread says %v and then %v, want %v and its result", steps, ended, want)
 	}
 	session.rest(ctx, t)
