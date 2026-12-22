@@ -211,6 +211,8 @@ type userTeeWorldArgs struct {
 	GateTime time.Time
 	// Changes the broker's settings before it starts with the seller; nil for the world's.
 	Broker func(*computeservice.ComputeEngineSettings)
+	// Changes what each run of the broker is given, its way out to the seller among it; nil for the world's.
+	Deps func(*userTeeWorld, *computeservice.ComputeEngineDeps)
 	// What the CPU vendor signs; nil for the fake's defaults.
 	Evidence *computetest.FakeTeeEvidenceSettings
 	// The model of the GPUs its machines name; empty for the fake's own.
@@ -831,7 +833,7 @@ func (self *userTeeWorld) runBroker(ctx context.Context, listeners *worldBlockLi
 	host := sidecarhost.NewServiceHost(ctx, &sidecarhost.ServiceHostOptions{
 		Blobs: self.clusters(), Clock: self.clock, ServiceTokens: self.t3.ServiceTokens(), Abuse: self.ledger,
 	})
-	engine, err := computeservice.NewComputeEngine(ctx, host, self.settings, &computeservice.ComputeEngineDeps{
+	deps := &computeservice.ComputeEngineDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
 		Env:       self.env, RegionLookup: directFixtureRegion{address: self.region},
 		Policy: self.verified.Load,
@@ -854,7 +856,11 @@ func (self *userTeeWorld) runBroker(ctx context.Context, listeners *worldBlockLi
 			}
 			return nil, fmt.Errorf("the TEE world has no %s file", name)
 		},
-	})
+	}
+	if self.args.Deps != nil {
+		self.args.Deps(self, deps)
+	}
+	engine, err := computeservice.NewComputeEngine(ctx, host, self.settings, deps)
 	if err != nil {
 		return err
 	}
