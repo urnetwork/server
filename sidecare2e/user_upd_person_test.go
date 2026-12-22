@@ -7,13 +7,16 @@ package sidecare2e
 
 import (
 	"context"
+	_ "embed"
 	"io"
 	"path"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sidecar/sidecartest/computer"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
 // What ur update answers the ones who may not run it.
@@ -40,6 +43,28 @@ func (self *updSession) Shell(ctx context.Context, t testing.TB, command string)
 	})
 }
 
+//go:embed testdata/upd/codex.py
+var upd10Codex []byte
+
+// Puts Codex's program where its installer put its own, in a Codex ur is not set up in, and answers its path.
+func upd10PlaceCodex(t testing.TB, on *userOffComputer) string {
+	t.Helper()
+	const link = "/npm-prefix/bin/codex"
+	program, err := on.Resolve(on.Home() + link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := on.WriteFile(program, upd10Codex, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"/.codex/config.toml", "/.codex/hooks.json"} {
+		if data, err := on.ReadFile(on.Home() + file); err == nil && strings.Contains(string(data), updLink) {
+			t.Fatalf("%s: ur is set up in Codex:\n%s", on.Name, data)
+		}
+	}
+	return on.Home() + link
+}
+
 // What an entry of Dana's crontab runs, as cron starts it: a shell with no terminal and the few names cron sets.
 func upd10Cron(ctx context.Context, t testing.TB, on *userOffComputer, exit int, line string) string {
 	t.Helper()
@@ -51,9 +76,9 @@ func upd10Cron(ctx context.Context, t testing.TB, on *userOffComputer, exit int,
 	return result.Stdout + result.Stderr
 }
 
-// UPD-10. On two computers of Dana's, one whose sudo asks her password and one whose does not, Claude Code's agent and
-// root are refused an update, and a job of cron's gets one only where her sudo needs no password. The computer that
-// asked for one is updated by her own yes at a terminal.
+// UPD-10. On two computers of Dana's, one whose sudo asks her password and one whose does not, Claude Code's agent, an
+// agent of Codex's, which ur is not set up in, and root are refused an update, and a job of cron's gets one only where
+// her sudo needs no password. The computer that asked for one is updated by her own yes at a terminal.
 func TestE2eUserUpd10(t *testing.T) {
 	run := newUserVariantRun(t, "UPD-10", "default")
 	kit := newReleaseKit(t, 130)
@@ -75,7 +100,11 @@ func TestE2eUserUpd10(t *testing.T) {
 		}{{name: "debian", sudo: computer.SudoPassword}, {name: "debian without a password", sudo: computer.SudoFree}} {
 			asks := test.sudo == computer.SudoPassword
 			world.release = kit.promote(t, old)
-			on := updSetUp(ctx, tb, world, test.name, &computer.Args{Sudo: test.sudo, Password: updPassword}, "claude")
+			// Codex is on the computer too, and ur is in Claude Code alone
+			on := world.LayOut(tb, test.name, computetest.FakeInstallByScript, &computer.Args{Sudo: test.sudo, Password: updPassword}, "claude", "codex")
+			updInstall(ctx, tb, on, test.sudo)
+			updSignIn(ctx, tb, on)
+			on.Do(ctx, tb, 0, "ur", "install", "--yes", "claude")
 			// so that every request from here on is one somebody made
 			on.Do(ctx, tb, 0, "ur", "update", "--daily", "off")
 			kit.promote(t, next)
@@ -103,22 +132,35 @@ func TestE2eUserUpd10(t *testing.T) {
 				return count, others
 			}
 
+			held := func(what string, exit int, words string) {
+				tb.Helper()
+				tb.Logf("%s: %s: exit %d\n%s", on.Name, what, exit, words)
+				if exit != 1 {
+					tb.Errorf("%s: %s ended with exit %d, want 1", on.Name, what, exit)
+				}
+				updSays(tb, what, words, upd10Harness)
+				updSaysNot(tb, what, words, userOffNoQuestion)
+				unchanged(what)
+			}
 			refused := func(line string) {
 				tb.Helper()
 				ended := session.Shell(ctx, tb, line)
-				tb.Logf("%s: the agent's %s: exit %d\n%s", on.Name, line, ended.Exit, ended.Text)
-				if ended.Exit != 1 {
-					tb.Errorf("%s: the agent's %s ended with exit %d, want 1", on.Name, line, ended.Exit)
-				}
-				updSays(tb, "the agent's "+line, ended.Text, upd10Harness)
-				updSaysNot(tb, "the agent's "+line, ended.Text, userOffNoQuestion)
-				unchanged("the agent's " + line)
+				held("the agent's "+line, ended.Exit, ended.Text)
 			}
 
 			// 1. the agent, with --yes, without, and typing the answer itself at a terminal it made
 			asked := len(kit.Site.Requests())
 			for _, line := range []string{"ur update --yes", "ur update", "printf 'y\\n' | script -qec 'ur update' /dev/null", "printf 'y\\n' | script -qec 'ur update --yes' /dev/null"} {
 				refused(line)
+			}
+			// and an agent of Codex's, of which no hook ever told the daemon
+			codex := upd10PlaceCodex(tb, on)
+			for _, line := range []string{"ur update --yes", "ur update"} {
+				result, err := on.Run(ctx, &computer.Command{Argv: []string{codex, line}, Env: on.Env})
+				if err != nil {
+					tb.Fatalf("%s: Codex's %s: %v", on.Name, line, err)
+				}
+				held("the "+line+" of an agent of Codex's", result.Exit, result.Stdout+result.Stderr)
 			}
 			// and with the keychain locked, which idle minutes do and an agent may: the daemon cannot read whose runs are open
 			// then, and Claude Code's process is known by its name
