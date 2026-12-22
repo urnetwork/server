@@ -451,6 +451,38 @@ func (self *userPar11Laptop) close(t testing.TB) {
 	}
 }
 
+// What cuts the laptop's process alone off from the store, or slows each answer
+// the store gives it. set answers how much it refused and slowed since the last.
+type userPar11Cut interface {
+	set(cut bool, delay time.Duration) (refused, slowed int)
+}
+
+// userPar11Rig is one person's devices and store as PAR-11 needs them: a laptop
+// enrolled and ready to run in a process of its own, and a phone that reads.
+type userPar11Rig struct {
+	world    *World
+	vaultId  sidecar.Id
+	laptopId sidecar.Id
+	input    *userPar11Input
+	phone    *userSdkPhone
+	record   *sidecar.SidecarRecord
+	link     userPar11Cut
+	privacy  *sidecartest.PrivacyCapture
+}
+
+// Takes both devices, admitted and holding the vault's key, and closes the
+// laptop's app for its process to open.
+func newUserPar11Rig(ctx context.Context, t testing.TB, world *World, laptop, phone *userSdkPhone, vaultId sidecar.Id, privacy *sidecartest.PrivacyCapture) *userPar11Rig {
+	t.Helper()
+	rig := &userPar11Rig{world: world, vaultId: vaultId, laptopId: laptop.app.Core().Identity().SidecarId, phone: phone,
+		record: userBot4Record(t, phone.app.Core()), privacy: privacy}
+	if err := rig.record.PrepareDirectWrites(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rig.input = handOverUserPar11Laptop(ctx, t, laptop, rig.laptopId)
+	return rig
+}
+
 // userPar11Link stands between one device and the store's front: every other
 // device's requests pass untouched.
 type userPar11Link struct {
@@ -593,9 +625,9 @@ type userPar11Reading struct {
 
 // Reads the run on the phone. Whatever has landed is whole: its nodes follow
 // each other in the writer's stream, each on the one it names, each once.
-func readUserPar11Run(ctx context.Context, t testing.TB, record *sidecar.SidecarRecord, vaultId, runId, laptopId sidecar.Id) *userPar11Reading {
+func readUserPar11Run(ctx context.Context, t testing.TB, rig *userPar11Rig, runId sidecar.Id) *userPar11Reading {
 	t.Helper()
-	view, err := record.SessionReader().Open(ctx, vaultId, runId)
+	view, err := rig.record.SessionReader().Open(ctx, rig.vaultId, runId)
 	if err != nil {
 		t.Fatalf("read the run on the phone: %v", err)
 	}
@@ -603,7 +635,7 @@ func readUserPar11Run(ctx context.Context, t testing.TB, record *sidecar.Sidecar
 	nodes := map[string]bool{string(make([]byte, len(sidecar.Id{}))): true, "": true}
 	seqs := map[uint64]bool{}
 	for i, node := range view.Nodes {
-		if node.Invalid != nil || node.Body == nil || node.WriterSidecarId != laptopId || node.State != sidecar.RecordEntryLive {
+		if node.Invalid != nil || node.Body == nil || node.WriterSidecarId != rig.laptopId || node.State != sidecar.RecordEntryLive {
 			t.Fatalf("node %d of the run does not verify on the phone: %+v", i+1, node)
 		}
 		if seqs[node.Seq] || 0 < i && node.Seq < view.Nodes[i-1].Seq {
@@ -638,15 +670,15 @@ func (self *userPar11Reading) checkPrefix(t testing.TB, task *userPar11Task) {
 
 // Waits until the phone shows the whole run, then checks every entry it holds
 // and that each call's context rebuilds to the hash recorded before it was sent.
-func awaitUserPar11Run(ctx context.Context, t testing.TB, record *sidecar.SidecarRecord, vaultId, runId, laptopId sidecar.Id, task *userPar11Task) *userPar11Reading {
+func awaitUserPar11Run(ctx context.Context, t testing.TB, rig *userPar11Rig, runId sidecar.Id, task *userPar11Task) *userPar11Reading {
 	t.Helper()
 	var reading *userPar11Reading
 	awaitPassiveVaultT3(t, ctx, "the whole run on the phone", func(ctx context.Context) (bool, error) {
-		reading = readUserPar11Run(ctx, t, record, vaultId, runId, laptopId)
+		reading = readUserPar11Run(ctx, t, rig, runId)
 		reading.checkPrefix(t, task)
 		return len(reading.callIds) == task.turns && len(reading.view.Calls) == task.turns+1, nil
 	})
-	_, calls := userBot4Rebuild(ctx, t, record, vaultId, runId, laptopId, computetest.ScriptedModelDefaultName, task.turns+1)
+	_, calls := userBot4Rebuild(ctx, t, rig.record, rig.vaultId, runId, rig.laptopId, computetest.ScriptedModelDefaultName, task.turns+1)
 	if len(calls) != task.turns+1 {
 		t.Fatalf("the run has %d model calls, want %d", len(calls), task.turns+1)
 	}

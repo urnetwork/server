@@ -203,82 +203,80 @@ func TestE2eUserPar11(t *testing.T) {
 			core := device.app.Core()
 			userBot4AwaitVaultGeneration(ctx, t, core, core.Identity().SidecarId, vaultId, vaultKey)
 		}
-		laptopId := laptop.app.Core().Identity().SidecarId
-		record := userBot4Record(t, phone.app.Core())
-		if err := record.PrepareDirectWrites(ctx); err != nil {
-			t.Fatal(err)
-		}
-		link := newUserPar11Link(t, world, laptopId, privacy)
-		input := handOverUserPar11Laptop(ctx, t, laptop, laptopId)
-
-		running := startUserPar11Laptop(ctx, t, input)
-		tools := []string{"write"}
-		agentId, runId := running.newAgent(t, "dana-field-guide", tools)
-		if err := running.view.Prompt(agentId, userPar11FirstTask.prompt); err != nil {
-			t.Fatal(err)
-		}
-		running.await(ctx, t, "the first notes", func() bool { return running.stalled })
-		var landed int
-		awaitPassiveVaultT3(t, ctx, "the first notes on the phone", func(ctx context.Context) (bool, error) {
-			reading := readUserPar11Run(ctx, t, record, vaultId, runId, laptopId)
-			reading.checkPrefix(t, &userPar11FirstTask)
-			landed = len(reading.callIds)
-			return 0 < landed, nil
-		})
-		qualification.at(t, world, userPar11BeforeCut)
-
-		// the laptop alone loses the store, and the rest of the task goes on
-		link.set(true, 0)
-		running.release(t)
-		checkUserPar11Turns(t, &userPar11FirstTask, running.finished(ctx, t, agentId))
-		reading := readUserPar11Run(ctx, t, record, vaultId, runId, laptopId)
-		reading.checkPrefix(t, &userPar11FirstTask)
-		if len(reading.callIds) >= userPar11FirstTask.stallAt {
-			t.Fatalf("the phone shows %d calls of a laptop cut off after %d", len(reading.callIds), userPar11FirstTask.stallAt-1)
-		}
-		running.kill(t)
-		running = startUserPar11Laptop(ctx, t, input)
-		defer func() { running.close(t) }()
-		if refused, _ := link.set(true, 0); refused == 0 {
-			t.Fatal("the cut-off laptop never tried the store, so nothing was shown to wait for it")
-		}
-		if again := readUserPar11Run(ctx, t, record, vaultId, runId, laptopId); len(again.view.Nodes) != len(reading.view.Nodes) {
-			t.Fatalf("the run grew from %d to %d entries on the phone with its laptop cut off", len(reading.view.Nodes), len(again.view.Nodes))
-		}
-		// back on the store, the journal the kill left holds every entry
-		link.set(false, 0)
-		qualification.at(t, world, userPar11AfterRestart)
-		first := awaitUserPar11Run(ctx, t, record, vaultId, runId, laptopId, &userPar11FirstTask)
-		checkUserPar11Phone(ctx, t, phone, runId, len(first.view.Nodes))
-		qualification.at(t, world, userPar11BeforeSlow)
-
-		link.set(false, userPar11StoreDelay)
-		secondAgentId, secondRunId := running.newAgent(t, "dana-index", tools)
-		if err := running.view.Prompt(secondAgentId, userPar11SecondTask.prompt); err != nil {
-			t.Fatal(err)
-		}
-		checkUserPar11Turns(t, &userPar11SecondTask, running.finished(ctx, t, secondAgentId))
-		early := readUserPar11Run(ctx, t, record, vaultId, secondRunId, laptopId)
-		early.checkPrefix(t, &userPar11SecondTask)
-		if _, slowed := link.set(false, 0); slowed == 0 {
-			t.Fatal("no answer of the store was slowed while the second task ran")
-		}
-		second := awaitUserPar11Run(ctx, t, record, vaultId, secondRunId, laptopId, &userPar11SecondTask)
-		if len(second.view.Nodes) <= 2*len(early.view.Nodes) {
-			t.Errorf("%d of the second task's %d entries had landed when its turns ended", len(early.view.Nodes), len(second.view.Nodes))
-		}
-		checkUserPar11Phone(ctx, t, phone, secondRunId, len(second.view.Nodes))
-		// the first run's entries are as they were: nothing sent twice after the kill
-		if again := readUserPar11Run(ctx, t, record, vaultId, runId, laptopId); len(again.view.Nodes) != len(first.view.Nodes) {
-			t.Errorf("the first run went from %d to %d entries", len(first.view.Nodes), len(again.view.Nodes))
-		}
-		private := []string{}
-		for _, task := range []*userPar11Task{&userPar11FirstTask, &userPar11SecondTask} {
-			private = append(private, task.prompt, task.answer(), task.card(1), task.card(task.turns))
-		}
-		checkUserParPrivacy(t, privacy, private)
-		qualification.report(t)
+		rig := newUserPar11Rig(ctx, t, world, laptop, phone, vaultId, privacy)
+		rig.link = newUserPar11Link(t, world, rig.laptopId, privacy)
+		runUserPar11(ctx, t, rig, qualification)
 	})
+}
+
+// PAR-11's task from its first notes to the last entry, wherever its store is.
+func runUserPar11(ctx context.Context, t testing.TB, rig *userPar11Rig, qualification *userParQualification) {
+	t.Helper()
+	running := startUserPar11Laptop(ctx, t, rig.input)
+	tools := []string{"write"}
+	agentId, runId := running.newAgent(t, "dana-field-guide", tools)
+	if err := running.view.Prompt(agentId, userPar11FirstTask.prompt); err != nil {
+		t.Fatal(err)
+	}
+	running.await(ctx, t, "the first notes", func() bool { return running.stalled })
+	awaitPassiveVaultT3(t, ctx, "the first notes on the phone", func(ctx context.Context) (bool, error) {
+		reading := readUserPar11Run(ctx, t, rig, runId)
+		reading.checkPrefix(t, &userPar11FirstTask)
+		return 0 < len(reading.callIds), nil
+	})
+	qualification.at(t, rig.world, userPar11BeforeCut)
+
+	// the laptop alone loses the store, and the rest of the task goes on
+	rig.link.set(true, 0)
+	running.release(t)
+	checkUserPar11Turns(t, &userPar11FirstTask, running.finished(ctx, t, agentId))
+	reading := readUserPar11Run(ctx, t, rig, runId)
+	reading.checkPrefix(t, &userPar11FirstTask)
+	if len(reading.callIds) >= userPar11FirstTask.stallAt {
+		t.Fatalf("the phone shows %d calls of a laptop cut off after %d", len(reading.callIds), userPar11FirstTask.stallAt-1)
+	}
+	running.kill(t)
+	running = startUserPar11Laptop(ctx, t, rig.input)
+	defer func() { running.close(t) }()
+	if refused, _ := rig.link.set(true, 0); refused == 0 {
+		t.Fatal("the cut-off laptop never tried the store, so nothing was shown to wait for it")
+	}
+	if again := readUserPar11Run(ctx, t, rig, runId); len(again.view.Nodes) != len(reading.view.Nodes) {
+		t.Fatalf("the run grew from %d to %d entries on the phone with its laptop cut off", len(reading.view.Nodes), len(again.view.Nodes))
+	}
+	// back on the store, the journal the kill left holds every entry
+	rig.link.set(false, 0)
+	qualification.at(t, rig.world, userPar11AfterRestart)
+	first := awaitUserPar11Run(ctx, t, rig, runId, &userPar11FirstTask)
+	checkUserPar11Phone(ctx, t, rig.phone, runId, len(first.view.Nodes))
+	qualification.at(t, rig.world, userPar11BeforeSlow)
+
+	rig.link.set(false, userPar11StoreDelay)
+	secondAgentId, secondRunId := running.newAgent(t, "dana-index", tools)
+	if err := running.view.Prompt(secondAgentId, userPar11SecondTask.prompt); err != nil {
+		t.Fatal(err)
+	}
+	checkUserPar11Turns(t, &userPar11SecondTask, running.finished(ctx, t, secondAgentId))
+	early := readUserPar11Run(ctx, t, rig, secondRunId)
+	early.checkPrefix(t, &userPar11SecondTask)
+	if _, slowed := rig.link.set(false, 0); slowed == 0 {
+		t.Fatal("no answer of the store was slowed while the second task ran")
+	}
+	second := awaitUserPar11Run(ctx, t, rig, secondRunId, &userPar11SecondTask)
+	if len(second.view.Nodes) <= 2*len(early.view.Nodes) {
+		t.Errorf("%d of the second task's %d entries had landed when its turns ended", len(early.view.Nodes), len(second.view.Nodes))
+	}
+	checkUserPar11Phone(ctx, t, rig.phone, secondRunId, len(second.view.Nodes))
+	// the first run's entries are as they were: nothing sent twice after the kill
+	if again := readUserPar11Run(ctx, t, rig, runId); len(again.view.Nodes) != len(first.view.Nodes) {
+		t.Errorf("the first run went from %d to %d entries", len(first.view.Nodes), len(again.view.Nodes))
+	}
+	private := []string{}
+	for _, task := range []*userPar11Task{&userPar11FirstTask, &userPar11SecondTask} {
+		private = append(private, task.prompt, task.answer(), task.card(1), task.card(task.turns))
+	}
+	checkUserParPrivacy(t, rig.privacy, private)
+	qualification.report(t)
 }
 
 // PAR-11's call that does read the store: with the store away it waits on the
