@@ -247,6 +247,9 @@ type WorldSettings struct {
 	// How long evs's block, as it stops, waits for blobs that fall due (evsservice.PurgerSettings.DrainTimeout), for a
 	// case that reads nothing of what they leave. 0: production's, over a minute.
 	EvsPurgeDrainTimeout time.Duration
+	// How far ahead of its own clock evs's block takes a device's statements (evsservice.EvsSettings.PushTimeBound and
+	// SealTimeBound), for a case that moves its devices' clock alone and has them write on. 0: production's.
+	EvsTimeBound time.Duration
 	// Wraps the store evs's block serves from, for a case that needs its purge to delete: the private MinIO names no
 	// build that passed the settle cases, which the purge waits for (§19.6). nil leaves the world's.
 	EvsStore func(store sidecar.BlobStore) sidecar.BlobStore
@@ -287,6 +290,10 @@ type WorldSettings struct {
 	LbIpv6Name        string
 	LbIpv6Address     netip.Addr
 	LbIpv6ProbeSource netip.AddrPort
+	// Puts the IPv6 interface on §19.5's router list as well, since production's routers have both families: mx hosts
+	// answer its address as their AAAA, its TCP 25 reaches mxedge's router, and the mail records check of StartDnsHosts
+	// reads it as the routers' own, in place of a zero WorldDnsHostsSettings.RouterIpv6. Off, an mx host has no AAAA.
+	LbIpv6Router bool
 	// mxedge-platform's own lb interface, the report host's (W4: an lb stream port maps to one service), whose TCP 25 the
 	// lb hands the platform listener behind its PROXY header: a documentation address, none of the others, and off the
 	// dns API's inventory, as the report host's address is dns.yml's and no edge row's. A zero address leaves it out.
@@ -479,6 +486,8 @@ type World struct {
 	dnssec       *worldDnssec
 	// what the platform listener's intakes answered across its runs (world_report_intake_test.go)
 	reportOutcomes *worldReportOutcomes
+	// what evs tells of its transfers and its batches; nil where nothing records it
+	evsUsage *sidecart3.EvsUsageRecorder
 
 	blocks []*worldBlock
 
@@ -517,8 +526,13 @@ func NewWorld(t testing.TB, settings *WorldSettings) *World {
 		statusClient:   &http.Client{Transport: &http.Transport{DisableKeepAlives: true}},
 		lbTransport:    &http.Transport{DisableCompression: true},
 		reportOutcomes: newWorldReportOutcomes(),
+		evsUsage:       settings.EvsUsage,
 	}
 	t.Cleanup(self.Close)
+	if self.evsUsage == nil && settings.CaseClose != nil {
+		// a case's close holds what each network drew to what evs says crossed it
+		self.evsUsage = sidecart3.NewEvsUsageRecorder(nil)
+	}
 
 	t3Settings := settings.T3
 	if t3Settings == nil {

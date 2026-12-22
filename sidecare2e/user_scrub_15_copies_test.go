@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -66,8 +67,9 @@ func checkUserScrub15Absent(t testing.TB, what, value string, text []byte) {
 	}
 }
 
-// A record export's text and every value in it that is written as base64, opened: a line carries a run's own words as
-// bytes, so what it holds is not to be read off the line.
+// A record export's text and every value in it that is written as base64 or hex, opened: a line carries a run's own
+// words as bytes, in base64 in the body it sealed and in hex in the fields of one a redaction changed, so what it holds
+// is not to be read off the line.
 func openedUserScrub15Lines(t testing.TB, data []byte) string {
 	t.Helper()
 	opened := &strings.Builder{}
@@ -76,8 +78,10 @@ func openedUserScrub15Lines(t testing.TB, data []byte) string {
 		switch typed := value.(type) {
 		case string:
 			opened.WriteString(typed + "\n")
-			if text, err := base64.StdEncoding.DecodeString(typed); err == nil {
-				opened.Write(append(text, '\n'))
+			for _, decode := range []func(string) ([]byte, error){base64.StdEncoding.DecodeString, hex.DecodeString} {
+				if text, err := decode(typed); err == nil {
+					opened.Write(append(text, '\n'))
+				}
 			}
 		case []any:
 			for _, item := range typed {
@@ -201,8 +205,10 @@ func TestE2eUserScrub15Reasoning(t *testing.T) {
 					t.Errorf("%s names the private field %s", name, field)
 				}
 			}
-			if !strings.Contains(text, "[REDACTED:github-pat:") || !strings.Contains(text, answer) {
-				t.Errorf("%s lost the marker or the answer", name)
+			for what, kept := range map[string]string{"the marker": "[REDACTED:github-pat:", "the answer": answer} {
+				if !strings.Contains(text, kept) {
+					t.Errorf("%s lost %s", name, what)
+				}
 			}
 		}
 	})

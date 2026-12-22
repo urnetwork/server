@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -37,6 +38,8 @@ const (
 	// still be there: "about a minute later", with what one purge takes on a busy test host.
 	userStore2PurgeLeast = 60 * time.Second
 	userStore2PurgeMost  = 3 * time.Minute
+	// from the start of the minute that replaced a version, the latest its history may still call it kept
+	userStore2CollectedMost = 2*time.Minute + 10*time.Second
 	// the pushed file a full disk has no room for
 	userStore2FullFileByteCount = 4 << 20
 )
@@ -158,11 +161,14 @@ func (self *userStore2Folder) mountOnBoth(ctx context.Context, t testing.TB, nam
 	if err != nil {
 		t.Fatal(err)
 	}
+	self.awaitRepo(ctx, t, self.desktop)
 	self.gitIn(self.desktop, parent).run(ctx, t, "clone", "--quiet", self.url(), name)
 	self.onDesktop = &userStore1Clone{journey: self.userStore1Journey, native: self.desktop, userStartReturnGit: self.gitIn(self.desktop, filepath.Join(parent, name))}
-	if output, err := self.desktop.run(ctx, "mount", "add", self.onDesktop.dir, "--repo="+self.repoId.String()); err != nil {
-		t.Fatalf("ur mount add on the desktop: %v\n%s", err, output)
+	mounted, err := self.desktop.run(ctx, "mount", "add", self.onDesktop.dir, "--repo="+self.repoId.String())
+	if err != nil {
+		t.Fatalf("ur mount add on the desktop: %v\n%s", err, mounted)
 	}
+	self.disk.keepHooksOff(ctx, t, self.gitIn(self.desktop, userStartReturnBareDir(t, mounted)))
 	self.onDesktop.run(ctx, t, "config", "user.name", self.author)
 	self.onDesktop.run(ctx, t, "config", "user.email", "dana@people.example")
 	if content := self.onDesktop.run(ctx, t, "show", "HEAD:"+self.fileName); content+"\n" != self.outlines[0].path {
@@ -627,24 +633,36 @@ func (self *userStore2Scratch) awaitGone(ctx context.Context, t testing.TB) {
 		}
 	}
 	evs := self.journey.world.Phone.app.GetEvs()
-	callback, result := connect.NewBlockingApiCallback[*sdk.SidecarHistory](ctx)
-	evs.History(self.journey.scratchId, userStore2ScratchPath, callback)
-	history := userStoreAwait(ctx, t, "read the scratch file's history", result)
-	if history == nil || !history.Ok || history.Versions == nil {
-		t.Fatalf("the phone shows no history of the scratch file: %+v", history)
-	}
-	states := map[int64]string{}
-	for i := range history.Versions.Len() {
-		version := history.Versions.Get(i)
-		states[version.Version] = version.State
-	}
 	want := map[int64]string{first.version: "kept", newest.version: "kept"}
 	for _, version := range replaced {
 		want[version.version] = "collected"
 	}
-	for version, state := range want {
-		if states[version] != state {
-			t.Errorf("the phone shows version %d of the scratch file as %q, want %s", version, states[version], state)
+	// the store calls a version collected from a minute after the end of the minute that replaced it (QD-219)
+	collectedBy := last.Truncate(time.Minute).Add(userStore2CollectedMost)
+	for {
+		callback, result := connect.NewBlockingApiCallback[*sdk.SidecarHistory](ctx)
+		evs.History(self.journey.scratchId, userStore2ScratchPath, callback)
+		history := userStoreAwait(ctx, t, "read the scratch file's history", result)
+		if history == nil || !history.Ok || history.Versions == nil {
+			t.Fatalf("the phone shows no history of the scratch file: %+v", history)
+		}
+		states := map[int64]string{}
+		for i := range history.Versions.Len() {
+			if version := history.Versions.Get(i); want[version.Version] != "" {
+				states[version.Version] = version.State
+			}
+		}
+		if maps.Equal(states, want) {
+			break
+		}
+		if collectedBy.Before(time.Now()) {
+			t.Errorf("the phone shows the versions of the scratch file as %v, want %v", states, want)
+			break
+		}
+		select {
+		case <-look.C:
+		case <-ctx.Done():
+			t.Fatalf("the phone shows the versions of the scratch file as %v: %v", states, ctx.Err())
 		}
 	}
 	if file := userStoreAwaitPathVersion(ctx, t, evs, self.journey.scratchId, userStore2ScratchPath, newest.version); !bytes.Equal(file.Data, newest.body) {
@@ -671,6 +689,25 @@ func newUserStoreSmallDisk(t testing.TB) *userStoreSmallDisk {
 	}
 	userVariantCleanup(t, func() { os.RemoveAll(dir) })
 	return &userStoreSmallDisk{dir: dir}
+}
+
+// Moves the hooks git runs for a bare repository on the disk to the temp folder: the container's small volume runs no
+// program, where a person's disk does.
+func (self *userStoreSmallDisk) keepHooksOff(ctx context.Context, t testing.TB, bare *userStartReturnGit) {
+	t.Helper()
+	hooks, elsewhere := bare.run(ctx, t, "config", "core.hooksPath"), t.TempDir()
+	if !strings.HasPrefix(hooks, self.dir) {
+		t.Fatalf("the desktop's hooks are at %s, not on its disk %s", hooks, self.dir)
+	}
+	if err := os.CopyFS(elsewhere, os.DirFS(hooks)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(hooks); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, hooks); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Another program takes every byte left, until free.

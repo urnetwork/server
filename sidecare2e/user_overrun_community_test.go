@@ -16,6 +16,7 @@ import (
 	"github.com/urnetwork/server/computehost"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // Sam's network over the two sellers.
@@ -54,6 +55,11 @@ func runUserOvrSam(t *testing.T, name string, run func(ctx context.Context, sam 
 			return app
 		}
 		home := newUserVariantBase(t, settings)
+		// the NAS serves its network's store, and the socket service keeps such a listener's lease key in the lease itself
+		// (DESIGN D-SOCK-23)
+		if err := home.World.T3().Net().Capture().ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassRedis, "redis {sg_"); err != nil {
+			t.Fatal(err)
+		}
 		// two devices enroll and join by a terminal before the case begins
 		ctx, cancel := home.World.StepContext(t.Context(), settings.OpenTimeout+world.settings.Timeout)
 		defer cancel()
@@ -124,6 +130,16 @@ func (self *userOvrSam) checkQuestion(ctx context.Context, label, state string, 
 	}
 }
 
+// URnetwork's services hold none of texts, and no object of Sam's at all: his NAS has the network's store.
+func (self *userOvrSam) checkPrivacy(texts ...string) {
+	t := self.t
+	t.Helper()
+	stores := scanUserPayPrivacy(t, self.World, self.serviceLog, texts...)
+	if objects, keys, rows := stores.Counts(); objects != 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
+		t.Errorf("the scan read %d objects, %d Redis keys and %d rows, with errors %v, want no object of Sam's", objects, keys, rows, stores.Errors())
+	}
+}
+
 // Waits until every device of Sam's reads the policy his phone last saved, which stops the direct calls of providers.
 func (self *userOvrSam) follow(ctx context.Context, providers ...string) {
 	t := self.t
@@ -181,7 +197,7 @@ func TestE2eUserOvr3Community(t *testing.T) {
 		sam.phone.answer(ctx, "saygm", "keep")
 		sam.checkWakes(ctx, 2)
 		sam.checkQuestion(ctx, "after Sam's answer", "kept", false, 1)
-		checkUserPayPrivacy(t, sam.World, sam.serviceLog, task)
+		sam.checkPrivacy(task)
 	})
 }
 
@@ -220,6 +236,6 @@ func TestE2eUserOvr4Community(t *testing.T) {
 		sam.checkQuestion(ctx, "after Use again", "in_use", false, 1)
 		const back, backAnswer = "Run the tests again.", "Thirteen tests pass."
 		laptop.serves(ctx, tester, userOvrSaygmFlash, back, backAnswer)
-		checkUserPayPrivacy(t, sam.World, sam.serviceLog, task, refused, carry, carried, back, backAnswer)
+		sam.checkPrivacy(task, refused, carry, carried, back, backAnswer)
 	})
 }

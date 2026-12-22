@@ -72,7 +72,7 @@ type noticeDeferral struct {
 type noticeReleases struct {
 	*userTeeWorld
 	dana *userTeePerson
-	// agent asks for the TEE model, asking for machines with GPUs.
+	// Hers from the release that lists the TEE model: agent asks for it, asking for machines with GPUs.
 	agent  *userTeeAgent
 	asking *userTeeAgent
 	// How often the seller's machines were listed anew, whose chips nobody may have read before.
@@ -411,9 +411,11 @@ func (self *noticeReleases) deferrals() []*noticeDeferral {
 			// machines with sound GPUs, of which NVIDIA says nothing against
 			ready: func(context.Context) {},
 			offered: func(ctx context.Context) string {
-				dana.requireGpuRefused(ctx, self.asking, &userTeeGpuState{
-					name: self.listing("willing"), gpus: 1, asked: true, claims: []string{}, check: sidecar.AttestCheckGpu,
-				})
+				willing := &userTeeGpuState{name: self.listing("willing"), gpus: 1, asked: true, claims: []string{}, check: sidecar.AttestCheckGpu}
+				if self.held.Load() {
+					return self.teeReached(ctx, willing)
+				}
+				dana.requireGpuRefused(ctx, self.asking, willing)
 				return ""
 			},
 			words: regexp.MustCompile(`(?i)local GPU verifier`),
@@ -423,11 +425,11 @@ func (self *noticeReleases) deferrals() []*noticeDeferral {
 			// machines that pass every check, of a seller past its gate
 			ready: func(context.Context) {},
 			offered: func(ctx context.Context) string {
-				self.listGpuMachines(&userTeeGpuState{name: self.listing("plain")})
+				plain := &userTeeGpuState{name: self.listing("plain")}
 				if self.held.Load() {
-					self.agent.requireRefused(ctx, "File the harbor's lease.", sidecar.InferErrorModelRefused, "the broker serves no TEE call here: not_built")
-					return ""
+					return self.teeReached(ctx, plain)
 				}
+				self.listGpuMachines(plain)
 				self.agent.requireServed(ctx, "Juniper canary: file the harbor's lease.", "Maple canary: filed.", userTeeRegion)
 				return userTeeModel
 			},
@@ -437,6 +439,39 @@ func (self *noticeReleases) deferrals() []*noticeDeferral {
 			},
 		},
 	}
+}
+
+// What a person gets of a TEE from a release whose broker leaves that half out, with state's machines ready at the
+// seller: empty when no model on one is listed, none can be named, and nobody asks a machine or NVIDIA anything.
+func (self *noticeReleases) teeReached(ctx context.Context, state *userTeeGpuState) string {
+	t, dana, service := self.t, self.dana, self.seller.service
+	t.Helper()
+	self.listGpuMachines(state)
+	calls, requests := self.sentCounts()
+	reads, asked := len(service.EvidenceReads()), len(self.seller.evidence.NrasCalls())
+	gave := []string{}
+	// her device reads the broker's list anew, so an old copy hides nothing
+	dana.awaitCatalog(ctx)
+	if entry := userTeepEntry(dana.urListing(ctx), userTeeModel); entry != nil {
+		gave = append(gave, fmt.Sprintf("ur models lists %+v", entry))
+	}
+	spec, err := json.Marshal(map[string]string{"name": "harbor", "model": userTeeModel})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, err := dana.view.NewAgent(string(spec)); err == nil || !strings.Contains(err.Error(), sidecar.ErrInferModelUnknown.Error()) {
+		gave = append(gave, fmt.Sprintf("the app started the agent %q on %s: %v", id, userTeeModel, err))
+	}
+	if said, done := self.ur(ctx, "infer", "--model="+userTeeModel, "File the harbor's lease."); done || !strings.Contains(said, string(sidecar.InferErrorModelRefused)) {
+		gave = append(gave, fmt.Sprintf("ur infer, done %t: %s", done, said))
+	}
+	if nextCalls, nextRequests := self.sentCounts(); nextCalls != calls || nextRequests != requests {
+		gave = append(gave, fmt.Sprintf("%d sealed requests and %d calls", nextRequests-requests, nextCalls-calls))
+	}
+	if nextReads, nextAsked := len(service.EvidenceReads()), len(self.seller.evidence.NrasCalls()); nextReads != reads || nextAsked != asked {
+		gave = append(gave, fmt.Sprintf("%d reads of the machines' evidence and %d questions to NVIDIA", nextReads-reads, nextAsked-asked))
+	}
+	return strings.Join(gave, "; ")
 }
 
 // Asks the release for every deferred piece and answers those it offers. Her catalog stays what it was, whatever is ready.
@@ -556,8 +591,11 @@ func TestE2eUserNotice1(t *testing.T) {
 	held.Store(true)
 	runUserTeeCaseOf(t, "NOTICE-1", &userTeeWorldArgs{
 		Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, SharedClock: true, GpuModel: "h100", Evidence: evidence, LocalModel: true,
-		// a gate's result is read at the next question, not within half a minute of it
-		Broker: func(settings *computeservice.ComputeEngineSettings) { settings.Providers.StatusMaxAge = 0 },
+		// a gate's result, a policy and a list are read at the next question, not within minutes of it
+		Broker: func(settings *computeservice.ComputeEngineSettings) {
+			settings.Providers.StatusMaxAge, settings.Broker.CatalogCacheMaxAge = 0, 0
+		},
+		Infer: func(settings *sidecar.InferSettings) { settings.RemoteCatalogMaxAge = time.Second },
 		Harness: func(settings *sidecar.HarnessSettings) {
 			settings.SessionClaimDuration, settings.SessionClaimMaxDuration = 48*time.Hour, 48*time.Hour
 			settings.SessionClaimRenewAfter = 16 * time.Hour
@@ -597,8 +635,6 @@ func TestE2eUserNotice1(t *testing.T) {
 			t.Fatal(err)
 		}
 		releases.dana, releases.programs = dana, filepath.Join(dana.cli.home, "programs")
-		releases.agent = dana.newAgent("harbor", userTeeModel, sidecar.HarnessHedgeOff)
-		releases.asking = dana.newAgent("asking", userTeeModel, sidecar.HarnessHedgeOff)
 		deferrals := releases.deferrals()
 
 		// Step 1: version 1 offers none of it, however ready it is.
@@ -614,6 +650,9 @@ func TestE2eUserNotice1(t *testing.T) {
 		releases.install(noticeManifest(world.local, true))
 		held.Store(false)
 		releases.restartBroker(ctx)
+		dana.awaitListed(ctx, userTeeModel, true)
+		releases.agent = dana.newAgent("harbor", userTeeModel, sidecar.HarnessHedgeOff)
+		releases.asking = dana.newAgent("asking", userTeeModel, sidecar.HarnessHedgeOff)
 		db, err := world.env.Db()
 		if err != nil {
 			t.Fatal(err)

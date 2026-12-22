@@ -592,33 +592,53 @@ func requireUserPlanSpend(t testing.TB, ctx context.Context, terminal *userGatew
 			t.Fatalf("%s reads no model call of %s. %s", device.Name, one.Name, device.recorded(vault, append(others, device)...))
 		}
 	}
-	want := sidecar.PlanUsageCount{}
+	// a row for each model of the plan, in the order of their names
+	want := []*sidecar.PlanUsage{}
 	for _, call := range calls {
-		if call.Route == sidecar.RecordModelCallRoutePlan {
-			want.Calls++
-			want.Tokens += call.InputTokens + call.OutputTokens
-			if call.ReportedMicroUsd != 0 || call.Provider != sidecar.PlanIdChatGpt || call.Exit != string(sidecar.ModelEgressDevice) {
-				t.Fatalf("a plan's recorded call: %+v", call)
-			}
+		if call.Route != sidecar.RecordModelCallRoutePlan {
+			continue
+		}
+		if call.ReportedMicroUsd != 0 || call.Provider != sidecar.PlanIdChatGpt || call.Exit != string(sidecar.ModelEgressDevice) {
+			t.Fatalf("a plan's recorded call: %+v", call)
+		}
+		index, listed := slices.BinarySearchFunc(want, call.Model, func(usage *sidecar.PlanUsage, model string) int { return strings.Compare(usage.Model, model) })
+		if !listed {
+			want = slices.Insert(want, index, &sidecar.PlanUsage{Plan: sidecar.PlanIdChatGpt, Model: call.Model})
+		}
+		want[index].AllTime.Calls++
+		want[index].AllTime.Tokens += call.InputTokens + call.OutputTokens
+		want[index].SevenDays = want[index].AllTime
+	}
+	told := []string{}
+	for _, usage := range want {
+		told = append(told, fmt.Sprintf("%+v", *usage))
+		if usage.AllTime.Tokens == 0 {
+			t.Fatalf("the record holds %+v of the plan", *usage)
 		}
 	}
-	if want.Calls == 0 || want.Tokens == 0 {
-		t.Fatalf("the record holds %+v of the plan", want)
+	if len(want) == 0 {
+		t.Fatal("the record holds no call of the plan")
 	}
 	view := &sidecar.ComputeSpendView{}
 	raw := terminal.planRun(t, ctx, "compute", "spend", "--json")
 	if err := json.Unmarshal([]byte(raw), view); err != nil {
 		t.Fatalf("ur compute spend: %v\n%s", err, raw)
 	}
-	if len(view.Plans) != 1 || view.Plans[0].Plan != sidecar.PlanIdChatGpt || view.Plans[0].AllTime != want || view.Plans[0].SevenDays != want ||
+	if !slices.EqualFunc(view.Plans, want, func(shown, want *sidecar.PlanUsage) bool { return shown != nil && *shown == *want }) ||
 		view.AllTotal.AmountNanoUsd != 0 || view.AllTotal.Count != 0 || view.HeldNanoUsd != 0 {
-		t.Fatalf("the spend view, want %+v of the plan and no charge:\n%s", want, raw)
+		t.Fatalf("the spend view, want %v of the plan and no charge:\n%s", told, raw)
 	}
 	screen := terminal.planRun(t, ctx, "compute", "spend")
 	_, personal, found := strings.Cut(screen, "Personal plans, included in your subscription\n")
-	line, _, _ := strings.Cut(personal, "\n")
-	if !found || strings.Contains(line, "$") || !strings.Contains(line, fmt.Sprintf("%d calls, %d tokens", want.Calls, want.Tokens)) {
+	if !found {
 		t.Fatalf("the spend screen:\n%s", screen)
+	}
+	for _, usage := range want {
+		var line string
+		line, personal, _ = strings.Cut(personal, "\n")
+		if strings.Contains(line, "$") || !strings.Contains(line, usage.Model) || !strings.Contains(line, fmt.Sprintf("%d calls, %d tokens", usage.AllTime.Calls, usage.AllTime.Tokens)) {
+			t.Fatalf("the spend screen says %q of %+v:\n%s", line, *usage, screen)
+		}
 	}
 }
 

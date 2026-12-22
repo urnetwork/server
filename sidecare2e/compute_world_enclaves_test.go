@@ -548,7 +548,8 @@ type enclaveRoom struct {
 	stateLock sync.Mutex
 	status    string
 	deletes   int
-	// Whether the guest had ended before the provider was first asked to delete its room.
+	// When the provider was first asked to delete the room, and whether its guest had ended before.
+	deletedAt  time.Time
 	endedFirst bool
 	// The loopback address of the room's SSH server, empty while none serves.
 	sshAddress string
@@ -777,6 +778,7 @@ func (self *enclaveRoom) delete() {
 		defer self.stateLock.Unlock()
 		self.deletes += 1
 		if self.deletes == 1 {
+			self.deletedAt = time.Now()
 			select {
 			case <-self.done:
 				self.endedFirst = true

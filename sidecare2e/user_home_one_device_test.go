@@ -139,7 +139,12 @@ func turnOnHomeMail(ctx context.Context, t testing.TB, world *userVariantWorld, 
 	if words := terminal.Finish(); !strings.Contains(words, "mail is on for the network") {
 		t.Fatalf("ur mail enable does not say mail is on: %q", words)
 	}
-	status := ""
+	status, receiving := "", false
+	defer func() {
+		if !receiving {
+			logUserStartSelectionHang(t, native.s5NativeUr)
+		}
+	}()
 	userRecoveryWait(ctx, t, "the "+native.Name+" to receive mail", func() (bool, error) {
 		shown, err := native.run(ctx, "mail", "status")
 		if status = shown; err != nil {
@@ -147,6 +152,7 @@ func turnOnHomeMail(ctx context.Context, t testing.TB, world *userVariantWorld, 
 		}
 		return strings.Contains(shown, "mail:       on") && strings.Contains(shown, "receiver:   receiving"), fmt.Errorf("ur mail status shows %q", status)
 	})
+	receiving = true
 	domain := inst7Label(ctx, t, world) + "." + strings.TrimSuffix(world.World.HostsSettings().DnsRoot, ".")
 	records, err := world.World.AwaitMailDns(ctx, domain, nil, nil)
 	if err != nil {
