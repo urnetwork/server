@@ -366,7 +366,7 @@ func TestE2eUserPick17Enclave(t *testing.T) {
 		answer  = "Nine crates, says build1."
 		allowed = "local-gemma-4-26b-*"
 	)
-	qualification := readUserToolQualification(t, "PICK-17")
+	qualification := readUserToolQualification(t, "PICK-17", "hosted")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Measured = "dana-pick17", newUserTeeEnclaves(t)
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
