@@ -543,6 +543,7 @@ func (self *safeDesk) installCheck(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 	t.Cleanup(web.Close)
+	web.AddSite(&computetest.FakeWebSite{Name: safeDeskModelHost, Answers: [][]netip.Addr{{netip.MustParseAddr("203.0.113.70")}}})
 	client := web.HttpClient()
 	t.Cleanup(client.CloseIdleConnections)
 	pin := func(name string, data []byte) *sidecar.SafetyManifestFile {
