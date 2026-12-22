@@ -341,11 +341,12 @@ def main():
     elif TOOL == "pytest":
         suite(r"^def test_\w+", ".py", option("--junitxml"))
     elif TOOL == "StrykerJS":
-        # a default no test asks for: its mutant lives. It mutates only the lines it is given, "file:first-last"
+        # a default no test asks for: its mutant lives. It mutates the lines --mutate names, or the whole repository
+        wanted = [part.rpartition(":") for part in option("--mutate").split(",") if part]
+        wanted = {(name, number) for name, _, lines in wanted for number in range(int(lines.split("-")[0]), int(lines.split("-")[1]) + 1)}
         found, lived = {}, 0
-        spans = [re.match(r"(.+):(\d+)-(\d+)$", span) for span in option("--mutate").split(",") if span]
         for name, number, match in matches([(name, lines) for name, lines in sources(".ts") if not name.endswith(".test.ts")], r"(\?\? \d+|return (?!.*\?\? \d))"):
-            if spans and not any(span[1] == name and int(span[2]) <= number <= int(span[3]) for span in spans):
+            if wanted and (name, number) not in wanted:
                 continue
             alive = match[1].startswith("??")
             lived += alive

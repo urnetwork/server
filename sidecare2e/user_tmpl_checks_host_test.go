@@ -115,6 +115,8 @@ type tmplChecksHost struct {
 	// What the worker measures of a finished attempt, and the tests of it that fail on the base. Nil measures nothing.
 	finish  func(ctx context.Context, run *tmplChecksChecker, base, candidate map[string]string) (sidecar.ProgramTemplateFinishEvidence, error)
 	witness func(ctx context.Context, run *tmplChecksChecker, base, candidate map[string]string) (map[string]bool, error)
+	// The enclave's last evaluation of a rule. Nil is none.
+	report func(sidecar.ProgramTemplateReadScope) *sidecar.ProgramTemplateReportEvidence
 
 	// How the model is served, for a release that measured it so, under stateLock. The zero value is no measured way.
 	cell sidecar.ProgramTemplateCell
@@ -349,6 +351,14 @@ func (self *tmplChecksProvider) ReadTemplateChecks(ctx context.Context, scope si
 		break
 	}
 	return evidence, ctx.Err()
+}
+
+// See sidecar.ProgramTemplateReportReader.
+func (self *tmplChecksProvider) ReadTemplateReport(ctx context.Context, scope sidecar.ProgramTemplateReadScope) (*sidecar.ProgramTemplateReportEvidence, error) {
+	if self.host.report == nil {
+		return nil, sidecar.ErrProgramTemplateUnavailable
+	}
+	return self.host.report(scope), ctx.Err()
 }
 
 // One checkout in the enclave, and the tools it fetched. The product uses it serially.

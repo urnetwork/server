@@ -146,7 +146,7 @@ func TestE2eUserTmpl6Notes(t *testing.T) {
 		qualification.checkpoint(t, world.World)
 
 		// a surviving mutant is a note on Cleo's change, whose check passes, until the team writes the line its install named
-		const settings, hold, advisory = ".ur/mutation/env", "UR_HOLD=1", "It holds nothing until you set it to."
+		const settings, hold = ".ur/mutation/env", "UR_HOLD=1"
 		world.install(ctx, t, "mutation", repository)
 		if pulls := world.host.opened(); len(pulls) != 3 || !strings.Contains(pulls[2].Body, "until you add the line `"+hold+"` to `"+settings+"`") {
 			t.Fatalf("mutation testing's pull request, one of %d, does not say how to make it hold", len(pulls))
@@ -157,9 +157,8 @@ func TestE2eUserTmpl6Notes(t *testing.T) {
 		}
 		pull = weak("Default a count", "atLeast")
 		jobs = world.pullJobs(ctx, t, pull)
-		notes = tmplChecksNotes(jobs["ur-mutation"])
-		if jobs["ur-mutation"].Conclusion != computetest.FakeGitCiSuccess || len(notes) == 0 || !strings.HasSuffix(notes[len(notes)-1], " StrykerJS: It found something. "+advisory) ||
-			slices.ContainsFunc(notes, func(note string) bool { return !strings.HasPrefix(note, "notice ") }) {
+		if notes := tmplChecksNotes(jobs["ur-mutation"]); jobs["ur-mutation"].Conclusion != computetest.FakeGitCiSuccess || !slices.Equal(notes, []string{
+			"notice src/cart.ts:12 StrykerJS: No test sees this change: LogicalOperator", "notice :0 StrykerJS: It found something. It holds nothing until you set it to."}) {
 			t.Fatalf("a surviving mutant on Cleo's change: %s with %q", jobs["ur-mutation"].Conclusion, notes)
 		}
 		world.merge(ctx, t, repository, pull.Number, tmplChecksCleo)
@@ -167,7 +166,7 @@ func TestE2eUserTmpl6Notes(t *testing.T) {
 		world.pullJobs(ctx, t, pull)
 		world.merge(ctx, t, repository, pull.Number, tmplChecksCleo)
 		job := world.pullJobs(ctx, t, weak("Default another count", "atMost"))["ur-mutation"]
-		if notes := tmplChecksNotes(job); job.Conclusion != computetest.FakeGitCiFailure || slices.ContainsFunc(notes, func(note string) bool { return strings.Contains(note, advisory) }) {
+		if notes := tmplChecksNotes(job); job.Conclusion != computetest.FakeGitCiFailure || !slices.Equal(notes, []string{"notice src/cart.ts:17 StrykerJS: No test sees this change: LogicalOperator"}) {
 			t.Fatalf("a surviving mutant once the team holds it: %s with %q", job.Conclusion, notes)
 		}
 
