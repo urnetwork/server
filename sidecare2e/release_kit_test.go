@@ -362,7 +362,7 @@ func TestE2eReleaseKitServesARegistryToNpm(t *testing.T) {
 				}
 			})
 		}
-		result, err := on.Run(t.Context(), &computer.Command{Argv: []string{"npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"}, Dir: on.Home() + "/tools"})
+		result, err := on.Run(t.Context(), &computer.Command{Argv: []string{"npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--fetch-retries=0", "--loglevel=error"}, Dir: on.Home() + "/tools"})
 		if err != nil {
 			t.Fatal(err)
 		}
