@@ -183,6 +183,8 @@ func userFindRgSearches() [][]string {
 		{"-v", "-n", "-g", "docs/mixed.md", "parse_table"}, {"-m", "1", "-n", "parse_logged"}, {"-e", "parse_owner", "-e", "parse_wide", "-n"},
 		{"-n", "parse_wide"}, {"-n", "parse_binary"}, {"-n", "parse_crlf"}, {"-n", "without an end$"}, {"--files", "-g", "docs/**"}, {"--files", "-t", "rust", "-g", "src/rs/0*/**"},
 		{"-n", "no such word anywhere"},
+		{"--json", "-g", "docs/**", "parse_"}, {"--json", "-C", "1", "-n", "parse_quiet"}, {"--json", "-U", `fn\s+parse_spread`}, {"--json", "-N", "-o", "解析"},
+		{"--json", "-m", "1", "parse_logged"}, {"--json", "-v", "-g", "docs/mixed.md", "parse_table"}, {"--json", "no such word anywhere"},
 	}
 }
 
@@ -371,7 +373,7 @@ func (self *userFind3Journey) searchOutside(ctx context.Context, t testing.TB) {
 	t.Helper()
 	session, end := openUserBot3LaptopMcp(ctx, t, self.Laptop.s5NativeUr)
 	defer end()
-	for _, args := range [][]string{{"-n", userFindFnPattern}, {"-l", "parse_"}, {"-C", "2", "-n", "parse_quiet"}, {"-n", "no such word anywhere"}} {
+	for _, args := range [][]string{{"-n", userFindFnPattern}, {"-l", "parse_"}, {"-C", "2", "-n", "parse_quiet"}, {"--json", "parse_quiet"}, {"-n", "no such word anywhere"}} {
 		want := self.ripgrep(ctx, t, args...)
 		output, err := self.Laptop.command(ctx, slices.Concat([]string{"rg"}, args, []string{self.core.url})...).Output()
 		status := 0
@@ -381,12 +383,12 @@ func (self *userFind3Journey) searchOutside(ctx context.Context, t testing.TB) {
 		} else if err != nil {
 			t.Fatal(err)
 		}
-		if printed, found := strings.CutSuffix(want, userFindNoMatch); string(output) != printed || (status == 1) != found || 1 < status {
+		if printed, found := strings.CutSuffix(want, userFindNoMatch); userFindUntimedText(string(output)) != printed || (status == 1) != found || 1 < status {
 			t.Fatalf("ur rg %q printed\n%.2000s\nand ended with %d, wanted\n%.2000s", args, output, status, want)
 		}
 		var answered sidecar.RgResult
 		readUserRecordMcp(ctx, t, session, "evs_rg", map[string]any{"args": append(slices.Clone(args), self.core.url)}, &answered)
-		if printed, found := strings.CutSuffix(want, userFindNoMatch); answered.Text != printed || (answered.ExitCode == 1) != found {
+		if printed, found := strings.CutSuffix(want, userFindNoMatch); userFindUntimedText(answered.Text) != printed || (answered.ExitCode == 1) != found {
 			t.Fatalf("evs_rg %q answered %d and\n%.2000s\nwanted\n%.2000s", args, answered.ExitCode, answered.Text, want)
 		}
 	}

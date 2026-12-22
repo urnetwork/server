@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -283,7 +284,49 @@ func userFindGit(args ...string) *userFindCall {
 	return &userFindCall{name: sidecar.HarnessToolGit, writes: true, args: map[string]any{"args": append([]string{"-C", userBot1CloneDir}, args...)}}
 }
 
-// What ur rg printed, apart from the Harness's own lines.
+// The timings in --json's end and summary lines, which no two searches share.
+var userFindJsonTiming = regexp.MustCompile(`"(?:nanos|secs)":[0-9]+|"human":"[0-9.]+s"`)
+
+// A line of rg's output, with a mark in place of each timing where it is one of --json's.
+func userFindUntimed(line string) string {
+	if !strings.HasPrefix(line, `{"type":"end",`) && !strings.HasPrefix(line, `{"data":{"elapsed_total":`) {
+		return line
+	}
+	return userFindJsonTiming.ReplaceAllString(line, "timing")
+}
+
+// The same for a whole output.
+func userFindUntimedText(text string) string {
+	untimed := strings.Builder{}
+	for line := range strings.Lines(text) {
+		untimed.WriteString(userFindUntimed(line))
+	}
+	return untimed.String()
+}
+
+var userFindJsonPrinted = regexp.MustCompile(`"bytes_printed":[0-9]+`)
+
+// ripgrep's --json as it prints it over files whose names are longer or shorter: it counts the bytes of what it
+// printed for each file, and of all files.
+func userFindRenamedJson(text string) string {
+	printed, all := 0, 0
+	renamed := strings.Builder{}
+	for line := range strings.Lines(text) {
+		switch {
+		case strings.HasPrefix(line, `{"type":"end",`):
+			line = userFindJsonPrinted.ReplaceAllString(line, fmt.Sprintf(`"bytes_printed":%d`, printed))
+			printed, all = 0, all+printed
+		case strings.HasPrefix(line, `{"data":{"elapsed_total":`):
+			line = userFindJsonPrinted.ReplaceAllString(line, fmt.Sprintf(`"bytes_printed":%d`, all))
+		default:
+			printed += len(line)
+		}
+		renamed.WriteString(userFindUntimed(line))
+	}
+	return renamed.String()
+}
+
+// What ur rg printed, apart from the Harness's own lines and --json's timings.
 func userFindRgText(call *userToolCall) (string, []string) {
 	text, notices := strings.Builder{}, []string{}
 	for line := range strings.Lines(call.text) {
@@ -291,7 +334,7 @@ func userFindRgText(call *userToolCall) (string, []string) {
 			notices = append(notices, strings.TrimSpace(line))
 			continue
 		}
-		text.WriteString(line)
+		text.WriteString(userFindUntimed(line))
 	}
 	return text.String(), notices
 }
@@ -435,6 +478,9 @@ func userFindRipgrep(ctx context.Context, t testing.TB, dir string, url string, 
 	command.Stdout, command.Stderr = &output, &errorOutput
 	err := command.Run()
 	text := strings.ReplaceAll(output.String(), dir, url)
+	if slices.Contains(args, "--json") {
+		text = userFindRenamedJson(text)
+	}
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
