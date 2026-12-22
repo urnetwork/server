@@ -670,9 +670,9 @@ func parWritersTaint(ctx context.Context, t testing.TB, stack *parStack, repo *p
 	}
 	defer closeOutside()
 	note := stack.canary("PAR-7 outside note")
-	readUserRecordMcp(ctx, t, outside, sidecar.AgentToolSend, map[string]any{"to": child.name, "subject": "The source", "body": note}, new(map[string]any))
+	stack.tell(ctx, t, outside, child.name, note)
 	run.write(ctx, t)
-	if !strings.Contains(parToolResult(t, parLastRequest(t, child.model), "read-inbox"), note) || !child.agent.Run().Tainted() {
+	if parCountIn(parLastRequest(t, child.model), note) != 1 || !child.agent.Run().Tainted() {
 		t.Fatal("the outside agent's message did not reach and taint the child")
 	}
 	if run.lead.Run().Tainted() {

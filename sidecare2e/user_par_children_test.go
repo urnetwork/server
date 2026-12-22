@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -585,17 +586,8 @@ func parChildrenTrust(ctx context.Context, t testing.TB, stack *parStack) {
 		t.Fatal(err)
 	}
 	defer closeOutside()
-	// the note comes to an agent at work by itself, so it is queued for the reader before the reader's held turn goes on
-	tell := func(name, note string) {
-		readUserRecordMcp(ctx, t, outside, sidecar.AgentToolSend, map[string]any{"to": name, "subject": "A note", "body": note}, new(map[string]any))
-		stack.events.await(ctx, t, "the outside note in "+name+"'s queue", stack.child(t, name).Id(), 1, func(event *sidecar.HarnessEvent) bool {
-			steering := []string{}
-			return event.Type == sidecar.HarnessEventQueueUpdate && event.Decode("steering", &steering) &&
-				slices.ContainsFunc(steering, func(text string) bool { return strings.Contains(text, note) })
-		})
-	}
-	tell("counter", countNote)
-	tell("visitor", visitNote)
+	stack.tell(ctx, t, outside, "counter", countNote)
+	stack.tell(ctx, t, outside, "visitor", visitNote)
 	countHeld.Release()
 	stack.events.await(ctx, t, "the lead's answer to the count", agent.Id(), 1, parSaid("The count is in."))
 	if parCountIn(parLastRequest(t, counter), countNote) != 1 || !stack.child(t, "counter").Run().Tainted() {
@@ -628,6 +620,18 @@ func parChildrenTrust(ctx context.Context, t testing.TB, stack *parStack) {
 	for _, name := range []string{"handbook", "clerk", "counter", "visitor"} {
 		stack.closeAgent(t, name)
 	}
+}
+
+// Sends an open child, held in the middle of its turn, a note from an agent outside the Harness. It comes to an agent
+// at work by itself, so it is in the child's queue before the held turn goes on.
+func (self *parStack) tell(ctx context.Context, t testing.TB, outside *mcpclient.ClientSession, name, note string) {
+	t.Helper()
+	readUserRecordMcp(ctx, t, outside, sidecar.AgentToolSend, map[string]any{"to": name, "subject": "A note", "body": note}, new(map[string]any))
+	self.events.await(ctx, t, "the outside note in "+name+"'s queue", self.child(t, name).Id(), 1, func(event *sidecar.HarnessEvent) bool {
+		steering := []string{}
+		return event.Type == sidecar.HarnessEventQueueUpdate && event.Decode("steering", &steering) &&
+			slices.ContainsFunc(steering, func(text string) bool { return strings.Contains(text, note) })
+	})
 }
 
 // The clerk's change waits on Dana's phone under the clerk's own run, and runs once she approves it there.
