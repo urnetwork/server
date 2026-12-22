@@ -51,6 +51,9 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 		`client_reliability_stats\.[0-9]+\.[0-9]+`)
 	earlier("model/network_client_location_model.go: the places providers are in, and the scored providers of each",
 		`location_directory_v2|\{cs_[01]_[a-z]_`+caseRedisId+`_`+caseRedisId+`\}[acfms]_[lg](_[0-9a-z]+)*`)
+	earlier("model/egress_index.go and model/network_client_score_capability.go: the providers a search leaves out, by shard, and "+
+		"those that can do each thing a search asks for",
+		`\{provider_(hard_exclusions(:[0-9]+:[0-9]+)?|capability_(dualstack|tcp)|post_quantum_positive|modern)\}`)
 	earlier("model/search_provider_stats_model.go: how often each provider came up in an hour's searches", `search_provider_match(\.[0-9]+|_periods)`)
 	earlier("model/network_client_resident_model.go: a client's resident", `ncr_`+caseRedisId)
 	earlier("model/subscription_model.go: a network's plan and balances",
@@ -64,6 +67,7 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	earlier("model/client_close_model.go: a client removed, or asked to close its contracts", `\{`+caseRedisId+`\}c_(removed|close)`)
 	earlier("model/provider_liveness_lease.go: when each provider was last heard, and the processes that write it",
 		`\{provider_live(:[0-9]{2}|_writers:2)\}`)
+	earlier("model/egress_index.go: the providers no search may answer, whole and by shard", `\{provider_hard_exclusions(:[0-9]+:[0-9]+)?\}(:generation)?`)
 	earlier("model/clock_model.go: the bytes the whole platform has carried", `clock\.transfer_byte_count\.block_[0-9]+`)
 	earlier("model/network_create_source_limit.go: networks created from a source network, by its keyed hash, and from an ASN",
 		`\{ncsrc_(`+caseRedisHash+`|asn_[0-9]+)\}w[0-9]+_[0-9]+`)

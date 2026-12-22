@@ -95,6 +95,19 @@ func installUserCache8Codex(t testing.TB, ctx context.Context, cli *userGatewayC
 	(&userGateDesk{t: t, ctx: ctx, cli: cli}).installGateway("codex")
 }
 
+// Gives the close what ur's status shows on device, which must name each of harnesses.
+func showUserCache8Status(t testing.TB, ctx context.Context, closing *caseClose, cli *userGatewayCli, device string, harnesses ...string) {
+	t.Helper()
+	output, err := cli.command(ctx, cli.executable, "gateway", "status", "--json").Output()
+	if err != nil {
+		t.Fatalf("ur gateway status: %v", err)
+	}
+	const what = "ur gateway status"
+	closing.Screens().Showed(device, what, string(output))
+	closing.Screens().Says(device, what, harnesses...)
+}
+
+// Starts Codex on its installed profile, in the conversation session.
 func startUserCache8Codex(t testing.TB, ctx context.Context, cli *userGatewayCli, transcript *conformance.Transcript, session string) *userCache8Codex {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "codex")
@@ -172,6 +185,7 @@ func (self *userCache8Codex) end(t testing.TB) {
 func TestE2eUserCache8Direct(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readUserCacheStockRun(t, "CACHE-8")
+	closing := newUserCacheClose(t, stock)
 	transcript := userCache8Transcript(t)
 	keyed := func(cache *protocol.InferCatalogCache) *protocol.InferCatalogCache {
 		cache.RoutingKey = protocol.InferCatalogCacheRoutingKey_INFER_CATALOG_CACHE_ROUTING_KEY_PROMPT_CACHE_KEY
@@ -185,7 +199,7 @@ func TestE2eUserCache8Direct(t *testing.T) {
 		return &computetest.FakeInferenceTurn{Deltas: []string{"The step is done."}, Usage: &computetest.FakeInferenceUsage{OutputTokens: 8}}
 	}
 	executable := buildUserGatewayUr(t)
-	runUserCacheFormsCase(t, userCacheFormsOptions(models, respond), time.Time{}, func(ctx context.Context, world *directComputeWorld) {
+	runUserCacheFormsCase(t, newUserCacheFormsSeller(models, respond), time.Time{}, func(ctx context.Context, world *userCacheFormsWorld) {
 		t := world.t
 		// by run and model
 		keys := map[string]string{}
@@ -217,8 +231,10 @@ func TestE2eUserCache8Direct(t *testing.T) {
 			}
 			keys[run] = key
 		}
+		people, billed := []*userCacheFormsDevice{}, map[*userCacheFormsDevice][]*computetest.FakeInferenceCall{}
 		for _, name := range []string{"dana", "bo"} {
-			device := newUserCacheFormsDevice(t, ctx, world, name+"-cache-key")
+			device, earlier := newUserCacheFormsDevice(t, ctx, world, name+"-cache-key"), len(world.provider.Calls())
+			people = append(people, device)
 			cli := newUserGatewayCli(t, ctx, executable, device.device.Sidecar(), device.Router)
 			installUserCache8Codex(t, ctx, cli, newer.name())
 			// a conversation each: a process that names an earlier one's session carries on its run
@@ -226,12 +242,19 @@ func TestE2eUserCache8Direct(t *testing.T) {
 				name + "'s first":  "3f6ab3ac-84d2-4f05-a511-000000000082",
 				name + "'s second": "3f6ab3ac-84d2-4f05-a511-000000000083",
 			} {
+				stock.at(uint64(len(keys)), 4, func() { world.cut(ctx, run+" run", people...) })
 				codex := startUserCache8Codex(t, ctx, cli, transcript, session)
 				for _, model := range []*userCacheFormsModel{older, newer, older, newer} {
 					check(run, model, codex.call(t, ctx, model.name()), session)
 				}
 				codex.end(t)
 			}
+			showUserCache8Status(t, ctx, closing, cli, name, "codex")
+			billed[device] = world.provider.Calls()[earlier:]
+			if len(billed[device]) != 8 {
+				t.Fatalf("%s's two runs made %d calls", name, len(billed[device]))
+			}
+			device.requireRecord(t, ctx, len(billed[device]))
 		}
 		distinct := map[string]bool{}
 		for _, key := range keys {
@@ -243,8 +266,11 @@ func TestE2eUserCache8Direct(t *testing.T) {
 		if refused := world.provider.Refusals(); len(refused) != 0 {
 			t.Fatalf("the seller refused %d requests, the first %+v", len(refused), refused[0])
 		}
-		requireUserDirectCalls(t, world, 16)
-		stock.finish()
+		world.checkCharges(ctx, billed)
+		const reason = "Codex's own terminal alone shows its conversation, and the stand-in for it has none"
+		world.requirePrivate(closing, map[string]string{"a head": "Read the fixture's notes in order", "a prompt": "Go on with step", "an answer": "The step is done."},
+			map[string]string{"a head": reason, "a prompt": reason, "an answer": reason})
+		closing.finish(ctx, t)
+		stock.finish(t)
 	})
-	stock.report(t)
 }

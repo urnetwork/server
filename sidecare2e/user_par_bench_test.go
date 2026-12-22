@@ -525,8 +525,9 @@ func newPar16Host(t testing.TB, ctx context.Context, style par16Style, profile h
 	return newPar16HostIn(t, ctx, style, profile, &par16Container{}, on, off)
 }
 
-// The same with the container its enclave agents work in.
-func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile harnessbench.Profile, container sidecar.HarnessContainer, on, off *sidecar.InferManifestModel) *par16Host {
+// The same with the container its enclave agents work in, and the tools a bench has of its own or in place of the
+// release's.
+func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile harnessbench.Profile, container sidecar.HarnessContainer, on, off *sidecar.InferManifestModel, tools ...*sidecar.HarnessToolSpec) *par16Host {
 	t.Helper()
 	clock := sidecar.RealClock{}
 	host := &par16Host{t: t, style: style, profile: profile, parent: t.TempDir(), events: make(chan *sidecar.HarnessEvent, 4096), running: map[string]time.Time{}}
@@ -623,7 +624,7 @@ func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile
 	args := &sidecar.HarnessArgs{
 		Settings: harnessSettings, Router: router, Journal: sources.Journal, Runs: runs, Skill: par16Skill{}, Clock: clock,
 		Gate: host.person, Approvals: host.person, WorkspaceParent: host.parent,
-		Tools: sidecar.HarnessToolSpecsForTest(
+		Tools: sidecar.HarnessToolSpecsForTest(append(tools,
 			&sidecar.HarnessToolSpec{Name: par16SendTool, Profiles: []sidecar.HarnessProfile{sidecar.HarnessProfileLocal, sidecar.HarnessProfileEnclave},
 				New: func(*sidecar.Harness) (sidecar.HarnessTool, error) {
 					return &par16Send{par16Tool{name: par16SendTool, host: host}}, nil
@@ -631,7 +632,7 @@ func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile
 			&sidecar.HarnessToolSpec{Name: par16BuildTool, Profiles: []sidecar.HarnessProfile{sidecar.HarnessProfileLocal, sidecar.HarnessProfileEnclave},
 				New: func(*sidecar.Harness) (sidecar.HarnessTool, error) {
 					return &par16Tool{name: par16BuildTool, host: host}, nil
-				}}),
+				}})...),
 		TurnHooks: map[string]sidecar.HarnessTurnHook{},
 		Observer: func(agentId sidecar.Id, event *sidecar.HarnessEvent) {
 			sources.Observer(agentId, event)

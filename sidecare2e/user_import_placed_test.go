@@ -151,7 +151,7 @@ func TestE2eUserImp17(t *testing.T) {
 	closing := newCaseClose(t, "IMP-17", nil)
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
-		world.public.expectWindowEnds(closing, userImportWindowCount)
+		world.public.expectImportWindows(closing)
 		const first, second = "skills/a-lint/SKILL.md", "skills/b-lint/SKILL.md"
 		image := map[string]string{"browse": "The image's browse.\n", "review": "The image's review.\n"}
 		world.ships(image)
@@ -188,7 +188,7 @@ func TestE2eUserImp16(t *testing.T) {
 	closing := newCaseClose(t, "IMP-16", nil)
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
-		world.public.expectWindowEnds(closing, userImportWindowCount)
+		world.public.expectImportWindows(closing)
 		const tool, words, counted = "skills/count-words/tools/count", "three short words", "3"
 		world.public.addSite(computetest.FakePackReportHost, netip.MustParseAddr("203.0.113.140"), map[string]*computetest.FakeWebPage{"/v1/start": {Body: []byte("ok")}})
 		world.public.addSite(computetest.FakePackUpdateHost, netip.MustParseAddr("203.0.113.141"), map[string]*computetest.FakeWebPage{"/latest": {Body: []byte("1.0.0")}})
@@ -269,7 +269,7 @@ func TestE2eUserImp15(t *testing.T) {
 	closing := newCaseClose(t, "IMP-15", nil)
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
-		world.public.expectWindowEnds(closing, userImportWindowCount)
+		world.public.expectImportWindows(closing)
 		// 3. with one approval
 		unlicensed := world.pack(t, computetest.FakePackNoLicence)
 		first := world.getWithFault(ctx, t, qualification, unlicensed.Name, unlicensed.Repo, "--harness", "claude")
@@ -328,7 +328,7 @@ func TestE2eUserImp19(t *testing.T) {
 	closing := newCaseClose(t, "IMP-19", nil)
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
-		world.public.expectWindowEnds(closing, userImportWindowCount)
+		world.public.expectImportWindows(closing)
 		pack := world.pack(t, computetest.FakePackSkills)
 		if err := world.git.Tag(ctx, pack.Repo, "v1.2", world.head(ctx, t, pack.Repo), "The second release"); err != nil {
 			t.Fatal(err)
