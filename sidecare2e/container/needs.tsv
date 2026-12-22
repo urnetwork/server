@@ -138,6 +138,10 @@ TestE2eUserUpd12	host-table	store5
 TestE2eUserUpd12	release-ur	store5
 TestE2eUserUpd13	host-table	store5
 TestE2eUserUpd13	release-ur	store5
+TestE2eUserWeb4	host-table	store5
+TestE2eUserWeb4Devices	host-table	store5
+TestE2eUserWeb5	host-table	store5
+TestE2eUserWeb5Devices	host-table	store5
 TestE2eUserLife6FormatTurnOn	host-table	store5
 TestE2eUserRec1	host-table	store5
 TestE2eUserNet6	host-table	store5
