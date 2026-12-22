@@ -125,7 +125,7 @@ func TestE2eUserHuman1Service(t *testing.T) {
 		}
 		taken := dana.registry.taken("/v1/login")
 		if len(taken) != 1 || taken[0].Body["password"] != password || taken[0].Body["username"] != "dana" ||
-			!strings.HasPrefix(taken[0].Host, userHumanRegistryHost) || dana.person.askedCount() != asked+1 {
+			taken[0].Host != userHumanRegistryHost || dana.person.askedCount() != asked+1 {
 			t.Fatalf("the registry took %d logins after %d confirmations", len(taken), dana.person.askedCount()-asked)
 		}
 		dialog.requireNone(t)
@@ -178,7 +178,7 @@ func TestE2eUserHuman1UndeclaredField(t *testing.T) {
 			}
 		}
 		dialog.requireNone(t)
-		if _, err := os.Stat(filepath.Join(dana.workspace, "login.txt")); !os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(userHumanWorkspace(t, dana.workspace), "login.txt")); !os.IsNotExist(err) {
 			t.Errorf("the refused write left a file: %v", err)
 		}
 		if dana.registry.total() != 0 || dana.person.askedCount() != dana.enrolledAsks {
@@ -214,7 +214,9 @@ func TestE2eUserHuman2Service(t *testing.T) {
 		if err := agent.view.Prompt(agent.agentId, "Log in and read the log."); err != nil {
 			t.Fatal(err)
 		}
-		dialog.submit(t, dialog.await(ctx, t), userHumanUse{}, password)
+		shown := dialog.await(ctx, t)
+		agent.awaitCalls(ctx, t, 2)
+		dialog.submit(t, shown, userHumanUse{}, password)
 		if outcome := agent.awaitResumed(ctx, t, "login"); outcome != sidecar.HarnessParkedRan {
 			t.Fatalf("the approved login ended %q", outcome)
 		}
@@ -312,34 +314,35 @@ func TestE2eUserHuman3Service(t *testing.T) {
 		login := userHumanCall(t, "POST", "/v1/login", map[string]string{"password": "⟦ask:password:Registry⟧"})
 		push := userHumanCall(t, "POST", "/v1/push", map[string]string{"password": "⟦ask:token:Push token⟧"})
 		dialog := sam.openDialog(t)
+		// Holds the agent's second call until the first one's dialog is open, so the dialogs wait in that order.
+		second := userHumanToolTurn(&computetest.ScriptedMatch{ToolCallId: "login-1"}, "push", "service_call", push)
+		second.Stall = computetest.NewScriptedStall(0)
 		agent := sam.newAgent(ctx, t, "build-helper", []string{"service_call", "write"}, []*computetest.ScriptedTurn{
-			{Match: &computetest.ScriptedMatch{UserText: task}, Usage: &sidecar.InferUsage{}, ToolCalls: []*computetest.ScriptedToolCall{
-				{Id: "login-1", Name: "service_call", Arguments: login},
-				{Id: "push", Name: "service_call", Arguments: push},
-			}},
+			userHumanToolTurn(&computetest.ScriptedMatch{UserText: task}, "login-1", "service_call", login),
+			second,
 			userHumanTextTurn(&computetest.ScriptedMatch{ToolCallId: "push"}, "I wait for both."),
 			userHumanToolTurn(&computetest.ScriptedMatch{UserText: "Your call login-1"}, "login-2", "service_call", login),
 			userHumanTextTurn(&computetest.ScriptedMatch{ToolCallId: "login-2"}, "I asked once more."),
+			userHumanTextTurn(&computetest.ScriptedMatch{UserText: "Your call push"}, "The push is done."),
 			userHumanToolTurn(&computetest.ScriptedMatch{UserText: "Your call login-2"}, "login-3", "service_call", login),
 			userHumanToolTurn(&computetest.ScriptedMatch{ToolCallId: "login-3"}, "notes", "write", `{"path":"notes.txt","content":"No login."}`),
 			userHumanTextTurn(&computetest.ScriptedMatch{ToolCallId: "notes"}, "Sam declined the login, so I wrote that down."),
-			userHumanTextTurn(&computetest.ScriptedMatch{UserText: "Your call push"}, "The push is done."),
 		})
 		if err := agent.view.Prompt(agent.agentId, task+"."); err != nil {
 			t.Fatal(err)
 		}
-		// Both prompts wait. The dialogs open in the order the calls parked, so find the login's by its label.
+		dialog.await(ctx, t)
+		second.Stall.Release()
+		agent.awaitCalls(ctx, t, 3)
 		shown := dialog.awaitCount(ctx, t, 2)
-		if shown.Fields.Len() != 1 || shown.Fields.Get(0).Label != "Registry" {
-			t.Fatalf("the first dialog asks for %+v, want the first call's password", shown.Fields.Get(0))
-		}
-		agent.awaitCalls(ctx, t, 2)
+		requireUserHumanLabel(t, shown, "Registry")
 		dialog.view.Stop()
 		if hidden := dialog.view.GetSnapshot(); hidden.CanSubmit {
 			t.Fatal("a dismissed dialog still takes an answer")
 		}
 		dialog.view.Start()
 		shown = dialog.awaitCount(ctx, t, 2)
+		requireUserHumanLabel(t, shown, "Registry")
 		if parked := agent.parked(t, "login-1"); len(parked) != 1 {
 			t.Fatalf("dismissing the dialog ended its call: %+v", parked)
 		}
@@ -348,28 +351,29 @@ func TestE2eUserHuman3Service(t *testing.T) {
 		if outcome := agent.awaitResumed(ctx, t, "login-1"); outcome != sidecar.HarnessParkedDenied {
 			t.Fatalf("the cancelled call ended %q", outcome)
 		}
-		calls := agent.awaitCalls(ctx, t, 4)
-		if answer := userHumanLastMessage(t, calls[2]); !strings.Contains(answer, "Your call login-1") || !strings.Contains(answer, "declined") {
+		calls := agent.awaitCalls(ctx, t, 5)
+		if answer := userHumanLastMessage(t, calls[3]); !strings.Contains(answer, "Your call login-1") || !strings.Contains(answer, "declined") {
 			t.Fatalf("the cancelled call told the agent %s", answer)
 		}
 		if parked := agent.parked(t, "push"); len(parked) != 1 {
 			t.Fatalf("Cancel ended another call: %+v", parked)
 		}
-		shown = dialog.awaitLabel(ctx, t, "Registry", "Push token", code)
+		shown = dialog.awaitCount(ctx, t, 2)
+		requireUserHumanLabel(t, shown, "Push token")
+		dialog.submit(t, shown, userHumanUse{}, code)
+		if outcome := agent.awaitResumed(ctx, t, "push"); outcome != sidecar.HarnessParkedRan {
+			t.Fatalf("the call Sam approved ended %q", outcome)
+		}
+		agent.awaitCalls(ctx, t, 6)
+
+		shown = dialog.await(ctx, t)
+		requireUserHumanLabel(t, shown, "Registry")
 		dialog.cancel(t, shown)
 		if outcome := agent.awaitResumed(ctx, t, "login-2"); outcome != sidecar.HarnessParkedDenied {
 			t.Fatalf("the second cancelled call ended %q", outcome)
 		}
-		if outcome := agent.awaitResumed(ctx, t, "push"); outcome != sidecar.HarnessParkedRan {
-			t.Fatalf("the call Sam approved ended %q", outcome)
-		}
-		calls = agent.awaitCalls(ctx, t, 8)
-		third := ""
-		for _, call := range calls {
-			if answer := userHumanLastMessage(t, call); strings.Contains(answer, "login-3") {
-				third = answer
-			}
-		}
+		calls = agent.awaitCalls(ctx, t, 9)
+		third := userHumanTold(t, calls, "login-3")
 		if !strings.Contains(third, "declined twice") || len(agent.parked(t, "login-3")) != 0 {
 			t.Fatalf("the third ask told the agent %s and waited %d times", third, len(agent.parked(t, "login-3")))
 		}
@@ -387,6 +391,14 @@ func TestE2eUserHuman3Service(t *testing.T) {
 	})
 }
 
+// The dialog shown asks for label alone.
+func requireUserHumanLabel(t testing.TB, shown *sdk.SidecarHumanInputSnapshot, label string) {
+	t.Helper()
+	if shown.Fields.Len() != 1 || shown.Fields.Get(0).Label != label {
+		t.Fatalf("the dialog asks for %+v, want %s", shown.Fields.Get(0), label)
+	}
+}
+
 // HUMAN-4 logs in from Dana's enclave.
 func TestE2eUserHuman4(t *testing.T) {
 	t.Skip("HUMAN-4 " + userHumanEnclaveRunnerMissing)
@@ -399,14 +411,15 @@ func TestE2eUserHuman4Service(t *testing.T) {
 		password, code, other := dana.privacy.CanaryText("registry password"), dana.privacy.CanaryText("one-time code"), dana.privacy.CanaryText("mirror password")
 		const asked, saved = "⟦ask:password:registry⟧", "⟦secret:registry⟧"
 		dialog := dana.openDialog(t)
-		// Plays one run whose calls, one after another, each send value in its body, and answers what it was told last.
+		sent := []userHumanTaken{}
+		// Plays one run whose calls, one after another, each send a stand-in in their body, then ends it.
 		run := func(name string, steps []*userHumanStep) {
 			t.Helper()
 			turns := []*computetest.ScriptedTurn{}
 			match := &computetest.ScriptedMatch{UserText: "Push my images"}
 			for index, step := range steps {
 				step.id = fmt.Sprintf("%s-%d", name, index)
-				turns = append(turns, userHumanToolTurn(match, step.id, "service_call", userHumanCall(t, "POST", step.path, map[string]string{"password": step.standIn})))
+				turns = append(turns, userHumanToolTurn(match, step.id, "service_call", userHumanCall(t, "POST", "https://"+step.host+"/v1/push", map[string]string{"password": step.standIn})))
 				if step.answer != nil {
 					turns = append(turns, userHumanTextTurn(&computetest.ScriptedMatch{ToolCallId: step.id}, "I wait for Dana."))
 					match = &computetest.ScriptedMatch{UserText: "Your call " + step.id}
@@ -419,21 +432,26 @@ func TestE2eUserHuman4Service(t *testing.T) {
 			if err := agent.view.Prompt(agent.agentId, "Push my images."); err != nil {
 				t.Fatal(err)
 			}
+			rested := 0
 			for _, step := range steps {
-				before := dana.registry.total()
+				rested += 1
 				if step.answer != nil {
+					// the agent has said it waits, and nothing was sent before Dana answered
+					rested += 1
 					shown := dialog.await(ctx, t)
+					agent.awaitCalls(ctx, t, rested)
+					dana.registry.requireTaken(t, sent...)
 					step.answer(shown)
 					if outcome := agent.awaitResumed(ctx, t, step.id); outcome != sidecar.HarnessParkedRan {
 						t.Fatalf("%s: the answered call ended %q", step.id, outcome)
 					}
 				}
-				agent.awaitTold(ctx, t, step.id)
 				if step.refused == "" {
-					dana.registry.requireLast(t, step.id, before+1, step.value)
+					sent = append(sent, userHumanTaken{host: step.host, value: step.value})
 				}
 			}
 			calls := agent.awaitCalls(ctx, t, len(turns))
+			dana.registry.requireTaken(t, sent...)
 			for _, step := range steps {
 				if step.refused != "" && !strings.Contains(userHumanTold(t, calls, step.id), step.refused) {
 					t.Fatalf("%s told the agent %s", step.id, userHumanTold(t, calls, step.id))
@@ -449,9 +467,12 @@ func TestE2eUserHuman4Service(t *testing.T) {
 			}
 		}
 		// Dana's answer to a dialog that asks for the one field, warning included.
-		answer := func(value string, use userHumanUse, field sdk.SidecarHumanInputField, warning string) func(*sdk.SidecarHumanInputSnapshot) {
+		answer := func(host, value string, use userHumanUse, field sdk.SidecarHumanInputField, warning string) func(*sdk.SidecarHumanInputSnapshot) {
 			return func(shown *sdk.SidecarHumanInputSnapshot) {
 				t.Helper()
+				if shown.Destination != "https://"+host+":443" {
+					t.Fatalf("the dialog says the value goes to %s, want %s", shown.Destination, host)
+				}
 				if shown.Fields.Len() != 1 || *shown.Fields.Get(0) != field || shown.Warning != warning {
 					t.Fatalf("the dialog asks for %+v with the warning %q, want %+v with %q", shown.Fields.Get(0), shown.Warning, field, warning)
 				}
@@ -463,17 +484,17 @@ func TestE2eUserHuman4Service(t *testing.T) {
 		confirm := sdk.SidecarHumanInputField{Label: "registry", Saved: true}
 
 		run("first", []*userHumanStep{
-			{path: "/v1/push", standIn: asked, value: password, answer: answer(password, userHumanUse{run: true}, typed, "")},
-			{path: "/v1/push", standIn: asked, value: password},
-			{path: "/v1/push", standIn: asked, value: password},
-			{path: "/v1/push", standIn: "⟦ask:code:Code⟧", value: code, answer: answer(code, userHumanUse{}, once, "")},
-			{path: "/v1/push", standIn: "⟦ask:code:Code⟧", value: code, answer: answer(code, userHumanUse{}, once, "")},
+			{host: userHumanRegistryHost, standIn: asked, value: password, answer: answer(userHumanRegistryHost, password, userHumanUse{run: true}, typed, "")},
+			{host: userHumanRegistryHost, standIn: asked, value: password},
+			{host: userHumanRegistryHost, standIn: asked, value: password},
+			{host: userHumanRegistryHost, standIn: "⟦ask:code:Code⟧", value: code, answer: answer(userHumanRegistryHost, code, userHumanUse{}, once, "")},
+			{host: userHumanRegistryHost, standIn: "⟦ask:code:Code⟧", value: code, answer: answer(userHumanRegistryHost, code, userHumanUse{}, once, "")},
 		})
 		if listed := dana.savedSecrets(t); len(listed) != 0 {
 			t.Fatalf("a value for one run, or a code, was saved: %+v", listed)
 		}
 		run("second", []*userHumanStep{
-			{path: "/v1/push", standIn: asked, value: password, answer: answer(password, userHumanUse{save: true}, typed, "")},
+			{host: userHumanRegistryHost, standIn: asked, value: password, answer: answer(userHumanRegistryHost, password, userHumanUse{save: true}, typed, "")},
 		})
 		kept := dana.savedSecrets(t)
 		if len(kept) != 1 || kept[0].Name != "registry" || kept[0].Kind != "password" || kept[0].LastUsedAtMs != 0 ||
@@ -484,9 +505,9 @@ func TestE2eUserHuman4Service(t *testing.T) {
 			t.Fatalf("the saved value is not on Dana's list as redact: %+v", listed.Entries)
 		}
 		run("third", []*userHumanStep{
-			{path: "/v1/push", standIn: saved, value: password, answer: answer("", userHumanUse{}, confirm, "")},
-			{path: "/v1/push", standIn: saved, value: password},
-			{path: "https://" + userHumanOtherHost + "/v1/push", standIn: saved, value: other, answer: answer(other, userHumanUse{}, typed,
+			{host: userHumanRegistryHost, standIn: saved, value: password, answer: answer(userHumanRegistryHost, "", userHumanUse{}, confirm, "")},
+			{host: userHumanRegistryHost, standIn: saved, value: password},
+			{host: userHumanOtherHost, standIn: saved, value: other, answer: answer(userHumanOtherHost, other, userHumanUse{}, typed,
 				"Your saved registry is for https://"+userHumanRegistryHost+":443 and is not used here.")},
 		})
 		kept = dana.savedSecrets(t)
@@ -503,7 +524,7 @@ func TestE2eUserHuman4Service(t *testing.T) {
 		if listed := dana.savedSecrets(t); len(listed) != 0 {
 			t.Fatalf("Settings lists the erased secret: %+v", listed)
 		}
-		run("fourth", []*userHumanStep{{path: "/v1/push", standIn: saved, refused: "human-only input was not approved"}})
+		run("fourth", []*userHumanStep{{host: userHumanRegistryHost, standIn: saved, refused: "human-only input was not approved"}})
 		if listed := userHumanRedactions(t, dana); len(listed.Entries) != 1 {
 			t.Fatalf("erasing the secret changed Dana's redactions: %+v", listed.Entries)
 		}
@@ -513,7 +534,7 @@ func TestE2eUserHuman4Service(t *testing.T) {
 // One call of a HUMAN-4 run: what it sends, and what Dana does if it asks her.
 type userHumanStep struct {
 	id      string
-	path    string
+	host    string
 	standIn string
 	value   string
 	answer  func(shown *sdk.SidecarHumanInputSnapshot)
