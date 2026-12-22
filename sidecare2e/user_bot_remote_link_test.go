@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"sync"
 	"testing"
@@ -176,11 +177,18 @@ func (self *userBot5Link) close() {
 func registerUserBot5Key(ctx context.Context, t testing.TB, core *sidecar.Sidecar, call func(operation string, body any) (*sidecar.HarnessRemoteKeyPreview, error)) {
 	t.Helper()
 	identity := core.Identity()
+	// a device that has heard of a newer config than it has verified reviews no key
+	syncUserBot5(ctx, t, core)
 	for _, confirmed := range []bool{false, true} {
 		preview, err := call("register_key_preview", nil)
 		if err != nil || preview == nil || preview.Reference == "" || preview.Network != identity.NetworkId.String() ||
 			preview.Device != identity.SidecarId.String() || preview.Purpose != "ssh" || preview.Fingerprint == "" {
-			t.Fatalf("review the device's SSH key: %+v, %v", preview, err)
+			state, facts := core.ConfigFollower().Client().State(), ""
+			if acl, aclErr := state.Acl(); aclErr == nil {
+				facts = fmt.Sprintf("consented %t", acl.Consented(identity.SidecarId))
+			}
+			t.Fatalf("review the SSH key of %s, %s, at version %d with enclaves %t: %+v, %v", identity.SidecarId, facts,
+				state.Pin().GetVersion(), state.AuthFeatureOn(sidecar.AuthFeatureEnclaves), preview, err)
 		}
 		confirmation := &sidecar.HarnessRemoteKeyConfirmation{Reference: preview.Reference, Confirmed: confirmed}
 		if _, err := call("register_key", confirmation); (err == nil) != confirmed {
