@@ -121,6 +121,8 @@ type safeDesk struct {
 	// see safeDeskClock
 	limitsClock *safeDeskClock
 	mailbox     *worldSmokeMailbox
+	// Dana's approval of the mailbox's address, zero for a desk with no mail
+	addressApprovalId sidecar.Id
 	// what the network's ACL document was saved with
 	compute string
 	grants  []string
