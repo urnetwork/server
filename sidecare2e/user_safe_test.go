@@ -1118,6 +1118,11 @@ func TestE2eUserSafe3(t *testing.T) {
 		defer build.Close()
 		edits := 0
 		var newest userTeam5Version
+		reach := func(after string) {
+			t.Helper()
+			defer safeForgerCounted(t, ben, ana)()
+			openUserTeam4Socket(ctx, t, ben, build, buildName).exchange(t, "after "+after)
+		}
 		// acme's own day goes on: ana saves the plan, ben and cleo read it as hers, and ben reaches ana's build
 		work := func(after string) {
 			t.Helper()
@@ -1137,7 +1142,7 @@ func TestE2eUserSafe3(t *testing.T) {
 				}
 				readUserTeam5Version(ctx, t, files[reader], newest)
 			}
-			openUserTeam4Socket(ctx, t, ben, build, buildName).exchange(t, "after "+after)
+			reach(after)
 			// ana's app shows the same, and her terminal no Delegation nobody made
 			userTeam1AwaitReadable(ctx, t, appCore.EvsClient().Repo(repoId), plan, newest.ack.PathVersion)
 			shown := userFindRead(ctx, t, app.app.GetEvs(), sdkRepoId, plan, 0)
@@ -1232,7 +1237,7 @@ func TestE2eUserSafe3(t *testing.T) {
 			forger.push(ctx, t, ben.Sidecar(), ben.Gkm, repoId, newest, files[ana])
 			forger.decide(ctx, t, gate.Inbox(), anaPhone, decision(team.Owner.MemberId, protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE), undecided)
 			forger.mintTokens(ctx, t, ben, ana, repoId, plan)
-			forger.mintTickets(ctx, t, socketFront, ben, ana, buildName)
+			forger.mintTickets(ctx, t, socketFront, ben, ana, buildName, reach)
 			forgers.offerAnotherKey(ctx, t, ben, forger.OwnPublicKey())
 			if output, err := terminal.command(ctx, terminal.executable, "approve").CombinedOutput(); err != nil || !strings.Contains(string(output), asked.approvalId.String()) {
 				t.Fatalf("ur approve after %s tried every act: %v\n%s", forger.name, err, output)
