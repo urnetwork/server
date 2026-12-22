@@ -18,7 +18,8 @@ import (
 // The fourth metered block exceeds the mandate. The same account can
 // still buy credit directly without enabling automatic card charges.
 func TestE2eUserPay3MockDailyTopupLimit(t *testing.T) {
-	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	run := readUserPayRun(t, "PAY-3", 1)
+	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		buyer := world.buyer(ctx, "pay3-mock-daily-topup-limit")
 		device := buyer.Owner()
@@ -36,6 +37,7 @@ func TestE2eUserPay3MockDailyTopupLimit(t *testing.T) {
 		const maxBlocks = 3
 		requirePay3LegacyRefused(ctx, world, client, credits, threshold)
 		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: credits})
+		run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 		enablePay3Meter(ctx, world, buyer, client)
 		const attemptsRoute = "POST /v1/payment_intents"
 		const sessionsRoute = "POST /v1/checkout/sessions"
@@ -99,4 +101,5 @@ func TestE2eUserPay3MockDailyTopupLimit(t *testing.T) {
 		}
 		world.checkCharge(initialIntent, pack, 0)
 	})
+	run.qualify(t, childOutput, ranChild)
 }

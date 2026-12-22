@@ -27,9 +27,10 @@ func TestE2eUserPar1Scheduled(t *testing.T) {
 		pathTexts := map[string]string{setupPath: desk.canary("Setup: install the tools") + "\n",
 			rulesPath: desk.canary("Keep pages short") + "\n", serversPath: `{"mcpServers":{}}` + "\n"}
 		repoId := desk.team.repo(ctx, t, desk, pathTexts)
+		versions := desk.versions(ctx, t, repoId, setupPath, rulesPath, serversPath)
 		remove, err := desk.laptop.git.daemon.HostLocalProgramSchedules(desk.laptop.core.Identity().NetworkId)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("host the laptop's schedules: %v", err)
 		}
 		defer remove()
 		desk.laptop.harness.SetHost(userBotFileWorkspace(t.TempDir()))
@@ -46,10 +47,10 @@ func TestE2eUserPar1Scheduled(t *testing.T) {
 		tidied := desk.canary("Setup, tidied") + "\n"
 		script := desk.script(t,
 			night.next(&computetest.ScriptedTurn{Stall: started, ToolCalls: []*computetest.ScriptedToolCall{userParEvsRead("setup", repoId, setupPath),
-				userParEvsWrite("rule", repoId, rulesPath, pathTexts[rulesPath]+desk.canary("Date each page")+"\n", 1)}}),
-			night.after("rule", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{userParEvsWrite("tidy", repoId, setupPath, tidied, 1)}}),
+				userParEvsWrite("rule", repoId, rulesPath, pathTexts[rulesPath]+desk.canary("Date each page")+"\n", versions[rulesPath])}}),
+			night.after("rule", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{userParEvsWrite("tidy", repoId, setupPath, tidied, versions[setupPath])}}),
 			night.after("tidy", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{
-				userParEvsWrite("servers", repoId, serversPath, `{"mcpServers":{"docs":{"command":"docs-server"}}}`+"\n", 1)}}),
+				userParEvsWrite("servers", repoId, serversPath, `{"mcpServers":{"docs":{"command":"docs-server"}}}`+"\n", versions[serversPath])}}),
 			night.after("servers", &computetest.ScriptedTurn{Text: []string{"The docs are tidy. Two files wait on Cleo."}}))
 		scheduleId := desk.schedule(ctx, t, night.model)
 		night.awaitStall(ctx, t, started)
@@ -114,17 +115,17 @@ func (self *userParDesk) schedule(ctx context.Context, t testing.TB, model strin
 		}}}}
 	store, err := core.ProgramStore()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("open the laptop's programs: %v", err)
 	}
 	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 		t.Fatalf("keep the program: %v", err)
 	}
 	if err := self.laptop.writer.Flush(ctx); err != nil {
-		t.Fatal(err)
+		t.Fatalf("send the program: %v", err)
 	}
 	sheet, err := core.ProgramSchedules()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("open the laptop's schedules: %v", err)
 	}
 	pause := uint32(userParPauseLimit / time.Minute)
 	target := self.calendar.Now().UTC().Add(90 * time.Second).Truncate(time.Minute)

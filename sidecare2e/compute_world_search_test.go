@@ -381,7 +381,7 @@ func (self *computeSearchWorld) runSigner(ctx context.Context, listeners *worldB
 		SigningEnabled: func() bool { return true },
 		Clock:          self.clock, Metrics: self.metrics, WarpStatus: &router.WarpStatusState{},
 		StatusListener: listeners.status, SignerListener: listeners.direct[searchFixtureSignerPort],
-	}, 0, 0)
+	}, 0, searchFixtureSignerPort)
 }
 
 // Writes the broker's client file and its admissions instance's, then starts its block.

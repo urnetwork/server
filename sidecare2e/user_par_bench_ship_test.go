@@ -57,9 +57,9 @@ func (self *par16Measured) change(t testing.TB, measuredOn string) *sidecar.Comp
 	return change
 }
 
-// The pins of one model under a release of the bench.
+// The pins of one model under a release of the bench. A test build carries no version, which the release script stamps.
 func par16Pins(style par16Style, version, release string) harnessbench.Provenance {
-	return harnessbench.Provenance{Serving: harnessbench.ServingPin{Provider: userTeeProvider}, HarnessVersion: sidecar.Version, Model: string(style), ModelVersion: version,
+	return harnessbench.Provenance{Serving: harnessbench.ServingPin{Provider: userTeeProvider}, HarnessVersion: "par16-build-1", Model: string(style), ModelVersion: version,
 		FixtureVersion: "par16-" + release, Milestone: harnessbench.MilestoneM11, Billing: harnessbench.BillingMetered}
 }
 

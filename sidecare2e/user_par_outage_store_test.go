@@ -1,0 +1,238 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+// PAR-15 on Community: Dana's phone runs her agent while the NAS that holds her network's store is off (R-HARN-13). The
+// store, its holder and the phone are the variant world's, and her tablet, another device, says what landed.
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+const (
+	par15StorePath = "plan.md"
+	// where the seed may restart the NAS once more
+	par15StoreCuts = 3
+)
+
+type par15Store struct {
+	world  *userVariantWorld
+	run    *userVariantRun
+	repoId *sdk.Id
+	tablet *sidecar.Sidecar
+}
+
+// The NAS goes off, and the phone learns it: only the store's holder answers a fresh read.
+func (self *par15Store) away(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.world.Nas.Stop()
+	repo := self.world.Phone.app.Core().EvsClient().Repo(sidecar.Id(self.repoId.Bytes()))
+	if _, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: par15StorePath, Fresh: true, NoWait: true}, io.Discard); !errors.Is(err, sidecar.ErrEvsHolderOffline) {
+		t.Fatalf("a fresh read with the NAS off answered %v", err)
+	}
+}
+
+func (self *par15Store) back(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.world.Nas.Start(ctx, t)
+	self.world.Nas.AwaitStorage(ctx, t, self.world.mode())
+}
+
+// With chaos, the NAS goes off and comes back once more, where the seed picks.
+func (self *par15Store) cut(ctx context.Context, t testing.TB, at uint64) {
+	t.Helper()
+	if !self.run.Chaos || self.run.Seed%par15StoreCuts != at {
+		return
+	}
+	self.away(ctx, t)
+	self.back(ctx, t)
+	self.run.AddFaults(1)
+}
+
+// Waits until no change of the phone's waits for the NAS, none of them refused or in conflict.
+func (self *par15Store) delivered(ctx context.Context, t testing.TB) {
+	t.Helper()
+	evs := self.world.Phone.app.Core().EvsClient()
+	awaitPassiveVaultT3(t, ctx, "the phone's changes to reach the NAS", func(context.Context) (bool, error) { return evs.QueueCount() == 0, nil })
+	if status, err := evs.QueueStatus(); err != nil || status.Conflicts != 0 || status.Refused != 0 {
+		t.Fatalf("the phone's queue ended as %+v, %v", status, err)
+	}
+}
+
+// Waits until the tablet reads the plan at version with text, and holds its history to that many versions of the phone's.
+func (self *par15Store) landed(ctx context.Context, t testing.TB, version uint64, text string) {
+	t.Helper()
+	repo, phoneId := self.tablet.EvsClient().Repo(sidecar.Id(self.repoId.Bytes())), self.world.Phone.app.Core().Identity().SidecarId
+	args := &sidecar.EvsReadArgs{Path: par15StorePath, Fresh: true}
+	var body bytes.Buffer
+	var last error
+	awaitPassiveVaultT3(t, ctx, "the plan on the tablet", func(ctx context.Context) (bool, error) {
+		body.Reset()
+		var info *sidecar.EvsFileInfo
+		if info, last = repo.ReadHead(ctx, args, &body); last != nil {
+			return false, nil
+		}
+		return version <= info.Version, nil
+	})
+	if last != nil || body.String() != text {
+		t.Fatalf("the tablet reads %q, %v", body.String(), last)
+	}
+	history, err := repo.History(ctx, args)
+	if err != nil || uint64(len(history.Versions)) != version || slices.ContainsFunc(history.Versions, func(row *sidecar.EvsHistoryVersion) bool {
+		return row.SignerSidecarId != phoneId || row.Removed
+	}) {
+		t.Fatalf("the plan's history on the tablet is %+v, %v", history, err)
+	}
+}
+
+// What an evs tool answers of a change that waits for the store's holder.
+type par15Queued struct {
+	Status  string `json:"status"`
+	State   string `json:"state"`
+	Version uint64 `json:"version"`
+	QueueId string `json:"queue_id"`
+	Content string `json:"content"`
+}
+
+// The answer of callId as the app shows it, which must be of a queued change.
+func par15QueuedOf(t testing.TB, events []*sidecar.HarnessEvent, from int, callId string) *par15Queued {
+	t.Helper()
+	call := userParCallOf(t, events, from, callId)
+	var envelope struct {
+		Data par15Queued `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(call.text), &envelope); call.failed || err != nil || envelope.Data.Status+envelope.Data.State != "queued" ||
+		envelope.Data.QueueId == "" || envelope.Data.Version != 0 {
+		t.Fatalf("%s with the NAS off answered %q", callId, call.text)
+	}
+	return &envelope.Data
+}
+
+// While the store's holder is away the run reads from the phone's cache, its writes queue, and it goes on to its end.
+// Each write and the run's record land once when the holder is back.
+func TestE2eUserPar15StoreAway(t *testing.T) {
+	run := newUserVariantRun(t, "PAR-15", userVariantStore)
+	const name = "keeper"
+	modelName := userParDeskModelName(name)
+	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		privacy := newUserVariantPrivacy(t)
+		settings := DefaultUserVariantSettings(run.Variant)
+		settings.Laptop = false
+		world := newUserVariantWorld(t, settings)
+		ctx, cancel := world.World.StepContext(t.Context(), 6*time.Minute)
+		defer cancel()
+		core := world.Phone.app.Core()
+		store := &par15Store{world: world, run: run, tablet: world.AddPhone(ctx, t).app.Core()}
+
+		monday, tuesday := privacy.Capture.CanaryText("The rehearsal is on Monday.")+"\n", privacy.Capture.CanaryText("The rehearsal is on Tuesday.")+"\n"
+		wednesday := privacy.Capture.CanaryText("The rehearsal is on Wednesday.") + "\n"
+		store.repoId, err = sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
+			world.Phone.app.GetEvs().CreateRepo("general", privacy.Capture.CanaryText("repo name"), false, callback)
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		world.Grant(ctx, t, store.repoId, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+		userVariantResult(ctx, t, "write the plan", func(callback sdk.SidecarResultCallback) {
+			world.Phone.app.GetEvs().Write(store.repoId, par15StorePath, []byte(monday), "", callback)
+		})
+		memberId := world.Network.MemberId()
+		vault, err := core.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true})
+		if err != nil {
+			t.Fatalf("make Dana's vault on her network's store: %v", err)
+		}
+		store.landed(ctx, t, 1, monday)
+		store.cut(ctx, t, 0)
+
+		desk := &userParDesk{settings: defaultUserParDeskSettings(), model: model, vaultId: vault.RepoId()}
+		phone := &userParMachine{desk: desk, core: core, app: world.Phone.app, writer: prepareUserBotFileRecord(ctx, t, core)}
+		desk.reader = prepareUserBotFileRecord(ctx, t, store.tablet)
+		if err := core.SetInferLocalEngine(model); err != nil {
+			t.Fatal(err)
+		}
+		if phone.harness, err = core.Harness(); err != nil {
+			t.Fatal(err)
+		}
+		if phone.view, err = phone.app.NewHarness(`{}`); err != nil {
+			t.Fatal(err)
+		}
+		agent, repoId := phone.open(ctx, t, "dana-planner", modelName), sidecar.Id(store.repoId.Bytes())
+
+		// with the store there, the run reads the plan once, so the phone's cache holds it
+		first := privacy.Capture.CanaryText("When is the rehearsal?")
+		desk.script(t, agent.prompted(first, userParEvsRead("plan", repoId, par15StorePath)),
+			agent.after("plan", &computetest.ScriptedTurn{Text: []string{"On Monday."}}))
+		from := agent.prompt(t, first)
+		if call := userParCallOf(t, agent.settled(t, from), from, "plan"); call.failed || !strings.Contains(call.text, strings.TrimSpace(monday)) {
+			t.Fatalf("the plan reads %q", call.text)
+		}
+		store.cut(ctx, t, 1)
+
+		// with the NAS off it reads the plan, moves it twice, the second on the first, and ends
+		store.away(ctx, t)
+		second, answer := privacy.Capture.CanaryText("Move the rehearsal to Tuesday."), privacy.Capture.CanaryText("It waits for the NAS.")
+		desk.planned(t, agent.prompted(second, userParEvsRead("cached", repoId, par15StorePath)),
+			agent.after("cached", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{userParEvsWrite("move", repoId, par15StorePath, tuesday, 1)}}),
+			agent.after("move", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{userParEvsRead("moved", repoId, par15StorePath)}}),
+			agent.after("moved", &computetest.ScriptedTurn{Text: []string{answer}}))
+		from = agent.prompt(t, second)
+		events := agent.settled(t, from)
+		if call := userParCallOf(t, events, from, "cached"); call.failed || !strings.Contains(call.text, strings.TrimSpace(monday)) {
+			t.Fatalf("with the NAS off the plan reads %q", call.text)
+		}
+		queued := par15QueuedOf(t, events, from, "move")
+		if moved := par15QueuedOf(t, events, from, "moved"); moved.QueueId != queued.QueueId || !strings.Contains(moved.Content, strings.TrimSpace(tuesday)) {
+			t.Fatalf("the waiting write reads back as %+v", moved)
+		}
+
+		// the app says what waits, and for whom, with no migration
+		status := core.StorageStatus()
+		if status.Queued == 0 || status.HolderReachable || status.Migrations != 0 || status.HolderId == nil || *status.HolderId != *world.Holder() {
+			t.Fatalf("with the NAS off the storage shows %+v", status)
+		}
+		third := privacy.Capture.CanaryText("No, to Wednesday.")
+		desk.planned(t, agent.prompted(third, userParEvsCall("again", sidecar.HarnessToolEvsWrite, repoId, par15StorePath,
+			fmt.Sprintf(`,"content":%q,"base_version":0,"base_queue_id":%q`, wednesday, queued.QueueId))),
+			agent.after("again", &computetest.ScriptedTurn{Text: []string{answer}}))
+		from = agent.prompt(t, third)
+		if again := par15QueuedOf(t, agent.settled(t, from), from, "again"); again.QueueId == queued.QueueId {
+			t.Fatal("the second write took the first one's place in the queue")
+		}
+
+		// the NAS comes back, and each change lands once, in order
+		store.back(ctx, t)
+		store.delivered(ctx, t)
+		store.landed(ctx, t, 3, wednesday)
+		store.cut(ctx, t, 2)
+		runId := agent.Run().Id()
+		record := desk.recorded(ctx, t, runId, phone.record(ctx, t, runId, modelName))
+		record.checkCalls(t, "plan", "cached", "move", "moved", "again")
+		agent.finish(t)
+		if remaining := model.Remaining(); remaining != 0 {
+			t.Fatalf("the script kept %d turns no request took", remaining)
+		}
+		if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
+			t.Fatalf("a Community network's content reached the hosted store: %+v", calls)
+		}
+		privacy.Check(ctx, t)
+		run.Complete()
+	})
+}

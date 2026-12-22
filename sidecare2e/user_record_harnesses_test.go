@@ -179,7 +179,7 @@ func testUserRecordHarnessJourney(t *testing.T, verifyRecovery bool, stock *user
 		}
 
 		var installed []*userRecordHarnessInstall
-		for _, adapter := range []string{"claude-code", "codex"} {
+		for _, adapter := range []string{"claude", "codex"} {
 			for _, project := range []bool{false, true} {
 				fixture := installUserRecordHarness(ctx, lifetime, t, executable, git, laptop, adapter, project)
 				installed = append(installed, fixture)
@@ -379,7 +379,7 @@ func readUserRec6Schedule(t testing.TB) *userRec6StockRun {
 	}
 	stock := &userRec6StockRun{seed: seedText}
 	if chaos == "1" {
-		checkpoints := [...]string{"codex-project-approved", "codex-project-repaired", "claude-code-user-approved"}
+		checkpoints := [...]string{"codex-project-approved", "codex-project-repaired", "claude-user-approved"}
 		stock.checkpoint = checkpoints[seed%uint64(len(checkpoints))]
 	}
 	return stock
@@ -535,7 +535,7 @@ func installUserRecordHarness(ctx, lifetime context.Context, t testing.TB, execu
 		t.Fatal(err)
 	}
 	const personal = "dana-personal-model"
-	if adapter == "claude-code" {
+	if adapter == "claude" {
 		userRestoreWriteFile(t, filepath.Dir(hookPath), filepath.Base(hookPath), `{"model":"`+personal+`"}`+"\n")
 		userRestoreWriteFile(t, filepath.Dir(relayPath), filepath.Base(relayPath), `{"mcpServers":{"personal":{"type":"stdio","command":"/usr/bin/false"}}}`+"\n")
 	} else {
@@ -560,7 +560,7 @@ func installUserRecordHarness(ctx, lifetime context.Context, t testing.TB, execu
 	if !maps.Equal(want, snapshotUserRecordHarnessFiles(t, harness)) {
 		t.Fatalf("%s did not apply exactly the planned project and home edits", label)
 	}
-	if !strings.Contains(want[relayPath].bytes, "/usr/bin/false") || adapter == "claude-code" &&
+	if !strings.Contains(want[relayPath].bytes, "/usr/bin/false") || adapter == "claude" &&
 		!strings.Contains(want[hookPath].bytes, personal) || adapter == "codex" && !strings.Contains(want[relayPath].bytes, personal) {
 		t.Fatalf("%s discarded Dana's existing settings", label)
 	}
@@ -617,7 +617,7 @@ func userRecordHarnessPaths(adapter, root string, project bool) (hooks, relay, s
 // Verifies the written argv and every fixed outward ask rule.
 func checkUserRecordHarnessRelay(t testing.TB, adapter, label, executable string, argv []string, config string, ask []string) {
 	t.Helper()
-	if adapter == "claude-code" {
+	if adapter == "claude" {
 		var file struct {
 			Servers map[string]struct {
 				Command string   `json:"command"`

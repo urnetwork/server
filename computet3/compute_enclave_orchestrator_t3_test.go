@@ -393,6 +393,30 @@ func TestComputeEnclaveOrchestratorLifecycleOnT3(t *testing.T) {
 	})
 }
 
+// An enclave may be the first thing a network's credits pay for. Its first hold rebuilds the absent projection from
+// the ledger, where it once failed the incarnation with no call to rebuild for it.
+func TestComputeEnclaveOrchestratorFirstHoldRebuildsAnAbsentProjectionOnT3(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		fixture := newComputeT3Enclave(t3, 20_000)
+		if err := t3.redis.Delete(t3.ctx, []string{model.ComputeProjectionKey(fixture.networkId)}); err != nil {
+			t3.t.Fatal(err)
+		}
+		if projection := fixture.read(); projection.Present {
+			t3.t.Fatalf("the projection was not lost: %+v", projection)
+		}
+		created, err := fixture.orchestrator.Create(t3.ctx, fixture.launch())
+		if err != nil || created == nil || created.State != protocol.EnclaveState_ENCLAVE_STATE_CREATING {
+			t3.t.Fatalf("a first enclave on an absent projection: %+v, %v", created, err)
+		}
+		if creates, _ := fixture.provider.counts(); creates != 1 {
+			t3.t.Fatalf("provider calls: %d creates", creates)
+		}
+		if projection := fixture.read(); !projection.Present || projection.SettledNanoUsd != 20_000 || projection.HoldsNanoUsd != 6_000 {
+			t3.t.Fatalf("projection after the first hold: %+v", projection)
+		}
+	})
+}
+
 // A stop before readiness destroys the room and releases the first hold, and a replay of the same create then
 // neither calls the provider nor holds again.
 func TestComputeEnclaveOrchestratorStopBeforeReadinessOnT3(t *testing.T) {

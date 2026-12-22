@@ -380,6 +380,25 @@ func TestUpdateProNetworkRefreshesNetworkVerified(t *testing.T) {
 	})
 }
 
+// The code that proves an owner's address verifies the network at once, even while the cache still holds the answer
+// from before it: a gate that refused the network lets its next try pass.
+func TestAuthVerifyRefreshesNetworkVerified(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		networkId, userId := testVerifiedNetwork(t, ctx, server.NowUtc())
+		userAuth := userId.String() + "@verifies.example"
+		addUnverifiedUserAuth(t, ctx, userId, userAuth)
+		if UpdateNetworkVerified(ctx, networkId) {
+			t.Fatal("verified before the code")
+		}
+		verifySignedInWithNewCode(t, ctx, userAuth, networkId, userId)
+		_, _, cachedVerified, cachedOk := Testing_NetworkVerifiedCacheEntries(ctx, networkId)
+		if server.SidecarMg5Linked() && (!IsNetworkVerified(ctx, networkId) || !cachedVerified || !cachedOk) {
+			t.Fatalf("after the code the network still reads as unverified, its cache %t, %t", cachedVerified, cachedOk)
+		}
+	})
+}
+
 // The gate's one statement for many networks, on both legs: each network's creation, no row while none is written
 // (and none can be, without MG5), and network_verified beside them; a network that does not exist has no entry. The
 // standing it derives is probation or standard by age alone.

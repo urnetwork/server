@@ -122,12 +122,15 @@ func CheckGrantActivationLimits(ctx context.Context, networkId server.Id, state 
 	if err != nil {
 		return fmt.Errorf("the network's standing: %w", err)
 	}
-	remaining, customCount := limit, int64(0)
+	remaining, customCount, paidNames := limit, int64(0), []string{}
 	if limit >= 0 {
 		customCount = dnsCustomHostCount(ctx, networkId)
 		remaining = max(0, limit-customCount)
+		for _, host := range dnsCustomHostOwnerHosts(ctx, networkId) {
+			paidNames = append(paidNames, sidecar.AclCustomHostEndpoint(host))
+		}
 	}
-	refusal := sidecar.AclCheckTlsEndpoints(acl, ask, timeMs, remaining, !standingBinds)
+	refusal := sidecar.AclCheckTlsEndpoints(acl, ask, timeMs, remaining, !standingBinds, paidNames...)
 	if refusal == nil {
 		return nil
 	}
