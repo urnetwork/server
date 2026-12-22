@@ -391,7 +391,7 @@ func (self *userImportRoom) start(ctx context.Context) error {
 }
 
 // Has the import's harness take one call, as its own turn: the provider asks for the payment check first, and the
-// import shows as working until the call has its answer.
+// import shows as working until the call has its answer. A subagent's call holds it at work after the harness goes on.
 func (self *userImportRoom) turn(ctx context.Context, call *userFlHarnessCall) (*userFlHarnessReply, error) {
 	session := self.current()
 	self.stateLock.Lock()
@@ -405,14 +405,27 @@ func (self *userImportRoom) turn(ctx context.Context, call *userFlHarnessCall) (
 	}
 	self.work(1)
 	defer self.work(-1)
-	return session.call(call)
+	reply, err := session.call(call)
+	if err == nil {
+		switch call.Op {
+		case "aside":
+			self.work(1)
+		case "answer":
+			self.work(-1)
+		}
+	}
+	return reply, err
 }
 
+// Counts what the import works on. Its revision is new where it starts or stops working, not at each turn between.
 func (self *userImportRoom) work(change int) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	before := 0 < self.turns
 	self.turns += change
-	self.revision = sidecar.NewId()
+	if before != (0 < self.turns) {
+		self.revision = sidecar.NewId()
+	}
 }
 
 // What the room's provider observes of it.

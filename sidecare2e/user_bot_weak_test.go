@@ -536,7 +536,6 @@ func checkUserBot7Catalog(ctx context.Context, t testing.TB, dana *userBot7Dana,
 	if err := json.Unmarshal([]byte(raw), listing); err != nil {
 		t.Fatal(err)
 	}
-	printed := dana.desk.mustRun(ctx, "models")
 	for model, want := range models {
 		index := slices.IndexFunc(listing.Entries, func(entry *sidecar.InferModelsEntry) bool { return entry.Name == model })
 		if index == -1 {
@@ -546,12 +545,12 @@ func checkUserBot7Catalog(ctx context.Context, t testing.TB, dana *userBot7Dana,
 			entry.Measured != (want.measuredOn != "") || entry.MeasuredOn != want.measuredOn || entry.Frontier != want.frontier {
 			t.Fatalf("the app's catalog shows %+v, want %+v", entry, want)
 		}
-		_, entry, found := strings.Cut(printed, model)
-		if lines := strings.SplitN(entry, "\n", 5); !found || !slices.ContainsFunc(lines[1:], func(line string) bool { return strings.TrimSpace(line) == want.line() }) {
-			t.Fatalf("ur models shows %s without %q:\n%s", model, want.line(), printed)
+		printed := dana.desk.mustRun(ctx, "models", "show", model)
+		if !strings.Contains(printed, model) || !slices.ContainsFunc(strings.Split(printed, "\n"), func(line string) bool { return strings.TrimSpace(line) == want.line() }) {
+			t.Fatalf("ur models show %s prints no line %q:\n%s", model, want.line(), printed)
 		}
+		dana.closing.Screens().Showed("laptop", "ur models show "+model, printed)
 	}
-	dana.closing.Screens().Showed("laptop", "ur models", printed)
 }
 
 // The parked call of callId among what the app showed.

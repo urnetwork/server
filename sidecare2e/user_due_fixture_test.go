@@ -359,6 +359,9 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 			core.Harness.SetClockForTest(clock)
 			core.Program.SetScheduleClockForTest(clock)
 			core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = settings.SessionClaim, settings.SessionClaim
+			// a device that can't renew its claim gives the run up at once (QD-2094), so no renewal falls due while a case has
+			// the record's store down
+			core.Harness.SessionClaimRenewAfter = settings.SessionClaim / 2
 			core.Ssh.RemoteHarnessProbeInterval = settings.ProbeInterval
 			if options.Harness != nil {
 				options.Harness(core.Harness)

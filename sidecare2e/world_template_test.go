@@ -421,11 +421,13 @@ type templateChecker struct {
 	templateGuest
 }
 
-// See sidecar.ProgramTemplateChecker.
+// See sidecar.ProgramTemplateChecker: the tree, and the template, release and model that run on it.
 func (self *templateChecker) Base(ctx context.Context) (*sidecar.ProgramTemplateRunBase, error) {
 	self.host.stateLock.Lock()
 	defer self.host.stateLock.Unlock()
-	return &sidecar.ProgramTemplateRunBase{Scope: self.checkout.Scope, Files: maps.Clone(self.host.repositories[self.checkout.Scope.Repository].files)}, ctx.Err()
+	checkout := self.checkout
+	return &sidecar.ProgramTemplateRunBase{Scope: checkout.Scope, Files: maps.Clone(self.host.repositories[checkout.Scope.Repository].files),
+		Cell: sidecar.ProgramTemplateCell{Template: checkout.Template, Manifest: checkout.ReleaseSha256, Model: checkout.Scope.Model}}, ctx.Err()
 }
 
 // See sidecar.ProgramTemplateChecker.

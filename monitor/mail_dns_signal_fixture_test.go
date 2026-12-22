@@ -74,7 +74,7 @@ func TestSharedMailDnsSignalPages(t *testing.T) {
 		at := urnetwork.Servers()[i].Address
 		address := netip.MustParseAddr(settings.RootRecords[root].Glue[name][0])
 		internetSettings.RootServers = append(internetSettings.RootServers, sidecartest.FakeDnsInternetServer{
-			Name: name, Address: address,
+			Name: name, Addresses: []netip.Addr{address},
 			Authority: sidecartest.FakeDnsAuthorityFunc(func(ctx context.Context, from string, query *dns.Msg) (*dns.Msg, error) {
 				return urnetwork.Network().Exchange(ctx, from, at, query)
 			}),
