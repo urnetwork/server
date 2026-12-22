@@ -13,6 +13,8 @@ package proxy
 //     exits; a strict device in use confirms at every poll;
 //   - repeated failed confirms report the exit unreachable, which the sweeper
 //     replaces after the grace;
+//   - while an auto proxy's exit is held, the device keeps checking it, and
+//     the check that finds it answering gives it back to the proxy;
 //   - the throughput share holds a pinned proxy to its provider's estimate
 //     times UniqueExitSettings.ThroughputShare, so a scraper's load cannot take
 //     a home's whole line.
@@ -283,6 +285,8 @@ type proxyUniqueExit struct {
 	assignmentId     server.Id
 	lastConfirm      time.Time
 	confirmFailures  int
+	// the last check of a held exit (stepHeld)
+	lastHeldConfirm time.Time
 }
 
 // step follows the exit assignment and confirms it. A strict device (gate
@@ -331,8 +335,7 @@ func (self *proxyUniqueExit) step(ctx context.Context) {
 		self.gate.close()
 	}
 	if exit.State == "replacing" && self.gate == nil {
-		// the exit failed: the sweeper moves the proxy, and the next step
-		// follows it
+		self.stepHeld(ctx, exit)
 		return
 	}
 	now := self.now()
@@ -360,6 +363,39 @@ func (self *proxyUniqueExit) step(ctx context.Context) {
 		} else {
 			self.gate.close()
 		}
+	}
+}
+
+// stepHeld checks the held exit of a device without a gate. The sweeper moves
+// the proxy to another exit when it finds one, and a later step follows it.
+// Until then the device is still pinned to the held exit, so an auto proxy's
+// device checks whether it answers again, every HeldConfirmInterval, and the
+// model gives the exit back to the proxy unless the sweeper would hold it
+// again, its provider is full, or another of the network's proxies has the
+// address by now. A manual proxy's hold ends only with a rotate. A check that
+// fails says nothing new: the exit is held already.
+//
+// Whoever gives the exit back, the first step after confirms it at once, not
+// an interval after the last confirm from before the hold.
+func (self *proxyUniqueExit) stepHeld(ctx context.Context, exit *model.ProxyExitForDevice) {
+	self.lastConfirm = time.Time{}
+	self.confirmFailures = 0
+	if exit.ReplaceMode != model.UniqueExitReplaceAuto {
+		return
+	}
+	now := self.now()
+	if !self.lastHeldConfirm.IsZero() && now.Sub(self.lastHeldConfirm) < self.settings.HeldConfirmInterval {
+		return
+	}
+	self.lastHeldConfirm = now
+	ip, err := self.echo(ctx)
+	if err != nil {
+		return
+	}
+	switch self.source.ConfirmProxyExit(ctx, self.clientId, self.assignmentId, model.UniqueExitEgressKeys(ip), now) {
+	case model.ProxyExitConfirmMatch, model.ProxyExitConfirmChangedUnique:
+		// the exit is the proxy's again, confirmed now
+		self.lastConfirm = now
 	}
 }
 

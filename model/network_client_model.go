@@ -290,12 +290,13 @@ type AuthNetworkClientError struct {
 	// client cap; the client should say how to free a slot instead.
 	UpgradeRequired bool `json:"upgrade_required,omitempty"`
 	// a unique-exit create found no exit the network could take in the
-	// location. Nothing was created, and neither the proxy cap nor the create
-	// rate was spent.
+	// location. Nothing was created and the proxy cap was not spent, but the
+	// attempt counts toward the create rate, like a create.
 	NoUniqueSupply bool `json:"no_unique_supply,omitempty"`
 	// a residential-locked create (exit_class) without unique_exit found no
-	// residential exit in the location. Nothing was created, and neither the
-	// proxy cap nor the create rate was spent.
+	// residential exit in the location. Nothing was created and the proxy cap
+	// was not spent, but the attempt counts toward the create rate, like a
+	// create.
 	NoResidentialSupply bool `json:"no_residential_supply,omitempty"`
 	// a WireGuard config with a shared secret was asked for and cannot be made
 	// right now. Nothing was created, and neither the proxy cap nor the create
@@ -309,7 +310,10 @@ type AuthNetworkClientError struct {
 	// transfer cap, or at a location it does not allow (agent_key_model.go).
 	// Nothing was created.
 	AgentKeyRefused string `json:"agent_key_refused,omitempty"`
-	Message         string `json:"message"`
+	// with a refusal by the hosted proxy create rate, the seconds until the
+	// network may create again (the start of the next minute)
+	RetryAfterSeconds int    `json:"retry_after_seconds,omitempty"`
+	Message           string `json:"message"`
 }
 
 type ProxyConfigResult struct {
@@ -584,27 +588,32 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			proxyInitialDeviceState = &proxyDeviceState
 		}
 
-		// A unique-exit proxy (proxy_unique_exit_model.go) is decided before the
-		// create is counted below: Pro only, a location that is not one provider,
-		// and an exit the network can take. A refusal here spends neither the
-		// network's proxy cap nor its create rate.
-		var uniqueExitPlan *uniqueExitCreatePlan
-		if authClient.ProxyConfig != nil && !authClient.ProxyConfig.UniqueExit {
-			// a residential lock without a unique exit is decided the same way,
-			// before the create is counted (proxy_exit_class_model.go)
-			if refusal := planExitClassCreate(clientSession, authClient.ProxyConfig, proxyInitialDeviceState); refusal != nil {
-				authClientResult = &AuthNetworkClientResult{Error: refusal}
-				return
-			}
+		// A hosted proxy create is counted toward the network's create rate
+		// (network_client_proxy_limit.go) once a call: before its search of the
+		// provider pool when it needs one, and below, before the transaction,
+		// when it does not. A retried tx does not count it again.
+		var proxyCreateCount int64
+		proxyCreateCounted := false
+		var proxyCreateCountedAt time.Time
+		countProxyCreate := sync.OnceFunc(func() {
+			proxyCreateCountedAt = proxyClientCreateNow()
+			proxyCreateCount, proxyCreateCounted = countProxyClientCreate(clientSession.Ctx, clientSession.ByJwt.NetworkId, proxyCreateCountedAt)
+		})
+		proxyCreateRateExceeded := func(isPro bool) bool {
+			return proxyCreateCounted && proxyClientCreateRateExceeded(proxyClientCreatesPerMinute(isPro), proxyCreateCount)
 		}
-		if authClient.ProxyConfig != nil && authClient.ProxyConfig.UniqueExit {
-			plan, refusal := planUniqueExitCreate(clientSession, authClient.ProxyConfig, proxyInitialDeviceState)
-			if refusal != nil {
-				authClientResult = &AuthNetworkClientResult{Error: refusal}
-				return
+		// counts a create that is about to search the provider pool, and
+		// refuses it over the rate, with no search. Both searches are UR Pro's,
+		// so the rate is Pro's. A registration, and a hosted mint, are decided
+		// in the tx, as below, where a retained one still answers
+		admitProxyCreateSearch := func() *AuthNetworkClientError {
+			countProxyCreate()
+			if !validateParent && registration == nil && proxyCreateRateExceeded(true) {
+				return proxyClientCreateRateRefusal(true, proxyCreateCountedAt)
 			}
-			uniqueExitPlan = plan
+			return nil
 		}
+
 		// a WireGuard config with a shared secret needs a proxy host that sets
 		// secrets. Without one the create is refused here, before its rate is
 		// counted and anything is created; it never goes on without the secret.
@@ -643,6 +652,29 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				return
 			}
 		}
+		// A unique-exit proxy (proxy_unique_exit_model.go) is decided before
+		// anything is created: Pro only, a location that is not one provider,
+		// and an exit the network can take. A refusal here never spends the
+		// network's proxy cap. One for a request that cannot be made (not Pro,
+		// a bad option) spends no create rate either; one without supply does,
+		// since it searched.
+		var uniqueExitPlan *uniqueExitCreatePlan
+		if authClient.ProxyConfig != nil && !authClient.ProxyConfig.UniqueExit {
+			// a residential lock without a unique exit is decided the same way
+			// (proxy_exit_class_model.go)
+			if refusal := planExitClassCreate(clientSession, authClient.ProxyConfig, proxyInitialDeviceState, admitProxyCreateSearch); refusal != nil {
+				authClientResult = &AuthNetworkClientResult{Error: refusal}
+				return
+			}
+		}
+		if authClient.ProxyConfig != nil && authClient.ProxyConfig.UniqueExit {
+			plan, refusal := planUniqueExitCreate(clientSession, authClient.ProxyConfig, proxyInitialDeviceState, admitProxyCreateSearch)
+			if refusal != nil {
+				authClientResult = &AuthNetworkClientResult{Error: refusal}
+				return
+			}
+			uniqueExitPlan = plan
+		}
 		// the device state the proxy is created with, and the exit it is pinned
 		// to; each try of the transaction below sets them again
 		var proxyCreateDeviceState *ProxyDeviceState
@@ -669,17 +701,11 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 		// capped and its proxy creates are rated per minute. The Embed row and
 		// this create's count are read before the tx, like the concurrent limit;
 		// the active proxies are counted inside it, and counted again under the
-		// network's cap lock once the proxy is written. The create is counted
-		// once per call, so a retried tx does not count it again.
+		// network's cap lock once the proxy is written.
 		proxyLimitOverride, proxyLimitOverridden := 0, false
-		var proxyCreateCount int64
-		proxyCreateCounted := false
 		if authClient.ProxyConfig != nil {
 			proxyLimitOverride, proxyLimitOverridden = networkClientLimitOverride(clientSession.Ctx, clientSession.ByJwt.NetworkId)
-			proxyCreateCount, proxyCreateCounted = countProxyClientCreate(clientSession.Ctx, clientSession.ByJwt.NetworkId, proxyClientCreateNow())
-		}
-		proxyCreateRateExceeded := func(isPro bool) bool {
-			return proxyCreateCounted && proxyClientCreateRateExceeded(proxyClientCreatesPerMinute(isPro), proxyCreateCount)
+			countProxyCreate()
 		}
 		if concurrentLimitRefusal != nil && registration == nil {
 			authClientResult = &AuthNetworkClientResult{
@@ -821,7 +847,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 		// work, once the plan is known; a registration is decided in the tx,
 		// where a retained one still answers
 		if !validateParent && registration == nil && proxyCreateRateExceeded(isPro) {
-			authClientResult = proxyClientCreateRateRefusal(isPro)
+			authClientResult = &AuthNetworkClientResult{Error: proxyClientCreateRateRefusal(isPro, proxyCreateCountedAt)}
 			return
 		}
 		// one registration per network per process waits for the network's
@@ -881,7 +907,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				}
 			}
 			if proxyCreateRateExceeded(isPro) {
-				authClientResult = proxyClientCreateRateRefusal(isPro)
+				authClientResult = &AuthNetworkClientResult{Error: proxyClientCreateRateRefusal(isPro, proxyCreateCountedAt)}
 				return
 			}
 			// the network's hosted proxy cap, 0 for none or for a client that is
@@ -1279,6 +1305,10 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			}
 		}, registrationTxOptions...)
 		leaveRegistrationGate()
+		if uniqueExitPlan != nil && authClientResult != nil && authClientResult.Error != nil && authClientResult.Error.NoUniqueSupply {
+			// the planned candidates went to concurrent creates
+			countUniqueExitNoSupply(clientSession.Ctx, uniqueExitPlan.specs)
+		}
 
 		if validateParent && authClientError == nil && authClientResult != nil && authClientResult.Error == nil {
 			// Optional cache refresh cannot turn a committed identity into a

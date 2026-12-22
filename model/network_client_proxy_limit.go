@@ -367,6 +367,17 @@ func proxyClientLimitMessage(limit int, isPro bool) string {
 // per network and unix minute, `cl-<network_id>-<block>`. It is a single key,
 // so a single cluster slot. Each create refreshes the key's ttl, which outlives
 // its minute.
+//
+// A create that needs a search of the provider pool is counted before the
+// search (unique_exit and exit_class, proxy_unique_exit_model.go and
+// proxy_exit_class_model.go), so one refused because its location has no exit
+// left spends the rate like one that is created, and one over the rate is
+// refused with no search. Until 2026-12-22 the search came first: a network
+// asking again and again for locations without supply was held to nothing, at
+// up to three searches a request. A refusal counts as one create, no less: a
+// customer who tries four locations in a row has used 4 of Pro's 20 (unique
+// exits and exit classes are Pro only, so the free rate of 5 is never spent
+// on one).
 const proxyClientCreateKeyTtl = 120 * time.Second
 
 // proxyClientCreateNow is the clock the rate's minutes are read from.
@@ -429,13 +440,19 @@ func proxyClientCreateRateMessage(perMinute int, isPro bool) string {
 	return fmt.Sprintf("Your plan allows %d new %s a minute. Try again in a minute, or upgrade to UR Pro for more.", perMinute, proxies)
 }
 
-func proxyClientCreateRateRefusal(isPro bool) *AuthNetworkClientResult {
-	return &AuthNetworkClientResult{
-		Error: &AuthNetworkClientError{
-			ClientLimitExceeded: true,
-			UpgradeRequired:     !isPro,
-			Message:             proxyClientCreateRateMessage(proxyClientCreatesPerMinute(isPro), isPro),
-		},
+// The seconds from `now` to the start of the next minute, 1 to 60: when a
+// network over its rate at `now` may create again.
+func proxyClientCreateRetryAfterSeconds(now time.Time) int {
+	return int((proxyClientCreateBlock(now)+1)*60 - now.Unix())
+}
+
+// The rate's refusal of a create counted at `countedAt`.
+func proxyClientCreateRateRefusal(isPro bool, countedAt time.Time) *AuthNetworkClientError {
+	return &AuthNetworkClientError{
+		ClientLimitExceeded: true,
+		UpgradeRequired:     !isPro,
+		RetryAfterSeconds:   proxyClientCreateRetryAfterSeconds(countedAt),
+		Message:             proxyClientCreateRateMessage(proxyClientCreatesPerMinute(isPro), isPro),
 	}
 }
 
