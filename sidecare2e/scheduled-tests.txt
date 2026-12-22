@@ -167,6 +167,8 @@ user stack recorded-harnesses sidecare2e TestE2eUserBot6
 user stack default sidecare2e TestE2eUserBot12
 user stack hosted sidecare2e TestE2eUserLife4
 user stack fake-provider sidecare2e TestE2eUserEnc1
+user stack default sidecare2e TestE2eUserEnc7
+user stack default sidecare2e TestE2eUserEnc7Alone
 user stack hosted sidecare2e TestE2eUserStart4
 user stack hosted sidecare2e TestE2eUserWeb3
 user stack hosted sidecare2e TestE2eUserMail3
