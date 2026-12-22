@@ -148,7 +148,6 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
-	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
@@ -238,8 +237,6 @@ type WorldSettings struct {
 	// production's block does (server.SidecarIdentityClientsResolver), so a hint by sidecar id reaches its sidecar's
 	// client: true. false gives the block no resolver, so it loses every hint by sidecar id.
 	GkmHintResolver bool
-	// Told what each request moved across evs, by part, as the block's meter counted it (evshost.HostDeps). nil: none.
-	EvsTransferRecorder evsservice.TransferMeterRecorder
 	// An opt-in bounded mxedge receiver wake hold with its native identity resolver.
 	MailWakeHold time.Duration
 	// Supplies the router's own dialer for a startup Find while the receiver is absent.

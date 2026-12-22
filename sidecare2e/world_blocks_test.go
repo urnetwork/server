@@ -171,8 +171,6 @@ func (self *World) runEvs(ctx context.Context, listeners *worldBlockListeners) e
 		Quota:          quota,
 		ServiceTokens:  self.t3.ServiceTokens(),
 		StatusListener: listeners.status,
-
-		TransferRecorder: self.settings.EvsTransferRecorder,
 	}
 	if recorder := self.settings.EvsUsage; recorder != nil {
 		deps.Quota = recorder.Quota(quota)

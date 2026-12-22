@@ -1651,7 +1651,7 @@ func TestE2eUserTier21(t *testing.T) {
 		meter := newUserTierTransferMeter()
 		settings := defaultUserTierStorageSettings()
 		settings.FileByteCount = fileByteCount
-		settings.Configure = func(settings *WorldSettings) { settings.EvsTransferRecorder = meter }
+		settings.Configure = func(settings *WorldSettings) { settings.EvsUsage = meter.EvsUsageRecorder }
 		world := newUserTierStorageWorld(t, settings)
 		defer world.close()
 		ctx, cancel := world.StepContext(t.Context(), world.storage.CaseTimeout)
