@@ -135,8 +135,17 @@ func (self *userNetTeam) person(ctx context.Context, t testing.TB, name string, 
 	t.Cleanup(func() { person.Phone.close(t) })
 	side.Phone = person.Phone
 	identity := person.Phone.app.Core().Identity()
-	self.admit(ctx, t, name+"'s phone", member, &sidecar.SidecarIdentityBinding{SidecarId: identity.SidecarId, IdentityPublicKey: identity.IdentityPublicKey})
-	if _, err := person.Phone.app.Core().ConfigFollower().WaitStanding(ctx); err != nil {
+	// a teammate's phone is the device their invite brings, which alone speaks for them until it admits another (§8.5)
+	capabilities := uint32(0)
+	if member != self.team.Owner {
+		capabilities = uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED)
+	}
+	self.admit(ctx, t, name+"'s phone", member, &sidecar.SidecarIdentityBinding{SidecarId: identity.SidecarId, IdentityPublicKey: identity.IdentityPublicKey}, capabilities)
+	client, err := person.Phone.app.Core().ConfigFollower().WaitStanding(ctx)
+	if err == nil {
+		_, err = client.WaitFor(ctx, self.desk().Follower().Client().Pin().GetVersion())
+	}
+	if err != nil {
 		t.Fatalf("%s's phone did not verify the Team: %v", name, err)
 	}
 	allowUserSdkPresence(ctx, t, person.Phone, member.MemberId)
@@ -161,9 +170,18 @@ func openUserNetVault(ctx context.Context, t testing.TB, name string, phone *use
 }
 
 // The Owner admits a device of member's on the desk.
-func (self *userNetTeam) admit(ctx context.Context, t testing.TB, name string, member *WorldTeamMember, binding *sidecar.SidecarIdentityBinding) {
+func (self *userNetTeam) admit(ctx context.Context, t testing.TB, name string, member *WorldTeamMember, binding *sidecar.SidecarIdentityBinding, capabilities uint32) {
 	t.Helper()
-	approveUserStartSelectionDevice(ctx, t, self.desk(), binding, member.MemberId)
+	desk := self.desk().Sidecar()
+	approval, err := desk.OpenAdmission(&sidecar.SidecarAdmissionRequest{
+		SidecarId: binding.SidecarId, MemberId: member.MemberId, IdentityPublicKey: binding.IdentityPublicKey, Capabilities: capabilities,
+	})
+	if err != nil {
+		t.Fatalf("open %s's admission: %v", name, err)
+	}
+	if err := desk.DecideApproval(ctx, approval, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); err != nil {
+		t.Fatalf("admit %s: %v", name, err)
+	}
 	self.deviceNames[binding.SidecarId] = name
 	self.statements = append(self.statements, "sidecar_admit by desk")
 }
@@ -172,7 +190,7 @@ func (self *userNetTeam) admit(ctx context.Context, t testing.TB, name string, m
 func (self *userNetPerson) computer(ctx context.Context, t testing.TB, name string) *userVariantNative {
 	t.Helper()
 	native := self.side.openNative(ctx, t, name)
-	self.team.admit(ctx, t, name, self.Member, native.Binding)
+	self.team.admit(ctx, t, name, self.Member, native.Binding, 0)
 	native.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 	return native
 }

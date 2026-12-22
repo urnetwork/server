@@ -34,9 +34,11 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -88,6 +90,9 @@ type safeDeskArgs struct {
 	Policy func(policy *sidecar.ComputePolicy)
 	// The compute block of the network's ACL document beside fetch, without braces; empty for none.
 	Compute string
+	// Makes the network a Team's: Dana is a Member of it, and Ben, an Admin, sets its policy on a device of his own. Not
+	// with Mail.
+	Team bool
 	// Grants of the network's ACL document beside its members', each a JSON object.
 	Grants []string
 	// The scripted models' changes, nil for none: the one her agents run on and the cheap one.
@@ -107,6 +112,9 @@ type safeDesk struct {
 	settings *SafeDeskSettings
 	world    *World
 	network  *WorldNetwork
+	// the device the network's policy is set on, Dana's laptop or Ben's in a Team, and what Dana signs her apps in with
+	admin *sidecart3.T3Device
+	root  string
 	// the laptop, which runs the agents, and a second computer of Dana's
 	laptop, spare *sidecart3.T3Device
 	phone         *userSdkPhone
@@ -134,6 +142,8 @@ type safeDesk struct {
 	// see safeDeskClock
 	limitsClock *safeDeskClock
 	mailbox     *worldSmokeMailbox
+	// Dana's approval of the mailbox's address, zero for a desk with no mail
+	addressApprovalId sidecar.Id
 	// what the network's ACL document was saved with
 	compute string
 	grants  []string
@@ -258,6 +268,11 @@ func safeDeskUr(t *testing.T) string {
 // Enrolls Dana's laptop, spare computer and phone, saves her network's policy and opens her vault on each.
 func (self *safeDesk) enroll(ctx context.Context, t testing.TB, args *safeDeskArgs, space *sdk.NetworkSpace) {
 	t.Helper()
+	if args.Team {
+		self.enrollTeam(ctx, t, args)
+		self.equip(ctx, t, args, space)
+		return
+	}
 	deviceCount := 2
 	if args.Mail {
 		// one more, which receives the network's mail
@@ -276,21 +291,29 @@ func (self *safeDesk) enroll(ctx context.Context, t testing.TB, args *safeDeskAr
 	if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
 		t.Fatalf("pay for Dana's hosted vault: %v", err)
 	}
+	self.admin = self.laptop
+	self.root = session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()
+	self.equip(ctx, t, args, space)
+}
+
+// Saves the policy of the network Dana's computers are in, adds her phone and opens her vault on each.
+func (self *safeDesk) equip(ctx context.Context, t testing.TB, args *safeDeskArgs, space *sdk.NetworkSpace) {
+	t.Helper()
+	network := self.network
 	if args.Mail {
 		if err := worldAgeNetwork(ctx, network.NetworkId, defaultWorldSmokeMailSettings().SenderNetworkAge); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := self.world.SaveAclPolicy(ctx, network, self.laptop, safeDeskAcl(self.compute, self.grants...)); err != nil {
-		t.Fatalf("save the network's compute policy: %v", err)
-	}
+	self.savePolicy(ctx, t, self.compute)
 	for _, device := range network.Clients {
 		if _, err := device.EvsClient(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	self.phone = openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
+	self.phone = openUserSdkPhoneWithRoot(ctx, t, space, self.root, sdk.SidecarComponentEvs)
 	userFindAdmitPhone(ctx, t, self.laptop, self.phone.app)
+	var err error
 	if self.vaultId, err = createWorldMemberVault(ctx, network); err != nil {
 		t.Fatal(err)
 	}
@@ -304,6 +327,44 @@ func (self *safeDesk) enroll(ctx context.Context, t testing.TB, args *safeDeskAr
 	self.phoneRecord = prepareUserBotFileRecord(ctx, t, core)
 	if args.Mail {
 		self.openMailbox(ctx, t)
+	}
+}
+
+// Makes acme, a Team whose Admin is Ben, with Dana a Member of it on a laptop and a spare computer of her own.
+func (self *safeDesk) enrollTeam(ctx context.Context, t testing.TB, args *safeDeskArgs) {
+	t.Helper()
+	configure := func(_ string, settings *sidecar.SidecarSettings) { settings.Attest.FetchBaseUrls = nil }
+	settings := DefaultWorldTeamSettings()
+	settings.Name, settings.OwnerDeviceCount, settings.Tags, settings.OwnerDeviceSettings = args.Name, 1, nil, configure
+	settings.SidecarLimits["config_bases_per_min"] = 6000
+	team, err := self.world.AddTeamNetwork(ctx, settings)
+	if err != nil {
+		t.Fatalf("make acme: %v", err)
+	}
+	ben, benDevices := userTeamJoin(ctx, t, self.world, team, "ben", bridge.MemberRole_MEMBER_ROLE_ADMIN, 1, configure)
+	if _, err := team.SetAdmins(ctx, team.Owner.Devices()[0], []*WorldTeamMember{ben}); err != nil {
+		t.Fatalf("make Ben an Admin: %v", err)
+	}
+	if err := team.AwaitServerRole(ctx, ben, model.NetworkMemberRoleAdmin); err != nil {
+		t.Fatalf("have the server know Ben as an Admin: %v", err)
+	}
+	dana, devices := userTeamJoin(ctx, t, self.world, team, "dana", bridge.MemberRole_MEMBER_ROLE_MEMBER, 2, configure)
+	self.network, self.admin = &WorldNetwork{T3Network: team.T3Network, Clients: devices}, benDevices[0]
+	self.laptop, self.spare = devices[0], devices[1]
+	self.root = strings.TrimPrefix(dana.Root, "Bearer ")
+}
+
+// Sets the network's policy with compute beside its fetches, on its admin's device, and waits until Dana's follow it.
+func (self *safeDesk) savePolicy(ctx context.Context, t testing.TB, compute string) {
+	t.Helper()
+	pin, err := self.world.SaveAclPolicy(ctx, self.network, self.admin, safeDeskAcl(compute, self.grants...))
+	if err != nil {
+		t.Fatalf("save the network's compute policy: %v", err)
+	}
+	for _, device := range self.network.Clients {
+		if _, err := device.Follower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+			t.Fatalf("follow the network's policy on %s: %v", device.Name, err)
+		}
 	}
 }
 
@@ -410,7 +471,7 @@ func (self *safeDesk) openDesktop(ctx context.Context, t testing.TB, space *sdk.
 	api := space.GetApi()
 	previous := api.GetByJwt()
 	defer api.SetByJwt(previous)
-	api.SetByJwt(session.NewByJwt(self.network.NetworkId, self.network.OwnerUserId, "dana", false, false).Testing_Sign())
+	api.SetByJwt(self.root)
 	signedIn, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "Dana's laptop", DeviceSpec: "synthetic laptop"})
 	if err != nil || signedIn == nil || signedIn.Error != nil || signedIn.ByClientJwt == "" {
 		t.Fatalf("sign the desktop app in: %+v, %v", signedIn, err)

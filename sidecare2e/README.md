@@ -67,7 +67,7 @@ closing.finish(ctx, t)                                 // last, while the device
 
 | Check | Read from | What the case says |
 | --- | --- | --- |
-| `privacy` | Every canary of the world's capture, in all encodings, over the blocks' and api's traffic, the stores, Redis, pushes, metrics and logs | `capture.CanaryText(kind)` for text it makes, `closing.Plant(capture, kind, text)` for its own words. A canary no device showed fails; `UnshownKindReasons` names one that no surface can show. A key a service keeps for itself may stand in the one place its design gives it, by `capture.ExpectCredential` |
+| `privacy` | Every canary of the world's capture, in all encodings, over CC1 to CC5: the blocks' and api's traffic with each message of a WebSocket, every frame through the exchange, which must be sealed between two devices, the stores, Redis, pushes, metrics, logs, and the store a Community network's device holds | `capture.CanaryText(kind)` for text it makes, `closing.Plant(capture, kind, text)` for its own words. A canary no device showed fails; `UnshownKindReasons` names one that no surface can show. A key a service keeps for itself may stand in the one place its design gives it, by `capture.ExpectCredential` |
 | `metadata` | The object layouts and Redis key families against `metadata_list.yml` | A family no row names by its key goes in `defaultCaseRedisFamilies` (`case_close_redis_test.go`) with the row that covers it in words, the platform file that had it before Sidecar, or the open question. The static schema half runs on the Mac, `TestSchemaGuard` in `sidecartest` |
 | `once` | The sources it names with `Effects().Read` | `Did`, `Refused` and `Undid` for each effect by its key |
 | `money` | `closing.transferLedger(networks...)`, read once the blocks have stopped and settled what they held on a lease, or a ledger of its own | One line a cause: `Moves`, `MovesNothing`, `DrawsAtLeast` |
@@ -79,6 +79,10 @@ closing.finish(ctx, t)                                 // last, while the device
 | `replay` | The seed, variant, chaos, tips, and the SHA-256 of the `ur` build and of this binary, which holds the fixtures | `closing.Replay(name, value)` for more |
 
 A case on whole networks says most of this with one `closing.expect(&caseNetwork{...})` for each: its devices, the files each wrote with their versions (where they are in several repos, a file's key says which, `repo 2's` and so on), what else it drew (`draws`, mail on `mx`), and its log's statements in order. A network whose log the case must leave as it was, another person's, says why in `unwritten`. A network that keeps its own store says `community`: it must then draw nothing, and no object, log, repo or key of it may be in a hosted store. `expect` takes a client and a repo of a device that is still open and admitted at the close. `caseRecoverySigner` is the signer where a recovery code signed.
+
+A device of a case's own that holds a network's store is read as the variant worlds' are: `closing.readHeldStores("the nas", folder)`, called once the device has stopped and before its folder goes, looks through each `<state>/store/<network_id>` under the folder. A network that says `community` and had no store read fails; a case with none says on its receipt that no device holds a store.
+
+A frame through the exchange fails unless it is sealed, an ack or a handshake, or goes to the platform. What the platform sends in its own name stands in the clear: a push's hint fields, and the messages of connect's transport, each held to its fields (`sidecartest/privacy_exchange_control.go`). A message or a field that connect adds there is a finding until it has a line in that file.
 
 `TestE2eCaseCloseFindsEachPlantedFault` plants one fault of each kind in a world and reads each back.
 
@@ -188,7 +192,7 @@ sidecare2e/life6-stock-private.sh run \
 
 The private fixture owns the stores and their teardown. The test joins each EVS process before starting the next version and reads all acknowledged signed versions from a second enrolled device after each transition. This replay covers one EVS block on format 1, including its rollback.
 
-`TestE2eUserLife6` runs that replay, the activation of format 2 and a rollout of two `ur` releases in one phase. The [container runner](container/README.md) takes its artifacts from the file that `--inputs` names, one line for each variable: `UR_LIFE6_OLDER_BINARY` and `UR_LIFE6_NEWER_BINARY`, two `ur` builds of different Sidecar commits, and the four `UR_LIFE6_EVS_*` settings above.
+`TestE2eUserLife6` runs that replay, the activation of format 2 and a rollout of two `ur` releases in one phase. The [container runner](container/README.md) takes its artifacts from the file that `--inputs` names, one line for each variable: `UR_LIFE6_OLDER_BINARY` and `UR_LIFE6_NEWER_BINARY`, two `ur` builds of different Sidecar commits, and the four `UR_LIFE6_EVS_*` settings above. `TestE2eUserLife6EveryBlock` takes the older server's two, `UR_LIFE6_EVS_OLDER_BINARY` and `UR_LIFE6_EVS_OLDER_SHA256`.
 
 `TestE2eUserLife6FormatTurnOn` takes one more artifact in `UR_LIFE6_BEFORE_FORMAT_BINARY`: an `ur` built from the `before-format` pins, the last commits without the `enclaves` feature, with [store5's host table](testdata/store5/api_hosts_v1.json) over Sidecar's through Go's `-overlay`. Build it from the tree's `sidecar/cli` for Linux with `CGO_ENABLED=0`.
 

@@ -541,9 +541,10 @@ func openUserHelpClient(t testing.TB, ctx context.Context, core *sidecar.Sidecar
 // The release's default Support client does not expose its private HTTPS
 // transport. These app handlers forward to the enabled test Client.
 func openUserHelpApp(t testing.TB, ctx context.Context, core *sidecar.Sidecar, client *sidecar.SupportClient, registry *sidecar.ComputeDisclosureRegistry,
-	acks *sidecar.ComputeDisclosureAcks, check *sidecar.ComputeDisclosureCheck) *sdk.Sidecar {
+	acks *sidecar.ComputeDisclosureAcks, check *sidecar.ComputeDisclosureCheck, extra ...*sidecar.DaemonMethod) *sdk.Sidecar {
 	t.Helper()
-	methods := append(sidecar.DaemonApprovalsAppMethods(), sidecar.DaemonComputeDisclosureMethods(&sidecar.DaemonComputeDisclosureBackends{
+	methods := append(extra, sidecar.DaemonApprovalsAppMethods()...)
+	methods = append(methods, sidecar.DaemonComputeDisclosureMethods(&sidecar.DaemonComputeDisclosureBackends{
 		List: func(ctx context.Context, _ *sidecar.Sidecar, locale string) (*sidecar.ComputeDisclosureList, error) {
 			list, err := registry.List(locale)
 			if err != nil {

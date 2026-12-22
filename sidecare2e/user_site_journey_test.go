@@ -1,0 +1,461 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+// SITE-1 (INTEGRATION.md 10.10): ur.io's own pages, its key origin and its release, as a person meets them. The pages are
+// the built site behind mmm's Nginx rules, visited by a real browser; the page that signs in is ur.io's client with the
+// key origin's released files in the browser's stand-in (user_site_page_test.go); and the terminal is a computer that
+// runs the command the page shows.
+
+package sidecare2e
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// The addresses the web app and its pages had, which the visitor (testdata/page/visit.mjs) opens on a computer and a
+// phone.
+var siteOldAddresses = []string{"https://recurd.dev/", "https://ur.network/", "https://ur.io/recurd"}
+
+// A key origin's four files, as the release's sums list them.
+var siteKeyOriginFiles = []string{"index.html", "loader.js", "worker.js", "sidecar.wasm"}
+
+// A page a visitor's browser ended on.
+type siteVisited struct {
+	Status int
+	At     string
+	// Its Content-Security-Policy.
+	Policy string
+	// What it asked of other hosts than ur.io, and what its policy refused.
+	Outside []siteOutside
+	Refused []string
+	// The redirects before it.
+	Hops []siteHop
+}
+
+type siteHop struct {
+	Status int
+	To     string
+}
+
+type siteOutside struct {
+	Url  string
+	Type string
+}
+
+type siteLink struct {
+	Href string
+	Text string
+}
+
+type siteVisit struct {
+	// by the address asked for, then by computer or phone
+	Old map[string]map[string]*siteVisited
+	App *struct {
+		siteVisited
+		Text    string
+		Codes   []string
+		Links   []siteLink
+		Scripts []string
+		Dialog  string
+		// What the page signs in with after Sign in with Apple in its own window.
+		Apple struct {
+			Type  string
+			Token string
+		}
+		// The policy of the page a step out of the web app loads.
+		Left string
+	}
+	Phone *struct {
+		siteVisited
+		Text   string
+		Links  []siteLink
+		SignIn int
+	}
+	// The landing page's first screen, by computer or phone.
+	Home map[string]*struct {
+		Heading string
+		Button  string
+		Between []string
+	}
+	Install *struct {
+		siteVisited
+		Audit []siteLink
+	}
+}
+
+// Sends the visitor to the site at address.
+func visitSite(t *testing.T, site string, address string) *siteVisit {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skipf("not run: node, the visitor, is not on this machine: %v", err)
+	}
+	recipe, err := filepath.Abs(filepath.Join("testdata", "page", "visit.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked, err := json.Marshal(map[string]any{"old": siteOldAddresses})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	defer cancel()
+	command := exec.CommandContext(ctx, node, recipe, address, filepath.Join(site, "node_modules", "playwright", "index.mjs"), site1Input(t, "SIDECAR_CHROMIUM"))
+	command.Stdin = bytes.NewReader(asked)
+	said := &bytes.Buffer{}
+	command.Stderr = said
+	output, err := command.Output()
+	if err != nil {
+		t.Fatalf("the visitor: %v\n%s", err, said)
+	}
+	visit := &siteVisit{}
+	if err := json.Unmarshal(output, visit); err != nil || visit.App == nil || visit.Phone == nil || visit.Install == nil {
+		t.Fatalf("the visitor said %v: %.2000s", err, output)
+	}
+	return visit
+}
+
+// The sources one directive of a policy names.
+func sitePolicySources(policy string, directive string) []string {
+	for _, part := range strings.Split(policy, ";") {
+		if fields := strings.Fields(part); 0 < len(fields) && fields[0] == directive {
+			return fields[1:]
+		}
+	}
+	return nil
+}
+
+// Holds a page that may frame the key origin to no third party's script: none asked for, and none its headers allow.
+func requireSiteOwnScripts(t testing.TB, name string, visited *siteVisited) {
+	t.Helper()
+	scripts := sitePolicySources(visited.Policy, "script-src")
+	if len(scripts) == 0 {
+		t.Errorf("%s: its headers name no script source: %q", name, visited.Policy)
+	}
+	for _, source := range scripts {
+		if source != "'self'" && source != "'wasm-unsafe-eval'" && !strings.HasPrefix(source, "'sha256-") {
+			t.Errorf("%s may frame the key origin and its headers allow scripts of %s", name, source)
+		}
+	}
+	for _, asked := range visited.Outside {
+		if asked.Type == "script" {
+			t.Errorf("%s may frame the key origin and asks for the script %s", name, asked.Url)
+		}
+	}
+	for _, directive := range visited.Refused {
+		t.Errorf("%s breaks its own policy: %s", name, directive)
+	}
+}
+
+// What a computer's browser and a phone's see before anyone signs in.
+func requireSiteVisit(t testing.TB, visit *siteVisit, pair *computetest.FakeReleasePair) {
+	t.Helper()
+	for _, address := range siteOldAddresses {
+		for _, device := range []string{"computer", "phone"} {
+			visited := visit.Old[address][device]
+			if visited == nil || visited.Status != http.StatusOK || visited.At != "https://ur.io/app" || len(visited.Hops) == 0 ||
+				slices.ContainsFunc(visited.Hops, func(hop siteHop) bool { return hop.Status != http.StatusMovedPermanently }) {
+				t.Errorf("%s on a %s does not lead to ur.io/app: %+v", address, device, visited)
+			}
+		}
+	}
+
+	app := visit.App
+	for _, words := range []string{"Sign in or create an account to use URnetwork in your browser.", "Release key fingerprint:"} {
+		if !strings.Contains(app.Text, words) {
+			t.Errorf("the web app does not say %q: %s", words, app.Text)
+		}
+	}
+	if want := []string{"curl -fsSL https://ur.io/app/install.sh | sh", pair.RsaFingerprint()}; !slices.Equal(app.Codes, want) {
+		t.Errorf("the web app shows %q, want the install command and the release key's fingerprint %q", app.Codes, want)
+	}
+	if !strings.Contains(app.Dialog, "Email or phone number") {
+		t.Errorf("signing in opens %q", app.Dialog)
+	}
+	if app.Apple.Type != "apple" || app.Apple.Token != "synthetic.apple.token" {
+		t.Errorf("Sign in with Apple's window handed the web app %+v", app.Apple)
+	}
+
+	phone := visit.Phone
+	stores := []string{}
+	for _, link := range phone.Links {
+		if parsed, err := url.Parse(link.Href); err == nil && slices.Contains([]string{"apps.apple.com", "play.google.com"}, parsed.Host) {
+			stores = append(stores, parsed.Host+" "+link.Text)
+		}
+	}
+	if want := []string{"apps.apple.com App Store", "play.google.com Google Play"}; !slices.Equal(stores, want) || phone.SignIn != 0 {
+		t.Errorf("a phone is sent to %q with %d sign-in screens, want %q and none", stores, phone.SignIn, want)
+	}
+
+	for _, device := range []string{"computer", "phone"} {
+		if hero := visit.Home[device]; hero == nil || hero.Heading == "" || hero.Button != "Get Connected" || len(hero.Between) != 0 {
+			t.Errorf("a %s's landing page holds something between its headline and its button: %+v", device, hero)
+		}
+	}
+	if !slices.ContainsFunc(visit.Install.Audit, func(link siteLink) bool { return link.Text == "Independently Audited" }) {
+		t.Errorf("the install page does not hold the audit note: %+v", visit.Install.Audit)
+	}
+
+	// decision 794: the web app may frame the key origin; another page that may is held to the same
+	if !slices.Contains(sitePolicySources(app.Policy, "frame-src"), sitePageKeyOrigin) {
+		t.Errorf("the web app's headers do not let it frame the key origin: %q", app.Policy)
+	}
+	if app.Left != visit.Install.Policy {
+		t.Errorf("a step from the web app to the install page keeps the headers %q, not that page's %q", app.Left, visit.Install.Policy)
+	}
+	for name, visited := range map[string]*siteVisited{"the web app": &app.siteVisited, "the web app on a phone": &phone.siteVisited, "the install page": &visit.Install.siteVisited} {
+		if slices.Contains(sitePolicySources(visited.Policy, "frame-src"), sitePageKeyOrigin) {
+			requireSiteOwnScripts(t, name, visited)
+		}
+	}
+}
+
+// What a server of the site answers for one of its hosts and paths.
+func getSite(ctx context.Context, t testing.TB, address string, host string, path string) (*http.Response, []byte) {
+	t.Helper()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Host = host
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body := &bytes.Buffer{}
+	if _, err := body.ReadFrom(response.Body); err != nil {
+		t.Fatal(err)
+	}
+	return response, body.Bytes()
+}
+
+// Sam opens the web app from its old addresses on a computer and a phone and signs in on the computer, in two tabs whose
+// session ends in one of them; Dana installs ur from the page's command and signs in with it.
+func TestE2eUserSite1(t *testing.T) {
+	run := newUserVariantRun(t, "SITE-1", "node")
+	site, inputs := site1Input(t, "UR_SITE1_SITE"), site1Input(t, sitePageInputEnv)
+	requireLoopbackOnly(t, "SITE-1")
+	closing := newCaseClose(t, "SITE-1", nil)
+	kit := newReleaseKit(t, 121)
+	staged := filepath.Join(t.TempDir(), "v1")
+	stageSitePage(t.Context(), t, inputs, filepath.Join(inputs, "sidecar.wasm"), staged)
+	release := kit.promote(t, kit.release(t, releaseKitFirst, func(args *computetest.FakeReleaseArgs) {
+		for _, name := range siteKeyOriginFiles {
+			data, err := os.ReadFile(filepath.Join(staged, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			args.Files[name] = data
+		}
+	}))
+	pair := kit.pair(t, 1)
+	publicKey := []byte(pair.RsaLine() + "\n")
+	const address = "127.0.0.122:8080"
+	keyOrigin := promoteSitePage(t, inputs, release, publicKey)
+	(&siteServer{Rules: site, Address: address, Pages: filepath.Join(site, "dist"), KeyOrigin: keyOrigin, Files: map[string][]byte{
+		"app/release-key.pub": publicKey, "app/ur/latest.json": release.Statement, "app/ur/" + release.Version + "/SHA256SUMS": release.Sums,
+		"app/ur/" + release.Version + "/SHA256SUMS.sig": release.RsaSignature, "app/ur/" + release.Version + "/SHA256SUMS.mldsa": release.MldsaSignature,
+	}}).serve(t)
+
+	visit := visitSite(t, site, address)
+	requireSiteVisit(t, visit, pair)
+	served := map[string][]byte{}
+	for _, name := range siteKeyOriginFiles {
+		response, body := getSite(t.Context(), t, address, "sidecar.ur.io", "/v1/"+name)
+		if served[name] = body; response.StatusCode != http.StatusOK || !bytes.Equal(body, release.Files[name]) {
+			t.Errorf("the key origin answers %d and other bytes than the signed %s", response.StatusCode, name)
+		}
+	}
+	if len(visit.App.Codes) != 2 {
+		t.FailNow()
+	}
+
+	outer := t
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		runSite1Sessions(t, run, closing, &userOffWorld{kit: kit, release: release, t: outer}, visit, keyOrigin, address, served)
+	})
+}
+
+// The part of SITE-1 with the services: Sam's page in two tabs until its session ends, and Dana's terminal. off names
+// the release and its hosts.
+func runSite1Sessions(t testing.TB, run *userVariantRun, closing *caseClose, off *userOffWorld, visit *siteVisit, keyOrigin string, address string, served map[string][]byte) {
+	t.Helper()
+	settings := DefaultUserVariantSettings(userVariantHosted)
+	settings.Configure = append(settings.Configure, closing.join)
+	pageSettings := DefaultSitePageSettings()
+	pageSettings.KeyOrigin = keyOrigin
+	keep := pageSettings.keepCredentials(settings)
+	sam := newUserVariantWorld(t, settings)
+	t.Cleanup(installSite1DeviceGrant(t))
+	ctx, cancel := sam.World.StepContext(t.Context(), 8*time.Minute)
+	defer cancel()
+
+	page := newSitePage(ctx, t, sam, pageSettings)
+	if hello := page.Open(ctx, t, "first"); hello.State == "relay" {
+		t.Errorf("a new browser's first tab opens %+v", hello)
+	}
+	page.SignIn(ctx, t, sam.mailbox.address, sam.mailbox.password)
+	fault := (*userVariantFaultRun)(nil)
+	if run.Chaos {
+		// the browser's log is refused once, or its answer lost, while it waits for Sam's yes
+		lost := userVariantFault{Device: pageSettings.Name, Service: "evs", Count: 1}
+		if run.Seed%2 == 1 {
+			lost.Status = http.StatusServiceUnavailable
+		}
+		fault = sam.Ingress.AddFault(lost)
+	}
+	page.Enroll(ctx, t, "first")
+	admitted := page.ApproveOn(ctx, t, "first", sam.Laptop)
+	browserId, err := sidecar.ParseId(admitted.SidecarId)
+	if err != nil {
+		t.Fatalf("the page's device: %v", err)
+	}
+	if fault != nil {
+		acted := fault.Stop()
+		if acted == 0 {
+			t.Fatal("no call of the browser's met the fault")
+		}
+		run.AddFaults(acted)
+	}
+	if hello := page.Open(ctx, t, "second"); hello.State != "relay" {
+		t.Errorf("a second tab opens %+v beside the first", hello)
+	}
+	if second := page.AwaitAdmission(ctx, t, "second", "admitted"); second.SidecarId != admitted.SidecarId {
+		t.Errorf("the second tab is another device: %+v and %+v", admitted, second)
+	}
+	devices := casePersonDevices(sam.Phone.app)
+	awaitDevice := func(state string) {
+		t.Helper()
+		line, shown := casePersonDeviceLine(browserId.String(), state, false), ""
+		if err := s5Wait(ctx, func() (err error) {
+			if shown, err = devices(); err == nil && !strings.Contains(shown, line) {
+				err = errSiteNotShown
+			}
+			return err
+		}); err != nil {
+			t.Fatalf("Sam's phone does not show that %s: %v\n%s", line, err, shown)
+		}
+		closing.Screens().Showed("phone", "devices", shown)
+		closing.Screens().Says("phone", "devices", line)
+	}
+	awaitDevice(sdk.SidecarDeviceLive)
+	keep(page)
+	page.RequireNoKey(ctx, t)
+
+	// the session ends in one tab, and the other has none either
+	ended := page.Call(ctx, t, "second", "signOut")
+	if !ended.Ok || ended.SignOut == nil || ended.SignOut.SidecarId != admitted.SidecarId {
+		t.Fatalf("the second tab's sign-out: %+v", ended)
+	}
+	for _, tab := range []string{"first", "second"} {
+		if reply := page.Request(ctx, t, tab, "app_storage", nil); reply.Ok || reply.Code != "signed_out" {
+			t.Errorf("after the sign-out the %s tab is answered %+v", tab, reply)
+		}
+	}
+	awaitDevice(sdk.SidecarDeviceRevoked)
+	for _, tab := range []string{"first", "second"} {
+		page.Close(ctx, t, tab, false)
+	}
+	page.Open(ctx, t, "third")
+	if again := page.AwaitAdmission(ctx, t, "third", "unenrolled"); again.SidecarId != "" {
+		t.Errorf("the signed-out browser still is a device: %+v", again)
+	}
+
+	// Dana has a network of her own
+	danas, err := sam.World.AddNetwork(ctx, "dana", 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, userAuth, ok := model.GetNetworkAdminUserAuth(ctx, danas.NetworkId)
+	if !ok {
+		t.Fatal("Dana's network has no owner")
+	}
+	var signIn model.AuthLoginWithPasswordResult
+	site1LoginCall(t, ctx, sam.World.T3().Api(), http.MethodPost, "/auth/login-with-password", "", &model.AuthLoginWithPasswordArgs{
+		UserAuth: userAuth, Password: "password", // the world's own for an account it makes
+	}, &signIn)
+	if signIn.Error != nil || signIn.Network == nil || signIn.Network.ByJwt == nil {
+		t.Fatalf("Dana cannot sign in in her browser: %+v", signIn.Error)
+	}
+	dana := *sam
+	dana.Network, dana.Credential, dana.Owner, dana.Phone, dana.Laptop = danas.T3Network, *signIn.Network.ByJwt, danas.Owner(), nil, nil
+	off.userVariantWorld = &dana
+	requireSiteFingerprint(ctx, t, address, visit.App.Codes[1], off.release)
+	terminal := runSiteInstall(ctx, t, off, visit.App.Codes[0], address, served)
+	terminal.AwaitListed(ctx, t, true)
+
+	run.Complete()
+	closing.Screens().Showed("computer", "ur.io/app", visit.App.Text)
+	closing.Screens().Says("computer", "ur.io/app", visit.App.Codes...)
+	finishSite1(ctx, t, closing, map[*sidecart3.T3Device]map[sidecar.Id]string{
+		sam.Owner: {sam.Owner.Sidecar().Identity().SidecarId: "first device", sam.Laptop.Binding.SidecarId: "laptop",
+			sam.Phone.app.Core().Identity().SidecarId: "phone", browserId: "browser"},
+		danas.Owner(): {danas.Owner().Sidecar().Identity().SidecarId: "first device", terminal.Binding.SidecarId: "terminal"},
+	}, map[*sidecart3.T3Device]*sidecart3.T3Network{sam.Owner: sam.Network, danas.Owner(): danas.T3Network}, sam.Owner)
+}
+
+// The most a network's devices may draw of the vault's meter while nobody keeps anything in it.
+const siteQuietByteCount = 1 << 20
+
+var errSiteNotShown = errors.New("it is not on the screen")
+
+// The case's end, network by network: each device was admitted once, by the person's yes and nobody else's, and the
+// browser's own sign-out is the last thing Sam's log holds.
+func finishSite1(ctx context.Context, t testing.TB, closing *caseClose, named map[*sidecart3.T3Device]map[sidecar.Id]string, networks map[*sidecart3.T3Device]*sidecart3.T3Network, sam *sidecart3.T3Device) {
+	t.Helper()
+	t3Networks := []*sidecart3.T3Network{}
+	for owner, names := range named {
+		network, config := networks[owner], owner.Follower().Client()
+		t3Networks = append(t3Networks, network)
+		what := "admission to " + network.Name
+		effects := closing.Effects()
+		for _, name := range names {
+			effects.Did(what, name)
+		}
+		effects.Read(what, func(ctx context.Context) ([]string, error) {
+			if err := config.CatchUp(ctx); err != nil {
+				return nil, err
+			}
+			keys := []string{}
+			for _, id := range config.State().SidecarIds() {
+				keys = append(keys, cmp.Or(names[id], id.String()))
+			}
+			return keys, nil
+		})
+		record := closing.authorityRecord(network.Name, config, names)
+		record.Holds("sidecar_admit", "by first device")
+		if owner == sam {
+			record.Holds("sidecar_admit", "by first device")
+			record.Holds("sidecar_admit", "by laptop")
+			record.Holds("sidecar_revoke", "by browser")
+		}
+		record.MayHold("repo_create(vault)", "the first device to need the network's vault makes it, in its own time")
+	}
+	ledger := closing.transferLedger(t3Networks...)
+	for _, network := range t3Networks {
+		// nobody wrote a file or ran an agent: only what their devices say to each other
+		ledger.DrawsAtMost(sidecar.QuotaMeterEvs+" "+network.Name, network.Name, siteQuietByteCount)
+		ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+network.Name, network.Name, closing.settings.RelayMostByteCount)
+	}
+	closing.finish(ctx, t)
+}

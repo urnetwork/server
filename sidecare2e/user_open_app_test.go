@@ -185,6 +185,16 @@ func (self *open6Files) draft(t testing.TB, sessionId, text string) {
 	}
 }
 
+// What the open editor's session says of its file and of who waits on it, as the screen asks every few seconds.
+func (self *open6Files) status(t testing.TB, sessionId string) *sidecar.FileEditorResult {
+	t.Helper()
+	raw, err := self.app.Files().Status(sessionId)
+	if err != nil {
+		t.Fatalf("ask after the editor on the %s: %v", self.device, err)
+	}
+	return open6Decode[sidecar.FileEditorResult](t, "the editor's status on the "+self.device, raw)
+}
+
 // Leaves the editor, whose draft stays.
 func (self *open6Files) leave(t testing.TB, sessionId string) {
 	t.Helper()
@@ -298,7 +308,9 @@ type open6View struct {
 // open6Screen is the file editor on an app's screen: the controller both apps draw, driven by what a person taps and
 // types on it. The app asks it for a checkpoint every few seconds.
 type open6Screen struct {
-	device  string
+	device string
+	// the session the file is opened from, "" for none
+	agent   string
 	view    *sdk.FileEditorViewController
 	changed chan struct{}
 }
@@ -365,7 +377,7 @@ func (self *open6Screen) settle(ctx context.Context, t testing.TB, what string) 
 // Follows a link to the file: its card, then a tap on it. draftId picks one draft where there are several.
 func (self *open6Screen) open(ctx context.Context, t testing.TB, address, draftId string) *open6View {
 	t.Helper()
-	self.view.Show(address, "", true)
+	self.view.Show(address, self.agent, true)
 	if view := self.settle(ctx, t, "the card of "+address); view.Cards == nil || len(view.Cards.Cards) != 1 || view.Cards.Cards[0].Path != address {
 		t.Fatalf("the %s shows no one card for %s: %+v", self.device, address, view.Cards)
 	}
