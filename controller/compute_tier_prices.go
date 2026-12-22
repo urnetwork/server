@@ -3,7 +3,10 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync/atomic"
+	"time"
 
 	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sidecar"
@@ -25,6 +28,8 @@ var computeTierProviderSettings = func() *computeservice.ComputeProviderSettings
 type ComputeTierPolicy struct {
 	// The newest immutable policy verified under the deployment's trust roots.
 	Policy func() *sidecar.ComputePolicy
+	// Policy with the reason where it answers none (sidecar.ComputePolicyFollower.Current). nil: Policy is always known.
+	Current func() (*sidecar.ComputePolicy, error)
 	// Under a production policy, until when each TEE provider's own gate passes. nil passes none.
 	TeeEligibility computeservice.ComputeCatalogTeeEligibility
 }
@@ -40,6 +45,41 @@ func InstallComputeTierPolicy(policy *ComputeTierPolicy) func() {
 	return func() {
 		computeTierPolicy.CompareAndSwap(policy, nil)
 	}
+}
+
+// The newest policy installed here, nil for none and while no current ticket confirms it. Taskworker's jobs read their
+// provider hosts from it.
+func InstalledComputePolicy() *sidecar.ComputePolicy {
+	installed := computeTierPolicy.Load()
+	if installed == nil || installed.Policy == nil {
+		return nil
+	}
+	return installed.Policy()
+}
+
+// Until when the gate installed here passes provider under policy, the zero time for none.
+func installedComputeTeeEligibility(ctx context.Context, policy *sidecar.ComputePolicy, provider *sidecar.ComputePolicyProvider) time.Time {
+	installed := computeTierPolicy.Load()
+	if installed == nil || installed.TeeEligibility == nil {
+		return time.Time{}
+	}
+	return installed.TeeEligibility(ctx, policy, provider)
+}
+
+// Why this process does not know the newest policy, or nil where it does, one that has ended included: a writer of the
+// catalog takes a model out for a policy that ended, and for one it has not read yet it writes nothing.
+func computePolicyKnown() error {
+	installed := computeTierPolicy.Load()
+	if installed == nil {
+		return fmt.Errorf("%w: this process follows none", sidecar.ErrComputePolicyUnconfirmed)
+	}
+	if installed.Current == nil {
+		return nil
+	}
+	if _, err := installed.Current(); errors.Is(err, sidecar.ErrComputePolicyUnconfirmed) {
+		return err
+	}
+	return nil
 }
 
 // The local model's release data in place of this release's. nil: this release's. A pending test puts its own in place.

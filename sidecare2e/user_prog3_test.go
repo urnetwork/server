@@ -64,7 +64,6 @@ func runUserProg3(t *testing.T, run *userVariantRun) {
 		support.shows(ctx, t)
 		letters.shows(ctx, t)
 		migration.stops(ctx, t)
-		run.Complete()
 	})
 }
 
@@ -91,6 +90,7 @@ func (self *prog3World) openSupport(ctx context.Context, t testing.TB) *prog3Sta
 	done := total/2 + self.random.Int64N(9_000_000_000)
 	for name, figure := range map[string]int64{"the letters read": done, "all the letters": total} {
 		self.privacy.Capture.Forbid(name, []byte(strconv.FormatInt(figure, 10)))
+		self.closing.currentCapture().Forbid(name, []byte(strconv.FormatInt(figure, 10)))
 	}
 	steps := []map[string]any{}
 	for i := range open + answered {
@@ -488,6 +488,7 @@ func (self *prog3Migration) refusesLimits(ctx context.Context, t testing.TB) {
 			t.Errorf("ur does not show that %s failed:\n%s", self.name(i), failed)
 		}
 	}
+	sayUserReview(prog3LaptopName, "ur program show --items", first+failed, header, "[Failed] "+self.repoName)
 }
 
 // Step 2: eight more steps move the bar back, and the app says why.
@@ -563,6 +564,7 @@ func (self *prog3Migration) waits(ctx context.Context, t testing.TB) {
 	if !strings.Contains(item.Text, prog3ChecklistPath) {
 		t.Errorf("the approval the phone opened names no file: %q", item.Text)
 	}
+	sayUserReview(prog3PhoneName, irevNeedsYou, item.Text, prog3ChecklistPath)
 	if _, signed, err := userProgramRead(ctx, world.laptopCore().EvsClient().Repo(world.repoId), prog3ChecklistPath); err != nil || signed == nil || signed.Version != world.baseline {
 		t.Fatalf("the checklist changed before Dana approved it: %v", err)
 	}
@@ -632,6 +634,7 @@ func (self *prog3Migration) losesBuild(ctx context.Context, t testing.TB) {
 	if card.WriterSidecarId != world.build.app.Core().Identity().SidecarId || !strings.HasPrefix(card.Status.Work.Goal, "Check the moved repos") {
 		t.Errorf("the phone shows another plan on the checker's card: %+v", card.Status.Work)
 	}
+	sayUserReview(prog3PhoneName, "the checker's card", card.Status.Work.Goal, "Check the moved repos")
 	page := prog3Page(t, world.desk.app, self.program)
 	node := slices.IndexFunc(page.Nodes, func(node *sidecar.ProgramPageNode) bool { return node.Name == prog3CheckerName })
 	if node < 0 || page.Nodes[node].Place == nil || page.Nodes[node].Place.Name != prog3BuildName || len(page.Unreachable) != 0 || !twelve(page.Status) {

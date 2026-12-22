@@ -79,6 +79,7 @@ var alertClassKinds = map[string]alertClassKind{
 	"compute-canary-gap":              pageAlertClass,
 	"compute-margin-low":              pageAlertClass,
 	"compute-direct-worst-case-rise":  pageAlertClass,
+	"compute-model-instances-low":     pageAlertClass,
 	"compute-providers-unobservable":  visibilityAlertClass,
 	"compute-policy-expiring":         pageAlertClass,
 	"compute-ticket-horizon":          pageAlertClass,
