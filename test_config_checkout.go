@@ -1,6 +1,6 @@
-// The deployed files of the config repository, for the few tests that check
-// them: a registry that no longer fits the code, or a GeoLite2 build that moved
-// an address, is to fail a test.
+// The deployed files of the config repository, for the tests that check them: a
+// registry that no longer fits the code, or a GeoLite2 build that moved an
+// address, is to fail a test.
 //
 // They are read from a checkout that URNETWORK_TEST_CONFIG_DIR names, or that
 // is beside server. The variable reaches nothing else: Config's resolver,
@@ -17,7 +17,7 @@ import (
 )
 
 // The variables that can name the checkout, in order. The second is the older
-// one, for a config worktree, which some tests of other files read too.
+// one, for a config worktree, which an opt-in test of another file reads too.
 var testConfigCheckoutEnvs = []string{"URNETWORK_TEST_CONFIG_DIR", "URNETWORK_CONFIG_ROOT"}
 
 // The path of rel in the config checkout. A checkout that a variable names must

@@ -16,8 +16,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1095,13 +1093,8 @@ func TestCryptoPayConfigAbsentOrMalformedIsOff(t *testing.T) {
 // since the owner's launch go of 2026-10-21 (mmm/ZCASH.md §0.7); local keeps
 // them off, since a developer machine has no wallet daemons.
 func TestCryptoPayConfigFiles(t *testing.T) {
-	_, thisFile, _, _ := runtime.Caller(0)
 	for _, env := range []string{"local", "main"} {
-		path := filepath.Join(filepath.Dir(thisFile), "..", "..", "config", env, "crypto_pay.yml")
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Skipf("no config checkout beside the server: %s", err)
-		}
+		data := server.Testing_ConfigCheckoutFile(t, env+"/crypto_pay.yml")
 		pop := server.Config.PushSimpleResource("crypto_pay.yml", data)
 		resource, err := server.Config.SimpleResource("crypto_pay.yml")
 		connect.AssertEqual(t, err, nil)
