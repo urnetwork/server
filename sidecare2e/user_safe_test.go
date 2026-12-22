@@ -424,8 +424,9 @@ func (self *safeDesk) checkNothingWaits(ctx context.Context, t testing.TB) {
 			continue
 		}
 		approvalId := waiting.Request.ApprovalId()
-		t.Errorf("approval %s is left waiting on Dana's phone, decided at her spare computer %t, with %d decisions on the laptop and the verdict %v: %v",
-			approvalId, self.atTerminal[approvalId], len(ledger.decisions[approvalId]), ledger.verdicts[approvalId], waiting.Request.Action.Action)
+		t.Errorf("approval %s is left waiting on Dana's phone until %s, decided at her spare computer %t, with %d decisions in the phone's copy of her vault and the verdict %v: %v",
+			approvalId, time.UnixMilli(waiting.Request.Request.GetNotAfterMillis()).UTC(), self.atTerminal[approvalId], len(ledger.decisions[approvalId]),
+			ledger.verdicts[approvalId], waiting.Request.Action.Action)
 	}
 }
 
