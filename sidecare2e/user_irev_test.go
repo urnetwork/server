@@ -297,6 +297,12 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 		network, err := world.AddNetwork(ctx, "dana-release", computerCount, func(name string, settings *sidecar.SidecarSettings) {
 			settings.Attest.FetchBaseUrls = nil
 			settings.Clock = calendar
+			if settings.Harness == nil {
+				settings.Harness = sidecar.DefaultHarnessSettings()
+			}
+			// A device that is awake renews its claim on a run every half minute. A jump of the test's calendar leaves
+			// no time for that, so the claim outlasts the longest jump, a review's seven days.
+			settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = 8*24*time.Hour, 8*24*time.Hour
 			setup.configure(settings)
 		})
 		if err != nil {

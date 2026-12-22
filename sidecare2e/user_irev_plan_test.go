@@ -349,7 +349,13 @@ func runUserReviewFamilies(t *testing.T, directory string, qualification *userRe
 			seen[model.Name] = true
 		}
 		if len(seen) != 6 || best == "" {
-			t.Fatalf("eligible fixture models %d", len(seen))
+			var rows []string
+			for _, row := range view.Picker.Rows {
+				if row != nil && row.Worker != nil {
+					rows = append(rows, fmt.Sprintf("%s (%s %q %q %q)", row.Id, row.Worker.Kind, row.Disabled, row.Worker.Unavailable, row.Tag.Status))
+				}
+			}
+			t.Fatalf("the member can choose from %d of the 6 fixture models: %s; remote models: %q", len(seen), strings.Join(rows, ", "), view.RemoteUnavailable)
 		}
 		inspect := func(want, choice string, same bool) {
 			t.Helper()
