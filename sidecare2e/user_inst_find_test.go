@@ -248,7 +248,7 @@ func TestE2eUserInst1(t *testing.T) {
 		laptop.Start(t.Context(), t)
 		laptop.AwaitStorage(startCtx, t, world.mode())
 		disturbed := world.Disturb(t)
-		script := world.NewScript(t, inst1Claude)
+		script := world.NewScript(inst1Claude)
 		laptop.Session(ctx, t, inst1Claude, script)
 		world.AwaitRun(ctx, t, inst1Claude, script)
 		disturbed()

@@ -11,6 +11,7 @@
 package sidecare2e
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,6 +36,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -59,8 +61,8 @@ func DefaultInst1Settings() *inst1Settings {
 type inst1World struct {
 	*userVariantWorld
 	Laptop   *inst1Laptop
-	Privacy  *userVariantPrivacy
 	Run      *userVariantRun
+	Closing  *caseClose
 	VaultId  sidecar.Id
 	Settings *inst1Settings
 
@@ -70,9 +72,11 @@ type inst1World struct {
 // Runs one case on Dana's network, whose laptop is laid out as home says and runs binary as its `ur`.
 func runInst1(t *testing.T, name string, home *computetest.FakeHomeArgs, binary string, run func(ctx context.Context, t testing.TB, world *inst1World)) {
 	t.Helper()
+	// the close's findings withhold the qualification
 	qualification := newUserVariantRun(t, name, "default")
+	closing := newCaseClose(t, name, nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world := newInst1World(t.Context(), t, qualification, home, binary)
+		world := newInst1World(t.Context(), t, qualification, closing, home, binary)
 		ctx, cancel := world.World.StepContext(t.Context(), world.Settings.CaseTimeout)
 		defer cancel()
 		run(ctx, t, world)
@@ -111,14 +115,14 @@ func inst1ReleaseUr(t testing.TB, what string, args *computetest.FakeReleaseUrAr
 }
 
 // Dana's network with her phone, her laptop and her vault.
-func newInst1World(ctx context.Context, t testing.TB, run *userVariantRun, home *computetest.FakeHomeArgs, binary string) *inst1World {
+func newInst1World(ctx context.Context, t testing.TB, run *userVariantRun, closing *caseClose, home *computetest.FakeHomeArgs, binary string) *inst1World {
 	t.Helper()
 	settings := DefaultInst1Settings()
-	privacy := newUserVariantPrivacy(t)
 	variant := DefaultUserVariantSettings(userVariantHosted)
 	variant.Laptop = false
 	variant.TerminalTimeout = settings.CommandTimeout
-	self := &inst1World{userVariantWorld: newUserVariantBase(t, variant), Privacy: privacy, Run: run, Settings: settings}
+	variant.Configure = append(variant.Configure, closing.join)
+	self := &inst1World{userVariantWorld: newUserVariantBase(t, variant), Run: run, Closing: closing, Settings: settings}
 	openCtx, cancel := self.World.StepContext(ctx, settings.OpenTimeout)
 	defer cancel()
 	self.SignUp(openCtx, t)
@@ -134,14 +138,15 @@ func newInst1World(ctx context.Context, t testing.TB, run *userVariantRun, home 
 	return self
 }
 
-// A text no server may hold. The case's end looks for it in every store and log.
-func (self *inst1World) Canary(t testing.TB, name string) string {
-	t.Helper()
-	text, err := self.Privacy.Capture.CanaryText("inst " + name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return text
+// A text of Dana's no server may hold, which her phone shows.
+func (self *inst1World) Canary(kind string) string {
+	return self.World.T3().Net().Capture().CanaryText("inst " + kind)
+}
+
+// A text of Dana's that stays in her own files, where neither `ur` nor her phone shows it.
+func (self *inst1World) Secret(kind string) string {
+	self.Closing.settings.Privacy.UnshownKindReasons["inst "+kind] = "it stays in Dana's own file on her laptop, which no view shows"
+	return self.Canary(kind)
 }
 
 // Loses or refuses one of the laptop's calls to evs while it records, on a run with chaos. The function it answers
@@ -166,30 +171,72 @@ func (self *inst1World) Disturb(t testing.TB) func() {
 	}
 }
 
-// The case's end: no stand-in ran, the vault holds the sessions the test ran and no other run, and no server holds what
-// only a device may.
+// The case's end: no stand-in ran, the vault holds the sessions the test ran as they arrived and no other run, and the
+// checks of the shared close.
 func (self *inst1World) Finish(ctx context.Context, t testing.TB) {
 	t.Helper()
 	if ran, err := self.Laptop.Home.Ran(); err != nil || len(ran) != 0 {
 		t.Fatalf("ur ran %d of the harnesses it looked at: %v", len(ran), err)
 	}
-	runs := self.runs(ctx, t)
-	for _, run := range runs {
-		if !slices.ContainsFunc(self.sessions, func(session *inst1Run) bool { return session.RunId == run.RunId }) {
-			t.Errorf("the vault holds a run no session of Dana's was: %+v", run)
-		}
+	runs, err := self.runs(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(runs) != len(self.sessions) {
-		t.Errorf("the vault holds %d runs for %d sessions", len(runs), len(self.sessions))
-	}
-	// nothing was recorded again meanwhile
 	for _, session := range self.sessions {
 		if at := slices.IndexFunc(runs, func(run *inst1Run) bool { return run.RunId == session.RunId }); at < 0 ||
 			!slices.Equal(runs[at].Prompts, session.Prompts) || !slices.Equal(runs[at].Tools, session.Tools) || !slices.Equal(runs[at].Harness, session.Harness) {
 			t.Errorf("the run %+v did not stay as it arrived", session)
 		}
 	}
-	self.Privacy.Check(ctx, t)
+
+	config := self.Owner.Follower().Client()
+	names := map[sidecar.Id]string{self.Owner.Sidecar().Identity().SidecarId: "first device", self.Phone.app.Core().Identity().SidecarId: "phone",
+		self.Laptop.Binding.SidecarId: "laptop"}
+	effects, screens := self.Closing.Effects(), self.Closing.Screens()
+	for _, name := range names {
+		effects.Did("admission", name)
+	}
+	effects.Read("admission", func(ctx context.Context) ([]string, error) {
+		if err := config.CatchUp(ctx); err != nil {
+			return nil, err
+		}
+		keys := []string{}
+		for _, id := range config.State().SidecarIds() {
+			keys = append(keys, cmp.Or(names[id], id.String()))
+		}
+		return keys, nil
+	})
+	byteCount := 0
+	for _, session := range self.sessions {
+		effects.Did("recorded run", session.key())
+		screens.Says("phone", "recorded runs", append(slices.Clone(session.Prompts), session.key()+" "+strings.Join(session.Harness, ","))...)
+		for _, prompt := range session.Prompts {
+			byteCount += len(prompt)
+		}
+	}
+	effects.Read("recorded run", func(ctx context.Context) ([]string, error) {
+		runs, err := self.runs(ctx)
+		keys := []string{}
+		for _, run := range runs {
+			keys = append(keys, run.key())
+		}
+		return keys, err
+	})
+	screens.Reads("phone", "recorded runs", func(ctx context.Context) (string, error) {
+		runs, err := self.runs(ctx)
+		var shown strings.Builder
+		for _, run := range runs {
+			fmt.Fprintf(&shown, "%s %s\n%s\n", run.key(), strings.Join(run.Harness, ","), strings.Join(run.Prompts, "\n"))
+		}
+		return shown.String(), err
+	})
+	screens.Says("laptop", "ur install", "sealed")
+	self.Closing.transferLedger(self.Network).DrawsAtLeast(sidecar.QuotaMeterEvs+" "+self.Network.Name, self.Network.Name, int64(byteCount))
+	record := self.Closing.authorityRecord("Dana's network", config, names)
+	record.Holds("sidecar_admit", "by first device")
+	record.Holds("sidecar_admit", "by first device")
+	record.Holds("repo_create(vault)", "by first device")
+	self.Closing.finish(ctx, t)
 }
 
 type inst1Laptop struct {
@@ -202,6 +249,8 @@ type inst1Laptop struct {
 
 	programs string
 	settings *inst1Settings
+	// What Dana saw of each command there.
+	screens *sidecartest.CaseScreens
 }
 
 // The laptop, a device of Dana's from its first command on. Its home stands before `ur` does.
@@ -234,7 +283,7 @@ func (self *inst1World) openLaptop(ctx context.Context, t testing.TB, args *comp
 	native.AwaitStorage(openCtx, t, sidecar.StorageModeHosted)
 
 	self.Laptop = &inst1Laptop{userVariantNative: native, Home: home, State: filepath.Join(dir, "ur", "s5"), Project: filepath.Join(home.Home, "work", "parser"),
-		programs: filepath.Join(home.Root, "recorded"), settings: self.Settings}
+		programs: filepath.Join(home.Root, "recorded"), settings: self.Settings, screens: self.Closing.Screens()}
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -408,6 +457,7 @@ func (self *inst1Laptop) Script(ctx context.Context, t testing.TB, arguments ...
 	if callCtx.Err() != nil || err != nil && !errors.As(err, &exit) {
 		t.Fatalf("ur %s: %v %v\n%s\n%s", strings.Join(arguments, " "), err, callCtx.Err(), output.String(), complaints.String())
 	}
+	self.screens.Showed("laptop", "ur "+arguments[0], output.String()+complaints.String())
 	return output.String(), complaints.String(), command.ProcessState.ExitCode()
 }
 
@@ -436,9 +486,15 @@ func (self *inst1Laptop) Session(ctx context.Context, t testing.TB, name string,
 }
 
 // A new session of name's with one prompt and one call of ur's.
-func (self *inst1World) NewScript(t testing.TB, name string) *inst1Script {
-	t.Helper()
-	return &inst1Script{SessionId: server.NewId().String(), Prompt: "Split the parser " + self.Canary(t, "prompt "+name), Tool: "evs_repos"}
+func (self *inst1World) NewScript(name string) *inst1Script {
+	return &inst1Script{SessionId: server.NewId().String(), Prompt: "Split the parser " + self.Canary("prompt "+name), Tool: "evs_repos"}
+}
+
+// NewScript for a session whose hooks do not run, so nobody tells ur its prompt.
+func (self *inst1World) NewSilentScript(name string) *inst1Script {
+	script := self.NewScript("silent " + name)
+	self.Closing.settings.Privacy.UnshownKindReasons["inst prompt silent "+name] = "no hook ran in its session, so ur never had it"
+	return script
 }
 
 // The gap of a run whose harness no longer holds what `ur` sealed.
@@ -457,16 +513,23 @@ type inst1Run struct {
 	Gaps    []string
 }
 
+// What names a run: its session where a hook told it, or the run itself.
+func (self *inst1Run) key() string {
+	if 0 < len(self.SessionIds) {
+		return strings.Join(self.SessionIds, ",")
+	}
+	return self.RunId.String()
+}
+
 // Every run of the vault, each entry verified on the phone and signed by the laptop.
-func (self *inst1World) runs(ctx context.Context, t testing.TB) []*inst1Run {
-	t.Helper()
+func (self *inst1World) runs(ctx context.Context) ([]*inst1Run, error) {
 	record, err := self.Phone.app.Core().Record()
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	reader := record.Reader()
 	if err := reader.Sync(ctx, self.VaultId); err != nil {
-		t.Fatalf("read Dana's vault on the phone: %v", err)
+		return nil, fmt.Errorf("read Dana's vault on the phone: %w", err)
 	}
 	runs := []*inst1Run{}
 	for _, entry := range reader.Entries(self.VaultId) {
@@ -476,11 +539,11 @@ func (self *inst1World) runs(ctx context.Context, t testing.TB) []*inst1Run {
 		}
 		runId, err := sidecar.IdFromBytes(header.GetRunId())
 		if err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
 		writerId, err := sidecar.IdFromBytes(header.GetWriterSidecarId())
 		if err != nil || writerId != self.Laptop.Binding.SidecarId || entry.State != sidecar.RecordEntryLive || entry.BodyInvalid || len(entry.SignedBytes) == 0 {
-			t.Fatalf("a %s of run %s is not a live entry of the laptop's: writer %s, state %s, invalid %t, %v", entry.Kind(), runId, writerId, entry.State, entry.BodyInvalid, err)
+			return nil, fmt.Errorf("a %s of run %s is not a live entry of the laptop's: writer %s, state %s, invalid %t, %v", entry.Kind(), runId, writerId, entry.State, entry.BodyInvalid, err)
 		}
 		at := slices.IndexFunc(runs, func(run *inst1Run) bool { return run.RunId == runId })
 		if at < 0 {
@@ -498,7 +561,7 @@ func (self *inst1World) runs(ctx context.Context, t testing.TB) []*inst1Run {
 		case sidecar.RecordKindContext:
 			body := &protocol.ContextBody{}
 			if err := proto.Unmarshal(entry.Body, body); err != nil {
-				t.Fatal(err)
+				return nil, err
 			}
 			add(&run.Harness, body.GetHarness())
 			add(&run.SessionIds, body.GetSessionIds()...)
@@ -506,26 +569,26 @@ func (self *inst1World) runs(ctx context.Context, t testing.TB) []*inst1Run {
 		case sidecar.RecordKindToolCall:
 			body := &protocol.ToolCallBody{}
 			if err := proto.Unmarshal(entry.Body, body); err != nil {
-				t.Fatal(err)
+				return nil, err
 			}
 			run.Tools = append(run.Tools, body.GetToolName())
 		case sidecar.RecordKindCoverage:
 			body := &protocol.Coverage{}
 			if err := proto.Unmarshal(entry.Body, body); err != nil {
-				t.Fatal(err)
+				return nil, err
 			}
 			add(&run.Covered, body.GetHarness())
 			add(&run.Sources, body.GetSources()...)
 			for _, gap := range body.GetGaps() {
 				code, _, valid := sidecar.RecordCoverageGapParse(gap)
 				if !valid {
-					t.Fatalf("a coverage gap has no code: %q", gap)
+					return nil, fmt.Errorf("a coverage gap has no code: %q", gap)
 				}
 				add(&run.Gaps, string(code))
 			}
 		}
 	}
-	return runs
+	return runs, nil
 }
 
 // The one run of a session once the phone reads it whole: its harness, its prompt and its call, each once.
@@ -546,7 +609,11 @@ func (self *inst1World) AwaitSession(ctx context.Context, t testing.TB, harness 
 	defer cancel()
 	var found *inst1Run
 	if err := s5Wait(waitCtx, func() error {
-		runs := slices.DeleteFunc(self.runs(waitCtx, t), func(run *inst1Run) bool {
+		runs, err := self.runs(waitCtx)
+		if err != nil {
+			return err
+		}
+		runs = slices.DeleteFunc(runs, func(run *inst1Run) bool {
 			if !hooked {
 				return slices.ContainsFunc(self.sessions, func(session *inst1Run) bool { return session.RunId == run.RunId })
 			}
@@ -616,6 +683,8 @@ func inst1CheckedRows(rows []inst1Row) []string {
 // A command of the laptop's `ur` at a terminal Dana types at, key by key where it reads keys.
 type inst1Terminal struct {
 	*userVariantTerminal
+	// Dana saw everything it showed by its end.
+	ended func(shown string)
 }
 
 func (self *inst1Laptop) Terminal(ctx context.Context, t testing.TB, arguments ...string) *inst1Terminal {
@@ -635,7 +704,7 @@ func (self *inst1Laptop) Terminal(ctx context.Context, t testing.TB, arguments .
 		cancel()
 		<-terminal.done
 	})
-	return &inst1Terminal{terminal}
+	return &inst1Terminal{terminal, func(shown string) { self.screens.Showed("laptop", "ur "+arguments[0], shown) }}
 }
 
 // Sends keys as they are.
@@ -779,6 +848,7 @@ func (self *inst1Terminal) Hold(held bool) {
 func (self *inst1Terminal) Exit(status int) string {
 	self.t.Helper()
 	words, _ := self.End()
+	self.ended(self.screen())
 	if code := self.command.ProcessState.ExitCode(); code != status {
 		self.t.Fatalf("%s ended with %d, not %d: %v\n%s", self.name, code, status, self.waitErr, self.screen())
 	}

@@ -116,7 +116,7 @@ func TestE2eUserInst2(t *testing.T) {
 
 		// what the plain form set up records
 		disturbed := world.Disturb(t)
-		script := world.NewScript(t, inst1Claude)
+		script := world.NewScript(inst1Claude)
 		laptop.Session(ctx, t, inst1Claude, script)
 		world.AwaitRun(ctx, t, inst1Claude, script)
 		disturbed()
@@ -187,7 +187,7 @@ func TestE2eUserInst5(t *testing.T) {
 
 		// step 4
 		disturbed := world.Disturb(t)
-		script := world.NewScript(t, inst1Claude)
+		script := world.NewScript(inst1Claude)
 		job.Session(ctx, t, inst1Claude, script)
 		world.AwaitRun(ctx, t, inst1Claude, script)
 		disturbed()
@@ -204,7 +204,7 @@ func inst1CodexSettings(comment string) string {
 func TestE2eUserInst3(t *testing.T) {
 	runInst1(t, "INST-3", &computetest.FakeHomeArgs{Harnesses: inst1Harnesses(inst1Claude, inst1Codex)}, nativeInst1Ur(t), func(ctx context.Context, t testing.TB, world *inst1World) {
 		laptop := world.Laptop
-		own := inst1CodexSettings(world.Canary(t, "a comment in Codex's settings"))
+		own := inst1CodexSettings(world.Secret("a comment in Codex's settings"))
 		laptop.Write(t, ".codex/config.toml", own)
 		before := laptop.Files(t)
 		question := "Write these changes to 2 harnesses' files and seal them? [y/N] "
@@ -294,14 +294,14 @@ func TestE2eUserInst3(t *testing.T) {
 
 		// step 4: until Dana trusts the hooks Codex runs none and nothing is recorded, then both record
 		disturbed := world.Disturb(t)
-		untrusted := world.NewScript(t, "untrusted codex")
+		untrusted := world.NewSilentScript(inst1Codex)
 		untrusted.Tool = ""
 		if report := laptop.Session(ctx, t, inst1Codex, untrusted); len(report.Hooks) != 0 || len(report.Skipped) == 0 {
 			t.Fatalf("Codex ran hooks nobody trusted: %+v", report)
 		}
 		laptop.Session(ctx, t, inst1Codex, &inst1Script{Trust: true})
 		for _, name := range []string{inst1Claude, inst1Codex} {
-			script := world.NewScript(t, name)
+			script := world.NewScript(name)
 			laptop.Session(ctx, t, name, script)
 			if run := world.AwaitRun(ctx, t, name, script); slices.Contains(run.Gaps, inst1GapConfigChanged) {
 				t.Errorf("%s's run reads as a changed config: %+v", name, run)
@@ -471,7 +471,11 @@ func TestE2eUserInst6(t *testing.T) {
 		disturbed := world.Disturb(t)
 		session := func(name string, harness string, changed bool) {
 			t.Helper()
-			script := world.NewScript(t, name)
+			script := world.NewScript(name)
+			if changed {
+				// Codex reads its hooks through the link, which holds none
+				script = world.NewSilentScript(name)
+			}
 			laptop.Session(ctx, t, name, script)
 			if run := world.AwaitSession(ctx, t, harness, script, !changed); slices.Contains(run.Gaps, inst1GapConfigChanged) != changed {
 				t.Errorf("%s's run reads as a changed config %t, not %t: %+v", harness, !changed, changed, run)

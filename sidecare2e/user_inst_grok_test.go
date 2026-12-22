@@ -20,7 +20,7 @@ func TestE2eUserInst4(t *testing.T) {
 	binary := inst1ReleaseUr(t, "the entries of Grok Build's TUI need the ur of a release that turned them on", &computetest.FakeReleaseUrArgs{GrokTui: true})
 	runInst1(t, "INST-4", &computetest.FakeHomeArgs{Harnesses: inst1Harnesses(inst1Claude, inst1Grok)}, binary, func(ctx context.Context, t testing.TB, world *inst1World) {
 		laptop := world.Laptop
-		own := "# " + world.Canary(t, "a comment in Grok's settings") + "\n[ui]\ntheme = \"dark\"   # easier at night\n\n[mcp_servers.tickets]\ncommand = \"/opt/tickets/bin/serve\"\n"
+		own := "# " + world.Secret("a comment in Grok's settings") + "\n[ui]\ntheme = \"dark\"   # easier at night\n\n[mcp_servers.tickets]\ncommand = \"/opt/tickets/bin/serve\"\n"
 		laptop.Write(t, ".grok/config.toml", own)
 		laptop.Install(ctx, t, inst1Claude)
 		before := laptop.Files(t)
@@ -62,7 +62,7 @@ func TestE2eUserInst4(t *testing.T) {
 		disturbed := world.Disturb(t)
 		checkTui := func(laptop *inst1Laptop, folder string) {
 			t.Helper()
-			script := world.NewScript(t, "tui")
+			script := world.NewScript("tui")
 			report := laptop.Session(ctx, t, inst1Grok, script)
 			ran := map[string]bool{}
 			for _, hook := range report.Hooks {
@@ -77,7 +77,7 @@ func TestE2eUserInst4(t *testing.T) {
 		checkTui(laptop, laptop.Path(".grok"))
 
 		// step 4
-		script := world.NewScript(t, "agents window")
+		script := world.NewScript("agents window")
 		laptop.Session(ctx, t, inst1Window, script)
 		world.AwaitRun(ctx, t, inst1Grok, script)
 		disturbed()
