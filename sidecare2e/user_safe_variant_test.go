@@ -54,7 +54,15 @@ func runUserSafe3Community(t *testing.T, run *safeQualification) {
 		}
 		readers := map[string]*userSdkPhone{"phone": world.Phone}
 		if onStore {
-			world.Grant(ctx, t, made, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+			granted := world.Grant(ctx, t, made, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+			// the tablet asks its store for the log every few seconds until it stands, and knows no repo before
+			config, err := tablet.ConfigFollower().WaitStanding(ctx)
+			if err != nil {
+				t.Fatalf("the tablet's configuration does not stand: %v", err)
+			}
+			if _, err := config.WaitFor(ctx, granted); err != nil {
+				t.Fatalf("the tablet follows the notes' grant: %v", err)
+			}
 			readers["tablet"] = tabletApp
 		}
 		edits := 0

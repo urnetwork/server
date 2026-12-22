@@ -576,6 +576,8 @@ type safeForgerFront struct {
 	changed int
 	// sees each request's body
 	see func(request *http.Request, body []byte)
+	// each Find and its answer, oldest first: a dial that finds no listener says no more than that
+	finds []string
 }
 
 // Puts a front before service's block until the test ends.
@@ -589,7 +591,69 @@ func newSafeForgerFront(t testing.TB, world *World, service string) *safeForgerF
 	if err := api.ServeService(service, front); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		front.stateLock.Lock()
+		defer front.stateLock.Unlock()
+		for _, find := range front.finds[max(0, len(front.finds)-safeForgerFindLogCount):] {
+			t.Log(find)
+		}
+	})
 	return front
+}
+
+// How many of the newest Finds a failed test shows.
+const safeForgerFindLogCount = 24
+
+// Keeps one Find and what it was answered, by ids alone: a ticket itself admits its bearer.
+func (self *safeForgerFront) noteFind(body []byte, answer *httptest.ResponseRecorder, forged bool) {
+	line := &strings.Builder{}
+	fmt.Fprintf(line, "find at %s, forged %t:", time.Now().UTC().Format("15:04:05.000000"), forged)
+	name := func(ticketBytes []byte) string {
+		signed, ticket := &protocol.SignedSocketTicket{}, &protocol.SocketTicket{}
+		if err := proto.Unmarshal(ticketBytes, signed); err != nil {
+			return "no signed ticket"
+		}
+		if err := proto.Unmarshal(signed.GetTicket(), ticket); err != nil {
+			return "no ticket"
+		}
+		return fmt.Sprintf("ticket %x of listen %x at %d", ticket.GetTicketId(), ticket.GetListenId(), ticket.GetPolicyVersion())
+	}
+	args := &sidecar.SocketFindArgs{}
+	if err := json.Unmarshal(body, args); err != nil {
+		fmt.Fprintf(line, " unread request;")
+	}
+	for _, failed := range args.FailedTickets {
+		fmt.Fprintf(line, " %s failed as %v;", name(failed.Ticket), failed.Reason)
+	}
+	found := &sidecar.SocketFindResult{}
+	if err := json.Unmarshal(answer.Body.Bytes(), found); err != nil || found.Primary == nil {
+		fmt.Fprintf(line, " answered %d %s", answer.Code, answer.Body.String())
+	} else {
+		fmt.Fprintf(line, " answered %s", name(found.Primary.Ticket))
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.finds = append(self.finds, line.String())
+}
+
+// What the dispatchers of devices count from here on, shown if the test fails before the answered func runs: a frame
+// the gate refused, one the listener's admission refused and one never sent look alike to the dialer.
+func safeForgerCounted(t testing.TB, devices ...*sidecart3.T3Device) func() {
+	before := []sidecar.SidecarSubprotocolStats{}
+	for _, device := range devices {
+		before = append(before, device.Sidecar().Stats().Subprotocol)
+	}
+	return func() {
+		if !t.Failed() {
+			return
+		}
+		for index, device := range devices {
+			t.Logf("%s's dispatcher counted %+v, then %+v", device.Name, before[index], device.Sidecar().Stats().Subprotocol)
+		}
+	}
 }
 
 // Serves the block's answers changed by change from now on, nil for its own; and answers how many were changed since
@@ -620,7 +684,8 @@ func (self *safeForgerFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	self.stateLock.Lock()
 	change, see := self.change, self.see
 	self.stateLock.Unlock()
-	if change == nil && see == nil {
+	finding := r.URL.Path == "/socket/find"
+	if change == nil && see == nil && !finding {
 		self.next.ServeHTTP(w, r)
 		return
 	}
@@ -633,17 +698,21 @@ func (self *safeForgerFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		see(r, body)
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	if change == nil {
+	if change == nil && !finding {
 		self.next.ServeHTTP(w, r)
 		return
 	}
 	answer := httptest.NewRecorder()
 	self.next.ServeHTTP(answer, r)
-	if change(r, body, answer) {
+	forged := change != nil && change(r, body, answer)
+	if forged {
 		self.stateLock.Lock()
 		self.changed++
 		self.stateLock.Unlock()
 		answer.Header().Del("Content-Length")
+	}
+	if finding {
+		self.noteFind(body, answer, forged)
 	}
 	for name, values := range answer.Header() {
 		w.Header()[name] = values
@@ -654,8 +723,8 @@ func (self *safeForgerFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // Dials name as dialer while sockets hands out what this forger mints: tickets with no true MAC, which only the holder
 // of the listener's lease key makes, and the listener's registration with one true half. Every dial finds no
-// way in; the caller's next exchange, on what api truly minted for the same dial, does.
-func (self *safeForger) mintTickets(ctx context.Context, t testing.TB, front *safeForgerFront, dialer *sidecart3.T3Device, listener *sidecart3.T3Device, name string) {
+// way in; truly, run after each, dials on what api minted itself and does.
+func (self *safeForger) mintTickets(ctx context.Context, t testing.TB, front *safeForgerFront, dialer *sidecart3.T3Device, listener *sidecart3.T3Device, name string, truly func(after string)) {
 	t.Helper()
 	claim := func(mutation sidecartest.ForgeMutation) func(ticket *sidecar.SocketFindTicket) error {
 		return func(ticket *sidecar.SocketFindTicket) error {
@@ -683,15 +752,21 @@ func (self *safeForger) mintTickets(ctx context.Context, t testing.TB, front *sa
 			return err
 		}
 	}
-	attempts := map[string]func(ticket *sidecar.SocketFindTicket) error{
-		"a ticket with no MAC":   admission(func(signed *protocol.SignedSocketTicket) { signed.Mac = nil }),
-		"a ticket's zeroed MAC":  admission(func(signed *protocol.SignedSocketTicket) { signed.Mac = make([]byte, len(signed.Mac)) }),
-		"another ticket's claim": admission(func(signed *protocol.SignedSocketTicket) { signed.Ticket = append(signed.Ticket, 0) }),
+	type attempt struct {
+		what   string
+		change func(ticket *sidecar.SocketFindTicket) error
+	}
+	// in one order, so a run that fails says after which act
+	attempts := []*attempt{
+		{what: "a ticket with no MAC", change: admission(func(signed *protocol.SignedSocketTicket) { signed.Mac = nil })},
+		{what: "a ticket's zeroed MAC", change: admission(func(signed *protocol.SignedSocketTicket) { signed.Mac = make([]byte, len(signed.Mac)) })},
+		{what: "another ticket's claim", change: admission(func(signed *protocol.SignedSocketTicket) { signed.Ticket = append(signed.Ticket, 0) })},
 	}
 	for _, mutation := range safeForgerMutations {
-		attempts["the listener's registration, its other half "+mutation.String()] = claim(mutation)
+		attempts = append(attempts, &attempt{what: "the listener's registration, its other half " + mutation.String(), change: claim(mutation)})
 	}
-	for what, change := range attempts {
+	for _, forged := range attempts {
+		what, change := forged.what, forged.change
 		front.serve(func(request *http.Request, body []byte, answer *httptest.ResponseRecorder) bool {
 			if request.URL.Path != "/socket/find" || answer.Code != http.StatusOK {
 				return false
@@ -729,6 +804,7 @@ func (self *safeForger) mintTickets(ctx context.Context, t testing.TB, front *sa
 		if !errors.Is(err, sidecar.ErrSocketNoListener) {
 			t.Fatalf("%s dialed %s with %s from %s: want no way in, got %v", dialer.Name, name, what, self.name, err)
 		}
+		truly(what + " from " + self.name)
 	}
 }
 
