@@ -59,11 +59,11 @@ func TestE2eUserModel7(t *testing.T) {
 
 		// Dana reads what ChatGPT would see before anything leaves, then signs in with her browser.
 		terminal := laptop.terminal(t, ctx, executable)
-		if len(terminal.plans(t, ctx)) != 0 {
+		if len(terminal.planList(t, ctx)) != 0 {
 			t.Fatal("a new member already has a plan")
 		}
 		connectUserPlanChatGpt(t, ctx, plans, terminal, plans.companies.name, "connect")
-		listed := terminal.plans(t, ctx)
+		listed := terminal.planList(t, ctx)
 		if len(listed) != 1 || listed[0].Id != sidecar.PlanIdChatGpt || listed[0].State != sidecar.ConnectionStateActive ||
 			listed[0].Exit != sidecar.ModelEgressDevice || !strings.Contains(listed[0].Account, plans.companies.name) {
 			t.Fatalf("ur plan ls after signing in: %+v", listed)
@@ -74,10 +74,10 @@ func TestE2eUserModel7(t *testing.T) {
 
 		// Cleo is in the same network and holds none of it.
 		colleagueTerminal := colleague.terminal(t, ctx, executable)
-		if views := colleagueTerminal.plans(t, ctx); len(views) != 0 {
+		if views := colleagueTerminal.planList(t, ctx); len(views) != 0 {
 			t.Fatalf("Cleo's plans: %+v", views)
 		}
-		if models := colleagueTerminal.run(t, ctx, "models"); strings.Contains(models, "judge") {
+		if models := colleagueTerminal.planRun(t, ctx, "models"); strings.Contains(models, "judge") {
 			t.Fatalf("Cleo is offered Dana's models:\n%s", models)
 		}
 		requireUserPlanUnread(t, ctx, colleague, login)
@@ -183,7 +183,7 @@ func TestE2eUserModel7(t *testing.T) {
 		if chat.Remaining() != 0 || len(local.Calls()) != 0 {
 			t.Fatalf("the run went on past the limit: %d turns left, %d local calls", chat.Remaining(), len(local.Calls()))
 		}
-		if limited := terminal.plans(t, ctx); len(limited) != 1 || limited[0].State != sidecar.ConnectionStateLimited || limited[0].Limit == nil {
+		if limited := terminal.planList(t, ctx); len(limited) != 1 || limited[0].State != sidecar.ConnectionStateLimited || limited[0].Limit == nil {
 			t.Fatalf("ur plan ls at the limit: %+v", limited)
 		}
 		phoneChat.choose(t, question, sidecar.PlanLimitLocal)
@@ -208,7 +208,7 @@ func TestE2eUserModel7(t *testing.T) {
 		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop, phone, room)
 		called = len(userPlanCalls(t, chat))
 		answer(2)
-		if output := terminal.run(t, ctx, "infer", "--model="+userPlanChatGptModel, "And after the old phone went?"); strings.TrimSpace(output) != "Forty-two." {
+		if output := terminal.planRun(t, ctx, "infer", "--model="+userPlanChatGptModel, "And after the old phone went?"); strings.TrimSpace(output) != "Forty-two." {
 			t.Fatalf("the laptop after Replace: %s", output)
 		}
 		if _, err := lost.ask(ctx, userPlanChatGptModel, "Is the old login still here?"); err == nil {
@@ -326,7 +326,7 @@ func TestE2eUserModel7LostRenewal(t *testing.T) {
 				t.Fatalf("%s used a plan the policy turned off", device.Name)
 			}
 		}
-		if models := terminal.run(t, ctx, "models"); strings.Contains(models, userPlanChatGptModel) {
+		if models := terminal.planRun(t, ctx, "models"); strings.Contains(models, userPlanChatGptModel) {
 			t.Fatalf("a plan the policy turned off is offered:\n%s", models)
 		}
 		if now := len(chat.Requests()) + len(issuer.Requests()); now != requests {
@@ -433,7 +433,7 @@ func connectUserPlanChatGpt(t testing.TB, ctx context.Context, plans *userPlanWo
 			t.Errorf("%d requests reached the company %s", now-asked, when)
 		}
 	}
-	transcript, err := terminal.converse(t, ctx, []userPlanStep{
+	transcript, err := terminal.planConverse(t, ctx, []userPlanStep{
 		{prompt: fmt.Sprintf("type %q to acknowledge it", sidecar.HarnessDisclosureAcknowledgment), answer: sidecar.HarnessDisclosureAcknowledgment, act: func(shown string) {
 			if !strings.Contains(shown, "ChatGPT receives the synthetic task, answer and evidence.") {
 				t.Errorf("the terminal asked before it showed what the company receives:\n%s", shown)
@@ -522,7 +522,7 @@ func requireUserPlanSpend(t testing.TB, ctx context.Context, terminal *userGatew
 		t.Fatalf("the record holds %+v of the plan", want)
 	}
 	view := &sidecar.ComputeSpendView{}
-	raw := terminal.run(t, ctx, "compute", "spend", "--json")
+	raw := terminal.planRun(t, ctx, "compute", "spend", "--json")
 	if err := json.Unmarshal([]byte(raw), view); err != nil {
 		t.Fatalf("ur compute spend: %v\n%s", err, raw)
 	}
@@ -530,7 +530,7 @@ func requireUserPlanSpend(t testing.TB, ctx context.Context, terminal *userGatew
 		view.AllTotal.AmountNanoUsd != 0 || view.AllTotal.Count != 0 || view.HeldNanoUsd != 0 {
 		t.Fatalf("the spend view, want %+v of the plan and no charge:\n%s", want, raw)
 	}
-	screen := terminal.run(t, ctx, "compute", "spend")
+	screen := terminal.planRun(t, ctx, "compute", "spend")
 	_, personal, found := strings.Cut(screen, "Personal plans, included in your subscription\n")
 	line, _, _ := strings.Cut(personal, "\n")
 	if !found || strings.Contains(line, "$") || !strings.Contains(line, fmt.Sprintf("%d calls, %d tokens", want.Calls, want.Tokens)) {

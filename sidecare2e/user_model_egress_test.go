@@ -156,7 +156,7 @@ func TestE2eUserModel9(t *testing.T) {
 
 		// A local model needs no way out.
 		sent = chat.sent(t)
-		if output := terminal.run(t, ctx, "infer", "--model="+userPolicyLocal, "Stay here."); strings.TrimSpace(output) != userModel9Local {
+		if output := terminal.planRun(t, ctx, "infer", "--model="+userPolicyLocal, "Stay here."); strings.TrimSpace(output) != userModel9Local {
 			t.Fatalf("the local model: %s", output)
 		}
 		if now := chat.sent(t); now != sent {
@@ -231,7 +231,7 @@ func TestE2eUserModel9TwoNetworks(t *testing.T) {
 			requireUserModel9(t, ctx, map[string]sidecar.ModelEgress{userModel9Default: routes[i].choice}, device)
 			source, turn := userModel9Turn()
 			world.provider.Script(turn)
-			if output := terminal.run(t, ctx, "infer", "--model="+directFixtureModel, network(device), "Which way did this go?"); strings.TrimSpace(output) != directFixtureAnswer {
+			if output := terminal.planRun(t, ctx, "infer", "--model="+directFixtureModel, network(device), "Which way did this go?"); strings.TrimSpace(output) != directFixtureAnswer {
 				t.Fatalf("%s: %s", device.Name, output)
 			}
 			requireUserModel9Source(t, device.Name+"'s call", source(), routes[i].exits(device))

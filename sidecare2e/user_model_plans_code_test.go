@@ -54,7 +54,7 @@ func TestE2eUserModel8(t *testing.T) {
 		if err != nil || !strings.Contains(transcript, "Connected grok.") {
 			t.Fatalf("ur plan connect grok: %v\n%s", err, transcript)
 		}
-		listed := terminal.plans(t, ctx)
+		listed := terminal.planList(t, ctx)
 		if len(listed) != 1 || listed[0].Id != sidecar.PlanIdGrok || listed[0].State != sidecar.ConnectionStateActive ||
 			listed[0].Exit != sidecar.ModelEgressDevice || !strings.Contains(listed[0].Account, plans.companies.name) {
 			t.Fatalf("ur plan ls after signing in: %+v", listed)
@@ -122,7 +122,7 @@ func TestE2eUserModel8(t *testing.T) {
 		// Signing in anyway is answered the same way, and the login stays as it was.
 		output, err := connectUserPlanGrok(t, ctx, plans, terminal, approve)
 		refused("a sign-in with the tier refused", output, err)
-		if views := terminal.plans(t, ctx); len(views) != 1 || views[0].State != sidecar.ConnectionStateOff {
+		if views := terminal.planList(t, ctx); len(views) != 1 || views[0].State != sidecar.ConnectionStateOff {
 			t.Fatalf("ur plan ls after the refused sign-in: %+v", views)
 		}
 		qualification.at(t, ctx, plans, 1, server)
@@ -215,7 +215,7 @@ func TestE2eUserModel8Accounts(t *testing.T) {
 		if err == nil || !strings.Contains(output, sidecar.ErrPlanSigninLapsed.Error()) {
 			t.Fatalf("a code that lapsed: %v\n%s", err, output)
 		}
-		if views := terminal.plans(t, ctx); len(views) != 0 || len(issuer.Oauth().Grants()) != 0 {
+		if views := terminal.planList(t, ctx); len(views) != 0 || len(issuer.Oauth().Grants()) != 0 {
 			t.Fatalf("a code that lapsed left %+v and %d logins at the company", views, len(issuer.Oauth().Grants()))
 		}
 
@@ -314,7 +314,7 @@ func TestE2eUserModel8Accounts(t *testing.T) {
 				}
 				return len(views) == 1 && views[0].State == sidecar.ConnectionStateActive && views[0].Waiting == "" && strings.Contains(views[0].Account, one.want), errors.New("another login")
 			})
-			if views := terminal.plans(t, ctx); len(views) != 1 || !strings.Contains(views[0].Account, one.want) {
+			if views := terminal.planList(t, ctx); len(views) != 1 || !strings.Contains(views[0].Account, one.want) {
 				t.Fatalf("ur plan ls after answering %s: %+v", one.answer, views)
 			}
 			answerBoth("after answering " + one.answer)
@@ -367,7 +367,7 @@ func connectUserPlanGrok(t testing.TB, ctx context.Context, plans *userPlanWorld
 			answered(userPlanShown(t, userPlanPagePattern, shown), userPlanShown(t, userPlanCodePattern, shown))
 		}},
 	}
-	return terminal.converse(t, ctx, append(steps, more...), "plan", "connect", "grok")
+	return terminal.planConverse(t, ctx, append(steps, more...), "plan", "connect", "grok")
 }
 
 // How many requests the company has taken, its page and its API together.
