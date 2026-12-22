@@ -365,9 +365,11 @@ func (self *ProjectionExchangeScopeSource) Grant(ctx context.Context, request *E
 	// An agents' incarnation can request only evs and gkm scopes, on its verified vault and the config's r, and dns,
 	// whose zone read answers any admitted sidecar (§12.8): with no zone it knows no private name, so its exits, which
 	// must refuse those, open nothing (DESIGN-COMPUTE §11.8). The table below checks each scope and the tagged subject
-	// carries no member identity.
+	// carries no member identity. While it stands it also requests compute, whose broker answers it its own row alone,
+	// by which it learns of its stop and signs its own revocation (DESIGN-COMPUTE §11.11, QD-1808).
 	if !exchangeSidecarStanding(state, snapshot.Acl, sidecarId, now) &&
-		!((aclAudience != 0 || request.Audience == "dns") && snapshot.Acl.HoldsSponsorVault(sidecarId, now)) {
+		!((aclAudience != 0 || request.Audience == "dns") && snapshot.Acl.HoldsSponsorVault(sidecarId, now)) &&
+		!(request.Audience == "compute" && snapshot.Acl.AgentsEnclaveStanding(sidecarId, now.UnixMilli())) {
 		return nil, fmt.Errorf("%w: the client's sidecar is not admitted", ErrInvalidGrant)
 	}
 

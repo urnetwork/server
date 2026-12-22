@@ -400,19 +400,28 @@ func (self *userStore1Journey) stopHolder(ctx context.Context, t testing.TB) fun
 	t.Helper()
 	self.holder.Stop()
 	return func() {
+		self.holder.EndSpawned(ctx, t)
 		self.holder.Start(ctx, t)
 		self.holder.AwaitStorage(ctx, t, self.world.mode())
 	}
 }
 
-// A push while the device that holds the store is off: git says it did not land, or that its outcome is pending, and
-// once the store is back the same push lands.
+// A push while the daemon of the device that holds the store is stopped. From another device git says it did not land,
+// or that its outcome is pending, and once the store is back the same push lands. On an island the push is made on the
+// store's own device, whose `ur` starts the daemon again by itself (§5.9), so it lands at once.
 func (self *userStore1Journey) pushAcrossRestart(ctx context.Context, t testing.TB, clone *userStore1Clone) {
 	t.Helper()
 	clone.commit(ctx, t, "restart.txt", "saved across a restart\n", "Save across a restart")
 	restore := self.stopHolder(ctx, t)
 	output, err := clone.try(ctx, "push", "origin", "HEAD:refs/heads/main")
-	if err == nil && !strings.Contains(output, "pending") {
+	if self.world.Phone == nil {
+		if err != nil {
+			t.Fatalf("git did not land a push whose device holds the store: %v\n%s", err, output)
+		}
+		if !self.holder.EndSpawned(ctx, t) {
+			t.Fatal("a push landed with no daemon on the device")
+		}
+	} else if err == nil && !strings.Contains(output, "pending") {
 		t.Fatalf("git took a push with no store to land in:\n%s", output)
 	}
 	restore()
@@ -527,7 +536,13 @@ func (self *userStore1Journey) checkpoint(ctx context.Context, t testing.TB, at 
 		t.Fatalf("the repo does not read before its store goes away: %v", err)
 	}
 	restore := self.stopHolder(ctx, t)
-	if read() == nil {
+	// an island's own `ur` starts its daemon again for the read (§5.9)
+	if self.world.Phone == nil {
+		userRecoveryWait(ctx, t, "the repo from the daemon its reader started", func() (bool, error) {
+			err := read()
+			return err == nil, err
+		})
+	} else if read() == nil {
 		t.Fatal("the repo reads while the device that holds its store is off")
 	}
 	restore()

@@ -21,11 +21,12 @@ const (
 	cache17Gap      = 90 * time.Second
 	cache17QuickGap = 10 * time.Second
 	cache17Wait     = 25 * time.Minute
-	// How long the slow instance of the two left takes to its first token.
+	// The first-token time signed for the model, which an instance this device has not measured is taken to have, and how
+	// long the slow one of the two left takes.
+	cache17FirstTokenP95  = 2 * time.Second
 	cache17SlowFirstToken = 4 * time.Second
-	// New runs started until both instances have answered this device, each run starting on either; and those after.
-	cache17FirstRunMaxCount = 40
-	cache17NextRunCount     = 8
+	// The runs started once the slow one is measured.
+	cache17NextRunCount = 8
 )
 
 // The case's calls, held to the kept instance and its cache as they are made.
@@ -113,6 +114,12 @@ func TestE2eUserCache17(t *testing.T) {
 	runCacheTeeCase(t, executable, &cacheTeeArgs{
 		// The instances keep each prefix until load evicts it, which nothing here does.
 		agent: "dana-ledger", lifetime: 30 * 24 * time.Hour,
+		policyModel: func(row *sidecar.ComputePolicyModel) {
+			p95 := cache17FirstTokenP95.Milliseconds()
+			row.HarnessSettings = &sidecar.HarnessModelSettings{MeasuredOn: "2026-12-01", FirstTokenP95: sidecar.InferEffortTimings{
+				Off: sidecar.InferFirstTokenTimes{Under8K: p95, Under32K: p95, Through128K: p95, Over128K: p95},
+			}}
+		},
 	}, func(ctx context.Context, world *cacheTeeWorld) {
 		t := world.t
 		self := &cache17Run{cacheTeeWorld: world}
@@ -139,8 +146,7 @@ func TestE2eUserCache17(t *testing.T) {
 		}
 
 		// Step 2. The kept instance's evidence stops verifying; the nonces already fetched stand on evidence that did.
-		instances := self.chutes.Instances(teeWorldModelId)
-		if len(instances) != 4 {
+		if instances := self.chutes.Instances(teeWorldModelId); len(instances) != 4 {
 			t.Fatalf("the seller lists %d instances", len(instances))
 		}
 		if err := self.chutes.Instance(kept.InstanceId).SetFaults(&computetest.FakeTeeInstanceFaults{
@@ -170,43 +176,41 @@ func TestE2eUserCache17(t *testing.T) {
 			self.checkKept(self.call(ctx, gap, false), third.InstanceId, true)
 		}
 
-		// Step 3. Other runs start on the two instances left, one of which this device has seen answer slowly.
-		left := []string{}
-		for _, instance := range instances {
-			if id := instance.Id(); id != kept.InstanceId && id != second.InstanceId {
-				left = append(left, id)
-			}
-		}
-		slow := left[qualification.seed%2]
+		// Step 3. Each new run draws both instances left. This device has measured neither on a prompt as short as a new
+		// run's, so the first starts on either, and finds it slower than the signed figure the other still goes by.
+		slow := ""
 		self.answer = func(_ *cacheTeeRequest, turn *computetest.FakeTeeTurn) {
 			turn.Text, turn.Usage.OutputTokens = self.text("answer", cache17AnswerByteCount), cache17AnswerByteCount/4
-			if calls := self.chutes.Calls(); calls[len(calls)-1].InstanceId == slow {
+			calls := self.chutes.Calls()
+			instanceId := calls[len(calls)-1].InstanceId
+			if slow == "" {
+				slow = instanceId
+			}
+			if instanceId == slow {
 				self.clock.Advance(cache17SlowFirstToken)
 			}
 		}
-		started := map[string]sidecar.HarnessAgent{}
 		start := func(run int) string {
 			t.Helper()
 			self.openAgent(ctx, fmt.Sprintf("dana-ledger-%d", run))
 			// a gap between them, as a device opens at most 20 evidence tunnels a minute (§5.7)
-			return self.call(ctx, cache17QuickGap, true).InstanceId
-		}
-		run := 0
-		for ; len(started) < len(left); run++ {
-			if run == cache17FirstRunMaxCount {
-				t.Fatalf("%d new runs all started on one of two instances", run)
+			instanceId := self.call(ctx, cache17QuickGap, true).InstanceId
+			if instanceId == kept.InstanceId || instanceId == second.InstanceId {
+				t.Fatalf("a new run started at %s, which failed its check or left the list", instanceId)
 			}
-			started[start(run)] = self.agent
+			return instanceId
 		}
-		for next := range cache17NextRunCount {
-			if instanceId := start(run + next); instanceId == slow {
-				t.Fatal("a new run started on the slower of the two instances it drew")
+		started := start(0)
+		slowRun := self.agent
+		for run := range cache17NextRunCount {
+			if instanceId := start(run + 1); instanceId == started {
+				t.Fatalf("new run %d started on the slower of the two instances it drew", run+1)
 			}
 		}
 		// A run keeps the instance it started on, though a new one would not take it.
-		self.agent = started[slow]
-		if call := self.call(ctx, cache17Gap, false); call.InstanceId != slow {
-			t.Fatalf("a run started on %s went on at %s", slow, call.InstanceId)
+		self.agent = slowRun
+		if call := self.call(ctx, cache17Gap, false); call.InstanceId != started {
+			t.Fatalf("a run started on %s went on at %s", started, call.InstanceId)
 		}
 
 		if refusals := self.chutes.Refusals(); len(refusals) != 0 {

@@ -103,7 +103,7 @@ func (self *tmplEnclave) describe(ctx context.Context) string {
 	return strings.Join(words, "\n\n")
 }
 
-// Runs body over a person's laptop and phone, both on one calendar the case moves, on a network of store's plan.
+// Runs body over a person's laptop and phone, their schedules on one calendar the case moves, on a network of store's plan.
 func withTmplWorld(t *testing.T, name string, store sidecart3.T3WorldStore, repositories map[string]*templateRepository, body func(context.Context, testing.TB, *tmplWorld)) {
 	t.Helper()
 	requireUserSdkFixture(t)
@@ -154,11 +154,15 @@ func withTmplWorld(t *testing.T, name string, store sidecart3.T3WorldStore, repo
 	})
 }
 
-// Each device's settings.
+// Each device's settings. The schedules and their runs alone move on the calendar: a world gives every device its
+// services' own time after this, which its signed writes and proofs are held to.
 func (self *tmplWorld) configure(_ string, settings *sidecar.SidecarSettings) {
 	settings.Attest.FetchBaseUrls = nil
 	if self.calendar != nil {
-		settings.Clock = self.calendar
+		settings.Harness.SetClockForTest(self.calendar)
+		settings.Program.SetScheduleClockForTest(self.calendar)
+		// a run renews its claim every half minute, which a week's jump leaves no time for
+		settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = tmplRoomLife, tmplRoomLife
 	}
 }
 
@@ -384,6 +388,27 @@ func (self *tmplWorld) expireDue(ctx context.Context, t testing.TB, trigger stri
 	}
 	self.calendar.expire(ctx, t, due)
 	return due
+}
+
+// Waits until count scheduled runs of repository are kept.
+func (self *tmplWorld) awaitRuns(ctx context.Context, t testing.TB, repository string, count int) {
+	t.Helper()
+	ctx, cancel := self.StepContext(ctx, 2*time.Minute)
+	defer cancel()
+	for {
+		self.host.stateLock.Lock()
+		changed := self.host.changed
+		self.host.stateLock.Unlock()
+		runs, _ := self.host.ran(repository, "")
+		if count <= len(runs) {
+			return
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatalf("%s has %d scheduled runs, want %d: %v\n%s", repository, len(runs), count, ctx.Err(), self.room.describe(ctx))
+		}
+	}
 }
 
 // The approvals the phone still shows, by id.

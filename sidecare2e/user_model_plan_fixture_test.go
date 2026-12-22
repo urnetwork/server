@@ -329,6 +329,10 @@ func (self *userPlanWorld) configure(name string, settings *sidecar.SidecarSetti
 	settings.Oauth.Seal.SyncInterval = 2 * time.Second
 	// A list read before a device is online is read again within a case's waits, not a minute later.
 	settings.Infer.RemoteCatalogFailureRetryInterval = time.Second
+	// The models a host recommends are real ones, which no container runs: the scripted one stands in for them.
+	settings.Infer.LocalDefaults = []*sidecar.InferLocalDefault{
+		{Name: userPolicyLocal, DeviceClasses: []sidecar.InferDeviceClass{sidecar.InferDeviceClassDesktop}},
+	}
 }
 
 // One enrolled device with its own address and its own verified policy.
@@ -370,6 +374,8 @@ func (self *userPlanWorld) installCore(t testing.TB, ctx context.Context, name s
 	infer, err := sidecar.NewEnrolledDirectInferForTest(&sidecar.EnrolledDirectInferTestArgs{
 		Device: core, Policy: policy.Gate, PolicyStore: policy.Store, BrokerHttp: self.apiClient(),
 		ProviderRoots: self.provider.RootCAs(), Marks: directFixtureMarks{device: core},
+		// as a device's own daemon does, or every paid call's hold would stay open
+		SettleAtBroker: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -493,7 +499,13 @@ func (self *userPlanWorld) settle(t testing.TB, ctx context.Context, person *use
 
 // What a person's screens and terminal reach on one device.
 func userPlanMethods(ctx context.Context) []*sidecar.DaemonMethod {
-	return slices.Concat(sidecar.DaemonPlanMethods(), sidecar.DaemonComputeDisclosureMethods(nil), sidecar.DaemonComputeMethods(nil))
+	compute := &sidecar.DaemonComputeBackends{
+		// ur's own daemon asks this before it shows a person's plans beside the network's spend: no harness reads them.
+		Personal: func(ctx context.Context, call *sidecar.DaemonCall) bool {
+			return call.Sidecar != nil && 0 < call.Hello.PeerPid && !call.Sidecar.HarnessAncestor(ctx, int(call.Hello.PeerPid))
+		},
+	}
+	return slices.Concat(sidecar.DaemonPlanMethods(), sidecar.DaemonComputeDisclosureMethods(nil), sidecar.DaemonComputeMethods(compute))
 }
 
 // The device's terminal: the released ur over its own daemon.

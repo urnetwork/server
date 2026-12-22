@@ -8,6 +8,7 @@ package sidecare2e
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -25,11 +26,29 @@ func newTierClose(t *testing.T, caseId string, stripeFixture bool) *caseClose {
 	if stripeFixture && os.Getenv(computeLedgerStripeChildEnv) != strconv.Itoa(os.Getppid()) {
 		return nil
 	}
-	closing := newCaseClose(t, caseId, nil)
+	var reporter sidecartest.CaseReporter = t
+	if stripeFixture {
+		reporter = &tierCloseChildReporter{T: t}
+	}
+	closing := newCaseCloseFor(t, reporter, caseId, nil)
 	closing.leaveOut("the case counts every charge, lot, block and invoice in the step that makes it", sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney)
 	closing.leaveOut("the case's people act on their plans and their money, which no signed log records", sidecartest.CaseCheckRecord)
 	closing.leaveOut("the case reads the app, ur and ur.io in the step that changes them", sidecartest.CaseCheckScreen)
 	return closing
+}
+
+// The fixture's child as its close reports to it. A test that passes prints none of its log here, so the close's receipt
+// goes to the child's output, where the parent finds it.
+type tierCloseChildReporter struct {
+	*testing.T
+}
+
+func (self *tierCloseChildReporter) Logf(format string, args ...any) {
+	self.T.Helper()
+	self.T.Logf(format, args...)
+	if line := fmt.Sprintf(format, args...); !self.T.Failed() && strings.HasPrefix(line, sidecartest.CaseReceiptMarker+" ") {
+		fmt.Println(line)
+	}
 }
 
 // The compute stack without the phone's front, closed by closing.
