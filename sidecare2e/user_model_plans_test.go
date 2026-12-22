@@ -627,7 +627,7 @@ func userPlanRecord(t testing.TB, ctx context.Context, device *userPlanDevice, v
 	}
 	bodies := map[string][]byte{}
 	for _, entry := range record.Reader().Entries(vault) {
-		name := fmt.Sprintf("%s%d", userPlanRecordSource, entry.Kind)
+		name := fmt.Sprintf("%s%d", userPlanRecordSource, entry.Kind())
 		bodies[name] = append(append(bodies[name], entry.Body...), '\n')
 	}
 	if len(bodies) == 0 {
