@@ -72,9 +72,10 @@ full stack - sidecare2e TestComputeDirectConcurrencyWithARestart TestComputeDire
 full stack - sidecare2e TestComputeTeeCallEndToEnd TestComputeTeeChutesPaidInGamma TestComputeTeeAttestationFailureRefuses TestComputeCacheSaltPerMember TestComputeTierPolicyListsPinnedPrivateModels tags=sidecar_testhooks
 full stack - sidecare2e TestComputeTeeFixtureResultRecordedByHarnessAndGateway TestComputeTeeTaggedDeviceKeepsSeparateCacheSalt
 full stack - sidecare2e TestComputeEnclaveConcurrency TestComputeEnclaveHostEgressChargedOnceAfterProjectionLoss TestComputeEnclaveIntervalChargedOnce TestComputeEnclaveStateTimeouts TestComputeEnclaveSuspensionAndTopUp
-full stack - sidecare2e TestComputeEnclaveDeploymentInstallation TestComputeEnclaveLifecycle TestComputeEnclaveResumedByAnotherDevice TestComputeEnclaveRetriesAsNewIncarnations tags=sidecar_testhooks
+full stack - sidecare2e TestComputeEnclaveCallsAreItsSponsorsSpend TestComputeEnclaveDeploymentInstallation TestComputeEnclaveLifecycle TestComputeEnclaveResumedByAnotherDevice TestComputeEnclaveRetriesAsNewIncarnations tags=sidecar_testhooks
 full stack - sidecare2e TestComputeSearchEndToEnd TestComputeSearchRetryGetsTheSameAuthorization TestComputeSearchRowsGoneAt72Hours TestComputeSearchConcurrency TestComputeSearchLostMapsAroundMidnight TestComputeSearchSanctionsPaths TestComputeSearchTwoAttemptsOneMinute tags=sidecar_testhooks
 full stack - sidecare2e TestE2eComputeSearchBookingAfterBrokerRestart TestE2eSearchAuthorizationThroughComputeHost TestE2eSearchCursorExpiresAfterPassiveVaultErase TestE2eSdkSearchMoreThroughDesignatedMember tags=sidecar_testhooks
+full stack - sidecare2e TestE2eComputeLedgerAfterRedisProcessRestart TestE2eSdkSearchMorePeerLoss tags=sidecar_testhooks
 
 # Programs: archives, imports, schedules and shares.
 full stack - sidecare2e TestProgramExportedRunOpensInPi TestProgramHostileArchivesAreRefusedUnwritten TestProgramImportAsksUntilTrusted tags=sidecar_testhooks
@@ -84,6 +85,8 @@ full stack - sidecare2e TestProgramScheduledActionOutsideItsApprovalPauses TestP
 full stack - sidecare2e TestE2eMailAppMailboxAfterRestart TestE2eMailBurnerReceptionVerdictAfterReaderRestart TestE2eMailBurnerReplyAndReplacement TestE2eMailGroupHistoryAndRemoval TestE2eMailInvitationReviewAndUndo TestE2eMailOfflineWakeAndBurnerReadAfterRestart TestE2eMailShopVerifiesWithBurnerCode
 full stack - sidecare2e TestE2eItBridgeDiscoveryWatch
 full stack - sidecare2e TestE2eMailShopVerifiesWithBurnerCodeSdk TestE2eLife7DelayedBackgroundGrant TestE2eDueHostMetrics TestE2eNativeCliPublicTlsWarmBridge tags=sidecar_testhooks
+full stack - sidecare2e TestE2eMailOfflineWakeWithoutSocketsReadinessProbe TestE2eNativeCliPublicTlsColdFirstPublish tags=sidecar_testhooks
+full stack - sidecare2e TestE2eTierIndexerPath TestE2eTier12 tags=sidecar_testhooks
 full stack - sidecare2e TestE2eEvsFileModeAcknowledgedWritesAcrossWriterRestart TestE2eEvsFileModeCheckpointAfterReaderRemoval TestE2eEvsFileModeHintLatency tags=sidecar_testhooks
 
 # The release kit: installing, updating and removing ur by every method.
@@ -102,6 +105,7 @@ user stack island sidecare2e TestE2eUserNet1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet1Phone tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserNet1Phone tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet1Names
+user stack hosted sidecare2e TestE2eUserFind1 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserFind1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserFind1Corpus
 user stack hosted sidecare2e TestE2eUserFind1Team tags=sidecar_native_s5
@@ -120,6 +124,7 @@ user stack hosted sidecare2e TestE2eUserStore1OtherHead tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStore1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserStore1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBot1
+user stack hosted sidecare2e TestE2eUserBot1HostedFiles
 user stack store sidecare2e TestE2eUserBot1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserBot1 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserBot2
@@ -155,6 +160,7 @@ user stack hosted sidecare2e TestE2eUserTeam5LyingKeyServer
 user stack hosted sidecare2e TestE2eUserStart1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserStart1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart1EnrollmentResumesAfterEachCut tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserStart1EnrollmentResumesAfterEachCut tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart1RefusesAnotherGenesis tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserRec3
 user stack default sidecare2e TestE2eUserPay1 tags=sidecar_native_s5
@@ -208,6 +214,8 @@ user stack hosted sidecare2e TestE2eUserBot4Storage
 user stack store sidecare2e TestE2eUserBot4 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserBot4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBot3
+user stack hosted sidecare2e TestE2eUserBot3Asked
+user stack store sidecare2e TestE2eUserBot3 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBot3Conversation
 user stack hosted sidecare2e TestE2eUserBot3Team
 user stack node sidecare2e TestE2eUserBot5
@@ -352,6 +360,7 @@ user stack store sidecare2e TestE2eUserHome5 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome5 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome6 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome6 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome6ThroughTheHolder tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome6SignedHistoryRestore
 user stack store sidecare2e TestE2eUserHome5MailWaitsWhileFull tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome5MailWaitsWhileFull tags=sidecar_native_s5
@@ -697,10 +706,13 @@ user stack default sidecare2e TestE2eUserTee12
 user stack default sidecare2e TestE2eUserTee13
 user stack default sidecare2e TestE2eUserTee14
 user stack default sidecare2e TestE2eUserTeep1
+user stack default sidecare2e TestE2eUserTeep1PartnerGate
 user stack default sidecare2e TestE2eUserTeep2
 user stack default sidecare2e TestE2eUserTeep3
 user stack default sidecare2e TestE2eUserTeep4
+user stack default sidecare2e TestE2eUserTeep4Stream
 user stack default sidecare2e TestE2eUserTeep5
+user stack default sidecare2e TestE2eUserTeep5Canary
 user stack default sidecare2e TestE2eUserImp18
 user stack default sidecare2e TestE2eUserImp19
 user stack default sidecare2e TestE2eUserImp19Terminal
@@ -955,6 +967,9 @@ user stack default sidecare2e TestE2eUserHimp14Budget
 user stack default sidecare2e TestE2eUserHimp14Shell
 user stack default sidecare2e TestE2eUserGplan1Disclosure
 user stack default sidecare2e TestE2eUserGplan2Gateway
+user stack default sidecare2e TestE2eUserGplan7Egress
+user stack default sidecare2e TestE2eUserGplan8Program
+user stack default sidecare2e TestE2eUserGplan9Disclosure
 user stack default sidecare2e TestE2eUserOvr2 TestE2eUserOvr2Holds
 user stack default sidecare2e TestE2eUserOvr3 TestE2eUserOvr3Personal
 user stack default sidecare2e TestE2eUserOvr3Community tags=sidecar_native_s5
