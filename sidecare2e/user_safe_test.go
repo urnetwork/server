@@ -1468,7 +1468,13 @@ type safeAlias struct {
 // Asks to make a mail alias, which only a person allows.
 func askSafeAlias(ctx context.Context, t testing.TB, device *sidecart3.T3Device, alias string) *safeAlias {
 	t.Helper()
-	request, err := sidecar.NewCanonicalAction(&protocol.CanonicalAction{Kind: uint32(sidecar.SidecarActionAliasCreate), Alias: alias})
+	return askSafeAction(ctx, t, device, &protocol.CanonicalAction{Kind: uint32(sidecar.SidecarActionAliasCreate), Alias: alias}, "Make the address "+alias)
+}
+
+// Asks to do canonical, which only a person allows, with summary beside it in the words of who asks.
+func askSafeAction(ctx context.Context, t testing.TB, device *sidecart3.T3Device, canonical *protocol.CanonicalAction, summary string) *safeAlias {
+	t.Helper()
+	request, err := sidecar.NewCanonicalAction(canonical)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1477,11 +1483,11 @@ func askSafeAlias(ctx context.Context, t testing.TB, device *sidecart3.T3Device,
 		t.Fatal(err)
 	}
 	asked := &safeAlias{device: device.Sidecar(), action: action, effect: sidecartest.NewEffectSink()}
-	action.Summary, action.Effect = "Make the address "+alias, asked.effect
-	t.Cleanup(asked.device.RegisterEffectLookup(sidecar.SidecarActionAliasCreate, asked.effect.Lookup))
+	action.Summary, action.Effect = summary, asked.effect
+	t.Cleanup(asked.device.RegisterEffectLookup(action.Kind, asked.effect.Lookup))
 	pending := &sidecar.ApprovalPendingError{}
 	if err := asked.try(ctx); !errors.As(err, &pending) {
-		t.Fatalf("ana's request did not wait for a person: %v", err)
+		t.Fatalf("%q did not wait for a person: %v", summary, err)
 	}
 	asked.approvalId = pending.ApprovalId
 	return asked
