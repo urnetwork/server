@@ -16,7 +16,7 @@ import (
 // old ProGrantWindow(now) grant meant paying full price on the 28th bought ~3
 // days.
 func TestX402GrantProMonthRollingWindow(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -68,7 +68,7 @@ func TestX402GrantProMonthRollingWindow(t *testing.T) {
 // (the key includes market, and the rolling windows are distinct) and its own
 // month of balance.
 func TestX402GrantIdempotentOnSettleTransaction(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -162,7 +162,7 @@ func TestX402GrantIdempotentOnSettleTransaction(t *testing.T) {
 // start/end per purchase) and market in the renewal key, the entitlement now
 // runs to the LATER window's end.
 func TestX402SecondPurchaseInOneCalendarMonthExtends(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()

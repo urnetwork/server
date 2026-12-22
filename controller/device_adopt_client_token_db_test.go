@@ -5,7 +5,7 @@ package controller_test
 // crypto invoice, and it cancels no gift order the network's Gamma deposit pays
 // (model.ClientCredentialRefusesAdmin, AUTHZ1.md §14). Served through the api's
 // real route table (api.Routes()), as a client calls it. Needs the test
-// database and pro.yml.
+// database.
 
 import (
 	"context"
@@ -56,7 +56,7 @@ func adoptedDeviceTestAppToken(ctx context.Context, f *moneyRouteFixture) string
 // The network's app is handed the network's open invoice of a purchase again,
 // and an adopted device asking for the same purchase gets one of its own.
 func TestAnAdoptedDeviceIsNeverHandedTheNetworksInvoice(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -96,7 +96,7 @@ func TestAnAdoptedDeviceIsNeverHandedTheNetworksInvoice(t *testing.T) {
 // The cancel by sign-in, and the read of the orders it cancels, refuse an
 // adopted device with the client token gate's 403, and the order stays open.
 func TestAnAdoptedDeviceCannotCancelTheNetworksGiftOrder(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {

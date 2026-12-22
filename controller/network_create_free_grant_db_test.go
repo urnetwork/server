@@ -6,7 +6,7 @@ package controller
 // code's data, exactly like a sign-up without one: a balance code is data only
 // (pro = false, no subscription renewal), so it never takes a network out of
 // the free grant (pro.yml free.data). The daily run grants both again. Needs
-// the test database and pro.yml.
+// the test database.
 
 import (
 	"context"
@@ -54,7 +54,7 @@ func freeGrantTestSignup(t testing.TB, ctx context.Context, name string, balance
 }
 
 func TestSignupFreeGrantWithBalanceCode(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		messages := newOutboxTestSender()

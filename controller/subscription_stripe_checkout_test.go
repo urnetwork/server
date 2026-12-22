@@ -15,7 +15,7 @@ import (
 // TestStripeDataPackByteCount pins the item -> amount mapping. Getting this wrong
 // charges for one thing and delivers another.
 func TestStripeDataPackByteCount(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	byteCount, _, errMessage := stripeDataPackByteCount(StripeItemData1Tib)
 	connect.AssertEqual(t, errMessage, "")
@@ -36,7 +36,8 @@ func TestStripeDataPackByteCount(t *testing.T) {
 // pro.yml -- which is also what the site and the x402 skus quote. A customer must never
 // be shown two different prices for the same thing.
 func TestStripeDataPackPriceUsd(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
+	dataPackTestInstall(t, dataPackTestSkus()...)
 
 	priceUsd, ok := dataPackPriceUsd(StripeItemData1Tib, model.DataRailCard)
 	connect.AssertEqual(t, ok, true)
@@ -187,7 +188,7 @@ func TestStripeCheckoutRefusesUnconfiguredUiMode(t *testing.T) {
 //
 // We know whose network it is. The data lands.
 func TestSignedInDataPurchaseLandsTheData(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -230,7 +231,7 @@ func TestSignedInDataPurchaseLandsTheData(t *testing.T) {
 // the network twice — that would be giving away data for free, forever, to anyone whose
 // webhook happened to be retried.
 func TestWebhookRetryDoesNotDoubleCredit(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -311,7 +312,7 @@ func TestStripeCheckoutInlineNeverRedirect(t *testing.T) {
 // (it used to error out before crediting and stay unfulfilled forever once
 // Stripe's retry window lapsed).
 func TestStripeCheckoutFulfillsEveryLineAndQuantity(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()

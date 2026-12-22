@@ -379,8 +379,15 @@ func newTestExtenderPublicKeyHex(t testing.TB) string {
 // and points the forward probe at the fixture roots. The restore is
 // registered as test cleanup, so the process configuration never leaks to the
 // next test.
+//
+// An activation looks its caller's address up. The fixtures' addresses are
+// placed nowhere, and a config home without a GeoLite2 database
+// (local/throwaway) has nothing to look them up in, which ends the process
+// when the activation runs in a goroutine. So the lookups read the
+// repository's synthetic database.
 func installTestExtenderConfig(t testing.TB, api *testExtenderApi) ed25519.PrivateKey {
 	t.Helper()
+	server.UseIpDbFileForTest(t, syntheticGeoLite2Database)
 	rootKeySeed, err := connect.NewExtenderKeySeed()
 	if err != nil {
 		t.Fatal(err)

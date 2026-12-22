@@ -20,12 +20,8 @@ import (
 	"github.com/urnetwork/server/session"
 
 	"github.com/stripe/stripe-go/v85"
-	"github.com/stripe/stripe-go/v85/customer"
-	"github.com/stripe/stripe-go/v85/ephemeralkey"
 
-	stripesession "github.com/stripe/stripe-go/v85/billingportal/session"
-	stripecheckout "github.com/stripe/stripe-go/v85/checkout/session"
-	"github.com/stripe/stripe-go/v85/subscription"
+	stripeclient "github.com/stripe/stripe-go/v85/client"
 	stripewebhook "github.com/stripe/stripe-go/v85/webhook"
 )
 
@@ -44,6 +40,22 @@ var stripeApiToken = sync.OnceValue(func() string {
 	c := server.Vault.RequireSimpleResource("stripe.yml").Parse()
 	return c["api"].(map[string]any)["token"].(string)
 })
+
+// A Stripe API client for stripeApiToken(). Every stripe-go call goes through a
+// client, which carries its own key. The package-level functions of stripe-go
+// send stripe.Key, one variable of the process that they read without a lock
+// inside each call: a request that sets it changes the key of every other
+// request still on its way.
+func stripeClient() *stripeclient.API {
+	return stripeClientForToken(stripeApiToken())
+}
+
+// A Stripe API client for apiToken. It is cheap enough to make for each call:
+// nil backends are the ones stripe-go shares across the process (its HTTP
+// client, retries and timeouts, or what stripe.SetBackend put there).
+func stripeClientForToken(apiToken string) *stripeclient.API {
+	return stripeclient.New(apiToken, nil)
+}
 
 var stripePublishableKey = sync.OnceValue(func() string {
 	c := server.Vault.RequireSimpleResource("stripe.yml").Parse()
@@ -2395,7 +2407,7 @@ func StripeCreatePaymentIntent(
 	// check if user has a stripe customer id
 	stripeCustomerId, _ := model.GetStripeCustomer(session)
 
-	stripe.Key = stripeApiToken()
+	stripeApi := stripeClient()
 
 	if stripeCustomerId == nil {
 		// create a new stripe customer
@@ -2404,7 +2416,7 @@ func StripeCreatePaymentIntent(
 		// from the request's: a run again under the request's key gets the
 		// same objects (provider_idempotency.go)
 		stripeSetIdempotencyKey(session.Ctx, params, "customer")
-		result, err := customer.New(params)
+		result, err := stripeApi.Customers.New(params)
 		if err != nil {
 			return startFailed("create the stripe customer", err), nil
 		}
@@ -2423,7 +2435,7 @@ func StripeCreatePaymentIntent(
 	}
 	stripeSetIdempotencyKey(session.Ctx, ekparams, "ephemeral-key")
 
-	ek, err := ephemeralkey.New(ekparams)
+	ek, err := stripeApi.EphemeralKeys.New(ekparams)
 	if err != nil {
 		return startFailed("create the stripe ephemeral key", err), nil
 	}
@@ -2472,7 +2484,7 @@ func StripeCreatePaymentIntent(
 		}
 		stripeSetIdempotencyKey(session.Ctx, params, "subscription-"+string(subPrice.Type))
 
-		sub, err := subscription.New(params)
+		sub, err := stripeApi.Subscriptions.New(params)
 		if err != nil {
 			return startFailed("create the stripe subscription", err), nil
 		}
@@ -2594,7 +2606,7 @@ func StripeCreateCustomerPortal(
 		}, nil
 	}
 
-	stripe.Key = stripeApiToken()
+	stripeApi := stripeClient()
 
 	params := &stripe.BillingPortalSessionParams{
 		Customer:  stripe.String(stripeCustomerId),
@@ -2612,13 +2624,13 @@ func StripeCreateCustomerPortal(
 		}
 	}
 
-	result, err := stripesession.New(params)
+	result, err := stripeApi.BillingPortalSessions.New(params)
 	if err != nil && params.FlowData != nil {
 		// the portal's configuration may not offer the flow; its home still
 		// lists the payment method and the open invoices
 		glog.Warningf("[stripe]could not create the payment method update session for network %s, opening the portal home: %v\n", networkId, err)
 		params.FlowData = nil
-		result, err = stripesession.New(params)
+		result, err = stripeApi.BillingPortalSessions.New(params)
 	}
 
 	if err != nil {
@@ -3055,8 +3067,6 @@ func StripeCreateCheckoutSession(
 		return stripeCheckoutError(refusal.Code, refusal.Message), nil
 	}
 
-	stripe.Key = stripeApiToken()
-
 	switch args.ItemId {
 
 	case StripeItemProMonthly, StripeItemProYearly:
@@ -3138,7 +3148,7 @@ func StripeCreateCheckoutSession(
 	// a run again under the request's key gets the same session
 	// (provider_idempotency.go)
 	stripeSetIdempotencyKey(clientSession.Ctx, params, "checkout-session")
-	checkoutSession, err := stripecheckout.New(params)
+	checkoutSession, err := stripeClient().CheckoutSessions.New(params)
 	if err != nil {
 		glog.Errorf("[stripe]could not create checkout session for %s: %s\n", args.ItemId, err)
 		return stripeCheckoutError(PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again."), nil
