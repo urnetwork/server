@@ -206,9 +206,15 @@ func openUserModelPhoneChatIn(ctx context.Context, t testing.TB, app *sdk.Sideca
 // The same through any view of an app, a desktop's over its daemon among them, whose agent runs on device.
 func listenUserModelPhoneChat(ctx context.Context, t testing.TB, device *sidecar.Sidecar, view *sdk.SidecarHarness, name string, model string) *userModelPhoneChat {
 	t.Helper()
-	agent, err := view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q}`, name, model))
+	return listenUserModelPhoneChatSpec(ctx, t, device, view, fmt.Sprintf(`{"name":%q,"model":%q}`, name, model))
+}
+
+// The same with the agent the app's own spec names.
+func listenUserModelPhoneChatSpec(ctx context.Context, t testing.TB, device *sidecar.Sidecar, view *sdk.SidecarHarness, spec string) *userModelPhoneChat {
+	t.Helper()
+	agent, err := view.NewAgent(spec)
 	if err != nil {
-		t.Fatalf("open the app's chat on %s: %v", model, err)
+		t.Fatalf("open the app's chat %s: %v", spec, err)
 	}
 	chat := &userModelPhoneChat{view: view, agent: agent, events: make(chan string, 512), device: device}
 	listener := view.AddListener(userModelHarnessListener(func(event string) {

@@ -152,6 +152,7 @@ user stack hosted sidecare2e TestE2eUserLife5
 user stack fake-engine sidecare2e TestE2eUserModel1
 user stack fake-engine sidecare2e TestE2eUserModel1ExistingVaultOffline
 user stack fake-engine sidecare2e TestE2eUserModel1Interruptions
+user stack fake-engine sidecare2e TestE2eUserModel1PastBudgets
 user stack fake-engine sidecare2e TestE2eUserModel1SecondPhone
 user stack hosted sidecare2e TestE2eUserRec1
 user stack hosted sidecare2e TestE2eUserBot4
@@ -210,6 +211,7 @@ user stack default sidecare2e TestE2eUserModel3Browser
 user stack default sidecare2e TestE2eUserModel3Overruns
 user stack default sidecare2e TestE2eUserModel3Phone
 user stack default sidecare2e TestE2eUserModel4
+user stack default sidecare2e TestE2eUserModel4MemberCacheSalt
 user stack default sidecare2e TestE2eUserModel4PastTheHold
 user stack hosted sidecare2e TestE2eUserMail5
 user stack hosted sidecare2e TestE2eUserStore3 tags=sidecar_native_s5

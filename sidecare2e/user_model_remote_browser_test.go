@@ -15,10 +15,14 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+const userModelLaterPrompt = "Dana comes back to ask when the fixture observatory reopens."
+
 // MODEL-3 in Dana's browser. The bot tab asks before its first remote call and
 // cannot accept for her. She reads the text on her phone, accepts it once, and
 // the browser's turn goes on. She stops an answer there and a dropped one is
-// asked again, and each answer she got is charged once.
+// asked again, and each answer she got is charged once. She closes the chat, a
+// new version of the text comes out, and the saved run she continues asks for
+// it before its first call.
 //
 // The page Worker's host runs here on a native member device, spoken to in the
 // JSON the key origin's frame passes. The WebAssembly build and the tab's own
@@ -62,7 +66,7 @@ func TestE2eUserModel3Browser(t *testing.T) {
 		page.chat.agent = opened.Agent
 		prompt := func(text string) {
 			t.Helper()
-			page.ask(ctx, t, nil, sidecar.HarnessPageOpPrompt, map[string]any{"agent": opened.Agent, "text": text})
+			page.ask(ctx, t, nil, sidecar.HarnessPageOpPrompt, map[string]any{"agent": page.chat.agent, "text": text})
 		}
 		answered := func() {
 			t.Helper()
@@ -152,6 +156,44 @@ func TestE2eUserModel3Browser(t *testing.T) {
 		if len(calls) != 5 || calls[3].State != computetest.FakeInferenceCallCut || calls[4].State != computetest.FakeInferenceCallFinished {
 			t.Fatalf("the provider answered %d calls, the dropped one %+v", len(calls), calls[len(calls)-1])
 		}
+
+		// Dana closes the chat. The text changes before she takes the saved run up again.
+		if err := record.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		page.ask(ctx, t, nil, sidecar.HarnessPageOpClose, map[string]any{"agent": opened.Agent})
+		publishUserDirectDisclosure(t, ctx, world, browser, 2)
+		if err := phone.policy.Fetcher.Fetch(ctx); err != nil {
+			t.Fatal(err)
+		}
+		continued := &sidecar.HarnessPageAgentView{}
+		page.ask(ctx, t, continued, sidecar.HarnessPageOpContinue, map[string]any{"run": opened.Run, "name": "dana-web-chat-later"})
+		if continued.Agent == "" || continued.Agent == opened.Agent || continued.Run == opened.Run || continued.Model != directFixtureModel {
+			t.Fatalf("the bot tab's continued chat: %+v, from %+v", continued, opened)
+		}
+		page.chat.agent = continued.Agent
+		carried := make(chan bool, 1)
+		later := directFixtureTurn()
+		later.OnAccept = func(_ string, body []byte) {
+			carried <- bytes.Contains(body, []byte(userDirectPrompt)) && bytes.Contains(body, []byte(userModelLaterPrompt))
+		}
+		world.provider.Script(later)
+		prompt(userModelLaterPrompt)
+		renewed := page.chat.await(ctx, t, sidecar.HarnessEventUiRequest)
+		view = phone.disclosure(t)
+		if renewed.Method != sidecar.HarnessUiDisclosure || renewed.DisclosureId != directFixtureDisclosure || renewed.DisclosureVersion != 2 ||
+			view.Version != 2 || view.Acknowledged != 1 || view.Covered {
+			t.Fatalf("the continued run was asked for %s, and the phone shows %+v", renewed.line, view)
+		}
+		requireUserDirectCalls(t, world, len(calls))
+		if err := phone.app.AckDisclosure(directFixtureDisclosure); err != nil {
+			t.Fatalf("accept the new text on the phone: %v", err)
+		}
+		answered()
+		if !<-carried {
+			t.Fatal("the continued run's call does not carry the saved conversation")
+		}
+		requireUserDirectCalls(t, world, len(calls)+1)
 
 		// The provider charged nothing for the stopped and the dropped answer.
 		world.clock.Advance(world.settings.Broker.DirectPendingMaxAge)
