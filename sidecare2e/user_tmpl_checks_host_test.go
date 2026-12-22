@@ -391,11 +391,16 @@ func (self *tmplChecksGuest) Tool(ctx context.Context, tool, version string) (io
 
 // The file a check's tool writes its report to instead of its output, or "".
 func tmplChecksReport(check sidecar.ProgramTemplateCheck) string {
-	if check.Tool == "StrykerJS" {
+	switch check.Tool {
+	case "StrykerJS":
 		return "reports/mutation/mutation.json"
+	case "Gradle":
+		return "build/test-results/test/TEST-suite.xml"
 	}
 	for i, word := range check.Command {
 		switch {
+		case word == "--xunit-output" && i+1 < len(check.Command):
+			return check.Command[i+1]
 		case word == "--report" && i+1 < len(check.Command):
 			return strings.TrimPrefix(check.Command[i+1], "sarif:")
 		case strings.HasPrefix(word, "--junitxml="):
