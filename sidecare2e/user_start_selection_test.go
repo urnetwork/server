@@ -7,6 +7,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -911,7 +912,7 @@ func startUserStartSelectionDaemon(ctx context.Context, t testing.TB, profile *s
 	t.Helper()
 	daemonCtx, stop := context.WithCancel(ctx)
 	native := &s5NativeUr{
-		binary: profile.binary, dir: profile.dir, env: profile.env, log: profile.log, listen: profile.listen,
+		binary: profile.binary, dir: profile.dir, env: profile.env, version: profile.version, log: profile.log, listen: profile.listen,
 		done: make(chan struct{}), stop: stop,
 	}
 	arguments := []string{"daemon", "--listen=127.0.0.1"}
@@ -1064,7 +1065,7 @@ func readUserStartSelectionNetworks(ctx context.Context, native *s5NativeUr) ([]
 	callCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	client, err := sidecar.DialDaemon(callCtx, filepath.Join(native.dir, "ur", "s5.sock"), &sidecar.DaemonHello{
-		UrLocal: 1, Version: sidecar.Version, Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: native.dir,
+		UrLocal: 1, Version: cmp.Or(native.version, sidecar.Version), Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: native.dir,
 	})
 	if err != nil {
 		return nil, err

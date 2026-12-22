@@ -507,7 +507,9 @@ func TestE2eUserRec5(t *testing.T) {
 			held[entry.EntryId] = entry
 		}
 		for _, each := range proved {
-			if entry := held[rec5Vaulted(t, each.Header, world.VaultId)]; entry != nil && entry.Kind() == sidecar.RecordKindContext && bytes.Contains(entry.Body, []byte(fix.Goal)) {
+			// the later ones name the run by its first prompt, and hold their own
+			if entry := held[rec5Vaulted(t, each.Header, world.VaultId)]; entry != nil && entry.Kind() == sidecar.RecordKindContext &&
+				slices.Equal(rec5Body(t, entry, &protocol.ContextBody{}).GetPrompts(), []string{fix.Goal}) {
 				goal = each
 			}
 		}
@@ -533,8 +535,11 @@ func TestE2eUserRec5(t *testing.T) {
 				t.Errorf("the packet with bodies does not name the file: %v %+v", err, whole)
 			}
 		}
-		if !bytes.Contains(withBodies.data, []byte(fix.Goal)) || bytes.Contains(withBodies.data, []byte(fix.Personal)) {
-			t.Error("the packet with bodies does not hold the goal alone")
+		if !bytes.Contains(withBodies.data, []byte(fix.Goal)) {
+			t.Error("the packet with bodies does not hold the goal")
+		}
+		if bytes.Contains(withBodies.data, []byte(fix.Personal)) {
+			t.Error("the packet with bodies holds the customer's address")
 		}
 
 		// the statement and the relays, by the entries they are
