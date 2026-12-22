@@ -50,10 +50,11 @@ type cacheStackSettings struct {
 	LongLifetime       time.Duration
 	BreakpointLifetime time.Duration
 	StepTimeout        time.Duration
-	// Whether the router buys a longer lifetime or a renewal where it pays, as the release's does by Dana's setting.
-	CacheLonger bool
 	// Whether her devices' own Harness waits on the case's clock (cacheStackClock).
 	HarnessClock bool
+	// Whether the world has a model inside verified hardware beside the provider's two (teeComputeWorld). Its instances
+	// each keep a cache by themselves, for the prices above but a write's, which costs what any input does.
+	Tee bool
 	// The signed policy's cache priors, and how long past its signing it stands; 0 leaves the fixture's.
 	Priors         []sidecar.ComputePolicyCachePrior
 	PolicyLifetime time.Duration
@@ -104,6 +105,8 @@ func (self *cacheStackSettles) await(t testing.TB, ctx context.Context, count in
 // One case's world: its direct world and the settlements its callers sent.
 type cacheStackWorld struct {
 	*directComputeWorld
+	// The world around it where its settings ask for a model inside verified hardware, or nil.
+	tee      *teeComputeWorld
 	settings *cacheStackSettings
 	settles  *cacheStackSettles
 	// The world's clock as a Harness waits on it. Moving it moves the broker's, the router's and the provider's too.
@@ -121,13 +124,78 @@ func runCacheStackCase(t *testing.T, settings *cacheStackSettings, respond func(
 		defer cancel()
 		clock := &directFixtureClock{}
 		world := &cacheStackWorld{settings: settings, settles: &cacheStackSettles{count: sidecar.NewMonitorValue(0)}, harnessClock: newCacheStackClock(clock)}
-		world.directComputeWorld = newExtendedDirectComputeWorld(t, ctx, ledgerWorld, clock, world.options(t, clock, respond))
+		extension := world.extend(t, clock, respond)
+		if settings.Tee {
+			world.tee = newTeeComputeWorld(t, ctx, ledgerWorld, world.teeSettings(clock, extension))
+			world.directComputeWorld = world.tee.directComputeWorld
+			answerTeeCalls(t, world.tee.chutes, respond)
+		} else {
+			world.directComputeWorld = newExtendedDirectComputeWorld(t, ctx, ledgerWorld, clock, extension)
+		}
 		run(ctx, world)
 	})
 }
 
+// The world with a model inside verified hardware, at the settings' prices, over extension's direct half.
+func (self *cacheStackWorld) teeSettings(clock *directFixtureClock, extension *directComputeExtension) *teeComputeWorldSettings {
+	settings := defaultTeeComputeWorldSettings()
+	settings.Clock, settings.Direct = clock, extension
+	settings.ContextWindow, settings.MaxOutput = self.settings.ContextWindow, self.settings.MaxOutput
+	settings.InputMicroUsdPerMillion, settings.OutputMicroUsdPerMillion = self.settings.InputPrice, self.settings.OutputPrice
+	settings.CachedInputMicroUsdPerMillion = self.settings.ReadPrice
+	settings.AccountMicroUsd, settings.FundingNanoUsd = self.settings.ProviderMicroUsd, self.settings.FundingNanoUsd
+	settings.withInstanceCache()
+	return settings
+}
+
+// Gives each of the world's instances a prompt cache of its own, which the catalog's row names.
+func (self *teeComputeWorldSettings) withInstanceCache() {
+	self.Cache = computetest.DefaultFakePrefixCacheSettings(computetest.FakePrefixCacheChatCompletions)
+	self.Cache.Scope = computetest.FakePrefixCacheScopeInstance
+	self.CatalogModel = func(model *protocol.InferCatalogModel) {
+		model.Tools = true
+		// automatic, with no price for a write
+		model.Cache = &protocol.InferCatalogCache{
+			Mode: protocol.InferCatalogCacheMode_INFER_CATALOG_CACHE_MODE_AUTOMATIC, MinPrefixTokens: self.Cache.MinimumTokenCount,
+			StepTokens: self.Cache.StepTokenCount, HonorsSalt: true, ReportsCached: true, BillsCached: true,
+			Affinity: protocol.InferCatalogCacheAffinity_INFER_CATALOG_CACHE_AFFINITY_CLIENT_PINNING,
+		}
+	}
+}
+
+// Answers every call that reaches an instance of service by respond, which reads the request as the instance opened it.
+// Several answers wait at once, each written once its request is open, so calls that go together all find one.
+func answerTeeCalls(t testing.TB, service *computetest.FakeTeeService, respond func(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn) {
+	t.Helper()
+	var script func() error
+	script = func() error {
+		turn := &computetest.FakeTeeTurn{Usage: &computetest.FakeInferenceUsage{}}
+		turn.OnOpen = func(body []byte) {
+			if err := script(); err != nil {
+				t.Errorf("script the next answer: %v", err)
+			}
+			answer := respond(&computetest.FakeInferenceCall{Api: sidecar.InferApiChatCompletions, Body: body})
+			if answer == nil {
+				t.Errorf("the model has no answer for %.600s", body)
+				turn.ErrorStatus = http.StatusInternalServerError
+				return
+			}
+			turn.Text, turn.Usage, turn.Stall = strings.Join(answer.Deltas, ""), answer.Usage, answer.Stall
+			for _, call := range answer.ToolCalls {
+				turn.ToolCalls = append(turn.ToolCalls, &computetest.FakeTeeToolCall{Id: call.Id, Name: call.Name, Arguments: call.Arguments})
+			}
+		}
+		return service.Script(turn)
+	}
+	for range 8 {
+		if err := script(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // The world's changes to the direct fixture.
-func (self *cacheStackWorld) options(t testing.TB, clock *directFixtureClock,
+func (self *cacheStackWorld) extend(t testing.TB, clock *directFixtureClock,
 	respond func(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn) *directComputeExtension {
 	t.Helper()
 	settings := self.settings
@@ -213,7 +281,7 @@ func (self *cacheStackWorld) options(t testing.TB, clock *directFixtureClock,
 			}
 			args.Halves = map[string]sidecar.InferProviderHalf{string(computeservice.ComputeProviderIdEngy): half}
 			// the release's keeper settles each call at the broker
-			args.Settlement, args.SettleAtBroker, args.Clock, args.CacheLonger = nil, true, clock, settings.CacheLonger
+			args.Settlement, args.SettleAtBroker, args.Clock = nil, true, clock
 			broker := *args.BrokerHttp
 			self.settles.next = broker.Transport
 			if self.settles.next == nil {
@@ -249,24 +317,34 @@ func (self *cacheStackWorld) addDana(ctx context.Context, name string, count int
 	return callers, records
 }
 
+// How many calls the world's models have taken.
+func (self *cacheStackWorld) callCount() int {
+	count := len(self.provider.Calls())
+	if self.tee != nil {
+		count += len(self.tee.chutes.Calls())
+	}
+	return count
+}
+
 // The broker stops ahead of at, between two of dana's calls, and comes back on its stores. It answers her device nothing
-// while it is down. The charges a case reads afterwards show whether a call was lost or charged twice.
-func (self *cacheStackWorld) cutBroker(ctx context.Context, dana *directComputeCaller, at string) {
-	t := self.t
+// while it is down, and calls counts none. The charges a case reads afterwards show whether a call was lost or charged
+// twice.
+func cutCacheBroker(ctx context.Context, world *directComputeWorld, calls func() int, dana *directComputeCaller, at string) {
+	t := world.t
 	t.Helper()
-	generation, before := self.Block(worldBlockComputeLedger).RunCount(), len(self.provider.Calls())
-	if err := self.Stop(worldBlockComputeLedger); err != nil {
+	generation, before := world.Block(worldBlockComputeLedger).RunCount(), calls()
+	if err := world.Stop(worldBlockComputeLedger); err != nil {
 		t.Fatal(err)
 	}
 	if err := dana.Broker.Get(ctx, "/v1/catalog", &protocol.InferCatalogAnswer{}, 1<<20); err == nil {
 		t.Fatal("the broker answered while it was stopped")
 	}
-	if err := self.Start(worldBlockComputeLedger); err != nil {
+	if err := world.Start(worldBlockComputeLedger); err != nil {
 		t.Fatal(err)
 	}
-	self.awaitBroker(ctx)
-	self.awaitCaller(ctx, dana.device)
-	if self.Block(worldBlockComputeLedger).RunCount() != generation+1 || len(self.provider.Calls()) != before {
+	world.awaitBroker(ctx)
+	world.awaitCaller(ctx, dana.device)
+	if world.Block(worldBlockComputeLedger).RunCount() != generation+1 || calls() != before {
 		t.Fatal("the broker did not come back once, with no call made while it was down")
 	}
 	t.Logf("the broker was down ahead of %s and came back on its stores", at)

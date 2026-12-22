@@ -124,5 +124,6 @@ user stack default sidecare2e TestE2eUserModel6
 user stack hosted sidecare2e TestE2eUserTeam6
 user stack default sidecare2e TestE2eUserCache11
 user stack default sidecare2e TestE2eUserCache12
+user stack default sidecare2e TestE2eUserCache13
 user stack default sidecare2e TestE2eUserCache14
 user stack default sidecare2e TestE2eUserCache15
