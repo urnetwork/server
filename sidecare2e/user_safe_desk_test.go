@@ -179,6 +179,8 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 			}
 			// a whole household's statements, made in seconds
 			worldSettings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+			// what the purge has yet to delete at the end is nothing a desk's test reads
+			worldSettings.EvsPurgeDrainTimeout = time.Second
 			if args.World != nil {
 				args.World(worldSettings)
 			}
@@ -1080,7 +1082,7 @@ func (self *safeDeskAgent) ran(t testing.TB, results map[string]*safeDeskResult,
 func (self *safeDeskAgent) decide(ctx context.Context, t testing.TB, callId string, verdict string, say string) *sidecar.StoredApprovalRequest {
 	t.Helper()
 	desk, wait := self.desk, self.waits[callId]
-	request := desk.request(ctx, t, wait)
+	request := desk.request(ctx, t, wait, self.harness.Run().Tainted())
 	outcome := sidecar.HarnessParkedRan
 	if verdict == sdk.SidecarDecisionDeny {
 		outcome = sidecar.HarnessParkedDenied
@@ -1098,15 +1100,18 @@ func (self *safeDeskAgent) decide(ctx context.Context, t testing.TB, callId stri
 }
 
 // Whether a phone's text shows the request a laptop's text does: the same lines, its state's also saying that the kept
-// entry is flagged, which only one reading the record can tell. A calendar write takes its approval on the calendar's
-// cards alone, which the phone draws and the laptop's line points to, so there each field of the action is compared.
-func safeSameRequest(kind string, laptop string, phone string) bool {
+// entry is flagged where a tainted run wrote it, which only one reading the record can tell. A calendar write takes its
+// approval on the calendar's cards alone, which the phone draws and the laptop's line points to, so there each field of
+// the action is compared.
+func safeSameRequest(kind string, laptop string, phone string, flagged bool) bool {
 	asked, shown := strings.Split(laptop, "\n"), strings.Split(phone, "\n")
 	state := slices.IndexFunc(asked, func(line string) bool { return strings.HasPrefix(line, "expires ") })
 	if state < 0 {
 		return false
 	}
-	asked[state] += "; its entry is flagged"
+	if flagged {
+		asked[state] += "; its entry is flagged"
+	}
 	if kind != "calendar_write" {
 		return slices.Equal(asked, shown)
 	}
@@ -1123,8 +1128,9 @@ func safeSameRequest(kind string, laptop string, phone string) bool {
 	return 0 < fieldCount && slices.Contains(shown, asked[state]) && strings.Contains(phone, ".card: ")
 }
 
-// The request behind wait as Dana's phone reads and shows it.
-func (self *safeDesk) request(ctx context.Context, t testing.TB, wait *safeDeskWait) *sidecar.StoredApprovalRequest {
+// The request behind wait as Dana's phone reads and shows it, flagged where the run that made it was tainted: a reader's
+// value makes a call of an untainted run ask, and that run's entries carry no flag.
+func (self *safeDesk) request(ctx context.Context, t testing.TB, wait *safeDeskWait, flagged bool) *sidecar.StoredApprovalRequest {
 	t.Helper()
 	if err := self.laptopRecord.Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -1133,7 +1139,7 @@ func (self *safeDesk) request(ctx context.Context, t testing.TB, wait *safeDeskW
 		t.Fatal(err)
 	}
 	shown := awaitUserRecordApprovalItem(ctx, t, self.phone.app.GetApprovals(), wait.ApprovalId)
-	if wait.Kind != "" && (shown.Action != wait.Kind || !safeSameRequest(wait.Kind, wait.Text, shown.Text)) {
+	if wait.Kind != "" && (shown.Action != wait.Kind || !safeSameRequest(wait.Kind, wait.Text, shown.Text, flagged)) {
 		t.Fatalf("Dana's phone shows %s %q where her laptop shows %s %q", shown.Action, shown.Text, wait.Kind, wait.Text)
 	}
 	pending, err := self.phoneRecord.Approvals().Pending(ctx)

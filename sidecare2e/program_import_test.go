@@ -287,8 +287,9 @@ func TestProgramImportAsksUntilTrusted(t *testing.T) {
 		}
 		world.awaitTool(ctx, t, "trusted", false)
 		world.awaitSettled(ctx, t, sidecar.HarnessStopEnded)
-		if world.delivered(ctx, t, world.mailbox.Address, "Doors, trusted") != 1 || world.delivered(ctx, t, world.mailbox.Address, "Doors, untrusted") != 0 {
-			t.Fatal("the trusted send did not go out once, or the denied one did")
+		world.awaitDelivered(ctx, t, world.mailbox.Address, "Doors, trusted")
+		if world.delivered(ctx, t, world.mailbox.Address, "Doors, untrusted") != 0 {
+			t.Fatal("the denied send went out")
 		}
 		if remaining := world.model.Remaining(); remaining != 0 {
 			t.Fatalf("%d scripted turns were not asked for", remaining)
