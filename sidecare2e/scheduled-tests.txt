@@ -104,6 +104,7 @@ user stack hosted sidecare2e TestE2eUserBot1
 user stack store sidecare2e TestE2eUserBot1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserBot1 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserBot2
+user stack default sidecare2e TestE2eUserBot2HostedHiring
 user stack default sidecare2e TestE2eUserBot2HostedFanout
 user stack default sidecare2e TestE2eUserBot2ChildLoop
 user stack recorded sidecare2e TestE2eUserGate1 TestE2eUserGate1LongSession TestE2eUserGate1PlannedRestart
