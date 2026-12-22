@@ -51,12 +51,13 @@ var userToolCalendarTools = []string{
 type userToolServices struct {
 	t      testing.TB
 	public *userPublicNet
-	// the issuers' clock, which a case steps past an access token's life
-	clock     *directFixtureClock
-	google    *computetest.FakeOauthIssuer
-	microsoft *computetest.FakeOauthIssuer
-	employer  *computetest.FakeOauthIssuer
-	calendar  *computetest.FakeCalendarServer
+	// the employer's issuer's clock, which a case steps past an access token's life; the others keep real time, so a
+	// device still takes the ID token of a sign-in there
+	employerClock *directFixtureClock
+	google        *computetest.FakeOauthIssuer
+	microsoft     *computetest.FakeOauthIssuer
+	employer      *computetest.FakeOauthIssuer
+	calendar      *computetest.FakeCalendarServer
 	// the notes each service keeps for its accounts
 	googleNotes    *userToolServiceApi
 	microsoftNotes *userToolServiceApi
@@ -80,11 +81,11 @@ func userToolServiceIssuers() []string {
 
 func startUserToolServices(t testing.TB, public *userPublicNet) *userToolServices {
 	t.Helper()
-	self := &userToolServices{t: t, public: public, clock: &directFixtureClock{}}
-	self.google = self.startIssuer(&computetest.FakeOauthIssuerArgs{Mode: computetest.FakeOauthIssuerGoogle}, "203.0.113.80")
-	self.microsoft = self.startIssuer(&computetest.FakeOauthIssuerArgs{Mode: computetest.FakeOauthIssuerMicrosoft}, "203.0.113.90")
+	self := &userToolServices{t: t, public: public, employerClock: &directFixtureClock{}}
+	self.google = self.startIssuer(&computetest.FakeOauthIssuerArgs{Mode: computetest.FakeOauthIssuerGoogle, Clock: sidecar.RealClock{}}, "203.0.113.80")
+	self.microsoft = self.startIssuer(&computetest.FakeOauthIssuerArgs{Mode: computetest.FakeOauthIssuerMicrosoft, Clock: sidecar.RealClock{}}, "203.0.113.90")
 	self.employer = self.startIssuer(&computetest.FakeOauthIssuerArgs{
-		Mode: computetest.FakeOauthIssuerStrict, Host: userToolEmployerHost, Realm: userToolEmployerRealm,
+		Mode: computetest.FakeOauthIssuerStrict, Host: userToolEmployerHost, Realm: userToolEmployerRealm, Clock: self.employerClock,
 	}, "203.0.113.100")
 	if err := self.employer.AddClient(&computetest.FakeOauthClientArgs{
 		Id: userToolEmployerClientId, Platform: computetest.FakeOauthPlatformAny, RedirectUris: []string{"http://127.0.0.1/cb/custom"},
@@ -127,7 +128,7 @@ func startUserToolServices(t testing.TB, public *userPublicNet) *userToolService
 // Serves one issuer at addresses from first on, a host each.
 func (self *userToolServices) startIssuer(args *computetest.FakeOauthIssuerArgs, first string) *computetest.FakeOauthIssuer {
 	self.t.Helper()
-	args.Clock, args.Seed = self.clock, userPublicNetSeed
+	args.Seed = userPublicNetSeed
 	issuer, err := computetest.NewFakeOauthIssuer(args)
 	if err != nil {
 		self.t.Fatal(err)
@@ -440,6 +441,15 @@ type userToolSignedIn struct {
 	Connection  *sidecar.ConnectionView          `json:"connection"`
 	FeaturesOff []string                         `json:"features_off"`
 	Refusal     *sidecar.DaemonConnectionRefusal `json:"refusal"`
+}
+
+// The end as the app heard it, for a failure to name.
+func (self *userToolSignedIn) String() string {
+	text, err := json.Marshal(self)
+	if err != nil {
+		return err.Error()
+	}
+	return string(text)
 }
 
 type userToolConnectListener chan string

@@ -29,6 +29,8 @@ import (
 const (
 	userImportPrivateName   = "scribe"
 	userImportPrivatePlugin = "plugins/everything"
+	// What a close calls the text only the pack has.
+	userImportPackText = "import's text"
 )
 
 // Attaches Dana's own Claude Code and Codex to her desk: ur's MCP server, hooks and run binding on the daemon her
@@ -264,6 +266,8 @@ func TestE2eUserImp21(t *testing.T) {
 	qualification := readUserToolQualification(t, "IMP-21")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Packs = []string{computetest.FakePackMarketplace}
+	closing := newCaseClose(t, "IMP-21", nil)
+	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		pack, err := computetest.NewFakePack(computetest.FakePackMarketplace, &computetest.FakePackArgs{Markers: world.markers})
 		if err != nil {
@@ -273,6 +277,12 @@ func TestE2eUserImp21(t *testing.T) {
 		lines := []string{"Outlines a page.", "Reads a page for mistakes.", "Answer in plain words, and name what you read.", "session-start"}
 		release := sidecar.SkillSet(world.desk.device.Settings)
 		started := map[string]int{userImportPrivatePlugin + "/bin/session-start": 1, userImportPrivatePlugin + "/bin/clock": 1}
+		closing.Plant(closing.currentCapture(), "import's source", pack.Repo)
+		for _, line := range lines[:3] {
+			closing.Plant(closing.currentCapture(), userImportPackText, line)
+		}
+		closing.settings.Privacy.UnshownKindReasons[userImportPackText] = "the case proves that no device of Dana's shows or holds it"
+		world.public.expectWindowEnds(closing, 100)
 
 		laptop := attachUserImportHarnesses(ctx, t, world)
 		laptop.install(t, ctx, userFlClaude)
@@ -322,6 +332,8 @@ func TestE2eUserImp21(t *testing.T) {
 		if !strings.Contains(shown, pack.Repo) {
 			t.Fatalf("the import's page names no source: %s", shown)
 		}
+		closing.Screens().Showed("laptop", "the import's page", shown)
+		closing.Screens().Says("laptop", "the import's page", userImportPrivateName, pack.Repo)
 		requireNoPackText(t, "the import's page", strings.ReplaceAll(shown, pack.Repo, ""), pack, lines[:3])
 
 		// 2. her Harness lists no skill of the pack and reads none, and neither does her attached Claude Code
@@ -363,6 +375,7 @@ func TestE2eUserImp21(t *testing.T) {
 
 		// 3. another enclave of hers has none of its files, and a session there starts none of its programs
 		build := world.launchAgents(ctx, t, "build1")
+		world.expectRoomEnds(closing, room, build)
 		if _, err := build.exec(ctx, nil, "ur", "install", userFlClaude, "--gateway"); err != nil {
 			t.Fatalf("install Claude Code in build1: %v", err)
 		}
@@ -419,6 +432,7 @@ func TestE2eUserImp21(t *testing.T) {
 		// Dana leaves her two sessions while her desk still runs, whose daemon takes their last hooks
 		beside.close(t)
 		before.close(t)
+		world.finishClose(ctx, t, closing, room, build)
 		qualification.hold()
 	})
 }

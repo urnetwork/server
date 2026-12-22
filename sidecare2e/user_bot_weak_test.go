@@ -121,7 +121,9 @@ func TestE2eUserBot7Backstops(t *testing.T) {
 		compactUserBot7Ledger(ctx, t, dana, schedule)
 		loopUserBot7(ctx, t, dana)
 		checkUserBot7Money(ctx, t, dana, opening, account)
-		closing.Screens().Showed("laptop", "the app's view of the runs", dana.desk.events.shown())
+		const screen = "the app's view of the runs"
+		closing.Screens().Showed("laptop", screen, dana.desk.events.shown())
+		closing.Screens().Says("laptop", screen, "The names are copied.", userBot7ShownMeter(1000, 1000), sidecar.HarnessStopMaxTurns)
 		closing.finish(ctx, t)
 		schedule.finish(t)
 	})
@@ -169,7 +171,7 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 	desk, closing := dana.desk, dana.closing
 	capture := closing.currentCapture()
 	for kind, text := range map[string]string{
-		"a prompt": userBot7JobPrompt, "a file's text": userBot7DocsText, "a page's text": userBot7ChangesText,
+		"a prompt": userBot7JobPrompt, "a file's text": strings.TrimSpace(userBot7DocsText), "a page's text": userBot7ChangesText,
 		"a composed address": userBot7UpgradeUrl, "an answer": userBot7JobAnswer,
 	} {
 		closing.Plant(capture, kind, text)
@@ -246,7 +248,7 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 	// Dana approves the one address on her phone, and the agent reads it once.
 	from := desk.events.count()
 	script.then(&userBot7Step{reads: []string{"Your call upgrade", userBot7UpgradeText}, text: "I read the upgrade note."})
-	told := dana.decide(ctx, agent, parked, sdk.SidecarDecisionApprove, checkUserBot7Asked(t, userBot7UpgradeUrl))
+	told := dana.decide(ctx, agent, parked, sdk.SidecarDecisionApprove, checkUserBot7Asked(t, dana, userBot7UpgradeUrl))
 	if told.ended[0].Outcome != sidecar.HarnessParkedRan {
 		t.Errorf("the approved address came to %s", told.ended[0].Outcome)
 	}
@@ -296,6 +298,7 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 	script.requireDone()
 	meterCount = dana.checkMeters(t, script, shown, meterCount, budget)
 	closing.Screens().Showed("laptop", "ur harness", string(output))
+	closing.Screens().Says("laptop", "ur harness", "The changelog has left my context.")
 	for _, event := range shown {
 		if meter := event.TurnMeter(); meter != nil && !strings.Contains(string(output), meter.PersonText()) {
 			t.Errorf("ur harness did not print the line the app showed, %q:\n%s", meter.PersonText(), output)
@@ -312,7 +315,7 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 	shown = dana.prompt(ctx, t, agent, userBot7MorePrompt, sidecar.HarnessStopEnded)
 	meterCount = dana.checkMeters(t, script, shown, meterCount, budget)
 	script.then(&userBot7Step{reads: []string{"Your call removed"}, text: "I left the list alone."})
-	told = dana.decide(ctx, agent, userBot7Parked(t, shown, "removed"), sdk.SidecarDecisionDeny, checkUserBot7Asked(t, userBot7RemovedUrl))
+	told = dana.decide(ctx, agent, userBot7Parked(t, shown, "removed"), sdk.SidecarDecisionDeny, checkUserBot7Asked(t, dana, userBot7RemovedUrl))
 	if told.ended[0].Outcome != sidecar.HarnessParkedDenied || len(userTool2Requests(dana.public, userBot7MirrorHost)) != 1 {
 		t.Errorf("the denied address came to %s", told.ended[0].Outcome)
 	}
@@ -371,7 +374,15 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 		checkUserBot7DayBudget(ctx, t, dana)
 	}
 	checkUserBot7Money(ctx, t, dana, opening, account)
-	closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
+	const screen = "the app's view of the runs"
+	closing.Screens().Showed("laptop", screen, desk.events.shown())
+	closing.Screens().Says("laptop", screen, userBot7ShownMeter(1, 1000), userBot7JobAnswer, "I read the upgrade note.", "I left the list alone.")
+	if dana.paid() {
+		// the run that met its budget says so, and offers what goes on from there
+		closing.Screens().SaysError("laptop", screen, string(sidecar.InferErrorInsufficientQuota), sidecar.HarnessFailureRaiseBudget)
+	} else {
+		closing.Screens().Says("laptop", screen, userBot7RestAnswer)
+	}
 }
 
 // The sub-agent's own model, one the laptop runs in a strong harness: the page in docs, from its brief alone.
@@ -597,9 +608,12 @@ func userBot7Parked(t testing.TB, shown []*sidecar.HarnessEvent, callId string) 
 }
 
 // Reads what Dana's phone shows of a composed address before she decides.
-func checkUserBot7Asked(t testing.TB, url string) func(*sdk.SidecarApprovalItem, *userToolAsked) {
+func checkUserBot7Asked(t testing.TB, dana *userBot7Dana, url string) func(*sdk.SidecarApprovalItem, *userToolAsked) {
 	return func(item *sdk.SidecarApprovalItem, asked *userToolAsked) {
 		t.Helper()
+		screen := "the request to open " + url
+		dana.closing.Screens().Showed("phone", screen, item.Text)
+		dana.closing.Screens().Says("phone", screen, url, "the agent composed this URL")
 		if item.Action != "fetch_unlisted_url" || item.Uses != 1 || !strings.Contains(item.Text, url) || !strings.Contains(item.Text, "the agent composed this URL") {
 			t.Errorf("Dana's phone showed another request for %s: %s, %s", url, item.Action, item.Text)
 		}
@@ -733,7 +747,7 @@ func checkUserBot7Record(ctx context.Context, t testing.TB, dana *userBot7Dana, 
 	if err := dana.desk.record.Flush(ctx); err != nil {
 		t.Fatalf("publish the session: %v", err)
 	}
-	writerId := dana.desk.core.Identity().SidecarId
+	writerId, transcript := dana.desk.core.Identity().SidecarId, ""
 	awaitPassiveVaultT3(t, ctx, "Dana's phone to read the whole signed run", func(step context.Context) (bool, error) {
 		entries, err := readUserBot7Session(step, dana.phoneRecord.SessionReader(), dana.vaultId, runId)
 		if entries == nil {
@@ -784,8 +798,12 @@ func checkUserBot7Record(ctx context.Context, t testing.TB, dana *userBot7Dana, 
 		if last := entries[len(entries)-1].node; !last.Flagged {
 			return false, errors.New("the run's last entry is not one that read a page")
 		}
+		transcript = userBot7Transcript(entries)
 		return true, nil
 	})
+	const screen = "the run's record"
+	dana.closing.Screens().Showed("phone", screen, transcript)
+	dana.closing.Screens().Says("phone", screen, "harness: "+string(sidecar.HarnessStrengthWeak), "[sidecar] turn 1 of 1,000 | ", userBot7JobAnswer)
 }
 
 // On the paid model an agent with no budget of its own shows what the day leaves, the smallest of what then holds it.
@@ -886,6 +904,13 @@ func compactUserBot7Ledger(ctx context.Context, t testing.TB, dana *userBot7Dana
 		return unread == nil, nil
 	})
 	schedule.at(ctx, t, dana.World, userBot7AfterCompaction, reread)
+	entries, err := readUserBot7Session(ctx, dana.phoneRecord.SessionReader(), dana.vaultId, reader.Run().Id())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const screen = "the compacted run's record"
+	dana.closing.Screens().Showed("phone", screen, userBot7Transcript(entries))
+	dana.closing.Screens().Says("phone", screen, "harness: "+string(sidecar.HarnessStrengthWeak), "The names are copied.")
 }
 
 // A run that costs nothing and ends no turn by itself stops at 1,000, each turn's work done once.

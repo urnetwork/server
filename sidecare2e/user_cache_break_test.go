@@ -135,6 +135,8 @@ func TestE2eUserCache3(t *testing.T) {
 		long.prompt(t, ctx, "Then close it.", userCacheText("Closed."))
 
 		userCache3RequireBreaks(t, long, first, second, merged)
+		userCacheRequirePrivate(t, world, map[string]string{"a prompt": canary, "the first summary": userCache3Clip(first),
+			"the second summary": userCache3Clip(second), "the merged summary": userCache3Clip(merged)})
 		agent.Close()
 		run.finish()
 	})
@@ -477,6 +479,7 @@ func TestE2eUserCache3Redaction(t *testing.T) {
 		if resumed := userCacheShareOf(calls[userCache3ConfirmedTurn+1].Usage); resumed <= userCacheShareOf(next) {
 			t.Fatalf("the call after the rewritten one read only %.3f from the cache", resumed)
 		}
+		userCacheRequirePrivate(t, world, map[string]string{"the pasted token": token})
 		agent.Close()
 		run.finish()
 	})

@@ -33,9 +33,9 @@ type dueQualification struct {
 	completed bool
 }
 
-// A case's own tests carry its family and number: TestE2eUserDue1 and TestE2eUserDue1LocalTime are both DUE-1. The
-// Harness strength cases on this desk report their own names.
-var dueTestName = regexp.MustCompile(`^TestE2eUser(Due|Hstr)([1-9][0-9]*)`)
+// A case's own tests carry its family and number: TestE2eUserDue1 and TestE2eUserDue1LocalTime are both DUE-1. The THR
+// and HSTR cases that run at the same desk are named alike: TestE2eUserThr13 is THR-13.
+var dueTestName = regexp.MustCompile(`^TestE2eUser(Due|Hstr|Thr)([1-9][0-9]*)`)
 
 // Reads the scheduler's settings, nil where a developer runs the test by hand.
 func readDueQualification(t *testing.T) *dueQualification {
@@ -47,6 +47,9 @@ func readDueQualification(t *testing.T) *dueQualification {
 		return nil
 	}
 	name := dueTestName.FindStringSubmatch(t.Name())
+	if name == nil {
+		name = userHstrTestName.FindStringSubmatch(t.Name())
+	}
 	seedText := os.Getenv(worldBurstSeedEnv)
 	seed, err := strconv.ParseUint(seedText, 10, 64)
 	if name == nil || leg != "stack" || variant != "default" || (chaos != "0" && chaos != "1") ||

@@ -56,7 +56,8 @@ func userPick12Says(text string) *computetest.ScriptedTurn {
 	return &computetest.ScriptedTurn{Text: []string{text}}
 }
 
-// Opens an agent on the person's pick for task that may write in its workspace, which it answers too.
+// Opens an agent on the person's pick for task that may write in its workspace, which it answers too. A tool set of its own
+// has to name the plan's tool: a strong model writes nothing before its plan (DESIGN-COMPUTE §35.6), whatever its set.
 func (self *userPickSeat) writer(t testing.TB, ctx context.Context, name string, task sidecar.PickerTask) (*userPlanChat, string) {
 	t.Helper()
 	parent := self.workspace(t)
@@ -66,7 +67,7 @@ func (self *userPickSeat) writer(t testing.TB, ctx context.Context, name string,
 	}
 	events, stop := watchUserBotFileEvents(ctx, view)
 	t.Cleanup(stop)
-	id, err := view.NewAgent(fmt.Sprintf(`{"name":%q,"model":"","task":%q,"tools":["read","write"]}`, name, task))
+	id, err := view.NewAgent(fmt.Sprintf(`{"name":%q,"model":"","task":%q,"tools":["read","write",%q]}`, name, task, sidecar.AgentToolWorkPlan))
 	if err != nil {
 		t.Fatalf("open %s on %s: %v", name, self.name, err)
 	}
@@ -199,9 +200,11 @@ func TestE2eUserPick12(t *testing.T) {
 			claims = append(claims, userPick12Says(fmt.Sprintf("Try %d is done. I wrote %s.", index+1, written)))
 		}
 		world.answerQwen(t, claims...)
+		// a strong model says what it understood before its first write (§35.6)
 		answerUserPickPlan(t, world.companies.grok, "grok-4.7",
-			computetest.FakePlanTurn{ToolCalls: []computetest.FakePlanToolCall{{Id: "call_servers", Name: "write",
-				Arguments: fmt.Sprintf(`{"path":%q,"content":%q}`, written, whole)}}},
+			computetest.FakePlanTurn{ToolCalls: []computetest.FakePlanToolCall{
+				{Id: "call_plan", Name: sidecar.AgentToolWorkPlan, Arguments: `{"goal":"List both servers beside the app","done":"The file names both.","first_pass":["write the file"],"deadline":"Within the hour"}`},
+				{Id: "call_servers", Name: "write", Arguments: fmt.Sprintf(`{"path":%q,"content":%q}`, written, whole)}}},
 			computetest.FakePlanTurn{TextDeltas: []string{listed}})
 		asked := "List both servers beside the app. " + world.T3().Net().Capture().CanaryText(userPickQuestion)
 		events, err := chat.pickTurn(ctx, asked)
