@@ -240,6 +240,14 @@ user stack store sidecare2e TestE2eUserModel9
 user stack hosted sidecare2e TestE2eUserModel9MixedVersionSignedVault
 user stack hosted sidecare2e TestE2eUserModel9TwoNetworks
 user stack default sidecare2e TestE2eUserModel10
+user stack default sidecare2e TestE2eUserTool1
+user stack default sidecare2e TestE2eUserTool2
+user stack default sidecare2e TestE2eUserTool2RefusesPrivateAddresses
+user stack default sidecare2e TestE2eUserTool2TenPagesATurn
+user stack default sidecare2e TestE2eUserTool3ChangedPassword
+user stack default sidecare2e TestE2eUserTool3ReadOnlyCalendar
+user stack default sidecare2e TestE2eUserTool3TwoDevicesApprove
+user stack default sidecare2e TestE2eUserTool4
 user stack hosted sidecare2e TestE2eUserTeam6
 user stack default sidecare2e TestE2eUserTier16
 user stack default sidecare2e TestE2eUserTier17
