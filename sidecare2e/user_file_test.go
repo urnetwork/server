@@ -457,6 +457,8 @@ func TestE2eUserFile2(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		// a checkout, since a .gitignore counts in no other folder
+		writeUserFile(t, in(".git/HEAD"), "ref: refs/heads/main\n")
 		writeUserFile(t, in(".gitignore"), "node_modules/\n")
 		writeUserFile(t, in("node_modules/react/report.md"), "Not Dana's.\n")
 		linkUserFiles(t, in("node_modules"), settings.IgnoredCount-1, func(index int) string { return fmt.Sprintf("package-%03d/file-%05d.js", index/100, index) })
@@ -480,6 +482,18 @@ func TestE2eUserFile2(t *testing.T) {
 		awaitPassiveVaultT3(t, ctx, "the second after the last opening", func(context.Context) (bool, error) { return second < time.Now().Unix(), nil })
 		travel := in("travel/report.md")
 		leaveUserFile(t, reach, openUserFile(t, reach, travel))
+		if err := desk.record.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		awaitPassiveVaultT3(t, ctx, "the openings in Dana's history", func(context.Context) (bool, error) {
+			found := findUserFiles(t, desk.app, map[string]any{"query": "report.md"})
+			for _, path := range []string{in("legal/report.md"), travel} {
+				if match := userFoundFile(found, path); match == nil || !strings.Contains(match.Why, "you opened it") {
+					return false, nil
+				}
+			}
+			return true, nil
+		})
 		calendar.advanceTo(time.Now().AddDate(0, 0, 1))
 
 		// 1. Exact names, the worktree she stands in first, then the one she used last. What is hidden is folded.
@@ -572,7 +586,7 @@ func checkUserFile2Agent(ctx context.Context, t testing.TB, reach *userFileReach
 			userToolScriptedCall(t, "q3", "write", map[string]any{"path": "reports/2026/q3-report.md", "content": "Q3.\n"}),
 			userToolScriptedCall(t, "old", "write", map[string]any{"path": "old/rprt.md", "content": "Old.\n"}),
 			userToolScriptedCall(t, "plain", "write", map[string]any{"path": "report.md", "content": "Plain.\n"}),
-			userToolScriptedCall(t, "ignore", "write", map[string]any{"path": ".gitignore", "content": "node_modules/\n"})),
+			userToolScriptedCall(t, "ignore", "write", map[string]any{"path": ".ignore", "content": "node_modules/\n"})),
 		userFileSays(userFileAfter("ignore"), "Written."))...)
 	desk.prompt(ctx, agent, draft)
 	writeUserFile(t, filepath.Join(reach.workspaceWith(t, "old/rprt.md"), "node_modules", "react", "index.js"), "// synthetic\n")
