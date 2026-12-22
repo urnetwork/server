@@ -280,6 +280,8 @@ func (self *cache21DeskSeller) checkCharges(ctx context.Context, caller *directC
 		}
 		total += call.ChargeMicro * 1000
 	}
+	// a settled call keeps its hold until the ledger books its charge
+	self.book(ctx, caller.device.Sidecar().Identity().NetworkId, len(calls))
 	balance, err := self.client(caller.device).Balance(ctx)
 	if err != nil {
 		self.t.Fatal(err)
