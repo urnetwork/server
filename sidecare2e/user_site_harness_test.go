@@ -24,6 +24,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -155,13 +156,24 @@ type sitePageAgent struct {
 	StopReason string `json:"stop_reason"`
 }
 
-// Opens the bot on tab: its open agent of name, or a new one.
+// Opens a bot on tab with the model Sam picked for it.
+func (self *sitePage) NewAgent(ctx context.Context, t testing.TB, tab string, name string) *sitePageAgent {
+	t.Helper()
+	return self.openAgent(ctx, t, tab, map[string]any{"name": name, "model": computetest.ScriptedModelDefaultName})
+}
+
+// The open bot of that name, as tab shows it.
 func (self *sitePage) Agent(ctx context.Context, t testing.TB, tab string, name string) *sitePageAgent {
+	t.Helper()
+	return self.openAgent(ctx, t, tab, map[string]any{"name": name})
+}
+
+func (self *sitePage) openAgent(ctx context.Context, t testing.TB, tab string, fields map[string]any) *sitePageAgent {
 	t.Helper()
 	view := struct {
 		Harness *sitePageAgent `json:"harness"`
 	}{}
-	self.Do(ctx, t, tab, sidecar.HarnessPageOpAgent, map[string]any{"name": name}, &view)
+	self.Do(ctx, t, tab, sidecar.HarnessPageOpAgent, fields, &view)
 	if view.Harness == nil || view.Harness.Agent == "" || view.Harness.Run == "" {
 		t.Fatalf("%s opened no bot: %+v", tab, view.Harness)
 	}
@@ -180,6 +192,19 @@ func (self *sitePage) AwaitSaid(ctx context.Context, t testing.TB, tab string, a
 		return event.Tab == tab && event.Agent == agent.Agent && event.Type == string(sidecar.HarnessEventMessageEnd) &&
 			bytes.Contains(event.Raw, []byte(`"assistant"`)) && bytes.Contains(event.Raw, []byte(words))
 	})
+}
+
+// All that tab showed of the agent.
+func (self *sitePage) Said(tab string, agent *sitePageAgent) string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	shown := []string{}
+	for _, event := range self.events {
+		if event.Tab == tab && event.Agent == agent.Agent && event.Type == string(sidecar.HarnessEventMessageEnd) {
+			shown = append(shown, string(event.Raw))
+		}
+	}
+	return strings.Join(shown, "\n")
 }
 
 // Waits until the agent rests, which a tab reads as an app does.
@@ -217,6 +242,8 @@ func TestSitePageModelManifest(t *testing.T) {
 // the volunteers whose exits lead there.
 type userSite3 struct {
 	*userVariantWorld
+	run      *userVariantRun
+	closing  *caseClose
 	public   *userPublicNet
 	calendar *userTool3
 	page     *sitePage
@@ -264,50 +291,74 @@ func (self *userSite3) meetingScript(t testing.TB) []*computetest.ScriptedTurn {
 	), &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Your call add"}, Text: []string{userSite3Added}})
 }
 
+// The close of a journey of SITE-3.
+func newUserSite3Close(t *testing.T) *caseClose {
+	t.Helper()
+	closing := newCaseClose(t, "SITE-3", nil)
+	closing.leaveOut("each model is of the device it answers on, which costs nothing, and nothing here is bought", sidecartest.CaseCheckMoney)
+	return closing
+}
+
 func TestE2eUserSite3(t *testing.T) {
 	run := newUserVariantRun(t, "SITE-3", "node")
-	if run.Chaos {
-		t.Fatal("SITE-3 has no chaos leg")
-	}
 	requireUserSdkFixture(t)
-	e2eTestEnv().Run(t, func(t testing.TB) { runUserSite3Hosted(t) })
+	closing := newUserSite3Close(t)
+	e2eTestEnv().Run(t, func(t testing.TB) { runUserSite3Hosted(t, run, closing) })
 	run.Complete()
 }
 
-func runUserSite3Hosted(t testing.TB) {
-	self, ctx, pageSettings, privacy := openUserSite3(t)
+func runUserSite3Hosted(t testing.TB, run *userVariantRun, closing *caseClose) {
+	self, ctx, pageSettings := openUserSite3(t, run, closing)
 	// Sam's calendar, whose link the phone saves.
 	self.calendar = self.openCalendar(ctx, t, self.public)
 	self.openPage(ctx, t, pageSettings)
-	run := self.meet(ctx, t)
-	self.goOnOnPhone(ctx, t, run)
+	undisturb := disturbSite(t, run, self.userVariantWorld, pageSettings.Name, "evs")
+	met := self.meet(ctx, t)
+	undisturb()
+	self.goOnOnPhone(ctx, t, met)
 	self.closeMidRun(ctx, t)
 	self.revokePage(ctx, t)
 
-	privacy.Capture.Forbid("Sam's ask", []byte(userSite3Ask))
-	privacy.Capture.Forbid("the meeting", []byte(userSite3Meeting))
-	privacy.Capture.Forbid("the calendar's password", []byte(userCalendarPassword))
-	privacy.Check(ctx, t)
+	capture := closing.currentCapture()
+	closing.Plant(capture, "what Sam asked", userSite3Ask)
+	closing.Plant(capture, "a meeting", userSite3Meeting)
+	capture.Forbid("the calendar's password", []byte(userCalendarPassword))
+	self.finish(ctx, t, "sidecar_admit by laptop", "key_register by browser", "repo_create(agents) by browser", "repo_create(agent) by browser",
+		"repo_create(agent) by phone", "sidecar_revoke by laptop")
+}
+
+// The journey's end: each device was admitted once, and Sam's log holds what each signed after the vault's first.
+func (self *userSite3) finish(ctx context.Context, t testing.TB, statements ...string) {
+	t.Helper()
+	record := holdSiteNetwork(self.closing, self.Network, self.Owner.Follower().Client(), map[sidecar.Id]string{
+		self.Owner.Sidecar().Identity().SidecarId: "first device", self.Laptop.Binding.SidecarId: userVariantLaptop,
+		self.phone.id(): userVariantPhone, self.pageId: "browser",
+	})
+	for _, statement := range append([]string{"sidecar_admit by first device", "sidecar_admit by first device", "repo_create(vault) by phone"}, statements...) {
+		kind, signer, _ := strings.Cut(statement, " ")
+		record.Holds(kind, signer)
+	}
+	self.closing.finish(ctx, t)
 }
 
 // Sam's network with the laptop, the phone and the vault its chats are recorded in, and the page's settings.
-func openUserSite3(t testing.TB) (*userSite3, context.Context, *sitePageSettings, *userVariantPrivacy) {
+func openUserSite3(t testing.TB, run *userVariantRun, closing *caseClose) (*userSite3, context.Context, *sitePageSettings) {
 	t.Helper()
 	browser, phoneModel := newUserSite3Models(t)
 	sidecar.UseInferReleaseManifestForTest(t, browser.Manifest())
 	public := newUserPublicNet(t, nil)
-	privacy := newUserVariantPrivacy(t)
 	settings := DefaultUserVariantSettings(userVariantHosted)
-	settings.Configure = append(settings.Configure, public.configureWorld, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
+	settings.Configure = append(settings.Configure, closing.join, public.configureWorld, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
 	pageSettings := DefaultSitePageSettings()
 	pageSettings.Model, pageSettings.Roots = browser, sitePublicNetRoots()
-	self := &userSite3{public: public, browser: browser, keep: pageSettings.keepCredentials(settings)}
+	self := &userSite3{run: run, closing: closing, public: public, browser: browser, keep: pageSettings.keepCredentials(settings)}
 	self.userVariantWorld = newUserVariantBase(t, settings)
 	ctx, cancel := self.World.StepContext(t.Context(), 8*time.Minute)
 	userVariantCleanup(t, cancel)
 	compute := attachComputeLedgerWorld(t, self.World)
 	public.start(ctx, self.World)
 	userVariantCleanup(t, public.close)
+	public.expectWindowEnds(closing, siteWindowCount)
 	if err := compute.Start(worldBlockComputeLedger); err != nil {
 		t.Fatal(err)
 	}
@@ -318,8 +369,11 @@ func openUserSite3(t testing.TB) (*userSite3, context.Context, *sitePageSettings
 	self.vaultId = makeUserPlanVault(ctx, t, core, self.Network.MemberId())
 	self.phone.open(ctx, t, self.vaultId)
 	awaitUserPlanVault(ctx, t, "phone", core, self.vaultId)
-	return self, ctx, pageSettings, privacy
+	return self, ctx, pageSettings
 }
+
+// How many windows the devices of a journey may open to the exits.
+const siteWindowCount = 60
 
 // A calendar at its provider with one appointment of Sam's in the week, and its link saved on the phone.
 func (self *userSite3) openCalendar(ctx context.Context, t testing.TB, public *userPublicNet) *userTool3 {
@@ -383,7 +437,7 @@ func (self *userSite3) meet(ctx context.Context, t testing.TB) sidecar.Id {
 		t.Fatal(err)
 	}
 	dialed := self.calendarDials()
-	bot := page.Agent(ctx, t, "chat", "sam-meets")
+	bot := page.NewAgent(ctx, t, "chat", "sam-meets")
 	page.Prompt(ctx, t, "chat", bot, userSite3Ask)
 	page.AwaitSaid(ctx, t, "chat", bot, userSite3Asked)
 	if writes := provider.Writes(); len(writes) != 0 {
@@ -400,6 +454,27 @@ func (self *userSite3) meet(ctx context.Context, t testing.TB) sidecar.Id {
 	if strings.Contains(card.Text, userCalendarPassword) {
 		t.Fatal("the page's card shows the calendar's password")
 	}
+	screens, events := self.closing.Screens(), self.closing.Effects()
+	screens.Showed("browser", "the event to add", card.Text+"\n"+card.Calendar.Events[0].Title)
+	screens.Says("browser", "the event to add", userSite3Meeting)
+	const added = "event on Sam's calendar"
+	events.Did(added, userSite3Meeting)
+	events.Read(added, func(context.Context) ([]string, error) {
+		titles := []string{}
+		for _, write := range provider.Writes() {
+			if !write.Applied {
+				continue
+			}
+			title := write.Uid
+			for _, event := range self.calendar.events() {
+				if event.Uid == write.Uid {
+					title = event.Title
+				}
+			}
+			titles = append(titles, title)
+		}
+		return titles, nil
+	})
 	page.Decide(ctx, t, "chat", card, userSite3Approved, card.Calendar.Selected())
 	page.AwaitSaid(ctx, t, "chat", bot, userSite3Added)
 	page.AwaitRest(ctx, t, "chat", bot)
@@ -411,6 +486,8 @@ func (self *userSite3) meet(ctx context.Context, t testing.TB) sidecar.Id {
 	if left := page.Approvals(ctx, t, "chat"); len(left) != 0 {
 		t.Fatalf("the page still asks for %+v", left[0])
 	}
+	screens.Showed("browser", "the chat", userSite3Ask+"\n"+page.Said("chat", bot))
+	screens.Says("browser", "the chat", userSite3Asked, userSite3Added)
 	if left := self.browser.Remaining(); left != 0 {
 		t.Fatalf("the bot left %d turns", left)
 	}
@@ -478,6 +555,16 @@ func (self *userSite3) goOnOnPhone(ctx context.Context, t testing.TB, runId side
 	continued := self.phone.take(t, spec)
 	defer continued.Close()
 	self.phone.prompt(ctx, t, continued, userSite3Later)
+	// what the phone shows of the chat it went on with
+	if entries, err = readUserToolSession(ctx, self.phone.record.SessionReader(), self.vaultId, continued.Run().Id()); err != nil {
+		t.Fatal(err)
+	}
+	shown := []string{}
+	for _, entry := range entries {
+		shown = append(shown, entry.message.Text())
+	}
+	self.closing.Screens().Showed(userVariantPhone, "the chat", strings.Join(shown, "\n"))
+	self.closing.Screens().Says(userVariantPhone, "the chat", userSite3Settled)
 	calls := self.phone.model.Calls()
 	if len(calls) != 1 || calls[0].Err != nil {
 		t.Fatalf("the phone's model took %d calls", len(calls))
@@ -506,7 +593,7 @@ func (self *userSite3) closeMidRun(ctx context.Context, t testing.TB) {
 		Text: []string{"Dear Rosa,", " the trip was long."}, Stall: stall}); err != nil {
 		t.Fatal(err)
 	}
-	bot := page.Agent(ctx, t, "chat", "sam-writes")
+	bot := page.NewAgent(ctx, t, "chat", "sam-writes")
 	page.Prompt(ctx, t, "chat", bot, userSite3Unended)
 	select {
 	case <-stall.Reached():
@@ -576,7 +663,7 @@ func (self *userSite3) revokePage(ctx context.Context, t testing.TB) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	if opened := page.Request(ctx, t, "again", sidecar.HarnessPageOpAgent, map[string]any{"name": "sam-returns"}); opened.Ok {
+	if opened := page.Request(ctx, t, "again", sidecar.HarnessPageOpAgent, map[string]any{"name": "sam-returns", "model": computetest.ScriptedModelDefaultName}); opened.Ok {
 		view := struct {
 			Harness *sitePageAgent `json:"harness"`
 		}{}

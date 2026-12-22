@@ -15,6 +15,8 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/taskworker/work"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -37,6 +39,11 @@ func addUserTeam9Sponsor(ctx context.Context, t testing.TB, world *computeEnclav
 	settings.Name, settings.OwnerDeviceCount, settings.Tags = "team-9-studio", 2, nil
 	settings.OwnerDeviceSettings = world.configureEnclaveDevice
 	settings.SidecarLimits["config_bases_per_min"] = 6000
+	// a Team's members create enclaves once its policy says so
+	settings.Grants = []string{
+		`{"src": ["autogroup:member", "autogroup:untagged"], "dst": ["*"], "allow": ["*"]}`,
+		`{"src": ["autogroup:member"], "dst": ["compute:enclave"], "allow": ["create"]}`,
+	}
 	team, err := world.AddTeamNetwork(ctx, settings)
 	if err != nil {
 		t.Fatal(err)
@@ -96,6 +103,17 @@ func TestE2eUserTeam9EnclavesEnd(t *testing.T) {
 	})
 }
 
+// One run of the taskworker's mail route job, which it makes every 15 seconds and a World does not, from where the last
+// one stood. Answers where the next one starts.
+func projectUserTeam9MailRoutes(ctx context.Context, t testing.TB, cursor *model.MailRouteCursor) *model.MailRouteCursor {
+	t.Helper()
+	result, err := work.MailRouteProjection(&work.MailRouteProjectionArgs{Cursor: cursor}, session.NewLocalClientSession(ctx, "", nil))
+	if err != nil || result.Failed || result.Pass == nil || result.Pass.Cursor == nil {
+		t.Fatalf("the mail route job did not run: %+v, %v", result, err)
+	}
+	return result.Pass.Cursor
+}
+
 // A sender on the internet reached a member of the Team. Once the Team is deleted its mail domain is gone from DNS, and
 // a sender that still holds the old answer is refused before it sends the message.
 func TestE2eUserTeam9MailEnds(t *testing.T) {
@@ -125,9 +143,11 @@ func TestE2eUserTeam9MailEnds(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		routes := projectUserTeam9MailRoutes(ctx, t, nil)
 		qualification.checkpoint(t, world)
 
 		deleteUserTeam9ByApi(ctx, t, world, team)
+		projectUserTeam9MailRoutes(ctx, t, routes)
 		if _, err := world.AwaitDnsAnswer(ctx, domain, dns.TypeMX, func(answer *dns.Msg) bool {
 			return !slices.ContainsFunc(answer.Answer, func(rr dns.RR) bool { return rr.Header().Rrtype == dns.TypeMX })
 		}, nil); err != nil {

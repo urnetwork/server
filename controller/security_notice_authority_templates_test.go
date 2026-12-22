@@ -85,3 +85,20 @@ func TestSecurityNetworkAuthorityNoticeSaysAScimTokenWasIssued(t *testing.T) {
 		t.Fatal("the notice names a bearer")
 	}
 }
+
+// The sign-in rule (§7.6): each notice says what the network takes from now on, and neither is the default text.
+func TestSecurityNetworkAuthorityNoticeSaysTheSignInRuleChanged(t *testing.T) {
+	for action, want := range map[string]string{
+		model.SecurityNetworkAuthoritySsoRequired: "The network now takes only its sign-in provider's sign-ins",
+		model.SecurityNetworkAuthoritySsoOptional: "The network no longer takes only its sign-in provider's sign-ins",
+	} {
+		notice := &SecurityNetworkAuthorityChangedTemplate{}
+		notice.Changes = []*model.SecurityNetworkAuthorityChange{
+			{ChangeTime: time.Date(2026, 12, 22, 9, 30, 0, 0, time.UTC), Action: action, Via: model.SecurityNoticeViaWeb},
+		}
+		_, bodyHtml, bodyText := securityNoticeText(t, notice)
+		if !strings.Contains(bodyText, "Change: "+want+"\n") || !strings.Contains(bodyHtml, html.EscapeString(want)) {
+			t.Fatalf("the notice does not say %q:\n%s", want, bodyText)
+		}
+	}
+}

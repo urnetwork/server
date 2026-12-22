@@ -35,7 +35,7 @@ const userWeb2Host = "app"
 var userWeb2Routes = []sidecar.TlsSignInRoute{{Prefix: "/", Mode: "optional"}, {Prefix: "/admin", Mode: "required"}, {Prefix: "/health", Mode: "public"}}
 
 func TestE2eUserWeb2(t *testing.T) {
-	runUserWeb2(t, false, func(ctx context.Context, t testing.TB, world *userWeb2World) {
+	runUserWeb2(t, func(ctx context.Context, t testing.TB, world *userWeb2World) {
 		site := world.open(ctx, t, userWeb2Host, sidecar.TlsPublishAudienceMembers)
 		vic := world.account(ctx, t, "vic")
 		stranger := world.visitor(t, "a stranger", nil, "203.0.113.101")
@@ -378,7 +378,7 @@ func (self *userWeb2World) checkRevoke(ctx context.Context, t testing.TB, site *
 // Two people at one address, one of them who moves to another, and Dana who changes what each page is for: everyone's
 // open session goes on as the site now says, and everyone pays for their own.
 func TestE2eUserWeb2Visitors(t *testing.T) {
-	runUserWeb2(t, false, func(ctx context.Context, t testing.TB, world *userWeb2World) {
+	runUserWeb2(t, func(ctx context.Context, t testing.TB, world *userWeb2World) {
 		site := world.open(ctx, t, userWeb2Host, sidecar.TlsPublishAudienceMembers)
 		world.changes(ctx, t, site.host, world.audience, "required", "visitor_pays: 3 (required)")
 		const shared = "203.0.113.111"
@@ -492,7 +492,7 @@ func TestE2eUserWeb2Visitors(t *testing.T) {
 // phone it was asked of: a policy that lets nobody publish, a second grant for the name, a publish that ended
 // meanwhile and an approver of an older release each leave the site as it was.
 func TestE2eUserWeb2LiveChange(t *testing.T) {
-	runUserWeb2(t, true, func(ctx context.Context, t testing.TB, world *userWeb2World) {
+	runUserWeb2(t, func(ctx context.Context, t testing.TB, world *userWeb2World) {
 		hosted := world.run.Variant == userVariantHosted
 		service := startMergeTlsService(t)
 		address := strings.TrimPrefix(service.server.URL, "http://")
@@ -683,7 +683,7 @@ func (self *userWeb2World) checkOlderApprover(ctx context.Context, t testing.TB,
 // that asked is read on at Dana's cost, one of a site that required it is cut off and let in again, a payment on its
 // way is not taken, a third site goes on charging, and what the visitors agreed to is still theirs.
 func TestE2eUserWeb2ChargesEnd(t *testing.T) {
-	runUserWeb2(t, false, func(ctx context.Context, t testing.TB, world *userWeb2World) {
+	runUserWeb2(t, func(ctx context.Context, t testing.TB, world *userWeb2World) {
 		hosted := world.run.Variant == userVariantHosted
 		vic := world.account(ctx, t, "vic")
 		browser := world.visitor(t, "vic", vic, "203.0.113.131")

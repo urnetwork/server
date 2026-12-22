@@ -88,8 +88,20 @@ type userImportRoomWorldSettings struct {
 	Guest func(*sidecar.SidecarSettings)
 	// No room of the case enrolls, so api mints none of them an auth key.
 	EnrollsNone bool
+	// The desk and the rooms seal what an agent files under the agent's own subkey, a setting a release leaves off
+	// (AgentSubkeys.SignRecordEntries). Another device starts an agent for a run, and a held version is released, only
+	// where the run's entries prove whose they are.
+	SignsAgents bool
+	// The models the release lists; nil for the scripted one of the shared fixture (userToolWorldSettings.Models).
+	Models []*sidecar.InferManifestModel
 	// Starts the network's indexer in a room launched as one.
 	StartIndexer func(ctx context.Context, room *enclaveRoom, joined *sidecar.EnclaveGuestJoined, address netip.Addr) (*sidecar.EnclaveDaemonIndexer, error)
+	// Answers what the desk fetches its policy and tickets from in place of the world's host. Nil for that host.
+	DeskPolicySource func(sidecar.ComputePolicySource) sidecar.ComputePolicySource
+	// How many computers the person has, the desk the first; zero for the desk alone. Each holds the policy the desk does.
+	ComputerCount int
+	// Adjusts each computer before it enrolls, after the world's own.
+	Computer func(*sidecar.SidecarSettings)
 }
 
 type userImportRoomWorld struct {
@@ -127,7 +139,7 @@ type userImportRoomWorld struct {
 	asked []*sdk.SidecarApprovalItem
 	// Runs once a card is on the phone and before it is answered, nil for nothing.
 	whileAsked func() error
-	// Dana's two devices' verified policy.
+	// The verified policy of Dana's desk, her phone and then each further computer.
 	policies []*computetest.FakePolicyDevice
 	// The world a second person was added to, whose rooms and host they share, and those added to this one.
 	host   *userImportRoomWorld
@@ -151,7 +163,7 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	tool := defaultUserToolWorldSettings()
 	tool.Name, tool.Timeout = settings.Name, settings.Timeout
 	tool.StartCompute = self.startCompute
-	tool.Mail, tool.Person = settings.Mail, settings.Person
+	tool.Mail, tool.Person, tool.Models = settings.Mail, settings.Person, settings.Models
 	tool.ConfigureWorld = func(world *WorldSettings) {
 		world.AutoApprovals = settings.Auto
 		if settings.ConfigureWorld != nil {
@@ -159,6 +171,9 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 		}
 	}
 	tool.ConfigureComputer = self.configureComputer
+	if 0 < settings.ComputerCount {
+		tool.ComputerCount = settings.ComputerCount
+	}
 	runUserToolWorld(t, tool, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		self.userToolWorld, self.t, self.executable = world, t, world.desk.cli.executable
 		for index, host := range []string{"github.com", "api.github.com", "codeload.github.com"} {
@@ -221,8 +236,14 @@ func logToolFailures(t testing.TB) {
 
 func (self *userImportRoomWorld) configureComputer(_ string, device *sidecar.SidecarSettings) {
 	device.Enclave.ReadinessPollInterval = 200 * time.Millisecond
+	if self.settings.SignsAgents {
+		device.AgentSubkeys.SignRecordEntries = true
+	}
 	if 0 < self.settings.ApprovalTimeout {
 		device.Mcp.ApprovalRequestTimeout = self.settings.ApprovalTimeout
+	}
+	if self.settings.Computer != nil {
+		self.settings.Computer(device)
 	}
 }
 
@@ -419,6 +440,9 @@ func (self *userImportRoomWorld) roomExtension(world *computeLedgerWorld) *encla
 			if err := errors.Join(made.prepare(self.executable), made.placeImageSkills(), made.configure(settings)); err != nil {
 				world.t.Errorf("prepare %s: %v", room.id, err)
 			}
+			if self.settings.SignsAgents {
+				settings.AgentSubkeys.SignRecordEntries = true
+			}
 			if self.settings.Guest != nil {
 				self.settings.Guest(settings)
 			}
@@ -496,9 +520,19 @@ func (self *userImportRoomWorld) chooseModels(ctx context.Context, t testing.TB)
 	t.Helper()
 	self.compute.awaitCaller(ctx, self.desk.device)
 	phone := self.phone.app.Core()
-	for _, core := range []*sidecar.Sidecar{self.desk.core, phone} {
+	cores := []*sidecar.Sidecar{self.desk.core, phone}
+	if 1 < self.settings.ComputerCount {
+		for _, computer := range self.network.Clients[1:self.settings.ComputerCount] {
+			cores = append(cores, computer.Sidecar())
+		}
+	}
+	for _, core := range cores {
+		source := sidecar.ComputePolicySource(self.compute.tickets)
+		if core == self.desk.core && self.settings.DeskPolicySource != nil {
+			source = self.settings.DeskPolicySource(source)
+		}
 		policy, err := self.compute.fakePolicy.NewDevice(&computetest.FakePolicyDeviceArgs{
-			Release: self.compute.policy, Sources: []sidecar.ComputePolicySource{self.compute.tickets},
+			Release: self.compute.policy, Sources: []sidecar.ComputePolicySource{source},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -725,7 +759,7 @@ func (self *userImportRoomWorld) finishClose(ctx context.Context, t testing.TB, 
 	}
 	self.expectUnanswered(t, closing, rooms...)
 	closing.Effects().Read("enclave", func(context.Context) ([]string, error) { return made(self.everyRoom()), nil })
-	self.expectKeptAuthKeys(t)
+	self.expectEnrollmentKeys(t)
 	closing.leaveOut("the case moves none of the transfer ledger, and reads its compute charges where it makes any", sidecartest.CaseCheckMoney)
 	closing.leaveOut("each launch reads the enclave's admission in the log against the broker's row", sidecartest.CaseCheckRecord)
 	closing.finish(ctx, t)

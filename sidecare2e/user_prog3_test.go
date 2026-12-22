@@ -107,8 +107,12 @@ func (self *prog3World) openSupport(ctx context.Context, t testing.TB) *prog3Sta
 		step["state"] = "done"
 	}
 	steps[answered]["state"] = "doing"
-	turns = append(turns, &dueCapacityTurn{name: sidecar.AgentToolWorkPlan, args: plan()}, &dueCapacityTurn{text: "Next caller."})
+	turns = append(turns, &dueCapacityTurn{name: sidecar.AgentToolWorkPlan, args: plan()})
 	scriptDueCapacityTurns(t, self.model, prog3SupportName, prog1Start, turns)
+	// a program's run goes on in a fresh session once steps finish, and is told its plan there
+	next := []*dueCapacityTurn{{text: "Next caller."}}
+	scriptDueCapacityTurns(t, self.model, prog3SupportName+"-next", goal, next)
+	turns = append(turns, next...)
 	program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: "Caller support", Description: "Answers whoever calls.",
 		Entry: prog3SupportName, Agents: []sidecar.ProgramAgent{prog3Agent(prog3SupportName, "Support", "Answer every caller.", sidecar.AgentToolWorkPlan, "read")}}
 	self.save(ctx, t, program)
@@ -594,7 +598,7 @@ func (self *prog3Migration) waits(ctx context.Context, t testing.TB) {
 func (self *prog3Migration) checkerPlan(t testing.TB) string {
 	t.Helper()
 	plan := &dueCapacityPlan{Goal: "Check the moved repos " + self.world.privacy.Canary("the checker's goal"), Done: "Every group was built.", FirstPass: []string{"groups"}, Deadline: "1 hour"}
-	for i, state := range []string{"done", "doing", "todo"} {
+	for i, state := range []string{"doing", "todo", "todo"} {
 		plan.Steps = append(plan.Steps, dueCapacityStep{Id: fmt.Sprintf("group-%d", i+1), Title: fmt.Sprintf("Build group %d", i+1), State: state, Estimate: 10, Makes: []string{}})
 	}
 	return plan.json(t)

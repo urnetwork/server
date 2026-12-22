@@ -251,6 +251,7 @@ func registry() []specEndpoint {
 		{"GET", "/network/scim-changes", nil, rt(model.GetNetworkScimChangesResult{})},
 		{"GET", "/sidecar/scim-changes", nil, rt(model.GetNetworkScimChangesResult{})},
 		{"POST", "/network/scim-token", rt(model.NetworkScimTokenArgs{}), rt(model.NetworkScimTokenResult{})},
+		{"POST", "/network/sso-required", rt(model.NetworkSsoRequiredArgs{}), rt(model.NetworkSsoRequiredResult{})},
 		{"GET", "/network/oauth-clients", nil, rt(model.GetNetworkOauthClientsResult{})},
 		{"POST", "/network/oauth-clients", rt(model.CreateNetworkOauthClientArgs{}), rt(model.CreateNetworkOauthClientResult{})},
 		{"POST", "/network/oauth-client-revoke", rt(model.RevokeNetworkOauthClientArgs{}), rt(model.RevokeNetworkOauthClientResult{})},

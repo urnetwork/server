@@ -25,7 +25,12 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-const thrDay = 24 * time.Hour
+const (
+	thrDay = 24 * time.Hour
+	// How long the desk's claim on a run lasts. A desk that is awake renews it every half minute, which a jump of its
+	// clock leaves no time for, so it outlasts every week a case lets pass.
+	thrClaim = 40 * thrDay
+)
 
 type thrDesk struct {
 	*userToolWorld
@@ -47,7 +52,11 @@ func runThrDesk(t *testing.T, caseId string, login string, others []string, run 
 	settings := defaultUserToolWorldSettings()
 	settings.Name, settings.Case, settings.Timeout = login+"-left-open", caseId, 9*time.Minute
 	settings.DeskMethods = func(*sidecart3.T3Device) []*sidecar.DaemonMethod { return sidecar.DaemonConnectionMethods() }
-	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) { device.Harness.SetClockForTest(clock) }
+	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) {
+		device.Harness.SetClockForTest(clock)
+		device.Harness.SessionClaimDuration, device.Harness.SessionClaimMaxDuration = thrClaim, thrClaim
+		device.Harness.SessionClaimRenewAfter = thrClaim / 2
+	}
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		folder, err := filepath.EvalSymlinks(t.TempDir())
 		if err != nil {

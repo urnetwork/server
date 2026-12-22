@@ -370,7 +370,8 @@ func (self *prog2Sam) scriptDigest(t testing.TB, day, summary string) {
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: day + "-mail"}, ToolCalls: []*computetest.ScriptedToolCall{
 			dueCall(t, day+"-save", sidecar.HarnessToolRecordAppend, map[string]any{"kind": "note", "text": summary})}},
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: day + "-save"}, ToolCalls: []*computetest.ScriptedToolCall{plan("done", "done")}},
-		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: day + "-done"}, Text: []string{"The digest is saved."}},
+		// a program's run goes on in a fresh session once steps finish, and is told its plan there
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: prog2Goal}, Text: []string{"The digest is saved."}},
 	)
 }
 

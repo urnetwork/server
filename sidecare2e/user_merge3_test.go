@@ -1,8 +1,9 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // MERGE-3 (QD-1522, QD-1523): in a network whose document lets its members dial each other, a sidecar's window reaches
-// the overlay through its host's hook, and the exception that lets it covers the network's own block alone. No provider carries an overlay flow out: today's refuses it as not
-// public and counts what the drop would decide, and an enforcing exit drops it and reports nobody.
+// the overlay through its host's hook, and the exception that lets it covers the network's own block alone. What crosses
+// between them says neither the words nor the address. No provider carries an overlay flow out: today's refuses it as
+// not public and counts what the drop would decide, and an enforcing exit drops it and reports nobody.
 
 package sidecare2e
 
@@ -24,6 +25,7 @@ const merge3Policy = `{"grants": [{"src": ["autogroup:member"], "dst": ["autogro
 func TestE2eUserMerge3(t *testing.T) {
 	reportUserCase(t, "MERGE-3", "default")
 	requireLoopbackOnly(t, "the bridge and exit fixture")
+	finish := closeMerge1(t, "MERGE-3")
 	fixture := sidecartest.NewNet(t.Context(), nil)
 	defer fixture.Close()
 	world := sidecartest.NewBridgeNet(t, fixture, nil)
@@ -44,6 +46,8 @@ func TestE2eUserMerge3(t *testing.T) {
 		t.Fatal("the saved head holds no document")
 	}
 	world.Follow()
+	capture := fixture.Capture()
+	capture.Forbid("the host's overlay address", []byte(overlay.String()))
 	window := world.OpenWindow("configured", subject, host, nil)
 	upstreamPort := host.Upstream.TcpPort()
 
@@ -63,7 +67,7 @@ func TestE2eUserMerge3(t *testing.T) {
 			t.Fatalf("%q never reached the host's service", content)
 		}
 	}
-	deliver("to the overlay")
+	deliver(capture.CanaryText("words to the overlay"))
 	for _, outside := range outsides {
 		if err := window.SendSyn(netip.AddrPortFrom(outside, upstreamPort)); err != nil {
 			t.Fatalf("the network's own window kept %s from its host: %v", outside, err)
@@ -85,11 +89,17 @@ func TestE2eUserMerge3(t *testing.T) {
 	if !overlayOpened {
 		t.Errorf("the host's hook opened no sealed flow to %s", overlay)
 	}
-	deliver("after its neighbours")
+	deliver(capture.CanaryText("words after its neighbours"))
 	for _, dial := range host.Dials() {
 		if address, err := netip.ParseAddrPort(dial.Address); err == nil && slices.Contains(outsides, address.Addr().Unmap()) {
 			t.Errorf("the host dialed %s, outside the overlay", dial.Address)
 		}
+	}
+	if len(capture.FrameSizes(window.Client.ClientId, host.Client.ClientId)) == 0 {
+		t.Error("the exchange carried no frame from the window to its host, so its capture proves nothing")
+	}
+	for _, finding := range capture.Scan() {
+		t.Errorf("between the window and its host: %s", finding)
 	}
 
 	// a client that names the overlay public still ends at the exit
@@ -137,4 +147,5 @@ func TestE2eUserMerge3(t *testing.T) {
 			t.Errorf("a provider would dial %s", address)
 		}
 	}
+	finish()
 }

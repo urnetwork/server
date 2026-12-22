@@ -250,6 +250,7 @@ func (self *userStart6Team) openLaptop(ctx context.Context, t testing.TB, args *
 	on.SignIn(ctx, t)
 	approveUserStartSelectionDevice(ctx, t, self.desktop, on.Binding, self.cleo.MemberId)
 	on.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+	on.firstPass(ctx, t)
 	on.startNotes(ctx, t, self.repo.RepoId())
 	return on
 }
@@ -419,37 +420,44 @@ func (self *userOffComputer) unlockWith(ctx context.Context, t testing.TB, exit 
 	return self.At(ctx, t, exit, []string{"ur", "unlock"}, userOffAnswer{Asked: "pass: ", Typed: pass})
 }
 
-// Lets the laptop's time pass a minute at a stretch, with nobody at it, until its keychain has locked itself, and holds
-// that it did so once ten minutes had passed and soon after.
+// Gives the laptop's keychain its first pass. Its key store opened it, so there is no current one to type.
+func (self *userOffComputer) firstPass(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.At(ctx, t, 0, []string{"ur", "keychain", "pass"}, userOffAnswer{Asked: "current pass: ", Typed: ""},
+		userOffAnswer{Asked: "new pass: ", Typed: userStart6OldPass}, userOffAnswer{Asked: "new pass again: ", Typed: userStart6OldPass})
+}
+
+// Lets the laptop's time pass with nobody at it until its keychain has locked itself: not in nine idle minutes, and soon
+// after ten. Any request would be a use of it, so only its daemon's log tells.
 func (self *userOffComputer) awaitIdleLock(ctx context.Context, t testing.TB) {
 	t.Helper()
-	const idle, most = 10 * time.Minute, 13 * time.Minute
-	quiet := self.Now()
-	for passed := time.Duration(0); ; {
-		if state, _, err := self.networkState(ctx); err == nil && state == string(sidecar.SidecarStateLocked) {
-			if passed < idle {
-				t.Errorf("the laptop locked itself after %s, before its ten idle minutes were over", passed)
+	const line = "[keys]auto-lock after 10m0s idle"
+	before := strings.Count(updService(self, "", "log"), line)
+	// a daemon whose wait is over acts within the moment this gives it
+	locks := func(moment time.Duration) bool {
+		settled, cancel := context.WithTimeout(ctx, moment)
+		defer cancel()
+		return s5Wait(settled, func() error {
+			if before < strings.Count(updService(self, "", "log"), line) {
+				return nil
 			}
-			return
-		}
-		if most <= self.Now().Sub(quiet) {
-			t.Errorf("the laptop has not locked itself %s after its last use", self.Now().Sub(quiet))
-			return
-		}
+			return errors.Join(errors.New("the keychain is open"), self.Elapse(0))
+		}) == nil
+	}
+	for range 9 {
 		if err := self.Elapse(time.Minute); err != nil {
 			t.Fatal(err)
 		}
-		passed = self.Now().Sub(quiet)
-		// a daemon whose wait is over acts within the moment this gives it
-		settled, cancel := context.WithTimeout(ctx, 2*time.Second)
-		_ = s5Wait(settled, func() error {
-			state, _, err := self.networkState(settled)
-			if err != nil || state != string(sidecar.SidecarStateLocked) {
-				return errors.Join(errors.New("the keychain is open"), err, self.Elapse(0))
-			}
-			return nil
-		})
-		cancel()
+	}
+	if locks(2 * time.Second) {
+		t.Error("the laptop locked itself before its ten idle minutes were over")
+		return
+	}
+	if err := self.Elapse(2 * time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if !locks(30 * time.Second) {
+		t.Errorf("the laptop has not locked itself eleven minutes after its last use:\n%s", updService(self, "", "log"))
 	}
 }
 
@@ -496,6 +504,7 @@ func userStart6Settings(sent *userStart6Sent) *userVariantSettings {
 // `ur` older than a feature the team turned on.
 func TestE2eUserStart6(t *testing.T) {
 	run := newUserVariantRun(t, "START-6", userVariantHosted, userVariantStore)
+	closing := newCaseClose(t, "START-6", nil)
 	kit := newReleaseKit(t, 141)
 	pair := kit.pair(t, 1)
 	older, err := kit.Ur.Program(&computetest.FakeReleaseUrArgs{Version: updRelease2, Pair: pair, Lacks: []string{sidecar.AuthFeatureImplicitTagOwners.String()}})
@@ -504,9 +513,7 @@ func TestE2eUserStart6(t *testing.T) {
 	}
 	old := kit.promote(t, updMake(t, kit, pair, updRelease2, older, nil))
 	next := updMake(t, kit, pair, updRelease3, nil, nil)
-	// the test's own folder is there before the close looks at what the case leaves
 	backups := t.TempDir()
-	closing := newCaseClose(t, "START-6", nil)
 	if run.Variant == userVariantStore {
 		runUserStart6Store(t, run, kit, old, next, backups, closing)
 		return
@@ -715,12 +722,13 @@ func (self *userStart6Back) open(ctx context.Context, t testing.TB) *sidecar.Evs
 	if err := on.SetClockOffset(0); err != nil {
 		t.Fatal(err)
 	}
-	on.requireRefused(ctx, t, "the locked laptop", "ur", "evs", "log", repoId.String(), userStart6SharedPath)
+	updSays(t, "ur unlock with a wrong pass", on.unlockWith(ctx, t, 1, userStart6NewPass), "pass refused")
 	on.unlockWith(ctx, t, 0, userStart6OldPass)
 	on.At(ctx, t, 0, []string{"ur", "keychain", "pass"}, userOffAnswer{Asked: "current pass: ", Typed: userStart6OldPass},
 		userOffAnswer{Asked: "new pass: ", Typed: userStart6NewPass}, userOffAnswer{Asked: "new pass again: ", Typed: userStart6NewPass})
 	self.world.Settings.Pass = userStart6NewPass
 	on.Do(ctx, t, 0, "ur", "lock")
+	on.requireRefused(ctx, t, "the locked laptop", "ur", "evs", "log", repoId.String(), userStart6SharedPath)
 	updSays(t, "ur unlock with the old pass", on.unlockWith(ctx, t, 1, userStart6OldPass), "pass refused")
 	on.unlockWith(ctx, t, 0, userStart6NewPass)
 	keychain := []string{"unlock.wrap", "keystore", "net/" + networkId + "/keychain.wrap"}
@@ -811,12 +819,13 @@ func (self *userStart6Back) open(ctx context.Context, t testing.TB) *sidecar.Evs
 		t.Error(err)
 	}
 	on.unit(ctx, t, "stop")
-	self.atClose()
+	self.atClose(t)
 	return landed
 }
 
 // Holds the close to what the laptop's screens said, and to one version of the draft.
-func (self *userStart6Back) atClose() {
+func (self *userStart6Back) atClose(t testing.TB) {
+	t.Helper()
 	screens, effects := self.closing.Screens(), self.closing.Effects()
 	screens.Says("Cleo's laptop", "status after the trip", userStart6WrongClock)
 	screens.Says("Cleo's laptop", "status with its old release", "run ur update")

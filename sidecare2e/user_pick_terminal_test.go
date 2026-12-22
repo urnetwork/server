@@ -255,7 +255,7 @@ func TestE2eUserPick13(t *testing.T) {
 		}
 		for _, want := range []string{"Recommended for Files and data\n", "\n" + userPickOnDevice + "\n✓ " + userPickGemma26b + " · " + userPickLocalPrice + " · on this device · 35×" + userPickProjected + "\n",
 			"\n" + userPickInTee + "\n", "  " + userPickQwen + " · per token · $0.03 in / $1.25 out per M · In a TEE at chutes · AP · anonymous holder · 20×" + userPickProjected + "\n",
-			"On your plans · On your Grok plan"} {
+			"On your plans · Uses your Grok plan"} {
 			if !strings.Contains(listed, want) {
 				t.Errorf("ur models does not print %q:\n%s", want, listed)
 			}

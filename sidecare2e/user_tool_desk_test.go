@@ -42,6 +42,11 @@ type userToolDesk struct {
 	gate   *sidecar.ApprovalGate
 	daemon *sidecar.Daemon
 	cli    *userGatewayCli
+	// For the shared close of a case in the TOOL world: what a command printed, what the phone showed of a request, and
+	// each request the person decided there. Nil where the case makes none.
+	printed func(text string)
+	carded  func(text string)
+	decided func(approvalId sidecar.Id)
 }
 
 // Where agents run for a person: a device's stock Harness over a scripted
@@ -227,12 +232,18 @@ func openUserToolDesk(ctx context.Context, t testing.TB, world *World, device *s
 // How the Harness opens the summary an agent writes of its own turns with context_edit, which taints no run.
 const userToolOwnSummary = sidecar.HarnessUntrustedBegin + " (from agent context summary)\n"
 
+// How the Harness begins the call that grades an answer.
+const userToolGrading = "Grade the result."
+
 // A device's local model: a script, which first reads the calling run's file
 // as it stands on disk, so untrusted text that reached a model before its
 // run's durable taint is seen whichever tool brought it.
 type userToolModel struct {
 	*computetest.ScriptedModel
 	runs *sidecar.RunStore
+	// Whether the case scripts the Harness's own grade of an answer, a call with no tools that reads the run's plan, answer
+	// and sources between the markers.
+	graded bool
 
 	stateLock sync.Mutex
 	untainted []string
@@ -240,20 +251,28 @@ type userToolModel struct {
 
 // See sidecar.InferLocalEngine.
 func (self *userToolModel) Generate(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
-	if early := self.readsEarly(call); early != "" {
-		func() {
-			self.stateLock.Lock()
-			defer self.stateLock.Unlock()
-			self.untainted = append(self.untainted, early)
-		}()
-	}
+	self.noteEarly(call)
 	return self.ScriptedModel.Generate(ctx, call, emit)
+}
+
+// Keeps for check what call reads that its run's file does not say.
+func (self *userToolModel) noteEarly(call *sidecar.InferCall) {
+	if early := self.readsEarly(call); early != "" {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.untainted = append(self.untainted, early)
+	}
 }
 
 // What call reads that its run's file does not say, empty for nothing.
 func (self *userToolModel) readsEarly(call *sidecar.InferCall) string {
 	if call == nil || call.Request == nil {
 		return ""
+	}
+	if count := len(call.Request.Messages); self.graded && count != 0 && len(call.Request.Tools) == 0 {
+		if last := call.Request.Messages[count-1]; last != nil && strings.HasPrefix(last.Text(), userToolGrading) {
+			return ""
+		}
 	}
 	for _, message := range call.Request.Messages {
 		if message == nil {
@@ -382,6 +401,10 @@ func (self *userToolDesk) run(ctx context.Context, args ...string) (string, stri
 	var output, errorOutput bytes.Buffer
 	command.Stdout, command.Stderr = &output, &errorOutput
 	err := command.Run()
+	if self.printed != nil {
+		// a terminal shows what was typed, too
+		self.printed("$ ur " + strings.Join(args, " ") + "\n" + output.String() + errorOutput.String())
+	}
 	return output.String(), errorOutput.String(), err
 }
 
@@ -515,6 +538,9 @@ func (self *userToolDesk) openOnPhone(ctx context.Context, phone *sdk.Sidecar, p
 		self.t.Fatalf("publish the desk's request: %v", err)
 	}
 	shown := awaitUserRecordApprovalItem(ctx, self.t, phone.GetApprovals(), approvalId)
+	if self.carded != nil {
+		self.carded(shown.Text)
+	}
 	pending, err := phoneRecord.Approvals().Pending(ctx)
 	if err != nil {
 		self.t.Fatal(err)
@@ -539,6 +565,9 @@ func (self *userToolDesk) decideOnPhone(ctx context.Context, agent sidecar.Harne
 	from := self.events.count()
 	approveUserRecordAction(ctx, self.t, phone.GetApprovals(), phoneRecord, self.record, self.gate, parked.ApprovalId, verdict,
 		phone.Core().Identity().SidecarId, request)
+	if self.decided != nil {
+		self.decided(parked.ApprovalId)
+	}
 	turn := self.awaitTurn(ctx, agent, from)
 	if len(turn.ended) != 1 || turn.ended[0].Id != parked.Id {
 		self.t.Fatalf("the decided call did not end once: %+v", turn.ended)
