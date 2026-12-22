@@ -680,6 +680,8 @@ func TestE2eUserPick5(t *testing.T) {
 		noGrok  = "Your team doesn't allow Grok"
 		noEngy  = "Your team doesn't allow engy"
 		noSpace = "Needs 48 GiB of memory; this phone has 8"
+		// the same of her laptop
+		noLaptop = "Needs 48 GiB of memory; this laptop has 16"
 	)
 	qualification := readUserPlanQualification(t, "PICK-5", 2, "hosted")
 	closing := newCaseClose(t, "PICK-5", nil)
@@ -721,7 +723,7 @@ func TestE2eUserPick5(t *testing.T) {
 		}
 		phone.show(t, "Files and data under Show all", all)
 		closing.Screens().Says(phone.name, "Files and data under Show all", signIn, noGrok, noEngy, noSpace)
-		if row := laptop.picker(t, sidecar.PickerFiles, true).Entry(userPickGemma26b); row == nil || row.Disabled != "Needs 48 GiB of memory; this laptop has 16" {
+		if row := laptop.picker(t, sidecar.PickerFiles, true).Entry(userPickGemma26b); row == nil || row.Disabled != noLaptop {
 			t.Errorf("Show all has the desktop's model on the laptop as %+v", row)
 		}
 
@@ -772,13 +774,14 @@ func TestE2eUserPick5(t *testing.T) {
 		window.open(ctx, t, "Model")
 		for _, on := range []bool{false, true} {
 			screen := laptop.awaitShowAll(t, ctx, window, sidecar.PickerChat, on)
-			for _, reason := range []string{noGrok, "Needs 48 GiB of memory; this laptop has 16"} {
+			for _, reason := range []string{noGrok, noLaptop} {
 				if screen.holds(reason) != on {
 					t.Errorf("the terminal's list with Show all %t: %q shown is %t\n%s", on, reason, !on, screen)
 				}
 			}
 			laptop.turnShowAll(t, ctx, window)
 		}
+		closing.Screens().Says(laptop.name, window.agent+"'s Show all", noGrok, noLaptop)
 		laptop.awaitShowAll(t, ctx, window, sidecar.PickerChat, false)
 		window.press(t, userPar12Escape)
 		window.await(ctx, t, "the prompt again", func(screen *userPar12Screen) bool { return screen.prompt() == "> " })
