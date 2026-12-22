@@ -149,6 +149,7 @@ user stack default sidecare2e TestE2eUserPay3WalletGrace
 user stack default sidecare2e TestE2eUserPay3WalletInferenceAfterBrokerRestart
 user stack default sidecare2e TestE2eUserPay3WalletMailContinuity
 user stack hosted sidecare2e TestE2eUserLife5
+user stack hosted sidecare2e TestE2eUserLife5SiteLoss
 user stack fake-engine sidecare2e TestE2eUserModel1
 user stack fake-engine sidecare2e TestE2eUserModel1ExistingVaultOffline
 user stack fake-engine sidecare2e TestE2eUserModel1Interruptions
@@ -235,7 +236,13 @@ user stack store sidecare2e TestE2eUserHome10
 user stack hosted sidecare2e TestE2eUserLife2
 user stack hosted sidecare2e TestE2eUserWeb6
 user stack two-versions sidecare2e TestE2eUserLife6
+user stack two-versions sidecare2e TestE2eUserLife6EveryBlock
+user stack two-versions sidecare2e TestE2eUserLife6FormatTurnOn
 user stack default sidecare2e TestE2eUserLife7
+user stack default sidecare2e TestE2eUserLife7EachNotice
+user stack default sidecare2e TestE2eUserLife7TwoNetworks
+user stack default sidecare2e TestE2eUserLife7WrongClock
+user stack default sidecare2e TestE2eUserLife7HostedRetiredPhones
 user stack recorded sidecare2e TestE2eUserRec6
 user stack default sidecare2e TestE2eUserDay1
 user stack default sidecare2e TestE2eUserProg2
