@@ -398,10 +398,11 @@ func (self *prog3World) start(t testing.TB, program *sidecar.Program) *sidecar.P
 	return userReviewJson[sidecar.ProgramRunResult](t, raw, err)
 }
 
-// One agent of a saved program.
+// One agent of a saved program. Only one model runs here, and
+// Dana turned the independent review off on the card, which IREV-1 to IREV-12 check.
 func prog3Agent(name, role, instructions string, tools ...string) sidecar.ProgramAgent {
 	return sidecar.ProgramAgent{Role: role, Spec: sidecar.HarnessAgentSpec{Name: name, Profile: sidecar.HarnessProfileLocal,
-		Model: computetest.ScriptedModelDefaultName, Instructions: instructions, Tools: tools, SingleAttempt: true}}
+		Model: computetest.ScriptedModelDefaultName, Instructions: instructions, Tools: tools, Reviewer: &sidecar.HarnessReviewer{Model: "auto"}, SingleAttempt: true}}
 }
 
 // Waits until app shows the program as holds asks, within limit.

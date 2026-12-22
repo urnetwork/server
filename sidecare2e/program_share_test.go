@@ -55,12 +55,10 @@ type programShareDesktop struct {
 
 // The member's two desktops and their phone, on a verified network whose names the edge serves.
 type programShareWorld struct {
-	stack *dnsCertsStack
-	// Where the apps of the world's phones sign in, those of another network too.
-	space    *sdk.NetworkSpace
+	stack    *dnsCertsStack
 	desk     *userReviewDesk
 	desktops []*programShareDesktop
-	// Dana's network, and the space her apps sign in through
+	// Dana's network, and the space the apps of every phone sign in through, those of another network too
 	network *WorldNetwork
 	space   *sdk.NetworkSpace
 	// The origin the front signs visitors in through, and the authority its certificate verifies by.

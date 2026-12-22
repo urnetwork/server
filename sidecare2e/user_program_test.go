@@ -241,6 +241,19 @@ func prog1Script(t testing.TB, engine *computetest.ScriptedModel, model string, 
 	}
 }
 
+// The passes of the independent reviewer, which every program has until its person turns it off (DESIGN-COMPUTE 49.10).
+// It is another model than the lead's, reads each delivery once, and is the only one whose message holds a result.
+func prog1Reviews(t testing.TB, engine *computetest.ScriptedModel, count int) {
+	t.Helper()
+	for range count {
+		if err := engine.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: `"result":{"answer":`},
+			Text:  []string{`{"pass":true,"severity":"none","reasons":[],"criteria":["The stage time is the one the drafter wrote."]}`},
+			Usage: &sidecar.InferUsage{InputTokens: 60, OutputTokens: 12}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // Dana's program: a lead that asks a drafter and a scout. Its task carries a token she forgot there.
 func prog1Program() *sidecar.Program {
 	agent := func(name, role, model, instructions string, tools ...string) sidecar.ProgramAgent {
@@ -299,6 +312,7 @@ func prog1Run(ctx context.Context, t testing.TB, shares *programShareWorld, desk
 	)
 	prog1Script(t, engine, "writer", &computetest.ScriptedTurn{Text: []string{prog1Draft}})
 	prog1Script(t, engine, "scout", &computetest.ScriptedTurn{Text: []string{"There is no other free time."}})
+	prog1Reviews(t, engine, 1)
 	raw, err := desktop.app.Programs().Run(program.Id.String(), "")
 	run := userReviewJson[sidecar.ProgramRunResult](t, raw, err)
 	harness, err := desktop.core.Harness()
@@ -696,6 +710,7 @@ func (self *prog1Cleo) runUntrusted(ctx context.Context, t testing.TB, program s
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "cleo-untrusted"}, Text: []string{"The line waits for you."}},
 	)
 	prog1Script(t, self.engine, "scout", &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: prog1PieceDraft}, Text: []string{prog1Draft}})
+	prog1Reviews(t, self.engine, 1) // the message, before it asks Cleo
 	run := self.run(t, program)
 	if !run.Tainted {
 		t.Error("the untrusted copy's run started clean")
@@ -709,6 +724,7 @@ func (self *prog1Cleo) runUntrusted(ctx context.Context, t testing.TB, program s
 		t.Fatalf("%d messages left before Cleo answered", count)
 	}
 	prog1Script(t, self.engine, "stage", &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: prog1Resumed}, Text: []string{"The line is out."}})
+	prog1Reviews(t, self.engine, 1) // the answer Cleo's decision brings
 	shown := self.decide(ctx, t, parked.ApprovalId, sidecar.SidecarActionMail, parked.RunId, sdk.SidecarDecisionApprove)
 	if !strings.Contains(shown.Text, self.mailbox.Address) {
 		t.Errorf("Cleo's phone does not name who the line goes to: %s", shown.Text)
@@ -781,6 +797,7 @@ func (self *prog1Cleo) runTrusted(ctx context.Context, t testing.TB, program sid
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "cleo-plan-again"}, ToolCalls: []*computetest.ScriptedToolCall{self.send(t, "cleo-trusted", self.mailbox.Address, subject, prog1Draft)}},
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "cleo-trusted"}, Text: []string{"The line is out."}},
 	)
+	prog1Reviews(t, self.engine, 1)
 	run := self.run(t, program)
 	if run.Tainted {
 		t.Error("the trusted copy's run started tainted")
