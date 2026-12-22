@@ -264,6 +264,10 @@ func runUserTool4(t *testing.T, qualification *userToolQualification) {
 			"a note's title": userTool4NoteTitle, "a note's text": userTool4NoteText, "her account": "dana@oauth.example",
 			"a service's note": "Seating, music, rain.", "a connection's name": "google-studio",
 		})
+		closing.registered(userToolPhone)
+		closing.sealed(userToolPhone, userToolPhone, userToolLaptop, userToolLaptop, userToolLaptop)
+		closing.registered(userToolLaptop, "tablet")
+		closing.signed("sidecar_revoke by "+userToolPhone, "repo_delete by "+userToolLaptop, "repo_delete by "+userToolPhone, "repo_delete by "+userToolLaptop)
 		closing.connections(phone.app, "google-studio", "microsoft")
 		for _, label := range []string{"google", "outlook", userTool4Studio} {
 			closing.disconnected(label)
