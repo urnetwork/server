@@ -2,6 +2,7 @@
 
 // PROG-1: a program exported whole, a piece of it shared by a link, and that piece imported, trusted and run by a person
 // of another network. PROG-2: two programs that run every morning by themselves, within what their person approved.
+// PROG-3: what each device shows of the programs at work, in user_prog3_test.go.
 // Everything is the product's own: the apps' Programs, `ur program`, the Harness, the daemon's schedules, the share host
 // behind the TLS edge and the issuer's sign-in. Only the models are scripted. The helpers at the end serve other families.
 package sidecare2e
@@ -1171,6 +1172,11 @@ func TestE2eUserProg2Disclosure(t *testing.T) {
 		}
 		qualification.finish(t)
 	})
+}
+
+// PROG-3: how three programs of Dana's stand, on every device of hers.
+func TestE2eUserProg3(t *testing.T) {
+	runUserProg3(t, newUserVariantRun(t, "PROG-3", userVariantHosted, userVariantStore))
 }
 
 // One deterministic text reply to the named human or launch prompt.
