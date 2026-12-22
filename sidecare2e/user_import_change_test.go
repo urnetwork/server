@@ -764,16 +764,9 @@ func TestE2eUserImp11(t *testing.T) {
 			}
 			return card
 		}
-		// What a mail read nobody holds back is answered. Where the policy doesn't open Dana's mailbox to her enclaves
-		// the answer is mail's own, given only past the crossing, and the case stays incomplete.
+		// what a mail read nobody holds back is answered
 		requireRead := func(room *userImportRoom, what string, answered <-chan *userImportCall) {
 			t.Helper()
-			if !world.opensMailbox(t, room) {
-				if text, ok := awaitUserImportCall(ctx, t, what, answered, true); ok && !strings.Contains(text, "this network's mail is not ready on this daemon") {
-					t.Errorf("%s was not let through to mail: %s", what, text)
-				}
-				return
-			}
 			text, ok := awaitUserImportCall(ctx, t, what, answered, false)
 			if !ok {
 				return

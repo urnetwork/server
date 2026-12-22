@@ -214,25 +214,6 @@ func (self *userImportRoomWorld) applyEgress(ctx context.Context, t testing.TB, 
 	(&par15RoomEdge{}).installMode(ctx, t, room.room.guest.Sidecar(), sidecar.EnclaveEgressMode(mode))
 }
 
-// Whether the network's policy opens Dana's mailbox to a room, as DESIGN-COMPUTE 11.4 has it for each of her devices.
-func (self *userImportRoomWorld) opensMailbox(t testing.TB, room *userImportRoom) bool {
-	t.Helper()
-	mailboxId, ok := worldMemberMailboxId(self.desk.device)
-	if !ok {
-		t.Fatal("Dana has no mailbox")
-	}
-	guest := room.room.guest.Sidecar()
-	follower, identity := guest.ConfigFollower(), guest.Identity()
-	if follower == nil || identity == nil || follower.VerifiedState() == nil {
-		t.Fatal("the room follows no configuration")
-	}
-	acl, err := follower.VerifiedState().Acl()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return acl.EvsAccess(sidecar.AclSidecarSubject(identity.SidecarId), mailboxId, sidecar.AclTokenAudienceEvs, time.Now()).Rights.Has(sidecar.AclEvsRead)
-}
-
 // Has the import fetch a page as its harness's shell does.
 func (self *userImportRoomWay) fetch(ctx context.Context, target string) (string, error) {
 	return self.room.exec(ctx, map[string]string{"HTTPS_PROXY": self.address, "https_proxy": self.address, "CURL_CA_BUNDLE": self.ca},
