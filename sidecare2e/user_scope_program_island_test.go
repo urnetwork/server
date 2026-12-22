@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -62,7 +63,7 @@ func TestE2eUserScope10Island(t *testing.T) {
 		dana.shareFromIsland(ctx, t, id)
 		qualification.checkpoint(t, home.World)
 
-		cleo.trust(ctx, t, cleo.importFile(ctx, t, path))
+		cleo.trust(ctx, t, cleo.importFile(ctx, t, path, scope10EditedAgents()), scope10EditedAgents())
 		if engine.Remaining() != 0 {
 			t.Fatalf("%d scripted turns were not asked for", engine.Remaining())
 		}
@@ -186,7 +187,7 @@ func (self *scope10Desk) exportOnPhone(ctx context.Context, t testing.TB, id sid
 	programs := self.terminal.app.Programs()
 	raw, err := programs.ReviewExport(id.String(), `{"history":true}`)
 	review := userReviewJson[sidecar.ProgramExportReview](t, raw, err)
-	if review.Name != scope10Name || !review.History || len(review.Agents) != 2 {
+	if review.Name != scope10Name || !review.History || !slices.Equal(scope10SheetNames(review.Agents), scope10Names(scope10EditedAgents())) {
 		t.Fatalf("the export sheet: %+v", review)
 	}
 	raw, err = programs.Export(review.ReviewId, path)
@@ -210,7 +211,7 @@ func (self *scope10Desk) shareFromIsland(ctx context.Context, t testing.TB, id s
 	raw, err := programs.ReviewShare(id.String(), `{"history":true}`)
 	review := userReviewJson[sidecar.ProgramShareReview](t, raw, err)
 	host, path, ok := strings.Cut(strings.TrimPrefix(review.Link, "https://"), "/")
-	if !ok || !strings.HasPrefix(host, "programs-") || path != review.ShareId || review.Name != scope10Name || !review.History || len(review.Agents) != 2 {
+	if !ok || !strings.HasPrefix(host, "programs-") || path != review.ShareId || review.Name != scope10Name || !review.History || !slices.Equal(scope10SheetNames(review.Agents), scope10Names(scope10EditedAgents())) {
 		t.Fatalf("the share sheet: %+v", review)
 	}
 	if review.Warning != sidecar.ProgramCommunityServingProofRequired || len(review.Serving) != 0 {

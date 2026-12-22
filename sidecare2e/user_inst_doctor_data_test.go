@@ -29,16 +29,25 @@ func userDocData(screen string) []string {
 // store: the laptop had an island with a repo and then joined the desktop's store, so its own island must still move.
 // island: the laptop's island is the store in use, and nothing of it waits.
 func TestE2eUserInst26(t *testing.T) {
-	runUserDoc(t, &userDocCase{Name: "INST-26", Host: 126, Variants: []string{userVariantStore, userVariantIsland}, Act: func(ctx context.Context, t testing.TB, world *userOffWorld, privacy *userVariantPrivacy) {
+	runUserDoc(t, &userDocCase{Name: "INST-26", Host: 126, Variants: []string{userVariantStore, userVariantIsland}, Act: func(ctx context.Context, t testing.TB, world *userDocWorld, privacy *userVariantPrivacy) {
 		island := func(name string) *userOffComputer {
 			on := world.NewComputer(ctx, t, name, computetest.FakeInstallByScript, nil, "claude")
 			on.SignIn(ctx, t)
 			on.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
+			world.names[on.Binding.SidecarId] = name
 			on.Do(ctx, t, 0, "ur", "install", "--yes", "claude")
 			return on
 		}
 		laptop := island("laptop")
-		address := laptop.PushRepo(ctx, t, "notes", "plan.txt", privacy.Canary("a file of the repo")+"\n")
+		text := privacy.Canary("a file of the repo") + "\n"
+		address := world.Push(ctx, t, laptop, text)
+		clone := laptop.Home() + "/again"
+		laptop.Do(ctx, t, 0, "git", "clone", "--quiet", address, clone)
+		data, err := laptop.ReadFile(clone + "/plan.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		userDocShowed(laptop, "a clone's plan.txt", string(data), text)
 		waits := []string{}
 		if world.Settings.Variant == userVariantIsland {
 			requireUserDocFails(t, laptop, laptop.DoctorIdle(ctx, t, 0))
@@ -55,6 +64,7 @@ func TestE2eUserInst26(t *testing.T) {
 			// the desktop holds the store everybody uses, and nothing of it waits
 			screen := desktop.DoctorIdle(ctx, t, 0)
 			requireUserDocFails(t, desktop, screen)
+			requireUserDocSays(t, desktop, screen, "✓ Sign-in and keys")
 			if data := userDocData(screen); len(data) != 0 {
 				t.Errorf("the desktop's data waits: %q", data)
 			}

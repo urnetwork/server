@@ -194,6 +194,44 @@ func TestDnsChallengeUnderALiveAlias(t *testing.T) {
 	})
 }
 
+// A Team scope's certificate validates under its own apex in the network's zone (owner decision 40). A name under no
+// listed scope, one deeper, one below an alias, and any scope of a network whose projection cannot be read are refused.
+func TestDnsChallengeUnderATeamScope(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer Testing_SetDnsChallengesPerNameHour(10)()
+		root := testDnsRoot(t, ctx)
+		networkId, apex := testDnsNetwork(t, ctx, root)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO dns_label (root, label, network_id, kind, state, state_time) VALUES ($1, 'claimed-alias', $2, $3, $4, now())
+			`, root, networkId, DnsLabelKindAlias, DnsLabelStateLive))
+		})
+		put := func(name string) error {
+			_, err := DnsPutChallenge(ctx, &DnsChallengeArgs{Root: root, Name: name, Values: []string{"wildcard-digest", "apex-digest"}})
+			return err
+		}
+		if err := put("*.design." + apex); !errors.Is(err, ErrDnsChallengeName) {
+			t.Errorf("a scope of a network whose projection cannot be read answered %v", err)
+		}
+		testDnsScopeSource(t, networkId, "design")
+		if err := put("*.design." + apex); err != nil {
+			t.Fatal(err)
+		}
+		if row := testDnsChallengeRow(t, ctx, root, DnsChallengeLabel+".design."+apex); row == nil || len(row.Rdata) != 2 || row.Kind != dnsservice.DnsRecordKindChallenge {
+			t.Errorf("the scope's challenge serves as %+v", row)
+		}
+		if row := testDnsChallengeRow(t, ctx, root, DnsChallengeLabel+"."+apex); row != nil {
+			t.Errorf("the scope's challenge serves at the network's own name: %+v", row)
+		}
+		for _, name := range []string{"sales." + apex, "blog.design." + apex, "design.claimed-alias." + root, "." + apex} {
+			if err := put(name); !errors.Is(err, ErrDnsChallengeName) {
+				t.Errorf("%s answered %v", name, err)
+			}
+		}
+	})
+}
+
 // While restoring a challenge answers ErrDnsRestoring, which the route answers 503, and certs retries.
 func TestDnsChallengeWhileRestoring(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {

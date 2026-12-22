@@ -68,6 +68,11 @@ type caseCloseSettings struct {
 	// through it wherever no direct path stands, and relayed bytes of one network draw on its balance (owner decision
 	// 10). A bound on a loop that sends for ever, far above what a case's files come to.
 	RelayMostByteCount int64
+	// the most one network's contracts with volunteers' exits may draw
+	CarriedMostByteCount int64
+	// Keeps no request or answer of api and the blocks, for a case whose traffic is more than its container's memory
+	// holds. Such a case leaves its privacy check out. false.
+	DropTraffic bool
 }
 
 // A lease family whose key is a sorted set of holders, each scored by its lease's end in ms.
@@ -104,8 +109,6 @@ func caseBound(caseId string) time.Duration {
 
 func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 	closeSettings := sidecartest.DefaultCaseCloseSettings()
-	// what the close looks for since 2026-12-22 is read off every case's receipt before it fails one
-	closeSettings.TrialNotes = true
 	closeSettings.Bound = caseBound(caseId)
 	closeSettings.Leftovers.RootDirectories = []string{os.TempDir()}
 	// a test container runs nothing else as this user, and a device test's daemon may have left its parent
@@ -154,6 +157,8 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 		RedisFamilies:      defaultCaseRedisFamilies(),
 		Leases:             defaultCaseLeases(),
 		RelayMostByteCount: 256 << 20,
+		// every page and search answer of a case together is far below it
+		CarriedMostByteCount: 256 << 20,
 	}
 }
 
@@ -439,7 +444,7 @@ func (self *caseClose) listen(sidecarSettings *sidecart3.T3SidecarSettings) {
 	}
 	sidecarSettings.ApiTee = func(request *http.Request, body []byte, status int, answer []byte) {
 		capture := self.currentCapture()
-		if capture == nil {
+		if capture == nil || self.settings.DropTraffic {
 			return
 		}
 		head := &bytes.Buffer{}
@@ -475,6 +480,9 @@ func (self *caseClose) currentCapture() *sidecartest.PrivacyCapture {
 
 // Keeps what a block's server is asked and answers (CC1), and each message of a connection it upgrades.
 func (self *caseClose) wrap(name string, handler http.Handler) http.Handler {
+	if self.settings.DropTraffic {
+		return handler
+	}
 	return self.currentCapture().WrapHandler(name, handler)
 }
 
@@ -484,6 +492,9 @@ const caseExchangeName = "exchange"
 // Keeps each frame that server's exchange carries (CC2) and what it is asked (CC1). The exchange stands before the
 // world's capture is known, and no device dials it before.
 func (self *caseClose) wrapExchange(handler http.Handler) http.Handler {
+	if self.settings.DropTraffic {
+		return handler
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		capture := self.currentCapture()
 		if capture == nil {
@@ -560,10 +571,8 @@ func (self *caseClose) hearDaemon(path string) (logPath string, read func(), ret
 			item.Open = func() (io.ReadCloser, error) { return nil, err }
 		}
 		item.Body = body
-		if !self.settings.Close.TrialNotes {
-			for _, line := range caseDaemonErrorLines(body) {
-				self.Surprises().Error(item.Name, line)
-			}
+		for _, line := range caseDaemonErrorLines(body) {
+			self.Surprises().Error(item.Name, line)
 		}
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -582,6 +591,9 @@ func caseDaemonErrorLines(log []byte) []string {
 	}
 	return lines
 }
+
+// The routes of api's that a device's order for a certificate carries its service token to.
+var caseCertRoutes = regexp.MustCompile(`^(GET|POST) /tls/(certs|cert-order|cert-register|custom-(claim|progress|account|challenge))[/?\n]`)
 
 // Takes the world's capture and stores as the close's sources, before its blocks start (NewWorld).
 func (self *caseClose) watch(t testing.TB, world *World) {
@@ -619,6 +631,10 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 			t.Fatal(err)
 		}
 	}
+	// api checks a service token on its certificate routes alone (server/api, DESIGN §13.15)
+	if err := capture.ExpectCredentialAt("service_token", sidecartest.PrivacyClassHandler, "api request head", caseCertRoutes); err != nil {
+		t.Fatal(err)
+	}
 	// a key a service keeps for itself, in the one Redis key its design gives it: a listener's lease key, which its
 	// listener is answered (D-SOCK-23), and the edges' daily keys (mx-1, tls-2)
 	if err := capture.ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassHandler, WorldBlockSockets+" response body"); err != nil {
@@ -632,10 +648,8 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 		}
 	}
 	// the key a sign-in used, in the answer api keeps for a retry: readKeptAuthKeys holds it to one that admits nobody
-	for _, kind := range []string{"auth_key", "enclave_auth_key"} {
-		if err := capture.ExpectCredential(kind, sidecartest.PrivacyClassPostgres, "postgres admin_token_use"); err != nil {
-			t.Fatal(err)
-		}
+	if err := expectCaseAuthKeys(capture); err != nil {
+		t.Fatal(err)
 	}
 	storesReport, err := sidecart3.CaptureStores(world.T3().Net(), nil)
 	if err != nil {
@@ -691,12 +705,21 @@ func (self *caseClose) turnOnWorld(t testing.TB) {
 		t.Fatal("the close has no world: give it to NewWorld in WorldSettings.CaseClose")
 	}
 	if !self.LeftOut(sidecartest.CaseCheckPrivacy) {
+		if self.settings.DropTraffic {
+			t.Fatal("the close kept no traffic to scan: leave the privacy check out, or keep it")
+		}
 		privacy := *self.settings.Privacy
 		func() {
 			self.stateLock.Lock()
 			defer self.stateLock.Unlock()
+			privacy.Classes = slices.Clone(privacy.Classes)
 			if self.exchangeReached {
-				privacy.Classes = append(slices.Clone(privacy.Classes), sidecartest.PrivacyClassFrame)
+				privacy.Classes = append(privacy.Classes, sidecartest.PrivacyClassFrame)
+			}
+			// a world whose every device is a native daemon has no device of this process, whose log its capture would hold:
+			// what the daemons logged is read once they have ended
+			if 0 < self.daemonCount && !slices.ContainsFunc(world.T3().Networks(), func(network *sidecart3.T3Network) bool { return 0 < len(network.Devices()) }) {
+				privacy.Classes = slices.DeleteFunc(privacy.Classes, func(class sidecartest.PrivacyClass) bool { return class == sidecartest.PrivacyClassLog })
 			}
 		}()
 		self.ScanPrivacy("world", self.currentCapture(), &privacy)
@@ -721,7 +744,7 @@ func (self *caseClose) turnOnWorld(t testing.TB) {
 			reading.Looked("Redis keys", redisKeyCount)
 			reading.Looked("table rows", rowCount)
 			if tables := storesReport.TablesNotRead(); 0 < len(tables) {
-				reading.Note("on trial, tables the scan did not find", strings.Join(tables, ", "))
+				reading.Findf("the scan found no table for %s", strings.Join(tables, ", "))
 			}
 			return reading, nil
 		})
@@ -772,24 +795,11 @@ func (self *caseClose) readDaemonLogs(ctx context.Context) (*sidecartest.CaseRea
 	}()
 	reading := sidecartest.NewCaseReading()
 	reading.Looked("daemons", daemonCount)
-	reading.Note("on trial, logs read", fmt.Sprint(len(items)))
-	empty, errorLines := 0, []string{}
-	for _, item := range items {
-		if len(item.Body) == 0 {
-			empty += 1
-		}
-		for _, line := range caseDaemonErrorLines(item.Body) {
-			errorLines = append(errorLines, item.Name+": "+line)
-		}
+	if len(items) < daemonCount {
+		reading.Findf("%d native daemons ran, and the logs of %d were read once they had ended", daemonCount, len(items))
 	}
-	reading.Note("on trial, empty logs", fmt.Sprint(empty))
-	reading.Note("on trial, error lines", strings.Join(errorLines[:min(len(errorLines), 40)], "\n"))
-	for index, finding := range self.currentCapture().FindIn(items) {
-		if !self.settings.Close.TrialNotes {
-			reading.Findf("%s", finding)
-			continue
-		}
-		reading.Note(fmt.Sprintf("on trial, finding %d", index), finding.String())
+	for _, finding := range self.currentCapture().FindIn(items) {
+		reading.Findf("%s", finding)
 	}
 	return reading, nil
 }
@@ -864,12 +874,18 @@ func (self *caseClose) transferLedger(networks ...*sidecart3.T3Network) *sidecar
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.closedReads = append(self.closedReads, func(ctx context.Context) {
-			readState, readErr := caseTransferLedger(ctx, networks)
 			carriedNetworks, world := func() ([]*sidecart3.T3Network, *World) {
 				self.stateLock.Lock()
 				defer self.stateLock.Unlock()
 				return slices.Clone(self.carriedNetworks), self.world
 			}()
+			var flushErr error
+			if 0 < len(carriedNetworks) {
+				// a settled contract's payment reaches the balance through a journal of its own
+				flushErr = itBridgeFlushTransferDebits(ctx, caseFlushBalanceCount)
+			}
+			readState, readErr := caseTransferLedger(ctx, networks)
+			readErr = errors.Join(flushErr, readErr)
 			if readErr == nil {
 				// evs tells what crossed it for each network as each request ends, beside the batches it bills by
 				if readErr = world.evsUsage.Complete(); readErr == nil {
@@ -952,25 +968,31 @@ func caseTransferLedger(ctx context.Context, networks []*sidecart3.T3Network) (*
 	return state, returnErr
 }
 
+// The balances one page of the transfer debits' flush takes.
+const caseFlushBalanceCount = 64
+
 // What the contracts of each network's own traffic through volunteers' exits drew on its balances, one line a network:
-// what a settled contract paid, and what one that never settled still reserves.
+// what each settled contract paid. One still open holds a reservation beside the balance and draws nothing. A network
+// with no contract at all is an error, since its traffic went to no exit.
 func caseCarriedLines(ctx context.Context, networks []*sidecart3.T3Network) (lines []*sidecartest.CaseLedgerLine, returnErr error) {
 	server.HandleError(func() {
 		server.Db(ctx, func(conn server.PgConn) {
 			for _, network := range networks {
-				var drawn int64
+				var contractCount, drawn int64
 				result, err := conn.Query(ctx, `
-						SELECT COALESCE(SUM(CASE WHEN transfer_escrow.settled
-							THEN COALESCE(transfer_escrow.payout_byte_count, 0) ELSE transfer_escrow.balance_byte_count END), 0)::bigint
+						SELECT COUNT(*), COALESCE(SUM(transfer_escrow.payout_byte_count) FILTER (WHERE transfer_escrow.settled), 0)::bigint
 						FROM transfer_escrow
 						INNER JOIN transfer_balance ON transfer_balance.balance_id = transfer_escrow.balance_id
 						WHERE transfer_balance.network_id = $1
 				`, network.NetworkId)
 				server.WithPgResult(result, err, func() {
 					if result.Next() {
-						server.Raise(result.Scan(&drawn))
+						server.Raise(result.Scan(&contractCount, &drawn))
 					}
 				})
+				if contractCount == 0 {
+					server.Raise(fmt.Errorf("no contract carried %s's traffic to an exit", network.Name))
+				}
 				if drawn != 0 {
 					cause := "exits " + network.Name
 					lines = append(lines, &sidecartest.CaseLedgerLine{Id: cause, Cause: cause, Account: network.Name, Amount: -drawn})
@@ -1161,8 +1183,8 @@ type caseNetwork struct {
 	// a relay may carry what its devices say to each other's sockets: on Community a device alone on its island that
 	// another island's reached, and on hosted any device a stream reached
 	reached bool
-	// its devices went out through volunteers' exits, whose contracts draw on its balance and stand on no meter: each
-	// network's are one line, "exits <network>"
+	// its devices went out through volunteers' exits, whose contracts draw on its balance as they settle and stand on no
+	// meter: each network's are one line, "exits <network>"
 	carried bool
 	// every signed statement of its log, as "<type> by <device>", in the log's order, a repo of a kind of its own as
 	// "repo_create(vault) by <device>"
@@ -1294,7 +1316,8 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 					defer self.stateLock.Unlock()
 					self.carriedNetworks = append(self.carriedNetworks, each.network)
 				}()
-				ledger.DrawsAtLeast("exits "+account, account, 1)
+				// a case may end before any of its contracts settles
+				ledger.DrawsAtMost("exits "+account, account, self.settings.CarriedMostByteCount)
 			}
 		}
 		record := self.authorityRecord(name, each.client, each.deviceNames)
@@ -1391,7 +1414,6 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 	settings.Close.SettleTimeout = 5 * time.Second
 	// every finding prints, so that none of the planted hides behind another
 	settings.Close.FindingLimit = 1000
-	settings.Close.TrialNotes = false
 	closing := newCaseCloseFor(t, recorder, "HARNESS-4", settings)
 	plantedLeaseKey := "{sg_" + server.NewId().String() + "_0123456789abcdef}ix"
 	release := make(chan struct{})

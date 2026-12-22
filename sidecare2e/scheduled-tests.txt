@@ -72,7 +72,7 @@ full stack - sidecare2e TestComputeDirectConcurrencyWithARestart TestComputeDire
 full stack - sidecare2e TestComputeTeeCallEndToEnd TestComputeTeeChutesPaidInGamma TestComputeTeeAttestationFailureRefuses TestComputeCacheSaltPerMember TestComputeTierPolicyListsPinnedPrivateModels tags=sidecar_testhooks
 full stack - sidecare2e TestComputeTeeFixtureResultRecordedByHarnessAndGateway TestComputeTeeTaggedDeviceKeepsSeparateCacheSalt
 full stack - sidecare2e TestComputeEnclaveConcurrency TestComputeEnclaveHostEgressChargedOnceAfterProjectionLoss TestComputeEnclaveIntervalChargedOnce TestComputeEnclaveStateTimeouts TestComputeEnclaveSuspensionAndTopUp
-full stack - sidecare2e TestComputeEnclaveLifecycle TestComputeEnclaveResumedByAnotherDevice TestComputeEnclaveRetriesAsNewIncarnations tags=sidecar_testhooks
+full stack - sidecare2e TestComputeEnclaveDeploymentInstallation TestComputeEnclaveLifecycle TestComputeEnclaveResumedByAnotherDevice TestComputeEnclaveRetriesAsNewIncarnations tags=sidecar_testhooks
 full stack - sidecare2e TestComputeSearchEndToEnd TestComputeSearchRetryGetsTheSameAuthorization TestComputeSearchRowsGoneAt72Hours TestComputeSearchConcurrency TestComputeSearchLostMapsAroundMidnight TestComputeSearchSanctionsPaths TestComputeSearchTwoAttemptsOneMinute tags=sidecar_testhooks
 full stack - sidecare2e TestE2eComputeSearchBookingAfterBrokerRestart TestE2eSearchAuthorizationThroughComputeHost TestE2eSearchCursorExpiresAfterPassiveVaultErase TestE2eSdkSearchMoreThroughDesignatedMember tags=sidecar_testhooks
 
@@ -237,7 +237,10 @@ user stack recorded-harnesses sidecare2e TestE2eUserBot6
 user stack recorded-harnesses sidecare2e TestE2eUserBot6EveryHarness
 user stack recorded-harnesses sidecare2e TestE2eUserBot6HostedRecorded
 user stack lean-test-policy sidecare2e TestE2eUserBot7
+user stack scripted-model sidecare2e TestE2eUserBot7
+user stack scripted-model sidecare2e TestE2eUserBot7Backstops
 user stack scripted-model sidecare2e TestE2eUserBot7HostedRecordAndTaint
+user stack scripted-model sidecare2e TestE2eUserBot7OnPlan
 user stack fake-engine sidecare2e TestE2eUserBot8
 user stack scripted-model sidecare2e TestE2eUserBot8
 user stack default sidecare2e TestE2eUserBot12
@@ -317,6 +320,7 @@ user stack store sidecare2e TestE2eUserHome3OlderHead tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome3StoreFull tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome3TwoClaimants tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome3MovesOver tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome3IslandsMoveIn tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserHome4 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserModel3
@@ -672,8 +676,6 @@ user stack default sidecare2e TestE2eUserCache18
 user stack default sidecare2e TestE2eUserCache19
 user stack default sidecare2e TestE2eUserCache20
 user stack default sidecare2e TestE2eUserImp2
-user stack default sidecare2e TestE2eUserImp12
-user stack default sidecare2e TestE2eUserImp13
 user stack default sidecare2e TestE2eUserImp15
 user stack default sidecare2e TestE2eUserImp15Review
 user stack default sidecare2e TestE2eUserImp15Release
@@ -695,13 +697,16 @@ user stack default sidecare2e TestE2eUserTee12
 user stack default sidecare2e TestE2eUserTee13
 user stack default sidecare2e TestE2eUserTee14
 user stack default sidecare2e TestE2eUserTeep1
+user stack default sidecare2e TestE2eUserTeep2
 user stack default sidecare2e TestE2eUserTeep3
 user stack default sidecare2e TestE2eUserTeep4
+user stack default sidecare2e TestE2eUserTeep5
 user stack default sidecare2e TestE2eUserImp18
 user stack default sidecare2e TestE2eUserImp19
 user stack default sidecare2e TestE2eUserImp19Terminal
 user stack default sidecare2e TestE2eUserImp21
 user stack default sidecare2e TestE2eUserImp23
+user stack default sidecare2e TestE2eUserImp23Panel
 user stack default sidecare2e TestE2eUserImp23Signature
 # The parts of TMPL-6 to TMPL-10 that the product does. The cases themselves skip, and a skipped test qualifies nothing.
 user stack default sidecare2e TestE2eUserTmpl6Notes
@@ -885,6 +890,9 @@ user stack default sidecare2e TestE2eUserSafe1Race
 user stack default sidecare2e TestE2eUserSafe1Mcp
 user stack default sidecare2e TestE2eUserSafe2
 user stack default sidecare2e TestE2eUserSafe4BenchLabels
+user stack default sidecare2e TestE2eUserScrub2
+user stack default sidecare2e TestE2eUserScrub4
+user stack default sidecare2e TestE2eUserScrub5
 user stack default sidecare2e TestE2eUserScrub6
 user stack default sidecare2e TestE2eUserScrub7
 user stack default sidecare2e TestE2eUserScrub8
@@ -961,6 +969,9 @@ user stack default sidecare2e TestE2eUserOvr10
 user stack default sidecare2e TestE2eUserHstr16 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr17 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr17Parity tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserHstr17ParityRest tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserHstr17ParityRestTainted tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserHstr17ParityTainted tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr17WebSearch tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr18 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr19 tags=sidecar_testhooks

@@ -187,6 +187,12 @@ func TestE2eUserOpen1(t *testing.T) {
 	})
 }
 
+// OPEN-1, step 4: the same on ur.io, in ur's editor there.
+func TestE2eUserOpen1Site(t *testing.T) {
+	t.Skip("ur.io has no /open, file card or editor yet: its page Worker answers no files operation (sdk/js/sidecarworker), " +
+		"and no page of the member's app shows a file")
+}
+
 // OPEN-2: Dana finds a file by words, taps one her agent mentions, and lists a folder in the laptop's app.
 func TestE2eUserOpen2(t *testing.T) {
 	withUserOpenDesk(t, "OPEN-2", &userParDeskArgs{Who: "dana-open-2", Models: userOpenModels("desk")}, func(ctx context.Context, t testing.TB, desk *userParDesk) {
@@ -399,7 +405,9 @@ func (self *userToolDesk) fileLines(from int) []string {
 // OPEN-3: at a terminal the editor is the one Dana names, else her system's, else ur's own, and never vi. Her two agents
 // go on while it has the terminal.
 func TestE2eUserOpen3(t *testing.T) {
-	withUserOpenDesk(t, "OPEN-3", &userParDeskArgs{Who: "dana-open-3", Models: userOpenModels("lead", "hand")}, func(ctx context.Context, t testing.TB, desk *userParDesk) {
+	// the agent of a weak harness alone has the ur tool, whose open is an agent's own (DESIGN-COMPUTE §42.7)
+	models := append(userOpenModels("lead", "hand"), userParDeskModel("aide", sidecar.HarnessStrengthWeak))
+	withUserOpenDesk(t, "OPEN-3", &userParDeskArgs{Who: "dana-open-3", Models: models}, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		const (
 			keep   = "Keep my list for today."
 			hire   = "Compare both price lists, and have a helper add them up."
@@ -506,19 +514,29 @@ func TestE2eUserOpen3(t *testing.T) {
 		lead.awaitFiles(t, 0, "Opened notes/123.md", saved)
 		window.leave(ctx, t)
 
-		// An agent's `ur open` shows it cards and starts nobody's editor.
-		const look = "Open my list for me."
+		// An agent's own `ur open` finds the file, and opens it for nobody.
+		const (
+			look  = "Jot down the plumber's number, and open the note for me."
+			jot   = "notes/plumber.md"
+			found = "It is in " + jot + ". Only you can open it."
+		)
+		aide := desk.laptop.open(ctx, t, "dana-aide", userParDeskModelName("aide"))
 		desk.script(t,
-			lead.told(look, userBot12Does(userParPlan(t, "look-plan", "Point her to the list"))),
-			lead.after("look-plan", userBot12Does(userParBash("look", "VISUAL="+editors.path(userOpenVisual)+" ur open "+userOpenPath, ""))),
-			lead.after("look", userBot12Said("It is notes/123.md. Only you can open it.")))
-		before, shown := len(editors.all(t)), len(lead.feed.shown())
-		from = lead.prompt(t, look)
-		looked := userParCallOf(t, lead.settled(t, from), from, "look")
-		t.Logf("the agent's own ur open answered %.300q, failed %t", looked.text, looked.failed)
-		if lines := userOpenLinesOf(lead.feed.shown(), shown); len(editors.all(t)) != before || len(lines) != 0 {
-			t.Errorf("an agent's ur open started %d editors and the session shows %q", len(editors.all(t))-before, lines)
+			aide.prompted(look, userBot9Call(t, "jot", "write", map[string]any{"path": jot, "content": "The plumber: 555 0142\n"})),
+			aide.after("jot", userBot12Does(userBot9Call(t, "look", "ur", map[string]any{"command": "open " + jot}))),
+			aide.after("look", userBot12Said(found)))
+		before := len(editors.all(t))
+		linked, _ := desk.filesOfPerson(ctx, t, desk.laptop.writer)
+		from = aide.prompt(t, look)
+		if looked := userParCallOf(t, aide.settled(t, from), from, "look"); looked.failed || !strings.Contains(looked.text, jot) {
+			t.Errorf("the agent's own ur open answered %.300q, failed %t", looked.text, looked.failed)
 		}
+		links, _ := desk.filesOfPerson(ctx, t, desk.laptop.writer)
+		if lines := userOpenLinesOf(aide.feed.shown(), from); len(editors.all(t)) != before || len(lines) != 0 || len(links) != len(linked) {
+			t.Errorf("an agent's ur open started %d editors, its session shows %q, and the vault holds %d more opened files",
+				len(editors.all(t))-before, lines, len(links)-len(linked))
+		}
+		aide.finish(t)
 
 		// 2. $EDITOR alone, then neither, with the system's default on PATH.
 		for _, c := range []struct {
@@ -554,7 +572,8 @@ func TestE2eUserOpen3(t *testing.T) {
 		window.leave(ctx, t)
 
 		// 3. An editor that returns at once saved nothing, and ur says why that may be.
-		window, before, shown = console(editors, "VISUAL="+editors.path(userOpenHasty)), len(editors.all(t)), len(lead.feed.shown())
+		shown := len(lead.feed.shown())
+		window, before = console(editors, "VISUAL="+editors.path(userOpenHasty)), len(editors.all(t))
 		card(window)
 		window.press(t, userPar12Enter)
 		back(window, "Your editor returned at once: a graphical one needs to wait, as `code --wait` does")
@@ -1117,7 +1136,7 @@ func TestE2eUserOpen6(t *testing.T) {
 	withUserParStack(t, "dana-open-6", func(t testing.TB, ctx context.Context, stack *userParStack) {
 		notes := newOpen6Notes(ctx, t, stack)
 		version := notes.write(ctx, t, open6Path, open6Text)
-		notes.awaitReader(ctx, t, "phone", stack.phone.app.Core())
+		notes.awaitReader(ctx, t, stack, "phone", stack.phone.app.Core())
 		address := notes.address(open6Path)
 		laptop, phone := &open6Files{device: "laptop", app: stack.desk}, &open6Files{device: "phone", app: stack.phone.app}
 
@@ -1212,7 +1231,7 @@ func TestE2eUserOpen6(t *testing.T) {
 		defer third.close(t)
 		userFindAdmitPhone(ctx, t, stack.laptop, third.app)
 		thirdRecord := userBot5ApprovalReplica(ctx, t, third.app, stack.laptop, stack.vaultId)
-		notes.awaitReader(ctx, t, "tablet", third.app.Core())
+		notes.awaitReader(ctx, t, stack, "tablet", third.app.Core())
 		tablet := openOpen6Screen(t, "tablet", third, nil)
 		if cards, err := (&open6Files{device: "tablet", app: third.app}).cards(t, sidecar.FileOpenArgs{Path: address}); err != nil || len(cards.Cards) != 1 ||
 			!slices.Equal(cards.Cards[0].DraftIds, []string{second.Id}) {
@@ -1995,7 +2014,7 @@ func TestE2eUserOpen10(t *testing.T) {
 		notes := newOpen6Notes(ctx, t, stack)
 		version := notes.write(ctx, t, open6Path, open10Text)
 		phoneCore := stack.phone.app.Core()
-		notes.awaitReader(ctx, t, "phone", phoneCore)
+		notes.awaitReader(ctx, t, stack, "phone", phoneCore)
 		address := notes.address(open6Path)
 		record := &open10Record{stack: stack, notes: notes, seen: map[sidecar.Id]bool{}}
 		lines := &open10Lines{lines: map[string][]string{}}

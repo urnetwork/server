@@ -512,8 +512,10 @@ func (self *userReviewCalendar) Now() time.Time {
 	return time.Now().Add(time.Duration(self.offset.Load()))
 }
 
+// Moves the clock to at, by the monotonic reading that at may carry and by its date: the two drift apart, and a
+// deadline that is reached by one alone still reads as ahead to whoever compares by the other.
 func (self *userReviewCalendar) advanceTo(at time.Time) {
-	self.offset.Store(int64(time.Until(at)))
+	self.offset.Store(int64(max(time.Until(at), time.Until(at.Round(0)))))
 }
 
 // Ordinary short timers still follow elapsed time on the local host.
@@ -540,7 +542,7 @@ func (self *userReviewCalendar) expire(ctx context.Context, t testing.TB, at tim
 		pending, added := self.long.WatchTimers()
 		for _, deadline := range pending {
 			if deadline.Equal(at) {
-				self.advanceTo(at)
+				self.advanceTo(deadline)
 				self.long.AdvanceTo(at)
 				return
 			}
