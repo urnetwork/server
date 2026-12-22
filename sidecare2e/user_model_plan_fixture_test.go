@@ -9,6 +9,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -821,6 +822,35 @@ func (self *userPlanDevice) modelCalls(t testing.TB, ctx context.Context, vault 
 		calls = append(calls, body)
 	}
 	return calls
+}
+
+// For a failure: which entries self has read, by writer and kind, and what the writers' logs say of a gap. It names no
+// content.
+func (self *userPlanDevice) recorded(vault sidecar.Id, writers ...*userPlanDevice) string {
+	record, err := self.Sidecar().Record()
+	if err != nil {
+		return err.Error()
+	}
+	names := map[string]string{}
+	var gaps strings.Builder
+	for _, writer := range writers {
+		names[string(writer.Sidecar().Identity().SidecarId.Bytes())] = writer.Name
+		for _, line := range self.world.T3().Net().Capture().Bodies(sidecartest.PrivacyClassLog, userPlanLogSource(writer.Name)) {
+			if bytes.Contains(line, []byte("did not record")) || bytes.Contains(line, []byte("[record]")) {
+				fmt.Fprintf(&gaps, "\n%s: %s", writer.Name, line)
+			}
+		}
+	}
+	counts := map[string]int{}
+	for _, entry := range record.Reader().Entries(vault) {
+		if entry.Header == nil || entry.Header.Header == nil {
+			counts["an entry with no header"]++
+			continue
+		}
+		writer := string(entry.Header.Header.GetWriterSidecarId())
+		counts[fmt.Sprintf("%s's %s (%s)", cmp.Or(names[writer], "another device"), entry.Kind(), entry.State)]++
+	}
+	return fmt.Sprintf("It read %v; the logs say:%s", counts, gaps.String())
 }
 
 // The Responses requests a company took, with no other operation among them.
