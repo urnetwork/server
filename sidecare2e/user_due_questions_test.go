@@ -186,7 +186,8 @@ func openDue26Desk(ctx context.Context, t testing.TB, laptop *sidecart3.T3Device
 	if err != nil {
 		t.Fatal(err)
 	}
-	methods := append(sidecar.HarnessDaemonMethods(), sidecar.DaemonGitMethods(&sidecar.DaemonGitBackends{
+	// The daemon's own methods, which know its networks and so who is the person.
+	methods := append(daemon.HarnessMethods(), sidecar.DaemonGitMethods(&sidecar.DaemonGitBackends{
 		Network: func(*sidecar.DaemonCall, string) (sidecar.DaemonGitNetwork, error) { return core, nil },
 	})...)
 	methods = append(methods, sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx})...)

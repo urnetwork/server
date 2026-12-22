@@ -10,17 +10,21 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 )
 
 type due6Hold struct {
+	// How long a case waits for a read to reach the store or to be given up.
+	wait      time.Duration
 	stateLock sync.Mutex
 	repoReads map[string]*due6HeldRead
 }
 
 // The reads of one repo.
 type due6HeldRead struct {
+	wait        time.Duration
 	askedOnce   sync.Once
 	asked       chan struct{}
 	releaseOnce sync.Once
@@ -33,8 +37,9 @@ type due6HeldRead struct {
 func (self *due6Hold) repo(repoId sidecar.Id) *due6HeldRead {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	read := &due6HeldRead{asked: make(chan struct{}), released: make(chan struct{}), dropped: make(chan struct{})}
-	self.repoReads["/evs/v1/repos/"+repoId.String()+"/"] = read
+	read := &due6HeldRead{wait: self.wait, asked: make(chan struct{}), released: make(chan struct{}), dropped: make(chan struct{})}
+	// a repo's path names it by its hex alone
+	self.repoReads["/evs/v1/repos/"+strings.ReplaceAll(repoId.String(), "-", "")+"/"] = read
 	return read
 }
 
@@ -79,6 +84,8 @@ func (self *due6HeldRead) release() { self.releaseOnce.Do(func() { close(self.re
 // Waits until a read of the repo is open at the store.
 func (self *due6HeldRead) awaitAsked(ctx context.Context, t testing.TB) {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, self.wait)
+	defer cancel()
 	select {
 	case <-self.asked:
 	case <-ctx.Done():
@@ -89,6 +96,8 @@ func (self *due6HeldRead) awaitAsked(ctx context.Context, t testing.TB) {
 // Waits until the reader gave its read up.
 func (self *due6HeldRead) awaitDropped(ctx context.Context, t testing.TB) {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, self.wait)
+	defer cancel()
 	select {
 	case <-self.dropped:
 	case <-ctx.Done():

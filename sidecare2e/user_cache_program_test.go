@@ -83,7 +83,7 @@ func runUserCache14(t *testing.T) {
 	var notes sidecar.Id
 	runCacheStackCase(t, settings, cache14Respond(func() sidecar.Id { return notes }), func(ctx context.Context, world *cacheStackWorld) {
 		t := world.t
-		callers, _ := world.addDana(ctx, "dana-daily-digest", 1)
+		callers, records := world.addDana(ctx, "dana-daily-digest", 1)
 		dana := callers[0]
 		running := dana.device.Sidecar()
 		userDirectDisclosureView(t, ctx, running, 2, 0)
@@ -117,8 +117,17 @@ func runUserCache14(t *testing.T) {
 		if _, err := programs.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 			t.Fatalf("make the digest from its template: %v", err)
 		}
+		// each version is Dana's once her vault holds it
+		push := func() {
+			t.Helper()
+			if err := records[0].Flush(ctx); err != nil {
+				t.Fatalf("push the digest's version: %v", err)
+			}
+		}
+		push()
 		// a program from a file starts untrusted, until Dana has read its text
 		cli.confirm(t, ctx, fmt.Sprintf("Trust program %s?", program.Id), "program", "trust", program.Id.String())
+		push()
 
 		days := []*cache14Day{}
 		run := func(agenda string, start func(day *cache14Day) (string, error)) {
@@ -178,6 +187,7 @@ func runUserCache14(t *testing.T) {
 		if _, err := programs.Put(ctx, &sidecar.ProgramPutArgs{Program: &updated, Replaces: &version.EntryId, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 			t.Fatalf("take the template's update: %v", err)
 		}
+		push()
 		run("the finale at three", byTerminal)
 
 		checkCache14Heads(t, days)

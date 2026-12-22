@@ -47,6 +47,7 @@ func TestE2eUserPay3Agents(t *testing.T) {
 		if err := core.SetInferLocalEngine(model); err != nil {
 			t.Fatal(err)
 		}
+		computeledger.RegisterComputeSpendableService("pay3-agents", computeLedgerStripeBuyer{networkId: devices.networkId})
 		// An enclave's hourly rate gives the balance its hour of grace.
 		const hourly = computeLedgerCredit / 4
 		computeledger.RegisterComputeEnclaveRates(pay3WalletGraceRates{networkId: devices.networkId, hourly: hourly})

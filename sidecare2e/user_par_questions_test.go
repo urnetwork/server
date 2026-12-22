@@ -183,7 +183,7 @@ func (self *userParNotes) testWorkingOn(t testing.TB) {
 	for _, name := range []string{"2.2", "2.3", "2.4"} {
 		links = append(links, userParEdit("link-"+name, "notes/"+name+".md", "(old/install.md)", "(docs/install.md)"))
 	}
-	script := self.desk.script(t,
+	script := self.desk.planned(t,
 		self.prompted(prompt, release.call(t, "ask-release")),
 		self.after("ask-release", &computetest.ScriptedTurn{Stall: stalls[0], ToolCalls: links}),
 		self.after("link-2.4", &computetest.ScriptedTurn{Stall: stalls[1], ToolCalls: []*computetest.ScriptedToolCall{userParRead("read-2.4", "notes/2.4.md")}}),
@@ -234,6 +234,7 @@ func (self *userParNotes) testWorkingOn(t testing.TB) {
 		self.after("ask-headings", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{changelog.call(t, "ask-fourth")}}),
 		self.after("ask-fourth", &computetest.ScriptedTurn{Text: []string{"The links work and 2.4 is rewritten. I wait on your answer about the headings."}}),
 	)
+	self.desk.leaves(t, self.userParAgent, ".", "notes")
 	stalls[2].Release()
 	self.awaitStall(self.ctx, t, stalls[3])
 	if withdrawn := awaitUserParAnswer(t, self.phoneFeed, taken); withdrawn.Source != sidecar.HarnessQuestionWithdrawn || withdrawn.Why != why {

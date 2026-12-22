@@ -25,7 +25,6 @@ import (
 
 	"github.com/urnetwork/server/core"
 	"github.com/urnetwork/server/sidecarhost"
-	"github.com/urnetwork/server/sidecart3"
 )
 
 // The broker's settle route through the caller's own authenticated client, which exists only once its router does.
@@ -277,27 +276,5 @@ func (self *directComputeWorld) awaitStalled(ctx context.Context, stalls []*comp
 		case <-ctx.Done():
 			self.t.Fatalf("only %d of %d calls reached the provider: %v", index, len(stalls), ctx.Err())
 		}
-	}
-}
-
-// The device's charges by operation, every page read.
-func (self *computeLedgerWorld) chargesByOperation(ctx context.Context, device *sidecart3.T3Device) map[sidecar.Id]*sidecar.ComputeChargeRow {
-	self.t.Helper()
-	charges := map[sidecar.Id]*sidecar.ComputeChargeRow{}
-	for cursor := ""; ; {
-		page, err := self.client(device).Charges(ctx, cursor)
-		if err != nil {
-			self.t.Fatal(err)
-		}
-		for _, row := range page.Charges {
-			if _, repeated := charges[row.Charge.ChargeId]; repeated {
-				self.t.Fatalf("the operation %s was charged twice", row.Charge.ChargeId)
-			}
-			charges[row.Charge.ChargeId] = row.Charge
-		}
-		if page.NextCursor == "" {
-			return charges
-		}
-		cursor = page.NextCursor
 	}
 }

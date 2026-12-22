@@ -35,7 +35,7 @@ func testUserParKeysStore(ctx context.Context, t testing.TB, desk *userParDesk, 
 	versions := desk.versions(ctx, t, repoId, "a.txt", "b.txt", "c.txt", "d.txt")
 	agent := desk.laptop.open(ctx, t, "dana-notes", model)
 	turn := func(prompt string, calls []*computetest.ScriptedToolCall, answer string) *userParScript {
-		return desk.script(t,
+		return desk.planned(t,
 			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: prompt}, ToolCalls: calls},
 			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, ToolCallId: calls[len(calls)-1].Id}, Text: []string{answer}})
 	}
@@ -198,7 +198,7 @@ func testUserParKeysSeeded(ctx context.Context, t testing.TB, desk *userParDesk,
 		calls, wants[id] = append(calls, userParEvsRead(id, repoId, path)), texts[path]
 	}
 	const prompt = "Work through the drawn notes."
-	script := desk.script(t,
+	script := desk.planned(t,
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: prompt}, ToolCalls: calls},
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, ToolCallId: ids[callCount-1]}, Text: []string{"The drawn notes are done."}})
 	from := agent.prompt(t, prompt)
@@ -235,7 +235,7 @@ func testUserParKeysEnclave(ctx context.Context, t testing.TB, desk *userParDesk
 		"main.go":  "package main\n\nfunc main() { println(\"" + desk.canary("build1 says hello") + "\") }\n",
 		"notes.md": desk.canary("what build1 is for") + "\n",
 	}
-	desk.build.clone(ctx, t, desk.repo(ctx, t, pathTexts), desk.build.container.root)
+	desk.build.clone(ctx, t, desk.build.source(ctx, t, pathTexts), desk.build.container.root)
 	agent := desk.build.open(ctx, t, "dana-build1", model)
 	read := func(id, path string) *computetest.ScriptedToolCall {
 		return &computetest.ScriptedToolCall{Id: id, Name: "read", Arguments: fmt.Sprintf(`{"path":%q}`, path)}
@@ -243,7 +243,7 @@ func testUserParKeysEnclave(ctx context.Context, t testing.TB, desk *userParDesk
 
 	// Step 3. A command that only reads runs beside the reads, and one that builds holds the next back.
 	const checkPrompt, checkAnswer = "Look the repo over, then build and vet it.", "It builds, and vet is quiet."
-	check := desk.script(t,
+	check := desk.planned(t,
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: checkPrompt},
 			ToolCalls: []*computetest.ScriptedToolCall{userParBash("status", "git status", ""), read("read-main", "main.go"), read("read-mod", "go.mod")}},
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, ToolCallId: "read-mod"},
@@ -280,10 +280,11 @@ func testUserParKeysEnclave(ctx context.Context, t testing.TB, desk *userParDesk
 
 	// Step 4. The command names the one file it writes, so only the read of that file waits for it.
 	const copyPrompt, copyAnswer = "Copy the notes and read the copy.", "The copy says the same."
-	copied := desk.script(t,
+	copied := desk.planned(t,
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: copyPrompt},
 			ToolCalls: []*computetest.ScriptedToolCall{read("read-notes", "notes.md"), userParBash("copy", "cat notes.md > copy.md", ""), read("read-copy", "copy.md")}},
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, ToolCallId: "read-copy"}, Text: []string{copyAnswer}})
+	desk.leaves(t, agent, ".", "copy.md")
 	cat := container.hold(t, "cat notes.md")
 	from = agent.prompt(t, copyPrompt)
 	cat.await(ctx, t)

@@ -1,8 +1,9 @@
 # The tools the CI gate, mutation, properties and dead-code templates pin (user_tmpl_ci_world_test.go), under the
 # name each is called by. A tool reads the repository it runs in and its own settings file, writes its own report where
 # it writes it, and ends with the code it documents. What only the real tool could work out of the code, such as a test
-# that waits on a timer or a mutant no test sees, a comment on that line says.
-import difflib, glob, importlib.util, json, os, re, subprocess, sys, tomllib
+# that waits on a timer or a mutant no test sees, a comment on that line says. A worker that runs a suite more than once
+# says which run it is in UR_RUN, and sets UR_COLD for the one with no cache.
+import difflib, glob, importlib.util, json, os, random, re, subprocess, sys, tomllib, types
 from xml.sax.saxutils import quoteattr
 
 NAME, ARGS = sys.argv[1], sys.argv[2:]
@@ -53,10 +54,64 @@ def junit(name, suite, cases):
     write(name, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites><testsuite name=%s tests=\"%d\">%s</testsuite></testsuites>\n" % (quoteattr(suite), len(cases), body))
 
 
+def fails_now(line):
+    late, cold = re.search(r"// fails run (\d+) of 5", line), "// needs a warm cache" in line
+    return late and os.environ.get("UR_RUN", "1") == late[1] or cold and os.environ.get("UR_COLD") == "1"
+
+
+def hypothesis(shown):
+    # @given, @example, assume and lists of text: 100 drawn inputs, the same ones each time, the first and the 51st
+    # empty as that library likes to try, then the first that fails, with every example run before them
+    class Unsatisfied(Exception):
+        pass
+
+    def assume(condition):
+        if not condition:
+            raise Unsatisfied()
+        return True
+
+    def example(value):
+        def mark(test):
+            test.examples = [value, *getattr(test, "examples", [])]
+            return test
+        return mark
+
+    def given(strategy):
+        def mark(test):
+            def run():
+                counts = {"passing": 0, "failing": 0, "invalid": 0}
+                try:
+                    for kind, value in [("explicit", value) for value in getattr(run, "examples", getattr(test, "examples", []))] + [("generated", strategy(index)) for index in range(100)]:
+                        try:
+                            test(value)
+                            counts["passing"] += kind == "generated"
+                        except Unsatisfied:
+                            counts["invalid"] += kind == "generated"
+                        except AssertionError:
+                            counts["failing"] += kind == "generated"
+                            print("Falsifying %s example: %s(%r)" % (kind, test.__name__, value))
+                            raise
+                finally:
+                    shown.append("%s:\n  - during generate phase (0.05 seconds):\n    - %d passing examples, %d failing examples, %d invalid examples" % (test.__name__, counts["passing"], counts["failing"], counts["invalid"]))
+            return run
+        return mark
+
+    def text(index):
+        draw = random.Random(index)
+        return "".join(draw.choice("ab,%") for _ in range(draw.randrange(4)))
+
+    module, strategies = types.ModuleType("hypothesis"), types.ModuleType("hypothesis.strategies")
+    strategies.text = lambda: text
+    strategies.lists = lambda inner: lambda index: [] if index % 50 == 0 else [inner(index * 7 + place) for place in range(1 + index % 3)]
+    module.assume, module.example, module.given, module.strategies = assume, example, given, strategies
+    sys.modules.update({"hypothesis": module, "hypothesis.strategies": strategies})
+
+
 def pytest(args):
     sys.path.insert(0, os.getcwd())
     sys.dont_write_bytecode = True
-    cases = []
+    cases, shown = [], []
+    hypothesis(shown)
     for name in sorted(glob.glob("tests/test_*.py")):
         spec = importlib.util.spec_from_file_location(os.path.basename(name)[:-3], name)
         module = importlib.util.module_from_spec(spec)
@@ -71,6 +126,8 @@ def pytest(args):
     for word in args:
         if word.startswith("--junitxml="):
             junit(word.partition("=")[2], "pytest", cases)
+    if "--hypothesis-show-statistics" in args:
+        print("\n".join(shown))
     if not cases:
         print("no tests ran in 0.01s")
         return 5
@@ -109,7 +166,7 @@ def nextest():
             fails = int(fails[1]) if fails else 0
             for attempt in range(1, min(fails, retries) + 1):
                 print("   TRY %d FAIL [   0.010s] engine %s" % (attempt, test[1]))
-            if fails > retries:
+            if fails > retries or fails_now(line):
                 cases.append((test[1], ["failure"])); failed += 1
             elif fails and settings.get("flaky-result", "pass") == "fail":
                 print("  FLAKY-FL %d/%d [   0.010s] engine %s" % (fails + 1, retries + 1, test[1]))
@@ -164,16 +221,19 @@ def gremlins():
         with open(".gremlins.yaml", encoding="utf-8") as file:
             settings = file.read()
     efficacy = re.search(r"^\s*efficacy: (\d+)", settings, re.M)
+    killers = {(name, int(number)) for _, text in sources("_test.go") for line in text for name, number in re.findall(r"// kills (\S+):(\d+)", line)}
     files, counts = [], {"KILLED": 0, "LIVED": 0, "NOT COVERED": 0}
     print("Starting...\nGathering coverage... done in 1.2s")
     for name, text in sources(".go"):
         mutations = []
         for number, line in enumerate(text, 1):
-            mutant = re.search(r"// mutant: (\w+) (KILLED|LIVED|NOT COVERED)$", line)
+            mutant = re.search(r"// mutant: (\w+) (KILLED|LIVED|NOT COVERED)( equivalent)?$", line)
             if mutant and (lines is None or (name, number) in lines):
-                counts[mutant[2]] += 1
-                print("%12s %s at %s:%d:4" % (mutant[2], mutant[1], name, number))
-                mutations.append({"type": mutant[1], "status": mutant[2], "line": number, "column": 4})
+                # no test can see an equivalent one
+                status = "KILLED" if (name, number) in killers and mutant[2] == "LIVED" and not mutant[3] else mutant[2]
+                counts[status] += 1
+                print("%12s %s at %s:%d:4" % (status, mutant[1], name, number))
+                mutations.append({"type": mutant[1], "status": status, "line": number, "column": 4})
         if mutations:
             files.append({"file_name": name, "mutations": mutations})
     tested = counts["KILLED"] + counts["LIVED"]
@@ -189,18 +249,38 @@ def gremlins():
 
 
 def go_test():
+    # a line a mutant changed says so, and fails the tests that see it unless it changed nothing; a crash that needs its
+    # moment comes in every third run
+    code = {(name, number): line for name, lines in sources(".go") if not name.endswith("_test.go") for number, line in enumerate(lines, 1)}
     status = 0
     for name, lines in sources("_test.go"):
-        package = "api.example/" + (os.path.dirname(name) or ".")
+        package, failed = "api.example/" + (os.path.dirname(name) or "."), False
         for line in lines:
-            test = re.match(r"func (Test\w+)\(", line)
+            test = re.match(r"func ((?:Test|Fuzz)\w+)\(", line)
             if test:
-                action = "fail" if "// fails" in line else "pass"
-                status = status or int(action == "fail")
+                seen = [code.get((file, int(number)), "") for file, number in re.findall(r"// kills (\S+):(\d+)", line)]
+                crash = any("// crashes %s 1 in 3" % test[1] in other for other in code.values()) and int(os.environ.get("UR_RUN", "1")) % 3 == 1
+                fails = "// fails" in line and "// fails run" not in line or fails_now(line) or crash or any(other.endswith("// mutated") for other in seen)
+                failed = failed or fails
                 print(json.dumps({"Action": "run", "Package": package, "Test": test[1]}))
-                print(json.dumps({"Action": action, "Package": package, "Test": test[1], "Elapsed": 0.01}))
-        print(json.dumps({"Action": "fail" if status else "pass", "Package": package, "Elapsed": 0.02}))
+                print(json.dumps({"Action": "fail" if fails else "pass", "Package": package, "Test": test[1], "Elapsed": 0.01}))
+        print(json.dumps({"Action": "fail" if failed else "pass", "Package": package, "Elapsed": 0.02}))
+        status = status or int(failed)
     return status
+
+
+def go_fuzz():
+    # its coverage stops growing in the sixth minute; each time it finds the crash it keeps the input, and is started again
+    target, minutes = re.fullmatch(r"\^(\w+)\$", option("-fuzz")), re.fullmatch(r"(\d+)m", option("-fuzztime"))
+    if not target or not minutes:
+        sys.exit("go test -fuzz has no end without -fuzztime")
+    crash = [re.search(r"// crashes %s 1 in 3, (\d+) hits" % target[1], line) for _, lines in sources(".go") for line in lines]
+    for hit in range(sum(int(found[1]) for found in crash if found)):
+        print("    Failing input written to testdata/fuzz/%s/%016x" % (target[1], hit + 1))
+    for minute in range(int(minutes[1]) + 1):
+        grown = min(minute, 6)
+        print("fuzz: elapsed: %dm0s, execs: %d (1353/sec), new interesting: %d (total: %d)" % (minute, minute * 81180, grown, 41 + grown))
+    return 1 if any(crash) else 0
 
 
 def go_fix():
@@ -220,6 +300,8 @@ def go_fix():
 def go():
     if ARGS[:2] == ["test", "-json"]:
         return go_test()
+    if ARGS[:1] == ["test"] and option("-fuzz"):
+        return go_fuzz()
     if ARGS[:2] == ["fix", "-diff"]:
         return go_fix()
     sys.exit("go %s: unknown command" % " ".join(ARGS))

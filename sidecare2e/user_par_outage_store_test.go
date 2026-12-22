@@ -127,10 +127,11 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 	run := newUserVariantRun(t, "PAR-15", userVariantStore)
 	const name = "keeper"
 	modelName := userParDeskModelName(name)
-	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthWeak)}})
+	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	parDeskExplain(t, model)
 	sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
@@ -189,7 +190,7 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 		// with the NAS off it reads the plan, moves it twice, the second on the first, and ends
 		store.away(ctx, t)
 		second, answer := privacy.Capture.CanaryText("Move the rehearsal to Tuesday."), privacy.Capture.CanaryText("It waits for the NAS.")
-		desk.script(t, agent.prompted(second, userParEvsRead("cached", repoId, par15StorePath)),
+		desk.planned(t, agent.prompted(second, userParEvsRead("cached", repoId, par15StorePath)),
 			agent.after("cached", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{userParEvsWrite("move", repoId, par15StorePath, tuesday, 1)}}),
 			agent.after("move", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{userParEvsRead("moved", repoId, par15StorePath)}}),
 			agent.after("moved", &computetest.ScriptedTurn{Text: []string{answer}}))
@@ -209,7 +210,7 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 			t.Fatalf("with the NAS off the storage shows %+v", status)
 		}
 		third := privacy.Capture.CanaryText("No, to Wednesday.")
-		desk.script(t, agent.prompted(third, userParEvsCall("again", sidecar.HarnessToolEvsWrite, repoId, par15StorePath,
+		desk.planned(t, agent.prompted(third, userParEvsCall("again", sidecar.HarnessToolEvsWrite, repoId, par15StorePath,
 			fmt.Sprintf(`,"content":%q,"base_version":0,"base_queue_id":%q`, wednesday, queued.QueueId))),
 			agent.after("again", &computetest.ScriptedTurn{Text: []string{answer}}))
 		from = agent.prompt(t, third)

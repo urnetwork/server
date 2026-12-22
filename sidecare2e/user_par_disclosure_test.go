@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -46,6 +47,8 @@ func userParRelease(t testing.TB, disclosures ...string) func(settings *sidecar.
 // why.
 func TestE2eUserPar1Disclosure(t *testing.T) {
 	const model = "asking"
+	// the recorded session answers over its hooks, as a live run that passed at a commit would
+	sidecar.OpenAttachedReleaseForTest(t, strings.Repeat("5e", 20), sidecar.AttachedReleasePathForTest{Binary: "claude", Version: "2.1.334", Path: "hook"})
 	args := &userParDeskArgs{Who: "cleo", Calendar: true, Device: userParRelease(t, userParHarnessNotice),
 		// Cleo's agents and her sessions make their repos in one minute here, over her plan's rate
 		World: func(settings *WorldSettings) {
@@ -67,7 +70,7 @@ func TestE2eUserPar1Disclosure(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		script := desk.script(t,
+		script := desk.planned(t,
 			agent.prompted(prompt, &computetest.ScriptedToolCall{Id: "session", Name: "harness_run", Arguments: string(task)},
 				userParEvsRead("setup", repoId, path)),
 			agent.after("setup", &computetest.ScriptedTurn{Text: []string{"It waits on you to read the notice."}}))
@@ -125,6 +128,15 @@ func (self *userParDesk) offerSession(ctx context.Context, t testing.TB) (*sidec
 	if err := session.Offer(ctx); err != nil {
 		t.Fatalf("offer the session: %v", err)
 	}
+	awaitPassiveVaultT3(t, ctx, "the laptop to list the session", func(ctx context.Context) (bool, error) {
+		listing, err := self.laptop.core.InferModels(ctx, &sidecar.InferModelsFilter{Harness: true}, nil)
+		if err != nil {
+			return false, err
+		}
+		return slices.ContainsFunc(listing.Entries, func(entry *sidecar.InferModelsEntry) bool {
+			return entry.Provider == userParHarnessNotice && entry.Unavailable == ""
+		}), nil
+	})
 	return host, registration.InboxRepoId, func() {
 		if err := session.Close(ctx); err != nil {
 			t.Errorf("withdraw the session: %v", err)

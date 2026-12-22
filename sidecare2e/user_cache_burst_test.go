@@ -5,6 +5,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -154,17 +156,20 @@ func TestE2eUserCache9Direct(t *testing.T) {
 	model := &userCacheFormsModel{id: "fixture-responses", family: "synthetic-r", api: sidecar.InferApiResponses,
 		cache: userCacheFormsMarked(map[time.Duration]int64{userCache9Cap: 125, 12 * time.Hour: 250})}
 	model.cache.RoutingKey = protocol.InferCatalogCacheRoutingKey_INFER_CATALOG_CACHE_ROUTING_KEY_PROMPT_CACHE_KEY
-	launched := false
+	// the turns the run that launches a child still has before its answer: it launches, then waits
+	var launching atomic.Int64
 	respond := func(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn {
 		answer := &computetest.FakeInferenceTurn{Deltas: []string{"4"}, Usage: &computetest.FakeInferenceUsage{OutputTokens: 16}}
-		if launched {
-			launched = false
-			answer.Deltas = nil
-			answer.ToolCalls = []*computetest.ScriptedToolCall{
-				{Id: "launch-1", Name: sidecar.HarnessToolAgentLaunch, Arguments: fmt.Sprintf(`{"name":"left-grader","model":%q,"instructions":%q}`, model.name(), userCache9Brief)},
-				{Id: "wait-1", Name: sidecar.HarnessToolAgentWait, Arguments: `{"agent":"left-grader"}`},
-			}
+		isChild := bytes.Contains(call.Body, []byte(userCache9Brief)) && !bytes.Contains(call.Body, []byte("launch-1"))
+		if isChild || launching.Load() == 0 {
+			return answer
 		}
+		launch := &computetest.ScriptedToolCall{Id: "launch-1", Name: sidecar.HarnessToolAgentLaunch,
+			Arguments: fmt.Sprintf(`{"name":"left-grader","model":%q,"instructions":%q}`, model.name(), userCache9Brief)}
+		if launching.Add(-1) == 0 {
+			launch = &computetest.ScriptedToolCall{Id: "wait-1", Name: sidecar.HarnessToolAgentWait, Arguments: `{"agent":"left-grader"}`}
+		}
+		answer.Deltas, answer.ToolCalls = nil, []*computetest.ScriptedToolCall{launch}
 		return answer
 	}
 	options := userCacheFormsOptions([]*userCacheFormsModel{model}, respond)
@@ -193,7 +198,7 @@ func TestE2eUserCache9Direct(t *testing.T) {
 		if !filepath.IsAbs(executable) {
 			t.Fatal("the journey needs the ur binary: an absolute UR_START3_CLI")
 		}
-		cli := newUserModelPolicyCli(t, ctx, executable, running, sidecar.HarnessDaemonMethods()...)
+		cli := newUserModelPolicyCli(t, ctx, executable, running, userCacheFormsHarnessMethods(running)...)
 		cli.registerUserCache9(t, sidecar.ProgramDaemonMethods(cli.daemon)...)
 		app := openUserCache9App(t, cli)
 		dana.harness.SetHost(userModelTerminalWorkspace(t.TempDir()))
@@ -211,7 +216,9 @@ func TestE2eUserCache9Direct(t *testing.T) {
 			if 0 < run {
 				world.clock.Advance(30 * time.Second)
 			}
-			launched = run == userCache9Parent
+			if run == userCache9Parent {
+				launching.Store(2)
+			}
 			if run == 1 {
 				suite.runFromTerminal(ctx, t)
 			} else {
@@ -222,7 +229,8 @@ func TestE2eUserCache9Direct(t *testing.T) {
 		world.clock.Advance(userCache9Late)
 		suite.run(ctx, t)
 		calls := world.provider.Calls()
-		if len(calls) != userCache9Runs+1+2 || len(world.provider.Refusals()) != 0 {
+		// seven runs, and in the third the wait, the answer and the child's own call
+		if len(calls) != userCache9Runs+1+3 || len(world.provider.Refusals()) != 0 {
 			t.Fatalf("seven runs made %d calls and the seller refused %d", len(calls), len(world.provider.Refusals()))
 		}
 		link, first := read(calls[0])

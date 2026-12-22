@@ -100,13 +100,13 @@ class UserQualificationTest(unittest.TestCase):
 
     def test_tagged_user_qualifier_affects_only_its_variant(self):
         users = user_inventory(USER_TESTS)
-        baseline = "sidecar_pending,sidecar_e2e,sidecar_localstack,sidecar_testhooks"
+        baseline = "sidecar_pending,sidecar_e2e,sidecar_localstack,sidecar_testhooks,sidecar_native_s5"
         with tempfile.TemporaryDirectory() as directory:
             schedule = Path(directory) / "scheduled-tests.txt"
             schedule.write_text(
                 "nightly stack - sidecare2e TestE2eWorldSmoke\n"
                 "nightly stack - controller TestSidecarSyncVersionsAndCore\n"
-                "user stack hosted sidecare2e TestE2eUserWeb1 tags=sidecar_native_s5\n"
+                "user stack hosted sidecare2e TestE2eUserWeb1 tags=sidecar_native_s5,sidecar_page_console\n"
                 "user stack hosted sidecare2e TestE2eUserFind1\n", encoding="utf-8")
             with patch("run.SCHEDULED_TESTS", schedule):
                 for mode, seeds in (("smoke", ("42",)), ("nightly", ("42",)), ("full", ("42", "43", "44"))):
@@ -117,7 +117,7 @@ class UserQualificationTest(unittest.TestCase):
                         self.assertEqual(list(seeds), [phase["seed"] for phase in phases])
                         for phase in phases:
                             self.assertEqual(["TestE2eUserWeb1"], phase["required"])
-                            self.assertEqual(baseline + ",sidecar_native_s5", phase["command"][7])
+                            self.assertEqual(baseline + ",sidecar_page_console", phase["command"][7])
                         options.test = "FIND-1"
                         control = user_plan(options, "go", "example.test", users, qualified, 42)
                         self.assertTrue(control)
@@ -168,9 +168,10 @@ class UserQualificationTest(unittest.TestCase):
     def test_a_skip_or_a_failure_names_its_reason(self):
         for action, output, reason in (
                 ("skip", "    user_enclave_test.go:9: requires a cloud account\n", "skipped: requires a cloud account"),
-                ("fail", "    user_shop_test.go:15: the shop opened\n    test_util.go:1581: no reply reached the shop\n"
-                         "    user_shop_test.go:98: the shop closed cleanly\n", "failed: no reply reached the shop"),
-                ("fail", "    user_shop_test.go:15: only the last line is known\n", "failed: only the last line is known"),
+                ("fail", "    user_shop_test.go:9: the shop opened\n    user_shop_test.go:15: the order was placed\n"
+                         "    user_shop_test.go:20: no reply reached the shop\n    user_shop_test.go:98: the shop closed\n"
+                         "    user_shop_test.go:99: SIDECAR_E2E_CLOSE {}\n",
+                 "failed: the order was placed | no reply reached the shop | the shop closed"),
                 ("fail", "panic: the world did not close\n", "failed: panic: the world did not close")):
             events = [self.event("start"), self.event("run", Test=self.name),
                       *(self.event("output", Test=self.name, Output=line) for line in output.splitlines(keepends=True)),
@@ -237,6 +238,9 @@ class UserQualificationTest(unittest.TestCase):
                 once = select_tests("full", users)
                 schedule.write_text(f"{user}\n{package}\n{user}  # again\n{package}\n", encoding="utf-8")
                 self.assertEqual(once, select_tests("full", users))
+                schedule.write_text(f"{user}\n{package}\n{package} TestHostRunsAsItsBlockConfigsFormat\n", encoding="utf-8")
+                self.assertEqual(["TestHostReadyWithEverySeam", "TestHostRunsAsItsBlockConfigsFormat"],
+                                 select_tests("nightly", users)[0]["evshost"])
                 for row in (f"{user.splitlines()[1]} tags=sidecar_native_s5", package.replace("nightly", "full")):
                     schedule.write_text(f"{user}\n{package}\n{row}\n", encoding="utf-8")
                     with self.subTest(row=row), self.assertRaises(ValueError):
