@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -101,6 +102,7 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	limit(sidecar.AclComputeModelEgressAny)
 	plans.paidLot(ctx, place.networkId, directFixtureFunding)
 	terminal, app := laptop.terminal(t, ctx, executable), phone.app(t, ctx)
+	models := sdk.NewSidecarModelsForTest(t, phone.Sidecar())
 	awaitUserModel9Listed(t, ctx, laptop, phone)
 	chat := &userModel9Calls{plans: plans, terminal: terminal, laptop: laptop, phone: phone, app: app, recorded: map[string]int{}}
 	one := userModel9Paid
@@ -133,7 +135,7 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	chat.ask(t, ctx, "with nothing chosen", device, auto)
 	// Each choice for every model, on the phone.
 	for _, route := range routes {
-		setUserModel9OnPhone(t, app, userModel9Default, route.choice)
+		setUserModel9OnPhone(t, models, userModel9Default, route.choice)
 		awaitUserModel9(t, ctx, map[string]sidecar.ModelEgress{userModel9Default: route.choice}, laptop, phone)
 		chat.ask(t, ctx, "with every model by "+string(route.choice), route, route)
 	}
@@ -154,7 +156,7 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 
 	// Everything leaves by Dana's server, which goes off in the middle of an answer.
 	setUserModel9AtTerminal(t, ctx, terminal, one, from, home.choice)
-	setUserModel9OnPhone(t, app, userModel9Default, home.choice)
+	setUserModel9OnPhone(t, models, userModel9Default, home.choice)
 	chosen := map[string]sidecar.ModelEgress{userModel9Default: home.choice, one: home.choice}
 	awaitUserModel9(t, ctx, chosen, laptop, phone)
 	stall := computetest.NewScriptedStall(1)
@@ -194,20 +196,20 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	server.leaf.device.setAway(true)
 	failed("the answer the server left in", interrupted)
 	sent := chat.sent(t)
-	models, onPhone := []string{directFixtureModel}, chat.plan
+	names, onPhone := []string{directFixtureModel}, chat.plan
 	if place.withoutPlan {
 		onPhone = newUserPlanChat(t, ctx, app, phone, "phone-away-chat", directFixtureModel)
 	} else {
-		models = append(models, userPlanChatGptModel)
+		names = append(names, userPlanChatGptModel)
 	}
 	waiting := []<-chan ended{}
-	for _, model := range models {
+	for _, model := range names {
 		waiting = append(waiting, infer(model))
 	}
 	if reason := onPhone.failed(t, ctx, "And from the phone?"); !strings.Contains(reason, string(home.choice)) {
 		t.Fatalf("the phone's agent with the server off: %s", reason)
 	}
-	for i, model := range models {
+	for i, model := range names {
 		failed(model+" with the server off", waiting[i])
 	}
 	if now := chat.sent(t); now != sent {
@@ -248,7 +250,7 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 		setUserModel9AtTerminal(t, ctx, terminal, one, string(home.choice), device.choice)
 		awaitUserModel9(t, ctx, map[string]sidecar.ModelEgress{userModel9Default: home.choice, one: device.choice}, laptop, phone)
 	} else {
-		setUserModel9OnPhone(t, app, userModel9Default, device.choice)
+		setUserModel9OnPhone(t, models, userModel9Default, device.choice)
 		awaitUserModel9(t, ctx, map[string]sidecar.ModelEgress{userModel9Default: device.choice, one: home.choice}, laptop, phone)
 	}
 	sent = chat.sent(t)

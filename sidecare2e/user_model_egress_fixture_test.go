@@ -156,14 +156,14 @@ func requireUserModel9NoPlan(t testing.TB, ctx context.Context, plans *userPlanW
 	}
 }
 
-// Sets one choice in the app.
-func setUserModel9OnPhone(t testing.TB, app *sdk.Sidecar, provider string, choice sidecar.ModelEgress) {
+// Sets one choice in the phone's app, whose core runs inside it. An app that drives a daemon names its paired network.
+func setUserModel9OnPhone(t testing.TB, models *sdk.SidecarModels, provider string, choice sidecar.ModelEgress) {
 	t.Helper()
 	change, err := json.Marshal(map[string]any{"egress": map[string]string{"provider": provider, "choice": string(choice)}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := app.Models().SetSettings(string(change)); err != nil {
+	if err := models.SetSettings(string(change)); err != nil {
 		t.Fatalf("set %s to %s on the phone: %v", provider, choice, err)
 	}
 }
