@@ -315,6 +315,7 @@ user stack default sidecare2e TestE2eUserDue16
 user stack default sidecare2e TestE2eUserDue17
 user stack default sidecare2e TestE2eUserDue18
 user stack default sidecare2e TestE2eUserDue26
+user stack default sidecare2e TestE2eUserDue27
 user stack default sidecare2e TestE2eUserDue28
 user stack default sidecare2e TestE2eUserDue30
 user stack default sidecare2e TestE2eUserCache11
