@@ -187,6 +187,12 @@ func TestE2eUserOpen1(t *testing.T) {
 	})
 }
 
+// OPEN-1, step 4: the same on ur.io, in ur's editor there.
+func TestE2eUserOpen1Site(t *testing.T) {
+	t.Skip("ur.io has no /open, file card or editor yet: its page Worker answers no files operation (sdk/js/sidecarworker), " +
+		"and no page of the member's app shows a file")
+}
+
 // OPEN-2: Dana finds a file by words, taps one her agent mentions, and lists a folder in the laptop's app.
 func TestE2eUserOpen2(t *testing.T) {
 	withUserOpenDesk(t, "OPEN-2", &userParDeskArgs{Who: "dana-open-2", Models: userOpenModels("desk")}, func(ctx context.Context, t testing.TB, desk *userParDesk) {
