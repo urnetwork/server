@@ -150,6 +150,8 @@ type userGateAnswered struct {
 	id, model, route string
 	chargeNanoUsd    int64
 	contains         []string
+	// what a web search found that this call's context quotes, which the record keeps a stub of; empty for none
+	searched string
 }
 
 func (self *userGateDay) note(t testing.TB, reply *userGateHarnessReply, answer *userGateAnswered) *userGateResponseAnswer {
