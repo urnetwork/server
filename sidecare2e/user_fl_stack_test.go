@@ -456,6 +456,8 @@ type userFlTeam struct {
 	compute *teeComputeWorld
 	ana     *userFlDevice
 	anaCli  *userGatewayCli
+	// What a case changes in a joining member's device, by its name, nil for nothing.
+	configure func(name string, settings *sidecar.SidecarSettings)
 }
 
 func newUserFlTeam(t testing.TB, ctx context.Context, world *teeComputeWorld, executable string) *userFlTeam {
@@ -492,10 +494,16 @@ func (self *userFlTeam) join(t testing.TB, ctx context.Context, world *teeComput
 	if _, err := self.AdmitMember(ctx, self.ana.t3, member); err != nil {
 		t.Fatal(err)
 	}
+	configure := func(name string, settings *sidecar.SidecarSettings) {
+		world.configureDirectDevice(name, settings)
+		if self.configure != nil {
+			self.configure(name, settings)
+		}
+	}
 	devices := []*sidecart3.T3Device{}
 	for _, deviceName := range deviceNames {
 		enrolled, err := self.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Name: deviceName, Count: 1, Root: member.Root, MemberId: member.MemberId,
-			Settings: world.configureDirectDevice})
+			Settings: configure})
 		if err != nil {
 			t.Fatalf("enroll %s: %v", deviceName, err)
 		}
