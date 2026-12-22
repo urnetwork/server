@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -33,6 +34,8 @@ const (
 	inst7WriteTwo     = "Write these changes to 2 harnesses' files and seal them?"
 	inst7RemoveAll    = "Apply these changes and remove the selected install metadata for this instance?"
 	inst7DisclosureAt = "Engy runs this model outside a TEE."
+	// How long one command of Dana's may take, her answers included.
+	inst7CommandTimeout = 90 * time.Second
 )
 
 // What Dana's harnesses hold before ur is on her laptop, by path under her home.
@@ -151,6 +154,9 @@ func (self *inst7Gateway) requireHome(t testing.TB, what string, kept ...string)
 // A command that must end well, with what Dana answered it.
 func (self *inst7Gateway) converse(t testing.TB, ctx context.Context, answers []userFlAnswer, args ...string) string {
 	t.Helper()
+	// a question nobody expected ends the command here, not the whole case's time
+	ctx, cancel := context.WithTimeout(ctx, inst7CommandTimeout)
+	defer cancel()
 	ended := self.laptop.cli.converse(ctx, answers, args...)
 	if ended.err != nil {
 		t.Fatalf("ur %v: %v\n%s", args, ended.err, ended.output)
@@ -191,9 +197,15 @@ func (self *inst7Gateway) runs(t testing.TB, ctx context.Context) map[string]*si
 				}
 				continue
 			}
-			if runs[sessionId], err = self.records[1].SessionReader().Open(ctx, self.vaultId, runId); err != nil {
+			view, err := self.records[1].SessionReader().Open(ctx, self.vaultId, runId)
+			if errors.Is(err, sidecar.ErrSessionRunUnknown) {
+				// a session on Dana's own plan, whose model calls went to its vendor, leaves its hooks' entries alone
+				view, err = &sidecar.SessionRunView{RunId: runId}, nil
+			}
+			if err != nil {
 				t.Fatalf("open the run of session %s: %v", sessionId, err)
 			}
+			runs[sessionId] = view
 		}
 	}
 	return runs
@@ -271,6 +283,8 @@ func TestE2eUserInst7(t *testing.T) {
 			inst7Tier(userFlClaude, "opus", cacheStackMarkedModel), inst7Tier(userFlClaude, "sonnet", teeWorldModel), inst7Tier(userFlClaude, "haiku", teeWorldModel),
 			inst7Tier(userFlCodex, "model", cacheStackBreakpointModel),
 			{question: inst7DisclosureAt, until: "or anything else for Not now: ", reply: sidecar.HarnessDisclosureAcknowledgment},
+			// the policy's one search provider, which a model's own web search reaches through the gateway
+			{question: "search:parallel · version 1 · asks before the first search", until: "or anything else for Not now: ", reply: sidecar.HarnessDisclosureAcknowledgment},
 			{question: inst7WriteTwo, reply: "y"},
 		}, "install", "--gateway")
 		checklist, rest, _ := strings.Cut(output, inst7RowsEnd)
@@ -283,7 +297,7 @@ func TestE2eUserInst7(t *testing.T) {
 		if asked := strings.Count(rest, inst7DisclosureAt); asked != 1 {
 			t.Fatalf("the disclosure was shown %d times:\n%s", asked, output)
 		}
-		preview, _, _ := strings.Cut(rest[strings.Index(rest, "or anything else for Not now: "):], inst7WriteTwo)
+		preview, _, _ := strings.Cut(rest[strings.LastIndex(rest, "or anything else for Not now: "):], inst7WriteTwo)
 		claude, codex, both := strings.Cut(preview, "\nCodex (codex) · ")
 		if !both || !strings.Contains(claude, "Claude Code (claude) · ") {
 			t.Fatalf("the preview does not show both harnesses:\n%s", preview)

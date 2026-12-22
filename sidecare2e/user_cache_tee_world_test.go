@@ -34,6 +34,9 @@ import (
 
 const (
 	cacheTeeFunding = 5_000_000_000
+	// What a person leaves between an answer and the next message. Each call reads its evidence through a tunnel, and a
+	// device opens at most 20 a minute (§5.7).
+	cacheTeeMessageGap = 10 * time.Second
 	// The seller's step and minimum, which its catalog row states.
 	cacheTeeStep    = 128
 	cacheTeeMinimum = 1024

@@ -73,14 +73,23 @@ type tmplCiWorld struct {
 	path string
 }
 
-// Runs body in that world, in a process of its own.
-func runTmplCi(t *testing.T, body func(ctx context.Context, t testing.TB, world *tmplCiWorld)) {
+// Runs the case called name in that world, in a process of its own.
+func runTmplCi(t *testing.T, name string, body func(ctx context.Context, t testing.TB, world *tmplCiWorld)) {
 	t.Helper()
 	requireUserSdkFixture(t)
+	qualification := qualifyUserReview(t, name, 1)
 	directory := userReviewRuntimeDirectory(t)
+	ran := false
 	runComputeEnclaveTest(t, nil, func(ctx context.Context, enclaves *computeEnclaveWorld) {
-		body(ctx, enclaves.t, newTmplCiWorld(ctx, enclaves, directory))
+		ran = true
+		world := newTmplCiWorld(ctx, enclaves, directory)
+		qualification.checkpoint(enclaves.t, enclaves.World)
+		body(ctx, enclaves.t, world)
+		qualification.finish(enclaves.t)
 	})
+	if !ran && !t.Failed() {
+		qualification.ranInChild()
+	}
 }
 
 func newTmplCiWorld(ctx context.Context, enclaves *computeEnclaveWorld, directory string) *tmplCiWorld {
@@ -412,8 +421,7 @@ func (self *tmplCiEnclave) OpenTemplateInstall(ctx context.Context, checkout sid
 	return &tmplCiInstaller{enclave: self, checkout: checkout, tree: tree}, nil
 }
 
-// A member's device never runs a scheduled check, and nothing in the product hosts a template's schedule on the
-// enclave's own daemon.
+// Nothing is due in this world. The weekly runs are in user_tmpl_weekly_world_test.go's.
 func (self *tmplCiEnclave) OpenTemplateRun(ctx context.Context, checkout sidecar.ProgramTemplateCheckout) (sidecar.ProgramTemplateChecker, error) {
 	return nil, sidecar.ErrProgramTemplateUnavailable
 }

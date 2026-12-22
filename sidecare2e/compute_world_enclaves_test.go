@@ -130,6 +130,10 @@ type computeEnclaveWorld struct {
 	image     sidecar.EnclaveRoomImage
 	// What a case's rooms and sponsors do otherwise. Nil changes nothing.
 	extension *enclaveWorldExtension
+
+	brokerLock sync.Mutex
+	// The current broker's copy of every network's configuration.
+	callers *sidecar.AclGateCache
 }
 
 // What a case changes of its rooms and its sponsors. A nil member changes nothing.
@@ -264,6 +268,11 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 		return err
 	}
 	defer closeCache()
+	func() {
+		self.brokerLock.Lock()
+		defer self.brokerLock.Unlock()
+		self.callers = cache
+	}()
 	settings := computehost.DefaultHostSettings()
 	settings.Compute.Providers = self.providers
 	return computehost.RunHost(ctx, settings, &computehost.HostDeps{
@@ -277,6 +286,7 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 		},
 		ProviderHttpClient: &http.Client{Transport: self.rooms},
 		Enclaves:           self.installation(),
+		RegionLookup:       self.callerRegion(),
 		ServiceTokens:      self.t3.ServiceTokens(), StatusListener: listeners.status, WarpStatus: &router.WarpStatusState{},
 	}, 0)
 }
@@ -287,6 +297,12 @@ func (self *computeEnclaveWorld) installation() *computeservice.ComputeEnclaveIn
 		Authority: self.authority, Attribution: self.authority.attribution, Cathedral: self.cathedral,
 		AuthorizeDeployment: self.authority.deployment, Settings: self.broker,
 	}
+}
+
+// Places the world's own callers, which reach the ingress over loopback. A broker that cannot place a caller launches
+// nothing, and this process has no geo database.
+func (self *computeEnclaveWorld) callerRegion() computeservice.ComputeRegionLookup {
+	return directFixtureRegion{address: netip.AddrFrom4([4]byte{127, 0, 0, 1})}
 }
 
 // Points a device or a guest at the broker, polling a launch often enough for a test.
@@ -675,6 +691,12 @@ func (self *enclaveRoom) join(ctx context.Context, guest *sidecar.EnclaveGuest, 
 			return err
 		}
 	}
+	// the stock daemon follows the network by the bundle's anchor before it joins
+	if running.ConfigFollower() == nil {
+		if _, err := running.OpenMemberReplica(ctx); err != nil {
+			return fmt.Errorf("the guest's member replica: %w", err)
+		}
+	}
 	lifecycle, err := running.EnclaveIncarnationLifecycle(joined.Bootstrap, client)
 	if err != nil {
 		return err
@@ -897,6 +919,13 @@ func (self *computeEnclaveWorld) addSponsor(ctx context.Context, name string) (l
 	self.t.Helper()
 	network := self.addNetwork(ctx, name, 2, self.configureEnclaveDevice)
 	self.paidLot(ctx, sidecar.Id(network.NetworkId), 20*computeLedgerCredit)
+	self.brokerLock.Lock()
+	callers := self.callers
+	self.brokerLock.Unlock()
+	if callers != nil {
+		// a world attached to another compute world's broker waits for its callers itself
+		self.awaitProjection(ctx, "broker", callers, network.Clients[len(network.Clients)-1])
+	}
 	approval := newComputeBudgetApproval(ctx, self.computeLedgerWorld, network)
 	phoneGate, err := self.InstallApprovalGate(ctx, approval.approver)
 	if err != nil {

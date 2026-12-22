@@ -65,7 +65,16 @@ func parSignTeePolicy(t testing.TB, world *directComputeWorld, version uint64, c
 	}
 	world.policy = signed
 	world.tickets.Publish(signed)
+	parFollowPolicy(world)
 	return signed
+}
+
+// Has the broker read the world's policy from its next start on: publishUserPolicyTeeListing holds it to the one of its
+// time, under which it lists none of a later policy's models.
+func parFollowPolicy(world *directComputeWorld) {
+	world.edits = append(world.edits, func(_ *sidecar.ServiceHost, deps *computeservice.ComputeEngineDeps, _ *computeservice.ComputeEngineTestDeps) {
+		deps.Policy = world.brokerPolicy
+	})
 }
 
 // Lists the signed policy's added models in the broker's catalog at price nano-USD a million tokens, each way.
@@ -95,6 +104,7 @@ func parPublishTeeModels(t testing.TB, ctx context.Context, world *directCompute
 			}
 		}
 		row.Kind, row.Label = protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE, string(provider.Label)
+		row.ServingCodeUnmeasured = provider.Label == sidecar.ComputeLabelAp
 		row.Efforts, row.DefaultEffort = []string{"off"}, "off"
 		row.ContextWindow, row.MaxOutput, row.Tools, row.Modalities = 65536, 4096, true, []string{"text"}
 		row.InputNanoUsdPerMillion, row.OutputNanoUsdPerMillion = price, price
@@ -173,6 +183,7 @@ func runPar17Charges(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		parDeskExplain(t, model)
 		sam := parPaidLaptop(t, ctx, world, "sam-paid", &parTeeModels{clock: world.clock, model: model})
 		if held, err := sam.policyDevice.Gate.PolicyCurrent(); err != nil || !bytes.Equal(signed.Document, held.Document()) {
 			t.Fatalf("the laptop did not take the signed test policy: %v", err)

@@ -23,6 +23,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -371,9 +372,14 @@ func (self *userToolSearch) startSigner(ctx context.Context, keys []byte) {
 			return false, err
 		}
 		defer response.Body.Close()
-		status, err := io.ReadAll(io.LimitReader(response.Body, 64*1024))
-		if err != nil || !e2eStatusReady(string(status)) {
-			return false, fmt.Errorf("the signer's status is %s: %w", status, err)
+		var status struct {
+			Status string `json:"status"`
+		}
+		if err := json.NewDecoder(io.LimitReader(response.Body, 64*1024)).Decode(&status); err != nil {
+			return false, fmt.Errorf("read the signer's status: %w", err)
+		}
+		if !e2eStatusReady(status.Status) {
+			return false, fmt.Errorf("the signer's status is %q", status.Status)
 		}
 		listed, err := self.count(ctx, `SELECT count(*) FROM search_signer_screen`)
 		return err == nil && 0 < listed, err

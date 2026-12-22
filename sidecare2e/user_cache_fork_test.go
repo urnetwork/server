@@ -167,6 +167,7 @@ func TestE2eUserCache18(t *testing.T) {
 			if self.promptCount == cache18MessageMaxCount {
 				t.Fatalf("the run compacted %d times in %d messages", len(self.compactions()), self.promptCount)
 			}
+			self.clock.Advance(cacheTeeMessageGap)
 			self.prompt(ctx, self.text(fmt.Sprintf("message %d", self.promptCount+1), cache18MessageByteCount))
 		}
 

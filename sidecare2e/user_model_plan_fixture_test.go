@@ -288,7 +288,29 @@ func newUserPlanWorld(t testing.TB, ctx context.Context, world *directComputeWor
 	for _, country := range []string{"us", "ca", "ca", "us"} {
 		self.providers = append(self.providers, self.newExit(country+"-provider", country))
 	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			self.logCompanies(t)
+		}
+	})
 	return self
+}
+
+// What each company was asked and which credentials it took, for a failure. It names a token's login and turn, never the
+// token.
+func (self *userPlanWorld) logCompanies(t testing.TB) {
+	t.Helper()
+	const clock = "15:04:05.000"
+	for _, api := range []*computetest.FakePlanApi{self.companies.chat, self.companies.grok} {
+		for _, request := range api.Requests() {
+			t.Logf("%s %s %s%s from %s", request.At.Format(clock), request.Method, request.Host, request.Path, request.Peer.Addr())
+		}
+	}
+	for _, issuer := range []*computetest.FakePlanIssuer{self.companies.browser, self.companies.code} {
+		for _, shown := range issuer.Oauth().Presentations() {
+			t.Logf("%s %s took the %s of login %s, turn %d: %t %s", shown.At.Format(clock), shown.Endpoint, shown.Kind, shown.GrantId, shown.Generation, shown.Accepted, shown.Error)
+		}
+	}
 }
 
 // An exit with a source address of its own.

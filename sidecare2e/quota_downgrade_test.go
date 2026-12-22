@@ -281,7 +281,10 @@ func (self *quotaDowngradeNames) checkSuspension(lapsePlan func() time.Time, ren
 
 	pass(boundary, false, model.ApplyNetworkDowngradesResult{DnsWithheldCount: 1, TlsSuspendedCount: 1})
 	requireQuotaDowngradeSuspension(t, ctx, world, network.NetworkId, overHost)
-	if _, err := world.AwaitDnsAnswer(ctx, serverName(overHost), dns.TypeTXT, quotaDowngradeTxtAbsent, nil); err != nil {
+	// with its own record withheld the name is the zone's *'s, whose TXT is the null SPF every zone holds (§12.7)
+	if _, err := world.AwaitDnsAnswer(ctx, serverName(overHost), dns.TypeTXT, func(answer *dns.Msg) bool {
+		return answer != nil && answer.Authoritative && dnsAnswerHoldsSignedTxt(answer, serverName(overHost), dnsCertsNullSpf)
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	awaitQuotaDowngradeTlsRefusal(t, ctx, world, serverName(overHost), spki, request, tlsSettings)
@@ -339,19 +342,6 @@ func startQuotaDowngradeEcho(
 		case <-time.After(settings.RetryInterval):
 		}
 	}
-}
-
-func quotaDowngradeTxtAbsent(answer *dns.Msg) bool {
-	if answer == nil || !answer.Authoritative || answer.Truncated || len(answer.Answer) != 0 ||
-		(answer.Rcode != dns.RcodeNameError && answer.Rcode != dns.RcodeSuccess) {
-		return false
-	}
-	for _, record := range answer.Ns {
-		if _, ok := record.(*dns.SOA); ok {
-			return true
-		}
-	}
-	return false
 }
 
 func awaitQuotaDowngradeTlsRefusal(
