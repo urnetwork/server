@@ -68,8 +68,8 @@ func runInst7Gateway(t *testing.T, name string, run func(ctx context.Context, t 
 	runCacheStackCase(t, settings, answer, func(ctx context.Context, cache *cacheStackWorld) {
 		t := cache.t
 		callers, records := cache.addDana(ctx, "dana-gateway", 2)
-		devices := []*sidecart3.T3Device{callers[0].device, callers[1].device}
-		me, err := userBotAgentsClient(t, devices[0]).RegisterMe(ctx, nil)
+		devices := userFlDevicesOf(t, callers[0].device, callers[1].device)
+		me, err := userBotAgentsClient(t, callers[0].device).RegisterMe(ctx, nil)
 		if err != nil {
 			t.Fatalf("register Dana's own agent: %v", err)
 		}
