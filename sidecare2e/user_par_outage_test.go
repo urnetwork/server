@@ -755,7 +755,7 @@ func runPar15Scheduled(t *testing.T) {
 
 		call := func(id, name string, args any) *computetest.ScriptedToolCall { return parDeskCall(t, id, name, args) }
 		changes := computetest.NewScriptedStall(0)
-		later := parDeskCalls(&computetest.ScriptedMatch{Model: userPolicyTee, UserText: `"stop_reason":"ended"`},
+		later := parDeskCalls(&computetest.ScriptedMatch{Model: userPolicyTee, AfterToolCallId: "first"},
 			call("search", sidecar.WebSearchToolName, map[string]any{"objective": "Current crate prices", "queries": []string{"crate price"}}),
 			call("notes", "evs_read", map[string]string{"repo": dana.repoId.String(), "path": par15NotesPath}),
 			call("more", sidecar.HarnessToolAgentPrompt, map[string]string{"agent": par15Helper, "text": "Now the dates after May."}))
@@ -763,12 +763,12 @@ func runPar15Scheduled(t *testing.T) {
 		if err := model.Script(
 			parDeskCalls(&computetest.ScriptedMatch{Model: userPolicyTee}, call("launch", sidecar.HarnessToolAgentLaunch, map[string]string{
 				"name": par15Helper, "model": directFixtureModel, "instructions": "List the delivery dates up to May."})),
-			parDeskCalls(&computetest.ScriptedMatch{Model: userPolicyTee, ToolCallId: "launch"},
+			parDeskCalls(&computetest.ScriptedMatch{Model: userPolicyTee, AfterToolCallId: "launch"},
 				call("first", sidecar.HarnessToolAgentWait, map[string]string{"agent": par15Helper})),
 			later,
-			parDeskCalls(&computetest.ScriptedMatch{Model: userPolicyTee, ToolCallId: "more"},
+			parDeskCalls(&computetest.ScriptedMatch{Model: userPolicyTee, AfterToolCallId: "more"},
 				call("second", sidecar.HarnessToolAgentWait, map[string]string{"agent": par15Helper})),
-			parDeskText(&computetest.ScriptedMatch{Model: userPolicyTee, UserText: "disclosure " + directFixtureDisclosure + " version 2"}, par15ScheduleAnswer),
+			parDeskText(&computetest.ScriptedMatch{Model: userPolicyTee, AfterToolCallId: "second"}, par15ScheduleAnswer),
 		); err != nil {
 			t.Fatal(err)
 		}
