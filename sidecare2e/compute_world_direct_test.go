@@ -106,9 +106,6 @@ type directComputeWorld struct {
 	// What a case adds to the broker from its next start on, such as the enclave routes it serves.
 	edits     []func(host *sidecar.ServiceHost, deps *computeservice.ComputeEngineDeps, test *computeservice.ComputeEngineTestDeps)
 	extension *directComputeExtension
-	// Until when a provider the signed policy pins as TEE passes its production gate, installed at the broker's next
-	// start. With none, and no TEE installation of the case's, every pinned one passes.
-	teeGate computeservice.ComputeCatalogTeeEligibility
 
 	// What the broker read of the policy it last asked for.
 	brokerPolicyLock sync.Mutex
@@ -409,10 +406,7 @@ func (self *directComputeWorld) runDirectCompute(ctx context.Context, listeners 
 		return err
 	}
 	defer engine.Close()
-	switch {
-	case self.teeGate != nil:
-		engine.SetCatalogTeeEligibility(self.teeGate)
-	case deps.Tee == nil:
+	if deps.Tee == nil {
 		// no TEE installation answers for the sellers, so the operator's gate stands for every one the policy pins
 		engine.SetCatalogTeeEligibility(func(_ context.Context, policy *sidecar.ComputePolicy, _ *sidecar.ComputePolicyProvider) time.Time {
 			return policy.NotAfter()
