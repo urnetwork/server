@@ -16,6 +16,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -330,14 +332,17 @@ func requireUserScope12Asks(ctx context.Context, t testing.TB, screens *sidecart
 	}); err != nil || written.Status != "written" {
 		t.Fatalf("Sam's agent keeps a plan: %+v, %v", written, err)
 	}
+	// one session, as a harness keeps it: a request is asked once a run
+	session, closeSession := openUserBot3LaptopMcp(ctx, t, desktop.s5NativeUr)
+	defer closeSession()
 	ask := func() *userRecordHarnessWriteReply {
 		t.Helper()
 		asked := &userRecordHarnessWriteReply{}
-		refusal, err := callUserStartSelectionMcp(ctx, desktop.s5NativeUr, desktop.dir, "evs_write", map[string]any{
+		readUserRecordMcp(ctx, t, session, "evs_write", map[string]any{
 			"repo": notes.RepoId().String(), "path": userScope12RulesPath, "content": "Answer in short sentences.\n", "base_version": 0,
 		}, asked)
-		if err != nil || refusal != nil || asked.Status != "approval_pending" || asked.ApprovalId == "" {
-			t.Fatalf("an agent's change of its own instructions answers %+v: %v %+v", asked, err, refusal)
+		if asked.Status != "approval_pending" || asked.ApprovalId == "" {
+			t.Fatalf("an agent's change of its own instructions answers %+v", asked)
 		}
 		return asked
 	}
@@ -348,9 +353,16 @@ func requireUserScope12Asks(ctx context.Context, t testing.TB, screens *sidecart
 	if _, err := notes.ReadHead(ctx, &sidecar.EvsReadArgs{Path: userScope12RulesPath, Fresh: true}, io.Discard); !errors.Is(err, sidecar.ErrEvsPathAbsent) {
 		t.Errorf("the instructions changed before Sam's yes: %v", err)
 	}
-	waiting, err := desktop.run(ctx, "approve")
-	if err != nil || !strings.Contains(waiting, asked.ApprovalId) {
-		t.Errorf("ur approve on Sam's desktop does not list what waits for him: %v\n%s", err, waiting)
+	waiting := ""
+	if err := s5Wait(ctx, func() error {
+		// his record shows the request a moment after it is filed
+		var err error
+		if waiting, err = desktop.run(ctx, "approve"); err != nil || !strings.Contains(waiting, asked.ApprovalId) {
+			return fmt.Errorf("ur approve on Sam's desktop does not list what waits for him: %v\n%s", err, waiting)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	screens.Showed(userScope12Desk, "what waits for Sam", waiting)
 	screens.Says(userScope12Desk, "what waits for Sam", asked.ApprovalId)
@@ -462,14 +474,15 @@ func requireUserScope12Held(ctx context.Context, t testing.TB, screens *sidecart
 	if _, err := notes.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, io.Discard); !errors.Is(err, sidecar.ErrEvsPathAbsent) {
 		t.Errorf("a held desktop's write reached the repo: %v", err)
 	}
-	var read struct {
-		Content string `json:"content"`
+	// Sam's own read: an agent's waits too, since the device cannot say what the network's models rule is now
+	exported := filepath.Join(t.TempDir(), "notes.git")
+	if report, err := desktop.run(ctx, "evs", "export", notes.RepoId().String(), exported); err != nil {
+		t.Fatalf("Sam exports his notes on the held desktop: %v\n%s", err, report)
 	}
-	if refusal, err := callUserStartSelectionMcp(ctx, desktop.s5NativeUr, desktop.dir, "evs_read", map[string]any{
-		"repo": notes.RepoId().String(), "path": userScope12PlanPath,
-	}, &read); err != nil || refusal != nil || !strings.Contains(read.Content, plan) {
-		t.Errorf("a held desktop cannot read what it holds: %v %+v", err, refusal)
+	read, err := exec.CommandContext(ctx, "git", "-C", exported, "show", sidecar.EvsGitRefOfName(sidecar.EvsMainRefName)+":"+userScope12PlanPath).Output()
+	if err != nil || string(read) != plan {
+		t.Errorf("a held desktop cannot read what it holds: %v", err)
 	}
-	screens.Showed(userScope12Desk, "its plan while it is held", read.Content)
+	screens.Showed(userScope12Desk, "its plan while it is held", string(read))
 	screens.Says(userScope12Desk, "its plan while it is held", plan)
 }

@@ -27,6 +27,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -54,10 +55,11 @@ func TestE2eUserBot5(t *testing.T) {
 	requireUserSdkFixture(t)
 	schedule := readUserBotSchedule(t, "BOT-5", []string{"node"}, []string{"before the devices attach", "after the approved write"})
 	t.Cleanup(func() { schedule.report(t) })
+	closing := newCaseClose(t, "BOT-5", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model := newUserBotFileModel(t, nil)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
@@ -294,6 +296,55 @@ func TestE2eUserBot5(t *testing.T) {
 		if held, ok := harness.Agent(agent.Id()); !ok || held.Run().Id() != agent.Run().Id() {
 			t.Fatal("closing the views closed the desktop's agent")
 		}
+		const instructed = "instruction the desktop's model read"
+		effects := closing.Effects()
+		for _, text := range []string{userBot5Prompt, userBot5Steer, userBot5Follow, userBot5Cap} {
+			effects.Did(instructed, text)
+		}
+		for _, text := range []string{"Is anyone there?", "Too late."} {
+			effects.Refused(instructed, text)
+		}
+		effects.Read(instructed, func(context.Context) ([]string, error) {
+			read := []string{}
+			for _, call := range model.Calls() {
+				last := userBot4LastModelMessage(call)
+				if last.Role != sidecar.InferRoleUser {
+					continue
+				}
+				for _, text := range []string{userBot5Prompt, userBot5Steer, userBot5Follow, userBot5Cap, "Is anyone there?", "Too late."} {
+					if strings.Contains(last.Text(), text) {
+						read = append(read, text)
+					}
+				}
+			}
+			return read, nil
+		})
+		for name, device := range map[string]*userBot5Device{"phone": phoneView, "page": pageView} {
+			lines := []string{}
+			for _, event := range device.through(ctx, t, userBot5LastShown(t, final)) {
+				line, err := event.Json()
+				if err != nil {
+					t.Fatal(err)
+				}
+				lines = append(lines, string(line))
+			}
+			showUserBotOutput(closing, name, "the desktop's run", strings.Join(lines, "\n"), "Checking the note.", "Reviewing the saved note.")
+		}
+		plantUserBotWords(closing, map[string][]string{
+			"a prompt": {userBot5Prompt, userBot5Steer, userBot5Follow}, "a file's text": {strings.TrimSpace(userBot5After)}, "an answer": {"Reviewing the saved note."},
+		})
+		desktopId, phoneId, pageId := core.Identity().SidecarId, phone.app.Core().Identity().SidecarId, page.app.Core().Identity().SidecarId
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: desktop.Follower().Client(), deviceNames: map[sidecar.Id]string{desktopId: "desktop", phoneId: "phone", pageId: "page"},
+			files: []*caseRepoFile{
+				{repo: repo, path: userBot5Path, versions: []*caseFileWrite{
+					{deviceName: "desktop", byteCount: len(userBot5Before)}, {deviceName: "desktop", byteCount: len(userBot5After)}}},
+				{repo: core.EvsClient().Repo(vaultId), path: userBot5VaultPath, versions: []*caseFileWrite{{deviceName: "desktop", byteCount: len(userBot5VaultNote)}}},
+			},
+			statements: []string{"sidecar_admit by desktop", "sidecar_admit by phone", "repo_create(vault) by desktop", "repo_create by desktop", "repo_grant by desktop",
+				"repo_create(agents) by desktop", "repo_create(agent) by desktop", "key_register by desktop", "key_register by phone", "key_register by page"},
+		})
+		closing.finish(ctx, t)
 		schedule.finish(t)
 	})
 }
@@ -934,7 +985,7 @@ func refuseUserBot5Member(ctx context.Context, t testing.TB, member *sidecar.Sid
 
 // Dana's phone reads Ben's signed request from the Team's record, shows whose device asks for what, and approves it.
 func approveUserBot5Management(ctx context.Context, t testing.TB, phone *sdk.Sidecar, record *sidecar.SidecarRecord,
-	approvalId, teamRecordId, requesterId sidecar.Id) *sidecar.StoredApprovalRequest {
+	approvalId, teamRecordId, requesterId sidecar.Id) (*sidecar.StoredApprovalRequest, string) {
 	t.Helper()
 	var request *sidecar.StoredApprovalRequest
 	awaitPassiveVaultT3(t, ctx, "Ben's request on Dana's phone", func(ctx context.Context) (bool, error) {
@@ -968,7 +1019,7 @@ func approveUserBot5Management(ctx context.Context, t testing.TB, phone *sdk.Sid
 	if err := record.Flush(ctx); err != nil {
 		t.Fatalf("publish Dana's decision: %v", err)
 	}
-	return request
+	return request, shown.Text
 }
 
 // In a Team another member tries. The Team's document replaces the default that lets a person's own devices in
@@ -978,10 +1029,12 @@ func approveUserBot5Management(ctx context.Context, t testing.TB, phone *sdk.Sid
 func TestE2eUserBot5OtherMember(t *testing.T) {
 	reportUserCase(t, "BOT-5", "node")
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "BOT-5", nil)
+	closing.leaveOut("two members' devices write the Team's log, each statement of which the case waits for on every device (syncUserBot5)", sidecartest.CaseCheckRecord)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model := newUserBotFileModel(t, nil)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
@@ -1099,7 +1152,7 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 			t.Fatal(err)
 		}
 		refuseUserBot5Member(ctx, t, ben, phoneView.harness, runId, "before Dana answers")
-		request := approveUserBot5Management(ctx, t, phone.app, phoneRecord, pending.ApprovalId, teamRecordId, ben.Identity().SidecarId)
+		request, card := approveUserBot5Management(ctx, t, phone.app, phoneRecord, pending.ApprovalId, teamRecordId, ben.Identity().SidecarId)
 		if err := gate.Inbox().Poll(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -1140,5 +1193,17 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		}
 		view.Close()
 		refuseUserBot5Member(ctx, t, ben, phoneView.harness, runId, "after Dana took it back")
+		const opened = "run opened on the desktop"
+		closing.Effects().Did(opened, userBot5AgentName)
+		closing.Effects().Refused(opened, "ben-visitor")
+		closing.Effects().Read(opened, func(context.Context) ([]string, error) {
+			names := []string{}
+			for _, agent := range harness.Agents() {
+				names = append(names, agent.Name())
+			}
+			return names, nil
+		})
+		showUserBotOutput(closing, "phone", "what Ben asks for", card, "manage existing agents", "cannot launch agents", link.desktopId.String())
+		closing.finish(ctx, t)
 	})
 }
