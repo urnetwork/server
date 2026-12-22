@@ -594,7 +594,8 @@ func TestE2eUserPar12BusySession(t *testing.T) {
 		copilot.work(ctx, t, unpicked, sort, "Sorted.")
 		terminal.await(ctx, t, "Forty pages.")
 		terminal.wait(ctx, t)
-		copilot.look(ctx, t)
+		claude.rest(ctx, t)
+		copilot.rest(ctx, t)
 		for run, answer := range map[string]string{queued: "Three parts.", unpicked: "Sorted."} {
 			if card := desk.phone.await(ctx, t, copilot, run, "the run's answer", userPar12Over); card.Result != answer {
 				t.Fatalf("the finished run's card reads %+v, want %q", card, answer)
@@ -804,6 +805,7 @@ func TestE2eUserPar13BusySession(t *testing.T) {
 		copilot.look(ctx, t)
 		stack.checkCard(t, agent, map[*sidecar.HarnessWaitRecord]time.Duration{wait: 0})
 		copilot.work(ctx, t, <-sent, task, answer)
+		copilot.rest(ctx, t)
 		if end := waits.end(ctx, t, wait); end.Ended != sidecar.HarnessWaitDone {
 			t.Fatalf("the session's answer ended its wait as %s", end.Ended)
 		}
