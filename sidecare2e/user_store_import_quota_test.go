@@ -331,7 +331,7 @@ func TestE2eUserStore3(t *testing.T) {
 			},
 			statements: []string{
 				"sidecar_admit by first device", "sidecar_admit by first device", "repo_create by phone", "repo_grant by first device",
-				"repo_create by phone", "repo_grant by first device", "repo_admin by first device", "sidecar_admit by first device",
+				"repo_create by phone", "repo_grant by first device", "sidecar_admit by first device", "repo_admin by first device",
 			},
 		})
 		closing.finish(ctx, t)

@@ -222,6 +222,16 @@ func newUserFlLaptop(t testing.TB, ctx context.Context, executable string, devic
 		t.Fatal(err)
 	}
 	settings := mcp.NewMcpServerSettings(device.settings, sidecar.Version)
+	warned := &userFlDaemonLog{Logger: settings.Log}
+	if warned.Logger == nil {
+		warned.Logger = sidecar.NewNoopLogger()
+	}
+	settings.Log = warned
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the laptop's daemon warned:\n%s", strings.Join(warned.lines(), "\n"))
+		}
+	})
 	server := mcp.NewMcpServer(mcp.DaemonOf(daemon), settings)
 	if err := daemon.RegisterMode(sidecar.DaemonModeMcp, server.Serve); err != nil {
 		t.Fatal(err)
@@ -425,6 +435,28 @@ func (self *userFlLaptop) openAt(t testing.TB, ctx context.Context, path, binary
 	return session
 }
 
+// The daemon's log, whose warnings are kept so that a failure explains itself.
+type userFlDaemonLog struct {
+	sidecar.Logger
+	stateLock sync.Mutex
+	warnings  []string
+}
+
+// See sidecar.Logger.
+func (self *userFlDaemonLog) Warningf(format string, args ...any) {
+	self.Logger.Warningf(format, args...)
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.warnings = append(self.warnings, time.Now().Format("15:04:05.000 ")+fmt.Sprintf(format, args...))
+}
+
+// Every warning so far.
+func (self *userFlDaemonLog) lines() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.warnings)
+}
+
 // The session's next answer. A dead harness reports what it printed.
 func (self *userFlSession) read(t testing.TB, op string) *userFlHarnessReply {
 	t.Helper()
@@ -607,6 +639,7 @@ type userFlOffer struct {
 	Project    string `json:"project"`
 	Session    string `json:"session"`
 	Effort     string `json:"effort"`
+	Busy       bool   `json:"busy"`
 	Disclosure *struct {
 		Id           string `json:"id"`
 		Version      uint32 `json:"version"`
@@ -644,6 +677,24 @@ func (self *userFlPhone) awaitOffers(t testing.TB, ctx context.Context, sessionI
 		return slices.Equal(seen, sessionIds)
 	})
 	return offers
+}
+
+// Waits until the phone shows the session at work, and answers that offer. An
+// offer stands for what the person saw, so one of the session while it was idle
+// is stale once it works.
+func (self *userFlPhone) awaitBusy(t testing.TB, ctx context.Context, sessionId string) userFlOffer {
+	t.Helper()
+	var found userFlOffer
+	awaitUserHelp(t, ctx, "the phone shows "+sessionId+" at work", func() bool {
+		for _, offer := range self.offers(t) {
+			if offer.Session == sessionId && offer.Busy {
+				found = offer
+				return true
+			}
+		}
+		return false
+	})
+	return found
 }
 
 // The authored texts of the two harness disclosures, as the policy carries them.
@@ -713,17 +764,23 @@ func attachUserFlPolicy(t testing.TB, ctx context.Context, world *teeComputeWorl
 	return infers
 }
 
-// Binds a device's record to the member's vault, which a session's claim and
-// every sealed entry need.
-func bindUserFlRecord(t testing.TB, device *userFlDevice) *sidecar.SidecarRecord {
+// Binds a device's record to the member's vault and runs it as the device's
+// daemon does. Until the record has read its own stream's head every entry
+// waits in the spool, and a session takes no task whose entry is not sealed.
+func bindUserFlRecord(t testing.TB, ctx context.Context, device *userFlDevice) *sidecar.SidecarRecord {
 	t.Helper()
 	running := device.Sidecar()
 	record, err := running.Record()
 	if err == nil && device.t3 != nil {
-		err = record.BindMemberReplica(device.t3.Follower().Client(), running.EvsClient())
+		if err = record.BindMemberReplica(device.t3.Follower().Client(), running.EvsClient()); err == nil {
+			_, err = running.AddComponent(sidecar.NewRecordComponent(record))
+		}
+	}
+	if err == nil {
+		err = record.PrepareDirectWrites(ctx)
 	}
 	if err != nil {
-		t.Fatalf("bind %s's record: %v", device.Name, err)
+		t.Fatalf("run %s's record: %v", device.Name, err)
 	}
 	return record
 }

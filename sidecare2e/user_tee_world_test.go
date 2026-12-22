@@ -197,12 +197,22 @@ type userTeeWorldArgs struct {
 	Mentor []*computetest.FakeTeeInstanceArgs
 	// Changes each person's Harness settings; nil for the shipped ones.
 	Harness func(*sidecar.HarnessSettings)
+	// Changes the cloud wizard's settings on each person's devices; nil for the shipped ones.
+	Cloud func(*sidecar.CloudSettings)
 	// Whether the seller routes on a client's prompt_cache_key.
 	RoutingKey bool
 	// Whether the platform's mail runs too, for a person whose agent reads her inbox.
 	Mail bool
 	// The region the seller claims for its model; empty for userTeeRegion.
 	Region string
+	// When the seller's own gate passed; zero for the world's start.
+	GateTime time.Time
+	// Changes the broker's settings before it starts with the seller; nil for the world's.
+	Broker func(*computeservice.ComputeEngineSettings)
+	// What the CPU vendor signs; nil for the fake's defaults.
+	Evidence *computetest.FakeTeeEvidenceSettings
+	// The model of the GPUs its machines name; empty for the fake's own.
+	GpuModel string
 }
 
 // Count plain machines in the region the seller claims, each on a chip of its own.
@@ -251,7 +261,7 @@ func newUserTeeSeller(t testing.TB, args *userTeeWorldArgs) *userTeeSeller {
 		sellerClock.stepMax = 0
 	}
 	var err error
-	if self.evidence, err = computetest.NewFakeTeeEvidence(&computetest.FakeTeeEvidenceArgs{Seed: userTeeSeed, Clock: clock}); err != nil {
+	if self.evidence, err = computetest.NewFakeTeeEvidence(&computetest.FakeTeeEvidenceArgs{Seed: userTeeSeed, Settings: args.Evidence, Clock: clock}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(self.evidence.Close)
@@ -279,7 +289,7 @@ func newUserTeeSeller(t testing.TB, args *userTeeWorldArgs) *userTeeSeller {
 		self.mentor = &mentor
 		served = append(served, &computetest.FakeTeeModel{Model: self.mentor, Instances: args.Mentor})
 	}
-	if self.service, err = self.provider.ServeTee(&computetest.FakeTeeServeArgs{Tee: self.evidence, Cache: self.cache, Models: served}); err != nil {
+	if self.service, err = self.provider.ServeTee(&computetest.FakeTeeServeArgs{Tee: self.evidence, Cache: self.cache, Models: served, GpuModel: args.GpuModel}); err != nil {
 		t.Fatal(err)
 	}
 	self.net = computetest.NewFakeEvidenceNet(self.evidence, self.provider)
@@ -343,6 +353,7 @@ type userTeeIngress struct {
 	capture   *sidecartest.PrivacyCapture
 	stateLock sync.Mutex
 	narrow    func(*protocol.InferPrepareAnswer)
+	relist    func(*protocol.InferCatalogAnswer)
 	lose      func() bool
 }
 
@@ -379,6 +390,13 @@ func (self *userTeeIngress) setNarrow(narrow func(*protocol.InferPrepareAnswer))
 	self.narrow = narrow
 }
 
+// Edits every catalog the broker answers from here on, as a broker that lists what it likes; nil passes them unread.
+func (self *userTeeIngress) setRelist(relist func(*protocol.InferCatalogAnswer)) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.relist = relist
+}
+
 // Asks lose of every relayed answer from here on; where it says so the device's connection drops and the answer is lost
 // on its way.
 func (self *userTeeIngress) setLose(lose func() bool) {
@@ -409,7 +427,7 @@ func (self *userTeeIngress) ServeHTTP(writer http.ResponseWriter, request *http.
 	}
 	lb := &worldLb{block: self.block}
 	self.stateLock.Lock()
-	narrow, lose := self.narrow, self.lose
+	narrow, relist, lose := self.narrow, self.relist, self.lose
 	self.stateLock.Unlock()
 	if lose != nil && request.URL.Path == "/v1/infer" {
 		recorder := httptest.NewRecorder()
@@ -424,17 +442,21 @@ func (self *userTeeIngress) ServeHTTP(writer http.ResponseWriter, request *http.
 		writer.Write(recorder.Body.Bytes())
 		return
 	}
-	if narrow == nil || request.URL.Path != "/v1/infer/prepare" {
+	var edit func([]byte) []byte
+	switch {
+	case narrow != nil && request.URL.Path == "/v1/infer/prepare":
+		edit = func(body []byte) []byte { return userTeeEdited(body, &protocol.InferPrepareAnswer{}, narrow) }
+	case relist != nil && request.URL.Path == "/v1/catalog":
+		edit = func(body []byte) []byte { return userTeeEdited(body, &protocol.InferCatalogAnswer{}, relist) }
+	default:
 		lb.ServeHTTP(writer, forwarded)
 		return
 	}
 	recorder := httptest.NewRecorder()
 	lb.ServeHTTP(recorder, forwarded)
 	body := recorder.Body.Bytes()
-	answer := &protocol.InferPrepareAnswer{}
-	if recorder.Code == http.StatusOK && proto.Unmarshal(body, answer) == nil {
-		narrow(answer)
-		body, _ = proto.Marshal(answer)
+	if recorder.Code == http.StatusOK {
+		body = edit(body)
 	}
 	for name, values := range recorder.Header() {
 		if name != "Content-Length" {
@@ -443,6 +465,19 @@ func (self *userTeeIngress) ServeHTTP(writer http.ResponseWriter, request *http.
 	}
 	writer.WriteHeader(recorder.Code)
 	writer.Write(body)
+}
+
+// body with edit made to the message it encodes, as it is where it encodes none.
+func userTeeEdited[M proto.Message](body []byte, message M, edit func(M)) []byte {
+	if proto.Unmarshal(body, message) != nil {
+		return body
+	}
+	edit(message)
+	edited, err := proto.Marshal(message)
+	if err != nil {
+		return body
+	}
+	return edited
 }
 
 // The seller's billing contract, which a deployment supplies: one account, and every answer read from the seller's own
@@ -631,6 +666,9 @@ func newUserTeeWorld(ctx context.Context, t testing.TB, ledger *computeLedgerWor
 	self.settings.Tunnel.OpenMaxCount = 1_000_000
 	self.settings.Collateral = computeservice.DefaultComputeCollateralSettings()
 	self.settings.Collateral.Attest = seller.evidence.AttestSettings()
+	if args.Broker != nil {
+		args.Broker(self.settings)
+	}
 	self.Block(worldBlockComputeLedger).run = self.runBroker
 	if err := self.Start(worldBlockComputeLedger); err != nil {
 		t.Fatal(err)
@@ -691,8 +729,30 @@ func (self *userTeeWorld) listSeller(ctx context.Context) {
 	}
 	providerId := computeservice.ComputeProviderIdChutes
 	gate, _ := computeservice.ComputeProviderGateOf(providerId)
+	gateTime := self.args.GateTime
+	if gateTime.IsZero() {
+		gateTime = time.Now().UTC()
+	}
 	if _, err := computeservice.NewComputeProviderStore(db, self.settings.Providers).RecordGate(ctx, providerId,
-		&computeservice.ComputeProviderGateResult{Gate: gate, Passed: true, By: "fixture operator", Evidence: "a synthetic seller"}, time.Now().UTC()); err != nil {
+		&computeservice.ComputeProviderGateResult{Gate: gate, Passed: true, By: "fixture operator", Evidence: "a synthetic seller"}, gateTime); err != nil {
+		self.t.Fatal(err)
+	}
+	region := self.args.Region
+	if region == "" {
+		region = userTeeRegion
+	}
+	self.editCatalog(ctx, func(answer *protocol.InferCatalogAnswer) {
+		for _, model := range self.seller.models() {
+			answer.Models = append(answer.Models, self.listedModel(model, region))
+		}
+	})
+}
+
+// Publishes the broker's newest catalog again, with edit made to it, as its next version.
+func (self *userTeeWorld) editCatalog(ctx context.Context, edit func(*protocol.InferCatalogAnswer)) {
+	self.t.Helper()
+	db, err := self.env.Db()
+	if err != nil {
 		self.t.Fatal(err)
 	}
 	store := computeservice.NewComputeCatalogStore(db, self.settings.Broker)
@@ -700,18 +760,12 @@ func (self *userTeeWorld) listSeller(ctx context.Context) {
 	if err != nil || len(versions) != 1 {
 		self.t.Fatalf("read the broker's catalog: %v", err)
 	}
-	region := self.args.Region
-	if region == "" {
-		region = userTeeRegion
-	}
 	version := versions[0]
 	version.Version += 1
 	version.PublishedTime = time.Now().UTC()
 	version.Answer.Version = version.Version
 	version.Answer.PublishedMs = version.PublishedTime.UnixMilli()
-	for _, model := range self.seller.models() {
-		version.Answer.Models = append(version.Answer.Models, self.listedModel(model, region))
-	}
+	edit(version.Answer)
 	if err := store.Publish(ctx, version); err != nil {
 		self.t.Fatal(err)
 	}
@@ -756,7 +810,7 @@ func (self *userTeeWorld) runBroker(ctx context.Context, listeners *worldBlockLi
 	}}
 	defer sellerClient.CloseIdleConnections()
 	host := sidecarhost.NewServiceHost(ctx, &sidecarhost.ServiceHostOptions{
-		Blobs: self.clusters(), Clock: sidecar.RealClock{}, ServiceTokens: self.t3.ServiceTokens(), Abuse: self.ledger,
+		Blobs: self.clusters(), Clock: self.clock, ServiceTokens: self.t3.ServiceTokens(), Abuse: self.ledger,
 	})
 	engine, err := computeservice.NewComputeEngine(ctx, host, self.settings, &computeservice.ComputeEngineDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
@@ -880,7 +934,8 @@ func (self *userTeeWorld) scriptTurn(turn *computetest.FakeTeeTurn) {
 
 // Brings the ledger to rest: each hold a refused or canceled call left is released by the broker's recovery, from the
 // seller's word that it served nothing. Then what the people, funded alike, paid between them is what the seller's
-// records price, once each.
+// records price, once each. The recovery leaves a call alone until ten minutes after its grant lapsed, so a case with
+// such calls first moves the broker's clock past that.
 func (self *userTeeWorld) requireLedger(ctx context.Context, funded int64, people ...*userTeePerson) {
 	self.t.Helper()
 	paid := int64(0)
@@ -1071,6 +1126,9 @@ func (self *userTeeWorld) configureTeeDevice(name string, settings *sidecar.Side
 	if self.args.Harness != nil {
 		self.args.Harness(settings.Harness)
 	}
+	if self.args.Cloud != nil {
+		self.args.Cloud(settings.Cloud)
+	}
 }
 
 // Funds the person's network and installs what a release and a desktop put on her devices.
@@ -1118,8 +1176,16 @@ func (self *userTeePerson) open(ctx context.Context) {
 	hosted := func() []sidecar.DaemonNetwork {
 		return []sidecar.DaemonNetwork{{NetworkId: identity.NetworkId, Sidecar: self.running}}
 	}
+	// what the app reads the network it shows from
+	status := &sidecar.DaemonMethod{Name: "status", Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
+		status := self.running.Status()
+		return map[string]any{"networks": []map[string]any{{
+			"network_id": identity.NetworkId, "sidecar_id": identity.SidecarId,
+			"state": status.State, "reason": status.Reason, "generation": status.Generation,
+		}}}, nil
+	}}
 	self.cli = newUserModelPolicyCli(world.t, ctx, executable, self.running,
-		append(sidecar.HarnessDaemonMethods(hosted), sidecar.DaemonComputeDisclosureMethods(nil)...)...)
+		slices.Concat([]*sidecar.DaemonMethod{status}, sidecar.HarnessDaemonMethods(hosted), sidecar.DaemonComputeDisclosureMethods(nil))...)
 	for _, line := range self.cli.env {
 		if directory, ok := strings.CutPrefix(line, "XDG_RUNTIME_DIR="); ok {
 			world.t.Setenv("XDG_RUNTIME_DIR", directory)

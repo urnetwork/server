@@ -5,6 +5,7 @@
 package sidecare2e
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -60,6 +61,9 @@ func defaultDueSettings() *dueSettings {
 type dueClock struct {
 	sidecar.RealClock
 
+	// when the clock was made, which every reading counts from
+	base time.Time
+
 	stateLock sync.Mutex
 	offset    time.Duration
 	waits     map[*dueWait]bool
@@ -72,14 +76,28 @@ type dueWait struct {
 }
 
 func newDueClock() *dueClock {
-	return &dueClock{waits: map[*dueWait]bool{}}
+	return &dueClock{base: time.Now(), waits: map[*dueWait]bool{}}
 }
 
 // The moved time.
 func (self *dueClock) Now() time.Time {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	return time.Now().Add(self.offset)
+	return self.nowWithLock()
+}
+
+// Counts from base by the monotonic clock alone. The Harness measures a run in process, by monotonic readings, and a
+// test moves this clock by the times it reads from the app, which hold the wall time alone. A host that sets its wall
+// clock in between would move the two apart.
+func (self *dueClock) nowWithLock() time.Time {
+	return self.base.Add(time.Since(self.base) + self.offset)
+}
+
+// The moved reading of a real time.
+func (self *dueClock) moved(at time.Time) time.Time {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return at.Add(self.offset)
 }
 
 // See sidecar.ClockAt.
@@ -110,10 +128,10 @@ func (self *dueClock) AfterFuncAt(at time.Time, call func()) func() bool {
 
 // Sets the wait's timer for the time left on the moved clock.
 func (self *dueClock) armWithLock(wait *dueWait) {
-	left := max(0, wait.at.Sub(time.Now().Add(self.offset)))
+	left := max(0, wait.at.Sub(self.nowWithLock()))
 	wait.timer = time.AfterFunc(left, func() {
 		self.stateLock.Lock()
-		due := self.waits[wait] && !time.Now().Add(self.offset).Before(wait.at)
+		due := self.waits[wait] && !self.nowWithLock().Before(wait.at)
 		if due {
 			delete(self.waits, wait)
 		}
@@ -130,7 +148,7 @@ func (self *dueClock) advanceTo(t testing.TB, at time.Time) {
 	t.Helper()
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	move := at.Sub(time.Now().Add(self.offset))
+	move := at.Sub(self.nowWithLock())
 	if move < 0 {
 		t.Fatalf("the test's clock already passed %s by %s", at.Format(time.TimeOnly), -move)
 	}
@@ -138,6 +156,19 @@ func (self *dueClock) advanceTo(t testing.TB, at time.Time) {
 	for wait := range self.waits {
 		wait.timer.Stop()
 		self.armWithLock(wait)
+	}
+}
+
+// The time between two readings is the same by the wall clock as by the monotonic one, before and after a move.
+func TestDueClockKeepsWallAndMonotonicTogether(t *testing.T) {
+	clock := newDueClock()
+	first := clock.Now()
+	for _, move := range []time.Duration{0, 4 * time.Minute, 3 * time.Hour} {
+		clock.advanceTo(t, clock.Now().Round(0).Add(move+time.Second))
+		next := clock.Now()
+		if within, shown := next.Sub(first), next.Round(0).Sub(first.Round(0)); within != shown || within < move {
+			t.Fatalf("after %s the run counts %s and the app shows %s", move, within, shown)
+		}
 	}
 }
 
@@ -252,6 +283,8 @@ type dueOptions struct {
 	Mail func(testing.TB, context.Context, *dueStack)
 	// The rest of each device's settings, before the device opens.
 	Configure func(*sidecar.SidecarSettings)
+	// How long the case waits for one step. Zero is the fixture's own time.
+	StepWait time.Duration
 }
 
 // The manifest's models: a strong worker, a strong one whose estimates run a
@@ -290,6 +323,7 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 	t.Helper()
 	requireUserSdkFixture(t)
 	settings := defaultDueSettings()
+	settings.TerminalTimeout = cmp.Or(options.StepWait, settings.TerminalTimeout)
 	qualification := readDueQualification(t)
 	t.Cleanup(func() { qualification.report(t) })
 	zone, start := dueAfternoon(time.Now(), settings.Lead)
@@ -336,6 +370,9 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 			core.Harness.SetClockForTest(clock)
 			core.Program.SetScheduleClockForTest(clock)
 			core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = settings.SessionClaim, settings.SessionClaim
+			// a device that can't renew its claim gives the run up at once (QD-2094), so no renewal falls due while a case has
+			// the record's store down
+			core.Harness.SessionClaimRenewAfter = settings.SessionClaim / 2
 			core.Ssh.RemoteHarnessProbeInterval = settings.ProbeInterval
 			if options.Harness != nil {
 				options.Harness(core.Harness)

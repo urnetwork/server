@@ -36,6 +36,7 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/server/taskworker/work"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -262,6 +263,12 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 	computePlan := subscribe(computePlanId, 14_990)
 	postUserHomeDowngradeAppleEvent(ctx, t, world.World, signingStore.Notifications().Last("SUBSCRIBED/INITIAL_BUY"))
 	requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierPro, userPay6ProDevices, userPay6HostedStorage)
+	// Community's empty allowance marked the network spent, and evs takes no write from a spent network. taskworker's
+	// pass, every minute, takes the mark off once a balance has room (§20.6).
+	passed, err := work.QuotaSpentPass(&work.QuotaSpentPassArgs{}, session.NewLocalClientSession(ctx, "", nil))
+	if err != nil || passed.ClearedCount != 1 {
+		t.Fatalf("the spent pass after the purchase: %+v, %v", passed, err)
+	}
 	refreshUserPay6Storage(ctx, t, world.World, sam.NetworkId, nil)
 	written := requireUserHomeDowngradeWrite(ctx, t, writer, path, contents)
 	requireUserHomeDowngradeRead(ctx, t, reader, path, contents, written, laptop.Sidecar().Identity().SidecarId)

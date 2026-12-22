@@ -169,10 +169,10 @@ func runUserStore1Native(t *testing.T, run *userVariantRun) {
 		}
 
 		if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
-			t.Fatalf("a Community network's repo went to the hosted services: %+v", calls)
+			t.Errorf("a Community network's repo went to the hosted services: %+v", calls)
 		}
 		if tip := world.HostedTip(ctx, t); tip != 0 {
-			t.Fatalf("api holds a log to %d", tip)
+			t.Errorf("api holds a log to %d", tip)
 		}
 		privacy.Check(ctx, t)
 		journey.arrangeClose(ctx, t, closing, fresh, second.head(ctx, t), body, message)
@@ -259,7 +259,7 @@ func (self *userStore1Journey) arrangeClose(ctx context.Context, t testing.TB, c
 		},
 		files: files,
 		statements: []string{
-			"sidecar_admit by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "repo_admin by phone",
+			"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "repo_admin by phone",
 		},
 	})
 }
@@ -363,8 +363,8 @@ func (self *userStore1Clone) try(ctx context.Context, args ...string) (string, e
 	return string(output), err
 }
 
-// Waits until the remote shows this clone want for refs. A mount hears of another device's branch from the store's
-// notice of its push, and looks by itself only once an hour, so this also proves the notice.
+// Waits until the remote shows this clone want for refs. The device's daemon asks the store for its branches as git
+// opens its session, so what another device pushed shows with no wait for the hourly look.
 func (self *userStore1Clone) awaitRefs(ctx context.Context, t testing.TB, what string, want string, refs ...string) {
 	t.Helper()
 	userRecoveryWait(ctx, t, what+" on the other clone's remote", func() (bool, error) {

@@ -189,6 +189,9 @@ type userCacheSeller struct {
 
 	stateLock sync.Mutex
 	calls     []*userCacheCall
+	// how far each of the next turns' answers moves clock, in order
+	clock       *directFixtureClock
+	answerTimes []time.Duration
 }
 
 // A seller whose cache is on the run's clock and keeps an entry for lifetime past its last read.
@@ -219,6 +222,23 @@ func (self *userCacheSeller) script(t testing.TB, turns ...*computetest.Scripted
 	t.Helper()
 	if err := self.model.Script(turns...); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Has the answers to the run's next turns take times by clock, one each, so the agent is at work meanwhile.
+func (self *userCacheSeller) answersTake(clock *directFixtureClock, times ...time.Duration) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.clock, self.answerTimes = clock, times
+}
+
+// Moves the clock as far as the answer to one of the run's turns takes.
+func (self *userCacheSeller) takeAnswerTime() {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if len(self.answerTimes) != 0 {
+		self.clock.Advance(self.answerTimes[0])
+		self.answerTimes = self.answerTimes[1:]
 	}
 }
 
@@ -361,6 +381,8 @@ func (self *userCachePath) Infer(ctx context.Context, call *sidecar.InferCall, e
 		model = self.seller.summaries
 	case read.Check:
 		model = self.seller.checks
+	default:
+		self.seller.takeAnswerTime()
 	}
 	answer, err := self.answer(ctx, model, call, providerModelId, usage)
 	if err != nil {

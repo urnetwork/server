@@ -202,7 +202,7 @@ func TestE2eUserBot5(t *testing.T) {
 			device.through(ctx, t, droppedAt)
 		}
 		link.cut(phoneView.id)
-		phoneView.awaitState(ctx, t, sidecar.HarnessAttachDetached)
+		phoneView.awaitState(ctx, t, sidecar.HarnessAttachReconnecting)
 		firstStall.Release()
 
 		approvalId := awaitUserBot5DesktopApproval(ctx, t, daemon, witness, writer)
@@ -235,9 +235,9 @@ func TestE2eUserBot5(t *testing.T) {
 		}
 		schedule.at(ctx, t, world, "after the approved write", phoneReads)
 
-		// The phone's link returns, and Dana attaches again from the last event it had shown.
+		// The phone's link returns, and its view dials again by itself and reads on from the last event it had shown.
 		link.restore(phoneView.id)
-		phoneView.attach(ctx, t, runId, agentId)
+		phoneView.awaitState(ctx, t, sidecar.HarnessAttachAttached)
 		resumedAt := userBot5LastShown(t, readUserBot5DesktopEvents(ctx, t, daemon, witness))
 		if resumedAt <= droppedAt || !agent.Running() {
 			t.Fatal("the desktop's run did not go on while the phone was away")
@@ -246,13 +246,15 @@ func TestE2eUserBot5(t *testing.T) {
 
 		// The desktop sleeps mid-run and wakes: neither device lost the run.
 		link.cut(phoneView.id, pageView.id)
-		phoneView.awaitState(ctx, t, sidecar.HarnessAttachDetached)
-		pageView.awaitState(ctx, t, sidecar.HarnessAttachReconnecting)
 		for _, device := range []*userBot5Device{phoneView, pageView} {
+			device.awaitState(ctx, t, sidecar.HarnessAttachReconnecting)
 			if err := device.view.Steer(agentId, "Is anyone there?"); err == nil {
 				t.Fatal("a sleeping desktop took an instruction")
 			}
 		}
+		// Dana closes the phone's view meanwhile, and attaches again once the desktop is awake.
+		phoneView.view.Unmanage(phoneView.harness)
+		phoneView.awaitState(ctx, t, sidecar.HarnessAttachDetached)
 		link.restore(phoneView.id, pageView.id)
 		phoneView.attach(ctx, t, runId, agentId)
 		// the browser's management view dials again by itself
@@ -550,7 +552,7 @@ func startUserBot5Daemon(ctx context.Context, t testing.TB, desktop *sidecart3.T
 		daemon.Close()
 		t.Fatal(err)
 	}
-	for _, method := range sidecar.HarnessDaemonMethods() {
+	for _, method := range daemon.HarnessMethods() {
 		if err := daemon.RegisterMethod(method); err != nil {
 			daemon.Close()
 			t.Fatal(err)

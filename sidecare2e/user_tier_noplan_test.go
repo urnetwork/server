@@ -162,13 +162,14 @@ func runUserTierNoPlan(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ur compute plan: %v\n%s", err, output)
 		}
-		rows := strings.Split(strings.TrimSpace(string(output)), "\n")
+		// the plan in force is marked, and every other row starts with the two spaces of its place
+		rows := strings.Split(strings.TrimRight(string(output), "\n"), "\n")
 		for index, want := range []string{"  Community", "  Pro", "* Compute Mini", "  Compute Pro", "  Compute Ultra", "  Team"} {
 			if len(rows) <= index || !strings.HasPrefix(rows[index], want) {
 				t.Fatalf("ur compute plan printed\n%s\nwant row %d to start with %q", output, index, want)
 			}
 		}
-		if !strings.Contains(rows[2], "$14.99 a month") || !strings.Contains(rows[2], "Pro, mail enclave and 5 compute credits a month") {
+		if !strings.Contains(rows[2], "$14.99 a month") || !strings.Contains(rows[2], "Includes Pro, a mail enclave and 5 compute credits a month") {
 			t.Fatalf("ur compute plan prints Compute Mini as %q", rows[2])
 		}
 		world.checkpoint(ctx, userTierNoPlanBought, dana)
@@ -180,8 +181,12 @@ func runUserTierNoPlan(t *testing.T) {
 		enclaves.running(ctx, protocol.EnclaveRole_ENCLAVE_ROLE_AGENTS)
 		enclaves.requireMachines(ctx, 1)
 		reserved := readUserTierBalance(t, mac.app)
-		if reserved.BalanceNanoUsd != grant || reserved.HeldNanoUsd < userTierEnclaveMonth || grant < reserved.HeldNanoUsd {
-			t.Fatalf("the enclave's month holds %+v of %d", reserved, grant)
+		// the month leaves the balance for the enclave's own reserve, so nothing else can spend it
+		if reserved.BalanceNanoUsd != grant-userTierEnclaveMonth || reserved.HeldNanoUsd != userTierEnclaveInterval || len(reserved.Reserves) != 1 {
+			t.Fatalf("the enclave's month leaves %+v of %d", reserved, grant)
+		}
+		if month := reserved.Reserves[0]; month.EnclaveId != enclaves.created || month.AmountNanoUsd != userTierEnclaveMonth || !month.Open || !month.Renew {
+			t.Fatalf("the enclave's month is %+v", month)
 		}
 		world.broker.provider.Script(directFixtureTurn())
 		bot.answered(ctx, t, message)
@@ -193,7 +198,7 @@ func runUserTierNoPlan(t *testing.T) {
 			world.broker.settleReceipt(ctx, calls[0])
 		}
 		world.book(ctx, dana.networkId(), 1)
-		if after := readUserTierBalance(t, iphone.app); after.BalanceNanoUsd != grant-directFixtureCharge || after.HeldNanoUsd != reserved.HeldNanoUsd {
+		if after := readUserTierBalance(t, iphone.app); after.BalanceNanoUsd != reserved.BalanceNanoUsd-directFixtureCharge || after.HeldNanoUsd != reserved.HeldNanoUsd {
 			t.Fatalf("the call moved %+v to %+v", reserved, after)
 		}
 		iphone.requireNotNeeded(ctx, t, sidecar.ComputeActionSearch)

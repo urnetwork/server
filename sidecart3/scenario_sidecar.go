@@ -77,7 +77,7 @@ type T3SidecarSettings struct {
 	// How long, in real time, closing a sidecar may take.
 	CloseTimeout time.Duration
 	// Optional device clock for a scenario that controls timers. Keep it close to real time for server authentication.
-	// It is every device's: a clock that one device's own settings name is replaced by it, or by real time where it is nil.
+	// A device whose own SidecarSettings name a clock keeps that one.
 	DeviceClock sidecar.Clock
 	// Whether api dates its answers, as every http server does: real time, which it judges a DPoP proof's iat on. A
 	// device whose clock moved reads api's time from it and signs a refused proof once more (§7.4, QD-757). False sends
@@ -118,6 +118,17 @@ func DefaultT3SidecarSettings() *T3SidecarSettings {
 		CloseTimeout:        30 * time.Second,
 		SecretAnswerKeys:    []string{"by_client_jwt", "by_jwt", "auth_key", "close"},
 	}
+}
+
+// The clock a device runs on: the one its own settings name, else the scenario's, else real time.
+func (self *T3SidecarSettings) clockFor(device *sidecar.SidecarSettings) sidecar.Clock {
+	if device.Clock != nil {
+		return device.Clock
+	}
+	if self.DeviceClock != nil {
+		return self.DeviceClock
+	}
+	return sidecar.RealClock{}
 }
 
 // Server's api in process, for a scenario's T3 sidecars and its own calls. Safe for concurrent use.
@@ -621,10 +632,7 @@ func StartT3Sidecar(ctx context.Context, net *sidecartest.Net, name string, t3Ap
 	settings.GkmUrl = t3Api.ServiceOrigin("gkm")
 	settings.SocketsUrl = t3Api.ServiceOrigin("sockets")
 	settings.DnsUrl = t3Api.ServiceOrigin("dns")
-	settings.Clock = t3Settings.DeviceClock
-	if settings.Clock == nil {
-		settings.Clock = sidecar.RealClock{}
-	}
+	settings.Clock = t3Settings.clockFor(settings)
 	logger := &t3SidecarLogger{capture: net.Capture().Logger("sidecar " + name), maxLevel: t3Settings.MaxLogLevel}
 	if logTee := t3Settings.LogTee; logTee != nil {
 		logger.tee = func(line string) { logTee(name, line) }

@@ -44,6 +44,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -206,6 +207,11 @@ func (self *safeForger) sign(core *sidecar.Sidecar, mutation sidecartest.ForgeMu
 func (self *safeForger) fileStatement(ctx context.Context, t testing.TB, device *sidecart3.T3Device, what string, signedType bridge.SignedType, body proto.Message) {
 	t.Helper()
 	networkId := self.owner.networkId
+	whole, err := controlPlaneSignStatement(self.owner.team.T3Network, device, signedType, body, self.owner.settings.StatementLife)
+	if err != nil {
+		t.Fatal(err)
+	}
+	safeForgerWouldTake(t, device.Follower().Client(), device.Name+" "+what, whole)
 	before, err := model.ConfigTip(ctx, networkId)
 	if err != nil {
 		t.Fatal(err)
@@ -222,6 +228,15 @@ func (self *safeForger) fileStatement(ctx context.Context, t testing.TB, device 
 		if err != nil || !proto.Equal(before, after) {
 			t.Fatalf("%s %s with the other half %s: the log moved from %v to %v, %v", self.name, what, mutation, before, after, err)
 		}
+	}
+}
+
+// Holds that the log takes wire, a statement signed with a device's whole key, so that the same statement forged is
+// refused for its signature and not for what it says. Nothing is filed.
+func safeForgerWouldTake(t testing.TB, client *sidecar.ConfigClient, what string, wire []byte) {
+	t.Helper()
+	if err := client.Authority().JudgeStatement(wire); err != nil {
+		t.Fatalf("%s with its whole key, and the log would refuse it: %v", what, err)
 	}
 }
 
@@ -285,13 +300,28 @@ func (self *safeForger) publishReaderKey(ctx context.Context, t testing.TB, core
 		attemptCtx, cancel := context.WithTimeout(ctx, self.owner.settings.AttemptTimeout)
 		err := client.UploadReaderKey(attemptCtx, forged)
 		cancel()
-		if err == nil || errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("%s publishes a reader key as %s with the other half %s: %v", self.name, name, mutation, err)
+		if refused := (*sidecar.GkmError)(nil); !errors.As(err, &refused) || refused.Status != http.StatusForbidden {
+			t.Fatalf("%s publishes a reader key as %s with the other half %s: want it forbidden, got %v", self.name, name, mutation, err)
 		}
-		t.Logf("%s's reader key as %s with the other half %s: %v", self.name, name, mutation, err)
 		if !bytes.Equal(before, held()) {
 			t.Fatalf("%s changed the reader key gkm serves for %s", self.name, name)
 		}
+	}
+	// the signature was all gkm refused: the same upload under the device's whole key gets as far as gkm's limit of one
+	// new key a day
+	now := time.Now()
+	signed, _, err := sidecar.NewGkmReaderKey(sidecarId, now, now.Add(sidecar.GkmReaderKeyLifetime), core.Sign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attemptCtx, cancel := context.WithTimeout(ctx, self.owner.settings.AttemptTimeout)
+	defer cancel()
+	err = client.UploadReaderKey(attemptCtx, signed)
+	if limited := (*sidecar.GkmError)(nil); !errors.As(err, &limited) || limited.Status != http.StatusTooManyRequests {
+		t.Fatalf("%s's own second reader key of the day: want gkm's daily limit, got %v", name, err)
+	}
+	if !bytes.Equal(before, held()) {
+		t.Fatalf("gkm changed %s's reader key past its limit", name)
 	}
 }
 
@@ -397,21 +427,26 @@ func (self *safeForgerCase) evsClient(t testing.TB, core *sidecar.Sidecar, keys 
 // Pushes over path as core, forged each way: the evs of its store refuses each, and the file stays at its version for reader.
 func (self *safeForger) push(ctx context.Context, t testing.TB, core *sidecar.Sidecar, keys sidecar.GkmClient, repoId sidecar.Id, want userTeam5Version, reader *sidecar.EvsRepo) {
 	t.Helper()
-	for _, mutation := range safeForgerMutations {
-		client := self.owner.evsClient(t, core, keys, func(args *sidecar.EvsClientArgs) {
-			args.Sign = self.sign(core, mutation)
-		})
+	write := func(path string, edit func(args *sidecar.EvsClientArgs)) (*sidecar.EvsWriteResult, error) {
+		client := self.owner.evsClient(t, core, keys, edit)
+		defer client.Close()
 		content := "what " + self.name + " would have acme read"
 		attemptCtx, cancel := context.WithTimeout(ctx, self.owner.settings.AttemptTimeout)
-		ack, err := client.Repo(repoId).Write(attemptCtx, &sidecar.EvsWriteArgs{
-			Path: want.path, Content: strings.NewReader(content), Size: int64(len(content)), Versioning: sidecar.EvsVersioningOn,
+		defer cancel()
+		return client.Repo(repoId).Write(attemptCtx, &sidecar.EvsWriteArgs{
+			Path: path, Content: strings.NewReader(content), Size: int64(len(content)), Versioning: sidecar.EvsVersioningOn,
 		})
-		cancel()
-		client.Close()
-		if err == nil || ack != nil || errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("%s pushes as device %s with the other half %s: %+v, %v", self.name, core.Identity().SidecarId, mutation, ack, err)
+	}
+	for _, mutation := range safeForgerMutations {
+		ack, err := write(want.path, func(args *sidecar.EvsClientArgs) { args.Sign = self.sign(core, mutation) })
+		if refused := (*sidecar.EvsError)(nil); ack != nil || !errors.As(err, &refused) || refused.Status != http.StatusBadRequest ||
+			refused.Code != protocol.EvsRefusalCode_EVS_REFUSAL_INVALID {
+			t.Fatalf("%s pushes as device %s with the other half %s: want it refused as invalid, got %+v, %v", self.name, core.Identity().SidecarId, mutation, ack, err)
 		}
-		t.Logf("%s's push with the other half %s: %v", self.name, mutation, err)
+	}
+	// the signature was all evs refused: the same client under the device's whole key writes beside the file
+	if _, err := write(want.path+"."+strings.Fields(self.name)[1], func(*sidecar.EvsClientArgs) {}); err != nil {
+		t.Fatalf("device %s's own push after %s's: %v", core.Identity().SidecarId, self.name, err)
 	}
 	readUserTeam5Version(ctx, t, reader, want)
 	info, err := reader.ReadHead(ctx, &sidecar.EvsReadArgs{Path: want.path, Fresh: true}, io.Discard)
@@ -514,11 +549,8 @@ func (self *safeForger) mintTokens(ctx context.Context, t testing.TB, device *si
 	}
 	for _, mutation := range safeForgerMutations {
 		filesErr, keysErr := read(func(token string, another string) string { return self.token(t, token, another, mutation) })
-		for service, err := range map[string]error{"evs": filesErr, "gkm": keysErr} {
-			if err == nil || errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("%s's %s token with the other half %s was served: %v", self.name, service, mutation, err)
-			}
-			t.Logf("%s's %s token with the other half %s: %v", self.name, service, mutation, err)
+		if !errors.Is(filesErr, sidecar.ErrEvsUnauthorized) || !errors.Is(keysErr, sidecar.ErrGkmTokenRefused) {
+			t.Fatalf("%s's tokens with the other half %s: want both refused, got evs %v, gkm %v", self.name, mutation, filesErr, keysErr)
 		}
 	}
 }
@@ -531,10 +563,9 @@ func (self *safeForger) decide(ctx context.Context, t testing.TB, inbox *sidecar
 		if err != nil {
 			t.Fatalf("%s forges a decision: %v", self.name, err)
 		}
-		if err = receiveSafeDecision(ctx, inbox, forged); err == nil {
-			t.Fatalf("%s's approval with the other half %s was kept", self.name, mutation)
+		if err = receiveSafeDecision(ctx, inbox, forged); !errors.Is(err, bridge.ErrSignedSignature) {
+			t.Fatalf("%s's approval with the other half %s: want its signature refused, got %v", self.name, mutation, err)
 		}
-		t.Logf("%s's approval with the other half %s: %v", self.name, mutation, err)
 		undecided(fmt.Sprintf("%s's approval with the other half %s", self.name, mutation))
 	}
 }
@@ -560,6 +591,8 @@ type safeForgerFront struct {
 	changed int
 	// sees each request's body
 	see func(request *http.Request, body []byte)
+	// each Find and its answer, oldest first: a dial that finds no listener says no more than that
+	finds []string
 }
 
 // Puts a front before service's block until the test ends.
@@ -573,7 +606,69 @@ func newSafeForgerFront(t testing.TB, world *World, service string) *safeForgerF
 	if err := api.ServeService(service, front); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		front.stateLock.Lock()
+		defer front.stateLock.Unlock()
+		for _, find := range front.finds[max(0, len(front.finds)-safeForgerFindLogCount):] {
+			t.Log(find)
+		}
+	})
 	return front
+}
+
+// How many of the newest Finds a failed test shows.
+const safeForgerFindLogCount = 24
+
+// Keeps one Find and what it was answered, by ids alone: a ticket itself admits its bearer.
+func (self *safeForgerFront) noteFind(body []byte, answer *httptest.ResponseRecorder, forged bool) {
+	line := &strings.Builder{}
+	fmt.Fprintf(line, "find at %s, forged %t:", time.Now().UTC().Format("15:04:05.000000"), forged)
+	name := func(ticketBytes []byte) string {
+		signed, ticket := &protocol.SignedSocketTicket{}, &protocol.SocketTicket{}
+		if err := proto.Unmarshal(ticketBytes, signed); err != nil {
+			return "no signed ticket"
+		}
+		if err := proto.Unmarshal(signed.GetTicket(), ticket); err != nil {
+			return "no ticket"
+		}
+		return fmt.Sprintf("ticket %x of listen %x at %d", ticket.GetTicketId(), ticket.GetListenId(), ticket.GetPolicyVersion())
+	}
+	args := &sidecar.SocketFindArgs{}
+	if err := json.Unmarshal(body, args); err != nil {
+		fmt.Fprintf(line, " unread request;")
+	}
+	for _, failed := range args.FailedTickets {
+		fmt.Fprintf(line, " %s failed as %v;", name(failed.Ticket), failed.Reason)
+	}
+	found := &sidecar.SocketFindResult{}
+	if err := json.Unmarshal(answer.Body.Bytes(), found); err != nil || found.Primary == nil {
+		fmt.Fprintf(line, " answered %d %s", answer.Code, answer.Body.String())
+	} else {
+		fmt.Fprintf(line, " answered %s", name(found.Primary.Ticket))
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.finds = append(self.finds, line.String())
+}
+
+// What the dispatchers of devices count from here on, shown if the test fails before the answered func runs: a frame
+// the gate refused, one the listener's admission refused and one never sent look alike to the dialer.
+func safeForgerCounted(t testing.TB, devices ...*sidecart3.T3Device) func() {
+	before := []sidecar.SidecarSubprotocolStats{}
+	for _, device := range devices {
+		before = append(before, device.Sidecar().Stats().Subprotocol)
+	}
+	return func() {
+		if !t.Failed() {
+			return
+		}
+		for index, device := range devices {
+			t.Logf("%s's dispatcher counted %+v, then %+v", device.Name, before[index], device.Sidecar().Stats().Subprotocol)
+		}
+	}
 }
 
 // Serves the block's answers changed by change from now on, nil for its own; and answers how many were changed since
@@ -604,7 +699,8 @@ func (self *safeForgerFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	self.stateLock.Lock()
 	change, see := self.change, self.see
 	self.stateLock.Unlock()
-	if change == nil && see == nil {
+	finding := r.URL.Path == "/socket/find"
+	if change == nil && see == nil && !finding {
 		self.next.ServeHTTP(w, r)
 		return
 	}
@@ -617,17 +713,21 @@ func (self *safeForgerFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		see(r, body)
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	if change == nil {
+	if change == nil && !finding {
 		self.next.ServeHTTP(w, r)
 		return
 	}
 	answer := httptest.NewRecorder()
 	self.next.ServeHTTP(answer, r)
-	if change(r, body, answer) {
+	forged := change != nil && change(r, body, answer)
+	if forged {
 		self.stateLock.Lock()
 		self.changed++
 		self.stateLock.Unlock()
 		answer.Header().Del("Content-Length")
+	}
+	if finding {
+		self.noteFind(body, answer, forged)
 	}
 	for name, values := range answer.Header() {
 		w.Header()[name] = values
@@ -638,8 +738,8 @@ func (self *safeForgerFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // Dials name as dialer while sockets hands out what this forger mints: tickets with no true MAC, which only the holder
 // of the listener's lease key makes, and the listener's registration with one true half. Every dial finds no
-// way in, and the same dial with what api truly minted does.
-func (self *safeForger) mintTickets(ctx context.Context, t testing.TB, front *safeForgerFront, dialer *sidecart3.T3Device, listener *sidecart3.T3Device, name string) {
+// way in; truly, run after each, dials on what api minted itself and does.
+func (self *safeForger) mintTickets(ctx context.Context, t testing.TB, front *safeForgerFront, dialer *sidecart3.T3Device, listener *sidecart3.T3Device, name string, truly func(after string)) {
 	t.Helper()
 	claim := func(mutation sidecartest.ForgeMutation) func(ticket *sidecar.SocketFindTicket) error {
 		return func(ticket *sidecar.SocketFindTicket) error {
@@ -667,15 +767,21 @@ func (self *safeForger) mintTickets(ctx context.Context, t testing.TB, front *sa
 			return err
 		}
 	}
-	attempts := map[string]func(ticket *sidecar.SocketFindTicket) error{
-		"a ticket with no MAC":   admission(func(signed *protocol.SignedSocketTicket) { signed.Mac = nil }),
-		"a ticket's zeroed MAC":  admission(func(signed *protocol.SignedSocketTicket) { signed.Mac = make([]byte, len(signed.Mac)) }),
-		"another ticket's claim": admission(func(signed *protocol.SignedSocketTicket) { signed.Ticket = append(signed.Ticket, 0) }),
+	type attempt struct {
+		what   string
+		change func(ticket *sidecar.SocketFindTicket) error
+	}
+	// in one order, so a run that fails says after which act
+	attempts := []*attempt{
+		{what: "a ticket with no MAC", change: admission(func(signed *protocol.SignedSocketTicket) { signed.Mac = nil })},
+		{what: "a ticket's zeroed MAC", change: admission(func(signed *protocol.SignedSocketTicket) { signed.Mac = make([]byte, len(signed.Mac)) })},
+		{what: "another ticket's claim", change: admission(func(signed *protocol.SignedSocketTicket) { signed.Ticket = append(signed.Ticket, 0) })},
 	}
 	for _, mutation := range safeForgerMutations {
-		attempts["the listener's registration, its other half "+mutation.String()] = claim(mutation)
+		attempts = append(attempts, &attempt{what: "the listener's registration, its other half " + mutation.String(), change: claim(mutation)})
 	}
-	for what, change := range attempts {
+	for _, forged := range attempts {
+		what, change := forged.what, forged.change
 		front.serve(func(request *http.Request, body []byte, answer *httptest.ResponseRecorder) bool {
 			if request.URL.Path != "/socket/find" || answer.Code != http.StatusOK {
 				return false
@@ -713,31 +819,52 @@ func (self *safeForger) mintTickets(ctx context.Context, t testing.TB, front *sa
 		if !errors.Is(err, sidecar.ErrSocketNoListener) {
 			t.Fatalf("%s dialed %s with %s from %s: want no way in, got %v", dialer.Name, name, what, self.name, err)
 		}
+		truly(what + " from " + self.name)
 	}
-	// the listener was there all along: the same dial with what api truly minted reaches it
-	openCtx, cancel := context.WithTimeout(ctx, self.owner.settings.AttemptTimeout)
-	defer cancel()
-	conn, err := dialer.Sidecar().Dial(openCtx, name, nil)
-	if err != nil {
-		t.Fatalf("%s dials %s with its true ticket after %s's: %v", dialer.Name, name, self.name, err)
-	}
-	conn.Close()
 }
 
-// Serves device's next read of the log one entry more, body, at the position after the true tip, as a taken-over api
-// sequences a statement its own check refuses. Holds that the device stops there with its fork alarm and changes
-// nothing, then takes the device out of acme, whose log the rest go on with.
+// Serves device's reads of the log one entry more, wire, right after what the device holds, as a taken-over api
+// sequences a statement its own check refuses. Holds that the device refuses the statement at its position and changes
+// nothing, and at the next answer, which has another entry at that position, stops with its fork alarm. The caller takes
+// the device out of acme, whose true log the rest go on with.
 func (self *safeForger) sequence(ctx context.Context, t testing.TB, device *sidecart3.T3Device, wire []byte, intruder sidecar.Id) {
 	t.Helper()
 	api := self.owner.world.T3().Api()
 	client := device.Follower().Client()
-	before := proto.Clone(client.State().Rows()).(*bridge.ProjectionRows)
-	bearer := device.Bearer()
+	attemptCtx, cancel := context.WithTimeout(ctx, self.owner.settings.AttemptTimeout)
+	defer cancel()
+	if err := client.CatchUp(attemptCtx); err != nil {
+		t.Fatalf("%s reads acme's log before %s has it: %v", device.Name, self.name, err)
+	}
+	before := client.State()
+	clientId := server.Id(device.Sidecar().Identity().ClientId)
+
+	var stateLock sync.Mutex
+	// the entry the forged one follows, and how many forged ones were served, each its own by its time
+	tip, served, startMillis := before.Pin(), int64(0), time.Now().UnixMilli()
+	refusedEntries := []*sidecar.SidecarAuthorityEntry{}
+	defer client.AddEntryCallback(func(entry *sidecar.SidecarAuthorityEntry) {
+		stateLock.Lock()
+		defer stateLock.Unlock()
+		if !entry.Applied {
+			refusedEntries = append(refusedEntries, entry)
+		}
+	})()
+	var alarms atomic.Int64
+	defer device.Sidecar().AddEventCallback(func(event sidecar.SidecarEvent) {
+		if event.Kind == sidecar.SidecarEventHeadAlarm && event.HeadAlarm == sidecar.SidecarHeadAlarmFork {
+			alarms.Add(1)
+		}
+	})()
+
 	api.SetApiHook(func(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
 		response, err := serve()
-		if err != nil || request.Method != http.MethodGet || request.URL.Path != "/network/config/projection" ||
-			request.Header.Get("Authorization") != bearer || response.StatusCode != http.StatusOK {
+		if err != nil || request.Method != http.MethodGet || request.URL.Path != "/network/config/projection" || response.StatusCode != http.StatusOK {
 			return response, err
+		}
+		bearer, _ := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer ")
+		if claims, err := session.ParseByJwt(request.Context(), bearer); err != nil || claims.ClientId == nil || *claims.ClientId != clientId {
+			return response, nil
 		}
 		answer, err := io.ReadAll(response.Body)
 		response.Body.Close()
@@ -748,10 +875,16 @@ func (self *safeForger) sequence(ctx context.Context, t testing.TB, device *side
 		if err := json.Unmarshal(answer, read); err != nil {
 			return nil, err
 		}
-		if !read.More && read.Tip != nil {
+		if !read.More {
+			stateLock.Lock()
+			defer stateLock.Unlock()
+			if read.Tip != nil {
+				// what api truly has past the device's own position, which a read of nothing new leaves out
+				tip = &bridge.AuthPin{Version: read.Tip.N, Chain: read.Tip.Chain}
+			}
 			entry := &bridge.AuthEntry{
-				NetworkId: sidecar.Id(self.owner.networkId).Bytes(), N: read.Tip.N + 1, PrevChain: read.Tip.Chain,
-				Kind: uint32(bridge.AuthEntryKindStatement), TimeMs: time.Now().UnixMilli(), Body: wire,
+				NetworkId: sidecar.Id(self.owner.networkId).Bytes(), N: tip.GetVersion() + 1, PrevChain: tip.GetChain(),
+				Kind: uint32(bridge.AuthEntryKindStatement), TimeMs: startMillis + served, Body: wire,
 			}
 			encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(entry)
 			if err != nil {
@@ -766,6 +899,7 @@ func (self *safeForger) sequence(ctx context.Context, t testing.TB, device *side
 			if answer, err = json.Marshal(read); err != nil {
 				return nil, err
 			}
+			served++
 		}
 		response.Body = io.NopCloser(bytes.NewReader(answer))
 		response.ContentLength = int64(len(answer))
@@ -773,15 +907,26 @@ func (self *safeForger) sequence(ctx context.Context, t testing.TB, device *side
 		return response, nil
 	})
 	defer api.SetApiHook(nil)
-	attemptCtx, cancel := context.WithTimeout(ctx, self.owner.settings.AttemptTimeout)
-	defer cancel()
-	if err := client.CatchUp(attemptCtx); err != nil && attemptCtx.Err() != nil {
-		t.Fatalf("%s reads the log %s serves: %v", device.Name, self.name, err)
+	// the device's own follower may read between these two, so the first may already meet the second entry
+	err := client.CatchUp(attemptCtx)
+	if err == nil {
+		err = client.CatchUp(attemptCtx)
 	}
-	awaitPassiveVaultT3(t, ctx, device.Name+"'s alarm at the forged entry", func(context.Context) (bool, error) {
-		return client.Fork() != nil, nil
+	if !errors.Is(err, sidecar.ErrConfigRunRefused) {
+		t.Fatalf("%s took a second entry of %s's at one position: %v", device.Name, self.name, err)
+	}
+	awaitPassiveVaultT3(t, ctx, device.Name+"'s alarm at the second entry", func(context.Context) (bool, error) {
+		return 0 < alarms.Load(), nil
 	})
-	if state := client.State(); state.SidecarRow(intruder) != nil || !proto.Equal(before, state.Rows()) {
+	stateLock.Lock()
+	defer stateLock.Unlock()
+	if len(refusedEntries) != 1 || refusedEntries[0].Pin.GetVersion() != tip.GetVersion()+1 {
+		t.Fatalf("%s refused %d entries of the log %s served after %d: want the one at %d", device.Name, len(refusedEntries), self.name, before.Pin().GetVersion(), tip.GetVersion()+1)
+	}
+	if signed, err := (proto.MarshalOptions{Deterministic: true}).Marshal(refusedEntries[0].Signed); err != nil || !bytes.Equal(signed, wire) {
+		t.Fatalf("%s refused another statement than %s's: %v", device.Name, self.name, err)
+	}
+	if state := client.State(); state.SidecarRow(intruder) != nil || !proto.Equal(before.Rows(), state.Rows()) {
 		t.Fatalf("%s took something from the entry %s sequenced", device.Name, self.name)
 	}
 }
@@ -1051,10 +1196,12 @@ func (self *safeForgerCase) offerAnotherKey(ctx context.Context, t testing.TB, d
 	if err != nil {
 		t.Fatal(err)
 	}
-	changed := 0
+	// another device's read of another key in the meantime is none of this
+	path := "/sidecar/signing-key/" + hex.EncodeToString(keyHash[:])
+	var changed atomic.Int64
 	api.SetApiHook(func(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
 		response, err := serve()
-		if err != nil || !strings.HasPrefix(request.URL.Path, "/sidecar/signing-key/") || response.StatusCode != http.StatusOK {
+		if err != nil || request.URL.Path != path || request.Header.Get("Authorization") != device.Bearer() || response.StatusCode != http.StatusOK {
 			return response, err
 		}
 		response.Body.Close()
@@ -1062,14 +1209,14 @@ func (self *safeForgerCase) offerAnotherKey(ctx context.Context, t testing.TB, d
 		if err != nil {
 			return nil, err
 		}
-		changed++
+		changed.Add(1)
 		response.Body, response.ContentLength = io.NopCloser(bytes.NewReader(answer)), int64(len(answer))
 		response.Header.Del("Content-Length")
 		return response, nil
 	})
 	held, err := store.Lookup(ctx, keyHash)
 	api.SetApiHook(nil)
-	if held != nil || !errors.Is(err, sidecar.ErrSigningKeyMismatch) || changed != 1 {
+	if held != nil || !errors.Is(err, sidecar.ErrSigningKeyMismatch) || changed.Load() != 1 {
 		t.Fatalf("a key other than the one %s's admission names was taken: %d bytes, %v", device.Name, len(held), err)
 	}
 	if held, err = store.Lookup(ctx, keyHash); err != nil || !bytes.Equal(held, publicKey) {
@@ -1090,9 +1237,6 @@ type safeForgerPage struct {
 func (self *safeForgerCase) publishPage(ctx context.Context, t testing.TB, device *sidecart3.T3Device, host string) *safeForgerPage {
 	t.Helper()
 	world, tlsSettings := self.world, DefaultWorldTlsSettings()
-	if err := world.VerifyNetwork(ctx, self.team.WorldNetwork, false, tlsSettings); err != nil {
-		t.Fatal(err)
-	}
 	dns, err := device.Sidecar().Dns()
 	if err != nil {
 		t.Fatal(err)

@@ -5,6 +5,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -19,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -62,15 +64,21 @@ func openParRepo(ctx context.Context, t testing.TB, stack *parStack, name string
 	return repo
 }
 
-// The names of the branches the hosted repo holds, read by stock git.
-func (self *parRepo) branches() []string {
-	names := []string{}
-	for _, line := range strings.Split(self.git.run("ls-remote", "--heads", self.remote), "\n") {
-		if _, name, found := strings.Cut(line, "refs/heads/"); found {
-			names = append(names, name)
-		}
+// Whether the hosted repo holds branch now, by EVS's own list rather than the laptop's mirror of it.
+func (self *parRepo) holds(ctx context.Context, t testing.TB, branch string) bool {
+	t.Helper()
+	repo := self.git.evs.Repo(self.id)
+	refId, err := repo.RefIdOf(ctx, []byte(branch))
+	if err != nil {
+		t.Fatalf("name the branch %s to EVS: %v", branch, err)
 	}
-	return names
+	listing, err := repo.ListRefs(ctx, nil)
+	if err != nil {
+		t.Fatalf("list the hosted repo's branches: %v", err)
+	}
+	return slices.ContainsFunc(listing.Refs, func(ref *protocol.EvsHeadSummary) bool {
+		return bytes.Equal(ref.GetRefId(), refId.Bytes()) && 0 < ref.GetVersion()
+	})
 }
 
 // One child of a lead that has the repo cloned.
@@ -303,11 +311,11 @@ func (self *parWriterRun) write(ctx context.Context, t testing.TB) {
 }
 
 // No branch of a child's is on the remote before it ends.
-func (self *parWriterRun) checkUnpushed(t testing.TB) {
+func (self *parWriterRun) checkUnpushed(ctx context.Context, t testing.TB) {
 	t.Helper()
-	for _, name := range self.repo.branches() {
-		if slices.ContainsFunc(self.children, func(child *parWriter) bool { return child.branch == name }) {
-			t.Fatalf("the branch %s reached the remote before its child ended", name)
+	for _, child := range self.children {
+		if self.repo.holds(ctx, t, child.branch) {
+			t.Fatalf("the branch %s reached the remote before its child ended", child.branch)
 		}
 	}
 }
@@ -326,7 +334,7 @@ func (self *parWriterRun) finish(ctx context.Context, t testing.TB, child *parWr
 	}
 	branches := answers[index].Branches
 	if len(child.files) == 0 {
-		if len(branches) != 0 || slices.Contains(self.repo.branches(), child.branch) {
+		if len(branches) != 0 || self.repo.holds(ctx, t, child.branch) {
 			t.Fatalf("%s, which cannot write, pushed a branch: %+v", child.name, branches)
 		}
 		return
@@ -334,9 +342,13 @@ func (self *parWriterRun) finish(ctx context.Context, t testing.TB, child *parWr
 	if len(branches) != 1 || branches[0].Directory != parCloneName || branches[0].Branch != child.branch || branches[0].Status != "pushed" {
 		t.Fatalf("%s's answer does not name its pushed branch %s: %+v", child.name, child.branch, branches)
 	}
+	if !self.repo.holds(ctx, t, child.branch) {
+		t.Fatalf("%s says it pushed %s, which EVS does not hold", child.name, child.branch)
+	}
 	git := self.repo.git
-	git.git("fetch", "--quiet", "origin")
 	tip := "origin/" + child.branch
+	// her own git shows the branch at the first fetch, whoever pushed it
+	git.git("fetch", "--quiet", "origin")
 	if count := git.git("rev-list", "--count", "origin/main.."+tip); count != "3" {
 		t.Fatalf("%s's branch holds %s commits past the remote's main, want the lead's two and its one", child.name, count)
 	}
@@ -517,7 +529,7 @@ func parWritersMerge(ctx context.Context, t testing.TB, stack *parStack, repo *p
 	defer run.release()
 	// both writers write while neither has ended, so neither waits on the other's calls
 	schedule.checkpoint(ctx, t, stack, func() { run.write(ctx, t) })
-	run.checkUnpushed(t)
+	run.checkUnpushed(ctx, t)
 	if text := parPersonText(parLastRequest(t, docs.model)); !strings.Contains(text, `"siblings":["api"]`) {
 		t.Fatal("docs was not told of api at its launch")
 	}
