@@ -220,14 +220,17 @@ func userParEvsCall(id, tool string, repoId sidecar.Id, path string, more string
 	return &computetest.ScriptedToolCall{Id: id, Name: tool, Arguments: fmt.Sprintf(`{"repo":%q,"path":%q%s}`, repoId.String(), path, more)}
 }
 
+// Reads a file of a repo.
 func userParEvsRead(id string, repoId sidecar.Id, path string) *computetest.ScriptedToolCall {
 	return userParEvsCall(id, sidecar.HarnessToolEvsRead, repoId, path, "")
 }
 
+// Writes text over the version of a repo's file the agent read.
 func userParEvsWrite(id string, repoId sidecar.Id, path, text string, base uint64) *computetest.ScriptedToolCall {
 	return userParEvsCall(id, sidecar.HarnessToolEvsWrite, repoId, path, fmt.Sprintf(`,"content":%q,"base_version":%d`, text, base))
 }
 
+// Lists a directory of a repo.
 func userParEvsList(id string, repoId sidecar.Id, path string) *computetest.ScriptedToolCall {
 	return userParEvsCall(id, sidecar.HarnessToolEvsList, repoId, path, "")
 }

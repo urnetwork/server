@@ -15,6 +15,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench"
 )
 
+// Words of the runs that more than one fixture or checker reads.
 const (
 	par16Question1 = "Which evening suits the group?"
 	par16Reminder  = "Make the calls that don't depend on each other in one response."
@@ -23,6 +24,7 @@ const (
 	par16HelperSteer = "Deliver the first pass on its checks."
 )
 
+// The notes a trial's independent reads open.
 var par16Notes = []string{"alpha", "bravo", "charlie", "delta", "echo", "foxtrot"}
 
 // One model's turns in a trial, each after the last message it answers.
@@ -34,6 +36,7 @@ type par16Script struct {
 	files []string
 }
 
+// Holds a match to this script's own model.
 func (self *par16Script) after(match computetest.ScriptedMatch) *computetest.ScriptedMatch {
 	match.Model = self.model
 	return &match
@@ -70,18 +73,22 @@ func (self *par16Script) says(match computetest.ScriptedMatch, text string) {
 	self.turns = append(self.turns, parDeskText(self.after(match), text))
 }
 
+// One tool call of a response.
 func (self *par16Script) call(id, name string, args any) *computetest.ScriptedToolCall {
 	return parDeskCall(self.t, id, name, args)
 }
 
+// Reads a note, by a call named for it.
 func (self *par16Script) read(name string) *computetest.ScriptedToolCall {
 	return self.call("read-"+name, "read", map[string]string{"path": name + ".md"})
 }
 
+// Writes a file of the workspace.
 func (self *par16Script) write(id, path, content string) *computetest.ScriptedToolCall {
 	return self.call(id, "write", map[string]string{"path": path, "content": content})
 }
 
+// Asks the person which evening suits the group.
 func (self *par16Script) ask() *computetest.ScriptedToolCall {
 	return self.call("ask", sidecar.HarnessToolAskPerson, map[string]any{"questions": []map[string]any{{
 		"question": par16Question1, "header": "Evening", "recommended": 0,

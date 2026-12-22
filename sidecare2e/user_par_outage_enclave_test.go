@@ -16,6 +16,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// Dana's enclave, and the notice of its provider that she reads before her agent uses it.
 const (
 	par15RoomName       = "build1"
 	par15RoomDisclosure = "enclave:" + string(computeservice.ComputeProviderIdReference)
