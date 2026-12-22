@@ -161,11 +161,8 @@ func TestE2eUserBot5(t *testing.T) {
 		ben := addUserBot5Member(ctx, t, world, team, desktop)
 		registerUserBot5DaemonKey(ctx, t, ben)
 		for _, device := range []*sidecar.Sidecar{phone.app.Core(), page.app.Core(), ben} {
-			remove, err := device.InstallSshRoster(link.dial(device.Identity().SidecarId), nil, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer remove()
+			// an app has bound its own roster by now, whose overlay window needs the platform's VPN component
+			device.UseDeviceSshDialForTest(t, link.dial(device.Identity().SidecarId))
 		}
 		syncUserBot5(ctx, t, core, phone.app.Core(), page.app.Core(), ben)
 

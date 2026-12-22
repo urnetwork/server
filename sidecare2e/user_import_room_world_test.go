@@ -312,6 +312,7 @@ func (self *userImportRoomWorld) newGitHost(t testing.TB) {
 		t.Fatal(err)
 	}
 	t.Cleanup(self.git.Close)
+	owners := map[string]bool{}
 	for _, name := range self.settings.Packs {
 		pack, err := computetest.NewFakePack(name, &computetest.FakePackArgs{Markers: self.markers})
 		if err != nil {
@@ -319,7 +320,12 @@ func (self *userImportRoomWorld) newGitHost(t testing.TB) {
 		}
 		owner, repo, _ := strings.Cut(pack.Repo, "/")
 		files, modes := pack.Files.GitFiles()
-		if err := errors.Join(self.git.AddAccount(&computetest.FakeGitAccountArgs{Login: owner}),
+		// two packs of one owner share its account
+		var account error
+		if !owners[owner] {
+			owners[owner], account = true, self.git.AddAccount(&computetest.FakeGitAccountArgs{Login: owner})
+		}
+		if err := errors.Join(account,
 			self.git.AddRepository(t.Context(), &computetest.FakeGitRepositoryArgs{Owner: owner, Name: repo, Files: files, Modes: modes, CreatedAt: time.Now().UTC().AddDate(0, 0, -7)})); err != nil {
 			t.Fatal(err)
 		}

@@ -286,6 +286,7 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 		},
 		ProviderHttpClient: &http.Client{Transport: self.rooms},
 		Enclaves:           self.installation(),
+		RegionLookup:       self.callerRegion(),
 		ServiceTokens:      self.t3.ServiceTokens(), StatusListener: listeners.status, WarpStatus: &router.WarpStatusState{},
 	}, 0)
 }
@@ -296,6 +297,16 @@ func (self *computeEnclaveWorld) installation() *computeservice.ComputeEnclaveIn
 		Authority: self.authority, Attribution: self.authority.attribution, Cathedral: self.cathedral,
 		AuthorizeDeployment: self.authority.deployment, Settings: self.broker,
 	}
+}
+
+// Places the world's own callers. A broker that cannot place a caller launches nothing, and this process has no geo
+// database.
+func (self *computeEnclaveWorld) callerRegion() computeservice.ComputeRegionLookup {
+	proxy, err := netip.ParseAddrPort(self.t3.Api().Settings().RemoteAddr)
+	if err != nil {
+		self.t.Errorf("the address the world's callers come from: %v", err)
+	}
+	return directFixtureRegion{address: proxy.Addr()}
 }
 
 // Points a device or a guest at the broker, polling a launch often enough for a test.
@@ -682,6 +693,12 @@ func (self *enclaveRoom) join(ctx context.Context, guest *sidecar.EnclaveGuest, 
 	if self.extension != nil && self.extension.enrolled != nil {
 		if err := self.extension.enrolled(ctx, self, enclaveId); err != nil {
 			return err
+		}
+	}
+	// the stock daemon follows the network by the bundle's anchor before it joins
+	if running.ConfigFollower() == nil {
+		if _, err := running.OpenMemberReplica(ctx); err != nil {
+			return fmt.Errorf("the guest's member replica: %w", err)
 		}
 	}
 	lifecycle, err := running.EnclaveIncarnationLifecycle(joined.Bootstrap, client)
