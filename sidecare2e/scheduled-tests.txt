@@ -296,3 +296,8 @@ user stack default sidecare2e TestE2eUserTmpl14
 user stack default sidecare2e TestE2eUserTmpl14Finders
 user stack default sidecare2e TestE2eUserTmpl14Weekly
 user stack default sidecare2e TestE2eUserTmpl15
+user stack default sidecare2e TestE2eUserTier6 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier6X402 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier7 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier9 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier9EarlyEnds tags=sidecar_native_s5
