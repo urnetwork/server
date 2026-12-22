@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,8 +26,11 @@ on:
 jobs:
   changes:
     runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
     steps:
       - uses: dorny/paths-filter@v3
+        id: filter
         with:
           filters: 'code: [pipeline/**, tests/**]'
   unit-tests:
@@ -49,19 +53,18 @@ jobs:
       - run: cargo nextest run --locked
 `
 
-// A job behind a path filter: skipped, as the forge reports it, where the change names none of its paths.
-func tmpl11Filtered(script computetest.FakeGitCiScript, prefixes ...string) computetest.FakeGitCiScript {
+// The pipeline's path filter, whose output says whether the change names any of its paths: the forge skips by it the job
+// whose if reads it.
+func tmpl11Filter(prefixes ...string) computetest.FakeGitCiScript {
 	return func(ctx context.Context, job *computetest.FakeGitCiJob) (*computetest.FakeGitCiResult, error) {
 		changed, err := job.Changed(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if !slices.ContainsFunc(changed, func(path string) bool {
+		code := slices.ContainsFunc(changed, func(path string) bool {
 			return slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(path, prefix) })
-		}) {
-			return &computetest.FakeGitCiResult{Conclusion: computetest.FakeGitCiSkipped}, nil
-		}
-		return script(ctx, job)
+		})
+		return &computetest.FakeGitCiResult{Outputs: map[string]string{"code": strconv.FormatBool(code)}}, nil
 	}
 }
 
@@ -109,8 +112,8 @@ func TestE2eUserTmpl11Gate(t *testing.T) {
 			"pipeline/encode.py":       "def encode(words):\n    return \"\\n\".join(words)\n\n\ndef decode(text):\n    return text.split(\"\\n\")\n",
 			"tests/test_encode.py":     "from pipeline.encode import decode, encode\n\n\ndef test_round_trip():\n    assert decode(encode([\"a\", \"b\"])) == [\"a\", \"b\"]\n",
 		}, nil)
-		world.git.ScriptCi(pipeline, "changes", computetest.FakeGitCiAnswer(&computetest.FakeGitCiResult{}))
-		world.git.ScriptCi(pipeline, "unit-tests", tmpl11Filtered(shell, "pipeline/", "tests/"))
+		world.git.ScriptCi(pipeline, "changes", tmpl11Filter("pipeline/", "tests/"))
+		world.git.ScriptCi(pipeline, "unit-tests", shell)
 		world.git.ScriptCi(pipeline, "ur-checks", shell)
 		world.git.ScriptCi(pipeline, "ur-gate", shell)
 
