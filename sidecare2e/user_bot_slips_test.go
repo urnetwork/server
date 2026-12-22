@@ -793,10 +793,22 @@ func testUserBot9EnclaveLog(ctx context.Context, t testing.TB, desk *userParDesk
 	}
 }
 
+// The shared close of one of BOT-9's cases at the desk.
+func newUserBot9Close(t *testing.T) *userParDeskClose {
+	t.Helper()
+	return newUserParDeskClose(t, "BOT-9", "default", &userParDeskReads{
+		Once:   "the model's script holds each turn to one request, and a turn left over fails the desk (withUserParDesk)",
+		Money:  "the models run on Sam's own machines and the world has no broker, so nothing can be charged",
+		Record: "Sam's second device opens each run's signed session and rebuilds its calls (userParMachine.record, readUserBot9Record)",
+		Screen: "each step compares the app's events, the terminal's output and the offers Sam answers with what happened",
+	})
+}
+
 // Sam's agent on a cheap model in a strong harness: its bad calls, its loop and its long results.
 func TestE2eUserBot9(t *testing.T) {
 	const name = "slips"
-	args := &userParDeskArgs{Who: "sam", Build: newUserParContainer(t), Models: []*sidecar.InferManifestModel{userBot9Model(name, sidecar.HarnessStrengthStrong)}}
+	closing := newUserBot9Close(t)
+	args := &userParDeskArgs{Who: "sam", Close: closing, Build: newUserParContainer(t), Models: []*sidecar.InferManifestModel{userBot9Model(name, sidecar.HarnessStrengthStrong)}}
 	withUserParDesk(t, "BOT-9", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		serveUserBotShow(t, desk.laptop)
 		model := userParDeskModelName(name)
@@ -825,7 +837,7 @@ func TestE2eUserBot9(t *testing.T) {
 // Also: a response cut at its output limit runs none of its calls, and a final answer cut there is continued twice.
 func TestE2eUserBot9CutAnswers(t *testing.T) {
 	const name = "slips"
-	args := &userParDeskArgs{Who: "sam", Models: []*sidecar.InferManifestModel{userBot9Model(name, sidecar.HarnessStrengthStrong)}}
+	args := &userParDeskArgs{Who: "sam", Close: newUserBot9Close(t), Models: []*sidecar.InferManifestModel{userBot9Model(name, sidecar.HarnessStrengthStrong)}}
 	withUserParDesk(t, "BOT-9", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		model := userParDeskModelName(name)
 		repoId := desk.laptop.source(ctx, t, map[string]string{"notes.md": desk.canary("Sam's notes of the parser") + "\n"})
@@ -892,7 +904,7 @@ func TestE2eUserBot9CutAnswers(t *testing.T) {
 // has it go on with another model.
 func TestE2eUserBot9Weak(t *testing.T) {
 	const name, other = "slips", "steady"
-	args := &userParDeskArgs{Who: "sam", Models: []*sidecar.InferManifestModel{
+	args := &userParDeskArgs{Who: "sam", Close: newUserBot9Close(t), Models: []*sidecar.InferManifestModel{
 		userBot9Model(name, sidecar.HarnessStrengthWeak), userBot9Model(other, sidecar.HarnessStrengthWeak)}}
 	withUserParDesk(t, "BOT-9", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		model := userParDeskModelName(name)
