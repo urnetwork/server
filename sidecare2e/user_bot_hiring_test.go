@@ -532,7 +532,9 @@ func newBotHiringScript(t testing.TB, read, repeat *computetest.ScriptedStall) *
 	turns := []*computetest.ScriptedTurn{}
 	// the Harness's own notes may follow a prompt or a result, such as what a budgeted run has left
 	query := func(text string) *computetest.ScriptedMatch { return &computetest.ScriptedMatch{AfterUserText: text} }
-	after := func(callId string) *computetest.ScriptedMatch { return &computetest.ScriptedMatch{AfterToolCallId: callId} }
+	after := func(callId string) *computetest.ScriptedMatch {
+		return &computetest.ScriptedMatch{AfterToolCallId: callId}
+	}
 	call := func(match *computetest.ScriptedMatch, id, tool, arguments string) {
 		turns = append(turns, &computetest.ScriptedTurn{Match: match,
 			ToolCalls: []*computetest.ScriptedToolCall{{Id: id, Name: tool, Arguments: arguments}}})
