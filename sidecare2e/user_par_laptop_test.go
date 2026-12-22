@@ -205,6 +205,7 @@ func withUserParDesk(t *testing.T, name string, args *userParDeskArgs, run func(
 		if err != nil {
 			t.Fatal(err)
 		}
+		parDeskExplain(t, model)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		configure := []func(*WorldSettings){}
 		if args.World != nil {
