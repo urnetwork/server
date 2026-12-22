@@ -95,6 +95,7 @@ func runUserHstr(t *testing.T, args *userHstrArgs, run func(ctx context.Context,
 	}
 	runUserBot7(t, bot, func(ctx context.Context, t testing.TB, dana *userBot7Dana) {
 		self := &userHstrDana{userBot7Dana: dana}
+		serveUserHarnessShow(t, self.desk.daemon, self.desk.core)
 		if len(args.plan) != 0 {
 			self.joinPlan(ctx, t, args)
 		}
