@@ -26,6 +26,15 @@ var mailDnsBreakerRe = func() *regexp.Regexp {
 	return regexp.MustCompile(`\[maildns\] repair_breaker (` + strings.Join(kinds, "|") + `) [1-9][0-9]{0,8}`)
 }()
 
+// One line of the mail records job at severity, a glog letter, saying reason and nothing after it, whether read from
+// glog itself or in warpctl's source envelope.
+func mailDnsJobLineRe(severity string, reason string) *regexp.Regexp {
+	return regexp.MustCompile(
+		`^(?:` + severity + `[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6} +[0-9]+ mail_dns_job_model\.go:[1-9][0-9]*\] ` +
+			`|(?:\[[A-Za-z0-9._-]+\])?\[taskworker\](?:\[g[0-9]+\])?(?:\[cid:[0-9a-f]{12}\])?\[` + severity + `\]` +
+			logTimestampRe.String() + `\[mail_dns_job_model\.go:[1-9][0-9]*\])` + reason + `$`)
+}
+
 // The DNS canary ticks every minute. Only fresh hourly observations count
 // toward §19.8's two failures, even if the same record occurs in two sets.
 type mailDnsMonitor struct {
