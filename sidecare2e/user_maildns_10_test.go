@@ -261,9 +261,11 @@ func (self *maildns10) dumpAndRotate(ctx context.Context, t testing.TB) {
 		sender.DkimRotateTimeout, sender.DkimRetiredKeepTimeout = maildns10Rotate, maildns10Keep
 	})
 	posted := maildnsFixRead[time.Time](ctx, t, `SELECT max(publish_time) FROM smtp_dkim_key WHERE network_id = $1`, self.dana.network.NetworkId)
-	userRecoveryWait(ctx, t, "the end of the first selectors' time", func() (bool, error) {
-		return maildns10Rotate < time.Since(posted), nil
-	})
+	select {
+	case <-time.After(time.Until(posted.Add(maildns10Rotate + time.Second))): // the laptop dates its selectors by the answer to their post
+	case <-ctx.Done():
+		t.Fatalf("waiting for the end of the first selectors' time: %v", ctx.Err())
+	}
 	self.fix.judge(ctx, t, self.receiver, self.dana.send(ctx, t, "Which glaze did you use"), "the message under the new selector")
 	self.fix.judge(ctx, t, self.receiver, self.dana.reply(ctx, t, self.burner, "The green vase, still"), "the reply under the new selector")
 	self.lost = self.selectors(ctx, t)

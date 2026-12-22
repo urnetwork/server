@@ -104,6 +104,11 @@ func runUserTool3(t *testing.T, qualification *userToolQualification) {
 			"a letter's text": userTool3Canary, "a letter's subject": "Rehearsals and a visit", "an event's title": userTool3Rehearsal,
 			"a changed event's title": userTool3Dentist, "an event's place": "12 Elm Street",
 		})
+		closing.sealed(userToolPhone)
+		closing.registered(userToolLaptop)
+		// the work account's connection, and its calendar's link
+		closing.sealed(userToolLaptop, userToolLaptop)
+		closing.registered(userToolLaptop)
 		closing.once("calendar event", sam.titles, userTool3Setup, userTool3Rehearsal, userTool3Dentist)
 		closing.Effects().Refused("calendar event", userTool3Visit)
 		closing.costsNothing(0, "the agents' own model")

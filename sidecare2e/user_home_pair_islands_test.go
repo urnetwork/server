@@ -551,7 +551,8 @@ func TestE2eUserHome2NothingAdmitted(t *testing.T) {
 		})
 		closing.Screens().Says("phone", "note", note)
 		closing.expect(&caseNetwork{
-			network: world.Network, client: core.ConfigFollower().Client(), community: true,
+			// the two islands spoke through a relay to show Sam a number
+			network: world.Network, client: core.ConfigFollower().Client(), community: true, reached: true,
 			deviceNames: map[sidecar.Id]string{islands.phoneId: "phone"},
 			files:       []*caseRepoFile{{repo: core.EvsClient().Repo(sidecar.Id(repoId.Bytes())), path: "note.txt", versions: []*caseFileWrite{{"phone", len(note)}}}},
 			statements:  []string{"repo_create by phone"},

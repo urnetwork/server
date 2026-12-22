@@ -140,6 +140,8 @@ func TestE2eUserTool4Enclave(t *testing.T) {
 		// for its token, which Dana's own devices seal to it.
 		room := openUserTool4Enclave(ctx, t, world, services)
 		roomId := room.core.Identity().SidecarId
+		world.closing.sealed(userToolPhone)
+		world.closing.listed(userToolLaptop)
 		world.closing.admitted(room.core, "enclave")
 		checkUserTool4View(t, services.awaitConnection(ctx, room.core, "google", nil), "google", map[string]bool{"notes": true})
 		services.shareSealed(ctx, desk, room.core, repoId)
@@ -295,6 +297,8 @@ func TestE2eUserTool4Enclave(t *testing.T) {
 		closing.plant(map[string]string{
 			"a service's note": "Green for the shutters.", "a note's title": userTool4NoteTitle, "a note's text": userTool4NoteText,
 		})
+		closing.signed("sidecar_revoke by enclave", "sidecar_revoke by "+userToolPhone)
+		closing.registered(userToolLaptop)
 		closing.connections(app, "google")
 		closing.once("note written", func() []string { return userTool4Written(notes) }, "/v1/notes 1")
 		closing.shows("enclave", userToolAppShown, room.events.shown(), "Noted.", "private_container")

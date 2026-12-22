@@ -107,7 +107,7 @@ func runUserTeam1InTheApp(ctx context.Context, world *computeLedgerStripeFixture
 	})
 	refuseUserTeam1Link(ctx, t, world.World, closing, eli, mail[eli.Email].Link, "the old link", "The invite expired.")
 
-	joinUserTeam1InTheApp(ctx, t, world.World, team, ana, ben, mail)
+	joinUserTeam1InTheApp(ctx, t, world.World, closing, team, ana, ben, mail)
 	defer ben.close()
 	fileUserTeam1SdkStatement(ctx, t, world.World, team, ana.phone.app.Core(), ana.config, bridge.SignedType_SIGNED_ADMIN_SET,
 		func(header *bridge.StatementHeader) proto.Message {
@@ -116,7 +116,7 @@ func runUserTeam1InTheApp(ctx context.Context, world *computeLedgerStripeFixture
 	if err := team.AwaitServerRole(ctx, ben.member, model.NetworkMemberRoleAdmin); err != nil {
 		t.Fatal(err)
 	}
-	joinUserTeam1InTheApp(ctx, t, world.World, team, ana, cleo, mail)
+	joinUserTeam1InTheApp(ctx, t, world.World, closing, team, ana, cleo, mail)
 	defer func() { cleo.close() }()
 	refuseUserTeam1Link(ctx, t, world.World, closing, cleo, mail[cleo.Email].Link, "the link used again", "The invite is not valid.")
 
@@ -125,7 +125,14 @@ func runUserTeam1InTheApp(ctx context.Context, world *computeLedgerStripeFixture
 	// 3. Three people for one seat's price, on both admins' screens and on the invoice.
 	admins := map[string]*sdk.Sidecar{"Ana's phone": ana.phone.app, "Ben's phone": ben.phone.app}
 	requireUserDecSeats(ctx, t, admins, userDecSeatsAsBilled(true, userPay6IncludedSeats))
-	closing.Screens().Showed("Ana's phone", "seats", "3 of 3 seats used")
+	for device, app := range admins {
+		shown, err := app.Team().State()
+		if err != nil {
+			t.Fatalf("%s's Team screen: %v", device, err)
+		}
+		closing.Screens().Showed(device, "seats", shown)
+		closing.Screens().Says(device, "seats", fmt.Sprintf(`"seats":{"paid":%d,"used":%d}`, userPay6IncludedSeats, userPay6IncludedSeats))
+	}
 	billUserTeam1Seats(ctx, t, world, storeClock, team, userPay6IncludedSeats, userPay6MonthlyCents)
 
 	requireUserTeam1Table(ctx, t, admins, closing, map[*userTeam1AppPerson]string{ana: "owner", ben: "admin", cleo: "member"})
@@ -152,7 +159,7 @@ func runUserTeam1InTheApp(ctx context.Context, world *computeLedgerStripeFixture
 	inviteUserTeam1InTheApp(ctx, t, closing, team, ana, cleo, "member", bridge.MemberRole_MEMBER_ROLE_MEMBER, mail)
 	cleo.close()
 	cleo.close = func() {}
-	joinUserTeam1InTheApp(ctx, t, world.World, team, ana, cleo, mail)
+	joinUserTeam1InTheApp(ctx, t, world.World, closing, team, ana, cleo, mail)
 	newPhone := cleo.phone.app.Core().Identity()
 	if cleo.member.MemberId == left.MemberId || cleo.member.UserId != left.UserId || newPhone.SidecarId == oldPhone.SidecarId {
 		t.Error("Cleo came back on her old membership")
@@ -299,7 +306,7 @@ func inviteUserTeam1InTheApp(ctx context.Context, t testing.TB, closing *caseClo
 	if !found || secret == "" {
 		t.Fatal("the link carries no client-only half")
 	}
-	closing.currentCapture().Forbid("the invite's fragment for "+invitee.Name, []byte(secret))
+	closing.Plant(closing.currentCapture(), "the invitation's half after the #", secret)
 	mail[invitee.Email] = &WorldTeamInvite{Email: invitee.Email, Role: bridgeRole, InviteId: invite.InviteId(), Link: link, invite: invite}
 }
 
@@ -337,14 +344,18 @@ func refuseUserTeam1Link(ctx context.Context, t testing.TB, world *World, closin
 		t.Errorf("%s opens %s: ok %t, %q, want %q", person.Name, what, refused.Ok, refused.Message, message)
 	}
 	device := person.Name + "'s phone"
+	closing.Screens().Showed(device, "the invitation", link)
 	closing.Screens().Showed(device, what, refused.Message)
 	closing.Screens().Says(device, what, message)
 }
 
 // The invitee's own phone: the link, the sign-in to the team it answers, then the device, which Ana's phone admits.
-func joinUserTeam1InTheApp(ctx context.Context, t testing.TB, world *World, team *WorldTeam, ana, person *userTeam1AppPerson, mail userTeam1Mail) {
+func joinUserTeam1InTheApp(ctx context.Context, t testing.TB, world *World, closing *caseClose, team *WorldTeam, ana, person *userTeam1AppPerson, mail userTeam1Mail) {
 	t.Helper()
 	invite := mail[person.Email]
+	closing.Screens().Showed(person.Name+"'s phone", "the invitation", invite.Link)
+	bearer, _, _ := strings.Cut(invite.Link, "#")
+	closing.Screens().Says(person.Name+"'s phone", "the invitation", bearer)
 	received, err := sidecar.ParseMemberInvite(invite.Link, nil)
 	if err != nil {
 		t.Fatal(err)
