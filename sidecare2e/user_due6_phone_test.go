@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -94,6 +95,10 @@ func (self *due6Phone) open(ctx context.Context, t testing.TB, run *due6Run) {
 	t.Helper()
 	awaitPassiveVaultT3(t, ctx, "the laptop's Harness on the phone", func(context.Context) (bool, error) {
 		raw, err := self.view.Harnesses(`{"live":true}`)
+		if errors.Is(err, sidecar.ErrMemberTeamScopeRefused) {
+			// a list read while the signed configuration moves is discarded, and the person refreshes it
+			return false, nil
+		}
 		if err != nil {
 			return false, err
 		}
