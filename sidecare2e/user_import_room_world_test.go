@@ -64,6 +64,8 @@ type userImportRoomWorldSettings struct {
 	ApprovalTimeout time.Duration
 	// Turns on the person's mail.
 	Mail bool
+	// Grants their policy has from its first save, beside the mail's.
+	MailGrants []string
 	// Signs the person in to a ChatGPT plan at their desk.
 	Plan bool
 	// Lets the desk's classifier decide what its gate gives it.
@@ -149,7 +151,7 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	tool := defaultUserToolWorldSettings()
 	tool.Name, tool.Timeout = settings.Name, settings.Timeout
 	tool.StartCompute = self.startCompute
-	tool.Mail, tool.Person = settings.Mail, settings.Person
+	tool.Mail, tool.MailGrants, tool.Person = settings.Mail, settings.MailGrants, settings.Person
 	tool.ConfigureWorld = func(world *WorldSettings) {
 		world.AutoApprovals = settings.Auto
 		if settings.ConfigureWorld != nil {
