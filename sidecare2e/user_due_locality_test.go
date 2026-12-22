@@ -101,6 +101,9 @@ func TestE2eUserDue24(t *testing.T) {
 		// ready, and frees a place within three seconds. The step starts there.
 		// Half an interval after a report, the next one falls inside the wait.
 		first := app.openScouts(ctx, t, build1, "first-build", both, dueScoutStep("one", long))
+		// What an agent's call takes is measured on a quiet build1 first. Else
+		// all of the load that follows would count as the call's own.
+		world.sample(ctx, t, build1)
 		load(build1, hosts.CpuTarget)
 		world.clock.Advance(hosts.SampleInterval / 2)
 		first.plan.release()

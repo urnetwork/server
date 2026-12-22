@@ -460,8 +460,10 @@ func TestE2eUserDue21(t *testing.T) {
 		shell.release(t, "wire", 1)
 		// One for each check, and one for each that began again.
 		shell.release(t, "docs", 2*docs)
-		self.pass(ctx, t, helperEnd, "the helper's answer")
+		// Dana's agent has its answer first. The helper's later work has the
+		// engine only once no call of the first pass does.
 		self.pass(ctx, t, helperWait, "the wait for its helper")
+		self.pass(ctx, t, helperEnd, "the helper's answer")
 		state, _, _ = shell.state()
 		for i := range docs {
 			starts, stops := 0, 0
