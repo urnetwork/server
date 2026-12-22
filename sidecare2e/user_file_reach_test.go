@@ -76,7 +76,7 @@ func userFileReachMethods(device *sidecart3.T3Device) []*sidecar.DaemonMethod {
 		return []sidecar.DaemonNetwork{{NetworkId: core.Identity().NetworkId, Sidecar: core}}
 	}
 	return slices.Concat(
-		[]*sidecar.DaemonMethod{sidecar.DaemonFileFindMethod(), sidecar.DaemonRgMethod()},
+		[]*sidecar.DaemonMethod{sidecar.DaemonFileFindMethod(), sidecar.DaemonRgMethod(), sidecar.DaemonSidecarEnrollmentMethod()},
 		sidecar.DaemonFileEditorMethods(hosted),
 		sidecar.RedactionsDaemonMethods(func(ctx context.Context, call *sidecar.DaemonCall) bool {
 			return core.HarnessAncestor(ctx, int(call.Hello.PeerPid))
