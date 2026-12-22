@@ -605,9 +605,50 @@ func (self *userParStack) holdConsole(ctx context.Context, t testing.TB, link *u
 	other.leave(ctx, t)
 	console.leave(ctx, t)
 	userProgramIdle(ctx, t, agent)
+	self.checkSaid(ctx, t, agent.Run().Id(), "Write the "+state.name+" report.", steer, "Write the "+state.name+" summary.")
 	// nothing the stopped run asked for is left
 	self.consoleAgent(ctx, t, name+"-beside").Close()
 	agent.Close()
+}
+
+// The run's record, read on the phone, holds each thing Sam typed in one message.
+func (self *userParStack) checkSaid(ctx context.Context, t testing.TB, runId sidecar.Id, texts ...string) {
+	t.Helper()
+	counts := map[string]int{}
+	awaitPassiveVaultT3(t, ctx, "what Sam typed in the run's record", func(ctx context.Context) (bool, error) {
+		if err := self.writer.Flush(ctx); err != nil {
+			return false, err
+		}
+		if err := self.phoneRecord.Reader().Sync(ctx, self.vaultId); err != nil {
+			return false, err
+		}
+		view, err := self.phoneRecord.SessionReader().Open(ctx, self.vaultId, runId)
+		if err != nil {
+			return false, err
+		}
+		clear(counts)
+		for _, node := range view.Nodes {
+			entry := &sidecar.HarnessPiEntry{}
+			if node.Body == nil || json.Unmarshal(node.Body.GetItem(), entry) != nil {
+				continue
+			}
+			message := entry.Message()
+			if message == nil || message.Role() != sidecar.HarnessPiRoleUser {
+				continue
+			}
+			for _, text := range texts {
+				if strings.Contains(message.Text(), text) {
+					counts[text]++
+				}
+			}
+		}
+		return len(counts) == len(texts), nil
+	})
+	for _, text := range texts {
+		if counts[text] != 1 {
+			t.Errorf("the run's record holds %q %d times", text, counts[text])
+		}
+	}
 }
 
 // Sam's app with one agent held at its plan's review while he works with
