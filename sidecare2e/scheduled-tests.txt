@@ -782,12 +782,6 @@ user stack hosted sidecare2e TestE2eUserSafe3
 user stack default sidecare2e TestE2eUserSafe1
 user stack default sidecare2e TestE2eUserSafe4
 user stack default sidecare2e TestE2eUserOvr1 TestE2eUserOvr1Midnight
-user stack default sidecare2e TestE2eUserAttach3
-user stack default sidecare2e TestE2eUserAttach2
-user stack default sidecare2e TestE2eUserAttach4
-user stack default sidecare2e TestE2eUserAttach5
-user stack default sidecare2e TestE2eUserAttach6
-user stack default sidecare2e TestE2eUserAttach6Enclave
 user stack hosted sidecare2e TestE2eUserBw5 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw5 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw6 tags=sidecar_native_s5
@@ -902,4 +896,10 @@ user stack hosted sidecare2e TestE2eUserBw11 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw11 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw12 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw12 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserAttach3
+user stack default sidecare2e TestE2eUserAttach2
+user stack default sidecare2e TestE2eUserAttach4
+user stack default sidecare2e TestE2eUserAttach5
+user stack default sidecare2e TestE2eUserAttach6
+user stack default sidecare2e TestE2eUserAttach6Enclave
 user stack default sidecare2e TestE2eUserAttach1 TestE2eUserAttach1Delivery tags=sidecar_native_s5
