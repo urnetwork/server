@@ -27,6 +27,7 @@ type userBot4VariantApp struct {
 	view      *sdk.SidecarHarness
 }
 
+// The app's own sidecar.
 func (self *userBot4VariantApp) id() sidecar.Id {
 	return self.phone.app.Core().Identity().SidecarId
 }
@@ -101,6 +102,7 @@ func (self *userBot4VariantApp) take(t testing.TB, spec *sidecar.SessionContinue
 	return nil
 }
 
+// BOT-4 without a hosted store.
 type userBot4VariantJourney struct {
 	world   *userVariantWorld
 	run     *userVariantRun
@@ -148,6 +150,7 @@ func (self *userBot4VariantJourney) check(ctx context.Context, t testing.TB, at 
 	return again, after
 }
 
+// BOT-4 on store, with the history on Dana's NAS, and on island, where one device holds it all.
 func runUserBot4Variant(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	requireUserSdkFixture(t)
@@ -228,7 +231,7 @@ func runUserBot4Variant(t *testing.T, run *userVariantRun) {
 		continued.Close()
 		continuedView, calls := journey.check(ctx, t, 1, desk, phone, continuedRunId, 2)
 		userBot4Parent(t, continuedView, sourceRunId, tipId)
-		userBot4Compaction(t, continuedView, bot4ManualSummary)
+		userBot4Compaction(t, continuedView, false, bot4ManualSummary)
 		userBot4CallContains(t, calls[0], []string{first, bot4SecondAnswer, bot4ContinuePrompt}, nil)
 		// the summary takes the place of the model's turns and keeps the person's words (DESIGN-COMPUTE §33.9, Q-INTENT-6)
 		userBot4CallContains(t, calls[len(calls)-1], []string{bot4ManualSummary, bot4ContinuePrompt, bot4ManualPrompt},

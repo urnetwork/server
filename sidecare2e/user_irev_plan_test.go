@@ -32,6 +32,17 @@ type userReviewCompanies struct {
 // no evidence and must never be used by the reviewer.
 func newUserReviewCompanies(t testing.TB, world *directComputeWorld) *userReviewCompanies {
 	t.Helper()
+	return newUserPlanCompanies(t, world, func(computetest.FakePlanKind) []computetest.FakePlanModel {
+		return []computetest.FakePlanModel{
+			{Id: "judge", Visible: true, ContextWindow: 65536},
+			{Id: "withdrawn", Visible: false, ContextWindow: 65536},
+		}
+	})
+}
+
+// The two companies, each listing models to the one person both know.
+func newUserPlanCompanies(t testing.TB, world *directComputeWorld, models func(computetest.FakePlanKind) []computetest.FakePlanModel) *userReviewCompanies {
+	t.Helper()
 	people := &userReviewCompanies{name: "review-person"}
 	issuer := func(kind computetest.FakePlanKind, beside *computetest.FakePlanIssuer) (*computetest.FakePlanIssuer, *computetest.FakePlanApi) {
 		t.Helper()
@@ -43,10 +54,7 @@ func newUserReviewCompanies(t testing.TB, world *directComputeWorld) *userReview
 		if err := company.AddPerson(people.name); err != nil {
 			t.Fatal(err)
 		}
-		api, err := computetest.NewFakePlanApi(&computetest.FakePlanApiArgs{Issuer: company, Models: []computetest.FakePlanModel{
-			{Id: "judge", Visible: true, ContextWindow: 65536},
-			{Id: "withdrawn", Visible: false, ContextWindow: 65536},
-		}})
+		api, err := computetest.NewFakePlanApi(&computetest.FakePlanApiArgs{Issuer: company, Models: models(kind)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -63,13 +71,44 @@ func (self *userReviewCompanies) install(t testing.TB, world *directComputeWorld
 	t.Helper()
 	policy := world.fakePolicy.NewPolicy(1)
 	policy.Direct.Providers = []*sidecar.ComputePolicyDirect{world.provider.PolicyDirect()}
+	self.addPlans(t, world, policy, func(id string) []sidecar.PlanModelFamily {
+		return []sidecar.PlanModelFamily{{ModelId: "judge", Family: map[string]string{sidecar.PlanIdGrok: "grok", sidecar.PlanIdChatGpt: "gpt"}[id]}}
+	})
+	tee := policy.Provider(userTeeProvider)
+	if tee == nil || len(tee.Models) != 1 || tee.Models[0].Model != "testmodel" {
+		t.Fatal("missing synthetic TEE model")
+	}
+	tee.Models[0].Family = "qwen"
+	if extra {
+		for _, family := range []string{"gemma", "kimi", "glm"} {
+			tee.Models = append(tee.Models, &sidecar.ComputePolicyModel{Model: family, Family: family, ProviderModelId: sidecar.NewId().String()})
+		}
+	}
+	publishUserPlanPolicy(t, world, policy)
+}
+
+// Signs policy as the world's own, for every device enrolled from now on.
+func publishUserPlanPolicy(t testing.TB, world *directComputeWorld, policy *sidecar.ComputePolicy) {
+	t.Helper()
+	signed, err := world.fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	world.policy = signed
+	world.tickets.Publish(signed)
+}
+
+// Puts both plans on policy, each with its disclosure and what families gives
+// as the makers of its models.
+func (self *userReviewCompanies) addPlans(t testing.TB, world *directComputeWorld, policy *sidecar.ComputePolicy, families func(id string) []sidecar.PlanModelFamily) {
+	t.Helper()
 	lines := []map[string]any{}
 	for _, id := range []string{sidecar.PlanIdGrok, sidecar.PlanIdChatGpt} {
-		name, family := "Grok", "grok"
+		name := "Grok"
 		signin := map[string]any{"kind": "device_code", "client_id": self.code.DeviceClientId(), "scopes": []string{"openid", "profile", "email", "offline_access", "fixture_plan"}, "referrer": "urnetwork-test"}
 		renewal := map[string]any{"kind": "strict", "grace_seconds": 0}
 		if id == sidecar.PlanIdChatGpt {
-			name, family = "ChatGPT", "gpt"
+			name = "ChatGPT"
 			signin = map[string]any{"kind": "browser", "client_id": "synthetic-browser-registration", "name_hint": "Test Client", "register_at_first_use": true, "pkce": "S256", "scopes": []string{"openid", "email", "offline_access", "fixture_plan"}}
 			renewal["access_token_seconds"] = 3600
 		}
@@ -81,7 +120,7 @@ func (self *userReviewCompanies) install(t testing.TB, world *directComputeWorld
 			"hosts":          map[string]string{"issuer": "https://auth." + id + ".plan.example", "api": "https://api." + id + ".plan.example"},
 			"api":            map[string]any{"responses": map[string]string{"method": "POST", "path": "/v1/responses"}, "models": map[string]string{"method": "GET", "path": "/v1/models"}, "store": false, "stream": true},
 			"errors":         map[string]any{"limit": []string{"plan_limit"}, "not_allowed": []string{"plan_not_allowed"}, "revoked": []string{"refresh_token_reused"}},
-			"model_families": []sidecar.PlanModelFamily{{ModelId: "judge", Family: family}},
+			"model_families": families(id),
 		})
 	}
 	raw, err := json.Marshal(lines)
@@ -92,22 +131,6 @@ func (self *userReviewCompanies) install(t testing.TB, world *directComputeWorld
 		t.Fatalf("private plans: %v", err)
 	}
 	policy.Plans = raw
-	tee := policy.Provider(userTeeProvider)
-	if tee == nil || len(tee.Models) != 1 || tee.Models[0].Model != "testmodel" {
-		t.Fatal("missing synthetic TEE model")
-	}
-	tee.Models[0].Family = "qwen"
-	if extra {
-		for _, family := range []string{"gemma", "kimi", "glm"} {
-			tee.Models = append(tee.Models, &sidecar.ComputePolicyModel{Model: family, Family: family, ProviderModelId: sidecar.NewId().String()})
-		}
-	}
-	signed, err := world.fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	world.policy = signed
-	world.tickets.Publish(signed)
 }
 
 // Preserve the provider's verified base row and add three named synthetic

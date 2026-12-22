@@ -25,6 +25,7 @@ type userBot2Pair struct {
 	lead, child *userBot3Talker
 }
 
+// Passes a call to its own agent's model.
 func (self *userBot2Pair) Generate(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
 	if id := call.Request.AgentId; id != nil && *id == self.leadId() {
 		return self.lead.Generate(ctx, call, emit)

@@ -43,17 +43,23 @@ var (
 // Serves ur harness show on the machine's daemon, tainting the caller's runs first as ur's own daemon does.
 func serveUserBotShow(t testing.TB, machine *userParMachine) {
 	t.Helper()
-	if err := machine.git.daemon.RegisterMethod(&sidecar.DaemonMethod{
+	serveUserHarnessShow(t, machine.git.daemon, machine.core)
+}
+
+// Serves ur harness show on daemon, over core's record.
+func serveUserHarnessShow(t testing.TB, daemon *sidecar.Daemon, core *sidecar.Sidecar) {
+	t.Helper()
+	if err := daemon.RegisterMethod(&sidecar.DaemonMethod{
 		Name: sidecar.HarnessDaemonMethodShow,
 		Handler: func(ctx context.Context, call *sidecar.DaemonCall) (any, error) {
 			params := &sidecar.HarnessShowParams{}
 			if err := json.Unmarshal(call.Params, params); err != nil {
 				return nil, err
 			}
-			if err := machine.core.TaintAncestorRuns(ctx, int(call.Hello.PeerPid)); err != nil {
+			if err := core.TaintAncestorRuns(ctx, int(call.Hello.PeerPid)); err != nil {
 				return nil, err
 			}
-			return machine.core.HarnessShow(ctx, params)
+			return core.HarnessShow(ctx, params)
 		},
 	}); err != nil {
 		t.Fatal(err)

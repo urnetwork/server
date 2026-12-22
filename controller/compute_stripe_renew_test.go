@@ -635,6 +635,61 @@ func TestComputeTierUpdateRecordsWhetherItRenews(t *testing.T) {
 	})
 }
 
+// A tier cancelled before its rows were written, as where its paid invoice or its checkout's completion is delivered
+// again later, is ending too, whichever of the three events comes last (TIER-11; §9.12, §48.13).
+func TestComputeTierCancelledBeforeItIsRecordedIsEnding(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		instance, fake, env := newTestComputeRenew(tb)
+		ctx := context.Background()
+		periodStart := server.NowUtc().Add(-time.Hour).Truncate(time.Second)
+		periodEnd := periodStart.AddDate(0, 1, 0)
+		const updated, paid, completed = "customer.subscription.updated", "invoice.paid", "checkout.session.completed"
+		for index, order := range [][]string{{updated, paid, completed}, {updated, completed, paid}, {paid, updated, completed}, {completed, updated, paid}} {
+			networkId, payerId := server.NewId(), server.NewId()
+			servermodel.Testing_CreateNetwork(ctx, networkId, fmt.Sprintf("compute-stripe-early-%d", index), payerId)
+			subscriptionId, invoiceId, intentId := fmt.Sprintf("sub_synthetic_early_%d", index), fmt.Sprintf("in_synthetic_early_%d", index), fmt.Sprintf("pi_synthetic_early_%d", index)
+			metadata := map[string]any{
+				"urnetwork_compute": "1", "compute_renewal": "tier", "compute_tier": "mini",
+				"compute_network_id": networkId.String(), "compute_member_id": payerId.String(),
+			}
+			subscription := map[string]any{
+				"id": subscriptionId, "object": "subscription", "status": "active", "metadata": metadata, "cancel_at_period_end": true,
+			}
+			fake.stateLock.Lock()
+			fake.subscriptionObjects[subscriptionId] = subscription
+			fake.intents[intentId] = map[string]any{
+				"id": intentId, "object": "payment_intent", "status": "succeeded", "amount": 1499, "currency": "usd",
+				"payment_method": map[string]any{"id": "pm_synthetic_renew", "object": "payment_method", "card": map[string]any{"fingerprint": "fp_synthetic_renew"}},
+			}
+			fake.invoiceIntent[invoiceId] = intentId
+			fake.stateLock.Unlock()
+			objects := map[string]map[string]any{
+				updated: subscription,
+				paid: {
+					"id": invoiceId, "object": "invoice", "subtotal": 1499, "currency": "usd", "billing_reason": "subscription_create",
+					"lines": map[string]any{"object": "list", "data": []any{map[string]any{
+						"amount": 1499, "period": map[string]any{"start": periodStart.Unix(), "end": periodEnd.Unix()},
+					}}},
+					"parent": map[string]any{"type": "subscription_details", "subscription_details": map[string]any{"metadata": metadata, "subscription": subscriptionId}},
+				},
+				completed: {
+					"id": fmt.Sprintf("cs_synthetic_early_%d", index), "object": "checkout.session", "mode": "subscription", "metadata": metadata,
+					"subscription": subscriptionId, "customer": "cus_synthetic_renew",
+				},
+			}
+			for _, kind := range order {
+				if handled, _, err := instance.Webhook(ctx, testComputeRenewEvent(kind, objects[kind])); err != nil || !handled {
+					tb.Fatalf("%v: %s: handled %t, %v", order, kind, handled, err)
+				}
+			}
+			tier, err := model.ComputeTierGet(env, ctx, networkId)
+			if err != nil || tier == nil || tier.MarketRef != subscriptionId || tier.State != model.ComputeTierStateEnding || !tier.PeriodEnd.Equal(periodEnd) {
+				tb.Fatalf("%v: the tier %+v, %v, want it ending", order, tier, err)
+			}
+		}
+	})
+}
+
 // The refunds made, each its form's first values, under the fake's lock, which the caller holds.
 func (self *testComputeRenewFake) refundsMade() []map[string]string {
 	made := []map[string]string{}

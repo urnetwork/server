@@ -24,6 +24,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench/record"
 )
 
+// The two releases the bench ships in, and what the laptop's own calls are timed against.
 const (
 	par16FirstRelease  = "2026-12-20"
 	par16SecondRelease = "2026-12-21"

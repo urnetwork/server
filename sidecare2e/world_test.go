@@ -243,6 +243,9 @@ type WorldSettings struct {
 	// How long evs's block gathers usage before it reports it (sidecar.QuotaUsageBatcherSettings.WindowTimeout), for a
 	// case that reads the ledger after each of many writes. 0: production's.
 	EvsUsageWindow time.Duration
+	// How long evs's block, as it stops, waits for blobs that fall due (evsservice.PurgerSettings.DrainTimeout), for a
+	// case that reads nothing of what they leave. 0: production's, over a minute.
+	EvsPurgeDrainTimeout time.Duration
 	// Wraps the store evs's block serves from, for a case that needs its purge to delete: the private MinIO names no
 	// build that passed the settle cases, which the purge waits for (§19.6). nil leaves the world's.
 	EvsStore func(store sidecar.BlobStore) sidecar.BlobStore

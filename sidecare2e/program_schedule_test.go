@@ -43,8 +43,9 @@ func TestProgramScheduledActionOutsideItsApprovalPauses(t *testing.T) {
 		parked := world.awaitParked(ctx, t, "outside")
 		world.awaitSettled(ctx, t, sidecar.HarnessStopEnded)
 		world.requirePaused(ctx, t, parked, outside)
-		if world.delivered(ctx, t, approved, "Weekly note") != 1 || world.delivered(ctx, t, outside, "Weekly note, again") != 0 {
-			t.Fatal("the approved recipient's message or the held one went the wrong way")
+		world.awaitDelivered(ctx, t, approved, "Weekly note")
+		if world.delivered(ctx, t, outside, "Weekly note, again") != 0 {
+			t.Fatal("the held message went out")
 		}
 		if row := world.scheduleRow(ctx, t, schedule); row.LastOutcome != sidecar.ProgramScheduleRunning {
 			t.Fatalf("the run ended as %q before its pause limit", row.LastOutcome)
@@ -105,9 +106,7 @@ func TestProgramScheduledSendAfterAPageWaits(t *testing.T) {
 		}
 		world.awaitSettled(ctx, t, sidecar.HarnessStopEnded)
 		world.outcome(ctx, t, schedule, sidecar.ProgramScheduleCompleted)
-		if world.delivered(ctx, t, world.mailbox.Address, subject) != 1 {
-			t.Fatal("the approved message did not go out once")
-		}
+		world.awaitDelivered(ctx, t, world.mailbox.Address, subject)
 
 		parked, schedule, subject = run("hours-unanswered")
 		callCount := len(world.model.Calls())

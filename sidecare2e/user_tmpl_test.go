@@ -609,9 +609,13 @@ func TestE2eUserTmpl17(t *testing.T) {
 			t.Fatal("the terminal's dry run is of another update than the app's preview")
 		}
 		text := world.laptop.run(t, ctx, "program", "update", "guardrails", "--repo=acme/api", "--dry-run")
-		for _, line := range []string{"Update from 1.0", "+     - " + tmpl17Rule, `+       "version": "` + after + `"`} {
-			if !strings.Contains(text, line) {
-				t.Fatalf("the terminal's dry run lacks %q:\n%s", line, text)
+		shown := []string{"Update from 1.0", "+     - " + tmpl17Rule, `+   "golangci-lint": "` + after + `"`, `+     "version": "` + after + `"`}
+		for _, change := range preview.Changes {
+			shown = append(shown, change.Action+"  "+change.Path+"\n"+strings.Join(change.DiffLines(), "\n")+"\n")
+		}
+		for _, part := range shown {
+			if !strings.Contains(text, part) {
+				t.Fatalf("the terminal's dry run lacks %q:\n%s", part, text)
 			}
 		}
 		if waiting := world.waiting(ctx, t); len(waiting) != 0 || world.version(ctx, t, api.Program).EntryId != installed.EntryId || len(world.host.delivered("acme/api")) != 1 {
@@ -646,9 +650,8 @@ func TestE2eUserTmpl17(t *testing.T) {
 		if _, err := world.room.device.Follower().Client().WaitFor(ctx, world.network.Owner().Follower().Client().Pin().GetVersion()); err != nil {
 			t.Fatal(err)
 		}
-		reported := world.watchRoom(t)
 		world.expireDue(ctx, t, api.Schedule, tmpl17Trigger)
-		reported(ctx, t)
+		world.awaitRefused(ctx, t, api.Schedule)
 		world.awaitSchedule(ctx, t, api.Program, "the schedule still to wait past its due time", held)
 		if versions := world.host.scheduled("acme/api", "golangci-lint"); !slices.Equal(versions, []string{before}) || len(world.host.delivered("acme/api")) != 1 {
 			t.Fatalf("a run started before the update's approval: golangci-lint ran at %v", versions)

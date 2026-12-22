@@ -370,25 +370,20 @@ func measureDue29(t testing.TB) (steady, rushed, hasty *due29Measured) {
 	}
 	measured, failures := make([]*due29Measured, len(models)), make([]error, len(models))
 	arms := make([]due29Arms, len(models))
+	benches := make([]*due29Bench, len(models))
 	var wait sync.WaitGroup
 	for index, model := range models {
-		device, err := net.AddSidecar(fmt.Sprintf("bench-%d", index+1), nil)
-		if err != nil {
-			t.Fatal(err)
+		devices := make([]due29Device, 4)
+		for number := range devices {
+			devices[number] = newDue29Device(t, net, fmt.Sprintf("bench-%d-%d", index+1, number+1))
 		}
-		journal, err := device.Sidecar().SessionJournal()
-		if err != nil {
-			t.Fatal(err)
-		}
-		runs, err := device.Sidecar().Runs()
-		if err != nil {
-			t.Fatal(err)
-		}
-		bench := &due29Bench{model: model, journal: journal, runs: runs, directory: t.TempDir(), windows: map[string]time.Duration{},
+		bench := &due29Bench{model: model, devices: devices, directory: t.TempDir(), windows: map[string]time.Duration{},
+			ahead: map[harnessbench.DeadlineTrial]harnessbench.DeadlineOutcome{}, ran: map[harnessbench.DeadlineTrial]harnessbench.CalibrationObservation{},
 			container: func(directory string) (sidecar.HarnessContainer, string) {
 				held := sidecar.NewHarnessProcessContainerForTest(t, directory)
 				return due29Container{held: held}, held.Workspace()
 			}}
+		benches[index] = bench
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
@@ -407,7 +402,7 @@ func measureDue29(t testing.TB) (steady, rushed, hasty *due29Measured) {
 			err = measured[index].decide(ctx, arms[index])
 		}
 		if err != nil {
-			t.Fatalf("measure %s: %v", models[index].name, err)
+			t.Fatalf("measure %s after %d runs: %v", models[index].name, benches[index].count.Load(), err)
 		}
 		t.Logf("%s's deadline tasks took %d runs in %s", models[index].name, measured[index].runs, measured[index].took.Round(time.Second))
 	}
@@ -418,7 +413,7 @@ func measureDue29(t testing.TB) (steady, rushed, hasty *due29Measured) {
 // with the skeleton rule and without, and cost and time beside the pass rate.
 func (self *due29Measured) check(t testing.TB) {
 	t.Helper()
-	frames := []harnessbench.DeadlineFrame{harnessbench.DeadlineHidden, harnessbench.DeadlineCountdown, harnessbench.DeadlineTiers, harnessbench.DeadlinePhase}
+	frames := due29Frames()
 	runs := len(self.report.Tasks) / (2 * len(frames))
 	if runs == 0 || len(self.report.Arms) != len(frames) {
 		t.Fatalf("the bench reported %d trials over %d clocks", len(self.report.Tasks), len(self.report.Arms))

@@ -97,9 +97,10 @@ def test_selection(mode, users):
         if cadence == "user" and tests[-1].startswith("tags="):
             extra_tags = tuple(tests.pop().removeprefix("tags=").split(","))
             if (len(tests) != 1 or len(extra_tags) != len(set(extra_tags)) or
-                    any(not re.fullmatch(r"sidecar_[a-z][a-z0-9_]*", tag) or tag in USER_BUILD_TAGS
-                        for tag in extra_tags)):
+                    any(not re.fullmatch(r"sidecar_[a-z][a-z0-9_]*", tag) for tag in extra_tags)):
                 raise ValueError(f"invalid user build tags at row {line_number}")
+            # A row that names a tag every user phase has says nothing new.
+            extra_tags = tuple(tag for tag in extra_tags if tag not in USER_BUILD_TAGS)
         if (leg != "stack" or not tests or not re.fullmatch(r"[a-z0-9_]+(?:/[a-z0-9_]+)*", package) or
                 any(not re.fullmatch(r"Test[A-Z0-9][A-Za-z0-9_]*", name) for name in tests)):
             raise ValueError(f"invalid test inventory row {line_number}")

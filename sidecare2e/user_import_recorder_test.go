@@ -65,7 +65,7 @@ func (self *userImportCreate) clear() (*protocol.EnclaveCreateRequest, *protocol
 	return request, action
 }
 
-// The routes of the broker's that name each enclave, by the enclave: "GET /v1/enclaves/*/evidence".
+// The routes of the broker's that name each enclave, by the enclave's id as a path spells it: "GET /v1/enclaves/*/evidence".
 func userImportRoutes(t testing.TB, log []string) map[string]map[string]bool {
 	t.Helper()
 	routes := map[string]map[string]bool{}
@@ -118,7 +118,7 @@ func TestE2eUserImp20(t *testing.T) {
 	settings.ProviderHourNanoUsd, settings.ChargeInterval = 30_000_000_000, time.Second
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, dana *userImportRoomWorld) {
-		const stack, source, plain = computetest.FakePackStack, "stackpack/stackpack", "build1"
+		const stack, source, plain, stopped = computetest.FakePackStack, "stackpack/stackpack", "build1", "build2"
 		const docs, infra = computetest.FakePackDocs, computetest.FakePackInfra
 		const keepsSetup, keepsHost = "setup", "host:" + computetest.FakePackAddedHost
 		capture := closing.currentCapture()
@@ -215,10 +215,16 @@ func TestE2eUserImp20(t *testing.T) {
 		dana.takeCards(t, userImportDeleteCard)
 		dana.requireGone(ctx, t, updated)
 		dana.sponsor.change(ctx, other.at(), true)
+		dana.takeCards(t, userImportDeleteCard)
+		// the update stopped the import's first room, so a second enclave of Dana's own is stopped too
+		another := dana.launchAgents(ctx, t, stopped)
+		dana.takeCards(t, userImportCreateCard)
+		dana.sponsor.change(ctx, another.at(), false)
+		dana.sponsor.awaitState(ctx, another.at().EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
 
-		// 1. the broker was sent three creates of one shape, provider and price, each kept as the same row
+		// 1. the broker was sent creates of one shape, provider and price, each kept as the same row
 		creates := userImportCreates(t, capture)
-		rooms := map[string]*userImportRoom{plain: other, "the import": room, "the updated import": updated}
+		rooms := map[string]*userImportRoom{plain: other, stopped: another, "the import": room, "the updated import": updated}
 		if len(creates) != len(rooms) {
 			t.Fatalf("the broker was sent %d creates, want %d", len(creates), len(rooms))
 		}
@@ -226,7 +232,10 @@ func TestE2eUserImp20(t *testing.T) {
 		wantRequest, wantAction := creates[other.at().EnclaveId].clear()
 		wantRow := dana.enclaves.record(ctx, networkId, other.at())
 		routes := userImportRoutes(t, capture.RequestLog(""))
-		wantRoutes := routes[other.at().EnclaveId.String()]
+		wantRoutes := map[string]bool{}
+		for _, own := range []*userImportRoom{other, another} {
+			maps.Copy(wantRoutes, routes[sidecar.EvsKeyId(own.at().EnclaveId)])
+		}
 		if wantAction.GetEnclave().GetShape() != enclaveWorldShape || wantAction.GetEnclave().GetProvider() != sidecar.EnclaveProviderCathedral ||
 			wantAction.GetEnclave().GetPricePerHour() != uint64(dana.enclaves.hourNanoUsd()) || wantRow == nil || len(wantRoutes) == 0 {
 			t.Fatalf("the broker's create of %s: %v, row %+v, routes %v", plain, wantAction, wantRow, wantRoutes)
@@ -245,9 +254,13 @@ func TestE2eUserImp20(t *testing.T) {
 				row.PricePerHourNanoUsd != wantRow.PricePerHourNanoUsd || row.SponsorSidecarId != wantRow.SponsorSidecarId {
 				t.Errorf("the broker holds %+v for %s, and %+v for %s", row, name, wantRow, plain)
 			}
-			for route := range routes[made.at().EnclaveId.String()] {
+			took := routes[sidecar.EvsKeyId(made.at().EnclaveId)]
+			if len(took) == 0 {
+				t.Errorf("the recorder holds no call of the broker's that names %s", name)
+			}
+			for route := range took {
 				if !wantRoutes[route] {
-					t.Errorf("%s took the broker's %s, and %s took %v", name, route, plain, slices.Sorted(maps.Keys(wantRoutes)))
+					t.Errorf("%s took the broker's %s, and Dana's own enclaves took %v", name, route, slices.Sorted(maps.Keys(wantRoutes)))
 				}
 			}
 		}
