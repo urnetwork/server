@@ -686,3 +686,5 @@ user stack default sidecare2e TestE2eUserHimp10
 user stack default sidecare2e TestE2eUserScope6 TestE2eUserScope6Uninstall tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserScope7
 user stack default sidecare2e TestE2eUserScope8
+user stack default sidecare2e TestE2eUserNotice9 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserNotice8
