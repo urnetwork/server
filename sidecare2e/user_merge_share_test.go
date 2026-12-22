@@ -121,10 +121,12 @@ func newMerge14Team(ctx context.Context, t testing.TB, stack *dnsCertsStack, dev
 	if err := team.AdmitMemberDevices(ctx, dana, invite, desktops); err != nil {
 		t.Fatal(err)
 	}
-	// a policy to check the label against, then the scope, which every reader takes from the next base
-	if _, err := team.SaveAclPolicy(ctx, admin, `{"evidenceDefault":["device"]}`); err != nil {
+	// a policy with no grant, which the label is checked against, then the scope, which every reader takes from the next
+	// base
+	if _, err := team.SaveAclPolicy(ctx, admin, `{"evidenceDefault":["device"],"grants":[]}`); err != nil {
 		t.Fatal(err)
 	}
+	requireMerge14ScopeAsked(ctx, t, world, admin)
 	if scope, err := admin.Sidecar().SaveTeamScope(ctx, &sidecar.TeamScopeBinding{Label: merge14Scope, MemberId: dana.MemberId}, sidecar.SidecarActConfirmed); err != nil ||
 		scope.Label != merge14Scope || scope.MemberId != dana.MemberId {
 		t.Fatalf("give Dana her scope: %+v, %v", scope, err)
@@ -138,6 +140,28 @@ func newMerge14Team(ctx context.Context, t testing.TB, stack *dnsCertsStack, dev
 		}
 	}
 	return &merge14Team{WorldTeam: team, dana: dana, gate: gate}
+}
+
+// A member may share, but a device with neither a scope nor a publish grant gets no certificate for it, and certs says
+// what an admin gives them (§13.9).
+func requireMerge14ScopeAsked(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if err := s5Wait(ctx, func() error {
+		token, err := device.Sidecar().ServiceToken(ctx, device.Settings.Tls.CertsResource, nil)
+		if err != nil {
+			return err
+		}
+		status, answer, err := world.T3().Api().Call(ctx, http.MethodPost, "/tls/cert-order", "Bearer "+token, &sidecar.TlsCertOrderArgs{})
+		if err != nil || status != http.StatusForbidden || !bytes.Contains(answer, []byte("an admin declares a scope for the member, or grants this device a published host")) {
+			// certs reads the Team's newest policy a moment after it is saved
+			return fmt.Errorf("an order by a member with neither a scope nor a grant answered %d %s, %v", status, answer, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The Team's admin sets programs.share, and Dana's desktops and phone take it.

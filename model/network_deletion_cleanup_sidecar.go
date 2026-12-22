@@ -163,8 +163,8 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "compute_dispute", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarRetained},
 	{table: "compute_budget_raise", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarRetained},
 	{table: "compute_search_flag", linked: server.SidecarMgC2Linked, end: deletedNetworkSidecarRetained},
-	// the enclave's life and 90 days (compute-4): the orchestrator's sweep (computeservice's SweepRemoved, not yet
-	// scheduled) deletes an incarnation 90 days after its removal, and its events with it. The deletion does not yet
+	// the enclave's life and 90 days (compute-4): the orchestrator's sweep (computeservice's SweepRemoved, hourly
+	// on the compute hosts) deletes an incarnation 90 days after its removal, and its events with it. The deletion does not yet
 	// retire a deleted network's enclaves (ENC-M14-24), so until it does their rows wait for that removal
 	{table: "compute_enclave", linked: server.SidecarMgC3Linked, end: deletedNetworkSidecarRetained},
 	// which of them is the network's MCP enclave (DESIGN-MCP.md §51.7): its broker removes the row with the enclave,

@@ -285,30 +285,47 @@ func TestE2eUserPick13(t *testing.T) {
 		}
 		closing.Screens().Showed(desktop.name, "ur models show", detail)
 
-		// Holds: what a harness runs cannot pick, with a terminal to say yes at. Its shell is known by the run the harness
-		// opened, as every command of an agent's is.
+		// Holds: what a harness runs can neither pick nor change another setting of the models key, with a terminal to say yes
+		// at. Its shell is known by the run the harness opened, as every command of an agent's is.
 		runs, err := desktop.device.Sidecar().Runs()
 		if err != nil {
 			t.Fatal(err)
 		}
+		settings := func() string {
+			t.Helper()
+			held, err := desktop.app.Models().Settings()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return held
+		}
+		held := settings()
 		shell := *cli
 		shell.executable = "/bin/sh"
-		refused, err := shell.planConverse(t, ctx, []userPlanStep{{prompt: asked, answer: "y", act: func(shown string) {
-			pid, err := strconv.Atoi(userPlanShown(t, userPick13Shell, shown))
-			if err != nil {
-				t.Fatal(err)
+		for _, write := range []struct {
+			asked  string
+			change []string
+		}{{asked, []string{"--task=" + string(sidecar.PickerHardBug), "--pick=" + night}}, {"set the models key? [y/N] ", []string{"--mcp-mail=off"}}} {
+			refused, err := shell.planConverse(t, ctx, []userPlanStep{{prompt: write.asked, answer: "y", act: func(shown string) {
+				pid, err := strconv.Atoi(userPlanShown(t, userPick13Shell, shown))
+				if err != nil {
+					t.Fatal(err)
+				}
+				process, err := sidecar.SystemProcessTable().Process(pid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := runs.Create(ctx, &sidecar.RunFile{RunId: sidecar.NewId(), Harness: "codex", ProcessId: process.Identity.Pid,
+					ProcessStartMillis: process.Identity.StartMillis}); err != nil {
+					t.Fatal(err)
+				}
+			}}}, slices.Concat([]string{"-c", `echo "harness $$"; "$0" "$@"; exit $?`, cli.executable, "models", "set"}, write.change)...)
+			if err == nil || !strings.Contains(refused, "never under a harness process") {
+				t.Errorf("a harness's ur models set %v: %v\n%s", write.change, err, refused)
 			}
-			process, err := sidecar.SystemProcessTable().Process(pid)
-			if err != nil {
-				t.Fatal(err)
+			if now := settings(); now != held {
+				t.Errorf("a harness's ur models set %v left the settings\n%s\nwhere they were\n%s", write.change, now, held)
 			}
-			if err := runs.Create(ctx, &sidecar.RunFile{RunId: sidecar.NewId(), Harness: "codex", ProcessId: process.Identity.Pid,
-				ProcessStartMillis: process.Identity.StartMillis}); err != nil {
-				t.Fatal(err)
-			}
-		}}}, "-c", `echo "harness $$"; "$0" "$@"; exit $?`, cli.executable, "models", "set", "--task="+string(sidecar.PickerHardBug), "--pick="+night)
-		if err == nil || !strings.Contains(refused, "never under a harness process") {
-			t.Errorf("a harness's ur models set: %v\n%s", err, refused)
 		}
 		checkPicks("after a harness's pick", picked)
 

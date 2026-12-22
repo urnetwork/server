@@ -43,8 +43,8 @@ func upd11LaidOut(t testing.TB, on *userOffComputer, version string) {
 var upd11Checked = regexp.MustCompile(`\[x\] (\w+)`)
 
 // Dana's ur setup at her terminal: she signs in through her browser, leaves the checklist as it is with the return key
-// and says yes to the one preview. Answers what ur setup says before the checklist and after her yes.
-func upd11SetUp(ctx context.Context, t testing.TB, on *userOffComputer) (string, string) {
+// and says yes to the one preview. Answers all that ur setup says.
+func upd11SetUp(ctx context.Context, t testing.TB, on *userOffComputer) string {
 	t.Helper()
 	terminal := on.Open(ctx, t, "ur", "setup")
 	on.Expect(ctx, t, terminal, "Approve only if the page shows this code:\r\n\r\n")
@@ -59,7 +59,7 @@ func upd11SetUp(ctx context.Context, t testing.TB, on *userOffComputer) (string,
 	const title = "ur install found 2 harnesses on this computer. Pick the ones to set up:"
 	on.Expect(ctx, t, terminal, title)
 	on.Expect(ctx, t, terminal, "Enter go on")
-	first, checklist, _ := strings.Cut(terminal.Screen(), title)
+	_, checklist, _ := strings.Cut(terminal.Screen(), title)
 	checked := []string{}
 	for _, row := range upd11Checked.FindAllStringSubmatch(checklist, -1) {
 		checked = append(checked, row[1])
@@ -75,9 +75,8 @@ func upd11SetUp(ctx context.Context, t testing.TB, on *userOffComputer) (string,
 	on.Expect(ctx, t, terminal, userOffNoQuestion)
 	on.Type(t, terminal, "y")
 	screen := on.Finish(ctx, t, terminal, 0)
-	last := screen[strings.LastIndex(screen, userOffNoQuestion):]
 	updSays(t, "ur setup", screen, "Step 1 of 2: ur login\n", "Step 2 of 2: ur install\n", "claude set up, sealed ", "codex set up, sealed ")
-	return first, last
+	return screen
 }
 
 // Every file that starts ur on a computer with Claude Code and Codex set up and the daemon installed: the harnesses',
@@ -177,10 +176,7 @@ func TestE2eUserUpd11(t *testing.T) {
 		on.Do(ctx, tb, 0, "ur", "install-daemon")
 		kit.promote(t, releases[1])
 		on.Do(ctx, tb, 2, "ur", "update", "--check")
-		first, end := upd11SetUp(ctx, tb, on)
-		for _, words := range []string{first, end} {
-			updSaysNot(tb, "ur setup", words, updRelease3, "ur update", "is out", "checks for updates")
-		}
+		updSaysNot(tb, "ur setup", upd11SetUp(ctx, tb, on), updRelease3, "ur update", "is out", "checks for updates")
 		on.Binding = awaitUserStartSelectionBinding(ctx, tb, on.networks, world.Network.NetworkId, on.Name)
 		approveUserStartSelectionDevice(ctx, tb, world.Owner, on.Binding, world.Network.MemberId())
 		on.AwaitStorage(ctx, tb, sidecar.StorageModeHosted)
@@ -417,7 +413,12 @@ func TestE2eUserUpd12(t *testing.T) {
 			"Remove your update state "+on.Home()+"/.local/state/ur/update.json.\n", "Remove the download cache "+on.Home()+"/.cache/ur/update.\n",
 			"Keep administrator settings at "+upd9Administrators+".")
 
-		// 3. and with her y does it, and nothing it did not say
+		// 3. and with her y does it, and nothing it did not say. Her update state and the cut-off update's download are there
+		for _, name := range []string{"/.local/state/ur/update.json", "/.local/state/ur/update.lock", "/.cache/ur/update/" + releaseKitArchive(updRelease4)} {
+			if !on.Exists(on.Home() + name) {
+				tb.Errorf("%s is not there to remove", on.Home()+name)
+			}
+		}
 		steps := len(on.RootSteps())
 		screen = on.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall}, userOffAnswer{Asked: userOffRemoveQuestion, Typed: "y"}, userOffAnswer{Asked: userOffDataQuestion, Typed: ""})
 		tb.Logf("uninstall.sh:\n%s\nas root: %q", screen, on.RootSteps()[steps:])
