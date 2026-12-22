@@ -164,11 +164,11 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 		requireUserStart2Repo(ctx, t, phone.app, journey.repoId, laptop.Binding.SidecarId)
 		userRecoveryWait(ctx, t, "the laptop's note on the phone", func() (bool, error) {
 			// the repo's key reaches the phone a moment after the repo
-			_, err := readUserStart2New(ctx, phone.app, journey.repoId)
+			_, err := readUserStartHead(ctx, phone.app, journey.repoId, userStart2NewPath)
 			return err == nil, err
 		})
 		if run.Chaos {
-			run.AddFaults(loseUserStart2Store(ctx, t, world, journey.repoId))
+			run.AddFaults(loseUserStart2Store(ctx, t, world, journey.repoId, userStart2NewPath))
 		}
 		file := userFindRead(ctx, t, phone.app.GetEvs(), journey.repoId, userStart2NewPath, 0)
 		if string(file.Data) != note || file.SignerSidecarId == nil || file.SignerSidecarId.String() != laptop.Binding.SidecarId.String() {
@@ -416,20 +416,20 @@ func callUserStart2Mcp(ctx context.Context, capture *sidecartest.PrivacyCapture,
 }
 
 // The NAS goes away while the phone reads and comes back with everything it held.
-func loseUserStart2Store(ctx context.Context, t testing.TB, world *userVariantWorld, repoId *sdk.Id) int {
+func loseUserStart2Store(ctx context.Context, t testing.TB, world *userVariantWorld, repoId *sdk.Id, path string) int {
 	t.Helper()
 	world.Nas.Stop()
 	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var received bytes.Buffer
-	if file, err := world.Phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())).ReadHead(readCtx, &sidecar.EvsReadArgs{Path: userStart2NewPath, Fresh: true}, &received); err == nil {
+	if file, err := world.Phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())).ReadHead(readCtx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &received); err == nil {
 		t.Fatalf("the phone read version %d from a NAS that is off", file.Version)
 	}
 	world.Nas.Start(ctx, t)
 	world.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 	userRecoveryWait(ctx, t, "the store after the NAS came back", func() (bool, error) {
 		received.Reset()
-		_, err := world.Phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())).ReadHead(ctx, &sidecar.EvsReadArgs{Path: userStart2NewPath, Fresh: true}, &received)
+		_, err := world.Phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())).ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &received)
 		return err == nil, nil
 	})
 	return 1
