@@ -83,8 +83,6 @@ full stack - sidecare2e TestProgramScheduledActionOutsideItsApprovalPauses TestP
 full stack - sidecare2e TestE2eMailAppMailboxAfterRestart TestE2eMailBurnerReceptionVerdictAfterReaderRestart TestE2eMailBurnerReplyAndReplacement TestE2eMailGroupHistoryAndRemoval TestE2eMailOfflineWakeAndBurnerReadAfterRestart TestE2eMailShopVerifiesWithBurnerCode
 full stack - sidecare2e TestE2eItBridgeDiscoveryWatch
 full stack - sidecare2e TestE2eMailShopVerifiesWithBurnerCodeSdk TestE2eLife7DelayedBackgroundGrant TestE2eDueHostMetrics TestE2eNativeCliPublicTlsWarmBridge tags=sidecar_testhooks
-full stack - sidecare2e TestE2eUserLife1RepeatOffence TestE2eUserLife1RoleMailbox TestE2eUserLife1RegistrarNotice tags=sidecar_testhooks
-full stack - sidecare2e TestE2eUserLife2ForgedReport TestE2eUserLife2BurnerReported TestE2eUserLife3PendingDrop tags=sidecar_testhooks
 full stack - sidecare2e TestE2eEvsFileModeAcknowledgedWritesAcrossWriterRestart TestE2eEvsFileModeCheckpointAfterReaderRemoval TestE2eEvsFileModeHintLatency tags=sidecar_testhooks
 
 # The release kit: installing, updating and removing ur by every method.
@@ -237,6 +235,12 @@ user stack default sidecare2e TestE2eUserModel5
 user stack default sidecare2e TestE2eUserModel5ProviderLeaves
 user stack store sidecare2e TestE2eUserHome10
 user stack hosted sidecare2e TestE2eUserLife2
+user stack hosted sidecare2e TestE2eUserLife1RepeatOffence
+user stack hosted sidecare2e TestE2eUserLife1RoleMailbox
+user stack hosted sidecare2e TestE2eUserLife1RegistrarNotice
+user stack hosted sidecare2e TestE2eUserLife2ForgedReport
+user stack hosted sidecare2e TestE2eUserLife2BurnerReported
+user stack hosted sidecare2e TestE2eUserLife3PendingDrop
 user stack hosted sidecare2e TestE2eUserWeb6
 user stack two-versions sidecare2e TestE2eUserLife6
 user stack default sidecare2e TestE2eUserLife7

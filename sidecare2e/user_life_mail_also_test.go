@@ -125,6 +125,7 @@ func (self *life2ReportWorld) requireUntouched(t testing.TB, index int, what str
 // sent on another day, to report in good faith. None of them touches anybody. A true report of the same kind, about the
 // other network's mail, stops that network at once and leaves the innocent one sending.
 func TestE2eUserLife2ForgedReport(t *testing.T) {
+	run := newUserVariantRun(t, "LIFE-2", userVariantHosted)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		mail := newLife2ReportWorld(t)
 		ctx, world := mail.ctx, mail.world
@@ -199,6 +200,7 @@ func TestE2eUserLife2ForgedReport(t *testing.T) {
 			}
 		}
 
+		life1Cut(t, run, world, WorldBlockMxedgePlatform)
 		mail.deliver(t, mail.routes[0], life2Feedback(ctx, t, world, spam, fraud, false), smtpedgeservice.SmtpReportOutcomeComplaint)
 		status := life2Status(ctx, t, world, sender)
 		if len(status.Halts) != 1 || status.Halts[0].Label != "" || status.Halts[0].Trigger != smtpedgeservice.SmtpHaltTriggerFraud {
@@ -215,6 +217,7 @@ func TestE2eUserLife2ForgedReport(t *testing.T) {
 		}
 		mail.requireUntouched(t, 1, "the other network's halt")
 		life2Send(ctx, t, world, mail.settings.Mail, innocent, "another-letter", capture.CanaryText("another letter"))
+		run.Complete()
 	})
 }
 
@@ -316,6 +319,7 @@ func life2QueueReply(ctx context.Context, t testing.TB, world *World, settings *
 // takes the report back the burner is hers again.
 func TestE2eUserLife2BurnerReported(t *testing.T) {
 	requireUserSdkFixture(t)
+	run := newUserVariantRun(t, "LIFE-2", userVariantHosted)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		mail := newLife2ReportWorld(t)
 		ctx, world, settings := mail.ctx, mail.world, mail.settings.Mail
@@ -364,7 +368,8 @@ func TestE2eUserLife2BurnerReported(t *testing.T) {
 			t.Errorf("the phone says the held reply goes at %s, and the halt ends at %s", retry.UTC(), time.UnixMilli(halt.EndTime).UTC())
 		}
 
-		// everything else of hers, and everything of the other network
+		// everything else of hers, and everything of the other network, from an edge that may have started again
+		life1Cut(t, run, world, WorldBlockSmtpedge)
 		own := life2Send(ctx, t, world, settings, sender, "own", capture.CanaryText("own mail"))
 		events.await(ctx, t, own.sendId, settings.Mail.Timeout)
 		life2AwaitShown(ctx, t, phoneMail, settings.Mail, own.sendId, isSent)
@@ -393,5 +398,6 @@ func TestE2eUserLife2BurnerReported(t *testing.T) {
 		queued, token = life2QueueReply(ctx, t, world, settings, sender, burner, "reply-again")
 		again := life2AwaitSent(ctx, t, world, settings, sender, "reply-again", queued, token)
 		life2AwaitShown(ctx, t, phoneMail, settings.Mail, again.sendId, isSent)
+		run.Complete()
 	})
 }

@@ -222,11 +222,28 @@ func (self *life1Publisher) appeal(ctx context.Context, t testing.TB, caseId ser
 	}, nil)
 }
 
+// With chaos, one block of the world goes away and comes back on its stores, and the case goes on over it.
+func life1Cut(t testing.TB, run *userVariantRun, world *World, name string) {
+	t.Helper()
+	if !run.Chaos {
+		return
+	}
+	before := world.Block(name).RunCount()
+	if err := world.Restart(name); err != nil {
+		t.Fatalf("restart %s: %v", name, err)
+	}
+	if count := world.Block(name).RunCount(); count != before+1 {
+		t.Fatalf("%s ran %d times, want %d", name, count, before+1)
+	}
+	run.AddFaults(1)
+}
+
 // A trusted flagger reports three of Dana's pages within the month. The first costs her that host, the second her whole
 // name and her mail, and the third suspends the network, each at once, by itself and told to her. A page already stopped
 // costs nothing when it is reported again. Her appeals then lift each step alone, the last first, and the pages return
 // with the certificates they had.
 func TestE2eUserLife1RepeatOffence(t *testing.T) {
+	run := newUserVariantRun(t, "LIFE-1", userVariantHosted)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockTlsedge, WorldBlockDns}
@@ -272,6 +289,11 @@ func TestE2eUserLife1RepeatOffence(t *testing.T) {
 				t.Errorf("Dana was told %d times of the report of %s and %d of a lift, want %d and none", taken, step.host, lifted, len(step.kinds))
 			}
 			caseIds = append(caseIds, caseId)
+			if len(caseIds) == 1 {
+				// what is stopped stays stopped at an edge that starts again
+				life1Cut(t, run, world, WorldBlockTlsedge)
+				dana.requireServed(ctx, t, step.served...)
+			}
 			// the same page again, which is no new offence
 			dana.report(ctx, t, step.host, flagger)
 			if _, again := dana.caseOf(ctx, t, step.host); !slices.Equal(again, kinds) {
@@ -315,6 +337,7 @@ func TestE2eUserLife1RepeatOffence(t *testing.T) {
 				t.Errorf("Dana reads case %s as %s after its lift", each.CaseId, each.State)
 			}
 		}
+		run.Complete()
 	})
 }
 
@@ -401,6 +424,7 @@ func (self *life1MailWorld) cases(class model.AbuseReporterClass) map[server.Id]
 // case about the network that sent it, and the case holds nothing of the person, of what she wrote or of the message.
 // Without it nobody reads her mail, and the refusal says so at once.
 func TestE2eUserLife1RoleMailbox(t *testing.T) {
+	run := newUserVariantRun(t, "LIFE-1", userVariantHosted)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		mail := newLife1MailWorld(t, 2)
 		ctx, world := mail.ctx, mail.world
@@ -422,6 +446,7 @@ func TestE2eUserLife1RoleMailbox(t *testing.T) {
 			t.Fatalf("the unread mail opened %d cases", count)
 		}
 
+		life1Cut(t, run, world, WorldBlockMxedgePlatform)
 		forward := append(mail.message(witness, "Fwd: "+words,
 			`Content-Type: multipart/mixed; boundary="`+sidecartest.SmtpFixtureBoundary+`"`, "",
 			"--"+sidecartest.SmtpFixtureBoundary, "Content-Type: text/plain; charset=utf-8", "", "I never asked for this: "+words, "",
@@ -457,6 +482,7 @@ func TestE2eUserLife1RoleMailbox(t *testing.T) {
 			}
 		}
 		life2Send(ctx, t, world, mail.settings.Mail, sender, "after-the-report", capture.CanaryText("mail after the report"))
+		run.Complete()
 	})
 }
 
@@ -492,6 +518,7 @@ func (self *life1Pager) opened() []pager.Page {
 // signed it and URnetwork lists that domain, and its text is read by neither the intake nor the page. The same words
 // unsigned, or signed by a domain nobody listed, page nobody.
 func TestE2eUserLife1RegistrarNotice(t *testing.T) {
+	run := newUserVariantRun(t, "LIFE-1", userVariantHosted)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		mail := newLife1MailWorld(t, 0)
 		world := mail.world
@@ -520,6 +547,7 @@ func TestE2eUserLife1RegistrarNotice(t *testing.T) {
 			t.Fatalf("mail that is no notice paged %d times and opened %d cases", len(pages), len(cases))
 		}
 
+		life1Cut(t, run, world, WorldBlockMxedgePlatform)
 		sentTime := time.Now()
 		if err := mail.deliver(mail.sign(t, "compliance", notice)); err != nil {
 			t.Fatalf("the registrar's notice was not taken: %v", err)
@@ -546,5 +574,6 @@ func TestE2eUserLife1RegistrarNotice(t *testing.T) {
 				t.Errorf("the notice took %d actions before a person read it", len(actions))
 			}
 		}
+		run.Complete()
 	})
 }

@@ -181,6 +181,7 @@ func (self *life3Holds) expire(ctx context.Context, t testing.TB, hold *model.Le
 // drop as waiting), while every dropped byte stands. The bytes go once the hold expired, and nothing outside the drop.
 func TestE2eUserLife3PendingDrop(t *testing.T) {
 	requireUserSdkFixture(t)
+	run := newUserVariantRun(t, "LIFE-3", userVariantHosted)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 		defer cancel()
@@ -248,6 +249,7 @@ func TestE2eUserLife3PendingDrop(t *testing.T) {
 		for _, version := range append(slices.Clone(dropped), kept) {
 			userStoreRetentionRead(ctx, t, phoneRepo, version, ownerId)
 		}
+		life1Cut(t, run, world, WorldBlockGkm)
 		dropId := life3Drop(ctx, t, worker, evs, appId, repoId, dropped[0].path, int64(len(dropped)))
 		pending := userStoreRetentionDrop(ctx, t, evs, appId, dropId, "pending")
 		cutoff := time.UnixMilli(pending.NotBeforeMillis)
@@ -309,6 +311,7 @@ func TestE2eUserLife3PendingDrop(t *testing.T) {
 				}
 			}
 		}
+		run.Complete()
 	})
 }
 
