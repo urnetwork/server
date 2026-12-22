@@ -449,9 +449,10 @@ func parBackstop(ctx context.Context, t testing.TB, stack *parStack) {
 		}
 		return len(atWork) == backstop && len(waiting) == count-backstop, nil
 	})
-	for _, message := range parLastRequest(t, lead).Messages {
-		if message != nil && message.Role == sidecar.InferRoleTool && !strings.Contains(message.Text(), `"status":"launched"`) {
-			t.Fatalf("a launch past the backstop was refused: %.200s", message.Text())
+	launched := parLastRequest(t, lead)
+	for _, launch := range launches {
+		if text := parToolResult(t, launched, launch.Id); !strings.Contains(text, `"status":"launched"`) {
+			t.Fatalf("%s was refused: %.200s", launch.Id, text)
 		}
 	}
 	// the phone's agent tree shows a queued child waiting, as it shows any other wait
