@@ -197,6 +197,11 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 	worldSettings.T3 = sidecart3.DefaultT3WorldSettings()
 	worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 	worldSettings.CaseClose = caseCloseRunning.Load()
+	// one root for the networks' names, the one the devices' host table names, as production has: a zone answered under
+	// another leaves each device a second row of its own network, and a start with no network then knows no address
+	worldSettings.Hosts.DnsRoot = client.UserRoot + "."
+	worldSettings.Hosts.TlsEdgeRoot, worldSettings.Hosts.MxRouteRoot = client.UserRoot, client.UserRoot
+	worldSettings.Hosts.MxPlatformRoot, worldSettings.Hosts.SmtpRoot = client.UserRoot, client.UserRoot
 	for _, configure := range settings.Configure {
 		configure(worldSettings)
 	}
@@ -222,6 +227,8 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 	strategy := connect.DefaultClientStrategySettings()
 	strategy.EnableResilient = false
 	space := sdk.NewNetworkSpaceWithUrls(t.Context(), client.ApiUrl, client.PlatformUrl, strategy)
+	// as an app's space has one: a phone's VPN component keeps its posture there
+	sdk.SetNetworkSpaceStorageForTest(t, space, t.TempDir())
 	userVariantCleanup(t, space.Close)
 	return &userVariantWorld{World: world, Space: space, Settings: settings, Ingress: ingress, Now: time.Now, binary: binary, mailbox: newUserStart1SignupMailbox(t)}
 }

@@ -699,8 +699,14 @@ func (self *caseClose) turnOnWorld(t testing.TB) {
 		func() {
 			self.stateLock.Lock()
 			defer self.stateLock.Unlock()
+			privacy.Classes = slices.Clone(privacy.Classes)
 			if self.exchangeReached {
-				privacy.Classes = append(slices.Clone(privacy.Classes), sidecartest.PrivacyClassFrame)
+				privacy.Classes = append(privacy.Classes, sidecartest.PrivacyClassFrame)
+			}
+			// a world whose every device is a native daemon has no device of this process, whose log its capture would hold:
+			// what the daemons logged is read once they have ended
+			if 0 < self.daemonCount && !slices.ContainsFunc(world.T3().Networks(), func(network *sidecart3.T3Network) bool { return 0 < len(network.Devices()) }) {
+				privacy.Classes = slices.DeleteFunc(privacy.Classes, func(class sidecartest.PrivacyClass) bool { return class == sidecartest.PrivacyClassLog })
 			}
 		}()
 		self.ScanPrivacy("world", self.currentCapture(), &privacy)
