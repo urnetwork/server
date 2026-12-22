@@ -1,0 +1,226 @@
+"""Checks of the container driver and its go stand-in that need neither Docker nor a build."""
+
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+import tempfile
+from types import SimpleNamespace
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import worker  # noqa: E402
+
+
+def phase(name, minutes=5, **fields):
+    return {"package": "example.test/sidecare2e", "required": [name], "minutes": minutes, "command": ["go"], **fields}
+
+
+class DriverTest(unittest.TestCase):
+    def test_shards_fit_the_wall_at_the_phases_own_limits(self):
+        plan = [phase(f"Test{index}", 10) for index in range(19)] + [{**phase("Test19", 10), "unavailable": "no"}] * 40
+        self.assertEqual(3, worker.shard_count(plan, "nightly"))
+        self.assertEqual(4, worker.shard_count(plan, "smoke"))
+        self.assertEqual(1, worker.shard_count(plan, "full"))
+
+    def test_a_phase_its_shard_never_reached_is_a_failure(self):
+        plan = [phase("TestE2eUserStart2", case="START-2", leg="stack", variant="hosted", seed="7", chaos=False),
+                phase("TestE2eUserStore1", case="STORE-1", leg="stack", variant="hosted", seed="7", chaos=False)]
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory) / "shard-01/runs/one"
+            run.mkdir(parents=True)
+            done = {**plan[0], "status": "pass", "required_for_exit": True, "problems": [], "seconds": 3.0}
+            (run / "results.jsonl").write_text(json.dumps(done) + "\n", encoding="utf-8")
+            campaign = {"folder": Path(directory), "plan": plan}
+            rows = worker.collect(campaign, 1)
+            self.assertEqual(["pass", "no result"], [row["status"] for row in rows])
+            self.assertTrue(rows[1]["required_for_exit"])
+            self.assertIn("1 phases passed, 0 failed, 0 not run, 1 without a result, in 1 shards", worker.summary(rows, [1]))
+            (run / "results.jsonl").write_text((json.dumps(done) + "\n") * 2, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                worker.collect(campaign, 1)
+            campaign["plan"] = plan[1:]
+            (run / "results.jsonl").write_text(json.dumps(done) + "\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                worker.collect(campaign, 1)
+
+    def test_every_need_names_a_test_and_a_file_that_exist(self):
+        sources = "".join(path.read_text(encoding="utf-8") for path in (worker.SERVER / "sidecare2e").glob("*_test.go"))
+        for name, needs in worker.read_needs().items():
+            self.assertIn(f"func {name}(", sources)
+            for need, value, _ in needs:
+                if need == "host-table":
+                    for file in ("api_hosts_v1.json", "hosts"):
+                        self.assertTrue((worker.SERVER / "sidecare2e/testdata" / value / file).is_file())
+
+    def test_the_workers_input_holds_private_authorities_and_no_go_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sidecar = Path(directory).resolve() / "sidecar"
+            (sidecar / "local").mkdir(parents=True)
+            (sidecar / "local/docker-compose.yml").write_text('MINIO_ROOT_PASSWORD: "synthetic"\n', encoding="utf-8")
+            (sidecar / "go.mod").write_text("module example.test/sidecar\n", encoding="utf-8")
+            (sidecar / "engine.go").write_text("package sidecar\n", encoding="utf-8")
+            subprocess.run(["git", "init", "--quiet", str(sidecar)], check=True)
+            stream = io.BytesIO()
+            build = SimpleNamespace(hosts=["127.0.0.1 table.example\n"], manifest={"tests": [{"directory": "server/evshost"}]})
+            campaign = {"paths": {"server": worker.SERVER, "sidecar": sidecar}, "build": build,
+                        "module": {"Replace": [{"New": {"Path": "../sidecar"}}, {"New": {"Path": "./third_party/pgx"}}]},
+                        "revisions": {"sidecar": ("a" * 40, "modified")}, "plan": [phase("TestE2eUserStart2")],
+                        "selection": ["--test", "START-2"], "seed": "7"}
+            campaign["plan"][0]["command"] = ["go", "test", "./sidecare2e"]
+            settings = SimpleNamespace(mode="nightly")
+            worker.write_input(stream, settings, campaign, "2/3", {})
+            stream.seek(0)
+            with tarfile.open(fileobj=stream) as archive:
+                names = archive.getnames()
+
+                def text(name):
+                    return archive.extractfile(name).read().decode()
+
+                self.assertFalse([name for name in names if name.endswith(".go")])
+                self.assertIn("work/src/server/sidecare2e/run.py", names)
+                self.assertIn("work/src/server/third_party/pgx", names)
+                self.assertTrue(archive.getmember("work/src/server/evshost").isdir())
+                self.assertIn("127.0.0.1 table.example", text("work/hosts"))
+                self.assertEqual(f"sidecar\t{'a' * 40}\tmodified\n", text("work/src/pins.tsv"))
+                self.assertIn("'nightly' '/work/fixture-env.sh' '/receipts/runs' '--test' 'START-2' '--shard' '2/3' '--seed' '7'",
+                              text("work/run.sh"))
+                self.assertEqual(0o700, archive.getmember("work/portable").mode)
+                for name in ("pg.yml", "pg_maintenance.yml"):
+                    self.assertIn('authority: "127.0.0.1:55432"', text(f"work/portable/vault/local/{name}"))
+                self.assertIn('authority: "127.0.0.1:56379"', text("work/portable/vault/local/redis.yml"))
+
+
+class BuildTest(unittest.TestCase):
+    """The build's bookkeeping, with a go command that writes its arguments where a binary would go."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.folder = Path(directory.name).resolve()
+        go = self.folder / "go"
+        go.write_text("#!/bin/bash\nif [[ $1 == version ]]; then echo go version go1.27.5 any/any; exit; fi\n"
+                      "if [[ $1 == env ]]; then echo /goroot; exit; fi\n"
+                      "if [[ $1 == mod ]]; then cat go.mod.json; exit; fi\necho \"$@\" >> \"${0%/go}/commands\"\n"
+                      "while [[ $1 != -o ]]; do shift; done\necho \"$PWD $3\" > \"$2\"\n", encoding="utf-8")
+        go.chmod(0o755)
+        sidecar = self.folder / "sidecar"
+        (sidecar / "cli").mkdir(parents=True)
+        (sidecar / "sidecartest").mkdir()
+        (self.folder / "binaries").mkdir()
+        needs = {"TestE2eUserStore5": [("host-table", "store5", "")], "TestE2eUserSite2": [("module-test", "sidecar/sidecartest", "a")],
+                 "TestE2eUserModel2": [("test-binary", "UR_ENGINE=sidecar", "")]}
+        nested = self.folder / "sdk/js"
+        nested.mkdir(parents=True)
+        (nested / "go.sum").write_text("example.test/only-js v1.0.0 h1:a=\n", encoding="utf-8")
+        (nested / "go.mod.json").write_text(json.dumps({"Module": {"Path": "example.test/sdk/js"}, "Require": [
+            {"Path": "example.test/both", "Version": "v1.0.0"}, {"Path": "example.test/only-js", "Version": "v1.0.0"}]}),
+            encoding="utf-8")
+        module = {"Module": {"Path": "example.test/server"}, "Require": [{"Path": "example.test/both", "Version": "v1.0.0"}]}
+        self.build = worker.Build(str(go), self.folder / "binaries", module,
+                                  {"server": worker.SERVER, "sidecar": sidecar, "sdk": self.folder / "sdk"}, needs)
+
+    def phases(self, *names, tags="t"):
+        phases = [phase(name, command=["go", "test", "-tags", tags, "./sidecare2e"]) for name in names]
+        for one in phases:
+            self.build.add(one)
+        return phases
+
+    def test_each_shard_gets_only_what_its_phases_run(self):
+        plain, other, table, module, binary = self.phases(
+            "TestE2eUserStart2", "TestE2eUserStart1", "TestE2eUserStore5", "TestE2eUserSite2", "TestE2eUserModel2")
+        files = {name: set(self.build.shard_files([one])) - self.build.common for name, one in
+                 (("plain", plain), ("other", other), ("table", table), ("module", module), ("binary", binary))}
+        tested = {name: [file for file in served if file.startswith("sidecare2e-")] for name, served in files.items()}
+        self.assertEqual({"ur", *tested["plain"]}, files["plain"])
+        self.assertEqual(files["plain"], files["other"])
+        self.assertIn("ur-store5", files["table"])
+        self.assertNotIn("ur", files["table"])
+        self.assertNotEqual(tested["plain"], tested["table"])
+        self.assertEqual(1, len(files["module"] - files["plain"]))
+        self.assertEqual({self.build.manifest["inputs"]["TestE2eUserModel2"]["UR_ENGINE"]["file"]}, files["binary"] - files["plain"])
+        self.assertEqual({"go.mod.json", "test2json"}, set(self.build.shard_files([{"unavailable": "no"}])))
+
+    def test_a_binary_is_built_once_and_a_host_table_serves_its_tests_alone(self):
+        self.phases("TestE2eUserStart2", "TestE2eUserStart1", "TestE2eUserStore5")
+        self.phases("TestE2eUserStart2")
+        commands = (self.folder / "commands").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(commands), len(set(commands)))
+        self.assertEqual({("", ()), ("store5", ("TestE2eUserStore5",))},
+                         {(entry["host_table"], tuple(entry["only"])) for entry in self.build.manifest["tests"]})
+        overlay = json.loads((self.folder / "binaries/store5.overlay.json").read_text(encoding="utf-8"))
+        self.assertEqual([str(self.folder / "sidecar/api_hosts_v1.json")], list(overlay["Replace"]))
+        self.assertEqual(2, sum("-overlay" in command for command in commands))
+        self.assertEqual(1, len(self.build.hosts))
+
+    def test_a_tag_that_reaches_a_nested_module_adds_it_and_what_it_requires(self):
+        self.phases("TestE2eUserStart2")
+        self.phases("TestE2eUserSite5", tags="t,sidecar_page_console")
+        commands = (self.folder / "commands").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(["-modfile" in command for command in commands if "./sidecare2e" in command], [False, True])
+        module_file = self.folder / "binaries/sdk.js.mod"
+        text = module_file.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith((worker.SERVER / "go.mod").read_text(encoding="utf-8")))
+        self.assertIn("replace example.test/sdk/js => ../sdk/js", text)
+        self.assertIn("require example.test/only-js v1.0.0", text)
+        self.assertNotIn("example.test/both", text)
+        self.assertIn("example.test/only-js", module_file.with_suffix(".sum").read_text(encoding="utf-8"))
+
+
+class GoStandInTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.folder = Path(directory.name)
+        self.manifest = {"go_version": "go1.27.5", "platform": "linux/arm64", "tests": [], "inputs": {}}
+
+    def go(self, *arguments):
+        manifest = self.folder / "manifest.json"
+        manifest.write_text(json.dumps(self.manifest), encoding="utf-8")
+        return subprocess.run([sys.executable, "-I", "-B", str(worker.CONTAINER / "go"), *arguments], text=True, check=False,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=self.folder,
+                              env={**os.environ, "SIDECAR_E2E_PREBUILT": str(manifest)})
+
+    def add_binary(self, tags, only=(), data=b"binary", sha256=None):
+        path = self.folder / f"{len(self.manifest['tests'])}.test"
+        path.write_bytes(data)
+        self.manifest["tests"].append({"package": "./sidecare2e", "import_path": "example.test/sidecare2e", "tags": tags,
+                                       "directory": "server/sidecare2e", "only": list(only), "ur": None, "file": path.name,
+                                       "sha256": sha256 or worker.sha256(path)})
+
+    def run_named(self, tags, name="TestE2eUserStart2"):
+        return self.go("test", "-json", "-count=1", "-p=1", "-parallel=1", "-tags", tags, "-timeout", "5m", "-run",
+                       f"^({name})$", "./sidecare2e")
+
+    def test_answers_its_version_from_the_manifest(self):
+        self.assertEqual("go version go1.27.5 linux/arm64\n", self.go("version").stdout)
+
+    def test_refuses_what_it_was_not_built_for(self):
+        self.add_binary("sidecar_e2e")
+        for command in (("run", "."), ("env", "GOFLAGS"), ("list", "./..."), ("build", "-o", "ur", "."), ("get", "example.test"),
+                        ("test", "./sidecare2e"), ("test", "-json", "-race", "-run", "TestX", "./sidecare2e")):
+            with self.subTest(command=command):
+                self.assertEqual(97, self.go(*command).returncode)
+        refused = self.run_named("sidecar_e2e,sidecar_testhooks")
+        self.assertEqual(97, refused.returncode)
+        self.assertIn("no prebuilt test binary", refused.stderr)
+
+    def test_refuses_a_binary_the_manifest_does_not_name(self):
+        self.add_binary("sidecar_e2e", sha256="0" * 64)
+        refused = self.run_named("sidecar_e2e")
+        self.assertEqual(97, refused.returncode)
+        self.assertIn("is not the file the driver built", refused.stderr)
+
+    def test_a_binary_built_for_named_tests_answers_for_them_alone(self):
+        # Each wrong digest names the binary the stand-in chose, without running either.
+        self.add_binary("sidecar_e2e", sha256="0" * 64)
+        self.add_binary("sidecar_e2e", only=["TestE2eUserStore5"], sha256="0" * 64)
+        self.assertIn("/0.test", self.run_named("sidecar_e2e").stderr)
+        self.assertIn("/1.test", self.run_named("sidecar_e2e", "TestE2eUserStore5").stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

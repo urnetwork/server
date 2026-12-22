@@ -1,0 +1,12 @@
+# What a user test needs in the worker beyond its build tags: exact Go test, need, value, build tags (tab-separated).
+# host-table: build the test and `ur` with testdata/<value>/api_hosts_v1.json over Sidecar's, and add that table's hosts.
+# module-test: the case runs this package's tests through `go test`, from the binary built with these tags.
+# test-binary: VARIABLE=package. The case runs that package's own test binary, built with these tags, by its path.
+TestE2eUserStore5	host-table	store5
+TestE2eUserSite2	module-test	sidecar/sidecartest/computetest
+TestE2eUserSite3	module-test	sidecar/sidecartest/computetest	sidecar_testhooks
+TestE2eUserModel2	test-binary	UR_MODEL2_ENGINE=sidecar
+TestE2eUserWeb1	host-table	web1-browser
+TestE2eUserWeb2	host-table	web1-browser
+TestE2eUserStart6	host-table	web1-browser
+TestE2eUserStart7	host-table	web1-browser
