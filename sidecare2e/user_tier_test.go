@@ -1262,6 +1262,17 @@ func TestE2eUserTier19Wizard(t *testing.T) {
 	t.Skip("no hosted store can move to local islands yet: sidecar/storage_migrate_whole.go refuses a whole move before anything moves (errStorageMigrateWholeIncomplete), since its log handover, config and repo copy are not wired")
 }
 
+// TIER-22's routing: Sam's home server routes his LAN on his Community network exactly as on his Pro one, each route
+// after his approval and for the device his policy names alone, and the Pro network's route outlives its plan.
+func TestE2eUserTier22Routes(t *testing.T) {
+	requireLoopbackOnly(t, "the hosted route fixture")
+	run := readUserTierStorageQualification(t, "TIER-22")
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		runUserTier22Routes(t, run)
+	})
+	run.report(t)
+}
+
 // TIER-23. Hosted storage keeps 30 days of what the network holds set aside. Dana's 100 GB, 20 GB of it old versions
 // of files she deleted, set aside 4.93 credits at the first hour. The hour's storage draws the reserve and the
 // balance fills it again, the month's grant first. A model call, a web search and an enclave never touch it.
