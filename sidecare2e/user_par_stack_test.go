@@ -611,7 +611,11 @@ func withUserParStack(t *testing.T, name string, run func(testing.TB, context.Co
 		model := newUserParModel(t, clock)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		// the world gives each device it opens its own clock, whatever the device's settings say
-		world, space := newUserSdkWorld(t, func(world *WorldSettings) { world.T3.Sidecar.DeviceClock = clock })
+		// and the clock moves by minutes, so a device needs api's own time for its next proof (QD-757)
+		world, space := newUserSdkWorld(t, func(world *WorldSettings) {
+			world.T3.Sidecar.DeviceClock = clock
+			world.T3.Sidecar.DateAnswers = true
+		})
 		defer world.Close()
 		defer space.Close()
 		defer model.explain(t)
