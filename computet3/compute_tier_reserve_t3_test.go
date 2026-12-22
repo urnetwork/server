@@ -191,7 +191,7 @@ func TestTierRenewalWithNoMonthToReserveIsAllCredit(t *testing.T) {
 }
 
 // A month its person starts in the middle of the tier's period runs its own 30 days, then only to the tier's end, where
-// the renewal's grant takes it over.
+// the renewal's grant takes it over. The grant counts, so nobody is asked to add credit for it.
 func TestMailEnclavesMonthJoinsTheTiersPeriod(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
@@ -223,11 +223,25 @@ func TestMailEnclavesMonthJoinsTheTiersPeriod(t *testing.T) {
 			}
 			return result
 		}
+		unasked := func(why string) {
+			t.Helper()
+			if result := run(); result.WarnedCount != 0 {
+				t.Fatalf("a warning for %s: %+v", why, result)
+			}
+			balance, err := controller.ComputeBalanceOf(network.env, t3.ctx, network.settings, network.networkId)
+			if err != nil || len(balance.MonthsDue) != 0 {
+				t.Fatalf("the balance asks for %s: %+v, %v", why, balance, err)
+			}
+		}
+		// two days cost $0.288, which the balance covers
+		unasked("a month the tier shortens")
 		network.clock.AdvanceTo(person.PeriodEnd.Add(time.Minute))
 		if result := run(); result.RenewedCount != 1 {
 			t.Fatalf("the month to the tier's end: %+v", result)
 		}
 		network.checkOpen(network.interval(*person.PeriodEnd), tierEnd, model.ComputeReserveSourceBalanceRenewal)
+		// the next month needs $4.32 or more, which the balance lacks and the tier's grant brings
+		unasked("a month the tier's grant covers")
 
 		network.clock.AdvanceTo(tierEnd.Add(time.Minute))
 		next := tierEnd.AddDate(0, 0, 31)

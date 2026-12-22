@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -48,6 +49,36 @@ type tmplChecksWorld struct {
 	changes int
 	// The repositories whose suite's tools were released.
 	suites map[string]bool
+	// What build1's schedules came to, or why one was refused, which no view says.
+	reports tmplChecksReports
+}
+
+type tmplChecksReports struct {
+	stateLock sync.Mutex
+	notices   []sidecar.ProgramScheduleNotice
+	noticed   chan struct{}
+}
+
+func (self *tmplChecksReports) add(notice sidecar.ProgramScheduleNotice) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.notices = append(self.notices, notice)
+	select {
+	case self.noticed <- struct{}{}:
+	default:
+	}
+}
+
+// The reports as words, and whether one of them is a schedule refused before it came due.
+func (self *tmplChecksReports) words() (string, bool) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	words, refused := []string{}, false
+	for _, notice := range self.notices {
+		words = append(words, fmt.Sprintf("%s: %s due %s, next %s, %v", notice.ScheduleId, notice.Result.Outcome, notice.Result.Due.UTC(), notice.Result.Next.UTC(), notice.Err))
+		refused = refused || notice.Err != nil && notice.Result.Outcome == "" && notice.ScheduleId != (sidecar.Id{})
+	}
+	return strings.Join(words, "\n"), refused
 }
 
 // Runs body over acme's repositories, given by name with their files.
@@ -67,7 +98,8 @@ func withTmplChecksWorld(t *testing.T, name string, repositories map[string]map[
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
-		self := &tmplChecksWorld{World: world, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}, suites: map[string]bool{}}
+		self := &tmplChecksWorld{World: world, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}, suites: map[string]bool{},
+			reports: tmplChecksReports{noticed: make(chan struct{}, 1)}}
 		self.addRepositories(ctx, t, repositories)
 		if self.network, err = world.AddNetwork(ctx, name, 2, self.configure); err != nil {
 			t.Fatal(err)
@@ -180,7 +212,7 @@ func (self *tmplChecksWorld) addRunner(ctx context.Context, t testing.TB) {
 	userProgramWriter(ctx, t, self.room)
 	userProgramHarness(t, core, self.model)
 	self.host.installOn(ctx, t, core)
-	stop, err := core.HostEnclavePrograms(ctx, enclaveId)
+	stop, err := core.HostReportedEnclaveProgramsForTest(ctx, enclaveId, self.reports.add)
 	if err != nil {
 		t.Fatalf("host the enclave's schedules: %v", err)
 	}
@@ -268,7 +300,15 @@ func (self *tmplChecksWorld) approve(ctx context.Context, t testing.TB, template
 	if !preview.CanInstall || preview.Runner != tmplChecksRunner || len(preview.Unsupported) != 0 {
 		t.Fatalf("the preview of %s on %s: runner %q, missing pins %v, unsupported %v, can install %t", template, repository, preview.Runner, preview.MissingPins, preview.Unsupported, preview.CanInstall)
 	}
-	request := tmplChecksRequest(t, &sidecar.ProgramTemplateRequest{Template: template, Repository: repository, PreviewSha256: preview.PreviewSha256})
+	return self.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: template, Repository: repository}, preview), preview
+}
+
+// Files the previewed install or update, which the phone approves. See approve.
+func (self *tmplChecksWorld) file(ctx context.Context, t testing.TB, asked *sidecar.ProgramTemplateRequest, preview *sidecar.ProgramTemplatePreview) string {
+	t.Helper()
+	template, repository := asked.Template, asked.Repository
+	asked.PreviewSha256 = preview.PreviewSha256
+	request := tmplChecksRequest(t, asked)
 	raw, err := self.laptop.app.Programs().Install(request)
 	waiting := userReviewJson[sidecar.ProgramTemplateResult](t, raw, err)
 	approvalId, err := sidecar.ParseId(waiting.Pending)
@@ -295,7 +335,35 @@ func (self *tmplChecksWorld) approve(ctx context.Context, t testing.TB, template
 	if err := self.gate.Inbox().Poll(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return request, preview
+	return request
+}
+
+// Moves an installed template to this release's version, by Dana's act on the laptop and her approval on the phone. The
+// changed checks stay parked for her.
+func (self *tmplChecksWorld) update(ctx context.Context, t testing.TB, template, repository string) *sidecar.ProgramTemplateResult {
+	t.Helper()
+	request := &sidecar.ProgramTemplateRequest{Template: template, Repository: repository, Update: true}
+	read := func() *sidecar.ProgramTemplatePreview {
+		raw, err := self.laptop.app.Programs().Preview(tmplChecksRequest(t, request))
+		return userReviewJson[sidecar.ProgramTemplatePreview](t, raw, err)
+	}
+	preview := read()
+	if 0 < len(preview.MissingPins) {
+		self.host.release(preview.MissingPins...)
+		preview = read()
+	}
+	if preview.Proposal || !preview.CanInstall {
+		t.Fatalf("the update of %s on %s from %s to %s: a proposal %t, can install %t", template, repository, preview.Previous, preview.Version, preview.Proposal, preview.CanInstall)
+	}
+	raw, err := self.laptop.app.Programs().Install(self.file(ctx, t, request, preview))
+	result := userReviewJson[sidecar.ProgramTemplateResult](t, raw, err)
+	if result.Pending != "" || !result.Parked {
+		t.Fatalf("the approved update of %s came to %+v", template, result)
+	}
+	if err := self.writer.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return result
 }
 
 // Installs a template on a repository: the app's preview, the phone's approval and the first run, whose draft pull
@@ -468,6 +536,23 @@ func (self *tmplChecksWorld) runDue(ctx context.Context, t testing.TB, trigger s
 	due, ok := parsed.Next(self.calendar.Now())
 	if !ok {
 		t.Fatalf("%q is never due", trigger)
+	}
+	// build1 waits for that time, or says why it never will
+	for {
+		pending, added := self.calendar.long.WatchTimers()
+		if slices.ContainsFunc(pending, due.Equal) {
+			break
+		}
+		words, refused := self.reports.words()
+		if refused {
+			t.Fatalf("%s gave up a schedule before %s:\n%s", tmplChecksRunner, due.UTC(), words)
+		}
+		select {
+		case <-added:
+		case <-self.reports.noticed:
+		case <-ctx.Done():
+			t.Fatalf("%s waits for %v, not for %s: %v\n%s", tmplChecksRunner, pending, due.UTC(), ctx.Err(), words)
+		}
 	}
 	self.calendar.expire(ctx, t, due)
 	self.host.awaitEnded(ctx, count)

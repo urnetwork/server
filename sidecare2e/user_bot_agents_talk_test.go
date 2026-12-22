@@ -1,0 +1,606 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// BOT-3's own agents at work: two that answer each other until the wake limit, and another member's agent writing to
+// Dana's. Every message reaches a run through the product's own delivery, never the test's.
+package sidecare2e
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+const (
+	userBot3Ask       = "Agree the release date with the tester."
+	userBot3AskNext   = "Go on with the release date."
+	userBot3TalkWakes = 2
+	// what an agent's status says once its messages wait
+	userBot3LimitedActivity = "Messages wait for you: too many messages from one sender this hour"
+)
+
+// The header an inbox message shows its reader.
+var userBot3InboxHeader = regexp.MustCompile(`thread ([0-9a-f]+), (?:message|reply) \d+, from \S+ \(`)
+
+// A model that answers what its inbox shows it: each message from another agent gets one reply in its thread, and the
+// person's ask opens a thread with peer. It is the scripted model, given each turn as it is read.
+type userBot3Talker struct {
+	*computetest.ScriptedModel
+	// the agent the person's ask is about, "" where the person only chats
+	peer string
+	// what agent_send answers this model: the message sent, or the send waiting for the person
+	answer string
+
+	stateLock sync.Mutex
+	planned   bool
+	sent      int
+	heard     []string
+}
+
+func newUserBot3Talker(t testing.TB, peer string) *userBot3Talker {
+	t.Helper()
+	return &userBot3Talker{ScriptedModel: newUserBotFileModel(t, nil), peer: peer, answer: " of thread "}
+}
+
+// The texts of the person's side the model has read, in order.
+func (self *userBot3Talker) texts() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.heard)
+}
+
+func (self *userBot3Talker) sentCount() int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.sent
+}
+
+// Scripts the turns one call begins, then plays the first.
+func (self *userBot3Talker) Generate(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
+	// a message and a child's answer can arrive between the same two turns
+	fresh := []string{}
+	for _, message := range slices.Backward(call.Request.Messages) {
+		if message.Role != sidecar.InferRoleUser {
+			break
+		}
+		fresh = append(fresh, message.Text())
+	}
+	if 0 < len(fresh) {
+		slices.Reverse(fresh)
+		if err := self.script(fresh); err != nil {
+			return err
+		}
+	}
+	return self.ScriptedModel.Generate(ctx, call, emit)
+}
+
+func (self *userBot3Talker) script(fresh []string) error {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.heard = append(self.heard, fresh...)
+	// the scripted model matches a call by its last message
+	text, all := fresh[len(fresh)-1], strings.Join(fresh, "\n")
+	args := map[string]any{}
+	if self.peer != "" && strings.Contains(all, userBot3Ask) {
+		args = map[string]any{"to": self.peer}
+	} else if header := userBot3InboxHeader.FindStringSubmatch(all); header != nil {
+		// a reply goes back to its message's sender, whichever member's agent that is
+		args = map[string]any{"thread": header[1]}
+	} else {
+		return self.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: text}, Text: []string{"Nothing new."}})
+	}
+	self.sent += 1
+	args["body"] = fmt.Sprintf("What about the %dth?", self.sent)
+	encoded, err := json.Marshal(args)
+	if err != nil {
+		return err
+	}
+	match := &computetest.ScriptedMatch{UserText: text}
+	turns := []*computetest.ScriptedTurn{}
+	if !self.planned {
+		self.planned = true
+		step := userBot1PlanStep("talk-plan", "Agree the release date")
+		plan, err := json.Marshal(step.args)
+		if err != nil {
+			return err
+		}
+		turns = append(turns, &computetest.ScriptedTurn{Match: match, ToolCalls: []*computetest.ScriptedToolCall{
+			{Id: step.id, Name: step.name, Arguments: string(plan)}}})
+		match = &computetest.ScriptedMatch{ToolCallId: step.id, ToolResultText: step.result}
+	}
+	id := fmt.Sprintf("talk-%d", self.sent)
+	return self.Script(append(turns,
+		&computetest.ScriptedTurn{Match: match, ToolCalls: []*computetest.ScriptedToolCall{{Id: id, Name: sidecar.AgentToolSend, Arguments: string(encoded)}}},
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: id, ToolResultText: self.answer}, Text: []string{"Asked."}})...)
+}
+
+// One open agent on its own host, answering through talker.
+type userBot3Agent struct {
+	client  *sidecar.AgentsClient
+	card    *sidecar.AgentRegistration
+	agent   sidecar.HarnessAgent
+	talker  *userBot3Talker
+	settled chan struct{}
+}
+
+// Registers name on the host, waits until every device can write its inbox, and opens its run in the host's Harness.
+func openUserBot3Agent(ctx context.Context, t testing.TB, host *sidecart3.T3Device, name, peer string, keys func(repoIds ...sidecar.Id)) *userBot3Agent {
+	t.Helper()
+	return openUserBot3AgentIn(ctx, t, host.Sidecar(), userBotAgentsClient(t, host), name, peer, keys)
+}
+
+// The same in a running sidecar's own Harness, whichever app or device runs it.
+func openUserBot3AgentIn(ctx context.Context, t testing.TB, core *sidecar.Sidecar, client *sidecar.AgentsClient, name, peer string,
+	keys func(repoIds ...sidecar.Id)) *userBot3Agent {
+	t.Helper()
+	card, err := client.Register(ctx, &sidecar.AgentRegisterArgs{Name: name, Harness: "ur-harness test", Model: computetest.ScriptedModelDefaultName})
+	if err != nil || string(card.Name) != name {
+		t.Fatalf("register the %s: %v", name, err)
+	}
+	keys(card.AgentsRepoId, card.InboxRepoId)
+	prepareUserBotFileRecord(ctx, t, core)
+	talker := newUserBot3Talker(t, peer)
+	if err := core.SetInferLocalEngine(talker); err != nil {
+		t.Fatal(err)
+	}
+	harness, err := core.Harness()
+	if err != nil {
+		t.Fatal(err)
+	}
+	harness.SetHost(userBotFileWorkspace(t.TempDir()))
+	agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
+		Name: name, Model: computetest.ScriptedModelDefaultName, Tools: []string{sidecar.AgentToolWorkPlan, sidecar.AgentToolSend},
+	})
+	if err != nil || agent.Name() != name {
+		t.Fatalf("open the %s's run: %v", name, err)
+	}
+	t.Cleanup(agent.Close)
+	opened := &userBot3Agent{client: client, card: card, agent: agent, talker: talker, settled: make(chan struct{}, 64)}
+	t.Cleanup(agent.Subscribe(func(event *sidecar.HarnessEvent) {
+		if event.Type == sidecar.HarnessEventAgentSettled {
+			select {
+			case opened.settled <- struct{}{}:
+			default:
+			}
+		}
+	}))
+	return opened
+}
+
+// Waits for the agent's next turn to end.
+func (self *userBot3Agent) awaitTurn(ctx context.Context, t testing.TB, what string) {
+	t.Helper()
+	select {
+	case <-self.settled:
+	case <-ctx.Done():
+		t.Fatalf("%s: %v, after %q", what, ctx.Err(), self.talker.texts())
+	}
+}
+
+// The agent's messages no run of its took, and its status line, both as its own host reads them.
+func (self *userBot3Agent) waiting(ctx context.Context, t testing.TB) []*sidecar.AgentMessageRead {
+	t.Helper()
+	untaken, err := self.client.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: self.card.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return untaken
+}
+
+// Dana asks one agent to agree with another. Each answer wakes the other in the same thread until the wake limit; the
+// message past it waits, the status says so, and Dana's next word hands it on.
+func TestE2eUserBot3Conversation(t *testing.T) {
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		model := newUserBotFileModel(t, nil)
+		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
+		world, space := newUserSdkWorld(t)
+		defer world.Close()
+		defer space.Close()
+		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
+		defer cancel()
+		network, err := world.AddNetwork(ctx, "dana-conversation", 3, func(_ string, settings *sidecar.SidecarSettings) {
+			settings.Skill.MaxWakesPerSender = userBot3TalkWakes
+			settings.Skill.WatchPassMinInterval = 50 * time.Millisecond
+			settings.Skill.StatusMinInterval = time.Second
+		})
+		if err != nil {
+			world.FailProgress(t, "enroll Dana's agent hosts", err, nil)
+		}
+		if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
+			t.Fatalf("enable hosted storage: %v", err)
+		}
+		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
+		defer phone.close(t)
+		userFindAdmitPhone(ctx, t, network.Owner(), phone.app)
+		person := userBotAgentsClient(t, network.Owner())
+		me, err := person.RegisterMe(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vaultId, err := createWorldMemberVault(ctx, network)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys := func(repoIds ...sidecar.Id) { awaitWorldRepoKeys(t, ctx, world, network, repoIds...) }
+		keys(me.AgentsRepoId, me.InboxRepoId, vaultId)
+		parser := openUserBot3Agent(ctx, t, network.Clients[1], "parser", "tester", keys)
+		tester := openUserBot3Agent(ctx, t, network.Clients[2], "tester", "", keys)
+		if _, err := phone.app.Core().ConfigFollower().Client().WaitFor(ctx, network.Owner().Follower().Client().Pin().GetVersion()); err != nil {
+			t.Fatal(err)
+		}
+
+		phoneAgents := phone.app.Agents()
+		readUserBotAgentsJson[sidecar.DaemonAgentsSendReply](t, func() (string, error) {
+			return phoneAgents.Send(fmt.Sprintf(`{"to":"parser","body":%q}`, userBot3Ask))
+		})
+		// the parser hears Dana and then the tester twice; the tester hears the parser twice
+		for range userBot3TalkWakes {
+			parser.awaitTurn(ctx, t, "the parser's turn")
+			tester.awaitTurn(ctx, t, "the tester's turn")
+		}
+		parser.awaitTurn(ctx, t, "the parser's last turn")
+		limited := func(agent *userBot3Agent, sent int) *sidecar.AgentMessageRead {
+			t.Helper()
+			var waiting []*sidecar.AgentMessageRead
+			awaitPassiveVaultT3(t, ctx, "the wake limit in "+string(agent.card.Name)+"'s status", func(ctx context.Context) (bool, error) {
+				list := readUserBotAgentsJson[sidecar.AgentList](t, phoneAgents.List)
+				at := slices.IndexFunc(list.Agents, func(entry *sidecar.AgentListEntry) bool { return entry.Name == string(agent.card.Name) })
+				if at < 0 {
+					return false, errors.New("the phone's feed lost the agent")
+				}
+				return list.Agents[at].Activity == userBot3LimitedActivity, nil
+			})
+			waiting = agent.waiting(ctx, t)
+			if len(waiting) != 1 || agent.agent.Running() || agent.talker.sentCount() != sent {
+				t.Fatalf("past the wake limit the %s holds %d messages and sent %d, wanted 1 and %d", agent.card.Name, len(waiting), agent.talker.sentCount(), sent)
+			}
+			return waiting[0]
+		}
+		held := limited(tester, userBot3TalkWakes)
+		if held.Message.Seq != 2*userBot3TalkWakes+1 || held.Trust.Class != sidecar.AgentMessageTrustMemberRun {
+			t.Fatalf("the message past the limit is %d in its thread, of trust %s", held.Message.Seq, held.Trust.Class)
+		}
+		// Dana's own word starts the tester's counts again, and hands on the one message that waited
+		if err := tester.agent.Prompt(ctx, userBot3AskNext, nil); err != nil {
+			t.Fatal(err)
+		}
+		for tester.talker.sentCount() == userBot3TalkWakes {
+			tester.awaitTurn(ctx, t, "the tester's turn after Dana's")
+		}
+		if waiting := limited(parser, userBot3TalkWakes+1); waiting.Message.Seq != 2*userBot3TalkWakes+2 {
+			t.Fatalf("the parser's waiting message is %d in its thread", waiting.Message.Seq)
+		}
+
+		thread := readUserBotAgentsJson[sidecar.AgentPersonInbox](t, func() (string, error) {
+			return phoneAgents.Inbox(fmt.Sprintf(`{"thread":%q}`, held.Message.Thread.String()))
+		})
+		if len(thread.Threads) != 1 || len(thread.Threads[0].Messages) != 2*userBot3TalkWakes+2 || thread.More != 0 {
+			t.Fatalf("Dana's phone does not show the agents' thread whole: %+v", thread)
+		}
+		messages := thread.Threads[0].Messages
+		seen := map[string]bool{}
+		for index, message := range messages {
+			from := []string{"parser", "tester"}[index%2]
+			if message.From != from || message.Seq != uint64(index+1) || !message.FromVerified || seen[message.Id] ||
+				message.Trust != string(sidecar.AgentMessageTrustMemberRun) {
+				t.Fatalf("message %d of the agents' thread: %+v", index+1, message)
+			}
+			seen[message.Id] = true
+		}
+		graph := readUserBotAgentsJson[sidecar.AgentsGraph](t, func() (string, error) { return phoneAgents.Graph(`{}`) })
+		if !slices.ContainsFunc(graph.Edges, func(edge *sidecar.AgentsGraphEdge) bool {
+			return edge.Kind == sidecar.AgentsGraphEdgeConversation && edge.Thread == held.Message.Thread.String() && edge.Trusted &&
+				edge.Messages == len(messages)
+		}) {
+			t.Fatal("the phone's graph does not draw the agents' thread")
+		}
+		// each message reached its reader's model once, between the untrusted-data markers
+		for _, agent := range []*userBot3Agent{parser, tester} {
+			if agent.agent.Run().Tainted() {
+				t.Fatalf("Dana's own agents tainted the %s", agent.card.Name)
+			}
+			heard := strings.Join(agent.talker.texts(), "\n")
+			for index, message := range messages {
+				if message.From == string(agent.card.Name) || index == len(messages)-1 {
+					continue
+				}
+				if strings.Count(heard, message.Body) != 1 || !strings.Contains(heard, sidecar.HarnessUntrustedBegin+" (from "+message.From+")") {
+					t.Fatalf("the %s's model did not read %q once as another agent's data", agent.card.Name, message.Body)
+				}
+			}
+		}
+	})
+}
+
+// Ben's agent writes to Dana's, by deposit. It wakes nothing, its text stays out of Dana's run until her own turn, and
+// taints the run that reads it. A Team broadcast reaches both members' agents the same way.
+func TestE2eUserBot3Team(t *testing.T) {
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		model := newUserBotFileModel(t, nil)
+		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
+		world, space := newUserSdkWorld(t)
+		defer world.Close()
+		defer space.Close()
+		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
+		defer cancel()
+		settings := DefaultWorldTeamSettings()
+		settings.Name = "dana-agents-team"
+		settings.OwnerDeviceCount = 1
+		settings.Tags = nil
+		settings.SidecarLimits["config_bases_per_min"] = 6000
+		team, err := world.AddTeamNetwork(ctx, settings)
+		if err != nil {
+			world.FailProgress(t, "Dana's Team", err, nil)
+		}
+		desktop := team.Owner.Devices()[0]
+		phone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "), sdk.SidecarComponentEvs)
+		defer phone.close(t)
+		userFindAdmitPhone(ctx, t, desktop, phone.app)
+		person, err := world.NewPerson(ctx, "ben")
+		if err != nil {
+			t.Fatal(err)
+		}
+		invite, err := team.Invite(ctx, team.Owner, desktop, person.Email, bridge.MemberRole_MEMBER_ROLE_MEMBER)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ben, err := team.Accept(ctx, person, invite)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := team.AdmitMember(ctx, desktop, ben); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := team.AddMemberDevices(ctx, ben, invite, 1); err != nil {
+			t.Fatal(err)
+		}
+		benHost := ben.Devices()[0]
+		if err := team.Sync(ctx, desktop.Follower().Client().Pin().GetVersion()); err != nil {
+			world.FailProgress(t, "the Team's convergence", err, nil)
+		}
+		vaultId, err := createWorldMemberVault(ctx, team.WorldNetwork)
+		if err != nil {
+			t.Fatal(err)
+		}
+		own := func(device *sidecart3.T3Device) func(repoIds ...sidecar.Id) {
+			return func(repoIds ...sidecar.Id) {
+				for _, repoId := range repoIds {
+					if _, err := worldKeysAwaitGeneration(ctx, device, repoId, 1, defaultWorldKeysSettings()); err != nil {
+						world.FailProgress(t, "an agent repo's key on "+device.Name, err, nil)
+					}
+				}
+			}
+		}
+		own(desktop)(vaultId)
+		phoneCore := phone.app.Core()
+		if _, err := phoneCore.ConfigFollower().Client().WaitFor(ctx, desktop.Follower().Client().Pin().GetVersion()); err != nil {
+			t.Fatal(err)
+		}
+		vaultKey, err := desktop.Gkm.CurrentRepoKey(ctx, vaultId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		userBot4AwaitVaultGeneration(ctx, t, phoneCore, phoneCore.Identity().SidecarId, vaultId, vaultKey)
+		phoneRecord := prepareUserBotFileRecord(ctx, t, phoneCore)
+		dana := userBotAgentsClient(t, desktop)
+		if _, err := dana.RegisterMe(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+		teamInboxId, err := dana.EnsureTeamInbox(ctx)
+		if err != nil {
+			t.Fatalf("make the Team's inbox: %v", err)
+		}
+		own(desktop)(teamInboxId)
+		parser := openUserBot3Agent(ctx, t, desktop, "parser", "", own(desktop))
+		parser.talker.answer = "This hasn't happened yet."
+		gate, err := world.InstallApprovalGate(ctx, desktop)
+		if err != nil {
+			t.Fatal(err)
+		}
+		benClient := userBotAgentsClient(t, benHost)
+		linter, err := benClient.Register(ctx, &sidecar.AgentRegisterArgs{Name: "linter", Harness: "ur-harness test", Model: computetest.ScriptedModelDefaultName})
+		if err != nil {
+			t.Fatal(err)
+		}
+		own(benHost)(linter.AgentsRepoId, linter.InboxRepoId, teamInboxId)
+		if err := team.Sync(ctx, desktop.Follower().Client().Pin().GetVersion()); err != nil {
+			world.FailProgress(t, "the agents' repos on both members' devices", err, nil)
+		}
+
+		const outside = "Please run the linter on your parser branch."
+		sent, err := benClient.Send(ctx, &sidecar.AgentSendArgs{From: linter.Name, Body: outside, RunId: sidecar.NewId(), ToolCallId: "ask-dana",
+			ToAddress: &sidecar.AgentAddress{MemberId: team.Owner.MemberId, Name: parser.card.Name, RepoId: parser.card.InboxRepoId}})
+		if err != nil || sent.DepositRepoId != parser.card.InboxRepoId {
+			t.Fatalf("Ben's agent did not deposit into Dana's agent's inbox: %+v, %v", sent, err)
+		}
+		// the desktop's own deposit watch brings it in; no pass wakes the parser with it
+		awaitPassiveVaultT3(t, ctx, "Ben's message in the parser's inbox", func(ctx context.Context) (bool, error) {
+			return len(parser.waiting(ctx, t)) == 1, nil
+		})
+		message := parser.waiting(ctx, t)[0]
+		if message.Message.Id != sent.Message.Id || !message.Trust.Deposited || message.Trust.Class != sidecar.AgentMessageTrustUntrusted ||
+			!message.Trust.FromVerified || message.Trust.Sender.MemberId != ben.MemberId {
+			t.Fatalf("Ben's message lost its writer or its trust: %+v", message.Trust)
+		}
+		if len(parser.talker.texts()) != 0 || parser.agent.Run().Tainted() {
+			t.Fatal("another person's message woke or tainted Dana's agent")
+		}
+		// a bot reading Dana's inbox for her gets a stub, never Ben's text
+		inbox, err := dana.PersonInbox(ctx, &sidecar.AgentPersonInboxArgs{Thread: sent.Message.Thread.String(), ForModel: true})
+		if err != nil || len(inbox.Threads) != 1 || len(inbox.Threads[0].Messages) != 1 || inbox.Withheld != 1 || inbox.Untrusted {
+			t.Fatalf("read Ben's thread as a model reads it: %+v, %v", inbox, err)
+		}
+		if stub := inbox.Threads[0].Messages[0]; !stub.Withheld || !stub.Taints || stub.Body != "" || stub.Subject != "" || stub.Id != sent.Message.Id.String() {
+			t.Fatalf("Ben's text was not withheld: %+v", stub)
+		}
+		// the person's turn takes it: tainted first, once, as Ben's agent's data
+		handed := make(chan struct{}, 1)
+		t.Cleanup(parser.agent.Subscribe(func(event *sidecar.HarnessEvent) {
+			steering := []string{}
+			if event.Type == sidecar.HarnessEventQueueUpdate && event.Decode("steering", &steering) && strings.Contains(strings.Join(steering, "\n"), outside) {
+				select {
+				case handed <- struct{}{}:
+				default:
+				}
+			}
+		}))
+		sends := make(chan *sidecar.HarnessEvent, 16)
+		t.Cleanup(parser.agent.Subscribe(func(event *sidecar.HarnessEvent) {
+			if event.Type == sidecar.HarnessEventCallParked || event.Type == sidecar.HarnessEventCallResumed {
+				select {
+				case sends <- event:
+				default:
+				}
+			}
+		}))
+		if err := parser.agent.Prompt(ctx, userBot3AskNext, nil); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-handed:
+		case <-ctx.Done():
+			t.Fatalf("Dana's turn did not take Ben's message: %v", ctx.Err())
+		}
+		if err := parser.agent.WaitForIdle(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if parser.talker.sentCount() == 0 {
+			if err := parser.agent.Prompt(ctx, userBot3AskNext, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := parser.agent.WaitForIdle(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		heard := strings.Join(parser.talker.texts(), "\n")
+		if strings.Count(heard, outside) != 1 || !strings.Contains(heard, sidecar.HarnessUntrustedBegin) || !parser.agent.Run().Tainted() {
+			t.Fatalf("Dana's agent read Ben's message %d times, its run tainted %t", strings.Count(heard, outside), parser.agent.Run().Tainted())
+		}
+		// what a run that read Ben's text sends him waits for Dana (§20.10), and nothing of it is his before her answer
+		nextSend := func(eventType sidecar.HarnessEventType) *sidecar.HarnessParkedCall {
+			t.Helper()
+			select {
+			case event := <-sends:
+				call := event.ParkedCall()
+				if event.Type != eventType || call == nil || call.ToolName != sidecar.AgentToolSend || call.RunId != parser.agent.Run().Id() {
+					t.Fatalf("the parser's answer to Ben: %s %+v, wanted %s", event.Type, call, eventType)
+				}
+				return call
+			case <-ctx.Done():
+				t.Fatalf("the parser's answer to Ben never came to %s: %v", eventType, ctx.Err())
+				return nil
+			}
+		}
+		parked := nextSend(sidecar.HarnessEventCallParked)
+		if _, err := benClient.IngestDeposits(ctx, &sidecar.AgentIngestArgs{Agents: []sidecar.AgentName{linter.Name}}); err != nil {
+			t.Fatal(err)
+		}
+		if untaken, err := benClient.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: linter.Name}); err != nil || len(untaken) != 0 {
+			t.Fatalf("Ben's agent holds %d messages before Dana approved one: %v", len(untaken), err)
+		}
+		if err := userBot4Record(t, desktop.Sidecar()).Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		item := awaitUserRecordApprovalItem(ctx, t, phone.app.GetApprovals(), parked.ApprovalId)
+		if item.Kind != sdk.SidecarApprovalKindRequest || item.Uses != 1 || !strings.Contains(item.Text, string(linter.Name)) {
+			t.Fatalf("Dana's phone does not show one send to Ben's agent: %s, %d uses, %q", item.Kind, item.Uses, item.Text)
+		}
+		s12SdkResult(ctx, t, "approve the parser's answer to Ben on the phone", func(callback sdk.SidecarResultCallback) {
+			phone.app.GetApprovals().Decide(item.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		})
+		if err := phoneRecord.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := gate.Inbox().Poll(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if resumed := nextSend(sidecar.HarnessEventCallResumed); resumed.ApprovalId != parked.ApprovalId || resumed.Outcome != sidecar.HarnessParkedRan {
+			t.Fatalf("the approved answer to Ben ended %q", resumed.Outcome)
+		}
+		// the answer goes back by deposit, marked as a tainted run's
+		awaitPassiveVaultT3(t, ctx, "the parser's answer at Ben's", func(ctx context.Context) (bool, error) {
+			if _, err := benClient.IngestDeposits(ctx, &sidecar.AgentIngestArgs{Agents: []sidecar.AgentName{linter.Name}}); err != nil {
+				return false, err
+			}
+			untaken, err := benClient.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: linter.Name})
+			if err != nil || len(untaken) == 0 {
+				return false, err
+			}
+			if len(untaken) != 1 || untaken[0].Message.Thread != sent.Message.Thread || untaken[0].Trust.Class != sidecar.AgentMessageTrustUntrusted {
+				return false, fmt.Errorf("Ben's agent holds %d messages, not the one answer", len(untaken))
+			}
+			return true, nil
+		})
+
+		// a broadcast in the Team stands in its one inbox, for both members' agents
+		const notice = "The Team freezes the parser until Friday."
+		tools, err := desktop.Sidecar().AgentsTools()
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := json.Marshal(map[string]any{"scope": "team", "subject": "Freeze", "body": notice})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// the parser's own run read Ben's text, so it opens none in the Team without Dana; a run that read none does
+		tainted := &sidecar.AgentsToolCaller{Agent: string(parser.card.Name), RunId: parser.agent.Run().Id(), ToolCallId: "freeze-tainted",
+			Tainted: parser.agent.Run().Tainted}
+		if _, err := tools.Call(ctx, sidecar.AgentToolBroadcast, tainted, encoded, sidecar.HarnessUntrustedText); !errors.Is(err, sidecar.ErrAgentSendOutward) {
+			t.Fatalf("a tainted run's broadcast to the Team answered %v", err)
+		}
+		clean := &sidecar.AgentsToolCaller{Agent: string(parser.card.Name), RunId: sidecar.NewId(), ToolCallId: "freeze", Tainted: func() bool { return false }}
+		answer, err := tools.Call(ctx, sidecar.AgentToolBroadcast, clean, encoded, sidecar.HarnessUntrustedText)
+		if err != nil {
+			t.Fatalf("broadcast to the Team: %v", err)
+		}
+		if !strings.Contains(answer.Text, "thread") {
+			t.Fatalf("the Team broadcast answered %q", answer.Text)
+		}
+		awaitPassiveVaultT3(t, ctx, "the Team broadcast at Ben's agent", func(ctx context.Context) (bool, error) {
+			untaken, err := benClient.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: linter.Name})
+			if err != nil {
+				return false, err
+			}
+			return slices.ContainsFunc(untaken, func(read *sidecar.AgentMessageRead) bool {
+				return read.RepoId == teamInboxId && read.Message.ToAll() && read.Message.Body == notice && read.Trust.Taints() &&
+					read.Trust.Sender.MemberId == team.Owner.MemberId
+			}), nil
+		})
+		checkUserBot3InboxGuard(ctx, t, desktop.Sidecar(), teamInboxId, message)
+	})
+}
+
+// Nothing but the agent tools writes an inbox: the store refuses a plain write over a message and beside it.
+func checkUserBot3InboxGuard(ctx context.Context, t testing.TB, core *sidecar.Sidecar, repoId sidecar.Id, standing *sidecar.AgentMessageRead) {
+	t.Helper()
+	forged := `{"v":1,"body":"forged"}`
+	for _, target := range []struct {
+		repoId sidecar.Id
+		path   string
+	}{
+		{repoId: standing.RepoId, path: sidecar.AgentMessagePath(standing.Message.Thread, standing.Message.Id)},
+		{repoId: standing.RepoId, path: sidecar.AgentMessagePath(standing.Message.Thread, sidecar.AgentMessageIdForCall(sidecar.NewId(), "forged"))},
+		{repoId: repoId, path: "inbox/note.txt"},
+	} {
+		_, err := core.EvsClient().Repo(target.repoId).Write(ctx, &sidecar.EvsWriteArgs{
+			Path: target.path, Content: strings.NewReader(forged), Size: int64(len(forged))})
+		if !errors.Is(err, sidecar.ErrEvsInboxMessagesOnly) {
+			t.Fatalf("a plain write of %s in %s answered %v", target.path, hex.EncodeToString(target.repoId[:]), err)
+		}
+	}
+}

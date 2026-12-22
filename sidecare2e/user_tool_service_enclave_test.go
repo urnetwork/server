@@ -141,14 +141,14 @@ func TestE2eUserTool4Enclave(t *testing.T) {
 		// the container.
 		const colour = "Which colour are the shutters?"
 		reader := start("reader", append(slices.Clone(userTool4Tools), "bash")...)
-		room.script(
+		room.script(userToolPlanned(t,
 			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: colour}, ToolCalls: []*computetest.ScriptedToolCall{
 				userToolScriptedCall(t, "list", sidecar.ServiceToolConnectionsList, map[string]any{}),
 			}},
 			userTool4Call(t, &computetest.ScriptedMatch{ToolCallId: "list", ToolResultText: "google"}, "colour", "google", http.MethodGet, note, nil),
 			bash("shell", &computetest.ScriptedMatch{ToolCallId: "colour", ToolResultText: "Green for the shutters."}),
 			userTool4Answered("shell", "private_container", "Green."),
-		)
+		)...)
 		turn := room.prompt(ctx, reader, colour)
 		userTool4Details(t, turn, "colour", http.StatusOK)
 		if shell := turn.call(t, "shell"); !shell.failed || turn.answer != "Green." || !private(reader) {
@@ -163,11 +163,11 @@ func TestE2eUserTool4Enclave(t *testing.T) {
 		// A clean run's write goes, and it too is Dana's.
 		const add = "Note that the shutters are done."
 		writer := start("writer", userTool4Tools...)
-		room.script(
+		room.script(userToolPlanned(t,
 			userTool4Call(t, &computetest.ScriptedMatch{UserText: add}, "done", "google", http.MethodPost, userTool4GoogleOrigin+"/v1/notes",
 				map[string]any{"title": userTool4NoteTitle, "text": userTool4NoteText}),
 			userTool4Answered("done", "note-2", "Noted."),
-		)
+		)...)
 		turn = room.prompt(ctx, writer, add)
 		userTool4Details(t, turn, "done", http.StatusCreated)
 		if posted := notes.takenBy(http.MethodPost); len(turn.parked) != 0 || len(posted) != 1 || posted[0].Account != "dana" || !private(writer) {
@@ -178,14 +178,14 @@ func TestE2eUserTool4Enclave(t *testing.T) {
 		const build = "Look around, then read the shutter note."
 		taken := len(notes.taken())
 		builder := start("builder", append(slices.Clone(userTool4Tools), "bash")...)
-		room.script(
+		room.script(userToolPlanned(t,
 			bash("look", &computetest.ScriptedMatch{UserText: build}),
 			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: "look", ToolResultText: "exit_code"}, ToolCalls: []*computetest.ScriptedToolCall{
 				userToolScriptedCall(t, "names", sidecar.ServiceToolConnectionsList, map[string]any{}),
 			}},
 			userTool4Call(t, &computetest.ScriptedMatch{ToolCallId: "names", ToolResultText: "private_container"}, "peek", "google", http.MethodGet, note, nil),
 			userTool4Answered("peek", "private_container", "I may not read it here."),
-		)
+		)...)
 		turn = room.prompt(ctx, builder, build)
 		result := &struct {
 			ExitCode *int `json:"exit_code"`

@@ -5,6 +5,7 @@ package sidecare2e
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,13 +21,29 @@ func TestE2eUserBot2HostedFanout(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const count = 50
 		const instructions = "Check your assigned studio."
+		var turns []*computetest.ScriptedTurn
+		for range count {
+			turns = append(turns, &computetest.ScriptedTurn{
+				Match: &computetest.ScriptedMatch{UserText: instructions},
+				Text:  []string{"The assigned studio is ready."},
+			})
+		}
+		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Turns: turns})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)
 		defer cancel()
-		network, err := world.AddNetwork(ctx, "dana-bot-fanout", 1, nil)
+		limit := 0
+		network, err := world.AddNetwork(ctx, "dana-bot-fanout", 1, func(_ string, settings *sidecar.SidecarSettings) {
+			settings.Harness.RetryCount = 1
+			limit = settings.Harness.AgentConcurrentCount
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -42,63 +59,30 @@ func TestE2eUserBot2HostedFanout(t *testing.T) {
 			t.Fatal(err)
 		}
 		awaitWorldRepoKeys(t, ctx, world, network, vaultId, person.AgentsRepoId)
-		record, err := running.Record()
-		if err == nil {
-			err = record.BindMemberReplica(device.Follower().Client(), running.EvsClient())
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		journal, err := running.SessionJournal()
-		if err != nil {
-			t.Fatal(err)
-		}
-		runs, err := running.Runs()
-		if err != nil {
-			t.Fatal(err)
-		}
-		var turns []*computetest.ScriptedTurn
-		for range count {
-			turns = append(turns, &computetest.ScriptedTurn{
-				Match: &computetest.ScriptedMatch{UserText: instructions},
-				Text:  []string{"The assigned studio is ready."},
-			})
-		}
-		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Turns: turns})
-		if err != nil {
-			t.Fatal(err)
-		}
+		prepareUserBotFileRecord(ctx, t, running)
 		release := make(chan struct{})
 		unblock := sync.OnceFunc(func() { close(release) })
 		defer unblock()
 		engine := &botHiringFanoutEngine{
-			ScriptedModel: model, release: release, entered: make(chan sidecar.Id, count),
+			ScriptedModel: model, release: release, entered: make(chan sidecar.Id, count), lead: newUserBot3Talker(t, ""),
 		}
-		router, err := sidecar.NewInferRouterForTest(&sidecar.InferRouterForTestArgs{Manifest: model.Manifest(), Engine: engine})
+		if err := running.SetInferLocalEngine(engine); err != nil {
+			t.Fatal(err)
+		}
+		harness, err := running.Harness()
 		if err != nil {
 			t.Fatal(err)
 		}
-		sources := sidecar.NewSessionHarnessSources(&sidecar.SessionHarnessSourcesArgs{
-			Journal: journal, Runs: runs, Version: sidecar.Version, Catalog: router.Catalog,
-		})
-		harnessSettings := sidecar.DefaultHarnessSettings()
-		harnessSettings.RetryCount = 0
-		harness, err := sidecar.NewHarness(&sidecar.HarnessArgs{
-			Settings: harnessSettings, Router: router, Journal: sources.Journal, Runs: runs, WorkspaceParent: t.TempDir(),
-			Tools: map[string]*sidecar.HarnessToolSpec{},
-			Skill: botHiringSkill{AgentsHarnessSkill: sidecar.NewAgentsHarnessSkill(&sidecar.AgentsHarnessSkillArgs{
-				Client: running.AgentsClient, Harness: "bot-two-fanout",
-			})},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer harness.Close()
-		sources.Bind(harness)
+		harness.SetHost(userBotFileWorkspace(t.TempDir()))
+		turnOffUserBotReview(ctx, t, running)
 		lead, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: botHiringLead, Model: computetest.ScriptedModelDefaultName})
 		if err != nil {
 			t.Fatal(err)
 		}
+		engine.leadId = lead.Id()
+		ended := make(chan string, 1)
+		unsubscribe := harness.Subscribe(botHiringEndings(ended))
+		defer unsubscribe()
 		children := make([]sidecar.HarnessAgent, 0, count)
 		for index := range count {
 			child, err := harness.Launch(ctx, lead.Id(), &sidecar.HarnessLaunchSpec{
@@ -109,12 +93,13 @@ func TestE2eUserBot2HostedFanout(t *testing.T) {
 			}
 			children = append(children, child)
 		}
-		limit := harnessSettings.AgentConcurrentCount
 		initialIds := map[sidecar.Id]bool{}
 		for range limit {
 			select {
 			case id := <-engine.entered:
 				initialIds[id] = true
+			case shown := <-ended:
+				t.Fatalf("a child ended before its first model call: %s", shown)
 			case <-ctx.Done():
 				t.Fatalf("wait for the first %d work slots: %v", limit, ctx.Err())
 			}
@@ -144,11 +129,55 @@ func TestE2eUserBot2HostedFanout(t *testing.T) {
 				t.Fatalf("the queued child %s did not get exactly one call under its run", child.Name())
 			}
 		}
+		// each answer reaches the lead once, though it waited for none of them
+		var heard map[string]int
+		awaitPassiveVaultT3(t, ctx, "the lead to hear every child's answer", func(context.Context) (bool, error) {
+			heard = map[string]int{}
+			for _, text := range engine.lead.texts() {
+				for _, child := range children {
+					if strings.Contains(text, "Child answer") && strings.Contains(text, fmt.Sprintf("%q", child.Name())) {
+						heard[child.Name()] += 1
+					}
+				}
+			}
+			return len(heard) == count && !lead.Running(), nil
+		})
+		for name, times := range heard {
+			if times != 1 {
+				t.Fatalf("the lead heard %s's answer %d times", name, times)
+			}
+		}
 	})
 }
 
+// Sends ended the first settled run's last events, as the app shows them.
+func botHiringEndings(ended chan<- string) func(event *sidecar.HarnessEvent) {
+	var stateLock sync.Mutex
+	agentShown := map[string][]string{}
+	return func(event *sidecar.HarnessEvent) {
+		text, err := event.Json()
+		if err != nil {
+			text = []byte(err.Error())
+		}
+		stateLock.Lock()
+		defer stateLock.Unlock()
+		shown := agentShown[event.Agent]
+		shown = append(shown[max(0, len(shown)-userBotFileShownEvents+1):], string(text))
+		agentShown[event.Agent] = shown
+		if event.Type == sidecar.HarnessEventAgentSettled {
+			select {
+			case ended <- strings.Join(shown, "\n"):
+			default:
+			}
+		}
+	}
+}
+
+// The children's calls are held and counted; the lead's, which their answers wake, are not.
 type botHiringFanoutEngine struct {
 	*computetest.ScriptedModel
+	leadId  sidecar.Id
+	lead    *userBot3Talker
 	release <-chan struct{}
 	entered chan sidecar.Id
 	active  atomic.Int64
@@ -156,6 +185,9 @@ type botHiringFanoutEngine struct {
 }
 
 func (self *botHiringFanoutEngine) Generate(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
+	if *call.Request.AgentId == self.leadId {
+		return self.lead.Generate(ctx, call, emit)
+	}
 	active := self.active.Add(1)
 	defer self.active.Add(-1)
 	for before := self.peak.Load(); before < active; before = self.peak.Load() {

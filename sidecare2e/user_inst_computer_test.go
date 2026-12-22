@@ -66,8 +66,18 @@ func (self *userOffComputer) State() string {
 	return self.Home() + "/.local/state/ur/default"
 }
 
-// Lays a computer out with the harnesses' own files in the home and ur installed from the promoted release.
+// A computer with the harnesses' own files in the home and ur installed from the promoted release.
 func (self *userOffWorld) NewComputer(ctx context.Context, t testing.TB, name string, method computetest.FakeInstallMethod, args *computer.Args, harnesses ...string) *userOffComputer {
+	t.Helper()
+	on := self.LayOut(t, name, method, args, harnesses...)
+	if result, err := on.Install(ctx, self.release); err != nil {
+		t.Fatalf("install ur on the %s: %v\n%+v", name, err, result)
+	}
+	return on
+}
+
+// The computer before ur is on it.
+func (self *userOffWorld) LayOut(t testing.TB, name string, method computetest.FakeInstallMethod, args *computer.Args, harnesses ...string) *userOffComputer {
 	t.Helper()
 	if args == nil {
 		args = &computer.Args{}
@@ -99,9 +109,6 @@ func (self *userOffWorld) NewComputer(ctx context.Context, t testing.TB, name st
 	// the services through the computer's own proxy, and ur.io and GitHub as the kit has them
 	on.Env = on.Environ(append(on.Harness.Environ(), "HTTPS_PROXY="+self.Ingress.proxyFor(t, name), "NO_PROXY="+strings.Join(self.kit.Site.Hosts(), ","),
 		connect.ExtraRootCAFileEnv+"=/etc/ssl/certs/ca-certificates.crt")...)
-	if result, err := on.Install(ctx, self.release); err != nil {
-		t.Fatalf("install ur on the %s: %v\n%+v", name, err, result)
-	}
 	return on
 }
 
@@ -160,13 +167,17 @@ func (self *userOffComputer) Type(t testing.TB, terminal *computer.Terminal, tex
 	}
 }
 
+// The codes a program moves a terminal's cursor and sets its colours with, pacman and dnf among them.
+var userOffTerminalCode = regexp.MustCompile("\x1b(?:\\[[0-9;?]*[A-Za-z]|\\(B)")
+
+// Waits for the terminal's command to end and answers its screen as the person reads it.
 func (self *userOffComputer) Finish(ctx context.Context, t testing.TB, terminal *computer.Terminal, exit int) string {
 	t.Helper()
 	result, err := terminal.Wait(ctx)
 	if err != nil || result.Exit != exit {
 		t.Fatalf("%s: %v and exit %d, want %d\n%s", self.Name, err, result.Exit, exit, result.Stdout)
 	}
-	return result.Stdout
+	return userOffTerminalCode.ReplaceAllString(result.Stdout, "")
 }
 
 // A session with the computer's daemon, as its own ur has one.

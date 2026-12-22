@@ -20,7 +20,8 @@ type cacheDesk struct {
 	app *sdk.Sidecar
 }
 
-// Starts the daemon with methods and opens the app on its socket.
+// Starts the daemon with its Harness's methods and methods, and opens the app on its socket. The daemon's own networks
+// are what tell the app, Dana's, from a program an agent started.
 func newCacheDesk(t testing.TB, ctx context.Context, executable string, running *sidecar.Sidecar, methods ...*sidecar.DaemonMethod) *cacheDesk {
 	t.Helper()
 	directory, err := os.MkdirTemp("", "ur-cache-")
@@ -55,7 +56,7 @@ func newCacheDesk(t testing.TB, ctx context.Context, executable string, running 
 	if err := daemon.AddSidecar(identity.NetworkId, running); err != nil {
 		t.Fatal(err)
 	}
-	methods = append(slices.Clone(methods), sidecar.DaemonEventsMethod(daemon.Events()), &sidecar.DaemonMethod{
+	methods = append(slices.Concat(daemon.HarnessMethods(), methods), sidecar.DaemonEventsMethod(daemon.Events()), &sidecar.DaemonMethod{
 		Name: "status",
 		Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
 			status := running.Status()

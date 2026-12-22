@@ -37,6 +37,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/sidecart3"
 )
 
@@ -184,6 +185,9 @@ func TestE2eUserTier16(t *testing.T) {
 		}
 		setLimits(on)
 		readPaygo("on", tierDefaultCap, 0, false)
+		// The processor charges an invoice about an hour after it makes it. Until
+		// then only the product's own limits stop a block.
+		meter().KeepDrafts()
 
 		// Her agents run on four machines, each inside its own day's budget.
 		spent, booked := int64(0), int64(0)
@@ -251,12 +255,12 @@ func TestE2eUserTier16(t *testing.T) {
 			}
 		}
 
-		// At $50 the processor invoices early, and her card declines. Until that
-		// first invoice is paid no block follows, so work that would pass $60 is
-		// refused, before the processor's word of the failure as after it.
+		// At $50 the processor invoices early. Until that first invoice is paid no
+		// block follows, so work that would pass $60 is refused, before the card is
+		// charged as after it.
 		early := meter().Invoices()
 		if _, billAt, _, uninvoiced := meter().Usage(); billAt != 10 || uninvoiced != 0 || len(early) != 1 || early[0].Reason != "subscription_threshold" ||
-			early[0].Blocks != 10 || early[0].Amount != 5000 || early[0].Status != "open" {
+			early[0].Blocks != 10 || early[0].Amount != 5000 || early[0].Status != "draft" {
 			t.Fatalf("the processor invoices at %d blocks and left %d uninvoiced: %+v", billAt, uninvoiced, early)
 		}
 		spend(tierBlock)
@@ -286,8 +290,16 @@ func TestE2eUserTier16(t *testing.T) {
 			t.Fatalf("the sheet where the store allows no link: %+v", sheet)
 		}
 
-		// The first invoice's failure arrives. Its retries run with pay as you go
-		// suspended, and nothing is reversed until the failure is final.
+		// The invoice is charged and her card declines. No block comes, already
+		// before the processor's word of it.
+		if paid, err := meter().Finalize(early[0].Id); err != nil || paid {
+			t.Fatalf("the first charge of a declining card: paid %t, %v", paid, err)
+		}
+		sweep("skipped")
+		readPaygo("on", 40*computeLedgerCredit, 10, false)
+
+		// The failure arrives. Its retries run with pay as you go suspended, and
+		// nothing is reversed until the failure is final.
 		world.advance(time.Second)
 		deliverComputeStripeEvent(t, ctx, world.stripe, "invoice.payment_failed")
 		readPaygo("suspended", 40*computeLedgerCredit, 10, false)
@@ -434,10 +446,10 @@ func TestE2eUserTier17(t *testing.T) {
 				}
 			}
 		}
-		refuseChange := func(label string, bearer string, code string, change map[string]any) {
+		refuseChange := func(label string, bearer string, reason string, change map[string]any) {
 			t.Helper()
 			status, page := world.webPaygo(ctx, bearer, tierWebOrigin(), change)
-			if status != http.StatusForbidden || page.CheckoutUrl != "" || code != "" && page.Code != code {
+			if status != http.StatusForbidden || page.CheckoutUrl != "" || !strings.Contains(page.refusal, reason) {
 				t.Fatalf("%s set Bill compute by usage with %v: HTTP %d, %+v", label, change, status, page)
 			}
 		}
@@ -445,7 +457,7 @@ func TestE2eUserTier17(t *testing.T) {
 		// Dee turns on Bill compute by usage with a $300 cap. Cleo may not, and
 		// neither may a device, Dee's own included.
 		terms := map[string]any{"on": true, "cap_nano_usd": int64(teamCap)}
-		refuseChange("Cleo", cleo.Root, "role_required", terms)
+		refuseChange("Cleo", cleo.Root, router.RolePermissionRefusedMessage, terms)
 		refuseChange("Dee's device", deeDevices[0].Bearer(), "", terms)
 		readPaygo("off", tierDefaultCap, 0, false)
 		status, page := world.webPaygo(ctx, dee.Root, tierWebOrigin(), terms)
@@ -614,8 +626,8 @@ func TestE2eUserTier17(t *testing.T) {
 		readBalance(tierProGrant + 3*tierBlock - 25*computeLedgerCredit)
 
 		// Cleo tries to change the cap, and to turn it off. Nothing moves.
-		refuseChange("Cleo", cleo.Root, "role_required", map[string]any{"on": true, "cap_nano_usd": 500 * computeLedgerCredit})
-		refuseChange("Cleo", cleo.Root, "role_required", map[string]any{"on": false})
+		refuseChange("Cleo", cleo.Root, router.RolePermissionRefusedMessage, map[string]any{"on": true, "cap_nano_usd": 500 * computeLedgerCredit})
+		refuseChange("Cleo", cleo.Root, router.RolePermissionRefusedMessage, map[string]any{"on": false})
 		refuseChange("Cleo's device", cleo.Devices()[0].Bearer(), "", map[string]any{"on": false})
 		if output, err := cleoLaptop.ur(ctx, "compute", "paygo", "--cap=500"); err == nil {
 			t.Fatalf("ur took Cleo's cap: %q", output)
@@ -754,12 +766,20 @@ func TestE2eUserTier20(t *testing.T) {
 		if err := data.CheckGoodFor(); err == nil || !strings.Contains(err.Error(), "Qwen4 35B A3B's sales_operations") {
 			t.Fatalf("a score below its line's was not flagged: %v", err)
 		}
+		closing.finish(ctx, t)
 	})
 
 	// A call is charged the prices of the catalog version it was admitted under.
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
-		t := world.t
+	// It runs in a world of its own, with a seller that answers.
+	charged := newTierClose(t, "TIER-20", false)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ledger := newTierLedgerWorld(t, charged)
+		defer ledger.Close()
+		ctx, cancel := ledger.StepContext(t.Context(), ledger.HostsSettings().CaseTimeout)
+		defer cancel()
+		world := newDirectComputeWorld(t, ctx, ledger)
 		early := world.addCallers(ctx, "dana", 1)[0]
+		charged.tierNote(ctx, t, world.Networks()[0])
 		world.confirmDirect(ctx, early)
 		stall := computetest.NewScriptedStall(1)
 		defer stall.Release()
@@ -794,7 +814,7 @@ func TestE2eUserTier20(t *testing.T) {
 			t.Fatalf("a call of version %d was charged %d, want version %d's %d", next.CatalogVersion, charge, version, raisedCharge)
 		}
 		world.checkDirectSettlement(ctx, late, next, raisedCharge, 0, 1)
-		closing.finish(ctx, t)
+		charged.finish(ctx, t)
 	})
 	qualification.finish(t)
 }
@@ -844,11 +864,12 @@ func TestE2eUserTier18(t *testing.T) {
 			plans.requirePlans(t)
 		}
 		if qualification.chaos {
-			site.dropNext()
+			site.setDown(true)
 			page := site.open(1280, 900, true)
 			requirePlans(page)
 			page.close()
-			if answered, dropped := site.feedReads(); answered != 0 || dropped != 1 {
+			site.setDown(false)
+			if answered, dropped := site.feedReads(); answered != 0 || dropped == 0 {
 				t.Fatalf("the page read its plans %d times after %d drops", answered, dropped)
 			}
 			qualification.faults++
@@ -915,14 +936,15 @@ func TestE2eUserTier20Page(t *testing.T) {
 		site := openTierSite(t, world.apiOrigin(), world.T3().Api().Transport())
 		if qualification.chaos {
 			// A page whose live read is lost shows the build's own list, whole.
-			site.dropNext()
+			site.setDown(true)
 			page := site.open(1280, 900, true)
 			if kept := page.prices(t, false, ""); len(kept.Models) == 0 || kept.Local == nil || kept.Frontier == nil {
 				t.Fatalf("without its live read the page lists %d models", len(kept.Models))
 			}
 			page.close()
-			if _, dropped := site.feedReads(); dropped != 1 {
-				t.Fatalf("%d of the page's reads were dropped", dropped)
+			site.setDown(false)
+			if answered, dropped := site.feedReads(); answered != 0 || dropped == 0 {
+				t.Fatalf("the page read the price list %d times after %d drops", answered, dropped)
 			}
 			qualification.faults++
 		}
@@ -933,9 +955,13 @@ func TestE2eUserTier20Page(t *testing.T) {
 		)
 		show := func(label string) (*tierPriceReading, *tierPage) {
 			reading := world.read(ctx, laptop)
+			reads, _ := site.feedReads()
+			site.forget()
 			page := site.open(1280, 900, true)
-			version := fmt.Sprintf(`tierPage.until(() => tierPage.prices().models.length === %d)`, len(reading.list.Models))
-			page.evaluate(version, nil)
+			page.evaluate(fmt.Sprintf(`tierPage.until(() => tierPage.prices().models.length === %d)`, len(reading.list.Models)), nil)
+			if now, _ := site.feedReads(); now == reads {
+				t.Fatalf("%s: the page shows a list it did not read", label)
+			}
 			page.prices(t, false, "").requireModels(t, reading)
 			t.Logf("TIER-20: %s", label)
 			return reading, page
@@ -1172,13 +1198,7 @@ func TestE2eUserTier19Team(t *testing.T) {
 			t.Fatalf("an hour of 300 GB is %s credits, want 0.02055", got)
 		}
 		for _, person := range people {
-			world.checkTierStorageSpend(ctx, person.laptop.compute, func(args ...string) string {
-				text, err := person.laptop.ur(ctx, args...)
-				if err != nil {
-					t.Fatalf("%s's ur %v: %v, %s", person.name, args, err, text)
-				}
-				return text
-			}, hour, 1)
+			person.checkStorageSpend(ctx, t, world, hour, 1)
 			if warning := world.appStorageWarning(person.laptop.app); warning != nil {
 				t.Fatalf("%s is warned while acme pays: %+v", person.name, warning)
 			}
@@ -1506,10 +1526,11 @@ func TestE2eUserTier24(t *testing.T) {
 			t.Fatalf("the drop can be cancelled for %s, not 7 days", window)
 		}
 		for day := range 7 {
-			world.clock.AdvanceTo(world.clock.Now().Add(23 * time.Hour))
+			// the ledger's clock runs ahead of the drops' own, so each day is counted back from the window's end
+			world.clock.AdvanceTo(cutoff.Add(-time.Duration(6-day)*24*time.Hour - 90*time.Minute))
 			retention.evacuate(ctx, studioId)
 			for _, repoId := range []sidecar.Id{studioId, clientId} {
-				if early := retention.runDrops(ctx, repoId); early.Ended || len(early.Moved) != 0 && world.clock.Now().Before(cutoff) {
+				if early := retention.runDrops(ctx, repoId); early.Ended || len(early.Moved) != 0 {
 					t.Fatalf("day %d of the window: the drop job already moved %+v", day+1, early)
 				}
 			}
@@ -1553,8 +1574,11 @@ func TestE2eUserTier24(t *testing.T) {
 			t.Fatalf("the app says the drops freed %d and %d bytes, want three files and one", render.FreedBytes, master.FreedBytes)
 		}
 		status := dana.checkBalance(ctx, balance.nanoUsd)
-		if strings.Contains(strings.ToLower(status), "hold") || strings.Contains(strings.ToLower(status), "preserv") {
-			t.Fatalf("ur compute status tells Dana of the hold:\n%s", status)
+		for line := range strings.Lines(strings.ToLower(status)) {
+			// the holds on the balance's own line are those of unsettled calls
+			if !strings.HasPrefix(line, "balance ") && strings.Contains(line, "hold") || strings.Contains(line, "preserv") {
+				t.Fatalf("ur compute status tells Dana of the hold:\n%s", status)
+			}
 		}
 		// What came back came back as credits: no lot was refunded, and the hours alone drew them.
 		if refunded := world.sum(ctx, `SELECT coalesce(sum(refunded_nano_usd), 0)::bigint FROM compute_lot WHERE network_id = $1`, networkId); refunded != 0 {
@@ -1611,8 +1635,8 @@ func TestE2eUserTier25(t *testing.T) {
 		// 1. acme deletes the 50 GB repo, whose bytes stay held, and spends the balance to nothing.
 		deletedAt := jobs.deleteRepo(ctx, acme, campaignId)
 		held := balance.heldByteCount
-		if after := world.count(ctx, networkId); after < held {
-			t.Fatalf("the deleted repo's bytes left the store at once: %d of %d", after, held)
+		if after := world.count(ctx, networkId); after < held || held+int64(world.storage.FileByteCount) < after {
+			t.Fatalf("the store counts %d bytes once the repo was deleted, %d before: its bytes stay held, and are counted once", after, held)
 		}
 		acme.call(ctx, balance.nanoUsd)
 		world.book(ctx, sidecar.Id(networkId), 1)
@@ -1796,7 +1820,8 @@ func TestE2eUserTier21(t *testing.T) {
 		balance := dana.balance()
 		balance.hour(ctx)
 		world.checkStorageSpend(ctx, dana, world.hourPrice(balance.heldByteCount))
-		t.Logf("dana's transfer balance paid %d bytes for a push of %+v and a fetch of %+v", danaPaid, pushed, fetched)
+		t.Logf("dana's transfer balance paid %d bytes for a push of %+v and a fetch of %+v, with %+v left before their end",
+			danaPaid, pushed, fetched, front.leftOf(danaId))
 	})
 	qualification.report(t)
 }

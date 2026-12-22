@@ -329,7 +329,8 @@ func newPar15Laptop(t testing.TB, ctx context.Context, world *directComputeWorld
 	installBotHiringTee(t, ctx, world)
 	world.policy = outside.sign(t, world, 1)
 	world.tickets.Publish(world.policy)
-	par15WidenDirect(t, ctx, world)
+	parFollowPolicy(world)
+	par15WidenModels(t, ctx, world)
 	callers := world.addCallersWithFunding(ctx, "dana-research", 2, directFixtureFunding)
 	caller, core := callers[0], callers[0].device.Sidecar()
 	infer, err := sidecar.NewEnrolledDirectInferForTest(&sidecar.EnrolledDirectInferTestArgs{
@@ -341,6 +342,10 @@ func newPar15Laptop(t testing.TB, ctx context.Context, world *directComputeWorld
 		t.Fatal(err)
 	}
 	if err := infer.InstallOnDevice(); err != nil {
+		t.Fatal(err)
+	}
+	// her phone shows a disclosure from the same signed policy
+	if err := callers[1].InstallOnDevice(); err != nil {
 		t.Fatal(err)
 	}
 	broker := &par15SearchBroker{}
@@ -382,8 +387,9 @@ func newPar15Laptop(t testing.TB, ctx context.Context, world *directComputeWorld
 	return laptop
 }
 
-// Lets the direct model take a Harness's instructions, which the fixture's own window has no room for.
-func par15WidenDirect(t testing.TB, ctx context.Context, world *directComputeWorld) {
+// Lets the lead's and the dates agent's models take a Harness's instructions and tools, which the fixture's own windows have
+// no room for.
+func par15WidenModels(t testing.TB, ctx context.Context, world *directComputeWorld) {
 	t.Helper()
 	db, err := world.env.Db()
 	if err != nil {
@@ -397,6 +403,9 @@ func par15WidenDirect(t testing.TB, ctx context.Context, world *directComputeWor
 	version := versions[0]
 	const window, output = 16384, 500
 	for _, model := range version.Answer.Models {
+		if model.Provider == userTeeProvider {
+			model.ContextWindow, model.MaxOutput, model.Tools = 4*window, 4*output, true
+		}
 		if model.Provider == string(computeservice.ComputeProviderIdEngy) {
 			model.ContextWindow, model.MaxOutput, model.Tools = window, output, true
 		}
@@ -429,6 +438,9 @@ func (self *par15Laptop) note(t testing.TB, ctx context.Context, text string) {
 // Signs in to Google as Dana does, then takes its API away.
 func (self *par15Laptop) connectGoogle(t testing.TB, ctx context.Context, outside *par15Outside) {
 	t.Helper()
+	awaitPassiveVaultT3(t, ctx, "the laptop's format-2 admission", func(context.Context) (bool, error) {
+		return self.core.EvsClient().Format2Admitted(), nil
+	})
 	connector, err := self.core.Connector()
 	if err != nil {
 		t.Fatal(err)
@@ -550,7 +562,8 @@ func par15Holds(t testing.TB, results map[string]*par15Result, want map[string]p
 func runPar15Attended(t *testing.T, stock *parDeskStock) {
 	t.Helper()
 	executable := parDeskExecutable(t)
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	// a connection and a calendar link are versionless records
+	runUserPay7Compute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		outside := newPar15Outside(t, world.clock)
 		privacy := world.T3().Net().Capture()
@@ -562,6 +575,7 @@ func runPar15Attended(t *testing.T, stock *parDeskStock) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		parDeskExplain(t, model)
 		dana := newPar15Laptop(t, ctx, world, outside, executable, &parTeeModels{clock: world.clock, model: model})
 		dana.note(t, ctx, "# Suppliers\n\n"+par15NotesFact+" "+canary+"\n")
 		dana.connectGoogle(t, ctx, outside)
@@ -729,6 +743,7 @@ func runPar15Scheduled(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		parDeskExplain(t, model)
 		dana := newPar15Laptop(t, ctx, world, outside, executable, &parTeeModels{clock: world.clock, model: model})
 		dana.note(t, ctx, "# Suppliers\n\n"+par15NotesFact+"\n")
 		remove, err := dana.daemon.HostLocalProgramSchedules(dana.core.Identity().NetworkId)
@@ -762,10 +777,25 @@ func runPar15Scheduled(t *testing.T) {
 		scheduleId := dana.schedule(t, ctx)
 		outside.publish(t, ctx, world, dana, 2, par15Search)
 
-		parDeskAwait(t, ctx, "the lead's turn after the first dates", changes.Reached())
+		early := []string{}
+		for reached := false; !reached; {
+			select {
+			case <-changes.Reached():
+				reached = true
+			case line := <-lines:
+				early = append(early, line)
+			case <-ctx.Done():
+				rows, err := dana.core.ProgramSchedules()
+				if err != nil {
+					t.Fatal(err)
+				}
+				listed, err := rows.List(context.WithoutCancel(ctx))
+				t.Fatalf("the lead's turn after the first dates never came, with %d of its turns left, schedules %+v (%v) and events %.4000q", model.Remaining(), listed, err, early)
+			}
+		}
 		outside.publish(t, ctx, world, dana, 3, par15Search, directFixtureDisclosure)
 		changes.Release()
-		stops, seen := par15Stops(t, ctx, lines, dana.harness, 3)
+		stops, seen := par15Stops(t, ctx, early, lines, dana.harness, 3)
 		if want := []string{par15Helper + " " + sidecar.HarnessStopEnded, par15Helper + " " + sidecar.HarnessStopDisclosureRequired, par15Lead + " " + sidecar.HarnessStopEnded}; !slices.Equal(stops.reasons, want) {
 			t.Fatalf("the run's agents stopped as %v, want %v", stops.reasons, want)
 		}
@@ -865,31 +895,37 @@ type par15StopList struct {
 	messages []string
 }
 
-// Reads the run's events until its agents have stopped count times.
-func par15Stops(t testing.TB, ctx context.Context, lines <-chan string, harness *sidecar.Harness, count int) (*par15StopList, []*sidecar.HarnessEvent) {
+// Reads the run's events, those of early first, until its agents have stopped count times.
+func par15Stops(t testing.TB, ctx context.Context, early []string, lines <-chan string, harness *sidecar.Harness, count int) (*par15StopList, []*sidecar.HarnessEvent) {
 	t.Helper()
 	stops, seen, names := &par15StopList{}, []*sidecar.HarnessEvent{}, map[string]string{}
+	take := func(line string) {
+		event := &sidecar.HarnessEvent{}
+		if err := json.Unmarshal([]byte(line), event); err != nil {
+			t.Fatal(err)
+		}
+		seen = append(seen, event)
+		if event.Agent != "" && names[event.Agent] == "" {
+			for _, agent := range harness.Agents() {
+				names[agent.Id().String()] = agent.Name()
+			}
+		}
+		if event.Type != sidecar.HarnessEventAgentSettled {
+			return
+		}
+		var reason, message string
+		event.Decode("stopReason", &reason)
+		event.Decode("errorMessage", &message)
+		stops.reasons = append(stops.reasons, names[event.Agent]+" "+reason)
+		stops.messages = append(stops.messages, message)
+	}
+	for _, line := range early {
+		take(line)
+	}
 	for len(stops.reasons) < count {
 		select {
 		case line := <-lines:
-			event := &sidecar.HarnessEvent{}
-			if err := json.Unmarshal([]byte(line), event); err != nil {
-				t.Fatal(err)
-			}
-			seen = append(seen, event)
-			if event.Agent != "" && names[event.Agent] == "" {
-				for _, agent := range harness.Agents() {
-					names[agent.Id().String()] = agent.Name()
-				}
-			}
-			if event.Type != sidecar.HarnessEventAgentSettled {
-				continue
-			}
-			var reason, message string
-			event.Decode("stopReason", &reason)
-			event.Decode("errorMessage", &message)
-			stops.reasons = append(stops.reasons, names[event.Agent]+" "+reason)
-			stops.messages = append(stops.messages, message)
+			take(line)
 		case <-ctx.Done():
 			t.Fatalf("wait for the scheduled run's %d stops: %v, after %v %v", count, ctx.Err(), stops.reasons, stops.messages)
 		}

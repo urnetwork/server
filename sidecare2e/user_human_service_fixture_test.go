@@ -37,6 +37,7 @@ import (
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -363,19 +364,23 @@ func (self *userHumanOverlay) Dial(ctx context.Context, address netip.AddrPort) 
 // Dana's network as each human-only case finds it: an admitted phone whose presence key is registered, and her own
 // registry connected on the laptop and usable on the phone.
 type userHumanWorld struct {
-	world     *World
-	space     *sdk.NetworkSpace
-	network   *WorldNetwork
-	owner     *sidecart3.T3Device
-	vaultId   sidecar.Id
-	phone     *userSdkPhone
-	person    *userHumanAuthenticator
-	issuer    *computetest.FakeOauthIssuer
-	registry  *userHumanRegistry
-	privacy   *sidecartest.PrivacyCapture
-	record    *sidecar.SidecarRecord
-	reader    *sidecar.SidecarRecord
-	model     *computetest.ScriptedModel
+	world    *World
+	space    *sdk.NetworkSpace
+	network  *WorldNetwork
+	owner    *sidecart3.T3Device
+	vaultId  sidecar.Id
+	phone    *userSdkPhone
+	person   *userHumanAuthenticator
+	issuer   *computetest.FakeOauthIssuer
+	registry *userHumanRegistry
+	privacy  *sidecartest.PrivacyCapture
+	record   *sidecar.SidecarRecord
+	reader   *sidecar.SidecarRecord
+	model    *computetest.ScriptedModel
+	// the name her agents run it under: the phone's own model, or a provider's
+	modelName string
+	// the compute service, where a provider runs the model; nil where the phone does
+	compute   *directComputeWorld
 	harness   *sdk.SidecarHarness
 	agents    []*userHumanAgent
 	workspace string
@@ -393,6 +398,17 @@ func runUserHuman(t *testing.T, run func(ctx context.Context, t testing.TB, dana
 // Runs one case whose phone opens over core settings adjust changed, as its clock.
 func runUserHumanWith(t *testing.T, adjust func(*sidecar.SidecarSettings), run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
 	t.Helper()
+	runUserHumanWorld(t, false, adjust, run)
+}
+
+// Runs one case whose agents use a model a provider runs, which Dana's network lists through its compute service.
+func runUserHumanProvider(t *testing.T, run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
+	t.Helper()
+	runUserHumanWorld(t, true, func(*sidecar.SidecarSettings) {}, run)
+}
+
+func runUserHumanWorld(t *testing.T, provider bool, adjust func(*sidecar.SidecarSettings), run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
+	t.Helper()
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		empty, err := computetest.NewScriptedModel(nil)
@@ -400,19 +416,31 @@ func runUserHumanWith(t *testing.T, adjust func(*sidecar.SidecarSettings), run f
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, empty.Manifest())
-		world, space := newUserSdkWorld(t)
+		configure := []func(*WorldSettings){}
+		if provider {
+			configure = append(configure, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
+		}
+		world, space := newUserSdkWorld(t, configure...)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
 		dana := &userHumanWorld{world: world, space: space, privacy: world.T3().Net().Capture(), person: newUserHumanAuthenticator(t)}
+		if provider {
+			dana.openCompute(ctx, t)
+		}
 		captureUserRecordEvs(t, world, dana.privacy, sidecartest.NewPrivacyCapture())
 		dana.network = userStoreNetwork(ctx, t, world, 1)
 		dana.owner = dana.network.Owner()
 		root := dana.phoneRoot()
 		dana.phone = openUserSdkPhoneWithApp(ctx, t, space, root, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
-			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, dana.person, phone.settings, adjust)
+			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, dana.person, phone.settings, func(settings *sidecar.SidecarSettings) {
+				if dana.compute != nil {
+					dana.compute.configureDirectDevice("dana's phone", settings)
+				}
+				adjust(settings)
+			})
 			if err != nil {
 				t.Fatalf("open Dana's app with her phone's authenticator: %v", err)
 			}
@@ -519,6 +547,10 @@ func (self *userHumanWorld) connectRegistry(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if self.compute != nil {
+		// the service and the devices read one policy
+		policies, signed = self.compute.fakePolicy, self.compute.policy
+	}
 	for _, core := range []*sidecar.Sidecar{laptop, phone} {
 		device, err := policies.NewDevice(&computetest.FakePolicyDeviceArgs{Clock: sidecar.RealClock{}, Release: signed})
 		if err != nil {
@@ -611,6 +643,51 @@ func (self *userHumanWorld) connectRegistry(ctx context.Context, t testing.TB) {
 	userRecoveryWait(ctx, t, "the registry's connection on the phone", func() (bool, error) {
 		view, err := phone.ConnectionViewByLabel(ctx, userHumanConnection)
 		return err == nil && view != nil, err
+	})
+	self.shareSealed(ctx, t, 1)
+}
+
+// Dana's laptop and phone sync what she keeps sealed, as each does by itself every few minutes: the phone asks for what
+// it holds no copy of, and the laptop seals it one. Returns once the phone has a copy in each of count records.
+func (self *userHumanWorld) shareSealed(ctx context.Context, t testing.TB, count int) {
+	t.Helper()
+	phone := self.phone.app.Core()
+	asks, err := phone.DeviceSealKeeper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers, err := self.owner.Sidecar().DeviceSealKeeper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	userRecoveryWait(ctx, t, "the phone's own copy of what Dana keeps sealed", func() (bool, error) {
+		state := phone.ConfigFollower().Client().VerifiedState()
+		if state == nil {
+			return false, nil
+		}
+		acl, err := state.Acl()
+		if err != nil {
+			return false, err
+		}
+		held := 0
+		for _, repoId := range acl.RepoIds() {
+			repo := acl.Repo(repoId)
+			if repo.GetKind() != protocol.RepoKind_REPO_KIND_SECRET || !bytes.Equal(repo.GetOwnerMemberId(), self.owner.MemberId.Bytes()) {
+				continue
+			}
+			synced, err := asks.SyncRepo(ctx, repoId)
+			if err != nil {
+				return false, err
+			}
+			if 0 < len(synced.Held) {
+				held += 1
+				continue
+			}
+			if _, err := answers.SyncRepo(ctx, repoId); err != nil {
+				return false, err
+			}
+		}
+		return held == count, nil
 	})
 }
 
@@ -734,7 +811,11 @@ func (self *userHumanWorld) openHarness(t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := self.phone.app.Core().SetInferLocalEngine(model); err != nil {
+	self.modelName = computetest.ScriptedModelDefaultName
+	if self.compute != nil {
+		self.modelName = userPolicyTee
+		self.installProvider(t, model)
+	} else if err := self.phone.app.Core().SetInferLocalEngine(model); err != nil {
 		t.Fatal(err)
 	}
 	self.workspace = t.TempDir()
@@ -769,7 +850,7 @@ func (self *userHumanWorld) newAgent(ctx context.Context, t testing.TB, name str
 	if err != nil {
 		t.Fatal(err)
 	}
-	opened.agentId, err = self.harness.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q,"tools":%s}`, name, computetest.ScriptedModelDefaultName, names))
+	opened.agentId, err = self.harness.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q,"tools":%s}`, name, self.modelName, names))
 	if err != nil {
 		t.Fatalf("open Dana's agent: %v", err)
 	}
@@ -895,10 +976,14 @@ func (self *userHumanWorld) checkPrivate(ctx context.Context, t testing.TB) {
 	if self.privacy.ItemCount(sidecartest.PrivacyClassHandler) == 0 {
 		t.Fatal("the privacy capture observed no hosted traffic")
 	}
-	if findings := self.privacy.Scan(); len(findings) != 0 {
-		for _, finding := range findings {
-			t.Errorf("a typed value reached %s", finding)
+	for _, finding := range self.privacy.Scan() {
+		// The epoch file holds its key's public half on purpose, to seal new records while the phone is locked.
+		if finding.Needle == "spool_public_key" && finding.Class == sidecartest.PrivacyClassStore && strings.Contains(finding.Source, "/ingest/spool-epoch/") {
+			continue
 		}
+		t.Errorf("the privacy scan found %s", finding)
+	}
+	if t.Failed() {
 		t.FailNow()
 	}
 }
@@ -924,6 +1009,10 @@ func (self *userHumanWorld) captureAgent(t testing.TB, agent *userHumanAgent) {
 		encoded, err := json.Marshal(call.Request)
 		if err != nil {
 			t.Fatal(err)
+		}
+		// Every model reads its run's cache salt first, by design (DESIGN-COMPUTE 6.6).
+		if salt, _ := sidecar.InferCacheSaltCut(call.Request.Messages[0].Text()); salt != "" {
+			encoded = bytes.Replace(encoded, []byte(salt), nil, 1)
 		}
 		self.privacy.Add(sidecartest.PrivacyClassMcp, fmt.Sprintf("model call %d", index), encoded)
 	}

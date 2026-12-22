@@ -49,7 +49,7 @@ func TestE2eUserTmpl9(t *testing.T) {
 
 // TMPL-10: Guardrails in six repositories.
 func TestE2eUserTmpl10(t *testing.T) {
-	t.Skip("TMPL-10 waits on a provider: " + tmplChecksNoProvider + "; and a scheduled run on Swift or Kotlin on the CI gate's suites, which have neither language. TestE2eUserTmpl10Guardrails holds the six installs, their baselines and the notes on a change")
+	t.Skip("TMPL-10 waits on a provider: " + tmplChecksNoProvider + "; it is also what would push the fix of a scheduled run, whose smaller baseline is its own pull request. TestE2eUserTmpl10Guardrails holds the six installs, their baselines, the notes on a change and a scheduled run in each language")
 }
 
 const (
@@ -520,7 +520,7 @@ func TestE2eUserTmpl9Marks(t *testing.T) {
 		if _, critic := row(); critic.Health.NotUseful != 3 || critic.Health.Reported != 21 || !critic.Health.Paused || critic.State != "paused" || !critic.CanResume {
 			t.Fatalf("three marks in twenty-one: %s %+v", critic.State, critic.Health)
 		}
-		if shown := world.laptop.run(t, ctx, "program", "checks", "guardrails"); !regexp.MustCompile(rule + `  paused .* of 21, not useful 3\b`).MatchString(shown) {
+		if shown := world.laptop.run(t, ctx, "program", "checks", "guardrails"); !strings.Contains(shown, rule+"  Paused: 3 of 21 not useful  ") {
 			t.Fatalf("ur program checks shows:\n%s", shown)
 		}
 		qualification.checkpoint(t, world.World)
@@ -575,13 +575,18 @@ type tmplChecksGuarded struct {
 	// A colleague's change, and each note it gets.
 	change map[string]string
 	notes  []string
+	// The file of the finding there before, mended, and the suite of the repository's language.
+	mended map[string]string
+	suite  string
 }
 
 func tmplChecksGuardedRepositories() []*tmplChecksGuarded {
 	return []*tmplChecksGuarded{
 		{
 			name: "api", tools: []string{"gofumpt", "golangci-lint", "staticcheck", "nolintlint", "depguard"}, findings: 1,
-			files: map[string]string{"go.mod": "module acme.example/api\n\ngo 1.27\n", "old.go": "package api\n\nfunc old(ready bool) bool {\n\treturn ready == true\n}\n", ".golangci.yml": tmplChecksGolangci},
+			files: map[string]string{"go.mod": "module acme.example/api\n\ngo 1.27\n", "old.go": "package api\n\nfunc old(ready bool) bool {\n\treturn ready == true\n}\n", ".golangci.yml": tmplChecksGolangci,
+				"old_test.go": "package api\n\nimport \"testing\"\n\nfunc TestOld(t *testing.T) {}\n"},
+			mended: map[string]string{"old.go": "package api\n\nfunc old(ready bool) bool {\n\treturn ready\n}\n"}, suite: "Go",
 			installs: map[string][]string{".golangci.yml": {"- gocritic", "require-explanation: true", "require-specific: true", "- depguard", "- gofumpt", "- staticcheck"},
 				".github/workflows/ur-guardrails.yml": {`--new-from-merge-base="origin/$GITHUB_BASE_REF"`}},
 			change: map[string]string{"new.go": "package api\n\nimport \"os\"\n\nfunc Unused() {\n\tos.Remove(\"a\") //nolint:errcheck\n}\n"},
@@ -594,7 +599,9 @@ func tmplChecksGuardedRepositories() []*tmplChecksGuarded {
 		},
 		{
 			name: "web", tools: []string{"Prettier", "ESLint", "typescript-eslint", "TypeScript", "dependency-cruiser"}, findings: 1,
-			files:    map[string]string{"package.json": "{\n  \"name\": \"web\"\n}\n", "tsconfig.json": "{}\n", "eslint.config.js": "export default [];\n", ".prettierrc.json": "{}\n", "src/old.ts": "export const old: any = 1;\nconsole.log(old);\n"},
+			files: map[string]string{"package.json": "{\n  \"name\": \"web\"\n}\n", "tsconfig.json": "{}\n", "eslint.config.js": "export default [];\n", ".prettierrc.json": "{}\n", "src/old.ts": "export const old: any = 1;\nconsole.log(old);\n",
+				"src/old.test.ts": "test(\"keeps the old\", () => expect(1).toBe(1));\n"},
+			mended: map[string]string{"src/old.ts": "export const old: number = 1;\nconsole.log(old);\n"}, suite: "Vitest",
 			installs: map[string][]string{".ur/guardrails/typescript-eslint.mjs": {`reportUnusedDisableDirectives: "error"`}, "eslint-suppressions.json": {"{}"}, ".dependency-cruiser.cjs": {"no-circular"}},
 			change:   map[string]string{"src/new.ts": "export const fresh = 1;\nlet n = 1; // eslint-disable-line no-alert\n"},
 			notes: []string{
@@ -605,7 +612,8 @@ func tmplChecksGuardedRepositories() []*tmplChecksGuarded {
 		},
 		{
 			name: "pipeline", tools: []string{"Ruff", "Ruff", "basedpyright", "import-linter"}, findings: 1,
-			files:    tmplChecksPipeline(),
+			files:  tmplChecksPipeline(),
+			mended: map[string]string{"encode/queue.py": "def drain(items):\n    return items\n"}, suite: "pytest",
 			installs: map[string][]string{"ruff.toml": {"RUF100", "PGH004"}, ".github/workflows/ur-guardrails.yml": {"--baselinemode=lock"}},
 			change:   map[string]string{"encode/fresh.py": "import os  # noqa\n\n\ndef fresh():\n    count: int = None\n    return count\n"},
 			notes: []string{
@@ -616,21 +624,24 @@ func tmplChecksGuardedRepositories() []*tmplChecksGuarded {
 		},
 		{
 			name: "engine", tools: []string{"rustfmt", "Clippy", "cargo-deny"}, findings: 1,
-			files:    map[string]string{"Cargo.toml": "[package]\nname = \"engine\"\n", "Cargo.lock": "version = 4\n", "src/lib.rs": "#[allow(dead_code)]\nfn old() {}\n"},
+			files:  map[string]string{"Cargo.toml": "[package]\nname = \"engine\"\n", "Cargo.lock": "version = 4\n", "src/lib.rs": "#[allow(dead_code)]\nfn old() {}\n\n#[test]\nfn runs() {\n    old();\n}\n"},
+			mended: map[string]string{"src/lib.rs": "#[cfg(test)]\nfn old() {}\n\n#[test]\nfn runs() {\n    old();\n}\n"}, suite: "cargo-nextest",
 			installs: map[string][]string{"Cargo.toml": {"name = \"engine\"", "[lints.clippy]\nallow_attributes_without_reason = \"warn\""}, "deny.toml": {"[bans]", "wildcards = \"deny\""}},
 			change:   map[string]string{"src/new.rs": "#[allow(dead_code)]\nfn new() {}\n"},
 			notes:    []string{"failure src/new.rs:1 Clippy: warning: `allow` attribute without specifying a reason"},
 		},
 		{
 			name: "ios", tools: []string{"SwiftFormat", "SwiftLint"}, findings: 1,
-			files:    map[string]string{"Package.swift": "// swift-tools-version: 6.2\n", "Sources/App.swift": "let cart = value as! Cart\n"},
+			files:  map[string]string{"Package.swift": "// swift-tools-version: 6.2\n", "Sources/App.swift": "let cart = value as! Cart\n", "Tests/AppTests.swift": "final class AppTests: XCTestCase {\n  func testCart() {}\n}\n"},
+			mended: map[string]string{"Sources/App.swift": "let cart = value as? Cart\n"}, suite: "Swift",
 			installs: map[string][]string{".swiftlint.yml": {"superfluous_disable_command: error"}},
 			change:   map[string]string{"Sources/New.swift": "let total = 1 // swiftlint:disable:this force_try\n"},
 			notes:    []string{"failure Sources/New.swift:1 SwiftLint: SwiftLint rule 'force_try' did not trigger a violation in the disabled region (superfluous_disable_command)"},
 		},
 		{
 			name: "android", tools: []string{"ktfmt", "detekt"}, findings: 1,
-			files:    map[string]string{"build.gradle.kts": "plugins {}\n", "app/Old.kt": "val old = 3 * 60\n"},
+			files:  map[string]string{"build.gradle.kts": "plugins {}\n", "app/Old.kt": "val old = 3 * 60\n", "app/OldTest.kt": "class OldTest {\n  @Test fun old() {}\n}\n"},
+			mended: map[string]string{"app/Old.kt": "const val SECONDS = 60\nval old = 3 * SECONDS\n"}, suite: "Gradle",
 			installs: map[string][]string{".ur/guardrails/detekt.yml": {"maxIssues: -1"}},
 			change:   map[string]string{"app/New.kt": "val fresh = 2 * 90\n"},
 			notes:    []string{"failure app/New.kt:1 detekt: This expression contains a magic number. [MagicNumber]"},
@@ -649,6 +660,7 @@ func TestE2eUserTmpl10Guardrails(t *testing.T) {
 	}
 	withTmplChecksWorld(t, "dana-guard", repositories, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		const baseline = ".ur/guardrails/baseline.json"
+		programs := map[string]sidecar.Id{}
 		for i, row := range guarded {
 			if i == len(guarded)/2 {
 				qualification.checkpoint(t, world.World)
@@ -661,6 +673,7 @@ func TestE2eUserTmpl10Guardrails(t *testing.T) {
 				t.Fatalf("the terminal plans another install of %s than the app, or its dry run wrote something", repository)
 			}
 			result, preview := world.install(ctx, t, "guardrails", repository)
+			programs[repository] = result.Program
 			tools := []string{}
 			for _, check := range preview.Checks {
 				tools = append(tools, check.Tool)
@@ -735,6 +748,53 @@ func TestE2eUserTmpl10Guardrails(t *testing.T) {
 			job := world.pullJobs(ctx, t, world.propose(ctx, t, "acme/api", row.title, map[string]string{baseline: row.text}))["ur-guardrails"]
 			if notes := strings.Join(tmplChecksNotes(job), "\n"); notes != row.note || (job.Conclusion == computetest.FakeGitCiSuccess) != (row.note == "") {
 				t.Fatalf("%s: %s with %q\n%s", row.title, job.Conclusion, notes, job.Log)
+			}
+		}
+
+		// Monday's run in each language: an agent that records its finding instead of fixing it is refused, then fixes it,
+		// and the run ends on that language's own suite with the baseline as it was
+		const recorded = "another finding\n"
+		world.host.fix = func(ctx context.Context, request sidecar.ProgramTemplateFixRequest, tree map[string]string) (map[string]string, error) {
+			if request.Attempt == 1 {
+				tree[baseline] += recorded
+				return tree, nil
+			}
+			tree[baseline] = strings.TrimSuffix(tree[baseline], recorded)
+			for _, row := range guarded {
+				for name, text := range row.mended {
+					if _, ok := tree[name]; ok {
+						tree[name] = text
+					}
+				}
+			}
+			return tree, nil
+		}
+		pushes := len(world.git.Pushes())
+		world.runDue(ctx, t, tmplChecksTrigger, len(guarded))
+		for _, row := range guarded {
+			world.awaitOutcome(ctx, t, programs["acme/"+row.name], sidecar.ProgramScheduleCompleted)
+		}
+		refused := 0
+		for _, request := range world.host.asked() {
+			if request.Attempt == 2 && request.Failure == "Refused: your change edits the check configuration at "+baseline+". Propose it separately." {
+				refused++
+			}
+		}
+		kept := map[string]*tmplChecksRun{}
+		for _, run := range world.host.kept() {
+			kept[run.Target.Scope.Repository] = run
+		}
+		if refused != len(guarded) || len(world.host.asked()) != 2*len(guarded) || len(kept) != len(guarded) || len(world.git.Pushes()) != pushes {
+			t.Fatalf("the six runs were refused %d baselines in %d attempts, kept %d results and pushed %d times", refused, len(world.host.asked()), len(kept), len(world.git.Pushes())-pushes)
+		}
+		for _, row := range guarded {
+			repository := "acme/" + row.name
+			review := kept[repository].Review
+			if review.Fixed != row.findings || review.Left != 0 || review.Candidate[baseline] != world.files(ctx, t, repository)[baseline] {
+				t.Fatalf("the run on %s fixed %d, left %d, or changed its baseline to %s", repository, review.Fixed, review.Left, review.Candidate[baseline])
+			}
+			if !slices.ContainsFunc(world.host.ran(repository, "run"), func(command *tmplChecksCommand) bool { return command.Check.Whole && command.Check.Tool == row.suite }) {
+				t.Fatalf("the run on %s never ran %s", repository, row.suite)
 			}
 		}
 		qualification.checkpoint(t, world.World)

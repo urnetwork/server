@@ -542,9 +542,8 @@ func TestE2eUserTier6(t *testing.T) {
 		// His first day takes $100 more, which a card's new-account limit of $100 a
 		// day would not: the same $105 by card is refused.
 		buy(sam, tierRailZcash, 20)
-		word, err = android.BuyCredits(105, "card")
-		if code := tierRailRefusal(t, "$105 by card on the first day", word, err); code != "daily_limit" {
-			t.Fatalf("$105 by card on the first day: %s", code)
+		if word, err = android.BuyCredits(105, "card"); word != "" || err == nil || err.Error() != "compute refused: daily_limit" {
+			t.Fatalf("$105 by card on the first day answered %q, %v", word, err)
 		}
 		if held := balance(sam); held.BalanceNanoUsd != 125*computeLedgerCredit {
 			t.Fatalf("Sam's first day: %+v", held)
@@ -626,15 +625,10 @@ func TestE2eUserTier6(t *testing.T) {
 		if err := rail.bitcoin.Orphan(bitcoinPaid); err != nil {
 			t.Fatal(err)
 		}
-		// The reconciliation reads a credited payment again two hours after its
-		// last read.
-		server.Tx(ctx, func(tx server.PgTx) {
-			tag := server.RaisePgResult(tx.Exec(ctx, `UPDATE crypto_payment_receipt SET update_time = update_time - interval '3 hours' WHERE asset = $1 AND tx_id = $2`,
-				tierRailBitcoin, bitcoinPaid))
-			if tag.RowsAffected() != 1 {
-				t.Fatalf("Ivo's payment has %d receipts, want one", tag.RowsAffected())
-			}
-		})
+		// The hourly reconciliation takes a payment for gone once the chain that
+		// lost it is the final depth past its block.
+		rail.bitcoin.Mine(1)
+		rail.requireScan(ctx, tierRailBitcoin)
 		for range 2 {
 			rail.reconcileBitcoin(ctx)
 		}

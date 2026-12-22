@@ -98,7 +98,7 @@ func (self *userReviewMailbox) follow(t testing.TB, ctx context.Context, name st
 				var call string
 				var failed bool
 				if !event.Decode("toolCallId", &call) || !event.Decode("isError", &failed) || failed {
-					t.Fatalf("%s's tool call %q failed", name, call)
+					t.Fatalf("%s's tool call %q failed: %s", name, call, event.Field("result"))
 				}
 				ran = append(ran, call)
 			case sidecar.HarnessEventReview:

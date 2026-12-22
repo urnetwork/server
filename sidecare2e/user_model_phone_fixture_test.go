@@ -14,12 +14,17 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
 // What the phone's remote models read at most, 100 times the fixture's 1500 with the answer.
 const userModelPhoneWindow = 149_500
+
+// One directFixtureTurn at the phone world's prices, a hundredth of the
+// fixture's for a hundred times its tokens.
+const userModelPhoneCharge = directFixtureCharge / 100
 
 // A person's phone beside the laptop that admitted it.
 type userModelPhone struct {
@@ -62,8 +67,8 @@ func widenDirectFixtureModel(model *protocol.InferCatalogModel) {
 }
 
 // Enrolls the laptop and the phone, creates the member vault both read, and
-// puts the signed fixture policy behind the phone's own core. The network has
-// no credit yet.
+// puts the signed fixture policy behind the phone's own core. Credit is on
+// sale to the network, which has none yet.
 func openUserModelPhone(ctx context.Context, t testing.TB, world *directComputeWorld, space *sdk.NetworkSpace, name string) *userModelPhone {
 	t.Helper()
 	account, err := world.T3().AddNetwork(ctx, name)
@@ -79,6 +84,7 @@ func openUserModelPhone(ctx context.Context, t testing.TB, world *directComputeW
 	}
 	owner := network.Owner()
 	world.ledger.allowNetwork(owner.Sidecar().Identity().NetworkId)
+	computeledger.RegisterComputeSpendableService("model-phone-"+name, computeLedgerStripeBuyer{networkId: owner.Sidecar().Identity().NetworkId})
 	device := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
 	phone := &userModelPhone{userSdkPhone: device, world: world, network: network, core: device.app.Core(), keeps: &directFixtureEvents{}}
 	ready := false

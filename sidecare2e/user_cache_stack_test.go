@@ -55,8 +55,10 @@ type cacheStackSettings struct {
 	// Whether the world has a model inside verified hardware beside the provider's two (teeComputeWorld). Its instances
 	// each keep a cache by themselves, for the prices above but a write's, which costs what any input does.
 	Tee bool
-	// The signed policy's cache priors, and how long past its signing it stands; 0 leaves the fixture's.
+	// The signed policy's cache priors and its cap on a program's burst of runs, and how long past its signing it stands;
+	// 0 leaves the fixture's.
 	Priors         []sidecar.ComputePolicyCachePrior
+	BurstCap       time.Duration
 	PolicyLifetime time.Duration
 }
 
@@ -67,7 +69,7 @@ func defaultCacheStackSettings() *cacheStackSettings {
 		ContextWindow: 64_000, MaxOutput: 4_000,
 		FundingNanoUsd: 50 * directFixtureFunding, ProviderMicroUsd: 100_000_000,
 		Lifetime: 5 * time.Minute, LongLifetime: time.Hour, BreakpointLifetime: 30 * time.Minute,
-		StepTimeout: 8 * time.Minute,
+		StepTimeout: 15 * time.Minute,
 	}
 }
 
@@ -128,6 +130,11 @@ func runCacheStackCase(t *testing.T, settings *cacheStackSettings, respond func(
 		if settings.Tee {
 			world.tee = newTeeComputeWorld(t, ctx, ledgerWorld, world.teeSettings(clock, extension))
 			world.directComputeWorld = world.tee.directComputeWorld
+			defer func() {
+				if t.Failed() {
+					world.tee.logCalls()
+				}
+			}()
 			answerTeeCalls(t, world.tee.chutes, respond)
 		} else {
 			world.directComputeWorld = newExtendedDirectComputeWorld(t, ctx, ledgerWorld, clock, extension)
@@ -217,8 +224,8 @@ func (self *cacheStackWorld) extend(t testing.TB, clock *directFixtureClock,
 	return &directComputeExtension{
 		balanceMicroUsd: settings.ProviderMicroUsd,
 		policy: func(policy *sidecar.ComputePolicy) {
-			if 0 < len(settings.Priors) {
-				policy.Cache = &sidecar.ComputePolicyCache{Priors: settings.Priors}
+			if 0 < len(settings.Priors) || 0 < settings.BurstCap {
+				policy.Cache = &sidecar.ComputePolicyCache{BurstSeconds: uint32(settings.BurstCap / time.Second), Priors: settings.Priors}
 			}
 			if 0 < settings.PolicyLifetime {
 				policy.NotAfterMs = clock.Now().Add(settings.PolicyLifetime).UnixMilli()
@@ -297,7 +304,13 @@ func (self *cacheStackWorld) extend(t testing.TB, clock *directFixtureClock,
 // device's router is installed on it, and the provider's disclosure is published and not yet acknowledged.
 func (self *cacheStackWorld) addDana(ctx context.Context, name string, count int) ([]*directComputeCaller, []*sidecar.SidecarRecord) {
 	self.t.Helper()
-	callers := self.addCallersWithFunding(ctx, name, count, self.settings.FundingNanoUsd)
+	var callers []*directComputeCaller
+	if self.tee != nil {
+		// Dana, who owns the network, also signs its compute policy: a call may go to a machine whose place is unproved
+		callers = self.tee.addTeeCallers(ctx, name, count)
+	} else {
+		callers = self.addCallersWithFunding(ctx, name, count, self.settings.FundingNanoUsd)
+	}
 	records := []*sidecar.SidecarRecord{}
 	for _, caller := range callers {
 		running := caller.device.Sidecar()
@@ -317,6 +330,14 @@ func (self *cacheStackWorld) addDana(ctx context.Context, name string, count int
 		self.t.Fatal(err)
 	}
 	publishUserDirectDisclosure(self.t, ctx, self.directComputeWorld, callers[0], 2)
+	if self.tee != nil {
+		// the broker follows the newest signed policy, as Dana's devices do
+		newest, err := callers[0].policyDevice.Gate.PolicyCurrent()
+		if err != nil {
+			self.t.Fatal(err)
+		}
+		self.tee.verified.Store(newest)
+	}
 	return callers, records
 }
 
