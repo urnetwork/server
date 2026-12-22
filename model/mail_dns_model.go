@@ -75,6 +75,8 @@ type MailDnsSettings struct {
 	JitterScale   int64
 	// The circuit breaker also permits up to this reciprocal fraction of the networks.
 	RepairDenominator int
+	// How long an operator's release of a blocked repair kind waits for its pass.
+	RepairReleaseTimeout time.Duration
 	// DNS transport and RR wire limits. Altering these changes the format contract.
 	DnsUdpMaxBytes  int
 	DnsEdnsMaxBytes uint16
@@ -108,7 +110,7 @@ func DefaultMailDnsSettings() *MailDnsSettings {
 		Daily: 24 * time.Hour, RepairMinimum: 50,
 		HistoryDays: history.HistoryDays, ObservationLimit: history.ObservationLimit, DepartureDays: 90,
 		WorkerTimeout: 15 * time.Minute, MonitorInterval: time.Hour, ResolverTimeout: 2 * time.Second,
-		JitterBuckets: 1000, JitterScale: 20000, RepairDenominator: 100,
+		JitterBuckets: 1000, JitterScale: 20000, RepairDenominator: 100, RepairReleaseTimeout: 24 * time.Hour,
 		DnsUdpMaxBytes: 512, DnsEdnsMaxBytes: 1232, SpfMaxBytes: 450, DmarcMaxBytes: 255,
 		PolicyMaxBytes: 64 * 1024, RootPolicyAge: 14 * 24 * time.Hour, CustomPolicyAge: 24 * time.Hour,
 		PolicyObservation: 24 * time.Hour, PolicyStepDays: 30, ReportWindowDays: 30,
