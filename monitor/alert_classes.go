@@ -40,8 +40,11 @@ var alertClassKinds = map[string]alertClassKind{
 	"dns-ns-down":          pageAlertClass,
 	// §15.9.1's shared mail names and fleet repair breaker page from M9.
 	"mail-dns-platform":       pageAlertClass,
+	"mail-dns-hosted-bogus":   pageAlertClass,
 	"mail-dns-authentication": incidentAlertClass,
 	"mail-dns-repair-breaker": pageAlertClass,
+	"mail-dns-repair-failing": incidentAlertClass,
+	"mail-dns-edge-unserved":  incidentAlertClass,
 	// §19.8's M5 split row (SIGNALS.md §32.1); a probe that could not run holds the page open
 	"lb-split-probe-failing":      pageAlertClass,
 	"lb-split-probe-unobservable": visibilityAlertClass,

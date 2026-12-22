@@ -48,6 +48,8 @@ const (
 	cache13Silence = 40 * time.Second
 	// What a call takes on the wire, its admission included.
 	cache13Slack = 8 * time.Second
+	// The longest one step may take. A step that stands still is told while the world around it still runs.
+	cache13StepTimeout = 100 * time.Second
 )
 
 // The agents' container over one folder of this machine, which is its /workspace: the test's user can mount nothing, so
@@ -367,7 +369,9 @@ type cache13Screen struct {
 	stateLock sync.Mutex
 	waits     []*sidecar.HarnessWaitRecord
 	settled   map[string]int
-	changed   *sidecar.MonitorValue[int]
+	// Each event but a piece of an answer or a host's sample, for a failure's log.
+	shown   []string
+	changed *sidecar.MonitorValue[int]
 }
 
 // See sdk.SidecarHarnessListener.
@@ -379,6 +383,9 @@ func (self *cache13Screen) OnEvent(line string) {
 	func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
+		if event.Type != sidecar.HarnessEventMessageUpdate && event.Type != sidecar.HarnessEventHosts {
+			self.shown = append(self.shown, fmt.Sprintf("%.500s", line))
+		}
 		switch event.Type {
 		case sidecar.HarnessEventWait:
 			record := &sidecar.HarnessWaitRecord{}
@@ -461,24 +468,25 @@ func runUserCache13(t *testing.T) {
 	container := &cache13Container{directory: workspace, home: t.TempDir()}
 	settings := cache13WorldSettings(t, base, clock, container)
 	runTeeComputeCase(t, settings, func(ctx context.Context, world *teeComputeWorld) {
+		fixture := newCache13Case(ctx, world, clock, executable, workspace)
 		defer func() {
 			if world.t.Failed() {
 				container.log(world.t)
+				fixture.log()
 			}
 		}()
-		fixture := newCache13Case(ctx, world, clock, executable, workspace)
-		fixture.standing(ctx, cache13LongTokens)
-		fixture.checkAttempts(ctx)
+		writeCacheStanding(world.t, fixture.view, cache13LongTokens)
+		fixture.step(ctx, fixture.checkAttempts)
 		if stock.chaos {
 			cutCacheBroker(ctx, world.directComputeWorld, func() int { return len(world.chutes.Calls()) }, fixture.caller, "the children's calls")
 			stock.faults++
 		}
-		fixture.standing(ctx, 0)
-		fixture.checkShortHead(ctx)
-		fixture.standing(ctx, cache13MiddleTokens)
-		fixture.checkSlowInstance(ctx, "stage", cache13MiddleP95)
-		fixture.standing(ctx, cache13LongTokens)
-		fixture.checkSlowInstance(ctx, "foyer", cache13WaitMax)
+		writeCacheStanding(world.t, fixture.view, 0)
+		fixture.step(ctx, fixture.checkShortHead)
+		writeCacheStanding(world.t, fixture.view, cache13MiddleTokens)
+		fixture.step(ctx, func(ctx context.Context) { fixture.checkSlowInstance(ctx, "stage", cache13MiddleP95) })
+		writeCacheStanding(world.t, fixture.view, cache13LongTokens)
+		fixture.step(ctx, func(ctx context.Context) { fixture.checkSlowInstance(ctx, "foyer", cache13WaitMax) })
 		fixture.checkNothingLeft(ctx)
 		stock.completed = true
 	})
@@ -531,43 +539,39 @@ func newCache13Case(ctx context.Context, world *teeComputeWorld, clock *cacheSta
 		model:  &cache13Model{t: t, clock: clock, model: teeWorldModel, changed: changed},
 		screen: &cache13Screen{spawned: make(chan string, 64), settled: map[string]int{}, changed: changed}}
 	answerTeeCalls(t, world.chutes, fixture.model.respond)
-	cli := newUserGatewayCli(t, ctx, executable, running, caller.Router)
-	// Dana's app is this process, and only it may read or write her standing instructions
-	instructions := sidecar.HarnessInstructionsDaemonMethods(func(_ context.Context, call *sidecar.DaemonCall) bool {
-		return int(call.Hello.PeerPid) != os.Getpid()
-	})
-	for _, method := range append(cli.daemon.HarnessMethods(), instructions...) {
-		if err := cli.daemon.RegisterMethod(method); err != nil {
-			t.Fatal(err)
-		}
-	}
-	app := openCacheStackApp(t, ctx, cli, running)
-	if fixture.view, err = app.NewHarness("{}"); err != nil {
-		t.Fatal(err)
-	}
+	fixture.view = openCacheStackHarness(t, ctx, executable, running, caller.Router)
 	listener := fixture.view.AddListener(fixture.screen)
 	t.Cleanup(listener.Close)
-	fixture.turnOffReviews()
+	// a reviewer's calls would come on top of the step whose input the case counts
+	turnOffCacheReviews(t, fixture.view)
 	return fixture
 }
 
-// Dana turns off independent review of the agents nobody watches, an attempt among them (§49.10): a reviewer's calls
-// would come on top of the step whose input the case counts.
-func (self *cache13Case) turnOffReviews() {
-	t := self.t
-	t.Helper()
-	preview := &sidecar.HarnessReviewerPreview{}
-	if read, err := self.view.ReviewerPreview("", "", "none"); err != nil || json.Unmarshal([]byte(read), preview) != nil || preview.Choice.On ||
-		preview.Summary != "Turn off independent review for unattended runs?" {
-		t.Fatalf("the app shows another review switch: %s, %v", read, err)
-	}
-	if err := self.view.SetReviewer("", "", "none", preview.Quote, true); err != nil {
-		t.Fatalf("turn off independent review in the app: %v", err)
-	}
-	chosen := &sidecar.HarnessReviewers{}
-	if read, err := self.view.Reviewers(); err != nil || json.Unmarshal([]byte(read), chosen) != nil || chosen.Default.On {
-		t.Fatalf("the review switch stayed on: %s, %v", read, err)
-	}
+// Runs one step under a bound of its own, so that one that stands still names what it waited for.
+func (self *cache13Case) step(ctx context.Context, check func(ctx context.Context)) {
+	self.t.Helper()
+	bounded, cancel := context.WithTimeout(ctx, cache13StepTimeout)
+	defer cancel()
+	check(bounded)
+}
+
+// Writes to a failed test's log what the model was asked and what Dana's app showed last.
+func (self *cache13Case) log() {
+	func() {
+		self.model.stateLock.Lock()
+		defer self.model.stateLock.Unlock()
+		for _, opened := range self.model.opened {
+			said, _ := opened.request.since()
+			self.t.Logf("%s asked: %s, since the answer before %.900q", opened.at.Format(time.TimeOnly), opened.kind, said[max(0, len(said)-900):])
+		}
+	}()
+	func() {
+		self.screen.stateLock.Lock()
+		defer self.screen.stateLock.Unlock()
+		for _, line := range self.screen.shown[max(0, len(self.screen.shown)-80):] {
+			self.t.Logf("Dana's app: %s", line)
+		}
+	}()
 }
 
 // A folder with a clean checkout and the check the attempts are held to, by its physical path.
@@ -588,29 +592,6 @@ func makeCache13Workspace(t testing.TB) string {
 		}
 	}
 	return directory
-}
-
-// Dana's standing instructions of about tokens, written in her app; none for 0.
-func (self *cache13Case) standing(ctx context.Context, tokens int) {
-	t := self.t
-	t.Helper()
-	held := &sidecar.HarnessInstructions{}
-	if read, err := self.view.Instructions(); err != nil || json.Unmarshal([]byte(read), held) != nil {
-		t.Fatalf("read the standing instructions in the app: %s, %v", read, err)
-	}
-	text := strings.Builder{}
-	for line := 1; text.Len() < 4*tokens; line++ {
-		fmt.Fprintf(&text, "Rule %d of Dana's rehearsal handbook: name the scene, the hall and the hour.\n", line)
-	}
-	if held.Text == text.String() {
-		return
-	}
-	if err := self.view.SetInstructions(held.VaultId.String(), held.Text, text.String(), true); err != nil {
-		t.Fatalf("write the standing instructions in the app: %v", err)
-	}
-	if read, err := self.view.Instructions(); err != nil || json.Unmarshal([]byte(read), held) != nil || held.Text != text.String() {
-		t.Fatalf("the app shows other standing instructions than Dana wrote: %v", err)
-	}
 }
 
 // A new agent of Dana's, open in her app.

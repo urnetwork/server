@@ -17,16 +17,19 @@ import (
 
 const (
 	// The working budget past which the run compacts, and what each message and its answer append: 3,000 tokens, nearly
-	// all of them the agent's, as a summary keeps its person's own words (§33.9).
+	// all of them the agent's, as a summary keeps its person's own words (§33.9). A summary is 2,500 tokens, inside the
+	// 2,000 to 3,000 that §50.4's 60% and 83% are worked out for.
 	cache18WorkingBudget     = 32_000
 	cache18MessageByteCount  = 120
 	cache18AnswerByteCount   = 11_880
-	cache18SummaryByteCount  = 3200
+	cache18SummaryByteCount  = 10_000
 	cache18AfterCompactCount = 20
 	// The run compacts within this many messages, or never does.
 	cache18MessageMaxCount = 60
-	// How a compaction's instruction opens (§7.4).
-	cacheTeeInstruction = "Summarize the conversation above for your own later use"
+	// How a compaction's instruction opens (§7.4), and what it adds once the summaries so far pass a quarter of the
+	// working budget, so that this one takes their place (§50.4 rule 7).
+	cacheTeeInstruction      = "Summarize the conversation above for your own later use"
+	cacheTeeMergeInstruction = "Fold the summaries above into this one"
 )
 
 // Whether request asks for a compaction's summary: the instruction is its last message.
@@ -76,6 +79,31 @@ func (self *cacheTeeWorld) awaitAnswered(ctx context.Context) {
 	}
 	if served, calls := len(self.served()), len(self.chutes.Calls()); served != calls {
 		t.Fatalf("the caches saw %d of the %d calls", served, calls)
+	}
+}
+
+// Waits until the seller has answered a summary call for each compaction the app says has begun. Dana's next message then
+// comes after it, so the agent's newest call before a fork is the one it forks.
+func (self *cacheTeeWorld) awaitSummaries(ctx context.Context) {
+	t := self.t
+	t.Helper()
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		answered := 0
+		for _, call := range self.chutes.Calls() {
+			if !call.Ended.IsZero() && bytes.Contains(call.Body, []byte(cacheTeeInstruction)) {
+				answered++
+			}
+		}
+		if len(self.screen.of(sidecar.HarnessEventCompactionStart)) == answered {
+			return
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			self.FailProgress(t, "wait for the seller's summary", ctx.Err(), nil)
+		}
 	}
 }
 
@@ -142,7 +170,13 @@ func cacheSettledShares(served []*cacheTeeServedCall) (forked float64, separate 
 // instruction is served from the cache; each summary follows the head and the earlier summaries, which stay cached.
 func TestE2eUserCache18(t *testing.T) {
 	qualification := cacheQualificationFor(t, "CACHE-18")
-	executable := buildUserGatewayUr(t)
+	closing := qualification.close(t, &cacheRunChecks{
+		once:   "the case holds the run's calls to the seller's and its signed record's, one for one (checkRunRecord)",
+		money:  "the case holds one charge for each call the seller served and the balance to their sum, to the nano-USD (checkLedger)",
+		record: "Dana's phone verifies every signed call of the run, summaries included, and rebuilds its request (checkRunRecord)",
+	})
+	closing.settings.Privacy.UnshownKindReasons["cache summary"] = "a run that ends beside a summary call never puts that summary in place; the case holds each one it did to what the app showed (checkSummaryPlaces)"
+	executable := cache21DeskUr(t)
 	runCacheTeeCase(t, executable, &cacheTeeArgs{
 		agent: "dana-archive", lifetime: 30 * 24 * time.Hour,
 		policyModel: func(row *sidecar.ComputePolicyModel) { row.Amplifiers.WorkingBudget = cache18WorkingBudget },
@@ -165,6 +199,7 @@ func TestE2eUserCache18(t *testing.T) {
 			}
 			self.clock.Advance(cacheTeeMessageGap)
 			self.prompt(ctx, self.text(fmt.Sprintf("message %d", self.promptCount+1), cache18MessageByteCount))
+			self.awaitSummaries(ctx)
 		}
 
 		// Step 1. The run passes its threshold and compacts; step 2. it goes on for 20 calls more and compacts again.
@@ -188,26 +223,35 @@ func TestE2eUserCache18(t *testing.T) {
 		compactions := self.compactions()
 		served := self.served()
 		summaries := self.checkForks(served)
-		self.checkSummaryPlaces(served, compactions)
+		merges := self.checkSummaryPlaces(served, compactions)
 		run := self.cache.HitRate()
 		settled, separate := cacheSettledShares(served)
 		if run <= 0.80 || settled <= 0.80 {
 			t.Errorf("the seller served %.1f%% of the run's input from its cache, %.1f%% once settled, want above 80%%", 100*run, 100*settled)
 		}
-		if separate < 0.50 || 0.75 < separate {
+		if separate < 0.50 || 0.70 < separate {
 			t.Errorf("with separate summaries the seller would serve %.1f%%, want near 60%%", 100*separate)
 		}
 		self.checkRunRecord(ctx, served, compactions)
 		self.checkLedger(ctx)
 		self.checkPrivacy()
-		t.Logf("%d messages, %d compactions from %d summary calls: the cache served %.1f%% of the input, %.1f%% once settled, %.1f%% with separate summaries",
-			self.promptCount, len(compactions), summaries, 100*run, 100*settled, 100*separate)
+		t.Logf("%d messages, %d compactions from %d summary calls, %d of them merged: the cache served %.1f%% of the input, %.1f%% once settled, %.1f%% with separate summaries",
+			self.promptCount, len(compactions), summaries, merges, 100*run, 100*settled, 100*separate)
+		for _, compaction := range compactions {
+			closing.Screens().Says(cache21DeskLaptop, cache21DeskView, cacheTeeSummaryTitle(compaction))
+		}
+		closing.finish(ctx, t)
 	})
-	qualification.report(t)
 }
 
-// Every call took one instance, and each summary call is the request of the agent's call beside it, byte for byte,
-// with the instruction as one more message, of which the seller served all but that message from its cache.
+// What the app shows of a compaction's summary that names it apart from every other: its first line's start.
+func cacheTeeSummaryTitle(compaction *sidecar.HarnessCompactionResult) string {
+	title, _, _ := strings.Cut(compaction.Summary, " ledger holds")
+	return title
+}
+
+// Every call took one instance, and each summary call is the agent's last request before it, byte for byte, with the
+// instruction as one more message, of which the seller served all but that message from its cache.
 func (self *cacheTeeWorld) checkForks(served []*cacheTeeServedCall) (summaries int) {
 	t := self.t
 	t.Helper()
@@ -219,15 +263,12 @@ func (self *cacheTeeWorld) checkForks(served []*cacheTeeServedCall) (summaries i
 			continue
 		}
 		summaries++
-		last := fork.request.messages[len(fork.request.messages)-1]
-		var sibling *cacheTeeServedCall
-		for _, call := range served[:index] {
-			if !call.request.summary() && bytes.Equal(call.request.with(last), fork.request.body) {
-				sibling = call
-			}
+		if index == 0 || served[index-1].request.summary() {
+			t.Fatalf("call %d asks for a summary with no call of the agent's before it", index+1)
 		}
-		if sibling == nil {
-			t.Fatalf("call %d asks for a summary of a request the agent never sent", index+1)
+		sibling, last := served[index-1], fork.request.messages[len(fork.request.messages)-1]
+		if !bytes.Equal(sibling.request.with(last), fork.request.body) {
+			t.Fatalf("call %d asks for a summary of a request other than the agent's last", index+1)
 		}
 		if !bytes.HasPrefix(fork.prefix, sibling.prefix) {
 			t.Fatalf("call %d's prompt does not extend the agent's", index+1)
@@ -244,35 +285,62 @@ func (self *cacheTeeWorld) checkForks(served []*cacheTeeServedCall) (summaries i
 }
 
 // Each compaction's summary stands after the head and every earlier one, and the call after it reads the head and the
-// earlier summaries from the cache.
-func (self *cacheTeeWorld) checkSummaryPlaces(served []*cacheTeeServedCall, compactions []*sidecar.HarnessCompactionResult) {
+// earlier summaries from the cache. Once those pass a quarter of the working budget, the next summary is asked to fold
+// them in and stands alone after the head (§50.4 rule 7). Answers how many did.
+func (self *cacheTeeWorld) checkSummaryPlaces(served []*cacheTeeServedCall, compactions []*sidecar.HarnessCompactionResult) (merges int) {
 	t := self.t
 	t.Helper()
-	run := []*cacheTeeServedCall{}
+	run, forks := []*cacheTeeServedCall{}, []*cacheTeeServedCall{}
 	for _, call := range served {
-		if !call.request.summary() {
+		if call.request.summary() {
+			forks = append(forks, call)
+		} else {
 			run = append(run, call)
 		}
 	}
+	if len(forks) < len(compactions) {
+		t.Fatalf("%d summary calls made %d compactions", len(forks), len(compactions))
+	}
+	// the summaries that stand before the next one
+	earlier := 0
 	for index, compaction := range compactions {
-		// The app is shown the summary as the model wrote it, whose first line names it apart from every other.
-		title, _, _ := strings.Cut(compaction.Summary, " ledger holds")
+		// The app is shown the summary as the model wrote it.
+		title := cacheTeeSummaryTitle(compaction)
 		var before, after *cacheTeeServedCall
+		place := 0
 		for next, call := range run {
-			if 1+index < len(call.request.messages) && strings.Contains(call.request.text(1+index), title) {
+			at := 1
+			for at < len(call.request.messages) && !strings.Contains(call.request.text(at), title) {
+				at++
+			}
+			if at < len(call.request.messages) {
 				if next == 0 {
 					t.Fatalf("summary %d stands in the run's first call", index+1)
 				}
-				before, after = run[next-1], call
+				before, after, place = run[next-1], call, at
 				break
 			}
 		}
 		if after == nil {
-			t.Fatalf("no call carries summary %d right after the head and %d earlier summaries", index+1, index)
+			t.Fatalf("no call carries summary %d", index+1)
+		}
+		summaryTokens := 0
+		for _, message := range before.request.messages[1 : 1+earlier] {
+			summaryTokens += len(message) / 4
+		}
+		merged := cache18WorkingBudget/4 < summaryTokens
+		if asked := strings.Contains(forks[index].request.text(-1), cacheTeeMergeInstruction); asked != merged {
+			t.Fatalf("summary %d was asked to take the place of %d earlier ones of %d tokens %t, want %t", index+1, earlier, summaryTokens, asked, merged)
+		}
+		if merged {
+			merges, earlier = merges+1, 0
+		}
+		if place != 1+earlier {
+			t.Fatalf("summary %d is message %d of its call, want it right after the head and %d earlier summaries", index+1, place+1, earlier)
 		}
 		// Everything before the new summary is the call before's, byte for byte.
 		kept := 0
-		for message := range 1 + index {
+		for message := range 1 + earlier {
 			if !bytes.Equal(before.request.messages[message], after.request.messages[message]) {
 				t.Fatalf("message %d before summary %d changed at its compaction", message+1, index+1)
 			}
@@ -285,9 +353,11 @@ func (self *cacheTeeWorld) checkSummaryPlaces(served []*cacheTeeServedCall, comp
 		want := cacheTeeServed(kept)
 		if got := int64(after.call.Usage.CachedInputTokens); got == 0 || got+cacheTeeStep < want {
 			t.Fatalf("the call after compaction %d read %d tokens from the cache, want the head and %d earlier summaries, %d",
-				index+1, got, index, want)
+				index+1, got, earlier, want)
 		}
+		earlier++
 	}
+	return merges
 }
 
 // Dana's other device reads the run through EVS: every call of it, compactions included, with what the seller served.
@@ -332,8 +402,7 @@ func (self *cacheTeeWorld) checkRunRecord(ctx context.Context, served []*cacheTe
 		}
 	}
 	for index, compaction := range compactions {
-		title, _, _ := strings.Cut(compaction.Summary, " ledger holds")
-		if !bytes.Contains(text.Bytes(), []byte(title)) {
+		if !bytes.Contains(text.Bytes(), []byte(cacheTeeSummaryTitle(compaction))) {
 			t.Fatalf("the signed run holds no summary %d", index+1)
 		}
 	}

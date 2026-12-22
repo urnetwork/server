@@ -74,6 +74,38 @@ func TestMailDnsPersistence(t *testing.T) {
 	}
 }
 
+// While a fix propagates, a person's shows as checking, and a device's where the fault it ended had lasted long enough
+// to prompt someone. A key put back sooner, and the server's own repair, prompt no one.
+func TestMailDnsFixPrompt(t *testing.T) {
+	settings := DefaultMailDnsSettings()
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	first := now.Add(-settings.FirstRetry)
+	for _, test := range []struct {
+		by        string
+		failCount int
+		prompt    string
+	}{
+		{by: "", failCount: 2, prompt: "hidden"},
+		{by: "server", failCount: 2, prompt: "hidden"},
+		{by: "device", failCount: 1, prompt: "hidden"},
+		{by: "device", failCount: 2, prompt: "checking"},
+		{by: "person", failCount: 0, prompt: "checking"},
+	} {
+		check := mailDnsCheck{
+			MailRecord: MailRecord{State: "propagating", Reason: "waiting_for_dns", FixedBy: test.by},
+			kind:       "label", lastCheck: now, failCount: test.failCount,
+		}
+		if test.failCount != 0 {
+			check.firstFail = &first
+		}
+		for _, admin := range []bool{true, false} {
+			if got := check.prompt(settings, admin); got != test.prompt {
+				t.Errorf("a fix by %q after %d failures prompts %s, admin %t", test.by, test.failCount, got, admin)
+			}
+		}
+	}
+}
+
 // Exercise both bounds of the per-kind repair limit, including equality.
 func TestMailDnsRepairBreaker(t *testing.T) {
 	for _, test := range []struct {

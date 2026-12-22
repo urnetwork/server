@@ -23,7 +23,8 @@ const (
 	due9NotesEdited = "# Market day\nBring the tables at eight.\n"
 )
 
-func due9MarketPlan() *due6Plan {
+// Dana's market day, whose last later item names whose photos.
+func due9MarketPlan(photos string) *due6Plan {
 	plan := &due6Plan{Goal: "Plan the market day", Done: "Every part of the market plan parses", Deadline: "60 minutes"}
 	plan.first("stalls", "Place the stalls", 8)
 	plan.first("menu", "Write the menu", 8)
@@ -33,7 +34,7 @@ func due9MarketPlan() *due6Plan {
 	plan.later("prices", "Price the menu", 10).Makes = []string{"menu.json"}
 	plan.later("songs", "Pick the songs", 20).Agent = &due6Launch{Instructions: "Pick the songs. Write them to songs.json.",
 		Model: due6ModelName("due-child"), Tools: []string{"write", sidecar.AgentToolWorkPlan}, Workspace: "shared"}
-	plan.later("photos", "Collect the photos", 20)
+	plan.later("photos", photos, 20)
 	return plan
 }
 
@@ -84,12 +85,14 @@ func (self *due6Run) child(ctx context.Context, t testing.TB, name string) *due6
 // Steps 1 to 4, from the first pass at 20 minutes to the stop at 60.
 func due9StopsAtDeadline(ctx context.Context, t testing.TB, desk *due6Desk, prompt string) {
 	t.Helper()
-	notes, notesVersion := desk.sharedFile(ctx, t, due9NotesPath, due9Notes)
+	word := desk.privacy.word("Dana's notes")
+	photos := "Collect the photos of " + desk.privacy.word("a later item")
+	notes, notesVersion := desk.sharedFile(ctx, t, due9NotesPath, due9Notes+word+"\n")
 	albumRepo, _ := desk.sharedFile(ctx, t, "albums.md", "The albums of last year.\n")
 	forecastRepo, _ := desk.sharedFile(ctx, t, "forecast.md", "Dry until six.\n")
 	albums, forecast := desk.hold.repo(albumRepo), desk.hold.repo(forecastRepo)
 	run := desk.agentOf(t, map[string]any{"name": "market", "model": due6ModelName("due-strong"), "mentor": due6ModelName("due-mentor"), "tools": due9Tools()})
-	plan := due9MarketPlan()
+	plan := due9MarketPlan(photos)
 
 	songs := &due6Plan{Goal: "Pick the songs", Done: "The songs parse", Deadline: "20 minutes"}
 	songs.first("songs", "Pick the songs", 10)
@@ -124,7 +127,7 @@ func due9StopsAtDeadline(ctx context.Context, t testing.TB, desk *due6Desk, prom
 			plan.call(t, "photos", "photos=doing"),
 			due6Evs(t, "albums", sidecar.HarnessToolEvsRead, read(albumRepo, "albums.md")),
 			due6Evs(t, "forecast", sidecar.HarnessToolEvsRead, read(forecastRepo, "forecast.md")),
-			due6Evs(t, "notes", sidecar.HarnessToolEvsWrite, map[string]any{"repo": notes.String(), "path": due9NotesPath, "content": due9NotesEdited, "base_version": notesVersion}))},
+			due6Evs(t, "notes", sidecar.HarnessToolEvsWrite, map[string]any{"repo": notes.String(), "path": due9NotesPath, "content": due9NotesEdited + word + "\n", "base_version": notesVersion}))},
 		{at: 21 * time.Minute, act: func() {
 			albums.awaitAsked(ctx, t)
 			forecast.awaitAsked(ctx, t)
@@ -165,7 +168,7 @@ func due9StopsAtDeadline(ctx context.Context, t testing.TB, desk *due6Desk, prom
 		t.Fatal(err)
 	}
 
-	left := []string{"Place the signs", "Pick the songs", "Collect the photos", "evs_write, not approved in time"}
+	left := []string{"Place the signs", "Pick the songs", photos, "evs_write, not approved in time"}
 	for name, card := range map[string]*sidecar.HarnessRunCard{"laptop": run.card(t), "phone": desk.phone.card(t, run)} {
 		text := strings.Join(card.Lines(), "\n")
 		if !slices.Equal(card.Left, left) || !strings.Contains(text, "Delivered at 4:00 pm · first pass and 2 of 5 later items · 3 left for later") ||
@@ -214,7 +217,8 @@ func due9StopsAtDeadline(ctx context.Context, t testing.TB, desk *due6Desk, prom
 	if tried != 1 {
 		t.Errorf("the record keeps %d branches of the songs that were tried", tried)
 	}
-	desk.leftThread(ctx, t, left[:3])
+	// the third item is too long for the thread's one line, which then counts it
+	desk.leftThread(ctx, t, []string{"3 left for later", "Plan these next, in order: Place the signs; Pick the songs; and 1 more on the run"})
 
 	// a late yes runs nothing
 	desk.phone.approve(ctx, t, parked.ApprovalId)
@@ -226,7 +230,7 @@ func due9StopsAtDeadline(ctx context.Context, t testing.TB, desk *due6Desk, prom
 		t.Errorf("the held call resumed %d times", len(resumed))
 	}
 	held, signed, err := userProgramRead(ctx, desk.core.EvsClient().Repo(notes), due9NotesPath)
-	if err != nil || signed == nil || signed.Version != notesVersion || string(held) != due9Notes {
+	if err != nil || signed == nil || signed.Version != notesVersion || string(held) != due9Notes+word+"\n" {
 		t.Errorf("the notes changed after the deadline: %v", err)
 	}
 	for _, event := range run.seen(sidecar.HarnessEventJobEnd) {
