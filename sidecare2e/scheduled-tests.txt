@@ -1037,6 +1037,21 @@ user stack hosted sidecare2e TestE2eUserBw11 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw11 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw12 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw12 tags=sidecar_native_s5
+
+# TEEP-6 to TEEP-11: a directly paid TEE provider, its disclosure, its recheck and Chutes joining.
+user stack default sidecare2e TestE2eUserTeep6
+user stack default sidecare2e TestE2eUserTeep6OwnProvider
+user stack default sidecare2e TestE2eUserTeep7
+user stack default sidecare2e TestE2eUserTeep8
+user stack default sidecare2e TestE2eUserTeep8FewInstances
+user stack default sidecare2e TestE2eUserTeep9
+user stack default sidecare2e TestE2eUserTeep10
+user stack default sidecare2e TestE2eUserTeep10AppStrings
+user stack default sidecare2e TestE2eUserTeep11
+user stack default sidecare2e TestE2eUserTeep11Evidence
+user stack default sidecare2e TestE2eUserTeep11Fallback
+user stack default sidecare2e TestE2eUserTeep11Unpaid
+user stack default sidecare2e TestE2eUserTeep11Beacon
 user stack default sidecare2e TestE2eUserAttach3
 user stack default sidecare2e TestE2eUserAttach2
 user stack default sidecare2e TestE2eUserAttach4
