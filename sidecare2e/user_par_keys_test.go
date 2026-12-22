@@ -35,6 +35,7 @@ func testUserParKeysStore(ctx context.Context, t testing.TB, desk *userParDesk, 
 	versions := desk.versions(ctx, t, repoId, "a.txt", "b.txt", "c.txt", "d.txt")
 	agent := desk.laptop.open(ctx, t, "dana-notes", model)
 	turn := func(prompt string, calls []*computetest.ScriptedToolCall, answer string) *userParScript {
+		desk.private(prompt, answer)
 		return desk.planned(t,
 			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: prompt}, ToolCalls: calls},
 			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, ToolCallId: calls[len(calls)-1].Id}, Text: []string{answer}})
@@ -70,15 +71,39 @@ func testUserParKeysStore(ctx context.Context, t testing.TB, desk *userParDesk, 
 	}
 	userParResults(t, first.request(t, 1), "read-a", "write-b", "write-a")
 
-	// Step 2, at Dana's terminal. Both files land at once, and the second write of one after its first.
+	// Step 2, at Dana's terminal. d.txt lands while the store still holds what the write of c.txt reads first, and the
+	// second write of c.txt waits for that one.
 	wine, cake, moreWine := desk.canary("two cases of red"), desk.canary("one with candles"), desk.canary("three cases of red")
 	const listPrompt, listAnswer = "Settle the wine and cake lists.", "The wine and cake lists stand."
 	second := turn(listPrompt, []*computetest.ScriptedToolCall{
 		userParEvsWrite("write-c", repoId, "c.txt", wine, versions["c.txt"]), userParEvsWrite("write-d", repoId, "d.txt", cake, versions["d.txt"]),
 		userParEvsWrite("rewrite-c", repoId, "c.txt", moreWine, versions["c.txt"]+1),
 	}, listAnswer)
+	writing := desk.store.hold(ctx, t, repoId, "c.txt")[0]
+	defer writing.release()
 	from = len(agent.feed.shown())
-	if output := runUserBotFileTerminal(ctx, t, desk.laptop.cli, agent.Name(), listPrompt, listAnswer); !strings.Contains(output, sidecar.HarnessToolEvsWrite) {
+	var output string
+	terminal := make(chan error, 1)
+	go func() {
+		var err error
+		output, err = userBotFileTerminalTurn(ctx, desk.laptop.cli, agent.Name(), listPrompt, listAnswer)
+		terminal <- err
+	}()
+	writing.await(ctx, t)
+	events = agent.feed.await(t, "the write of d.txt to end and the second write of c.txt to wait", func(events []*sidecar.HarnessEvent) bool {
+		return 0 <= userParIndex(events, from, sidecar.HarnessEventToolExecutionEnd, "write-d") && userParWaitOn(events, from, "rewrite-c", "write-c") != nil
+	})
+	if wait := userParWaitOn(events, from, "rewrite-c", "write-c"); wait.end != nil || 0 <= userParIndex(events, from, sidecar.HarnessEventToolExecutionEnd, "write-c") {
+		t.Fatalf("the first write of c.txt or the wait on it ended while the store's answer was held\n%s", userParShown(events))
+	}
+	if c, d := desk.read(ctx, t, repoId, "c.txt"), desk.read(ctx, t, repoId, "d.txt"); c.body != pathTexts["c.txt"] || d.body != cake {
+		t.Fatalf("while the write of c.txt was held, c.txt stood at version %d and d.txt at %d", c.info.Version, d.info.Version)
+	}
+	writing.release()
+	if err := <-terminal; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output, sidecar.HarnessToolEvsWrite) {
 		t.Fatal("the terminal did not show the writes")
 	}
 	events = agent.settled(t, from)
@@ -198,6 +223,7 @@ func testUserParKeysSeeded(ctx context.Context, t testing.TB, desk *userParDesk,
 		calls, wants[id] = append(calls, userParEvsRead(id, repoId, path)), texts[path]
 	}
 	const prompt = "Work through the drawn notes."
+	desk.private(prompt)
 	script := desk.planned(t,
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: prompt}, ToolCalls: calls},
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, ToolCallId: ids[callCount-1]}, Text: []string{"The drawn notes are done."}})
@@ -243,6 +269,7 @@ func testUserParKeysEnclave(ctx context.Context, t testing.TB, desk *userParDesk
 
 	// Step 3. A command that only reads runs beside the reads, and one that builds holds the next back.
 	const checkPrompt, checkAnswer = "Look the repo over, then build and vet it.", "It builds, and vet is quiet."
+	desk.private(checkPrompt, checkAnswer)
 	check := desk.planned(t,
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: checkPrompt},
 			ToolCalls: []*computetest.ScriptedToolCall{userParBash("status", "git status", ""), read("read-main", "main.go"), read("read-mod", "go.mod")}},
@@ -280,6 +307,7 @@ func testUserParKeysEnclave(ctx context.Context, t testing.TB, desk *userParDesk
 
 	// Step 4. The command names the one file it writes, so only the read of that file waits for it.
 	const copyPrompt, copyAnswer = "Copy the notes and read the copy.", "The copy says the same."
+	desk.private(copyPrompt, copyAnswer)
 	copied := desk.planned(t,
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: copyPrompt},
 			ToolCalls: []*computetest.ScriptedToolCall{read("read-notes", "notes.md"), userParBash("copy", "cat notes.md > copy.md", ""), read("read-copy", "copy.md")}},

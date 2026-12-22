@@ -21,21 +21,20 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// The checkpoints of a scheduled run, one of which chaos cuts EVS at.
-const parCheckpointCount = 2
-
 // One scheduled run of a PAR case, which reports its qualification once the case and its fixture have ended.
 type parStockRun struct {
-	caseName  string
-	seed      uint64
-	chaos     bool
-	reached   int
-	cuts      int
-	completed bool
+	caseName string
+	seed     uint64
+	chaos    bool
+	// the case's checkpoints, one of which chaos cuts EVS at
+	checkpoints int
+	reached     int
+	cuts        int
+	completed   bool
 }
 
 // The schedule the runner asked for, nil where the case runs alone.
-func parStockRunFor(t *testing.T, caseName string) *parStockRun {
+func parStockRunFor(t *testing.T, caseName string, checkpoints int) *parStockRun {
 	t.Helper()
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
 	chaos, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
@@ -48,7 +47,7 @@ func parStockRunFor(t *testing.T, caseName string) *parStockRun {
 		(chaos != "0" && chaos != "1") || err != nil || strconv.FormatUint(seed, 10) != seedText {
 		t.Fatalf("the %s schedule requires the default stack variant, a canonical decimal seed and an explicit chaos mode", caseName)
 	}
-	run := &parStockRun{caseName: caseName, seed: seed, chaos: chaos == "1"}
+	run := &parStockRun{caseName: caseName, seed: seed, chaos: chaos == "1", checkpoints: checkpoints}
 	t.Cleanup(func() { run.report(t) })
 	return run
 }
@@ -63,16 +62,18 @@ func (self *parStockRun) report(t testing.TB) {
 	if self.chaos {
 		wantCuts = 1
 	}
-	if !self.completed || self.reached != parCheckpointCount || self.cuts != wantCuts {
+	if !self.completed || self.reached != self.checkpoints || self.cuts != wantCuts {
 		t.Fatalf("%s completed=%t, reached %d checkpoints and verified %d EVS cuts, want %d and %d",
-			self.caseName, self.completed, self.reached, self.cuts, parCheckpointCount, wantCuts)
+			self.caseName, self.completed, self.reached, self.cuts, self.checkpoints, wantCuts)
 	}
 	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`,
 		self.caseName, strconv.FormatUint(self.seed, 10), self.chaos, self.cuts)
 }
 
 // Passes one checkpoint of the case. On the checkpoint the seed picks under chaos, EVS stops, a device of hers sees
-// its retryable refusal, during runs, and EVS starts again before the case goes on.
+// its retryable refusal, during runs, and EVS starts again before the case goes on. An agent's opening and a child's
+// launch first claim the session in the store, so during holds what an open run does by itself: its model calls, its
+// tools and its end.
 func (self *parStockRun) checkpoint(ctx context.Context, t testing.TB, stack *parStack, during func()) {
 	t.Helper()
 	index := 0
@@ -80,7 +81,7 @@ func (self *parStockRun) checkpoint(ctx context.Context, t testing.TB, stack *pa
 		index = self.reached
 		self.reached++
 	}
-	if self == nil || !self.chaos || self.seed%parCheckpointCount != uint64(index) {
+	if self == nil || !self.chaos || self.seed%uint64(self.checkpoints) != uint64(index) {
 		during()
 		return
 	}

@@ -253,6 +253,7 @@ class UserQualificationTest(unittest.TestCase):
                  ("            user_pay_test.go:95: the charge opened\n", {"OutputType": "error-continue"}),
                  ("            user_pay_test.go:96: the charge stayed open\n", {"OutputType": "error-continue"}),
                  ("            user_pay_test.go:97: the case ended\n", {"OutputType": "error-continue"}),
+                 *((f"    user_pay_test.go:88: check {number} failed\n", {"OutputType": "error"}) for number in range(1, 4)),
                  ("    user_pay_test.go:90: the world closed\n", {}))
         events = [self.event("start"), self.event("run", Test=self.name),
                   *(self.event("output", Test=self.name, Output=line, **marks) for line, marks in lines),
@@ -261,7 +262,8 @@ class UserQualificationTest(unittest.TestCase):
             log = Path(directory) / "events.jsonl"
             log.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
             _, _, problems, _ = verify_events(log, self.package, [self.name])
-        self.assertEqual(f"{self.name} failed: the case's own process: exit status 1 | the charge stayed open | the case ended", problems[0])
+        self.assertEqual(f"{self.name} failed: the case's own process: exit status 1 | check 1 failed | check 2 failed | "
+                         "the charge stayed open | the case ended", problems[0])
 
     def test_the_launcher_keeps_the_walls_shards_are_planned_for(self):
         launcher = USER_TESTS.parent.parent / "sidecar-e2e.sh"

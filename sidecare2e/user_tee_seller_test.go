@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,7 +48,7 @@ func (self *userTeeWorld) addSeller(slug string, percent int64, weights string, 
 	model.OutputMicroUsdPerMillion = model.OutputMicroUsdPerMillion * percent / 100
 	model.CachedInputMicroUsdPerMillion = model.CachedInputMicroUsdPerMillion * percent / 100
 	seller := &userTeeOtherSeller{model: &model}
-	if seller.service, err = provider.ServeTee(&computetest.FakeTeeServeArgs{Tee: self.seller.evidence, Slug: slug, Models: []*computetest.FakeTeeModel{{
+	if seller.service, err = provider.ServeTee(&computetest.FakeTeeServeArgs{Tee: self.seller.evidence, Slug: slug, ApiHost: "api." + slug + ".example", Models: []*computetest.FakeTeeModel{{
 		Model: &model, Weights: weights, BenchTasks: userTeeBenchTasks, BenchScore: &score, Instances: userTeeMachines(2),
 	}}}); err != nil {
 		self.t.Fatal(err)
@@ -107,8 +108,8 @@ func (self *userTeePerson) requireAnySeller(want ...string) {
 	}
 }
 
-// Whether the picker offers the switch on the seller's model.
-func (self *userTeePerson) requireSellerSwitch(offered bool) {
+// Every model her app's picker shows for a chat.
+func (self *userTeePerson) picker() *sidecar.InferPicker {
 	self.world.t.Helper()
 	encoded, err := self.app.Models().Picker("chat", true)
 	if err != nil {
@@ -118,7 +119,13 @@ func (self *userTeePerson) requireSellerSwitch(offered bool) {
 	if err := json.Unmarshal([]byte(encoded), picker); err != nil {
 		self.world.t.Fatal(err)
 	}
-	row := picker.Entry(userTeeModel)
+	return picker
+}
+
+// Whether the picker offers the switch on the seller's model.
+func (self *userTeePerson) requireSellerSwitch(offered bool) {
+	self.world.t.Helper()
+	row := self.picker().Entry(userTeeModel)
 	if row == nil || row.Worker == nil || row.Disabled != "" {
 		self.world.t.Fatalf("the picker does not offer %s: %+v", userTeeModel, row)
 	}
@@ -127,19 +134,34 @@ func (self *userTeePerson) requireSellerSwitch(offered bool) {
 	}
 }
 
-// No call and no evidence read reached a seller the person did not pick.
-func requireUserTeeUntaken(t testing.TB, others ...*userTeeOtherSeller) {
-	t.Helper()
+// Every prepare named the seller the person picked, and nobody reached for another's evidence, machines or price list:
+// the broker's tunnel looks a host up before it learns that nothing answers there.
+func (self *userTeeWorld) requireUntaken(others ...*userTeeOtherSeller) {
+	self.t.Helper()
+	prepared := self.ingress.preparedModels()
+	if len(prepared) == 0 || slices.ContainsFunc(prepared, func(model string) bool { return model != userTeeModel }) {
+		self.t.Fatalf("the prepares name %q, wanted %s alone", prepared, userTeeModel)
+	}
+	reached := map[string]bool{}
+	for _, call := range self.seller.net.Calls() {
+		reached[call.Host] = true
+	}
+	if !reached[strings.ToLower(self.seller.service.ApiHost())] {
+		self.t.Fatalf("the net saw no read of the picked seller's evidence, only %v", reached)
+	}
 	for _, other := range others {
-		if calls, reads := len(other.service.Calls()), len(other.service.EvidenceReads()); calls != 0 || reads != 0 {
-			t.Fatalf("%s was sent %d calls and asked for evidence %d times", other.service.Slug(), calls, reads)
+		if reached[strings.ToLower(other.service.ApiHost())] || reached[other.prices.Host()] || len(other.prices.Reads()) != 0 {
+			self.t.Fatalf("%s, which she did not pick, was reached: %v", other.service.Slug(), reached)
 		}
 	}
 }
 
 // See INTEGRATION.md, TEE-7: the switch, whose it is, and the sellers a run is never moved to.
 func TestE2eUserTee7(t *testing.T) {
-	runUserTeeCase(t, 7, &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second}, func(ctx context.Context, world *userTeeWorld) {
+	runUserTeeCase(t, 7, &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, Close: func(closing *caseClose) {
+		leaveUserTeeChecks(closing, userTeeRecorded)
+		closing.Screens().Says(userTeeLaptop, userTeeView, "Maple canary: nine.", "Still nine.", "Closed.")
+	}}, func(ctx context.Context, world *userTeeWorld) {
 		// the same weights within the margin and 30% cheaper; the model in FP4; the same weights 5 points under
 		qtest := world.addSeller("qtest", 70, userTeeWeights, userTeeBenchScore-1)
 		rtest := world.addSeller("rtest", 10, "testmodel-fp4", userTeeBenchScore)
@@ -180,7 +202,7 @@ func TestE2eUserTee7(t *testing.T) {
 			on.requireServed(ctx, "Count them again.", "Still nine.", userTeeRegion)
 		}
 		off.requireServed(ctx, "And the barrels?", "Two.", userTeeRegion)
-		requireUserTeeUntaken(world.t, others...)
+		world.requireUntaken(others...)
 
 		// Step 4: where the only other seller has the model in FP4 there is nothing to open, whatever it asks.
 		world.pinSellers(rtest)
@@ -188,7 +210,7 @@ func TestE2eUserTee7(t *testing.T) {
 		dana.fetchPolicy(ctx)
 		dana.requireSellerSwitch(false)
 		on.requireServed(ctx, "Close the count.", "Closed.", userTeeRegion)
-		requireUserTeeUntaken(world.t, others...)
+		world.requireUntaken(others...)
 
 		world.requireScriptSpent(0)
 		calls := dana.modelCalls(ctx)
@@ -196,7 +218,7 @@ func TestE2eUserTee7(t *testing.T) {
 			world.t.Fatalf("the record holds %d model calls, wanted 6: %s", len(calls), dana.recordState())
 		}
 		for _, call := range calls {
-			if call.body.GetProvider() != userTeeSlug || call.body.GetAttestation().GetProvider() != userTeeSlug || call.body.GetSellerChoice() == "" {
+			if call.body.GetProvider() != userTeeSlug || call.body.GetAttestation().GetProvider() != userTeeSlug || call.body.GetSellerChoice() != "picked" {
 				world.t.Fatalf("a recorded call names seller %q, evidence of %q and choice %q", call.body.GetProvider(),
 					call.body.GetAttestation().GetProvider(), call.body.GetSellerChoice())
 			}
@@ -209,15 +231,18 @@ func TestE2eUserTee7(t *testing.T) {
 // TEE-7's runs at the cheapest seller.
 func TestE2eUserTee7CheapestSeller(t *testing.T) {
 	t.Skip("not run: nothing starts a run at another verified seller. inferTeeSellerChoice has no constructor outside its tests, it takes a price " +
-		"only from an authenticated read of the seller's own, which no build has (DESIGN-COMPUTE QD-2130), and the broker's TEE adapter admits " +
-		"provider chutes alone (computeservice/broker_tee_install.go). So the start at qtest, the attended run's 100 ms bound, stest's return " +
+		"only from an authenticated read of the seller's own, which no build has (DESIGN-COMPUTE QD-2130; CO-145 and QD-1697 hold it), and the " +
+		"broker's TEE adapter admits provider chutes alone (computeservice/broker_tee_install.go; a second seller's is deferred, QD-1836). So the start at qtest, the attended run's 100 ms bound, stest's return " +
 		"within the margin, the 10% bound, seller_choice any_verified and the picker's lowest price at 2 sellers have nothing to show them")
 }
 
 // See INTEGRATION.md, TEE-8: a price the broker made up moves no run.
 func TestE2eUserTee8(t *testing.T) {
-	runUserTeeCase(t, 8, &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second}, func(ctx context.Context, world *userTeeWorld) {
-		// a real saving of 5%, which the broker lists as half
+	runUserTeeCase(t, 8, &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, Close: func(closing *caseClose) {
+		leaveUserTeeChecks(closing, userTeeRecorded)
+		closing.Screens().Says(userTeeLaptop, userTeeView, "Maple canary: forty.", "Forty still.")
+	}}, func(ctx context.Context, world *userTeeWorld) {
+		// Its own list asks 5% less than the picked seller, and the broker lists it at half of that.
 		qtest := world.addSeller("qtest", 95, userTeeWeights, userTeeBenchScore)
 		world.pinSellers(qtest)
 		world.listSellers(50, qtest)
@@ -228,24 +253,31 @@ func TestE2eUserTee8(t *testing.T) {
 		if answer, err := qtest.prices.Document().Tier(qtest.model.ModelId, "interactive"); err != nil || answer.InputNanoUsdPerMillion != userTeeInputPrice*1000*95/100 {
 			world.t.Fatalf("qtest's own list asks %d: %v", answer.InputNanoUsdPerMillion, err)
 		}
+		// what the broker says of it reached her: half of that
+		if row := dana.picker().Entry("qtest-" + userTeeModelPart + "-off"); row == nil || !strings.HasSuffix(row.Price, " · $0.00475 in / $0.019 out per M") {
+			world.t.Fatalf("her picker shows the other seller's model as %+v", row)
+		}
 		world.cutAt(ctx, 0, 2, dana)
 
-		// Step 1: the run is at the seller she picked, by the broker's price for the other or not.
+		// Step 1: the run starts at the seller she picked, whatever the broker says the other asks. No device reads the
+		// other's list yet, so none is asked for here either (TestE2eUserTee8SellerPrice).
 		agent := dana.newAgent("stock", userTeeModel, sidecar.HarnessHedgeOff)
 		agent.requireServed(ctx, "Juniper canary: price the crates.", "Maple canary: forty.", userTeeRegion)
-		requireUserTeeUntaken(world.t, qtest)
+		world.requireUntaken(qtest)
 
-		// Also: a list that cannot be fetched changes nothing.
-		qtest.prices.SetFailing(true)
+		// nor does the next new run
 		world.cutAt(ctx, 1, 2, dana)
-		failing := dana.newAgent("stock-again", userTeeModel, sidecar.HarnessHedgeOff)
-		failing.requireServed(ctx, "Price them again.", "Forty still.", userTeeRegion)
-		requireUserTeeUntaken(world.t, qtest)
+		dana.newAgent("stock-again", userTeeModel, sidecar.HarnessHedgeOff).requireServed(ctx, "Price them again.", "Forty still.", userTeeRegion)
+		world.requireUntaken(qtest)
 
 		world.requireScriptSpent(0)
-		for _, call := range dana.modelCalls(ctx) {
-			if call.body.GetProvider() != userTeeSlug {
-				world.t.Fatalf("a recorded call names seller %q", call.body.GetProvider())
+		calls := dana.modelCalls(ctx)
+		if len(calls) != 2 {
+			world.t.Fatalf("the record holds %d model calls, wanted 2: %s", len(calls), dana.recordState())
+		}
+		for _, call := range calls {
+			if call.body.GetProvider() != userTeeSlug || call.body.GetSellerChoice() != "picked" {
+				world.t.Fatalf("a recorded call names seller %q and choice %q", call.body.GetProvider(), call.body.GetSellerChoice())
 			}
 		}
 		world.requireLedger(ctx, directFixtureFunding, dana)
@@ -256,6 +288,7 @@ func TestE2eUserTee8(t *testing.T) {
 // TEE-8's check of a price against its seller's own.
 func TestE2eUserTee8SellerPrice(t *testing.T) {
 	t.Skip("not run: no device reads a seller's own price. A policy may pin price_list or price_key, and no build has a reader or a format for " +
-		"either: inferTeeSellerChoice takes the read as a function no product code supplies (DESIGN-COMPUTE QD-2130). So no mismatch is refused " +
-		"or reported, no signed price starts a run at qtest, and no list travels the tunnel for the broker to see only its host, sizes and times")
+		"either: inferTeeSellerChoice takes the read as a function no product code supplies (DESIGN-COMPUTE QD-2130, whose live reads CO-145 and " +
+		"QD-1697 hold). So no mismatch is refused or reported, no signed price starts a run at qtest, no list travels the tunnel for the broker " +
+		"to see only its host, sizes and times, and there is no fetch of one to fail")
 }
