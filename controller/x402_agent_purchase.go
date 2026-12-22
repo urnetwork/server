@@ -380,6 +380,7 @@ func x402UnauthenticatedPurchase(w http.ResponseWriter, r *http.Request, clientS
 		http.Error(w, "No network could be made, so nothing was charged. Try again.", http.StatusServiceUnavailable)
 		return
 	}
+	model.NoteExtenderSignupCreated(clientSession)
 
 	// the money can move from the settle on: what follows runs whatever the
 	// agent does
