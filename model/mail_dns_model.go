@@ -69,7 +69,9 @@ type MailDnsSettings struct {
 	// Worker and monitor schedules. The worker's own DNS queries use a shorter deadline.
 	WorkerTimeout   time.Duration
 	MonitorInterval time.Duration
-	ResolverTimeout time.Duration
+	// How long a monitor's report of a shared fault stands with no other: a few of its hourly checks.
+	SharedFaultTimeout time.Duration
+	ResolverTimeout    time.Duration
 	// Uniform domain jitter is one bucket times the retry interval divided by the scale.
 	JitterBuckets uint32
 	JitterScale   int64
@@ -108,7 +110,8 @@ func DefaultMailDnsSettings() *MailDnsSettings {
 		Daily: 24 * time.Hour, RepairMinimum: 50,
 		HistoryDays: history.HistoryDays, ObservationLimit: history.ObservationLimit, DepartureDays: 90,
 		WorkerTimeout: 15 * time.Minute, MonitorInterval: time.Hour, ResolverTimeout: 2 * time.Second,
-		JitterBuckets: 1000, JitterScale: 20000, RepairDenominator: 100,
+		SharedFaultTimeout: 3 * time.Hour,
+		JitterBuckets:      1000, JitterScale: 20000, RepairDenominator: 100,
 		DnsUdpMaxBytes: 512, DnsEdnsMaxBytes: 1232, SpfMaxBytes: 450, DmarcMaxBytes: 255,
 		PolicyMaxBytes: 64 * 1024, RootPolicyAge: 14 * 24 * time.Hour, CustomPolicyAge: 24 * time.Hour,
 		PolicyObservation: 24 * time.Hour, PolicyStepDays: 30, ReportWindowDays: 30,
