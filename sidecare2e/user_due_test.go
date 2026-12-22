@@ -1796,7 +1796,8 @@ type dueCapacityTurn struct {
 	calls []*computetest.ScriptedToolCall
 }
 
-// Play turns in order, each after the result of the one before.
+// Play turns in order, each after the result of the one before and whatever the
+// Harness or a person said to the agent since.
 func scriptDueCapacityTurns(t testing.TB, model *computetest.ScriptedModel, prefix, prompt string, turns []*dueCapacityTurn) {
 	t.Helper()
 	match := &computetest.ScriptedMatch{UserText: prompt}
@@ -1816,7 +1817,7 @@ func scriptDueCapacityTurns(t testing.TB, model *computetest.ScriptedModel, pref
 		}
 		if len(turn.calls) > 0 {
 			scripted.ToolCalls = turn.calls
-			match = &computetest.ScriptedMatch{ToolCallId: turn.calls[len(turn.calls)-1].Id}
+			match = &computetest.ScriptedMatch{AfterToolCallId: turn.calls[len(turn.calls)-1].Id}
 		}
 		if err := model.Script(scripted); err != nil {
 			t.Fatal(err)
