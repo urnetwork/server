@@ -163,22 +163,21 @@ func TestE2eUserTool4Enclave(t *testing.T) {
 		}
 		const note = userTool4GoogleOrigin + "/v1/notes/note-1"
 
-		// A run that reads the account is Dana's from then on, and may not use
-		// the container.
+		// A run with no command to run in the container reads the account, and is
+		// Dana's from then on.
 		const colour = "Which colour are the shutters?"
-		reader := start("reader", append(slices.Clone(userTool4Tools), "bash")...)
+		reader := start("reader", userTool4Tools...)
 		room.script(userToolPlanned(t,
 			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: colour}, ToolCalls: []*computetest.ScriptedToolCall{
 				userToolScriptedCall(t, "list", sidecar.ServiceToolConnectionsList, map[string]any{}),
 			}},
 			userTool4Call(t, &computetest.ScriptedMatch{ToolCallId: "list", ToolResultText: "google"}, "colour", "google", http.MethodGet, note, nil),
-			bash("shell", &computetest.ScriptedMatch{ToolCallId: "colour", ToolResultText: "Green for the shutters."}),
-			userTool4Answered("shell", "private_container", "Green."),
+			userTool4Answered("colour", "Green for the shutters.", "Green."),
 		)...)
 		turn := room.prompt(ctx, reader, colour)
 		userTool4Details(t, turn, "colour", http.StatusOK)
-		if shell := turn.call(t, "shell"); !shell.failed || turn.answer != "Green." || !private(reader) {
-			t.Fatalf("a run that holds Dana's account used the container: %s", shell.text)
+		if turn.answer != "Green." || !private(reader) {
+			t.Fatalf("a run that read Dana's account answered %q and is private: %v", turn.answer, private(reader))
 		}
 		// Neither the phone nor the desk had called Google, so the enclave
 		// refreshed for itself, with the token her devices sealed to it.
@@ -200,7 +199,9 @@ func TestE2eUserTool4Enclave(t *testing.T) {
 			t.Fatalf("the enclave's clean write reached Google %d times, with %d calls parked", len(posted), len(turn.parked))
 		}
 
-		// A run that used the container reads no account of hers, by either tool.
+		// A run given commands works in the container from its first turn, which
+		// looks the repository there over (DESIGN-COMPUTE §31.9). It reads no
+		// account of hers, by either tool.
 		const build = "Look around, then read the shutter note."
 		taken := len(notes.taken())
 		builder := start("builder", append(slices.Clone(userTool4Tools), "bash")...)
