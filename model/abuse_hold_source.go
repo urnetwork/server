@@ -36,7 +36,7 @@ func (s *abuseHoldSource) NetworkRepoIds(ctx context.Context, tx server.PgTx, ne
 	}
 	if head == nil && GetNetworkLogLocalSettings().CommunityLocal {
 		_, entitlement := loadNetworkTierWithConn(ctx, tx, networkId)
-		if entitlement.tier == NetworkTierFree {
+		if entitlement.tier == NetworkTierFree || networkLogLocalOf(entitlement.tier, loadNetworkStorageHostingWithQuery(ctx, tx, networkId)) {
 			held, err := readHeldHostedCopiesIn(ctx, tx, networkId, at)
 			if err != nil || held {
 				return nil, ErrHoldPlacementSnapshotUnavailable

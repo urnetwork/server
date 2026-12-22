@@ -4,7 +4,8 @@ package model
 
 // model.NetworkLogLocal (storage-log-adopt-server; owner decision 816; question storage-plan-upgrade-before-adoption):
 // off by its switch every log is api's; on, a free network's log is local, in a grace while network_acl_head stands,
-// and a paid network's is local while api holds no entry 0 and a sidecar enrolled while it was Community.
+// and a paid network's is local while api holds no entry 0 and a sidecar enrolled while it was Community. By plan:
+// network_log_local_plan_test.go.
 
 import (
 	"context"
@@ -111,10 +112,10 @@ func TestNetworkLogLocal(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, local, false)
 
-		// a paid network whose sidecars all enrolled while it was paid: api's from base 1
+		// a compute plan's network whose sidecars all enrolled on it: api's from base 1
 		paid := server.NewId()
 		Testing_CreateNetwork(ctx, paid, "log-local-paid", server.NewId())
-		testNetworkLogLocalPro(ctx, paid, now.Add(-2*time.Hour), now.Add(30*24*time.Hour))
+		testNetworkLogLocalPlan(ctx, paid, now.Add(-2*time.Hour))
 		testNetworkLogLocalSidecar(t, ctx, paid, now.Add(-time.Hour))
 		UpdateProNetwork(ctx, paid)
 		local, inGrace, err = NetworkLogLocal(ctx, paid)

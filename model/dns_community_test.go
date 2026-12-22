@@ -6,8 +6,8 @@ package model
 // §12.7, D-ABUSE-9, D-TLS-16's published names): a Community network's * and @ carry A and AAAA while it holds
 // network_verified, written at the refresh that reconciles _mta-sts and taken away when it ends, by its zone's first
 // write and by the hourly pass when no writer moved them, with no grant behind them, a suspended zone's flags waiting
-// with its rows for the lift; a downgrade's grace stays grant-driven from its frozen projection, a paid network with no
-// log keeps Pro's reading, and with Community's rules off nothing changes. §21's published names, and so the abuse
+// with its rows for the lift; a downgrade's grace stays grant-driven from its frozen projection, a compute plan's network
+// with no log keeps the hosted reading, and with Community's rules off nothing changes. §21's published names, and so the abuse
 // scan's, take a Community network's hosts from its live tls/ registrations in sockets' listing, every one open, under
 // each of its labels; a grace lists its grants and its registrations both; Pro and Team list their grants alone. No
 // sleeps: leases end on a fake clock.
@@ -29,6 +29,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/socketsservice"
@@ -53,8 +54,10 @@ func testDnsCommunityHead(ctx context.Context, networkId server.Id) {
 	})
 }
 
-// A Pro balance of the network, in its window now.
-func testDnsCommunityPro(ctx context.Context, networkId server.Id) {
+// A compute plan of the network, which hosts its store, and its Pro balance, in its window now.
+func testDnsCommunityPro(t testing.TB, ctx context.Context, networkId server.Id) {
+	t.Helper()
+	testingStoragePlanComputeTier(t, ctx, networkId, sidecarmodel.ComputeTierStateActive)
 	now := server.NowUtc()
 	AddTransferBalance(ctx, &TransferBalance{
 		NetworkId:             networkId,
@@ -220,7 +223,7 @@ func TestDnsCommunityEdgeRecordsAtTheZonesFirstWrite(t *testing.T) {
 }
 
 // Only Community's zones follow the verification: with Community's rules off, in a downgrade's grace (a free network
-// whose head row stands) and on a paid network with no log, before its upgrade's adoption, a verified network's zone
+// whose head row stands) and on a compute plan's network with no log, before its base 1, a verified network's zone
 // gets neither record at its first write, its refresh or a write, as on Pro and Team, where only grants set them.
 func TestDnsCommunityEdgeRecordsOnlyOnCommunity(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -234,7 +237,7 @@ func TestDnsCommunityEdgeRecordsOnlyOnCommunity(t *testing.T) {
 		}{
 			{name: "Community's rules off", community: false},
 			{name: "a downgrade's grace", community: true, head: true},
-			{name: "a paid network before its adoption", community: true, pro: true},
+			{name: "a compute plan before its base 1", community: true, pro: true},
 			{name: "a paid network with a log", community: true, head: true, pro: true},
 		} {
 			func() {
@@ -244,7 +247,7 @@ func TestDnsCommunityEdgeRecordsOnlyOnCommunity(t *testing.T) {
 					testDnsCommunityHead(ctx, networkId)
 				}
 				if c.pro {
-					testDnsCommunityPro(ctx, networkId)
+					testDnsCommunityPro(t, ctx, networkId)
 				}
 				testAddPasswordAuth(t, ctx, adminUserId, UserAuthTypeEmail, true)
 				label, err := EnsureNetworkLabel(ctx, networkId, root)
@@ -304,7 +307,7 @@ func TestDnsCommunityEdgeRecordsHourlyReconcile(t *testing.T) {
 		UpdateNetworkVerified(ctx, grace)
 		// paid with no log, verified
 		paid, paidAdmin := testVerifiedNetwork(t, ctx, now)
-		testDnsCommunityPro(ctx, paid)
+		testDnsCommunityPro(t, ctx, paid)
 		if _, err := EnsureNetworkLabel(ctx, paid, root); err != nil {
 			t.Fatal(err)
 		}
@@ -674,6 +677,7 @@ func TestDnsCommunityEdgeRecordsReadVerificationAndTierAtTheSameTime(t *testing.
 			NetRevenue:            UsdToNanoCents(5),
 			Pro:                   true,
 		})
+		testingStoragePlanComputeTier(t, ctx, networkId, sidecarmodel.ComputeTierStateActive)
 		check := func(at time.Time, wantVerified, wantCommunity bool) {
 			server.Db(ctx, func(conn server.PgConn) {
 				verified, community := dnsZoneVerificationWithQuery(ctx, conn, networkId, at)
@@ -776,8 +780,9 @@ func testCommunityRegister(t testing.TB, ctx context.Context, store *SocketStore
 
 // §21's published-names list on Community (D-TLS-16): a Community network lists each live tls/ registration under its
 // label, the system publish's and @ included, every one open, and no other namespace's; a grace lists its frozen
-// grants and its registrations both, a grant keeping its terms; Pro lists its grants alone and a paid network with no
-// log nothing, neither read from sockets, nor a Community network with no label; every page size gives each name once;
+// grants and its registrations both, a grant keeping its terms; a Pro network whose store is its own devices' lists its
+// registrations as Community does; a compute plan's network lists its grants alone and one with no log nothing, neither
+// read from sockets, nor a Community network with no label; every page size gives each name once;
 // a listing that does not read, or no live-names source, fails the page; a name goes once its lease ends; and with
 // Community's rules off the list is the grants' alone.
 func TestTlsPublishedNamesCommunityTakesLiveRegistrations(t *testing.T) {
@@ -796,7 +801,7 @@ func TestTlsPublishedNamesCommunityTakesLiveRegistrations(t *testing.T) {
 				testDnsCommunityHead(ctx, networkId)
 			}
 			if pro {
-				testDnsCommunityPro(ctx, networkId)
+				testDnsCommunityPro(t, ctx, networkId)
 			}
 			label, err := EnsureNetworkLabel(ctx, networkId, root)
 			if err != nil {
@@ -808,11 +813,14 @@ func TestTlsPublishedNamesCommunityTakesLiveRegistrations(t *testing.T) {
 		grace, graceLabel := labeled(true, false)
 		pro, proLabel := labeled(true, true)
 		paid, _ := labeled(false, true)
+		localPro, localProLabel := labeled(false, false)
+		testNetworkLogLocalPro(ctx, localPro, now.Add(-time.Hour), now.Add(30*24*time.Hour))
 		unlabeled := testDnsEdgeNetwork(ctx)
 		testCommunityRegister(t, ctx, store, community, "tls/443/shop", "tls/8443/shop", "tls/443/@", sidecar.SocketSystemPublishName, "smtp/25/mx")
 		testCommunityRegister(t, ctx, store, grace, "tls/443/blog", "tls/443/extra")
 		testCommunityRegister(t, ctx, store, pro, "tls/443/unlisted")
 		testCommunityRegister(t, ctx, store, paid, "tls/443/ghost")
+		testCommunityRegister(t, ctx, store, localPro, "tls/443/home")
 		testCommunityRegister(t, ctx, store, unlabeled, "tls/443/nowhere")
 
 		served := func(host string, label string) string {
@@ -871,6 +879,7 @@ func TestTlsPublishedNamesCommunityTakesLiveRegistrations(t *testing.T) {
 				},
 				open(grace, "extra", 443, graceLabel),
 			},
+			localPro: {open(localPro, "home", 443, localProLabel)},
 			pro: {
 				{networkId: pro, host: "api", port: 443, label: proLabel, name: served("api", proLabel), audience: protocol.AclAudience_ACL_AUDIENCE_PUBLIC},
 			},
@@ -900,14 +909,14 @@ func TestTlsPublishedNamesCommunityTakesLiveRegistrations(t *testing.T) {
 				t.Fatalf("limit %d listed\n%v\nwant\n%v", settings.Limit, got, want)
 			}
 		}
-		for _, networkId := range []server.Id{community, paid, unlabeled} {
+		for _, networkId := range []server.Id{community, localPro, paid, unlabeled} {
 			if 0 < grantsAsked[networkId] {
 				t.Errorf("the grants source was asked for %s, which has no log", networkId)
 			}
 		}
 		for _, networkId := range []server.Id{pro, paid, unlabeled} {
 			if 0 < liveAsked[networkId] {
-				t.Errorf("sockets' listing was read for %s, which is not Community", networkId)
+				t.Errorf("sockets' listing was read for %s, whose store is hosted", networkId)
 			}
 		}
 		if liveAsked[community] == 0 || liveAsked[grace] == 0 {

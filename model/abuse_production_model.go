@@ -280,7 +280,7 @@ func currentAbuseProductionSocketStore() socketsservice.SocketStore {
 
 // What a production finds URnetwork holding of one network, read once at production time (see the file header).
 type abuseProductionReach struct {
-	// Community's rules hold for the network: at api, and on its tier
+	// Community's rules hold for the network: at api, and by its plan (networkLogLocalOf)
 	community bool
 	tierKnown bool
 	// URnetwork holds the network's store: its projection, evs's repos or gkm's groups
@@ -290,7 +290,8 @@ type abuseProductionReach struct {
 }
 
 // Read the tier and hosted custody in one snapshot. The read refreshes no cache and does not reconcile the zone's
-// mail policy. A paid network keeps Pro or Team's reading while its upgrade's migration adopts the local log.
+// mail policy. A paid network whose log is its own devices', a Pro network's with no compute plan or one whose upgrade's
+// migration has not adopted it yet, reads as Community does.
 func readAbuseProductionReach(ctx context.Context, networkId server.Id, now time.Time) *abuseProductionReach {
 	settings := GetNetworkLogLocalSettings()
 	if settings.Unknown {
@@ -305,7 +306,8 @@ func readAbuseProductionReach(ctx context.Context, networkId server.Id, now time
 		server.Tx(ctx, func(tx server.PgTx) {
 			*reach = abuseProductionReach{}
 			_, entitlement := loadNetworkTierWithConn(ctx, tx, networkId)
-			reach.community = entitlement.tier == NetworkTierFree
+			reach.community = entitlement.tier == NetworkTierFree ||
+				networkLogLocalOf(entitlement.tier, loadNetworkStorageHostingWithQuery(ctx, tx, networkId))
 			reach.tierKnown = true
 			if !reach.community {
 				reach.storeHeld = true
@@ -391,14 +393,14 @@ func exportAbuseProductionSection(ctx context.Context, row *AbuseProductionRow, 
 			return unavailable("the network's hosted storage custody could not be verified")
 		}
 		if !reach.storeHeld {
-			return withState(AbuseProductionStateNoStoreHeld, "a Community network outside a downgrade's or a lapse's grace keeps its store on its own devices, so URnetwork holds none of its projection, evs or gkm objects (owner decision 816, D-ABUSE-9)")
+			return withState(AbuseProductionStateNoStoreHeld, "this network's store is on its own devices, as Community's is outside a downgrade's or a lapse's grace and Pro's is with no compute plan, so URnetwork holds none of its projection, evs or gkm objects (owner decision 816, D-ABUSE-9)")
 		}
 	case AbuseProductionCommunityNetwork:
 		if !reach.tierKnown {
 			return unavailable("the network's tier could not be verified")
 		}
 		if !reach.community {
-			return withState(AbuseProductionStateNotReached, "§21.9 reaches this row for a Community network alone")
+			return withState(AbuseProductionStateNotReached, "§21.9 reaches this row for a network whose store is on its own devices alone")
 		}
 	}
 	var records []any

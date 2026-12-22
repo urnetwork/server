@@ -29,7 +29,8 @@ package model
 // registrations as sockets sees them: while Community's rules hold at api
 // (NetworkLogLocalSettings.CommunityLocal), the walk takes, in the same id
 // order, each network with a live label or alias and no log, and a network
-// whose tier, read at the source of truth, is free lists each live
+// whose log is its own devices' (networkLogLocalOf), Community's or a Pro
+// network's with no compute plan, lists each live
 // tls/<port>/<host> its listing holds (TlsLiveNamesSource, sockets'
 // SocketStore.LiveTlsNames), the system publish's included, every one open:
 // audience public with open routes, under each name the network serves it
@@ -37,9 +38,9 @@ package model
 // it lists its frozen projection's grants and its live registrations both,
 // so the check sees every name its gates may admit there whichever way they
 // read it (question storage-plan-gates-in-grace), a grant keeping its own
-// terms where a registration names the same host, port and name. A paid
-// network with no log, before its upgrade's adoption, lists nothing, as its
-// gates admit nothing. A process with no live-names source fails the page at
+// terms where a registration names the same host, port and name. A hosted
+// plan's network before its base 1 lists nothing, as its gates admit nothing.
+// A process with no live-names source fails the page at
 // a Community network, as one with no grants source fails the list.
 
 import (
@@ -308,7 +309,7 @@ func tlsPublishedNamesOfNetwork(
 	communityTier := false
 	if community {
 		server.Db(ctx, func(conn server.PgConn) {
-			communityTier = isNetworkCommunityTierWithQuery(ctx, conn, network.networkId)
+			communityTier = isNetworkLogLocalWithQuery(ctx, conn, network.networkId)
 		})
 	}
 	if !communityTier && !includeProgramShares {
