@@ -351,7 +351,7 @@ func (self *attach14Case) narrow(t testing.TB, ctx context.Context) {
 	before := self.log(t)
 	refused := self.cli.converse(ctx, nil, "acl", "push", self.policyFile(t, "backward.json", "tcp:3000", "tcp:5173-5100"))
 	self.closing.Screens().Showed("laptop", "the refused policy", refused.output)
-	self.closing.Screens().SaysError("laptop", "the refused policy", "a port range running backward")
+	self.closing.Screens().SaysError("laptop", "the refused policy", "a port range running backward", "backward.json and push it again")
 	if refused.err == nil || !strings.Contains(refused.output, "a port range running backward") {
 		t.Fatalf("ur acl push of a range that runs backward: %v\n%s", refused.err, refused.output)
 	}
@@ -448,7 +448,7 @@ func (self *attach14Case) fillLaptop(t testing.TB, ctx context.Context) {
 	t.Helper()
 	laptop := self.laptop
 	role := laptop.peer.currentWire().bridge
-	const refusedHide, refusedLabel = "the hide set holds its limit", "that label or hide is refused"
+	const refusedHide, refusedLabel = "the hide set holds its limit of 3", "this device keeps its limit of 3 labels"
 
 	// port 5173 is in the set from step 1; a printer's name and another port fill it
 	self.run(t, ctx, "hide Office Printer._ipp._tcp", nil, "bridge", "discovery", "hide", "Office Printer._ipp._tcp")
@@ -456,7 +456,7 @@ func (self *attach14Case) fillLaptop(t testing.TB, ctx context.Context) {
 	hides := laptop.sealed(t, "discovery.json")
 	kept := self.openFlow(t, ctx, attach14KeptPort)
 	for _, more := range [][]string{{"listeners", "hide", "3000"}, {"bridge", "discovery", "hide", "8080"}} {
-		self.refuse(t, ctx, refusedHide, nil, more...)
+		self.refuse(t, ctx, refusedHide, "unhide one first", nil, more...)
 	}
 	laptop.requireSealed(t, "discovery.json", hides)
 	if ports := attach14Listed(role); !slices.Contains(ports, attach14KeptPort) {
@@ -503,7 +503,7 @@ func (self *attach14Case) fillLaptop(t testing.TB, ctx context.Context) {
 	self.run(t, ctx, "labeled    5173", label("5173", "Storybook"), "listeners", "label", "5173", "Storybook")
 	self.run(t, ctx, "labeled    4000", label("4000", "Local API"), "listeners", "label", "4000", "Local API")
 	labels := laptop.sealed(t, "labels.json")
-	self.refuse(t, ctx, refusedLabel, label("8080", "One more"), "listeners", "label", "8080", "One more")
+	self.refuse(t, ctx, refusedLabel, "clear one first", label("8080", "One more"), "listeners", "label", "8080", "One more")
 	laptop.requireSealed(t, "labels.json", labels)
 	self.closing.Effects().Refused(attach14Labels, "8080 One more")
 	// a label she already gave may change, and one is cleared, with the list full
@@ -539,7 +539,7 @@ func (self *attach14Case) fillPhone(t testing.TB, ctx context.Context) {
 		take("labels a port", listeners.Label(9000+index, "tcp", fmt.Sprintf("phone service %d", index), ""))
 	}
 	full := self.phone.sealed(t, "labels.json")
-	if err := listeners.Label(9100, "tcp", "one more", ""); err == nil || !strings.Contains(err.Error(), "refused") {
+	if err := listeners.Label(9100, "tcp", "one more", ""); err == nil || !strings.Contains(err.Error(), "its limit of 3 labels; clear one first") {
 		t.Errorf("the phone's app labels past its limit: %v", err)
 	}
 	self.phone.requireSealed(t, "labels.json", full)
@@ -548,7 +548,7 @@ func (self *attach14Case) fillPhone(t testing.TB, ctx context.Context) {
 		take("hides a port", listeners.Hide(9200+index, "tcp", true))
 	}
 	full = self.phone.sealed(t, "labels.json")
-	if err := listeners.Hide(9300, "tcp", true); err == nil || !strings.Contains(err.Error(), "refused") {
+	if err := listeners.Hide(9300, "tcp", true); err == nil || !strings.Contains(err.Error(), "its limit of 3 hides; unhide one first") {
 		t.Errorf("the phone's app hides past its limit: %v", err)
 	}
 	self.phone.requireSealed(t, "labels.json", full)
@@ -570,14 +570,14 @@ func (self *attach14Case) run(t testing.TB, ctx context.Context, want string, an
 	}
 }
 
-// Runs a command the laptop must refuse for reason.
-func (self *attach14Case) refuse(t testing.TB, ctx context.Context, reason string, answers []userFlAnswer, args ...string) {
+// Runs a command the laptop must refuse for reason, saying what makes room.
+func (self *attach14Case) refuse(t testing.TB, ctx context.Context, reason string, nextStep string, answers []userFlAnswer, args ...string) {
 	t.Helper()
 	ended := self.cli.converse(ctx, answers, args...)
 	name := "ur " + strings.Join(args, " ")
 	self.closing.Screens().Showed("laptop", name, ended.output)
-	self.closing.Screens().SaysError("laptop", name, reason)
-	if ended.err == nil || !strings.Contains(ended.output, reason) {
+	self.closing.Screens().SaysError("laptop", name, reason, nextStep)
+	if ended.err == nil || !strings.Contains(ended.output, reason) || !strings.Contains(ended.output, nextStep) {
 		t.Errorf("%s past the limit: %v\n%s", name, ended.err, ended.output)
 	}
 }
