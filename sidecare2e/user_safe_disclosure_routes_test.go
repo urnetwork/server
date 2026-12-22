@@ -46,13 +46,14 @@ func TestE2eUserSafe2CustomConnectorDisclosure(t *testing.T) {
 	})
 }
 
-func runSafetyDisclosureWorld(t *testing.T, run func(context.Context, testing.TB, *directComputeWorld)) {
+func runSafetyDisclosureWorld(t *testing.T, run func(context.Context, testing.TB, *directComputeWorld), sidecarYamlLines ...string) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+		settings.SidecarYamlLines = append(settings.SidecarYamlLines, sidecarYamlLines...)
 		configureComputeLedgerWorld(settings, "")
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer world.Close()

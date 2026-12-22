@@ -467,7 +467,10 @@ func TestE2eUserTier8(t *testing.T) {
 			t.Fatal(err)
 		}
 		deliverComputeStripeEvent(t, ctx, world.stripe, "invoice.paid")
-		danaMonths := []time.Time{moved, moved.AddDate(0, 1, 0), moved.AddDate(0, 1, 0).AddDate(0, 1, 0)}
+		danaMonths := []time.Time{moved.Truncate(time.Second)}
+		for range 2 {
+			danaMonths = append(danaMonths, danaMonths[len(danaMonths)-1].AddDate(0, 1, 0))
+		}
 		if paid := world.stripe.Invoice(invoiceId)["amount_paid"]; paid != max(int64(0), 2*mini.cents-unused) {
 			t.Fatalf("Dana's second month charged her card %v cents with %d left of her year", paid, unused-mini.cents)
 		}

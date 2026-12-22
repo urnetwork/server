@@ -181,8 +181,8 @@ type par16Host struct {
 	person  *par16Person
 	parent  string
 	events  chan *sidecar.HarnessEvent
-	// answers in place of the timed router where a bench brings its own worker
-	worker sidecar.InferRouter
+	// answers each call in place of the timed models where a bench brings its own worker
+	worker func(ctx context.Context, request *sidecar.InferRequest, open sidecar.InferOpenForTest) (<-chan *sidecar.InferEvent, error)
 
 	vaultId, writerId sidecar.Id
 	writer, reader    *sidecar.SidecarRecord
@@ -405,7 +405,7 @@ func par16Take(ctx context.Context, take time.Duration) error {
 // Gives a call to the scripted models once the turn's time has passed.
 func (self *par16Host) infer(ctx context.Context, request *sidecar.InferRequest, open sidecar.InferOpenForTest) (<-chan *sidecar.InferEvent, error) {
 	if self.worker != nil {
-		return self.worker.Infer(ctx, request)
+		return self.worker(ctx, request, open)
 	}
 	start := time.Now()
 	take := self.style.turnTime()
@@ -736,7 +736,10 @@ func (self *par16Host) run(ctx context.Context, request harnessbench.ParallelReq
 	wall := time.Since(start)
 	passed := trial.passes(workspace, answer)
 	run := agent.Run().Id()
-	agent.Close()
+	// a helper stays open for its person after the run that launched it, and a trial leaves nothing to the next
+	for _, open := range self.harness.Agents() {
+		open.Close()
+	}
 	observed, err := self.read(ctx, run)
 	if err != nil {
 		return harnessbench.CalibrationObservation{}, none, fmt.Errorf("%s on %s/%t: %w", request.Trial.TaskId, request.Setting, request.Enabled, err)

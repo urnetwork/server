@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -244,12 +245,25 @@ func TestE2eUserDue14(t *testing.T) {
 		t.Cleanup(func() { stock.report(t) })
 	}
 	executable := parDeskExecutable(t)
-	steady := measureDue14(t, due14Steady, due14Pins(string(due14Steady), sidecar.NewId().String(), due14First))
-	checkDue14Report(t, due14Steady, steady)
+	// each model's bench has a clock of its own, so the three run side by side
 	version := sidecar.NewId().String()
-	drifting := measureDue14(t, due14Drifting, due14Pins(string(due14Drifting), version, due14First))
-	checkDue14Report(t, due14Drifting, drifting)
-	settled := measureDue14(t, due14Settled, due14Pins(string(due14Drifting), version, due14Second))
+	var steady, drifting, settled *harnessbench.DeadlineReport
+	var benches sync.WaitGroup
+	benches.Go(func() {
+		steady = measureDue14(t, due14Steady, due14Pins(string(due14Steady), sidecar.NewId().String(), due14First))
+		checkDue14Report(t, due14Steady, steady)
+	})
+	benches.Go(func() {
+		drifting = measureDue14(t, due14Drifting, due14Pins(string(due14Drifting), version, due14First))
+		checkDue14Report(t, due14Drifting, drifting)
+	})
+	benches.Go(func() {
+		settled = measureDue14(t, due14Settled, due14Pins(string(due14Drifting), version, due14Second))
+	})
+	benches.Wait()
+	if t.Failed() {
+		t.FailNow()
+	}
 
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -300,7 +314,7 @@ func TestE2eUserDue14(t *testing.T) {
 		// a new release of the bench: the model no longer drifts, and the next run uses that
 		second := due14Change(t, due14Settled, due14Second, settled)
 		if row := second.HarnessSettings; row.DeadlineDriftTurns != 0 || row.DeadlineEstimatePercent <= 100 || row.DeadlineEstimatePercent >= 200 {
-			t.Fatalf("the settled model's row is %+v", row)
+			t.Fatalf("the settled model's row is %+v:\n%s", row, due14Runs(settled))
 		}
 		dana.release(ctx, t, released, second)
 		dana.catalog(ctx, t, due14Second, second)
