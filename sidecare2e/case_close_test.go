@@ -435,7 +435,12 @@ func (self *caseClose) join(settings *WorldSettings) {
 func (self *caseClose) listen(sidecarSettings *sidecart3.T3SidecarSettings) {
 	surprises := self.Surprises()
 	sidecarSettings.ErrorTee = func(name string, line string) { surprises.Error(name, line) }
+	// a case may listen to its devices' events too
+	heard := sidecarSettings.EventTee
 	sidecarSettings.EventTee = func(name string, event sidecar.SidecarEvent) {
+		if heard != nil {
+			heard(name, event)
+		}
 		surprises.Listen(name, true)
 		if self.alarms(event.Kind) {
 			surprises.Alarm(name, string(event.Kind), string(event.Reason))
