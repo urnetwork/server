@@ -933,7 +933,8 @@ type caseNetwork struct {
 	// every device the network admitted, a revoked one too
 	deviceNames map[sidecar.Id]string
 	files       []*caseRepoFile
-	// the least each meter drew beyond the files' bytes on evs, by its name: mail on mx, a mailbox's entries on evs
+	// the least each meter drew beyond the files' bytes on evs, by its name: mail on mx, a mailbox's entries on evs,
+	// which on Community count for nothing
 	draws map[string]int64
 	// a Community network: its files and its log are on a device of its own
 	community bool
@@ -1033,6 +1034,12 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 		if each.community {
 			self.keepsItsOwnStore(each.network, slices.Collect(maps.Keys(each.deviceNames)), repoIds...)
 			ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+name, name)
+			// its mail still passes the mail edges, which meter every network
+			for _, meter := range []string{sidecar.QuotaMeterMx, sidecar.QuotaMeterSmtp} {
+				if least := each.draws[meter]; 0 < least {
+					ledger.DrawsAtLeast(meter+" "+name, name, least)
+				}
+			}
 			// a device alone on its island has nobody to reach, so a relay carries nothing for it
 			if 1 < len(each.deviceNames) || each.reached {
 				ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+name, name, self.settings.RelayMostByteCount)
