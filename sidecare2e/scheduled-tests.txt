@@ -268,6 +268,8 @@ user stack hosted sidecare2e TestE2eUserFl6
 user stack default sidecare2e TestE2eUserFl7
 user stack default sidecare2e TestE2eUserFl8
 user stack hosted sidecare2e TestE2eUserFl9
+user stack default sidecare2e TestE2eUserCache16
+user stack default sidecare2e TestE2eUserCache17
 user stack default sidecare2e TestE2eUserCache18
 user stack default sidecare2e TestE2eUserCache19
 user stack default sidecare2e TestE2eUserCache20
