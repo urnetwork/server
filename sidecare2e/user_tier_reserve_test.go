@@ -29,8 +29,10 @@ import (
 // overwrote and a repo he deleted each leave the count on their own clock, and the hour after returns their credits.
 func TestE2eUserTier26(t *testing.T) {
 	requireUserSdkFixture(t)
-	closing := newTierWholeClose(t, "TIER-26", false)
 	qualification := readTierQualification(t, "TIER-26", "default", 1)
+	// after the close, whose findings withhold it
+	t.Cleanup(func() { qualification.finish(t) })
+	closing := newTierWholeClose(t, "TIER-26", false)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
 		defer cancel()
@@ -239,7 +241,6 @@ func TestE2eUserTier26(t *testing.T) {
 		})
 		closing.finish(ctx, t)
 	})
-	qualification.finish(t)
 }
 
 // TIER-27. Dana's 30 GB go through on 2 credits, but her agents spend them before the hour sets the retention aside:
@@ -478,8 +479,10 @@ func TestE2eUserTier27Wizard(t *testing.T) {
 // Cleo's upload she sees Ask your admin, and the Owner and the Billing admin are asked.
 func TestE2eUserTier28(t *testing.T) {
 	requireUserSdkFixture(t)
-	closing := newTierWholeClose(t, "TIER-28", false)
 	qualification := readTierQualification(t, "TIER-28", "default", 1)
+	// after the close, whose findings withhold it
+	t.Cleanup(func() { qualification.finish(t) })
+	closing := newTierWholeClose(t, "TIER-28", false)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
 		defer cancel()
@@ -648,16 +651,17 @@ func TestE2eUserTier28(t *testing.T) {
 		})
 		closing.finish(ctx, t)
 	})
-	qualification.finish(t)
 }
 
 // TIER-29. Dana holds 120 GB and mail-indexer's month: her phone and her terminal show both reserves and why, and a
 // 40 GB copy says once what it sets aside before anything leaves her laptop, where a 10 GB copy says nothing.
 func TestE2eUserTier29(t *testing.T) {
 	requireUserSdkFixture(t)
+	qualification := readTierQualification(t, "TIER-29", "default", 1)
+	// after the close, whose findings withhold it
+	t.Cleanup(func() { qualification.finish(t) })
 	closing := newTierWholeClose(t, "TIER-29", false)
 	git := requireTierReserveGit(t)
-	qualification := readTierQualification(t, "TIER-29", "default", 1)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
 		defer cancel()
@@ -789,5 +793,4 @@ func TestE2eUserTier29(t *testing.T) {
 		})
 		closing.finish(ctx, t)
 	})
-	qualification.finish(t)
 }
