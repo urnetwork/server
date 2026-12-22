@@ -734,6 +734,7 @@ user stack default sidecare2e TestE2eUserMerge13
 user stack default sidecare2e TestE2eUserMerge17
 user stack default sidecare2e TestE2eUserMerge14
 user stack default sidecare2e TestE2eUserMerge15
+user stack default sidecare2e TestE2eUserMerge16
 user stack hosted sidecare2e TestE2eUserSafe3
 user stack default sidecare2e TestE2eUserSafe1
 user stack default sidecare2e TestE2eUserSafe4
