@@ -71,6 +71,8 @@ type inst1World struct {
 	Settings *inst1Settings
 
 	sessions []*inst1Run
+	// What the laptop's sessions had signed beside its admission: each statement's kind and its signer.
+	statements [][2]string
 }
 
 // Runs one case on Dana's network, whose laptop is laid out as home says and runs binary as its `ur`.
@@ -284,6 +286,9 @@ func (self *inst1World) Finish(ctx context.Context, t testing.TB) {
 	record.Holds("sidecar_admit", "by first device")
 	record.Holds("sidecar_admit", "by first device")
 	record.Holds("repo_create(vault)", "by first device")
+	for _, statement := range self.statements {
+		record.Holds(statement[0], statement[1])
+	}
 	self.Closing.finish(ctx, t)
 }
 
