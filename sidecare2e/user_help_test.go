@@ -511,7 +511,7 @@ func openUserHelpClient(t testing.TB, ctx context.Context, core *sidecar.Sidecar
 }
 
 // The release's default Support client does not expose its private HTTPS
-// transport. These three app handlers forward to the enabled test Client.
+// transport. These app handlers forward to the enabled test Client.
 func openUserHelpApp(t testing.TB, ctx context.Context, core *sidecar.Sidecar, client *sidecar.SupportClient, registry *sidecar.ComputeDisclosureRegistry,
 	acks *sidecar.ComputeDisclosureAcks, check *sidecar.ComputeDisclosureCheck) *sdk.Sidecar {
 	t.Helper()
@@ -583,6 +583,46 @@ func openUserHelpApp(t testing.TB, ctx context.Context, core *sidecar.Sidecar, c
 				return nil, err
 			}
 			return client.Read(ctx, &sidecar.SupportReadArgs{Entry: request.Entry})
+		}},
+		&sidecar.DaemonMethod{Name: "support.delete", Network: true, Confirm: true, Handler: func(ctx context.Context, call *sidecar.DaemonCall) (any, error) {
+			var request struct {
+				Entry string `json:"entry"`
+			}
+			if err := json.Unmarshal(call.Params, &request); err != nil {
+				return nil, err
+			}
+			return nil, client.Delete(ctx, request.Entry)
+		}},
+		// the second act after a delete, as ur daemon answers it (cmd_support_erase.go)
+		&sidecar.DaemonMethod{Name: "support.erase", Network: true, Confirm: true, Handler: func(ctx context.Context, call *sidecar.DaemonCall) (any, error) {
+			var request struct {
+				Entry string `json:"entry"`
+			}
+			if err := json.Unmarshal(call.Params, &request); err != nil {
+				return nil, err
+			}
+			eraser, err := client.RecordEraser(core.Record)
+			if err != nil {
+				return nil, err
+			}
+			return eraser.Erase(ctx, &sidecar.SupportEraseRecordArgs{Entry: request.Entry, Confirmed: call.Confirmed})
+		}},
+		&sidecar.DaemonMethod{Name: "support.erase_progress", Network: true, Handler: func(ctx context.Context, call *sidecar.DaemonCall) (any, error) {
+			var request struct {
+				ErasureId string `json:"erasure_id"`
+			}
+			if err := json.Unmarshal(call.Params, &request); err != nil {
+				return nil, err
+			}
+			erasureId, err := sidecar.ParseId(request.ErasureId)
+			if err != nil {
+				return nil, sidecar.ErrSupportEraseUnknown
+			}
+			eraser, err := client.RecordEraser(core.Record)
+			if err != nil {
+				return nil, err
+			}
+			return eraser.Progress(ctx, erasureId)
 		}},
 	)
 	return net6SdkApp(t, ctx, core, methods)

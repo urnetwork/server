@@ -31,6 +31,7 @@ const (
 	userBot1MoveCommit    = "Move Dana's rehearsal to Tuesday"
 )
 
+// BOT-1 without a hosted store.
 type userBot1VariantJourney struct {
 	world   *userVariantWorld
 	run     *userVariantRun
@@ -244,6 +245,7 @@ func (self *userBot1VariantJourney) checkMerge(ctx context.Context, t testing.TB
 	}
 }
 
+// BOT-1 on store, with the files on Dana's NAS, and on island, where her one device holds them.
 func runUserBot1Variant(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	requireUserSdkFixture(t)

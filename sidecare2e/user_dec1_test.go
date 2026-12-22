@@ -467,10 +467,13 @@ func TestE2eUserDec1(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("deliver the new device's admission to the second phone: %v", err)
 		}
-		safetyNumber, err := home.app.Core().SafetyNumber()
-		if err != nil || safetyNumber == "" {
-			t.Fatalf("the new device shows no safety number: %v", err)
-		}
+		// the new device shows its number once it has read which network it waits for
+		safetyNumber := ""
+		userRecoveryWait(ctx, t, "the new device's safety number", func() (bool, error) {
+			var err error
+			safetyNumber, err = home.app.Core().SafetyNumber()
+			return err == nil && safetyNumber != "", err
+		})
 		dana.approve(ctx, t, "second phone", second.app, &casePersonCard{Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{safetyNumber}})
 		if _, err := home.app.Core().ConfigFollower().WaitStanding(ctx); err != nil {
 			t.Fatalf("the approved phone did not verify its network: %v", err)

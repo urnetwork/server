@@ -57,6 +57,7 @@ func TestE2eUserBot3HostedAgents(t *testing.T) {
 	testUserBotAgents(t, buildUserGatewayUr(t), false, nil)
 }
 
+// BOT-3 on hosted. reviewRecords adds the two recorded runs and the review note between them; run is nil outside a schedule.
 func testUserBotAgents(t *testing.T, executable string, reviewRecords bool, run *userBot3Qualification) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -326,6 +327,7 @@ const (
 	userBot3CheckpointCount
 )
 
+// A scheduled hosted run of BOT-3: its seed and mode, and the outages it saw.
 type userBot3Qualification struct {
 	seed        uint64
 	chaos       bool
@@ -335,6 +337,7 @@ type userBot3Qualification struct {
 	completed   bool
 }
 
+// The schedule the environment names, nil where it names none.
 func readUserBot3Qualification(t testing.TB) *userBot3Qualification {
 	t.Helper()
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
@@ -352,10 +355,12 @@ func readUserBot3Qualification(t testing.TB) *userBot3Qualification {
 	return &userBot3Qualification{seed: seed, chaos: chaos == "1"}
 }
 
+// Whether the run has its outage at checkpoint.
 func (run *userBot3Qualification) selects(checkpoint uint64) bool {
 	return run != nil && run.chaos && run.seed%userBot3CheckpointCount == checkpoint
 }
 
+// Counts from here on the starts of each hosted block and the faults of its store.
 func (run *userBot3Qualification) observe(world *World) {
 	run.blockRuns = make(map[*worldBlock]int, len(world.blocks))
 	for _, block := range world.blocks {
@@ -366,6 +371,7 @@ func (run *userBot3Qualification) observe(world *World) {
 	})
 }
 
+// Ends the journey: only evs started again, once for each outage.
 func (run *userBot3Qualification) finish(t testing.TB) {
 	t.Helper()
 	for block, before := range run.blockRuns {
@@ -399,6 +405,7 @@ func (run *userBot3Qualification) report(t testing.TB) {
 		strconv.FormatUint(run.seed, 10), run.chaos, run.cuts)
 }
 
+// The message an outage must leave as it was, and who reads it again.
 type userBot3MessageWitness struct {
 	checkpoint, reader string
 	repo, thread, id   string
@@ -501,12 +508,14 @@ func (run *userBot3Qualification) verifyRecovery(ctx context.Context, t testing.
 		want.checkpoint, want.reader)
 }
 
+// One recorded run of an agent, with what its model was sent and answered.
 type userBot3RecordedRun struct {
 	runId, agentId, writerId, noteId sidecar.Id
 	calls                            []*computetest.ScriptedCall
 	answer                           string
 }
 
+// The step that saves text as a note, linked to target unless that is empty.
 func userBot3NoteStep(text, target string) userBotFileStep {
 	args := map[string]any{"kind": "note", "text": text}
 	if target != "" {
@@ -570,6 +579,7 @@ func runUserBot3RecordedTurn(ctx context.Context, t testing.TB, core *sidecar.Si
 	return run
 }
 
+// The result of toolCallId as the model read it, without the turn's meter line.
 func userBot3ToolResult(t testing.TB, call *computetest.ScriptedCall, toolCallId string) string {
 	t.Helper()
 	if call == nil || call.Err != nil || call.Request == nil || len(call.Request.Messages) == 0 {
@@ -633,6 +643,7 @@ func checkUserBot3Review(ctx context.Context, t testing.TB, desktop, reviewer *s
 	t.Log("Dana's desktop verified both agents' signed runs and the review note linked to the exact parser result")
 }
 
+// Rebuilds the run from the signed record and finds its one note there, with its text and its links.
 func checkUserBot3RecordedRun(ctx context.Context, t testing.TB, record *sidecar.SidecarRecord, vaultId sidecar.Id,
 	run userBot3RecordedRun, text string, targets []string) {
 	t.Helper()
@@ -677,6 +688,7 @@ func checkUserBot3RecordedRun(ctx context.Context, t testing.TB, record *sidecar
 	}
 }
 
+// Decodes the JSON one of the sdk's or the CLI's reads answers.
 func readUserBotAgentsJson[T any](t testing.TB, read func() (string, error)) *T {
 	t.Helper()
 	data, err := read()
@@ -755,10 +767,12 @@ type userBotAgentDeliveryLog struct {
 	deliveries []*sidecar.AgentDelivery
 }
 
+// The one agent has a run open, so a message is delivered into it.
 func (self *userBotAgentDeliveryLog) RunOpen(name sidecar.AgentName) bool {
 	return name == self.agent
 }
 
+// Keeps one delivery.
 func (self *userBotAgentDeliveryLog) Deliver(_ context.Context, delivery *sidecar.AgentDelivery) error {
 	self.deliveries = append(self.deliveries, delivery)
 	return nil

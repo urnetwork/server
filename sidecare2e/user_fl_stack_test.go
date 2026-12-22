@@ -301,19 +301,22 @@ func userFlDevicesOf(t testing.TB, devices ...*sidecart3.T3Device) []*userFlDevi
 // offer and a task's card say where they run by it.
 func nameUserFlDevices(t testing.TB, ctx context.Context, owner *userFlDevice, names []string, devices ...*userFlDevice) {
 	t.Helper()
-	pin, err := owner.Sidecar().ConfigFollower().Client().ConfirmedWriter().SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
-		table, err := head.Names()
-		if err != nil {
-			return nil, err
-		}
-		for i, device := range devices {
-			table.Names = append(table.Names, &protocol.ConfigName{SidecarId: device.Sidecar().Identity().SidecarId.Bytes(), Name: names[i]})
-		}
-		encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(table)
-		if err != nil {
-			return nil, err
-		}
-		return head.WithFile(sidecar.ConfigHeadNamesPath, encoded)
+	writer := owner.Sidecar().ConfigFollower().Client().ConfirmedWriter()
+	pin, err := saveWorldBase(ctx, DefaultWorldSettings().RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+		return writer.SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
+			table, err := head.Names()
+			if err != nil {
+				return nil, err
+			}
+			for i, device := range devices {
+				table.Names = append(table.Names, &protocol.ConfigName{SidecarId: device.Sidecar().Identity().SidecarId.Bytes(), Name: names[i]})
+			}
+			encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(table)
+			if err != nil {
+				return nil, err
+			}
+			return head.WithFile(sidecar.ConfigHeadNamesPath, encoded)
+		})
 	})
 	if err != nil {
 		t.Fatalf("name the devices %v: %v", names, err)

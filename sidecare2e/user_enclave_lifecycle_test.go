@@ -32,7 +32,7 @@ import (
 // fixture starts ordinary household and tagged Team guests only after its
 // evidence read. Each guest follows its real admission and repo grants. A
 // different device verifies its signed writes through both stops and deletion.
-func TestE2eUserEnc1(t *testing.T) {
+func TestE2eUserEnc1ProviderLifecycle(t *testing.T) {
 	stock := readUserEnc1StockRun(t)
 	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
