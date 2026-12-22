@@ -5,6 +5,7 @@ package sidecare2e
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -334,6 +335,8 @@ type s5NativeUr struct {
 	binary string
 	dir    string
 	env    []string
+	// the release of its ur as the binary names it, which its daemon takes no hello without; "" for this tree's
+	version string
 	// where the daemon's output is kept, "" for nowhere
 	log string
 	// the addresses the daemon's local services listen on, none for 127.0.0.1
@@ -380,7 +383,7 @@ func (self *s5NativeUr) status(ctx context.Context, pin uint64) error {
 	callCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	client, err := sidecar.DialDaemon(callCtx, filepath.Join(self.dir, "ur", "s5.sock"), &sidecar.DaemonHello{
-		UrLocal: 1, Version: sidecar.Version, Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: self.dir,
+		UrLocal: 1, Version: cmp.Or(self.version, sidecar.Version), Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: self.dir,
 	})
 	if err != nil {
 		return err

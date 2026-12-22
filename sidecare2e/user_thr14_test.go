@@ -304,7 +304,11 @@ func (self *thr14Work) backlog(ctx context.Context, t testing.TB) {
 	events, _ := desk.events.read(t)
 	mark := len(events)
 	desk.urYes(ctx, t, "threads", "add", folder)
-	found := desk.thrFolderSettle(ctx, t, "the old branches", func(review *sidecar.ThreadReview) bool { return thrFolderGroup(review, "backlog") != nil })
+	// the scan files them one after another
+	found := desk.thrFolderSettle(ctx, t, "the old branches", func(review *sidecar.ThreadReview) bool {
+		group := thrFolderGroup(review, "backlog")
+		return group != nil && len(group.Rows) >= thr14BacklogCount
+	})
 	group := thrFolderGroup(found, "backlog")
 	line := fmt.Sprintf("%d found from before today", thr14BacklogCount)
 	if group.Name != line || group.Backlog != folder || len(group.Rows) != thr14BacklogCount || found.Work != thr14BacklogCount+3 {

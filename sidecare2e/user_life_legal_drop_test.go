@@ -182,10 +182,11 @@ func (self *life3Holds) expire(ctx context.Context, t testing.TB, hold *model.Le
 func TestE2eUserLife3PendingDrop(t *testing.T) {
 	requireUserSdkFixture(t)
 	run := newUserVariantRun(t, "LIFE-3", userVariantHosted)
+	closing := newCaseClose(t, "LIFE-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 		defer cancel()
-		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+		world, space := newUserSdkWorld(t, closing.join, func(settings *WorldSettings) {
 			settings.SidecarYamlLines = slices.DeleteFunc(settings.SidecarYamlLines, func(line string) bool {
 				return strings.HasPrefix(line, "  format2:")
 			})
@@ -258,7 +259,8 @@ func TestE2eUserLife3PendingDrop(t *testing.T) {
 		}
 
 		holds := newLife3Holds(t, world)
-		staff := newLife3Staff(ctx, t, world.T3().Net().Capture())
+		staff := newLife3Staff(ctx, t, sidecartest.NewPrivacyCapture())
+		lifePlantStaff(world, staff.legal, staff.engineer)
 		var hold *model.LegalHold
 		userStoreRetentionCollect(ctx, t, world, network, worker, budget, repoId, clusterId, dropId, cutoff, segments, &userStoreRetentionHold{
 			place: func(ctx context.Context) (func(context.Context) error, error) {
@@ -304,13 +306,31 @@ func TestE2eUserLife3PendingDrop(t *testing.T) {
 			t.Fatalf("the dropped version answers %d bytes and %v after the hold ended", body.Len(), err)
 		}
 		userStoreRetentionRead(ctx, t, phoneRepo, kept, ownerId)
-		if findings := staff.capture.Scan(); len(findings) != 0 {
-			for _, finding := range findings {
-				if finding.NeedleKind != "secret" {
-					t.Errorf("the staff route or a store holds what only a device may: %s", finding)
-				}
-			}
-		}
+
+		screens := closing.Screens()
+		screens.Showed("phone", "drop preview", dropped[0].path)
+		screens.Says("phone", "drop preview", dropped[0].path)
+		screens.Reads("phone", "drop", func(ctx context.Context) (string, error) {
+			return userStoreRetentionDrop(ctx, t, evs, appId, dropId, "done").State, nil
+		})
+		screens.Says("phone", "drop", "done")
+		screens.Reads("phone", "kept file", func(ctx context.Context) (string, error) {
+			var content strings.Builder
+			_, err := phoneRepo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: kept.path, Fresh: true}, &content)
+			return content.String(), err
+		})
+		screens.Says("phone", "kept file", string(kept.body))
+		closing.Plant(closing.currentCapture(), "dropped file's path", dropped[0].path)
+		closing.Plant(closing.currentCapture(), "kept file", string(kept.body[:64]))
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: owner.Follower().Client(),
+			deviceNames: map[sidecar.Id]string{ownerId: "first device", phone.app.Core().Identity().SidecarId: "phone"},
+			files:       []*caseRepoFile{{repo: phoneRepo, path: kept.path, versions: []*caseFileWrite{{"first device", 128 * 1024}}}},
+			statements: []string{
+				"sidecar_admit by first device", "repo_create by phone", "repo_grant by first device", "repo_admin by first device",
+			},
+		})
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }

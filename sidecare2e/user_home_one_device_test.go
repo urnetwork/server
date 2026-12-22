@@ -589,7 +589,10 @@ func (self *home1Laptop) arrangeClose(ctx context.Context, t testing.TB, closing
 	closing.leaveOut("the island's log is on the laptop's `ur` alone, which verified it, and the case reads the harness session back through record_query itself",
 		sidecartest.CaseCheckRecord)
 	closing.keepsItsOwnStore(world.Network, []sidecar.Id{laptop.Binding.SidecarId}, sidecar.Id(self.repoId.Bytes()), self.mailbox)
-	closing.transferLedger(world.Network).MovesNothing(sidecar.QuotaMeterEvs+" "+world.Network.Name, world.Network.Name)
+	ledger := closing.transferLedger(world.Network)
+	ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+world.Network.Name, world.Network.Name)
+	// Rosa's message came through the mail edges, which meter every network
+	ledger.DrawsAtLeast(sidecar.QuotaMeterMx+" "+world.Network.Name, world.Network.Name, int64(len(self.letter)))
 }
 
 // HOME-1's "A phone and a browser of the same account each hold an island of their own", its phone: Sam's phone and her
