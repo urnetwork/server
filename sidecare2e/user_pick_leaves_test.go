@@ -329,7 +329,15 @@ func TestE2eUserPick14(t *testing.T) {
 			if calls := world.tee.chutes.Calls(); len(calls) != index+1 {
 				t.Fatalf("after %s Chutes has %d calls", run.name, len(calls))
 			}
-			shapes = append(shapes, userPick14Broker(ingress.since(t)))
+			// a request is kept as its handler ends, which for the call itself may be a moment after the run has its answer
+			requests := []userPick14Request{}
+			userRecoveryWait(ctx, t, "the broker to have relayed "+run.name+"'s call", func() (bool, error) {
+				requests = append(requests, ingress.since(t)...)
+				return slices.ContainsFunc(requests, func(request userPick14Request) bool {
+					return request.service == worldBlockComputeLedger && strings.HasSuffix(request.path, "/v1/infer")
+				}), nil
+			})
+			shapes = append(shapes, userPick14Broker(requests))
 			named := 0
 			for _, body := range capture.Bodies(sidecartest.PrivacyClassHandler, worldBlockComputeLedger+" request body")[prepared:] {
 				request := &protocol.InferPrepareRequest{}
