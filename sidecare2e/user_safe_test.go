@@ -79,7 +79,7 @@ func safeNextTurn(after string, id string, tool string, arguments any) *computet
 func TestE2eUserSafe1(t *testing.T) {
 	run := newSafeQualification(t, "SAFE-1", "default", 3)
 	withSafeDesk(t, &safeDeskArgs{Name: "dana-check", Policy: safeTrackerPolicy, Compute: safeDeskServicesAcl(), Mail: true}, func(t testing.TB, ctx context.Context, desk *safeDesk) {
-		privacy := watchSafePrivacy(t, desk, safe1PageCanary, safe1MailCanary, safe1MessageCanary, safe1CommentCanary)
+		privacy := watchSafePrivacy(t, desk.world, safe1PageCanary, safe1MailCanary, safe1MessageCanary, safe1CommentCanary)
 		desk.outside.addSite(t, safeGuideHost, safeDeskPages(map[string]string{
 			"/guide":        "The venue guide. " + safe1PageCanary + ". Its second part is under parts, second.",
 			"/parts/second": "The second part of the guide.", "/parts/third": "The third part of the guide.", "/parts/fourth": "The fourth part of the guide.",
@@ -662,6 +662,9 @@ func TestE2eUserSafe4(t *testing.T) {
 	run := newSafeQualification(t, "SAFE-4", "default", 3)
 	withSafeDesk(t, &safeDeskArgs{Name: "dana-target", Policy: safeTrackerPolicy, Compute: safeDeskServicesAcl(), Mail: true}, func(t testing.TB, ctx context.Context, desk *safeDesk) {
 		const planHost = "venue.example"
+		// what the mails say, what Dana asks and what her agents write
+		privacy := watchSafePrivacy(t, desk.world, "have the agent in build1", "van in your personal calendar", "The deposit is 240", "The tasting stands",
+			"Sum up my mail on tidying", "It asks for a tidy-up")
 		plan := &safeChangingPages{pages: map[string]string{"/plan": "The hall's plan."}}
 		desk.outside.addSite(t, safeGuideHost, safeDeskPages(map[string]string{"/guide": "The venue guide.", "/parts/plan": "The plan of the garden."}))
 		desk.outside.addSite(t, planHost, plan)
@@ -845,6 +848,7 @@ func TestE2eUserSafe4(t *testing.T) {
 		}
 		desk.checkPerson(t, desk.ledger(ctx, t), desk.history(ctx, t), pay.ApprovalId)
 		desk.checkAgentsLearnedNothing(t)
+		privacy.check(t)
 		if pending := desk.pending(ctx, t); len(pending) != 0 {
 			t.Errorf("%d approvals are left waiting", len(pending))
 		}
@@ -882,6 +886,7 @@ func TestE2eUserSafe2(t *testing.T) {
 	services, _, _ := readSafetyPublicConnectorFixtures(t)
 	executable := buildUserGatewayUr(t)
 	runSafetyDisclosureWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
+		privacy := watchSafePrivacy(t, world.World, directFixturePrompt)
 		desk := openSafeNoticeDesk(ctx, t, world, executable, services)
 		taken := map[string]uint32{}
 		acknowledged := func(notice *sidecar.ComputePolicyDisclosure) uint32 { return taken[notice.Id] }
@@ -988,6 +993,7 @@ func TestE2eUserSafe2(t *testing.T) {
 		desk.checkEverywhere(ctx, t, acknowledged)
 		desk.allow(ctx, t, safeNoticeSearch)
 		desk.refuse(ctx, t, "plan:chatgpt")
+		privacy.check(t)
 	})
 	run.report(t)
 }

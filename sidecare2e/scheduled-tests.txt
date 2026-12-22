@@ -43,6 +43,8 @@ full stack - sidecare2e TestComputePurchaseCreditsOnce TestComputeRefundRules Te
 full stack - sidecare2e TestComputeSpendViewMatchesCharges TestComputeOperationRowWritesPerCall TestComputePrivacyOnTheLocalStack
 full stack - sidecare2e TestComputeLedgerConcurrencyWithRedisLoss TestComputeBrokerBurstAcrossRedisLoss
 full stack - sidecare2e TestE2eGatewayConcurrentSessions TestE2eAgentsConcurrentThread
+full stack - sidecare2e TestE2eUserModel1ExistingVaultOffline TestE2eUserModel1Interruptions TestE2eUserModel1SecondPhone
+full stack - sidecare2e TestE2eUserModel3Overruns TestE2eUserModel3Phone TestE2eUserModel4PastTheHold TestE2eUserModel5ProviderLeaves
 
 user stack default sidecare2e TestE2eUserDay4
 user stack default sidecare2e TestE2eUserDay2
@@ -120,6 +122,7 @@ user stack fake-engine sidecare2e TestE2eUserModel2
 user stack hosted sidecare2e TestE2eUserHome4
 user stack island sidecare2e TestE2eUserHome1
 user stack default sidecare2e TestE2eUserModel3
+user stack default sidecare2e TestE2eUserModel4
 user stack hosted sidecare2e TestE2eUserMail5
 user stack hosted sidecare2e TestE2eUserStore3 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail6
@@ -177,6 +180,12 @@ user stack default sidecare2e TestE2eUserTier20Page
 user stack default sidecare2e TestE2eUserTier19
 user stack default sidecare2e TestE2eUserTier19Team
 user stack default sidecare2e TestE2eUserTier19Local tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier5
+user stack default sidecare2e TestE2eUserCache7Messages
+user stack default sidecare2e TestE2eUserCache8Direct
+user stack default sidecare2e TestE2eUserCache9Direct
+user stack default sidecare2e TestE2eUserCache10
+user stack default sidecare2e TestE2eUserCache10Gemini
 user stack default sidecare2e TestE2eUserTier5
 user stack default sidecare2e TestE2eUserDue6
 user stack default sidecare2e TestE2eUserDue6Behind
