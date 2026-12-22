@@ -22,6 +22,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // The route a member's device asks for a cloud VM's invite on.
@@ -219,9 +220,71 @@ func TestE2eUserEnc5SignInHereAws(t *testing.T) {
 	t.Skip("not run: a second device cannot sign in to an AWS machine; EndSignIn opens a session with this device's own trust anchor, which nothing adds to the stack (sidecar/cloud_aws.go newSession, DESIGN-COMPUTE.md section 11.3)")
 }
 
-// Google Cloud's price before Create.
+// Google Cloud's price before Create: what its Billing Catalog, which each device reads with Sam's own sign-in there, says
+// the machine and its disk cost, by the month. With no sign-in there is none and Google is not asked; while the catalog
+// has no price for the disk there is none either, rather than a part of one. The machine Sam then makes shows it.
 func TestE2eUserEnc5GooglePrice(t *testing.T) {
-	t.Skip("not run: a Google Cloud plan has no price; choosing the plan's SKUs from the billing catalog is not built (sidecar/cloud_gcp.go, Plan)")
+	runUserEnc5(t, "TestE2eUserEnc5GooglePrice", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock) {
+		sam := newUserEnc5Sam(ctx, t, world, space, "sam-price", false, nil)
+		sam.stock = stock
+		laptop := sam.openLaptop(ctx, t)
+		phone := sam.openPhone(ctx, t, nil)
+		defer func() { phone.phone.close(t) }()
+		requireNoPrice := func(device *userEnc5Device, when string) {
+			t.Helper()
+			if plan := device.plan(ctx, t, userEnc5Spec(sidecar.CloudGcp)); plan.MonthlyMicros != 0 || plan.ShapeMicros != 0 || plan.DiskMicros != 0 ||
+				plan.Currency != "" || plan.PricedMillis != 0 || plan.MachineType != "n2d-standard-2" {
+				t.Errorf("Sam's %s plans a Google Cloud machine %s as %+v", device.name, when, plan)
+			}
+		}
+		skus := sidecartest.FakeGcpEnclaveSkus("n2d", userEnc5GcpRegion)
+		disk := len(skus) - 1
+
+		// the laptop signs in while Google lists no price for the disk
+		sam.gcp.SetCatalogPages(sidecartest.FakeGcpCatalogPages(skus[:disk]))
+		for _, device := range []*userEnc5Device{phone, laptop} {
+			requireNoPrice(device, "with no sign-in")
+		}
+		if calls := sam.gcp.Calls(); len(calls) != 0 {
+			t.Fatalf("a plan with no sign-in asked Google: %+v", calls)
+		}
+		laptop.signInGoogle(ctx, t)
+		requireNoPrice(laptop, "without the disk's price")
+
+		sam.gcp.SetCatalogPages(sidecartest.FakeGcpCatalogPages(skus))
+		phone.signInGoogle(ctx, t)
+		sam.outage(ctx, t, phone, laptop)
+		var picked *sdk.SidecarCloudPlan
+		for _, size := range []struct {
+			shape     string
+			machine   string
+			vcpuCount int64
+		}{
+			{shape: "cpu-4", machine: "n2d-standard-4", vcpuCount: 4},
+			{shape: "cpu-2", machine: "n2d-standard-2", vcpuCount: 2},
+		} {
+			spec := userEnc5Spec(sidecar.CloudGcp)
+			spec.Size = size.shape
+			picked = phone.plan(ctx, t, spec)
+			// a vCPU and its four GiB of memory; a plain machine pays no confidential fee
+			shape := size.vcpuCount * (sidecartest.FakeGcpCoreNanoUsd + 4*sidecartest.FakeGcpRamNanoUsd) * 730 / 1000
+			storage := sidecartest.FakeGcpDiskNanoUsd * (picked.Spec.DiskByteCount >> 30) * 730 / 1000
+			if picked.MachineType != size.machine || picked.Currency != "USD" || picked.ShapeMicros != shape || picked.DiskMicros != storage ||
+				picked.MonthlyMicros != shape+storage || storage == 0 || picked.PricedMillis == 0 {
+				t.Errorf("Google Cloud's price of a %s machine: %+v, want %d and %d micro-USD a month", size.shape, picked, shape, storage)
+			}
+		}
+		if made := sam.gcp.Resources(); len(made) != 0 {
+			t.Fatalf("pricing a machine made %v", made)
+		}
+
+		create := phone.create(ctx, t, picked.PlanId)
+		phone.approve(ctx, t, sam.boot(ctx, t, sidecar.CloudGcp, create.stack, ""))
+		if resource := create.running(ctx, t); resource.MonthlyMicros != picked.MonthlyMicros {
+			t.Errorf("the machine Sam made at %d micro-USD a month shows %d", picked.MonthlyMicros, resource.MonthlyMicros)
+		}
+		sam.requirePrivate(t, phone, laptop)
+	})
 }
 
 // A device's request for the invite a cloud VM starts with: its token, and a proof its key signed for that one request.

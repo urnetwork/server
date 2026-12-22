@@ -274,6 +274,7 @@ user stack fake-clouds sidecare2e TestE2eUserEnc5ConsoleKill
 user stack fake-clouds sidecare2e TestE2eUserEnc5SlowBoot
 user stack fake-clouds sidecare2e TestE2eUserEnc5Invite
 user stack fake-clouds sidecare2e TestE2eUserEnc5Store
+user stack fake-clouds sidecare2e TestE2eUserEnc5GooglePrice
 user stack fake-clouds sidecare2e TestE2eUserEnc6
 user stack fake-clouds sidecare2e TestE2eUserEnc6Refused
 user stack fake-clouds sidecare2e TestE2eUserEnc6Store
@@ -960,6 +961,7 @@ user stack default sidecare2e TestE2eUserScope1
 user stack default sidecare2e TestE2eUserScope2 TestE2eUserScope2EveryModel
 user stack default sidecare2e TestE2eUserScope3
 user stack default sidecare2e TestE2eUserScope4 TestE2eUserScope4OwnCloud
+user stack default sidecare2e TestE2eUserScope4GoogleSnp
 user stack default sidecare2e TestE2eUserScope5 TestE2eUserScope5Desktops
 user stack default sidecare2e TestE2eUserHimp11
 user stack default sidecare2e TestE2eUserHimp12
