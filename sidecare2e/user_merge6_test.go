@@ -39,6 +39,14 @@ var merge6GoneTables = []string{
 	"compute_terms", "compute_auto_renew", "compute_abuse_hold", "compute_direct_mismatch",
 }
 
+// What a visitor sends a site, which the edge carries sealed, and what Ana keeps in the repo the order covers, whose
+// hold keeps its sealed bytes. Neither is any service's to read.
+const (
+	merge6VisitorWords = "a visitor's order of two synthetic brass lamps"
+	merge6NotePath     = "suppliers/ana-lamp-makers.md"
+	merge6Note         = "Ana's lamp makers and what each one charges her Team."
+)
+
 // The rows of the closed account, which wait for the ledger's prune.
 var merge6KeptTables = []string{"compute_account", "compute_charge_total", "compute_charge_pruned"}
 
@@ -65,6 +73,7 @@ type merge6Team struct {
 // Two Teams on one compute ledger and one certificate world.
 type merge6World struct {
 	*computeLedgerWorld
+	closing    *caseClose
 	stack      *dnsCertsStack
 	registrars merge6Registrars
 	// the store of the holds' own objects, on the first cluster
@@ -90,6 +99,7 @@ func runMerge6(t *testing.T, name string, checkpointCount int, body func(ctx con
 		settings := defaultDnsCertsSettings()
 		settings.NetworkCount = 2
 		settings.PebbleNonceRejectPercent = 0
+		settings.TlsRequest = merge6VisitorWords
 		worldSettings := DefaultWorldSettings()
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockTlsedge}
 		closing.join(worldSettings)
@@ -102,7 +112,9 @@ func runMerge6(t *testing.T, name string, checkpointCount int, body func(ctx con
 				t.Fatal(err)
 			}
 		}
-		world := &merge6World{computeLedgerWorld: attachComputeLedgerWorld(t, stack.World), stack: stack, registrars: merge6Registrars{}}
+		world := &merge6World{
+			computeLedgerWorld: attachComputeLedgerWorld(t, stack.World), closing: closing, stack: stack, registrars: merge6Registrars{},
+		}
 		defer world.Close()
 		if err := world.Start(worldBlockComputeLedger); err != nil {
 			t.Fatalf("start compute: %v", err)
@@ -130,8 +142,12 @@ func runMerge6(t *testing.T, name string, checkpointCount int, body func(ctx con
 		world.bea = world.addTeam(ctx, t, "bea")
 		defer world.bea.site.close()
 		world.fillLedger(ctx, t)
-		world.ana.site.visit(t, ctx, stack)
-		world.bea.site.visit(t, ctx, stack)
+		closing.Plant(closing.currentCapture(), "visitor's words", merge6VisitorWords)
+		for _, team := range []*merge6Team{world.ana, world.bea} {
+			team.site.visit(t, ctx, stack)
+			// the visitor was answered with her own words, so the publishing device read them
+			closing.Screens().Showed(team.site.publisher.Device.Name, "a visitor's request", merge6VisitorWords)
+		}
 		qualification.checkpoint(t, world.World)
 
 		body(ctx, t, world, qualification)
@@ -232,13 +248,25 @@ func (self *merge6World) fillLedger(ctx context.Context, t testing.TB) {
 	}
 }
 
-// Files a preservation order for one repo of team, as staff do for a §2703(f) request that names one.
+// Files a preservation order for one repo of team, which its Owner keeps a note in, as staff do for a §2703(f) request
+// that names one.
 func (self *merge6World) holdOneRepo(ctx context.Context, t testing.TB, team *merge6Team) server.Id {
 	t.Helper()
 	repoId, err := team.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 	if err != nil {
 		t.Fatal(err)
 	}
+	device := team.Owner.Devices()[0]
+	capture := self.closing.currentCapture()
+	self.closing.Plant(capture, "held note", merge6Note)
+	self.closing.Plant(capture, "held note's path", merge6NotePath)
+	if err := worldKeysWrite(ctx, device, repoId, merge6NotePath, []byte(merge6Note)); err != nil {
+		t.Fatalf("%s's note in the repo: %v", team.Name, err)
+	}
+	if err := worldKeysRead(ctx, device, repoId, merge6NotePath, []byte(merge6Note)); err != nil {
+		t.Fatal(err)
+	}
+	self.closing.Screens().Showed(device.Name, "held note", merge6NotePath+": "+merge6Note)
 	var caseId server.Id
 	server.Tx(ctx, func(tx server.PgTx) {
 		var err error

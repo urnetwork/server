@@ -54,8 +54,8 @@ func userReviewRubric(t testing.TB) string {
 
 // One run of the task: the worker reads the same file three times, asks its
 // mentor once, and delivers. Every scripted call must be taken and no other
-// made, so a second grader could not hide.
-func runUserMentorReview(t testing.TB, ctx context.Context, stack *userBot7Stack, view *sdk.SidecarHarness, workspace, name string, reviewed bool) {
+// made, so a second grader could not hide. Answers what the app showed.
+func runUserMentorReview(t testing.TB, ctx context.Context, stack *userBot7Stack, view *sdk.SidecarHarness, workspace, name string, reviewed bool) string {
 	t.Helper()
 	target := "none"
 	if reviewed {
@@ -143,10 +143,12 @@ func runUserMentorReview(t testing.TB, ctx context.Context, stack *userBot7Stack
 	advised.Release()
 	resume.Release()
 
+	var shown strings.Builder
 	tools, cards := map[string]int{}, 0
 	for settled := false; !settled; {
 		select {
 		case line := <-events:
+			shown.WriteString(line + "\n")
 			event := &sidecar.HarnessEvent{}
 			if err := json.Unmarshal([]byte(line), event); err != nil {
 				t.Fatal(err)
@@ -234,4 +236,5 @@ func runUserMentorReview(t testing.TB, ctx context.Context, stack *userBot7Stack
 	if text := strings.Join(advice, "\n"); !strings.Contains(text, "[Mentor "+irevMentor+"]\n"+irevStuckAdvice) || !strings.Contains(text, irevAskAdvice) {
 		t.Fatalf("%s delivered without its mentor's advice", name)
 	}
+	return shown.String()
 }
