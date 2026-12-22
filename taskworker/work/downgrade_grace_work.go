@@ -86,12 +86,18 @@ func DowngradeGracePass(
 	downgradeGracePass *DowngradeGracePassArgs,
 	clientSession *session.ClientSession,
 ) (*DowngradeGracePassResult, error) {
+	return DowngradeGracePassAt(clientSession.Ctx, server.NowUtc(), downgradeGracePass)
+}
+
+// One run of the pass at now, with this process's dependencies. The task runs it at real time, and an end-to-end case at
+// its world's.
+func DowngradeGracePassAt(ctx context.Context, now time.Time, downgradeGracePass *DowngradeGracePassArgs) (*DowngradeGracePassResult, error) {
 	if !server.SidecarMg2Linked() {
 		return &DowngradeGracePassResult{}, nil
 	}
 	result, err := model.RunDowngradeGracePass(
-		clientSession.Ctx,
-		server.NowUtc(),
+		ctx,
+		now,
 		downgradeGracePass.AfterNetworkId,
 		model.DefaultDowngradeGraceSettings(),
 		downgradeGraceDeps(),
