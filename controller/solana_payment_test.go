@@ -221,8 +221,8 @@ func TestSolanaIntentQuoteIsTheServersAndDuplicatesAreLoud(t *testing.T) {
 		reference := solanaSyntheticReference("intent-quote-1")
 		solanaTestAmountSuffixes(t, 101)
 		// the quote is the price plus the reserved sub-cent suffix
-		quotedMonthlyUsd := model.SolanaMicroToUsd(model.SolanaUsdToMicro(model.Pro().PriceMonthlyUsd()) + 101)
-		quotedYearlyUsd := model.SolanaMicroToUsd(model.SolanaUsdToMicro(model.Pro().PriceYearlyUsd()) + 101)
+		quotedMonthlyUsd := model.SolanaMicroToUsd(model.SolanaUsdToMicro(5) + 101)
+		quotedYearlyUsd := model.SolanaMicroToUsd(model.SolanaUsdToMicro(40) + 101)
 
 		result, err := CreateSolanaPaymentIntent(&SolanaPaymentIntentArgs{
 			Reference: reference,
@@ -340,7 +340,7 @@ func TestSolanaWebhookGrantsExactlyThePlanQuoted(t *testing.T) {
 		balances := model.GetActiveTransferBalances(ctx, networkId)
 		connect.AssertEqual(t, len(balances), 1)
 		connect.AssertEqual(t, balances[0].Pro, true)
-		connect.AssertEqual(t, balances[0].BalanceByteCount, model.Pro().DataAmount(true))
+		connect.AssertEqual(t, balances[0].BalanceByteCount, 2*model.Tib)
 		connect.AssertEqual(t, balances[0].EndTime.Sub(balances[0].StartTime), 30*24*time.Hour+model.ProGrantGrace)
 		// the month's own balance: a MONTH plus the grace period. The
 		// year-for-everything webhook fails here.
@@ -707,7 +707,7 @@ func TestSolanaWebhookCreditsMemolessExactAmount(t *testing.T) {
 		}, userSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, intentResult.Error, nil)
-		connect.AssertEqual(t, model.SolanaUsdToMicro(intentResult.AmountUsd), model.SolanaUsdToMicro(model.Pro().PriceMonthlyUsd())+4317)
+		connect.AssertEqual(t, model.SolanaUsdToMicro(intentResult.AmountUsd), model.SolanaUsdToMicro(5)+4317)
 
 		sentAt := server.NowUtc().Add(time.Minute)
 		payment := solanaMemolessPayment("sig-memoless-webhook-1", solanaReceiverAddresses[0], intentResult.AmountUsd, sentAt)

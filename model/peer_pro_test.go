@@ -9,21 +9,21 @@ import (
 )
 
 // TestReferralBonusCount pins the referral payout cap: a referrer is paid for at
-// most pro.yml referral.max_referrals referrals (20 here), no matter how many it has.
+// most pro.yml referral.max_referrals referrals (7 here), no matter how many it has.
 func TestReferralBonusCount(t *testing.T) {
 	installSyntheticPro(t)
 
 	maxReferrals := Pro().MaxReferrals
-	connect.AssertEqual(t, maxReferrals, 20)
+	connect.AssertEqual(t, maxReferrals, 7)
 
 	connect.AssertEqual(t, ReferralBonusCount(0), 0)
 	connect.AssertEqual(t, ReferralBonusCount(1), 1)
-	connect.AssertEqual(t, ReferralBonusCount(19), 19)
-	connect.AssertEqual(t, ReferralBonusCount(20), 20)
+	connect.AssertEqual(t, ReferralBonusCount(6), 6)
+	connect.AssertEqual(t, ReferralBonusCount(7), 7)
 
 	// capped
-	connect.AssertEqual(t, ReferralBonusCount(21), 20)
-	connect.AssertEqual(t, ReferralBonusCount(1000), 20)
+	connect.AssertEqual(t, ReferralBonusCount(8), 7)
+	connect.AssertEqual(t, ReferralBonusCount(1000), 7)
 
 	// defensive
 	connect.AssertEqual(t, ReferralBonusCount(-1), 0)
