@@ -203,6 +203,10 @@ type userTeeWorldArgs struct {
 	Mail bool
 	// The region the seller claims for its model; empty for userTeeRegion.
 	Region string
+	// When the seller's own gate passed; zero for the world's start.
+	GateTime time.Time
+	// Changes the broker's settings before it starts with the seller; nil for the world's.
+	Broker func(*computeservice.ComputeEngineSettings)
 }
 
 // Count plain machines in the region the seller claims, each on a chip of its own.
@@ -631,6 +635,9 @@ func newUserTeeWorld(ctx context.Context, t testing.TB, ledger *computeLedgerWor
 	self.settings.Tunnel.OpenMaxCount = 1_000_000
 	self.settings.Collateral = computeservice.DefaultComputeCollateralSettings()
 	self.settings.Collateral.Attest = seller.evidence.AttestSettings()
+	if args.Broker != nil {
+		args.Broker(self.settings)
+	}
 	self.Block(worldBlockComputeLedger).run = self.runBroker
 	if err := self.Start(worldBlockComputeLedger); err != nil {
 		t.Fatal(err)
@@ -691,8 +698,30 @@ func (self *userTeeWorld) listSeller(ctx context.Context) {
 	}
 	providerId := computeservice.ComputeProviderIdChutes
 	gate, _ := computeservice.ComputeProviderGateOf(providerId)
+	gateTime := self.args.GateTime
+	if gateTime.IsZero() {
+		gateTime = time.Now().UTC()
+	}
 	if _, err := computeservice.NewComputeProviderStore(db, self.settings.Providers).RecordGate(ctx, providerId,
-		&computeservice.ComputeProviderGateResult{Gate: gate, Passed: true, By: "fixture operator", Evidence: "a synthetic seller"}, time.Now().UTC()); err != nil {
+		&computeservice.ComputeProviderGateResult{Gate: gate, Passed: true, By: "fixture operator", Evidence: "a synthetic seller"}, gateTime); err != nil {
+		self.t.Fatal(err)
+	}
+	region := self.args.Region
+	if region == "" {
+		region = userTeeRegion
+	}
+	self.editCatalog(ctx, func(answer *protocol.InferCatalogAnswer) {
+		for _, model := range self.seller.models() {
+			answer.Models = append(answer.Models, self.listedModel(model, region))
+		}
+	})
+}
+
+// Publishes the broker's newest catalog again, with edit made to it, as its next version.
+func (self *userTeeWorld) editCatalog(ctx context.Context, edit func(*protocol.InferCatalogAnswer)) {
+	self.t.Helper()
+	db, err := self.env.Db()
+	if err != nil {
 		self.t.Fatal(err)
 	}
 	store := computeservice.NewComputeCatalogStore(db, self.settings.Broker)
@@ -700,18 +729,12 @@ func (self *userTeeWorld) listSeller(ctx context.Context) {
 	if err != nil || len(versions) != 1 {
 		self.t.Fatalf("read the broker's catalog: %v", err)
 	}
-	region := self.args.Region
-	if region == "" {
-		region = userTeeRegion
-	}
 	version := versions[0]
 	version.Version += 1
 	version.PublishedTime = time.Now().UTC()
 	version.Answer.Version = version.Version
 	version.Answer.PublishedMs = version.PublishedTime.UnixMilli()
-	for _, model := range self.seller.models() {
-		version.Answer.Models = append(version.Answer.Models, self.listedModel(model, region))
-	}
+	edit(version.Answer)
 	if err := store.Publish(ctx, version); err != nil {
 		self.t.Fatal(err)
 	}
