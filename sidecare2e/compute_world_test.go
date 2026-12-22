@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,9 +44,29 @@ type computeLedgerWorld struct {
 	*World
 	clock    *sidecartest.FakeClock
 	env      *core.Env
+	redis    *computeLedgerRedis
 	settings *computemodel.ComputeLedgerSettings
 	origin   string
 }
+
+// The ledger tells its day by the Redis master's TIME (§16.4), which a case's clock does not move. A case that moves the
+// clock across midnight sets followsClock, and TIME then answers that clock's time; every other command is Redis's own.
+type computeLedgerRedis struct {
+	operator.Redis
+	clock        *sidecartest.FakeClock
+	followsClock atomic.Bool
+}
+
+func (self *computeLedgerRedis) RunScript(ctx context.Context, script *operator.RedisScript, keys []string, args []string) (*operator.RedisReply, error) {
+	if self.followsClock.Load() && strings.Contains(script.Source, computeLedgerRedisTime) {
+		now := self.clock.Now().UnixMicro()
+		script = &operator.RedisScript{Name: fmt.Sprintf("%s at %d", script.Name, now),
+			Source: strings.ReplaceAll(script.Source, computeLedgerRedisTime, fmt.Sprintf("{'%d', '%d'}", now/1_000_000, now%1_000_000))}
+	}
+	return self.Redis.RunScript(ctx, script, keys, args)
+}
+
+const computeLedgerRedisTime = "redis.call('TIME')"
 
 // Starts the broker through RunHost and wires the production API mounts to the
 // same database and authorization log. T3's API fixture installs its own
@@ -102,6 +124,8 @@ func attachComputeLedgerWorld(t testing.TB, world *World) *computeLedgerWorld {
 		Clock:         clock,
 		ServiceTokens: world.t3.ServiceTokens(),
 	})
+	redis := &computeLedgerRedis{Redis: apiHost.Redis, clock: clock}
+	apiHost.Redis = redis
 	env, err := core.NewProcessEnv("api", apiHost)
 	if err != nil {
 		t.Fatal(err)
@@ -128,7 +152,7 @@ func attachComputeLedgerWorld(t testing.TB, world *World) *computeLedgerWorld {
 		t.Fatal("the API process did not install its authorization cache")
 	}
 
-	self := &computeLedgerWorld{World: world, clock: clock, env: env, settings: computemodel.DefaultComputeLedgerSettings()}
+	self := &computeLedgerWorld{World: world, clock: clock, env: env, redis: redis, settings: computemodel.DefaultComputeLedgerSettings()}
 	apiOrigin := world.t3.Api().ServiceOrigin(worldBlockComputeLedger)
 	parsed, err := url.Parse(apiOrigin)
 	if err != nil {

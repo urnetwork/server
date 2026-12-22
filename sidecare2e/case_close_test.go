@@ -98,9 +98,29 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 	closeSettings.Leftovers.RootDirectories = []string{os.TempDir()}
 	// a test container runs nothing else as this user, and a device test's daemon may have left its parent
 	closeSettings.Leftovers.CountOrphans = os.Getenv("UR_S12_PUBLIC_SDK") == "1"
-	closeSettings.Leftovers.SharedGoroutines = append(closeSettings.Leftovers.SharedGoroutines, &sidecartest.CaseSharedGoroutine{
-		Frame: "server/model/client_close_model.go", Reason: "the workers a process starts at its first client removal, which wait for the next",
-	})
+	// Each is started once a process, by whichever case needs it first, and never ends.
+	closeSettings.Leftovers.SharedGoroutines = append(closeSettings.Leftovers.SharedGoroutines,
+		&sidecartest.CaseSharedGoroutine{
+			Frame: "server/model/client_close_model.go", Rest: "chan receive",
+			Reason: "the workers a process starts at its first client removal, which wait for the next",
+		},
+		&sidecartest.CaseSharedGoroutine{
+			Frame: "server/model.startConnectDayWriteWorkers", Rest: "chan receive",
+			Reason: "the workers a process starts at its first connection, which write each network's day",
+		},
+		&sidecartest.CaseSharedGoroutine{
+			Frame: "server/model.enqueueFindProviders2Sample", Rest: "chan receive",
+			Reason: "the worker a process starts at its first provider search, which writes the samples",
+		},
+		&sidecartest.CaseSharedGoroutine{
+			Frame: "server/connect.(*providerLivenessLeaseWriter).run", Rest: "select",
+			Reason: "the writer a process starts at its first provider, on a context of its own",
+		},
+		&sidecartest.CaseSharedGoroutine{
+			Frame: "connect.poolStats", Rest: "chan receive",
+			Reason: "the loop the message pools start when a process first uses them",
+		},
+	)
 	return &caseCloseSettings{
 		Close:   closeSettings,
 		Privacy: sidecartest.DefaultCasePrivacySettings(),

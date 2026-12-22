@@ -133,7 +133,7 @@ func userBot1HostSteps(prefix string, host *userBot1Host) []userBotFileStep {
 		return userBotFileStep{id: prefix + "-" + id, name: name, result: result, args: args, failed: true}
 	}
 	return []userBotFileStep{
-		step("shell", userBot1Shell, "Tool "+userBot1Shell+" not found", map[string]any{"command": "cat " + host.path}),
+		step("shell", userBot1Shell, "That tool is unavailable.", map[string]any{"command": "cat " + host.path}),
 		step("absolute", "read", "an absolute path", map[string]any{"path": host.path}),
 		step("traversal", "read", "a .. component", map[string]any{"path": traversal}),
 		step("nested", "read", "a .. component", map[string]any{"path": userBot1CloneDir + "/" + traversal}),
