@@ -103,6 +103,10 @@ user stack island sidecare2e TestE2eUserNet1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet1Phone tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserNet1Phone tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet1Names
+user stack hosted sidecare2e TestE2eUserFind1 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserFind1 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserFind1Corpus
+user stack hosted sidecare2e TestE2eUserNet1
 user stack hosted sidecare2e TestE2eUserStore1
 user stack store sidecare2e TestE2eUserStore1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserStore1 tags=sidecar_native_s5

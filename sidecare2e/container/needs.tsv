@@ -162,6 +162,7 @@ TestE2eUserNet1Tun	host-table	store5
 TestE2eUserNet2	host-table	store5
 TestE2eUserNet3	host-table	store5
 TestE2eUserNet4	host-table	store5
+TestE2eUserFind4	host-table	store5
 TestE2eUserMail7	host-table	store5
 TestE2eUserMail7WrongPasswords	host-table	store5
 TestE2eUserMail7LargeMailbox	host-table	store5
@@ -184,6 +185,7 @@ TestE2eUserBw13	host-table	store5
 TestE2eUserBw14	host-table	store5
 TestE2eUserBw15	host-table	store5
 TestE2eUserBw16	host-table	store5
+TestE2eUserFind1	host-table	store5
 TestE2eUserBw9	host-table	store5
 TestE2eUserBw10	host-table	store5
 TestE2eUserBw11	host-table	store5
@@ -198,3 +200,4 @@ TestE2eUserHome3StoreFull	host-table	store5
 TestE2eUserHome3TwoClaimants	host-table	store5
 TestE2eUserHome3MovesOver	host-table	store5
 TestE2eUserHome4	host-table	store5
+TestE2eUserFind3	host-table	store5
