@@ -43,6 +43,10 @@ const (
 // Dana's agent clones a repo, edits it, commits and pushes, from the phone and from the terminal, where the push meets
 // her own newer commit. It is refused a shell and every host path. Each device reopens the other run's signed record.
 func TestE2eUserBot1(t *testing.T) {
+	if variant := os.Getenv("SIDECAR_E2E_VARIANT"); variant == userVariantStore || variant == userVariantIsland {
+		runUserBot1Variant(t, newUserVariantRun(t, "BOT-1", userVariantStore, userVariantIsland))
+		return
+	}
 	stock := readUserBotFileStockRun(t)
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
