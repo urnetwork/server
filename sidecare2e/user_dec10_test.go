@@ -338,7 +338,11 @@ func TestE2eUserDec10(t *testing.T) {
 		qualification.at(t, ctx, plans, 1, phone)
 		requireUserDec10LocalOffer(t, ctx, plans, app, phone)
 
-		// The phone goes off. The page holds its own sealed copy of the login made there, and renews it by itself.
+		// The phone goes off, once its run is in the record Dana's other devices read. The page holds its own sealed copy of
+		// the login made there, and renews it by itself.
+		if calls := phone.modelCalls(t, ctx, dana.vault); len(calls) == 0 {
+			t.Error("the phone's run left no model call in Dana's record")
+		}
 		phone.T3Device.Close()
 		requireUserDec10Answers(t, ctx, plans, "with the phone off", sidecar.PlanIdChatGpt, browser)
 		plans.lapsed(func() {
