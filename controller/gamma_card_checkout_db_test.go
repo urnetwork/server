@@ -7,6 +7,7 @@ package controller
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ func cardPlanTestNetwork(t testing.TB, ctx context.Context, name string) (server
 	networkId := server.NewId()
 	userId := server.NewId()
 	model.Testing_CreateNetwork(ctx, networkId, name+"-"+networkId.String(), userId)
-	connect.AssertEqual(t, model.CreateStripeCustomerForNetwork(ctx, networkId, winbackStripeTestCustomerId), nil)
+	connect.AssertEqual(t, model.CreateStripeCustomerForNetwork(ctx, networkId, "cus_"+networkId.String()), nil)
 	return networkId, session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: userId})
 }
 
@@ -59,8 +60,12 @@ func gammaCardTestSheet(t testing.TB, clientSession *session.ClientSession) *Str
 }
 
 func gammaCardTestCheckout(t testing.TB, clientSession *session.ClientSession) *StripeCreateCheckoutSessionResult {
+	return gammaCardTestCheckoutOf(t, clientSession, StripeItemProMonthly)
+}
+
+func gammaCardTestCheckoutOf(t testing.TB, clientSession *session.ClientSession, itemId string) *StripeCreateCheckoutSessionResult {
 	result, err := StripeCreateCheckoutSession(&StripeCreateCheckoutSessionArgs{
-		ItemId:               StripeItemProMonthly,
+		ItemId:               itemId,
 		StorefrontCountry:    "US",
 		UiMode:               StripeUiModeEmbedded,
 		RedirectOnCompletion: "never",
@@ -70,9 +75,11 @@ func gammaCardTestCheckout(t testing.TB, clientSession *session.ClientSession) *
 }
 
 // A card plan is sold beside any plan that isn't a card plan, renewing or not,
-// by the payment sheet and by web Checkout, at the usual price and with the usual
-// free trial: the customer pays as always (owner, 2026-12-22). Before, a store's
-// plan and a renewing Gamma plan refused it.
+// by the payment sheet and by web Checkout, at the usual price: the customer pays
+// as always (owner, 2026-12-22), and at once. Beside paid days a yearly plan has
+// no free trial, which would run at the same time as them and give nothing; the
+// prices say so before the purchase. Before, a store's plan and a renewing Gamma
+// plan refused it.
 func TestCardPlanIsSoldBesideAnyOtherPlan(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -96,7 +103,7 @@ func TestCardPlanIsSoldBesideAnyOtherPlan(t *testing.T) {
 				var networkId server.Id
 				networkId, clientSession = cardPlanTestNetwork(t, ctx, "cardbeside")
 				if market != "" {
-					runningPlanWindow(t, ctx, networkId, market, now.Add(-24*time.Hour), now.Add(20*24*time.Hour), manualPaymentGracePeriod, model.UsdToNanoCents(5))
+					runningPlanWindow(t, ctx, networkId, market, now.Add(-10*24*time.Hour), now.Add(20*24*time.Hour), manualPaymentGracePeriod, model.UsdToNanoCents(5))
 				}
 			}
 
@@ -109,16 +116,42 @@ func TestCardPlanIsSoldBesideAnyOtherPlan(t *testing.T) {
 				t.Fatalf("checkout beside %q was refused: %+v (unexpected stripe calls %v)", market, checkout.Error, stripeEnv.unexpected)
 			}
 			connect.AssertEqual(t, len(stripeEnv.subscriptionForms), i+1)
-			connect.AssertEqual(t, len(stripeEnv.checkoutForms), i+1)
-			// the same purchase as with no other plan
+			trialDays := StripeSubscriptionTrialDays
+			if market != "" {
+				trialDays = 0
+			}
+			prices, err := StripePrices("US", clientSession)
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, prices.Error, (*OnboardingError)(nil))
+			connect.AssertEqual(t, prices.YearlyTrialDays, trialDays)
+			connect.AssertEqual(t, sheet.TrialDays, trialDays)
+			trialForm := ""
+			if 0 < trialDays {
+				trialForm = strconv.Itoa(trialDays)
+			}
+			connect.AssertEqual(t, stripeEnv.lastSubscriptionForm().Get("trial_period_days"), trialForm)
+			// otherwise the same purchase as with no other plan
 			for name, values := range stripeEnv.subscriptionForms[0] {
-				if !strings.HasPrefix(name, "metadata[") && !slices.Equal(stripeEnv.lastSubscriptionForm()[name], values) {
+				if !strings.HasPrefix(name, "metadata[") && !strings.HasPrefix(name, "trial_") && !slices.Equal(stripeEnv.lastSubscriptionForm()[name], values) {
 					t.Fatalf("beside %q the sheet's %s is %v, want %v", market, name, stripeEnv.lastSubscriptionForm()[name], values)
 				}
 			}
 			connect.AssertEqual(t, stripeEnv.lastCheckoutForm().Get("line_items[0][price]"), "price_standard_monthly")
 			connect.AssertEqual(t, stripeEnv.lastCheckoutForm().Get("subscription_data[trial_end]"), "")
+			connect.AssertEqual(t, stripeEnv.lastCheckoutForm().Get("subscription_data[trial_period_days]"), "")
+
+			if i < 2 {
+				// the yearly plan by Checkout, for two of them: an address's card
+				// purchases have a daily limit
+				yearly := gammaCardTestCheckoutOf(t, clientSession, StripeItemProYearly)
+				if yearly.Error != nil {
+					t.Fatalf("the yearly checkout beside %q was refused: %+v (unexpected stripe calls %v)", market, yearly.Error, stripeEnv.unexpected)
+				}
+				connect.AssertEqual(t, stripeEnv.lastCheckoutForm().Get("line_items[0][price]"), "price_standard_yearly")
+				connect.AssertEqual(t, stripeEnv.lastCheckoutForm().Get("subscription_data[trial_period_days]"), trialForm)
+			}
 		}
+		connect.AssertEqual(t, len(stripeEnv.checkoutForms), 9)
 	})
 }
 

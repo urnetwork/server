@@ -540,3 +540,65 @@ func TestPaymentReconcileSolanaVerifiesOnlyTheLinkWindow(t *testing.T) {
 		}
 	})
 }
+
+// A plan bought while paid days are still running starts after them, and its
+// payment is still unlinked by its own time: unlink_after past the credit, or
+// once final when the client showed the refund code. The waiting term, its
+// window and the plan before it stay.
+func TestSolanaPaymentUnlinkPlanThatWaits(t *testing.T) {
+	skipWithoutProYml(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		cryptoTestResetLimiters()
+
+		// buy pays for a second year while the first one runs
+		buy := func(name string, showsRefundCode bool) (networkId server.Id, clientSession *session.ClientSession, reference string) {
+			networkId, _, clientSession = cryptoDbTestNetwork(t, ctx, name)
+			for _, term := range []string{"first", "second"} {
+				reference = solanaSyntheticReference("unlink-" + name + "-" + term)
+				quote, err := CreateSolanaPaymentIntent(&SolanaPaymentIntentArgs{
+					Reference:       reference,
+					Plan:            model.SolanaPlanYearly,
+					ShowsRefundCode: showsRefundCode,
+				}, clientSession)
+				connect.AssertEqual(t, err, nil)
+				connect.AssertEqual(t, quote.Error, (*SolanaPaymentIntentError)(nil))
+				webhook, err := HeliusWebhook(
+					[]*SolanaTransaction{solanaTestPayment(reference, "sig-"+reference, quote.AmountUsd)},
+					session.Testing_CreateClientSession(ctx, nil),
+				)
+				connect.AssertEqual(t, err, nil)
+				connect.AssertEqual(t, webhook.Message, "Processed 1 matching payments")
+			}
+			connect.AssertEqual(t, solanaTestTermWaits(ctx, networkId, reference), true)
+			return
+		}
+		linked := func(reference string) bool {
+			_, _, ok := model.GetSolanaPaymentIntentCompletion(ctx, reference)
+			return ok
+		}
+
+		// no refund code shown, paid 29 and 31 days ago
+		keptNetworkId, clientSession, keptReference := buy("waitkept", false)
+		solanaTestShiftCredits(ctx, keptNetworkId, 29*solanaUnlinkTestDay)
+		oldNetworkId, _, oldReference := buy("waitold", false)
+		solanaTestShiftCredits(ctx, oldNetworkId, 31*solanaUnlinkTestDay)
+		// the refund code was shown: one payment is just made, one is final
+		freshNetworkId, _, freshReference := buy("waitfresh", true)
+		finalNetworkId, _, finalReference := buy("waitfinal", true)
+		solanaTestShiftCredits(ctx, finalNetworkId, 2*time.Hour)
+
+		result, err := RunCryptoPaymentUnlink(clientSession)
+		connect.AssertEqual(t, err, nil)
+		// both payments of the old and of the final network
+		connect.AssertEqual(t, result.SolanaUnlinked, 4)
+		connect.AssertEqual(t, linked(keptReference), true)
+		connect.AssertEqual(t, linked(oldReference), false)
+		connect.AssertEqual(t, linked(freshReference), true)
+		connect.AssertEqual(t, linked(finalReference), false)
+		for _, networkId := range []server.Id{keptNetworkId, oldNetworkId, freshNetworkId, finalNetworkId} {
+			connect.AssertEqual(t, cryptoDbRenewals(t, ctx, networkId, model.SubscriptionMarketSolana).count, 2)
+			connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
+		}
+	})
+}

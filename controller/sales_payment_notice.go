@@ -669,7 +669,7 @@ func playSalesRenewalOrder(sub *PlaySubscription) bool {
 // trial. Every free trial sold is 14 days. A free period of this length or
 // more, should one be sold, posts its start as a trial only when Play names
 // the phase, and its first charge as a renewal.
-const playShortestPaidPeriod = 27 * 24 * time.Hour
+const playShortestPaidPeriod = model.PlayShortestPaidPeriod
 
 // Play's shortest free trial is three days. A first window shorter than this
 // (a license tester's minutes, or a window ended early) is not a trial.
