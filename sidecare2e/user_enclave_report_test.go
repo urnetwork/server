@@ -30,7 +30,7 @@ const (
 
 // A hosted worker representative takes a person's signed request, runs a
 // fixed local fixture suite, and reports through the native Harness and EVS.
-func TestE2eUserEnc2(t *testing.T) {
+func TestE2eUserEnc2HostedReport(t *testing.T) {
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t)

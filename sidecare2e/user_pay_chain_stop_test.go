@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -75,14 +76,22 @@ func requireUserPayStopped(ctx context.Context, t testing.TB, stop *computeservi
 	}
 }
 
-// Sign only the local incident challenge. The fixture generates both
-// operators' keys in memory and passes only public keys to the parser.
-func clearUserPayIncident(ctx context.Context, t testing.TB, stop *computeservice.ComputeChainStop, incident *computemodel.ComputeChainStopState) (*computeservice.ComputeChainOperators, *computeservice.ComputeChainClear) {
+// The operators who may clear a stop, their keys generated in memory. Only their public keys reach the roster.
+type userPayOperators struct {
+	t     testing.TB
+	names []string
+	keys  map[string]*userPayOperatorKeys
+}
+
+type userPayOperatorKeys struct {
+	ssh   ssh.Signer
+	mldsa *mldsa.PrivateKey
+}
+
+func newUserPayOperators(t testing.TB, names ...string) *userPayOperators {
 	t.Helper()
-	var file strings.Builder
-	file.WriteString("operators:\n")
-	var proofs []*computeservice.ComputeChainClear
-	for _, by := range []string{"operator-one", "operator-two"} {
+	self := &userPayOperators{t: t, names: names, keys: map[string]*userPayOperatorKeys{}}
+	for _, name := range names {
 		private, err := rsa.GenerateKey(rand.Reader, 4096)
 		if err != nil {
 			t.Fatal(err)
@@ -95,24 +104,60 @@ func clearUserPayIncident(ctx context.Context, t testing.TB, stop *computeservic
 		if err != nil {
 			t.Fatal(err)
 		}
-		format := base64.StdEncoding
-		public := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey())))
-		fmt.Fprintf(&file, "  %s:\n    rsa: %q\n    mldsa: %q\n", by, public, "ml-dsa-87 "+format.EncodeToString(postQuantum.PublicKey().Bytes()))
-		proof := &computeservice.ComputeChainClear{By: by, Env: "private-pay", IncidentId: incident.IncidentId, Signed: *incident.SetTime}
-		proof.SshSignature, err = sidecar.ComputeSshsigSign(rand.Reader, signer, "ur-release", proof.Message())
-		if err != nil {
-			t.Fatal(err)
-		}
-		signature, err := postQuantum.Sign(nil, proof.Message(), &mldsa.Options{Context: "ur-release"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		proof.MldsaSignature = []byte("ml-dsa-87 ur-release " + format.EncodeToString(signature) + "\n")
-		proofs = append(proofs, proof)
+		self.keys[name] = &userPayOperatorKeys{ssh: signer, mldsa: postQuantum}
 	}
-	keys, err := computeservice.ParseComputeChainOperators([]byte(file.String()))
+	return self
+}
+
+// One operator's line in compute_chain_stop.yml, by the keys of holder.
+func (self *userPayOperators) line(name, holder string) string {
+	keys := self.keys[holder]
+	public := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(keys.ssh.PublicKey())))
+	return fmt.Sprintf("  %s:\n    rsa: %q\n    mldsa: %q\n", name, public, "ml-dsa-87 "+base64.StdEncoding.EncodeToString(keys.mldsa.PublicKey().Bytes()))
+}
+
+// The parsed compute_chain_stop.yml, whose approvals last window, or its default of 24 hours for none.
+func (self *userPayOperators) roster(window string) *computeservice.ComputeChainOperators {
+	self.t.Helper()
+	file := "operators:\n"
+	if window != "" {
+		file = "clear_window: " + window + "\n" + file
+	}
+	for _, name := range self.names {
+		file += self.line(name, name)
+	}
+	roster, err := computeservice.ParseComputeChainOperators([]byte(file))
 	if err != nil {
-		t.Fatal(err)
+		self.t.Fatal(err)
+	}
+	return roster
+}
+
+// One operator's approval of incident's clear, made at signed: both signatures of the challenge status prints.
+func (self *userPayOperators) sign(by, incidentId string, signed time.Time) *computeservice.ComputeChainClear {
+	self.t.Helper()
+	keys := self.keys[by]
+	proof := &computeservice.ComputeChainClear{By: by, Env: "private-pay", IncidentId: incidentId, Signed: signed}
+	var err error
+	if proof.SshSignature, err = sidecar.ComputeSshsigSign(rand.Reader, keys.ssh, "ur-release", proof.Message()); err != nil {
+		self.t.Fatal(err)
+	}
+	signature, err := keys.mldsa.Sign(nil, proof.Message(), &mldsa.Options{Context: "ur-release"})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	proof.MldsaSignature = []byte("ml-dsa-87 ur-release " + base64.StdEncoding.EncodeToString(signature) + "\n")
+	return proof
+}
+
+// Two operators clear incident with keys of their own, and one of them cannot do it alone.
+func clearUserPayIncident(ctx context.Context, t testing.TB, stop *computeservice.ComputeChainStop, incident *computemodel.ComputeChainStopState) (*computeservice.ComputeChainOperators, *computeservice.ComputeChainClear) {
+	t.Helper()
+	operators := newUserPayOperators(t, "operator-one", "operator-two")
+	keys := operators.roster("")
+	var proofs []*computeservice.ComputeChainClear
+	for _, by := range operators.names {
+		proofs = append(proofs, operators.sign(by, incident.IncidentId, *incident.SetTime))
 	}
 	first, err := stop.Clear(ctx, keys, proofs[0])
 	if err != nil || first == nil || first.Revision != incident.Revision || first.FirstBy != proofs[0].By {

@@ -396,7 +396,8 @@ func (self *userBot10Night) testNight(ctx context.Context, t testing.TB) {
 		fallen.told(switched, &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{
 			self.edit(t, "fix-round", "round.go", fmt.Sprintf("return -%d", userBot10Answers/2), "return 5 * ((n + 2) / 5)")}}),
 		fallen.after("fix-round", &computetest.ScriptedTurn{Text: []string{"Round goes to the nearest five. All tests pass."}}))...)
-	programId := self.schedule(ctx, t, name, cheap, careful)
+	programId := self.schedule(ctx, t, "Mends what the day broke", sidecar.HarnessAgentSpec{Name: name, Model: cheap, Fallback: careful,
+		Instructions: "Make the tests pass.", Tools: []string{"bash", "edit", "read", "write"}})
 
 	started := night.feed.await(t, "the night's run to start", func(events []*sidecar.HarnessEvent) bool { return 0 < len(events) })
 	night.id = started[0].Agent
@@ -436,9 +437,9 @@ func (self *userBot10Night) testNight(ctx context.Context, t testing.TB) {
 	})
 }
 
-// Has Dana keep a program that tends the tests at night, with the model it falls back on, schedule it on her enclave,
-// and approve that on her phone, whose card names both models.
-func (self *userBot10Night) schedule(ctx context.Context, t testing.TB, name, model, fallback string) sidecar.Id {
+// Has Dana keep a program whose one agent runs at night as spec says, schedule it on her enclave, and approve that on her
+// phone, whose card names the model and the one it falls back on.
+func (self *userBot10Night) schedule(ctx context.Context, t testing.TB, description string, spec sidecar.HarnessAgentSpec) sidecar.Id {
 	t.Helper()
 	desk := self.desk
 	core := desk.build.core
@@ -454,12 +455,9 @@ func (self *userBot10Night) schedule(ctx context.Context, t testing.TB, name, mo
 	}
 	t.Cleanup(remove)
 
-	tools := []string{"bash", "edit", "read", "write"}
-	program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: name, Description: "Mends what the day broke",
-		Entry: name, Trusted: true, Favorite: true, Agents: []sidecar.ProgramAgent{{Role: "Mender", Spec: sidecar.HarnessAgentSpec{
-			Name: name, Profile: sidecar.HarnessProfileEnclave, Model: model, Fallback: fallback, Instructions: "Make the tests pass.", Tools: tools,
-			Reviewer: &sidecar.HarnessReviewer{Model: "auto"}, SingleAttempt: true,
-		}}}}
+	spec.Profile, spec.Reviewer, spec.SingleAttempt = sidecar.HarnessProfileEnclave, &sidecar.HarnessReviewer{Model: "auto"}, true
+	program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: spec.Name, Description: description,
+		Entry: spec.Name, Trusted: true, Favorite: true, Agents: []sidecar.ProgramAgent{{Role: "Tender", Spec: spec}}}
 	store, err := core.ProgramStore()
 	if err != nil {
 		t.Fatalf("open the enclave's programs: %v", err)
@@ -478,7 +476,7 @@ func (self *userBot10Night) schedule(ctx context.Context, t testing.TB, name, mo
 	target := time.Now().UTC().Add(90 * time.Second).Truncate(time.Minute)
 	review, err := sheet.Review(ctx, program.Id, &sidecar.ProgramPageScheduleRequest{
 		Trigger: "once " + target.Format("2006-01-02 15:04"), Zone: "UTC", Runner: core.Identity().SidecarId.String(), RunnerName: "Dana's enclave",
-		Scope: &sidecar.ProgramStandingScope{}, Tools: tools, RunBudgetNanoUsd: 1_000_000, MonthBudgetNanoUsd: 10_000_000, PauseLimitMinutes: &pause,
+		Scope: &sidecar.ProgramStandingScope{}, Tools: spec.Tools, RunBudgetNanoUsd: 1_000_000, MonthBudgetNanoUsd: 10_000_000, PauseLimitMinutes: &pause,
 	})
 	if err != nil {
 		t.Fatalf("review the schedule: %v", err)
@@ -492,7 +490,7 @@ func (self *userBot10Night) schedule(ctx context.Context, t testing.TB, name, mo
 	}
 	approvals := self.phone.app.GetApprovals()
 	item := awaitUserRecordApprovalItem(ctx, t, approvals, *pending.ApprovalId)
-	if !strings.Contains(item.Text, model) || !strings.Contains(item.Text, "moves to model "+fallback) {
+	if !strings.Contains(item.Text, spec.Model) || spec.Fallback != "" && !strings.Contains(item.Text, "moves to model "+spec.Fallback) {
 		t.Fatalf("the phone's card does not name the model and its fallback: %s", item.Text)
 	}
 	s12SdkResult(ctx, t, "approve the schedule on Dana's phone", func(callback sdk.SidecarResultCallback) {

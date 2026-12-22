@@ -193,7 +193,7 @@ func TestE2eUserTee10(t *testing.T) {
 // there her device reads the VM's report itself, refuses it by name, deletes the VM and admits nothing.
 func TestE2eUserTee10OwnCloudEnclave(t *testing.T) {
 	const stateCount = 8
-	qualification := readUserTeeQualification(t, 10)
+	qualification := readUserTeeQualification(t, "TEE-10")
 	restartAt := -1
 	if qualification != nil {
 		if qualification.chaos {

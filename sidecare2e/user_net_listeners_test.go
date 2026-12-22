@@ -883,8 +883,15 @@ func (self *net6Rpc) Close() {}
 
 func registerNet6Rpc(t testing.TB, ctx context.Context, device *itBridgeDevice, handle sidecar.SubprotocolHandler) *sidecar.Subprotocol {
 	t.Helper()
+	return registerNet6RpcOn(t, ctx, device.t3.Sidecar(), handle)
+}
+
+// registerNet6Rpc on a running sidecar of any world, whose dispatcher a case then opens streams or calls with. A nil
+// handle answers nothing.
+func registerNet6RpcOn(t testing.TB, ctx context.Context, core *sidecar.Sidecar, handle sidecar.SubprotocolHandler) *sidecar.Subprotocol {
+	t.Helper()
 	rpc := &net6Rpc{handle: handle, dispatcher: make(chan *sidecar.Subprotocol, 1)}
-	remove, err := device.t3.Sidecar().AddComponent(rpc)
+	remove, err := core.AddComponent(rpc)
 	if err != nil {
 		t.Fatal(err)
 	}
