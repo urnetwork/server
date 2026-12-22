@@ -66,6 +66,7 @@ func TestE2eUserBot2ChildLoop(t *testing.T) {
 			t.Fatal(err)
 		}
 		harness.SetHost(userBotFileWorkspace(t.TempDir()))
+		turnOffUserBotReview(ctx, t, core)
 		var lead sidecar.HarnessAgent
 		pair := &userBot2Pair{ScriptedModel: model, lead: newUserBot3Talker(t, ""), child: newUserBot3Talker(t, userBot2LoopLead),
 			leadId: func() sidecar.Id { return lead.Id() }}

@@ -53,7 +53,7 @@ func newUserBot3Talker(t testing.TB, peer string) *userBot3Talker {
 	return &userBot3Talker{ScriptedModel: newUserBotFileModel(t, nil), peer: peer}
 }
 
-// The texts of the person's side the model read last at each turn, in order.
+// The texts of the person's side the model has read, in order.
 func (self *userBot3Talker) texts() []string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -68,22 +68,33 @@ func (self *userBot3Talker) sentCount() int {
 
 // Scripts the turns one call begins, then plays the first.
 func (self *userBot3Talker) Generate(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
-	if messages := call.Request.Messages; 0 < len(messages) && messages[len(messages)-1].Role == sidecar.InferRoleUser {
-		if err := self.script(messages[len(messages)-1].Text()); err != nil {
+	// a message and a child's answer can arrive between the same two turns
+	fresh := []string{}
+	for _, message := range slices.Backward(call.Request.Messages) {
+		if message.Role != sidecar.InferRoleUser {
+			break
+		}
+		fresh = append(fresh, message.Text())
+	}
+	if 0 < len(fresh) {
+		slices.Reverse(fresh)
+		if err := self.script(fresh); err != nil {
 			return err
 		}
 	}
 	return self.ScriptedModel.Generate(ctx, call, emit)
 }
 
-func (self *userBot3Talker) script(text string) error {
+func (self *userBot3Talker) script(fresh []string) error {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	self.heard = append(self.heard, text)
+	self.heard = append(self.heard, fresh...)
+	// the scripted model matches a call by its last message
+	text, all := fresh[len(fresh)-1], strings.Join(fresh, "\n")
 	args := map[string]any{}
-	if header := userBot3InboxHeader.FindStringSubmatch(text); header != nil {
+	if header := userBot3InboxHeader.FindStringSubmatch(all); header != nil {
 		args = map[string]any{"thread": header[1], "to": header[2]}
-	} else if self.peer != "" && strings.Contains(text, userBot3Ask) {
+	} else if self.peer != "" && strings.Contains(all, userBot3Ask) {
 		args = map[string]any{"to": self.peer}
 	} else {
 		return self.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: text}, Text: []string{"Nothing new."}})
