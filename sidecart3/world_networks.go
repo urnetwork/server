@@ -917,18 +917,20 @@ func (self *T3World) AddNetworkWithId(ctx context.Context, networkId server.Id, 
 	return network, nil
 }
 
-// Puts networkId on a compute plan from now for period, as a store's first paid period does: the Pro it includes,
-// through the product's own grant, and its compute_tier row, which makes the hosted store the network's current one
-// (§48.11). A binary that does not link the compute ledger has no compute_tier, and there Pro alone is hosted.
+// Puts networkId on a compute plan from now for period, as a store's paid period does: the Pro it includes, through the
+// product's own grant, and its compute_tier row, which makes the hosted store the network's current one (§48.11). Again
+// after EndComputePlan, or while the plan stands, it is the subscription's next period. A binary that does not link the
+// compute ledger has no compute_tier, and there Pro alone is hosted.
 func GrantComputePlan(ctx context.Context, networkId server.Id, period time.Duration) (returnErr error) {
 	now := server.NowUtc()
+	// the subscription's id, and the period's own, new at each renewal
 	reference := "fixture-plan-" + networkId.String()
 	if granted, err := controller.ComputeTierGrantPro(ctx, nil, &controller.ComputeTierProPeriod{
 		NetworkId:     networkId,
 		Tier:          sidecar.ComputeTierPro,
 		StartTime:     now,
 		PaidEndTime:   now.Add(period),
-		TransactionId: reference,
+		TransactionId: reference + "-" + server.NewId().String(),
 		PurchaseToken: reference,
 	}); err != nil {
 		return err
@@ -943,6 +945,8 @@ func GrantComputePlan(ctx context.Context, networkId server.Id, period time.Dura
 			server.RaisePgResult(tx.Exec(ctx, `
 				INSERT INTO compute_tier (network_id, tier, market, market_ref, period_start, period_end, state, update_time)
 				VALUES ($1, $2, $3, $4, $5, $6, $7, $5)
+				ON CONFLICT (network_id) DO UPDATE
+				SET period_start = $5, period_end = $6, state = $7, update_time = $5
 			`, networkId, int16(sidecarmodel.ComputeTierLevelPro), int16(sidecarmodel.ComputeMarketStripe), reference, now, now.Add(period),
 				int16(sidecarmodel.ComputeTierStateActive)))
 		})
@@ -957,6 +961,44 @@ func GrantComputePlan(ctx context.Context, networkId server.Id, period time.Dura
 		return fmt.Errorf("a compute plan's network is hosted %t on tier %q", plan.Hosted, plan.Tier)
 	}
 	return nil
+}
+
+// Ends the compute plan GrantComputePlan put networkId on, as one that lapsed at end, which has passed: each Pro balance
+// and period the plan granted keeps its length and ends at end, and the compute_tier row reads ended, as a store's
+// expiry leaves it (Q-TIER-36). Any other balance the network holds stands.
+func EndComputePlan(ctx context.Context, networkId server.Id, end time.Time) (returnErr error) {
+	server.HandleError(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			balances := server.RaisePgResult(tx.Exec(ctx, `
+				UPDATE transfer_balance
+				SET start_time = $2::timestamp - (end_time - start_time), end_time = $2::timestamp
+				WHERE network_id = $1 AND pro
+			`, networkId, end))
+			if balances.RowsAffected() == 0 {
+				returnErr = fmt.Errorf("network %s has no Pro balance to end", networkId)
+				return
+			}
+			server.RaisePgResult(tx.Exec(ctx, `
+				UPDATE subscription_renewal
+				SET start_time = $2::timestamp - (end_time - start_time), end_time = $2::timestamp, paid_end_time = $2::timestamp
+				WHERE network_id = $1 AND market = $3
+			`, networkId, end, model.SubscriptionMarketComputeTier))
+			tiers := server.RaisePgResult(tx.Exec(ctx, `
+				UPDATE compute_tier
+				SET period_start = $2::timestamptz - (period_end - period_start), period_end = $2::timestamptz, state = $3, update_time = $2::timestamptz
+				WHERE network_id = $1
+			`, networkId, end, int16(sidecarmodel.ComputeTierStateEnded)))
+			if tiers.RowsAffected() != 1 {
+				returnErr = fmt.Errorf("network %s has no compute plan to end", networkId)
+			}
+		})
+	}, func(err error) {
+		returnErr = fmt.Errorf("ending %s's compute plan: %w", networkId, err)
+	})
+	if returnErr == nil {
+		model.Testing_ExpireNetworkTierCache(ctx, networkId)
+	}
+	return
 }
 
 // One network of a world: its owner, its sidecars, its log's config heads and genesis.
