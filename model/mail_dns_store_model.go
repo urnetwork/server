@@ -214,7 +214,7 @@ func GetMailRecords(clientSession *session.ClientSession, check, force, repair b
 	settings := DefaultMailDnsSettings()
 	now := server.NowUtc()
 	var answer *MailRecords
-	var refused bool
+	var refused, mail bool
 	server.Tx(ctx, func(tx server.PgTx) {
 		admin := mailDnsAdmin(ctx, tx, clientSession)
 		refused = repair && !admin
@@ -241,6 +241,7 @@ func GetMailRecords(clientSession *session.ClientSession, check, force, repair b
 			row.Have = ""
 			return reverified[row.domain]
 		})
+		mail = GetMailNetworkInTx(ctx, tx, networkId) != nil
 		answer = mailDnsDisplay(rows, admin, settings)
 		if admin {
 			answer.managedDetails(ctx, tx, networkId)
@@ -263,6 +264,10 @@ func GetMailRecords(clientSession *session.ClientSession, check, force, repair b
 	}, server.TxReadCommitted)
 	if refused {
 		return nil, ErrMailDnsRefused
+	}
+	// only a network's mail rests on the names the operators publish for all
+	if mail && mailDnsSharedFault(ctx, DnsUserRoot()) {
+		answer.showSharedFault()
 	}
 	return answer, nil
 }
