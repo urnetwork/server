@@ -619,7 +619,7 @@ func TestE2eUserGate3(t *testing.T) {
 		signUserGatePolicy(t, world, func(policy *sidecar.ComputePolicy) {
 			policy.Direct.LimitedUse = []string{strings.TrimSuffix(userGateLongModel, "-off")}
 		})
-		publishUserGateCatalog(t, ctx, world)
+		publishUserGateCatalog(t, ctx, world, narrowUserGateWindows)
 		desk := newUserGateDesk(t, ctx, world, executable, "dana-sessions", nil)
 		desk.setModels("codex", directFixtureModel, "model")
 		desk.setModels("claude", directFixtureModel, "opus", "sonnet", "haiku")
@@ -671,6 +671,7 @@ func TestE2eUserGate3(t *testing.T) {
 
 		// five identical requests at once; meanwhile Dana starts OpenCode, whose grant is made under the open streams
 		burst := newUserGateBurst(t, desk, userGateBurstPrompt, 6)
+		defer burst.release()
 		waits := map[string]*userGateHarnessWait{}
 		for _, session := range sessions {
 			waits[session.name] = session.start(userGateBurstPrompt)
@@ -693,6 +694,7 @@ func TestE2eUserGate3(t *testing.T) {
 
 		// Codex one loses its stream and asks again: it joins its own call and no other's
 		burstCut := newUserGateBurst(t, desk, userGateNextPrompt, 1)
+		defer burstCut.release()
 		cut := harnesses["codex one"].start(codexOrder(userGateNextPrompt))
 		burstCut.awaitTaken(ctx, cut)
 		cut.cancel()
@@ -735,6 +737,7 @@ func TestE2eUserGate3(t *testing.T) {
 		// the daemon restarts during the next burst; every session goes on with the token it holds
 		live := slices.DeleteFunc(slices.Clone(sessions), func(session *userGateSession) bool { return session.harness == "claude" })
 		again := newUserGateBurst(t, desk, userGateBurstPrompt, len(live))
+		defer again.release()
 		running := []*userGateHarnessWait{}
 		for _, session := range live {
 			waits[session.name] = session.start(userGateBurstPrompt)
