@@ -8,7 +8,9 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net"
+	"os"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -24,6 +26,17 @@ type pgLateWriteConn struct {
 	net.Conn
 	late  atomic.Bool
 	delay time.Duration
+	// how many reads a deadline ended
+	endedReadCount atomic.Int32
+}
+
+// Reads, and counts the reads a deadline ended.
+func (self *pgLateWriteConn) Read(p []byte) (int, error) {
+	n, err := self.Conn.Read(p)
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		self.endedReadCount.Add(1)
+	}
+	return n, err
 }
 
 // Writes, and returns late if armed.
@@ -87,6 +100,9 @@ func TestPgStoppedCallersDeadlineStaysOffTheNextQuery(t *testing.T) {
 				synctest.Wait()
 			})
 		}, OptNoRetry())
+		if count := client.endedReadCount.Load(); count != 1 {
+			t.Fatalf("the stopped caller's deadline ended %d open reads, want the background reader's one", count)
+		}
 		dbWithPool(t.Context(), pool, func(conn PgConn) {
 			next = read(t.Context(), conn, "next", func() {})
 		}, OptNoRetry())
