@@ -295,6 +295,9 @@ type cache15Case struct {
 	gate    *sidecar.ApprovalGate
 	harness *sidecar.Harness
 	view    *sdk.SidecarHarness
+	// Whether Dana's "Longer cache where it pays" is Off, as CACHE-16 makes these runs again: no request then buys a
+	// longer lifetime and no wait is renewed, so each head that lapsed is written once more.
+	off bool
 }
 
 func runUserCache15(t *testing.T) {
@@ -456,6 +459,28 @@ func (self *cache15Case) renewals(ctx context.Context, name string, count int, e
 	return pings
 }
 
+// With the switch Off a wait's series is timed as ever, ends at its first look and sends nothing. Moves the clock to that
+// look, every after the last request and before the head's end, and has the broker answer Dana's device once more: a
+// renewal sent there would have had its authorization by then, and none has.
+func (self *cache15Case) offLook(ctx context.Context, name string, every time.Duration) {
+	t := self.t
+	t.Helper()
+	calls := self.world.provider.Calls()
+	due := calls[len(calls)-1].Started.Add(every)
+	self.clock.AdvanceTo(self.clock.await(t, ctx, due.Add(-cache15Slack), due.Add(cache15Slack), name+"'s first look"))
+	if _, err := self.world.client(self.dana.device).Balance(ctx); err != nil {
+		t.Fatalf("read the balance as %s waits: %v", name, err)
+	}
+	requireUserDirectCalls(t, self.world.directComputeWorld, len(calls))
+}
+
+// Moves the clock to at in steps, each shorter than the time between two renewals.
+func (self *cache15Case) stepTo(at time.Time) {
+	for at.After(self.clock.Now()) {
+		self.clock.Advance(min(cache15Step, at.Sub(self.clock.Now())))
+	}
+}
+
 // A renewal is the smallest request that reads the head: the head's own bytes and one full stop, with nothing of the
 // conversation, for one token.
 func checkCache15Ping(t testing.TB, name string, ping, head *computetest.FakeInferenceCall) {
@@ -557,9 +582,7 @@ func (self *cache15Case) checkTee(ctx context.Context) {
 	case <-ctx.Done():
 		t.Fatalf("the run inside verified hardware never waited on its build: %v", ctx.Err())
 	}
-	for end := started.Add(minutes*time.Minute - 2*cache15Slack); end.After(self.clock.Now()); {
-		self.clock.Advance(min(cache15Step, end.Sub(self.clock.Now())))
-	}
+	self.stepTo(started.Add(minutes*time.Minute - 2*cache15Slack))
 	if len(chutes.Calls()) != 2 {
 		t.Fatalf("inside verified hardware the wait made %d calls, want only the 2 before it", len(chutes.Calls()))
 	}
@@ -628,7 +651,10 @@ func (self *cache15Case) checkApprovals(ctx context.Context, second *directCompu
 		{name: "dana-away", after: time.Hour, pings: cache15PingBound},
 		{name: "dana-near", after: 6 * time.Minute, pings: 1},
 	} {
-		count := len(self.world.provider.Calls())
+		if self.off {
+			scenario.pings = 0
+		}
+		count, renewals := len(self.world.provider.Calls()), self.clock.renewals()
 		// a shared repo of its own, whose agents' instructions only a person may change
 		repo, err := self.dana.device.Sidecar().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_GENERAL, Confirmed: true})
 		if err != nil {
@@ -654,10 +680,15 @@ func (self *cache15Case) checkApprovals(ctx context.Context, second *directCompu
 			if billed, rewrite := cache15Billed(pings), self.rewrite(pings[0].Usage.CachedInputTokens); rewrite <= billed {
 				t.Fatalf("eleven renewals cost %d micro-USD, a rewrite %d", billed, rewrite)
 			}
-			for waited.Add(scenario.after).After(self.clock.Now()) {
-				self.clock.Advance(min(cache15Step, waited.Add(scenario.after).Sub(self.clock.Now())))
-			}
+			self.stepTo(waited.Add(scenario.after))
 			self.calls(ctx, len(asked)+len(pings))
+		}
+		if self.off {
+			self.offLook(ctx, scenario.name, cache15PingAfter)
+			self.stepTo(waited.Add(scenario.after))
+			if timed := self.clock.renewals() - renewals; timed != 1 {
+				t.Fatalf("%s: with the switch Off its series timed %d looks, want its first alone", scenario.name, timed)
+			}
 		}
 		self.clock.AdvanceTo(waited.Add(scenario.after))
 		self.approve(ctx, approver, secondRecord, parked[0].ApprovalId)
@@ -670,7 +701,7 @@ func (self *cache15Case) checkApprovals(ctx context.Context, second *directCompu
 		if written, _, err := userProgramRead(ctx, repo, cache15Path); err != nil || string(written) != cache15Text {
 			t.Fatalf("the shared instructions Dana approved read %q, %v", written, err)
 		}
-		if missed := resumed.Usage.CachedInputTokens == 0; missed != (scenario.pings == cache15PingBound) {
+		if missed := resumed.Usage.CachedInputTokens == 0; missed != (self.off || scenario.pings == cache15PingBound) {
 			t.Fatalf("%s's call after the approval read %d tokens from the cache after %d renewals", scenario.name, resumed.Usage.CachedInputTokens, scenario.pings)
 		}
 		if parked := self.harness.ParkedCalls(agent.Run().Id()); len(parked) != 0 {
@@ -747,13 +778,18 @@ func (self *cache15Case) checkBuilds(ctx context.Context) {
 		minutes int
 		pings   int
 	}{{minutes: 25, pings: 5}, {minutes: 180}} {
+		// three hours pay for no renewal, so nothing is timed; a wait that would pay is timed whatever the switch says
+		held, timed := scenario.pings > 0, scenario.pings
+		if self.off {
+			scenario.pings, timed = 0, min(1, timed)
+		}
 		name := fmt.Sprintf("the %d-minute build", scenario.minutes)
 		count := len(self.world.provider.Calls())
 		agent, build := self.agentOn(fmt.Sprintf("build-%d", scenario.minutes), cacheStackMarkedModel, sidecar.PickerOps), newCache15Build(t, fmt.Sprintf("build-%d", scenario.minutes))
 		waits, renewals := cache15Waits(agent), self.clock.renewals()
 		started := self.clock.Now()
 		self.prompt(agent, cache15BuildPrompt(build, scenario.minutes))
-		if scenario.pings > 0 {
+		if held {
 			// the answer that begins the wait takes a minute, so a renewal timed from its end would come too late
 			self.takeTime(ctx, agent, time.Minute)
 			select {
@@ -775,10 +811,10 @@ func (self *cache15Case) checkBuilds(ctx context.Context) {
 		} else {
 			self.renewals(ctx, name, scenario.pings, cache15BuildEvery)
 		}
-		end := started.Add(time.Duration(scenario.minutes) * time.Minute)
-		for end.After(self.clock.Now()) {
-			self.clock.Advance(min(cache15Step, end.Sub(self.clock.Now())))
+		if self.off && held {
+			self.offLook(ctx, name, cache15BuildEvery)
 		}
+		self.stepTo(started.Add(time.Duration(scenario.minutes) * time.Minute))
 		build.finish(t)
 		count = len(asked) + scenario.pings + 1
 		self.idle(ctx, agent)
@@ -790,8 +826,8 @@ func (self *cache15Case) checkBuilds(ctx context.Context) {
 			self.idle(ctx, agent)
 		}
 		// a wait of unknown length would look once more past its last renewal
-		if got := self.clock.renewals() - renewals; got != scenario.pings {
-			t.Fatalf("%s: its series timed %d looks, want %d", name, got, scenario.pings)
+		if got := self.clock.renewals() - renewals; got != timed {
+			t.Fatalf("%s: its series timed %d looks, want %d", name, got, timed)
 		}
 		calls := self.calls(ctx, count)
 		resumed, pings := calls[after], calls[len(asked):after]
@@ -811,7 +847,7 @@ func (self *cache15Case) checkBuilds(ctx context.Context) {
 		// a gap no lifetime spans.
 		for index, call := range calls[len(asked)-2:] {
 			ended := after <= len(asked)-2+index
-			if want := ended && scenario.minutes < 60; cache15Long(t, call) != want {
+			if want := ended && scenario.minutes < 60 && !self.off; cache15Long(t, call) != want {
 				t.Errorf("%s: request %d of its run asked for an hour %t, want %t", name, index+1, !want, want)
 			}
 		}
@@ -850,11 +886,16 @@ func (self *cache15Case) checkGaps(ctx context.Context) {
 			}
 			self.idle(ctx, agent)
 			call := self.calls(ctx, first+index+1)[first+index]
-			if want := scenario.long && index > 0; cache15Long(t, call) != want {
+			if want := scenario.long && index > 0 && !self.off; cache15Long(t, call) != want {
 				t.Errorf("%s: request %d asked for an hour %t, want %t", scenario.name, index+1, !want, want)
 			}
-			// the head is written cold, and once more for the hour; a run that never waits past the lifetime writes it once
-			if read := call.Usage.CachedInputTokens > 0; read != (index > 1 || index == 1 && !scenario.long) {
+			// the head is written cold, and once more for the hour; a run that never waits past the lifetime writes it once,
+			// and with the switch Off one that does writes it at every request
+			warm := index > 0
+			if scenario.long {
+				warm = index > 1 && !self.off
+			}
+			if read := call.Usage.CachedInputTokens > 0; read != warm {
 				t.Errorf("%s: request %d read %d tokens from the cache", scenario.name, index+1, call.Usage.CachedInputTokens)
 			}
 		}
