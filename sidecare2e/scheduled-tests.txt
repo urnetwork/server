@@ -130,6 +130,7 @@ user stack fake-engine sidecare2e TestE2eUserModel2
 user stack hosted sidecare2e TestE2eUserHome4
 user stack island sidecare2e TestE2eUserHome1
 user stack default sidecare2e TestE2eUserModel3
+user stack default sidecare2e TestE2eUserModel3Browser
 user stack default sidecare2e TestE2eUserModel3Overruns
 user stack default sidecare2e TestE2eUserModel3Phone
 user stack default sidecare2e TestE2eUserModel4
