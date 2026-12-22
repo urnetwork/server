@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,6 +39,7 @@ func TestE2eUserLife2(t *testing.T) {
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
+	closing := newLife2Close(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := defaultMailReportSealSettings()
 		settings.Mail.Aliases = []string{"inbox"}
@@ -54,7 +56,7 @@ func TestE2eUserLife2(t *testing.T) {
 				HoldAfterClientRecords: 3, MailForwardedAtClientRecord: 5,
 			})
 		}
-		startedAt := time.Now()
+		closing.join(worldSettings)
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		hosts := world.HostsSettings()
@@ -203,51 +205,41 @@ func TestE2eUserLife2(t *testing.T) {
 		}
 		checkComplaint(life2Suspended, second, secondReport)
 
-		stores, err := sidecart3.CaptureStores(world.T3().Net(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// a listener's lease keeps its own ticket key in its one Redis row (DESIGN D-SOCK-23), and nowhere else
-		if err := capture.ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassRedis, "redis {sg_"); err != nil {
-			t.Fatal(err)
-		}
-		findings := capture.Scan()
-		scannedAt := time.Now()
-		fleetRows := map[string]string{}
-		var mxMatches, tlsMatches int
-		for _, finding := range findings {
-			if key := userDayPrivacyMxFleetKey(finding, startedAt, scannedAt); key != "" {
-				fleetRows[key] = "MX"
-				mxMatches++
-				continue
-			}
-			if key := life2TlsFleetKey(finding, startedAt, scannedAt); key != "" {
-				fleetRows[key] = "TLS"
-				tlsMatches++
-				continue
-			}
-			t.Error(life2PrivacyFindingText(finding))
-		}
-		server.Redis(ctx, func(redis server.RedisClient) {
-			for key, fleet := range fleetRows {
-				length, lengthErr := redis.StrLen(ctx, key).Result()
-				ttl, ttlErr := redis.PTTL(ctx, key).Result()
-				if lengthErr != nil || ttlErr != nil || length != 32 || ttl <= 0 || 25*time.Hour < ttl {
-					t.Fatalf("the documented %s fleet Redis row must hold exactly 32 bytes and expire within 25 hours", fleet)
-				}
-			}
-		})
-		if mxMatches == 0 || tlsMatches == 0 {
-			t.Errorf("expected the full hosted fixture's MX and TLS daily Redis rows, found %d MX and %d TLS matches", mxMatches, tlsMatches)
-		}
-		t.Logf("the scan inspected %d MX and %d TLS fleet-key matches in %d documented daily Redis rows", mxMatches, tlsMatches, len(fleetRows))
-		if objects, keys, rows := stores.Counts(); objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
-			t.Fatalf("the storage scan read %d objects, %d Redis keys and %d Postgres rows with %d read errors", objects, keys, rows, len(stores.Errors()))
-		}
+		life2RequireDailyKeys(ctx, t)
+		closing.finish(ctx, t)
 		if qualification != nil {
 			qualification.finish(t, world)
 		}
 	})
+}
+
+// Requires that the MX and TLS fleets' daily keys, which the servers keep in Redis for themselves, are there at their size
+// and end within a day of their own.
+func life2RequireDailyKeys(ctx context.Context, t testing.TB) {
+	t.Helper()
+	names, err := sidecart3.RedisKeyNames(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for fleet, prefix := range map[string]string{"MX": "{vhk}mx:", "TLS": "{vhk}tls:"} {
+		keys := slices.DeleteFunc(slices.Clone(names), func(name string) bool {
+			day, ok := strings.CutPrefix(name, prefix)
+			_, err := time.Parse("20060102", day)
+			return !ok || err != nil
+		})
+		if len(keys) == 0 {
+			t.Errorf("the %s fleet kept no daily key", fleet)
+		}
+		server.Redis(ctx, func(redis server.RedisClient) {
+			for _, key := range keys {
+				length, lengthErr := redis.StrLen(ctx, key).Result()
+				ttl, ttlErr := redis.PTTL(ctx, key).Result()
+				if lengthErr != nil || ttlErr != nil || length != 32 || ttl <= 0 || 25*time.Hour < ttl {
+					t.Errorf("the %s fleet's daily key has %d bytes and ends in %s, want 32 within 25 hours: %v, %v", fleet, length, ttl, lengthErr, ttlErr)
+				}
+			}
+		})
+	}
 }
 
 const (
@@ -633,6 +625,7 @@ func life2AwaitSent(ctx context.Context, t testing.TB, world *World, settings *m
 func life2Queue(ctx context.Context, t testing.TB, world *World, settings *mailConcurrencySettings, network *mailNetwork, name string, body string) (*sidecar.MailSendResult, string) {
 	t.Helper()
 	token := "life2-" + name + "-" + world.T3().Net().Capture().CanaryText(name+" subject")
+	lifeShowed(world, network.Name, "the message she writes", token, body)
 	recipient := world.dnssec.sender.Address(settings.InternetTo)
 	queued, err := mailSend(ctx, network.ReaderMail, &sidecar.MailSendArgs{
 		From: network.Addresses[0], To: []string{recipient}, Subject: mailSubjectPrefix + token, Text: body,

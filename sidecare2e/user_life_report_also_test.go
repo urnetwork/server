@@ -244,10 +244,12 @@ func life1Cut(t testing.TB, run *userVariantRun, world *World, name string) {
 // with the certificates they had.
 func TestE2eUserLife1RepeatOffence(t *testing.T) {
 	run := newUserVariantRun(t, "LIFE-1", userVariantHosted)
+	closing := newLife1Close(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockTlsedge, WorldBlockDns}
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
+		closing.join(settings)
 		world := NewWorld(t, settings)
 		// after the pages, which close first
 		userVariantCleanup(t, world.Close)
@@ -262,6 +264,7 @@ func TestE2eUserLife1RepeatOffence(t *testing.T) {
 		defer controller.SetAbuseRecordMailer(&lifeReportMailbox{})()
 
 		dana := newLife1Publisher(ctx, t, world, "page", "shop", "notes")
+		life1PlantPage(world)
 		dana.requireServed(ctx, t, "page", "shop", "notes")
 		steps := []struct {
 			host     string
@@ -337,6 +340,7 @@ func TestE2eUserLife1RepeatOffence(t *testing.T) {
 				t.Errorf("Dana reads case %s as %s after its lift", each.CaseId, each.State)
 			}
 		}
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
@@ -348,7 +352,7 @@ type life1MailWorld struct {
 	ctx      context.Context
 }
 
-func newLife1MailWorld(t testing.TB, networkCount int) *life1MailWorld {
+func newLife1MailWorld(t testing.TB, closing *caseClose, networkCount int) *life1MailWorld {
 	t.Helper()
 	settings := defaultMailReportSealSettings()
 	settings.Mail.NetworkCount = networkCount
@@ -357,6 +361,7 @@ func newLife1MailWorld(t testing.TB, networkCount int) *life1MailWorld {
 	worldSettings := DefaultWorldSettings()
 	life2AdjustWorld(settings)(worldSettings)
 	worldSettings.roleMailNotices = true
+	closing.join(worldSettings)
 	world := NewWorld(t, worldSettings)
 	userVariantCleanup(t, world.Close)
 	ctx, cancel := world.StepContext(t.Context(), settings.Mail.CaseTimeout)
@@ -425,8 +430,9 @@ func (self *life1MailWorld) cases(class model.AbuseReporterClass) map[server.Id]
 // Without it nobody reads her mail, and the refusal says so at once.
 func TestE2eUserLife1RoleMailbox(t *testing.T) {
 	run := newUserVariantRun(t, "LIFE-1", userVariantHosted)
+	closing := newLife1Close(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		mail := newLife1MailWorld(t, 2)
+		mail := newLife1MailWorld(t, closing, 2)
 		ctx, world := mail.ctx, mail.world
 		defer server.Testing_PushAbuseConfig(mail.names())()
 		networks := setUpMailNetworks(ctx, t, world, mail.settings.Mail, addMailNetworks(ctx, t, world, mail.settings.Mail))
@@ -435,6 +441,7 @@ func TestE2eUserLife1RoleMailbox(t *testing.T) {
 		capture := world.T3().Net().Capture()
 		words, body := capture.CanaryText("reporter's words"), capture.CanaryText("reported message")
 		const witness = "witness-of-dana"
+		lifeShowed(world, "the witness", "her mail to abuse@", words)
 		sent := life2Send(ctx, t, world, mail.settings.Mail, sender, "reported", body)
 
 		// words and a link, with no message enclosed
@@ -482,6 +489,7 @@ func TestE2eUserLife1RoleMailbox(t *testing.T) {
 			}
 		}
 		life2Send(ctx, t, world, mail.settings.Mail, sender, "after-the-report", capture.CanaryText("mail after the report"))
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
@@ -519,12 +527,14 @@ func (self *life1Pager) opened() []pager.Page {
 // unsigned, or signed by a domain nobody listed, page nobody.
 func TestE2eUserLife1RegistrarNotice(t *testing.T) {
 	run := newUserVariantRun(t, "LIFE-1", userVariantHosted)
+	closing := newLife1Close(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		mail := newLife1MailWorld(t, 0)
+		mail := newLife1MailWorld(t, closing, 0)
 		world := mail.world
 		rota := &life1Pager{}
 		defer controller.SetAbuseNoticePager(rota)()
 		words := world.T3().Net().Capture().CanaryText("registrar's words")
+		lifeShowed(world, "the registrar", "its notice", words)
 		notice := mail.message("compliance", "Notice "+words, "Content-Type: text/plain; charset=utf-8", "",
 			"Suspend the name within the hour: "+words)
 
@@ -574,6 +584,7 @@ func TestE2eUserLife1RegistrarNotice(t *testing.T) {
 				t.Errorf("the notice took %d actions before a person read it", len(actions))
 			}
 		}
+		closing.finish(mail.ctx, t)
 		run.Complete()
 	})
 }

@@ -30,10 +30,10 @@ type parInstances struct {
 }
 
 // Runs the case over the sellers and Chutes' three machines.
-func withParInstances(t *testing.T, timeout time.Duration, run func(t testing.TB, ctx context.Context, instances *parInstances)) {
+func withParInstances(t *testing.T, closing *caseClose, timeout time.Duration, run func(t testing.TB, ctx context.Context, instances *parInstances)) {
 	t.Helper()
 	var tee *teeComputeWorld
-	withParRemote(t, timeout, func(ctx context.Context, ledger *computeLedgerWorld, engine *parEngine) *parRemote {
+	withParRemote(t, closing, timeout, func(ctx context.Context, ledger *computeLedgerWorld, engine *parEngine) *parRemote {
 		settings := defaultTeeComputeWorldSettings()
 		for _, instance := range settings.Instances {
 			instance.Capacity = 1
