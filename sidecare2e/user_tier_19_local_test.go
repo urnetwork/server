@@ -1,0 +1,124 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+// TIER-19 on a plan with no hosted storage (INTEGRATION.md section 7.10): the network's own devices keep its repos.
+package sidecare2e
+
+import (
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/model"
+)
+
+// TIER-19, Pro. Sam's Pro network keeps its repos on his own devices. His NAS holds the network's store. His phone
+// makes a repo there and writes to it, his laptop reads the file, the plan sheet says "local islands", and the hosted
+// store holds nothing of his. In a fault run the NAS goes away and comes back between the write and the read.
+func TestE2eUserTier19Local(t *testing.T) {
+	requireUserSdkFixture(t)
+	closing := newTierClose(t, "TIER-19", false)
+	qualification := readTierQualification(t, "TIER-19", "default", 1)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		settings := DefaultUserVariantSettings(userVariantStore)
+		settings.Configure = append(settings.Configure, func(worldSettings *WorldSettings) {
+			// the plan sheet's routes, which api serves where compute is on
+			worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  compute: {enabled: true, percent: 100}")
+			closing.join(worldSettings)
+		})
+		world := newUserVariantBase(t, settings)
+		ctx, cancel := world.World.StepContext(t.Context(), settings.OpenTimeout)
+		defer cancel()
+		world.SignUp(ctx, t)
+		networkId, now := world.Network.NetworkId, server.NowUtc()
+		reference := "fixture-pro-" + networkId.String()
+		if granted, err := controller.ComputeTierGrantPro(ctx, nil, &controller.ComputeTierProPeriod{
+			NetworkId: networkId, Tier: sidecar.ComputeTierPro, StartTime: now, PaidEndTime: now.Add(30 * 24 * time.Hour),
+			TransactionId: reference, PurchaseToken: reference,
+		}); err != nil || !granted {
+			t.Fatalf("put Sam's network on Pro: %t, %v", granted, err)
+		}
+		model.Testing_ExpireNetworkTierCache(ctx, networkId)
+		if plan := model.GetNetworkStoragePlan(ctx, networkId); plan.Tier != model.NetworkTierPro || plan.Hosted || plan.OnCredits {
+			t.Fatalf("Sam's Pro network stores as %+v", plan)
+		}
+		world.OpenDevices(ctx, t)
+
+		// 2. Sam's phone makes a repo and writes to it.
+		const path, text = "set-list.txt", "Open with the slow one, close with the loud one.\n"
+		capture := closing.currentCapture()
+		closing.Plant(capture, "file name", path)
+		closing.Plant(capture, "file", text)
+		evs := world.Phone.app.GetEvs()
+		appId, err := sdk.ParseId(userVariantResult(ctx, t, "create Sam's repo", func(callback sdk.SidecarResultCallback) {
+			evs.CreateRepo("general", "Rehearsals", false, callback)
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		world.Grant(ctx, t, appId, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+		repoId, err := sidecar.ParseId(appId.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		written, err := world.Phone.app.Core().EvsClient().Repo(repoId).Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(text), Size: int64(len(text))})
+		if err != nil || written == nil {
+			t.Fatalf("write %s on the phone: %+v, %v", path, written, err)
+		}
+		if qualification.chaos {
+			world.Nas.Stop()
+			world.Nas.Start(ctx, t)
+			world.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+			qualification.faults++
+		}
+		exported := filepath.Join(t.TempDir(), "rehearsals.git")
+		if report, err := world.Laptop.run(ctx, "evs", "export", repoId.String(), exported); err != nil {
+			t.Fatalf("export the repo on the laptop: %v\n%s", err, report)
+		}
+		if got, err := exec.CommandContext(ctx, "git", "-C", exported, "show", sidecar.EvsGitRefOfName(sidecar.EvsMainRefName)+":"+path).Output(); err != nil || string(got) != text {
+			t.Fatalf("the laptop read %q from Sam's NAS: %v", got, err)
+		}
+		closing.Screens().Showed("laptop", "the exported repo", path+"\n"+text)
+
+		// evs holds nothing hosted for him: no byte, no log.
+		nightly, err := newWorldNightlyCount(world.World)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer nightly.close()
+		if stored, err := nightly.storedByteCount(ctx, networkId); err != nil || stored != 0 {
+			t.Fatalf("the hosted store holds %d bytes of Sam's: %v", stored, err)
+		}
+		if tip := world.HostedTip(ctx, t); tip != 0 {
+			t.Fatalf("the hosted store keeps Sam's log at %d", tip)
+		}
+
+		// The plan sheet, on the laptop and in the app.
+		sheet, err := world.Laptop.run(ctx, "compute", "plan")
+		if err != nil {
+			t.Fatalf("ur compute plan: %v\n%s", err, sheet)
+		}
+		own := ""
+		for line := range strings.SplitSeq(sheet, "\n") {
+			if strings.HasPrefix(line, "* ") {
+				own = line
+			}
+		}
+		if !strings.HasPrefix(own, "* Pro ") || !strings.HasSuffix(own, "local islands") {
+			t.Fatalf("Sam's plan reads %q in\n%s", own, sheet)
+		}
+		word, err := world.Phone.app.Compute().Tiers()
+		if app := tierDecode[sidecar.ComputeTiers](t, "the app's plan sheet", word, err); app.NetworkPlan != "network_pro" {
+			t.Fatalf("the app puts Sam's network on %q", app.NetworkPlan)
+		}
+		closing.finish(ctx, t)
+	})
+	qualification.finish(t)
+}

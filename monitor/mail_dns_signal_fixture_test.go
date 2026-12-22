@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net/netip"
 	"strings"
 	"testing"
@@ -46,11 +47,11 @@ func TestSharedMailDnsSignalPages(t *testing.T) {
 	urnetwork, err := sidecartest.NewFakeDnsHost(urnetworkSettings)
 	check(err)
 	t.Cleanup(urnetwork.Close)
-	signers := map[string][]*dns.DS{}
-	for _, zone := range []string{root, reverse} {
-		check(urnetwork.AddZone(zone, sidecartest.FakeDnsHostZoneSettings{Signed: true}))
-		signers[zone] = []*dns.DS{urnetwork.ZoneKey(zone).Dnskey.ToDS(dns.SHA256)}
-	}
+	// a reverse zone is answered unsigned, with no DS above it
+	check(errors.Join(
+		urnetwork.AddZone(root, sidecartest.FakeDnsHostZoneSettings{Signed: true}),
+		urnetwork.AddZone(reverse, sidecartest.FakeDnsHostZoneSettings{}),
+	))
 	sets, err := model.DnsRootRecords(root, settings)
 	check(err)
 	for _, set := range sets {
@@ -65,7 +66,7 @@ func TestSharedMailDnsSignalPages(t *testing.T) {
 	internetSettings.Clock = clock
 	internetSettings.RegistryZones = append(internetSettings.RegistryZones, "arpa.", "in-addr.arpa.")
 	internetSettings.Root = root
-	internetSettings.RootSigners = signers[root]
+	internetSettings.RootSigners = []*dns.DS{urnetwork.ZoneKey(root).Dnskey.ToDS(dns.SHA256)}
 	delegated := []sidecartest.FakeDnsHostServer{}
 	for i, name := range []string{"ns1", "ns2"} {
 		at := urnetwork.Servers()[i].Address
@@ -81,7 +82,7 @@ func TestSharedMailDnsSignalPages(t *testing.T) {
 	internet, err := sidecartest.NewFakeDnsInternet(internetSettings)
 	check(err)
 	t.Cleanup(internet.Close)
-	check(internet.Registry().DelegateTo(reverse, delegated, signers[reverse]))
+	check(internet.Registry().DelegateTo(reverse, delegated, nil))
 	check(internet.AddDomain("reports.example", "plainhost", sidecartest.FakeDnsHostZoneSettings{Signed: true}))
 	platform := internet.Host("plainhost")
 	check(errors.Join(
@@ -133,11 +134,24 @@ func TestSharedMailDnsSignalPages(t *testing.T) {
 	}
 	requirePagedPeople(t, harness.sink, pager.FakeFirstPerson)
 	check(urnetwork.ReplaceRecord(root, "_dmarc", "TXT", sharedMailDnsRootPolicy(sets, root)))
+	alerted := []int{}
 	for range 30 {
-		hour()
+		alerted = append(alerted, hour())
 	}
 	if keys := harness.sink.OpenKeys(); len(keys) != 0 {
-		t.Fatalf("still open after the repair: %v", keys)
+		// what the check still reads otherwise than it wants
+		differing := []string{}
+		checkSharedMailDns(t.Context(), root, settings, model.MailDnsReaderFor(root, settings), func(record mailDnsRecord, evidence model.MailDnsEvidence) bool {
+			for _, answer := range append(evidence.Authorities, evidence.Validators[:]...) {
+				if answer.State != "ok" {
+					differing = append(differing, fmt.Sprintf("%+v: %+v", record, evidence))
+					break
+				}
+			}
+			return false
+		})
+		t.Fatalf("still open after the repair: %v, alerts by the hour %v, unvalidated %v\n%s\n%s",
+			keys, alerted, internet.Resolver("site").BogusReasons(), strings.Join(differing, "\n"), harness.logged())
 	}
 	requirePagedPeople(t, harness.sink, pager.FakeFirstPerson)
 }

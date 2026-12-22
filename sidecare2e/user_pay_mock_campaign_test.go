@@ -15,6 +15,7 @@ import (
 // TestE2eUserPay2MockCampaign covers an operator-issued private campaign,
 // a team member's refusal, concurrent Owner redemption, inference spend, and lapse.
 func TestE2eUserPay2MockCampaign(t *testing.T) {
+	run := readUserPayRun(t, "PAY-2", 1)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newComputeLedgerWorld(t)
 		defer world.Close()
@@ -37,6 +38,7 @@ func TestE2eUserPay2MockCampaign(t *testing.T) {
 			t.Fatal("the invited device should belong to a different member of the buyer's team")
 		}
 		world.awaitApiProjection(ctx, memberDevice)
+		run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 
 		other := world.addNetwork(ctx, "pay2-campaign-observer", 1, nil)
 		owner := world.client(device)
@@ -140,4 +142,5 @@ func TestE2eUserPay2MockCampaign(t *testing.T) {
 		t.Log("the invited team member's redemption was refused before and after the Owner redeemed the same code")
 		t.Log("one private campaign credit survived concurrent redemption, funded inference, and lapsed only its unspent remainder")
 	})
+	run.qualify(t, nil, false)
 }

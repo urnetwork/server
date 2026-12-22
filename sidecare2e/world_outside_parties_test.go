@@ -7,6 +7,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/pushservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/smtpedgeservice"
@@ -192,6 +194,27 @@ func (self *worldSupport) wakes() (uint64, []error) {
 	return self.push.Stats().HintedCount, slices.Clone(self.hintErrs)
 }
 
+// What device's push holds of the support topic, oldest first: all that a wake says.
+func (self *worldSupport) deviceHints(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device) []*protocol.PushHint {
+	t.Helper()
+	redis := world.T3().Host().Redis
+	entries, err := redis.StreamRange(ctx, pushservice.HintStreamKey(connect.Id(device.Sidecar().Identity().ClientId)), "", pushservice.DefaultHintWriterSettings().StreamMaxLength)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hints := []*protocol.PushHint{}
+	for _, entry := range entries {
+		hint, err := pushservice.ParseHintEntry(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hint.Topic == sidecar.PushTopicSupport {
+			hints = append(hints, hint)
+		}
+	}
+	return hints
+}
+
 // The company's side of a Team against the real api: its directory writes and is cut off with its bearer, and its
 // webhook receives the whole audit through an outage, signed and chained.
 func TestE2eOutsidePartiesTeam(t *testing.T) {
@@ -227,8 +250,12 @@ func TestE2eOutsidePartiesTeam(t *testing.T) {
 		if err != nil || created.Id == "" {
 			t.Fatalf("the provider created %+v: %v", created, err)
 		}
-		if _, err := scim.CreateUser(ctx, sidecartest.NewScimUser(dee.Email, "Dee Fixture", "dee-directory-id")); err != nil && sidecartest.ScimStatusOf(err) != http.StatusConflict {
+		// a provider that repeats itself is told the person waits already, and finds them by name
+		if _, err := scim.CreateUser(ctx, sidecartest.NewScimUser(dee.Email, "Dee Fixture", "dee-directory-id")); sidecartest.ScimStatusOf(err) != http.StatusConflict {
 			t.Fatalf("a provider's repeat: %v", err)
+		}
+		if found, err := scim.FindUser(ctx, dee.Email); err != nil || found == nil || found.Id != created.Id {
+			t.Fatalf("the provider finds %+v: %v", found, err)
 		}
 		owner := team.Owner.MemberId.String()
 		staff, err := scim.CreateGroup(ctx, "staff", owner)
@@ -348,8 +375,9 @@ func TestE2eOutsidePartiesSupport(t *testing.T) {
 			t.Fatalf("the person's message: %+v, %v", sent, err)
 		}
 		awaitUserHelp(t, ctx, "send the message again after its answer was lost", func() bool {
-			_ = laptop.Wake(ctx)
-			return 2 <= support.AttemptCount(sent.ClientRef)
+			// the pass that lost the answer ends in that error, and the one that is through in none
+			err := laptop.Wake(ctx)
+			return err == nil && 2 <= support.AttemptCount(sent.ClientRef)
 		})
 		message := support.Message(sent.ClientRef)
 		if lost.ActedCount() != 1 || len(support.Messages()) != 1 || message == nil || message.Tier != sidecar.SupportTierHuman || message.Body.Text != "The synthetic panel stops at the last step." {
@@ -369,6 +397,22 @@ func TestE2eOutsidePartiesSupport(t *testing.T) {
 		}
 		if wakes, errs := support.wakes(); len(errs) != 0 || wakes != uint64(2*len(shown.Events)) {
 			t.Fatalf("%d wakes of two devices for %d events: %v", wakes, len(shown.Events), errs)
+		}
+		// a wake is an event's place and nothing else: not a word of it, nor who wrote it
+		for i, device := range network.Clients[:2] {
+			hints := support.deviceHints(ctx, t, world, device)
+			if len(hints) != len(shown.Events) {
+				t.Fatalf("device %d was woken %d times for %d events", i, len(hints), len(shown.Events))
+			}
+			for j, hint := range hints {
+				want, err := sidecar.NewSupportClientHint(sidecar.SupportProductUrnetwork, message.Entry, uint32(j+1), hint.Version)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if hint.Kind != want.Kind || !bytes.Equal(hint.Hint, want.Body) {
+					t.Errorf("device %d's wake %d says %d bytes of kind %d beside its event's place", i, j+1, len(hint.Hint), hint.Kind)
+				}
+			}
 		}
 		for i, client := range []*sidecar.SupportClient{laptop, phone} {
 			if err := client.Wake(ctx); err != nil {

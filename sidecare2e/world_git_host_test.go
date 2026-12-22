@@ -2,7 +2,8 @@
 
 // The git host a user test clones from and pushes to (INTEGRATION.md §10.8; computetest.FakeGitHost): made with its
 // people, ended with the test, which fails where the host was asked for something no test scripted, and reached with the
-// worker's own git client. A daemon's connection reaches it by its Egress, a fetch by its FetchSession.
+// worker's own git client. A running daemon's connection reaches it by its Overlay (connectWorldGitHost), an egress built
+// by the test by its Egress, a fetch by its FetchSession.
 
 package sidecare2e
 

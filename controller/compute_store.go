@@ -133,6 +133,8 @@ type ComputeStorePurchase struct {
 	AmountNanoUsd int64
 	// The App Store account's keyed hash (appTransactionId); nil for a Play purchase, which counts to its network alone.
 	PayerHash []byte
+	// The period it paid for, which the credit makes the network's tier; nil where the caller reports the plan itself.
+	Period *sidecarcontroller.ComputeTierChange
 }
 
 // What a store credit did.
@@ -174,7 +176,7 @@ func ComputeStoreCredit(env operator.Env, ctx context.Context, deps *ComputeStor
 	if !purchase.Product.Monthly {
 		return nil, fmt.Errorf("%w: every compute product is a tier, a monthly subscription", sidecarcontroller.ErrComputeLedgerArgs)
 	}
-	answer, err := sidecarcontroller.ComputeCreditLot(env, ctx, filled.Ledger, &sidecarcontroller.ComputeCreditRequest{
+	request := &sidecarcontroller.ComputeCreditRequest{
 		NetworkId:     purchase.NetworkId,
 		Kind:          sidecarmodel.ComputeLotKindSubscription,
 		Market:        purchase.Market,
@@ -182,7 +184,13 @@ func ComputeStoreCredit(env operator.Env, ctx context.Context, deps *ComputeStor
 		AmountNanoUsd: purchase.AmountNanoUsd,
 		PayerHash:     purchase.PayerHash,
 		Store:         true,
-	})
+	}
+	var answer *sidecarcontroller.ComputeCreditAnswer
+	if purchase.Period == nil {
+		answer, err = sidecarcontroller.ComputeCreditLot(env, ctx, filled.Ledger, request)
+	} else {
+		answer, err = sidecarcontroller.ComputeCreditTierPeriod(env, ctx, filled.Ledger, request, purchase.Period)
+	}
 	if errors.Is(err, sidecarcontroller.ErrComputeAccountClosed) {
 		return &ComputeStoreCreditAnswer{Gone: true}, nil
 	}

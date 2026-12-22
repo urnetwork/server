@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -236,6 +237,21 @@ func dueWantPasses(t testing.TB, view *sidecar.SessionRunView, writer sidecar.Id
 		t.Fatalf("the record keeps the results %+v, want %v", results, stages)
 	}
 	return results
+}
+
+// Fails unless the record's one result is what a stopped run leaves of an open first pass: the files of the steps that
+// passed, with the titles of the others as missing. It has no review and no notice of its own.
+func dueWantPartial(t testing.TB, view *sidecar.SessionRunView, writer sidecar.Id, missing []string, files map[string]string) {
+	t.Helper()
+	result := dueWantPasses(t, view, writer, "partial")[0]
+	if result.Checks != "passed" || !slices.Equal(result.Missing, missing) || result.Review != "" || result.Notice {
+		t.Fatalf("the stopped run delivered %+v, want %q missing", result, missing)
+	}
+	checkpoints := dueRecordedCheckpoints(t, view, writer)
+	if len(checkpoints) != 1 {
+		t.Fatalf("the stopped run has %d checkpoints", len(checkpoints))
+	}
+	checkpoints[0].want(t, files)
 }
 
 // One checked state of a run's outputs, as its record keeps it.
