@@ -618,6 +618,10 @@ func (self *userFlHarness) startAside(ctx context.Context, call *userFlHarnessCa
 		return errors.New("the subagent has a call already")
 	}
 	self.calls++
+	if call.Args == nil {
+		// see tool
+		call.Args = map[string]any{}
+	}
 	callId, name := fmt.Sprintf("call_%s_%d", self.sessionId, self.calls), "mcp__ur__"+call.Tool
 	aside := &userFlAside{call: userFlHarnessBlock{role: "assistant", kind: "call", callId: callId, tool: name, args: call.Args},
 		fields: map[string]any{"tool_name": name, "tool_use_id": callId, "tool_input": call.Args}, answered: make(chan *userFlAsideAnswer, 1)}
@@ -666,6 +670,10 @@ func (self *userFlHarness) answerAside(ctx context.Context, reply *userFlHarness
 // next call, as a model does.
 func (self *userFlHarness) tool(ctx context.Context, call *userFlHarnessCall, reply *userFlHarnessReply) error {
 	self.calls++
+	if call.Args == nil {
+		// a model writes a call without arguments as an empty object, never as null
+		call.Args = map[string]any{}
+	}
 	callId, name := fmt.Sprintf("call_%s_%d", self.sessionId, self.calls), "mcp__ur__"+call.Tool
 	if err := self.keep(userFlHarnessBlock{role: "assistant", kind: "call", callId: callId, tool: name, args: call.Args}); err != nil {
 		return err
