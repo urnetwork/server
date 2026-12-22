@@ -45,7 +45,7 @@ func TestE2eUserMaildns9(t *testing.T) {
 		ctx, cancel := world.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
 		fix.expectZoneAlarm(t)
-		sam := fix.open(ctx, t, "sam", true, nil)
+		sam := fix.open(ctx, t, "sam", false, nil)
 		sam.nameLaptop(ctx, t, maildns8Laptop)
 		face := newUserHumanAuthenticator(t)
 		phone := sam.openPhone(ctx, t, face)

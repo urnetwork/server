@@ -30,6 +30,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // An answer the client was given and could not act on: a wrong one, or a refusal that isn't one of the service's own.
@@ -149,6 +150,12 @@ func publishLife6Page(ctx context.Context, t testing.TB, world *World, settings 
 // each network was charged for what it used.
 func TestE2eUserLife6EveryBlock(t *testing.T) {
 	reportUserCase(t, "LIFE-6", "two-versions")
+	closing := newCaseClose(t, "LIFE-6", nil)
+	closing.leaveOut("the case reads each push and each message back once, by its version and its subject", sidecartest.CaseCheckOnce)
+	closing.leaveOut("the case holds each network's debits to its meters itself, to the byte", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case files no approval and no erasure, and reads its writes back from a second device", sidecartest.CaseCheckRecord)
+	closing.leaveOut("the case has no app: a push, a sender, a visitor, a program and a resolver each read their own answers", sidecartest.CaseCheckScreen)
+	closing.leaveOut("the case stops each service under its callers, and both sides say so in their logs", sidecartest.CaseCheckSurprises)
 	olderPath, olderDigest := os.Getenv("UR_LIFE6_EVS_OLDER_BINARY"), os.Getenv("UR_LIFE6_EVS_OLDER_SHA256")
 	if olderPath == "" || olderDigest == "" {
 		t.Skip("requires the older pinned stock EVS binary and its SHA-256 digest")
@@ -165,6 +172,7 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.Net = sidecart3.DefaultSettings()
 		settings.T3.Net.ObserveFileClusters = func(configs []*server.FileClusterConfig) { clusters = configs }
+		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 9*time.Minute)
@@ -468,5 +476,12 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 				t.Errorf("%s's balances after the update: %+v, its meters: %s", network.Name, ledger, ledgers.Meters.Describe(network.NetworkId))
 			}
 		}
+
+		capture := closing.currentCapture()
+		for index := range pushed {
+			closing.Plant(capture, "a note", strings.TrimSpace(pushText(index)))
+		}
+		closing.Plant(capture, "a message", strings.TrimSpace(smoke.Mail.Body))
+		closing.finish(ctx, t)
 	})
 }

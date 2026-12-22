@@ -71,6 +71,10 @@ type userWeb1Settings struct {
 	Certs *dnsCertsSettings
 	// hosted alone: Dana's Team pays, which a document's standing publish takes (§8.5).
 	Pro bool
+	// store alone: Dana never proved the address she signed up with.
+	Unverified bool
+	// The edge holds the issuer's charge keys, so a site's visitors can pay for their own data.
+	VisitorsPay bool
 	// What her phone's app runs beside evs.
 	PhoneComponents []string
 	// Dana's policy, made from the starting one. nil keeps that.
@@ -106,8 +110,12 @@ type userWeb1World struct {
 	issuerRoots *x509.CertPool
 	// The roots a visitor trusts at a site: the authority's, and those of a program that ends TLS itself.
 	siteRoots *x509.CertPool
+	// The issuer's charge keys, its answers and the accounts of Dana's visitors, nil where nobody pays.
+	issuing *mergeTlsWorld
 	// hosted alone: Dana's Team
 	team *WorldTeam
+	// the address of an Unverified world's account
+	unverifiedAddress string
 	// The signed-in account of each person, as ur.io holds it.
 	member, stranger string
 	visitorCount     int
@@ -156,6 +164,9 @@ func newUserWeb1World(t testing.TB, run *userVariantRun, settings *userWeb1Setti
 	variant.TerminalTimeout = settings.TerminalTimeout
 	variant.PhoneComponents = append(variant.PhoneComponents, settings.PhoneComponents...)
 	variant.Blocks = append(variant.Blocks, WorldBlockTlsedge)
+	if settings.VisitorsPay {
+		self.issuing = &mergeTlsWorld{mount: &mergeTlsMount{read: make(chan struct{})}, issued: &mergeTlsIssuer{}}
+	}
 	variant.Configure = append(variant.Configure, func(world *WorldSettings) {
 		hosts := *world.Hosts
 		hosts.DnsRoot = client.UserRoot + "."
@@ -164,6 +175,9 @@ func newUserWeb1World(t testing.TB, run *userVariantRun, settings *userWeb1Setti
 		world.Hosts = &hosts
 		world.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		world.TlsEdgeStream = self.edge.wrap
+		if self.issuing != nil {
+			world.TlsEdgeCharge = &worldTlsEdgeCharge{Keys: self.issuing.mount.load, ReloadInterval: mergeTlsKeysReload, Clients: self.issuing.mount.serve}
+		}
 	})
 	self.userVariantWorld = newUserVariantBase(t, variant)
 	world := self.World
@@ -171,7 +185,12 @@ func newUserWeb1World(t testing.TB, run *userVariantRun, settings *userWeb1Setti
 	self.siteRoots = self.stack.Pebble.Roots.Clone()
 	// api installs this at its start: without it every network counts as on probation, which has one endpoint
 	world.T3().OnClose(itBridgeInstallAbuseStanding(world.T3().Context()))
-	userVariantCleanup(t, installUserWebIdSigner(t))
+	if self.issuing != nil {
+		self.issuing.World = world
+		userVariantCleanup(t, self.issuing.installIssuer(t))
+	} else {
+		userVariantCleanup(t, installUserWebIdSigner(t))
+	}
 	rootPem, err := os.ReadFile(self.Ingress.RootPath)
 	self.issuerRoots = x509.NewCertPool()
 	if err != nil || !self.issuerRoots.AppendCertsFromPEM(rootPem) {
@@ -221,6 +240,9 @@ func (self *userWeb1World) openNetwork(ctx context.Context, t testing.TB) {
 	self.stranger = userWebAccountSession(ctx, t, sam.UserId, sam.PersonalNetworkId)
 	if self.run.Variant != userVariantHosted {
 		self.SignUp(ctx, t)
+		if self.settings.Unverified {
+			self.unverifiedAddress = unverifyUserTierPlanAccount(ctx, t, &WorldNetwork{T3Network: self.Network})
+		}
 		self.age(ctx, t)
 		self.OpenNas(ctx, t)
 		self.member = self.Credential

@@ -261,7 +261,7 @@ func TestE2eUserScope7(t *testing.T) {
 		desk.offered(ctx, t)
 
 		// A release where the hook of all six passed.
-		sidecar.OpenAttachedReleaseForTest(t, userPar12Commit, userPar12Hooks(userBot6Harnesses)...)
+		sidecar.OpenAttachedLaunchReleaseForTest(t, userPar12Commit, userPar12Hooks(userBot6Harnesses)...)
 		for _, binary := range scope7Later {
 			desk.refused(ctx, t, "a harness version 1 does not launch with", scope7Harness(binary), networkId, scope7Paths[binary]...)
 		}

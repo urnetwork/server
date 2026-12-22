@@ -976,34 +976,7 @@ func TestE2eUserRec5TaggedDeposit(t *testing.T) {
 // A runner of Ben's, enrolled with an auth key of the tag and admitted by the first device with that tag alone.
 func (self *rec5World) addRunner(ctx context.Context, t testing.TB) *sidecart3.T3Device {
 	t.Helper()
-	const grants = `{ "grants": [`
-	implicit := string(sidecar.AclImplicitPolicySource())
-	if strings.Count(implicit, grants) != 1 {
-		t.Fatal("the starting policy has another shape")
-	}
-	policy := []byte(strings.Replace(implicit, grants, `{ "tagOwners": { "tag:`+rec5RunnerTag+`": ["autogroup:admin"] }, "grants": [`, 1))
-	version := self.savePolicy(ctx, t, policy)
-	self.Laptop.AwaitConfig(ctx, t, version)
-	// the saved head is the next plan's base, which names the tag's id
-	plan, err := self.Owner.Sidecar().PlanAclPolicy(ctx, policy)
-	if err != nil {
-		t.Fatalf("read the saved policy: %v", err)
-	}
-	table := &protocol.ConfigAtomTable{}
-	if err := proto.Unmarshal(plan.BaseHead.File(sidecar.ConfigHeadTagsPath), table); err != nil {
-		t.Fatal(err)
-	}
-	var tagId sidecar.Id
-	for _, atom := range table.GetAtoms() {
-		if atom.GetName() == rec5RunnerTag {
-			if tagId, err = sidecar.IdFromBytes(atom.GetAtomId()); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if tagId == (sidecar.Id{}) {
-		t.Fatalf("the saved policy names no tag %s", rec5RunnerTag)
-	}
+	tagId := self.declareTag(ctx, t, rec5RunnerTag)
 	devices, err := self.Network.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Name: "runner", Count: 1, Tags: []string{hex.EncodeToString(tagId.Bytes())}})
 	if err != nil {
 		t.Fatalf("enroll the runner: %v", err)
@@ -1016,4 +989,38 @@ func (self *rec5World) addRunner(ctx context.Context, t testing.TB) *sidecart3.T
 	}
 	self.devices = map[sidecar.Id]string{devices[0].Sidecar().Identity().SidecarId: "runner"}
 	return devices[0]
+}
+
+// Puts the network under its starting policy with one tag more, which its admins hand out, and answers the tag's id.
+func (self *rec6World) declareTag(ctx context.Context, t testing.TB, tag string) sidecar.Id {
+	t.Helper()
+	const grants = `{ "grants": [`
+	implicit := string(sidecar.AclImplicitPolicySource())
+	if strings.Count(implicit, grants) != 1 {
+		t.Fatal("the starting policy has another shape")
+	}
+	policy := []byte(strings.Replace(implicit, grants, `{ "tagOwners": { "tag:`+tag+`": ["autogroup:admin"] }, "grants": [`, 1))
+	version := self.savePolicy(ctx, t, policy)
+	self.Laptop.AwaitConfig(ctx, t, version)
+	// the saved head is the next plan's base, which names the tag's id
+	plan, err := self.Owner.Sidecar().PlanAclPolicy(ctx, policy)
+	if err != nil {
+		t.Fatalf("read the saved policy: %v", err)
+	}
+	table := &protocol.ConfigAtomTable{}
+	if err := proto.Unmarshal(plan.BaseHead.File(sidecar.ConfigHeadTagsPath), table); err != nil {
+		t.Fatal(err)
+	}
+	for _, atom := range table.GetAtoms() {
+		if atom.GetName() != tag {
+			continue
+		}
+		tagId, err := sidecar.IdFromBytes(atom.GetAtomId())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tagId
+	}
+	t.Fatalf("the saved policy names no tag %s", tag)
+	return sidecar.Id{}
 }
