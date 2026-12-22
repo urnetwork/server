@@ -101,7 +101,8 @@ class BuildTest(unittest.TestCase):
         self.folder = Path(directory.name).resolve()
         go = self.folder / "go"
         go.write_text("#!/bin/bash\nif [[ $1 == version ]]; then echo go version go1.27.5 any/any; exit; fi\n"
-                      "if [[ $1 == env ]]; then echo /goroot; exit; fi\necho \"$@\" >> \"${0%/go}/commands\"\n"
+                      "if [[ $1 == env ]]; then echo /goroot; exit; fi\n"
+                      "if [[ $1 == mod ]]; then cat go.mod.json; exit; fi\necho \"$@\" >> \"${0%/go}/commands\"\n"
                       "while [[ $1 != -o ]]; do shift; done\necho \"$PWD $3\" > \"$2\"\n", encoding="utf-8")
         go.chmod(0o755)
         sidecar = self.folder / "sidecar"
@@ -110,8 +111,15 @@ class BuildTest(unittest.TestCase):
         (self.folder / "binaries").mkdir()
         needs = {"TestE2eUserStore5": [("host-table", "store5", "")], "TestE2eUserSite2": [("module-test", "sidecar/sidecartest", "a")],
                  "TestE2eUserModel2": [("test-binary", "UR_ENGINE=sidecar", "")]}
-        self.build = worker.Build(str(go), self.folder / "binaries", {"Module": {"Path": "example.test/server"}},
-                                  {"server": worker.SERVER, "sidecar": sidecar}, needs)
+        nested = self.folder / "sdk/js"
+        nested.mkdir(parents=True)
+        (nested / "go.sum").write_text("example.test/only-js v1.0.0 h1:a=\n", encoding="utf-8")
+        (nested / "go.mod.json").write_text(json.dumps({"Module": {"Path": "example.test/sdk/js"}, "Require": [
+            {"Path": "example.test/both", "Version": "v1.0.0"}, {"Path": "example.test/only-js", "Version": "v1.0.0"}]}),
+            encoding="utf-8")
+        module = {"Module": {"Path": "example.test/server"}, "Require": [{"Path": "example.test/both", "Version": "v1.0.0"}]}
+        self.build = worker.Build(str(go), self.folder / "binaries", module,
+                                  {"server": worker.SERVER, "sidecar": sidecar, "sdk": self.folder / "sdk"}, needs)
 
     def phases(self, *names, tags="t"):
         phases = [phase(name, command=["go", "test", "-tags", tags, "./sidecare2e"]) for name in names]
@@ -145,6 +153,19 @@ class BuildTest(unittest.TestCase):
         self.assertEqual([str(self.folder / "sidecar/api_hosts_v1.json")], list(overlay["Replace"]))
         self.assertEqual(2, sum("-overlay" in command for command in commands))
         self.assertEqual(1, len(self.build.hosts))
+
+    def test_a_tag_that_reaches_a_nested_module_adds_it_and_what_it_requires(self):
+        self.phases("TestE2eUserStart2")
+        self.phases("TestE2eUserSite5", tags="t,sidecar_page_console")
+        commands = (self.folder / "commands").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(["-modfile" in command for command in commands if "./sidecare2e" in command], [False, True])
+        module_file = self.folder / "binaries/sdk.js.mod"
+        text = module_file.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith((worker.SERVER / "go.mod").read_text(encoding="utf-8")))
+        self.assertIn("replace example.test/sdk/js => ../sdk/js", text)
+        self.assertIn("require example.test/only-js v1.0.0", text)
+        self.assertNotIn("example.test/both", text)
+        self.assertIn("example.test/only-js", module_file.with_suffix(".sum").read_text(encoding="utf-8"))
 
 
 class GoStandInTest(unittest.TestCase):

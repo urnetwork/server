@@ -35,6 +35,10 @@ HOST_TABLES = CONTAINER.parent / "testdata"
 PLATFORM = {"GOOS": "linux", "GOARCH": "arm64", "CGO_ENABLED": "0"}
 GO_FLAGS = "-mod=readonly -trimpath"
 LINK_FLAGS = "-s -w"
+# These take most of a build's time and memory, which --unoptimized trades for slower tests.
+LARGE_PACKAGES = ("sidecar", "sdk", "server/controller", "server/model", "server/monitor", "server/sidecare2e")
+# A build tag whose files import a module inside a sibling checkout that the server's go.mod does not require.
+NESTED_MODULES = {"sidecar_page_console": "sdk/js"}
 SUITE = "./sidecare2e"
 # Documents and vendored code that no test reads would only fill the worker's memory.
 SIDECAR_SKIPPED = re.compile(r"\.go$|^(design|research_notes|handoff|third_party|native|skills)/|^[^/]*\.md$")
@@ -68,6 +72,7 @@ class Settings(argparse.Namespace):
     work_size = "3g"
     # Time a container has beyond its shard's wall to start its stores and hand over its receipts.
     margin_minutes = 10
+    unoptimized = False
 
 
 def say(words):
@@ -135,9 +140,11 @@ def listed_files(path, *patterns):
 class Build:
     """What the plan's phases run, cross-compiled once each, with the manifest the go stand-in answers from."""
 
-    def __init__(self, go, folder, module, paths, needs):
+    def __init__(self, go, folder, module, paths, needs, unoptimized=False):
         self.go, self.folder, self.module, self.paths, self.needs = go, folder, module, paths, needs
-        self.manifest = {"go_version": output([go, "version"]).split()[2], "platform": "linux/arm64", "go_flags": GO_FLAGS,
+        self.go_flags = " ".join([GO_FLAGS, *(f"'-gcflags=github.com/urnetwork/{name}=-N -l'" for name in LARGE_PACKAGES
+                                              if unoptimized)])
+        self.manifest = {"go_version": output([go, "version"]).split()[2], "platform": "linux/arm64", "go_flags": self.go_flags,
                          "link_flags": LINK_FLAGS, "tests": [], "inputs": {}}
         self.files = {}  # served name: path on this host
         self.hosts = []
@@ -148,13 +155,13 @@ class Build:
         self.compile("test2json", SERVER, "build", "cmd/test2json")
         self.common = set(self.files)
 
-    def compile(self, name, directory, *words, overlay=None, target=PLATFORM):
+    def compile(self, name, directory, *words, overlay=None, modfile=None, target=PLATFORM):
         """Runs one go build to a named file. The last word is the package, and the first the go command."""
         if name in self.compiled:
             return self.compiled[name]
-        overlay_words = ["-overlay", str(overlay)] if overlay else []
-        command = [self.go, words[0], *overlay_words, *words[1:-1], "-o", str(self.folder / name), words[-1]]
-        environment = {**os.environ, "GOWORK": "off", "GOFLAGS": GO_FLAGS, **target}
+        source_words = [*(["-overlay", str(overlay)] if overlay else []), *(["-modfile", str(modfile)] if modfile else [])]
+        command = [self.go, words[0], *source_words, *words[1:-1], "-o", str(self.folder / name), words[-1]]
+        environment = {**os.environ, "GOWORK": "off", "GOFLAGS": self.go_flags, **target}
         done = subprocess.run(command, cwd=directory, env=environment, text=True, check=False,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if done.returncode:
@@ -167,7 +174,31 @@ class Build:
     def test_binary(self, repository, path, tags, table=""):
         words = [path.replace("/", ".") or repository, hashlib.sha256(tags.encode()).hexdigest()[:8], table]
         return self.compile("-".join(filter(None, words)) + ".test", self.paths[repository], "test", "-c", "-vet=off",
-                            f"-ldflags={LINK_FLAGS}", "-tags", tags, f"./{path}" if path else ".", overlay=self.overlay(table))
+                            f"-ldflags={LINK_FLAGS}", "-tags", tags, f"./{path}" if path else ".", overlay=self.overlay(table),
+                            modfile=self.module_file(tags) if repository == "server" else None)
+
+    def module_file(self, tags):
+        """The server's go.mod with the nested modules the tags reach, and what only those modules require."""
+        nested = [directory for tag, directory in NESTED_MODULES.items() if tag in tags.split(",")]
+        if not nested:
+            return None
+        text, sums = (SERVER / "go.mod").read_text(encoding="utf-8"), (SERVER / "go.sum").read_text(encoding="utf-8").splitlines()
+        required = {need["Path"] for need in self.module["Require"]}
+        for directory in nested:
+            repository, _, path = directory.partition("/")
+            root = self.paths[repository] / path
+            module = json.loads(output([self.go, "mod", "edit", "-json"], cwd=root))
+            name = module["Module"]["Path"]
+            text += f"\nrequire {name} v0.0.0\n\nreplace {name} => ../{directory}\n"
+            for need in module["Require"]:
+                if need["Path"] not in required:
+                    required.add(need["Path"])
+                    text += f"\nrequire {need['Path']} {need['Version']}\n"
+            sums += (root / "go.sum").read_text(encoding="utf-8").splitlines()
+        path = self.folder / ("-".join(directory.replace("/", ".") for directory in nested) + ".mod")
+        path.write_text(text, encoding="utf-8")
+        path.with_suffix(".sum").write_text("\n".join(sorted(set(sums))) + "\n", encoding="utf-8")
+        return path
 
     def command_line(self, table=""):
         return self.compile("-".join(filter(None, ["ur", table])), self.paths["sidecar"] / "cli", "build",
@@ -465,6 +496,8 @@ def options_from_cli():
     parser.add_argument("--slots", type=Path, help="a folder with a `slots` count and `locks`, shared by this host's workers")
     parser.add_argument("--min-free", type=int, default=0, help="percent of memory free before a shard may start")
     parser.add_argument("--binaries", type=Path, help="where to keep the built binaries (default: in the log directory)")
+    parser.add_argument("--unoptimized", action="store_true",
+                        help="build the large packages without optimization: a quicker build, and slower tests")
     parser.add_argument("--plan-only", action="store_true", help="print the shards and stop")
     for name in ("image", "memory", "data_size", "work_size"):
         parser.add_argument("--" + name.replace("_", "-"), default=getattr(Settings, name))
@@ -509,7 +542,7 @@ def main(settings):
     build_folder.mkdir(parents=True, exist_ok=True)
     with open(build_folder / ".lock", "w", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        build = Build(go, build_folder.resolve(), module, paths, read_needs())
+        build = Build(go, build_folder.resolve(), module, paths, read_needs(), settings.unoptimized)
         for phase in plan:
             if "command" in phase:
                 build.add(phase)
