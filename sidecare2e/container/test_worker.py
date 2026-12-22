@@ -212,7 +212,7 @@ class BuildTest(unittest.TestCase):
         tested = {name: [file for file in served if file.startswith("sidecare2e-")] for name, served in files.items()}
         self.assertEqual({"ur", *tested["plain"]}, files["plain"])
         self.assertEqual(files["plain"], files["other"])
-        self.assertIn("ur-store5", files["table"])
+        self.assertIn("store5/ur", files["table"])
         self.assertNotIn("ur", files["table"])
         self.assertNotEqual(tested["plain"], tested["table"])
         self.assertEqual(1, len(files["module"] - files["plain"]))
@@ -237,7 +237,7 @@ class BuildTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"PWD": str(alias)}):
             self.phases("TestE2eUserStore5")
         table = (worker.HOST_TABLES / "store5/api_hosts_v1.json").read_bytes()
-        for path in (self.folder / "binaries").glob("*-store5*"):
+        for path in [self.folder / "binaries/store5/ur", *(self.folder / "binaries").glob("*-store5*")]:
             if path.suffix != ".json":
                 self.assertIn(table, path.read_bytes(), path.name)
 
