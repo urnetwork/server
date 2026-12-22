@@ -1,0 +1,225 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// START-4's Also case of a lost phone that belongs to an Admin of a team: its removal takes two of the team's three
+// signers, and the phone is out of use from the first.
+
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
+)
+
+// The command an Admin runs to sign a removal another began.
+var userStart4ApproveLine = regexp.MustCompile(`ur approve ([0-9a-f]{64})`)
+
+// Ana owns acme, and Ben and Cleo are its Admins, two of the three signing. Ben loses his phone and removes it on his
+// laptop: the phone is suspended at once and reads and writes nothing, but it is still a device of acme's. Ben's laptop
+// cannot sign twice. Cleo reads the proposal on her laptop and approves it, and the phone is removed.
+func TestE2eUserStart4AdminsPhoneNeedsSigners(t *testing.T) {
+	reportUserCase(t, "START-4", userVariantHosted)
+	requireUserSdkFixture(t)
+	binary := os.Getenv("UR_S5_NATIVE_BINARY")
+	if binary == "" {
+		t.Skip("set UR_S5_NATIVE_BINARY to the paired native ur binary")
+	}
+	if !filepath.IsAbs(binary) {
+		t.Fatal("UR_S5_NATIVE_BINARY must be an absolute path")
+	}
+	closing := newCaseClose(t, "START-4", nil)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		world, space := newUserSdkWorld(t, closing.join, func(settings *WorldSettings) {
+			settings.NetworkCount = 0
+			settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+		})
+		defer world.Close()
+		defer space.Close()
+		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
+		defer cancel()
+		defer worldRunConfigLogEffects(world.T3().Context())()
+		teamSettings := DefaultWorldTeamSettings()
+		teamSettings.Name, teamSettings.OwnerDeviceCount, teamSettings.Tags = "acme", 1, nil
+		teamSettings.SidecarLimits["config_bases_per_min"] = 6000
+		team, err := world.AddTeamNetwork(ctx, teamSettings)
+		if err != nil {
+			world.FailProgress(t, "make acme", err, nil)
+		}
+		ana := team.Owner.Devices()[0]
+		benMember, ben := addUserTeam5Member(ctx, t, world, team, ana, "ben")
+		cleoMember, cleo := addUserTeam5Member(ctx, t, world, team, ana, "cleo")
+		phone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(benMember.Root, "Bearer "), sdk.SidecarComponentEvs)
+		defer phone.close(t)
+		userFindAdmitPhone(ctx, t, ben, phone.app)
+		lostId := phone.app.Core().Identity().SidecarId
+
+		created, err := team.CreateRepo(ctx, ana, protocol.RepoKind_REPO_KIND_GENERAL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		repoId := created.RepoId()
+		if _, err := team.Grant(ctx, ana, repoId, benMember.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
+			t.Fatal(err)
+		}
+		admins, err := team.FileStatement(ctx, ana, bridge.SignedType_SIGNED_ADMIN_SET, &protocol.AdminSet{
+			Owners: [][]byte{team.Owner.MemberId.Bytes()}, Admins: [][]byte{benMember.MemberId.Bytes(), cleoMember.MemberId.Bytes()}, Threshold: 2,
+		})
+		if err != nil {
+			t.Fatalf("make Ben and Cleo Admins, two of three to sign: %v", err)
+		}
+		if _, err := phone.app.Core().ConfigFollower().Client().WaitFor(ctx, admins.GetVersion()); err != nil {
+			t.Fatal(err)
+		}
+		anaFiles, err := ana.EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		capture := world.T3().Net().Capture()
+		before, after := capture.CanaryText("acme's plan"), capture.CanaryText("acme's plan without the phone")
+		writeUserTeam5Version(ctx, t, anaFiles.Repo(repoId), "plan.md", before)
+		sdkRepo, err := sdk.ParseId(repoId.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		userRecoveryWait(ctx, t, "acme's plan on Ben's phone", func() (bool, error) {
+			read := readUserRevokeFile(ctx, t, phone.app.GetEvs(), sdkRepo, "plan.md")
+			return read.Ok && string(read.Data) == before, errors.New(read.Code)
+		})
+		oldKey, err := ana.Gkm.CurrentRepoKey(ctx, repoId)
+		if err != nil || phone.app.Core().GkmHeldKey(repoId, oldKey.Generation()) == nil {
+			t.Fatalf("Ben's phone does not hold the plan's key: %v", err)
+		}
+
+		// Ben removes it on his laptop, which says that it takes another Admin
+		config := ana.Follower().Client()
+		follow := func(what string) {
+			t.Helper()
+			if err := config.CatchUp(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := team.Sync(ctx, config.Pin().GetVersion()); err != nil {
+				t.Fatalf("acme's laptops follow %s: %v", what, err)
+			}
+		}
+		benCli := newUserRevokeCli(ctx, t, binary, ben.Sidecar())
+		defer benCli.close(t)
+		screen, err := benCli.converse(ctx, t, "Revoke it?", "devices", "revoke", lostId.String())
+		proposed := userStart4ApproveLine.FindStringSubmatch(screen)
+		if err != nil || proposed == nil || !strings.Contains(screen, "it takes 2 admins") ||
+			!strings.Contains(screen, fmt.Sprintf("authority_pending: device %s is suspended", lostId)) {
+			t.Fatalf("ur devices revoke on Ben's laptop: %v\n%s", err, screen)
+		}
+		closing.Screens().Showed("ben's laptop", "removal", screen)
+		follow("the proposal")
+		if state := config.State(); state.SidecarRow(lostId).GetRevokedAt() != 0 || !state.Suspended(lostId) {
+			t.Fatalf("with one of two signatures the phone is revoked at %d and suspended %t", state.SidecarRow(lostId).GetRevokedAt(), state.Suspended(lostId))
+		}
+
+		// from that one signature on the phone is refused, though it is still acme's
+		phoneRepo := phone.app.Core().EvsClient().Repo(repoId)
+		userRevokeWait(ctx, t, "evs to refuse the suspended phone", func() (bool, error) {
+			readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			var data bytes.Buffer
+			_, err := phoneRepo.ReadHead(readCtx, &sidecar.EvsReadArgs{Path: "plan.md", Fresh: true}, &data)
+			return err != nil && data.Len() == 0 && readCtx.Err() == nil, nil
+		})
+		assertUserRevokeWriteRefused(ctx, t, phone.app.GetEvs(), sdkRepo, "plan.md")
+
+		// Ben's own laptop is one signer and cannot be the second
+		again, err := benCli.converse(ctx, t, "Approve the revocation?", "approve", proposed[1])
+		if err == nil || strings.Contains(again, "approved at entry") {
+			t.Fatalf("Ben's laptop signed his own proposal twice:\n%s", again)
+		}
+		follow("a refused second signature")
+		if config.State().SidecarRow(lostId).GetRevokedAt() != 0 {
+			t.Fatal("one Admin's two signatures removed the phone")
+		}
+
+		// Cleo reads what it is about and signs
+		cleoCli := newUserRevokeCli(ctx, t, binary, cleo.Sidecar())
+		defer cleoCli.close(t)
+		approved, err := cleoCli.converse(ctx, t, "Approve the revocation?", "approve", proposed[1])
+		if err != nil || !strings.Contains(approved, lostId.String()) || !strings.Contains(approved, "suspended while the proposal waits") ||
+			!strings.Contains(approved, "approved at entry") {
+			t.Fatalf("ur approve on Cleo's laptop: %v\n%s", err, approved)
+		}
+		closing.Screens().Showed("cleo's laptop", "approval", approved)
+		follow("the removal")
+		if config.State().SidecarRow(lostId).GetRevokedAt() == 0 {
+			t.Fatal("two of three signatures did not remove the phone")
+		}
+
+		// what acme writes from now on is under a key the phone never holds
+		writeUserTeam5Version(ctx, t, anaFiles.Repo(repoId), "plan.md", after)
+		key, err := worldKeysAwaitGeneration(ctx, ana, repoId, oldKey.Generation()+1, defaultWorldKeysSettings())
+		if err != nil {
+			t.Fatal(err)
+		}
+		benFiles, err := ben.EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		userRecoveryWait(ctx, t, "the new plan on Ben's laptop", func() (bool, error) {
+			var data bytes.Buffer
+			_, err := benFiles.Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: "plan.md", Fresh: true}, &data)
+			return err == nil && data.String() == after, err
+		})
+		assertUserRevokeFilesHeld(ctx, t, phone.app.GetEvs(), sdkRepo, "plan.md")
+		if phone.app.Core().GkmHeldKey(repoId, key.Generation()) != nil {
+			t.Fatal("the removed phone holds the key of what acme wrote afterwards")
+		}
+
+		closing.Plant(capture, "plan", before)
+		closing.Plant(capture, "new plan", after)
+		closing.Screens().Says("ben's laptop", "removal", "it takes 2 admins", "is suspended", proposed[1])
+		closing.Screens().Says("cleo's laptop", "approval", lostId.String(), "approved at entry")
+		closing.expect(&caseNetwork{
+			network: team.T3Network, client: config,
+			deviceNames: map[sidecar.Id]string{
+				ana.Sidecar().Identity().SidecarId: "ana's laptop", ben.Sidecar().Identity().SidecarId: "ben's laptop",
+				cleo.Sidecar().Identity().SidecarId: "cleo's laptop", lostId: "ben's phone",
+			},
+			files: []*caseRepoFile{{repo: anaFiles.Repo(repoId), path: "plan.md", versions: []*caseFileWrite{
+				{deviceName: "ana's laptop", byteCount: len(before)}, {deviceName: "ana's laptop", byteCount: len(after)},
+			}}},
+			statements: []string{
+				"repo_create(directory) by ana's laptop", "member_admit by ana's laptop", "sidecar_admit by ana's laptop",
+				"member_admit by ana's laptop", "sidecar_admit by ana's laptop", "sidecar_admit by ben's laptop",
+				"repo_create by ana's laptop", "repo_grant by ana's laptop", "admin_set by ana's laptop",
+				"authority_proposal by ben's laptop", "suspend by ben's laptop", "authority_cosign by cleo's laptop",
+			},
+		})
+		closing.finish(ctx, t)
+	})
+}
+
+// `ur arguments...` on this laptop's terminal, whose person answers question with yes. Answers what it showed.
+func (self *userRevokeCli) converse(ctx context.Context, t testing.TB, question string, arguments ...string) (string, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	terminal := startUserToolTerminal(t, self.command(ctx, arguments...))
+	terminal.expect(question)
+	terminal.answer("yes")
+	return terminal.wait()
+}
+
+// api keeps the removal from a writer of a shared repo, which alarms at 24 h with no witness and stops at 72 h (owner
+// decision 129).
+func TestE2eUserStart4WithheldRemoval(t *testing.T) {
+	t.Skip("not built: a native device whose store is hosted runs no HeadCheck, so nothing raises the 24 h alarm or stops its writes " +
+		"at witness_bound_hours: attachConfigFollower (sidecar_config_follower_connect.go) attaches the witness with localOnly set")
+}

@@ -656,12 +656,13 @@ func TestE2eUserScrub5(t *testing.T) {
 			t.Errorf("the dropped question closed as %+v", view.Asks)
 		}
 
-		// Also: the token she kept goes on saying where it went.
-		dana.reads(ctx, t, mirror, mirrorFolder, "later.log", "12:40:02 deploy used "+token+" for the mirror\n", again)
+		// Also: the token she kept goes on saying where it went, one line for each run and model it went to.
+		later, laterFolder := dana.agent(t, "mirror-later", "read")
+		dana.reads(ctx, t, later, laterFolder, "later.log", "12:40:02 deploy used "+token+" for the mirror\n", again)
 		view = dana.list(t, values)
 		at := slices.IndexFunc(view.Entries, func(entry *sidecar.RedactionEntry) bool { return entry.Id == dropped.Id })
 		if sent := view.Entries[at].SentTo; len(sent) == 0 || sent[len(sent)-1].Provider != "engy" || sent[len(sent)-1].Label != string(sidecar.ComputeLabelNone) ||
-			sent[len(sent)-1].AtMs < dropped.DecidedMs {
+			sent[len(sent)-1].AtMs < dropped.DecidedMs || sent[len(sent)-1].RunId == nil || *sent[len(sent)-1].RunId != later.Run().Id() {
 			t.Errorf("a kept token that left again after %d says it went to %+v", dropped.DecidedMs, sent)
 		}
 

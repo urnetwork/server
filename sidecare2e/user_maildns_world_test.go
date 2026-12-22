@@ -11,6 +11,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -38,6 +39,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
@@ -355,6 +357,93 @@ func (self *maildnsSet) wantServed(ctx context.Context, t testing.TB, what strin
 	}
 }
 
+// Holds what the check's reader finds of the TXT record at owner, one of the network's own, to a state for each address
+// of the two name servers, in the order of their words, and one for each resolver, the site's first.
+func (self *maildnsSetNetwork) wantEvidence(ctx context.Context, t testing.TB, what string, owner string, want string, servers string, resolvers string) {
+	t.Helper()
+	reader := model.MailDnsReaderFor(self.set.root(), self.set.hosts.DnsSettings())
+	evidence := reader.ReadMailRecord(ctx, model.MailDnsQuestion{Domain: self.domain, Owner: owner, Type: "TXT", Want: want, Kind: "label"})
+	states := func(answers []model.MailDnsObservation) (states []string) {
+		for _, answer := range answers {
+			states = append(states, answer.State)
+		}
+		return states
+	}
+	served := states(evidence.Authorities)
+	slices.Sort(served)
+	if strings.Join(served, " ") != servers || strings.Join(states(evidence.Validators[:]), " ") != resolvers {
+		t.Errorf("%s: %s reads %+v, not %s at the name servers and %s at the resolvers", what, owner, evidence, servers, resolvers)
+	}
+}
+
+// One pass of production's job over the network's due check in which the database refuses the repair, which the pass
+// tries twice. It answers the alarms.
+func (self *maildnsSetNetwork) checkRefused(ctx context.Context, t testing.TB, what string) []WorldDnsAlarm {
+	t.Helper()
+	root, now := self.set.root(), time.Now()
+	job, alarms := model.NewMailDnsJob(model.NewMailDnsReader(root)), []WorldDnsAlarm{}
+	log := job.Alarm
+	job.Alarm = func(reason string, page bool) {
+		log(reason, page)
+		alarms = append(alarms, WorldDnsAlarm{At: now, Reason: reason, Page: page})
+	}
+	var pass *model.MailDnsPass
+	for refusedCount := 0; refusedCount < 2; {
+		next, err := job.Run(ctx, root, pass, now)
+		switch {
+		case err != nil && (next == nil || !next.Repair):
+			t.Fatalf("%s: the job failed before its repairs: %v", what, err)
+		case err != nil:
+			refusedCount++
+		case next == nil:
+			t.Fatalf("%s: the job ended with %d refused repairs", what, refusedCount)
+		}
+		pass = next
+	}
+	return alarms
+}
+
+// How many events of its mail records the network's admin log has for action.
+func (self *maildnsSetNetwork) eventCount(ctx context.Context, action string) (count int) {
+	for _, event := range model.GetNetworkAdminEvents(ctx, self.networkId, 0, 1000) {
+		if event.Action == "mail.records."+action {
+			count++
+		}
+	}
+	return count
+}
+
+// Holds each of want's records, a name every network shares, to what both validating resolvers answer and to what the
+// monitor's reader finds of it where the monitor looks, as kind: "root" for a zone of URnetwork's, "platform" for a name
+// in a domain of the operators' own beside it.
+func (self *maildnsSet) wantShared(ctx context.Context, t testing.TB, what string, want maildnsSetRecords, kind string) {
+	t.Helper()
+	reader := model.MailDnsReaderFor(self.root(), self.hosts.DnsSettings())
+	for _, key := range slices.Sorted(maps.Keys(want)) {
+		owner, rrtype := maildnsSetKey(key)
+		values := slices.Sorted(slices.Values(want[key]))
+		for _, name := range []string{worldDnsSiteResolver, worldDnsOutsideResolver} {
+			answer, err := self.hosts.Internet().Resolver(name).Resolve(ctx, owner, rrtype)
+			// a reverse zone is not signed
+			if got := maildnsSetValues(answer, owner, rrtype); err != nil || !slices.Equal(got, values) || answer.AuthenticatedData == (rrtype == dns.TypePTR) {
+				t.Errorf("%s: the %s resolver answers %s with %q, not %q: %v %v", what, name, key, got, values, answer, err)
+			}
+		}
+		evidence := reader.ReadMailRecord(ctx, model.MailDnsQuestion{
+			Domain: self.rootDomain(), Owner: owner, Type: dns.TypeToString[rrtype], Want: strings.Trim(values[0], `"`), Kind: kind,
+		})
+		if len(evidence.Authorities) == 0 {
+			t.Errorf("%s: no name server answered the monitor for %s", what, key)
+		}
+		for _, answer := range append(slices.Clone(evidence.Authorities), evidence.Validators[:]...) {
+			if answer.State != "ok" {
+				t.Errorf("%s: the monitor reads %s as %+v", what, key, evidence)
+				break
+			}
+		}
+	}
+}
+
 // Holds every answer of want's records to what a receiver takes without EDNS: at most 512 bytes, none cut, and no
 // authority section to fill it. A denial, which carries its zone's SOA there, is none.
 func (self *maildnsSet) wantSmall(ctx context.Context, t testing.TB, want maildnsSetRecords) {
@@ -385,10 +474,12 @@ type maildnsSetNetwork struct {
 	set     *maildnsSet
 	name    string
 	network *WorldNetwork
-	laptop  *sidecart3.T3Device
-	mail    *sidecar.MailClient
-	phone   *maildnsManagedPerson
-	cli     *userGatewayCli
+	// nil for a person's own network
+	team   *WorldTeam
+	laptop *sidecart3.T3Device
+	mail   *sidecar.MailClient
+	phone  *maildnsManagedPerson
+	cli    *userGatewayCli
 	// the network paid, so its zone publishes a policy once its mail is on
 	verified bool
 	// <label>.<root>, as a mail domain, and the label's DNS name
@@ -426,21 +517,13 @@ func (self *maildnsSet) addNetwork(ctx context.Context, t testing.TB, name strin
 		add = world.AddNetworkBeforeMove
 	}
 	network, err := add(ctx, name, 1, func(_ string, device *sidecar.SidecarSettings) {
-		if self.settings.Certs {
-			device.Tls.CertsResource = world.T3().Api().ServiceOrigin("certs")
-		}
+		self.configureDevice(device)
 		if args.Device != nil {
 			args.Device(device)
 		}
 	})
 	check(err)
-	opened := &maildnsSetNetwork{
-		maildnsManaged: &maildnsManaged{
-			settings: self.settings.maildnsManagedSettings, world: world, hosts: self.hosts, networkId: network.NetworkId,
-			domainOwners: map[string]string{}, today: maildnsManagedUtcDay(),
-		},
-		set: self, name: name, network: network, laptop: network.Owner(), verified: args.Verified || args.Pro,
-	}
+	opened := self.newNetwork(name, network, args.Verified || args.Pro)
 	check(worldAgeNetwork(ctx, network.NetworkId, mail.SenderNetworkAge))
 	if args.Verified || args.Pro {
 		check(world.VerifyNetwork(ctx, network, args.Pro, nil))
@@ -453,26 +536,81 @@ func (self *maildnsSet) addNetwork(ctx context.Context, t testing.TB, name strin
 	opened.root = "Bearer " + root
 	_, err = world.SaveAclPolicy(ctx, network, opened.laptop, worldAclPolicy(append(slices.Clone(mail.AclGrants), args.Grants...)...))
 	check(err)
-	_, err = world.InstallDeviceGate(ctx, opened.laptop, sidecar.SidecarActionAliasCreate, sidecar.SidecarActionMail)
-	check(err)
+	opened.startLaptop(ctx, t, args.Receive)
+	return opened
+}
 
+// The settings every laptop of the case enrolls with.
+func (self *maildnsSet) configureDevice(device *sidecar.SidecarSettings) {
+	if self.settings.Certs {
+		device.Tls.CertsResource = self.world.T3().Api().ServiceOrigin("certs")
+	}
+}
+
+func (self *maildnsSet) newNetwork(name string, network *WorldNetwork, verified bool) *maildnsSetNetwork {
+	return &maildnsSetNetwork{
+		maildnsManaged: &maildnsManaged{
+			settings: self.settings.maildnsManagedSettings, world: self.world, hosts: self.hosts, networkId: network.NetworkId,
+			domainOwners: map[string]string{}, today: maildnsManagedUtcDay(), keepsPolicyId: true,
+		},
+		set: self, name: name, network: network, laptop: network.Owner(), verified: verified,
+	}
+}
+
+// Opens name's Team, which paid: its Owner's laptop takes the Team's mail. A Team's content is in the hosted store in
+// both worlds.
+func (self *maildnsSet) addTeam(ctx context.Context, t testing.TB, name string) *maildnsSetNetwork {
+	t.Helper()
+	settings := DefaultWorldTeamSettings()
+	settings.Name, settings.OwnerDeviceCount, settings.Tags = name, 1, nil
+	settings.OwnerDeviceSettings = func(_ string, device *sidecar.SidecarSettings) { self.configureDevice(device) }
+	settings.Grants = self.settings.Mail.AclGrants
+	// the case saves its document more often than a person does
+	settings.SidecarLimits["config_bases_per_min"] = 6000
+	team, err := self.world.AddTeamNetwork(ctx, settings)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	opened := self.newNetwork(name, team.WorldNetwork, true)
+	opened.team, opened.root = team, team.Owner.Root
+	if err := worldAgeNetwork(ctx, team.NetworkId, self.settings.Mail.SenderNetworkAge); err != nil {
+		t.Fatal(err)
+	}
+	if err := self.world.VerifyNetwork(ctx, team.WorldNetwork, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	opened.startLaptop(ctx, t, true)
+	return opened
+}
+
+// Starts the mail of the network's laptop, which draws the network's domain where it has none.
+func (self *maildnsSetNetwork) startLaptop(ctx context.Context, t testing.TB, receive bool) {
+	t.Helper()
+	world, mail, name := self.set.world, self.set.settings.Mail.Mail, self.name+"'s laptop"
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	_, err := world.InstallDeviceGate(ctx, self.laptop, sidecar.SidecarActionAliasCreate, sidecar.SidecarActionMail)
+	check(err)
 	// before StartMail, which keeps the settings the first call gave: a sender's lookups ask the world's DNS too
-	mailSettings, err := world.deviceMailSettings(name+"'s laptop", args.Receive, mail.Mail)
+	mailSettings, err := world.deviceMailSettings(name, receive, mail)
 	check(err)
 	anchors, err := world.dnssec.Anchors()
 	check(err)
-	party := world.dnssec.As(name + "'s laptop")
+	party := world.dnssec.As(name)
 	mailSettings.Send.ResolverFactory = func() (*sidecar.MailSenderResolver, error) {
 		return &sidecar.MailSenderResolver{Doh: party, Anchors: anchors, DialAuthority: party.DialAuthority}, nil
 	}
-	_, err = opened.laptop.Sidecar().MailWith(mailSettings)
+	_, err = self.laptop.Sidecar().MailWith(mailSettings)
 	check(err)
-	opened.mail, err = world.StartMail(ctx, opened.laptop, args.Receive, mail.Mail)
+	self.mail, err = world.StartMail(ctx, self.laptop, receive, mail)
 	check(err)
-	check(world.AwaitSockets(ctx, opened.laptop, nil))
-	opened.readDomain(ctx, t)
-	self.networks = append(self.networks, opened)
-	return opened
+	check(world.AwaitSockets(ctx, self.laptop, nil))
+	self.readDomain(ctx, t)
+	self.set.networks = append(self.set.networks, self)
 }
 
 // A network whose owner has signed up, with no domain yet, and the token of a device of theirs that nothing runs: it
@@ -486,7 +624,7 @@ func (self *maildnsSet) addAccount(ctx context.Context, t testing.TB, name strin
 	account = &maildnsSetNetwork{
 		maildnsManaged: &maildnsManaged{
 			settings: self.settings.maildnsManagedSettings, world: self.world, hosts: self.hosts, networkId: network.NetworkId,
-			domainOwners: map[string]string{}, today: maildnsManagedUtcDay(),
+			domainOwners: map[string]string{}, today: maildnsManagedUtcDay(), keepsPolicyId: true,
 		},
 		set: self, name: name,
 	}
@@ -541,7 +679,9 @@ func (self *maildnsSetNetwork) setLabel(ctx context.Context, t testing.TB, label
 // laptop's mail is there.
 func (self *maildnsSetNetwork) openApps(ctx context.Context, t testing.TB) {
 	t.Helper()
-	if self.set.store() {
+	// a person's phone joins the hosted store that the network's content is still in
+	joins := self.set.store() && self.team == nil
+	if joins {
 		if err := worldNameHostedStore(ctx, self.networkId, true); err != nil {
 			t.Fatal(err)
 		}
@@ -549,7 +689,7 @@ func (self *maildnsSetNetwork) openApps(ctx context.Context, t testing.TB) {
 	self.phone = self.openPerson(ctx, t, self.name, self.root, self.laptop)
 	// closed with the managed world's people
 	self.ana = self.phone
-	if self.set.store() {
+	if joins {
 		if err := worldNameHostedStore(ctx, self.networkId, false); err != nil {
 			t.Fatal(err)
 		}
@@ -730,8 +870,7 @@ func (self *maildnsSet) on(apex string, reports string, scope bool) maildnsSetRe
 		apex + " MX": mx, "*." + apex + " MX": mx, "b." + apex + " MX": mx,
 		apex + " TXT": maildnsSetTxt("v=spf1 -all"), "*." + apex + " TXT": maildnsSetTxt("v=spf1 -all"),
 		"mx." + apex + " TXT": maildnsSetTxt("v=spf1 -all"),
-		// the lb has no IPv6 address here
-		"mx." + apex + " A": {self.world.settings.LbAddress.String()}, "mx." + apex + " AAAA": {},
+		"mx." + apex + " A":   {self.world.settings.LbAddress.String()}, "mx." + apex + " AAAA": {self.world.settings.LbIpv6Address.String()},
 		"b." + apex + " TXT":          maildnsSetTxt("v=spf1 include:_spf." + self.rootDomain() + " ~all"),
 		"_dmarc." + apex + " TXT":     maildnsSetTxt(maildnsSetPolicy(reports, scope)),
 		"_smtp._tls." + apex + " TXT": maildnsSetTxt("v=TLSRPTv1; rua=mailto:" + reports),
@@ -817,6 +956,181 @@ func (self *maildnsSet) outage(ctx context.Context, t testing.TB, want maildnsSe
 	}
 	self.wantServed(ctx, t, "after the dns edge's restart", want)
 	self.run.AddFaults(1)
+}
+
+// The network claims its own name as an alias, and its laptop orders the certificate that names it, as ur daemon does at
+// its next pass. It answers the alias's mail domain once the alias answers in DNS, which that certificate lets it.
+func (self *maildnsSetNetwork) claimAlias(ctx context.Context, t testing.TB, publisher *dnsCertsPublisher) (domain string) {
+	t.Helper()
+	settings := self.set.settings.Mail.Mail
+	ctx, cancel := context.WithTimeout(ctx, settings.Timeout)
+	defer cancel()
+	pause := func(what string, last any) {
+		t.Helper()
+		select {
+		case <-ctx.Done():
+			t.Fatalf("%s: %v (%s)", what, last, self.set.stack.DescribeCerts())
+		case <-time.After(settings.RetryInterval):
+		}
+	}
+	var name string
+	maildnsManagedTx(ctx, t, "read the network's name", func(tx server.PgTx) {
+		server.Raise(tx.QueryRow(ctx, `SELECT network_name FROM network WHERE network_id = $1`, self.networkId).Scan(&name))
+	})
+	claimed := &sidecar.DnsAliasAnswer{}
+	for {
+		status, answer, err := self.set.world.T3().Api().Call(ctx, http.MethodPost, sidecar.NetworkDnsAliasClaimPath, self.root,
+			&sidecar.DnsAliasClaimRequest{Name: name})
+		if err == nil && status == http.StatusOK {
+			if err := json.Unmarshal(answer, claimed); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+		if err == nil && status != http.StatusServiceUnavailable {
+			t.Fatalf("api refuses %s's claim of %s with %d %s", self.name, name, status, answer)
+		}
+		pause("api never loaded the network that claims "+name, fmt.Sprintf("%d %s %v", status, answer, err))
+	}
+	domain = name + "." + self.set.rootDomain()
+	if claimed.Name != domain || claimed.State != sidecar.DnsAliasStateLive || claimed.Certified || claimed.Disclosure == "" {
+		t.Errorf("%s's claim of %s is answered %+v", self.name, domain, claimed)
+	}
+	for {
+		err := publisher.Component.CertManager().Sync(ctx)
+		if _, kickErr := dnsCertsKick(ctx, "tls_cert_orders"); err == nil {
+			err = kickErr
+		}
+		answer, queryErr := self.set.world.DnsQuery(ctx, domain, dns.TypeMX, nil)
+		if queryErr == nil && len(maildnsSetValues(answer, domain, dns.TypeMX)) != 0 {
+			return domain
+		}
+		pause("the alias "+domain+" never answered", fmt.Sprintf("%v, %v", err, queryErr))
+	}
+}
+
+// Ana's laptop declares scope as member's own in the Team, and saves the Team's document, which lets each member's
+// devices take their scope's mail. The records of the scope come with the base that holds both.
+func (self *maildnsSetNetwork) declareScope(ctx context.Context, t testing.TB, scope string, member *WorldTeamMember) {
+	t.Helper()
+	filed, err := self.laptop.Sidecar().SaveTeamScope(ctx, &sidecar.TeamScopeBinding{Label: scope, MemberId: member.MemberId}, sidecar.SidecarActConfirmed)
+	if err != nil || filed.Label != scope || filed.MemberId != member.MemberId {
+		t.Fatalf("%s gives %s a scope: %+v, %v", self.name, member.Name, filed, err)
+	}
+	grant := `{"src": ["autogroup:member"], "dst": ["sock:smtp/25/` + sidecar.MailScopeHost(scope) + `"], "allow": ["listen"]}`
+	grants := append(slices.Clone(self.set.settings.Mail.AclGrants), grant)
+	if _, err := self.team.SaveAclPolicy(ctx, self.laptop, self.team.AclPolicy(grants...)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Runs the receiver of scope's mail on its member's device until it serves with its key in DNS, and answers the TLSA of
+// that key. It is the network's own receiver and session under the scope's host. The mail component runs none for a
+// scope yet (sidecar/mail_scope.go), and the scope has no addresses here, so a sender's RCPT finds nobody.
+func (self *maildnsSetNetwork) receiveScope(ctx context.Context, t testing.TB, scope string, device *sidecart3.T3Device) maildnsSetRecords {
+	t.Helper()
+	set, settings := self.set, self.set.settings.Mail.Mail
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("the receiver of the scope %s: %v", scope, err)
+		}
+	}
+	_, err := set.world.InstallDeviceGate(ctx, device, sidecar.SidecarActionAliasCreate)
+	check(err)
+	_, err = set.world.StartMail(ctx, device, false, settings)
+	check(err)
+	check(set.world.AwaitSockets(ctx, device, nil))
+	running := device.Sidecar()
+	api, err := controlPlaneDeviceApi(ctx, device)
+	check(err)
+	sidecarId := running.Identity().SidecarId
+	depositor, err := sidecar.NewMailDepositor(&sidecar.MailDepositorArgs{Repo: running.EvsClient().Repo, ReceiverSidecarId: sidecarId})
+	check(err)
+	checks := sidecar.DefaultMailAuthSettings()
+	sessions, err := sidecar.NewMailSessionServer(&sidecar.MailSessionArgs{
+		ReceiverSidecarId: sidecarId,
+		Resolve: func(context.Context, string) (*sidecar.MailSessionRecipient, error) {
+			return &sidecar.MailSessionRecipient{}, nil
+		},
+		Status: api.MailStatus, Limits: api.Limits, Depositor: depositor, SpoolStore: sidecartest.NewFakeStore().Root(),
+		Checker:  sidecar.NewMailAuthChecker(sidecar.NewMailDnsStub(set.world.dnssec, nil, checks), nil, checks),
+		Slots:    sidecar.NewMailAuthSlots(checks),
+		Settings: sidecar.DefaultMailSessionSettings(),
+	})
+	check(err)
+	receiverSettings := sidecar.DefaultMailReceiverSettings()
+	receiverSettings.TlsaTtl, receiverSettings.TlsaLiveTtlCount = settings.TlsaTtl, settings.TlsaLiveTtlCount
+	receiverSettings.ListenRetryInterval, receiverSettings.PublishRetryInterval = settings.ReceiverRetryInterval, settings.ReceiverRetryInterval
+	label := strings.TrimSuffix(self.domain, "."+set.rootDomain())
+	receiver, err := sidecar.NewMailReceiver(&sidecar.MailReceiverArgs{
+		Host: sidecar.MailScopeHost(scope), Keys: running.MailReceiverKeys(), Settings: receiverSettings,
+		Listen: func(ctx context.Context, address string, settings *sidecar.SocketListenSettings) (sidecar.MailReceiverListener, error) {
+			return set.world.Listen(ctx, device, address, settings, nil)
+		},
+		Names: func(context.Context) ([]string, error) {
+			return sidecar.TlsIdentifierSet(set.rootDomain(), label, scope, nil)
+		},
+		Publisher: &maildnsSetKeyPublisher{set: set, sidecar: running},
+		Serve:     sessions.Serve,
+	})
+	check(err)
+	check(receiver.Start(ctx))
+	waitCtx, cancel := context.WithTimeout(ctx, settings.Timeout)
+	defer cancel()
+	for {
+		status := receiver.Status()
+		if status.Serving {
+			return maildnsSetTlsa(sidecar.MailScopeHost(scope)+"."+self.apex, status.SpkiSha256)
+		}
+		select {
+		case <-waitCtx.Done():
+			t.Fatalf("the receiver of the scope %s never served: %+v", scope, status)
+		case <-time.After(settings.RetryInterval):
+		}
+	}
+}
+
+// The key record of a scope's receiver, which only a device's own mail component publishes: signed by the device's
+// identity key and sent on its service token.
+type maildnsSetKeyPublisher struct {
+	set     *maildnsSet
+	sidecar *sidecar.Sidecar
+}
+
+// See sidecar.MailReceiverKeyPublisher.
+func (self *maildnsSetKeyPublisher) PublishKeyRecord(ctx context.Context, host string, key *sidecar.TlsDeviceKey, names []string, retired [][sha256.Size]byte) error {
+	identity := self.sidecar.Identity()
+	namesHash, err := sidecar.TlsIdentifierSetHash(names)
+	if err != nil {
+		return err
+	}
+	spki := key.SpkiSha256()
+	attestation, err := sidecar.SignTlsKeyAttestation(&protocol.TlsKeyAttestation{
+		NetworkId: identity.NetworkId.Bytes(), SidecarId: identity.SidecarId.Bytes(),
+		SpkiSha256: spki[:], IdentifierSetSha256: namesHash[:], IssueTimeMillis: uint64(time.Now().UnixMilli()),
+	}, self.sidecar.Sign)
+	if err != nil {
+		return err
+	}
+	request := &sidecar.DnsKeyRecordRequest{Host: host, Spki: key.Spki(), Attestation: attestation}
+	for _, hash := range retired {
+		request.RetireSpkiSha256s = append(request.RetireSpkiSha256s, bytes.Clone(hash[:]))
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		return err
+	}
+	origin := self.set.world.T3().Api().ServiceOrigin("dns")
+	token, err := self.sidecar.ServiceToken(ctx, origin, nil)
+	if err != nil {
+		return err
+	}
+	code, answer := worldCall(ctx, self.set.world, http.MethodPost, origin+sidecar.DnsKeyRecordPath, token, string(body))
+	if code != http.StatusOK {
+		return fmt.Errorf("the key record of %s is answered %d: %s", host, code, answer)
+	}
+	return nil
 }
 
 // The network's laptop as it stands now takes a certificate for the network's names, with which its receiver serves the
@@ -988,6 +1302,12 @@ func (self *maildnsSetNetwork) checkAgain(ctx context.Context, t testing.TB, wha
 func (self *maildnsSetNetwork) askCheck(ctx context.Context, t testing.TB, what string) {
 	t.Helper()
 	self.set.elapse(ctx, t, self.settings.CheckNowInterval+time.Second)
+	self.tapCheck(ctx, t, what)
+}
+
+// Check now in the network's app, which asks for the job's next pass where the last one was asked for a minute ago.
+func (self *maildnsSetNetwork) tapCheck(ctx context.Context, t testing.TB, what string) {
+	t.Helper()
 	answer := self.phone.readRecords(ctx, t, func(_ bool, callback sdk.SidecarMailRecordsCallback) {
 		self.phone.phone.app.GetMail().CheckMailRecords(callback)
 	})

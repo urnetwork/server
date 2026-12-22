@@ -535,14 +535,15 @@ func openUserHstr8App(ctx context.Context, t testing.TB, world *dueHostWorld, la
 	return app
 }
 
-// Fails unless the harnesses Dana's signed-in app can reach come to hold host's, live.
+// Fails unless the harnesses Dana's signed-in app can reach come to hold host's, which her laptop may attach to.
 func userHstr8Rows(ctx context.Context, t testing.TB, app *sdk.Sidecar, laptop, host *dueHostDevice) {
 	t.Helper()
 	shown := ""
 	defer func() {
 		if t.Failed() {
 			own, err := laptop.device.Sidecar().RemoteHarnessList(ctx)
-			t.Logf("Dana's app last answered %s; the laptop's own list is %+v, %v", shown, own, err)
+			text, _ := json.Marshal(own)
+			t.Logf("Dana's app last answered %s; the laptop's own list is %s, %v", shown, text, err)
 		}
 	}()
 	awaitPassiveVaultT3(t, ctx, "build1 in the harnesses Dana's app lists", func(context.Context) (bool, error) {
@@ -557,7 +558,7 @@ func userHstr8Rows(ctx context.Context, t testing.TB, app *sdk.Sidecar, laptop, 
 			return false, err
 		}
 		return slices.ContainsFunc(list.Harnesses, func(entry *sidecar.RemoteHarnessListEntry) bool {
-			return entry.Id == "device:"+host.id().String() && entry.Live
+			return entry.Id == "device:"+host.id().String() && entry.Kind == "device" && entry.Reach == "allowed"
 		}), nil
 	})
 }

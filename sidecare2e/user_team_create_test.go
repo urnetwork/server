@@ -284,6 +284,7 @@ func runUserTeam1HostedInvitations(t *testing.T, adminReturn bool) {
 		if evs == nil {
 			t.Fatal("Cleo's phone has no EVS client")
 		}
+		userTeam1AwaitReadable(ctx, t, cleoReplica.Evs().Repo(repoId), path, ack.PathVersion)
 		opened := userFindRead(ctx, t, evs, discovered, path, int64(ack.PathVersion))
 		if string(opened.Data) != welcome || opened.SignerSidecarId == nil || opened.SignerSidecarId.String() != ana.Sidecar().Identity().SidecarId.String() {
 			t.Fatal("Cleo did not read Ana's signed welcome file from the discovered repo")
@@ -541,16 +542,16 @@ func userTeam1AwaitReadable(ctx context.Context, t testing.TB, repo *sidecar.Evs
 		file, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true, Version: version}, io.Discard)
 		if err == nil {
 			if file == nil || file.Version != version {
-				t.Fatal("the returning phone read a different file version")
+				t.Fatal("the phone read a different file version")
 			}
 			return
 		}
 		if !errors.Is(err, sidecar.ErrGkmUnavailable) && !errors.Is(err, sidecar.ErrGkmKeyMissing) {
-			t.Fatalf("the returning phone could not read its granted file: %v", err)
+			t.Fatalf("the phone could not read its granted file: %v", err)
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("the returning phone did not receive the shared repo key: %v (%v)", err, ctx.Err())
+			t.Fatalf("the phone did not receive the shared repo key: %v (%v)", err, ctx.Err())
 		case <-poll.C:
 		}
 	}
