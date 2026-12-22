@@ -1113,7 +1113,9 @@ func userBot4Crash(ctx context.Context, t testing.TB, phone *userSdkPhone, phone
 	engine := newUserBot4Model(t, true, userBot4Turn(bot4PhoneModel, bot4ReopenPrompt, "It opens before lunch."))
 	harness := userBot4Harness(t, reopenedCore, engine)
 	view := userBot4PhoneView(t, phone.app)
-	wait, stop := context.WithTimeout(ctx, 35*time.Second)
+	// the killed app could not release its session, so its claim stands for the rest of its term before the app that
+	// follows takes the run up
+	wait, stop := context.WithTimeout(ctx, sidecar.DefaultHarnessSettings().SessionClaimDuration+35*time.Second)
 	defer stop()
 	poll := time.NewTicker(50 * time.Millisecond)
 	defer poll.Stop()

@@ -59,6 +59,7 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -200,6 +201,32 @@ func (self *userPublicNet) start(ctx context.Context, world *World) {
 			WindowAdvertised: true, MaxReceiveWindowByteCount: self.settings.ReceiveWindowByteCount, ObservedAt: server.NowUtc(),
 		}); err != nil {
 			self.t.Fatalf("record what the probe observed of an exit: %v", err)
+		}
+	}
+}
+
+// Accounts for how a device's windows end, in the close of the case that is running: a window opens a session with each
+// exit it may use, keeps the first that answers and ends the others, and an exit learns so only from what it can no
+// longer send or finish. windowCount bounds the windows the case opens. Call it once the exits stand.
+func (self *userPublicNet) expectWindowEnds(closing *caseClose, windowCount int) {
+	self.t.Helper()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	ids := []string{}
+	for _, exit := range self.exits {
+		ids = append(ids, exit.clientId.String())
+	}
+	exits, sessionCount := "("+strings.Join(ids, "|")+")", windowCount*len(self.exits)
+	for _, end := range [][2]string{
+		{"a device ends the sessions its window does not need, some before they stand",
+			`\] \[tls\]` + caseRedisId + ` client c=false ` + exits + ` completeHandshake failed: context canceled$`},
+		{"an exit waits its minute for a device that ended the session",
+			`\] \[tls\]` + exits + ` server c=false ` + caseRedisId + ` completeHandshake failed: tls handshake timeout after 1m0s$`},
+		{"an exit has no contract left to answer a device whose window ended",
+			`\] \[s\]` + exits + `->\[\]\.\.\.` + caseRedisId + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
+	} {
+		if err := closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, sessionCount); err != nil {
+			self.t.Fatal(err)
 		}
 	}
 }
@@ -599,6 +626,9 @@ func useUserPublicNetRoots(t testing.TB) {
 		dir, err := os.MkdirTemp("", "user-public-net-")
 		if err != nil {
 			t.Fatal(err)
+		}
+		if closing := caseCloseRunning.Load(); closing != nil {
+			closing.sharePath(dir, "the public net's roots, which the process reads once and every later case of it trusts")
 		}
 		path := filepath.Join(dir, "roots.pem")
 		if err := os.WriteFile(path, roots, 0o600); err != nil {
