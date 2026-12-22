@@ -478,6 +478,10 @@ func TestSpecDocumentsTheClientTokenRefusal(t *testing.T) {
 			continue
 		}
 		ref, _ := asMap(asMap(operation["responses"])["403"])["$ref"].(string)
+		// a route a client token may call may refuse an agent key
+		if want == "" && ref == "#/components/responses/AgentKeyRefused" {
+			continue
+		}
 		if ref != want {
 			t.Errorf("%s (access %d): the spec's 403 is %q, want %q", routeAccessKey(route), access, ref, want)
 		}
