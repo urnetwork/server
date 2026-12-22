@@ -55,7 +55,9 @@ type programShareDesktop struct {
 
 // The member's two desktops and their phone, on a verified network whose names the edge serves.
 type programShareWorld struct {
-	stack    *dnsCertsStack
+	stack *dnsCertsStack
+	// Where the apps of the world's phones sign in, those of another network too.
+	space    *sdk.NetworkSpace
 	desk     *userReviewDesk
 	desktops []*programShareDesktop
 	// The origin the front signs visitors in through, and the authority its certificate verifies by.
@@ -147,7 +149,7 @@ func withProgramShareWorldOn(t *testing.T, models func(testing.TB), body func(te
 		if err != nil {
 			t.Fatal(err)
 		}
-		shares := &programShareWorld{stack: stack, issuer: issuer, issuerRoots: x509.NewCertPool()}
+		shares := &programShareWorld{stack: stack, space: space, issuer: issuer, issuerRoots: x509.NewCertPool()}
 		if !shares.issuerRoots.AppendCertsFromPEM(authority) {
 			t.Fatal("the private issuer has no certificate authority")
 		}
