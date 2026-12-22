@@ -758,7 +758,11 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 			}
 			asked := userWebDnsApprove(t, ctx, approvals, approveRecord, vault, approvalId, tool, name, expectedValue)
 			closing.Screens().Showed("phone", tool+" request", asked)
-			closing.Screens().Says("phone", tool+" request", name, expectedValue)
+			words := []string{name, "dns_type: TXT"}
+			if expectedValue != "" {
+				words = append(words, expectedValue)
+			}
+			closing.Screens().Says("phone", tool+" request", words...)
 			closing.Effects().Did(web6AgentEffect, tool)
 			if err := approveRecord.Flush(ctx); err != nil {
 				t.Fatalf("publish Dana's signed decision: %v", err)
@@ -868,6 +872,12 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 		}) {
 			t.Fatalf("dns_records did not list the approved set at version %d", setVersion)
 		}
+		shown, err := json.Marshal(listed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closing.Screens().Showed(network.Name+"'s desktop", "dns_records", string(shown))
+		closing.Screens().Says(network.Name+"'s desktop", "dns_records", name, fmt.Sprintf(`"version":%d`, setVersion))
 
 		t.Logf("WEB-6 approved TXT set verified on the wire and in the MCP view at serial %d", wireSet)
 		phoneDecisions := func(ids ...sidecar.Id) userWeb6PhoneDecisions {

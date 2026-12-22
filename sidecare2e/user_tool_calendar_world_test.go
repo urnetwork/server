@@ -531,12 +531,12 @@ type userToolMail struct {
 }
 
 // Turns on the mail of a network whose last computer receives it. The first
-// message stands in the mailbox already.
-func openUserToolMail(ctx context.Context, t testing.TB, world *computeLedgerWorld, network *WorldNetwork) *userToolMail {
+// message stands in the mailbox already. The network's policy is mail's and grants.
+func openUserToolMail(ctx context.Context, t testing.TB, world *computeLedgerWorld, network *WorldNetwork, grants ...string) *userToolMail {
 	t.Helper()
 	smoke := defaultWorldSmokeSettings()
 	smoke.Mail.Alias = "inbox"
-	if _, err := world.SaveAclPolicy(ctx, network, network.Owner(), worldAclPolicy(smoke.Mail.AclGrants...)); err != nil {
+	if _, err := world.SaveAclPolicy(ctx, network, network.Owner(), worldAclPolicy(slices.Concat(smoke.Mail.AclGrants, grants)...)); err != nil {
 		t.Fatal(err)
 	}
 	world.awaitApiProjection(ctx, network.Owner())
