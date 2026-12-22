@@ -9,6 +9,7 @@ package model
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -95,6 +96,35 @@ func TestDowngradeGraceKeepsAFailedPaymentAlone(t *testing.T) {
 			SetNetworkDowngradeGraceReasonInTx(ctx, tx, chosen, NetworkDowngradeGraceReasonPaymentFailed)
 		})
 		connect.AssertEqual(t, testingGraceReason(t, ctx, chosen), "")
+	})
+}
+
+// The warning to the billing contacts says that the payment failed only in the grace that keeps it.
+func TestDowngradeGraceWarningSaysAPaymentFailedOnlyWhereKept(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		testingGraceSettings(t)
+		for endReason, want := range map[string]bool{DowngradeGraceEndReasonPaymentFailed: true, "payment_disputed": false} {
+			networkId, downgradeTime := testingFallenNetwork(t, ctx)
+			deps := &testingGraceDeps{reason: endReason, mode: server.SidecarDowngradeGraceWarn}
+			testingGraceStep(ctx, server.NowUtc(), networkId, deps)
+			step := testingGraceStep(ctx, downgradeTime.Add(60*testGraceDay+time.Hour), networkId, deps)
+			connect.AssertEqual(t, step.warned, 1)
+			var templateJson string
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(
+					ctx,
+					`SELECT template_json::text FROM account_message_outbox WHERE network_id = $1 AND template_name = $2 LIMIT 1`,
+					networkId,
+					StorageGraceWarningTemplateName,
+				).Scan(&templateJson))
+			})
+			warning := &StorageGraceWarning{}
+			connect.AssertEqual(t, json.Unmarshal([]byte(templateJson), warning), nil)
+			if warning.PaymentFailed != want {
+				t.Errorf("%s: the warning is %s, want a failed payment %t", endReason, templateJson, want)
+			}
+		}
 	})
 }
 
