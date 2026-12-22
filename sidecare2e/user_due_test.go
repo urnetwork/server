@@ -136,8 +136,8 @@ func TestE2eUserDue1(t *testing.T) {
 			t.Fatalf("the stopped run made %d model calls after Stop now", len(calls)-last.index-1)
 		}
 		card = agent.card(t)
-		if card.Clock.Phase != "stop" || card.Clock.FirstChecked != 1 {
-			t.Fatalf("the stopped run's card shows %q with %d checked", card.Clock.Phase, card.Clock.FirstChecked)
+		if card.Clock.Phase != "stop" || card.Clock.FirstChecked != 1 || len(card.Results) != 1 || card.Results[0].Stage != "partial" {
+			t.Fatalf("the stopped run's card shows %q with %d checked and %+v", card.Clock.Phase, card.Clock.FirstChecked, card.Results)
 		}
 		agent.workspaceHolds(t, dueLoginPath, dueLoginFixed)
 		agent.workspaceHolds(t, dueNotePath, "# Changes\n")
@@ -155,6 +155,8 @@ func TestE2eUserDue1(t *testing.T) {
 		dueWantBounds(t, view, writer, dueBound{Due: asked, Source: sidecar.HarnessDeadlinePerson},
 			dueBound{Due: extended, Source: sidecar.HarnessDeadlinePerson}, dueBound{Due: due, Source: sidecar.HarnessDeadlinePerson},
 			dueBound{Due: due, Source: sidecar.HarnessDeadlinePerson, Stopped: true})
+		// Stop now delivers what works, and names what is missing
+		dueWantPartial(t, view, writer, []string{"Test an empty password", "Note the fix"}, map[string]string{dueLoginPath: dueLoginFixed})
 	})
 }
 
@@ -818,7 +820,7 @@ func (self *dueAgent) firstPass(ctx context.Context, t testing.TB) sidecar.Harne
 	return result
 }
 
-// How many first_pass events the run has sent.
+// How many of the run's first_pass events told of a whole first pass.
 func (self *dueAgent) firstPasses(t testing.TB) int {
 	t.Helper()
 	received, _, err := self.events.read()
@@ -827,7 +829,8 @@ func (self *dueAgent) firstPasses(t testing.TB) int {
 	}
 	count := 0
 	for _, event := range received {
-		if event.Type == sidecar.HarnessEventFirstPass {
+		var stage string
+		if event.Type == sidecar.HarnessEventFirstPass && event.Decode("stage", &stage) && stage == "delivered" {
 			count++
 		}
 	}
@@ -1042,7 +1045,7 @@ func (self *dueStack) failedFirstPass(ctx context.Context, t testing.TB, desktop
 		t.Fatal(err)
 	}
 	card := agent.card(t)
-	if line := card.Clock.CardLine(card.At); len(card.Results) != 0 || agent.firstPasses(t) != 0 || strings.Contains(line, "First pass ready") {
+	if line := card.Clock.CardLine(card.At); len(card.Results) != 1 || card.Results[0].Stage != "partial" || agent.firstPasses(t) != 0 || strings.Contains(line, "First pass ready") {
 		t.Fatalf("a first pass whose checks failed shows %q with %+v", line, card.Results)
 	}
 	for id, step := range agent.steps(t) {
@@ -1051,11 +1054,9 @@ func (self *dueStack) failedFirstPass(ctx context.Context, t testing.TB, desktop
 		}
 	}
 	view := self.recorded(ctx, t, self.laptopRecord, self.phoneRecord, agent.agent)
-	writer := self.laptop.Sidecar().Identity().SidecarId
-	dueWantPasses(t, view, writer)
-	if checkpoints := dueRecordedCheckpoints(t, view, writer); len(checkpoints) != 0 {
-		t.Fatalf("a first pass whose checks failed has %d checkpoints", len(checkpoints))
-	}
+	// each step passes by itself, so Stop now leaves those files, and says that the whole never passed
+	dueWantPartial(t, view, self.laptop.Sidecar().Identity().SidecarId, []string{"The checks of the whole first pass"},
+		map[string]string{dueLoginPath: dueLoginFixed, dueTestPath: dueTestText, dueNotePath: dueNoteText})
 }
 
 // DUE-4, also. A mentor that never answers holds nothing up: the first pass is delivered on its checks alone and its
