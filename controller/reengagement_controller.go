@@ -755,11 +755,7 @@ func writeReengagementEmailEvent(ctx context.Context, eventId server.Id, row *mo
 	props := map[string]any{"step": template, "flow_step": step, "variant": variant}
 	if row.ExperimentId != "" {
 		props["experiment"] = row.ExperimentId
-		// no arm when every arm is paused: an empty arm is no token and
-		// would refuse the event (writeOnboardingEmailEvent)
-		if row.Variant != "" {
-			props["arm"] = row.Variant
-		}
+		props["arm"] = row.Variant
 	}
 	validated, err := model.ValidateServerEvent(name, props)
 	if err != nil {

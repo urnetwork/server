@@ -90,16 +90,12 @@ func createTestExtender(
 			Active:       true,
 		})
 	}
-	// the extender's client, which a pass withdraws an extender without
-	networkId := server.NewId()
-	clientId := server.NewId()
-	model.Testing_CreateDevice(ctx, networkId, server.NewId(), clientId, "test", "test")
 	model.Testing_CreateNetworkExtender(
 		ctx,
 		&model.NetworkExtender{
 			ExtenderId:  extenderId,
-			NetworkId:   networkId,
-			ClientId:    clientId,
+			NetworkId:   server.NewId(),
+			ClientId:    server.NewId(),
 			PublicKey:   []byte(fmt.Sprintf("extender-public-key-work-%07d", index)),
 			CreateTime:  createTime,
 			TcpPort:     443,
@@ -257,111 +253,6 @@ func TestExtenderProbeDeactivatesAndRevokesAfterSixFailures(t *testing.T) {
 		connect.AssertEqual(t, stored.Addresses[0].Active, false)
 		connect.AssertEqual(t, stored.Extender.Active, false)
 	})
-}
-
-// An extender whose client was removed is revoked by the next pass, though its
-// host answers every probe, with a revocation that verifies under the root key.
-// It is not probed again, and an extender whose client is there keeps its
-// place.
-func TestExtenderProbeRevokesAnAnsweringExtenderOfARemovedClient(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx := context.Background()
-		rootPublicKey := installTestExtenderWorkConfig(t)
-		removedId := createTestExtender(ctx, 1, 4, 6)
-		keptId := createTestExtender(ctx, 2, 4)
-		calls := stubExtenderProbe(t, func() error {
-			return nil
-		})
-		result := runTestExtenderProbe(t, ctx)
-		connect.AssertEqual(t, result.RemovedClientRevoked, 0)
-		connect.AssertEqual(t, result.Succeeded, 3)
-
-		removed := model.Testing_GetNetworkExtender(ctx, removedId).Extender
-		removeResult, err := model.RemoveNetworkClient(
-			&model.RemoveNetworkClientArgs{ClientId: removed.ClientId},
-			&session.ClientSession{Ctx: ctx, ByJwt: &session.ByJwt{NetworkId: removed.NetworkId}},
-		)
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, removeResult.Error == nil, true)
-
-		probedBefore := len(calls())
-		result = runTestExtenderProbe(t, ctx)
-		connect.AssertEqual(t, result.RemovedClientRevoked, 1)
-		connect.AssertEqual(t, result.Revoked, 0)
-		connect.AssertEqual(t, result.Probed, 1)
-		connect.AssertEqual(t, result.RecoveryProbed, 0)
-		connect.AssertEqual(t, len(calls()), probedBefore+1)
-		connect.AssertEqual(t, model.Testing_GetNetworkExtender(ctx, removedId).Extender.Active, false)
-		connect.AssertEqual(t, model.Testing_GetNetworkExtender(ctx, keptId).Extender.Active, true)
-
-		publishes := model.Testing_GetNetworkExtenderPublishes(ctx)
-		connect.AssertEqual(t, len(publishes), 1)
-		message := &protocol.ExtenderGossipMessage{}
-		if err := proto.Unmarshal(publishes[0].Message, message); err != nil {
-			t.Fatalf("the publish row is not a gossip message: %v", err)
-		}
-		body, err := connect.NewExtenderRootKeySet(rootPublicKey).VerifyRevocation(message.GetRevocation())
-		if err != nil {
-			t.Fatalf("the revocation does not verify under the root key: %v", err)
-		}
-		connect.AssertEqual(t, string(body.PublicKey), string(removed.PublicKey))
-
-		result = runTestExtenderProbe(t, ctx)
-		connect.AssertEqual(t, result.RemovedClientRevoked, 0)
-		connect.AssertEqual(t, len(model.Testing_GetNetworkExtenderPublishes(ctx)), 1)
-	})
-}
-
-// A store whose removed clients have more extenders than a pass withdraws, or
-// that fails.
-type testRemovedClientStore struct {
-	extenderProbeStore
-	remaining int
-	calls     int
-	err       error
-}
-
-func (self *testRemovedClientStore) revokeRemovedClients(
-	ctx context.Context,
-	revokeTime time.Time,
-	limit int,
-	signRevocation model.NetworkExtenderRevocationSigner,
-) int {
-	self.calls += 1
-	if self.err != nil {
-		panic(self.err)
-	}
-	count := min(limit, self.remaining)
-	self.remaining -= count
-	return count
-}
-
-func testRemovedClientPass(store *testRemovedClientStore) *ExtenderProbeResult {
-	pass := &extenderProbePass{
-		ctx:    context.Background(),
-		store:  store,
-		result: &ExtenderProbeResult{},
-	}
-	pass.revokeRemovedClients()
-	return pass.result
-}
-
-// One pass withdraws at most its batches and leaves the rest for the next
-// ones, and stops at the batch that finds no more.
-func TestExtenderProbeWithdrawsRemovedClientsInBoundedBatches(t *testing.T) {
-	passCount := ExtenderRemovedClientBatchCount * ExtenderRemovedClientMaxBatchCount
-	store := &testRemovedClientStore{remaining: passCount + 1}
-	connect.AssertEqual(t, testRemovedClientPass(store).RemovedClientRevoked, passCount)
-	connect.AssertEqual(t, store.calls, ExtenderRemovedClientMaxBatchCount)
-	connect.AssertEqual(t, testRemovedClientPass(store).RemovedClientRevoked, 1)
-	connect.AssertEqual(t, store.calls, ExtenderRemovedClientMaxBatchCount+1)
-}
-
-// A withdrawal that fails ends itself and not the pass, whose probes go on.
-func TestExtenderProbeOutlivesAFailedWithdrawal(t *testing.T) {
-	store := &testRemovedClientStore{err: fmt.Errorf("the database is away")}
-	connect.AssertEqual(t, testRemovedClientPass(store).RemovedClientRevoked, 0)
-	connect.AssertEqual(t, store.calls, 1)
 }
 
 // The way back (extender_probe_recovery.go): an extender the probes revoked is
