@@ -76,7 +76,7 @@ type thr6Work struct {
 }
 
 func TestE2eUserThr6(t *testing.T) {
-	runThrDesk(t, "THR-6", "sam", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
+	runThrCase(t, "THR-6", "sam", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
 		work := openThr6Work(ctx, t, desk)
 		work.lastWeek(ctx, t)
 		work.start(ctx, t)
@@ -90,10 +90,9 @@ func TestE2eUserThr6(t *testing.T) {
 		}
 		desk.host.checkOnlyReads("sam")
 		work.leave(ctx, t)
-		private := desk.host.secrets()
-		private["a thread's title"], private["a session's question"], private["Sam's answer"] = thr6Private, thr6Bump, thr6Answer
-		private["a branch"], private["a repository's folder"] = thr6Receipts, work.till
-		desk.requirePrivate(t, private)
+		// the console's agent and the evening's
+		desk.closes(ctx, t, 2, map[string]string{"a thread's title": thr6Private, "a session's question": thr6Bump, "Sam's answer": thr6Answer,
+			"a branch": thr6Receipts, "a repository's folder": work.till})
 	})
 }
 

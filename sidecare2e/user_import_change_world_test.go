@@ -114,8 +114,8 @@ func (self *userImportRoomGuest) openProxy(ctx context.Context, network *sidecar
 
 // An import's way to the internet while it runs, which an enclave has beside sidecar's tools: a proxy that opens TLS and
 // keeps what passes, over the exits of the room's own device. It takes the mode the enclave's sponsor holds for it, and
-// with none a connection meets nobody. No deployment's enclave opens its default egress yet (cli/cmd_enclave_daemon.go
-// applies none), so what this proxy lets out is no evidence of one that does.
+// with none a connection meets nobody. An enclave's own daemon opens its default egress as a tun (cli/enclave_egress_tun.go),
+// which no room of this world runs, so what this proxy lets out is no evidence of that.
 type userImportRoomWay struct {
 	room    *userImportRoom
 	proxy   *sidecartest.InterceptingProxy
@@ -398,7 +398,7 @@ func (self *userImportRoomWorld) addPerson(ctx context.Context, t testing.TB, na
 	tool.phone = openUserSdkPhone(ctx, t, self.space, tool.network.NetworkId, tool.network.OwnerUserId, sdk.SidecarComponentEvs)
 	userFindAdmitPhone(ctx, t, computer, tool.phone.app)
 	var err error
-	if tool.vaultId, err = createWorldMemberVault(ctx, tool.network); err != nil {
+	if tool.vaultId, err = createUserToolVault(ctx, tool.network); err != nil {
 		t.Fatalf("create %s's vault: %v", name, err)
 	}
 	awaitWorldRepoKeys(t, ctx, self.World, tool.network, tool.vaultId)
@@ -433,6 +433,12 @@ func (self *userImportRoomWorld) readPolicy(ctx context.Context, t testing.TB) {
 // Signs and serves the policy update that pulls featured commits, written by its holders' own builder.
 func (self *userImportRoomWorld) delist(t testing.TB, delistings ...sidecar.ProgramFeaturedDelisting) {
 	t.Helper()
+	self.delistBy(t, computetest.FakePolicySignerPolicy, delistings...)
+}
+
+// As delist, with the update and its tickets signed by signer.
+func (self *userImportRoomWorld) delistBy(t testing.TB, signer computetest.FakePolicySigner, delistings ...sidecar.ProgramFeaturedDelisting) {
+	t.Helper()
 	fake := self.compute.fakePolicy
 	verifier, err := fake.Verifier(false)
 	if err != nil {
@@ -455,16 +461,16 @@ func (self *userImportRoomWorld) delist(t testing.TB, delistings ...sidecar.Prog
 	if err != nil {
 		t.Fatalf("build the policy update: %v", err)
 	}
-	signature, err := fake.SignBytes(build.Document, computetest.FakePolicySignerPolicy)
+	signature, err := fake.SignBytes(build.Document, signer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	batch, err := fake.NewBatch(&computetest.FakeTicketBatchArgs{PolicyVersion: build.Policy.Version, Revocation: true})
+	batch, err := fake.NewBatch(&computetest.FakeTicketBatchArgs{PolicyVersion: build.Policy.Version, Revocation: true, Signer: signer})
 	if err != nil {
 		t.Fatal(err)
 	}
 	self.compute.tickets.Publish(&computetest.FakeSignedPolicy{Version: build.Policy.Version, Policy: build.Policy, Document: build.Document,
-		Signature: signature, Signer: computetest.FakePolicySignerPolicy})
+		Signature: signature, Signer: signer})
 	self.compute.tickets.Sit(batch)
 }
 

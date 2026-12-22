@@ -246,7 +246,7 @@ func runUserDay1HostedDevelopment(t *testing.T, release bool, stock *userDay1Qua
 			t.Fatal("the phone did not open the file from the acknowledged laptop push")
 		}
 		stock.recover(ctx, t, world, userDay1AfterPush, phone, codeRepoId, opened)
-		compute.checkPhoneSpend(ctx, t, phone.app, userGateFunding-userDaySpent)
+		compute.checkPhoneSpend(ctx, t, phone.app, userDayFunding-userDaySpent)
 		readDigest := func() userDayDigest {
 			return readUserDayDigest(ctx, t, desktopRecord, vaultId, signerId, modelReply, review.runId, previewId, approvalId, commit, pushAck.version)
 		}

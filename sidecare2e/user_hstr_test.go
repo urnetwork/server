@@ -1490,6 +1490,10 @@ func TestE2eUserHstr7Later(t *testing.T) {
 func TestE2eUserHstr8(t *testing.T) {
 	const gib = int64(1) << 30
 	qualification := readDueCapacityQualification(t, "HSTR-8")
+	// the bench needs nothing of Dana's devices, so it reports even where her runs fail
+	report := measureUserHstr8Helpers(t)
+	t.Logf("optional-helper tasks: with helpers %+v", report.Optional)
+	t.Logf("optional-helper tasks: with one agent %+v", report.Alone)
 	shell := userHstr8Shell(t)
 	build := defaultDueHostSettings("build1")
 	build.Physical, build.Logical = userHstr8Cores, userHstr8Cores
@@ -1542,9 +1546,6 @@ func TestE2eUserHstr8(t *testing.T) {
 		}
 		world.checkPrivacy(t, authorization)
 	})
-	report := measureUserHstr8Helpers(t)
-	t.Logf("optional-helper tasks: with helpers %+v", report.Optional)
-	t.Logf("optional-helper tasks: with one agent %+v", report.Alone)
 	qualification.completed = true
 }
 

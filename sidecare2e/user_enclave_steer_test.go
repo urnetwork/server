@@ -123,6 +123,7 @@ func (self *userEncPhone) jobShell(t testing.TB, callId string) *userEncShell {
 func TestE2eUserEnc2(t *testing.T) {
 	qualification := readUserToolQualification(t, "ENC-2")
 	settings := newUserEncSettings("dana-enc2")
+	closing, reporter := newUserImportPartClose(t, "ENC-2", settings)
 	settings.Measured, settings.SignsAgents, settings.Timeout = newUserTeeEnclaves(t), true, 9*time.Minute
 	settings.Models = userEncWideModels()
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
@@ -142,8 +143,11 @@ func TestE2eUserEnc2(t *testing.T) {
 			unmoved  = "I can approve nothing."
 			working  = "It still runs."
 		)
+		world.public.expectImportWindows(closing)
 		desk, client := world.desk, world.registerAgents(ctx, t)
 		room, _ := world.create(ctx, t, name, false, "--egress=auto")
+		world.expectRoomEnds(closing, room)
+		userEncShowed(closing, "laptop", "ur enclave ls", desk.mustRun(ctx, "enclave", "ls"), map[string]string{"enclave's name": name})
 		world.openEdge(ctx, t, room)
 		world.measure(ctx, t, room)
 		par15RegisterSsh(t, ctx, desk.core)
@@ -430,7 +434,10 @@ func TestE2eUserEnc2(t *testing.T) {
 		qualification.interruptRead(ctx, t, world.World, world.phoneRecord.SessionReader(), world.vaultId, runId)
 		world.requireHistory(ctx, t, runId, userEncSuiteReport)
 		world.requireHistory(ctx, t, builderRun.Id(), userEncSuiteReport)
-		world.requirePrivate(t, map[string]string{"ENC-2 prompt": "Fennel canary", "ENC-2 report": "saffron canary", "ENC-2 enclave name": name})
+		userEncShowed(closing, "phone", "the enclave's agent's history", world.historyText(ctx, t, builderRun.Id()),
+			map[string]string{"prompt": "Fennel canary", "report": "saffron canary"})
+		world.finishClose(ctx, t, closing, room)
+		reporter.checked = true
 		qualification.hold()
 	})
 	endUserImportPart(t, "ENC-2", "the network's log takes no agent repo from an enclave (CACL-M14-01), so an enclave's agent has no inbox another agent can write to; "+

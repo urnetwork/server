@@ -29,6 +29,7 @@ const (
 func TestE2eUserBot4Shared(t *testing.T) {
 	reportUserCase(t, "BOT-4", "hosted")
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "BOT-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model := newUserBot4Model(t, false,
 			userBot4Turn(bot4DeskModel, bot4FirstPrompt, bot4FirstAnswer),
@@ -36,7 +37,7 @@ func TestE2eUserBot4Shared(t *testing.T) {
 			userBot4Turn(bot4DeskModel, bot4SharedDeskPrompt, bot4SharedDeskReply),
 		)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
@@ -156,6 +157,39 @@ func TestE2eUserBot4Shared(t *testing.T) {
 		}
 		userBot4ModelCalls(t, "the closed conversation", model, 3)
 		userBot4ModelCalls(t, "the phone's own model", phoneModel, 0)
+		const said = "turn of the shared conversation"
+		effects := closing.Effects()
+		for _, answer := range []string{bot4FirstAnswer, bot4SharedPhoneReply, bot4SharedDeskReply} {
+			effects.Did(said, answer)
+		}
+		for _, refused := range []string{"Stop there.", "Then print it.", "Are you there?"} {
+			effects.Refused(said, refused)
+		}
+		effects.Read(said, func(context.Context) ([]string, error) {
+			turns := []string{}
+			for _, call := range model.Calls() {
+				last := userBot4LastModelMessage(call).Text()
+				switch {
+				case strings.Contains(last, bot4FirstPrompt):
+					turns = append(turns, bot4FirstAnswer)
+				case strings.Contains(last, bot4SharedPhonePrompt):
+					turns = append(turns, bot4SharedPhoneReply)
+				case strings.Contains(last, bot4SharedDeskPrompt):
+					turns = append(turns, bot4SharedDeskReply)
+				default:
+					turns = append(turns, last)
+				}
+			}
+			return turns, nil
+		})
+		showUserBotOutput(closing, "phone", "the shared conversation", strings.Join(shown, "\n"), bot4SharedPhoneReply, bot4SharedDeskReply)
+		plantUserBotWords(closing, map[string][]string{
+			"a prompt": {bot4SharedPhonePrompt, bot4SharedDeskPrompt}, "an answer": {bot4SharedPhoneReply, bot4SharedDeskReply},
+		})
+		expectUserBotNetwork(closing, network, []string{bot4SharedPhonePrompt, bot4SharedDeskPrompt, bot4SharedPhoneReply, bot4SharedDeskReply},
+			map[sidecar.Id]string{desktopId: "desktop", phoneId: "phone"}, "sidecar_admit by desktop", "repo_create(vault) by desktop",
+			"repo_create(agents) by desktop", "repo_create(agent) by desktop", "key_register by desktop", "key_register by phone")
+		closing.finish(ctx, t)
 	})
 }
 

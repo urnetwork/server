@@ -107,6 +107,8 @@ func openBwHome(ctx context.Context, t testing.TB, world *userVariantWorld, sett
 	t.Helper()
 	self := &bwHome{userVariantWorld: world, settings: settings}
 	self.Domains = serveBwDomains(t, world.World, settings.Sender, settings.Domains...)
+	// weeks of mail are more pushes to her mailbox than a ref holds unfolded
+	(&dueStack{world: world.World}).fundWrites(t.Context(), t)
 	self.SignUp(ctx, t)
 	if err := worldAgeNetwork(ctx, self.Network.NetworkId, defaultWorldSmokeMailSettings().SenderNetworkAge); err != nil {
 		t.Fatal(err)
