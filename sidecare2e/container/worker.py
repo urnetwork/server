@@ -230,6 +230,7 @@ class Build:
 
     def make(self, name, command, directory, target):
         """Runs the command that writes a named file of the build."""
+        (self.folder / name).parent.mkdir(exist_ok=True)
         # Go takes a folder's name from PWD, and an overlay replaces nothing under a checkout's other name.
         environment = {**os.environ, "PWD": str(directory), "GOWORK": "off", "GOFLAGS": self.go_flags, **target}
         done = subprocess.run(command, cwd=directory, env=environment, text=True, check=False,
@@ -271,7 +272,9 @@ class Build:
         return path
 
     def command_line(self, table=""):
-        return self.compile("-".join(filter(None, ["ur", table])), self.paths["sidecar"] / "cli", "build",
+        # Its file is named ur in every build: ur knows its own steps in a harness's files, and git's helper finds it, by
+        # that name.
+        return self.compile("/".join(filter(None, [table, "ur"])), self.paths["sidecar"] / "cli", "build",
                             f"-ldflags={LINK_FLAGS}", ".", overlay=self.overlay(table))
 
     def release_command_line(self, table):
