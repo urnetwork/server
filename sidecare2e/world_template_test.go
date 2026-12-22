@@ -219,7 +219,11 @@ type templateDelivery struct {
 
 // What each reader takes for a tool that found nothing.
 var templateCleanReports = map[string]string{
-	"golangci": `{"Issues":[]}`, "test2json": `{"Action":"pass","Package":"api.example","Test":"TestApi"}`, "paths": "", "json-lines": "", "json": "[]",
+	"golangci": `{"Issues":[]}`, "paths": "", "json-lines": "", "json": "[]",
+	"test2json": `{"Action":"run","Package":"api.example","Test":"TestApi"}
+{"Action":"pass","Package":"api.example","Test":"TestApi"}
+{"Action":"pass","Package":"api.example"}
+`,
 }
 
 // What a deployment would know of its repositories and of the enclave that runs their checks. One host serves every
