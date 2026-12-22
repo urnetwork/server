@@ -131,6 +131,11 @@ TestE2eUserUpd12	host-table	store5
 TestE2eUserUpd12	release-ur	store5
 TestE2eUserUpd13	host-table	store5
 TestE2eUserUpd13	release-ur	store5
+TestE2eUserMail1	host-table	store5
+TestE2eUserMail2	host-table	store5
+TestE2eUserMail3	host-table	store5
+TestE2eUserMail2Offline	host-table	store5
+TestE2eUserMail2Paired	host-table	store5
 TestE2eUserMail7	host-table	store5
 TestE2eUserMail7WrongPasswords	host-table	store5
 TestE2eUserMail7LargeMailbox	host-table	store5
