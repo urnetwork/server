@@ -59,14 +59,16 @@ func (self due15Plan) with(states map[string]string) due15Plan {
 // The same plan with these steps cut to later, each for its reason.
 func (self due15Plan) cut(reasons map[string]string) due15Plan {
 	self.FirstPass = slices.DeleteFunc(slices.Clone(self.FirstPass), func(id string) bool { return reasons[id] != "" })
-	self.Later = slices.Clone(self.Later)
-	return self.revise(func(step *due15Step) {
+	later := slices.Clone(self.Later)
+	plan := self.revise(func(step *due15Step) {
 		if why := reasons[step.Id]; why != "" {
-			self.Later = append(self.Later, dueLater{Text: step.Title, Why: why, Kind: "offer"})
+			later = append(later, dueLater{Text: step.Title, Why: why, Kind: "offer"})
 			step.Pass, step.Note = "later", why
 		}
 		step.After = slices.DeleteFunc(slices.Clone(step.After), func(id string) bool { return reasons[id] != "" })
 	})
+	plan.Later = later
+	return plan
 }
 
 // The design's 14 features: seven in the draft's first pass, seven later. The later ones are offers, the next plan's,
@@ -284,9 +286,7 @@ func TestE2eUserDue15(t *testing.T) {
 			t.Fatalf("her move did not reach the agent:\n%s", dueTail(role.stack.heard(t, refit)))
 		}
 		// the whole day, and her eight steps in it
-		if meter = dueMeter(t, role.stack.heard(t, refit)); !strings.Contains(meter, "0 of 1440 min · first pass 0 of 8") {
-			t.Fatalf("after her move the agent's clock reads %q", meter)
-		}
+		desk.wantCount(t, role.stack.heard(t, refit), card.Clock.Requested, 1440, " · first pass 0 of 8")
 		stored := role.turn(t, "", due15Write(t, "store"), dueCall(t, "stored", "work_plan", second.with(map[string]string{"route": "done", "store": "done"})))
 		refit.stall.Release()
 		role.request(ctx, t, stored)
@@ -394,8 +394,9 @@ func TestE2eUserDue15(t *testing.T) {
 				t.Fatalf("%s is left for later with no reason", item.Text)
 			}
 		}
-		if want := []string{"Audit log", "Webhooks", "Offline mode", "Translations", "Admin page", "Weekly report", "Mobile page", "Themes", "Sharing", "Billing"}; !slices.Equal(next, want) {
-			t.Fatalf("the next plan is %v", next)
+		if want := []string{"Audit log", "Webhooks", "Offline mode", "Translations", "Admin page", "Weekly report", "Mobile page", "Themes", "Sharing", "Billing"}; !slices.Equal(next, want) ||
+			card.Clock.LaterCount != len(want) || card.Clock.LaterKept != 0 {
+			t.Errorf("the next plan is %v, %d of %d kept", next, card.Clock.LaterKept, card.Clock.LaterCount)
 		}
 
 		// nothing waited on Dana, and no request showed the agent the time held back

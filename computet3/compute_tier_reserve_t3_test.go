@@ -31,9 +31,19 @@ type computeT3TierMonths struct {
 // A network whose running mail enclave has the month its person reserved at the start, now on cpu-1's price.
 func newComputeT3TierMonths(t3 *computeT3, now time.Time) *computeT3TierMonths {
 	t3.t.Helper()
+	return newComputeT3TierMonthsFrom(t3, now, true, false)
+}
+
+// As newComputeT3TierMonths, the person's choice of a month at the start given, and its mail enclave stopped and
+// started again since where restarted.
+func newComputeT3TierMonthsFrom(t3 *computeT3, now time.Time, reserve bool, restarted bool) *computeT3TierMonths {
+	t3.t.Helper()
 	computeT3RenewRegister()
 	fixture := newComputeT3Enclave(t3, 100_000_000)
-	ref := fixture.launchWalletRoom(true, true)
+	ref := fixture.launchWalletRoom(true, reserve)
+	if restarted {
+		ref = fixture.restartWalletRoom(ref)
+	}
 	t3.mustExec(`UPDATE compute_enclave SET price_per_hour_nano_usd = $2 WHERE enclave_id = $1`, ref.EnclaveId, computeT3TierHourNanoUsd)
 	return &computeT3TierMonths{computeT3Clocked: newComputeT3Clocked(t3, now), networkId: fixture.networkId, enclaveId: ref.EnclaveId}
 }
@@ -176,7 +186,7 @@ func TestTierRenewalWithNoMonthToReserveIsAllCredit(t *testing.T) {
 		}
 
 		off := newComputeT3TierMonths(t3, start)
-		if _, err := controller.ComputeEnclaveReserveEnd(off.env, t3.ctx, off.settings, off.networkId, off.enclaveId); err != nil {
+		if _, err := controller.ComputeEnclaveReserveOff(off.env, t3.ctx, off.settings, off.networkId, off.enclaveId); err != nil {
 			t.Fatal(err)
 		}
 		before := off.available()
@@ -190,8 +200,71 @@ func TestTierRenewalWithNoMonthToReserveIsAllCredit(t *testing.T) {
 	})
 }
 
+// A stop ends the mail enclave's month and leaves its person's choice, so once it runs again the tier's next period
+// reserves its month (§48.13's "Defaults").
+func TestTierRenewalReservesARestartedMailEnclavesMonth(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		start := time.Now().UTC().Truncate(time.Hour).Add(time.Hour)
+		network := newComputeT3TierMonthsFrom(t3, start, true, true)
+		if months := network.months(); len(months) != 1 || months[0].EndTime == nil {
+			t.Fatalf("the stop left the month %+v", months)
+		}
+		network.subscribe()
+		end := start.AddDate(0, 0, 31)
+		if !network.grant(start, end) {
+			t.Fatal("the month credited nothing")
+		}
+		network.checkOpen(start, end, model.ComputeReserveSourceTierRenewal)
+	})
+}
+
+// An off stands with no month open to end: chosen at the start, across a restart nobody signs, or while the enclave runs
+// with none. The person's on ends it, and the next period reserves the month again.
+func TestTierRenewalKeepsAMonthOffWithNoneOpen(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		start := time.Now().UTC().Truncate(time.Hour).Add(time.Hour)
+		end := start.AddDate(0, 0, 31)
+		// the period's whole grant is credit, and no month beyond those there were
+		checkOff := func(network *computeT3TierMonths, why string) {
+			t.Helper()
+			before, count := network.available(), len(network.months())
+			network.subscribe()
+			if !network.grant(start, end) {
+				t.Fatalf("%s: the month credited nothing", why)
+			}
+			if months := network.months(); len(months) != count || (0 < count && months[0].EndTime == nil) || network.available() != before+computeT3Usd(9.38) {
+				t.Fatalf("%s: %d available, want %d, %+v", why, network.available(), before+computeT3Usd(9.38), months)
+			}
+		}
+		running := newComputeT3TierMonthsFrom(t3, start, true, true)
+		if ended, err := controller.ComputeEnclaveReserveOff(running.env, t3.ctx, running.settings, running.networkId, running.enclaveId); err != nil || ended.Reserve != nil {
+			t.Fatalf("the off with no month open: %+v, %v", ended, err)
+		}
+		checkOff(running, "off with no month open")
+		network := newComputeT3TierMonthsFrom(t3, start, false, true)
+		checkOff(network, "off at the start")
+
+		on, err := controller.ComputeEnclaveReserveMonth(network.env, t3.ctx, network.settings, &controller.ComputeEnclaveReserveRequest{
+			NetworkId: network.networkId, EnclaveId: network.enclaveId, PricePerHourNanoUsd: computeT3TierHourNanoUsd,
+			Source: model.ComputeReserveSourcePerson, Renew: true,
+		})
+		if err != nil || !on.Made {
+			t.Fatalf("the person's on: %+v, %v", on, err)
+		}
+		network.clock.AdvanceTo(end.Add(20 * time.Minute))
+		next := end.AddDate(0, 0, 31)
+		if !network.grant(end, next) {
+			t.Fatal("the second month credited nothing")
+		}
+		network.checkOpen(end, next, model.ComputeReserveSourceTierRenewal)
+	})
+}
+
 // A month its person starts in the middle of the tier's period runs its own 30 days, then only to the tier's end, where
-// the renewal's grant takes it over. The grant counts, so nobody is asked to add credit for it.
+// the renewal's grant takes it over. The grant counts, so nobody is asked to add credit for it, unless the tier is set to
+// cancel at its period's end.
 func TestMailEnclavesMonthJoinsTheTiersPeriod(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
@@ -242,6 +315,23 @@ func TestMailEnclavesMonthJoinsTheTiersPeriod(t *testing.T) {
 		network.checkOpen(network.interval(*person.PeriodEnd), tierEnd, model.ComputeReserveSourceBalanceRenewal)
 		// the next month needs $4.32 or more, which the balance lacks and the tier's grant brings
 		unasked("a month the tier's grant covers")
+		// set to cancel at its period's end, the tier brings no grant, so the person is told; kept after all, it does
+		changed := func(state model.ComputeTierState) {
+			t.Helper()
+			if err := controller.ComputeMonthlyStateChanged(network.env, t3.ctx, network.settings, network.subscriptionId(), state); err != nil {
+				t.Fatal(err)
+			}
+		}
+		changed(model.ComputeTierStateEnding)
+		if result := run(); result.WarnedCount != 1 {
+			t.Fatalf("no warning for a month no grant covers: %+v", result)
+		}
+		if balance, err := controller.ComputeBalanceOf(network.env, t3.ctx, network.settings, network.networkId); err != nil || len(balance.MonthsDue) != 1 {
+			t.Fatalf("the balance asks for no month a cancelled tier leaves: %+v, %v", balance, err)
+		}
+		network.checkOpen(network.interval(*person.PeriodEnd), tierEnd, model.ComputeReserveSourceBalanceRenewal)
+		changed(model.ComputeTierStateActive)
+		unasked("a month the kept tier's grant covers")
 
 		network.clock.AdvanceTo(tierEnd.Add(time.Minute))
 		next := tierEnd.AddDate(0, 0, 31)

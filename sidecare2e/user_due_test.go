@@ -800,7 +800,11 @@ func TestE2eUserDue3Weak(t *testing.T) {
 		}
 		stop(agent, last)
 		view := stack.recorded(ctx, t, stack.phoneRecord, stack.laptopRecord, agent.agent)
-		dueWantPasses(t, view, stack.phone.Core().Identity().SidecarId, "delivered")
+		// the later item she stopped is told of beside the first pass, never as part of it
+		results := dueWantPasses(t, view, stack.phone.Core().Identity().SidecarId, "delivered", "tried, not kept")
+		if stopped := results[1]; stopped.Checks != "failed" || stopped.Detail != "The item stopped before the checks could finish." {
+			t.Fatalf("the later item open at the stop came to %+v", stopped)
+		}
 		closeAgent()
 
 		agent, closeAgent, script, next = begin("stern-order", dueWeakStern, plan, started)
@@ -1528,6 +1532,7 @@ func TestE2eUserDue6(t *testing.T) {
 // deadline says how long it is overdue, and one with no deadline says only the
 // time it used.
 func TestE2eUserDue6Behind(t *testing.T) {
+	reportUserCase(t, "DUE-6", "default")
 	settings := defaultDue6Settings(due6Model("due-strong", sidecar.HarnessStrengthStrong, nil))
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
 		run := desk.agent(t, "behind", due6ModelName("due-strong"))
@@ -1677,6 +1682,7 @@ func TestE2eUserDue9(t *testing.T) {
 // own size, the strong harness says to wrap up at 80% with the first pass open,
 // and an item cut by the deadline is tried and not kept.
 func TestE2eUserDue9Windows(t *testing.T) {
+	reportUserCase(t, "DUE-9", "default")
 	settings := defaultDue6Settings(
 		due6Model("due-strong", sidecar.HarnessStrengthStrong, nil),
 		due6Model("due-weak", sidecar.HarnessStrengthWeak, nil),
@@ -1694,6 +1700,7 @@ func TestE2eUserDue9Windows(t *testing.T) {
 // has open in Claude. At the deadline the session is told to stop the one it
 // works on, and the one that waits there never starts.
 func TestE2eUserDue9Attached(t *testing.T) {
+	reportUserCase(t, "DUE-9", "default")
 	withDue9AttachedDesk(t, func(t testing.TB, ctx context.Context, desk *due6Desk, dana *userPar12Runs, claude *userPar12Session) {
 		due9StopsAttached(ctx, t, desk, dana, claude)
 	})
@@ -1717,6 +1724,7 @@ func TestE2eUserDue10(t *testing.T) {
 // DUE-10, its Also. Dana's Stop ends the run with what works, and a first-pass
 // call held for her runs on her yes after the grace, alone.
 func TestE2eUserDue10Person(t *testing.T) {
+	reportUserCase(t, "DUE-10", "default")
 	settings := defaultDue6Settings(due6Model("due-strong", sidecar.HarnessStrengthStrong, nil))
 	settings.Phone, settings.Approvals = true, true
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {

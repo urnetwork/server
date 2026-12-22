@@ -23,6 +23,7 @@ import (
 // new chat needs its claim in the vault first (QD-1759, QD-2094), so none
 // starts offline, and the app says so.
 func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
+	reportUserCase(t, "MODEL-1", "fake-engine")
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)

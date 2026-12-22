@@ -289,12 +289,21 @@ func watchCache21DeskPrivacy(t testing.TB, world *World) {
 func checkCache21DeskPrivacy(t testing.TB, world *World) {
 	t.Helper()
 	capture := world.T3().Net().Capture()
+	// a service's own key, in the one Redis key its design gives it: a listener's lease key (D-SOCK-23) and the edges'
+	// daily keys (mx-1, tls-2)
+	for _, kept := range [][2]string{
+		{"socket_ticket_lease_key", "redis {sg_"}, {"K_mxc_day", "redis {vhk}mx:"}, {"tls_visitor_fleet_daily", "redis {vhk}tls:"},
+	} {
+		if err := capture.ExpectCredential(kept[0], sidecartest.PrivacyClassRedis, kept[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
 	stores, err := sidecart3.CaptureStores(world.T3().Net(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, finding := range capture.Scan() {
-		t.Errorf("the privacy scan found %s in %s as %s", finding.Needle, finding.Class, finding.Form)
+		t.Errorf("the privacy scan found %s in %s as %s: %s", finding.Needle, finding.Class, finding.Form, finding.Source)
 	}
 	objects, keys, rows := stores.Counts()
 	if objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 || capture.ItemCount(sidecartest.PrivacyClassHandler) == 0 {

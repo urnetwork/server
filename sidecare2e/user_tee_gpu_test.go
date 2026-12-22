@@ -218,7 +218,16 @@ func TestE2eUserTee11(t *testing.T) {
 		// Also: the legacy evidence's unsigned flag says "on".
 		{name: "flag", gpus: 1, fault: computetest.FakeGpuFaultModeFlag, asked: true, claims: unmatched, check: gpu},
 	}
-	runUserTeeCase(t, 11, &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, SharedClock: true, GpuModel: "h100"}, func(ctx context.Context, world *userTeeWorld) {
+	nras, err := url.Parse(sidecar.DefaultAttestSettings().NrasUrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := computetest.DefaultFakeTeeEvidenceSettings()
+	// the broker's tunnel opens NVIDIA's service at its one fixed name, which this world's own network answers
+	evidence.NrasHost = nras.Hostname()
+	runUserTeeCase(t, 11, &userTeeWorldArgs{
+		Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, SharedClock: true, GpuModel: "h100", Evidence: evidence,
+	}, func(ctx context.Context, world *userTeeWorld) {
 		// the policy pins a machine of one GPU and one of eight, whose driver and VBIOS stand at its floor
 		for _, gpus := range []int{1, userTeeGpuCount} {
 			world.listGpuMachines(&userTeeGpuState{name: fmt.Sprintf("pinned-%d", gpus), gpus: gpus})

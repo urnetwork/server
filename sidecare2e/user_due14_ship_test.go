@@ -19,8 +19,8 @@ import (
 )
 
 const (
+	due14Before = "2026-11-20"
 	due14First  = "2026-12-20"
-	due14Second = "2026-12-21"
 	due14Fresh  = "fresh"
 )
 
@@ -81,18 +81,14 @@ func (self *due14Dana) catalog(ctx context.Context, t testing.TB, measuredOn str
 	for _, entry := range listing.Entries {
 		entries[entry.Alias] = entry
 	}
-	output, err := self.cli.command(ctx, self.cli.executable, "models").CombinedOutput()
-	if err != nil {
-		t.Fatalf("ur models: %v: %s", err, output)
-	}
 	for _, change := range changes {
 		entry := entries["chutes-"+change.Model]
 		if entry == nil || !entry.Signed || !entry.Measured || entry.HarnessStrength != sidecar.HarnessStrengthStrong || entry.HarnessSettings == nil || *entry.HarnessSettings != *change.HarnessSettings {
 			t.Fatalf("the app's catalog shows %s as %+v", change.Model, entry)
 		}
-		_, shown, _ := strings.Cut(string(output), "chutes-"+change.Model)
-		if following := strings.Index(shown, "\nchutes-"); following != -1 {
-			shown = shown[:following]
+		output, err := self.cli.command(ctx, self.cli.executable, "models", "show", "chutes-"+change.Model).CombinedOutput()
+		if err != nil {
+			t.Fatalf("ur models show %s: %v: %s", change.Model, err, output)
 		}
 		lines := []string{"harness: strong (measured " + measuredOn + ")", "settings measured " + measuredOn + ":"}
 		if turns := change.HarnessSettings.DeadlineDriftTurns; turns != 0 {
@@ -102,14 +98,35 @@ func (self *due14Dana) catalog(ctx context.Context, t testing.TB, measuredOn str
 			lines = append(lines, fmt.Sprintf("deadline_estimate_percent=%d", percent))
 		}
 		for _, line := range lines {
-			if !strings.Contains(shown, line) {
-				t.Fatalf("ur models lacks %q for %s:\n%s", line, change.Model, shown)
+			if !strings.Contains(string(output), line) {
+				t.Errorf("ur models show lacks %q for %s:\n%s", line, change.Model, output)
 			}
 		}
 	}
 	if fresh := entries["chutes-"+due14Fresh]; fresh == nil || fresh.Measured || fresh.HarnessSettings != nil {
 		t.Fatalf("the catalog shows measurements of a model the bench has not seen: %+v", fresh)
 	}
+}
+
+// The paid world, with Dana's runs on the clock it steps. Everything else of her laptop keeps real time, as api does.
+func runDue14Laptop(t *testing.T, run func(context.Context, *directComputeWorld)) {
+	t.Helper()
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ledger := newComputeLedgerWorld(t)
+		defer ledger.Close()
+		ctx, cancel := ledger.StepContext(t.Context(), 5*time.Minute)
+		defer cancel()
+		clock := &directFixtureClock{}
+		run(ctx, newExtendedDirectComputeWorld(t, ctx, ledger, clock, &directComputeExtension{device: func(settings *sidecar.SidecarSettings) {
+			if settings.Harness == nil {
+				settings.Harness = sidecar.DefaultHarnessSettings()
+			}
+			settings.Harness.SetClockForTest(clock)
+			// a laptop that is awake renews its claim on a run every half minute, which twenty steps of a quarter hour leave no time for
+			settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = 48*time.Hour, 48*time.Hour
+			settings.Harness.SessionClaimRenewAfter = 16 * time.Hour
+		}}))
+	})
 }
 
 // What a run is held to.
@@ -204,7 +221,7 @@ func (self *due14Dana) works(ctx context.Context, t testing.TB, name string, wan
 	self.close(t, agent, workspace)
 }
 
-// Twenty short steps of Dana's own, each half again its estimate.
+// Twenty short steps of Dana's own, each nearly half again its estimate: a step also takes what it took to run.
 func (self *due14Dana) measures(ctx context.Context, t testing.TB, name string) {
 	t.Helper()
 	model := "chutes-" + name + "-off"
@@ -212,12 +229,12 @@ func (self *due14Dana) measures(ctx context.Context, t testing.TB, name string) 
 	history := sidecar.DefaultHarnessSettings().Deadline.HistoryCount
 	for i := range history {
 		id := fmt.Sprintf("step-%d", i)
-		plan := duePlan{Goal: "Write " + id, Ask: "Write " + id + ".", Done: id + " is written.", FirstPass: []string{"report"}, Deadline: "in an hour", Estimate: 10,
-			Steps: []dueStep{{Id: "report", Title: "Write " + id, State: "doing", Pass: 1, Estimate: 10, Makes: []string{id + ".md"}}}}
+		plan := duePlan{Goal: "Write " + id, Ask: "Write " + id + ".", Done: id + " is written.", FirstPass: []string{id}, Deadline: "in an hour", Estimate: 10,
+			Steps: []dueStep{{Id: id, Title: "Write " + id, State: "doing", Pass: 1, Estimate: 10, Makes: []string{id + ".md"}}}}
 		stall := computetest.NewScriptedStall(0)
 		for _, turn := range []*computetest.ScriptedTurn{
 			{ToolCalls: []*computetest.ScriptedToolCall{dueCall(t, "plan-"+id, sidecar.AgentToolWorkPlan, plan)}},
-			{Stall: stall, ToolCalls: []*computetest.ScriptedToolCall{dueWrite(t, "write-"+id, id+".md", "Written.\n"), dueCall(t, "done-"+id, sidecar.AgentToolWorkPlan, plan.with(map[string]string{"report": "done"}))}},
+			{Stall: stall, ToolCalls: []*computetest.ScriptedToolCall{dueWrite(t, "write-"+id, id+".md", "Written.\n"), dueCall(t, "done-"+id, sidecar.AgentToolWorkPlan, plan.with(map[string]string{id: "done"}))}},
 			{Text: []string{"It is written."}},
 		} {
 			turn.Match = &computetest.ScriptedMatch{Model: model}
@@ -229,7 +246,7 @@ func (self *due14Dana) measures(ctx context.Context, t testing.TB, name string) 
 			t.Fatal(err)
 		}
 		parDeskAwait(t, ctx, "the start of "+id, stall.Reached())
-		self.world.clock.Advance(15*time.Minute - time.Second)
+		self.world.clock.Advance(14*time.Minute + 30*time.Second)
 		stall.Release()
 		if err := agent.WaitForIdle(ctx); err != nil {
 			t.Fatal(err)
@@ -246,9 +263,9 @@ func TestE2eUserDue14(t *testing.T) {
 		t.Cleanup(func() { stock.report(t) })
 	}
 	executable := parDeskExecutable(t)
-	// each model's bench has a clock of its own, so the three run side by side
+	// each model's bench has a clock of its own, so the two run side by side
 	version := sidecar.NewId().String()
-	var steady, drifting, settled *harnessbench.DeadlineReport
+	var steady, drifting *harnessbench.DeadlineReport
 	var benches sync.WaitGroup
 	benches.Go(func() {
 		steady = measureDue14(t, due14Steady, due14Pins(string(due14Steady), sidecar.NewId().String(), due14First))
@@ -258,15 +275,12 @@ func TestE2eUserDue14(t *testing.T) {
 		drifting = measureDue14(t, due14Drifting, due14Pins(string(due14Drifting), version, due14First))
 		checkDue14Report(t, due14Drifting, drifting)
 	})
-	benches.Go(func() {
-		settled = measureDue14(t, due14Settled, due14Pins(string(due14Drifting), version, due14Second))
-	})
 	benches.Wait()
 	if t.Failed() {
 		t.FailNow()
 	}
 
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runDue14Laptop(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		installBotHiringTee(t, ctx, world)
 		signed := parSignTeePolicy(t, world, 1, func(*sidecar.ComputePolicyModel) []*sidecar.ComputePolicyModel {
@@ -297,8 +311,13 @@ func TestE2eUserDue14(t *testing.T) {
 			}
 		}
 
-		// before the release every model has the device's own settings, and one never measured keeps them
-		dana.works(ctx, t, string(due14Drifting), due14Want{minutes: 10, drift: 3})
+		// the bench's last release found less wrong with the drifting model, and her runs went by that
+		before := &sidecar.ComputePolicyModelChange{Provider: userTeeProvider, Model: string(due14Drifting), Family: "synthetic-drifting", ProviderModelId: version,
+			HarnessStrength: sidecar.HarnessStrengthStrong, Measured: true, MeasuredOn: due14Before,
+			HarnessSettings: &sidecar.HarnessModelSettings{MeasuredOn: due14Before, DeadlineDriftTurns: 4, DeadlineEstimatePercent: 130}}
+		released := dana.release(ctx, t, signed, before)
+		dana.catalog(ctx, t, due14Before, before)
+		dana.works(ctx, t, string(due14Drifting), due14Want{minutes: 13})
 		steadyRow, driftingRow := due14Change(t, due14Steady, due14First, steady), due14Change(t, due14Drifting, due14First, drifting)
 		if row := driftingRow.HarnessSettings; row.DeadlineDriftTurns != 2 || row.DeadlineEstimatePercent != 200 || row.DeadlineClock != "" || row.DeadlineWrapPercent != 0 {
 			t.Fatalf("the drifting model's row is %+v", row)
@@ -306,43 +325,34 @@ func TestE2eUserDue14(t *testing.T) {
 		if row := steadyRow.HarnessSettings; row.DeadlineDriftTurns != 0 || row.DeadlineEstimatePercent != 0 || row.DeadlineClock != "" || row.DeadlineWrapPercent != 0 {
 			t.Fatalf("the steady model's row is %+v", row)
 		}
-		released := dana.release(ctx, t, signed, steadyRow, driftingRow)
+		// the new release: the next run uses it, and a model never measured keeps the device's own settings
+		dana.release(ctx, t, released, steadyRow, driftingRow)
 		dana.catalog(ctx, t, due14First, steadyRow, driftingRow)
 		dana.works(ctx, t, due14Fresh, due14Want{minutes: 10, drift: 3})
 		checkpoint(0)
 		dana.works(ctx, t, string(due14Drifting), due14Want{minutes: 20, drift: 2})
-
-		// a new release of the bench: the model no longer drifts, and the next run uses that
-		second := due14Change(t, due14Settled, due14Second, settled)
-		if row := second.HarnessSettings; row.DeadlineDriftTurns != 0 || row.DeadlineEstimatePercent <= 100 || row.DeadlineEstimatePercent >= 200 {
-			t.Fatalf("the settled model's row is %+v:\n%s", row, due14Runs(settled))
-		}
-		dana.release(ctx, t, released, second)
-		dana.catalog(ctx, t, due14Second, second)
 		checkpoint(1)
-		minutes := (10*second.HarnessSettings.DeadlineEstimatePercent + 99) / 100
-		dana.works(ctx, t, string(due14Drifting), due14Want{minutes: minutes})
 
-		// twenty steps in the laptop's own log take the place of the bench's correction
+		// twenty steps in the laptop's own log take the place of the bench's correction, and of nothing else
 		dana.measures(ctx, t, string(due14Drifting))
-		dana.works(ctx, t, string(due14Drifting), due14Want{minutes: 15})
+		dana.works(ctx, t, string(due14Drifting), due14Want{minutes: 15, drift: 2})
 
 		// nothing of Dana's runs is in what the bench read or wrote, nor at any service
-		encoded, err := json.Marshal([]any{steady, drifting, settled, world.policy.Policy})
+		encoded, err := json.Marshal(world.policy.Policy)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(encoded), dana.canary) {
-			t.Fatal("Dana's report reached the bench's")
+		if strings.Contains(fmt.Sprintf("%+v\n%+v\n%s", *steady, *drifting, encoded), dana.canary) {
+			t.Error("Dana's report reached the bench's")
 		}
 		for _, finding := range append(privacy.Scan(), world.serviceLog.Scan()...) {
 			t.Errorf("Dana's private text %s appeared in %s as %s", finding.Needle, finding.Class, finding.Form)
 		}
 		if left := dana.folders(t); len(left) != 0 {
-			t.Fatalf("Dana's closed agents left %v", left)
+			t.Errorf("Dana's closed agents left %v", left)
 		}
 		if left := model.Remaining(); left != 0 {
-			t.Fatalf("%d scripted answers were never asked for", left)
+			t.Errorf("%d scripted answers were never asked for", left)
 		}
 	})
 	if stock != nil {

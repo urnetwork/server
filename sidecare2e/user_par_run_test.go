@@ -33,8 +33,6 @@ type parStackSettings struct {
 	Models []*sidecar.InferManifestModel
 	// Changes the laptop's core settings before it enrolls.
 	Laptop func(settings *sidecar.SidecarSettings)
-	// The laptop's clock; nil is real time. A world sets it for its devices, over any their own settings name.
-	Clock sidecar.Clock
 }
 
 // The time a case takes here is that of enrollment and signed writes, so four minutes stays inside 10.3's five.
@@ -97,7 +95,7 @@ func withParStack(t *testing.T, settings *parStackSettings, run func(t testing.T
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		engine := newParEngine(t, settings.Models)
 		sidecar.UseInferReleaseManifestForTest(t, engine.device.Manifest())
-		world, space := newUserSdkWorld(t, func(world *WorldSettings) { world.T3.Sidecar.DeviceClock = settings.Clock })
+		world, space := newUserSdkWorld(t)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), settings.Timeout)

@@ -81,7 +81,10 @@ func TestComputeEnclaveLifecycle(t *testing.T) {
 		}
 
 		// a start provisions again: another room, another identity, one more incarnation
-		second, err := laptop.lifecycle.Start(ctx, first, sidecar.SidecarActConfirmed)
+		// The provisioner asks a silent room until its context ends, so a guest that failed to boot is told of early.
+		startCtx, cancelStart := context.WithTimeout(ctx, enclaveWorldStartTimeout)
+		defer cancelStart()
+		second, err := laptop.lifecycle.Start(startCtx, first, sidecar.SidecarActConfirmed)
 		if err != nil {
 			t.Fatalf("start the stopped enclave: %v\n%s", err, world.rooms.describe())
 		}

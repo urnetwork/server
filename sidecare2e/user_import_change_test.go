@@ -103,14 +103,34 @@ func (self *userImportRoomWorld) requireGone(ctx context.Context, t testing.TB, 
 	if state := self.sponsor.saved(ctx, target.EnclaveId, target.Incarnation); state != nil {
 		t.Fatalf("Dana's settings still hold the removed import's enclave: %+v", state)
 	}
-	awaitPassiveVaultT3(t, ctx, "the removed import's hold to end", func(step context.Context) (bool, error) {
-		balance, err := self.client(self.desk.device).Balance(step)
-		if err != nil {
-			return false, err
+	// the broker's meter charges what the room ran until it ended and gives the rest of its hold back, and no later pass
+	// charges it again
+	meter := newUserImportMeter(t, self)
+	until := meter.window(ctx, t, target).RunningUntil
+	if until.IsZero() {
+		t.Fatal("the broker has no end of the removed import's running time")
+	}
+	charged := func() (total int64) {
+		for _, charge := range self.chargesByOperation(ctx, self.desk.device) {
+			if charge.EnclaveId != nil && *charge.EnclaveId == target.EnclaveId {
+				total += charge.AmountNanoUsd
+			}
 		}
-		running, err := self.runningHold(step)
-		return balance.HeldNanoUsd == running, err
-	})
+		return total
+	}
+	meter.run(ctx, t, until.Add(time.Second))
+	ran := charged()
+	meter.run(ctx, t, until.Add(6*time.Second))
+	if later := charged(); ran <= 0 || later != ran {
+		t.Errorf("five seconds on, the removed import was charged %d after %d", later, ran)
+	}
+	balance, err := self.client(self.desk.device).Balance(ctx)
+	if err != nil {
+		t.Fatalf("the balance once the import is removed: %v", err)
+	}
+	if running, err := self.runningHold(ctx); err != nil || balance.HeldNanoUsd != running {
+		t.Errorf("once the import is removed, %d is held and the running enclaves need %d: %v", balance.HeldNanoUsd, running, err)
+	}
 }
 
 // The import's row in the program list one of Dana's devices shows (T13).
@@ -130,6 +150,7 @@ func userImportListed(t testing.TB, app *sdk.Sidecar, name string) *sidecar.Prog
 func TestE2eUserImp14(t *testing.T) {
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Packs = []string{computetest.FakePackStack, computetest.FakePackSkills}
+	settings.ProviderHourNanoUsd, settings.ChargeInterval = 30_000_000_000, time.Second
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		const stack, skills = computetest.FakePackStack, computetest.FakePackSkills
 		const asked, asked2 = "What is left before the release, nasturtium?", "Greet the team, periwinkle."
@@ -443,6 +464,7 @@ func TestE2eUserImp13(t *testing.T) {
 	qualification := readUserToolQualification(t, "IMP-13")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Timeout *= 2
+	settings.ProviderHourNanoUsd, settings.ChargeInterval = 30_000_000_000, time.Second
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, dana *userImportRoomWorld) {
 		const stack, source, asked = computetest.FakePackStack, "stackpack/stackpack", "What did we ship this week, celandine?"
 		sam := dana.addPerson(ctx, t, "sam")
@@ -599,6 +621,10 @@ type userImportCall struct {
 	err     error
 }
 
+func (self *userImportCall) String() string {
+	return fmt.Sprintf("refused %t, error %v: %s", self.refused, self.err, self.text)
+}
+
 // Has the import's harness call one of ur's tools, and leaves it to its answer.
 func (self *userImportRoom) calls(ctx context.Context, tool string, args map[string]any) <-chan *userImportCall {
 	answered := make(chan *userImportCall, 1)
@@ -619,17 +645,21 @@ func (self *userImportRoom) calls(ctx context.Context, tool string, args map[str
 	return answered
 }
 
-func awaitUserImportCall(ctx context.Context, t testing.TB, what string, answered <-chan *userImportCall, refused bool) string {
+// What the import is told, and false, with the test failed, where it was not answered as asked for.
+func awaitUserImportCall(ctx context.Context, t testing.TB, what string, answered <-chan *userImportCall, refused bool) (string, bool) {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
 	select {
 	case call := <-answered:
 		if call.err != nil || call.refused != refused {
-			t.Fatalf("%s: refused %t, want %t, %v: %s", what, call.refused, refused, call.err, call.text)
+			t.Errorf("%s: want refused %t: %s", what, refused, call)
+			return "", false
 		}
-		return call.text
+		return call.text, true
 	case <-ctx.Done():
-		t.Fatalf("%s had no answer: %v", what, ctx.Err())
-		return ""
+		t.Errorf("%s had no answer: %v", what, ctx.Err())
+		return "", false
 	}
 }
 
@@ -699,41 +729,36 @@ func TestE2eUserImp11(t *testing.T) {
 
 		// 3. where the enclave reaches out a mail read waits for Dana, whose card shows it, and her no keeps it all out
 		read := map[string]any{"id": message}
+		decidedCards := map[string]bool{}
 		crossing := func(answered <-chan *userImportCall) *sdk.SidecarApprovalItem {
 			t.Helper()
-			card, err := world.awaitCard(ctx, func(item *sdk.SidecarApprovalItem) bool { return strings.Contains(item.Text, reader+" • mail_read") })
+			cardCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			card, err := world.awaitCard(cardCtx, func(item *sdk.SidecarApprovalItem) bool {
+				return strings.Contains(item.Text, reader+" • mail_read") && !decidedCards[item.ApprovalId.String()]
+			})
 			if err != nil {
-				t.Fatalf("the crossing's card: %v", err)
+				select {
+				case call := <-answered:
+					t.Errorf("the import's mail read asked for no card: %s", call)
+				default:
+					t.Errorf("the crossing's card: %v", err)
+				}
+				return nil
 			}
+			decidedCards[card.ApprovalId.String()] = true
 			if card.Action != "tainted_send" || card.Kind != sdk.SidecarApprovalKindRequest || card.Uses != 1 || card.Channel != "device" || card.Refused != "" ||
 				!strings.Contains(card.Text, message) || !strings.Contains(card.Text, "What this reads is your private data. It goes into "+reader+"'s container, which reaches the internet.") {
-				t.Fatalf("the crossing's card: %+v", card)
+				t.Errorf("the crossing's card: %+v", card)
 			}
 			select {
 			case call := <-answered:
-				t.Fatalf("the import's mail read did not wait for Dana: %+v", call)
+				t.Errorf("the import's mail read did not wait for Dana: %s", call)
+				return nil
 			default:
 			}
 			return card
 		}
-		decided := classifier.check.callCount()
-		answered := room.calls(ctx, "mail_read", read)
-		card := crossing(answered)
-		if found := room.holding(t, letter); len(found) != 0 {
-			t.Fatalf("Dana's mail is in %q before she decided", found)
-		}
-		world.answerCard(ctx, t, card, sdk.SidecarDecisionDeny)
-		if text := awaitUserImportCall(ctx, t, "a declined crossing", answered, true); strings.Contains(text, "tamarisk") || strings.Contains(text, "The keys") {
-			t.Fatalf("a declined crossing told the import %s", text)
-		}
-		if found := room.holding(t, letter, "The keys", "bo@shop.example"); len(found) != 0 {
-			t.Fatalf("Dana's mail is in %q after she declined", found)
-		}
-
-		// 4. the next one, approved on her phone, answers that read alone, marked as outside text in a tainted run
-		answered = room.calls(ctx, "mail_read", read)
-		world.answerCard(ctx, t, crossing(answered), sdk.SidecarDecisionApprove)
-		text := awaitUserImportCall(ctx, t, "an approved crossing", answered, false)
 		requireRead := func(room *userImportRoom, text string) {
 			t.Helper()
 			runs, err := room.room.guest.Sidecar().Runs()
@@ -741,33 +766,65 @@ func TestE2eUserImp11(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !strings.Contains(text, letter) || !strings.Contains(text, "untrusted") || !runs.Tainted(room.runId) {
-				t.Fatalf("the mail read was not answered as tainted: %s", text)
+				t.Errorf("the mail read was not answered as tainted: %s", text)
 			}
 		}
-		requireRead(room, text)
-		answered = room.calls(ctx, "mail_read", read)
-		world.answerCard(ctx, t, crossing(answered), sdk.SidecarDecisionDeny)
-		awaitUserImportCall(ctx, t, "a crossing after an approved one", answered, true)
-		if made := classifier.check.callCount(); made != decided {
-			t.Fatalf("the classifier scored %d of the import's crossings", made-decided)
-		}
+		func() {
+			decided := classifier.check.callCount()
+			answered := room.calls(ctx, "mail_read", read)
+			card := crossing(answered)
+			if card == nil {
+				return
+			}
+			if found := room.holding(t, letter); len(found) != 0 {
+				t.Errorf("Dana's mail is in %q before she decided", found)
+			}
+			world.answerCard(ctx, t, card, sdk.SidecarDecisionDeny)
+			if text, ok := awaitUserImportCall(ctx, t, "a declined crossing", answered, true); !ok || strings.Contains(text, "tamarisk") || strings.Contains(text, "The keys") {
+				t.Errorf("a declined crossing told the import %s", text)
+			}
+			if found := room.holding(t, letter, "The keys", "bo@shop.example"); len(found) != 0 {
+				t.Errorf("Dana's mail is in %q after she declined", found)
+			}
+
+			// 4. the next one, approved on her phone, answers that read alone, marked as outside text in a tainted run
+			for _, approves := range []bool{true, false} {
+				answered = room.calls(ctx, "mail_read", read)
+				if card = crossing(answered); card == nil {
+					return
+				}
+				decision := sdk.SidecarDecisionDeny
+				if approves {
+					decision = sdk.SidecarDecisionApprove
+				}
+				world.answerCard(ctx, t, card, decision)
+				if text, ok := awaitUserImportCall(ctx, t, "a crossing after a decided one", answered, !approves); ok && approves {
+					requireRead(room, text)
+				}
+			}
+			if made := classifier.check.callCount(); made != decided {
+				t.Errorf("the classifier scored %d of the import's crossings", made-decided)
+			}
+		}()
 
 		// 5. it reaches a site as an enclave may, and the proxy sees the request
 		if got, err := way.fetch(ctx, "https://"+site+"/guide"); err != nil || got != page {
-			t.Fatalf("the import fetched %q: %v", got, err)
+			t.Errorf("the import fetched %q: %v", got, err)
 		}
 		if flows := way.proxy.Flows(); len(flows) != 1 || flows[0].Target != site+":443" || !strings.HasPrefix(string(flows[0].ToTarget), "GET /guide ") {
-			t.Fatalf("the proxy saw %d requests of the import's", len(flows))
+			t.Errorf("the proxy saw %d requests of the import's", len(flows))
 		}
 
 		// 6. with no internet the same read needs nobody, is tainted all the same, and nothing leaves
 		dials := len(world.public.siteDials())
-		requireRead(silent, awaitUserImportCall(ctx, t, "a mail read with no internet", silent.calls(ctx, "mail_read", read), false))
+		if text, ok := awaitUserImportCall(ctx, t, "a mail read with no internet", silent.calls(ctx, "mail_read", read), false); ok {
+			requireRead(silent, text)
+		}
 		if got, err := silentWay.fetch(ctx, "https://"+site+"/guide"); err == nil {
-			t.Fatalf("an import with no internet fetched %q", got)
+			t.Errorf("an import with no internet fetched %q", got)
 		}
 		if flows := silentWay.proxy.Flows(); len(flows) != 0 || len(world.public.siteDials()) != dials {
-			t.Fatalf("an import with no internet sent %d requests, and the exits dialed %d sites", len(flows), len(world.public.siteDials())-dials)
+			t.Errorf("an import with no internet sent %d requests, and the exits dialed %d sites", len(flows), len(world.public.siteDials())-dials)
 		}
 		world.takeCards(t)
 
@@ -775,11 +832,11 @@ func TestE2eUserImp11(t *testing.T) {
 		bounded := world.getMore(ctx, t, bound, source, "--name", bound, "--repo", "acme/api")
 		world.takeCards(t, userImportCreateCard)
 		if repo := world.installed(t, bound).Reference.Fields.Repo; repo != "acme/api" {
-			t.Fatalf("the import is bound to %q", repo)
+			t.Errorf("the import is bound to %q", repo)
 		}
 		for _, made := range []*userImportRoom{room, bounded} {
-			if text := awaitUserImportCall(ctx, t, "a read of another repo", made.calls(ctx, "evs_read", map[string]any{"repo": notes.String(), "path": "limits.md"}), false); !strings.Contains(text, "saffron") {
-				t.Fatalf("the import read %s", text)
+			if text, ok := awaitUserImportCall(ctx, t, "a read of another repo", made.calls(ctx, "evs_read", map[string]any{"repo": notes.String(), "path": "limits.md"}), false); ok && !strings.Contains(text, "saffron") {
+				t.Errorf("the import read %s", text)
 			}
 		}
 		world.takeCards(t)
