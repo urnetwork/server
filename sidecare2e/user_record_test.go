@@ -426,7 +426,8 @@ func (stock *userRecordStockRun) checkEvsAvailability(ctx context.Context, t tes
 
 // Keeps the actual EVS Authorization header in the canary scan. The secret-key
 // scan opens every other field, including any appearance of that bearer in a body.
-func captureUserRecordEvs(t testing.TB, world *World, privacy, authorization *sidecartest.PrivacyCapture) {
+// Each of through stands in front of the capture, as a slow store does.
+func captureUserRecordEvs(t testing.TB, world *World, privacy, authorization *sidecartest.PrivacyCapture, through ...func(http.Handler) http.Handler) {
 	t.Helper()
 	block := world.Block(WorldBlockEvs)
 	api := world.T3().Api()
@@ -454,6 +455,9 @@ func captureUserRecordEvs(t testing.TB, world *World, privacy, authorization *si
 	}))
 	if err := api.ServeService(block.service, nil); err != nil {
 		t.Fatal(err)
+	}
+	for _, wrap := range through {
+		observed = wrap(observed)
 	}
 	if err := api.ServeService(block.service, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		observed.ServeHTTP(w, r.Clone(r.Context()))
