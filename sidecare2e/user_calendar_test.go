@@ -530,17 +530,30 @@ func userCalendarMcp(ctx context.Context, t testing.TB, device *sidecart3.T3Devi
 // device's record where recorded is set, as a running daemon's does.
 func userCalendarMcpSession(ctx context.Context, t testing.TB, device *sidecart3.T3Device, recorded bool) (*mcpclient.ClientSession, *sidecar.RunStore, sidecar.Id, func()) {
 	t.Helper()
+	return userCalendarMcpOf(ctx, t, device, recorded, &userCalendarHarness{Name: "calendar-summary", SessionId: "studio-booking", Pid: 12001})
+}
+
+// One harness whose session calls ur's tools. Its relay is the next process.
+type userCalendarHarness struct {
+	Name      string
+	SessionId string
+	Pid       int
+}
+
+// userCalendarMcpSession's session, of the harness named.
+func userCalendarMcpOf(ctx context.Context, t testing.TB, device *sidecart3.T3Device, recorded bool, by *userCalendarHarness) (*mcpclient.ClientSession, *sidecar.RunStore, sidecar.Id, func()) {
+	t.Helper()
 	running := device.Sidecar()
 	clock := sidecartest.NewFakeClock(device.Settings.ClockOrReal().Now())
 	runs, err := running.Runs()
 	if err != nil {
 		t.Fatal(err)
 	}
-	harness := sidecar.ProcessIdentity{Pid: 12001, StartMillis: clock.Now().UnixMilli()}
-	relay := sidecar.ProcessIdentity{Pid: 12002, StartMillis: harness.StartMillis + 1}
+	harness := sidecar.ProcessIdentity{Pid: by.Pid, StartMillis: clock.Now().UnixMilli()}
+	relay := sidecar.ProcessIdentity{Pid: by.Pid + 1, StartMillis: harness.StartMillis + 1}
 	runId := sidecar.NewId()
 	if err := runs.Create(ctx, &sidecar.RunFile{
-		RunId: runId, Harness: "calendar-summary", SessionIds: []string{"studio-booking"},
+		RunId: runId, Harness: by.Name, SessionIds: []string{by.SessionId},
 		ProcessId: harness.Pid, ProcessStartMillis: harness.StartMillis,
 	}); err != nil {
 		t.Fatal(err)
@@ -573,7 +586,7 @@ func userCalendarMcpSession(ctx context.Context, t testing.TB, device *sidecart3
 	go func() {
 		defer serverConn.Close()
 		served <- server.Serve(ctx, &sidecar.DaemonHello{
-			Mode: sidecar.DaemonModeMcp, Version: sidecar.Version, Harness: "calendar-summary", Agent: "calendar-summary", PeerPid: int64(relay.Pid),
+			Mode: sidecar.DaemonModeMcp, Version: sidecar.Version, Harness: by.Name, Agent: by.Name, PeerPid: int64(relay.Pid),
 		}, serverConn)
 	}()
 	client := mcpclient.NewClient(&mcpclient.Implementation{Name: "calendar-e2e", Version: "1"}, nil)
