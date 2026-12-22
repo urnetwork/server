@@ -109,6 +109,8 @@ type parWriterRun struct {
 	model    *computetest.ScriptedModel
 	lead     sidecar.HarnessAgent
 	children []*parWriter
+	// the lead's own clone
+	main string
 	// the lead's last commit, which no remote holds when its children start
 	base string
 }
@@ -160,9 +162,9 @@ func startParWriterRun(ctx context.Context, t testing.TB, stack *parStack, repo 
 		child.agent = stack.child(t, child.name)
 		child.branch = "ur/" + parIdHex(run.lead.Run().Id()) + "/" + parIdHex(child.agent.Run().Id())
 	}
-	lead := run.clone(t, "main")
-	run.base = run.stock(lead, "rev-parse", "HEAD")
-	if ahead := run.stock(lead, "rev-list", "--count", "origin/main..HEAD"); ahead != "2" {
+	run.main = run.clone(t, "main")
+	run.base = run.stock(run.main, "rev-parse", "HEAD")
+	if ahead := run.stock(run.main, "rev-list", "--count", "origin/main..HEAD"); ahead != "2" {
 		t.Fatalf("%s's clone is %s commits past the remote, want its two unpushed", name, ahead)
 	}
 	return run
@@ -290,7 +292,7 @@ func (self *parWriterRun) write(ctx context.Context, t testing.TB) {
 	for _, child := range self.children {
 		awaitParStall(ctx, t, child.wrote, child.name+"'s finished work")
 	}
-	if status := self.stock(self.clone(t, "main"), "status", "--porcelain"); status != "" {
+	if status := self.stock(self.main, "status", "--porcelain"); status != "" {
 		t.Fatalf("a child's work reached %s's own workspace: %s", self.name, status)
 	}
 	for _, child := range self.children {
@@ -467,7 +469,9 @@ func (self *parWriterRun) merge(ctx context.Context, t testing.TB, schedule *par
 // Dana pushes the lead's merged main from its clone, with the terminal's own git.
 func (self *parWriterRun) push(ctx context.Context, t testing.TB) {
 	t.Helper()
-	command := self.stack.terminal.command(ctx, self.stack.terminal.executable, "git", "-C", self.clone(t, "main"), "push", "origin", "main")
+	command := self.stack.terminal.command(ctx, self.stack.terminal.executable, "git", "push", "origin", "main")
+	// ur git takes a -C only below the directory it runs in
+	command.Dir = self.main
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("push the merged main: %v\n%s", err, output)
 	}
