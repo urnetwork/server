@@ -172,6 +172,36 @@ func readUserDecInboxSettings(t testing.TB, app *sdk.Sidecar, address string) *s
 	return nil
 }
 
+// Puts the approval gate on a phone as ur daemon does on a computer, until the answer is called. No app installs one
+// yet (DESIGN.md §5.4), and a phone without one refuses every outward action, an Unsubscribe its person tapped too.
+func gateUserDecPhone(ctx context.Context, t testing.TB, core *sidecar.Sidecar) func() {
+	t.Helper()
+	follower := core.ConfigFollower()
+	if follower == nil || follower.Client() == nil || follower.AclEngine() == nil {
+		t.Fatal("the phone follows no configuration to gate its actions by")
+	}
+	client := follower.Client()
+	gate, remove, err := core.InstallApprovalGateIfAbsent(&sidecar.ApprovalGateSources{
+		Grants: follower.AclEngine(),
+		States: func() (sidecar.ApprovalStates, error) { return follower.ApprovalStates(client) },
+	})
+	if err != nil || gate == nil {
+		t.Fatalf("install the phone's approval gate: %v", err)
+	}
+	if _, err := gate.Reconcile(ctx); err != nil {
+		remove()
+		t.Fatalf("reconcile the phone's approval gate: %v", err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	var running sync.WaitGroup
+	running.Go(func() { gate.Inbox().Run(runCtx) })
+	return func() {
+		cancel()
+		running.Wait()
+		remove()
+	}
+}
+
 // Every request to one of api's report routes, of abuse or of mail.
 type userDecReports struct {
 	stateLock sync.Mutex
@@ -270,6 +300,7 @@ func TestE2eUserDec4(t *testing.T) {
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, laptop, phone.app)
 		awaitUserMailShopSdkMail(t, ctx, phone.app.Core())
+		defer gateUserDecPhone(ctx, t, phone.app.Core())()
 		ana := newCasePerson(closing, "ana", nil)
 
 		// 1. She names her inbox and quiets it on the phone, and the laptop has it. The laptop's change comes back.

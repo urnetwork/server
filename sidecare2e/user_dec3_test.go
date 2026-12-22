@@ -195,7 +195,6 @@ func TestE2eUserDec3(t *testing.T) {
 func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeClock *directFixtureClock, closing *caseClose, qualification *userTierSheetQualification) {
 	t := world.t
 	t.Helper()
-	defer model.Testing_SetEscrowDrawOrder(true)()
 	defer model.Testing_SetTeamPrices(model.Testing_TeamPrices{
 		BaseUsd: userPay6MonthlyCents / 100, SeatUsd: userPay6MonthlyCents / 100, IncludedSeats: userPay6IncludedSeats,
 	})()
@@ -320,7 +319,11 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 	model.UpdateProNetwork(ctx, team.NetworkId)
 	model.Testing_ExpireNetworkTierCache(ctx, team.NetworkId)
 	requireUserHomeDowngradeTier(ctx, t, team.NetworkId, model.NetworkTierFree)
-	payUserPay6TeamInvoice(ctx, world, team.NetworkId, team.Owner.Root)
+	func() {
+		// the first invoice writes a team credit, which api sells only once every draw site orders it last
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		payUserPay6TeamInvoice(ctx, world, team.NetworkId, team.Owner.Root)
+	}()
 	requireUserHomeDowngradeTier(ctx, t, team.NetworkId, model.NetworkTierTeam)
 	subscription := model.GetLiveTeamSubscription(ctx, team.NetworkId)
 	account, err := world.stripe.OpenPaygoAccount(&computetest.FakeStripePaygoArgs{
