@@ -375,6 +375,13 @@ user stack hosted sidecare2e TestE2eUserTmpl1Gallery
 user stack default sidecare2e TestE2eUserInst7
 user stack default sidecare2e TestE2eUserInst11
 user stack default sidecare2e TestE2eUserInst8Download
+user stack default sidecare2e TestE2eUserPar1
+user stack default sidecare2e TestE2eUserPar1Budget
+user stack default sidecare2e TestE2eUserPar1Classifier
+user stack default sidecare2e TestE2eUserPar1Disclosure
+user stack default sidecare2e TestE2eUserPar1Scheduled
+user stack default sidecare2e TestE2eUserPar2Timeout
+user stack default sidecare2e TestE2eUserPar5
 user stack default sidecare2e TestE2eUserPar12BusySession
 user stack default sidecare2e TestE2eUserPar13NoWaits
 user stack default sidecare2e TestE2eUserPar13BusySession
