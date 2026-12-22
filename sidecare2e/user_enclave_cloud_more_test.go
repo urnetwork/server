@@ -281,6 +281,8 @@ func (self *userEnc5Sam) keyCount(ctx context.Context) int {
 // else, one client enrolls with it and waits for its admission, and a create Sam never confirmed asks for none.
 func TestE2eUserEnc5Invite(t *testing.T) {
 	runUserEnc5(t, "TestE2eUserEnc5Invite", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock) {
+		// api ends a removed device's reach as it applies the removal from the log
+		defer worldRunConfigLogEffects(ctx)()
 		sam := newUserEnc5Sam(ctx, t, world, space, "sam-invite", false, nil)
 		sam.stock = stock
 		laptop := sam.openLaptop(ctx, t)
@@ -380,8 +382,16 @@ func TestE2eUserEnc5Invite(t *testing.T) {
 		crossed.token = sam.signAsk(t, owner.Sidecar()).token
 		status, answer = sam.sendAsk(ctx, t, crossed, `{"duration_seconds":300}`)
 		refused("Sam's token under Tara's proof", status, answer)
+		removed := vms[0].Sidecar().Identity()
 		stale := sam.signAsk(t, vms[0].Sidecar())
-		laptop.revoke(ctx, t, vms[0].Sidecar().Identity().SidecarId)
+		laptop.revoke(ctx, t, removed.SidecarId)
+		userEnc5Await(ctx, t, "api applies the device's removal", func() bool {
+			active, err := worldNetworkActiveClientIds(ctx, sam.network.NetworkId)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return !active[server.Id(removed.ClientId)]
+		})
 		status, answer = sam.sendAsk(ctx, t, stale, `{"duration_seconds":300}`)
 		refused("a removed device's request", status, answer)
 

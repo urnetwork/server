@@ -133,6 +133,9 @@ func thr1StaysOpen(ctx context.Context, t testing.TB, desk *due6Desk, question s
 	}
 	reads.stall.Release()
 	works.reached(ctx, t, "the agent that went on")
+	// the question's card took the keys as it came: she leaves it unanswered, then stops the run
+	console.await(ctx, t, "the question's card", func(screen *userPar12Screen) bool { return screen.holds("› " + thr1Newer) })
+	console.escape(ctx, t)
 	console.stop(ctx, t)
 	left := run.leftOpen(ctx, t, 1)
 	if len(left) != 1 || left[0].Kind != "question" || left[0].Title != question || left[0].Default != thr1Newer {
@@ -877,6 +880,14 @@ func TestE2eUserThr5(t *testing.T) {
 	settings.Phone, settings.Approvals = true, true
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
 		desk.clock.moveTo(desk.start)
+		// the independent reviewer a launched agent has unless its person says otherwise is IREV's to test, and its call
+		// would take the answer scripted for the agent that launched it
+		if shown := desk.ur(ctx, t, "y", "harness", "reviewer", "none"); !strings.Contains(shown, "Turn off independent review for unattended runs?") {
+			t.Fatalf("ur harness reviewer none asked\n%s", shown)
+		}
+		if chosen, err := desk.core.HarnessReviewers(ctx); err != nil || chosen.Default.On {
+			t.Fatalf("independent review stayed on: %+v, %v", chosen, err)
+		}
 		thr5Leftovers(ctx, t, desk)
 		thr5Withdrawn(ctx, t, desk)
 		thr5Nothing(ctx, t, desk)

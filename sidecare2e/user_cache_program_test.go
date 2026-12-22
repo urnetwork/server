@@ -124,12 +124,6 @@ func runUserCache14(t *testing.T) {
 		file := filepath.Join(cli.home, "daily-digest.agentx")
 		writeCache14File(t, file)
 		cli.confirm(t, ctx, "Import this program? It stays untrusted until you trust it.", "program", "import", file)
-		imported, err := programs.List(ctx)
-		if err != nil || len(imported) != 1 || imported[0].Program.Name != "Daily digest" || imported[0].Program.Trusted ||
-			imported[0].Program.Agents[0].Spec.Instructions != cache14Text {
-			t.Fatalf("Dana's programs after the import: %+v, %v", imported, err)
-		}
-		program := imported[0].Program
 		// each version is Dana's once her vault holds it
 		push := func() {
 			t.Helper()
@@ -138,6 +132,12 @@ func runUserCache14(t *testing.T) {
 			}
 		}
 		push()
+		imported, err := programs.List(ctx)
+		if err != nil || len(imported) != 1 || imported[0].Program.Name != "Daily digest" || imported[0].Program.Trusted ||
+			imported[0].Program.Agents[0].Spec.Instructions != cache14Text {
+			t.Fatalf("Dana's programs after the import: %+v, %v", imported, err)
+		}
+		program := imported[0].Program
 		// a program from a file starts untrusted, until Dana has read its text
 		cli.confirm(t, ctx, fmt.Sprintf("Trust program %s?", program.Id), "program", "trust", program.Id.String())
 		push()

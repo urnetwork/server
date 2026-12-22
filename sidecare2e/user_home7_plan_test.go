@@ -132,6 +132,7 @@ func TestE2eUserHome7(t *testing.T) {
 			t.Fatalf("the hosted store holds %d bytes that nobody moved", objects)
 		}
 		closing.Screens().Showed("phone", "note.txt", string(userFindRead(ctx, t, phone.app.GetEvs(), notes.repoId, "note.txt", 0).Data))
+		closing.Screens().Says("phone", "note.txt", note)
 
 		privacy.Check(ctx, t)
 		closing.expect(
