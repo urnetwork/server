@@ -235,7 +235,8 @@ func summarizeUserTool3(ctx context.Context, t testing.TB, sam *userTool3, agent
 	writes := sam.services.calendar.Writes()
 	if len(writes) != 2 || !writes[0].Applied || !writes[1].Applied || writes[0].IfNoneMatch != "*" || writes[1].IfNoneMatch != "*" ||
 		writes[0].Status != 0 || writes[0].Uid != told.Events[0].Uid || writes[1].Uid != told.Events[2].Uid || len(sam.services.calendar.Notices()) != 0 {
-		t.Fatalf("the calendar took %d writes and mailed %d people", len(writes), len(sam.services.calendar.Notices()))
+		t.Fatalf("the agent was told %s and %s of the writes %s, which mailed %d people", told.Events[0].Uid, told.Events[2].Uid,
+			userTool3WritesNamed(writes), len(sam.services.calendar.Notices()))
 	}
 	held := sam.events()
 	rehearsal, dentist := held[userTool3Rehearsal], held[userTool3Dentist]
@@ -329,7 +330,7 @@ func correctUserTool3(ctx context.Context, t testing.TB, sam *userTool3, agent s
 	}
 	writes := sam.services.calendar.Writes()[before:]
 	if len(writes) != 1 || !writes[0].Applied || writes[0].IfMatch != rehearsal.Revision {
-		t.Fatalf("one moved rehearsal took %d writes", len(writes))
+		t.Fatalf("one moved rehearsal, read at %s, took the writes %s", rehearsal.Revision, userTool3WritesNamed(writes))
 	}
 	reconcileUserTool3(ctx, t, sam, agent, dentist, func() error { return correct(15, 15) })
 }
@@ -533,7 +534,7 @@ func planUserTool3OnGoogle(ctx context.Context, t testing.TB, sam *userTool3) si
 	})
 	sam.requireStates(sam.told(), "updated", "failed:conflict")
 	if writes := sam.google(); len(writes) != 1 || writes[0].Method != http.MethodPatch || writes[0].SendUpdates == "all" {
-		t.Fatalf("Google took %d writes for one stand-up", len(writes))
+		t.Fatalf("Google took the writes %s for one stand-up", userTool3WritesNamed(writes))
 	}
 
 	// What Lunch already is needs no event, and the tasting beside it is Sam's
@@ -548,7 +549,7 @@ func planUserTool3OnGoogle(ctx context.Context, t testing.TB, sam *userTool3) si
 	lost()
 	sam.requireStates(sam.told(), "exists", "added", "declined:declined")
 	if writes := sam.google(); len(writes) != 2 || writes[1].Method != http.MethodPost || len(services.calendar.Notices()) != 0 {
-		t.Fatalf("Google took %d writes for a stand-up and a tasting", len(writes))
+		t.Fatalf("Google took the writes %s for a stand-up and a tasting, and mailed %d people", userTool3WritesNamed(writes), len(services.calendar.Notices()))
 	}
 
 	const look = "Read my work week back."
@@ -599,6 +600,16 @@ func allowUserTool3SignInMail(ctx context.Context, t testing.TB, sam *userTool3,
 	if turn := desk.prompt(ctx, agent, ask); turn.answer != "You asked for the code." || !desk.model.Saw([]byte(userTool3Code)) {
 		t.Fatalf("the allowed code read as %s", turn.call(t, "allowed").text)
 	}
+}
+
+// Writes as a failure names them: what each asked, on which event, and what came of it.
+func userTool3WritesNamed(writes []*computetest.FakeCalendarWrite) string {
+	named := []string{}
+	for _, write := range writes {
+		named = append(named, fmt.Sprintf("{%s %s if-match %q if-none-match %q answered %d applied %v}",
+			write.Method, write.Uid, write.IfMatch, write.IfNoneMatch, write.Status, write.Applied))
+	}
+	return strings.Join(named, " ")
 }
 
 // The writes Google took from sidecar and applied, in order.
