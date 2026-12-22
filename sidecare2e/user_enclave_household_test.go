@@ -38,7 +38,7 @@ const userEncCalendarCard = "calendar_write"
 func TestE2eUserEnc3(t *testing.T) {
 	qualification := readUserToolQualification(t, "ENC-3")
 	settings := newUserEncSettings("dana-enc3")
-	settings.Measured, settings.Timeout = newUserTeeEnclaves(t), 9*time.Minute
+	settings.Measured, settings.Models, settings.Timeout = newUserTeeEnclaves(t), userEncWideModels(), 9*time.Minute
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
 			name    = "studio"
