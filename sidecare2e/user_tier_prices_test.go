@@ -43,6 +43,13 @@ const (
 	tierPriceKimi     = "moonshotai/Kimi-K3-TEE"
 )
 
+// A release whose local model is another, with remote harnesses, in the form
+// the release cut exports.
+const tierOtherLocalRelease = `{"label":"Juniper 2","remote_use":true,"packages":[
+	{"model":"juniper-2-s","variant":"S","device_class":"phone","context_window":32768},
+	{"model":"juniper-2-m","variant":"M","device_class":"laptop","context_window":32768,"memory_gib":16},
+	{"model":"juniper-2-l","variant":"L","device_class":"desktop","context_window":98304}]}`
+
 // One private model as its seller offers it and as the list must show it: its
 // limits in tokens, and its prices in cents for 10 million tokens.
 type tierPriceModel struct {

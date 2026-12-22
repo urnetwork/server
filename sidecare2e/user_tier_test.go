@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -707,10 +708,7 @@ func TestE2eUserTier20(t *testing.T) {
 		world.read(ctx, laptop).requireModels(t, "a measured cache use", measured, map[string]int64{tierPriceQwen38: 5_000})
 
 		// A release with other local packages, and one with remote harnesses.
-		restore := controller.Testing_UseComputeTierLocalRelease(t, []byte(`{"label":"Juniper 2","remote_use":true,"packages":[
-			{"model":"juniper-2-s","variant":"S","device_class":"phone","context_window":32768},
-			{"model":"juniper-2-m","variant":"M","device_class":"laptop","context_window":32768,"memory_gib":16},
-			{"model":"juniper-2-l","variant":"L","device_class":"desktop","context_window":98304}]}`))
+		restore := controller.Testing_UseComputeTierLocalRelease(t, []byte(tierOtherLocalRelease))
 		world.read(ctx, laptop).requireLocal(t, "Juniper 2", "32K–96K", "S on phones · M on laptops · L on desktops", true)
 		restore()
 		world.read(ctx, laptop).requireLocal(t, "Gemma 4", "32K–128K", gemma, false)
@@ -770,6 +768,183 @@ func TestE2eUserTier20(t *testing.T) {
 			t.Fatalf("a call of version %d was charged %d, want version %d's %d", next.CatalogVersion, charge, version, raisedCharge)
 		}
 		world.checkDirectSettlement(ctx, late, next, raisedCharge, 0, 1)
+	})
+	qualification.finish(t)
+}
+
+// TIER-18. A visitor on ur.io/products, dana in her app and dana at her
+// terminal read the same six plans in one order, at one price and by one name.
+// The page makes the owner's claims in the owner's words, and its stack opens
+// each layer uncovered, closes on the network, and stands still for a visitor
+// who asked for less motion. A fault run drops the page's first live read, and
+// the plans it was built with stand in.
+func TestE2eUserTier18(t *testing.T) {
+	requireUserSdkFixture(t)
+	requireTierSite(t)
+	qualification := readTierQualification(t, "TIER-18", "node", 1)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ledger := newComputeLedgerWorld(t)
+		defer ledger.Close()
+		ctx, cancel := ledger.StepContext(t.Context(), tierSiteTimeout)
+		defer cancel()
+		dana := ledger.addNetwork(ctx, "dana", 1, nil)
+		laptop := openTierLaptop(ctx, t, dana.Owner())
+		world := newTierPriceWorld(t, ctx, ledger)
+		world.hour(ctx)
+
+		word, err := laptop.compute.Tiers()
+		sheet := tierDecode[sidecar.ComputeTiers](t, "the app's plan sheet", word, err)
+		requireTierSheet(t, "the app's plan sheet", sheet)
+		encoded, err := laptop.ur(ctx, "compute", "plan", "--json")
+		requireTierSheet(t, "ur compute plan --json", tierDecode[sidecar.ComputeTiers](t, "ur's plan sheet", encoded, err))
+		printed, err := laptop.ur(ctx, "compute", "plan")
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireTierSheetText(t, printed)
+		status, feed, err := world.T3().Api().Call(ctx, http.MethodGet, tierSiteFeed, "", nil)
+		if err != nil || status != http.StatusOK {
+			t.Fatalf("the products page's feed answered HTTP %d, %v", status, err)
+		}
+		requireTierFeed(t, feed, sheet)
+
+		site := openTierSite(t, world.apiOrigin(), world.T3().Api().Transport())
+		requirePlans := func(page *tierPage) {
+			plans := &tierPagePlans{}
+			page.evaluate(`tierPage.plans()`, plans)
+			plans.requirePlans(t)
+		}
+		if qualification.chaos {
+			site.dropNext()
+			page := site.open(1280, 900, true)
+			requirePlans(page)
+			page.close()
+			if answered, dropped := site.feedReads(); answered != 0 || dropped != 1 {
+				t.Fatalf("the page read its plans %d times after %d drops", answered, dropped)
+			}
+			qualification.faults++
+		}
+
+		page := site.open(1280, 900, true)
+		requirePlans(page)
+		page.requireStack(t)
+		var tabs struct{ Tabs, Missed []string }
+		page.evaluate(`tierPage.tabs()`, &tabs)
+		if len(tabs.Tabs) < 3 || len(tabs.Missed) != 0 {
+			t.Fatalf("of the phone's tabs %q a press misses %q", tabs.Tabs, tabs.Missed)
+		}
+		page.close()
+		if answered, _ := site.feedReads(); answered != 1 {
+			t.Fatalf("one page read its plans %d times", answered)
+		}
+
+		for _, width := range []int{1240, 1280, 1440} {
+			page := site.open(width, 900, true)
+			page.requireBeam(t)
+			page.close()
+		}
+		for _, size := range [][2]int{{360, 780}, {390, 844}, {1240, 900}, {1280, 900}, {1440, 900}} {
+			site.requireStill(t, size[0], size[1])
+		}
+
+		// Without reduced motion the stack is closed until the visitor scrolls,
+		// opens to the network as they do, and the rings rise.
+		moving := site.open(1280, 900, false)
+		var scrolled struct {
+			Start  string
+			Rising int
+		}
+		moving.evaluate(`tierPage.scroll()`, &scrolled)
+		if scrolled.Start != "0" || scrolled.Rising < 4 {
+			t.Fatalf("the scroll opened the stack from %q with %d rings rising", scrolled.Start, scrolled.Rising)
+		}
+		moving.close()
+	})
+	qualification.finish(t)
+}
+
+// TIER-20, Also: the words only ur.io/products has. The page shows the list
+// dana's app reads, live and in the owner's words, its raw prices behind a tap,
+// and follows the seller's raise and the release's local model.
+func TestE2eUserTier20Page(t *testing.T) {
+	requireUserSdkFixture(t)
+	requireTierSite(t)
+	qualification := readTierQualification(t, "TIER-20", "default", 1)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ledger := newComputeLedgerWorld(t)
+		defer ledger.Close()
+		ctx, cancel := ledger.StepContext(t.Context(), tierSiteTimeout)
+		defer cancel()
+		dana := ledger.addNetwork(ctx, "dana", 1, nil)
+		laptop := openTierLaptop(ctx, t, dana.Owner())
+		world := newTierPriceWorld(t, ctx, ledger)
+		start := world.jobClock.Now()
+		world.hour(ctx)
+		site := openTierSite(t, world.apiOrigin(), world.T3().Api().Transport())
+		if qualification.chaos {
+			// A page whose live read is lost shows the build's own list, whole.
+			site.dropNext()
+			page := site.open(1280, 900, true)
+			if kept := page.prices(t, false, ""); len(kept.Models) == 0 || kept.Local == nil || kept.Frontier == nil {
+				t.Fatalf("without its live read the page lists %d models", len(kept.Models))
+			}
+			page.close()
+			if _, dropped := site.feedReads(); dropped != 1 {
+				t.Fatalf("%d of the page's reads were dropped", dropped)
+			}
+			qualification.faults++
+		}
+
+		const (
+			gemma    = "E2B on phones · E4B on laptops · 12B or 26B A4B on desktops"
+			contexts = "Context: phones and 16 GB laptops 32K · desktops up to 128K"
+		)
+		show := func(label string) (*tierPriceReading, *tierPage) {
+			reading := world.read(ctx, laptop)
+			page := site.open(1280, 900, true)
+			version := fmt.Sprintf(`tierPage.until(() => tierPage.prices().models.length === %d)`, len(reading.list.Models))
+			page.evaluate(version, nil)
+			page.prices(t, false, "").requireModels(t, reading)
+			t.Logf("TIER-20: %s", label)
+			return reading, page
+		}
+		reading, page := show("the first list")
+		shut := page.prices(t, false, "")
+		shut.requireRates(t)
+		shut.requireLocal(t, "Gemma 4", gemma, "32K–128K", contexts, false)
+		shut.requireCard(t, reading, start)
+		open := page.prices(t, true, `[data-open] thead button`)
+		open.requireModels(t, reading)
+		open.requireLocal(t, "Gemma 4", gemma, "32K–128K", contexts, false)
+		// A tap on a price shuts them again.
+		page.prices(t, false, `[data-model] button`).requireModels(t, reading)
+		page.close()
+
+		// The raise takes the model off at the next hour and brings it back at its
+		// new price within the day.
+		world.seller.change(tierPriceKimi, func(listed *tierPriceModel) { listed.output = 12600 })
+		world.jobClock.AdvanceTo(start.Add(time.Hour))
+		world.hour(ctx)
+		reading, page = show("an hour after the raise")
+		page.close()
+		if reading.model(tierPriceKimi) != nil {
+			t.Fatal("the raised model is still listed below its cost")
+		}
+		world.jobClock.AdvanceTo(start.Add(24 * time.Hour))
+		world.hour(ctx)
+		reading, page = show("a day after the raise")
+		page.close()
+		if kimi := reading.model(tierPriceKimi); kimi == nil || kimi.OutputNanoUsd != 12600*tierCent {
+			t.Fatalf("a day after the raise the list has %+v", kimi)
+		}
+
+		// Another release's local model, one with remote harnesses.
+		restore := controller.Testing_UseComputeTierLocalRelease(t, []byte(tierOtherLocalRelease))
+		defer restore()
+		_, page = show("another local model")
+		page.prices(t, true, `[data-open] thead button`).requireLocal(t, "Juniper 2", "S on phones · M on laptops · L on desktops", "32K–96K",
+			"Context: phones and 16 GB laptops 32K · desktops up to 96K", true)
+		page.close()
 	})
 	qualification.finish(t)
 }

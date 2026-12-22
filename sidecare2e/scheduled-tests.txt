@@ -124,3 +124,5 @@ user stack hosted sidecare2e TestE2eUserTeam6
 user stack default sidecare2e TestE2eUserTier16 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier17 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier20 tags=sidecar_native_s5
+user stack node sidecare2e TestE2eUserTier18 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier20Page tags=sidecar_native_s5
