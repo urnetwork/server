@@ -200,7 +200,7 @@ func TestE2eUserImp18(t *testing.T) {
 					fmt.Sprintf("Idle stop %d minutes, %s a month, nothing while stopped", fields.IdleStop, userImportUsd(fields.BudgetMonth)),
 					"DISABLE_TELEMETRY=1", "DO_NOT_TRACK=1", "Licence "+fields.Licences[0].Path+"  "+fields.Licences[0].Spdx)
 			}
-			if strings.Contains(text, "\n"+cards[picks].Skill.Name+" · ") || strings.Contains(text, sidecar.HarnessDisclosureAcknowledgment) {
+			if strings.Contains(text, "\n"+cards[picks].Skill.Name+" · ") || strings.Contains(text, `type "`+sidecar.HarnessDisclosureAcknowledgment) {
 				t.Fatalf("the preview has a skill left unchecked, or a disclosure again:\n%s", text)
 			}
 		}

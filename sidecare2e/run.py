@@ -73,7 +73,7 @@ def test_selection(mode, users):
     selection = {}
     qualified = {}
     rows = set()
-    cadences = {}
+    scheduled = {}
     for line_number, line in enumerate(SCHEDULED_TESTS.read_text(encoding="utf-8").splitlines(), 1):
         fields = line.partition("#")[0].split()
         if not fields:
@@ -111,12 +111,14 @@ def test_selection(mode, users):
         if cadence not in {"nightly", "full"} or variant != "-" or any(name.startswith("TestE2eUser") for name in tests):
             raise ValueError(f"invalid test inventory row {line_number}")
         for test in tests:
-            # A merge also keeps the older version of a row that has since gained tests.
-            if cadences.setdefault((package, test), (cadence, hooked)) != (cadence, hooked):
-                raise ValueError(f"{package} {test} is listed twice, in two cadences or two builds")
-            names = selection.setdefault((package, hooked), []) if mode in ("full", cadence) else [test]
-            if test not in names:
-                names.append(test)
+            # A merge also keeps the older version of a row that has since gained tests, or the test hooks they need.
+            earlier_cadence, earlier_hooked = scheduled.get((package, test), (cadence, False))
+            if earlier_cadence != cadence:
+                raise ValueError(f"{package} {test} is listed as both nightly and full")
+            scheduled[(package, test)] = (cadence, hooked or earlier_hooked)
+    for (package, test), (cadence, hooked) in scheduled.items():
+        if mode in ("full", cadence):
+            selection.setdefault((package, hooked), []).append(test)
     if mode != "smoke" and (("sidecare2e", False) not in selection or len(selection) < 2):
         raise ValueError("the inventory requires E2E and Server package tests")
     return selection, qualified

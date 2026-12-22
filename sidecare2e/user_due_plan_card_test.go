@@ -200,9 +200,7 @@ func TestE2eUserDue15Plan(t *testing.T) {
 			turn.stall.Release()
 		}
 		terminal.await(ctx, t, "The service runs end to end.")
-		if err := lead.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
+		desk.idle(ctx, t, lead)
 		for _, id := range []string{"route", "search", "whole"} {
 			desk.workspaceHolds(t, due15Path(id), due15Result(id))
 		}
@@ -246,9 +244,7 @@ func TestE2eUserDue15History(t *testing.T) {
 			written.stall.Release()
 			role.request(ctx, t, ended)
 			ended.stall.Release()
-			if err := agent.WaitForIdle(ctx); err != nil {
-				t.Fatal(err)
-			}
+			desk.idle(ctx, t, agent)
 			if ready := desk.card(t, id).Clock; ready.FirstReady.IsZero() || !ready.FirstReady.Before(ready.Due) {
 				t.Fatalf("report %d was delivered at %s, due %s:\n%s", number, ready.FirstReady, ready.Due, desk.tails())
 			}

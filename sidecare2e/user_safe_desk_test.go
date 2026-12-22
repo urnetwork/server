@@ -13,6 +13,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -960,7 +961,7 @@ func (self *safeDeskAgent) settled(ctx context.Context, t testing.TB) map[string
 // Sends Dana's prompt, waits for the agent to settle and answers what each tool call came back with.
 func (self *safeDeskAgent) work(ctx context.Context, t testing.TB, text string, turns ...*computetest.ScriptedTurn) map[string]*safeDeskResult {
 	t.Helper()
-	self.prompt(t, text, turns...)
+	self.prompt(t, text, safeDeskPlanned(turns)...)
 	results := self.settled(ctx, t)
 	if remaining := self.desk.model.Remaining(); remaining != 0 {
 		t.Fatalf("the agent settled with %d turns of its model unused; its last events:\n%s", remaining, self.desk.events.tail(8))
@@ -998,7 +999,7 @@ func (self *safeDeskAgent) decide(ctx context.Context, t testing.TB, callId stri
 	if verdict == sdk.SidecarDecisionDeny {
 		outcome = sidecar.HarnessParkedDenied
 	}
-	if err := desk.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Your call " + callId}, Text: []string{say}}); err != nil {
+	if err := desk.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: "Your call " + callId}, Text: []string{say}}); err != nil {
 		t.Fatal(err)
 	}
 	approveUserRecordAction(ctx, t, desk.phone.app.GetApprovals(), desk.phoneRecord, desk.laptopRecord, desk.gate, wait.ApprovalId, verdict,
@@ -1063,7 +1064,28 @@ func safeDeskCall(match *computetest.ScriptedMatch, id string, tool string, argu
 
 // A model turn that answers the result of call id with text.
 func safeDeskSay(id string, text string) *computetest.ScriptedTurn {
-	return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: id}, Text: []string{text}}
+	return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: id}, Text: []string{text}}
+}
+
+// turns as a strong model takes them: where one of them writes, it says first what it understood, since the Harness holds
+// a new prompt's first write until it has (DESIGN-COMPUTE §33.6).
+func safeDeskPlanned(turns []*computetest.ScriptedTurn) []*computetest.ScriptedTurn {
+	writes := slices.ContainsFunc(turns, func(turn *computetest.ScriptedTurn) bool {
+		return slices.ContainsFunc(turn.ToolCalls, func(call *computetest.ScriptedToolCall) bool {
+			return slices.Contains([]string{"calendar_add", "write", sidecar.AgentToolSend, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentPrompt}, call.Name)
+		})
+	})
+	if !writes {
+		return turns
+	}
+	first := *turns[0]
+	prompt, planId := first.Match, first.ToolCalls[0].Id+"-plan"
+	first.Match = &computetest.ScriptedMatch{Model: prompt.Model, AfterToolCallId: planId}
+	plan := safeDeskCall(prompt, planId, sidecar.AgentToolWorkPlan, map[string]any{
+		"goal": cmp.Or(prompt.AfterUserText, prompt.UserText), "done": "Dana has what she asked for", "first_pass": []string{"work"}, "deadline": "in an hour",
+		"steps": []map[string]string{{"id": "work", "title": "Do what was asked", "state": string(sidecar.AgentWorkDoing)}},
+	})
+	return append([]*computetest.ScriptedTurn{plan, &first}, turns[1:]...)
 }
 
 // A plain page at an outside site.

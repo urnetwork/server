@@ -96,16 +96,17 @@ func TestE2eUserTier26(t *testing.T) {
 			segments: added(repo.RepoId(), func() { upload(repo, modelPath, 20, sidecar.EvsVersioningOff) })}
 		deleted := &retainedBytes{what: "the deleted repo", repoId: archive.RepoId(), staysTo: 7 * 24 * time.Hour, goneBy: 8*24*time.Hour + time.Hour,
 			segments: added(archive.RepoId(), func() { upload(archive, world.path("archive"), 30, "") })}
-		stored := world.awaitStored(ctx, network.NetworkId)
 		lost := &retainedBytes{what: "the unadopted upload", repoId: repo.RepoId(), staysTo: 49 * time.Hour, goneBy: 75 * time.Hour, acted: world.clock.Now()}
 		lostPath := world.path("uploads")
 		lost.segments = added(repo.RepoId(), func() { world.uploadWithoutPush(ctx, repo, lostPath, 10*tierReserveGb) })
+		// a night writes over what was reported before it and never sees what comes after (§20.7), so all of it is in first
+		stored := world.awaitStored(ctx, network.NetworkId)
 
 		// the first night's count holds all of it, and the first hour sets it all aside
 		world.startNight(ctx)
 		hour := world.nextHour(ctx, network.NetworkId)
-		if hour.heldBytes < stored+tierReserveByteCount(lost.segments) || hour.amount != world.storageTarget(hour.heldBytes) || hour.returned != 0 {
-			t.Fatalf("the first hour set aside %+v for %d committed bytes and the unadopted upload", hour, stored)
+		if hour.heldBytes != stored || hour.amount != world.storageTarget(hour.heldBytes) || hour.returned != 0 {
+			t.Fatalf("the first hour set aside %+v for %d stored bytes, the unadopted upload's among them", hour, stored)
 		}
 
 		// Sam deletes the archive and overwrites the model. EVS deletes the version he replaced a minute later, its
