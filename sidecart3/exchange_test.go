@@ -11,6 +11,9 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/fault"
@@ -120,27 +123,83 @@ func TestT3ClientsRunOnServersExchange(t *testing.T) {
 		if clientA.NetworkId != clientB.NetworkId || clientA.Description != "a" {
 			t.Errorf("the clients are %+v and %+v", clientA, clientB)
 		}
-		contractCount := 0
-		server.Db(ctx, func(conn server.PgConn) {
-			result, err := conn.Query(
-				ctx,
-				`SELECT count(*) FROM transfer_contract WHERE source_id = $1 AND destination_id = $2`,
-				server.Id(a.ClientId),
-				server.Id(b.ClientId),
-			)
-			server.WithPgResult(result, err, func() {
-				if result.Next() {
-					server.Raise(result.Scan(&contractCount))
-				}
-			})
-		})
-		if contractCount == 0 {
+		if exchangeContractCount(ctx, a.ClientId, b.ClientId) == 0 {
 			t.Error("the controller signed no contract from a to b")
 		}
 		if net.UsesPlatformFakes() {
 			t.Error("a T3 client ran on the fake issuer")
 		}
 	})
+}
+
+// A client that calls a peer before server holds the peer's key gets a contract that carries none, and still verifies the
+// peer once server holds it, as a device does that calls an enclave's guest while the guest is joining.
+func TestT3ClientVerifiesAPeerWhoseKeyCameLate(t *testing.T) {
+	testEnvWithSchema().Run(t, func(tb testing.TB) {
+		net := NewNet(t, nil)
+		defer net.Close()
+		ctx := t.Context()
+		a, err := net.OpenClient("a", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := net.OpenClient("b", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		messages := make(chan *sidecartest.NetMessage, 4)
+		defer b.ReceiveMessages(messages)()
+
+		publicKey, err := model.GetClientPublicKey(ctx, server.Id(b.ClientId))
+		if err != nil || len(publicKey) == 0 {
+			t.Fatalf("server holds no key for b: %v", err)
+		}
+		model.SetClientPublicKey(ctx, server.Id(b.ClientId), nil)
+		sent := make(chan error, 1)
+		go func() {
+			sent <- a.SendMessage(b.ClientId, "early")
+		}()
+		contracts := time.NewTicker(20 * time.Millisecond)
+		defer contracts.Stop()
+		for exchangeContractCount(ctx, a.ClientId, b.ClientId) == 0 {
+			select {
+			case <-contracts.C:
+			case err := <-sent:
+				t.Fatalf("the send ended with no contract to b: %v", err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		}
+		if a.Sealed(b.ClientId) {
+			t.Fatal("a sealed a session to a peer whose key server does not hold")
+		}
+		model.SetClientPublicKey(ctx, server.Id(b.ClientId), publicKey)
+
+		if err := <-sent; err != nil {
+			t.Fatal(err)
+		}
+		if message, err := net.AwaitMessage(ctx, messages); err != nil || message.Content != "early" {
+			t.Fatalf("%+v, %v", message, err)
+		}
+	})
+}
+
+// How many contracts the controller signed from one client to another.
+func exchangeContractCount(ctx context.Context, sourceId, destinationId connect.Id) (count int) {
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`SELECT count(*) FROM transfer_contract WHERE source_id = $1 AND destination_id = $2`,
+			server.Id(sourceId),
+			server.Id(destinationId),
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&count))
+			}
+		})
+	})
+	return count
 }
 
 // A platform that cannot start, here on a database without server's schema, refuses its client with the reason and

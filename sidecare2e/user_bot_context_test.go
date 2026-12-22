@@ -304,34 +304,7 @@ func TestE2eUserBot4(t *testing.T) {
 		userBot4CallContains(t, forkCalls[0], []string{bot4FirstAnswer, bot4ForkPrompt}, []string{bot4SecondPrompt, bot4SecondAnswer})
 		qualification.checkVaultAt(ctx, t, world, bot4AfterFork, phoneView, phoneRecord, forkRun, forkCalls, bot4ForkReply)
 
-		// the app's session search finds the conversation the phrase was said in alone, and names each run whose text this
-		// phone has not read. Once it reads them the search covers them too
-		search := func() *sidecar.SessionSearchResult {
-			t.Helper()
-			found := userBot4Decode[sidecar.SessionSearchResult](t, func() (string, error) {
-				return secondView.SearchRunsForMember(phoneCore.Identity().NetworkId.String(), desktop.MemberId.String(),
-					userBot4Json(t, map[string]string{"query": bot4Phrase}))
-			})
-			var phraseRunIds []sidecar.Id
-			for _, run := range found.Runs {
-				phraseRunIds = append(phraseRunIds, run.RunId)
-			}
-			if !slices.Equal(phraseRunIds, []sidecar.Id{sourceRunId}) || found.Incomplete != nil && (found.Incomplete.StoppedEarly ||
-				found.Incomplete.HistoryUnavailable || slices.Contains(found.Incomplete.NotSearched, sourceRunId)) {
-				t.Fatalf("the phrase found runs %v, wanted the original conversation %s: %+v", phraseRunIds, sourceRunId, found.Incomplete)
-			}
-			return found
-		}
-		if found := search(); found.Incomplete != nil {
-			for _, unreadId := range found.Incomplete.NotSearched {
-				if _, err := phoneRecord.SessionReader().Open(ctx, vaultId, unreadId); err != nil {
-					t.Fatalf("read the run %s the search named: %v", unreadId, err)
-				}
-			}
-			if found := search(); found.Incomplete != nil && len(found.Incomplete.NotSearched) != 0 {
-				t.Fatalf("the search still leaves out runs the phone has read: %+v", found.Incomplete)
-			}
-		}
+		userBot4Search(ctx, t, secondView, phoneRecord, phoneCore.Identity().NetworkId, desktop.MemberId, vaultId, sourceRunId, bot4Phrase)
 
 		if err := secondView.Compact(continuedAgentText, "Keep Dana's rehearsal decision."); err != nil {
 			t.Fatalf("compact the phone run from the SDK: %v", err)
@@ -344,7 +317,9 @@ func TestE2eUserBot4(t *testing.T) {
 		userBot4Flush(ctx, t, phoneRecord)
 		manualRun, manualCalls := userBot4Rebuild(ctx, t, witnessRecord, vaultId, continuedRunId, phoneId, bot4PhoneModel, 2)
 		userBot4Compaction(t, manualRun, bot4ManualSummary)
-		userBot4CallContains(t, manualCalls[len(manualCalls)-1], []string{bot4ManualSummary, bot4ManualPrompt}, []string{bot4FirstPrompt, bot4ContinuePrompt})
+		// the summary takes the place of the model's turns and keeps the person's words (DESIGN-COMPUTE §33.9, Q-INTENT-6)
+		userBot4CallContains(t, manualCalls[len(manualCalls)-1], []string{bot4ManualSummary, bot4ContinuePrompt, bot4ManualPrompt},
+			[]string{bot4FirstAnswer, bot4SecondAnswer, bot4ContinueReply})
 		if mobileModel.Remaining() != 0 || !strings.Contains(userBot4LastModelMessage(mobileCalls[2]).Text(), "Keep Dana's rehearsal decision.") {
 			t.Fatal("manual compaction did not take its own local model call with the person's instruction")
 		}
@@ -384,7 +359,8 @@ func TestE2eUserBot4(t *testing.T) {
 		longView, longCalls := userBot4Rebuild(ctx, t, witnessRecord, vaultId, longRunId, desktopId, bot4DeskModel, 2)
 		userBot4Compaction(t, longView, bot4AutoSummary)
 		userBot4CallContains(t, longCalls[0], []string{longPrompt}, nil)
-		userBot4CallContains(t, longCalls[len(longCalls)-1], []string{bot4AutoSummary, bot4LongTail}, []string{longPrompt[:200]})
+		userBot4CallContains(t, longCalls[len(longCalls)-1], []string{bot4AutoSummary, bot4LongTail},
+			[]string{longPrompt[:2*sidecar.DefaultHarnessSettings().PersonExcerptCharCount]})
 		if desktopModel.Remaining() != 0 || !strings.Contains(userBot4LastModelMessage(desktopCalls[4]).Text(), bot4Summarize) {
 			t.Fatal("threshold compaction did not take its own local model call")
 		}
@@ -897,13 +873,51 @@ func userBot4CallContains(t testing.TB, call *sidecar.SessionRebuilt, wanted, om
 	}
 	for _, message := range wanted {
 		if !strings.Contains(text.String(), message) {
-			t.Fatal("the signed request lost expected conversation content")
+			t.Fatalf("the signed request lost %.200q", message)
 		}
 	}
 	for _, message := range omitted {
 		if strings.Contains(text.String(), message) {
-			t.Fatal("the signed request included content outside the selected conversation context")
+			t.Fatalf("the signed request included %.200q, which is outside the selected conversation context", message)
 		}
+	}
+}
+
+// The app's session search finds the one conversation phrase was said in, and names each run whose text this device has
+// not read. Once it reads them the search covers them too.
+func userBot4Search(ctx context.Context, t testing.TB, view *sdk.SidecarHarness, record *sidecar.SidecarRecord,
+	networkId, memberId, vaultId, wantId sidecar.Id, phrase string) {
+	t.Helper()
+	search := func() *sidecar.SessionSearchIncomplete {
+		t.Helper()
+		found := userBot4Decode[sidecar.SessionSearchResult](t, func() (string, error) {
+			return view.SearchRunsForMember(networkId.String(), memberId.String(), userBot4Json(t, map[string]string{"query": phrase}))
+		})
+		runIds := []sidecar.Id{}
+		for _, run := range found.Runs {
+			runIds = append(runIds, run.RunId)
+		}
+		missed := found.Incomplete
+		if missed == nil {
+			missed = &sidecar.SessionSearchIncomplete{}
+		}
+		if !slices.Equal(runIds, []sidecar.Id{wantId}) || missed.StoppedEarly || missed.HistoryUnavailable ||
+			slices.Contains(missed.NotSearched, wantId) {
+			t.Fatalf("the phrase found runs %v, wanted the one conversation %s: %+v", runIds, wantId, missed)
+		}
+		return missed
+	}
+	unreadIds := search().NotSearched
+	if len(unreadIds) == 0 {
+		return
+	}
+	for _, unreadId := range unreadIds {
+		if _, err := record.SessionReader().Open(ctx, vaultId, unreadId); err != nil {
+			t.Fatalf("read the run %s the search named: %v", unreadId, err)
+		}
+	}
+	if missed := search(); len(missed.NotSearched) != 0 {
+		t.Fatalf("the search still leaves out runs the device has read: %+v", missed)
 	}
 }
 

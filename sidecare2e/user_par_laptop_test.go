@@ -41,8 +41,8 @@ type userParDeskSettings struct {
 	ShownTimeout time.Duration
 	// One read of the store while its block is down.
 	OutageTimeout time.Duration
-	// How long the laptop's claim on a run holds where the case has a calendar.
-	CalendarClaim time.Duration
+	// How long a device's claim on a run holds.
+	SessionClaim time.Duration
 }
 
 func defaultUserParDeskSettings() *userParDeskSettings {
@@ -50,7 +50,7 @@ func defaultUserParDeskSettings() *userParDeskSettings {
 		CaseTimeout:   6 * time.Minute,
 		ShownTimeout:  60 * time.Second,
 		OutageTimeout: 20 * time.Second,
-		CalendarClaim: 48 * time.Hour,
+		SessionClaim:  48 * time.Hour,
 	}
 }
 
@@ -314,12 +314,14 @@ func (self *userParDesk) enrollOwn(ctx context.Context, t testing.TB, args *user
 // The settings of the person's device of that name. The devices enroll side by side, and the laptop's name is the first.
 func (self *userParDesk) policy(args *userParDeskArgs, settings *sidecar.SidecarSettings, name string) {
 	settings.UserRoot = userStoreLabelRoot
+	// A run whose claim is not renewed in time ends at once (QD-2094), and neither a day's jump of the calendar nor a store
+	// that drains for most of a minute before it stops leaves time to renew one.
+	claim := self.settings.SessionClaim
+	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = claim, claim
+	settings.Harness.SessionClaimRenewAfter = claim / 2
 	if self.calendar != nil && strings.HasSuffix(name, "-0") {
 		// the Harness's own: the servers hold the device's signed writes and tokens to the real one
 		settings.Harness.SetClockForTest(self.calendar)
-		// a day's jump leaves no time for the renewals a day would hold, and a lease that lapsed closes its agent
-		claim := self.settings.CalendarClaim
-		settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = claim, claim
 	}
 	if self.compute != nil {
 		self.compute.configureDevice("", settings)
@@ -587,9 +589,15 @@ func (self *userParAgent) finish(t testing.TB) {
 	}
 }
 
-// Sends the person's prompt from the app and answers where in the feed its turn begins.
+// Sends the person's prompt from the app once the agent is idle, and answers where in the feed its turn begins. A turn's
+// record is still leaving when agent_settled comes, and until it has, the Harness refuses a prompt as a running agent's.
 func (self *userParAgent) prompt(t testing.TB, text string) int {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(self.feed.ctx, self.feed.settings.ShownTimeout)
+	defer cancel()
+	if err := self.WaitForIdle(ctx); err != nil {
+		t.Fatalf("%s's last turn did not end: %v", self.Name(), err)
+	}
 	from := len(self.feed.shown())
 	if err := self.machine.view.Prompt(self.id, text); err != nil {
 		t.Fatalf("prompt %s from the app: %v", self.Name(), err)

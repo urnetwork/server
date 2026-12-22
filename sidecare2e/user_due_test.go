@@ -3241,6 +3241,8 @@ func TestE2eUserDue19(t *testing.T) {
 	qualification := readDueCapacityQualification(t, "DUE-19")
 	settings := defaultDueHostWorldSettings("dana-due19")
 	settings.Agents = true
+	// Only an agent that holds the tool to launch helpers has its plan's steps started.
+	settings.ContextWindow = 1 << 20
 	build1, build2 := defaultDueHostSettings("build1"), defaultDueHostSettings("build2")
 	for _, host := range []*dueHostSettings{build1, build2} {
 		host.Physical, host.Logical, host.Speed = 16, 16, 1
@@ -3351,6 +3353,8 @@ func TestE2eUserDue20(t *testing.T) {
 	qualification := readDueCapacityQualification(t, "DUE-20")
 	settings := defaultDueHostWorldSettings("dana-due20")
 	settings.Agents = true
+	// Only an agent that holds the tool to launch helpers has its plan's steps started.
+	settings.ContextWindow = 1 << 20
 	settings.Hosts = nil
 	for _, name := range []string{"build1", "build2", "build3"} {
 		host := defaultDueHostSettings(name)

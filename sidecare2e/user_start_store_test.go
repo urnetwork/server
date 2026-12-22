@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
@@ -210,15 +212,27 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 	})
 }
 
-// Keeps every token and key a login takes from api, which only its own process may hold, and answers how many so far.
+// Keeps the token and the key each login takes from api, which only its own process may hold, and answers how many so
+// far. What the enrolled device itself exchanges at /oauth/token afterwards is its own.
 func keepUserStart2Tokens(t testing.TB, world *userVariantWorld, capture *sidecartest.PrivacyCapture) func() int {
 	t.Helper()
 	var stateLock sync.Mutex
 	kept := 0
 	api := world.World.T3().Api()
 	api.SetApiHook(func(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
+		login := request.URL.Path == "/network/auth-keys"
+		if request.URL.Path == "/oauth/token" {
+			asked, err := io.ReadAll(request.Body)
+			request.Body.Close()
+			request.Body = io.NopCloser(bytes.NewReader(asked))
+			if err != nil {
+				return nil, err
+			}
+			form, err := url.ParseQuery(string(asked))
+			login = err == nil && form.Get("grant_type") == oauth.DeviceCodeGrantType
+		}
 		reply, err := serve()
-		if err != nil || reply.StatusCode != http.StatusOK || (request.URL.Path != "/oauth/token" && request.URL.Path != "/network/auth-keys") {
+		if err != nil || reply.StatusCode != http.StatusOK || !login {
 			return reply, err
 		}
 		body, err := io.ReadAll(reply.Body)

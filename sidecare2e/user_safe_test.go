@@ -574,7 +574,7 @@ func TestE2eUserSafe1Race(t *testing.T) {
 				<-release
 				return nil
 			})
-			agent.prompt(t, "Read part "+name+" of docs.example.", safeUserTurn("part "+name, name, "web_fetch", safePart(name)))
+			agent.prompt(ctx, t, "Read part "+name+" of docs.example.", safeUserTurn("part "+name, name, "web_fetch", safePart(name)))
 			var request *sidecar.StoredApprovalRequest
 			awaitPassiveVaultT3(t, ctx, "the request on Dana's phone while the check works", func(ctx context.Context) (bool, error) {
 				pending := desk.pending(ctx, t)
