@@ -454,7 +454,9 @@ func (self *userParMachine) source(ctx context.Context, t testing.TB, pathTexts 
 func (self *userParMachine) keep(t testing.TB, clone, person, message string) {
 	t.Helper()
 	self.git.run("-C", clone, "add", "--all")
-	self.git.run("-C", clone, "-c", "user.name="+person, "-c", "user.email="+strings.ToLower(person)+"@people.example", "commit", "--quiet", "--message", message)
+	// the store takes a commit from the device that pushes it, which a clone nobody mounted has to be told
+	self.git.run("-C", clone, "-c", "user.name="+person, "-c", "user.email="+strings.ToLower(person)+"@people.example",
+		"-c", "committer.name=Dana's sidecar", "-c", "committer.email="+self.git.committerEmail, "commit", "--quiet", "--message", message)
 	self.git.run("-C", clone, "push", "--quiet", "origin", "HEAD")
 }
 
@@ -950,7 +952,8 @@ func (self *userParDesk) planned(t testing.TB, turns ...*computetest.ScriptedTur
 }
 
 // Scripts what agent answers when the strong harness asks it to account for the changes it didn't commit (§36.10), once
-// for its run: it files them as the person's to commit, at repository, a path of its workspace.
+// for its run: it files them as the person's to commit, at repository, a path of its workspace. An enclave's agent isn't
+// asked: the check reads the repositories on its Harness's own host, and these are in the agents' container.
 func (self *userParDesk) leaves(t testing.TB, agent *userParAgent, repository string, paths ...string) {
 	t.Helper()
 	filed := fmt.Sprintf("filed-%d", self.turnCount)
