@@ -634,6 +634,10 @@ func runUserFind2Lies(t *testing.T, run *userVariantRun) {
 		if hit := found.hits[userFindDecoyPath]; hit != nil && hit.State != sdk.SidecarSearchHitUnmatched {
 			t.Fatalf("the false match still shows as %+v", hit)
 		}
+		// she opens it: the text holds the word, so nobody is named, now or before the lies below
+		if file := userFindRead(ctx, t, world.phone.app.GetEvs(), farm.sdkId, userFindGatePath, 0); string(file.Data) != farm.files[userFindGatePath] {
+			t.Fatalf("the match opens as %q", file.Data)
+		}
 		select {
 		case event := <-alarms:
 			t.Fatalf("an honest answer raised %+v", event)
@@ -642,21 +646,39 @@ func runUserFind2Lies(t *testing.T, run *userVariantRun) {
 		look(sdk.SidecarSearchScopeAll, userFindWord+" "+strings.Repeat("gate ", 40))
 		indexer.checkSizes(t)
 
+		named := func(alarm sidecar.SidecarSearchAlarm) {
+			t.Helper()
+			select {
+			case event := <-alarms:
+				if event.SearchAlarm != string(alarm) || event.SidecarId == nil || event.RepoId == nil ||
+					event.SidecarId.String() != world.desk.core.Identity().SidecarId.String() || event.RepoId.String() != farm.id.String() {
+					t.Fatalf("for %s the phone named %+v", alarm, event)
+				}
+			case <-ctx.Done():
+				t.Fatalf("the phone did not name the indexer for %s", alarm)
+			}
+		}
+
 		// a lie: the match is left out of an answer that says every file was checked
-		indexer.lie()
+		indexer.lie(userFindLieHide)
 		kept := look(sdk.SidecarSearchScopeAll, userFindWord)
 		if hit := kept.hits[userFindGatePath]; hit == nil || hit.State != sdk.SidecarSearchHitConfirmed || hit.By != "" {
 			t.Fatalf("the hit the indexer hid is %+v of %s", hit, kept)
 		}
-		select {
-		case event := <-alarms:
-			if event.SearchAlarm != string(sidecar.SidecarSearchAlarmOmission) || event.SidecarId == nil || event.RepoId == nil ||
-				event.SidecarId.String() != world.desk.core.Identity().SidecarId.String() || event.RepoId.String() != farm.id.String() {
-				t.Fatalf("the phone named %+v", event)
-			}
-		case <-ctx.Done():
-			t.Fatal("the phone did not name the indexer that hid a match")
+		named(sidecar.SidecarSearchAlarmOmission)
+
+		// another: it says it read the word in a file that does not hold it. The list has only its word for that, until she
+		// opens the file: her phone reads it as any other, and holds the text against what the indexer said
+		indexer.lie(userFindLieInvent)
+		told := look(sdk.SidecarSearchScopeAll, userFindWord)
+		invented := told.hits[userFindDecoyPath]
+		if invented == nil || invented.State != sdk.SidecarSearchHitVerified || invented.By == "" {
+			t.Fatalf("the match the indexer invented is %+v of %s", invented, told)
 		}
+		if file := userFindRead(ctx, t, world.phone.app.GetEvs(), farm.sdkId, userFindDecoyPath, invented.Version); string(file.Data) != userFindDecoyText {
+			t.Fatalf("the invented match opens as %q", file.Data)
+		}
+		named(sidecar.SidecarSearchAlarmMismatch)
 		indexer.checkSizes(t)
 		world.privacy.Check(ctx, t)
 		run.Complete()
@@ -675,7 +697,8 @@ type userFindTextIndexer struct {
 	once  sync.Once
 
 	stateLock sync.Mutex
-	lying     bool
+	// what its answers get wrong: nothing, userFindLieHide or userFindLieInvent
+	lying string
 	// the bytes of each request, and of each answer
 	requests []int
 	replies  []int
@@ -724,11 +747,17 @@ func (self *userFindTextIndexer) Attach(env *sidecar.SidecarEnv) error {
 	return nil
 }
 
-// Leaves every match out of the answers from now on.
-func (self *userFindTextIndexer) lie() {
+// What a lying indexer does: it leaves every match out of its answers, or calls every file a match.
+const (
+	userFindLieHide   = "hide"
+	userFindLieInvent = "invent"
+)
+
+// Answers with lie from now on.
+func (self *userFindTextIndexer) lie(lie string) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	self.lying = true
+	self.lying = lie
 }
 
 func (self *userFindTextIndexer) answer(_ context.Context, message *sidecar.SubprotocolRequest) ([]byte, error) {
@@ -768,7 +797,10 @@ func (self *userFindTextIndexer) answerWithLock(message *sidecar.SubprotocolRequ
 	}
 	for path, content := range self.repo.files {
 		info := self.infos[path]
-		if self.lying || slices.ContainsFunc(strings.Fields(request.Query), func(word string) bool { return !strings.Contains(strings.ToLower(content), strings.ToLower(word)) }) {
+		matches := !slices.ContainsFunc(strings.Fields(request.Query), func(word string) bool {
+			return !strings.Contains(strings.ToLower(content), strings.ToLower(word))
+		})
+		if self.lying == userFindLieHide || !matches && self.lying != userFindLieInvent {
 			continue
 		}
 		reply.Hits = append(reply.Hits, &protocol.SearchHit{

@@ -59,8 +59,32 @@ func runThrDesk(t *testing.T, caseId string, login string, others []string, run 
 		}
 		desk.host = startThrHost(t, world.public, append([]string{login}, others...)...)
 		desk.git = newWorldGitClient(t, desk.host.FakeGitHost, login, nil)
+		installThrPolicy(t, world.desk.core, world.phone.app.Core())
 		run(ctx, t, desk)
 	})
+}
+
+// Gives the person's devices a signed compute policy, as their fetch of it does: ur connect shows the disclosure of a
+// service of the person's own out of it.
+func installThrPolicy(t testing.TB, cores ...*sidecar.Sidecar) {
+	t.Helper()
+	policies, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Seed: "thr-desk", Clock: sidecar.RealClock{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := policies.Sign(policies.NewPolicy(1), computetest.FakePolicySignerPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, core := range cores {
+		device, err := policies.NewDevice(&computetest.FakePolicyDeviceArgs{Clock: sidecar.RealClock{}, Release: signed})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := sidecar.InstallComputePolicyForTest(core, device.Store, device.Gate); err != nil {
+			t.Fatalf("give a device the signed policy: %v", err)
+		}
+	}
 }
 
 // Runs git in one of the person's repositories.
