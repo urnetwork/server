@@ -32,6 +32,8 @@ const (
 	userAttach10Reader = "Read the page you are given and say what to bring."
 	userAttach10Writer = "Write the week's letter to the choir."
 	userAttach10Edited = "Read the page you are given. Say in one line what to bring."
+	// What the editor reads when it calls any other tool.
+	userAttach10Unavailable = `That tool is unavailable. Available tools: "program_manifest", "program_propose".`
 
 	userAttach10NotesPath  = "rehearsal/notes.md"
 	userAttach10LetterPath = "rehearsal/letter.md"
@@ -116,15 +118,9 @@ func (self *userAttach10Editor) set(change func()) {
 	change()
 }
 
-// One block of a request's messages, with whether a tool's answer is an error.
-type userAttach10Block struct {
-	cache11Content
-	IsError bool `json:"is_error"`
-}
-
 // The request's tools, the tools its model called so far, and the answers it
 // got back, all in order.
-func readUserAttach10(call *computetest.FakeInferenceCall) (offered []string, called []string, answers []*userAttach10Block, err error) {
+func readUserAttach10(call *computetest.FakeInferenceCall) (offered []string, called []string, answers []string, err error) {
 	body := &cache11MessagesBody{}
 	tools := []struct {
 		Name string `json:"name"`
@@ -141,7 +137,7 @@ func readUserAttach10(call *computetest.FakeInferenceCall) (offered []string, ca
 		offered = append(offered, tool.Name)
 	}
 	for _, message := range body.Messages {
-		blocks := []*userAttach10Block{}
+		blocks := []*cache11Content{}
 		if json.Unmarshal(message.Content, &blocks) != nil {
 			continue
 		}
@@ -150,7 +146,7 @@ func readUserAttach10(call *computetest.FakeInferenceCall) (offered []string, ca
 			case "tool_use":
 				called = append(called, block.Name)
 			case "tool_result":
-				answers = append(answers, block)
+				answers = append(answers, userAttach10Words(block.Content))
 			}
 		}
 	}
@@ -158,13 +154,13 @@ func readUserAttach10(call *computetest.FakeInferenceCall) (offered []string, ca
 }
 
 // The words of a tool's answer, whichever of its two forms it takes.
-func (self *userAttach10Block) words() string {
+func userAttach10Words(content json.RawMessage) string {
 	text := ""
-	if json.Unmarshal(self.Content, &text) == nil {
+	if json.Unmarshal(content, &text) == nil {
 		return text
 	}
 	blocks := []*cache11Content{}
-	if json.Unmarshal(self.Content, &blocks) != nil {
+	if json.Unmarshal(content, &blocks) != nil {
 		return ""
 	}
 	for _, block := range blocks {
@@ -191,7 +187,7 @@ func (self *userAttach10Editor) respond(call *computetest.FakeInferenceCall) *co
 	}
 	if !slices.Contains(offered, "program_propose") {
 		if len(answers) != 0 {
-			return turn("It says: " + answers[len(answers)-1].words())
+			return turn("It says: " + answers[len(answers)-1])
 		}
 		return turn("I will read the page.", [2]string{sidecar.HarnessToolEvsRead, fmt.Sprintf(`{"repo":%q,"path":%q}`, self.repoId, self.path)})
 	}
@@ -214,7 +210,7 @@ func (self *userAttach10Editor) respond(call *computetest.FakeInferenceCall) *co
 	}
 	self.cited = []string{}
 	for _, cite := range self.cites {
-		for _, word := range userAttach10Word.FindAllStringSubmatch(answers[len(answers)-1].words(), -1) {
+		for _, word := range userAttach10Word.FindAllStringSubmatch(answers[len(answers)-1], -1) {
 			if strings.Contains(word[4], cite) && !slices.Contains(self.cited, word[1]) {
 				self.cited = append(self.cited, word[1])
 				break
@@ -428,12 +424,12 @@ func (self *userAttach10) proposeWithoutHistory(ctx context.Context) {
 	if len(called) != 5 || len(answers) != 5 {
 		t.Fatalf("the editor called %q and read %d answers, want the manifest and four refusals", called, len(answers))
 	}
-	if words := answers[0].words(); answers[0].IsError || !strings.Contains(words, userAttach10Writer) || !strings.Contains(words, userAttach10Reader) {
-		t.Errorf("program_manifest answered %q", words)
+	if !strings.Contains(answers[0], userAttach10Writer) || !strings.Contains(answers[0], userAttach10Reader) {
+		t.Errorf("program_manifest answered %q", answers[0])
 	}
 	for index, answer := range answers[1:] {
-		if !answer.IsError {
-			t.Errorf("%s answered the editor %q, want a refusal", called[index+1], answer.words())
+		if !strings.HasPrefix(answer, userAttach10Unavailable) {
+			t.Errorf("%s answered the editor %q, want a refusal", called[index+1], answer)
 		}
 	}
 	self.requirePreview(preview)
@@ -512,13 +508,13 @@ func (self *userAttach10) discardWithHistory(ctx context.Context) {
 		t.Fatal(err)
 	}
 	offered := map[string]string{}
-	for _, word := range userAttach10Word.FindAllStringSubmatch(answers[len(answers)-1].words(), -1) {
+	for _, word := range userAttach10Word.FindAllStringSubmatch(answers[len(answers)-1], -1) {
 		offered[word[1]] = word[3]
 	}
 	var cited []string
 	self.editor.set(func() { cited = slices.Clone(self.editor.cited) })
 	if len(cited) != 2 || cited[0] == cited[1] || offered[cited[0]] != "true" || offered[cited[1]] != "false" {
-		t.Fatalf("the editor read %d sources and cites %q, want the letter's as untrusted and the notes' as not: %q", len(offered), cited, answers[len(answers)-1].words())
+		t.Fatalf("the editor read %d sources and cites %q, want the letter's as untrusted and the notes' as not: %q", len(offered), cited, answers[len(answers)-1])
 	}
 	for _, line := range []string{
 		"Editor model " + cacheStackMarkedModel, "Goal " + userAttach10Goal, "Model may read history true", "Disclosure " + directFixtureDisclosure + " version 2",

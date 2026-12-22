@@ -185,6 +185,8 @@ type caseClose struct {
 	heldStores *sidecartest.CaseHeldStores
 	// whether a device has reached the exchange, whose frames the scan must then hold
 	exchangeReached bool
+	// the networks whose exits' contracts the transfer ledger lists
+	carriedNetworks []*sidecart3.T3Network
 }
 
 // The close of the case that is running, nil where it makes none. A process runs one case at a time: its log and its
@@ -709,6 +711,16 @@ func (self *caseClose) transferLedger(networks ...*sidecart3.T3Network) *sidecar
 		defer self.stateLock.Unlock()
 		self.closedReads = append(self.closedReads, func(ctx context.Context) {
 			readState, readErr := caseTransferLedger(ctx, networks)
+			carriedNetworks := func() []*sidecart3.T3Network {
+				self.stateLock.Lock()
+				defer self.stateLock.Unlock()
+				return slices.Clone(self.carriedNetworks)
+			}()
+			if readErr == nil && 0 < len(carriedNetworks) {
+				var lines []*sidecartest.CaseLedgerLine
+				lines, readErr = caseCarriedLines(ctx, carriedNetworks)
+				readState.Lines = append(readState.Lines, lines...)
+			}
 			self.stateLock.Lock()
 			defer self.stateLock.Unlock()
 			state, err = readState, readErr
@@ -776,6 +788,37 @@ func caseTransferLedger(ctx context.Context, networks []*sidecart3.T3Network) (*
 		returnErr = err
 	})
 	return state, returnErr
+}
+
+// What the contracts of each network's own traffic through volunteers' exits drew on its balances, one line a network:
+// what a settled contract paid, and what one that never settled still reserves.
+func caseCarriedLines(ctx context.Context, networks []*sidecart3.T3Network) (lines []*sidecartest.CaseLedgerLine, returnErr error) {
+	server.HandleError(func() {
+		server.Db(ctx, func(conn server.PgConn) {
+			for _, network := range networks {
+				var drawn int64
+				result, err := conn.Query(ctx, `
+						SELECT COALESCE(SUM(CASE WHEN transfer_escrow.settled
+							THEN COALESCE(transfer_escrow.payout_byte_count, 0) ELSE transfer_escrow.balance_byte_count END), 0)::bigint
+						FROM transfer_escrow
+						INNER JOIN transfer_balance ON transfer_balance.balance_id = transfer_escrow.balance_id
+						WHERE transfer_balance.network_id = $1
+				`, network.NetworkId)
+				server.WithPgResult(result, err, func() {
+					if result.Next() {
+						server.Raise(result.Scan(&drawn))
+					}
+				})
+				if drawn != 0 {
+					cause := "exits " + network.Name
+					lines = append(lines, &sidecartest.CaseLedgerLine{Id: cause, Cause: cause, Account: network.Name, Amount: -drawn})
+				}
+			}
+		})
+	}, func(err error) {
+		returnErr = err
+	})
+	return lines, returnErr
 }
 
 // The network's authorization log as client verified it, oldest first: every signed statement, by its type, a created
@@ -952,6 +995,9 @@ type caseNetwork struct {
 	community bool
 	// a device alone on its island was reached from another island's, which a relay may carry
 	reached bool
+	// its devices went out through volunteers' exits, whose contracts draw on its balance and stand on no meter: each
+	// network's are one line, "exits <network>"
+	carried bool
 	// every signed statement of its log, as "<type> by <device>", in the log's order, a repo of a kind of its own as
 	// "repo_create(vault) by <device>"
 	statements []string
@@ -1064,6 +1110,14 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 			}
 			for meter, least := range draws {
 				ledger.DrawsAtLeast(meter+" "+name, name, least)
+			}
+			if each.carried {
+				func() {
+					self.stateLock.Lock()
+					defer self.stateLock.Unlock()
+					self.carriedNetworks = append(self.carriedNetworks, each.network)
+				}()
+				ledger.DrawsAtLeast("exits "+name, name, 1)
 			}
 		}
 		record := self.authorityRecord(name, each.client, each.deviceNames)

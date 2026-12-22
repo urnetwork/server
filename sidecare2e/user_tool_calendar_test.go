@@ -46,7 +46,7 @@ var userTool3Writes = append([]string{sidecar.AgentToolWorkPlan}, userToolCalend
 
 func runUserTool3(t *testing.T, qualification *userToolQualification) {
 	settings := userTool3Settings("sam-calendar")
-	settings.Mail = true
+	settings.Mail, settings.Close = true, "TOOL-3"
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		sam := openUserTool3(ctx, t, world)
 		desk := world.desk
@@ -99,6 +99,17 @@ func runUserTool3(t *testing.T, qualification *userToolQualification) {
 		private["the app password"], private["the one-time code"], private["a letter's text"] = userCalendarPassword, "code is "+userTool3Code, userTool3Canary
 		private["an event's title"], private["a changed event's title"] = userTool3Rehearsal, userTool3Dentist
 		world.requirePrivate(t, private)
+		closing := world.closing
+		closing.plant(map[string]string{
+			"a letter's text": userTool3Canary, "a letter's subject": "Rehearsals and a visit", "an event's title": userTool3Rehearsal,
+			"a changed event's title": userTool3Dentist, "an event's place": "12 Elm Street",
+		})
+		closing.once("calendar event", sam.titles, userTool3Setup, userTool3Rehearsal, userTool3Dentist)
+		closing.Effects().Refused("calendar event", userTool3Visit)
+		closing.costsNothing(0, "the agents' own model")
+		closing.shows(userToolPhone, "the first session", first, userTool3Rehearsal)
+		closing.shows(userToolPhone, "the second session", second, "Tasting")
+		closing.asksThePerson(t)
 		qualification.hold()
 	})
 }

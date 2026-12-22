@@ -38,6 +38,8 @@ type userEncSource struct {
 	tookTainted bool
 	// How many mailboxes the network's indexer is quoted for, zero while none is offered.
 	mailboxCount int
+	// The shape of the indexer's room, empty for the rooms' own.
+	indexerShape string
 }
 
 var _ sidecar.EnclaveEgressHost = (*userEncSource)(nil)
@@ -95,16 +97,27 @@ func (self *userEncSource) offerIndexer(mailboxCount int) {
 	self.mailboxCount = mailboxCount
 }
 
+// As offerIndexer, in a room of another shape than the agents' enclaves have here, at their price.
+func (self *userEncSource) offerIndexerIn(shape string, mailboxCount int) {
+	self.offerIndexer(mailboxCount)
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.indexerShape = shape
+}
+
 // See sidecar.EnclaveIndexerQuoteHost: the month and its reserve at the shape's price, which the balance covers.
 func (self *userEncSource) QuoteIndexer(ctx context.Context, _ sidecar.Id, reserveMonth bool) (sidecar.EnclaveIndexerQuote, error) {
 	self.stateLock.Lock()
-	mailboxCount := self.mailboxCount
+	mailboxCount, shape := self.mailboxCount, self.indexerShape
 	self.stateLock.Unlock()
 	if mailboxCount == 0 {
 		return sidecar.EnclaveIndexerQuote{}, sidecar.ErrEnclaveIndexerUnavailable
 	}
+	if shape == "" {
+		shape = self.enclaveSponsor.world.cathedral.Templates[0].ShapeId
+	}
 	hour := self.enclaveSponsor.world.hourNanoUsd()
-	quote := sidecar.EnclaveIndexerQuote{Tier: "team", Provider: sidecar.EnclaveProviderCathedral, Shape: self.enclaveSponsor.world.cathedral.Templates[0].ShapeId,
+	quote := sidecar.EnclaveIndexerQuote{Tier: "team", Provider: sidecar.EnclaveProviderCathedral, Shape: shape,
 		MailboxCount: mailboxCount, MonthlyNanoUsd: 730 * uint64(hour), HourNanoUsd: hour, ReserveOptOut: !reserveMonth, ReserveFunded: true, PinnedHost: true,
 		Disclosure: enclaveWorldDisclosure}
 	if reserveMonth {
@@ -544,9 +557,9 @@ func (self *userEncEdge) passes(t testing.TB) (routed bool, open bool) {
 	return self.routed, slices.Contains(chains["output"], "accept")
 }
 
-// Has the desk and the phone reach the enclave over a relay that carries each link, as the overlay would. The desk's
-// SSH and the phone's management take evidence that Cathedral's rooms cannot give (sidecar/ssh_enclave_evidence.go
-// refuses them), so the room first moves to a measured machine of the reference provider's.
+// Has the desk and the phone reach the enclave over a relay that carries each link, as the overlay would. A case that
+// wants the session bound to evidence first moves the room to a measured machine of the reference provider's: one of
+// Cathedral's gives none, and its session rests on the room's host key alone (SCOPE-4).
 func (self *userEncWorld) reach(ctx context.Context, t testing.TB, room *userImportRoom, core *sidecar.Sidecar) *userTeeRelay {
 	t.Helper()
 	relay := &userTeeRelay{ctx: ctx, binding: room.binding, phoneId: core.Identity().SidecarId, enclave: room.room.guest.Sidecar().Identity().SidecarId}

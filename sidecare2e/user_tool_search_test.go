@@ -24,6 +24,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computemodel "github.com/urnetwork/sidecar/model"
+	"github.com/urnetwork/sidecar/searchsigner"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -146,6 +147,9 @@ func (self *userToolSearch) open(ctx context.Context, world *userToolWorld) {
 func userTool1RefusedTerminal(ctx context.Context, t testing.TB, desk *userToolDesk, code string) {
 	t.Helper()
 	output, err := runUserCliWithoutTty(desk.cli.command(ctx, desk.cli.executable, "web-search", userTool1Query))
+	if desk.printed != nil {
+		desk.printed(string(output))
+	}
 	if err == nil || !strings.Contains(string(output), code) {
 		t.Fatalf("ur web-search should be refused with %s: %v\n%s", code, err, output)
 	}
@@ -188,7 +192,7 @@ func userTool1Card(t testing.TB, call *userToolCall) *sidecar.WebSearchDetails {
 // cap, and the last payee stands on a sanctions list.
 func runUserTool1(t *testing.T, qualification *userToolQualification) {
 	settings := defaultUserToolWorldSettings()
-	settings.Name = "dana-lanterns"
+	settings.Name, settings.Close = "dana-lanterns", "TOOL-1"
 	settings.ConfigureWorld = func(world *WorldSettings) { world.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000 }
 	runUserToolSearchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld, search *userToolSearch) {
 		desk, parallel := world.desk, search.parallel
@@ -390,10 +394,12 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 			result.Failed != 0 || 2 < result.Unverified || result.Truncated {
 			t.Errorf("the desk's own check of its charges: %+v, %v", result, err)
 		}
-		search.requirePrivate(ctx, world, map[string]string{
+		search.closes(ctx, world, map[string]string{
 			"the objective": userTool1Objective, "the query": userTool1Query, "a result": userTool1Excerpt, "a result's site": userTool1Site,
 			"the prompt": "Search for the lanterns again",
 		})
+		world.closing.causesAlarm(searchsigner.SearchSignerAlarmSanctionsRecord, "the last payee stands on the published list")
+		world.closing.terminalSays(userTool1Excerpt, sidecar.WebSearchCodeRateLimited, sidecar.WebSearchCodeSearchOff)
 		qualification.hold()
 	})
 }
