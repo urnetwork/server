@@ -7,7 +7,7 @@ package controller
 // copies sent together) inserted two invoices: two quotes to pay for one
 // purchase. The open invoice now holds its purchase's reuse slot
 // (purchase_reuse_schema.go; the slot's own test is the model's
-// purchase_reuse_db_test.go). Needs the test database and pro.yml.
+// purchase_reuse_db_test.go). Needs the test database.
 
 import (
 	"context"
@@ -21,7 +21,7 @@ import (
 // insert, the order a resend makes. The first then finds the second's
 // invoice when it looks again in its insert's transaction, and hands it out.
 func TestCryptoPurchaseCopiesThatLookedTogetherRecordOneInvoice(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {

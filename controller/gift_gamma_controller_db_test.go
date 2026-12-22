@@ -9,7 +9,7 @@ package controller
 // account in Gamma's automatic charges or sends a Gamma receipt; the friends'
 // emails are not held; the order is final sale; GET /pay/gift/config says when
 // Gamma takes gifts; and the gift retention unlinks the order 30 days on.
-// Needs the test database and pro.yml.
+// Needs the test database.
 
 import (
 	"fmt"
@@ -78,7 +78,7 @@ func giftGammaTestOrderStatus(t testing.TB, clientSession *session.ClientSession
 // top-up or receipt; the intent's status shows no code. Nothing is charged
 // twice, and the order is final sale.
 func TestGiftGammaOrderLifecycle(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -270,7 +270,7 @@ func TestGiftGammaOrderLifecycle(t *testing.T) {
 // A guest network may buy a plan and gifts with Gamma, as with every other way to
 // pay (purchase_guest.go).
 func TestGiftGammaGuestNetworkMayBuy(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -299,7 +299,7 @@ func TestGiftGammaGuestNetworkMayBuy(t *testing.T) {
 // per-address limit refuse with their codes and store no order and no
 // intent; a link that cannot be recorded records no intent either.
 func TestGiftGammaIntentRefusals(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -412,7 +412,7 @@ func TestGiftGammaIntentRefusals(t *testing.T) {
 // /pay/gamma/terms reports it: true while the biller is ready, false once its
 // state is stale, and false while gift sales are closed.
 func TestGiftConfigGammaAvailableFollowsGamma(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -455,7 +455,7 @@ func TestGiftConfigGammaAvailableFollowsGamma(t *testing.T) {
 // rail's unlink does a coin's: its codes still redeem, and its buyer's
 // address goes once no friend's email is owed.
 func TestGiftRetentionUnlinksGammaOrders(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -525,7 +525,7 @@ func giftGammaTestCancel(t testing.TB, clientSession *session.ClientSession, ord
 // so changing a large gift is not refused. The deposit could pay both: the
 // biller charges only the new one, and never the voided one.
 func TestGiftGammaNewPurchaseVoidsTheOpenOne(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -595,7 +595,7 @@ func TestGiftGammaNewPurchaseVoidsTheOpenOne(t *testing.T) {
 // cancel. Once it is credited, the cancel answers paid, and the next gift is
 // sold. A spend that landed and is not yet credited is in flight too.
 func TestGiftGammaPaymentInProgress(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -655,7 +655,7 @@ func TestGiftGammaPaymentInProgress(t *testing.T) {
 // the same; the biller never charges a voided purchase, nor re-arms its
 // skipped charge when the deposit changes.
 func TestGiftGammaCancel(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -744,7 +744,7 @@ func TestGiftGammaCancel(t *testing.T) {
 // Two gift purchases of one account at once: the account's gift purchases are
 // serialized, so the later one voids the earlier and one stays open.
 func TestGiftGammaConcurrentPurchasesLeaveOneOpen(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -789,7 +789,7 @@ func TestGiftGammaConcurrentPurchasesLeaveOneOpen(t *testing.T) {
 // gift and mints for something else after that is charged only for that: the
 // expired gift is never charged, and its order stays pending.
 func TestGiftGammaPurchaseExpiresInTwoHours(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -848,7 +848,7 @@ func TestGiftGammaPurchaseExpiresInTwoHours(t *testing.T) {
 // credit; newest first, at most MaxOrderCount. A purchase a newer gift voided,
 // one that expired unpaid, and another account's are never listed.
 func TestGiftGammaOrdersListWhatCanStillBeChargedOrWasPaid(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -977,7 +977,7 @@ func TestGiftGammaOrdersListWhatCanStillBeChargedOrWasPaid(t *testing.T) {
 // that cannot make a code (its purchase event already has one) raises from
 // deep in the fulfilment, and is covered too.
 func TestGiftCreditErrorsNeverNameTheOrder(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx

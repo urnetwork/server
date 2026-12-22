@@ -11,7 +11,7 @@ package controller
 // charged beside it, and a renewal intent made before the other subscription
 // started was charged later. A renewal held back by another subscription starts
 // where that one ended. Against the test database, the simulated chain and a fake
-// Stripe. Needs pro.yml.
+// Stripe.
 
 import (
 	"context"
@@ -60,7 +60,7 @@ var gammaOtherProTestStores = []string{model.SubscriptionMarketApple, model.Subs
 // (TestGammaRenewalSkipsATermAnotherProSubscriptionBills). Before, turning it on
 // was refused.
 func TestGammaRenewalCanBeTurnedOnBesideAnotherPlan(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		now := server.NowUtc()
@@ -82,7 +82,7 @@ func TestGammaRenewalCanBeTurnedOnBesideAnotherPlan(t *testing.T) {
 // renews nothing while it covers; once it ends, inside the Gamma term's grace,
 // the renewal is charged and its term starts where the other one ended.
 func TestGammaRenewalSkipsATermAnotherProSubscriptionBills(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	for _, market := range gammaOtherProTestStores {
 		t.Logf("market %s", market)
 		server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -132,7 +132,7 @@ func TestGammaRenewalSkipsATermAnotherProSubscriptionBills(t *testing.T) {
 // A renewal made before another subscription started is not charged while
 // that one covers the term it would buy, though the deposit can pay it.
 func TestGammaOpenRenewalIsNotChargedOnceAnotherProSubscriptionStarts(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -170,7 +170,7 @@ func TestGammaOpenRenewalIsNotChargedOnceAnotherProSubscriptionStarts(t *testing
 // off, Gamma's own never. Before, the purchase was refused beside a plan that
 // renews, and beside a prepaid TAO year it was never charged.
 func TestGammaPlanIsSoldBesideAnotherPlan(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	play := newPlayCancelFake(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
@@ -251,7 +251,7 @@ func TestGammaPlanIsSoldBesideAnotherPlan(t *testing.T) {
 // any more, and the subscription is canceled, so that Stripe collects nothing for
 // the same days. Before, the purchase was refused until Stripe gave up.
 func TestGammaPlanEndsACardPlanStripeIsRetrying(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -273,7 +273,7 @@ func TestGammaPlanEndsACardPlanStripeIsRetrying(t *testing.T) {
 // A free account at its client limit is not upgraded with Gamma while another
 // Pro subscription pays for now, though its entitlement does not show yet.
 func TestGammaSeatUpgradeSkippedWhileAnotherProSubscriptionBills(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -295,7 +295,7 @@ func TestGammaSeatUpgradeSkippedWhileAnotherProSubscriptionBills(t *testing.T) {
 // once the deposit pays it, and starts after that one's paid days. Before, it
 // waited, and expired unpaid.
 func TestGammaOpenPurchaseIsChargedBesideASubscriptionThatStartedSince(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx

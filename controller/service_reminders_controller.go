@@ -45,7 +45,6 @@ import (
 	"time"
 
 	"github.com/stripe/stripe-go/v85"
-	"github.com/stripe/stripe-go/v85/subscription"
 
 	"github.com/urnetwork/glog"
 
@@ -238,10 +237,9 @@ func (self *TrialEndingTemplate) ChargeLine() string {
 // The Stripe read of a trial's subscription when its reminder is sent.
 // Replaceable only by tests.
 var stripeTrialEndingSubscriptionFunc = func(ctx context.Context, subscriptionId string) (*stripe.Subscription, error) {
-	stripe.Key = stripeApiToken()
 	params := &stripe.SubscriptionParams{}
 	params.Context = ctx
-	return subscription.Get(subscriptionId, params)
+	return stripeClient().Subscriptions.Get(subscriptionId, params)
 }
 
 // LoadAccountMessage reads a Stripe trial's subscription when its reminder is

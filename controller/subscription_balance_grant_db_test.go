@@ -126,9 +126,7 @@ func TestSubscriptionBalanceCountsOnlyTheCurrentGrant(t *testing.T) {
 // (model.GrantProCycleInTx, PRO-GRANT-CYCLE.md), and only that: its daily free grant
 // comes from the daily run.
 func TestAddRefreshTransferBalanceRecordsGrantKind(t *testing.T) {
-	if model.Pro().DataAmount(false) <= 0 || model.Pro().DataAmount(true) <= 0 {
-		t.Skip("pro.yml is not present in this environment; there is nothing to grant")
-	}
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()

@@ -148,7 +148,9 @@ func newBestAvailableTestFixture(t testing.TB, ctx context.Context) *bestAvailab
 	connectProviders(paloAlto, 4, self.usClientIds)
 	connectProviders(shanghai, 2, self.cnClientIds)
 
-	UpdateClientReliabilityScores(ctx, server.NowUtc().Add(time.Hour), true)
+	// up to now: the hour lookback of a score an hour from now would begin at
+	// this minute, and leave out a provider recorded before the minute turned
+	UpdateClientReliabilityScores(ctx, server.NowUtc(), true)
 	// a provider-search fixture, not a reliability history test
 	allClientIds := slices.Collect(maps.Keys(self.deClientIds))
 	allClientIds = append(allClientIds, slices.Collect(maps.Keys(self.usClientIds))...)

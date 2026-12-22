@@ -22,7 +22,7 @@ import (
 // credits the one within it, once, with no operator, and leaves the one short
 // by more, the one whose invoice was voided, and the one whose coins went back.
 func TestCryptoScannerCreditsAHeldPaymentShortByCents(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -99,7 +99,7 @@ func TestSolanaReconcileReferenceLegCreditsAPaymentShortByCents(t *testing.T) {
 // and only the receipt is marked orphaned. When the first goes too, the credit
 // is ended as before.
 func TestCryptoReconcileKeepsACreditStillPaidWithoutAReceipt(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()

@@ -23,7 +23,6 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stripe/stripe-go/v85"
-	"github.com/stripe/stripe-go/v85/subscription"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
@@ -93,7 +92,7 @@ func stripeCardAuthorizationTrial(t testing.TB, fake *stripeCardCheckFake, name 
 	fake.addInvoice("in_"+name, "sub_"+name, 0, now.Add(-time.Minute), trialEnd)
 	params := &stripe.SubscriptionParams{}
 	params.AddExpand("default_payment_method")
-	sub, err := subscription.Get("sub_"+name, params)
+	sub, err := stripeClient().Subscriptions.Get("sub_"+name, params)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +309,6 @@ func TestStripeAuthorizeTrialCardWaitsForTheAnswerInFlight(t *testing.T) {
 	stuck := stripeCardAuthorizationTrial(t, fake, "stuck", map[string]string{"plan": "yearly"}, "pass")
 	stuckInFlight := make(chan struct{})
 	release := make(chan struct{})
-	defer close(release)
 	var stuckOnce sync.Once
 	fake.holdAuthorization = func(idempotencyKey string) {
 		if strings.Contains(idempotencyKey, "pm_stuck") {
@@ -320,7 +318,17 @@ func TestStripeAuthorizeTrialCardWaitsForTheAnswerInFlight(t *testing.T) {
 			})
 		}
 	}
-	go stripeAuthorizeTrialCard(stuck, stuck.DefaultPaymentMethod, settings)
+	stuckDone := make(chan struct{})
+	go func() {
+		defer close(stuckDone)
+		stripeAuthorizeTrialCard(stuck, stuck.DefaultPaymentMethod, settings)
+	}()
+	defer func() {
+		// its answer comes back before the test ends: it releases the hold at
+		// this test's fake, not the next one's
+		close(release)
+		<-stuckDone
+	}()
 	<-stuckInFlight
 	short := defaultStripeTrialCardAuthorizationSettings()
 	short.RetryDelay = time.Millisecond
@@ -460,7 +468,7 @@ func stripeCardAuthorizationTrialPaying(t testing.TB, fake *stripeCardCheckFake,
 	fake.addInvoice("in_"+name, "sub_"+name, 0, now.Add(-time.Minute), trialEnd)
 	params := &stripe.SubscriptionParams{}
 	params.AddExpand("default_payment_method")
-	sub, err := subscription.Get("sub_"+name, params)
+	sub, err := stripeClient().Subscriptions.Get("sub_"+name, params)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -35,6 +35,8 @@ func TestProConfig(t *testing.T) {
 	connect.AssertEqual(t, c.MaxConcurrentClients(true), 1000)
 	connect.AssertEqual(t, c.DataAmount(true), ByteCount(10)*tib)
 	connect.AssertEqual(t, c.DataPeriod(true), 720*time.Hour)
+	connect.AssertEqual(t, c.PriceMonthlyUsd(), float64(5))
+	connect.AssertEqual(t, c.PriceYearlyUsd(), float64(40))
 	connect.AssertEqual(t, c.FeatureEnabled(true, FeatureHttpProxy), true)
 	connect.AssertEqual(t, c.FeatureEnabled(true, FeatureSocksProxy), true)
 	connect.AssertEqual(t, c.FeatureEnabled(true, FeatureWireguardProxy), true)

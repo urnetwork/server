@@ -20,9 +20,24 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
+// Places the tests' address in the United Kingdom, whatever GeoLite2 database
+// the config home has, or if it has none.
+func useMailPlaceTestCityDb(t testing.TB) {
+	t.Helper()
+	useLagTestCityDb(t, map[string]lagTestCityBlock{
+		"81.2.69.0/24": {
+			countryCode: "gb", country: "United Kingdom", countryGeonameId: 2635167,
+			region: "England", regionGeonameId: 6269131,
+			city: "London", cityGeonameId: 2643743,
+			latitude: 51.5142, longitude: -0.0931,
+		},
+	})
+}
+
 // An email sign-up from an address in the United Kingdom: the campaign row
 // keeps no country and no zone.
 func TestOnboardingEnrollmentKeepsNoPlaceOfTheAddress(t *testing.T) {
+	useMailPlaceTestCityDb(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(tb testing.TB) {
@@ -57,6 +72,7 @@ func TestOnboardingEnrollmentKeepsNoPlaceOfTheAddress(t *testing.T) {
 // A product-updates opt-in from an address in the United Kingdom keeps no
 // country of the address.
 func TestProductUpdatesOptInKeepsNoCountryOfTheAddress(t *testing.T) {
+	useMailPlaceTestCityDb(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(tb testing.TB) {
