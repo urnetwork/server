@@ -72,6 +72,8 @@ type mailBurnerLifecycleScenario struct {
 func runMailBurnerReplyAndReplacement(t *testing.T, scenario mailBurnerLifecycleScenario) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		worldSettings := DefaultWorldSettings()
+		// a reply that does not arrive prints what the device's mail logged minutes before
+		worldSettings.DumpLogLineCount = 20000
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockSmtpedge, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
@@ -122,7 +124,7 @@ func runMailBurnerReplyAndReplacement(t *testing.T, scenario mailBurnerLifecycle
 		senderSettings.UnboundCheckInterval = settings.Mail.UnboundCheckInterval
 		senderSettings.Receive.Enabled = false
 		senderSettings.Send.ResolverFactory = func() (*sidecar.MailSenderResolver, error) {
-			return &sidecar.MailSenderResolver{Doh: world.dnssec, Anchors: anchors}, nil
+			return &sidecar.MailSenderResolver{Doh: world.dnssec, Anchors: anchors, DialAuthority: world.dnssec.DialAuthority}, nil
 		}
 		if _, err := owner.Sidecar().MailWith(senderSettings); err != nil {
 			t.Fatal(err)

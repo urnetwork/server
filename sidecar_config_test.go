@@ -22,6 +22,40 @@ func newTestSidecarConfigReader(load func(previous *SidecarConfig) *SidecarConfi
 	return reader, &now
 }
 
+// A read under way as a test pushes its file may hold the file before the push, so it answers its own caller and is
+// not kept: the next caller reads the pushed file, on a first read and on a reread alike.
+func TestSidecarConfigReaderKeepsNoReadThatForgetOvertook(t *testing.T) {
+	before, pushed := &SidecarConfig{parsed: true}, &SidecarConfig{parsed: true}
+	for _, first := range []bool{true, false} {
+		var reader *sidecarConfigReader
+		var now *time.Time
+		overtake, loadCount := first, 0
+		reader, now = newTestSidecarConfigReader(func(previous *SidecarConfig) *SidecarConfig {
+			loadCount += 1
+			if overtake {
+				overtake = false
+				reader.forget()
+				return before
+			}
+			return pushed
+		})
+		if !first {
+			reader.get()
+			*now = now.Add(reader.settings.RereadInterval)
+			overtake = true
+		}
+		if config := reader.get(); config != before {
+			t.Fatalf("first %t: the overtaken read did not answer its own caller", first)
+		}
+		wantLoadCount := loadCount + 1
+		for range 2 {
+			if config := reader.get(); config != pushed || loadCount != wantLoadCount {
+				t.Fatalf("first %t: the pushed file was not read once and kept: %d reads", first, loadCount)
+			}
+		}
+	}
+}
+
 // Points Config at a new, empty config home for the rest of the test.
 func newTestSidecarConfigHome(t *testing.T) string {
 	t.Helper()
@@ -579,5 +613,35 @@ func TestSidecarConfigReadsTheDowngradeGraceMode(t *testing.T) {
 	var config *SidecarConfig
 	if config.DowngradeGraceMode() != SidecarDowngradeGraceObserve {
 		t.Errorf("a nil config reads %s", config.DowngradeGraceMode())
+	}
+}
+
+// DESIGN-COMPUTE §48.7: the day the credit-expiry terms take effect, and no time for a file that names none or names
+// something else, which would otherwise lapse a person's credits on a date nobody published.
+func TestSidecarConfigReadsTheCreditTerms(t *testing.T) {
+	for _, file := range []struct {
+		line string
+		want *time.Time
+	}{
+		{line: "", want: nil},
+		{line: "  compute_credit_terms:", want: nil},
+		{line: "  compute_credit_terms: soon", want: nil},
+		{line: "  compute_credit_terms: 1", want: nil},
+		{line: "  compute_credit_terms: \"2027-01-01\"", want: nil},
+		{line: "  compute_credit_terms: [2027-01-01]", want: nil},
+		{line: "  compute_credit_terms: 2027-01-01", want: new(time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC))},
+		{line: "  compute_credit_terms: 2027-01-01T09:30:00+01:00", want: new(time.Date(2027, time.January, 1, 8, 30, 0, 0, time.UTC))},
+	} {
+		func() {
+			defer Testing_PushSidecarConfig("sidecar:\n  place_new: meta-1\n" + file.line + "\n")()
+			config := CurrentSidecarConfig()
+			terms := config.ComputeCreditTerms()
+			if (terms == nil) != (file.want == nil) || terms != nil && !terms.Equal(*file.want) {
+				t.Errorf("%q reads as %v, want %v", file.line, terms, file.want)
+			}
+			if config.PlaceNew() != "meta-1" {
+				t.Errorf("%q cost the file its other keys", file.line)
+			}
+		}()
 	}
 }

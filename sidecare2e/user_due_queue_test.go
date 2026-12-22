@@ -28,7 +28,7 @@ const (
 	due13Check  = "atlas-check"
 	due13Needle = "needle-meridian"
 	// A search that reads every line to its end, so it keeps a core busy.
-	due13Pattern = "(?:x+x+)+y|needle-[a-z]+"
+	due13Pattern = "(?:x+x+x+x+x+)+y|needle-[a-z]+"
 	due13Brief   = "Each part names its map, its scale and its legend.\n"
 )
 
@@ -134,6 +134,21 @@ func (self *dueDeskEvents) waits(t testing.TB, row string) []*dueHeardWait {
 		waits = append(waits, wait)
 	}
 	return waits
+}
+
+// Waits until the call of this id runs, which is once its foreground time counts, and returns its agent.
+func (self *dueDeskEvents) awaitRunning(ctx context.Context, t testing.TB, what, callId string) string {
+	t.Helper()
+	var agent string
+	self.until(ctx, t, what+" to run", func() bool {
+		for _, wait := range self.waits(t, "K-21") {
+			if wait.CallId == callId {
+				agent = wait.agent
+			}
+		}
+		return agent != ""
+	})
+	return agent
 }
 
 // The laptop's agents by name.
@@ -272,14 +287,14 @@ func TestE2eUserDue13(t *testing.T) {
 		planned := role.turn(t, "", dueCall(t, "plan", "work_plan", due13Plan()))
 		searched := role.turn(t, "", dueCall(t, "survey", "grep", map[string]any{"pattern": due13Pattern, "path": "survey"}))
 		first := role.turn(t, "", due13Launches(t, partModel, "parts", partNames[:due13Backstop-1])...)
-		if err := desk.view.Prompt(leadId, "Write the atlas's 36 parts and check them, then the 10 extras. You have 2 hours. It is for "+desk.privacy.word("DUE-13 reader")); err != nil {
+		if err := desk.view.Prompt(leadId, "Write the atlas's 36 parts and check them, then the 10 extras, in 2 hours. It is for "+desk.privacy.word("DUE-13 reader")); err != nil {
 			t.Fatal(err)
 		}
 		role.request(ctx, t, planned)
 		planned.stall.Release()
 		role.request(ctx, t, searched)
 		searched.stall.Release()
-		heard.await(ctx, t, "the lead's search", due13Tool(sidecar.HarnessEventToolExecutionStart, "survey"))
+		heard.awaitRunning(ctx, t, "the lead's search", "survey")
 		busy := meter.set(1)
 		desk.clock.advanceTo(t, desk.clock.Now().Add(sidecar.DefaultHarnessSettings().Hosts.SampleInterval))
 		select {
@@ -352,7 +367,7 @@ func TestE2eUserDue13(t *testing.T) {
 		archived := extras.turn(t, "The archive names the meridian.")
 		launched := role.turn(t, "", due13Launches(t, partModel, "checks", []string{due13Check})...)
 		extraTurns[0].stall.Release()
-		searching := heard.await(ctx, t, "an extra's search", due13Tool(sidecar.HarnessEventToolExecutionStart, "archive"))
+		searching := heard.awaitRunning(ctx, t, "an extra's search", "archive")
 		extraTurns[1].stall.Release()
 		role.request(ctx, t, launched)
 
@@ -363,7 +378,7 @@ func TestE2eUserDue13(t *testing.T) {
 		finished := role.turn(t, "The atlas is written.")
 		launched.stall.Release()
 		parts.request(ctx, t, read)
-		heard.until(ctx, t, "the extra's search to stop for the check", func() bool { return heard.searchWaits(t, searching.Agent, "archive") })
+		heard.until(ctx, t, "the extra's search to stop for the check", func() bool { return heard.searchWaits(t, searching, "archive") })
 		if len(heard.matching(t, due13Tool(sidecar.HarnessEventToolExecutionEnd, "archive"))) != 0 {
 			t.Fatal("the extra's search ended before the check needed its core, so nothing was preempted")
 		}
@@ -510,7 +525,7 @@ func due13JobOf(t testing.TB, request *sidecar.InferRequest, callId string) due1
 		}
 		var job due13Job
 		if err := json.Unmarshal([]byte(message.Text()), &job); err != nil || job.Job == "" {
-			t.Fatalf("%s became no job: %v\n%s", callId, err, message.Text())
+			t.Fatalf("%s became no job: %v\n%s", callId, err, dueTail(request))
 		}
 		return job
 	}
@@ -547,7 +562,7 @@ func TestE2eUserDue13Jobs(t *testing.T) {
 		searched := role.turn(t, "", searches...)
 		later := role.turn(t, "", dueWrite(t, "write-appendix", appendix, "# Appendix\n"))
 		first := role.turn(t, "", dueWrite(t, "write-summary", summary, "# Summary\n"))
-		if err := desk.view.Prompt(id, "Write the summary, then its appendix. You have 2 hours. It is for "+desk.privacy.word("DUE-13 summary reader")); err != nil {
+		if err := desk.view.Prompt(id, "Write the summary, then its appendix, in 2 hours. It is for "+desk.privacy.word("DUE-13 summary reader")); err != nil {
 			t.Fatal(err)
 		}
 		for _, turn := range []*dueTurn{planned, searched, later} {

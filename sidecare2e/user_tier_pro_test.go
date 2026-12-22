@@ -233,6 +233,7 @@ func TestE2eUserTier8(t *testing.T) {
 		t := world.t
 		defer rail.close()
 		defer worldInstallTeamData(tierProDataByteCount)()
+		defer model.Testing_SetProPriceTiers(model.Testing_ProPriceTier(model.PriceTierStandard, 5, tierProYearCents/100))()
 		defer world.openProStripe()()
 		began := world.clock.Now()
 		plans := tierStoresPlans()

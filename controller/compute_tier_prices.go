@@ -12,6 +12,15 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// The providers this deployment enables, a new copy each call. A pending test puts its own in place.
+var computeTierProviderSettings = func() *computeservice.ComputeProviderSettings {
+	settings := computeservice.DefaultComputeProviderSettings()
+	if name, err := server.Env(); err == nil {
+		settings.Environment = name
+	}
+	return settings
+}
+
 // What this process lists private models by, as the compute host's HostDeps give the broker (computehost).
 type ComputeTierPolicy struct {
 	// The newest immutable policy verified under the deployment's trust roots.
@@ -33,6 +42,9 @@ func InstallComputeTierPolicy(policy *ComputeTierPolicy) func() {
 	}
 }
 
+// The local model's release data in place of this release's. nil: this release's. A pending test puts its own in place.
+var computeTierLocalRelease atomic.Pointer[[]byte]
+
 // The API and renewal workers share the broker's gated seller registry.
 // Prices are read from the ledger host. No provider request is made.
 func ComputeTierPriceListSource(env operator.Env) (*computeservice.ComputePriceListSource, error) {
@@ -40,17 +52,16 @@ func ComputeTierPriceListSource(env operator.Env) (*computeservice.ComputePriceL
 	if err != nil {
 		return nil, err
 	}
-	settings := computeservice.DefaultComputeProviderSettings()
-	if name, err := server.Env(); err == nil {
-		settings.Environment = name
-	}
-	registry, err := computeservice.NewComputeProviderRegistry(&computeservice.ComputeProviderRegistryArgs{Settings: settings, Db: env.Db})
+	registry, err := computeservice.NewComputeProviderRegistry(&computeservice.ComputeProviderRegistryArgs{Settings: computeTierProviderSettings(), Db: env.Db})
 	if err != nil {
 		return nil, err
 	}
 	args := &computeservice.ComputePriceListSourceArgs{Db: db, Registry: registry}
 	if policy := computeTierPolicy.Load(); policy != nil {
 		args.Policy, args.TeeEligibility = policy.Policy, policy.TeeEligibility
+	}
+	if local := computeTierLocalRelease.Load(); local != nil {
+		args.Local = *local
 	}
 	return computeservice.NewComputePriceListSource(args)
 }
