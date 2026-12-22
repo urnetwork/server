@@ -623,9 +623,11 @@ func TestE2eUserImp5Limits(t *testing.T) {
 		}
 
 		// 4: two others run, and a third wake is refused until one of them stops
+		// the stand-in rooms share one loopback, where a gateway keeps the port its import's snapshot names only while no
+		// other holds it, so the import that wakes got its port first and the one that stops for it holds it meanwhile
 		first := world.get(ctx, t, skills.Name, skills.Repo, "--harness", "claude")
-		stop(skills.Name, first)
 		world.getMore(ctx, t, docs.Name, docs.Repo, "--harness", "claude")
+		stop(skills.Name, first)
 		other := world.getMore(ctx, t, stack.Name, stack.Repo, "--harness", "claude")
 		world.takeCards(t, userImportAction, userImportAction, userImportAction)
 		if limit := refused(first, sidecar.EnclaveLimitReasonEnclaves); !limit.RetryTime.IsZero() || limit.Error() != "enclave limit reached, stop another enclave or an idle import first" {

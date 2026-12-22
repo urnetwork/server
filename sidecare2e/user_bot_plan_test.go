@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -142,8 +143,11 @@ func TestE2eUserBot7OnPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	sidecar.UseInferReleaseManifestForTest(t, local.Manifest())
-	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
+	runUserReviewCompute(t, func(_ context.Context, world *directComputeWorld) {
 		t := world.t
+		// a thousand turns take longer than the reviews this world was made for
+		ctx, cancel := world.StepContext(t.Context(), 9*time.Minute)
+		defer cancel()
 		companies := newUserPlanCompanies(t, world, func(computetest.FakePlanKind) []computetest.FakePlanModel {
 			return []computetest.FakePlanModel{
 				// a thousand turns do not fill it
