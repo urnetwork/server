@@ -55,6 +55,12 @@ func TestE2eUserTool1(t *testing.T) {
 	t.Fatal("TOOL-1 app SDK terms methods and stock web search clause are available. The exact case remains unqualified")
 }
 
+// Dana's agent reads a listed page and follows its links, asks before it opens
+// an address of its own, and Dana reads a page with ur fetch.
+func TestE2eUserTool2(t *testing.T) {
+	runUserTool2(t, readUserToolQualification(t, "TOOL-2"))
+}
+
 const (
 	userTool4IssuerHost = "issuer.tool4.example"
 	userTool4ClientId   = "tool4-fixture-desktop"
