@@ -186,9 +186,13 @@ func runUserCache14(t *testing.T) {
 		updated := *version.Program
 		updated.Agents = slices.Clone(updated.Agents)
 		updated.Agents[0].Spec.Instructions = cache14UpdatedText
+		// new text is as untrusted as the first was
+		updated.Trusted = false
 		if _, err := programs.Put(ctx, &sidecar.ProgramPutArgs{Program: &updated, Replaces: &version.EntryId, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 			t.Fatalf("take the template's update: %v", err)
 		}
+		push()
+		cli.confirm(t, ctx, fmt.Sprintf("Trust program %s?", program.Id), "program", "trust", program.Id.String())
 		push()
 		run("the finale at three", byTerminal)
 
