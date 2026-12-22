@@ -164,3 +164,9 @@ user stack default sidecare2e TestE2eUserCache12
 user stack default sidecare2e TestE2eUserCache14
 user stack default sidecare2e TestE2eUserCache15
 user stack default sidecare2e TestE2eUserCache6
+user stack default sidecare2e TestE2eUserIrev1
+user stack default sidecare2e TestE2eUserIrev2
+user stack default sidecare2e TestE2eUserIrev3
+user stack default sidecare2e TestE2eUserIrev4
+user stack default sidecare2e TestE2eUserIrev5
+user stack default sidecare2e TestE2eUserIrev6
