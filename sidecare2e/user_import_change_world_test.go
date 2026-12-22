@@ -114,8 +114,8 @@ func (self *userImportRoomGuest) openProxy(ctx context.Context, network *sidecar
 
 // An import's way to the internet while it runs, which an enclave has beside sidecar's tools: a proxy that opens TLS and
 // keeps what passes, over the exits of the room's own device. It takes the mode the enclave's sponsor holds for it, and
-// with none a connection meets nobody. No deployment's enclave opens its default egress yet (cli/cmd_enclave_daemon.go
-// applies none), so what this proxy lets out is no evidence of one that does.
+// with none a connection meets nobody. An enclave's own daemon opens its default egress as a tun (cli/enclave_egress_tun.go),
+// which no room of this world runs, so what this proxy lets out is no evidence of that.
 type userImportRoomWay struct {
 	room    *userImportRoom
 	proxy   *sidecartest.InterceptingProxy
@@ -398,7 +398,7 @@ func (self *userImportRoomWorld) addPerson(ctx context.Context, t testing.TB, na
 	tool.phone = openUserSdkPhone(ctx, t, self.space, tool.network.NetworkId, tool.network.OwnerUserId, sdk.SidecarComponentEvs)
 	userFindAdmitPhone(ctx, t, computer, tool.phone.app)
 	var err error
-	if tool.vaultId, err = createWorldMemberVault(ctx, tool.network); err != nil {
+	if tool.vaultId, err = createUserToolVault(ctx, tool.network); err != nil {
 		t.Fatalf("create %s's vault: %v", name, err)
 	}
 	awaitWorldRepoKeys(t, ctx, self.World, tool.network, tool.vaultId)
@@ -433,6 +433,12 @@ func (self *userImportRoomWorld) readPolicy(ctx context.Context, t testing.TB) {
 // Signs and serves the policy update that pulls featured commits, written by its holders' own builder.
 func (self *userImportRoomWorld) delist(t testing.TB, delistings ...sidecar.ProgramFeaturedDelisting) {
 	t.Helper()
+	self.delistBy(t, computetest.FakePolicySignerPolicy, delistings...)
+}
+
+// As delist, with the update and its tickets signed by signer.
+func (self *userImportRoomWorld) delistBy(t testing.TB, signer computetest.FakePolicySigner, delistings ...sidecar.ProgramFeaturedDelisting) {
+	t.Helper()
 	fake := self.compute.fakePolicy
 	verifier, err := fake.Verifier(false)
 	if err != nil {
@@ -455,16 +461,16 @@ func (self *userImportRoomWorld) delist(t testing.TB, delistings ...sidecar.Prog
 	if err != nil {
 		t.Fatalf("build the policy update: %v", err)
 	}
-	signature, err := fake.SignBytes(build.Document, computetest.FakePolicySignerPolicy)
+	signature, err := fake.SignBytes(build.Document, signer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	batch, err := fake.NewBatch(&computetest.FakeTicketBatchArgs{PolicyVersion: build.Policy.Version, Revocation: true})
+	batch, err := fake.NewBatch(&computetest.FakeTicketBatchArgs{PolicyVersion: build.Policy.Version, Revocation: true, Signer: signer})
 	if err != nil {
 		t.Fatal(err)
 	}
 	self.compute.tickets.Publish(&computetest.FakeSignedPolicy{Version: build.Policy.Version, Policy: build.Policy, Document: build.Document,
-		Signature: signature, Signer: computetest.FakePolicySignerPolicy})
+		Signature: signature, Signer: signer})
 	self.compute.tickets.Sit(batch)
 }
 
@@ -513,6 +519,16 @@ func (self *userImportRoomWorld) keepCard(item *sdk.SidecarApprovalItem) error {
 		self.asked = append(self.asked, item)
 		return self.whileAsked
 	}()
+	if item.Action == userImportDeleteCard {
+		// a failed setup's room is gone once this card is answered, and the case learns of it only then
+		for _, room := range self.everyRoom() {
+			select {
+			case <-room.served:
+				room.noteClient()
+			default:
+			}
+		}
+	}
 	// a Get that failed asks for its room's removal too, which is no approval of the import
 	if whileAsked != nil && item.Action == userImportAction {
 		return whileAsked()
@@ -681,6 +697,27 @@ func (self *userImportRoomWorld) release(t testing.TB, version string, skills ..
 		t.Fatalf("release %s: %v", version, err)
 	}
 	t.Cleanup(restore)
+}
+
+// Keeps the client of the room's enclave, which a stopped guest no longer has, and answers it.
+func (self *userImportRoom) noteClient() sidecar.Id {
+	identity := self.room.guest.Sidecar().Identity()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if identity != nil {
+		self.clientId = identity.ClientId
+	}
+	return self.clientId
+}
+
+// The one room made beside those the case knows, which a failed setup leaves no page to find.
+func (self *userImportRoomWorld) roomBeside(t testing.TB, known ...*userImportRoom) *userImportRoom {
+	t.Helper()
+	others := slices.DeleteFunc(self.everyRoom(), func(room *userImportRoom) bool { return slices.Contains(known, room) })
+	if len(others) != 1 {
+		t.Fatalf("%d rooms were made beside the case's %d", len(others), len(known))
+	}
+	return others[0]
 }
 
 // Whether a snapshot's file still stands.

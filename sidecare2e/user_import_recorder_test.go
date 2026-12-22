@@ -92,6 +92,18 @@ func userImportRoutes(t testing.TB, log []string) map[string]map[string]bool {
 	return routes
 }
 
+// How many pushes evs took for a repository.
+func userImportPushes(log []string, repoId sidecar.Id) int {
+	count, push := 0, "/evs/v1/repos/"+sidecar.EvsKeyId(repoId)+"/push"
+	for _, line := range log {
+		// "evs POST /evs/v1/repos/<id>/push 512"
+		if fields := strings.Fields(line); len(fields) == 4 && fields[0] == WorldBlockEvs && fields[2] == push {
+			count++
+		}
+	}
+	return count
+}
+
 // Everything Dana's phone reads in the signed history of a run.
 func (self *userImportRoomWorld) historyText(ctx context.Context, t testing.TB, runId sidecar.Id) string {
 	t.Helper()
@@ -145,6 +157,14 @@ func TestE2eUserImp20(t *testing.T) {
 		dana.release(t, "0.4.2-1", &computetest.FakeFeaturedSkill{Pack: dana.pack(t, docs), Commit: strings.TrimPrefix(docsPin, docs+"@")},
 			&computetest.FakeFeaturedSkill{Pack: dana.pack(t, infra), Commit: strings.TrimPrefix(infraPin, infra+"@")})
 		features("with the release", docsPin, infraPin)
+		// which no device reports: its panel's skills are in no request
+		closing.Plant(capture, "skill a panel lists", infra)
+		panel, err := dana.phone.app.Programs().Featured("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		closing.Screens().Showed("phone", "Featured skills", panel)
+		closing.Screens().Says("phone", "Featured skills", infra)
 
 		// 1. Get and setup, and a conversation in words of its own
 		dana.public.addSite(computetest.FakePackAddedHost, netip.MustParseAddr("203.0.113.140"), map[string]*computetest.FakeWebPage{"/diff-reader.tgz": {Body: []byte("the diff reader")}})
@@ -166,9 +186,14 @@ func TestE2eUserImp20(t *testing.T) {
 		talks := func(room *userImportRoom, typed string, answer string) sidecar.Id {
 			t.Helper()
 			room.model.says(answer)
+			before := userImportPushes(capture.RequestLog(""), dana.vaultId)
 			runId := dana.says(ctx, t, room, typed)
 			for _, text := range []string{typed, answer} {
 				dana.requireHistory(ctx, t, runId, text)
+			}
+			// the store took it as pushes to her vault, which the scan at the end reads as anything else a server was sent
+			if after := userImportPushes(capture.RequestLog(""), dana.vaultId); after <= before {
+				t.Errorf("the recorder holds %d pushes to Dana's vault after a conversation, and %d before it", after, before)
 			}
 			closing.Screens().Showed("phone", "the import's history", dana.historyText(ctx, t, runId))
 			closing.Screens().Says("phone", "the import's history", typed, answer)

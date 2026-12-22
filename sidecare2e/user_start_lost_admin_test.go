@@ -97,6 +97,7 @@ func TestE2eUserStart4AdminsPhoneNeedsSigners(t *testing.T) {
 			read := readUserRevokeFile(ctx, t, phone.app.GetEvs(), sdkRepo, "plan.md")
 			return read.Ok && string(read.Data) == before, errors.New(read.Code)
 		})
+		closing.Screens().Showed("ben's phone", "plan", before)
 		oldKey, err := ana.Gkm.CurrentRepoKey(ctx, repoId)
 		if err != nil || phone.app.Core().GkmHeldKey(repoId, oldKey.Generation()) == nil {
 			t.Fatalf("Ben's phone does not hold the plan's key: %v", err)
@@ -177,6 +178,7 @@ func TestE2eUserStart4AdminsPhoneNeedsSigners(t *testing.T) {
 			_, err := benFiles.Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: "plan.md", Fresh: true}, &data)
 			return err == nil && data.String() == after, err
 		})
+		closing.Screens().Showed("ben's laptop", "new plan", after)
 		assertUserRevokeFilesHeld(ctx, t, phone.app.GetEvs(), sdkRepo, "plan.md")
 		if phone.app.Core().GkmHeldKey(repoId, key.Generation()) != nil {
 			t.Fatal("the removed phone holds the key of what acme wrote afterwards")

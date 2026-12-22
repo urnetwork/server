@@ -23,6 +23,8 @@ const (
 	// a 32K window, the trigger three quarters of it, in a strong harness and a weak one
 	parWindowModel, parLeanModel = "local-window-off", "local-lean-off"
 	parCompactTrigger            = 24576
+	// four fifths of the trigger, past which a summary is prepared
+	parCompactAhead = 19660
 	// a file's bytes, inside what the model's result cap shows whole: about 3,000 tokens each
 	parPageByteCount = 11_800
 	parPageTokens    = 3_300
@@ -149,6 +151,106 @@ func (self *parLongTask) awaitSummary(ctx context.Context, t testing.TB, stack *
 				json.Unmarshal(node.Body.GetItem(), &usage) == nil && usage.Kind == "compaction"
 		}), nil
 	})
+}
+
+// The pages the summary's own call read, which is as many as the agent had read when it was prepared.
+func (self *parLongTask) summarized(t testing.TB) int {
+	t.Helper()
+	calls := self.summaries.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("the summary was asked for %d times, want once", len(calls))
+	}
+	held := self.held(calls[0].Request)
+	for i, page := range held {
+		if page != i+1 {
+			t.Fatalf("the summary's call read pages %v, want every page so far", held)
+		}
+	}
+	return len(held)
+}
+
+// The context a compaction replaced and left, in tokens, as the one compaction the app showed says.
+func (self *parLongTask) compacted(t testing.TB) (before, after int64) {
+	t.Helper()
+	shown := self.compactions()
+	result := struct {
+		TokensBefore int64 `json:"tokensBefore"`
+		TokensAfter  int64 `json:"estimatedTokensAfter"`
+	}{}
+	if len(shown) != 2 || shown[0].Type != sidecar.HarnessEventCompactionStart || shown[1].Type != sidecar.HarnessEventCompactionEnd ||
+		!shown[1].Decode("result", &result) {
+		t.Fatalf("the phone showed %d compaction events, want one start and its end", len(shown))
+	}
+	return result.TokensBefore, result.TokensAfter
+}
+
+// In the signed run the summary stands on a branch of its own (§24.4): no page is above it, and every page read since it
+// was prepared is below it, whole. The pages it took the place of stay beside it (checkRecord).
+func (self *parLongTask) checkBranch(ctx context.Context, t testing.TB, stack *parStack, prepared, read int) {
+	t.Helper()
+	type place struct {
+		parent string
+		item   string
+	}
+	nodes, order, summary := map[string]*place{}, []string{}, ""
+	view := self.signed(ctx, t, stack)
+	for _, node := range view.Nodes {
+		if node.Body == nil {
+			t.Fatal("the phone's own signed run has a node it does not hold")
+		}
+		item := node.Body.GetItem()
+		if sameAs := node.Body.GetSameAs(); len(sameAs) != 0 {
+			nodeId, err := sidecar.IdFromBytes(sameAs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			named, held := view.Node(nodeId)
+			if !held || named.Body == nil {
+				t.Fatal("a node of the signed run repeats one it does not hold")
+			}
+			item = named.Body.GetItem()
+		}
+		nodeId := string(node.Body.GetNodeId())
+		nodes[nodeId] = &place{parent: string(node.Body.GetParentNodeId()), item: string(item)}
+		order = append(order, nodeId)
+		if node.Body.GetType() == uint32(sidecar.SessionNodeCustomMessage) && strings.Contains(string(item), self.summary) {
+			if summary != "" {
+				t.Fatal("the signed run keeps the summary on two branches")
+			}
+			summary = nodeId
+		}
+	}
+	if summary == "" {
+		t.Fatal("the signed run keeps no branch with the summary")
+	}
+	// the pages on the way from a node up to the root, and whether the summary is on it too
+	above := func(nodeId string) (pages []int, passed bool) {
+		for at := nodes[nodeId]; at != nil; at = nodes[at.parent] {
+			for i, page := range self.pages {
+				if strings.Contains(at.item, page+" opens") && strings.Contains(at.item, page+" ends") {
+					pages = append(pages, i+1)
+				}
+			}
+			passed = passed || at == nodes[summary]
+		}
+		return pages, passed
+	}
+	if pages, _ := above(summary); len(pages) != 0 {
+		t.Fatalf("the summary hangs below pages %v, which it took the place of", pages)
+	}
+	for _, nodeId := range slices.Backward(order) {
+		pages, passed := above(nodeId)
+		if !passed || nodeId == summary {
+			continue
+		}
+		for page := prepared + 1; page <= read; page++ {
+			if count := len(slices.DeleteFunc(slices.Clone(pages), func(held int) bool { return held != page })); count != 1 {
+				t.Fatalf("the summary's branch ends below pages %v, want page %d, read since page %d, once", pages, page, prepared)
+			}
+		}
+		return
+	}
+	t.Fatal("nothing follows the summary on its branch")
 }
 
 // The swapped request holds the summary once with the person's words and what the record shows was read, none of the
@@ -278,22 +380,24 @@ func parSummaryAhead(ctx context.Context, t testing.TB, stack *parStack, task *p
 	if prepared == 0 || swapped <= prepared {
 		t.Fatalf("the summary was prepared after page %d and swapped in after page %d", prepared, swapped)
 	}
-	shown := task.compactions()
-	result := struct {
-		TokensBefore int64 `json:"tokensBefore"`
-		TokensAfter  int64 `json:"estimatedTokensAfter"`
-	}{}
-	if len(shown) != 2 || shown[1].Type != sidecar.HarnessEventCompactionEnd || !shown[1].Decode("result", &result) {
-		t.Fatalf("the phone showed %d compaction events, want one start and its end", len(shown))
+	before, after := task.compacted(t)
+	if before <= parCompactTrigger || parCompactTrigger+parPageTokens < before || parCompactTrigger <= after {
+		t.Fatalf("the summary was swapped in at %d tokens, leaving %d, want at the first request past %d", before, after, parCompactTrigger)
 	}
-	if result.TokensBefore <= parCompactTrigger || parCompactTrigger+parPageTokens < result.TokensBefore || parCompactTrigger <= result.TokensAfter {
-		t.Fatalf("the summary was swapped in at %d tokens, leaving %d, want at the first request past %d", result.TokensBefore, result.TokensAfter, parCompactTrigger)
+	// each page between adds a known step, so what the context held as the summary was prepared is known to within one
+	since := int64(swapped - prepared)
+	if before-since*parPageByteCount/4 <= parCompactAhead || parCompactAhead < before-(since+1)*parPageTokens {
+		t.Fatalf("the summary was prepared %d pages before the context's %d tokens, want at the first request past %d", since, before, parCompactAhead)
+	}
+	if pages := task.summarized(t); pages != prepared {
+		t.Fatalf("the summary's call read %d pages, want the %d of the request beside it", pages, prepared)
 	}
 	task.checkSwapped(t, task.model.Calls()[swapped].Request, prefix, prepared, swapped)
 	if len(task.summaryWaits(sidecar.HarnessWaitPhaseStart)) != 0 {
 		t.Fatal("a request waited on the summary with no refusal")
 	}
 	task.checkRecord(ctx, t, stack)
+	task.checkBranch(ctx, t, stack, prepared, count)
 }
 
 // Step 3: with its summary held, the agent goes on past the trigger until the provider refuses a request as too
@@ -333,13 +437,17 @@ func parSummaryHeld(ctx context.Context, t testing.TB, stack *parStack, task *pa
 	if err := task.agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if shown := task.compactions(); len(shown) != 2 {
-		t.Fatalf("the phone showed %d compaction events, want one start and its end", len(shown))
+	// the request before the refused one held a page less, and was past the trigger already
+	if before, _ := task.compacted(t); before-parPageTokens <= parCompactTrigger {
+		t.Fatalf("the refused request held %d tokens, so the one before it was not past %d", before, parCompactTrigger)
 	}
-	request := parLastRequest(t, task.model)
-	// the newest pages stay whole
-	task.checkSwapped(t, request, prefix, count-1, count)
+	prepared := task.summarized(t)
+	if count-1 <= prepared {
+		t.Fatalf("the summary was prepared only after page %d", prepared)
+	}
+	task.checkSwapped(t, parLastRequest(t, task.model), prefix, prepared, count)
 	task.checkRecord(ctx, t, stack)
+	task.checkBranch(ctx, t, stack, prepared, count)
 }
 
 // Also: where clearing the older results is enough, nothing is summarized, and at the trigger only they are cleared.

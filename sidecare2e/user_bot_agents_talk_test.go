@@ -21,6 +21,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -212,10 +213,11 @@ func (self *userBot3Agent) waiting(ctx context.Context, t testing.TB) []*sidecar
 func TestE2eUserBot3Conversation(t *testing.T) {
 	reportUserCase(t, "BOT-3", "hosted")
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "BOT-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model := newUserBotFileModel(t, nil)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
@@ -252,7 +254,7 @@ func TestE2eUserBot3Conversation(t *testing.T) {
 		}
 
 		phoneAgents := phone.app.Agents()
-		readUserBotAgentsJson[sidecar.DaemonAgentsSendReply](t, func() (string, error) {
+		asked := readUserBotAgentsJson[sidecar.DaemonAgentsSendReply](t, func() (string, error) {
 			return phoneAgents.Send(fmt.Sprintf(`{"to":"parser","body":%q}`, userBot3Ask))
 		})
 		// the parser hears Dana and then the tester twice; the tester hears the parser twice
@@ -334,6 +336,40 @@ func TestE2eUserBot3Conversation(t *testing.T) {
 				}
 			}
 		}
+		const spoken = "message of the agents' thread"
+		effects := closing.Effects()
+		for _, message := range messages {
+			effects.Did(spoken, message.From+": "+message.Body)
+		}
+		effects.Read(spoken, func(context.Context) ([]string, error) {
+			answer, err := phoneAgents.Inbox(fmt.Sprintf(`{"thread":%q}`, held.Message.Thread.String()))
+			if err != nil {
+				return nil, err
+			}
+			inbox := &sidecar.AgentPersonInbox{}
+			if err := json.Unmarshal([]byte(answer), inbox); err != nil {
+				return nil, err
+			}
+			said := []string{}
+			for _, thread := range inbox.Threads {
+				for _, message := range thread.Messages {
+					said = append(said, message.From+": "+message.Body)
+				}
+			}
+			return said, nil
+		})
+		showUserBotOutput(closing, "phone", "the agents' thread", userBot4Json(t, thread), "parser", "tester", messages[0].Body)
+		own := readUserBotAgentsJson[sidecar.AgentPersonInbox](t, func() (string, error) {
+			return phoneAgents.Inbox(fmt.Sprintf(`{"thread":%q}`, asked.Thread))
+		})
+		showUserBotOutput(closing, "phone", "Dana's thread with the parser", userBot4Json(t, own), userBot3Ask)
+		plantUserBotWords(closing, map[string][]string{"a message": {userBot3Ask, messages[0].Body}})
+		expectUserBotNetwork(closing, network, []string{userBot3Ask, messages[0].Body}, map[sidecar.Id]string{
+			network.Owner().Sidecar().Identity().SidecarId: "desktop", network.Clients[1].Sidecar().Identity().SidecarId: "parser host",
+			network.Clients[2].Sidecar().Identity().SidecarId: "tester host", phone.app.Core().Identity().SidecarId: "phone",
+		}, "sidecar_admit by desktop", "sidecar_admit by desktop", "sidecar_admit by desktop", "repo_create(agents) by desktop",
+			"repo_create(agent) by desktop", "repo_create(vault) by desktop", "repo_create(agent) by parser host", "repo_create(agent) by tester host")
+		closing.finish(ctx, t)
 	})
 }
 
@@ -342,10 +378,12 @@ func TestE2eUserBot3Conversation(t *testing.T) {
 func TestE2eUserBot3Team(t *testing.T) {
 	reportUserCase(t, "BOT-3", "hosted")
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "BOT-3", nil)
+	closing.leaveOut("two members' devices write the Team's log, each statement of which the case waits for on both (team.Sync)", sidecartest.CaseCheckRecord)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model := newUserBotFileModel(t, nil)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
@@ -594,6 +632,29 @@ func TestE2eUserBot3Team(t *testing.T) {
 			}), nil
 		})
 		checkUserBot3InboxGuard(ctx, t, desktop.Sidecar(), teamInboxId, message)
+		const answered = "answer of Dana's agent at Ben's"
+		effects := closing.Effects()
+		effects.Did(answered, sent.Message.Thread.String())
+		effects.Read(answered, func(ctx context.Context) ([]string, error) {
+			untaken, err := benClient.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: linter.Name})
+			if err != nil {
+				return nil, err
+			}
+			threads := []string{}
+			for _, read := range untaken {
+				if read.Message.Thread == sent.Message.Thread {
+					threads = append(threads, read.Message.Thread.String())
+				}
+			}
+			return threads, nil
+		})
+		showUserBotOutput(closing, "phone", "the approval of the answer to Ben", item.Text, string(linter.Name))
+		showUserBotOutput(closing, "desktop", "what the parser's model read", heard, outside)
+		plantUserBotWords(closing, map[string][]string{"a message": {outside}})
+		expectUserBotNetwork(closing, team.WorldNetwork, []string{outside, notice}, map[sidecar.Id]string{
+			desktop.Sidecar().Identity().SidecarId: "desktop", phoneCore.Identity().SidecarId: "phone", benHost.Sidecar().Identity().SidecarId: "Ben's host",
+		})
+		closing.finish(ctx, t)
 	})
 }
 
