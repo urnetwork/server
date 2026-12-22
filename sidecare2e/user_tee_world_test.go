@@ -596,8 +596,14 @@ type userTeeWorld struct {
 // Runs one TEE case in its own world and prints its qualification line where the scheduled runner asked for one.
 func runUserTeeCase(t *testing.T, number int, args *userTeeWorldArgs, run func(context.Context, *userTeeWorld)) {
 	t.Helper()
+	runUserTeeCaseOf(t, fmt.Sprintf("TEE-%d", number), args, run)
+}
+
+// The same for a case of another family.
+func runUserTeeCaseOf(t *testing.T, caseId string, args *userTeeWorldArgs, run func(context.Context, *userTeeWorld)) {
+	t.Helper()
 	requireUserSdkFixture(t)
-	qualification := readUserTeeQualification(t, number)
+	qualification := readUserTeeQualification(t, caseId)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		started := time.Now()
 		seller := newUserTeeSeller(t, args)
@@ -703,6 +709,12 @@ func (self *userTeeWorld) publishPolicy(adjust func(*sidecar.ComputePolicy)) {
 	if err != nil {
 		self.t.Fatal(err)
 	}
+	self.publishSigned(signed)
+}
+
+// Publishes signed, the next version, as the api's block serves it.
+func (self *userTeeWorld) publishSigned(signed *computetest.FakeSignedPolicy) {
+	self.t.Helper()
 	verifier, err := self.fakePolicy.Verifier(false)
 	if err != nil {
 		self.t.Fatal(err)
@@ -1615,14 +1627,14 @@ func userTeeStacks() string {
 
 // What the scheduled runner asked of this process; nil for a run by hand.
 type userTeeQualification struct {
-	number    int
+	caseId    string
 	seed      string
 	chaos     bool
 	faults    int
 	completed bool
 }
 
-func readUserTeeQualification(t *testing.T, number int) *userTeeQualification {
+func readUserTeeQualification(t *testing.T, caseId string) *userTeeQualification {
 	t.Helper()
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
 	variant, variantSet := os.LookupEnv("SIDECAR_E2E_VARIANT")
@@ -1631,14 +1643,14 @@ func readUserTeeQualification(t *testing.T, number int) *userTeeQualification {
 		return nil
 	}
 	if leg == "live" {
-		t.Skipf("TEE-%d has no live leg: not run", number)
+		t.Skipf("%s has no live leg: not run", caseId)
 	}
 	seedText := os.Getenv(worldBurstSeedEnv)
 	seed, err := strconv.ParseUint(seedText, 10, 64)
 	if leg != "stack" || variant != "default" || (chaos != "0" && chaos != "1") || err != nil || strconv.FormatUint(seed, 10) != seedText {
-		t.Fatalf("TEE-%d scheduling requires the default stack variant, an explicit chaos mode and a canonical decimal seed", number)
+		t.Fatalf("%s scheduling requires the default stack variant, an explicit chaos mode and a canonical decimal seed", caseId)
 	}
-	return &userTeeQualification{number: number, seed: seedText, chaos: chaos == "1"}
+	return &userTeeQualification{caseId: caseId, seed: seedText, chaos: chaos == "1"}
 }
 
 // Whether the case cuts the broker at this one of its count checkpoints: in chaos mode at the seed's, else at none.
@@ -1660,7 +1672,7 @@ func (self *userTeeQualification) finish(t testing.TB, world *userTeeWorld) {
 		want = 1
 	}
 	if world.faults != want {
-		t.Fatalf("TEE-%d cut the broker %d times, wanted %d", self.number, world.faults, want)
+		t.Fatalf("%s cut the broker %d times, wanted %d", self.caseId, world.faults, want)
 	}
 	self.faults, self.completed = world.faults, true
 }
@@ -1671,8 +1683,8 @@ func (self *userTeeQualification) report(t *testing.T) {
 		return
 	}
 	if !self.completed {
-		t.Fatalf("TEE-%d did not complete its scheduled journey", self.number)
+		t.Fatalf("%s did not complete its scheduled journey", self.caseId)
 	}
-	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":"TEE-%d","leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`,
-		self.number, self.seed, self.chaos, self.faults)
+	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`,
+		self.caseId, self.seed, self.chaos, self.faults)
 }
