@@ -557,6 +557,12 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/network/team-settings", handlers.GetNetworkTeamSettings),
 		// §20.5's Becoming Team: the checkout that buys a team network its tier (QUOTA-M6-02)
 		router.NewRoute("POST", "/network/team-checkout", handlers.TeamCheckout),
+		// §20.9's Seats on GitHub's model (owner decision 929): the seats bought, held and waited for, and adding and
+		// removing them
+		router.NewRoute("GET", "/network/team-seats", handlers.GetNetworkTeamSeats),
+		router.NewRoute("POST", "/network/team-seat-quote", handlers.QuoteTeamSeats),
+		router.NewRoute("POST", "/network/team-seat-approve", handlers.ApproveTeamSeats),
+		router.NewRoute("POST", "/network/team-seat-remove", handlers.RemoveTeamSeats),
 		router.NewRoute("POST", "/network/idp", handlers.CreateNetworkIdp),
 		router.NewRoute("GET", "/auth/sso/callback", handlers.NetworkSsoCallback),
 		// §7.6's verified domains and the discovery that routes them (TEAM-M6-06)
