@@ -796,6 +796,8 @@ user stack default sidecare2e TestE2eUserOpen7Parked
 user stack default sidecare2e TestE2eUserOpen7Attached
 user stack default sidecare2e TestE2eUserOpen8
 user stack default sidecare2e TestE2eUserOpen8Attached
+user stack default sidecare2e TestE2eUserOpen9
+user stack default sidecare2e TestE2eUserOpen9Console
 user stack default sidecare2e TestE2eUserOpen10
 user stack default sidecare2e TestE2eUserOpen11
 user stack default sidecare2e TestE2eUserPar15StoreAway tags=sidecar_native_s5
