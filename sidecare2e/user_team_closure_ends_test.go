@@ -73,6 +73,11 @@ func TestE2eUserTeam9EnclavesEnd(t *testing.T) {
 		}
 		running := ben.mustLaunch(ctx, ben.newSpec("studio-builds"))
 		stopped := ben.mustLaunch(ctx, ben.newSpec("studio-archive"))
+		// a guest that has ended no longer says whose room it was
+		runningRoom, stoppedRoom := world.rooms.of(running.SidecarId), world.rooms.of(stopped.SidecarId)
+		if runningRoom == nil || stoppedRoom == nil {
+			t.Fatal("the provider holds no room of the Team's enclaves")
+		}
 		ben.change(ctx, stopped, false)
 		ben.awaitState(ctx, stopped.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
 		other := bea.mustLaunch(ctx, bea.newSpec("bea-builds"))
@@ -80,14 +85,18 @@ func TestE2eUserTeam9EnclavesEnd(t *testing.T) {
 
 		networkId := ben.networkId()
 		deleteUserTeam9ByApi(ctx, t, world.World, team)
-		for name, target := range map[string]sidecar.EnclaveLifecycleTarget{"running": running, "stopped": stopped} {
+		for _, ended := range []struct {
+			name   string
+			target sidecar.EnclaveLifecycleTarget
+			room   *enclaveRoom
+		}{{"running", running, runningRoom}, {"stopped", stopped, stoppedRoom}} {
+			name, room := ended.name, ended.room
 			userRecoveryWait(ctx, t, "the deleted Team's "+name+" enclave to be removed", func() (bool, error) {
-				record := world.record(ctx, networkId, target)
+				record := world.record(ctx, networkId, ended.target)
 				return record.State == protocol.EnclaveState_ENCLAVE_STATE_DELETED && record.VmGone && !record.RemovedTime.IsZero(), nil
 			})
-			room := world.rooms.of(target.SidecarId)
-			if room == nil || room.state() != "deleted" {
-				t.Fatalf("the provider still holds the deleted Team's %s enclave", name)
+			if state := room.state(); state != "deleted" {
+				t.Fatalf("the provider holds the room of the deleted Team's %s enclave as %s", name, state)
 			}
 			select {
 			case <-room.done:
