@@ -237,11 +237,21 @@ user stack store sidecare2e TestE2eUserMail7WrongPasswords tags=sidecar_native_s
 user stack hosted sidecare2e TestE2eUserMail7LargeMailbox tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail7LargeMailbox tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserRec4
-user stack store sidecare2e TestE2eUserHome6
+user stack store sidecare2e TestE2eUserHome5 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome5 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome6 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome6 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome6SignedHistoryRestore
 user stack hosted sidecare2e TestE2eUserWeb4
 user stack default sidecare2e TestE2eUserHelp1
 user stack hosted sidecare2e TestE2eUserStart6 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail8
+user stack hosted sidecare2e TestE2eUserMaildns18
+user stack hosted sidecare2e TestE2eUserMaildns19
+user stack hosted sidecare2e TestE2eUserMaildns20
+user stack hosted sidecare2e TestE2eUserMaildns21
+user stack hosted sidecare2e TestE2eUserMaildns22
+user stack hosted sidecare2e TestE2eUserMaildns23
 user stack hosted sidecare2e TestE2eUserLife1
 user stack hosted sidecare2e TestE2eUserLife3
 user stack node sidecare2e TestE2eUserSite2
@@ -676,6 +686,9 @@ user stack default sidecare2e TestE2eUserHstr7 TestE2eUserHstr7Later
 user stack default sidecare2e TestE2eUserHstr8
 user stack default sidecare2e TestE2eUserHstr9
 user stack default sidecare2e TestE2eUserHstr10 TestE2eUserHstr10Limits
+user stack default sidecare2e TestE2eUserAttach7
+user stack default sidecare2e TestE2eUserAttach8 TestE2eUserAttach8Waits
+user stack default sidecare2e TestE2eUserAttach9
 user stack default sidecare2e TestE2eUserAttach10
 user stack default sidecare2e TestE2eUserAttach11
 user stack default sidecare2e TestE2eUserAttach12
@@ -691,3 +704,12 @@ user stack default sidecare2e TestE2eUserScope6 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserScope6Uninstall tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserScope7
 user stack default sidecare2e TestE2eUserScope8
+user stack default sidecare2e TestE2eUserNotice9 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserNotice8
+user stack default sidecare2e TestE2eUserScrub15 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserScrub15Reasoning
+user stack default sidecare2e TestE2eUserScrub15Program
+user stack default sidecare2e TestE2eUserScrub16
+user stack default sidecare2e TestE2eUserScrub17
+user stack default sidecare2e TestE2eUserScrub18
+user stack default sidecare2e TestE2eUserScrub18Enclave
