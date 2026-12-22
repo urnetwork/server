@@ -345,6 +345,18 @@ func (self *programWorld) requirePaused(ctx context.Context, t testing.TB, parke
 	}
 }
 
+// The pause limit passes with nobody's decision, which ends the parked call unrun.
+func (self *programWorld) expirePause(ctx context.Context, t testing.TB, parked *sidecar.HarnessParkedCall) {
+	t.Helper()
+	self.calendar.expire(ctx, t, parked.Expires)
+	resumed := self.await(ctx, t, "the pause limit to end the parked call", func(event *sidecar.HarnessEvent) bool {
+		return event.Type == sidecar.HarnessEventCallResumed
+	})
+	if call := resumed.ParkedCall(); call == nil || call.Id != parked.Id || call.Outcome != sidecar.HarnessParkedExpired {
+		t.Fatalf("the pause limit ended the parked call as %+v; %s", call, self.standing())
+	}
+}
+
 // A page as the fetcher answers it, extracted by the product's own reader.
 func programPage(t testing.TB, url, title, text string, at time.Time) *sidecar.FetchedPage {
 	t.Helper()
