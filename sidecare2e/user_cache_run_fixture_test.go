@@ -151,6 +151,14 @@ func publishUserCacheListing(t testing.TB, ctx context.Context, world *directCom
 	world.awaitBroker(ctx)
 }
 
+// The Harness's daemon methods over the one network running hosts, so the daemon can tell the person's own act from a
+// harness's.
+func userCacheRunHarnessMethods(running *sidecar.Sidecar) []*sidecar.DaemonMethod {
+	return sidecar.HarnessDaemonMethods(func() []sidecar.DaemonNetwork {
+		return []sidecar.DaemonNetwork{{NetworkId: running.Identity().NetworkId, Sidecar: running}}
+	})
+}
+
 // One request as the seller's instance read it, and what it answered with.
 type userCacheCall struct {
 	RunId, AgentId sidecar.Id
@@ -608,12 +616,29 @@ func userCacheEventText(event *sidecar.HarnessEvent) string {
 	return userCacheClip(string(encoded))
 }
 
-// Requires the last of events to be a run that ended as asked, not on an error or a limit.
+// Requires the last of events to be a run that ended as asked, not on an error or a limit; else it names every tool
+// call that failed and what the run last sent.
 func userCacheRequireSettled(t testing.TB, name string, events []*sidecar.HarnessEvent) {
 	t.Helper()
 	stop := ""
-	if last := events[len(events)-1]; !last.Decode("stopReason", &stop) || stop != sidecar.HarnessStopEnded {
-		t.Fatalf("%s settled as %q: %s", name, stop, userCacheEventText(last))
+	if last := events[len(events)-1]; last.Decode("stopReason", &stop) && stop == sidecar.HarnessStopEnded {
+		return
+	}
+	lines := []string{}
+	for i, event := range events {
+		failed := false
+		if event.Type == sidecar.HarnessEventToolExecutionEnd && event.Decode("isError", &failed) && failed || len(events)-12 <= i {
+			lines = append(lines, userCacheEventText(event))
+		}
+	}
+	t.Fatalf("%s settled as %q:\n%s", name, stop, strings.Join(lines, "\n"))
+}
+
+// Waits until agent takes the next prompt: its run says it settled a moment before.
+func userCacheAwaitIdle(t testing.TB, ctx context.Context, agent sidecar.HarnessAgent) {
+	t.Helper()
+	if err := agent.WaitForIdle(ctx); err != nil {
+		t.Fatalf("%s stays at work after it settled: %v", agent.Name(), err)
 	}
 }
 
@@ -643,6 +668,7 @@ func userCachePrompt(t testing.TB, ctx context.Context, view *sdk.SidecarHarness
 	}
 	seen := events.until(t, ctx, sidecar.HarnessEventAgentSettled)
 	userCacheRequireSettled(t, agent.Name(), seen)
+	userCacheAwaitIdle(t, ctx, agent)
 	return seen
 }
 

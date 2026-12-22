@@ -542,6 +542,7 @@ func useUserPublicNetRoots(t testing.TB) {
 	if userPublicNetRoots.path == "" {
 		services := []computetest.FakeTlsService{
 			computetest.FakeTlsServiceWeb, computetest.FakeTlsServiceParallel, computetest.FakeTlsServiceCalendar,
+			computetest.FakeTlsServiceGitHost, computetest.FakeTlsServiceFileSite,
 		}
 		for _, issuer := range userToolServiceIssuers() {
 			services = append(services, computetest.FakeTlsServiceOauth(issuer))

@@ -1,6 +1,7 @@
-// The real monitor for a T3 test (INTEGRATION.md 10.8, item 15; OVR-8): its own loop, gate and Slack notifier over
-// chosen signals, reading the test's Postgres as a role that may only read (T3MonitorSource) and posting to a fake Slack
-// (sidecartest.FakeSlack).
+// What an operator watches, for a T3 test (INTEGRATION.md 10.8, item 15). OVR-8's is the real monitor: its own loop,
+// gate and Slack notifier over chosen signals, reading the test's Postgres as a role that may only read
+// (T3MonitorSource) and posting to a fake Slack (sidecartest.FakeSlack). OVR-7's is a dashboard's own expressions over
+// what the test scraped (T3Dashboard).
 package monitort3
 
 import (
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
@@ -27,6 +29,8 @@ var (
 	ErrT3MonitorSourceAdminUrl = errors.New("t3 monitor source: the administrator's URL must name a loopback address and a port no production tunnel has")
 	// A grant asked of a source that reads as the test's own user.
 	ErrT3MonitorSourceNoRole = errors.New("t3 monitor source: no role of its own")
+	// What a fault with neither an error nor a change of its own fails a query with.
+	ErrT3MonitorFault = errors.New("t3 monitor source: a planned fault")
 )
 
 // Names the administrator of the disposable Postgres the test itself runs on, as stmonitor's fixture reads it.
@@ -64,6 +68,41 @@ func t3MonitorAdminConfig(adminUrl string, database string) (*pgx.ConnConfig, er
 	return config, nil
 }
 
+type T3MonitorFaultArgs struct {
+	// Acts on the queries that hold this text, such as a signal's own tag; "" for all.
+	Part string
+	// How many queries it acts on, 0 for every one until Clear.
+	Count int
+	// Fails the query with it, unread, as a database the monitor cannot reach does.
+	Err error
+	// Gives the monitor these rows in place of those the database answered: a schema from before a migration, or an
+	// aggregate no database should give. Err goes before it.
+	Change func(rows []monitor.Row) []monitor.Row
+}
+
+// A planned fault, and how many queries it has acted on.
+type T3MonitorFault struct {
+	source *T3MonitorSource
+	args   T3MonitorFaultArgs
+
+	// Under the source's lock.
+	actedCount int
+	isCleared  bool
+}
+
+func (self *T3MonitorFault) ActedCount() int {
+	self.source.stateLock.Lock()
+	defer self.source.stateLock.Unlock()
+	return self.actedCount
+}
+
+// Ends the fault. Its count stays.
+func (self *T3MonitorFault) Clear() {
+	self.source.stateLock.Lock()
+	defer self.source.stateLock.Unlock()
+	self.isCleared = true
+}
+
 // The monitor's PostgreSQL over the test's database: each query in a read-only transaction, its rows as psql prints
 // them. Production's monitor reaches psql over ssh, which no test has.
 //
@@ -76,7 +115,7 @@ type T3MonitorSource struct {
 
 	stateLock sync.Mutex
 	queries   []string
-	outageErr error
+	faults    []*T3MonitorFault
 }
 
 var _ monitor.SignalSource = (*T3MonitorSource)(nil)
@@ -151,11 +190,30 @@ func (self *T3MonitorSource) SetReadable(ctx context.Context, table string, isRe
 	return self.administer(ctx, "REVOKE SELECT ON "+name+" FROM "+self.role)
 }
 
-// Fails every query with err, as a database the monitor cannot reach does, until it is called with nil.
-func (self *T3MonitorSource) SetOutage(err error) {
+// Plans a fault. The first planned of those that match a query acts on it.
+func (self *T3MonitorSource) AddFault(args T3MonitorFaultArgs) *T3MonitorFault {
+	if args.Err == nil && args.Change == nil {
+		args.Err = ErrT3MonitorFault
+	}
+	fault := &T3MonitorFault{source: self, args: args}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	self.outageErr = err
+	self.faults = append(self.faults, fault)
+	return fault
+}
+
+// Files query, and answers the fault that acts on it, nil for none.
+func (self *T3MonitorSource) take(query string) *T3MonitorFault {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.queries = append(self.queries, query)
+	for _, fault := range self.faults {
+		if !fault.isCleared && (fault.args.Count == 0 || fault.actedCount < fault.args.Count) && strings.Contains(query, fault.args.Part) {
+			fault.actedCount += 1
+			return fault
+		}
+	}
+	return nil
 }
 
 // Every query asked so far.
@@ -174,18 +232,16 @@ func (self *T3MonitorSource) Close(ctx context.Context) error {
 
 // monitor.SignalSource's.
 func (self *T3MonitorSource) PostgreSQL(ctx context.Context, query string) (rows []monitor.Row, returnErr error) {
-	outageErr := func() error {
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		self.queries = append(self.queries, query)
-		return self.outageErr
-	}()
-	if outageErr != nil {
-		return nil, outageErr
+	fault := self.take(query)
+	if fault != nil && fault.args.Err != nil {
+		return nil, fault.args.Err
 	}
 	server.Db(ctx, func(conn server.PgConn) {
 		rows, returnErr = self.read(ctx, conn, query)
 	}, server.OptNoRetry())
+	if fault != nil && returnErr == nil {
+		rows = fault.args.Change(rows)
+	}
 	return rows, returnErr
 }
 

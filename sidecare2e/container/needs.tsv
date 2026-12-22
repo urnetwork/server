@@ -1,7 +1,9 @@
 # What a test needs in the worker beyond its build tags: exact Go test, need, value, build tags (tab-separated).
 # host-table: build the test and `ur` with testdata/<value>/api_hosts_v1.json over Sidecar's, and add that table's hosts.
 # module-test: the case runs this package's tests through `go test`, from the binary built with these tags.
+# release-ur: the `ur` a test stamps into a release of its own, with testdata/<value>/api_hosts_v1.json; UR_E2E_RELEASE_UR.
 # test-binary: VARIABLE=package. The case runs that package's own test binary, built with these tags, by its path.
+# site: the case opens this web site, a folder beside the server checkout, in the worker's browser.
 # source: a Go file, as <repository>/<path>, that the case reads. Every other tracked file but Go code is there already.
 # variable: NAME=value, for a setting of the worker's own programs or stores.
 TestE2eUserStore3	host-table	store5
@@ -19,8 +21,24 @@ TestE2eUserPay2NativeRefundTerms	host-table	store5
 TestE2eUserPay3Laptop	host-table	store5
 TestE2eUserPay3NativeWallet	host-table	store5
 TestE2eUserPay4Laptop	host-table	store5
+TestE2eUserTier18	site	mmm/ur.io/react
+TestE2eUserTier20Page	site	mmm/ur.io/react
 TestE2eUserStart1	host-table	store5
 TestE2eUserStart2	host-table	store5
 TestE2eUserStore1	host-table	store5
 TestE2eUserFl4	host-table	store5
 TestE2eUserFl5	host-table	store5
+TestE2eUserInst1	host-table	store5
+TestE2eUserInst2	host-table	store5
+TestE2eUserInst3	host-table	store5
+TestE2eUserInst4	host-table	store5
+TestE2eUserInst5	host-table	store5
+TestE2eUserInst6	host-table	store5
+TestE2eUserInst1	release-ur	store5
+TestE2eUserInst4	release-ur	store5
+TestE2eUserInst14	host-table	store5
+TestE2eUserInst16	host-table	store5
+TestE2eUserInst18	host-table	store5
+TestE2eUserPar5HolderAway	host-table	store5
+TestE2eUserTier22Harness	host-table	store5
+TestE2eUserTier21StoreIndexer	host-table	store5
