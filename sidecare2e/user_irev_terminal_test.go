@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/urnetwork/sdk"
@@ -28,6 +29,23 @@ type userReviewTerminal struct {
 	view     *sdk.SidecarHarness
 	terminal *userGatewayCli
 	events   chan *sidecar.HarnessEvent
+
+	stateLock sync.Mutex
+	lines     []string
+}
+
+// Every event the app has shown.
+func (self *userReviewTerminal) shown() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return strings.Join(self.lines, "\n")
+}
+
+// Keeps one event the app showed.
+func (self *userReviewTerminal) show(line string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.lines = append(self.lines, line)
 }
 
 // The one private runtime directory the case's daemons keep their sockets
@@ -131,6 +149,7 @@ func newUserReviewTerminal(t testing.TB, ctx context.Context, directory, instanc
 			t.Errorf("the app's Harness event: %v", err)
 			return
 		}
+		self.show(line)
 		select {
 		case self.events <- event:
 		case <-ctx.Done():

@@ -381,11 +381,14 @@ user stack hosted sidecare2e TestE2eUserFl5
 user stack store sidecare2e TestE2eUserFl5 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserIrev1
 user stack default sidecare2e TestE2eUserIrev2
+user stack default sidecare2e TestE2eUserIrev2Pair
 user stack default sidecare2e TestE2eUserIrev3
 user stack default sidecare2e TestE2eUserIrev4
+user stack default sidecare2e TestE2eUserIrev4Sent
 user stack default sidecare2e TestE2eUserIrev4Left
 user stack default sidecare2e TestE2eUserIrev5
 user stack default sidecare2e TestE2eUserIrev6
+user stack default sidecare2e TestE2eUserIrev6Reviewed
 user stack default sidecare2e TestE2eUserTmpl16
 user stack default sidecare2e TestE2eUserTmpl17
 user stack default sidecare2e TestE2eUserTmpl18
