@@ -3,6 +3,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -65,15 +66,45 @@ func (self *userOffComputer) Session(ctx context.Context, t testing.TB, harness 
 	return report
 }
 
-// Dana's own record, as her phone reads what the computer writes of its sessions.
+// Dana's own record, as her phone reads what the computer writes of its sessions: the vault her yes to ur install made,
+// or, where no ur install has run in her network yet, one that her first device opens.
 func (self *userOffWorld) Record(ctx context.Context, t testing.TB, on *userOffComputer) *inst1World {
 	t.Helper()
-	vaultId, err := createWorldMemberVault(ctx, &WorldNetwork{T3Network: self.Network, Clients: []*sidecart3.T3Device{self.Owner}})
-	if err != nil {
-		t.Fatalf("open Dana's vault: %v", err)
+	vaultId, made := self.vault(ctx, t)
+	if !made {
+		var err error
+		if vaultId, err = createWorldMemberVault(ctx, &WorldNetwork{T3Network: self.Network, Clients: []*sidecart3.T3Device{self.Owner}}); err != nil {
+			t.Fatalf("open Dana's vault: %v", err)
+		}
 	}
 	return &inst1World{userVariantWorld: self.userVariantWorld, VaultId: vaultId, Settings: DefaultInst1Settings(),
 		Laptop: &inst1Laptop{userVariantNative: &userVariantNative{Name: on.Name, Binding: on.Binding}}}
+}
+
+// The vault Dana has by now, if she has one. A second one would take nothing: the member's vault is the earliest.
+func (self *userOffWorld) vault(ctx context.Context, t testing.TB) (sidecar.Id, bool) {
+	t.Helper()
+	client := self.Owner.Follower().Client()
+	if err := client.CatchUp(ctx); err != nil {
+		t.Fatalf("read the network's log to its head: %v", err)
+	}
+	acl, err := client.State().Acl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberId, vaultIds := self.Network.MemberId(), []sidecar.Id{}
+	for _, repoId := range acl.RepoIds() {
+		if repo := acl.Repo(repoId); repo.GetKind() == protocol.RepoKind_REPO_KIND_VAULT && bytes.Equal(repo.GetOwnerMemberId(), memberId.Bytes()) {
+			vaultIds = append(vaultIds, repoId)
+		}
+	}
+	if 1 < len(vaultIds) {
+		t.Fatalf("Dana has the vaults %s, where one device or another makes one", vaultIds)
+	}
+	if len(vaultIds) == 0 {
+		return sidecar.Id{}, false
+	}
+	return vaultIds[0], true
 }
 
 // A session with one prompt and one call of ur's that only reads.
