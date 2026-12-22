@@ -132,7 +132,8 @@ func publishUserReviewFamilies(t testing.TB, ctx context.Context, world *directC
 		version.Answer.Models = append(version.Answer.Models, &protocol.InferCatalogModel{
 			Provider: provider.Id, Model: row.Model, ProviderModelId: row.ProviderModelId,
 			Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE, Label: string(provider.Label),
-			Efforts: []string{"off"}, DefaultEffort: "off", ContextWindow: 65536, MaxOutput: 4096, Tools: true, Modalities: []string{"text"},
+			ServingCodeUnmeasured: provider.Label == sidecar.ComputeLabelAp,
+			Efforts:               []string{"off"}, DefaultEffort: "off", ContextWindow: 65536, MaxOutput: 4096, Tools: true, Modalities: []string{"text"},
 			InputNanoUsdPerMillion: 2_125_000_000, OutputNanoUsdPerMillion: 2_621_093_750,
 		})
 	}
