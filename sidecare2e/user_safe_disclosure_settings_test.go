@@ -86,7 +86,8 @@ func safetyDisclosureModule(t *testing.T) string {
 	return strings.TrimSpace(string(directory))
 }
 
-func readSafetySettingsDisclosureFixture(t *testing.T) []*sidecar.ComputePolicyDisclosure {
+// The authored text of every disclosure, as the next policy signs it.
+func readSafetyDisclosures(t *testing.T) []*sidecar.ComputePolicyDisclosure {
 	t.Helper()
 	path := filepath.Join(safetyDisclosureModule(t), "testdata", "disclosure", "disclosures.json")
 	data, err := os.ReadFile(path)
@@ -97,12 +98,19 @@ func readSafetySettingsDisclosureFixture(t *testing.T) []*sidecar.ComputePolicyD
 	if err := json.Unmarshal(data, &fixture); err != nil {
 		t.Fatalf("read the authored disclosure fixture: %v", err)
 	}
+	for _, entry := range fixture {
+		if entry == nil || entry.English() == nil {
+			t.Fatal("the authored disclosure fixture contains a null entry or one with no English text")
+		}
+	}
+	return fixture
+}
+
+func readSafetySettingsDisclosureFixture(t *testing.T) []*sidecar.ComputePolicyDisclosure {
+	t.Helper()
 	var disclosures []*sidecar.ComputePolicyDisclosure
 	var ids []string
-	for _, entry := range fixture {
-		if entry == nil {
-			t.Fatal("the authored disclosure fixture contains a null entry")
-		}
+	for _, entry := range readSafetyDisclosures(t) {
 		if strings.HasPrefix(entry.Id, "search:") {
 			continue
 		}
@@ -122,6 +130,7 @@ func readSafetySettingsDisclosureFixture(t *testing.T) []*sidecar.ComputePolicyD
 	if _, err := sidecar.ParseComputeDisclosureId("plan:google", sidecar.DefaultComputeDisclosureSettings()); err == nil {
 		wantIDs = append(wantIDs, "plan:google")
 	}
+	wantIDs = append(wantIDs, "import:enclave")
 	if !slices.Equal(ids, wantIDs) {
 		t.Fatalf("authored non-search disclosure IDs: got %v, want %v", ids, wantIDs)
 	}

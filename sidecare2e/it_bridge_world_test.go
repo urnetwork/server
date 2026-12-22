@@ -631,7 +631,12 @@ func (self *ItBridgeWorld) build(ctx context.Context) error {
 	if settings.CampusPrefix.IsValid() {
 		deviceCount += 1
 	}
-	network, err := self.world.AddNetwork(ctx, settings.NetworkName, deviceCount, nil)
+	addNetwork := self.world.AddNetwork
+	if self.world.settings.T3.NetworkStore == sidecart3.T3WorldStoreLocal {
+		// these devices hold no store of their own
+		addNetwork = self.world.AddNetworkBeforeMove
+	}
+	network, err := addNetwork(ctx, settings.NetworkName, deviceCount, nil)
 	if err != nil {
 		return fmt.Errorf("the network: %w", err)
 	}

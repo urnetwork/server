@@ -278,6 +278,7 @@ func runUserStart2HostedSdkApproval(t *testing.T, verifySignedJoin bool, qualifi
 		capture := world.T3().Net().Capture()
 		closing.Plant(capture, "new note", string(body))
 		closing.Screens().Showed("phone", "new note", string(body))
+		closing.Screens().Says("phone", "new note", string(body))
 		home := &caseNetwork{
 			network: network.T3Network, client: phoneConfig,
 			deviceNames: map[sidecar.Id]string{
@@ -296,6 +297,7 @@ func runUserStart2HostedSdkApproval(t *testing.T, verifySignedJoin bool, qualifi
 				_, err := savedRepo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: savedPath, Fresh: true}, &content)
 				return content.String(), err
 			})
+			closing.Screens().Says("laptop", "saved note", string(savedBody))
 			home.files = append(home.files, &caseRepoFile{repo: savedRepo, path: savedPath, versions: []*caseFileWrite{{"desktop", len(savedBody)}}})
 			home.statements = append(home.statements, "repo_create by laptop", "repo_grant by desktop")
 		}

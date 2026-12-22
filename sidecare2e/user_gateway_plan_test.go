@@ -1,23 +1,150 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// Gateway use of a plan requires the person's public authorization control.
+// GATE-4: a person's plan reaches another harness through the gateway only
+// where that person turned it on for that harness on that device. The two
+// companies are the review cases' issuers and APIs on private listeners.
 package sidecare2e
 
 import (
-	"reflect"
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
-	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// The gateway journey begins with the person's per-harness plan switch.
-func TestE2eUserGate4(t *testing.T) {
-	plans, available := reflect.TypeFor[*sdk.Sidecar]().MethodByName("Plans")
-	if !available || plans.Type.NumOut() == 0 {
-		t.Skip("gateway plan authorization requires the public Plans method on the Sidecar SDK")
+const (
+	userGatePlanModel  = "chatgpt-judge-off"
+	userGatePlanAnswer = "The plan's model read the fixture notes."
+)
+
+const userGatePlanWarning = "Codex will use your ChatGPT plan through URnetwork. OpenAI gives this login to one app, and may block your account for using it in another. URnetwork keeps a full, encrypted copy of these calls in your own vault."
+
+func awaitUserGateStall(t testing.TB, ctx context.Context, stall *computetest.ScriptedStall) {
+	t.Helper()
+	select {
+	case <-stall.Reached():
+	case <-ctx.Done():
+		t.Fatalf("wait for a call to reach its company: %v", ctx.Err())
 	}
-	if _, available := plans.Type.Out(0).MethodByName("SetGateway"); !available {
-		t.Skip("gateway plan authorization requires the public Plans.SetGateway method")
+}
+
+// Turns the switch at Dana's terminal, which shows text before its question.
+func confirmUserGatePlan(t testing.TB, desk *userGateDesk, state, question, text string) {
+	t.Helper()
+	command := desk.cli.command(desk.ctx, desk.cli.executable, "plan", "gateway", sidecar.PlanIdChatGpt, "--harness=codex", state)
+	output, err := answerUserCliPrompt(t, command, text, question, "y", nil)
+	if err != nil || !bytes.Contains(output, []byte("codex access to chatgpt is "+state+" on this device.")) {
+		t.Fatalf("ur plan gateway %s: %v: %s", state, err, output)
 	}
-	t.Fatal("GATE-4 needs a private plan fixture for the exposed gateway authorization interface")
+}
+
+// The phone sees which of the laptop's harnesses may use the plan, holds no switch of its own and is offered no plan.
+func checkUserGatePlanPhone(t testing.TB, desk *userGateDesk) {
+	t.Helper()
+	phone := desk.phone.device.Sidecar()
+	router := desk.attachRouter(desk.phone, nil)
+	catalog, err := router.Router.Catalog(desk.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range catalog.Entries() {
+		if entry.Kind == sidecar.InferCatalogKindPlan && entry.Unavailable == "" {
+			t.Fatalf("the phone is offered %s", entry.Name(entry.DefaultEffort))
+		}
+	}
+	request := &sidecar.InferRequest{Model: userGatePlanModel, Messages: []*sidecar.InferMessage{{
+		Role: sidecar.InferRoleUser, Parts: []*sidecar.InferPart{{Kind: sidecar.InferPartText, Text: "On the phone."}},
+	}}}
+	if err := router.Router.Check(desk.ctx, request); err == nil {
+		t.Fatal("the phone's call to the plan's model was accepted")
+	}
+	err = phone.SetPlanGateway(desk.ctx, sidecar.SidecarActConfirmed, &sidecar.DaemonPlanGatewayParams{
+		Plan: sidecar.PlanIdChatGpt, Harness: "codex", On: true, Warning: userGatePlanWarning,
+	})
+	if err == nil {
+		t.Fatal("the phone turned the plan on for a harness")
+	}
+}
+
+// The app shows the plan's reset time and which harness holds the switch.
+func checkUserGatePlanLimit(t testing.TB, desk *userGateDesk, reset time.Time) {
+	t.Helper()
+	answer, err := desk.app.Plans().List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var views []*sidecar.PlanView
+	if err := json.Unmarshal([]byte(answer), &views); err != nil {
+		t.Fatalf("read the app's plans: %v: %s", err, answer)
+	}
+	for _, view := range views {
+		if view.Id != sidecar.PlanIdChatGpt {
+			if len(view.Harnesses) != 0 {
+				t.Fatalf("the app shows %s on for %v", view.Id, view.Harnesses)
+			}
+			continue
+		}
+		if view.Limit == nil || view.Limit.ResetAtMs != reset.UnixMilli() || !slices.Equal(view.Harnesses, []string{"codex"}) {
+			t.Fatalf("the app shows the limited plan as %+v", view)
+		}
+		return
+	}
+	t.Fatalf("the app lists no ChatGPT plan: %s", answer)
+}
+
+// Sends one of a harness's requests with its token from the test's own process, as a program Dana pasted it into would.
+func sendUserGatePasted(t testing.TB, ctx context.Context, desk *userGateDesk, token string, order *userGateHarnessOrder) *userGateHarnessReply {
+	t.Helper()
+	process := &userGateHarnessProcess{name: "script", config: &userGateHarnessConfig{baseUrl: "http://" + desk.gatewayAddress()},
+		client: &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}}
+	sent := *order
+	sent.Token = token
+	reply := process.run(ctx, &sent)
+	if reply.Error != "" {
+		t.Fatalf("the pasted token's call: %s", reply.Error)
+	}
+	return reply
+}
+
+// The MCP server ur install wrote into Codex's own configuration, as Codex starts it.
+func readUserGateCodexMcp(t testing.TB, cli *userGatewayCli) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(cli.home, ".codex", "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, found := strings.Cut(string(data), "[mcp_servers.ur]\n")
+	if !found {
+		t.Fatalf("ur install codex wrote no MCP server: %s", data)
+	}
+	section, _, _ = strings.Cut(section, "\n[")
+	server := []string{""}
+	for _, line := range strings.Split(section, "\n") {
+		key, value, _ := strings.Cut(line, " = ")
+		switch key {
+		case "command":
+			server[0], err = strconv.Unquote(value)
+		case "args":
+			args := []string{}
+			err = json.Unmarshal([]byte(value), &args)
+			server = append(server, args...)
+		}
+		if err != nil {
+			t.Fatalf("read Codex's MCP server %s: %v", key, err)
+		}
+	}
+	if server[0] != cli.executable || len(server) < 2 {
+		t.Fatalf("Codex would start %q as ur's MCP server", server)
+	}
+	return server
 }

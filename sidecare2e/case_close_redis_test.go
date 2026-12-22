@@ -26,6 +26,10 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	}
 	covered("api-11", "Redis enrollment attempt histories",
 		`network_enroll\.\{(enroll_key_`+caseRedisId+`\}\.(global|address\.`+caseRedisHash+`)|address_`+caseRedisHash+`\}\.address)`)
+	covered("api-11", "{dpop_<client_id>} (proof jti)", `\{dpop_`+caseRedisId+`\}[A-Za-z0-9_-]+`)
+	covered("connect-1", "the Redis contract-hole projection (existing)",
+		`contract-hole:v2:\{(`+caseRedisId+`:`+caseRedisId+`\}:(count|members|closed|publication|oversized)|refresh\}:ready)`)
+	covered("connect-1", "the Redis contract_create_request record for retries", `contract_create_request:\{`+caseRedisId+`\}:`+caseRedisId)
 	covered("api-13", "Redis network_tier_versioned:<network_id>", `network_tier_versioned:`+caseRedisId)
 	covered("api-13", "the connected_sidecar sorted set", `\{sq_`+caseRedisId+`\}connected_sidecar`)
 	covered("api-13", "the verified flag", `\{sq_`+caseRedisId+`\}verified`)
@@ -45,7 +49,15 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	earlier("model/peer_model.go and model/provider_intent_model.go: a network's connected peers",
 		`\{np_`+caseRedisId+`\}(connected|connected_provider|connected_proxy|disconnected|eid|meta|(mr|mv|p):.*|pi|pi_exempt|pi_expire|pi_present)`)
 	earlier("session: a network's sessions and their revocations",
-		`\{ns_`+caseRedisId+`\}[a-z_]+|\{nsi_[0-9]{2}\}z?|\{ca_`+caseRedisId+`\}|jwt_network_id_[cu]_`+caseRedisId)
+		`\{ns_`+caseRedisId+`\}[a-z_]+|\{nsi_[0-9]{2}\}z?|\{ca_`+caseRedisId+`\}[hz]|\{rv_`+caseRedisId+`_[0-9]+\}|jwt_network_id_[cu]_`+caseRedisId)
+	earlier("model/client_close_model.go: a client removed, or asked to close its contracts", `\{`+caseRedisId+`\}c_(removed|close)`)
+	earlier("model/provider_liveness_lease.go: when each provider was last heard, and the processes that write it",
+		`\{provider_live(:[0-9]{2}|_writers:2)\}`)
+	earlier("model/clock_model.go: the bytes the whole platform has carried", `clock\.transfer_byte_count\.block_[0-9]+`)
+	earlier("model/network_create_source_limit.go: networks created from a source network, by its keyed hash, and from an ASN",
+		`\{ncsrc_(`+caseRedisHash+`|asn_[0-9]+)\}w[0-9]+_[0-9]+`)
+	earlier("model/auth_model_attempt.go: the sign-in attempts of an address and an account",
+		`auth_attempt\.\{[a-z]+_`+caseRedisHash+`\}\.[a-z]+`)
 	earlier("model/onboarding_event_model.go: a day's onboarding counts", `\{ocd_[^}]+\}[0-9]+`)
 	earlier("model/network_client_model.go and model/provider_appearance_model.go: a provider's modes, keys and appearances",
 		`\{pm_`+caseRedisId+`\}(hold|pms|rp|sk_[0-9]+)|\{pa_`+caseRedisId+`\}m`)
@@ -53,10 +65,14 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 		`\{connect_`+caseRedisHash+`\}(burst_[0-9]+|total_.+)|\{connect_control_limit_[^}]+\}`)
 	earlier("model/connect_move_load.go and its budget: the exchange's load", `\{connect_load\}.*|\{connect_move\}.*`)
 
-	families = append(families, &sidecartest.CaseRedisFamily{
-		Pattern: regexp.MustCompile(`^http_idempotency:\{` + caseRedisHash + `\}$`),
-		Open: "router/idempotency_store.go keeps an answer, sealed, under a peppered digest of its caller and key until " +
-			"the key expires; which api row takes the family",
-	})
+	open := func(question string, pattern string) {
+		families = append(families, &sidecartest.CaseRedisFamily{Pattern: regexp.MustCompile(`^` + pattern + `$`), Open: question})
+	}
+	open("router/idempotency_store.go keeps an answer, sealed, under a peppered digest of its caller and key until the key "+
+		"expires; which api row takes the family", `http_idempotency:\{`+caseRedisHash+`\}`)
+	open("model/auth_verify_code_limit.go counts the wrong codes of a sign-up, an address and a network, by id and hash; "+
+		"which api row takes the family", `auth_verify_code\.\{(code|network)_`+caseRedisId+`\}\.[a-z]+|auth_verify_code\.\{[a-z]+_`+caseRedisHash+`\}\.[a-z]+`)
+	open("model/auth_code_domain_limit.go counts the codes sent to a mail domain in a window, by half the domain's SHA-256; "+
+		"which api row takes the family", `\{acdom_[0-9a-f]{32}\}w[0-9]+_[0-9]+`)
 	return families
 }

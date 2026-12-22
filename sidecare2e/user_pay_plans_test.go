@@ -145,7 +145,7 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 	appSettings := computetest.DefaultFakeStoresSettings().AppStore
 	const planId = "supporter_monthly_26"
 	computePlanId := sidecar.ComputeStoreProductId(sidecar.ComputeTierMini)
-	sam, err := world.AddNetwork(ctx, "sam-plan", userPay6FreeDevices, nil)
+	sam, err := world.AddNetworkBeforeMove(ctx, "sam-plan", userPay6FreeDevices, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,9 +228,6 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 	if err != nil || len(devices) != 1 {
 		t.Fatalf("Pro did not admit a third device (%v)", err)
 	}
-	if err := sam.Admit(ctx, devices); err != nil {
-		t.Fatal(err)
-	}
 	requireUserPay6DeviceRefusal(ctx, t, sam, userPay6ProDevices)
 	if byteCount := requestUserPay6Contract(ctx, t, world.World, laptop, phone); byteCount != controller.MaxContractTransferByteCount {
 		t.Fatalf("Pro granted a contract of %d bytes, want %d", byteCount, controller.MaxContractTransferByteCount)
@@ -284,7 +281,7 @@ func checkUserPay6TwoMarkets(ctx context.Context, world *computeLedgerStripeFixt
 	defer cancel()
 	const name, subscriptionId, invoiceId = "omar-two-markets", "sub_fixture_pro", "in_fixture_pro_first"
 	const cents = 999
-	omar, err := world.AddNetwork(ctx, name, 1, nil)
+	omar, err := world.AddNetworkBeforeMove(ctx, name, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -825,7 +822,7 @@ func deliverUserPay6Invoice(ctx context.Context, world *computeLedgerStripeFixtu
 	t := world.t
 	t.Helper()
 	encoded, err := json.Marshal(map[string]any{
-		"id": eventId, "type": "invoice.paid", "created": created.Unix(), "data": map[string]any{"object": invoice},
+		"id": eventId, "object": "event", "type": "invoice.paid", "created": created.Unix(), "data": map[string]any{"object": invoice},
 	})
 	if err != nil {
 		t.Fatal(err)

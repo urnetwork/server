@@ -1,0 +1,984 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// The world MODEL-7 to MODEL-9 share: the two plan companies and the direct provider as stand-ins, each device with its
+// own way out to them, and the person who answers a company's page. Everything on URnetwork's side is the product's: the
+// enrolled devices, their sign-in, stored logins, renewal, router, exits' checks and record. Only the last hop is the
+// fixture's, since the companies here listen on this container alone. Each exit dials them from a loopback address no
+// other exit uses, so the address a company sees names the exit.
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"os/exec"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/creack/pty"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+const (
+	userPlanChatGptModel = "chatgpt-judge-off"
+	userPlanGrokModel    = "grok-judge-off"
+	userPlanHttpsPort    = 443
+)
+
+// One address a model call can leave by.
+type userPlanExit struct {
+	id      sidecar.Id
+	name    string
+	country string
+	source  netip.Addr
+
+	stateLock sync.Mutex
+	away      bool
+	conns     map[*userPlanExitConn]bool
+}
+
+// A connection an exit carries, ended with it.
+type userPlanExitConn struct {
+	net.Conn
+	exit *userPlanExit
+}
+
+// See net.Conn.
+func (self *userPlanExitConn) Close() error {
+	self.exit.stateLock.Lock()
+	delete(self.exit.conns, self)
+	self.exit.stateLock.Unlock()
+	return self.Conn.Close()
+}
+
+// Takes the exit off the network, with every connection it carries, or brings it back.
+func (self *userPlanExit) setAway(away bool) {
+	conns := func() []*userPlanExitConn {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.away = away
+		conns := []*userPlanExitConn{}
+		if away {
+			for conn := range self.conns {
+				conns = append(conns, conn)
+			}
+		}
+		return conns
+	}()
+	for _, conn := range conns {
+		conn.Close()
+	}
+}
+
+// Whether the exit is off the network.
+func (self *userPlanExit) isAway() bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.away
+}
+
+// A connection to target from the exit's own address.
+func (self *userPlanExit) dial(ctx context.Context, target netip.AddrPort) (net.Conn, error) {
+	if self.isAway() {
+		return nil, sidecar.ErrServiceEgressUnavailable
+	}
+	dialer := &net.Dialer{LocalAddr: net.TCPAddrFromAddrPort(netip.AddrPortFrom(self.source, 0))}
+	raw, err := dialer.DialContext(ctx, "tcp", target.String())
+	if err != nil {
+		return nil, err
+	}
+	conn := &userPlanExitConn{Conn: raw, exit: self}
+	if !func() bool {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		if !self.away {
+			self.conns[conn] = true
+		}
+		return !self.away
+	}() {
+		raw.Close()
+		return nil, sidecar.ErrServiceEgressUnavailable
+	}
+	return conn, nil
+}
+
+// One device's ways out: its own address, URnetwork's providers and the network's exits by their config selector.
+type userPlanLeaf struct {
+	hosts  map[string]netip.AddrPort
+	device *userPlanExit
+	// The network offers these in turn to a call that pins none.
+	providers []*userPlanExit
+	exits     map[string]*userPlanExit
+
+	stateLock sync.Mutex
+	turn      int
+}
+
+// See sidecar.ServiceEgressDialer.
+func (self *userPlanLeaf) Session(_ context.Context, args *sidecar.ServiceEgressDialArgs) (sidecar.ServiceEgressDialSession, error) {
+	var exit *userPlanExit
+	switch args.Egress {
+	case sidecar.AclComputeEgressDirect:
+		exit = self.device
+	case sidecar.AclComputeEgressExits:
+		exit = func() *userPlanExit {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			return self.exits[args.Exit]
+		}()
+	case sidecar.AclComputeEgressAuto:
+		first := func() int {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.turn++
+			return self.turn
+		}()
+		for i := range self.providers {
+			provider := self.providers[(first+i)%len(self.providers)]
+			if provider.isAway() || slices.Contains(args.Exclude, provider.id) || (args.ClientId != nil && *args.ClientId != provider.id) ||
+				(args.RequiredCountry != "" && !strings.EqualFold(args.RequiredCountry, provider.country)) {
+				continue
+			}
+			exit = provider
+			break
+		}
+		if exit == nil && args.ClientId != nil {
+			return nil, sidecar.ErrServiceEgressExitGone
+		}
+	}
+	if exit == nil || exit.isAway() {
+		return nil, sidecar.ErrServiceEgressUnavailable
+	}
+	return &userPlanWindow{leaf: self, exit: exit, auto: args.Egress == sidecar.AclComputeEgressAuto}, nil
+}
+
+// One window onto an exit.
+type userPlanWindow struct {
+	leaf *userPlanLeaf
+	exit *userPlanExit
+	auto bool
+}
+
+// See sidecar.ServiceEgressDialSession.
+func (self *userPlanWindow) Exit() (sidecar.Id, string) {
+	if !self.auto {
+		return sidecar.Id{}, ""
+	}
+	return self.exit.id, self.exit.country
+}
+
+// A documentation address for each host the fixture serves, and for no other name.
+func (self *userPlanWindow) Resolve(_ context.Context, host string) ([]netip.Addr, error) {
+	if _, served := self.leaf.hosts[host]; !served || self.exit.isAway() {
+		return nil, sidecar.ErrServiceEgressUnavailable
+	}
+	return []netip.Addr{netip.AddrFrom4([4]byte{192, 0, 2, 45})}, nil
+}
+
+// See sidecar.ServiceEgressDialSession.
+func (self *userPlanWindow) DialPinned(ctx context.Context, host string, port uint16, addrs []netip.Addr) (net.Conn, error) {
+	want, err := self.Resolve(ctx, host)
+	if err != nil || port != userPlanHttpsPort || !slices.Equal(addrs, want) {
+		return nil, sidecar.ErrServiceEgressUnavailable
+	}
+	return self.exit.dial(ctx, self.leaf.hosts[host])
+}
+
+// See sidecar.ServiceEgressDialSession.
+func (self *userPlanWindow) Close() error { return nil }
+
+// The companies, the provider and what every device needs to reach them.
+type userPlanWorld struct {
+	*directComputeWorld
+	companies *userReviewCompanies
+	hosts     map[string]netip.AddrPort
+	providers []*userPlanExit
+	devices   []*userPlanDevice
+	exits     int
+	store     userPlanStore
+}
+
+// Where the people of a case keep their content, which a case takes away once.
+type userPlanStore interface {
+	stop(t testing.TB)
+	start(t testing.TB, ctx context.Context)
+	// What a device's read answers while it is away.
+	requireAway(t testing.TB, err error)
+}
+
+// The hosted store: api's evs block.
+type userPlanHostedStore struct{ world *World }
+
+// See userPlanStore.
+func (self *userPlanHostedStore) stop(t testing.TB) {
+	t.Helper()
+	if self.world.Block(WorldBlockEvs).RunCount() != 1 {
+		t.Fatal("storage was away before this case's own outage")
+	}
+	if err := self.world.Stop(WorldBlockEvs); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// See userPlanStore.
+func (self *userPlanHostedStore) start(t testing.TB, ctx context.Context) {
+	t.Helper()
+	if err := self.world.Start(WorldBlockEvs); err != nil {
+		t.Fatal(err)
+	}
+	if self.world.Block(WorldBlockEvs).RunCount() != 2 {
+		t.Fatal("storage did not come back once")
+	}
+}
+
+// See userPlanStore.
+func (self *userPlanHostedStore) requireAway(t testing.TB, err error) {
+	t.Helper()
+	if refusal, ok := sidecar.EvsErrorOf(err); !ok || refusal.Status != http.StatusServiceUnavailable || !refusal.RefusesNothing() {
+		t.Fatalf("a read with storage away: %v", err)
+	}
+}
+
+// Signs both plans on and finds where each stand-in listens.
+func newUserPlanWorld(t testing.TB, ctx context.Context, world *directComputeWorld) *userPlanWorld {
+	t.Helper()
+	companies := newUserReviewCompanies(t, world)
+	companies.install(t, world, false)
+	self := &userPlanWorld{directComputeWorld: world, companies: companies, hosts: map[string]netip.AddrPort{}, store: &userPlanHostedStore{world: world.World}}
+	listener := func(host string, dial func(context.Context, string, string) (net.Conn, error)) {
+		t.Helper()
+		conn, err := dial(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(userPlanHttpsPort)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if self.hosts[host], err = netip.ParseAddrPort(conn.RemoteAddr().String()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{sidecar.PlanIdChatGpt, sidecar.PlanIdGrok} {
+		listener("auth."+id+".plan.example", companies.browser.DialContext)
+		listener("api."+id+".plan.example", companies.browser.DialContext)
+	}
+	listener(world.provider.Host(), world.provider.DialContext)
+	for _, country := range []string{"us", "ca", "ca", "us"} {
+		self.providers = append(self.providers, self.newExit(country+"-provider", country))
+	}
+	return self
+}
+
+// An exit with a source address of its own.
+func (self *userPlanWorld) newExit(name, country string) *userPlanExit {
+	self.exits++
+	return &userPlanExit{id: sidecar.NewId(), name: name, country: country, conns: map[*userPlanExitConn]bool{},
+		source: netip.AddrFrom4([4]byte{127, 0, 71, byte(self.exits)})}
+}
+
+// Every device of these cases runs a build whose host turned plan sign-in on (QD-1772 leaves it off by default). A
+// device asks for its copy of a new login at one sync, and a device that holds it answers at one of its own: five
+// minutes apart by default, seconds here.
+func (self *userPlanWorld) configure(name string, settings *sidecar.SidecarSettings) {
+	self.configureDirectDevice(name, settings)
+	settings.Plan.SignInOn = true
+	settings.Oauth.Seal.SyncInterval = 2 * time.Second
+}
+
+// One enrolled device with its own address and its own verified policy.
+type userPlanDevice struct {
+	// nil where the device is an app the SDK opened
+	T3Device *sidecart3.T3Device
+	Name     string
+	core     *sidecar.Sidecar
+	world    *userPlanWorld
+	infer    *sidecar.EnrolledDirectInferTest
+	policy   *computetest.FakePolicyDevice
+	leaf     *userPlanLeaf
+}
+
+// The device's core.
+func (self *userPlanDevice) Sidecar() *sidecar.Sidecar {
+	return self.core
+}
+
+// A device of the fixture's network, ready to call.
+func (self *userPlanWorld) install(t testing.TB, ctx context.Context, device *sidecart3.T3Device, local sidecar.InferLocalEngine) *userPlanDevice {
+	t.Helper()
+	self.awaitCaller(ctx, device)
+	installed := self.installCore(t, ctx, device.Name, device.Sidecar(), local)
+	installed.T3Device = device
+	return installed
+}
+
+// Installs the product's router, plan path and exits on core. Its last hop, and that hop's roots, are the fixture's.
+func (self *userPlanWorld) installCore(t testing.TB, ctx context.Context, name string, core *sidecar.Sidecar, local sidecar.InferLocalEngine) *userPlanDevice {
+	t.Helper()
+	policy, err := self.fakePolicy.NewDevice(&computetest.FakePolicyDeviceArgs{Release: self.policy, Sources: []sidecar.ComputePolicySource{self.tickets}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.Fetcher.Fetch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	infer, err := sidecar.NewEnrolledDirectInferForTest(&sidecar.EnrolledDirectInferTestArgs{
+		Device: core, Policy: policy.Gate, PolicyStore: policy.Store, BrokerHttp: self.apiClient(),
+		ProviderRoots: self.provider.RootCAs(), Marks: directFixtureMarks{device: core},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := infer.InstallOnDevice(); err != nil {
+		t.Fatal(err)
+	}
+	leaf := &userPlanLeaf{hosts: self.hosts, device: self.newExit(name, ""), providers: self.providers, exits: map[string]*userPlanExit{}}
+	if err := core.InstallServiceEgressDialerForTest(leaf, self.companies.browser.RootCAs()); err != nil {
+		t.Fatal(err)
+	}
+	if local != nil {
+		if err := core.SetInferLocalEngine(local); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installed := &userPlanDevice{Name: name, core: core, world: self, infer: infer, policy: policy, leaf: leaf}
+	self.devices = append(self.devices, installed)
+	return installed
+}
+
+// A person with their devices and vault.
+type userPlanPerson struct {
+	member  *WorldTeamMember
+	vault   sidecar.Id
+	devices []*userPlanDevice
+}
+
+// A team with its Owner, whose people enroll their own devices.
+func (self *userPlanWorld) newTeam(t testing.TB, ctx context.Context, name string) *WorldTeam {
+	t.Helper()
+	settings := DefaultWorldTeamSettings()
+	settings.Name, settings.OwnerDeviceCount, settings.Tags = name, 1, nil
+	settings.SidecarLimits["config_bases_per_min"] = 6000
+	settings.OwnerDeviceSettings = self.configure
+	team, err := self.AddTeamNetwork(ctx, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.ledger.allowNetwork(sidecar.Id(team.NetworkId))
+	return team
+}
+
+// Invites and admits a member with count devices, whose vault every device reads.
+func (self *userPlanWorld) enroll(t testing.TB, ctx context.Context, team *WorldTeam, name string, count int, local sidecar.InferLocalEngine) *userPlanPerson {
+	t.Helper()
+	owner := team.Owner.Devices()[0]
+	person, err := self.NewPerson(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite, err := team.Invite(ctx, team.Owner, owner, person.Email, bridge.MemberRole_MEMBER_ROLE_MEMBER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, err := team.Accept(ctx, person, invite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := team.AdmitMember(ctx, owner, member); err != nil {
+		t.Fatal(err)
+	}
+	devices, err := team.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Name: name, Count: count, Root: member.Root, MemberId: member.MemberId, Settings: self.configure})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := team.AdmitMemberDevices(ctx, member, invite, devices); err != nil {
+		t.Fatal(err)
+	}
+	return self.settle(t, ctx, &userPlanPerson{member: member}, devices, local)
+}
+
+// A person alone on their own network, with count devices.
+func (self *userPlanWorld) enrollAlone(t testing.TB, ctx context.Context, name string, count int, local sidecar.InferLocalEngine) *userPlanPerson {
+	t.Helper()
+	account, err := self.T3().AddNetwork(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := self.VerifyNetwork(ctx, &WorldNetwork{T3Network: account}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	network, err := self.addNetworkDevices(ctx, account, count, self.configure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.ledger.allowNetwork(network.Owner().Sidecar().Identity().NetworkId)
+	return self.settle(t, ctx, &userPlanPerson{}, network.Clients, local)
+}
+
+// Opens the person's vault and record on each of their devices.
+func (self *userPlanWorld) settle(t testing.TB, ctx context.Context, person *userPlanPerson, devices []*sidecart3.T3Device, local sidecar.InferLocalEngine) *userPlanPerson {
+	t.Helper()
+	self.awaitApiProjection(ctx, devices[len(devices)-1])
+	for i, device := range devices {
+		evs, err := device.EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			vault, err := evs.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &device.MemberId, Confirmed: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			person.vault = vault.RepoId()
+		}
+		if _, err := worldKeysAwaitGeneration(ctx, device, person.vault, 1, defaultWorldKeysSettings()); err != nil {
+			t.Fatal(err)
+		}
+		record, err := device.Sidecar().Record()
+		if err == nil {
+			err = record.BindMemberReplica(device.Follower().Client(), evs)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		person.devices = append(person.devices, self.install(t, ctx, device, local))
+	}
+	return person
+}
+
+// What a person's screens and terminal reach on one device.
+func userPlanMethods(ctx context.Context) []*sidecar.DaemonMethod {
+	return slices.Concat(sidecar.DaemonPlanMethods(), sidecar.DaemonComputeDisclosureMethods(nil), sidecar.DaemonComputeMethods(nil))
+}
+
+// The device's terminal: the released ur over its own daemon.
+func (self *userPlanDevice) terminal(t testing.TB, ctx context.Context, executable string) *userGatewayCli {
+	t.Helper()
+	return newUserModelPolicyCli(t, ctx, executable, self.Sidecar(), userPlanMethods(ctx)...)
+}
+
+// The device's app: the SDK over its own daemon.
+func (self *userPlanDevice) app(t testing.TB, ctx context.Context) *sdk.Sidecar {
+	t.Helper()
+	return net6SdkApp(t, ctx, self.Sidecar(), slices.Concat(userPlanMethods(ctx),
+		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.HarnessDaemonMethods()))
+}
+
+// Signs a changed policy and has every device verify it, as a publish does.
+func (self *userPlanWorld) publishPlans(t testing.TB, ctx context.Context, change func(line map[string]any)) {
+	t.Helper()
+	policy := *self.policy.Policy
+	policy.Version++
+	lines := []map[string]any{}
+	if err := json.Unmarshal(policy.Plans, &lines); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range lines {
+		change(line)
+	}
+	raw, err := json.Marshal(lines)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.Plans = raw
+	signed, err := self.fakePolicy.Sign(&policy, computetest.FakePolicySignerPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.policy = signed
+	self.tickets.Publish(signed)
+	for _, device := range self.devices {
+		if err := device.policy.Fetcher.Fetch(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Runs act with the companies' clocks past the life of every access token they issued, then sets them right again.
+func (self *userPlanWorld) lapsed(act func()) {
+	const life = 7 * time.Hour
+	self.clock.Advance(life)
+	defer self.clock.Advance(-life)
+	act()
+}
+
+// The person in front of an app's sign-in sheet.
+type userPlanHost struct {
+	open func(page *sidecar.PlanPresentation) (string, error)
+}
+
+// See sdk.SidecarConnectHost.
+func (self *userPlanHost) Open(requestJson string) (string, error) {
+	page := &sidecar.PlanPresentation{}
+	if err := json.Unmarshal([]byte(requestJson), page); err != nil {
+		return "", err
+	}
+	return self.open(page)
+}
+
+// See sdk.SidecarConnectHost.
+func (self *userPlanHost) Authorize(string) (string, error) {
+	return "", errors.New("no Android account sheet belongs to a plan")
+}
+
+// Answers ChatGPT's page as person at the browser, which hands its answer to the waiting device's own loopback address.
+func (self *userPlanWorld) approveBrowser(ctx context.Context, page, person string) error {
+	redirect, err := self.companies.browser.SignIn(ctx, page, &computetest.FakeOauthConsent{User: person})
+	if err != nil {
+		return err
+	}
+	_, err = self.companies.browser.Oauth().Deliver(ctx, redirect)
+	return err
+}
+
+// Types code on xAI's page as person and answers it.
+func (self *userPlanWorld) answerCode(ctx context.Context, page, code, person, decision string) error {
+	client := self.companies.code.HttpClient()
+	defer client.CloseIdleConnections()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, page, strings.NewReader(url.Values{
+		"user_code": {code}, "person": {person}, "decision": {decision}}.Encode()))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response, err := client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("the page answered %d", response.StatusCode)
+	}
+	return nil
+}
+
+// One thing a person does at the terminal once its prompt shows.
+type userPlanStep struct {
+	prompt string
+	// What the person does first, given everything printed since the last step.
+	act func(shown string)
+	// What they type. Empty for a step that types nothing.
+	answer string
+}
+
+// Runs ur at a terminal and takes each step in turn. The transcript is what the person saw.
+func (self *userGatewayCli) planConverse(t testing.TB, ctx context.Context, steps []userPlanStep, args ...string) (string, error) {
+	t.Helper()
+	cmd := self.command(ctx, self.executable, args...)
+	terminal, err := pty.Start(cmd)
+	if err != nil {
+		t.Fatalf("open a terminal for ur %v: %v", args, err)
+	}
+	defer terminal.Close()
+	defer func() {
+		if cmd.ProcessState == nil {
+			cmd.Process.Kill()
+			cmd.Wait()
+		}
+	}()
+	var transcript bytes.Buffer
+	taken, from := 0, 0
+	buffer := make([]byte, 4096)
+	for {
+		n, readErr := terminal.Read(buffer)
+		transcript.Write(bytes.ReplaceAll(buffer[:n], []byte("\r"), nil))
+		for taken < len(steps) {
+			step := steps[taken]
+			at := strings.Index(transcript.String()[from:], step.prompt)
+			if at < 0 {
+				break
+			}
+			shown := transcript.String()[from : from+at+len(step.prompt)]
+			from += at + len(step.prompt)
+			taken++
+			if step.act != nil {
+				step.act(shown)
+			}
+			if step.answer != "" {
+				if _, err := io.WriteString(terminal, step.answer+"\n"); err != nil {
+					t.Fatalf("answer ur %v: %v", args, err)
+				}
+			}
+		}
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) && !errors.Is(readErr, syscall.EIO) {
+				t.Fatalf("read ur %v: %v", args, readErr)
+			}
+			break
+		}
+	}
+	err = cmd.Wait()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		t.Fatalf("wait for ur %v: %v", args, err)
+	}
+	if taken != len(steps) {
+		t.Fatalf("ur %v ended (%v) before %q:\n%s", args, err, steps[taken].prompt, transcript.String())
+	}
+	return transcript.String(), err
+}
+
+// Runs ur with no terminal and answers what it printed.
+func (self *userGatewayCli) planRun(t testing.TB, ctx context.Context, args ...string) string {
+	t.Helper()
+	output, err := runUserCliWithoutTty(self.command(ctx, self.executable, args...))
+	if err != nil {
+		t.Fatalf("ur %v: %v\n%s", args, err, output)
+	}
+	return string(output)
+}
+
+var (
+	userPlanPagePattern = regexp.MustCompile(`Sign in at (https://\S+)`)
+	userPlanCodePattern = regexp.MustCompile(`Enter code (\S+)`)
+)
+
+// Reads one printed value.
+func userPlanShown(t testing.TB, pattern *regexp.Regexp, shown string) string {
+	t.Helper()
+	match := pattern.FindStringSubmatch(shown)
+	if match == nil {
+		t.Fatalf("the terminal did not print %s:\n%s", pattern, shown)
+	}
+	return match[1]
+}
+
+// The person's logins as ur plan ls lists them.
+func (self *userGatewayCli) planList(t testing.TB, ctx context.Context) []*sidecar.PlanView {
+	t.Helper()
+	views := []*sidecar.PlanView{}
+	output := self.planRun(t, ctx, "plan", "ls", "--json")
+	if err := json.Unmarshal([]byte(output), &views); err != nil {
+		t.Fatalf("ur plan ls: %v\n%s", err, output)
+	}
+	return views
+}
+
+// The person's logins as their app lists them.
+func userPlanViews(t testing.TB, app *sdk.Sidecar) []*sidecar.PlanView {
+	t.Helper()
+	raw, err := app.Plans().List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	views := []*sidecar.PlanView{}
+	if err := json.Unmarshal([]byte(raw), &views); err != nil {
+		t.Fatal(err)
+	}
+	return views
+}
+
+// Waits until each device holds one login of planId in state, with a copy it can open.
+func awaitUserPlan(t testing.TB, ctx context.Context, planId string, state sidecar.ConnectionState, devices ...*userPlanDevice) {
+	t.Helper()
+	for _, device := range devices {
+		last := "no login"
+		userRecoveryWait(ctx, t, device.Name+"'s "+string(state)+" "+planId+" login", func() (bool, error) {
+			views, err := device.Sidecar().PlanViews(ctx)
+			if err != nil {
+				return false, err
+			}
+			for _, view := range views {
+				if view.Id == planId {
+					last = string(view.State) + " " + view.Waiting
+					if view.State == state && view.Waiting == "" {
+						return true, nil
+					}
+				}
+			}
+			return false, errors.New(last)
+		})
+	}
+}
+
+// A person's question on a device's router, as an app's chat sends it.
+func (self *userPlanDevice) ask(ctx context.Context, model, text string) (string, error) {
+	router, err := self.Sidecar().InferRouter()
+	if err != nil {
+		return "", err
+	}
+	events, err := router.Infer(ctx, &sidecar.InferRequest{Model: model, Messages: []*sidecar.InferMessage{{
+		Role: sidecar.InferRoleUser, Parts: []*sidecar.InferPart{{Kind: sidecar.InferPartText, Text: text}},
+	}}})
+	if err != nil {
+		return "", err
+	}
+	var answer strings.Builder
+	for event := range events {
+		switch event.Kind {
+		case sidecar.InferEventText:
+			answer.WriteString(event.Text)
+		case sidecar.InferEventError:
+			return answer.String(), event.Error
+		}
+	}
+	return answer.String(), nil
+}
+
+// The model calls in the person's record, oldest first, as another of their devices reads them.
+func (self *userPlanDevice) modelCalls(t testing.TB, ctx context.Context, vault sidecar.Id) []*protocol.ModelCallBody {
+	t.Helper()
+	record, err := self.Sidecar().Record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := record.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reader := record.Reader()
+	if err := reader.Sync(ctx, vault); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.FetchBodies(ctx, vault, nil); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := reader.EntriesOfKinds(vault, 0, sidecar.RecordKindModelCall)
+	calls := []*protocol.ModelCallBody{}
+	for _, entry := range entries {
+		body := &protocol.ModelCallBody{}
+		if err := proto.Unmarshal(entry.Body, body); err != nil {
+			t.Fatal(err)
+		}
+		calls = append(calls, body)
+	}
+	return calls
+}
+
+// The Responses requests a company took, with no other operation among them.
+func userPlanCalls(t testing.TB, api *computetest.FakePlanApi) []computetest.FakePlanRequest {
+	t.Helper()
+	calls := []computetest.FakePlanRequest{}
+	for _, request := range api.Requests() {
+		if request.Method == http.MethodGet && request.Path == "/v1/models" {
+			continue
+		}
+		if request.Method != http.MethodPost || request.Path != "/v1/responses" || request.BodyTruncated {
+			t.Fatalf("an unexpected request at the company: %s %s", request.Method, request.Path)
+		}
+		calls = append(calls, request)
+	}
+	return calls
+}
+
+// Every credential either company issued or was shown.
+func (self *userPlanWorld) tokens() [][]byte {
+	seen := map[string]bool{}
+	tokens := [][]byte{}
+	for _, issuer := range []*computetest.FakePlanIssuer{self.companies.browser, self.companies.code} {
+		held := []string{}
+		for _, presented := range issuer.Oauth().Presentations() {
+			held = append(held, presented.Token)
+		}
+		for _, grant := range issuer.Oauth().Grants() {
+			held = append(held, grant.RefreshToken)
+		}
+		for _, token := range held {
+			if token != "" && !seen[token] {
+				seen[token] = true
+				tokens = append(tokens, []byte(token))
+			}
+		}
+	}
+	return tokens
+}
+
+// No credential of either company is in a store, a block's log or a device's log, nor in extra.
+func (self *userPlanWorld) checkTokens(t testing.TB, extra map[string][]byte) {
+	t.Helper()
+	tokens := self.tokens()
+	if len(tokens) < 2 {
+		t.Fatalf("the scan has %d credentials to look for", len(tokens))
+	}
+	stores, err := sidecart3.CaptureStores(self.T3().Net(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := self.T3().Net().Capture()
+	for _, token := range tokens {
+		capture.AddSecret("plan token", token)
+		self.serviceLog.AddSecret("plan token", token)
+	}
+	for _, device := range self.devices {
+		capture.Add(sidecartest.PrivacyClassLog, "the log of "+device.Name, []byte(strings.Join(self.SidecarLogLines(device.Name), "\n")))
+	}
+	for name, body := range extra {
+		capture.Add(sidecartest.PrivacyClassLog, name, body)
+	}
+	for _, view := range []*sidecartest.PrivacyCapture{capture, self.serviceLog} {
+		for _, finding := range view.Scan() {
+			if !userRecordApprovalMxFleetKey(finding) {
+				t.Errorf("a plan credential or secret is in %s (%s) as %s", finding.Source, finding.Class, finding.Form)
+			}
+		}
+	}
+	if objects, keys, rows := stores.Counts(); objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
+		t.Fatalf("the scan read %d objects, %d Redis keys and %d rows: %v", objects, keys, rows, stores.Errors())
+	}
+}
+
+// Nothing a company received names the person's network, its members or its devices.
+func (self *userPlanWorld) checkUnnamed(t testing.TB) {
+	t.Helper()
+	names := map[string][]byte{}
+	for _, device := range self.devices {
+		identity := device.Sidecar().Identity()
+		if identity == nil {
+			continue
+		}
+		names[device.Name] = []byte(device.Name)
+		ids := map[string]sidecar.Id{"device": identity.SidecarId, "network": identity.NetworkId}
+		if device.T3Device != nil {
+			ids["member"] = device.T3Device.MemberId
+		}
+		for kind, id := range ids {
+			if id == (sidecar.Id{}) {
+				continue
+			}
+			names[device.Name+"'s "+kind+" id"] = []byte(id.String())
+			names[device.Name+"'s "+kind+" id in hex"] = []byte(hex.EncodeToString(id.Bytes()))
+			names[device.Name+"'s "+kind+" id in base64"] = []byte(base64.RawURLEncoding.EncodeToString(id.Bytes()))
+		}
+	}
+	requests := slices.Concat(self.companies.browser.Requests(), self.companies.code.Requests(), self.companies.chat.Requests(), self.companies.grok.Requests())
+	if len(requests) == 0 {
+		t.Fatal("no company was asked anything")
+	}
+	for _, request := range requests {
+		var sent bytes.Buffer
+		fmt.Fprintf(&sent, "%s %s?%s\n", request.Method, request.Path, request.RawQuery)
+		request.Header.Write(&sent)
+		sent.Write(request.Body)
+		for name, value := range names {
+			if bytes.Contains(bytes.ToLower(sent.Bytes()), bytes.ToLower(value)) {
+				t.Errorf("%s %s%s told the company %s", request.Method, request.Host, request.Path, name)
+			}
+		}
+	}
+}
+
+// A scheduled run of one of these cases: its variant, seed and, under chaos, the storage outage its seed places.
+type userPlanQualification struct {
+	name        string
+	variant     string
+	seed        string
+	chaos       bool
+	checkpoint  int
+	checkpoints int
+	faults      int
+	completed   bool
+}
+
+// Reads the runner's settings, and answers nil for a plain test run.
+func readUserPlanQualification(t *testing.T, name string, checkpoints int, variants ...string) *userPlanQualification {
+	t.Helper()
+	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
+	variant, variantSet := os.LookupEnv("SIDECAR_E2E_VARIANT")
+	chaos, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
+	if !legSet && !variantSet && !chaosSet {
+		return nil
+	}
+	seedText := os.Getenv(worldBurstSeedEnv)
+	seed, err := strconv.ParseUint(seedText, 10, 64)
+	if leg != "stack" || !slices.Contains(variants, variant) || (chaos != "0" && chaos != "1") || err != nil || strconv.FormatUint(seed, 10) != seedText {
+		t.Fatalf("%s runs on the stack as one of %v, with an explicit chaos mode and a canonical decimal seed", name, variants)
+	}
+	run := &userPlanQualification{name: name, variant: variant, seed: seedText, chaos: chaos == "1", checkpoints: checkpoints, checkpoint: int(seed % uint64(checkpoints))}
+	t.Cleanup(func() { run.report(t) })
+	return run
+}
+
+// Takes storage away at the checkpoint this seed names and brings it back: device reads its person's logins before,
+// is refused meanwhile, and reads the same ones after.
+func (self *userPlanQualification) at(t testing.TB, ctx context.Context, world *userPlanWorld, checkpoint int, device *userPlanDevice) {
+	t.Helper()
+	if self == nil || !self.chaos || self.checkpoint != checkpoint {
+		return
+	}
+	if self.faults != 0 {
+		t.Fatal("this case already took storage away")
+	}
+	evs, vault := device.Sidecar().EvsClient(), self.vault(t, device)
+	before, err := device.Sidecar().PlanViews(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	world.store.stop(t)
+	var body bytes.Buffer
+	_, err = evs.Repo(vault).ReadHead(ctx, &sidecar.EvsReadArgs{Path: sidecar.MemberHarnessConfigPath, Fresh: true, MaxByteCount: 1024 * 1024}, &body)
+	if err == nil || body.Len() != 0 {
+		t.Fatalf("a read answered %d bytes with storage away: %v", body.Len(), err)
+	}
+	world.store.requireAway(t, err)
+	world.store.start(t, ctx)
+	userRecoveryWait(ctx, t, "the same logins after the outage", func() (bool, error) {
+		after, err := device.Sidecar().PlanViews(ctx)
+		if err != nil {
+			return false, err
+		}
+		same := slices.EqualFunc(before, after, func(a, b *sidecar.PlanView) bool {
+			return a.Id == b.Id && a.Account == b.Account && a.State == b.State && a.Exit == b.Exit
+		})
+		return same, nil
+	})
+	self.faults++
+	t.Logf("%s seed %s recovered from a storage outage at checkpoint %d", self.name, self.seed, checkpoint)
+}
+
+// The vault of the person who holds device.
+func (self *userPlanQualification) vault(t testing.TB, device *userPlanDevice) sidecar.Id {
+	t.Helper()
+	config, err := device.Sidecar().MemberHarnessConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := config.Read(t.Context())
+	if err != nil || saved == nil || saved.VaultId == (sidecar.Id{}) {
+		t.Fatalf("read the person's vault: %v", err)
+	}
+	return saved.VaultId
+}
+
+// Marks the whole journey done.
+func (self *userPlanQualification) complete() {
+	if self != nil {
+		self.completed = true
+	}
+}
+
+// Prints the runner's line once the case passed whole.
+func (self *userPlanQualification) report(t *testing.T) {
+	t.Helper()
+	if t.Failed() || t.Skipped() {
+		return
+	}
+	want := 0
+	if self.chaos {
+		want = 1
+	}
+	if !self.completed || self.faults != want {
+		t.Fatalf("%s completed=%t with %d outages, want %d", self.name, self.completed, self.faults, want)
+	}
+	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":%q,"seed":%q,"chaos":%t,"faults":%d}`,
+		self.name, self.variant, self.seed, self.chaos, self.faults)
+}

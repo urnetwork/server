@@ -34,10 +34,12 @@ const (
 // a request whose key a server swapped both end with nothing. With chaos the NAS goes away while the phone reads.
 func runUserStart2Store(t *testing.T, run *userVariantRun) {
 	t.Helper()
+	closing := newCaseClose(t, "START-2", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Laptop = false // she adds it below
+		settings.Configure = append(settings.Configure, closing.join)
 		world := newUserVariantBase(t, settings)
 		defer installSite1DeviceGrant(t)()
 		ctx, cancel := world.World.StepContext(t.Context(), 7*time.Minute)
@@ -97,14 +99,20 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 		}
 		decideUserStart2(ctx, t, world, stranger, sdk.SidecarDecisionDeny)
 		secondJoining.Answer("no")
-		if words := secondJoining.Finish(); !strings.Contains(words, "declined") {
+		words := secondJoining.Finish()
+		if !strings.Contains(words, "declined") {
 			t.Fatalf("the refused machine does not keep its own storage: %q", words)
 		}
+		closing.Effects().Refused("admission to "+world.Network.Name, "second laptop")
+		closing.Screens().Showed("second laptop", "join", words)
+		closing.Screens().Says("second laptop", "join", "declined")
 
 		request := openUserStart2Request(t, world, laptop.Binding.SidecarId, laptop.Binding.IdentityPublicKey)
 		if request.SafetyNumber != number {
 			t.Fatalf("the phone shows %s and the laptop %s", request.SafetyNumber, number)
 		}
+		closing.Screens().Showed("phone", "request", request.SafetyNumber)
+		closing.Screens().Says("phone", "request", number)
 		decideUserStart2(ctx, t, world, request, sdk.SidecarDecisionApprove)
 		joining.Answer("yes")
 		joining.Finish()
@@ -142,6 +150,7 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 			if read.Content != saved || read.SignerId != phoneId.String() {
 				t.Fatal("the laptop reads another note than the phone wrote")
 			}
+			closing.Screens().Showed("laptop", "saved note", read.Content)
 			return true, nil
 		})
 		var wrote struct {
@@ -179,6 +188,24 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 		for _, finding := range logins.Scan() {
 			t.Errorf("a login's token left its process: %s", finding)
 		}
+
+		capture := world.World.T3().Net().Capture()
+		closing.Plant(capture, "saved note", saved)
+		closing.Plant(capture, "new note", note)
+		closing.Screens().Says("laptop", "saved note", saved)
+		closing.Screens().Showed("phone", "new note", string(file.Data))
+		closing.Screens().Says("phone", "new note", note)
+		notes := phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes()))
+		closing.expect(&caseNetwork{
+			network: world.Network, client: phone.app.Core().ConfigFollower().Client(), community: true,
+			deviceNames: map[sidecar.Id]string{world.Nas.Binding.SidecarId: "nas", phoneId: "phone", laptop.Binding.SidecarId: "laptop"},
+			files: []*caseRepoFile{
+				{repo: notes, path: userStart2SavedPath, versions: []*caseFileWrite{{"phone", len(saved)}}},
+				{repo: notes, path: userStart2NewPath, versions: []*caseFileWrite{{"laptop", len(note)}}},
+			},
+			statements: []string{"sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "sidecar_admit by phone"},
+		})
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }

@@ -162,11 +162,6 @@ func (self *World) runEvs(ctx context.Context, listeners *worldBlockListeners) e
 	defer endQuota()
 	settings := evshost.DefaultHostSettings()
 	settings.Run = self.HostsSettings().Run
-	if bound := self.settings.EvsPushTimeBound; 0 < bound {
-		// a pending push outlives every time check, by the margin evs keeps itself
-		settings.Evs.ResolveStatementLife += bound - settings.Evs.SealTimeBound
-		settings.Evs.PushTimeBound, settings.Evs.SealTimeBound = bound, bound
-	}
 	deps := &evshost.HostDeps{
 		AuthState:      evsservice.NewAclEvsAuthState(cache, self.revocations()),
 		GateViews:      evsservice.NewAclGateViews(cache),
@@ -176,6 +171,10 @@ func (self *World) runEvs(ctx context.Context, listeners *worldBlockListeners) e
 		Quota:          quota,
 		ServiceTokens:  self.t3.ServiceTokens(),
 		StatusListener: listeners.status,
+	}
+	if recorder := self.settings.EvsUsage; recorder != nil {
+		deps.Quota = recorder.Quota(quota)
+		deps.TransferRecorder = recorder
 	}
 	return evshost.RunHost(ctx, settings, deps, 0)
 }

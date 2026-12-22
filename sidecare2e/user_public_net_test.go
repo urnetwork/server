@@ -159,10 +159,15 @@ func newUserPublicNet(t testing.TB, settings *userPublicNetSettings) *userPublic
 	return self
 }
 
-// Names the resolver's root beside the world's own in the file connect reads.
-// Pass it to newUserSdkWorld, which has set the file by then.
-func (self *userPublicNet) configureWorld(*WorldSettings) {
+// Names the resolver's root beside the world's own in the file connect reads,
+// and has the world answer its networks' zones: a device lets nothing leave
+// before it knows its network's private names. Pass it to newUserSdkWorld,
+// which has set the file by then.
+func (self *userPublicNet) configureWorld(settings *WorldSettings) {
 	self.t.Helper()
+	if !slices.Contains(settings.Blocks, WorldBlockDns) {
+		settings.Blocks = append(slices.Clone(settings.Blocks), WorldBlockDns)
+	}
 	worldRoot, err := os.ReadFile(os.Getenv(connect.ExtraRootCAFileEnv))
 	if err != nil {
 		self.t.Fatalf("read the world's root: %v", err)
@@ -192,6 +197,19 @@ func (self *userPublicNet) start(ctx context.Context, world *World) {
 		clientIds = append(clientIds, exit.clientId)
 	}
 	model.Testing_PublishBestAvailableExits(ctx, self.exits[0].networkId, clientIds, self.settings.DiscoveryTtl)
+}
+
+// Waits until a device has read its network's policy, before which it fetches
+// and searches nothing.
+func (self *userPublicNet) awaitPolicy(ctx context.Context, core *sidecar.Sidecar) {
+	self.t.Helper()
+	awaitPassiveVaultT3(self.t, ctx, "a device to read its network's compute policy", func(context.Context) (bool, error) {
+		_, err := core.ComputePolicy()
+		if errors.Is(err, sidecar.ErrComputePolicyUnread) {
+			return false, nil
+		}
+		return err == nil, err
+	})
 }
 
 // Ends the exits. The world's exchange must still stand, so close this first.
@@ -509,6 +527,9 @@ func userPublicNetQuery(r *http.Request) ([]byte, error) {
 var userPublicNetRoots struct {
 	stateLock sync.Mutex
 	path      string
+	// what the file holds: a root drawn again has the same key and another
+	// signature, so only the first drawing is the one a verifier read
+	roots []byte
 }
 
 // Puts the fakes' roots where a device looks for the system's. It fails when
@@ -518,21 +539,22 @@ func useUserPublicNetRoots(t testing.TB) {
 	t.Helper()
 	userPublicNetRoots.stateLock.Lock()
 	defer userPublicNetRoots.stateLock.Unlock()
-	services := []computetest.FakeTlsService{
-		computetest.FakeTlsServiceWeb, computetest.FakeTlsServiceParallel, computetest.FakeTlsServiceCalendar,
-	}
-	for _, issuer := range userToolServiceIssuers() {
-		services = append(services, computetest.FakeTlsServiceOauth(issuer))
-	}
-	roots := []byte{}
-	for _, service := range services {
-		root, err := computetest.FakeTlsRootPem(userPublicNetSeed, service)
-		if err != nil {
-			t.Fatal(err)
-		}
-		roots = append(roots, root...)
-	}
 	if userPublicNetRoots.path == "" {
+		services := []computetest.FakeTlsService{
+			computetest.FakeTlsServiceWeb, computetest.FakeTlsServiceParallel, computetest.FakeTlsServiceCalendar,
+			computetest.FakeTlsServiceGitHost, computetest.FakeTlsServiceFileSite,
+		}
+		for _, issuer := range userToolServiceIssuers() {
+			services = append(services, computetest.FakeTlsServiceOauth(issuer))
+		}
+		roots := []byte{}
+		for _, service := range services {
+			root, err := computetest.FakeTlsRootPem(userPublicNetSeed, service)
+			if err != nil {
+				t.Fatal(err)
+			}
+			roots = append(roots, root...)
+		}
 		// kept past this test, for the process's one read
 		dir, err := os.MkdirTemp("", "user-public-net-")
 		if err != nil {
@@ -542,10 +564,10 @@ func useUserPublicNetRoots(t testing.TB) {
 		if err := os.WriteFile(path, roots, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		userPublicNetRoots.path = path
+		userPublicNetRoots.path, userPublicNetRoots.roots = path, roots
 	}
 	t.Setenv("SSL_CERT_FILE", userPublicNetRoots.path)
-	for remaining := roots; ; {
+	for remaining := userPublicNetRoots.roots; ; {
 		block, rest := pem.Decode(remaining)
 		if block == nil {
 			break

@@ -238,14 +238,15 @@ func TestComputeEnclaveConcurrency(t *testing.T) {
 
 		// Both brokers meter the last, half interval at once.
 		world.clock.AdvanceTo(started.Add(2 * interval))
-		if err := brokers.atOnce(refs[:1], func(broker *computeservice.EnclaveOrchestrator, _ computeservice.EnclaveIncarnation) error {
-			meter := first
-			if broker == brokers.brokers[1] {
-				meter = second
+		passes := make(chan error, 2)
+		for _, meter := range []*computeservice.EnclaveIntervalMeter{first, second} {
+			go func() { passes <- meter.Run(ctx) }()
+		}
+		for range cap(passes) {
+			// an enclave the other broker holds, or whose row it just settled, waits for the next pass
+			if err := <-passes; err != nil && !errors.Is(err, computeservice.ErrEnclaveLease) && !errors.Is(err, computeservice.ErrEnclaveMeterPending) {
+				t.Fatalf("meter at both brokers: %v", err)
 			}
-			return meter.Run(ctx)
-		}); err != nil && !errors.Is(err, computeservice.ErrEnclaveMeterPending) {
-			t.Fatalf("meter at both brokers: %v", err)
 		}
 		if err := errors.Join(first.Run(ctx), second.Run(ctx)); err != nil {
 			t.Fatalf("meter again: %v", err)

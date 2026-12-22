@@ -649,6 +649,35 @@ func (self *worldDnssec) exchange(ctx context.Context, name string, qType uint16
 	return answer, nil
 }
 
+// See sidecar.MailAuthorityDial: a sending device's connection to ns1 or ns2 at the glue its zone answers, which reaches
+// the world's dns edge, so a selector signs once the edge serves it. Any other endpoint is refused: the world has no
+// other name server.
+func (self *worldDnssec) DialAuthority(ctx context.Context, network string, endpoint string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	glued := false
+	for _, addresses := range self.world.HostsSettings().DnsNsGlue {
+		glued = glued || slices.Contains(addresses, host)
+	}
+	if !glued || port != "53" {
+		return nil, fmt.Errorf("%s is no name server of the world's root", endpoint)
+	}
+	edge := self.world.Block(WorldBlockDnsedge)
+	if edge == nil {
+		return nil, errors.New("the world runs no dns edge")
+	}
+	address := edge.UdpAddress()
+	if network == "tcp" {
+		address = edge.DirectAddress(worldDnsPort)
+	}
+	if address == "" {
+		return nil, errors.New("the dns edge is stopped")
+	}
+	return (&net.Dialer{}).DialContext(ctx, network, address)
+}
+
 // smtpedge's resolver (the file's header): names under the world's root, in the sender's zones and in the customers'
 // zones of attached DNS hosts validated through the world's DNSSEC from its anchor, every other name the MX world's.
 type worldSmtpMxResolver struct {
@@ -690,6 +719,64 @@ func (self *worldSmtpMxResolver) LookupTlsa(ctx context.Context, host string) (*
 
 func (self *worldSmtpMxResolver) LookupAddresses(ctx context.Context, host string) ([]netip.Addr, error) {
 	return self.pick(host).LookupAddresses(ctx, host)
+}
+
+// What smtpedge's resolver reads of domain's mail now, for a send that did not go: the MX and each host's TLSA as it
+// validates them, and under them the signed answers they rest on, down each name from the root.
+func (self *worldDnssec) DescribeMx(ctx context.Context, domain string) string {
+	resolver, err := newWorldSmtpMxResolver(self, nil)
+	if err != nil {
+		return err.Error()
+	}
+	lines := []string{}
+	asked := map[string]bool{}
+	ask := func(name string, qType uint16) {
+		name = dns.CanonicalName(dns.Fqdn(name))
+		question := dns.TypeToString[qType] + " " + name
+		if asked[question] {
+			return
+		}
+		asked[question] = true
+		packed, usable := self.ForwardDnssec(ctx, dnsmessage.Type(qType), name)
+		answer := &dns.Msg{}
+		if !usable || answer.Unpack(packed) != nil {
+			lines = append(lines, "  "+question+": no answer")
+			return
+		}
+		lines = append(lines, fmt.Sprintf("  %s: %s, %d answers", question, dns.RcodeToString[answer.Rcode], len(answer.Answer)))
+		for _, record := range slices.Concat(answer.Answer, answer.Ns) {
+			if signature, ok := record.(*dns.RRSIG); ok {
+				lines = append(lines, fmt.Sprintf("    %s signed by %s, algorithm %d, key %d, %d labels", dns.TypeToString[signature.TypeCovered], signature.SignerName, signature.Algorithm, signature.KeyTag, signature.Labels))
+			} else {
+				lines = append(lines, "    "+strings.ReplaceAll(record.String(), "\t", " "))
+			}
+		}
+	}
+	path := func(name string) {
+		labels := dns.SplitDomainName(name)
+		ask(".", dns.TypeDNSKEY)
+		for index := len(labels) - 1; 0 <= index; index -= 1 {
+			ask(strings.Join(labels[index:], "."), dns.TypeDS)
+		}
+		ask(self.root, dns.TypeDNSKEY)
+	}
+	mx, err := resolver.LookupMx(ctx, domain)
+	if err != nil {
+		lines = append(lines, fmt.Sprintf("%s's MX: %v", domain, err))
+	} else {
+		lines = append(lines, fmt.Sprintf("%s's MX: secure %t, a chain of %d bytes, %d hosts", domain, mx.Secure, len(mx.Chain), len(mx.Hosts)))
+		for _, host := range mx.Hosts {
+			if tlsa, err := resolver.LookupTlsa(ctx, host.Host); err != nil {
+				lines = append(lines, fmt.Sprintf("%s's TLSA: %v", host.Host, err))
+			} else {
+				lines = append(lines, fmt.Sprintf("%s's TLSA: secure %t, a chain of %d bytes, %d records", host.Host, tlsa.Secure, len(tlsa.Chain), len(tlsa.Records)))
+			}
+			ask("_25._tcp."+host.Host, dns.TypeTLSA)
+		}
+	}
+	ask(domain, dns.TypeMX)
+	path(domain)
+	return strings.Join(lines, "\n")
 }
 
 // smtpedge's dialer (runSmtpedge): the internet sender's MX address to its MX, any other the MX world's.

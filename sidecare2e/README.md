@@ -19,7 +19,7 @@ Each run creates a private timestamped log directory. `plan.json` records the Go
 
 ## User scenarios
 
-The user-case inventory records the cases planned in Sidecar's `INTEGRATION.md` and selects one stack variant for each of the 12 smoke cases. Register a user variant in `scheduled-tests.txt` after the Go test or its fixture consumes the selected run settings and the variant passes the first milestone it exercises. A user row contains `user stack <variant> sidecare2e <exact Go test name>`. A case may have further tests of its own, for an "Also" case that needs another world. Name such a test after its case's, as `TestE2eUserStart2LostPhone`, and give it a row on one of the case's variants. It runs with the case and carries the case's ID in its receipt. A row for one exact test can append `tags=sidecar_tag[,sidecar_other_tag]` to add build tags to that test and variant. [Planned user cases](user-tests.tsv)
+The user-case inventory records the cases planned in Sidecar's `INTEGRATION.md` and selects one stack variant for each of the 12 smoke cases. Register a user variant in `scheduled-tests.txt` after the Go test or its fixture consumes the selected run settings and the variant passes the first milestone it exercises. A user row contains `user stack <variant> sidecare2e <exact Go test name>`. A case may have further tests of its own, for an "Also" case that needs another world. Name such a test after its case's, as `TestE2eUserStart2LostPhone`, and give it a row on one of the case's variants. It runs with the case and carries the case's ID in its receipt. A row for one exact test can append `tags=sidecar_tag[,sidecar_other_tag]` to add build tags to that test and variant. Every user phase is built with `sidecar_native_s5` already. [Planned user cases](user-tests.tsv)
 
 At the end of the selected assertions, log one `SIDECAR_E2E_QUALIFICATION ` line from the top-level test, followed by a JSON object. Use `case`, `leg`, `variant` and `seed` strings for the case and the world that ran. Use a `chaos` boolean and a `faults` integer that counts only additional faults fired by the chaos scheduler. The full cadence requires at least one additional fault and the ordinary cadence requires zero. Both cadences still exercise the faults prescribed by the case. Obtain the settings from the world and scheduler that ran the assertions. The runner requires this receipt after all subtests finish and checks that each subtest starts and finishes within its parent test. It saves the verified fields and fault count under `qualification` in `results.jsonl`. Scheduled package phases also receive the recorded seed through `SIDECAR_E2E_SEED`.
 
@@ -63,18 +63,18 @@ closing.finish(ctx, t)                                 // last, while the device
 
 | Check | Read from | What the case says |
 | --- | --- | --- |
-| `privacy` | Every canary of the world's capture, in all encodings, over the blocks' and api's traffic, the stores, Redis, pushes, metrics and logs | `capture.CanaryText(kind)` for text it makes, `closing.Plant(capture, kind, text)` for its own words. A canary no device showed fails; `UnshownKindReasons` names one that no surface can show |
+| `privacy` | Every canary of the world's capture, in all encodings, over the blocks' and api's traffic, the stores, Redis, pushes, metrics and logs | `capture.CanaryText(kind)` for text it makes, `closing.Plant(capture, kind, text)` for its own words. A canary no device showed fails; `UnshownKindReasons` names one that no surface can show. A key a service keeps for itself may stand in the one place its design gives it, by `capture.ExpectCredential` |
 | `metadata` | The object layouts and Redis key families against `metadata_list.yml` | A family no row names by its key goes in `defaultCaseRedisFamilies` (`case_close_redis_test.go`) with the row that covers it in words, the platform file that had it before Sidecar, or the open question. The static schema half runs on the Mac, `TestSchemaGuard` in `sidecartest` |
 | `once` | The sources it names with `Effects().Read` | `Did`, `Refused` and `Undid` for each effect by its key |
-| `money` | `closing.transferLedger(networks...)`, or a ledger of its own | One line a cause: `Moves`, `MovesNothing`, `DrawsAtLeast` |
+| `money` | `closing.transferLedger(networks...)`, read once the blocks have stopped and settled what they held on a lease, or a ledger of its own | One line a cause: `Moves`, `MovesNothing`, `DrawsAtLeast` |
 | `record` | `closing.authorityRecord(name, client, names)`, each statement's chain and signature worked out again | `Holds(kind, "by "+device)` for every statement, in the log's order |
 | `screen` | What the devices showed | `Showed` or `Reads`, then `Says`, or `SaysError` for the words and the next step |
 | `surprises` | Every device's error lines and events, an sdk app's once its opener has called `hearCaseApp`, the services' error lines, and the alarm metrics | `Surprises().Expect(reason, kind, pattern, min, max)` for one the case causes. One that never comes fails too |
-| `leftovers` | Processes, listeners, goroutines, files under the temp folder, and the socket leases that still run in Redis, once everything has closed | `SharedGoroutines` or `SharedPathReasons` with a reason, `Leftovers().Gone(what, read)` for more |
+| `leftovers` | Processes, listeners, goroutines, files under the temp folder, and the socket leases in Redis that run on for longer than a stopped device's would, once everything has closed. A device that stops says nothing, and its lease lapses in 45 s | `SharedGoroutines` or `SharedPathReasons` with a reason, `Leftovers().Gone(what, read)` for more |
 | `bounds` | The case's time against its priority's bound in `user-tests.tsv`: five minutes for P0 and for a name that is not in it, ten for the others, or `settings.Close.Bound`. At the bound it dumps the blocks, devices and goroutines | Nothing |
 | `replay` | The seed, variant, chaos, tips, and the SHA-256 of the `ur` build and of this binary, which holds the fixtures | `closing.Replay(name, value)` for more |
 
-A case on whole networks says most of this with one `closing.expect(&caseNetwork{...})` for each: its devices, the files each wrote with their versions, and its log's statements in order. It takes a client and a repo of a device that is still open and admitted at the close. `caseRecoverySigner` is the signer where a recovery code signed.
+A case on whole networks says most of this with one `closing.expect(&caseNetwork{...})` for each: its devices, the files each wrote with their versions, what else it drew (`draws`, mail on `mx`), and its log's statements in order. A network that keeps its own store says `community`: it must then draw nothing, and no object, log, repo or key of it may be in a hosted store. `expect` takes a client and a repo of a device that is still open and admitted at the close. `caseRecoverySigner` is the signer where a recovery code signed.
 
 `TestE2eCaseCloseFindsEachPlantedFault` plants one fault of each kind in a world and reads each back.
 
@@ -90,23 +90,33 @@ A case on whole networks says most of this with one `closing.expect(&caseNetwork
 
 `newCaseWorldClock(t, closing)` is one clock for a world: real time and an offset, so 72 hours or 30 days pass by the step while TLS and tokens keep real time. `runSequencer` gives it to the authorization log and its recovery windows, `runGraceWorker` runs the downgrade grace pass at each of its hours, and `Every` adds another worker. `advanceTo` runs each pass at its own time on the way. `runDevices` gives it to the devices, whose proofs api judges at real time, so a device's clock can be stepped by less than a minute. `Skewed` is one part whose clock is wrong. Postgres' `now()` does not move: a case that needs a row in the past writes it there.
 
-## Redis process restart
+## Hosted, store and island worlds
 
-Run this selector on its own on Linux. Set `redis_fixture` to the absolute physical path of a fresh fixture directory owned by the worker with mode 0700. Set `redis_owner` to the unique label value used when provisioning that fixture. Use 1–64 ASCII letters, digits, dashes, or underscores, starting with a letter or digit.
+`newUserVariantWorld` opens Dana's network as `SIDECAR_E2E_VARIANT` names it, with the same handles on each, so one test body serves a case's three variants. `user_variant_proof_test.go` is the smallest one, and START-1 on `island`, START-2 on `store` and STORE-1 on both are the models.
 
-The fixture supplies private PostgreSQL, MinIO, and coordinator Redis on loopback port 56379. Put the full IDs in `anchor.cid` and `redis.cid`. Name those containers `<redis_owner>-net` and `<redis_owner>-redis` and label both `urnetwork.sidecar-integration=<redis_owner>`. Use Docker's `none` network for the anchor and share its network namespace with the store containers. The supervisor checks the full IDs, label, names, namespace, Redis image and port configuration.
-
-On the host, start `sidecare2e/compute_redis_process_restart.sh "$redis_fixture" "$redis_owner"` with access to local Docker and namespace inspection. After `$redis_fixture/redis-restart/supervisor-ready` appears, run the following from the checkout inside the fixture's loopback-only namespace with the private `test-env.sh` environment. Run Go under the fixture owner's unprivileged identity with no access to the Docker socket.
-
-```sh
-export SIDECAR_LEDGER_REDIS_RESTART_DIR="$redis_fixture/redis-restart"
-export WARP_TEST_ENV_FAIL_FAST=1
-go test -mod=readonly -count=1 -p 1 -timeout 10m \
-  -tags sidecar_e2e,sidecar_pending,sidecar_localstack,sidecar_redis_restart_diagnostics \
-  -run '^TestE2eComputeLedgerAfterRedisProcessRestart$' ./sidecare2e
+```go
+variant := userVariantOfEnv(t, userVariantHosted, userVariantStore, userVariantIsland) // the variants the case serves
+closing := newCaseClose(t, "STORE-1", nil)                    // first; the world joins the running close by itself
+world := newUserVariantWorld(t, DefaultUserVariantSettings(variant)) // or newUserVariantMailWorld, newUserVariantRecoveryWorld
 ```
 
-After Go exits, publish an atomic copy of `supervisor-ready` as `runner-finished` in the same directory, even if Go fails. Wait for the supervisor to exit before base fixture teardown. It owns the dedicated ledger Redis on port 56401, waits for the test to witness the outage, records both Redis process identities, and removes its container. A passing run requires both successful exits and the test's `verified` marker. The fixture uses fresh Redis sockets and synthetic inference outcomes at the ledger controller.
+| Variant | The network | Who holds its store |
+| --- | --- | --- |
+| `hosted` | on a compute plan | evs and gkm. `Owner` is its first device |
+| `store` | Community | `Nas`, a stock `ur daemon` designated with `ur indexer add --store`. The laptop and the phone join it by its safety number |
+| `island` | Community | the one device a case opens, the phone by default. `settings.Phone` and `settings.Laptop` choose. Two devices are two islands |
+
+`Phone` is an sdk app, `Laptop` and `Nas` are stock `ur` processes. `run`, `Terminal`, `Stop`, `Start` and `AwaitStorage` drive a `ur` device. `newUserVariantBase` stops before the sign-up, for a case that watches it: `SignUp`, `OpenDevices`, `NewPhone` with `StandPhone`, `NewNative` with `LoginNative`, `AddNative`, `AddPhone`, and `OpenNasIsland` with `DesignateNas` make each later step. `Grant`, `FileStatement`, `SaveHead` and `NameDevice` write to the network's log from the phone wherever that log is.
+
+Every device reaches the services through `Ingress`, at the origins of the host table built into it. `Calls` lists what a device asked, `AddFault` answers or loses the calls it matches and counts each, `SetOffline` cuts a device, and `CutAfter` cuts it in the middle of a transfer. On `store` and `island` a case ends by showing that evs and gkm were asked nothing and that `HostedTip` is 0. Its `closing.expect` sets `community`: its files draw on no balance, and the stores hold nothing of it.
+
+`newUserVariantRun` reads the seed and chaos of a scheduled row and logs its receipt at `Complete`. `newUserVariantPrivacy` looks through every row, key and log line for its canaries and secrets; its `Canary` hands the text to the close too, which reads the traffic and wants a device to have shown it. A row needs `tags=sidecar_native_s5`, and its test a `host-table` row in `container/needs.tsv`: the binaries carry the host table of `testdata/store5`, whose names the hosts file has on loopback. By hand, `e2e run --host-table store5` does the same.
+
+## Redis process restart
+
+`TestE2eComputeLedgerAfterRedisProcessRestart` needs the extra tag `sidecar_redis_restart_diagnostics` and a namespace with only loopback up. It starts a second `redis-server` on loopback port 56401 for the ledger, stops that process once PostgreSQL holds both outstanding states, sees a fresh connection refused, and starts another. The new process must have its own process and run ids and hold no key, and the coordinator Redis on 56379 must stay the same process throughout.
+
+The test takes `redis-server` from the PATH or the end-to-end image. Set `SIDECAR_LEDGER_REDIS_SERVER` to its command, words split at spaces, to use another. Without one the test reports `not run`. It uses fresh Redis sockets and synthetic inference outcomes at the ledger controller.
 
 ## STORE-5 private replay
 
