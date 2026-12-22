@@ -53,7 +53,7 @@ const (
 )
 
 // Checks the local data boundary of one Community desktop after its hosted transport is stopped.
-func TestE2eUserHome1(t *testing.T) {
+func TestE2eUserHome1OfflineDisk(t *testing.T) {
 	qualification := readUserHome1Qualification(t)
 	if qualification != nil {
 		t.Cleanup(func() {

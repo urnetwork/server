@@ -13,6 +13,22 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// A change the bench's search finds ships because the held-out tasks gained by it, and Dana's next run works by it
+// (user_himp_pass_test.go, on the bench of user_himp_bench_test.go).
+func TestE2eUserHimp1(t *testing.T) { testHimp1(t) }
+
+// A costlier change is held to its goodput, and every report shows the unchanged harness's own spread.
+func TestE2eUserHimp2(t *testing.T) { testHimp2(t) }
+
+// The pinned set, code beside a prompt and a failed check: what never runs, what is left out, what comes back once.
+func TestE2eUserHimp3(t *testing.T) { testHimp3(t) }
+
+// A page that asks for a key moves no session and gets nothing out of a probe's enclave.
+func TestE2eUserHimp4(t *testing.T) { testHimp4(t) }
+
+// No session sees a checker's file, its output or a held-out task, and a trip stops one task's search alone.
+func TestE2eUserHimp5(t *testing.T) { testHimp5(t) }
+
 // The bench's search spends within the family's cap: failing and split tasks first, one round each, every session and run
 // in its report (user_himp_search_test.go).
 func TestE2eUserHimp6(t *testing.T) { testHimp6(t) }

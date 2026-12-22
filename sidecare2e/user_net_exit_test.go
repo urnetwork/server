@@ -1,7 +1,8 @@
-//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// NET-7 checks a hosted network-owned exit and a public exit in a namespace
-// with loopback alone. The destination learns its peer from the actual socket.
+// What NET-7's exits carry, on in-process devices in a namespace with loopback alone: a hosted network's own exit and a
+// public one. The site and the public resolver outside learn who asks from the actual socket. How Dana and her admin
+// turn it on is TestE2eUserNet7's (user_net_exit_people_test.go).
 package sidecare2e
 
 import (
@@ -10,13 +11,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"slices"
 	"strconv"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/miekg/dns"
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -26,24 +31,179 @@ import (
 
 // The two fixtures take turns with the process-wide hooks. The owner's hosted
 // fixture closes before the public exit opens its own network.
-func TestE2eUserNet7(t *testing.T) {
+func TestE2eUserNet7Traffic(t *testing.T) {
 	requireLoopbackOnly(t, "the exit fixture")
-	t.Run("ownedExit", net7OwnedExit)
-	t.Run("publicExit", net7PublicExit)
+	run := newUserVariantRun(t, "NET-7", userVariantHosted)
+	if t.Run("ownedExit", func(t *testing.T) { net7OwnedExit(t, run) }) && t.Run("publicExit", net7PublicExit) {
+		run.Complete()
+	}
 }
 
-// The signed default egress requirement survives an exit outage. The IPv4
-// site sees that exit's socket address, and IPv6 is rejected by the bridge.
-func net7OwnedExit(t *testing.T) {
+// What stands outside: a site, and a public resolver that names it.
+var (
+	net7SiteAddress     = netip.MustParseAddr("198.51.100.71")
+	net7ResolverAddress = netip.MustParseAddr("198.51.100.53")
+)
+
+const net7SiteName = "site.net7.example."
+
+// A public resolver, which keeps the address each question came from.
+type net7Resolver struct {
+	service *itBridgeService
+
+	stateLock sync.Mutex
+	askers    []netip.Addr
+}
+
+func newNet7Resolver(t testing.TB) *net7Resolver {
+	t.Helper()
+	self := &net7Resolver{service: newUserNet5Service(t, "public resolver")}
+	server := &dns.Server{PacketConn: self.service.udp, Handler: dns.HandlerFunc(self.answer)}
+	served := make(chan error, 1)
+	started := make(chan struct{})
+	server.NotifyStartedFunc = func() { close(started) }
+	go func() { served <- server.ActivateAndServe() }()
+	select {
+	case <-started:
+	case err := <-served:
+		t.Fatalf("start the public resolver: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := errors.Join(server.Shutdown(), <-served); err != nil {
+			t.Errorf("stop the public resolver: %v", err)
+		}
+	})
+	return self
+}
+
+func (self *net7Resolver) answer(writer dns.ResponseWriter, query *dns.Msg) {
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.askers = append(self.askers, writer.RemoteAddr().(*net.UDPAddr).AddrPort().Addr().Unmap())
+	}()
+	reply := new(dns.Msg).SetReply(query)
+	if len(query.Question) == 1 && query.Question[0].Name == net7SiteName && query.Question[0].Qtype == dns.TypeA {
+		reply.Answer = append(reply.Answer, &dns.A{
+			Hdr: dns.RR_Header{Name: net7SiteName, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 0}, A: net.IP(net7SiteAddress.AsSlice()),
+		})
+	} else {
+		reply.Rcode = dns.RcodeNameError
+	}
+	writer.WriteMsg(reply)
+}
+
+// Who has asked so far, in order.
+func (self *net7Resolver) Askers() []netip.Addr {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.askers)
+}
+
+// The site's address as device resolves it, asked again when a datagram is lost, as a stub resolver does. Each question
+// that arrives comes from exitIp.
+func (self *net7Resolver) resolve(t testing.TB, ctx context.Context, device *itBridgeDevice, exitIp netip.Addr) {
+	t.Helper()
+	before := len(self.Askers())
+	awaitPassiveVaultT3(t, ctx, device.name+" to resolve a public name through its exit", func(ctx context.Context) (bool, error) {
+		reply, err := net1Lookup(ctx, device, net7ResolverAddress, net7SiteName, dns.TypeA)
+		if err != nil {
+			return false, nil
+		}
+		if len(reply.Answer) != 1 {
+			return false, fmt.Errorf("the public resolver's answer: %s", reply)
+		}
+		answer, ok := reply.Answer[0].(*dns.A)
+		if !ok || !answer.A.Equal(net.IP(net7SiteAddress.AsSlice())) {
+			return false, fmt.Errorf("the public resolver's answer: %s", reply)
+		}
+		return true, nil
+	})
+	askers := self.Askers()[before:]
+	if len(askers) == 0 || slices.ContainsFunc(askers, func(asker netip.Addr) bool { return asker != exitIp }) {
+		t.Fatalf("the resolver was asked from %v, not from the exit at %s", askers, exitIp)
+	}
+}
+
+// Device resolves nothing, and its question reaches no resolver.
+func (self *net7Resolver) refuse(t testing.TB, ctx context.Context, device *itBridgeDevice) {
+	t.Helper()
+	before := len(self.Askers())
+	if reply, err := net1Lookup(ctx, device, net7ResolverAddress, net7SiteName, dns.TypeA); err == nil && reply.Rcode == dns.RcodeSuccess {
+		t.Errorf("with its exit gone %s still resolves a public name: %s", device.name, reply)
+	}
+	if askers := self.Askers()[before:]; len(askers) != 0 {
+		t.Errorf("with its exit gone %s's question left from %v", device.name, askers)
+	}
+}
+
+// Gives every socket of an exit's NAT the address the outside knows it by, one of loopback's.
+func net7ExitSource(address netip.Addr) func(network, target string, conn syscall.RawConn) error {
+	return func(network, target string, conn syscall.RawConn) error {
+		var bindErr error
+		err := conn.Control(func(fd uintptr) { bindErr = syscall.Bind(int(fd), &syscall.SockaddrInet4{Addr: address.As4()}) })
+		return errors.Join(err, bindErr)
+	}
+}
+
+// The device leaves its network and joins another: each of its links' connections closes, and opens again once it is
+// back. meanwhile runs while it has none.
+func net7Roam(t testing.TB, ctx context.Context, wire *itBridgeWire, meanwhile func()) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	windowClients := func() []*itBridgeWindowClient {
+		wire.links.stateLock.Lock()
+		defer wire.links.stateLock.Unlock()
+		return slices.Clone(wire.links.windowClients)
+	}()
+	windowClients = slices.DeleteFunc(windowClients, func(windowClient *itBridgeWindowClient) bool { return !windowClient.transport.IsConnected() })
+	if len(windowClients) == 0 {
+		t.Fatal("the laptop holds no link to roam with")
+	}
+	await := func(connected bool) {
+		t.Helper()
+		for _, windowClient := range windowClients {
+			for {
+				changed := windowClient.transport.ConnectedNotify()
+				if windowClient.transport.IsConnected() == connected {
+					break
+				}
+				select {
+				case <-changed:
+				case <-ctx.Done():
+					t.Fatalf("a link's connection did not come to connected=%t: %v", connected, ctx.Err())
+				}
+			}
+		}
+	}
+	for _, windowClient := range windowClients {
+		windowClient.transport.SetEnabled(false)
+	}
+	await(false)
+	meanwhile()
+	for _, windowClient := range windowClients {
+		windowClient.transport.SetEnabled(true)
+	}
+	await(true)
+}
+
+// Dana's laptop and an agent leave through a machine the network owns. The site and the public resolver see that exit's
+// address, IPv6 is refused by the bridge, and when the exit is gone nothing of either leaves by another way, though a
+// second exit stands beside it.
+func net7OwnedExit(t *testing.T, run *userVariantRun) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultItBridgeSettings()
 		settings.Seed = 7
+		if run.Seed != 0 {
+			settings.Seed = run.Seed
+		}
 		settings.NetworkName = "owned-egress"
 		settings.SubnetCount = 0
 		settings.CampusPrefix = netip.Prefix{}
 		settings.ForwardCount = 0
-		settings.ForwardHostCount = 1
-		settings.ClientCount = 1
+		settings.ForwardHostCount = 2
+		settings.ClientCount = 2
 		settings.World = DefaultWorldSettings()
 		settings.World.NetworkCount = 0
 		settings.World.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
@@ -58,53 +218,68 @@ func net7OwnedExit(t *testing.T) {
 		ctx, cancel := world.world.StepContext(t.Context(), world.world.HostsSettings().CaseTimeout)
 		defer cancel()
 
-		laptop, exit := world.clients[0], world.hosts[0]
+		laptop, agent, exit, spare := world.clients[0], world.clients[1], world.hosts[0], world.hosts[1]
 		defer world.owner.filer.Register()()
 		defer exit.filer.Register()()
+		defer spare.filer.Register()()
 		service, err := newItBridgeService("owned-exit-site", settings.ReadByteCount)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer service.close()
+		resolver := newNet7Resolver(t)
 		site := &itBridgeTarget{name: "isolated egress witness", device: exit, service: service}
-		publicAddress := netip.MustParseAddr("198.51.100.71")
-		publicSite := netip.AddrPortFrom(publicAddress, service.TcpAddress().Port())
-		exitIp := netip.MustParseAddr("127.0.0.2")
-		// Set up the owned exit's socket source while its NAT is stopped.
-		exit.stopWire()
-		exit.dialer.dialer.LocalAddr = &net.TCPAddr{IP: net.IP(exitIp.AsSlice())}
-		exit.dialer.AddSubnet(netip.PrefixFrom(publicAddress, 32), publicSite.Port(), service)
-		if err := exit.startWire(); err != nil {
-			world.FailProgress(t, "start the owned exit", err, nil)
+		publicSite := netip.AddrPortFrom(net7SiteAddress, service.TcpAddress().Port())
+		exitIp, spareIp := netip.MustParseAddr("127.0.0.2"), netip.MustParseAddr("127.0.0.3")
+		// Each exit reaches the same outside from an address of its own, set up while its NAT is stopped.
+		for _, each := range []*struct {
+			device *itBridgeDevice
+			ip     netip.Addr
+		}{{device: exit, ip: exitIp}, {device: spare, ip: spareIp}} {
+			each.device.stopWire()
+			each.device.dialer.dialer.Control = net7ExitSource(each.ip)
+			each.device.dialer.AddSubnet(netip.PrefixFrom(net7SiteAddress, 32), publicSite.Port(), service)
+			each.device.dialer.AddSubnet(netip.PrefixFrom(net7ResolverAddress, 32), 53, resolver.service)
+			if err := each.device.startWire(); err != nil {
+				world.FailProgress(t, "start "+each.device.name, err, nil)
+			}
 		}
 
-		source, err := json.Marshal(map[string]any{"grants": []map[string]any{{
-			"src":   []string{"sidecar:" + laptop.SidecarId().String()},
-			"dst":   []string{"autogroup:internet"},
-			"via":   []string{"sidecar:" + exit.SidecarId().String()},
-			"allow": []string{"route"},
-			"ip":    []string{"tcp:" + strconv.Itoa(int(publicSite.Port()))},
-		}}})
+		// Dana may leave through either exit, and her egress names one. The agent's rule lets it leave through that one alone.
+		grant := func(device *itBridgeDevice, exits ...*itBridgeDevice) map[string]any {
+			via := []string{}
+			for _, each := range exits {
+				via = append(via, "sidecar:"+each.SidecarId().String())
+			}
+			return map[string]any{
+				"src": []string{"sidecar:" + device.SidecarId().String()}, "dst": []string{"autogroup:internet"}, "via": via,
+				"allow": []string{"route"}, "ip": []string{"tcp:" + strconv.Itoa(int(publicSite.Port())), "udp:53"},
+			}
+		}
+		source, err := json.Marshal(map[string]any{"grants": []map[string]any{grant(laptop, exit, spare), grant(agent, exit)}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if err := world.saveDocument(ctx, string(source), nil); err != nil {
-			world.FailProgress(t, "file the egress-only route grant", err, nil)
+			world.FailProgress(t, "file the egress-only route grants", err, nil)
 		}
 		if err := world.awaitDocument(ctx); err != nil {
-			world.FailProgress(t, "adopt the egress-only route grant", err, nil)
+			world.FailProgress(t, "adopt the egress-only route grants", err, nil)
 		}
 
-		exposed := net7File(t, world, exit, world.owner, func(origin *sidecar.BridgeFileOrigin) (*sidecar.BridgeFiling, error) {
-			return exit.filer.Expose(ctx, origin, &sidecar.BridgeRouteRequest{Exit: true})
-		}, nil)
-		rule, err := world.awaitRule(ctx, exit, exposed.RuleId, false)
-		if err != nil {
-			world.FailProgress(t, "read the owned exit's signed exposure", err, nil)
+		for _, host := range []*itBridgeDevice{exit, spare} {
+			exposed := net7File(t, world, host, world.owner, func(origin *sidecar.BridgeFileOrigin) (*sidecar.BridgeFiling, error) {
+				return host.filer.Expose(ctx, origin, &sidecar.BridgeRouteRequest{Exit: true})
+			}, nil)
+			rule, err := world.awaitRule(ctx, host, exposed.RuleId, false)
+			if err != nil {
+				world.FailProgress(t, "read "+host.name+"'s signed exposure", err, nil)
+			}
+			if rule == nil || rule.Route.GetKind() != bridge.BridgeRouteKind_BRIDGE_ROUTE_KIND_EXIT {
+				t.Fatalf("%s's exposure did not land as an exit route", host.name)
+			}
 		}
-		if rule == nil || rule.Route.GetKind() != bridge.BridgeRouteKind_BRIDGE_ROUTE_KIND_EXIT {
-			t.Fatal("the owned exit's exposure did not land as an exit route")
-		}
+		// The admin requires Dana's default egress through the exit, and she approves.
 		net7File(t, world, world.owner, laptop, func(origin *sidecar.BridgeFileOrigin) (*sidecar.BridgeFiling, error) {
 			return world.owner.filer.SetEgress(ctx, origin, &sidecar.BridgeEgressRequest{
 				Subject: laptop.SidecarId(), Mode: bridge.BridgeEgressMode_BRIDGE_EGRESS_MODE_EXITS,
@@ -132,52 +307,135 @@ func net7OwnedExit(t *testing.T) {
 			}
 			t.Log("the required exit stayed pending while the verified policy still held auto")
 		})
-		awaitPassiveVaultT3(t, ctx, "the laptop's verified required-egress spec and selected exit", func(context.Context) (bool, error) {
-			rules, err := compiledBridgeRules(laptop)
-			if err != nil || rules == nil {
-				return false, nil
-			}
-			egress := rules.GetEgress()
-			links := egress.GetExits()
-			status := laptop.currentWire().bridge.Status()
-			return status.DefaultEgressRequired && status.EgressExitCount == 1 && egress.GetRequireDefaultEgress() &&
-				len(links) == 1 && bytes.Equal(links[0].GetTargetSidecarId(), exit.SidecarId().Bytes()), nil
-		})
-
-		wire := laptop.currentWire()
-		ipv6Site := netip.AddrPortFrom(netip.MustParseAddr("2001:db8:7::71"), publicSite.Port())
-		beforeDefault, _ := wire.Counts()
-		net7ReachSite(t, ctx, world, laptop, site, publicSite, exitIp)
-		net7RefuseIpv6(t, ctx, wire, ipv6Site)
-		beforeDials := len(exit.dialer.Dials())
-		for _, address := range []netip.Addr{netip.MustParseAddr("192.168.9.10"), netip.MustParseAddr("100.100.1.23")} {
-			net7RefuseTcp(t, ctx, wire, "tcp4", netip.AddrPortFrom(address, publicSite.Port()))
+		awaitNet7Exit(t, ctx, laptop, exit, true)
+		setAgent := func(host *itBridgeDevice) {
+			t.Helper()
+			net7File(t, world, world.owner, laptop, func(origin *sidecar.BridgeFileOrigin) (*sidecar.BridgeFiling, error) {
+				return world.owner.filer.SetEgress(ctx, origin, &sidecar.BridgeEgressRequest{
+					Subject: agent.SidecarId(), Mode: bridge.BridgeEgressMode_BRIDGE_EGRESS_MODE_EXITS, ExitSidecarIds: []sidecar.Id{host.SidecarId()},
+				})
+			}, nil)
+			awaitNet7Exit(t, ctx, agent, host, false)
 		}
-		if len(exit.dialer.Dials()) != beforeDials || len(service.Arrivals()) != 1 {
+
+		devices := []*itBridgeDevice{laptop, agent}
+		wires := map[*itBridgeDevice]*itBridgeWire{laptop: laptop.currentWire(), agent: agent.currentWire()}
+		beforeDefault := map[*itBridgeDevice]int{}
+		for _, device := range devices {
+			beforeDefault[device], _ = wires[device].Counts()
+		}
+		// Nothing of either device takes its own network's way, and nothing leaves through the other exit.
+		requireNoLeak := func(when string) {
+			t.Helper()
+			for _, device := range devices {
+				if count, _ := wires[device].Counts(); count != beforeDefault[device] || len(wires[device].links.LocalDials()) != 0 {
+					t.Fatalf("%s %s sent %d packets and %q past its exit", when, device.name, count-beforeDefault[device], wires[device].links.LocalDials())
+				}
+			}
+			if dials := spare.dialer.Dials(); len(dials) != 0 {
+				t.Fatalf("%s the exit nobody chose dialed %d times, first %s", when, len(dials), dials[0].Address)
+			}
+			if !wires[laptop].bridge.Status().DefaultEgressRequired {
+				t.Fatalf("%s the laptop no longer holds the network's requirement", when)
+			}
+		}
+
+		// The agent's egress may name another exit. Its rule requires this one, so nothing of it leaves there.
+		setAgent(spare)
+		net7RefuseTcp(t, ctx, wires[agent], "tcp4", publicSite)
+		resolver.refuse(t, ctx, agent)
+		requireNoLeak("with an exit its rule leaves out")
+		setAgent(exit)
+
+		ipv6Site := netip.AddrPortFrom(netip.MustParseAddr("2001:db8:7::71"), publicSite.Port())
+		for _, device := range devices {
+			net7ReachSite(t, ctx, world, device, site, publicSite, exitIp)
+			resolver.resolve(t, ctx, device, exitIp)
+			net7RefuseIpv6(t, ctx, wires[device], ipv6Site)
+		}
+		beforeDials, beforeArrivals := len(exit.dialer.Dials()), len(service.Arrivals())
+		for _, address := range []netip.Addr{netip.MustParseAddr("192.168.9.10"), netip.MustParseAddr("100.100.1.23")} {
+			net7RefuseTcp(t, ctx, wires[laptop], "tcp4", netip.AddrPortFrom(address, publicSite.Port()))
+		}
+		if len(exit.dialer.Dials()) != beforeDials || len(service.Arrivals()) != beforeArrivals {
 			t.Fatal("a private or overlay destination reached the owned exit's dialer")
 		}
+		requireNoLeak("while the exit runs")
 
-		exit.stopWire()
-		net7RefuseTcp(t, ctx, wire, "tcp4", publicSite)
-		net7RefuseIpv6(t, ctx, wire, ipv6Site)
-		defaultCount, _ := wire.Counts()
-		if defaultCount != beforeDefault || len(wire.links.LocalDials()) != 0 || len(service.Arrivals()) != 1 ||
-			len(exit.dialer.Dials()) != beforeDials || !wire.bridge.Status().DefaultEgressRequired {
-			t.Fatal("traffic left the fail-closed bridge during the exit outage or the signed requirement was lost")
+		// Dana's laptop changes networks with a connection open. The connection stands, and the site still sees the exit.
+		flow := openNet2Lan(t, ctx, world, laptop, publicSite)
+		defer flow.conn.Close()
+		flow.replyFrom(t, site)
+		net7Roam(t, ctx, wires[laptop], func() { requireNoLeak("between two networks") })
+		flow.replyFrom(t, site)
+		if arrivals := service.Arrivals()[beforeArrivals:]; len(arrivals) != 2 || arrivals[0].Peer != arrivals[1].Peer || arrivals[1].Peer.Addr().Unmap() != exitIp {
+			t.Fatalf("the roaming laptop's connection did not stay the exit's: %+v", arrivals)
 		}
+		resolver.resolve(t, ctx, laptop, exitIp)
+		requireNoLeak("after the laptop roamed")
 
-		if err := exit.startWire(); err != nil {
-			world.FailProgress(t, "restart the same owned exit", err, nil)
+		// The exit stops and returns.
+		outage := func(meanwhile func()) {
+			t.Helper()
+			exit.stopWire()
+			beforeDials, beforeArrivals := len(exit.dialer.Dials()), len(service.Arrivals())
+			for _, device := range devices {
+				net7RefuseTcp(t, ctx, wires[device], "tcp4", publicSite)
+				resolver.refuse(t, ctx, device)
+				net7RefuseIpv6(t, ctx, wires[device], ipv6Site)
+			}
+			meanwhile()
+			if len(service.Arrivals()) != beforeArrivals || len(exit.dialer.Dials()) != beforeDials {
+				t.Fatal("traffic reached the site during the exit's outage")
+			}
+			requireNoLeak("during the exit's outage")
+			if err := exit.startWire(); err != nil {
+				world.FailProgress(t, "restart the same owned exit", err, nil)
+			}
+			if err := world.AwaitAdopted(ctx, world.tip()); err != nil {
+				world.FailProgress(t, "the restarted exit's hosted policy", err, nil)
+			}
+			for _, device := range devices {
+				net7ReachSite(t, ctx, world, device, site, publicSite, exitIp)
+				resolver.resolve(t, ctx, device, exitIp)
+				net7RefuseIpv6(t, ctx, wires[device], ipv6Site)
+			}
+			requireNoLeak("after the exit's return")
 		}
-		if err := world.AwaitAdopted(ctx, world.tip()); err != nil {
-			world.FailProgress(t, "the restarted exit's hosted policy", err, nil)
+		outage(func() {})
+		if run.Chaos {
+			// The exit goes again, this time with a connection of Dana's open. It ends or stalls, and never moves elsewhere.
+			open := openNet2Lan(t, ctx, world, laptop, publicSite)
+			defer open.conn.Close()
+			open.replyFrom(t, site)
+			outage(func() {
+				if err := open.conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				open.conn.Write(itBridgeRequest(laptop.name, world.nonce(), publicSite.String()))
+				if line, err := open.reader.ReadString('\n'); err == nil {
+					t.Errorf("a connection was answered with its exit gone: %q", line)
+				}
+			})
+			run.AddFaults(1)
 		}
-		net7ReachSite(t, ctx, world, laptop, site, publicSite, exitIp)
-		net7RefuseIpv6(t, ctx, wire, ipv6Site)
-		if defaultCount, _ := wire.Counts(); defaultCount != beforeDefault || len(wire.links.LocalDials()) != 0 {
-			t.Fatal("the selected exit sent traffic to the ordinary local route")
+		t.Log("the site saw the required exit before and after it was gone, and nothing left another way")
+	})
+}
+
+// Waits until device's compiled rules and bridge send its default traffic through exit alone, required or not.
+func awaitNet7Exit(t testing.TB, ctx context.Context, device *itBridgeDevice, exit *itBridgeDevice, required bool) {
+	t.Helper()
+	awaitPassiveVaultT3(t, ctx, device.name+"'s verified egress through "+exit.name, func(context.Context) (bool, error) {
+		rules, err := compiledBridgeRules(device)
+		if err != nil || rules == nil {
+			return false, nil
 		}
-		t.Log("the required exit's source reached the site before and after shutdown, with both address families held during the outage")
+		egress := rules.GetEgress()
+		links := egress.GetExits()
+		status := device.currentWire().bridge.Status()
+		return status.DefaultEgressRequired == required && status.EgressExitCount == 1 && egress.GetRequireDefaultEgress() == required &&
+			len(links) == 1 && bytes.Equal(links[0].GetTargetSidecarId(), exit.SidecarId().Bytes()), nil
 	})
 }
 
@@ -219,11 +477,11 @@ func net7File(t testing.TB, world *ItBridgeWorld, filer, approver *itBridgeDevic
 }
 
 // Exchanges a fresh request and verifies the source observed by the site's socket.
-func net7ReachSite(t testing.TB, ctx context.Context, world *ItBridgeWorld, laptop *itBridgeDevice, site *itBridgeTarget,
+func net7ReachSite(t testing.TB, ctx context.Context, world *ItBridgeWorld, device *itBridgeDevice, site *itBridgeTarget,
 	address netip.AddrPort, exitIp netip.Addr) {
 	t.Helper()
 	before := len(site.service.Arrivals())
-	flow := openNet2Lan(t, ctx, world, laptop, address)
+	flow := openNet2Lan(t, ctx, world, device, address)
 	defer flow.conn.Close()
 	flow.replyFrom(t, site)
 	arrivals := site.service.Arrivals()[before:]

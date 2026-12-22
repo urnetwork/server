@@ -383,13 +383,16 @@ func (self *due26Run) phoneQuestions(t testing.TB) []*sidecar.HarnessQuestionReq
 }
 
 // Waits for the phone to verify a status the laptop signed at or after from,
-// with that many waits on her, the oldest of that kind.
+// with that many waits on her, the oldest of that kind. With none, the status is
+// one of the agent at work, since the idle one from before the prompt has none either.
 func (self *due26Run) awaitPhoneStatus(ctx context.Context, t testing.TB, from time.Time, count int, oldest sidecar.AgentWorkAttentionKind) {
 	t.Helper()
 	agents, err := self.home.phone.app.Core().AgentsClient()
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A status gives its time in whole seconds.
+	from = from.Truncate(time.Second)
 	awaitPassiveVaultT3(t, ctx, "the phone's signed status of "+self.agent.Name(), func(ctx context.Context) (bool, error) {
 		read, err := agents.Status(ctx, sidecar.AgentName(self.agent.Name()))
 		if err != nil || read == nil || read.Status == nil {
@@ -403,7 +406,7 @@ func (self *due26Run) awaitPhoneStatus(ctx context.Context, t testing.TB, from t
 			t.Fatal("the phone read another run's status")
 		}
 		waits, first := due26StatusWaits(read.Status)
-		if waits != count || count != 0 && (first == nil || first.Kind != oldest) {
+		if waits != count || count == 0 && read.Status.State == sidecar.AgentStateIdle || count != 0 && (first == nil || first.Kind != oldest) {
 			return false, nil
 		}
 		self.statusFrom = read.Version
