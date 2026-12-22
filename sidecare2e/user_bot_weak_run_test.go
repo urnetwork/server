@@ -39,7 +39,7 @@ const (
 	userBot7LoopWindow = 512 * 1024
 	// The person's credit, and the budget she gives the paid run, to the cent.
 	userBot7Funding   = 5_000_000_000
-	userBot7RunBudget = 150_000_000
+	userBot7RunBudget = 200_000_000
 	// Every call's input after the first, but its last tokens, is read from the seller's cache.
 	userBot7CachedTokens = 5888
 	userBot7InputTokens  = 6000
