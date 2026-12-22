@@ -41,8 +41,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stripe/stripe-go/v85"
-
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
@@ -502,9 +500,6 @@ func verifyStripePaymentSheetInvoice(
 		}
 		// a card on a refused sheet is judged like a first one: one that
 		// passes clears the refusal and starts the trial
-		// the finalization reads and updates the customer's subscriptions
-		// through the stripe-go sdk
-		stripe.Key = stripeApiToken()
 		finalized := stripeVerifyFinalizeCustomerFunc(clientSession, customerId, stripeVerifyPaymentMethodCountry(paymentMethodId))
 		if finalized != nil && finalized.Refused[subscription.Id] {
 			return verifyStripeCardRefused(finalized.RefusalReasons[subscription.Id]), nil

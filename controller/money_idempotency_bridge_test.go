@@ -142,7 +142,6 @@ func MoneyIdempotencyTestUseStripe(t testing.TB, url string) {
 	previousPublishableKey := stripePublishableKey
 	previousCheckoutUrls := stripeCheckoutUrls
 	previousSkus := stripeSkus
-	previousKey := stripe.Key
 	previousBackend := stripe.GetBackend(stripe.APIBackend)
 
 	stripeApiBaseUrl = url
@@ -161,7 +160,6 @@ func MoneyIdempotencyTestUseStripe(t testing.TB, url string) {
 		skus[fmt.Sprintf("prod_synthetic_%s", sku.Sku)] = &Sku{BalanceByteCountHumanReadable: fmt.Sprintf("%db", int64(sku.Data))}
 	}
 	stripeSkus = func() map[string]*Sku { return skus }
-	stripe.Key = "sk_test_money_idempotency"
 	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
 		URL:               stripe.String(url),
 		MaxNetworkRetries: stripe.Int64(0),
@@ -183,7 +181,6 @@ func MoneyIdempotencyTestUseStripe(t testing.TB, url string) {
 		stripePublishableKey = previousPublishableKey
 		stripeCheckoutUrls = previousCheckoutUrls
 		stripeSkus = previousSkus
-		stripe.Key = previousKey
 		stripe.SetBackend(stripe.APIBackend, previousBackend)
 		for _, priceKey := range priceKeys {
 			stripeTierPriceCache.Delete(priceKey)

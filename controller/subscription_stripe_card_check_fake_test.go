@@ -128,11 +128,9 @@ func newStripeCardCheckFake(t testing.TB) *stripeCardCheckFake {
 	previousTokenFunc := stripeApiTokenFunc
 	previousToken := stripeApiToken
 	previousBackend := stripe.GetBackend(stripe.APIBackend)
-	previousKey := stripe.Key
 	stripeApiBaseUrl = testServer.URL
 	stripeApiTokenFunc = func() string { return "sk_test_card_check" }
 	stripeApiToken = func() string { return "sk_test_card_check" }
-	stripe.Key = "sk_test_card_check"
 	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
 		URL:               stripe.String(testServer.URL),
 		MaxNetworkRetries: stripe.Int64(0),
@@ -141,7 +139,6 @@ func newStripeCardCheckFake(t testing.TB) *stripeCardCheckFake {
 		stripeApiBaseUrl = previousBaseUrl
 		stripeApiTokenFunc = previousTokenFunc
 		stripeApiToken = previousToken
-		stripe.Key = previousKey
 		stripe.SetBackend(stripe.APIBackend, previousBackend)
 		testServer.Close()
 	})
