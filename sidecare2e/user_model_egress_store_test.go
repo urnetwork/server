@@ -66,6 +66,7 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 		}
 		plans = newUserPlanWorld(t, ctx, newDirectComputeWorld(t, ctx, compute))
 		plans.store = &userPlanNasStore{home: home}
+		plans.widenModel9(t, ctx)
 		home.SignUp(ctx, t)
 		home.OpenNas(ctx, t)
 		networkId := home.NetworkId()
@@ -77,20 +78,10 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 
 		// Dana's vault, and her devices as they read it.
 		memberId := home.Network.MemberId()
-		vault, err := cores[2].EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true})
-		if err != nil {
-			t.Fatalf("make Dana's vault on her NAS: %v", err)
-		}
+		vault := makeUserPlanVault(ctx, t, cores[2], memberId)
 		names, devices := []string{"dana-laptop", userModel9Home, "dana-phone"}, []*userPlanDevice{}
 		for i, core := range cores {
-			userRecoveryWait(ctx, t, names[i]+"'s read of Dana's vault", func() (bool, error) {
-				config, err := core.MemberHarnessConfig()
-				if err != nil {
-					return false, err
-				}
-				read, err := config.Read(ctx)
-				return err == nil && read.VaultId == vault.RepoId(), err
-			})
+			awaitUserPlanVault(ctx, t, names[i], core, vault)
 			home.NameDevice(ctx, t, core.Identity().SidecarId, names[i])
 		}
 		// A saved head stands on every device and in the broker's own copy before a call depends on it.
@@ -116,7 +107,9 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 		}
 		laptop, server, phone := devices[0], devices[1], devices[2]
 		runUserModel9(t, ctx, executable, qualification, &userModel9Place{
-			plans: plans, networkId: networkId, vault: vault.RepoId(), laptop: laptop, phone: phone, server: server,
+			plans: plans, networkId: networkId, vault: vault, laptop: laptop, phone: phone, server: server,
+			// The NAS runs the stock ur daemon, which takes a login's format 2 once that is a host's default.
+			withoutPlan: !sidecar.DefaultSidecarSettings().Storage.Format2,
 			limit: func(egress sidecar.AclComputeModelEgress) {
 				t.Helper()
 				source := []byte(plans.exitPolicy(t, egress, server, laptop, phone))
@@ -131,5 +124,28 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 				stand(pin.GetVersion())
 			},
 		})
+	})
+}
+
+// Makes Dana's vault on the store core uses, before the first change that would file it.
+func makeUserPlanVault(ctx context.Context, t testing.TB, core *sidecar.Sidecar, memberId sidecar.Id) sidecar.Id {
+	t.Helper()
+	vault, err := core.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true})
+	if err != nil {
+		t.Fatalf("make Dana's vault: %v", err)
+	}
+	return vault.RepoId()
+}
+
+// Waits until a device reads its member's config from that vault.
+func awaitUserPlanVault(ctx context.Context, t testing.TB, name string, core *sidecar.Sidecar, vault sidecar.Id) {
+	t.Helper()
+	userRecoveryWait(ctx, t, name+"'s read of Dana's vault", func() (bool, error) {
+		config, err := core.MemberHarnessConfig()
+		if err != nil {
+			return false, err
+		}
+		read, err := config.Read(ctx)
+		return err == nil && read.VaultId == vault, err
 	})
 }

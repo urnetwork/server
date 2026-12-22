@@ -114,10 +114,12 @@ func runPar15Remote(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		writer := computetest.ScriptedManifestModel("writer")
 		writer.HarnessStrength, writer.Measured, writer.MeasuredOn = sidecar.HarnessStrengthWeak, true, "2026-11-20"
+		writer.HarnessSettings = &sidecar.HarnessModelSettings{MeasuredOn: "2026-11-20", TypedTools: sidecar.HarnessSwitchOn}
 		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{writer}})
 		if err != nil {
 			t.Fatal(err)
 		}
+		parDeskExplain(t, model)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		world, space := newUserSdkWorld(t)
 		defer world.Close()
@@ -192,7 +194,7 @@ func runPar15Remote(t *testing.T) {
 			t.Fatal(err)
 		}
 		agent, workspace := desk.agent(t, map[string]any{"name": par15Desktop, "model": par17Worker, "tools": []string{sidecar.AgentToolSend}})
-		shown, closeShown := desk.watch(ctx, agent)
+		shown, closeShown := desk.watch(t, ctx, agent)
 		defer closeShown()
 
 		view, err := laptop.Sidecar().OpenHarnessManagement(ctx, "device:"+desktopId.String())

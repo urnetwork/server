@@ -30,6 +30,7 @@ import (
 func TestE2eSearchAuthorizationThroughComputeHost(t *testing.T) {
 	runComputeSearchCase(t, 4*time.Minute, func(ctx context.Context, world *computeSearchWorld) {
 		t := world.t
+		world.publishClause()
 		searcher := world.addSearchers(ctx, "search-authorizer", 1)[0]
 		offer := searchAuthorizationOffer(ctx, t, world.parallel)
 		amount, err := strconv.ParseUint(offer.Amount, 10, 64)

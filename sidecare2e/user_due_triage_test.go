@@ -7,8 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -188,13 +186,9 @@ func TestE2eUserDue15(t *testing.T) {
 		for i, title := range []string{"Accounts", "Search", "Export", "Billing", "Imports", "Themes", "Sharing", "Audit log", "Webhooks", "Offline mode", "Translations", "Admin page", "Weekly report", "Mobile page"} {
 			design += fmt.Sprintf("\n%d. %s\n", i+1, title)
 		}
-		if err := os.MkdirAll(filepath.Join(desk.workspace, "docs"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(desk.workspace, "docs", "design.md"), []byte(design), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		desk.knows(ctx, t, accountsName, searchName)
 		leadId, lead := desk.paired(t, name, leadName, mentorName)
+		desk.put(t, "docs/design.md", design)
 		role, mentor := desk.role(leadName), desk.role(mentorName)
 		draft := due15Draft(accountsName, searchName)
 		reasons := map[string]string{"imports": "People can type their first records.", "themes": "One look is enough today.",
@@ -224,12 +218,12 @@ func TestE2eUserDue15(t *testing.T) {
 			t.Fatalf("the mentor triages without the design:\n%s", shown)
 		}
 		advised.stall.Release()
-		if advice := dueText(role.request(ctx, t, drafted)); !strings.Contains(advice, "[Mentor "+mentorName+"]") || !strings.Contains(advice, "smallest") {
+		if advice := dueText(role.request(ctx, t, drafted)); !strings.Contains(advice, "[Mentor "+mentorName+"]") || !strings.Contains(advice, "Mobile page") {
 			t.Fatalf("the mentor's triage did not reach the agent:\n%s", advice)
 		}
 
 		// the draft's 20 hours do not fit, so none of it starts: a check and the skeleton stay, the rest is cut from its end
-		wrong := role.turn(t, "", dueCall(t, "wrong-cut", "work_plan", draft.cut(map[string]string{"store": "Later.", "whole": "Later."})))
+		wrong := role.turn(t, "", dueCall(t, "wrong-cut", "work_plan", draft.cut(map[string]string{"store": "Later."})))
 		drafted.stall.Release()
 		told := dueTail(role.request(ctx, t, wrong))
 		if !strings.Contains(told, "Cut the first pass to what fits: later work first, then the lowest-value first-pass items, never the checks.") {
@@ -243,10 +237,15 @@ func TestE2eUserDue15(t *testing.T) {
 			t.Fatalf("%d agents run on a draft that does not fit", len(agents))
 		}
 		fitted := draft.without("webhooks").cut(map[string]string{"imports": reasons["imports"], "themes": reasons["themes"], "sharing": reasons["sharing"]}).with(map[string]string{"route": "doing"})
-		cut := role.turn(t, "", dueCall(t, "cut", "work_plan", fitted))
+		unchecked := role.turn(t, "", dueCall(t, "wrong-check", "work_plan", draft.cut(map[string]string{"whole": "Later."})))
 		wrong.stall.Release()
+		if refused := dueTail(role.request(ctx, t, unchecked)); !strings.Contains(refused, "a skeleton step belongs to the first pass") {
+			t.Fatalf("a skeleton step was cut:\n%s", refused)
+		}
+		cut := role.turn(t, "", dueCall(t, "cut", "work_plan", fitted))
+		unchecked.stall.Release()
 		if refused := dueTail(role.request(ctx, t, cut)); !strings.Contains(refused, "keep the agreed first-pass") {
-			t.Fatalf("a check or a skeleton step was cut:\n%s", refused)
+			t.Fatalf("a check was cut:\n%s", refused)
 		}
 
 		// the plan that fits starts at once, its cuts on the card and on her phone

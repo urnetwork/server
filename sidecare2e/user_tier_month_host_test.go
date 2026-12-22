@@ -691,11 +691,14 @@ func (self *tierMonth) record(ctx context.Context, name string) (*computeservice
 }
 
 // The guest of the newest incarnation comes up and reports its role ready,
-// which starts its paid time.
+// which starts its paid time. The server's pass of each minute then counts its
+// rate in the floor its network may run down to.
 func (self *tierMonth) boot(ctx context.Context, name string) *computeservice.EnclaveRecord {
 	self.world.t.Helper()
 	row, _ := self.record(ctx, name)
-	return self.host.rooms.ready(ctx, row)
+	room := self.host.rooms.ready(ctx, row)
+	self.job(ctx, work.ComputeJobSuspend)
+	return room
 }
 
 // The balance as the desktop app shows it.
@@ -779,8 +782,9 @@ func (self *tierMonth) settle(ctx context.Context) {
 // The agents' completed model calls of amount in all.
 func (self *tierMonth) spend(ctx context.Context, amount int64) {
 	self.world.t.Helper()
-	self.world.settleInference(ctx, self.device, amount)
+	self.world.spendCall(ctx, self.device, amount)
 	self.book(ctx)
+	self.job(ctx, work.ComputeJobSuspend)
 }
 
 // Buys credits on the processor's page.

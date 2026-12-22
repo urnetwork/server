@@ -1,0 +1,237 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// BOT-4's history share: context history that fills its share of the network's storage stops leaving the phone while
+// everything else still lands, the app names the largest runs, and erasing one lets the rest go on.
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+
+	"github.com/urnetwork/server/session"
+)
+
+const (
+	// the storage of Dana's network, a few dozen runs' worth: a limit of its own, since a compute plan's hosted store has
+	// none. The tenth of it that history leaves free holds what the network keeps besides
+	userBot4ShareByteCount = 2 * 1024 * 1024
+	// the most runs the journey takes to fill it
+	userBot4ShareRunCount = 64
+	// each prompt's bytes, and the prompts of the run Dana later erases, which frees more than one run fills
+	userBot4SharePromptByteCount = 16 * 1024
+	userBot4ShareLargestCount    = 3
+	userBot4ShareNote            = "The rehearsal key is with the stage manager.\n"
+)
+
+// One run's prompt: seeded words no compression shortens much, few enough to fit the phone's model.
+func userBot4SharePrompt(random *rand.Rand, index int, byteCount int) string {
+	data := make([]byte, byteCount/2)
+	for i := range data {
+		data[i] = byte(random.UintN(256))
+	}
+	return fmt.Sprintf("Keep rehearsal log %d: %s", index, hex.EncodeToString(data))
+}
+
+// One finished run of promptCount prompts on the phone, closed.
+func userBot4ShareRun(ctx context.Context, t testing.TB, harness *sidecar.Harness, view *sdk.SidecarHarness, model *computetest.ScriptedModel,
+	random *rand.Rand, index int, promptCount int) sidecar.Id {
+	t.Helper()
+	agentId, err := view.NewAgent(userBot4Json(t, map[string]string{"name": fmt.Sprintf("dana-log-%d", index), "model": bot4PhoneModel}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := userBot4Agent(t, harness, agentId)
+	defer agent.Close()
+	for range promptCount {
+		if err := model.Script(userBot4Turn(bot4PhoneModel, fmt.Sprintf("Keep rehearsal log %d:", index), fmt.Sprintf("Log %d is kept.", index))); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Prompt(agentId, userBot4SharePrompt(random, index, userBot4SharePromptByteCount)); err != nil {
+			t.Fatal(err)
+		}
+		userBot4Idle(ctx, t, agent)
+	}
+	if model.Remaining() != 0 {
+		t.Fatalf("log %d did not reach the phone's model", index)
+	}
+	return agent.Run().Id()
+}
+
+// Dana's history fills its share. The app warns and names the largest run, then history stops leaving the phone while
+// the run still answers and other writes land. She erases that run, and what was held back leaves.
+func TestE2eUserBot4Storage(t *testing.T) {
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		model := newUserBot4Model(t, true)
+		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
+		world, space := newUserSdkWorld(t)
+		defer world.Close()
+		defer space.Close()
+		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
+		defer cancel()
+		network := userStoreNetwork(ctx, t, world, 1)
+		laptop := network.Owner()
+		liftLimit, err := worldSetNetworkLimit(ctx, network.NetworkId, "storage", userBot4ShareByteCount)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer liftLimit()
+		root := session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()
+		phone := openUserSdkPhoneWithApp(ctx, t, space, root, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+			t.Helper()
+			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings, func(settings *sidecar.SidecarSettings) {
+				settings.Session.CapCheckInterval = time.Second
+				settings.Harness.RetryCount = 1
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return app
+		}, sdk.SidecarComponentEvs)
+		defer phone.close(t)
+		userFindAdmitPhone(ctx, t, laptop, phone.app)
+		core := phone.app.Core()
+		repoId, err := sidecar.ParseId(userStoreCreateRepo(ctx, t, network, phone.app.GetEvs(), "rehearsal").String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Dana's phone starts her history, so it administers the vault and may erase in it
+		memberId := network.Owner().MemberId
+		vault, err := core.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
+			Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true,
+		})
+		if err != nil {
+			t.Fatalf("make Dana's vault on her phone: %v", err)
+		}
+		vaultId := vault.RepoId()
+		awaitWorldRepoKeys(t, ctx, world, network, repoId, vaultId)
+		if _, err := core.ConfigFollower().Client().WaitFor(ctx, laptop.Follower().Client().Pin().GetVersion()); err != nil {
+			t.Fatal(err)
+		}
+		vaultKey, err := laptop.Gkm.CurrentRepoKey(ctx, vaultId)
+		if err != nil || vaultKey == nil {
+			t.Fatalf("read the vault's generation on the laptop: %v", err)
+		}
+		userBot4AwaitVaultGeneration(ctx, t, core, core.Identity().SidecarId, vaultId, vaultKey)
+		record := prepareUserBotFileRecord(ctx, t, core)
+		harness, view := userBot4Harness(t, core, model), userBot4PhoneView(t, phone.app)
+		runs := func() *sidecar.SessionSizes {
+			t.Helper()
+			return userBot4Decode[sidecar.SessionSizes](t, func() (string, error) { return view.Runs(`{"by_size":true}`) })
+		}
+
+		// Dana works until the app warns. The first run is the largest
+		random := rand.New(rand.NewPCG(4, 4))
+		largestId := userBot4ShareRun(ctx, t, harness, view, model, random, 0, userBot4ShareLargestCount)
+		index := 1
+		sizes := runs()
+		defer func() {
+			if t.Failed() {
+				t.Logf("after %d runs the history's caps were %+v", index, sizes.Caps)
+			}
+		}()
+		if sizes.Caps == nil || sizes.Caps.StorageLimit != userBot4ShareByteCount || sizes.Caps.Warning != "" || sizes.Caps.Capped() {
+			t.Fatalf("one run already fills the history's share: %+v", sizes.Caps)
+		}
+		for ; sizes.Caps.Warning == "" && index < userBot4ShareRunCount; index += 1 {
+			userBot4ShareRun(ctx, t, harness, view, model, random, index, 1)
+			userBot4Flush(ctx, t, record)
+			sizes = runs()
+		}
+		if sizes.Caps.Warning == "" || len(sizes.Largest) == 0 || sizes.Largest[0].RunId != largestId || sizes.Caps.ExpiryNeed <= 0 {
+			t.Fatalf("after %d runs the app does not warn and name the largest: %+v", index, sizes.Caps)
+		}
+		for ; !sizes.Caps.Capped() && index < userBot4ShareRunCount; index += 1 {
+			userBot4ShareRun(ctx, t, harness, view, model, random, index, 1)
+			userBot4Flush(ctx, t, record)
+			sizes = runs()
+		}
+		if !sizes.Caps.Capped() {
+			t.Fatalf("%d runs did not fill the history's share: %+v", index, sizes.Caps)
+		}
+
+		// history stops here: the run answers, its bodies wait on the phone, and every other write lands
+		heldId := userBot4ShareRun(ctx, t, harness, view, model, random, index, 1)
+		userBot4Flush(ctx, t, record)
+		sizes = runs()
+		if sizes.Caps.HeldBodyCount == 0 || sizes.Caps.HeldByteCount == 0 {
+			t.Fatalf("a run past the share left the phone: %+v", sizes.Caps)
+		}
+		laptopRecord := prepareUserBotFileRecord(ctx, t, laptop.Sidecar())
+		if err := laptopRecord.Reader().Sync(ctx, vaultId); err != nil {
+			t.Fatal(err)
+		}
+		if plan, err := laptop.Sidecar().SessionContinue(); err != nil {
+			t.Fatal(err)
+		} else if _, err := plan.Plan(ctx, &sidecar.SessionContinueSpec{RunId: heldId, Model: bot4PhoneModel}); !errors.Is(err, sidecar.ErrSessionContinueUnheld) {
+			t.Fatalf("the laptop continued a run whose history waits on the phone: %v", err)
+		}
+		if _, err := core.EvsClient().Repo(repoId).Write(ctx, &sidecar.EvsWriteArgs{Path: "note.txt",
+			Content: strings.NewReader(userBot4ShareNote), Size: int64(len(userBot4ShareNote))}); err != nil {
+			t.Fatalf("a file stopped landing with the history: %v", err)
+		}
+		var note bytes.Buffer
+		if _, err := laptop.Sidecar().EvsClient().Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: "note.txt", Fresh: true}, &note); err != nil || note.String() != userBot4ShareNote {
+			t.Fatalf("the laptop did not read the phone's file: %v", err)
+		}
+
+		// Dana erases the run the warning names, exactly as the app listed it
+		plan := userBot4Decode[sidecar.SessionPrunePlan](t, func() (string, error) {
+			return view.PrunePlan(userBot4Json(t, &sidecar.SessionPruneSpec{RunId: &largestId}))
+		})
+		if plan.LogId != vaultId || len(plan.Items) == 0 || len(plan.Missing) != 0 || slices.ContainsFunc(plan.Items, func(item *sidecar.SessionPruneItem) bool { return item.Erased }) {
+			t.Fatalf("the app's list of what the erasure takes: %+v", plan)
+		}
+		entryIds := []sidecar.Id{}
+		for _, item := range plan.Items {
+			entryIds = append(entryIds, item.EntryId)
+		}
+		pruned := userBot4Decode[sidecar.SessionPruned](t, func() (string, error) {
+			return view.Prune(userBot4Json(t, &sidecar.SessionPruneSpec{LogId: &vaultId, EntryIds: entryIds}))
+		})
+		slices.SortFunc(entryIds, func(a, b sidecar.Id) int { return a.Cmp(b) })
+		slices.SortFunc(pruned.Erased, func(a, b sidecar.Id) int { return a.Cmp(b) })
+		if !slices.Equal(pruned.Erased, entryIds) || len(pruned.ErasureIds) == 0 {
+			t.Fatalf("the erasure took %d entries of the %d listed", len(pruned.Erased), len(entryIds))
+		}
+		awaitPassiveVaultT3(t, ctx, "the held history to leave the phone", func(ctx context.Context) (bool, error) {
+			sizes = runs()
+			return sizes.Caps.HeldBodyCount == 0, record.Flush(ctx)
+		})
+		at := slices.IndexFunc(sizes.Runs, func(run *sidecar.SessionRunSize) bool { return run.RunId == largestId })
+		if 0 <= at && (sizes.Runs[at].ErasedCount == 0 || sizes.Runs[at].BlobByteCount != 0) {
+			t.Fatalf("the erased run still holds its history: %+v", sizes.Runs[at])
+		}
+		userBot4Rebuild(ctx, t, laptopRecord, vaultId, heldId, core.Identity().SidecarId, bot4PhoneModel, 1)
+
+		// the vault out of reach: the app says so and shows nothing partial
+		spec := userBot4Json(t, &sidecar.SessionContinueSpec{RunId: heldId, Model: bot4PhoneModel})
+		if err := world.Stop(WorldBlockEvs); err != nil {
+			t.Fatal(err)
+		}
+		text, err := view.ContinuePlan(spec)
+		var refusal *sidecar.RecordStreamRefusal
+		if text != "" || !errors.As(err, &refusal) || refusal.Code != protocol.EvsRefusalCode_EVS_REFUSAL_UNAVAILABLE {
+			t.Fatalf("with the vault out of reach the app answered %q, %v", text, err)
+		}
+		if err := world.Start(WorldBlockEvs); err != nil {
+			t.Fatal(err)
+		}
+		if plan := userBot4Decode[sidecar.SessionContinuePlan](t, func() (string, error) { return view.ContinuePlan(spec) }); plan.RunId != heldId || plan.Cut || plan.Live {
+			t.Fatalf("the run after the vault's return: %+v", plan)
+		}
+	})
+}

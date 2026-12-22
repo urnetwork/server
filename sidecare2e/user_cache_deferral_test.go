@@ -382,6 +382,7 @@ func TestE2eUserCache25(t *testing.T) {
 	}
 	runCacheStackCase(t, settings, answer, func(ctx context.Context, world *cacheStackWorld) {
 		t := world.t
+		watchCache21DeskPrivacy(t, world.World)
 		callers, records := world.addDana(ctx, "dana-deferral", 2)
 		cli := newUserGatewayCli(t, ctx, executable, callers[0].device.Sidecar(), callers[0].Router)
 		for tier, model := range map[string]string{sidecar.HarnessModelsTierOpus: cacheStackMarkedModel,

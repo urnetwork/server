@@ -24,7 +24,11 @@ func TestE2eUserModel7Island(t *testing.T) {
 		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings,
-				func(settings *sidecar.SidecarSettings) { plans.configure("", settings) })
+				func(settings *sidecar.SidecarSettings) {
+					plans.configure("", settings)
+					// An island takes a login's record once its owner turned format 2 on, as the hosted worlds' file does.
+					settings.Storage.Format2 = true
+				})
 			if err != nil {
 				t.Fatalf("open the SDK app: %v", err)
 			}
@@ -71,7 +75,7 @@ func TestE2eUserModel7Island(t *testing.T) {
 		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop)
 		answer("after signing in", laptop)
 		if views := phoneTerminal.planList(t, ctx); len(views) != 0 || len(userPlanViews(t, apps[1])) != 0 {
-			t.Fatalf("the phone's island lists the laptop's login: %+v", views)
+			t.Fatalf("the phone's island lists the laptop's login: %s", userPlanText(views))
 		}
 		if models := phoneTerminal.planRun(t, ctx, "models"); strings.Contains(models, userPlanChatGptModel) {
 			t.Fatalf("the phone's island is offered the laptop's plan:\n%s", models)
@@ -79,6 +83,23 @@ func TestE2eUserModel7Island(t *testing.T) {
 		called := len(userPlanCalls(t, chat))
 		if _, err := phone.ask(ctx, userPlanChatGptModel, "Is anyone there?"); err == nil || len(userPlanCalls(t, chat)) != called {
 			t.Fatalf("the phone's island used the laptop's login: %v", err)
+		}
+
+		// Reading the disclosure at the laptop was Dana's first change there, which made her vault on that island alone.
+		vaults := []sidecar.Id{}
+		for _, island := range islands {
+			config, err := island.Sidecar().MemberHarnessConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			read, err := config.Read(ctx)
+			if err != nil {
+				t.Fatalf("%s reads Dana's config: %v", island.Name, err)
+			}
+			vaults = append(vaults, read.VaultId)
+		}
+		if vaults[0] == (sidecar.Id{}) || vaults[1] != (sidecar.Id{}) {
+			t.Fatalf("Dana's vaults on the laptop's island and the phone's: %v", vaults)
 		}
 
 		// The phone signs in for itself: a second login at the company.

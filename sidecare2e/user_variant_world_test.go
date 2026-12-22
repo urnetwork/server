@@ -29,6 +29,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -57,7 +58,7 @@ type userVariantSettings struct {
 	// Which of Dana's devices the world opens. An island opens the phone alone by default.
 	Phone  bool
 	Laptop bool
-	// The components of the phone's app, and how it opens, nil for openUserSdkApp.
+	// The components of the phone's app, sockets always among them on Community, and how it opens, nil for openUserSdkApp.
 	PhoneComponents []string
 	OpenApp         func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar
 	// The world's blocks and further changes to its settings, the origins and the network's store aside.
@@ -66,6 +67,9 @@ type userVariantSettings struct {
 	Ingress   *userVariantIngressSettings
 	// The network's compute plan on hosted.
 	PlanDuration time.Duration
+	// The data a new account has on Community, which its devices relay to each other with. pro.yml's free.data grants it,
+	// and the container has no pro.yml.
+	FreeDataByteCount model.ByteCount
 	// How long opening every device may take, and one answer on a terminal.
 	OpenTimeout     time.Duration
 	TerminalTimeout time.Duration
@@ -77,17 +81,18 @@ type userVariantSettings struct {
 
 func DefaultUserVariantSettings(variant string) *userVariantSettings {
 	return &userVariantSettings{
-		Variant:         variant,
-		Phone:           true,
-		Laptop:          variant != userVariantIsland,
-		PhoneComponents: []string{sdk.SidecarComponentEvs},
-		Blocks:          []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets},
-		Ingress:         DefaultUserVariantIngressSettings(),
-		PlanDuration:    30 * 24 * time.Hour,
-		OpenTimeout:     4 * time.Minute,
-		TerminalTimeout: 90 * time.Second,
-		Pass:            "Dana's synthetic device pass",
-		StatementLife:   5 * time.Minute,
+		Variant:           variant,
+		Phone:             true,
+		Laptop:            variant != userVariantIsland,
+		PhoneComponents:   []string{sdk.SidecarComponentEvs},
+		Blocks:            []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets},
+		Ingress:           DefaultUserVariantIngressSettings(),
+		PlanDuration:      30 * 24 * time.Hour,
+		FreeDataByteCount: 1024 * 1024 * 1024,
+		OpenTimeout:       4 * time.Minute,
+		TerminalTimeout:   90 * time.Second,
+		Pass:              "Dana's synthetic device pass",
+		StatementLife:     5 * time.Minute,
 	}
 }
 
@@ -183,6 +188,7 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 	worldSettings.NetworkCount = 0
 	worldSettings.T3 = sidecart3.DefaultT3WorldSettings()
 	worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
+	worldSettings.CaseClose = caseCloseRunning.Load()
 	for _, configure := range settings.Configure {
 		configure(worldSettings)
 	}
@@ -192,6 +198,9 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 	worldSettings.T3.Sidecar.ServiceOriginFormat = "https://%s." + apiHost
 	if settings.Variant != userVariantHosted {
 		worldSettings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
+		// Community's rules at api, which are off by default and which no block's config turns on: without them the
+		// exchange looks for this network's log at api and gives its devices no token. Restored once the world closed.
+		t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
 	}
 	world := NewWorld(t, worldSettings)
 	t.Cleanup(world.Close)
@@ -217,6 +226,10 @@ func (self *userVariantWorld) SignUp(ctx context.Context, t testing.TB) {
 		t.Fatalf("a new account started on %s", tier)
 	}
 	if self.Settings.Variant != userVariantHosted {
+		now := server.NowUtc()
+		if err := model.AddBasicTransferBalance(ctx, self.Network.NetworkId, self.Settings.FreeDataByteCount, now, now.Add(self.Settings.PlanDuration)); err != nil {
+			t.Fatalf("give Dana's account its free data: %v", err)
+		}
 		return
 	}
 	if err := sidecart3.GrantComputePlan(ctx, self.Network.NetworkId, self.Settings.PlanDuration); err != nil {
@@ -263,6 +276,10 @@ func (self *userVariantWorld) DesignateNas(ctx context.Context, t testing.TB) {
 	terminal.Await("[y/N] ")
 	terminal.Answer("yes")
 	terminal.Finish()
+	// a store must be there after its device restarts
+	if calls := self.Nas.ServiceCalls(t); !slices.ContainsFunc(calls, func(call string) bool { return strings.HasPrefix(call, "systemctl --user enable ") }) {
+		t.Fatalf("the NAS's daemon is not set to start with the device: %q", calls)
+	}
 	self.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 }
 
@@ -362,7 +379,12 @@ func (self *userVariantWorld) newApp(ctx context.Context, t testing.TB) *userSdk
 	if openApp == nil {
 		openApp = openUserSdkApp
 	}
-	phone := newUserSdkPhone(ctx, t, self.Space, self.Credential, openApp, self.Settings.PhoneComponents...)
+	components := slices.Clone(self.Settings.PhoneComponents)
+	if self.Settings.Variant != userVariantHosted && !slices.Contains(components, sdk.SidecarComponentSockets) {
+		// the shipped app always runs sockets, through which it finds and reaches a store on another device
+		components = append(components, sdk.SidecarComponentSockets)
+	}
+	phone := newUserSdkPhone(ctx, t, self.Space, self.Credential, openApp, components...)
 	t.Cleanup(func() { phone.close(t) })
 	return phone
 }
@@ -399,22 +421,40 @@ func (self *userVariantWorld) standApp(ctx context.Context, t testing.TB, phone 
 // Joins an enrolled app to the NAS's store: the number it shows for that store is the one the NAS shows for the app.
 func (self *userVariantWorld) JoinApp(ctx context.Context, t testing.TB, phone *userSdkPhone) {
 	t.Helper()
-	core := phone.app.Core()
-	core.RefreshStoreJoin()
-	holderId := self.Nas.Binding.SidecarId
-	status, err := core.WaitStoreJoin(ctx, func(status *sidecar.StorageJoinStatus) bool {
-		candidate := status.Candidate(holderId)
-		return candidate != nil && candidate.SafetyNumber != ""
+	joinUserVariantApp(ctx, t, phone, self.Nas.Binding.SidecarId, func(sidecarId string) (string, func()) {
+		approving, number := self.previewAdmission(ctx, t, sidecarId)
+		return number, func() {
+			approving.Answer("yes")
+			approving.Finish()
+		}
 	})
-	if err != nil {
+}
+
+// JoinApp for any device that holds the network's store: preview runs `ur approve device` there up to its question, and
+// answers the number it shows and the person's yes to it.
+func joinUserVariantApp(ctx context.Context, t testing.TB, phone *userSdkPhone, holderId sidecar.Id, preview func(sidecarId string) (string, func())) {
+	t.Helper()
+	core := phone.app.Core()
+	// each coming back to the app lists again, as `ur storage join` does: a store just made is not in the first lists
+	var status *sidecar.StorageJoinStatus
+	if err := s5Wait(ctx, func() error {
+		core.RefreshStoreJoin()
+		listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		listed, err := core.WaitStoreJoin(listCtx, func(status *sidecar.StorageJoinStatus) bool {
+			candidate := status.Candidate(holderId)
+			return candidate != nil && candidate.SafetyNumber != ""
+		})
+		status = listed
+		return err
+	}); err != nil {
 		t.Fatalf("the phone found no store to join: %v (%+v)", err, status)
 	}
-	approving, number := self.previewAdmission(ctx, t, core.Identity().SidecarId.String())
+	number, approve := preview(core.Identity().SidecarId.String())
 	if shown := status.Candidate(holderId).SafetyNumber; shown != number {
-		t.Fatalf("the phone shows %s and the NAS %s", shown, number)
+		t.Fatalf("the phone shows %s and the store's device %s", shown, number)
 	}
-	approving.Answer("yes")
-	approving.Finish()
+	approve()
 	if err := core.ConfirmStoreJoin(holderId, number, sidecar.SidecarActConfirmed); err != nil {
 		t.Fatalf("confirm the store on the phone: %v", err)
 	}
@@ -466,8 +506,8 @@ func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	native := &userVariantNative{Name: name, world: self, profile: &s5NativeUr{binary: self.binary, dir: dir, env: []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TMPDIR=" + dir, "UR_INSTANCE=s5",
+	native := &userVariantNative{Name: name, world: self, profile: &s5NativeUr{binary: self.binary, dir: dir, log: filepath.Join(dir, "daemon.log"), env: []string{
+		"PATH=" + writeUserVariantServiceManager(t, dir) + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TMPDIR=" + dir, "UR_INSTANCE=s5",
 		"XDG_RUNTIME_DIR=" + dir, "XDG_STATE_HOME=" + dir, "XDG_CONFIG_HOME=" + dir, "XDG_CACHE_HOME=" + dir,
 		"HTTPS_PROXY=" + self.Ingress.proxyFor(t, name), connect.ExtraRootCAFileEnv + "=" + self.Ingress.RootPath,
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + filepath.Join(dir, "no-session-bus"),
@@ -475,6 +515,47 @@ func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name 
 	native.Start(ctx, t)
 	t.Cleanup(func() { native.close() })
 	return native
+}
+
+// The systemctl and loginctl a device's `ur` finds: the container has no systemd session, and a machine with one must
+// keep its own units. It takes what installing and restarting ur's units asks, keeps each call, and refuses any other.
+const userVariantServiceManagerScript = `#!/bin/sh
+call="${0##*/} $*"
+printf '%s\n' "$call" >> "${0%/*}/calls.log"
+case "$call" in
+"systemctl --user daemon-reload" | "systemctl --user enable "* | "systemctl --user disable "*) exit 0 ;;
+"systemctl --user restart "* | "systemctl --user --no-block restart "* | "loginctl enable-linger") exit 0 ;;
+esac
+echo "the variant world's service manager was not scripted for: $call" >&2
+exit 64
+`
+
+// Writes the stand-in under dir and answers its directory, for the head of PATH.
+func writeUserVariantServiceManager(t testing.TB, dir string) string {
+	t.Helper()
+	commands := filepath.Join(dir, "commands")
+	if err := os.Mkdir(commands, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"systemctl", "loginctl"} {
+		if err := os.WriteFile(filepath.Join(commands, name), []byte(userVariantServiceManagerScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return commands
+}
+
+// What the device's `ur` asked of its service manager, oldest first.
+func (self *userVariantNative) ServiceCalls(t testing.TB) []string {
+	t.Helper()
+	kept, err := os.ReadFile(filepath.Join(self.profile.dir, "commands", "calls.log"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(kept)), "\n")
 }
 
 // Starts the device's daemon on its profile, at first or again after Stop, and opens its keychain.
@@ -522,8 +603,48 @@ func (self *userVariantNative) AwaitStorage(ctx context.Context, t testing.TB, m
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("the %s: %v\n%s", self.Name, err, self.world.recentCalls(self.Name))
+		t.Fatalf("the %s: %v\n%s\n%s", self.Name, err, self.world.recentCalls(self.Name), self.recentLog())
 	}
+}
+
+// Waits until the device has followed its network's log to version.
+func (self *userVariantNative) AwaitConfig(ctx context.Context, t testing.TB, version uint64) {
+	t.Helper()
+	if err := s5Wait(ctx, func() error {
+		networks, err := readUserStartSelectionNetworks(ctx, self.s5NativeUr)
+		if err != nil {
+			return err
+		}
+		if len(networks) != 1 || networks[0].Config != string(sidecar.SidecarConfigFollowerStanding) || networks[0].ConfigPin < version {
+			return fmt.Errorf("the configuration is not at %d: %+v", version, networks)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the %s: %v\n%s", self.Name, err, self.recentLog())
+	}
+}
+
+// recentLog of this device and of the store's, with their last calls to the services.
+func (self *userVariantNative) recentLogs() string {
+	devices := []*userVariantNative{self}
+	if nas := self.world.Nas; nas != nil && nas != self {
+		devices = append(devices, nas)
+	}
+	lines := []string{}
+	for _, device := range devices {
+		lines = append(lines, "the "+device.Name+"'s daemon:", device.recentLog(), device.world.recentCalls(device.Name))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// The last lines its daemon logged, for a failure's message.
+func (self *userVariantNative) recentLog() string {
+	kept, err := os.ReadFile(self.profile.log)
+	if err != nil {
+		return err.Error()
+	}
+	lines := strings.Split(strings.TrimSpace(string(kept)), "\n")
+	return strings.Join(lines[max(0, len(lines)-60):], "\n")
 }
 
 // The device's control socket, as its own `ur` command dials it.
@@ -546,6 +667,7 @@ func (self *userVariantWorld) recentCalls(device string) string {
 // A command of a device's stock `ur` on a terminal a person reads and types at.
 type userVariantTerminal struct {
 	t       testing.TB
+	native  *userVariantNative
 	name    string
 	ctx     context.Context
 	command *exec.Cmd
@@ -570,7 +692,7 @@ func (self *userVariantNative) Terminal(ctx context.Context, t testing.TB, argum
 		cancel()
 		t.Fatalf("run ur %s on the %s: %v", strings.Join(arguments, " "), self.Name, err)
 	}
-	terminal := &userVariantTerminal{t: t, name: fmt.Sprintf("ur %s on the %s", strings.Join(arguments, " "), self.Name), ctx: callCtx,
+	terminal := &userVariantTerminal{t: t, native: self, name: fmt.Sprintf("ur %s on the %s", strings.Join(arguments, " "), self.Name), ctx: callCtx,
 		command: command, file: file, done: make(chan struct{}), changed: make(chan struct{}, 1)}
 	go terminal.read()
 	t.Cleanup(func() {
@@ -625,10 +747,10 @@ func (self *userVariantTerminal) Await(text string) string {
 		case <-self.changed:
 		case <-self.done:
 			if !strings.Contains(self.screen()[self.seen:], text) {
-				self.t.Fatalf("%s ended before it showed %q: %v\n%s", self.name, text, self.waitErr, self.screen())
+				self.t.Fatalf("%s ended before it showed %q: %v\n%s\n%s", self.name, text, self.waitErr, self.screen(), self.native.recentLogs())
 			}
 		case <-self.ctx.Done():
-			self.t.Fatalf("%s did not show %q: %v\n%s", self.name, text, self.ctx.Err(), self.screen())
+			self.t.Fatalf("%s did not show %q: %v\n%s\n%s", self.name, text, self.ctx.Err(), self.screen(), self.native.recentLogs())
 		}
 	}
 }
@@ -646,7 +768,7 @@ func (self *userVariantTerminal) Finish() string {
 	self.t.Helper()
 	words, err := self.End()
 	if err != nil {
-		self.t.Fatalf("%s: %v\n%s", self.name, err, self.screen())
+		self.t.Fatalf("%s: %v\n%s\n%s", self.name, err, self.screen(), self.native.recentLogs())
 	}
 	return words
 }
@@ -662,7 +784,91 @@ func (self *userVariantTerminal) End() (string, error) {
 func newUserVariantMailWorld(t testing.TB, settings *userVariantSettings) *userVariantWorld {
 	t.Helper()
 	settings.Blocks = userMailWorldBlocks()
-	return newUserVariantWorld(t, settings)
+	world := newUserVariantWorld(t, settings)
+	ctx, cancel := world.World.StepContext(t.Context(), settings.OpenTimeout)
+	defer cancel()
+	world.AllowMail(ctx, t)
+	return world
+}
+
+// Dana's written policy: what a network without one allows, and that her devices take and send mail at any address. A
+// network's own policy has to say the second, whatever its plan, before a device may make an address (D-ACL-12).
+func (self *userVariantWorld) AllowMail(ctx context.Context, t testing.TB) {
+	t.Helper()
+	const grants = `{ "grants": [`
+	implicit := string(sidecar.AclImplicitPolicySource())
+	if strings.Count(implicit, grants) != 1 {
+		t.Fatal("the starting policy has another shape")
+	}
+	policy := []byte(strings.Replace(implicit, grants, grants+strings.Join(defaultWorldSmokeMailSettings().AclGrants, ", ")+",", 1))
+	version := self.savePolicy(ctx, t, policy)
+	if self.Phone != nil && self.Phone.app.Core().StorageMode() == self.mode() {
+		if _, err := self.Phone.app.Core().ConfigFollower().Client().WaitFor(ctx, version); err != nil {
+			t.Fatalf("the phone follows Dana's policy: %v", err)
+		}
+	}
+	for _, native := range []*userVariantNative{self.Nas, self.Laptop} {
+		if native != nil && (self.Settings.Variant != userVariantIsland || native == self.policyDevice()) {
+			native.AwaitConfig(ctx, t, version)
+		}
+	}
+}
+
+// The `ur` device Dana saves a policy on: the one that holds the store, or an island that is a laptop's. Nil on hosted,
+// whose first device is Owner, and where the phone is the island.
+func (self *userVariantWorld) policyDevice() *userVariantNative {
+	switch {
+	case self.Settings.Variant == userVariantHosted:
+		return nil
+	case self.Nas != nil:
+		return self.Nas
+	case self.Phone == nil:
+		return self.Laptop
+	}
+	return nil
+}
+
+// Saves Dana's policy as the network's and answers the log's position it is in force from: with `ur acl push` and her
+// yes on the terminal of the device that holds the log, on hosted by the network's first device, and on a phone's own
+// island by the phone.
+func (self *userVariantWorld) savePolicy(ctx context.Context, t testing.TB, policy []byte) uint64 {
+	t.Helper()
+	if native := self.policyDevice(); native != nil {
+		path := filepath.Join(native.dir, "policy.hujson")
+		if err := os.WriteFile(path, policy, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pushing := native.Terminal(ctx, t, "acl", "push", path)
+		pushing.Await("[y/N] ")
+		pushing.Answer("yes")
+		words := pushing.Finish()
+		saved := regexp.MustCompile(`in force from the base at ([0-9]+)`).FindStringSubmatch(words)
+		if saved == nil {
+			t.Fatalf("ur acl push on the %s saved no policy: %q", native.Name, words)
+		}
+		version, err := strconv.ParseUint(saved[1], 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return version
+	}
+	if self.Settings.Variant == userVariantHosted {
+		pin, err := self.World.SaveAclPolicy(ctx, &WorldNetwork{T3Network: self.Network}, self.Owner, string(policy))
+		if err != nil {
+			t.Fatalf("save Dana's policy: %v", err)
+		}
+		return pin.GetVersion()
+	}
+	core := self.Phone.app.Core()
+	plan, err := core.PlanAclPolicy(ctx, policy)
+	if err != nil {
+		t.Fatalf("preview Dana's policy: %v", err)
+	}
+	pin, err := core.SaveAclPolicy(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed)
+	if err != nil {
+		t.Fatalf("save Dana's policy: %v", err)
+	}
+	return pin.GetVersion()
 }
 
 // The recovery world of a variant: every device open, and newUserRecoveryWorld's movable calendar under api's log. An

@@ -57,7 +57,7 @@ func TestE2eUserModel8(t *testing.T) {
 		listed := terminal.planList(t, ctx)
 		if len(listed) != 1 || listed[0].Id != sidecar.PlanIdGrok || listed[0].State != sidecar.ConnectionStateActive ||
 			listed[0].Exit != sidecar.ModelEgressDevice || !strings.Contains(listed[0].Account, plans.companies.name) {
-			t.Fatalf("ur plan ls after signing in: %+v", listed)
+			t.Fatalf("ur plan ls after signing in: %s", userPlanText(listed))
 		}
 		awaitUserPlan(t, ctx, sidecar.PlanIdGrok, sidecar.ConnectionStateActive, phone, server)
 		qualification.at(t, ctx, plans, 0, server)
@@ -123,7 +123,7 @@ func TestE2eUserModel8(t *testing.T) {
 		output, err := connectUserPlanGrok(t, ctx, plans, terminal, approve)
 		refused("a sign-in with the tier refused", output, err)
 		if views := terminal.planList(t, ctx); len(views) != 1 || views[0].State != sidecar.ConnectionStateOff {
-			t.Fatalf("ur plan ls after the refused sign-in: %+v", views)
+			t.Fatalf("ur plan ls after the refused sign-in: %s", userPlanText(views))
 		}
 		qualification.at(t, ctx, plans, 1, server)
 
@@ -182,9 +182,8 @@ func TestE2eUserModel8(t *testing.T) {
 		}
 		requireUserPlanReferrer(t, plans)
 		plans.checkUnnamed(t)
-		plans.checkTokens(t, map[string][]byte{
-			"Sam's record":        userPlanRecord(t, ctx, server, sam.vault),
-			"the agents' context": userPlanContext(t, grok),
+		plans.checkTokens(t, userPlanRecord(t, ctx, phone, sam.vault), map[string][]byte{
+			userPlanContextSource: userPlanContext(t, grok),
 			"the terminal":        []byte(transcript),
 		})
 		qualification.complete()
@@ -216,7 +215,7 @@ func TestE2eUserModel8Accounts(t *testing.T) {
 			t.Fatalf("a code that lapsed: %v\n%s", err, output)
 		}
 		if views := terminal.planList(t, ctx); len(views) != 0 || len(issuer.Oauth().Grants()) != 0 {
-			t.Fatalf("a code that lapsed left %+v and %d logins at the company", views, len(issuer.Oauth().Grants()))
+			t.Fatalf("a code that lapsed left %s and %d logins at the company", userPlanText(views), len(issuer.Oauth().Grants()))
 		}
 
 		// Both devices show a code before Sam answers either one.
@@ -315,7 +314,7 @@ func TestE2eUserModel8Accounts(t *testing.T) {
 				return len(views) == 1 && views[0].State == sidecar.ConnectionStateActive && views[0].Waiting == "" && strings.Contains(views[0].Account, one.want), errors.New("another login")
 			})
 			if views := terminal.planList(t, ctx); len(views) != 1 || !strings.Contains(views[0].Account, one.want) {
-				t.Fatalf("ur plan ls after answering %s: %+v", one.answer, views)
+				t.Fatalf("ur plan ls after answering %s: %s", one.answer, userPlanText(views))
 			}
 			answerBoth("after answering " + one.answer)
 		}
@@ -335,7 +334,8 @@ func TestE2eUserModel8Accounts(t *testing.T) {
 			t.Fatal("a renewal token was spent twice")
 		}
 		requireUserPlanReferrer(t, plans)
-		plans.checkTokens(t, map[string][]byte{"Sam's record": userPlanRecord(t, ctx, server, sam.vault)})
+		runUserPlanAgent(t, ctx, app, phone, grok, userPlanGrokModel)
+		plans.checkTokens(t, userPlanRecord(t, ctx, phone, sam.vault))
 	})
 }
 
@@ -406,6 +406,9 @@ func requireUserPlanReferrer(t testing.TB, plans *userPlanWorld) {
 		t.Fatalf("the company took %d requests of devices and %d answers of the person", devices, answers)
 	}
 }
+
+// How a scan names what the plan's models were sent.
+const userPlanContextSource = "the agents' context"
 
 // Everything the plan's models were sent: the agents' whole context.
 func userPlanContext(t testing.TB, api *computetest.FakePlanApi) []byte {

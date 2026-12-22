@@ -44,6 +44,8 @@ SUITE = "./sidecare2e"
 SIDECAR_SKIPPED = re.compile(r"\.go$|^(design|research_notes|handoff|third_party|native|skills)/|^[^/]*\.md$")
 AUTHORITIES = {"{{ env:BRINGYOUR_POSTGRES_HOSTNAME }}:5432": "127.0.0.1:55432",
                "{{ env:BRINGYOUR_REDIS_HOSTNAME }}:6379": "127.0.0.1:56379"}
+# The container's own Postgres, which no other process reaches and which ends with it.
+STORE_ADMIN, STORE_ADMIN_PASSWORD = "postgres", "private-fixture"
 FIXTURE_ENVIRONMENT = {
     "WARP_TEST_ENV_USE_PORTABLE_RESOURCES": "1",
     "WARP_TEST_ENV_ALLOW_UNMANAGED_PORTABLE_SERVICES": "1",
@@ -52,6 +54,8 @@ FIXTURE_ENVIRONMENT = {
     "WARP_TEST_ENV_PORTABLE_REDIS_AUTHORITY": "127.0.0.1:56379",
     "BRINGYOUR_POSTGRES_HOSTNAME": "127.0.0.1",
     "BRINGYOUR_REDIS_HOSTNAME": "127.0.0.1",
+    # Its administrator, who makes the read-only role that a monitor signs in with.
+    "STMONITOR_TEST_ADMIN_URL": f"postgres://{STORE_ADMIN}:{STORE_ADMIN_PASSWORD}@127.0.0.1:55432/postgres?sslmode=disable",
     "UR_S12_PUBLIC_SDK": "1",
     "SIDECAR_CHROMIUM": "/usr/bin/chromium-headless-shell",
     "SIDECAR_CHROMIUM_NO_SANDBOX": "1",
@@ -63,6 +67,12 @@ FIXTURE_ENVIRONMENT = {
     "PATH": "/work/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/postgresql/18/bin",
 }
 STOP_SECONDS = 60
+# What a site's index.html and its pages load. Its videos, documents and other languages would only fill the worker's memory.
+SITE_PARTS = ("index.html", "favicon.svg", "assets", "fonts", "images")
+SITE_BUNDLE, SITE_ENVIRONMENT = "site.tar", "UR_SITE_BUNDLE"
+# The folder of ur.io's scripts beside the server checkout, and those a release's test runs.
+RELEASE_SCRIPTS = SERVER.parent / "mmm/ur.io/astro/public/app"
+RELEASE_SCRIPT_NAMES = ("install.sh", "uninstall.sh", "uninstall.ps1")
 
 
 class Settings(argparse.Namespace):
@@ -99,7 +109,9 @@ NEED_VALUES = {
     "host-table": r"[a-z0-9-]+",
     "module-test": r"[a-z][a-z0-9_/-]*",
     "test-binary": r"[A-Z][A-Z0-9_]*=[a-z][a-z0-9_/-]*",
+    "release-ur": r"[a-z0-9-]+",
     "source": r"[a-z][a-z0-9_/.-]*",
+    "site": r"[a-z][a-z0-9_/.-]*",
     "variable": r"[A-Z][A-Z0-9_]*=.+",
 }
 
@@ -115,6 +127,26 @@ def read_needs(path=CONTAINER / "needs.tsv"):
             raise ValueError(f"invalid need at row {number}")
         needs.setdefault(name, []).append((need, value, tags))
     return needs
+
+
+def build_site(folder, site):
+    """The web site in the checkout folder site, built as it ships, in one tar of what its pages load. None where this
+    host has no such checkout or its packages are not installed: its cases then report that they did not run."""
+    if not (site / "node_modules").is_dir():
+        say(f"{site} has no node_modules: the cases that open it will not run")
+        return None
+    built = folder / "site"
+    done = subprocess.run(["npx", "--no-install", "vite", "build", "--outDir", str(built), "--emptyOutDir"], cwd=site,
+                          text=True, check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if done.returncode:
+        raise ValueError(f"the site's build failed in {site}\n{done.stdout[-6000:]}")
+    with tarfile.open(folder / SITE_BUNDLE, "w") as archive:
+        for name in SITE_PARTS:
+            if (built / name).exists():
+                archive.add(built / name, name)
+    shutil.rmtree(built)
+    say(f"built {SITE_BUNDLE}")
+    return folder / SITE_BUNDLE
 
 
 def read_inputs(path):
@@ -177,6 +209,7 @@ class Build:
         self.phase_files = {}  # phase key: the served names its shard needs
         self.sources = set()  # the Go files that the cases read, as <repository>/<path>
         self.compiled = {}
+        self.site = None  # the web site the cases open, once built or found missing
         (folder / "go.mod.json").write_text(json.dumps(module, indent=2) + "\n")
         self.files["go.mod.json"] = folder / "go.mod.json"
         self.compile("test2json", SERVER, "build", "cmd/test2json")
@@ -188,6 +221,10 @@ class Build:
             return self.compiled[name]
         source_words = [*(["-overlay", str(overlay)] if overlay else []), *(["-modfile", str(modfile)] if modfile else [])]
         command = [self.go, words[0], *source_words, *words[1:-1], "-o", str(self.folder / name), words[-1]]
+        return self.make(name, command, directory, target)
+
+    def make(self, name, command, directory, target):
+        """Runs the command that writes a named file of the build."""
         environment = {**os.environ, "GOWORK": "off", "GOFLAGS": self.go_flags, **target}
         done = subprocess.run(command, cwd=directory, env=environment, text=True, check=False,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -231,6 +268,25 @@ class Build:
         return self.compile("-".join(filter(None, ["ur", table])), self.paths["sidecar"] / "cli", "build",
                             f"-ldflags={LINK_FLAGS}", ".", overlay=self.overlay(table))
 
+    def release_command_line(self, table):
+        """The `ur` a test stamps into any release of its own. Sidecar's releaseur builds it for the worker, and itself
+        runs on this host."""
+        name = "-".join(filter(None, ["release-ur", table]))
+        if name in self.compiled:
+            return self.compiled[name]
+        sidecar = self.paths["sidecar"]
+        command = [self.go, "run", "./sidecartest/cmd/releaseur", "-source", str(sidecar), "-output", str(self.folder / name),
+                   "-goos", PLATFORM["GOOS"], "-goarch", PLATFORM["GOARCH"], "-go", self.go]
+        if table:
+            command += ["-replace", f"api_hosts_v1.json={HOST_TABLES / table / 'api_hosts_v1.json'}"]
+        return self.make(name, command, sidecar, {})
+
+    def release_scripts(self):
+        """ur.io's scripts, served beside the release's `ur`, where a test that installs or removes one reads them."""
+        found = {name: RELEASE_SCRIPTS / name for name in RELEASE_SCRIPT_NAMES if (RELEASE_SCRIPTS / name).is_file()}
+        self.files.update(found)
+        return set(found)
+
     def overlay(self, table):
         """Puts one of the suite's host tables in the place of Sidecar's."""
         if not table:
@@ -256,6 +312,18 @@ class Build:
                                                     target={"GOOS": "js", "GOARCH": "wasm", "CGO_ENABLED": "0"})}
             self.files["goroot/lib/wasm"] = Path(output([self.go, "env", "GOROOT"]).strip()) / "lib/wasm"
         return {"page.go.txt", "page.wasm", "goroot/lib/wasm"}
+
+    def site_bundle(self, value):
+        """The web site in the folder value beside the server checkout, built on its first use. The suite has one.
+        None where this host cannot build it."""
+        if self.site is None:
+            path = build_site(self.folder, (SERVER.parent / value).resolve())
+            self.site = (value, {"file": SITE_BUNDLE, "sha256": sha256(path)} if path else None)
+            if path:
+                self.files[SITE_BUNDLE] = path
+        if self.site[0] != value:
+            raise ValueError(f"the worker serves one web site, {self.site[0]}, not {value} too")
+        return self.site[1]
 
     def answer(self, package, import_path, directory, tags, built, table="", ur=None):
         """The manifest's entry for one `go test` command, made on its first use."""
@@ -284,6 +352,17 @@ class Build:
                 names |= self.give(name, variable, value)
         for name, need, value, need_tags in wanted:
             if need == "host-table":
+                continue
+            if need == "site":
+                bundle = self.site_bundle(value)
+                if bundle:
+                    names.add(bundle["file"])
+                    self.manifest["inputs"].setdefault(name, {})[SITE_ENVIRONMENT] = bundle
+                continue
+            if need == "release-ur":
+                built = self.release_command_line(value)
+                self.manifest["inputs"].setdefault(name, {})["UR_E2E_RELEASE_UR"] = built
+                names |= {built["file"]} | self.release_scripts()
                 continue
             if need == "variable":
                 variable, _, text = value.partition("=")
@@ -370,7 +449,7 @@ def write_sources(path, campaign):
     paths, module = campaign["paths"], campaign["module"]
     resources = SERVER / "local/testdata"
     database = resources / "vault/local/pg.yml"
-    stores = {"POSTGRES_USER": "postgres", "POSTGRES_PASSWORD": "private-fixture", "POSTGRES_DB": "postgres",
+    stores = {"POSTGRES_USER": STORE_ADMIN, "POSTGRES_PASSWORD": STORE_ADMIN_PASSWORD, "POSTGRES_DB": "postgres",
               "APP_DB_USER": yaml_scalar(database, "user"), "APP_DB_PASSWORD": yaml_scalar(database, "password"),
               "APP_DB_NAME": yaml_scalar(database, "db"), "MINIO_ROOT_USER": "sidecar-local-test",
               "MINIO_ROOT_PASSWORD": local_stack_password(paths["sidecar"])}

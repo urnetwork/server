@@ -119,6 +119,7 @@ func newPar17Laptop(t testing.TB, ctx context.Context, executable string, stack 
 	if err := core.SetInferLocalEngine(stack.model); err != nil {
 		t.Fatal(err)
 	}
+	parDeskExplain(t, stack.model)
 	laptop := &par17Laptop{parDesk: newParDesk(t, ctx, executable, core), stack: stack, findings: make(chan string, 8), checks: make(chan par17Check, 64)}
 	laptop.harness.ObserveMentorFindingsForTest(func(_ sidecar.Id, advice string) { laptop.findings <- advice })
 	laptop.harness.ObserveOutcomeChecksForTest(func(ctx context.Context, name string, ended bool) {
@@ -317,7 +318,7 @@ func runPar17Beside(t testing.TB, ctx context.Context, laptop *par17Laptop, stoc
 		t.Fatal(err)
 	}
 	laptop.report = make(chan struct{})
-	events, closeEvents := laptop.watch(ctx, agent)
+	events, closeEvents := laptop.watch(t, ctx, agent)
 	defer closeEvents()
 	if err := laptop.view.Prompt(agent.Id().String(), par17Goal); err != nil {
 		t.Fatal(err)
@@ -509,7 +510,7 @@ func runPar17Stuck(t testing.TB, ctx context.Context, laptop *par17Laptop) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	events, closeEvents := laptop.watch(ctx, agent)
+	events, closeEvents := laptop.watch(t, ctx, agent)
 	defer closeEvents()
 	if err := laptop.view.Prompt(agent.Id().String(), prompt); err != nil {
 		t.Fatal(err)
@@ -571,7 +572,7 @@ func runPar17Late(t testing.TB, ctx context.Context, laptop *par17Laptop) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	events, closeEvents := laptop.watch(ctx, agent)
+	events, closeEvents := laptop.watch(t, ctx, agent)
 	defer closeEvents()
 	if err := laptop.view.Prompt(agent.Id().String(), prompt); err != nil {
 		t.Fatal(err)
@@ -597,7 +598,7 @@ func runPar17Alone(t testing.TB, ctx context.Context, laptop *par17Laptop) {
 	if err := laptop.stack.model.Script(par17Short(t, par17Worker, prompt, answer)...); err != nil {
 		t.Fatal(err)
 	}
-	events, closeEvents := laptop.watch(ctx, agent)
+	events, closeEvents := laptop.watch(t, ctx, agent)
 	defer closeEvents()
 	runUserBotFileTerminal(ctx, t, laptop.cli, "sam-alone", prompt, answer)
 	if reason, message := events.settled(t); reason != sidecar.HarnessStopEnded {
@@ -628,7 +629,7 @@ func runPar17Off(t testing.TB, ctx context.Context, laptop *par17Laptop) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	events, closeEvents := laptop.watch(ctx, agent)
+	events, closeEvents := laptop.watch(t, ctx, agent)
 	defer closeEvents()
 	if err := laptop.view.Prompt(agent.Id().String(), prompt); err != nil {
 		t.Fatal(err)

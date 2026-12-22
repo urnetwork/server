@@ -13,13 +13,15 @@ Use a dedicated worker or network namespace with private PostgreSQL, Redis, and 
 
 `nightly` runs the all-host lifecycle, the contract-gated world smoke test, and the concurrent quota case. Its package checks include the mounted App Store and Google Play reconciliation tests, plus tests for the API, controllers, task worker, and block hosts. `full` uses the same package coverage and adds the baseline `sidecare2e` scenarios, the compute ledger and broker recovery cases, and the gateway and agent concurrency cases. Both modes also run any qualified user variants. [Scheduled test inventory](scheduled-tests.txt)
 
+A `nightly` or `full` row runs in a build without test hooks. End a `sidecare2e` row with `tags=sidecar_testhooks` when its tests need them, and it gets the build that user phases have. Go passes over a named test that is not in the build, and the runner then reports it `not run`. `test_run.py` checks that every scheduled test exists in the build its row gets.
+
 Every run acquires the same lock for a given private fixture. A concurrent run against that fixture exits with status 75 and records the lock conflict in `runner.log`. Tests run sequentially, with a one-hour wall limit for `smoke`, 90 minutes for `nightly`, and four hours for `full`. `GO` can name a Go wrapper. Each scheduled test must start once and pass once. Its package must also pass, including every subtest that ran.
 
 Each run creates a private timestamped log directory. `plan.json` records the Go version, available Git revisions or archive pins, runner hashes, exact test commands and their user-case settings. `results.jsonl` records each phase's status, its Go events and exit status when invoked, and the source revisions. User-case results include the case ID, leg, variant, seed, and whether the run requested chaos. The package JSON and stderr files provide the underlying evidence. `runner.log` reports preflight, verification, and the overall exit status. After a time limit or interruption, compare the plan with the recorded outcomes to see which phases reached a result.
 
 ## User scenarios
 
-The user-case inventory records the cases planned in Sidecar's `INTEGRATION.md` and selects one stack variant for each of the 12 smoke cases. Register a user variant in `scheduled-tests.txt` after the Go test or its fixture consumes the selected run settings and the variant passes the first milestone it exercises. A user row contains `user stack <variant> sidecare2e <exact Go test name>`. A case may have further tests of its own, for an "Also" case that needs another world. Name such a test after its case's, as `TestE2eUserStart2LostPhone`, and give it a row on one of the case's variants. It runs with the case and carries the case's ID in its receipt. A row for one exact test can append `tags=sidecar_tag[,sidecar_other_tag]` to add build tags to that test and variant. [Planned user cases](user-tests.tsv)
+The user-case inventory records the cases planned in Sidecar's `INTEGRATION.md` and selects one stack variant for each of the 12 smoke cases. Register a user variant in `scheduled-tests.txt` after the Go test or its fixture consumes the selected run settings and the variant passes the first milestone it exercises. A user row contains `user stack <variant> sidecare2e <exact Go test name>`. A case may have further tests of its own, for an "Also" case that needs another world. Name such a test after its case's, as `TestE2eUserStart2LostPhone`, and give it a row on one of the case's variants. It runs with the case and carries the case's ID in its receipt. A row for one exact test can append `tags=sidecar_tag[,sidecar_other_tag]` to add build tags to that test and variant. Every user phase is built with `sidecar_native_s5` already. [Planned user cases](user-tests.tsv)
 
 At the end of the selected assertions, log one `SIDECAR_E2E_QUALIFICATION ` line from the top-level test, followed by a JSON object. Use `case`, `leg`, `variant` and `seed` strings for the case and the world that ran. Use a `chaos` boolean and a `faults` integer that counts only additional faults fired by the chaos scheduler. The full cadence requires at least one additional fault and the ordinary cadence requires zero. Both cadences still exercise the faults prescribed by the case. Obtain the settings from the world and scheduler that ran the assertions. The runner requires this receipt after all subtests finish and checks that each subtest starts and finishes within its parent test. It saves the verified fields and fault count under `qualification` in `results.jsonl`. Scheduled package phases also receive the recorded seed through `SIDECAR_E2E_SEED`.
 
@@ -96,9 +98,8 @@ A case on whole networks says most of this with one `closing.expect(&caseNetwork
 
 ```go
 variant := userVariantOfEnv(t, userVariantHosted, userVariantStore, userVariantIsland) // the variants the case serves
-settings := DefaultUserVariantSettings(variant)
-settings.Configure = append(settings.Configure, closing.join) // the shared close
-world := newUserVariantWorld(t, settings)                     // or newUserVariantMailWorld, newUserVariantRecoveryWorld
+closing := newCaseClose(t, "STORE-1", nil)                    // first; the world joins the running close by itself
+world := newUserVariantWorld(t, DefaultUserVariantSettings(variant)) // or newUserVariantMailWorld, newUserVariantRecoveryWorld
 ```
 
 | Variant | The network | Who holds its store |
@@ -109,9 +110,13 @@ world := newUserVariantWorld(t, settings)                     // or newUserVaria
 
 `Phone` is an sdk app, `Laptop` and `Nas` are stock `ur` processes. `run`, `Terminal`, `Stop`, `Start` and `AwaitStorage` drive a `ur` device. `newUserVariantBase` stops before the sign-up, for a case that watches it: `SignUp`, `OpenDevices`, `NewPhone` with `StandPhone`, `NewNative` with `LoginNative`, `AddNative`, `AddPhone`, and `OpenNasIsland` with `DesignateNas` make each later step. `Grant`, `FileStatement`, `SaveHead` and `NameDevice` write to the network's log from the phone wherever that log is.
 
-Every device reaches the services through `Ingress`, at the origins of the host table built into it. `Calls` lists what a device asked, `AddFault` answers or loses the calls it matches and counts each, `SetOffline` cuts a device, and `CutAfter` cuts it in the middle of a transfer. On `store` and `island` a case ends by showing that evs and gkm were asked nothing and that `HostedTip` is 0.
+Every device reaches the services through `Ingress`, at the origins of the host table built into it. `Calls` lists what a device asked, `AddFault` answers or loses the calls it matches and counts each, `SetOffline` cuts a device, and `CutAfter` cuts it in the middle of a transfer. On `store` and `island` a case ends by showing that evs and gkm were asked nothing and that `HostedTip` is 0. Its `closing.expect` sets `community`: its files draw on no balance, and the stores hold nothing of it.
 
-`newUserVariantRun` reads the seed and chaos of a scheduled row and logs its receipt at `Complete`. `newUserVariantPrivacy` plants canaries and looks for them where the services and the logs could show them. A row needs `tags=sidecar_native_s5`, and its test a `host-table` row in `container/needs.tsv`: the binaries carry the host table of `testdata/store5`, whose names the hosts file has on loopback.
+A network with no policy of its own lets no device make a mail address. The mail world saves one that does, on the device that writes the network's config. In a world of another kind `AllowMail` does the same.
+
+On `store` and `island` the world turns on Community's rules at api (`model.NetworkLogLocalSettings.CommunityLocal`). They are off by default and no block's config turns them on yet, so a pass here says how Community works with that switch on. The container has no systemd session, so each `ur` device finds a stand-in `systemctl` and `loginctl` first on its PATH: `ServiceCalls` lists what it was asked, and it refuses a call it was not scripted for. It starts nothing. Each daemon's own output is in `daemon.log` under its directory.
+
+`newUserVariantRun` reads the seed and chaos of a scheduled row and logs its receipt at `Complete`. `newUserVariantPrivacy` looks through every row, key and log line for its canaries and secrets; its `Canary` hands the text to the close too, which reads the traffic and wants a device to have shown it. A row needs `tags=sidecar_native_s5`, and its test a `host-table` row in `container/needs.tsv`: the binaries carry the host table of `testdata/store5`, whose names the hosts file has on loopback. By hand, `e2e run --host-table store5` does the same.
 
 ## Redis process restart
 

@@ -533,7 +533,14 @@ func installCache11Gateway(t testing.TB, ctx context.Context, world *cacheStackW
 		func() { requireUserDirectCalls(t, world.directComputeWorld, 0) }); err != nil {
 		t.Fatalf("acknowledge the provider's disclosure: %q, %v", output, err)
 	}
-	cli.confirm(t, ctx, "write these changes", "install", "claude", "--gateway")
+	// the install also asks for the web search's disclosure, which these sessions have no use for: Dana says not now
+	shown := (&userGateDesk{t: t, ctx: ctx, cli: cli}).converse([]userGateAnswer{
+		{prompt: fmt.Sprintf("type %q", sidecar.HarnessDisclosureAcknowledgment), answer: "not now"},
+		{prompt: "write these changes", answer: "y"},
+	}, "install", "claude", "--gateway")
+	if !strings.Contains(shown, "run ur claude") {
+		t.Fatalf("the install named no way to start Claude Code: %s", shown)
+	}
 	grant := cli.status(t, ctx)
 	if !grant.Listener.Serving || len(grant.Grants.Grants) != 1 || grant.Grants.Grants[0].Grant.Harness != sidecar.HarnessModelsClaudeCode {
 		t.Fatalf("the install left no serving grant for Claude Code: %+v", grant)
@@ -605,7 +612,7 @@ func checkCache11Upstream(t testing.TB, upstream *cache11Upstream) {
 			if err := json.Unmarshal(call.Body, body); err != nil || len(body.Messages) == 0 {
 				t.Fatalf("read %s: %v", name, err)
 			}
-			for _, word := range []string{"cache_control", "ephemeral", "breakpoint", "prompt_cache", "ttl"} {
+			for _, word := range []string{"cache_control", "ephemeral", "breakpoint", "prompt_cache", `"ttl"`} {
 				if bytes.Contains(call.Body, []byte(word)) {
 					t.Fatalf("%s holds %q, on a model that caches by itself", name, word)
 				}

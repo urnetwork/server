@@ -22,8 +22,16 @@ const parPlanModelAtEngy = "engy-judge-off"
 func withParSubscriptions(t *testing.T, run func(ctx context.Context, plans *userPlanWorld)) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		ledger := newComputeLedgerWorld(t)
+		// the network keeps a plan's login only in the newer format of its encrypted store
+		settings := DefaultWorldSettings()
+		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
+		configureComputeLedgerWorld(settings, "")
+		ledger := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer ledger.Close()
+		if err := ledger.Start(worldBlockComputeLedger); err != nil {
+			t.Fatalf("start compute: %v", err)
+		}
 		ctx, cancel := ledger.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
 		world := newExtendedDirectComputeWorld(t, ctx, ledger, &directFixtureClock{}, &directComputeExtension{
@@ -53,7 +61,7 @@ func parPlanAlone(ctx context.Context, plans *userPlanWorld, executable string) 
 	for _, pair := range [][2]string{{userPlanChatGptModel, parPlanModelAtEngy}, {parPlanModelAtEngy, userPlanChatGptModel}} {
 		shown, err := terminal.planConverse(t, ctx, []userPlanStep{{prompt: "set the models key?", answer: "y"}},
 			"models", "set", "--alternate="+pair[0]+"="+pair[1])
-		if err == nil || !strings.Contains(shown, "must be another provider of "+pair[0]) {
+		if err == nil || !strings.Contains(shown, userPlanChatGptModel+" is a subscription's model, which has one provider and takes no alternates") {
 			t.Fatalf("naming %s as an alternate of %s ended %v:\n%s", pair[1], pair[0], err, shown)
 		}
 	}

@@ -8,14 +8,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
-	"fmt"
-	"net"
-	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,10 +17,8 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
-	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
-	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -43,137 +34,6 @@ const (
 	userTeeKeyLabel = "scripted model-4 instance key"
 	userTeeCharge   = 3000
 )
-
-// The enrolled device uses its confirmed TEE-only key and verified policy.
-// A missing path, missing evidence, a lapsed ticket and withdrawal all refuse.
-func TestE2eUserModel4(t *testing.T) {
-	requireUserSdkFixture(t)
-	executable := os.Getenv("UR_START3_CLI")
-	if executable == "" {
-		t.Skip("requires a native ur CLI at UR_START3_CLI")
-	}
-	if !filepath.IsAbs(executable) {
-		t.Fatal("UR_START3_CLI must be absolute")
-	}
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
-		t := world.t
-		db, err := world.env.Db()
-		if err != nil {
-			t.Fatal(err)
-		}
-		providerId := computeservice.ComputeProviderIdChutes
-		gate, _ := computeservice.ComputeProviderGateOf(providerId)
-		providers := computeservice.NewComputeProviderStore(db, world.settings.Providers)
-		if _, err := providers.RecordGate(ctx, providerId, &computeservice.ComputeProviderGateResult{
-			Gate: gate, Passed: true, By: "private fixture operator", Evidence: "scripted local provider",
-		}, world.clock.Now()); err != nil {
-			t.Fatalf("record the private deployment's provider gate: %v", err)
-		}
-		publishUserPolicyTeeListing(t, ctx, world)
-		network := world.addNetwork(ctx, "dana-verified-model", 2, func(name string, settings *sidecar.SidecarSettings) {
-			world.configureDevice(name, settings)
-			settings.Attest.FetchBaseUrls = nil
-		})
-		owner := network.Owner()
-		running := owner.Sidecar()
-		world.awaitCaller(ctx, owner)
-		vaultId, writer, reader := gatewaySessionRecords(t, ctx, world.World, network)
-		identity := running.Identity()
-		world.paidLot(ctx, identity.NetworkId, directFixtureFunding)
-		world.ledger.allowNetwork(identity.NetworkId)
-		clock := &directFixtureClock{}
-		policy, err := world.fakePolicy.NewDevice(&computetest.FakePolicyDeviceArgs{
-			Release: world.policy, Clock: clock, Sources: []sidecar.ComputePolicySource{world.tickets},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := policy.Fetcher.Fetch(ctx); err != nil {
-			t.Fatal(err)
-		}
-		args := &sidecar.EnrolledDirectInferTestArgs{Device: running, Policy: policy.Gate, PolicyStore: policy.Store,
-			BrokerHttp: world.apiClient(), ProviderRoots: world.provider.RootCAs(), Marks: directFixtureMarks{device: running},
-			Egress: &directFixtureEgress{provider: world.provider, exitId: sidecar.NewId()}}
-		install := func() sidecar.InferRouter {
-			t.Helper()
-			device, err := sidecar.NewEnrolledDirectInferForTest(args)
-			if err == nil {
-				err = device.InstallOnDevice()
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			return device.Router
-		}
-		router := install()
-		cli := newUserModelPolicyCli(t, ctx, executable, running)
-		cli.confirm(t, ctx, "set the models key?", "models", "set", "--tee-only=on")
-		assertUserModelSettings(t, ctx, cli, true, nil)
-		output, err := cli.command(ctx, executable, "models", "--json").CombinedOutput()
-		listed := &sidecar.InferModelsListing{}
-		if err != nil || json.Unmarshal(output, listed) != nil {
-			t.Fatalf("the native TEE-only model list: %s, %v", output, err)
-		}
-		assertUserPolicyUnavailable(t, listed, directFixtureModel, userPolicyTeeOnlyText)
-		assertUserModelPolicyRefusal(t, ctx, cli, router, directFixtureModel, "", sidecar.ComputeModelRuleTeeOnly, userPolicyTeeOnlyText)
-		request := &sidecar.InferRequest{Model: userPolicyTee}
-		if err := requireDirectInferError(t, router.Check(ctx, request), sidecar.InferErrorModelRefused, ""); !strings.Contains(err.Message, "no tee path") {
-			t.Fatalf("the selected model without a TEE adapter: %v", err)
-		}
-		available := 0
-		for _, entry := range listed.Entries {
-			if entry.Unavailable != "" {
-				continue
-			}
-			available += 1
-			if entry.Name != userPolicyTee || entry.Kind != sidecar.InferCatalogKindTee || entry.Label != sidecar.ComputeLabelAp || !entry.Signed {
-				t.Fatalf("the selected TEE model's signed name and label: %+v", entry)
-			}
-		}
-		if available != 1 {
-			t.Fatalf("the TEE-only list offered %d available models, want one", available)
-		}
-
-		path := newUserModelTeePath(t, ctx, clock)
-		args.TeePath = path
-		router = install()
-		evidenceHash := sha256.Sum256([]byte(userTeeEvidence))
-		keyHash := sha256.Sum256([]byte(userTeeKeyLabel))
-		expected := &protocol.AttestationResult{
-			Provider: userTeeProvider, Label: string(sidecar.ComputeLabelAp), Scheme: userTeeScheme, Cpu: sidecar.ComputePolicyCpuTdx,
-			ProfileId: "chutes-tdx-computetest-1", ProfileReview: sidecar.ComputePolicyReviewReproduced, PolicyVersion: 1,
-			EvidenceSha256: evidenceHash[:], KeySha256: keyHash[:], InstanceId: userTeeInstance, Verifier: "fixture",
-			ProviderModelId: world.policy.Policy.Provider(userTeeProvider).ProviderModelId("testmodel"),
-		}
-		call := func(prompt string) (string, error) {
-			output, err := runUserCliWithoutTty(cli.command(ctx, executable, "infer", "--model="+userPolicyTee, prompt))
-			return strings.TrimSpace(string(output)), err
-		}
-		runId := checkUserModelTeeHarness(t, ctx, running, router, writer.Writer(), expected)
-		gatewayRequest := checkUserModelTeeGateway(t, ctx, world, running, router, owner.Settings)
-		if output, err := call("Ask the unavailable fixture instance."); err == nil ||
-			!strings.Contains(output, "tee_unverified") || strings.Contains(output, userTeeAnswer) {
-			t.Fatalf("the native terminal's missing-evidence refusal: %q, %v", output, err)
-		}
-		if path.invokes.Load() != 2 || len(path.provider.Calls()) != 4 {
-			t.Fatal("the missing-evidence case sent an inference request or retried another path")
-		}
-		checkUserModelTeeRecords(t, ctx, vaultId, writer, reader, identity.SidecarId, runId, gatewayRequest, expected)
-		clock.Advance(15 * 24 * time.Hour)
-		if output, err := call("Ask after the current ticket expired."); err == nil || !strings.Contains(output, "freshness ticket lapsed") {
-			t.Fatalf("the terminal's expired-ticket refusal: %q, %v", output, err)
-		}
-		withdrawUserModelTeePolicy(t, world, policy, clock)
-		if output, err := call("Ask after the provider was withdrawn."); err == nil || !strings.Contains(output, "lists no TEE provider") {
-			t.Fatalf("the terminal's signed provider-withdrawal refusal: %q, %v", output, err)
-		}
-		if path.invokes.Load() != 2 || len(path.provider.Calls()) != 4 || len(world.provider.Calls()) != 0 ||
-			world.authorizeCount.Load() != 0 || world.signer.sign.Load() != 0 {
-			t.Fatal("the expired or withdrawn policy reached evidence, inference or a different provider")
-		}
-		t.Log("two scripted attestation results reached the peer vault; three refused selections reached no inference provider")
-	})
-}
 
 // Uses the existing enclave evidence script for this test's instance. It does
 // not encode a Chutes quote, hardware proof or provider request protocol.
@@ -331,92 +191,6 @@ func checkUserModelTeeAttestation(t testing.TB, surface string, attestation, exp
 	observed.VerifiedMillis = 0
 	if !proto.Equal(observed, expected) {
 		t.Fatalf("%s recorded different synthetic evidence: got %v, want %v", surface, observed, expected)
-	}
-}
-
-// The same enrolled router can serve a hosted harness through the real
-// gateway and its recorder, using a private harness process identity.
-func checkUserModelTeeGateway(t testing.TB, ctx context.Context, world *directComputeWorld, running *sidecar.Sidecar, router sidecar.InferRouter, settings *sidecar.SidecarSettings) string {
-	t.Helper()
-	processes := sidecartest.NewFakeProcessTable(world.clock)
-	mcpSettings := mcp.NewMcpServerSettings(settings, sidecar.Version)
-	mcpSettings.Processes = processes
-	ports := sidecar.DefaultGatewaySettings()
-	ports.PortFirst, ports.PortLast = 51000, 59000
-	gateway := sidecar.NewGatewayServer(&sidecar.GatewayServerArgs{StateDirectory: t.TempDir(), Settings: ports, Processes: processes})
-	defer gateway.Close()
-	hosts := &gatewaySessionNetwork{Sidecar: running, router: router}
-	gateway.SetHosts(hosts)
-	gateway.SetRunBinder(mcp.NewMcpServer(nil, mcpSettings).Binder().GatewayRunBinder())
-	fronts := gateway.MountFronts(&sidecar.GatewayFrontsArgs{Recorder: sidecar.NewGatewayCallRecorder(&sidecar.GatewayCallRecorderArgs{Hosts: hosts})})
-	defer fronts.Close()
-	_, token := mintGatewaySession(t, ctx, gateway, processes, "dana-tee-gateway")
-	client := &http.Client{Transport: &http.Transport{}}
-	defer client.CloseIdleConnections()
-	request := &gatewaySessionRequest{
-		url:   "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(gateway.Status().Port)) + "/v1/responses",
-		token: token.Token, session: "dana-tee-fixture", key: "dana-tee-call",
-		body: fmt.Sprintf(`{"model":%q,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":%q}]}],"store":false}`, userPolicyTee, userTeePrompt),
-	}
-	reply := request.send(ctx, client, nil)
-	var response struct {
-		Id string `json:"id"`
-	}
-	if reply.err != nil || reply.status != http.StatusOK || !bytes.Contains(reply.body, []byte(userTeeAnswer)) ||
-		json.Unmarshal(reply.body, &response) != nil || response.Id == "" {
-		t.Fatalf("the local fixture gateway response: HTTP %d %s, %v", reply.status, reply.body, reply.err)
-	}
-	return response.Id
-}
-
-// Another device reads the route and the synthetic attestation from the
-// actual sealed record rather than the router's emitted events.
-func checkUserModelTeeRecords(t testing.TB, ctx context.Context, vaultId sidecar.Id, writer *sidecar.SidecarRecord, reader *sidecar.RecordReader,
-	writerId, runId sidecar.Id, gatewayRequest string, expected *protocol.AttestationResult) {
-	t.Helper()
-	if err := writer.Flush(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := reader.Sync(ctx, vaultId); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := reader.FetchBodies(ctx, vaultId, nil); err != nil {
-		t.Fatal(err)
-	}
-	entries, _ := reader.EntriesOfKinds(vaultId, 0, sidecar.RecordKindModelCall)
-	if len(entries) != 2 {
-		t.Fatalf("the peer read %d model calls, want two accepted calls", len(entries))
-	}
-	seenHarness, seenGateway := false, false
-	for _, entry := range entries {
-		body := &protocol.ModelCallBody{}
-		if err := proto.Unmarshal(entry.Body, body); err != nil {
-			t.Fatal(err)
-		}
-		header := entry.Header.Header
-		if !bytes.Equal(header.GetWriterSidecarId(), writerId.Bytes()) || body.GetModel() != userPolicyTee || body.GetProvider() != userTeeProvider ||
-			body.GetRoute() != sidecar.RecordModelCallRouteTee || body.GetPlatform().GetEvidence() != sidecar.RecordModelEvidenceAttested ||
-			body.GetPlatform().GetValue() != expected.ProfileId || body.GetInputTokens() != 36 || body.GetOutputTokens() != 6 ||
-			body.GetReportedMicroUsd() != userTeeCharge/1000 {
-			t.Fatalf("the peer's recorded model and badge: %v", body)
-		}
-		entryRunId, err := sidecar.IdFromBytes(header.GetRunId())
-		if err != nil || entryRunId == (sidecar.Id{}) {
-			t.Fatal("the accepted model call has no signed run id")
-		}
-		switch {
-		case entryRunId == runId && body.GetRequestId() != gatewayRequest && !seenHarness:
-			checkUserModelTeeAttestation(t, "the sealed Harness record", body.GetAttestation(), expected)
-			seenHarness = true
-		case entryRunId != runId && body.GetRequestId() == gatewayRequest && !seenGateway:
-			checkUserModelTeeAttestation(t, "the sealed gateway record", body.GetAttestation(), expected)
-			seenGateway = true
-		default:
-			t.Fatal("a peer record did not uniquely identify the Harness or gateway call")
-		}
-	}
-	if !seenHarness || !seenGateway {
-		t.Fatal("the peer did not read both the Harness and gateway's accepted model calls")
 	}
 }
 

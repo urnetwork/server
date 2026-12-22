@@ -761,9 +761,19 @@ func newUserStartSelectionProfile(t testing.TB, binary string, world *World, set
 func startUserStartSelectionDaemon(ctx context.Context, t testing.TB, profile *s5NativeUr) *s5NativeUr {
 	t.Helper()
 	daemonCtx, stop := context.WithCancel(ctx)
-	native := &s5NativeUr{binary: profile.binary, dir: profile.dir, env: profile.env, done: make(chan struct{}), stop: stop}
+	native := &s5NativeUr{binary: profile.binary, dir: profile.dir, env: profile.env, log: profile.log, done: make(chan struct{}), stop: stop}
 	command := native.command(daemonCtx, "daemon", "--listen=127.0.0.1")
 	command.Cancel = func() error { return command.Process.Signal(os.Interrupt) }
+	if native.log != "" {
+		kept, err := os.OpenFile(native.log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			stop()
+			t.Fatal(err)
+		}
+		// the process holds its own copy once it starts
+		defer kept.Close()
+		command.Stdout, command.Stderr = kept, kept
+	}
 	if err := command.Start(); err != nil {
 		stop()
 		t.Fatal(err)
@@ -820,9 +830,17 @@ func enrollUserStartSelectionNetwork(ctx context.Context, t testing.TB, native *
 // The signed binding the API holds for the device a native `ur` says it is in the network.
 func readUserStartSelectionBinding(ctx context.Context, t testing.TB, native *s5NativeUr, networkId server.Id, name string) *sidecar.SidecarIdentityBinding {
 	t.Helper()
+	return awaitUserStartSelectionBinding(ctx, t, func(ctx context.Context) ([]userStartSelectionStatus, error) {
+		return readUserStartSelectionNetworks(ctx, native)
+	}, networkId, name)
+}
+
+// The binding of the device whose daemon answers read, once it names one in the network.
+func awaitUserStartSelectionBinding(ctx context.Context, t testing.TB, read func(ctx context.Context) ([]userStartSelectionStatus, error), networkId server.Id, name string) *sidecar.SidecarIdentityBinding {
+	t.Helper()
 	var deviceId sidecar.Id
 	if err := s5Wait(ctx, func() error {
-		status, err := readUserStartSelectionNetworks(ctx, native)
+		status, err := read(ctx)
 		if err != nil {
 			return err
 		}
