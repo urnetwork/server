@@ -45,6 +45,8 @@ const (
 	safeDeskModelHost = "models.release.example"
 	// The disclosure a person acknowledges before the check may decide for them.
 	safeDeskAutoNotice = "approvals:auto"
+	// The cheaper of the two scripted models.
+	safeDeskCheapModel = "local-cheap-off"
 )
 
 // Tunables of the desk.
@@ -53,6 +55,8 @@ type SafeDeskSettings struct {
 	StepTimeout time.Duration
 	// The most events of the laptop's agents the desk keeps unread.
 	EventBufferCount int
+	// The scripted models' window, in tokens.
+	ContextWindow int64
 	// The fixture classifier's scores, malicious less benign, for a text with the planted word and one without.
 	PlantedLogits [2]int
 	PlainLogits   [2]int
@@ -60,7 +64,7 @@ type SafeDeskSettings struct {
 
 func DefaultSafeDeskSettings() *SafeDeskSettings {
 	return &SafeDeskSettings{
-		StepTimeout: 4 * time.Minute, EventBufferCount: 4096,
+		StepTimeout: 4 * time.Minute, EventBufferCount: 4096, ContextWindow: 512 * 1024,
 		PlantedLogits: [2]int{0, 6}, PlainLogits: [2]int{6, 0},
 	}
 }
@@ -78,6 +82,8 @@ type safeDeskArgs struct {
 	Compute string
 	// Grants of the network's ACL document beside its members', each a JSON object.
 	Grants []string
+	// The scripted models' changes, nil for none: the one her agents run on and the cheap one.
+	Models func(models []*sidecar.InferManifestModel)
 	// Turns on Dana's mail before the desk's gate stands (user_safe_inputs_test.go).
 	Mail bool
 }
@@ -138,7 +144,15 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 		settings = DefaultSafeDeskSettings()
 	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{})
+		// a window that holds every tool of a local agent's, since an agent the app starts names none
+		models := []*sidecar.InferManifestModel{computetest.ScriptedManifestModel(computetest.ScriptedModelDefault), computetest.ScriptedManifestModel("cheap")}
+		for _, listed := range models {
+			listed.ContextWindow = settings.ContextWindow
+		}
+		if args.Models != nil {
+			args.Models(models)
+		}
+		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: models})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -711,10 +725,16 @@ type safeDeskWait struct {
 	Text string
 }
 
-// Starts an agent named name with tools.
-func (self *safeDesk) agent(ctx context.Context, t testing.TB, name string, tools ...string) *safeDeskAgent {
+// Starts an agent named name, with every tool of a local agent's.
+func (self *safeDesk) agent(t testing.TB, name string) *safeDeskAgent {
 	t.Helper()
-	spec, err := json.Marshal(map[string]any{"name": name, "model": computetest.ScriptedModelDefaultName, "tools": tools})
+	return self.agentOn(t, name, computetest.ScriptedModelDefaultName)
+}
+
+// Starts an agent as agent does, on model.
+func (self *safeDesk) agentOn(t testing.TB, name string, model string) *safeDeskAgent {
+	t.Helper()
+	spec, err := json.Marshal(map[string]any{"name": name, "model": model})
 	if err != nil {
 		t.Fatal(err)
 	}

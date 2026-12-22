@@ -174,18 +174,24 @@ func (self *safeDeskLedger) checkAsked(t testing.TB, wait *safeDeskWait, reason 
 	}
 }
 
-// Holds that no text the agents' model was ever sent says what the check decided, or why.
+// Holds that nothing the agents' model was told in a conversation, a result or a person's or the device's words, says what
+// the check decided or why. The tools' own descriptions are the build's.
 func (self *safeDesk) checkAgentsLearnedNothing(t testing.TB) {
 	t.Helper()
 	model := self.check.manifest.Models[0]
-	for _, told := range []string{"approved automatically", "injection", "score", "threshold", "basis point", "classifier", model.Name, model.Model.Sha256} {
-		if self.model.Saw([]byte(told)) {
-			t.Errorf("an agent's model was sent %q", told)
-		}
-	}
 	for _, call := range self.model.Calls() {
-		if encoded, err := json.Marshal(call); err == nil && strings.Contains(string(encoded), "auto_verdict") {
-			t.Error("an agent's model was sent a verdict entry")
+		for _, message := range call.Request.Messages {
+			if message.Role != sidecar.InferRoleUser && message.Role != sidecar.InferRoleTool {
+				continue
+			}
+			for _, part := range message.Parts {
+				for _, told := range []string{sidecar.SafetyAutoDecisionText, "automatic", "injection", "score", "threshold", "classifier", "run_flagged",
+					"untrusted_target", "auto_verdict", model.Name, model.Model.Sha256} {
+					if strings.Contains(part.Text, told) {
+						t.Errorf("an agent's model was told %q: %q", told, part.Text)
+					}
+				}
+			}
 		}
 	}
 }
