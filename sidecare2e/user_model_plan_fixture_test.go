@@ -374,6 +374,8 @@ func (self *userPlanWorld) installCore(t testing.TB, ctx context.Context, name s
 	infer, err := sidecar.NewEnrolledDirectInferForTest(&sidecar.EnrolledDirectInferTestArgs{
 		Device: core, Policy: policy.Gate, PolicyStore: policy.Store, BrokerHttp: self.apiClient(),
 		ProviderRoots: self.provider.RootCAs(), Marks: directFixtureMarks{device: core},
+		// as a device's own daemon does, or every paid call's hold would stay open
+		SettleAtBroker: true,
 	})
 	if err != nil {
 		t.Fatal(err)
