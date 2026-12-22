@@ -815,6 +815,8 @@ type enclaveSponsor struct {
 	lines            enclaveFixtureDisclosureLines
 	link             *sidecar.Subprotocol
 	lifecycle        *sidecar.EnclaveLifecycle
+	// The deployment's half of the program templates, or nil (world_template_sponsor_test.go).
+	templates enclaveTemplates
 
 	stateLock sync.Mutex
 	// Runs between a launch's admission and its bundle, or nil.
