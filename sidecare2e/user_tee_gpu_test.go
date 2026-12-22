@@ -247,7 +247,7 @@ func TestE2eUserTee11(t *testing.T) {
 		sound("last")
 		agent.requireServed(ctx, "And the copy.", "Filed too.", userTeeRegion)
 
-		world.requireScriptSpent()
+		world.requireScriptSpent(0)
 		if calls := dana.modelCalls(ctx); len(calls) != 3 {
 			world.t.Fatalf("the record holds %d model calls, wanted the three answered: %s", len(calls), dana.recordState())
 		}
