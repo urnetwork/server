@@ -12,6 +12,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -95,7 +96,7 @@ func installUserGplanAntigravity(t testing.TB, cli *userGatewayCli) *userGplanLa
 	return &userGplanLaptop{antigravity: antigravity, watch: watch, google: google}
 }
 
-// Nothing started Antigravity, opened its settings or called Google.
+// Nothing started Antigravity, opened its settings or called Google. Call it last, once.
 func (self *userGplanLaptop) checkUntouched(t testing.TB) {
 	t.Helper()
 	starts, err := self.antigravity.Starts()
@@ -110,6 +111,20 @@ func (self *userGplanLaptop) checkUntouched(t testing.TB) {
 	}
 	if requests := self.google.Requests(); len(requests) != 0 {
 		t.Errorf("Google was sent %+v", requests)
+	}
+
+	// each would have shown: the agy this process finds, and a look into its settings
+	if output, err := exec.CommandContext(t.Context(), "agy", "--version").CombinedOutput(); err != nil {
+		t.Fatalf("agy --version: %v\n%s", err, output)
+	}
+	if starts, err := self.antigravity.Starts(); err != nil || len(starts) != 1 {
+		t.Fatalf("one start of agy was recorded as %+v, %v", starts, err)
+	}
+	if _, err := os.ReadDir(self.antigravity.SettingsFolder()); err != nil {
+		t.Fatal(err)
+	}
+	if self.watch.Check() == nil {
+		t.Fatal("the watch missed a look into Antigravity's settings")
 	}
 }
 
