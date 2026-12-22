@@ -327,15 +327,36 @@ func publishUserTeamDomainHost(t testing.TB, ctx context.Context, stack *dnsCert
 	publisher := userTeamDomainPublisher(t, ctx, stack, team, deviceName)
 	userTeamDomainCheckCname(t, ctx, stack, host, ownerName)
 	leaf := userTeamDomainOrder(t, ctx, stack, team, publisher, domain, host)
+	return serveUserTeamDomainHosts(t, ctx, stack, publisher, ownerName, userTeamDomainLeaf{host: host, leaf: leaf})[0]
+}
+
+// A custom host and the certificate issued for it on the publishing device's key.
+type userTeamDomainLeaf struct {
+	host string
+	leaf *x509.Certificate
+}
+
+// Serves each host from the publishing device on its issued leaf, at the one owner the hosts map to. Closing any of the
+// sites closes the socket they share.
+func serveUserTeamDomainHosts(t testing.TB, ctx context.Context, stack *dnsCertsStack, publisher *dnsCertsPublisher, ownerName string, leaves ...userTeamDomainLeaf) []*userTeamDomainSite {
+	t.Helper()
+	world, settings := stack.World, stack.settings
 	spki, err := worldTlsKeySpkiSha256(publisher.Device)
-	if err != nil || !bytes.Equal(dnsCertsSpkiSha256(leaf), spki) {
-		t.Fatalf("the custom certificate did not use the publishing device's key: %v", err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	installed, err := publisher.Device.Sidecar().TlsDeviceCertificate([]string{host})
-	if err != nil || installed == nil || len(installed.Certificate) == 0 || !bytes.Equal(installed.Certificate[0], leaf.Raw) {
-		t.Fatalf("the publishing device did not install the issued custom leaf: %v", err)
+	hosts := []string{}
+	for _, served := range leaves {
+		if !bytes.Equal(dnsCertsSpkiSha256(served.leaf), spki) {
+			t.Fatalf("the custom certificate of %s did not use the publishing device's key", served.host)
+		}
+		installed, err := publisher.Device.Sidecar().TlsDeviceCertificate([]string{served.host})
+		if err != nil || installed == nil || len(installed.Certificate) == 0 || !bytes.Equal(installed.Certificate[0], served.leaf.Raw) {
+			t.Fatalf("the publishing device did not install the issued custom leaf: %v", err)
+		}
+		hosts = append(hosts, served.host)
 	}
-	// Publish after issuance so the first socket registration sees the certified host.
+	// Publish after issuance so the first socket registration sees the certified hosts.
 	if err := world.StartSockets(ctx, publisher.Device); err != nil {
 		t.Fatal(err)
 	}
@@ -345,26 +366,30 @@ func publishUserTeamDomainHost(t testing.TB, ctx context.Context, stack *dnsCert
 	socketName := "tls/443/" + settings.TlsHost
 	listener, err := world.Listen(ctx, publisher.Device, socketName, &sidecar.SocketListenSettings{AppMode: "raw"}, settings.Tls)
 	if err != nil {
-		t.Fatalf("listen on the Team's mapped owner: %v", err)
+		t.Fatalf("listen on the mapped owner: %v", err)
 	}
-	echo := dnsCertsServeTls(publisher.Device, listener, host, publisher.answer, settings.Tls)
-	closeSite := func() {
+	echo := dnsCertsServeTls(publisher.Device, listener, hosts, publisher.answer, settings.Tls)
+	closeSites := sync.OnceFunc(func() {
 		listener.Close()
 		echo.Wait()
-	}
+	})
 	published := false
 	defer func() {
 		if !published {
-			closeSite()
+			closeSites()
 		}
 	}()
-	if err := listener.UpdateTls(nil, []string{host}, nil); err != nil {
-		t.Fatalf("announce the installed custom leaf on the socket: %v", err)
+	if err := listener.UpdateTls(nil, hosts, nil); err != nil {
+		t.Fatalf("announce the installed custom leaves on the socket: %v", err)
 	}
-	userTeamDomainAwaitRegistration(t, ctx, publisher, socketName, host, settings.Tls)
+	sites := []*userTeamDomainSite{}
+	for _, served := range leaves {
+		userTeamDomainAwaitRegistration(t, ctx, publisher, socketName, served.host, settings.Tls)
+		sites = append(sites, &userTeamDomainSite{host: served.host, ownerName: ownerName, publisher: publisher, leaf: served.leaf, close: closeSites})
+	}
 	published = true
-	t.Log("The publishing device installed the issued custom leaf and the socket service accepted the certified name.")
-	return &userTeamDomainSite{host: host, ownerName: ownerName, publisher: publisher, leaf: leaf, close: closeSite}
+	t.Log("The publishing device installed each issued custom leaf and the socket service accepted the certified name.")
+	return sites
 }
 
 func (self *userTeamDomainSite) visit(t testing.TB, ctx context.Context, stack *dnsCertsStack) {
@@ -493,7 +518,13 @@ func userTeamDomainPublisher(t testing.TB, ctx context.Context, stack *dnsCertsS
 	if err := team.AdmitMemberDevices(ctx, team.Owner, nil, devices); err != nil {
 		t.Fatal(err)
 	}
-	device := devices[0]
+	return certifyUserTeamDomainPublisher(t, ctx, stack, team.WorldNetwork, devices[0])
+}
+
+// Makes an admitted device of network a publisher: its TLS component runs and holds the network's ordinary certificate.
+func certifyUserTeamDomainPublisher(t testing.TB, ctx context.Context, stack *dnsCertsStack, network *WorldNetwork, device *sidecart3.T3Device) *dnsCertsPublisher {
+	t.Helper()
+	world, settings := stack.World, stack.settings
 	args, err := device.Sidecar().TlsForegroundComponentArgs()
 	if err != nil {
 		t.Fatal(err)
@@ -507,7 +538,7 @@ func userTeamDomainPublisher(t testing.TB, ctx context.Context, stack *dnsCertsS
 		t.Fatal(err)
 	}
 	publisher := &dnsCertsPublisher{
-		Network: &dnsCertsNetwork{WorldNetwork: team.WorldNetwork}, Device: device,
+		Network: &dnsCertsNetwork{WorldNetwork: network}, Device: device,
 		Component: component, SidecarId: device.Sidecar().Identity().SidecarId,
 	}
 	orderCtx, cancel := context.WithTimeout(ctx, settings.OrderTimeout)
@@ -519,14 +550,14 @@ func userTeamDomainPublisher(t testing.TB, ctx context.Context, stack *dnsCertsS
 		return len(rows) != 0 || err != nil
 	}
 	if err := dnsCertsAwaitRows(orderCtx, []*dnsCertsPublisher{publisher}, settings, awaitOrder); err != nil {
-		t.Fatalf("queue the Team's ordinary certificate: %v (%s)", err, stack.DescribeCerts())
+		t.Fatalf("queue the network's ordinary certificate: %v (%s)", err, stack.DescribeCerts())
 	}
 	if _, err := dnsCertsKick(orderCtx, "tls_cert_orders"); err != nil {
 		t.Fatal(err)
 	}
 	order.Wait()
 	if _, err := publisher.Order(); err != nil {
-		t.Fatalf("order the Team's ordinary certificate: %v (%s)", err, stack.DescribeCerts())
+		t.Fatalf("order the network's ordinary certificate: %v (%s)", err, stack.DescribeCerts())
 	}
 	return publisher
 }
@@ -605,14 +636,22 @@ func (self userTeamDomainKeyFiles) WriteKeyFile(ctx context.Context, repoId side
 
 func userTeamDomainOrder(t testing.TB, ctx context.Context, stack *dnsCertsStack, team *WorldTeam, publisher *dnsCertsPublisher, domain, host string) *x509.Certificate {
 	t.Helper()
+	orderer, _ := newUserTeamDomainOrderer(t, ctx, stack, publisher, team.Owner.MemberId, domain)
+	return issueUserTeamDomainLeaf(t, ctx, stack, publisher, orderer, host)
+}
+
+// The publishing device's orderer and the account it made at Pebble for domain, whose key is in memberId's new secret
+// repo.
+func newUserTeamDomainOrderer(t testing.TB, ctx context.Context, stack *dnsCertsStack, publisher *dnsCertsPublisher, memberId sidecar.Id, domain string) (*sidecar.TlsCustomDomainOrderer, *sidecar.TlsCustomAccount) {
+	t.Helper()
 	device := publisher.Device
 	evs, err := device.EvsClient()
 	if err != nil {
 		t.Fatal(err)
 	}
-	repo, err := evs.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_SECRET, OwnerMemberId: &team.Owner.MemberId, Confirmed: true})
+	repo, err := evs.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_SECRET, OwnerMemberId: &memberId, Confirmed: true})
 	if err != nil {
-		t.Fatalf("create Ana's secret repo for the custom domain: %v", err)
+		t.Fatalf("create the member's secret repo for the custom domain: %v", err)
 	}
 	settings := sidecar.DefaultTlsCustomSettings()
 	settings.DirectoryUrl = stack.Pebble.DirectoryUrl
@@ -627,9 +666,16 @@ func userTeamDomainOrder(t testing.TB, ctx context.Context, stack *dnsCertsStack
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := orderer.CreateAccount(ctx, domain, repo.RepoId(), 0); err != nil {
+	account, err := orderer.CreateAccount(ctx, domain, repo.RepoId(), 0)
+	if err != nil {
 		t.Fatalf("create the custom domain's account at Pebble: %v", err)
 	}
+	return orderer, account
+}
+
+// Runs orderer's passes until the publishing device holds a leaf for host, issued by the delegated DNS-01 challenge.
+func issueUserTeamDomainLeaf(t testing.TB, ctx context.Context, stack *dnsCertsStack, publisher *dnsCertsPublisher, orderer *sidecar.TlsCustomDomainOrderer, host string) *x509.Certificate {
+	t.Helper()
 	var leaf *x509.Certificate
 	if err := dnsCertsRetry(ctx, stack.settings.CustomPassInterval, func() error {
 		if err := publisher.Component.CertManager().Sync(ctx); err != nil {
@@ -638,7 +684,7 @@ func userTeamDomainOrder(t testing.TB, ctx context.Context, stack *dnsCertsStack
 		if _, err := orderer.RunOnce(ctx); err != nil {
 			return err
 		}
-		rows, err := dnsCertsCustomCerts(ctx, team.NetworkId)
+		rows, err := dnsCertsCustomCerts(ctx, publisher.Network.NetworkId)
 		if err != nil {
 			return err
 		}

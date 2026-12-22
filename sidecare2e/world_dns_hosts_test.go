@@ -83,6 +83,9 @@ type WorldDnsHostsSettings struct {
 	HostDisplayNames map[string]string
 	// where the template's DMARC reports go, when dns.yml names no report host for the root
 	ReportHost string
+	// The DNS host of the operators' own domain, which holds what the monitor's shared check reads outside the root:
+	// the report host's authorization, and each sending address's HELO name (WorldSettings.AdjustDns gives both).
+	PlatformHost string
 	// the server of the internet sender's zones, in the registry's "example."
 	SenderServer sidecartest.FakeDnsHostServer
 	// the Domain Connect key: its size, and the most of it one TXT record holds
@@ -109,6 +112,7 @@ func DefaultWorldDnsHostsSettings() *WorldDnsHostsSettings {
 		Internet:           sidecartest.DefaultFakeDnsInternetSettings(),
 		HostDisplayNames:   map[string]string{WorldDnsHostConnect: "Example DNS", WorldDnsHostPlain: "Plain DNS"},
 		ReportHost:         "rpt.reports.example",
+		PlatformHost:       WorldDnsHostPlain,
 		SenderServer:       sidecartest.FakeDnsHostServer{Name: "ns.sendernet.example.", Address: netip.MustParseAddr("198.51.100.2")},
 		SigningKeyBitCount: 2048,
 		// a 2048-bit key takes two records
@@ -187,7 +191,7 @@ func (self *WorldDnsHosts) start() error {
 	}
 	self.internet = internet
 	self.world.closes = append(self.world.closes, internet.Close)
-	if err := self.delegateSender(); err != nil {
+	if err := errors.Join(self.delegateSender(), self.addPlatformNames(internetSettings.RootServers)); err != nil {
 		return err
 	}
 	if self.dnsSettings.MailValidators, err = internet.Endpoints(worldDnsSiteResolver, worldDnsOutsideResolver); err != nil {
@@ -365,6 +369,40 @@ func (self *WorldDnsHosts) delegateSender() error {
 			return answer, nil
 		}))
 	return nil
+}
+
+// What dns.yml's report host and sending addresses need of the DNS outside the root: the authorization of the root's
+// DMARC reports, each HELO name's address and SPF, and the reverse zones, unsigned, at the world's own name servers.
+func (self *WorldDnsHosts) addPlatformNames(rootServers []sidecartest.FakeDnsInternetServer) error {
+	root := self.world.dnssec.root
+	add := func(name string, recordType string, value string) error {
+		labels := dns.SplitDomainName(name)
+		if len(labels) < 2 || dns.IsSubDomain(root, dns.CanonicalName(name)) {
+			return nil
+		}
+		domain := dns.Fqdn(strings.Join(labels[len(labels)-2:], "."))
+		if !self.internet.Serves(domain) {
+			if err := self.internet.AddDomain(domain, self.settings.PlatformHost, sidecartest.FakeDnsHostZoneSettings{Signed: true}); err != nil {
+				return err
+			}
+		}
+		return self.internet.Host(self.settings.PlatformHost).AddRecord(domain, dns.CanonicalName(name), recordType, value)
+	}
+	errs := []error{}
+	if reportMx := self.dnsSettings.RootRecords[root].ReportMx; reportMx != "" {
+		errs = append(errs, add("*._report._dmarc."+reportMx, "TXT", "v=DMARC1"))
+	}
+	for _, sender := range self.dnsSettings.SendingAddresses {
+		errs = append(errs, add(sender.Name, "A", sender.Address.String()), add(sender.Name, "TXT", "v=spf1 a -all"))
+	}
+	servers := []sidecartest.FakeDnsHostServer{}
+	for _, server := range rootServers {
+		servers = append(servers, sidecartest.FakeDnsHostServer{Name: server.Name + "." + root, Address: server.Address})
+	}
+	for _, zone := range self.dnsSettings.Reverse.Zones {
+		errs = append(errs, self.internet.Registry().DelegateTo(zone.Zone, servers, nil))
+	}
+	return errors.Join(errs...)
 }
 
 // A dial function for a party named from at source: DNS to the relays, hosts and resolvers, and a mail host's port to

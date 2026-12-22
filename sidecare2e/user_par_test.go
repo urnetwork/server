@@ -26,6 +26,7 @@ func TestE2eUserPar1(t *testing.T) {
 			".mcp.json":     `{"mcpServers":{}}` + "\n",
 		}}
 		site.repoId = desk.team.repo(ctx, t, desk, site.pathTexts)
+		site.versions = desk.versions(ctx, t, site.repoId, "docs/setup.md", "docs/faq.md", "AGENTS.md", ".mcp.json")
 		site.userParAgent = desk.laptop.open(ctx, t, "cleo-site", userParDeskModelName(model))
 		site.testApproved(t)
 		site.testDenied(t)
@@ -53,7 +54,7 @@ func TestE2eUserPar2(t *testing.T) {
 		phone := desk.openPhone(ctx, t)
 		defer phone.close(t)
 		notes := &userParNotes{userParAgent: desk.laptop.open(ctx, t, "dana-notes", userParDeskModelName(strong)), ctx: ctx, desk: desk, phone: phone,
-			repoId: desk.repo(ctx, t, pathTexts), pathTexts: pathTexts, idCalls: map[string]*sidecar.HarnessQuestionRequest{}}
+			repoId: desk.laptop.source(ctx, t, pathTexts), pathTexts: pathTexts, idCalls: map[string]*sidecar.HarnessQuestionRequest{}}
 		desk.laptop.clone(ctx, t, notes.repoId, notes.workspace)
 		notes.phoneFeed = newUserParFeed(ctx, desk.settings, notes.id)
 		defer phone.view.AddListener(notes.phoneFeed).Close()
@@ -114,7 +115,7 @@ func TestE2eUserPar4(t *testing.T) {
 		for index := 1; index <= 5; index++ {
 			pathTexts[fmt.Sprintf("list-%d.md", index)] = desk.canary(fmt.Sprintf("list %d of the garden", index)) + "\n"
 		}
-		repoId := desk.repo(ctx, t, pathTexts)
+		repoId := desk.laptop.source(ctx, t, pathTexts)
 		for _, strength := range []sidecar.HarnessStrength{sidecar.HarnessStrengthStrong, sidecar.HarnessStrengthWeak} {
 			testUserParEarlyReads(ctx, t, desk, repoId, pathTexts, strength, userParDeskModelName(strengthNames[strength]))
 			desk.outage(ctx, t, repoId, "a.md")
@@ -134,7 +135,7 @@ func TestE2eUserPar5(t *testing.T) {
 		}}
 	withUserParDesk(t, "PAR-5", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		readme := desk.canary("build1 checks the parser") + "\n"
-		repoId := desk.repo(ctx, t, map[string]string{
+		repoId := desk.build.source(ctx, t, map[string]string{
 			"README.md": readme, "go.mod": "module example.com/build1\n\ngo 1.27\n", "main.go": "package main\n\nfunc main() {}\n",
 		})
 		desk.build.clone(ctx, t, repoId, container.root)
@@ -333,6 +334,13 @@ func TestE2eUserPar9Instance(t *testing.T) {
 		parInstanceFirst(ctx, t, instances)
 		instances.checkServices(t)
 	})
+}
+
+// PAR-9 on a subscription, whose models have one provider and take no alternate.
+func TestE2eUserPar9Plan(t *testing.T) {
+	requireUserSdkFixture(t)
+	executable := buildUserGatewayUr(t)
+	withParSubscriptions(t, func(ctx context.Context, plans *userPlanWorld) { parPlanAlone(ctx, plans, executable) })
 }
 
 // PAR-10: a long task's summary is ready before its context needs it, on Sam's phone and in a weak harness.

@@ -32,7 +32,9 @@ const (
 	// The serving release every model of the bench is pinned to.
 	due29Provider     = "scripted"
 	due29ModelVersion = "scripted-1"
-	due29Later        = "Work on just this agreed later item"
+	// This build's own version is stamped only at release.
+	due29HarnessVersion = "test"
+	due29Later          = "Work on just this agreed later item"
 
 	// What every model call uses, and the list price of a token each way.
 	due29InputTokens  = uint64(1000)
@@ -397,7 +399,7 @@ func (self *due29Bench) trial(ctx context.Context, trial harnessbench.DeadlineTr
 			watch.add(event)
 		},
 	}
-	spec := &sidecar.HarnessAgentSpec{Name: "bench", Model: self.model.name + "-off", Tools: []string{"read", "write", sidecar.AgentToolWorkPlan}}
+	spec := &sidecar.HarnessAgentSpec{Name: "bench", Model: "local-" + self.model.name + "-off", Tools: []string{"read", "write", sidecar.AgentToolWorkPlan}}
 	workspace, profile := "", harnessbench.ProfileLocal
 	if due29Enclave(trial.Trial.TaskId) {
 		container, held := self.container(directory)
@@ -599,7 +601,7 @@ func due29Raw(event *sidecar.HarnessEvent) []byte {
 // Calibrates the model, runs its deadline tasks and decides its settings.
 func (self *due29Bench) measure(ctx context.Context) (*due29Measured, error) {
 	started := time.Now()
-	pins := harnessbench.Provenance{Serving: harnessbench.ServingPin{Provider: due29Provider}, HarnessVersion: sidecar.Version, Model: self.model.name, ModelVersion: due29ModelVersion, FixtureVersion: "due-29",
+	pins := harnessbench.Provenance{Serving: harnessbench.ServingPin{Provider: due29Provider}, HarnessVersion: due29HarnessVersion, Model: self.model.name, ModelVersion: due29ModelVersion, FixtureVersion: "due-29",
 		Milestone: harnessbench.MilestoneM11, Billing: harnessbench.BillingPlan}
 	calibration, err := harnessbench.CalibrateModel(ctx, pins, harnessbench.StrengthStrong, []string{"off"}, self.calibrate)
 	if err != nil {

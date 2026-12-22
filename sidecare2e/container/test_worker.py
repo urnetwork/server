@@ -10,6 +10,7 @@ import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import worker  # noqa: E402
@@ -56,7 +57,24 @@ class DriverTest(unittest.TestCase):
                     for file in ("api_hosts_v1.json", "hosts"):
                         self.assertTrue((worker.SERVER / "sidecare2e/testdata" / value / file).is_file())
 
-    def test_the_workers_input_holds_private_authorities_and_no_go_source(self):
+    def test_a_site_reaches_the_worker_only_where_it_was_built(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory).resolve()
+            self.assertIsNone(worker.build_site(folder, folder / "absent"))
+            site, tools = folder / "site-source", folder / "tools"
+            (site / "node_modules").mkdir(parents=True)
+            tools.mkdir()
+            # Stands in for npx: the folder after --outDir gets a page, and a video no case needs.
+            npx = tools / "npx"
+            npx.write_text('#!/bin/sh\nmkdir -p "$5/assets" "$5/videos"\necho page >"$5/index.html"\n'
+                           'echo script >"$5/assets/a.js"\necho film >"$5/videos/v"\n', encoding="utf-8")
+            npx.chmod(0o755)
+            with mock.patch.dict(os.environ, {"PATH": f"{tools}:{os.environ['PATH']}"}):
+                bundle = worker.build_site(folder, site)
+            with tarfile.open(bundle) as archive:
+                self.assertEqual({"index.html", "assets", "assets/a.js"}, set(archive.getnames()))
+
+    def test_every_shard_gets_the_campaigns_own_sources_with_private_authorities(self):
         with tempfile.TemporaryDirectory() as directory:
             sidecar = Path(directory).resolve() / "sidecar"
             (sidecar / "local").mkdir(parents=True)
@@ -65,13 +83,17 @@ class DriverTest(unittest.TestCase):
             (sidecar / "engine.go").write_text("package sidecar\n", encoding="utf-8")
             subprocess.run(["git", "init", "--quiet", str(sidecar)], check=True)
             stream = io.BytesIO()
-            build = SimpleNamespace(hosts=["127.0.0.1 table.example\n"], manifest={"tests": [{"directory": "server/evshost"}]})
+            build = SimpleNamespace(hosts=["127.0.0.1 table.example\n"], manifest={"tests": [{"directory": "server/evshost"}]},
+                                    sources={"sidecar/engine.go"})
             campaign = {"paths": {"server": worker.SERVER, "sidecar": sidecar}, "build": build,
                         "module": {"Replace": [{"New": {"Path": "../sidecar"}}, {"New": {"Path": "./third_party/pgx"}}]},
                         "revisions": {"sidecar": ("a" * 40, "modified")}, "plan": [phase("TestE2eUserStart2")],
                         "selection": ["--test", "START-2"], "seed": "7"}
             campaign["plan"][0]["command"] = ["go", "test", "./sidecare2e"]
             settings = SimpleNamespace(mode="nightly")
+            campaign["sources"] = Path(directory) / "sources.tar"
+            worker.write_sources(campaign["sources"], campaign)
+            (sidecar / "local/docker-compose.yml").write_text("changed later\n", encoding="utf-8")
             worker.write_input(stream, settings, campaign, "2/3", {})
             stream.seek(0)
             with tarfile.open(fileobj=stream) as archive:
@@ -80,7 +102,8 @@ class DriverTest(unittest.TestCase):
                 def text(name):
                     return archive.extractfile(name).read().decode()
 
-                self.assertFalse([name for name in names if name.endswith(".go")])
+                self.assertEqual(["work/src/sidecar/engine.go"], [name for name in names if name.endswith(".go")])
+                self.assertIn("synthetic", text("work/src/sidecar/local/docker-compose.yml"))
                 self.assertIn("work/src/server/sidecare2e/run.py", names)
                 self.assertIn("work/src/server/third_party/pgx", names)
                 self.assertTrue(archive.getmember("work/src/server/evshost").isdir())
@@ -105,14 +128,15 @@ class BuildTest(unittest.TestCase):
         go.write_text("#!/bin/bash\nif [[ $1 == version ]]; then echo go version go1.27.5 any/any; exit; fi\n"
                       "if [[ $1 == env ]]; then echo /goroot; exit; fi\n"
                       "if [[ $1 == mod ]]; then cat go.mod.json; exit; fi\necho \"$@\" >> \"${0%/go}/commands\"\n"
-                      "while [[ $1 != -o ]]; do shift; done\necho \"$PWD $3\" > \"$2\"\n", encoding="utf-8")
+                      "while [[ $1 != -o && $1 != -output ]]; do shift; done\necho \"$PWD $3\" > \"$2\"\n", encoding="utf-8")
         go.chmod(0o755)
         sidecar = self.folder / "sidecar"
         (sidecar / "cli").mkdir(parents=True)
         (sidecar / "sidecartest").mkdir()
         (self.folder / "binaries").mkdir()
         needs = {"TestE2eUserStore5": [("host-table", "store5", "")], "TestE2eUserSite2": [("module-test", "sidecar/sidecartest", "a")],
-                 "TestE2eUserModel2": [("test-binary", "UR_ENGINE=sidecar", "")]}
+                 "TestE2eUserModel2": [("test-binary", "UR_ENGINE=sidecar", "")],
+                 "TestE2eUserInst4": [("host-table", "store5", ""), ("release-ur", "store5", "")]}
         nested = self.folder / "sdk/js"
         nested.mkdir(parents=True)
         (nested / "go.sum").write_text("example.test/only-js v1.0.0 h1:a=\n", encoding="utf-8")
@@ -128,6 +152,26 @@ class BuildTest(unittest.TestCase):
         for one in phases:
             self.build.add(one)
         return phases
+
+    def test_a_site_is_built_once_for_the_shards_that_open_it(self):
+        self.build.needs |= {name: [("site", "mmm/site", "")] for name in ("TestE2eUserTier18", "TestE2eUserTier20Page")}
+        bundle = self.folder / worker.SITE_BUNDLE
+        bundle.write_bytes(b"synthetic")
+        with mock.patch.object(worker, "build_site", return_value=bundle) as built:
+            plain, first, second = self.phases("TestE2eUserStart2", "TestE2eUserTier18", "TestE2eUserTier20Page")
+        self.assertEqual(1, built.call_count)
+        for one in (first, second):
+            self.assertEqual(bundle, self.build.shard_files([one])[worker.SITE_BUNDLE])
+            given = self.build.manifest["inputs"][one["required"][0]][worker.SITE_ENVIRONMENT]
+            self.assertEqual({"file": worker.SITE_BUNDLE, "sha256": worker.sha256(bundle)}, given)
+        self.assertNotIn(worker.SITE_BUNDLE, self.build.shard_files([plain]))
+
+    def test_a_site_this_host_cannot_build_names_nothing_to_its_case(self):
+        self.build.needs["TestE2eUserTier18"] = [("site", "mmm/site", "")]
+        with mock.patch.object(worker, "build_site", return_value=None):
+            one, = self.phases("TestE2eUserTier18")
+        self.assertNotIn(worker.SITE_BUNDLE, self.build.shard_files([one]))
+        self.assertNotIn("TestE2eUserTier18", self.build.manifest["inputs"])
 
     def test_each_shard_gets_only_what_its_phases_run(self):
         plain, other, table, module, binary = self.phases(
@@ -156,6 +200,15 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(2, sum("-overlay" in command for command in commands))
         self.assertEqual(1, len(self.build.hosts))
 
+    def test_a_release_ur_is_built_by_sidecar_and_named_to_its_test(self):
+        ordinary, release = self.phases("TestE2eUserStore5", "TestE2eUserInst4")
+        self.assertEqual("release-ur-store5", self.build.manifest["inputs"]["TestE2eUserInst4"]["UR_E2E_RELEASE_UR"]["file"])
+        self.assertEqual({"release-ur-store5"}, set(self.build.shard_files([release])) - set(self.build.shard_files([ordinary])))
+        commands = (self.folder / "commands").read_text(encoding="utf-8").splitlines()
+        [command] = [command for command in commands if command.startswith("run ")]
+        self.assertIn(f"-replace api_hosts_v1.json={worker.HOST_TABLES}/store5/api_hosts_v1.json", command)
+        self.assertIn("-goos linux -goarch arm64", command)
+
     def test_a_tag_that_reaches_a_nested_module_adds_it_and_what_it_requires(self):
         self.phases("TestE2eUserStart2")
         self.phases("TestE2eUserSite5", tags="t,sidecar_page_console")
@@ -168,6 +221,32 @@ class BuildTest(unittest.TestCase):
         self.assertIn("require example.test/only-js v1.0.0", text)
         self.assertNotIn("example.test/both", text)
         self.assertIn("example.test/only-js", module_file.with_suffix(".sum").read_text(encoding="utf-8"))
+
+    def test_a_case_gets_the_sources_values_and_artifacts_it_needs_alone(self):
+        given = self.folder / "given"
+        (given / "site").mkdir(parents=True)
+        (given / "older").write_text("evs", encoding="utf-8")
+        table = self.folder / "inputs.tsv"
+        table.write_text(f"# made here\nTestE2eUserLife6\tUR_OLDER\t{given}/older\nTestE2eUserLife6\tUR_SITE\t{given}/site\n"
+                         "TestE2eUserLife6\tUR_DIGEST\tabc\n", encoding="utf-8")
+        self.build.given = worker.read_inputs(table)
+        (self.build.paths["sidecar"] / "picker.go").write_text("package sidecar\n", encoding="utf-8")
+        self.build.needs["TestE2eUserIrev12"] = [("source", "sidecar/picker.go", ""), ("variable", "UR_STORE=postgres://a=b", "")]
+        plain, life, _ = self.phases("TestE2eUserStart2", "TestE2eUserLife6", "TestE2eUserIrev12")
+        self.assertEqual({"sidecar/picker.go"}, self.build.sources)
+        self.assertEqual({"UR_STORE": {"value": "postgres://a=b"}}, self.build.manifest["inputs"]["TestE2eUserIrev12"])
+        served = {f"inputs/TestE2eUserLife6/{name}" for name in ("UR_OLDER/older", "UR_SITE/site")}
+        self.assertEqual(served, set(self.build.shard_files([life])) - set(self.build.shard_files([plain])))
+        inputs = self.build.manifest["inputs"]["TestE2eUserLife6"]
+        self.assertEqual({"value": "abc"}, inputs["UR_DIGEST"])
+        self.assertEqual({"folder": "inputs/TestE2eUserLife6/UR_SITE/site"}, inputs["UR_SITE"])
+        self.assertEqual(worker.sha256(given / "older"), inputs["UR_OLDER"]["sha256"])
+        self.build.needs["TestE2eUserIrev11"] = [("source", "sidecar/gone.go", "")]
+        with self.assertRaisesRegex(ValueError, "not in the checkout"):
+            self.phases("TestE2eUserIrev11")
+        table.write_text(f"TestE2eUserLife6\tUR_OLDER\t{given}/gone\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "no input"):
+            worker.read_inputs(table)
 
 
 class GoStandInTest(unittest.TestCase):

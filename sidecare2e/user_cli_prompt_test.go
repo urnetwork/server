@@ -63,7 +63,7 @@ func answerUserCliPrompt(t testing.TB, cmd *exec.Cmd, text, prompt, answer strin
 
 	err = cmd.Wait()
 	if !replied {
-		t.Fatalf("the CLI exited before displaying the expected prompt: %v", err)
+		t.Fatalf("the CLI exited before displaying the expected prompt: %v\n%s%s", err, transcript.String(), output.String())
 	}
 	var exit *exec.ExitError
 	if err != nil && (!errors.As(err, &exit) || !exit.Exited()) {

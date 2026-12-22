@@ -33,14 +33,14 @@ type parInstances struct {
 func withParInstances(t *testing.T, timeout time.Duration, run func(t testing.TB, ctx context.Context, instances *parInstances)) {
 	t.Helper()
 	var tee *teeComputeWorld
-	withParRemote(t, timeout, func(ctx context.Context, ledger *computeLedgerWorld, clock *parClock) *parRemote {
+	withParRemote(t, timeout, func(ctx context.Context, ledger *computeLedgerWorld, clock *parClock, engine *parEngine) *parRemote {
 		settings := defaultTeeComputeWorldSettings()
 		for _, instance := range settings.Instances {
 			instance.Capacity = 1
 		}
 		settings.ContextWindow, settings.MaxOutput = parSellerWindow, parSellerOutput
 		settings.CatalogModel = func(row *protocol.InferCatalogModel) { row.Tools = true }
-		settings.SecondListed, settings.Direct = true, parSellerExtension(ledger.t, clock)
+		settings.SecondListed, settings.Direct = true, parSellerExtension(ledger.t, clock, engine)
 		tee = newTeeComputeWorld(ledger.t, ctx, ledger, settings)
 		return &parRemote{compute: tee.directComputeWorld, caller: tee.addCallersWithFunding(ctx, "dana-instances", 1, parSellerFunding)[0]}
 	}, func(t testing.TB, ctx context.Context, remote *parRemote) {
@@ -142,7 +142,7 @@ func parChildrenSpread(ctx context.Context, t testing.TB, instances *parInstance
 		}
 	}
 	instances.engy.Script(parSellerBusy(), parSellerBusy())
-	lead := instances.engine.script(t, ask, parCalls(launches...),
+	lead := instances.engine.script(t, ask, parPlans(t, "Have every part checked"), parCalls(launches...),
 		parCalls(parCall(t, "wait-parts", sidecar.HarnessToolAgentWait, map[string]any{"agents": names, "mode": "all"})),
 		parSays("All seven parts are in."))
 	agent := instances.newAgent(t, "spreader")

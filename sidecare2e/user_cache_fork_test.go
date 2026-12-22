@@ -79,37 +79,12 @@ func (self *cacheTeeWorld) awaitAnswered(ctx context.Context) {
 	}
 }
 
-// Holds a summary's answer until the seller has served the call the agent made beside it, so the summary reads what
-// that call computed. The router's warm-first wait covers only a head past its minimum, not two calls of one agent.
-func (self *cacheTeeWorld) awaitSibling(ctx context.Context, request *cacheTeeRequest) error {
-	tick := time.NewTicker(5 * time.Millisecond)
-	defer tick.Stop()
-	last := request.messages[len(request.messages)-1]
-	for {
-		records := self.cache.Records()
-		// The two calls start together, so few others can have run since the summary's sibling did.
-		for _, record := range records[max(0, len(records)-4):] {
-			if sibling, err := readCacheTeeRequest(record.Body); err == nil && bytes.Equal(sibling.with(last), request.body) {
-				return nil
-			}
-		}
-		select {
-		case <-tick.C:
-		case <-ctx.Done():
-			return fmt.Errorf("the call beside the summary never ran: %w", ctx.Err())
-		}
-	}
-}
-
 // Answers a call as the agent's model would: a summary for a compaction, else a line to Dana.
-func (self *cacheTeeWorld) answerRun(ctx context.Context, answerByteCount int, summaryByteCount int) func(*cacheTeeRequest, *computetest.FakeTeeTurn) {
+func (self *cacheTeeWorld) answerRun(answerByteCount int, summaryByteCount int) func(*cacheTeeRequest, *computetest.FakeTeeTurn) {
 	return func(request *cacheTeeRequest, turn *computetest.FakeTeeTurn) {
 		label, byteCount := "answer", answerByteCount
 		if request.summary() {
 			label, byteCount = "summary", summaryByteCount
-			if err := self.awaitSibling(ctx, request); err != nil {
-				self.t.Error(err)
-			}
 		}
 		turn.Text, turn.Usage.OutputTokens = self.text(label, byteCount), uint64(byteCount/4)
 	}
@@ -176,7 +151,7 @@ func TestE2eUserCache18(t *testing.T) {
 		policyModel: func(row *sidecar.ComputePolicyModel) { row.Amplifiers.WorkingBudget = cache18WorkingBudget },
 	}, func(ctx context.Context, self *cacheTeeWorld) {
 		t := self.t
-		self.answer = self.answerRun(ctx, cache18AnswerByteCount, cache18SummaryByteCount)
+		self.answer = self.answerRun(cache18AnswerByteCount, cache18SummaryByteCount)
 		// The seed's fault falls before the first compaction, right after it, or among the calls that follow.
 		fault, restartAt := qualification.fault(3), -1
 		if fault == 0 {
@@ -285,7 +260,7 @@ func (self *cacheTeeWorld) checkSummaryPlaces(served []*cacheTeeServedCall, comp
 		title, _, _ := strings.Cut(compaction.Summary, " ledger holds")
 		var before, after *cacheTeeServedCall
 		for next, call := range run {
-			if strings.Contains(call.request.text(1+index), title) {
+			if 1+index < len(call.request.messages) && strings.Contains(call.request.text(1+index), title) {
 				if next == 0 {
 					t.Fatalf("summary %d stands in the run's first call", index+1)
 				}

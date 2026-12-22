@@ -36,6 +36,7 @@ func TestE2eUserStart1IslandEnrollmentResumesAfterEachRequest(t *testing.T) {
 
 func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cut bool) {
 	t.Helper()
+	closing := newCaseClose(t, "START-1", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantIsland)
@@ -43,7 +44,7 @@ func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cut bool) {
 		settings.PhoneComponents = []string{sdk.SidecarComponentEvs, sdk.SidecarComponentMail}
 		settings.Configure = append(settings.Configure, func(settings *WorldSettings) {
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
-		})
+		}, closing.join)
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
@@ -151,6 +152,8 @@ func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cut bool) {
 		userRecoveryWait(ctx, t, "the app's enrolled core with no network", func() (bool, error) { return phone.app.Core() != nil && phone.app.Core().Identity() != nil, nil })
 		world.StandPhone(ctx, t)
 		kept(t)
+		closing.Screens().Showed("phone", "state with no network", phone.app.GetState())
+		closing.Screens().Says("phone", "state with no network", string(sidecar.SidecarStateOffline))
 		if state := phone.app.GetState(); state == string(sidecar.SidecarStateOnline) || state == string(sidecar.SidecarStateUnenrolled) {
 			t.Fatalf("with no network the app says %q", state)
 		}
@@ -175,6 +178,32 @@ func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cut bool) {
 			t.Fatalf("api holds a log to %d", tip)
 		}
 		privacy.Check(ctx, t)
+
+		// read while the phone still holds her key: all that follows is the phone without it
+		capture := world.World.T3().Net().Capture()
+		closing.Plant(capture, "note", note)
+		closing.plantRecoveryCode([]string{string(words)})
+		closing.Screens().Reads("phone", "note", func(ctx context.Context) (string, error) {
+			var content strings.Builder
+			_, err := phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())).ReadHead(ctx, &sidecar.EvsReadArgs{Path: "note.txt", Fresh: true}, &content)
+			return content.String(), err
+		})
+		closing.Screens().Says("phone", "note", note)
+		closing.Screens().Reads("phone", "addresses", func(ctx context.Context) (string, error) {
+			if !userStart1HoldsAddress(phone.app, address) {
+				return "", nil
+			}
+			return address, nil
+		})
+		closing.Screens().Says("phone", "addresses", address)
+		closing.expect(&caseNetwork{
+			network: world.Network, client: phone.app.Core().ConfigFollower().Client(), community: true,
+			deviceNames: map[sidecar.Id]string{original.SidecarId: "phone"},
+			files: []*caseRepoFile{{repo: phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())), path: "note.txt",
+				versions: []*caseFileWrite{{"phone", len(note)}}}},
+			statements: []string{"recovery_bind by phone", "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone", "repo_create by phone"},
+		})
+		closing.finish(ctx, t)
 
 		if err := phone.app.CloseAndWait(ctx); err != nil {
 			t.Fatalf("close the app before its key store loses the key: %v", err)
