@@ -26,6 +26,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -168,12 +169,12 @@ func TestE2eUserImp4Phases(t *testing.T) {
 		// 1 and 2: the script Dana turned on runs once, reaches the registry its review named and no other host
 		review := world.review(ctx, t, probe.Repo, "--harness", "claude", "--on", "setup")
 		if !slices.Contains(review.Reference.Fields.SetupHosts, "registry.npmjs.org") || slices.Contains(review.Reference.Fields.SetupHosts, computetest.FakePackUnnamedHost) {
-			t.Fatalf("the review names the setup hosts %q", review.Reference.Fields.SetupHosts)
+			t.Errorf("the review names the setup hosts %q", review.Reference.Fields.SetupHosts)
 		}
 		room := world.get(ctx, t, probe.Name, probe.Repo, "--harness", "claude", "--on", "setup", "--json")
 		world.takeCards(t, userImportAction)
 		if ran := world.ran(t, probe.Name, "setup"); ran != 1 {
-			t.Fatalf("the approved setup ran %d times", ran)
+			t.Errorf("the approved setup ran %d times", ran)
 		}
 		log, err := os.ReadFile(room.path("work/pack/probe.log"))
 		if err != nil {
@@ -184,7 +185,7 @@ func TestE2eUserImp4Phases(t *testing.T) {
 		page := world.installed(t, probe.Name)
 		reached, refused := world.gotUsage(t)
 		if reached["registry.npmjs.org"] == 0 || len(reached) != 1 || !maps.Equal(refused, map[string]bool{computetest.FakePackUnnamedHost: true}) {
-			t.Fatalf("the setup's log says it reached %v and was refused %v", reached, refused)
+			t.Errorf("the setup's log says it reached %v and was refused %v", reached, refused)
 		}
 
 		// 3: the harness's trust is the workspace's, and only the hooks a person turned on are its own
@@ -193,9 +194,17 @@ func TestE2eUserImp4Phases(t *testing.T) {
 		for _, entry := range review.Reference.Fields.Env {
 			environment[entry.Name] = entry.Value
 		}
-		if !slices.Equal(install.Command, []string{"ur", "install", "claude", "--gateway"}) || install.Egress != "auto" || !maps.Equal(install.Environment, environment) ||
+		if !slices.Equal(install.Command, []string{"ur", "install", "claude", "--gateway"}) || install.Egress != "default" || !maps.Equal(install.Environment, environment) ||
 			environment["DO_NOT_TRACK"] != "1" || environment["DISABLE_TELEMETRY"] != "1" {
-			t.Fatalf("the install is %+v", install)
+			t.Errorf("the install is %+v", install)
+		}
+		// the network's default, which on Dana's is auto
+		store, err := world.desk.core.EnclaveSettingsStore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved, err := store.Read(ctx, room.at().EnclaveId); err != nil || saved.File == nil || saved.File.Egress != "auto" {
+			t.Errorf("the import's enclave is kept as %+v (%v)", saved, err)
 		}
 		type managedSettings struct {
 			Only        bool                         `json:"allowManagedHooksOnly"`
@@ -209,10 +218,10 @@ func TestE2eUserImp4Phases(t *testing.T) {
 		}
 		managed := managedOf(room)
 		if _, err := os.Stat(room.path("work/pack/hooks/hooks.json")); err != nil {
-			t.Fatalf("the setup added no hook of its own: %v", err)
+			t.Errorf("the setup added no hook of its own: %v", err)
 		}
 		if !managed.Only || len(managed.Hooks) != 0 || !maps.Equal(managed.Attribution, map[string]string{"commit": "", "pr": ""}) {
-			t.Fatalf("a hook nobody turned on is in the managed settings: %+v", managed)
+			t.Errorf("a hook nobody turned on is in the managed settings: %+v", managed)
 		}
 		data, err := os.ReadFile(room.path("home/.claude.json"))
 		trusted := decodeUserImport[struct {
@@ -221,7 +230,7 @@ func TestE2eUserImp4Phases(t *testing.T) {
 			} `json:"projects"`
 		}](t, "Claude Code's trust", string(data), err)
 		if !trusted.Projects["/work"].Accepted {
-			t.Fatalf("Claude Code does not trust the workspace: %s", data)
+			t.Errorf("Claude Code does not trust the workspace: %s", data)
 		}
 
 		// 4: the snapshot of what was installed is the one the program's record names
@@ -229,7 +238,7 @@ func TestE2eUserImp4Phases(t *testing.T) {
 		snapshot := room.snapshot
 		room.stateLock.Unlock()
 		if page.Phase != "ready" || page.Reference.Snapshot != snapshot.String() || page.Reference.Enclave == "" {
-			t.Fatalf("the import's page reads %s: %+v", page.Phase, page.Reference)
+			t.Errorf("the import's page reads %s: %+v", page.Phase, page.Reference)
 		}
 		room.requireAnswers(ctx, t)
 
@@ -237,7 +246,7 @@ func TestE2eUserImp4Phases(t *testing.T) {
 		hooked := world.getMore(ctx, t, hook.Name, hook.Repo, "--harness", "claude", "--on", "hooks/hooks.json")
 		world.takeCards(t, userImportAction)
 		if managed := managedOf(hooked); !slices.Equal(slices.Collect(maps.Keys(managed.Hooks)), []string{"PreToolUse"}) {
-			t.Fatalf("the hook Dana turned on is not in the managed settings: %+v", managed)
+			t.Errorf("the hook Dana turned on is not in the managed settings: %+v", managed)
 		}
 		hooked.requireAnswers(ctx, t)
 		settingsPath := hooked.path("etc/claude-code/managed-settings.json")
@@ -253,7 +262,7 @@ func TestE2eUserImp4Phases(t *testing.T) {
 			t.Fatalf("the import took a turn with a changed hook: %v", err)
 		}
 		if live := world.installed(t, hook.Name).Live; live != nil && live.Talk {
-			t.Fatalf("the page still offers Talk with a changed hook: %+v", live)
+			t.Errorf("the page still offers Talk with a changed hook: %+v", live)
 		}
 
 		// 5: the forge serves another tree once Dana has approved this one, and nothing of it runs
@@ -266,19 +275,20 @@ func TestE2eUserImp4Phases(t *testing.T) {
 		changed := world.desk.cli.converse(ctx, []userFlAnswer{{question: "Import stack-link into its own enclave?", reply: "y"}},
 			"import", stack.Repo, "--name", "stack-link", "--harness", "claude", "--on", "setup")
 		world.whileCardWaits(nil)
-		world.takeCards(t, userImportAction)
+		// this world's provider ends a failed Get's room by the enclave page's own removal, which asks
+		world.takeCards(t, userImportAction, userImportDeleteCard)
 		if changed.err == nil || !strings.Contains(changed.output, "The files at this commit changed since you reviewed them.") {
-			t.Fatalf("a changed tree ended with %v\n%s", changed.err, changed.output)
+			t.Errorf("a changed tree ended with %v\n%s", changed.err, changed.output)
 		}
 		if ran := world.ran(t, stack.Name, "setup"); ran != 0 {
-			t.Fatalf("the changed tree's setup ran %d times", ran)
+			t.Errorf("the changed tree's setup ran %d times", ran)
 		}
 		if names := world.importNames(ctx, t); slices.Contains(names, "stack-link") {
-			t.Fatalf("the failed Get is listed: %q", names)
+			t.Errorf("the failed Get is listed: %q", names)
 		}
 		for _, made := range world.everyRoom() {
 			if made != room && made != hooked && made.room.state() != "deleted" {
-				t.Fatalf("the failed Get left its room %s", made.room.state())
+				t.Errorf("the failed Get left its room %s", made.room.state())
 			}
 		}
 		if _, err := world.git.ServeOtherBytes(ctx, stack.Repo, swapped, nil); err != nil {
@@ -291,10 +301,10 @@ func TestE2eUserImp4Phases(t *testing.T) {
 		featured := world.getMore(ctx, t, stack.Name, stack.Name)
 		world.takeCards(t, userImportAction)
 		if packages := featured.packages(t); len(packages) != len(steps) {
-			t.Fatalf("the signed steps placed %q", packages)
+			t.Errorf("the signed steps placed %q", packages)
 		}
 		if ran := world.ran(t, stack.Name, "setup"); ran != 0 {
-			t.Fatalf("a featured Get ran its repository's own setup %d times", ran)
+			t.Errorf("a featured Get ran its repository's own setup %d times", ran)
 		}
 	})
 }
@@ -393,36 +403,48 @@ func TestE2eUserImp3Export(t *testing.T) {
 func TestE2eUserImp5Wake(t *testing.T) {
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Packs, settings.Timeout = "dana-wake", []string{computetest.FakePackSkills}, 8*time.Minute
+	settings.ProviderHourNanoUsd, settings.ChargeInterval = 30_000_000_000, time.Second
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
-		pack := world.pack(t, computetest.FakePackSkills)
+		pack, meter := world.pack(t, computetest.FakePackSkills), newUserImportMeter(t, world)
 		first := world.get(ctx, t, pack.Name, pack.Repo, "--harness", "claude")
 		world.takeCards(t, userImportAction)
 		first.requireAnswers(ctx, t)
 		installed := world.installed(t, pack.Name)
 		if installed.Reference.Fields.IdleStop != 30 {
-			t.Fatalf("the import's idle stop is %d minutes", installed.Reference.Fields.IdleStop)
+			t.Errorf("the import's idle stop is %d minutes", installed.Reference.Fields.IdleStop)
 		}
 
-		// 1, by hand: the page's Stop, then no machine, no hold and no charge
+		// 1, by hand: the page's Stop, then no machine, no hold and no charge past the second it stopped
 		stopped := func(room *userImportRoom) {
 			t.Helper()
 			if err := world.press(t, pack.Name, "stop"); err != nil {
 				t.Fatalf("stop the import: %v", err)
 			}
 			if page := world.installed(t, pack.Name); page.Live == nil || page.Live.Talk || len(page.Live.Actions) != 0 && page.Live.Actions[0].Action == "stop" {
-				t.Fatalf("the stopped import's page reads %+v", page.Live)
+				t.Errorf("the stopped import's page reads %+v", page.Live)
 			}
 			if state := room.room.state(); state != "deleted" {
 				t.Fatalf("the stopped import's machine is %s", state)
 			}
-			awaitPassiveVaultT3(t, ctx, "the stopped import's hold to end", func(step context.Context) (bool, error) {
-				balance, err := world.client(world.desk.device).Balance(step)
-				return err == nil && balance.HeldNanoUsd == 0, err
-			})
+			target := room.at()
+			world.sponsor.awaitState(ctx, target.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
+			until := meter.window(ctx, t, target).RunningUntil
+			if until.IsZero() {
+				t.Fatal("the broker has no end of the stopped import's running time")
+			}
+			meter.run(ctx, t, until.Add(time.Second))
+			ran, _ := meter.ledgerTotals(ctx, t)
+			meter.run(ctx, t, until.Add(6*time.Second))
+			if charged, _ := meter.ledgerTotals(ctx, t); ran <= 0 || charged != ran {
+				t.Errorf("five seconds on, the stopped import was charged %d after %d", charged, ran)
+			}
+			if balance, err := world.client(world.desk.device).Balance(ctx); err != nil || balance.HeldNanoUsd != 0 {
+				t.Errorf("the stopped import's network has %+v (%v)", balance, err)
+			}
 		}
 		stopped(first)
 		if !first.kept() {
-			t.Fatal("stopping the import dropped its snapshot")
+			t.Error("stopping the import dropped its snapshot")
 		}
 
 		// 2: her message starts the next incarnation from the same snapshot, with no approval, and then reaches it
@@ -435,12 +457,12 @@ func TestE2eUserImp5Wake(t *testing.T) {
 			t.Fatalf("the import woke in %s", second.room.id)
 		}
 		if ran := world.ran(t, pack.Name, "setup"); ran != 0 {
-			t.Fatalf("a wake ran the pack's setup %d times", ran)
+			t.Errorf("a wake ran the pack's setup %d times", ran)
 		}
 		requireUserImportSkills(t, second, first.skills(t))
 		second.requireAnswers(ctx, t)
 		if page := world.installed(t, pack.Name); page.Live == nil || !page.Live.Talk || page.Reference.Snapshot != installed.Reference.Snapshot {
-			t.Fatalf("the woken import's page reads %+v", page)
+			t.Errorf("the woken import's page reads %+v", page)
 		}
 
 		// 6: a snapshot that is not the one the record names is not restored, and its machine ends
@@ -456,10 +478,10 @@ func TestE2eUserImp5Wake(t *testing.T) {
 		}
 		third := world.newestRoom(t, installed.Reference.Enclave)
 		if third != second && third.room.state() != "deleted" {
-			t.Fatalf("the refused start left its machine %s", third.room.state())
+			t.Errorf("the refused start left its machine %s", third.room.state())
 		}
 		if third.current() != nil && third != second {
-			t.Fatal("a harness started from another snapshot")
+			t.Error("a harness started from another snapshot")
 		}
 	})
 }
@@ -530,7 +552,7 @@ func TestE2eUserImp5RunWakes(t *testing.T) {
 			t.Fatal("one approval started the import twice")
 		}
 		if count := len(world.enclaves.rooms.all()); count != rooms+1 {
-			t.Fatalf("the spent approval made %d more rooms", count-rooms-1)
+			t.Errorf("the spent approval made %d more rooms", count-rooms-1)
 		}
 	})
 }

@@ -117,9 +117,9 @@ func TestE2eUserImp8(t *testing.T) {
 		const declined, broadcast, question, sent = "Take the rate-limit notes from me, dawdler.", "Everyone: the build is green, larkspur.", "Which limits does it need, sorrel?", "The rate limits are in the notes, marigold."
 		const automatic = "The tests pass on the branch, columbine."
 		laptop := world.registerAgents(ctx, t, "planner")
-		// her second agent works in an agents' enclave of her own
-		checker := world.openAgents(ctx, t, laptop, "build1")
 		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
+		// her second agent works in an agents' enclave of her own, whose provider's notice she read at the import
+		checker := world.openAgents(ctx, t, laptop, "build1")
 
 		// 1. the whole message is on the card, and a declined one reaches nobody
 		room.tool(ctx, t, "agent_send", map[string]any{"to": "planner", "subject": "Notes", "body": declined})
@@ -143,6 +143,9 @@ func TestE2eUserImp8(t *testing.T) {
 		requireNoMessages(ctx, t, laptop, "planner", checker)
 
 		// 3, as far as its question: what another of her agents asks the import reaches it with nothing to approve
+		// an agent has its card from its first call of the agents' tools
+		room.tool(ctx, t, "agent_inbox", map[string]any{})
+		room.requireAnswered(ctx, t)
 		importAgent := world.importAgent(ctx, t, laptop, room)
 		world.sendFromDesk(ctx, t, laptop, "planner", importAgent, question)
 		room.tool(ctx, t, "agent_inbox", map[string]any{})
@@ -300,10 +303,11 @@ func TestE2eUserImp7(t *testing.T) {
 			t.Fatalf("Dana's harness list has the import %d times:\n%s", named, text)
 		}
 
-		shown := &sidecar.ProgramImportProgress{}
-		if err := json.Unmarshal([]byte(world.desk.mustRun(ctx, "import", "show", computetest.FakePackStack, "--json")), shown); err != nil {
-			t.Fatalf("read the import's page: %v", err)
+		rows := []*sidecar.ProgramImportProgress{}
+		if err := json.Unmarshal([]byte(world.desk.mustRun(ctx, "import", "show", computetest.FakePackStack, "--json")), &rows); err != nil || len(rows) != 1 {
+			t.Fatalf("read the import's page: %d rows, %v", len(rows), err)
 		}
+		shown := rows[0]
 		want := map[string]string{"/office-hours": "Asks about what you're building.", "/review": "Reviews a change.", "/ship": "Lists what's left before a release."}
 		if shown.Live == nil || !shown.Live.Talk || !maps.Equal(shown.Live.Commands, want) {
 			t.Fatalf("the import's page offers %+v, want %v", shown.Live, want)

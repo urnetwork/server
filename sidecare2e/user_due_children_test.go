@@ -388,7 +388,8 @@ func TestE2eUserDue11Replan(t *testing.T) {
 		const cutWhy = "The examples need the time."
 		cut := grown
 		cut.FirstPass = []string{"examples", "merge"}
-		cut.Later = []dueLater{{Text: "Write the tour", Why: cutWhy, Kind: "do"}}
+		// an offer: one it promised would start once the guide is delivered with time left
+		cut.Later = []dueLater{{Text: "Write the tour", Why: cutWhy, Kind: "offer"}}
 		cut.Steps = slices.Clone(grown.Steps)
 		cut.Steps[1].Pass, cut.Steps[1].After, cut.Steps[2].After = "later", nil, []string{"examples"}
 		notes := map[string]string{"tour": cutWhy}

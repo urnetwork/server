@@ -28,6 +28,8 @@ const (
 	par15StoreCuts = 3
 	// past the 45 seconds a peer may be silent and the dial after them
 	par15StoreSilence = 90 * time.Second
+	// past the case's end
+	par15StoreClaim = time.Hour
 )
 
 type par15Store struct {
@@ -148,6 +150,20 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(run.Variant)
 		settings.Laptop = false
+		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+			t.Helper()
+			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, func(settings *sidecar.SidecarSettings) {
+				// a release's claim on a run ends at the first renewal the store's holder does not answer (QD-2094), within half
+				// a minute, so what R-HARN-13 has a run do meanwhile shows only while a longer one lasts
+				settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = par15StoreClaim, par15StoreClaim
+				settings.Harness.SessionClaimRenewAfter = par15StoreClaim / 2
+			})
+			if err != nil {
+				t.Fatalf("open the app: %v", err)
+			}
+			hearCaseApp(t, app)
+			return app
+		}
 		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 6*time.Minute)
 		defer cancel()

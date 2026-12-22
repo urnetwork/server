@@ -223,7 +223,13 @@ func userSdkWorldAuthority(t testing.TB) (*x509.Certificate, *ecdsa.PrivateKey) 
 
 func awaitPassiveVaultT3(t testing.TB, parent context.Context, what string, check func(context.Context) (bool, error)) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	awaitPassiveVaultWithinT3(t, parent, 30*time.Second, what, check)
+}
+
+// The same wait for work whose own size needs longer.
+func awaitPassiveVaultWithinT3(t testing.TB, parent context.Context, limit time.Duration, what string, check func(context.Context) (bool, error)) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(parent, limit)
 	defer cancel()
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
