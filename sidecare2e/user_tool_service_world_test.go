@@ -458,6 +458,10 @@ func (self *userToolServices) connectInApp(ctx context.Context, app *sdk.Sidecar
 			!strings.Contains(err.Error(), sidecar.ComputeDisclosureCodeRequired) {
 			self.t.Fatalf("the app began a sign-in before %s was read: %v", disclosure, err)
 		}
+		// she reads it on the app's own list, which the app holds an acknowledgement to
+		if view := safetyRouteView(self.t, app, disclosure); view.Covered {
+			self.t.Fatalf("%s was acknowledged before it was read in the app", disclosure)
+		}
 		if err := app.AckDisclosure(disclosure); err != nil {
 			self.t.Fatalf("acknowledge %s in the app: %v", disclosure, err)
 		}
