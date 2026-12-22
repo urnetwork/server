@@ -137,7 +137,7 @@ func TestE2eUserModel3(t *testing.T) {
 		if provider := world.provider.Calls()[1]; provider.State != computetest.FakeInferenceCallClosed || provider.ChargeMicro != 0 {
 			t.Fatalf("the provider did not observe the stop: %+v", provider)
 		}
-		releaseUserDirectCall(t, ctx, world, caller, keeper, stopped)
+		requireUserDirectUnbilled(t, ctx, world, caller, keeper, stopped, directFixtureCharge)
 
 		droppedTurn := directFixtureTurn()
 		droppedTurn.Deltas = append(droppedTurn.Deltas, "This part is dropped.")
@@ -157,7 +157,7 @@ func TestE2eUserModel3(t *testing.T) {
 		if provider := world.provider.Calls()[2]; provider.State != computetest.FakeInferenceCallCut || provider.ChargeMicro != 0 {
 			t.Fatalf("the scripted drop did not end before usage: %+v", provider)
 		}
-		releaseUserDirectCall(t, ctx, world, caller, keeper, dropped)
+		requireUserDirectUnbilled(t, ctx, world, caller, keeper, dropped, directFixtureCharge)
 		retry := sidecar.HarnessFailureRetry
 		if err := harness.UiBroker().Respond(&sidecar.HarnessUiResponse{Id: choice.Id, Value: &retry}); err != nil {
 			t.Fatal(err)
@@ -556,22 +556,31 @@ func requireUserDirectStop(t testing.TB, settled *sidecar.HarnessEvent, reason s
 	}
 }
 
-// A call the provider holds no usage for keeps its hold until the provider's
-// window and the grace after it have passed. The device's keeper asks again then
-// and the broker releases it with no charge.
-func releaseUserDirectCall(t testing.TB, ctx context.Context, world *directComputeWorld, caller *directComputeCaller,
-	keeper *sidecar.InferDirectSettlementKeeper, call *sidecar.InferDirectCall) {
+// A call that ended early cost nothing at the provider, whose lookup says so.
+// The device's keeper brings it to the broker, which gives the hold back and
+// charges nothing: chargedNanoUsd is all Dana has paid.
+func requireUserDirectUnbilled(t testing.TB, ctx context.Context, world *directComputeWorld, caller *directComputeCaller,
+	keeper *sidecar.InferDirectSettlementKeeper, call *sidecar.InferDirectCall, chargedNanoUsd int64) {
 	t.Helper()
-	world.heldDirect(ctx, caller, directFixtureHold)
-	if kept := keeper.Kept(); !slices.Equal(kept, []sidecar.Id{call.OpKey}) {
-		t.Fatalf("the device keeps %d calls for settlement, want the unanswered one", len(kept))
-	}
-	world.clock.Advance(world.settings.Broker.DirectProviderWindow + world.settings.Broker.DirectUnknownGrace)
+	// Asked while the provider still served it, the broker names a minute to wait.
+	world.clock.Advance(world.settings.Broker.DirectSettleRetryAfter)
 	if err := keeper.AwaitKept(ctx, 0); err != nil {
-		t.Fatalf("the broker did not release the unanswered call in its time: %v", err)
+		t.Fatalf("the device did not settle the call that ended early: %v", err)
 	}
-	world.heldDirect(ctx, caller, 0)
-	world.book(ctx, caller.device.Sidecar().Identity().NetworkId, 0)
+	world.bookNetworks(ctx, caller.device.Sidecar().Identity().NetworkId)
+	client := world.client(caller.device)
+	charges, err := client.Charges(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range charges.Charges {
+		if row.Charge.ChargeId == call.OpKey && row.Charge.AmountNanoUsd != 0 {
+			t.Fatalf("a call that ended early was charged: %+v", row.Charge)
+		}
+	}
+	if balance, err := client.Balance(ctx); err != nil || balance.BalanceNanoUsd != directFixtureFunding-chargedNanoUsd || balance.HeldNanoUsd != 0 {
+		t.Fatalf("the balance after a call that ended early: %+v, %v, want %d charged and nothing held", balance, err, chargedNanoUsd)
+	}
 }
 
 // The call held the declared model's worst case, and the device's own
