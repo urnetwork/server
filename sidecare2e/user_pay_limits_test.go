@@ -39,8 +39,9 @@ func TestE2eUserPay6Names(t *testing.T) {
 		defer names.close()
 		ctx, world, networkId := names.ctx, names.world, names.network.NetworkId
 		store := openUserPay6AppStore(t, world, names.network, "sam-names")
-		names.savePolicy(`,"requests":[{"src":["autogroup:member"],"dst":["dns:zeta","sock:tls/443/zeta","dns:third","sock:tls/443/third"],`+
-			`"allow":["publish","listen"],"maxExpiry":"1h","approver":["autogroup:self"],"evidence":["device"]}]`, quotaDowngradeKeepHost)
+		names.savePolicy(`,"requests":[{"src":["autogroup:member"],"dst":["dns:alpha","sock:tls/443/alpha",` +
+			`"dns:zeta","sock:tls/443/zeta","dns:third","sock:tls/443/third"],` +
+			`"allow":["publish","listen"],"maxExpiry":"1h","approver":["autogroup:self"],"evidence":["device"]}]`)
 		names.installGate()
 		grants := sidecar.NewAclGrantFiler(names.device.Sidecar(), names.device.Follower().AclEngine())
 		defer names.device.Sidecar().RegisterEffectLookup(sidecar.SidecarActionPublish, grants.Lookup)()
@@ -64,6 +65,10 @@ func TestE2eUserPay6Names(t *testing.T) {
 		}
 		if err := names.setRecord(quotaDowngradeKeepHost); err != nil {
 			t.Fatalf("Sam's first record on Community: %v", err)
+		}
+		// a standing publish needs Pro (§8.5), so Community's one name is a short one
+		if err := publishUserPay6Host(ctx, t, names.network, grants, quotaDowngradeKeepHost, time.Hour); err != nil {
+			t.Fatalf("Sam's first publish on Community: %v", err)
 		}
 		requireRecordRefused(quotaDowngradeOverHost, 1)
 		requirePublishRefused(quotaDowngradeOverHost, 1)

@@ -20,8 +20,8 @@ import (
 
 const (
 	cache19CallCount        = 30
-	cache19MessageByteCount = 4000
-	cache19AnswerByteCount  = 400
+	cache19MessageByteCount = 120
+	cache19AnswerByteCount  = 4280
 	cache19SummaryByteCount = 1200
 	// The seller keeps a prefix this long after the call that wrote it.
 	cache19Lifetime = 10 * time.Minute
@@ -30,8 +30,8 @@ const (
 	cache19LoadMessage  = 9
 	cache19EvictMessage = 13
 	cache19LapseMessage = 17
-	// The tool the agent loads, which its first requests did not declare.
-	cache19Tool = "edit"
+	// The tool the agent loads, which is outside the small set its first requests declare.
+	cache19Tool = "harness_runs"
 )
 
 // The labels' words, none of which a URnetwork server may be sent or store.
@@ -154,6 +154,7 @@ func TestE2eUserCache19(t *testing.T) {
 				self.clock.Advance(cache19Lifetime + time.Minute)
 				want[calls] = "provider miss"
 			}
+			self.clock.Advance(cacheTeeMessageGap)
 			text := self.text(fmt.Sprintf("message %d", self.promptCount+1), cache19MessageByteCount)
 			if self.promptCount+1 == cache19EvictMessage {
 				terminal = self.terminalPrompt(ctx, text)

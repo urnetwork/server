@@ -194,6 +194,11 @@ func runUserStoreRetention(t *testing.T, withMcpPreview bool, qualification *use
 		if !time.Now().Add(time.Minute).Before(cutoff) || !time.Now().Add(time.Minute).Before(time.UnixMilli(cancelPending.NotBeforeMillis)) {
 			t.Fatal("the approved drops did not leave a cancellation window")
 		}
+		// evs serves a repo's drops from a table it caches for five seconds (DESIGN-DETAILS 10.2.9's step 0), and the
+		// preview above may have read it empty, so another device meets the week-long window up to that much late
+		userRecoveryWait(ctx, t, "the reader to meet the pending drop", func() (bool, error) {
+			return userStoreRetentionRead(ctx, t, peerRepo, archived[0], ownerIdentity).Drop != nil, nil
+		})
 		for _, version := range archived {
 			info := userStoreRetentionRead(ctx, t, peerRepo, version, ownerIdentity)
 			if info.Drop == nil || info.Drop.DropId != collectId || !info.Drop.NotBefore.Equal(cutoff) {

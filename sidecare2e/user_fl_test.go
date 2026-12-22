@@ -1229,15 +1229,19 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, s
 	}
 
 	// Who reads changes after Dana's yes and before the message goes. Her yes
-	// was for other readers, so the message stays, even once they are back.
+	// was for other readers, so the message stays. It binds the exact signed
+	// notice and route (QD-2129). After another route the message needs a new
+	// draft, even once the first is back. A revised notice only leaves the yes
+	// without its proof, so the same signed notice lets that message go, once.
 	dana.agent = "planner"
 	changes := []struct {
 		why     string
 		route   userFlSupportRoute
 		refusal sidecar.SupportRefusal
+		resumes bool
 	}{
 		{why: "a route that adds a company its notice does not name", route: userFlSupportRoute{summary: userFlPersonReads, company: userFlTriager, version: 1}},
-		{why: "a notice revised in place", route: userFlSupportRoute{summary: "A person on URnetwork's support team reads this message.", version: 1, revision: 1}},
+		{why: "a notice revised in place", route: userFlSupportRoute{summary: "A person on URnetwork's support team reads this message.", version: 1, revision: 1}, resumes: true},
 		{why: "a new notice Dana has not accepted", route: userFlSupportRoute{summary: userFlTriageReads, company: userFlTriager, version: 2}, refusal: sidecar.SupportRefusalDisclosureRequired},
 	}
 	if schedule.pick(2) == 1 {
@@ -1246,13 +1250,21 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, s
 	for i, change := range changes {
 		ask := dana.ask(t, ctx, fmt.Sprintf("The recorded workspace opened, check %d.", i+1), dana.inRun())
 		dana.decide(t, ctx, ask, sdk.SidecarDecisionApprove)
-		stayed = append(stayed, ask)
 		policy.publish(t, &change.route)
 		dana.requireDelivered(t, change.why)
+		if dana.service.AttemptCount(ask.ref) != 0 {
+			t.Fatalf("%s: the approved message was still offered to support", change.why)
+		}
 		dana.requireRefused(t, ctx, dana.laptop, change.why, change.refusal)
 		if i < len(changes)-1 {
 			policy.publish(t, route)
-			dana.requireDelivered(t, change.why+", then the first readers again")
+		}
+		if change.resumes {
+			dana.awaitDelivery(t, ctx, ask.ref, ask.text, sidecar.SupportTierReleased, sidecar.SupportApprovedPerson)
+			went = append(went, ask)
+		} else {
+			dana.requireDelivered(t, change.why+", then the readers after it")
+			stayed = append(stayed, ask)
 		}
 	}
 	// Dana accepts the new notice, and the evidence is still the old notice's.
