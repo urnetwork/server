@@ -121,7 +121,8 @@ func openThr4Work(ctx context.Context, t testing.TB, desk *thrDesk, loginRemote 
 			t.Fatal(err)
 		}
 	}
-	git("fetch", "--quiet", "origin")
+	// what marc pushed and no more: a fetch of every branch would show the laptop feature/login too
+	git("fetch", "--quiet", "origin", "main", "marc/refunds")
 	if behind := git("rev-list", "--left-right", "--count", "main...origin/main"); behind != "0\t1" {
 		t.Fatalf("main stands at %q against the host's", behind)
 	}
