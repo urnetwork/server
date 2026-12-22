@@ -40,7 +40,9 @@ const (
 // One call the engine ran.
 type due30Call struct {
 	// The agent and what its answer does, as "main/launch".
-	key    string
+	key string
+	// The end of the conversation it was sent, for a failure's log.
+	asked  string
 	start  time.Time
 	tokens []time.Time
 	end    time.Time
@@ -152,6 +154,10 @@ func (self *due30Engine) await(ctx context.Context, t testing.TB, what string, w
 func (self *due30Engine) Generate(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
 	key, text, tools := self.answer(call.Request.Messages)
 	running := &due30Call{key: key, start: time.Now()}
+	if count := len(call.Request.Messages); count != 0 {
+		last := call.Request.Messages[count-1]
+		running.asked = fmt.Sprintf("%v %.600s", last.Role, last.Text())
+	}
 	held := func() chan struct{} {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()

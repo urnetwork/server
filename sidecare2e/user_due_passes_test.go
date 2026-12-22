@@ -742,6 +742,10 @@ func openDue30Run(ctx context.Context, t testing.TB, core *sidecar.Sidecar, view
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the tools of %s answered: %s", name, answers.text())
+			calls, _ := engine.seen()
+			for index, call := range calls {
+				t.Logf("call %d, %s, was asked: %s", index+1, call.key, call.asked)
+			}
 		}
 	})
 	return &due30Run{harness: harness, engine: engine, host: host, agent: agent,
