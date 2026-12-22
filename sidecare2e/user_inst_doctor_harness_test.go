@@ -176,8 +176,8 @@ const userDocRule = "mcp__ur__evs_repos"
 func requireUserDocWrote(t testing.TB, on *userOffComputer, daemons map[int]bool, from int) {
 	t.Helper()
 	for _, write := range on.Writes()[from:] {
-		if daemons[write.Pid] || userOffUnitAsked(&write) || slices.ContainsFunc([]string{on.Home() + "/.claude", on.Home() + "/.codex", on.Home() + "/.agents", on.State() + "/harness"}, func(folder string) bool {
-			return strings.HasPrefix(write.Path, folder)
+		if daemons[write.Pid] || userOffUnitAsked(&write) || slices.ContainsFunc([]string{on.Home() + "/.claude", on.Home() + "/..claude.json.ur-install-", on.Home() + "/.codex", on.Home() + "/.agents", on.State() + "/harness"}, func(start string) bool {
+			return strings.HasPrefix(write.Path, start)
 		}) {
 			continue
 		}
@@ -232,9 +232,7 @@ func TestE2eUserInst22(t *testing.T) {
 			t.Fatal(err)
 		}
 		// an older release said less
-		if err := on.WriteFile(skill, text[:strings.LastIndex(string(text), "\n\n")+1], 0o644); err != nil {
-			t.Fatal(err)
-		}
+		on.Edit(t, ".agents/skills/"+sidecar.SkillName+"/SKILL.md", string(text[strings.LastIndex(string(text), "\n\n")+1:]), "")
 		line := on.AllowUr(t)
 		rule := fmt.Sprintf("%s/.claude/settings.json:%d allows ur's tools. Yours to remove. It makes runs tainted.", on.Home(), line)
 		wrong := userDocHarnessFiles(t, on)
