@@ -436,6 +436,13 @@ user stack default sidecare2e TestE2eUserImp16Release
 user stack default sidecare2e TestE2eUserImp17
 user stack default sidecare2e TestE2eUserImp17Review
 user stack default sidecare2e TestE2eUserTee1
+user stack default sidecare2e TestE2eUserTee2
+user stack default sidecare2e TestE2eUserTee2ThreeMachines
+user stack default sidecare2e TestE2eUserTee3
+user stack default sidecare2e TestE2eUserTee3CreateSheet
+user stack default sidecare2e TestE2eUserTee3OwnCloudEnclave
+user stack default sidecare2e TestE2eUserTee4
+user stack default sidecare2e TestE2eUserTee5
 user stack default sidecare2e TestE2eUserTee11
 user stack default sidecare2e TestE2eUserTee12
 user stack default sidecare2e TestE2eUserTee13
