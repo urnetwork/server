@@ -335,6 +335,10 @@ user stack default sidecare2e TestE2eUserPay7RedisLost
 user stack default sidecare2e TestE2eUserPay7Search
 user stack hosted sidecare2e TestE2eUserStore5 tags=sidecar_native_s5,sidecar_page_console
 user stack fixture sidecare2e TestE2eUserNet5
+user stack hosted sidecare2e TestE2eUserNet6 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserNet6 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet7 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet7Traffic
 user stack default sidecare2e TestE2eUserModel6
 user stack default sidecare2e TestE2eUserModel7
 user stack default sidecare2e TestE2eUserModel7Island

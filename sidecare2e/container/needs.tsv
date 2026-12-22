@@ -140,6 +140,9 @@ TestE2eUserUpd13	host-table	store5
 TestE2eUserUpd13	release-ur	store5
 TestE2eUserLife6FormatTurnOn	host-table	store5
 TestE2eUserRec1	host-table	store5
+TestE2eUserNet6	host-table	store5
+TestE2eUserNet7	host-table	store5
+TestE2eUserNet7Tun	host-table	store5
 TestE2eUserNet1	host-table	store5
 TestE2eUserNet1Phone	host-table	store5
 TestE2eUserNet1Tun	host-table	store5
