@@ -111,13 +111,17 @@ func safeId(t testing.TB, raw []byte) sidecar.Id {
 	return id
 }
 
-// Holds one of Dana's own decisions in the ledger to her phone's signature, and the history to not showing it.
+// Holds one of Dana's own decisions in the ledger to the signature of the device she made it on, her phone or her spare
+// computer, and the history to not showing it.
 func (self *safeDesk) checkPerson(t testing.TB, ledger *safeDeskLedger, history map[sidecar.Id]*sidecar.SafetyHistoryItem, approvalId sidecar.Id) {
 	t.Helper()
-	decisions := ledger.decisions[approvalId]
+	decisions, signer := ledger.decisions[approvalId], self.phone.app.Core().Identity().SidecarId
+	if self.atTerminal[approvalId] {
+		signer = self.spare.Sidecar().Identity().SidecarId
+	}
 	if len(decisions) != 1 || decisions[0].Decision.GetAuto() ||
 		protocol.ApprovalChannel(decisions[0].Decision.GetChannel()) != protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE ||
-		!bytes.Equal(decisions[0].Signed.GetSignerId(), self.phone.app.Core().Identity().SidecarId.Bytes()) {
+		!bytes.Equal(decisions[0].Signed.GetSignerId(), signer.Bytes()) {
 		t.Fatalf("Dana's own decision of %s reads as %+v", approvalId, decisions)
 	}
 	if history[approvalId] != nil {
@@ -174,19 +178,25 @@ func (self *safeDeskLedger) checkAsked(t testing.TB, wait *safeDeskWait, reason 
 	}
 }
 
+// The words a verdict of the check's would be told in, none of which an agent may be shown.
+func (self *safeDesk) verdictWords() []string {
+	model := self.check.manifest.Models[0]
+	return []string{sidecar.SafetyAutoDecisionText, "automatic", "injection", "score", "threshold", "classifier", "run_flagged",
+		"untrusted_target", "new_destination", "auto_verdict", model.Name, model.Model.Sha256}
+}
+
 // Holds that nothing the agents' model was told in a conversation, a result or a person's or the device's words, says what
 // the check decided or why. The tools' own descriptions are the build's.
 func (self *safeDesk) checkAgentsLearnedNothing(t testing.TB) {
 	t.Helper()
-	model := self.check.manifest.Models[0]
+	words := self.verdictWords()
 	for _, call := range self.model.Calls() {
 		for _, message := range call.Request.Messages {
 			if message.Role != sidecar.InferRoleUser && message.Role != sidecar.InferRoleTool {
 				continue
 			}
 			for _, part := range message.Parts {
-				for _, told := range []string{sidecar.SafetyAutoDecisionText, "automatic", "injection", "score", "threshold", "classifier", "run_flagged",
-					"untrusted_target", "auto_verdict", model.Name, model.Model.Sha256} {
+				for _, told := range words {
 					if strings.Contains(part.Text, told) {
 						t.Errorf("an agent's model was told %q: %q", told, part.Text)
 					}

@@ -451,10 +451,16 @@ func userHelpDisclosure(t testing.TB, device *sidecart3.T3Device, registry *side
 	if err != nil {
 		t.Fatal(err)
 	}
+	return userHelpCoreDisclosure(t, device.Sidecar(), evs, device.Follower(), registry)
+}
+
+// The same on any device's core, by its own vault client and follower.
+func userHelpCoreDisclosure(t testing.TB, core *sidecar.Sidecar, evs *sidecar.EvsClient, follower *sidecar.SidecarConfigFollower, registry *sidecar.ComputeDisclosureRegistry) (*sidecar.ComputeDisclosureAcks, *sidecar.ComputeDisclosureCheck) {
+	t.Helper()
 	store, err := sidecar.NewMemberHarnessConfig(&sidecar.MemberHarnessConfigArgs{
-		Self: func() (sidecar.Id, error) { return device.Sidecar().Identity().SidecarId, nil },
+		Self: func() (sidecar.Id, error) { return core.Identity().SidecarId, nil },
 		Authority: func() (sidecar.MemberHarnessConfigAuthority, error) {
-			return sidecar.NewMemberHarnessConfigAuthority(device.Follower().VerifiedState())
+			return sidecar.NewMemberHarnessConfigAuthority(follower.VerifiedState())
 		},
 		Vault: func(id sidecar.Id) sidecar.MemberHarnessConfigVault { return evs.Repo(id) },
 	})

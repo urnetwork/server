@@ -36,6 +36,7 @@ import (
 func (self *userTeeAgent) requireServed(ctx context.Context, text string, answer string, region string) *userTeeTurn {
 	world := self.person.world
 	world.t.Helper()
+	plantUserTee("answer", answer)
 	world.script(answer)
 	turn := self.prompt(ctx, text)
 	if turn.failure != "" || turn.answer != answer || len(turn.attestations) == 0 {

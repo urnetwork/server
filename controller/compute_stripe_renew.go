@@ -647,24 +647,32 @@ func computeStripeTierState(subscription *stripe.Subscription) sidecarmodel.Comp
 }
 
 // customer.subscription.updated of a tier, and the end of each event that records one (see the file header). Events come
-// late and in any order, so what it records is the subscription read now, never the event's copy.
+// late, in any order and several at once, so what it records is the subscription read now, never the event's copy, and
+// it reads again once it has recorded: a change made since its first read may have been recorded meanwhile by its own
+// event, and must not stay overwritten with what came before it.
 func (self *ComputeServerStripe) tierUpdated(ctx context.Context, subscriptionId string) error {
 	client, err := self.client()
 	if err != nil {
 		return err
 	}
-	subscription, err := client.V1Subscriptions.Retrieve(ctx, subscriptionId, nil)
-	if computeStripeGone(err) {
-		return nil
+	recorded := sidecarmodel.ComputeTierState(0)
+	for {
+		subscription, err := client.V1Subscriptions.Retrieve(ctx, subscriptionId, nil)
+		if computeStripeGone(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("compute stripe: the tier's subscription %s: %w", subscriptionId, err)
+		}
+		state := computeStripeTierState(subscription)
+		if state == 0 || state == recorded {
+			return nil
+		}
+		if err := sidecarcontroller.ComputeMonthlyStateChanged(self.deps.Env(), ctx, self.deps.Ledger, subscriptionId, state); err != nil {
+			return err
+		}
+		recorded = state
 	}
-	if err != nil {
-		return fmt.Errorf("compute stripe: the tier's subscription %s: %w", subscriptionId, err)
-	}
-	state := computeStripeTierState(subscription)
-	if state == 0 {
-		return nil
-	}
-	return sidecarcontroller.ComputeMonthlyStateChanged(self.deps.Env(), ctx, self.deps.Ledger, subscriptionId, state)
 }
 
 // The payer hash of intent's card, nil where it has none or the ledger holds no key.

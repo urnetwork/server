@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 )
 
@@ -16,27 +17,38 @@ const (
 	userTierRenewalBought  = "credits bought from the sheet"
 )
 
-// A build Dana may run the app from, its storefront where a store sold it, and whether §48.7 lets it sell her
-// credits and link to web checkout. The app knows both of itself and passes them with the refusal.
+// A build the person may run the app from: how it reached the device, as the app names itself to api, and the
+// storefront its store reports. The app passes both with the refusal, and the core decides from them what the device
+// may buy.
 type userTierBuild struct {
-	name       string
-	buyCredits bool
-	link       bool
+	name         string
+	distribution string
+	storefront   string
+	// what §48.7's list says of it, which the app is not asked
+	sells bool
 }
+
+// The builds the cases' people run.
+var (
+	userTierDirectMac    = &userTierBuild{name: "the Mac's direct build", distribution: sdk.ClientDistributionMacDirect, sells: true}
+	userTierLinux        = &userTierBuild{name: "Linux", distribution: sdk.ClientDistributionLinux, sells: true}
+	userTierGithubPhone  = &userTierBuild{name: "Android from GitHub or F-Droid", distribution: sdk.ClientDistributionAndroidDirect, sells: true}
+	userTierUsIphone     = &userTierBuild{name: "the App Store in the United States", distribution: sdk.ClientDistributionAppStore, storefront: "USA", sells: true}
+	userTierGermanIphone = &userTierBuild{name: "the App Store in Germany", distribution: sdk.ClientDistributionAppStore, storefront: "DEU"}
+	userTierPlayPhone    = &userTierBuild{name: "Google Play", distribution: sdk.ClientDistributionPlay, storefront: "US"}
+	userTierWeb          = &userTierBuild{name: "ur.io", distribution: sdk.ClientDistributionWeb, sells: true}
+)
 
 // §48.7's list, whole: a build that takes Stripe and crypto for Pro today sells credits, and a store's build only
 // where its store allows a link to web checkout, which is the App Store in the United States alone.
 func userTierBuilds() []*userTierBuild {
 	return []*userTierBuild{
-		{name: "the Mac's direct build", buyCredits: true, link: true},
-		{name: "Windows", buyCredits: true, link: true},
-		{name: "Linux", buyCredits: true, link: true},
-		{name: "Android from GitHub", buyCredits: true, link: true},
-		{name: "Android from F-Droid", buyCredits: true, link: true},
-		{name: "Android from the dapp store", buyCredits: true, link: true},
-		{name: "the App Store in the United States", buyCredits: true, link: true},
-		{name: "the App Store in Germany"},
-		{name: "Google Play"},
+		userTierDirectMac, userTierLinux, userTierGithubPhone, userTierUsIphone, userTierGermanIphone, userTierPlayPhone, userTierWeb,
+		{name: "Windows", distribution: sdk.ClientDistributionWindows, sells: true},
+		{name: "Linux's AppImage", distribution: sdk.ClientDistributionLinuxAppimage, sells: true},
+		{name: "Linux's Flatpak", distribution: sdk.ClientDistributionLinuxFlatpak, sells: true},
+		{name: "Android from the Solana dapp store", distribution: sdk.ClientDistributionSolanaDapp, sells: true},
+		{name: "Android from the Ethos dapp store", distribution: sdk.ClientDistributionEthosDapp, sells: true},
 	}
 }
 
@@ -52,7 +64,7 @@ func runUserTierRenewal(t *testing.T) {
 
 		// before Ultra the same builds are all offered a plan: what a build sells changes nothing below the top one
 		for _, build := range userTierBuilds() {
-			if sheet := openUserTierSheet(t, mac.app, sidecar.ComputeActionModel, build.buyCredits, build.link); sheet.Sheet != "tiers" || sheet.Plan != "pro" {
+			if sheet := openUserTierSheet(t, mac.app, sidecar.ComputeActionModel, build); sheet.Sheet != "tiers" || sheet.Plan != "pro" {
 				t.Fatalf("with no plan %s shows %+v", build.name, sheet)
 			}
 		}
@@ -87,15 +99,17 @@ func runUserTierRenewal(t *testing.T) {
 		}
 
 		// the build and its storefront decide, on one network with one empty balance
-		on := map[string]*userTierDevice{"the App Store in the United States": iphone, "the App Store in Germany": iphone, "Google Play": android}
+		on := map[*userTierBuild]*userTierDevice{
+			userTierUsIphone: iphone, userTierGermanIphone: iphone, userTierPlayPhone: android, userTierGithubPhone: android,
+		}
 		for _, build := range userTierBuilds() {
-			device := on[build.name]
+			device := on[build]
 			if device == nil {
 				device = mac
 			}
 			for _, action := range []string{sidecar.ComputeActionModel, sidecar.ComputeActionEnclave, sidecar.ComputeActionSearch} {
-				sheet := openUserTierSheet(t, device.app, action, build.buyCredits, build.link)
-				if build.buyCredits {
+				sheet := openUserTierSheet(t, device.app, action, build)
+				if build.sells {
 					if sheet.Sheet != "credits" || sheet.Plan != "credits" || sheet.RenewMs != 0 {
 						t.Fatalf("%s shows %+v for %s, want the credits sheet", build.name, sheet, action)
 					}

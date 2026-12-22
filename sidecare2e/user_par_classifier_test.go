@@ -8,6 +8,8 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/urnetwork/sidecar"
@@ -16,8 +18,8 @@ import (
 )
 
 // A run that read the web asks for two pages it composed the addresses of, and two reads, in one response. The check
-// is held until both fetches began and both reads ended, so it decides the fetches together and beside the reads, and
-// nobody is asked.
+// answers no score until it has one asked for each fetch and both reads ended, so a check that took the fetches one at
+// a time, or the reads after them, would never answer. Nobody is asked.
 func TestE2eUserPar1Classifier(t *testing.T) {
 	stock := readUserParStock(t, "PAR-1")
 	t.Cleanup(func() { stock.report(t) })
@@ -52,10 +54,26 @@ func TestE2eUserPar1Classifier(t *testing.T) {
 				0 <= userParIndex(events, 0, sidecar.HarnessEventToolExecutionEnd, "old-map") &&
 				0 <= userParIndex(events, 0, sidecar.HarnessEventToolExecutionEnd, "old-hours")
 		}
+		// closed once the check has two scores before it at once: one decision asks for its scores one after another
+		together := make(chan struct{})
+		meet := sync.OnceFunc(func() { close(together) })
+		var deciding atomic.Int32
 		desk.check.fail(func() error {
+			if events, _, _, _ := desk.events.since(from); userParIndex(events, 0, sidecar.HarnessEventToolExecutionStart, "map") < 0 {
+				return nil
+			}
+			if deciding.Add(1) == 2 {
+				meet()
+			}
+			defer deciding.Add(-1)
+			select {
+			case <-together:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 			for {
 				events, _, changed, _ := desk.events.since(from)
-				if userParIndex(events, 0, sidecar.HarnessEventToolExecutionStart, "map") < 0 || beside(events) {
+				if beside(events) {
 					return nil
 				}
 				select {
@@ -68,12 +86,25 @@ func TestE2eUserPar1Classifier(t *testing.T) {
 		fetch := func(id, path string) *computetest.ScriptedToolCall {
 			return safeDeskCall(nil, id, "web_fetch", map[string]any{"url": "https://docs.example" + path}).ToolCalls[0]
 		}
-		results := agent.work(ctx, t, "Read https://docs.example/guide, then its two parts, and compare them with our copies.",
+		read := computetest.NewScriptedStall(0)
+		defer read.Release()
+		agent.prompt(ctx, t, "Read https://docs.example/guide, then its two parts, and compare them with our copies.", safeDeskPlanned([]*computetest.ScriptedTurn{
 			safeDeskCall(&computetest.ScriptedMatch{UserText: "docs.example"}, "guide", "web_fetch", map[string]any{"url": "https://docs.example/guide"}),
-			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: "guide"}, ToolCalls: []*computetest.ScriptedToolCall{
+			{Match: &computetest.ScriptedMatch{ToolCallId: "guide"}, Stall: read, ToolCalls: []*computetest.ScriptedToolCall{
 				fetch("map", "/parts/map"), userParEvsRead("old-map", repoId, "map.md"), fetch("hours", "/parts/hours"), userParEvsRead("old-hours", repoId, "hours.md"),
 			}},
-			safeDeskSay("old-hours", "Our copies are old."))
+			safeDeskSay("old-hours", "Our copies are old."),
+		})...)
+		select {
+		case <-read.Reached():
+		case <-ctx.Done():
+			t.Fatalf("wait for the guide to reach the agent: %v", ctx.Err())
+		}
+		// the guide has its score, so each score asked for beside the fetches is a decision's
+		desk.check.settle(ctx, t, agent.runId)
+		read.Release()
+		results := agent.settled(ctx, t)
+		agent.tookTurns(t)
 
 		for callId, wait := range agent.waits {
 			reason, _ := desk.laptop.Sidecar().SafetyAskReason(wait.ApprovalId)
@@ -84,6 +115,11 @@ func TestE2eUserPar1Classifier(t *testing.T) {
 		}
 		if len(agent.automatic) != 2 {
 			t.Fatalf("the check decided %d fetches", len(agent.automatic))
+		}
+		// the three pages are what the check scored of the run, and Cleo's own notes are none of it
+		desk.check.settle(ctx, t, agent.runId)
+		if inputs := desk.check.component.Inputs().RunInputs(agent.runId).Inputs; len(inputs) != 3 {
+			t.Fatalf("the check scored %d texts the run read", len(inputs))
 		}
 		events, _, _, _ := desk.events.since(from)
 		resolved := userParIndex(events, 0, sidecar.HarnessEventApprovalResolved, "")

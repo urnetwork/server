@@ -346,7 +346,11 @@ func DnsPutTlsaInTx(ctx context.Context, tx server.PgTx, networkId server.Id, ro
 		}
 		args.Upserts = []dnsservice.DnsRecordSet{set}
 	}
-	return DnsWriteInTx(ctx, tx, args)
+	written, err := DnsWriteInTx(ctx, tx, args)
+	if err == nil && len(args.Upserts) > 0 {
+		mailDnsDeviceFixInTx(ctx, tx, networkId, owner, dns.TypeTLSA)
+	}
+	return written, err
 }
 
 // Whether two TLSA value lists hold the same records, whatever their order or the case of their hex.

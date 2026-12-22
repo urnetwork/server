@@ -86,7 +86,7 @@ func openHelp1Service(ctx context.Context, t testing.TB, world *World) *help1Ser
 	self := &help1Service{ctx: ctx, bucket: &help1Bucket{objects: map[string][]byte{}}}
 	self.deps = &feedback.FeedbackServiceDeps{
 		Authenticator: sidecarhost.NewAuthenticatorWithVerifier(world.T3().ServiceTokens()),
-		TriageDigest:  digest, Blobs: self.bucket, Redis: world.T3().Host().Redis, Push: newWorldSupportPush(t, world),
+		TriageDigest:  digest, Blobs: self.bucket, Redis: world.T3().Host().Redis, Push: newWorldSupportPush(t, world, nil),
 		Ready: server.SidecarFeedbackTriageLinked,
 		// the address the lb names, which a loopback caller has none of
 		SourceAddress: func(*http.Request) (netip.Addr, bool) { return netip.MustParseAddr("192.0.2.77"), true },

@@ -58,6 +58,8 @@ type userImportWorldSettings struct {
 	Featured []string
 	// What the enclave provider asks for a running hour. Zero leaves the devices with none.
 	HourNanoUsd int64
+	// Adjusts the hosted services before they start.
+	ConfigureWorld func(*WorldSettings)
 }
 
 type userImportWorld struct {
@@ -92,7 +94,7 @@ func runUserImportWorld(t *testing.T, settings *userImportWorldSettings, run fun
 	}
 	self.featureRelease(t.Context(), t)
 	tool := defaultUserToolWorldSettings()
-	tool.Name = settings.Name
+	tool.Name, tool.ConfigureWorld = settings.Name, settings.ConfigureWorld
 	tool.StartCompute = func(ctx context.Context, t testing.TB, world *computeLedgerWorld, public *userPublicNet) {
 		if err := world.Start(worldBlockComputeLedger); err != nil {
 			t.Fatalf("start compute: %v", err)

@@ -74,7 +74,7 @@ func userImportLabels(cards []sidecar.ProgramImportCard) []string {
 func TestE2eUserImp18(t *testing.T) {
 	qualification := readUserToolQualification(t, "IMP-18")
 	kit := requireUserImportReleaseUr(t)
-	runUserImportDesk(t, &userImportWorldSettings{Name: "dana-imp18", Packs: userImportFeatured}, func(ctx context.Context, t testing.TB, desk *userImportDesk) {
+	runUserImportDesk(t, "IMP-18", &userImportWorldSettings{Name: "dana-imp18", Packs: userImportFeatured}, func(ctx context.Context, t testing.TB, desk *userImportDesk) {
 		skills := []*computetest.FakeFeaturedSkill{}
 		for _, name := range userImportFeatured {
 			skills = append(skills, desk.pinned(name))
@@ -247,7 +247,9 @@ func TestE2eUserImp18(t *testing.T) {
 			t.Fatalf("two declined imports ended well:\n%s", text)
 		}
 		for _, review := range picked {
-			if !strings.Contains(text, "check the import of "+review.Reference.Name+" in Programs") {
+			ended := review.Reference.Name + ": " + sidecar.ErrProgramImportDeclined.Error()
+			desk.shows("a declined ur install", text, ended)
+			if !strings.Contains(text, ended) {
 				t.Fatalf("the terminal does not say how %s ended:\n%s", review.Reference.Name, text)
 			}
 		}
@@ -279,7 +281,7 @@ func TestE2eUserImp18(t *testing.T) {
 		dana.requireUnchanged(t, before, "a declined plain checklist")
 		desk.requireRequests(t, len(picked))
 		desk.requireNothingFiled(ctx, t)
-		desk.requireStaysHome(t, userImportFeatured...)
+		desk.requireStaysHome(userImportFeatured...)
 		qualification.hold()
 	})
 }
@@ -289,7 +291,7 @@ func TestE2eUserImp18(t *testing.T) {
 func TestE2eUserImp19Terminal(t *testing.T) {
 	qualification := readUserToolQualification(t, "IMP-19")
 	settings := &userImportWorldSettings{Name: "dana-imp19", Packs: append(slices.Clone(userImportFeatured), computetest.FakePackSkills), Featured: userImportFeatured}
-	runUserImportDesk(t, settings, func(ctx context.Context, t testing.TB, desk *userImportDesk) {
+	runUserImportDesk(t, "IMP-19", settings, func(ctx context.Context, t testing.TB, desk *userImportDesk) {
 		// 1. the featured skills with their categories, one lines and prices, as the phone has them
 		cards := desk.featuredCards(ctx, t)
 		listed := map[string]string{}
@@ -337,6 +339,10 @@ func TestE2eUserImp19Terminal(t *testing.T) {
 
 		// 5. --dry-run prints it and files nothing
 		desk.reads(ctx, t, args[0], args[1:], lines...)
+		// a featured skill takes the flags its signed review leaves to her, and says what it keeps
+		desk.reads(ctx, t, computetest.FakePackDocs, []string{"--idle", "60", "--budget", "10"}, "Commit "+desk.commits[computetest.FakePackDocs],
+			"Idle stop 60 minutes, $10.00 a month, nothing while stopped")
+		desk.refuses(ctx, t, sidecar.ErrProgramFeaturedChoice.Error(), "", computetest.FakePackDocs, "--harness", "codex")
 		desk.requireRequests(t, 0)
 		desk.requireNothingFiled(ctx, t)
 
@@ -367,9 +373,7 @@ func TestE2eUserImp19Terminal(t *testing.T) {
 		terminal.expect("skills: waiting for your approval")
 		desk.awaitImportCards(ctx, t, 1)
 		desk.declines(ctx, t, reference, "sealed_detail.import.ref: v1.2", "sealed_detail.import.harness: codex", "sealed_detail.import.idle_stop: 60")
-		if text, err := terminal.wait(); err == nil {
-			t.Fatalf("a declined import ended well:\n%s", text)
-		}
+		desk.requireDeclined(t, terminal)
 		desk.requireRequests(t, 1)
 		desk.requireNothingFiled(ctx, t)
 
@@ -413,7 +417,8 @@ func TestE2eUserImp19Terminal(t *testing.T) {
 		}
 		desk.requireRequests(t, 1)
 		desk.requireNothingFiled(ctx, t)
-		desk.requirePrivate(t, map[string]string{"the pack's source": repository, "the packs' text": userImportSkillText})
+		desk.closing.Plant(desk.closing.currentCapture(), "import's source", repository)
+		desk.requireStaysHome()
 		qualification.hold()
 	})
 }
