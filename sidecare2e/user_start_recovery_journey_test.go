@@ -116,13 +116,9 @@ func runUserStart5Hosted(t *testing.T, run *userVariantRun) {
 		// On a chaos run one of the stores she recovers from goes away and comes back, where the seed says.
 		cut := func(at uint64, block string) {
 			t.Helper()
-			if !run.Chaos || run.Seed%3 != at {
-				return
+			if run.Seed%3 == at {
+				cutUserStart(t, run, world, block)
 			}
-			if err := world.Restart(block); err != nil {
-				t.Fatalf("restart the %s: %v", block, err)
-			}
-			run.AddFaults(1)
 		}
 
 		// a new phone, signed in with her password alone
@@ -241,9 +237,22 @@ func runUserStart5Hosted(t *testing.T, run *userVariantRun) {
 	})
 }
 
+// On a chaos run a service the case is about to read from goes away and comes back, which is one fault.
+func cutUserStart(t testing.TB, run *userVariantRun, world *World, block string) {
+	t.Helper()
+	if !run.Chaos {
+		return
+	}
+	if err := world.Restart(block); err != nil {
+		t.Fatalf("restart the %s: %v", block, err)
+	}
+	run.AddFaults(1)
+}
+
 // A thief has Dana's password and the paper her words were on. The recovery he starts shows on her laptop, where she
 // vetoes it and makes a new code for a compromise. His admits nothing, the old words are dead, and the new ones work.
 func TestE2eUserStart5Thief(t *testing.T) {
+	run := newUserVariantRun(t, "START-5", userVariantHosted)
 	closing := newCaseClose(t, "START-5", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -292,7 +301,8 @@ func TestE2eUserStart5Thief(t *testing.T) {
 			window, held := config.State().RecoveryWindow(stolen.StatementId)
 			return held && window.ClosedAt != 0, nil
 		})
-		if listed, err := laptop.run(ctx, "approve"); err != nil || strings.Contains(listed, thiefId.String()) {
+		// his phone still asks to join, as any phone that signs in does, and has no answer
+		if listed, err := laptop.run(ctx, "approve"); err != nil || strings.Contains(listed, shown.approvalId) {
 			t.Errorf("the laptop still lists the vetoed recovery: %v %q", err, listed)
 		}
 
@@ -325,6 +335,7 @@ func TestE2eUserStart5Thief(t *testing.T) {
 		enrollUserSdkPhone(ctx, t, replacement)
 		awaitUserRecoveryJoining(ctx, t, replacement.app.Core())
 		replacementId := replacement.app.Core().Identity().SidecarId
+		cutUserStart(t, run, world.World, WorldBlockGkm)
 		pending := submitUserStart5RecoveryInput(ctx, t, capture, replacement.app, fresh)
 		deadline := requireUserStart5Pending(t, pending, memberId, clock.Now())
 		if deadline.Before(stolenDeadline) {
@@ -366,12 +377,14 @@ func TestE2eUserStart5Thief(t *testing.T) {
 			},
 		})
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 
 // While Dana's new phone waits out its window, an api somebody took over shows it another history than the network's.
 // The phone stops with its alarm, and stays stopped when the true log is back and the window has passed.
 func TestE2eUserStart5ForkedLog(t *testing.T) {
+	run := newUserVariantRun(t, "START-5", userVariantHosted)
 	closing := newCaseClose(t, "START-5", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -436,6 +449,7 @@ func TestE2eUserStart5ForkedLog(t *testing.T) {
 		}
 
 		// the true log again, and the window passes
+		cutUserStart(t, run, world, WorldBlockGkm)
 		clock.advanceTo(deadline)
 		if active := activateUserRecovery(ctx, t, network.NetworkId, pending.StatementId); active.N == nil {
 			t.Fatalf("the window ended and the recovery did not activate: %+v", active)
@@ -463,6 +477,7 @@ func TestE2eUserStart5ForkedLog(t *testing.T) {
 			statements:  []string{"recovery_bind by laptop", "authority_proposal by " + caseRecoverySigner},
 		})
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 
@@ -470,6 +485,7 @@ func TestE2eUserStart5ForkedLog(t *testing.T) {
 // the words are one signature, and not before the window has passed. Ben has Ana's from the first day, and is admitted
 // when it ends. Cleo has nobody's, and is admitted only once Ana signs too.
 func TestE2eUserStart5Team(t *testing.T) {
+	run := newUserVariantRun(t, "START-5", userVariantHosted)
 	closing := newCaseClose(t, "START-5", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -591,6 +607,7 @@ func TestE2eUserStart5Team(t *testing.T) {
 		}
 		assertUserRecoveryHeld(t, cleo.phone.app.Core())
 		activateUserStart5(ctx, t, clock, team.NetworkId, ben.pending.StatementId)
+		cutUserStart(t, run, world, WorldBlockGkm)
 		anchorUserStart5(ctx, t, capture, ben.phone.app, ben.words)
 		if !standing(ben) || standing(cleo) {
 			t.Fatalf("after the window Ben stands %t and Cleo %t", standing(ben), standing(cleo))
@@ -622,6 +639,7 @@ func TestE2eUserStart5Team(t *testing.T) {
 			},
 		})
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 

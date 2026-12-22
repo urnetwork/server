@@ -121,8 +121,7 @@ func userTeam4HostedSockets(t *testing.T, verifyInvitations bool, qualification 
 		}
 		ana := team.Owner.Devices()[0]
 		if verifyInvitations {
-			userTeam4PersonalSession(ctx, t, team.Owner.WorldPerson)
-			userTeam4SwitchToTeam(ctx, t, world, team, team.Owner)
+			userTeam4OwnerSession(ctx, t, team.Owner)
 		}
 		benJoin := userTeam4Enroll(ctx, t, world, team, ana, "ben", bridge.MemberRole_MEMBER_ROLE_ADMIN, verifyInvitations)
 		fayJoin := userTeam4Enroll(ctx, t, world, team, ana, "fay", bridge.MemberRole_MEMBER_ROLE_ADMIN, verifyInvitations)
@@ -416,6 +415,17 @@ func userTeam4PersonalSession(ctx context.Context, t testing.TB, person *WorldPe
 		t.Fatalf("open %s's personal network session: %v", person.Name, err)
 	}
 	person.PersonalRoot = "Bearer " + token
+}
+
+// Opens the Owner's session on her own network, which became the team in place (decision 854) and so names her membership.
+func userTeam4OwnerSession(ctx context.Context, t testing.TB, owner *WorldTeamMember) {
+	t.Helper()
+	token, signIn, err := model.MintNetworkSignIn(ctx, owner.UserId, owner.PersonalNetworkId, "password", false)
+	if err != nil || token == "" || signIn == nil || signIn.UserId != owner.UserId || signIn.NetworkId != owner.PersonalNetworkId ||
+		signIn.MemberId == nil || sidecar.Id(*signIn.MemberId) != owner.MemberId {
+		t.Fatalf("open %s's session on the team: %v", owner.Name, err)
+	}
+	owner.Root = "Bearer " + token
 }
 
 func userTeam4SwitchToTeam(ctx context.Context, t testing.TB, world *World, team *WorldTeam, member *WorldTeamMember) {

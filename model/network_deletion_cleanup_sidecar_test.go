@@ -70,6 +70,56 @@ func TestDeletedNetworkCleanupRemovesOwnerRowsWithTheirClients(t *testing.T) {
 	})
 }
 
+// A deleted network's sidecars hold service tokens for up to 15 minutes, so the deletion owes each bound client's rev/
+// object (§7.8), which evs and gkm refuse its writes by. A client bound to no sidecar holds no such token and is owed
+// none, and neither is another network's.
+func TestNetworkDeletionOwesItsBoundClientsRevocation(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		revStore := newTestRevStore(t)
+		// the deletion's own clock is real time, so the fake starts at it
+		revStore.clock.AdvanceTo(time.Now())
+		SetSidecarRevStore(revStore.store)
+		t.Cleanup(func() { SetSidecarRevStore(nil) })
+		deleted := Testing_CreateDeletedNetworkFixture(ctx, "synthetic-deleted-"+server.NewId().String()[24:])
+		live := Testing_CreateDeletedNetworkFixture(ctx, "synthetic-live-"+server.NewId().String()[24:])
+		bound, unbound := deleted.ClientIds[0], deleted.ClientIds[1]
+		testAbuseSidecar(t, ctx, deleted.NetworkId, bound)
+		testAbuseSidecar(t, ctx, live.NetworkId, live.ClientIds[0])
+		held := func(networkId server.Id, clientId server.Id) *sidecar.RevocationRecord {
+			t.Helper()
+			return revStore.held(t, &SidecarRevocation{NetworkId: networkId, Kind: sidecar.RevocationKindClient, SubjectId: clientId})
+		}
+
+		issuedAt := time.Now().Truncate(time.Second)
+		deletedNetwork := removeDeletedNetworkFixture(t, deleted)
+		RemoveDeletedNetworkData(ctx, deletedNetwork, server.NowUtc(), DefaultDeletedNetworkCleanupSettings())
+		record := held(deleted.NetworkId, bound)
+		if record == nil {
+			t.Fatal("the deleted network's bound client has no rev/ object")
+		}
+		connect.AssertEqual(t, record.Reason, sidecar.RevocationReasonRemoved)
+		if held(deleted.NetworkId, unbound) != nil || held(live.NetworkId, live.ClientIds[0]) != nil {
+			t.Fatal("a client that holds no service token, or another network's, was revoked")
+		}
+		// evs's reader refuses the token the sidecar was issued before the deletion
+		settings := sidecar.DefaultRevocationSettings()
+		settings.Clock = revStore.clock
+		err := sidecar.NewRevocationChecker(revStore.blobs, testRevVerify, settings).Check(ctx, &sidecar.Principal{
+			NetworkId: [16]byte(deleted.NetworkId),
+			ClientId:  [16]byte(bound),
+			Audience:  "evs",
+			IssuedAt:  issuedAt,
+			ExpiresAt: issuedAt.Add(15 * time.Minute),
+		})
+		if !errors.Is(err, sidecar.ErrRevocationVoidsToken) {
+			t.Fatalf("the deleted network's token is not void: %v", err)
+		}
+	})
+}
+
 // A live preservation hold keeps what it covers of a deleted network (§21.9): its clients go inactive, its rows no
 // hold covers go at once, and its API keys, its auth codes, its clients with what is keyed by them and its devices
 // wait past the client delay, a batch of many networks leaving it alone too. Once the hold has ended a run removes

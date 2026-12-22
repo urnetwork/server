@@ -35,10 +35,11 @@ func TestMailDnsManageTargetRoute(t *testing.T) {
 	testMailDmarcHandoff(t, "none", func(t testing.TB, world *model.TestingMailDmarcDomain, read func() *model.MailDomain, target string, start time.Time) {
 		at := start.AddDate(0, 0, 31)
 		world.Reports(t, at, false)
-		for _, elapsed := range []time.Duration{0, time.Hour} {
+		// hidden at first, then URnetwork's own to repair, and never the customer's
+		for index, elapsed := range []time.Duration{0, time.Hour} {
 			world.Observe(t, at.Add(elapsed), "CNAME", target, target, true)
-			zone := read()
-			if zone.Management != "managed" || zone.Prompt != "hidden" || zone.Hold != "" || zone.Stage != "none" {
+			zone, prompt := read(), []string{"hidden", "ours"}[index]
+			if zone.Management != "managed" || zone.Prompt != prompt || zone.Hold != "" || zone.Stage != "none" {
 				t.Fatalf("edge failure became customer action %+v", zone)
 			}
 		}

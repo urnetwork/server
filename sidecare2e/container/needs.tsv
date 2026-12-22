@@ -1,5 +1,6 @@
 # What a test needs in the worker beyond its build tags: exact Go test, need, value, build tags (tab-separated).
 # host-table: build the test and `ur` with testdata/<value>/api_hosts_v1.json over Sidecar's, and add that table's hosts.
+# js-program: VARIABLE=package. The case runs that main package, built for a page with these tags, in Node by its path.
 # module-test: the case runs this package's tests through `go test`, from the binary built with these tags.
 # release-ur: the `ur` a test stamps into a release of its own, with testdata/<value>/api_hosts_v1.json; UR_E2E_RELEASE_UR.
 # test-binary: VARIABLE=package. The case runs that package's own test binary, built with these tags, by its path.
@@ -19,6 +20,7 @@ TestE2eUserUpd4	release-ur	store5
 TestE2eUserUpd4	host-table	store5
 TestE2eUserSite2	module-test	sidecar/sidecartest/computetest
 TestE2eSitePageHarnessCarrier	module-test	sidecar/sidecartest/computetest	sidecar_testhooks
+TestE2eUserSite1	release-ur	store5
 TestE2eUserSite1	host-table	store5
 TestE2eSitePageBecomesADevice	host-table	store5
 TestE2eUserSite3	host-table	store5
@@ -37,7 +39,6 @@ TestE2eUserWeb2LiveChange	host-table	store5
 TestE2eUserWeb2ChargesEnd	host-table	store5
 TestE2eUserWeb2MemberRemoval	host-table	web1-browser
 TestE2eUserWeb3Machines	host-table	store5
-TestE2eUserStart6	host-table	web1-browser
 TestE2eUserStart5Thief	host-table	store5
 TestE2eUserStart6	release-ur	store5
 TestE2eUserStart6	host-table	store5
@@ -61,8 +62,9 @@ TestE2eUserStart1EnrollmentResumesAfterEachCut	host-table	store5
 TestE2eUserStart1RefusesAnotherGenesis	host-table	store5
 TestE2eUserStart2	host-table	store5
 TestE2eUserStart2RefusesASwappedKey	host-table	store5
-TestE2eUserStart2RefusesForgedKeys	host-table	store5
-TestE2eUserStart2SelfAdmitOffNeedsAnAdmin	host-table	store5
+TestE2eUserStart3	host-table	store5
+TestE2eUserStart4	host-table	store5
+TestE2eUserStart4ClosesWhatThePhoneHadOpen	host-table	store5
 TestE2eUserStore1	host-table	store5
 TestE2eUserStore1Native	host-table	store5
 TestE2eUserStore1OtherHead	host-table	store5
@@ -168,6 +170,11 @@ TestE2eUserUpd12	host-table	store5
 TestE2eUserUpd12	release-ur	store5
 TestE2eUserUpd13	host-table	store5
 TestE2eUserUpd13	release-ur	store5
+TestE2eUserSite5	host-table	store5
+TestE2eUserSite6	host-table	store5
+TestE2eUserSite7	host-table	store5
+TestE2eUserSite7	release-ur	store5
+TestE2eUserDay3	host-table	store5
 TestE2eUserHstr19	source	sidecar/harness_strength_prompt.go
 TestE2eUserHstr19	source	sidecar/harness_ur.go
 TestE2eUserHstr19	source	sidecar/infer_settings.go
@@ -178,6 +185,10 @@ TestE2eUserMail3	host-table	store5
 TestE2eUserMail2Offline	host-table	store5
 TestE2eUserMail2Paired	host-table	store5
 TestE2eUserHome9	host-table	store5
+TestE2eUserHome9TwoReceivers	host-table	store5
+TestE2eUserHome9Wake	host-table	store5
+TestE2eUserHome9PhoneReceives	host-table	store5
+TestE2eUserHome9IndexerAway	host-table	store5
 TestE2eUserHome10	host-table	store5
 TestE2eUserHome11	host-table	store5
 TestE2eUserWeb4	host-table	store5
@@ -197,6 +208,7 @@ TestE2eUserNet6	host-table	store5
 TestE2eUserNet7	host-table	store5
 TestE2eUserNet7Tun	host-table	store5
 TestE2eUserNet1	host-table	store5
+TestE2eUserProg3	host-table	store5
 TestE2eUserNet1Phone	host-table	store5
 TestE2eUserNet1Tun	host-table	store5
 TestE2eUserNet2	host-table	store5
@@ -208,6 +220,7 @@ TestE2eUserMail6	host-table	store5
 TestE2eUserScope12	host-table	store5
 TestE2eUserScope13	module-test	sidecar	sidecar_testhooks
 TestE2eUserMail7	host-table	store5
+TestE2eUserMail8	host-table	store5
 TestE2eUserMail7WrongPasswords	host-table	store5
 TestE2eUserMail7LargeMailbox	host-table	store5
 TestE2eUserMail7Lan	host-table	store5
@@ -224,16 +237,31 @@ TestE2eUserRec6TwoVersions	host-table	store5
 TestE2eUserRec6TwoVersions	release-ur	store5
 TestE2eUserRec6UntrustedFolder	host-table	store5
 TestE2eUserRec6UntrustedFolder	release-ur	store5
+TestE2eUserBw1	host-table	store5
+TestE2eUserBw1TwoDevices	host-table	store5
+TestE2eUserBw2	host-table	store5
+TestE2eUserBw2ReceiverRestart	host-table	store5
+TestE2eUserBw2FiveThousand	host-table	store5
+TestE2eUserBw3	host-table	store5
+TestE2eUserBw4	host-table	store5
+TestE2eUserAttach17	js-program	UR_ATTACH17_VERIFIER=sidecar/sidecartest/cmd/attestverify	sidecar_page
 TestE2eUserRec7	host-table	store5
 TestE2eUserNotice9	host-table	store5
-TestE2eUserScrub15	host-table	store5
+TestE2eUserScrub15	host-table	web1-browser
 TestE2eUserHome5	host-table	store5
 TestE2eUserHome6	host-table	store5
+TestE2eUserScope6	host-table	store5
+TestE2eUserScope6Uninstall	host-table	store5
+TestE2eUserHome5MailWaitsWhileFull	host-table	store5
+TestE2eUserHome7	host-table	store5
 TestE2eUserBw13	host-table	store5
 TestE2eUserBw14	host-table	store5
 TestE2eUserBw15	host-table	store5
 TestE2eUserBw16	host-table	store5
 TestE2eUserFind1	host-table	store5
+TestE2eUserFind1Team	host-table	store5
+TestE2eUserFind2	host-table	store5
+TestE2eUserFind2Lies	host-table	store5
 TestE2eUserBw9	host-table	store5
 TestE2eUserBw10	host-table	store5
 TestE2eUserBw11	host-table	store5
@@ -242,6 +270,8 @@ TestE2eUserHome1	host-table	store5
 TestE2eUserHome1EachDeviceItsOwnIsland	host-table	store5
 TestE2eUserHome2	host-table	store5
 TestE2eUserHome2NothingAdmitted	host-table	store5
+TestE2eUserTeam3EveryWayInWaitsForBen	host-table	store5
+TestE2eUserTeam4NarrowsAContractor	host-table	store5
 TestE2eUserHome3	host-table	store5
 TestE2eUserHome3OlderHead	host-table	store5
 TestE2eUserHome3StoreFull	host-table	store5
@@ -249,3 +279,18 @@ TestE2eUserHome3TwoClaimants	host-table	store5
 TestE2eUserHome3MovesOver	host-table	store5
 TestE2eUserHome4	host-table	store5
 TestE2eUserFind3	host-table	store5
+TestE2eUserLife3	host-table	store5
+TestE2eUserLife4	host-table	store5
+TestE2eUserNotice2	site	mmm/ur.io/react
+TestE2eUserNotice4	site	mmm/ur.io/react
+TestE2eUserAttach1	host-table	store5
+TestE2eUserAttach1	release-ur	store5
+TestE2eUserAttach4	release-ur	store5
+TestE2eUserOvr3Community	host-table	store5
+TestE2eUserOvr4Community	host-table	store5
+TestE2eUserProg3	host-table	store5
+TestE2eUserScope10Island	host-table	store5
+TestE2eUserTeam5AppAndTerminal	host-table	store5
+TestE2eUserTeam8GilReadsEveryAct	host-table	store5
+TestE2eUserDec5Review	host-table	store5
+TestE2eUserPar11	host-table	store5

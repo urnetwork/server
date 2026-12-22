@@ -15,6 +15,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -34,6 +36,9 @@ const (
 	attach15KeptChunks = 2
 	attach15Model      = "the model on Dana's laptop"
 	attach15Summaries  = "the summaries of Dana's sessions"
+	// the messages a compaction signs: the model's answer, and the summary the session goes on from
+	attach15AnswerType  = "ur-harness-compaction"
+	attach15SummaryType = "ur-harness-compaction-summary"
 )
 
 // See the file's comment.
@@ -76,15 +81,16 @@ func startAttach15Daemon(ctx context.Context, t testing.TB, stack *parStack, dir
 	t.Helper()
 	home, stateRoot := filepath.Join(directory, "home"), filepath.Join(directory, "state")
 	stateDirectory := filepath.Join(stateRoot, "ur", attach15Instance)
-	models := sidecar.InferModelDirectory(sidecar.InferDesktopLocalDirectory(stateDirectory))
-	for _, path := range []string{home, stateDirectory, models} {
+	files := sidecar.InferDesktopLocalDirectory(stateDirectory)
+	models, engine := sidecar.InferModelDirectory(files), sidecar.InferEngineDirectory(files)
+	for _, path := range []string{home, stateDirectory, models, engine} {
 		if err := os.MkdirAll(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	api := stack.world.T3().Api()
 	pull, err := sidecar.NewInferPull(&sidecar.InferPullArgs{
-		ApiUrl: api.Settings().ApiOrigin, Transport: api.Transport(), Manifest: manifest, ModelDirectory: models,
+		ApiUrl: api.Settings().ApiOrigin, Transport: api.Transport(), Manifest: manifest, ModelDirectory: models, EngineDirectory: engine,
 		Device: func(context.Context) (*sidecar.InferDeviceCapabilities, error) {
 			return &sidecar.InferDeviceCapabilities{Platform: manifest.Engines[0].Platform, Class: sidecar.InferDeviceClassDesktop,
 				MemoryByteCount: 8 * 1024 * 1024 * 1024, Accelerators: []sidecar.InferAccelerator{sidecar.InferAcceleratorCpu}}, nil
@@ -169,15 +175,15 @@ func attach15Pull(ctx context.Context, t testing.TB, stack *parStack, run *parSt
 		stack.world.T3().Api().SetApiHook(nil)
 		sidecar.UseInferReleaseManifestForTest(t, stack.engine.device.Manifest())
 	}()
-	manifest := mirror.manifest()
-	manifest.Engines[0].Platform = runtime.GOOS + "/" + runtime.GOARCH
+	manifest, libraries := attach15Engine(stack, mirror)
 	file := manifest.Models[0].Files[0]
 	// a socket's path has a short bound
 	directory, err := os.MkdirTemp("", "ur-attach15-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(directory)
+	// the case's close reads the model there
+	t.Cleanup(func() { os.RemoveAll(directory) })
 	clock := sidecartest.NewFakeClock(sidecar.RealClock{}.Now())
 
 	// two chunks pass and the third hangs on the line
@@ -259,6 +265,9 @@ func attach15Pull(ctx context.Context, t testing.TB, stack *parStack, run *parSt
 	if calls, _, _ := resumed.observed(); !slices.Equal(calls, []int{0, 0, 1, 1}) {
 		t.Errorf("the resumed pull asked for the chunks %v times", calls)
 	}
+	if count := libraries.Load(); count != 1 {
+		t.Errorf("the three pulls fetched the engine's library %d times", count)
+	}
 	closing.Effects().Did(attach15Model, file.Sha256)
 	closing.Effects().Read(attach15Model, func(ctx context.Context) ([]string, error) {
 		path, err := next.pull.WholePath(ctx, file)
@@ -276,6 +285,28 @@ func attach15Pull(ctx context.Context, t testing.TB, stack *parStack, run *parSt
 	if err, exited := next.passIdle(ctx, t, clock, func() bool { return false }); !exited || err != nil || next.kept.Load() != 0 {
 		t.Errorf("the idle daemon ended %t with %v, kept %d times by a pull that was over", exited, err, next.kept.Load())
 	}
+}
+
+// The release's manifest with this laptop's engine, whose one library is served beside the model's chunks, and how often
+// that library was asked for.
+func attach15Engine(stack *parStack, mirror *userModelMirror) (*sidecar.InferManifest, *atomic.Int32) {
+	const path, library = "/attach15-engine", "Synthetic engine library, never loaded.\n"
+	digest, asked := sha256.Sum256([]byte(library)), &atomic.Int32{}
+	manifest := mirror.manifest()
+	manifest.Engines = []*sidecar.InferManifestEngine{{
+		Platform: runtime.GOOS + "/" + runtime.GOARCH, Version: manifest.Engines[0].Version,
+		Libraries: []*sidecar.InferManifestFile{{Name: "lib-attach15.so", Url: mirror.phoneApi + path, ByteCount: int64(len(library)),
+			Sha256: hex.EncodeToString(digest[:])}},
+	}}
+	stack.world.T3().Api().SetApiHook(func(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
+		if request.URL.Path != path {
+			return mirror.observe(request, serve)
+		}
+		asked.Add(1)
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, ContentLength: int64(len(library)),
+			Body: io.NopCloser(strings.NewReader(library))}, nil
+	})
+	return manifest, asked
 }
 
 // Waits for a command that ends with a failure, and answers all it showed.
@@ -345,7 +376,7 @@ func attach15Compactions(ctx context.Context, t testing.TB, stack *parStack, run
 				return nil, err
 			}
 			for _, node := range signed.Nodes {
-				if attach15KeepsSummary(node, task.summary) {
+				if attach15KeepsSummary(node, attach15SummaryType, task.summary) {
 					kept = append(kept, task.summary)
 				}
 			}
@@ -458,16 +489,17 @@ func attach15Exchanges(request *sidecar.InferRequest) (calls, results []string) 
 	return calls, results
 }
 
-// Whether a signed node is the one a compaction left its summary in, on a branch or as an entry of its own.
-func attach15KeepsSummary(node *sidecar.SessionReadNode, summary string) bool {
-	return node.Body != nil && strings.Contains(string(node.Body.GetItem()), summary) &&
-		(node.Body.GetType() == uint32(sidecar.SessionNodeCustomMessage) || node.Body.GetType() == uint32(sidecar.SessionNodeCompaction))
+// Whether a signed node is a message of a compaction's, of customType, with the summary: the summary its session goes on
+// from, or the model's own answer, which is kept whole beside the conversation.
+func attach15KeepsSummary(node *sidecar.SessionReadNode, customType string, summary string) bool {
+	return node.Body != nil && node.Body.GetType() == uint32(sidecar.SessionNodeCustomMessage) &&
+		strings.Contains(string(node.Body.GetItem()), `"customType":"`+customType+`"`) && strings.Contains(string(node.Body.GetItem()), summary)
 }
 
 // The signed session keeps the call, its result and the summary, whatever the context gave up.
 func attach15CheckRecord(ctx context.Context, t testing.TB, stack *parStack, task *parLongTask) {
 	t.Helper()
-	exchange, pages, summaries := 0, 0, 0
+	exchange, pages, answers, summaries := 0, 0, 0, 0
 	for _, node := range task.signed(ctx, t, stack).Nodes {
 		if node.Body == nil {
 			continue
@@ -479,11 +511,15 @@ func attach15CheckRecord(ctx context.Context, t testing.TB, stack *parStack, tas
 				pages++
 			}
 		}
-		if attach15KeepsSummary(node, task.summary) {
+		if attach15KeepsSummary(node, attach15AnswerType, task.summary) {
+			answers++
+		}
+		if attach15KeepsSummary(node, attach15SummaryType, task.summary) {
 			summaries++
 		}
 	}
-	if exchange < 2 || pages == 0 || summaries != 1 {
-		t.Errorf("the signed session %s keeps %d messages of its read, %d with the page, and %d summaries", task.agent.Name(), exchange, pages, summaries)
+	if exchange < 2 || pages != 1 || answers != 1 || summaries != 1 {
+		t.Errorf("the signed session %s keeps %d messages of its read, %d with the page, %d answers that sum it up and %d summaries",
+			task.agent.Name(), exchange, pages, answers, summaries)
 	}
 }

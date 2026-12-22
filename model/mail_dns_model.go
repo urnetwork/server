@@ -287,6 +287,11 @@ func (self *mailDnsCheck) observe(settings *MailDnsSettings, now time.Time, find
 	case "propagating":
 		self.firstFail, self.failCount = nil, 0
 	default:
+		if self.pending(now) {
+			// Both of a prompt's two failures come past the window, so one inside it, a stored row that the server is
+			// about to write again above all, counts for neither.
+			return
+		}
 		if self.firstFail == nil || (previous == "unreachable") != (self.State == "unreachable") {
 			self.firstFail, self.failCount = &now, 0
 		}

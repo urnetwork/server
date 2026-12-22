@@ -52,6 +52,8 @@ const (
 	attach16NoMachineNext    = "try again later or choose another provider"
 	attach16Unproven         = "the new machine did not prove that it runs this enclave, so it was destroyed and nothing is running"
 	attach16UnprovenNext     = "start the enclave again"
+	// what ur says of a machine that did come up; a refusal's own words say that nothing started
+	attach16Started = ", incarnation 1 started"
 )
 
 // See the file's comment.
@@ -81,6 +83,13 @@ func TestE2eUserAttach16(t *testing.T) {
 		world.public.expectWindowEnds(closing, 100)
 		wire := &attach16Wire{}
 		world.enclaves.extension.client = wire.over(world.enclaves.extension.client)
+		// the broker follows the newest signed policy, as Dana's devices do
+		parFollowPolicy(world.compute)
+		if err := world.Restart(worldBlockComputeLedger); err != nil {
+			t.Fatal(err)
+		}
+		world.compute.awaitBroker(ctx)
+		world.compute.awaitCaller(ctx, world.desk.device)
 
 		// 1.
 		room := attach16Pins(ctx, t, world, closing, disclosure)
@@ -159,7 +168,7 @@ func attach16Pins(ctx context.Context, t testing.TB, world *userEncWorld, closin
 		}
 		var refused *userFlTerminal
 		world.makeOwn(func() { refused = desk.cli.converse(ctx, answers, create...) })
-		if refused.err == nil || strings.Contains(refused.output, " started") {
+		if refused.err == nil || strings.Contains(refused.output, attach16Started) {
 			t.Errorf("under a policy with %s the create ended with %v\n%s", policy.name, refused.err, refused.output)
 		}
 		if made := len(rooms.all()); made != 0 {
@@ -416,7 +425,7 @@ func attach16Mismatches(ctx context.Context, t testing.TB, world *userEncWorld, 
 		world.makeOwn(func() {
 			failed = desk.cli.converse(ctx, []userFlAnswer{{question: "Request approval for this launch?", reply: "y"}}, append([]string{"enclave"}, c.args...)...)
 		})
-		if failed.err == nil || strings.Contains(failed.output, " started") {
+		if failed.err == nil || strings.Contains(failed.output, fmt.Sprintf(", incarnation %d started", index+1)) {
 			t.Fatalf("a room whose bootstrap names %s came up: %v\n%s", c.names, failed.err, failed.output)
 		}
 		if made := len(rooms.all()); made != before+1 {

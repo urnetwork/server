@@ -19,7 +19,11 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -29,6 +33,11 @@ const (
 	thr4Stash   = "Try the mauve awning"
 	thr4Pull    = "Search the tulip shop"
 	thr4Pulls   = 11
+	// the folder of the worktree the session made
+	thr4Try = "app-awning"
+	// the names Dana gave her devices
+	thr4Laptop = "dana-laptop"
+	thr4Phone  = "dana-phone"
 	// how long ago Dana last fetched, where no connection reads the host
 	thr4Fetched = 73 * time.Hour
 )
@@ -54,6 +63,8 @@ type thr4Work struct {
 	try    string
 	source string
 	claude *userRecordHarness
+	// Dana's session, a process of its own: the app beside it is hers, and no harness's
+	session *thrFolderSession
 	// what a program of the repository's config writes once it runs
 	marker string
 	want   []*thr4Thread
@@ -63,7 +74,8 @@ type thr4Work struct {
 // remote-tracking ref behind, so that only the host knows of it.
 func openThr4Work(ctx context.Context, t testing.TB, desk *thrDesk, loginRemote string) *thr4Work {
 	t.Helper()
-	self := &thr4Work{thrDesk: desk, source: "Claude Code on " + desk.desk.device.Name}
+	self := &thr4Work{thrDesk: desk, source: "Claude Code on " + thr4Laptop}
+	thr4NameDevices(ctx, t, desk)
 	fullName := desk.host.addRepository(ctx, "dana", "app", "marc")
 	for index := range thr4Pulls {
 		if _, err := desk.host.AddMergedPull(ctx, &computetest.FakeGitMergedPullArgs{Repository: fullName, Author: "marc", Title: fmt.Sprintf("Stock shelf %d", index+1),
@@ -119,7 +131,8 @@ func openThr4Work(ctx context.Context, t testing.TB, desk *thrDesk, loginRemote 
 			t.Fatal(err)
 		}
 	}
-	git("fetch", "--quiet", "origin")
+	// what marc pushed and no more: a fetch of every branch would show the laptop feature/login too
+	git("fetch", "--quiet", "origin", "main", "marc/refunds")
 	if behind := git("rev-list", "--left-right", "--count", "main...origin/main"); behind != "0\t1" {
 		t.Fatalf("main stands at %q against the host's", behind)
 	}
@@ -132,7 +145,7 @@ func openThr4Work(ctx context.Context, t testing.TB, desk *thrDesk, loginRemote 
 	if temporary, err = filepath.EvalSymlinks(temporary); err != nil {
 		t.Fatal(err)
 	}
-	self.try = filepath.Join(temporary, "app-try")
+	self.try = filepath.Join(temporary, thr4Try)
 	git("worktree", "add", "--quiet", "-b", "try", self.try, "main")
 	write := func(path, text string) {
 		t.Helper()
@@ -151,15 +164,42 @@ func openThr4Work(ctx context.Context, t testing.TB, desk *thrDesk, loginRemote 
 		{what: "unpushed", title: "fix-cache: 2 commits not pushed", next: "push fix-cache", branch: "fix-cache", remote: true},
 		{what: "unpushed", title: "spike: 1 commit not pushed", next: "push spike", branch: "spike", remote: true},
 		{what: "unmerged", title: "feature/login: 1 commit not in main", next: "merge feature/login into main", branch: "feature/login", remote: true},
-		{what: "worktree", title: "worktree app-try: 1 file not committed", next: "commit or discard the changes", branch: "try", worktree: self.try, paths: []string{"awning.txt"}, atRisk: true},
+		{what: "worktree", title: "worktree " + thr4Try + ": 1 file not committed", next: "commit or discard the changes", branch: "try", worktree: self.try, paths: []string{"awning.txt"}, atRisk: true},
 		{what: "stash", title: "stash: On main: " + thr4Stash, next: "apply or drop the stash"},
 	}
 
 	self.claude = newUserRecordHarness(ctx, t, desk.desk.cli.executable, self.app, thr4Git(t), desk.desk.device)
-	self.claude.startAllowance = 20 * time.Second
 	self.claude.install(ctx, t)
 	self.plant(ctx, t, "core.fsmonitor", "core.hooksPath")
 	return self
+}
+
+// Dana names her devices, in the config that both of them follow.
+func thr4NameDevices(ctx context.Context, t testing.TB, desk *thrDesk) {
+	t.Helper()
+	laptop, phone := desk.desk.device, desk.phone.app.Core()
+	table := &protocol.ConfigNameTable{Names: []*protocol.ConfigName{
+		{SidecarId: laptop.Sidecar().Identity().SidecarId.Bytes(), Name: thr4Laptop},
+		{SidecarId: phone.Identity().SidecarId.Bytes(), Name: thr4Phone},
+	}}
+	encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// opening the world saved a base too, and the network takes one a minute
+	pin, err := saveWorldBase(ctx, desk.World.settings.RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+		return laptop.Follower().Client().ConfirmedWriter().SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
+			return head.WithFile(sidecar.ConfigHeadNamesPath, encoded)
+		})
+	})
+	if err != nil {
+		t.Fatalf("name Dana's devices: %v", err)
+	}
+	for _, follower := range []*sidecar.SidecarConfigFollower{laptop.Follower(), phone.ConfigFollower()} {
+		if _, err := follower.Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+			t.Fatalf("follow the devices' names: %v", err)
+		}
+	}
 }
 
 // The laptop's stock git.
@@ -204,19 +244,37 @@ func (self *thr4Work) ranNothing(t testing.TB, when string) {
 	}
 }
 
+// Dana opens Claude Code in the repository.
+func (self *thr4Work) start(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.session = openThrFolderSession(ctx, t, self.claude, thr4Session, self.app)
+	self.session.hook(ctx, t, "SessionStart", map[string]any{"source": "startup", "model": "recorded-model"})
+}
+
+// Dana leaves Claude Code, whose process ends.
+func (self *thr4Work) end(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.session.hook(ctx, t, "SessionEnd", map[string]any{"reason": "exit"})
+	self.session.close(t)
+}
+
 // Dana works in the session once: her prompt, and the model's answer to it.
 func (self *thr4Work) turn(ctx context.Context, t testing.TB, prompt string) {
 	t.Helper()
-	self.claude.hook(ctx, t, thr4Session, "UserPromptSubmit", map[string]any{"prompt": prompt})
-	self.claude.hook(ctx, t, thr4Session, "Stop", map[string]any{"stop_hook_active": false})
+	self.session.hook(ctx, t, "UserPromptSubmit", map[string]any{"prompt": prompt})
+	self.session.hook(ctx, t, "Stop", map[string]any{"stop_hook_active": false})
 }
 
-// Waits until the laptop's review holds each thread of want once and nothing else, and checks what each says.
+// Waits until the laptop's review holds each thread of want, judged by the heads this look read, and checks that it
+// holds nothing else and what each says.
 func (self *thr4Work) check(ctx context.Context, t testing.TB, when string, refsAge time.Duration) *sidecar.ThreadReview {
 	t.Helper()
 	review := awaitThrLeft(ctx, t, self.desk.app, when, func(review *sidecar.ThreadReview) bool {
 		return !slices.ContainsFunc(self.want, func(want *thr4Thread) bool {
-			return !slices.ContainsFunc(thrReviewRows(review, "repository"), func(row *sidecar.ThreadReviewRow) bool { return row.Title == want.title })
+			// one scan files its threads one after another
+			return !slices.ContainsFunc(thrReviewRows(review, "repository"), func(row *sidecar.ThreadReviewRow) bool {
+				return row.Title == want.title && (row.RefsAgeMillis == 0) == (!want.remote || refsAge == 0)
+			})
 		})
 	})
 	if shown := thrReviewCounts(review); shown != thr4Badge || len(review.Groups) != 1 || review.Groups[0].Name != self.app {
@@ -313,7 +371,7 @@ func (self *thr4Work) openAgent(ctx context.Context) sidecar.HarnessAgent {
 // What no service may hold of the repository, by what it is.
 func (self *thr4Work) private() map[string]string {
 	private := self.host.secrets()
-	private["a stash's message"], private["a pull request's title"], private["a worktree"] = thr4Stash, thr4Pull, "app-try"
+	private["a stash's message"], private["a pull request's title"], private["a worktree"] = thr4Stash, thr4Pull, thr4Try
 	return private
 }
 
@@ -332,9 +390,9 @@ func TestE2eUserThr4(t *testing.T) {
 			t.Fatalf("before the session's end the review counts %s", before)
 		}
 
-		work.claude.hook(ctx, t, thr4Session, "SessionStart", map[string]any{"source": "startup", "model": "recorded-model"})
+		work.start(ctx, t)
 		work.turn(ctx, t, "Tidy the shop.")
-		work.claude.hook(ctx, t, thr4Session, "SessionEnd", map[string]any{"reason": "exit"})
+		work.end(ctx, t)
 		if run := work.claude.run(ctx, t, thr4Session); run.Harness != "claude" {
 			t.Errorf("the session is recorded as %q", run.Harness)
 		}
@@ -381,7 +439,7 @@ func TestE2eUserThr4Unconnected(t *testing.T) {
 		agent := work.openAgent(ctx)
 		asked := len(desk.host.Requests())
 
-		work.claude.hook(ctx, t, thr4Session, "SessionStart", map[string]any{"source": "startup", "model": "recorded-model"})
+		work.start(ctx, t)
 		work.turn(ctx, t, "Tidy the shop.")
 		review := work.check(ctx, t, "the first turn's end", thr4Fetched)
 		work.sameElsewhere(ctx, t, review, "remote refs read 3d ago")
@@ -393,7 +451,7 @@ func TestE2eUserThr4Unconnected(t *testing.T) {
 		desk.host.connect(ctx, desk.desk, "dana")
 		work.want[len(work.want)-1] = &thr4Thread{what: "pull request", title: fmt.Sprintf("#%d: %s", thr4Pulls+1, thr4Pull), next: "merge the pull request", branch: "feature/search", remote: true}
 		work.turn(ctx, t, "Go on.")
-		work.claude.hook(ctx, t, thr4Session, "SessionEnd", map[string]any{"reason": "exit"})
+		work.end(ctx, t)
 		review = work.check(ctx, t, "the session's end", 0)
 		if pull, _ := thrTitleRow(t, review, work.want[len(work.want)-1].title); pull.Id != branch.Id {
 			t.Errorf("the pull request is the thread %s beside its branch's %s", pull.Id, branch.Id)

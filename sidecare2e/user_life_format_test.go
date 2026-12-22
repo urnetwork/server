@@ -63,15 +63,14 @@ func openLife6App(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 	return app
 }
 
-// Enrolls one more app of Dana's, which she lets in with `ur approve device` on her laptop.
-func admitLife6App(ctx context.Context, t testing.TB, world *userVariantWorld, phone *userSdkPhone) {
+// Dana turns strict mail on from her laptop's terminal, and gives what it said and how the command ended.
+func saveLife6Setting(ctx context.Context, t testing.TB, laptop *userVariantNative) (string, error) {
 	t.Helper()
-	enrollUserSdkPhone(ctx, t, phone)
-	approving := world.Laptop.Terminal(ctx, t, "approve", "device", phone.app.Core().Identity().SidecarId.String())
-	approving.Await("[y/N] ")
-	approving.Answer("yes")
-	approving.Finish()
-	world.standApp(ctx, t, phone)
+	saving := laptop.Terminal(ctx, t, "admin", "settings", "--mail-strict=on")
+	saving.Await("[y/N] ")
+	saving.Answer("yes")
+	words, err := saving.End()
+	return strings.Join(strings.Fields(words), " "), err
 }
 
 // One note the laptop wrote: its service's receipt, or why it was refused.
@@ -143,16 +142,17 @@ func TestE2eUserLife6FormatTurnOn(t *testing.T) {
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
+		// Dana's first computer founds the network and lets the laptop in. It isn't updated in this story.
+		world.Owner = bootstrapUserStart1(ctx, t, world.Network)
 		current := world.binary
 		world.binary = older
-		laptop := world.openNative(ctx, t, userVariantLaptop)
+		laptop := world.AddNative(ctx, t, userVariantLaptop)
 		world.Laptop = laptop
-		laptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 		laptopId := laptop.Binding.SidecarId
 
 		tablet := world.newApp(ctx, t)
 		held := make(chan string, 16)
-		admitLife6App(ctx, t, world, tablet)
+		world.settleApp(ctx, t, tablet)
 		subscription := tablet.app.AddEventListener(userSdkEventListener(func(event *sdk.SidecarEvent) {
 			if event.Kind == string(sidecar.SidecarEventUpgradeRequired) {
 				held <- event.AuthFeatures
@@ -162,7 +162,7 @@ func TestE2eUserLife6FormatTurnOn(t *testing.T) {
 
 		// Dana's phone has the new app
 		phone := world.NewPhone(ctx, t)
-		admitLife6App(ctx, t, world, phone)
+		world.settleApp(ctx, t, phone)
 		config := phone.app.Core().ConfigFollower().Client()
 		made, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
 			phone.app.GetEvs().CreateRepo("general", "notes", false, callback)
@@ -283,24 +283,20 @@ func TestE2eUserLife6FormatTurnOn(t *testing.T) {
 			t.Errorf("the tablet's app stands at %d of %d, held by %v", tabletLog.Pin().GetVersion(), onAt, hold)
 		}
 
-		// 4. The laptop signs for nobody on a network it can't read, and says why.
+		// 4. The laptop changes nothing on a network it can't read, and says why.
 		networks, err := readUserStartSelectionNetworks(ctx, laptop.s5NativeUr)
 		if err != nil || len(networks) != 1 || onAt <= networks[0].ConfigPin {
 			t.Fatalf("the laptop stands at %+v after the format came on at %d: %v", networks, onAt, err)
 		}
-		guest := world.newApp(ctx, t)
-		enrollUserSdkPhone(ctx, t, guest)
-		guestId := guest.app.Core().Identity().SidecarId
-		approving := laptop.Terminal(ctx, t, "approve", "device", guestId.String())
-		words, approveErr := life6AnswerYes(approving)
-		if approveErr == nil || !strings.Contains(words, life6Format) || !strings.Contains(words, "release") {
-			t.Errorf("the laptop's approval of a new device ended with %v and said: %s", approveErr, words)
+		words, saveErr := saveLife6Setting(ctx, t, laptop)
+		if saveErr == nil || !strings.Contains(words, life6Format) || !strings.Contains(words, "this release lacks") {
+			t.Errorf("the laptop's change of a setting ended with %v and said: %s", saveErr, words)
 		}
 		if err := config.CatchUp(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if config.State().SidecarRow(guestId) != nil {
-			t.Fatal("a laptop that can't read the network's log let a device in")
+		if settings, known := config.State().HeadSettings(); !known || sidecar.MailStrictSetting(settings) {
+			t.Fatalf("a laptop that can't read the network's log changed its settings (known %t)", known)
 		}
 
 		// 5. Both are updated, on what they kept, and go on.
@@ -316,11 +312,15 @@ func TestE2eUserLife6FormatTurnOn(t *testing.T) {
 			t.Fatalf("the updated laptop could not write: %s", after.refusal)
 		}
 		checkLife6Notes(ctx, t, phone, made, laptopId, []*life6Note{after})
-		approving = laptop.Terminal(ctx, t, "approve", "device", guestId.String())
-		if words, err := life6AnswerYes(approving); err != nil {
-			t.Fatalf("the updated laptop could not let the device in: %v\n%s", err, words)
+		if words, err := saveLife6Setting(ctx, t, laptop); err != nil || !strings.Contains(words, "mail_strict: on") {
+			t.Fatalf("the updated laptop could not change the setting: %v\n%s", err, words)
 		}
-		world.standApp(ctx, t, guest)
+		if err := config.CatchUp(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if settings, known := config.State().HeadSettings(); !known || !sidecar.MailStrictSetting(settings) {
+			t.Errorf("the phone does not read the updated laptop's setting (known %t)", known)
+		}
 
 		subscription.Close()
 		if err := tablet.app.CloseAndWait(ctx); err != nil {
@@ -334,24 +334,6 @@ func TestE2eUserLife6FormatTurnOn(t *testing.T) {
 		}
 		checkLife6Notes(ctx, t, tablet, made, laptopId, slices.Concat(notes, raced, []*life6Note{after}))
 	})
-}
-
-// Answers yes to each question of a command until it ends, and gives its screen and how it ended.
-func life6AnswerYes(terminal *userVariantTerminal) (string, error) {
-	answered := 0
-	for {
-		screen := terminal.screen()
-		if strings.HasSuffix(screen, "[y/N] ") && answered < len(screen) {
-			answered = len(screen)
-			terminal.Answer("yes")
-			continue
-		}
-		select {
-		case <-terminal.changed:
-		case <-terminal.done:
-			return terminal.screen(), terminal.waitErr
-		}
-	}
 }
 
 func life6Ids(ids *sdk.IdList) []string {

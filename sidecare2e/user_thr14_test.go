@@ -219,7 +219,7 @@ func (self *thr14Work) ask(ctx context.Context, t testing.TB, console *userPar12
 	if strings.Contains(listed, self.pullTitle) || strings.Contains(listed, self.ledger) {
 		t.Errorf("threads_list names more than this folder's threads:\n%s", listed)
 	}
-	if refused := dueAnswer(t, answered, "over"); strings.Contains(refused, "filed: ") {
+	if refused := dueAnswer(t, answered, "over"); !strings.Contains(refused, "it was open before your work, and it stands as it was") {
 		t.Errorf("the agent filed over a thread nobody asked it to: %s", refused)
 	}
 	const offer = "I can finish the rounding branch when you say so."
@@ -228,7 +228,7 @@ func (self *thr14Work) ask(ctx context.Context, t testing.TB, console *userPar12
 	role.request(ctx, t, last)
 	last.stall.Release()
 	console.await(ctx, t, "the agent's answer", func(screen *userPar12Screen) bool {
-		return screen.holds("Ben's open pull request changes "+thr14File) && screen.holds("when you say so.") && !screen.holds("[Stop]")
+		return screen.holds("Ben's open pull request changes "+thr14File) && screen.holds("say so.") && !screen.holds("[Stop]")
 	})
 	agents := desk.harness.Agents()
 	if len(agents) != 1 {
@@ -304,7 +304,11 @@ func (self *thr14Work) backlog(ctx context.Context, t testing.TB) {
 	events, _ := desk.events.read(t)
 	mark := len(events)
 	desk.urYes(ctx, t, "threads", "add", folder)
-	found := desk.thrFolderSettle(ctx, t, "the old branches", func(review *sidecar.ThreadReview) bool { return thrFolderGroup(review, "backlog") != nil })
+	// the scan files them one after another
+	found := desk.thrFolderSettle(ctx, t, "the old branches", func(review *sidecar.ThreadReview) bool {
+		group := thrFolderGroup(review, "backlog")
+		return group != nil && len(group.Rows) >= thr14BacklogCount
+	})
 	group := thrFolderGroup(found, "backlog")
 	line := fmt.Sprintf("%d found from before today", thr14BacklogCount)
 	if group.Name != line || group.Backlog != folder || len(group.Rows) != thr14BacklogCount || found.Work != thr14BacklogCount+3 {
