@@ -220,6 +220,8 @@ type userPlanWorld struct {
 	devices   []*userPlanDevice
 	exits     int
 	store     userPlanStore
+	// The folder each app the SDK opened keeps its store and its record in (watchApp).
+	appFolders []string
 }
 
 // Where the people of a case keep their content, which a case takes away once.
@@ -852,13 +854,20 @@ func (self *userPlanWorld) tokens() [][]byte {
 	return tokens
 }
 
-// No credential of either company is in a store, a block's log or a device's log, nor in extra.
+// No credential of either company is where checkSecrets looks, nor in extras.
 func (self *userPlanWorld) checkTokens(t testing.TB, extras ...map[string][]byte) {
 	t.Helper()
 	tokens := self.tokens()
 	if len(tokens) < 2 {
 		t.Fatalf("the scan has %d credentials to look for", len(tokens))
 	}
+	self.checkSecrets(t, tokens, extras...)
+}
+
+// None of tokens, and no key or secret the world knows, is where it may not be: a store, a block's log, a device's log,
+// an app's folder or extras.
+func (self *userPlanWorld) checkSecrets(t testing.TB, tokens [][]byte, extras ...map[string][]byte) {
+	t.Helper()
 	stores, err := sidecart3.CaptureStores(self.T3().Net(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -869,7 +878,12 @@ func (self *userPlanWorld) checkTokens(t testing.TB, extras ...map[string][]byte
 		self.serviceLog.AddSecret("plan token", token)
 	}
 	for _, device := range self.devices {
-		capture.Add(sidecartest.PrivacyClassLog, "the log of "+device.Name, []byte(strings.Join(self.SidecarLogLines(device.Name), "\n")))
+		if len(capture.Bodies(sidecartest.PrivacyClassLog, userPlanLogSource(device.Name))) == 0 {
+			t.Fatalf("the scan has no line of %s's log", device.Name)
+		}
+	}
+	for _, folder := range self.appFolders {
+		capture.AddDirectory(sidecartest.PrivacyClassStore, folder)
 	}
 	for _, extra := range extras {
 		for name, body := range extra {
@@ -882,12 +896,15 @@ func (self *userPlanWorld) checkTokens(t testing.TB, extras ...map[string][]byte
 			// (DESIGN-COMPUTE 6.6)
 			salt := finding.Needle == "cache_salt" && finding.Form == "hex" &&
 				(finding.Source == userPlanContextSource || strings.HasPrefix(finding.Source, userPlanRecordSource))
-			if !salt && !userRecordApprovalMxFleetKey(finding) {
+			// the public half of a key a locked device seals new records to
+			spool := finding.Needle == "spool_public_key" && finding.Class == sidecartest.PrivacyClassStore && strings.Contains(finding.Source, "/ingest/spool-epoch/")
+			if !salt && !spool && !userRecordApprovalMxFleetKey(finding) {
 				t.Errorf("a plan credential or secret is where it may not be: %s", finding)
 			}
 		}
 	}
-	if objects, keys, rows := stores.Counts(); objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
+	// People whose devices are apps here keep their content on those devices, so the hosted store has none of it.
+	if objects, keys, rows := stores.Counts(); (objects == 0) != (len(self.appFolders) != 0) || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
 		t.Fatalf("the scan read %d objects, %d Redis keys and %d rows: %v", objects, keys, rows, stores.Errors())
 	}
 }

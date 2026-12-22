@@ -21,6 +21,7 @@ func TestE2eUserModel7Island(t *testing.T) {
 	executable := buildUserGatewayUr(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		var plans *userPlanWorld
+		names, opened := []string{"dana-laptop", "dana-phone"}, 0
 		settings := DefaultUserVariantSettings(userVariantIsland)
 		settings.Configure = append(settings.Configure, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
 		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
@@ -28,6 +29,8 @@ func TestE2eUserModel7Island(t *testing.T) {
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings,
 				func(settings *sidecar.SidecarSettings) {
 					plans.configure("", settings)
+					plans.watchApp(names[opened], phone.settings.StateDir, settings)
+					opened++
 					// An island takes a login's record once its owner turned format 2 on, as the hosted worlds' file does.
 					settings.Storage.Format2 = true
 				})
@@ -46,7 +49,7 @@ func TestE2eUserModel7Island(t *testing.T) {
 		plans = newUserPlanWorld(t, ctx, newDirectComputeWorld(t, ctx, compute))
 		home.SignUp(ctx, t)
 		apps, islands := []*sdk.Sidecar{}, []*userPlanDevice{}
-		for _, name := range []string{"dana-laptop", "dana-phone"} {
+		for _, name := range names {
 			app := home.AddPhone(ctx, t).app
 			if mode := app.Core().StorageMode(); mode != sidecar.StorageModeIsland {
 				t.Fatalf("%s keeps its content on %s", name, mode)

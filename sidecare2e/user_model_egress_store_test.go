@@ -45,13 +45,18 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		var plans *userPlanWorld
 		hostClass := sdk.SidecarHostClassDesktop
+		names, opened := []string{"dana-laptop", userModel9Home, "dana-phone"}, 0
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Configure = append(settings.Configure, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
 		settings.OpenApp = func(t testing.TB, device *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
 			device.settings.HostClass = hostClass
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, device.space, device.keyStore, nil, device.settings,
-				func(settings *sidecar.SidecarSettings) { plans.configure("", settings) })
+				func(settings *sidecar.SidecarSettings) {
+					plans.configure("", settings)
+					plans.watchApp(names[opened], device.settings.StateDir, settings)
+					opened++
+				})
 			if err != nil {
 				t.Fatalf("open the SDK app: %v", err)
 			}
@@ -80,7 +85,7 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 		// Dana's vault, and her devices as they read it.
 		memberId := home.Network.MemberId()
 		vault := makeUserPlanVault(ctx, t, cores[2], memberId)
-		names, devices := []string{"dana-laptop", userModel9Home, "dana-phone"}, []*userPlanDevice{}
+		devices := []*userPlanDevice{}
 		for i, core := range cores {
 			awaitUserPlanVault(ctx, t, names[i], core, vault)
 			home.NameDevice(ctx, t, core.Identity().SidecarId, names[i])
