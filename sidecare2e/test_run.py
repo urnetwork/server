@@ -262,6 +262,13 @@ class UserQualificationTest(unittest.TestCase):
                 schedule.write_text(f"{user}\n{package}\n{package} TestHostRunsAsItsBlockConfigsFormat\n", encoding="utf-8")
                 self.assertEqual(["TestHostReadyWithEverySeam", "TestHostRunsAsItsBlockConfigsFormat"],
                                  select_tests("nightly", users)[0][("evshost", False)])
+                suite = "nightly stack - sidecare2e TestE2eOutsidePartiesTeam"
+                for rows in ((suite, f"{suite} tags=sidecar_testhooks"), (f"{suite} tags=sidecar_testhooks", suite)):
+                    schedule.write_text("\n".join((user, package, *rows)), encoding="utf-8")
+                    with self.subTest(rows=rows):
+                        selection = select_tests("nightly", users)[0]
+                        self.assertEqual(["TestE2eWorldSmoke"], selection[("sidecare2e", False)])
+                        self.assertEqual(["TestE2eOutsidePartiesTeam"], selection[("sidecare2e", True)])
                 for row in (f"{user.splitlines()[1]} tags=sidecar_native_s5", package.replace("nightly", "full")):
                     schedule.write_text(f"{user}\n{package}\n{row}\n", encoding="utf-8")
                     with self.subTest(row=row), self.assertRaises(ValueError):
