@@ -22,6 +22,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -149,8 +150,41 @@ func runUserEncWorld(t *testing.T, settings *userImportRoomWorldSettings, run fu
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		self := &userEncWorld{userImportRoomWorld: world, source: sources[world.desk.core], sources: sources}
 		openUserEncCommands(t, world.desk)
+		defer func() {
+			if t.Failed() {
+				self.tellLogs(t)
+			}
+		}()
 		run(ctx, t, self)
 	})
+}
+
+// Prints what Dana's desk and each enclave's guest logged last of their agents and of the links between them: the
+// other end of a link hears only that it was refused.
+func (self *userEncWorld) tellLogs(t testing.TB) {
+	const kept = 40
+	devices := []string{self.desk.device.T3Sidecar.Name}
+	for _, room := range self.enclaves.rooms.all() {
+		if room.guest != nil {
+			devices = append(devices, room.guest.Name)
+		}
+	}
+	for _, device := range devices {
+		lines := []string{}
+		for _, body := range self.T3().Net().Capture().Bodies(sidecartest.PrivacyClassLog, "sidecar "+device) {
+			line := strings.TrimSpace(string(body))
+			if strings.Contains(line, "[harness]") || strings.Contains(line, "[ssh]") || strings.Contains(line, "[enclave") {
+				lines = append(lines, line)
+			}
+		}
+		t.Logf("the log of %s:\n%s", device, strings.Join(lines[max(0, len(lines)-kept):], "\n"))
+	}
+}
+
+// Brings the ledger's clock, which stands, up to the present: a month an enclave reserves starts no later than the
+// ledger's now, and the broker asks for it by its own clock.
+func (self *userEncWorld) followLedger() {
+	self.computeLedgerWorld.clock.AdvanceTo(time.Now().Add(time.Minute))
 }
 
 type userEncNamed struct {
