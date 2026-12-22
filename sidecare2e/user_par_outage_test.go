@@ -602,6 +602,8 @@ func par15Holds(t testing.TB, results map[string]*par15Result, want map[string]p
 // tools it was built with work on a laptop that has none of them installed.
 func runPar15Attended(t *testing.T, stock *parDeskStock) {
 	t.Helper()
+	closing := openParClose(t, "PAR-15", "the case reads that its one priced call, the search, paid nothing",
+		"Dana's phone reads the signed run, a row for each of its model calls")
 	gitBinary, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatalf("Dana's other device needs the test image's git: %v", err)
@@ -614,7 +616,7 @@ func runPar15Attended(t *testing.T, stock *parDeskStock) {
 	}
 	t.Cleanup(func() { os.RemoveAll(gitState) })
 	// a connection and a calendar link are versionless records
-	runUserPay7Compute(t, func(ctx context.Context, world *directComputeWorld) {
+	runUserPlanComputeUnder(t, closing, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		outside := newPar15Outside(t, world.clock)
 		privacy := world.T3().Net().Capture()
@@ -733,14 +735,16 @@ func runPar15Attended(t *testing.T, stock *parDeskStock) {
 		if answer != par15Answer {
 			t.Fatalf("the run's result reads %q", answer)
 		}
-		par15Reread(t, ctx, dana, agent.Run().Id(), calls)
+		closing.parRunShown(t, "laptop", "the agent's run", events.seen, par15NotesFact, par15Delivery, "503", `enclave \"`+par15Enclave+`\"`, par15Answer)
+		closing.Screens().Showed("phone", "the run's history", par15Reread(t, ctx, dana, agent.Run().Id(), calls))
+		closing.Screens().Says("phone", "the run's history", par15Prompt, par15Answer)
 		dana.close(t, agent, workspace)
 		par15Private(t, world, outside, privacy, canary)
 	})
 }
 
-// Dana's phone reads the laptop's signed run, one row for each of its model calls.
-func par15Reread(t testing.TB, ctx context.Context, dana *par15Laptop, runId sidecar.Id, calls []*computetest.ScriptedCall) {
+// Dana's phone reads the laptop's signed run, one row for each of its model calls, and shows what it returns.
+func par15Reread(t testing.TB, ctx context.Context, dana *par15Laptop, runId sidecar.Id, calls []*computetest.ScriptedCall) string {
 	t.Helper()
 	if err := dana.approvals.records[0].Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -756,6 +760,7 @@ func par15Reread(t testing.TB, ctx context.Context, dana *par15Laptop, runId sid
 	if err != nil || len(view.Calls) != len(calls) {
 		t.Fatalf("Dana's phone read %d of the run's %d calls: %v", len(view.Calls), len(calls), err)
 	}
+	return sessionRunText(view)
 }
 
 // Nothing Dana's notes hold reached a service, a store or a log.
@@ -784,8 +789,10 @@ func par15Private(t testing.TB, world *directComputeWorld, outside *par15Outside
 
 // Step 5. Search's disclosure changed before the scheduled run and the dates agent's own model's changes during it, with no
 // one there to acknowledge either. The search fails alone, the dates agent stops, and the run ends as completed.
-func runPar15Scheduled(t *testing.T) {
+func runPar15Scheduled(t *testing.T, stock *parDeskStock) {
 	t.Helper()
+	closing := openParClose(t, "PAR-15", "the case counts the one call its paid model served and reads that no search reached the gateway",
+		"the case reads the occurrence's recorded outcome, and TestE2eUserPar15 a run's signed record")
 	executable := parDeskExecutable(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -796,7 +803,8 @@ func runPar15Scheduled(t *testing.T) {
 		}
 		parDeskExplain(t, model)
 		dana := newPar15Laptop(t, ctx, world, outside, executable, &parTeeModels{clock: world.clock, model: model})
-		dana.note(t, ctx, "# Suppliers\n\n"+par15NotesFact+"\n")
+		canary := closing.currentCapture().CanaryText("PAR-15 private delivery note")
+		dana.note(t, ctx, "# Suppliers\n\n"+par15NotesFact+" "+canary+"\n")
 		remove, err := dana.daemon.HostLocalProgramSchedules(dana.core.Identity().NetworkId)
 		if err != nil {
 			t.Fatal(err)
@@ -851,6 +859,9 @@ func runPar15Scheduled(t *testing.T) {
 			}
 		})
 		parDeskAwait(t, ctx, "the lead's turn after the first dates", changes.Reached())
+		if stock.cutsAt(0, 1) {
+			restartParBroker(t, ctx, world, dana.device, stock)
+		}
 		outside.publish(t, ctx, world, dana, 3, par15Search, directFixtureDisclosure)
 		changes.Release()
 		stops, seen := par15Stops(t, shown, names, 3)
@@ -879,6 +890,8 @@ func runPar15Scheduled(t *testing.T) {
 		if asked := len(outside.parallel.Requests()); asked != 0 {
 			t.Fatalf("a search no one acknowledged reached the gateway %d times", asked)
 		}
+		closing.parRunShown(t, "laptop", "the scheduled run", seen, par15NotesFact, par15Search, "disclosure "+directFixtureDisclosure+" version 2", par15ScheduleAnswer)
+		closing.finish(ctx, t)
 	})
 }
 

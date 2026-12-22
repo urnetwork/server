@@ -173,47 +173,40 @@ func TestE2eUserPar5(t *testing.T) {
 	})
 }
 
-// PAR-15. Web search, Google and an enclave are out of reach and a disclosure changed with no one there to give it. Only
-// the calls that need them fail, each naming what is missing, and the runs go on to their ends.
+// PAR-15, steps 1 to 4. Web search, Google and an enclave are out of reach. Only the calls that need them fail, each naming
+// what is missing, and the run goes on to its end.
 func TestE2eUserPar15(t *testing.T) {
-	stock := readParDeskStock(t, "PAR-15")
-	if stock != nil {
-		t.Cleanup(func() { stock.report(t) })
-	}
-	runPar15Attended(t, stock)
-	runPar15Scheduled(t)
-	runPar15Remote(t)
-	if stock != nil {
-		stock.completed = !t.Failed()
-	}
+	runParDeskCase(t, "PAR-15", runPar15Attended)
+}
+
+// PAR-15, step 5. A disclosure changed with no one there to give it, and the scheduled run goes on without what needs it.
+func TestE2eUserPar15Scheduled(t *testing.T) {
+	runParDeskCase(t, "PAR-15", runPar15Scheduled)
+}
+
+// PAR-15's remote Harness, whose link drops mid-run and comes back.
+func TestE2eUserPar15Remote(t *testing.T) {
+	runParDeskCase(t, "PAR-15", runPar15Remote)
 }
 
 // PAR-16. The bench times each model's work and waits on real runs, turns off for each what hurts it, and Dana's next run
 // takes the settings from the signed policy.
 func TestE2eUserPar16(t *testing.T) {
-	stock := readParDeskStock(t, "PAR-16")
-	if stock != nil {
-		t.Cleanup(func() { stock.report(t) })
-	}
-	measured := measurePar16Models(t)
-	runPar16Ship(t, stock, measured, measurePar16Second(t, measured[par16Single].report.Provenance.ModelVersion))
-	if stock != nil {
-		stock.completed = !t.Failed()
-	}
+	runParDeskCase(t, "PAR-16", func(t *testing.T, stock *parDeskStock) {
+		measured := measurePar16Models(t)
+		runPar16Ship(t, stock, measured, measurePar16Second(t, measured[par16Single].report.Provenance.ModelVersion))
+	})
 }
 
 // PAR-17. The mentor works beside the agent and only the delivery consult holds it; the checks of the finished work start
-// at once, and each consult is on the meter's mentor line.
+// at once.
 func TestE2eUserPar17(t *testing.T) {
-	stock := readParDeskStock(t, "PAR-17")
-	if stock != nil {
-		t.Cleanup(func() { stock.report(t) })
-	}
-	runPar17Notes(t, stock)
-	runPar17Charges(t)
-	if stock != nil {
-		stock.completed = !t.Failed()
-	}
+	runParDeskCase(t, "PAR-17", runPar17Notes)
+}
+
+// PAR-17 at a price: each consult is on the meter's mentor line.
+func TestE2eUserPar17Charges(t *testing.T) {
+	runParDeskCase(t, "PAR-17", runPar17Charges)
 }
 
 // A call of one of the evs tools on a repo.

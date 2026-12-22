@@ -243,7 +243,12 @@ func runUserPay7Compute(t *testing.T, run func(context.Context, *directComputeWo
 // The same world for another case, whose close names it.
 func runUserPlanCompute(t *testing.T, caseId string, run func(context.Context, *directComputeWorld)) {
 	t.Helper()
-	closing := newTierClose(t, caseId, false)
+	runUserPlanComputeUnder(t, newTierClose(t, caseId, false), run)
+}
+
+// The same world under a close that its case opened, whose first canary is a note of another network.
+func runUserPlanComputeUnder(t *testing.T, closing *caseClose, run func(context.Context, *directComputeWorld)) {
+	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		closing.join(settings)

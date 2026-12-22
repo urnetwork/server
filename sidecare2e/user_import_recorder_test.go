@@ -99,14 +99,7 @@ func (self *userImportRoomWorld) historyText(ctx context.Context, t testing.TB, 
 	if err != nil {
 		t.Fatalf("open the import's history on the phone: %v", err)
 	}
-	text := &strings.Builder{}
-	for _, node := range view.Nodes {
-		if node.Body != nil {
-			text.Write(node.Body.GetItem())
-			text.WriteByte('\n')
-		}
-	}
-	return text.String()
+	return sessionRunText(view)
 }
 
 // The test as its close's reporter. The close drops what it found where the case was skipped, and a case that ends with

@@ -37,10 +37,11 @@ const (
 
 // Dana's phone, the NAS that holds her network's store, and the tablet that reads what landed.
 type par15Store struct {
-	world  *userVariantWorld
-	run    *userVariantRun
-	repoId *sdk.Id
-	tablet *sidecar.Sidecar
+	world   *userVariantWorld
+	run     *userVariantRun
+	closing *caseClose
+	repoId  *sdk.Id
+	tablet  *sidecar.Sidecar
 }
 
 // The NAS goes off, and the phone learns it: only the store's holder answers a fresh read. The first read may still go out
@@ -117,6 +118,8 @@ func (self *par15Store) landed(ctx context.Context, t testing.TB, version uint64
 	if last != nil || body.String() != text {
 		t.Fatalf("the tablet reads %q, %v", body.String(), last)
 	}
+	self.closing.Screens().Showed("the tablet", par15StorePath, body.String())
+	self.closing.Screens().Says("the tablet", par15StorePath, text)
 	history, err := repo.History(ctx, args)
 	if err != nil || uint64(len(history.Versions)) != version || slices.ContainsFunc(history.Versions, func(row *sidecar.EvsHistoryVersion) bool {
 		return row.SignerSidecarId != phoneId || row.Removed
@@ -153,6 +156,8 @@ func par15QueuedOf(t testing.TB, events []*sidecar.HarnessEvent, from int, callI
 func TestE2eUserPar15StoreAway(t *testing.T) {
 	// the plan has one variant for PAR-15, and this Also of it takes a world of its own
 	run := newUserVariantRun(t, "PAR-15", "default", userVariantStore)
+	closing := openParClose(t, "PAR-15", "the run's model is the phone's own, and the hosted store, which a balance pays for, was asked nothing",
+		"the tablet reads the run's signed record from the NAS")
 	const name = "keeper"
 	modelName := userParDeskModelName(name)
 	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)}})
@@ -183,10 +188,10 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 		ctx, cancel := world.World.StepContext(t.Context(), 6*time.Minute)
 		defer cancel()
 		core := world.Phone.app.Core()
-		store := &par15Store{world: world, run: run, tablet: world.AddPhone(ctx, t).app.Core()}
+		store := &par15Store{world: world, run: run, closing: closing, tablet: world.AddPhone(ctx, t).app.Core()}
 
-		monday, tuesday := privacy.Capture.CanaryText("The rehearsal is on Monday.")+"\n", privacy.Capture.CanaryText("The rehearsal is on Tuesday.")+"\n"
-		wednesday := privacy.Capture.CanaryText("The rehearsal is on Wednesday.") + "\n"
+		monday, tuesday := privacy.Canary("The rehearsal is on Monday.")+"\n", privacy.Canary("The rehearsal is on Tuesday.")+"\n"
+		wednesday := privacy.Canary("The rehearsal is on Wednesday.") + "\n"
 		store.repoId, err = sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
 			world.Phone.app.GetEvs().CreateRepo("general", privacy.Capture.CanaryText("repo name"), false, callback)
 		}))
@@ -220,7 +225,7 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 		agent, repoId := phone.open(ctx, t, "dana-planner", modelName), sidecar.Id(store.repoId.Bytes())
 
 		// with the store there, the run reads the plan once, so the phone's cache holds it
-		first := privacy.Capture.CanaryText("When is the rehearsal?")
+		first := privacy.Canary("When is the rehearsal?")
 		desk.script(t, agent.prompted(first, userParEvsRead("plan", repoId, par15StorePath)),
 			agent.after("plan", &computetest.ScriptedTurn{Text: []string{"On Monday."}}))
 		from := agent.prompt(t, first)
@@ -231,7 +236,7 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 
 		// with the NAS off it reads the plan, moves it twice, the second on the first, and ends
 		store.away(ctx, t)
-		second, answer := privacy.Capture.CanaryText("Move the rehearsal to Tuesday."), privacy.Capture.CanaryText("It waits for the NAS.")
+		second, answer := privacy.Canary("Move the rehearsal to Tuesday."), privacy.Canary("It waits for the NAS.")
 		desk.planned(t, agent.prompted(second, userParEvsRead("cached", repoId, par15StorePath)),
 			agent.after("cached", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{userParEvsWrite("move", repoId, par15StorePath, tuesday, 1)}}),
 			agent.after("move", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{userParEvsRead("moved", repoId, par15StorePath)}}),
@@ -251,7 +256,7 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 		if status.Queued == 0 || status.HolderReachable || status.Migrations != 0 || status.HolderId == nil || *status.HolderId != *world.Holder() {
 			t.Fatalf("with the NAS off the storage shows %+v", status)
 		}
-		third := privacy.Capture.CanaryText("No, to Wednesday.")
+		third := privacy.Canary("No, to Wednesday.")
 		desk.planned(t, agent.prompted(third, userParEvsCall("again", sidecar.HarnessToolEvsWrite, repoId, par15StorePath,
 			fmt.Sprintf(`,"content":%q,"base_version":0,"base_queue_id":%q`, wednesday, queued.QueueId))),
 			agent.after("again", &computetest.ScriptedTurn{Text: []string{answer}}))
@@ -277,7 +282,11 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 		if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
 			t.Fatalf("a Community network's content reached the hosted store: %+v", calls)
 		}
+		closing.parRunShown(t, "the phone", "the agent's run", agent.feed.shown(), first, second, third, answer, strings.TrimSpace(wednesday))
+		closing.keepsItsOwnStore(world.Network, []sidecar.Id{world.Nas.Binding.SidecarId, core.Identity().SidecarId, store.tablet.Identity().SidecarId},
+			repoId, vault.RepoId())
 		privacy.Check(ctx, t)
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }

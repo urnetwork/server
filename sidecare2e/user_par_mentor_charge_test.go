@@ -152,8 +152,9 @@ func parPaidLaptop(t testing.TB, ctx context.Context, world *directComputeWorld,
 
 // Sam pairs the stronger model as the default for cheaper ones. The policy turns step reviews on for the worker, so its
 // two finished steps and its delivery are three consults, each charged on the mentor line.
-func runPar17Charges(t *testing.T) {
+func runPar17Charges(t *testing.T, stock *parDeskStock) {
 	t.Helper()
+	closing := openParClose(t, "PAR-17", "the case holds the run's meter and its mentor line to the nano-USD", "TestE2eUserPar17 reads a mentored run's signed record")
 	executable := parDeskExecutable(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -163,7 +164,8 @@ func runPar17Charges(t *testing.T) {
 			return []*sidecar.ComputePolicyModel{{Model: "mentor", Family: "synthetic-mentor", ProviderModelId: sidecar.NewId().String()}}
 		})
 		parPublishTeeModels(t, ctx, world, map[string]int64{"testmodel": 1_000_000_000, "mentor": 5_000_000_000})
-		const prompt, answer = "Plan the week.", "The week is planned."
+		const answer = "The week is planned."
+		prompt := "Plan the week. " + closing.currentCapture().CanaryText("PAR-17 private prompt")
 		paid := func(turn *computetest.ScriptedTurn, charge uint64) *computetest.ScriptedTurn {
 			turn.Usage.ChargeNanoUsd = charge
 			return turn
@@ -208,6 +210,9 @@ func runPar17Charges(t *testing.T) {
 		for index := range reviews {
 			parDeskAwait(t, ctx, "a step review", reviews[index].Reached())
 			parDeskAwait(t, ctx, "the request beside it", next[index].Reached())
+			if stock.cutsAt(uint64(index), uint64(len(reviews))) {
+				restartParBroker(t, ctx, world, sam.device, stock)
+			}
 			reviews[index].Release()
 			events.until(t, "the review's charge", func(event *sidecar.HarnessEvent) bool {
 				var model string
@@ -234,6 +239,10 @@ func runPar17Charges(t *testing.T) {
 		if !strings.Contains(shown.String(), "mentor 3 consults, $0.12") || run != 3*par17MentorCharge+4*par17WorkerCharge {
 			t.Fatalf("the terminal shows %d nano-USD for the run and reads\n%s", run, shown.String())
 		}
+		closing.parRunShown(t, "laptop", "the agent's run", events.seen, prompt, answer)
+		closing.Screens().Showed("laptop", "the terminal", shown.String())
+		closing.Screens().Says("laptop", "the terminal", "mentor 3 consults, $0.12")
 		desk.close(t, agent, workspace)
+		closing.finish(ctx, t)
 	})
 }
