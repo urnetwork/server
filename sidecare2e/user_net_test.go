@@ -572,10 +572,19 @@ func TestE2eUserNet4(t *testing.T) {
 			t.Fatalf("Hal's second accept: %v %q", err, words)
 		}
 
-		// 2. Ana ends the share: the grant is revoked, and an activation of it asks a new one.
-		words, err = laptop.run(ctx, "bridge", "close", activated[3])
-		if err != nil || !strings.Contains(words, "revoked    grant "+activated[3]) {
-			t.Fatalf("Ana ends the share: %v %q", err, words)
+		// 2. Ana ends the share: its grant is revoked. Hal gives up the alias, which frees its place, and then neither
+		// side has a share to end.
+		const ends = "End share "
+		words, err = net4Yes(ctx, t, laptop, ends, "bridge", "close", shareId)
+		if err != nil || !strings.Contains(words, "revoking grant "+activated[3]) {
+			t.Fatalf("Ana ends the share: %v %q\n%s", err, words, laptop.recentLogs())
+		}
+		words, err = net4Yes(ctx, t, hals, ends, "bridge", "close", shareId)
+		if err != nil || !strings.Contains(words, "releasing its aliases (1)") {
+			t.Fatalf("Hal gives up the alias: %v %q\n%s", err, words, hals.recentLogs())
+		}
+		if words, err := net4Yes(ctx, t, hals, ends, "bridge", "close", shareId); err == nil || !strings.Contains(words, "the share was not ended") {
+			t.Fatalf("Hal ends a share he no longer holds: %v %q", err, words)
 		}
 		if _, conns := page.Conns(); conns != 0 {
 			t.Fatalf("the build page took %d connections nobody made", conns)
@@ -588,7 +597,7 @@ func TestE2eUserNet4(t *testing.T) {
 			run.AddFaults(acted)
 		}
 		closing.expect(acme.expected("bridge_address by build", "bridge_map by build", "grant_activate by ana-laptop", "grant_revoke by ana-laptop"),
-			globex.expected("bridge_alias by hal-laptop"), initech.expected())
+			globex.expected("bridge_alias by hal-laptop", "bridge_alias by hal-laptop"), initech.expected())
 		closing.finish(ctx, t)
 	})
 	run.Complete()
