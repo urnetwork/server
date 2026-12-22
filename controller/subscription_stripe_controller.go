@@ -587,6 +587,12 @@ func StripeWebhook(
 
 		return stripeHandleSubscriptionTrialWillEnd(stripeWebhook.Data.Object, clientSession)
 
+	} else if stripeWebhook.Type == "customer.subscription.updated" && stripeWebhook.Data != nil {
+
+		// the customer canceled or resumed a card plan in Stripe's billing portal
+		cryptoOtherPlanStripeUpdated(stripeWebhook.Data.Object, clientSession)
+		return &StripeWebhookResult{}, nil
+
 	}
 	// else IGNORE the event and answer 200. This is load-bearing: the endpoint
 	// subscribes to the full event catalog, and a non-2xx on an unhandled type

@@ -480,8 +480,17 @@ func TestCoinCreditStandsWhenTheOtherRenewalCannotBeTurnedOff(t *testing.T) {
 
 		// the customer turns it on again: the notice goes away, and the same
 		// payment never turns it off a second time
+		updated := func() {
+			object, err := json.Marshal(stripe.subs[id])
+			connect.AssertEqual(t, err, nil)
+			_, err = StripeWebhook(&StripeWebhookArgs{Id: "evt_synthetic", Type: "customer.subscription.updated", Data: &StripeEventData{Object: object}}, workerSession)
+			connect.AssertEqual(t, err, nil)
+		}
+		stripe.setField(id, "metadata", map[string]any{stripeMetadataNetworkId: networkId.String()})
+		updated()
+		connect.AssertEqual(t, otherPlanTestBalance(clientSession) != nil, true)
 		stripe.setField(id, "cancel_at_period_end", false)
-		cryptoOtherPlanRenewalChanged(ctx, networkId, model.SubscriptionMarketStripe, true)
+		updated()
 		connect.AssertEqual(t, otherPlanTestBalance(clientSession), (*CryptoOtherPlan)(nil))
 		late.Plans = result.Plans
 		result, err = TurnOffOtherRenewals(&late, workerSession)

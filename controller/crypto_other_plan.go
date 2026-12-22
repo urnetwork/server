@@ -209,6 +209,8 @@ func TurnOffOtherRenewals(args *TurnOffOtherRenewalsArgs, clientSession *session
 		}
 	}
 
+	publishCryptoOtherPlan(ctx, networkId, cryptoOtherPlanToShow(result.Plans, args.CreditTime, age))
+
 	if otherRenewalReportAfter <= age {
 		for store := range failedStores {
 			_, err := model.AddPaymentReconciliationEventOnce(ctx, &model.PaymentReconciliationEvent{
@@ -223,8 +225,6 @@ func TurnOffOtherRenewals(args *TurnOffOtherRenewalsArgs, clientSession *session
 			server.Raise(err)
 		}
 	}
-
-	publishCryptoOtherPlan(ctx, networkId, cryptoOtherPlanToShow(result.Plans, args.CreditTime, age))
 
 	// a coin plan that is over, or whose payment left the chain, ends the checks
 	if (left || 0 < len(failedStores)) && cryptoTermForNetwork(ctx, networkId, now) != nil {
@@ -602,4 +602,21 @@ func cryptoOtherPlanRenewalChanged(ctx context.Context, networkId server.Id, sto
 	if plan := getCryptoOtherPlan(ctx, networkId); plan != nil && plan.Store == store && plan.RenewalOff == renews {
 		clearCryptoOtherPlan(ctx, networkId)
 	}
+}
+
+// cryptoOtherPlanStripeUpdated is cryptoOtherPlanRenewalChanged for Stripe's
+// customer.subscription.updated: the billing portal changes a card plan without
+// this server.
+func cryptoOtherPlanStripeUpdated(object json.RawMessage, clientSession *session.ClientSession) {
+	sub := &stripeCustomerSubscription{}
+	if err := json.Unmarshal(object, sub); err != nil {
+		glog.Warningf("[stripe]could not parse an updated subscription: %s\n", err)
+		return
+	}
+	networkId, err := server.ParseId(sub.Metadata[stripeMetadataNetworkId])
+	if err != nil {
+		// another product's subscription in the account
+		return
+	}
+	cryptoOtherPlanRenewalChanged(clientSession.Ctx, networkId, model.SubscriptionMarketStripe, stripeSubscriptionRenews(sub))
 }
