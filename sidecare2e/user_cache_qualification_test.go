@@ -6,6 +6,14 @@ import (
 	"os"
 	"strconv"
 	"testing"
+
+	"github.com/urnetwork/sidecar/sidecartest"
+)
+
+// What Dana's laptop shows of a case beside the app's view of its runs, which is cache21DeskView.
+const (
+	cacheRunSettings = "the app's models settings"
+	cacheRunTerminal = "ur's terminal"
 )
 
 // The scheduler's settings for one of CACHE-16 to CACHE-20, all of which run as the stack leg's default variant. An
@@ -46,6 +54,25 @@ func (self *cacheQualification) fault(count uint64) int {
 // Counts a fault the case added and recovered from.
 func (self *cacheQualification) recovered() {
 	self.faults++
+}
+
+// Where a case makes three of its closing checks itself, each a reason for the shared close to leave it out.
+type cacheRunChecks struct {
+	once   string
+	money  string
+	record string
+}
+
+// The case's shared close (INTEGRATION.md 10.3), made before its environment, its world and every folder of its own. The
+// qualification line follows what the close finds, and is withheld by any of it.
+func (self *cacheQualification) close(t *testing.T, checks *cacheRunChecks) *caseClose {
+	t.Helper()
+	t.Cleanup(func() { self.report(t) })
+	closing := newCaseClose(t, self.testCase, nil)
+	closing.leaveOut(checks.once, sidecartest.CaseCheckOnce)
+	closing.leaveOut(checks.money, sidecartest.CaseCheckMoney)
+	closing.leaveOut(checks.record, sidecartest.CaseCheckRecord)
+	return closing
 }
 
 // Prints the case's qualification line, after its last assertion.
