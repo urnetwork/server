@@ -287,7 +287,7 @@ func (self *par16Dana) asks(t testing.TB, ctx context.Context, style string, wai
 	if err := self.model.Script(script.turns...); err != nil {
 		t.Fatal(err)
 	}
-	events, closeEvents := self.watch(ctx, agent)
+	events, closeEvents := self.watch(t, ctx, agent)
 	defer closeEvents()
 	if err := self.view.Prompt(agent.Id().String(), "Prepare the practice schedule."); err != nil {
 		t.Fatal(err)
@@ -343,7 +343,7 @@ func (self *par16Dana) reads(t testing.TB, ctx context.Context, name, style stri
 	if err := self.model.Script(script.turns...); err != nil {
 		t.Fatal(err)
 	}
-	events, closeEvents := self.watch(ctx, agent)
+	events, closeEvents := self.watch(t, ctx, agent)
 	defer closeEvents()
 	if err := self.view.Prompt(agent.Id().String(), "Read the notes."); err != nil {
 		t.Fatal(err)
@@ -377,7 +377,7 @@ func (self *par16Dana) times(t testing.TB, ctx context.Context) {
 	if err := self.model.Script(script.turns...); err != nil {
 		t.Fatal(err)
 	}
-	events, closeEvents := self.watch(ctx, agent)
+	events, closeEvents := self.watch(t, ctx, agent)
 	defer closeEvents()
 	if err := self.view.Prompt(agent.Id().String(), "Time the notes."); err != nil {
 		t.Fatal(err)
@@ -505,6 +505,8 @@ func runPar16Ship(t *testing.T, stock *parDeskStock, first map[par16Style]*par16
 		}
 		parDeskExplain(t, model)
 		caller := parPaidLaptop(t, ctx, world, "dana-models", &parTeeModels{clock: world.clock, model: model})
+		// a run takes its session's claim in the member's own vault before it starts
+		prepareUserBotFileRecord(ctx, t, caller.device.Sidecar())
 		privacy := world.T3().Net().Capture()
 		dana := &par16Dana{parDesk: newParDesk(t, ctx, executable, caller.device.Sidecar()), world: world, caller: caller, model: model, canary: privacy.CanaryText("PAR-16 private practice note")}
 		checkpoint := func(index uint64) {
