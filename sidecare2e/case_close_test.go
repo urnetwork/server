@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -98,7 +99,7 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 		Privacy: sidecartest.DefaultCasePrivacySettings(),
 		AlarmEventKinds: []sidecar.SidecarEventKind{
 			sidecar.SidecarEventRefused, sidecar.SidecarEventIndexMismatch, sidecar.SidecarEventIndexMalformed,
-			sidecar.SidecarEventCredentialStore, sidecar.SidecarEventRecoveryUnseen,
+			sidecar.SidecarEventCredentialStore, sidecar.SidecarEventRecoveryUnseen, sidecar.SidecarEventChargeMismatch,
 		},
 		RedisFamilies: defaultCaseRedisFamilies(),
 		Leases:        defaultCaseLeases(),
@@ -112,6 +113,8 @@ type caseClose struct {
 	// the world's capture once there is one, the case's canaries and every key the test hook saw in it
 	capture *sidecartest.PrivacyCapture
 	logDir  string
+	// the sdk apps the case has opened, for their names in the close
+	appCount atomic.Int64
 
 	stateLock sync.Mutex
 	world     *World
@@ -121,6 +124,10 @@ type caseClose struct {
 	leases    []string
 	leasesErr error
 }
+
+// The close of the case that is running, nil where it makes none. A process runs one case at a time: its log and its
+// metrics are one too.
+var caseCloseRunning atomic.Pointer[caseClose]
 
 // The metrics whose name says alarm, by name and labels, with their values.
 func caseAlarmMetrics() (map[string]float64, int, error) {
@@ -191,6 +198,8 @@ func newCaseCloseFor(t testing.TB, reporter sidecartest.CaseReporter, caseId str
 	self.CaseClose = sidecartest.NewCaseClose(reporter, caseId, settings.Close)
 	self.listenServices(t)
 	self.recordRun()
+	previous := caseCloseRunning.Swap(self)
+	reporter.Cleanup(func() { caseCloseRunning.Store(previous) })
 	return self
 }
 

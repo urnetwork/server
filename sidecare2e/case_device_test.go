@@ -110,6 +110,7 @@ func openCaseLinkedApp(dial *connect.ClientStrategySettings) func(testing.TB, *u
 		if err != nil {
 			t.Fatalf("open the phone's app on its link: %v", err)
 		}
+		hearCaseApp(t, app)
 		return app
 	}
 }
