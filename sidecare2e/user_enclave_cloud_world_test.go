@@ -154,7 +154,7 @@ func (self *userEnc5Sam) configure(settings *sidecar.SidecarSettings) {
 		sidecar.CloudKindIndexerEnclave: "projects/ur-images-test/global/images/family/ur-enclave",
 		sidecar.CloudKindAgentsEnclave:  "projects/ur-images-test/global/images/family/ur-enclave",
 	}
-	cloud.Gcp.OperationPollInterval = 0
+	cloud.Gcp.OperationPollInterval = time.Millisecond
 	cloud.Clouds[sidecar.CloudGcp].EndpointUrls = self.gcp.EndpointUrls()
 	cloud.Clouds[sidecar.CloudAws].EndpointUrls = self.aws.EndpointUrls()
 	cloud.Aws.TemplateUrl = userEnc5Template
