@@ -340,7 +340,36 @@ func openUserWeb3AppServer(ctx context.Context, t testing.TB, world *userWeb1Wor
 	})
 	changes := app.GetEvs().AddRepoChangeListener(repoId, self)
 	t.Cleanup(changes.Close)
+	installUserWeb3Gate(ctx, t, app)
 	return self
+}
+
+// Installs §5.4's outward-action gate on the app's core, as `ur daemon` does on its own. The sdk installs none and has
+// no call for an app to do so, so its GetSockets().Listen of a tls/ name is refused on every phone (ErrSidecarGateDenied):
+// this stands in for the missing piece, and only what follows the gate is the app's own.
+func installUserWeb3Gate(ctx context.Context, t testing.TB, app *sdk.Sidecar) {
+	t.Helper()
+	follower := app.Core().ConfigFollower()
+	if follower == nil || follower.Client() == nil || follower.AclEngine() == nil {
+		t.Fatal("the app's configuration does not stand")
+	}
+	client := follower.Client()
+	gate, remove, err := app.Core().InstallApprovalGateIfAbsent(&sidecar.ApprovalGateSources{
+		Grants: follower.AclEngine(),
+		States: func() (sidecar.ApprovalStates, error) {
+			return follower.ApprovalStates(client)
+		},
+	})
+	if err != nil {
+		t.Fatalf("the app's gate: %v", err)
+	}
+	if gate == nil {
+		t.Fatal("the sdk installs a gate of its own now: this stand-in is to go")
+	}
+	userVariantCleanup(t, remove)
+	if _, err := gate.Reconcile(ctx); err != nil {
+		t.Fatalf("the app's gate: %v", err)
+	}
 }
 
 // sdk.SidecarRepoChangeListener.
