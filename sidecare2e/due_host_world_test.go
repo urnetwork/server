@@ -393,14 +393,19 @@ func (self *dueHostView) trail() string {
 	return strings.Join(lines, "\n")
 }
 
-// The last lines a host logged, which say why it refused another device.
+// The last lines a host logged of its own work, which say why it refused
+// another device. The transport's own lines are left out.
 func dueLogTrail(lines []string) string {
-	const count, width = 40, 400
+	const count, width = 60, 400
 	var kept []string
-	for _, line := range lines[max(0, len(lines)-count):] {
-		kept = append(kept, line[:min(len(line), width)])
+	for _, line := range lines {
+		text := strings.TrimSpace(line)
+		if text == "" || strings.HasPrefix(text, "[r]") || strings.HasPrefix(text, "[cr]") || strings.HasPrefix(text, "[sm]") || strings.HasPrefix(text, "[s]") {
+			continue
+		}
+		kept = append(kept, text[:min(len(text), width)])
 	}
-	return strings.Join(kept, "\n")
+	return strings.Join(kept[max(0, len(kept)-count):], "\n")
 }
 
 // The last calls a host's model took, one line each: the turn it answered with,
