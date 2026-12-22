@@ -39,10 +39,24 @@ func TestExtenderActivationStoresTheAccuracyRadius(t *testing.T) {
 		}
 		connect.AssertEqual(t, *genesis.CityLocationId, sydney.CityLocationId)
 
-		// a second activation whose lookup gave no place and no radius
+		// a second activation whose lookup gave no place and no radius: the
+		// directory row keeps neither, so the genesis is the history's, the
+		// country of the activation that had one and nothing finer
 		unplaced := testExtenderActivation(publicKey, 6, "2001:db8::60")
 		ActivateNetworkExtender(ctx, unplaced, sign)
-		connect.AssertEqual(t, len(GetNetworkExtenderGeneses(ctx, []server.Id{extenderId})), 0)
+		geneses := GetNetworkExtenderGeneses(ctx, []server.Id{extenderId})
+		connect.AssertEqual(t, len(geneses), 1)
+		genesis = geneses[extenderId]
+		if genesis == nil || genesis.CountryLocationId == nil {
+			t.Fatalf("the unplaced extender's genesis = %+v, want its last activated country", genesis)
+		}
+		connect.AssertEqual(t, genesis.ExtenderId, extenderId)
+		connect.AssertEqual(t, *genesis.CountryLocationId, sydney.CountryLocationId)
+		connect.AssertEqual(t, genesis.LocationId == nil, true)
+		connect.AssertEqual(t, genesis.CityLocationId == nil, true)
+		connect.AssertEqual(t, genesis.RegionLocationId == nil, true)
+		connect.AssertEqual(t, genesis.AccuracyKm == nil, true)
+		connect.AssertEqual(t, genesis.FromActivationHistory, true)
 
 		activations := GetNetworkExtenderActivations(ctx, extenderId, time.Time{})
 		connect.AssertEqual(t, len(activations), 2)
