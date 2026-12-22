@@ -72,6 +72,10 @@ const (
 	userTeeMaxOutput  = 4096
 	userTeeWindow     = 131072
 	userTeeInputPrice = 10_000 // micro-USD per million tokens
+	// A larger model of the seller's, which a person pairs with an agent as its mentor.
+	userTeeMentorPart = "mentormodel"
+	userTeeMentor     = "chutes-" + userTeeMentorPart + "-off"
+	userTeeMentorId   = "5f0f4a52-7d5c-4a53-9a5b-6d1f0c9e2a12"
 )
 
 // The clock the device, the seller and the vendor share: real time and what a test added. Advance fires every timer it
@@ -185,6 +189,12 @@ type userTeeWorldArgs struct {
 	FirstTokenWaits bool
 	// Whether each person's laptop also runs a small model of its own.
 	LocalModel bool
+	// The machines of userTeeMentor; none where the seller serves no such model.
+	Mentor []*computetest.FakeTeeInstanceArgs
+	// Changes each person's Harness settings; nil for the shipped ones.
+	Harness func(*sidecar.HarnessSettings)
+	// Whether the seller routes on a client's prompt_cache_key.
+	RoutingKey bool
 	// Whether the platform's mail runs too, for a person whose agent reads her inbox.
 	Mail bool
 	// The region the seller claims for its model; empty for userTeeRegion.
@@ -211,8 +221,18 @@ type userTeeSeller struct {
 	provider *computetest.FakeInferenceProvider
 	service  *computetest.FakeTeeService
 	model    *computetest.FakeInferenceModel
-	cache    *computetest.FakePrefixCache
-	net      *computetest.FakeEvidenceNet
+	// Nil where the world has no machines for it.
+	mentor *computetest.FakeInferenceModel
+	cache  *computetest.FakePrefixCache
+	net    *computetest.FakeEvidenceNet
+}
+
+// The seller's models, the mentor last where it serves one.
+func (self *userTeeSeller) models() []*computetest.FakeInferenceModel {
+	if self.mentor == nil {
+		return []*computetest.FakeInferenceModel{self.model}
+	}
+	return []*computetest.FakeInferenceModel{self.model, self.mentor}
 }
 
 func newUserTeeSeller(t testing.TB, args *userTeeWorldArgs) *userTeeSeller {
@@ -245,10 +265,17 @@ func newUserTeeSeller(t testing.TB, args *userTeeWorldArgs) *userTeeSeller {
 			t.Fatal(err)
 		}
 	}
-	if self.service, err = self.provider.ServeTee(&computetest.FakeTeeServeArgs{
-		Tee: self.evidence, Cache: self.cache,
-		Models: []*computetest.FakeTeeModel{{Model: self.model, Instances: args.Instances}},
-	}); err != nil {
+	served := []*computetest.FakeTeeModel{{Model: self.model, Instances: args.Instances}}
+	if 0 < len(args.Mentor) {
+		mentor := *self.model
+		mentor.ModelId, mentor.CanonicalModel = userTeeMentorId, userTeeMentorPart
+		mentor.InputMicroUsdPerMillion *= 4
+		mentor.OutputMicroUsdPerMillion *= 4
+		mentor.CachedInputMicroUsdPerMillion *= 4
+		self.mentor = &mentor
+		served = append(served, &computetest.FakeTeeModel{Model: self.mentor, Instances: args.Mentor})
+	}
+	if self.service, err = self.provider.ServeTee(&computetest.FakeTeeServeArgs{Tee: self.evidence, Cache: self.cache, Models: served}); err != nil {
 		t.Fatal(err)
 	}
 	self.net = computetest.NewFakeEvidenceNet(self.evidence, self.provider)
@@ -312,6 +339,7 @@ type userTeeIngress struct {
 	capture   *sidecartest.PrivacyCapture
 	stateLock sync.Mutex
 	narrow    func(*protocol.InferPrepareAnswer)
+	lose      func() bool
 }
 
 func newUserTeeIngress(t testing.TB, seller *userTeeSeller) *userTeeIngress {
@@ -347,6 +375,14 @@ func (self *userTeeIngress) setNarrow(narrow func(*protocol.InferPrepareAnswer))
 	self.narrow = narrow
 }
 
+// Asks lose of every relayed answer from here on; where it says so the device's connection drops and the answer is lost
+// on its way.
+func (self *userTeeIngress) setLose(lose func() bool) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.lose = lose
+}
+
 // See http.Handler.
 func (self *userTeeIngress) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	if request.Host != "compute."+self.domain {
@@ -369,8 +405,21 @@ func (self *userTeeIngress) ServeHTTP(writer http.ResponseWriter, request *http.
 	}
 	lb := &worldLb{block: self.block}
 	self.stateLock.Lock()
-	narrow := self.narrow
+	narrow, lose := self.narrow, self.lose
 	self.stateLock.Unlock()
+	if lose != nil && request.URL.Path == "/v1/infer" {
+		recorder := httptest.NewRecorder()
+		lb.ServeHTTP(recorder, forwarded)
+		if lose() {
+			panic(http.ErrAbortHandler)
+		}
+		for name, values := range recorder.Header() {
+			writer.Header()[name] = values
+		}
+		writer.WriteHeader(recorder.Code)
+		writer.Write(recorder.Body.Bytes())
+		return
+	}
 	if narrow == nil || request.URL.Path != "/v1/infer/prepare" {
 		lb.ServeHTTP(writer, forwarded)
 		return
@@ -396,8 +445,18 @@ func (self *userTeeIngress) ServeHTTP(writer http.ResponseWriter, request *http.
 // records of the calls it served and refused. One unit is a nano-USD.
 type userTeeAuthority struct {
 	service *computetest.FakeTeeService
-	model   *computetest.FakeInferenceModel
+	models  []*computetest.FakeInferenceModel
 	until   time.Time
+}
+
+// The contract's model of the seller's id, nil for one it doesn't name.
+func (self *userTeeAuthority) model(modelId string) *computetest.FakeInferenceModel {
+	for _, model := range self.models {
+		if model.ModelId == modelId {
+			return model
+		}
+	}
+	return nil
 }
 
 func (self *userTeeAuthority) eligibility() computeservice.ComputeTeeEligibility {
@@ -416,10 +475,11 @@ func (self *userTeeAuthority) CheckTechnical(context.Context, *sidecar.ComputePo
 
 // See computeservice.ComputeTeeAuthority: the most a call of the model can cost.
 func (self *userTeeAuthority) Quote(_ context.Context, modelId string, _ uint64) (computeservice.ComputeTeeQuote, error) {
-	if modelId != self.model.ModelId {
+	model := self.model(modelId)
+	if model == nil {
 		return computeservice.ComputeTeeQuote{}, errors.New("the contract names no such model")
 	}
-	worst := self.units(&computeservice.ComputeUsage{InputTokens: uint64(self.model.ContextWindow), OutputTokens: uint64(self.model.MaxOutput)})
+	worst := self.units(&computeservice.ComputeUsage{ModelId: modelId, InputTokens: uint64(model.ContextWindow), OutputTokens: uint64(model.MaxOutput)})
 	return computeservice.ComputeTeeQuote{ContractId: "user-tee-prices", BillingScope: "user-tee-calls", Until: self.until, ReserveUnits: worst, NanoUsdPerUnit: 1}, nil
 }
 
@@ -460,9 +520,10 @@ func (self *userTeeAuthority) Usage(_ context.Context, providerRequestId string)
 
 // The contract's price of usage, rounded up.
 func (self *userTeeAuthority) units(usage *computeservice.ComputeUsage) int64 {
-	pico := int64(usage.InputTokens-usage.CachedInputTokens)*self.model.InputMicroUsdPerMillion +
-		int64(usage.CachedInputTokens)*self.model.CachedInputMicroUsdPerMillion +
-		int64(usage.OutputTokens)*self.model.OutputMicroUsdPerMillion
+	model := self.model(usage.ModelId)
+	pico := int64(usage.InputTokens-usage.CachedInputTokens)*model.InputMicroUsdPerMillion +
+		int64(usage.CachedInputTokens)*model.CachedInputMicroUsdPerMillion +
+		int64(usage.OutputTokens)*model.OutputMicroUsdPerMillion
 	return (pico + 999) / 1000
 }
 
@@ -539,7 +600,7 @@ func newUserTeeWorld(ctx context.Context, t testing.TB, ledger *computeLedgerWor
 	t.Helper()
 	self := &userTeeWorld{
 		directComputeWorld: newDirectComputeWorld(t, ctx, ledger), seller: seller, args: args, ingress: ingress,
-		authority: &userTeeAuthority{service: seller.service, model: seller.model, until: time.Now().UTC().Add(24 * time.Hour).Truncate(time.Millisecond)},
+		authority: &userTeeAuthority{service: seller.service, models: seller.models(), until: time.Now().UTC().Add(24 * time.Hour).Truncate(time.Millisecond)},
 	}
 	self.publishPolicy(nil)
 	self.listSeller(ctx)
@@ -613,7 +674,7 @@ func (self *userTeeWorld) publishPolicy(adjust func(*sidecar.ComputePolicy)) {
 	self.verified.Store(verified)
 }
 
-// Lists the seller's model beside the direct one: a TEE at AP on an anonymous holder's machines, its region the seller's
+// Lists the seller's models beside the direct one: each a TEE at AP on an anonymous holder's machines, its region the seller's
 // claim, its cache's facts as a vLLM seller's are.
 func (self *userTeeWorld) listSeller(ctx context.Context) {
 	self.t.Helper()
@@ -641,21 +702,32 @@ func (self *userTeeWorld) listSeller(ctx context.Context) {
 	version.PublishedTime = time.Now().UTC()
 	version.Answer.Version = version.Version
 	version.Answer.PublishedMs = version.PublishedTime.UnixMilli()
-	version.Answer.Models = append(version.Answer.Models, &protocol.InferCatalogModel{
-		Provider: self.seller.service.Slug(), Model: userTeeModelPart, ProviderModelId: userTeeModelId,
+	for _, model := range self.seller.models() {
+		version.Answer.Models = append(version.Answer.Models, self.listedModel(model, region))
+	}
+	if err := store.Publish(ctx, version); err != nil {
+		self.t.Fatal(err)
+	}
+}
+
+// See listSeller.
+func (self *userTeeWorld) listedModel(model *computetest.FakeInferenceModel, region string) *protocol.InferCatalogModel {
+	routingKey := protocol.InferCatalogCacheRoutingKey_INFER_CATALOG_CACHE_ROUTING_KEY_UNSPECIFIED
+	if self.args.RoutingKey {
+		routingKey = protocol.InferCatalogCacheRoutingKey_INFER_CATALOG_CACHE_ROUTING_KEY_PROMPT_CACHE_KEY
+	}
+	return &protocol.InferCatalogModel{
+		Provider: self.seller.service.Slug(), Model: model.CanonicalModel, ProviderModelId: model.ModelId,
 		Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE, Label: string(sidecar.ComputeLabelAp), ServingCodeUnmeasured: true,
 		Efforts: []string{"off"}, DefaultEffort: "off", ContextWindow: userTeeWindow, MaxOutput: userTeeMaxOutput,
 		Tools: true, Modalities: []string{"text"}, Holder: "anonymous", Region: region,
-		InputNanoUsdPerMillion:       self.seller.model.InputMicroUsdPerMillion * 1000,
-		OutputNanoUsdPerMillion:      self.seller.model.OutputMicroUsdPerMillion * 1000,
-		CachedInputNanoUsdPerMillion: self.seller.model.CachedInputMicroUsdPerMillion * 1000,
+		InputNanoUsdPerMillion:       model.InputMicroUsdPerMillion * 1000,
+		OutputNanoUsdPerMillion:      model.OutputMicroUsdPerMillion * 1000,
+		CachedInputNanoUsdPerMillion: model.CachedInputMicroUsdPerMillion * 1000,
 		Cache: &protocol.InferCatalogCache{
 			Mode: protocol.InferCatalogCacheMode_INFER_CATALOG_CACHE_MODE_AUTOMATIC, MinPrefixTokens: 1024, StepTokens: 128,
-			HonorsSalt: true, ReportsCached: true, BillsCached: true,
+			HonorsSalt: true, ReportsCached: true, BillsCached: true, RoutingKey: routingKey,
 		},
-	})
-	if err := store.Publish(ctx, version); err != nil {
-		self.t.Fatal(err)
 	}
 }
 
@@ -954,6 +1026,9 @@ func (self *userTeeWorld) configureTeeDevice(name string, settings *sidecar.Side
 	// the model's signed first-token time decides every hedge: a loopback seller's own times would hedge each call a busy
 	// test machine delays
 	settings.Harness.HedgeSampleCount = math.MaxInt32
+	if self.args.Harness != nil {
+		self.args.Harness(settings.Harness)
+	}
 }
 
 // Funds the person's network and installs what a release and a desktop put on her devices.
