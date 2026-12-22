@@ -25,16 +25,17 @@ import (
 const pay2SpentStoreMarker = "PAY2_SPENT_STORE_LOT_RECOVERY_COMPANION "
 const pay2SpentStoreFacts = "store_refunded=1 self_serve_store_refused=true original_debits=1 original_draws=1 paid_backfills=1 promo_untouched=true stripe_captures=1 stripe_refunds=0"
 
-// TestPay2SignedSpentStoreLotRecoveryCompanion uses an enrolled Owner and a
+// TestE2eUserPay2SpentStoreLot uses an enrolled Owner and a
 // separate enrolled reader, the mounted signed App Store and Stripe handlers,
 // and an ordinary Core compute client. The initial inference accounting
 // outcome is synthetic and books through the real ledger. No model or enclave
 // is invoked, and this is not the exact PAY-2 selector.
-func TestPay2SignedSpentStoreLotRecoveryCompanion(t *testing.T) {
+func TestE2eUserPay2SpentStoreLot(t *testing.T) {
+	run := readUserPayRun(t, "PAY-2", 1)
 	requireLoopbackOnly(t, "the spent-store-lot fixture")
 	complete := false
 	child, parent := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
-		checkPay2SignedSpentStoreLotRecovery(ctx, world)
+		checkPay2SignedSpentStoreLotRecovery(ctx, world, run)
 		complete = true
 	})
 	if !parent {
@@ -42,6 +43,7 @@ func TestPay2SignedSpentStoreLotRecoveryCompanion(t *testing.T) {
 			t.Fatal("the private child did not complete the spent-store-lot assertions")
 		}
 		fmt.Println(pay2SpentStoreMarker + pay2SpentStoreFacts)
+		run.qualify(t, nil, false)
 		return
 	}
 	count := 0
@@ -57,9 +59,10 @@ func TestPay2SignedSpentStoreLotRecoveryCompanion(t *testing.T) {
 		t.Fatalf("private child emitted %d spent-store-lot witnesses, want one", count)
 	}
 	t.Log(pay2SpentStoreMarker + pay2SpentStoreFacts)
+	run.qualify(t, child, true)
 }
 
-func checkPay2SignedSpentStoreLotRecovery(ctx context.Context, world *computeLedgerStripeFixture) {
+func checkPay2SignedSpentStoreLotRecovery(ctx context.Context, world *computeLedgerStripeFixture, run *userPayRun) {
 	t := world.t
 	t.Helper()
 	const teamName = "pay2-spent-store-lot"
@@ -149,6 +152,7 @@ func checkPay2SignedSpentStoreLotRecovery(ctx context.Context, world *computeLed
 
 	promoAt := world.clock.Now()
 	promotion := world.promo(ctx, promoAmount)
+	run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 	if promotion == nil || promotion.Code == "" {
 		t.Fatal("the operator did not issue the private campaign")
 	}
