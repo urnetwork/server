@@ -42,7 +42,9 @@ func TestE2eUserBot14Night(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(container.root, path), []byte(notes), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		agent := &userParAgent{machine: desk.build, model: userParDeskModelName(userBot14Strong), feed: newUserParFeed(ctx, desk.settings, "")}
+		late := *desk.settings
+		late.ShownTimeout += userBot10StartLimit
+		agent := &userParAgent{machine: desk.build, model: userParDeskModelName(userBot14Strong), feed: newUserParFeed(ctx, &late, "")}
 		defer desk.build.harness.Subscribe(func(event *sidecar.HarnessEvent) {
 			if encoded, err := event.Json(); err == nil {
 				agent.feed.OnEvent(string(encoded))
@@ -79,6 +81,26 @@ func TestE2eUserBot14Night(t *testing.T) {
 			page := readUserBotAgentsJson[sidecar.ProgramPage](t, func() (string, error) { return night.phone.app.Programs().Show(programId.String()) })
 			return len(page.Runs) == 1 && page.Runs[0].Check != nil && page.Runs[0].Check.Text() == want.text(), nil
 		})
+		// and her other device reads what was decided for her in the signed run
+		runId := agent.Run().Id()
+		view := desk.build.record(ctx, t, runId, agent.model)
+		desk.recorded(ctx, t, runId, view).checkCalls(t, "ask-night", "tidy-night")
+		var kept *sidecar.HarnessQuestionResolution
+		for _, node := range view.Nodes {
+			if node.Body == nil || node.Body.GetType() != uint32(sidecar.SessionNodeMessage) {
+				continue
+			}
+			if message := userParWholeMessage(t, node); message.Role() == sidecar.HarnessPiRoleToolResult && message.ToolCallId() == "ask-night" {
+				kept = &sidecar.HarnessQuestionResolution{}
+				if err := json.Unmarshal(message.Details(), kept); err != nil {
+					t.Fatalf("read the signed answer to the night's question: %v", err)
+				}
+			}
+		}
+		if kept == nil || kept.RunId != runId || kept.Source != sidecar.HarnessQuestionUnattended || len(kept.Decisions) != 1 ||
+			kept.Decisions[0].Question != release.text || kept.Decisions[0].Choice != release.choices[0] {
+			t.Fatalf("the signed run holds %+v as decided for Dana", kept)
+		}
 		desk.outage(ctx, t, desk.vaultId, userBot5VaultPath)
 	})
 }
@@ -116,6 +138,7 @@ func TestE2eUserBot14Team(t *testing.T) {
 		if writer.Run().Tainted() {
 			t.Fatalf("Dana's own run is tainted: %v", writer.Run().TaintReasons())
 		}
+		writeRun := writer.Run().Id()
 		writer.finish(t)
 
 		// Ben's run had read something from outside when it wrote his repo's rules
@@ -158,7 +181,11 @@ func TestE2eUserBot14Team(t *testing.T) {
 		if memory := userReviewJson[sidecar.HarnessMemory](t, raw, err); slices.ContainsFunc(memory.Entries, func(entry sidecar.HarnessMemoryEntry) bool { return entry.Kind == "preference" }) {
 			t.Errorf("Settings lists what a tainted run noted: %+v", memory.Entries)
 		}
+		readRun := reader.Run().Id()
 		reader.finish(t)
+		for runId, callIds := range map[sidecar.Id][]string{writeRun: {"rules"}, readRun: {"own", "theirs"}} {
+			desk.recorded(ctx, t, runId, desk.laptop.record(ctx, t, runId, model)).checkCalls(t, callIds...)
+		}
 	})
 }
 
@@ -277,12 +304,18 @@ func TestE2eUserBot14Enclave(t *testing.T) {
 	qualification := readUserToolQualification(t, "BOT-14")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Measured = "dana-bot14", newUserTeeEnclaves(t)
+	settings.Egress = string(sidecar.EnclaveEgressNone)
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		const name, prompt, last = "harbor", "Maple-canary: tidy up the release notes.", "Juniper-canary: I tidy 2.3 then."
 		world.readsNotice(t, userImportRoomProviderText)
+		// her desk has run agents before: an enclave's agent files its card in her agents repo, which only an untagged
+		// device of hers can make (AgentsClient.ensureAgentsRepo)
+		world.registerAgents(ctx, t)
 		room := world.launchAgents(ctx, t, name)
 		settings.Measured.measure(ctx, t, world, room)
 		core, model := room.room.guest.Sidecar(), room.model.ScriptedModel
+		// the one mode ur's enclave daemon applies (cli/cmd_enclave_daemon.go), without which its Harness starts no agent
+		(&par15RoomEdge{}).installMode(ctx, t, core, sidecar.EnclaveEgressNone)
 		if err := core.SetInferLocalEngine(model); err != nil {
 			t.Fatal(err)
 		}
@@ -310,7 +343,7 @@ func TestE2eUserBot14Enclave(t *testing.T) {
 			"name": "notes", "model": userImportRoomModelName, "instructions": "Tidy what you are asked to.",
 		}))
 		if err != nil {
-			t.Fatalf("start an agent in %s from the phone: %v, relayed %s", phone.harness, err, relay.told())
+			t.Fatalf("start an agent in %s from the phone: %v, relayed %s\nthe enclave logged:\n%s", phone.harness, err, relay.told(), userTeeHarnessLog(world, room))
 		}
 		phone.watch(ctx, t, agentId)
 		harness, err := core.Harness()
@@ -327,7 +360,7 @@ func TestE2eUserBot14Enclave(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := phone.view.Prompt(agentId, prompt); err != nil {
-			t.Fatal(err)
+			t.Fatalf("prompt the enclave's agent from his phone: %v\nthe enclave's own log:\n%s", err, userTeeHarnessLog(world, room))
 		}
 		var request *sidecar.HarnessQuestionRequest
 		phone.await(ctx, t, "the enclave's question", func(events []*sidecar.HarnessEvent, _ []string) bool {

@@ -103,6 +103,7 @@ func userBot4CliRunLine(t testing.TB, output string, runId sidecar.Id) string {
 // While the desk has it open the laptop may not continue it, nor afterwards on a model the laptop does not have. What
 // Dana erases there is gone from the desk too.
 func TestE2eUserBot4Terminal(t *testing.T) {
+	reportUserCase(t, "BOT-4", "hosted")
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
 	if binary == "" {
 		t.Skip("set " + nativePublicTlsBinaryEnv + " to the private fixture's ur binary")
@@ -151,8 +152,9 @@ func TestE2eUserBot4Terminal(t *testing.T) {
 		runId := agent.Run().Id()
 
 		laptop := enrollUserBot4Laptop(ctx, t, world, client, network, binary)
-		// ur prints the refusal and fails: the desk has the conversation open
-		awaitUserBot4CliRefusal(ctx, t, laptop, "run "+runId.String()+" is live: its agent is ", "harness", "continue", runId.String())
+		// ur prints the refusal and fails: the desk has the conversation open, and the refusal names it
+		awaitUserBot4CliRefusal(ctx, t, laptop, "run "+runId.String()+" is live: device:"+desk.Identity().SidecarId.String()+" holds it",
+			"harness", "continue", runId.String())
 		agent.Close()
 		userBot4CliActs(ctx, t, laptop, record, vaultId, runId, &userBot4CliRun{model: bot4DeskModel,
 			prompts: []string{bot4CliPrompt, bot4SecondPrompt}, kept: []string{bot4Phrase, bot4CliAnswer, bot4SecondAnswer}, hidden: []string{bot4CliAddress}})
@@ -173,13 +175,18 @@ func awaitUserBot4CliRefusal(ctx context.Context, t testing.TB, laptop *s5Native
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	answered := ""
 	if err := s5Wait(ctx, func() error {
 		output, err := laptop.run(ctx, args...)
 		if err == nil {
 			return errors.New("the command did what it must refuse")
 		}
 		if !strings.Contains(output, want) {
-			return fmt.Errorf("the command answered %q", strings.TrimSpace(output))
+			// a command the deadline cut short says nothing of what the others answered
+			if ctx.Err() == nil {
+				answered = strings.TrimSpace(output)
+			}
+			return fmt.Errorf("the command answered %q", answered)
 		}
 		return nil
 	}); err != nil {

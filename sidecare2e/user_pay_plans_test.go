@@ -58,6 +58,8 @@ const (
 	userPay6StoredBytes     = 1024 * 1024
 	userPay6FreeDevices     = 2
 	userPay6ProDevices      = 3
+	// Ana's two, and one of each other person on her team who has any.
+	userPay6TeamDevices = 7
 )
 
 // Sam crosses the live device and transfer limits after a signed Pro purchase
@@ -129,6 +131,7 @@ func runUserPay6Plans(ctx context.Context, world *computeLedgerStripeFixture, co
 	teamSettings := DefaultWorldTeamSettings()
 	teamSettings.Name = "ana-plan"
 	teamSettings.SidecarLimits["config_bases_per_min"] = 6000
+	teamSettings.SidecarLimits["sidecar_clients"] = userPay6TeamDevices
 	defer worldInstallTeamLimits(teamSettings.SidecarLimits)()
 	defer model.Testing_SetTeamPrices(model.Testing_TeamPrices{
 		BaseUsd: userPay6MonthlyCents / 100, SeatUsd: userPay6MonthlyCents / 100, IncludedSeats: userPay6IncludedSeats,
@@ -214,7 +217,7 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 	}
 	writer := userHomeDowngradeRepo(t, laptop, repoId)
 	reader := userHomeDowngradeRepo(t, phone, repoId)
-	requireUserPay6DeviceRefusal(ctx, t, sam, userPay6FreeDevices)
+	requireUserPay6DeviceRefusal(ctx, t, sam, userPay6FreeDevices, true)
 	provideUserPay6(ctx, t, world.World, phone)
 	// Each contract takes an eighth of what is left, down to the smallest contract, and the transfer is refused once less
 	// than that is left (§20.6). evs meters what it carried on the same allowance, a batch at a time.
@@ -244,7 +247,7 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 	if err != nil || len(devices) != 1 {
 		t.Fatalf("Pro did not admit a third device (%v)", err)
 	}
-	requireUserPay6DeviceRefusal(ctx, t, sam, userPay6ProDevices)
+	requireUserPay6DeviceRefusal(ctx, t, sam, userPay6ProDevices, true)
 	if byteCount := requestUserPay6Contract(ctx, t, world.World, laptop, phone); byteCount != controller.MaxContractTransferByteCount {
 		t.Fatalf("Pro granted a contract of %d bytes, want %d", byteCount, controller.MaxContractTransferByteCount)
 	}
@@ -557,15 +560,20 @@ func requireUserPay6Limits(ctx context.Context, t testing.TB, world *World, devi
 	}
 }
 
-// A higher configured tier can lift both the Community and Pro device caps.
-func requireUserPay6DeviceRefusal(ctx context.Context, t testing.TB, network *WorldNetwork, limit int64) {
+// Requires that one more device of the network's owner is refused at the plan's limit. A higher plan lifts Community's
+// and Pro's, which upgrade says, and answers 402. None lifts Team's, which answers 429 (§20.7).
+func requireUserPay6DeviceRefusal(ctx context.Context, t testing.TB, network *WorldNetwork, limit int64, upgrade bool) {
 	t.Helper()
+	wantStatus := http.StatusTooManyRequests
+	if upgrade {
+		wantStatus = http.StatusPaymentRequired
+	}
 	added, err := network.AddSidecars(ctx, 1, nil)
 	var refusal *sidecar.SidecarApiError
-	if len(added) != 0 || !errors.As(err, &refusal) || refusal.Status != http.StatusPaymentRequired || refusal.QuotaRefusal == nil {
-		t.Fatalf("enrollment at the %d-device cap did not return an upgradeable quota refusal (added %d, %v)", limit, len(added), err)
+	if len(added) != 0 || !errors.As(err, &refusal) || refusal.Status != wantStatus || refusal.QuotaRefusal == nil {
+		t.Fatalf("enrollment at the %d-device cap was not refused with HTTP %d and the quota (added %d, %v)", limit, wantStatus, len(added), err)
 	}
-	want := sidecar.QuotaRefusal{LimitKey: "sidecar_clients", Limit: limit, Used: limit, Upgrade: true}
+	want := sidecar.QuotaRefusal{LimitKey: "sidecar_clients", Limit: limit, Used: limit, Upgrade: upgrade}
 	if *refusal.QuotaRefusal != want || refusal.RetryAfterMs != 0 {
 		t.Fatalf("enrollment quota was %+v with retry %d ms, want %+v", *refusal.QuotaRefusal, refusal.RetryAfterMs, want)
 	}
@@ -703,6 +711,8 @@ func checkUserPay6TeamSeats(ctx context.Context, t testing.TB, team *WorldTeam) 
 	if last == nil {
 		t.Fatal("the fifth active membership is missing")
 	}
+	// a phone and a laptop of one person are two of the plan's devices and one of its seats
+	requireUserPay6DeviceRefusal(ctx, t, team.WorldNetwork, userPay6TeamDevices, false)
 	if _, err := team.RemoveMember(ctx, team.Owner, ana, last); err != nil {
 		t.Fatal(err)
 	}
@@ -808,29 +818,49 @@ func requireUserPay6SeatMeter(ctx context.Context, t testing.TB, networkId serve
 // FakeStripe's one-time Checkout does not serve. The webhook goes through
 // the public verifier and the API's normal Team subscription writer.
 func payUserPay6TeamInvoice(ctx context.Context, world *computeLedgerStripeFixture, networkId server.Id, root string) {
+	world.t.Helper()
+	payUserPay6TeamInvoiceFrom(ctx, world, networkId, func() (*controller.TeamCheckoutResult, error) {
+		status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/network/team-checkout", root, &controller.TeamCheckoutArgs{})
+		result := &controller.TeamCheckoutResult{}
+		if err != nil {
+			return nil, err
+		}
+		if status != http.StatusOK {
+			return nil, fmt.Errorf("the Checkout route answered HTTP %d", status)
+		}
+		return result, json.Unmarshal(body, result)
+	})
+}
+
+// The same first invoice, for the Checkout that checkout starts.
+func payUserPay6TeamInvoiceFrom(ctx context.Context, world *computeLedgerStripeFixture, networkId server.Id,
+	checkout func() (*controller.TeamCheckoutResult, error),
+) {
 	t := world.t
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
-	checkout := make(chan url.Values, 1)
+	forms := make(chan url.Values, 1)
 	invoices := make(chan map[string]any, 1)
-	private := startUserPay6TeamStripe(world, networkId, checkout, invoices)
+	private := startUserPay6TeamStripe(world, networkId, forms, invoices)
 	defer private.Close()
 	defer installUserPay6Stripe(t, private)()
 	started := server.NowUtc().Truncate(time.Second)
-	status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/network/team-checkout", root, &controller.TeamCheckoutArgs{})
-	result := &controller.TeamCheckoutResult{}
-	if err != nil || status != http.StatusOK || json.Unmarshal(body, result) != nil || result.Error != nil || result.UiMode != "hosted" ||
+	result, err := checkout()
+	if err != nil {
+		t.Fatalf("start the hosted Team Checkout: %v", err)
+	}
+	if result.Error != nil || result.UiMode != "hosted" ||
 		result.SessionId != userPay6StripeSession || result.CheckoutUrl != "https://checkout.stripe.example/c/"+userPay6StripeSession {
 		code := ""
 		if result.Error != nil {
 			code = result.Error.Code
 		}
-		t.Fatalf("start the hosted Team Checkout (HTTP %d, code %q, %v)", status, code, err)
+		t.Fatalf("start the hosted Team Checkout (code %q)", code)
 	}
 	var form url.Values
 	select {
-	case form = <-checkout:
+	case form = <-forms:
 	case <-ctx.Done():
 		t.Fatalf("read the Stripe Checkout request (%v)", ctx.Err())
 	}

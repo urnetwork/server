@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"net/http"
 	"reflect"
@@ -64,17 +65,28 @@ func tierStoresPlans() []tierStoresPlan {
 }
 
 // The release's subscriptions: URnetwork Pro by the month and the year, then
-// the compute plans above it in the same group.
-func tierStoresRelease() []*computetest.FakeStoreProduct {
+// each compute product the server's settings sell, at the id, the level of
+// Pro's group and the American price they give it. Only the price points of the
+// other storefronts are the stores' own.
+func tierStoresRelease(world *tierDesk) []*computetest.FakeStoreProduct {
+	t := world.t
+	t.Helper()
 	products := []*computetest.FakeStoreProduct{
 		{ProductId: tierStoresProMonthly, SubscriptionGroupId: tierStoresProGroup, PeriodMonths: 1,
 			Prices: map[string]int64{"USA": 4_990, "DEU": 4_990, "JPN": 800_000}},
 		{ProductId: tierStoresProYearly, SubscriptionGroupId: tierStoresProGroup, PeriodMonths: 12,
 			Prices: map[string]int64{"USA": 39_990, "DEU": 39_990, "JPN": 6_000_000}},
 	}
-	for index, plan := range tierStoresPlans() {
+	plans := tierStoresPlans()
+	for _, sold := range sidecar.ComputeStoreProducts(computeledger.ComputeTierProductSettings(world.settings)) {
+		index := slices.IndexFunc(plans, func(plan tierStoresPlan) bool { return plan.tier == sold.Tier.String() })
+		if index < 0 || !sold.Monthly || !sold.IncludesPro {
+			t.Fatalf("the release sells %+v, which is no plan of the price list", sold)
+		}
+		prices := maps.Clone(plans[index].prices)
+		prices["USA"] = sold.PriceNanoUsd / (computeLedgerCredit / 1000)
 		products = append(products, &computetest.FakeStoreProduct{
-			ProductId: plan.productId, SubscriptionGroupId: tierStoresProGroup, GroupLevel: index + 1, PeriodMonths: 1, Prices: plan.prices,
+			ProductId: sold.ProductId, SubscriptionGroupId: tierStoresProGroup, GroupLevel: sold.GroupLevel, PeriodMonths: 1, Prices: prices,
 		})
 	}
 	return products
@@ -341,7 +353,11 @@ func TestE2eUserTier7(t *testing.T) {
 		t := world.t
 		began := world.clock.Now()
 		plans := tierStoresPlans()
-		stores := openTierStores(world, "release", tierStoresRelease())
+		release := tierStoresRelease(world)
+		if len(release) != 2+len(plans) {
+			t.Fatalf("the release sells %d compute products, want %d", len(release)-2, len(plans))
+		}
+		stores := openTierStores(world, "release", release)
 		sold := []string{tierStoresProMonthly, tierStoresProYearly}
 		for _, plan := range plans {
 			sold = append(sold, plan.productId)
@@ -422,9 +438,6 @@ func TestE2eUserTier7(t *testing.T) {
 					}
 				}
 			}
-			if us, here := plans[0].prices["USA"], sheet.Plans[2].MonthNanoUsd/(computeLedgerCredit/1000); us != here {
-				t.Fatalf("Compute Mini is %d thousandths of a dollar on the sheet and %d in the American store", here, us)
-			}
 		}
 		// The client's packs agree: the stores sell the plans alone, and Stripe
 		// the plans and one-time credits.
@@ -436,6 +449,10 @@ func TestE2eUserTier7(t *testing.T) {
 			monthly := []string{}
 			for _, pack := range packs {
 				if pack.Monthly {
+					index := len(monthly)
+					if len(plans) <= index || pack.ProductId != plans[index].productId || pack.PriceNanoUsd != plans[index].cents*computeLedgerCredit/100 || !pack.IncludesPro {
+						t.Fatalf("%s sells %+v, want the plans %+v", market, pack, plans)
+					}
 					monthly = append(monthly, pack.Tier.String())
 				} else if market != sidecar.ComputeMarketStripe || pack.ProductId != "" {
 					t.Fatalf("%s sells credits as a product: %+v", market, pack)
@@ -655,6 +672,7 @@ func TestE2eUserTier7(t *testing.T) {
 		if sheet := readSheet("Lena's laptop", desk.compute.Tiers); sheet.NetworkPlan != "community" || sheet.Period != nil {
 			t.Fatalf("products no release lists gave Lena %q, %+v", sheet.NetworkPlan, sheet.Period)
 		}
+		checkUserPayPrivacy(t, world.World, nil)
 	})
 }
 

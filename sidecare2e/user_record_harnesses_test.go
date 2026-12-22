@@ -1,1278 +1,1009 @@
-//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
-// REC-6's hosted recording journey uses the shipped Claude and Codex adapters.
-// The four absent adapters have separate native scripted reference runs.
+// REC-6: every harness on Dana's laptop set up, recorded, asked and taken down the same way. The laptop, its terminal and
+// the phone's reading of a run are user_inst_laptop_test.go's; the six recorded harnesses are
+// user_record_harness_session_test.go's. The laptop's `ur` is stamped as a release that offers all six, since agy, gemini
+// and copilot wait for a live conformance run in this tree's (QD-1589).
+//
+// A skill is a plain file outside the config seal, so an edited one alone taints nothing (QD-1643); a changed entry, hook
+// or ask rule does.
+
 package sidecare2e
 
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
-	"maps"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/urnetwork/sdk"
-	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
-	"github.com/urnetwork/sidecar/protocol"
-	"github.com/urnetwork/sidecar/protocol/bridge"
-	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
-	"google.golang.org/protobuf/proto"
 )
 
-const (
-	userRecordHarnessesConfigPath = "AGENTS.md"
-	userRecordHarnessProcessEnv   = "UR_REC6_HARNESS_PROCESS_FIXTURE"
-	userRecordNativeCallCount     = 2
-	userRec6OrdinaryTimeout       = 5 * time.Minute
-	userRec6EvsReadTimeout        = 20 * time.Second
-)
+type rec6Settings struct {
+	// The whole case: six harnesses, each in several sessions.
+	CaseTimeout time.Duration
+	// How long an approved listen lasts, and how often a session asks whether it was approved.
+	ListenDuration   time.Duration
+	ApprovalInterval time.Duration
+	// The release the laptop's `ur` is, and the one it is updated to.
+	Release string
+	Update  string
+}
 
-// Dana repairs the installed integrations and the phone reconstructs the native reference calls.
-func TestE2eUserRec6(t *testing.T) {
-	stock := readUserRec6Schedule(t)
-	if stock != nil {
-		t.Cleanup(func() { stock.report(t) })
+func defaultRec6Settings() *rec6Settings {
+	return &rec6Settings{CaseTimeout: 9 * time.Minute, ListenDuration: 20 * time.Minute, ApprovalInterval: time.Second, Release: "0.4.2-1", Update: "0.4.3-1"}
+}
+
+// Dana's laptop and phone, and the policy a listen needs her approval under.
+type rec6World struct {
+	*inst1World
+	settings *rec6Settings
+	harness  []*rec6Harness
+	// Her at the phone.
+	dana *casePerson
+	// The names of the skills this release sets up.
+	skills []string
+	// Where the laptop's configuration is once its policy is in force.
+	config uint64
+}
+
+// Dana's harnesses, each installed its usual way with settings of her own.
+func rec6Installed() []*computetest.FakeHomeHarness {
+	return []*computetest.FakeHomeHarness{
+		{Name: "claude", Form: computetest.FakeHomeNative, Version: "2.1.40", Configured: true},
+		{Name: "codex", Form: computetest.FakeHomeNpm, Version: "0.150.0", Configured: true},
+		{Name: "grok", Form: computetest.FakeHomeNative, Configured: true},
+		{Name: "agy", Form: computetest.FakeHomeNative, Version: "1.1.16", Configured: true},
+		{Name: "gemini", Form: computetest.FakeHomeNpm, Version: "0.31.0", Configured: true},
+		{Name: "copilot", Form: computetest.FakeHomeNpm, Version: "1.4.2", Configured: true},
 	}
-	testUserRecordHarnessJourney(t, true, stock)
 }
 
-// Dana installs both shipped vendor adapters at each scope and verifies their signed approvals.
-func TestE2eUserRec6HostedHarnesses(t *testing.T) {
-	testUserRecordHarnessJourney(t, false, nil)
+// A case on REC-6's laptop: which it is, its times, the harnesses its sessions run and the policy they ask under.
+type rec6Case struct {
+	Id        string
+	Variant   string
+	Settings  *rec6Settings
+	Harnesses []*rec6Harness
+	Policy    func(t testing.TB, harnesses []*rec6Harness) []byte
 }
 
-// Runs the ordinary recorded sessions and optionally checks installation recovery and exact native replay.
-func testUserRecordHarnessJourney(t *testing.T, verifyRecovery bool, stock *userRec6StockRun) {
+func runRec6(t *testing.T, installed []*computetest.FakeHomeHarness, run func(ctx context.Context, t testing.TB, world *rec6World)) {
 	t.Helper()
-	requireUserSdkFixture(t)
-	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Skip("requires stock git")
-	}
-	executable := os.Getenv("UR_START3_CLI")
-	if executable == "" {
-		executable = buildUserGatewayUr(t)
-	}
-	if !filepath.IsAbs(executable) {
-		t.Fatal("the fixture CLI must have an absolute path")
-	}
-	executable, err = filepath.EvalSymlinks(executable)
-	if err != nil || filepath.Base(executable) != "ur" {
-		t.Fatalf("locate the actual ur used by the installer: %v", err)
-	}
-	testDeadline, _ := t.Deadline()
-	e2eTestEnv().Run(t, func(t testing.TB) {
-		engine, err := computetest.NewScriptedModel(nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sidecar.UseInferReleaseManifestForTest(t, engine.Manifest())
-		world, space := newUserSdkWorld(t)
-		cleanupReserve := world.Settings().StopTimeout
-		timing := newUserRec6Timing(world.caseDeadline, testDeadline, cleanupReserve)
-		defer func() {
-			start := time.Now()
-			world.Close()
-			closedAt := time.Now()
-			if closedAt.After(timing.caseDeadline) {
-				t.Error("the REC-6 world finished cleanup after the case deadline")
-			}
-			t.Logf("REC-6 private world cleanup completed in %d ms", closedAt.Sub(start).Milliseconds())
-		}()
-		defer space.Close()
-		lifetime, cancelLifetime := context.WithDeadline(t.Context(), timing.caseDeadline)
-		defer cancelLifetime()
-		if stock != nil {
-			world.T3().Net().Faults().SetOnFire(func(*sidecartest.FaultPlan) {
-				stock.storeFaults.Add(1)
-			})
-		}
-		ctx, finishOrdinary := timing.beginOrdinary(lifetime)
-		defer func() { finishOrdinary() }()
-		pauseOrdinary := func() (context.Context, func()) {
-			if err := ctx.Err(); err != nil {
-				t.Fatalf("the recorded run exhausted its ordinary budget before the scheduled outage: %v", err)
-			}
-			finishOrdinary()
-			outage, cancel := context.WithDeadline(lifetime, timing.workUntil)
-			return outage, func() {
-				cancel()
-				ctx, finishOrdinary = timing.beginOrdinary(lifetime)
-			}
-		}
-		network := userStoreNetwork(ctx, t, world, 1)
-		laptop := network.Owner()
-		if _, err := world.SaveAclPolicy(ctx, network, laptop, `{"evidenceDefault":["device"],"grants":[]}`); err != nil {
-			t.Fatalf("set Dana's device approval policy: %v", err)
-		}
-		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
-		defer phone.close(t)
-		userFindAdmitPhone(ctx, t, laptop, phone.app)
-		boundRepo := userStoreCreateRepo(ctx, t, network, phone.app.GetEvs(), "recording-notes")
-		repoId, err := sidecar.ParseId(boundRepo.String())
-		if err != nil {
-			t.Fatal(err)
-		}
-		vaultId, err := createWorldMemberVault(ctx, network)
-		if err != nil {
-			t.Fatal(err)
-		}
-		awaitWorldRepoKeys(t, ctx, world, network, repoId, vaultId)
-		if _, err := phone.app.Core().ConfigFollower().Client().WaitFor(ctx, laptop.Follower().Client().Pin().GetVersion()); err != nil {
-			t.Fatalf("verify Dana's shared repo and vault on the phone: %v", err)
-		}
-		core := laptop.Sidecar()
-		laptopId := core.Identity().SidecarId
-		evs, err := laptop.EvsClient()
-		if err != nil {
-			t.Fatal(err)
-		}
-		writer, err := core.Record()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := writer.BindMemberReplica(laptop.Follower().Client(), evs); err != nil {
-			t.Fatal(err)
-		}
-		if err := writer.PrepareDirectWrites(ctx); err != nil {
-			t.Fatal(err)
-		}
-		phoneRecord, err := phone.app.Core().Record()
-		if err != nil {
-			t.Fatal(err)
-		}
-		checkRecordedTool := func(checkpoint string, entry *sidecar.RecordReadEntry) {
-			if stock != nil && stock.checkpoint == checkpoint {
-				stock.checkTool(ctx, t, world, phone.app.Core().EvsClient(), vaultId, laptopId, entry, pauseOrdinary)
-			}
-		}
-		gate, err := world.InstallApprovalGate(ctx, laptop)
-		if err != nil {
-			t.Fatal(err)
-		}
-		const referencePath = "rehearsal.txt"
-		const referenceText = "Rehearsal starts at noon.\n"
-		if _, err := evs.Repo(repoId).Write(ctx, &sidecar.EvsWriteArgs{Path: referencePath, Content: strings.NewReader(referenceText), Size: int64(len(referenceText))}); err != nil {
-			t.Fatalf("seed the approved reference file: %v", err)
-		}
-		contents := "# Rehearsal notes\n"
-		if _, err := evs.Repo(repoId).Write(ctx, &sidecar.EvsWriteArgs{Path: userRecordHarnessesConfigPath, Content: strings.NewReader(contents), Size: int64(len(contents))}); err != nil {
-			t.Fatalf("seed Dana's approved instruction file: %v", err)
-		}
-
-		var installed []*userRecordHarnessInstall
-		for _, adapter := range []string{"claude", "codex"} {
-			for _, project := range []bool{false, true} {
-				fixture := installUserRecordHarness(ctx, lifetime, t, executable, git, laptop, adapter, project)
-				installed = append(installed, fixture)
-				const prompt = "Update the shared rehearsal instructions."
-				run := fixture.open(ctx, t, "clean", prompt, verifyRecovery)
-				defer run.end()
-				written := fixture.approve(ctx, t, phone.app, phoneRecord, writer, gate, boundRepo, repoId, run, contents, laptopId)
-				contents = fixture.contents()
-				run.end()
-				observedTool := checkUserRecordHarnessEntries(ctx, t, writer, phoneRecord, vaultId, laptopId, run.file.RunId,
-					adapter, "ur/evs_write", prompt, false, &written)
-				t.Logf("%s: verified scoped install, SDK approval and signed hosted record", fixture.label)
-				checkRecordedTool(fixture.label+"-approved", observedTool)
-			}
-		}
-
-		// The native reference uses ordinary tools after the missing vendor
-		// adapter is explicitly refused. Each scripted run has its own identity.
-		for _, binary := range []string{"grok", "agy", "gemini", "copilot"} {
-			verifyUserRecordHarnessMissing(ctx, t, executable, binary)
-			verifyUserRecordHarnessNative(ctx, t, core, engine, writer, phoneRecord, vaultId, repoId, binary, referencePath, referenceText, verifyRecovery)
-		}
-		for _, fixture := range installed {
-			const prompt = "Check the installed rehearsal skill."
-			original, err := os.ReadFile(fixture.skillPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			changed := append(slices.Clone(original), []byte("\nAn isolated fixture changed this skill.\n")...)
-			if err := os.WriteFile(fixture.skillPath, changed, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			drift := fixture.open(ctx, t, "drift", prompt, verifyRecovery)
-			defer drift.end()
-			if !drift.file.Tainted || !slices.Contains(drift.file.TaintReasons, sidecar.RunTaintConfigChanged) {
-				t.Fatalf("%s: the changed installed skill did not taint the next run: %v", fixture.label, drift.file.TaintReasons)
-			}
-			if verifyRecovery && slices.Contains(drift.file.TaintReasons, sidecar.RunTaintInherited) {
-				t.Fatalf("%s: the drift fixture inherited taint from a different session: %v", fixture.label, drift.file.TaintReasons)
-			}
-			if !verifyRecovery {
-				if err := os.WriteFile(fixture.skillPath, original, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			drift.end()
-			checkUserRecordHarnessEntries(ctx, t, writer, phoneRecord, vaultId, laptopId, drift.file.RunId, fixture.adapter, "", prompt, true, nil)
-			if verifyRecovery {
-				fixture.repairSkill(ctx, t, original)
-				const recoveredPrompt = "Update the rehearsal instructions after repairing this harness installation."
-				recovered := fixture.open(ctx, t, "repaired", recoveredPrompt, true)
-				defer recovered.end()
-				if recovered.file.RunId == drift.file.RunId || recovered.file.ProcessId == drift.file.ProcessId &&
-					recovered.file.ProcessStartMillis == drift.file.ProcessStartMillis {
-					t.Fatalf("%s: the repaired session reused the run or harness process with recorded drift", fixture.label)
-				}
-				written := fixture.approve(ctx, t, phone.app, phoneRecord, writer, gate, boundRepo, repoId, recovered, contents, laptopId)
-				contents = fixture.contents()
-				recovered.end()
-				observedTool := checkUserRecordHarnessEntries(ctx, t, writer, phoneRecord, vaultId, laptopId, recovered.file.RunId,
-					fixture.adapter, "ur/evs_write", recoveredPrompt, false, &written)
-				old, err := fixture.harness.runs.Get(drift.file.RunId)
-				if err != nil {
-					t.Fatalf("%s: read the original drifted run after repair: %v", fixture.label, err)
-				}
-				if !old.Tainted || !slices.Contains(old.TaintReasons, sidecar.RunTaintConfigChanged) ||
-					old.ProcessId != drift.file.ProcessId || old.ProcessStartMillis != drift.file.ProcessStartMillis {
-					t.Fatalf("%s: repairing the installation lost the original run's config taint: %v", fixture.label, old.TaintReasons)
-				}
-				t.Logf("%s: the installer restored the sealed config and a distinct clean process completed a signed phone-approved edit", fixture.label)
-				checkRecordedTool(fixture.label+"-repaired", observedTool)
-			}
-			fixture.checkUninstall(ctx, t)
-		}
-		finishedAt := time.Now()
-		deadline, _ := ctx.Deadline()
-		if err := ctx.Err(); err != nil || !finishedAt.Before(deadline) {
-			t.Fatalf("REC-6 ran past its ordinary work budget or cleanup cutoff: %v", err)
-		}
-		t.Logf("REC-6 finished ordinary work with %d ms left before the case deadline and reserved %d ms for cleanup",
-			timing.caseDeadline.Sub(finishedAt).Milliseconds(), cleanupReserve.Milliseconds())
-		if stock != nil {
-			stock.completed = true
-		}
-	})
+	runRec6Case(t, &rec6Case{Id: "REC-6", Variant: "recorded", Settings: defaultRec6Settings(), Harnesses: rec6Harnesses(), Policy: rec6Policy}, installed, run)
 }
 
-// Bounds ordinary work separately from the fixture's scheduled EVS interruption.
-type userRec6Timing struct {
-	caseDeadline      time.Time
-	workUntil         time.Time
-	ordinaryRemaining time.Duration
-}
-
-// Uses the earlier existing deadline and reserves a world stop window for cleanup.
-func newUserRec6Timing(worldDeadline, testDeadline time.Time, cleanupReserve time.Duration) userRec6Timing {
-	caseDeadline := worldDeadline
-	if !testDeadline.IsZero() && testDeadline.Before(caseDeadline) {
-		caseDeadline = testDeadline
-	}
-	return userRec6Timing{
-		caseDeadline:      caseDeadline,
-		workUntil:         caseDeadline.Add(-cleanupReserve),
-		ordinaryRemaining: userRec6OrdinaryTimeout,
-	}
-}
-
-// A new ordinary phase receives only the time the earlier phases left.
-func (self *userRec6Timing) ordinaryDeadline(now time.Time) time.Time {
-	deadline := now.Add(self.ordinaryRemaining)
-	if self.workUntil.Before(deadline) {
-		return self.workUntil
-	}
-	return deadline
-}
-
-// Charges the elapsed ordinary phase before entering the outage or cleanup.
-func (self *userRec6Timing) finishOrdinary(startedAt, finishedAt time.Time) {
-	elapsed := max(0, finishedAt.Sub(startedAt))
-	self.ordinaryRemaining = max(0, self.ordinaryRemaining-elapsed)
-}
-
-// Gives commands an ordinary phase context while daemons hold their case context.
-func (self *userRec6Timing) beginOrdinary(lifetime context.Context) (context.Context, func()) {
-	startedAt := time.Now()
-	ctx, cancel := context.WithDeadline(lifetime, self.ordinaryDeadline(startedAt))
-	return ctx, sync.OnceFunc(func() {
-		cancel()
-		self.finishOrdinary(startedAt, time.Now())
-	})
-}
-
-// Reserves an operation's whole wait when the world helper has no caller context.
-func userRec6WaitFits(now, deadline time.Time, bound time.Duration) bool {
-	return !now.Add(bound).After(deadline)
-}
-
-// Replays the slow phase's scheduling arithmetic with fixed times and no services.
-func TestUserRec6TimingReservesCleanupAcrossEvsStop(t *testing.T) {
-	start := time.Unix(100, 0)
-	// World starts after the Go test clock, and ordinary work starts after world creation.
-	testDeadline := start.Add(10 * time.Minute)
-	worldDeadline := testDeadline.Add(time.Second)
-	ordinaryStart := start.Add(4 * time.Second)
-	hosts := defaultE2eHostsSettings()
-	cleanupReserve := DefaultWorldSettings().StopTimeout
-	timing := newUserRec6Timing(worldDeadline, testDeadline, cleanupReserve)
-	if !timing.caseDeadline.Equal(testDeadline) || timing.caseDeadline.Sub(timing.workUntil) != cleanupReserve {
-		t.Fatal("REC-6 did not preserve the earlier stock deadline and the configured cleanup reserve")
-	}
-	// In V3 seed 208, the old deadline fell after the outage but before the second repair finished.
-	oldDeadline := ordinaryStart.Add(userRec6OrdinaryTimeout)
-	cut := start.Add(226 * time.Second)
-	resumed := start.Add(291 * time.Second)
-	timing.finishOrdinary(ordinaryStart, cut)
-	if !timing.ordinaryDeadline(resumed).Equal(oldDeadline.Add(resumed.Sub(cut))) {
-		t.Fatal("the EVS outage consumed the remaining ordinary work or reset that budget")
-	}
-	if !userRec6WaitFits(cut, timing.workUntil, cleanupReserve) ||
-		!userRec6WaitFits(cut.Add(cleanupReserve), timing.workUntil, hosts.StatusTimeout) ||
-		userRec6WaitFits(timing.workUntil.Add(-hosts.StatusTimeout).Add(time.Nanosecond), timing.workUntil, hosts.StatusTimeout) {
-		t.Fatal("an EVS stop or readiness wait crossed the cleanup cutoff")
-	}
-	nearCleanup := timing.workUntil.Add(-time.Second)
-	if !timing.ordinaryDeadline(nearCleanup).Equal(timing.workUntil) {
-		t.Fatal("resumed ordinary work could use the cleanup reserve")
-	}
-	earlierWorld := newUserRec6Timing(testDeadline, worldDeadline, cleanupReserve)
-	if !earlierWorld.caseDeadline.Equal(testDeadline) {
-		t.Fatal("REC-6 ignored an earlier World deadline")
-	}
-}
-
-// Tracks the scheduled read through one extra EVS outage in each full phase.
-type userRec6StockRun struct {
-	seed        string
-	checkpoint  string
-	cuts        int
-	storeFaults atomic.Int64
-	completed   bool
-}
-
-// Uses the stock recorded leg and keeps direct fixture execution available.
-func readUserRec6Schedule(t testing.TB) *userRec6StockRun {
+func runRec6Case(t *testing.T, about *rec6Case, installed []*computetest.FakeHomeHarness, run func(ctx context.Context, t testing.TB, world *rec6World)) {
 	t.Helper()
-	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
-	variant, variantSet := os.LookupEnv("SIDECAR_E2E_VARIANT")
-	chaos, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
-	if !legSet && !variantSet && !chaosSet {
-		return nil
-	}
-	seedText := os.Getenv(worldBurstSeedEnv)
-	seed, err := strconv.ParseUint(seedText, 10, 64)
-	if leg != "stack" || variant != "recorded" || (chaos != "0" && chaos != "1") ||
-		err != nil || strconv.FormatUint(seed, 10) != seedText {
-		t.Fatal("REC-6 requires the recorded stack variant, a canonical decimal seed and an explicit chaos mode")
-	}
-	stock := &userRec6StockRun{seed: seedText}
-	if chaos == "1" {
-		checkpoints := [...]string{"codex-project-approved", "codex-project-repaired", "claude-user-approved"}
-		stock.checkpoint = checkpoints[seed%uint64(len(checkpoints))]
-	}
-	return stock
-}
-
-// Reports only a completed ordinary journey with its verified outage count.
-func (self *userRec6StockRun) report(t testing.TB) {
-	t.Helper()
-	if t.Failed() || t.Skipped() {
-		return
-	}
-	chaos := self.checkpoint != ""
-	wantCuts := 0
-	if chaos {
-		wantCuts = 1
-	}
-	if storeFaults := self.storeFaults.Load(); !self.completed || self.cuts != wantCuts || storeFaults != 0 {
-		t.Fatalf("REC-6 completed=%t, verified %d EVS outages (want %d), and observed %d store fault plans",
-			self.completed, self.cuts, wantCuts, storeFaults)
-	}
-	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":"REC-6","leg":"stack","variant":"recorded","seed":%q,"chaos":%t,"faults":%d}`,
-		self.seed, chaos, self.cuts)
-}
-
-// Reads the phone's verified written result from the same signed EVS version around a fixture outage.
-func (self *userRec6StockRun) checkTool(ctx context.Context, t testing.TB, world *World, client *sidecar.EvsClient,
-	vaultId, writerId sidecar.Id, entry *sidecar.RecordReadEntry, pauseOrdinary func() (context.Context, func())) {
-	t.Helper()
-	if client == nil || entry == nil || len(entry.Copies) != 1 {
-		t.Fatal("the enrolled phone did not verify a signed tool output matching the approved push and version")
-	}
-	source := entry.Copies[0]
-	if source == nil || source.Path == "" || source.Version == 0 || source.StreamSidecarId != writerId {
-		t.Fatal("the phone has no verified EVS stream, path and commit for the selected tool record")
-	}
-	var signed bridge.Signed
-	if err := proto.Unmarshal(entry.SignedBytes, &signed); err != nil || len(signed.GetSignature()) == 0 {
-		t.Fatalf("open the tool record's verified signed header: %v", err)
-	}
-	repo := client.Repo(vaultId)
-	args := &sidecar.EvsReadArgs{RefName: sidecar.RecordStreamRefName(writerId), Path: source.Path, Fresh: true}
-	var originalBytes bytes.Buffer
-	baseline, err := repo.ReadHead(ctx, args, &originalBytes)
-	if err != nil || baseline == nil || baseline.Path != source.Path || baseline.Version == 0 ||
-		baseline.CommitVersion != source.Version || baseline.RefId == (sidecar.Id{}) ||
-		baseline.PushId == (sidecar.Id{}) || baseline.SignerSidecarId != writerId {
-		t.Fatalf("read the original signed EVS file for the tool record: %v", err)
-	}
-	var original protocol.RecordEntry
-	if err := proto.Unmarshal(originalBytes.Bytes(), &original); err != nil || !proto.Equal(original.GetHeader(), &signed) ||
-		sidecar.RecordLeafHash(original.GetHeader().GetBody()) != entry.Leaf {
-		t.Fatalf("the EVS file did not match the verified tool record's signature and leaf: %v", err)
-	}
-	outage, resume := pauseOrdinary()
-	defer resume()
-	cleanupCutoff, _ := outage.Deadline()
-	checkWait := func(operation string, bound time.Duration) {
-		t.Helper()
-		if err := outage.Err(); err != nil || !userRec6WaitFits(time.Now(), cleanupCutoff, bound) {
-			t.Fatalf("the fixture cannot wait for EVS to %s before its cleanup cutoff: %v", operation, err)
-		}
-	}
-	args.Version = baseline.Version
-	readVersion := func() (*sidecar.EvsFileInfo, []byte, error) {
-		window, cancel := context.WithTimeout(outage, userRec6EvsReadTimeout)
+	settings := about.Settings
+	binary := rec6ReleaseUr(t, settings.Release)
+	qualification := newUserVariantRun(t, about.Id, about.Variant)
+	closing := newCaseClose(t, about.Id, nil)
+	e2eTestEnv().Run(t, func(outer testing.TB) {
+		t := &inst1Scope{TB: outer}
+		defer t.close()
+		world := &rec6World{inst1World: newInst1World(t.Context(), t, qualification, closing, &computetest.FakeHomeArgs{Harnesses: installed}, binary),
+			settings: settings, harness: about.Harnesses, dana: newCasePerson(closing, "dana", nil)}
+		ctx, cancel := world.World.StepContext(t.Context(), settings.CaseTimeout)
 		defer cancel()
-		var contents bytes.Buffer
-		info, err := repo.ReadVersion(window, args, &contents)
-		return info, contents.Bytes(), err
-	}
-	evs := world.Block(WorldBlockEvs)
-	runs := evs.RunCount()
-	checkWait("stop", world.Settings().StopTimeout)
-	drainStarted := time.Now()
-	if err := world.Stop(WorldBlockEvs); err != nil {
-		t.Fatalf("stop the fixture's hosted EVS before the phone reads the tool record: %v", err)
-	}
-	t.Logf("REC-6 scheduled EVS drain completed in %d ms", time.Since(drainStarted).Milliseconds())
-	info, contents, err := readVersion()
-	refusal, ok := sidecar.EvsErrorOf(err)
-	if info != nil || len(contents) != 0 || !ok || refusal.Status != http.StatusServiceUnavailable || !refusal.RefusesNothing() {
-		t.Fatalf("the fresh tool record read did not return a retryable EVS 503 with zero bytes: %v", err)
-	}
-	if _, available := evs.Status(); available || evs.RunCount() != runs {
-		t.Fatal("EVS did not stay stopped through the enrolled phone's read")
-	}
-	checkWait("be ready again", world.HostsSettings().StatusTimeout)
-	if err := world.Start(WorldBlockEvs); err != nil {
-		t.Fatalf("restart the fixture's hosted EVS on its original stores: %v", err)
-	}
-	if evs.RunCount() != runs+1 {
-		t.Fatal("the fixture's hosted EVS did not restart exactly once")
-	}
-	info, contents, err = readVersion()
-	if err != nil || info == nil || info.Path != baseline.Path || info.RefId != baseline.RefId ||
-		info.Version != baseline.Version || info.CommitVersion != baseline.CommitVersion || info.PushId != baseline.PushId ||
-		info.SignerSidecarId != writerId || info.GitOid != baseline.GitOid || !bytes.Equal(contents, originalBytes.Bytes()) {
-		t.Fatalf("the fresh read after EVS recovered did not verify the original signed tool record: %v", err)
-	}
-	self.cuts++
-	t.Logf("REC-6 observed EVS 503 with zero bytes at %s and the phone recovered the original signed tool record after restart", self.checkpoint)
+		for _, skill := range sidecar.SkillSet(sidecar.DefaultSidecarSettings()) {
+			world.skills = append(world.skills, skill.Name)
+		}
+		slices.Sort(world.skills)
+		if slices.Contains(world.skills, sidecar.SupportSkillName) || !slices.Contains(world.skills, rec6EditedSkill) {
+			t.Fatalf("the release sets up the skills %v: support is off and %s is not", world.skills, rec6EditedSkill)
+		}
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, harness := range world.harness {
+			if err := os.Symlink(executable, filepath.Join(world.Laptop.programs, harness.program)); err != nil && !errors.Is(err, os.ErrExist) {
+				t.Fatal(err)
+			}
+		}
+		world.config = world.savePolicy(ctx, t, about.Policy(t, world.harness))
+		world.Laptop.AwaitConfig(ctx, t, world.config)
+		run(ctx, t, world)
+		world.Finish(ctx, t)
+	})
+	qualification.Complete()
 }
 
-// A real installation in a separate home and project, with its hook and relay argv.
-type userRecordHarnessInstall struct {
-	harness      *userRecordHarness
-	adapter      string
-	label        string
-	skillPath    string
-	installArgs  []string
-	configSha256 string
-}
-
-// The test's view of the installed command hook and the Claude ask rules.
-type userRecordHarnessHookConfig struct {
-	Hooks map[string][]struct {
-		Matcher string `json:"matcher"`
-		Hooks   []struct {
-			Command string `json:"command"`
-			Timeout int    `json:"timeout"`
-		} `json:"hooks"`
-	} `json:"hooks"`
-	Permissions struct {
-		Ask []string `json:"ask"`
-	} `json:"permissions"`
-}
-
-// Installs through the actual CLI and checks the planner's precise file footprint.
-func installUserRecordHarness(ctx, lifetime context.Context, t testing.TB, executable, git string, laptop *sidecart3.T3Device,
-	adapter string, project bool) *userRecordHarnessInstall {
+// The `ur` of a release that offers all six harnesses.
+func rec6ReleaseUr(t testing.TB, version string) string {
 	t.Helper()
-	scope := "user"
-	if project {
-		scope = "project"
+	names := []string{}
+	for _, harness := range rec6Harnesses() {
+		names = append(names, harness.name)
 	}
-	label := adapter + "-" + scope
-	directory := newUserRestoreWorktree(ctx, t, git, map[string]string{"personal.txt": "Dana's separate project notes.\n"})
-	harness := newUserRecordHarness(lifetime, t, executable, directory, git, laptop)
-	root := harness.cli.home
-	installArgs := &mcp.HarnessInstallArgs{
-		Harness: adapter, Agent: label, Instance: harness.cli.instance, Home: harness.cli.home, UrPath: executable,
-		StateDirectory: filepath.Join(filepath.Dir(harness.cli.home), "state", "ur", harness.cli.instance),
-		Ingest:         sidecar.DefaultSidecarSettings().Ingest,
+	return inst1ReleaseUr(t, "agy, gemini and copilot need the ur of a release that offers them", &computetest.FakeReleaseUrArgs{Version: version, Harnesses: names})
+}
+
+// The skill the case edits.
+const rec6EditedSkill = "sidecar-git"
+
+// The socket a harness's session asks to listen on.
+func (self *rec6Harness) socket() string {
+	return "rec6/" + self.name
+}
+
+// The starting policy with no standing listen, so each listen a session asks for waits for Dana.
+func rec6Policy(t testing.TB, harnesses []*rec6Harness) []byte {
+	t.Helper()
+	const everything, requests = `"dst": ["*"], "allow": ["*"] }`, `"requests": [`
+	implicit := string(sidecar.AclImplicitPolicySource())
+	if strings.Count(implicit, everything) != 1 || strings.Count(implicit, requests) != 1 {
+		t.Fatal("the starting policy has another shape")
 	}
-	installArgs.SetSkills(sidecar.DefaultSidecarSettings())
-	args := []string{"install", adapter, "--agent=" + label}
-	if project {
-		root = directory
-		installArgs.ProjectDirectory = directory
-		args = append(args, "--project")
+	names := []string{}
+	for _, harness := range harnesses {
+		names = append(names, strconv.Quote("sock:"+harness.socket()))
 	}
-	hookPath, relayPath, skillDirectory := userRecordHarnessPaths(adapter, root, project)
-	if err := os.MkdirAll(skillDirectory, 0o700); err != nil {
+	rule := `{ "src": ["autogroup:member"], "dst": [` + strings.Join(names, ", ") + `], "allow": ["listen"], "maxExpiry": "1h", "approver": ["autogroup:self"], "evidence": ["device"] },`
+	named := `"dst": ["*"], "allow": ["dial", "route", "read", "write", "admin", "deposit", "send"] }`
+	return []byte(strings.Replace(strings.Replace(implicit, everything, named, 1), requests, requests+"\n    "+rule, 1))
+}
+
+// One open session of a harness, as Dana has its window before her.
+type rec6Window struct {
+	t         testing.TB
+	harness   *rec6Harness
+	sessionId string
+	prompts   []string
+	calls     []string
+	// What it told once it was open.
+	opened *rec6Reply
+
+	command    *exec.Cmd
+	input      io.WriteCloser
+	replies    *json.Decoder
+	complaints *userParSyncBuffer
+	ended      bool
+}
+
+// Opens a harness in Dana's project.
+func (self *rec6World) Open(ctx context.Context, t testing.TB, harness *rec6Harness, start rec6Start) *rec6Window {
+	t.Helper()
+	start.SessionId = server.NewId().String()
+	text, err := json.Marshal(&start)
+	if err != nil {
 		t.Fatal(err)
 	}
-	const personal = "dana-personal-model"
-	if adapter == "claude" {
-		userRestoreWriteFile(t, filepath.Dir(hookPath), filepath.Base(hookPath), `{"model":"`+personal+`"}`+"\n")
-		userRestoreWriteFile(t, filepath.Dir(relayPath), filepath.Base(relayPath), `{"mcpServers":{"personal":{"type":"stdio","command":"/usr/bin/false"}}}`+"\n")
-	} else {
-		userRestoreWriteFile(t, filepath.Dir(relayPath), filepath.Base(relayPath), "model = \""+personal+"\"\n\n[mcp_servers.personal]\ncommand = \"/usr/bin/false\"\n")
+	windowCtx, cancel := context.WithCancel(ctx)
+	command := exec.CommandContext(windowCtx, filepath.Join(self.Laptop.programs, harness.program))
+	command.Env, command.Dir = append(slices.Clone(self.Laptop.env), rec6SessionEnv+"="+string(text)), self.Laptop.Project
+	window := &rec6Window{t: t, harness: harness, sessionId: start.SessionId, command: command, complaints: &userParSyncBuffer{}}
+	command.Stderr = window.complaints
+	output, err := command.StdoutPipe()
+	if err == nil {
+		window.input, err = command.StdinPipe()
 	}
-	before := snapshotUserRecordHarnessFiles(t, harness)
-	plan, err := mcp.PlanHarnessInstall(installArgs)
+	if err == nil {
+		err = command.Start()
+	}
 	if err != nil {
-		t.Fatalf("plan %s install: %v", label, err)
+		cancel()
+		t.Fatalf("open %s: %v", harness.name, err)
 	}
-	if !maps.Equal(before, snapshotUserRecordHarnessFiles(t, harness)) {
-		t.Fatalf("%s changed a file before the install was confirmed", label)
-	}
-	want := maps.Clone(before)
-	for _, file := range plan.Files {
-		want[file.Path] = userRecordHarnessFile{mode: file.Mode, bytes: string(file.After)}
-	}
-	// The project cwd selects the shipped --project plan.
-	cli := *harness.cli
-	cli.home = directory
-	cli.confirm(t, ctx, "write these changes", args...)
-	if !maps.Equal(want, snapshotUserRecordHarnessFiles(t, harness)) {
-		t.Fatalf("%s did not apply exactly the planned project and home edits", label)
-	}
-	if !strings.Contains(want[relayPath].bytes, "/usr/bin/false") || adapter == "claude" &&
-		!strings.Contains(want[hookPath].bytes, personal) || adapter == "codex" && !strings.Contains(want[relayPath].bytes, personal) {
-		t.Fatalf("%s discarded Dana's existing settings", label)
-	}
-	seals, unreadable, err := mcp.ReadHarnessSeals(installArgs.StateDirectory, installArgs.Ingest.HarnessConfigByteCount)
-	if err != nil || unreadable != 0 || len(seals) != 1 {
-		t.Fatalf("%s did not leave a single readable config seal: %v", label, err)
-	}
-	cmd := cli.command(ctx, executable, args...)
-	output, err := runUserCliWithoutTty(cmd)
-	if err != nil || !bytes.Contains(output, []byte("nothing to change")) || !maps.Equal(want, snapshotUserRecordHarnessFiles(t, harness)) {
-		t.Fatalf("%s did not preserve its config on reinstallation: %v", label, err)
-	}
-
-	var hooks userRecordHarnessHookConfig
-	if err := json.Unmarshal([]byte(want[hookPath].bytes), &hooks); err != nil {
-		t.Fatalf("decode the installed %s hooks: %v", label, err)
-	}
-	argv := []string{"mcp", "--harness", adapter, "--agent", label, "--instance", harness.cli.instance}
-	harness.config = userRecordInstalledConfig{relay: executable, relayArgs: argv, hookCommands: map[string]string{}}
-	checkUserRecordHarnessRelay(t, adapter, label, executable, argv, want[relayPath].bytes, hooks.Permissions.Ask)
-	for _, event := range []string{"SessionStart", "UserPromptSubmit", "PermissionRequest", "PreToolUse", "PostToolUse", "SessionEnd"} {
-		groups := hooks.Hooks[event]
-		if len(groups) != 1 || len(groups[0].Hooks) != 1 || (event == "PermissionRequest" && (groups[0].Matcher != "*" || groups[0].Hooks[0].Timeout <= 0)) {
-			t.Fatalf("%s has no complete %s command hook", label, event)
+	window.replies = json.NewDecoder(output)
+	t.Cleanup(func() {
+		cancel()
+		if !window.ended {
+			// the session was left open by a case that failed
+			command.Wait()
 		}
-		harness.config.hookCommands[event] = groups[0].Hooks[0].Command
-	}
-	skillPath := filepath.Join(skillDirectory, "skills", sidecar.SkillName, "SKILL.md")
-	wantedSkill, err := sidecar.SkillTextForSet(sidecar.SkillProfileInstalled, sidecar.SkillSet(sidecar.DefaultSidecarSettings()))
-	if err != nil || want[skillPath].bytes != wantedSkill {
-		t.Fatalf("%s installed a different published skill: %v", label, err)
-	}
-	if _, err := os.Stat(filepath.Join(skillDirectory, "skills", sidecar.SupportSkillName, "SKILL.md")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("%s installed a skill for the disabled support surface: %v", label, err)
-	}
-	return &userRecordHarnessInstall{harness: harness, adapter: adapter, label: label, skillPath: skillPath,
-		installArgs: args, configSha256: seals[0].ConfigSha256}
+	})
+	window.opened = window.reply("open")
+	return window
 }
 
-// The shipped file locations under a project or the person's home.
-func userRecordHarnessPaths(adapter, root string, project bool) (hooks, relay, skillDirectory string) {
-	if adapter == "codex" {
-		skillDirectory = filepath.Join(root, ".codex")
-		return filepath.Join(skillDirectory, "hooks.json"), filepath.Join(skillDirectory, "config.toml"), skillDirectory
+// The session's next answer. It fails the case where the harness could not do what was asked.
+func (self *rec6Window) reply(what string) *rec6Reply {
+	self.t.Helper()
+	reply := &rec6Reply{}
+	if err := self.replies.Decode(reply); err != nil || reply.Error != "" {
+		self.t.Fatalf("%s in %s: %v %s\n%s", what, self.harness.name, err, reply.Error, self.complaints.String())
 	}
-	skillDirectory = filepath.Join(root, ".claude")
-	relay = filepath.Join(root, ".claude.json")
-	if project {
-		relay = filepath.Join(root, ".mcp.json")
-	}
-	return filepath.Join(skillDirectory, "settings.json"), relay, skillDirectory
+	return reply
 }
 
-// Verifies the written argv and every fixed outward ask rule.
-func checkUserRecordHarnessRelay(t testing.TB, adapter, label, executable string, argv []string, config string, ask []string) {
+func (self *rec6Window) move(move *rec6Move) *rec6Reply {
+	self.t.Helper()
+	if err := json.NewEncoder(self.input).Encode(move); err != nil {
+		self.t.Fatalf("%s in %s: %v\n%s", move.Op, self.harness.name, err, self.complaints.String())
+	}
+	return self.reply(move.Op + " " + move.Tool)
+}
+
+func (self *rec6Window) Prompt(text string) {
+	self.t.Helper()
+	self.move(&rec6Move{Op: rec6OpPrompt, Text: text})
+	self.prompts = append(self.prompts, text)
+}
+
+// The model calls one of ur's tools, and Dana says yes where the harness asks her.
+func (self *rec6Window) Call(tool string, args map[string]any) *rec6Reply {
+	self.t.Helper()
+	reply := self.move(&rec6Move{Op: rec6OpCall, Tool: tool, Args: args, Allow: true})
+	self.calls = append(self.calls, "ur/"+tool)
+	return reply
+}
+
+// The model runs a command in Claude Code's own shell.
+func (self *rec6Window) Shell(line string) {
+	self.t.Helper()
+	self.move(&rec6Move{Op: rec6OpShell, Text: line})
+	self.calls = append(self.calls, "Bash")
+}
+
+// The data of a tool's answer.
+func (self *rec6Window) data(reply *rec6Reply, out any) {
+	self.t.Helper()
+	var answer struct {
+		Structured struct {
+			Data json.RawMessage `json:"data"`
+		} `json:"structuredContent"`
+	}
+	err := json.Unmarshal(reply.Result, &answer)
+	if err == nil {
+		err = json.Unmarshal(answer.Structured.Data, out)
+	}
+	if err != nil {
+		self.t.Fatalf("%s reads ur's answer: %v: %s", self.harness.name, err, reply.Result)
+	}
+}
+
+// Dana leaves the session.
+func (self *rec6Window) End() {
+	self.t.Helper()
+	self.move(&rec6Move{Op: rec6OpEnd})
+	self.ended = true
+	if err := errors.Join(self.input.Close(), self.command.Wait()); err != nil {
+		self.t.Fatalf("%s did not end: %v\n%s", self.harness.name, err, self.complaints.String())
+	}
+}
+
+// Dana trusts ur's hooks in Codex's /hooks. Answers what Codex added to her settings for it.
+func (self *rec6World) TrustHooks(ctx context.Context, t testing.TB) string {
 	t.Helper()
-	if adapter == "claude" {
-		var file struct {
-			Servers map[string]struct {
-				Command string   `json:"command"`
-				Args    []string `json:"args"`
-			} `json:"mcpServers"`
-		}
-		if err := json.Unmarshal([]byte(config), &file); err != nil || file.Servers["ur"].Command != executable || !slices.Equal(file.Servers["ur"].Args, argv) {
-			t.Fatalf("%s installed the wrong MCP command: %v", label, err)
-		}
-		for _, tool := range mcp.McpOutwardToolNames() {
-			if !slices.Contains(ask, "mcp__ur__"+tool) {
-				t.Fatalf("%s omitted the ask rule for %s", label, tool)
-			}
-		}
-		return
+	before := ""
+	if body, err := os.ReadFile(self.Laptop.Path(".codex/config.toml")); err == nil {
+		before = string(body)
 	}
-	quoted := make([]string, 0, len(argv))
-	for _, arg := range argv {
-		quoted = append(quoted, fmt.Sprintf("%q", arg))
+	window := self.Open(ctx, t, self.named(t, "codex"), rec6Start{Trusted: true, TrustHooks: true})
+	if len(window.opened.Skipped) == 0 {
+		t.Fatal("codex ran ur's hooks before Dana trusted them")
 	}
-	server := fmt.Sprintf("[mcp_servers.ur]\ncommand = %q\nargs = [%s]", executable, strings.Join(quoted, ", "))
-	if !strings.Contains(config, server) {
-		t.Fatalf("%s installed the wrong MCP command", label)
+	window.ended = true
+	if err := errors.Join(window.input.Close(), window.command.Wait()); err != nil {
+		t.Fatal(err)
 	}
-	for _, tool := range mcp.McpOutwardToolNames() {
-		if !strings.Contains(config, "[mcp_servers.ur.tools."+tool+"]\napproval_mode = \"prompt\"") {
-			t.Fatalf("%s omitted the prompt rule for %s", label, tool)
-		}
+	added, ok := strings.CutPrefix(self.Laptop.Read(t, ".codex/config.toml"), before)
+	if !ok || added == "" {
+		t.Fatal("codex kept no trust of the hooks")
 	}
+	return added
 }
 
-// File mode and contents in the isolated home or project.
-type userRecordHarnessFile struct {
-	mode  fs.FileMode
-	bytes string
-}
-
-// Captures the complete visible install footprint, including unrelated files.
-func snapshotUserRecordHarnessFiles(t testing.TB, harness *userRecordHarness) map[string]userRecordHarnessFile {
+func (self *rec6World) named(t testing.TB, name string) *rec6Harness {
 	t.Helper()
-	files := map[string]userRecordHarnessFile{}
-	for _, root := range []string{harness.cli.home, harness.project} {
-		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil || entry.IsDir() {
-				return err
-			}
-			info, err := entry.Info()
-			if err != nil {
-				return err
-			}
-			data, err := os.ReadFile(path)
-			if err == nil {
-				files[path] = userRecordHarnessFile{mode: info.Mode().Perm(), bytes: string(data)}
-			}
-			return err
-		})
+	at := slices.IndexFunc(self.harness, func(harness *rec6Harness) bool { return harness.name == name })
+	if at < 0 {
+		t.Fatalf("no harness %q", name)
+	}
+	return self.harness[at]
+}
+
+// Whether an entry of the run is marked tainted on the phone.
+func (self *rec6World) tainted(run *inst1Run) (bool, error) {
+	record, err := self.Phone.app.Core().Record()
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range record.Reader().Entries(self.VaultId) {
+		if header := entry.Header.Header; bytes.Equal(header.GetRunId(), run.RunId.Bytes()) && header.GetTainted() {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// The one run of an ended session once the phone reads it whole: its harness, its prompts and each call once. A session
+// that found its configuration changed is tainted by it and says so; any other is not.
+func (self *rec6World) AwaitWindow(ctx context.Context, t testing.TB, window *rec6Window, changed bool) *inst1Run {
+	t.Helper()
+	waitCtx, cancel := context.WithTimeout(ctx, self.Settings.ArriveTimeout)
+	defer cancel()
+	gaps := slices.Clone(window.harness.gaps)
+	if changed {
+		gaps = append(gaps, inst1GapConfigChanged)
+	}
+	slices.Sort(gaps)
+	calls := slices.Sorted(slices.Values(window.calls))
+	var found *inst1Run
+	var last error
+	if err := s5Wait(waitCtx, func() (err error) {
+		runs, err := self.runs(waitCtx)
+		if waitCtx.Err() != nil {
+			return last
+		}
+		defer func() { last = err }()
 		if err != nil {
-			t.Fatal(err)
+			return err
+		}
+		runs = slices.DeleteFunc(runs, func(run *inst1Run) bool { return !slices.Contains(run.SessionIds, window.sessionId) })
+		if len(runs) != 1 {
+			return fmt.Errorf("the session has %d runs", len(runs))
+		}
+		found = runs[0]
+		if told := slices.Sorted(slices.Values(slices.Concat(found.Tools, found.Observed))); !slices.Equal(told, calls) ||
+			!slices.Equal(found.Harness, []string{window.harness.name}) || !slices.Equal(found.Prompts, window.prompts) {
+			return fmt.Errorf("the phone reads %+v, not the calls %v", found, calls)
+		}
+		tainted, err := self.tainted(found)
+		if err != nil {
+			return err
+		}
+		if window.harness.wire.end == nil && len(found.Covered) == 0 {
+			// no hook tells ur the session ended, so its coverage waits for the run to fall idle
+			if tainted != changed {
+				return fmt.Errorf("the run is tainted %t, not %t: %+v", tainted, changed, found)
+			}
+			return nil
+		}
+		if !slices.Equal(found.Covered, []string{window.harness.name}) || !slices.Contains(found.Sources, sidecar.RecordCoverageSourceHooks) ||
+			!slices.Equal(slices.Sorted(slices.Values(found.Gaps)), gaps) {
+			return fmt.Errorf("the phone reads the coverage of %+v, not the gaps %v", found, gaps)
+		}
+		if changed && !tainted || !changed && len(gaps) == 0 && tainted {
+			return fmt.Errorf("the run is tainted %t with the gaps %v", tainted, gaps)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the %s session %s did not reach the phone whole: %v\n%s", window.harness.name, window.sessionId, err, self.recentCalls(userVariantLaptop))
+	}
+	self.sessions = append(self.sessions, found)
+	return found
+}
+
+// Dana has a session of each harness open at once, prompts each, has act go through it, leaves them all, and reads each
+// run on her phone.
+func (self *rec6World) Round(ctx context.Context, t testing.TB, what string, harnesses []*rec6Harness, changed bool, act func(window *rec6Window)) {
+	t.Helper()
+	windows := []*rec6Window{}
+	for _, harness := range harnesses {
+		windows = append(windows, self.Open(ctx, t, harness, rec6Start{Trusted: true}))
+	}
+	for _, window := range windows {
+		self.CheckWindow(t, window)
+		window.Prompt(what + " " + self.Canary("prompt "+window.harness.name))
+		act(window)
+	}
+	for _, window := range windows {
+		window.End()
+	}
+	for _, window := range windows {
+		self.AwaitWindow(ctx, t, window, changed)
+	}
+}
+
+// Fails unless the open session has ur's server with its tools, each of ur's hooks its vendor sends an event to, and the
+// release's skills alone, none of a feature that is off.
+func (self *rec6World) CheckWindow(t testing.TB, window *rec6Window) {
+	t.Helper()
+	opened := window.opened
+	if opened.Server == "" || len(opened.Skipped) != 0 || len(opened.Hooked) == 0 {
+		t.Fatalf("%s opened with the server of %q and the hooks %v, leaving out %v", window.harness.name, opened.Server, opened.Hooked, opened.Skipped)
+	}
+	for _, tool := range []string{"evs_repos", "skill_read", "socket_listen", "approval_status"} {
+		if !slices.Contains(opened.Tools, tool) {
+			t.Errorf("%s has no tool %s of ur's", window.harness.name, tool)
+		}
+	}
+	for _, skill := range self.skills {
+		if opened.Skills[skill] == "" {
+			t.Errorf("%s offers its model no skill %s", window.harness.name, skill)
+		}
+	}
+	for skill := range opened.Skills {
+		if !slices.Contains(self.skills, skill) {
+			t.Errorf("%s offers its model the skill %s, which this release leaves off", window.harness.name, skill)
+		}
+	}
+}
+
+// The file whose rule or hook has the harness ask before an outward tool of ur's.
+func (self *rec6World) askingFile(harness *rec6Harness, root string, files *rec6Files) string {
+	if harness.name == "codex" {
+		return filepath.Join(root, files.Servers[0])
+	}
+	return filepath.Join(root, files.Hooks[0])
+}
+
+// socket_listen's answer.
+type rec6Listen struct {
+	Status     string `json:"status"`
+	ApprovalId string `json:"approval_id"`
+	GrantId    string `json:"grant_id"`
+	Serving    bool   `json:"serving"`
+}
+
+// The model asks to have the app at origin reached: the harness asks Dana at the laptop, her phone shows which name and
+// port, and nothing listens until she says yes there. asking is the file that has the harness ask.
+func (self *rec6World) Listen(ctx context.Context, t testing.TB, window *rec6Window, origin *httptest.Server, asking string) {
+	t.Helper()
+	address, err := url.Parse(origin.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(address.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := window.harness.socket()
+	args := map[string]any{"name": name, "local_port": port, "expires": time.Now().Add(self.settings.ListenDuration).Truncate(time.Second).UTC().Format(time.RFC3339)}
+	listen := func() *rec6Listen {
+		reply, out := window.Call("socket_listen", args), &rec6Listen{}
+		if reply.Asked != asking {
+			t.Errorf("%s asked before an outward tool by %q, not %s", window.harness.name, reply.Asked, asking)
+		}
+		window.data(reply, out)
+		return out
+	}
+
+	// declined at the harness, the call never reaches ur
+	if reply := window.move(&rec6Move{Op: rec6OpCall, Tool: "socket_listen", Args: args}); reply.Asked != asking || reply.Result != nil {
+		t.Errorf("%s asked by %q and went on after Dana's no: %s", window.harness.name, reply.Asked, reply.Result)
+	}
+	pending := listen()
+	if pending.Status != "approval_pending" || pending.ApprovalId == "" || pending.GrantId != "" || pending.Serving {
+		t.Fatalf("%s listens before Dana's phone said yes: %+v", window.harness.name, pending)
+	}
+	card := self.dana.approve(ctx, t, "phone", self.Phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "listen", Reads: []string{name, strconv.Itoa(port)}})
+	if approvalId, err := sidecar.ParseId(pending.ApprovalId); err != nil || card.ApprovalId.String() != approvalId.String() {
+		t.Fatalf("the phone's card is %s's, not the call's %s: %v", card.ApprovalId, pending.ApprovalId, err)
+	}
+	self.awaitApproved(ctx, t, window, pending.ApprovalId)
+	if serving := listen(); serving.Status != "listening" || serving.GrantId == "" || !serving.Serving {
+		t.Fatalf("%s does not listen after Dana's yes: %+v", window.harness.name, serving)
+	}
+	self.statements = append(self.statements, [2]string{"grant_activate", "by laptop"})
+
+	var ended struct {
+		Status string `json:"status"`
+	}
+	window.data(window.Call("socket_unlisten", map[string]any{"name": name}), &ended)
+	if ended.Status != "unlistened" {
+		t.Errorf("%s still listens: %s", window.harness.name, ended.Status)
+	}
+}
+
+// The model looks at its approval until the laptop has Dana's yes.
+func (self *rec6World) awaitApproved(ctx context.Context, t testing.TB, window *rec6Window, approvalId string) {
+	t.Helper()
+	self.awaitDecided(ctx, t, window, approvalId, sidecar.ApprovalStatusApproved)
+}
+
+// The model looks at its approval until the laptop has the decision that Dana made.
+func (self *rec6World) awaitDecided(ctx context.Context, t testing.TB, window *rec6Window, approvalId string, decided sidecar.ApprovalStatusState) {
+	t.Helper()
+	waitCtx, cancel := context.WithTimeout(ctx, self.Settings.ArriveTimeout)
+	defer cancel()
+	poll := time.NewTicker(self.settings.ApprovalInterval)
+	defer poll.Stop()
+	for {
+		var status struct {
+			Rows []struct {
+				ApprovalId string `json:"approval_id"`
+				State      string `json:"state"`
+			} `json:"rows"`
+		}
+		reply := window.Call("approval_status", map[string]any{"approval": approvalId})
+		if reply.Asked != "" {
+			t.Fatalf("%s asked Dana before a read, by %s", window.harness.name, reply.Asked)
+		}
+		window.data(reply, &status)
+		if len(status.Rows) == 1 && status.Rows[0].State == string(decided) {
+			return
+		}
+		select {
+		case <-poll.C:
+		case <-waitCtx.Done():
+			t.Fatalf("Dana's decision, %s, did not reach %s: %+v", decided, window.harness.name, status)
+		}
+	}
+}
+
+// An app on the laptop that a session asks to have reached.
+func newRec6App(t testing.TB) *httptest.Server {
+	t.Helper()
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "the parser's page") }))
+	t.Cleanup(app.Close)
+	return app
+}
+
+// The files that changed since before but the transcripts the recorded harnesses keep.
+func (self *rec6World) changed(t testing.TB, before map[string]string) []string {
+	t.Helper()
+	return slices.DeleteFunc(self.Laptop.Changed(t, before), func(name string) bool { return strings.Contains(name, "/"+rec6SessionsFolder+"/") })
+}
+
+// The skill files an install writes below root for files, beside those held already has.
+func (self *rec6World) skillFiles(files *rec6Files, root string, held map[string]string) []string {
+	names := []string{}
+	for _, folder := range files.Skills {
+		for _, skill := range self.skills {
+			if name := root + folder + "/" + skill + "/SKILL.md"; held[name] == "" {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
+}
+
+// Sets ur up in one harness of Dana's own, and fails unless it wrote that harness's files and no other.
+func (self *rec6World) Install(ctx context.Context, t testing.TB, harness *rec6Harness) {
+	t.Helper()
+	held := self.Laptop.Files(t)
+	shown := self.Laptop.Install(ctx, t, harness.name)
+	expected := append(self.skillFiles(&harness.user, "", held), harness.user.config()...)
+	slices.Sort(expected)
+	if changed := self.changed(t, held); !slices.Equal(changed, expected) {
+		t.Fatalf("ur install %s wrote %v, not %v", harness.name, changed, expected)
+	}
+	for _, name := range expected {
+		if !strings.Contains(shown, self.Laptop.Path(name)) {
+			t.Errorf("ur install %s did not show %s before it wrote it", harness.name, name)
+		}
+	}
+	seal := self.Laptop.Seals(t)[harness.name]
+	if seal == nil || !strings.Contains(shown, seal.ConfigSha256) || !slices.Equal(self.Laptop.SealedFiles(t, seal), harness.user.config()) {
+		t.Fatalf("ur install %s sealed %+v and said %s", harness.name, seal, shown)
+	}
+}
+
+// The files of a round trip: their bytes before ur was installed.
+func (self *rec6World) read(t testing.TB) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	for _, harness := range self.harness {
+		for _, name := range harness.user.config() {
+			body, err := os.ReadFile(self.Laptop.Path(name))
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			files[name] = string(body)
 		}
 	}
 	return files
 }
 
-// Drives the configured hook at the recognized event boundary.
-func (self *userRecordHarnessInstall) hook(ctx context.Context, t testing.TB, variant, event string, fields map[string]any) {
+// Takes ur out of one harness and fails unless its files are as they were, a file ur made gone.
+func (self *rec6World) Uninstall(ctx context.Context, t testing.TB, harness *rec6Harness, original map[string]string) string {
 	t.Helper()
-	userBotHarnessScenario{harness: self.adapter}.hook(ctx, t, self.harness, self.label+"-"+variant, event, fields)
-}
-
-// A scripted run with its signed-record identity and optional child relay.
-type userRecordHarnessRun struct {
-	file    *sidecar.RunFile
-	session *mcpclient.ClientSession
-	end     func()
-}
-
-// Records the vendor's startup and Dana's prompt.
-func (self *userRecordHarnessInstall) open(ctx context.Context, t testing.TB, variant, prompt string, separateProcess bool) *userRecordHarnessRun {
-	t.Helper()
-	sessionId := self.label + "-" + variant
-	self.harness.writeTranscript(t, sessionId, "Recorded rehearsal fixture.")
-	if separateProcess {
-		return self.openProcess(ctx, t, sessionId, prompt)
-	}
-	self.hook(ctx, t, variant, "SessionStart", map[string]any{"source": "startup", "model": "recorded-model"})
-	self.hook(ctx, t, variant, "UserPromptSubmit", map[string]any{"prompt": prompt})
-	return &userRecordHarnessRun{file: self.harness.run(ctx, t, sessionId), end: sync.OnceFunc(func() {
-		self.hook(ctx, t, variant, "SessionEnd", map[string]any{"reason": "exit"})
-	})}
-}
-
-// Passes the sealed install's commands and synthetic events to a fresh local child.
-type userRecordHarnessProcessArgs struct {
-	ParentPid int
-	HookArgv  []string
-	RelayArgv []string
-	Events    []json.RawMessage
-}
-
-// Starts and ends each session under its own process, as a fresh vendor launch does.
-func (self *userRecordHarnessInstall) openProcess(ctx context.Context, t testing.TB, sessionId, prompt string) *userRecordHarnessRun {
-	t.Helper()
-	harness := self.harness
-	args := userRecordHarnessProcessArgs{
-		ParentPid: os.Getpid(),
-		HookArgv:  []string{harness.cli.executable, "hook", self.adapter, "--instance", harness.cli.instance},
-		RelayArgv: append([]string{harness.config.relay}, harness.config.relayArgs...),
-	}
-	for _, payload := range []map[string]any{
-		{"hook_event_name": "SessionStart", "source": "startup", "model": "recorded-model"},
-		{"hook_event_name": "UserPromptSubmit", "prompt": prompt},
-		{"hook_event_name": "SessionEnd", "reason": "exit"},
-	} {
-		event := payload["hook_event_name"].(string)
-		if !slices.Equal(strings.Fields(harness.config.hookCommands[event]), args.HookArgv) {
-			t.Fatalf("%s does not name its installed %s command", self.label, event)
+	terminal := self.Laptop.Terminal(ctx, t, "uninstall", harness.name)
+	shown := terminal.Shown("[y/N] ")
+	terminal.Answer("y")
+	shown += terminal.Exit(0)
+	held := self.read(t)
+	for _, name := range harness.user.config() {
+		before, existed := original[name]
+		after, exists := held[name]
+		if existed != exists || before != after {
+			t.Errorf("ur uninstall %s left %s with %q, not %q (there %t, before %t)", harness.name, name, after, before, exists, existed)
 		}
-		payload["session_id"], payload["cwd"] = sessionId, harness.project
-		payload["transcript_path"], payload["permission_mode"] = harness.transcriptPath(sessionId), "default"
-		data, err := json.Marshal(payload)
+	}
+	if self.Laptop.Seals(t)[harness.name] != nil {
+		t.Errorf("%s is still sealed", harness.name)
+	}
+	return shown
+}
+
+// What each harness's installed configuration is changed to: Claude Code's ask rule taken away, a tool Codex no longer
+// asks before, a hook of Grok Build's and one of Antigravity's moved off its event, Gemini CLI's entry trusted, and
+// Copilot CLI's narrowed.
+var rec6Edits = map[string]struct{ file, old, new string }{
+	"claude":  {file: ".claude/settings.json", old: `"mcp__ur__socket_listen"`, new: `"mcp__ur__nothing"`},
+	"codex":   {file: ".codex/config.toml", old: `approval_mode = "prompt"`, new: `approval_mode = "approve"`},
+	"grok":    {file: ".cursor/hooks.json", old: `"afterShellExecution"`, new: `"afterShellExecutionOff"`},
+	"agy":     {file: ".gemini/config/hooks.json", old: `"PostInvocation"`, new: `"PostInvocationOff"`},
+	"gemini":  {file: ".gemini/settings.json", old: `"args": [`, new: `"trust": true, "args": [`},
+	"copilot": {file: ".copilot/mcp-config.json", old: `"*"`, new: `"evs_repos"`},
+}
+
+// The six harnesses of one laptop, each installed, used, asked, changed, updated and uninstalled.
+func TestE2eUserRec6(t *testing.T) {
+	update := rec6ReleaseUr(t, defaultRec6Settings().Update)
+	runRec6(t, rec6Installed(), func(ctx context.Context, t testing.TB, world *rec6World) {
+		laptop := world.Laptop
+		before, original := laptop.Files(t), world.read(t)
+
+		// `ur install <binary>` for each, and a session in each
+		for _, harness := range world.harness {
+			world.Install(ctx, t, harness)
+		}
+		original[".codex/config.toml"] += world.TrustHooks(ctx, t)
+		installed, app := laptop.Files(t), newRec6App(t)
+		disturbed := world.Disturb(t)
+		texts := map[string]string{}
+		world.Round(ctx, t, "Split the parser", world.harness, false, func(window *rec6Window) {
+			if reply := window.Call("evs_repos", nil); reply.Asked != "" {
+				t.Errorf("%s asked Dana before a read, by %s", window.harness.name, reply.Asked)
+			}
+			var skill struct {
+				Name string `json:"name"`
+				Text string `json:"text"`
+			}
+			window.data(window.Call("skill_read", map[string]any{"name": rec6EditedSkill}), &skill)
+			if skill.Name != rec6EditedSkill || skill.Text == "" || !strings.HasSuffix(strings.TrimSpace(window.opened.Skills[rec6EditedSkill]), strings.TrimSpace(skill.Text)) {
+				t.Errorf("%s reads another text of %s from ur than from its folder", window.harness.name, rec6EditedSkill)
+			}
+			texts[window.harness.name] = window.opened.Skills[rec6EditedSkill]
+			world.Listen(ctx, t, window, app, world.askingFile(window.harness, laptop.Home.Home, &window.harness.user))
+		})
+		disturbed()
+		for _, harness := range world.harness {
+			if texts[harness.name] != texts["claude"] {
+				t.Errorf("%s reads another %s than claude", harness.name, rec6EditedSkill)
+			}
+		}
+		if changed := world.changed(t, installed); len(changed) != 0 {
+			t.Errorf("the sessions changed %v", changed)
+		}
+
+		// a changed ask rule, entry or hook taints the harness's next run, and no run once it is put back
+		held := world.read(t)
+		for _, harness := range world.harness {
+			edit := rec6Edits[harness.name]
+			if !strings.Contains(held[edit.file], edit.old) {
+				t.Fatalf("%s holds no %s: %s", edit.file, edit.old, held[edit.file])
+			}
+			laptop.Write(t, edit.file, strings.Replace(held[edit.file], edit.old, edit.new, 1))
+			laptop.CheckConfig(ctx, t, harness.name, true)
+		}
+		world.Round(ctx, t, "Name the parser's cases", world.harness, true, func(window *rec6Window) { window.Call("evs_repos", nil) })
+		for _, harness := range world.harness {
+			file := rec6Edits[harness.name].file
+			laptop.Write(t, file, held[file])
+			laptop.CheckConfig(ctx, t, harness.name, false)
+		}
+
+		// an edited skill taints nothing: `ur status` names it, and no release writes over it
+		edited := ".claude/skills/" + rec6EditedSkill + "/SKILL.md"
+		laptop.Write(t, edited, laptop.Read(t, edited)+"\nWe squash before a merge.\n")
+		changed := laptop.Files(t)
+		laptop.Stop()
+		if err := os.Rename(update, laptop.binary); err != nil {
+			t.Fatal(err)
+		}
+		laptop.profile.version = inst1Version(ctx, t, laptop.binary)
+		laptop.Start(ctx, t)
+		laptop.AwaitConfig(ctx, t, world.config)
+		if output, _, _ := laptop.Script(ctx, t, "--version"); !strings.Contains(output, computetest.FakeReleaseBinaryVersion(world.settings.Update)) {
+			t.Fatalf("the laptop's ur is %q after its update", output)
+		}
+		world.Round(ctx, t, "Time the parser", world.harness, false, func(window *rec6Window) { window.Call("evs_repos", nil) })
+		if changed := world.changed(t, changed); len(changed) != 0 {
+			t.Errorf("the updated ur changed %v", changed)
+		}
+		output, _, _ := laptop.Script(ctx, t, "status")
+		count := strconv.Itoa(len(world.skills))
+		for _, line := range []string{
+			"skills:     claude in your own files, " + strconv.Itoa(len(world.skills)-1) + " installed (",
+			", changed (" + rec6EditedSkill + ")",
+			"skills:     codex in your own files, " + count + " installed (",
+			"skills:     grok in your own files, " + count + " installed (",
+			"skills:     agy in your own files at ~/.agents/skills, " + count + " installed (",
+			"skills:     agy in your own files at ~/.gemini/config/skills, " + count + " installed (",
+			"skills:     gemini in your own files, " + count + " installed (",
+			"skills:     copilot in your own files, " + count + " installed (",
+		} {
+			if !strings.Contains(output, line) {
+				t.Errorf("ur status does not say %q:\n%s", line, output)
+			}
+		}
+		if strings.Contains(output, sidecar.SupportSkillName) {
+			t.Errorf("ur status names a skill that is off:\n%s", output)
+		}
+
+		// `ur uninstall <binary>` puts each file back as it was, the shared skills with the last harness that reads them
+		for index, harness := range world.harness {
+			shown := world.Uninstall(ctx, t, harness, original)
+			if kept := strings.Contains(shown, "keeping edited skill "+strconv.Quote(laptop.Path(edited))); kept != (harness.name == "claude") {
+				t.Errorf("ur uninstall %s named the edited skill %t: %s", harness.name, kept, shown)
+			}
+			_, err := os.Lstat(laptop.Path(".agents/skills/" + rec6EditedSkill + "/SKILL.md"))
+			if gone := errors.Is(err, os.ErrNotExist); gone != (index == len(world.harness)-1) {
+				t.Errorf("after ur uninstall %s the shared skill is gone %t: %v", harness.name, gone, err)
+			}
+		}
+		if left := world.changed(t, before); !slices.Equal(left, []string{edited, ".codex/config.toml"}) || laptop.Read(t, ".codex/config.toml") != original[".codex/config.toml"] {
+			t.Errorf("after the uninstalls %v differ from before the installs", left)
+		}
+		// what is left tells ur nothing
+		for _, harness := range world.harness {
+			window := world.Open(ctx, t, harness, rec6Start{Trusted: true})
+			if window.opened.Server != "" || len(window.opened.Hooked)+len(window.opened.Skipped) != 0 {
+				t.Errorf("%s still has ur's %q and the hooks %v", harness.name, window.opened.Server, window.opened.Hooked)
+			}
+			window.Prompt("Close the parser's window")
+			window.End()
+		}
+	})
+}
+
+// `ur install --project` writes a repository's files for the three harnesses that have such a form, whose sessions there
+// record and ask as Dana's own do; the other three are refused with nothing written.
+func TestE2eUserRec6Project(t *testing.T) {
+	runRec6(t, rec6Installed(), func(ctx context.Context, t testing.TB, world *rec6World) {
+		laptop := world.Laptop
+		folder, err := filepath.Rel(laptop.Home.Home, laptop.Project)
 		if err != nil {
 			t.Fatal(err)
 		}
-		args.Events = append(args.Events, data)
-	}
-	data, err := json.Marshal(args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixtureBinary, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := harness.cli.command(ctx, fixtureBinary, "-test.run=^TestUserRecordHarnessProcess$")
-	cmd.Dir = harness.project
-	cmd.Env = append(slices.Clone(cmd.Env), userRecordHarnessProcessEnv+"="+string(data))
-	cmd.Stderr = os.Stderr
-	client := mcpclient.NewClient(&mcpclient.Implementation{Name: "record-fixture", Version: "1"}, nil)
-	session, err := client.Connect(ctx, &mcpclient.CommandTransport{Command: cmd}, &mcpclient.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
-	if err != nil {
-		t.Fatalf("%s: start the installed hooks and relay: %v", sessionId, err)
-	}
-	end := sync.OnceFunc(func() {
-		if err := session.Close(); err != nil || cmd.ProcessState == nil || !cmd.ProcessState.Success() {
-			t.Errorf("%s: close the installed session: %v (process: %v)", sessionId, err, cmd.ProcessState)
-		}
-	})
-	ready := false
-	defer func() {
-		if !ready {
-			end()
-		}
-	}()
-	file := harness.run(ctx, t, sessionId)
-	process, err := sidecar.SystemProcessTable().Process(cmd.Process.Pid)
-	if err != nil || process == nil || process.ParentPid != os.Getpid() || file.ProcessId != process.Identity.Pid ||
-		file.ProcessStartMillis != process.Identity.StartMillis {
-		t.Fatalf("%s: the run did not bind to its own native harness process: %v", sessionId, err)
-	}
-	ready = true
-	return &userRecordHarnessRun{file: file, session: session, end: end}
-}
+		root := filepath.ToSlash(folder) + "/"
+		laptop.Write(t, root+"README.md", "# Parser\n")
+		laptop.Write(t, root+".mcp.json", "{\n  \"mcpServers\": {\n    \"tickets\": {\"command\": \"tickets-mcp\"}\n  }\n}\n")
+		laptop.Write(t, root+".claude/settings.json", "{\n    \"permissions\": { \"allow\": [\"Bash(make test)\"] }\n}\n")
+		inst12Git(ctx, t, laptop.Project, "init", "--quiet")
+		inst12Git(ctx, t, laptop.Project, "add", "--all")
+		inst12Git(ctx, t, laptop.Project, "commit", "--quiet", "--message", "Start the parser")
+		start := strings.TrimSpace(inst12Git(ctx, t, laptop.Project, "rev-parse", "HEAD"))
 
-// Parents the installed hooks and relay, with stdout reserved for MCP.
-func TestUserRecordHarnessProcess(t *testing.T) {
-	data := os.Getenv(userRecordHarnessProcessEnv)
-	if data == "" {
-		t.Skip("subprocess of the hosted REC-6 fixture")
-	}
-	var args userRecordHarnessProcessArgs
-	if err := json.Unmarshal([]byte(data), &args); err != nil || args.ParentPid != os.Getppid() || len(args.Events) != 3 ||
-		len(args.HookArgv) != 5 || len(args.RelayArgv) != 6 || !filepath.IsAbs(args.HookArgv[0]) ||
-		filepath.Base(args.HookArgv[0]) != "ur" || args.HookArgv[1] != "hook" ||
-		args.RelayArgv[0] != args.HookArgv[0] || args.RelayArgv[1] != "mcp" {
-		fmt.Fprintln(os.Stderr, "invalid arguments for the REC-6 harness process")
-		os.Exit(1)
-	}
-	for i, phase := range []string{"SessionStart", "UserPromptSubmit", "SessionEnd"} {
-		if i == 2 {
-			relay := exec.CommandContext(t.Context(), args.RelayArgv[0], args.RelayArgv[1:]...)
-			relay.Stdin, relay.Stdout = os.Stdin, os.Stdout
-			if err := relay.Run(); err != nil {
-				fmt.Fprintln(os.Stderr, "installed MCP relay:", err)
-				os.Exit(1)
-			}
-		}
-		hook := exec.CommandContext(t.Context(), args.HookArgv[0], args.HookArgv[1:]...)
-		hook.Stdin = bytes.NewReader(args.Events[i])
-		if output, err := hook.CombinedOutput(); err != nil || len(output) != 0 {
-			fmt.Fprintf(os.Stderr, "installed %s hook: %v (%d output bytes)\n", phase, err, len(output))
-			os.Exit(1)
-		}
-	}
-	os.Exit(0)
-}
-
-// Restores the changed bundled skill via the installer and checks the rest of the visible footprint.
-func (self *userRecordHarnessInstall) repairSkill(ctx context.Context, t testing.TB, original []byte) {
-	t.Helper()
-	files := snapshotUserRecordHarnessFiles(t, self.harness)
-	skill, ok := files[self.skillPath]
-	if !ok || skill.bytes == string(original) {
-		t.Fatalf("%s had no installed skill drift for the CLI to repair", self.label)
-	}
-	files[self.skillPath] = userRecordHarnessFile{mode: skill.mode, bytes: string(original)}
-	cli := *self.harness.cli
-	cli.home = self.harness.project
-	cli.confirm(t, ctx, "write these changes", self.installArgs...)
-	if !maps.Equal(files, snapshotUserRecordHarnessFiles(t, self.harness)) {
-		t.Fatalf("%s's reinstall did not restore just its exact bundled skill", self.label)
-	}
-	settings := sidecar.DefaultSidecarSettings().Ingest
-	stateDirectory := filepath.Join(filepath.Dir(self.harness.cli.home), "state", "ur", cli.instance)
-	hashes := mcp.NewHarnessConfigHashes(&mcp.HarnessConfigHashesArgs{
-		StateDirectory: stateDirectory, Executable: func() (string, error) { return cli.executable, nil }, Ingest: settings,
-	})
-	if changed, err := hashes.Check(ctx, self.adapter, self.harness.project); err != nil || changed {
-		t.Fatalf("%s: the stock config check still sees drift after reinstall: changed=%t: %v", self.label, changed, err)
-	}
-	if hash, err := hashes.ConfigSha256(self.adapter, self.harness.project); err != nil || fmt.Sprintf("%x", hash) != self.configSha256 {
-		t.Fatalf("%s: reinstall did not restore the original seal digest: %v", self.label, err)
-	}
-	t.Logf("%s: reinstall restored the installed files and the original config seal digest", self.label)
-}
-
-// The exact innocuous change Dana approves for this installation.
-func (self *userRecordHarnessInstall) contents() string {
-	return "# Rehearsal notes\n\nThe " + self.label + " session checked the schedule.\n"
-}
-
-// The MCP reply reports a pending one-use approval or the exact committed push.
-type userRecordHarnessWriteReply struct {
-	Status     string `json:"status"`
-	ApprovalId string `json:"approval_id"`
-	PushId     string `json:"push_id"`
-	Version    uint64 `json:"version"`
-}
-
-// One shared repo as listed by the installed MCP client.
-type userRecordHarnessRepo struct {
-	Id    string `json:"repo_id"`
-	Write bool   `json:"write"`
-}
-
-// Uses the installed relay and the second device's signed approval for one exact write.
-func (self *userRecordHarnessInstall) approve(ctx context.Context, t testing.TB, phone *sdk.Sidecar, phoneRecord, writer *sidecar.SidecarRecord,
-	gate *sidecar.ApprovalGate, boundRepo *sdk.Id, repoId sidecar.Id, fixtureRun *userRecordHarnessRun, before string, laptopId sidecar.Id) userRecordHarnessWriteReply {
-	t.Helper()
-	runId := fixtureRun.file.RunId
-	run, err := self.harness.runs.Get(runId)
-	if err != nil || run == nil {
-		t.Fatalf("%s: read the new run with its sealed installation: %v", self.label, err)
-	}
-	if run.Tainted {
-		t.Fatalf("%v did not start clean with its sealed installation: reasons=%v gaps=%v", run.SessionIds, run.TaintReasons, run.Gaps)
-	}
-	session := fixtureRun.session
-	if session == nil {
-		session = openUserRecordGitMcp(ctx, t, self.harness)
-		defer session.Close()
-	}
-	var repos struct {
-		Repos []userRecordHarnessRepo `json:"repos"`
-	}
-	readUserRecordMcp(ctx, t, session, "evs_repos", map[string]any{}, &repos)
-	if !slices.ContainsFunc(repos.Repos, func(repo userRecordHarnessRepo) bool { return repo.Id == repoId.String() && repo.Write }) {
-		t.Fatalf("%s did not see Dana's granted repo through its installed relay", self.label)
-	}
-	head := userFindRead(ctx, t, phone.GetEvs(), boundRepo, userRecordHarnessesConfigPath, 0)
-	if head.Version <= 0 || string(head.Data) != before {
-		t.Fatalf("%s opened a different initial instruction file", self.label)
-	}
-	content := self.contents()
-	args := map[string]any{"repo": repoId.String(), "path": userRecordHarnessesConfigPath, "base_version": head.Version, "content": content}
-	var pending userRecordHarnessWriteReply
-	readUserRecordMcp(ctx, t, session, "evs_write", args, &pending)
-	approvalId, err := sidecar.ParseId(pending.ApprovalId)
-	if err != nil || pending.Status != "approval_pending" || pending.PushId != "" {
-		t.Fatalf("%s did not hold the instruction edit for a device decision: %v", self.label, err)
-	}
-	if err := writer.Flush(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := writer.ApprovalNotices().Pass(ctx); err != nil {
-		t.Fatalf("publish the signed %s approval notice: %v", self.label, err)
-	}
-	if unchanged := userFindRead(ctx, t, phone.GetEvs(), boundRepo, userRecordHarnessesConfigPath, 0); unchanged.Version != head.Version || string(unchanged.Data) != before {
-		t.Fatalf("%s changed the shared instructions before approval", self.label)
-	}
-	approvals := phone.GetApprovals()
-	shown := awaitUserRecordApprovalItem(ctx, t, approvals, approvalId)
-	if shown.Kind != sdk.SidecarApprovalKindRequest || shown.Action != "agent_config_write" || shown.Channel != "device" ||
-		shown.Uses != 1 || !strings.Contains(shown.Text, userRecordHarnessesConfigPath) {
-		t.Fatalf("%s's phone did not present the one-use instruction edit", self.label)
-	}
-	rows, err := phoneRecord.Approvals().Pending(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	index := slices.IndexFunc(rows, func(row *sidecar.RecordPendingApproval) bool {
-		return row != nil && row.Request != nil && row.Request.ApprovalId() == approvalId
-	})
-	if index < 0 || rows[index].Refused != nil || rows[index].WriterSidecarId != laptopId {
-		t.Fatalf("%s's independent phone did not verify the requester's signed instruction edit", self.label)
-	}
-	request := rows[index].Request
-	action := request.Action.Action
-	digest := sha256.Sum256([]byte(content))
-	if action.GetKind() != uint32(sidecar.SidecarActionAgentConfigWrite) || !bytes.Equal(action.GetRepoId(), repoId.Bytes()) ||
-		action.GetPath() != userRecordHarnessesConfigPath || action.GetBaseVersion() != uint64(head.Version) ||
-		!bytes.Equal(action.GetContentSha256(), digest[:]) || !bytes.Equal(request.Request.GetRunId(), runId.Bytes()) {
-		t.Fatalf("%s's signed approval request did not bind the exact repo, draft, base and run", self.label)
-	}
-	approveUserRecordAction(ctx, t, approvals, phoneRecord, writer, gate, approvalId, sdk.SidecarDecisionApprove, phone.Core().Identity().SidecarId, request)
-	t.Logf("%s: verified the pending edit and Dana's exact signed phone decision", self.label)
-	var applied userRecordHarnessWriteReply
-	readUserRecordMcp(ctx, t, session, "evs_write", args, &applied)
-	if applied.Status != "written" || applied.PushId == "" || applied.Version != uint64(head.Version)+1 {
-		t.Fatalf("%s did not apply exactly the approved edit: %+v", self.label, applied)
-	}
-	var repeated userRecordHarnessWriteReply
-	readUserRecordMcp(ctx, t, session, "evs_write", args, &repeated)
-	if repeated != applied {
-		t.Fatalf("%s did not return the same push and version when retrying the signed action", self.label)
-	}
-	updated := userStoreAwaitPathVersion(ctx, t, phone.GetEvs(), boundRepo, userRecordHarnessesConfigPath, int64(applied.Version))
-	if updated.Version != int64(applied.Version) || updated.SignerSidecarId == nil || updated.SignerSidecarId.String() != laptopId.String() || string(updated.Data) != content {
-		t.Fatalf("%s's phone did not read the exact signed effect", self.label)
-	}
-	status, err := gate.Inbox().Status(approvalId)
-	if err != nil || status == nil || status.UsedCount != 1 {
-		t.Fatalf("%s's approval did not spend exactly one use: %v", self.label, err)
-	}
-	return applied
-}
-
-// Makes the unsupported vendor install observable without creating imitation config files.
-func verifyUserRecordHarnessMissing(ctx context.Context, t testing.TB, executable, binary string) {
-	t.Helper()
-	if slices.Contains(mcp.HarnessNames(), binary) {
-		t.Logf("%s now has an installer. This case still uses its independent native reference", binary)
-		return
-	}
-	home, project := t.TempDir(), t.TempDir()
-	userRestoreWriteFile(t, home, "personal.txt", "Dana's untouched home file.\n")
-	userRestoreWriteFile(t, project, "project.txt", "Dana's untouched project file.\n")
-	cli := &userGatewayCli{executable: executable, home: project, instance: "rec6-unsupported", env: []string{
-		"HOME=" + home, "XDG_RUNTIME_DIR=" + t.TempDir(), "XDG_STATE_HOME=" + t.TempDir(), "UR_INSTANCE=rec6-unsupported", "TERM=dumb",
-	}}
-	fixture := &userRecordHarness{cli: &userGatewayCli{home: home}, project: project}
-	before := snapshotUserRecordHarnessFiles(t, fixture)
-	for _, suffix := range [][]string{nil, {"--project"}} {
-		cmd := cli.command(ctx, executable, append([]string{"install-harness", binary}, suffix...)...)
-		output, err := runUserCliWithoutTty(cmd)
-		if err == nil || !bytes.Contains(output, []byte(mcp.ErrHarnessUnknown.Error())) || !maps.Equal(before, snapshotUserRecordHarnessFiles(t, fixture)) {
-			t.Fatalf("%s did not refuse the missing adapter without touching either scope: %v", binary, err)
-		}
-	}
-}
-
-// Exercises the common native Harness and signed journal with an explicitly
-// labelled synthetic script for an external vendor whose adapter is absent.
-func verifyUserRecordHarnessNative(ctx context.Context, t testing.TB, core *sidecar.Sidecar, engine *computetest.ScriptedModel,
-	writer, phone *sidecar.SidecarRecord, vaultId, repoId sidecar.Id, label, path, content string, verifyReplay bool) {
-	t.Helper()
-	prompt := "Read the approved rehearsal note for the " + label + " reference run."
-	const answer = "I read the approved rehearsal note."
-	const tool = sidecar.HarnessToolEvsRead
-	const readId = "reference-read"
-	steps := []userBotFileStep{{id: readId, name: tool, args: map[string]any{"repo": repoId.String(), "path": path}, result: strings.TrimSpace(content)}}
-	callStart := 0
-	if verifyReplay {
-		callStart = len(engine.Calls())
-	}
-	if err := engine.Script(userBotFileTurns(t, prompt, answer, steps)...); err != nil {
-		t.Fatal(err)
-	}
-	if err := core.SetInferLocalEngine(engine); err != nil {
-		t.Fatal(err)
-	}
-	harness, err := core.Harness()
-	if err != nil {
-		t.Fatal(err)
-	}
-	harness.SetHost(userBotFileWorkspace(t.TempDir()))
-	agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
-		Name: "rec6-" + label, Model: computetest.ScriptedModelDefaultName, Tools: []string{tool},
-	})
-	if err != nil {
-		t.Fatalf("open the %s native reference: %v", label, err)
-	}
-	defer agent.Close()
-	if err := agent.Prompt(ctx, prompt, nil); err != nil {
-		t.Fatalf("prompt the %s native reference: %v", label, err)
-	}
-	if err := agent.WaitForIdle(ctx); err != nil || engine.Remaining() != 0 {
-		t.Fatalf("finish the %s synthetic tool and model loop: %v", label, err)
-	}
-	writerId, runId := core.Identity().SidecarId, agent.Run().Id()
-	checkUserRecordHarnessEntries(ctx, t, writer, phone, vaultId, writerId, runId, "", tool, prompt, false, nil)
-	if verifyReplay {
-		captured := engine.Calls()[callStart:]
-		checkUserRecordNativeReplay(ctx, t, phone, captured, vaultId, writerId, runId, agent.Id(), repoId, path, content, prompt, answer, readId)
-	}
-	t.Logf("%s: verified a signed native reference run with a local scripted engine", label)
-}
-
-// Compares the phone's signed reconstruction to the requests the local model actually received.
-func checkUserRecordNativeReplay(ctx context.Context, t testing.TB, phone *sidecar.SidecarRecord, captured []*computetest.ScriptedCall,
-	vaultId, writerId, runId, agentId, repoId sidecar.Id, path, content, prompt, answer, readId string) {
-	t.Helper()
-	view, rebuilt := userBot4Rebuild(ctx, t, phone, vaultId, runId, writerId, computetest.ScriptedModelDefaultName, userRecordNativeCallCount)
-	if len(rebuilt) != userRecordNativeCallCount || len(captured) != userRecordNativeCallCount {
-		t.Fatalf("the phone rebuilt %d calls and the scripted model received %d, want %d", len(rebuilt), len(captured), userRecordNativeCallCount)
-	}
-	skill, err := sidecar.SkillText(sidecar.SkillProfileLocal)
-	if err != nil || strings.TrimSpace(skill) == "" {
-		t.Fatalf("resolve the release's native skill for the reconstructed requests: %v", err)
-	}
-	outputs := make([]*sidecar.HarnessPiMessage, len(rebuilt))
-	for i, call := range rebuilt {
-		observed := captured[i]
-		if observed == nil || observed.Err != nil || observed.Request == nil || observed.Request.RunId == nil ||
-			*observed.Request.RunId != runId || observed.Request.AgentId == nil || *observed.Request.AgentId != agentId {
-			t.Fatalf("local model call %d did not finish for the selected run and agent", i+1)
-		}
-		digest, err := sidecar.SessionRequestSha256Of(observed.Request)
-		if err != nil || digest != call.RequestSha256 {
-			t.Fatalf("the phone's signed context for call %d differed from the request the local model received: %v", i+1, err)
-		}
-		messages := call.Request.Messages
-		if len(messages) < 2 || messages[0].Role != sidecar.InferRoleSystem || !strings.Contains(messages[0].Text(), strings.TrimSpace(skill)) ||
-			messages[1].Role != sidecar.InferRoleUser || messages[1].Text() != prompt {
-			t.Fatalf("reconstructed call %d lost the bundled skill or the person's prompt", i+1)
-		}
-		callContext := view.Calls[i].Body.GetContext()
-		ids := callContext.GetOutputNodeIds()
-		if len(ids) != 1 {
-			t.Fatalf("call %d did not link one signed assistant output", i+1)
-		}
-		id, err := sidecar.IdFromBytes(ids[0])
-		if err != nil {
-			t.Fatalf("read call %d's signed output node ID: %v", i+1, err)
-		}
-		node, ok := view.Node(id)
-		if !ok || node.Body == nil || node.Invalid != nil || node.State != sidecar.RecordEntryLive || node.WriterSidecarId != writerId ||
-			!bytes.Equal(node.Body.GetParentNodeId(), callContext.GetInputNodeId()) {
-			t.Fatalf("call %d's signed output did not follow its input node", i+1)
-		}
-		var item sidecar.HarnessPiEntry
-		if err := json.Unmarshal(node.Body.GetItem(), &item); err != nil {
-			t.Fatalf("read call %d's signed assistant output: %v", i+1, err)
-		}
-		outputs[i] = item.Message()
-		if outputs[i] == nil || outputs[i].Role() != sidecar.HarnessPiRoleAssistant {
-			t.Fatalf("call %d's signed output was not an assistant message", i+1)
-		}
-	}
-	toolCalls := outputs[0].ToolCalls()
-	if len(toolCalls) != 1 || toolCalls[0].Id != readId || toolCalls[0].Name != sidecar.HarnessToolEvsRead {
-		t.Fatal("the first signed assistant output did not request the ordinary EVS read once")
-	}
-	var target struct{ Repo, Path string }
-	if err := json.Unmarshal(toolCalls[0].Arguments, &target); err != nil || target.Repo != repoId.String() || target.Path != path {
-		t.Fatalf("the first signed assistant output did not name the approved fixture file: %v", err)
-	}
-	first, second := rebuilt[0].Request.Messages, rebuilt[1].Request.Messages
-	if len(first) != 2 || len(second) != 4 || second[2].Role != sidecar.InferRoleAssistant || second[3].Role != sidecar.InferRoleTool ||
-		second[3].ToolCallId != readId || !strings.Contains(second[3].Text(), strings.TrimSpace(content)) {
-		t.Fatal("the reconstructed next turn did not carry the selected tool result after its call")
-	}
-	if outputs[1].Text() != answer || len(outputs[1].ToolCalls()) != 0 {
-		t.Fatal("the phone did not verify the scripted assistant's final answer")
-	}
-	t.Log("the phone rebuilt the exact two local model requests and verified their linked tool call and final answer")
-}
-
-// Waits for both local model replies to be attached to their signed entries on the enrolled phone.
-func awaitUserRecordNativeOutputs(ctx context.Context, t testing.TB, phone *sidecar.SidecarRecord, vaultId, writerId, runId sidecar.Id) {
-	t.Helper()
-	reader, session := phone.Reader(), phone.SessionReader()
-	runIdBytes := runId.Bytes()
-	var outputs []*sidecar.RecordReadEntry
-	attempts := 0
-	awaitPassiveVaultT3(t, ctx, "the native run's two signed model replies on the phone", func(step context.Context) (bool, error) {
-		attempts++
-		view, err := session.Open(step, vaultId, runId)
-		if errors.Is(err, sidecar.ErrSessionRunUnknown) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		waitingForBodies := false
-		for _, node := range view.Nodes {
-			if node.Invalid != nil || node.WriterSidecarId != writerId {
-				return false, fmt.Errorf("the phone saw an invalid native session node in state %s: %v", node.State, node.Invalid)
-			}
-			switch node.State {
-			case sidecar.RecordEntryDeferred, sidecar.RecordEntryWithheld:
-				waitingForBodies = true
-			case sidecar.RecordEntryLive:
-				if node.Body == nil {
-					return false, errors.New("the phone saw a live native session node without a valid body")
+		var committed []*rec6Harness
+		for _, harness := range world.harness {
+			held := laptop.Files(t)
+			terminal := laptop.Terminal(ctx, t, "install", harness.name, "--project")
+			if harness.project == nil {
+				if words := terminal.Exit(1); !strings.Contains(words, "`ur install "+harness.name+"` without --project") {
+					t.Errorf("ur install %s --project was refused with %q", harness.name, words)
 				}
-			default:
-				return false, fmt.Errorf("the phone saw a native session node in terminal state %s", node.State)
-			}
-		}
-		for _, blob := range view.Blobs {
-			switch blob.State {
-			case sidecar.RecordEntryDeferred, sidecar.RecordEntryWithheld:
-				waitingForBodies = true
-			case sidecar.RecordEntryLive:
-				if blob.Body == nil {
-					return false, errors.New("the phone saw a live native session blob without a valid body")
+				if changed := laptop.Changed(t, held); len(changed) != 0 {
+					t.Errorf("the refused ur install %s --project wrote %v", harness.name, changed)
 				}
-			default:
-				return false, fmt.Errorf("the phone saw a native session blob in terminal state %s", blob.State)
+				continue
+			}
+			shown := terminal.Shown("[y/N] ")
+			terminal.Answer("y")
+			shown += terminal.Exit(0)
+			expected := world.skillFiles(harness.project, root, held)
+			for _, name := range harness.project.config() {
+				expected = append(expected, root+name)
+			}
+			if held[root+".ur"] == "" {
+				// the network this project's harnesses work in
+				expected = append(expected, root+".ur")
+			}
+			slices.Sort(expected)
+			if changed := laptop.Changed(t, held); !slices.Equal(changed, expected) {
+				t.Fatalf("ur install %s --project wrote %v, not %v", harness.name, changed, expected)
+			}
+			if trust := map[string]string{"claude": "claude: approve ur's server in .mcp.json", "codex": "codex: open codex and trust ur's hooks in /hooks",
+				"grok": "grok: trust this project's hooks"}[harness.name]; !strings.Contains(shown, trust) {
+				t.Errorf("ur install %s --project did not say %q: %s", harness.name, trust, shown)
+			}
+			committed = append(committed, harness)
+		}
+		inst12Git(ctx, t, laptop.Project, "add", "--all")
+		inst12Git(ctx, t, laptop.Project, "commit", "--quiet", "--message", "Record the parser's sessions")
+		world.TrustHooks(ctx, t)
+
+		app := newRec6App(t)
+		disturbed := world.Disturb(t)
+		world.Round(ctx, t, "Split the parser", committed, false, func(window *rec6Window) {
+			if server := filepath.Join(laptop.Project, window.harness.project.Servers[0]); window.opened.Server != server {
+				t.Errorf("%s took ur's server from %s, not %s", window.harness.name, window.opened.Server, server)
+			}
+			window.Call("evs_repos", nil)
+			world.Listen(ctx, t, window, app, world.askingFile(window.harness, laptop.Project, window.harness.project))
+		})
+		disturbed()
+		if status := inst12Git(ctx, t, laptop.Project, "status", "--porcelain"); status != "" {
+			t.Errorf("the sessions changed the repository:\n%s", status)
+		}
+
+		// the committed files changed under one harness: its next run alone is tainted
+		grok := world.named(t, "grok")
+		hooks := root + grok.project.Hooks[0]
+		held := laptop.Read(t, hooks)
+		laptop.Write(t, hooks, strings.Replace(held, rec6Edits["grok"].old, rec6Edits["grok"].new, 1))
+		world.Round(ctx, t, "Name the parser's cases", []*rec6Harness{grok}, true, func(window *rec6Window) { window.Call("evs_repos", nil) })
+		laptop.Write(t, hooks, held)
+		world.Round(ctx, t, "Time the parser", []*rec6Harness{world.named(t, "claude")}, false, func(window *rec6Window) { window.Call("evs_repos", nil) })
+
+		for _, harness := range committed {
+			terminal := laptop.Terminal(ctx, t, "uninstall", harness.name, "--project")
+			terminal.Await("[y/N] ")
+			terminal.Answer("y")
+			if words, removed := terminal.Exit(0), "removed ur's "+mcp.HarnessDisplayName(harness.name)+" project install"; !strings.Contains(words, removed) {
+				t.Errorf("ur uninstall %s --project said %q", harness.name, words)
 			}
 		}
-		if len(view.Calls) > userRecordNativeCallCount {
-			return false, fmt.Errorf("the phone saw %d native model calls, want %d", len(view.Calls), userRecordNativeCallCount)
+		// the project's network stays named; every other file is the first commit's
+		inst12Git(ctx, t, laptop.Project, "add", "--all")
+		if left := strings.TrimSpace(inst12Git(ctx, t, laptop.Project, "diff", "--cached", "--name-only", start)); left != ".ur" {
+			t.Errorf("after the uninstalls %q differ from the commit before the installs", left)
 		}
-		if len(view.Calls) < userRecordNativeCallCount || waitingForBodies {
-			return false, nil
-		}
-		outputs = outputs[:0]
-		for _, call := range view.Calls {
-			if call.WriterSidecarId != writerId || call.Body == nil || call.Body.GetModel() != computetest.ScriptedModelDefaultName ||
-				call.Body.GetRoute() != sidecar.RecordModelCallRouteLocal {
-				return false, errors.New("the phone saw an invalid local model call")
-			}
-			outputIds := call.Body.GetContext().GetOutputNodeIds()
-			if len(outputIds) != 1 {
-				return false, errors.New("a signed native model call did not link one output")
-			}
-			outputId, err := sidecar.IdFromBytes(outputIds[0])
-			if err != nil {
-				return false, err
-			}
-			node, ok := view.Node(outputId)
-			if !ok {
-				return false, nil
-			}
-			entry, ok := reader.Entry(vaultId, node.EntryId)
-			if !ok || entry.Header == nil || entry.Header.Header == nil || entry.Kind() != sidecar.RecordKindSessionEntry ||
-				!entry.BodyApart || entry.State != sidecar.RecordEntryLive ||
-				entry.BodyInvalid || len(entry.Body) == 0 || len(entry.SignedBytes) == 0 || len(entry.Copies) != 1 ||
-				entry.Copies[0] == nil || entry.Copies[0].StreamSidecarId != writerId || entry.Copies[0].BodyVersion == 0 ||
-				entry.Copies[0].BodyPath == "" || !bytes.Equal(entry.Header.Header.GetRunId(), runIdBytes) {
-				return false, errors.New("the phone did not hold the linked output's verified signed entry and attached body")
-			}
-			outputs = append(outputs, entry)
-		}
-		return true, nil
 	})
-	// The same run-scoped fetch has no new work once these signed bodies are live.
-	fetched, err := reader.FetchBodies(ctx, vaultId, func(entry *sidecar.RecordReadEntry) bool {
-		return bytes.Equal(entry.Header.Header.GetRunId(), runIdBytes)
-	})
-	if err != nil || fetched != 0 {
-		t.Fatalf("repeat the native output fetch after those bodies are live: fetched %d: %v", fetched, err)
-	}
-	for _, original := range outputs {
-		entry, ok := reader.Entry(vaultId, original.EntryId)
-		if !ok || entry.State != sidecar.RecordEntryLive || entry.BodyInvalid ||
-			!bytes.Equal(entry.SignedBytes, original.SignedBytes) || !bytes.Equal(entry.Body, original.Body) {
-			t.Fatal("the repeated fetch changed the phone's verified native output")
-		}
-	}
-	t.Logf("the phone verified two signed native outputs after %d read attempts and a repeat fetched no new bodies", attempts)
 }
 
-// Checks the run's signed sources and finds the verified output of the requested write.
-func checkUserRecordHarnessEntries(ctx context.Context, t testing.TB, writer, phone *sidecar.SidecarRecord,
-	vaultId, writerId, runId sidecar.Id, adapter, tool, prompt string, changed bool, written *userRecordHarnessWriteReply) *sidecar.RecordReadEntry {
-	t.Helper()
-	if err := writer.Flush(ctx); err != nil {
-		t.Fatalf("flush the recorded harness: %v", err)
+// Dana's own settings in every file ur writes, as she typed them, by their paths below the home. Each has a server or a
+// hook of hers; Claude Code's has an entry of ur's she typed from memory.
+func rec6ByHand() map[string]string {
+	return map[string]string{
+		".claude.json":                    "{\n\t\"numStartups\": 41,\n\t\"mcpServers\": {\"tickets\": {\"command\": \"/opt/tickets/bin/serve\"}, \"ur\": {\"command\": \"ur\", \"args\": [\"mcp\"]}},\n\t\"projects\": {}\n}",
+		".claude/settings.json":           "{ \"permissions\": {\"allow\": [\"Read\"], \"ask\": [\"Bash(git push:*)\"]},\n  \"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"true\"}]}]} }\n",
+		".codex/config.toml":              inst1CodexSettings("Dana's own"),
+		".codex/hooks.json":               "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"true\"}]}]}}\n",
+		".cursor/mcp.json":                "{\n    \"mcpServers\": {\n        \"tickets\": { \"command\": \"/opt/tickets/bin/serve\", \"args\": [] }\n    }\n}\n",
+		".cursor/hooks.json":              "{\"version\": 1, \"hooks\": {\"stop\": [{\"command\": \"true\"}]}}\n",
+		".gemini/config/mcp_config.json":  "{\"mcpServers\": {}}",
+		".gemini/config/hooks.json":       "{\n  \"hooks\": {\n    \"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"true\"}]}]\n  }\n}\n",
+		".gemini/settings.json":           "{\n  \"theme\": \"Default\",\n  \"mcpServers\": {\"tickets\": {\"command\": \"/opt/tickets/bin/serve\"}},\n  \"hooks\": {\"AfterAgent\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"true\"}]}]}\n}\n",
+		".copilot/mcp-config.json":        "{\r\n  \"mcpServers\": {\r\n    \"tickets\": {\"command\": \"/opt/tickets/bin/serve\", \"tools\": [\"*\"]}\r\n  }\r\n}\r\n",
+		".agents/skills/release/SKILL.md": "---\nname: release\ndescription: How we cut a release.\n---\nTag it, then announce it.\n",
 	}
-	runIdBytes := runId.Bytes()
-	harnessName := adapter
-	reader := phone.Reader()
-	if harnessName == "" {
-		harnessName = sidecar.HarnessRunHarnessName
-		awaitUserRecordNativeOutputs(ctx, t, phone, vaultId, writerId, runId)
-	} else if err := reader.Sync(ctx, vaultId); err != nil {
-		t.Fatalf("read the signed run on the phone: %v", err)
-	}
-	var contextSeen, coverageSeen, toolSeen, sessionSeen bool
-	var observedTool *sidecar.RecordReadEntry
-	for _, entry := range reader.Entries(vaultId) {
-		header := entry.Header.Header
-		if !bytes.Equal(header.GetRunId(), runIdBytes) {
-			continue
-		}
-		if entry.State != sidecar.RecordEntryLive || len(entry.SignedBytes) == 0 || entry.BodyInvalid || len(entry.Copies) != 1 ||
-			entry.Copies[0].StreamSidecarId != writerId || !bytes.Equal(header.GetWriterSidecarId(), writerId.Bytes()) {
-			t.Fatalf("read the verified %s from the other device: state=%s invalid=%t copies=%d", entry.Kind(), entry.State, entry.BodyInvalid, len(entry.Copies))
-		}
-		switch entry.Kind() {
-		case sidecar.RecordKindSessionEntry:
-			sessionSeen = sessionSeen || entry.BodyApart && len(entry.Body) != 0
-		case sidecar.RecordKindContext:
-			body := &protocol.ContextBody{}
-			if err := proto.Unmarshal(entry.Body, body); err != nil {
-				t.Fatal(err)
-			}
-			contextSeen = contextSeen || body.GetHarness() == harnessName &&
-				(slices.Contains(body.GetPrompts(), prompt) || adapter == "" && body.GetTitle() == prompt)
-		case sidecar.RecordKindToolCall:
-			body := &protocol.ToolCallBody{}
-			if err := proto.Unmarshal(entry.Body, body); err != nil {
-				t.Fatal(err)
-			}
-			if body.GetToolName() == tool && body.GetExitCode() == 0 && sidecar.RecordSource(header.GetSource()) == sidecar.RecordSourceObserved {
-				toolSeen = true
-				if written != nil && observedTool == nil && !body.GetTruncated() {
-					var reply struct {
-						Data      userRecordHarnessWriteReply
-						Truncated bool
-					}
-					if err := json.Unmarshal(body.GetOutput(), &reply); err == nil && !reply.Truncated && reply.Data == *written {
-						observedTool = entry
-					}
-				}
-			}
-		case sidecar.RecordKindCoverage:
-			body := &protocol.Coverage{}
-			if err := proto.Unmarshal(entry.Body, body); err != nil {
-				t.Fatal(err)
-			}
-			configGap := slices.ContainsFunc(body.GetGaps(), func(gap string) bool {
-				code, _, valid := sidecar.RecordCoverageGapParse(gap)
-				return valid && code == sidecar.RecordCoverageGapConfigChanged
-			})
-			coverageSeen = coverageSeen || body.GetHarness() == adapter && slices.Contains(body.GetSources(), sidecar.RecordCoverageSourceHooks) &&
-				(tool == "" || slices.Contains(body.GetSources(), sidecar.RecordCoverageSourceMcp)) && configGap == changed
-		}
-	}
-	if !contextSeen || tool != "" && !toolSeen || adapter != "" && !coverageSeen || adapter == "" && !sessionSeen {
-		t.Fatalf("the phone read context=%t tool=%t coverage=%t session=%t for harness %q, changed=%t", contextSeen, toolSeen, coverageSeen, sessionSeen, adapter, changed)
-	}
-	return observedTool
 }
 
-// Checks a recording-only installation is left byte-for-byte as it stood when
-// the current gateway uninstall command refuses it.
-func (self *userRecordHarnessInstall) checkUninstall(ctx context.Context, t testing.TB) {
-	t.Helper()
-	before := snapshotUserRecordHarnessFiles(t, self.harness)
-	cmd := self.harness.cli.command(ctx, self.harness.cli.executable, "uninstall-harness", self.adapter)
-	if _, err := runUserCliWithoutTty(cmd); err == nil || !maps.Equal(before, snapshotUserRecordHarnessFiles(t, self.harness)) {
-		t.Fatalf("%s uninstall did not preserve the recorded installation after refusing", self.label)
+// Every harness is configured by hand already: ur writes beside what is there, in the file as Dana typed it, and takes
+// out its own alone. The entry of ur's she had typed is replaced where she sees it, which no uninstall undoes, so ur
+// says so and changes nothing there (QD-1810).
+func TestE2eUserRec6ConfiguredByHand(t *testing.T) {
+	runRec6(t, rec6Installed(), func(ctx context.Context, t testing.TB, world *rec6World) {
+		laptop := world.Laptop
+		for name, body := range rec6ByHand() {
+			laptop.Write(t, name, body)
+		}
+		before, original := laptop.Files(t), world.read(t)
+		shown := laptop.Install(ctx, t, "claude")
+		if !slices.ContainsFunc(strings.Split(shown, "\n"), func(line string) bool {
+			return strings.HasPrefix(line, "-") && strings.Contains(line, `"ur": {"command": "ur"`)
+		}) {
+			t.Errorf("the preview does not show the entry it replaces: %s", shown)
+		}
+		for _, harness := range world.harness[1:] {
+			world.Install(ctx, t, harness)
+		}
+		original[".codex/config.toml"] += world.TrustHooks(ctx, t)
+
+		world.skills = append(world.skills, "release")
+		disturbed := world.Disturb(t)
+		claude, others := world.harness[0], world.harness[1:]
+		world.Round(ctx, t, "Split the parser", others, false, func(window *rec6Window) { window.Call("evs_repos", nil) })
+		world.skills = slices.DeleteFunc(world.skills, func(name string) bool { return name == "release" })
+		world.Round(ctx, t, "Split the parser", []*rec6Harness{claude}, false, func(window *rec6Window) { window.Call("evs_repos", nil) })
+		disturbed()
+
+		// no uninstall can tell the entry it replaced, so ur takes nothing out of any of them
+		installed := laptop.Files(t)
+		_, complaints, code := laptop.Script(ctx, t, "uninstall", "--all", "--yes")
+		if code == 0 || !strings.Contains(complaints, "nothing changed") || !strings.Contains(complaints, laptop.Path(".claude.json")) {
+			t.Errorf("ur uninstall --all exited %d and said %q", code, complaints)
+		}
+		if changed := world.changed(t, installed); len(changed) != 0 || len(laptop.Seals(t)) != len(world.harness) {
+			t.Fatalf("the refused uninstall changed %v and left %d seals", changed, len(laptop.Seals(t)))
+		}
+		for _, harness := range others {
+			world.Uninstall(ctx, t, harness, original)
+		}
+		if left := world.changed(t, before); slices.ContainsFunc(left, func(name string) bool {
+			return name != ".codex/config.toml" && !slices.Contains(claude.user.config(), name) && !strings.HasPrefix(name, ".claude/skills/")
+		}) {
+			t.Errorf("after the uninstalls %v differ from before the installs", left)
+		}
+	})
+}
+
+// Two versions of Claude Code and of Codex are installed: `ur install` sets each up once, naming both programs, and a
+// session of either version records.
+func TestE2eUserRec6TwoVersions(t *testing.T) {
+	installed := []*computetest.FakeHomeHarness{
+		{Name: "claude", Form: computetest.FakeHomeNative, Version: "2.1.40", Configured: true},
+		{Name: "claude", Form: computetest.FakeHomeNpm, Version: "1.0.128"},
+		{Name: "codex", Form: computetest.FakeHomeNpm, Version: "0.150.0", Configured: true},
+		{Name: "codex", Form: computetest.FakeHomeOnPath, Version: "0.139.0"},
 	}
+	runRec6(t, installed, func(ctx context.Context, t testing.TB, world *rec6World) {
+		laptop := world.Laptop
+		before, original := laptop.Files(t), world.read(t)
+		terminal := laptop.Terminal(ctx, t, "install")
+		rows := terminal.AwaitChecklist("claude", "codex")
+		if len(rows) != 2 || !strings.Contains(rows[0].Label, "/claude, also at ") || !strings.Contains(rows[1].Label, "/codex, also at ") {
+			t.Fatalf("the checklist shows %+v, not each harness once with both its programs", rows)
+		}
+		terminal.Press(inst1KeyEnter)
+		terminal.Await("[y/N] ")
+		terminal.Answer("y")
+		terminal.Exit(0)
+		laptop.CheckSealed(t, "claude", "codex")
+		original[".codex/config.toml"] += world.TrustHooks(ctx, t)
+
+		disturbed := world.Disturb(t)
+		windows := []*rec6Window{}
+		for _, version := range []struct{ harness, version string }{{"claude", "2.1.40"}, {"claude", "1.0.128"}, {"codex", "0.150.0"}, {"codex", "0.139.0"}} {
+			window := world.Open(ctx, t, world.named(t, version.harness), rec6Start{Trusted: true, Version: version.version})
+			world.CheckWindow(t, window)
+			window.Prompt("Split the parser " + world.Canary("prompt "+version.harness+" "+version.version))
+			window.Call("evs_repos", nil)
+			windows = append(windows, window)
+		}
+		for _, window := range windows {
+			window.End()
+		}
+		for _, window := range windows {
+			world.AwaitWindow(ctx, t, window, false)
+		}
+		disturbed()
+		for _, name := range []string{"claude", "codex"} {
+			world.Uninstall(ctx, t, world.named(t, name), original)
+		}
+		if left := world.changed(t, before); !slices.Equal(left, []string{".codex/config.toml"}) {
+			t.Errorf("after the uninstalls %v differ from before the installs", left)
+		}
+	})
+}
+
+// Dana has not trusted the folder: a harness runs none of the project's hooks and no server of its files there, so the
+// session tells ur nothing, and Gemini CLI connects no server at all. Once she trusts it, the same files record.
+func TestE2eUserRec6UntrustedFolder(t *testing.T) {
+	runRec6(t, rec6Installed(), func(ctx context.Context, t testing.TB, world *rec6World) {
+		laptop := world.Laptop
+		var committed []*rec6Harness
+		for _, harness := range world.harness {
+			if harness.project == nil {
+				continue
+			}
+			terminal := laptop.Terminal(ctx, t, "install", harness.name, "--project")
+			terminal.Await("[y/N] ")
+			terminal.Answer("y")
+			terminal.Exit(0)
+			committed = append(committed, harness)
+		}
+		for _, harness := range committed {
+			window := world.Open(ctx, t, harness, rec6Start{})
+			if opened := window.opened; opened.Server != "" || len(opened.Hooked)+len(opened.Skipped)+len(opened.Skills) != 0 {
+				t.Errorf("%s took ur's server from %q and the hooks %v in a folder Dana has not trusted", harness.name, opened.Server, opened.Hooked)
+			}
+			// no run of it reaches her record, which the case's end holds to the sessions below
+			window.Prompt("Look at the parser")
+			window.End()
+		}
+		gemini := world.named(t, "gemini")
+		if shown := laptop.Install(ctx, t, gemini.name); !strings.Contains(shown, "trust the folder you work in for ur's tools to load there") {
+			t.Errorf("ur install gemini does not say a folder must be trusted: %s", shown)
+		}
+		disturbed := world.Disturb(t)
+		window := world.Open(ctx, t, gemini, rec6Start{})
+		if window.opened.Server != "" || len(window.opened.Hooked) == 0 {
+			t.Errorf("gemini connected %q with the hooks %v in a folder Dana has not trusted", window.opened.Server, window.opened.Hooked)
+		}
+		window.Prompt("Look at the parser " + world.Canary("prompt untrusted gemini"))
+		window.End()
+		world.AwaitWindow(ctx, t, window, false)
+
+		world.TrustHooks(ctx, t)
+		world.Round(ctx, t, "Split the parser", append(committed, gemini), false, func(window *rec6Window) { window.Call("evs_repos", nil) })
+		disturbed()
+	})
 }

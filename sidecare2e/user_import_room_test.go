@@ -62,6 +62,8 @@ type userImportRoom struct {
 	// Changes with the session and with each turn's start and end.
 	revision sidecar.Id
 	turns    int
+	// The enclave's client, noted while it runs: a stopped one's guest has none left.
+	clientId sidecar.Id
 }
 
 // Edits the room's Sidecar before it starts: an import's dedicated guest, with nothing bound to it yet, unless the
@@ -433,11 +435,14 @@ func (self *userImportRoom) work(change int) {
 func (self *userImportRoom) observe(target sidecar.EnclaveLifecycleTarget, period string) (*sidecar.ProgramImportObservationForTest, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if self.target != target || self.install == nil || self.runId == (sidecar.Id{}) {
-		return nil, errors.New("the room runs no such import")
+	if self.target != target || self.install == nil {
+		return nil, errors.New("the room holds no such import")
 	}
 	if self.room.state() == "deleted" {
 		return self.stoppedWithLock(period), nil
+	}
+	if self.runId == (sidecar.Id{}) {
+		return nil, errors.New("the room runs no such import")
 	}
 	run, err := self.room.guest.Sidecar().Runs()
 	if errors.Is(err, sidecar.ErrSidecarStoreLocked) {

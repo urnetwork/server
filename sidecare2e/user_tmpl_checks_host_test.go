@@ -115,6 +115,13 @@ type tmplChecksHost struct {
 	// What the worker measures of a finished attempt, and the tests of it that fail on the base. Nil measures nothing.
 	finish  func(ctx context.Context, run *tmplChecksChecker, base, candidate map[string]string) (sidecar.ProgramTemplateFinishEvidence, error)
 	witness func(ctx context.Context, run *tmplChecksChecker, base, candidate map[string]string) (map[string]bool, error)
+	// The enclave's last evaluation of a rule. Nil is none.
+	report func(sidecar.ProgramTemplateReadScope) *sidecar.ProgramTemplateReportEvidence
+	// What the drafts of a rule cost with a drafting model. Nil offers no drafts.
+	quote func(model string) (sidecar.ProgramTemplateDraftQuote, error)
+
+	// How the model is served, for a release that measured it so, under stateLock. The zero value is no measured way.
+	cell sidecar.ProgramTemplateCell
 }
 
 func newTmplChecksHost(t testing.TB, git *computetest.FakeGitHost, person *computetest.FakeGitClient) *tmplChecksHost {
@@ -174,7 +181,7 @@ func (self *tmplChecksHost) offer(ctx context.Context, owner sidecar.ProgramTemp
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	offer := &sidecar.ProgramTemplateOffer{Owner: owner, Repository: repository, Task: task, RunnerId: self.runner, Runner: tmplChecksRunner,
-		Base: head, Files: files, Model: self.model, Zone: "UTC", CreatePriceNanoUsd: 24_000_000, Hosted: true, Actions: true,
+		Base: head, Files: files, Model: self.model, Cell: self.cell, Zone: "UTC", CreatePriceNanoUsd: 24_000_000, Hosted: true, Actions: true,
 		ToolPins: maps.Clone(self.pins)}
 	raw, err := json.Marshal(offer)
 	if err != nil {
@@ -183,6 +190,13 @@ func (self *tmplChecksHost) offer(ctx context.Context, owner sidecar.ProgramTemp
 	digest := sha256.Sum256(raw)
 	offer.Revision, err = sidecar.IdFromBytes(digest[:16])
 	return offer, err
+}
+
+// Serves the model as cell says from now on.
+func (self *tmplChecksHost) serveModel(cell sidecar.ProgramTemplateCell) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.cell = cell
 }
 
 // Every command run so far in a phase, or in both for "".
@@ -339,6 +353,22 @@ func (self *tmplChecksProvider) ReadTemplateChecks(ctx context.Context, scope si
 		break
 	}
 	return evidence, ctx.Err()
+}
+
+// See sidecar.ProgramTemplateReportReader.
+func (self *tmplChecksProvider) ReadTemplateReport(ctx context.Context, scope sidecar.ProgramTemplateReadScope) (*sidecar.ProgramTemplateReportEvidence, error) {
+	if self.host.report == nil {
+		return nil, sidecar.ErrProgramTemplateUnavailable
+	}
+	return self.host.report(scope), ctx.Err()
+}
+
+// The price of an eval suite's drafts, which the product asks for by this method's name.
+func (self *tmplChecksProvider) TemplateQuote(ctx context.Context, owner sidecar.ProgramTemplateOwner, revision sidecar.Id, task, model string) (sidecar.ProgramTemplateDraftQuote, error) {
+	if self.host.quote == nil {
+		return sidecar.ProgramTemplateDraftQuote{}, sidecar.ErrProgramTemplateUnavailable
+	}
+	return self.host.quote(model)
 }
 
 // One checkout in the enclave, and the tools it fetched. The product uses it serially.
@@ -580,8 +610,11 @@ type tmplChecksChecker struct {
 }
 
 func (self *tmplChecksChecker) Base(ctx context.Context) (*sidecar.ProgramTemplateRunBase, error) {
-	return &sidecar.ProgramTemplateRunBase{Scope: self.target.Scope, Files: maps.Clone(self.base),
-		Cell: sidecar.ProgramTemplateCell{Template: self.target.Template, Manifest: self.target.ReleaseSha256, Model: self.target.Scope.Model}}, ctx.Err()
+	self.host.stateLock.Lock()
+	cell := self.host.cell
+	self.host.stateLock.Unlock()
+	cell.Template, cell.Manifest, cell.Model = self.target.Template, self.target.ReleaseSha256, self.target.Scope.Model
+	return &sidecar.ProgramTemplateRunBase{Scope: self.target.Scope, Files: maps.Clone(self.base), Cell: cell}, ctx.Err()
 }
 
 func (self *tmplChecksChecker) Meter(ctx context.Context) (uint64, int, error) {

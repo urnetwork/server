@@ -176,7 +176,7 @@ func (self *userOffComputer) AwaitOpenRuns(ctx context.Context, t testing.TB, wa
 // restart ends, and on her yes writes what ur install-daemon and ur install write.
 func TestE2eUserInst23(t *testing.T) {
 	stamp := &computetest.FakeReleaseUrArgs{ChromeIds: []string{userDocExtension}}
-	runUserDoc(t, &userDocCase{Name: "INST-23", Host: 123, Variants: []string{"default"}, Stamp: stamp, Act: func(ctx context.Context, t testing.TB, world *userOffWorld, privacy *userVariantPrivacy) {
+	runUserDoc(t, &userDocCase{Name: "INST-23", Host: 123, Variants: []string{"default"}, Stamp: stamp, Act: func(ctx context.Context, t testing.TB, world *userDocWorld, privacy *userVariantPrivacy) {
 		on := world.NewRecorded(ctx, t, "laptop", "codex")
 		executable, err := os.Executable()
 		if err != nil {
@@ -186,7 +186,7 @@ func TestE2eUserInst23(t *testing.T) {
 			t.Fatal(err)
 		}
 		world.Enroll(ctx, t, on, "codex")
-		world.Record(ctx, t, on)
+		record := world.Record(ctx, t, on)
 		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 0))
 		// what ur install-daemon and ur install wrote, which the fixes have to write again
 		templates := func() map[string]string {
@@ -245,6 +245,9 @@ func TestE2eUserInst23(t *testing.T) {
 		end()
 		world.release = second
 		on.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		// the run the restart cut short is whole in Dana's record
+		world.Ran(script)
+		record.AwaitRun(ctx, t, "codex", script)
 		for pid := range on.daemons(t) {
 			if daemons[pid] {
 				t.Errorf("the daemon of the release before still runs as %d", pid)
@@ -297,7 +300,8 @@ func TestE2eUserInst23(t *testing.T) {
 		screen = on.DoctorIdle(ctx, t, 1)
 		failed := userDocLines(screen, "✗")
 		if len(failed) != 2 || failed[0] != "Another process holds the gateway port. Check ur gateway status before restarting." ||
-			!strings.Contains(failed[1], fmt.Sprintf("%s is held by another process, pid %d (python3)", address, holder.Pid())) ||
+			// named by its file, which python3 is a link to
+			!strings.Contains(failed[1], fmt.Sprintf("%s is held by another process, pid %d (python3", address, holder.Pid())) ||
 			!strings.HasSuffix(failed[1], "Check the port holder with ur gateway status.") {
 			t.Errorf("ur doctor does not name who holds the gateway's port: %q", failed)
 		}

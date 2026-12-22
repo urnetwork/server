@@ -22,22 +22,14 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// REC-5's disclosure and erasure flow on the hosted stack. An auditor verifies
+// REC-5's disclosure and erasure in the core's own calls, which TestE2eUserRec5 drives through the stock `ur`. An auditor verifies
 // a packet offline and a second consented device shows the erasure through SDK.
 func TestE2eUserVaultDisclosureAndErasure(t *testing.T) {
-	runUserVaultDisclosureAndErasure(t, "", nil)
-}
-
-// Shares the hosted fixture with the separately named proof case.
-func runUserVaultDisclosureAndErasure(t *testing.T, proofCli string, stock *userRec5StockRun) {
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t)
 		defer world.Close()
 		defer space.Close()
-		if stock != nil {
-			stock.watch(world)
-		}
 		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
 
@@ -153,9 +145,6 @@ func runUserVaultDisclosureAndErasure(t *testing.T, proofCli string, stock *user
 			PathCount: 1, EditCount: 1, Capture: 1,
 			Paths: []*protocol.ChangedPath{{Path: privatePath, BeforeSha256: beforeSha256[:], AfterSha256: afterSha256[:], Attribution: 1}},
 		}
-		if proofCli != "" {
-			change.BaseCommit, change.Commits = userRec5GitChange(t, ctx, privatePath, oldContents, newContents)
-		}
 		file := func(kind sidecar.RecordKind, source sidecar.RecordSource, body proto.Message) (vaultEntryId, teamEntryId sidecar.Id) {
 			t.Helper()
 			refs, err := record.Writer().Append(&sidecar.RecordDraft{Kind: kind, Source: source, RunId: &runId, Body: body})
@@ -187,24 +176,12 @@ func runUserVaultDisclosureAndErasure(t *testing.T, proofCli string, stock *user
 			t.Fatal("the consented phone did not open the member's captured context before erasure")
 		}
 		t.Log("the phone opened the member's context through the hosted vault")
-		checkEvs := func(checkpoint userRec5Checkpoint, logId, entryId sidecar.Id, kind sidecar.RecordKind, want proto.Message) {
-			t.Helper()
-			if stock.at(checkpoint) {
-				stock.checkRecord(ctx, t, world, phoneRecord.Reader(), phone.app.Core().EvsClient(),
-					laptop.Sidecar().Identity(), logId, entryId, kind, want)
-			}
-		}
-		checkEvs(userRec5AfterVaultOpening, vaultId, vaultEntryId, sidecar.RecordKindContext, contextBody)
 
 		const recipient = "audit.example"
 		const purpose = "Review the recorded limit change"
 		disclosure := record.Disclosure()
 		openArgs := &sidecar.RecordOpenArgs{EntryIds: []sidecar.Id{vaultEntryId}, Recipient: recipient, Purpose: purpose, Confirmed: true}
 		discloseArgs := &sidecar.RecordDiscloseArgs{LogId: teamLogId, RunId: &runId, Recipient: recipient, Purpose: purpose}
-		var reviewOpening *sidecar.RecordDisclosed
-		if proofCli != "" {
-			reviewOpening = openUserRec5Review(t, ctx, record, vaultId, runId, laptop.Sidecar().Identity(), change.Commits[0])
-		}
 		export := func(content [][]byte, expectErased bool) *sidecar.RecordDisclosed {
 			t.Helper()
 			discloseArgs.Content = content
@@ -243,10 +220,11 @@ func runUserVaultDisclosureAndErasure(t *testing.T, proofCli string, stock *user
 		}
 		withContent := export([][]byte{opened.Packet}, false)
 		status, err := record.Log().Status(teamLogId)
-		if err != nil || status == nil || !status.On || status.LogKey == "" || len(status.Findings) != 0 {
+		if err != nil || status == nil || !status.On || status.LogKey == "" || status.LogMlDsaKey == "" || len(status.Findings) != 0 {
 			t.Fatalf("read the verified log's public key: %v", err)
 		}
-		verify := &sidecar.RecordVerifyArgs{LogKeys: []string{status.LogKey}}
+		// a log key is pinned by both its halves, side by side
+		verify := &sidecar.RecordVerifyArgs{LogKeys: []string{status.LogKey, status.LogMlDsaKey}}
 		for _, packet := range []*sidecar.RecordDisclosed{redacted, withContent} {
 			checkUserVaultPacket(t, packet, verify, teamLogId, teamEntryId, changeId, true, packet == withContent)
 			if bytes.Contains(packet.Packet, []byte(privateTitle)) != (packet == withContent) || bytes.Contains(packet.Packet, []byte(privatePath)) {
@@ -254,19 +232,8 @@ func runUserVaultDisclosureAndErasure(t *testing.T, proofCli string, stock *user
 			}
 		}
 		checkUserVaultProofRefusal(t, redacted.Packet, verify)
-		var auditor *userRec5Auditor
-		var provedChange *protocol.ChangeBody
-		if proofCli != "" {
-			auditor = &userRec5Auditor{
-				binary: proofCli, directory: t.TempDir(), logKey: status.LogKey, logId: teamLogId,
-				writerId: laptop.Sidecar().Identity().SidecarId, entryIds: []sidecar.Id{teamEntryId, changeId},
-			}
-			provedChange = checkUserRec5Proofs(t, ctx, auditor, redacted, withContent, change)
-			t.Log("the native offline auditor verified the signed Git change and refused the altered proof and selection")
-		}
 		checkPrivacy()
 		t.Log("both packets verified offline, and only the selected opening carried private content")
-		checkEvs(userRec5AfterGitProof, teamLogId, changeId, sidecar.RecordKindChange, provedChange)
 
 		vaultErase := eraseUserVaultEntry(t, ctx, record, vaultId, vaultEntryId)
 		teamErase := eraseUserVaultEntry(t, ctx, record, teamLogId, teamEntryId)
@@ -285,26 +252,8 @@ func runUserVaultDisclosureAndErasure(t *testing.T, proofCli string, stock *user
 		after := export(nil, true)
 		checkUserVaultPacket(t, after, verify, teamLogId, teamEntryId, changeId, false, false)
 		checkUserVaultPacket(t, withContent, verify, teamLogId, teamEntryId, changeId, true, true)
-		if reviewOpening == nil {
-			checkUserVaultRecords(t, ctx, record.Reader(), vaultId, vaultErase, opened, gap)
-		} else {
-			checkUserVaultRecords(t, ctx, record.Reader(), vaultId, vaultErase, reviewOpening, opened, gap)
-			auditor.require(t, ctx, "after-erasure", after.Packet, false, 0)
-			// An independently saved copy remains verifiable even after the
-			// hosted slot is destroyed. The SDK counts hosted work only.
-			auditor.require(t, ctx, "auditor-retained-copy", withContent.Packet, true, 0)
-			t.Log("the native offline auditor verified the signed gap and its retained private proof")
-		}
+		checkUserVaultRecords(t, ctx, record.Reader(), vaultId, vaultErase, opened, gap)
 		checkUserVaultRecords(t, ctx, record.Reader(), teamLogId, teamErase, redacted, withContent, after)
-		if stock.at(userRec5AfterErasure) {
-			if err := record.Land(ctx, []*sidecar.RecordEntryRef{teamErase.Entry}); err != nil {
-				t.Fatalf("publish the exact signed team erasure: %v", err)
-			}
-			checkEvs(userRec5AfterErasure, teamLogId, teamErase.Entry.EntryId, sidecar.RecordKindErasure, &protocol.ErasureBody{
-				ErasureId: teamErase.ErasureId.Bytes(), EntryIds: [][]byte{teamEntryId.Bytes()},
-				Reason: uint32(sidecar.RecordErasureReasonPerson),
-			})
-		}
 		for _, result := range []*sidecar.RecordEraseResult{vaultErase, teamErase} {
 			erasures := readUserVaultErasures(t, ctx, phoneEvs, result.LogId)
 			if erasures.Len() != 1 {
@@ -318,9 +267,6 @@ func runUserVaultDisclosureAndErasure(t *testing.T, proofCli string, stock *user
 		}
 		checkPrivacy()
 		t.Log("the phone reported completed erasure, and the next packet verified with the signed gap")
-		if stock != nil {
-			stock.completed = true
-		}
 	})
 }
 

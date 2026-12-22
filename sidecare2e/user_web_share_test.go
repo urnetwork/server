@@ -34,6 +34,9 @@ const userShareDaemonInstance = "share"
 
 // The stock terminal shares and receives the report. A cut transfer resumes on the original reservation after restart.
 func TestE2eUserWeb5(t *testing.T) {
+	if runUserWeb5Variant(t) {
+		return
+	}
 	binary := os.Getenv(userWeb5CliEnv)
 	if binary == "" {
 		binary = os.Getenv("UR_START3_CLI")
@@ -421,7 +424,7 @@ func runUserWeb5HostedShare(t *testing.T, binary string, qualification *userWeb5
 				getId = part.GetId()
 				stream := client.Stream()
 				limited := &io.LimitedReader{R: stream, N: int64(answerBytes + prefixBytes)}
-				if err := part.Get(&userShareReadStream{DaemonSessionStream: stream, reader: limited}, resuming); !errors.Is(err, sidecar.ErrShareRefused) || limited.N != 0 {
+				if err := part.Get(&userShareReadStream{DaemonSessionStream: stream, reader: limited}, resuming); !errors.Is(err, sidecar.ErrShareStopped) || limited.N != 0 {
 					t.Fatalf("the interrupted transfer did not stop after the intended report prefix: %v", err)
 				}
 			}()
@@ -629,6 +632,12 @@ type userShareDaemon struct {
 // Hosts the enrolled device until the caller closes the daemon, before the World closes it.
 func startUserShareDaemon(ctx context.Context, t testing.TB, device *sidecart3.T3Device, labelRoot string, clock sidecar.Clock, terminal bool) (*userShareDaemon, func()) {
 	t.Helper()
+	return startUserShareDaemonOver(ctx, t, device.Sidecar(), labelRoot, clock, terminal)
+}
+
+// startUserShareDaemon over an open core, an app's or a device's.
+func startUserShareDaemonOver(ctx context.Context, t testing.TB, core *sidecar.Sidecar, labelRoot string, clock sidecar.Clock, terminal bool) (*userShareDaemon, func()) {
+	t.Helper()
 	// Keep the Unix socket path below the platform's limit even for a long test name.
 	tempRoot := ""
 	if terminal {
@@ -677,7 +686,7 @@ func startUserShareDaemon(ctx context.Context, t testing.TB, device *sidecart3.T
 			t.Fatal(err)
 		}
 	}
-	if err := daemon.AddSidecar(device.Sidecar().Identity().NetworkId, device.Sidecar()); err != nil {
+	if err := daemon.AddSidecar(core.Identity().NetworkId, core); err != nil {
 		closeDaemon()
 		t.Fatal(err)
 	}

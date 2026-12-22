@@ -67,6 +67,8 @@ type WorldMailSettings struct {
 	ReceiverDoh sidecar.MailReceiverDoh
 	// What else a case sets of this device's ingest. Nil leaves it.
 	Ingest func(*sidecar.MailIngestSettings)
+	// What else a case sets of a device's receiver, by the device's name. Nil leaves it.
+	Receive func(name string, settings *sidecar.MailReceiveSettings)
 }
 
 func DefaultWorldMailSettings() *WorldMailSettings {
@@ -112,8 +114,11 @@ func (self *World) StartMail(ctx context.Context, device *sidecart3.T3Device, re
 		if err != nil {
 			return nil, fmt.Errorf("%s's evs client: %w", device.Name, err)
 		}
-		if _, err := running.AddComponent(sidecar.NewEvsComponent(client)); err != nil {
-			return nil, fmt.Errorf("%s's evs component: %w", device.Name, err)
+		// a device with gkm's keys lists the component as it makes the client, which its follower may have asked for since
+		if running.EvsClient() == nil {
+			if _, err := running.AddComponent(sidecar.NewEvsComponent(client)); err != nil {
+				return nil, fmt.Errorf("%s's evs component: %w", device.Name, err)
+			}
 		}
 	}
 	if _, err := running.MailWith(mailSettings); err != nil {
@@ -157,6 +162,9 @@ func (self *World) deviceMailSettings(name string, receive bool, settings *World
 	receiver.ListenRetryInterval = settings.ReceiverRetryInterval
 	receiver.PublishRetryInterval = settings.ReceiverRetryInterval
 	receiver.ApprovalRetryInterval = settings.ReceiverRetryInterval
+	if settings.Receive != nil {
+		settings.Receive(name, mailSettings.Receive)
+	}
 	return mailSettings, nil
 }
 
@@ -302,6 +310,8 @@ type WorldMailDelivery struct {
 	From    string
 	To      []string
 	Message []byte
+	// Asks the receiver to hold the message to verified TLS on every later hop (RFC 8689), which it must offer.
+	RequireTls bool
 	// Can change receiver state after the envelope is accepted, while its transaction is still open.
 	AfterRcpt func() error
 }
@@ -364,7 +374,11 @@ func (self *World) DeliverMail(ctx context.Context, delivery *WorldMailDelivery,
 	if err := client.StartTLS(config); err != nil {
 		return fmt.Errorf("STARTTLS: %w", err)
 	}
-	if err := client.Mail(delivery.From); err != nil {
+	if delivery.RequireTls {
+		if err := mailRequireTls(client, delivery.From); err != nil {
+			return fmt.Errorf("MAIL: %w", err)
+		}
+	} else if err := client.Mail(delivery.From); err != nil {
 		return fmt.Errorf("MAIL: %w", err)
 	}
 	for _, to := range delivery.To {
@@ -393,6 +407,21 @@ func (self *World) DeliverMail(ctx context.Context, delivery *WorldMailDelivery,
 	return nil
 }
 
+// Opens the transaction with the REQUIRETLS parameter, which net/smtp's own Mail does not send.
+func mailRequireTls(client *smtp.Client, from string) error {
+	if ok, _ := client.Extension("REQUIRETLS"); !ok {
+		return errors.New("the receiver offers no REQUIRETLS")
+	}
+	id, err := client.Text.Cmd("MAIL FROM:<%s> REQUIRETLS", from)
+	if err != nil {
+		return err
+	}
+	client.Text.StartResponse(id)
+	defer client.Text.EndResponse(id)
+	_, _, err = client.Text.ReadResponse(250)
+	return err
+}
+
 // DeliverMail until the DATA's end is answered 250, tried again every RetryInterval within Timeout while it is
 // refused: the router's {mxr_} route, the receiver's registration and its Find reach mxedge with no hook a test reads.
 // The last refusal otherwise.
@@ -403,15 +432,20 @@ func (self *World) AwaitMailDelivery(ctx context.Context, delivery *WorldMailDel
 	ctx, cancel := context.WithTimeout(ctx, settings.Timeout)
 	defer cancel()
 	tries := 0
+	var refused error
 	for {
 		tries += 1
 		err := self.DeliverMail(ctx, delivery, settings)
 		if err == nil {
 			return nil
 		}
+		if ctx.Err() == nil {
+			// the last try ends with the time, whatever refused the ones before it
+			refused = err
+		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("the delivery to %s, %d tries: %w (%w)", delivery.Dns.MxHost, tries, err, ctx.Err())
+			return fmt.Errorf("the delivery to %s, %d tries, last refused with %v: %w (%w)", delivery.Dns.MxHost, tries, refused, err, ctx.Err())
 		case <-time.After(settings.RetryInterval):
 		}
 	}

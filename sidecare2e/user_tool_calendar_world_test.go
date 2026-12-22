@@ -184,6 +184,47 @@ func (self *userTool3) saveOnPhone(label string, password string, name string) {
 	}
 }
 
+// Opens Sam's work calendar, which Google keeps, and answers its id there.
+func (self *userTool3) openWork() string {
+	self.t.Helper()
+	services := self.services
+	if err := services.google.AddUser(&computetest.FakeOauthUserArgs{Name: userTool3WorkAccount}); err != nil {
+		self.t.Fatal(err)
+	}
+	if err := services.calendar.AddAccount(&computetest.FakeCalendarAccountArgs{Protocol: computetest.FakeCalendarGoogle, Name: userTool3WorkAccount}); err != nil {
+		self.t.Fatal(err)
+	}
+	calendarId, err := services.calendar.AddCalendar(userTool3WorkAccount, &computetest.FakeCalendarArgs{Name: "Work", TimeZone: userCalendarZone, Default: true})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	return calendarId
+}
+
+// Signs in to Google at the desk and links the work calendar there, which the
+// phone follows.
+func (self *userTool3) connectWork(ctx context.Context) {
+	self.t.Helper()
+	services, desk, phone := self.services, self.world.desk, self.world.phone.app.Core()
+	browser := services.browser(&computetest.FakeOauthConsent{User: userTool3WorkAccount})
+	if screen, err := services.signInAtDesk(ctx, desk, browser, "connect", "google", "--feature=calendar", "--label="+userTool3Work); err != nil ||
+		!strings.Contains(screen, "connected   "+userTool3Work+": ") {
+		self.t.Fatalf("connect Google at the desk: %v\n%s", err, screen)
+	}
+	terminal := startUserToolTerminal(self.t, desk.cli.command(ctx, desk.cli.executable, "calendar", "link", "set", userTool3Work, "--google", "--connection="+userTool3Work))
+	terminal.expect("Save this link? [y/N] ")
+	terminal.answer("y")
+	screen, err := terminal.wait()
+	services.show(screen)
+	if err != nil || !strings.Contains(screen, "saved       "+userTool3Work+": Work") {
+		self.t.Fatalf("ur calendar link set: %v\n%s", err, screen)
+	}
+	services.awaitConnection(ctx, phone, userTool3Work, nil)
+	if link := self.awaitLink(ctx, phone, userTool3Work); link.Form != sidecar.CalendarLinkFormGoogle || !link.Writable || link.Default {
+		self.t.Fatalf("the phone reads the work calendar as %+v", link)
+	}
+}
+
 // Waits until a device's own copy of Sam's links names label.
 func (self *userTool3) awaitLink(ctx context.Context, core *sidecar.Sidecar, label string) *sidecar.CalendarLinkView {
 	self.t.Helper()
@@ -254,6 +295,25 @@ func (self *userTool3) events() map[string]*sidecar.CalendarEvent {
 		events[event.Title] = event
 	}
 	return events
+}
+
+// The titles of every event Sam's CalDAV calendar holds, for the shared close.
+func (self *userTool3) titles() []string {
+	titles := []string{}
+	objects, err := self.services.calendar.CaldavObjects(userTool3Account, userTool3Label)
+	if err != nil {
+		return []string{"the provider answered " + err.Error()}
+	}
+	for _, object := range objects {
+		read, err := sidecar.CalendarParseIcs([]byte(object.Ics), &sidecar.CalendarParseArgs{Caps: self.caps(), Zone: self.days.first.Location()})
+		if err != nil {
+			return []string{"an object read " + err.Error()}
+		}
+		for _, event := range read.Events {
+			titles = append(titles, event.Title)
+		}
+	}
+	return titles
 }
 
 func (self *userTool3) caps() *sidecar.CalendarIcsCaps {
@@ -452,6 +512,9 @@ func (self *userToolWorld) approveEvents(ctx context.Context, item *sdk.SidecarA
 		protocol.ApprovalChannel(decision.Decision.GetChannel()) != protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE || !slices.Equal(signed, events) {
 		t.Fatalf("the phone signed events %v, want %v", signed, events)
 	}
+	if self.desk.decided != nil {
+		self.desk.decided(request.ApprovalId())
+	}
 	if err := self.desk.gate.Inbox().Poll(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -468,12 +531,12 @@ type userToolMail struct {
 }
 
 // Turns on the mail of a network whose last computer receives it. The first
-// message stands in the mailbox already.
-func openUserToolMail(ctx context.Context, t testing.TB, world *computeLedgerWorld, network *WorldNetwork) *userToolMail {
+// message stands in the mailbox already. The network's policy is mail's and grants.
+func openUserToolMail(ctx context.Context, t testing.TB, world *computeLedgerWorld, network *WorldNetwork, grants ...string) *userToolMail {
 	t.Helper()
 	smoke := defaultWorldSmokeSettings()
 	smoke.Mail.Alias = "inbox"
-	if _, err := world.SaveAclPolicy(ctx, network, network.Owner(), worldAclPolicy(smoke.Mail.AclGrants...)); err != nil {
+	if _, err := world.SaveAclPolicy(ctx, network, network.Owner(), worldAclPolicy(slices.Concat(smoke.Mail.AclGrants, grants)...)); err != nil {
 		t.Fatal(err)
 	}
 	world.awaitApiProjection(ctx, network.Owner())
@@ -495,11 +558,20 @@ type userToolLetter struct {
 	Subject    string
 	Body       string
 	Invitation string
+	// The names beside the two addresses; none where empty.
+	FromName string
+	ToName   string
 }
 
 func (self *userToolLetter) message(to string, id string) []byte {
+	named := func(name string, address string) string {
+		if name == "" {
+			return address
+		}
+		return fmt.Sprintf("%q <%s>", name, address)
+	}
 	lines := []string{
-		"From: " + self.From, "To: " + to, "Subject: " + self.Subject, "Date: " + time.Now().UTC().Format(time.RFC1123Z),
+		"From: " + named(self.FromName, self.From), "To: " + named(self.ToName, to), "Subject: " + self.Subject, "Date: " + time.Now().UTC().Format(time.RFC1123Z),
 		"Message-ID: <" + id + ">", "MIME-Version: 1.0",
 	}
 	if self.Invitation == "" {

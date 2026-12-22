@@ -26,6 +26,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/monitor"
 	"github.com/urnetwork/server/pager"
 )
 
@@ -35,7 +36,7 @@ import (
 // world's devices and for production's check, which reads each record at both name servers' IPv4 and IPv6 addresses. A
 // device's own check of its selector is at the relays, and its other questions are in the devices' resolver, where a
 // forged answer reaches it. A root answer that does not validate then pages the rota once, and its repair resolves the
-// page.
+// page, and so does one in the network's own zone, which asks nothing of the person.
 func TestE2eWorldDnsHosts(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const domain = "acme.example"
@@ -57,6 +58,7 @@ func TestE2eWorldDnsHosts(t *testing.T) {
 			}}
 		}
 		worldSettings.Hosts.DnsNsGlue = map[string][]string{"ns1": {"192.0.2.53", "2001:db8::53"}, "ns2": {"198.51.100.53", "2001:db8:1::53"}}
+		worldSettings.LbIpv6Router = true
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
@@ -212,9 +214,6 @@ func TestE2eWorldDnsHosts(t *testing.T) {
 		records := userTeamDomainCall[model.MailRecords](t, ctx, world, http.MethodGet, "/mail/records", owner.Bearer(), nil)
 		recordStates := map[string]string{}
 		for _, listed := range records.Domains {
-			if listed.Domain != domain {
-				continue
-			}
 			for _, record := range listed.Records {
 				recordStates[record.Type+" "+record.Owner] = record.State + " " + record.Reason
 			}
@@ -224,6 +223,23 @@ func TestE2eWorldDnsHosts(t *testing.T) {
 			if state, ok := recordStates[name+domain+"."]; !ok || !strings.HasPrefix(state, "ok ") {
 				t.Fatalf("the check read %s%s as %q of %v", name, domain, state, recordStates)
 			}
+		}
+		// the zone's own mail host, whose address of each family the edges answer from the routers they probe
+		for _, address := range []struct {
+			rrtype uint16
+			want   netip.Addr
+		}{{rrtype: dns.TypeA, want: worldSettings.LbAddress}, {rrtype: dns.TypeAAAA, want: worldSettings.LbIpv6Address}} {
+			key := dns.TypeToString[address.rrtype] + " mx." + apex + "."
+			if state := recordStates[key]; !strings.HasPrefix(state, "ok ") {
+				t.Fatalf("the check read %s as %q of %v", key, state, recordStates)
+			}
+			answer, err := internet.Resolver(worldDnsPublicResolver).Resolve(ctx, "mx."+apex, address.rrtype)
+			if err != nil || len(answer.Answer) == 0 || !strings.HasSuffix(answer.Answer[0].String(), "\t"+address.want.String()) {
+				t.Fatalf("a sender finds %s at %v: %v", key, answer, err)
+			}
+		}
+		if findings := worldDnsFindings(hosts); len(findings) != 0 {
+			t.Fatalf("a world with no fault gave %q", findings)
 		}
 
 		// each name outside a network's zone that the shared check reads, since one failure alone never alarms it
@@ -263,12 +279,12 @@ func TestE2eWorldDnsHosts(t *testing.T) {
 		for _, name := range []string{"ns1", "ns2"} {
 			faults = append(faults, internet.Relay(name).AddFault(sidecartest.FakeDnsFault{Kind: sidecartest.FakeDnsFaultBadSignature, Name: policy}))
 		}
-		flush := func() {
+		flush := func(owner string) {
 			for _, name := range []string{worldDnsSiteResolver, worldDnsOutsideResolver} {
-				internet.Resolver(name).Flush(policy)
+				internet.Resolver(name).Flush(owner)
 			}
 		}
-		flush()
+		flush(policy)
 		_, err = hosts.RunMonitor(ctx, now.Add(time.Hour))
 		check(err)
 		if notifications := hosts.Pager().Notifications(); len(notifications) != 1 || notifications[0].Page.Class != "mail-dns-platform" || faults[0].ActedCount()+faults[1].ActedCount() == 0 {
@@ -278,13 +294,86 @@ func TestE2eWorldDnsHosts(t *testing.T) {
 		for _, fault := range faults {
 			fault.Remove()
 		}
-		flush()
+		flush(policy)
 		_, err = hosts.RunMonitor(ctx, now.Add(2*time.Hour))
 		check(err)
 		if open := hosts.Pager().OpenKeys(); len(open) != 0 || len(hosts.Pager().Notifications()) != 1 {
 			t.Fatalf("after the repair: open %v, %d pages", open, len(hosts.Pager().Notifications()))
 		}
+
+		// the next day's check finds the same in the network's own zone, where the job's alarm pages at once
+		own := "_smtp._tls." + apex + "."
+		// the label's prompt, and own's state in the person's records
+		label := func() (string, string) {
+			t.Helper()
+			records := userTeamDomainCall[model.MailRecords](t, ctx, world, http.MethodGet, "/mail/records", owner.Bearer(), nil)
+			for _, listed := range records.Domains {
+				for _, record := range listed.Records {
+					if record.Owner == own && record.Type == "TXT" {
+						return listed.Prompt, record.State
+					}
+				}
+			}
+			t.Fatalf("the person's records leave out %s", own)
+			return "", ""
+		}
+		if prompt, state := label(); state != "ok" {
+			t.Fatalf("before its fault %s reads %s, and the prompt is %s", own, state, prompt)
+		}
+		faults = faults[:0]
+		for _, name := range []string{"ns1", "ns2"} {
+			faults = append(faults, internet.Relay(name).AddFault(sidecartest.FakeDnsFault{Kind: sidecartest.FakeDnsFaultBadSignature, Name: own}))
+		}
+		flush(own)
+		check(hosts.RunCheck(ctx, now.Add(25*time.Hour)))
+		alarms := hosts.Alarms()
+		if !slices.ContainsFunc(alarms, func(alarm WorldDnsAlarm) bool { return alarm.Page && alarm.Reason == "hosted_dnssec" }) || faults[0].ActedCount()+faults[1].ActedCount() == 0 {
+			t.Fatalf("a record of the network's that does not validate raised %+v", alarms)
+		}
+		if prompt, state := label(); prompt != "ours" || state != "bogus" {
+			t.Fatalf("the person reads %s as %s, with the prompt %s", own, state, prompt)
+		}
+		_, err = hosts.RunMonitor(ctx, now.Add(25*time.Hour))
+		check(err)
+		if notifications := hosts.Pager().Notifications(); len(notifications) != 2 || notifications[1].Page.Class != "mail-dns-hosted-bogus" {
+			t.Fatalf("a record of the network's that does not validate gave the pages %+v", notifications)
+		}
+		hosts.Pager().Acknowledge(hosts.Pager().OpenKeys()[0])
+		for _, fault := range faults {
+			fault.Remove()
+		}
+		flush(own)
+		alarmCount := len(hosts.Alarms())
+		check(hosts.RunCheck(ctx, now.Add(50*time.Hour)))
+		if alarms := hosts.Alarms()[alarmCount:]; slices.ContainsFunc(alarms, func(alarm WorldDnsAlarm) bool { return alarm.Page }) {
+			t.Fatalf("after the repair the check raised %+v", alarms)
+		}
+		if prompt, state := label(); prompt == "ours" || state != "ok" {
+			t.Fatalf("after the repair the person reads %s as %s, with the prompt %s", own, state, prompt)
+		}
+		_, err = hosts.RunMonitor(ctx, now.Add(50*time.Hour))
+		check(err)
+		if open := hosts.Pager().OpenKeys(); len(open) != 0 || len(hosts.Pager().Notifications()) != 2 {
+			t.Fatalf("after the repair: open %v, %d pages", open, len(hosts.Pager().Notifications()))
+		}
 	})
+}
+
+// What the checks of a world with no DNS fault must not have found: a page of the mail records job, any alarm of it where
+// the world's routers have both families, or an answer that a validating resolver refused.
+func worldDnsFindings(hosts *WorldDnsHosts) []string {
+	findings := []string{}
+	for _, alarm := range hosts.Alarms() {
+		if alarm.Page || hosts.world.settings.LbIpv6Router {
+			findings = append(findings, alarm.Reason)
+		}
+	}
+	for _, name := range []string{worldDnsSiteResolver, worldDnsOutsideResolver, worldDnsPublicResolver} {
+		for _, reason := range hosts.Internet().Resolver(name).BogusReasons() {
+			findings = append(findings, name+": "+reason)
+		}
+	}
+	return findings
 }
 
 // The retrying MTA's own check: mail to an address whose network runs no receiver stays in the MTA's queue, and once a
@@ -297,6 +386,7 @@ func TestE2eWorldRetryingMta(t *testing.T) {
 		worldSettings.NetworkCount = 1
 		worldSettings.ClientsPerNetwork = 2
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
+		worldSettings.LbIpv6Router = true
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
@@ -412,6 +502,9 @@ func TestE2eWorldRetryingMta(t *testing.T) {
 		}
 		userTeamDomainCall[model.MailRecords](t, ctx, world, http.MethodPost, "/mail/records/check", owner.Bearer(), nil)
 		check(hosts.RunCheck(ctx, time.Now()))
+		if findings := worldDnsFindings(hosts); len(findings) != 0 {
+			t.Fatalf("a world with no DNS fault gave %q", findings)
+		}
 		records := userTeamDomainCall[model.MailRecords](t, ctx, world, http.MethodGet, "/mail/records", owner.Bearer(), nil)
 		read := ""
 		for _, listed := range records.Domains {
@@ -427,19 +520,19 @@ func TestE2eWorldRetryingMta(t *testing.T) {
 	})
 }
 
-// The job's alarms reach the rota as production's do, from the taskworker's log line: the breaker pages once however
-// often it is logged, and a warning pages no one.
+// The job's alarms reach the rota as production's do, from the taskworker's log line: the breaker and a record that
+// does not validate each page once however often they are logged, and a warning pages no one.
 func TestWorldDnsAlarmsPage(t *testing.T) {
 	world := &World{t: t}
 	hosts := &WorldDnsHosts{world: world, settings: DefaultWorldDnsHostsSettings(), clock: sidecar.RealClock{}}
-	hosts.startMonitor()
+	hosts.startPager()
 	defer func() {
 		for _, undo := range slices.Backward(world.closes) {
 			undo()
 		}
 	}()
-	// the shared names are read by TestE2eWorldDnsHosts
-	hosts.signals = hosts.signals[1:]
+	// the shared names need a world's dns API, and TestE2eWorldDnsHosts reads them
+	hosts.signals = []monitor.Signal{monitor.NewLogErrorsSignal()}
 	now := time.Now()
 	run := func(alarms ...WorldDnsAlarm) int {
 		t.Helper()
@@ -453,7 +546,7 @@ func TestWorldDnsAlarmsPage(t *testing.T) {
 	if count := run(WorldDnsAlarm{At: now, Reason: "network_repair_failed"}); count != 0 {
 		t.Fatalf("a warning paged %d times", count)
 	}
-	breaker := WorldDnsAlarm{At: now, Reason: "repair_breaker", Page: true}
+	breaker := WorldDnsAlarm{At: now, Reason: "repair_breaker _smtp._tls.TXT 60", Page: true}
 	if count := run(breaker, breaker); count != 1 {
 		t.Fatalf("the breaker paged %d times", count)
 	}
@@ -461,6 +554,13 @@ func TestWorldDnsAlarmsPage(t *testing.T) {
 		t.Fatalf("the breaker's page repeated or closed: %d pages, open %v", count, hosts.Pager().OpenKeys())
 	}
 	if count := run(); count != 1 || len(hosts.Pager().OpenKeys()) != 0 {
+		t.Fatalf("a quiet log left %v open after %d pages", hosts.Pager().OpenKeys(), count)
+	}
+	bogus := WorldDnsAlarm{At: now, Reason: "hosted_dnssec", Page: true}
+	if count := run(bogus, bogus); count != 2 || len(hosts.Pager().OpenKeys()) != 1 {
+		t.Fatalf("records that do not validate paged %d times, open %v", count-1, hosts.Pager().OpenKeys())
+	}
+	if count := run(); count != 2 || len(hosts.Pager().OpenKeys()) != 0 {
 		t.Fatalf("a quiet log left %v open after %d pages", hosts.Pager().OpenKeys(), count)
 	}
 
@@ -472,13 +572,13 @@ func TestWorldDnsAlarmsPage(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	hosts.alarms = append(hosts.alarms, WorldDnsAlarm{At: clock.Now(), Reason: "repair_breaker", Page: true})
+	hosts.alarms = append(hosts.alarms, WorldDnsAlarm{At: clock.Now(), Reason: "repair_breaker _smtp._tls.TXT 60", Page: true})
 	if err := clock.Advance(t.Context(), 29*24*time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	notifications := hosts.Pager().Notifications()
-	if len(notifications) != 3 || time.Since(notifications[1].Time) < 29*24*time.Hour || notifications[2].Person != pager.FakeSecondPerson ||
-		notifications[2].Time.Sub(notifications[1].Time) != hosts.settings.PagerEscalateAfter || len(hosts.Pager().OpenKeys()) != 0 {
+	if len(notifications) != 4 || time.Since(notifications[2].Time) < 29*24*time.Hour || notifications[3].Person != pager.FakeSecondPerson ||
+		notifications[3].Time.Sub(notifications[2].Time) != hosts.settings.PagerEscalateAfter || len(hosts.Pager().OpenKeys()) != 0 {
 		t.Fatalf("the month's pages are %+v", notifications)
 	}
 }

@@ -36,6 +36,9 @@ const (
 	userImportRoomUrName = "ur-room"
 )
 
+// Names the file in which the image's `ur gateway token` notes, for each token it gives, the time and when it ends.
+const userImportRoomTimesEnv = "UR_IMPORT_ROOM_TOKEN_TIMES"
+
 // The image's ur: the release's own, but for the two commands only the image's build has.
 const userImportRoomUr = `#!/bin/sh
 case "$1" in
@@ -111,7 +114,15 @@ func runUserImportRoomUr(ctx context.Context, args []string) error {
 		if !strings.HasPrefix(token.Token, sidecar.GatewayTokenPrefix) {
 			return sidecar.ErrEnclaveContainerNoGrant
 		}
-		_, err := fmt.Println(token.Token)
+		times, err := os.OpenFile(os.Getenv(userImportRoomTimesEnv), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(times, grant.Harness, time.Now().UnixMilli(), token.ExpiresMillis)
+		if err := errors.Join(err, times.Close()); err != nil {
+			return err
+		}
+		_, err = fmt.Println(token.Token)
 		return err
 	}
 	return fmt.Errorf("the image has no ur %v", args)
@@ -283,7 +294,7 @@ func userImportRoomPeer(conn net.Conn) (sidecar.EnclaveContainerPeer, error) {
 
 // Makes the container's directories and programs.
 func (self *userImportRoom) prepare(executable string) error {
-	root, err := os.MkdirTemp("", "ur-room-")
+	root, err := self.world.newDirectory("ur-room-")
 	if err != nil {
 		return err
 	}
@@ -310,6 +321,7 @@ func (self *userImportRoom) prepare(executable string) error {
 		"HOME=" + self.path("home"), "XDG_RUNTIME_DIR=" + self.path("run"), "XDG_STATE_HOME=" + self.path("state"),
 		"XDG_CONFIG_HOME=" + self.path("config"), "UR_INSTANCE=" + userImportRoomInstance,
 		"PATH=" + self.path("bin") + ":/usr/local/bin:/usr/bin:/bin", "TERM=dumb",
+		userImportRoomTimesEnv + "=" + self.path("token-times"),
 	}
 	return os.WriteFile(self.path("bin/ur"), []byte(userImportRoomUr), 0o755)
 }
@@ -361,7 +373,7 @@ func (self *userImportRoom) serve(ctx context.Context, binding *sidecar.EnclaveS
 	read func(context.Context) (*sidecar.EnclaveDaemonSponsorSettings, error)) (_ *sidecar.EnclaveDaemonService, returnErr error) {
 	core, settings := self.room.guest.Sidecar(), self.room.guest.Settings
 	networkId := core.Identity().NetworkId
-	guest, err := os.MkdirTemp("", "ur-guest-")
+	guest, err := self.world.newDirectory("ur-guest-")
 	if err != nil {
 		return nil, err
 	}
@@ -481,6 +493,10 @@ func (self *userImportRoom) serve(ctx context.Context, binding *sidecar.EnclaveS
 		return nil, fmt.Errorf("start the room's Harness: %w", err)
 	}
 	closes = append(closes, service.Close)
+	// as the shipped daemon does, so its Harness reads its sponsor's mail (cli/cmd_enclave_daemon.go)
+	if _, err := core.StartMail(); err != nil {
+		return nil, fmt.Errorf("start the room's mail: %w", err)
+	}
 	if err := gateway.Start(); err != nil {
 		return nil, fmt.Errorf("start the room's gateway: %w", err)
 	}

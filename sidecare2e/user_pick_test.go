@@ -10,10 +10,15 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -49,6 +54,7 @@ func TestE2eUserPick1(t *testing.T) {
 				settings.Clock = clock
 			}
 		}
+		world.forbid("what a model tells Dana", "Forty-two boxes.")
 		dana := world.enrollAlone(t, ctx, "dana-picker", 2, nil)
 		phone := world.seat(t, ctx, closing, "dana's phone", dana.devices[0], userPickPhone)
 		desktop := world.seat(t, ctx, closing, "dana's desktop", dana.devices[1], userPickDesktop)
@@ -85,6 +91,9 @@ func TestE2eUserPick1(t *testing.T) {
 		if chat.Task != sidecar.PickerChat {
 			t.Errorf("the picker opens on %q", chat.Task)
 		}
+		checkUserPickCards(t, "the desktop's Chat", chat,
+			userPickCard{userPickGemma26b, "64×" + userPickProjected, userPickBestWhy + " · Local · free"},
+			userPickCard{userPickLuna, "51×" + userPickProjected, "On your plans · Uses your ChatGPT plan"})
 
 		// Step 2: the groups in order, and in each the rows by their tag for Chat. Also: engy's model that no projection
 		// and no measurement covers comes last in its group, with no tag, as Gemma 4 E2B does on the desktop.
@@ -170,6 +179,9 @@ func TestE2eUserPick1(t *testing.T) {
 		} else if row := small.Rows[0]; !row.Own || row.Price != userPickLocalPrice || row.Tag.Display != "" || row.Tag.Status != userPickNoTag {
 			t.Errorf("the phone's own model shows %+v", row)
 		}
+		checkUserPickCards(t, "the phone's Chat", small,
+			userPickCard{userPickLuna, "51×" + userPickProjected, userPickBestWhy},
+			userPickCard{userPickQwen, "21×" + userPickProjected, userPickTeeWhy})
 		phone.show(t, "the picker for Chat", small)
 		closing.Screens().Says(phone.name, "the picker for Chat", userPickLocalPrice, userPickNoTag, session)
 
@@ -250,6 +262,7 @@ func TestE2eUserPick2(t *testing.T) {
 	closing.leaveOut(userPickUnspent, sidecartest.CaseCheckMoney)
 	closing.leaveOut(userPickRecorded, sidecartest.CaseCheckRecord)
 	runUserPick(t, closing, func(ctx context.Context, t testing.TB, world *userPickWorld) {
+		world.forbid("what a model tells Dana", "Forty-two boxes.")
 		dana := world.enrollAlone(t, ctx, "dana-pick", 2, nil)
 		phone := world.seat(t, ctx, closing, "dana's phone", dana.devices[0], userPickPhone)
 		desktop := world.seat(t, ctx, closing, "dana's desktop", dana.devices[1], userPickDesktop)
@@ -297,8 +310,8 @@ func TestE2eUserPick2(t *testing.T) {
 			}
 		}
 
-		// Step 3: what stands behind a tag, which How tags are made tells: the app has it with every tag, for each type, and
-		// so does her terminal.
+		// Step 3: what How tags are made tells beside its own words: the app has the baseline, the day of the prices and the
+		// link to the published projections with every tag, for each type, and so does her terminal.
 		for _, task := range sidecar.PickerTasks() {
 			tagged := 0
 			for _, row := range desktop.picker(t, task, false).Rows {
@@ -338,6 +351,29 @@ func TestE2eUserPick2(t *testing.T) {
 		closing.Screens().Showed(desktop.name, "ur models", listed+detail)
 		closing.Screens().Says(desktop.name, "ur models", "projected", userPickSource, userPickPrices)
 
+		// Also: with GPT-6.2 Astra the one tagged model Dana allows, no row outranks it, and still none is recommended.
+		allow := func(models ...string) {
+			t.Helper()
+			change, err := json.Marshal(map[string][]string{"allow": models})
+			if err == nil {
+				err = phone.app.Models().SetSettings(string(change))
+			}
+			if err != nil {
+				t.Fatalf("allow %v: %v", models, err)
+			}
+		}
+		allow("local-*", userPickAstra)
+		alone := phone.picker(t, sidecar.PickerFiles, false)
+		if ids := userPickIds(alone.Rows); !slices.Equal(ids, []string{userPickGemmaE2b, userPickAstra}) {
+			t.Errorf("with GPT-6.2 Astra alone allowed the phone lists %v", ids)
+		} else if row := alone.Entry(userPickAstra); row.Tag.Display != "0.46×"+userPickProjected || row.Rank != 1 || row.Why != "" || row.Disabled != "" {
+			t.Errorf("GPT-6.2 Astra alone reads %+v", row)
+		}
+		checkUserPickCards(t, "the phone's Files and data with GPT-6.2 Astra alone", alone)
+		phone.show(t, "Files and data with GPT-6.2 Astra alone", alone)
+		closing.Screens().Says(phone.name, "Files and data with GPT-6.2 Astra alone", "0.46×"+userPickProjected)
+		allow("*")
+
 		// Step 4: one tap on Most private's row, and the next run of that type starts there.
 		qwen := phone.picker(t, sidecar.PickerFiles, false).Entry(userPickQwen)
 		if err := phone.pick(sidecar.PickerFiles, qwen); err != nil {
@@ -369,6 +405,80 @@ func TestE2eUserPick2(t *testing.T) {
 	})
 }
 
+// PICK-2's page How tags are made (T47) in every language the apps have. Its words are the apps' own and no part of the
+// server's module: UR_SITE1_FRONTEND_ROOT names the site's checkout and the localizations checkout is beside it, as for
+// TEE-14. What the page takes from the sdk, the day of the prices and the link, is TestE2eUserPick2's.
+func TestE2eUserPick2Strings(t *testing.T) {
+	if os.Getenv("SIDECAR_E2E_CHAOS") == "1" {
+		t.Skip("PICK-2's strings are the release's texts, and no service is called that a chaos run could cut: not run")
+	}
+	qualification := readUserPlanQualification(t, "PICK-2", 1, "hosted")
+	frontend := os.Getenv("UR_SITE1_FRONTEND_ROOT")
+	if frontend == "" {
+		t.Skip("the apps' strings need UR_SITE1_FRONTEND_ROOT, a site checkout with the localizations checkout beside it: not run")
+	}
+	locales, _ := teePhrases(t)
+	// one string of the apps, by language
+	words := func(id string) map[string]string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(filepath.Dir(frontend), "localizations", "keys", id+".yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := struct{ Localizations map[string]string }{}
+		if err := yaml.Unmarshal(data, &key); err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		for locale := range locales {
+			if strings.TrimSpace(key.Localizations[locale]) == "" {
+				t.Errorf("%s says nothing in %s", id, locale)
+			}
+		}
+		return key.Localizations
+	}
+	if title := words("picker_method")["en"]; title != "How tags are made" {
+		t.Errorf("the page is headed %q", title)
+	}
+	if chip := words("picker_projected")["en"]; chip != "projected" {
+		t.Errorf("the chip beside a projected tag reads %q", chip)
+	}
+
+	// what N× means and against what, where a projected tag comes from, and how one is measured
+	explanation, settings := words("picker_explanation"), sidecar.DefaultPickerSettings()
+	tasks, rounds := strconv.Itoa(settings.TaskCount), strconv.Itoa(settings.RoundCount)
+	for _, want := range []string{"N× compares finished work for the money and time spent with " + userPickBaselineName + " working alone.",
+		"Projections use published results and release prices.", "Measurements use " + tasks + " tasks run " + rounds + " times each."} {
+		if !strings.Contains(explanation["en"], want) {
+			t.Errorf("the page does not say %q: %q", want, explanation["en"])
+		}
+	}
+	for locale := range locales {
+		for _, want := range []string{"N×", userPickBaselineName, tasks, rounds} {
+			if !strings.Contains(explanation[locale], want) {
+				t.Errorf("the page in %s leaves out %q: %q", locale, want, explanation[locale])
+			}
+		}
+	}
+
+	// the seven types, each by the name the picker gives it and with what it covers, which no two share
+	named := map[string]sidecar.PickerTask{}
+	for _, task := range sidecar.PickerTasks() {
+		names, covers := words("picker_"+string(task)), words("picker_"+string(task)+"_example")
+		if names["en"] != task.Label() {
+			t.Errorf("the page calls %s %q, and the picker %q", task, names["en"], task.Label())
+		}
+		for locale := range locales {
+			for _, text := range []string{names[locale], covers[locale]} {
+				if other, found := named[locale+" "+text]; found {
+					t.Errorf("%s says %q of both %s and %s", locale, text, other, task)
+				}
+				named[locale+" "+text] = task
+			}
+		}
+	}
+	qualification.complete()
+}
+
 // Each type of work has its own tags and its own recommended rows. A session starts on the type last chosen on its
 // device, a program on the type its manifest declares, and --task names one at a terminal. Nothing a person writes
 // changes any of them.
@@ -380,9 +490,9 @@ func TestE2eUserPick3(t *testing.T) {
 	closing.leaveOut(userPickRecorded, sidecartest.CaseCheckRecord)
 	runUserPick(t, closing, func(ctx context.Context, t testing.TB, world *userPickWorld) {
 		// Holds: no server is told the type of a run.
-		for _, task := range []sidecar.PickerTask{sidecar.PickerQuickFix, sidecar.PickerHardBug} {
-			world.T3().Net().Capture().Forbid("the type of Dana's run", []byte(task))
-		}
+		world.forbid("the type of Dana's run", string(sidecar.PickerQuickFix), string(sidecar.PickerHardBug))
+		world.forbid("Dana's program", nightly, userPickNightly)
+		world.forbid("what a model tells Dana", "One test failed last night.", "Pin its seed.", "Then run it ten times.", "The label is right now.", "Try it on its own.", "Three makers agree.")
 		dana := world.enrollAlone(t, ctx, "dana-types", 2, nil)
 		// a schedule's approval is hers to give, on a device of hers
 		world.savePolicy(t, ctx, dana, `{"evidenceDefault":["device"]}`)
@@ -419,7 +529,7 @@ func TestE2eUserPick3(t *testing.T) {
 		hard := desktop.picker(t, sidecar.PickerHardBug, false)
 		checkUserPickCards(t, "Hard bugs", hard,
 			userPickCard{userPickQwen, "4.0×" + userPickProjected, userPickBestWhy},
-			userPickCard{userPickSol, "2.2×" + userPickProjected, "On your plans · On your ChatGPT plan"})
+			userPickCard{userPickSol, "2.2×" + userPickProjected, "On your plans · Uses your ChatGPT plan"})
 		for _, id := range []string{userPickLuna, userPickGemma26b} {
 			if row := hard.Entry(id); row == nil || row.Tag.Display != "" || row.Tag.Status != "Not recommended for hard bugs" || row.Disabled != "" {
 				t.Errorf("Hard bugs has %s as %+v", id, row)
@@ -555,6 +665,7 @@ func TestE2eUserPick4(t *testing.T) {
 	closing.leaveOut(userPickUnspent, sidecartest.CaseCheckMoney)
 	closing.leaveOut(userPickRecorded, sidecartest.CaseCheckRecord)
 	runUserPickOn(t, sidecart3.T3WorldStoreLocal, closing, func(ctx context.Context, t testing.TB, world *userPickWorld) {
+		world.forbid("what a model tells Sam", "The lock is taken twice.", "Release it first.", "I drew a plan.", "The shelves are listed.")
 		sam := world.enrollCommunity(t, ctx, "sam-pick", 2)
 		laptop := world.seat(t, ctx, closing, "sam's laptop", sam.devices[0], userPickLaptop)
 		phone := world.seat(t, ctx, closing, "sam's phone", sam.devices[1], userPickPhone)
@@ -632,8 +743,8 @@ func TestE2eUserPick4(t *testing.T) {
 			userPickCard{userPickGemmaE4b, "13×" + userPickProjected,
 				"Most private · Local · free · stays on this device · 11th for Files and data · Best 33×" + userPickProjected})
 
-		// Holds: the person may name what the picker greys or hides. The greyed model answers a turn of Big builds, and the
-		// hidden pair opens once Sam has read that it can't do them.
+		// Holds: the person may name what the picker greys or hides. The greyed model answers a turn of Big builds, and so
+		// does the hidden pair, whose mentor reads the answer, once Sam has read that it can't do them.
 		laptop.answerLocal(t, userPickGemmaE4b, "I drew a plan.")
 		laptop.workspace(t)
 		named, err := laptop.console(t, ctx, cli, "I drew a plan.", "Build the cellar inventory.",
@@ -641,9 +752,13 @@ func TestE2eUserPick4(t *testing.T) {
 		if err != nil {
 			t.Errorf("ur harness on the greyed model Sam named: %v\n%s", err, named)
 		}
+		laptop.answerLocal(t, userPickGemmaE4b, "The shelves are listed.")
+		world.answer(t, userPickQwenBig, "PASS")
 		hidden, err := cli.planConverse(t, ctx, []userPlanStep{
 			{prompt: "Use this combination for the new run?", answer: "y"},
-			{prompt: "Type to prompt", answer: "/quit"},
+			{prompt: "Type to prompt", answer: "List the cellar's shelves. " + world.T3().Net().Capture().CanaryText("a prompt to the hidden pair"),
+				act: func(string) { laptop.checkRunning(t, "laptop-pair", sidecar.PickerBuild, userPickGemmaE4b) }},
+			{prompt: "The shelves are listed."}, {prompt: "mentor 1 consults", answer: "/quit"},
 		}, "harness", "--agent=laptop-pair", "--task="+string(sidecar.PickerBuild), "--model="+pair)
 		if err != nil || !strings.Contains(hidden, cant) {
 			t.Errorf("ur harness on the hidden pair Sam named: %v\n%s", err, hidden)
@@ -663,7 +778,8 @@ func TestE2eUserPick4(t *testing.T) {
 			t.Errorf("%s on Research after no pass: %+v", userPickQwen, row)
 		}
 
-		world.checkCalls(t, ctx, closing, phone.device, sam.vault, userPickLuna+" plan", userPickLuna+" plan", userPickGemmaE4b+" local")
+		world.checkCalls(t, ctx, closing, phone.device, sam.vault, userPickLuna+" plan", userPickLuna+" plan", userPickGemmaE4b+" local",
+			userPickGemmaE4b+" local", userPickQwenBig+" tee")
 		unspent()
 		world.checkUnnamed(t)
 		world.checkTokens(t)
@@ -680,12 +796,15 @@ func TestE2eUserPick5(t *testing.T) {
 		noGrok  = "Your team doesn't allow Grok"
 		noEngy  = "Your team doesn't allow engy"
 		noSpace = "Needs 48 GiB of memory; this phone has 8"
+		// the same of her laptop
+		noLaptop = "Needs 48 GiB of memory; this laptop has 16"
 	)
 	qualification := readUserPlanQualification(t, "PICK-5", 2, "hosted")
 	closing := newCaseClose(t, "PICK-5", nil)
 	closing.leaveOut(userPickUnspent, sidecartest.CaseCheckMoney)
 	closing.leaveOut(userPickRecorded, sidecartest.CaseCheckRecord)
 	runUserPick(t, closing, func(ctx context.Context, t testing.TB, world *userPickWorld) {
+		world.forbid("what a model tells Cleo", "Forty-two boxes.")
 		acme := world.newTeam(t, ctx, "acme")
 		saveUserModelPolicy(t, ctx, acme, acme.Owner.Devices()[0], sidecar.ComputeLabelNone, userTeeProvider, sidecar.PlanIdChatGpt)
 		cleo := world.enroll(t, ctx, acme, "cleo-pick", 2, nil)
@@ -721,7 +840,7 @@ func TestE2eUserPick5(t *testing.T) {
 		}
 		phone.show(t, "Files and data under Show all", all)
 		closing.Screens().Says(phone.name, "Files and data under Show all", signIn, noGrok, noEngy, noSpace)
-		if row := laptop.picker(t, sidecar.PickerFiles, true).Entry(userPickGemma26b); row == nil || row.Disabled != "Needs 48 GiB of memory; this laptop has 16" {
+		if row := laptop.picker(t, sidecar.PickerFiles, true).Entry(userPickGemma26b); row == nil || row.Disabled != noLaptop {
 			t.Errorf("Show all has the desktop's model on the laptop as %+v", row)
 		}
 
@@ -763,7 +882,7 @@ func TestE2eUserPick5(t *testing.T) {
 			userPickCard{userPickQwen, "20×" + userPickProjected, userPickTeeWhy})
 		checkUserPickCards(t, "the phone's Operations with the plan", phone.picker(t, sidecar.PickerOps, false),
 			userPickCard{userPickQwen, "9.4×" + userPickProjected, userPickBestWhy},
-			userPickCard{userPickLuna, "6.1×" + userPickProjected, "On your plans · On your ChatGPT plan"})
+			userPickCard{userPickLuna, "6.1×" + userPickProjected, "On your plans · Uses your ChatGPT plan"})
 
 		// Step 4: Show all was for that one look. The terminal keeps it as a switch, which the next open finds off.
 		reachable("the phone's next Files and data", files, userTeeProvider, sidecar.PlanIdChatGpt)
@@ -772,13 +891,14 @@ func TestE2eUserPick5(t *testing.T) {
 		window.open(ctx, t, "Model")
 		for _, on := range []bool{false, true} {
 			screen := laptop.awaitShowAll(t, ctx, window, sidecar.PickerChat, on)
-			for _, reason := range []string{noGrok, "Needs 48 GiB of memory; this laptop has 16"} {
+			for _, reason := range []string{noGrok, noLaptop} {
 				if screen.holds(reason) != on {
 					t.Errorf("the terminal's list with Show all %t: %q shown is %t\n%s", on, reason, !on, screen)
 				}
 			}
 			laptop.turnShowAll(t, ctx, window)
 		}
+		closing.Screens().Says(laptop.name, window.agent+"'s Show all", noGrok, noLaptop)
 		laptop.awaitShowAll(t, ctx, window, sidecar.PickerChat, false)
 		window.press(t, userPar12Escape)
 		window.await(ctx, t, "the prompt again", func(screen *userPar12Screen) bool { return screen.prompt() == "> " })
@@ -877,6 +997,8 @@ func (self *userPickSeat) checkFloor(t testing.TB, rule sidecar.ComputeModelRule
 					t.Errorf("%s lists %s and not its members", where, row.Id)
 				} else if weaker := max(slices.Index(groups, worker.Group), slices.Index(groups, mentor.Group)); slices.Index(groups, row.Group) != weaker {
 					t.Errorf("%s has %s under %s, and its members under %s and %s", where, row.Id, row.Group, worker.Group, mentor.Group)
+				} else if sees := strings.Contains(row.Privacy, " sees "); sees != (slices.Index(groups, userPickPlans) <= weaker) {
+					t.Errorf("%s says of %s, whose members are under %s and %s, %q", where, row.Id, worker.Group, mentor.Group, row.Privacy)
 				}
 			}
 			if row.Group != userPickPlans && row.Group != userPickSeen {
@@ -966,14 +1088,17 @@ func TestE2eUserPick6(t *testing.T) {
 		mentored  = userPickQwen + userPickMentor + userPickSol
 		inTee     = userPickQwen + userPickMentor + userPickQwenBig
 		disclosed = "ChatGPT receives the synthetic task, answer and evidence."
+		// why acme's members have no remote model once no TEE provider is past its gate: the floor refuses all that is left
+		noRemote = "below the network's assurance floor AP"
 	)
+	allowed := []string{userTeeProvider, sidecar.PlanIdChatGpt, "engy"}
 	qualification := readUserPlanQualification(t, "PICK-6", 2, "hosted")
 	closing := newCaseClose(t, "PICK-6", nil)
 	closing.leaveOut(userPickUnspent, sidecartest.CaseCheckMoney)
 	closing.leaveOut(userPickRecorded, sidecartest.CaseCheckRecord)
 	runUserPick(t, closing, func(ctx context.Context, t testing.TB, world *userPickWorld) {
 		acme := world.newTeam(t, ctx, "acme")
-		saveUserModelPolicy(t, ctx, acme, acme.Owner.Devices()[0], sidecar.ComputeLabelAp, userTeeProvider, sidecar.PlanIdChatGpt)
+		saveUserModelPolicy(t, ctx, acme, acme.Owner.Devices()[0], sidecar.ComputeLabelNone, allowed...)
 		bo := world.enroll(t, ctx, acme, "bo-floor", 2, nil)
 		dana := world.enrollAlone(t, ctx, "dana-floor", 2, nil)
 		desktop := world.seat(t, ctx, closing, "dana's desktop", dana.devices[0], userPickDesktop)
@@ -1063,13 +1188,24 @@ func TestE2eUserPick6(t *testing.T) {
 		}
 		qualification.at(t, ctx, world.userPlanWorld, 1, desktop.device)
 
-		// Step 4: in acme no member's device lists a plan or a seller that sees the work.
+		// Step 4: in acme Bo has his own plan and a seller that sees the work to pick from, until Ana raises the floor to
+		// AP. Then none of his devices lists either.
 		members := []*userPickSeat{
 			world.seat(t, ctx, closing, "bo's phone", bo.devices[0], userPickPhone),
 			world.seat(t, ctx, closing, "bo's laptop", bo.devices[1], userPickLaptop),
 		}
+		if err := members[0].connectChatGpt(t, ctx); err != nil {
+			t.Fatalf("sign in to ChatGPT on Bo's phone: %v", err)
+		}
+		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, bo.devices...)
 		for _, seat := range members {
-			seat.awaitRows(t, ctx, userPickQwen, userPickQwenBig)
+			seat.awaitRows(t, ctx, append([]string{userPickQwen, userPickQwenBig}, hidden...)...)
+		}
+		saveUserModelPolicy(t, ctx, acme, acme.Owner.Devices()[0], sidecar.ComputeLabelAp, allowed...)
+		for _, seat := range members {
+			awaitUserHelp(t, ctx, seat.name+"'s picker under Ana's floor", func() bool {
+				return seat.picker(t, sidecar.PickerChat, false).Entry(userPickLuna) == nil
+			})
 			views := seat.checkFloor(t, sidecar.ComputeModelRuleFloor, userPickTeamFloor)
 			seat.checkRefused(t, ctx, sidecar.ComputeModelRuleFloor, hidden...)
 			seat.askRecommended(t, ctx, views)
@@ -1097,16 +1233,13 @@ func TestE2eUserPick6(t *testing.T) {
 				return seat.picker(t, sidecar.PickerFiles, false).Entry(userPickQwen) == nil
 			})
 			view := seat.picker(t, sidecar.PickerFiles, false)
-			if own := userPickGroup(view, userPickOnDevice); len(own) == 0 || len(own) != len(view.Rows) || view.RemoteUnavailable == "" {
+			if own := userPickGroup(view, userPickOnDevice); len(own) == 0 || len(own) != len(view.Rows) || view.RemoteUnavailable != noRemote {
 				t.Errorf("%s lists %v and says %q", seat.name, userPickIds(view.Rows), view.RemoteUnavailable)
 			}
 			if index == 0 {
 				listed := seat.terminal(t, ctx).planRun(t, ctx, "models", "--task="+string(sidecar.PickerFiles))
-				if !strings.Contains(listed, "no remote model: "+view.RemoteUnavailable) {
-					t.Errorf("ur models does not say why there is no remote model:\n%s", listed)
-				}
 				closing.Screens().Showed(seat.name, "ur models", listed)
-				closing.Screens().Says(seat.name, "ur models", "no remote model: ", userPickLocalPrice)
+				closing.Screens().Says(seat.name, "ur models", "no remote model: "+noRemote, userPickLocalPrice)
 			}
 		}
 
@@ -1151,6 +1284,12 @@ func (self *userPickSeat) declinePick(t testing.TB, ctx context.Context, cli *us
 	self.closing.Screens().Says(self.name, "ur harness before a pick", sidecar.ErrInferPickRequired.Error())
 	terminal.keys(t, userParKeyEscape)
 	terminal.end(t)
+}
+
+// Whether err is the app's word that a run needs a pick first. The app's Harness is the daemon's, so it comes as the text
+// the person reads and as no error of this process.
+func userPickAsksFirst(err error) bool {
+	return err != nil && strings.HasPrefix(err.Error(), sidecar.ErrInferPickRequired.Error())
 }
 
 // The device's open agents.
@@ -1276,7 +1415,7 @@ func TestE2eUserPick7(t *testing.T) {
 		first.checkRunning(t, "first-chat", sidecar.PickerChat, userPickGemmaE2b)
 		first.flush(t, ctx)
 		small.awaitRows(t, ctx, userPickQwen, userPickQwenBig)
-		if _, err := small.newAgent(t, ctx, "small-chat", "", ""); !errors.Is(err, sidecar.ErrInferPickRequired) {
+		if _, err := small.newAgent(t, ctx, "small-chat", "", ""); !userPickAsksFirst(err) {
 			t.Errorf("a phone that fits no model opened a chat: %v", err)
 		}
 		small.declinePick(t, ctx, small.consoleTerminal(t, ctx), []string{userPickQwen})
@@ -1317,7 +1456,7 @@ func TestE2eUserPick7(t *testing.T) {
 				row := seat.picker(t, sidecar.PickerHardBug, false).Entry(backed)
 				return row != nil && row.Disabled == userPickSignInGrok && row.Connect == sidecar.PlanIdGrok
 			})
-			if _, err := seat.newAgent(t, ctx, "after-grok", sidecar.PickerHardBug, ""); !errors.Is(err, sidecar.ErrInferPickRequired) {
+			if _, err := seat.newAgent(t, ctx, "after-grok", sidecar.PickerHardBug, ""); !userPickAsksFirst(err) {
 				t.Errorf("%s ran Hard bugs without what Dana picked: %v", seat.name, err)
 			}
 		}
@@ -1557,7 +1696,11 @@ func TestE2eUserPick8(t *testing.T) {
 
 		world.checkCalls(t, ctx, closing, desktop.device, dana.vault, userPickQwen+" tee")
 		unspent()
-		world.checkUnnamed(t)
+		// Dana signs in to no plan, so no company has heard of her, and the scan for secrets is for the world's own
+		if asked := len(world.companies.browser.Requests()) + len(world.companies.chat.Requests()) + userPlanGrokRequests(world.userPlanWorld); asked != 0 {
+			t.Errorf("companies whose plans nobody signed in to took %d requests", asked)
+		}
+		world.checkSecrets(t, nil)
 		closing.finish(ctx, t)
 		qualification.complete()
 	})
@@ -1681,7 +1824,7 @@ func TestE2eUserPick9(t *testing.T) {
 			view := seat.picker(t, sidecar.PickerHardBug, false)
 			checkUserPickCards(t, seat.name+"'s Hard bugs", view,
 				userPickCard{id: userPickQwenBig, tag: "2.6×" + userPickProjected, why: userPickBestWhy},
-				userPickCard{id: userPickSol, tag: "2.2×" + userPickProjected, why: "On your plans · On your ChatGPT plan"})
+				userPickCard{id: userPickSol, tag: "2.2×" + userPickProjected, why: "On your plans · Uses your ChatGPT plan"})
 			if row := view.Entry(userPickQwen); row == nil || row.Tag.Display != "0.80×" || row.Why != "" || row.Disabled != "" {
 				t.Errorf("%s's Hard bugs has Qwen3.8 27B as %+v", seat.name, row)
 			}
@@ -1728,6 +1871,31 @@ func TestE2eUserPick9(t *testing.T) {
 	})
 }
 
+// Waits until the window's picker has row highlighted and says of it at the foot, below every row it lists, what the app
+// does, and nothing more. Where a row has no line, the one before it has left its own there.
+func (self *userPickSeat) awaitFoot(t testing.TB, ctx context.Context, window *userPar12Console, row *sidecar.InferPickerRow) {
+	t.Helper()
+	// a line may break anywhere
+	joined := func(lines ...string) string { return strings.Join(strings.Fields(strings.Join(lines, " ")), "") }
+	screen := window.await(ctx, t, "the detail of "+row.Id+" at the foot", func(screen *userPar12Screen) bool {
+		highlighted, foot := false, []string{}
+		for _, at := range slices.Sorted(maps.Keys(screen.rows)) {
+			line := screen.rows[at]
+			switch {
+			case strings.HasPrefix(line, "› "):
+				highlighted, foot = strings.Contains(line, row.Name), nil
+			case strings.HasPrefix(line, "  "):
+				foot = nil
+			// the last line says how the row's models are checked
+			case !strings.Contains(line, " harness · "):
+				foot = append(foot, line)
+			}
+		}
+		return highlighted && joined(foot...) == joined(row.Tag.Detail)
+	})
+	self.closing.Screens().Showed(self.name, "the console's picker", screen.String())
+}
+
 // A tap on a tag says in one line what the multiple is made of, in the row's own numbers and the same words wherever it
 // is read.
 func TestE2eUserPick10(t *testing.T) {
@@ -1749,16 +1917,17 @@ func TestE2eUserPick10(t *testing.T) {
 			detail: "Free: no charge, electricity only; finishes fewer, 72% against 91%, and takes about 4 times as long."},
 		{task: sidecar.PickerFiles, id: pair, tag: "36×" + userPickProjected, detail: "Mostly price: the worker local and free, about 1/158 the cost per finished task; " +
 			"finishes fewer, 72% against 91%, and takes about 4 times as long." + plan},
-		// Also: what was measured of GPT-6.2 Astra wastes less than the baseline does by more than its price
-		{task: sidecar.PickerResearch, id: userPickAstra, tag: "2.1×", detail: "More done for what it spends; finishes more, 83% against 71%." + plan,
+		// Also: GPT-6.2 Sol, as measured, pays a third of the baseline's price for a token, and gets over four times as much
+		// out of its tokens and its time
+		{task: sidecar.PickerResearch, id: userPickSol, tag: "14×", detail: "More done for what it spends: about 1/12 the cost per finished task; finishes more, 83% against 71%." + plan,
 			evidence: "Measured Dec 20 · 8 tasks, 3 rounds each"},
 	}
 	qualification := readUserPlanQualification(t, "PICK-10", 2, "hosted")
 	var published *harnessbench.TagPublication
 	runUserPickBench(t, "tags-2026-12", func(t testing.TB, ctx context.Context, bench *userPickBench) {
 		bench.measure(ctx, userPickArm{task: sidecar.PickerResearch, combination: userPickBaseline, date: "2026-12-20", passes: 17,
-			spent: userPickBenchSpent(1), takes: 4 * time.Minute})
-		bench.measure(ctx, userPickArm{task: sidecar.PickerResearch, combination: userPickAstra, date: "2026-12-20", passes: 20,
+			spent: userPickBenchSpent(2), takes: 4 * time.Minute})
+		bench.measure(ctx, userPickArm{task: sidecar.PickerResearch, combination: userPickSol, date: "2026-12-20", passes: 20,
 			spent: sidecar.PickerClasses{Fresh: 36_000, Read: 24_000, Output: 6_000}, takes: 4 * time.Minute})
 		published = bench.publication(t)
 	})
@@ -1773,9 +1942,9 @@ func TestE2eUserPick10(t *testing.T) {
 			t.Fatalf("sign in to ChatGPT on the desktop: %v", err)
 		}
 		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, desktop.device)
-		desktop.awaitRows(t, ctx, userPickGemma26b, userPickQwen, userPickLuna, userPickAstra)
+		desktop.awaitRows(t, ctx, userPickGemma26b, userPickQwen, userPickLuna, userPickSol)
 		world.publishTags(t, ctx, published.Results, desktop.device)
-		desktop.awaitTag(t, ctx, sidecar.PickerResearch, userPickAstra, lines[len(lines)-1].tag)
+		desktop.awaitTag(t, ctx, sidecar.PickerResearch, userPickSol, lines[len(lines)-1].tag)
 		qualification.at(t, ctx, world.userPlanWorld, 0, desktop.device)
 
 		// Steps 1 to 3 and Also: the app's detail line, and the same words at her terminal in either language.
@@ -1843,16 +2012,7 @@ func TestE2eUserPick10(t *testing.T) {
 			if index != 0 {
 				window.press(t, userPar12Down)
 			}
-			foot := row.Tag.Detail
-			screen := window.await(ctx, t, "the detail of "+row.Id, func(screen *userPar12Screen) bool {
-				shown, highlighted := []string{}, false
-				for _, at := range slices.Sorted(maps.Keys(screen.rows)) {
-					highlighted = highlighted || strings.HasPrefix(screen.rows[at], "› ") && strings.Contains(screen.rows[at], row.Name)
-					shown = append(shown, strings.TrimSpace(screen.rows[at]))
-				}
-				return highlighted && strings.Contains(strings.Join(shown, " "), foot)
-			})
-			closing.Screens().Showed(desktop.name, "the console's picker", screen.String())
+			desktop.awaitFoot(t, ctx, window, row)
 		}
 		window.press(t, userPar12Escape)
 		window.await(ctx, t, "the prompt again", func(screen *userPar12Screen) bool { return screen.prompt() == "> " })

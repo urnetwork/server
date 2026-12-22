@@ -13,7 +13,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/urnetwork/sdk"
@@ -28,6 +30,23 @@ type userReviewTerminal struct {
 	view     *sdk.SidecarHarness
 	terminal *userGatewayCli
 	events   chan *sidecar.HarnessEvent
+
+	stateLock sync.Mutex
+	lines     []string
+}
+
+// Every event the app has shown.
+func (self *userReviewTerminal) shown() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return strings.Join(self.lines, "\n")
+}
+
+// Keeps one event the app showed.
+func (self *userReviewTerminal) show(line string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.lines = append(self.lines, line)
 }
 
 // The one private runtime directory the case's daemons keep their sockets
@@ -131,6 +150,7 @@ func newUserReviewTerminal(t testing.TB, ctx context.Context, directory, instanc
 			t.Errorf("the app's Harness event: %v", err)
 			return
 		}
+		self.show(line)
 		select {
 		case self.events <- event:
 		case <-ctx.Done():
@@ -143,6 +163,11 @@ func newUserReviewTerminal(t testing.TB, ctx context.Context, directory, instanc
 // The requests `ur approve` lists and answers for core. The fixture has no
 // presence key, so a device's own request is refused here.
 func userReviewApprovalMethods(core *sidecar.Sidecar) []*sidecar.DaemonMethod {
+	return userPresenceApprovalMethods(core, func() sidecar.SidecarPresenceCheck { return nil })
+}
+
+// The same, with a device's own request asked of the presence check that stands when the person answers.
+func userPresenceApprovalMethods(core *sidecar.Sidecar, presence func() sidecar.SidecarPresenceCheck) []*sidecar.DaemonMethod {
 	return sidecar.DaemonApprovalRequestMethods(&sidecar.DaemonApprovalRequests{
 		Pending: func(ctx context.Context) ([]*sidecar.SidecarRequestItem, error) {
 			approver, err := core.ApprovalApprover()
@@ -156,7 +181,7 @@ func userReviewApprovalMethods(core *sidecar.Sidecar) []*sidecar.DaemonMethod {
 			if err != nil {
 				return err
 			}
-			return approver.Decide(ctx, approvalId, decision, sidecar.SidecarActConfirmed, nil)
+			return approver.Decide(ctx, approvalId, decision, sidecar.SidecarActConfirmed, presence())
 		},
 		Cancel: func(ctx context.Context, approvalId sidecar.Id) error {
 			approver, err := core.ApprovalApprover()
@@ -194,13 +219,54 @@ func (self *userReviewTerminal) open(t testing.TB, name, model string) sidecar.H
 	return agent
 }
 
+// An agent the app opened and the folder it works in.
+type userReviewFolder struct {
+	agent sidecar.HarnessAgent
+	path  string
+}
+
+// Opens the agent as open does, and finds the folder it was given in the
+// person's workspace.
+func (self *userReviewTerminal) openIn(t testing.TB, workspace, name, model string) *userReviewFolder {
+	t.Helper()
+	before, err := os.ReadDir(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := &userReviewFolder{agent: self.open(t, name, model)}
+	after, err := os.ReadDir(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := slices.DeleteFunc(after, func(entry os.DirEntry) bool {
+		return slices.ContainsFunc(before, func(known os.DirEntry) bool { return known.Name() == entry.Name() })
+	})
+	if len(opened) != 1 || !opened[0].IsDir() {
+		t.Fatalf("%s opened %d folders", name, len(opened))
+	}
+	folder.path = filepath.Join(workspace, opened[0].Name())
+	return folder
+}
+
+// Puts the person's files in the agent's folder.
+func (self *userReviewFolder) write(t testing.TB, files map[string]string) {
+	t.Helper()
+	for name, text := range files {
+		if err := os.WriteFile(filepath.Join(self.path, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // What the app showed of one turn, up to its end.
 type userReviewTurn struct {
 	starts, checks int
-	reviews        []*sidecar.HarnessEvent
-	settled        *sidecar.HarnessEvent
-	reason         string
-	message        string
+	// the run's charge after each call, as the app's meter counts it
+	charges []uint64
+	reviews []*sidecar.HarnessEvent
+	settled *sidecar.HarnessEvent
+	reason  string
+	message string
 }
 
 // Follows agent's turn in the app to its end. Nothing a review does may
@@ -217,6 +283,11 @@ func (self *userReviewTerminal) turn(t testing.TB, ctx context.Context, agent si
 			switch event.Type {
 			case sidecar.HarnessEventAgentStart:
 				turn.starts++
+			case sidecar.HarnessEventUsage:
+				var charge uint64
+				if event.Decode("runNanoUsd", &charge) {
+					turn.charges = append(turn.charges, charge)
+				}
 			case sidecar.HarnessEventReview:
 				turn.checks++
 				turn.reviews = append(turn.reviews, event)

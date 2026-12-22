@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
@@ -130,6 +132,8 @@ type userParDeskArgs struct {
 	Calendar bool
 	// Whether the world runs the broker, for a case that spends or raises a budget.
 	Compute bool
+	// Whether the person's machines have room for all the case runs at once, whatever else the test's own host does.
+	Roomy bool
 	// The variant the case's header names; empty for default.
 	Variant string
 }
@@ -337,12 +341,24 @@ func (self *userParDesk) policy(args *userParDeskArgs, settings *sidecar.Sidecar
 		// the Harness's own: the servers hold the device's signed writes and tokens to the real one
 		settings.Harness.SetClockForTest(self.calendar)
 	}
+	if args.Roomy {
+		newUserParHost(name).install(settings)
+	}
 	if self.compute != nil {
 		self.compute.configureDevice("", settings)
 	}
 	if args.Device != nil {
 		args.Device(settings)
 	}
+}
+
+// A machine with room for all a case runs at once, so that its calls and jobs wait only for each other.
+func newUserParHost(name string) *dueHost {
+	const gib = int64(1) << 30
+	settings := defaultDueHostSettings(name)
+	settings.Physical, settings.Logical = 16, 32
+	settings.Memory, settings.Available = 256*gib, 224*gib
+	return newDueHost(settings)
 }
 
 // A device's record and its Harness on the case's model.
@@ -394,6 +410,18 @@ func (self *userParDesk) canary(text string) string {
 	mark := self.stores.CanaryText(text)
 	self.unreadable.Forbid(text, []byte(mark))
 	return text + " " + mark
+}
+
+// Has checkPrivate look for what the person and the agent say to each other, beside the files' own marks.
+func (self *userParDesk) private(texts ...string) {
+	for _, capture := range []*sidecartest.PrivacyCapture{self.stores, self.unreadable} {
+		if capture == nil {
+			continue
+		}
+		for _, text := range texts {
+			capture.Forbid(text, []byte(text))
+		}
+	}
 }
 
 // Nothing the person or the agent wrote left the laptop in the clear.
@@ -642,7 +670,13 @@ func (self *userParAgent) prompt(t testing.TB, text string) int {
 // Waits until the run's turn, begun at from, settled, and answers every event so far.
 func (self *userParAgent) settled(t testing.TB, from int) []*sidecar.HarnessEvent {
 	t.Helper()
-	events := self.feed.await(t, self.Name()+"'s turn to settle", func(events []*sidecar.HarnessEvent) bool {
+	return self.settledWithin(t, self.feed.settings.ShownTimeout, from)
+}
+
+// settled, for a turn that waits on what may take limit to come.
+func (self *userParAgent) settledWithin(t testing.TB, limit time.Duration, from int) []*sidecar.HarnessEvent {
+	t.Helper()
+	events := self.feed.awaitWithin(t, limit, self.Name()+"'s turn to settle", func(events []*sidecar.HarnessEvent) bool {
 		return 0 <= userParIndex(events, from, sidecar.HarnessEventAgentSettled, "")
 	})
 	settled := userParIndex(events, from, sidecar.HarnessEventAgentSettled, "")
@@ -696,7 +730,13 @@ func (self *userParFeed) shown() []*sidecar.HarnessEvent {
 // Waits, within the bound of one shown event, until done holds for what the app has shown.
 func (self *userParFeed) await(t testing.TB, what string, done func(events []*sidecar.HarnessEvent) bool) []*sidecar.HarnessEvent {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(self.ctx, self.settings.ShownTimeout)
+	return self.awaitWithin(t, self.settings.ShownTimeout, what, done)
+}
+
+// await, for what may take limit to come.
+func (self *userParFeed) awaitWithin(t testing.TB, limit time.Duration, what string, done func(events []*sidecar.HarnessEvent) bool) []*sidecar.HarnessEvent {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(self.ctx, limit)
 	defer cancel()
 	for {
 		changed := self.monitor.NotifyChannel()
@@ -887,6 +927,8 @@ type userParRecord struct {
 	callCounts    map[string]int
 	answerCounts  map[string]int
 	receiptCounts map[string]int
+	// Each call's receipt.
+	receipts map[string]*protocol.ToolCallBody
 	// Each call's answer, and what came between turns, in order.
 	results map[string]string
 	told    []string
@@ -895,7 +937,8 @@ type userParRecord struct {
 // Reads view's messages, with the tool receipts of its calls.
 func (self *userParDesk) recorded(ctx context.Context, t testing.TB, runId sidecar.Id, view *sidecar.SessionRunView) *userParRecord {
 	t.Helper()
-	record := &userParRecord{callCounts: map[string]int{}, answerCounts: map[string]int{}, receiptCounts: map[string]int{}, results: map[string]string{}}
+	record := &userParRecord{callCounts: map[string]int{}, answerCounts: map[string]int{}, receiptCounts: map[string]int{},
+		receipts: map[string]*protocol.ToolCallBody{}, results: map[string]string{}}
 	for _, node := range view.Nodes {
 		if node.Body == nil || node.Body.GetType() != uint32(sidecar.SessionNodeMessage) {
 			continue
@@ -913,7 +956,7 @@ func (self *userParDesk) recorded(ctx context.Context, t testing.TB, runId sidec
 			}
 		case sidecar.HarnessPiRoleToolResult:
 			record.answerCounts[message.ToolCallId()]++
-			record.results[message.ToolCallId()] = message.Text()
+			record.results[message.ToolCallId()] = userParWholeMessage(t, node).Text()
 		case sidecar.HarnessPiRoleUser:
 			record.told = append(record.told, message.Text())
 		}
@@ -929,11 +972,30 @@ func (self *userParDesk) recorded(ctx context.Context, t testing.TB, runId sidec
 		}
 		for _, receipt := range receipts {
 			if receipt.State == sidecar.RecordEntryLive && bytes.Equal(receipt.Header.Header.GetActionId(), actionId[:]) {
+				body := &protocol.ToolCallBody{}
+				if err := proto.Unmarshal(receipt.Body, body); err != nil {
+					t.Fatalf("the receipt of %s does not read: %v", id, err)
+				}
 				record.receiptCounts[id]++
+				record.receipts[id] = body
 			}
 		}
 	}
 	return record
+}
+
+// A signed node's message, with each long text put back that the record keeps in a part of its own.
+func userParWholeMessage(t testing.TB, node *sidecar.SessionReadNode) *sidecar.HarnessPiMessage {
+	t.Helper()
+	item, err := sidecar.SessionItemRestore(node.Body.GetItem(), node.Body.GetParts(), node.PartBytes)
+	if err != nil {
+		t.Fatalf("put a signed message's parts back: %v", err)
+	}
+	entry := &sidecar.HarnessPiEntry{}
+	if err := json.Unmarshal(item, entry); err != nil || entry.Message() == nil {
+		t.Fatalf("read a signed message with its parts: %v", err)
+	}
+	return entry.Message()
 }
 
 // Each of callIds is one call, with one answer and one receipt.

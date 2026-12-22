@@ -75,13 +75,30 @@ func (self *userDay3Review) note() string {
 	return self.notePrefix() + self.decision + " " + self.canary + " Mail " + self.mailId()
 }
 
+// The device the reviews run on: its open core, which a restart replaces, with the settings and configuration it runs
+// with.
+type userDay3Runner struct {
+	Core     func() *sidecar.Sidecar
+	Settings func() *sidecar.SidecarSettings
+	Follower func() *sidecar.SidecarConfigFollower
+}
+
+// The runner's own record, which signs its reviews.
+func (self *userDay3Runner) record(t testing.TB) *sidecar.SidecarRecord {
+	t.Helper()
+	record, err := self.Core().Record()
+	if err != nil {
+		t.Fatalf("the reviews' record: %v", err)
+	}
+	return record
+}
+
 // The fixture supplies dispatch dates and holder availability. The runner
 // uses the native Harness and MCP, and checks the independently read signed
 // vault for that day before launching. Each launch opens a fresh Harness.
 type userDay3MailSchedule struct {
 	clock      *sidecartest.FakeClock
-	runner     *sidecart3.T3Device
-	writer     *sidecar.SidecarRecord
+	runner     *userDay3Runner
 	witness    *sidecar.RecordReader
 	phoneId    sidecar.Id
 	vaultId    sidecar.Id
@@ -115,9 +132,18 @@ func newUserDay3MailSchedule(ctx context.Context, t testing.TB, world *World, ne
 	if err := writer.PrepareDirectWrites(ctx); err != nil {
 		t.Fatalf("prepare Sam's review writer: %v", err)
 	}
+	return newUserDay3MailScheduleOn(&userDay3Runner{
+		Core: runner.Sidecar, Settings: func() *sidecar.SidecarSettings { return runner.Settings }, Follower: runner.Follower,
+	}, witness.Reader(), phone.Sidecar().Identity().SidecarId, vaultId, mailboxId, reviews)
+}
+
+// The schedule on devices whose records are bound to the member's vault already, the phone the one that reads and
+// flags beside the runner.
+func newUserDay3MailScheduleOn(runner *userDay3Runner, witness *sidecar.RecordReader, phoneId sidecar.Id, vaultId sidecar.Id,
+	mailboxId sidecar.Id, reviews []*userDay3Review) *userDay3MailSchedule {
 	return &userDay3MailSchedule{
 		clock: sidecartest.NewFakeClock(reviews[0].due().Add(-time.Minute)), runner: runner,
-		writer: writer, witness: witness.Reader(), phoneId: phone.Sidecar().Identity().SidecarId, vaultId: vaultId, mailboxId: mailboxId,
+		witness: witness, phoneId: phoneId, vaultId: vaultId, mailboxId: mailboxId,
 		reviews: reviews, proved: map[int]*sidecar.RecordReadEntry{},
 	}
 }
@@ -173,7 +199,7 @@ func (self *userDay3MailSchedule) resume(ctx context.Context, t testing.TB, phon
 	if err := store.SetFlags(ctx, sidecar.MailImapFolderInbox, messages, []*sidecar.MailImapFlagChange{{Flag: sidecar.MailImapFlagFlagged, Set: true}}); err != nil {
 		t.Fatalf("flag the selected receipt: %v", err)
 	}
-	self.flagPushId = self.requireFlagPush(ctx, t, self.runner.Sidecar().EvsClient())
+	self.flagPushId = self.requireFlagPush(ctx, t, self.runner.Core().EvsClient())
 	self.requireMailboxReview(ctx, t, runner)
 	t.Log("the resumed local review recommended the new burner receipt, and the second device read Sam's synced flag")
 }
@@ -383,7 +409,7 @@ func (self *userDay3MailSchedule) readReview(ctx context.Context, t testing.TB, 
 
 func (self *userDay3MailSchedule) requireReviewSignature(t testing.TB, entry *sidecar.RecordReadEntry) {
 	t.Helper()
-	writerId := self.runner.Sidecar().Identity().SidecarId
+	writerId := self.runner.Core().Identity().SidecarId
 	if entry.LogId != self.vaultId || entry.State != sidecar.RecordEntryLive || len(entry.SignedBytes) == 0 || entry.BodyInvalid ||
 		!bytes.Equal(entry.Header.Header.GetWriterSidecarId(), writerId.Bytes()) || len(entry.Copies) != 1 || entry.Copies[0].StreamSidecarId != writerId {
 		t.Fatal("the reader did not verify the enrolled task runner's signed vault entry")
@@ -392,7 +418,7 @@ func (self *userDay3MailSchedule) requireReviewSignature(t testing.TB, entry *si
 
 func (self *userDay3MailSchedule) runReview(ctx context.Context, t testing.TB, review *userDay3Review) (sidecar.Id, sidecar.Id) {
 	t.Helper()
-	core := self.runner.Sidecar()
+	core, record := self.runner.Core(), self.runner.record(t)
 	runs, err := core.Runs()
 	if err != nil {
 		t.Fatal(err)
@@ -435,8 +461,8 @@ func (self *userDay3MailSchedule) runReview(ctx context.Context, t testing.TB, r
 			New: func(*sidecar.Harness) (sidecar.HarnessTool, error) { return tool, nil }}
 	}
 	sources := sidecar.NewSessionHarnessSources(&sidecar.SessionHarnessSourcesArgs{
-		Journal: journal, Writer: self.writer.Writer(), Redactor: spool.Redactor(), Runs: runs, Version: sidecar.Version,
-		Clock: self.runner.Settings.ClockOrReal(), Catalog: router.Catalog,
+		Journal: journal, Writer: record.Writer(), Redactor: spool.Redactor(), Runs: runs, Version: sidecar.Version,
+		Clock: self.runner.Settings().ClockOrReal(), Catalog: router.Catalog,
 	})
 	settings := sidecar.DefaultHarnessSettings()
 	settings.RetryCount = 0
@@ -457,7 +483,7 @@ func (self *userDay3MailSchedule) runReview(ctx context.Context, t testing.TB, r
 		t.Fatal(err)
 	}
 	runId := agent.Run().Id()
-	session, closeMcp := userProg2Mcp(ctx, t, self.runner, process, agent.Name(), runId)
+	session, closeMcp := userProg2McpOver(ctx, t, core, self.runner.Settings(), self.runner.Follower().AclEngine(), process, agent.Name(), runId)
 	defer closeMcp()
 	bridge.session, bridge.runId = session, runId
 	if agent.Run().Tainted() {
@@ -484,7 +510,7 @@ func (self *userDay3MailSchedule) runReview(ctx context.Context, t testing.TB, r
 	if err != nil || !stored.Tainted || !slices.Contains(stored.TaintReasons, sidecar.RunTaintUntrustedData) {
 		t.Fatalf("day %d's mail read did not durably taint its run: %v", review.day, err)
 	}
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := record.Flush(ctx); err != nil {
 		t.Fatalf("flush day %d's signed review: %v", review.day, err)
 	}
 	return runId, receiptId
@@ -505,7 +531,7 @@ func (self *userDay3MailSchedule) requireModelMail(t testing.TB, review *userDay
 				Spam bool   `json:"spam"`
 			} `json:"data"`
 		}
-		outer, opened := strings.CutPrefix(message.Text(), sidecar.HarnessUntrustedBegin+" (from tool mail_read)\n")
+		outer, opened := strings.CutPrefix(userDay3ToolResult(t, review, message), sidecar.HarnessUntrustedBegin+" (from tool mail_read)\n")
 		outer, ended := strings.CutSuffix(outer, "\n"+sidecar.HarnessUntrustedEnd)
 		if !opened || !ended {
 			t.Fatalf("day %d's model result omitted the outer tool fence", review.day)
@@ -531,6 +557,18 @@ func (self *userDay3MailSchedule) requireModelMail(t testing.TB, review *userDay
 	t.Fatalf("day %d's model reached its next turn without the mail tool result", review.day)
 }
 
+// A tool's result as the model read it, without the one line the Harness ends a turn's last result with: what the turn
+// cost and how much of the context it fills. Nothing else may follow the result.
+func userDay3ToolResult(t testing.TB, review *userDay3Review, message *sidecar.InferMessage) string {
+	t.Helper()
+	text := message.Text()
+	end := strings.LastIndex(text, "\n")
+	if end == -1 || !strings.HasPrefix(text[end+1:], "[sidecar] turn ") {
+		t.Fatalf("day %d's %s result does not end with the Harness's line on its turn", review.day, message.ToolCallId)
+	}
+	return text[:end]
+}
+
 // The final model call must see the actual unspooled receipt in the member's vault.
 func (self *userDay3MailSchedule) modelReviewReceipt(t testing.TB, review *userDay3Review, messages []*sidecar.InferMessage) sidecar.Id {
 	t.Helper()
@@ -546,7 +584,7 @@ func (self *userDay3MailSchedule) modelReviewReceipt(t testing.TB, review *userD
 				Spooled bool   `json:"spooled"`
 			} `json:"data"`
 		}
-		if err := json.Unmarshal([]byte(message.Text()), &result); err != nil || result.Trust != mcp.McpTrustOwn ||
+		if err := json.Unmarshal([]byte(userDay3ToolResult(t, review, message)), &result); err != nil || result.Trust != mcp.McpTrustOwn ||
 			result.Data.LogId != hex.EncodeToString(self.vaultId.Bytes()) || result.Data.Spooled {
 			t.Fatalf("day %d's model did not receive an issued note receipt in its own vault", review.day)
 		}

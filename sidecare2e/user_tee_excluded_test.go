@@ -22,6 +22,9 @@ import (
 	"github.com/urnetwork/sidecar/work"
 )
 
+// What her app and ur say of a model whose machines stand in an excluded place, as the close's screens name it.
+const userTeeExcludedShown = "a model in an excluded place"
+
 // A model the seller lists beside its first, whose machines it says are in region, at percent of the first one's price.
 type userTeeOffer struct {
 	part    string
@@ -102,6 +105,7 @@ func (self *userTeePerson) requireExcluded(ctx context.Context, running *userTee
 		said["a switch"] = err.Error()
 	}
 	for _, surface := range []string{"ur models", "ur infer", "a new agent", "a switch"} {
+		showUserTee(userTeeLaptop, userTeeExcludedShown, said[surface])
 		if !strings.Contains(said[surface], rule) {
 			t.Fatalf("%s says %q of %s, wanted %q", surface, said[surface], offer.name(), rule)
 		}
@@ -172,7 +176,10 @@ func (self *userTeeWorld) installPrices(clock sidecar.Clock, regions map[string]
 	}
 	job, err := computeservice.NewComputeProviderPricesJob(&computeservice.ComputeProviderPricesJobArgs{
 		Registry: registry, Db: db, Policy: self.verified.Load, Clock: clock, Log: self.serviceLog.Logger("compute_provider_prices"),
-		TeeEligibility: func(_ context.Context, policy *sidecar.ComputePolicy, _ *sidecar.ComputePolicyProvider) time.Time {
+		TeeEligibility: func(ctx context.Context, policy *sidecar.ComputePolicy, provider *sidecar.ComputePolicyProvider) time.Time {
+			if self.gateUntil != nil {
+				return self.gateUntil(ctx, policy, provider)
+			}
 			return policy.NotAfter()
 		},
 	})
@@ -230,6 +237,8 @@ func (self *userTeePerson) awaitListed(ctx context.Context, name string, listed 
 func TestE2eUserTee12(t *testing.T) {
 	const place = "Portugal"
 	const interval = 90 * 24 * time.Hour
+	const sanctions = "a paid host is excluded by the sanctions rule"
+	const concern = "a paid host is excluded by the country-of-concern rule"
 	// sixty days after launch, when the seller's second check falls due
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	launched := now.Add(-60 * 24 * time.Hour)
@@ -242,9 +251,13 @@ func TestE2eUserTee12(t *testing.T) {
 		},
 		// her device's copy of the catalog ages by the wall clock, in ten minutes as shipped
 		Infer: func(settings *sidecar.InferSettings) { settings.RemoteCatalogMaxAge = time.Second },
+		Close: func(closing *caseClose) {
+			leaveUserTeeChecks(closing, userTeeRecorded)
+			closing.Screens().Says(userTeeLaptop, userTeeView, "Maple canary: filed.", "The copy is filed.", "Filed too.",
+				string(sidecar.InferErrorCapacity), string(sidecar.InferErrorModelRefused), "the model does not resolve in the catalog")
+			closing.Screens().Says(userTeeLaptop, userTeeExcludedShown, sanctions, concern)
+		},
 	}, func(ctx context.Context, world *userTeeWorld) {
-		const sanctions = "a paid host is excluded by the sanctions rule"
-		const concern = "a paid host is excluded by the country-of-concern rule"
 		excluded := []*userTeeOffer{
 			{part: "eastmodel", region: "Iran", percent: 10}, {part: "coastmodel", region: "Crimea", percent: 50}, {part: "deltamodel", region: "China", percent: 300},
 		}

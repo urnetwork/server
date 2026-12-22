@@ -385,5 +385,9 @@ func TestE2eUserTier6X402(t *testing.T) {
 			t.Fatalf("another agent's first step: HTTP %d %s", status, body)
 		}
 		requireCredits("another agent's first step", 10)
+
+		// The payment itself carries the wallet through the API. No store and no
+		// log keeps it, or what Sam calls his agents.
+		world.requireWalletsUnkept([]string{tierX402Payer}, "night-indexer", "day-indexer")
 	})
 }

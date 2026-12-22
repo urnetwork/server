@@ -29,6 +29,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -54,6 +55,8 @@ type userFlQualification struct {
 	checkpoint string
 	faults     int
 	completed  bool
+	// What the product lacks for a step of the case, empty where it lacks nothing.
+	missing string
 }
 
 // Reads the leg the schedule set. The seed picks which checkpoint a chaos run
@@ -126,6 +129,12 @@ func (self *userFlQualification) at(t testing.TB, ctx context.Context, store use
 	t.Logf("%s seed %s lost its store once and read the same signed file back %s", self.name, self.seed, checkpoint)
 }
 
+// Marks that a step could not run and names what the product lacks for it. The
+// case goes on, and ends as not run once everything else has held.
+func (self *userFlQualification) lacks(missing string) {
+	self.missing = missing
+}
+
 // Marks that the case ran to its end.
 func (self *userFlQualification) complete() {
 	if self != nil {
@@ -144,6 +153,10 @@ func (self *userFlQualification) report(t *testing.T) {
 	}
 	if !self.completed || self.faults != want {
 		t.Fatalf("%s completed=%t with %d verified outages, want %d", self.name, self.completed, self.faults, want)
+	}
+	if self.missing != "" {
+		// here and not in the case: the close reports nothing of a case that has skipped
+		t.Skip("not run: " + self.missing)
 	}
 	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":%q,"seed":%q,"chaos":%t,"faults":%d}`,
 		self.name, self.variant, self.seed, self.chaos, self.faults)
@@ -271,6 +284,10 @@ type userFlDevice struct {
 	// The world's device, nil for the SDK's app, which binds its own record and
 	// its own search as every app does.
 	t3 *sidecart3.T3Device
+	// Its verified copy of the signed policy, once attached.
+	policy *computetest.FakePolicyDevice
+	// How its daemon hears of a changed file in a session's folder, nil for one that watches none.
+	watch mcp.IngestFileWatch
 }
 
 // See T3Device.
@@ -454,16 +471,23 @@ type userFlStack struct {
 	laptop *userFlLaptop
 	tee    *userFlTeePath
 	local  *computetest.ScriptedModel
+	// All that the laptop's terminal showed of each install, by its harness.
+	installs map[string]string
 }
 
 // Runs one case over Dana's two devices. The laptop has ur installed in Claude
 // Code and in Codex, and no session open yet.
 func runUserFlStack(t *testing.T, closing *caseClose, run func(testing.TB, context.Context, *userFlStack)) {
 	t.Helper()
+	runUserFlStackWith(t, closing, userFlHarnessDisclosures(t), run)
+}
+
+// As runUserFlStack, with these texts in the signed policy.
+func runUserFlStackWith(t *testing.T, closing *caseClose, texts []*sidecar.ComputePolicyDisclosure, run func(testing.TB, context.Context, *userFlStack)) {
+	t.Helper()
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
 	openUserFlHarnessPaths(t)
-	texts := userFlHarnessDisclosures(t)
 	local, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{})
 	if err != nil {
 		t.Fatal(err)
@@ -490,8 +514,10 @@ func runUserFlStack(t *testing.T, closing *caseClose, run func(testing.TB, conte
 		}
 		stack.laptop = newUserFlLaptop(t, ctx, executable, laptop, nil)
 		stack.phone = newUserFlPhone(t, ctx, executable, phone)
-		stack.laptop.install(t, ctx, userFlClaude)
-		stack.laptop.install(t, ctx, userFlCodex)
+		stack.installs = map[string]string{}
+		for _, binary := range []string{userFlClaude, userFlCodex} {
+			stack.installs[binary] = stack.laptop.install(t, ctx, binary)
+		}
 		stack.member.closeRuns(closing)
 		run(t, ctx, stack)
 	})

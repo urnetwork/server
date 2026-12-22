@@ -21,6 +21,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -89,6 +90,17 @@ func (self *userImportRoom) requireRefused(ctx context.Context, t testing.TB) {
 	}
 }
 
+// The lines of a part's name in the room's own log, which says what the import is not told of a refusal.
+func (self *userImportRoomWorld) logged(room *userImportRoom, part string) string {
+	lines := []string{}
+	for _, body := range self.T3().Net().Capture().Bodies(sidecartest.PrivacyClassLog, "sidecar "+room.room.guest.Name) {
+		if line := strings.TrimSpace(string(body)); strings.Contains(line, part) {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 // Fails where a file of the container's keeps a gateway token, or an environment gives its harness another credential.
 func (self *userImportRoom) requireNoCredential(t testing.TB) {
 	t.Helper()
@@ -111,6 +123,31 @@ func (self *userImportRoom) requireNoCredential(t testing.TB) {
 		if name, _, _ := strings.Cut(entry, "="); strings.HasSuffix(name, "_KEY") || strings.HasSuffix(name, "_TOKEN") {
 			t.Errorf("the container's environment has %s", name)
 		}
+	}
+}
+
+// Fails unless each token the container's gateway gave the harness for its turns lives an hour and no longer, or where
+// it gives one to a command of the container's that is not the harness's.
+func (self *userImportRoom) requireHourTokens(ctx context.Context, t testing.TB, harness string) {
+	t.Helper()
+	data, err := os.ReadFile(self.path("token-times"))
+	if err != nil {
+		t.Fatalf("the tokens the import's harness asked for: %v", err)
+	}
+	for line := range strings.Lines(string(data)) {
+		var name string
+		var given, ends int64
+		if _, err := fmt.Sscan(line, &name, &given, &ends); err != nil {
+			t.Fatalf("the times of a gateway token, %q: %v", line, err)
+		}
+		// the daemon counts the hour from a moment before the token is given
+		if life := time.Duration(ends-given) * time.Millisecond; name != harness || life <= 59*time.Minute || time.Hour < life {
+			t.Errorf("a gateway token of %s for %s lives %s more, not an hour", harness, name, life)
+		}
+	}
+	if output, err := self.exec(ctx, nil, "ur", "gateway", "token", "--harness", harness); err == nil ||
+		!strings.Contains(err.Error(), sidecar.ErrEnclaveContainerCaller.Error()) {
+		t.Errorf("a command beside the import's %s asked for its gateway token: %v (%d bytes)", harness, err, len(output))
 	}
 }
 
@@ -256,8 +293,8 @@ func (self *userImportRoomWorld) registerAgents(ctx context.Context, t testing.T
 	return client
 }
 
-// Launches an agents' enclave of Dana's own with Claude Code open in it. Answers the name of the agent there.
-func (self *userImportRoomWorld) openAgents(ctx context.Context, t testing.TB, client *sidecar.AgentsClient, name string) string {
+// Launches an agents' enclave of Dana's own with Claude Code open in it. Answers the name of the agent there and its room.
+func (self *userImportRoomWorld) openAgents(ctx context.Context, t testing.TB, client *sidecar.AgentsClient, name string) (string, *userImportRoom) {
 	t.Helper()
 	room := self.launchAgents(ctx, t, name)
 	if _, err := room.exec(ctx, nil, "ur", "install", userFlClaude, "--gateway"); err != nil {
@@ -272,7 +309,7 @@ func (self *userImportRoomWorld) openAgents(ctx context.Context, t testing.TB, c
 	if reply, err := session.call(&userFlHarnessCall{Op: "tool", Tool: "agent_inbox", Args: map[string]any{"unread_only": true}}); err != nil || reply.Refusal != "" {
 		t.Fatalf("read the inbox in %s: %+v, %v", name, reply, err)
 	}
-	return string(self.importAgent(ctx, t, client, room))
+	return string(self.importAgent(ctx, t, client, room)), room
 }
 
 // The name a room registered its agent under in Dana's agents repo, once her desk reads it.

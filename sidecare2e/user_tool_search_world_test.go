@@ -642,17 +642,55 @@ func (self *userToolSearch) requirePrivate(ctx context.Context, world *userToolW
 		capture.Add(sidecartest.PrivacyClassHandler, "a request to the broker "+strconv.Itoa(index), exchange.request)
 		capture.Add(sidecartest.PrivacyClassHandler, "the broker's answer "+strconv.Itoa(index), exchange.answer)
 	}
-	values = maps.Clone(values)
 	for index, request := range self.parallel.Requests() {
 		if request.Payment != nil {
-			values["payee "+strconv.Itoa(index)] = request.Payment.Accepted.PayTo
-			values["payee "+strconv.Itoa(index)+" as bytes"] = string(request.Payment.Authorization.To[:])
+			capture.AddSecret("payee "+strconv.Itoa(index), []byte(request.Payment.Accepted.PayTo))
+			capture.AddSecret("payee "+strconv.Itoa(index)+" as bytes", request.Payment.Authorization.To[:])
 		}
 	}
-	world.requirePrivateBut(t, values, userToolSearchSignerTables, func(finding *sidecartest.PrivacyFinding) bool {
-		return strings.HasPrefix(finding.Needle, "payee ") &&
-			(strings.Contains(finding.Source, "search_signer_") || strings.Contains(finding.Source, "{ssg}"))
-	})
+	// the signer pays the payee, so its own tables and keys hold it, here and in the shared close's later scan
+	for class, source := range map[sidecartest.PrivacyClass]string{
+		sidecartest.PrivacyClassPostgres: "postgres search_signer_", sidecartest.PrivacyClassRedis: "redis {ssg}",
+	} {
+		if err := capture.ExpectCredential("payee ", class, source); err != nil {
+			t.Fatal(err)
+		}
+	}
+	world.requirePrivateBut(t, values, userToolSearchSignerTables, func(*sidecartest.PrivacyFinding) bool { return false })
+}
+
+// What every search's case holds at its close: none of what was searched for stands on the hosted side, and the network
+// paid once for each search the broker authorized, whatever became of it.
+func (self *userToolSearch) closes(ctx context.Context, world *userToolWorld, values map[string]string) {
+	t, closing := self.t, world.closing
+	t.Helper()
+	self.requirePrivate(ctx, world, values)
+	closing.plant(values)
+	ledger := closing.computeLedger(userTool1Credits * computeLedgerCredit)
+	for _, requestId := range self.paidSearches() {
+		ledger.Moves(userToolChargeCause(sidecar.ComputeChargeKindWebSearch, requestId), world.network.Name, -userToolSearchPrice)
+	}
+	closing.asksThePerson(t)
+}
+
+// The searches the broker gave an authorization, each once however often it was asked for or paid again.
+func (self *userToolSearch) paidSearches() []sidecar.Id {
+	t := self.t
+	t.Helper()
+	requestIds := []sidecar.Id{}
+	for _, exchange := range self.wire.authorizations() {
+		if exchange.status != http.StatusOK {
+			continue
+		}
+		requestId, err := sidecar.IdFromBytes(exchange.authorize(t).RequestId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(requestIds, requestId) {
+			requestIds = append(requestIds, requestId)
+		}
+	}
+	return requestIds
 }
 
 // Every request the compute block was sent, and its answer.

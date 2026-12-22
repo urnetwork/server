@@ -57,6 +57,8 @@ type userBot11Desk struct {
 	remote    *directComputeWorld
 	model     *computetest.ScriptedModel
 	container *userParContainer
+	// the policy as each paying device holds it
+	devices []*computetest.FakePolicyDevice
 }
 
 // What a run of the bench took: an eleventh of the worker's tokens are output, and a mentor read 16 for each 100.
@@ -166,14 +168,30 @@ func userBot11Rows(policy *sidecar.ComputePolicy) []*protocol.InferCatalogModel 
 // Runs one case at Sam's desk, with her enclave where build says so.
 func withUserBot11Desk(t *testing.T, build bool, run func(ctx context.Context, t testing.TB, sam *userBot11Desk)) {
 	t.Helper()
-	args := &userParDeskArgs{Who: "sam", Variant: userVariantHosted, Compute: true, Device: func(settings *sidecar.SidecarSettings) {
+	withUserBot11Args(t, &userBot11Args{Case: "BOT-11", Who: "sam", Variant: userVariantHosted, Build: build, Policy: userBot11Policy}, run)
+}
+
+// A case on paid models, at a desk like BOT-11's.
+type userBot11Args struct {
+	Case    string
+	Who     string
+	Variant string
+	// Whether the person has an enclave beside the laptop.
+	Build bool
+	// The policy's models.
+	Policy func(policy *sidecar.ComputePolicy)
+}
+
+func withUserBot11Args(t *testing.T, which *userBot11Args, run func(ctx context.Context, t testing.TB, sam *userBot11Desk)) {
+	t.Helper()
+	args := &userParDeskArgs{Who: which.Who, Variant: which.Variant, Compute: true, Device: func(settings *sidecar.SidecarSettings) {
 		settings.Infer.ComputeServiceRetryCount, settings.Infer.ComputeServiceRetryAfterMaxDuration = 1, time.Millisecond
 		settings.Attest.FetchBaseUrls = nil
 	}}
-	if build {
+	if which.Build {
 		args.Build = newUserParContainer(t)
 	}
-	withUserParDesk(t, "BOT-11", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
+	withUserParDesk(t, which.Case, args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		sidecar.UseInferReleaseProjectionsForTest(t, userBot11Release())
 		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{})
 		if err != nil {
@@ -182,7 +200,7 @@ func withUserBot11Desk(t *testing.T, build bool, run func(ctx context.Context, t
 		sam := &userBot11Desk{desk: desk, model: model, container: args.Build}
 		parDeskExplain(t, model)
 		sam.remote = newExtendedDirectComputeWorld(t, ctx, desk.compute, &directFixtureClock{}, &directComputeExtension{
-			policy: userBot11Policy,
+			policy: which.Policy,
 			models: func(_ context.Context, world *directComputeWorld) []*protocol.InferCatalogModel {
 				return userBot11Rows(world.policy.Policy)
 			},
@@ -218,6 +236,7 @@ func (self *userBot11Desk) pay(ctx context.Context, t testing.TB, core *sidecar.
 	if err := policy.Fetcher.Fetch(ctx); err != nil {
 		t.Fatalf("fetch the device's policy: %v", err)
 	}
+	self.devices = append(self.devices, policy)
 	infer, err := sidecar.NewEnrolledDirectInferForTest(&sidecar.EnrolledDirectInferTestArgs{
 		Device: core, Policy: policy.Gate, PolicyStore: policy.Store, BrokerHttp: remote.apiClient(),
 		Egress: &directFixtureEgress{provider: remote.provider, exitId: sidecar.NewId()}, ProviderRoots: remote.provider.RootCAs(),
@@ -228,6 +247,39 @@ func (self *userBot11Desk) pay(ctx context.Context, t testing.TB, core *sidecar.
 	}
 	if err := infer.InstallOnDevice(); err != nil {
 		t.Fatalf("install the device's paid models: %v", err)
+	}
+}
+
+// Signs the next version of the policy with change made to the row of the seller's model, and has each device that pays
+// fetch it.
+func (self *userBot11Desk) measure(ctx context.Context, t testing.TB, model string, change func(row *sidecar.ComputePolicyModel)) {
+	t.Helper()
+	remote := self.remote
+	// the rows of the version before stay as they were signed
+	policy := *remote.policy.Policy
+	policy.Version++
+	policy.Providers = slices.Clone(policy.Providers)
+	at := slices.IndexFunc(policy.Providers, func(provider *sidecar.ComputePolicyProvider) bool { return provider.Id == userTeeProvider })
+	provider := *policy.Providers[at]
+	provider.Models = slices.Clone(provider.Models)
+	policy.Providers[at] = &provider
+	index := slices.IndexFunc(provider.Models, func(row *sidecar.ComputePolicyModel) bool { return provider.Id+"-"+row.Model+"-off" == model })
+	if index < 0 {
+		t.Fatalf("the policy names no %s", model)
+	}
+	row := *provider.Models[index]
+	change(&row)
+	provider.Models[index] = &row
+	signed, err := remote.fakePolicy.Sign(&policy, computetest.FakePolicySignerPolicy)
+	if err != nil {
+		t.Fatalf("sign version %d of the policy: %v", policy.Version, err)
+	}
+	remote.policy = signed
+	remote.tickets.Publish(signed)
+	for _, device := range self.devices {
+		if err := device.Fetcher.Fetch(ctx); err != nil {
+			t.Fatalf("fetch version %d of the policy: %v", policy.Version, err)
+		}
 	}
 }
 

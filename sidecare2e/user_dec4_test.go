@@ -404,7 +404,10 @@ func TestE2eUserDec4(t *testing.T) {
 			code    string
 		}{
 			{"a list that signed nothing", deliver("chess", "The chess club meets on Monday", unsigned), "MAIL_UNSUBSCRIBE_SIGNATURE"},
-			{"a destination its signature leaves out", deliver("garden", "Seeds for the spring", list("garden", "Seeds for the spring", listHost+"/garden/ana")), "MAIL_UNSUBSCRIBE_SIGNATURE"},
+			{"a destination its signature leaves out", deliver("garden", "Seeds for the spring",
+				list("garden", "Seeds for the spring", listHost+"/garden/ana", "List-Unsubscribe-Post")), "MAIL_UNSUBSCRIBE_SIGNATURE"},
+			{"a one-click field its signature leaves out", deliver("allotment", "The plots are dug",
+				list("allotment", "The plots are dug", listHost+"/allotment/ana", "List-Unsubscribe")), "MAIL_UNSUBSCRIBE_SIGNATURE"},
 			{"a destination changed after it was signed", deliver("choir", "The choir's winter dates", moved), "MAIL_UNSUBSCRIBE_SIGNATURE"},
 			{"a destination the list has since changed", firstNews, "MAIL_UNSUBSCRIBE_TARGET"},
 		} {
@@ -497,14 +500,21 @@ func TestE2eUserDec4(t *testing.T) {
 		if after := len(sender.Mx().Transactions()); after != received {
 			t.Errorf("the spam mark sent the sender's domain %d messages", after-received)
 		}
-		// what a model may do with mail names neither tap: both are a person's
+		// A model has the mail tools of DESIGN 16.5 and no other: her inboxes' settings, both taps and the spam mark
+		// stay a person's until the mail tools' own design. An agent_ tool is about agents' messages to each other.
+		designed := []string{"mail_list", "mail_read", "mail_send", "mail_aliases", "mail_alias_create", "mail_alias_delete"}
 		harness, err := phone.app.Core().Harness()
 		if err != nil {
 			t.Fatalf("open the phone's own model tools: %v", err)
 		}
 		for _, name := range harness.Tools().Names(sidecar.HarnessProfileLocal) {
-			if strings.Contains(name, "spam") || strings.Contains(name, "unsubscribe") || strings.Contains(name, "inbox") {
-				t.Errorf("a model has the tool %s", name)
+			if slices.Contains(designed, name) || strings.HasPrefix(name, "agent_") {
+				continue
+			}
+			for _, word := range []string{"mail", "inbox", "spam", "unsubscribe"} {
+				if strings.Contains(name, word) {
+					t.Errorf("a model has the tool %s", name)
+				}
 			}
 		}
 
@@ -526,13 +536,15 @@ func TestE2eUserDec4(t *testing.T) {
 				repo: core.EvsClient().Repo(mailboxId), path: sidecar.MailInboxPreferencesPath,
 				versions: []*caseFileWrite{{"Ana's phone", 1}, {"Ana's laptop", 1}},
 			}},
-			draws: map[string]int64{sidecar.QuotaMeterMx: int64(6 * len(newsBody)), sidecar.QuotaMeterEvs: int64(6 * len(newsBody))},
+			draws: map[string]int64{sidecar.QuotaMeterMx: int64(7 * len(newsBody)), sidecar.QuotaMeterEvs: int64(7 * len(newsBody))},
+			// The first device with an entry to write files its member's vault: Ana's phone, with the request her
+			// Unsubscribe waits on. Ben writes none, so he has none.
 			statements: []string{
 				"repo_create(directory) by Ana's laptop",
-				"repo_create(mailcfg) by Ana's laptop", "repo_create(vault) by Ana's laptop", "repo_create(mailbox) by Ana's laptop",
+				"repo_create(mailcfg) by Ana's laptop", "repo_create(mailbox) by Ana's laptop",
 				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
-				"repo_create(vault) by Ben's laptop", "repo_create(mailbox) by Ben's laptop", "sidecar_admit by Ana's laptop",
-				"key_register by Ana's phone",
+				"repo_create(mailbox) by Ben's laptop", "sidecar_admit by Ana's laptop",
+				"key_register by Ana's phone", "repo_create(vault) by Ana's phone",
 			},
 		})
 		closing.finish(ctx, t)

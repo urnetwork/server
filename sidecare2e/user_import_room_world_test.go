@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -63,6 +64,8 @@ type userImportRoomWorldSettings struct {
 	ApprovalTimeout time.Duration
 	// Turns on the person's mail.
 	Mail bool
+	// Grants their policy has from its first save, beside the mail's.
+	MailGrants []string
 	// Signs the person in to a ChatGPT plan at their desk.
 	Plan bool
 	// Lets the desk's classifier decide what its gate gives it.
@@ -85,8 +88,22 @@ type userImportRoomWorldSettings struct {
 	Shape string
 	// Adjusts a room's guest before it boots, after the world's own.
 	Guest func(*sidecar.SidecarSettings)
+	// No room of the case enrolls, so api mints none of them an auth key.
+	EnrollsNone bool
+	// The desk and the rooms seal what an agent files under the agent's own subkey, a setting a release leaves off
+	// (AgentSubkeys.SignRecordEntries). Another device starts an agent for a run, and a held version is released, only
+	// where the run's entries prove whose they are.
+	SignsAgents bool
+	// The models the release lists; nil for the scripted one of the shared fixture (userToolWorldSettings.Models).
+	Models []*sidecar.InferManifestModel
 	// Starts the network's indexer in a room launched as one.
 	StartIndexer func(ctx context.Context, room *enclaveRoom, joined *sidecar.EnclaveGuestJoined, address netip.Addr) (*sidecar.EnclaveDaemonIndexer, error)
+	// Answers what the desk fetches its policy and tickets from in place of the world's host. Nil for that host.
+	DeskPolicySource func(sidecar.ComputePolicySource) sidecar.ComputePolicySource
+	// How many computers the person has, the desk the first; zero for the desk alone. Each holds the policy the desk does.
+	ComputerCount int
+	// Adjusts each computer before it enrolls, after the world's own.
+	Computer func(*sidecar.SidecarSettings)
 }
 
 type userImportRoomWorld struct {
@@ -106,6 +123,8 @@ type userImportRoomWorld struct {
 
 	stateLock sync.Mutex
 	rooms     map[*enclaveRoom]*userImportRoom
+	// What stands for the rooms' disks, removed once the world has closed: a case reads a room's files after it ended.
+	directories []string
 	// What the phone answers a Get's approval, approve where empty.
 	getVerdict string
 	// Whether the rooms made now are the person's own agents' enclaves and no import's.
@@ -122,7 +141,7 @@ type userImportRoomWorld struct {
 	asked []*sdk.SidecarApprovalItem
 	// Runs once a card is on the phone and before it is answered, nil for nothing.
 	whileAsked func() error
-	// Dana's two devices' verified policy.
+	// The verified policy of Dana's desk, her phone and then each further computer.
 	policies []*computetest.FakePolicyDevice
 	// The world a second person was added to, whose rooms and host they share, and those added to this one.
 	host   *userImportRoomWorld
@@ -139,13 +158,14 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	t.Helper()
 	self := &userImportRoomWorld{settings: settings, markers: filepath.Join(t.TempDir(), "markers"),
 		rooms: map[*enclaveRoom]*userImportRoom{}, names: map[sidecar.Id]string{}}
+	t.Cleanup(func() { self.removeDirectories(t) })
 	openUserFlHarnessPaths(t)
 	logToolFailures(t)
 	self.newGitHost(t)
 	tool := defaultUserToolWorldSettings()
 	tool.Name, tool.Timeout = settings.Name, settings.Timeout
 	tool.StartCompute = self.startCompute
-	tool.Mail, tool.Person = settings.Mail, settings.Person
+	tool.Mail, tool.MailGrants, tool.Person, tool.Models = settings.Mail, settings.MailGrants, settings.Person, settings.Models
 	tool.ConfigureWorld = func(world *WorldSettings) {
 		world.AutoApprovals = settings.Auto
 		if settings.ConfigureWorld != nil {
@@ -153,6 +173,9 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 		}
 	}
 	tool.ConfigureComputer = self.configureComputer
+	if 0 < settings.ComputerCount {
+		tool.ComputerCount = settings.ComputerCount
+	}
 	runUserToolWorld(t, tool, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		self.userToolWorld, self.t, self.executable = world, t, world.desk.cli.executable
 		for index, host := range []string{"github.com", "api.github.com", "codeload.github.com"} {
@@ -166,6 +189,32 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 			t.Errorf("the git host was asked for what it doesn't serve: %v", err)
 		}
 	})
+}
+
+// A directory of the rooms' own.
+func (self *userImportRoomWorld) newDirectory(prefix string) (string, error) {
+	directory, err := os.MkdirTemp("", prefix)
+	if err != nil {
+		return "", err
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.directories = append(self.directories, directory)
+	return directory, nil
+}
+
+func (self *userImportRoomWorld) removeDirectories(t testing.TB) {
+	t.Helper()
+	directories := func() []string {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return slices.Clone(self.directories)
+	}()
+	for _, directory := range directories {
+		if err := os.RemoveAll(directory); err != nil {
+			t.Errorf("remove a room's disk: %v", err)
+		}
+	}
 }
 
 // Logs why each tool call of the process failed, until the test ends: the harness that made the call is not told.
@@ -189,8 +238,14 @@ func logToolFailures(t testing.TB) {
 
 func (self *userImportRoomWorld) configureComputer(_ string, device *sidecar.SidecarSettings) {
 	device.Enclave.ReadinessPollInterval = 200 * time.Millisecond
+	if self.settings.SignsAgents {
+		device.AgentSubkeys.SignRecordEntries = true
+	}
 	if 0 < self.settings.ApprovalTimeout {
 		device.Mcp.ApprovalRequestTimeout = self.settings.ApprovalTimeout
+	}
+	if self.settings.Computer != nil {
+		self.settings.Computer(device)
 	}
 }
 
@@ -274,6 +329,7 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 	}
 	self.compute = newExtendedDirectComputeWorld(t, ctx, world, &directFixtureClock{}, &directComputeExtension{
 		policy: func(policy *sidecar.ComputePolicy) {
+			self.enclaves.pinRooms(policy)
 			// what a person reads before their first import, and Cathedral's notice as it is once its rooms are offered
 			for id, version := range map[string]uint32{userImportRoomDisclosure: 1, userImportRoomProviderText: 2} {
 				policy.Disclosures = slices.DeleteFunc(policy.Disclosures, func(line *sidecar.ComputePolicyDisclosure) bool { return line.Id == id })
@@ -386,6 +442,9 @@ func (self *userImportRoomWorld) roomExtension(world *computeLedgerWorld) *encla
 			if err := errors.Join(made.prepare(self.executable), made.placeImageSkills(), made.configure(settings)); err != nil {
 				world.t.Errorf("prepare %s: %v", room.id, err)
 			}
+			if self.settings.SignsAgents {
+				settings.AgentSubkeys.SignRecordEntries = true
+			}
 			if self.settings.Guest != nil {
 				self.settings.Guest(settings)
 			}
@@ -463,9 +522,19 @@ func (self *userImportRoomWorld) chooseModels(ctx context.Context, t testing.TB)
 	t.Helper()
 	self.compute.awaitCaller(ctx, self.desk.device)
 	phone := self.phone.app.Core()
-	for _, core := range []*sidecar.Sidecar{self.desk.core, phone} {
+	cores := []*sidecar.Sidecar{self.desk.core, phone}
+	if 1 < self.settings.ComputerCount {
+		for _, computer := range self.network.Clients[1:self.settings.ComputerCount] {
+			cores = append(cores, computer.Sidecar())
+		}
+	}
+	for _, core := range cores {
+		source := sidecar.ComputePolicySource(self.compute.tickets)
+		if core == self.desk.core && self.settings.DeskPolicySource != nil {
+			source = self.settings.DeskPolicySource(source)
+		}
 		policy, err := self.compute.fakePolicy.NewDevice(&computetest.FakePolicyDeviceArgs{
-			Release: self.compute.policy, Sources: []sidecar.ComputePolicySource{self.compute.tickets},
+			Release: self.compute.policy, Sources: []sidecar.ComputePolicySource{source},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -611,6 +680,91 @@ func (self *userImportRoomWorld) ownRoom(ctx context.Context, t testing.TB, name
 	defer room.stateLock.Unlock()
 	room.target = target
 	return room
+}
+
+// Accounts, in the close of the case that is running, for what the end of an enclave leaves in the logs of the devices
+// that knew it: one that was still opening a session with it gives that session up, and one that still had something to
+// send it gets no contract for it. Call it while rooms run.
+func (self *userImportRoomWorld) expectRoomEnds(closing *caseClose, rooms ...*userImportRoom) {
+	self.t.Helper()
+	ids := []string{}
+	for _, room := range rooms {
+		identity := room.room.guest.Sidecar().Identity()
+		if identity == nil {
+			self.t.Fatalf("the room %s has no identity to know its sessions by", room.room.id)
+		}
+		ids = append(ids, identity.ClientId.String())
+		func() {
+			room.stateLock.Lock()
+			defer room.stateLock.Unlock()
+			room.clientId = identity.ClientId
+		}()
+	}
+	// at most one from each device of each person's
+	gone, mostCount := "("+strings.Join(ids, "|")+")", 2*len(rooms)*(1+len(self.people))
+	for _, end := range [][2]string{
+		{"a device was still opening a session with an enclave that stopped or was removed",
+			`^\[tls\]` + caseRedisId + ` client c=false ` + gone + ` completeHandshake failed: context canceled$`},
+		{"a device still had something to send an enclave that stopped or was removed",
+			`^\[s\]` + caseRedisId + `->\[\]\.\.\.` + gone + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
+	} {
+		if err := closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, mostCount); err != nil {
+			self.t.Fatal(err)
+		}
+	}
+}
+
+// Accounts for a device that asked an enclave for a session once the enclave had ended, which nobody answers. Only a room
+// that was deleted counts: one that still runs must answer. The test's log has when each was deleted.
+func (self *userImportRoomWorld) expectUnanswered(t testing.TB, closing *caseClose, rooms ...*userImportRoom) {
+	t.Helper()
+	gone := []string{}
+	for _, room := range rooms {
+		deletedAt := func() time.Time {
+			room.room.stateLock.Lock()
+			defer room.room.stateLock.Unlock()
+			return room.room.deletedAt
+		}()
+		room.stateLock.Lock()
+		clientId := room.clientId
+		room.stateLock.Unlock()
+		if deletedAt.IsZero() || clientId == (sidecar.Id{}) {
+			continue
+		}
+		t.Logf("%s, whose client was %s, was deleted at %s", room.room.id, clientId, deletedAt.UTC().Format("15:04:05.000"))
+		gone = append(gone, clientId.String())
+	}
+	if len(gone) == 0 {
+		return
+	}
+	if err := closing.Surprises().Expect("a device asked an enclave that had ended for a session", sidecartest.CaseSurpriseError,
+		`^\[tls\]`+caseRedisId+` client c=false (`+strings.Join(gone, "|")+`) completeHandshake failed: tls handshake timeout after 1m0s$`,
+		0, 2*len(gone)*(1+len(self.people))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The last step of a case with a close: the provider made rooms and no others, each once. The case itself reads its charges
+// and its signed entries.
+func (self *userImportRoomWorld) finishClose(ctx context.Context, t testing.TB, closing *caseClose, rooms ...*userImportRoom) {
+	t.Helper()
+	made := func(rooms []*userImportRoom) []string {
+		names := []string{}
+		for _, room := range rooms {
+			target := room.at()
+			names = append(names, fmt.Sprintf("%s start %d", target.EnclaveId, target.Incarnation))
+		}
+		return names
+	}
+	for _, name := range made(rooms) {
+		closing.Effects().Did("enclave", name)
+	}
+	self.expectUnanswered(t, closing, rooms...)
+	closing.Effects().Read("enclave", func(context.Context) ([]string, error) { return made(self.everyRoom()), nil })
+	self.expectEnrollmentKeys(t)
+	closing.leaveOut("the case moves none of the transfer ledger, and reads its compute charges where it makes any", sidecartest.CaseCheckMoney)
+	closing.leaveOut("each launch reads the enclave's admission in the log against the broker's row", sidecartest.CaseCheckRecord)
+	closing.finish(ctx, t)
 }
 
 func (self *userImportRoomWorld) ownRooms() bool {

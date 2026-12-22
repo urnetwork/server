@@ -214,25 +214,6 @@ func (self *userImportRoomWorld) applyEgress(ctx context.Context, t testing.TB, 
 	(&par15RoomEdge{}).installMode(ctx, t, room.room.guest.Sidecar(), sidecar.EnclaveEgressMode(mode))
 }
 
-// Whether the network's policy opens Dana's mailbox to a room, as DESIGN-COMPUTE 11.4 has it for each of her devices.
-func (self *userImportRoomWorld) opensMailbox(t testing.TB, room *userImportRoom) bool {
-	t.Helper()
-	mailboxId, ok := worldMemberMailboxId(self.desk.device)
-	if !ok {
-		t.Fatal("Dana has no mailbox")
-	}
-	guest := room.room.guest.Sidecar()
-	follower, identity := guest.ConfigFollower(), guest.Identity()
-	if follower == nil || identity == nil || follower.VerifiedState() == nil {
-		t.Fatal("the room follows no configuration")
-	}
-	acl, err := follower.VerifiedState().Acl()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return acl.EvsAccess(sidecar.AclSidecarSubject(identity.SidecarId), mailboxId, sidecar.AclTokenAudienceEvs, time.Now()).Rights.Has(sidecar.AclEvsRead)
-}
-
 // Has the import fetch a page as its harness's shell does.
 func (self *userImportRoomWay) fetch(ctx context.Context, target string) (string, error) {
 	return self.room.exec(ctx, map[string]string{"HTTPS_PROXY": self.address, "https_proxy": self.address, "CURL_CA_BUNDLE": self.ca},
@@ -303,6 +284,8 @@ func (self *userImportRoomWorld) RestoreImport(ctx context.Context, target sidec
 		next.claim, next.target = prior.claim, target
 		next.install, next.trust, next.pack = prior.install, prior.trust, prior.pack
 		next.archive, next.snapshot, next.seal = prior.archive, prior.snapshot, prior.seal
+		// what is observed of it from here on, a start the owner undoes included
+		next.revision = sidecar.NewId()
 	}()
 	// the owner compares what is there with what Dana's import was installed with, and nothing of another starts
 	if found := sidecar.ProgramSha256(sha256.Sum256(next.archive)); found != snapshot {
@@ -464,8 +447,9 @@ func (self *userImportRoomWorld) delist(t testing.TB, delistings ...sidecar.Prog
 		t.Fatal(err)
 	}
 	settings := sidecar.DefaultComputePolicyBuildSettings()
-	// held off until every supported release reads the line, as this test's do
-	settings.FeaturedDelistingsSignable = true
+	// held off until every supported release reads the lines, as this test's do: the delistings, and the rooms' pins,
+	// which the policy the devices hold already has
+	settings.FeaturedDelistingsSignable, settings.EnclavesSignable = true, true
 	build, err := sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{Settings: settings, ReleaseKeys: []ssh.PublicKey{fake.Keys().Release.PublicKey()},
 		Clock: fake.Clock()}).Build(&sidecar.ComputePolicyBuildArgs{Previous: current, Changes: &sidecar.ComputePolicyChangeSet{FeaturedDelistings: line}})
 	if err != nil {
@@ -656,16 +640,22 @@ func (self *userImportRoomWorld) head(ctx context.Context, t testing.TB, reposit
 	return commit
 }
 
-// Saves the policy of a person whose mail is on: the rules a network starts with, which the ones that opened the mail
-// replaced, beside those. Without them no enclave may be created (DESIGN-COMPUTE §16.5).
-func (self *userImportRoomWorld) saveMailPolicy(ctx context.Context, t testing.TB) {
-	t.Helper()
-	grants := append(slices.Clone(defaultWorldSmokeSettings().Mail.AclGrants),
+// What a policy grants a person beside their mail, so that they import and their devices share repos.
+func userImportPersonGrants() []string {
+	return []string{
 		`{"src": ["autogroup:member", "autogroup:untagged"], "dst": ["*"], "allow": ["*"]}`,
 		`{"src": ["autogroup:member"], "dst": ["evs:*"], "allow": ["write", "admin"]}`,
 		`{"src": ["autogroup:member"], "dst": ["model:*"], "allow": ["infer"]}`,
 		`{"src": ["autogroup:member"], "dst": ["compute:search"], "allow": ["query"]}`,
-		`{"src": ["autogroup:member"], "dst": ["compute:enclave"], "allow": ["create"]}`)
+		`{"src": ["autogroup:member"], "dst": ["compute:enclave"], "allow": ["create"]}`,
+	}
+}
+
+// Saves the policy of a person whose mail is on: the rules a network starts with, which the ones that opened the mail
+// replaced, beside those. Without them no enclave may be created (DESIGN-COMPUTE §16.5).
+func (self *userImportRoomWorld) saveMailPolicy(ctx context.Context, t testing.TB) {
+	t.Helper()
+	grants := append(slices.Clone(defaultWorldSmokeSettings().Mail.AclGrants), userImportPersonGrants()...)
 	pin, err := self.SaveAclPolicy(ctx, self.network, self.desk.device, worldAclPolicy(grants...))
 	if err != nil {
 		t.Fatalf("save the network's policy: %v", err)

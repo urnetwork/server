@@ -99,12 +99,18 @@ type userEnc5Sam struct {
 	gcp     *sidecartest.FakeGcp
 	aws     *sidecartest.FakeAws
 	clock   *userEnc5Clock
+	// the network is a Community one whose content is still in the hosted store (AddNetworkBeforeMove)
+	before bool
+	// the scheduled run, whose chaos adds an outage; nil for none
+	stock *userParStock
 
 	stateLock sync.Mutex
 	// the text of each invite a VM read, a secret nothing but the VM's cloud may hold
 	invites []string
 	// every answer an app or a control session was given, scanned at the end
 	answers bytes.Buffer
+	// the newest create or resume of each stack, by its id
+	creates map[string]*userEnc5Create
 }
 
 // What adjusts Sam's devices past the two clouds: ENC-6's enclaves; nil for none.
@@ -114,8 +120,14 @@ type userEnc5Adjust func(name string, settings *sidecar.SidecarSettings)
 // one whose content is still in the hosted store (AddNetworkBeforeMove).
 func newUserEnc5Sam(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, name string, before bool, adjust userEnc5Adjust) *userEnc5Sam {
 	t.Helper()
+	return newUserEnc5SamWith(ctx, t, world, space, name, 1, before, adjust)
+}
+
+// As newUserEnc5Sam, with that many computers of his, his laptop the first.
+func newUserEnc5SamWith(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, name string, computerCount int, before bool, adjust userEnc5Adjust) *userEnc5Sam {
+	t.Helper()
 	sam := &userEnc5Sam{
-		world: world, space: space, clock: &userEnc5Clock{},
+		world: world, space: space, clock: &userEnc5Clock{}, before: before, creates: map[string]*userEnc5Create{},
 		gcp: sidecartest.NewFakeGcp(&sidecartest.FakeGcpArgs{
 			Project: userEnc5Project, ProjectNumber: userEnc5ProjectNumber, OauthClientId: userEnc5OauthClient, Clock: sidecar.RealClock{},
 		}),
@@ -125,7 +137,7 @@ func newUserEnc5Sam(ctx context.Context, t testing.TB, world *World, space *sdk.
 	if before {
 		add = world.AddNetworkBeforeMove
 	}
-	network, err := add(ctx, name, 1, func(name string, settings *sidecar.SidecarSettings) {
+	network, err := add(ctx, name, computerCount, func(name string, settings *sidecar.SidecarSettings) {
 		sam.configure(settings)
 		if adjust != nil {
 			adjust(name, settings)
@@ -154,7 +166,7 @@ func (self *userEnc5Sam) configure(settings *sidecar.SidecarSettings) {
 		sidecar.CloudKindIndexerEnclave: "projects/ur-images-test/global/images/family/ur-enclave",
 		sidecar.CloudKindAgentsEnclave:  "projects/ur-images-test/global/images/family/ur-enclave",
 	}
-	cloud.Gcp.OperationPollInterval = 0
+	cloud.Gcp.OperationPollInterval = time.Millisecond
 	cloud.Clouds[sidecar.CloudGcp].EndpointUrls = self.gcp.EndpointUrls()
 	cloud.Clouds[sidecar.CloudAws].EndpointUrls = self.aws.EndpointUrls()
 	cloud.Aws.TemplateUrl = userEnc5Template
@@ -180,6 +192,30 @@ func (self *userEnc5Sam) hear(value any) {
 	defer self.stateLock.Unlock()
 	self.answers.Write(data)
 	self.answers.WriteByte('\n')
+}
+
+// Under chaos, takes down once the store that keeps the records of Sam's machines, and goes on when each device reads them
+// again.
+func (self *userEnc5Sam) outage(ctx context.Context, t testing.TB, devices ...*userEnc5Device) {
+	t.Helper()
+	if self.stock == nil || !self.stock.chaos || self.stock.cuts != 0 {
+		return
+	}
+	block := self.world.Block(WorldBlockEvs)
+	runCount := block.RunCount()
+	if err := self.world.Stop(WorldBlockEvs); err != nil {
+		t.Fatal(err)
+	}
+	if err := self.world.Start(WorldBlockEvs); err != nil {
+		t.Fatal(err)
+	}
+	if block.RunCount() != runCount+1 {
+		t.Fatalf("the store ran %d times across its outage", block.RunCount()-runCount)
+	}
+	for _, device := range devices {
+		device.awaitVault(ctx, t)
+	}
+	self.stock.cuts++
 }
 
 // One device Sam sets his clouds up from: an app, on its own local core (the phone) or over a daemon's control session
@@ -254,13 +290,19 @@ func (self *userEnc5Device) reopen(ctx context.Context, t testing.TB, held func(
 // Sam's laptop, the network owner's device, its daemon serving the cloud methods as ur's does.
 func (self *userEnc5Sam) openLaptop(ctx context.Context, t testing.TB) *userEnc5Device {
 	t.Helper()
+	return self.openComputer(ctx, t, self.network.Owner(), "laptop")
+}
+
+// The computer device is, its daemon and the app on it, called name.
+func (self *userEnc5Sam) openComputer(ctx context.Context, t testing.TB, computer *sidecart3.T3Device, name string) *userEnc5Device {
+	t.Helper()
 	directory, err := os.MkdirTemp("", "enc5-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(directory) })
-	const instance = "sam-laptop"
-	core := self.network.Owner().Sidecar()
+	instance := "sam-" + name
+	core := computer.Sidecar()
 	socket := filepath.Join(directory, sidecar.DaemonAppGroupSocketName(instance))
 	daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{
 		Instance: instance, StateDirectory: directory, Version: sidecar.Version, SocketPath: socket,
@@ -274,7 +316,7 @@ func (self *userEnc5Sam) openLaptop(ctx context.Context, t testing.TB) *userEnc5
 	t.Cleanup(func() {
 		daemon.Close()
 		if err := <-done; err != nil {
-			t.Errorf("close the laptop's daemon: %v", err)
+			t.Errorf("close the %s's daemon: %v", name, err)
 		}
 	})
 	if err := daemon.AddSidecar(core.Identity().NetworkId, core); err != nil {
@@ -298,7 +340,7 @@ func (self *userEnc5Sam) openLaptop(ctx context.Context, t testing.TB) *userEnc5
 	}
 	t.Cleanup(app.Close)
 	device := &userEnc5Device{
-		sam: self, name: "laptop", app: app, core: core, socket: socket, browser: &userEnc5Browser{sam: self},
+		sam: self, name: name, app: app, core: core, socket: socket, browser: &userEnc5Browser{sam: self},
 		approvals: sdk.NewSidecarApprovalsForTest(t, core),
 	}
 	app.SetConnectHost(device.browser)
@@ -500,11 +542,41 @@ type userEnc5Create struct {
 	// the first callback's stack, which the app keeps to resume by
 	stack *sdk.Id
 	steps []string
+	// done once the create failed, its cause the refusal
+	over context.Context
+	fail context.CancelCauseFunc
+}
+
+// A create device hears of, of a stack once one is named.
+func newUserEnc5Create(device *userEnc5Device, stack *sdk.Id) *userEnc5Create {
+	create := &userEnc5Create{device: device, heard: make(chan *sdk.SidecarCloudResource, 1024), stack: stack}
+	create.over, create.fail = context.WithCancelCause(context.Background())
+	return create
 }
 
 // Keeps each step.
 func (self *userEnc5Create) CloudProgress(resource *sdk.SidecarCloudResource) {
+	if resource.State == "failed" {
+		self.fail(fmt.Errorf("the create on Sam's %s failed: %s %s", self.device.name, resource.Code, resource.Message))
+	}
 	self.heard <- resource
+}
+
+// ctx, done as well once the create failed, so a wait for what the create does next ends with the refusal.
+func (self *userEnc5Create) live(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	stop := context.AfterFunc(self.over, func() { cancel(context.Cause(self.over)) })
+	return ctx, func() {
+		stop()
+		cancel(nil)
+	}
+}
+
+// Makes create the newest one of its stack.
+func (self *userEnc5Sam) keepCreate(create *userEnc5Create) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.creates[create.stack.String()] = create
 }
 
 // The next step heard.
@@ -562,17 +634,19 @@ func (self *userEnc5Create) failed(ctx context.Context, t testing.TB, code strin
 // Sam confirms a plan. The first callback names the stack.
 func (self *userEnc5Device) create(ctx context.Context, t testing.TB, planId *sdk.Id) *userEnc5Create {
 	t.Helper()
-	create := &userEnc5Create{device: self, heard: make(chan *sdk.SidecarCloudResource, 1024)}
+	create := newUserEnc5Create(self, nil)
 	self.app.CloudSetup().Create(planId, create)
 	if first := create.next(ctx, t); first.ResourceId == nil || first.State != "creating" {
 		t.Fatalf("the create on Sam's %s began with %+v", self.name, first)
 	}
+	self.sam.keepCreate(create)
 	return create
 }
 
 // Sam picks up a create by the stack its first callback named.
 func (self *userEnc5Device) resume(stack *sdk.Id) *userEnc5Create {
-	resumed := &userEnc5Create{device: self, heard: make(chan *sdk.SidecarCloudResource, 1024), stack: stack}
+	resumed := newUserEnc5Create(self, stack)
+	self.sam.keepCreate(resumed)
 	self.app.CloudSetup().Resume(stack, resumed)
 	return resumed
 }
@@ -692,6 +766,14 @@ func (self *userEnc5Sam) startup(cloud string, stackId sidecar.Id) string {
 // Waits for the stack's VM and what it starts with, other than a value already read.
 func (self *userEnc5Sam) awaitStartup(ctx context.Context, t testing.TB, cloud string, stackId sidecar.Id, already string) string {
 	t.Helper()
+	self.stateLock.Lock()
+	create := self.creates[stackId.String()]
+	self.stateLock.Unlock()
+	if create != nil {
+		live, cancel := create.live(ctx)
+		defer cancel()
+		ctx = live
+	}
 	for {
 		if text := self.startup(cloud, stackId); text != "" && text != already {
 			self.stateLock.Lock()
@@ -704,7 +786,7 @@ func (self *userEnc5Sam) awaitStartup(ctx context.Context, t testing.TB, cloud s
 		select {
 		case <-time.After(50 * time.Millisecond):
 		case <-ctx.Done():
-			t.Fatalf("%s started no VM of the stack with an invite: %v", cloud, ctx.Err())
+			t.Fatalf("%s started no VM of the stack with an invite: %v", cloud, context.Cause(ctx))
 		}
 	}
 }
@@ -753,8 +835,20 @@ func (self *userEnc5Sam) boot(ctx context.Context, t testing.TB, cloud string, s
 		t.Fatal(err)
 	}
 	t.Cleanup(device.Close)
+	if self.before {
+		// a VM joins the store that a plan names, as the network's first device did (AddNetworkBeforeMove)
+		if err := worldNameHostedStore(ctx, self.network.NetworkId, true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := device.EnrollOnline(ctx, credential); err != nil {
 		t.Fatalf("the VM's enrollment with its invite: %v", err)
+	}
+	userEnc5Follow(ctx, t, device)
+	if self.before {
+		if err := worldNameHostedStore(ctx, self.network.NetworkId, false); err != nil {
+			t.Fatal(err)
+		}
 	}
 	identity := device.Sidecar().Identity()
 	safety, err := device.Sidecar().SafetyNumber()
@@ -774,6 +868,16 @@ func (self *userEnc5Sam) boot(ctx context.Context, t testing.TB, cloud string, s
 		t.Fatal(err)
 	}
 	return vm
+}
+
+// The enrolled VM follows its network's log, as ur's daemon in it does, so it learns there that it was admitted.
+func userEnc5Follow(ctx context.Context, t testing.TB, device *sidecart3.T3Sidecar) {
+	t.Helper()
+	replica, err := device.Sidecar().OpenMemberReplica(ctx)
+	if err != nil {
+		t.Fatalf("follow the network's log on the VM: %v", err)
+	}
+	t.Cleanup(replica.Close)
 }
 
 // The approvals Sam decides on this device.

@@ -69,7 +69,7 @@ class DriverTest(unittest.TestCase):
         elsewhere = {name for name, variant in qualified if variant != "hosted"}
         needs, suite, undeclared = worker.read_needs(), SuiteSource(), []
         asks = {"host-table": "requires binaries built with a host table", "release-ur": r"computetest\.FindFakeReleaseUr\b",
-                "site": rf'"{worker.SITE_ENVIRONMENT}"',
+                "site": rf'"{worker.SITE_ENVIRONMENT}"', "js-program": "requires a program built for a page",
                 "module-test": r'\{"test", "-count=1", "-json"|"go", "test", "-count=1", "-json"'}
         for name in sorted(names):
             source = suite.reach(name)
@@ -77,6 +77,18 @@ class DriverTest(unittest.TestCase):
             undeclared += [f"{name} {need}" for need, words in asks.items() if need not in declared and re.search(words, source) and
                            (need != "host-table" or name in elsewhere)]
         self.assertEqual([], undeclared)
+
+    def test_the_receipt_holds_every_checkout_the_phases_read(self):
+        """ur.io's scripts came from another branch than the test once, and nothing in the campaign's receipt said so."""
+        needs = {"TestE2eOne": [("host-table", "store5", "")], "TestE2eSite": [("site", "mmm/site", "")],
+                 "TestE2eRelease": [("release-ur", "store5", "")]}
+        with tempfile.TemporaryDirectory() as directory:
+            checkout = Path(directory).resolve() / "mmm"
+            checkout.mkdir()
+            with mock.patch.object(worker, "SERVER", checkout.parent / "server"):
+                self.assertEqual({}, worker.served_checkouts([phase("TestE2eOne"), {"required": ["TestE2eSite"]}], needs))
+                for name in ("TestE2eSite", "TestE2eRelease"):
+                    self.assertEqual({"mmm": checkout}, worker.served_checkouts([phase(name)], needs))
 
     def test_one_phase_takes_one_host_table(self):
         build = worker.Build.__new__(worker.Build)
@@ -263,6 +275,17 @@ class BuildTest(unittest.TestCase):
         self.assertIn(f"-replace api_hosts_v1.json={worker.HOST_TABLES}/store5/api_hosts_v1.json", command)
         self.assertIn("-goos linux -goarch arm64", command)
 
+    def test_a_program_for_a_page_reaches_its_case_with_nodes_runtime(self):
+        self.build.needs["TestE2eUserAttach17"] = [("js-program", "UR_VERIFIER=sidecar/sidecartest", "sidecar_page")]
+        plain, page = self.phases("TestE2eUserStart2", "TestE2eUserAttach17")
+        built = self.build.manifest["inputs"]["TestE2eUserAttach17"]["UR_VERIFIER"]
+        files = self.build.shard_files([page])
+        self.assertEqual({built["file"], "goroot/lib/wasm"}, set(files) - set(self.build.shard_files([plain])))
+        self.assertEqual(Path("/goroot/lib/wasm"), files["goroot/lib/wasm"])
+        commands = (self.folder / "commands").read_text(encoding="utf-8").splitlines()
+        [command] = [command for command in commands if command.endswith("./sidecartest") and command.startswith("build ")]
+        self.assertIn("-tags sidecar_page", command)
+
     def test_a_tag_that_reaches_a_nested_module_adds_it_and_what_it_requires(self):
         self.phases("TestE2eUserStart2")
         self.phases("TestE2eUserSite5", tags="t,sidecar_page_console")
@@ -295,6 +318,15 @@ class BuildTest(unittest.TestCase):
         self.assertEqual({"value": "abc"}, inputs["UR_DIGEST"])
         self.assertEqual({"folder": "inputs/TestE2eUserLife6/UR_SITE/site"}, inputs["UR_SITE"])
         self.assertEqual(worker.sha256(given / "older"), inputs["UR_OLDER"]["sha256"])
+        # A case that reads what lies beside its site gets the folder that holds both.
+        table.write_text(f"TestE2eUserTee14\tUR_SITE\t{given}/./site\n", encoding="utf-8")
+        self.build.given = worker.read_inputs(table)
+        beside, = self.phases("TestE2eUserTee14")
+        self.assertEqual(given, self.build.shard_files([beside])["inputs/TestE2eUserTee14/UR_SITE/given"])
+        self.assertEqual({"folder": "inputs/TestE2eUserTee14/UR_SITE/given/site"}, self.build.manifest["inputs"]["TestE2eUserTee14"]["UR_SITE"])
+        table.write_text(f"TestE2eUserTee14\tUR_SITE\t{given}/./gone\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "no input"):
+            worker.read_inputs(table)
         self.build.needs["TestE2eUserIrev11"] = [("source", "sidecar/gone.go", "")]
         with self.assertRaisesRegex(ValueError, "not in the checkout"):
             self.phases("TestE2eUserIrev11")

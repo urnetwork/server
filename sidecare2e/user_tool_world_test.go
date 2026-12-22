@@ -28,12 +28,17 @@ type userToolWorldSettings struct {
 	// The case a further test belongs to, whose last run on the desk the phone
 	// then reads. Empty for a case's own test, which reads its session itself.
 	Case string
+	// The case whose shared close (INTEGRATION.md 10.3) the world opens before anything else and ends after run. Empty
+	// for a case that joins a close of its own in ConfigureWorld, or makes none.
+	Close string
 	// The person's enrolled computers. The desk is the first.
 	ComputerCount int
 	// Turns on the network's mail, which a computer behind the desk's receives and
 	// the phone reads.
-	Mail    bool
-	Timeout time.Duration
+	Mail bool
+	// Grants the network's policy has beside its mail's, in the one save: another waits out the minute of a network's saves.
+	MailGrants []string
+	Timeout    time.Duration
 	// Nil takes one exit.
 	Public *userPublicNetSettings
 	// Adjusts the hosted services before they start.
@@ -48,6 +53,9 @@ type userToolWorldSettings struct {
 	StartCompute func(ctx context.Context, t testing.TB, world *computeLedgerWorld, public *userPublicNet)
 	// The components the phone's app runs.
 	PhoneComponents []string
+	// What the phone is to the person's connected services: which of a service's clients it signs in with. Empty leaves
+	// it the desktop this system is.
+	PhonePlatform sidecar.DeviceSealPlatform
 	// What the desk's daemon answers beyond every desk's methods.
 	DeskMethods func(device *sidecart3.T3Device) []*sidecar.DaemonMethod
 	// The local models the release's manifest lists. Nil takes the scripted model's own.
@@ -74,6 +82,8 @@ type userToolWorld struct {
 	phoneRecord *sidecar.SidecarRecord
 	// nil where the case turned on none
 	mail *userToolMail
+	// nil where settings.Close is empty
+	closing *userToolClose
 }
 
 // Runs a case in its world, which closes behind it.
@@ -84,6 +94,10 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 	if settings.Case != "" {
 		qualification = readUserToolQualification(t, settings.Case)
 	}
+	var closing *userToolClose
+	if settings.Close != "" {
+		closing = openUserToolClose(t, settings.Close)
+	}
 	executable := userToolDeskExecutable(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		manifest, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: settings.Models})
@@ -91,7 +105,7 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, manifest.Manifest())
-		self := &userToolWorld{public: newUserPublicNet(t, settings.Public)}
+		self := &userToolWorld{public: newUserPublicNet(t, settings.Public), closing: closing}
 		configure := []func(*WorldSettings){self.public.configureWorld, func(world *WorldSettings) { configureComputeLedgerWorld(world, "") }}
 		computerCount, phoneComponents := settings.ComputerCount, settings.PhoneComponents
 		if settings.Mail {
@@ -104,6 +118,9 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 		if settings.ConfigureWorld != nil {
 			configure = append(configure, settings.ConfigureWorld)
 		}
+		if closing != nil {
+			configure = append(configure, closing.join)
+		}
 		base, space := newUserSdkWorld(t, configure...)
 		defer base.Close()
 		defer space.Close()
@@ -113,6 +130,9 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 		defer cancel()
 		self.public.start(ctx, base)
 		defer self.public.close()
+		if closing != nil {
+			self.public.expectImportWindows(closing.caseClose)
+		}
 		if settings.StartCompute != nil {
 			settings.StartCompute(ctx, t, self.computeLedgerWorld, self.public)
 		} else if err := base.Start(worldBlockComputeLedger); err != nil {
@@ -134,13 +154,16 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 		}
 		computer := self.network.Owner()
 		if settings.Mail {
-			self.mail = openUserToolMail(ctx, t, self.computeLedgerWorld, self.network)
+			self.mail = openUserToolMail(ctx, t, self.computeLedgerWorld, self.network, settings.MailGrants...)
 		}
-		if root != "" {
-			self.phone = openUserSdkPhoneWithRoot(ctx, t, space, root, phoneComponents...)
-		} else {
-			self.phone = openUserSdkPhone(ctx, t, space, self.network.NetworkId, self.network.OwnerUserId, phoneComponents...)
+		if root == "" {
+			root = userSdkOwnerRoot(self.network.NetworkId, self.network.OwnerUserId)
 		}
+		openApp := openUserSdkApp
+		if settings.PhonePlatform != "" {
+			openApp = openUserSdkAppOn(settings.PhonePlatform)
+		}
+		self.phone = openUserSdkPhoneWithApp(ctx, t, space, root, openApp, phoneComponents...)
 		defer self.phone.close(t)
 		userFindAdmitPhone(ctx, t, computer, self.phone.app)
 		if self.vaultId, err = createWorldMemberVault(ctx, self.network); err != nil {
@@ -151,6 +174,10 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 		if _, err := phoneCore.ConfigFollower().Client().WaitFor(ctx, computer.Follower().Client().Pin().GetVersion()); err != nil {
 			t.Fatalf("follow the vault on the phone: %v", err)
 		}
+		// a team member's phone is sealed the vault's key by their computer, some time after it follows the vault
+		awaitPassiveVaultT3(t, ctx, "the phone to hold the vault's key", func(context.Context) (bool, error) {
+			return phoneCore.GkmRepoKeyHeld(self.vaultId), nil
+		})
 		self.phoneRecord = prepareUserBotFileRecord(ctx, t, phoneCore)
 		if self.mail != nil {
 			self.mail.phone = self.phone.app
@@ -164,11 +191,17 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 			methods = settings.DeskMethods(computer)
 		}
 		self.desk = openUserToolDesk(ctx, t, base, computer, executable, methods...)
+		if closing != nil {
+			closing.begin(self, settings.Mail)
+		}
 		run(ctx, t, self)
 		self.desk.model.check(t)
 		if settings.Case != "" {
 			self.readLastRun(ctx, t, qualification)
 			qualification.hold()
+		}
+		if closing != nil {
+			closing.end(ctx, t)
 		}
 	})
 }

@@ -38,6 +38,7 @@ func TestE2eUserEnc5(t *testing.T) {
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
 		sam := newUserEnc5Sam(ctx, t, world, space, "sam", false, nil)
+		sam.stock = stock
 		laptop := sam.openLaptop(ctx, t)
 		phone := sam.openPhone(ctx, t, nil)
 		defer func() { phone.phone.close(t) }()
@@ -50,6 +51,7 @@ func TestE2eUserEnc5(t *testing.T) {
 		all := []*userEnc5Machine{phoneGoogle, laptopAws, phoneAws, laptopGoogle}
 		sam.requireClosedMachines(t, all)
 		sam.requireNoAgentTool(ctx, t)
+		sam.outage(ctx, t, phone, laptop)
 
 		for _, machine := range []*userEnc5Machine{phoneGoogle, laptopAws} {
 			machine.stopResizeStart(ctx, t)
@@ -67,6 +69,7 @@ func TestE2eUserEnc5(t *testing.T) {
 			t.Fatalf("the laptop lost the machine as the phone was removed: %+v", resource)
 		}
 
+		sam.requireOthersListed(ctx, t, laptop, phoneGoogle, laptopGoogle, laptopAws)
 		sam.requireCloudStops(ctx, t, laptop, phoneGoogle, laptopAws)
 		sam.requireQuotaRefusesSecond(ctx, t, laptop, phoneGoogle)
 
@@ -111,6 +114,7 @@ func (self *userEnc5Sam) requireNothingBeforeCreate(ctx context.Context, t testi
 	t.Helper()
 	pickers := map[*userEnc5Device]*userEnc5Picker{}
 	for _, device := range devices {
+		google, aws, opened := len(self.gcp.Calls()), len(self.aws.Calls()), device.browser.count()
 		answer, err := userEnc5Answer(ctx, t, device, "list the clouds", func(callback connect.ApiCallback[*sdk.SidecarBytes]) {
 			device.app.CloudSetup().Clouds(callback)
 		})
@@ -119,8 +123,8 @@ func (self *userEnc5Sam) requireNothingBeforeCreate(ctx context.Context, t testi
 			offers[0].Cloud != sidecar.CloudAws || offers[1].Cloud != sidecar.CloudGcp {
 			t.Fatalf("Sam's %s offers other clouds: %+v, %v", device.name, answer, err)
 		}
-		if len(self.gcp.Calls()) != 0 || len(self.aws.Calls()) != 0 || device.browser.count() != 0 {
-			t.Fatal("listing the clouds reached one, or opened the browser")
+		if len(self.gcp.Calls()) != google || len(self.aws.Calls()) != aws || device.browser.count() != opened {
+			t.Errorf("listing the clouds on Sam's %s reached one, or opened the browser", device.name)
 		}
 		picker := device.projects(ctx, t)
 		if !*picker.Projects[0].BillingEnabled {
@@ -131,12 +135,12 @@ func (self *userEnc5Sam) requireNothingBeforeCreate(ctx context.Context, t testi
 		})
 		pickers[device] = picker
 
-		aws := device.plan(ctx, t, userEnc5Spec(sidecar.CloudAws))
+		plan := device.plan(ctx, t, userEnc5Spec(sidecar.CloudAws))
 		monthlyVm := int64(userEnc5AwsSmallNanoUsd) * 730 / 1000
-		monthlyDisk := int64(userEnc5AwsDiskNanoUsd) * (aws.Spec.DiskByteCount >> 30) * 730 / 1000
-		if aws.MachineType != "m6a.large" || aws.Currency != "USD" || aws.ShapeMicros != monthlyVm || aws.DiskMicros != monthlyDisk ||
-			aws.MonthlyMicros != monthlyVm+monthlyDisk || monthlyDisk == 0 {
-			t.Errorf("AWS's price on Sam's %s: %+v, want %d and %d micro-USD a month", device.name, aws, monthlyVm, monthlyDisk)
+		monthlyDisk := int64(userEnc5AwsDiskNanoUsd) * (plan.Spec.DiskByteCount >> 30) * 730 / 1000
+		if plan.MachineType != "m6a.large" || plan.Currency != "USD" || plan.ShapeMicros != monthlyVm || plan.DiskMicros != monthlyDisk ||
+			plan.MonthlyMicros != monthlyVm+monthlyDisk || monthlyDisk == 0 {
+			t.Errorf("AWS's price on Sam's %s: %+v, want %d and %d micro-USD a month", device.name, plan, monthlyVm, monthlyDisk)
 		}
 	}
 	// a sign-in's ten minutes pass before he picks
@@ -202,7 +206,7 @@ func (self *userEnc5Sam) begin(ctx context.Context, t testing.TB, device *userEn
 // A create refused before it names a stack.
 func (self *userEnc5Device) refuseCreate(ctx context.Context, t testing.TB, planId *sdk.Id, code string) {
 	t.Helper()
-	create := &userEnc5Create{device: self, heard: make(chan *sdk.SidecarCloudResource, 16)}
+	create := newUserEnc5Create(self, nil)
 	self.app.CloudSetup().Create(planId, create)
 	if resource := create.failed(ctx, t, code); resource.ResourceId != nil {
 		t.Fatalf("a refused plan named a machine: %+v", resource)
@@ -465,6 +469,29 @@ func (self *userEnc5Sam) awaitProviders(ctx context.Context, t testing.TB, machi
 	userEnc5Await(ctx, t, fmt.Sprintf("Google trusts %d of Sam's devices for the machine", count), func() bool {
 		return len(self.gcp.Providers(pool)) == count
 	})
+}
+
+// Google's answer about one machine is lost. The laptop's list shows that one as failed under its own id, and the others as
+// they run.
+func (self *userEnc5Sam) requireOthersListed(ctx context.Context, t testing.TB, laptop *userEnc5Device, unread *userEnc5Machine, others ...*userEnc5Machine) {
+	t.Helper()
+	instance := "/" + userEnc5Instance(unread.id)
+	self.gcp.LoseAnswers(func(call sidecartest.FakeGcpCall) bool {
+		return call.Service == "compute" && call.Method == http.MethodGet && strings.Contains(call.Path, instance)
+	})
+	listed := laptop.inventory(ctx, t)
+	self.gcp.LoseAnswers(nil)
+	if shown := listed[unread.stack.String()]; shown == nil || shown.State != "failed" || shown.Message == "" {
+		t.Errorf("a machine whose read failed shows as %+v", shown)
+	}
+	for _, machine := range others {
+		if shown := listed[machine.stack.String()]; shown == nil || shown.State != "running" {
+			t.Errorf("beside a machine whose read failed, the one on %s shows as %+v", machine.cloud, shown)
+		}
+	}
+	if len(listed) != 1+len(others) {
+		t.Errorf("the laptop lists %d machines, want %d", len(listed), 1+len(others))
+	}
 }
 
 // Each cloud stops its machine for a payment problem. The app shows the cloud's own words, a start is refused as the

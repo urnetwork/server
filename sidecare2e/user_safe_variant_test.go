@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net/http"
@@ -30,6 +31,8 @@ const safeCommunityLimit = 5 * time.Minute
 // its own. The forgers try each act a key of the phone's signs, then stand in for the tablet.
 func runUserSafe3Community(t *testing.T, run *safeQualification) {
 	t.Helper()
+	t.Cleanup(func() { run.report(t) })
+	closing := newSafeClose(t, "SAFE-3", safeCloseOwnStore, safeCloseUnbought)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		onStore := run.Variant == userVariantStore
 		settings := DefaultUserVariantSettings(run.Variant)
@@ -118,6 +121,18 @@ func runUserSafe3Community(t *testing.T, run *safeQualification) {
 		}
 		run.passThrough(t, 1, outage)
 
+		// nothing of hers speaks to a service without the new key exchange, and what her keys sealed for her tablet stays shut
+		// to one half of its reader key; an island seals for nobody else
+		if served, err := reachSafeService(ctx, t, tls.X25519, tls.CurveP256); served != 0 || !errors.Is(err, sidecar.ErrServiceTlsUnavailable) {
+			t.Fatalf("a service with the older groups alone served %d requests: %v", served, err)
+		}
+		if served, err := reachSafeService(ctx, t, tls.X25519MLKEM768); served != 1 || err != nil {
+			t.Fatalf("a service with the new group served %d requests: %v", served, err)
+		}
+		if onStore {
+			forgers.openOldKeys(ctx, t, repoId, phone, tablet)
+		}
+
 		// a relay with every ClientKey stands in for the tablet, to the phone and to the device that holds the store
 		peers := []*safeForgerPeer{{name: "Dana's phone", clientId: phone.Identity().ClientId}}
 		if onStore {
@@ -141,8 +156,14 @@ func runUserSafe3Community(t *testing.T, run *safeQualification) {
 		if tip := world.HostedTip(ctx, t); tip != 0 {
 			t.Fatalf("api holds a log to %d", tip)
 		}
+		// nor do our stores hold any of it, or anything of a device of hers
+		sidecarIds := []sidecar.Id{phoneId, tabletId}
+		if onStore {
+			sidecarIds = append(sidecarIds, world.Nas.Binding.SidecarId)
+		}
+		closing.keepsItsOwnStore(world.Network, sidecarIds, repoId)
+		closing.finish(ctx, t)
 	})
-	run.report(t)
 }
 
 // Files body as core's statement in the log of core's own store, forged each way, and holds that the store refuses each

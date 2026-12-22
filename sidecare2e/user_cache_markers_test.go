@@ -33,6 +33,8 @@ const (
 	userCache10Summary   = "SUMMARY-OF-THE-TIDE-LOG: parts 1 to 13 are read and their total stands at 13."
 	userCache10Classify  = "Classify this page as safe or unsafe. Answer with one word."
 	userCache10Page      = "A made-up page about the fixture harbour's opening hours."
+	// Why no screen shows it.
+	userCache10PageUnshown = "the classifier reads the page for the device and answers with a word"
 )
 
 // What a call to the seller was for.
@@ -122,6 +124,7 @@ func userCache10Part(part int) string {
 func TestE2eUserCache10(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readUserCacheStockRun(t, "CACHE-10")
+	closing := newUserCacheClose(t, stock)
 	messages := &userCacheFormsModel{id: "fixture-messages", family: "synthetic-m", api: sidecar.InferApiMessages,
 		cache: userCacheFormsMarked(map[time.Duration]int64{5 * time.Minute: 125, time.Hour: 200})}
 	responses := &userCacheFormsModel{id: "fixture-responses", family: "synthetic-r", api: sidecar.InferApiResponses,
@@ -140,16 +143,17 @@ func TestE2eUserCache10(t *testing.T) {
 	for part := range 200 {
 		files[userCache10Part(part)] = fmt.Sprintf("The fixture tide log, part %d: high water at pier %d.\n", part, part%7)
 	}
-	runUserCacheFormsCase(t, userCacheFormsOptions(models, script.respond), time.Time{}, func(ctx context.Context, world *directComputeWorld) {
+	runUserCacheFormsCase(t, newUserCacheFormsSeller(models, script.respond), time.Time{}, func(ctx context.Context, world *userCacheFormsWorld) {
 		t := world.t
 		script.advance = world.clock.Advance
 		dana := newUserCacheFormsDevice(t, ctx, world, "dana-cache-markers")
-		for _, model := range models {
+		for index, model := range models {
 			name := "dana-" + model.id
 			dana.reviewBy(t, name, reviewers[model])
 			agent := dana.newAgent(t, name, model, nil, files)
 			for _, prompt := range []string{userCache10Task, userCache10Rest} {
 				if prompt == userCache10Rest {
+					stock.at(uint64(index), uint64(len(models)), func() { world.cut(ctx, name+"'s compaction", dana) })
 					if err := dana.view.Compact(agent.Id().String(), ""); err != nil {
 						t.Fatalf("compact %s: %v", name, err)
 					}
@@ -201,16 +205,38 @@ func TestE2eUserCache10(t *testing.T) {
 				checkUserCache10OneShot(t, model, call)
 			}
 		}
-		requireUserDirectCalls(t, world, total)
-		for name, text := range map[string]string{"task": userCache10Task, "page": userCache10Page, "answer": "The total after turn", "summary": "SUMMARY-OF-THE-TIDE-LOG"} {
-			world.serviceLog.Forbid(name, []byte(text))
+		made := world.provider.Calls()
+		if len(made) != total {
+			t.Fatalf("the seller answered %d calls and %d are of the runs", len(made), total)
 		}
-		if findings := world.serviceLog.Scan(); len(findings) != 0 {
-			t.Fatalf("a service saw the runs' content: %v", findings)
+		world.checkCharges(ctx, map[*userCacheFormsDevice][]*computetest.FakeInferenceCall{dana: made})
+		kept, uncharged := uint64(0), int64(0)
+		for _, call := range made {
+			model := script.models[call.DeclaredModel]
+			if missing := model.priceNanoUsd(model.units(call.Usage)) - model.charge(call.Usage).amountNanoUsd; missing != 0 {
+				kept += call.Usage.CacheLongWriteTokens
+				uncharged += missing
+			}
 		}
-		stock.finish()
+		t.Logf("%d tokens were written for 12 hours on Responses, for which the seller bills %d nano-USD more than Dana was charged", kept, uncharged)
+		// each run's turns and its summary; a review is in its verdict, and a classifier is no run's
+		dana.requireRecord(t, ctx, len(models)*(userCache10Turns+1))
+		closing.Screens().Says(userTeeLaptop, userTeeView, userCache10Summary, fmt.Sprintf("The total after turn %d is %d.", userCache10Turns, userCache10Turns))
+		world.requirePrivate(closing, map[string]string{"a task": userCache10Task, "a page": userCache10Page, "an answer": "The total after turn", "a summary": "SUMMARY-OF-THE-TIDE-LOG"},
+			map[string]string{"a page": userCache10PageUnshown})
+		closing.finish(ctx, t)
+		stock.finish(t)
 	})
-	stock.report(t)
+}
+
+// CACHE-10's writes at Responses' longer lifetime, charged as the seller bills them (DESIGN-COMPUTE §50.11).
+func TestE2eUserCache10LongerWrites(t *testing.T) {
+	t.Skip("not run: nothing tells the broker which of a Responses call's cache writes were bought for 12 hours. The Harness buys that " +
+		"lifetime for a head where it pays (sidecar/infer_provider_cache_form.go, D-CACHE-13), Responses' usage gives one count of all its " +
+		"writes, InferResponsesUsage.Counts can call only all or none of them long while a request's later breakpoints stay at 30 minutes, and " +
+		"neither InferSettleRequest nor a receipt names a lifetime, so each such write is charged at the 30-minute price and URnetwork pays the " +
+		"rest. No half that ships speaks Responses yet (entry 20's frontier routes); how the broker learns the split, without taking the " +
+		"device's word for its own bill, is the owner's to decide")
 }
 
 // Classifies a page on model through the device's router, as §27's classifier ends the one conversation it has.
@@ -395,6 +421,7 @@ func checkUserCache10OneShot(t testing.TB, model *userCacheFormsModel, call *com
 func TestE2eUserCache10Gemini(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readUserCacheStockRun(t, "CACHE-10")
+	closing := newUserCacheClose(t, stock)
 	gemini := &userCacheFormsModel{id: "gemini-4-fixture", family: "synthetic-g", api: sidecar.InferApiChatCompletions, cache: userCacheFormsAutomatic()}
 	other := &userCacheFormsModel{id: "fixture-chat", family: "synthetic-c", api: sidecar.InferApiChatCompletions, cache: userCacheFormsAutomatic()}
 	models := []*userCacheFormsModel{gemini, other}
@@ -403,7 +430,7 @@ func TestE2eUserCache10Gemini(t *testing.T) {
 		return &computetest.FakeInferenceTurn{Deltas: []string{texts[userCache10KindOf(call.Body)]}, Usage: &computetest.FakeInferenceUsage{OutputTokens: 8}}
 	}
 	charged := time.Date(2027, time.January, 12, 0, 0, 0, 0, time.UTC)
-	runUserCacheFormsCase(t, userCacheFormsOptions(models, respond), charged.Add(-time.Hour), func(ctx context.Context, world *directComputeWorld) {
+	runUserCacheFormsCase(t, newUserCacheFormsSeller(models, respond), charged.Add(-time.Hour), func(ctx context.Context, world *userCacheFormsWorld) {
 		t := world.t
 		dana := newUserCacheFormsDevice(t, ctx, world, "dana-cache-gemini")
 		agents := map[*userCacheFormsModel]sidecar.HarnessAgent{}
@@ -416,7 +443,12 @@ func TestE2eUserCache10Gemini(t *testing.T) {
 			if optsOut {
 				world.clock.Advance(charged.Add(time.Hour).Sub(world.clock.Now()))
 			}
-			for _, model := range models {
+			for index, model := range models {
+				checkpoint := index
+				if optsOut {
+					checkpoint += len(models)
+				}
+				stock.at(uint64(checkpoint), 2*uint64(len(models)), func() { world.cut(ctx, model.id+"'s delivery", dana) })
 				if reason, verdicts := dana.deliver(t, ctx, agents[model], userCache10Task); reason != sidecar.HarnessStopEnded || !slices.Equal(verdicts, []bool{true}) {
 					t.Fatalf("%s's delivery ended as %q with the verdicts %v", model.id, reason, verdicts)
 				}
@@ -439,11 +471,16 @@ func TestE2eUserCache10Gemini(t *testing.T) {
 			}
 			seen = len(calls)
 		}
-		requireUserDirectCalls(t, world, seen)
+		world.checkCharges(ctx, map[*userCacheFormsDevice][]*computetest.FakeInferenceCall{dana: world.provider.Calls()})
+		// a turn of each agent's on each day
+		dana.requireRecord(t, ctx, 2*len(models))
+		closing.Screens().Says(userTeeLaptop, userTeeView, "The total is 42.")
 		for _, agent := range agents {
 			agent.Close()
 		}
-		stock.finish()
+		world.requirePrivate(closing, map[string]string{"a task": userCache10Task, "a page": userCache10Page, "an answer": "The total is 42."},
+			map[string]string{"a page": userCache10PageUnshown})
+		closing.finish(ctx, t)
+		stock.finish(t)
 	})
-	stock.report(t)
 }
