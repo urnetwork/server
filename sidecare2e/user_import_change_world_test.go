@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -25,7 +26,10 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -183,15 +187,33 @@ func (self *userImportRoomWorld) RestoreImport(ctx context.Context, target sidec
 	return snapshot, next.start(ctx)
 }
 
-func (self *userImportRoomWorld) roomKeeping(enclaveId sidecar.Id, snapshot sidecar.ProgramSha256) *userImportRoom {
+// The world whose host runs everybody's rooms.
+func (self *userImportRoomWorld) root() *userImportRoomWorld {
+	if self.host != nil {
+		return self.host
+	}
+	return self
+}
+
+func (self *userImportRoomWorld) everyRoom() []*userImportRoom {
+	self = self.root()
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	for _, room := range self.rooms {
-		if func() bool {
-			room.stateLock.Lock()
-			defer room.stateLock.Unlock()
+	return slices.Collect(maps.Values(self.rooms))
+}
+
+func (self *userImportRoom) holds(check func() bool) bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return check()
+}
+
+// The room whose snapshot an import's next incarnation starts from, or nil.
+func (self *userImportRoomWorld) roomKeeping(enclaveId sidecar.Id, snapshot sidecar.ProgramSha256) *userImportRoom {
+	for _, room := range self.everyRoom() {
+		if room.holds(func() bool {
 			return room.claim.EnclaveId == enclaveId && room.snapshot == snapshot && room.archive != nil
-		}() {
+		}) {
 			return room
 		}
 	}
@@ -201,19 +223,147 @@ func (self *userImportRoomWorld) roomKeeping(enclaveId sidecar.Id, snapshot side
 // The room of the enclave a program's reference names.
 func (self *userImportRoomWorld) roomNamed(t testing.TB, enclave string) *userImportRoom {
 	t.Helper()
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	for _, room := range self.rooms {
-		if func() bool {
-			room.stateLock.Lock()
-			defer room.stateLock.Unlock()
-			return room.claim.EnclaveId.String() == enclave
-		}() {
+	for _, room := range self.everyRoom() {
+		if room.holds(func() bool { return room.claim.EnclaveId.String() == enclave }) {
 			return room
 		}
 	}
 	t.Fatalf("no room is enclave %s's", enclave)
 	return nil
+}
+
+// The person whose desk device is, this world's own where nobody added one.
+func (self *userImportRoomWorld) personOf(device *sidecart3.T3Device) *userImportRoomWorld {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	for _, person := range self.people {
+		if person.desk.device == device {
+			return person
+		}
+	}
+	return self
+}
+
+// Adds a person with a network, a desk, a phone and credits of their own, whose imports run at the same provider. Close
+// the phone before the world ends.
+func (self *userImportRoomWorld) addPerson(ctx context.Context, t testing.TB, name string) *userImportRoomWorld {
+	t.Helper()
+	tool := &userToolWorld{computeLedgerWorld: self.computeLedgerWorld, space: self.space, public: self.public}
+	person := &userImportRoomWorld{userToolWorld: tool, t: t, settings: self.settings, compute: self.compute, enclaves: self.enclaves, tee: self.tee,
+		git: self.git, executable: self.executable, markers: self.markers, host: self}
+	tool.network = self.addNetwork(ctx, name, 1, func(name string, device *sidecar.SidecarSettings) {
+		self.configureDevice(name, device)
+		device.Attest.FetchBaseUrls = nil
+		self.configureComputer(name, device)
+	})
+	computer := tool.network.Owner()
+	tool.phone = openUserSdkPhone(ctx, t, self.space, tool.network.NetworkId, tool.network.OwnerUserId, sdk.SidecarComponentEvs)
+	userFindAdmitPhone(ctx, t, computer, tool.phone.app)
+	var err error
+	if tool.vaultId, err = createWorldMemberVault(ctx, tool.network); err != nil {
+		t.Fatalf("create %s's vault: %v", name, err)
+	}
+	awaitWorldRepoKeys(t, ctx, self.World, tool.network, tool.vaultId)
+	phone := tool.phone.app.Core()
+	if _, err := phone.ConfigFollower().Client().WaitFor(ctx, computer.Follower().Client().Pin().GetVersion()); err != nil {
+		t.Fatalf("follow the vault on %s's phone: %v", name, err)
+	}
+	tool.phoneRecord = prepareUserBotFileRecord(ctx, t, phone)
+	for _, core := range []*sidecar.Sidecar{computer.Sidecar(), phone} {
+		self.public.awaitPolicy(ctx, core)
+	}
+	tool.desk = openUserToolDesk(ctx, t, self.World, computer, self.executable)
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.people = append(self.people, person)
+	}()
+	person.openImports(ctx, t)
+	return person
+}
+
+// Has each of the person's devices read the newest signed policy, as their own refresh does.
+func (self *userImportRoomWorld) readPolicy(ctx context.Context, t testing.TB) {
+	t.Helper()
+	for _, device := range self.policies {
+		if err := device.Fetcher.Fetch(ctx); err != nil {
+			t.Fatalf("a device's policy refresh: %v", err)
+		}
+	}
+}
+
+// Signs and serves the policy update that pulls featured commits, written by its holders' own builder.
+func (self *userImportRoomWorld) delist(t testing.TB, delistings ...sidecar.ProgramFeaturedDelisting) {
+	t.Helper()
+	fake := self.compute.fakePolicy
+	verifier, err := fake.Verifier(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := verifier.Verify(self.compute.policy.Document, self.compute.policy.Signature, fake.Clock().Now())
+	if err != nil {
+		t.Fatalf("the policy the devices hold: %v", err)
+	}
+	line, err := json.Marshal(delistings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := sidecar.DefaultComputePolicyBuildSettings()
+	// held off until every supported release reads the line, as this test's do
+	settings.FeaturedDelistingsSignable = true
+	build, err := sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{Settings: settings, ReleaseKeys: []ssh.PublicKey{fake.Keys().Release.PublicKey()},
+		Clock: fake.Clock()}).Build(&sidecar.ComputePolicyBuildArgs{Previous: current, Changes: &sidecar.ComputePolicyChangeSet{FeaturedDelistings: line}})
+	if err != nil {
+		t.Fatalf("build the policy update: %v", err)
+	}
+	signature, err := fake.SignBytes(build.Document, computetest.FakePolicySignerPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := fake.NewBatch(&computetest.FakeTicketBatchArgs{PolicyVersion: build.Policy.Version, Revocation: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.compute.tickets.Publish(&computetest.FakeSignedPolicy{Version: build.Policy.Version, Policy: build.Policy, Document: build.Document,
+		Signature: signature, Signer: computetest.FakePolicySignerPolicy})
+	self.compute.tickets.Sit(batch)
+}
+
+// The daily scan of the release's pins, whose skill scanner finds a problem at commit: what it asks its reader to review.
+func (self *userImportRoomWorld) scan(ctx context.Context, t testing.TB, commit string) []sidecar.ProgramFeaturedReviewItem {
+	t.Helper()
+	pins, err := sidecar.ProgramFeaturedSources()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanners := computetest.NewFakeSkillScanners(&computetest.FakeSkillScannersArgs{Clock: sidecar.RealClock{}})
+	scanners.Find(computetest.FakeScannerSkills, commit)
+	observations := []*computetest.FakeObservation{}
+	for _, pin := range pins {
+		var pack *computetest.FakePack
+		for _, name := range self.settings.Packs {
+			if made := self.pack(t, name); made.Repo == pin.Repository {
+				pack = made
+			}
+		}
+		if pack == nil || self.head(ctx, t, pin.Repository) != pin.Commit {
+			t.Fatalf("the release pins %s at %s, which is not its head", pin.Repository, pin.Commit)
+		}
+		observation, err := scanners.Observe(pin, pack.At(0), &computetest.FakeDefaultBranch{Commit: pin.Commit, Files: pack.At(0)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		observations = append(observations, observation)
+	}
+	bundle, err := computetest.FakeObservationBundle(observations...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue, err := sidecar.ReviewProgramFeaturedSkills(bundle, pins, time.Now())
+	if err := errors.Join(err, scanners.Err()); err != nil {
+		t.Fatal(err)
+	}
+	return queue
 }
 
 // Every card an import's own acts put on the phone, in order, for how many approvals each took.

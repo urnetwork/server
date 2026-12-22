@@ -385,3 +385,172 @@ func TestE2eUserImp12(t *testing.T) {
 		qualification.hold()
 	})
 }
+
+// The warning one device shows for an import, or nil.
+func userImportWarning(t testing.TB, app *sdk.Sidecar, name string) *sidecar.ProgramImportNotice {
+	t.Helper()
+	raw, err := app.Programs().PackWarning(name)
+	return *decodeUserImport[*sidecar.ProgramImportNotice](t, "the warning of "+name, raw, err)
+}
+
+// The featured skills one device's panel lists (T54), each as its name and commit.
+func userImportFeatured(t testing.TB, app *sdk.Sidecar) []string {
+	t.Helper()
+	raw, err := app.Programs().Featured("")
+	shown := []string{}
+	for _, card := range *decodeUserImport[[]sidecar.ProgramImportCard](t, "the featured skills", raw, err) {
+		shown = append(shown, card.Skill.Name+"@"+card.Skill.Commit)
+	}
+	return shown
+}
+
+// IMP-13: a signed policy update that pulls a featured skill warns each person whose own import it names, stops nothing,
+// and tells the hosted side nothing about who has one.
+func TestE2eUserImp13(t *testing.T) {
+	qualification := readUserToolQualification(t, "IMP-13")
+	settings := defaultUserImportRoomWorldSettings()
+	settings.Timeout *= 2
+	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, dana *userImportRoomWorld) {
+		const stack, source, asked = computetest.FakePackStack, "stackpack/stackpack", "What did we ship this week, celandine?"
+		sam := dana.addPerson(ctx, t, "sam")
+		defer sam.phone.close(t)
+		people := []*userImportRoomWorld{dana, sam}
+		pinned := dana.head(ctx, t, source)
+		dana.release(t, "0.4.2-1", &computetest.FakeFeaturedSkill{Pack: dana.pack(t, stack), Commit: pinned})
+		rooms := []*userImportRoom{}
+		for _, person := range people {
+			room := person.get(ctx, t, stack, stack)
+			person.takeCards(t, userImportCreateCard)
+			person.says(ctx, t, room, asked)
+			rooms = append(rooms, room)
+		}
+		apps := map[string]*sdk.Sidecar{"dana's laptop": dana.desk.app, "dana's phone": dana.phone.app, "sam's laptop": sam.desk.app, "sam's phone": sam.phone.app}
+		shows := func(when string, app string, want string) *sidecar.ProgramImportNotice {
+			t.Helper()
+			notice := userImportWarning(t, apps[app], stack)
+			line := ""
+			if notice != nil {
+				line = notice.Line
+			}
+			if line != want {
+				t.Fatalf("%s, %s warns %q, want %q", when, app, line, want)
+			}
+			return notice
+		}
+		for app, shown := range apps {
+			awaitPassiveVaultT3(t, ctx, app+" to list the import", func(context.Context) (bool, error) {
+				row := userImportListed(t, shown, stack)
+				return row != nil && !row.Removed, nil
+			})
+		}
+
+		// 1. the daily scan asks a person to look, and changes nothing on any device
+		queue := dana.scan(ctx, t, pinned)
+		if len(queue) != 1 || queue[0].Name != stack || queue[0].Pin != pinned || queue[0].Reason != "security" {
+			t.Fatalf("the daily scan asked for %+v", queue)
+		}
+		for _, person := range people {
+			person.readPolicy(ctx, t)
+		}
+		for app := range apps {
+			shows("after the scan", app, "")
+			if featured := userImportFeatured(t, apps[app]); !slices.Equal(featured, []string{stack + "@" + pinned}) {
+				t.Fatalf("after the scan %s features %q", app, featured)
+			}
+		}
+
+		// 2. the signed update names the commit, and each device warns of the import it has, which keeps running
+		delisting := sidecar.ProgramFeaturedDelisting{Name: stack, Commits: []string{pinned}, Code: queue[0].Reason, Reason: "a security problem in the version you have",
+			Advice: "Remove it, or update when a fixed version is featured.", Date: queue[0].Date}
+		pulled := stack + " was pulled from Featured skills on " + queue[0].Date + ": a security problem in the version you have."
+		dana.delist(t, delisting)
+		for _, person := range people {
+			person.readPolicy(ctx, t)
+		}
+		for app := range apps {
+			if notice := shows("under the update", app, pulled); notice.Commit != pinned || notice.Update != "" || notice.Withdrawal.Advice != delisting.Advice {
+				t.Fatalf("%s's warning: %+v", app, notice)
+			}
+		}
+		for _, person := range people {
+			if shown := person.desk.mustRun(ctx, "import", "show", stack); !strings.Contains(shown, pulled+"  "+delisting.Advice) {
+				t.Fatalf("ur import show doesn't warn:\n%s", shown)
+			}
+		}
+
+		// 3. Dana's next message is answered as before, and the warning stands
+		dana.requireRuns(ctx, t, stack, pinned, rooms[0])
+		shows("after an answer", "dana's laptop", pulled)
+
+		// 4. Sam keeps his on the phone, which shows the reason again and takes no other
+		notice := shows("before a Keep", "sam's phone", pulled)
+		keep := func(reason string) error {
+			request, err := json.Marshal(map[string]any{"input": stack, "reason": reason, "reviewed": notice.Digest})
+			if err != nil {
+				return err
+			}
+			return sam.phone.app.Programs().KeepPack(string(request))
+		}
+		if err := keep("another reason"); err == nil {
+			t.Fatal("a Keep took a reason the warning doesn't show")
+		}
+		shows("after a refused Keep", "sam's phone", pulled)
+		if err := keep(notice.Withdrawal.Reason); err != nil {
+			t.Fatalf("keep %s: %v", stack, err)
+		}
+		shows("after the Keep", "sam's phone", "")
+		shows("after Sam's Keep", "dana's phone", pulled)
+		sam.requireRuns(ctx, t, stack, pinned, rooms[1])
+		sam.takeCards(t)
+
+		// 6. nobody's panel lists it, and none can Get it from there
+		for app, shown := range apps {
+			if featured := userImportFeatured(t, shown); len(featured) != 0 {
+				t.Fatalf("%s still features %q", app, featured)
+			}
+		}
+
+		// Also: a link to the pulled commit says why it was pulled, and one to another commit has nothing to say
+		fixed := dana.push(ctx, t, stack, 0, 1)[0]
+		for commit, warns := range map[string]bool{pinned: true, fixed: false} {
+			if shown := dana.desk.mustRun(ctx, "import", source, "--ref", commit, "--name", "linked", "--harness", "claude", "--dry-run"); !strings.Contains(shown, commit) ||
+				strings.Contains(shown, pulled+" "+delisting.Advice) != warns {
+				t.Fatalf("the review of a link to %s:\n%s", commit, shown)
+			}
+		}
+
+		// Also: a later release that features the fixed commit adds Update to the warning, which opens its diff
+		dana.release(t, "0.4.3-1", &computetest.FakeFeaturedSkill{Pack: dana.pack(t, stack), At: 1, Commit: fixed})
+		if notice := shows("with a fix featured", "dana's laptop", pulled); notice.Update != fixed {
+			t.Fatalf("the warning offers %q, want %s", notice.Update, fixed)
+		}
+		shows("with a fix featured", "sam's phone", "")
+		change := dana.changes(t, stack)
+		if change.Before.Fields.Commit != pinned || change.After.Reference.Fields.Commit != fixed || len(change.Files) != 1 || change.Files[0].Path != "setup" {
+			t.Fatalf("the diff the warning's Update opens: %+v", change)
+		}
+		dana.takeCards(t)
+
+		// 5. Dana removes hers with one approval
+		raw, err := dana.desk.app.Programs().ReviewPackRemoval(stack)
+		review := decodeUserImport[sidecar.ProgramImportRemoval](t, "the removal", raw, err)
+		if err := dana.desk.app.Programs().Remove(fmt.Sprintf(`{"input":%q,"reviewed":%q}`, stack, review.Digest)); err != nil {
+			t.Fatalf("remove %s: %v", stack, err)
+		}
+		dana.takeCards(t, userImportDeleteCard)
+		dana.requireGone(ctx, t, rooms[0])
+		if rooms[1].room.state() == "deleted" {
+			t.Fatal("Dana's removal ended Sam's room")
+		}
+
+		// Holds: the same repo at a commit the update doesn't name warns nobody
+		again := dana.getMore(ctx, t, stack, stack)
+		dana.takeCards(t, userImportCreateCard)
+		dana.requireRuns(ctx, t, stack, fixed, again)
+		shows("at the fixed commit", "dana's laptop", "")
+
+		// Holds: nothing the hosted side saw names the import's source or the commit someone has
+		dana.requirePrivate(t, map[string]string{"the import's source": source, "the pulled commit": pinned, "the fixed commit": fixed})
+		qualification.hold()
+	})
+}
