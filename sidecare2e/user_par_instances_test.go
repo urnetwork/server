@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -38,8 +39,8 @@ func withParInstances(t *testing.T, timeout time.Duration, run func(t testing.TB
 			instance.Capacity = 1
 		}
 		settings.ContextWindow, settings.MaxOutput = parSellerWindow, parSellerOutput
-		settings.Tools, settings.SecondListed = true, true
-		settings.Direct = *parSellerOptions(clock)
+		settings.CatalogModel = func(row *protocol.InferCatalogModel) { row.Tools = true }
+		settings.SecondListed, settings.Direct = true, parSellerExtension(ledger.t, clock)
 		tee = newTeeComputeWorld(ledger.t, ctx, ledger, settings)
 		return &parRemote{compute: tee.directComputeWorld, caller: tee.addCallersWithFunding(ctx, "dana-instances", 1, parSellerFunding)[0]}
 	}, func(t testing.TB, ctx context.Context, remote *parRemote) {

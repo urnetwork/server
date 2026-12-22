@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computemodel "github.com/urnetwork/sidecar/model"
@@ -42,14 +44,20 @@ type teeComputeWorldSettings struct {
 	AccountMicroUsd int64
 	// Each network's paid balance.
 	FundingNanoUsd int64
-	// Whether the catalog says the model calls tools.
-	Tools bool
 	// Whether the catalog lists the model at the second TEE provider too, whose calls the broker does not take.
 	SecondListed bool
-	// What the case changes of the direct world beside the TEE provider.
-	Direct directComputeOptions
 	// Nil takes the stand-in's own.
 	Service *computetest.FakeTeeServiceSettings
+	// The prompt cache each of Chutes' instances keeps; nil has none.
+	Cache *computetest.FakePrefixCacheSettings
+	// Edit the model's row in the policy before it is signed, and in the catalog; nil leaves each as the world makes it.
+	PolicyModel  func(row *sidecar.ComputePolicyModel)
+	CatalogModel func(row *protocol.InferCatalogModel)
+	// The clock the providers, the policy, the broker and the callers' paths read; nil takes one of the world's own,
+	// which the callers' TEE paths don't read.
+	Clock *directFixtureClock
+	// The case's own changes to the direct half, each made after the TEE world's. The catalog's models stay the world's.
+	Direct  *directComputeExtension
 	Timeout time.Duration
 }
 
@@ -80,6 +88,7 @@ type teeComputeWorld struct {
 	evidence    *computetest.FakeTeeEvidence
 	chutes      *computetest.FakeTeeService
 	second      *computetest.FakeTeeService
+	cache       *computetest.FakePrefixCache
 	net         *computetest.FakeEvidenceNet
 	authority   *computetest.FakeTeeAuthority
 	faults      *computetest.FakeBrokerFaults
@@ -91,7 +100,10 @@ type teeComputeWorld struct {
 // Starts the stand-ins, then the direct world with them.
 func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedgerWorld, settings *teeComputeWorldSettings) *teeComputeWorld {
 	t.Helper()
-	clock := &directFixtureClock{}
+	clock := settings.Clock
+	if clock == nil {
+		clock = &directFixtureClock{}
+	}
 	world := &teeComputeWorld{ledgerWorld: ledger, teeSettings: settings}
 	nras, err := url.Parse(sidecar.DefaultAttestSettings().NrasUrl)
 	if err != nil {
@@ -104,7 +116,13 @@ func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedger
 		t.Fatal(err)
 	}
 	ledger.closes = append(ledger.closes, world.evidence.Close)
-	serve := func(kind computetest.FakeInferenceProviderKind, slug string, modelId string, instances []*computetest.FakeTeeInstanceArgs) (*computetest.FakeInferenceProvider, *computetest.FakeTeeService) {
+	var cache *computetest.FakePrefixCache
+	if settings.Cache != nil {
+		if cache, err = computetest.NewFakePrefixCache(settings.Cache, clock); err != nil {
+			t.Fatal(err)
+		}
+	}
+	serve := func(kind computetest.FakeInferenceProviderKind, slug string, modelId string, instances []*computetest.FakeTeeInstanceArgs, cache *computetest.FakePrefixCache) (*computetest.FakeInferenceProvider, *computetest.FakeTeeService) {
 		provider, err := computetest.NewFakeInferenceProvider(&computetest.FakeInferenceProviderArgs{
 			Kind: kind, Seed: t.Name(), Clock: clock, Host: "api." + slug + ".example",
 		})
@@ -113,7 +131,7 @@ func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedger
 		}
 		ledger.closes = append(ledger.closes, provider.Close)
 		service, err := provider.ServeTee(&computetest.FakeTeeServeArgs{
-			Settings: settings.Service, Tee: world.evidence, Slug: slug,
+			Settings: settings.Service, Tee: world.evidence, Slug: slug, Cache: cache,
 			Models: []*computetest.FakeTeeModel{{
 				Model: &computetest.FakeInferenceModel{
 					ModelId: modelId, CanonicalModel: teeWorldModelPart, ContextWindow: settings.ContextWindow, MaxOutput: settings.MaxOutput,
@@ -128,39 +146,47 @@ func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedger
 		}
 		return provider, service
 	}
-	first, chutes := serve(computetest.FakeInferenceProviderChutes, "chutes", teeWorldModelId, settings.Instances)
-	other, second := serve(computetest.FakeInferenceProviderTee, "ptest", teeWorldSecondId, []*computetest.FakeTeeInstanceArgs{{}, {}})
+	first, chutes := serve(computetest.FakeInferenceProviderChutes, "chutes", teeWorldModelId, settings.Instances, cache)
+	other, second := serve(computetest.FakeInferenceProviderTee, "ptest", teeWorldSecondId, []*computetest.FakeTeeInstanceArgs{{}, {}}, nil)
+	world.cache = cache
 	world.chutes, world.second = chutes, second
 	if world.authority, err = computetest.NewFakeTeeAuthority(&computetest.FakeTeeAuthorityArgs{
 		Service: chutes, AccountId: teeWorldAccountId, UnitId: teeWorldUnitId,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	options := settings.Direct
-	options.Extension = &directComputeExtension{
-		settings: world.configureBroker,
-		policy: func(policy *sidecar.ComputePolicy) {
-			world.evidence.ApplyPolicy(policy)
-			world.evidence.ApplyGpuPolicy(policy)
-			chutes.ApplyPolicy(policy)
-			second.ApplyPolicy(policy)
-		},
-		models: func(ctx context.Context, direct *directComputeWorld) []*protocol.InferCatalogModel {
-			// the direct provider's hosts are known only now, before the first broker that reaches providers starts
-			servers := []computetest.FakeHostServer{world.evidence, direct.provider, first, other}
-			for _, seller := range direct.sellers {
-				servers = append(servers, seller.provider)
-			}
-			world.net = computetest.NewFakeEvidenceNet(servers...)
-			return world.openProvider(ctx, direct)
-		},
-		deps: world.addBrokerDeps,
-		caller: func(args *sidecar.EnrolledDirectInferTestArgs) {
-			args.BrokerHttp = world.front.HttpClient()
-			args.Tee = &sidecar.EnrolledTeeInferTestArgs{EvidenceRoots: world.net.RootCAs(), Settings: world.evidence.AttestSettings()}
-		},
+	extension := &directComputeExtension{}
+	if settings.Direct != nil {
+		*extension = *settings.Direct
 	}
-	world.directComputeWorld = newDirectComputeWorldWithOptions(t, ctx, ledger, clock, &options)
+	extension.settings = teeWorldInTurn(world.configureBroker, extension.settings)
+	extension.policy = teeWorldInTurn(func(policy *sidecar.ComputePolicy) {
+		world.evidence.ApplyPolicy(policy)
+		world.evidence.ApplyGpuPolicy(policy)
+		chutes.ApplyPolicy(policy)
+		second.ApplyPolicy(policy)
+		if settings.PolicyModel != nil {
+			settings.PolicyModel(policy.Provider(chutes.Slug()).Models[0])
+		}
+	}, extension.policy)
+	extension.models = func(ctx context.Context, direct *directComputeWorld) []*protocol.InferCatalogModel {
+		// the direct provider's hosts are known only now, before the first broker that reaches providers starts
+		servers := []computetest.FakeHostServer{world.evidence, direct.provider, first, other}
+		for _, seller := range direct.sellers {
+			servers = append(servers, seller.provider)
+		}
+		world.net = computetest.NewFakeEvidenceNet(servers...)
+		return world.openProvider(ctx, direct)
+	}
+	extension.deps = teeWorldInTurn(world.addBrokerDeps, extension.deps)
+	extension.caller = teeWorldInTurn(func(args *sidecar.EnrolledDirectInferTestArgs) {
+		args.BrokerHttp = world.front.HttpClient()
+		args.Tee = &sidecar.EnrolledTeeInferTestArgs{EvidenceRoots: world.net.RootCAs(), Settings: world.evidence.AttestSettings()}
+		if settings.Clock != nil {
+			args.Clock, args.Tee.Clock = clock, clock
+		}
+	}, extension.caller)
+	world.directComputeWorld = newExtendedDirectComputeWorld(t, ctx, ledger, clock, extension)
 	origin, err := url.Parse(ledger.origin)
 	if err != nil {
 		t.Fatal(err)
@@ -175,6 +201,16 @@ func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedger
 	}
 	ledger.closes = append(ledger.closes, world.front.Close)
 	return world
+}
+
+// Calls first, then second where there is one.
+func teeWorldInTurn[T any](first func(T), second func(T)) func(T) {
+	return func(value T) {
+		first(value)
+		if second != nil {
+			second(value)
+		}
+	}
 }
 
 // The lb in front of the compute block, for a request that reached the front from the world's one client address.
@@ -216,25 +252,26 @@ func (self *teeComputeWorld) openProvider(ctx context.Context, direct *directCom
 		t.Fatal(err)
 	}
 	self.readAccount(ctx, direct, self.teeSettings.AccountMicroUsd)
-	models := []*protocol.InferCatalogModel{self.catalogModel(verified, self.chutes.Slug(), teeWorldModelId)}
-	if self.teeSettings.SecondListed {
-		models = append(models, self.catalogModel(verified, self.second.Slug(), teeWorldSecondId))
-	}
-	return models
-}
-
-// The catalog's row of the world's model at one of its TEE providers.
-func (self *teeComputeWorld) catalogModel(policy *sidecar.ComputePolicy, provider, modelId string) *protocol.InferCatalogModel {
-	return &protocol.InferCatalogModel{
-		Provider: provider, Model: teeWorldModelPart, ProviderModelId: modelId,
-		Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE, Label: string(policy.Provider(provider).Label), ServingCodeUnmeasured: true,
+	line := verified.Provider(self.chutes.Slug())
+	row := &protocol.InferCatalogModel{
+		Provider: self.chutes.Slug(), Model: teeWorldModelPart, ProviderModelId: teeWorldModelId,
+		Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE, Label: string(line.Label), ServingCodeUnmeasured: true,
 		Efforts: []string{"off"}, DefaultEffort: "off", Modalities: []string{"text"},
 		ContextWindow: self.teeSettings.ContextWindow, MaxOutput: self.teeSettings.MaxOutput,
 		InputNanoUsdPerMillion:       1000 * self.teeSettings.InputMicroUsdPerMillion,
 		OutputNanoUsdPerMillion:      1000 * self.teeSettings.OutputMicroUsdPerMillion,
 		CachedInputNanoUsdPerMillion: 1000 * self.teeSettings.CachedInputMicroUsdPerMillion,
-		Tools:                        self.teeSettings.Tools,
 	}
+	if self.teeSettings.CatalogModel != nil {
+		self.teeSettings.CatalogModel(row)
+	}
+	models := []*protocol.InferCatalogModel{row}
+	if self.teeSettings.SecondListed {
+		second := proto.Clone(row).(*protocol.InferCatalogModel)
+		second.Provider, second.ProviderModelId = self.second.Slug(), teeWorldSecondId
+		models = append(models, second)
+	}
+	return models
 }
 
 // Records a read of URnetwork's balance at the provider, as the hourly job does.

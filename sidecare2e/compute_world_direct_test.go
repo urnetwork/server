@@ -69,33 +69,8 @@ func (self *directFixtureClock) Advance(duration time.Duration) {
 	self.advance.Add(int64(duration))
 }
 
-// What a case changes of the fixture's provider, policy, catalog and callers. A nil field, or nil options, leaves the
-// fixture's own.
-type directComputeOptions struct {
-	// Edits the provider before it starts: its models, APIs, caches and answers.
-	Provider func(args *computetest.FakeInferenceProviderArgs)
-	// Edits every version of the policy before it is signed.
-	Policy func(policy *sidecar.ComputePolicy)
-	// Edits each direct model's catalog row before it is published.
-	Catalog func(model *protocol.InferCatalogModel)
-	// The broker's adapters in place of the registered ones.
-	Adapters func(provider *computetest.FakeInferenceProvider) (map[computeservice.ComputeProviderId]computeservice.ComputeProviderConstructor, error)
-	// Edits what each caller's path, router and settlement are built from.
-	Caller func(world *directComputeWorld, args *sidecar.EnrolledDirectInferTestArgs)
-	// The spending hotkey's balance at the provider, 0 for the fixture's own.
-	BalanceMicroUsd int64
-	// Other sellers beside engy, each a private host the policy and the catalog list too.
-	Sellers func(t testing.TB, clock *directFixtureClock, signer *directFixtureSigner) []*directFixtureSeller
-	// Rows the catalog lists beside the direct providers'.
-	Rows []*protocol.InferCatalogModel
-	// What a provider of another kind adds, as the TEE world's does.
-	Extension *directComputeExtension
-	// Edits each caller's device settings before it enrolls.
-	Device func(settings *sidecar.SidecarSettings)
-}
-
 // One seller beside engy, under a slug of its own. Its own part of the broker serves a call only for a slug the build
-// knows, with an adapter (directComputeOptions.Adapters).
+// knows, with an adapter (directComputeExtension.adapters).
 type directFixtureSeller struct {
 	id       computeservice.ComputeProviderId
 	provider *computetest.FakeInferenceProvider
@@ -111,7 +86,6 @@ func (self *directFixtureSeller) policyDirect() *sidecar.ComputePolicyDirect {
 // Private dependencies and retained stores around successive broker lifetimes.
 type directComputeWorld struct {
 	*computeLedgerWorld
-	options        *directComputeOptions
 	clock          *directFixtureClock
 	provider       *computetest.FakeInferenceProvider
 	sellers        []*directFixtureSeller
@@ -134,11 +108,23 @@ type directComputeWorld struct {
 
 // What a case adds to the direct world before its broker starts. A nil member adds nothing.
 type directComputeExtension struct {
+	// Edits the direct provider before it starts: its models, APIs, caches and answers. balanceMicroUsd is the spending
+	// hotkey's balance there, 0 for the fixture's own.
+	provider        func(*computetest.FakeInferenceProviderArgs)
+	balanceMicroUsd int64
+	// Gives other sellers beside engy, each a private host the policy and the catalog list too.
+	sellers func(*directFixtureClock, *directFixtureSigner) []*directFixtureSeller
 	// Edits the broker's settings, and the policy before it is signed.
 	settings func(*computeservice.ComputeEngineSettings)
 	policy   func(*sidecar.ComputePolicy)
+	// Edits each direct model's catalog row before it is published.
+	catalog func(*protocol.InferCatalogModel)
 	// Gives the catalog's further models. The world's stores are open, and its policy is signed.
 	models func(context.Context, *directComputeWorld) []*protocol.InferCatalogModel
+	// The broker's adapters in place of the registered ones.
+	adapters func(*computetest.FakeInferenceProvider) (map[computeservice.ComputeProviderId]computeservice.ComputeProviderConstructor, error)
+	// Edits each enrolled device's settings before it starts.
+	device func(*sidecar.SidecarSettings)
 	// Edits the dependencies of each broker run, and each caller's fixture.
 	deps   func(*computeservice.ComputeEngineDeps)
 	caller func(*sidecar.EnrolledDirectInferTestArgs)
@@ -155,26 +141,12 @@ func newDirectComputeWorld(t testing.TB, ctx context.Context, world *computeLedg
 // Installs the fixture provider and the ordinary broker on the given world's clock and stores.
 func newDirectComputeWorldWithClock(t testing.TB, ctx context.Context, world *computeLedgerWorld, clock *directFixtureClock) *directComputeWorld {
 	t.Helper()
-	return newDirectComputeWorldWithOptions(t, ctx, world, clock, nil)
+	return newExtendedDirectComputeWorld(t, ctx, world, clock, &directComputeExtension{})
 }
 
 // The same world with what extension adds.
 func newExtendedDirectComputeWorld(t testing.TB, ctx context.Context, world *computeLedgerWorld, clock *directFixtureClock, extension *directComputeExtension) *directComputeWorld {
 	t.Helper()
-	return newDirectComputeWorldWithOptions(t, ctx, world, clock, &directComputeOptions{Extension: extension})
-}
-
-// The same world with a case's changes to its provider, policy, catalog and callers.
-func newDirectComputeWorldWithOptions(t testing.TB, ctx context.Context, world *computeLedgerWorld, clock *directFixtureClock,
-	options *directComputeOptions) *directComputeWorld {
-	t.Helper()
-	if options == nil {
-		options = &directComputeOptions{}
-	}
-	if options.Extension == nil {
-		options.Extension = &directComputeExtension{}
-	}
-	extension := options.Extension
 	signer := &directFixtureSigner{key: computetest.NewFakeBtauthSigner(t.Name(), "private spending hotkey")}
 	providerArgs := &computetest.FakeInferenceProviderArgs{
 		Clock: clock, Seed: t.Name(), Senders: []*computetest.FakeBtauthSigner{signer.key},
@@ -185,8 +157,8 @@ func newDirectComputeWorldWithOptions(t testing.TB, ctx context.Context, world *
 				InputMicroUsdPerMillion: 2_000_000, OutputMicroUsdPerMillion: 2_000_000, ZeroRetention: true},
 		},
 	}
-	if options.Provider != nil {
-		options.Provider(providerArgs)
+	if extension.provider != nil {
+		extension.provider(providerArgs)
 	}
 	provider, err := computetest.NewFakeInferenceProvider(providerArgs)
 	if err != nil {
@@ -194,13 +166,13 @@ func newDirectComputeWorldWithOptions(t testing.TB, ctx context.Context, world *
 	}
 	world.closes = append(world.closes, provider.Close)
 	balance := int64(1_000_000)
-	if 0 < options.BalanceMicroUsd {
-		balance = options.BalanceMicroUsd
+	if 0 < extension.balanceMicroUsd {
+		balance = extension.balanceMicroUsd
 	}
 	provider.SetBalance(signer.key.Hotkey(), balance)
 	var sellers []*directFixtureSeller
-	if options.Sellers != nil {
-		sellers = options.Sellers(t, clock, signer)
+	if extension.sellers != nil {
+		sellers = extension.sellers(clock, signer)
 	}
 	for _, seller := range sellers {
 		world.closes = append(world.closes, seller.provider.Close)
@@ -218,9 +190,6 @@ func newDirectComputeWorldWithOptions(t testing.TB, ctx context.Context, world *
 	}
 	if extension.policy != nil {
 		extension.policy(policy)
-	}
-	if options.Policy != nil {
-		options.Policy(policy)
 	}
 	signed, err := fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy)
 	if err != nil {
@@ -255,7 +224,7 @@ func newDirectComputeWorldWithOptions(t testing.TB, ctx context.Context, world *
 		extension.settings(settings)
 	}
 	result := &directComputeWorld{
-		computeLedgerWorld: world, options: options, clock: clock, provider: provider, sellers: sellers, signer: signer, fakePolicy: fakePolicy,
+		computeLedgerWorld: world, clock: clock, provider: provider, sellers: sellers, signer: signer, fakePolicy: fakePolicy,
 		policy: signed, tickets: tickets, settings: settings, key: key, region: proxyAddr.Addr(),
 		caches: make(chan *sidecar.AclGateCache, 1), engines: make(chan *computeservice.ComputeEngine, 1),
 		serviceLog: sidecartest.NewPrivacyCapture(), extension: extension,
@@ -303,7 +272,6 @@ func (self *directComputeWorld) publishCatalog(ctx context.Context) {
 		catalogModels = append(catalogModels, models...)
 		exposures = append(exposures, costliest(seller.id, models))
 	}
-	catalogModels = append(catalogModels, self.options.Rows...)
 	if self.extension.models != nil {
 		catalogModels = append(catalogModels, self.extension.models(ctx, self)...)
 	}
@@ -347,8 +315,8 @@ func (self *directComputeWorld) catalogModels(ctx context.Context, db operator.D
 			InputNanoUsdPerMillion: price, OutputNanoUsdPerMillion: price, Modalities: []string{"text"},
 			Host: direct.ApiHost, ReceiverHotkey: direct.ReceiverHotkey, Targets: targets,
 		}
-		if self.options.Catalog != nil {
-			self.options.Catalog(catalogModel)
+		if self.extension.catalog != nil {
+			self.extension.catalog(catalogModel)
 		}
 		catalogModels = append(catalogModels, catalogModel)
 	}
@@ -412,8 +380,8 @@ func (self *directComputeWorld) runDirectCompute(ctx context.Context, listeners 
 	}
 	// The production broker asks the real ledger about the request's provider.
 	testDeps := &computeservice.ComputeEngineTestDeps{}
-	if self.options.Adapters != nil {
-		if testDeps.Adapters, err = self.options.Adapters(self.provider); err != nil {
+	if self.extension.adapters != nil {
+		if testDeps.Adapters, err = self.extension.adapters(self.provider); err != nil {
 			return err
 		}
 	}
@@ -555,8 +523,8 @@ func (self *directComputeWorld) configureDirectDevice(name string, settings *sid
 	settings.Infer.ComputeServiceRetryCount = 1
 	settings.Infer.ComputeServiceRetryAfterMaxDuration = time.Millisecond
 	settings.Attest.FetchBaseUrls = nil
-	if self.options.Device != nil {
-		self.options.Device(settings)
+	if self.extension != nil && self.extension.device != nil {
+		self.extension.device(settings)
 	}
 }
 
@@ -587,9 +555,6 @@ func (self *directComputeWorld) attachDirectCaller(ctx context.Context, device *
 		Device: device.Sidecar(), Policy: policy.Gate, PolicyStore: policy.Store, BrokerHttp: self.apiClient(),
 		Egress: session, ProviderRoots: roots, Settlement: keeps, Reporter: keeps,
 		Marks: directFixtureMarks{device: device.Sidecar()},
-	}
-	if self.options.Caller != nil {
-		self.options.Caller(self, args)
 	}
 	if self.extension.caller != nil {
 		self.extension.caller(args)

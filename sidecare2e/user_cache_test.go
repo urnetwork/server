@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_testhooks && !windows
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // Cache behavior through the native encoder and dispatch path, backed
 // by the hosted suite's in-process provider cache and controllable clock.
@@ -62,9 +62,41 @@ func TestE2eUserCache9(t *testing.T) {
 	}
 }
 
+// Dana starts Claude Code with ur claude and works for eight turns on a provider that takes its markers and on one that
+// takes explicit breakpoints. Each receives her harness's own head after the salt's line, the same bytes every turn,
+// with the markers where Claude Code put them; and the record on her other device holds each request without them.
+func TestE2eUserCache11(t *testing.T) {
+	runUserCache11(t)
+}
+
+// Dana works ten turns on a model that prices a cache write for five minutes and for an hour, and reads what she was
+// charged: each charge, the month's statement and her spend count the writes by lifetime, on a line of their own.
+func TestE2eUserCache12(t *testing.T) {
+	runUserCache12(t)
+}
+
+// Dana's agent takes three attempts at a task over a long head, and another of hers asks two children over a short one.
+// The first of each set warms a head worth it and the rest read it from the same instance, or go at the bound where the
+// instance stays silent.
+func TestE2eUserCache13(t *testing.T) {
+	runUserCache13(t)
+}
+
+// Dana's daily digest runs on three days, its template updated before the last. Two days send one head, the date and the
+// day's inputs after it, and the update changes it from the program's fixed text on.
+func TestE2eUserCache14(t *testing.T) {
+	runUserCache14(t)
+}
+
+// Dana's agents pause for her, for a build and for her approval on a model whose heads last five minutes, or an hour at a
+// higher price. A pause buys the hour or renewals only where they cost less than the rewrite they save.
+func TestE2eUserCache15(t *testing.T) {
+	runUserCache15(t)
+}
+
 // Release two followers on the first actual delta, bounded by the lower
 // of measured p95 and 30 seconds. The cache measures the wire requests.
-func TestE2eUserCache13(t *testing.T) {
+func TestCacheFanOutBound(t *testing.T) {
 	for _, scenario := range []struct {
 		tokens  int
 		p95     time.Duration
@@ -170,7 +202,7 @@ func TestE2eUserCache13(t *testing.T) {
 
 // Check the stable program instruction and the changing input on actual
 // request bytes, including an update at the start of the third day.
-func TestE2eUserCache14(t *testing.T) {
+func TestCacheProgramHeadAcrossDays(t *testing.T) {
 	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
 	fixture, err := sidecar.NewInferCacheTestFixture(clock)
 	if err != nil {
@@ -200,7 +232,7 @@ func TestE2eUserCache14(t *testing.T) {
 
 // The provider evicts a head at the precise expiry. A timer that fires
 // only then pays a rewrite instead of a read and fails these assertions.
-func TestE2eUserCache15(t *testing.T) {
+func TestCacheRenewalsBeforeExpiry(t *testing.T) {
 	for _, scenario := range []struct {
 		wait  time.Duration
 		pings int

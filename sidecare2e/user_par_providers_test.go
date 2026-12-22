@@ -82,26 +82,26 @@ func newParSeller(t testing.TB, clock *directFixtureClock, signer *directFixture
 }
 
 // The direct world's changes: the sellers, the policy's figures and texts, and the laptop's clock.
-func parSellerOptions(clock *parClock) *directComputeOptions {
-	return &directComputeOptions{
-		BalanceMicroUsd: parSellerBalance,
-		Provider: func(args *computetest.FakeInferenceProviderArgs) {
+func parSellerExtension(t testing.TB, clock *parClock) *directComputeExtension {
+	return &directComputeExtension{
+		balanceMicroUsd: parSellerBalance,
+		provider: func(args *computetest.FakeInferenceProviderArgs) {
 			args.Models = append(parSellerModels(), &computetest.FakeInferenceModel{ModelId: directFixtureOther, ContextWindow: parSellerWindow,
 				MaxOutput: parSellerOutput, InputMicroUsdPerMillion: 2_000_000, OutputMicroUsdPerMillion: 2_000_000, ZeroRetention: true})
 		},
-		Sellers: func(t testing.TB, clock *directFixtureClock, signer *directFixtureSigner) []*directFixtureSeller {
+		sellers: func(clock *directFixtureClock, signer *directFixtureSigner) []*directFixtureSeller {
 			return []*directFixtureSeller{
 				newParSeller(t, clock, signer, computeservice.ComputeProviderIdSaygm), newParSeller(t, clock, signer, parThirdSeller),
 			}
 		},
-		Adapters: func(*computetest.FakeInferenceProvider) (map[computeservice.ComputeProviderId]computeservice.ComputeProviderConstructor, error) {
+		adapters: func(*computetest.FakeInferenceProvider) (map[computeservice.ComputeProviderId]computeservice.ComputeProviderConstructor, error) {
 			saygm, err := computeservice.ComputeReceiptProviderForTest(computeservice.ComputeProviderIdSaygm)
 			if err != nil {
 				return nil, err
 			}
 			return map[computeservice.ComputeProviderId]computeservice.ComputeProviderConstructor{computeservice.ComputeProviderIdSaygm: saygm}, nil
 		},
-		Policy: func(policy *sidecar.ComputePolicy) {
+		policy: func(policy *sidecar.ComputePolicy) {
 			for _, direct := range policy.Direct.Providers {
 				for _, model := range direct.Models {
 					model.HarnessSettings = &sidecar.HarnessModelSettings{MeasuredOn: "2026-12-01", FirstTokenP95: sidecar.InferEffortTimings{
@@ -112,22 +112,22 @@ func parSellerOptions(clock *parClock) *directComputeOptions {
 			third.Id = "inference:" + parThirdSeller
 			policy.Disclosures = append(policy.Disclosures, &third)
 		},
-		Catalog: func(model *protocol.InferCatalogModel) {
+		catalog: func(model *protocol.InferCatalogModel) {
 			model.ContextWindow, model.MaxOutput, model.Tools = parSellerWindow, parSellerOutput, true
 		},
-		Caller: func(world *directComputeWorld, args *sidecar.EnrolledDirectInferTestArgs) {
+		caller: func(args *sidecar.EnrolledDirectInferTestArgs) {
 			args.Halves = map[string]sidecar.InferProviderHalf{}
-			for _, seller := range world.sellers {
-				half, err := sidecar.NewInferReceiptHalfForTest(string(seller.id), nil)
+			for _, seller := range []string{string(computeservice.ComputeProviderIdSaygm), parThirdSeller} {
+				half, err := sidecar.NewInferReceiptHalfForTest(seller, nil)
 				if err != nil {
-					world.t.Fatal(err)
+					t.Fatal(err)
 				}
-				args.Halves[string(seller.id)] = half
+				args.Halves[seller] = half
 			}
 			// each call settles as the release settles it, through the broker's own route
 			args.Settlement, args.SettleAtBroker = nil, true
 		},
-		Device: func(core *sidecar.SidecarSettings) {
+		device: func(core *sidecar.SidecarSettings) {
 			core.UserRoot = userStoreLabelRoot
 			core.Clock = clock
 		},
@@ -187,20 +187,22 @@ func withParRemote(t *testing.T, timeout time.Duration, open func(ctx context.Co
 func withParSellers(t *testing.T, timeout time.Duration, run func(t testing.TB, ctx context.Context, sellers *parSellers)) {
 	t.Helper()
 	withParRemote(t, timeout, func(ctx context.Context, ledger *computeLedgerWorld, clock *parClock) *parRemote {
-		options := parSellerOptions(clock)
+		extension := parSellerExtension(ledger.t, clock)
 		// the same model is listed in a TEE too, under another label, and no case here may call it
-		sellers := options.Policy
-		options.Policy = func(policy *sidecar.ComputePolicy) {
+		sellers := extension.policy
+		extension.policy = func(policy *sidecar.ComputePolicy) {
 			sellers(policy)
 			policy.Provider("chutes").Models = []*sidecar.ComputePolicyModel{{Model: directFixtureModelPart, ProviderModelId: parTeeModelId}}
 		}
-		options.Rows = []*protocol.InferCatalogModel{{
-			Provider: "chutes", Model: directFixtureModelPart, ProviderModelId: parTeeModelId,
-			Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE, Label: string(sidecar.ComputeLabelAp),
-			Efforts: []string{"off"}, DefaultEffort: "off", ContextWindow: parSellerWindow, MaxOutput: parSellerOutput,
-			InputNanoUsdPerMillion: 1_000_000_000, OutputNanoUsdPerMillion: 1_000_000_000, Modalities: []string{"text"}, Tools: true,
-		}}
-		compute := newDirectComputeWorldWithOptions(ledger.t, ctx, ledger, &directFixtureClock{}, options)
+		extension.models = func(context.Context, *directComputeWorld) []*protocol.InferCatalogModel {
+			return []*protocol.InferCatalogModel{{
+				Provider: "chutes", Model: directFixtureModelPart, ProviderModelId: parTeeModelId,
+				Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE, Label: string(sidecar.ComputeLabelAp),
+				Efforts: []string{"off"}, DefaultEffort: "off", ContextWindow: parSellerWindow, MaxOutput: parSellerOutput,
+				InputNanoUsdPerMillion: 1_000_000_000, OutputNanoUsdPerMillion: 1_000_000_000, Modalities: []string{"text"}, Tools: true,
+			}}
+		}
+		compute := newExtendedDirectComputeWorld(ledger.t, ctx, ledger, &directFixtureClock{}, extension)
 		return &parRemote{compute: compute, caller: compute.addCallersWithFunding(ctx, "dana-sellers", 1, parSellerFunding)[0]}
 	}, func(t testing.TB, ctx context.Context, remote *parRemote) { run(t, ctx, remote.sellers()) })
 }
