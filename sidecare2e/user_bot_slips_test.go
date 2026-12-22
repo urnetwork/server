@@ -789,8 +789,10 @@ func testUserBot9EnclaveLog(ctx context.Context, t testing.TB, desk *userParDesk
 
 // Sam's agent on a cheap model in a strong harness: its bad calls, its loop and its long results.
 func TestE2eUserBot9(t *testing.T) {
-	const name = "slips"
-	args := &userParDeskArgs{Who: "sam", Build: newUserParContainer(t), Models: []*sidecar.InferManifestModel{userBot9Model(name, sidecar.HarnessStrengthStrong)}}
+	// the enclave reads the log under its model's whole window, so no summary is begun beside it
+	const name, wide = "slips", "roomy"
+	args := &userParDeskArgs{Who: "sam", Build: newUserParContainer(t), Models: []*sidecar.InferManifestModel{
+		userBot9Model(name, sidecar.HarnessStrengthStrong), userParDeskModel(wide, sidecar.HarnessStrengthStrong)}}
 	withUserParDesk(t, "BOT-9", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		serveUserBotShow(t, desk.laptop)
 		model := userParDeskModelName(name)
@@ -812,7 +814,7 @@ func TestE2eUserBot9(t *testing.T) {
 		agent = desk.laptop.open(ctx, t, "sam-log", model)
 		desk.laptop.clone(ctx, t, repo.id, filepath.Join(agent.workspace, "clone"))
 		testUserBot9LongRun(ctx, t, agent, repo)
-		testUserBot9EnclaveLog(ctx, t, desk, repo, model)
+		testUserBot9EnclaveLog(ctx, t, desk, repo, userParDeskModelName(wide))
 	})
 }
 
@@ -829,7 +831,7 @@ func TestE2eUserBot9CutAnswers(t *testing.T) {
 
 		const split = "Shorten or split the tool call and try again."
 		first, second := desk.canary("the first half of the parser's story")+"\n", desk.canary("the second half of the parser's story")+"\n"
-		const prompt, answer = "Write the parser's story in story.md and more.md.", "The story is in two files."
+		const prompt, answer = "Write the parser's story in two parts.", "Both parts are written."
 		// the plan names both files, so neither write is outside its first pass
 		plan := agent.prompted(prompt, userBot9Call(t, "plan-story", sidecar.AgentToolWorkPlan, map[string]any{
 			"goal": "The parser's story", "done": "Both files hold their half", "first_pass": []string{"write"}, "deadline": "in an hour",

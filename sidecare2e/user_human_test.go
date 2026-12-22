@@ -505,6 +505,8 @@ func TestE2eUserHuman4Service(t *testing.T) {
 			}
 		}
 		typed := sdk.SidecarHumanInputField{Label: "registry", Kind: "password", CanUseForRun: true, CanSave: true}
+		// the name stays the registry's: a value asked afresh at another destination may be kept for the run alone
+		afresh := sdk.SidecarHumanInputField{Label: "registry", Kind: "password", CanUseForRun: true}
 		once := sdk.SidecarHumanInputField{Label: "Code", Kind: "code"}
 		confirm := sdk.SidecarHumanInputField{Label: "registry", Saved: true}
 
@@ -532,7 +534,7 @@ func TestE2eUserHuman4Service(t *testing.T) {
 		run("third", []*userHumanStep{
 			{host: userHumanRegistryHost, standIn: saved, value: password, answer: answer(userHumanRegistryHost, "", userHumanUse{}, confirm, "")},
 			{host: userHumanRegistryHost, standIn: saved, value: password},
-			{host: userHumanOtherHost, standIn: saved, value: other, answer: answer(userHumanOtherHost, other, userHumanUse{}, typed,
+			{host: userHumanOtherHost, standIn: saved, value: other, answer: answer(userHumanOtherHost, other, userHumanUse{}, afresh,
 				"Your saved registry is for https://"+userHumanRegistryHost+":443 and is not used here.")},
 		})
 		kept = dana.savedSecrets(t)
@@ -1343,12 +1345,16 @@ func TestE2eUserHuman10Service(t *testing.T) {
 		}
 		agent.awaitCalls(ctx, t, 2)
 		early := dialog.await(ctx, t)
+		// the agent's next call follows Dana's answer at once and needs the store, so she answers once it is back
 		stock.outage(ctx, t, dana, func() {
-			dialog.cancel(t, early)
-			if outcome := agent.awaitResumed(ctx, t, "early"); outcome != sidecar.HarnessParkedDenied {
-				t.Fatalf("the declined push ended %q", outcome)
+			if still := dialog.await(ctx, t); still.Version != early.Version || len(agent.parked(t, "early")) != 1 || dana.registry.total() != 0 {
+				t.Fatalf("the waiting dialog moved without Dana: %+v", still)
 			}
 		})
+		dialog.cancel(t, early)
+		if outcome := agent.awaitResumed(ctx, t, "early"); outcome != sidecar.HarnessParkedDenied {
+			t.Fatalf("the declined push ended %q", outcome)
+		}
 		shown := dialog.await(ctx, t)
 		labels := []string{}
 		for index := range shown.Fields.Len() {

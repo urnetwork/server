@@ -32,7 +32,9 @@ const (
 	// million are one call's reservation.
 	userPay4AgentModel   = "engy-" + directFixtureOther + "-off"
 	userPay4AgentReserve = (65_536 + 4_096) * 2_000
-	userPay4Day          = computemodel.ComputeBudgetPeriodDay
+	// What the broker charges directFixtureTurn's 70 input and 20 output tokens at that price.
+	userPay4AgentCharge = (70 + 20) * 2_000
+	userPay4Day         = computemodel.ComputeBudgetPeriodDay
 )
 
 // Dana's laptop and phone over the private direct provider, and the phone's side of an approval.
@@ -692,7 +694,8 @@ func TestE2eUserPay4Bot(t *testing.T) {
 			t.Fatal(err)
 		}
 		harness.SetHost(userBotFileWorkspace(t.TempDir()))
-		const runCap = userPay4AgentReserve + userPay4AgentReserve/2
+		// Room for one call's worst case, and not for a second once the first is charged.
+		const runCap = userPay4AgentReserve + userPay4AgentCharge/2
 		lead, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
 			Name: "dana-lead", Model: computetest.ScriptedModelDefaultName,
 			Tools: []string{sidecar.HarnessToolComputeBalance, sidecar.HarnessToolComputeBudgetRaise, sidecar.AgentToolWorkPlan,
@@ -758,7 +761,8 @@ func TestE2eUserPay4Bot(t *testing.T) {
 		// A child on the paid model spends the lead's run. A launched child is unattended, so Dana turns its review off.
 		turnOffUserBotReview(ctx, t, core)
 		settlement := devices.laptop.settleOnDevice(t, ctx, devices.directComputeWorld)
-		counted := userPay4AgentTurn("Nine boxes.")
+		counted := directFixtureTurn()
+		counted.Deltas = []string{"Nine boxes."}
 		counted.Stall = computetest.NewScriptedStall(1)
 		devices.provider.Script(counted)
 		launch := func(name, budget string) string {
@@ -798,10 +802,11 @@ func TestE2eUserPay4Bot(t *testing.T) {
 			t.Fatalf("the child spent past its parent's run:\n%s", text)
 		}
 		if _, stop, message := awaitUserPay4End(t, ctx, events); stop != sidecar.HarnessStopError ||
-			!strings.Contains(message, string(sidecar.InferErrorInsufficientQuota)) || !strings.Contains(message, "run") {
+			!strings.Contains(message, string(sidecar.InferErrorInsufficientQuota)) || !strings.Contains(message, "the run's budget has") {
 			t.Fatalf("the child stopped with %s and %q, not its parent's run budget", stop, message)
 		}
-		if text := bot.askPlanned(ctx, "Hire another.", "launch-over", sidecar.HarnessToolAgentLaunch, launch("dana-second", `,"budget":{"run":0.2}`)); !strings.Contains(text, sidecar.HarnessLaunchBudgetLimit) {
+		// $0.139264 is within the Bot's own cap, and more than its first child left of it.
+		if text := bot.askPlanned(ctx, "Hire another.", "launch-over", sidecar.HarnessToolAgentLaunch, launch("dana-second", `,"budget":{"run":0.139264}`)); !strings.Contains(text, sidecar.HarnessLaunchBudgetLimit) {
 			t.Fatalf("a second child took more than its parent has left:\n%s", text)
 		}
 		if calls := len(devices.provider.Calls()); calls != 1 || model.Remaining() != 0 {
@@ -809,7 +814,7 @@ func TestE2eUserPay4Bot(t *testing.T) {
 		}
 		requireComputeBudgetRaiseCount(ctx, t, devices.env, devices.networkId, 1)
 		balance, err := devices.client(devices.laptop.device).Balance(ctx)
-		if err != nil || balance.HeldNanoUsd != 0 || balance.BalanceNanoUsd != 200*computeLedgerCredit-userPay4AgentReserve {
+		if err != nil || balance.HeldNanoUsd != 0 || balance.BalanceNanoUsd != 200*computeLedgerCredit-userPay4AgentCharge {
 			t.Fatalf("the balance after the child's one call: %+v, %v", balance, err)
 		}
 		checkUserPayPrivacy(t, devices.World, devices.serviceLog, "How much may you spend?", "Finish the inventory", "Hire a counter.",

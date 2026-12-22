@@ -186,7 +186,7 @@ func (self *userImportMeter) requireBills(ctx context.Context, t testing.TB, bil
 				}
 				if shown++; line.Kind != sidecar.ComputeChargeKindEnclaveRun || row.Name == nil || row.Name.Text != bill.name || row.Row.Total == nil ||
 					row.Row.Total.AmountNanoUsd != amount || row.Row.Total.Count != bill.seconds {
-					t.Fatalf("the app's %s line of %s is %+v, want %d in %d charges", line.Kind, bill.name, row.Row.Total, amount, bill.seconds)
+					t.Fatalf("the app's %s line of %s is %+v named %+v, want %d in %d charges", line.Kind, bill.name, row.Row.Total, row.Name, amount, bill.seconds)
 				}
 			}
 		}
@@ -197,8 +197,11 @@ func (self *userImportMeter) requireBills(ctx context.Context, t testing.TB, bil
 			t.Fatalf("ur compute spend --by=enclave prints no %q:\n%s", want, printed)
 		}
 	}
-	if view.AllTotal == nil || view.AllTotal.AmountNanoUsd != total || billed != total || cost*12 != billed*10 {
-		t.Fatalf("the view's total is %+v, and the ledger's %d for what cost %d; the enclaves' time is %d", view.AllTotal, billed, cost, total)
+	// each charge's cost is rounded up by itself
+	providerHour, secondsPerHour := world.enclaves.cathedral.Templates[0].HourNanoUsd, int64(time.Hour/time.Second)
+	wantCost := total / second * ((providerHour + secondsPerHour - 1) / secondsPerHour)
+	if view.AllTotal == nil || view.AllTotal.AmountNanoUsd != total || billed != total || cost != wantCost {
+		t.Fatalf("the view's total is %+v, and the ledger's %d for what cost %d, want %d; the enclaves' time is %d", view.AllTotal, billed, cost, wantCost, total)
 	}
 }
 
