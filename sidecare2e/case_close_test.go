@@ -643,10 +643,8 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 		}
 	}
 	// the key a sign-in used, in the answer api keeps for a retry: readKeptAuthKeys holds it to one that admits nobody
-	for _, kind := range []string{"auth_key", "enclave_auth_key"} {
-		if err := capture.ExpectCredential(kind, sidecartest.PrivacyClassPostgres, "postgres admin_token_use"); err != nil {
-			t.Fatal(err)
-		}
+	if err := expectCaseAuthKeys(capture); err != nil {
+		t.Fatal(err)
 	}
 	storesReport, err := sidecart3.CaptureStores(world.T3().Net(), nil)
 	if err != nil {
