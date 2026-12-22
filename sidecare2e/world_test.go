@@ -234,6 +234,9 @@ type WorldSettings struct {
 	// production's block does (server.SidecarIdentityClientsResolver), so a hint by sidecar id reaches its sidecar's
 	// client: true. false gives the block no resolver, so it loses every hint by sidecar id.
 	GkmHintResolver bool
+	// Records what evs's block tells its operator: each request's transfer, each usage batch and each over-limit list it
+	// reads (sidecart3.NewEvsUsageRecorder), and fails those calls where a test arms it. nil: nothing recorded.
+	EvsUsage *sidecart3.EvsUsageRecorder
 	// An opt-in bounded mxedge receiver wake hold with its native identity resolver.
 	MailWakeHold time.Duration
 	// Supplies the router's own dialer for a startup Find while the receiver is absent.
