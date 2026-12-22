@@ -281,7 +281,7 @@ func TestE2eUserDue13(t *testing.T) {
 	// 31 agents open in one step, each with writes of its own to her network's record
 	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, partServed, extraServed}, Configure: meter.install, StepWait: 2 * time.Minute}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		desk.knows(ctx, t, partModel, extraModel)
-		heard := desk.hearAll(t)
+		greeted, heard := len(desk.calls(extraModel)), desk.hearAll(t)
 		leadId, lead := desk.agent(t, due13Lead, leadModel)
 		desk.due13Tree(t, "survey", 16)
 		desk.due13Tree(t, "archive", 64)
@@ -358,8 +358,8 @@ func TestE2eUserDue13(t *testing.T) {
 			turn.stall.Release()
 		}
 		desk.awaitCalls(ctx, t, heard, parts, partTurns, due13PartCount)
-		if waiting := desk.waitingOn("extra-", "K-33"); len(waiting) != due13ExtraCount || len(desk.calls(extraModel)) != 0 {
-			t.Fatalf("with every part at work, %d extras wait and %d have asked their model", len(waiting), len(desk.calls(extraModel)))
+		if waiting := desk.waitingOn("extra-", "K-33"); len(waiting) != due13ExtraCount || len(desk.calls(extraModel)) != greeted {
+			t.Fatalf("with every part at work, %d extras wait and %d have asked their model", len(waiting), len(desk.calls(extraModel))-greeted)
 		}
 		// no part waits any more, so the extras start as places come free
 		again := role.turn(t, "", dueCall(t, "wait-extras", "agent_wait", map[string]any{"agents": extraNames, "mode": "any"}))

@@ -193,7 +193,7 @@ func (self *due21Case) wait(t testing.TB, turns ...*dueCapacityTurn) *dueCapacit
 				var view struct {
 					Job string `json:"job"`
 				}
-				if err := json.Unmarshal([]byte(message.Text()), &view); err != nil || view.Job == "" {
+				if err := dueToolAnswer(message.Text(), &view); err != nil || view.Job == "" {
 					t.Fatalf("the command %s answered %s, %v", message.ToolCallId, message.Text(), err)
 				}
 				ids = append(ids, view.Job)
@@ -299,6 +299,7 @@ func TestE2eUserDue21(t *testing.T) {
 		// the other two, so its Harness counts all three.
 		app := newDueHostView(t, "laptop", laptop.openDesk(ctx, t, "due21-laptop").app)
 		app.registerKey(t)
+		app.skipReview(t)
 		app.manage(t, build1)
 		desk := build1.openDesk(ctx, t, "due21")
 		seat := newDueHostView(t, "build1", desk.app)

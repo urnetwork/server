@@ -388,7 +388,10 @@ func (self *tierMonthHost) startNext(ctx context.Context, target sidecar.Enclave
 	if err != nil {
 		return err
 	}
+	// Nobody signs a keeper's start, and the broker refuses one that carries an
+	// approval, so it says nothing of the month: the person's choice stands.
 	request.Kept = true
+	request.Authorization, request.ApprovedAction, request.ReserveMonth = nil, nil, nil
 	if _, err := self.rooms.rooms.Start(ctx, request); err != nil {
 		return err
 	}

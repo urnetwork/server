@@ -263,6 +263,7 @@ func TestE2eUserPar6(t *testing.T) {
 
 // PAR-6 on remote models: children launched together spread over their model's machines and the alternate Dana named.
 func TestE2eUserPar6Spread(t *testing.T) {
+	reportUserCase(t, "PAR-6", "default")
 	withParInstances(t, 5*time.Minute, func(t testing.TB, ctx context.Context, instances *parInstances) {
 		parChildrenSpread(ctx, t, instances)
 		instances.checkServices(t)
@@ -339,6 +340,7 @@ func TestE2eUserPar9(t *testing.T) {
 
 // PAR-9 on a model with several machines: a refused call moves to another of them before any alternate.
 func TestE2eUserPar9Instance(t *testing.T) {
+	reportUserCase(t, "PAR-9", "default")
 	withParInstances(t, 5*time.Minute, func(t testing.TB, ctx context.Context, instances *parInstances) {
 		parInstanceFirst(ctx, t, instances)
 		instances.checkServices(t)
@@ -347,6 +349,7 @@ func TestE2eUserPar9Instance(t *testing.T) {
 
 // PAR-9 on a subscription, whose models have one provider and take no alternate.
 func TestE2eUserPar9Plan(t *testing.T) {
+	reportUserCase(t, "PAR-9", "default")
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
 	withParSubscriptions(t, func(ctx context.Context, plans *userPlanWorld) { parPlanAlone(ctx, plans, executable) })

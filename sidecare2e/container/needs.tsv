@@ -106,3 +106,13 @@ TestE2eReleaseKitReplaysExpiresAndSendsWithoutEnd	release-ur	store5
 TestE2eReleaseKitServesARegistryToNpm	release-ur	store5
 TestE2eReleaseKitFindsAHomesHarnesses	release-ur	store5
 TestE2eReleaseKitUninstallsWhatItInstalled	release-ur	store5
+TestE2eUserDec2OnlyCopy	host-table	store5
+TestE2eUserPar15StoreAway	host-table	store5
+TestE2eUserUpd5	host-table	store5
+TestE2eUserUpd6	host-table	store5
+TestE2eUserUpd7	host-table	store5
+TestE2eUserUpd8	host-table	store5
+TestE2eUserUpd5	release-ur	store5
+TestE2eUserUpd6	release-ur	store5
+TestE2eUserUpd7	release-ur	store5
+TestE2eUserUpd8	release-ur	store5

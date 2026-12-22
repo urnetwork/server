@@ -926,7 +926,7 @@ func TestE2eUserGate4(t *testing.T) {
 			t.Fatalf("the pasted token's third call was refused as %+v", refusal)
 		}
 		sent(3)
-		confirmUserGatePlan(t, desk, "off", "Turn off codex access to your chatgpt plan on this device?", "")
+		confirmUserGatePlan(t, desk, sidecar.PlanIdChatGpt, "off", "Turn off codex access to your chatgpt plan on this device?", "")
 		if !one.pending() || !two.pending() {
 			t.Fatal("turning the plan off ended a call under way")
 		}
@@ -938,7 +938,7 @@ func TestE2eUserGate4(t *testing.T) {
 		sent(3)
 
 		// on again in the terminal, which shows the whole warning before it asks
-		confirmUserGatePlan(t, desk, "on", "Turn on access on this device?", userGatePlanWarning)
+		confirmUserGatePlan(t, desk, sidecar.PlanIdChatGpt, "on", "Turn on access on this device?", userGatePlanWarning)
 		script(answer(nil))
 		answered(sendUserGatePasted(t, ctx, desk, token, ask("The pasted token alone.")))
 		sent(4)
