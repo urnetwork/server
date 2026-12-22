@@ -222,6 +222,17 @@ user stack island sidecare2e TestE2eUserHome1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome1EachDeviceItsOwnIsland tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome2 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome2NothingAdmitted tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome1BrowserIsland tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome2PhoneOpensService tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome2PhoneTalksToAgent tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome2BrowserIsNotOffered tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome3 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome3OlderHead tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome3StoreFull tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome3TwoClaimants tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome3MovesOver tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome4 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserHome4 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserModel3
 user stack default sidecare2e TestE2eUserModel3Browser
 user stack default sidecare2e TestE2eUserModel3Overruns

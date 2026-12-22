@@ -149,3 +149,9 @@ TestE2eUserHome1	host-table	store5
 TestE2eUserHome1EachDeviceItsOwnIsland	host-table	store5
 TestE2eUserHome2	host-table	store5
 TestE2eUserHome2NothingAdmitted	host-table	store5
+TestE2eUserHome3	host-table	store5
+TestE2eUserHome3OlderHead	host-table	store5
+TestE2eUserHome3StoreFull	host-table	store5
+TestE2eUserHome3TwoClaimants	host-table	store5
+TestE2eUserHome3MovesOver	host-table	store5
+TestE2eUserHome4	host-table	store5
