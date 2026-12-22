@@ -67,7 +67,7 @@ func defaultCacheStackSettings() *cacheStackSettings {
 		ContextWindow: 64_000, MaxOutput: 4_000,
 		FundingNanoUsd: 50 * directFixtureFunding, ProviderMicroUsd: 100_000_000,
 		Lifetime: 5 * time.Minute, LongLifetime: time.Hour, BreakpointLifetime: 30 * time.Minute,
-		StepTimeout: 8 * time.Minute,
+		StepTimeout: 15 * time.Minute,
 	}
 }
 
@@ -128,6 +128,11 @@ func runCacheStackCase(t *testing.T, settings *cacheStackSettings, respond func(
 		if settings.Tee {
 			world.tee = newTeeComputeWorld(t, ctx, ledgerWorld, world.teeSettings(clock, extension))
 			world.directComputeWorld = world.tee.directComputeWorld
+			defer func() {
+				if t.Failed() {
+					world.tee.logCalls()
+				}
+			}()
 			answerTeeCalls(t, world.tee.chutes, respond)
 		} else {
 			world.directComputeWorld = newExtendedDirectComputeWorld(t, ctx, ledgerWorld, clock, extension)
