@@ -63,11 +63,6 @@ func runUserCache12(t *testing.T) {
 		dana := callers[0]
 		running := dana.device.Sidecar()
 		cli := newUserGatewayCli(t, ctx, executable, running, dana.Router)
-		for _, method := range sidecar.DaemonComputeMethods(nil) {
-			if err := cli.daemon.RegisterMethod(method); err != nil {
-				t.Fatal(err)
-			}
-		}
 		for _, tier := range [][2]string{{sidecar.HarnessModelsTierOpus, cacheStackMarkedModel}, {sidecar.HarnessModelsTierSonnet, cacheStackMarkedModel},
 			{sidecar.HarnessModelsTierHaiku, teeWorldModel}} {
 			cli.confirm(t, ctx, "set the models key?", "models", "set", "--harness=claude", "--tier="+tier[0], tier[1])
@@ -110,7 +105,7 @@ func runUserCache12(t *testing.T) {
 			t.Fatalf("the balance is %+v, %v, want the funding less %d", balance, err, charged.amount)
 		}
 		checkCache12Rollups(t, ctx, world, networkId, charged)
-		checkCache12Views(t, ctx, cli, calls[0].Started.UTC().Format("2006-01"), runs, charged)
+		checkCache12Views(t, ctx, cli, running, calls[0].Started.UTC().Format("2006-01"), runs, charged)
 		world.checkDirectLog(map[string]string{"the system text": "Read each of the rehearsal's notes in order", "a tool's result": "The second arrangement held"})
 		stock.completed = true
 	})
@@ -269,9 +264,9 @@ func checkCache12Rollups(t testing.TB, ctx context.Context, world *cacheStackWor
 }
 
 // The month's statement and the spend by model, as the app reads them through the sdk and as ur prints them.
-func checkCache12Views(t testing.TB, ctx context.Context, cli *userGatewayCli, month string, runs []*cache12Sum, want *cache12Sum) {
+func checkCache12Views(t testing.TB, ctx context.Context, cli *userGatewayCli, running *sidecar.Sidecar, month string, runs []*cache12Sum, want *cache12Sum) {
 	t.Helper()
-	app := openCacheStackApp(t, ctx, cli)
+	app := openCacheStackApp(t, ctx, cli, running)
 	statement := &sidecar.ComputeStatementView{}
 	encoded, err := app.Compute().Statement(fmt.Sprintf(`{"month":%q}`, month))
 	if err != nil || json.Unmarshal([]byte(encoded), statement) != nil || statement.Month != month {

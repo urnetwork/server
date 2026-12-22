@@ -3,6 +3,7 @@
 package sidecare2e
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -16,8 +17,27 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// policy signed by fake's signer and verified as a host verifies its newest one at now.
+func computeTierVerifiedPolicy(t testing.TB, fake *computetest.FakeComputePolicy, policy *sidecar.ComputePolicy, now time.Time) *sidecar.ComputePolicy {
+	t.Helper()
+	signed, err := fake.Sign(policy, computetest.FakePolicySignerPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := fake.Verifier(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified, err := verifier.Verify(signed.Document, signed.Signature, now)
+	if err != nil {
+		t.Fatalf("verify the signed policy: %v", err)
+	}
+	return verified
+}
+
 // The API's plan and price list names a private model only while its process holds a verified policy that pins the
-// model: none before one is installed, the pinned model alone under it, and none once it is removed.
+// model and the model's provider passes its gate: none before one is installed or under one nobody verified, the pinned
+// model alone under it, and none once it is removed.
 func TestComputeTierPolicyListsPinnedPrivateModels(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newComputeLedgerWorld(t)
@@ -68,7 +88,20 @@ func TestComputeTierPolicyListsPinnedPrivateModels(t *testing.T) {
 			}
 		}
 		check("without a policy")
-		remove := controller.InstallComputeTierPolicy(&controller.ComputeTierPolicy{Policy: func() *sidecar.ComputePolicy { return policy }})
+		verified := computeTierVerifiedPolicy(t, fake, policy, time.Now())
+		gate := func(context.Context, *sidecar.ComputePolicy, *sidecar.ComputePolicyProvider) time.Time {
+			return verified.NotAfter()
+		}
+		install := func(policy *sidecar.ComputePolicy, gate computeservice.ComputeCatalogTeeEligibility) func() {
+			return controller.InstallComputeTierPolicy(&controller.ComputeTierPolicy{
+				Policy: func() *sidecar.ComputePolicy { return policy }, TeeEligibility: gate,
+			})
+		}
+		defer install(policy, gate)()
+		check("under a policy nobody verified")
+		defer install(verified, nil)()
+		check("before the provider passes its gate")
+		remove := install(verified, gate)
 		defer remove()
 		check("under the policy", pinned.Models[0].Model)
 		remove()

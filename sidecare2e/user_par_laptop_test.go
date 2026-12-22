@@ -278,17 +278,16 @@ func (self *userParDesk) enroll(ctx context.Context, t testing.TB, args *userPar
 // Enrolls the laptop, the witness and the enclave where the case has one, on a network of the person's own.
 func (self *userParDesk) enrollOwn(ctx context.Context, t testing.TB, args *userParDeskArgs) {
 	t.Helper()
-	count, made := 2, 0
+	count := 2
 	if args.Build != nil {
 		count = 3
 	}
-	// the devices are made in order: the laptop, the witness, then the enclave
-	network, err := self.world.AddNetwork(ctx, args.Who, count, func(_ string, settings *sidecar.SidecarSettings) {
-		self.policy(args, settings, made)
-		if made == 2 {
+	network, err := self.world.AddNetwork(ctx, args.Who, count, func(name string, settings *sidecar.SidecarSettings) {
+		self.policy(args, settings, name)
+		// the laptop is the first by name, then the witness, then the enclave
+		if strings.HasSuffix(name, "-2") {
 			args.Build.serve(t, settings)
 		}
-		made++
 	})
 	if err != nil {
 		t.Fatalf("enroll %s's devices: %v", args.Who, err)
@@ -309,11 +308,12 @@ func (self *userParDesk) enrollOwn(ctx context.Context, t testing.TB, args *user
 	}
 }
 
-// The settings of the person's device made after count others, the laptop first.
-func (self *userParDesk) policy(args *userParDeskArgs, settings *sidecar.SidecarSettings, count int) {
+// The settings of the person's device of that name. The devices enroll side by side, and the laptop's name is the first.
+func (self *userParDesk) policy(args *userParDeskArgs, settings *sidecar.SidecarSettings, name string) {
 	settings.UserRoot = userStoreLabelRoot
-	if self.calendar != nil && count == 0 {
-		settings.Clock = self.calendar
+	if self.calendar != nil && strings.HasSuffix(name, "-0") {
+		// the Harness's own: the servers hold the device's signed writes and tokens to the real one
+		settings.Harness.SetClockForTest(self.calendar)
 	}
 	if self.compute != nil {
 		self.compute.configureDevice("", settings)
@@ -343,7 +343,7 @@ func newUserParMachine(ctx context.Context, t testing.TB, desk *userParDesk, dev
 func (self *userParMachine) serve(ctx context.Context, t testing.TB, gitBinary, executable string) {
 	t.Helper()
 	self.git = newUserStoreGitDevice(ctx, t, self.device, gitBinary, filepath.Dir(executable))
-	for _, method := range sidecar.HarnessDaemonMethods() {
+	for _, method := range self.git.daemon.HarnessMethods() {
 		if err := self.git.daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
@@ -351,8 +351,12 @@ func (self *userParMachine) serve(ctx context.Context, t testing.TB, gitBinary, 
 	home := filepath.Dir(self.git.cloneDir)
 	self.cli = &userGatewayCli{executable: executable, home: home, instance: "store",
 		env: append(slices.Clone(self.git.environment), "HOME="+home, "TERM=dumb")}
+	// a sandboxed app finds the daemon's socket in its own directory, under its own name
+	if err := os.Symlink(filepath.Join("ur", self.cli.instance+".sock"), filepath.Join(home, sidecar.DaemonAppGroupSocketName(self.cli.instance))); err != nil {
+		t.Fatal(err)
+	}
 	settings := sdk.DefaultSidecarSettings()
-	settings.Instance, settings.DaemonSocketDir = self.cli.instance, filepath.Join(home, "ur")
+	settings.Instance, settings.DaemonSocketDir = self.cli.instance, home
 	app, err := sdk.NewSidecarRemote(nil, settings)
 	if err != nil {
 		t.Fatal(err)
@@ -363,11 +367,11 @@ func (self *userParMachine) serve(ctx context.Context, t testing.TB, gitBinary, 
 	}
 }
 
-// Marks text the stores and services must never hold in the clear.
+// Text with a mark of its own behind it, which the stores and services must never hold in the clear.
 func (self *userParDesk) canary(text string) string {
-	marked := self.stores.CanaryText(text)
-	self.unreadable.Forbid(text, []byte(marked))
-	return marked
+	mark := self.stores.CanaryText(text)
+	self.unreadable.Forbid(text, []byte(mark))
+	return text + " " + mark
 }
 
 // Nothing the person or the agent wrote left the laptop in the clear.
@@ -413,6 +417,32 @@ func (self *userParDesk) repo(ctx context.Context, t testing.TB, pathTexts map[s
 	return repoId
 }
 
+// A shared repo of the person's that began with a Git commit of files, pushed from the machine: what a clone of it holds.
+func (self *userParMachine) source(ctx context.Context, t testing.TB, pathTexts map[string]string) sidecar.Id {
+	t.Helper()
+	repoId, err := self.desk.network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+	if err != nil {
+		t.Fatalf("make a repo for its first commit: %v", err)
+	}
+	git := *self.git
+	git.cloneDir = filepath.Join(t.TempDir(), "source")
+	self.clone(ctx, t, repoId, git.cloneDir)
+	git.mount(repoId, "Dana")
+	for path, text := range pathTexts {
+		file := filepath.Join(git.cloneDir, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatalf("write %s in the clone: %v", path, err)
+		}
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatalf("write %s in the clone: %v", path, err)
+		}
+	}
+	git.git("add", "--all")
+	git.git("commit", "--quiet", "--message", "Start the files")
+	git.git("push", "--quiet", "origin", "HEAD:refs/heads/main")
+	return repoId
+}
+
 // One file of a repo as the witness device reads it from the store.
 type userParFile struct {
 	info *sidecar.EvsFileInfo
@@ -431,6 +461,21 @@ func (self *userParDesk) read(ctx context.Context, t testing.TB, repoId sidecar.
 		t.Fatalf("the second device could not read %s: %v", path, err)
 	}
 	return userParFile{info: info, body: body.String()}
+}
+
+// The version each of paths stands at, which an agent that read it gives as base_version. A new file takes the repo's own
+// next version, so a repo's files start at different ones.
+func (self *userParDesk) versions(ctx context.Context, t testing.TB, repoId sidecar.Id, paths ...string) map[string]uint64 {
+	t.Helper()
+	versions := map[string]uint64{}
+	for _, path := range paths {
+		file := self.read(ctx, t, repoId, path)
+		if file.info == nil {
+			t.Fatalf("the repo holds no %s", path)
+		}
+		versions[path] = file.info.Version
+	}
+	return versions
 }
 
 // Under chaos, takes the store down once at a point the case picked, and proves the same signed file after it is back.
@@ -487,17 +532,23 @@ func (self *userParMachine) open(ctx context.Context, t testing.TB, name, model 
 		agent.parent = t.TempDir()
 		self.harness.SetHost(userBotFileWorkspace(agent.parent))
 	}
-	id, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q}`, name, model))
-	if err != nil {
-		t.Fatalf("open %s from the app: %v", name, err)
-	}
-	agent.id, agent.HarnessAgent = id, userBotFileAgent(t, self.core, id)
 	if self.container == nil {
+		id, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q}`, name, model))
+		if err != nil {
+			t.Fatalf("open %s from the app: %v", name, err)
+		}
+		agent.id, agent.HarnessAgent = id, userBotFileAgent(t, self.core, id)
 		agent.workspace = checkUserBotFileWorkspace(t, agent.parent, true)
 	} else {
+		// an enclave's agents are its own Harness's to open, in the profile no app's request names
+		opened, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Model: model, Profile: sidecar.HarnessProfileEnclave})
+		if err != nil {
+			t.Fatalf("open %s in the enclave: %v", name, err)
+		}
+		agent.id, agent.HarnessAgent = opened.Id().String(), opened
 		agent.workspace = self.container.root
 	}
-	agent.feed = newUserParFeed(ctx, self.desk.settings, id)
+	agent.feed = newUserParFeed(ctx, self.desk.settings, agent.id)
 	agent.closeFeed = sync.OnceFunc(self.view.AddListener(agent.feed).Close)
 	return agent
 }
@@ -856,6 +907,43 @@ func (self *userParDesk) script(t testing.TB, turns ...*computetest.ScriptedTurn
 	}
 	self.turnCount += len(turns)
 	return script
+}
+
+// script for a prompt a strong model writes files under. It says what it understood in a turn of its own first, as the
+// strong harness holds a new prompt's first write until it has (§33.6). The turns count from the one after the plan.
+func (self *userParDesk) planned(t testing.TB, turns ...*computetest.ScriptedTurn) *userParScript {
+	t.Helper()
+	first, planId := turns[0].Match, fmt.Sprintf("plan-%d", self.turnCount)
+	arguments, err := json.Marshal(map[string]any{
+		"goal": first.UserText, "done": "The person has what they asked for", "first_pass": []string{"work"}, "deadline": "in an hour",
+		"steps": []map[string]string{{"id": "work", "title": "Do what was asked", "state": string(sidecar.AgentWorkDoing)}},
+	})
+	if err != nil {
+		t.Fatalf("write the plan of %q: %v", first.UserText, err)
+	}
+	plan := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: first.Model, UserText: first.UserText},
+		ToolCalls: []*computetest.ScriptedToolCall{{Id: planId, Name: sidecar.AgentToolWorkPlan, Arguments: string(arguments)}}}
+	first.UserText, first.ToolCallId = "", planId
+	script := self.script(t, append([]*computetest.ScriptedTurn{plan}, turns...)...)
+	script.first++
+	return script
+}
+
+// Scripts what agent answers when the strong harness asks it to account for the changes it didn't commit (§36.10), once
+// for its run: it files them as the person's to commit, at repository, a path of its workspace.
+func (self *userParDesk) leaves(t testing.TB, agent *userParAgent, repository string, paths ...string) {
+	t.Helper()
+	filed := fmt.Sprintf("filed-%d", self.turnCount)
+	arguments, err := json.Marshal(map[string]any{"threads": []map[string]any{{
+		"kind": "work", "title": "Commit the changes", "why": "The person commits them after a look", "next": "Look them over and commit them",
+		"where": map[string]any{"repository": repository, "paths": paths},
+	}}})
+	if err != nil {
+		t.Fatalf("write what %s leaves: %v", agent.Name(), err)
+	}
+	self.script(t,
+		agent.told("aren't committed", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{{Id: filed, Name: sidecar.HarnessToolThreadFile, Arguments: string(arguments)}}}),
+		agent.after(filed, &computetest.ScriptedTurn{Text: []string{"I left the changes for you to commit."}}))
 }
 
 // The one request the stretch's index-th turn answered.

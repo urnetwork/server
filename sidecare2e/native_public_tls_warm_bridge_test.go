@@ -43,8 +43,6 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 )
 
-const nativePublicTlsBinaryEnv = "UR_S5_NATIVE_BINARY"
-
 // S5's HTTP public audience after the native bridge's first use. A separate consented device approves through the
 // member vault. A visitor verifies the issued leaf through tlsedge and reaches the native publish's private origin.
 func TestE2eNativeCliPublicTlsWarmBridge(t *testing.T) {
@@ -333,9 +331,11 @@ func testE2eNativeCliPublicTls(t *testing.T, initializeBridge bool) {
 }
 
 type s5NativeUr struct {
-	binary  string
-	dir     string
-	env     []string
+	binary string
+	dir    string
+	env    []string
+	// where the daemon's output is kept, "" for nowhere
+	log     string
 	process *os.Process
 	done    chan struct{}
 	stop    context.CancelFunc
@@ -636,7 +636,12 @@ func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidec
 		}
 		ingressPort = strconv.Itoa(address.Port)
 	}
-	for _, origin := range []string{settings.ApiUrl, settings.AuthUrl, settings.PlatformUrl, settings.EvsUrl, settings.GkmUrl, settings.DnsUrl, settings.SocketsUrl} {
+	services := []string{settings.ApiUrl, settings.AuthUrl, settings.PlatformUrl, settings.EvsUrl, settings.GkmUrl, settings.DnsUrl, settings.SocketsUrl}
+	// compute's broker, where the fixture serves it
+	if settings.Infer != nil && settings.Infer.ComputeServiceUrl != "" {
+		services = append(services, settings.Infer.ComputeServiceUrl)
+	}
+	for _, origin := range services {
 		parsed, err := url.Parse(origin)
 		if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "https" && parsed.Scheme != "wss") {
 			t.Fatalf("invalid native service TLS origin %q", origin)

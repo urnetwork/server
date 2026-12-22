@@ -34,6 +34,9 @@ import (
 
 const (
 	cacheTeeFunding = 5_000_000_000
+	// What a person leaves between an answer and the next message. Each call reads its evidence through a tunnel, and a
+	// device opens at most 20 a minute (§5.7).
+	cacheTeeMessageGap = 10 * time.Second
 	// The seller's step and minimum, which its catalog row states.
 	cacheTeeStep    = 128
 	cacheTeeMinimum = 1024
@@ -166,6 +169,18 @@ func (self *cacheTeeScreen) of(kind sidecar.HarnessEventType) []*sidecar.Harness
 	return events
 }
 
+// Holds the newest turn to have ended in its answer, message being the one it answers.
+func (self *cacheTeeScreen) checkAnswered(t testing.TB, message int) {
+	t.Helper()
+	settled := self.of(sidecar.HarnessEventAgentSettled)
+	var stop, reason string
+	last := settled[len(settled)-1]
+	last.Decode("errorMessage", &reason)
+	if !last.Decode("stopReason", &stop) || stop != sidecar.HarnessStopEnded {
+		t.Fatalf("message %d got no answer: %s, %s", message, stop, reason)
+	}
+}
+
 // The TEE world args ask for: four instances which each keep the prefixes they computed, and the network's prices at the
 // markup over the seller's.
 func (self *cacheTeeArgs) settings() *teeComputeWorldSettings {
@@ -251,7 +266,7 @@ func (self *cacheTeeWorld) openDesk(ctx context.Context, executable string) {
 		t.Fatal(err)
 	}
 	self.harness.SetHost(userBotFileWorkspace(t.TempDir()))
-	desk := newCacheDesk(t, ctx, executable, running, append(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.HarnessDaemonMethods()...)...)
+	desk := newCacheDesk(t, ctx, executable, running, sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx})...)
 	self.cli = desk.cli
 	if self.view, err = desk.app.NewHarness("{}"); err != nil {
 		t.Fatal(err)
@@ -265,7 +280,9 @@ func (self *cacheTeeWorld) openDesk(ctx context.Context, executable string) {
 func (self *cacheTeeWorld) openAgent(ctx context.Context, name string) {
 	t := self.t
 	t.Helper()
-	agent, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Model: teeWorldModel, Tools: self.args.tools})
+	// A run Dana attends asks a second instance when a first token is slower than this device's own times, which a busy
+	// test machine decides; PAR-9 holds that, and these cases count one call a message.
+	agent, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Model: teeWorldModel, Tools: self.args.tools, Hedge: sidecar.HarnessHedgeOff})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,6 +330,7 @@ func (self *cacheTeeWorld) awaitSettled(ctx context.Context) {
 	case <-ctx.Done():
 		self.FailProgress(self.t, fmt.Sprintf("wait for the app to show the answer to message %d", self.promptCount), ctx.Err(), nil)
 	}
+	self.screen.checkAnswered(self.t, self.promptCount)
 	if err := self.agent.WaitForIdle(ctx); err != nil {
 		self.t.Fatal(err)
 	}

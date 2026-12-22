@@ -219,6 +219,48 @@ type userPlanWorld struct {
 	providers []*userPlanExit
 	devices   []*userPlanDevice
 	exits     int
+	store     userPlanStore
+}
+
+// Where the people of a case keep their content, which a case takes away once.
+type userPlanStore interface {
+	stop(t testing.TB)
+	start(t testing.TB, ctx context.Context)
+	// What a device's read answers while it is away.
+	requireAway(t testing.TB, err error)
+}
+
+// The hosted store: api's evs block.
+type userPlanHostedStore struct{ world *World }
+
+// See userPlanStore.
+func (self *userPlanHostedStore) stop(t testing.TB) {
+	t.Helper()
+	if self.world.Block(WorldBlockEvs).RunCount() != 1 {
+		t.Fatal("storage was away before this case's own outage")
+	}
+	if err := self.world.Stop(WorldBlockEvs); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// See userPlanStore.
+func (self *userPlanHostedStore) start(t testing.TB, ctx context.Context) {
+	t.Helper()
+	if err := self.world.Start(WorldBlockEvs); err != nil {
+		t.Fatal(err)
+	}
+	if self.world.Block(WorldBlockEvs).RunCount() != 2 {
+		t.Fatal("storage did not come back once")
+	}
+}
+
+// See userPlanStore.
+func (self *userPlanHostedStore) requireAway(t testing.TB, err error) {
+	t.Helper()
+	if refusal, ok := sidecar.EvsErrorOf(err); !ok || refusal.Status != http.StatusServiceUnavailable || !refusal.RefusesNothing() {
+		t.Fatalf("a read with storage away: %v", err)
+	}
 }
 
 // Signs both plans on and finds where each stand-in listens.
@@ -226,7 +268,7 @@ func newUserPlanWorld(t testing.TB, ctx context.Context, world *directComputeWor
 	t.Helper()
 	companies := newUserReviewCompanies(t, world)
 	companies.install(t, world, false)
-	self := &userPlanWorld{directComputeWorld: world, companies: companies, hosts: map[string]netip.AddrPort{}}
+	self := &userPlanWorld{directComputeWorld: world, companies: companies, hosts: map[string]netip.AddrPort{}, store: &userPlanHostedStore{world: world.World}}
 	listener := func(host string, dial func(context.Context, string, string) (net.Conn, error)) {
 		t.Helper()
 		conn, err := dial(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(userPlanHttpsPort)))
@@ -246,7 +288,29 @@ func newUserPlanWorld(t testing.TB, ctx context.Context, world *directComputeWor
 	for _, country := range []string{"us", "ca", "ca", "us"} {
 		self.providers = append(self.providers, self.newExit(country+"-provider", country))
 	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			self.logCompanies(t)
+		}
+	})
 	return self
+}
+
+// What each company was asked and which credentials it took, for a failure. It names a token's login and turn, never the
+// token.
+func (self *userPlanWorld) logCompanies(t testing.TB) {
+	t.Helper()
+	const clock = "15:04:05.000"
+	for _, api := range []*computetest.FakePlanApi{self.companies.chat, self.companies.grok} {
+		for _, request := range api.Requests() {
+			t.Logf("%s %s %s%s from %s", request.At.Format(clock), request.Method, request.Host, request.Path, request.Peer.Addr())
+		}
+	}
+	for _, issuer := range []*computetest.FakePlanIssuer{self.companies.browser, self.companies.code} {
+		for _, shown := range issuer.Oauth().Presentations() {
+			t.Logf("%s %s took the %s of login %s, turn %d: %t %s", shown.At.Format(clock), shown.Endpoint, shown.Kind, shown.GrantId, shown.Generation, shown.Accepted, shown.Error)
+		}
+	}
 }
 
 // An exit with a source address of its own.
@@ -256,10 +320,13 @@ func (self *userPlanWorld) newExit(name, country string) *userPlanExit {
 		source: netip.AddrFrom4([4]byte{127, 0, 71, byte(self.exits)})}
 }
 
-// Every device of these cases runs a build whose host turned plan sign-in on (QD-1772 leaves it off by default).
+// Every device of these cases runs a build whose host turned plan sign-in on (QD-1772 leaves it off by default). A
+// device asks for its copy of a new login at one sync, and a device that holds it answers at one of its own: five
+// minutes apart by default, seconds here.
 func (self *userPlanWorld) configure(name string, settings *sidecar.SidecarSettings) {
 	self.configureDirectDevice(name, settings)
 	settings.Plan.SignInOn = true
+	settings.Oauth.Seal.SyncInterval = 2 * time.Second
 }
 
 // One enrolled device with its own address and its own verified policy.
@@ -436,8 +503,12 @@ func (self *userPlanDevice) terminal(t testing.TB, ctx context.Context, executab
 // The device's app: the SDK over its own daemon.
 func (self *userPlanDevice) app(t testing.TB, ctx context.Context) *sdk.Sidecar {
 	t.Helper()
+	// The daemon knows its network, so it can tell the person's own act from a harness's.
+	hosted := func() []sidecar.DaemonNetwork {
+		return []sidecar.DaemonNetwork{{NetworkId: self.Sidecar().Identity().NetworkId, Sidecar: self.Sidecar()}}
+	}
 	return net6SdkApp(t, ctx, self.Sidecar(), slices.Concat(userPlanMethods(ctx),
-		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.HarnessDaemonMethods()))
+		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.HarnessDaemonMethods(hosted)))
 }
 
 // Signs a changed policy and has every device verify it, as a publish does.
@@ -617,6 +688,15 @@ func userPlanShown(t testing.TB, pattern *regexp.Regexp, shown string) string {
 		t.Fatalf("the terminal did not print %s:\n%s", pattern, shown)
 	}
 	return match[1]
+}
+
+// A person's plans as a failure prints them.
+func userPlanText(views []*sidecar.PlanView) string {
+	encoded, err := json.Marshal(views)
+	if err != nil {
+		return err.Error()
+	}
+	return string(encoded)
 }
 
 // The person's logins as ur plan ls lists them.
@@ -870,29 +950,22 @@ func (self *userPlanQualification) at(t testing.TB, ctx context.Context, world *
 	if self == nil || !self.chaos || self.checkpoint != checkpoint {
 		return
 	}
-	block := world.Block(WorldBlockEvs)
-	if self.faults != 0 || block.RunCount() != 1 {
-		t.Fatal("storage was away before this case's own outage")
+	if self.faults != 0 {
+		t.Fatal("this case already took storage away")
 	}
-	evs := device.Sidecar().EvsClient()
+	evs, vault := device.Sidecar().EvsClient(), self.vault(t, device)
 	before, err := device.Sidecar().PlanViews(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := world.Stop(WorldBlockEvs); err != nil {
-		t.Fatal(err)
-	}
+	world.store.stop(t)
 	var body bytes.Buffer
-	_, err = evs.Repo(self.vault(t, device)).ReadHead(ctx, &sidecar.EvsReadArgs{Path: sidecar.MemberHarnessConfigPath, Fresh: true, MaxByteCount: 1024 * 1024}, &body)
-	if refusal, ok := sidecar.EvsErrorOf(err); !ok || refusal.Status != http.StatusServiceUnavailable || !refusal.RefusesNothing() || body.Len() != 0 {
-		t.Fatalf("a read with storage away: %v", err)
+	_, err = evs.Repo(vault).ReadHead(ctx, &sidecar.EvsReadArgs{Path: sidecar.MemberHarnessConfigPath, Fresh: true, MaxByteCount: 1024 * 1024}, &body)
+	if err == nil || body.Len() != 0 {
+		t.Fatalf("a read answered %d bytes with storage away: %v", body.Len(), err)
 	}
-	if err := world.Start(WorldBlockEvs); err != nil {
-		t.Fatal(err)
-	}
-	if block.RunCount() != 2 {
-		t.Fatal("storage did not come back once")
-	}
+	world.store.requireAway(t, err)
+	world.store.start(t, ctx)
 	userRecoveryWait(ctx, t, "the same logins after the outage", func() (bool, error) {
 		after, err := device.Sidecar().PlanViews(ctx)
 		if err != nil {

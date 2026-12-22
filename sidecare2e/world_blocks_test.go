@@ -162,6 +162,10 @@ func (self *World) runEvs(ctx context.Context, listeners *worldBlockListeners) e
 	defer endQuota()
 	settings := evshost.DefaultHostSettings()
 	settings.Run = self.HostsSettings().Run
+	if window := self.settings.EvsUsageWindow; 0 < window {
+		settings.Usage = sidecar.DefaultQuotaUsageBatcherSettings()
+		settings.Usage.WindowTimeout = window
+	}
 	deps := &evshost.HostDeps{
 		AuthState:      evsservice.NewAclEvsAuthState(cache, self.revocations()),
 		GateViews:      evsservice.NewAclGateViews(cache),
@@ -171,6 +175,10 @@ func (self *World) runEvs(ctx context.Context, listeners *worldBlockListeners) e
 		Quota:          quota,
 		ServiceTokens:  self.t3.ServiceTokens(),
 		StatusListener: listeners.status,
+	}
+	if recorder := self.settings.EvsUsage; recorder != nil {
+		deps.Quota = recorder.Quota(quota)
+		deps.TransferRecorder = recorder
 	}
 	return evshost.RunHost(ctx, settings, deps, 0)
 }

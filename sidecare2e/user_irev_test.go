@@ -33,8 +33,8 @@ func TestE2eUserIrev12(t *testing.T) {
 	}
 	directory := userReviewRuntimeDirectory(t)
 	withUserBotLocalModels(t, models, func(t testing.TB, ctx context.Context, stack *userBot7Stack) {
-		view, err := stack.app.NewHarness(fmt.Sprintf(`{"workspace_directory":%q,"mobile":false}`, t.TempDir()))
-		if err != nil {
+		// the device's Harness works in a directory of the case's own
+		if _, err := stack.app.NewHarness(fmt.Sprintf(`{"workspace_directory":%q,"mobile":false}`, t.TempDir())); err != nil {
 			t.Fatal(err)
 		}
 		desk := newUserReviewTerminal(t, ctx, directory, "names", stack.app.Core())
@@ -44,7 +44,7 @@ func TestE2eUserIrev12(t *testing.T) {
 		checkUserReviewSettings(t, ctx, desk, "dana-both")
 		checkUserReviewManifest(t, ctx, stack.app)
 		qualification.checkpoint(t, stack.world)
-		checkUserReviewTools(t, ctx, stack, desk, view, "dana-both")
+		checkUserReviewTools(t, ctx, stack, desk, "dana-both")
 		qualification.finish(t)
 	})
 }
@@ -205,6 +205,8 @@ func TestE2eUserIrev8(t *testing.T) {
 	qualification := qualifyUserReview(t, "IREV-8", 2)
 	setup := &userReviewSetup{sites: addUserReviewPage}
 	withUserReviewSetup(t, 1, setup, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
+		// a device fetches nothing before it has read its network's policy
+		setup.public.awaitPolicy(ctx, mail.app.Core())
 		qualification.checkpoint(t, mail.world)
 		mail.reasons(t, ctx, setup.public)
 		qualification.checkpoint(t, mail.world)

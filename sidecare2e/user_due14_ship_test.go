@@ -1,0 +1,350 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// DUE-14's other end: the settings the held-out tasks admitted reach Dana's
+// laptop in the signed policy, and her next run works by them (§35.10, §35.21).
+package sidecare2e
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench"
+)
+
+const (
+	due14First  = "2026-12-20"
+	due14Second = "2026-12-21"
+	due14Fresh  = "fresh"
+)
+
+// The pins of one model under a release of the bench.
+func due14Pins(name, version, release string) harnessbench.Provenance {
+	return harnessbench.Provenance{Serving: harnessbench.ServingPin{Provider: userTeeProvider}, HarnessVersion: "synthetic-" + release, Model: name, ModelVersion: version,
+		FixtureVersion: "due14-" + release, Milestone: harnessbench.MilestoneM11, Billing: harnessbench.BillingMetered}
+}
+
+// Dana's laptop on the signed policy.
+type due14Dana struct {
+	*parDesk
+	world  *directComputeWorld
+	caller *directComputeCaller
+	model  *computetest.ScriptedModel
+	record *sidecar.SidecarRecord
+	canary string
+	runs   int
+}
+
+// Signs previous with the bench's rows and has the laptop fetch it.
+func (self *due14Dana) release(ctx context.Context, t testing.TB, previous *computetest.FakeSignedPolicy, changes ...*sidecar.ComputePolicyModelChange) *computetest.FakeSignedPolicy {
+	t.Helper()
+	built, err := sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{Clock: self.world.clock}).Build(&sidecar.ComputePolicyBuildArgs{Previous: previous.Policy,
+		Changes: &sidecar.ComputePolicyChangeSet{Models: changes}})
+	if err != nil {
+		t.Fatalf("build the bench's policy: %v", err)
+	}
+	signed, err := self.world.fakePolicy.Sign(built.Policy, computetest.FakePolicySignerPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := self.world.fakePolicy.NewBatch(&computetest.FakeTicketBatchArgs{PolicyVersion: signed.Version, Revocation: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.world.policy = signed
+	self.world.tickets.Publish(signed)
+	self.world.tickets.Sit(batch)
+	if err := self.caller.policyDevice.Fetcher.Fetch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return signed
+}
+
+// The catalog in the app and in the terminal shows a model's settings beside its strength.
+func (self *due14Dana) catalog(ctx context.Context, t testing.TB, measuredOn string, changes ...*sidecar.ComputePolicyModelChange) {
+	t.Helper()
+	encoded, err := self.app.Models().Catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	listing := &sidecar.InferModelsListing{}
+	if err := json.Unmarshal([]byte(encoded), listing); err != nil {
+		t.Fatal(err)
+	}
+	entries := map[string]*sidecar.InferModelsEntry{}
+	for _, entry := range listing.Entries {
+		entries[entry.Alias] = entry
+	}
+	output, err := self.cli.command(ctx, self.cli.executable, "models").CombinedOutput()
+	if err != nil {
+		t.Fatalf("ur models: %v: %s", err, output)
+	}
+	for _, change := range changes {
+		entry := entries["chutes-"+change.Model]
+		if entry == nil || !entry.Signed || !entry.Measured || entry.HarnessStrength != sidecar.HarnessStrengthStrong || entry.HarnessSettings == nil || *entry.HarnessSettings != *change.HarnessSettings {
+			t.Fatalf("the app's catalog shows %s as %+v", change.Model, entry)
+		}
+		_, shown, _ := strings.Cut(string(output), "chutes-"+change.Model)
+		if following := strings.Index(shown, "\nchutes-"); following != -1 {
+			shown = shown[:following]
+		}
+		lines := []string{"harness: strong (measured " + measuredOn + ")", "settings measured " + measuredOn + ":"}
+		if turns := change.HarnessSettings.DeadlineDriftTurns; turns != 0 {
+			lines = append(lines, fmt.Sprintf("deadline_drift_turns=%d", turns))
+		}
+		if percent := change.HarnessSettings.DeadlineEstimatePercent; percent != 0 {
+			lines = append(lines, fmt.Sprintf("deadline_estimate_percent=%d", percent))
+		}
+		for _, line := range lines {
+			if !strings.Contains(shown, line) {
+				t.Fatalf("ur models lacks %q for %s:\n%s", line, change.Model, shown)
+			}
+		}
+	}
+	if fresh := entries["chutes-"+due14Fresh]; fresh == nil || fresh.Measured || fresh.HarnessSettings != nil {
+		t.Fatalf("the catalog shows measurements of a model the bench has not seen: %+v", fresh)
+	}
+}
+
+// What a run is held to.
+type due14Want struct {
+	// the minutes shown for a step the model says takes 10
+	minutes int
+	// the turns away from the first pass that bring the reminder. Zero where none does
+	drift int
+}
+
+// One run of Dana's, an hour long, in which the model polishes three other
+// files before it writes the report.
+func (self *due14Dana) works(ctx context.Context, t testing.TB, name string, want due14Want) {
+	t.Helper()
+	self.runs++
+	model := "chutes-" + name + "-off"
+	agent, workspace := self.agent(t, map[string]any{"name": fmt.Sprintf("dana-%s-%d", name, self.runs), "model": model, "tools": []string{"read", "write", sidecar.AgentToolWorkPlan}})
+	turns := []*dueTurn{}
+	script := func(text string, calls ...*computetest.ScriptedToolCall) *dueTurn {
+		turn := &dueTurn{stall: computetest.NewScriptedStall(0)}
+		turn.scripted = &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model}, ToolCalls: calls, Stall: turn.stall, Usage: &sidecar.InferUsage{InputTokens: 90, OutputTokens: 12}}
+		if text != "" {
+			turn.scripted.Text = []string{text}
+		}
+		if err := self.model.Script(turn.scripted); err != nil {
+			t.Fatal(err)
+		}
+		turns = append(turns, turn)
+		return turn
+	}
+	before := len(self.model.Calls())
+	heard := func(index int) string {
+		parDeskAwait(t, ctx, fmt.Sprintf("request %d of %s", index+1, agent.Name()), turns[index].stall.Reached())
+		request := self.model.Calls()[before+index].Request
+		text := ""
+		for i := len(request.Messages) - 1; i >= 0 && request.Messages[i].Role != sidecar.InferRoleAssistant; i-- {
+			text = request.Messages[i].Text() + "\n" + text
+		}
+		return text
+	}
+	plan := duePlan{Goal: "Write the report", Ask: "Write the report.", Done: "The report is written.", FirstPass: []string{"report"}, Deadline: "in an hour", Estimate: 10,
+		Steps: []dueStep{{Id: "report", Title: "Write the report", State: "todo", Pass: 1, Estimate: 10, Makes: []string{"report.md"}}}}
+	script("", dueCall(t, "plan", sidecar.AgentToolWorkPlan, plan))
+	const polished = 3
+	for i := range polished {
+		script("", dueWrite(t, fmt.Sprintf("polish-%d", i), fmt.Sprintf("polish-%d.md", i), "Polished.\n"))
+	}
+	script("", dueWrite(t, "report", "report.md", "# The report\n"+self.canary+"\n"), dueCall(t, "written", sidecar.AgentToolWorkPlan, plan.with(map[string]string{"report": "done"})))
+	script("The report is written.")
+	if err := self.view.Prompt(agent.Id().String(), "Write the report in 60 minutes. "+self.canary); err != nil {
+		t.Fatal(err)
+	}
+	heard(0)
+	turns[0].stall.Release()
+	heard(1)
+	clock, err := self.harness.Deadline(agent.Id(), agent.Run().Id())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clock.RemainingMinutes != want.minutes || clock.Due.Sub(clock.Requested) != time.Hour || clock.Due.Sub(clock.WrapAt) != 6*time.Minute {
+		t.Fatalf("%s's run counts %d minutes for its 10, want %d, and wraps up at %s, due %s", name, clock.RemainingMinutes, want.minutes, clock.WrapAt, clock.Due)
+	}
+	shown, err := self.cli.command(ctx, self.cli.executable, "harness", "deadline", agent.Name()).CombinedOutput()
+	if err != nil || !strings.Contains(string(shown), fmt.Sprintf("about %d min", want.minutes)) {
+		t.Fatalf("the terminal doesn't show about %d min: %v\n%s", want.minutes, err, shown)
+	}
+	for i := range polished {
+		turns[1+i].stall.Release()
+		if reminded := strings.Contains(heard(2+i), due14DriftWords); reminded != (i+1 == want.drift) {
+			t.Fatalf("after %d turns away %s is reminded: %t, want it after %d", i+1, name, reminded, want.drift)
+		}
+	}
+	turns[4].stall.Release()
+	heard(5)
+	turns[5].stall.Release()
+	if err := agent.WaitForIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// the signed record keeps the deadline and the first pass's time, and so whether it ran over
+	if err := self.record.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	kept := dueRecordedDeadlines(ctx, t, self.record, agent.Run().Id())
+	if len(kept) == 0 {
+		t.Fatalf("the record keeps no deadline of %s's run", name)
+	}
+	if last := kept[len(kept)-1]; !last.Due.Equal(clock.Due) || last.FirstReady.IsZero() || !last.FirstReady.Before(last.Due) || !last.GraceEnd.IsZero() {
+		t.Fatalf("the record keeps %+v", last)
+	}
+	self.close(t, agent, workspace)
+}
+
+// Twenty short steps of Dana's own, each half again its estimate.
+func (self *due14Dana) measures(ctx context.Context, t testing.TB, name string) {
+	t.Helper()
+	model := "chutes-" + name + "-off"
+	agent, workspace := self.agent(t, map[string]any{"name": "dana-steps", "model": model, "tools": []string{"read", "write", sidecar.AgentToolWorkPlan}})
+	history := sidecar.DefaultHarnessSettings().Deadline.HistoryCount
+	for i := range history {
+		id := fmt.Sprintf("step-%d", i)
+		plan := duePlan{Goal: "Write " + id, Ask: "Write " + id + ".", Done: id + " is written.", FirstPass: []string{"report"}, Deadline: "in an hour", Estimate: 10,
+			Steps: []dueStep{{Id: "report", Title: "Write " + id, State: "doing", Pass: 1, Estimate: 10, Makes: []string{id + ".md"}}}}
+		stall := computetest.NewScriptedStall(0)
+		for _, turn := range []*computetest.ScriptedTurn{
+			{ToolCalls: []*computetest.ScriptedToolCall{dueCall(t, "plan", sidecar.AgentToolWorkPlan, plan)}},
+			{Stall: stall, ToolCalls: []*computetest.ScriptedToolCall{dueWrite(t, "write", id+".md", "Written.\n"), dueCall(t, "done", sidecar.AgentToolWorkPlan, plan.with(map[string]string{"report": "done"}))}},
+			{Text: []string{"It is written."}},
+		} {
+			turn.Match = &computetest.ScriptedMatch{Model: model}
+			if err := self.model.Script(turn); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := self.view.Prompt(agent.Id().String(), "Write "+id+" in 60 minutes."); err != nil {
+			t.Fatal(err)
+		}
+		parDeskAwait(t, ctx, "the start of "+id, stall.Reached())
+		self.world.clock.Advance(15*time.Minute - time.Second)
+		stall.Release()
+		if err := agent.WaitForIdle(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	self.close(t, agent, workspace)
+}
+
+// DUE-14. The bench times two models against deadlines, gives the drifting one
+// a closer watch and a correction, and Dana's next run takes both.
+func TestE2eUserDue14(t *testing.T) {
+	stock := readParDeskStock(t, "DUE-14")
+	if stock != nil {
+		t.Cleanup(func() { stock.report(t) })
+	}
+	executable := parDeskExecutable(t)
+	// each model's bench has a clock of its own, so the three run side by side
+	version := sidecar.NewId().String()
+	var steady, drifting, settled *harnessbench.DeadlineReport
+	var benches sync.WaitGroup
+	benches.Go(func() {
+		steady = measureDue14(t, due14Steady, due14Pins(string(due14Steady), sidecar.NewId().String(), due14First))
+		checkDue14Report(t, due14Steady, steady)
+	})
+	benches.Go(func() {
+		drifting = measureDue14(t, due14Drifting, due14Pins(string(due14Drifting), version, due14First))
+		checkDue14Report(t, due14Drifting, drifting)
+	})
+	benches.Go(func() {
+		settled = measureDue14(t, due14Settled, due14Pins(string(due14Drifting), version, due14Second))
+	})
+	benches.Wait()
+	if t.Failed() {
+		t.FailNow()
+	}
+
+	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+		t := world.t
+		installBotHiringTee(t, ctx, world)
+		signed := parSignTeePolicy(t, world, 1, func(*sidecar.ComputePolicyModel) []*sidecar.ComputePolicyModel {
+			return []*sidecar.ComputePolicyModel{
+				{Model: due14Fresh, Family: "synthetic-fresh", ProviderModelId: sidecar.NewId().String()},
+				{Model: string(due14Steady), Family: "synthetic-steady", ProviderModelId: steady.Provenance.ModelVersion},
+				{Model: string(due14Drifting), Family: "synthetic-drifting", ProviderModelId: version},
+			}
+		})
+		parPublishTeeModels(t, ctx, world, map[string]int64{due14Fresh: 1_000_000_000, string(due14Steady): 1_000_000_000, string(due14Drifting): 1_000_000_000})
+		model, err := computetest.NewScriptedModel(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		caller := parPaidLaptop(t, ctx, world, "dana-deadlines", &parTeeModels{clock: world.clock, model: model})
+		privacy := world.T3().Net().Capture()
+		dana := &due14Dana{parDesk: newParDesk(t, ctx, executable, caller.device.Sidecar()), world: world, caller: caller, model: model,
+			record: userProgramWriter(ctx, t, caller.device), canary: privacy.CanaryText("DUE-14 private report")}
+		checkpoint := func(index uint64) {
+			if stock.cutsAt(index, 2) {
+				// the broker restarts between two runs: the settings are the policy's, which the laptop holds
+				if err := world.Restart(worldBlockComputeLedger); err != nil {
+					t.Fatal(err)
+				}
+				world.awaitBroker(ctx)
+				world.awaitCaller(ctx, caller.device)
+				stock.faults++
+			}
+		}
+
+		// before the release every model has the device's own settings, and one never measured keeps them
+		dana.works(ctx, t, string(due14Drifting), due14Want{minutes: 10, drift: 3})
+		steadyRow, driftingRow := due14Change(t, due14Steady, due14First, steady), due14Change(t, due14Drifting, due14First, drifting)
+		if row := driftingRow.HarnessSettings; row.DeadlineDriftTurns != 2 || row.DeadlineEstimatePercent != 200 || row.DeadlineClock != "" || row.DeadlineWrapPercent != 0 {
+			t.Fatalf("the drifting model's row is %+v", row)
+		}
+		if row := steadyRow.HarnessSettings; row.DeadlineDriftTurns != 0 || row.DeadlineEstimatePercent != 0 || row.DeadlineClock != "" || row.DeadlineWrapPercent != 0 {
+			t.Fatalf("the steady model's row is %+v", row)
+		}
+		released := dana.release(ctx, t, signed, steadyRow, driftingRow)
+		dana.catalog(ctx, t, due14First, steadyRow, driftingRow)
+		dana.works(ctx, t, due14Fresh, due14Want{minutes: 10, drift: 3})
+		checkpoint(0)
+		dana.works(ctx, t, string(due14Drifting), due14Want{minutes: 20, drift: 2})
+
+		// a new release of the bench: the model no longer drifts, and the next run uses that
+		second := due14Change(t, due14Settled, due14Second, settled)
+		if row := second.HarnessSettings; row.DeadlineDriftTurns != 0 || row.DeadlineEstimatePercent <= 100 || row.DeadlineEstimatePercent >= 200 {
+			t.Fatalf("the settled model's row is %+v:\n%s", row, due14Runs(settled))
+		}
+		dana.release(ctx, t, released, second)
+		dana.catalog(ctx, t, due14Second, second)
+		checkpoint(1)
+		minutes := (10*second.HarnessSettings.DeadlineEstimatePercent + 99) / 100
+		dana.works(ctx, t, string(due14Drifting), due14Want{minutes: minutes})
+
+		// twenty steps in the laptop's own log take the place of the bench's correction
+		dana.measures(ctx, t, string(due14Drifting))
+		dana.works(ctx, t, string(due14Drifting), due14Want{minutes: 15})
+
+		// nothing of Dana's runs is in what the bench read or wrote, nor at any service
+		encoded, err := json.Marshal([]any{steady, drifting, settled, world.policy.Policy})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(encoded), dana.canary) {
+			t.Fatal("Dana's report reached the bench's")
+		}
+		for _, finding := range append(privacy.Scan(), world.serviceLog.Scan()...) {
+			t.Errorf("Dana's private text %s appeared in %s as %s", finding.Needle, finding.Class, finding.Form)
+		}
+		if left := dana.folders(t); len(left) != 0 {
+			t.Fatalf("Dana's closed agents left %v", left)
+		}
+		if left := model.Remaining(); left != 0 {
+			t.Fatalf("%d scripted answers were never asked for", left)
+		}
+	})
+	if stock != nil {
+		stock.completed = !t.Failed()
+	}
+}

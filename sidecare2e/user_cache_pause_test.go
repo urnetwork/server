@@ -278,11 +278,14 @@ func (self *cache15Model) stall() *computetest.ScriptedStall {
 	return stall
 }
 
-// One agent and how each of its runs ended.
+// One agent and how each of its runs ended: the Harness's reason, and what its model's last failed answer said.
 type cache15Agent struct {
 	sidecar.HarnessAgent
 	stops chan string
 }
+
+// A run that ended with no error reads as this.
+const cache15Ended = sidecar.HarnessStopEnded + ": "
 
 // Dana's Harness on the case's clock, and the calls her agents made.
 type cache15Case struct {
@@ -301,7 +304,7 @@ func runUserCache15(t *testing.T) {
 	stock := readCacheStackRun(t, "CACHE-15")
 	settings := defaultCacheStackSettings()
 	settings.Tee = true
-	settings.Priors = []sidecar.ComputePolicyCachePrior{{TaskType: "code", Observations: cache15PriorCount, WaitReturns: cache15PriorReturns}}
+	settings.Priors = []sidecar.ComputePolicyCachePrior{{TaskType: string(sidecar.PickerBuild), Observations: cache15PriorCount, WaitReturns: cache15PriorReturns}}
 	settings.PolicyLifetime = 48 * time.Hour
 	model := &cache15Model{slow: make(chan *computetest.ScriptedStall, 1)}
 	runCacheStackCase(t, settings, model.respond, func(ctx context.Context, world *cacheStackWorld) {
@@ -382,7 +385,7 @@ func newCache15Case(ctx context.Context, world *cacheStackWorld, stock *cacheSta
 	return fixture
 }
 
-// A new agent of Dana's, whose tasks are code. Its waits have no history of their own.
+// A new agent of Dana's, whose tasks are builds. Its waits have no history of their own.
 func (self *cache15Case) agent(ctx context.Context, name string) *cache15Agent {
 	self.t.Helper()
 	return self.agentOn(ctx, name, cacheStackMarkedModel)
@@ -391,21 +394,33 @@ func (self *cache15Case) agent(ctx context.Context, name string) *cache15Agent {
 func (self *cache15Case) agentOn(ctx context.Context, name string, model string) *cache15Agent {
 	self.t.Helper()
 	agent, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
-		Name: name, Task: "code", Model: model, Tools: []string{cache15BuildTool, cache15PublishTool, sidecar.HarnessToolJobWait},
+		Name: name, Task: string(sidecar.PickerBuild), Model: model, Tools: []string{cache15BuildTool, cache15PublishTool, sidecar.HarnessToolJobWait},
 	})
 	if err != nil {
 		self.t.Fatal(err)
 	}
 	opened := &cache15Agent{HarnessAgent: agent, stops: make(chan string, 16)}
+	// one agent's events come one at a time
+	failure := ""
 	agent.Subscribe(func(event *sidecar.HarnessEvent) {
-		if event.Type != sidecar.HarnessEventAgentSettled {
+		if event.Type != sidecar.HarnessEventMessageEnd && event.Type != sidecar.HarnessEventAgentSettled {
 			return
 		}
-		settled := struct{ StopReason string }{}
-		if encoded, err := event.Json(); err != nil || json.Unmarshal(encoded, &settled) != nil {
-			settled.StopReason = "unread"
+		read := struct {
+			StopReason string `json:"stopReason"`
+			Message    struct {
+				ErrorMessage string `json:"errorMessage"`
+			} `json:"message"`
+		}{}
+		if encoded, err := event.Json(); err != nil || json.Unmarshal(encoded, &read) != nil {
+			failure = "an event that does not read"
 		}
-		opened.stops <- settled.StopReason
+		if event.Type == sidecar.HarnessEventAgentSettled {
+			opened.stops <- read.StopReason + ": " + failure
+			failure = ""
+		} else if read.Message.ErrorMessage != "" {
+			failure = read.Message.ErrorMessage
+		}
 	})
 	return opened
 }
@@ -422,9 +437,11 @@ func (self *cache15Case) calls(ctx context.Context, count int) []*computetest.Fa
 }
 
 // Holds the model's next slow answer for duration.
-func (self *cache15Case) takeTime(ctx context.Context, duration time.Duration) {
+func (self *cache15Case) takeTime(ctx context.Context, agent *cache15Agent, duration time.Duration) {
 	self.t.Helper()
 	select {
+	case reason := <-agent.stops:
+		self.t.Fatalf("%s stopped with %s before its slow answer", agent.Name(), reason)
 	case stall := <-self.model.slow:
 		waitUserBot5Stall(ctx, self.t, stall, "the slow answer")
 		self.clock.Advance(duration)
@@ -514,7 +531,7 @@ func (self *cache15Case) idle(ctx context.Context, agent *cache15Agent) {
 	self.t.Helper()
 	select {
 	case reason := <-agent.stops:
-		if reason != sidecar.HarnessStopEnded {
+		if reason != cache15Ended {
 			self.t.Fatalf("%s stopped with %s", agent.Name(), reason)
 		}
 	case <-ctx.Done():
@@ -531,12 +548,12 @@ func (self *cache15Case) idle(ctx context.Context, agent *cache15Agent) {
 func (self *cache15Case) checkTee(ctx context.Context) {
 	t, chutes := self.t, self.world.tee.chutes
 	t.Helper()
-	const minutes, turnCount = 25, 3
+	const minutes, count = 25, 5
 	agent := self.agentOn(ctx, "sealed-build", teeWorldModel)
 	waits := cache15Waits(agent)
 	started := self.clock.Now()
 	self.prompt(ctx, agent, fmt.Sprintf("Start the %d-minute build and wait for it.", minutes))
-	self.takeTime(ctx, time.Minute)
+	self.takeTime(ctx, agent, time.Minute)
 	select {
 	case <-waits:
 	case <-ctx.Done():
@@ -556,8 +573,8 @@ func (self *cache15Case) checkTee(ctx context.Context) {
 		self.idle(ctx, agent)
 	}
 	calls := chutes.Calls()
-	if len(calls) != turnCount+2 || len(self.world.provider.Calls()) != 0 {
-		t.Fatalf("the run inside verified hardware made %d calls, want %d", len(calls), turnCount+2)
+	if len(calls) != count || len(self.world.provider.Calls()) != 0 {
+		t.Fatalf("the run inside verified hardware made %d calls, want %d", len(calls), count)
 	}
 	for index, call := range calls {
 		if call.Err != nil {
@@ -693,7 +710,7 @@ func (self *cache15Case) checkBuilds(ctx context.Context) {
 		started := self.clock.Now()
 		self.prompt(ctx, agent, fmt.Sprintf("Start the %d-minute build and wait for it.", scenario.minutes))
 		// the answer that begins the wait takes a minute, so a renewal timed from its end would come too late
-		self.takeTime(ctx, time.Minute)
+		self.takeTime(ctx, agent, time.Minute)
 		select {
 		case <-waits:
 		case <-ctx.Done():
@@ -763,7 +780,7 @@ func (self *cache15Case) checkGaps(ctx context.Context) {
 			}
 			self.prompt(ctx, agent, fmt.Sprintf(scenario.prompt, index+1))
 			if scenario.answer > 0 {
-				self.takeTime(ctx, scenario.answer)
+				self.takeTime(ctx, agent, scenario.answer)
 			}
 			self.idle(ctx, agent)
 			call := self.calls(ctx, first+index+1)[first+index]

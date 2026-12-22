@@ -196,7 +196,7 @@ func (self *userGateSearch) startSigner(ctx context.Context, pki *userGateSearch
 			SchemaReady:    func(context.Context) (bool, string, error) { return true, "", nil },
 			SigningEnabled: func() bool { return true },
 			StatusListener: listeners[0], SignerListener: listeners[1],
-		}, 0, 0)
+		}, listeners[0].Addr().(*net.TCPAddr).Port, listeners[1].Addr().(*net.TCPAddr).Port)
 	}()
 	self.world.closes = append(self.world.closes, func() {
 		cancel()

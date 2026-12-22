@@ -183,6 +183,7 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 	worldSettings.NetworkCount = 0
 	worldSettings.T3 = sidecart3.DefaultT3WorldSettings()
 	worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
+	worldSettings.CaseClose = caseCloseRunning.Load()
 	for _, configure := range settings.Configure {
 		configure(worldSettings)
 	}
@@ -192,6 +193,9 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 	worldSettings.T3.Sidecar.ServiceOriginFormat = "https://%s." + apiHost
 	if settings.Variant != userVariantHosted {
 		worldSettings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
+		// Community's rules at api, which are off by default and which no block's config turns on: without them the
+		// exchange looks for this network's log at api and gives its devices no token. Restored once the world closed.
+		t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
 	}
 	world := NewWorld(t, worldSettings)
 	t.Cleanup(world.Close)
@@ -263,6 +267,10 @@ func (self *userVariantWorld) DesignateNas(ctx context.Context, t testing.TB) {
 	terminal.Await("[y/N] ")
 	terminal.Answer("yes")
 	terminal.Finish()
+	// a store must be there after its device restarts
+	if calls := self.Nas.ServiceCalls(t); !slices.ContainsFunc(calls, func(call string) bool { return strings.HasPrefix(call, "systemctl --user enable ") }) {
+		t.Fatalf("the NAS's daemon is not set to start with the device: %q", calls)
+	}
 	self.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 }
 
@@ -399,9 +407,21 @@ func (self *userVariantWorld) standApp(ctx context.Context, t testing.TB, phone 
 // Joins an enrolled app to the NAS's store: the number it shows for that store is the one the NAS shows for the app.
 func (self *userVariantWorld) JoinApp(ctx context.Context, t testing.TB, phone *userSdkPhone) {
 	t.Helper()
+	joinUserVariantApp(ctx, t, phone, self.Nas.Binding.SidecarId, func(sidecarId string) (string, func()) {
+		approving, number := self.previewAdmission(ctx, t, sidecarId)
+		return number, func() {
+			approving.Answer("yes")
+			approving.Finish()
+		}
+	})
+}
+
+// JoinApp for any device that holds the network's store: preview runs `ur approve device` there up to its question, and
+// answers the number it shows and the person's yes to it.
+func joinUserVariantApp(ctx context.Context, t testing.TB, phone *userSdkPhone, holderId sidecar.Id, preview func(sidecarId string) (string, func())) {
+	t.Helper()
 	core := phone.app.Core()
 	core.RefreshStoreJoin()
-	holderId := self.Nas.Binding.SidecarId
 	status, err := core.WaitStoreJoin(ctx, func(status *sidecar.StorageJoinStatus) bool {
 		candidate := status.Candidate(holderId)
 		return candidate != nil && candidate.SafetyNumber != ""
@@ -409,12 +429,11 @@ func (self *userVariantWorld) JoinApp(ctx context.Context, t testing.TB, phone *
 	if err != nil {
 		t.Fatalf("the phone found no store to join: %v (%+v)", err, status)
 	}
-	approving, number := self.previewAdmission(ctx, t, core.Identity().SidecarId.String())
+	number, approve := preview(core.Identity().SidecarId.String())
 	if shown := status.Candidate(holderId).SafetyNumber; shown != number {
-		t.Fatalf("the phone shows %s and the NAS %s", shown, number)
+		t.Fatalf("the phone shows %s and the store's device %s", shown, number)
 	}
-	approving.Answer("yes")
-	approving.Finish()
+	approve()
 	if err := core.ConfirmStoreJoin(holderId, number, sidecar.SidecarActConfirmed); err != nil {
 		t.Fatalf("confirm the store on the phone: %v", err)
 	}
@@ -466,8 +485,8 @@ func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	native := &userVariantNative{Name: name, world: self, profile: &s5NativeUr{binary: self.binary, dir: dir, env: []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TMPDIR=" + dir, "UR_INSTANCE=s5",
+	native := &userVariantNative{Name: name, world: self, profile: &s5NativeUr{binary: self.binary, dir: dir, log: filepath.Join(dir, "daemon.log"), env: []string{
+		"PATH=" + writeUserVariantServiceManager(t, dir) + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TMPDIR=" + dir, "UR_INSTANCE=s5",
 		"XDG_RUNTIME_DIR=" + dir, "XDG_STATE_HOME=" + dir, "XDG_CONFIG_HOME=" + dir, "XDG_CACHE_HOME=" + dir,
 		"HTTPS_PROXY=" + self.Ingress.proxyFor(t, name), connect.ExtraRootCAFileEnv + "=" + self.Ingress.RootPath,
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + filepath.Join(dir, "no-session-bus"),
@@ -475,6 +494,47 @@ func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name 
 	native.Start(ctx, t)
 	t.Cleanup(func() { native.close() })
 	return native
+}
+
+// The systemctl and loginctl a device's `ur` finds: the container has no systemd session, and a machine with one must
+// keep its own units. It takes what installing and restarting ur's units asks, keeps each call, and refuses any other.
+const userVariantServiceManagerScript = `#!/bin/sh
+call="${0##*/} $*"
+printf '%s\n' "$call" >> "${0%/*}/calls.log"
+case "$call" in
+"systemctl --user daemon-reload" | "systemctl --user enable "* | "systemctl --user disable "*) exit 0 ;;
+"systemctl --user restart "* | "systemctl --user --no-block restart "* | "loginctl enable-linger") exit 0 ;;
+esac
+echo "the variant world's service manager was not scripted for: $call" >&2
+exit 64
+`
+
+// Writes the stand-in under dir and answers its directory, for the head of PATH.
+func writeUserVariantServiceManager(t testing.TB, dir string) string {
+	t.Helper()
+	commands := filepath.Join(dir, "commands")
+	if err := os.Mkdir(commands, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"systemctl", "loginctl"} {
+		if err := os.WriteFile(filepath.Join(commands, name), []byte(userVariantServiceManagerScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return commands
+}
+
+// What the device's `ur` asked of its service manager, oldest first.
+func (self *userVariantNative) ServiceCalls(t testing.TB) []string {
+	t.Helper()
+	kept, err := os.ReadFile(filepath.Join(self.profile.dir, "commands", "calls.log"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(kept)), "\n")
 }
 
 // Starts the device's daemon on its profile, at first or again after Stop, and opens its keychain.
@@ -522,8 +582,18 @@ func (self *userVariantNative) AwaitStorage(ctx context.Context, t testing.TB, m
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("the %s: %v\n%s", self.Name, err, self.world.recentCalls(self.Name))
+		t.Fatalf("the %s: %v\n%s\n%s", self.Name, err, self.world.recentCalls(self.Name), self.recentLog())
 	}
+}
+
+// The last lines its daemon logged, for a failure's message.
+func (self *userVariantNative) recentLog() string {
+	kept, err := os.ReadFile(self.profile.log)
+	if err != nil {
+		return err.Error()
+	}
+	lines := strings.Split(strings.TrimSpace(string(kept)), "\n")
+	return strings.Join(lines[max(0, len(lines)-60):], "\n")
 }
 
 // The device's control socket, as its own `ur` command dials it.

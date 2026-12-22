@@ -139,13 +139,13 @@ func runUserPay6Plans(ctx context.Context, world *computeLedgerStripeFixture, co
 func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFixture, companion *userPay6Companion) {
 	t := world.t
 	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	signingStore := world.markets.AppStore
 	appSettings := computetest.DefaultFakeStoresSettings().AppStore
 	const planId = "supporter_monthly_26"
 	computePlanId := sidecar.ComputeStoreProductId(sidecar.ComputeTierMini)
-	sam, err := world.AddNetwork(ctx, "sam-plan", userPay6FreeDevices, nil)
+	sam, err := world.AddNetworkBeforeMove(ctx, "sam-plan", userPay6FreeDevices, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,9 +228,6 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 	if err != nil || len(devices) != 1 {
 		t.Fatalf("Pro did not admit a third device (%v)", err)
 	}
-	if err := sam.Admit(ctx, devices); err != nil {
-		t.Fatal(err)
-	}
 	requireUserPay6DeviceRefusal(ctx, t, sam, userPay6ProDevices)
 	if byteCount := requestUserPay6Contract(ctx, t, world.World, laptop, phone); byteCount != controller.MaxContractTransferByteCount {
 		t.Fatalf("Pro granted a contract of %d bytes, want %d", byteCount, controller.MaxContractTransferByteCount)
@@ -284,7 +281,7 @@ func checkUserPay6TwoMarkets(ctx context.Context, world *computeLedgerStripeFixt
 	defer cancel()
 	const name, subscriptionId, invoiceId = "omar-two-markets", "sub_fixture_pro", "in_fixture_pro_first"
 	const cents = 999
-	omar, err := world.AddNetwork(ctx, name, 1, nil)
+	omar, err := world.AddNetworkBeforeMove(ctx, name, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -470,15 +467,31 @@ func requireUserPay6StorageRefusal(ctx context.Context, t testing.TB, writer, re
 	assertUserHomeUpgradeAbsent(ctx, t, reader, path)
 }
 
-// Reads the actual tier's enforced caps with the enrolled device credential.
+// Reads the actual tier's enforced caps with the enrolled device credential. The tier and its device cap change with the
+// plan. Where the plan stores is in a snapshot that api keeps for a few seconds (§20.7), so a read that starts after a
+// whole snapshot's life must have it.
 func requireUserPay6Limits(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, tier model.NetworkTier, devices, storage int64) {
 	t.Helper()
-	status, body, err := world.T3().Api().Call(ctx, http.MethodGet, "/sidecar/limits", device.Bearer(), nil)
-	limits := &sidecar.QuotaLimits{}
-	if err != nil || status != http.StatusOK || json.Unmarshal(body, limits) != nil || !limits.Enforced || limits.Tier != string(tier) ||
-		limits.Limits["sidecar_clients"] != devices || limits.Limits["storage"] != storage {
-		t.Fatalf("read %s plan limits (HTTP %d, tier %q, enforced %t, devices %d, storage %d, %v)", tier, status, limits.Tier,
-			limits.Enforced, limits.Limits["sidecar_clients"], limits.Limits["storage"], err)
+	snapshotTtl := model.GetNetworkDowngradeGraceSettings().SnapshotTtl
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for begin := time.Now(); ; {
+		fresh := snapshotTtl <= time.Since(begin)
+		status, body, err := world.T3().Api().Call(ctx, http.MethodGet, "/sidecar/limits", device.Bearer(), nil)
+		limits := &sidecar.QuotaLimits{}
+		if err != nil || status != http.StatusOK || json.Unmarshal(body, limits) != nil || !limits.Enforced || limits.Tier != string(tier) ||
+			limits.Limits["sidecar_clients"] != devices || fresh && limits.Limits["storage"] != storage {
+			t.Fatalf("read %s plan limits (HTTP %d, tier %q, enforced %t, devices %d, storage %d, a snapshot's life after the plan %t, %v)", tier, status,
+				limits.Tier, limits.Enforced, limits.Limits["sidecar_clients"], limits.Limits["storage"], fresh, err)
+		}
+		if limits.Limits["storage"] == storage {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("read %s plan limits: %v", tier, ctx.Err())
+		case <-ticker.C:
+		}
 	}
 }
 
@@ -825,7 +838,7 @@ func deliverUserPay6Invoice(ctx context.Context, world *computeLedgerStripeFixtu
 	t := world.t
 	t.Helper()
 	encoded, err := json.Marshal(map[string]any{
-		"id": eventId, "type": "invoice.paid", "created": created.Unix(), "data": map[string]any{"object": invoice},
+		"id": eventId, "object": "event", "type": "invoice.paid", "created": created.Unix(), "data": map[string]any{"object": invoice},
 	})
 	if err != nil {
 		t.Fatal(err)

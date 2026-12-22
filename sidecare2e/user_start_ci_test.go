@@ -720,7 +720,7 @@ func admitUserCiRunner(ctx context.Context, t testing.TB, team *WorldTeam, owner
 		NetworkId:         identity.NetworkId.Bytes(),
 		SidecarId:         identity.SidecarId.Bytes(),
 		IdentityPublicKey: identity.IdentityPublicKey,
-		IdentityAlg:       "ed25519",
+		IdentityAlg:       model.SidecarIdentityAlgDouble,
 		TagIds:            [][]byte{tagId.Bytes()},
 		Ephemeral:         true,
 		NotAfter:          time.Now().Add(time.Hour).UnixMilli(),

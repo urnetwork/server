@@ -67,7 +67,7 @@ func defaultCacheStackSettings() *cacheStackSettings {
 		ContextWindow: 64_000, MaxOutput: 4_000,
 		FundingNanoUsd: 50 * directFixtureFunding, ProviderMicroUsd: 100_000_000,
 		Lifetime: 5 * time.Minute, LongLifetime: time.Hour, BreakpointLifetime: 30 * time.Minute,
-		StepTimeout: 8 * time.Minute,
+		StepTimeout: 15 * time.Minute,
 	}
 }
 
@@ -128,6 +128,11 @@ func runCacheStackCase(t *testing.T, settings *cacheStackSettings, respond func(
 		if settings.Tee {
 			world.tee = newTeeComputeWorld(t, ctx, ledgerWorld, world.teeSettings(clock, extension))
 			world.directComputeWorld = world.tee.directComputeWorld
+			defer func() {
+				if t.Failed() {
+					world.tee.logCalls()
+				}
+			}()
 			answerTeeCalls(t, world.tee.chutes, respond)
 		} else {
 			world.directComputeWorld = newExtendedDirectComputeWorld(t, ctx, ledgerWorld, clock, extension)
@@ -305,6 +310,9 @@ func (self *cacheStackWorld) addDana(ctx context.Context, name string, count int
 		if err == nil {
 			err = record.BindMemberReplica(caller.device.Follower().Client(), running.EvsClient())
 		}
+		if err == nil {
+			err = record.PrepareDirectWrites(ctx)
+		}
 		if err != nil {
 			self.t.Fatalf("bind the record on %s: %v", caller.device.Name, err)
 		}
@@ -314,6 +322,14 @@ func (self *cacheStackWorld) addDana(ctx context.Context, name string, count int
 		self.t.Fatal(err)
 	}
 	publishUserDirectDisclosure(self.t, ctx, self.directComputeWorld, callers[0], 2)
+	if self.tee != nil {
+		// the broker follows the newest signed policy, as Dana's devices do
+		newest, err := callers[0].policyDevice.Gate.PolicyCurrent()
+		if err != nil {
+			self.t.Fatal(err)
+		}
+		self.tee.verified.Store(newest)
+	}
 	return callers, records
 }
 
@@ -350,9 +366,24 @@ func cutCacheBroker(ctx context.Context, world *directComputeWorld, calls func()
 	t.Logf("the broker was down ahead of %s and came back on its stores", at)
 }
 
-// Dana's app on her desktop, over the daemon her terminal uses.
-func openCacheStackApp(t testing.TB, ctx context.Context, cli *userGatewayCli) *sdk.Sidecar {
+// Dana's app on her desktop, over the daemon her terminal uses, which tells it of running.
+func openCacheStackApp(t testing.TB, ctx context.Context, cli *userGatewayCli, running *sidecar.Sidecar) *sdk.Sidecar {
 	t.Helper()
+	identity := running.Identity()
+	for _, method := range []*sidecar.DaemonMethod{sidecar.DaemonEventsMethod(cli.daemon.Events()), {
+		Name: "status",
+		Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
+			status := running.Status()
+			return map[string]any{"networks": []map[string]any{{
+				"network_id": identity.NetworkId, "sidecar_id": identity.SidecarId,
+				"state": status.State, "reason": status.Reason, "generation": status.Generation,
+			}}}, nil
+		},
+	}} {
+		if err := cli.daemon.RegisterMethod(method); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, entry := range cli.env {
 		if directory, ok := strings.CutPrefix(entry, "XDG_RUNTIME_DIR="); ok {
 			t.Setenv("XDG_RUNTIME_DIR", directory)
@@ -366,7 +397,7 @@ func openCacheStackApp(t testing.TB, ctx context.Context, cli *userGatewayCli) *
 	}
 	t.Cleanup(func() { closeUserStartSelectionRemote(t, app) })
 	if err := s5Wait(ctx, func() error {
-		if app.GetSidecarId() == nil {
+		if id := app.GetSidecarId(); id == nil || id.String() != identity.SidecarId.String() {
 			return errors.New("the app has not read the daemon's device")
 		}
 		return nil

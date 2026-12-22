@@ -4,6 +4,7 @@ package sidecare2e
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/dnsservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server/model"
@@ -31,6 +33,18 @@ func TestE2eWorldDnsHosts(t *testing.T) {
 		worldSettings := DefaultWorldSettings()
 		worldSettings.NetworkCount = 0
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
+		// dns.yml with a report host, and the lb's address sending with its PTR at the world's own edge
+		worldSettings.AdjustDns = func(settings *dnsservice.DnsSettings) {
+			for _, records := range settings.RootRecords {
+				records.ReportMx = "rpt.reports.example."
+			}
+			settings.SendingAddresses = []dnsservice.DnsSendingAddress{{Address: worldSettings.LbAddress, Name: "o1.out.reports.example."}}
+			octets := worldSettings.LbAddress.As4()
+			settings.Reverse.Zones = []dnsservice.DnsReverseZoneSettings{{
+				Zone:   fmt.Sprintf("%d.%d.%d.in-addr.arpa.", octets[2], octets[1], octets[0]),
+				Prefix: netip.PrefixFrom(worldSettings.LbAddress, 24).Masked().String(),
+			}}
+		}
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
@@ -77,15 +91,17 @@ func TestE2eWorldDnsHosts(t *testing.T) {
 		apex := applies[0].Parameters.Get("net") + "." + strings.TrimSuffix(world.dnssec.root, ".")
 
 		// the world's dns edge answers under the customer's name, validated from the registry's root key
-		_, err = world.AwaitDnsAnswer(ctx, "_smtp._tls."+apex, dns.TypeTXT, func(answer *dns.Msg) bool { return 0 < len(answer.Answer) }, nil)
+		reports := func(answer *dns.Msg) bool {
+			return slices.ContainsFunc(answer.Answer, func(rr dns.RR) bool {
+				txt, ok := rr.(*dns.TXT)
+				return ok && strings.HasPrefix(strings.Join(txt.Txt, ""), "v=TLSRPTv1") && strings.HasSuffix(txt.Txt[0], "@rpt.reports.example")
+			})
+		}
+		_, err = world.AwaitDnsAnswer(ctx, "_smtp._tls."+apex, dns.TypeTXT, reports, nil)
 		check(err)
 		reply, err := internet.Resolver(worldDnsPublicResolver).Resolve(ctx, "_smtp._tls."+domain, dns.TypeTXT)
 		check(err)
-		reports := slices.ContainsFunc(reply.Answer, func(rr dns.RR) bool {
-			txt, ok := rr.(*dns.TXT)
-			return ok && strings.HasPrefix(strings.Join(txt.Txt, ""), "v=TLSRPTv1")
-		})
-		if !reports || !reply.AuthenticatedData {
+		if !reports(reply) || !reply.AuthenticatedData {
 			t.Fatalf("the delegated name does not validate to the world's record: %v (%v)", reply, internet.Resolver(worldDnsPublicResolver).BogusReasons())
 		}
 		if len(internet.Relay("ns1").Queries())+len(internet.Relay("ns2").Queries()) == 0 {
@@ -103,7 +119,7 @@ func TestE2eWorldDnsHosts(t *testing.T) {
 
 		now := time.Now()
 		check(hosts.RunCheck(ctx, now))
-		records := userTeamDomainCall[model.MailRecords](t, ctx, world, http.MethodGet, "/mail/records", team.Owner.Root, nil)
+		records := userTeamDomainCall[model.MailRecords](t, ctx, world, http.MethodGet, "/mail/records", owner.Bearer(), nil)
 		recordStates := map[string]string{}
 		for _, listed := range records.Domains {
 			if listed.Domain != domain {
@@ -140,6 +156,7 @@ func TestE2eWorldDnsHosts(t *testing.T) {
 		if notifications := hosts.Pager().Notifications(); len(notifications) != 1 || notifications[0].Page.Class != "mail-dns-platform" || faults[0].ActedCount()+faults[1].ActedCount() == 0 {
 			t.Fatalf("a root policy that does not validate gave the pages %+v", notifications)
 		}
+		hosts.Pager().Acknowledge(hosts.Pager().OpenKeys()[0])
 		for _, fault := range faults {
 			fault.Remove()
 		}

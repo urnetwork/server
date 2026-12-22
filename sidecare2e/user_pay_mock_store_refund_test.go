@@ -17,7 +17,8 @@ import (
 )
 
 func TestE2eUserPay2MockStoreReversals(t *testing.T) {
-	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	run := readUserPayRun(t, "PAY-2", 1)
+	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		buyer := world.buyer(ctx, "pay2-mock-store-reversals")
 		client := world.client(buyer.Owner())
@@ -94,6 +95,7 @@ func TestE2eUserPay2MockStoreReversals(t *testing.T) {
 			return lots
 		}
 		lots := readLots()
+		run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 		if len(lots) != 0 {
 			t.Fatalf("the new buyer already has lots: %+v", lots)
 		}
@@ -136,8 +138,8 @@ func TestE2eUserPay2MockStoreReversals(t *testing.T) {
 			store.targetReference, store.targetLot = buyPack(store)
 			buyPack(store)
 		}
-		if consumed := play.ConsumeCount(); consumed != 2 {
-			t.Fatalf("Play consumed %d purchases, want two", consumed)
+		if acknowledged, consumed := play.AcknowledgeCount(), play.ConsumeCount(); acknowledged != 2 || consumed != 0 {
+			t.Fatalf("Play took %d acknowledgements and %d consumes of two plans", acknowledged, consumed)
 		}
 
 		readBalance := func(want int64) *sidecar.ComputeBalance {
@@ -189,4 +191,5 @@ func TestE2eUserPay2MockStoreReversals(t *testing.T) {
 			balance = first
 		}
 	})
+	run.qualify(t, childOutput, ranChild)
 }

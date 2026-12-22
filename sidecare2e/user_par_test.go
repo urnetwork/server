@@ -7,11 +7,20 @@ package sidecare2e
 import (
 	"context"
 	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
+	"github.com/urnetwork/sidecar/sidecartest/harnesswaits"
 )
 
 // Cleo's agent parks what needs her, goes on with the rest, and hears of each decision once.
@@ -26,6 +35,7 @@ func TestE2eUserPar1(t *testing.T) {
 			".mcp.json":     `{"mcpServers":{}}` + "\n",
 		}}
 		site.repoId = desk.team.repo(ctx, t, desk, site.pathTexts)
+		site.versions = desk.versions(ctx, t, site.repoId, "docs/setup.md", "docs/faq.md", "AGENTS.md", ".mcp.json")
 		site.userParAgent = desk.laptop.open(ctx, t, "cleo-site", userParDeskModelName(model))
 		site.testApproved(t)
 		site.testDenied(t)
@@ -53,7 +63,7 @@ func TestE2eUserPar2(t *testing.T) {
 		phone := desk.openPhone(ctx, t)
 		defer phone.close(t)
 		notes := &userParNotes{userParAgent: desk.laptop.open(ctx, t, "dana-notes", userParDeskModelName(strong)), ctx: ctx, desk: desk, phone: phone,
-			repoId: desk.repo(ctx, t, pathTexts), pathTexts: pathTexts, idCalls: map[string]*sidecar.HarnessQuestionRequest{}}
+			repoId: desk.laptop.source(ctx, t, pathTexts), pathTexts: pathTexts, idCalls: map[string]*sidecar.HarnessQuestionRequest{}}
 		desk.laptop.clone(ctx, t, notes.repoId, notes.workspace)
 		notes.phoneFeed = newUserParFeed(ctx, desk.settings, notes.id)
 		defer phone.view.AddListener(notes.phoneFeed).Close()
@@ -114,7 +124,7 @@ func TestE2eUserPar4(t *testing.T) {
 		for index := 1; index <= 5; index++ {
 			pathTexts[fmt.Sprintf("list-%d.md", index)] = desk.canary(fmt.Sprintf("list %d of the garden", index)) + "\n"
 		}
-		repoId := desk.repo(ctx, t, pathTexts)
+		repoId := desk.laptop.source(ctx, t, pathTexts)
 		for _, strength := range []sidecar.HarnessStrength{sidecar.HarnessStrengthStrong, sidecar.HarnessStrengthWeak} {
 			testUserParEarlyReads(ctx, t, desk, repoId, pathTexts, strength, userParDeskModelName(strengthNames[strength]))
 			desk.outage(ctx, t, repoId, "a.md")
@@ -134,8 +144,9 @@ func TestE2eUserPar5(t *testing.T) {
 		}}
 	withUserParDesk(t, "PAR-5", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		readme := desk.canary("build1 checks the parser") + "\n"
-		repoId := desk.repo(ctx, t, map[string]string{
+		repoId := desk.build.source(ctx, t, map[string]string{
 			"README.md": readme, "go.mod": "module example.com/build1\n\ngo 1.27\n", "main.go": "package main\n\nfunc main() {}\n",
+			".gitignore": "*.log\n*.txt\n",
 		})
 		desk.build.clone(ctx, t, repoId, container.root)
 		agent := desk.build.open(ctx, t, "dana-builder", userParDeskModelName(model))
@@ -172,16 +183,11 @@ func TestE2eUserPar15(t *testing.T) {
 	}
 }
 
-// PAR-15's working ssh_exec, and a command its enclave's image lacks.
+// PAR-15 step 4's ssh_exec that works on a laptop with no ssh of its own.
 func TestE2eUserPar15Enclave(t *testing.T) {
-	t.Skip("PAR-15 step 4's ssh_exec and the missing command need a measured enclave guest that serves SSH to a laptop's Harness: " +
-		"sidecare2e has no fixture that boots one, and sidecar's own (newTestSshCommand in ssh_command_test.go) attests an in-memory guest inside its package's tests")
-}
-
-// PAR-15 on Community while the store's holder is away: reads come from the cache and writes queue (R-HARN-13).
-func TestE2eUserPar15StoreAway(t *testing.T) {
-	t.Skip("PAR-15's store away needs the shared store-holder world (INTEGRATION.md 10.8 item 10), a Community network whose " +
-		"store indexer the test can take away: sidecare2e's own holder (user_home_holder_test.go) serves sealed objects alone, not evs/store")
+	t.Skip("PAR-15 step 4's ssh_exec needs an enclave guest that takes a laptop's commands: InstallCommands (sidecar's ssh_command_linux.go) " +
+		"takes only a container systemd-nspawn runs in a build with ur_enclave, and each SSH session needs a quote the laptop's compute policy admits, " +
+		"while the enclaves world's rooms (compute_world_enclaves_test.go) run no container, quote nothing and let nobody in over SSH")
 }
 
 // PAR-16. The bench times each model's work and waits on real runs, turns off for each what hurts it, and Dana's next run
@@ -340,6 +346,13 @@ func TestE2eUserPar9Instance(t *testing.T) {
 	})
 }
 
+// PAR-9 on a subscription, whose models have one provider and take no alternate.
+func TestE2eUserPar9Plan(t *testing.T) {
+	requireUserSdkFixture(t)
+	executable := buildUserGatewayUr(t)
+	withParSubscriptions(t, func(ctx context.Context, plans *userPlanWorld) { parPlanAlone(ctx, plans, executable) })
+}
+
 // PAR-10: a long task's summary is ready before its context needs it, on Sam's phone and in a weak harness.
 func TestE2eUserPar10(t *testing.T) {
 	run := parStockRunFor(t, "PAR-10")
@@ -374,4 +387,520 @@ func TestE2eUserPar10(t *testing.T) {
 			run.completed = true
 		}
 	})
+}
+
+// PAR-11: A slow store never stalls a turn. Dana's laptop loses the store in the
+// middle of a long task and works through twenty more turns; killed with its
+// entries unsent and started again, it still delivers each of them once and in
+// order, and her phone never sees a hole. A store that takes ten seconds over
+// each answer holds up none of the second task's turns either.
+func TestE2eUserPar11(t *testing.T) {
+	requireUserSdkFixture(t)
+	if os.Getenv(userPar11LaptopEnv) == strconv.Itoa(os.Getppid()) {
+		runUserPar11Laptop(t)
+		return
+	}
+	qualification := userParQualificationFor(t, "PAR-11", []string{"hosted", "store"}, userPar11BeforeCut, userPar11AfterRestart, userPar11BeforeSlow)
+	if qualification.variant == "store" {
+		runUserPar11Home(t, qualification)
+		return
+	}
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		world, space := newUserSdkWorld(t)
+		defer world.Close()
+		defer space.Close()
+		privacy := sidecartest.NewPrivacyCapture()
+		userFindCaptureEvs(t, world, privacy)
+		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
+		defer cancel()
+		network, err := world.AddNetwork(ctx, "dana-par-11", 1, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
+			t.Fatalf("give Dana's network its hosted store: %v", err)
+		}
+		vaultId, err := createWorldMemberVault(ctx, network)
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitWorldRepoKeys(t, ctx, world, network, vaultId)
+		vaultKey, err := network.Owner().Gkm.CurrentRepoKey(ctx, vaultId)
+		if err != nil || vaultKey == nil {
+			t.Fatalf("read the vault's key: %v", err)
+		}
+		root := session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()
+		laptop := openUserSdkPhoneWithApp(ctx, t, space, root, func(t testing.TB, laptop *userSdkPhone) *sdk.Sidecar {
+			laptop.settings.HostClass = sdk.SidecarHostClassDesktop
+			return openUserSdkApp(t, laptop)
+		}, sdk.SidecarComponentEvs)
+		defer laptop.close(t)
+		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
+		defer phone.close(t)
+		for _, device := range []*userSdkPhone{laptop, phone} {
+			userFindAdmitPhone(ctx, t, network.Owner(), device.app)
+			core := device.app.Core()
+			userBot4AwaitVaultGeneration(ctx, t, core, core.Identity().SidecarId, vaultId, vaultKey)
+		}
+		rig := newUserPar11Rig(ctx, t, world, laptop, phone, vaultId)
+		rig.link = newUserPar11Link(t, world, rig.laptopId, privacy)
+		rig.checkPrivate = func(t testing.TB, private []string) { checkUserParPrivacy(t, privacy, private) }
+		runUserPar11(ctx, t, rig, qualification)
+	})
+}
+
+// PAR-11's call that does read the store: with the store away it waits on the
+// store alone, becomes a job past the foreground limit, and the turn and the
+// run's other calls go on without it.
+func TestE2eUserPar11StoreRead(t *testing.T) {
+	withUserParStack(t, "dana-par-11-read", func(t testing.TB, ctx context.Context, stack *userParStack) {
+		qualification := userParQualificationFor(t, "PAR-11", []string{"hosted"}, userParBeforeRun)
+		lead := stack.agent(ctx, t, "par-reader", sidecar.HarnessToolEvsRead, sidecar.HarnessToolJobWait)
+		qualification.at(t, stack.world, userParBeforeRun)
+		stack.meetStoreAndJob(ctx, t, lead)
+		stack.closeAgents()
+		for _, record := range stack.waits.all() {
+			if record.Cause == sidecar.HarnessWaitStore && (record.Row != "K-28" || record.Holds != sidecar.HarnessWaitHoldsCall || record.CallId == "") {
+				t.Errorf("the store held more than the call that reads it: %+v", record)
+			}
+		}
+		stack.waits.check(t)
+		qualification.report(t)
+	})
+}
+
+// PAR-12: The person is never blocked. While a run is held by an answer
+// streaming, a tool, an approval, a compaction and a job, Sam's terminal echoes
+// every key, takes his steer, answers him in another session and stops the held
+// run; and his phone goes on beside a run that waits for him.
+func TestE2eUserPar12(t *testing.T) {
+	withUserParStack(t, "sam-par-12", func(t testing.TB, ctx context.Context, stack *userParStack) {
+		qualification := userParQualificationFor(t, "PAR-12", []string{"default"}, userPar12BeforeHolds, userPar12BetweenRuns, userPar12BeforePhone)
+		link := newUserPar11Link(t, stack.world, stack.core.Identity().SidecarId, stack.privacy)
+		events := newUserPar12Events()
+		defer stack.harness.Subscribe(events.take)()
+		qualification.at(t, stack.world, userPar12BeforeHolds)
+		for i, state := range stack.heldStates(ctx, t, link, events) {
+			if i == 2 {
+				qualification.at(t, stack.world, userPar12BetweenRuns)
+			}
+			stack.holdConsole(ctx, t, link, events, state)
+			t.Logf("Sam went on while a run was held by: %s", state.name)
+		}
+		qualification.at(t, stack.world, userPar12BeforePhone)
+		if err := stack.phone.app.Core().SetInferLocalEngine(stack.model); err != nil {
+			t.Fatal(err)
+		}
+		stack.actBeside(ctx, t, userBot4PhoneView(t, stack.phone.app), "par12-phone")
+		stack.closeAgents()
+		stack.waits.check(t)
+		qualification.report(t)
+	}, userPar12Settings)
+}
+
+// PAR-12's same acts from the desktop app, over the SDK, while its first run is held.
+func TestE2eUserPar12Sdk(t *testing.T) {
+	withUserParStack(t, "sam-par-12-sdk", func(t testing.TB, ctx context.Context, stack *userParStack) {
+		qualification := userParQualificationFor(t, "PAR-12", []string{"default"}, userParBeforeRun)
+		view, err := stack.desk.NewHarness(`{}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		qualification.at(t, stack.world, userParBeforeRun)
+		stack.actBeside(ctx, t, view, "par12-desk")
+		stack.closeAgents()
+		stack.waits.check(t)
+		qualification.report(t)
+	}, userPar12Settings)
+}
+
+// PAR-12's busy sessions as far as a run can wait for one: a run its sender
+// queues waits its turn, one for a harness that starts no second session queues
+// whatever is picked, the default of Settings › Agents is what an unpicked run
+// goes by, and a queued run is withdrawn before it starts. The busy turn is
+// never handed a run, and the idle session takes each once, in order.
+func TestE2eUserPar12BusySession(t *testing.T) {
+	withUserPar12Desk(t, "sam-par-12-busy", func(ctx context.Context, t testing.TB, desk *userPar12Desk) {
+		qualification := userParQualificationFor(t, "PAR-12", []string{"default"}, userPar12BeforeQueue, userPar12BeforeIdle)
+		claude, closeClaude := desk.open(ctx, t, 73, &userPar12Harness{binary: "claude", client: "claude-code", version: "2.1.334", project: "notes"})
+		defer closeClaude()
+		copilot, closeCopilot := desk.open(ctx, t, 74, userPar12Copilot)
+		defer closeCopilot()
+
+		qualification.at(t, desk.world, userPar12BeforeQueue)
+
+		// queued by choice, with one tap to start it instead
+		const tidy = "Tidy the notes' index."
+		chosen := desk.phone.start(ctx, t, map[string]any{"model": claude.model, "task": tidy, "when_busy": "queue"})
+		if card := desk.phone.awaitQueued(ctx, t, claude, chosen, 1, userPar12Waits); card.SwitchTo != string(sidecar.HarnessWhenBusyNew) || card.Project != "notes" {
+			t.Fatalf("the queued run's card offers no start in a new session: %+v", card)
+		}
+
+		// read-only work for the harness that starts no second session, whatever is picked
+		const review = "Review the atlas for dead links."
+		auto := desk.phone.start(ctx, t, map[string]any{"model": copilot.model, "task": review, "read_only": true})
+		if card := desk.phone.awaitQueued(ctx, t, copilot, auto, 1, userPar12NoStart); card.SwitchTo != "" {
+			t.Fatalf("the card offers a switch that could only lose its place: %+v", card)
+		}
+		const count = "Count the atlas's pages."
+		terminal := startUserPar12Command(ctx, t, desk.cli, "--model="+copilot.model, "--when-busy=new", "--read-only", count)
+		picked := terminal.run(ctx, t)
+		copilot.look(ctx, t)
+		if shown := terminal.await(ctx, t, userPar12NoStart); !strings.Contains(shown, "place 2") {
+			t.Fatalf("ur run shows no place in the queue:\n%s", shown)
+		}
+		const outline = "Outline the atlas."
+		queued := desk.phone.start(ctx, t, map[string]any{"model": copilot.model, "task": outline, "read_only": true, "when_busy": "queue"})
+		desk.phone.awaitQueued(ctx, t, copilot, queued, 3, userPar12Waits)
+
+		// Sam takes the first one back before it starts
+		if err := desk.phone.runs.Stop(auto); err != nil {
+			t.Fatalf("withdraw a queued run: %v", err)
+		}
+		if card := desk.phone.await(ctx, t, copilot, auto, "the withdrawn run", userPar12Over); card.Stopped != "withdrawn" || card.Result != "" {
+			t.Fatalf("the withdrawn run's card reads %+v", card)
+		}
+
+		// the default changes from Auto in Settings › Agents, and the next run goes by it
+		preferences := desk.app.HarnessPreferences()
+		settings := userBot4Decode[sidecar.HarnessInstructions](t, preferences.Instructions)
+		if settings.VaultId != desk.vaultId {
+			t.Fatalf("Settings › Agents edits vault %s, want %s", settings.VaultId, desk.vaultId)
+		}
+		before := settings.Parallel
+		if before == nil {
+			before = &sidecar.HarnessParallelDefaults{Hedge: sidecar.HarnessHedgeAuto, WhenBusy: sidecar.HarnessWhenBusyAuto}
+		}
+		if before.WhenBusy != sidecar.HarnessWhenBusyAuto {
+			t.Fatalf("the default was %q before Sam changed it", before.WhenBusy)
+		}
+		after := *before
+		after.WhenBusy = sidecar.HarnessWhenBusyQueue
+		if err := preferences.SetParallelDefaults(settings.VaultId.String(), string(userProgramJson(t, before)), string(userProgramJson(t, &after)), true); err != nil {
+			t.Fatalf("change the default for busy sessions: %v", err)
+		}
+		const sort = "Sort the atlas's index."
+		unpicked := desk.phone.start(ctx, t, map[string]any{"model": copilot.model, "task": sort, "read_only": true})
+		desk.phone.awaitQueued(ctx, t, copilot, unpicked, 3, userPar12Waits)
+
+		// nothing reached either turn while it went on; idle, each session takes its runs once, in order
+		if runs := append(claude.started(), copilot.started()...); len(runs) != 0 {
+			t.Fatalf("a busy session started %v", runs)
+		}
+		qualification.at(t, desk.world, userPar12BeforeIdle)
+		claude.work(ctx, t, chosen, tidy, "The index is tidy.")
+		copilot.work(ctx, t, picked, count, "Forty pages.")
+		copilot.work(ctx, t, queued, outline, "Three parts.")
+		copilot.work(ctx, t, unpicked, sort, "Sorted.")
+		terminal.await(ctx, t, "Forty pages.")
+		terminal.wait(ctx, t)
+		copilot.look(ctx, t)
+		for run, answer := range map[string]string{queued: "Three parts.", unpicked: "Sorted."} {
+			if card := desk.phone.await(ctx, t, copilot, run, "the run's answer", userPar12Over); card.Result != answer {
+				t.Fatalf("the finished run's card reads %+v, want %q", card, answer)
+			}
+		}
+		if runs := copilot.started(); len(runs) != 3 {
+			t.Fatalf("the session's record names the runs %v", runs)
+		}
+		qualification.report(t)
+	})
+}
+
+// PAR-12's runs that Auto or Sam starts beside a busy Claude Code session: read
+// only in plan mode, in another folder, the third past two extra sessions, his
+// pick over Auto's and the tap that starts a queued one.
+func TestE2eUserPar12NewSession(t *testing.T) {
+	t.Skip("no attached harness's second session is built: AttachedHarnessHost.enqueue never says a harness can start one, " +
+		"nothing starts one for AttachedDelivery.NewSession, a run request carries no program, and checkTask refuses a run for another folder " +
+		"(DESIGN-COMPUTE 34.11 and 7.12; its estimate counts the new sessions on four harnesses' paths with their live conformance runs)")
+}
+
+// PAR-13: Every wait is seen, named and timed. Dana's program of two agents
+// waits on her twice, once with the other agent at work and once with nothing
+// else to do, and meets every other cause this stack has: each wait starts and
+// ends once in the feed, the dot and the card say what it holds and for how
+// long, the meter counts it once by cause, and only a long one is in the result.
+func TestE2eUserPar13(t *testing.T) {
+	register := readUserParRegister(t)
+	withUserParStack(t, "dana-par-13", func(t testing.TB, ctx context.Context, stack *userParStack) {
+		qualification := userParQualificationFor(t, "PAR-13", []string{"default"}, userParBeforeDecision, userParAfterDecision, userParAfterStore)
+		runs := &userParRunLog{}
+		defer stack.harness.Subscribe(runs.take)()
+		lead := stack.lead(ctx, t)
+		leadRunId := lead.Run().Id()
+		meter := func() *sidecar.HarnessParallelMeter {
+			t.Helper()
+			meter, err := stack.harness.ParallelMeter(lead.Id(), leadRunId)
+			if err != nil || meter == nil {
+				t.Fatalf("read the run's meter: %v", err)
+			}
+			return meter
+		}
+
+		person := stack.meetPerson(ctx, t, lead, func(wait *userParPersonWait) {
+			// one agent waits on Dana and the other works
+			program := stack.awaitDot(ctx, t, leadRunId, sidecar.AgentStateWorking, 1)
+			line := stack.programLine(ctx, t, program)
+			if !strings.Contains(line, "● Working") || !strings.Contains(line, "1 waiting on you") || strings.Contains(line, "Waiting") {
+				t.Fatalf("the program's dot does not say it works while one thing waits on Dana: %q", line)
+			}
+			stack.awaitPhoneDot(ctx, t, program, leadRunId, sidecar.AgentStateWorking, 1)
+			before := meter()
+			stack.clock.Advance(time.Minute)
+			after := meter()
+			if work, wall := after.WorkMs-before.WorkMs, after.WallMs-before.WallMs; wall < time.Minute.Milliseconds() ||
+				work < time.Minute.Milliseconds() || (time.Minute+userParSlack).Milliseconds() < work {
+				t.Fatalf("a minute of one agent's answer counts %d ms of work in %d ms", work, wall)
+			}
+			stack.checkCard(t, lead, map[*sidecar.HarnessWaitRecord]time.Duration{wait.approval: time.Minute})
+			if line := stack.programLine(ctx, t, program); !strings.Contains(line, "waiting on your approval of evs_write") || !strings.Contains(line, "· 1 min") {
+				t.Fatalf("a minute in, the program does not name what it waits on: %q", line)
+			}
+		}, func(wait *userParPersonWait) {
+			// both wait, and nothing works
+			program := stack.awaitDot(ctx, t, leadRunId, sidecar.AgentStateWaiting, 2)
+			line := stack.programLine(ctx, t, program)
+			if !strings.Contains(line, "○ Waiting") || !strings.Contains(line, "needs you (2)") || strings.Contains(line, "Working") {
+				t.Fatalf("the program's dot does not say it only waits: %q", line)
+			}
+			stack.awaitPhoneDot(ctx, t, program, leadRunId, sidecar.AgentStateWaiting, 2)
+			before := meter()
+			stack.clock.Advance(3 * time.Minute)
+			after := meter()
+			moved := (3 * time.Minute).Milliseconds()
+			slack := userParSlack.Milliseconds()
+			for what, grew := range map[string]int64{
+				"wall time":     after.WallMs - before.WallMs,
+				"approval time": after.Waits[sidecar.HarnessWaitApproval] - before.Waits[sidecar.HarnessWaitApproval],
+				"question time": after.Waits[sidecar.HarnessWaitPerson] - before.Waits[sidecar.HarnessWaitPerson],
+			} {
+				// each cause counts its own three minutes, and the wall counts them once
+				if grew < moved || moved+slack < grew {
+					t.Errorf("three minutes of two waits add %d ms of %s", grew, what)
+				}
+			}
+			if work := after.WorkMs - before.WorkMs; work != 0 {
+				t.Errorf("%d ms of work was counted while the whole run waited on Dana", work)
+			}
+			stack.checkCard(t, lead, map[*sidecar.HarnessWaitRecord]time.Duration{wait.approval: 4 * time.Minute, wait.question: 3 * time.Minute})
+			qualification.at(t, stack.world, userParBeforeDecision)
+		})
+		qualification.at(t, stack.world, userParAfterDecision)
+		checkUserPar13Result(ctx, t, stack, runs, person)
+
+		stack.meetProviderRefusals(ctx, t, lead)
+		stack.meetKeys(ctx, t, lead)
+		stack.meetStoreAndJob(ctx, t, lead)
+		qualification.at(t, stack.world, userParAfterStore)
+		stack.meetChild(ctx, t, lead)
+		phone := stack.meetPhoneAway(ctx, t)
+
+		checkUserPar13Meter(t, stack, runs, lead, meter)
+		stack.closeAgents()
+		stack.waits.check(t)
+		phone.check(t)
+		records := slices.Concat(stack.waits.all(), phone.all())
+		register.checkRecords(t, records)
+		for _, cause := range userParReachableCauses {
+			if !slices.ContainsFunc(records, func(record *sidecar.HarnessWaitRecord) bool { return record.Cause == cause }) {
+				t.Errorf("no wait event has the cause %s", cause)
+			}
+		}
+		qualification.report(t)
+	})
+}
+
+// PAR-13's run with no waits: nothing in it takes any time on the laptop's
+// clock, and its meter shows how much ran at once and no waits.
+func TestE2eUserPar13NoWaits(t *testing.T) {
+	withUserParStack(t, "dana-par-13-no-waits", func(t testing.TB, ctx context.Context, stack *userParStack) {
+		qualification := userParQualificationFor(t, "PAR-13", []string{"default"}, userParBeforeRun)
+		runs := &userParRunLog{}
+		defer stack.harness.Subscribe(runs.take)()
+		const first, second = "Say hello.", "Say it again."
+		// each reads one file, since an agent is told its meter with a tool's result
+		for prompt, answer := range map[string]string{first: "Hello.", second: "Hello again."} {
+			callId := "read-for-" + answer
+			stack.model.onText(prompt, userParCalls("", &computetest.ScriptedToolCall{Id: callId, Name: sidecar.HarnessToolEvsRead,
+				Arguments: string(userProgramJson(t, map[string]any{"repo": stack.shared.RepoId().String(), "path": userParChecklistPath}))}))
+			stack.model.onResult(callId, func(string) *computetest.ScriptedTurn { return userParText(answer) })
+		}
+		agent := stack.agent(ctx, t, "par-quick", sidecar.HarnessToolEvsRead)
+		qualification.at(t, stack.world, userParBeforeRun)
+		resume := stack.clock.Hold()
+		defer resume()
+		stack.prompt(ctx, t, agent, first)
+		userProgramIdle(ctx, t, agent)
+		stack.prompt(ctx, t, agent, second)
+		userProgramIdle(ctx, t, agent)
+		_, usages := runs.of(agent)
+		if len(usages) != 4 {
+			t.Fatalf("two quick answers of two turns each show %d meters", len(usages))
+		}
+		for _, usage := range usages {
+			meter := usage.ParallelMeter()
+			if meter == nil || len(meter.Waits) != 0 || meter.WorkMs != 0 || meter.Parallel != 0 {
+				t.Fatalf("a run that waited for nothing shows %+v", meter)
+			}
+		}
+		if line := userParMeterLine(stack.model); !strings.Contains(line, " | parallel 0.0") || strings.Contains(line, " | waits ") {
+			t.Fatalf("a run that waited for nothing reads its meter as %q", line)
+		}
+		stack.closeAgents()
+		stack.waits.check(t)
+		qualification.report(t)
+	})
+}
+
+// PAR-13's busy session, which no agent of the shared stack has: an agent sends
+// a run to a harness whose turn goes on and waits for it. The wait is a row of
+// the register, shows on the run's card while it lasts, ends with the session's
+// answer and is counted by cause.
+func TestE2eUserPar13BusySession(t *testing.T) {
+	requireUserSdkFixture(t)
+	register := readUserParRegister(t)
+	model := newUserParModel(t, sidecar.RealClock{})
+	sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
+	withUserPar12Desk(t, "dana-par-13-session", func(ctx context.Context, t testing.TB, desk *userPar12Desk) {
+		qualification := userParQualificationFor(t, "PAR-13", []string{"default"}, userParBeforeRun)
+		copilot, closeCopilot := desk.open(ctx, t, 74, userPar12Copilot)
+		defer closeCopilot()
+		defer model.explain(t)
+		if err := desk.laptop.SetInferLocalEngine(model); err != nil {
+			t.Fatal(err)
+		}
+		harness, err := desk.laptop.Harness()
+		if err != nil {
+			t.Fatal(err)
+		}
+		waits := newUserParWaits()
+		defer harness.Subscribe(waits.take)()
+		stack := &userParStack{core: desk.laptop, harness: harness, model: model, waits: waits}
+		agent := stack.agent(ctx, t, "par-session", sidecar.AgentToolWorkPlan, "harness_run", "harness_run_wait")
+		const prompt = "Have the atlas session count its pages."
+		const task = "Count the atlas's pages."
+		const answer = "Forty pages."
+		sent := make(chan string, 1)
+		model.onWork(t, "plan-run", prompt, userParCalls("", &computetest.ScriptedToolCall{Id: "send-run", Name: "harness_run",
+			Arguments: string(userProgramJson(t, map[string]any{"model": copilot.model, "task": task, "read_only": true}))}))
+		model.onResult("send-run", func(result string) *computetest.ScriptedTurn {
+			run, ok := strings.CutPrefix(strings.TrimSpace(result), "run ")
+			if !ok {
+				return userParText("The run was not sent: " + result)
+			}
+			sent <- run
+			return userParCalls("", &computetest.ScriptedToolCall{Id: "await-run", Name: "harness_run_wait", Arguments: fmt.Sprintf(`{"run":%q,"timeout":45}`, run)})
+		})
+		model.onResult("await-run", func(string) *computetest.ScriptedTurn { return userParText("The atlas is counted.") })
+		qualification.at(t, desk.world, userParBeforeRun)
+		stack.prompt(ctx, t, agent, prompt)
+		wait := waits.start(ctx, t, "K-40", "await-run")
+		if wait.Cause != sidecar.HarnessWaitSession || wait.Holds != sidecar.HarnessWaitHoldsAgent || wait.Deadline.IsZero() || wait.RunId != agent.Run().Id() {
+			t.Fatalf("the wait on the busy session reads %+v", wait)
+		}
+		copilot.look(ctx, t)
+		stack.checkCard(t, agent, map[*sidecar.HarnessWaitRecord]time.Duration{wait: 0})
+		copilot.work(ctx, t, <-sent, task, answer)
+		if end := waits.end(ctx, t, wait); end.Ended != sidecar.HarnessWaitDone {
+			t.Fatalf("the session's answer ended its wait as %s", end.Ended)
+		}
+		userProgramIdle(ctx, t, agent)
+		requests := model.answered()
+		if last := requests[len(requests)-1].Request.Messages; !strings.Contains(last[len(last)-1].Text(), answer) {
+			t.Fatalf("the session's answer did not reach the agent: %q", last[len(last)-1].Text())
+		}
+		meter, err := harness.ParallelMeter(agent.Id(), agent.Run().Id())
+		if err != nil {
+			t.Fatal(err)
+		}
+		waited, _ := waits.byCause(agent.Run().Id())
+		if short := meter.Waits[sidecar.HarnessWaitSession] - waited[sidecar.HarnessWaitSession]; waited[sidecar.HarnessWaitSession] == 0 || short < 0 || 1 < short {
+			t.Fatalf("the meter counts %d ms waiting on a session and its wait event %d ms", meter.Waits[sidecar.HarnessWaitSession], waited[sidecar.HarnessWaitSession])
+		}
+		stack.closeAgents()
+		waits.check(t)
+		register.checkRecords(t, waits.all())
+		qualification.report(t)
+	})
+}
+
+// PAR-14: Every wait is in the register. The code's waits and Appendix K agree
+// in both directions at the tested tip, a run through every wait this stack
+// reaches names only its rows, and a wait outside the helper, a changed one, a
+// dropped one and a row with no reason each fail by name.
+func TestE2eUserPar14(t *testing.T) {
+	register := readUserParRegister(t)
+	for _, finding := range slices.Concat(harnesswaits.RowFindings(register.rows), harnesswaits.CallFindings(register.rows, register.code),
+		harnesswaits.StaleFindings(register.rows, register.code, harnesswaits.RowsAwaitingCode), register.blocking(t, register.sources)) {
+		t.Error(finding)
+	}
+	if len(register.code.Calls) == 0 || len(register.rows) < 100 {
+		t.Fatalf("the tested build holds %d waits and %d rows", len(register.code.Calls), len(register.rows))
+	}
+	for operation, reason := range harnesswaits.Exceptions {
+		if strings.TrimSpace(reason) == "" {
+			t.Errorf("%s is allowed outside Wait with no reason", operation)
+		}
+	}
+	checkUserPar14Planted(t, register)
+	checkUserPar14Mismatches(t, register)
+	if t.Failed() {
+		return
+	}
+
+	withUserParStack(t, "dana-par-14", func(t testing.TB, ctx context.Context, stack *userParStack) {
+		qualification := userParQualificationFor(t, "PAR-14", []string{"default"}, userParBeforeDecision, userParAfterDecision, userParAfterStore)
+		lead := stack.lead(ctx, t)
+		stack.meetPerson(ctx, t, lead, func(*userParPersonWait) {}, func(*userParPersonWait) {
+			qualification.at(t, stack.world, userParBeforeDecision)
+		})
+		qualification.at(t, stack.world, userParAfterDecision)
+		stack.meetProviderRefusals(ctx, t, lead)
+		stack.meetKeys(ctx, t, lead)
+		stack.meetStoreAndJob(ctx, t, lead)
+		qualification.at(t, stack.world, userParAfterStore)
+		stack.meetChild(ctx, t, lead)
+		phone := stack.meetPhoneAway(ctx, t)
+		stack.closeAgents()
+
+		records := slices.Concat(stack.waits.all(), phone.all())
+		register.checkRecords(t, records)
+		reached := map[string]bool{}
+		causes := map[sidecar.HarnessWaitCause]bool{}
+		for _, record := range records {
+			reached[record.Row], causes[record.Cause] = true, true
+			if len(register.code.RowPlaces[record.Row]) == 0 {
+				t.Errorf("a run waited on %s, which no call of the code names", record.Row)
+			}
+		}
+		for _, cause := range userParReachableCauses {
+			if !causes[cause] {
+				t.Errorf("the run never waited on a %s", cause)
+			}
+		}
+		rows := slices.SortedFunc(maps.Keys(reached), userParCompareRows)
+		t.Logf("PAR-14 ran %d wait events over the rows %v", len(records), rows)
+		qualification.report(t)
+	})
+}
+
+// The third holds of PAR-14 whole: every row of a run's work is named by a call.
+// It stands apart so what the code does not wait on yet is told and not hidden.
+func TestE2eUserPar14EveryRow(t *testing.T) {
+	register := readUserParRegister(t)
+	missing := []string{}
+	for _, row := range register.rows {
+		if row.Cause != harnesswaits.CauseOutside && len(register.code.RowPlaces[row.Id]) == 0 {
+			missing = append(missing, row.Id)
+			if harnesswaits.RowsAwaitingCode[row.Id] == "" {
+				t.Errorf("no wait of the code names %s, and nothing says where it waits its own way (%s)", row.Id, row.Wait)
+			}
+		}
+	}
+	if t.Failed() || len(missing) == 0 {
+		return
+	}
+	slices.SortFunc(missing, userParCompareRows)
+	t.Skipf("%d of Appendix K's rows wait their own way and not through Harness.Wait yet: %s", len(missing), strings.Join(missing, ", "))
 }

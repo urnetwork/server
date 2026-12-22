@@ -202,6 +202,8 @@ func TestE2eItBridgeShares(t *testing.T) {
 		worldSettings := DefaultWorldSettings()
 		worldSettings.AclContractGate = true
 		worldSettings.Hosts.CaseTimeout = 25 * time.Minute
+		// a share never reached prints its host's session lines, which the frames between them would push out
+		worldSettings.DumpLogLineCount = 20000
 		settings.World = worldSettings
 		x := NewItBridgeWorld(t, settings)
 		ctx, cancel := x.world.StepContext(t.Context(), x.world.HostsSettings().CaseTimeout)

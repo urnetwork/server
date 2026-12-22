@@ -57,9 +57,9 @@ func (self *par16Measured) change(t testing.TB, measuredOn string) *sidecar.Comp
 	return change
 }
 
-// The pins of one model under a release of the bench.
+// The pins of one model under a release of the bench. A test build carries no version, which the release script stamps.
 func par16Pins(style par16Style, version, release string) harnessbench.Provenance {
-	return harnessbench.Provenance{Serving: harnessbench.ServingPin{Provider: userTeeProvider}, HarnessVersion: sidecar.Version, Model: string(style), ModelVersion: version,
+	return harnessbench.Provenance{Serving: harnessbench.ServingPin{Provider: userTeeProvider}, HarnessVersion: "par16-build-1", Model: string(style), ModelVersion: version,
 		FixtureVersion: "par16-" + release, Milestone: harnessbench.MilestoneM11, Billing: harnessbench.BillingMetered}
 }
 
@@ -72,6 +72,7 @@ func probePar16(t *testing.T, pins harnessbench.Provenance) []record.FirstTokenS
 		if err != nil {
 			t.Fatal(err)
 		}
+		parDeskExplain(t, model)
 		router, err := model.Router(nil)
 		if err != nil {
 			t.Fatal(err)
@@ -502,6 +503,7 @@ func runPar16Ship(t *testing.T, stock *parDeskStock, first map[par16Style]*par16
 		if err != nil {
 			t.Fatal(err)
 		}
+		parDeskExplain(t, model)
 		caller := parPaidLaptop(t, ctx, world, "dana-models", &parTeeModels{clock: world.clock, model: model})
 		privacy := world.T3().Net().Capture()
 		dana := &par16Dana{parDesk: newParDesk(t, ctx, executable, caller.device.Sidecar()), world: world, caller: caller, model: model, canary: privacy.CanaryText("PAR-16 private practice note")}

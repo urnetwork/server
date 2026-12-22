@@ -66,7 +66,7 @@ func (self *userReviewCompanies) install(t testing.TB, world *directComputeWorld
 	lines := []map[string]any{}
 	for _, id := range []string{sidecar.PlanIdGrok, sidecar.PlanIdChatGpt} {
 		name, family := "Grok", "grok"
-		signin := map[string]any{"kind": "device_code", "client_id": self.code.DeviceClientId(), "scopes": []string{"openid", "offline_access", "fixture_plan"}, "referrer": "urnetwork-test"}
+		signin := map[string]any{"kind": "device_code", "client_id": self.code.DeviceClientId(), "scopes": []string{"openid", "profile", "email", "offline_access", "fixture_plan"}, "referrer": "urnetwork-test"}
 		renewal := map[string]any{"kind": "strict", "grace_seconds": 0}
 		if id == sidecar.PlanIdChatGpt {
 			name, family = "ChatGPT", "gpt"

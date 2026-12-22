@@ -28,7 +28,7 @@ import (
 const (
 	cache16Line = "Keeps a cached prompt at a provider up to an hour where that saves money. OpenAI may keep it up to 24 hours in GPU-local storage and Gemini up to 12 hours on SSD on their own; Off asks them for the shortest."
 	// The type of work the signed policy has a prior for: a person answers nine times in ten before the next expiry.
-	cache16Task = "code"
+	cache16Task = string(sidecar.PickerBuild)
 	// A renewal goes out this long after the request before it began, a tenth of the 5 minutes before it lapses.
 	cache16PingGap   = 270 * time.Second
 	cache16PingCount = 5
@@ -75,6 +75,10 @@ func (self *cache16World) extend(t testing.TB, clock *directFixtureClock) *direc
 	extension.device = func(settings *sidecar.SidecarSettings) {
 		device(settings)
 		settings.Harness.AskAndContinue = false
+		// An open run renews its session's lease every 30 seconds of the harness's clock, which the case moves by minutes
+		// at a time: the lease outlasts the case instead of lapsing in one move, as it would on a device left asleep.
+		settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = 24*time.Hour, 24*time.Hour
+		settings.Harness.SessionClaimRenewAfter = 12 * time.Hour
 	}
 	extension.catalog = func(model *protocol.InferCatalogModel) {
 		catalog(model)
@@ -112,8 +116,12 @@ func cache16Answer(call *computetest.FakeInferenceCall) *computetest.FakeInferen
 func (self *cache16World) enroll(ctx context.Context, executable string) {
 	t := self.t
 	t.Helper()
-	callers, _ := self.addDana(ctx, "dana-cache-longer", 2)
+	callers, records := self.addDana(ctx, "dana-cache-longer", 2)
 	self.dana, self.phone = callers[0], callers[1]
+	// an agent asks a person only from a turn its signed record already holds
+	if err := records[0].PrepareDirectWrites(ctx); err != nil {
+		t.Fatal(err)
+	}
 	running := self.dana.device.Sidecar()
 	var err error
 	if self.harness, err = running.Harness(); err != nil {
@@ -122,7 +130,7 @@ func (self *cache16World) enroll(ctx context.Context, executable string) {
 	self.harness.SetHost(userBotFileWorkspace(t.TempDir()))
 	self.canary = self.serviceLog.CanaryText("a cache-longer message")
 	self.T3().Net().Capture().Forbid("a cache-longer message", []byte(self.canary))
-	methods := append(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.HarnessDaemonMethods()...)
+	methods := sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx})
 	self.desk = newCacheDesk(t, ctx, executable, running, append(methods, sidecar.DaemonComputeDisclosureMethods(nil)...)...)
 	if self.view, err = self.desk.app.NewHarness("{}"); err != nil {
 		t.Fatal(err)
@@ -202,7 +210,7 @@ func (self *cache16World) turnOff(ctx context.Context) {
 	}
 }
 
-// An agent whose tasks are code, open in the app.
+// An agent whose task is to build, open in the app.
 func (self *cache16World) openAgent(ctx context.Context, name string, model string) sidecar.HarnessAgent {
 	t := self.t
 	t.Helper()
@@ -224,6 +232,7 @@ func (self *cache16World) awaitSettled(ctx context.Context, agent sidecar.Harnes
 	case <-ctx.Done():
 		self.FailProgress(self.t, "wait for the app to show "+agent.Name()+" settled", ctx.Err(), nil)
 	}
+	self.screen.checkAnswered(self.t, len(self.screen.of(sidecar.HarnessEventAgentSettled)))
 	if err := agent.WaitForIdle(ctx); err != nil {
 		self.t.Fatal(err)
 	}
@@ -272,7 +281,16 @@ func (self *cache16World) question(ctx context.Context, agent sidecar.HarnessAge
 	t := self.t
 	t.Helper()
 	cards := []*sidecar.HarnessQuestionRequest{}
+	settled := len(self.screen.of(sidecar.HarnessEventAgentSettled))
 	userRecoveryWait(ctx, t, "the app to show the agent's question", func() (bool, error) {
+		if settled < len(self.screen.of(sidecar.HarnessEventAgentSettled)) {
+			for _, event := range self.screen.of(sidecar.HarnessEventToolExecutionEnd) {
+				var result json.RawMessage
+				event.Decode("result", &result)
+				t.Logf("a tool answered %.600s", result)
+			}
+			t.Fatalf("%s went on without asking Dana", agent.Name())
+		}
 		raw, err := self.view.PendingQuestions(agent.Id().String(), agent.Run().Id().String())
 		if err != nil {
 			return false, err

@@ -39,13 +39,15 @@ func (self pay3WalletGraceRates) Rates(_ operator.Env, _ context.Context, networ
 // local Harness and workspace usable during grace and suspension. Stripe runs
 // on loopback.
 func TestE2eUserPay3WalletGrace(t *testing.T) {
-	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	run := readUserPayRun(t, "PAY-3", 1)
+	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		model := newUserBotFileModel(t, nil)
 		// Enrollment builds the device router from the current release manifest.
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		buyer := world.buyer(ctx, "pay3-wallet-grace")
 		device := buyer.Owner()
+		createUserPayVault(ctx, world.World, buyer)
 		networkId := device.Sidecar().Identity().NetworkId
 		client := world.client(device)
 
@@ -115,6 +117,7 @@ func TestE2eUserPay3WalletGrace(t *testing.T) {
 		}
 
 		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: initialCredits})
+		run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 		readWallet(sidecar.ComputeAccountStateActive, initial, 0)
 		localTurn, closeLocal := openPay3WalletLocalHarness(ctx, t, device.Sidecar(), model)
 		defer closeLocal()
@@ -220,6 +223,7 @@ func TestE2eUserPay3WalletGrace(t *testing.T) {
 		checkAdmitted(sidecar.ComputeAccountStateActive, probe)
 		readWallet(sidecar.ComputeAccountStateActive, recovery, 0)
 	})
+	run.qualify(t, childOutput, ranChild)
 }
 
 // Opens the enrolled device's native Harness and supplies only its local engine.
@@ -231,8 +235,15 @@ func openPay3WalletLocalHarness(ctx context.Context, t testing.TB, device *sidec
 	grace := userBotFileTurn{
 		prompt: "Save this rehearsal reminder in my checklist.",
 		answer: "I saved the rehearsal reminder.",
-		steps: []userBotFileStep{{id: "write-checklist", name: "write",
-			args: map[string]any{"path": name, "content": note}, result: "Successfully wrote to " + name}},
+		// A strong run files its work plan before its first write (QD-2024).
+		steps: []userBotFileStep{
+			{id: "plan-checklist", name: sidecar.AgentToolWorkPlan, result: "Work plan updated.", args: map[string]any{
+				"goal": "Save the rehearsal reminder", "done": "The checklist holds the reminder", "first_pass": []string{"save"},
+				"deadline": "propose", "estimate": 5, "steps": []map[string]any{
+					{"id": "save", "title": "Save the reminder", "state": "doing", "estimate": 5, "makes": []string{"checklist"}},
+				}}},
+			{id: "write-checklist", name: "write", args: map[string]any{"path": name, "content": note}, result: "Successfully wrote to " + name},
+		},
 	}
 	suspended := userBotFileTurn{
 		prompt: "Open my saved rehearsal checklist.",
@@ -254,7 +265,7 @@ func openPay3WalletLocalHarness(ctx context.Context, t testing.TB, device *sidec
 	workspace := t.TempDir()
 	harness.SetHost(userBotFileWorkspace(workspace))
 	agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
-		Name: "pay3-local-checklist", Model: computetest.ScriptedModelDefaultName, Tools: []string{"read", "write"},
+		Name: "pay3-local-checklist", Model: computetest.ScriptedModelDefaultName, Tools: []string{sidecar.AgentToolWorkPlan, "read", "write"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -287,9 +298,10 @@ func openPay3WalletLocalHarness(ctx context.Context, t testing.TB, device *sidec
 		}
 		observed := checkUserBotFileEvents(stepCtx, t, events, turn.steps, turn.answer, true)
 		userBot4Idle(stepCtx, t, agent)
-		if observed.answer != turn.answer || observed.tools[0].text != turn.steps[0].result ||
-			len(model.Calls()) != before+2 {
-			t.Fatalf("local work in wallet state %s did not complete its exact answer, tool result and two local calls", state)
+		last := len(turn.steps) - 1
+		if observed.answer != turn.answer || observed.tools[last].text != turn.steps[last].result ||
+			len(model.Calls()) != before+len(turn.steps)+1 {
+			t.Fatalf("local work in wallet state %s did not complete its exact answer, tool results and local calls", state)
 		}
 		data, err := os.ReadFile(filepath.Join(checkUserBotFileWorkspace(t, workspace, true), name))
 		if err != nil || string(data) != note {

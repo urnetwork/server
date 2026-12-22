@@ -124,7 +124,8 @@ type T3WorldSettings struct {
 	// FakeServiceGates): evs and gkm.
 	GatedServices []string
 	// sidecar.yml as the world puts it for the process while it runs, given each network's id as preview_networks
-	// lists it, quoted: T3WorldPreviewSidecarYaml, preview_networks alone. A world of hosts adds each service's gate.
+	// lists it, quoted: T3WorldPreviewSidecarYaml, preview_networks and the auth features of this build. A world of
+	// hosts adds each service's gate.
 	SidecarYaml func(previewNetworkIds []string) string
 	// pro.yml's sidecar limits the world's api and hosts run under for its life (§20.4), which the test stack's
 	// pro.yml does not carry. nil leaves the process's pro.yml as it is, where every sidecar limit reads zero.
@@ -215,9 +216,16 @@ func DefaultT3WorldSettings() *T3WorldSettings {
 	}
 }
 
-// sidecar.yml with preview_networks alone: the networks a world admits to enrollment (D-TRUST-3).
+// sidecar.yml with the networks a world admits to enrollment (D-TRUST-3) and what its log-reading services implement.
 func T3WorldPreviewSidecarYaml(previewNetworkIds []string) string {
-	return fmt.Sprintf("sidecar:\n  preview_networks: [%s]\n", strings.Join(previewNetworkIds, ", "))
+	return fmt.Sprintf("sidecar:\n  preview_networks: [%s]\n%s\n", strings.Join(previewNetworkIds, ", "), T3WorldAuthFeaturesYaml())
+}
+
+// sidecar.yml's auth_features line for a world whose services are the same build as its devices: every log-reading
+// service names every feature the build implements, or api refuses the base a new device signs (DESIGN-COMPUTE §16.6).
+func T3WorldAuthFeaturesYaml() string {
+	features := "[" + strings.Join(sidecar.AuthFeaturesImplemented().Names(), ", ") + "]"
+	return fmt.Sprintf("  auth_features: {api: %s, evs: %s, gkm: %s, mxedge: %s, compute: %s}", features, features, features, features, features)
 }
 
 // Where the networks a world makes keep their content.
@@ -852,14 +860,16 @@ func (self *T3World) gateNetworksWithLock() {
 		networkIds = append(networkIds, strconv.Quote(network.NetworkId.String()))
 		connectIds = append(connectIds, connect.Id(network.NetworkId))
 	}
-	if self.popConfig != nil {
-		self.popConfig()
-	}
 	sidecarYaml := self.settings.SidecarYaml
 	if sidecarYaml == nil {
 		sidecarYaml = T3WorldPreviewSidecarYaml
 	}
+	// the new file stands before the old one goes, so no service reads a world with no networks between them
+	popConfig := self.popConfig
 	self.popConfig = server.Testing_PushSidecarConfig(sidecarYaml(networkIds))
+	if popConfig != nil {
+		popConfig()
+	}
 	for _, service := range self.settings.GatedServices {
 		self.net.Fakes().Gates.OpenService(service, connectIds...)
 	}
@@ -919,16 +929,22 @@ func (self *T3World) AddNetworkWithId(ctx context.Context, networkId server.Id, 
 	return network, nil
 }
 
-// Puts networkId on a compute plan from now for period, as a store's first paid period does: the Pro it includes,
+// How long before its grant a fixture's compute plan began, as a store's period begins before its notice arrives. A
+// plan begun at the grant's own reading of the clock had not begun yet for a read after the clock stepped back a few
+// milliseconds, which a container's does (TestFs124CliOnT3's seed 32).
+const computePlanNoticeDelay = time.Minute
+
+// Puts networkId on a compute plan now for period, as a store's first paid period does: the Pro it includes,
 // through the product's own grant, and its compute_tier row, which makes the hosted store the network's current one
 // (§48.11). A binary that does not link the compute ledger has no compute_tier, and there Pro alone is hosted.
 func GrantComputePlan(ctx context.Context, networkId server.Id, period time.Duration) (returnErr error) {
 	now := server.NowUtc()
+	startTime := now.Add(-computePlanNoticeDelay)
 	reference := "fixture-plan-" + networkId.String()
 	if granted, err := controller.ComputeTierGrantPro(ctx, nil, &controller.ComputeTierProPeriod{
 		NetworkId:     networkId,
 		Tier:          sidecar.ComputeTierPro,
-		StartTime:     now,
+		StartTime:     startTime,
 		PaidEndTime:   now.Add(period),
 		TransactionId: reference,
 		PurchaseToken: reference,
@@ -944,9 +960,9 @@ func GrantComputePlan(ctx context.Context, networkId server.Id, period time.Dura
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `
 				INSERT INTO compute_tier (network_id, tier, market, market_ref, period_start, period_end, state, update_time)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $5)
-			`, networkId, int16(sidecarmodel.ComputeTierLevelPro), int16(sidecarmodel.ComputeMarketStripe), reference, now, now.Add(period),
-				int16(sidecarmodel.ComputeTierStateActive)))
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			`, networkId, int16(sidecarmodel.ComputeTierLevelPro), int16(sidecarmodel.ComputeMarketStripe), reference, startTime, now.Add(period),
+				int16(sidecarmodel.ComputeTierStateActive), now))
 		})
 	}, func(err error) {
 		returnErr = err

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -149,6 +150,14 @@ func publishUserCacheListing(t testing.TB, ctx context.Context, world *directCom
 		t.Fatal(err)
 	}
 	world.awaitBroker(ctx)
+}
+
+// The Harness's daemon methods over the one network running hosts, so the daemon can tell the person's own act from a
+// harness's.
+func userCacheRunHarnessMethods(running *sidecar.Sidecar) []*sidecar.DaemonMethod {
+	return sidecar.HarnessDaemonMethods(func() []sidecar.DaemonNetwork {
+		return []sidecar.DaemonNetwork{{NetworkId: running.Identity().NetworkId, Sidecar: running}}
+	})
 }
 
 // One request as the seller's instance read it, and what it answered with.
@@ -418,6 +427,18 @@ func userCacheTool(t testing.TB, id string, name string, arguments any) *compute
 		Usage: &sidecar.InferUsage{InputTokens: 1, OutputTokens: uint64(len(encoded)/4 + 1)}}
 }
 
+// The same turn with the agent's plan ahead of its calls, which the Harness asks of a strong agent before the first
+// write of each prompt (DESIGN-COMPUTE §35.6).
+func userCachePlanned(t testing.TB, turn *computetest.ScriptedTurn, goal string) *computetest.ScriptedTurn {
+	t.Helper()
+	planned := userCacheTool(t, "plan-"+turn.ToolCalls[0].Id, "work_plan", map[string]any{
+		"goal": goal, "done": "The files read as Dana asked.", "first_pass": []string{"write the files"}, "deadline": "Within the hour",
+	})
+	turn.ToolCalls = append(planned.ToolCalls, turn.ToolCalls...)
+	turn.Usage.OutputTokens += planned.Usage.OutputTokens
+	return turn
+}
+
 // A request's prefix as the seller's cache reads it, block by block and each block's bytes as sent: the system message,
 // the tools, then every other message; and how many of the blocks are the head's.
 type userCacheBlocks struct {
@@ -549,13 +570,21 @@ func newUserCacheNetwork(t testing.TB, ctx context.Context, world *directCompute
 	return dana
 }
 
-// A device's Harness on clock, with no retry that would hide a refused call.
+// A device's Harness on clock, with the fewest retries the settings allow. The seller keeps every request it reads, so a
+// repeated one fails a case's count.
 func userCacheHarnessSettings(settings *sidecar.SidecarSettings, clock sidecar.Clock) {
-	if settings.Harness == nil {
-		settings.Harness = sidecar.DefaultHarnessSettings()
+	// a copy, since the devices of a world start from the same settings and each has a clock of its own
+	harness := *sidecar.DefaultHarnessSettings()
+	if settings.Harness != nil {
+		harness = *settings.Harness
 	}
-	settings.Harness.RetryCount = 0
+	settings.Harness = &harness
+	settings.Harness.RetryCount = 1
 	settings.Harness.SetClockForTest(clock)
+	// An open run renews its session's lease every 30 seconds of the Harness's clock, which a case moves by minutes at
+	// once: the lease outlasts the case, where one move would lapse it as it does on a device left asleep.
+	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = 24*time.Hour, 24*time.Hour
+	settings.Harness.SessionClaimRenewAfter = 12 * time.Hour
 }
 
 // The run's events from the Harness, as a person's view of the agent receives them.
@@ -607,12 +636,36 @@ func userCacheEventText(event *sidecar.HarnessEvent) string {
 	return userCacheClip(string(encoded))
 }
 
-// Requires the last of events to be a run that ended as asked, not on an error or a limit.
+// Requires the last of events to be a run that ended as asked, not on an error or a limit; else it names the run's
+// messages in order, every tool call that failed and what the run last sent.
 func userCacheRequireSettled(t testing.TB, name string, events []*sidecar.HarnessEvent) {
 	t.Helper()
 	stop := ""
-	if last := events[len(events)-1]; !last.Decode("stopReason", &stop) || stop != sidecar.HarnessStopEnded {
-		t.Fatalf("%s settled as %q: %s", name, stop, userCacheEventText(last))
+	if last := events[len(events)-1]; last.Decode("stopReason", &stop) && stop == sidecar.HarnessStopEnded {
+		return
+	}
+	lines := []string{}
+	for i, event := range events {
+		if event.Type == sidecar.HarnessEventMessageEnd && event.Message() != nil {
+			message, names := event.Message(), []string{}
+			for _, call := range message.ToolCalls() {
+				names = append(names, call.Name)
+			}
+			lines = append(lines, fmt.Sprintf("%s %v %.160q", message.Role(), names, message.Text()))
+		}
+		failed := false
+		if event.Type == sidecar.HarnessEventToolExecutionEnd && event.Decode("isError", &failed) && failed || len(events)-12 <= i {
+			lines = append(lines, userCacheEventText(event))
+		}
+	}
+	t.Fatalf("%s settled as %q:\n%s", name, stop, strings.Join(lines, "\n"))
+}
+
+// Waits until agent takes the next prompt: its run says it settled a moment before.
+func userCacheAwaitIdle(t testing.TB, ctx context.Context, agent sidecar.HarnessAgent) {
+	t.Helper()
+	if err := agent.WaitForIdle(ctx); err != nil {
+		t.Fatalf("%s stays at work after it settled: %v", agent.Name(), err)
 	}
 }
 
@@ -642,6 +695,7 @@ func userCachePrompt(t testing.TB, ctx context.Context, view *sdk.SidecarHarness
 	}
 	seen := events.until(t, ctx, sidecar.HarnessEventAgentSettled)
 	userCacheRequireSettled(t, agent.Name(), seen)
+	userCacheAwaitIdle(t, ctx, agent)
 	return seen
 }
 
