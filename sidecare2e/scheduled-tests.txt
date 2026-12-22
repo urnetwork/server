@@ -172,7 +172,9 @@ user stack fake-engine sidecare2e TestE2eUserModel1ExistingVaultOffline
 user stack fake-engine sidecare2e TestE2eUserModel1Interruptions
 user stack fake-engine sidecare2e TestE2eUserModel1PastBudgets
 user stack fake-engine sidecare2e TestE2eUserModel1SecondPhone
-user stack hosted sidecare2e TestE2eUserRec1
+user stack hosted sidecare2e TestE2eUserRec1 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserRec1 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserRec1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBot4
 user stack hosted sidecare2e TestE2eUserBot4Shared
 user stack hosted sidecare2e TestE2eUserBot4Terminal
