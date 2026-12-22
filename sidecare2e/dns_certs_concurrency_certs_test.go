@@ -150,6 +150,7 @@ func startDnsCertsOnWorld(t testing.TB, settings *dnsCertsSettings, world *World
 	if self.monitorBearer, err = dnsCertsBearer(); err != nil {
 		t.Fatal(err)
 	}
+	world.credentials.dnsMonitorBearer = self.monitorBearer
 	verifyLines := []string{}
 	for _, caller := range []struct {
 		name   string

@@ -8,6 +8,7 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -21,9 +22,9 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -34,6 +35,8 @@ const (
 	inst7WriteTwo     = "Write these changes to 2 harnesses' files and seal them?"
 	inst7RemoveAll    = "Apply these changes and remove the selected install metadata for this instance?"
 	inst7DisclosureAt = "Engy runs this model outside a TEE."
+	// What the shared close counts of each session: the model calls its run holds.
+	inst7CallEffect = "recorded model call"
 	// The models Dana chose for her harnesses herself, each in a setting that --default takes for the gateway's.
 	inst7OwnHaiku = "claude-haiku-5"
 	inst7OwnCodex = "gpt-5.6"
@@ -52,8 +55,10 @@ var inst7Own = map[string]string{
 // Dana's laptop and phone on a network that buys from the fake provider.
 type inst7Gateway struct {
 	*cacheStackWorld
+	closing *caseClose
 	laptop  *userFlLaptop
 	caller  *directComputeCaller
+	phone   *directComputeCaller
 	records []*sidecar.SidecarRecord
 	vaultId sidecar.Id
 	// what Dana asks her models, which no server may hold
@@ -65,6 +70,11 @@ type inst7Gateway struct {
 func runInst7Gateway(t *testing.T, name string, run func(ctx context.Context, t testing.TB, world *inst7Gateway)) {
 	t.Helper()
 	stock := readCacheStackRun(t, name)
+	// before the close, whose findings then withhold the qualification
+	t.Cleanup(func() { stock.report(t) })
+	closing := newCaseClose(t, name, nil)
+	closing.leaveOut("the case holds each call's charge to its provider's prices and to the ledger (checkCache11Charges)", sidecartest.CaseCheckMoney)
+	closing.leaveOut("Dana's other device verifies the signed calls and rebuilds each request from its run (requireCalls)", sidecartest.CaseCheckRecord)
 	executable := buildUserGatewayUr(t)
 	settings := defaultCacheStackSettings()
 	settings.Tee = true
@@ -80,7 +90,8 @@ func runInst7Gateway(t *testing.T, name string, run func(ctx context.Context, t 
 			t.Fatalf("register Dana's own agent: %v", err)
 		}
 		awaitUserFlKeys(t, ctx, devices, me.AgentsRepoId, me.InboxRepoId)
-		world := &inst7Gateway{cacheStackWorld: cache, caller: callers[0], records: records, laptop: newUserFlLaptop(t, ctx, executable, devices[0], callers[0].Router),
+		world := &inst7Gateway{cacheStackWorld: cache, closing: closing, caller: callers[0], phone: callers[1], records: records,
+			laptop:   newUserFlLaptop(t, ctx, executable, devices[0], callers[0].Router),
 			question: cache.T3().Net().Capture().CanaryText("what Dana asked her model")}
 		if world.vaultId, err = records[0].SessionReader().VaultId(); err != nil {
 			t.Fatal(err)
@@ -102,10 +113,9 @@ func runInst7Gateway(t *testing.T, name string, run func(ctx context.Context, t 
 		if _, err := os.Stat(world.grokRan()); !os.IsNotExist(err) {
 			t.Fatalf("a ur command ran grok: %v", err)
 		}
-		world.requirePrivate(t)
+		world.finish(t, ctx)
 		stock.completed = !t.Failed()
 	})
-	stock.report(t)
 }
 
 // Where a harness's program is on the laptop's PATH.
@@ -187,6 +197,7 @@ func (self *inst7Gateway) converse(t testing.TB, ctx context.Context, answers []
 	if ended.err != nil {
 		t.Fatalf("ur %v: %v\n%s", args, ended.err, ended.output)
 	}
+	self.closing.Screens().Showed("laptop", "ur "+strings.Join(args, " "), ended.output)
 	return ended.output
 }
 
@@ -246,21 +257,22 @@ func (self *inst7Gateway) requireCharged(t testing.TB, ctx context.Context) {
 	checkCache11Charges(t, ctx, self.cacheStackWorld, self.caller, len(self.provider.Calls()), self.callCount())
 }
 
-// No store of a server and no line of its log holds what Dana asked or what her model answered.
-func (self *inst7Gateway) requirePrivate(t testing.TB) {
+// The case's end: the broker's own log, then the checks of the shared close, which reads every other log, store and
+// answer for what Dana asked, and counts the calls her other device finds in the runs.
+func (self *inst7Gateway) finish(t testing.TB, ctx context.Context) {
 	t.Helper()
-	stores, err := sidecart3.CaptureStores(self.T3().Net(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if findings := self.T3().Net().Capture().Scan(); len(findings) != 0 {
-		t.Fatalf("a server holds what Dana asked: %v", findings)
-	}
-	// what that scan read
-	if objects, keys, rows := stores.Counts(); objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
-		t.Fatalf("the scan read %d objects, %d keys and %d rows, errors %v", objects, keys, rows, stores.Errors())
-	}
 	self.checkDirectLog(map[string]string{"what Dana asked": self.question, "what her model answered": inst7Answer})
+	runs := self.runs(t, ctx)
+	self.closing.Effects().Read(inst7CallEffect, func(ctx context.Context) ([]string, error) {
+		sessionIds := []string{}
+		for sessionId, run := range runs {
+			for range run.Calls {
+				sessionIds = append(sessionIds, sessionId)
+			}
+		}
+		return sessionIds, nil
+	})
+	self.closing.finish(ctx, t)
 }
 
 // One whole session of a turn or more, whose model answers through the provider.
@@ -268,17 +280,24 @@ func (self *inst7Gateway) converseThroughGateway(t testing.TB, ctx context.Conte
 	t.Helper()
 	calls, vendor := self.callCount(), self.laptop.vendor.count()
 	session := self.laptop.open(t, ctx, binary, sessionId, command...)
-	if reply := session.prompt(t, prompt+" "+self.question); reply.Answer != inst7Answer {
+	reply := session.prompt(t, prompt+" "+self.question)
+	if reply.Answer != inst7Answer {
 		t.Fatalf("%s %v answered %q", binary, command, reply.Answer)
 	}
+	self.closing.Screens().Showed("laptop", "its harness's answer", reply.Answer)
+	self.closing.Screens().Says("laptop", "its harness's answer", inst7Answer)
 	session.finish(t)
 	session.close(t)
+	for range session.asks {
+		self.closing.Effects().Did(inst7CallEffect, sessionId)
+	}
 	if got := self.callCount() - calls; got != session.asks || self.laptop.vendor.count() != vendor {
 		t.Fatalf("%s %v sent the provider %d calls of its %d, and its vendor %d", binary, command, got, session.asks, self.laptop.vendor.count()-vendor)
 	}
 }
 
-// Fails unless each session's own run holds exactly its one call, to its model.
+// Fails unless each session's own run holds exactly its one call, to its model, and Dana's other device reads in it what
+// she asked.
 func (self *inst7Gateway) requireCalls(t testing.TB, ctx context.Context, models map[string]string) {
 	t.Helper()
 	runs := self.runs(t, ctx)
@@ -290,6 +309,16 @@ func (self *inst7Gateway) requireCalls(t testing.TB, ctx context.Context, models
 		if len(run.Calls) != 1 || run.Calls[0].Body.GetModel() != model || run.Calls[0].Body.GetRoute() != sidecar.RecordModelCallRouteDirect {
 			t.Fatalf("the run of session %s holds %d calls, not its one to %s", sessionId, len(run.Calls), model)
 		}
+		rebuilt, err := sidecar.SessionRebuild(ctx, &sidecar.SessionRebuildArgs{Run: run, Call: run.Calls[0]})
+		if err != nil || rebuilt.Check != sidecar.SessionCheckVerified || rebuilt.Request == nil {
+			t.Fatalf("the call of session %s does not rebuild: %+v, %v", sessionId, rebuilt, err)
+		}
+		request, err := json.Marshal(rebuilt.Request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		self.closing.Screens().Showed("phone", "the call of "+sessionId, string(request))
+		self.closing.Screens().Says("phone", "the call of "+sessionId, self.question)
 	}
 }
 
@@ -314,6 +343,7 @@ func TestE2eUserInst7(t *testing.T) {
 			{question: "search:parallel · version 1 · asks before the first search", until: "or anything else for Not now: ", reply: sidecar.HarnessDisclosureAcknowledgment},
 			{question: inst7WriteTwo, reply: "y"},
 		}, "install", "--gateway")
+		world.closing.Screens().Says("laptop", "ur install --gateway", "claude set up, sealed ", "codex set up, sealed ")
 		checklist, rest, _ := strings.Cut(output, inst7RowsEnd)
 		if !strings.Contains(checklist, "1 [x] claude") || !strings.Contains(checklist, "2 [x] codex") || strings.Contains(checklist, "] grok") {
 			t.Fatalf("the checklist is not Claude Code and Codex, both checked:\n%s", checklist)
@@ -398,6 +428,7 @@ func TestE2eUserInst7(t *testing.T) {
 		if restored := strings.Count(removed, "\nthe gateway's default: restored\n"); restored != 2 {
 			t.Fatalf("the preview names %d defaults restored, want both:\n%s", restored, removed)
 		}
+		world.closing.Screens().Says("laptop", "ur uninstall", "the gateway's default: restored")
 		world.requireHome(t, "ur uninstall")
 		if after := laptop.cli.status(t, ctx); after.Listener.Serving || len(after.Grants.Grants) != 0 || len(world.seals(t)) != 0 {
 			t.Fatalf("ur uninstall left %v sealed and %+v", world.seals(t), after)
@@ -449,6 +480,7 @@ func TestE2eUserInst11(t *testing.T) {
 		if before["dana-claude"] == nil || before["dana-codex"] == nil {
 			t.Fatalf("the installs record %v", slices.Collect(maps.Keys(before)))
 		}
+		world.requireCalls(t, ctx, map[string]string{"dana-claude": cacheStackMarkedModel})
 		taints := inst7Taints(t, ctx, laptop.runs)
 		if err := os.Remove(earlier.executable); err != nil {
 			t.Fatal(err)
@@ -515,6 +547,7 @@ func TestE2eUserInst11(t *testing.T) {
 		if !strings.Contains(output, "revoked    grant ") {
 			t.Fatalf("the uninstall does not name the revoked grant:\n%s", output)
 		}
+		world.closing.Screens().Says("laptop", "ur uninstall", "kept: changed since ur wrote it", "revoked    grant ")
 
 		// 4. A session of each, on Dana's own plans again. Nothing of them reaches ur.
 		calls, vendor := world.callCount(), laptop.vendor.count()
@@ -570,6 +603,7 @@ func TestE2eUserInst11(t *testing.T) {
 		if strings.Contains(output, "revoked    grant ") || !strings.Contains(output, "none was revoked") || !strings.Contains(output, "gateway grants revoke <grant>") {
 			t.Fatalf("with no daemon the uninstall does not name how to revoke the grant:\n%s", output)
 		}
+		world.closing.Screens().SaysError("laptop", "ur uninstall", "none was revoked", "gateway grants revoke <grant>")
 		world.requireHome(t, "ur uninstall with no daemon", edited)
 		if left := world.seals(t); len(left) != 0 {
 			t.Fatalf("ur uninstall with no daemon left %v sealed", left)

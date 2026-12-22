@@ -93,23 +93,8 @@ func (self *userGateClaudeDay) answer(t testing.TB, reply *userGateHarnessReply,
 // Claude Code reports its session's start through the hook ur installed, so its run begins untainted.
 func (self *userGateClaudeDay) startSession(t testing.TB) {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(self.desk.cli.home, ".claude", "settings.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var settings userRecordHarnessHookConfig
-	if err := json.Unmarshal(data, &settings); err != nil || len(settings.Hooks["SessionStart"]) != 1 || len(settings.Hooks["SessionStart"][0].Hooks) != 1 {
-		t.Fatalf("ur install claude wrote no session start hook: %v: %s", err, data)
-	}
-	event, err := json.Marshal(map[string]any{"session_id": userGateClaudeSession, "hook_event_name": "SessionStart", "source": "startup",
-		"cwd": self.desk.cli.home, "transcript_path": filepath.Join(self.desk.cli.home, ".claude", "projects", "desk", userGateClaudeSession+".jsonl")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if reply := self.claude.call(&userGateHarnessOrder{Op: "run", Argv: []string{"/bin/sh", "-c", settings.Hooks["SessionStart"][0].Hooks[0].Command},
-		Body: string(event)}); reply.Status != 0 {
-		t.Fatalf("the session start hook ended with %d: %s", reply.Status, reply.Body)
-	}
+	self.desk.reportHook(self.claude, "SessionStart", map[string]any{"session_id": userGateClaudeSession, "source": "startup",
+		"transcript_path": filepath.Join(self.desk.cli.home, ".claude", "projects", "desk", userGateClaudeSession+".jsonl")}, ".claude", "settings.json")
 }
 
 // Claude Code sends an image, runs a tool, then two subagents at once in the same session, one of them silent for

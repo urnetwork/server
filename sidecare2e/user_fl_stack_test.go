@@ -29,6 +29,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -271,6 +272,10 @@ type userFlDevice struct {
 	// The world's device, nil for the SDK's app, which binds its own record and
 	// its own search as every app does.
 	t3 *sidecart3.T3Device
+	// Its verified copy of the signed policy, once attached.
+	policy *computetest.FakePolicyDevice
+	// How its daemon hears of a changed file in a session's folder, nil for one that watches none.
+	watch mcp.IngestFileWatch
 }
 
 // See T3Device.
@@ -454,16 +459,23 @@ type userFlStack struct {
 	laptop *userFlLaptop
 	tee    *userFlTeePath
 	local  *computetest.ScriptedModel
+	// All that the laptop's terminal showed of each install, by its harness.
+	installs map[string]string
 }
 
 // Runs one case over Dana's two devices. The laptop has ur installed in Claude
 // Code and in Codex, and no session open yet.
 func runUserFlStack(t *testing.T, closing *caseClose, run func(testing.TB, context.Context, *userFlStack)) {
 	t.Helper()
+	runUserFlStackWith(t, closing, userFlHarnessDisclosures(t), run)
+}
+
+// As runUserFlStack, with these texts in the signed policy.
+func runUserFlStackWith(t *testing.T, closing *caseClose, texts []*sidecar.ComputePolicyDisclosure, run func(testing.TB, context.Context, *userFlStack)) {
+	t.Helper()
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
 	openUserFlHarnessPaths(t)
-	texts := userFlHarnessDisclosures(t)
 	local, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{})
 	if err != nil {
 		t.Fatal(err)
@@ -490,8 +502,10 @@ func runUserFlStack(t *testing.T, closing *caseClose, run func(testing.TB, conte
 		}
 		stack.laptop = newUserFlLaptop(t, ctx, executable, laptop, nil)
 		stack.phone = newUserFlPhone(t, ctx, executable, phone)
-		stack.laptop.install(t, ctx, userFlClaude)
-		stack.laptop.install(t, ctx, userFlCodex)
+		stack.installs = map[string]string{}
+		for _, binary := range []string{userFlClaude, userFlCodex} {
+			stack.installs[binary] = stack.laptop.install(t, ctx, binary)
+		}
 		stack.member.closeRuns(closing)
 		run(t, ctx, stack)
 	})

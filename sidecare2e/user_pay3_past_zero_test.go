@@ -1,8 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // PAY-3's work past zero: with the balance spent and the account suspended, Dana's agent on the local model still reads
-// a file of the laptop, her mail and a web page. Its web search and her terminal's are refused by name with nothing
-// paid, and the top-up serves the next one.
+// a file of the laptop, her mail and a web page, and her hourly program still runs. Their web searches and her terminal's
+// are refused by name with nothing paid, and the top-up serves the next ones.
 
 package sidecare2e
 
@@ -35,6 +35,8 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 	settings := defaultUserToolWorldSettings()
 	settings.Name, settings.Mail, settings.Timeout = "dana-past-zero", true, 8*time.Minute
 	settings.ConfigureWorld = func(world *WorldSettings) { world.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000 }
+	clock := newParClock()
+	settings.ConfigureComputer = userPay3ScheduleClock(clock)
 	runUserToolSearchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld, search *userToolSearch) {
 		desk, computer, networkId := world.desk, world.network.Owner(), world.network.NetworkId
 		addUserTool2Sites(world.public)
@@ -102,6 +104,19 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 			t.Fatalf("the search past zero shows %q", refused.text)
 		}
 		userTool1RefusedTerminal(ctx, t, desk, userPay3RanOut)
+
+		// Her hourly program runs with nobody at it: its search is refused as the agent's was, and it reads the guide.
+		hourly := scheduleUserPay3Hourly(ctx, t, world, clock, userTool2Host)
+		searches := map[string]any{"objective": userTool1Objective, "queries": []string{userTool1Query}}
+		scheduled := hourly.runNext(ctx, userToolScriptedCall(t, "hourly-search", sidecar.WebSearchToolName, searches),
+			userTool2Fetch(t, &computetest.ScriptedMatch{AfterToolCallId: "hourly-search"}, "hourly-guide", userTool2Origin+userTool2Guide),
+			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "hourly-guide"}, Text: []string{userPay3HourlyAnswer}})
+		if refused := scheduled.call(t, "hourly-search"); !refused.failed || !strings.Contains(refused.text, userPay3RanOut) {
+			t.Fatalf("the hourly program's search past zero shows %q", refused.text)
+		}
+		if guide := scheduled.call(t, "hourly-guide"); guide.failed || !strings.Contains(guide.text, "guided walk") || scheduled.answer != userPay3HourlyAnswer {
+			t.Fatalf("the hourly program read %q past zero and answered %q", guide.text, scheduled.answer)
+		}
 		if printed := desk.mustRun(ctx, "compute", "status"); !strings.Contains(printed, string(sidecar.ComputeAccountStateSuspended)) {
 			t.Fatalf("ur compute status does not say the account is suspended:\n%s", printed)
 		}
@@ -114,7 +129,7 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 		}
 		requireState(sidecar.ComputeAccountStateSuspended, 0)
 
-		// The top-up serves the same agent's next search, charged once.
+		// The top-up serves the same agent's next search and the program's next run's, each charged once.
 		const topUp = userPay3TopUpDollar * computeLedgerCredit
 		credited, err := computeledger.ComputeCreditLot(world.env, ctx, world.settings, &computeledger.ComputeCreditRequest{
 			NetworkId: networkId, Kind: computemodel.ComputeLotKindPurchase, Market: computemodel.ComputeMarketStripe,
@@ -124,21 +139,24 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 			t.Fatalf("Dana's top-up: %+v, %v", credited, err)
 		}
 		requireState(sidecar.ComputeAccountStateActive, topUp)
-		search.parallel.Script(userTool1Results())
+		search.parallel.Script(userTool1Results(), userTool1Results())
 		again := "Search for the lighting hour again."
 		desk.script(userTool1Turns(t, "again", again, userTool1Excerpt, userTool1Answer)...)
 		turn = desk.prompt(ctx, agent, again)
 		checkUserTool1Card(t, userTool1Card(t, turn.call(t, "again")))
-		if settled := search.finalize(ctx, 0); settled.issued != 1 || settled.settled != 1 {
-			t.Fatalf("one search after the top-up left the authorizations %+v", settled)
+		scheduled = hourly.runNext(ctx, userToolScriptedCall(t, "hourly-again", sidecar.WebSearchToolName, searches),
+			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "hourly-again"}, Text: []string{userTool1Answer}})
+		checkUserTool1Card(t, userTool1Card(t, scheduled.call(t, "hourly-again")))
+		if settled := search.finalize(ctx, 0); settled.issued != 2 || settled.settled != 2 {
+			t.Fatalf("two searches after the top-up left the authorizations %+v", settled)
 		}
 		search.bringLedger()
 		world.bookNetworks(ctx, networkId)
-		requireState(sidecar.ComputeAccountStateActive, topUp-userToolSearchPrice)
+		requireState(sidecar.ComputeAccountStateActive, topUp-2*userToolSearchPrice)
 		search.requirePrivate(ctx, world, map[string]string{
 			"the prompt": ask, "the laptop's file": userPay3Notes, "the letter": userPay3Letter,
 			"the query": userTool1Query, "the objective": userTool1Objective, "a result": userTool1Excerpt,
-			"the agent's answer": userPay3ZeroAnswer,
+			"the agent's answer": userPay3ZeroAnswer, "the program's task": userPay3HourlyTask, "the program's answer": userPay3HourlyAnswer,
 		})
 	})
 	run.qualify(t, nil, false)

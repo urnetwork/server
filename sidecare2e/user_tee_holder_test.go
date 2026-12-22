@@ -4,21 +4,29 @@
 // person meets it, and the seller's word for where they are shows as the seller's word; a model with no TEE, and one on
 // her own laptop, name no holder at all.
 //
-// TestE2eUserTee3OwnCloudEnclave stands for step 3, which nothing in the product can show yet.
+// Step 3, an enclave in her own Google Cloud project, is two tests of its own: TestE2eUserTee3CreateSheet, the sheet on
+// her phone, and TestE2eUserTee3OwnCloudEnclave, the card of one she makes, on FS-145's clouds.
 package sidecare2e
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
+	"github.com/urnetwork/sidecar/sidecartest/fault"
 )
 
 const (
@@ -276,9 +284,96 @@ func userTeePublishedText(t testing.TB, id string) *sidecar.ComputePolicyDisclos
 	return nil
 }
 
-// TEE-3, step 3: an enclave in her own Google Cloud project, whose card and create sheet name Google Cloud as its
-// custodian.
+// TEE-3, step 3's create sheet: before she makes an enclave in her own Google Cloud project, her phone names Google
+// Cloud as the machine's custodian, in the region she picked, for as long as the signed policy pins an image for that
+// machine.
+func TestE2eUserTee3CreateSheet(t *testing.T) {
+	const region = "us-central1"
+	args := &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, Cloud: func(settings *sidecar.CloudSettings) {
+		// a shape on each of Google's two kinds of confidential machine
+		settings.Clouds[sidecar.CloudGcp].ShapeMachineTypes = map[string]string{"cpu-2": "c3-standard-4", "cpu-4": "n2d-standard-4"}
+	}}
+	runUserTeeCase(t, 3, args, func(ctx context.Context, world *userTeeWorld) {
+		t := world.t
+		dana := world.addPerson(ctx, "user-tee-3-sheet")
+		cloud := sdk.NewSidecarCloudSetupForTest(t, dana.network.Clients[1].Sidecar())
+		// Her sheet for a machine reads want, and says what the label means wherever it shows one.
+		requireSheet := func(kind string, size string, want string) {
+			t.Helper()
+			callback, answers := connect.NewBlockingApiCallback[*sdk.SidecarCloudPlan](ctx)
+			cloud.Plan(&sdk.SidecarCloudSpec{Cloud: sidecar.CloudGcp, Kind: kind, Region: region, Size: size}, callback)
+			var plan *sdk.SidecarCloudPlan
+			select {
+			case answer := <-answers:
+				if plan = answer.Result; answer.Error != nil || plan == nil {
+					t.Fatalf("her phone plans no %s of %s: %v", kind, size, answer.Error)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			line := ""
+			if plan.Label != "" || plan.Holder != "" {
+				line = plan.Label + " · custodian: " + plan.Holder + ", " + plan.Spec.Region
+			}
+			if line != want || (plan.Disclosure == "") != (want == "") {
+				t.Fatalf("her phone's sheet for %s of %s reads %q, %q, wanted %q", kind, size, line, plan.Disclosure, want)
+			}
+		}
+
+		// no evidence of such a machine could pass yet, so nobody is named
+		requireSheet(sidecar.CloudKindAgentsEnclave, "cpu-2", "")
+
+		world.publishPolicy(func(policy *sidecar.ComputePolicy) {
+			evidence := world.seller.evidence
+			root := sha256.Sum256([]byte("user-tee enclave payload"))
+			tdx := evidence.TdxProfile("gcp-tdx-enclave", evidence.TdxImage("user-tee enclave"), false)
+			snp := evidence.SnpProfile("gcp-snp-enclave", evidence.SnpImage("user-tee enclave"))
+			tdx.PayloadRootSha256, snp.PayloadRootSha256 = hex.EncodeToString(root[:]), hex.EncodeToString(root[:])
+			policy.Providers = append(policy.Providers, &sidecar.ComputePolicyProvider{
+				Id: sidecar.EnclaveProviderGcp, Cpus: []string{sidecar.ComputePolicyCpuTdx, sidecar.ComputePolicyCpuSnp}, Label: sidecar.ComputeLabelA1,
+				Schemes: []string{sidecar.ComputePolicySchemeEnclave, sidecar.ComputePolicySchemeEnclaveSession, sidecar.ComputePolicySchemeEnclaveSshSetup},
+				Roots:   []*sidecar.ComputePolicyProviderRoot{}, Models: []*sidecar.ComputePolicyModel{},
+				Profiles: []*sidecar.ComputePolicyProfile{tdx, snp},
+			})
+		})
+		dana.fetchPolicy(ctx)
+		world.cutAt(ctx, 0, 1, dana)
+		requireSheet(sidecar.CloudKindAgentsEnclave, "cpu-2", "A1 · custodian: Google Cloud, "+region)
+		requireSheet(sidecar.CloudKindAgentsEnclave, "cpu-4", "AP · custodian: Google Cloud, "+region)
+		// a plain VM is no enclave, whoever holds it
+		requireSheet(sidecar.CloudKindIndexer, "cpu-2", "")
+
+		// the next policy takes the images away, and the name with them
+		world.publishPolicy(nil)
+		dana.fetchPolicy(ctx)
+		requireSheet(sidecar.CloudKindAgentsEnclave, "cpu-2", "")
+
+		if calls, requests := world.sentCounts(); calls != 0 || requests != 0 {
+			t.Fatalf("reading the sheet sent %d calls and %d requests", calls, requests)
+		}
+		world.requireLedger(ctx, directFixtureFunding, dana)
+	})
+}
+
+// TEE-3, step 3's card: an agents' enclave she makes in her own Google Cloud project names Google Cloud as its
+// custodian once her device verified the machine's evidence, and one whose machine gave none names nobody.
 func TestE2eUserTee3OwnCloudEnclave(t *testing.T) {
-	t.Skip("not run: an enclave in the person's own cloud has no settings record with its cloud as the provider, so its card has no custodian to name: " +
-		"Sidecar.EnclaveSummaries says \"anonymous holder\" for every enclave but Cathedral's, and nothing composes \"custodian: Google Cloud, us-central1\"")
+	const checkpointCount = 2
+	qualification := readUserTeeQualification(t, "TEE-3")
+	restartAt := -1
+	if qualification != nil {
+		if qualification.chaos {
+			seed, err := strconv.ParseUint(qualification.seed, 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restartAt = int(seed % checkpointCount)
+			qualification.faults = 1
+		}
+		qualification.completed = true
+	}
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		sidecart3.Run(t, func(net *fault.Net) *fault.Schedule { return fault.Tee3OwnCloudHolder(net, restartAt) }, nil)
+	})
+	qualification.report(t)
 }

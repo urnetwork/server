@@ -11,12 +11,12 @@ package controller
 // save that an unadmitted client of a member may read the log and post a
 // recovery-signed statement only (§7.9's Recovery `before admission` row),
 // and base 1 comes from the network's first device, which carries its
-// genesis: the owner's top-level client, bound to the sidecar the genesis
-// names, and neither tagged nor ephemeral: before base 1 a tagged or
-// ephemeral enrollment answers no_genesis (TEAM-M1-04), and base 1 refuses
-// such a client whenever it was minted. The statements themselves are judged
-// by their signatures and the log's rules (model/config_log_model.go), so
-// this is defense in depth, not the authority.
+// genesis: the owner's client, an app's sidecar among them, bound to the
+// sidecar the genesis names, and neither it nor its device's client tagged or
+// ephemeral: before base 1 a tagged or ephemeral enrollment answers no_genesis
+// (TEAM-M1-04), and base 1 refuses such a client whenever it was minted. The
+// statements themselves are judged by their signatures and the log's rules
+// (model/config_log_model.go), so this is defense in depth, not the authority.
 //
 // One check is api's alone: a forwarding Delegation's host client is the
 // source client of its sidecar's current client, with that client's
@@ -269,15 +269,12 @@ func NetworkConfigProjectionPublish(args *NetworkConfigProjectionPublishArgs, cl
 			sidecarId == (server.Id{}) || !bytes.Equal(genesis.GetOwnerSidecarId(), sidecar.Id(sidecarId).Bytes()) {
 			return nil, configUnadmitted("base 1 comes from the device its genesis names, in its own network")
 		}
-		// §7.9's who: the network owner's own top-level client, the genesis naming that owner as its member: in
-		// a personal network the owner's user, admin_user_id; in a team an Owner's membership, which the
-		// client's credential names, never the team's synthetic owner of record (TEAM-M6-02)
+		// §7.9's who: the network owner's own sidecar, the genesis naming that owner as its member: in a personal
+		// network the owner's user, admin_user_id; in a team an Owner's membership, which the client's credential
+		// names, never the team's synthetic owner of record (TEAM-M6-02). An app's sidecar, a child of its device's
+		// client, is one like any other: a person's phone may be the network's first device (START-1)
 		if !configGenesisOwner(clientSession, genesis) {
 			return nil, configUnadmitted("base 1 comes from the network owner's device")
-		}
-		networkClient := model.GetNetworkClient(clientSession.Ctx, *clientSession.ByJwt.ClientId)
-		if networkClient == nil || networkClient.SourceClientId != nil {
-			return nil, configUnadmitted("base 1 comes from a top-level client")
 		}
 		// and an untagged, lasting one: enrollment refuses a tagged or ephemeral
 		// client before base 1 (no_genesis), and this refuses one minted after
@@ -357,7 +354,7 @@ type NetworkConfigAdoptArgs struct {
 }
 
 // POST /network/config/adopt: api takes the log from a local store during an upgrade or after payment in a grace,
-// answering the adopted tip {n, A_n}. The caller is an untagged, lasting top-level client
+// answering the adopted tip {n, A_n}. The caller is an untagged, lasting client, an app's among them,
 // whose sidecar the run admits standing at its tip; an upgrade's Genesis names that sidecar, the network owner's,
 // as base 1's does (§7.9's who).
 func NetworkConfigAdopt(args *NetworkConfigAdoptArgs, clientSession *session.ClientSession) (*NetworkConfigPinResult, error) {
@@ -384,10 +381,6 @@ func NetworkConfigAdopt(args *NetworkConfigAdoptArgs, clientSession *session.Cli
 	sidecarId := configClientSidecar(clientSession)
 	if sidecarId == (server.Id{}) {
 		return nil, configUnadmitted("an adoption comes from a bound device")
-	}
-	networkClient := model.GetNetworkClient(ctx, *clientSession.ByJwt.ClientId)
-	if networkClient == nil || networkClient.SourceClientId != nil {
-		return nil, configUnadmitted("an adoption comes from a top-level client")
 	}
 	taggedOrEphemeral, err := model.ClientTaggedOrEphemeral(ctx, *clientSession.ByJwt.ClientId)
 	if err != nil {

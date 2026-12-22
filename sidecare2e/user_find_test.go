@@ -25,8 +25,15 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// FIND-1's hosted leg searches code, files and signed vault notes from an enrolled app.
+// FIND-1: a search over everything Dana has, on her phone, through MCP and at her terminal, on a hosted store and on
+// her own NAS.
 func TestE2eUserFind1(t *testing.T) {
+	runUserFind1(t, newUserVariantRun(t, "FIND-1", userVariantHosted, userVariantStore))
+}
+
+// FIND-1's results held to the shared corpus oracle, version by version, through a dropped cache, the store's outage
+// and the repo's index going off, from an enrolled app on hosted.
+func TestE2eUserFind1Corpus(t *testing.T) {
 	requireUserFindHosted(t)
 	stock := readUserFind1StockRun(t)
 	if stock != nil {
@@ -97,6 +104,28 @@ func TestE2eUserFind1(t *testing.T) {
 			stock.completed = true
 		}
 	})
+}
+
+// FIND-2: a phone asks its person's own indexers, then a team's, for older mail and files, on a hosted store and on her
+// own NAS.
+func TestE2eUserFind2(t *testing.T) {
+	runUserFind2(t, newUserVariantRun(t, "FIND-2", userVariantHosted, userVariantStore))
+}
+
+// FIND-2's lying indexer: the phone's own check names it, and a false match goes once a device with the text looked.
+func TestE2eUserFind2Lies(t *testing.T) {
+	runUserFind2Lies(t, newUserVariantRun(t, "FIND-2", userVariantHosted, userVariantStore))
+}
+
+// FIND-3: an agent searches a repository of 5,000 files with rg and with grep, and gets what each program prints.
+func TestE2eUserFind3(t *testing.T) {
+	runUserFind3(t, newUserVariantRun(t, "FIND-3", "default"))
+}
+
+// FIND-4: agents change files on Dana's laptop, and the next search on each of her devices shows every change and
+// nothing a change took away, on a hosted store and on her own NAS.
+func TestE2eUserFind4(t *testing.T) {
+	runUserFind4(t, newUserVariantRun(t, "FIND-4", userVariantHosted, userVariantStore))
 }
 
 type userFind1StockRun struct {

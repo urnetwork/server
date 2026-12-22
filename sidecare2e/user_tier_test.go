@@ -55,6 +55,15 @@ const (
 	tierCent = computeLedgerCredit / 100
 )
 
+// What the close holds a network of one laptop to: the note, and no statement but its repo's.
+func tierSoloNetwork(network *WorldNetwork, note *caseRepoFile) *caseNetwork {
+	return &caseNetwork{
+		network: network.T3Network, client: network.Owner().Follower().Client(), files: []*caseRepoFile{note},
+		deviceNames: tierDeviceNames(network.Owner(), nil),
+		statements:  []string{"repo_create by laptop", "repo_grant by laptop"},
+	}
+}
+
 // TIER-16. Dana turns pay as you go on at ur.io. Her agents spend the plan's
 // grant first, then $5 blocks up to the $50 a new payer may owe. A $40 cap stops
 // the blocks, and a final failure of the first invoice reverses all of them.
@@ -63,7 +72,7 @@ func TestE2eUserTier16(t *testing.T) {
 		t := world.t
 		const meterRoute = "POST /v1/billing/meter_events"
 		dana := world.addNetwork(ctx, "dana", 4, world.configureStripeBuyer)
-		world.closing.tierNote(ctx, t, dana)
+		note := world.closing.tierNote(ctx, t, dana)
 		networkId := sidecar.Id(dana.NetworkId)
 		computeledger.RegisterComputeSpendableService("tier-16", computeLedgerStripeBuyer{networkId: networkId})
 		controller.InstallComputeAutoRenew()
@@ -279,11 +288,13 @@ func TestE2eUserTier16(t *testing.T) {
 			t.Fatalf("a sheet opened under the cap: %+v", sheet)
 		}
 
-		// She sets a $40 cap: the month's blocks stay as they are, none is added,
-		// and the sheet offers the next plan or her cap on the web.
+		// She sets a $40 cap and spends on: the month's blocks stay as they are,
+		// none is added, and the sheet offers the next plan or her cap on the web.
 		setLimits(map[string]any{"on": true, "cap_nano_usd": 40 * computeLedgerCredit})
 		readPaygo("on", 40*computeLedgerCredit, 10, false)
+		spend(computeLedgerCredit)
 		sweep("limited")
+		requireSpent(10)
 		readPaygo("on", 40*computeLedgerCredit, 10, false)
 		if sheet := readUpsell(true); sheet.Sheet != "upgrade" || sheet.Plan != "pro" || !sheet.RaiseCap {
 			t.Fatalf("the sheet past the cap: %+v", sheet)
@@ -349,6 +360,28 @@ func TestE2eUserTier16(t *testing.T) {
 		if grants != 1 || blocks != 10 {
 			t.Fatalf("the statement holds %d grants and %d blocks, want 1 and 10", grants, blocks)
 		}
+
+		// Her log holds her devices and her repo: no plan, block, cap or failed invoice signs anything there.
+		world.closing.expect(&caseNetwork{
+			network: dana.T3Network, client: dana.Owner().Follower().Client(), files: []*caseRepoFile{note},
+			deviceNames: tierDeviceNames(dana.Owner(), map[string]*sidecar.Sidecar{
+				"second machine": dana.Clients[1].Sidecar(), "third machine": dana.Clients[2].Sidecar(), "fourth machine": dana.Clients[3].Sidecar(),
+				"phone": phone.app.Core(),
+			}),
+			statements: []string{
+				"sidecar_admit by laptop", "sidecar_admit by laptop", "sidecar_admit by laptop", "repo_create by laptop", "repo_grant by laptop",
+				"sidecar_admit by laptop",
+			},
+		})
+		world.closing.tierUrSays("laptop", laptop, []string{"compute", "paygo"}, "Pay as you go  suspended",
+			"This month  10 blocks of $5.00, $50.00 of $40.00", "Manage on the web  https://ur.io/app/account/compute")
+		// the phone closes before the case's close reads it
+		word, err = phone.app.Compute().Paygo()
+		if err != nil {
+			t.Fatal(err)
+		}
+		world.closing.Screens().Showed("phone", "pay as you go", word)
+		world.closing.Screens().Says("phone", "pay as you go", `"state":"suspended"`)
 	})
 }
 
@@ -368,7 +401,7 @@ func TestE2eUserTier17(t *testing.T) {
 		})()
 		team := buyUserPay6Team(ctx, world.computeLedgerStripeFixture, settings)
 		defer worldRunConfigLogEffects(world.T3().Context())()
-		world.closing.tierNote(ctx, t, team.WorldNetwork)
+		note := world.closing.tierNote(ctx, t, team.WorldNetwork)
 		networkId := sidecar.Id(team.NetworkId)
 		computeledger.RegisterComputeSpendableService("tier-17", computeLedgerStripeBuyer{networkId: networkId})
 		controller.InstallComputeAutoRenew()
@@ -644,6 +677,39 @@ func TestE2eUserTier17(t *testing.T) {
 		settle(2, 3, false)
 		readPaygo("on", teamCap, 0, true)
 		readBalance(tierProGrant + 3*tierBlock - 25*computeLedgerCredit)
+
+		// The Owner may change the cap as the Billing admin may. The blocks stay an item of the Team's own subscription.
+		const ownerCap = 400 * computeLedgerCredit
+		status, page = world.webPaygo(ctx, team.Owner.Root, tierWebOrigin(), map[string]any{"on": true, "cap_nano_usd": int64(ownerCap)})
+		if status != http.StatusOK || page.CheckoutUrl == "" {
+			t.Fatalf("Ana's form answered HTTP %d, %+v", status, page)
+		}
+		if err := meter.CompleteSetup(); err != nil {
+			t.Fatal(err)
+		}
+		deliverComputeStripeEvent(t, ctx, world.stripe, "checkout.session.completed")
+		readPaygo("on", ownerCap, 0, true)
+		seats, _, blocks, uninvoiced := meter.Usage()
+		if meter.Subscription() != subscription.SubscriptionId || seats != userPay6IncludedSeats || blocks != 12 || uninvoiced != 0 {
+			t.Fatalf("after Ana's change the compute item is on %s with %d seats, %d blocks and %d uninvoiced", meter.Subscription(), seats, blocks, uninvoiced)
+		}
+
+		// acme's log holds its people, their devices and its repo, and nothing of its bill.
+		world.closing.expect(&caseNetwork{
+			network: team.T3Network, client: team.Owner.Devices()[0].Follower().Client(), files: []*caseRepoFile{note},
+			deviceNames: tierDeviceNames(team.Owner.Devices()[0], map[string]*sidecar.Sidecar{
+				"Ana's second machine": team.Owner.Devices()[1].Sidecar(), "Ana's third machine": team.Owner.Devices()[2].Sidecar(),
+				"Ben's laptop": ben.Devices()[0].Sidecar(), "Cleo's laptop": cleo.Devices()[0].Sidecar(), "Dee's laptop": deeDevices[0].Sidecar(),
+			}),
+			statements: []string{
+				"sidecar_admit by laptop", "sidecar_admit by laptop", "repo_create by laptop", "repo_grant by laptop",
+				"member_admit by laptop", "sidecar_admit by laptop", "member_admit by laptop", "sidecar_admit by laptop",
+				"member_admit by laptop", "sidecar_admit by laptop",
+			},
+		})
+		for name, laptop := range map[string]*tierLaptop{"Dee's laptop": deeLaptop, "Cleo's laptop": cleoLaptop} {
+			world.closing.tierUrSays(name, laptop, []string{"compute", "paygo"}, "Pay as you go  on", "This month  0 blocks of $5.00, $0.00 of $400.00")
+		}
 	})
 }
 
@@ -654,7 +720,7 @@ func TestE2eUserTier17(t *testing.T) {
 // call admitted before a raise is charged the price it was shown.
 func TestE2eUserTier20(t *testing.T) {
 	requireUserSdkFixture(t)
-	closing := newTierClose(t, "TIER-20", false)
+	closing := newTierWholeClose(t, "TIER-20", false)
 	qualification := readTierQualification(t, "TIER-20", "default", 1)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ledger := newTierLedgerWorld(t, closing)
@@ -662,7 +728,7 @@ func TestE2eUserTier20(t *testing.T) {
 		ctx, cancel := ledger.StepContext(t.Context(), ledger.HostsSettings().CaseTimeout)
 		defer cancel()
 		dana := ledger.addNetwork(ctx, "dana", 1, nil)
-		closing.tierNote(ctx, t, dana)
+		note := closing.tierNote(ctx, t, dana)
 		laptop := openTierLaptop(ctx, t, dana.Owner())
 		world := newTierPriceWorld(t, ctx, ledger)
 		table := func() []*tierPriceModel {
@@ -772,12 +838,15 @@ func TestE2eUserTier20(t *testing.T) {
 		if err := data.CheckGoodFor(); err == nil || !strings.Contains(err.Error(), "Qwen4 35B A3B's sales_operations") {
 			t.Fatalf("a score below its line's was not flagged: %v", err)
 		}
+		closing.expect(tierSoloNetwork(dana, note))
+		closing.tierUrSays("laptop", laptop, []string{"compute", "plan", "--prices"},
+			append(world.read(ctx, laptop).names(), "Gemma 4  Local · free", gemma)...)
 		closing.finish(ctx, t)
 	})
 
 	// A call is charged the prices of the catalog version it was admitted under.
 	// It runs in a world of its own, with a seller that answers.
-	charged := newTierClose(t, "TIER-20", false)
+	charged := newTierWholeClose(t, "TIER-20", false)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ledger := newTierLedgerWorld(t, charged)
 		defer ledger.Close()
@@ -785,7 +854,7 @@ func TestE2eUserTier20(t *testing.T) {
 		defer cancel()
 		world := newDirectComputeWorld(t, ctx, ledger)
 		early := world.addCallers(ctx, "dana", 1)[0]
-		charged.tierNote(ctx, t, world.Networks()[0])
+		note := charged.tierNote(ctx, t, world.Networks()[0])
 		world.confirmDirect(ctx, early)
 		stall := computetest.NewScriptedStall(1)
 		defer stall.Release()
@@ -820,6 +889,13 @@ func TestE2eUserTier20(t *testing.T) {
 			t.Fatalf("a call of version %d was charged %d, want version %d's %d", next.CatalogVersion, charge, version, raisedCharge)
 		}
 		world.checkDirectSettlement(ctx, late, next, raisedCharge, 0, 1)
+		first, second := tierSoloNetwork(world.Networks()[0], note), world.Networks()[1]
+		first.statements = slices.Insert(first.statements, 0, "repo_create(vault) by laptop")
+		charged.expect(first, &caseNetwork{
+			network: second.T3Network, client: second.Owner().Follower().Client(), draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
+			deviceNames: map[sidecar.Id]string{second.Owner().Sidecar().Identity().SidecarId: "Sam's laptop"},
+			statements:  []string{"repo_create(vault) by Sam's laptop"},
+		})
 		charged.finish(ctx, t)
 	})
 	qualification.finish(t)
@@ -834,7 +910,7 @@ func TestE2eUserTier20(t *testing.T) {
 func TestE2eUserTier18(t *testing.T) {
 	requireUserSdkFixture(t)
 	requireTierSite(t)
-	closing := newTierClose(t, "TIER-18", false)
+	closing := newTierWholeClose(t, "TIER-18", false)
 	qualification := readTierQualification(t, "TIER-18", "node", 1)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ledger := newTierLedgerWorld(t, closing)
@@ -842,7 +918,7 @@ func TestE2eUserTier18(t *testing.T) {
 		ctx, cancel := ledger.StepContext(t.Context(), tierSiteTimeout)
 		defer cancel()
 		dana := ledger.addNetwork(ctx, "dana", 1, nil)
-		closing.tierNote(ctx, t, dana)
+		note := closing.tierNote(ctx, t, dana)
 		laptop := openTierLaptop(ctx, t, dana.Owner())
 		world := newTierPriceWorld(t, ctx, ledger)
 		world.hour(ctx)
@@ -915,6 +991,12 @@ func TestE2eUserTier18(t *testing.T) {
 			t.Fatalf("the scroll opened the stack from %q with %d rings rising", scrolled.Start, scrolled.Rising)
 		}
 		moving.close()
+		closing.expect(tierSoloNetwork(dana, note))
+		names := []string{}
+		for _, plan := range tierSheetPlans() {
+			names = append(names, plan.name)
+		}
+		closing.tierUrSays("laptop", laptop, []string{"compute", "plan"}, names...)
 		closing.finish(ctx, t)
 	})
 	qualification.finish(t)
@@ -926,7 +1008,7 @@ func TestE2eUserTier18(t *testing.T) {
 func TestE2eUserTier20Page(t *testing.T) {
 	requireUserSdkFixture(t)
 	requireTierSite(t)
-	closing := newTierClose(t, "TIER-20", false)
+	closing := newTierWholeClose(t, "TIER-20", false)
 	qualification := readTierQualification(t, "TIER-20", "default", 1)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ledger := newTierLedgerWorld(t, closing)
@@ -934,7 +1016,7 @@ func TestE2eUserTier20Page(t *testing.T) {
 		ctx, cancel := ledger.StepContext(t.Context(), tierSiteTimeout)
 		defer cancel()
 		dana := ledger.addNetwork(ctx, "dana", 1, nil)
-		closing.tierNote(ctx, t, dana)
+		note := closing.tierNote(ctx, t, dana)
 		laptop := openTierLaptop(ctx, t, dana.Owner())
 		world := newTierPriceWorld(t, ctx, ledger)
 		start := world.jobClock.Now()
@@ -973,6 +1055,10 @@ func TestE2eUserTier20Page(t *testing.T) {
 			return reading, page
 		}
 		reading, page := show("the first list")
+		// The plan comparison beside it says which plan runs what, and what each pays for it.
+		plans := &tierPagePlans{}
+		page.evaluate(`tierPage.plans()`, plans)
+		plans.requirePlans(t)
 		shut := page.prices(t, false, "")
 		shut.requireRates(t)
 		shut.requireLocal(t, "Gemma 4", gemma, "32K–128K", contexts, false)
@@ -1005,10 +1091,13 @@ func TestE2eUserTier20Page(t *testing.T) {
 		// Another release's local model, one with remote harnesses.
 		restore := controller.Testing_UseComputeTierLocalRelease(t, []byte(tierOtherLocalRelease))
 		defer restore()
-		_, page = show("another local model")
+		reading, page = show("another local model")
 		page.prices(t, true, `[data-open] thead button`).requireLocal(t, "Juniper 2", "S on phones · M on laptops · L on desktops", "32K–96K",
 			"Context: phones and 16 GB laptops 32K · desktops up to 96K", true)
 		page.close()
+		closing.expect(tierSoloNetwork(dana, note))
+		closing.tierUrSays("laptop", laptop, []string{"compute", "plan", "--prices"},
+			append(reading.names(), "Juniper 2  Local · free", "S on phones · M on laptops · L on desktops")...)
 		closing.finish(ctx, t)
 	})
 	qualification.finish(t)
@@ -1021,7 +1110,7 @@ func TestE2eUserTier20Page(t *testing.T) {
 func TestE2eUserTier19(t *testing.T) {
 	requireUserSdkFixture(t)
 	binary := requireUserTierStorageCli(t)
-	closing := newTierClose(t, "TIER-19", false)
+	closing := newTierWholeClose(t, "TIER-19", false)
 	qualification := readUserTierStorageQualification(t, "TIER-19")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := defaultUserTierStorageSettings()
@@ -1095,6 +1184,7 @@ func TestE2eUserTier19(t *testing.T) {
 			t.Fatalf("ur compute status does not say what happens to the store:\n%s", status)
 		}
 		dana.checkReadOnly(ctx, dana.repoId, reels[0])
+		dana.tierAppRefused(ctx, dana.repoId)
 		dana.tierExportPapers(ctx, closing, papers)
 		dana.tierErasePaper(ctx, papers)
 
@@ -1139,6 +1229,31 @@ func TestE2eUserTier19(t *testing.T) {
 		if _, _, absorbed := world.charged(ctx, networkId); absorbed != 0 {
 			t.Fatalf("%d nano-USD of storage went unpaid", absorbed)
 		}
+
+		// Every file she wrote is one version, the refused ones are none, and her log has nothing about the 20 days.
+		client, err := dana.laptop.EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		film, files := client.Repo(dana.repoId), []*caseRepoFile{}
+		for _, path := range reels {
+			files = append(files, &caseRepoFile{repo: film, path: path, versions: []*caseFileWrite{{"laptop", world.storage.FileByteCount}}})
+		}
+		for _, refused := range []string{"late.txt", "late-from-the-phone.txt"} {
+			if _, err := film.ReadHead(ctx, &sidecar.EvsReadArgs{Path: refused, Fresh: true}, &bytes.Buffer{}); !errors.Is(err, sidecar.ErrEvsPathAbsent) {
+				t.Fatalf("the file the read-only store refused, %s, reads with %v", refused, err)
+			}
+		}
+		files = append(files, &caseRepoFile{repo: papers.repo, path: tierPaperKept, versions: []*caseFileWrite{{"laptop", len(tierPaperKeptText)}}})
+		closing.expect(&caseNetwork{
+			network: dana.network.T3Network, client: dana.laptop.Follower().Client(), files: files,
+			deviceNames: tierDeviceNames(dana.laptop, map[string]*sidecar.Sidecar{"phone": dana.phone.app.Core()}),
+			statements: []string{
+				"sidecar_admit by laptop", "repo_create by phone", "repo_grant by laptop", "repo_create by laptop", "repo_grant by laptop",
+			},
+		})
+		closing.Screens().Says("laptop", "the exported papers", tierPaperKept, strings.TrimSpace(tierPaperKeptText), strings.TrimSpace(tierPaperErasedText))
+		closing.tierAppSays("phone", "balance", dana.phone.app.Compute().Balance, `"state":"active"`)
 		closing.finish(ctx, t)
 	})
 	qualification.report(t)
@@ -1150,7 +1265,7 @@ func TestE2eUserTier19(t *testing.T) {
 func TestE2eUserTier19Team(t *testing.T) {
 	requireUserSdkFixture(t)
 	requireUserTierStorageCli(t)
-	closing := newTierClose(t, "TIER-19", false)
+	closing := newTierWholeClose(t, "TIER-19", false)
 	qualification := readUserTierStorageQualification(t, "TIER-19")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		mailbox := &pay3BillingMailbox{}
@@ -1260,7 +1375,7 @@ func TestE2eUserTier19Team(t *testing.T) {
 					if person.hints.countHints(ctx, t) <= hints[index] {
 						t.Fatalf("%s's laptop got no hint of the warning %d days ahead", person.name, left)
 					}
-					person.checkCliWarning(ctx, t, *deleteTime)
+					closing.Screens().Showed(person.name+"'s laptop", "ur compute status", person.checkCliWarning(ctx, t, *deleteTime))
 				}
 			}
 			if hours%24 == 0 && now.Before(*deleteTime) {
@@ -1298,6 +1413,20 @@ func TestE2eUserTier19Team(t *testing.T) {
 		if amount, _, absorbed := world.charged(ctx, networkId); absorbed != 0 || amount <= hour || hour+reserve < amount || unpaid && amount != hour+reserve {
 			t.Fatalf("acme's storage cost %d nano-USD with %d unpaid, want an hour's %d and no more than the %d set aside", amount, absorbed, hour, reserve)
 		}
+		closing.expect(&caseNetwork{
+			network: team.T3Network, client: ana.laptop.Follower().Client(), draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
+			deviceNames: tierDeviceNames(ana.laptop, map[string]*sidecar.Sidecar{
+				"Dee's laptop": dee.Devices()[0].Sidecar(), "Ben's laptop": ben.Devices()[0].Sidecar(),
+			}),
+			statements: []string{
+				"repo_create(directory) by laptop", "member_admit by laptop", "sidecar_admit by laptop", "member_admit by laptop", "sidecar_admit by laptop",
+				"repo_create by laptop", "repo_grant by laptop", "repo_create by laptop", "repo_grant by laptop",
+			},
+		})
+		due := "Hosted files are read-only and due for deletion on " + deleteTime.UTC().Format(time.RFC3339)
+		closing.Screens().Says("Ana's laptop", "ur compute status", due, "ur storage migrate")
+		closing.Screens().Says("Dee's laptop", "ur compute status", due, "ur storage migrate")
+		closing.Screens().Says("Ben's laptop", "ur compute status", "suspended")
 		closing.finish(ctx, t)
 	})
 	qualification.report(t)
@@ -1313,9 +1442,10 @@ func TestE2eUserTier19Wizard(t *testing.T) {
 // after his approval and for the device his policy names alone, and the Pro network's route outlives its plan.
 func TestE2eUserTier22Routes(t *testing.T) {
 	requireLoopbackOnly(t, "the hosted route fixture")
+	closing := newTierClose(t, "TIER-22", false)
 	run := readUserTierStorageQualification(t, "TIER-22")
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		runUserTier22Routes(t, run)
+		runUserTier22Routes(t, closing, run)
 	})
 	run.report(t)
 }
@@ -1326,15 +1456,19 @@ func TestE2eUserTier22Routes(t *testing.T) {
 func TestE2eUserTier23(t *testing.T) {
 	requireUserSdkFixture(t)
 	binary := requireUserTierStorageCli(t)
+	closing := newTierClose(t, "TIER-23", false)
 	qualification := readUserTierStorageQualification(t, "TIER-23")
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world := newUserTierStorageWorld(t, defaultUserTierStorageSettings())
+		settings := defaultUserTierStorageSettings()
+		settings.Configure = closing.join
+		world := newUserTierStorageWorld(t, settings)
 		defer world.close()
 		ctx, cancel := world.StepContext(t.Context(), world.storage.CaseTimeout)
 		defer cancel()
 		dana := newUserTierStorageOwner(ctx, t, world, binary)
 		defer dana.phone.close(t)
 		networkId := dana.network.NetworkId
+		closing.tierNote(ctx, t, dana.network)
 
 		dana.repoId = dana.createRepo(ctx, "Studio archive")
 		world.write(ctx, dana.laptop, dana.repoId, "sessions", 1, 8)
@@ -1404,6 +1538,7 @@ func TestE2eUserTier23(t *testing.T) {
 
 		checkUserTier23Pro(ctx, t, world, binary)
 		checkUserTier23Community(ctx, t, world)
+		closing.finish(ctx, t)
 	})
 	qualification.report(t)
 }
@@ -1412,6 +1547,11 @@ func TestE2eUserTier23(t *testing.T) {
 // reserve: 0.99 credits.
 func checkUserTier23Pro(ctx context.Context, t testing.TB, world *userTierStorageWorld, binary string) {
 	t.Helper()
+	// Ben holds few enough credits that a device's budget of calls for a day spends them all.
+	storage, bens := *world.storage, *world
+	storage.GrantNanoUsd, storage.PurchaseNanoUsd = 5*computemodel.ComputeCreditNanoUsd, 10*computemodel.ComputeCreditNanoUsd
+	bens.storage = &storage
+	world = &bens
 	ben := newUserTierStorageOwner(ctx, t, world, binary)
 	defer ben.phone.close(t)
 	networkId := ben.network.NetworkId
@@ -1428,7 +1568,24 @@ func checkUserTier23Pro(ctx context.Context, t testing.TB, world *userTierStorag
 	}
 	world.hour(ctx, networkId)
 	ben.checkReserve(ctx, held, reserve, 0)
-	ben.checkBalance(ctx, ben.credits-hour-reserve)
+	left := ben.credits - hour - reserve
+	ben.checkBalance(ctx, left)
+
+	// What is set aside pays for storage alone. A call the balance and the reserve together would cover is refused, and
+	// once the balance is spent the network is suspended with the 0.99 credits still beside it.
+	refused, err := world.holdInference(ctx, ben.laptop, left+1)
+	if err != nil || refused == nil || refused.Admitted || refused.Refusal == nil || refused.Refusal.Reason != computeledger.ComputeRefusalBalance {
+		t.Fatalf("a call for one nano-USD more than the balance, which the reserve would have paid: %+v, %v", refused, err)
+	}
+	ben.call(ctx, left)
+	world.book(ctx, sidecar.Id(networkId), 1)
+	runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
+	spent := world.appBalance(ben.phone.app)
+	if spent.State != sidecar.ComputeAccountStateSuspended || spent.BalanceNanoUsd != 0 || spent.AvailableNanoUsd != 0 ||
+		spent.StorageReserve == nil || spent.StorageReserve.AmountNanoUsd != reserve {
+		t.Fatalf("with the balance spent beside the reserve the app shows %+v and the reserve %+v", spent, spent.StorageReserve)
+	}
+	ben.checkReserve(ctx, held, reserve, 0)
 }
 
 // A Community network keeps its files on its own island: the hosted store charges it nothing and sets nothing aside,
@@ -1488,10 +1645,12 @@ func checkUserTier23Community(ctx context.Context, t testing.TB, world *userTier
 func TestE2eUserTier24(t *testing.T) {
 	requireUserSdkFixture(t)
 	binary := requireUserTierStorageCli(t)
+	closing := newTierClose(t, "TIER-24", false)
 	qualification := readUserTierStorageQualification(t, "TIER-24")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := defaultUserTierStorageSettings()
 		settings.Configure = func(worldSettings *WorldSettings) {
+			closing.join(worldSettings)
 			worldSettings.SidecarYamlLines = slices.DeleteFunc(worldSettings.SidecarYamlLines, func(line string) bool {
 				return strings.HasPrefix(line, "  format2:")
 			})
@@ -1505,6 +1664,7 @@ func TestE2eUserTier24(t *testing.T) {
 		dana := newUserTierStorageOwner(ctx, t, world, binary)
 		defer dana.phone.close(t)
 		networkId := dana.network.NetworkId
+		closing.tierNote(ctx, t, dana.network)
 		retention := newUserTierStorageRetention(ctx, t, world)
 		defer retention.close()
 
@@ -1622,6 +1782,7 @@ func TestE2eUserTier24(t *testing.T) {
 		if err := hold.release(ctx); err != nil {
 			t.Fatal(err)
 		}
+		closing.finish(ctx, t)
 	})
 	qualification.report(t)
 }
@@ -1644,6 +1805,7 @@ func TestE2eUserTier25MissedHours(t *testing.T) {
 func runUserTier25(t *testing.T, missedHourCount int) {
 	requireUserSdkFixture(t)
 	binary := requireUserTierStorageCli(t)
+	closing := newTierClose(t, "TIER-25", false)
 	qualification := readUserTierStorageQualification(t, "TIER-25")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		mailbox := &pay3BillingMailbox{}
@@ -1652,6 +1814,7 @@ func runUserTier25(t *testing.T, missedHourCount int) {
 		defer controller.SetMessageSender(sender)
 		settings := defaultUserTierStorageSettings()
 		settings.GrantNanoUsd, settings.PurchaseNanoUsd = 5*computemodel.ComputeCreditNanoUsd, 10*computemodel.ComputeCreditNanoUsd
+		settings.Configure = closing.join
 		world := newUserTierStorageWorld(t, settings)
 		defer world.close()
 		ctx, cancel := world.StepContext(t.Context(), world.storage.CaseTimeout)
@@ -1659,6 +1822,7 @@ func runUserTier25(t *testing.T, missedHourCount int) {
 		acme := newUserTierStorageOwner(ctx, t, world, binary)
 		defer acme.phone.close(t)
 		networkId := acme.network.NetworkId
+		closing.tierNote(ctx, t, acme.network)
 		world.setPlan(ctx, networkId, computemodel.ComputeTierLevelMini)
 		// The worker starts on the hour, so its looks for a store to delete fall with the hourly charges.
 		world.clock.AdvanceTo(world.clock.Now().Truncate(time.Hour).Add(time.Hour))
@@ -1737,6 +1901,7 @@ func runUserTier25(t *testing.T, missedHourCount int) {
 		}
 		t.Logf("the store was suspended for %s in all, paid %d nano-USD from the reserve, and gave %d back",
 			end.deletedAt.Sub(end.suspendedAt), reserve.DrawnNanoUsd, after.BalanceNanoUsd)
+		closing.finish(ctx, t)
 	})
 	qualification.report(t)
 }
@@ -1751,6 +1916,7 @@ func TestE2eUserTier21(t *testing.T) {
 	if err != nil {
 		t.Skip("requires stock Git")
 	}
+	closing := newTierClose(t, "TIER-21", false)
 	binDir := t.TempDir()
 	installLifeGitHelper(t, binDir, binary)
 	qualification := readUserTierStorageQualification(t, "TIER-21")
@@ -1759,7 +1925,10 @@ func TestE2eUserTier21(t *testing.T) {
 		meter := newUserTierTransferMeter()
 		settings := defaultUserTierStorageSettings()
 		settings.FileByteCount = fileByteCount
-		settings.Configure = func(settings *WorldSettings) { settings.EvsUsage = meter.EvsUsageRecorder }
+		settings.Configure = func(settings *WorldSettings) {
+			closing.join(settings)
+			settings.EvsUsage = meter.EvsUsageRecorder
+		}
 		world := newUserTierStorageWorld(t, settings)
 		defer world.close()
 		ctx, cancel := world.StepContext(t.Context(), world.storage.CaseTimeout)
@@ -1770,6 +1939,7 @@ func TestE2eUserTier21(t *testing.T) {
 		dana := newUserTierStorageOwner(ctx, t, world, binary)
 		defer dana.phone.close(t)
 		danaId := dana.network.NetworkId
+		closing.tierNote(ctx, t, dana.network)
 		world.setPlan(ctx, danaId, computemodel.ComputeTierLevelMini)
 		repoId := dana.createRepo(ctx, "Photo library")
 
@@ -1797,6 +1967,7 @@ func TestE2eUserTier21(t *testing.T) {
 		laptop.git("commit", "--quiet", "-m", "Add the photo library")
 		storedBefore := world.count(ctx, danaId)
 		beforePush := front.settled(ctx, meter, danaId)
+		unreadBefore := front.unreadOf(danaId)
 		const cutAfter = 1 << 20
 		front.cutNextUpload(cutAfter)
 		if output, err := laptop.command("-C", laptop.cloneDir, "push", "origin", "HEAD:refs/heads/main").CombinedOutput(); err != nil {
@@ -1811,6 +1982,11 @@ func TestE2eUserTier21(t *testing.T) {
 		segments := front.segmentByteCount()
 		if segments < fileCount*fileByteCount || pushed.requestBody <= segments || pushed.requestHead == 0 || pushed.responseHead == 0 || pushed.responseBody == 0 {
 			t.Fatalf("the push crossed as %+v for %d bytes of segments", pushed, segments)
+		}
+		// The upload that was cut counts for what evs read of it, and again in full when it was sent once more.
+		first := front.cut() - (front.unreadOf(danaId) - unreadBefore)
+		if first <= 0 || pushed.requestBody < segments+first {
+			t.Fatalf("evs read %d bytes of the upload that was cut, and metered %d bytes for that and %d bytes of segments", first, pushed.requestBody, segments)
 		}
 		// the laptop replays its own push from evs, once, and no segment twice for the files it holds
 		if segments*11/10 < pushed.responseBody {
@@ -1844,16 +2020,16 @@ func TestE2eUserTier21(t *testing.T) {
 			t.Fatal(err)
 		}
 		acmeId := acme.NetworkId
-		file := newUserTierTeamFile(ctx, t, world.World, acme, 1<<20)
+		file := newUserTierTeamFile(ctx, t, world, acme, 1<<20)
+		defer file.phone.close(t)
 		beforeDownload := front.settled(ctx, meter, acmeId)
 		danaCount, _ := meter.of(danaId)
-		client, err := file.member.EvsClient()
+		sharedId, err := sdk.ParseId(file.repoId.String())
 		if err != nil {
 			t.Fatal(err)
 		}
-		var body bytes.Buffer
-		if _, err := client.Repo(file.repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: file.path, Fresh: true}, &body); err != nil || !bytes.Equal(body.Bytes(), file.body) {
-			t.Fatalf("the member downloaded %d bytes: %v", body.Len(), err)
+		if read := userFindRead(ctx, t, file.phone.app.GetEvs(), sharedId, file.path, 0); !bytes.Equal(read.Data, file.body) {
+			t.Fatalf("the member's phone downloaded %d other bytes", len(read.Data))
 		}
 		downloaded := front.settled(ctx, meter, acmeId).minus(beforeDownload)
 		if downloaded.responseBody < int64(len(file.body)) {
@@ -1876,6 +2052,7 @@ func TestE2eUserTier21(t *testing.T) {
 		world.checkStorageSpend(ctx, dana, world.hourPrice(balance.heldByteCount))
 		t.Logf("dana's transfer balance paid %d bytes for a push of %+v and a fetch of %+v, with %+v left before their end",
 			danaPaid, pushed, fetched, front.leftOf(danaId))
+		closing.finish(ctx, t)
 	})
 	qualification.report(t)
 }
@@ -1915,9 +2092,10 @@ func TestE2eUserTier5(t *testing.T) {
 func TestE2eUserTier22(t *testing.T) {
 	requireUserSdkFixture(t)
 	binary := requireUserTierStorageCli(t)
+	closing := newTierCertsClose(t, "TIER-22")
 	run := readUserTierStorageQualification(t, "TIER-22")
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		runUserTier22Domain(t, binary, run)
+		runUserTier22Domain(t, closing, binary, run)
 	})
 	run.report(t)
 }
@@ -1926,9 +2104,10 @@ func TestE2eUserTier22(t *testing.T) {
 // past it is held back.
 func TestE2eUserTier22Downgrade(t *testing.T) {
 	requireUserSdkFixture(t)
+	closing := newTierCertsClose(t, "TIER-22")
 	run := readUserTierStorageQualification(t, "TIER-22")
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		runUserTier22Downgrade(t, run)
+		runUserTier22Downgrade(t, closing, run)
 	})
 	run.report(t)
 }
@@ -1938,9 +2117,10 @@ func TestE2eUserTier22Downgrade(t *testing.T) {
 // verification.
 func TestE2eUserTier22Mail(t *testing.T) {
 	requireUserSdkFixture(t)
+	closing := newTierClose(t, "TIER-22", false)
 	run := readUserTierStorageQualification(t, "TIER-22")
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		runUserTier22Mail(t, run)
+		runUserTier22Mail(t, closing, run)
 	})
 	run.report(t)
 }

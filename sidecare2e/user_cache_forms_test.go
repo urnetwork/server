@@ -34,7 +34,7 @@ func TestE2eUserCache22(t *testing.T) {
 	executable := cache21DeskUr(t)
 	priced := &cache21DeskModel{part: "cache-responses", api: sidecar.InferApiResponses, efforts: []string{"low", "high"},
 		inputPrice: 1_000_000, readPrice: 100_000, outputPrice: 5_000_000}
-	runCache21DeskSellerCase(t, []*cache21DeskModel{priced}, func(ctx context.Context, world *cache21DeskSeller) {
+	runCache21DeskSellerCase(t, []*cache21DeskModel{priced}, nil, func(ctx context.Context, world *cache21DeskSeller) {
 		t := world.t
 		plan := newCache21DeskPlan(t, world.directComputeWorld)
 		desk, caller := world.desk(ctx, executable, "dana-responses")
@@ -61,7 +61,7 @@ func runUserCache22Route(ctx context.Context, t testing.TB, desk *cache21Desk, r
 	t.Helper()
 	canary := desk.world.T3().Net().Capture().CanaryText("CACHE-22 " + name)
 	agent := desk.agent(&sidecar.HarnessAgentSpec{Name: name, Model: route.low, Tools: []string{"read", "write", sidecar.AgentToolWorkPlan}})
-	cached, charged := uint64(0), uint64(0)
+	cached, charges := uint64(0), []uint64{}
 	for i := range userCache22Prompts {
 		path, answer := fmt.Sprintf("note-%d.txt", i+1), fmt.Sprintf("Note %d is saved.", i+1)
 		prompt := fmt.Sprintf("Save note %d.", i+1)
@@ -78,21 +78,29 @@ func runUserCache22Route(ctx context.Context, t testing.TB, desk *cache21Desk, r
 		}
 		turn.worked(t, agent)
 		for _, event := range turn.of(agent, sidecar.HarnessEventUsage) {
-			var read uint64
-			if !event.Decode("cachedTokens", &read) {
-				t.Fatal("a call's usage names no cached tokens")
+			var read, charge uint64
+			if !event.Decode("cachedTokens", &read) || !event.Decode("chargeNanoUsd", &charge) {
+				t.Fatal("a call's usage names no cached tokens or no charge")
 			}
-			cached += read
+			cached, charges = cached+read, append(charges, charge)
 		}
-		charged += turn.charge(t)
 	}
 	requests := cache21DeskRequests(t, route.cache.Records())
-	if len(requests) != 2*userCache22Prompts || route.remaining() != 0 {
-		t.Fatalf("%s made %d calls, wanted %d", name, len(requests), 2*userCache22Prompts)
+	if len(requests) != 2*userCache22Prompts || len(charges) != len(requests) || route.remaining() != 0 {
+		t.Fatalf("%s made %d calls and showed %d, wanted %d", name, len(requests), len(charges), 2*userCache22Prompts)
 	}
 	if reads := checkCache21DeskResponsesHead(t, route.cache, requests); cached != uint64(reads) {
 		t.Fatalf("the app showed %d cached tokens for %s, the provider read %d", cached, name, reads)
 	}
+	// A priced call after the first costs less than its head alone would uncached.
+	charged := uint64(0)
+	for i, charge := range charges {
+		charged += charge
+		if head := uint64(requests[i].headTokens(route.cache)*route.inputPrice) / 1000; 0 < i && 0 < route.inputPrice && (charge == 0 || head <= charge) {
+			t.Fatalf("call %d of %s was charged %d nano-USD, its head uncached is %d", i+1, name, charge, head)
+		}
+	}
+	desk.recordedRun(ctx, agent.Run().Id(), route.recorded, len(requests))
 	desk.close(agent)
 	return charged, agent.Run().Id()
 }
@@ -134,7 +142,7 @@ func checkCache21DeskResponsesHead(t testing.TB, cache *computetest.FakePrefixCa
 		}
 		// a provider caches whole tokens, so the last one a prefix only begins is not read
 		whole := int64(len(before)) / int64(settings.TokenByteCount)
-		headTokens := int64(len(request.members["tools"])+len(head)) / int64(settings.TokenByteCount)
+		headTokens := request.headTokens(cache)
 		if usage.ReadTokenCount < whole-whole%settings.StepTokenCount ||
 			usage.ReadTokenCount < headTokens-headTokens%settings.StepTokenCount || headTokens <= uncached {
 			t.Fatalf("request %d read %d tokens of a prefix of %d behind a head of %d and paid full price for %d", i+1, usage.ReadTokenCount, whole, headTokens, uncached)
@@ -167,7 +175,7 @@ func TestE2eUserCache21(t *testing.T) {
 	}
 	models := []*cache21DeskModel{model("cache-messages", sidecar.InferApiMessages), model("cache-responses", sidecar.InferApiResponses),
 		model("cache-chat", sidecar.InferApiChatCompletions)}
-	runCache21DeskSellerCase(t, models, func(ctx context.Context, world *cache21DeskSeller) {
+	runCache21DeskSellerCase(t, models, nil, func(ctx context.Context, world *cache21DeskSeller) {
 		t := world.t
 		plan := newCache21DeskPlan(t, world.directComputeWorld)
 		desk, caller := world.desk(ctx, executable, "dana-settings")
@@ -321,6 +329,15 @@ func runUserCache21Route(ctx context.Context, t testing.TB, desk *cache21Desk, r
 	if one := readings["call-first"]; one == "" || one != readings["call-second"] {
 		t.Fatalf("%s: one input map went back as %q and %q", route.api, one, readings["call-second"])
 	}
+	// Her other device holds the run's calls and the helper's, each as it was sent. A review's call is in neither.
+	helpers := desk.helperRuns(agent)
+	if len(helpers)*2 != len(helper) {
+		t.Fatalf("%s: %d helpers made %d calls", route.api, len(helpers), len(helper))
+	}
+	desk.recordedRun(ctx, agent.Run().Id(), route.recorded, len(own))
+	for _, runId := range helpers {
+		desk.recordedRun(ctx, runId, route.recorded, 2)
+	}
 	desk.close(agent)
 	return shown, agent.Run().Id()
 }
@@ -341,11 +358,13 @@ func checkUserCache21Helper(t testing.TB, route *cache21DeskRoute, own, helper *
 	if !reflect.DeepEqual(fixed, wanted) {
 		t.Fatalf("%s: the helper's settings are %s, wanted the run's %s", route.api, fixed, wanted)
 	}
-	if route.api == sidecar.InferApiChatCompletions {
-		return
+	// Messages' system text is one of its settings, the others' the first message.
+	if route.api != sidecar.InferApiMessages && !bytes.Equal(helper.input[0], own.input[0]) {
+		t.Fatalf("%s: the helper's head is not the run's", route.api)
 	}
-	if helper.record.Usage.ReadTokenCount == 0 {
-		t.Fatalf("%s: the helper read nothing of the run's head", route.api)
+	step := route.cache.Settings().StepTokenCount
+	if head := helper.headTokens(route.cache); helper.record.Usage.ReadTokenCount < head-head%step {
+		t.Fatalf("%s: the helper read %d tokens of the run's head of %d", route.api, helper.record.Usage.ReadTokenCount, head)
 	}
 	if route.api != sidecar.InferApiResponses {
 		return

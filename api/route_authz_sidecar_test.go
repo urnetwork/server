@@ -209,6 +209,7 @@ var sidecarAllowlist = []string{
 	"POST /mail/records/check",
 	"POST /mail/records/repair",
 	"POST /mail/enable",
+	"POST /mail/disable",
 	"GET /mail/status",
 	// §14.14's Client routes (SMTP-M9-19)
 	"POST /smtp/dkim-keys",

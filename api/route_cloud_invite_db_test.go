@@ -15,6 +15,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
 )
 
 // The old key routes are still forbidden. The one new route binds the proof to this call and the key to the
@@ -94,6 +95,42 @@ func TestCloudInviteEnrollsOnce(test *testing.T) {
 		defer model.Testing_SetAuthKeyClock(func() time.Time { return key.ExpireTime })()
 		if _, err := model.PeekAuthKey(ctx, lapsed); !errors.Is(err, model.ErrAuthKeyExpired) {
 			t.Fatal("an invite survived its deadline")
+		}
+	})
+}
+
+// An app's sidecar is a child of the client its device signed in as, and invites its member's VM as any sidecar does.
+// Its own children cannot, nor can it once its device's client is gone.
+func TestCloudInviteForAnAppsSidecar(test *testing.T) {
+	server.DefaultTestEnv().Run(test, func(t testing.TB) {
+		ctx := t.Context()
+		self := newRouteAccessDbFixture(t, ctx)
+		defer server.Testing_PushSidecarConfig(self.previewYaml())()
+		deviceId, device := self.mintClient(t, self.root(), nil)
+		child := bindStrictExpBearer(test, self, self.mintMarked(t, "Bearer "+device, map[string]any{
+			"source_client_id": deviceId, "admin_refused": true, "strict_exp": true, "declares_no_egress": true,
+		}, nil))
+		mint := func(bearer *strictExpBearer) int {
+			return self.serveEdited(http.MethodPost, "/sidecar/cloud-invite", bearer.authorization(),
+				map[string]int{"duration_seconds": 300}, bearer.proof()).Code
+		}
+		if status := mint(child); status != http.StatusOK || cloudInviteKeyCount(ctx, self.networkId) != 1 {
+			t.Fatalf("the app's sidecar got %d", status)
+		}
+		window := self.mintMarked(t, child.authorization(), map[string]any{"source_client_id": child.clientId}, child.proof())
+		if status := mint(&strictExpBearer{clientId: *window.ClientId, token: *window.ByClientJwt, privateKey: child.privateKey}); status != http.StatusForbidden {
+			t.Fatalf("the sidecar's own child got %d", status)
+		}
+		token, err := session.ParseByJwt(ctx, child.token)
+		server.Raise(err)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, "UPDATE network_client SET active = false WHERE client_id = $1", deviceId))
+		})
+		if got, err := model.CreateCloudInvite(&model.CloudInviteArgs{DurationSeconds: 300}, &session.ClientSession{Ctx: ctx, ByJwt: token}); got != nil || err == nil {
+			t.Fatal("the sidecar of a removed device received an invite")
+		}
+		if cloudInviteKeyCount(ctx, self.networkId) != 1 {
+			t.Fatal("a refused child left a key")
 		}
 	})
 }
