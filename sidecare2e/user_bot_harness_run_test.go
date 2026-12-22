@@ -131,7 +131,9 @@ func (self *userBot6Desk) hand(t testing.TB, ctx context.Context, session *userF
 	t.Helper()
 	self.awaitState(t, ctx, run, "queued")
 	if handed := session.finish(t); !strings.Contains(handed, task) {
-		t.Fatalf("%s's next turn is not the task: %q", session.sessionId, handed)
+		t.Errorf("%s's next turn is not the task: %q", session.sessionId, handed)
+		// a device that refused the task says why on its card
+		t.Fatalf("the task's card reads %+v", self.await(t, ctx, run, "leaves the queue", func(card *userBot6Card) bool { return card.State != "queued" }))
 	}
 	self.took(run)
 	self.awaitState(t, ctx, run, "started")

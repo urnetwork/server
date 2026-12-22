@@ -169,19 +169,20 @@ func (self *userTierStorageOwner) tierCli(ctx context.Context) func(...string) s
 }
 
 // Lets one hour of a suspended store pass as taskworker runs it: the deletions due, the hour's charge from the reserve
-// with its warnings, and the state's review.
-func (self *userTierStorageWorld) tierSuspendedHour(ctx context.Context, networkId server.Id, jobs *userTierStorageJobs) {
+// with its warnings, and the state's review. Returns whether the hour was paid: a store whose reserve is spent, or that
+// the hour deleted, books nothing (sidecar's controller/compute_storage.go).
+func (self *userTierStorageWorld) tierSuspendedHour(ctx context.Context, networkId server.Id, jobs *userTierStorageJobs) (paid bool) {
 	self.t.Helper()
 	self.clock.AdvanceTo(self.clock.Now().Truncate(time.Hour).Add(time.Hour))
 	jobs.run(ctx)
-	if self.storageDeletedAt(ctx, networkId) != nil {
-		// the hour that deleted the store has nothing left to charge for
-		runPay3NativeWalletJob(ctx, self.t, work.ComputeJobStorage)
-		self.book(ctx, sidecar.Id(networkId), 0)
-		return
+	reserve, booked := self.reserve(ctx, networkId), 0
+	if self.storageDeletedAt(ctx, networkId) == nil && reserve != nil && 0 < reserve.AmountNanoUsd {
+		booked = 1
 	}
-	self.bookHour(ctx, networkId)
+	runPay3NativeWalletJob(ctx, self.t, work.ComputeJobStorage)
+	self.book(ctx, sidecar.Id(networkId), booked)
 	runPay3NativeWalletJob(ctx, self.t, work.ComputeJobSuspend)
+	return booked == 1
 }
 
 // A small repo of papers whose every version has a key of its own, so one paper can be erased.

@@ -128,7 +128,7 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 			t.Fatal("the laptop is not admitted by the phone's one signature")
 		}
 		if userStart2Device(phone.app, laptop.Binding.SidecarId) == nil {
-			t.Fatal("the phone does not list the laptop as a live device")
+			t.Error("the phone does not list the laptop as a live device")
 		}
 		if output, err := laptop.run(ctx, "status"); err != nil || !strings.Contains(output, "online") {
 			t.Errorf("ur status on the laptop: %v\n%s", err, output)
@@ -179,10 +179,10 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 		// the second machine still has nothing, and the services hold no log, content or key of this network
 		requireUserStart2Nothing(ctx, t, world, second, repoId)
 		if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
-			t.Fatalf("a Community network's content went to the hosted services: %+v", calls)
+			t.Errorf("a Community network's content went to the hosted services: %+v", calls)
 		}
 		if tip := world.HostedTip(ctx, t); tip != 0 {
-			t.Fatalf("api holds a log to %d, so a server could forge into it", tip)
+			t.Errorf("api holds a log to %d, so a server could forge into it", tip)
 		}
 		privacy.Check(ctx, t)
 		addUserStart2Traces(t, logins, laptop, second)

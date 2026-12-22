@@ -21,6 +21,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -385,7 +386,10 @@ func (self *userVariantWorld) newApp(ctx context.Context, t testing.TB) *userSdk
 		// the shipped app always runs sockets, through which it finds and reaches a store on another device
 		components = append(components, sdk.SidecarComponentSockets)
 	}
-	phone := newUserSdkPhone(ctx, t, self.Space, self.Credential, openApp, components...)
+	phone := newUserSdkPhone(ctx, t, self.Space, self.Credential, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+		phone.presence = newUserHumanAuthenticator(t)
+		return openApp(t, phone)
+	}, components...)
 	userVariantCleanup(t, func() { phone.close(t) })
 	return phone
 }
@@ -868,8 +872,44 @@ func newUserVariantMailWorld(t testing.TB, settings *userVariantSettings) *userV
 	return world
 }
 
+// Dana turns on approvals by her face on her phone, once: what lets the phone answer a request of its own, such as an
+// address she asks for there (§16.6). Another of her devices could answer it with no such key. A Settings.OpenApp of a
+// case's own passes phone.presence to sdk.NewSidecarLocal for this, as openUserSdkApp does.
+func (self *userVariantWorld) AllowPhoneApprovals(ctx context.Context, t testing.TB) {
+	t.Helper()
+	phone := self.Phone
+	person, ok := phone.presence.(*userHumanAuthenticator)
+	if !ok {
+		t.Fatal("Dana's phone has no passkey")
+	}
+	identity := phone.app.Core().Identity()
+	networkId, memberId := identity.NetworkId.String(), self.Network.MemberId().String()
+	want := base64.StdEncoding.EncodeToString(person.keyId)
+	registered := func() (bool, error) {
+		keyIds, err := phone.app.RegisteredPresenceKeyIds(networkId, memberId, identity.Generation)
+		if err != nil {
+			return false, err
+		}
+		for i := range keyIds.Len() {
+			if keyIds.Get(i) == want {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	if done, err := registered(); err == nil && done {
+		return
+	}
+	// one that waits is signed, and the phone uses the key once its own copy of the log holds it
+	if err := phone.app.RegisterPresenceKey(networkId, memberId, identity.Generation, userHumanOrigin, true, person); err != nil && !errors.Is(err, sidecar.ErrSidecarActPending) {
+		t.Fatalf("register the phone's presence key: %v", err)
+	}
+	userRecoveryWait(ctx, t, "the phone's registered presence key", registered)
+}
+
 // Dana's written policy: what a network without one allows, and that her devices take and send mail at any address. A
-// network's own policy has to say the second, whatever its plan, before a device may make an address (D-ACL-12).
+// network's own policy has to say the second, whatever its plan, before a device may make an address (D-ACL-12). Her
+// phone may then approve the addresses she makes on it.
 func (self *userVariantWorld) AllowMail(ctx context.Context, t testing.TB) {
 	t.Helper()
 	const grants = `{ "grants": [`
@@ -891,6 +931,9 @@ func (self *userVariantWorld) AllowMail(ctx context.Context, t testing.TB) {
 		if native != nil && (self.Settings.Variant != userVariantIsland || native == self.policyDevice()) {
 			native.AwaitConfig(ctx, t, version)
 		}
+	}
+	if self.Phone != nil {
+		self.AllowPhoneApprovals(ctx, t)
 	}
 }
 
