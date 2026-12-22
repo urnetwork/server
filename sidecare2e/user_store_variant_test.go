@@ -169,10 +169,10 @@ func runUserStore1Native(t *testing.T, run *userVariantRun) {
 		}
 
 		if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
-			t.Fatalf("a Community network's repo went to the hosted services: %+v", calls)
+			t.Errorf("a Community network's repo went to the hosted services: %+v", calls)
 		}
 		if tip := world.HostedTip(ctx, t); tip != 0 {
-			t.Fatalf("api holds a log to %d", tip)
+			t.Errorf("api holds a log to %d", tip)
 		}
 		privacy.Check(ctx, t)
 		journey.arrangeClose(ctx, t, closing, fresh, second.head(ctx, t), body, message)

@@ -799,6 +799,8 @@ func TestE2eUserDue3Weak(t *testing.T) {
 			t.Fatal("a later step stays refused after the first pass was delivered")
 		}
 		stop(agent, last)
+		view := stack.recorded(ctx, t, stack.phoneRecord, stack.laptopRecord, agent.agent)
+		dueWantPasses(t, view, stack.phone.Core().Identity().SidecarId, "delivered")
 		closeAgent()
 
 		agent, closeAgent, script, next = begin("stern-order", dueWeakStern, plan, started)
