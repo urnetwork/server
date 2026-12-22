@@ -37,6 +37,11 @@ import (
 const (
 	cache20TenthId = "fixture-lab/Aster-27B-TEE"
 	cache20HalfId  = "fixture-lab/Birch-9B-TEE"
+	// The public surface beside Dana's laptop, and what it shows.
+	cache20Page = "the products page"
+	cache20List = "the price list"
+	// What the app on her laptop shows.
+	cache20Plans = "the app's plan sheet"
 )
 
 // One model's figures, before the network's markup, in nano-USD a million tokens.
@@ -163,6 +168,10 @@ func readCache20(ctx context.Context, t testing.TB, world *computeLedgerWorld, d
 			}
 		}
 	}
+	screens := caseCloseRunning.Load().Screens()
+	screens.Showed(cache20Page, cache20List, string(page))
+	screens.Showed(cache21DeskLaptop, cache20Plans, app)
+	screens.Showed(cache21DeskLaptop, cacheRunTerminal, string(printed))
 	reading := &cache20Reading{list: lists[0], rows: map[string][]string{}}
 	order := []string{}
 	for _, line := range strings.Split(string(printed), "\n") {
@@ -247,7 +256,13 @@ func (self *computeLedgerWorld) bookCache20Calls(ctx context.Context, device *si
 // first keeps its price, both now marked with the month, and nobody asks the seller anything.
 func TestE2eUserCache20(t *testing.T) {
 	qualification := cacheQualificationFor(t, "CACHE-20")
-	executable := buildUserGatewayUr(t)
+	closing := qualification.close(t, &cacheRunChecks{
+		once:   "the case holds the job's runs to the bills it read, the charges it summed and the lists it asked for, one for one",
+		money:  "the case books each month's charges itself and holds both networks' statements to the same rows after the check",
+		record: "the case has no run and signs nothing: the ledger, the bill and the price list are the network's own rows",
+	})
+	closing.leaveOut("nobody writes or reads anything of their own here; the case holds the job's log to naming neither network nor device", sidecartest.CaseCheckPrivacy)
+	executable := cache21DeskUr(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newComputeLedgerWorld(t)
 		defer world.Close()
@@ -487,9 +502,14 @@ func TestE2eUserCache20(t *testing.T) {
 		if findings := log.Scan(); len(findings) != 0 {
 			t.Fatalf("the job's log names a network or device: %v", findings)
 		}
+		for _, listed := range seller.models {
+			closing.Screens().Says(cache20Page, cache20List, listed.id)
+			closing.Screens().Says(cache21DeskLaptop, cache20Plans, listed.id)
+			closing.Screens().Says(cache21DeskLaptop, cacheRunTerminal, listed.part)
+		}
 		t.Logf("%s's bill moved %s's cached price from %d to %d nano-USD a million on every surface", month.Format("2006-01"), half.part, half.listed*6/5, half.billed*6/5)
+		closing.finish(ctx, t)
 	})
-	qualification.report(t)
 }
 
 // A statement's rows by value, to compare two readings of them.

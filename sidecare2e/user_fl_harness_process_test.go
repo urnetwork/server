@@ -90,6 +90,8 @@ type userFlHarnessReply struct {
 	// What a shell command printed, and how it ended.
 	Output   string `json:"output,omitempty"`
 	ExitCode int    `json:"exit_code,omitempty"`
+	// Each hook since the last time the test asked (user_record_harness_process_test.go).
+	Hooks []userRecHook `json:"hooks,omitempty"`
 	// The model API's answer to the turn.
 	ModelStatus int    `json:"model_status,omitempty"`
 	Answer      string `json:"answer,omitempty"`
@@ -147,6 +149,8 @@ type userFlHarness struct {
 	guarded *userBot6Guarded
 	// What ur's server pushed through its channel, nil where the person started the session without one.
 	pushed chan string
+	// Each hook it waited for, which the test takes with "hooks".
+	hooked []userRecHook
 	// ur's own waiter for the session's next task, nil while none runs.
 	watching *userAttachWatch
 }
@@ -169,7 +173,8 @@ func runUserFlHarness(ctx context.Context, binary, sessionId string, args []stri
 	if err := os.MkdirAll(filepath.Dir(session.transcript), 0o700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(session.transcript, nil, 0o600); err != nil {
+	source, err := session.openTranscript()
+	if err != nil {
 		return err
 	}
 	if err := session.readModelSettings(args); err != nil {
@@ -179,7 +184,7 @@ func runUserFlHarness(ctx context.Context, binary, sessionId string, args []stri
 	if err != nil {
 		return err
 	}
-	if _, err := session.hook(ctx, "SessionStart", map[string]any{"source": "startup", "model": session.model}); err != nil {
+	if _, err := session.hook(ctx, "SessionStart", map[string]any{"source": source, "model": session.model}); err != nil {
 		return err
 	}
 	if 0 < len(command) {
@@ -189,8 +194,13 @@ func runUserFlHarness(ctx context.Context, binary, sessionId string, args []stri
 		options, transport := session.channel(args, &mcpclient.CommandTransport{Command: relay})
 		session.relay, err = mcpclient.NewClient(&client, options).Connect(ctx, transport,
 			&mcpclient.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
-		if err != nil {
+		if err != nil && !session.bare {
 			return fmt.Errorf("the installed relay: %w", err)
+		}
+		if err != nil {
+			// a vendor's harness goes on without a server that does not start
+			fmt.Fprintf(os.Stderr, "the installed relay: %v\n", err)
+			session.relay = nil
 		}
 	}
 	session.startServers(ctx)
@@ -474,6 +484,7 @@ func (self *userFlHarness) hook(ctx context.Context, event string, fields map[st
 		// a hook fails open, so what it says is all there is of an event ur's daemon did not take
 		fmt.Fprintf(os.Stderr, "%s the %s hook took %s, printed %d bytes and said: %s\n", began.Format("15:04:05.000"), event,
 			time.Since(began).Round(time.Millisecond), len(printed), strings.TrimSpace(complaint.String()))
+		self.hooked = append(self.hooked, userRecHook{Event: event, TookMillis: time.Since(began).Milliseconds()})
 		if err != nil {
 			return "", fmt.Errorf("the installed %s hook: %w: %s", event, err, complaint.String())
 		}
@@ -614,7 +625,7 @@ func (self *userFlHarness) serve(ctx context.Context, call *userFlHarnessCall, r
 		}
 		return err
 	}
-	return self.serveSkills(ctx, call, reply)
+	return self.serveRecord(ctx, call, reply)
 }
 
 // A subagent's call of one of ur's tools, which the main session does not wait
