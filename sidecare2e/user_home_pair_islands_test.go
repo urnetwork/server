@@ -504,8 +504,9 @@ func TestE2eUserHome2NothingAdmitted(t *testing.T) {
 		terminal, pairing, _ = islands.offer(ctx, t)
 		islands.confirm(ctx, t, pairing, true)
 		terminal.Answer("no")
-		if words := terminal.Finish(); !strings.Contains(words, "cancelled on both devices") {
-			t.Errorf("the laptop's no says %q", words)
+		// a no is answered as the refusal it is (§5.4's Confirm), and `ur` ends with an error
+		if words, err := terminal.End(); err == nil || !strings.Contains(words, "STORAGE_PAIR_MISMATCH") || !strings.Contains(words, "cancelled on both devices") {
+			t.Errorf("the laptop's no says %q, %v", words, err)
 		}
 		islands.awaitRow(ctx, t, "the laptop's no on the phone", func(row *sdk.SidecarPairing) bool {
 			return row == nil || row.State == sidecar.IslandPairingEnded
@@ -550,7 +551,8 @@ func TestE2eUserHome2NothingAdmitted(t *testing.T) {
 		})
 		closing.Screens().Says("phone", "note", note)
 		closing.expect(&caseNetwork{
-			network: world.Network, client: core.ConfigFollower().Client(), community: true,
+			// the two islands spoke through a relay to show Sam a number
+			network: world.Network, client: core.ConfigFollower().Client(), community: true, reached: true,
 			deviceNames: map[sidecar.Id]string{islands.phoneId: "phone"},
 			files:       []*caseRepoFile{{repo: core.EvsClient().Repo(sidecar.Id(repoId.Bytes())), path: "note.txt", versions: []*caseFileWrite{{"phone", len(note)}}}},
 			statements:  []string{"repo_create by phone"},

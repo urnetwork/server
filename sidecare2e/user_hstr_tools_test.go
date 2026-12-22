@@ -198,10 +198,18 @@ func loadHstr16Boundaries(ctx context.Context, t testing.TB, laptop *hstr16Room,
 	}
 	for call, name := range behind {
 		result := turn.call(t, call.id)
-		command := slices.IndexFunc(hstr17Commands, func(command *hstr17Command) bool { return command.tool == name })
-		if hint := "Only a typed boundary tool can load here. Try ur help."; !result.failed ||
-			0 <= command && !strings.Contains(result.text, "Use "+hstr17Commands[command].line+".") || command < 0 && !strings.Contains(result.text, hint) {
-			t.Errorf("loading %s answers %q", name, result.text)
+		// one of the commands that stand for the tool, or none where ur has no words for it
+		hints := []string{}
+		for _, command := range hstr17Commands {
+			if command.tool == name {
+				hints = append(hints, "Use "+command.line+".")
+			}
+		}
+		if len(hints) == 0 {
+			hints = []string{"Only a typed boundary tool can load here. Try ur help."}
+		}
+		if !result.failed || !slices.ContainsFunc(hints, func(hint string) bool { return strings.Contains(result.text, hint) }) {
+			t.Errorf("loading %s answers %q, want one of %q", name, result.text, hints)
 		}
 	}
 	if len(turn.parked) != 0 || agent.Run().Tainted() {

@@ -50,6 +50,8 @@ const (
 	userTeam5BeforePhoneEdit  = "before Cleo's signed edit"
 	userTeam5AfterTabletJoin  = "after Cleo's tablet joined"
 	userTeam5AfterTeamRemoval = "after Cleo's signed team removal"
+	// the effect the close holds to one version for each write that landed
+	userTeam5VersionEffect = "file version"
 )
 
 type userTeam5Qualification struct {

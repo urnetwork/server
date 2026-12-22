@@ -36,6 +36,17 @@ const (
 // install.sh said.
 func (self *userOffWorld) newInst8Computer(ctx context.Context, t testing.TB, name string) (*userOffComputer, string) {
 	t.Helper()
+	on := self.layOutInst8Computer(t, name)
+	result, err := on.Install(ctx, self.release)
+	if err != nil {
+		t.Fatalf("install ur on the %s: %v\n%+v", name, err, result)
+	}
+	return on, result.Stdout
+}
+
+// The same computer before anything of ur's is on it.
+func (self *userOffWorld) layOutInst8Computer(t testing.TB, name string) *userOffComputer {
+	t.Helper()
 	recorded, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -57,11 +68,7 @@ func (self *userOffWorld) newInst8Computer(ctx context.Context, t testing.TB, na
 	if err != nil {
 		t.Fatalf("put the recorded Claude Code on the %s: %v", name, err)
 	}
-	result, err := on.Install(ctx, self.release)
-	if err != nil {
-		t.Fatalf("install ur on the %s: %v\n%+v", name, err, result)
-	}
-	return on, result.Stdout
+	return on
 }
 
 // Dana answers the page the command at terminal opened in her browser, where it shows the terminal's code, and then her
@@ -312,5 +319,6 @@ func TestE2eUserInst8(t *testing.T) {
 			draws:      map[string]int64{sidecar.QuotaMeterEvs: int64(len(script.Prompt))},
 			statements: []string{"sidecar_admit by first device", "sidecar_admit by phone", "repo_create(vault) by first device", "sidecar_admit by phone"},
 		})
+		expectInst7KeptAuthKeys(ctx, t, closing, 2)
 	})
 }

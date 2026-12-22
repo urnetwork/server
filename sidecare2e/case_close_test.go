@@ -185,6 +185,8 @@ type caseClose struct {
 	heldStores *sidecartest.CaseHeldStores
 	// whether a device has reached the exchange, whose frames the scan must then hold
 	exchangeReached bool
+	// the networks whose exits' contracts the transfer ledger lists
+	carriedNetworks []*sidecart3.T3Network
 }
 
 // The close of the case that is running, nil where it makes none. A process runs one case at a time: its log and its
@@ -424,10 +426,22 @@ func (self *caseClose) listen(sidecarSettings *sidecart3.T3SidecarSettings) {
 		head := &bytes.Buffer{}
 		fmt.Fprintf(head, "%s %s\n", request.Method, request.URL.RequestURI())
 		request.Header.Write(head)
-		capture.Add(sidecartest.PrivacyClassHandler, "api request head", head.Bytes())
-		capture.Add(sidecartest.PrivacyClassHandler, "api request body", body)
-		capture.Add(sidecartest.PrivacyClassHandler, "api response body", answer)
+		name := caseServiceOf(sidecarSettings, request)
+		capture.Add(sidecartest.PrivacyClassHandler, name+" request head", head.Bytes())
+		capture.Add(sidecartest.PrivacyClassHandler, name+" request body", body)
+		capture.Add(sidecartest.PrivacyClassHandler, name+" response body", answer)
 	}
+}
+
+// Whom a request that api answered was sent to. A service the world runs no block of answers as api does
+// (T3Api.ServeService), and what a device sends its host is still that service's: its bearer is that service's own.
+func caseServiceOf(settings *sidecart3.T3SidecarSettings, request *http.Request) string {
+	for _, service := range settings.ServiceNames {
+		if strings.EqualFold("https://"+request.URL.Host, fmt.Sprintf(settings.ServiceOriginFormat, service)) {
+			return service
+		}
+	}
+	return "api"
 }
 
 func (self *caseClose) alarms(kind sidecar.SidecarEventKind) bool {
@@ -697,6 +711,16 @@ func (self *caseClose) transferLedger(networks ...*sidecart3.T3Network) *sidecar
 		defer self.stateLock.Unlock()
 		self.closedReads = append(self.closedReads, func(ctx context.Context) {
 			readState, readErr := caseTransferLedger(ctx, networks)
+			carriedNetworks := func() []*sidecart3.T3Network {
+				self.stateLock.Lock()
+				defer self.stateLock.Unlock()
+				return slices.Clone(self.carriedNetworks)
+			}()
+			if readErr == nil && 0 < len(carriedNetworks) {
+				var lines []*sidecartest.CaseLedgerLine
+				lines, readErr = caseCarriedLines(ctx, carriedNetworks)
+				readState.Lines = append(readState.Lines, lines...)
+			}
 			self.stateLock.Lock()
 			defer self.stateLock.Unlock()
 			state, err = readState, readErr
@@ -764,6 +788,37 @@ func caseTransferLedger(ctx context.Context, networks []*sidecart3.T3Network) (*
 		returnErr = err
 	})
 	return state, returnErr
+}
+
+// What the contracts of each network's own traffic through volunteers' exits drew on its balances, one line a network:
+// what a settled contract paid, and what one that never settled still reserves.
+func caseCarriedLines(ctx context.Context, networks []*sidecart3.T3Network) (lines []*sidecartest.CaseLedgerLine, returnErr error) {
+	server.HandleError(func() {
+		server.Db(ctx, func(conn server.PgConn) {
+			for _, network := range networks {
+				var drawn int64
+				result, err := conn.Query(ctx, `
+						SELECT COALESCE(SUM(CASE WHEN transfer_escrow.settled
+							THEN COALESCE(transfer_escrow.payout_byte_count, 0) ELSE transfer_escrow.balance_byte_count END), 0)::bigint
+						FROM transfer_escrow
+						INNER JOIN transfer_balance ON transfer_balance.balance_id = transfer_escrow.balance_id
+						WHERE transfer_balance.network_id = $1
+				`, network.NetworkId)
+				server.WithPgResult(result, err, func() {
+					if result.Next() {
+						server.Raise(result.Scan(&drawn))
+					}
+				})
+				if drawn != 0 {
+					cause := "exits " + network.Name
+					lines = append(lines, &sidecartest.CaseLedgerLine{Id: cause, Cause: cause, Account: network.Name, Amount: -drawn})
+				}
+			}
+		})
+	}, func(err error) {
+		returnErr = err
+	})
+	return lines, returnErr
 }
 
 // The network's authorization log as client verified it, oldest first: every signed statement, by its type, a created
@@ -928,6 +983,9 @@ func caseFileVersion(path string, version uint64, signerName string) string {
 // One network of a case as the case's steps left it: what expect holds the world to.
 type caseNetwork struct {
 	network *sidecart3.T3Network
+	// which of the network's stores this is, where its devices keep more than one, each with a log of its own; empty for
+	// the only one
+	store string
 	// of a device still admitted at the close
 	client *sidecar.ConfigClient
 	// every device the network admitted, a revoked one too
@@ -940,6 +998,9 @@ type caseNetwork struct {
 	community bool
 	// a device alone on its island was reached from another island's, which a relay may carry
 	reached bool
+	// its devices went out through volunteers' exits, whose contracts draw on its balance and stand on no meter: each
+	// network's are one line, "exits <network>"
+	carried bool
 	// every signed statement of its log, as "<type> by <device>", in the log's order, a repo of a kind of its own as
 	// "repo_create(vault) by <device>"
 	statements []string
@@ -981,7 +1042,12 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 	}
 	ledger := self.transferLedger(t3Networks...)
 	for _, each := range networks {
-		name := each.network.Name
+		// what the ledger names: a network pays once, however many stores its devices keep
+		account := each.network.Name
+		name := account
+		if each.store != "" {
+			name += " " + each.store
+		}
 		admissions, versions := "admission to "+name, "file version in "+name
 		for _, deviceName := range each.deviceNames {
 			effects.Did(admissions, deviceName)
@@ -1033,16 +1099,19 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 		}
 		if each.community {
 			self.keepsItsOwnStore(each.network, slices.Collect(maps.Keys(each.deviceNames)), repoIds...)
-			ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+name, name)
+			stores := slices.DeleteFunc(slices.Clone(networks), func(other *caseNetwork) bool { return other.network != each.network })
+			if stores[0] == each {
+				ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+account, account)
+				// a device alone on its island has nobody to reach, so a relay carries nothing for it
+				if slices.ContainsFunc(stores, func(store *caseNetwork) bool { return 1 < len(store.deviceNames) || store.reached }) {
+					ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+account, account, self.settings.RelayMostByteCount)
+				}
+			}
 			// its mail still passes the mail edges, which meter every network
 			for _, meter := range []string{sidecar.QuotaMeterMx, sidecar.QuotaMeterSmtp} {
 				if least := each.draws[meter]; 0 < least {
-					ledger.DrawsAtLeast(meter+" "+name, name, least)
+					ledger.DrawsAtLeast(meter+" "+account, account, least)
 				}
-			}
-			// a device alone on its island has nobody to reach, so a relay carries nothing for it
-			if 1 < len(each.deviceNames) || each.reached {
-				ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+name, name, self.settings.RelayMostByteCount)
 			}
 		} else {
 			draws := map[string]int64{}
@@ -1051,7 +1120,15 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 				draws[sidecar.QuotaMeterEvs] += written
 			}
 			for meter, least := range draws {
-				ledger.DrawsAtLeast(meter+" "+name, name, least)
+				ledger.DrawsAtLeast(meter+" "+account, account, least)
+			}
+			if each.carried {
+				func() {
+					self.stateLock.Lock()
+					defer self.stateLock.Unlock()
+					self.carriedNetworks = append(self.carriedNetworks, each.network)
+				}()
+				ledger.DrawsAtLeast("exits "+account, account, 1)
 			}
 		}
 		record := self.authorityRecord(name, each.client, each.deviceNames)

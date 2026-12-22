@@ -22,8 +22,9 @@ import (
 )
 
 // HOME-8, the mail: Dana's card failed, and mail reaches her mailbox until it holds as much as the plan she had
-// allows. Sam cancelled, and mail for him waits with its senders from the first day. Sam takes hosting again on day 20
-// and Dana on day 60. What waited then arrives, and Dana reads what came while her plan was over.
+// allows. Her devices show and open it from where it was left, since the mailbox itself takes no write. Sam cancelled,
+// and mail for him waits with its senders from the first day. Sam takes hosting again on day 20 and Dana on day 60. What
+// waited then arrives, and Dana's mailbox keeps what came while her plan was over.
 func TestE2eUserHome8Mail(t *testing.T) {
 	requireLoopbackOnly(t, "the mail fixture")
 	run := newUserVariantRun(t, "HOME-8", userHome8HostedToStore)
@@ -39,6 +40,9 @@ func TestE2eUserHome8Mail(t *testing.T) {
 	settings.SenderTiming.RetryMaxTimeout = 8 * time.Second
 	settings.SenderTiming.RetryUnitsPerMessagePerDay = 60
 	settings.CaseTimeout = 9 * time.Minute
+	settings.SidecarSettings = func(_ string, settings *sidecar.SidecarSettings) {
+		settings.Storage.Device.LimitsRefreshInterval = userHome8LimitsInterval
+	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		graces := model.DefaultNetworkDowngradeGraceSettings()
 		graces.SnapshotTtl = 0
@@ -77,7 +81,7 @@ func TestE2eUserHome8Mail(t *testing.T) {
 		requireHome5HostedMailStatus(ctx, t, dana.api, false)
 		requireHome5HostedMailStatus(ctx, t, sam.api, true)
 		mail.sent(ctx, dana, "home8-in-the-lapse")
-		mail.awaitEntries(ctx, dana, 1)
+		mail.requireWaiting(ctx, dana, mail.awaitEntries(ctx, dana, 1)[0], "home8-in-the-lapse")
 		mail.awaitRefused(ctx, sam)
 		toSam := mail.deferred(ctx, sam, "home8-after-the-cancellation")
 		mail.awaitEntries(ctx, sam, 0)
@@ -221,9 +225,18 @@ func (self *userHome8MailCase) arrived(ctx context.Context, to *userHome8Mailed,
 	self.awaitEntries(ctx, to, count)
 }
 
-func (self *userHome8MailCase) awaitEntries(ctx context.Context, of *userHome8Mailed, count int) {
+func (self *userHome8MailCase) awaitEntries(ctx context.Context, of *userHome8Mailed, count int) []*sidecar.MailViewEntry {
 	self.t.Helper()
-	awaitHome5HostedMailbox(ctx, self.t, of.mail.ReaderMail, count, self.settings.Mail)
+	return awaitHome5HostedMailbox(ctx, self.t, of.mail.ReaderMail, count, self.settings.Mail)
+}
+
+// The reader's device opens the message of token from its deposit, which its read-only mailbox has not filed.
+func (self *userHome8MailCase) requireWaiting(ctx context.Context, of *userHome8Mailed, entry *sidecar.MailViewEntry, token string) {
+	self.t.Helper()
+	read, err := mailReadEntry(ctx, of.mail.ReaderMail, entry)
+	if err != nil || !entry.Waiting || !read.Read.Waiting || !strings.Contains(read.Read.Entry.GetSubject(), token) || !strings.Contains(read.Read.Text, token) {
+		self.t.Fatalf("%s's reader does not open %s where it waits: %+v, %+v, %v", of.Name, token, entry, read, err)
+	}
 }
 
 // Waits until the mailbox's receiver answers a sender to come back later, before it takes any of the message.
@@ -336,6 +349,7 @@ func TestE2eUserHome8OnCredits(t *testing.T) {
 		}
 		words := dana.checkBalance(ctx, balance.nanoUsd)
 		closing.Screens().Showed("phone", "note.txt", noteText)
+		closing.Screens().Says("phone", "note.txt", noteText)
 		closing.Screens().Showed("laptop", "compute status", words)
 		closing.Screens().Says("laptop", "compute status", "Storage reserve  "+userTierStorageCredits(balance.reserveNanoUsd))
 		if strings.Contains(words, "due for deletion") {

@@ -133,6 +133,14 @@ func (self *mailDnsReader) policyAge(kind string) time.Duration {
 	return limits.RootPolicyAge
 }
 
+// The bytes of an answer as its server sent it. A message read off the wire no longer knows that its names were
+// compressed, and its own Len counts each of them in full: a selector's answer that fits in 512 bytes came to 582.
+func mailDnsWireLen(answer *dns.Msg) int {
+	compressed := *answer
+	compressed.Compress = true
+	return compressed.Len()
+}
+
 // Query one server, retrying over TCP when a UDP response is too large or truncated.
 func (self *mailDnsReader) ask(ctx context.Context, name string, rrtype uint16, address string, recursive bool) (*dns.Msg, error) {
 	request := new(dns.Msg)
@@ -142,7 +150,7 @@ func (self *mailDnsReader) ask(ctx context.Context, name string, rrtype uint16, 
 		request.SetEdns0(self.limits.effective().DnsEdnsMaxBytes, true)
 	}
 	answer, err := self.query(ctx, request, address, "udp")
-	if err == nil && answer != nil && (answer.Truncated || answer.Len() > self.limits.effective().DnsUdpMaxBytes) {
+	if err == nil && answer != nil && (answer.Truncated || mailDnsWireLen(answer) > self.limits.effective().DnsUdpMaxBytes) {
 		answer, err = self.query(ctx, request, address, "tcp")
 	}
 	if err != nil {
@@ -462,7 +470,7 @@ func (self *mailDnsReader) judgeMailDnsAnswer(q MailDnsQuestion, reply *dns.Msg,
 			answer.Reason = "nonminimal_answer"
 			return answer
 		}
-		if q.Type == "TXT" && reply.Len() > limits.DnsUdpMaxBytes && (q.Owner != dns.Fqdn(q.Domain) || reply.Len() > int(limits.DnsEdnsMaxBytes)) {
+		if q.Type == "TXT" && mailDnsWireLen(reply) > limits.DnsUdpMaxBytes && (q.Owner != dns.Fqdn(q.Domain) || mailDnsWireLen(reply) > int(limits.DnsEdnsMaxBytes)) {
 			answer.Reason = "large_answer"
 			return answer
 		}
