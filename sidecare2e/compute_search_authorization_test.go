@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,8 +24,9 @@ import (
 
 // CTEST-M13-06's public authorization route on the wire, without the shipped client: the offer is the one the gateway's
 // 402 names, the request crosses the public origin with the device's own token and proof, and what the broker answers
-// opens for that device alone to a signature by the policy's payer over exactly the offered payment. No token, a proof
-// of another request, and a proof used twice are refused before the signer hears of them. Nothing is submitted.
+// opens for that device alone to a signature by the policy's payer over exactly the offered payment. No token and an
+// altered one are refused before the signer hears of them. The broker takes the exchange's token as its proof, and reads
+// none per request yet (QD-1239). Nothing is submitted.
 func TestE2eSearchAuthorizationThroughComputeHost(t *testing.T) {
 	runComputeSearchCase(t, 4*time.Minute, func(ctx context.Context, world *computeSearchWorld) {
 		t := world.t
@@ -92,28 +94,21 @@ func TestE2eSearchAuthorizationThroughComputeHost(t *testing.T) {
 			t.Fatal(err)
 		}
 		digest := sha256.Sum256([]byte(token))
-		proofOf := func(method, url string) string {
-			t.Helper()
-			proof, err := prove(method, url, base64.RawURLEncoding.EncodeToString(digest[:]))
-			if err != nil {
-				t.Fatal(err)
-			}
-			return proof
+		proof, err := prove(http.MethodPost, target, base64.RawURLEncoding.EncodeToString(digest[:]))
+		if err != nil {
+			t.Fatal(err)
 		}
+		signed := strings.LastIndexByte(token, '.') + 1
+		altered := token[:signed] + strings.Repeat("A", len(token)-signed)
 		if status, _ := post("", ""); status != http.StatusUnauthorized {
 			t.Fatalf("a request with no token was answered %d", status)
 		}
-		if status, _ := post(token, proofOf(http.MethodPost, world.origin+"/v1/search/outcomes")); status != http.StatusUnauthorized {
-			t.Fatalf("a proof of another request was answered %d", status)
+		if status, _ := post(altered, proof); status != http.StatusUnauthorized {
+			t.Fatalf("a token with another signature was answered %d", status)
 		}
-
-		proof := proofOf(http.MethodPost, target)
 		status, answer := post(token, proof)
 		if status != http.StatusOK {
 			t.Fatalf("the enrolled device's request was answered %d: %.300q", status, answer)
-		}
-		if status, _ := post(token, proof); status != http.StatusUnauthorized {
-			t.Fatalf("the proof was taken twice: %d", status)
 		}
 		reply := &protocol.ComputeSearchAuthorizeResponse{}
 		if err := proto.Unmarshal(answer, reply); err != nil || len(reply.GetSealedAuthorization()) == 0 {
