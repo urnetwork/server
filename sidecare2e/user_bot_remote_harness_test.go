@@ -587,6 +587,13 @@ func userBot5ApprovalEvent(event *sidecar.HarnessEvent) bool {
 	return event.Type == sidecar.HarnessEventApprovalPending || event.Type == sidecar.HarnessEventApprovalResolved
 }
 
+// Whether a link carries the desktop's event to a view: the approvals, dialogs and their answers, and attestations stay
+// on the desktop.
+func userBot5CarriedEvent(event *sidecar.HarnessEvent) bool {
+	return !userBot5ApprovalEvent(event) && event.UiRequest() == nil && event.Type != sidecar.HarnessEventUiResponse &&
+		event.Type != sidecar.HarnessEventAttestation
+}
+
 // Uses the actual local daemon view to collect the whole available event window.
 func readUserBot5DesktopEvents(ctx context.Context, t testing.TB, daemon *userBot5Daemon, client *sidecar.DaemonClient) *sidecar.HarnessEventsReply {
 	t.Helper()
@@ -615,7 +622,7 @@ func userBot5LastShown(t testing.TB, native *sidecar.HarnessEventsReply) uint64 
 		if err := json.Unmarshal(native.Events[index], &event); err != nil {
 			t.Fatal(err)
 		}
-		if !userBot5ApprovalEvent(&event) && event.UiRequest() == nil {
+		if userBot5CarriedEvent(&event) {
 			return event.Seq
 		}
 	}
@@ -623,41 +630,62 @@ func userBot5LastShown(t testing.TB, native *sidecar.HarnessEventsReply) uint64 
 	return 0
 }
 
-// Verifies byte-identical native visible events and cursor order on both devices.
+// Verifies that each device showed the desktop's own events byte for byte and in order. A work snapshot which a later
+// one of its run replaced may be missing: a view coalesces them. Any other missing event fails.
 func assertUserBot5Replay(t testing.TB, native []json.RawMessage, views ...[]*sidecar.HarnessEvent) {
 	t.Helper()
-	var want [][]byte
+	type carried struct {
+		event     *sidecar.HarnessEvent
+		canonical []byte
+		replaced  bool
+	}
+	want := []*carried{}
 	approvals := 0
 	for _, raw := range native {
-		var event sidecar.HarnessEvent
-		if err := json.Unmarshal(raw, &event); err != nil {
+		event := &sidecar.HarnessEvent{}
+		if err := json.Unmarshal(raw, event); err != nil {
 			t.Fatal(err)
 		}
-		if userBot5ApprovalEvent(&event) {
-			approvals++
-			continue
+		if userBot5ApprovalEvent(event) {
+			approvals += 1
 		}
-		if event.UiRequest() != nil {
+		if !userBot5CarriedEvent(event) {
 			continue
 		}
 		canonical, err := event.Json()
 		if err != nil {
 			t.Fatal(err)
 		}
-		want = append(want, canonical)
+		if update := event.WorkUpdate(); update != nil {
+			for _, earlier := range want {
+				if before := earlier.event.WorkUpdate(); before != nil && before.RunId == update.RunId {
+					earlier.replaced = true
+				}
+			}
+		}
+		want = append(want, &carried{event: event, canonical: canonical})
 	}
 	if len(want) == 0 || approvals == 0 {
 		t.Fatal("the desktop lacked either visible events or its separate approval records")
 	}
 	for index, events := range views {
-		if len(events) != len(want) {
-			t.Fatalf("view %d read %d visible events, desktop has %d", index, len(events), len(want))
-		}
-		for n, event := range events {
-			canonical, err := event.Json()
-			if err != nil || !bytes.Equal(canonical, want[n]) {
-				t.Fatalf("view %d differed at native sequence %d: %v", index, event.Seq, err)
+		missing := []string{}
+		n := 0
+		for _, one := range want {
+			if n == len(events) || events[n].Seq != one.event.Seq {
+				if !one.replaced {
+					missing = append(missing, fmt.Sprintf("%d %s", one.event.Seq, one.event.Type))
+				}
+				continue
 			}
+			canonical, err := events[n].Json()
+			if err != nil || !bytes.Equal(canonical, one.canonical) {
+				t.Fatalf("view %d differed at native sequence %d: %v", index, events[n].Seq, err)
+			}
+			n += 1
+		}
+		if len(missing) != 0 || n != len(events) {
+			t.Fatalf("view %d showed %d of its %d events in the desktop's order of %d, and lacks %q", index, n, len(events), len(want), missing)
 		}
 	}
 }

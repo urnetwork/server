@@ -266,7 +266,7 @@ func newUserBot5Device(ctx context.Context, t testing.TB, app *sdk.Sidecar, desk
 	return device
 }
 
-// The app's listener. An approval, or a dialog of any kind, must never come over the link.
+// The app's listener. An approval, a dialog of any kind or an attestation must never come over the link.
 func (self *userBot5Device) OnEvent(eventJson string) {
 	event := &sidecar.HarnessEvent{}
 	err := json.Unmarshal([]byte(eventJson), event)
@@ -286,7 +286,7 @@ func (self *userBot5Device) OnEvent(eventJson string) {
 		self.states = append(self.states, state)
 		return
 	}
-	if event.Enclave != self.harness || userBot5ApprovalEvent(event) || event.UiRequest() != nil {
+	if event.Enclave != self.harness || !userBot5CarriedEvent(event) {
 		self.broken = errors.New("the link carried " + string(event.Type) + " from " + event.Enclave)
 		return
 	}

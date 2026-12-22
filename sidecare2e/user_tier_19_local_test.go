@@ -37,6 +37,9 @@ func TestE2eUserTier19Local(t *testing.T) {
 		ctx, cancel := world.World.StepContext(t.Context(), settings.OpenTimeout)
 		defer cancel()
 		world.SignUp(ctx, t)
+		world.OpenDevices(ctx, t)
+
+		// Sam's devices are set up, and he takes Pro.
 		networkId, now := world.Network.NetworkId, server.NowUtc()
 		reference := "fixture-pro-" + networkId.String()
 		if granted, err := controller.ComputeTierGrantPro(ctx, nil, &controller.ComputeTierProPeriod{
@@ -49,7 +52,6 @@ func TestE2eUserTier19Local(t *testing.T) {
 		if plan := model.GetNetworkStoragePlan(ctx, networkId); plan.Tier != model.NetworkTierPro || plan.Hosted || plan.OnCredits {
 			t.Fatalf("Sam's Pro network stores as %+v", plan)
 		}
-		world.OpenDevices(ctx, t)
 
 		// 2. Sam's phone makes a repo and writes to it.
 		const path, text = "set-list.txt", "Open with the slow one, close with the loud one.\n"

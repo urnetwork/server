@@ -43,6 +43,8 @@ type userToolWorldSettings struct {
 	PhoneComponents []string
 	// What the desk's daemon answers beyond every desk's methods.
 	DeskMethods func(device *sidecart3.T3Device) []*sidecar.DaemonMethod
+	// The local models the release's manifest lists. Nil takes the scripted model's own.
+	Models []*sidecar.InferManifestModel
 }
 
 func defaultUserToolWorldSettings() *userToolWorldSettings {
@@ -73,7 +75,7 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 	requireUserSdkFixture(t)
 	executable := userToolDeskExecutable(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		manifest, err := computetest.NewScriptedModel(nil)
+		manifest, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: settings.Models})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -165,6 +167,13 @@ func (self *userToolWorld) requirePrivateBut(t testing.TB, values map[string]str
 	capture := self.T3().Net().Capture()
 	for name, value := range values {
 		capture.Forbid(name, []byte(value))
+	}
+	// the two keys a service keeps for itself, each in the one Redis key its design gives it: a listener's lease key
+	// (DESIGN D-SOCK-23) and the mail edges' daily key (§2.8 mx-1)
+	for kind, row := range map[string]string{"socket_ticket_lease_key": "redis {sg_", "K_mxc_day": "redis {vhk}mx:"} {
+		if err := capture.ExpectCredential(kind, sidecartest.PrivacyClassRedis, row); err != nil {
+			t.Fatal(err)
+		}
 	}
 	settings := sidecart3.DefaultCaptureStoresSettings()
 	settings.ExtraPostgresTables = append(settings.ExtraPostgresTables, tables...)

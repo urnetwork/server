@@ -29,7 +29,9 @@ import (
 	"github.com/urnetwork/sidecar/socketsservice"
 )
 
-const userHomeStoreSocket = "evs/store"
+// The fixture holder's own socket, one of the application's, so a policy may say who listens on it and who dials it. It
+// is not the product's store: that is `evs/store`, a namespace that no policy names (DESIGN 9.4, owner decision 816).
+const userHomeStoreSocket = "nas/segments"
 const userHomeStoreObjectPrefix = "segments/"
 
 // Resolve the NAS key on each client. SigningKeyHash also hashes empty

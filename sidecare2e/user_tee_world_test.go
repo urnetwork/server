@@ -11,8 +11,8 @@
 //
 // The seller is called chutes here, not ptest: the broker's TEE adapter is that seller's alone.
 //
-// The device, the seller and the vendor share a clock a test moves. The broker keeps real time, as the platform's
-// tokens do.
+// Each device's TEE path, the seller and the vendor share a clock a test moves. The rest of a device keeps real time, as
+// the broker does, since the platform judges a device's proofs at real time.
 package sidecare2e
 
 import (
@@ -33,6 +33,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -78,7 +79,7 @@ const (
 	userTeeMentorId   = "5f0f4a52-7d5c-4a53-9a5b-6d1f0c9e2a12"
 )
 
-// The clock the device, the seller and the vendor share: real time and what a test added. Advance fires every timer it
+// The clock a device's TEE path, the seller and the vendor share: real time and what a test added. Advance fires every timer it
 // passes, in order. Safe for concurrent use.
 type userTeeClock struct {
 	stateLock sync.Mutex
@@ -1044,10 +1045,9 @@ func (self *userTeePerson) runRecords(ctx context.Context) {
 	}
 }
 
-// A device as directComputeWorld configures it, on the seller's clock, trusting the stand-in seller's evidence.
+// A device as directComputeWorld configures it, trusting the stand-in seller's evidence.
 func (self *userTeeWorld) configureTeeDevice(name string, settings *sidecar.SidecarSettings) {
 	self.configureDirectDevice(name, settings)
-	settings.Clock = self.seller.clock
 	settings.Attest = self.seller.evidence.AttestSettings()
 	settings.Attest.FetchBaseUrls = nil
 	settings.Harness.RetryBase = time.Millisecond
@@ -1081,6 +1081,9 @@ func (self *userTeePerson) open(ctx context.Context) {
 			world.t.Fatal(err)
 		}
 		if err := sidecar.InstallComputePolicyForTest(device.Sidecar(), policy.Store, policy.Gate); err != nil {
+			world.t.Fatal(err)
+		}
+		if err := sidecar.SetInferTeeClockForTest(device.Sidecar(), world.seller.clock); err != nil {
 			world.t.Fatal(err)
 		}
 		self.policies = append(self.policies, policy)
@@ -1157,7 +1160,7 @@ func (self *userTeePerson) newAgent(name string, model string, hedge sidecar.Har
 	before := self.workspaces()
 	id, err := self.view.NewAgent(string(spec))
 	if err != nil {
-		self.world.t.Fatalf("%s starts an agent on %s: %v", self.name, model, err)
+		self.world.t.Fatalf("%s starts an agent on %s: %v; the process stands at\n%s", self.name, model, err, userTeeStacks())
 	}
 	agentId, err := sidecar.ParseId(id)
 	if err != nil {
@@ -1191,6 +1194,19 @@ func (self *userTeePerson) workspaces() []string {
 	return names
 }
 
+// Turns off in the app the independent review that an agent another agent launches has by default (DESIGN-COMPUTE.md
+// §49.10). The seller's one model cannot review its own work, and without a reviewer such an agent stops before its first
+// call.
+func (self *userTeePerson) turnReviewsOff() {
+	t := self.world.t
+	t.Helper()
+	raw, err := self.view.ReviewerPreview("", "", "none")
+	preview := userReviewJson[sidecar.HarnessReviewerPreview](t, raw, err)
+	if err := self.view.SetReviewer("", "", "none", preview.Quote, true); err != nil {
+		t.Fatalf("%s turns the default review off: %v", self.name, err)
+	}
+}
+
 // The pair the run keeps for the seller's model, false where it keeps none.
 func (self *userTeePerson) pair(runId sidecar.Id) (*sidecar.InferTeePairForTest, bool) {
 	self.world.t.Helper()
@@ -1211,16 +1227,14 @@ func (self *userTeePerson) pairs() []*sidecar.InferTeePairForTest {
 	return pairs
 }
 
-// Each accepted call the person's other device reads in her record, oldest first.
+// Each accepted call the person's other device reads in her record, oldest first. A call's body travels in its entry, so
+// the bodies of her sessions, which no case here opens on that device, are not fetched.
 func (self *userTeePerson) modelCalls(ctx context.Context) []*userTeeModelCall {
 	self.world.t.Helper()
 	if err := self.writer.Flush(ctx); err != nil {
 		self.world.t.Fatal(err)
 	}
 	if err := self.reader.Sync(ctx, self.vaultId); err != nil {
-		self.world.t.Fatal(err)
-	}
-	if _, err := self.reader.FetchBodies(ctx, self.vaultId, nil); err != nil {
 		self.world.t.Fatal(err)
 	}
 	entries, _ := self.reader.EntriesOfKinds(self.vaultId, 0, sidecar.RecordKindModelCall)
@@ -1467,9 +1481,56 @@ func (self *userTeeEvents) until(ctx context.Context, agent string, after int, t
 				}
 				seen = append(seen, text)
 			}
-			self.t.Fatalf("the app never saw %v: %v after %v", types, ctx.Err(), slices.Compact(seen))
+			self.t.Fatalf("the app never saw %v: %v after %v; its agents settled with %q; the process stands at\n%s", types, ctx.Err(),
+				slices.Compact(seen), self.settlements(), userTeeStacks())
 		}
 	}
+}
+
+// How each prompt of every agent ended, by agent: a stop reason, and its error where it had one.
+func (self *userTeeEvents) settlements() map[string][]string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	ends := map[string][]string{}
+	for agent, events := range self.agents {
+		for _, event := range events {
+			if event.Type != sidecar.HarnessEventAgentSettled {
+				continue
+			}
+			reason, failure := "", ""
+			event.Decode("stopReason", &reason)
+			event.Decode("errorMessage", &failure)
+			ends[agent] = append(ends[agent], strings.TrimSpace(reason+" "+failure))
+		}
+	}
+	return ends
+}
+
+// Where the process's goroutines stand in the sidecar, each stack once after how many share it: what a wait that ran out
+// was waiting for. Function names and lines, no content.
+func userTeeStacks() string {
+	var profile bytes.Buffer
+	if err := pprof.Lookup("goroutine").WriteTo(&profile, 1); err != nil {
+		return err.Error()
+	}
+	stacks := []string{}
+	for stack := range strings.SplitSeq(profile.String(), "\n\n") {
+		lines := strings.Split(strings.TrimSpace(stack), "\n")
+		calls := []string{}
+		for _, line := range lines {
+			fields := strings.Fields(line)
+			if len(fields) < 4 || !strings.HasPrefix(fields[2], "github.com/urnetwork/sidecar") {
+				continue
+			}
+			function, _, _ := strings.Cut(filepath.Base(fields[2]), "+0x")
+			calls = append(calls, function+" "+filepath.Base(fields[3]))
+		}
+		if 0 < len(calls) {
+			count, _, _ := strings.Cut(lines[0], " @")
+			stacks = append(stacks, count+" at "+strings.Join(calls, " < "))
+		}
+	}
+	return strings.Join(stacks, "\n")
 }
 
 // What the scheduled runner asked of this process; nil for a run by hand.

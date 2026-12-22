@@ -58,6 +58,9 @@ func TestE2eUserCache24(t *testing.T) {
 			before := len(world.provider.Calls())
 			turn := desk.prompt(ctx, agent, text)
 			if turn.answer(agent) != answer || world.script.remaining() != 0 {
+				for _, refusal := range world.provider.Refusals() {
+					t.Logf("the seller refused %s with %d: %s, %v", refusal.Target, refusal.Status, refusal.Reason, refusal.Err)
+				}
 				t.Fatalf("%q was answered %q with %d answers left after\n%s", text, turn.answer(agent), world.script.remaining(), turn.results())
 			}
 			if labels := turn.misses(agent); fmt.Sprint(labels) != fmt.Sprint(misses) {

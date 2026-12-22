@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -540,10 +541,12 @@ type userPar11Link struct {
 
 	stateLock sync.Mutex
 	cut       bool
-	delay     time.Duration
-	restored  chan struct{}
-	refused   int
-	slowed    int
+	// where the cut is of one repo alone, that repo's place in a request's path
+	cutRepo  string
+	delay    time.Duration
+	restored chan struct{}
+	refused  int
+	slowed   int
 }
 
 // Puts the link in front of the running EVS block. What reaches the block and
@@ -584,7 +587,7 @@ func (self *userPar11Link) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	self.stateLock.Lock()
-	cut, delay, restored := self.cut, self.delay, self.restored
+	cut, delay, restored := self.cut && strings.Contains(r.URL.Path, self.cutRepo), self.delay, self.restored
 	if cut {
 		self.refused += 1
 	} else if 0 < delay {
@@ -613,10 +616,19 @@ func (self *userPar11Link) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // Sets how the device finds the store from now on, and answers how many of its
 // requests were refused and slowed since the last change.
 func (self *userPar11Link) set(cut bool, delay time.Duration) (refused, slowed int) {
+	return self.change(cut, "", delay)
+}
+
+// Has the store refuse the device one repo from now on, and answer for its others.
+func (self *userPar11Link) refuse(repoId sidecar.Id) {
+	self.change(true, "/repos/"+hex.EncodeToString(repoId[:])+"/", 0)
+}
+
+func (self *userPar11Link) change(cut bool, cutRepo string, delay time.Duration) (refused, slowed int) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	refused, slowed = self.refused, self.slowed
-	self.refused, self.slowed, self.cut, self.delay = 0, 0, cut, delay
+	self.refused, self.slowed, self.cut, self.cutRepo, self.delay = 0, 0, cut, cutRepo, delay
 	close(self.restored)
 	self.restored = make(chan struct{})
 	return refused, slowed

@@ -26,15 +26,16 @@ import (
 
 const (
 	// the storage of Dana's network, a few dozen runs' worth: a limit of its own, since a compute plan's hosted store has
-	// none. The tenth of it that history leaves free holds what the network keeps besides
-	userBot4ShareByteCount = 2 * 1024 * 1024
+	// none. The tenth of it that history leaves free holds the run that passed the cap, the headers of the one after it
+	// and what the network keeps besides
+	userBot4ShareByteCount = 4 * 1024 * 1024
 	// the most runs the journey takes to fill it
 	userBot4ShareRunCount = 64
 	// each prompt's bytes
-	userBot4SharePromptByteCount = 16 * 1024
+	userBot4SharePromptByteCount = 48 * 1024
 	// the prompts of the run Dana later erases, and each one's bytes. An erasure frees bodies and leaves each entry's
 	// signed header, so the bodies hold more than the run that passed the cap and the headers of the one held after it
-	userBot4ShareLargestCount           = 3
+	userBot4ShareLargestCount           = 4
 	userBot4ShareLargestPromptByteCount = 96 * 1024
 	// a window that holds the largest run whole, so none of it is compacted
 	userBot4ShareWindow = 256 * 1024

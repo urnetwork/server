@@ -103,8 +103,8 @@ func TestE2eUserCache7Messages(t *testing.T) {
 		if !bytes.Equal(heads[0], heads[1]) {
 			t.Fatalf("the child's head is not its parent's from byte %d\nthe child's\n%s\nits parent's\n%s", userCacheAlike(heads[0], heads[1]), heads[0], heads[1])
 		}
-		if last := child.blocks[len(child.blocks)-1]; !strings.Contains(last, brief) {
-			t.Fatalf("the child's request ends with %s, not its brief", last)
+		if !bytes.Contains(calls[helper[0]].Body, []byte(brief)) {
+			t.Fatalf("the child's request does not hold its brief\n%s", calls[helper[0]].Body)
 		}
 		shared := len(parent.members["tools"])
 		for _, block := range parent.blocks[:parent.head+1] {

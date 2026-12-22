@@ -58,7 +58,24 @@ func (self *userBot4VariantApp) prompt(ctx context.Context, t testing.TB, agent 
 		}
 		userBot4Idle(ctx, t, agent)
 	}
-	userBot4Flush(ctx, t, self.record)
+	userBot4PublishHistory(ctx, t, self.phone.app.Core(), self.record)
+}
+
+// Publishes the device's records and waits until the app holds no history back. On Dana's own store a run's bodies stay
+// on the device until its first look at the store's size, a moment after it starts (DESIGN-COMPUTE §24.10, D-CTXH-13).
+func userBot4PublishHistory(ctx context.Context, t testing.TB, core *sidecar.Sidecar, record *sidecar.SidecarRecord) {
+	t.Helper()
+	storage, err := core.SessionStorage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitPassiveVaultT3(t, ctx, "the run's history to leave its device", func(ctx context.Context) (bool, error) {
+		sizes, err := storage.Sizes(ctx, &sidecar.SessionSizesFilter{})
+		if err != nil {
+			return false, err
+		}
+		return sizes.Caps != nil && !sizes.Caps.Capped() && sizes.Caps.HeldBodyCount == 0, record.Flush(ctx)
+	})
 }
 
 // Takes up spec's run in the app, and answers the new run's agent.
