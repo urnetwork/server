@@ -44,6 +44,8 @@ type life6Work struct {
 	step func(ctx context.Context, index int) error
 
 	stateLock sync.Mutex
+	// when the newest try began, ended or not
+	begunAt time.Time
 	// how many pieces were taken, and when the newest one that was had started
 	taken   int
 	takenAt time.Time
@@ -58,6 +60,11 @@ func (self *life6Work) run(ctx context.Context) {
 	defer tick.Stop()
 	for index := 0; ctx.Err() == nil; {
 		startedAt := time.Now()
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.begunAt = startedAt
+		}()
 		err := self.step(ctx, index)
 		if ctx.Err() != nil {
 			return
@@ -86,11 +93,11 @@ func (self *life6Work) run(ctx context.Context) {
 	}
 }
 
-// How many tries the work has ended, whichever way, and when the newest piece that was taken had started.
-func (self *life6Work) progress() (tries int, takenAt time.Time) {
+// When the work's newest try began, and when the newest piece that was taken had begun.
+func (self *life6Work) progress() (begunAt time.Time, takenAt time.Time) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	return self.taken + self.failed, self.takenAt
+	return self.begunAt, self.takenAt
 }
 
 // The published page: its name, the key its visitor pins and what it answers.
@@ -388,10 +395,6 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 		goesOn("before the update", time.Now())
 		for _, block := range world.blocks {
 			name := block.Name()
-			tries := make([]int, len(works))
-			for index, work := range works {
-				tries[index], _ = work.progress()
-			}
 			runs := block.RunCount()
 			if err := world.Stop(name); err != nil {
 				t.Fatalf("stop %s for its update: %v", name, err)
@@ -399,10 +402,12 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 			if name == WorldBlockEvs {
 				evs.run = newRelease
 			}
-			// everybody meets the network without it
+			// Everybody meets the network without it. A device's push waits for its service by itself, so what counts is
+			// that a try began, not that it ended.
+			down := time.Now()
 			awaitPassiveVaultT3(t, ctx, "each person's work to be tried while "+name+" is updated", func(context.Context) (bool, error) {
-				for index, work := range works {
-					if now, _ := work.progress(); now < tries[index]+2 {
+				for _, work := range works {
+					if begunAt, _ := work.progress(); !begunAt.After(down) {
 						return false, nil
 					}
 				}
