@@ -476,6 +476,7 @@ func TestE2eUserFile2(t *testing.T) {
 		},
 	}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
 		desk, closing := reach.desk, reach.closing
+		reach.keepHistory(t)
 		closing.Plant(closing.currentCapture(), "a file's name", "q3-report.md")
 		app, files := filepath.Join(desk.cli.home, "app"), filepath.Join(desk.cli.home, "files")
 		in := func(path string) string { return filepath.Join(files, path) }
@@ -737,6 +738,7 @@ func TestE2eUserFile3(t *testing.T) {
 		configure: func(world *userToolWorldSettings) { world.ComputerCount, world.Timeout = 2, 8*time.Minute },
 	}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
 		desk := reach.desk
+		reach.keepHistory(t)
 		app, notes := reach.addRepo(ctx, t, "app"), reach.addRepo(ctx, t, "notes")
 		reach.openGit(ctx, t, app, map[string]string{"docs/setup.md": "Set it up.\n", "finance/budget.md": "The budget.\n", "README.md": "The app.\n",
 			"lib/README.md": "The library.\n", "old.txt": "Old words.\n", "archive/older.txt": "Older words.\n", "tmp.log": "A log.\n"})
@@ -908,10 +910,7 @@ func checkUserFile3Harness(ctx context.Context, t testing.TB, reach *userFileRea
 
 	var transcript *protocol.TranscriptBody
 	calls, opened := map[string]*protocol.ToolCallBody{}, []*protocol.ToolCallBody{}
-	awaitPassiveVaultT3(t, ctx, "the session's transcript and tool calls in Dana's vault", func(step context.Context) (bool, error) {
-		if err := desk.record.Reader().Sync(step, reach.vaultId); err != nil && churnLoadTransient(err) == "" {
-			return false, err
-		}
+	awaitPassiveVaultT3(t, ctx, "the session's transcript and tool calls in Dana's vault", func(context.Context) (bool, error) {
 		transcript, opened = nil, nil
 		clear(calls)
 		rows, _ := desk.record.Reader().EntriesOfKinds(reach.vaultId, 0, sidecar.RecordKindTranscript, sidecar.RecordKindToolCall)
@@ -994,6 +993,7 @@ func TestE2eUserFile4(t *testing.T) {
 		configure: func(world *userToolWorldSettings) { world.ConfigureComputer = userFileCalendar(calendar) },
 	}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
 		desk := reach.desk
+		reach.keepHistory(t)
 		notes := reach.addRepo(ctx, t, "notes")
 		notes.save(ctx, t, userFile4Archive, "Last year's.\n")
 		evs := func(id, tool string, args map[string]any) *computetest.ScriptedToolCall {
@@ -1209,6 +1209,7 @@ func TestE2eUserFile5(t *testing.T) {
 		},
 	}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
 		desk := reach.desk
+		reach.keepHistory(t)
 		app, notes := reach.addRepo(ctx, t, "app"), reach.addRepo(ctx, t, "notes")
 		reach.openGit(ctx, t, app, map[string]string{"docs/a.md": "# Parking\nBy the harbor.\n", "README.md": "The app.\n"})
 		agent := desk.newAgent(ctx, "dana-guide", userBot1Tools()...)
