@@ -181,29 +181,53 @@ func (self *bw6Team) sync(ctx context.Context, t testing.TB) {
 	}
 }
 
-// Waits until the Team's DNS names the key of every device that takes its mail now, which a sender checks by.
+// Waits until the Team's DNS names the key of every device that takes its mail now, which a sender checks by, and each
+// of them knows Dana's address: one that has just joined asks a sender to come again until it can read the Team's
+// addresses, whose key another device hands it.
 func (self *bw6Team) awaitKeys(ctx context.Context, t testing.TB) {
 	t.Helper()
-	spkis := [][]byte{}
-	add := func(core *sidecar.Sidecar) {
+	spkis, waiting := [][]byte{}, map[[32]byte]string{}
+	add := func(name string, core *sidecar.Sidecar) {
 		key, err := core.TlsDeviceKey()
 		if err != nil {
 			t.Fatal(err)
 		}
 		spki := key.SpkiSha256()
+		waiting[spki] = name
 		spkis = append(spkis, spki[:])
 	}
 	if self.Receiver.receives {
-		add(self.Receiver.app.Core())
+		add("laptop", self.Receiver.app.Core())
 	}
 	for _, indexer := range self.indexers {
-		add(indexer.Sidecar())
+		add(indexer.Name, indexer.Sidecar())
 	}
 	_, domain, _ := strings.Cut(self.Address, "@")
 	var err error
 	if self.Dns, err = self.World.AwaitMailDns(ctx, domain, spkis, nil); err != nil {
 		t.Fatal(err)
 	}
+	sources, asked := self.settings.Sender.SourceAddresses, 0
+	self.await(ctx, t, "every receiver to know Dana's address", func() error {
+		mta, err := openBwMta(ctx, self.World, self.Dns, sources[asked%len(sources)], self.settings.Sender)
+		if err != nil {
+			return err
+		}
+		defer mta.Close()
+		asked++
+		replies, err := mta.Begin("nobody@mta.sender.example", self.Address)
+		if err != nil {
+			return err
+		}
+		if !replies[0].Is(250) {
+			return fmt.Errorf("%s answered %s", waiting[mta.Receiver], replies[0])
+		}
+		delete(waiting, mta.Receiver)
+		if len(waiting) != 0 {
+			return fmt.Errorf("%v have not answered yet", slices.Sorted(maps.Values(waiting)))
+		}
+		return nil
+	})
 }
 
 // A sender's connection that the network's edge handed to this one receiver. The edge picks, so a few may go by.
