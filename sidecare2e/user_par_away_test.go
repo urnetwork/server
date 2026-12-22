@@ -90,6 +90,7 @@ func TestE2eUserPar5HolderAway(t *testing.T) {
 
 		runId := agent.Run().Id()
 		agent.finish(t)
+		userBot4PublishHistory(ctx, t, machine.core, machine.writer)
 		desk.reader = prepareUserBotFileRecord(ctx, t, phone.Core())
 		builder.checkRecord(t, machine.record(ctx, t, runId, builder.model))
 		if remaining := model.Remaining(); remaining != 0 {

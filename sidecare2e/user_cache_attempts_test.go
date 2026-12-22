@@ -31,10 +31,11 @@ import (
 const (
 	cache13Workspace = "/workspace"
 	cache13File      = "running-order.txt"
+	cache13PlanCall  = "call_plan"
 	cache13WaitRow   = "K-140"
 	cache13WaitOn    = "the first token for this shared prefix"
 	// The specification's head, and the one of each other step: below and past the shortest worth a wait.
-	cache13LongTokens   = 58_000
+	cache13LongTokens   = 57_000
 	cache13MiddleTokens = 16_000
 	// How long the instance takes over an uncached head of 60,000 tokens, and what it reads a second.
 	cache13Prefill     = 15 * time.Second
@@ -153,8 +154,8 @@ func (self *cache13Request) text(index int) string {
 	return text
 }
 
-// What was said since the model's last answer, and the id of the tool call it answers first, or none. An agent's answer
-// may come as a message of its own behind the results.
+// What was said since the model's last answer, and the id of the tool call it answers first beside the agent's plan, or
+// none. An agent's answer may come as a message of its own behind the results.
 func (self *cache13Request) since() (string, string) {
 	from := len(self.Messages)
 	for 0 < from && self.Messages[from-1].Role != "assistant" && self.Messages[from-1].Role != "system" {
@@ -163,8 +164,8 @@ func (self *cache13Request) since() (string, string) {
 	texts, answers := []string{}, ""
 	for index := from; index < len(self.Messages); index++ {
 		texts = append(texts, self.text(index))
-		if answers == "" {
-			answers = self.Messages[index].ToolCallId
+		if id := self.Messages[index].ToolCallId; answers == "" && id != cache13PlanCall {
+			answers = id
 		}
 	}
 	return strings.Join(texts, "\n"), answers
@@ -228,6 +229,12 @@ func (self *cache13Model) respond(asked *computetest.FakeInferenceCall) *compute
 		}
 		return &computetest.ScriptedToolCall{Id: id, Name: name, Arguments: string(encoded)}
 	}
+	// a strong agent plans before the first thing it changes or starts (section 35.6)
+	plan := func(goal string) *computetest.ScriptedToolCall {
+		return call(cache13PlanCall, sidecar.AgentToolWorkPlan, map[string]any{
+			"goal": goal, "done": "The check passes.", "first_pass": []string{goal}, "deadline": "Within the hour",
+		})
+	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	switch {
@@ -247,13 +254,14 @@ func (self *cache13Model) respond(asked *computetest.FakeInferenceCall) *compute
 	case strings.Contains(said, "Work only in the current isolated checkout"):
 		opened.kind = cache13Attempt
 		index := self.countWithLock(cache13Attempt)
-		turn.ToolCalls = []*computetest.ScriptedToolCall{call(fmt.Sprintf("call_write_%d", index), "bash", map[string]any{
+		turn.ToolCalls = []*computetest.ScriptedToolCall{plan("Write the running order"), call(fmt.Sprintf("call_write_%d", index), "bash", map[string]any{
 			"command": fmt.Sprintf("printf '%%s\\n' '%s' > %s", cache13Orders[index%len(cache13Orders)], cache13File),
 		})}
 	case strings.Contains(said, "Count the chairs in"):
 		opened.kind, turn.Deltas = cache13Child, []string{"Forty chairs."}
 	case strings.Contains(said, "Ask two helpers"):
 		opened.kind = cache13Launch
+		turn.ToolCalls = []*computetest.ScriptedToolCall{plan("Count the chairs of both halls")}
 		for index, hall := range []string{"north", "south"} {
 			turn.ToolCalls = append(turn.ToolCalls, call(fmt.Sprintf("call_child_%d", index+1), sidecar.HarnessToolAgentLaunch, map[string]any{
 				"name": cache13ChildName(request, hall), "model": self.model, "tools": []string{"bash"},
@@ -409,6 +417,9 @@ func (self *cache13Screen) await(t testing.TB, ctx context.Context, what string,
 		if done() {
 			return
 		}
+		if t.Failed() {
+			t.Fatalf("Dana's app did not show %s before the case failed", what)
+		}
 		select {
 		case <-changed:
 		case <-ctx.Done():
@@ -444,8 +455,8 @@ func runUserCache13(t *testing.T) {
 	settings := cache13WorldSettings(t, base, clock, container)
 	runTeeComputeCase(t, settings, func(ctx context.Context, world *teeComputeWorld) {
 		defer func() {
-			if t.Failed() {
-				container.log(t)
+			if world.t.Failed() {
+				container.log(world.t)
 			}
 		}()
 		fixture := newCache13Case(ctx, world, clock, executable, workspace)
@@ -474,7 +485,7 @@ func cache13WorldSettings(t testing.TB, base *directFixtureClock, clock *cacheSt
 	settings.Clock = base
 	settings.ContextWindow, settings.MaxOutput = 131_072, 2_048
 	settings.AccountMicroUsd, settings.FundingNanoUsd = 100_000_000, 50_000_000_000
-	settings.Timeout = 8 * time.Minute
+	settings.Timeout = 5 * time.Minute
 	settings.withInstanceCache()
 	settings.PolicyModel = func(row *sidecar.ComputePolicyModel) {
 		row.HarnessStrength, row.Measured, row.MeasuredOn = sidecar.HarnessStrengthStrong, true, "2026-12-01"
@@ -507,9 +518,11 @@ func newCache13Case(ctx context.Context, world *teeComputeWorld, clock *cacheSta
 	if err != nil {
 		t.Fatal(err)
 	}
+	// one count of both, so a wait on the app also hears of a request the case has no answer for
+	changed := sidecar.NewMonitorValue(0)
 	fixture := &cache13Case{t: t, world: world, clock: clock, workspace: workspace, caller: caller, harness: harness,
-		model:  &cache13Model{t: t, clock: clock, model: teeWorldModel, changed: sidecar.NewMonitorValue(0)},
-		screen: &cache13Screen{spawned: make(chan string, 64), settled: map[string]int{}, changed: sidecar.NewMonitorValue(0)}}
+		model:  &cache13Model{t: t, clock: clock, model: teeWorldModel, changed: changed},
+		screen: &cache13Screen{spawned: make(chan string, 64), settled: map[string]int{}, changed: changed}}
 	answerTeeCalls(t, world.chutes, fixture.model.respond)
 	cli := newUserGatewayCli(t, ctx, executable, running, caller.Router)
 	// Dana's app is this process, and only it may read or write her standing instructions
@@ -597,7 +610,7 @@ func (self *cache13Case) standing(ctx context.Context, tokens int) {
 func (self *cache13Case) agent(ctx context.Context, name string) sidecar.HarnessAgent {
 	self.t.Helper()
 	agent, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
-		Name: name, Model: teeWorldModel, Test: "sh ./check.sh", Tools: []string{"bash", sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait},
+		Name: name, Model: teeWorldModel, Test: "sh ./check.sh", Tools: []string{"bash", sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait},
 		Budget: &sidecar.HarnessBudget{Id: sidecar.NewId(), RunNanoUsd: 5_000_000_000},
 	})
 	if err != nil {
