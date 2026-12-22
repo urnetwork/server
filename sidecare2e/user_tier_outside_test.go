@@ -14,7 +14,6 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/urnetwork/server/sidecarhost"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/handler"
@@ -84,7 +83,7 @@ func (self *userTierSheets) startSearch(ctx context.Context) *userTierSearch {
 	}))
 	self.sections = append(self.sections, search.section)
 	self.broker.settings.Search.ReportPollInterval = 0
-	self.broker.edits = append(self.broker.edits, func(host *sidecarhost.ServiceHost, deps *computeservice.ComputeEngineDeps, _ *computeservice.ComputeEngineTestDeps) {
+	self.broker.edits = append(self.broker.edits, func(host *sidecar.ServiceHost, deps *computeservice.ComputeEngineDeps, _ *computeservice.ComputeEngineTestDeps) {
 		deps.SearchSigner = userTierNoSigner{}
 		deps.AdmissionsRedis = host.Redis
 		// the stack's Redis is disposable, with snapshots and the append-only file off
@@ -248,7 +247,7 @@ func (self *userTierSheets) openEnclaves(ctx context.Context, person *userTierPe
 	if err != nil {
 		t.Fatal(err)
 	}
-	self.broker.edits = append(self.broker.edits, func(_ *sidecarhost.ServiceHost, _ *computeservice.ComputeEngineDeps, test *computeservice.ComputeEngineTestDeps) {
+	self.broker.edits = append(self.broker.edits, func(_ *sidecar.ServiceHost, _ *computeservice.ComputeEngineDeps, test *computeservice.ComputeEngineTestDeps) {
 		test.Enclaves = broker
 	})
 	if err := self.Restart(worldBlockComputeLedger); err != nil {
