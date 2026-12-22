@@ -151,6 +151,13 @@ TestE2eUserWeb4	host-table	store5
 TestE2eUserWeb4Devices	host-table	store5
 TestE2eUserWeb5	host-table	store5
 TestE2eUserWeb5Devices	host-table	store5
+TestE2eUserBw5	host-table	store5
+TestE2eUserBw6	host-table	store5
+TestE2eUserBw6Limits	host-table	store5
+TestE2eUserBw7	host-table	store5
+TestE2eUserBw7Receivers	host-table	store5
+TestE2eUserBw8	host-table	store5
+TestE2eUserBw8BadServers	host-table	store5
 TestE2eUserLife6FormatTurnOn	host-table	store5
 TestE2eUserRec1	host-table	store5
 TestE2eUserNet6	host-table	store5
