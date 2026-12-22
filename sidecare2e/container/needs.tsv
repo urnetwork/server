@@ -177,6 +177,9 @@ TestE2eUserMail2	host-table	store5
 TestE2eUserMail3	host-table	store5
 TestE2eUserMail2Offline	host-table	store5
 TestE2eUserMail2Paired	host-table	store5
+TestE2eUserHome9	host-table	store5
+TestE2eUserHome10	host-table	store5
+TestE2eUserHome11	host-table	store5
 TestE2eUserWeb4	host-table	store5
 TestE2eUserWeb4Devices	host-table	store5
 TestE2eUserWeb5	host-table	store5
