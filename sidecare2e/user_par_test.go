@@ -13,12 +13,16 @@ import (
 	"go/token"
 	"io/fs"
 	"maps"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/harnesswaits"
 )
@@ -138,6 +142,234 @@ func (self *userParRegister) blocking(t testing.TB, sources map[string][]byte) [
 		findings = append(findings, harnesswaits.BlockingFindings(name, files, file)...)
 	}
 	return findings
+}
+
+// Where a chaos run of PAR-11 may lose EVS for every device, beside the laptop's
+// own cut.
+const (
+	userPar11BeforeCut    = "before the laptop loses the store"
+	userPar11AfterRestart = "after the killed laptop is up again"
+	userPar11BeforeSlow   = "before the store slows down"
+)
+
+// PAR-11: A slow store never stalls a turn. Dana's laptop loses the store in the
+// middle of a long task and works through twenty more turns; killed with its
+// entries unsent and started again, it still delivers each of them once and in
+// order, and her phone never sees a hole. A store that takes ten seconds over
+// each answer holds up none of the second task's turns either.
+func TestE2eUserPar11(t *testing.T) {
+	requireUserSdkFixture(t)
+	if os.Getenv(userPar11LaptopEnv) == strconv.Itoa(os.Getppid()) {
+		runUserPar11Laptop(t)
+		return
+	}
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		qualification := userParQualificationFor(t, "PAR-11", []string{"hosted"}, userPar11BeforeCut, userPar11AfterRestart, userPar11BeforeSlow)
+		world, space := newUserSdkWorld(t)
+		defer world.Close()
+		defer space.Close()
+		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
+		defer cancel()
+		network, err := world.AddNetwork(ctx, "dana-par-11", 1, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
+			t.Fatalf("give Dana's network its hosted store: %v", err)
+		}
+		vaultId, err := createWorldMemberVault(ctx, network)
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitWorldRepoKeys(t, ctx, world, network, vaultId)
+		vaultKey, err := network.Owner().Gkm.CurrentRepoKey(ctx, vaultId)
+		if err != nil || vaultKey == nil {
+			t.Fatalf("read the vault's key: %v", err)
+		}
+		root := session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()
+		laptop := openUserSdkPhoneWithApp(ctx, t, space, root, func(t testing.TB, laptop *userSdkPhone) *sdk.Sidecar {
+			laptop.settings.HostClass = sdk.SidecarHostClassDesktop
+			return openUserSdkApp(t, laptop)
+		}, sdk.SidecarComponentEvs)
+		defer laptop.close(t)
+		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
+		defer phone.close(t)
+		for _, device := range []*userSdkPhone{laptop, phone} {
+			userFindAdmitPhone(ctx, t, network.Owner(), device.app)
+			core := device.app.Core()
+			userBot4AwaitVaultGeneration(ctx, t, core, core.Identity().SidecarId, vaultId, vaultKey)
+		}
+		laptopId := laptop.app.Core().Identity().SidecarId
+		record := userBot4Record(t, phone.app.Core())
+		if err := record.PrepareDirectWrites(ctx); err != nil {
+			t.Fatal(err)
+		}
+		link := newUserPar11Link(t, world, laptopId)
+		input := handOverUserPar11Laptop(ctx, t, laptop, laptopId)
+
+		running := startUserPar11Laptop(ctx, t, input)
+		tools := []string{"write"}
+		agentId, runId := running.newAgent(t, "dana-field-guide", tools)
+		if err := running.view.Prompt(agentId, userPar11FirstTask.prompt); err != nil {
+			t.Fatal(err)
+		}
+		running.await(ctx, t, "the first notes", func() bool { return running.stalled })
+		var landed int
+		awaitPassiveVaultT3(t, ctx, "the first notes on the phone", func(ctx context.Context) (bool, error) {
+			reading := readUserPar11Run(ctx, t, record, vaultId, runId, laptopId)
+			reading.checkPrefix(t, &userPar11FirstTask)
+			landed = len(reading.callIds)
+			return 0 < landed, nil
+		})
+		qualification.at(t, world, userPar11BeforeCut)
+
+		// the laptop alone loses the store, and the rest of the task goes on
+		link.set(true, 0)
+		running.release(t)
+		checkUserPar11Turns(t, &userPar11FirstTask, running.finished(ctx, t, agentId))
+		reading := readUserPar11Run(ctx, t, record, vaultId, runId, laptopId)
+		reading.checkPrefix(t, &userPar11FirstTask)
+		if len(reading.callIds) >= userPar11FirstTask.stallAt {
+			t.Fatalf("the phone shows %d calls of a laptop cut off after %d", len(reading.callIds), userPar11FirstTask.stallAt-1)
+		}
+		running.kill(t)
+		running = startUserPar11Laptop(ctx, t, input)
+		defer func() { running.close(t) }()
+		if refused, _ := link.set(true, 0); refused == 0 {
+			t.Fatal("the cut-off laptop never tried the store, so nothing was shown to wait for it")
+		}
+		if again := readUserPar11Run(ctx, t, record, vaultId, runId, laptopId); len(again.view.Nodes) != len(reading.view.Nodes) {
+			t.Fatalf("the run grew from %d to %d entries on the phone with its laptop cut off", len(reading.view.Nodes), len(again.view.Nodes))
+		}
+		// back on the store, the journal the kill left holds every entry
+		link.set(false, 0)
+		qualification.at(t, world, userPar11AfterRestart)
+		first := awaitUserPar11Run(ctx, t, record, vaultId, runId, laptopId, &userPar11FirstTask)
+		checkUserPar11Phone(ctx, t, phone, runId, len(first.view.Nodes))
+		qualification.at(t, world, userPar11BeforeSlow)
+
+		link.set(false, userPar11StoreDelay)
+		secondAgentId, secondRunId := running.newAgent(t, "dana-index", tools)
+		if err := running.view.Prompt(secondAgentId, userPar11SecondTask.prompt); err != nil {
+			t.Fatal(err)
+		}
+		checkUserPar11Turns(t, &userPar11SecondTask, running.finished(ctx, t, secondAgentId))
+		early := readUserPar11Run(ctx, t, record, vaultId, secondRunId, laptopId)
+		early.checkPrefix(t, &userPar11SecondTask)
+		if _, slowed := link.set(false, 0); slowed == 0 {
+			t.Fatal("no answer of the store was slowed while the second task ran")
+		}
+		second := awaitUserPar11Run(ctx, t, record, vaultId, secondRunId, laptopId, &userPar11SecondTask)
+		if len(second.view.Nodes) <= 2*len(early.view.Nodes) {
+			t.Errorf("%d of the second task's %d entries had landed when its turns ended", len(early.view.Nodes), len(second.view.Nodes))
+		}
+		checkUserPar11Phone(ctx, t, phone, secondRunId, len(second.view.Nodes))
+		// the first run's entries are as they were: nothing sent twice after the kill
+		if again := readUserPar11Run(ctx, t, record, vaultId, runId, laptopId); len(again.view.Nodes) != len(first.view.Nodes) {
+			t.Errorf("the first run went from %d to %d entries", len(first.view.Nodes), len(again.view.Nodes))
+		}
+		qualification.report(t)
+	})
+}
+
+// PAR-11's call that does read the store: with the store away it waits on the
+// store alone, becomes a job past the foreground limit, and the turn and the
+// run's other calls go on without it.
+func TestE2eUserPar11StoreRead(t *testing.T) {
+	withUserParStack(t, "dana-par-11-read", func(t testing.TB, ctx context.Context, stack *userParStack) {
+		lead := stack.agent(ctx, t, "par-reader", sidecar.HarnessToolEvsRead, sidecar.HarnessToolJobWait)
+		stack.meetStoreAndJob(ctx, t, lead)
+		stack.closeAgents()
+		for _, record := range stack.waits.all() {
+			if record.Cause == sidecar.HarnessWaitStore && (record.Row != "K-28" || record.Holds != sidecar.HarnessWaitHoldsCall || record.CallId == "") {
+				t.Errorf("the store held more than the call that reads it: %+v", record)
+			}
+		}
+		stack.waits.check(t)
+	})
+}
+
+// The runs list of the phone's app shows the run, whole and written by the laptop.
+func checkUserPar11Phone(ctx context.Context, t testing.TB, phone *userSdkPhone, runId sidecar.Id, nodeCount int) {
+	t.Helper()
+	view := userBot4PhoneView(t, phone.app)
+	runs := userBot4Decode[sidecar.SessionSizes](t, func() (string, error) { return view.Runs(`{}`) })
+	for _, run := range runs.Runs {
+		if run.RunId == runId {
+			if run.NodeCount != nodeCount || run.WithheldCount != 0 || run.DroppedCount != 0 {
+				t.Errorf("the phone's list shows %d entries of the run, %d withheld and %d dropped, want %d whole",
+					run.NodeCount, run.WithheldCount, run.DroppedCount, nodeCount)
+			}
+			return
+		}
+	}
+	t.Errorf("the phone's list of %d runs does not show %s", len(runs.Runs), runId)
+}
+
+// Where a chaos run of PAR-12 may lose EVS.
+const (
+	userPar12BeforeHolds = "before Sam's first run is held"
+	userPar12BetweenRuns = "between two states that hold a run"
+	userPar12BeforePhone = "before Sam goes on from his phone"
+)
+
+// A run held by a tool stays in the foreground for as long as the case holds it,
+// so the call is not the job state's.
+func userPar12Settings(settings *sidecar.SidecarSettings) {
+	harness := *settings.Harness
+	harness.JobForegroundLimit = 10 * time.Minute
+	settings.Harness = &harness
+}
+
+// PAR-12: The person is never blocked. While a run is held by an answer
+// streaming, a tool, an approval, a compaction and a job, Sam's terminal echoes
+// every key, takes his steer, answers him in another session and stops the held
+// run; and his phone goes on beside a run that waits for him.
+func TestE2eUserPar12(t *testing.T) {
+	withUserParStack(t, "sam-par-12", func(t testing.TB, ctx context.Context, stack *userParStack) {
+		qualification := userParQualificationFor(t, "PAR-12", []string{"default"}, userPar12BeforeHolds, userPar12BetweenRuns, userPar12BeforePhone)
+		link := newUserPar11Link(t, stack.world, stack.core.Identity().SidecarId)
+		events := newUserPar12Events()
+		defer stack.harness.Subscribe(events.take)()
+		qualification.at(t, stack.world, userPar12BeforeHolds)
+		for i, state := range stack.heldStates(ctx, t, link, events) {
+			if i == 2 {
+				qualification.at(t, stack.world, userPar12BetweenRuns)
+			}
+			stack.holdConsole(ctx, t, link, events, state)
+			t.Logf("Sam went on while a run was held by: %s", state.name)
+		}
+		qualification.at(t, stack.world, userPar12BeforePhone)
+		if err := stack.phone.app.Core().SetInferLocalEngine(stack.model); err != nil {
+			t.Fatal(err)
+		}
+		stack.actBeside(ctx, t, userBot4PhoneView(t, stack.phone.app), "par12-phone")
+		stack.closeAgents()
+		stack.waits.check(t)
+		qualification.report(t)
+	}, userPar12Settings)
+}
+
+// PAR-12's same acts from the desktop app, over the SDK, while its first run is held.
+func TestE2eUserPar12Sdk(t *testing.T) {
+	withUserParStack(t, "sam-par-12-sdk", func(t testing.TB, ctx context.Context, stack *userParStack) {
+		view, err := stack.desk.NewHarness(`{}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stack.actBeside(ctx, t, view, "par12-desk")
+		stack.closeAgents()
+		stack.waits.check(t)
+	}, userPar12Settings)
+}
+
+// PAR-12's runs that Auto or Sam starts beside a busy Claude Code session: read
+// only in plan mode, in another folder, the third past two extra sessions, his
+// pick over Auto's and the tap that starts a queued one.
+func TestE2eUserPar12NewSession(t *testing.T) {
+	t.Skip("no attached harness's second session is built: AttachedHarnessHost.enqueue never says a harness can start one, " +
+		"nothing starts one for AttachedDelivery.NewSession, a run request carries no program, and checkTask refuses a run for another folder " +
+		"(DESIGN-COMPUTE 34.11 and 7.12; its estimate counts the new sessions on four harnesses' paths with their live conformance runs)")
 }
 
 // userParRunLog is what a person reads of the runs as they go: each turn's meter

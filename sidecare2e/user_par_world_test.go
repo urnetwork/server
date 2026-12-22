@@ -514,7 +514,8 @@ type userParStack struct {
 }
 
 // Opens the stack, runs the case and closes it, the Harness's waits checked last.
-func withUserParStack(t *testing.T, name string, run func(testing.TB, context.Context, *userParStack)) {
+// configure changes the laptop's settings before it opens.
+func withUserParStack(t *testing.T, name string, run func(testing.TB, context.Context, *userParStack), configure ...func(*sidecar.SidecarSettings)) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -537,6 +538,9 @@ func withUserParStack(t *testing.T, name string, run func(testing.TB, context.Co
 			skill := *settings.Skill
 			skill.StatusMinInterval = time.Second
 			settings.Skill = &skill
+			for _, change := range configure {
+				change(settings)
+			}
 		}
 		team, err := world.AddTeamNetwork(ctx, settings)
 		if err != nil {
