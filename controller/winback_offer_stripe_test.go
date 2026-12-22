@@ -42,7 +42,9 @@ type winbackStripeTestEnv struct {
 	promotionCodeForms []url.Values
 	// the Checkout sessions made, by id, as GET answers them
 	checkoutSessions map[string]map[string]any
-	unexpected       []string
+	// what a coupon takes off, by id; any other takes off 50
+	couponPercentsOff map[string]float64
+	unexpected        []string
 }
 
 func (self *winbackStripeTestEnv) writeJson(w http.ResponseWriter, status int, body any) {
@@ -142,7 +144,7 @@ func installWinbackStripeTestEnv(t testing.TB) *winbackStripeTestEnv {
 		env.writeJson(w, http.StatusOK, promo)
 	})
 	mux.HandleFunc("GET /v1/coupons/{id}", func(w http.ResponseWriter, r *http.Request) {
-		env.writeJson(w, http.StatusOK, map[string]any{"id": r.PathValue("id"), "object": "coupon", "percent_off": 50, "duration": "once", "valid": true})
+		env.writeJson(w, http.StatusOK, map[string]any{"id": r.PathValue("id"), "object": "coupon", "percent_off": env.couponPercentOff(r.PathValue("id")), "duration": "once", "valid": true})
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		env.stateLock.Lock()
@@ -203,6 +205,24 @@ func (self *winbackStripeTestEnv) addPromotionCode(id string, customerId string,
 	self.promotionCodes[id] = promo
 	self.stateLock.Unlock()
 	return promo
+}
+
+func (self *winbackStripeTestEnv) setCouponPercentOff(id string, percentOff float64) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.couponPercentsOff == nil {
+		self.couponPercentsOff = map[string]float64{}
+	}
+	self.couponPercentsOff[id] = percentOff
+}
+
+func (self *winbackStripeTestEnv) couponPercentOff(id string) float64 {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if percentOff, ok := self.couponPercentsOff[id]; ok {
+		return percentOff
+	}
+	return 50
 }
 
 // setCheckoutStatus moves a Checkout session on: "complete" once its customer

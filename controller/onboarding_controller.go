@@ -186,7 +186,7 @@ func onboardingOfferResult(offer *model.OnboardingOffer, tier *model.ProPriceTie
 
 type OnboardingOfferIssueArgs struct {
 	// where the offer is being shown: intro_step | final_screen | account |
-	// out_of_data
+	// out_of_data | extension
 	Surface string `json:"surface"`
 	// the store's storefront country, when the app knows it
 	StorefrontCountry string `json:"storefront_country,omitempty"`
@@ -204,16 +204,17 @@ func onboardingOfferError(message string) *OnboardingOfferIssueResult {
 }
 
 // onboardingOfferIssueSurface is the surface an in-app issue is recorded
-// under: one the apps show the offer on (empty is the intro step), never
-// email_link, which only the campaign engine issues. ok is false for any
-// other value, which the call refuses as "Unknown surface.".
+// under: one the apps or the browser extension show the offer on (empty is the
+// intro step), never email_link, which only the campaign engine issues. ok is
+// false for any other value, which the call refuses as "Unknown surface.".
 func onboardingOfferIssueSurface(value string) (surface string, ok bool) {
 	surface = strings.TrimSpace(value)
 	switch surface {
 	case model.OnboardingOfferSurfaceIntroStep,
 		model.OnboardingOfferSurfaceFinalScreen,
 		model.OnboardingOfferSurfaceAccount,
-		model.OnboardingOfferSurfaceOutOfData:
+		model.OnboardingOfferSurfaceOutOfData,
+		model.OnboardingOfferSurfaceExtension:
 		return surface, true
 	case "":
 		return model.OnboardingOfferSurfaceIntroStep, true
@@ -244,10 +245,15 @@ func welcomeOfferCountryAllowed(ctx context.Context, networkId server.Id) bool {
 // apps also call it when a free account runs out of today's free data
 // (surface out_of_data): the same rules hold there, and an app shows the
 // regular trial whenever it gets no eligible offer back.
+//
+// The browser extension's Pro step calls it too (surface extension), and gets the
+// offer in every arm of the experiment (owner, 2026-12-22). The call records that
+// the step was reached, and the experiment's readout leaves the network out of
+// every arm (resultsOutsideInAppOffer).
 func OnboardingOfferIssue(
 	args *OnboardingOfferIssueArgs,
 	clientSession *session.ClientSession,
-) (*OnboardingOfferIssueResult, error) {
+) (result *OnboardingOfferIssueResult, returnErr error) {
 	if err := model.CheckOnboardingRateLimit(clientSession, model.OnboardingOfferRateLimit); err != nil {
 		return nil, err
 	}
@@ -261,6 +267,14 @@ func OnboardingOfferIssue(
 	}
 	networkId := clientSession.ByJwt.NetworkId
 	now := server.NowUtc()
+	assignment := cfg.AssignmentForSurface(networkId, model.ExperimentSurfaceOfferIntroStep, now)
+	if surface == model.OnboardingOfferSurfaceExtension {
+		defer func() {
+			if returnErr == nil {
+				recordOfferExtensionExposed(clientSession, assignment, result, now)
+			}
+		}()
+	}
 
 	if existing := model.GetOnboardingOffer(clientSession.Ctx, networkId); existing != nil {
 		tier := ResolvePriceTier(clientSession, args.StorefrontCountry)
@@ -272,7 +286,7 @@ func OnboardingOfferIssue(
 
 	// the in-app holdout never gets an in-app offer; it reaches the email offer
 	// on path B
-	if a := cfg.AssignmentForSurface(networkId, model.ExperimentSurfaceOfferIntroStep, now); a != nil && a.Variant == model.ExperimentVariantHoldout {
+	if surface != model.OnboardingOfferSurfaceExtension && assignment != nil && assignment.Variant == model.ExperimentVariantHoldout {
 		return onboardingOfferError("The welcome offer is not available."), nil
 	}
 	// no new offer where its country rule refuses one, in every arm. An offer
@@ -324,6 +338,35 @@ func OnboardingOfferIssue(
 		Offer:   onboardingOfferResult(offer, tier.Tier, now),
 		Created: created,
 	}, nil
+}
+
+// recordOfferExtensionExposed stores that the network's extension asked for the
+// offer for its Pro step (model.EventOfferExtensionExposed), once per network. An
+// event that can't be stored is logged, and never fails the call.
+func recordOfferExtensionExposed(clientSession *session.ClientSession, assignment *model.ExperimentAssignment, result *OnboardingOfferIssueResult, now time.Time) {
+	networkId := clientSession.ByJwt.NetworkId
+	defer func() {
+		if r := recover(); r != nil {
+			glog.Errorf("[onboarding]could not write %s for network %s: %v\n", model.EventOfferExtensionExposed, networkId, r)
+		}
+	}()
+	event := &model.OnboardingEvent{
+		NetworkId:  networkId,
+		Name:       model.EventOfferExtensionExposed,
+		At:         now,
+		ReceivedAt: now,
+		Tier:       eventPriceTier(clientSession).Name,
+		Props: map[string]any{
+			"shows": result != nil && result.Offer != nil && result.Offer.State == model.OnboardingOfferStateActive,
+		},
+	}
+	if assignment != nil {
+		event.Experiment = assignment.ExperimentId
+		event.Variant = assignment.Variant
+	}
+	if err := model.AddOnboardingEvent(clientSession.Ctx, event); err != nil {
+		glog.Errorf("[onboarding]could not write %s for network %s: %s\n", model.EventOfferExtensionExposed, networkId, err)
+	}
 }
 
 // IssueOnboardingOfferByEmail is the campaign engine's (S2) issue path for step
