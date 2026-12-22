@@ -23,7 +23,6 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stripe/stripe-go/v85"
-	"github.com/stripe/stripe-go/v85/subscription"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
@@ -93,7 +92,7 @@ func stripeCardAuthorizationTrial(t testing.TB, fake *stripeCardCheckFake, name 
 	fake.addInvoice("in_"+name, "sub_"+name, 0, now.Add(-time.Minute), trialEnd)
 	params := &stripe.SubscriptionParams{}
 	params.AddExpand("default_payment_method")
-	sub, err := subscription.Get("sub_"+name, params)
+	sub, err := stripeClient().Subscriptions.Get("sub_"+name, params)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,7 +459,7 @@ func stripeCardAuthorizationTrialPaying(t testing.TB, fake *stripeCardCheckFake,
 	fake.addInvoice("in_"+name, "sub_"+name, 0, now.Add(-time.Minute), trialEnd)
 	params := &stripe.SubscriptionParams{}
 	params.AddExpand("default_payment_method")
-	sub, err := subscription.Get("sub_"+name, params)
+	sub, err := stripeClient().Subscriptions.Get("sub_"+name, params)
 	if err != nil {
 		t.Fatal(err)
 	}
