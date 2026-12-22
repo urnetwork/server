@@ -561,6 +561,8 @@ func (self *userFlHarness) serve(ctx context.Context, call *userFlHarnessCall, r
 		return self.ask(ctx, reply)
 	case "tool":
 		return self.tool(ctx, call, reply)
+	case userFile3EditOp:
+		return self.editFile(ctx, call, reply)
 	case "aside":
 		return self.startAside(ctx, call)
 	case "asked":
