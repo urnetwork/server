@@ -536,6 +536,7 @@ func NewWorld(t testing.TB, settings *WorldSettings) *World {
 	sidecarSettings.LogTee = self.keepSidecarLogLine
 	if settings.CaseClose != nil {
 		settings.CaseClose.listen(sidecarSettings)
+		exchangeSettings.WrapConnect = settings.CaseClose.wrapExchange
 	}
 	t3Settings.Sidecar = sidecarSettings
 	t3, err := sidecart3.NewT3World(t, t3Settings)

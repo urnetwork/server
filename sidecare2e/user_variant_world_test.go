@@ -401,6 +401,10 @@ func (self *userVariantWorld) newApp(ctx context.Context, t testing.TB) *userSdk
 		phone.presence = newUserHumanAuthenticator(t)
 		return openApp(t, phone)
 	}, components...)
+	if closing := caseCloseRunning.Load(); closing != nil {
+		// once the app has closed below
+		userVariantCleanup(t, func() { closing.readHeldStores("the phone", phone.settings.StateDir) })
+	}
 	userVariantCleanup(t, func() { phone.close(t) })
 	return phone
 }
@@ -535,6 +539,10 @@ func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name 
 				return os.Open(native.profile.log)
 			}}}
 		})
+	}
+	if closing := caseCloseRunning.Load(); closing != nil {
+		// after the daemon's end below and before its folder's above
+		userVariantCleanup(t, func() { closing.readHeldStores("the "+name, dir) })
 	}
 	native.Start(ctx, t)
 	userVariantCleanup(t, func() { native.close() })
