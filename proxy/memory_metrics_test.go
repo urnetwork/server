@@ -62,11 +62,12 @@ func TestAggregateProxyDeviceMemoryUsagePreservesCarrierSaturationSignal(t *test
 }
 
 // What the devices share is counted once and apart from their own memory: the
-// pools once for the process, and a directory once for each space, whatever
-// number of its devices reports it. The devices are sampled in turn, so the
-// aggregate takes the most any of them saw, and a closed device, which counts
-// none of its space's directory, takes nothing from it. Two directories of one
-// size are two. A process with no device reports neither.
+// pools and the API requests no device holds once for the process, and a
+// directory once for each space, whatever number of its devices reports it. The
+// devices are sampled in turn, so the aggregate takes the most any of them saw,
+// and a closed device, which counts none of its space's directory, takes
+// nothing from it. Two directories of one size are two. A process with no
+// device reports none of them.
 func TestAggregateProxyDeviceMemoryUsageTakesWhatDevicesShareOnce(t *testing.T) {
 	device := func(networkSpace *sdk.NetworkSpace, ownByteCount int64, poolByteCount int64, directoryByteCount int64) proxyDeviceMemorySample {
 		return proxyDeviceMemorySample{
@@ -80,6 +81,11 @@ func TestAggregateProxyDeviceMemoryUsageTakesWhatDevicesShareOnce(t *testing.T) 
 				TotalByteCount:                   ownByteCount + poolByteCount + directoryByteCount,
 			},
 		}
+	}
+	withRequests := func(sample proxyDeviceMemorySample, byteCount int64) proxyDeviceMemorySample {
+		sample.deviceUsage.UnownedApiByteCount = byteCount
+		sample.deviceUsage.TotalByteCount += byteCount
+		return sample
 	}
 	first, second := &sdk.NetworkSpace{}, &sdk.NetworkSpace{}
 	for _, test := range []struct {
@@ -97,6 +103,9 @@ func TestAggregateProxyDeviceMemoryUsageTakesWhatDevicesShareOnce(t *testing.T) 
 		{"two spaces", []proxyDeviceMemorySample{
 			device(first, 1000, 5000, 700), device(second, 200, 5000, 700), device(first, 30, 5000, 700),
 		}, 1230, 5000 + 700 + 700},
+		{"requests no device holds", []proxyDeviceMemorySample{
+			withRequests(device(first, 1000, 5000, 700), 60), withRequests(device(second, 200, 5000, 700), 70), withRequests(device(first, 0, 5000, 0), 0),
+		}, 1200, 5000 + 70 + 700 + 700},
 	} {
 		usage := aggregateProxyDeviceMemoryUsage(test.samples)
 		if usage.SharedByteCount != test.share || usage.UsedByteCount != test.own+test.share {
