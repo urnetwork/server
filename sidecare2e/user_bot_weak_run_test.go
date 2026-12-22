@@ -614,6 +614,11 @@ func (self *userBot7Dana) prompt(ctx context.Context, t testing.TB, agent sideca
 	return self.settled(ctx, t, agent, from, stop)
 }
 
+// The meter the app draws from the event of a prompt's turn, whose text the model alone reads.
+func userBot7ShownMeter(turn int, turnCap int) string {
+	return fmt.Sprintf(`"promptTurn":%d,"turnCap":%d,`, turn, turnCap)
+}
+
 // The one line a turn of a prompt capped at turnCap ends with: counters and nothing the agent should do.
 func userBot7MeterPattern(turnCap string, stallLimit int) *regexp.Regexp {
 	return regexp.MustCompile(`^\[sidecar\] turn [0-9,]+ of ` + turnCap + ` \| context \S+ of \S+ \| in \S+ \(cached \S+, \d+%\) out \S+` +
