@@ -204,17 +204,17 @@ func proxyCreateTool(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.
 			"Anyone holding these urls or auth_token can use the proxy, so keep them out of logs and shared text. " +
 			"Call proxy_release with proxy_id when you are done.",
 	}
-	if endStep := hostedProxyEndStep(authClientResult.Plan); endStep != "" {
+	if endStep := hostedProxyEndStep(authClientResult.Plan, listingSafeContext(ctx)); endStep != "" {
 		out.NextStep += " " + endStep
 	}
 	return structuredToolResult(fmt.Sprintf("Created a proxy at %s", locationName), out)
 }
 
-// The answer to a refused create: the refusal's words, and for a network whose
-// hosted proxies need Pro the reason and how it gets Pro.
+// The answer to a refused create: the refusal's words for an agent, and for a
+// network whose plan has no hosted proxies the reason and how it gets them.
 func proxyCreateRefusedResult(refusal *model.AuthNetworkClientError, listingSafe bool) *mcpsdk.CallToolResult {
 	if refusal.Reason != model.ReasonProxyProRequired {
-		return fetchErrorResult(refusal.Message)
+		return fetchErrorResult(refusal.AgentMessage())
 	}
 	message, nextStep := proRequiredAnswer(listingSafe)
 	result := fetchErrorResult(message)

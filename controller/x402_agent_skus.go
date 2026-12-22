@@ -5,7 +5,7 @@ package controller
 // "Prepaid credit + inline 402 (Recommended)"; Q-AG-14, "Same prices over x402
 // (Recommended)").
 //
-// Beside today's Pro month and data packs, unchanged, x402 sells:
+// Beside the data packs x402 sells:
 //
 //	team_1month        the Team plan's included seats for 30 days at UI-16's
 //	                   price (pro.yml team.price_usd.base), prepaid
@@ -16,8 +16,9 @@ package controller
 //	                   catalog lists 5, 10, 20, 50 and 100; any step is sold
 //
 // Each is on when x402.yml lists its key under skus (team_1month,
-// team_seat_1month, compute_credit), as the Pro month is, and priced: the Team
-// skus by pro.yml's team block, credit at a dollar a credit (D-TIER-3).
+// team_seat_1month, compute_credit), and priced: the Team skus by pro.yml's team
+// block, credit at a dollar a credit (D-TIER-3). The Pro month is not sold to
+// agents (x402_agent_refusal.go).
 //
 // Every purchase, of these and of the older skus, is recorded by its settle
 // transaction in x402_purchase with the agent key it was made with
@@ -651,7 +652,7 @@ func x402HostedProxyNote(sku *X402Sku, now time.Time) string {
 	if skuId := X402FetchProxyCapSkuId(); skuId != "" {
 		return note + "both come with a Team month (sku_id " + skuId + ")."
 	}
-	return note + "both come with Pro (https://ur.io)."
+	return note + "both need a plan, which a person can add at https://ur.io."
 }
 
 // text, a sentence with or without its period, with what the sku leaves out.
@@ -675,8 +676,8 @@ func X402FetchDataSkuId() string {
 	return ""
 }
 
-// The skus a payment presented on a fetch call may be for: the Team month
-// once sold, and every data pack.
+// The skus a payment presented on a fetch call may be for, which are those it
+// quotes: the Team month once sold, and every data pack.
 func X402FetchPaymentSkuIds() []string {
 	skuIds := []string{}
 	if skuId := X402FetchProxyCapSkuId(); skuId != "" {
@@ -694,6 +695,13 @@ func X402FetchPaymentSkuIds() []string {
 // terms for resource it matches: the call quoted one of them, and their
 // prices differ. Matching is local; nothing is verified or settled for a
 // payment that matches none, which is answered 402 with the first sku's terms.
+// The Pro month among skuIds is only taken (x402QuotedProMonthSku), never quoted.
+//
+// A v2 payment names the price it accepted. A v1 payment names only its
+// network, so it is for the sku whose price it signed (x402SignedAmount), and
+// one whose amount can't be read here is for the first sku the facilitator
+// verifies it for: verifying moves nothing. It used to be held to the first
+// sku's price whatever it signed, which refused a payment for any other.
 func X402PurchaseMatching(
 	ctx context.Context,
 	networkId server.Id,
@@ -704,21 +712,55 @@ func X402PurchaseMatching(
 ) (*X402PurchaseResult, error) {
 	decoded, err := x402DecodePayment(payment)
 	if err != nil {
+		x402CountPayment(0, "malformed")
 		return nil, &X402PaymentError{Status: http.StatusBadRequest, Message: x402MalformedText(err)}
 	}
+	now := server.NowUtc()
+	signedAmount, signedAmountOk := x402SignedAmount(decoded)
+	buy := func(skuId string) (*X402PurchaseResult, error) {
+		matched := *purchase
+		matched.SkuId = skuId
+		return X402Purchase(ctx, networkId, payment, &matched, resource)
+	}
+	matchedSkus := []*X402Sku{}
 	var firstTerms *X402Terms
 	for _, skuId := range skuIds {
-		terms, err := X402TermsFor(resource, skuId, "")
+		sku := x402PaymentSkuById(skuId, now)
+		if sku == nil {
+			continue
+		}
+		terms, err := x402TermsForSku(X402(), resource, sku, "")
 		if err != nil {
 			continue
 		}
-		if firstTerms == nil {
+		if firstTerms == nil && !sku.Pro {
 			firstTerms = terms
 		}
-		if _, err := x402MatchPayment(terms, decoded, purchase.Network); err == nil {
-			matched := *purchase
-			matched.SkuId = skuId
-			return X402Purchase(ctx, networkId, payment, &matched, resource)
+		prepared, err := x402MatchPayment(terms, decoded, purchase.Network)
+		if err != nil {
+			continue
+		}
+		if decoded.version != X402VersionV1 || signedAmountOk && prepared.amount == signedAmount {
+			return buy(skuId)
+		}
+		matchedSkus = append(matchedSkus, sku)
+	}
+	if !signedAmountOk && 1 < len(matchedSkus) {
+		for _, sku := range matchedSkus {
+			if _, err := x402VerifyPayment(ctx, &networkId, payment, purchase, sku, resource); err == nil {
+				return buy(sku.SkuId)
+			}
+		}
+	}
+	if 0 < len(matchedSkus) {
+		// the facilitator says what is wrong with it, for the first sku's terms
+		return buy(matchedSkus[0].SkuId)
+	}
+	x402CountPayment(decoded.version, "unmatched")
+	if firstTerms == nil {
+		return nil, &X402PaymentError{
+			Status:  http.StatusBadRequest,
+			Message: "This call takes no payment now, and nothing was charged. " + x402NotSoldMessage(),
 		}
 	}
 	return nil, &X402PaymentError{

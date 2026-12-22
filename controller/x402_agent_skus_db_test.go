@@ -134,7 +134,7 @@ func TestX402AgentSkusOnTheDatabase(t *testing.T) {
 		connect.AssertEqual(t, plan.Market, model.SubscriptionMarketX402)
 		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
 		// the Team month has Pro's hosted proxies, long after they became a part of
-		// Pro: what an agent is told to buy for one (model.HostedProxyAgentMessage)
+		// Pro: what an agent is told to buy for one (AnswerAgentRefusal)
 		func() {
 			now := server.NowUtc()
 			defer model.Testing_SetCommunityHostedProxiesLaunchTime(now.Add(-90 * 24 * time.Hour))()

@@ -3,6 +3,7 @@ package controller
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 
@@ -152,7 +153,7 @@ func TestX402RefusesToQuoteBadSku(t *testing.T) {
 	_, err := x402PaymentRequiredForConfig(c, "/x402/purchase", "nonsense", "")
 	connect.AssertNotEqual(t, err, nil)
 
-	// pro_1month is not in this catalog, so it is not quoted either
+	// pro_1month is in no catalog, so it is not quoted either
 	_, err = x402PaymentRequiredForConfig(c, "/x402/purchase", X402SkuProMonth, "")
 	connect.AssertNotEqual(t, err, nil)
 
@@ -167,7 +168,9 @@ func TestX402RefusesToQuoteBadSku(t *testing.T) {
 }
 
 // TestX402PricesComeFromProYml pins the single source of truth: an agent must never be
-// quoted a different price than a human buying the same thing.
+// quoted a different price than a human buying the same thing. The Pro month a config
+// lists is in no catalog, and a payment for an earlier version's quote of it is checked
+// against pro.yml's price.
 func TestX402PricesComeFromProYml(t *testing.T) {
 	skipWithoutProYml(t)
 
@@ -190,9 +193,13 @@ func TestX402PricesComeFromProYml(t *testing.T) {
 		prices[sku.SkuId] = sku.PriceUsd
 	}
 
+	_, proListed := prices[X402SkuProMonth]
+	connect.AssertEqual(t, proListed, false)
+	quoted := x402QuotedProMonthSku(c, x402ProMonthQuotesEndTime.Add(-time.Second))
+	connect.AssertEqual(t, quoted.PriceUsd, model.Pro().PriceMonthlyUsd())
+	connect.AssertEqual(t, quoted.PriceUsd, float64(5))
+
 	// exactly the numbers in pro.yml -- the same ones the site shows and Stripe charges
-	connect.AssertEqual(t, prices[X402SkuProMonth], model.Pro().PriceMonthlyUsd())
-	connect.AssertEqual(t, prices[X402SkuProMonth], float64(5))
 	connect.AssertEqual(t, prices[X402SkuData1Tib], float64(3))
 	connect.AssertEqual(t, prices[X402SkuData10Tib], float64(20))
 }

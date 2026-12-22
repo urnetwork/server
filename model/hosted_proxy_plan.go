@@ -48,19 +48,20 @@ const (
 // (AuthNetworkClientError.Reason) for a hosted proxy that needs Pro.
 const ReasonProxyProRequired = "proxy_pro_required"
 
-// HostedProxyProRequiredMessage is what every refusal says: the create's, the
-// mcp tools' and the proxy's own where it can answer with a text. It is the
-// notice of the change a program that runs proxies gets, so it names both ways
-// on: Pro, and the Embed plan for many proxies. The published browser extensions
-// show it as it is, to people who never read "hosted proxy" there, so it names
-// the extension and where Pro is.
+// HostedProxyProRequiredMessage is what a person's client is told: the create's
+// refusal, and the proxy's api listener's, which our extension and apps call. It
+// names both ways on: Pro, and the Embed plan for many proxies. The published
+// browser extensions show it as it is, to people who never read "hosted proxy"
+// there, so it names the extension and where Pro is.
 const HostedProxyProRequiredMessage = "Hosted proxies, including the browser extension, are part of Pro. Get Pro at ur.io. Running many proxies? Ask about the Embed plan: ur.io/embed"
 
-// HostedProxyAgentMessage is what an agent that buys by x402 is told in place
-// of HostedProxyProRequiredMessage, while x402 sells the Team month: agents buy
-// Teams, not Pro (owner 2026-12-18), and a Team month has Pro's hosted proxies
-// (GrantTeamX402MonthInTx).
-const HostedProxyAgentMessage = "Hosted proxies are part of Team and Pro. An agent buys a Team month by x402; a person gets Pro at ur.io. Running many proxies? Ask about the Embed plan: ur.io/embed"
+// HostedProxyAgentMessage is what an agent is told in its place: agents buy
+// Teams, not Pro (owner 2026-12-18), so it names no plan to buy. Where x402
+// sells the Team month, which has Pro's hosted proxies (GrantTeamX402MonthInTx),
+// the answer adds it (controller AnswerAgentRefusal, mcp proRequiredAnswer). A
+// refused CONNECT says it too: a program reads that one, a person's or an
+// agent's, and the proxy reads nothing to tell them apart.
+const HostedProxyAgentMessage = "Hosted proxies need a plan that this network doesn't have. A person can add a plan at " + agentPlanUrl + ". For many proxies, ask about the Embed plan at " + agentPlanUrl + "/embed."
 
 // CommunityHostedProxyGrace is how long after the launch a network that
 // existed by then keeps its hosted proxy without Pro.
@@ -269,7 +270,14 @@ func hostedProxyProRequiredRefusal() *AuthNetworkClientError {
 		UpgradeRequired: true,
 		Reason:          ReasonProxyProRequired,
 		Message:         HostedProxyProRequiredMessage,
+		agentMessage:    HostedProxyAgentMessage,
 	}
+}
+
+// Testing_HostedProxyProRequiredRefusal is the refusal as auth-client answers it,
+// with its text for an agent.
+func Testing_HostedProxyProRequiredRefusal() *AuthNetworkClientError {
+	return hostedProxyProRequiredRefusal()
 }
 
 // A time read from a row that may be missing: zero when it is.

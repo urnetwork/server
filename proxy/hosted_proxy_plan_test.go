@@ -203,7 +203,8 @@ func TestHttpConnectRefusesAProxyThatNeedsPro(t *testing.T) {
 		t.Fatal(err)
 	}
 	connect.AssertEqual(t, response.StatusCode, http.StatusForbidden)
-	if !strings.Contains(string(body), model.HostedProxyProRequiredMessage) {
+	// an agent's program may be the one that reads it: it offers no Pro
+	if !strings.Contains(string(body), model.HostedProxyAgentMessage) || strings.Contains(string(body), "Get Pro") {
 		t.Fatalf("the refusal's body is %q", body)
 	}
 	connect.AssertEqual(t, builds.Load(), int32(0))

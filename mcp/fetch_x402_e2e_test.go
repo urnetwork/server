@@ -357,8 +357,8 @@ func fetchX402TestConfig(t testing.TB, facilitatorUrl string) *controller.X402Co
 	c.Facilitator.Url = facilitatorUrl
 	c.Facilitator.ApiKeyId = "00000000-0000-4000-8000-0000000000e1"
 	c.Facilitator.ApiKeySecret = base64.StdEncoding.EncodeToString(cdpKey)
-	// the Pro month on sale, as x402.yml's skus says it today, which fetch
-	// never offers an agent; the data packs are pro.yml's (the test's prices);
+	// the Pro month, as x402.yml's skus lists it today, which no agent is
+	// offered; the data packs are pro.yml's (the test's prices);
 	// the sku config's type is the controller's own, so it is decoded as the
 	// vault loader decodes it
 	if err := json.Unmarshal([]byte(`{"pro_1month":{}}`), &c.Skus); err != nil {
@@ -509,6 +509,7 @@ func TestFetchX402PaymentRequiredPayRetrySucceeds(t *testing.T) {
 		connect.AssertEqual(t, unmarshalStructured(t, capped, cappedOut), nil)
 		connect.AssertEqual(t, cappedOut.NextStep, MsgFetchProxyLimitNextStep)
 		connect.AssertEqual(t, strings.Contains(errorText(capped), "pro_1month"), false)
+		connect.AssertEqual(t, strings.Contains(errorText(capped), "UR Pro"), false)
 		verifies, settles, _, _ := facilitator.counts()
 		connect.AssertEqual(t, verifies, 0)
 		connect.AssertEqual(t, settles, 0)

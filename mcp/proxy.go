@@ -77,21 +77,22 @@ type upgradeRequired struct {
 	terms  *controller.X402Terms
 }
 
-// The answer to an auth-client refusal that an upgrade lifts: at the plan's
-// proxy cap the Team month by x402 once it is sold, and until then no plan's
-// terms at all (owner 2026-12-18: "Team month, once it ships"). A network whose
+// The answer to an auth-client refusal that an upgrade lifts. The caller is an
+// agent, whoever signed it in: its text offers no UR Pro. At the plan's proxy
+// cap it is quoted the Team month by x402 once that is sold, and until then no
+// plan's terms at all (owner 2026-12-18: "Team month, once it ships"). A network whose
 // hosted proxies need Pro is never quoted here: fetch takes no payment from it
 // (hostedProxyUpgradeRequired).
 func newUpgradeRequired(refusal *model.AuthNetworkClientError) *upgradeRequired {
 	upgrade := &upgradeRequired{
-		message: refusal.Message,
+		message: refusal.AgentMessage(),
 		reason:  refusal.Reason,
 	}
 	if refusal.Reason == model.ReasonProxyProRequired {
 		return upgrade
 	}
 	if skuId := controller.X402FetchProxyCapSkuId(); controller.X402Enabled() && skuId != "" {
-		terms, err := controller.X402TermsFor(fetchX402Resource, skuId, refusal.Message)
+		terms, err := controller.X402TermsFor(fetchX402Resource, skuId, refusal.AgentMessage())
 		if err == nil {
 			upgrade.terms = terms
 		}
@@ -111,28 +112,38 @@ func hostedProxyUpgradeRequired(clientSession *session.ClientSession) *upgradeRe
 	return newUpgradeRequired(refusal)
 }
 
-// What the caller of a network whose hosted proxies need Pro is told, and what
-// it does next. While x402 sells the Team month both name it first: a caller of
-// these tools is an agent. Neither fetch nor proxy_create takes a payment for
-// it, so the agent is sent to the purchase route. A listing-safe client is told
-// of no payment (listing_safe.go).
-func proRequiredAnswer(listingSafe bool) (message string, nextStep string) {
-	if !listingSafe && controller.X402Enabled() && controller.X402FetchProxyCapSkuId() != "" {
-		return model.HostedProxyAgentMessage, MsgTeamRequiredNextStep
-	}
-	return model.HostedProxyProRequiredMessage, MsgProRequiredNextStep
+// Whether this caller is told to buy the Team month: x402 sells it, and the
+// client may be told of a payment (listing_safe.go).
+func teamMonthOffered(listingSafe bool) bool {
+	return !listingSafe && controller.X402Enabled() && controller.X402FetchProxyCapSkuId() != ""
 }
 
-// What the answer to a new proxy says when the proxy stops at a known time, "" for
-// one that does not. No payment is named, so a listing-safe client is told the
-// same.
-func hostedProxyEndStep(plan *model.HostedProxiesPlan) string {
+// What the caller of a network whose plan has no hosted proxies is told, and
+// what it does next: buy the Team month where x402 sells it, else ask a person
+// to add a plan. A caller of these tools is an agent, so Pro is not named.
+// Neither fetch nor proxy_create takes a payment for the Team month, so the
+// agent is sent to the purchase route.
+func proRequiredAnswer(listingSafe bool) (message string, nextStep string) {
+	if teamMonthOffered(listingSafe) {
+		return model.HostedProxyAgentMessage, MsgTeamRequiredNextStep
+	}
+	return model.HostedProxyAgentMessage, MsgPlanRequiredNextStep
+}
+
+// What the answer to a new proxy says when the proxy stops at a known time, ""
+// for one that does not: the time, and how the network keeps it.
+func hostedProxyEndStep(plan *model.HostedProxiesPlan, listingSafe bool) string {
 	if plan == nil {
 		return ""
 	}
+	keep := "a person can add a plan at https://ur.io."
+	if teamMonthOffered(listingSafe) {
+		keep = "buy a Team month by x402 (POST /x402/purchase, sku_id " + model.TeamX402SkuMonth + "), or " + keep
+	}
 	return fmt.Sprintf(
-		"Without a Team or Pro plan (https://ur.io) this proxy works until %s. Running many proxies? Ask about the Embed plan: ur.io/embed.",
+		"The network's plan has no hosted proxies from %s, when this proxy stops. To keep it, %s For many proxies, ask about the Embed plan at https://ur.io/embed.",
 		plan.HostedProxiesEndTime.UTC().Format("2006-01-02 15:04 UTC"),
+		keep,
 	)
 }
 
@@ -284,7 +295,7 @@ func createProxy(
 		if authClientResult.Error.UpgradeRequired {
 			return nil, newUpgradeRequired(authClientResult.Error), nil
 		}
-		return nil, nil, errors.New(authClientResult.Error.Message)
+		return nil, nil, errors.New(authClientResult.Error.AgentMessage())
 	}
 
 	if authClientResult.ProxyConfigResult == nil {

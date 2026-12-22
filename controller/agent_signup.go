@@ -123,11 +123,11 @@ func prepareAgentPaidSignup(networkCreate *model.NetworkCreateArgs, clientSessio
 	agentPayment := networkCreate.AgentPayment
 	sku := X402SkuById(agentPayment.SkuId)
 	if sku == nil {
+		if agentPayment.SkuId == X402SkuProMonth {
+			// owner 2026-12-18: "agents don't buy UR pro. They buy teams with x402"
+			return nil, errors.New("400 " + x402NotSoldMessage())
+		}
 		return nil, fmt.Errorf("400 Unknown x402 sku: %s.", agentPayment.SkuId)
-	}
-	// owner 2026-12-18: "agents don't buy UR pro. They buy teams with x402"
-	if sku.Pro || sku.Kind == X402SkuKindPro {
-		return nil, errors.New("400 Agents buy a Team month, data packs or compute credit over x402, not UR Pro.")
 	}
 	if sku.Kind == X402SkuKindTeamSeat {
 		return nil, errors.New("400 A further seat needs a Team month: buy team_1month at sign-up.")

@@ -16,7 +16,8 @@ import (
 //
 // So the refusal is never proxy_gone (proxy_gone.go), which tells a client that
 // its proxy is over. The api listener's routes answer 403 with the body
-// {"code":"proxy_pro_required","error":...}, and a CONNECT 403 with the text.
+// {"code":"proxy_pro_required","error":...}, and a CONNECT 403 with a text that
+// offers nobody Pro: the program that reads it may be an agent's.
 
 // The refusal of a proxy that needs Pro. It is a caller that is not authorized
 // too, so each path answers and counts it as it does any plan refusal.
@@ -25,7 +26,7 @@ type hostedProxyProRequiredError struct {
 }
 
 var errHostedProxyProRequired error = &hostedProxyProRequiredError{
-	message: model.HostedProxyProRequiredMessage,
+	message: model.HostedProxyAgentMessage,
 }
 
 func (self *hostedProxyProRequiredError) Error() string {
@@ -56,8 +57,8 @@ func (self *ProxyDeviceManager) openProxyDeviceInPlan(caller proxyDeviceCaller, 
 	return self.openProxyDeviceFor(caller, proxyId)
 }
 
-// Writes the refusal on the api listener. Call it before any upgrade or body
-// write.
+// Writes the refusal on the api listener, for our extension and apps. Call it
+// before any upgrade or body write.
 func writeHostedProxyProRequired(w http.ResponseWriter) {
 	writeProxyApiRefusal(w, http.StatusForbidden, model.ReasonProxyProRequired, model.HostedProxyProRequiredMessage)
 }

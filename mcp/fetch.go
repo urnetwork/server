@@ -84,14 +84,14 @@ const (
 	MsgFetchUpgradeRequired = "The network is at its plan's concurrent client limit and cannot open another egress proxy."
 
 	// at the plan's proxy cap with no plan sold by x402 (owner 2026-12-18)
-	MsgFetchProxyLimitNextStep = "The network's plan is at its hosted proxy limit. Release a proxy (or pass back a signed_proxy_id to reuse one), or a person on the account upgrades the plan; then call again."
+	MsgFetchProxyLimitNextStep = "The network's plan is at its hosted proxy limit. Release a proxy (or pass back a signed_proxy_id to reuse one), or a person on the account adds a plan at https://ur.io; then call again."
 
 	// a network whose plan has no hosted proxies, for fetch and proxy_create
 	// (proRequiredAnswer)
-	MsgProRequiredNextStep = "A person on the account gets Pro at https://ur.io, then call again."
+	MsgPlanRequiredNextStep = "A person on the account adds a plan at https://ur.io, then call again."
 	// the same where x402 sells the Team month: agents buy Teams, not Pro
 	// (owner 2026-12-18)
-	MsgTeamRequiredNextStep = "Buy a Team month by x402 at POST /x402/purchase, sku_id " + model.TeamX402SkuMonth + ", then call again. Or a person on the account gets Pro at https://ur.io."
+	MsgTeamRequiredNextStep = "Buy a Team month by x402 at POST /x402/purchase, sku_id " + model.TeamX402SkuMonth + ", then call again. Or a person on the account adds a plan at https://ur.io."
 
 	MsgFetchOutOfData         = "The network is out of data, so the page cannot be loaded."
 	MsgFetchOutOfDataNextStep = "A person on the account adds data for the network at https://ur.io, then call again."
@@ -614,7 +614,7 @@ func fetchToolImpl(
 
 	out.DurationMs = time.Since(startTime).Milliseconds()
 	out.NextStep = fetchNextStep(out)
-	if endStep := hostedProxyEndStep(proxy.plan); endStep != "" {
+	if endStep := hostedProxyEndStep(proxy.plan, listingSafe); endStep != "" {
 		out.NextStep += " " + endStep
 	}
 

@@ -141,9 +141,11 @@ const gammaApiSpecUrl = "https://ur.io/openapi.yml"
 // GammaServices answers GET /pay/gamma/services.json.
 func GammaServices(clientSession *session.ClientSession) (*GammaServicesDocument, error) {
 	document := &GammaServicesDocument{
-		Version:     1,
-		Name:        "URnetwork",
-		Description: "A decentralized VPN and proxy network. UR Pro plans and data, paid from an SN25 gamma deposit or over x402, entirely by API.",
+		Version: 1,
+		Name:    "URnetwork",
+		// read by agents, which buy over x402 and never UR Pro (owner
+		// 2026-12-18)
+		Description: "A decentralized VPN and proxy network. A person pays for a plan or data from an SN25 gamma deposit; an agent buys what the x402 catalog lists. Both work entirely by API.",
 		Publishers:  []*GammaServicesPublisher{},
 		Services: []*GammaServicesService{
 			{Type: "openapi", Endpoint: gammaApiEndpoint, Spec: gammaApiSpecUrl},

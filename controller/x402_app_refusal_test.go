@@ -187,13 +187,16 @@ func TestWriteX402UpgradeRequiredAnswersCallersThatDidNotAskWithTheJsonRefusal(t
 	}
 }
 
-// An agent that asks is quoted the terms for a Pro month, with the refusal's
-// message as the start of the terms' error (followed by the price, see
-// TestX402TermsSayHowToAllowThePrice). A refusal no upgrade lifts is quoted to
-// no one, and neither is a refusal while x402 is off.
+// An agent that asks is quoted the terms for a Team month once x402 sells it,
+// with the refusal's agent message as the start of the terms' error (followed
+// by the price, see TestX402TermsSayHowToAllowThePrice). A refusal no upgrade
+// lifts is quoted to no one, and neither is a refusal while x402 is off. What
+// an agent is told where no Team month is sold is
+// TestAgentIsNeverQuotedAProMonth's.
 func TestWriteX402UpgradeRequiredQuotesAnAgentThatAsks(t *testing.T) {
 	t.Setenv("WARP_DOMAIN", "x402.example")
 	x402ErrorTextConfig(t, "https://facilitator.x402.example")
+	x402SellTeamMonth(t)
 	asks := map[string]string{"Content-Type": "application/json", x402QuoteRequestHeader: "1"}
 
 	refusal := x402FreeProxyCapRefusal()
@@ -207,8 +210,10 @@ func TestWriteX402UpgradeRequiredQuotesAnAgentThatAsks(t *testing.T) {
 		t.Fatalf("the agent's 402 body is not payment terms: %v", err)
 	}
 	connect.AssertEqual(t, paymentRequired.X402Version, X402VersionV1)
-	connect.AssertEqual(t, strings.HasPrefix(paymentRequired.Error, refusal.Error.Message), true)
+	connect.AssertEqual(t, strings.HasPrefix(paymentRequired.Error, refusal.Error.AgentMessage()), true)
 	connect.AssertEqual(t, len(paymentRequired.Accepts), 1)
+	// the Team month's $10
+	connect.AssertEqual(t, paymentRequired.Accepts[0].MaxAmountRequired, "10000000")
 
 	noUpgrade := &model.AuthNetworkClientResult{
 		Error: &model.AuthNetworkClientError{

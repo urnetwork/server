@@ -322,6 +322,8 @@ type AuthNetworkClientError struct {
 	// network may create again (the start of the next minute)
 	RetryAfterSeconds int    `json:"retry_after_seconds,omitempty"`
 	Message           string `json:"message"`
+	// Message for an agent, set where Message offers UR Pro (AgentMessage)
+	agentMessage string
 }
 
 type ProxyConfigResult struct {
