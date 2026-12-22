@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -45,6 +46,8 @@ type userWeb2World struct {
 	*userWeb1World
 	// Dana's desktop app, over her laptop's daemon
 	desktop *sdk.Sidecar
+	// the desktop app's own sign-in, which it keeps over a restart
+	desktopApi *sdk.Api
 	// what a site's switch opens it to: any account on hosted, Dana's own on her store
 	audience string
 	// the accounts' one name on hosted, "" on a store
@@ -68,24 +71,33 @@ func runUserWeb2(t *testing.T, pro bool, journey func(ctx context.Context, t tes
 	})
 }
 
-// Opens the desktop app over the laptop's daemon, with Dana signed in to her account in it.
+// Opens the desktop app over the laptop's daemon, with Dana signed in to her account in it, as the same app each time:
+// one that only dials the daemon is nobody's, and ends no visitor's charge.
 func (self *userWeb2World) openDesktop(ctx context.Context, t testing.TB) {
 	t.Helper()
-	settings := sdk.DefaultSidecarSettings()
-	settings.Instance = "s5"
-	desktop, err := sdk.NewSidecarRemote(nil, settings)
-	if err != nil {
-		t.Fatal(err)
+	if self.desktopApi == nil {
+		// the installed app looks for the daemon of the default instance
+		link := filepath.Join(self.Laptop.profile.dir, "ur", sdk.DefaultSidecarSettings().Instance+".sock")
+		if err := os.Symlink("s5.sock", link); err != nil {
+			t.Fatal(err)
+		}
+		api := self.signedIn(t, self.owner(ctx, t))
+		client, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "Dana's laptop", DeviceSpec: "synthetic laptop"})
+		if err != nil || client == nil || client.Error != nil || client.ByClientJwt == "" {
+			t.Fatalf("sign Dana's desktop app in: %+v, %v", client, err)
+		}
+		api.SetByJwt(client.ByClientJwt)
+		self.desktopApi = api
+	}
+	desktop := self.desktopApi.OpenDesktopSidecar(nil)
+	if desktop == nil {
+		t.Fatalf("Dana's desktop app does not open the laptop's daemon\n%s", self.Laptop.recentLogs())
 	}
 	userVariantCleanup(t, desktop.Close)
-	if err := s5Wait(ctx, func() error {
-		if id := desktop.GetSidecarId(); id != nil && id.String() == self.Laptop.Binding.SidecarId.String() {
-			return nil
-		}
-		return errors.New("the desktop app has not found the laptop's daemon")
-	}); err != nil {
-		t.Fatal(err)
+	if id := desktop.GetSidecarId(); id == nil || id.String() != self.Laptop.Binding.SidecarId.String() {
+		t.Fatalf("Dana's desktop app opened %v, not the laptop", id)
 	}
+	// what it asks of ur.io itself goes by her account's own session
 	desktop.ConnectedApps().SetApi(self.signedIn(t, self.owner(ctx, t)))
 	self.desktop = desktop
 }
