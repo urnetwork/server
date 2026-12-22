@@ -481,6 +481,10 @@ func (self *userImportRoom) serve(ctx context.Context, binding *sidecar.EnclaveS
 		return nil, fmt.Errorf("start the room's Harness: %w", err)
 	}
 	closes = append(closes, service.Close)
+	// as the shipped daemon does, so its Harness reads its sponsor's mail (cli/cmd_enclave_daemon.go)
+	if _, err := core.StartMail(); err != nil {
+		return nil, fmt.Errorf("start the room's mail: %w", err)
+	}
 	if err := gateway.Start(); err != nil {
 		return nil, fmt.Errorf("start the room's gateway: %w", err)
 	}
