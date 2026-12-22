@@ -25,6 +25,10 @@ SEED_LIMIT = 2 ** 64
 NOT_QUALIFIED = "stack variant has not qualified for the schedule"
 # The walls sidecar-e2e.sh puts around one shard.
 WALL_MINUTES = {"smoke": 60, "nightly": 90, "full": 240}
+# The suite's own tests run in groups, so that one that hangs costs no other group its result, each test within the time
+# INTEGRATION.md 10.3 gives one.
+SUITE_GROUP_TESTS = 6
+SUITE_TEST_MINUTES = 10
 # Names the manifest of the binaries that answer for `go test` where the worker has no Go toolchain.
 PREBUILT_MANIFEST_ENV = "SIDECAR_E2E_PREBUILT"
 
@@ -204,7 +208,7 @@ def verify_events(log, package, required, qualification=None):
         counts[name] = Counter()
     problems = []
     qualifications = []
-    last_words, errors = defaultdict(lambda: deque(maxlen=3)), {}
+    last_words, errors, details = defaultdict(lambda: deque(maxlen=3)), {}, defaultdict(lambda: deque(maxlen=2))
     with log.open(encoding="utf-8") as stream:
         for line_number, line in enumerate(stream, 1):
             try:
@@ -223,6 +227,9 @@ def verify_events(log, package, required, qualification=None):
                     # Go marks an error as one, but a test inside TestEnv.Run logs its errors like any other line.
                     if event.get("OutputType") == "error" or words[1].startswith("panic: "):
                         errors.setdefault(event.get("Test"), words[1])
+                    # A case that runs itself again in a process of its own reports that one's output inside its error.
+                    elif event.get("OutputType") == "error-continue":
+                        details[event.get("Test")].append(words[1])
             if action == "output" and qualification is not None:
                 output = event.get("Output", "")
                 marker = (re.fullmatch(r"\s*(?:[^\s:]+\.go:\d+:\s+)?SIDECAR_E2E_QUALIFICATION(?:[ \t]+(.*))?\s*", output)
@@ -270,8 +277,8 @@ def verify_events(log, package, required, qualification=None):
                 problems.append(f"{label} {action} out of order at line {line_number}")
             counts[name][action] += 1
             if action in {"fail", "skip"} and name in last_words:
-                problems.append(f"{name} {'failed' if action == 'fail' else 'skipped'}: "
-                                f"{errors.get(name) or ' | '.join(last_words[name])}")
+                said = [errors[name], *details[name]] if name in errors else last_words[name]
+                problems.append(f"{name} {'failed' if action == 'fail' else 'skipped'}: {' | '.join(said)}")
 
     expected_parent = set(required)
     for name, outcomes in counts.items():
@@ -294,21 +301,23 @@ def package_phase(go, module, package, tests, tags, minutes, log_prefix):
             "log_prefix": log_prefix, "command": args}
 
 
-def package_plan(mode, go, module, selection, seed):
+def package_plan(go, module, selection, seed):
     plan = []
     for (package, hooked), tests in selection.items():
         tags = "sidecar_pending"
-        minutes = 10
         prefix = package.replace("/", ".")
+        groups = [(prefix, 10, tests)]
         if package == "sidecare2e":
             tags += ",sidecar_e2e,sidecar_localstack"
-            minutes = 30 if mode == "nightly" else 120
-        if hooked:
-            tags = ",".join((*USER_BUILD_TAGS, NATIVE_BUILD_TAG))
-            prefix += ".testhooks"
-        phase = package_phase(go, module, package, tests, tags, minutes, prefix)
-        phase["environment"] = {"SIDECAR_E2E_SEED": str(seed)}
-        plan.append(phase)
+            if hooked:
+                tags = ",".join((*USER_BUILD_TAGS, NATIVE_BUILD_TAG))
+                prefix += ".testhooks"
+            chunks = [tests[start:start + SUITE_GROUP_TESTS] for start in range(0, len(tests), SUITE_GROUP_TESTS)]
+            groups = [(f"{prefix}.{number}", SUITE_TEST_MINUTES * len(chunk), chunk) for number, chunk in enumerate(chunks, 1)]
+        for log_prefix, minutes, group in groups:
+            phase = package_phase(go, module, package, group, tags, minutes, log_prefix)
+            phase["environment"] = {"SIDECAR_E2E_SEED": str(seed)}
+            plan.append(phase)
     return plan
 
 
@@ -325,7 +334,7 @@ def user_plan(options, go, module, users, qualified, base_seed):
             planned = planned_test(users, name)
             further.setdefault(name, planned._replace(name=name, smoke="-", stack=[], live="-")).stack.append(variant)
     for test in sorted([*users.values(), *further.values()], key=lambda test: test.priority):
-        if options.test and options.test not in (test.case, test.name):
+        if options.test and not {test.case, test.name} & set(options.test):
             continue
         variants = test.stack
         if leg == "live":
@@ -357,9 +366,16 @@ def user_plan(options, go, module, users, qualified, base_seed):
 
 def campaign_plan(options, go, module, users, selection, qualified, seed):
     plan = []
-    if not (options.leg or options.test or options.variant):
-        plan = package_plan(options.mode, go, module, selection, seed)
-    return plan + user_plan(options, go, module, users, qualified, seed)
+    if not (options.leg or options.variant):
+        if options.test:
+            named = {row: [test for test in tests if test in options.test] for row, tests in selection.items()}
+            selection = {row: tests for row, tests in named.items() if tests}
+        plan = package_plan(go, module, selection, seed)
+    plan += user_plan(options, go, module, users, qualified, seed)
+    planned = {name for phase in plan for name in (phase.get("case"), *phase["required"])}
+    if missing := [name for name in options.test or [] if name not in planned]:
+        raise ValueError(f"no phase of this selection is named {', '.join(missing)}")
+    return plan
 
 
 def phase_minutes(phase):
@@ -428,7 +444,8 @@ def add_plan_arguments(parser):
     parser.add_argument("mode", choices=tuple(WALL_MINUTES))
     parser.add_argument("run_dir", type=Path, metavar="log-directory")
     parser.add_argument("--leg", choices=("stack", "live"), help="select planned user cases by leg")
-    parser.add_argument("--test", help="a user case ID or its exact Go test name")
+    parser.add_argument("--test", action="append",
+                        help="a user case ID, or the exact Go test name of a case or of a package row; repeat it to name more")
     parser.add_argument("--variant", help="one variant of the selected user leg")
     parser.add_argument("--seed", type=seed_value, help="base seed shared by the shards of a run")
 

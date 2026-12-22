@@ -88,7 +88,15 @@ func (self *userPayBot) ask(ctx context.Context, agent sidecar.HarnessAgent, pro
 	); err != nil {
 		self.t.Fatal(err)
 	}
-	userBot4Prompt(ctx, self.t, agent, prompt)
+	events, unsubscribe := userPay4Events(ctx, agent)
+	defer unsubscribe()
+	if err := agent.Prompt(ctx, prompt, nil); err != nil {
+		self.t.Fatalf("ask %s: %v", agent.Name(), err)
+	}
+	if said, stop, message := awaitUserPay4End(self.t, ctx, events); stop != sidecar.HarnessStopEnded || said != answer {
+		self.t.Fatalf("the Bot ended with %s and %q: %s", stop, said, message)
+	}
+	userBot4Idle(ctx, self.t, agent)
 	return self.toolResult(before, callId)
 }
 

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -199,16 +200,17 @@ func (self *userTierCalendar) advanceTo(at time.Time) {
 func (self *userTierSheets) open(ctx context.Context, name string, deviceNames ...string) *userTierPerson {
 	t := self.t
 	t.Helper()
-	clocks := []*userTierCalendar{}
+	// by the device's own name: the devices enroll at once, in no order
+	clocks := map[string]*userTierCalendar{}
+	clocksLock := sync.Mutex{}
 	network := self.addNetwork(ctx, name, len(deviceNames), func(name string, settings *sidecar.SidecarSettings) {
 		self.configureStripeBuyer(name, settings)
 		self.broker.configureDirectDevice(name, settings)
 		clock := &userTierCalendar{}
-		if settings.Compute == nil {
-			settings.Compute = sidecar.DefaultComputeClientSettings()
-		}
 		settings.Compute.SetClockForTest(clock)
-		clocks = append(clocks, clock)
+		clocksLock.Lock()
+		defer clocksLock.Unlock()
+		clocks[name] = clock
 	})
 	if len(clocks) != len(deviceNames) {
 		t.Fatalf("%d calendars for %d devices", len(clocks), len(deviceNames))
@@ -242,7 +244,7 @@ func (self *userTierSheets) open(ctx context.Context, name string, deviceNames .
 			t.Fatal(err)
 		}
 		opened := &userTierDevice{
-			world: self, person: person, name: deviceNames[index], device: device, core: core, caller: caller, clock: clocks[index], needed: make(chan string, 64),
+			world: self, person: person, name: deviceNames[index], device: device, core: core, caller: caller, clock: clocks[device.Name], needed: make(chan string, 64),
 		}
 		opened.app = openUserTierDeviceApp(ctx, t, core)
 		t.Cleanup(core.AddEventCallback(func(event sidecar.SidecarEvent) {

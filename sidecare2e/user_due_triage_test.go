@@ -286,9 +286,7 @@ func TestE2eUserDue15(t *testing.T) {
 			t.Fatalf("her move did not reach the agent:\n%s", dueTail(role.stack.heard(t, refit)))
 		}
 		// the whole day, and her eight steps in it
-		if meter = dueMeter(t, role.stack.heard(t, refit)); !strings.Contains(meter, "0 of 1440 min · first pass 0 of 8") {
-			t.Fatalf("after her move the agent's clock reads %q", meter)
-		}
+		desk.wantCount(t, role.stack.heard(t, refit), card.Clock.Requested, 1440, " · first pass 0 of 8")
 		stored := role.turn(t, "", due15Write(t, "store"), dueCall(t, "stored", "work_plan", second.with(map[string]string{"route": "done", "store": "done"})))
 		refit.stall.Release()
 		role.request(ctx, t, stored)

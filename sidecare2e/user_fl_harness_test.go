@@ -776,11 +776,16 @@ func bindUserFlRecord(t testing.TB, ctx context.Context, device *userFlDevice) *
 			_, err = running.AddComponent(sidecar.NewRecordComponent(record))
 		}
 	}
-	if err == nil {
-		err = record.PrepareDirectWrites(ctx)
-	}
 	if err != nil {
 		t.Fatalf("run %s's record: %v", device.Name, err)
 	}
+	// Beside the member's vault a device writes the network's own logs, whose keys reach a new device on their own time.
+	awaitUserHelp(t, ctx, device.Name+"'s keys to the logs it writes", func() bool {
+		err := record.PrepareDirectWrites(ctx)
+		if err != nil && !errors.Is(err, sidecar.ErrGkmUnavailable) && !errors.Is(err, sidecar.ErrGkmKeyMissing) {
+			t.Fatalf("prepare %s's record: %v", device.Name, err)
+		}
+		return err == nil
+	})
 	return record
 }

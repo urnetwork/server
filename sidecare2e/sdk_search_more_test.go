@@ -52,8 +52,12 @@ func TestE2eSdkSearchMoreThroughDesignatedMember(t *testing.T) {
 				http.NotFound(w, r)
 				return
 			}
-			req := r.Clone(r.Context())
-			req.RequestURI = ""
+			req, err := caseIngressRequest(w, r)
+			if err != nil {
+				t.Errorf("answer while the request is read: %v", err)
+				http.Error(w, "fixture API request failed", http.StatusInternalServerError)
+				return
+			}
 			req.URL.Scheme, req.URL.Host = "https", r.Host
 			reply, err := api.RoundTrip(req)
 			if err != nil {

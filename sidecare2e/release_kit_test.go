@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -53,7 +54,7 @@ func newReleaseKit(t *testing.T, host int) *releaseKit {
 		t.Fatal(err)
 	}
 	kit := &releaseKit{Address: fmt.Sprintf("127.0.0.%d", host), Ur: ur, Seed: t.Name(), artifacts: map[string][]byte{}}
-	if kit.Site, err = computetest.NewFakeReleaseSite(&computetest.FakeFileSiteArgs{Seed: kit.Seed}); err != nil {
+	if kit.Site, err = computetest.NewFakeReleaseSite(&computetest.FakeFileSiteArgs{Seed: kit.Seed, Clock: sidecar.RealClock{}}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

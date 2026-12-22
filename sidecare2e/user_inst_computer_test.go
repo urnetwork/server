@@ -10,9 +10,11 @@
 package sidecare2e
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path"
 	"path/filepath"
@@ -61,16 +63,33 @@ type userOffComputer struct {
 	Harness *computetest.FakeHome
 	Env     []string
 	Binding *sidecar.SidecarIdentityBinding
+	// The instance of ur its commands and its socket are, or empty for the default one.
+	Instance string
+	// The desktop's key store, of a computer that has one (StandKeyStore).
+	Keys *computer.KeyStore
 	// The person's own files of their harnesses before ur was in them, by path.
 	Own map[string]string
 }
 
-// The state folder of the default instance, on a Linux computer or one laid out as a Mac.
+// The instance's name.
+func (self *userOffComputer) instance() string {
+	return cmp.Or(self.Instance, "default")
+}
+
+// A command of ur's for the instance.
+func (self *userOffComputer) urCommand(args ...string) []string {
+	if self.Instance == "" {
+		return append([]string{"ur"}, args...)
+	}
+	return append([]string{"ur", "--instance=" + self.Instance}, args...)
+}
+
+// The instance's state folder, on a Linux computer or one laid out as a Mac.
 func (self *userOffComputer) State() string {
 	if self.Exists("/Users") {
-		return self.Home() + "/Library/Application Support/ur/default"
+		return self.Home() + "/Library/Application Support/ur/" + self.instance()
 	}
-	return self.Home() + "/.local/state/ur/default"
+	return self.Home() + "/.local/state/ur/" + self.instance()
 }
 
 // A computer with the harnesses' own files in the home and ur installed from the promoted release.
@@ -117,6 +136,57 @@ func (self *userOffWorld) LayOut(t testing.TB, name string, method computetest.F
 	on.Env = on.Environ(append(on.Harness.Environ(), "HTTPS_PROXY="+self.Ingress.proxyFor(t, name), "NO_PROXY="+strings.Join(self.kit.Site.Hosts(), ","),
 		connect.ExtraRootCAFileEnv+"=/etc/ssl/certs/ca-certificates.crt")...)
 	return on
+}
+
+// What ur's items in a desktop's key store are found by (cli/keychain_linux.go), and another program's.
+var (
+	userOffKeys      = map[string]string{"application": "network.ur.cli"}
+	userOffOtherKeys = map[string]string{"application": "mail.example", "account": "sam"}
+)
+
+// Gives the computer a desktop's session bus with a key store on it, which holds a secret of another program's. A
+// daemon started afterwards keeps its unlock key there.
+func (self *userOffComputer) StandKeyStore(t testing.TB) {
+	t.Helper()
+	const session = "XDG_RUNTIME_DIR="
+	at := slices.IndexFunc(self.Env, func(pair string) bool { return strings.HasPrefix(pair, session) })
+	if at < 0 {
+		t.Fatalf("%s: no session folder in %q", self.Name, self.Env)
+	}
+	folder := strings.TrimPrefix(self.Env[at], session)
+	// through a link, since a socket's address is short and the computer's folder on this machine is not
+	links, err := os.MkdirTemp("/tmp", "bus-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(links) })
+	if err := os.Symlink(self.Host(folder), links+"/session"); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", links+"/session/bus")
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.Keys = computer.ServeKeyStore(listener)
+	t.Cleanup(func() {
+		self.Keys.Close()
+		if err := self.Keys.Err(); err != nil {
+			t.Errorf("%s's key store: %v", self.Name, err)
+		}
+	})
+	self.Keys.Put(&computer.KeyStoreItem{Label: "mail", Attributes: userOffOtherKeys, Secret: []byte("synthetic secret of another program's")})
+	self.Env = append(self.Env, "DBUS_SESSION_BUS_ADDRESS=unix:path="+folder+"/bus")
+}
+
+// Holds how many items of ur's the key store has, and that the other program's is still there.
+func (self *userOffComputer) RequireKeys(t testing.TB, count int) {
+	t.Helper()
+	if held := self.Keys.Items(userOffKeys); len(held) != count {
+		t.Errorf("%s: the key store holds %d items of ur's, want %d", self.Name, len(held), count)
+	}
+	if held := self.Keys.Items(userOffOtherKeys); len(held) != 1 {
+		t.Errorf("%s: the key store holds %d items of another program's, want its 1", self.Name, len(held))
+	}
 }
 
 // Runs a command of the person's that needs no answer, and holds how it ended.
@@ -203,7 +273,7 @@ func (self *userOffComputer) dial(ctx context.Context) (*sidecar.DaemonClient, e
 	if self.Exists("/Users") {
 		folder = "/tmp/ur"
 	}
-	return sidecar.DialDaemon(ctx, self.Host(folder+"/default.sock"), &sidecar.DaemonHello{
+	return sidecar.DialDaemon(ctx, self.Host(folder+"/"+self.instance()+".sock"), &sidecar.DaemonHello{
 		UrLocal: 1, Version: computetest.FakeReleaseBinaryVersion(self.World.release.Version), Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: self.Home(),
 	})
 }
@@ -260,7 +330,7 @@ var userOffLoginPrompt = regexp.MustCompile(`open:\n\n  (\S+)\n\nand enter the c
 // with the person's yes in their browser.
 func (self *userOffComputer) SignIn(ctx context.Context, t testing.TB) {
 	t.Helper()
-	self.Do(ctx, t, 0, "ur", "install-daemon")
+	self.Do(ctx, t, 0, self.urCommand("install-daemon")...)
 	if err := s5Wait(ctx, func() error {
 		client, err := self.dial(ctx)
 		if err == nil {
@@ -270,8 +340,20 @@ func (self *userOffComputer) SignIn(ctx context.Context, t testing.TB) {
 	}); err != nil {
 		t.Fatalf("the %s's daemon did not start from its unit: %v", self.Name, err)
 	}
-	self.At(ctx, t, 0, []string{"ur", "unlock"}, userOffAnswer{"pass: ", self.World.Settings.Pass})
-	terminal := self.Open(ctx, t, "ur", "login", "--device")
+	self.Unlock(ctx, t)
+	self.login(ctx, t, self.Open(ctx, t, self.urCommand("login", "--device")...))
+	self.Binding = awaitUserStartSelectionBinding(ctx, t, self.networks, self.World.Network.NetworkId, self.Name)
+}
+
+// Opens the instance's keychain with the person's pass.
+func (self *userOffComputer) Unlock(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.At(ctx, t, 0, self.urCommand("unlock"), userOffAnswer{"pass: ", self.World.Settings.Pass})
+}
+
+// Finishes a sign-in that shows its page and codes at terminal, with the person's yes in their browser. Answers the screen.
+func (self *userOffComputer) login(ctx context.Context, t testing.TB, terminal *computer.Terminal) string {
+	t.Helper()
 	self.Expect(ctx, t, terminal, "Approve only if the page shows this code:\r\n\r\n")
 	self.Expect(ctx, t, terminal, "\r\n")
 	prompt := userOffLoginPrompt.FindStringSubmatch(terminal.Screen())
@@ -279,6 +361,12 @@ func (self *userOffComputer) SignIn(ctx context.Context, t testing.TB) {
 		t.Fatalf("the %s's login shows no page and codes: %q", self.Name, terminal.Screen())
 	}
 	self.World.ConsentLogin(ctx, t, self.Name, prompt[2], prompt[3])
+	return self.finishLogin(ctx, t, terminal)
+}
+
+// What a sign-in that has its consent still asks, up to its end. Answers the screen.
+func (self *userOffComputer) finishLogin(ctx context.Context, t testing.TB, terminal *computer.Terminal) string {
+	t.Helper()
 	// Where they apply ur ends with an offer or two, and the person presses the return key at each. Any other question
 	// hangs up, and the login fails with its screen.
 	go func() {
@@ -291,8 +379,7 @@ func (self *userOffComputer) SignIn(ctx context.Context, t testing.TB) {
 			}
 		}
 	}()
-	self.Finish(ctx, t, terminal, 0)
-	self.Binding = awaitUserStartSelectionBinding(ctx, t, self.networks, self.World.Network.NetworkId, self.Name)
+	return self.Finish(ctx, t, terminal, 0)
 }
 
 // Every program the computer started since from, as the commands a person would type.

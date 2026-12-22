@@ -176,8 +176,13 @@ func TestE2eUserBot4Storage(t *testing.T) {
 			userBot4Flush(ctx, t, record)
 			sizes = runs()
 		}
-		if sizes.Caps.Warning == "" || len(sizes.Largest) == 0 || sizes.Largest[0].RunId != largestId || sizes.Caps.ExpiryNeed <= 0 {
-			t.Fatalf("after %d runs the app does not warn and name the largest: %+v", index, sizes.Caps)
+		if sizes.Caps.Warning == "" || len(sizes.Largest) == 0 || sizes.Largest[0].RunId != largestId {
+			t.Fatalf("after %d runs the app does not warn and name the largest: %+v, largest %+v", index, sizes.Caps, sizes.Largest)
+		}
+		// an expiry brings history under 70% of the cap (DESIGN-COMPUTE §24.10), so it is offered while history holds more
+		target := int64(sidecar.DefaultSessionSettings().ExpiryTargetFraction * float64(sizes.Caps.StorageLimit))
+		if (target < sizes.VaultByteCount) != (0 < sizes.Caps.ExpiryNeed) {
+			t.Errorf("the app offers to expire %d bytes of a vault of %d, for a target of %d", sizes.Caps.ExpiryNeed, sizes.VaultByteCount, target)
 		}
 		for sizes = userBot4AwaitStored(ctx, t, network.NetworkId, runs); !sizes.Caps.Capped() && index < userBot4ShareRunCount; index += 1 {
 			userBot4ShareRun(ctx, t, harness, view, model, random, index, 1, userBot4SharePromptByteCount)

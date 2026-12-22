@@ -144,11 +144,11 @@ func TestE2eUserImp8(t *testing.T) {
 
 		// 3, as far as its question: what another of her agents asks the import reaches it with nothing to approve
 		// an agent has its card from its first call of the agents' tools
-		room.tool(ctx, t, "agent_inbox", map[string]any{})
+		room.tool(ctx, t, "agent_inbox", map[string]any{"unread_only": true})
 		room.requireAnswered(ctx, t)
 		importAgent := world.importAgent(ctx, t, laptop, room)
 		world.sendFromDesk(ctx, t, laptop, "planner", importAgent, question)
-		room.tool(ctx, t, "agent_inbox", map[string]any{})
+		room.tool(ctx, t, "agent_inbox", map[string]any{"unread_only": true})
 		if reply := room.requireAnswered(ctx, t); !strings.Contains(string(reply.Result), question) {
 			t.Fatalf("the import's inbox answered %s", reply.Result)
 		}

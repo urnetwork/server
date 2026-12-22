@@ -10,7 +10,10 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
+	"os"
 	"path"
 	"reflect"
 	"regexp"
@@ -282,41 +285,79 @@ func TestE2eUserInst14(t *testing.T) {
 	})
 }
 
-// Everything on the computer but what its daemon writes while it runs, for two looks with a command between them.
+// Everything on the computer but what its daemons write while they run, for two looks with a command between them.
 func userOffTree(t testing.TB, on *userOffComputer) map[string]string {
 	t.Helper()
 	return userOffFiles(t, on, "/", func(name string) bool {
-		return strings.HasPrefix(name, on.State()) || strings.HasPrefix(name, "/run/") || strings.HasPrefix(name, "/proc") || strings.HasPrefix(name, "/dev")
+		// inside an instance's state folder
+		rest, state := strings.CutPrefix(name, path.Dir(on.State())+"/")
+		return state && strings.Contains(rest, "/") || strings.HasPrefix(name, "/run/") || strings.HasPrefix(name, "/proc") || strings.HasPrefix(name, "/dev")
 	})
 }
 
 // Runs a command that says it changes nothing, at a terminal where a question would wait for ever, and holds that it
-// asked none, started no sudo, asked the kernel for no change and left every file as it was. Answers its screen.
+// asked none and changed nothing. Answers its screen.
 func requireUserOffDry(ctx context.Context, t testing.TB, on *userOffComputer, argv ...string) string {
 	t.Helper()
-	tree, execs, writes := userOffTree(t, on), len(on.Execs()), len(on.Writes())
-	daemon, err := on.ReadFile("/run/user/1000/units/ur@default.service.pid")
-	if err != nil {
-		t.Fatalf("%s: the daemon does not run: %v", on.Name, err)
+	if !on.Exists("/run/user/1000/units/ur@default.service.pid") {
+		t.Fatalf("%s: the daemon does not run", on.Name)
 	}
-	screen := on.At(ctx, t, 0, argv)
+	screen := ""
+	requireUserOffIdle(t, on, fmt.Sprintf("%q", argv), func() { screen = on.At(ctx, t, 0, argv) })
 	if strings.Contains(screen, "[y/N]") {
 		t.Errorf("%s: %q asked a question:\n%s", on.Name, argv, screen)
 	}
+	return screen
+}
+
+// Has the person do what says, and holds that it started no sudo, asked the kernel for no change and left every file as
+// it was, what the units' daemons write for themselves aside.
+func requireUserOffIdle(t testing.TB, on *userOffComputer, what string, act func()) {
+	t.Helper()
+	tree, execs, writes := userOffTree(t, on), len(on.Execs()), len(on.Writes())
+	daemons := on.daemons(t)
+	act()
 	if ran := on.Ran(execs, func(exec *computer.Exec) bool { return exec.Root || path.Base(exec.Path) == "sudo" }); len(ran) != 0 {
-		t.Errorf("%s: %q ran %q", on.Name, argv, ran)
+		t.Errorf("%s: %s ran %q", on.Name, what, ran)
 	}
 	for _, write := range on.Writes()[writes:] {
 		// rpm asks whose a file is through SQLite, which tries for its two files in the package database and is refused
 		rpm := write.Kind == "open" && write.Refused && (write.Path == "/var/lib/rpm/rpmdb.sqlite-wal" || write.Path == "/var/lib/rpm/rpmdb.sqlite-shm")
-		if strconv.Itoa(write.Pid) != strings.TrimSpace(string(daemon)) && !rpm {
-			t.Errorf("%s: %q asked for %s %s", on.Name, argv, write.Kind, write.Path)
+		// systemctl, asked whether a unit is active, takes its lock, as it asks systemd over its socket
+		asked := write.Kind == "open" && strings.HasPrefix(write.Path, "/run/user/1000/units/") && strings.HasSuffix(write.Path, ".lock")
+		if !daemons[write.Pid] && !rpm && !asked {
+			t.Errorf("%s: %s asked for %s %s", on.Name, what, write.Kind, write.Path)
 		}
 	}
 	if changes := userOffChanges(tree, userOffTree(t, on)); len(changes) != 0 {
-		t.Errorf("%s: %q changed the computer: %q", on.Name, argv, changes)
+		t.Errorf("%s: %s changed the computer: %q", on.Name, what, changes)
 	}
-	return screen
+}
+
+// The programs of the units that run, by process id.
+func (self *userOffComputer) daemons(t testing.TB) map[int]bool {
+	t.Helper()
+	const folder = "/run/user/1000/units"
+	units, err := os.ReadDir(self.Host(folder))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	pids := map[int]bool{}
+	for _, unit := range units {
+		if !strings.HasSuffix(unit.Name(), ".pid") {
+			continue
+		}
+		data, err := self.ReadFile(folder + "/" + unit.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		if err != nil {
+			t.Fatalf("%s: %s names no process: %v", self.Name, unit.Name(), err)
+		}
+		pids[pid] = true
+	}
+	return pids
 }
 
 // The absolute paths a plan says go, one for each line that starts with Remove and names one, and the unit's file.
