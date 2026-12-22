@@ -1,6 +1,6 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack && !(linux && sidecar_testhooks && sidecar_native_s5)
 
-// MAIL-6 and MAIL-7 run the devices' own apps and stock `ur`, which only a Linux build with these tags has. A row or a
+// MAIL-5, MAIL-6 and MAIL-7 run the devices' own apps and stock `ur`, which only a Linux build with these tags has. A row or a
 // run that names a case without them is wrong, so it fails and does not skip.
 
 package sidecare2e
@@ -11,6 +11,8 @@ func failUserMailAbsent(t *testing.T) {
 	t.Helper()
 	t.Fatal("this mail case needs a Linux build with tags=sidecar_testhooks,sidecar_native_s5")
 }
+
+func runUserMail5(t *testing.T) { failUserMailAbsent(t) }
 
 func runUserMail6(t *testing.T) { failUserMailAbsent(t) }
 
