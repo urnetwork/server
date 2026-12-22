@@ -340,6 +340,12 @@ func userToolPlanned(t testing.TB, turns ...*computetest.ScriptedTurn) []*comput
 // Sends the person's prompt in the app and reads the turn it starts.
 func (self *userToolStation) prompt(ctx context.Context, agent sidecar.HarnessAgent, text string) *userToolTurn {
 	self.t.Helper()
+	return self.awaitTurn(ctx, agent, self.send(ctx, agent, text))
+}
+
+// Sends the person's prompt in the app. It answers where its turn's events begin.
+func (self *userToolStation) send(ctx context.Context, agent sidecar.HarnessAgent, text string) int {
+	self.t.Helper()
 	// The app shows a turn settled before the run has closed its record, and an
 	// agent takes its next prompt once it is idle.
 	awaitPassiveVaultT3(self.t, ctx, agent.Name()+" to be idle", func(context.Context) (bool, error) { return !agent.Running(), nil })
@@ -347,7 +353,7 @@ func (self *userToolStation) prompt(ctx context.Context, agent sidecar.HarnessAg
 	if err := self.view.Prompt(agent.Id().String(), text); err != nil {
 		self.t.Fatalf("prompt %s: %v", agent.Name(), err)
 	}
-	return self.awaitTurn(ctx, agent, from)
+	return from
 }
 
 // Runs one terminal command to its end and returns what it printed.

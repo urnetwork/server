@@ -574,7 +574,7 @@ func TestE2eUserSafe1Race(t *testing.T) {
 				<-release
 				return nil
 			})
-			agent.prompt(t, "Read part "+name+" of docs.example.", safeUserTurn("part "+name, name, "web_fetch", safePart(name)))
+			agent.prompt(ctx, t, "Read part "+name+" of docs.example.", safeUserTurn("part "+name, name, "web_fetch", safePart(name)))
 			var request *sidecar.StoredApprovalRequest
 			awaitPassiveVaultT3(t, ctx, "the request on Dana's phone while the check works", func(ctx context.Context) (bool, error) {
 				pending := desk.pending(ctx, t)
@@ -1193,8 +1193,8 @@ func TestE2eUserSafe3(t *testing.T) {
 			if err != nil || len(state.Decisions) != 0 {
 				t.Fatalf("%s decided ana's request: %d decisions, %v", what, len(state.Decisions), err)
 			}
-			if err := asked.try(ctx); asked.effect.ran.Load() != 0 || !errors.As(err, new(*sidecar.ApprovalPendingError)) {
-				t.Fatalf("ana's request ran %d times after %s: %v", asked.effect.ran.Load(), what, err)
+			if err := asked.try(ctx); asked.effect.RunCount() != 0 || !errors.As(err, new(*sidecar.ApprovalPendingError)) {
+				t.Fatalf("ana's request ran %d times after %s: %v", asked.effect.RunCount(), what, err)
 			}
 			// it still waits for her in the app
 			awaitUserRecordApprovalItem(ctx, t, app.app.GetApprovals(), asked.approvalId)
@@ -1286,8 +1286,11 @@ func TestE2eUserSafe3(t *testing.T) {
 		if err := receiveSafeDecision(ctx, gate.Inbox(), beside(anaPhone, func(signed *bridge.Signed) *bridge.Signed { return signed })); err != nil {
 			t.Fatalf("ana's passkey beside her phone's signature: %v", err)
 		}
-		if err := asked.try(ctx); err != nil || asked.effect.ran.Load() != 1 {
-			t.Fatalf("ana's approved request ran %d times: %v", asked.effect.ran.Load(), err)
+		if err := asked.try(ctx); err != nil || asked.effect.EffectCount() != 1 {
+			t.Fatalf("ana's approved request ran %d times: %v", asked.effect.EffectCount(), err)
+		}
+		if err := asked.try(ctx); asked.effect.EffectCount() != 1 {
+			t.Fatalf("ana's one approval let the request run %d times: %v", asked.effect.EffectCount(), err)
 		}
 		work("ana's passkey")
 
@@ -1418,16 +1421,7 @@ type safeAlias struct {
 	device     *sidecar.Sidecar
 	action     *sidecar.SidecarAction
 	approvalId sidecar.Id
-	effect     *safeAliasEffect
-}
-
-type safeAliasEffect struct {
-	ran atomic.Int64
-}
-
-func (self *safeAliasEffect) Run(context.Context, []byte) ([]byte, error) {
-	self.ran.Add(1)
-	return []byte("made"), nil
+	effect     *sidecartest.EffectSink
 }
 
 // Asks to make a mail alias, which only a person allows.
@@ -1441,8 +1435,9 @@ func askSafeAlias(ctx context.Context, t testing.TB, device *sidecart3.T3Device,
 	if err != nil {
 		t.Fatal(err)
 	}
-	asked := &safeAlias{device: device.Sidecar(), action: action, effect: &safeAliasEffect{}}
+	asked := &safeAlias{device: device.Sidecar(), action: action, effect: sidecartest.NewEffectSink()}
 	action.Summary, action.Effect = "Make the address "+alias, asked.effect
+	t.Cleanup(asked.device.RegisterEffectLookup(sidecar.SidecarActionAliasCreate, asked.effect.Lookup))
 	pending := &sidecar.ApprovalPendingError{}
 	if err := asked.try(ctx); !errors.As(err, &pending) {
 		t.Fatalf("ana's request did not wait for a person: %v", err)

@@ -582,7 +582,7 @@ func (self *userRecordHarness) install(ctx context.Context, t testing.TB) {
 			t.Fatal(err)
 		}
 	}
-	cmd := self.cli.command(ctx, self.cli.executable, "install-harness", userRecordHarnessName, "--agent=rehearsal")
+	cmd := self.cli.command(ctx, self.cli.executable, "install", userRecordHarnessName, "--agent=rehearsal")
 	terminal, err := pty.Start(cmd)
 	if err != nil {
 		t.Fatal(err)

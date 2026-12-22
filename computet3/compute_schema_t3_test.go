@@ -24,11 +24,13 @@ var computeT3LedgerIndexes = []string{
 	"compute_op_search_start", "compute_direct_mismatch_network",
 	// one storage retention reserve a network (DESIGN-SECOND-PASS.md §48.17)
 	"compute_reserve_storage",
+	// a network's x402 top-ups, and pay-as-you-go usage by period and billing by subscription
+	"compute_op_x402_topup", "compute_paygo_usage_period", "compute_paygo_sub",
 }
 
 // The steps that add a column to a table an earlier step made, each with its table and column (BAL-M12-12's state_time,
-// BAL-M12-11's store_ref, BAL-M12-21's costliest_nano_usd, QD-1713's overrun_nano_usd, and entry 25's cache writes in
-// the rollups, DESIGN-SECOND-PASS.md §50.11).
+// BAL-M12-11's store_ref, BAL-M12-21's costliest_nano_usd, QD-1713's overrun_nano_usd, entry 25's cache writes in
+// the rollups, DESIGN-SECOND-PASS.md §50.11, and a suspension's storage warnings and deletion, QD-1898).
 var computeT3LedgerColumns = map[string][2]string{
 	"compute_account_credit_expire":    {"compute_account", "credit_expire_time"},
 	"compute_account_state_time":       {"compute_account", "state_time"},
@@ -40,6 +42,10 @@ var computeT3LedgerColumns = map[string][2]string{
 	"compute_charge_overrun":           {"compute_charge", "overrun_nano_usd"},
 	"compute_charge_day_cache_write":   {"compute_charge_day", "cache_write_tokens"},
 	"compute_charge_total_cache_write": {"compute_charge_total", "cache_write_tokens"},
+
+	"compute_account_storage_warned_lead_days": {"compute_account", "storage_warned_lead_days"},
+	"compute_account_storage_warned_time":      {"compute_account", "storage_warned_time"},
+	"compute_account_storage_deleted_time":     {"compute_account", "storage_deleted_time"},
 }
 
 // Every table, index and partition is made; a second lot with one (market, market_ref) is refused; the day and total

@@ -10,7 +10,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime/pprof"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -231,6 +233,14 @@ func openParPhoneView(ctx context.Context, t testing.TB, stack *parStack) *parPh
 		go endpoint.Serve(ctx, host)
 		return caller, nil
 	})
+	// a laptop that does not answer shows here what everything in this process waits on
+	slow := time.AfterFunc(15*time.Second, func() {
+		stacks := &strings.Builder{}
+		if err := pprof.Lookup("goroutine").WriteTo(stacks, 1); err == nil {
+			t.Logf("the laptop has not answered the phone, whose process waits on:\n%s", stacks)
+		}
+	})
+	defer slow.Stop()
 	if err := view.Manage(result.laptop); err != nil {
 		t.Fatalf("open the laptop's Harness from the phone: %v", err)
 	}
