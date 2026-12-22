@@ -111,6 +111,9 @@ type maildnsManaged struct {
 	receiver *sidecartest.DmarcReceiver
 	// each managed domain's record under the Team's label
 	domainOwners map[string]string
+	// Time passes without the label's own MTA-STS policy, whose id is the time of its last change: moved, the published
+	// record would read as one to repair.
+	keepsPolicyId bool
 	// the UTC day the reports' days are counted back from
 	today time.Time
 	// the time that passed, and how many of its days a report was asked for (takeDays)
@@ -606,6 +609,9 @@ func (self *maildnsManaged) elapse(ctx context.Context, t testing.TB, duration t
 		} {
 			sets := []string{}
 			for _, column := range columns {
+				if column == "mail_policy_change" && self.keepsPolicyId {
+					continue
+				}
 				sets = append(sets, column+" = "+column+" - make_interval(secs => $2)")
 			}
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE `+table+` SET `+strings.Join(sets, ", ")+` WHERE network_id = $1`, self.networkId, duration.Seconds()))

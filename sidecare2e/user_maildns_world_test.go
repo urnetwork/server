@@ -355,6 +355,93 @@ func (self *maildnsSet) wantServed(ctx context.Context, t testing.TB, what strin
 	}
 }
 
+// Holds what the check's reader finds of the TXT record at owner, one of the network's own, to a state for each address
+// of the two name servers, in the order of their words, and one for each resolver, the site's first.
+func (self *maildnsSetNetwork) wantEvidence(ctx context.Context, t testing.TB, what string, owner string, want string, servers string, resolvers string) {
+	t.Helper()
+	reader := model.MailDnsReaderFor(self.set.root(), self.set.hosts.DnsSettings())
+	evidence := reader.ReadMailRecord(ctx, model.MailDnsQuestion{Domain: self.domain, Owner: owner, Type: "TXT", Want: want, Kind: "label"})
+	states := func(answers []model.MailDnsObservation) (states []string) {
+		for _, answer := range answers {
+			states = append(states, answer.State)
+		}
+		return states
+	}
+	served := states(evidence.Authorities)
+	slices.Sort(served)
+	if strings.Join(served, " ") != servers || strings.Join(states(evidence.Validators[:]), " ") != resolvers {
+		t.Errorf("%s: %s reads %+v, not %s at the name servers and %s at the resolvers", what, owner, evidence, servers, resolvers)
+	}
+}
+
+// One pass of production's job over the network's due check in which the database refuses the repair, which the pass
+// tries twice. It answers the alarms.
+func (self *maildnsSetNetwork) checkRefused(ctx context.Context, t testing.TB, what string) []WorldDnsAlarm {
+	t.Helper()
+	root, now := self.set.root(), time.Now()
+	job, alarms := model.NewMailDnsJob(model.NewMailDnsReader(root)), []WorldDnsAlarm{}
+	log := job.Alarm
+	job.Alarm = func(reason string, page bool) {
+		log(reason, page)
+		alarms = append(alarms, WorldDnsAlarm{At: now, Reason: reason, Page: page})
+	}
+	var pass *model.MailDnsPass
+	for refusedCount := 0; refusedCount < 2; {
+		next, err := job.Run(ctx, root, pass, now)
+		switch {
+		case err != nil && (next == nil || !next.Repair):
+			t.Fatalf("%s: the job failed before its repairs: %v", what, err)
+		case err != nil:
+			refusedCount++
+		case next == nil:
+			t.Fatalf("%s: the job ended with %d refused repairs", what, refusedCount)
+		}
+		pass = next
+	}
+	return alarms
+}
+
+// How many events of its mail records the network's admin log has for action.
+func (self *maildnsSetNetwork) eventCount(ctx context.Context, action string) (count int) {
+	for _, event := range model.GetNetworkAdminEvents(ctx, self.networkId, 0, 1000) {
+		if event.Action == "mail.records."+action {
+			count++
+		}
+	}
+	return count
+}
+
+// Holds each of want's records, a name every network shares, to what both validating resolvers answer and to what the
+// monitor's reader finds of it where the monitor looks, as kind: "root" for a zone of URnetwork's, "platform" for a name
+// in a domain of the operators' own beside it.
+func (self *maildnsSet) wantShared(ctx context.Context, t testing.TB, what string, want maildnsSetRecords, kind string) {
+	t.Helper()
+	reader := model.MailDnsReaderFor(self.root(), self.hosts.DnsSettings())
+	for _, key := range slices.Sorted(maps.Keys(want)) {
+		owner, rrtype := maildnsSetKey(key)
+		values := slices.Sorted(slices.Values(want[key]))
+		for _, name := range []string{worldDnsSiteResolver, worldDnsOutsideResolver} {
+			answer, err := self.hosts.Internet().Resolver(name).Resolve(ctx, owner, rrtype)
+			// a reverse zone is not signed
+			if got := maildnsSetValues(answer, owner, rrtype); err != nil || !slices.Equal(got, values) || answer.AuthenticatedData == (rrtype == dns.TypePTR) {
+				t.Errorf("%s: the %s resolver answers %s with %q, not %q: %v %v", what, name, key, got, values, answer, err)
+			}
+		}
+		evidence := reader.ReadMailRecord(ctx, model.MailDnsQuestion{
+			Domain: self.rootDomain(), Owner: owner, Type: dns.TypeToString[rrtype], Want: strings.Trim(values[0], `"`), Kind: kind,
+		})
+		if len(evidence.Authorities) == 0 {
+			t.Errorf("%s: no name server answered the monitor for %s", what, key)
+		}
+		for _, answer := range append(slices.Clone(evidence.Authorities), evidence.Validators[:]...) {
+			if answer.State != "ok" {
+				t.Errorf("%s: the monitor reads %s as %+v", what, key, evidence)
+				break
+			}
+		}
+	}
+}
+
 // Holds every answer of want's records to what a receiver takes without EDNS: at most 512 bytes, none cut, and no
 // authority section to fill it. A denial, which carries its zone's SOA there, is none.
 func (self *maildnsSet) wantSmall(ctx context.Context, t testing.TB, want maildnsSetRecords) {
@@ -462,7 +549,7 @@ func (self *maildnsSet) newNetwork(name string, network *WorldNetwork, verified 
 	return &maildnsSetNetwork{
 		maildnsManaged: &maildnsManaged{
 			settings: self.settings.maildnsManagedSettings, world: self.world, hosts: self.hosts, networkId: network.NetworkId,
-			domainOwners: map[string]string{}, today: maildnsManagedUtcDay(),
+			domainOwners: map[string]string{}, today: maildnsManagedUtcDay(), keepsPolicyId: true,
 		},
 		set: self, name: name, network: network, laptop: network.Owner(), verified: verified,
 	}
@@ -535,7 +622,7 @@ func (self *maildnsSet) addAccount(ctx context.Context, t testing.TB, name strin
 	account = &maildnsSetNetwork{
 		maildnsManaged: &maildnsManaged{
 			settings: self.settings.maildnsManagedSettings, world: self.world, hosts: self.hosts, networkId: network.NetworkId,
-			domainOwners: map[string]string{}, today: maildnsManagedUtcDay(),
+			domainOwners: map[string]string{}, today: maildnsManagedUtcDay(), keepsPolicyId: true,
 		},
 		set: self, name: name,
 	}
@@ -1172,6 +1259,12 @@ func (self *maildnsSetNetwork) checkAgain(ctx context.Context, t testing.TB, wha
 func (self *maildnsSetNetwork) askCheck(ctx context.Context, t testing.TB, what string) {
 	t.Helper()
 	self.set.elapse(ctx, t, self.settings.CheckNowInterval+time.Second)
+	self.tapCheck(ctx, t, what)
+}
+
+// Check now in the network's app, which asks for the job's next pass where the last one was asked for a minute ago.
+func (self *maildnsSetNetwork) tapCheck(ctx context.Context, t testing.TB, what string) {
+	t.Helper()
 	answer := self.phone.readRecords(ctx, t, func(_ bool, callback sdk.SidecarMailRecordsCallback) {
 		self.phone.phone.app.GetMail().CheckMailRecords(callback)
 	})
