@@ -2449,13 +2449,15 @@ func TestE2eUserDue17(t *testing.T) {
 		}
 		// Each machine's model and free memory are words and figures no other
 		// value repeats, so a capture that holds one of them holds a report.
+		// A host takes work only above its margin of free memory, a tenth of
+		// all it has, so each keeps about what its settings give it.
 		laptop, desktop, build1 := world.hosts["laptop"], world.hosts["desktop"], world.hosts["build1"]
 		all := []*dueHostDevice{laptop, desktop, build1}
 		// The laptop is warm, so it takes new work only below half its cores.
 		loads := map[*dueHostDevice]float64{laptop: .4, desktop: .2, build1: .1}
 		startLoads := maps.Clone(loads)
 		for i, host := range all {
-			model, available := private("DUE-17 "+host.name+" CPU"), 20*gib+int64(987_654_321+i*1_010_101)
+			model, available := private("DUE-17 "+host.name+" CPU"), host.host.reading().Available-int64(987_654_321+i*1_010_101)
 			for _, capture := range []*sidecartest.PrivacyCapture{world.privacy, authorization} {
 				capture.Forbid("DUE-17 "+host.name+" free memory", []byte(strconv.FormatInt(available, 10)))
 			}
@@ -3215,7 +3217,9 @@ func (self *dueHostView) openScouts(ctx context.Context, t testing.TB, host *due
 	scouts.plan = &dueCapacityTurn{name: sidecar.AgentToolWorkPlan, args: plan.json(t)}
 	scouts.started = &dueCapacityTurn{name: "write", args: `{"path":"pages.json","content":"{}\n"}`}
 	scouts.end = &dueCapacityTurn{text: "Every page is complete."}
-	prompt := "Read the pages with " + name + "."
+	// Dana names the deadline. Without one a run gets twice its estimate, and a
+	// plan of short steps would miss that on a slow machine before it starts.
+	prompt := "Read the pages with " + name + " in 2 hours."
 	scriptDueCapacityTurns(t, host.model, name, prompt, []*dueCapacityTurn{scouts.plan, scouts.started})
 	// The answers come back as messages of the run, after the write's result.
 	scouts.end.stall = computetest.NewScriptedStall(0)
