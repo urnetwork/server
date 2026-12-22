@@ -720,7 +720,7 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 			desktop.write(ctx, t, planRepoId, "plan/crew.txt", "Ben brings the ladder.\n"),
 		)
 		writes = writes[1:]
-		revoked, err := team.RevokeDevice(ctx, laptop.T3Device, stolen.T3Device, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_COMPROMISE)
+		revoked, err := team.RevokeDevice(ctx, laptop.T3Device, stolen.T3Device, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST)
 		if err != nil {
 			t.Fatal(err)
 		}
