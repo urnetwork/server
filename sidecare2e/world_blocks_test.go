@@ -78,7 +78,13 @@ func (self *World) revocations() *sidecar.RevocationChecker {
 // (sidecar.AclGateApiSource, QD-680), at api's origin in process.
 func (self *World) projectionSource(caller server.InternalGateCaller) (sidecar.AclGateSource, error) {
 	bearer := self.bearer(caller)
-	return sidecar.NewAclGateApiSource(self.apiOrigin(), self.apiClient(), func() (string, error) { return bearer, nil }, nil)
+	source, err := sidecar.NewAclGateApiSource(self.apiOrigin(), self.apiClient(), func() (string, error) { return bearer, nil }, nil)
+	if err != nil {
+		return nil, err
+	}
+	// as each block that asks api has it, or its gate would refuse a Community network for want of the tier
+	source.CommunityTier = model.AclGateCommunityTier
+	return source, nil
 }
 
 // The block named name, its run composed for the world.
