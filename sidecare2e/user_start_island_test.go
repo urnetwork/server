@@ -172,27 +172,27 @@ func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cuts []string) 
 		closing.Screens().Showed("phone", "state with no network", phone.app.GetState())
 		closing.Screens().Says("phone", "state with no network", string(sidecar.SidecarStateOffline))
 		if state := phone.app.GetState(); state == string(sidecar.SidecarStateOnline) || state == string(sidecar.SidecarStateUnenrolled) {
-			t.Fatalf("with no network the app says %q", state)
+			t.Errorf("with no network the app says %q", state)
 		}
 		world.Ingress.SetOffline(userVariantPhone, false)
 		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
 		kept(t)
 		requireUserEnrollmentCount(ctx, t, networkId, want)
 		if minted := len(world.Ingress.Calls(userVariantPhone, "api", "/network/auth-client")); minted != opened {
-			t.Fatal("the reopened app asked for another client")
+			t.Error("the reopened app asked for another client")
 		}
 		requireUserStart1Push(ctx, t, binding.ClientId, pushToken)
 
 		// The server never had a say in the genesis: it was asked for none, and holds no log, content or key. That is
 		// also Community's answer to an api that serves another genesis than the network's.
 		if calls := world.Ingress.Calls(userVariantPhone, "api", "/network/config"); len(calls) != 0 {
-			t.Fatalf("the island's phone asked api for its config: %+v", calls)
+			t.Errorf("the island's phone asked api for its config: %+v", calls)
 		}
 		if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
-			t.Fatalf("the island's content left the phone: %+v", calls)
+			t.Errorf("the island's content left the phone: %+v", calls)
 		}
 		if tip := world.HostedTip(ctx, t); tip != 0 {
-			t.Fatalf("api holds a log to %d", tip)
+			t.Errorf("api holds a log to %d", tip)
 		}
 		privacy.Check(ctx, t)
 
