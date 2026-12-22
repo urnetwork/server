@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // The staff route uses synthetic credentials over the real ledger and hold
 // object store. The expiry pass offers its sweep to a fixture task queue.
@@ -28,6 +28,7 @@ import (
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -99,9 +100,14 @@ func startUserLife3StaffEndpoint(t testing.TB, ctx context.Context, address stri
 	return endpoint
 }
 
-// Exercises the Free hosted account path: authorized hold and disclosure,
-// account removal under the hold, and actual deletion at expiry.
+// Exercises the hosted account path: authorized hold and disclosure, account
+// removal under the hold, and actual deletion at expiry. On store the same
+// requests meet a Community network, whose store URnetwork never held.
 func TestE2eUserLife3(t *testing.T) {
+	if os.Getenv("SIDECAR_E2E_VARIANT") == userVariantStore {
+		runUserLife3Store(t, newUserVariantRun(t, "LIFE-3", userVariantStore))
+		return
+	}
 	if !server.SidecarMg0Linked() || !server.SidecarMg5Linked() {
 		t.Skip("requires the pending identity and legal tables")
 	}
@@ -111,6 +117,8 @@ func TestE2eUserLife3(t *testing.T) {
 		t.Cleanup(func() { qualification.report(t) })
 	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
+		// Community's rules as production has them, under which only a network on a compute plan or a Team is hosted
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		world := NewWorld(t, settings)
@@ -136,6 +144,9 @@ func TestE2eUserLife3(t *testing.T) {
 		networkId, otherId, userId, deviceId := server.NewId(), server.NewId(), server.NewId(), server.NewId()
 		networkName := "legal-fixture-" + networkId.String()[24:]
 		userAuth := model.Testing_CreateNetwork(ctx, networkId, networkName, userId)
+		if err := sidecart3.GrantComputePlan(ctx, networkId, 30*24*time.Hour); err != nil {
+			t.Fatalf("put the subject's network on a compute plan: %v", err)
+		}
 		otherAuth := model.Testing_CreateNetwork(ctx, otherId, "legal-decoy-"+otherId.String()[24:], server.NewId())
 		capture := sidecartest.NewPrivacyCapture()
 		password := capture.Canary("stored password hash")
@@ -368,15 +379,20 @@ func TestE2eUserLife3(t *testing.T) {
 		}
 		checkReceipt(life3AfterProduction)
 
+		// An emergency order's eight hours run from its filing whatever the hour: this one comes in on a Sunday night.
 		var emergency struct {
 			Result controller.AbuseStaffLegalRequestResult
 		}
+		filedAt := userLife3NextSundayNight(server.NowUtc())
+		restoreStaffNow := controller.Testing_SetAbuseStaffNow(func() time.Time { return filedAt })
+		defer restoreStaffNow()
 		call(legalToken, map[string]any{"kind": "file_legal_request", "request_id": server.NewId(),
 			"instrument": model.LegalInstrumentEuProductionOrder, "country": "DE", "network_ids": []server.Id{networkId},
 			"emergency": true, "sealed": true}, http.StatusOK, &emergency)
-		if filed := emergency.Result.Request; filed == nil || !filed.Sealed ||
-			filed.DueTimeMs-filed.CreateTimeMs != (8*time.Hour).Milliseconds() {
-			t.Fatal("the sealed emergency request did not carry its eight-hour deadline")
+		restoreStaffNow()
+		if filed := emergency.Result.Request; filed == nil || !filed.Sealed || filed.CreateTimeMs != filedAt.UnixMilli() ||
+			filed.DueTimeMs != filedAt.Add(8*time.Hour).UnixMilli() {
+			t.Fatal("the sealed emergency request of a Sunday night did not carry its eight-hour deadline")
 		}
 
 		// Closing production does not authorize the worker to lift a live hold.
@@ -606,6 +622,15 @@ var userLife3DesignRowsKVs = map[string][]string{
 	"edge_connections": {"tls-3"},
 	"mail_connections": {"mx-2"},
 	"sends":            {"smtp-3"},
+	// a Community network's alone
+	"socket_registrations": {"sock-1"},
+}
+
+// The next Sunday after now, at three in the morning.
+func userLife3NextSundayNight(now time.Time) time.Time {
+	now = now.UTC()
+	day := now.AddDate(0, 0, 7-int(now.Weekday()))
+	return time.Date(day.Year(), day.Month(), day.Day(), 3, 0, 0, 0, time.UTC)
 }
 
 // An independently expected JSON field value type where the exact value
@@ -629,7 +654,7 @@ func requireUserLife3Production(t testing.TB, file model.AbuseProduction, reques
 	recordsBySection := map[string][]map[string]any{
 		"accounts": {
 			{"kind": "network", "network_id": networkId.String(), "network_name": networkName,
-				"admin_user_id": userId.String(), "create_time_ms": userLife3PositiveMillis, "tier": "free", "verified": userLife3Boolean},
+				"admin_user_id": userId.String(), "create_time_ms": userLife3PositiveMillis, "tier": "pro", "verified": userLife3Boolean},
 			{"kind": "user", "user_id": userId.String(), "user_name": "test", "auth_type": "password", "user_auth": userAuth},
 			{"kind": "sign_in", "user_id": userId.String(), "method": "password", "auth_type": "email",
 				"identifier": userAuth, "verified": true, "create_time_ms": userLife3PositiveMillis},
@@ -664,6 +689,12 @@ func requireUserLife3Production(t testing.TB, file model.AbuseProduction, reques
 			t.Fatalf("production section %q did not match the scoped design allowlist", name)
 		}
 		seenNames[name] = true
+		if name == "socket_registrations" {
+			if section.State != model.AbuseProductionStateNotReached || section.Reason == "" || len(section.Records) != 0 {
+				t.Fatalf("a hosted network's production says %s of its socket registrations, with %d records", section.State, len(section.Records))
+			}
+			continue
+		}
 		if unavailableNames[name] {
 			if section.State != "unavailable" || section.Reason == "" || len(section.Records) != 0 {
 				t.Fatalf("section %s did not disclose its missing source", name)

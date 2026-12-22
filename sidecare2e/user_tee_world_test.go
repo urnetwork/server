@@ -225,6 +225,8 @@ type userTeeWorldArgs struct {
 	GammaHost string
 	// What the CPU vendor signs; nil for the fake's defaults.
 	Evidence *computetest.FakeTeeEvidenceSettings
+	// What the case adds to the provider with no TEE that is listed beside the seller; nil for the fixture's own.
+	Direct *directComputeExtension
 	// The model of the GPUs its machines name; empty for the fake's own.
 	GpuModel string
 	// Ends the case in the shared close (INTEGRATION.md 10.3) too: says which of its checks the case reads itself, and
@@ -632,6 +634,9 @@ type userTeeWorld struct {
 	local *computetest.ScriptedModel
 	// The policy the broker holds: the newest published, verified as a deployment verifies it.
 	verified atomic.Pointer[sidecar.ComputePolicy]
+	// Until when a pinned seller's gate passes for the hour's prices (installPrices); nil where the operator's word stands
+	// for each one the policy pins.
+	gateUntil computeservice.ComputeCatalogTeeEligibility
 	// How many times the broker was cut and came back (cut).
 	faults int
 	// When the case began, its world's start included.
@@ -712,8 +717,12 @@ func newUserTeeLedger(t testing.TB, domain string, mail bool, closing *caseClose
 
 func newUserTeeWorld(ctx context.Context, t testing.TB, ledger *computeLedgerWorld, seller *userTeeSeller, ingress *userTeeIngress, args *userTeeWorldArgs) *userTeeWorld {
 	t.Helper()
+	direct := args.Direct
+	if direct == nil {
+		direct = &directComputeExtension{}
+	}
 	self := &userTeeWorld{
-		directComputeWorld: newDirectComputeWorld(t, ctx, ledger), seller: seller, args: args, ingress: ingress,
+		directComputeWorld: newExtendedDirectComputeWorld(t, ctx, ledger, &directFixtureClock{}, direct), seller: seller, args: args, ingress: ingress,
 		authority: &userTeeAuthority{service: seller.service, models: seller.models(), until: time.Now().UTC().Add(24 * time.Hour).Truncate(time.Millisecond)},
 	}
 	self.publishPolicy(nil)
@@ -1539,9 +1548,26 @@ func (self *userTeeAgent) awaitRefusal(ctx context.Context, after int, code side
 	return turn
 }
 
+// Plants what a person will write or read as a canary of the running close, if there is one: no service may hold it, and
+// her app must have shown it. Plant it before it is sent: the close may scan the frames between devices as they pass. A
+// text under 16 bytes can stand in ciphertext by chance, so it is not planted.
+func plantUserTee(kind string, text string) {
+	if closing := caseCloseRunning.Load(); closing != nil && 16 <= len(text) {
+		closing.Plant(closing.currentCapture(), kind, text)
+	}
+}
+
+// Tells the running close, if there is one, what one of a person's devices showed them as what.
+func showUserTee(device string, what string, text string) {
+	if closing := caseCloseRunning.Load(); closing != nil {
+		closing.Screens().Showed(device, what, text)
+	}
+}
+
 // Sends text from the app: the answer is where its events begin.
 func (self *userTeeAgent) send(text string) int {
 	self.person.world.t.Helper()
+	plantUserTee("prompt", text)
 	after := self.person.events.count(self.id)
 	if err := self.person.view.Prompt(self.id, text); err != nil {
 		self.person.world.t.Fatalf("%s prompts %s: %v", self.person.name, self.agent.Name(), err)
@@ -1607,6 +1633,10 @@ func (self *userTeeEvents) OnEvent(line string) {
 	}
 	if closing := caseCloseRunning.Load(); closing != nil {
 		closing.Screens().Showed(self.device, userTeeView, line)
+		// a message is shown as its text, not as the event's JSON has it
+		if message := event.Message(); message != nil {
+			closing.Screens().Showed(self.device, userTeeView, message.Text())
+		}
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

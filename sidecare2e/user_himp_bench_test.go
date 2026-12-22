@@ -655,11 +655,34 @@ func (self *himpContainer) Exec(ctx context.Context, spec *sidecar.EnclaveContai
 	return self.due29Container.Exec(ctx, &command)
 }
 
-// A bench of tasks, for the model pins names. held is how many tasks its held-out set has.
-func newHimpBench(t testing.TB, name string, pins harnessbench.Provenance, tasks ...*himpTask) *himpBench {
+// The provider a bench's probes run at, and its clock.
+type himpEnclaves struct {
+	provider *computetest.FakeEnclaveProvider
+	clock    *sidecartest.FakeClock
+}
+
+// Opens the provider before a bench's simulated clock starts: its evidence comes from an HTTPS server, and a clock no
+// one steps stands still for as long as anything of its own waits on a socket.
+func newHimpEnclaves(t testing.TB, seed string) *himpEnclaves {
+	t.Helper()
+	enclaves := &himpEnclaves{clock: sidecartest.NewFakeClock(sidecartest.DefaultClockStart())}
+	tee, err := computetest.NewFakeTeeEvidence(&computetest.FakeTeeEvidenceArgs{Seed: seed, Clock: enclaves.clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tee.Close)
+	if enclaves.provider, err = computetest.NewFakeEnclaveProvider(&computetest.FakeEnclaveProviderArgs{Tee: tee, Seed: seed}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(enclaves.provider.Close)
+	return enclaves
+}
+
+// A bench of tasks, for the model pins names.
+func newHimpBench(t testing.TB, enclaves *himpEnclaves, name string, pins harnessbench.Provenance, tasks ...*himpTask) *himpBench {
 	t.Helper()
 	bench := &himpBench{t: t, name: name, pins: pins, surface: newHimpSurface(t), authority: &himpAuthority{key: make([]byte, 32)}, tasks: map[string]*himpTask{},
-		prices: himpPrices, replies: map[string][]himpReply{}, bases: map[string]uint64{}, hosts: map[string]*himpHost{}, clock: sidecartest.NewFakeClock(sidecartest.DefaultClockStart())}
+		prices: himpPrices, replies: map[string][]himpReply{}, bases: map[string]uint64{}, hosts: map[string]*himpHost{}, provider: enclaves.provider, clock: enclaves.clock}
 	if _, err := rand.Read(bench.authority.key); err != nil {
 		t.Fatal(err)
 	}
@@ -669,15 +692,6 @@ func newHimpBench(t testing.TB, name string, pins harnessbench.Provenance, tasks
 	for index := range 20 {
 		bench.heldOut = append(bench.heldOut, fmt.Sprintf("HO-%02d", index+1))
 	}
-	tee, err := computetest.NewFakeTeeEvidence(&computetest.FakeTeeEvidenceArgs{Seed: name, Clock: bench.clock})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(tee.Close)
-	if bench.provider, err = computetest.NewFakeEnclaveProvider(&computetest.FakeEnclaveProviderArgs{Tee: tee, Seed: name}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(bench.provider.Close)
 	return bench
 }
 
@@ -1145,6 +1159,8 @@ func (self *himpBench) Probe(ctx context.Context, probe search.Probe) (search.Ob
 	if err != nil {
 		return search.Observation{}, err
 	}
+	// a second delete is no error, and this one covers a run that ends early
+	defer self.provider.DeleteVm(ctx, vmId)
 	way := ""
 	if self.way != nil {
 		// the mode is the signed probe's, which the enclave's own plan applies before the first command

@@ -51,6 +51,7 @@ func runUserTeep9(t *testing.T) {
 		answer, userTeepUnsealedText, "At seven, as before.", "It stays shut.")
 	runUserTeeCaseOf(t, "TEEP-9", args, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
+		plantUserTeepWords(prompt, answer)
 		service := world.seller.service
 		rota := newUserTeepRota(world)
 		// Also: what the provider wrote about its other routes is part of its gate's record.
@@ -99,14 +100,15 @@ func runUserTeep9(t *testing.T) {
 		world.cutAt(ctx, 1, 3, dana)
 
 		// Step 3: the broker lists the model at the plain route's host, as the TEE model and then as one with no TEE. The
-		// device refuses each: the policy names no such host.
+		// policy names no such host, so the device takes the first off her list and offers neither.
 		calls, requests := world.sentCounts()
 		for _, lie := range []struct {
-			edit func(*protocol.InferCatalogModel)
-			why  string
+			edit   func(*protocol.InferCatalogModel)
+			why    string
+			listed bool
 		}{
 			{why: userTeepHostText, edit: func(*protocol.InferCatalogModel) {}},
-			{why: "the compute policy lists no direct provider " + userTeeSlug, edit: func(model *protocol.InferCatalogModel) {
+			{why: "the compute policy lists no direct provider " + userTeeSlug, listed: true, edit: func(model *protocol.InferCatalogModel) {
 				model.Kind, model.Label = protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_DIRECT, string(sidecar.ComputeLabelNone)
 				model.ServingCodeUnmeasured, model.Holder, model.Region = false, "", ""
 			}},
@@ -120,7 +122,10 @@ func runUserTeep9(t *testing.T) {
 				}
 			})
 			dana.awaitEntry(ctx, userTeeModel, "unusable", func(entry *sidecar.InferModelsEntry) bool {
-				return entry != nil && strings.Contains(entry.Unavailable, lie.why)
+				if entry == nil {
+					return !lie.listed
+				}
+				return lie.listed && strings.Contains(entry.Unavailable, lie.why)
 			})
 			dana.requireInferRefused(ctx, userTeeModel, sidecar.InferErrorModelRefused, lie.why)
 			agent.requireRefused(ctx, prompt, sidecar.InferErrorModelRefused, lie.why)
