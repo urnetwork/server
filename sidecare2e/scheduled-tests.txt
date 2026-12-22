@@ -218,6 +218,7 @@ user stack recorded-harnesses sidecare2e TestE2eUserBot6
 user stack recorded-harnesses sidecare2e TestE2eUserBot6EveryHarness
 user stack recorded-harnesses sidecare2e TestE2eUserBot6HostedRecorded
 user stack lean-test-policy sidecare2e TestE2eUserBot7
+user stack scripted-model sidecare2e TestE2eUserBot7
 user stack scripted-model sidecare2e TestE2eUserBot7Backstops
 user stack scripted-model sidecare2e TestE2eUserBot7HostedRecordAndTaint
 user stack fake-engine sidecare2e TestE2eUserBot8
