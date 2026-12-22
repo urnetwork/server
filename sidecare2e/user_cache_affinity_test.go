@@ -137,6 +137,13 @@ func TestE2eUserCache8(t *testing.T) {
 		}
 
 		both()
+		first, other := kept["codex"].InstanceId, world.args.Instances[0].Id
+		if other == first {
+			other = world.args.Instances[1].Id
+		}
+		// Codex's machine turns slow. The device compares two machines by the first token each last gave it at a prompt's
+		// length, so once both have answered a short head it draws the faster, while a kept machine stays kept.
+		world.slow = map[string]time.Duration{first: userCacheTeeSlow}
 		drawn := map[string]bool{}
 		for len(drawn) < 2 {
 			if draws == userCache8Draws {
@@ -144,20 +151,14 @@ func TestE2eUserCache8(t *testing.T) {
 			}
 			drawn[short()] = true
 		}
-		// Both machines' first tokens are measured now, so a draw takes the faster one, while a kept machine stays kept.
-		first, other := kept["codex"].InstanceId, world.args.Instances[0].Id
-		if other == first {
-			other = world.args.Instances[1].Id
-		}
 		drew := func(want string) {
 			if got := short(); got != want {
 				t.Fatalf("a call with a short head drew %s, and %s is the faster machine", got, want)
 			}
 		}
-		world.slow = map[string]time.Duration{first: userCacheTeeSlow}
 		both()
 		drew(other)
-		world.slow = map[string]time.Duration{other: userCacheTeeSlow}
+		world.slow = map[string]time.Duration{other: 2 * userCacheTeeSlow}
 		drew(other) // the device knows only now that it slowed
 		both()
 		drew(first)
