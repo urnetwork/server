@@ -586,6 +586,9 @@ func caseDaemonErrorLines(log []byte) []string {
 // The routes of api's that a device's order for a certificate carries its service token to.
 var caseCertRoutes = regexp.MustCompile(`^(GET|POST) /tls/(certs|cert-order|cert-register|custom-(claim|progress|account|challenge))[/?\n]`)
 
+// The routes of the DNS API that a service of the platform carries its class's bearer to (owner decision 417).
+var caseDnsInternalRoutes = regexp.MustCompile(`^[A-Z]+ /dns/internal/`)
+
 // Takes the world's capture and stores as the close's sources, before its blocks start (NewWorld).
 func (self *caseClose) watch(t testing.TB, world *World) {
 	t.Helper()
@@ -622,8 +625,12 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 			t.Fatal(err)
 		}
 	}
-	// api checks a service token on its certificate routes alone (server/api, DESIGN §13.15)
-	if err := capture.ExpectCredentialAt("service_token", sidecartest.PrivacyClassHandler, "api request head", caseCertRoutes); err != nil {
+	// api checks a service token on its certificate routes alone (server/api, DESIGN §13.15), and the DNS API the bearer
+	// of a service on its internal ones
+	if err := errors.Join(
+		capture.ExpectCredentialAt("service_token", sidecartest.PrivacyClassHandler, "api request head", caseCertRoutes),
+		capture.ExpectCredentialAt("dns_internal_credential", sidecartest.PrivacyClassHandler, WorldBlockDns+" request head", caseDnsInternalRoutes),
+	); err != nil {
 		t.Fatal(err)
 	}
 	// a key a service keeps for itself, in the one Redis key its design gives it: a listener's lease key, which its
