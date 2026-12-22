@@ -146,57 +146,71 @@ func TestForwardingClientMint(t *testing.T) {
 	})
 }
 
-// An app's mint of its sidecar names the ClientKey the sidecar will bind (START-1's cut enrollment): the child holds
-// it, a repeat for the same key is the same client, before its binding and after, another key is another child, and a
-// key is refused from the network's root, for another client's child, on a child with no strict_exp and at a wrong length.
-func TestSidecarChildMintRepeatsByItsKey(t *testing.T) {
+// The mint of an app's sidecar, a child of the device client with both marks, names its key too: a repeat, as after a
+// lost answer, answers the client the first one made, a new key makes a new one, and the binding must hold the key. A
+// request that is not that mint and names a key is refused.
+func TestSidecarChildMintAnswersItsRepeat(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newForwardOnlyFixture(t)
 		device := self.mint(t, self.root, &AuthNetworkClientArgs{Description: "phone", DeviceSpec: "test"})
-		deviceSession := self.sessionOf(t, device)
+		phone := self.sessionOf(t, device)
 		childArgs := func(key []byte) *AuthNetworkClientArgs {
 			return &AuthNetworkClientArgs{
-				SourceClientId: device.ClientId, Description: "sidecar", DeviceSpec: "test",
+				SourceClientId: device.ClientId, Description: "sidecar", DeviceSpec: "sdk",
 				AdminRefused: true, StrictExp: true, DeclaresNoEgress: true, ClientPublicKey: key,
 			}
 		}
-		identity := testSidecarKey(t)
-		record := testSidecarBindingRecord(t, self.networkId, server.NewId(), identity, 1)
-		key := record.ClientPublicKey
-
-		child := self.mint(t, deviceSession, childArgs(key))
+		key := testSidecarKey(t)
+		child := self.mint(t, phone, childArgs(key))
+		repeat := self.mint(t, phone, childArgs(key))
+		connect.AssertEqual(t, *repeat.ClientId, *child.ClientId)
+		connect.AssertEqual(t, repeat.AdminRefused, true)
+		connect.AssertEqual(t, repeat.StrictExp, true)
+		connect.AssertEqual(t, repeat.DeclaresNoEgress, true)
+		requireTokenLifetime(t, self.clientOwnerFixture, *repeat.ByClientJwt, strictExpLifetime)
 		forwardOnly, storedKey := self.forwardRow(t, *child.ClientId)
-		if forwardOnly || !bytes.Equal(storedKey, key) || !child.StrictExp || !child.AdminRefused {
-			t.Fatalf("the child is forwarding %t, holds the key %t, and is marked %+v", forwardOnly, bytes.Equal(storedKey, key), child)
-		}
-		repeat := self.mint(t, deviceSession, childArgs(key))
-		if *repeat.ClientId != *child.ClientId || !repeat.StrictExp || !repeat.AdminRefused || !repeat.DeclaresNoEgress {
-			t.Fatalf("the repeat answered %+v, not the marked child %s", repeat, child.ClientId)
-		}
-		record.ClientId = *child.ClientId
-		if outcome, _ := BindSidecarIdentity(self.ctx, record, server.NowUtc()); outcome != SidecarBindAppended {
-			t.Fatalf("the child's binding: %s", outcome)
-		}
-		if bound := self.mint(t, deviceSession, childArgs(key)); *bound.ClientId != *child.ClientId {
-			t.Fatal("a repeat after the binding made another client")
-		}
-		if other := self.mint(t, deviceSession, childArgs(testSidecarKey(t))); *other.ClientId == *child.ClientId {
-			t.Fatal("another key answered the first child")
+		connect.AssertEqual(t, forwardOnly, false)
+		connect.AssertEqual(t, bytes.Equal(storedKey, key), true)
+		if other := self.mint(t, phone, childArgs(testSidecarKey(t))); *other.ClientId == *child.ClientId {
+			t.Fatal("another key answered the first client")
 		}
 
-		self.requireRefused(t, "by the network's root token", self.root, childArgs(testSidecarKey(t)), clientPublicKeyMarkMessage)
-		otherSource := childArgs(testSidecarKey(t))
+		// only the key's holder binds the client, which still answers the repeat afterwards
+		record := testSidecarBindingRecord(t, self.networkId, server.NewId(), testSidecarKey(t), 1)
+		record.ClientId = *child.ClientId
+		if outcome, _ := BindSidecarIdentity(self.ctx, record, server.NowUtc()); outcome == SidecarBindAppended {
+			t.Fatal("a binding of another key was taken")
+		}
+		record.ClientPublicKey = key
+		if outcome, _ := BindSidecarIdentity(self.ctx, record, server.NowUtc()); outcome != SidecarBindAppended {
+			t.Fatalf("the key's own binding: %s", outcome)
+		}
+		repeat = self.mint(t, phone, childArgs(key))
+		connect.AssertEqual(t, *repeat.ClientId, *child.ClientId)
+
+		// a forwarding client and a plain child of one key are never taken for each other
+		forwarding := self.mint(t, self.sidecarSession, self.forwardArgs(key))
+		sidecarChild := childArgs(key)
+		sidecarChild.SourceClientId = self.sidecarClient.ClientId
+		if other := self.mint(t, self.sidecarSession, sidecarChild); *other.ClientId == *forwarding.ClientId {
+			t.Fatal("a forwarding client answered a plain child's mint")
+		}
+
+		shortKey, oneMark, otherSource, window := childArgs(key[:16]), childArgs(key), childArgs(key), childArgs(key)
+		oneMark.StrictExp = false
 		otherSource.SourceClientId = self.sidecarClient.ClientId
-		self.requireRefused(t, "for another client's child", deviceSession, otherSource, clientPublicKeyMarkMessage)
-		unmarked := childArgs(testSidecarKey(t))
-		unmarked.StrictExp = false
-		self.requireRefused(t, "with no strict_exp", deviceSession, unmarked, clientPublicKeyMarkMessage)
-		self.requireRefused(t, "with a short key", deviceSession, childArgs(key[:16]), clientPublicKeyMarkMessage)
+		window.DeclaresNoEgress, window.EgressWindow = false, true
+		for name, args := range map[string]*AuthNetworkClientArgs{
+			"a short key": shortKey, "one mark alone": oneMark, "another client's child": otherSource, "an egress window": window,
+		} {
+			self.requireRefused(t, name, phone, args, clientPublicKeyMarkMessage)
+		}
+		self.requireRefused(t, "by the network's root token", self.root, childArgs(key), clientPublicKeyMarkMessage)
 	})
 }
 
 // A forwarding mint is refused unless S's own bound client asks for its own child with a 32-byte key; a key without
-// a mark is refused; a reissue cannot add the mark or change the key.
+// the mark is refused; a reissue cannot add the mark or change the key.
 func TestForwardingClientMintRefusals(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newForwardOnlyFixture(t)

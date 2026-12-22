@@ -255,10 +255,10 @@ type AuthNetworkClientArgs struct {
 	// strict_exp and admin_refused too, kept for life and inherited by F's
 	// children (network_client_owner_model.go's checkForwardOnlyMint).
 	ForwardOnly bool `json:"forward_only,omitempty"`
-	// A new client's ClientKey, Ed25519, 32 bytes: with no binding, what its
-	// proofs are checked against, and the one key it may bind. Taken with
-	// forward_only, and for a strict_exp child of the caller's own client, whose
-	// repeat for the same key reissues the child (checkKeyedChildMint).
+	// The ClientKey, Ed25519, 32 bytes, of a new forwarding client or of the
+	// sidecar an app enrolls as its device client's child: with no binding, what
+	// the client's proofs are checked against, and what a repeat of a mint whose
+	// answer was lost finds the client by.
 	ClientPublicKey []byte `json:"client_public_key,omitempty"`
 
 	// what POST /network/enroll adds to the mint (EnrollNetworkClient), which no
@@ -538,7 +538,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 		return
 	}
 
-	// a mint that names a key asks its source and key first, and a repeat of
+	// a forwarding client's mint asks its source and key first, and a repeat of
 	// one reissues the client it made (§7.4)
 	reuseClientId, forwardOnlyMessage, err := checkForwardOnlyMint(clientSession.Ctx, authClient, clientSession)
 	if err != nil {
@@ -1376,7 +1376,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 					ownerUserId:     &ownerUserId,
 					ephemeral:       authClient.Ephemeral,
 					marks:           marks,
-					clientPublicKey: mintedClientKey(authClient, parentMarks),
+					clientPublicKey: childMintKey(authClient, parentMarks),
 				}
 				// Keep the authenticated membership on marked, directly minted devices too. In a team a
 				// removed and rejoined member has a different member_id despite retaining the same user_id.
@@ -2311,6 +2311,8 @@ func deactivatePrewalkedNetworkClientsCountedInTx(ctx context.Context, tx server
 	// the connect and proxy processes close what they hold of the clients, and
 	// the clients' counterparties close their contracts (CLIENTCLOSE.md)
 	addClientsRemovedPostCommit(ctx, tx, deactivatedClientIds)
+	// a removed sidecar gives its place among the connected sidecars back
+	addSidecarClientsRemovedPostCommit(ctx, tx, networkId, deactivatedClientIds)
 	return lockedCount, deactivatedCount, nil
 }
 

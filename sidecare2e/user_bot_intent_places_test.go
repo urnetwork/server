@@ -42,7 +42,9 @@ func TestE2eUserBot14Night(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(container.root, path), []byte(notes), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		agent := &userParAgent{machine: desk.build, model: userParDeskModelName(userBot14Strong), feed: newUserParFeed(ctx, desk.settings, "")}
+		late := *desk.settings
+		late.ShownTimeout += userBot10StartLimit
+		agent := &userParAgent{machine: desk.build, model: userParDeskModelName(userBot14Strong), feed: newUserParFeed(ctx, &late, "")}
 		defer desk.build.harness.Subscribe(func(event *sidecar.HarnessEvent) {
 			if encoded, err := event.Json(); err == nil {
 				agent.feed.OnEvent(string(encoded))
