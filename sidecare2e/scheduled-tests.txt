@@ -215,6 +215,7 @@ user stack default sidecare2e TestE2eUserTier21
 user stack default sidecare2e TestE2eUserTier21StoreIndexer tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier22
 user stack default sidecare2e TestE2eUserTier22Downgrade
+user stack default sidecare2e TestE2eUserTier22Harness tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier22Mail
 user stack default sidecare2e TestE2eUserTier22Routes
 user stack default sidecare2e TestE2eUserTier23
