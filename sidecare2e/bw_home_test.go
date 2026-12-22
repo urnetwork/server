@@ -11,6 +11,9 @@
 // Both devices are the sdk's app, the laptop on the desktop's host class. A stock `ur daemon` cannot stand for the
 // laptop: its receiver asks the public DNS for each sender's records and waits ten minutes for its own key, and a test
 // reaches neither the one nor the other.
+//
+// The apps reach the world by the names of testdata/store5's host table: a case has a host-table row for store5 in
+// container/needs.tsv, and by hand runs with `e2e run --host-table store5`.
 
 package sidecare2e
 
