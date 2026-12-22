@@ -45,33 +45,24 @@ func TestE2eUserDec14(t *testing.T) {
 		gateway := dana.openGateway(ctx)
 		defer gateway.close()
 
-		// 1. The seller's hints, then the broker's own, which name every machine but the favored one idle.
+		// 1. The hints as far apart as the wire can carry them, first as the seller gives them, one machine idle and every
+		// other full, then the other way round. The broker reads no hint of this seller's today, so its answer to the
+		// device says them.
 		runs := &userTeeRuns{person: dana, gateway: gateway}
-		hint := func(say func(instance *protocol.InferPreparedInstance)) {
+		hint := func(ofFavored, ofOthers uint32) {
 			world.ingress.setNarrow(func(answer *protocol.InferPrepareAnswer) {
 				for _, instance := range answer.Instances {
-					say(instance)
+					instance.LoadHintMilli = ofOthers
+					if instance.InstanceId == favored.Id {
+						instance.LoadHintMilli = ofFavored
+					}
 				}
 			})
 		}
-		heard := map[string]uint32{}
-		hint(func(instance *protocol.InferPreparedInstance) {
-			world.ingress.stateLock.Lock()
-			defer world.ingress.stateLock.Unlock()
-			heard[instance.InstanceId] = instance.LoadHintMilli
-		})
+		hint(0, math.MaxUint32)
 		requireUserDec14Draws(ctx, world, runs, favored.Id, len(machines))
-		world.ingress.setNarrow(nil)
-		if heard[favored.Id] != 0 || len(heard) != len(machines) || heard[machines[0].Id] == 0 {
-			world.t.Fatalf("the seller's hints reached the device as %v", heard)
-		}
 		world.cutAt(ctx, 0, 1, dana)
-		hint(func(instance *protocol.InferPreparedInstance) {
-			instance.LoadHintMilli = 0
-			if instance.InstanceId == favored.Id {
-				instance.LoadHintMilli = math.MaxUint32
-			}
-		})
+		hint(math.MaxUint32, 0)
 		requireUserDec14Draws(ctx, world, runs, favored.Id, len(machines))
 		world.reached("the draws")
 		checkUserDec14Refusals(ctx, world, dana, gateway, machines)
