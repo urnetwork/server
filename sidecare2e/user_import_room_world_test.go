@@ -50,6 +50,8 @@ type userImportRoomWorldSettings struct {
 	ApprovalTimeout time.Duration
 	// Turns on the person's mail.
 	Mail bool
+	// Lets the desk's classifier decide what its gate gives it.
+	Auto bool
 }
 
 type userImportRoomWorld struct {
@@ -97,6 +99,7 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	tool.Name, tool.Timeout = settings.Name, settings.Timeout
 	tool.StartCompute = self.startCompute
 	tool.Mail = settings.Mail
+	tool.ConfigureWorld = func(world *WorldSettings) { world.AutoApprovals = settings.Auto }
 	tool.ConfigureComputer = self.configureComputer
 	runUserToolWorld(t, tool, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		self.userToolWorld, self.t, self.executable = world, t, world.desk.cli.executable

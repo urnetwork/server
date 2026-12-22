@@ -17,6 +17,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -551,6 +552,212 @@ func TestE2eUserImp13(t *testing.T) {
 
 		// Holds: nothing the hosted side saw names the import's source or the commit someone has
 		dana.requirePrivate(t, map[string]string{"the import's source": source, "the pulled commit": pinned, "the fixed commit": fixed})
+		qualification.hold()
+	})
+}
+
+// What one MCP call of an import's came to: the text the harness reads, and whether it is a refusal.
+type userImportCall struct {
+	text    string
+	refused bool
+	err     error
+}
+
+// Has the import's harness call one of ur's tools, and leaves it to its answer.
+func (self *userImportRoom) calls(ctx context.Context, tool string, args map[string]any) <-chan *userImportCall {
+	answered := make(chan *userImportCall, 1)
+	go func() {
+		reply, err := self.turn(ctx, &userFlHarnessCall{Op: "tool", Tool: tool, Args: args})
+		if err != nil {
+			answered <- &userImportCall{err: err}
+			return
+		}
+		var result struct {
+			IsError bool `json:"isError"`
+		}
+		if len(reply.Result) != 0 {
+			err = json.Unmarshal(reply.Result, &result)
+		}
+		answered <- &userImportCall{text: string(reply.Result) + reply.Refusal, refused: reply.Refusal != "" || result.IsError, err: err}
+	}()
+	return answered
+}
+
+func awaitUserImportCall(ctx context.Context, t testing.TB, what string, answered <-chan *userImportCall, refused bool) string {
+	t.Helper()
+	select {
+	case call := <-answered:
+		if call.err != nil || call.refused != refused {
+			t.Fatalf("%s: refused %t, want %t, %v: %s", what, call.refused, refused, call.err, call.text)
+		}
+		return call.text
+	case <-ctx.Done():
+		t.Fatalf("%s had no answer: %v", what, ctx.Err())
+		return ""
+	}
+}
+
+// IMP-11: the review says what an import reaches, and where its enclave reaches out its person's mail enters it only by
+// a crossing they approve.
+func TestE2eUserImp11(t *testing.T) {
+	qualification := readUserToolQualification(t, "IMP-11")
+	settings := defaultUserImportRoomWorldSettings()
+	settings.Packs, settings.Mail, settings.Auto = []string{computetest.FakePackReader}, true, true
+	settings.Timeout *= 2
+	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
+		const reader, quiet, bound, source = computetest.FakePackReader, "quietpack", "boundpack", "readerpack/readerpack"
+		const site, page, letter, note = "docs.example.com", "The guide to the lake path, speedwell.", "The keys are under the third pot, tamarisk.", "Rate limits: 100 a minute, saffron.\n"
+		const reaches = "Runs in its own enclave, with your network's internet, like your other enclaves. In this version it can read your repos and history through sidecar. " +
+			"It asks before it reads your mail, calendar, services or private files, and before it writes or sends."
+		const reachesNothing = "Runs in its own enclave, with no internet. In this version it can read your files, mail, calendar and history through sidecar, like your other enclaves, " +
+			"and asks before it writes or sends."
+		world.public.addSite(site, netip.MustParseAddr("203.0.113.141"), map[string]*computetest.FakeWebPage{"/guide": {Body: []byte(page)}})
+		classifier := &safeDesk{settings: DefaultSafeDeskSettings(), laptop: world.desk.device}
+		classifier.installCheck(ctx, t)
+		if err := world.desk.app.AckDisclosure(safeDeskAutoNotice); err != nil {
+			t.Fatalf("turn on automatic approvals: %v", err)
+		}
+		message := world.mail.deliver(ctx, t, &userToolLetter{From: "bo@shop.example", Subject: "The keys", Body: letter})
+		notes, err := world.network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitWorldRepoKeys(t, ctx, world.World, world.network, notes)
+		if _, err := world.desk.core.EvsClient().Repo(notes).Write(ctx, &sidecar.EvsWriteArgs{Path: "limits.md", Content: strings.NewReader(note), Size: int64(len(note))}); err != nil {
+			t.Fatal(err)
+		}
+		world.release(t, "0.4.2-1", &computetest.FakeFeaturedSkill{Pack: world.pack(t, reader), Commit: world.head(ctx, t, source)})
+
+		// 1 and 2. each review says what its import reaches, before anything is made
+		quietFlags := []string{"--name", quiet, "--egress", "none"}
+		for _, review := range []struct {
+			args       []string
+			says, isnt string
+		}{
+			{args: []string{reader}, says: reaches, isnt: reachesNothing},
+			{args: append([]string{source}, quietFlags...), says: reachesNothing, isnt: reaches},
+		} {
+			shown := world.desk.mustRun(ctx, append(append([]string{"import"}, review.args...), "--dry-run")...)
+			if !strings.Contains(shown, review.says) || strings.Contains(shown, review.isnt) {
+				t.Fatalf("the review of %v doesn't say %q:\n%s", review.args, review.says, shown)
+			}
+			raw, err := world.desk.app.Programs().Detect(fmt.Sprintf(`{"input":%q}`, review.args[0]))
+			if page := decodeUserImport[sidecar.ProgramPackReview](t, "the page's review", raw, err); !slices.Contains(page.Notices, reaches) {
+				t.Fatalf("the page's review of %s says %q", review.args[0], page.Notices)
+			}
+		}
+		world.takeCards(t)
+		// Also: no value or flag gives an import the restricted role yet
+		for _, flags := range [][]string{{"--role", "restricted"}, {"--restricted"}, {"--egress", "restricted"}} {
+			if output, refused, err := world.desk.run(ctx, append([]string{"import", source, "--dry-run"}, flags...)...); err == nil {
+				t.Fatalf("ur import took %v:\n%s%s", flags, output, refused)
+			}
+		}
+
+		room := world.get(ctx, t, reader, reader)
+		silent := world.getMore(ctx, t, quiet, source, quietFlags...)
+		for index, card := range world.takeCards(t, userImportCreateCard, userImportCreateCard) {
+			if says := []string{reaches, reachesNothing}[index]; !strings.Contains(card.Text, says) {
+				t.Fatalf("a Get's card doesn't say %q:\n%s", says, card.Text)
+			}
+		}
+		way, silentWay := world.openWay(ctx, t, room), world.openWay(ctx, t, silent)
+
+		// 3. where the enclave reaches out a mail read waits for Dana, whose card shows it, and her no keeps it all out
+		read := map[string]any{"id": message}
+		crossing := func(answered <-chan *userImportCall) *sdk.SidecarApprovalItem {
+			t.Helper()
+			card, err := world.awaitCard(ctx, func(item *sdk.SidecarApprovalItem) bool { return strings.Contains(item.Text, reader+" • mail_read") })
+			if err != nil {
+				t.Fatalf("the crossing's card: %v", err)
+			}
+			if card.Action != "tainted_send" || card.Kind != sdk.SidecarApprovalKindRequest || card.Uses != 1 || card.Channel != "device" || card.Refused != "" ||
+				!strings.Contains(card.Text, message) || !strings.Contains(card.Text, "What this reads is your private data. It goes into "+reader+"'s container, which reaches the internet.") {
+				t.Fatalf("the crossing's card: %+v", card)
+			}
+			select {
+			case call := <-answered:
+				t.Fatalf("the import's mail read did not wait for Dana: %+v", call)
+			default:
+			}
+			return card
+		}
+		decided := classifier.check.callCount()
+		answered := room.calls(ctx, "mail_read", read)
+		card := crossing(answered)
+		if found := room.holding(t, letter); len(found) != 0 {
+			t.Fatalf("Dana's mail is in %q before she decided", found)
+		}
+		world.answerCard(ctx, t, card, sdk.SidecarDecisionDeny)
+		if text := awaitUserImportCall(ctx, t, "a declined crossing", answered, true); strings.Contains(text, "tamarisk") || strings.Contains(text, "The keys") {
+			t.Fatalf("a declined crossing told the import %s", text)
+		}
+		if found := room.holding(t, letter, "The keys", "bo@shop.example"); len(found) != 0 {
+			t.Fatalf("Dana's mail is in %q after she declined", found)
+		}
+
+		// 4. the next one, approved on her phone, answers that read alone, marked as outside text in a tainted run
+		answered = room.calls(ctx, "mail_read", read)
+		world.answerCard(ctx, t, crossing(answered), sdk.SidecarDecisionApprove)
+		text := awaitUserImportCall(ctx, t, "an approved crossing", answered, false)
+		requireRead := func(room *userImportRoom, text string) {
+			t.Helper()
+			runs, err := room.room.guest.Sidecar().Runs()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(text, letter) || !strings.Contains(text, "untrusted") || !runs.Tainted(room.runId) {
+				t.Fatalf("the mail read was not answered as tainted: %s", text)
+			}
+		}
+		requireRead(room, text)
+		answered = room.calls(ctx, "mail_read", read)
+		world.answerCard(ctx, t, crossing(answered), sdk.SidecarDecisionDeny)
+		awaitUserImportCall(ctx, t, "a crossing after an approved one", answered, true)
+		if made := classifier.check.callCount(); made != decided {
+			t.Fatalf("the classifier scored %d of the import's crossings", made-decided)
+		}
+
+		// 5. it reaches a site as an enclave may, and the proxy sees the request
+		if got, err := way.fetch(ctx, "https://"+site+"/guide"); err != nil || got != page {
+			t.Fatalf("the import fetched %q: %v", got, err)
+		}
+		if flows := way.proxy.Flows(); len(flows) != 1 || flows[0].Target != site+":443" || !strings.HasPrefix(string(flows[0].ToTarget), "GET /guide ") {
+			t.Fatalf("the proxy saw %d requests of the import's", len(flows))
+		}
+
+		// 6. with no internet the same read needs nobody, is tainted all the same, and nothing leaves
+		dials := len(world.public.siteDials())
+		requireRead(silent, awaitUserImportCall(ctx, t, "a mail read with no internet", silent.calls(ctx, "mail_read", read), false))
+		if got, err := silentWay.fetch(ctx, "https://"+site+"/guide"); err == nil {
+			t.Fatalf("an import with no internet fetched %q", got)
+		}
+		if flows := silentWay.proxy.Flows(); len(flows) != 0 || len(world.public.siteDials()) != dials {
+			t.Fatalf("an import with no internet sent %d requests, and the exits dialed %d sites", len(flows), len(world.public.siteDials())-dials)
+		}
+		world.takeCards(t)
+
+		// Holds: a repo binding narrows no read, and neither container has a password or a key of Dana's
+		bounded := world.getMore(ctx, t, bound, source, "--name", bound, "--repo", "acme/api")
+		world.takeCards(t, userImportCreateCard)
+		if repo := world.installed(t, bound).Reference.Fields.Repo; repo != "acme/api" {
+			t.Fatalf("the import is bound to %q", repo)
+		}
+		for _, made := range []*userImportRoom{room, bounded} {
+			if text := awaitUserImportCall(ctx, t, "a read of another repo", made.calls(ctx, "evs_read", map[string]any{"repo": notes.String(), "path": "limits.md"}), false); !strings.Contains(text, "saffron") {
+				t.Fatalf("the import read %s", text)
+			}
+		}
+		world.takeCards(t)
+		for _, made := range []*userImportRoom{room, silent, bounded} {
+			made.requireNoCredential(t)
+			for _, device := range world.network.Clients {
+				if found := made.holding(t, strings.TrimPrefix(device.Bearer(), "Bearer ")); len(found) != 0 {
+					t.Fatalf("%q hold the key %s signs in with", found, device.Name)
+				}
+			}
+		}
+		world.requirePrivate(t, map[string]string{"Dana's mail": letter, "her note": strings.TrimSpace(note)})
 		qualification.hold()
 	})
 }

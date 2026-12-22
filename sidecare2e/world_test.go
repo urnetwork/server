@@ -218,6 +218,9 @@ type WorldSettings struct {
 	// which the T3World installs over api's gate cache as api's process does when the switch is on at its start. false,
 	// as production ships the switch.
 	AclContractGate bool
+	// Whether InstallApprovalGate gives a device its own classifier as the gate's automatic decision, as ur daemon does.
+	// false, so a tainted request waits for its person.
+	AutoApprovals bool
 	// The bytes of each internal gate caller's bearer: the format's (server.DefaultInternalGateSettings).
 	InternalGateBearerByteCount int
 	// How long a block may take to stop, its Run returning, when the world closes or chaos stops it.

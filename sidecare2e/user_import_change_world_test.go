@@ -9,7 +9,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -31,6 +33,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -96,6 +99,101 @@ func (self *userImportRoomGuest) openSetupProxy(ctx context.Context, network *si
 		<-served
 		tunnels.Wait()
 	}, nil
+}
+
+// An import's way to the internet while it runs, which an enclave has beside sidecar's tools: a proxy that opens TLS and
+// keeps what passes, over the exits of the room's own device. It takes the mode the enclave's sponsor holds for it, and
+// with none a connection meets nobody. No deployment's enclave opens its default egress yet (cli/cmd_enclave_daemon.go
+// applies none), so what this proxy lets out is no evidence of one that does.
+type userImportRoomWay struct {
+	room    *userImportRoom
+	proxy   *sidecartest.InterceptingProxy
+	address string
+	ca      string
+}
+
+func (self *userImportRoomWorld) openWay(ctx context.Context, t testing.TB, room *userImportRoom) *userImportRoomWay {
+	t.Helper()
+	public, err := sidecar.NewProgramImportPublicForTest(ctx, room.room.guest.Sidecar())
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots, err := os.ReadFile(os.Getenv("SSL_CERT_FILE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := sidecartest.DefaultInterceptingProxySettings()
+	settings.TargetRoots = x509.NewCertPool()
+	settings.TargetRoots.AppendCertsFromPEM(roots)
+	settings.Dial = func(ctx context.Context, _ string, address string) (net.Conn, error) {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		addrs, err := public.PublicAddresses(ctx, host)
+		if err != nil || len(addrs) == 0 {
+			return nil, fmt.Errorf("%s has no address: %w", host, err)
+		}
+		return public.Tunnel(ctx, host, addrs[:1])
+	}
+	way := &userImportRoomWay{room: room, ca: room.path("etc/way.pem")}
+	if way.proxy, err = sidecartest.NewInterceptingProxy(nil, settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeUserImportRoomFile(way.ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: way.proxy.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	way.address = "http://" + listener.Addr().String()
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			if mode, err := self.egressOf(ctx, room); err != nil || mode == string(sidecar.EnclaveEgressNone) {
+				conn.Close()
+				continue
+			}
+			way.proxy.Serve(conn)
+		}
+	}()
+	t.Cleanup(func() {
+		listener.Close()
+		<-served
+		way.proxy.Close()
+	})
+	return way
+}
+
+// The egress mode the room's sponsor holds for its enclave.
+func (self *userImportRoomWorld) egressOf(ctx context.Context, room *userImportRoom) (string, error) {
+	store, err := self.desk.core.EnclaveSettingsStore()
+	if err != nil {
+		return "", err
+	}
+	room.stateLock.Lock()
+	enclaveId := room.claim.EnclaveId
+	room.stateLock.Unlock()
+	read, err := store.Read(ctx, enclaveId)
+	if err != nil {
+		return "", err
+	}
+	if read.File == nil {
+		return "", errors.New("the enclave has no settings")
+	}
+	return read.File.Egress, nil
+}
+
+// Has the import fetch a page as its harness's shell does.
+func (self *userImportRoomWay) fetch(ctx context.Context, target string) (string, error) {
+	return self.room.exec(ctx, map[string]string{"HTTPS_PROXY": self.address, "https_proxy": self.address, "CURL_CA_BUNDLE": self.ca},
+		"curl", "-fsS", "-m", "30", target)
 }
 
 // The installed pack of a room, for the comparison an update shows.
