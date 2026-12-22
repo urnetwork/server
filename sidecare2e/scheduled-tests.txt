@@ -405,6 +405,7 @@ user stack default sidecare2e TestE2eUserDec6
 user stack default sidecare2e TestE2eUserDec7
 user stack default sidecare2e TestE2eUserDec8
 user stack default sidecare2e TestE2eUserDec9
+user stack default sidecare2e TestE2eUserDec11
 user stack default sidecare2e TestE2eUserTee6
 user stack default sidecare2e TestE2eUserTee6CloudRegions
 user stack default sidecare2e TestE2eUserTee7
