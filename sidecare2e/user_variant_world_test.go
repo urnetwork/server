@@ -66,6 +66,9 @@ type userVariantSettings struct {
 	OpenApp         func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar
 	// The settings of the device each app opened from now on runs on, nil for the defaults.
 	PhoneDevice func(t testing.TB) *sdk.DeviceLocalSettings
+	// Each app keeps the sign-in it was opened with beside its device's own token, as the shipped apps do: with it alone
+	// an app lists the account's devices. False leaves the apps with their device's token.
+	KeepsSignIn bool
 	// The world's blocks and further changes to its settings, the origins and the network's store aside.
 	Blocks    []string
 	Configure []func(settings *WorldSettings)
@@ -406,6 +409,10 @@ func (self *userVariantWorld) newApp(ctx context.Context, t testing.TB) *userSdk
 	deviceSettings := sdk.DefaultDeviceLocalSettings()
 	if self.Settings.PhoneDevice != nil {
 		deviceSettings = self.Settings.PhoneDevice(t)
+	}
+	if self.Settings.KeepsSignIn {
+		// signing the device in puts back what the Api held before, and its device then keeps that beside its own token
+		self.Space.GetApi().SetByJwt(self.Credential)
 	}
 	device := signInUserSdkDeviceWith(ctx, t, self.Space, self.Credential, deviceSettings)
 	phone := newUserSdkPhoneOn(ctx, t, self.Space, device, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
