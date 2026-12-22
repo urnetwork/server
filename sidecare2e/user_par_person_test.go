@@ -218,7 +218,7 @@ func TestE2eUserPar11(t *testing.T) {
 func runUserPar11(ctx context.Context, t testing.TB, rig *userPar11Rig, qualification *userParQualification) {
 	t.Helper()
 	running := startUserPar11Laptop(ctx, t, rig.input)
-	tools := []string{"write"}
+	tools := []string{sidecar.AgentToolWorkPlan, "write"}
 	agentId, runId := running.newAgent(t, "dana-field-guide", tools)
 	if err := running.view.Prompt(agentId, userPar11FirstTask.prompt); err != nil {
 		t.Fatal(err)
@@ -237,8 +237,9 @@ func runUserPar11(ctx context.Context, t testing.TB, rig *userPar11Rig, qualific
 	checkUserPar11Turns(t, &userPar11FirstTask, running.finished(ctx, t, agentId))
 	reading := readUserPar11Run(ctx, t, rig, runId)
 	reading.checkPrefix(t, &userPar11FirstTask)
-	if len(reading.callIds) >= userPar11FirstTask.stallAt {
-		t.Fatalf("the phone shows %d calls of a laptop cut off after %d", len(reading.callIds), userPar11FirstTask.stallAt-1)
+	// the plan and each turn before the one that stalled
+	if len(reading.callIds) > userPar11FirstTask.stallAt {
+		t.Fatalf("the phone shows %d calls of a laptop cut off after %d", len(reading.callIds), userPar11FirstTask.stallAt)
 	}
 	running.kill(t)
 	running = startUserPar11Laptop(ctx, t, rig.input)
@@ -437,8 +438,7 @@ func TestE2eUserPar13(t *testing.T) {
 		qualification := userParQualificationFor(t, "PAR-13", []string{"default"}, userParBeforeDecision, userParAfterDecision, userParAfterStore)
 		runs := &userParRunLog{}
 		defer stack.harness.Subscribe(runs.take)()
-		lead := stack.agent(ctx, t, "par-lead", sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait, sidecar.HarnessToolAskPerson,
-			sidecar.HarnessToolEvsRead, sidecar.HarnessToolEvsWrite, sidecar.HarnessToolJobWait)
+		lead := stack.lead(ctx, t)
 		leadRunId := lead.Run().Id()
 		meter := func() *sidecar.HarnessParallelMeter {
 			t.Helper()
@@ -530,8 +530,13 @@ func TestE2eUserPar13NoWaits(t *testing.T) {
 		runs := &userParRunLog{}
 		defer stack.harness.Subscribe(runs.take)()
 		const first, second = "Say hello.", "Say it again."
-		stack.model.onText(first, userParText("Hello."))
-		stack.model.onText(second, userParText("Hello again."))
+		// each reads one file, since an agent is told its meter with a tool's result
+		for prompt, answer := range map[string]string{first: "Hello.", second: "Hello again."} {
+			callId := "read-for-" + answer
+			stack.model.onText(prompt, userParCalls("", &computetest.ScriptedToolCall{Id: callId, Name: sidecar.HarnessToolEvsRead,
+				Arguments: string(userProgramJson(t, map[string]any{"repo": stack.shared.RepoId().String(), "path": userParChecklistPath}))}))
+			stack.model.onResult(callId, func(string) *computetest.ScriptedTurn { return userParText(answer) })
+		}
 		agent := stack.agent(ctx, t, "par-quick", sidecar.HarnessToolEvsRead)
 		qualification.at(t, stack.world, userParBeforeRun)
 		resume := stack.clock.Hold()
@@ -541,8 +546,8 @@ func TestE2eUserPar13NoWaits(t *testing.T) {
 		stack.prompt(ctx, t, agent, second)
 		userProgramIdle(ctx, t, agent)
 		_, usages := runs.of(agent)
-		if len(usages) != 2 {
-			t.Fatalf("two quick answers show %d meters", len(usages))
+		if len(usages) != 4 {
+			t.Fatalf("two quick answers of two turns each show %d meters", len(usages))
 		}
 		for _, usage := range usages {
 			meter := usage.ParallelMeter()
@@ -572,7 +577,6 @@ func TestE2eUserPar13BusySession(t *testing.T) {
 		qualification := userParQualificationFor(t, "PAR-13", []string{"default"}, userParBeforeRun)
 		copilot, closeCopilot := desk.open(ctx, t, 74, userPar12Copilot)
 		defer closeCopilot()
-		userProgramWriter(ctx, t, desk.device)
 		defer model.explain(t)
 		if err := desk.laptop.SetInferLocalEngine(model); err != nil {
 			t.Fatal(err)
@@ -584,12 +588,12 @@ func TestE2eUserPar13BusySession(t *testing.T) {
 		waits := newUserParWaits()
 		defer harness.Subscribe(waits.take)()
 		stack := &userParStack{core: desk.laptop, harness: harness, model: model, waits: waits}
-		agent := stack.agent(ctx, t, "par-session", "harness_run", "harness_run_wait")
+		agent := stack.agent(ctx, t, "par-session", sidecar.AgentToolWorkPlan, "harness_run", "harness_run_wait")
 		const prompt = "Have the atlas session count its pages."
 		const task = "Count the atlas's pages."
 		const answer = "Forty pages."
 		sent := make(chan string, 1)
-		model.onText(prompt, userParCalls("", &computetest.ScriptedToolCall{Id: "send-run", Name: "harness_run",
+		model.onWork(t, "plan-run", prompt, userParCalls("", &computetest.ScriptedToolCall{Id: "send-run", Name: "harness_run",
 			Arguments: string(userProgramJson(t, map[string]any{"model": copilot.model, "task": task, "read_only": true}))}))
 		model.onResult("send-run", func(result string) *computetest.ScriptedTurn {
 			run, ok := strings.CutPrefix(strings.TrimSpace(result), "run ")
@@ -755,8 +759,7 @@ func TestE2eUserPar14(t *testing.T) {
 
 	withUserParStack(t, "dana-par-14", func(t testing.TB, ctx context.Context, stack *userParStack) {
 		qualification := userParQualificationFor(t, "PAR-14", []string{"default"}, userParBeforeDecision, userParAfterDecision, userParAfterStore)
-		lead := stack.agent(ctx, t, "par-lead", sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait, sidecar.HarnessToolAskPerson,
-			sidecar.HarnessToolEvsRead, sidecar.HarnessToolEvsWrite, sidecar.HarnessToolJobWait)
+		lead := stack.lead(ctx, t)
 		stack.meetPerson(ctx, t, lead, func(*userParPersonWait) {}, func(*userParPersonWait) {
 			qualification.at(t, stack.world, userParBeforeDecision)
 		})

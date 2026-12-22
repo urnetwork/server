@@ -378,6 +378,8 @@ func withUserPar12Desk(t *testing.T, name string, run func(context.Context, test
 			}
 			return covered == 2, nil
 		})
+		// a session is claimed under the laptop's own right to write its record
+		userProgramWriter(ctx, t, laptop)
 		host, err := laptop.Sidecar().NewAttachedHarnessHost()
 		if err != nil {
 			t.Fatal(err)
