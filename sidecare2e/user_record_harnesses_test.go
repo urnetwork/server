@@ -524,7 +524,8 @@ func installUserRecordHarness(ctx, lifetime context.Context, t testing.TB, execu
 		StateDirectory: filepath.Join(filepath.Dir(harness.cli.home), "state", "ur", harness.cli.instance),
 		Ingest:         sidecar.DefaultSidecarSettings().Ingest,
 	}
-	args := []string{"install-harness", adapter, "--agent=" + label}
+	installArgs.SetSkills(sidecar.DefaultSidecarSettings())
+	args := []string{"install", adapter, "--agent=" + label}
 	if project {
 		root = directory
 		installArgs.ProjectDirectory = directory
@@ -589,7 +590,7 @@ func installUserRecordHarness(ctx, lifetime context.Context, t testing.TB, execu
 		harness.config.hookCommands[event] = groups[0].Hooks[0].Command
 	}
 	skillPath := filepath.Join(skillDirectory, "skills", sidecar.SkillName, "SKILL.md")
-	wantedSkill, err := sidecar.SkillText(sidecar.SkillProfileInstalled)
+	wantedSkill, err := sidecar.SkillTextForSet(sidecar.SkillProfileInstalled, sidecar.SkillSet(sidecar.DefaultSidecarSettings()))
 	if err != nil || want[skillPath].bytes != wantedSkill {
 		t.Fatalf("%s installed a different published skill: %v", label, err)
 	}

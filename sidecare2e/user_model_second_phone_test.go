@@ -94,7 +94,7 @@ func TestE2eUserModel1SecondPhone(t *testing.T) {
 		}
 		awaitPassiveVaultT3(t, ctx, "the one remote answer's charge", func(context.Context) (bool, error) {
 			balance := phone.balance(t)
-			return balance.BalanceNanoUsd == directFixtureFunding-directFixtureCharge && balance.HeldNanoUsd == 0, nil
+			return balance.BalanceNanoUsd == directFixtureFunding-userModelPhoneCharge && balance.HeldNanoUsd == 0, nil
 		})
 		if host.loads.Load() != 0 || host.calls.Load() != 0 {
 			t.Fatal("the small phone loaded a model that does not fit it")

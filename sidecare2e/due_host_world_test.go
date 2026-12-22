@@ -17,6 +17,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -34,6 +35,9 @@ import (
 
 // How often the shared Harness clock catches up with real time.
 const dueClockTick = 20 * time.Millisecond
+
+// How long a device holds a run it opened, longer than any test's day.
+const dueClaimTerm = 48 * time.Hour
 
 // The devices one test opens, in order. The first bootstraps the network.
 type dueHostWorldSettings struct {
@@ -127,6 +131,10 @@ func runDueHostWorld(t *testing.T, settings *dueHostWorldSettings, run func(test
 				sidecarSettings.Harness = sidecar.DefaultHarnessSettings()
 			}
 			sidecarSettings.Harness.SetClockForTest(self.clock)
+			// A device that is awake renews its claim on a run every half
+			// minute. A jump of its clock leaves no time for that.
+			sidecarSettings.Harness.SessionClaimDuration, sidecarSettings.Harness.SessionClaimMaxDuration = dueClaimTerm, dueClaimTerm
+			sidecarSettings.Harness.SessionClaimRenewAfter = dueClaimTerm / 2
 			hosts[names[name]].install(sidecarSettings)
 			if settings.Configure != nil {
 				settings.Configure(names[name], sidecarSettings)
@@ -349,7 +357,34 @@ func newDueHostView(t testing.TB, name string, app *sdk.Sidecar) *dueHostView {
 	self := &dueHostView{name: name, view: view, changed: make(chan struct{})}
 	subscription := view.AddListener(userBotFileListener(self.take))
 	t.Cleanup(subscription.Close)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the last events on the %s:\n%s", name, self.trail())
+		}
+	})
 	return self
+}
+
+// The last events this surface showed, one line each, for a failure to say
+// where its agents stopped. Text deltas and meter reports are left out.
+func (self *dueHostView) trail() string {
+	const count, width = 40, 400
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	var lines []string
+	for i := len(self.events) - 1; 0 <= i && len(lines) < count; i-- {
+		event := self.events[i]
+		if event.Type == sidecar.HarnessEventMessageUpdate || event.Type == sidecar.HarnessEventHosts {
+			continue
+		}
+		data, err := json.Marshal(event)
+		if err != nil {
+			data = []byte(string(event.Type) + ": " + err.Error())
+		}
+		lines = append(lines, string(data[:min(len(data), width)]))
+	}
+	slices.Reverse(lines)
+	return strings.Join(lines, "\n")
 }
 
 // Keep one delivered event and wake whoever waits.
@@ -497,6 +532,24 @@ func newDueHostLinks() *dueHostLinks {
 // every device joined so far knows all their keys.
 func (self *dueHostLinks) join(t testing.TB, core *sidecar.Sidecar) {
 	t.Helper()
+	joined := func() []*sidecar.Sidecar {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		var joined []*sidecar.Sidecar
+		for _, endpoint := range self.endpoints {
+			joined = append(joined, endpoint.core)
+		}
+		return joined
+	}
+	// A key isn't registered under a configuration that moves meanwhile, so
+	// this device first follows what the ones before it changed.
+	version := uint64(0)
+	for _, device := range joined() {
+		version = max(version, device.ConfigFollower().Client().Pin().GetVersion())
+	}
+	if _, err := core.ConfigFollower().Client().WaitFor(t.Context(), version); err != nil {
+		t.Fatalf("follow the keys Dana registered before: %v", err)
+	}
 	keys, err := core.SshDeviceKeys()
 	if err != nil {
 		t.Fatal(err)
@@ -505,26 +558,19 @@ func (self *dueHostLinks) join(t testing.TB, core *sidecar.Sidecar) {
 		t.Fatalf("register a device's attach key: %v", err)
 	}
 	identity := core.Identity()
-	var joined []*sidecar.Sidecar
 	func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.endpoints[identity.SidecarId] = &dueHostEndpoint{core: core, conns: map[net.Conn]bool{}}
-		for _, endpoint := range self.endpoints {
-			joined = append(joined, endpoint.core)
-		}
 	}()
-	version := core.ConfigFollower().Client().Pin().GetVersion()
-	for _, device := range joined {
+	version = core.ConfigFollower().Client().Pin().GetVersion()
+	for _, device := range joined() {
 		if _, err := device.ConfigFollower().Client().WaitFor(t.Context(), version); err != nil {
 			t.Fatalf("follow Dana's registered keys: %v", err)
 		}
 	}
-	remove, err := core.InstallSshRoster(self.dialFrom(identity.SidecarId), nil, nil)
-	if err != nil {
-		t.Fatalf("open the device's attach roster: %v", err)
-	}
-	t.Cleanup(remove)
+	// A phone's app binds its own dial, over a tunnel this world doesn't have.
+	core.UseDeviceSshDialForTest(t, self.dialFrom(identity.SidecarId))
 }
 
 // A sleeping device drops its connections and takes no new one. The answer is

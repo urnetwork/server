@@ -310,7 +310,7 @@ func TestE2eUserIrev9(t *testing.T) {
 		qualification.checkpoint(t, world.World)
 		agent = open(exact, 3_000_000_000, "$2.00")
 		// the terminal the prompt is typed in carries the reviewer's own line
-		output := desk.prompt(t, ctx, exact, irevGoal)
+		output := desk.prompt(t, ctx, exact, irevGoal, "The total is 4.", "reviewer 1 check, $0.04")
 		turn = desk.turn(t, ctx, agent)
 		var price uint64
 		var verdict sidecar.HarnessReviewVerdict
@@ -320,8 +320,8 @@ func TestE2eUserIrev9(t *testing.T) {
 		if !turn.reviews[0].Decode("cost", &price) || price != 40_000_000 || !turn.reviews[0].Decode("verdict", &verdict) || !verdict.Pass {
 			t.Fatal("the app's check has no price or did not pass")
 		}
-		if !strings.Contains(output, "reviewer 1 check, $0.04") || !strings.Contains(output, "The total is 4.") {
-			t.Fatalf("the terminal shows no line of the reviewer's own:\n%s", output)
+		if strings.Count(output, "Reviewed before delivery · passed") != 1 || !strings.Contains(output, "$0.15 this call") {
+			t.Fatalf("the terminal does not show the call and its one check apart:\n%s", output)
 		}
 		// $5.00 less $3.00, the run's $1.70 and the one check's $0.04: the unused
 		// twenty-six cents of the two holds came back

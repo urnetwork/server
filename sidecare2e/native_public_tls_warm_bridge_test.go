@@ -331,9 +331,11 @@ func testE2eNativeCliPublicTls(t *testing.T, initializeBridge bool) {
 }
 
 type s5NativeUr struct {
-	binary  string
-	dir     string
-	env     []string
+	binary string
+	dir    string
+	env    []string
+	// where the daemon's output is kept, "" for nowhere
+	log     string
 	process *os.Process
 	done    chan struct{}
 	stop    context.CancelFunc

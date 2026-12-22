@@ -288,7 +288,29 @@ func newUserPlanWorld(t testing.TB, ctx context.Context, world *directComputeWor
 	for _, country := range []string{"us", "ca", "ca", "us"} {
 		self.providers = append(self.providers, self.newExit(country+"-provider", country))
 	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			self.logCompanies(t)
+		}
+	})
 	return self
+}
+
+// What each company was asked and which credentials it took, for a failure. It names a token's login and turn, never the
+// token.
+func (self *userPlanWorld) logCompanies(t testing.TB) {
+	t.Helper()
+	const clock = "15:04:05.000"
+	for _, api := range []*computetest.FakePlanApi{self.companies.chat, self.companies.grok} {
+		for _, request := range api.Requests() {
+			t.Logf("%s %s %s%s from %s", request.At.Format(clock), request.Method, request.Host, request.Path, request.Peer.Addr())
+		}
+	}
+	for _, issuer := range []*computetest.FakePlanIssuer{self.companies.browser, self.companies.code} {
+		for _, shown := range issuer.Oauth().Presentations() {
+			t.Logf("%s %s took the %s of login %s, turn %d: %t %s", shown.At.Format(clock), shown.Endpoint, shown.Kind, shown.GrantId, shown.Generation, shown.Accepted, shown.Error)
+		}
+	}
 }
 
 // An exit with a source address of its own.
@@ -298,10 +320,13 @@ func (self *userPlanWorld) newExit(name, country string) *userPlanExit {
 		source: netip.AddrFrom4([4]byte{127, 0, 71, byte(self.exits)})}
 }
 
-// Every device of these cases runs a build whose host turned plan sign-in on (QD-1772 leaves it off by default).
+// Every device of these cases runs a build whose host turned plan sign-in on (QD-1772 leaves it off by default). A
+// device asks for its copy of a new login at one sync, and a device that holds it answers at one of its own: five
+// minutes apart by default, seconds here.
 func (self *userPlanWorld) configure(name string, settings *sidecar.SidecarSettings) {
 	self.configureDirectDevice(name, settings)
 	settings.Plan.SignInOn = true
+	settings.Oauth.Seal.SyncInterval = 2 * time.Second
 }
 
 // One enrolled device with its own address and its own verified policy.
@@ -478,8 +503,12 @@ func (self *userPlanDevice) terminal(t testing.TB, ctx context.Context, executab
 // The device's app: the SDK over its own daemon.
 func (self *userPlanDevice) app(t testing.TB, ctx context.Context) *sdk.Sidecar {
 	t.Helper()
+	// The daemon knows its network, so it can tell the person's own act from a harness's.
+	hosted := func() []sidecar.DaemonNetwork {
+		return []sidecar.DaemonNetwork{{NetworkId: self.Sidecar().Identity().NetworkId, Sidecar: self.Sidecar()}}
+	}
 	return net6SdkApp(t, ctx, self.Sidecar(), slices.Concat(userPlanMethods(ctx),
-		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.HarnessDaemonMethods()))
+		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.HarnessDaemonMethods(hosted)))
 }
 
 // Signs a changed policy and has every device verify it, as a publish does.
@@ -659,6 +688,15 @@ func userPlanShown(t testing.TB, pattern *regexp.Regexp, shown string) string {
 		t.Fatalf("the terminal did not print %s:\n%s", pattern, shown)
 	}
 	return match[1]
+}
+
+// A person's plans as a failure prints them.
+func userPlanText(views []*sidecar.PlanView) string {
+	encoded, err := json.Marshal(views)
+	if err != nil {
+		return err.Error()
+	}
+	return string(encoded)
 }
 
 // The person's logins as ur plan ls lists them.
