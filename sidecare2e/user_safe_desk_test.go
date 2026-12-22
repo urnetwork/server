@@ -79,6 +79,9 @@ type safeDeskArgs struct {
 	Case string
 	// The network's name.
 	Name string
+	// Makes the network a Team's: Dana is a Member of it, and Ben, an Admin, sets its policy on a device of his own. Not
+	// with Mail.
+	Team bool
 	// Nil takes DefaultSafeDeskSettings.
 	Settings *SafeDeskSettings
 	// The world's and the network policy's changes, nil for none.
@@ -92,9 +95,6 @@ type safeDeskArgs struct {
 	Models func(models []*sidecar.InferManifestModel)
 	// Turns on Dana's mail before the desk's gate stands (user_safe_inputs_test.go).
 	Mail bool
-	// Makes the network a Team's: Dana is a Member of it, and Ben, an Admin, sets its policy on a device of his own. Not
-	// with Mail.
-	Team bool
 }
 
 // See the file comment.
@@ -102,23 +102,22 @@ type safeDesk struct {
 	settings *SafeDeskSettings
 	world    *World
 	network  *WorldNetwork
+	// the device the network's policy is set on, Dana's laptop or Ben's in a Team, and what Dana signs her apps in with
+	admin *sidecart3.T3Device
+	root  string
 	// the laptop, which runs the agents, and a second computer of Dana's
 	laptop, spare *sidecart3.T3Device
-	// the device the network's policy is set on: Dana's laptop, or Ben's in a Team
-	admin *sidecart3.T3Device
-	phone *userSdkPhone
-	// the credential Dana signs her apps in with
-	root         string
-	vaultId      sidecar.Id
-	laptopRecord *sidecar.SidecarRecord
-	spareRecord  *sidecar.SidecarRecord
-	phoneRecord  *sidecar.SidecarRecord
-	gate         *sidecar.ApprovalGate
-	outside      *worldOutside
-	model        *computetest.ScriptedModel
-	check        *safeDeskCheck
-	release      *computetest.FakeComputePolicy
-	policy       *computetest.FakePolicyDevice
+	phone         *userSdkPhone
+	vaultId       sidecar.Id
+	laptopRecord  *sidecar.SidecarRecord
+	spareRecord   *sidecar.SidecarRecord
+	phoneRecord   *sidecar.SidecarRecord
+	gate          *sidecar.ApprovalGate
+	outside       *worldOutside
+	model         *computetest.ScriptedModel
+	check         *safeDeskCheck
+	release       *computetest.FakeComputePolicy
+	policy        *computetest.FakePolicyDevice
 	// the desktop app and the terminal on the laptop's daemon, and the terminal on the spare's
 	desktop  *sdk.Sidecar
 	terminal *userGatewayCli
@@ -239,27 +238,35 @@ func safeDeskUr(t *testing.T) string {
 // Enrolls Dana's laptop, spare computer and phone, saves her network's policy and opens her vault on each.
 func (self *safeDesk) enroll(ctx context.Context, t testing.TB, args *safeDeskArgs, space *sdk.NetworkSpace) {
 	t.Helper()
+	if args.Team {
+		self.enrollTeam(ctx, t, args)
+		self.equip(ctx, t, args, space)
+		return
+	}
 	deviceCount := 2
 	if args.Mail {
 		// one more, which receives the network's mail
 		deviceCount, self.grants = 3, slices.Concat(defaultWorldSmokeMailSettings().AclGrants, args.Grants)
 	}
-	configure := func(_ string, settings *sidecar.SidecarSettings) { settings.Attest.FetchBaseUrls = nil }
-	if args.Team {
-		self.enrollTeam(ctx, t, args, deviceCount, configure)
-	} else {
-		network, err := self.world.AddNetwork(ctx, args.Name, deviceCount, configure)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
-			t.Fatalf("pay for Dana's hosted vault: %v", err)
-		}
-		self.network, self.admin = network, network.Owner()
-		self.root = session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()
+	network, err := self.world.AddNetwork(ctx, args.Name, deviceCount, func(_ string, settings *sidecar.SidecarSettings) {
+		settings.Attest.FetchBaseUrls = nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
+	self.network, self.laptop, self.spare = network, network.Owner(), network.Clients[1]
+	if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
+		t.Fatalf("pay for Dana's hosted vault: %v", err)
+	}
+	self.admin = self.laptop
+	self.root = session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()
+	self.equip(ctx, t, args, space)
+}
+
+// Saves the policy of the network Dana's computers are in, adds her phone and opens her vault on each.
+func (self *safeDesk) equip(ctx context.Context, t testing.TB, args *safeDeskArgs, space *sdk.NetworkSpace) {
+	t.Helper()
 	network := self.network
-	self.laptop, self.spare = network.Owner(), network.Clients[1]
 	if args.Mail {
 		if err := worldAgeNetwork(ctx, network.NetworkId, defaultWorldSmokeMailSettings().SenderNetworkAge); err != nil {
 			t.Fatal(err)
@@ -290,10 +297,10 @@ func (self *safeDesk) enroll(ctx context.Context, t testing.TB, args *safeDeskAr
 	}
 }
 
-// Makes acme, a Team whose Admin is Ben, with Dana a Member of it on deviceCount devices of her own.
-func (self *safeDesk) enrollTeam(ctx context.Context, t testing.TB, args *safeDeskArgs, deviceCount int,
-	configure func(string, *sidecar.SidecarSettings)) {
+// Makes acme, a Team whose Admin is Ben, with Dana a Member of it on a laptop and a spare computer of her own.
+func (self *safeDesk) enrollTeam(ctx context.Context, t testing.TB, args *safeDeskArgs) {
 	t.Helper()
+	configure := func(_ string, settings *sidecar.SidecarSettings) { settings.Attest.FetchBaseUrls = nil }
 	settings := DefaultWorldTeamSettings()
 	settings.Name, settings.OwnerDeviceCount, settings.Tags, settings.OwnerDeviceSettings = args.Name, 1, nil, configure
 	settings.SidecarLimits["config_bases_per_min"] = 6000
@@ -308,8 +315,9 @@ func (self *safeDesk) enrollTeam(ctx context.Context, t testing.TB, args *safeDe
 	if err := team.AwaitServerRole(ctx, ben, model.NetworkMemberRoleAdmin); err != nil {
 		t.Fatalf("have the server know Ben as an Admin: %v", err)
 	}
-	dana, devices := userTeamJoin(ctx, t, self.world, team, "dana", bridge.MemberRole_MEMBER_ROLE_MEMBER, deviceCount, configure)
+	dana, devices := userTeamJoin(ctx, t, self.world, team, "dana", bridge.MemberRole_MEMBER_ROLE_MEMBER, 2, configure)
 	self.network, self.admin = &WorldNetwork{T3Network: team.T3Network, Clients: devices}, benDevices[0]
+	self.laptop, self.spare = devices[0], devices[1]
 	self.root = strings.TrimPrefix(dana.Root, "Bearer ")
 }
 
