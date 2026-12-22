@@ -182,8 +182,7 @@ func TestE2eUserModel8(t *testing.T) {
 		}
 		requireUserPlanReferrer(t, plans)
 		plans.checkUnnamed(t)
-		plans.checkTokens(t, map[string][]byte{
-			"Sam's record":        userPlanRecord(t, ctx, phone, sam.vault),
+		plans.checkTokens(t, userPlanRecord(t, ctx, phone, sam.vault), map[string][]byte{
 			"the agents' context": userPlanContext(t, grok),
 			"the terminal":        []byte(transcript),
 		})
@@ -336,7 +335,7 @@ func TestE2eUserModel8Accounts(t *testing.T) {
 		}
 		requireUserPlanReferrer(t, plans)
 		runUserPlanAgent(t, ctx, app, phone, grok, userPlanGrokModel)
-		plans.checkTokens(t, map[string][]byte{"Sam's record": userPlanRecord(t, ctx, phone, sam.vault)})
+		plans.checkTokens(t, userPlanRecord(t, ctx, phone, sam.vault))
 	})
 }
 

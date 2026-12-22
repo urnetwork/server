@@ -67,8 +67,11 @@ const (
 func TestE2eUserPay6(t *testing.T) {
 	stock := readUserPay6StockRun(t)
 	requireUserHomeDowngradePrivateNetwork(t)
-	child, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newUserPay6World, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	closing := newTierClose(t, "PAY-6", true)
+	newWorld := func(t testing.TB) *computeLedgerWorld { return newUserPay6ClosedWorld(t, closing) }
+	child, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		runUserPay6Plans(ctx, world, stock)
+		closing.finish(ctx, world.t)
 		if stock != nil {
 			stock.evidence.EvsTotal = world.Block(WorldBlockEvs).RunCount()
 		}
@@ -88,7 +91,14 @@ func TestE2eUserPay6(t *testing.T) {
 // allowance a few contracts spend.
 func newUserPay6World(t testing.TB) *computeLedgerWorld {
 	t.Helper()
+	return newUserPay6ClosedWorld(t, nil)
+}
+
+// The same world, heard by closing unless it is nil.
+func newUserPay6ClosedWorld(t testing.TB, closing *caseClose) *computeLedgerWorld {
+	t.Helper()
 	settings := DefaultWorldSettings()
+	settings.CaseClose = closing
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 	configureComputeLedgerWorld(settings, "")
 	settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
@@ -127,6 +137,9 @@ func runUserPay6Plans(ctx context.Context, world *computeLedgerStripeFixture, co
 	checkUserPay6TwoMarkets(ctx, world)
 	world.t.Log("PAY-6 Ana buys the monthly Team plan through the private Stripe Checkout")
 	team := buyUserPay6Team(ctx, world, teamSettings)
+	if closing := world.World.settings.CaseClose; closing != nil {
+		closing.tierNote(ctx, world.t, team.WorldNetwork)
+	}
 	companion.stage("stripe invoice replay")
 	world.t.Log("PAY-6 the production Team seat meter follows active membership")
 	checkUserPay6TeamSeats(ctx, world.t, team)
@@ -203,18 +216,20 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 	reader := userHomeDowngradeRepo(t, phone, repoId)
 	requireUserPay6DeviceRefusal(ctx, t, sam, userPay6FreeDevices)
 	provideUserPay6(ctx, t, world.World, phone)
+	// evs meters what it carried on the same allowance, a batch at a time
+	metered := userPay6MeteredTransfer(ctx, t, sam)
 	spent := model.ByteCount(0)
 	for {
 		byteCount := requestUserPay6Contract(ctx, t, world.World, laptop, phone)
 		if byteCount == 0 {
 			break
 		}
-		if spent += byteCount; userPay6FreeTransfer() < spent {
-			t.Fatalf("Community's contracts hold %d bytes of its %d", spent, userPay6FreeTransfer())
+		if spent += byteCount; userPay6FreeTransfer() < metered+spent {
+			t.Fatalf("Community's contracts hold %d bytes beside %d metered, of its %d", spent, metered, userPay6FreeTransfer())
 		}
 	}
-	if spent != userPay6FreeTransfer() {
-		t.Fatalf("Community refused a transfer at %d bytes, want %d", spent, userPay6FreeTransfer())
+	if used := userPay6MeteredTransfer(ctx, t, sam) + spent; used < userPay6FreeTransfer() {
+		t.Fatalf("Community refused a transfer at %d bytes used, want %d", used, userPay6FreeTransfer())
 	}
 	t.Log("PAY-6 Community refused another device and a transfer")
 	companion.stage(userPay6CommunityRefusal)
@@ -398,6 +413,22 @@ func requestUserPay6Contract(ctx context.Context, t testing.TB, world *World, fr
 		t.Fatalf("read the granted contract: %+v, %v", stored, err)
 	}
 	return model.ByteCount(stored.TransferByteCount)
+}
+
+// The bytes the services have debited network's transfer allowance.
+func userPay6MeteredTransfer(ctx context.Context, t testing.TB, network *WorldNetwork) model.ByteCount {
+	t.Helper()
+	state, err := caseTransferLedger(ctx, []*sidecart3.T3Network{network.T3Network})
+	if err != nil {
+		t.Fatalf("read the services' debits: %v", err)
+	}
+	metered := int64(0)
+	for _, line := range state.Lines {
+		if line.Account == network.Name {
+			metered -= line.Amount
+		}
+	}
+	return model.ByteCount(metered)
 }
 
 func callUserPay6Control(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, message proto.Message) []*connectprotocol.Frame {

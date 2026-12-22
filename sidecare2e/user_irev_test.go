@@ -299,6 +299,12 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 		network, err := world.AddNetwork(ctx, "dana-release", computerCount, func(name string, settings *sidecar.SidecarSettings) {
 			settings.Attest.FetchBaseUrls = nil
 			settings.Clock = calendar
+			if settings.Harness == nil {
+				settings.Harness = sidecar.DefaultHarnessSettings()
+			}
+			// A device that is awake renews its claim on a run every half minute. A jump of the test's calendar leaves
+			// no time for that, so the claim outlasts the longest jump, a review's seven days.
+			settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = 8*24*time.Hour, 8*24*time.Hour
 			setup.configure(settings)
 		})
 		if err != nil {
@@ -333,6 +339,13 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 			return row.Address
 		}
 		from, to := alias("drafter"), alias("releases")
+		// The stand-in answered for the two aliases alone. Every later request waits on the device's own gate, as on a
+		// person's computer.
+		gate, stock := aliasGate.next.(*sidecar.ApprovalGate)
+		if !stock || gate == nil {
+			t.Fatal("the alias fixture lost the native gate")
+		}
+		defer owner.Sidecar().InstallGate(gate)()
 		repo, ok := worldMemberMailboxId(owner)
 		if !ok || from == to {
 			t.Fatal("no distinct signed local aliases")
@@ -361,10 +374,6 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 		view, err := phone.app.NewHarness(fmt.Sprintf(`{"workspace_directory":%q,"mobile":false}`, t.TempDir()))
 		if err != nil {
 			t.Fatal(err)
-		}
-		gate, ok := aliasGate.next.(*sidecar.ApprovalGate)
-		if !ok || gate == nil {
-			t.Fatal("the alias fixture lost the native gate")
 		}
 		run(t, ctx, &userReviewMailbox{world: world, directory: directory, view: view, app: phone.app, model: model, mailbox: mailbox, sender: from, vault: vault, gate: gate, calendar: calendar})
 	})
@@ -819,7 +828,6 @@ func TestE2eUserIrev7(t *testing.T) {
 // Dana's own switches move it, and each one moves only what it names.
 func TestE2eUserIrev10(t *testing.T) {
 	qualification := qualifyUserReview(t, "IREV-10", 3)
-	directory := userReviewRuntimeDirectory(t)
 	host := newUserReviewTemplateHost()
 	withUserReviewSetup(t, 1, &userReviewSetup{device: host.configure}, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
 		runUserReviewSetups(t, ctx, mail, host, qualification)
@@ -832,6 +840,8 @@ func TestE2eUserIrev10(t *testing.T) {
 	helper := computetest.ScriptedManifestModel("helper")
 	helper.Family = "synthetic-helper"
 	helper.HarnessStrength, helper.Measured = sidecar.HarnessStrengthWeak, true
+	// taken after the mailbox's own, since the last one taken is where the app looks for its daemon
+	directory := userReviewRuntimeDirectory(t)
 	withUserBotLocalModels(t, []*sidecar.InferManifestModel{worker, judge, helper}, func(t testing.TB, ctx context.Context, stack *userBot7Stack) {
 		runUserReviewSwitches(t, ctx, stack, directory, qualification)
 		qualification.finish(t)

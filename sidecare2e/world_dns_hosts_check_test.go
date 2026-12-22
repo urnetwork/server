@@ -129,9 +129,38 @@ func TestE2eWorldDnsHosts(t *testing.T) {
 				recordStates[record.Type+" "+record.Owner] = record.State + " " + record.Reason
 			}
 		}
-		for _, name := range []string{"CNAME _smtp._tls." + domain + ".", "NS ur._domainkey." + domain + "."} {
-			if state, ok := recordStates[name]; !ok || !strings.HasPrefix(state, "ok ") {
-				t.Fatalf("the check read %s as %q of %v", name, state, recordStates)
+		// The template's aliases and the customer's MX. Its NS at ur._domainkey is delegated here too, and reads ok only
+		// once a sending device has published a selector and dns.yml answers delegated zones (MAILDNS-12).
+		for _, name := range []string{"CNAME _smtp._tls.", "CNAME mta-sts.", "CNAME _acme-challenge.mta-sts.", "MX "} {
+			if state, ok := recordStates[name+domain+"."]; !ok || !strings.HasPrefix(state, "ok ") {
+				t.Fatalf("the check read %s%s as %q of %v", name, domain, state, recordStates)
+			}
+		}
+		delegated := "ur._domainkey." + domain + "."
+		if held, err := host.Records(domain); err != nil || !slices.ContainsFunc(held, func(record string) bool { return strings.HasPrefix(record, delegated+" NS ns1.") }) {
+			t.Fatalf("the DNS host holds no delegation of %s: %v, %v", delegated, held, err)
+		}
+
+		// each name outside a network's zone that the shared check reads, since one failure alone never alarms it
+		reader := model.MailDnsReaderFor(world.dnssec.root, hosts.DnsSettings())
+		reverse, err := dns.ReverseAddr(worldSettings.LbAddress.String())
+		check(err)
+		for _, question := range []model.MailDnsQuestion{
+			{Owner: world.dnssec.root, Type: "MX", Want: "10 rpt.reports.example.", Kind: "root"},
+			{Owner: reverse, Type: "PTR", Want: "o1.out.reports.example.", Kind: "root"},
+			{Owner: "o1.out.reports.example.", Type: "A", Want: worldSettings.LbAddress.String(), Kind: "platform"},
+			{Owner: "o1.out.reports.example.", Type: "TXT", Want: "v=spf1 a -all", Kind: "platform"},
+			{Owner: world.dnssec.root + "_report._dmarc.rpt.reports.example.", Type: "TXT", Want: "v=DMARC1", Kind: "platform"},
+		} {
+			question.Domain = strings.TrimSuffix(world.dnssec.root, ".")
+			evidence := reader.ReadMailRecord(ctx, question)
+			for _, answer := range append(slices.Clone(evidence.Authorities), evidence.Validators[:]...) {
+				if answer.State != "ok" {
+					t.Fatalf("%s %s reads %+v", question.Owner, question.Type, evidence)
+				}
+			}
+			if len(evidence.Authorities) == 0 {
+				t.Fatalf("no name server answered %s %s", question.Owner, question.Type)
 			}
 		}
 

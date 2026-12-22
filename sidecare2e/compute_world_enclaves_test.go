@@ -35,6 +35,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computeledger "github.com/urnetwork/sidecar/controller"
@@ -46,6 +47,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/computehost"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
@@ -134,6 +136,8 @@ type computeEnclaveWorld struct {
 	brokerLock sync.Mutex
 	// The current broker's copy of every network's configuration.
 	callers *sidecar.AclGateCache
+	// The current broker's copy of every network's abuse standing.
+	standings *model.NetworkAbuseGate
 }
 
 // What a case changes of its rooms and its sponsors. A nil member changes nothing.
@@ -268,16 +272,18 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 		return err
 	}
 	defer closeCache()
+	standings := model.NewAbuseGate(ctx, nil, nil)
+	defer standings.Close()
 	func() {
 		self.brokerLock.Lock()
 		defer self.brokerLock.Unlock()
-		self.callers = cache
+		self.callers, self.standings = cache, standings
 	}()
 	settings := computehost.DefaultHostSettings()
 	settings.Compute.Providers = self.providers
 	return computehost.RunHost(ctx, settings, &computehost.HostDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
-		Clusters:  self.clusters(), Env: self.env,
+		Clusters:  self.clusters(), Env: self.env, Abuse: standings,
 		SecretFile: func(name string) ([]byte, error) {
 			if name != "compute-providers.yml" {
 				return nil, fmt.Errorf("the enclave world did not supply %s", name)
@@ -920,11 +926,12 @@ func (self *computeEnclaveWorld) addSponsor(ctx context.Context, name string) (l
 	network := self.addNetwork(ctx, name, 2, self.configureEnclaveDevice)
 	self.paidLot(ctx, sidecar.Id(network.NetworkId), 20*computeLedgerCredit)
 	self.brokerLock.Lock()
-	callers := self.callers
+	callers, standings := self.callers, self.standings
 	self.brokerLock.Unlock()
 	if callers != nil {
 		// a world attached to another compute world's broker waits for its callers itself
 		self.awaitProjection(ctx, "broker", callers, network.Clients[len(network.Clients)-1])
+		self.awaitStanding(ctx, standings, sidecar.Id(network.NetworkId))
 	}
 	approval := newComputeBudgetApproval(ctx, self.computeLedgerWorld, network)
 	phoneGate, err := self.InstallApprovalGate(ctx, approval.approver)
@@ -934,6 +941,25 @@ func (self *computeEnclaveWorld) addSponsor(ctx context.Context, name string) (l
 	laptop = self.newSponsor(ctx, approval.requester, approval.approver, approval.records[0], approval.records[1], approval.gate)
 	phone = self.newSponsor(ctx, approval.approver, approval.requester, approval.records[1], approval.records[0], phoneGate)
 	return laptop, phone
+}
+
+// Waits for the broker to hold a network's abuse standing. It answers a network it has not loaded yet with a 503 and
+// loads it, so the first launch would be left for the keeper to ask for again.
+func (self *computeEnclaveWorld) awaitStanding(ctx context.Context, standings *model.NetworkAbuseGate, networkId sidecar.Id) {
+	self.t.Helper()
+	interval := time.NewTicker(100 * time.Millisecond)
+	defer interval.Stop()
+	for {
+		standing, loaded := standings.Standing(connect.Id(networkId))
+		if loaded && standing.Known() && standing != sidecar.AbuseStandingSuspended {
+			return
+		}
+		select {
+		case <-interval.C:
+		case <-ctx.Done():
+			self.t.Fatalf("the broker never loaded the network's standing, last %q (loaded %t): %v", standing, loaded, ctx.Err())
+		}
+	}
 }
 
 func (self *computeEnclaveWorld) newSponsor(ctx context.Context, device, approver *sidecart3.T3Device, record, approves *sidecar.SidecarRecord, gate *sidecar.ApprovalGate) *enclaveSponsor {

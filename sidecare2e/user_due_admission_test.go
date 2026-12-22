@@ -532,7 +532,7 @@ func (self *due23Case) writers(t testing.TB, prefix string, count int) ([]*due23
 		for _, turn := range []*computetest.ScriptedTurn{
 			{Match: &computetest.ScriptedMatch{UserText: task}, Stall: writer.started, Usage: usage, ToolCalls: []*computetest.ScriptedToolCall{
 				{Id: "write-" + name, Name: "write", Arguments: due23Args(t, map[string]any{"path": page, "content": "The page of " + name + ".\n"})}}},
-			{Match: &computetest.ScriptedMatch{ToolCallId: "write-" + name}, Stall: writer.ended, Usage: usage, Text: []string{name + " is written."}},
+			{Match: &computetest.ScriptedMatch{AfterToolCallId: "write-" + name}, Stall: writer.ended, Usage: usage, Text: []string{name + " is written."}},
 		} {
 			if err := self.depot.model.Script(turn); err != nil {
 				t.Fatal(err)

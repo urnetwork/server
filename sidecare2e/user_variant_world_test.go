@@ -57,7 +57,7 @@ type userVariantSettings struct {
 	// Which of Dana's devices the world opens. An island opens the phone alone by default.
 	Phone  bool
 	Laptop bool
-	// The components of the phone's app, and how it opens, nil for openUserSdkApp.
+	// The components of the phone's app, sockets always among them on Community, and how it opens, nil for openUserSdkApp.
 	PhoneComponents []string
 	OpenApp         func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar
 	// The world's blocks and further changes to its settings, the origins and the network's store aside.
@@ -370,7 +370,12 @@ func (self *userVariantWorld) newApp(ctx context.Context, t testing.TB) *userSdk
 	if openApp == nil {
 		openApp = openUserSdkApp
 	}
-	phone := newUserSdkPhone(ctx, t, self.Space, self.Credential, openApp, self.Settings.PhoneComponents...)
+	components := slices.Clone(self.Settings.PhoneComponents)
+	if self.Settings.Variant != userVariantHosted && !slices.Contains(components, sdk.SidecarComponentSockets) {
+		// the shipped app always runs sockets, through which it finds and reaches a store on another device
+		components = append(components, sdk.SidecarComponentSockets)
+	}
+	phone := newUserSdkPhone(ctx, t, self.Space, self.Credential, openApp, components...)
 	t.Cleanup(func() { phone.close(t) })
 	return phone
 }
@@ -421,12 +426,19 @@ func (self *userVariantWorld) JoinApp(ctx context.Context, t testing.TB, phone *
 func joinUserVariantApp(ctx context.Context, t testing.TB, phone *userSdkPhone, holderId sidecar.Id, preview func(sidecarId string) (string, func())) {
 	t.Helper()
 	core := phone.app.Core()
-	core.RefreshStoreJoin()
-	status, err := core.WaitStoreJoin(ctx, func(status *sidecar.StorageJoinStatus) bool {
-		candidate := status.Candidate(holderId)
-		return candidate != nil && candidate.SafetyNumber != ""
-	})
-	if err != nil {
+	// each coming back to the app lists again, as `ur storage join` does: a store just made is not in the first lists
+	var status *sidecar.StorageJoinStatus
+	if err := s5Wait(ctx, func() error {
+		core.RefreshStoreJoin()
+		listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		listed, err := core.WaitStoreJoin(listCtx, func(status *sidecar.StorageJoinStatus) bool {
+			candidate := status.Candidate(holderId)
+			return candidate != nil && candidate.SafetyNumber != ""
+		})
+		status = listed
+		return err
+	}); err != nil {
 		t.Fatalf("the phone found no store to join: %v (%+v)", err, status)
 	}
 	number, approve := preview(core.Identity().SidecarId.String())
@@ -732,7 +744,35 @@ func (self *userVariantTerminal) End() (string, error) {
 func newUserVariantMailWorld(t testing.TB, settings *userVariantSettings) *userVariantWorld {
 	t.Helper()
 	settings.Blocks = userMailWorldBlocks()
-	return newUserVariantWorld(t, settings)
+	world := newUserVariantWorld(t, settings)
+	ctx, cancel := world.World.StepContext(t.Context(), settings.OpenTimeout)
+	defer cancel()
+	world.AllowMail(ctx, t)
+	return world
+}
+
+// Dana's written policy: what a network without one allows, and that her devices take and send mail at any address. A
+// network's own policy has to say the second, whatever its plan, before a device may make an address (D-ACL-12).
+func (self *userVariantWorld) AllowMail(ctx context.Context, t testing.TB) {
+	t.Helper()
+	const grants = `{ "grants": [`
+	implicit := string(sidecar.AclImplicitPolicySource())
+	if strings.Count(implicit, grants) != 1 {
+		t.Fatal("the starting policy has another shape")
+	}
+	policy := []byte(strings.Replace(implicit, grants, grants+strings.Join(defaultWorldSmokeMailSettings().AclGrants, ", ")+",", 1))
+	core := self.Phone.app.Core()
+	plan, err := core.PlanAclPolicy(ctx, policy)
+	if err != nil {
+		t.Fatalf("preview Dana's policy: %v", err)
+	}
+	pin, err := core.SaveAclPolicy(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed)
+	if err != nil {
+		t.Fatalf("save Dana's policy: %v", err)
+	}
+	if _, err := core.ConfigFollower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+		t.Fatalf("follow Dana's policy: %v", err)
+	}
 }
 
 // The recovery world of a variant: every device open, and newUserRecoveryWorld's movable calendar under api's log. An
