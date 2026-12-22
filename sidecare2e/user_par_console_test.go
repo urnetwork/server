@@ -68,10 +68,11 @@ func parseUserPar12Screen(frame string) *userPar12Screen {
 	return screen
 }
 
-// Whether the whole frame has arrived: its last row is painted and the cursor
-// placed after it.
+// Whether the whole frame has arrived. Each row is painted once and the cursor
+// placed after them all, on a painted row or, past a full one, below it. A row
+// still on its way looks like a cursor on a row nothing painted.
 func (self *userPar12Screen) painted() bool {
-	return self.rows[userPar12Rows] != "" && self.cursor != 0
+	return self.cursor != 0 && (self.rows[userPar12Rows] != "" || self.rows[self.cursor] != "")
 }
 
 // The row being typed on.
