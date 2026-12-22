@@ -444,12 +444,13 @@ func (self *userDec16) rewrite(ctx context.Context, t testing.TB, run *userDec16
 	}
 }
 
-// The system message an earlier release gave to, a weak run that became strong: the strong harness's sections under
-// to's own salt, and the tools to has not declared, as from, a strong run on the same model, declares them.
-func (self *userDec16) head(ctx context.Context, t testing.TB, from, to *userDec16Run) *sidecar.HarnessPiMessage {
+// The system messages an earlier release gave to, a weak run that became strong: the strong harness's sections under
+// to's own salt, and the tools to has not declared, in the groups from, a strong run on the same model, declares them in.
+// The sections go with the first group, as every head's do.
+func (self *userDec16) head(ctx context.Context, t testing.TB, from, to *userDec16Run) []*sidecar.HarnessPiMessage {
 	t.Helper()
 	salt, _ := sidecar.InferCacheSaltCut(to.last.Messages[0].Text())
-	sections, tools := map[string]string{}, []*sidecar.HarnessPiTool{}
+	sections, groups := map[string]string{}, [][]*sidecar.HarnessPiTool{}
 	had := userBot7Tools(to.last)
 	for _, each := range self.recorded(ctx, t, from) {
 		if !userDec16IsSystem(each.entry) {
@@ -466,27 +467,31 @@ func (self *userDec16) head(ctx context.Context, t testing.TB, from, to *userDec
 				t.Fatal(err)
 			}
 		}
-		for _, tool := range added {
-			if !slices.Contains(had, tool.Name) {
-				tools = append(tools, tool)
-			}
+		added = slices.DeleteFunc(added, func(tool *sidecar.HarnessPiTool) bool { return slices.Contains(had, tool.Name) })
+		if len(added) != 0 {
+			groups = append(groups, added)
 		}
 	}
 	_, skill := sidecar.InferCacheSaltCut(sections["skill"])
-	if salt == "" || skill == sections["skill"] || !strings.Contains(skill, userBot8FullSkill) || len(tools) == 0 {
-		t.Fatalf("%s declares no strong head: a salt of %d bytes, a skill of %d, %d tools", from.name, len(salt), len(skill), len(tools))
+	if salt == "" || skill == sections["skill"] || !strings.Contains(skill, userBot8FullSkill) || len(groups) == 0 {
+		t.Fatalf("%s declares no strong head: a salt of %d bytes, a skill of %d, %d groups of tools", from.name, len(salt), len(skill), len(groups))
 	}
 	sections["skill"] = salt + "\n" + skill
 	listed := []*sidecar.HarnessPiSection{}
 	for _, name := range slices.Sorted(maps.Keys(sections)) {
 		listed = append(listed, &sidecar.HarnessPiSection{Name: name, Text: sections[name]})
 	}
-	return sidecar.NewHarnessPiSystemMessage(listed, tools, time.Now().UnixMilli())
+	head := []*sidecar.HarnessPiMessage{}
+	for _, tools := range groups {
+		head = append(head, sidecar.NewHarnessPiSystemMessage(listed, tools, time.Now().UnixMilli()))
+		listed = nil
+	}
+	return head
 }
 
 // Journals the change from weak to strong an earlier release made of run when a policy measured its model again: what
-// says which system message ends it, the model_change by the policy, and, where whole, that message.
-func (self *userDec16) move(ctx context.Context, t testing.TB, run *userDec16Run, head *sidecar.HarnessPiMessage, whole bool) {
+// says which system message ends it, the model_change by the policy, and, where whole, head's messages to that one.
+func (self *userDec16) move(ctx context.Context, t testing.TB, run *userDec16Run, head []*sidecar.HarnessPiMessage, whole bool) {
 	t.Helper()
 	now := time.Now().UTC()
 	tail := sidecar.NewHarnessPiEntryId()
@@ -496,8 +501,15 @@ func (self *userDec16) move(ctx context.Context, t testing.TB, run *userDec16Run
 		&sidecar.HarnessPiModelChange{Provider: userTeeProvider, ModelId: run.model, PreviousModelId: run.model, ChangedBy: "policy"}))
 	members["harnessMode"] = "guided"
 	entries := []*sidecar.HarnessPiEntry{transition, userDec16Entry(t, members)}
-	if whole {
-		entries = append(entries, sidecar.NewHarnessPiMessageEntry(tail, entries[1].Id(), now, head))
+	for index, message := range head {
+		if !whole {
+			break
+		}
+		id := tail
+		if index != len(head)-1 {
+			id = sidecar.NewHarnessPiEntryId()
+		}
+		entries = append(entries, sidecar.NewHarnessPiMessageEntry(id, entries[len(entries)-1].Id(), now, message))
 	}
 	self.journal(ctx, t, run, entries...)
 	for _, entry := range entries {

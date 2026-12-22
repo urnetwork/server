@@ -945,15 +945,20 @@ func checkUserBot7Money(ctx context.Context, t testing.TB, dana *userBot7Dana, o
 			t.Errorf("the seller took %d calls and answered %d for %d nano-USD", len(calls), len(usages), spent)
 		}
 	}
-	awaitPassiveVaultT3(t, ctx, "the ledger to book every call", func(ctx context.Context) (bool, error) {
+	awaitPassiveVaultT3(t, ctx, "the ledger to settle every call", func(ctx context.Context) (bool, error) {
 		balance, err := account.Balance(ctx)
-		if err != nil || balance.HeldNanoUsd != 0 || opening.BalanceNanoUsd-balance.BalanceNanoUsd != spent {
-			return false, err
-		}
-		view := &sidecar.ComputeSpendView{}
-		if err := json.Unmarshal([]byte(dana.desk.mustRun(ctx, "compute", "spend", "--json")), view); err != nil {
-			return false, err
-		}
-		return view.AllTotal != nil && view.AllTotal.AmountNanoUsd == spent && view.AllTotal.Count == int64(len(usages)) && view.HeldNanoUsd == 0, nil
+		return err == nil && balance.HeldNanoUsd == 0 && opening.BalanceNanoUsd-balance.BalanceNanoUsd == spent, err
 	})
+	// The world runs no job by itself: this is compute_book's pass over what settled, a batch at a time.
+	if dana.paid() {
+		for dana.tee.ledgerWorld.bookNetworks(ctx, dana.network.NetworkId) != 0 {
+		}
+	}
+	view := &sidecar.ComputeSpendView{}
+	if err := json.Unmarshal([]byte(dana.desk.mustRun(ctx, "compute", "spend", "--json")), view); err != nil {
+		t.Fatalf("read the terminal's spend: %v", err)
+	}
+	if view.AllTotal == nil || view.AllTotal.AmountNanoUsd != spent || view.AllTotal.Count != int64(len(usages)) || view.HeldNanoUsd != 0 {
+		t.Errorf("the terminal shows a spend of %+v with %d held, want %d nano-USD over %d calls", view.AllTotal, view.HeldNanoUsd, spent, len(usages))
+	}
 }

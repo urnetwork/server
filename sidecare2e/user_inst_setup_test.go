@@ -206,7 +206,8 @@ func TestE2eUserInst9(t *testing.T) {
 // and puts his desktop before its Admin.
 func TestE2eUserInst9Invite(t *testing.T) {
 	t.Skip("not run: ur login --invite answers that joining a Team is not built yet (TEAM-M6-04), and ur setup --invite hands it the link; " +
-		"POST /network/member-invite-accept takes a session of the person's own, never the one-command admin token ur-cli holds")
+		"POST /network/member-invite-accept takes a session of the person's own, never the one-command admin token ur-cli holds, " +
+		"and no device sends, or checks before it admits one, the join MAC of the link's fragment (sidecar's config_invite.go)")
 }
 
 // What differs from one sign-in to the next: the address and the code.

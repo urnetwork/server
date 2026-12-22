@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -174,9 +175,11 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 			t.Fatal("the phone does not read the note the laptop signed")
 		}
 
-		// its name, and the private name both devices show for it
+		// its name on both devices, and its private name on the laptop
 		world.NameDevice(ctx, t, laptop.Binding.SidecarId, "dana-laptop")
 		requireUserStart2Name(ctx, t, world, laptop, "dana-laptop")
+		t.Log("not run: the phone resolves dana-laptop's private name, since its VPN component's forwarder is handed no name zone " +
+			"(sdk/device_sidecar_forward.go) and its setup message carries no label")
 
 		// the second machine still has nothing, and the services hold no log, content or key of this network
 		requireUserStart2Nothing(ctx, t, world, second, repoId)
@@ -412,10 +415,13 @@ func requireUserStart2Name(ctx context.Context, t testing.TB, world *userVariant
 	userRecoveryWait(ctx, t, "the laptop's name on the phone and its private name on the laptop", func() (bool, error) {
 		device := userStart2Device(world.Phone.app, laptop.Binding.SidecarId)
 		if device == nil || device.Name != name {
-			return false, nil
+			return false, fmt.Errorf("the phone lists the laptop as %+v", device)
 		}
 		output, err := laptop.run(ctx, "listeners")
-		return err == nil && strings.Contains(output, name+"."), nil
+		if err != nil || !strings.Contains(output, name+".") {
+			return false, fmt.Errorf("ur listeners on the laptop: %v\n%s", err, output)
+		}
+		return true, nil
 	})
 }
 
