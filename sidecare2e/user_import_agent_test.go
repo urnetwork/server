@@ -223,30 +223,44 @@ func TestE2eUserImp10(t *testing.T) {
 		if standing("limits.md") != "" {
 			t.Fatal("the file was written before Dana decided")
 		}
+		written := world.recordedCall(ctx, t, room, card, "evs_write")
 		world.answerCard(ctx, t, card, sdk.SidecarDecisionApprove)
 		room.requireAnswered(ctx, t)
 		if standing("limits.md") != content {
 			t.Fatal("the approved write is not the one that stands")
 		}
-		// a read needs nobody
+		// a read needs nobody, and what it answers is in a tainted run
 		room.tool(ctx, t, "evs_read", map[string]any{"repo": notes.String(), "path": "limits.md"})
 		if reply := room.requireAnswered(ctx, t); !strings.Contains(string(reply.Result), "saffron") {
 			t.Fatalf("the import's read answered %s", reply.Result)
+		}
+		if runs, err := room.room.guest.Sidecar().Runs(); err != nil || !runs.Tainted(room.runId) {
+			t.Fatalf("the import read a file in a run that is not tainted (%v)", err)
 		}
 
 		// 2. mail waits all the same, whoever it is to, and the import is told
 		room.tool(ctx, t, "mail_send", map[string]any{"from_alias": "dana@mail.example", "to": []string{"bo@shop.example"}, "subject": "The order", "text": mail})
 		card = world.importCard(ctx, t, "mail_send", "bo@shop.example", mail)
 		room.requireWaits(ctx, t)
+		sent := world.recordedCall(ctx, t, room, card, "mail_send")
 		world.answerCard(ctx, t, card, sdk.SidecarDecisionDeny)
 		room.requireRefused(ctx, t)
 
 		// 4. a call left past its limit never runs, whatever is decided after
 		room.tool(ctx, t, "evs_write", map[string]any{"repo": notes.String(), "path": "late.md", "content": late, "base_version": 0})
-		world.importCard(ctx, t, "evs_write", "late.md", late)
+		card = world.importCard(ctx, t, "evs_write", "late.md", late)
+		left := world.recordedCall(ctx, t, room, card, "evs_write")
 		room.requireRefused(ctx, t)
+		if err := world.decideLate(ctx, card, sdk.SidecarDecisionApprove); err == nil {
+			t.Fatal("the phone took an approval of a call past its limit")
+		}
+
+		// Also: her record keeps each of the three with what became of it
+		world.requireRecorded(ctx, t, room, written, sidecar.ApprovalStatusSpent)
+		world.requireRecorded(ctx, t, room, sent, sidecar.ApprovalStatusDenied)
+		world.requireRecorded(ctx, t, room, left, sidecar.ApprovalStatusExpired)
 		if standing("late.md") != "" {
-			t.Fatal("a call nobody decided wrote its file")
+			t.Fatal("a call nobody decided in time wrote its file")
 		}
 	})
 	endUserImportPart(t, "IMP-10", "programImportRepository, which reads whether a branch is protected and whose it is, has no implementation, "+

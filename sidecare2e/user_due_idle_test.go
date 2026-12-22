@@ -254,6 +254,8 @@ func TestE2eUserDue21(t *testing.T) {
 
 	settings := defaultDueHostWorldSettings("dana-due21")
 	settings.Agents = true
+	// Only an agent that holds the tool to launch helpers has its plan's steps started.
+	settings.ContextWindow = 1 << 20
 	for i := range 3 {
 		host := defaultDueHostSettings(fmt.Sprintf("build%d", i+1))
 		host.Physical, host.Logical = due21Cores, due21Cores
@@ -297,7 +299,7 @@ func TestE2eUserDue21(t *testing.T) {
 		// the other two, so its Harness counts all three.
 		app := newDueHostView(t, "laptop", laptop.openDesk(ctx, t, "due21-laptop").app)
 		app.registerKey(t)
-		name := app.manage(t, build1)
+		app.manage(t, build1)
 		desk := build1.openDesk(ctx, t, "due21")
 		seat := newDueHostView(t, "build1", desk.app)
 		seat.registerKey(t)
@@ -345,16 +347,8 @@ func TestE2eUserDue21(t *testing.T) {
 		helper := []*dueCapacityTurn{pages, self.wait(t, pages), {text: "Every page of the docs passed."}}
 		scriptDueCapacityTurns(t, build1.model, "due21-helper", helperPrompt, helper)
 
-		spec, err := json.Marshal(map[string]any{"name": "dana-wire", "model": computetest.ScriptedModelDefaultName, "instructions": prompt,
-			"tools": []string{sidecar.AgentToolWorkPlan, "bash", sidecar.HarnessToolJobWait, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		agentId, err := app.view.Launch(name, string(spec))
-		if err != nil {
-			t.Fatalf("launch Dana's agent on build1: %v", err)
-		}
-		agent := build1.agent(t, agentId)
+		agent := build1.agent(t, app.launch(ctx, t, build1, "dana-wire", prompt,
+			sidecar.AgentToolWorkPlan, "bash", sidecar.HarnessToolJobWait, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait))
 		self.pass(ctx, t, planned, "its plan")
 		for i, kind := range kinds {
 			self.pass(ctx, t, alone[i], "its first "+kind.gate)
