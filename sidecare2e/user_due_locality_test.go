@@ -83,13 +83,16 @@ func TestE2eUserDue24(t *testing.T) {
 		at := func(scouts *dueScouts, step string, want *dueHostDevice) {
 			t.Helper()
 			if host := scouts.host(ctx, t, step); host != want {
-				t.Fatalf("step %s went to %s, want %s", step, host.name, want.name)
+				t.Errorf("step %s went to %s, want %s", step, host.name, want.name)
 			}
 		}
 		full := func(record *sidecar.HarnessWaitRecord) {
 			t.Helper()
-			if record.Cause != sidecar.HarnessWaitHost || record.On != "host "+build1.id().String()+": CPU" || !record.Deadline.Equal(record.Started.Add(hosts.LocalityWait)) {
-				t.Fatalf("the step waited for %+v", record)
+			// The five seconds count from the step being ready, just before its
+			// wait is shown.
+			wait := record.Deadline.Sub(record.Started)
+			if record.Cause != sidecar.HarnessWaitHost || record.On != "host "+build1.id().String()+": CPU" || wait > hosts.LocalityWait || wait < hosts.LocalityWait-time.Second {
+				t.Errorf("the step waited for %+v", record)
 			}
 		}
 
@@ -107,8 +110,8 @@ func TestE2eUserDue24(t *testing.T) {
 		world.clock.AdvanceTo(started.Started.Add(3 * time.Second))
 		at(first, "one", build1)
 		if ended := due24AwaitWait(ctx, t, dana, run, sidecar.HarnessWaitPhaseEnd); ended.Ended != sidecar.HarnessWaitDone ||
-			ended.DurationMs >= hosts.LocalityWait.Milliseconds() {
-			t.Fatalf("the wait for build1 ended %+v", ended)
+			ended.DurationMs >= ended.Deadline.Sub(ended.Started).Milliseconds() {
+			t.Errorf("the wait for build1 ended %+v", ended)
 		}
 		first.finish(ctx, t, app, build1)
 
@@ -124,8 +127,8 @@ func TestE2eUserDue24(t *testing.T) {
 		full(due24AwaitWait(ctx, t, dana, run, sidecar.HarnessWaitPhaseStart))
 		at(second, "two", build2)
 		if ended := due24AwaitWait(ctx, t, dana, run, sidecar.HarnessWaitPhaseEnd); ended.Ended != sidecar.HarnessWaitDeadline ||
-			ended.DurationMs < hosts.LocalityWait.Milliseconds() {
-			t.Fatalf("the wait for build1 ended %+v", ended)
+			ended.DurationMs < ended.Deadline.Sub(ended.Started).Milliseconds() {
+			t.Errorf("the wait for build1 ended %+v", ended)
 		}
 		load(build1, .1)
 		second.finish(ctx, t, app, build1)
