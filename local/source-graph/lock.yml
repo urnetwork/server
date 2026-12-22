@@ -22,7 +22,7 @@ siblings:
   # github.com/urnetwork/quic-go from this sibling.
   - repository: urnetwork/quic-go
     path: quic-go
-    ref: 8350491f1c7e2d2baf96a0b786774e672bb923bc
+    ref: 1e8c0c61b49b0ce735a230ab089958ee712f93a2
   - repository: urnetwork/glog
     path: glog
     ref: 6c0b43c96301719f5de7ab5b954b9c27935788c7
