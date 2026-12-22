@@ -64,10 +64,7 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 	if !filepath.IsAbs(binary) {
 		t.Fatal(nativePublicTlsBinaryEnv + " must be an absolute path")
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the hosted visitor fixture requires a network namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "the hosted visitor fixture")
 	hosts, err := sidecar.SidecarHostListV1()
 	if err != nil {
 		t.Fatal(err)

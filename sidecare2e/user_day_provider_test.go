@@ -7,7 +7,6 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -23,10 +22,7 @@ import (
 
 // A zero-balance refusal, one failed provider call and a successful retry leave exactly one settled charge.
 func TestE2eUserDay4ProviderBalanceRecovery(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the provider recovery fixture requires a network namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "the provider recovery fixture")
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		callers := world.addCallersWithFunding(ctx, "day4-inference", 2, 0)
