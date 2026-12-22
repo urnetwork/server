@@ -11,6 +11,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -38,6 +39,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
@@ -1070,7 +1072,7 @@ func (self *maildnsSetNetwork) receiveScope(ctx context.Context, t testing.TB, s
 		Names: func(context.Context) ([]string, error) {
 			return sidecar.TlsIdentifierSet(set.rootDomain(), label, scope, nil)
 		},
-		Publisher: &userDirectMxKeyPublisher{world: set.world, device: running},
+		Publisher: &maildnsSetKeyPublisher{set: set, sidecar: running},
 		Serve:     sessions.Serve,
 	})
 	check(err)
@@ -1088,6 +1090,48 @@ func (self *maildnsSetNetwork) receiveScope(ctx context.Context, t testing.TB, s
 		case <-time.After(settings.RetryInterval):
 		}
 	}
+}
+
+// The key record of a scope's receiver, which only a device's own mail component publishes: signed by the device's
+// identity key and sent on its service token.
+type maildnsSetKeyPublisher struct {
+	set     *maildnsSet
+	sidecar *sidecar.Sidecar
+}
+
+// See sidecar.MailReceiverKeyPublisher.
+func (self *maildnsSetKeyPublisher) PublishKeyRecord(ctx context.Context, host string, key *sidecar.TlsDeviceKey, names []string, retired [][sha256.Size]byte) error {
+	identity := self.sidecar.Identity()
+	namesHash, err := sidecar.TlsIdentifierSetHash(names)
+	if err != nil {
+		return err
+	}
+	spki := key.SpkiSha256()
+	attestation, err := sidecar.SignTlsKeyAttestation(&protocol.TlsKeyAttestation{
+		NetworkId: identity.NetworkId.Bytes(), SidecarId: identity.SidecarId.Bytes(),
+		SpkiSha256: spki[:], IdentifierSetSha256: namesHash[:], IssueTimeMillis: uint64(time.Now().UnixMilli()),
+	}, self.sidecar.Sign)
+	if err != nil {
+		return err
+	}
+	request := &sidecar.DnsKeyRecordRequest{Host: host, Spki: key.Spki(), Attestation: attestation}
+	for _, hash := range retired {
+		request.RetireSpkiSha256s = append(request.RetireSpkiSha256s, bytes.Clone(hash[:]))
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		return err
+	}
+	origin := self.set.world.T3().Api().ServiceOrigin("dns")
+	token, err := self.sidecar.ServiceToken(ctx, origin, nil)
+	if err != nil {
+		return err
+	}
+	code, answer := worldCall(ctx, self.set.world, http.MethodPost, origin+sidecar.DnsKeyRecordPath, token, string(body))
+	if code != http.StatusOK {
+		return fmt.Errorf("the key record of %s is answered %d: %s", host, code, answer)
+	}
+	return nil
 }
 
 // The network's laptop as it stands now takes a certificate for the network's names, with which its receiver serves the
