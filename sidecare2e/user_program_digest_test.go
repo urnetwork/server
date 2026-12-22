@@ -358,8 +358,9 @@ func (self *prog2Sam) comesTo(ctx context.Context, t testing.TB, program *sideca
 func (self *prog2Sam) scriptDigest(t testing.TB, day, summary string) {
 	t.Helper()
 	plan := func(call, state string) *computetest.ScriptedToolCall {
-		return dueCall(t, day+"-"+call, sidecar.AgentToolWorkPlan, map[string]any{"goal": prog2Goal, "steps": []map[string]any{
-			{"id": "read", "title": "Read the unread mail", "state": state}, {"id": "save", "title": "Save the digest", "state": state}}})
+		return dueCall(t, day+"-"+call, sidecar.AgentToolWorkPlan, map[string]any{"goal": prog2Goal, "done": "The summary is in the vault.",
+			"first_pass": []string{"read", "save"}, "deadline": "in 30 minutes", "steps": []map[string]any{
+				{"id": "read", "title": "Read the unread mail", "state": state}, {"id": "save", "title": "Save the digest", "state": state}}})
 	}
 	prog1Script(t, self.engine, prog2Digest,
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: prog1Start}, ToolCalls: []*computetest.ScriptedToolCall{

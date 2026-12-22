@@ -102,7 +102,6 @@ user stack island sidecare2e TestE2eUserNet1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet1Phone tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserNet1Phone tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet1Names
-user stack hosted sidecare2e TestE2eUserFind1 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserFind1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserFind1Corpus
 user stack hosted sidecare2e TestE2eUserStore1
@@ -796,6 +795,8 @@ user stack default sidecare2e TestE2eUserOpen7Parked
 user stack default sidecare2e TestE2eUserOpen7Attached
 user stack default sidecare2e TestE2eUserOpen8
 user stack default sidecare2e TestE2eUserOpen8Attached
+user stack default sidecare2e TestE2eUserOpen9
+user stack default sidecare2e TestE2eUserOpen9Console
 user stack default sidecare2e TestE2eUserOpen10
 user stack default sidecare2e TestE2eUserOpen11
 user stack default sidecare2e TestE2eUserPar15StoreAway tags=sidecar_native_s5
@@ -826,6 +827,11 @@ user stack default sidecare2e TestE2eUserSafe1Race
 user stack default sidecare2e TestE2eUserSafe1Mcp
 user stack default sidecare2e TestE2eUserSafe2
 user stack default sidecare2e TestE2eUserSafe4BenchLabels
+user stack default sidecare2e TestE2eUserScrub6
+user stack default sidecare2e TestE2eUserScrub7
+user stack default sidecare2e TestE2eUserScrub8
+user stack default sidecare2e TestE2eUserScrub8Ingest
+user stack default sidecare2e TestE2eUserScrub9
 user stack default sidecare2e TestE2eUserHuman1Service
 user stack default sidecare2e TestE2eUserHuman2Service
 user stack default sidecare2e TestE2eUserHuman3Service
@@ -868,6 +874,11 @@ user stack default sidecare2e TestE2eUserOvr1 TestE2eUserOvr1Midnight
 user stack hosted sidecare2e TestE2eUserTeam1InTheApp TestE2eUserTeam2MovesDeeAndCutsOffEd TestE2eUserTeam3EnclaveJoinsUnderBen
 user stack hosted sidecare2e TestE2eUserTeam3EveryWayInWaitsForBen tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam4NarrowsAContractor tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserHimp11
+user stack default sidecare2e TestE2eUserHimp12
+user stack default sidecare2e TestE2eUserHimp14
+user stack default sidecare2e TestE2eUserHimp14Budget
+user stack default sidecare2e TestE2eUserHimp14Shell
 user stack default sidecare2e TestE2eUserGplan1Disclosure
 user stack default sidecare2e TestE2eUserGplan2Gateway
 user stack default sidecare2e TestE2eUserOvr2 TestE2eUserOvr2Holds
@@ -988,7 +999,6 @@ user stack default sidecare2e TestE2eUserScope10Island tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserHstr1 tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserHstr2 tags=sidecar_testhooks
 user stack node sidecare2e TestE2eUserHstr2 tags=sidecar_testhooks
-user stack hosted sidecare2e TestE2eUserHstr2Strings tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr3 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr4 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr5 tags=sidecar_testhooks
