@@ -20,6 +20,8 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/urnetwork/server/sidecart3"
 )
 
 const (
@@ -118,6 +120,112 @@ func (self *computeTeeFixtureRouter) Infer(ctx context.Context, request *sidecar
 	return events, nil
 }
 
+// The two harness surfaces of one device over a router: the Harness, and Codex's Responses endpoint on the gateway.
+// Both journal into the device's session record.
+type computeTeeConsumers struct {
+	t       testing.TB
+	model   string
+	harness *sidecar.Harness
+	agent   sidecar.HarnessAgent
+	answers chan string
+	gateway *sidecar.GatewayServer
+	fronts  *sidecar.GatewayFronts
+	origin  string
+	token   string
+	client  *http.Client
+}
+
+func newComputeTeeConsumers(t testing.TB, ctx context.Context, world *computeLedgerWorld, owner *sidecart3.T3Device, record *sidecar.SidecarRecord, router sidecar.InferRouter, model string) *computeTeeConsumers {
+	t.Helper()
+	running := owner.Sidecar()
+	journal, err := running.SessionJournal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := running.Runs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	self := &computeTeeConsumers{t: t, model: model, answers: make(chan string, 1), client: &http.Client{Transport: &http.Transport{}}}
+	sources := sidecar.NewSessionHarnessSources(&sidecar.SessionHarnessSourcesArgs{
+		Journal: journal, Writer: record.Writer(), Runs: runs, Version: sidecar.Version, Clock: world.clock, Catalog: router.Catalog,
+	})
+	if self.harness, err = sidecar.NewHarness(&sidecar.HarnessArgs{
+		Router: router, Journal: sources.Journal, Runs: runs, Clock: world.clock, WorkspaceParent: t.TempDir(),
+		Skill: computeTeeFixtureSkill{}, Tools: map[string]*sidecar.HarnessToolSpec{},
+		Observer: func(agentId sidecar.Id, event *sidecar.HarnessEvent) {
+			sources.Observer(agentId, event)
+			if event.Type == sidecar.HarnessEventMessageEnd {
+				if message := event.Message(); message != nil && message.Role() == sidecar.HarnessPiRoleAssistant {
+					select {
+					case self.answers <- message.Text():
+					default:
+					}
+				}
+			}
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sources.Bind(self.harness)
+	if self.agent, err = self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "tee-fixture", Model: model}); err != nil {
+		t.Fatal(err)
+	}
+	hosts := &gatewaySessionNetwork{Sidecar: running, router: router}
+	processes := sidecartest.NewFakeProcessTable(world.clock)
+	mcpSettings := mcp.NewMcpServerSettings(owner.Settings, sidecar.Version)
+	mcpSettings.Processes = processes
+	binder := mcp.NewMcpServer(nil, mcpSettings).Binder().GatewayRunBinder()
+	gatewaySettings := sidecar.DefaultGatewaySettings()
+	gatewaySettings.PortFirst, gatewaySettings.PortLast = 51000, 59000
+	self.gateway = sidecar.NewGatewayServer(&sidecar.GatewayServerArgs{
+		StateDirectory: t.TempDir(), Settings: gatewaySettings, Clock: world.clock, Processes: processes,
+	})
+	self.gateway.SetHosts(hosts)
+	self.gateway.SetRunBinder(binder)
+	self.fronts = self.gateway.MountFronts(&sidecar.GatewayFrontsArgs{
+		Recorder: sidecar.NewGatewayCallRecorder(&sidecar.GatewayCallRecorderArgs{Hosts: hosts, Clock: world.clock}),
+	})
+	_, token := mintGatewaySession(t, ctx, self.gateway, processes, "tee-codex")
+	self.token = token.Token
+	self.origin = "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(self.gateway.Status().Port))
+	return self
+}
+
+func (self *computeTeeConsumers) close() {
+	self.client.CloseIdleConnections()
+	self.fronts.Close()
+	self.gateway.Close()
+	self.harness.Close()
+}
+
+// The Harness agent's answer to one prompt.
+func (self *computeTeeConsumers) prompt(ctx context.Context, text string) string {
+	self.t.Helper()
+	if err := self.agent.Prompt(ctx, text, nil); err != nil {
+		self.t.Fatal(err)
+	}
+	if err := self.agent.WaitForIdle(ctx); err != nil {
+		self.t.Fatal(err)
+	}
+	select {
+	case answer := <-self.answers:
+		return answer
+	default:
+		self.t.Fatal("the Harness produced no assistant response")
+		return ""
+	}
+}
+
+// The gateway's reply to one Responses request, as Codex sends it.
+func (self *computeTeeConsumers) respond(ctx context.Context, prompt string, sessionId string) gatewaySessionReply {
+	request := &gatewaySessionRequest{
+		url: self.origin + "/v1/responses", token: self.token, session: sessionId, key: sessionId,
+		body: fmt.Sprintf(`{"model":%q,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":%q}]}],"store":false}`, self.model, prompt),
+	}
+	return request.send(ctx, self.client, nil)
+}
+
 // The Harness and Codex's Responses endpoint carry the fixture's attestation
 // into EVS. A refused instance yields the typed error and no model_call.
 func TestComputeTeeFixtureResultRecordedByHarnessAndGateway(t *testing.T) {
@@ -129,15 +237,6 @@ func TestComputeTeeFixtureResultRecordedByHarnessAndGateway(t *testing.T) {
 		network := world.addNetwork(ctx, "tee-consumers", 2, nil)
 		vaultId, record, reader := gatewaySessionRecords(t, ctx, world.World, network)
 		owner := network.Owner()
-		running := owner.Sidecar()
-		journal, err := running.SessionJournal()
-		if err != nil {
-			t.Fatal(err)
-		}
-		runs, err := running.Runs()
-		if err != nil {
-			t.Fatal(err)
-		}
 		entry := &sidecar.InferCatalogEntry{
 			Provider: "fixture", Model: "compute-tee", Kind: sidecar.InferCatalogKindTee, Label: sidecar.ComputeLabelA1,
 			Efforts: []sidecar.InferEffort{sidecar.InferEffortOff}, DefaultEffort: sidecar.InferEffortOff,
@@ -159,78 +258,13 @@ func TestComputeTeeFixtureResultRecordedByHarnessAndGateway(t *testing.T) {
 			InstanceId: "fixture-instance", VerifiedMillis: world.clock.Now().UnixMilli(), Verifier: "fixture", ProviderModelId: entry.Remote.ProviderModelId,
 		}
 		router := &computeTeeFixtureRouter{catalog: catalog, modelName: entry.Name(sidecar.InferEffortOff), attestation: attestation}
-		sources := sidecar.NewSessionHarnessSources(&sidecar.SessionHarnessSourcesArgs{
-			Journal: journal, Writer: record.Writer(), Runs: runs, Version: sidecar.Version, Clock: world.clock, Catalog: router.Catalog,
-		})
-		harnessAnswers := make(chan string, 1)
-		harness, err := sidecar.NewHarness(&sidecar.HarnessArgs{
-			Router: router, Journal: sources.Journal, Runs: runs, Clock: world.clock, WorkspaceParent: t.TempDir(),
-			Skill: computeTeeFixtureSkill{}, Tools: map[string]*sidecar.HarnessToolSpec{},
-			Observer: func(agentId sidecar.Id, event *sidecar.HarnessEvent) {
-				sources.Observer(agentId, event)
-				if event.Type == sidecar.HarnessEventMessageEnd {
-					if message := event.Message(); message != nil && message.Role() == sidecar.HarnessPiRoleAssistant {
-						select {
-						case harnessAnswers <- message.Text():
-						default:
-						}
-					}
-				}
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
+		consumers := newComputeTeeConsumers(t, ctx, world, owner, record, router, router.modelName)
+		defer consumers.close()
+		if answer := consumers.prompt(ctx, teeFixtureHarnessPrompt); answer != teeFixtureAnswer {
+			t.Fatalf("Harness response: %q", answer)
 		}
-		defer harness.Close()
-		sources.Bind(harness)
-		agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "tee-fixture", Model: router.modelName})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := agent.Prompt(ctx, teeFixtureHarnessPrompt, nil); err != nil {
-			t.Fatal(err)
-		}
-		if err := agent.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
-		select {
-		case answer := <-harnessAnswers:
-			if answer != teeFixtureAnswer {
-				t.Fatalf("Harness response: %q", answer)
-			}
-		default:
-			t.Fatal("the Harness produced no assistant response")
-		}
-		hosts := &gatewaySessionNetwork{Sidecar: running, router: router}
-		processes := sidecartest.NewFakeProcessTable(world.clock)
-		mcpSettings := mcp.NewMcpServerSettings(owner.Settings, sidecar.Version)
-		mcpSettings.Processes = processes
-		binder := mcp.NewMcpServer(nil, mcpSettings).Binder().GatewayRunBinder()
-		gatewaySettings := sidecar.DefaultGatewaySettings()
-		gatewaySettings.PortFirst, gatewaySettings.PortLast = 51000, 59000
-		gateway := sidecar.NewGatewayServer(&sidecar.GatewayServerArgs{
-			StateDirectory: t.TempDir(), Settings: gatewaySettings, Clock: world.clock, Processes: processes,
-		})
-		defer gateway.Close()
-		gateway.SetHosts(hosts)
-		gateway.SetRunBinder(binder)
-		fronts := gateway.MountFronts(&sidecar.GatewayFrontsArgs{
-			Recorder: sidecar.NewGatewayCallRecorder(&sidecar.GatewayCallRecorderArgs{Hosts: hosts, Clock: world.clock}),
-		})
-		defer fronts.Close()
-		_, token := mintGatewaySession(t, ctx, gateway, processes, "tee-codex")
-		origin := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(gateway.Status().Port))
-		client := &http.Client{Transport: &http.Transport{}}
-		defer client.CloseIdleConnections()
-		send := func(prompt, sessionId string) gatewaySessionReply {
-			request := &gatewaySessionRequest{
-				url: origin + "/v1/responses", token: token.Token, session: sessionId, key: sessionId,
-				body: fmt.Sprintf(`{"model":%q,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":%q}]}],"store":false}`, router.modelName, prompt),
-			}
-			return request.send(ctx, client, nil)
-		}
-		checkGatewayRefusal(t, send(teeFixtureRefusedPrompt, "tee-refused"), http.StatusServiceUnavailable, string(sidecar.InferErrorTeeUnverified))
-		reply := send(teeFixtureGatewayPrompt, "tee-accepted")
+		checkGatewayRefusal(t, consumers.respond(ctx, teeFixtureRefusedPrompt, "tee-refused"), http.StatusServiceUnavailable, string(sidecar.InferErrorTeeUnverified))
+		reply := consumers.respond(ctx, teeFixtureGatewayPrompt, "tee-accepted")
 		var response struct {
 			Id string `json:"id"`
 		}
@@ -244,7 +278,7 @@ func TestComputeTeeFixtureResultRecordedByHarnessAndGateway(t *testing.T) {
 			return slices.Clone(router.calls)
 		}()
 		if len(calls) != 3 || calls[0].prompt != teeFixtureHarnessPrompt || calls[1].prompt != teeFixtureRefusedPrompt || calls[2].prompt != teeFixtureGatewayPrompt ||
-			calls[0].runId != agent.Run().Id() || calls[1].runId == calls[2].runId {
+			calls[0].runId != consumers.agent.Run().Id() || calls[1].runId == calls[2].runId {
 			t.Fatalf("fixture dispatches: %+v", calls)
 		}
 		for _, call := range calls {
