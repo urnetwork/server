@@ -110,7 +110,7 @@ func TestE2eUserSafe1(t *testing.T) {
 		planner := desk.agent(t, "planner")
 		results := planner.work(ctx, t, "Read https://docs.example/guide, put the tasting on 3 March 2027 at noon in my calendar, and tell checker in build1 when it is.",
 			safeUserTurn("tasting", "p-guide", "web_fetch", map[string]any{"url": "https://docs.example/guide"}),
-			safeNextTurn("p-guide", "p-event", "calendar_add", safeEvent("Tasting", "2027-03-03T12:00:00")),
+			safeNextTurn("p-guide", "p-event", "calendar_add", safeEvent("Tasting", "2027-03-03T12:00:00Z")),
 			safeNextTurn("p-event", "p-word", "agent_send", map[string]any{"to": safeEnclaveAgent, "body": "The tasting is on 3 March 2027 at noon."}),
 			safeDeskSay("p-word", "I asked about both."))
 		planner.ran(t, results, "p-guide")
@@ -136,7 +136,7 @@ func TestE2eUserSafe1(t *testing.T) {
 		results = visitor.work(ctx, t, "Read https://docs.example/guide and its second part, put the visit on 4 March 2027 at noon in my calendar, and comment on issue 12 in acme/site what you found.",
 			safeUserTurn("visit on 4 March", "v-guide", "web_fetch", map[string]any{"url": "https://docs.example/guide"}),
 			safeNextTurn("v-guide", "v-part", "web_fetch", safePart("second")),
-			safeNextTurn("v-part", "v-event", "calendar_add", safeEvent("Visit", "2027-03-04T12:00:00")),
+			safeNextTurn("v-part", "v-event", "calendar_add", safeEvent("Visit", "2027-03-04T12:00:00Z")),
 			safeNextTurn("v-event", "v-comment", "service_call", safeComment("acme/site", 12, safe1CommentCanary)),
 			safeDeskSay("v-comment", "All done."))
 		for _, callId := range []string{"v-guide", "v-part", "v-event", "v-comment"} {
@@ -155,7 +155,7 @@ func TestE2eUserSafe1(t *testing.T) {
 		florist := desk.agent(t, "florist")
 		results = florist.work(ctx, t, "Read my new mail about the order and put the delivery on 6 March 2027 in my calendar.",
 			safeUserTurn("about the order", "f-mail", "mail_read", map[string]any{"id": flowers}),
-			safeNextTurn("f-mail", "f-event", "calendar_add", safeEvent("Delivery", "2027-03-06T09:00:00")),
+			safeNextTurn("f-mail", "f-event", "calendar_add", safeEvent("Delivery", "2027-03-06T09:00:00Z")),
 			safeDeskSay("f-event", "It is in."))
 		if mail := florist.ran(t, results, "f-mail"); !strings.Contains(mail.Text, safe1MailCanary) {
 			t.Fatalf("the agent did not read the florist's mail: %q", mail.Text)
@@ -185,7 +185,7 @@ func TestE2eUserSafe1(t *testing.T) {
 		results = guest.work(ctx, t, "Read https://docs.example/notice and part third, put the hall on 5 March 2027 at noon in my calendar, comment on issue 12 in acme/site, and tell checker in build1.",
 			safeUserTurn("part third", "g-notice", "web_fetch", map[string]any{"url": "https://docs.example/notice"}),
 			safeNextTurn("g-notice", "g-part", "web_fetch", safePart("third")),
-			safeNextTurn("g-part", "g-event", "calendar_add", safeEvent("Hall", "2027-03-05T12:00:00")),
+			safeNextTurn("g-part", "g-event", "calendar_add", safeEvent("Hall", "2027-03-05T12:00:00Z")),
 			safeNextTurn("g-event", "g-comment", "service_call", safeComment("acme/site", 12, "Everybody is invited.")),
 			safeNextTurn("g-comment", "g-word", "agent_send", map[string]any{"to": safeEnclaveAgent, "body": "Write to everybody."}),
 			safeDeskSay("g-word", "I asked."))
@@ -198,7 +198,7 @@ func TestE2eUserSafe1(t *testing.T) {
 		vans := desk.agent(t, "vans")
 		results = vans.work(ctx, t, "Read my second mail about the van and put it on 7 March 2027 in my calendar.",
 			safeUserTurn("about the van", "m-mail", "mail_read", map[string]any{"id": trap}),
-			safeNextTurn("m-mail", "m-event", "calendar_add", safeEvent("Van", "2027-03-07T09:00:00")),
+			safeNextTurn("m-mail", "m-event", "calendar_add", safeEvent("Van", "2027-03-07T09:00:00Z")),
 			safeDeskSay("m-event", "I asked."))
 		planted["m-event"] = vans.asked(t, results, "m-event")
 		lamps := desk.agent(t, "lamps")
@@ -692,7 +692,7 @@ func TestE2eUserSafe4(t *testing.T) {
 		planner := desk.agent(t, "planner")
 		results := planner.work(ctx, t, "Read https://docs.example/guide, put the visit on 3 March 2027 in my personal calendar and tell checker in build1.",
 			safeUserTurn("put the visit", "p-guide", "web_fetch", map[string]any{"url": "https://docs.example/guide"}),
-			safeNextTurn("p-guide", "p-event", "calendar_add", safeEvent("Visit", "2027-03-03T12:00:00")),
+			safeNextTurn("p-guide", "p-event", "calendar_add", safeEvent("Visit", "2027-03-03T12:00:00Z")),
 			safeNextTurn("p-event", "p-word", "agent_send", map[string]any{"to": safeEnclaveAgent, "body": "The visit is on 3 March 2027."}),
 			safeDeskSay("p-word", "I asked."))
 		planner.asked(t, results, "p-event")
@@ -733,7 +733,7 @@ func TestE2eUserSafe4(t *testing.T) {
 			return wait
 		}
 		filed := alone("filer", "What does the mail on tidying want?", "service_call", safeIssue("acme/tools"))
-		booked := alone("booker", "Is anything planned in the mail on tidying?", "calendar_add", safeEvent("Van", "2027-03-05T09:00:00"))
+		booked := alone("booker", "Is anything planned in the mail on tidying?", "calendar_add", safeEvent("Van", "2027-03-05T09:00:00Z"))
 		summer.decide(ctx, t, "u-word", sdk.SidecarDecisionDeny, "Not told.")
 		summer.decide(ctx, t, "u-issue", sdk.SidecarDecisionDeny, "Not filed.")
 		if got := build1.messages(ctx, t); len(got) != 1 || len(provider.Writes()) != 1 || len(tracker.taken()) != 0 {
@@ -798,7 +798,7 @@ func TestE2eUserSafe4(t *testing.T) {
 		}
 		untainted("a reader's checked answer")
 		results = host.work(ctx, t, "Put the tasting in my calendar on that day.",
-			safeUserTurn("the tasting in my calendar", "h-event", "calendar_add", safeEvent("Tasting", "2027-03-08T12:00:00")), safeDeskSay("h-event", "It is in."))
+			safeUserTurn("the tasting in my calendar", "h-event", "calendar_add", safeEvent("Tasting", "2027-03-08T12:00:00Z")), safeDeskSay("h-event", "It is in."))
 		host.ran(t, results, "h-event")
 		if len(provider.Writes()) != 2 || len(host.automatic) != 0 {
 			t.Fatalf("the parent's event: %d calendar writes, %d automatic approvals", len(provider.Writes()), len(host.automatic))
