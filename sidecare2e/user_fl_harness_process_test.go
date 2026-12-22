@@ -65,8 +65,9 @@ type userFlHarnessCall struct {
 	// "finish" ends the turn and "end" leaves the harness. "aside" has a
 	// subagent call a tool while the harness goes on, "asked" says whether that
 	// call still waits, and "answer" waits for its answer. BOT-6 adds its own
-	// (user_bot_harness_process_test.go), and ATTACH-3 "stream", "resume" and
-	// "rest" (user_attach_gateway_process_test.go).
+	// (user_bot_harness_process_test.go), and so do ATTACH-8
+	// (user_attach_process_test.go) and ATTACH-3, whose are "stream", "resume"
+	// and "rest" (user_attach_gateway_process_test.go).
 	Op   string         `json:"op"`
 	Text string         `json:"text,omitempty"`
 	Tool string         `json:"tool,omitempty"`
@@ -87,11 +88,15 @@ type userFlHarnessReply struct {
 	Refusal string          `json:"refusal,omitempty"`
 	// The subagent's call has no answer yet.
 	Waiting bool `json:"waiting,omitempty"`
+	// The Stop hook had the harness go on no further, as a stop from elsewhere does.
+	Halted bool `json:"halted,omitempty"`
 	// What decided a shell command's permission prompt: the hook's own answer, or the dialog in the session.
 	Decision string `json:"decision,omitempty"`
 	// What a shell command printed, and how it ended.
 	Output   string `json:"output,omitempty"`
 	ExitCode int    `json:"exit_code,omitempty"`
+	// Each hook since the last time the test asked (user_record_harness_process_test.go).
+	Hooks []userRecHook `json:"hooks,omitempty"`
 	// The model API's answer to the turn.
 	ModelStatus int    `json:"model_status,omitempty"`
 	Answer      string `json:"answer,omitempty"`
@@ -151,6 +156,10 @@ type userFlHarness struct {
 	streaming *attachStream
 	// What ur's server pushed through its channel, nil where the person started the session without one.
 	pushed chan string
+	// Each hook it waited for, which the test takes with "hooks".
+	hooked []userRecHook
+	// ur's own waiter for the session's next task, nil while none runs.
+	watching *userAttachWatch
 }
 
 // One stdio server of Claude Code's own settings.
@@ -171,7 +180,8 @@ func runUserFlHarness(ctx context.Context, binary, sessionId string, args []stri
 	if err := os.MkdirAll(filepath.Dir(session.transcript), 0o700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(session.transcript, nil, 0o600); err != nil {
+	source, err := session.openTranscript()
+	if err != nil {
 		return err
 	}
 	if err := session.readModelSettings(args); err != nil {
@@ -181,7 +191,7 @@ func runUserFlHarness(ctx context.Context, binary, sessionId string, args []stri
 	if err != nil {
 		return err
 	}
-	if _, err := session.hook(ctx, "SessionStart", map[string]any{"source": "startup", "model": session.model}); err != nil {
+	if _, err := session.hook(ctx, "SessionStart", map[string]any{"source": source, "model": session.model}); err != nil {
 		return err
 	}
 	if 0 < len(command) {
@@ -192,8 +202,13 @@ func runUserFlHarness(ctx context.Context, binary, sessionId string, args []stri
 		options, transport := session.channel(args, &mcpclient.CommandTransport{Command: relay})
 		session.relay, err = mcpclient.NewClient(&client, options).Connect(ctx, transport,
 			&mcpclient.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
-		if err != nil {
+		if err != nil && !session.bare {
 			return fmt.Errorf("the installed relay: %w", err)
+		}
+		if err != nil {
+			// a vendor's harness goes on without a server that does not start
+			fmt.Fprintf(os.Stderr, "the installed relay: %v\n", err)
+			session.relay = nil
 		}
 	}
 	session.startServers(ctx)
@@ -477,6 +492,7 @@ func (self *userFlHarness) hook(ctx context.Context, event string, fields map[st
 		// a hook fails open, so what it says is all there is of an event ur's daemon did not take
 		fmt.Fprintf(os.Stderr, "%s the %s hook took %s, printed %d bytes and said: %s\n", began.Format("15:04:05.000"), event,
 			time.Since(began).Round(time.Millisecond), len(printed), strings.TrimSpace(complaint.String()))
+		self.hooked = append(self.hooked, userRecHook{Event: event, TookMillis: time.Since(began).Milliseconds()})
 		if err != nil {
 			return "", fmt.Errorf("the installed %s hook: %w: %s", event, err, complaint.String())
 		}
@@ -575,6 +591,10 @@ func (self *userFlHarness) serve(ctx context.Context, call *userFlHarnessCall, r
 		return self.streamTurn(ctx, call, reply)
 	case "pushed":
 		return self.takePushed(ctx, reply)
+	case "watch":
+		return self.watch(ctx, call)
+	case "watched":
+		return self.takeWatched(ctx, reply)
 	case "finish":
 		printed, err := self.hook(ctx, "Stop", map[string]any{"stop_hook_active": self.stopActive})
 		if err != nil {
@@ -587,8 +607,15 @@ func (self *userFlHarness) serve(ctx context.Context, call *userFlHarnessCall, r
 		var answer struct {
 			Decision string `json:"decision"`
 			Reason   string `json:"reason"`
+			Continue *bool  `json:"continue"`
 		}
-		if err := json.Unmarshal([]byte(printed), &answer); err != nil || answer.Decision != "block" || answer.Reason == "" {
+		err = json.Unmarshal([]byte(printed), &answer)
+		if err == nil && answer.Continue != nil && !*answer.Continue && answer.Decision == "" && self.binary == userFlClaude {
+			// Claude Code stops there and waits for the person at the session.
+			reply.Halted = true
+			return nil
+		}
+		if err != nil || answer.Decision != "block" || answer.Reason == "" {
 			return fmt.Errorf("the Stop hook answered neither silence nor a next turn: %s", printed)
 		}
 		// Both vendors take a blocked stop's reason as the session's next turn.
@@ -599,6 +626,7 @@ func (self *userFlHarness) serve(ctx context.Context, call *userFlHarnessCall, r
 		return self.ask(ctx, reply)
 	case "end":
 		_, err := self.hook(ctx, "SessionEnd", map[string]any{"reason": "exit"})
+		err = errors.Join(err, self.endWatch(ctx))
 		for _, other := range self.others {
 			err = errors.Join(err, other.Close())
 		}
@@ -607,7 +635,7 @@ func (self *userFlHarness) serve(ctx context.Context, call *userFlHarnessCall, r
 		}
 		return err
 	}
-	return self.serveSkills(ctx, call, reply)
+	return self.serveRecord(ctx, call, reply)
 }
 
 // A subagent's call of one of ur's tools, which the main session does not wait

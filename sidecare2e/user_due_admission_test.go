@@ -202,8 +202,18 @@ func (self *due23Case) copies(t testing.TB) int64 {
 	return held
 }
 
-// The writers' workspaces on the depot.
+// The writers' workspaces on the depot that hold a copy. A writer that waits
+// for its host has an empty one.
 func (self *due23Case) copyNames(t testing.TB) []string {
+	return slices.DeleteFunc(self.workspaces(t), func(name string) bool {
+		entries, err := os.ReadDir(filepath.Join(self.depot.workspaces, name))
+		// one may be removed meanwhile
+		return err != nil || len(entries) == 0
+	})
+}
+
+// The writers' workspaces on the depot.
+func (self *due23Case) workspaces(t testing.TB) []string {
 	entries, err := os.ReadDir(self.depot.workspaces)
 	if err != nil {
 		t.Errorf("read the depot's workspaces: %v", err)
@@ -223,7 +233,7 @@ func (self *due23Case) copyNames(t testing.TB) []string {
 // Take every workspace there is now as no writer's copy.
 func (self *due23Case) keep(t testing.TB) {
 	t.Helper()
-	names := self.copyNames(t)
+	names := self.workspaces(t)
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	for _, name := range names {
@@ -804,7 +814,7 @@ func (self *due23Case) checkCopies(ctx context.Context, t testing.TB, private fu
 	if err := self.app.view.Close(lead.Id().String()); err != nil {
 		t.Fatalf("close the writers' agent: %v", err)
 	}
-	awaitPassiveVaultT3(t, ctx, "every copy gone with the run", func(context.Context) (bool, error) { return len(self.copyNames(t)) == 0, nil })
+	awaitPassiveVaultT3(t, ctx, "every copy gone with the run", func(context.Context) (bool, error) { return len(self.workspaces(t)) == 0, nil })
 	self.checkWriterCap(ctx, t, seed("notes", 4<<10))
 }
 
