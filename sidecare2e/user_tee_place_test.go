@@ -199,7 +199,7 @@ func TestE2eUserTee4(t *testing.T) {
 		dana.requireResidency("", "")
 		agent.requireServed(ctx, "Close the file.", "Closed.", region)
 
-		world.requireScriptSpent(0)
+		world.requireScriptSpent()
 		world.requireLedger(ctx, directFixtureFunding, dana)
 		world.requirePrivate(map[string]string{"TEE-4 prompt": "Juniper canary", "TEE-4 answer": "Maple canary"})
 	})
@@ -330,7 +330,7 @@ func TestE2eUserTee5(t *testing.T) {
 		world.saveCompute(ctx, berlin, berlin.device, `{"anonymous_eu":true}`)
 		plain.requireServed(ctx, "And now?", "Ready.", userTeeRegion)
 
-		world.requireScriptSpent(0)
+		world.requireScriptSpent()
 		world.requireLedger(ctx, directFixtureFunding, dana, berlin)
 		world.requirePrivate(map[string]string{"TEE-5 mail": "Cedar canary"})
 	})
