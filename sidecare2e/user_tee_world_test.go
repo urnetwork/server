@@ -11,8 +11,8 @@
 //
 // The seller is called chutes here, not ptest: the broker's TEE adapter is that seller's alone.
 //
-// The device, the seller and the vendor share a clock a test moves. The broker keeps real time, as the platform's
-// tokens do.
+// Each device's TEE path, the seller and the vendor share a clock a test moves. The rest of a device keeps real time, as
+// the broker does, since the platform judges a device's proofs at real time.
 package sidecare2e
 
 import (
@@ -75,7 +75,7 @@ const (
 	userTeeInputPrice = 10_000 // micro-USD per million tokens
 )
 
-// The clock the device, the seller and the vendor share: real time and what a test added. Advance fires every timer it
+// The clock a device's TEE path, the seller and the vendor share: real time and what a test added. Advance fires every timer it
 // passes, in order. Safe for concurrent use.
 type userTeeClock struct {
 	stateLock sync.Mutex
@@ -970,10 +970,9 @@ func (self *userTeePerson) runRecords(ctx context.Context) {
 	}
 }
 
-// A device as directComputeWorld configures it, on the seller's clock, trusting the stand-in seller's evidence.
+// A device as directComputeWorld configures it, trusting the stand-in seller's evidence.
 func (self *userTeeWorld) configureTeeDevice(name string, settings *sidecar.SidecarSettings) {
 	self.configureDirectDevice(name, settings)
-	settings.Clock = self.seller.clock
 	settings.Attest = self.seller.evidence.AttestSettings()
 	settings.Attest.FetchBaseUrls = nil
 	settings.Harness.RetryBase = time.Millisecond
@@ -999,6 +998,9 @@ func (self *userTeePerson) open(ctx context.Context) {
 			world.t.Fatal(err)
 		}
 		if err := sidecar.InstallComputePolicyForTest(device.Sidecar(), policy.Store, policy.Gate); err != nil {
+			world.t.Fatal(err)
+		}
+		if err := sidecar.SetInferTeeClockForTest(device.Sidecar(), world.seller.clock); err != nil {
 			world.t.Fatal(err)
 		}
 		self.policies = append(self.policies, policy)
@@ -1075,7 +1077,7 @@ func (self *userTeePerson) newAgent(name string, model string, hedge sidecar.Har
 	before := self.workspaces()
 	id, err := self.view.NewAgent(string(spec))
 	if err != nil {
-		self.world.t.Fatalf("%s starts an agent on %s: %v", self.name, model, err)
+		self.world.t.Fatalf("%s starts an agent on %s: %v; the process stands at\n%s", self.name, model, err, userTeeStacks())
 	}
 	agentId, err := sidecar.ParseId(id)
 	if err != nil {

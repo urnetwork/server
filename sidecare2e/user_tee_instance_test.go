@@ -169,8 +169,13 @@ func TestE2eUserTee1(t *testing.T) {
 			}
 			draw()
 		}
+		for _, machine := range machines[:2] {
+			if latency := dana.firstTokens()[machine.Id]; latency < slowFirstToken {
+				world.t.Fatalf("the device measured %v to the first token of %s, which takes %v", latency, machine.Id, slowFirstToken)
+			}
+		}
 		world.publishPolicy(func(policy *sidecar.ComputePolicy) {
-			p95 := (2 * time.Second).Milliseconds()
+			p95 := (5 * time.Second).Milliseconds()
 			policy.Provider(service.Slug()).Models[0].HarnessSettings.FirstTokenP95.Off = sidecar.InferFirstTokenTimes{
 				Under8K: p95, Under32K: p95, Through128K: p95, Over128K: p95,
 			}
@@ -242,7 +247,8 @@ func TestE2eUserTee1(t *testing.T) {
 		}
 		world.cutAt(ctx, 0, 3, dana)
 
-		// Step 3: the kept instance sends no first token, so past the model's 95th percentile the second is asked too.
+		// Step 3: the kept instance sends no first token, so past the model's 95th percentile, which passes in real time, the
+		// second is asked too.
 		first, second := service.Instance(pair.First.InstanceId), service.Instance(pair.Second.InstanceId)
 		base = len(service.Calls())
 		first.SetFirstToken(time.Hour)
@@ -255,7 +261,6 @@ func TestE2eUserTee1(t *testing.T) {
 		case <-ctx.Done():
 			world.t.Fatal("the kept instance never opened the call")
 		}
-		world.seller.clock.Advance(3 * time.Second)
 		turn := agent.await(ctx, after)
 		requireUserTeeServedBy(world.t, turn, second.Id())
 		calls = service.Calls()[base:]
@@ -307,7 +312,7 @@ func TestE2eUserTee1(t *testing.T) {
 		if kept, ok := dana.pair(agent.runId); !ok || *kept != *fresh {
 			world.t.Fatalf("an idle gap changed the run's pair: %+v, then %+v", fresh, kept)
 		}
-		if len(service.EvidenceReads()) <= reads || idle.attestations[0].VerifiedMillis <= warm.attestations[0].VerifiedMillis {
+		if gap := idle.attestations[0].VerifiedMillis - warm.attestations[0].VerifiedMillis; len(service.EvidenceReads()) <= reads || gap < (25*time.Minute).Milliseconds() {
 			world.t.Fatal("the kept instance's lapsed pass was not checked again")
 		}
 
