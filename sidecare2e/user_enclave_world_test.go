@@ -247,6 +247,12 @@ func userEncSettingMethods[Review any, Setting userEncSetting[Review]](plan stri
 	}
 }
 
+type userEncReleased struct {
+	EnclaveId sidecar.Id                  `json:"enclave_id"`
+	List      *sidecar.HarnessReleaseList `json:"list"`
+	Refs      []string                    `json:"refs"`
+}
+
 // Answers `ur enclave` and `ur ssh` at a desk.
 func openUserEncCommands(t testing.TB, desk *userToolDesk) {
 	t.Helper()
@@ -321,6 +327,20 @@ func openUserEncCommands(t testing.TB, desk *userToolDesk) {
 				return nil, sidecar.ErrEnclaveSettingsConflict
 			}
 			return struct{}{}, lifecycle.ConfirmChange(ctx, *params.Review, sidecar.SidecarActConfirmed)
+		}),
+		userTeeOfferMethod("enclave.held", false, func(ctx context.Context, params *userEncReleased) (any, error) {
+			release, err := core.HarnessRelease()
+			if err != nil {
+				return nil, err
+			}
+			return release.Held(ctx, params.EnclaveId)
+		}),
+		userTeeOfferMethod("enclave.release", true, func(ctx context.Context, params *userEncReleased) (any, error) {
+			release, err := core.HarnessRelease()
+			if err != nil {
+				return nil, err
+			}
+			return struct{}{}, release.Release(ctx, params.List, params.Refs, sidecar.SidecarActConfirmed)
 		}),
 		// no harness of this desk runs in a process of its own, so none of its processes is a run's
 		desk.daemon.SshRunMethod(sidecar.DefaultSidecarSettings().Ingest, func(context.Context, *sidecar.Sidecar, int) (*sidecar.Id, error) { return nil, nil }),
