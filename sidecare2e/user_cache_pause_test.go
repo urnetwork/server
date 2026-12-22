@@ -1,11 +1,12 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // CACHE-15: what a pause does to a run's cached head. Dana's agents run on a model that keeps a head for five minutes,
-// or for an hour at a higher write price, and stop for her, for a build and for her approval. Her app opens them on her
-// device's own Harness, whose commands run in this machine. The case moves one clock, which the provider's cache, the
-// broker, the router and the Harness all read, and holds each pause to what the provider received and billed: a longer
-// lifetime where the run's own gaps pay for it, a renewal where the build's own estimate or the policy's prior does, and
-// otherwise one rewrite. A model inside verified hardware, whose cache takes neither, is asked for neither.
+// or for an hour at a higher write price, and stop for her, for a build and for her approval. They run on her device's own
+// Harness, with a stand-in for the agents' container that runs their commands here, and her app opens and drives them.
+// The case moves one clock, which the provider's cache, the broker, the router and the Harness all read, and holds each
+// pause to what the provider received and billed: a longer lifetime where the run's own gaps pay for it, a renewal where
+// the build's own estimate or the policy's prior does, and otherwise one rewrite. A model inside verified hardware, whose
+// cache takes neither, is asked for neither.
 package sidecare2e
 
 import (
@@ -374,16 +375,24 @@ func newCache15Case(ctx context.Context, world *cacheStackWorld, stock *cacheSta
 }
 
 // A new agent of Dana's, whose tasks are ones the policy has a prior for. Its waits have no history of their own.
-func (self *cache15Case) agent(name string) *cache15Agent {
+func (self *cache15Case) agent(ctx context.Context, name string) *cache15Agent {
 	self.t.Helper()
-	return self.agentOn(name, cacheStackMarkedModel, sidecar.PickerBuild)
+	return self.agentOn(ctx, name, cacheStackMarkedModel, sidecar.PickerBuild)
 }
 
-func (self *cache15Case) agentOn(name string, model string, task sidecar.PickerTask) *cache15Agent {
+func (self *cache15Case) agentOn(ctx context.Context, name string, model string, task sidecar.PickerTask) *cache15Agent {
 	self.t.Helper()
-	// a slow answer would have the call sent again elsewhere (K-5)
-	agent := newUserCacheAgent(self.t, self.view, self.harness, fmt.Sprintf(`{"name":%q,"task":%q,"model":%q,"hedge":%q,"tools":[%q,%q,%q,%q]}`,
-		name, task, model, sidecar.HarnessHedgeOff, cache15Bash, sidecar.HarnessToolEvsWrite, sidecar.HarnessToolJobWait, sidecar.AgentToolWorkPlan))
+	// the app opens an agent beside a container by its name, and starts none there
+	agent, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Task: string(task), Model: model,
+		// a slow answer would have the call sent again elsewhere (K-5)
+		Hedge: sidecar.HarnessHedgeOff,
+		Tools: []string{cache15Bash, sidecar.HarnessToolEvsWrite, sidecar.HarnessToolJobWait, sidecar.AgentToolWorkPlan}})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	if id, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q}`, name)); err != nil || id != agent.Id().String() {
+		self.t.Fatalf("the app did not open %s: %q, %v", name, id, err)
+	}
 	opened := &cache15Agent{HarnessAgent: agent, stops: make(chan string, 16)}
 	// one agent's events come one at a time
 	failure := ""
@@ -572,7 +581,7 @@ func (self *cache15Case) checkTee(ctx context.Context) {
 	t.Helper()
 	const minutes = 25
 	count := 5
-	agent, build := self.agentOn("sealed-build", teeWorldModel, sidecar.PickerBuild), newCache15Build(t, "sealed-build")
+	agent, build := self.agentOn(ctx, "sealed-build", teeWorldModel, sidecar.PickerBuild), newCache15Build(t, "sealed-build")
 	waits, renewals := cache15Waits(agent), self.clock.renewals()
 	started := self.clock.Now()
 	self.prompt(agent, cache15BuildPrompt(build, minutes))
@@ -660,7 +669,7 @@ func (self *cache15Case) checkApprovals(ctx context.Context, second *directCompu
 		if err != nil {
 			t.Fatal(err)
 		}
-		agent := self.agent(scenario.name)
+		agent := self.agent(ctx, scenario.name)
 		self.prompt(agent, fmt.Sprintf("Publish the running order in %s, for every agent of ours to read.", repo.RepoId()))
 		self.idle(ctx, agent)
 		asked := self.calls(ctx, count+2)
@@ -785,7 +794,7 @@ func (self *cache15Case) checkBuilds(ctx context.Context) {
 		}
 		name := fmt.Sprintf("the %d-minute build", scenario.minutes)
 		count := len(self.world.provider.Calls())
-		agent, build := self.agentOn(fmt.Sprintf("build-%d", scenario.minutes), cacheStackMarkedModel, sidecar.PickerOps), newCache15Build(t, fmt.Sprintf("build-%d", scenario.minutes))
+		agent, build := self.agentOn(ctx, fmt.Sprintf("build-%d", scenario.minutes), cacheStackMarkedModel, sidecar.PickerOps), newCache15Build(t, fmt.Sprintf("build-%d", scenario.minutes))
 		waits, renewals := cache15Waits(agent), self.clock.renewals()
 		started := self.clock.Now()
 		self.prompt(agent, cache15BuildPrompt(build, scenario.minutes))
@@ -875,7 +884,7 @@ func (self *cache15Case) checkGaps(ctx context.Context) {
 			gaps: []time.Duration{6 * time.Minute, 6 * time.Minute, 6 * time.Minute}, long: true},
 	} {
 		first := len(self.world.provider.Calls())
-		agent := self.agent(scenario.name)
+		agent := self.agent(ctx, scenario.name)
 		for index := range len(scenario.gaps) + 1 {
 			if index > 0 {
 				self.clock.AdvanceTo(self.world.provider.Calls()[first+index-1].Started.Add(scenario.gaps[index-1]))
