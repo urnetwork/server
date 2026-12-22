@@ -25,11 +25,20 @@ import (
 )
 
 const (
-	// the storage of Dana's network, a dozen runs' worth: a limit of its own, since a compute plan's hosted store has none
-	userBot4ShareByteCount = 1024 * 1024
+	// the storage of Dana's network, a few dozen runs' worth: a limit of its own, since a compute plan's hosted store has
+	// none. The tenth of it that history leaves free holds what the network keeps besides
+	userBot4ShareByteCount = 2 * 1024 * 1024
 	// the most runs the journey takes to fill it
-	userBot4ShareRunCount = 24
-	userBot4ShareNote     = "The rehearsal key is with the stage manager.\n"
+	userBot4ShareRunCount = 64
+	// each prompt's bytes
+	userBot4SharePromptByteCount = 16 * 1024
+	// the prompts of the run Dana later erases, and each one's bytes. An erasure frees bodies and leaves each entry's
+	// signed header, so the bodies hold more than the run that passed the cap and the headers of the one held after it
+	userBot4ShareLargestCount           = 3
+	userBot4ShareLargestPromptByteCount = 96 * 1024
+	// a window that holds the largest run whole, so none of it is compacted
+	userBot4ShareWindow = 256 * 1024
+	userBot4ShareNote   = "The rehearsal key is with the stage manager.\n"
 )
 
 // One run's prompt: seeded words no compression shortens much, few enough to fit the phone's model.
@@ -41,24 +50,25 @@ func userBot4SharePrompt(random *rand.Rand, index int, byteCount int) string {
 	return fmt.Sprintf("Keep rehearsal log %d: %s", index, hex.EncodeToString(data))
 }
 
-// One finished run on the phone, closed.
+// One finished run of promptCount prompts of promptByteCount bytes each on the phone, closed.
 func userBot4ShareRun(ctx context.Context, t testing.TB, harness *sidecar.Harness, view *sdk.SidecarHarness, model *computetest.ScriptedModel,
-	random *rand.Rand, index int, byteCount int) sidecar.Id {
+	random *rand.Rand, index int, promptCount int, promptByteCount int) sidecar.Id {
 	t.Helper()
-	prompt, answer := userBot4SharePrompt(random, index, byteCount), fmt.Sprintf("Log %d is kept.", index)
-	if err := model.Script(userBot4Turn(bot4PhoneModel, fmt.Sprintf("Keep rehearsal log %d:", index), answer)); err != nil {
-		t.Fatal(err)
-	}
 	agentId, err := view.NewAgent(userBot4Json(t, map[string]string{"name": fmt.Sprintf("dana-log-%d", index), "model": bot4PhoneModel}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	agent := userBot4Agent(t, harness, agentId)
 	defer agent.Close()
-	if err := view.Prompt(agentId, prompt); err != nil {
-		t.Fatal(err)
+	for range promptCount {
+		if err := model.Script(userBot4Turn(bot4PhoneModel, fmt.Sprintf("Keep rehearsal log %d:", index), fmt.Sprintf("Log %d is kept.", index))); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Prompt(agentId, userBot4SharePrompt(random, index, promptByteCount)); err != nil {
+			t.Fatal(err)
+		}
+		userBot4Idle(ctx, t, agent)
 	}
-	userBot4Idle(ctx, t, agent)
 	if model.Remaining() != 0 {
 		t.Fatalf("log %d did not reach the phone's model", index)
 	}
@@ -70,7 +80,7 @@ func userBot4ShareRun(ctx context.Context, t testing.TB, harness *sidecar.Harnes
 func TestE2eUserBot4Storage(t *testing.T) {
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		model := newUserBot4Model(t, true)
+		model := newUserBot4WindowModel(t, true, userBot4ShareWindow)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		world, space := newUserSdkWorld(t)
 		defer world.Close()
@@ -130,14 +140,19 @@ func TestE2eUserBot4Storage(t *testing.T) {
 
 		// Dana works until the app warns. The first run is the largest
 		random := rand.New(rand.NewPCG(4, 4))
-		largestId := userBot4ShareRun(ctx, t, harness, view, model, random, 0, 24*1024)
+		largestId := userBot4ShareRun(ctx, t, harness, view, model, random, 0, userBot4ShareLargestCount, userBot4ShareLargestPromptByteCount)
 		index := 1
 		sizes := runs()
+		defer func() {
+			if t.Failed() {
+				t.Logf("after %d runs the history's caps were %+v", index, sizes.Caps)
+			}
+		}()
 		if sizes.Caps == nil || sizes.Caps.StorageLimit != userBot4ShareByteCount || sizes.Caps.Warning != "" || sizes.Caps.Capped() {
 			t.Fatalf("one run already fills the history's share: %+v", sizes.Caps)
 		}
 		for ; sizes.Caps.Warning == "" && index < userBot4ShareRunCount; index += 1 {
-			userBot4ShareRun(ctx, t, harness, view, model, random, index, 16*1024)
+			userBot4ShareRun(ctx, t, harness, view, model, random, index, 1, userBot4SharePromptByteCount)
 			userBot4Flush(ctx, t, record)
 			sizes = runs()
 		}
@@ -145,7 +160,7 @@ func TestE2eUserBot4Storage(t *testing.T) {
 			t.Fatalf("after %d runs the app does not warn and name the largest: %+v", index, sizes.Caps)
 		}
 		for ; !sizes.Caps.Capped() && index < userBot4ShareRunCount; index += 1 {
-			userBot4ShareRun(ctx, t, harness, view, model, random, index, 16*1024)
+			userBot4ShareRun(ctx, t, harness, view, model, random, index, 1, userBot4SharePromptByteCount)
 			userBot4Flush(ctx, t, record)
 			sizes = runs()
 		}
@@ -154,7 +169,7 @@ func TestE2eUserBot4Storage(t *testing.T) {
 		}
 
 		// history stops here: the run answers, its bodies wait on the phone, and every other write lands
-		heldId := userBot4ShareRun(ctx, t, harness, view, model, random, index, 16*1024)
+		heldId := userBot4ShareRun(ctx, t, harness, view, model, random, index, 1, userBot4SharePromptByteCount)
 		userBot4Flush(ctx, t, record)
 		sizes = runs()
 		if sizes.Caps.HeldBodyCount == 0 || sizes.Caps.HeldByteCount == 0 {
@@ -179,6 +194,15 @@ func TestE2eUserBot4Storage(t *testing.T) {
 		}
 
 		// Dana erases the run the warning names, exactly as the app listed it
+		if len(sizes.Largest) == 0 || sizes.Largest[0].RunId != largestId {
+			t.Fatalf("past the share the app does not name the largest run: %+v", sizes.Largest)
+		}
+		full, largest := *sizes.Caps, *sizes.Largest[0]
+		defer func() {
+			if t.Failed() {
+				t.Logf("the largest run was %+v, and before its erasure the caps were %+v", largest, full)
+			}
+		}()
 		plan := userBot4Decode[sidecar.SessionPrunePlan](t, func() (string, error) {
 			return view.PrunePlan(userBot4Json(t, &sidecar.SessionPruneSpec{RunId: &largestId}))
 		})

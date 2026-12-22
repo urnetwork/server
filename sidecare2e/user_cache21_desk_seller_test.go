@@ -133,6 +133,7 @@ func runCache21DeskSellerCase(t *testing.T, models []*cache21DeskModel, run func
 		}
 		ctx, cancel := ledgerWorld.StepContext(t.Context(), cache21DeskSellerTimeout)
 		defer cancel()
+		watchCache21DeskPrivacy(t, ledgerWorld.World)
 		clock := &directFixtureClock{}
 		world := &cache21DeskSeller{models: models, script: &cache21DeskScript{}, settles: &cacheStackSettles{count: sidecar.NewMonitorValue(0)}}
 		world.directComputeWorld = newExtendedDirectComputeWorld(t, ctx, ledgerWorld, clock, world.extend(t, clock))
@@ -316,6 +317,15 @@ func (self *cache21DeskTurn) misses(agent sidecar.HarnessAgent) []string {
 		}
 	}
 	return labels
+}
+
+// The calls with the agent's plan ahead of them, which the Harness asks of every agent before the first write of each
+// prompt (DESIGN-COMPUTE §35.6).
+func cache21DeskPlanned(t testing.TB, id, goal string, calls ...*computetest.ScriptedToolCall) []*computetest.ScriptedToolCall {
+	t.Helper()
+	return append([]*computetest.ScriptedToolCall{cache21DeskCall(t, "plan-"+id, sidecar.AgentToolWorkPlan, map[string]any{
+		"goal": goal, "done": "Dana has what she asked for.", "first_pass": []string{goal}, "deadline": "Within the hour",
+	})}, calls...)
 }
 
 // A tool call the model makes.

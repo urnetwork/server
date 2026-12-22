@@ -153,6 +153,94 @@ func TestStoreClockGivesALostAnswerItsTime(t *testing.T) {
 	}
 }
 
+// A cluster that runs applied once a PUT or DELETE has taken effect and before its answer is back.
+type storeClockAppliedCluster struct {
+	sidecar.BlobCluster
+	applied func()
+}
+
+func (self *storeClockAppliedCluster) PutIfNoneMatch(ctx context.Context, key string, body []byte, options *sidecar.BlobPutOptions) (string, error) {
+	etag, err := self.BlobCluster.PutIfNoneMatch(ctx, key, body, options)
+	self.applied()
+	return etag, err
+}
+
+func (self *storeClockAppliedCluster) PutIfMatch(ctx context.Context, key string, etag string, body []byte, options *sidecar.BlobPutOptions) (string, error) {
+	newEtag, err := self.BlobCluster.PutIfMatch(ctx, key, etag, body, options)
+	self.applied()
+	return newEtag, err
+}
+
+func (self *storeClockAppliedCluster) Delete(ctx context.Context, key string) error {
+	err := self.BlobCluster.Delete(ctx, key)
+	self.applied()
+	return err
+}
+
+// Another device reads a PUT's object, first written or overwritten, before the PUT's answer is back, and it takes the
+// time the PUT was sent; a PUT the store refused leaves nothing recorded. FS-111's mailbox case failed on such a read.
+func TestStoreClockTranslatesAReadAheadOfTheWritesAnswer(t *testing.T) {
+	fixture := newStoreClockFixture(t)
+	ctx := t.Context()
+	direct, err := fixture.store.FirstCluster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent, read time.Time
+	writer := &storeClockCluster{clock: fixture.clock, cluster: &storeClockAppliedCluster{BlobCluster: direct, applied: func() {
+		read = fixture.lastModified(t, "head/early/_")
+	}}}
+	sent = fixture.net.Clock().Now()
+	etag, err := writer.PutIfNoneMatch(ctx, "head/early/_", []byte("v1"), nil)
+	if err != nil || !read.Equal(sent) {
+		t.Fatalf("the first write reads %s ahead of its answer, not %s: %v", read, sent, err)
+	}
+	fixture.net.Clock().Advance(2 * time.Hour)
+	sent = fixture.net.Clock().Now()
+	if _, err := writer.PutIfMatch(ctx, "head/early/_", etag, []byte("v2"), nil); err != nil || !read.Equal(sent) {
+		t.Fatalf("the overwrite reads %s ahead of its answer, not %s: %v", read, sent, err)
+	}
+	fixture.net.Clock().Advance(2 * time.Hour)
+	if _, err := writer.PutIfMatch(ctx, "head/early/_", etag, []byte("v3"), nil); !errors.Is(err, sidecar.ErrBlobPrecondition) {
+		t.Fatalf("a write over a replaced object: %v", err)
+	}
+	if got, ok := fixture.clock.WriteTime(direct.ClusterId(), "head/early/_"); !ok || !got.Equal(sent) || !fixture.lastModified(t, "head/early/_").Equal(sent) {
+		t.Errorf("after a refused write the newest is %s, not %s", got, sent)
+	}
+	if untranslated := fixture.clock.Untranslated(); len(untranslated) != 0 {
+		t.Errorf("untranslated %q", untranslated)
+	}
+}
+
+// A key written again before its DELETE's answer is back keeps the newer write's time.
+func TestStoreClockKeepsAWriteAheadOfADeletesAnswer(t *testing.T) {
+	fixture := newStoreClockFixture(t)
+	ctx := t.Context()
+	direct, err := fixture.store.FirstCluster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.cluster.PutIfNoneMatch(ctx, "head/again/_", []byte("v1"), nil); err != nil {
+		t.Fatal(err)
+	}
+	fixture.net.Clock().Advance(time.Hour)
+	sent := fixture.net.Clock().Now()
+	remover := &storeClockCluster{clock: fixture.clock, cluster: &storeClockAppliedCluster{BlobCluster: direct, applied: func() {
+		if _, err := fixture.cluster.PutIfNoneMatch(ctx, "head/again/_", []byte("v2"), nil); err != nil {
+			t.Error(err)
+		}
+	}}}
+	if err := remover.Delete(ctx, "head/again/_"); err != nil {
+		t.Fatal(err)
+	}
+	if got := fixture.lastModified(t, "head/again/_"); !got.Equal(sent) {
+		t.Errorf("the key made again reads %s, not %s", got, sent)
+	}
+	if untranslated := fixture.clock.Untranslated(); len(untranslated) != 0 {
+		t.Errorf("untranslated %q", untranslated)
+	}
+}
+
 // An object no write through the store clock made keeps its age on the store's own clock, and is listed, so a run
 // that read it fails rather than passing on an age the schedule never set.
 func TestStoreClockListsAReadItCannotTranslate(t *testing.T) {
@@ -409,7 +497,7 @@ func TestStoreClockOnlyWitnessesAKnownWrite(t *testing.T) {
 		t.Fatal("an unrecorded object's fallback age produced a witness")
 	}
 	sent := fixture.net.Clock().Now()
-	fixture.clock.put("fixture", info.Key, sent, info.Etag, nil)
+	fixture.clock.put("fixture", info.Key)(info.Etag, nil)
 	fixture.clock.translate("fixture", info)
 	if count != 1 || !fixture.clock.translated.Load() || !info.LastModified.Equal(sent) {
 		t.Errorf("translated timestamp %v, witnesses %d", info.LastModified, count)

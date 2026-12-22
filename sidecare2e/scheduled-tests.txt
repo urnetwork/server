@@ -1,12 +1,17 @@
 # Cadence, leg, variant, Server package path, and exact top-level Go test names.
 # Full includes every nightly entry and adds the reviewed longer scenarios below.
+# A sidecare2e row whose tests need the test hooks ends with tags=sidecar_testhooks.
 # Qualified user variants use cadence user, leg stack, the named variant, and package sidecare2e.
 nightly stack - sidecare2e TestE2eEveryHostRunsInOneProcessAndStopsClean
 nightly stack - sidecare2e TestE2eWorldSmokeUnderTheContractGate
-nightly stack - sidecare2e TestE2eWorldRecordsEvsUsage
-nightly stack - sidecare2e TestE2eOutsidePartiesTeam TestE2eOutsidePartiesSupport
-nightly stack - sidecare2e TestE2eWorldGitHost TestE2eWorldGitHostConnection
+nightly stack - sidecare2e TestE2eWorldRecordsEvsUsage tags=sidecar_testhooks
+nightly stack - sidecare2e TestE2eOutsidePartiesTeam TestE2eOutsidePartiesSupport TestE2eOutsidePartiesMonitor tags=sidecar_testhooks
+nightly stack - sidecare2e TestE2eWorldGitHost
+nightly stack - sidecare2e TestE2eWorldGitHostConnection tags=sidecar_testhooks
 nightly stack - sidecare2e TestE2eControlPlaneConcurrencyQuota
+nightly stack - sidecare2e TestE2eCaseCloseFindsEachPlantedFault TestE2eCaseComputerSleepsAndWakes
+nightly stack - sidecare2e TestE2eCaseDeviceSleepsWakesAndMoves TestE2eCasePersonDecidesOnTheirPhone TestE2eCasePersonAnswersAtATerminal tags=sidecar_testhooks
+nightly stack - sidecare2e TestE2eCaseClockRunsTheDevices TestE2eCaseClockSendsTheGraceNoticesOnTheirDays
 
 # Package coverage for the API, controllers, worker, and block hosts.
 nightly stack - controller TestTlsCertsInstallFollowsSidecarYmlAndTheConfigMount TestSidecarSyncVersionsAndCore TestComputePlayReportAndNotificationCreditOnce
@@ -36,7 +41,7 @@ full stack - sidecare2e TestE2eGkmConcurrency TestE2eGkmConcurrencyReform TestE2
 full stack - sidecare2e TestE2eBlogger TestE2eBloggerChangeAfterTheReadersOwnRead
 full stack - sidecare2e TestE2eItBridge TestE2eItBridgeStatic TestE2eItBridgeRouteGrants TestE2eItBridgeShares TestE2eItBridgeLinksPastSidecarClients
 full stack - sidecare2e TestE2eMailConcurrency TestE2eMailReportSeal TestE2eMailInternetSenderVerdicts
-full stack - sidecare2e TestE2eOutsidePartiesMailReports
+full stack - sidecare2e TestE2eOutsidePartiesMailReports tags=sidecar_testhooks
 full stack - sidecare2e TestE2eDnsCertsConcurrency
 full stack - sidecare2e TestE2eWorldDnsHosts TestE2eWorldRetryingMta TestWorldDnsAlarmsPage
 full stack - sidecare2e TestE2eControlPlaneConcurrency TestE2eControlPlaneConcurrencyChaos TestE2eControlPlaneConcurrencyColdGate TestE2eQuotaDowngradeAndRenewal
@@ -49,7 +54,7 @@ full stack - sidecare2e TestComputePurchaseCreditsOnce TestComputeRefundRules Te
 full stack - sidecare2e TestComputeSpendViewMatchesCharges TestComputeOperationRowWritesPerCall TestComputePrivacyOnTheLocalStack
 full stack - sidecare2e TestComputeLedgerConcurrencyWithRedisLoss TestComputeBrokerBurstAcrossRedisLoss
 full stack - sidecare2e TestE2eGatewayConcurrentSessions TestE2eAgentsConcurrentThread
-full stack - sidecare2e TestE2eHarnessRunToolsReachBothHarnesses
+full stack - sidecare2e TestE2eHarnessRunToolsReachBothHarnesses TestE2eHarnessRunWaitsForItsOwnApproval tags=sidecar_testhooks
 
 user stack default sidecare2e TestE2eUserDay4
 user stack default sidecare2e TestE2eUserDay2
@@ -194,12 +199,21 @@ user stack hosted sidecare2e TestE2eUserTeam6
 user stack default sidecare2e TestE2eUserTier16
 user stack default sidecare2e TestE2eUserTier17
 user stack default sidecare2e TestE2eUserTier20
+user stack default sidecare2e TestE2eUserTier28
+user stack default sidecare2e TestE2eUserTier29
 user stack node sidecare2e TestE2eUserTier18
 user stack default sidecare2e TestE2eUserTier20Page
+user stack default sidecare2e TestE2eUserTier21
+user stack default sidecare2e TestE2eUserTier22
+user stack default sidecare2e TestE2eUserTier22Downgrade
+user stack default sidecare2e TestE2eUserTier22Routes
 user stack default sidecare2e TestE2eUserTier19
 user stack default sidecare2e TestE2eUserTier19Team
 user stack default sidecare2e TestE2eUserTier19Local tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier5
+user stack default sidecare2e TestE2eUserTier11
+user stack default sidecare2e TestE2eUserTier13
+user stack default sidecare2e TestE2eUserTier15
 user stack default sidecare2e TestE2eUserCache7
 user stack default sidecare2e TestE2eUserCache7Messages
 user stack default sidecare2e TestE2eUserCache8
@@ -249,19 +263,30 @@ user stack default sidecare2e TestE2eUserIrev1
 user stack default sidecare2e TestE2eUserIrev2
 user stack default sidecare2e TestE2eUserIrev3
 user stack default sidecare2e TestE2eUserIrev4
+user stack default sidecare2e TestE2eUserIrev4Left
 user stack default sidecare2e TestE2eUserIrev5
 user stack default sidecare2e TestE2eUserIrev6
 user stack default sidecare2e TestE2eUserTmpl16
 user stack default sidecare2e TestE2eUserTmpl17
 user stack default sidecare2e TestE2eUserTmpl18
 user stack default sidecare2e TestE2eUserTmpl19
+user stack default sidecare2e TestE2eUserIrev7
+user stack default sidecare2e TestE2eUserIrev9
 user stack default sidecare2e TestE2eUserIrev11
+user stack default sidecare2e TestE2eUserIrev12
 user stack default sidecare2e TestE2eUserCache6
 user stack hosted sidecare2e TestE2eUserFl6
 user stack default sidecare2e TestE2eUserFl7
 user stack default sidecare2e TestE2eUserFl8
 user stack hosted sidecare2e TestE2eUserFl9
 user stack default sidecare2e TestE2eUserCache20
+user stack default sidecare2e TestE2eUserImp2
+user stack default sidecare2e TestE2eUserImp15Review
+user stack default sidecare2e TestE2eUserImp15Release
+user stack default sidecare2e TestE2eUserImp16Review
+user stack default sidecare2e TestE2eUserImp16Release
+user stack default sidecare2e TestE2eUserImp17Review
+user stack default sidecare2e TestE2eUserImp19Terminal
 user stack default sidecare2e TestE2eUserImp23
 user stack default sidecare2e TestE2eUserImp23Signature
 user stack default sidecare2e TestE2eUserTmpl6
@@ -277,6 +302,7 @@ user stack default sidecare2e TestE2eUserTmpl10Guardrails
 user stack default sidecare2e TestE2eUserTmpl7Refused
 user stack default sidecare2e TestE2eUserTmpl9Update
 user stack default sidecare2e TestE2eUserCache3Redaction
+user stack default sidecare2e TestE2eUserCache4
 user stack default sidecare2e TestE2eUserCache5
 user stack default sidecare2e TestE2eUserTmpl11
 user stack default sidecare2e TestE2eUserTmpl11Gate
@@ -291,3 +317,20 @@ user stack default sidecare2e TestE2eUserTmpl14
 user stack default sidecare2e TestE2eUserTmpl14Finders
 user stack default sidecare2e TestE2eUserTmpl14Weekly
 user stack default sidecare2e TestE2eUserTmpl15
+user stack default sidecare2e TestE2eUserTier6 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier6X402 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier7 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier9 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier9EarlyEnds tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst14 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst15 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst18 tags=sidecar_native_s5
+user stack node sidecare2e TestE2eUserInst20
+user stack headless sidecare2e TestE2eUserInst20
+
+# TMPL-1's gallery runs on the real product. TMPL-1 to TMPL-5 themselves are not run, and their other parts stand on a
+# stand-in for the missing template host, so neither has a row: a row says that a variant qualified.
+user stack hosted sidecare2e TestE2eUserTmpl1Gallery
+user stack default sidecare2e TestE2eUserInst7
+user stack default sidecare2e TestE2eUserInst11
+user stack default sidecare2e TestE2eUserInst8Download

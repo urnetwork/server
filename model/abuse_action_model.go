@@ -131,11 +131,15 @@ const abuseActionBaseColumns = `
 	abuse_action.create_time
 `
 
+// abuseActionColumns for a read that names no flagger: a mail breaker's, which smtpedge's role runs with no grant of
+// flagger_id (db/roles/smtpedge.sql).
+const abuseActionUnflaggedColumns = abuseActionBaseColumns + `, ''`
+
 var abuseActionColumns = func() string {
 	if server.SidecarAbuseFlaggerAttributionLinked() {
 		return abuseActionBaseColumns + `, COALESCE(abuse_action.flagger_id, '')`
 	}
-	return abuseActionBaseColumns + `, ''`
+	return abuseActionUnflaggedColumns
 }()
 
 // One row of abuseActionColumns.

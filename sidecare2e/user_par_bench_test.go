@@ -47,7 +47,8 @@ const (
 	// what a person takes to answer, and what the build and the checks take, longer than the 30 s a call holds its agent
 	par16PersonTime = time.Minute
 	par16BuildTime  = 75 * time.Second
-	par16ChildTime  = 10 * time.Second
+	// a helper ends during a turn of strong and weak, which then hear of both at once
+	par16ChildTime = 3 * time.Second
 	// longer than any trial takes, so one that stalls says what it still waited for
 	par16TrialLimit = 6 * time.Hour
 
@@ -402,7 +403,8 @@ func par16Take(ctx context.Context, take time.Duration) error {
 	}
 }
 
-// Gives a call to the scripted models once the turn's time has passed.
+// Gives a call to the scripted models, which take the turn's time after the stream starts: before that a call only waits
+// for its provider, which the run's meter doesn't count as work.
 func (self *par16Host) infer(ctx context.Context, request *sidecar.InferRequest, open sidecar.InferOpenForTest) (<-chan *sidecar.InferEvent, error) {
 	if self.worker != nil {
 		return self.worker(ctx, request, open)
@@ -418,11 +420,33 @@ func (self *par16Host) infer(ctx context.Context, request *sidecar.InferRequest,
 	} else if last := request.Messages[len(request.Messages)-1].Text(); strings.HasPrefix(last, "Report ") || strings.HasPrefix(last, par16HelperSteer) {
 		take = par16ChildTime
 	}
-	if err := par16Take(ctx, take); err != nil {
+	events, err := open(ctx, request)
+	if err != nil {
 		return nil, err
 	}
-	self.step(&par16Step{agent: agent, start: start, end: time.Now()})
-	return open(ctx, request)
+	timed := make(chan *sidecar.InferEvent)
+	go func() {
+		defer close(timed)
+		taken := false
+		for event := range events {
+			if !taken && event.Kind != sidecar.InferEventStart {
+				taken = true
+				if err := par16Take(ctx, take); err != nil {
+					// a call cut meanwhile gives no answer
+					event = &sidecar.InferEvent{Kind: sidecar.InferEventError, Error: &sidecar.InferError{Code: sidecar.InferErrorCanceled, Message: err.Error()}}
+				} else {
+					self.step(&par16Step{agent: agent, start: start, end: time.Now()})
+				}
+			}
+			timed <- event
+			if event.Kind == sidecar.InferEventError {
+				break
+			}
+		}
+		for range events {
+		}
+	}()
+	return timed, nil
 }
 
 func (self *par16Host) step(step *par16Step) {
@@ -644,7 +668,7 @@ func (self *par16Host) run(ctx context.Context, request harnessbench.ParallelReq
 	}
 	trial := self.style.trial(self.t, par16KindOf(request.Trial.TaskId), arm, model)
 	if request.SingleCall {
-		trial = self.style.singleCall(self.t, request.Setting, request.Enabled, model)
+		trial = self.style.singleCall(self.t, self.profile, request.Setting, request.Enabled, model)
 	}
 	self.stateLock.Lock()
 	self.trial, self.steps, self.sent, self.polls, self.running = trial, nil, nil, 0, map[string]time.Time{}
@@ -672,6 +696,8 @@ func (self *par16Host) run(ctx context.Context, request harnessbench.ParallelReq
 			}
 		}
 	}
+	// the trial's person watches the run: a question nobody watches takes its own recommendation at once
+	defer self.harness.UiBroker().AttachPerson(agent.Run().Id())()
 	limit := time.NewTimer(par16TrialLimit)
 	defer limit.Stop()
 	seen := []string{}
@@ -711,6 +737,10 @@ func (self *par16Host) run(ctx context.Context, request harnessbench.ParallelReq
 			case sidecar.HarnessEventJobStart:
 				jobbed = time.Now()
 			case sidecar.HarnessEventJobEnd:
+				if event.Agent != agent.Id().String() {
+					// the last trial's, cut with its agent
+					continue
+				}
 				self.stateLock.Lock()
 				if self.polls > 0 {
 					polled = time.Since(start)
@@ -735,12 +765,11 @@ func (self *par16Host) run(ctx context.Context, request harnessbench.ParallelReq
 	}
 	wall := time.Since(start)
 	passed := trial.passes(workspace, answer)
-	run := agent.Run().Id()
-	// a helper stays open for its person after the run that launched it, and a trial leaves nothing to the next
+	observed, err := self.read(ctx, agent.Run().Id())
+	// a helper stays open for its person after the run that launched it, as a job does, and a trial leaves nothing to the next
 	for _, open := range self.harness.Agents() {
 		open.Close()
 	}
-	observed, err := self.read(ctx, run)
 	if err != nil {
 		return harnessbench.CalibrationObservation{}, none, fmt.Errorf("%s on %s/%t: %w", request.Trial.TaskId, request.Setting, request.Enabled, err)
 	}
@@ -772,7 +801,7 @@ func (self *par16Host) run(ctx context.Context, request harnessbench.ParallelReq
 		verdict = harnessbench.CheckerPass
 		observation.UsefulNanoUsd, observation.UsefulTime = trial.useful, trial.reference
 	}
-	observation.Run = harnessbench.TaskRun{TaskId: request.Trial.TaskId, RunId: harnessbench.RunId(run), Profile: self.profile, BashEnabled: self.profile == harnessbench.ProfileEnclave,
+	observation.Run = harnessbench.TaskRun{TaskId: request.Trial.TaskId, RunId: harnessbench.RunId(agent.Run().Id()), Profile: self.profile, BashEnabled: self.profile == harnessbench.ProfileEnclave,
 		Checker: verdict, Record: harnessbench.RecordClean, AppliedLimit: request.Trial.Limit, ChargeNanoUsd: &spent, Turns: &turns, Elapsed: &wall}
 	return observation, trace, nil
 }

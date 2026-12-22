@@ -598,7 +598,8 @@ func TestE2eUserPar12BusySession(t *testing.T) {
 		copilot.work(ctx, t, unpicked, sort, "Sorted.")
 		terminal.await(ctx, t, "Forty pages.")
 		terminal.wait(ctx, t)
-		copilot.look(ctx, t)
+		claude.rest(ctx, t)
+		copilot.rest(ctx, t)
 		for run, answer := range map[string]string{queued: "Three parts.", unpicked: "Sorted."} {
 			if card := desk.phone.await(ctx, t, copilot, run, "the run's answer", userPar12Over); card.Result != answer {
 				t.Fatalf("the finished run's card reads %+v, want %q", card, answer)
@@ -631,8 +632,8 @@ func TestE2eUserPar13(t *testing.T) {
 		qualification := userParQualificationFor(t, "PAR-13", []string{"default"}, userParBeforeDecision, userParAfterDecision, userParAfterStore)
 		runs := &userParRunLog{}
 		defer stack.harness.Subscribe(runs.take)()
-		lead := stack.lead(ctx, t)
-		leadRunId := lead.Run().Id()
+		var lead sidecar.HarnessAgent
+		var leadRunId sidecar.Id
 		meter := func() *sidecar.HarnessParallelMeter {
 			t.Helper()
 			meter, err := stack.harness.ParallelMeter(lead.Id(), leadRunId)
@@ -642,7 +643,8 @@ func TestE2eUserPar13(t *testing.T) {
 			return meter
 		}
 
-		person := stack.meetPerson(ctx, t, lead, func(wait *userParPersonWait) {
+		person := stack.meetPerson(ctx, t, func(wait *userParPersonWait) {
+			lead, leadRunId = wait.lead, wait.lead.Run().Id()
 			// one agent waits on Dana and the other works
 			program := stack.awaitDot(ctx, t, leadRunId, sidecar.AgentStateWorking, 1)
 			line := stack.programLine(ctx, t, program)
@@ -808,6 +810,7 @@ func TestE2eUserPar13BusySession(t *testing.T) {
 		copilot.look(ctx, t)
 		stack.checkCard(t, agent, map[*sidecar.HarnessWaitRecord]time.Duration{wait: 0})
 		copilot.work(ctx, t, <-sent, task, answer)
+		copilot.rest(ctx, t)
 		if end := waits.end(ctx, t, wait); end.Ended != sidecar.HarnessWaitDone {
 			t.Fatalf("the session's answer ended its wait as %s", end.Ended)
 		}
@@ -857,10 +860,9 @@ func TestE2eUserPar14(t *testing.T) {
 
 	withUserParStack(t, "dana-par-14", func(t testing.TB, ctx context.Context, stack *userParStack) {
 		qualification := userParQualificationFor(t, "PAR-14", []string{"default"}, userParBeforeDecision, userParAfterDecision, userParAfterStore)
-		lead := stack.lead(ctx, t)
-		stack.meetPerson(ctx, t, lead, func(*userParPersonWait) {}, func(*userParPersonWait) {
+		lead := stack.meetPerson(ctx, t, func(*userParPersonWait) {}, func(*userParPersonWait) {
 			qualification.at(t, stack.world, userParBeforeDecision)
-		})
+		}).lead
 		qualification.at(t, stack.world, userParAfterDecision)
 		stack.meetProviderRefusals(ctx, t, lead)
 		stack.meetKeys(ctx, t, lead)

@@ -340,6 +340,9 @@ func userToolPlanned(t testing.TB, turns ...*computetest.ScriptedTurn) []*comput
 // Sends the person's prompt in the app and reads the turn it starts.
 func (self *userToolStation) prompt(ctx context.Context, agent sidecar.HarnessAgent, text string) *userToolTurn {
 	self.t.Helper()
+	// The app shows a turn settled before the run has closed its record, and an
+	// agent takes its next prompt once it is idle.
+	awaitPassiveVaultT3(self.t, ctx, agent.Name()+" to be idle", func(context.Context) (bool, error) { return !agent.Running(), nil })
 	from := self.events.count()
 	if err := self.view.Prompt(agent.Id().String(), text); err != nil {
 		self.t.Fatalf("prompt %s: %v", agent.Name(), err)
@@ -448,6 +451,17 @@ func (self *userToolStation) awaitTurn(ctx context.Context, agent sidecar.Harnes
 			return turn
 		}
 	}
+}
+
+// The last message an agent's model read here.
+func (self *userToolStation) lastRead() string {
+	self.t.Helper()
+	calls := self.model.Calls()
+	if len(calls) == 0 || len(calls[len(calls)-1].Request.Messages) == 0 {
+		self.t.Fatal("no model has read a message")
+	}
+	messages := calls[len(calls)-1].Request.Messages
+	return messages[len(messages)-1].Text()
 }
 
 func (self *userToolStation) parkedCall(event *sidecar.HarnessEvent) *sidecar.HarnessParkedCall {

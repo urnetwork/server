@@ -183,7 +183,7 @@ func TestE2eUserModel8(t *testing.T) {
 		requireUserPlanReferrer(t, plans)
 		plans.checkUnnamed(t)
 		plans.checkTokens(t, userPlanRecord(t, ctx, phone, sam.vault), map[string][]byte{
-			"the agents' context": userPlanContext(t, grok),
+			userPlanContextSource: userPlanContext(t, grok),
 			"the terminal":        []byte(transcript),
 		})
 		qualification.complete()
@@ -406,6 +406,9 @@ func requireUserPlanReferrer(t testing.TB, plans *userPlanWorld) {
 		t.Fatalf("the company took %d requests of devices and %d answers of the person", devices, answers)
 	}
 }
+
+// How a scan names what the plan's models were sent.
+const userPlanContextSource = "the agents' context"
 
 // Everything the plan's models were sent: the agents' whole context.
 func userPlanContext(t testing.TB, api *computetest.FakePlanApi) []byte {

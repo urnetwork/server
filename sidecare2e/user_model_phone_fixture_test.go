@@ -83,8 +83,10 @@ func openUserModelPhone(ctx context.Context, t testing.TB, world *directComputeW
 		t.Fatal(err)
 	}
 	owner := network.Owner()
-	world.ledger.allowNetwork(owner.Sidecar().Identity().NetworkId)
-	computeledger.RegisterComputeSpendableService("model-phone-"+name, computeLedgerStripeBuyer{networkId: owner.Sidecar().Identity().NetworkId})
+	networkId := owner.Sidecar().Identity().NetworkId
+	world.ledger.allowNetwork(networkId)
+	// the process keeps each registration, and a counted run opens the same phone again on another network
+	computeledger.RegisterComputeSpendableService("model-phone-"+name+"-"+networkId.String(), computeLedgerStripeBuyer{networkId: networkId})
 	device := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
 	phone := &userModelPhone{userSdkPhone: device, world: world, network: network, core: device.app.Core(), keeps: &directFixtureEvents{}}
 	ready := false

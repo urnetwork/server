@@ -287,13 +287,9 @@ func checkUserTool2Requests(t testing.TB, public *userPublicNet) {
 			}
 		}
 	}
-	exits := map[sidecar.Id]bool{}
-	for _, exit := range public.exits {
-		exits[sidecar.Id(exit.clientId)] = true
-	}
 	served := 0
 	for _, dial := range public.siteDials() {
-		if !exits[dial.ExitClientId] {
+		if !public.isExit(dial.ExitClientId) {
 			t.Fatalf("a site was dialed from no exit: %+v", dial)
 		}
 		if dial.Served {

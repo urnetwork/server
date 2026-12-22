@@ -327,6 +327,12 @@ func (self *userPlanWorld) configure(name string, settings *sidecar.SidecarSetti
 	self.configureDirectDevice(name, settings)
 	settings.Plan.SignInOn = true
 	settings.Oauth.Seal.SyncInterval = 2 * time.Second
+	// A list read before a device is online is read again within a case's waits, not a minute later.
+	settings.Infer.RemoteCatalogFailureRetryInterval = time.Second
+	// The models a host recommends are real ones, which no container runs: the scripted one stands in for them.
+	settings.Infer.LocalDefaults = []*sidecar.InferLocalDefault{
+		{Name: userPolicyLocal, DeviceClasses: []sidecar.InferDeviceClass{sidecar.InferDeviceClassDesktop}},
+	}
 }
 
 // One enrolled device with its own address and its own verified policy.
@@ -368,6 +374,8 @@ func (self *userPlanWorld) installCore(t testing.TB, ctx context.Context, name s
 	infer, err := sidecar.NewEnrolledDirectInferForTest(&sidecar.EnrolledDirectInferTestArgs{
 		Device: core, Policy: policy.Gate, PolicyStore: policy.Store, BrokerHttp: self.apiClient(),
 		ProviderRoots: self.provider.RootCAs(), Marks: directFixtureMarks{device: core},
+		// as a device's own daemon does, or every paid call's hold would stay open
+		SettleAtBroker: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -864,8 +872,10 @@ func (self *userPlanWorld) checkTokens(t testing.TB, extras ...map[string][]byte
 	}
 	for _, view := range []*sidecartest.PrivacyCapture{capture, self.serviceLog} {
 		for _, finding := range view.Scan() {
-			// the person's own record keeps a run's system text with its cache salt (DESIGN-COMPUTE 6.6)
-			salt := finding.Needle == "cache_salt" && finding.Form == "hex" && strings.HasPrefix(finding.Source, userPlanRecordSource)
+			// a run's cache salt heads the system text its requests carry, which the person's own record keeps
+			// (DESIGN-COMPUTE 6.6)
+			salt := finding.Needle == "cache_salt" && finding.Form == "hex" &&
+				(finding.Source == userPlanContextSource || strings.HasPrefix(finding.Source, userPlanRecordSource))
 			if !salt && !userRecordApprovalMxFleetKey(finding) {
 				t.Errorf("a plan credential or secret is where it may not be: %s", finding)
 			}

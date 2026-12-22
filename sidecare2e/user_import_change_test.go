@@ -611,11 +611,9 @@ func TestE2eUserImp11(t *testing.T) {
 		const reachesNothing = "Runs in its own enclave, with no internet. In this version it can read your files, mail, calendar and history through sidecar, like your other enclaves, " +
 			"and asks before it writes or sends."
 		world.public.addSite(site, netip.MustParseAddr("203.0.113.141"), map[string]*computetest.FakeWebPage{"/guide": {Body: []byte(page)}})
-		classifier := &safeDesk{settings: DefaultSafeDeskSettings(), laptop: world.desk.device}
+		classifier := &safeDesk{settings: DefaultSafeDeskSettings(), laptop: world.desk.device, desktop: world.desk.app}
 		classifier.installCheck(ctx, t)
-		if err := world.desk.app.AckDisclosure(safeDeskAutoNotice); err != nil {
-			t.Fatalf("turn on automatic approvals: %v", err)
-		}
+		classifier.acknowledge(ctx, t, safeDeskAutoNotice)
 		message := world.mail.deliver(ctx, t, &userToolLetter{From: "bo@shop.example", Subject: "The keys", Body: letter})
 		notes, err := world.network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 		if err != nil {

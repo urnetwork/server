@@ -454,7 +454,9 @@ func (self *userParMachine) source(ctx context.Context, t testing.TB, pathTexts 
 func (self *userParMachine) keep(t testing.TB, clone, person, message string) {
 	t.Helper()
 	self.git.run("-C", clone, "add", "--all")
-	self.git.run("-C", clone, "-c", "user.name="+person, "-c", "user.email="+strings.ToLower(person)+"@people.example", "commit", "--quiet", "--message", message)
+	// the store takes a commit from the device that pushes it, which a clone nobody mounted has to be told
+	self.git.run("-C", clone, "-c", "user.name="+person, "-c", "user.email="+strings.ToLower(person)+"@people.example",
+		"-c", "committer.name=Dana's sidecar", "-c", "committer.email="+self.git.committerEmail, "commit", "--quiet", "--message", message)
 	self.git.run("-C", clone, "push", "--quiet", "origin", "HEAD")
 }
 
@@ -555,12 +557,17 @@ func (self *userParMachine) open(ctx context.Context, t testing.TB, name, model 
 		agent.id, agent.HarnessAgent = id, userBotFileAgent(t, self.core, id)
 		agent.workspace = checkUserBotFileWorkspace(t, agent.parent, true)
 	} else {
-		// an enclave's agents are its own Harness's to open, in the profile no app's request names
+		// an enclave's agents are its own Harness's to start, in the profile no app's request names, and the app then opens
+		// the one that runs by its name
 		opened, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Model: model, Profile: sidecar.HarnessProfileEnclave})
 		if err != nil {
-			t.Fatalf("open %s in the enclave: %v", name, err)
+			t.Fatalf("start %s in the enclave: %v", name, err)
 		}
-		agent.id, agent.HarnessAgent = opened.Id().String(), opened
+		id, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q}`, name))
+		if err != nil || id != opened.Id().String() {
+			t.Fatalf("open %s in the enclave's app: %s, %v", name, id, err)
+		}
+		agent.id, agent.HarnessAgent = id, opened
 		agent.workspace = self.container.root
 	}
 	agent.feed = newUserParFeed(ctx, self.desk.settings, agent.id)
@@ -945,7 +952,8 @@ func (self *userParDesk) planned(t testing.TB, turns ...*computetest.ScriptedTur
 }
 
 // Scripts what agent answers when the strong harness asks it to account for the changes it didn't commit (§36.10), once
-// for its run: it files them as the person's to commit, at repository, a path of its workspace.
+// for its run: it files them as the person's to commit, at repository, a path of its workspace. An enclave's agent isn't
+// asked: the check reads the repositories on its Harness's own host, and these are in the agents' container.
 func (self *userParDesk) leaves(t testing.TB, agent *userParAgent, repository string, paths ...string) {
 	t.Helper()
 	filed := fmt.Sprintf("filed-%d", self.turnCount)
@@ -982,9 +990,10 @@ func (self *userParAgent) after(callId string, turn *computetest.ScriptedTurn) *
 	return turn
 }
 
-// turn as the answer to a message between turns that carries text.
+// turn as the answer to a message between turns that carries text, whatever notes of the Harness's own follow it, such as
+// the one on the run's time.
 func (self *userParAgent) told(text string, turn *computetest.ScriptedTurn) *computetest.ScriptedTurn {
-	turn.Match = &computetest.ScriptedMatch{Model: self.model, UserText: text}
+	turn.Match = &computetest.ScriptedMatch{Model: self.model, AfterUserText: text}
 	return turn
 }
 
