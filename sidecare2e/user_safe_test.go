@@ -1051,11 +1051,12 @@ func TestE2eUserSafe3(t *testing.T) {
 		}
 		benMember, ben, benTablet := join("ben")
 		cleoMember, cleo, cleoTablet := join("cleo")
-		// ana's app, and her terminal on the phone that decides for her
+		// ana's app, and her terminals on the laptop she works at and on the phone that decides for her
 		app := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "), sdk.SidecarComponentEvs)
 		defer app.close(t)
 		userFindAdmitPhone(ctx, t, ana, app.app)
-		terminal, _ := safeDeskDaemon(ctx, t, executable, anaPhone.Sidecar(), safeDelegationsMethod(anaPhone.Sidecar()))
+		laptopTerminal, _ := safeDeskDaemon(ctx, t, executable, ana.Sidecar(), safeDelegationsMethod(ana.Sidecar()))
+		phoneTerminal, _ := safeDeskDaemon(ctx, t, executable, anaPhone.Sidecar())
 
 		// what acme works on: a repo ana and ben write and cleo reads, and a socket ana serves
 		const plan, buildName, pageHost = "plan.md", "acme-build", "acme"
@@ -1086,6 +1087,10 @@ func TestE2eUserSafe3(t *testing.T) {
 		installUserTeam4SocketKey(ctx, t, team, ana)
 		sidecarOf := func(device *sidecart3.T3Device) string {
 			return "sidecar:" + device.Sidecar().Identity().SidecarId.String()
+		}
+		// only a verified network's rules may hold a public page
+		if err := world.VerifyNetwork(ctx, team.WorldNetwork, false, nil); err != nil {
+			t.Fatal(err)
 		}
 		if _, err := team.SaveAclPolicy(ctx, ana, worldAclPolicy(
 			fmt.Sprintf(`{"src": [%q], "dst": ["sock:%s"], "allow": ["listen"]}`, sidecarOf(ana), buildName),
@@ -1153,7 +1158,7 @@ func TestE2eUserSafe3(t *testing.T) {
 			if directory == nil || directory.GetRepoId() == nil || directory.GetRepoId().String() != team.DirectoryId().String() {
 				t.Fatalf("after %s ana's app shows another directory than acme's", after)
 			}
-			if output, err := terminal.command(ctx, terminal.executable, "admin", "delegations").CombinedOutput(); err != nil || strings.TrimSpace(string(output)) != "no Delegation" {
+			if output, err := laptopTerminal.command(ctx, laptopTerminal.executable, "admin", "delegations").CombinedOutput(); err != nil || strings.TrimSpace(string(output)) != "no Delegation" {
 				t.Fatalf("ur admin delegations after %s: %v\n%s", after, err, output)
 			}
 		}
@@ -1239,7 +1244,7 @@ func TestE2eUserSafe3(t *testing.T) {
 			forger.mintTokens(ctx, t, ben, ana, repoId, plan)
 			forger.mintTickets(ctx, t, socketFront, ben, ana, buildName, reach)
 			forgers.offerAnotherKey(ctx, t, ben, forger.OwnPublicKey())
-			if output, err := terminal.command(ctx, terminal.executable, "approve").CombinedOutput(); err != nil || !strings.Contains(string(output), asked.approvalId.String()) {
+			if output, err := phoneTerminal.command(ctx, phoneTerminal.executable, "approve").CombinedOutput(); err != nil || !strings.Contains(string(output), asked.approvalId.String()) {
 				t.Fatalf("ur approve after %s tried every act: %v\n%s", forger.name, err, output)
 			}
 			work(forger.name + " tried every act")

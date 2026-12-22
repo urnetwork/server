@@ -44,6 +44,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -808,20 +809,48 @@ func (self *safeForger) mintTickets(ctx context.Context, t testing.TB, front *sa
 	}
 }
 
-// Serves device's next read of the log one entry more, body, at the position after the true tip, as a taken-over api
-// sequences a statement its own check refuses. Holds that the device stops there with its fork alarm and changes
-// nothing, then takes the device out of acme, whose log the rest go on with.
+// Serves device's reads of the log one entry more, wire, right after what the device holds, as a taken-over api
+// sequences a statement its own check refuses. Holds that the device refuses the statement at its position and changes
+// nothing, and at the next answer, which has another entry at that position, stops with its fork alarm. The caller takes
+// the device out of acme, whose true log the rest go on with.
 func (self *safeForger) sequence(ctx context.Context, t testing.TB, device *sidecart3.T3Device, wire []byte, intruder sidecar.Id) {
 	t.Helper()
 	api := self.owner.world.T3().Api()
 	client := device.Follower().Client()
-	before := proto.Clone(client.State().Rows()).(*bridge.ProjectionRows)
-	bearer := device.Bearer()
+	attemptCtx, cancel := context.WithTimeout(ctx, self.owner.settings.AttemptTimeout)
+	defer cancel()
+	if err := client.CatchUp(attemptCtx); err != nil {
+		t.Fatalf("%s reads acme's log before %s has it: %v", device.Name, self.name, err)
+	}
+	before := client.State()
+	clientId := server.Id(device.Sidecar().Identity().ClientId)
+
+	var stateLock sync.Mutex
+	// the entry the forged one follows, and how many forged ones were served, each its own by its time
+	tip, served, startMillis := before.Pin(), int64(0), time.Now().UnixMilli()
+	refusedEntries := []*sidecar.SidecarAuthorityEntry{}
+	defer client.AddEntryCallback(func(entry *sidecar.SidecarAuthorityEntry) {
+		stateLock.Lock()
+		defer stateLock.Unlock()
+		if !entry.Applied {
+			refusedEntries = append(refusedEntries, entry)
+		}
+	})()
+	var alarms atomic.Int64
+	defer device.Sidecar().AddEventCallback(func(event sidecar.SidecarEvent) {
+		if event.Kind == sidecar.SidecarEventHeadAlarm && event.HeadAlarm == sidecar.SidecarHeadAlarmFork {
+			alarms.Add(1)
+		}
+	})()
+
 	api.SetApiHook(func(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
 		response, err := serve()
-		if err != nil || request.Method != http.MethodGet || request.URL.Path != "/network/config/projection" ||
-			request.Header.Get("Authorization") != bearer || response.StatusCode != http.StatusOK {
+		if err != nil || request.Method != http.MethodGet || request.URL.Path != "/network/config/projection" || response.StatusCode != http.StatusOK {
 			return response, err
+		}
+		bearer, _ := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer ")
+		if claims, err := session.ParseByJwt(request.Context(), bearer); err != nil || claims.ClientId == nil || *claims.ClientId != clientId {
+			return response, nil
 		}
 		answer, err := io.ReadAll(response.Body)
 		response.Body.Close()
@@ -832,10 +861,16 @@ func (self *safeForger) sequence(ctx context.Context, t testing.TB, device *side
 		if err := json.Unmarshal(answer, read); err != nil {
 			return nil, err
 		}
-		if !read.More && read.Tip != nil {
+		if !read.More {
+			stateLock.Lock()
+			defer stateLock.Unlock()
+			if read.Tip != nil {
+				// what api truly has past the device's own position, which a read of nothing new leaves out
+				tip = &bridge.AuthPin{Version: read.Tip.N, Chain: read.Tip.Chain}
+			}
 			entry := &bridge.AuthEntry{
-				NetworkId: sidecar.Id(self.owner.networkId).Bytes(), N: read.Tip.N + 1, PrevChain: read.Tip.Chain,
-				Kind: uint32(bridge.AuthEntryKindStatement), TimeMs: time.Now().UnixMilli(), Body: wire,
+				NetworkId: sidecar.Id(self.owner.networkId).Bytes(), N: tip.GetVersion() + 1, PrevChain: tip.GetChain(),
+				Kind: uint32(bridge.AuthEntryKindStatement), TimeMs: startMillis + served, Body: wire,
 			}
 			encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(entry)
 			if err != nil {
@@ -850,6 +885,7 @@ func (self *safeForger) sequence(ctx context.Context, t testing.TB, device *side
 			if answer, err = json.Marshal(read); err != nil {
 				return nil, err
 			}
+			served++
 		}
 		response.Body = io.NopCloser(bytes.NewReader(answer))
 		response.ContentLength = int64(len(answer))
@@ -857,15 +893,26 @@ func (self *safeForger) sequence(ctx context.Context, t testing.TB, device *side
 		return response, nil
 	})
 	defer api.SetApiHook(nil)
-	attemptCtx, cancel := context.WithTimeout(ctx, self.owner.settings.AttemptTimeout)
-	defer cancel()
-	if err := client.CatchUp(attemptCtx); err != nil && attemptCtx.Err() != nil {
-		t.Fatalf("%s reads the log %s serves: %v", device.Name, self.name, err)
+	// the device's own follower may read between these two, so the first may already meet the second entry
+	err := client.CatchUp(attemptCtx)
+	if err == nil {
+		err = client.CatchUp(attemptCtx)
 	}
-	awaitPassiveVaultT3(t, ctx, device.Name+"'s alarm at the forged entry", func(context.Context) (bool, error) {
-		return client.Fork() != nil, nil
+	if !errors.Is(err, sidecar.ErrConfigRunRefused) {
+		t.Fatalf("%s took a second entry of %s's at one position: %v", device.Name, self.name, err)
+	}
+	awaitPassiveVaultT3(t, ctx, device.Name+"'s alarm at the second entry", func(context.Context) (bool, error) {
+		return 0 < alarms.Load(), nil
 	})
-	if state := client.State(); state.SidecarRow(intruder) != nil || !proto.Equal(before, state.Rows()) {
+	stateLock.Lock()
+	defer stateLock.Unlock()
+	if len(refusedEntries) != 1 || refusedEntries[0].Pin.GetVersion() != tip.GetVersion()+1 {
+		t.Fatalf("%s refused %d entries of the log %s served after %d: want the one at %d", device.Name, len(refusedEntries), self.name, before.Pin().GetVersion(), tip.GetVersion()+1)
+	}
+	if signed, err := (proto.MarshalOptions{Deterministic: true}).Marshal(refusedEntries[0].Signed); err != nil || !bytes.Equal(signed, wire) {
+		t.Fatalf("%s refused another statement than %s's: %v", device.Name, self.name, err)
+	}
+	if state := client.State(); state.SidecarRow(intruder) != nil || !proto.Equal(before.Rows(), state.Rows()) {
 		t.Fatalf("%s took something from the entry %s sequenced", device.Name, self.name)
 	}
 }
@@ -1174,9 +1221,6 @@ type safeForgerPage struct {
 func (self *safeForgerCase) publishPage(ctx context.Context, t testing.TB, device *sidecart3.T3Device, host string) *safeForgerPage {
 	t.Helper()
 	world, tlsSettings := self.world, DefaultWorldTlsSettings()
-	if err := world.VerifyNetwork(ctx, self.team.WorldNetwork, false, tlsSettings); err != nil {
-		t.Fatal(err)
-	}
 	dns, err := device.Sidecar().Dns()
 	if err != nil {
 		t.Fatal(err)
