@@ -3,13 +3,16 @@
 // A sponsor's laptop that starts, keeps, stops and removes enclaves for TIER-9
 // and TIER-10. The stock launcher, lifecycle and keeper decide everything, the
 // sponsor's phone approves each start and removal, and the stock broker's
-// orchestrator holds the month. Only the machine and its guest are synthetic:
-// no guest answers a provisioning call, so the host here places a room where
-// the product's provisioner would install one.
+// orchestrator holds the month. A keeper's restart, which nobody approves, is
+// asked of the broker's own route. Only the machine and its guest are
+// synthetic: no guest answers a provisioning call, so the host here places a
+// room where the product's provisioner would install one.
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,6 +59,8 @@ type tierMonthHost struct {
 	rooms     *payEnclaves
 	store     *sidecar.EnclaveSettingsStore
 	lifecycle *sidecar.EnclaveLifecycle
+	// The laptop's own client of the broker, which the keeper asks.
+	broker *sidecar.ComputeServiceClient
 
 	stateLock sync.Mutex
 	// What the phone showed for each request it approved, in order.
@@ -384,18 +389,54 @@ func (self *tierMonthHost) startNext(ctx context.Context, target sidecar.Enclave
 		return err
 	}
 	next := sidecar.EnclaveLifecycleTarget{EnclaveId: target.EnclaveId, Incarnation: target.Incarnation + 1, SidecarId: sidecar.NewId()}
-	request, err := self.rooms.request(self.ref(next), role, false)
+	room, err := self.rooms.request(self.ref(next), role, false)
 	if err != nil {
 		return err
 	}
 	// Nobody signs a keeper's start, and the broker refuses one that carries an
 	// approval, so it says nothing of the month: the person's choice stands.
-	request.Kept = true
-	request.Authorization, request.ApprovedAction, request.ReserveMonth = nil, nil, nil
-	if _, err := self.rooms.rooms.Start(ctx, request); err != nil {
+	key, err := sidecar.EnclaveStartEffectKey(sidecar.EnclaveStartKeeper, room.Spec.Bootstrap)
+	if err != nil {
 		return err
 	}
-	return self.save(ctx, &sidecar.EnclaveLaunchReview{}, next, request.Spec.Bootstrap)
+	view := &protocol.EnclaveView{}
+	if err := self.broker.PostIdempotent(ctx, "/v1/enclaves/"+sidecar.EvsKeyId(target.EnclaveId)+"/start", base64.RawURLEncoding.EncodeToString(key[:]), &protocol.EnclaveCreateRequest{
+		StartAuthority: sidecar.EnclaveStartKeeper, Role: role, Shape: room.Spec.ShapeId, ProviderPreference: []string{read.File.Provider},
+		Bootstrap: room.Spec.Bootstrap, BootstrapSha256: room.Spec.BootstrapSha256,
+	}, view, 1<<20); err != nil {
+		return err
+	}
+	if !bytes.Equal(view.EnclaveId, target.EnclaveId.Bytes()) || view.Incarnation != next.Incarnation {
+		return fmt.Errorf("the broker started %x's incarnation %d, want %d", view.EnclaveId, view.Incarnation, next.Incarnation)
+	}
+	return self.save(ctx, &sidecar.EnclaveLaunchReview{}, next, room.Spec.Bootstrap)
+}
+
+// Whether the person's settings name the caller's device as the keeper of the
+// enclave in current.
+func (self *tierMonthHost) keeps(ctx context.Context, caller *computeservice.ComputeCaller, current *computeservice.EnclaveRecord) bool {
+	if current == nil || caller.NetworkId != self.sponsor.networkId {
+		return false
+	}
+	read, err := self.store.Read(ctx, current.Ref.EnclaveId)
+	return err == nil && read.File != nil && read.File.Keeper != nil && *read.File.Keeper == caller.SidecarId
+}
+
+// See computeservice.EnclaveBrokerAuthority, which no deployment supplies yet.
+// This broker is asked for one thing, a restart by the enclave's own keeper.
+func (self *tierMonthHost) AuthorizeEnclave(ctx context.Context, caller *computeservice.ComputeCaller, check computeservice.EnclaveBrokerCheck) error {
+	if check.Launch == nil || check.Launch.StartAuthority != sidecar.EnclaveStartKeeper || !self.keeps(ctx, caller, check.Current) {
+		return computeservice.ErrEnclaveInvalid
+	}
+	return ctx.Err()
+}
+
+func (self *tierMonthHost) EnclaveOffer(ctx context.Context, caller *computeservice.ComputeCaller, check computeservice.EnclaveBrokerCheck) (*computeservice.EnclaveBrokerOffer, error) {
+	kept := self.keeps(ctx, caller, check.Current)
+	return &computeservice.EnclaveBrokerOffer{
+		Shape:               &computeservice.ComputeProviderShape{ShapeId: tierMonthShape, Label: sidecar.ComputeLabelNone},
+		PricePerHourNanoUsd: self.rooms.hourly, Tier: "pro", Egress: sidecar.EnclaveEgressAuto, Kept: kept, KeeperMachineAllowed: kept,
+	}, ctx.Err()
 }
 
 // One person with two devices, her network's enclaves and her agents' model
@@ -473,6 +514,19 @@ func openTierMonth(ctx context.Context, world *tierDesk, name string) *tierMonth
 			return nil
 		},
 	}
+	enclaves, err := computeservice.NewEnclaveBroker(host.rooms.rooms, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct.edits = append(direct.edits, func(_ *sidecar.ServiceHost, deps *computeservice.ComputeEngineDeps, test *computeservice.ComputeEngineTestDeps) {
+		test.Enclaves, deps.GroupLinked = enclaves, userTierGroupLinked
+	})
+	if err := world.Restart(worldBlockComputeLedger); err != nil {
+		t.Fatal(err)
+	}
+	direct.awaitBroker(ctx)
+	self.caller = direct.attachDirectCaller(ctx, self.device)
+	host.broker = self.caller.Broker
 	remove, err := self.device.Sidecar().InstallEnclaveLaunchHost(host)
 	if err != nil {
 		t.Fatalf("install the laptop's enclave host: %v", err)

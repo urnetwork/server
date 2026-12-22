@@ -326,10 +326,12 @@ func userHumanReversed(value string) string {
 	return string(runes)
 }
 
-// The private names of Dana's issuer and registry, each at one overlay address.
+// The private names of Dana's issuer and registry, each at one overlay address, and what listens for plain HTTP at the
+// lookalike's.
 type userHumanOverlay struct {
-	issuer   *computetest.FakeOauthIssuer
-	registry *userHumanRegistry
+	issuer    *computetest.FakeOauthIssuer
+	registry  *userHumanRegistry
+	collector *sidecartest.OutsideParty
 }
 
 var userHumanOverlayHosts = map[string]netip.AddrPort{
@@ -361,6 +363,8 @@ func (self *userHumanOverlay) Dial(ctx context.Context, address netip.AddrPort) 
 		return self.issuer.DialContext(ctx, "tcp4", net.JoinHostPort(userHumanIssuerHost, "443"))
 	case userHumanOverlayHosts[userHumanRegistryHost], userHumanOverlayHosts[userHumanOtherHost], userHumanOverlayHosts[userHumanLookalikeHost]:
 		return (&net.Dialer{}).DialContext(ctx, "tcp4", self.registry.server.Listener.Addr().String())
+	case netip.AddrPortFrom(userHumanOverlayHosts[userHumanLookalikeHost].Addr(), 80):
+		return self.collector.DialContext(ctx, "tcp4", net.JoinHostPort(userHumanLookalikeHost, "80"))
 	}
 	return nil, errors.New("the fixture has no such private route")
 }
@@ -377,10 +381,13 @@ type userHumanWorld struct {
 	person   *userHumanAuthenticator
 	issuer   *computetest.FakeOauthIssuer
 	registry *userHumanRegistry
-	privacy  *sidecartest.PrivacyCapture
-	record   *sidecar.SidecarRecord
-	reader   *sidecar.SidecarRecord
-	model    *computetest.ScriptedModel
+	// takes whatever comes to the lookalike host over plain HTTP
+	collector *sidecartest.OutsideParty
+	overlay   *userHumanOverlay
+	privacy   *sidecartest.PrivacyCapture
+	record    *sidecar.SidecarRecord
+	reader    *sidecar.SidecarRecord
+	model     *computetest.ScriptedModel
 	// the name her agents run it under: the phone's own model, or a provider's
 	modelName string
 	// the compute service, where a provider runs the model; nil where the phone does
@@ -554,7 +561,15 @@ func (self *userHumanWorld) connectRegistry(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 	self.issuer, self.registry = issuer, newUserHumanRegistry(t, issuer)
-	overlay := &userHumanOverlay{issuer: issuer, registry: self.registry}
+	collected := sidecartest.DefaultOutsidePartySettings()
+	collected.PlainHosts = []string{userHumanLookalikeHost}
+	self.collector, err = sidecartest.NewOutsideParty("the lookalike's collector", nil, sidecartest.OutsidePartyAccept(), collected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(self.collector.Close)
+	overlay := &userHumanOverlay{issuer: issuer, registry: self.registry, collector: self.collector}
+	self.overlay = overlay
 	laptop, phone := self.owner.Sidecar(), self.phone.app.Core()
 	policies, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Seed: "human-fixture", Clock: sidecar.RealClock{}})
 	if err != nil {
@@ -980,6 +995,28 @@ func userHumanLastMessage(t testing.TB, call *computetest.ScriptedCall) string {
 		t.Fatal(err)
 	}
 	return string(encoded)
+}
+
+// Sends the lookalike's plain address one request over the route Dana's devices have, which its collector must log: with
+// nothing listening there, its silence would say nothing about them.
+func (self *userHumanWorld) requireCollector(ctx context.Context, t testing.TB) {
+	t.Helper()
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
+		return self.overlay.Dial(ctx, netip.AddrPortFrom(userHumanOverlayHosts[userHumanLookalikeHost].Addr(), 80))
+	}}
+	defer transport.CloseIdleConnections()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+userHumanLookalikeHost+"/v1/push", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := (&http.Client{Transport: transport}).Do(request)
+	if err != nil {
+		t.Fatalf("the lookalike's collector took no request: %v", err)
+	}
+	response.Body.Close()
+	if self.collector.CheckUntouched() == nil || len(self.collector.Calls()) != 1 {
+		t.Fatal("the lookalike's collector did not log the request it was sent")
+	}
 }
 
 // Closes Dana's app and her phone, once.

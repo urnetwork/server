@@ -174,7 +174,7 @@ func readUserDecInboxSettings(t testing.TB, app *sdk.Sidecar, address string) *s
 
 // Puts the approval gate on a phone as ur daemon does on a computer, until the answer is called. No app installs one
 // yet, and a phone without one refuses every outward action (I-8), an Unsubscribe its person tapped too.
-func gateUserDecPhone(ctx context.Context, t testing.TB, core *sidecar.Sidecar) func() {
+func gateUserDecPhone(ctx context.Context, t testing.TB, core *sidecar.Sidecar) (*sidecar.ApprovalGate, func()) {
 	t.Helper()
 	follower := core.ConfigFollower()
 	if follower == nil || follower.Client() == nil || follower.AclEngine() == nil {
@@ -195,7 +195,7 @@ func gateUserDecPhone(ctx context.Context, t testing.TB, core *sidecar.Sidecar) 
 	runCtx, cancel := context.WithCancel(ctx)
 	var running sync.WaitGroup
 	running.Go(func() { gate.Inbox().Run(runCtx) })
-	return func() {
+	return gate, func() {
 		cancel()
 		running.Wait()
 		remove()
@@ -305,7 +305,8 @@ func TestE2eUserDec4(t *testing.T) {
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, laptop, phone.app)
 		awaitUserMailShopSdkMail(t, ctx, phone.app.Core())
-		defer gateUserDecPhone(ctx, t, phone.app.Core())()
+		gate, ungate := gateUserDecPhone(ctx, t, phone.app.Core())
+		defer ungate()
 		(&userHumanWorld{phone: phone, owner: laptop, person: face}).registerPresence(ctx, t)
 		ana := newCasePerson(closing, "ana", nil)
 
@@ -433,6 +434,13 @@ func TestE2eUserDec4(t *testing.T) {
 		if face.askedCount() <= enrolledAsks {
 			t.Error("the Unsubscribe was approved without asking for Ana's face or fingerprint")
 		}
+		if sessions, dials, requests := exit.used(); sessions != 0 || dials != 0 || len(requests) != 0 {
+			t.Fatalf("the approval alone took %d exits, %d connections and %d requests", sessions, dials, len(requests))
+		}
+		// The gate reads her decision at its next look at the approval log. Then the same tap spends it.
+		if err := gate.Inbox().Poll(ctx); err != nil {
+			t.Fatalf("read Ana's decision on the phone: %v", err)
+		}
 		answer, err = phone.app.GetMail().Inbox().Unsubscribe(latestNews.Id)
 		if sent := readUserDecInbox(t, "the approved Unsubscribe", answer, err); !sent.Ok || sent.Unsubscribe == nil || sent.Unsubscribe.State != "sent" || sent.Unsubscribe.Status != http.StatusOK {
 			t.Fatalf("the approved Unsubscribe answered %s", answer)
@@ -450,6 +458,14 @@ func TestE2eUserDec4(t *testing.T) {
 			if slices.Contains([]string{"Cookie", "Authorization", "Referer", "Origin", "From"}, name) || strings.Contains(strings.Join(values, " "), address) {
 				t.Errorf("the list was told more than the fixed value: its %s field", name)
 			}
+		}
+		// one approval sends one request: the same tap again answers what that request was told
+		answer, err = phone.app.GetMail().Inbox().Unsubscribe(latestNews.Id)
+		if again := readUserDecInbox(t, "the spent Unsubscribe", answer, err); !again.Ok || again.Unsubscribe == nil || again.Unsubscribe.State != "sent" || again.Unsubscribe.Status != http.StatusOK {
+			t.Errorf("the same tap after the request answered %s", answer)
+		}
+		if _, dials, requests := exit.used(); dials != 1 || len(requests) != 1 {
+			t.Errorf("one approval made %d connections and %d requests", dials, len(requests))
 		}
 		qualification.checkpoint(t, world)
 
