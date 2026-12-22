@@ -5,8 +5,10 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -66,6 +68,29 @@ func (self *userPay1Laptop) payByCard(ctx context.Context, credits int64) (strin
 	checkout := &sidecar.ComputeCheckout{}
 	self.appAnswer(answer, err, checkout)
 	return self.world.payCheckoutUrl(ctx, checkout.Url, "integration-card")
+}
+
+// The desktop app's invoice in Monero, and the same open invoice printed by ur.
+func (self *userPay1Laptop) coinInvoice(ctx context.Context, credits int64) *sidecar.ComputeInvoice {
+	self.t.Helper()
+	compute := self.app.Compute()
+	if answer, err := compute.BuyCredits(credits+1, "crypto:xmr"); err == nil {
+		self.t.Fatalf("the desktop app invoiced credits off the $5 steps: %s", answer)
+	}
+	answer, err := compute.BuyCredits(credits, "crypto:xmr")
+	invoice := &sidecar.ComputeInvoice{}
+	self.appAnswer(answer, err, invoice)
+	printed := self.compute(ctx, "buy", strconv.FormatInt(credits, 10), "--crypto=xmr")
+	for _, want := range []string{
+		fmt.Sprintf("%d compute credits\n", credits),
+		fmt.Sprintf("Send %s %s on %s to %s\n", invoice.Amount, invoice.Asset, invoice.Network, invoice.Address),
+		invoice.NetworkWarning + "\n", invoice.Uri + "\n",
+	} {
+		if !strings.Contains(printed, want) {
+			self.t.Fatalf("ur compute buy --crypto=xmr does not print the open invoice's %q:\n%s", want, printed)
+		}
+	}
+	return invoice
 }
 
 // Every front door shows the balance, the spend, the charges and the statements that Dana's own device reads.

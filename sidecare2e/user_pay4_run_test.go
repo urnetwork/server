@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computeledger "github.com/urnetwork/sidecar/controller"
@@ -286,6 +288,26 @@ func userPay4AgentTurn(text string) *computetest.FakeInferenceTurn {
 	return turn
 }
 
+// Dana's answer on her phone's app, which shows whose budget is raised, from what and to what, and summary among the
+// agent's own words.
+func (self *userPay4Devices) answerOnPhone(ctx context.Context, approvalId, agentId sidecar.Id, summary, decision string) *sidecar.StoredCanonicalAction {
+	t := self.t
+	t.Helper()
+	stored, _ := self.approval.review(ctx, approvalId)
+	approvals := sdk.NewSidecarApprovalsForTest(t, self.phone.device.Sidecar())
+	shown := awaitUserRecordApprovalItem(ctx, t, approvals, approvalId)
+	raise := fmt.Sprintf("Raise agent %x's budget to $10.00 a day, from $5.00", agentId.Bytes())
+	if shown.Kind != sdk.SidecarApprovalKindRequest || shown.Refused != "" || shown.Uses != 1 || !shown.Decisions.Contains(decision) ||
+		!strings.Contains(shown.Text, raise) || !strings.Contains(shown.Text, summary) {
+		t.Fatalf("Dana's phone does not show %q for her answer: %+v", raise, shown)
+	}
+	s12SdkResult(ctx, t, "answer the raise on the phone", func(callback sdk.SidecarResultCallback) {
+		approvals.Decide(shown.ApprovalId, decision, callback)
+	})
+	self.approval.deliver(ctx)
+	return stored.Action
+}
+
 // Checks one day raise from $5 to $10 of agentId's in stored.
 func requireUserPay4Raise(t testing.TB, stored *sidecar.StoredCanonicalAction, agentId sidecar.Id) {
 	t.Helper()
@@ -374,7 +396,7 @@ func TestE2eUserPay4Run(t *testing.T) {
 		// Choosing it in the run is not the approval.
 		requireComputeBudgetRaiseCount(ctx, t, devices.env, devices.networkId, 0)
 		run.at(0, func() { devices.restartBroker(ctx) })
-		requireUserPay4Raise(t, devices.approval.decide(ctx, approvalId, ""), agentId)
+		requireUserPay4Raise(t, devices.answerOnPhone(ctx, approvalId, agentId, "", sdk.SidecarDecisionApprove), agentId)
 		devices.settleNext(ctx, settlement, userPay4AgentReserve, func() {
 			run.at(1, func() { devices.restartBroker(ctx) })
 		})
@@ -461,7 +483,7 @@ func TestE2eUserPay4Parallel(t *testing.T) {
 			}
 			return lines
 		}
-		devices.ledger.setBudgetLines(func(subjects *computeledger.ComputeBudgetSubjects) []*computemodel.ComputeBudgetLine {
+		devices.ledger.setLines(func(subjects *computeledger.ComputeBudgetSubjects) []*computemodel.ComputeBudgetLine {
 			return lines(subjects.AgentId)
 		})
 		for index := range agentIds {
@@ -602,7 +624,7 @@ func TestE2eUserPay4Midnight(t *testing.T) {
 		run.at(0, func() { devices.restartBroker(ctx) })
 		midnight := asked.Truncate(24*time.Hour).AddDate(0, 0, 1)
 		devices.computeLedgerWorld.clock.AdvanceTo(midnight)
-		stored := devices.approval.decide(ctx, approvalId, "Finish tonight's inventory")
+		stored := devices.answerOnPhone(ctx, approvalId, agentId, "Finish tonight's inventory", sdk.SidecarDecisionApprove)
 		requireUserPay4Raise(t, stored, agentId)
 		requireComputeBudgetRaiseCount(ctx, t, devices.env, devices.networkId, 0)
 		outcome, err := devices.approval.run(ctx, stored)
@@ -698,7 +720,7 @@ func TestE2eUserPay4Bot(t *testing.T) {
 					case approvalId := <-pending:
 						requireComputeBudgetRaiseCount(ctx, t, devices.env, devices.networkId, 0)
 						run.at(0, func() { devices.restartBroker(ctx) })
-						requireUserPay4Raise(t, devices.approval.answer(ctx, approvalId, "Finish the inventory", decision), agentId)
+						requireUserPay4Raise(t, devices.answerOnPhone(ctx, approvalId, agentId, "Finish the inventory", decision), agentId)
 					case <-ctx.Done():
 						t.Fatalf("the Bot's raise never asked Dana: %v", ctx.Err())
 					}

@@ -253,6 +253,7 @@ func checkPay2NativeFunding(ctx context.Context, world *computeLedgerStripeFixtu
 	before = readPay2NativeWallet(ctx, t, reader, promoValue+remainder, promoValue, 0)
 	const refunds = "POST /v1/refunds"
 	pay2NativeNoTty(ctx, t, native, "refund", paid.LotId.String())
+	checkUserPay2AgentRefund(ctx, t, native, paid.LotId)
 	if _, stderr, err := pay2NativeRefund(ctx, t, native, paid.LotId, "no"); err == nil || !strings.Contains(stderr, "nothing was refunded") {
 		t.Fatalf("declining a native refund did not refuse confirmation: %v", err)
 	}

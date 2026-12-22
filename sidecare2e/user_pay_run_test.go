@@ -3,12 +3,15 @@
 package sidecare2e
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/urnetwork/sidecar"
 )
 
 // The line an isolated child prints for its parent, whose log alone the stock runner reads.
@@ -101,3 +104,8 @@ func (self *userPayRun) qualify(t *testing.T, childOutput []byte, ranChild bool)
 	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`,
 		self.caseId, self.seed, self.chaos, self.faults)
 }
+
+// Dana's purchase in Monero in PAY-1, set where the build can point the server's coin rates at a stand-in
+// (user_pay1_coin_test.go). It runs before the world opens, since the server reads its coin policy once.
+var newUserPay1Coin func(t *testing.T) func(ctx context.Context, world *computeLedgerStripeFixture, dana, cleo *sidecar.ComputeClient,
+	invoice func() *sidecar.ComputeInvoice)
