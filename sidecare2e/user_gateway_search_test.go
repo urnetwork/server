@@ -108,7 +108,7 @@ func startUserGateSearch(t testing.TB, ctx context.Context, world *directCompute
 	brokerFile := userGateSearchFile([2]string{"url", "https://" + address},
 		[2]string{"certificate", pki.brokerCertificate}, [2]string{"key", pki.brokerKey}, [2]string{"ca", pki.root})
 	world.settings.Search.ReportPollInterval = userGateSearchJobs
-	world.changeEngine = func(deps *computeservice.ComputeEngineDeps) {
+	world.extension.deps = func(deps *computeservice.ComputeEngineDeps) {
 		files := deps.SecretFile
 		deps.SecretFile = func(name string) ([]byte, error) {
 			if name == computeservice.ComputeSearchSignerClientFileName {
