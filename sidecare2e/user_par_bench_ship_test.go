@@ -121,9 +121,13 @@ func checkPar16Report(t testing.TB, style par16Style, report *harnessbench.Paral
 		}
 		switch par16KindOf(task.TaskId) {
 		case par16Approval, par16Question:
-			// the wait is the person's, whether it holds the agent or not
-			if task.Waits[string(sidecar.HarnessWaitPerson)] < par16PersonTime {
-				t.Fatalf("%s %s waited %v on the person", style, task.TaskId, task.Waits)
+			// the person takes a minute over each, whether it holds the agent or not
+			cause := sidecar.HarnessWaitApproval
+			if par16KindOf(task.TaskId) == par16Question {
+				cause = sidecar.HarnessWaitPerson
+			}
+			if task.Waits[string(cause)] < par16PersonTime {
+				t.Fatalf("%s %s waited %v, not on the %s", style, task.TaskId, task.Waits, cause)
 			}
 		case par16Jobs:
 			if !task.Enabled && task.ToolShare < 0.5 {
@@ -154,7 +158,9 @@ func checkPar16Report(t testing.TB, style par16Style, report *harnessbench.Paral
 	}
 	for _, name := range settings {
 		decision := report.Decisions[name]
-		if seen[name] != 6*held || decision.On.Runs != 3*held || decision.Off.Runs != 3*held || decision.On.CostPerSolveNanoUsd == nil || decision.Off.CostPerSolveNanoUsd == nil {
+		// weak solves none of the single calls that park, so that arm has no cost per solved task
+		if seen[name] != 6*held || decision.On.Runs != 3*held || decision.Off.Runs != 3*held || decision.Off.CostPerSolveNanoUsd == nil ||
+			(decision.On.CostPerSolveNanoUsd == nil) != (decision.On.Passed == 0) || decision.On.Passed == 0 && (style != par16Weak || name != "park_calls") {
 			t.Fatalf("%s %s covers %d trials: %+v", style, name, seen[name], decision)
 		}
 	}
@@ -266,6 +272,10 @@ func (self *par16Dana) asks(t testing.TB, ctx context.Context, style string, wai
 	t.Helper()
 	agent, workspace, model := self.notesAgent(t, "dana-"+style+"-asks", style)
 	script := &par16Script{t: t, model: model}
+	script.files = []string{"schedule.md"}
+	for _, note := range par16Notes {
+		script.files = append(script.files, note+".md")
+	}
 	schedule := script.write("schedule", "schedule.md", "Thursday evening.\n")
 	script.starts(par16Style(style), "Prepare the practice schedule.", script.ask())
 	if waits {

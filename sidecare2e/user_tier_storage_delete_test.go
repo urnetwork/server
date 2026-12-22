@@ -180,7 +180,7 @@ func (self *userTierStorageWorld) setPlan(ctx context.Context, networkId server.
 
 // How a suspended store ended.
 type userTierStorageEnd struct {
-	// The last suspension and the deletion it led to, on the ledger's clock.
+	// The last suspension and when the last of its files were gone, on the ledger's clock.
 	suspendedAt time.Time
 	deletedAt   time.Time
 	// The days each warning mail of that suspension gave.
@@ -189,14 +189,14 @@ type userTierStorageEnd struct {
 
 // Passes the hours from a suspension until the store is deleted, running the worker's deletions as they come due and
 // checking every hour: the charge is the counted bytes' price and all of it comes from the reserve, the balance never
-// falls below zero, and balance and reserve together lose exactly the charge. deletedRepoId's bytes must stay counted
-// until its 7 days end and leave the count then.
+// falls below zero, and balance and reserve together lose exactly the charge. The repo deleted at repoDeletedAt stays
+// counted until its 7 days end and leaves the count then. The store is deleted once each of repoIds is shredded.
 //
 // The shred can return part of the reserve to the balance, which lifts the suspension for as long as that lasts
 // (§9.9: a balance above zero). The 30 days then start again at the next suspension, still paid ahead. Once that
 // suspension's first warning is out the worker misses missedHourCount hours, which nobody is charged for.
 func (self *userTierStorageWorld) runDown(ctx context.Context, owner *userTierStorageOwner, jobs *userTierStorageJobs, mailbox *pay3BillingMailbox,
-	deletedRepoId sidecar.Id, reserveNanoUsd int64, repoDeletedAt time.Time, missedHourCount int,
+	repoIds []sidecar.Id, reserveNanoUsd int64, repoDeletedAt time.Time, missedHourCount int,
 ) *userTierStorageEnd {
 	self.t.Helper()
 	networkId := owner.network.NetworkId
@@ -223,13 +223,17 @@ func (self *userTierStorageWorld) runDown(ctx context.Context, owner *userTierSt
 				}
 				shredded, held = true, counted
 			}
-		}
-		if deletedAt := self.storageDeletedAt(ctx, networkId); deletedAt != nil {
-			end.deletedAt = *deletedAt
-			if !shredded || end.deletedAt.Sub(end.suspendedAt) < 30*24*time.Hour {
-				self.t.Fatalf("the store was deleted %s after its suspension", end.deletedAt.Sub(end.suspendedAt))
+			// The files are gone here. The job's own mark follows a look later, and never where the reserve's return
+			// ended the suspension first.
+			if !slices.ContainsFunc(repoIds, func(repoId sidecar.Id) bool {
+				return jobs.repo(ctx, networkId, repoId).GetState() != protocol.EvsRepoState_EVS_REPO_SHREDDED
+			}) {
+				end.deletedAt = now
+				if !suspended || end.deletedAt.Sub(end.suspendedAt) < 30*24*time.Hour {
+					self.t.Fatalf("the store was deleted %s after its suspension", end.deletedAt.Sub(end.suspendedAt))
+				}
+				return end
 			}
-			return end
 		}
 		if missed < missedHourCount && shredded && slices.Contains(end.warnedDays, 14) {
 			missed += 1

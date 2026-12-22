@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -276,7 +277,8 @@ func (self *userCache23Model) Generate(ctx context.Context, call *sidecar.InferC
 // The place the agent's commands run: one directory, as this test's user.
 type userCache23Container struct {
 	directory string
-	runs      int
+	// how often the tests ran, the Harness's own commands apart
+	runs int
 }
 
 // Puts a script of the project's in the container.
@@ -299,7 +301,10 @@ func (self *userCache23Container) Exec(ctx context.Context, spec *sidecar.Enclav
 	if err := command.Start(); err != nil {
 		return nil, err
 	}
-	self.runs += 1
+	// bash reads each command with -n first and runs nothing of it
+	if !slices.Contains(spec.Argv, "-n") && slices.ContainsFunc(spec.Argv, func(argument string) bool { return strings.Contains(argument, "run-tests") }) {
+		self.runs += 1
+	}
 	return &userCache23Process{command: command}, nil
 }
 

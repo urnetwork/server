@@ -394,6 +394,7 @@ func checkUserCache10OneShot(t testing.TB, model *userCacheFormsModel, call *com
 // and the agent's own never do.
 func TestE2eUserCache10Gemini(t *testing.T) {
 	requireUserSdkFixture(t)
+	stock := readUserCacheStockRun(t, "CACHE-10")
 	gemini := &userCacheFormsModel{id: "gemini-4-fixture", family: "synthetic-g", api: sidecar.InferApiChatCompletions, cache: userCacheFormsAutomatic()}
 	other := &userCacheFormsModel{id: "fixture-chat", family: "synthetic-c", api: sidecar.InferApiChatCompletions, cache: userCacheFormsAutomatic()}
 	models := []*userCacheFormsModel{gemini, other}
@@ -442,5 +443,7 @@ func TestE2eUserCache10Gemini(t *testing.T) {
 		for _, agent := range agents {
 			agent.Close()
 		}
+		stock.finish()
 	})
+	stock.report(t)
 }

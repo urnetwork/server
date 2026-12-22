@@ -94,18 +94,16 @@ func TestE2eUserTool4RotationAnswerLost(t *testing.T) {
 		read := func(station *userToolStation, agent sidecar.HarnessAgent, id string, connection string, path string, issuer *computetest.FakeOauthIssuer, want string) *userToolCall {
 			t.Helper()
 			prompt := "Read the note for " + id + "."
+			// an agent that only reads files no plan, so the Harness's reminder to may follow either message
 			station.script(
-				userTool4Call(t, &computetest.ScriptedMatch{UserText: prompt}, id, connection, http.MethodGet, path, nil),
-				userTool4Answered(id, want, "I looked."),
+				userTool4Call(t, &computetest.ScriptedMatch{AfterUserText: prompt}, id, connection, http.MethodGet, path, nil),
+				&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: id}, Text: []string{"I looked."}},
 			)
-			from := station.events.count()
 			var stop *computetest.FakeOauthStop
 			if issuer != nil {
 				stop = issuer.StopAfterApplying(&computetest.FakeOauthStopMatch{GrantType: "refresh_token"})
 			}
-			if err := station.view.Prompt(agent.Id().String(), prompt); err != nil {
-				t.Fatal(err)
-			}
+			from := station.send(ctx, agent, prompt)
 			if stop != nil {
 				select {
 				case <-stop.Reached():
@@ -114,7 +112,11 @@ func TestE2eUserTool4RotationAnswerLost(t *testing.T) {
 					t.Fatalf("no refresh reached the provider: %v", ctx.Err())
 				}
 			}
-			return station.awaitTurn(ctx, agent, from).call(t, id)
+			call := station.awaitTurn(ctx, agent, from).call(t, id)
+			if !strings.Contains(call.text, want) {
+				t.Fatalf("the read for %s showed the agent %s, want %q", id, call.text, want)
+			}
+			return call
 		}
 		const note = "/v1/notes/note-1"
 		lost := read(phone, reader, "lost", userTool4Studio, note, services.employer, string(sidecar.ServiceCodeConnectionRejected))

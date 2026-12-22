@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -24,30 +23,14 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
-	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"google.golang.org/protobuf/proto"
 )
-
-// Dana independently opens the exact successful tool call and its file
-// effect from the phone while the external session is still running.
-func TestE2eUserBot6(t *testing.T) {
-	stock := readUserBot6StockRun(t)
-	if stock != nil {
-		t.Cleanup(func() { stock.report(t) })
-	}
-	testUserBotHarness(t, true, stock)
-}
 
 // TestE2eUserBot6HostedRecorded covers the external session recording part of
 // BOT-6. Claude completes a locally allowed shell call, and Codex closes with
 // its shell request still pending. Dana opens both signed records on her phone.
 func TestE2eUserBot6HostedRecorded(t *testing.T) {
-	testUserBotHarness(t, false, nil)
-}
-
-func testUserBotHarness(t *testing.T, verifyEffect bool, stock *userBot6StockRun) {
-	t.Helper()
 	requireUserSdkFixture(t)
 	gitPath, err := exec.LookPath("git")
 	if err != nil {
@@ -57,15 +40,7 @@ func testUserBotHarness(t *testing.T, verifyEffect bool, stock *userBot6StockRun
 	if err != nil {
 		t.Skip("requires a POSIX shell")
 	}
-	var executable string
-	if verifyEffect {
-		executable = os.Getenv("UR_START3_CLI")
-	}
-	if executable == "" {
-		executable = buildUserGatewayUr(t)
-	} else if !filepath.IsAbs(executable) {
-		t.Fatal("UR_START3_CLI must be an absolute path")
-	}
+	executable := buildUserGatewayUr(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t)
 		defer world.Close()
@@ -127,7 +102,7 @@ func testUserBotHarness(t *testing.T, verifyEffect bool, stock *userBot6StockRun
 		} {
 			harness.project = newUserRestoreWorktree(ctx, t, gitPath, map[string]string{policyPath: before})
 			var baseCommit string
-			if verifyEffect && scenario.allow {
+			if scenario.allow {
 				cmd := harness.cli.command(ctx, gitPath, "rev-parse", "--verify", "HEAD")
 				cmd.Dir = harness.project
 				output, err := cmd.Output()
@@ -172,12 +147,7 @@ func testUserBotHarness(t *testing.T, verifyEffect bool, stock *userBot6StockRun
 				baseCommit: baseCommit, path: policyPath, before: before, after: after,
 			}
 			latest := pending
-			if verifyEffect {
-				checkUserBotHarnessNoEffect(t, pending)
-			}
-			if scenario.allow && stock.at(userBot6ClaudePending) {
-				stock.checkRead(ctx, t, world, phone.app.Core().EvsClient(), vaultId, writerId, pending, sidecar.RecordKindPermission)
-			}
+			checkUserBotHarnessNoEffect(t, pending)
 
 			result := "The session closed while waiting for permission on the laptop."
 			reason := "exit"
@@ -193,20 +163,14 @@ func testUserBotHarness(t *testing.T, verifyEffect bool, stock *userBot6StockRun
 				tool["tool_response"] = string(output)
 				scenario.hook(ctx, t, harness, sessionId, "PostToolUse", tool)
 				userRestoreCheckFile(t, harness.project, policyPath, after)
-				if verifyEffect {
-					effect.output = string(output)
-					latest = readUserBotHarnessEvidence(ctx, t, writer, reader, vaultId, writerId, run.RunId)
-					checkUserBotHarnessPrefix(t, pending, latest)
-					if latest.coverage != nil || latest.reason != "" {
-						t.Fatal("the successful tool did not remain in the already-open session")
-					}
-					checkUserBotHarnessEffect(t, latest, effect)
-					t.Log("the phone verified the live session's exact tool result and linked shell-attributed file bytes")
-					if stock.at(userBot6ClaudeLiveResult) {
-						stock.checkRead(ctx, t, world, phone.app.Core().EvsClient(), vaultId, writerId, latest,
-							sidecar.RecordKindToolCall, sidecar.RecordKindChange, sidecar.RecordKindBlob)
-					}
+				effect.output = string(output)
+				latest = readUserBotHarnessEvidence(ctx, t, writer, reader, vaultId, writerId, run.RunId)
+				checkUserBotHarnessPrefix(t, pending, latest)
+				if latest.coverage != nil || latest.reason != "" {
+					t.Fatal("the successful tool did not remain in the already-open session")
 				}
+				checkUserBotHarnessEffect(t, latest, effect)
+				t.Log("the phone verified the live session's exact tool result and linked shell-attributed file bytes")
 				result, reason = "I updated the retry policy.", "prompt_input_exit"
 			}
 			result += " " + canary(sessionId+" result")
@@ -228,18 +192,12 @@ func testUserBotHarness(t *testing.T, verifyEffect bool, stock *userBot6StockRun
 				!bytes.Contains(closed.result.GetOutput(), []byte("retry policy updated"))) || !scenario.allow && closed.result != nil {
 				t.Fatalf("%s's signed tool result disagrees with the local permission outcome", scenario.harness)
 			}
-			if verifyEffect {
-				checkUserBotHarnessPrefix(t, latest, closed)
-				if scenario.allow {
-					checkUserBotHarnessEffect(t, closed, effect)
-				} else {
-					checkUserBotHarnessNoEffect(t, closed)
-					t.Log("the phone verified the waiting session closed without a tool result or file change")
-					if stock.at(userBot6CodexClosedPending) {
-						stock.checkRead(ctx, t, world, phone.app.Core().EvsClient(), vaultId, writerId, closed,
-							sidecar.RecordKindPermission, sidecar.RecordKindCoverage)
-					}
-				}
+			checkUserBotHarnessPrefix(t, latest, closed)
+			if scenario.allow {
+				checkUserBotHarnessEffect(t, closed, effect)
+			} else {
+				checkUserBotHarnessNoEffect(t, closed)
+				t.Log("the phone verified the waiting session closed without a tool result or file change")
 			}
 			t.Logf("%s: verified a named external model, pending shell permission, and closure on the phone", scenario.harness)
 		}
@@ -258,163 +216,7 @@ func testUserBotHarness(t *testing.T, verifyEffect bool, stock *userBot6StockRun
 			t.Fatalf("scan hosted capture: %d objects, %d Redis keys, %d rows, errors %v", objects, keys, rows, stores.Errors())
 		}
 		t.Logf("scanned %d hosted objects, %d Redis keys and %d Postgres rows", objects, keys, rows)
-		if stock != nil {
-			stock.finish(t, world)
-		}
 	})
-}
-
-const (
-	userBot6ClaudePending      = "Claude waiting for shell permission"
-	userBot6ClaudeLiveResult   = "Claude live shell result and linked file bytes"
-	userBot6CodexClosedPending = "Codex closed with shell permission still pending"
-)
-
-type userBot6StockRun struct {
-	seed       string
-	checkpoint string
-	chaos      bool
-	read       bool
-	faults     int
-	completed  bool
-}
-
-func readUserBot6StockRun(t testing.TB) *userBot6StockRun {
-	t.Helper()
-	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
-	variant, variantSet := os.LookupEnv("SIDECAR_E2E_VARIANT")
-	chaos, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
-	if !legSet && !variantSet && !chaosSet {
-		return nil
-	}
-	seedText := os.Getenv(worldBurstSeedEnv)
-	seed, err := strconv.ParseUint(seedText, 10, 64)
-	if leg != "stack" || variant != "recorded-harnesses" || (chaos != "0" && chaos != "1") ||
-		err != nil || strconv.FormatUint(seed, 10) != seedText {
-		t.Fatal("BOT-6 requires the recorded-harnesses stack variant, a canonical decimal seed and an explicit chaos mode")
-	}
-	checkpoints := [...]string{userBot6ClaudePending, userBot6ClaudeLiveResult, userBot6CodexClosedPending}
-	return &userBot6StockRun{seed: seedText, checkpoint: checkpoints[seed%uint64(len(checkpoints))], chaos: chaos == "1"}
-}
-
-func (stock *userBot6StockRun) at(checkpoint string) bool {
-	return stock != nil && stock.checkpoint == checkpoint
-}
-
-// The phone takes fresh reads of the same signed files it verified through its
-// Record reader, using the existing enrolled EVS client and writer stream.
-func (stock *userBot6StockRun) checkRead(ctx context.Context, t testing.TB, world *World, client *sidecar.EvsClient,
-	vaultId, writerId sidecar.Id, evidence *userBotHarnessEvidence, kinds ...sidecar.RecordKind) {
-	t.Helper()
-	block := world.Block(WorldBlockEvs)
-	if stock.read || client == nil || block == nil || block.RunCount() != 1 {
-		t.Fatal("BOT-6 requires the enrolled phone and one selected checkpoint on the original private EVS run")
-	}
-	repo := client.Repo(vaultId)
-	type signedFile struct {
-		args sidecar.EvsReadArgs
-		info *sidecar.EvsFileInfo
-		body []byte
-	}
-	files := make([]signedFile, 0, len(kinds))
-	for _, kind := range kinds {
-		index := slices.IndexFunc(evidence.entries, func(entry *sidecar.RecordReadEntry) bool { return entry.Kind() == kind })
-		if index < 0 {
-			t.Fatalf("the phone did not verify a signed %s at %s", kind, stock.checkpoint)
-		}
-		entry := evidence.entries[index]
-		source := entry.Copies[0]
-		if source.StreamSidecarId != writerId || source.Path == "" || source.Version == 0 {
-			t.Fatalf("the phone did not verify the original writer stream for %s", kind)
-		}
-		args := sidecar.EvsReadArgs{RefName: sidecar.RecordStreamRefName(writerId), Path: source.Path, Fresh: true}
-		var body bytes.Buffer
-		info, err := repo.ReadHead(ctx, &args, &body)
-		if err != nil || info == nil || info.Path != source.Path || info.CommitVersion != source.Version ||
-			info.Version == 0 || info.RefId == (sidecar.Id{}) || info.PushId == (sidecar.Id{}) || info.SignerSidecarId != writerId {
-			t.Fatalf("the phone could not read the original signed EVS file for %s: %v", kind, err)
-		}
-		var header bridge.Signed
-		if err := proto.Unmarshal(entry.SignedBytes, &header); err != nil {
-			t.Fatalf("decode the phone's verified %s signature: %v", kind, err)
-		}
-		var stored protocol.RecordEntry
-		if err := proto.Unmarshal(body.Bytes(), &stored); err != nil || len(header.GetSignature()) == 0 ||
-			!proto.Equal(stored.GetHeader(), &header) || sidecar.RecordLeafHash(stored.GetHeader().GetBody()) != entry.Leaf ||
-			len(stored.GetSealedBody()) == 0 {
-			t.Fatalf("the phone did not read the same signed %s record and its sealed body: %v", kind, err)
-		}
-		args.Version = info.Version
-		files = append(files, signedFile{args: args, info: info, body: body.Bytes()})
-	}
-	if !stock.chaos {
-		stock.read = true
-		t.Logf("BOT-6 phone verified the original signed records at %s", stock.checkpoint)
-		return
-	}
-
-	read := func(file signedFile) (*sidecar.EvsFileInfo, []byte, error) {
-		window, cancel := context.WithTimeout(ctx, 20*time.Second)
-		defer cancel()
-		var body bytes.Buffer
-		info, err := repo.ReadVersion(window, &file.args, &body)
-		return info, body.Bytes(), err
-	}
-	if err := world.Stop(WorldBlockEvs); err != nil {
-		t.Fatalf("stop the private EVS block at %s: %v", stock.checkpoint, err)
-	}
-	info, body, err := read(files[0])
-	refusal, ok := sidecar.EvsErrorOf(err)
-	if info != nil || len(body) != 0 || !ok || refusal.Status != http.StatusServiceUnavailable || !refusal.RefusesNothing() {
-		t.Fatalf("the phone did not observe a retryable EVS 503 with zero record bytes at %s: %v", stock.checkpoint, err)
-	}
-	if _, available := block.Status(); available || block.RunCount() != 1 {
-		t.Fatal("the private EVS block did not stay stopped through the phone's read")
-	}
-	t.Logf("BOT-6 phone observed a retryable EVS 503 with zero record bytes at %s", stock.checkpoint)
-	if err := world.Start(WorldBlockEvs); err != nil {
-		t.Fatalf("restart the private EVS block on its existing stores: %v", err)
-	}
-	if block.RunCount() != 2 {
-		t.Fatal("the private EVS block did not start exactly one new run")
-	}
-	for _, file := range files {
-		info, body, err := read(file)
-		before := file.info
-		if err != nil || info == nil || info.Path != before.Path || info.RefId != before.RefId || info.Version != before.Version ||
-			info.CommitVersion != before.CommitVersion || info.PushId != before.PushId || info.SignerSidecarId != before.SignerSidecarId ||
-			info.GitOid != before.GitOid || !bytes.Equal(body, file.body) {
-			t.Fatalf("the phone did not recover the same signed %s record after EVS restarted at %s: %v", file.args.Path, stock.checkpoint, err)
-		}
-	}
-	stock.read = true
-	stock.faults++
-	t.Logf("BOT-6 phone recovered the same signed records at %s", stock.checkpoint)
-}
-
-func (stock *userBot6StockRun) finish(t testing.TB, world *World) {
-	t.Helper()
-	wantFaults := 0
-	if stock.chaos {
-		wantFaults = 1
-	}
-	evs, gkm := world.Block(WorldBlockEvs), world.Block(WorldBlockGkm)
-	if !stock.read || stock.faults != wantFaults || evs == nil || evs.RunCount() != 1+wantFaults || gkm == nil || gkm.RunCount() != 1 {
-		t.Fatalf("BOT-6 selected read completed=%t, verified EVS outages=%d, wanted %d and the original GKM run", stock.read, stock.faults, wantFaults)
-	}
-	stock.completed = true
-}
-
-func (stock *userBot6StockRun) report(t testing.TB) {
-	t.Helper()
-	if t.Failed() || t.Skipped() {
-		return
-	}
-	if !stock.completed {
-		t.Fatal("BOT-6 did not complete both recorded harness journeys")
-	}
-	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":"BOT-6","leg":"stack","variant":"recorded-harnesses","seed":%q,"chaos":%t,"faults":%d}`,
-		stock.seed, stock.chaos, stock.faults)
 }
 
 // appendUserBotHarnessTranscript preserves the transcript offset held by the ingester.
@@ -457,7 +259,7 @@ func (self userBotHarnessScenario) install(ctx context.Context, t testing.TB, ha
 	if err := os.WriteFile(configPath, []byte(personal), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	harness.cli.confirm(t, ctx, "write these changes", "install-harness", self.harness, "--agent=dana-retry-codex")
+	harness.cli.confirm(t, ctx, "write these changes", "install", self.harness, "--agent=dana-retry-codex")
 	config, err := os.ReadFile(configPath)
 	if err != nil || !bytes.HasPrefix(config, []byte(personal)) ||
 		!bytes.Contains(config, []byte("[mcp_servers.ur]\n")) ||

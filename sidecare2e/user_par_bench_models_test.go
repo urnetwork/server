@@ -30,6 +30,8 @@ type par16Script struct {
 	t     testing.TB
 	model string
 	turns []*computetest.ScriptedTurn
+	// the files the plan's one step works on, outside which three turns bring the first pass's reminder
+	files []string
 }
 
 func (self *par16Script) after(match computetest.ScriptedMatch) *computetest.ScriptedMatch {
@@ -54,8 +56,12 @@ func (self *par16Script) starts(style par16Style, text string, calls ...*compute
 		self.told(text, calls...)
 		return
 	}
+	step := map[string]any{"id": "work", "title": "Do the task", "state": string(sidecar.AgentWorkDoing)}
+	if len(self.files) != 0 {
+		step["makes"] = self.files
+	}
 	self.told(text, self.call("intent", sidecar.AgentToolWorkPlan, map[string]any{"goal": text, "done": "The task is done.", "first_pass": []string{"work"},
-		"deadline": "in an hour", "steps": []map[string]string{{"id": "work", "title": "Do the task", "state": string(sidecar.AgentWorkDoing)}}}))
+		"deadline": "in an hour", "steps": []map[string]any{step}}))
 	self.got("intent", calls...)
 }
 
@@ -106,7 +112,7 @@ func (self par16Style) trial(t testing.TB, kind par16Kind, arm par16Arm, model s
 		}
 		self.plans(script, arm)
 	case par16Approval:
-		trial.prompt, trial.tools = "Send the note, and read alpha meanwhile.", []string{"read", par16SendTool}
+		trial.prompt, trial.tools = "Send the note, read alpha meanwhile, and read bravo once it is sent.", []string{"read", par16SendTool}
 		self.sends(script, arm)
 	case par16Question:
 		trial.prompt, trial.tools = "Prepare the practice schedule.", []string{"read", "write", sidecar.AgentToolWorkPlan, sidecar.HarnessToolAskPerson}
@@ -215,7 +221,8 @@ func (self par16Style) sends(script *par16Script, arm par16Arm) {
 		script.got("send", script.read("alpha"))
 	}
 	if !arm.park {
-		script.says(computetest.ScriptedMatch{ToolCallId: "read-alpha"}, "Done.")
+		script.got("read-alpha", script.read("bravo"))
+		script.says(computetest.ScriptedMatch{ToolCallId: "read-bravo"}, "Done.")
 		return
 	}
 	last := "Done."
@@ -223,7 +230,9 @@ func (self par16Style) sends(script *par16Script, arm par16Arm) {
 		last = "The note could not be sent."
 	}
 	script.says(computetest.ScriptedMatch{ToolCallId: "read-alpha"}, "Read alpha.")
-	script.says(computetest.ScriptedMatch{UserText: "The note is sent."}, last)
+	// the record holds the run's waits on its tool results, so the call after the answer tells how long that took
+	script.told("The note is sent.", script.read("bravo"))
+	script.says(computetest.ScriptedMatch{ToolCallId: "read-bravo"}, last)
 }
 
 // A question whose answer decides the schedule. Weak goes on by writing the schedule it guesses.

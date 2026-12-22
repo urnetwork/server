@@ -280,6 +280,8 @@ func (self *cache21DeskSeller) checkCharges(ctx context.Context, caller *directC
 		}
 		total += call.ChargeMicro * 1000
 	}
+	// a settled call keeps its hold until the ledger books its charge
+	self.book(ctx, caller.device.Sidecar().Identity().NetworkId, len(calls))
 	balance, err := self.client(caller.device).Balance(ctx)
 	if err != nil {
 		self.t.Fatal(err)
@@ -313,7 +315,11 @@ func (self *cache21DeskTurn) misses(agent sidecar.HarnessAgent) []string {
 	labels := []string{}
 	for _, event := range self.of(agent, sidecar.HarnessEventUsage) {
 		if miss := event.CacheMiss(); miss != nil {
-			labels = append(labels, miss.Text())
+			label := miss.Text()
+			if miss.Part != "" {
+				label += " in " + string(miss.Part)
+			}
+			labels = append(labels, label)
 		}
 	}
 	return labels

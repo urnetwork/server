@@ -5,6 +5,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -19,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -62,15 +64,22 @@ func openParRepo(ctx context.Context, t testing.TB, stack *parStack, name string
 	return repo
 }
 
-// The names of the branches the hosted repo holds, read by stock git.
-func (self *parRepo) branches() []string {
-	names := []string{}
-	for _, line := range strings.Split(self.git.run("ls-remote", "--heads", self.remote), "\n") {
-		if _, name, found := strings.Cut(line, "refs/heads/"); found {
-			names = append(names, name)
-		}
+// Whether the hosted repo holds branch now, by EVS's own list. Dana's git reads her laptop's mirror, which learns of a
+// branch the Harness pushed from EVS's notice, a moment later.
+func (self *parRepo) holds(ctx context.Context, t testing.TB, branch string) bool {
+	t.Helper()
+	repo := self.git.evs.Repo(self.id)
+	refId, err := repo.RefIdOf(ctx, []byte(branch))
+	if err != nil {
+		t.Fatalf("name the branch %s to EVS: %v", branch, err)
 	}
-	return names
+	listing, err := repo.ListRefs(ctx, nil)
+	if err != nil {
+		t.Fatalf("list the hosted repo's branches: %v", err)
+	}
+	return slices.ContainsFunc(listing.Refs, func(ref *protocol.EvsHeadSummary) bool {
+		return bytes.Equal(ref.GetRefId(), refId.Bytes()) && 0 < ref.GetVersion()
+	})
 }
 
 // One child of a lead that has the repo cloned.
@@ -136,12 +145,17 @@ func startParWriterRun(ctx context.Context, t testing.TB, stack *parStack, repo 
 			parGit(t, "commit-notes", "commit", "-m", "Keep the notes of "+name),
 			parWrite(t, "write-plan", plan, "Plan of "+name+".\n"), parGit(t, "stage-plan", "add", "-A"),
 			parGit(t, "commit-plan", "commit", "-m", "Keep the plan of "+name)),
-		parCalls(launches...), parSays("The writers are at work."))
+		parCalls(launches...), parSays("The writers are at work."),
+		// its two commits wait for the merge, which the check at its turn's end asks it to file (THR-13)
+		parCalls(parCall(t, "file-main", sidecar.HarnessToolThreadFile, map[string]any{"threads": []any{map[string]any{"kind": "work",
+			"title": "main waits for the writers", "why": "The writers' branches are merged first.", "next": "push main",
+			"where": map[string]any{"repository": parCloneName, "branch": "main"}}}})),
+		parSays("The writers go on."))
 	run.lead = stack.newAgent(t, name)
 	if err := stack.view.Prompt(run.lead.Id().String(), "Change the app. "+run.ask); err != nil {
 		t.Fatal(err)
 	}
-	stack.events.await(ctx, t, name+"'s launches", run.lead.Id(), 1, parSaid("The writers are at work."))
+	stack.events.await(ctx, t, name+"'s launches", run.lead.Id(), 1, parSaid("The writers go on."))
 	for _, child := range children {
 		awaitParStall(ctx, t, child.started, child.name+"'s first request")
 		child.agent = stack.child(t, child.name)
@@ -298,11 +312,11 @@ func (self *parWriterRun) write(ctx context.Context, t testing.TB) {
 }
 
 // No branch of a child's is on the remote before it ends.
-func (self *parWriterRun) checkUnpushed(t testing.TB) {
+func (self *parWriterRun) checkUnpushed(ctx context.Context, t testing.TB) {
 	t.Helper()
-	for _, name := range self.repo.branches() {
-		if slices.ContainsFunc(self.children, func(child *parWriter) bool { return child.branch == name }) {
-			t.Fatalf("the branch %s reached the remote before its child ended", name)
+	for _, child := range self.children {
+		if self.repo.holds(ctx, t, child.branch) {
+			t.Fatalf("the branch %s reached the remote before its child ended", child.branch)
 		}
 	}
 }
@@ -321,7 +335,7 @@ func (self *parWriterRun) finish(ctx context.Context, t testing.TB, child *parWr
 	}
 	branches := answers[index].Branches
 	if len(child.files) == 0 {
-		if len(branches) != 0 || slices.Contains(self.repo.branches(), child.branch) {
+		if len(branches) != 0 || self.repo.holds(ctx, t, child.branch) {
 			t.Fatalf("%s, which cannot write, pushed a branch: %+v", child.name, branches)
 		}
 		return
@@ -329,9 +343,15 @@ func (self *parWriterRun) finish(ctx context.Context, t testing.TB, child *parWr
 	if len(branches) != 1 || branches[0].Directory != parCloneName || branches[0].Branch != child.branch || branches[0].Status != "pushed" {
 		t.Fatalf("%s's answer does not name its pushed branch %s: %+v", child.name, child.branch, branches)
 	}
+	if !self.repo.holds(ctx, t, child.branch) {
+		t.Fatalf("%s says it pushed %s, which EVS does not hold", child.name, child.branch)
+	}
 	git := self.repo.git
-	git.git("fetch", "--quiet", "origin")
 	tip := "origin/" + child.branch
+	awaitPassiveVaultT3(t, ctx, child.branch+" in Dana's own clone", func(context.Context) (bool, error) {
+		git.git("fetch", "--quiet", "origin")
+		return git.command("-C", git.cloneDir, "rev-parse", "--quiet", "--verify", tip).Run() == nil, nil
+	})
 	if count := git.git("rev-list", "--count", "origin/main.."+tip); count != "3" {
 		t.Fatalf("%s's branch holds %s commits past the remote's main, want the lead's two and its one", child.name, count)
 	}
@@ -512,7 +532,7 @@ func parWritersMerge(ctx context.Context, t testing.TB, stack *parStack, repo *p
 	defer run.release()
 	// both writers write while neither has ended, so neither waits on the other's calls
 	schedule.checkpoint(ctx, t, stack, func() { run.write(ctx, t) })
-	run.checkUnpushed(t)
+	run.checkUnpushed(ctx, t)
 	if text := parPersonText(parLastRequest(t, docs.model)); !strings.Contains(text, `"siblings":["api"]`) {
 		t.Fatal("docs was not told of api at its launch")
 	}
@@ -731,8 +751,9 @@ func parWritersShare(ctx context.Context, t testing.TB, stack *parStack, repo *p
 		parCalls(parCall(t, "launch", sidecar.HarnessToolAgentLaunch, map[string]any{"name": "pair", "model": parModelName, "instructions": task,
 			"workspace": "shared", "paths": []string{"docs"}, "tools": []string{"read", "write", sidecar.AgentToolWorkPlan}})),
 		fetches, parSays("The tree is current."))
-	// the child's answer may share the lead's last request or wake it for one more
-	stack.engine.spare(t, ask, 1)
+	// the child's answer may share the lead's last request or wake it for one more, and either of its turns may end
+	// with the child's page not committed, which the end check asks about once
+	stack.engine.spare(t, ask, 3)
 	agent := stack.newAgent(t, "sharing")
 	if err := stack.view.Prompt(agent.Id().String(), "Work on the docs together. "+ask); err != nil {
 		t.Fatal(err)
