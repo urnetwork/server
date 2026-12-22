@@ -47,10 +47,11 @@ func userTierPlanRouteSettings(name string, prefix netip.Prefix, seed uint64) *I
 }
 
 // Sam's Community network with a home LAN at prefix, on a world of its own: each network it makes starts on Community.
-func newUserTierPlanRoute(t testing.TB, name string, prefix netip.Prefix) *userTierPlanRoute {
+func newUserTierPlanRoute(t testing.TB, closing *caseClose, name string, prefix netip.Prefix) *userTierPlanRoute {
 	t.Helper()
 	settings := userTierPlanRouteSettings(name, prefix, 22)
 	settings.World = DefaultWorldSettings()
+	closing.join(settings.World)
 	settings.World.NetworkCount = 0
 	settings.World.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 	settings.World.T3 = sidecart3.DefaultT3WorldSettings()
@@ -58,7 +59,9 @@ func newUserTierPlanRoute(t testing.TB, name string, prefix netip.Prefix) *userT
 	settings.World.T3.FollowerBridgeBodyJudge = true
 	settings.World.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 	world := NewItBridgeWorld(t, settings)
-	t.Cleanup(worldRunConfigLogEffects(world.world.T3().Context()))
+	// before the environment's stores go, which the world still reads as it closes
+	userVariantCleanup(t, world.world.Close)
+	userVariantCleanup(t, worldRunConfigLogEffects(world.world.T3().Context()))
 	return readUserTierPlanRoute(t, world)
 }
 
@@ -73,7 +76,8 @@ func (self *userTierPlanRoute) newPro(t testing.TB, name string, prefix netip.Pr
 func readUserTierPlanRoute(t testing.TB, world *ItBridgeWorld) *userTierPlanRoute {
 	t.Helper()
 	home := world.subnets[0]
-	t.Cleanup(home.device.filer.Register())
+	userVariantCleanup(t, world.Close)
+	userVariantCleanup(t, home.device.filer.Register())
 	return &userTierPlanRoute{
 		world: world, home: home, laptop: world.clients[0], tablet: world.clients[1],
 		lan: netip.AddrPortFrom(home.prefix.Addr().Next(), world.settings.SubnetServicePort),
@@ -155,14 +159,15 @@ func (self *userTierPlanRoute) outage(t testing.TB, ctx context.Context, run *us
 	run.faults++
 }
 
-func runUserTier22Routes(t testing.TB, run *userTierStorageQualification) {
+func runUserTier22Routes(t testing.TB, closing *caseClose, run *userTierStorageQualification) {
 	t.Helper()
-	community := newUserTierPlanRoute(t, "sam-home", netip.MustParsePrefix("192.0.2.0/24"))
+	community := newUserTierPlanRoute(t, closing, "sam-home", netip.MustParsePrefix("192.0.2.0/24"))
 	pro := community.newPro(t, "sam-pro", netip.MustParsePrefix("198.51.100.0/24"))
 	ctx, cancel := community.world.world.StepContext(t.Context(), community.world.world.HostsSettings().CaseTimeout)
 	defer cancel()
 	community.checkTier(t, ctx, model.NetworkTierFree)
 	pro.checkTier(t, ctx, model.NetworkTierPro)
+	closing.tierNote(ctx, t, community.world.network)
 
 	for _, network := range []*userTierPlanRoute{community, pro} {
 		network.expose(t, ctx)
@@ -171,13 +176,23 @@ func runUserTier22Routes(t testing.TB, run *userTierStorageQualification) {
 	}
 
 	// Sam's Pro ends, and the pass past its fourteen days of grace finds nothing about routing to hold back
+	gate, closeGate, err := pro.world.world.T3().AddGate("tier22-routes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeGate()
+	if err := gate.AwaitVersion(ctx, sidecar.Id(pro.world.network.NetworkId), pro.world.tip()); err != nil {
+		t.Fatal(err)
+	}
+	defer installUserHome8PublishedNames(gate, pro.world.network.NetworkId, pro.world.tip())()
 	now := server.NowUtc()
 	if err := worldEndQuotaProBalance(ctx, pro.world.network.NetworkId, now.Add(-20*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := model.ApplyNetworkDowngrades(ctx, now, nil); err != nil {
-		t.Fatalf("apply Sam's step down to Community: %v", err)
+	if result, err := model.ApplyNetworkDowngrades(ctx, now, nil); err != nil || result != (model.ApplyNetworkDowngradesResult{LookedCount: 1}) {
+		t.Fatalf("apply Sam's step down to Community: %+v, %v", result, err)
 	}
 	pro.checkTier(t, ctx, model.NetworkTierFree)
 	pro.check(t, ctx)
+	closing.finish(ctx, t)
 }

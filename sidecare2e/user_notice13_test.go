@@ -9,6 +9,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -409,6 +410,22 @@ func TestE2eUserNotice13(t *testing.T) {
 		if _, err := folder.Write(ctx, &sidecar.EvsWriteArgs{Path: notice13NotePath, Content: strings.NewReader(notice13NoteText), Size: int64(len(notice13NoteText))}); err != nil {
 			t.Fatalf("save the folder's file: %v", err)
 		}
+		// She opens the file on both, which is how a device learns what a folder holds.
+		deskEvs, err := desk.EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var opened bytes.Buffer
+		if _, err := deskEvs.Repo(folder.RepoId()).ReadHead(ctx, &sidecar.EvsReadArgs{Path: notice13NotePath, Fresh: true}, &opened); err != nil || opened.String() != notice13NoteText {
+			t.Fatalf("the desk opens the folder's file as %q: %v", opened.String(), err)
+		}
+		sdkFolderId, err := sdk.IdFromBytes(folder.RepoId().Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if file := userFindRead(ctx, t, app.GetEvs(), sdkFolderId, notice13NotePath, 0); string(file.Data) != notice13NoteText {
+			t.Fatalf("the phone opens the folder's file as %q", file.Data)
+		}
 
 		// The code comes far below the words a hit shows, and the link's secret is what the index leaves out, so neither
 		// message gives itself away.
@@ -519,9 +536,9 @@ func TestE2eUserNotice13(t *testing.T) {
 				repo: folder, path: notice13NotePath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(notice13NoteText)}},
 			}},
 			statements: []string{
-				"sidecar_admit by laptop", "repo_create(directory) by laptop", "repo_create(mailcfg) by laptop", "repo_create(vault) by laptop",
-				"repo_create(mailbox) by laptop", "sidecar_admit by laptop", "repo_create by laptop", "repo_grant by laptop", "repo_grant by laptop",
-				"indexer_set by laptop",
+				"sidecar_admit by laptop", "repo_create(directory) by laptop", "repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop",
+				"sidecar_admit by laptop", "repo_create by laptop", "repo_grant by laptop", "repo_grant by laptop", "indexer_set by laptop",
+				"repo_create(vault) by phone",
 			},
 		})
 		closing.finish(ctx, t)

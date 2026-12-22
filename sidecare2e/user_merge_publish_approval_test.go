@@ -310,6 +310,10 @@ func merge8Config(ctx context.Context, t testing.TB, device *sidecart3.T3Device)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if state.Base() == nil {
+		// nobody saved the network's config yet
+		return rows, &sidecar.ConfigHead{}
+	}
 	head, err := follower.Heads().ReadConfigHead(ctx, state.Base().GetConfigVersion(), state.Base().GetConfigHeadSha256())
 	if err != nil {
 		t.Fatal(err)

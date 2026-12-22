@@ -435,6 +435,22 @@ var logClasses = []logClass{
 		action:    "Privately inspect one original loader reason, the configured webhook and its actual mounted generation before choosing a repair. Restore a proved missing or incompatible verification input only through the existing provider/Vault owner; verify provider agreement and the intended route outcome. Reconcile expired or unhandled events through the existing financial owner. Never disable verification or fabricate a secret to clear this page.",
 		verify:    "Require fresh complete log coverage with no matching refusals for two log-errors cadences after ingestion delay, independently successful verification and intended webhook handling, and the actual provider backlog/reconciliation outcome. Quiet logs, credential shape alone or an unrelated 2xx do not certify payment recovery.",
 	},
+	// The mail records job's other page, which names no network: a record in a
+	// URnetwork zone whose signatures do not validate (§15.9.1).
+	{name: "mail-dns-hosted-bogus", services: []string{"taskworker"},
+		re: regexp.MustCompile(
+			`^(?:E[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6} +[0-9]+ mail_dns_job_model\.go:[1-9][0-9]*\] ` +
+				`|(?:\[[A-Za-z0-9._-]+\])?\[taskworker\](?:\[g[0-9]+\])?(?:\[cid:[0-9a-f]{12}\])?\[E\]` +
+				logTimestampRe.String() + `\[mail_dns_job_model\.go:[1-9][0-9]*\])\[maildns\] hosted_dnssec$`),
+		sample:        func(string) string { return "[maildns] hosted_dnssec" },
+		frame:         func(string) string { return "" },
+		rateThreshold: 1, tier: tierPage, playbook: "SIGNALS.md §34.1",
+		meaning:   "A mail record in a network's own zone did not validate. Resolvers that check DNSSEC refuse it, so mail to that network stops.",
+		mechanism: "A name server's answer or both validating resolvers found a broken chain of signatures.",
+		context:   "One line is logged for each record of each check. The count measures lines, not networks.",
+		action:    "Follow the DNS edges' runbook: compare the signatures, the keys and the DS at each name server, then have the edge that signs wrongly reload.",
+		verify:    "Require the next check of the records to read ok at every name server and both resolvers.",
+	},
 	{name: "store-notification-refused", re: storeNotificationRefusedRe,
 		sample:        storeNotificationRefusedSample,
 		groupBy:       storeNotificationLogGroup(storeNotificationRefusedRe),

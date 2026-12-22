@@ -500,20 +500,30 @@ func userHstr8Shell(t *testing.T) *dueHostShell {
 	return shell
 }
 
-// Fails unless the harnesses the laptop reaches hold host's, live.
-func userHstr8Rows(t testing.TB, desk *dueHostDesk, host *dueHostDevice) {
+// Waits until the harnesses Dana's app can reach hold host's, live. An app lists them once her daemon told it the device is
+// online.
+func userHstr8Rows(ctx context.Context, t testing.TB, desk *dueHostDesk, laptop, host *dueHostDevice) {
 	t.Helper()
-	text, err := desk.app.RemoteHarnesses().List()
-	if err != nil {
-		t.Fatalf("list the harnesses Dana's laptop can reach: %v", err)
-	}
-	var list sidecar.RemoteHarnessList
-	if err := json.Unmarshal([]byte(text), &list); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.ContainsFunc(list.Harnesses, func(entry *sidecar.RemoteHarnessListEntry) bool {
-		return entry.Id == "device:"+host.id().String() && entry.Live
-	}) {
-		t.Fatalf("the laptop lists the harnesses %s, without build1", text)
-	}
+	shown := ""
+	defer func() {
+		if t.Failed() {
+			own, err := laptop.device.Sidecar().RemoteHarnessList(ctx)
+			t.Logf("Dana's app last answered %s; the laptop's own list is %+v, %v", shown, own, err)
+		}
+	}()
+	awaitPassiveVaultT3(t, ctx, "build1 in the harnesses Dana's app lists", func(context.Context) (bool, error) {
+		text, err := desk.app.RemoteHarnesses().List()
+		if err != nil {
+			shown = err.Error()
+			return false, nil
+		}
+		shown = text
+		var list sidecar.RemoteHarnessList
+		if err := json.Unmarshal([]byte(text), &list); err != nil {
+			return false, err
+		}
+		return slices.ContainsFunc(list.Harnesses, func(entry *sidecar.RemoteHarnessListEntry) bool {
+			return entry.Id == "device:"+host.id().String() && entry.Live
+		}), nil
+	})
 }

@@ -27,8 +27,13 @@ import (
 )
 
 // Sam closes the hosted account after making a signed export. The export and
-// the retained Team history still verify through separate readers.
+// the retained Team history still verify through separate readers. On Community
+// his store is on his NAS (runUserLife4Store).
 func TestE2eUserLife4(t *testing.T) {
+	if os.Getenv("SIDECAR_E2E_VARIANT") == userVariantStore {
+		runUserLife4Store(t, newUserVariantRun(t, "LIFE-4", userVariantStore))
+		return
+	}
 	qualification := readUserLife4Qualification(t)
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })

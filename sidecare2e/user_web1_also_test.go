@@ -180,6 +180,23 @@ func TestE2eUserWeb1SecondListener(t *testing.T) {
 // Closes the laptop's lid: its daemon stands still, with every connection it has, until the answered function opens it.
 func (self *userVariantNative) sleep(t testing.TB) (wake func()) {
 	t.Helper()
+	pid := self.daemonPid(t)
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	wake = sync.OnceFunc(func() {
+		if err := syscall.Kill(pid, syscall.SIGCONT); err != nil {
+			t.Errorf("wake the %s: %v", self.Name, err)
+		}
+	})
+	// a daemon left asleep would never hear that the case is over
+	userVariantCleanup(t, wake)
+	return wake
+}
+
+// The process of the one daemon the device runs.
+func (self *userVariantNative) daemonPid(t testing.TB) int {
+	t.Helper()
 	entries, err := filepath.Glob("/proc/[0-9]*/exe")
 	if err != nil {
 		t.Fatal(err)
@@ -207,24 +224,14 @@ func (self *userVariantNative) sleep(t testing.TB) (wake func()) {
 	if len(daemons) != 1 {
 		t.Fatalf("the %s runs %d daemons", self.Name, len(daemons))
 	}
-	if err := syscall.Kill(daemons[0], syscall.SIGSTOP); err != nil {
-		t.Fatal(err)
-	}
-	wake = sync.OnceFunc(func() {
-		if err := syscall.Kill(daemons[0], syscall.SIGCONT); err != nil {
-			t.Errorf("wake the %s: %v", self.Name, err)
-		}
-	})
-	// a daemon left asleep would never hear that the case is over
-	userVariantCleanup(t, wake)
-	return wake
+	return daemons[0]
 }
 
 // The certificate authority asks for the device's certificate to be renewed now, and the certs worker renews it.
 // Answers the new one.
 func (self *userWeb1World) renew(ctx context.Context, t testing.TB, native *userVariantNative) *x509.Certificate {
 	t.Helper()
-	current, err := self.certificate(ctx, native)
+	current, err := self.certificate(ctx, native.Name, native.Binding.SidecarId)
 	if err != nil || current.State != sidecar.TlsCertStateIssued {
 		t.Fatalf("the %s has no certificate to renew: %+v (%v)", native.Name, current, err)
 	}
@@ -245,7 +252,7 @@ func (self *userWeb1World) renew(ctx context.Context, t testing.TB, native *user
 		}
 		if err := s5Wait(ctx, func() error {
 			var err error
-			if renewal, err = self.certificate(ctx, native); err != nil {
+			if renewal, err = self.certificate(ctx, native.Name, native.Binding.SidecarId); err != nil {
 				return err
 			}
 			if !pass.ended() {

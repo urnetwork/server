@@ -3,6 +3,8 @@ package monitor
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -43,6 +45,8 @@ type mailDnsMonitor struct {
 	checking  bool
 	records   map[mailDnsRecord]mailDnsWindow
 	findings  []finding
+	// By root, what the last check found for B21, until api took it (sendReports).
+	reports map[string]bool
 }
 
 // Names identify checks only in memory. Never put them or the raw answers in a page.
@@ -57,6 +61,14 @@ type mailDnsWindow struct {
 	first   *time.Time
 	failing bool
 	alarm   bool
+	// The chain is broken, an outage the rota is paged for at once and no person is shown (§15.9.1).
+	bogus bool
+}
+
+// Whether a person whose mail rests on the record is told of its fault. A reverse name's is the rota's alone, since
+// the mail it slows still goes.
+func (self mailDnsWindow) shown(key mailDnsRecord) bool {
+	return self.alarm && !self.bogus && key.rrtype != "PTR"
 }
 
 // Use the replaced answer and the negative-cache TTL. A continuing
@@ -85,8 +97,9 @@ func (self mailDnsWindow) observe(now time.Time, kind string, evidence model.Mai
 	}
 	if bogus {
 		// A confirmed broken chain in our zone is an immediate outage (§15.9.1).
-		return mailDnsWindow{failing: true, alarm: true}
+		return mailDnsWindow{failing: true, alarm: true, bogus: true}
 	}
+	self.bogus = false
 	if !self.failing {
 		self.failing = true
 		self.until = now.Add(max(self.ttl, ttl))
@@ -150,10 +163,42 @@ func (self *mailDnsMonitor) checkWith(ctx context.Context, settings *dnsservice.
 	if ctx.Err() == nil {
 		self.next = now.Add(limits.MonitorInterval)
 		self.records = records
+		self.reports = map[string]bool{}
+		for _, root := range settings.Roots {
+			self.reports[root] = false
+		}
+		for key, window := range records {
+			self.reports[key.root] = self.reports[key.root] || window.shown(key)
+		}
 		// Page once per shared outage. Keep independent per-record windows.
 		self.findings = slices.Clone(findings[:min(1, len(findings))])
 	}
 	return slices.Clone(self.findings)
+}
+
+// Hands each root's word from the last check to report, once: one that api did not take is sent again at the next run,
+// a minute on, unless a newer check replaced it.
+func (self *mailDnsMonitor) sendReports(ctx context.Context, report func(ctx context.Context, root string, fault bool) error) error {
+	reports := func() map[string]bool {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return maps.Clone(self.reports)
+	}()
+	var errs []error
+	for _, root := range slices.Sorted(maps.Keys(reports)) {
+		if err := report(ctx, root, reports[root]); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			if fault, ok := self.reports[root]; ok && fault == reports[root] {
+				delete(self.reports, root)
+			}
+		}()
+	}
+	return errors.Join(errs...)
 }
 
 // The page describes the operator action without identifying a sender or a site.

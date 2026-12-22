@@ -40,6 +40,7 @@ var alertClassKinds = map[string]alertClassKind{
 	"dns-ns-down":          pageAlertClass,
 	// §15.9.1's shared mail names and fleet repair breaker page from M9.
 	"mail-dns-platform":       pageAlertClass,
+	"mail-dns-hosted-bogus":   pageAlertClass,
 	"mail-dns-authentication": incidentAlertClass,
 	"mail-dns-repair-breaker": pageAlertClass,
 	"mail-dns-repair-failing": incidentAlertClass,
