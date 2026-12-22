@@ -35,7 +35,7 @@ import (
 const (
 	// The name the person's Codex has her grant under.
 	userTeeCodex = "dana-codex"
-	// How many of her Codex runs are at work at once, under the gateway's own limit.
+	// How many of her Codex runs are at work at once at most, under the gateway's own limit.
 	userTeeCodexCount = 16
 )
 
@@ -156,7 +156,7 @@ func TestE2eUserTee1(t *testing.T) {
 		// stands low here, so her device comes to try all ten.
 		gateway := dana.openGateway(ctx)
 		defer gateway.close()
-		earlier := &userTeeRuns{person: dana, gateway: gateway}
+		earlier := &userTeeRuns{person: dana, gateway: gateway, atOnce: userTeeCodexCount}
 		earlier.reset()
 		favoredCount := 0
 		draw := func() (*sidecar.InferTeePairForTest, map[string]time.Duration) {
@@ -584,26 +584,27 @@ func checkUserTeeGateway(ctx context.Context, world *userTeeWorld, dana *userTee
 	}
 }
 
-// See INTEGRATION.md, TEE-2.
-func TestE2eUserTee2(t *testing.T) {
-	const slowFirstToken = 200 * time.Millisecond
-	// ten boards and one machine that always answers first; one board is soon listed twice, under two names
-	machines := userTeeMachines(11)
-	fast, twin, alias := machines[3], machines[7], machines[10]
+// A world of machines where the one named fast always answers first. A machine her device has no time for counts as the
+// policy's figure, which stands low here, so she comes to try them all. The runs overlap, so each machine takes its own
+// time.
+func userTeeFastWorldArgs(machines []*computetest.FakeTeeInstanceArgs, fast *computetest.FakeTeeInstanceArgs) *userTeeWorldArgs {
 	for _, machine := range machines {
 		if machine != fast {
-			machine.FirstToken = slowFirstToken
+			machine.FirstToken = 200 * time.Millisecond
 		}
 	}
-	twin.Platform, alias.Platform = "one-board", "one-board"
-	// A machine her device has no time for counts as the policy's figure, which stands low here, so she comes to try them
-	// all. The runs overlap, so each machine takes its own time.
-	runUserTeeCase(t, 2, &userTeeWorldArgs{Instances: machines[:10], FirstTokenP95: time.Millisecond, FirstTokenWaits: true}, func(ctx context.Context, world *userTeeWorld) {
+	return &userTeeWorldArgs{Instances: machines, FirstTokenP95: time.Millisecond, FirstTokenWaits: true}
+}
+
+// See INTEGRATION.md, TEE-2.
+func TestE2eUserTee2(t *testing.T) {
+	machines := userTeeMachines(10)
+	fast := machines[3]
+	runUserTeeCase(t, 2, userTeeFastWorldArgs(machines, fast), func(ctx context.Context, world *userTeeWorld) {
 		dana := world.addPerson(ctx, "user-tee-2-dana")
-		service := world.seller.service
 		gateway := dana.openGateway(ctx)
 		defer gateway.close()
-		runs := &userTeeRuns{person: dana, gateway: gateway}
+		runs := &userTeeRuns{person: dana, gateway: gateway, atOnce: userTeeCodexCount}
 
 		// Step 3, which needs none of the runs: a broker that has keys for four of the ten machines listed.
 		const narrow = "prepare covers 4 of 10 instances, fewer than the required 5"
@@ -618,10 +619,7 @@ func TestE2eUserTee2(t *testing.T) {
 		world.reached("the narrowed prepare")
 		world.cutAt(ctx, 0, 2, dana)
 
-		// Steps 1 and 2. The board listed under a second name is one machine still: no run draws it twice.
-		if _, err := service.AddInstance(world.seller.model.ModelId, alias); err != nil {
-			world.t.Fatal(err)
-		}
+		// Steps 1 and 2.
 		runs.reset()
 		runs.agents(ctx, 10)
 		runs.codex(ctx, 990)
@@ -630,15 +628,27 @@ func TestE2eUserTee2(t *testing.T) {
 		runs.requireShares(fast.Id, 2000, 10)
 		world.reached("2,000 runs")
 
-		// Three machines: two thirds.
-		kept := map[string]bool{fast.Id: true, twin.Id: true, machines[0].Id: true}
-		for _, machine := range machines {
-			if !kept[machine.Id] {
-				service.Instance(machine.Id).Withdraw()
-			}
-		}
+		world.requireScriptSpent(0)
+		world.requireLedger(ctx, directFixtureFunding, dana)
+	})
+}
+
+// TEE-2's Also: of three machines none is drawn for more than two thirds of the runs. One of them is listed twice, under
+// two names, and is one machine still: no run draws it twice, which one pair in six of the four listed would.
+func TestE2eUserTee2ThreeMachines(t *testing.T) {
+	machines := userTeeMachines(4)
+	fast, twin, alias := machines[0], machines[2], machines[3]
+	twin.Platform, alias.Platform = "one-board", "one-board"
+	runUserTeeCase(t, 2, userTeeFastWorldArgs(machines, fast), func(ctx context.Context, world *userTeeWorld) {
+		dana := world.addPerson(ctx, "user-tee-2-dana")
+		gateway := dana.openGateway(ctx)
+		defer gateway.close()
+		// few at once: the first reach a broker that has served nothing yet, and wait there for the account's one row
+		runs := &userTeeRuns{person: dana, gateway: gateway, atOnce: 4}
 		runs.reset()
-		runs.codex(ctx, 300)
+		runs.codex(ctx, 100)
+		world.cutAt(ctx, 0, 1, dana)
+		runs.codex(ctx, 200)
 		runs.requireShares(fast.Id, 300, 3)
 		world.reached("300 runs on three machines")
 
@@ -650,8 +660,10 @@ func TestE2eUserTee2(t *testing.T) {
 // Short runs on the seller's model and what they drew, by machine: how many runs each was drawn for and how many it
 // served.
 type userTeeRuns struct {
-	person   *userTeePerson
-	gateway  *userTeeGateway
+	person  *userTeePerson
+	gateway *userTeeGateway
+	// how many Codex runs are at work at once, at most userTeeCodexCount
+	atOnce   int
 	runCount int
 	// the seller's calls before the runs counted
 	base int
@@ -686,15 +698,15 @@ func (self *userTeeRuns) agents(ctx context.Context, count int) {
 	self.collect(count)
 }
 
-// Count short runs of the person's Codex, started one after another with up to userTeeCodexCount at work, each a
-// process of its own that asks once through the gateway.
+// Count short runs of the person's Codex, started one after another with up to atOnce at work, each a process of its
+// own that asks once through the gateway.
 func (self *userTeeRuns) codex(ctx context.Context, count int) {
 	t := self.person.world.t
 	t.Helper()
 	for done := 0; done < count; {
 		// read before the device forgets the pairs of the runs used longest ago
 		batch := min(count-done, 500)
-		slots := make(chan struct{}, userTeeCodexCount)
+		slots := make(chan struct{}, self.atOnce)
 		failures := make(chan error, batch)
 		for range batch {
 			slots <- struct{}{}
