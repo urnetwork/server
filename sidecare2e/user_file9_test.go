@@ -154,12 +154,10 @@ func openUserFile9Phone(ctx context.Context, t testing.TB, desk *userParDesk, cl
 			t.Errorf("the phone's app keeps %d bytes of names %q, want 32 MiB on this phone", settings.Evs.NamesCacheByteCount, settings.Evs.NamesCacheWhere)
 		}
 		settings.Evs.NamesCacheByteCount = byteCount
-		settings.UserRoot = userStoreLabelRoot
 	}
 	phone := openCasePhone(ctx, t, desk.world, closing, desk.network.T3Network, "phone", settings, sdk.SidecarComponentEvs)
 	userFindAdmitPhone(ctx, t, desk.laptop.device, phone.app)
-	// a phone reads its network's label from its zone, which no DNS edge of this world serves, so it asks api as a desktop does
-	userStoreCoreLabel(ctx, t, phone.app.Core())
+	awaitUserFilePhoneLabel(ctx, t, phone.app.Core())
 	return phone
 }
 

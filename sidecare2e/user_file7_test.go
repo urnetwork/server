@@ -41,6 +41,7 @@ func TestE2eUserFile7(t *testing.T) {
 		sidecartest.CaseCheckOnce:   "the redaction is one value on Dana's list, which the case reads",
 	}}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
 		desk, closing := reach.desk, reach.closing
+		reach.keepHistory(t)
 		capture := closing.currentCapture()
 		token, toolToken := userFile7Token(1), userFile7Token(2)
 		const toolKind = "a token in a tool's result"
