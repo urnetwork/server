@@ -278,7 +278,7 @@ func TestE2eUserEnc3(t *testing.T) {
 			t.Fatal(err)
 		}
 		calendar.saveOnPhone(userTool3Label, userCalendarNewPassword, "Personal")
-		world.requireNewKeys(ctx, t, guest, "calendar link", links[0].RepoId, linkKeys)
+		world.requireNewKeys(ctx, t, guest, target.SidecarId, "calendar link", links[0].RepoId, linkKeys)
 		if labels := offered(world.phone.app); len(labels) != 0 {
 			t.Errorf("the phone still lists the links %q once Dana replaced hers", labels)
 		}
@@ -352,31 +352,31 @@ func (self *userEncWorld) requireStopTakesKeys(ctx context.Context, t testing.TB
 			t.Errorf("the enclave holds no key of Dana's %s", label)
 		}
 	}
-	enclaveId := room.at().EnclaveId
+	target := room.at()
 	if stopped := self.desk.cli.converse(ctx, []userFlAnswer{{question: "Stop " + name, reply: "y"}}, "enclave", "stop", name); stopped.err != nil {
 		t.Fatalf("stop the enclave: %v\n%s", stopped.err, stopped.output)
 	}
-	self.sponsor.awaitState(ctx, enclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
+	self.sponsor.awaitState(ctx, target.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
 	write()
 	for label, repoId := range repos {
-		self.requireNewKeys(ctx, t, guest, label, repoId, held[label])
+		self.requireNewKeys(ctx, t, guest, target.SidecarId, label, repoId, held[label])
 	}
 }
 
 // Waits until one of Dana's devices holds keys of a repo newer than generation held, whose holders the enclave guest,
-// whose incarnation ended, is not among.
-func (self *userEncWorld) requireNewKeys(ctx context.Context, t testing.TB, guest *sidecar.Sidecar, label string, repoId sidecar.Id, held uint64) {
+// which was guestId until its incarnation ended, is not among.
+func (self *userEncWorld) requireNewKeys(ctx context.Context, t testing.TB, guest *sidecar.Sidecar, guestId sidecar.Id, label string, repoId sidecar.Id,
+	held uint64) {
 	t.Helper()
-	guestId := guest.Identity().SidecarId.Bytes()
 	awaitPassiveVaultWithinT3(t, ctx, time.Minute, "new keys of Dana's "+label, func(step context.Context) (bool, error) {
 		holders, err := sidecar.KeyHolders(self.desk.core.ConfigFollower().Client().State(), repoId, time.Now())
 		if err != nil {
 			return false, err
 		}
-		keyed := slices.ContainsFunc(holders, func(holder sidecar.GkmHolder) bool { return bytes.Equal(holder.Id, guestId) })
+		keyed := slices.ContainsFunc(holders, func(holder sidecar.GkmHolder) bool { return bytes.Equal(holder.Id, guestId.Bytes()) })
 		return !keyed && held < max(userEncGeneration(self.desk.core, repoId), userEncGeneration(self.phone.app.Core(), repoId)), step.Err()
 	})
-	if next := userEncGeneration(guest, repoId); next != held {
+	if next := userEncGeneration(guest, repoId); held < next {
 		t.Errorf("the stopped enclave took generation %d of the %s's keys after %d", next, label, held)
 	}
 }

@@ -43,6 +43,7 @@ func runUserFind1(t *testing.T, run *userVariantRun) {
 		journey := &userFind1Journey{userFindWorld: world, docs: world.makeRepo(ctx, t, "docs"), code: world.makeRepo(ctx, t, "code")}
 		journey.searchEverything(ctx, t)
 		journey.searchBlind(ctx, t)
+		journey.moveIndex(ctx, t)
 		session, end := openUserBot3LaptopMcp(ctx, t, world.Laptop.s5NativeUr)
 		defer end()
 		claim := journey.findAgents(ctx, t, session)
@@ -220,6 +221,35 @@ func (self *userFind1Journey) searchBlind(ctx context.Context, t testing.TB) {
 	first, second := trace("harbor master"), trace("tide")
 	if !slices.Equal(first, second) {
 		t.Fatalf("two searches caused different requests to evs: %q and %q", first, second)
+	}
+}
+
+// The laptop saves a file while a search of the phone's is open between two pages. The index's files are others now, so
+// the next page says that the search ended, and a new one shows every file as it is.
+func (self *userFind1Journey) moveIndex(ctx context.Context, t testing.TB) {
+	t.Helper()
+	repoIds := sdk.NewIdList()
+	repoIds.Add(self.docs.sdkId)
+	pages, handle := startUserFindSearch(ctx, self.phone.app.GetSearch(), &sdk.SidecarSearchQuery{
+		Text: "harbor", RepoIds: repoIds, PageSize: 1, Remote: sdk.SidecarSearchRemoteOff,
+	})
+	defer handle.Cancel()
+	if first := awaitUserFindPage(ctx, t, pages, 1); first.done || first.hits.Len() != 1 || first.progress.Code != "" {
+		t.Fatalf("the phone's first page of one is %+v with %d hits", first.progress, first.hits.Len())
+	}
+	self.docs.write(ctx, t, "notes/boathouse.md", "The harbor boathouse is new.\n")
+	self.docs.awaitWord(ctx, t, self.phone, "boathouse")
+	handle.More(1)
+	if stale := awaitUserFindPage(ctx, t, pages, 1); !stale.done || stale.hits.Len() != 0 || stale.progress.Code != sdk.SidecarSearchCodeExpired {
+		t.Fatalf("the search open across the index's change went on: %+v with %d hits", stale.progress, stale.hits.Len())
+	}
+	listed := []string{}
+	for _, item := range self.shown(ctx, t, "harbor", 1) {
+		listed = append(listed, item.name)
+	}
+	slices.Sort(listed)
+	if want := self.scan("harbor"); !slices.Equal(listed, want) {
+		t.Fatalf("after the index moved the phone shows %q, the scan %q", listed, want)
 	}
 }
 
