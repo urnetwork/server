@@ -38,7 +38,9 @@ func runUserStart6(t *testing.T, host int, act func(ctx context.Context, t testi
 		ctx, cancel := world.World.StepContext(t.Context(), 7*time.Minute)
 		defer cancel()
 		team := openUserStart6Team(ctx, tb, world)
-		act(ctx, tb, closing, sent, team, team.openLaptop(ctx, tb, nil))
+		laptop := team.openLaptop(ctx, tb, nil)
+		cutUserStart(tb, run, world.World, WorldBlockEvs)
+		act(ctx, tb, closing, sent, team, laptop)
 		closing.finish(ctx, tb)
 	})
 	run.Complete()
@@ -156,7 +158,7 @@ func TestE2eUserStart6OtherHardware(t *testing.T) {
 		laptop.unlockWith(ctx, t, 0, userStart6OldPass)
 		laptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 
-		on := &userStart6Laptop{userOffComputer: team.world.LayOut(t, "new laptop", computetest.FakeInstallByScript, nil), team: team, address: laptop.address}
+		on := &userStart6Laptop{userOffComputer: team.world.LayOut(t, "new laptop", computetest.FakeInstallByScript, nil), address: laptop.address}
 		if err := on.WriteFile("/etc/machine-id", []byte(strings.Repeat("0", 31)+"2\n"), 0o444); err != nil {
 			t.Fatal(err)
 		}
