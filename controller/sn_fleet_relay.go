@@ -391,12 +391,12 @@ func snFleetRelayReceiptStatus(receipt *types.Receipt) (string, string, error) {
 
 // Why a queued top-up is no longer sent, or "". It can wait days for the key's funds, and
 // what it was queued for may be over by then. An error leaves it queued.
-func snFleetTopUpStale(ctx context.Context, deploymentKey model.StDeploymentKey, relay *model.SnFleetAutoRelay, now time.Time) (string, error) {
+func snFleetTopUpStale(ctx context.Context, cfg *StConfig, deploymentKey model.StDeploymentKey, relay *model.SnFleetAutoRelay, now time.Time) (string, error) {
 	topUp := model.GetSnFleetAutoTopUp(ctx, deploymentKey, relay.NetworkId)
 	if topUp == nil || topUp.RelayId != relay.RelayId {
 		return "it isn't the network's top-up", nil
 	}
-	coldkey, result, _, err := snFleetTopUpColdkey(ctx, deploymentKey, relay.NetworkId, now)
+	coldkey, result, _, err := snFleetTopUpColdkey(ctx, cfg, deploymentKey, relay.NetworkId, now)
 	switch {
 	case err != nil:
 		return "", err
@@ -416,8 +416,9 @@ func SnFleetAutoRelayStep(ctx context.Context) {
 	if !snFleetAutoOpen() {
 		return
 	}
+	cfg := stConfig()
 	deploymentKey, ok := StDeploymentKey()
-	if !ok {
+	if cfg == nil || !ok {
 		return
 	}
 	relayer := snFleetRelayerFn()
@@ -436,7 +437,7 @@ func SnFleetAutoRelayStep(ctx context.Context) {
 		case relay.Status == model.SnFleetAutoRelaySent:
 			status, relayError, err = relayer.Settle(ctx, relay)
 		case relay.Kind == model.SnFleetAutoRelayTopUp:
-			relayError, err = snFleetTopUpStale(ctx, deploymentKey, relay, now)
+			relayError, err = snFleetTopUpStale(ctx, cfg, deploymentKey, relay, now)
 			if relayError != "" {
 				status = model.SnFleetAutoRelayFailed
 			} else if err == nil {

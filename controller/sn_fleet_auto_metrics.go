@@ -58,7 +58,7 @@ var (
 	})
 	snFleetTopUpRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "urnetwork", Subsystem: "sn_fleet_auto", Name: "top_up_requests_total",
-		Help: "Top-up requests by result: queued, had_one, not_prompted, no_consent, not_authorized, registered, no_device (none of the network's devices could be chosen), not_needed, and three that are ours to look at: unavailable (the key isn't funded or gas is over the limit), chain (a read failed), burn_high (the burn is over the ceiling).",
+		Help: "Top-up requests by result: queued, had_one, not_prompted, no_consent, not_authorized, registered, not_open (registering this network's hotkey isn't open now), no_device (none of the network's devices could be chosen), not_needed, and three that are ours to look at: unavailable (the key isn't funded or gas is over the limit), chain (a read failed), burn_high (the burn is over the ceiling).",
 	}, []string{"result"})
 	snFleetAutoStepLastPass = prometheus.NewGauge(prometheus.GaugeOpts{
 		Namespace: "urnetwork", Subsystem: "sn_fleet_auto", Name: "step_last_pass_timestamp_seconds",

@@ -708,11 +708,19 @@ func snFleetAutoRegisterWindow(state *StEpochState, chooseFromBlock uint64, list
 	nextEpochStart = state.EpochStartBlock + state.TEpochBlocks
 	before = nextEpochStart - min(nextEpochStart, snFleetAutoRegisterRunwayBlocks)
 	after = nextEpochStart - min(nextEpochStart, snFleetAutoImmunityBlocks)
+	epoch := state.Epoch + 1
 	if before < state.HeadBlock || nextEpochStart < chooseFromBlock+snFleetAutoConfig.BindRunwayBlocks || listBuilt {
-		after += state.TEpochBlocks
-		before += state.TEpochBlocks
+		epoch += 1
 	}
-	return after, before, nextEpochStart
+	later := (epoch - state.Epoch - 1) * state.TEpochBlocks
+	return after + later, before + later, nextEpochStart
+}
+
+// When this network's hotkey may be registered: what the claim tells the app, and what a
+// top-up waits for.
+func snFleetAutoNetworkWindow(cfg *StConfig, state *StEpochState, authorization *model.SnFleetAutoAuthorization, generation *model.SnFleetAutoGeneration, now time.Time) (after uint64, before uint64, nextEpochStart uint64) {
+	listBuilt := generation != nil && generation.BuiltEpoch == state.Epoch
+	return snFleetAutoRegisterWindow(state, snFleetAutoChooseFromBlock(cfg, state, authorization, now), listBuilt)
 }
 
 // The first block the network's devices can be chosen at: once they've had time to ask
@@ -793,8 +801,7 @@ func GetSnFleetClaim(clientSession *session.ClientSession) (*SnFleetClaimResult,
 	state := snFleetAutoEpochFn(ctx)
 	if state != nil {
 		result.CurrentEpoch, result.CurrentBlock = state.Epoch, state.HeadBlock
-		listBuilt := generation != nil && generation.BuiltEpoch == state.Epoch
-		result.RegisterAfterBlock, result.RegisterBeforeBlock, result.NextEpochStartBlock = snFleetAutoRegisterWindow(state, snFleetAutoChooseFromBlock(cfg, state, authorization, now), listBuilt)
+		result.RegisterAfterBlock, result.RegisterBeforeBlock, result.NextEpochStartBlock = snFleetAutoNetworkWindow(cfg, state, authorization, generation, now)
 	}
 	result.TopUp = snFleetAutoTopUpState(ctx, model.GetSnFleetAutoTopUp(ctx, deploymentKey, networkId), result.ClaimPrompt, now)
 
@@ -1059,6 +1066,7 @@ const (
 	snFleetTopUpNoConsent     = "no_consent"
 	snFleetTopUpNotAuthorized = "not_authorized"
 	snFleetTopUpRegistered    = "registered"
+	snFleetTopUpNotOpen       = "not_open"
 	snFleetTopUpNoDevice      = "no_device"
 	snFleetTopUpNotNeeded     = "not_needed"
 	// ours to look at: the key isn't funded or gas is over the limit, the chain can't be
@@ -1070,7 +1078,7 @@ const (
 
 var snFleetTopUpResults = []string{
 	snFleetTopUpQueued, snFleetTopUpHadOne, snFleetTopUpNotPrompted, snFleetTopUpNoConsent, snFleetTopUpNotAuthorized, snFleetTopUpRegistered,
-	snFleetTopUpNoDevice, snFleetTopUpNotNeeded, snFleetTopUpUnavailable, snFleetTopUpChain, snFleetTopUpBurnHigh,
+	snFleetTopUpNotOpen, snFleetTopUpNoDevice, snFleetTopUpNotNeeded, snFleetTopUpUnavailable, snFleetTopUpChain, snFleetTopUpBurnHigh,
 }
 
 // Whether the network may ask again after a top-up that paid nothing.
@@ -1095,11 +1103,11 @@ func snFleetAutoTopUpState(ctx context.Context, topUp *model.SnFleetAutoTopUp, p
 }
 
 // Whether the network is one a top-up helps, and the coldkey it pays: the board prompts it
-// to claim, that coldkey authorized a hotkey which isn't registered yet, and one of the
-// network's devices could be chosen now. Asked before a top-up is queued and again before
+// to claim, that coldkey authorized a hotkey which isn't registered yet and may be now, and
+// one of the network's devices could be chosen now. Asked before a top-up is queued and again before
 // it's signed, since it can wait days for the key's funds. A result other than "" says why
 // not, and text says it for a person.
-func snFleetTopUpColdkey(ctx context.Context, deploymentKey model.StDeploymentKey, networkId server.Id, now time.Time) (coldkey [32]byte, result string, text string, err error) {
+func snFleetTopUpColdkey(ctx context.Context, cfg *StConfig, deploymentKey model.StDeploymentKey, networkId server.Id, now time.Time) (coldkey [32]byte, result string, text string, err error) {
 	if !snFleetAutoClaimPromptFn(ctx, networkId) {
 		return coldkey, snFleetTopUpNotPrompted, "This network isn't being prompted to claim a spot.", nil
 	}
@@ -1127,6 +1135,9 @@ func snFleetTopUpColdkey(ctx context.Context, deploymentKey model.StDeploymentKe
 		return coldkey, snFleetTopUpChain, "The chain can't be read right now.", nil
 	}
 	generation := model.GetSnFleetAutoNewestGeneration(ctx, deploymentKey, networkId)
+	if after, before, _ := snFleetAutoNetworkWindow(cfg, state, authorization, generation, now); state.HeadBlock < after || before < state.HeadBlock {
+		return coldkey, snFleetTopUpNotOpen, "Registering isn't open yet. Try again when it is.", nil
+	}
 	if snFleetAutoReadyDevices(ctx, deploymentKey, authorization, generation, holders, state.Epoch, now) == 0 {
 		return coldkey, snFleetTopUpNoDevice, "None of the network's devices is ready to join yet.", nil
 	}
@@ -1160,7 +1171,7 @@ func SnFleetTopUp(clientSession *session.ClientSession) (*SnFleetTopUpResult, er
 	if previous != nil && (!snFleetAutoTopUpAgain(previous) || now.Before(previous.StatusTime.Add(snFleetAutoConfig.TopUpRetryAfter))) {
 		return fail(snFleetTopUpHadOne, "This network has had its top-up.")
 	}
-	coldkey, refusal, text, err := snFleetTopUpColdkey(ctx, deploymentKey, owner.NetworkId, now)
+	coldkey, refusal, text, err := snFleetTopUpColdkey(ctx, cfg, deploymentKey, owner.NetworkId, now)
 	if err != nil {
 		return nil, err
 	}

@@ -161,6 +161,103 @@ func TestSnFleetAutoClaimCountsDevicesThatCouldFillASpotDb(t *testing.T) {
 	})
 }
 
+// No device that can sign, no money. A network with no provider, and one whose providers
+// all run a release that doesn't sign by itself: such a provider never asks for work. The
+// claim says so while registering is open, so the devices are all that holds it: the app
+// is given nothing to sign, no top-up is queued, and nothing is relayed, not even once the
+// hotkey was registered by hand. When one provider updates and asks, the claim goes on.
+func TestSnFleetAutoNoReadyDeviceNoMoneyDb(t *testing.T) {
+	for _, providers := range []int64{0, 2} {
+		snWalletProviderScopeRun(t, func(t testing.TB) {
+			env := newTestingFleetAuto(t)
+			ctx := env.ctx()
+			key := env.deploymentKey()
+			hotkeySeed := [32]byte{0xb1}
+			if 0 < providers {
+				handlerId := model.CreateNetworkClientHandler(ctx)
+				for i, byJwt := range []*session.ByJwt{env.f.provider, env.f.sibling} {
+					if _, _, _, _, err := model.ConnectNetworkClient(ctx, *byJwt.ClientId, "192.0.2.1:4000", handlerId); err != nil {
+						t.Fatal(err)
+					}
+					model.SetProvide(ctx, *byJwt.ClientId, map[model.ProvideMode][]byte{model.ProvideModePublic: make([]byte, 32)})
+					// measured and eligible in every other way
+					env.device(byJwt, byte(i+1), byte(i+1))
+				}
+			}
+			requireNothing := func(when string) {
+				t.Helper()
+				SnFleetAutoStep(ctx)
+				SnFleetAutoRelayStep(ctx)
+				claim := env.claim()
+				if !claim.BindingOpen || claim.Counts.Checked != 0 || !claim.NoDevice || claim.Counts.StillToUpdate != providers {
+					t.Fatalf("%s: %+v", when, claim)
+				}
+				if claim.Manifest != nil || len(claim.HotkeyWork) != 0 {
+					t.Fatalf("%s: asked for a signature: %+v", when, claim)
+				}
+				if result := env.topUp(); result.Error == nil || result.Error.Message == "" || result.AmountRao != 0 {
+					t.Fatalf("%s: a top-up: %+v", when, result)
+				}
+				if topUp := model.GetSnFleetAutoTopUp(ctx, key, env.f.owner.NetworkId); topUp != nil || len(env.relayRows()) != 0 || len(env.relayer.sent) != 0 {
+					t.Fatalf("%s: top-up %+v, queued %d, sent %d", when, topUp, len(env.relayRows()), len(env.relayer.sent))
+				}
+			}
+			env.consent()
+			env.authorize(hotkeySeed)
+			env.settle()
+			if claim := env.claim(); claim.CurrentBlock < claim.RegisterAfterBlock || claim.RegisterBeforeBlock < claim.CurrentBlock {
+				t.Fatalf("registering isn't open, so this shows nothing: %+v", claim)
+			}
+			requireNothing("registering is open")
+			env.register(env.hotkey(hotkeySeed), 42)
+			requireNothing("registered by hand")
+			delete(env.holders.Holders, 42)
+
+			if providers == 0 {
+				return
+			}
+			env.check(env.f.provider, &SnFleetDeviceArgs{})
+			if claim := env.claim(); claim.Counts.Checked != 1 || claim.NoDevice || claim.Counts.StillToUpdate != providers-1 {
+				t.Fatalf("one provider updated: %+v", claim)
+			}
+			if result := env.topUp(); result.Error != nil {
+				t.Fatalf("one provider updated: %+v", result.Error)
+			}
+		})
+	}
+}
+
+// A top-up pays for a registration that can be made now: not before the window opens, when
+// the burn may be another by then, and not one that waited in the queue past its end.
+func TestSnFleetAutoTopUpWaitsUntilRegisteringIsOpenDb(t *testing.T) {
+	snWalletProviderScopeRun(t, func(t testing.TB) {
+		env := newTestingFleetAuto(t)
+		ctx := env.ctx()
+		key := env.deploymentKey()
+		env.consent()
+		env.authorize([32]byte{0xb1})
+		env.device(env.f.provider, 1, 1)
+		env.check(env.f.provider, &SnFleetDeviceArgs{})
+		at := func(head uint64) {
+			env.epoch = &StEpochState{Epoch: 10, EpochStartBlock: 500_000, TEpochBlocks: 50_400, HeadBlock: head}
+		}
+		const opens, closes = 550_400 - snFleetAutoImmunityBlocks, 550_400 - snFleetAutoRegisterRunwayBlocks
+		at(opens - 1)
+		if result := env.topUp(); result.Error == nil || len(env.relayRows()) != 0 {
+			t.Fatalf("before registering opens: %+v", result)
+		}
+		at(opens)
+		if result := env.topUp(); result.Error != nil || len(env.relayRows()) != 1 {
+			t.Fatalf("while registering is open: %+v", result)
+		}
+		at(closes + 1)
+		SnFleetAutoRelayStep(ctx)
+		if topUp := model.GetSnFleetAutoTopUp(ctx, key, env.f.owner.NetworkId); len(env.relayer.sent) != 0 || !topUp.Unpaid() {
+			t.Fatalf("after registering closed: sent %d, %+v", len(env.relayer.sent), topUp)
+		}
+	})
+}
+
 // A payout key or hotkey changed in the middle. A device signs only for the keys it
 // pinned, so one that pinned others isn't counted or chosen, and it gets the authorization
 // to see that for itself. What devices asked before the change says nothing after it.
