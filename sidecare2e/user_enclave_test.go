@@ -38,6 +38,7 @@ func TestE2eUserEnc5(t *testing.T) {
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
 		sam := newUserEnc5Sam(ctx, t, world, space, "sam", false, nil)
+		sam.stock = stock
 		laptop := sam.openLaptop(ctx, t)
 		phone := sam.openPhone(ctx, t, nil)
 		defer func() { phone.phone.close(t) }()
@@ -50,6 +51,7 @@ func TestE2eUserEnc5(t *testing.T) {
 		all := []*userEnc5Machine{phoneGoogle, laptopAws, phoneAws, laptopGoogle}
 		sam.requireClosedMachines(t, all)
 		sam.requireNoAgentTool(ctx, t)
+		sam.outage(ctx, t, phone, laptop)
 
 		for _, machine := range []*userEnc5Machine{phoneGoogle, laptopAws} {
 			machine.stopResizeStart(ctx, t)

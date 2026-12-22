@@ -31,6 +31,8 @@ type casePhoneSettings struct {
 	// raises no event, is read.
 	StateTimeout  time.Duration
 	StateInterval time.Duration
+	// Adjusts the app's core each time the app opens, nil for nothing.
+	Core func(settings *sidecar.SidecarSettings)
 }
 
 func defaultCasePhoneSettings() *casePhoneSettings {
@@ -111,6 +113,9 @@ func (self *casePhone) open(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			settings.Connect.ClientStrategySettings = self.dial
 			if self.clock != nil {
 				settings.Clock = self.clock
+			}
+			if self.settings.Core != nil {
+				self.settings.Core(settings)
 			}
 		})
 	if err != nil {

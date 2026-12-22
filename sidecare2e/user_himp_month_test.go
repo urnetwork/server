@@ -381,11 +381,7 @@ func testHimp8(ctx context.Context, t testing.TB, desk *userParDesk, container *
 		night: night, setup: setup, heads: map[string]int{}}
 
 	// her standing instructions, and everything as she leaves it
-	raw, err := desk.laptop.view.Instructions()
-	held := userReviewJson[sidecar.HarnessInstructions](t, raw, err)
-	if err := desk.laptop.view.SetInstructions(held.VaultId.String(), held.Text, "Say crates, not boxes. "+desk.canary("Dana's standing words"), true); err != nil {
-		t.Fatalf("set Dana's instructions: %v", err)
-	}
+	(&userBot14Dana{ctx: ctx, desk: desk, standing: "Say crates, not boxes. " + desk.canary("Dana's standing words")}).writeInstructions(t)
 	instructions, err := desk.laptop.view.Instructions()
 	if err != nil {
 		t.Fatal(err)
