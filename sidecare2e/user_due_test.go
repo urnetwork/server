@@ -1800,7 +1800,7 @@ type dueCapacityTurn struct {
 // Harness or a person said to the agent since.
 func scriptDueCapacityTurns(t testing.TB, model *computetest.ScriptedModel, prefix, prompt string, turns []*dueCapacityTurn) {
 	t.Helper()
-	match := &computetest.ScriptedMatch{UserText: prompt}
+	match := &computetest.ScriptedMatch{AfterUserText: prompt}
 	for i, turn := range turns {
 		turn.stall = computetest.NewScriptedStall(0)
 		scripted := &computetest.ScriptedTurn{Match: match, Stall: turn.stall, Usage: &sidecar.InferUsage{InputTokens: 40, OutputTokens: 8}}
@@ -2355,9 +2355,9 @@ func TestE2eUserDue17(t *testing.T) {
 		var listed string
 		awaitPassiveVaultT3(t, ctx, "Dana's list of her harnesses", func(context.Context) (bool, error) {
 			var err error
-			listed, err = desk.app.RemoteHarnesses().ListForMember(world.network.Owner().MemberId.String())
-			if errors.Is(err, sidecar.ErrMemberTeamScopeRefused) {
-				// The app has no list before its daemon answered, nor while the configuration moves.
+			listed, err = app.view.Harnesses("{}")
+			if err != nil && strings.Contains(err.Error(), sidecar.ErrMemberTeamScopeRefused.Error()) {
+				// A list read while the configuration moves is discarded, and she refreshes it.
 				return false, nil
 			}
 			return err == nil, err
@@ -2378,7 +2378,7 @@ func TestE2eUserDue17(t *testing.T) {
 		// A helper holds its host at work until the test lets it answer.
 		helper := func(name string, host *dueHostDevice) *computetest.ScriptedStall {
 			stall := computetest.NewScriptedStall(0)
-			if err := host.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Read the notes for " + name + "."},
+			if err := host.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: "Read the notes for " + name + "."},
 				Text: []string{"The notes for " + name + " are read."}, Stall: stall}); err != nil {
 				t.Fatal(err)
 			}
@@ -2628,7 +2628,11 @@ func dueJobIds(t testing.TB, model *computetest.ScriptedModel, count int) []stri
 	calls := model.Calls()
 	var ids []string
 	messages := calls[len(calls)-1].Request.Messages
-	for i := len(messages) - 1; i >= 0 && messages[i].Role == sidecar.InferRoleTool; i-- {
+	for i := len(messages) - 1; i >= 0 && messages[i].Role != sidecar.InferRoleAssistant; i-- {
+		if messages[i].Role != sidecar.InferRoleTool {
+			// The Harness's own note after the results.
+			continue
+		}
 		var view struct {
 			Job    string `json:"job"`
 			Status string `json:"status"`
@@ -2768,7 +2772,7 @@ func TestE2eUserDue18(t *testing.T) {
 		for _, helper := range helpers {
 			stall := computetest.NewScriptedStall(0)
 			held = append(held, stall)
-			if err := build1.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Answer as " + helper + "."},
+			if err := build1.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: "Answer as " + helper + "."},
 				Text: []string{helper + " is done."}, Stall: stall}); err != nil {
 				t.Fatal(err)
 			}
@@ -3062,7 +3066,7 @@ func (self *dueHostView) openScouts(ctx context.Context, t testing.TB, host *due
 	scriptDueCapacityTurns(t, host.model, name, prompt, []*dueCapacityTurn{scouts.plan, scouts.started})
 	// The answers come back as messages of the run, after the write's result.
 	scouts.end.stall = computetest.NewScriptedStall(0)
-	if err := host.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Child answer"}, Text: []string{scouts.end.text},
+	if err := host.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: "Child answer"}, Text: []string{scouts.end.text},
 		Stall: scouts.end.stall, Usage: &sidecar.InferUsage{InputTokens: 40, OutputTokens: 8}}); err != nil {
 		t.Fatal(err)
 	}
@@ -3074,7 +3078,7 @@ func (self *dueHostView) openScouts(ctx context.Context, t testing.TB, host *due
 		for _, id := range scouts.steps {
 			stall := computetest.NewScriptedStall(0)
 			scouts.helpers[one][id] = stall
-			if err := one.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: dueScoutPrompt(id)}, Text: []string{"true"},
+			if err := one.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: dueScoutPrompt(id)}, Text: []string{"true"},
 				Stall: stall, Usage: &sidecar.InferUsage{InputTokens: 20, OutputTokens: 1}}); err != nil {
 				t.Fatal(err)
 			}
