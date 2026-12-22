@@ -3143,8 +3143,8 @@ func TestE2eUserDue18(t *testing.T) {
 	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
 		// each helper's device reads its paths again after hundreds of pushes, and is answered all of them again
 		world.privacy.HoldChunks()
-		began := time.Now()
-		passed := func(step string) { t.Logf("%s by %s", step, time.Since(began).Round(time.Second)) }
+		worldStart := time.Now()
+		logTime := func(step string) { t.Logf("%s by %s", step, time.Since(worldStart).Round(time.Second)) }
 		world.fundWrites(ctx, t)
 		authorization := sidecartest.NewPrivacyCapture()
 		captureUserRecordEvs(t, world.world, world.privacy, authorization)
@@ -3410,7 +3410,7 @@ func TestE2eUserDue18(t *testing.T) {
 			turn.release()
 		}
 		helpersWait.await(ctx, t, "the wait for its helpers")
-		passed("all 500 helpers launched")
+		logTime("all 500 helpers launched")
 		helpersWait.release()
 		working := func(count int) []int {
 			t.Helper()
@@ -3445,20 +3445,20 @@ func TestE2eUserDue18(t *testing.T) {
 		if err := agent.WaitForIdle(ctx); err != nil {
 			t.Fatal(err)
 		}
-		passed("the agent idle")
+		logTime("the agent idle")
 		calls := slices.DeleteFunc(build1.model.Calls(), func(call *computetest.ScriptedCall) bool { return *call.Request.RunId != agent.Run().Id() })
 		if len(calls) != len(turns) {
 			t.Fatalf("Dana's agent made %d model calls, want %d", len(calls), len(turns))
 		}
 		world.checkRecord(ctx, t, laptop.record, build1, agent, calls, "Every shard passed.")
-		passed("the record read")
+		logTime("the record read")
 		checkDue18Shells(ctx, t, laptop, build1, app)
 		if build1.model.Remaining() != 0 {
 			t.Fatalf("%d of build1's scripted answers were never asked for", build1.model.Remaining())
 		}
-		passed("the shells checked")
+		logTime("the shells checked")
 		world.checkPrivacy(t, authorization)
-		passed("the privacy scan done")
+		logTime("the privacy scan done")
 		qualification.completed = true
 	})
 }
