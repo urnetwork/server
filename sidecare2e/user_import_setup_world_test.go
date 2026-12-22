@@ -178,7 +178,7 @@ func (self *userImportRoomWorld) expectKeptAuthKeys(t testing.TB) {
 				ON auth_key.auth_key_id::text = convert_from(admin_token_use.result, 'UTF8')::json->>'auth_key_id'
 		`, server.NowUtc()).Scan(&kept, &live))
 	})
-	if kept == 0 || live != 0 {
+	if (kept == 0) != self.settings.EnrollsNone || live != 0 {
 		t.Errorf("api keeps the answers of %d auth keys, %d of which still admit a device", kept, live)
 	}
 }

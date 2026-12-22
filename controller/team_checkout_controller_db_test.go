@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -78,6 +79,7 @@ func TestTeamCheckoutConcurrentStartsAndPendingLifetime(t *testing.T) {
 			connect.AssertEqual(t, a.result.SessionId, firstId)
 		}
 		connect.AssertEqual(t, len(env.postedCheckoutForms()), 1)
+		requireTeamCheckoutEvents(t, ctx, clientSession, 1)
 		customerId, err := model.GetStripeCustomer(clientSession)
 		if err != nil || customerId == nil || *customerId != env.postedCheckoutForms()[0].Get("customer") {
 			t.Fatalf("checkout used a different customer for network %s", networkId)
@@ -111,6 +113,7 @@ func TestTeamCheckoutConcurrentStartsAndPendingLifetime(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, done.Error.Code, PurchaseErrorCodeAlreadySubscribed)
 		connect.AssertEqual(t, len(env.postedCheckoutForms()), 2)
+		requireTeamCheckoutEvents(t, ctx, clientSession, 2)
 
 		_, otherNetwork := newTeamStripeTestNetwork(t, ctx)
 		env.stateLock.Lock()
@@ -121,6 +124,7 @@ func TestTeamCheckoutConcurrentStartsAndPendingLifetime(t *testing.T) {
 			t.Fatalf("recovering a created session after losing its response: %+v %v", recovered, err)
 		}
 		connect.AssertEqual(t, len(env.postedCheckoutForms()), 3)
+		requireTeamCheckoutEvents(t, ctx, otherNetwork, 1)
 
 		// A session made before checkout selected a customer and marked the session.
 		legacyId, legacy := newTeamStripeTestNetwork(t, ctx)
@@ -141,7 +145,29 @@ func TestTeamCheckoutConcurrentStartsAndPendingLifetime(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, older.Error.Code, PurchaseErrorCodeAlreadySubscribed)
 		connect.AssertEqual(t, len(env.postedCheckoutForms()), 3)
+		requireTeamCheckoutEvents(t, ctx, legacy, 0)
 	})
+}
+
+// Requires count checkouts in the network's admin log, each its own, all given to the session's user.
+func requireTeamCheckoutEvents(t testing.TB, ctx context.Context, clientSession *session.ClientSession, count int) {
+	t.Helper()
+	opened := map[server.Id]bool{}
+	events := 0
+	for _, event := range model.GetNetworkAdminEvents(ctx, clientSession.ByJwt.NetworkId, 0, 1000) {
+		if event.Action != model.AdminEventActionBillingCheckout {
+			continue
+		}
+		events++
+		if event.ActorKind != model.AdminEventActorUser || event.ActorId == nil || *event.ActorId != clientSession.ByJwt.UserId ||
+			event.TargetKind != model.AdminEventTargetCheckout || event.TargetId == nil {
+			t.Fatalf("a checkout's admin event: %+v", event)
+		}
+		opened[*event.TargetId] = true
+	}
+	if events != count || len(opened) != count {
+		t.Fatalf("%d admin events name %d checkouts, want %d of each", events, len(opened), count)
+	}
 }
 
 // A checkout creates one subscription session: the base once, the seats and transfer overage by
@@ -207,7 +233,7 @@ func TestTeamCheckoutCreatesAnAnchoredSession(t *testing.T) {
 		connect.AssertEqual(t, result.PublishableKey, "pk_test_team")
 		connect.AssertEqual(t, result.CheckoutUrl, "")
 
-		// storage priced: its item joins the subscription
+		// storage priced: it is drawn from the compute balance, and no item of this subscription sells it
 		priced := testTeamPrices()
 		priced.StorageGibMonthUsd = 0.02
 		restore := model.Testing_SetTeamPrices(priced)
@@ -219,7 +245,14 @@ func TestTeamCheckoutCreatesAnAnchoredSession(t *testing.T) {
 			t.Fatalf("checkout with storage priced refused: %+v", result.Error)
 		}
 		forms := env.postedCheckoutForms()
-		connect.AssertEqual(t, forms[len(forms)-1].Get("line_items[3][price]"), testTeamPriceStorage)
+		form := forms[len(forms)-1]
+		connect.AssertEqual(t, form.Get("line_items[2][price]") != "", true)
+		connect.AssertEqual(t, form.Has("line_items[3][price]"), false)
+		for name, values := range form {
+			if slices.Contains(values, testTeamPriceStorage) {
+				t.Errorf("the checkout sells storage in %s", name)
+			}
+		}
 	})
 }
 
