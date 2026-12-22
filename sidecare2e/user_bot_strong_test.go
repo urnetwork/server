@@ -501,14 +501,21 @@ func checkUserBot8Record(ctx context.Context, t testing.TB, want *userBot8Record
 		if entries, err = readUserBot7Session(ctx, want.reader, want.vaultId, want.runId); entries == nil {
 			return false, err
 		}
-		kept := []string{}
+		// A compaction goes on along a branch, which repeats the results it kept after its summary.
+		kept, held := []string{}, map[string]string{}
 		for _, each := range entries {
 			if each.node.WriterSidecarId != want.writerId || each.node.State != sidecar.RecordEntryLive {
 				return false, errors.New("an entry is not the device's own signed one")
 			}
 			if message := each.entry.Message(); message != nil {
 				if meter := message.TurnMeter(); meter != nil {
-					kept = append(kept, meter.Text())
+					id, text := message.ToolCallId(), meter.Text()
+					if before, repeated := held[id]; !repeated {
+						kept = append(kept, text)
+					} else if before != text {
+						return false, fmt.Errorf("the record ends %s with %q and then %q", id, before, text)
+					}
+					held[id] = text
 				}
 			}
 		}
