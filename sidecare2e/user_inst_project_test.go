@@ -14,8 +14,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/urnetwork/server/model"
 )
 
 // Runs git in one of Dana's repositories, with none of the machine's own settings.
@@ -71,10 +69,7 @@ func TestE2eUserInst12(t *testing.T) {
 		laptop.login(ctx, t)
 		laptop.install(ctx, t, "claude")
 		// .ur names a network by its label or alias, never by its id
-		label, err := model.EnsureNetworkLabel(ctx, world.Network.NetworkId, strings.TrimSuffix(world.World.HostsSettings().DnsRoot, "."))
-		if err != nil || label == "" {
-			t.Fatalf("Dana's network has no label: %q, %v", label, err)
-		}
+		label := inst7Label(ctx, t, world.userVariantWorld)
 		folders := map[string]string{}
 		for _, name := range []string{"billing-api", "site", "old-shop"} {
 			folders[name] = inst12Repository(ctx, t, laptop, label, name)

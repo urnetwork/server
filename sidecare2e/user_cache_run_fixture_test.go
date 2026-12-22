@@ -170,6 +170,8 @@ type userCacheCall struct {
 	Usage *computetest.FakePrefixCacheUsage
 	// The Harness asks for a summary of the run in this one, beside the run's own turns.
 	Summary bool
+	// why the call got no answer, nil for one that did
+	Err error
 }
 
 // The seller's instance, one for every device of a case: its cache, its script and each request it read.
@@ -235,6 +237,17 @@ func (self *userCacheSeller) called(agentIds ...sidecar.Id) []*userCacheCall {
 		}
 	}
 	return calls
+}
+
+// Logs the end of each request read so far, agentId's alone, for a case whose requests are not the ones it scripted.
+func (self *userCacheSeller) trace(t testing.TB, agentId sidecar.Id) {
+	t.Helper()
+	const shown = 300
+	for i, call := range self.called(agentId) {
+		blocks := userCacheBlocksOf(t, call.Body)
+		last := string(blocks.Blocks[len(blocks.Blocks)-1])
+		t.Logf("request %d: %d blocks, summary %t, error %v, ends %q", i+1, len(blocks.Blocks), call.Summary, call.Err, last[max(0, len(last)-shown):])
+	}
 }
 
 // The path one device reaches the seller by, with the device's own salts and the seller's registered half.
@@ -325,6 +338,9 @@ func (self *userCachePath) Infer(ctx context.Context, call *sidecar.InferCall, e
 	}
 	answer, err := self.answer(ctx, model, call, providerModelId, usage)
 	if err != nil {
+		self.seller.stateLock.Lock()
+		read.Err = err
+		self.seller.stateLock.Unlock()
 		return err
 	}
 	end, err := self.half.ReadStream(ctx, &sidecar.InferProviderAnswer{

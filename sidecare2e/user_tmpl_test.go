@@ -268,13 +268,16 @@ func tmpl16Cell(row sidecar.ProgramTemplateRow, model string) sidecar.ProgramTem
 		HarnessVersion: sidecar.Version, Serving: "local"}
 }
 
-// The local engine of these cases, with one model of each of three makers.
-func tmplModels(t testing.TB) *computetest.ScriptedModel {
+// The local engine of these cases, with one model of each of three makers, each measured for strength where one is given.
+func tmplModels(t testing.TB, strength sidecar.HarnessStrength) *computetest.ScriptedModel {
 	t.Helper()
 	models := []*sidecar.InferManifestModel{}
 	for _, family := range []string{"qwen", "grok", "gemma"} {
 		model := computetest.ScriptedManifestModel(family)
 		model.Family = family
+		if strength != "" {
+			model.HarnessStrength, model.Measured, model.MeasuredOn = strength, true, "2026-12-14"
+		}
 		models = append(models, model)
 	}
 	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: models})
@@ -292,7 +295,8 @@ func TestE2eUserTmpl16(t *testing.T) {
 	requireUserSdkFixture(t)
 	directory := userReviewRuntimeDirectory(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		model := tmplModels(t)
+		// the bench's cells name the weak harness, so its agents run in it, and need no plan before their first command
+		model := tmplModels(t, sidecar.HarnessStrengthWeak)
 		world := NewWorld(t, DefaultWorldSettings())
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)

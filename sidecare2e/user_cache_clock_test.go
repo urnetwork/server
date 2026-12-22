@@ -5,7 +5,9 @@ package sidecare2e
 
 import (
 	"context"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,12 +23,36 @@ type cacheStackClock struct {
 	timers    map[*cacheStackTimer]bool
 	// Closed and replaced each time a timer is set.
 	set chan struct{}
+	// How many looks at a held head were ever timed.
+	renewalCount int
 }
 
 type cacheStackTimer struct {
 	at       time.Time
 	fire     func()
 	stopReal func() bool
+	// Whether a series that keeps a waiting run's head warm set it.
+	renewal bool
+}
+
+// The one place in the product that times a renewal. The Harness times much else beside it, a job's progress and a
+// claim's life among them, so a time alone does not tell what a timer is for. A test that expects renewals waits for
+// this name, and so fails should it move.
+const cacheStackRenewalFunction = "(*inferCacheRenewal).run"
+
+// Whether the timer being set is a renewal series' own.
+func cacheStackSetsRenewal() bool {
+	callers := make([]uintptr, 8)
+	frames := runtime.CallersFrames(callers[:runtime.Callers(3, callers)])
+	for {
+		frame, more := frames.Next()
+		if strings.HasSuffix(frame.Function, cacheStackRenewalFunction) {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
 }
 
 var _ sidecar.ClockAt = (*cacheStackClock)(nil)
@@ -46,7 +72,7 @@ func (self *cacheStackClock) take(timer *cacheStackTimer) bool {
 
 // See sidecar.ClockAt.
 func (self *cacheStackClock) AfterFuncAt(at time.Time, function func()) (stop func() bool) {
-	timer := &cacheStackTimer{at: at, fire: function}
+	timer := &cacheStackTimer{at: at, fire: function, renewal: cacheStackSetsRenewal()}
 	expire := func() {
 		if self.take(timer) {
 			function()
@@ -56,6 +82,9 @@ func (self *cacheStackClock) AfterFuncAt(at time.Time, function func()) (stop fu
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.timers[timer] = true
+		if timer.renewal {
+			self.renewalCount++
+		}
 		timer.stopReal = self.RealClock.AfterFunc(max(0, at.Sub(self.Now())), expire)
 		close(self.set)
 		self.set = make(chan struct{})
@@ -119,11 +148,16 @@ func (self *cacheStackClock) AdvanceTo(at time.Time) {
 
 // The times of the waits between from and until, soonest first, and what closes at the next wait set.
 func (self *cacheStackClock) between(from time.Time, until time.Time) ([]time.Time, <-chan struct{}) {
+	return self.held(from, until, false)
+}
+
+// See between, of the renewals' timers alone where renewal.
+func (self *cacheStackClock) held(from time.Time, until time.Time, renewal bool) ([]time.Time, <-chan struct{}) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	times := []time.Time{}
 	for timer := range self.timers {
-		if !timer.at.Before(from) && !timer.at.After(until) {
+		if !timer.at.Before(from) && !timer.at.After(until) && (timer.renewal || !renewal) {
 			times = append(times, timer.at)
 		}
 	}
@@ -131,11 +165,18 @@ func (self *cacheStackClock) between(from time.Time, until time.Time) ([]time.Ti
 	return times, self.set
 }
 
-// Waits for something to wait for a time between from and until, and answers the soonest.
+// How many times a waiting run's head was ever timed for a renewal, whether or not one then went out.
+func (self *cacheStackClock) renewals() int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.renewalCount
+}
+
+// Waits for a renewal to be timed between from and until, and answers the soonest.
 func (self *cacheStackClock) await(t testing.TB, ctx context.Context, from time.Time, until time.Time, what string) time.Time {
 	t.Helper()
 	for {
-		times, set := self.between(from, until)
+		times, set := self.held(from, until, true)
 		if 0 < len(times) {
 			return times[0]
 		}

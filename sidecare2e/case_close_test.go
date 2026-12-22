@@ -117,6 +117,10 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 			Reason: "the writer a process starts at its first provider, on a context of its own",
 		},
 		&sidecartest.CaseSharedGoroutine{
+			Frame: "server/model.(*salesPaymentNoticeQueue).run", Rest: "chan receive",
+			Reason: "the worker a process starts at its first payment, which posts the sales notices",
+		},
+		&sidecartest.CaseSharedGoroutine{
 			Frame: "connect.poolStats", Rest: "chan receive",
 			Reason: "the loop the message pools start when a process first uses them",
 		},
@@ -432,9 +436,12 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 	// a caller's bearer is in the head of a request to the server that checks it; a secret api mints is in api's own
 	// traffic, its answer and then the exchange that spends it, and in no other server's; and a service token is in
 	// the answer that mints it and then a bearer. The compute block, which a compute world adds, checks one as the
-	// others do. A member invite's bearer is in api's answer that mints it and the request that joins by it; its join
-	// secret, which only the two people hold, is in neither
-	expected := [][2]string{{"a bearer sent to ", "api "}, {"service_token", "api response body"}, {"member_invite", "api "}}
+	// others do. A member invite's bearer is in api's answer that mints it and the body that joins by it; its join
+	// secret, which only the two people hold, is in neither and is a kind of its own
+	expected := [][2]string{
+		{"a bearer sent to ", "api "}, {"service_token", "api response body"},
+		{"member_invite", "api response body"}, {"member_invite", "api request body"},
+	}
 	for _, name := range append(WorldBlockNames(), worldBlockComputeLedger) {
 		expected = append(expected, [2]string{"a bearer sent to ", name + " request head"}, [2]string{"service_token", name + " request head"})
 	}

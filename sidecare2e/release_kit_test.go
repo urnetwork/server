@@ -35,6 +35,9 @@ type releaseKit struct {
 	Address string
 	Ur      *computetest.FakeReleaseUr
 	Seed    string
+
+	// The artifacts made so far, by name and pair: a release broken one way holds the ones the whole one does.
+	artifacts map[string][]byte
 }
 
 // Starts the hosts at an address of the worker's, 127.0.0.<host>, with install.sh pinning the first test pair. A run that
@@ -48,7 +51,7 @@ func newReleaseKit(t *testing.T, host int) *releaseKit {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kit := &releaseKit{Address: fmt.Sprintf("127.0.0.%d", host), Ur: ur, Seed: t.Name()}
+	kit := &releaseKit{Address: fmt.Sprintf("127.0.0.%d", host), Ur: ur, Seed: t.Name(), artifacts: map[string][]byte{}}
 	if kit.Site, err = computetest.NewFakeReleaseSite(&computetest.FakeFileSiteArgs{Seed: kit.Seed}); err != nil {
 		t.Fatal(err)
 	}
@@ -94,15 +97,14 @@ func (self *releaseKit) release(t *testing.T, version string, change func(args *
 // The same, signed by pair and holding a ur built with it.
 func (self *releaseKit) releaseBy(t *testing.T, pair *computetest.FakeReleasePair, version string, change func(args *computetest.FakeReleaseArgs)) *computetest.FakeRelease {
 	t.Helper()
-	program, err := self.Ur.Program(&computetest.FakeReleaseUrArgs{Version: version, Pair: pair})
+	args := &computetest.FakeReleaseArgs{Version: version, Pair: pair, Signed: time.Now().Add(-time.Hour).UTC().Truncate(time.Second), Files: map[string][]byte{}}
+	// which a promotion publishes, as it does no install.sh
+	script, err := self.Ur.Script("uninstall.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := &computetest.FakeReleaseArgs{Version: version, Pair: pair, Signed: time.Now().Add(-time.Hour).UTC().Truncate(time.Second), Files: map[string][]byte{}}
-	// which a promotion publishes, as it does no install.sh
-	if args.Files["uninstall.sh"], err = self.Ur.Script("uninstall.sh"); err != nil {
-		t.Fatal(err)
-	}
+	args.Files["uninstall.sh"] = script
+	var program *computetest.FakeReleaseProgram
 	for _, artifact := range []struct {
 		goos string
 		form computetest.FakeReleaseForm
@@ -111,11 +113,19 @@ func (self *releaseKit) releaseBy(t *testing.T, pair *computetest.FakeReleasePai
 		// the bundle install.sh puts on a Mac, with this machine's ur in it
 		{"darwin", computetest.FakeReleaseTarGz},
 	} {
-		data, err := computetest.NewFakeReleasePackage(t.Context(), &computetest.FakeReleasePackageArgs{Form: artifact.form, Version: version, Goos: artifact.goos, Goarch: runtime.GOARCH, Program: program})
-		if err != nil {
-			t.Fatal(err)
+		name := computetest.FakeReleaseArtifactName(version, artifact.form, artifact.goos, runtime.GOARCH)
+		key := fmt.Sprintf("%s %d", name, pair.Number)
+		if self.artifacts[key] == nil {
+			if program == nil {
+				if program, err = self.Ur.Program(&computetest.FakeReleaseUrArgs{Version: version, Pair: pair}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if self.artifacts[key], err = computetest.NewFakeReleasePackage(t.Context(), &computetest.FakeReleasePackageArgs{Form: artifact.form, Version: version, Goos: artifact.goos, Goarch: runtime.GOARCH, Program: program}); err != nil {
+				t.Fatal(err)
+			}
 		}
-		args.Files[computetest.FakeReleaseArtifactName(version, artifact.form, artifact.goos, runtime.GOARCH)] = data
+		args.Files[name] = self.artifacts[key]
 	}
 	if change != nil {
 		change(args)
@@ -250,7 +260,23 @@ func TestE2eReleaseKitInstallsAndUpdatesByEveryMethod(t *testing.T) {
 	}
 }
 
-// A release broken in any one way is refused by the real ur before anything runs as root, and nothing changes.
+// The words the real ur names each broken release's failed check with.
+var releaseKitRefusals = map[computetest.FakeReleaseBreak]string{
+	computetest.FakeReleaseNoRsaSignature:      "refused: cannot download SHA256SUMS.sig: there is none; both signatures are required",
+	computetest.FakeReleaseNoMldsaSignature:    "refused: cannot download SHA256SUMS.mldsa: there is none; both signatures are required",
+	computetest.FakeReleaseOtherRsaKey:         "RSA-4096: release signature refused: signed by a key that is not a pinned release key; ML-DSA-87: good",
+	computetest.FakeReleaseOtherMldsaKey:       "RSA-4096: good; ML-DSA-87: the ML-DSA-87 signature does not verify",
+	computetest.FakeReleaseOtherRsaNamespace:   "RSA-4096: release signature refused: signed under another namespace than ur-release; ML-DSA-87: good",
+	computetest.FakeReleaseOtherMldsaContext:   "RSA-4096: good; ML-DSA-87: the ML-DSA-87 signature does not verify",
+	computetest.FakeReleaseRsaOverOtherBytes:   "RSA-4096: release signature refused: the signature does not verify; ML-DSA-87: good",
+	computetest.FakeReleaseMldsaOverOtherBytes: "RSA-4096: good; ML-DSA-87: the ML-DSA-87 signature does not verify",
+	computetest.FakeReleaseOtherStatement:      "refused: latest.json is not the ur-release.json ur " + releaseKitSecond + "'s signed SHA256SUMS lists",
+	computetest.FakeReleaseUnlistedStatement:   "refused: latest.json is not the ur-release.json ur " + releaseKitSecond + "'s signed SHA256SUMS lists",
+	computetest.FakeReleaseOtherArtifacts:      "refused: ur-" + releaseKitSecond + "-linux-" + runtime.GOARCH + ".tar.gz does not match its signed sum",
+}
+
+// A release broken in any one way is refused by the real ur before anything runs as root, naming the check that failed,
+// and nothing changes. An attacker's keys on ur.io's page beside their own release change nothing: ur never reads them.
 func TestE2eReleaseKitRefusesABrokenRelease(t *testing.T) {
 	kit := newReleaseKit(t, 42)
 	first := kit.promote(t, kit.release(t, releaseKitFirst, nil))
@@ -260,31 +286,47 @@ func TestE2eReleaseKitRefusesABrokenRelease(t *testing.T) {
 	}
 	before := releaseKitInstalled(t, on)
 	steps := on.RootSteps()
-	for _, fault := range computetest.FakeReleaseBreaks() {
-		kit.promote(t, kit.release(t, releaseKitSecond, func(args *computetest.FakeReleaseArgs) { args.Break = fault }))
+	refused := func(what string, words string) {
+		t.Helper()
 		result, err := on.Ur(t.Context(), "update", "--yes")
-		if err != nil || result.Exit == 0 || result.Exit == 2 {
-			t.Fatalf("%s: got %+v and %v, want a refusal", fault, result, err)
+		if err != nil || result.Exit != 1 || words == "" || !strings.Contains(result.Stderr, words) {
+			t.Fatalf("%s: got %+v and %v, want a refusal with %q", what, result, err, words)
 		}
-		t.Logf("%s: %s", fault, strings.TrimSpace(result.Stderr))
+		t.Logf("%s: %s", what, strings.TrimSpace(result.Stderr))
 		if !maps.Equal(before, releaseKitInstalled(t, on)) || !slices.Equal(steps, on.RootSteps()) {
-			t.Fatalf("%s: a refused release changed the computer", fault)
+			t.Fatalf("%s: a refused release changed the computer", what)
 		}
 	}
+	for _, fault := range computetest.FakeReleaseBreaks() {
+		kit.promote(t, kit.release(t, releaseKitSecond, func(args *computetest.FakeReleaseArgs) { args.Break = fault }))
+		refused(string(fault), releaseKitRefusals[fault])
+	}
+	attacker := kit.pair(t, 3)
+	if err := kit.Site.PublishKeys(attacker); err != nil {
+		t.Fatal(err)
+	}
+	kit.promote(t, kit.release(t, releaseKitSecond, func(args *computetest.FakeReleaseArgs) { args.Pair = attacker }))
+	refused("an attacker's release and published keys", "signed by release keys this ur can't reach from its own")
 	// the same release, whole, is taken: only the break was refused
 	kit.promote(t, kit.release(t, releaseKitSecond, nil))
 	releaseKitUr(t, on, 0, "update", "--yes")
 	if words := releaseKitUr(t, on, 0, "--version"); !strings.Contains(words, computetest.FakeReleaseBinaryVersion(releaseKitSecond)) {
 		t.Fatalf("got %q", words)
 	}
+	for _, request := range kit.Site.Requests() {
+		if strings.Contains(request.Path, "release-key.") {
+			t.Fatalf("ur read the published key: %s", request.Address())
+		}
+	}
 }
 
-// An update killed just before any one of its root steps leaves a ur that runs, and the next update finishes.
+// An update killed just before any one of its root steps leaves a ur that runs, and the next update names what the cut one
+// left, removes it and finishes.
 func TestE2eReleaseKitSurvivesACutUpdate(t *testing.T) {
 	kit := newReleaseKit(t, 43)
 	first := kit.promote(t, kit.release(t, releaseKitFirst, nil))
 	second := kit.release(t, releaseKitSecond, nil)
-	total := 0
+	total, most := 0, 0
 	for cut := 0; cut == 0 || cut <= total; cut += 1 {
 		kit.promote(t, first)
 		on := kit.computer(t, computetest.FakeInstallByScript, nil)
@@ -313,7 +355,21 @@ func TestE2eReleaseKitSurvivesACutUpdate(t *testing.T) {
 		on.ClearFaults()
 		words := releaseKitUr(t, on, 0, "--version")
 		t.Logf("cut before step %d of %d: %s", cut, total, strings.TrimSpace(words))
-		releaseKitUr(t, on, 0, "update", "--yes")
+		left := []string{}
+		if !strings.Contains(words, computetest.FakeReleaseBinaryVersion(releaseKitSecond)) {
+			for _, name := range []string{"/usr/local/lib/ur/.incoming/ur-" + releaseKitSecond + "-linux-" + runtime.GOARCH + ".tar.gz", "/usr/local/lib/ur/" + releaseKitSecond, "/usr/local/bin/.ur.new"} {
+				if on.Exists(name) {
+					left = append(left, name)
+				}
+			}
+		}
+		most = max(most, len(left))
+		next := releaseKitUr(t, on, 0, "update", "--yes")
+		for _, name := range left {
+			if !strings.Contains(next, "first, "+name+", left by an update that did not finish") {
+				t.Fatalf("cut %d of %d: the next update did not name %s:\n%s", cut, total, name, next)
+			}
+		}
 		if words := releaseKitUr(t, on, 0, "--version"); !strings.Contains(words, computetest.FakeReleaseBinaryVersion(releaseKitSecond)) {
 			t.Fatalf("cut %d of %d: got %q after the next update", cut, total, words)
 		}
@@ -326,6 +382,10 @@ func TestE2eReleaseKitSurvivesACutUpdate(t *testing.T) {
 				t.Fatalf("cut %d of %d: the next update left %s of the cut one", cut, total, name)
 			}
 		}
+	}
+	// the copy, the unpacked folder and the link's twin
+	if most != 3 {
+		t.Fatalf("the cuts left at most %d things to clean, want 3", most)
 	}
 }
 

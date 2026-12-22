@@ -21,6 +21,7 @@ import (
 	computeledger "github.com/urnetwork/sidecar/controller"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -28,6 +29,9 @@ const (
 	// The worst case the broker holds for one call at the prices publishUserTierCatalog lists: 131,072 input tokens
 	// at $3.50 a million and 4,096 output tokens at $10, a little under half a dollar.
 	userTierCallHold = 499_712_000
+
+	// How long one step may wait for the app, Bot or a store, so a case that stalls names the step it stalled at.
+	userTierStepWait = 90 * time.Second
 
 	userTierPlanEvent = "checkout.session.completed"
 	userTierPaidEvent = "invoice.paid"
@@ -39,29 +43,42 @@ type userTierSheets struct {
 	broker        *directComputeWorld
 	storeClock    *directFixtureClock
 	qualification *userTierSheetQualification
+	closing       *caseClose
 	// what the catalog lists beside the model, such as a search's price
 	sections []*protocol.InferCatalogSection
 }
 
+// Makes a case's world under its close.
+type newUserTierWorld func(t testing.TB, closing *caseClose) *computeLedgerWorld
+
 // Runs a sheet case in its Stripe child and prints its marker.
 func runUserTierSheets(t *testing.T, caseName string, checkpoints []string, run func(ctx context.Context, world *userTierSheets)) {
 	t.Helper()
-	runUserTierSheetsOn(t, caseName, checkpoints, newComputeLedgerWorld, run)
+	runUserTierSheetsOn(t, caseName, checkpoints, newTierLedgerWorld, run)
 }
 
 // The same on a world the case makes itself.
-func runUserTierSheetsOn(t *testing.T, caseName string, checkpoints []string, newWorld func(t testing.TB) *computeLedgerWorld,
+func runUserTierSheetsOn(t *testing.T, caseName string, checkpoints []string, newWorld newUserTierWorld,
 	run func(ctx context.Context, world *userTierSheets)) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	qualification := readUserTierSheetQualification(t, caseName, checkpoints...)
+	closing := newUserTierClose(t, caseName)
 	storeClock := &directFixtureClock{}
-	childOutput, ranChild := runComputeLedgerStripeWithClock(t, nil, newWorld, storeClock, func(ctx context.Context, fixture *computeLedgerStripeFixture) {
-		run(ctx, &userTierSheets{
-			computeLedgerStripeFixture: fixture, storeClock: storeClock, qualification: qualification,
+	childOutput, ranChild := runComputeLedgerStripeWithClock(t, nil, func(t testing.TB) *computeLedgerWorld {
+		t.Helper()
+		return newWorld(t, closing)
+	}, storeClock, func(ctx context.Context, fixture *computeLedgerStripeFixture) {
+		world := &userTierSheets{
+			computeLedgerStripeFixture: fixture, storeClock: storeClock, qualification: qualification, closing: closing,
 			broker: newDirectComputeWorld(fixture.t, ctx, fixture.computeLedgerWorld),
-		})
+		}
+		run(ctx, world)
+		world.finish(ctx)
 	})
+	if ranChild {
+		reportUserTierClose(t, childOutput)
+	}
 	qualification.report(t, childOutput, ranChild)
 }
 
@@ -136,6 +153,9 @@ func (self *userTierSheets) publishPolicy(edit func(policy *sidecar.ComputePolic
 type userTierPerson struct {
 	network *WorldNetwork
 	devices []*userTierDevice
+	// what the close holds the network's record to, and whether the member's agents repo is among it
+	record *sidecartest.CaseRecord
+	agents bool
 }
 
 // The network's ledger account.
@@ -146,6 +166,8 @@ func (self *userTierPerson) networkId() sidecar.Id {
 // One device: its core, the app over it, the calendar the app's Not now follows, and the prompts the app was told to
 // raise, in order.
 type userTierDevice struct {
+	world  *userTierSheets
+	person *userTierPerson
 	name   string
 	device *sidecart3.T3Device
 	core   *sidecar.Sidecar
@@ -214,7 +236,7 @@ func (self *userTierSheets) open(ctx context.Context, name string, deviceNames .
 			t.Fatal(err)
 		}
 		opened := &userTierDevice{
-			name: deviceNames[index], device: device, core: core, caller: caller, clock: clocks[index], needed: make(chan string, 64),
+			world: self, person: person, name: deviceNames[index], device: device, core: core, caller: caller, clock: clocks[index], needed: make(chan string, 64),
 		}
 		opened.app = openUserTierDeviceApp(ctx, t, core)
 		subscription := opened.app.AddEventListener(userSdkEventListener(func(event *sdk.SidecarEvent) {
@@ -227,11 +249,14 @@ func (self *userTierSheets) open(ctx context.Context, name string, deviceNames .
 	}
 	// the person agrees to the provider's disclosure once, and every device of theirs knows it
 	self.broker.confirmDirect(ctx, person.devices[0].caller)
+	wait, cancel := context.WithTimeout(ctx, userTierStepWait)
+	defer cancel()
 	for _, device := range person.devices {
-		if err := device.caller.Acks.Await(ctx, directFixtureDisclosure, 1); err != nil {
+		if err := device.caller.Acks.Await(wait, directFixtureDisclosure, 1); err != nil {
 			t.Fatalf("wait for the acknowledgment on %s: %v", device.name, err)
 		}
 	}
+	self.holdRecord(name, person)
 	return person
 }
 
@@ -291,6 +316,8 @@ func openUserTierDeviceApp(ctx context.Context, t testing.TB, core *sidecar.Side
 		}
 	})
 	identity := core.Identity()
+	// what the core raises, compute_needed among it, reaches the app through the daemon's events
+	t.Cleanup(daemon.Events().Attach(core))
 	if err := daemon.AddSidecar(identity.NetworkId, core); err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +326,7 @@ func openUserTierDeviceApp(ctx context.Context, t testing.TB, core *sidecar.Side
 			// the app is the person's own process, not one an agent started
 			Personal: func(context.Context, *sidecar.DaemonCall) bool { return true },
 		}),
-		sidecar.DaemonInferMethods(nil), sidecar.HarnessDaemonMethods(), userTierEnclaveMethods(core),
+		sidecar.DaemonInferMethods(nil), daemon.HarnessMethods(), userTierEnclaveMethods(core),
 		[]*sidecar.DaemonMethod{sidecar.DaemonEventsMethod(daemon.Events()), {
 			Name: "status",
 			Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
@@ -337,13 +364,15 @@ func openUserTierDeviceApp(ctx context.Context, t testing.TB, core *sidecar.Side
 // The app is told a plan is needed for action, once for the refusal just seen.
 func (self *userTierDevice) requireNeeded(ctx context.Context, t testing.TB, action string) {
 	t.Helper()
+	wait, cancel := context.WithTimeout(ctx, userTierStepWait)
+	defer cancel()
 	select {
 	case got := <-self.needed:
 		if got != action {
 			t.Fatalf("%s was told a plan is needed for %q, want %q", self.name, got, action)
 		}
-	case <-ctx.Done():
-		t.Fatalf("%s was not told a plan is needed for %s: %v", self.name, action, ctx.Err())
+	case <-wait.Done():
+		t.Fatalf("%s was not told a plan is needed for %s: %v", self.name, action, wait.Err())
 	}
 }
 
@@ -381,6 +410,7 @@ func (self *userTierDevice) openBot(ctx context.Context, t testing.TB, name, mod
 		t.Fatalf("open Bot on %s: %v", self.name, err)
 	}
 	t.Cleanup(func() { agent.Close() })
+	self.person.holdAgent(self)
 	view, err := self.app.NewHarness("{}")
 	if err != nil {
 		t.Fatal(err)
@@ -398,15 +428,22 @@ func (self *userTierDevice) openBot(ctx context.Context, t testing.TB, name, mod
 	if agentId != agent.Id().String() {
 		t.Fatalf("the app shows agent %s, not the open one %s", agentId, agent.Id())
 	}
+	// a run asks only a person who watches it, and this one does from the app's first read of its events
+	userRecoveryWait(ctx, t, "the app's view of Bot", func() (bool, error) {
+		return harness.UiBroker().Attached(agent.Run().Id()), nil
+	})
 	return &userTierBot{device: self, view: view, agent: agent, agentId: agentId, events: events}
 }
 
 // Sends a message once Bot is idle.
 func (self *userTierBot) prompt(ctx context.Context, t testing.TB, text string) {
 	t.Helper()
-	if err := self.agent.WaitForIdle(ctx); err != nil {
-		t.Fatal(err)
+	idle, cancel := context.WithTimeout(ctx, userTierStepWait)
+	defer cancel()
+	if err := self.agent.WaitForIdle(idle); err != nil {
+		t.Fatalf("wait for Bot on %s to be idle before %q: %v", self.device.name, text, err)
 	}
+	self.device.world.writes(text)
 	if err := self.view.Prompt(self.agentId, text); err != nil {
 		t.Fatalf("send Bot's message: %v", err)
 	}
@@ -415,6 +452,9 @@ func (self *userTierBot) prompt(ctx context.Context, t testing.TB, text string) 
 // The next event of one of the kinds, as the app was given it.
 func (self *userTierBot) next(ctx context.Context, t testing.TB, kinds ...sidecar.HarnessEventType) *sidecar.HarnessEvent {
 	t.Helper()
+	wait, cancel := context.WithTimeout(ctx, userTierStepWait)
+	defer cancel()
+	passed := []sidecar.HarnessEventType{}
 	for {
 		select {
 		case line := <-self.events:
@@ -422,11 +462,13 @@ func (self *userTierBot) next(ctx context.Context, t testing.TB, kinds ...sideca
 			if err := json.Unmarshal([]byte(line), event); err != nil {
 				t.Fatalf("read Bot's event %q: %v", line, err)
 			}
+			self.device.world.shows(self.device, event)
 			if slices.Contains(kinds, event.Type) {
 				return event
 			}
-		case <-ctx.Done():
-			t.Fatalf("wait for Bot's %v: %v", kinds, ctx.Err())
+			passed = append(passed, event.Type)
+		case <-wait.Done():
+			t.Fatalf("Bot on %s showed %v and none of %v: %v", self.device.name, passed, kinds, wait.Err())
 		}
 	}
 }

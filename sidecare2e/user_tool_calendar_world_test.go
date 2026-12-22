@@ -316,7 +316,7 @@ func (self *userTool3) parked(turn *userToolTurn, callId string) *sidecar.Harnes
 // Reads a waiting write on the phone, and keeps what it showed for the scan.
 func (self *userTool3) card(item *sdk.SidecarApprovalItem, asked *userToolAsked) ([]*sdk.SidecarCalendarApprovalCard, []*protocol.CalendarEventAction) {
 	self.t.Helper()
-	self.services.show(item.Text)
+	self.approver(item.Text)
 	self.services.show(asked.action.String())
 	events := asked.action.GetCalendarEvents()
 	if item.Action != "calendar_write" || item.Calendar == nil {
@@ -335,6 +335,21 @@ func (self *userTool3) card(item *sdk.SidecarApprovalItem, asked *userToolAsked)
 		cards = append(cards, card)
 	}
 	return cards, events
+}
+
+// Keeps what an approving device of Sam's showed. It names the link's account
+// from its own copy of the link (DESIGN-COMPUTE §23.9), a CalDAV calendar's by
+// its address, which nothing else shown may hold.
+func (self *userTool3) approver(text string) {
+	self.t.Helper()
+	if strings.Contains(text, "https://"+computetest.FakeCalendarCaldavHost) {
+		account := "calendar.account: https://" + computetest.FakeCalendarCaldavHost + userTool3Path + ", as this device's own copy of the link names it"
+		if !strings.Contains(text, account) {
+			self.t.Fatalf("the approving device names the calendar's account otherwise:\n%s", text)
+		}
+		text = strings.Replace(text, account, "", 1)
+	}
+	self.services.show(text)
 }
 
 func (self *userTool3) decisions(item *sdk.SidecarApprovalItem) []string {

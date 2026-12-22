@@ -147,13 +147,13 @@ func TestE2eUserInst8(t *testing.T) {
 }
 
 // The line of a signed-in instance's step 1, and the step after it.
-func inst9Skipped(t testing.TB, networkId sidecar.Id) string {
+func inst9Skipped(ctx context.Context, t testing.TB, world *userVariantWorld) string {
 	t.Helper()
 	host, err := os.Hostname()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return fmt.Sprintf("Step 1 of 2: ur login: already signed in to %s on %s; skipped\n", networkId, host)
+	return fmt.Sprintf("Step 1 of 2: ur login: already signed in to %s on %s; skipped\n", inst7Label(ctx, t, world), host)
 }
 
 // Sam's Team, acme, whose Admin Ben has a phone. Answers Sam's own side of the world: his session in the Team's network.
@@ -213,7 +213,7 @@ func TestE2eUserInst9(t *testing.T) {
 		laptop := newInst7Laptop(t, world.userVariantWorld, "laptop", inst7Claude())
 		laptop.login(ctx, t)
 		terminal := laptop.Terminal(ctx, t, "setup")
-		terminal.Await(inst8Intro + strings.ReplaceAll(inst9Skipped(t, world.NetworkId()), "\n", "\r\n") + inst8StepTwo)
+		terminal.Await(inst8Intro + strings.ReplaceAll(inst9Skipped(ctx, t, world.userVariantWorld), "\n", "\r\n") + inst8StepTwo)
 		laptop.approveChecklist(t, terminal)
 		if words := terminal.Finish(); !strings.Contains(words, "claude set up, sealed ") {
 			t.Fatalf("a signed-in laptop's setup does not end with Claude Code set up: %q", words)
@@ -257,7 +257,7 @@ func TestE2eUserInst9(t *testing.T) {
 		}
 		unread := "network " + sidecar.Id(team.NetworkId).String() + ": record_required is not known here, since this device opens no config head yet; run ur install again once it does"
 		terminal = desktop.Terminal(ctx, t, "setup")
-		terminal.Await(strings.ReplaceAll(inst9Skipped(t, sidecar.Id(team.NetworkId)), "\n", "\r\n") + inst8StepTwo)
+		terminal.Await(strings.ReplaceAll(inst9Skipped(ctx, t, side), "\n", "\r\n") + inst8StepTwo)
 		if _, preview := desktop.approveChecklist(t, terminal); !strings.Contains(preview, unread) {
 			t.Fatalf("a waiting desktop's install does not name the rule it can't read: %q", preview)
 		}
@@ -379,7 +379,7 @@ func TestE2eUserInst10(t *testing.T) {
 		laptop.stopDaemons(t)
 		requireNothing("ur login")
 		setup, install := laptop.script(ctx, t, "setup"), laptop.script(ctx, t, "install")
-		skipped := "ur setup is ur login, then ur install.\n" + inst9Skipped(t, world.NetworkId()) + "Step 2 of 2: ur install\n"
+		skipped := "ur setup is ur login, then ur install.\n" + inst9Skipped(ctx, t, world.userVariantWorld) + "Step 2 of 2: ur install\n"
 		if setup.stdout != skipped+install.stdout {
 			t.Fatalf("a signed-in ur setup says %q, not %q and ur install's own %q", setup.stdout, skipped, install.stdout)
 		}
