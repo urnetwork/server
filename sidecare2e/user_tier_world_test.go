@@ -175,9 +175,12 @@ type userTierDevice struct {
 	clock  *userTierCalendar
 	app    *sdk.Sidecar
 	needed chan string
+	// how often the core raised one, for a case whose app was not told
+	raisedCount atomic.Int64
 }
 
-// A device's own calendar, which a case moves on by itself: Not now ends by it, and no certificate or token does.
+// The calendar an app's Not now ends by, which a case moves on by itself. The device keeps real time beside it, since
+// api and the broker judge its proofs and tokens at theirs.
 type userTierCalendar struct {
 	sidecar.RealClock
 	offset atomic.Int64
@@ -201,7 +204,10 @@ func (self *userTierSheets) open(ctx context.Context, name string, deviceNames .
 		self.configureStripeBuyer(name, settings)
 		self.broker.configureDirectDevice(name, settings)
 		clock := &userTierCalendar{}
-		settings.Clock = clock
+		if settings.Compute == nil {
+			settings.Compute = sidecar.DefaultComputeClientSettings()
+		}
+		settings.Compute.SetClockForTest(clock)
 		clocks = append(clocks, clock)
 	})
 	if len(clocks) != len(deviceNames) {
@@ -239,6 +245,11 @@ func (self *userTierSheets) open(ctx context.Context, name string, deviceNames .
 			world: self, person: person, name: deviceNames[index], device: device, core: core, caller: caller, clock: clocks[index], needed: make(chan string, 64),
 		}
 		opened.app = openUserTierDeviceApp(ctx, t, core)
+		t.Cleanup(core.AddEventCallback(func(event sidecar.SidecarEvent) {
+			if event.Kind == sidecar.SidecarEventComputeNeeded {
+				opened.raisedCount.Add(1)
+			}
+		}))
 		subscription := opened.app.AddEventListener(userSdkEventListener(func(event *sdk.SidecarEvent) {
 			if event.Kind == string(sidecar.SidecarEventComputeNeeded) {
 				opened.needed <- event.Outcome
@@ -372,7 +383,8 @@ func (self *userTierDevice) requireNeeded(ctx context.Context, t testing.TB, act
 			t.Fatalf("%s was told a plan is needed for %q, want %q", self.name, got, action)
 		}
 	case <-wait.Done():
-		t.Fatalf("%s was not told a plan is needed for %s: %v", self.name, action, wait.Err())
+		t.Fatalf("%s was not told a plan is needed for %s, and its core has raised %d since it opened: %v", self.name, action,
+			self.raisedCount.Load(), wait.Err())
 	}
 }
 

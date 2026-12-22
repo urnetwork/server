@@ -258,7 +258,8 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		const stalePrompt, staleAnswer = "Apply my earlier Monday draft as it was.", "The old draft was refused."
 		const desktopCommit = "Move Dana's rehearsal to Tuesday"
 		desktopSteps := userBotFileSteps(repoId, int64(phoneWrite.Version), "rehearsal is on Monday", desktopText, desktopCommit)
-		staleSteps := []userBotFileStep{{id: "stale-write", name: sidecar.HarnessToolEvsWrite, failed: true,
+		// each prompt's first write comes after its own plan (DESIGN-COMPUTE §33.6)
+		staleSteps := []userBotFileStep{userBot1PlanStep("stale-plan", "Restore the older draft"), {id: "stale-write", name: sidecar.HarnessToolEvsWrite, failed: true,
 			args: userBotFileWriteArgs(repoId, firstVersion.Version, initial, "Restore the older draft"), result: "the path moved past base_version"}}
 		desktopTurns := userBotFileTurns(t, desktopPrompt, desktopAnswer, desktopSteps)
 		desktopHostSteps := userBot1HostSteps("desktop-host", host)
@@ -895,6 +896,14 @@ func runUserBotFileTerminal(ctx context.Context, t testing.TB, cli *userGatewayC
 
 // The terminal turn itself, for a caller that acts while it runs.
 func userBotFileTerminalTurn(ctx context.Context, cli *userGatewayCli, name, prompt, answer string) (string, error) {
+	return userBotFileTerminalUntil(ctx, cli, name, prompt, func(output string) bool {
+		_, rest, found := strings.Cut(output, answer)
+		return found && strings.Contains(rest, "$0.00 this run")
+	})
+}
+
+// A terminal turn whose person quits once the terminal has printed what done looks for.
+func userBotFileTerminalUntil(ctx context.Context, cli *userGatewayCli, name, prompt string, done func(output string) bool) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	cmd := cli.command(ctx, cli.executable, "harness", "--agent="+name)
@@ -922,7 +931,7 @@ func userBotFileTerminalTurn(ctx context.Context, cli *userGatewayCli, name, pro
 			sent = true
 			quit = prompt == "/close"
 		}
-		if _, rest, found := strings.Cut(output.String(), answer); sent && !quit && found && strings.Contains(rest, "$0.00 this run") {
+		if sent && !quit && done(output.String()) {
 			if _, err := terminal.WriteString("/quit\n"); err != nil {
 				return output.String(), err
 			}

@@ -397,7 +397,7 @@ func (self *par16Process) Kill() error {
 	return nil
 }
 
-// Lets take pass on the simulated clock.
+// Lets take pass on the clock, which a trial of the bench simulates.
 func par16Take(ctx context.Context, take time.Duration) error {
 	select {
 	case <-sidecar.RealClock{}.After(take):

@@ -56,13 +56,17 @@ func (self *userImportRoom) placeImageSkills() error {
 // The skills that stand in the room's harness, each by its folder's name with the file it loads.
 func (self *userImportRoom) skills(t testing.TB) map[string]string {
 	t.Helper()
-	entries, err := os.ReadDir(self.path("home/.claude/skills"))
+	folder := "home/.agents/skills"
+	if self.installed().Command[2] == "claude" {
+		folder = "home/.claude/skills"
+	}
+	entries, err := os.ReadDir(self.path(folder))
 	if err != nil {
 		t.Fatal(err)
 	}
 	skills := map[string]string{}
 	for _, entry := range entries {
-		data, err := os.ReadFile(self.path("home/.claude/skills/" + entry.Name() + "/SKILL.md"))
+		data, err := os.ReadFile(self.path(folder + "/" + entry.Name() + "/SKILL.md"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -239,7 +243,7 @@ func TestE2eUserImp15(t *testing.T) {
 		// 5. each folder under its signed licence
 		docs := world.pack(t, computetest.FakePackDocs)
 		world.release(t, "0.4.2-1", &computetest.FakeFeaturedSkill{Pack: docs, Commit: world.head(ctx, t, docs.Repo)})
-		room = world.getMore(ctx, t, docs.Name, docs.Name, "--harness", "claude")
+		room = world.getMore(ctx, t, docs.Name, docs.Name)
 		world.takeCards(t, userImportAction)
 		requireUserImportSkills(t, room, userImportSkillsBesideSidecar(t, map[string]string{
 			"doc-outline": string(docs.Files["skills/doc-outline/SKILL.md"].Data), "doc-tables": string(docs.Files["skills/doc-tables/SKILL.md"].Data),

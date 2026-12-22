@@ -64,8 +64,7 @@ func openParRepo(ctx context.Context, t testing.TB, stack *parStack, name string
 	return repo
 }
 
-// Whether the hosted repo holds branch now, by EVS's own list. Dana's git reads her laptop's mirror, which learns of a
-// branch the Harness pushed from EVS's notice, a moment later.
+// Whether the hosted repo holds branch now, by EVS's own list rather than the laptop's mirror of it.
 func (self *parRepo) holds(ctx context.Context, t testing.TB, branch string) bool {
 	t.Helper()
 	repo := self.git.evs.Repo(self.id)
@@ -348,10 +347,8 @@ func (self *parWriterRun) finish(ctx context.Context, t testing.TB, child *parWr
 	}
 	git := self.repo.git
 	tip := "origin/" + child.branch
-	awaitPassiveVaultT3(t, ctx, child.branch+" in Dana's own clone", func(context.Context) (bool, error) {
-		git.git("fetch", "--quiet", "origin")
-		return git.command("-C", git.cloneDir, "rev-parse", "--quiet", "--verify", tip).Run() == nil, nil
-	})
+	// her own git shows the branch at the first fetch, whoever pushed it
+	git.git("fetch", "--quiet", "origin")
 	if count := git.git("rev-list", "--count", "origin/main.."+tip); count != "3" {
 		t.Fatalf("%s's branch holds %s commits past the remote's main, want the lead's two and its one", child.name, count)
 	}
