@@ -360,3 +360,92 @@ func (self *userParStack) closeAgents() {
 		agent.Close()
 	}
 }
+
+// The status of the program the run belongs to once its dot is busy as asked,
+// with needsYou things waiting on Dana.
+func (self *userParStack) awaitDot(ctx context.Context, t testing.TB, runId sidecar.Id, busy sidecar.AgentState, needsYou int) sidecar.Id {
+	t.Helper()
+	var program sidecar.Id
+	awaitPassiveVaultT3(t, ctx, "the program's dot to read "+string(busy), func(ctx context.Context) (bool, error) {
+		status, err := userParProgramOf(ctx, self.core, runId)
+		if err != nil || status == nil {
+			return false, err
+		}
+		program = status.Program
+		return status.Busy == busy && status.NeedsYou == needsYou, nil
+	})
+	return program
+}
+
+// The same dot on Dana's phone, by the laptop's signed statuses.
+func (self *userParStack) awaitPhoneDot(ctx context.Context, t testing.TB, program, runId sidecar.Id, busy sidecar.AgentState, needsYou int) {
+	t.Helper()
+	last := ""
+	defer func() {
+		if t.Failed() {
+			t.Logf("the phone last read the program as %s", last)
+		}
+	}()
+	awaitPassiveVaultT3(t, ctx, "the program's dot on the phone to read "+string(busy), func(context.Context) (bool, error) {
+		raw, err := self.phone.app.Programs().Status(program.String())
+		if err != nil {
+			// the program's definition or its agents' cards have not reached the phone
+			last = err.Error()
+			return false, nil
+		}
+		last = raw
+		status := &sidecar.ProgramStatus{}
+		if err := json.Unmarshal([]byte(raw), status); err != nil {
+			return false, err
+		}
+		return status.Run != nil && *status.Run == runId && status.Busy == busy && status.NeedsYou == needsYou, nil
+	})
+}
+
+// The program's line in `ur program ls`.
+func (self *userParStack) programLine(ctx context.Context, t testing.TB, program sidecar.Id) string {
+	t.Helper()
+	output := self.ur(ctx, t, "program", "ls")
+	for line := range strings.Lines(output) {
+		if strings.Contains(line, program.String()) {
+			return strings.TrimSpace(line)
+		}
+	}
+	t.Fatalf("ur program ls does not show the running program:\n%s", output)
+	return ""
+}
+
+// The run's card names each of the waits, what it holds and how long, and no
+// other that lasted.
+func (self *userParStack) checkCard(t testing.TB, entry sidecar.HarnessAgent, waits map[*sidecar.HarnessWaitRecord]time.Duration) {
+	t.Helper()
+	state, err := self.harness.RunActivityState(entry.Id(), entry.Run().Id())
+	if err != nil || state.Activity == nil {
+		t.Fatalf("read the run's card: %v", err)
+	}
+	for wait, least := range waits {
+		shown := false
+		for _, open := range state.Activity.Waits {
+			if open.Id != wait.Id {
+				continue
+			}
+			shown = true
+			took := time.Duration(open.DurationMs) * time.Millisecond
+			if open.On != wait.On || open.Cause != wait.Cause || open.Holds != wait.Holds || took < least || least+userParSlack < took {
+				t.Errorf("the card shows %+v for a wait of %s", open, least)
+			}
+		}
+		if !shown {
+			t.Errorf("the card does not show the wait on %q", wait.On)
+		}
+	}
+	for _, open := range state.Activity.Waits {
+		known := false
+		for wait := range waits {
+			known = known || wait.Id == open.Id
+		}
+		if !known && open.Cause != sidecar.HarnessWaitProvider {
+			t.Errorf("the card shows a wait the run does not have: %+v", open)
+		}
+	}
+}

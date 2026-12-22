@@ -15,6 +15,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +30,10 @@ const (
 	userParAfterDecision  = "after Dana decided"
 	userParAfterStore     = "after the store came back"
 )
+
+// How far a figure measured across a move of the clock may stray from the move:
+// what the machine itself took meanwhile.
+const userParSlack = 45 * time.Second
 
 // userParRegister is the register as the tested build holds it: Appendix K's
 // rows and the sources whose waits they list.
@@ -133,6 +138,269 @@ func (self *userParRegister) blocking(t testing.TB, sources map[string][]byte) [
 		findings = append(findings, harnesswaits.BlockingFindings(name, files, file)...)
 	}
 	return findings
+}
+
+// userParRunLog is what a person reads of the runs as they go: each turn's meter
+// and each run's result.
+type userParRunLog struct {
+	stateLock sync.Mutex
+	usages    []*sidecar.HarnessEvent
+	ends      []*sidecar.HarnessEvent
+}
+
+func (self *userParRunLog) take(event *sidecar.HarnessEvent) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	switch event.Type {
+	case sidecar.HarnessEventUsage:
+		self.usages = append(self.usages, event)
+	case sidecar.HarnessEventAgentEnd:
+		self.ends = append(self.ends, event)
+	}
+}
+
+// The agent's results so far and its turns' meters, in order.
+func (self *userParRunLog) of(agent sidecar.HarnessAgent) (ends, usages []*sidecar.HarnessEvent) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	for _, event := range self.ends {
+		if event.Agent == agent.Id().String() {
+			ends = append(ends, event)
+		}
+	}
+	for _, event := range self.usages {
+		if event.Agent == agent.Id().String() {
+			usages = append(usages, event)
+		}
+	}
+	return ends, usages
+}
+
+// PAR-13: Every wait is seen, named and timed. Dana's program of two agents
+// waits on her twice, once with the other agent at work and once with nothing
+// else to do, and meets every other cause this stack has: each wait starts and
+// ends once in the feed, the dot and the card say what it holds and for how
+// long, the meter counts it once by cause, and only a long one is in the result.
+func TestE2eUserPar13(t *testing.T) {
+	register := readUserParRegister(t)
+	withUserParStack(t, "dana-par-13", func(t testing.TB, ctx context.Context, stack *userParStack) {
+		qualification := userParQualificationFor(t, "PAR-13", []string{"default"}, userParBeforeDecision, userParAfterDecision, userParAfterStore)
+		runs := &userParRunLog{}
+		defer stack.harness.Subscribe(runs.take)()
+		lead := stack.agent(ctx, t, "par-lead", sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait, sidecar.HarnessToolAskPerson,
+			sidecar.HarnessToolEvsRead, sidecar.HarnessToolEvsWrite, sidecar.HarnessToolJobWait)
+		leadRunId := lead.Run().Id()
+		meter := func() *sidecar.HarnessParallelMeter {
+			t.Helper()
+			meter, err := stack.harness.ParallelMeter(lead.Id(), leadRunId)
+			if err != nil || meter == nil {
+				t.Fatalf("read the run's meter: %v", err)
+			}
+			return meter
+		}
+
+		person := stack.meetPerson(ctx, t, lead, func(wait *userParPersonWait) {
+			// one agent waits on Dana and the other works
+			program := stack.awaitDot(ctx, t, leadRunId, sidecar.AgentStateWorking, 1)
+			line := stack.programLine(ctx, t, program)
+			if !strings.Contains(line, "● Working") || !strings.Contains(line, "1 waiting on you") || strings.Contains(line, "Waiting") {
+				t.Fatalf("the program's dot does not say it works while one thing waits on Dana: %q", line)
+			}
+			stack.awaitPhoneDot(ctx, t, program, leadRunId, sidecar.AgentStateWorking, 1)
+			before := meter()
+			stack.clock.Advance(time.Minute)
+			after := meter()
+			if work, wall := after.WorkMs-before.WorkMs, after.WallMs-before.WallMs; wall < time.Minute.Milliseconds() ||
+				work < time.Minute.Milliseconds() || (time.Minute+userParSlack).Milliseconds() < work {
+				t.Fatalf("a minute of one agent's answer counts %d ms of work in %d ms", work, wall)
+			}
+			stack.checkCard(t, lead, map[*sidecar.HarnessWaitRecord]time.Duration{wait.approval: time.Minute})
+			if line := stack.programLine(ctx, t, program); !strings.Contains(line, "waiting on your approval of evs_write") || !strings.Contains(line, "· 1 min") {
+				t.Fatalf("a minute in, the program does not name what it waits on: %q", line)
+			}
+		}, func(wait *userParPersonWait) {
+			// both wait, and nothing works
+			program := stack.awaitDot(ctx, t, leadRunId, sidecar.AgentStateWaiting, 2)
+			line := stack.programLine(ctx, t, program)
+			if !strings.Contains(line, "○ Waiting") || !strings.Contains(line, "needs you (2)") || strings.Contains(line, "Working") {
+				t.Fatalf("the program's dot does not say it only waits: %q", line)
+			}
+			stack.awaitPhoneDot(ctx, t, program, leadRunId, sidecar.AgentStateWaiting, 2)
+			before := meter()
+			stack.clock.Advance(3 * time.Minute)
+			after := meter()
+			moved := (3 * time.Minute).Milliseconds()
+			slack := userParSlack.Milliseconds()
+			for what, grew := range map[string]int64{
+				"wall time":     after.WallMs - before.WallMs,
+				"approval time": after.Waits[sidecar.HarnessWaitApproval] - before.Waits[sidecar.HarnessWaitApproval],
+				"question time": after.Waits[sidecar.HarnessWaitPerson] - before.Waits[sidecar.HarnessWaitPerson],
+			} {
+				// each cause counts its own three minutes, and the wall counts them once
+				if grew < moved || moved+slack < grew {
+					t.Errorf("three minutes of two waits add %d ms of %s", grew, what)
+				}
+			}
+			if work := after.WorkMs - before.WorkMs; work != 0 {
+				t.Errorf("%d ms of work was counted while the whole run waited on Dana", work)
+			}
+			stack.checkCard(t, lead, map[*sidecar.HarnessWaitRecord]time.Duration{wait.approval: 4 * time.Minute, wait.question: 3 * time.Minute})
+			qualification.at(t, stack.world, userParBeforeDecision)
+		})
+		qualification.at(t, stack.world, userParAfterDecision)
+		checkUserPar13Result(ctx, t, stack, runs, person)
+
+		stack.meetProviderRefusals(ctx, t, lead)
+		stack.meetKeys(ctx, t, lead)
+		stack.meetStoreAndJob(ctx, t, lead)
+		qualification.at(t, stack.world, userParAfterStore)
+		stack.meetChild(ctx, t, lead)
+		phone := stack.meetPhoneAway(ctx, t)
+
+		checkUserPar13Meter(t, stack, runs, lead, meter)
+		stack.closeAgents()
+		stack.waits.check(t)
+		phone.check(t)
+		records := slices.Concat(stack.waits.all(), phone.all())
+		register.checkRecords(t, records)
+		for _, cause := range userParReachableCauses {
+			if !slices.ContainsFunc(records, func(record *sidecar.HarnessWaitRecord) bool { return record.Cause == cause }) {
+				t.Errorf("no wait event has the cause %s", cause)
+			}
+		}
+		qualification.report(t)
+	})
+}
+
+// PAR-13's run with no waits: nothing in it takes any time on the laptop's
+// clock, and its meter shows how much ran at once and no waits.
+func TestE2eUserPar13NoWaits(t *testing.T) {
+	withUserParStack(t, "dana-par-13-no-waits", func(t testing.TB, ctx context.Context, stack *userParStack) {
+		runs := &userParRunLog{}
+		defer stack.harness.Subscribe(runs.take)()
+		const first, second = "Say hello.", "Say it again."
+		stack.model.onText(first, userParText("Hello."))
+		stack.model.onText(second, userParText("Hello again."))
+		agent := stack.agent(ctx, t, "par-quick", sidecar.HarnessToolEvsRead)
+		resume := stack.clock.Hold()
+		defer resume()
+		stack.prompt(ctx, t, agent, first)
+		userProgramIdle(ctx, t, agent)
+		stack.prompt(ctx, t, agent, second)
+		userProgramIdle(ctx, t, agent)
+		_, usages := runs.of(agent)
+		if len(usages) != 2 {
+			t.Fatalf("two quick answers show %d meters", len(usages))
+		}
+		for _, usage := range usages {
+			meter := usage.ParallelMeter()
+			if meter == nil || len(meter.Waits) != 0 || meter.WorkMs != 0 || meter.Parallel != 0 {
+				t.Fatalf("a run that waited for nothing shows %+v", meter)
+			}
+		}
+		if line := userParMeterLine(stack.model); !strings.Contains(line, " | parallel 0.0") || strings.Contains(line, " | waits ") {
+			t.Fatalf("a run that waited for nothing reads its meter as %q", line)
+		}
+		stack.closeAgents()
+		stack.waits.check(t)
+	})
+}
+
+// The newest meter line a model read.
+func userParMeterLine(model *userParModel) string {
+	line := ""
+	for _, call := range model.answered() {
+		if call.Request == nil {
+			continue
+		}
+		for _, message := range call.Request.Messages {
+			if message == nil {
+				continue
+			}
+			for text := range strings.Lines(message.Text()) {
+				if strings.Contains(text, "[sidecar] turn ") {
+					line = strings.TrimSpace(text)
+				}
+			}
+		}
+	}
+	return line
+}
+
+// The run's results name the two waits that lasted over two minutes, once each,
+// by the call and the question they held, and no shorter one.
+func checkUserPar13Result(ctx context.Context, t testing.TB, stack *userParStack, runs *userParRunLog, person *userParPersonWait) {
+	t.Helper()
+	ends, _ := runs.of(person.lead)
+	if len(ends) == 0 {
+		t.Fatal("the program's run ended with no result")
+	}
+	var out bytes.Buffer
+	renderer := sidecar.NewHarnessTerminalRenderer(&sidecar.HarnessTerminalRendererArgs{Out: &out})
+	for _, end := range ends {
+		renderer.Render(ctx, end)
+	}
+	named := []string{}
+	for line := range strings.Lines(out.String()) {
+		if at := strings.Index(line, "Waited "); 0 <= at {
+			named = append(named, strings.TrimSpace(line[at:]))
+		}
+	}
+	slices.Sort(named)
+	want := []string{}
+	for _, end := range []*sidecar.HarnessWaitRecord{person.approvalEnd, person.questionEnd} {
+		want = append(want, fmt.Sprintf("Waited %d min on %s", end.DurationMs/time.Minute.Milliseconds(), end.On))
+	}
+	slices.Sort(want)
+	if !slices.Equal(named, want) {
+		t.Fatalf("the result names the waits %q, want %q", named, want)
+	}
+	if took := time.Duration(person.approvalEnd.DurationMs) * time.Millisecond; took < 4*time.Minute || 5*time.Minute <= took ||
+		!strings.Contains(person.approvalEnd.On, "your approval of evs_write") || person.approvalEnd.CallId != "save-checklist" {
+		t.Fatalf("four minutes on Dana's approval read as %+v", person.approvalEnd)
+	}
+}
+
+// The last meter's waits are the run's wait events by cause, its parallel is
+// work over wall time, and the line the model reads says the same.
+func checkUserPar13Meter(t testing.TB, stack *userParStack, runs *userParRunLog, lead sidecar.HarnessAgent, read func() *sidecar.HarnessParallelMeter) {
+	t.Helper()
+	runIds := []sidecar.Id{}
+	for _, agent := range stack.harness.Agents() {
+		runIds = append(runIds, agent.Run().Id())
+	}
+	waited, counts := stack.waits.byCause(runIds...)
+	meter := read()
+	for _, cause := range slices.Sorted(maps.Keys(waited)) {
+		// an event floors its own time to a millisecond, and the meter only their sum
+		if short := meter.Waits[cause] - waited[cause]; short < 0 || counts[cause] < short {
+			t.Errorf("the meter counts %d ms waiting on a %s, and the run's %d wait events %d ms", meter.Waits[cause], cause, counts[cause], waited[cause])
+		}
+	}
+	for cause := range meter.Waits {
+		if counts[cause] == 0 {
+			t.Errorf("the meter counts time waiting on a %s and no wait event does", cause)
+		}
+	}
+	_, usages := runs.of(lead)
+	var previous *sidecar.HarnessParallelMeter
+	for i, usage := range usages {
+		meter := usage.ParallelMeter()
+		if meter == nil {
+			t.Fatalf("turn %d's meter does not read", i+1)
+		}
+		if 0 < meter.WallMs && meter.Parallel != float64(meter.WorkMs)/float64(meter.WallMs) {
+			t.Errorf("turn %d's parallel is %v for %d ms of work in %d ms", i+1, meter.Parallel, meter.WorkMs, meter.WallMs)
+		}
+		if previous != nil && (meter.WallMs < previous.WallMs || meter.WorkMs < previous.WorkMs) {
+			t.Errorf("turn %d's meter goes back: %+v after %+v", i+1, meter, previous)
+		}
+		previous = meter
+	}
+	if line := userParMeterLine(stack.model); !strings.Contains(line, " | waits ") || !strings.Contains(line, "approval 4 min") ||
+		!strings.Contains(line, "person 3 min") || !strings.Contains(line, " | parallel ") {
+		t.Errorf("the meter the agent reads is %q", line)
+	}
 }
 
 // PAR-14: Every wait is in the register. The code's waits and Appendix K agree
@@ -298,7 +566,3 @@ func checkUserPar14Mismatches(t testing.TB, register *userParRegister) {
 		t.Errorf("a row with no deadline and no reason is found as %q", findings)
 	}
 }
-
-// How far a figure measured across a move of the clock may stray from the move:
-// what the machine itself took meanwhile.
-const userParSlack = 45 * time.Second
