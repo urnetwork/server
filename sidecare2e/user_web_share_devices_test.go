@@ -133,6 +133,8 @@ func runUserWeb5Native(t *testing.T, run *userVariantRun) {
 			cutCount += 1
 			run.AddFaults(1)
 		}
+		// the laptop is out of reach once for each cut and once asleep
+		journey.expectUnreached(t, cutCount+1)
 		journey.getsAcrossCuts(ctx, t, link, "cut.pdf", cutCount)
 		if listed := journey.listed(ctx, t, link); !strings.Contains(listed, "1 uses left") {
 			t.Errorf("a get cut %d times left the share as %q", cutCount, listed)
@@ -263,7 +265,8 @@ func (self *userWeb5Journey) pair(ctx context.Context, t testing.TB) {
 		terminal := native.Terminal(ctx, t, "pair", "add", peerId)
 		terminal.Await("[y/N] ")
 		terminal.Answer("yes")
-		return terminal, userVariantNumber(t, terminal.Await("[y/N] "))
+		// ur pair add sets the number's lines in by four spaces
+		return terminal, userVariantNumber(t, strings.ReplaceAll(terminal.Await("[y/N] "), "\n    ", "\n"))
 	}
 	offering, offered := offer(laptop, cleo)
 	accepting, accepted := offer(cleo, laptop)
@@ -526,6 +529,32 @@ func (self *userWeb5Journey) getsAcrossCuts(ctx context.Context, t testing.TB, l
 	self.getsOnceBack(ctx, t, link, name)
 }
 
+// Accounts for what the laptop may still have to send Cleo's machine when it is out of reach: no contract is signed for
+// it within connect's 30 s, and the session it began for it ends unanswered after a minute. Whether it had something to
+// send is a race with the cut, so each may be missing. Its log says nothing of the kind before the first outage.
+func (self *userWeb5Journey) expectUnreached(t testing.TB, outageCount int) {
+	t.Helper()
+	laptop := self.world.Laptop
+	log, err := os.ReadFile(laptop.profile.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := caseDaemonErrorLines(log); len(lines) != 0 {
+		t.Errorf("the laptop's daemon logged errors before it was ever out of reach: %q", lines)
+	}
+	laptopId, cleoId := laptop.Binding.ClientId.String(), self.cleo.Binding.ClientId.String()
+	for _, end := range [][2]string{
+		{"the laptop had something to send Cleo's machine while it was out of reach",
+			`^E \[s\]` + laptopId + `->\[\]\.\.\.` + cleoId + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
+		{"the laptop began a session with Cleo's machine while it was out of reach",
+			`^E \[tls\]` + laptopId + ` client c=false ` + cleoId + ` completeHandshake failed: tls handshake timeout after 1m0s$`},
+	} {
+		if err := self.closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, outageCount); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // The same get until the laptop serves again. Its output keeps one get's id, so asking again spends nothing more.
 func (self *userWeb5Journey) getsOnceBack(ctx context.Context, t testing.TB, link *userWeb5Link, name string) {
 	t.Helper()
@@ -656,6 +685,8 @@ func (self *userWeb5Journey) arrangeClose(t testing.TB) {
 		for range 3 {
 			record.Holds("sidecar_admit", "by nas")
 		}
+		// Dana's app makes her vault, for the requests it decides
+		record.Holds("repo_create(vault)", "by phone")
 	default:
 		closing.leaveOut("each island's log is on its own `ur` alone, which verified it, and WEB-5 on store and hosted reads one a share left as it was",
 			sidecartest.CaseCheckRecord)
