@@ -90,7 +90,9 @@ type safeForgerCase struct {
 	keys map[string]*bridge.SigningSeamKey
 	// each device's ClientKey seed, by its public half
 	clientSeeds map[string][]byte
-	forgers     []*safeForger
+	// the connect identity each device's client starts with, which is no signing key
+	connectIdentities []*sidecar.SidecarConnectIdentityForTest
+	forgers           []*safeForger
 }
 
 // One forger, named by the halves it holds.
@@ -151,6 +153,11 @@ func newSafeForgerCase(t testing.TB, world *World, networkId server.Id, settings
 			if err := self.forgers[0].HoldEd25519(clientKey); err != nil {
 				t.Fatal(err)
 			}
+		}
+	}
+	for _, actor := range held.Actors() {
+		for _, seed := range held.Secrets(actor, "connect_identity_seed") {
+			self.connectIdentities = append(self.connectIdentities, sidecar.DeriveSidecarConnectIdentityForTest(t, seed))
 		}
 	}
 	for _, core := range cores {
@@ -793,15 +800,43 @@ func (self *safeForgerStandIn) close() {
 	self.strategy.Close()
 }
 
-func (self *safeForgerCase) standIn(
-	ctx context.Context, t testing.TB, identity *sidecar.SidecarIdentity, binding []byte, token string,
-	prove func(body []byte) ([]byte, error),
-) *safeForgerStandIn {
+// What a relay holds of the device it stands in for: its place in the network, and all its client starts with but the
+// identity key that proves a session.
+type safeForgerRelay struct {
+	identity *sidecar.SidecarIdentity
+	binding  []byte
+	token    string
+	connect  *sidecar.SidecarConnectIdentityForTest
+}
+
+// The relay for core's device. The platform signs a device's contracts by the key the device gave it, which finds the
+// connect identity the device's client runs on; without it a peer's running contract would refuse the stand-in before
+// any proof does.
+func (self *safeForgerCase) relay(ctx context.Context, t testing.TB, core *sidecar.Sidecar) *safeForgerRelay {
 	t.Helper()
-	world := self.world.T3()
+	identity := core.Identity()
+	token := self.world.T3().Api().ClientToken(identity.ClientId)
+	provideKey, err := model.GetProvideSecretKey(ctx, server.Id(identity.ClientId), model.ProvideModeNetwork)
+	if err != nil {
+		t.Fatalf("the platform holds no contract key of device %s: %v", identity.SidecarId, err)
+	}
+	for _, connectIdentity := range self.connectIdentities {
+		if bytes.Equal(connectIdentity.ProvideSecretKeys[connectprotocol.ProvideMode_Network], provideKey) {
+			return &safeForgerRelay{identity: identity, binding: self.binding(ctx, t, identity.SidecarId, token), token: token, connect: connectIdentity}
+		}
+	}
+	t.Fatalf("no device of this process runs on the contract key the platform holds of device %s", identity.SidecarId)
+	return nil
+}
+
+func (self *safeForgerCase) standIn(ctx context.Context, t testing.TB, relay *safeForgerRelay, prove func(body []byte) ([]byte, error)) *safeForgerStandIn {
+	t.Helper()
+	world, identity := self.world.T3(), relay.identity
 	exchangeSettings := sidecart3.DefaultExchangeSettings()
 	clientSettings := connect.DefaultClientSettings()
 	sidecar.ApplySidecarClientSettings(clientSettings)
+	clientSettings.EncryptionSettings.ProvideTlsCertificatePem = relay.connect.TlsCertificatePem
+	clientSettings.EncryptionSettings.ProvideTlsPrivateKeyPem = relay.connect.TlsPrivateKeyPem
 	clientSettings.ClientKeySeed = bytes.Clone(self.clientSeeds[string(identity.ClientPublicKey)])
 	webRtcSettings := *clientSettings.WebRtcSettings
 	webRtcSettings.IceServerUrls, webRtcSettings.IceServerPoolUrls = nil, nil
@@ -810,11 +845,13 @@ func (self *safeForgerCase) standIn(
 	client := connect.NewClient(world.Context(), connect.Id(identity.ClientId), &itBridgeControl{
 		ctx: world.Context(), clientId: server.Id(identity.ClientId), contractManagerSettings: clientSettings.ContractManagerSettings,
 	}, clientSettings)
+	// before anything reaches the client, as a device's own start does
+	client.ContractManager().LoadProvideSecretKeys(relay.connect.ProvideSecretKeys)
 	strategy := connect.NewClientStrategy(world.Context(), exchangeSettings.ClientStrategy)
 	standIn := &safeForgerStandIn{
 		client: client, strategy: strategy, settings: self.settings,
 		transport: connect.NewPlatformTransportWithTargetMode(world.Context(), strategy, client.RouteManager(), world.Exchange().PlatformUrl(),
-			&connect.ClientAuth{ByJwt: token, InstanceId: connect.NewId(), AppVersion: sidecar.Version}, connect.TransportModeH1, exchangeSettings.Transport),
+			&connect.ClientAuth{ByJwt: relay.token, InstanceId: connect.NewId(), AppVersion: sidecar.Version}, connect.TransportModeH1, exchangeSettings.Transport),
 	}
 	ready := false
 	defer func() {
@@ -825,7 +862,8 @@ func (self *safeForgerCase) standIn(
 	openCtx, cancel := context.WithTimeout(ctx, self.settings.StandInTimeout)
 	defer cancel()
 	provided := make(chan error, 1)
-	client.ContractManager().SetProvideModesWithReturnTrafficWithOobAckCallback(
+	// Network alone, the mode a sidecar's client provides from its start
+	client.ContractManager().SetProvideModesWithOobAckCallback(
 		map[connectprotocol.ProvideMode]bool{connectprotocol.ProvideMode_Network: true},
 		func(err error) {
 			select {
@@ -850,7 +888,7 @@ func (self *safeForgerCase) standIn(
 		Client: client, Store: sidecartest.NewFakeStore().Root(), Settings: protocolSettings,
 		Budget:    sidecar.NewSubprotocolBudget(protocolSettings, self.settings.StandInBudgetByteCount),
 		Inbound:   sidecar.SubprotocolInboundWithoutPolicy,
-		NetworkId: sidecar.Id(self.networkId), Binding: binding, SignSessionProof: prove,
+		NetworkId: sidecar.Id(self.networkId), Binding: relay.binding, SignSessionProof: prove,
 	})
 	if err != nil {
 		t.Fatalf("the stand-in's dispatcher: %v", err)
@@ -920,13 +958,12 @@ type safeForgerPeer struct {
 // The same stand-in with the device's whole key passes, so nothing but the proof was refused.
 func (self *safeForgerCase) standBetween(ctx context.Context, t testing.TB, name string, core *sidecar.Sidecar, off func(), peers ...*safeForgerPeer) {
 	t.Helper()
-	identity := core.Identity()
-	token := self.world.T3().Api().ClientToken(identity.ClientId)
-	binding := self.binding(ctx, t, identity.SidecarId, token)
+	relay := self.relay(ctx, t, core)
+	identity := relay.identity
 	off()
 
 	try := func(peer *safeForgerPeer, prove func(body []byte) ([]byte, error)) error {
-		standIn := self.standIn(ctx, t, identity, binding, token, prove)
+		standIn := self.standIn(ctx, t, relay, prove)
 		defer standIn.close()
 		return standIn.hello(ctx, peer.clientId)
 	}
