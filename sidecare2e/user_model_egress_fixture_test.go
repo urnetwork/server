@@ -289,7 +289,7 @@ func (self *userPlanChat) failed(t testing.TB, ctx context.Context, text string)
 		}
 		switch event.Type {
 		case sidecar.HarnessEventUiRequest, sidecar.HarnessEventApprovalPending:
-			t.Fatalf("%s asked something with %s", self.name, event.Type)
+			t.Fatalf("%s asked something with %s: %s", self.name, event.Type, userPlanQuestion(event))
 		case sidecar.HarnessEventAgentSettled:
 			reason, message := "", ""
 			event.Decode("stopReason", &reason)

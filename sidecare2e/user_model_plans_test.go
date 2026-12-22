@@ -661,7 +661,7 @@ func (self *userPlanChat) settled(ctx context.Context, answer string) error {
 				shown = message.Text()
 			}
 		case sidecar.HarnessEventUiRequest, sidecar.HarnessEventApprovalPending:
-			return fmt.Errorf("%s asked something with %s", self.name, event.Type)
+			return fmt.Errorf("%s asked something with %s: %s", self.name, event.Type, userPlanQuestion(event))
 		case sidecar.HarnessEventAgentSettled:
 			reason := ""
 			event.Decode("stopReason", &reason)
@@ -710,6 +710,15 @@ func (self *userPlanChat) choose(t testing.TB, question *sidecar.HarnessUiReques
 	if err := self.view.RespondUi(question.Id, string(answer)); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// What the app would show for an event that asks something.
+func userPlanQuestion(event *sidecar.HarnessEvent) string {
+	request := event.UiRequest()
+	if request == nil {
+		return "no question"
+	}
+	return fmt.Sprintf("%s %q %q %q %s %d", request.Method, request.Title, request.Message, request.Options, request.DisclosureId, request.DisclosureVersion)
 }
 
 // The next event the app shows.
