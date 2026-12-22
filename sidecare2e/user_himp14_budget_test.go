@@ -169,7 +169,8 @@ func TestE2eUserHimp14Budget(t *testing.T) {
 				}
 			})
 			defer unsubscribe()
-			decideHimp14Raise(ctx, t, devices, approvalId, devices.billingAgent(ctx, agent), decision)
+			// a run's budget is its own agent's, not the registered card's
+			decideHimp14Raise(ctx, t, devices, approvalId, agent.Id(), decision)
 			if err := agent.WaitForIdle(ctx); err != nil {
 				t.Fatal(err)
 			}

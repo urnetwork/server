@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -37,6 +38,8 @@ const (
 	// still be there: "about a minute later", with what one purge takes on a busy test host.
 	userStore2PurgeLeast = 60 * time.Second
 	userStore2PurgeMost  = 3 * time.Minute
+	// from the start of the minute that replaced a version, the latest its history may still call it kept
+	userStore2CollectedMost = 2*time.Minute + 10*time.Second
 	// the pushed file a full disk has no room for
 	userStore2FullFileByteCount = 4 << 20
 )
@@ -630,24 +633,36 @@ func (self *userStore2Scratch) awaitGone(ctx context.Context, t testing.TB) {
 		}
 	}
 	evs := self.journey.world.Phone.app.GetEvs()
-	callback, result := connect.NewBlockingApiCallback[*sdk.SidecarHistory](ctx)
-	evs.History(self.journey.scratchId, userStore2ScratchPath, callback)
-	history := userStoreAwait(ctx, t, "read the scratch file's history", result)
-	if history == nil || !history.Ok || history.Versions == nil {
-		t.Fatalf("the phone shows no history of the scratch file: %+v", history)
-	}
-	states := map[int64]string{}
-	for i := range history.Versions.Len() {
-		version := history.Versions.Get(i)
-		states[version.Version] = version.State
-	}
 	want := map[int64]string{first.version: "kept", newest.version: "kept"}
 	for _, version := range replaced {
 		want[version.version] = "collected"
 	}
-	for version, state := range want {
-		if states[version] != state {
-			t.Errorf("the phone shows version %d of the scratch file as %q, want %s", version, states[version], state)
+	// the store calls a version collected from a minute after the end of the minute that replaced it (QD-219)
+	collectedBy := last.Truncate(time.Minute).Add(userStore2CollectedMost)
+	for {
+		callback, result := connect.NewBlockingApiCallback[*sdk.SidecarHistory](ctx)
+		evs.History(self.journey.scratchId, userStore2ScratchPath, callback)
+		history := userStoreAwait(ctx, t, "read the scratch file's history", result)
+		if history == nil || !history.Ok || history.Versions == nil {
+			t.Fatalf("the phone shows no history of the scratch file: %+v", history)
+		}
+		states := map[int64]string{}
+		for i := range history.Versions.Len() {
+			if version := history.Versions.Get(i); want[version.Version] != "" {
+				states[version.Version] = version.State
+			}
+		}
+		if maps.Equal(states, want) {
+			break
+		}
+		if collectedBy.Before(time.Now()) {
+			t.Errorf("the phone shows the versions of the scratch file as %v, want %v", states, want)
+			break
+		}
+		select {
+		case <-look.C:
+		case <-ctx.Done():
+			t.Fatalf("the phone shows the versions of the scratch file as %v: %v", states, ctx.Err())
 		}
 	}
 	if file := userStoreAwaitPathVersion(ctx, t, evs, self.journey.scratchId, userStore2ScratchPath, newest.version); !bytes.Equal(file.Data, newest.body) {

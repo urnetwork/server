@@ -173,6 +173,8 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Configure = append(settings.Configure, closing.join)
 		world := newUserVariantBase(t, settings)
+		// where the guest's VPN component keeps its place in the network's policy, as in an app's own storage
+		sdk.SetSpaceStorageForTest(t, world.Space, t.TempDir())
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
@@ -180,6 +182,7 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 		world.AllowPhoneApprovals(ctx, t)
 		settings.PhoneDevice = userHomeForwardDevice
 		guest := world.AddPhone(ctx, t)
+		guest.app.SetForwardingDevice(guest.device)
 		settings.PhoneDevice = nil
 		tablet := world.AddPhone(ctx, t)
 		sam, nasId, laptopId := world.Phone, world.Nas.Binding.SidecarId, world.Laptop.Binding.SidecarId

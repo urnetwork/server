@@ -142,7 +142,7 @@ func checkUserFile11Index(ctx context.Context, t testing.TB, repo *sidecar.EvsRe
 	}
 	names, zeroTail, cameWithLast := 0, 0, false
 	for path, plaintext := range files {
-		info, err := repo.ReadVersion(ctx, &sidecar.EvsReadArgs{Path: path}, &bytes.Buffer{})
+		info, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path}, &bytes.Buffer{})
 		if err != nil {
 			t.Fatalf("read the save index file %s came with: %v", path, err)
 		}

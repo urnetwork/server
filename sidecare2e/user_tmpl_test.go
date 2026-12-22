@@ -795,7 +795,9 @@ func TestE2eUserTmpl19Enclave(t *testing.T) {
 				t.Fatalf("with build1 off, Monday's run shows as %+v", row)
 			}
 		})
+		// each repository's Guardrails missed the same Monday
 		world.awaitRuns(ctx, t, "acme/api", 1)
+		world.awaitRuns(ctx, t, "acme/notes", 1)
 		world.awaitSchedule(ctx, t, installed.Program, "Monday's run after build1's return", func(row *sidecar.ProgramListSchedule) bool {
 			return row.LastOutcome == sidecar.ProgramScheduleCompleted
 		})
@@ -811,7 +813,7 @@ func TestE2eUserTmpl19Enclave(t *testing.T) {
 		if runs, _ := world.host.ran("acme/api", "golangci-lint"); len(runs) != 1 {
 			t.Fatalf("a run past its window started: %+v", runs)
 		}
-		world.nothingLocal(ctx, t, 1)
+		world.nothingLocal(ctx, t, 2)
 		world.page(t, installed.Program, sidecar.ProgramScheduleSkippedLate, tmpl17Trigger)
 		qualification.checkpoint(t, world.World)
 		const source = "a line of its source"

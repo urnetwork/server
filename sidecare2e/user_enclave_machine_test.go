@@ -87,7 +87,7 @@ func (self *userEncOutside) git(ctx context.Context, t testing.TB, dir string, a
 func TestE2eUserEnc1(t *testing.T) {
 	qualification := newUserVariantRun(t, "ENC-1", "fake-provider")
 	settings := newUserEncSettings("dana-enc1")
-	settings.Measured, settings.Timeout = newUserTeeEnclaves(t), 9*time.Minute
+	settings.Measured, settings.Models, settings.Timeout = newUserTeeEnclaves(t), userEncWideModels(), 9*time.Minute
 	settings.ChargeInterval, settings.ProviderHourNanoUsd = time.Second, 30_000_000_000
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const name, second, exit = "atlas-bench", "night-bench", "kitchen"
@@ -712,6 +712,6 @@ func TestE2eUserEnc1MapsListener(t *testing.T) {
 
 // Cathedral's exec channel shows a disclosure of its own before it is used.
 func TestE2eUserEnc1CathedralExec(t *testing.T) {
-	t.Skip("not run: no release runs a person's or an agent's command over Cathedral's exec channel. sidecar/ssh_enclave_evidence.go refuses a " +
-		"Cathedral room, whose rooms give no session evidence yet, and the policy names no disclosure of the exec channel's to show first")
+	t.Skip("not run: no release runs a person's or an agent's command over Cathedral's exec channel, and the policy names no disclosure of " +
+		"that channel's to show first. A command in a Cathedral room goes over the room's own SSH, which TestE2eUserScope4 runs")
 }
