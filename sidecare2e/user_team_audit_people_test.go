@@ -212,7 +212,10 @@ func (self *userTeam8People) open(ctx context.Context, t testing.TB, base *userV
 		name     string
 		member   *WorldTeamMember
 		approver *sidecart3.T3Device
-	}{{&self.anaTerminal, "ana-laptop", team.Owner, self.ana}, {&self.benTerminal, "ben-laptop", self.ben, self.benLaptop}} {
+	}{
+		{native: &self.anaTerminal, name: "ana-laptop", member: team.Owner, approver: self.ana},
+		{native: &self.benTerminal, name: "ben-laptop", member: self.ben, approver: self.benLaptop},
+	} {
 		handles := *base
 		handles.Network, handles.Credential = team.T3Network, strings.TrimPrefix(each.member.Root, "Bearer ")
 		native := handles.openNative(ctx, t, each.name)
@@ -286,7 +289,10 @@ func (self *userTeam8People) changeRoles(ctx context.Context, t testing.TB, sink
 		role   model.NetworkMemberRole
 		laptop *sidecart3.T3Device
 		app    **sdk.Sidecar
-	}{{self.ben, model.NetworkMemberRoleAdmin, self.benLaptop, &self.benPhone}, {self.gil, model.NetworkMemberRoleAuditor, self.gilLaptop, &self.gilPhone}} {
+	}{
+		{member: self.ben, role: model.NetworkMemberRoleAdmin, laptop: self.benLaptop, app: &self.benPhone},
+		{member: self.gil, role: model.NetworkMemberRoleAuditor, laptop: self.gilLaptop, app: &self.gilPhone},
+	} {
 		if err := self.team.AwaitServerRole(ctx, each.member, each.role); err != nil {
 			t.Fatal(err)
 		}

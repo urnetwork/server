@@ -89,7 +89,7 @@ func TestE2eUserTeam9EnclavesEnd(t *testing.T) {
 			name   string
 			target sidecar.EnclaveLifecycleTarget
 			room   *enclaveRoom
-		}{{"running", running, runningRoom}, {"stopped", stopped, stoppedRoom}} {
+		}{{name: "running", target: running, room: runningRoom}, {name: "stopped", target: stopped, room: stoppedRoom}} {
 			name, room := ended.name, ended.room
 			userRecoveryWait(ctx, t, "the deleted Team's "+name+" enclave to be removed", func() (bool, error) {
 				record := world.record(ctx, networkId, ended.target)
