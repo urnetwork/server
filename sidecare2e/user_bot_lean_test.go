@@ -78,8 +78,14 @@ func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
 		}
 
 		// the laptop's own model is a strong one, which says what it understood before its first write. It does so at
-		// once: five turns without a plan bring it a reminder.
+		// once: five turns without a plan bring it a reminder. The plan names a note of each turn's reads, as three turns
+		// outside a plan's files bring it another.
 		plan := userBot1PlanStep(userBot7PlanCall, "Rename the old API in the notes")
+		notes := []string{}
+		for offset := 0; offset < readCount; offset += batchSize {
+			notes = append(notes, fmt.Sprintf("note-%03d.txt", offset+1))
+		}
+		plan.args["steps"] = []map[string]any{{"id": "change", "title": "Rename the API in the notes", "state": "doing", "estimate": 5, "makes": notes}}
 		expected[plan.id] = plan.result
 		turns := []*computetest.ScriptedTurn{{Match: &computetest.ScriptedMatch{UserText: prompt},
 			ToolCalls: []*computetest.ScriptedToolCall{userBot7Call(t, plan.id, plan.name, plan.args)}}}

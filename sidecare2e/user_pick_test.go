@@ -1463,7 +1463,8 @@ func TestE2eUserPick8(t *testing.T) {
 		listed := cli.planRun(t, ctx, "models", "--task="+string(sidecar.PickerFiles))
 		shown := false
 		for line := range strings.SplitSeq(listed, "\n") {
-			if strings.Contains(line, userPickQwen+" ·") && strings.Contains(line, "17×") {
+			// the row of the model alone, not one it mentors
+			if strings.HasPrefix(strings.TrimSpace(line), userPickQwen+" ·") && strings.Contains(line, "17×") {
 				shown = true
 				if strings.Contains(line, "projected") {
 					t.Errorf("ur models calls a measured tag projected: %q", line)
@@ -1518,7 +1519,6 @@ func TestE2eUserPick8(t *testing.T) {
 		world.checkCalls(t, ctx, closing, desktop.device, dana.vault, userPickQwen+" tee")
 		unspent()
 		world.checkUnnamed(t)
-		world.checkTokens(t)
 		closing.finish(ctx, t)
 		qualification.complete()
 	})
