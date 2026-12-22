@@ -1410,12 +1410,7 @@ func TestE2eUserSafe3(t *testing.T) {
 		}
 		// and a visitor's old browser still opens a public page, and is counted there
 		page := forgers.publishPage(ctx, t, ana, pageHost)
-		var group tls.CurveID
-		awaitPassiveVaultT3(t, ctx, "acme's page for a new browser", func(ctx context.Context) (bool, error) {
-			var err error
-			group, err = page.visit(ctx, world, tls.VersionTLS13)
-			return err == nil, nil
-		})
+		group := page.awaitVisit(ctx, t, world)
 		if older := page.front.OlderTlsSessionCount(); group != tls.X25519MLKEM768 || older != 0 {
 			t.Fatalf("a new browser agreed %s and %d sessions were counted as older", group, older)
 		}

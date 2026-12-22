@@ -24,6 +24,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// The actions the cards of a Get and of a removal name.
 const (
 	userImportCreateCard = "enclave_create"
 	userImportDeleteCard = "enclave_delete"
@@ -75,7 +76,8 @@ func (self *userImportRoomWorld) runningHold(ctx context.Context) (int64, error)
 			return 0, err
 		}
 		if record.State == protocol.EnclaveState_ENCLAVE_STATE_RUNNING {
-			held += record.PricePerHourNanoUsd * int64(self.computeLedgerWorld.settings.EnclaveInterval) / int64(time.Hour)
+			// in seconds, which every interval is whole ones of: a price times nanoseconds passes an int64
+			held += record.PricePerHourNanoUsd * int64(self.computeLedgerWorld.settings.EnclaveInterval/time.Second) / int64(time.Hour/time.Second)
 		}
 	}
 	return held, nil
@@ -621,6 +623,7 @@ type userImportCall struct {
 	err     error
 }
 
+// What a failed step prints of the call.
 func (self *userImportCall) String() string {
 	return fmt.Sprintf("refused %t, error %v: %s", self.refused, self.err, self.text)
 }

@@ -523,6 +523,13 @@ func (self userCalendarProcessTable) Process(pid int) (*sidecar.ProcessInfo, err
 // while using the current authorization window for the MCP requests.
 func userCalendarMcp(ctx context.Context, t testing.TB, device *sidecart3.T3Device) (*mcpclient.ClientSession, *sidecar.RunStore, sidecar.Id, func()) {
 	t.Helper()
+	return userCalendarMcpSession(ctx, t, device, false)
+}
+
+// userCalendarMcp's session, whose calls the daemon's ingest writes to the
+// device's record where recorded is set, as a running daemon's does.
+func userCalendarMcpSession(ctx context.Context, t testing.TB, device *sidecart3.T3Device, recorded bool) (*mcpclient.ClientSession, *sidecar.RunStore, sidecar.Id, func()) {
+	t.Helper()
 	running := device.Sidecar()
 	clock := sidecartest.NewFakeClock(device.Settings.ClockOrReal().Now())
 	runs, err := running.Runs()
@@ -549,7 +556,18 @@ func userCalendarMcp(ctx context.Context, t testing.TB, device *sidecart3.T3Devi
 	}
 	server := mcp.NewMcpServer(daemon, settings)
 	server.Binder().SetConfigCheck(func(context.Context, string, string) (bool, error) { return false, nil })
-	mcp.NewDaemonMcpCatalog(server, nil).Install(server)
+	closeIngest := func() {}
+	if recorded {
+		ingest := mcp.NewIngest(&mcp.IngestArgs{Server: server, Record: device.Settings.Record})
+		closeIngest = func() {
+			closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			ingest.Close(closeCtx)
+		}
+		mcp.NewDaemonMcpCatalog(server, ingest).Install(server)
+	} else {
+		mcp.NewDaemonMcpCatalog(server, nil).Install(server)
+	}
 	serverConn, clientConn := net.Pipe()
 	served := make(chan error, 1)
 	go func() {
@@ -568,6 +586,7 @@ func userCalendarMcp(ctx context.Context, t testing.TB, device *sidecart3.T3Devi
 		if err := <-served; err != nil && !errors.Is(err, context.Canceled) {
 			t.Logf("calendar MCP session ended: %v", err)
 		}
+		closeIngest()
 	}
 	if err != nil {
 		closeMcp()

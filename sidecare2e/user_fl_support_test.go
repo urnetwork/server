@@ -42,6 +42,9 @@ type userFlSupportRoute struct {
 	company  string
 	version  uint32
 	revision uint32
+	// the notice's lists, nil for the fixture's own
+	exposed []string
+	private []string
 }
 
 // The release's signed compute policy, as every device here installs it.
@@ -95,6 +98,9 @@ func (self *userFlSupportPolicy) publish(t testing.TB, route *userFlSupportRoute
 	notice.Locales[0].Summary = route.summary
 	notice.Locales[0].Exposed = []string{"The support conversation includes only the submitted fixture."}
 	notice.Locales[0].Private = []string{"Other fixture records stay private."}
+	if route.exposed != nil {
+		notice.Locales[0].Exposed, notice.Locales[0].Private = route.exposed, route.private
+	}
 	signed, err := self.release.Sign(policy, computetest.FakePolicySignerPolicy)
 	if err != nil {
 		t.Fatal(err)

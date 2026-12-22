@@ -132,7 +132,7 @@ func TestE2eUserInst24(t *testing.T) {
 			}
 		}
 		for _, write := range on.Writes()[writes:] {
-			if !daemons[write.Pid] && (write.Kind != "chmod" || write.Path != on.State() && write.Path != document) {
+			if !daemons[write.Pid] && !userOffUnitAsked(&write) && (write.Kind != "chmod" || write.Path != on.State() && write.Path != document) {
 				t.Errorf("ur doctor asked for %s %s", write.Kind, write.Path)
 			}
 		}

@@ -219,16 +219,20 @@ func due13Children(kind string, from, through int) []string {
 	return names
 }
 
+// The file a child writes, in a folder of its own: children that write into one folder are told of each other, and
+// each word of that is a turn more.
+func due13File(folder, name string) string { return folder + "/" + name + "/text.md" }
+
 // The lead's plan: 36 parts and their check in the first pass, 10 extras later.
 func due13Plan() duePlan {
 	plan := duePlan{Goal: "Write the atlas", Ask: "Write the atlas's parts and check them.", Done: "Every part is written and checked.",
 		FirstPass: []string{"parts", "check"}, Deadline: "5:00 pm", Estimate: 10}
 	for _, name := range due13Children("part", 1, due13PartCount) {
-		plan.Steps = append(plan.Steps, dueStep{Id: name, Title: "Write " + name, State: "todo", Pass: 1, Estimate: 5, Makes: []string{"parts/" + name + ".md"}})
+		plan.Steps = append(plan.Steps, dueStep{Id: name, Title: "Write " + name, State: "todo", Pass: 1, Estimate: 5, Makes: []string{due13File("parts", name)}})
 	}
 	plan.Steps = append(plan.Steps, dueStep{Id: "check", Title: "Check the parts", State: "todo", Pass: 1, Estimate: 5, Makes: []string{"checks/parts.md"}})
 	for _, name := range due13Children("extra", 1, due13ExtraCount) {
-		plan.Steps = append(plan.Steps, dueStep{Id: name, Title: "Write " + name, State: "todo", Pass: "later", Estimate: 5, Makes: []string{"extras/" + name + ".md"}})
+		plan.Steps = append(plan.Steps, dueStep{Id: name, Title: "Write " + name, State: "todo", Pass: "later", Estimate: 5, Makes: []string{due13File("extras", name)}})
 	}
 	return plan
 }
@@ -238,7 +242,7 @@ func due13Launches(t testing.TB, model, folder string, names []string) []*comput
 	t.Helper()
 	calls := []*computetest.ScriptedToolCall{}
 	for _, name := range names {
-		path := folder + "/" + name + ".md"
+		path := due13File(folder, name)
 		if name == due13Check {
 			path = "checks/parts.md"
 		}
@@ -281,7 +285,7 @@ func TestE2eUserDue13(t *testing.T) {
 	// 31 agents open in one step, each with writes of its own to her network's record
 	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, partServed, extraServed}, Configure: meter.install, StepWait: 2 * time.Minute}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		desk.knows(ctx, t, partModel, extraModel)
-		heard := desk.hearAll(t)
+		greeted, heard := len(desk.calls(extraModel)), desk.hearAll(t)
 		leadId, lead := desk.agent(t, due13Lead, leadModel)
 		desk.due13Tree(t, "survey", 16)
 		desk.due13Tree(t, "archive", 64)
@@ -358,8 +362,8 @@ func TestE2eUserDue13(t *testing.T) {
 			turn.stall.Release()
 		}
 		desk.awaitCalls(ctx, t, heard, parts, partTurns, due13PartCount)
-		if waiting := desk.waitingOn("extra-", "K-33"); len(waiting) != due13ExtraCount || len(desk.calls(extraModel)) != 0 {
-			t.Fatalf("with every part at work, %d extras wait and %d have asked their model", len(waiting), len(desk.calls(extraModel)))
+		if waiting := desk.waitingOn("extra-", "K-33"); len(waiting) != due13ExtraCount || len(desk.calls(extraModel)) != greeted {
+			t.Fatalf("with every part at work, %d extras wait and %d have asked their model", len(waiting), len(desk.calls(extraModel))-greeted)
 		}
 		// no part waits any more, so the extras start as places come free
 		again := role.turn(t, "", dueCall(t, "wait-extras", "agent_wait", map[string]any{"agents": extraNames, "mode": "any"}))

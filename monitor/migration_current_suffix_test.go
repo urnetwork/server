@@ -51,9 +51,12 @@ func TestMigrationsCurrentSuffixExactSchemaPrefixes(t *testing.T) {
 }
 
 func TestMigrationsCurrentSuffixSchemaFaultsReachSignal(t *testing.T) {
+	// The head the catalog certifies: past it, where a pending build's own
+	// groups lie, no predicate is drift (TestMigrationsForwardSchemaAuthorityBoundary).
+	head := server.RegisteredMigrationCount()
 	// The explicit distributed successor carries the admitted-claim chain's
 	// complete historical custody; no unrelated future retirement is accepted.
-	custodian := migrationDistributedRecoveryTestOwner(t, server.CompetitionExecutorAdmissionClaimMigrationVersion(), server.MigrationCount()).requiredVersion
+	custodian := migrationDistributedRecoveryTestOwner(t, server.CompetitionExecutorAdmissionClaimMigrationVersion(), head).requiredVersion
 	handoffBodies := server.CompetitionReviewHandoffBodiesSql()
 	_, _, _, _, twoMemberIdentityGuard, _, _, _ := server.CompetitionSnowTwoMemberWinnerReviewBodiesSql()
 	_, _, _, unamendedEquivalenceGuard, _ := server.CompetitionDistributedEvaluationBodiesSql()
@@ -558,13 +561,14 @@ func TestMigrationsCurrentSuffixSchemaFaultsReachSignal(t *testing.T) {
 	// that head; inherited guards transfer with the published contract.
 	for _, fault := range faults {
 		artifact := migrationCurrentSuffixTestContract(t, fault.version).artifact
-		if artifact.requiredVersion > server.MigrationCount() ||
-			(artifact.removedVersion != 0 && artifact.removedVersion <= server.MigrationCount()) {
-			t.Fatalf("%s expects inactive migration owner %d at head %d", fault.name, fault.version, server.MigrationCount())
+		if artifact.requiredVersion > head ||
+			(artifact.removedVersion != 0 && artifact.removedVersion <= head) {
+			t.Fatalf("%s expects inactive migration owner %d at head %d", fault.name, fault.version, head)
 		}
 	}
 	var observed []snMainnetMigrationAlertObservation
-	snMainnetMigrationTestEnv().Run(t, func(t testing.TB) {
+	(&server.TestEnv{ApplyDbMigrations: false, RerunCount: 0}).Run(t, func(t testing.TB) {
+		server.ApplyDbMigrationsUpTo(t.Context(), head)
 		if _, drift := migrationPingDatabaseCheck(t, t.Context()); drift != "" {
 			t.Fatalf("healthy suffix reports drift: %s", drift)
 		}
