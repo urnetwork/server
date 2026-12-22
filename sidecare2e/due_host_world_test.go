@@ -46,8 +46,9 @@ type dueHostWorldSettings struct {
 	Timeout time.Duration
 	// Each host's scripted model's window in tokens, zero for its default.
 	ContextWindow int64
-	// Whether the network keeps its agents repo, which an agent launched on
-	// another host is checked against.
+	// Whether the network keeps its agents repo and its agents sign what they
+	// record, which an agent launched on another host is checked against. The
+	// shipped default signs nothing until M6's rollout, and refuses that launch.
 	Agents bool
 	// Adjusts one host's Sidecar before it starts.
 	Configure func(host string, settings *sidecar.SidecarSettings)
@@ -141,6 +142,9 @@ func runDueHostWorld(t *testing.T, settings *dueHostWorldSettings, run func(test
 			sidecarSettings.Harness.SessionClaimDuration, sidecarSettings.Harness.SessionClaimMaxDuration = dueClaimTerm, dueClaimTerm
 			sidecarSettings.Harness.SessionClaimRenewAfter = dueClaimTerm / 2
 			hosts[names[name]].install(sidecarSettings)
+			if settings.Agents {
+				sidecarSettings.AgentSubkeys.SignRecordEntries = true
+			}
 			if settings.Configure != nil {
 				settings.Configure(names[name], sidecarSettings)
 			}
@@ -343,6 +347,14 @@ func (self *dueHostDesk) terminal(ctx context.Context, t testing.TB, prompt stri
 		t.Fatalf("ur %v ended without its confirmation or failed: %v\n%s", args, err, shown.String())
 	}
 	return strings.ReplaceAll(shown.String(), "\r\n", "\n")
+}
+
+// Turn off the independent review of launched agents' answers, as their person
+// does. It is on unless she says otherwise, IREV's cases cover it (§49.10), and
+// its calls would take the answers scripted for the agents.
+func (self *dueHostDesk) skipReview(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.terminal(ctx, t, "Turn off independent review for unattended runs?", "harness", "reviewer", "none", "--default")
 }
 
 // One surface's Harness view and every event it was delivered, in order.

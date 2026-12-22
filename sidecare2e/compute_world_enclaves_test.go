@@ -43,6 +43,7 @@ import (
 	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"golang.org/x/crypto/ssh"
 	"google.golang.org/protobuf/proto"
@@ -67,7 +68,9 @@ const (
 	enclaveWorldDisclosure  = "enclave:cathedral"
 	// The shape's 0.02 dollars an hour with the price list's 1.20 markup.
 	enclaveWorldHourNanoUsd = int64(24_000_000)
-	enclaveWorldTun         = "ur0"
+	// How long a start may take, its guest's enrollment and first keys included.
+	enclaveWorldStartTimeout = 3 * time.Minute
+	enclaveWorldTun          = "ur0"
 	// Longer than a room takes to boot here on a busy machine, and shorter than the product's own ten minutes.
 	enclaveWorldLaunchWait = 3 * time.Minute
 )
@@ -415,14 +418,26 @@ func (self *enclaveWorldAuthority) AuthorizeEnclave(ctx context.Context, caller 
 	return ctx.Err()
 }
 
+// The one shape at the world's price, under the egress its sponsor approved, or a started enclave's own.
 func (self *enclaveWorldAuthority) EnclaveOffer(ctx context.Context, caller *computeservice.ComputeCaller, check computeservice.EnclaveBrokerCheck) (*computeservice.EnclaveBrokerOffer, error) {
 	template := self.world.cathedral.Templates[0]
+	egress := sidecar.EnclaveEgressAuto
+	if action, err := sidecar.ParseStoredCanonicalAction(check.Launch.GetAction()); err == nil {
+		switch bridge.BridgeEgressMode(action.Action.GetEgressMode()) {
+		case bridge.BridgeEgressMode_BRIDGE_EGRESS_MODE_EXITS:
+			egress = sidecar.EnclaveEgressExits
+		case bridge.BridgeEgressMode_BRIDGE_EGRESS_MODE_NONE:
+			egress = sidecar.EnclaveEgressNone
+		}
+	} else if check.Current != nil {
+		egress = check.Current.Egress
+	}
 	return &computeservice.EnclaveBrokerOffer{
 		Shape: &computeservice.ComputeProviderShape{
 			ShapeId: template.ShapeId, Label: sidecar.ComputeLabelNone, VcpuCount: template.VcpuCount, MemoryByteCount: template.MemoryByteCount,
 			DiskByteCount: template.DiskGib * 1024 * 1024 * 1024, HourNanoGamma: template.HourNanoUsd,
 		},
-		PricePerHourNanoUsd: self.world.hourNanoUsd(), Tier: "pro", Egress: sidecar.EnclaveEgressAuto,
+		PricePerHourNanoUsd: self.world.hourNanoUsd(), Tier: "pro", Egress: egress,
 	}, ctx.Err()
 }
 
@@ -465,8 +480,8 @@ type enclaveRooms struct {
 	rooms     map[string]*enclaveRoom
 	// The idempotency key each room was made under.
 	created []*enclaveRoom
-	// The next rooms to be made whose guests answer with another room's identity.
-	impostors int
+	// The next rooms to be made whose guests answer with another room's identity, and then those whose guests never boot.
+	impostors, silent int
 }
 
 type enclaveRoom struct {
@@ -476,6 +491,7 @@ type enclaveRoom struct {
 	body      []byte
 	enclaveId string
 	impostor  bool
+	silent    bool
 	guest     *sidecart3.T3Sidecar
 	// The guest's side of its evidence, once it booted.
 	booted *sidecar.EnclaveGuest
@@ -564,6 +580,13 @@ func (self *enclaveRooms) impersonate(count int) {
 	self.impostors = count
 }
 
+// Makes the next count rooms run and never boot their guests.
+func (self *enclaveRooms) silence(count int) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.silent = count
+}
+
 // Makes one room under its idempotency key and boots its guest from the environment the broker gave it.
 func (self *enclaveRooms) create(request *http.Request) (*enclaveRoom, error) {
 	body, err := io.ReadAll(request.Body)
@@ -597,7 +620,11 @@ func (self *enclaveRooms) create(request *http.Request) (*enclaveRoom, error) {
 		}
 		room := &enclaveRoom{
 			id: fmt.Sprintf("room-%d", len(self.created)+1), key: key, body: body, status: "running",
-			enclaveId: asked.EnvVars[sidecar.EnclaveLaunchEnclaveIdVariable], impostor: 0 < self.impostors, done: make(chan struct{}),
+			enclaveId: asked.EnvVars[sidecar.EnclaveLaunchEnclaveIdVariable], impostor: 0 < self.impostors,
+			silent: self.impostors == 0 && 0 < self.silent, done: make(chan struct{}),
+		}
+		if room.silent {
+			self.silent -= 1
 		}
 		self.impostors = max(self.impostors-1, 0)
 		return room, true
@@ -629,6 +656,10 @@ func (self *enclaveRooms) create(request *http.Request) (*enclaveRoom, error) {
 	}()
 	go func() {
 		defer close(room.done)
+		if room.silent {
+			<-ctx.Done()
+			return
+		}
 		room.bootErr = room.boot(ctx, environ)
 	}()
 	return room, nil
@@ -677,8 +708,21 @@ func (self *enclaveRoom) linkState() string {
 	if err == nil {
 		err = proto.Unmarshal(raw, result)
 	}
-	return fmt.Sprintf(", its session with the device %t, the last call that made none: %s; asked once more: harness %t, cards %t, %v; the device's link %+v, its own %+v",
-		met, cmp.Or(last, "none"), result.GetHarnessServing(), result.GetCardsTakenOver(), err, device.link.Stats(), self.guest.Sidecar().Stats().Subprotocol)
+	return fmt.Sprintf(", its session with the device %t, the last call that made none: %s; asked once more: harness %t, cards %t, %v; the device's link %+v, its own %+v%s%s",
+		met, cmp.Or(last, "none"), result.GetHarnessServing(), result.GetCardsTakenOver(), err, device.link.Stats(), self.guest.Sidecar().Stats().Subprotocol,
+		loggedOfPeer(device.world.T3(), device.device.T3Sidecar, clientId), loggedOfPeer(device.world.T3(), self.guest, device.device.Sidecar().Identity().ClientId))
+}
+
+// The last lines a sidecar logged that name its peer, its handshakes with it among them, which no run prints.
+func loggedOfPeer(t3 *sidecart3.T3World, from *sidecart3.T3Sidecar, peerId sidecar.Id) string {
+	var lines []string
+	for _, body := range t3.Net().Capture().Bodies(sidecartest.PrivacyClassLog, "sidecar "+from.Name) {
+		if line := strings.TrimSpace(string(body)); strings.Contains(line, peerId.String()) {
+			lines = append(lines, line[:min(len(line), 400)])
+		}
+	}
+	shown := lines[max(0, len(lines)-60):]
+	return fmt.Sprintf("\n%s logged %d lines of the other, the last %d:\n%s", from.Name, len(lines), len(shown), strings.Join(shown, "\n"))
 }
 
 // The provider's delete: whatever still runs in the room ends with it.

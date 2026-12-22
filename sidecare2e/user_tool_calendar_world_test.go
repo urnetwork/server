@@ -112,12 +112,21 @@ type userTool3 struct {
 // the crew's, which only the studio writes.
 func openUserTool3(ctx context.Context, t testing.TB, world *userToolWorld) *userTool3 {
 	t.Helper()
+	services := startUserToolServices(t, world.public)
+	for _, core := range []*sidecar.Sidecar{world.desk.core, world.phone.app.Core()} {
+		services.install(ctx, core)
+	}
+	return keepUserTool3(ctx, t, world, services)
+}
+
+// As openUserTool3 over services that stand, leaving each device the policy it has.
+func keepUserTool3(ctx context.Context, t testing.TB, world *userToolWorld, services *userToolServices) *userTool3 {
+	t.Helper()
 	self := &userTool3{
-		t: t, world: world, services: startUserToolServices(t, world.public), days: newUserTool3Days(t),
+		t: t, world: world, services: services, days: newUserTool3Days(t),
 		kept: map[string]string{"the app password": userCalendarPassword, "the calendar's address": userTool3Path},
 	}
 	for _, core := range []*sidecar.Sidecar{world.desk.core, world.phone.app.Core()} {
-		self.services.install(ctx, core)
 		// a calendar link is a versionless record, which both devices must read
 		awaitPassiveVaultT3(t, ctx, "a device's format-2 admission", func(context.Context) (bool, error) {
 			return core.EvsClient().Format2Admitted(), nil
@@ -389,9 +398,16 @@ func (self *userTool3) logged() string {
 }
 
 // Approves on the phone the events a calendar write left on, and returns the
-// turn the agent took once told.
+// turn the agent took once told the write ran.
 func (self *userToolWorld) decideEvents(ctx context.Context, agent sidecar.HarnessAgent, parked *sidecar.HarnessParkedCall, events []int64,
 	check func(*sdk.SidecarApprovalItem, *userToolAsked)) *userToolTurn {
+	self.t.Helper()
+	return self.decideEventsTo(ctx, agent, parked, events, sidecar.HarnessParkedRan, check)
+}
+
+// As decideEvents, for an approval that brings the write to outcome.
+func (self *userToolWorld) decideEventsTo(ctx context.Context, agent sidecar.HarnessAgent, parked *sidecar.HarnessParkedCall, events []int64,
+	outcome sidecar.HarnessParkedOutcome, check func(*sdk.SidecarApprovalItem, *userToolAsked)) *userToolTurn {
 	t, desk := self.t, self.desk
 	t.Helper()
 	item, request := desk.openOnPhone(ctx, self.phone.app, self.phoneRecord, parked.ApprovalId, parked.RunId)
@@ -399,8 +415,12 @@ func (self *userToolWorld) decideEvents(ctx context.Context, agent sidecar.Harne
 	from := desk.events.count()
 	self.approveEvents(ctx, item, request, events)
 	turn := desk.awaitTurn(ctx, agent, from)
-	if len(turn.ended) != 1 || turn.ended[0].Id != parked.Id || turn.ended[0].Outcome != sidecar.HarnessParkedRan {
-		t.Fatalf("the approved write did not run once: %+v", turn.ended)
+	if len(turn.ended) != 1 || turn.ended[0].Id != parked.Id || turn.ended[0].Outcome != outcome {
+		ended := []string{}
+		for _, call := range turn.ended {
+			ended = append(ended, call.CallId+" "+string(call.Outcome))
+		}
+		t.Fatalf("the approved write %s ended as %q, want it once and %s; the agent read %q", parked.CallId, ended, outcome, desk.lastRead())
 	}
 	return turn
 }

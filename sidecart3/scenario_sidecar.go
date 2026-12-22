@@ -453,6 +453,9 @@ func (self *t3SidecarPlatform) OpenClient(ctx context.Context, args *sidecar.Sid
 		webRtcSettings.UseLoopbackOnlyIceInterfaces = true
 		clientSettings.WebRtcSettings = &webRtcSettings
 	}
+	// as connect.NewOperatorClientSettings gives a device's client, so a peer called while it joins, whose first
+	// contract carries no key, is verified once server holds its key
+	clientSettings.EncryptionSettings = self.exchange.readingPeerKeys(clientSettings.EncryptionSettings)
 	client := connect.NewClient(
 		ctx,
 		args.ClientId,

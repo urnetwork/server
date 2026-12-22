@@ -377,7 +377,8 @@ func (self *userFlLaptop) install(t testing.TB, ctx context.Context, binary stri
 	}
 	ended := self.cli.converse(ctx, answers, append([]string{"install", binary}, more...)...)
 	if ended.err != nil || !strings.Contains(ended.output, "installed in "+binary+"; its config is sealed as ") {
-		t.Fatalf("ur install %s %v: %v\n%s", binary, more, ended.err, ended.output)
+		listed, _ := self.cli.command(ctx, self.cli.executable, "models", "--all").CombinedOutput()
+		t.Fatalf("ur install %s %v: %v\n%s\nthe laptop's models:\n%s", binary, more, ended.err, ended.output, listed)
 	}
 	return ended.output
 }

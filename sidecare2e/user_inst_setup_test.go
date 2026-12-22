@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
-// INST-8 to INST-10: `ur setup` is `ur login`, then `ur install`, on a fresh computer, a signed-in one, one with no
-// harness to set up, and one with no terminal.
+// INST-9 and INST-10: `ur setup` is `ur login`, then `ur install`, on a signed-in computer, one with no harness to set up,
+// and one with no terminal. INST-8's fresh computer is in user_inst_8_test.go.
 
 package sidecare2e
 
@@ -18,7 +18,6 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -27,7 +26,6 @@ const (
 	inst8Intro    = "ur setup is ur login, then ur install.\r\n"
 	inst8StepOne  = "Step 1 of 2: ur login\r\n"
 	inst8StepTwo  = "Step 2 of 2: ur install\r\n"
-	inst8Help     = "ur setup is ur login, then ur install. Anything it does, those two do."
 	inst10NoNames = "No terminal for the checklist: name the harnesses, or use --all --yes."
 )
 
@@ -41,109 +39,6 @@ func inst7Claude() *computetest.FakeHomeHarness {
 func inst7Codex() *computetest.FakeHomeHarness {
 	return &computetest.FakeHomeHarness{Name: userFlCodex, Form: computetest.FakeHomeNpm,
 		Version: userFlHarnessClients[userFlCodex].Version, Configured: true}
-}
-
-// The hash in ur's own record of an install, of a seal that names the computer's folders.
-var inst8SealHash = regexp.MustCompile(`"seal_sha256":\s*\[[0-9,\s]+\]`)
-
-// A computer's harness files with what is its own taken out: its folder, its device's ids, and the hash that follows
-// from the two in ur's record of the install. The seal that hash is of is compared itself.
-func inst8Shared(t testing.TB, laptop *inst7Laptop) map[string]string {
-	t.Helper()
-	own := strings.NewReplacer(laptop.profile.dir, "<computer>", laptop.Binding.SidecarId.String(), "<device>", laptop.Binding.ClientId.String(), "<client>")
-	shared := map[string]string{}
-	for path, content := range laptop.harnessFiles(t) {
-		content = own.Replace(content)
-		if strings.HasPrefix(path, filepath.Join("ur", "s5", "harness", "edits")+"/") {
-			content = inst8SealHash.ReplaceAllString(content, `"seal_sha256":"<seal>"`)
-		}
-		shared[path] = content
-	}
-	return shared
-}
-
-// One command takes a fresh laptop from no account on it to its first recorded run, and does nothing the two commands
-// it names don't: a second laptop set up by those two ends the same.
-func TestE2eUserInst8(t *testing.T) {
-	runInst7World(t, "INST-8", func(ctx context.Context, t testing.TB, world *inst7World) {
-		prompt := "Read the release notes. " + world.privacy.Capture.CanaryText("what Dana asked Claude Code")
-
-		// 2. ur setup, which signs in first. Nothing on this computer ran ur before.
-		laptop := newInst7Laptop(t, world.userVariantWorld, "laptop", inst7Claude())
-		if running := laptop.daemons(); len(running) != 0 {
-			t.Fatalf("a fresh laptop runs daemons %v", running)
-		}
-		untouched := laptop.harnessFiles(t)
-		terminal := laptop.Terminal(ctx, t, "setup")
-		terminal.Await(inst8Intro + inst8StepOne)
-		laptop.signIn(ctx, t, terminal)
-
-		// 3. The checklist follows by itself, and one yes sets Claude Code up.
-		terminal.Await(inst8StepTwo)
-		checklist, preview := laptop.approveChecklist(t, terminal)
-		if !strings.Contains(checklist, "ur install found 1 harnesses on this computer. Pick the ones to set up:") ||
-			!strings.Contains(checklist, "1 [x] claude") || !strings.Contains(checklist, "not set up") {
-			t.Fatalf("the checklist does not offer Claude Code: %q", checklist)
-		}
-		if !strings.Contains(preview, "Write these changes to 1 harness's files and seal them?") {
-			t.Fatalf("the preview asks something else: %q", preview)
-		}
-		if words := terminal.Finish(); !strings.Contains(words, "claude set up, sealed ") || !strings.Contains(words, "start a new claude session to use ur") {
-			t.Fatalf("setup does not end with Claude Code set up: %q", words)
-		}
-		laptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
-
-		session := laptop.open(ctx, t, userFlClaude, "dana-first-session", laptop.project(t, "site"))
-		session.prompt(t, prompt)
-		session.finish(t)
-		session.close(t)
-		world.awaitRun(ctx, t, laptop, session.sessionId, func(run *inst7Run) error {
-			if !slices.Contains(run.prompts, prompt) || !strings.Contains(run.transcript, "Recorded answer from the Claude plan.") {
-				return fmt.Errorf("the run holds the prompts %q and %d bytes of transcript", run.prompts, len(run.transcript))
-			}
-			if run.configChanged {
-				t.Fatal("the first run reads as one of a changed config")
-			}
-			return nil
-		})
-
-		// 4. The two commands by themselves, on a second new laptop, with the same answers.
-		second := newInst7Laptop(t, world.userVariantWorld, "second laptop", inst7Claude())
-		second.login(ctx, t)
-		installing := second.Terminal(ctx, t, "install")
-		if again, _ := second.approveChecklist(t, installing); again != checklist {
-			t.Fatalf("ur install's checklist differs from ur setup's:\n%q\n%q", again, checklist)
-		}
-		installing.Finish()
-		if second.Binding.SidecarId == laptop.Binding.SidecarId || slices.Equal(second.Binding.IdentityPublicKey, laptop.Binding.IdentityPublicKey) {
-			t.Fatal("the two laptops share a device")
-		}
-		first, other := inst8Shared(t, laptop), inst8Shared(t, second)
-		if changed := inst7Changed(first, other); len(changed) != 0 {
-			for _, path := range changed {
-				t.Logf("%s by ur setup:\n%s\nby the two commands:\n%s", path, first[path], other[path])
-			}
-			t.Fatalf("the two laptops' harness files differ in %v", changed)
-		}
-		if changed := inst7Changed(untouched, laptop.harnessFiles(t)); !slices.ContainsFunc(changed, func(path string) bool { return strings.HasSuffix(path, "/.claude/settings.json") }) {
-			t.Fatalf("the setup left Claude Code's settings alone: %v", changed)
-		}
-		firstSettings, err := laptop.run(ctx, "models")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if otherSettings, err := second.run(ctx, "models"); err != nil || otherSettings != firstSettings {
-			t.Fatalf("the two laptops' settings differ: %v\n%s\n%s", err, firstSettings, otherSettings)
-		}
-		if ran, err := laptop.home.Ran(); err != nil || len(ran) != 0 {
-			t.Fatalf("setting up ran %v: %v", ran, err)
-		}
-
-		// Also: the help says what it is.
-		if help := laptop.script(ctx, t, "setup", "--help"); help.code != 0 || !strings.Contains(help.stdout, inst8Help) {
-			t.Fatalf("ur setup --help: %+v", help)
-		}
-	})
 }
 
 // The line of a signed-in instance's step 1, and the step after it.
@@ -284,13 +179,9 @@ func TestE2eUserInst9(t *testing.T) {
 		if request == nil || request.Kind != sdk.SidecarApprovalKindAdmission || request.SafetyNumber != number {
 			t.Fatalf("Ben's phone shows %+v, and Sam's desktop the number %s", request, number)
 		}
-		// His phone signs the admission itself: its Approve button for another member's device is the case below.
 		bens := *side
 		bens.Phone = ben
-		bens.FileStatement(ctx, t, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
-			NetworkId: team.NetworkId.Bytes(), SidecarId: desktop.Binding.SidecarId.Bytes(), IdentityPublicKey: desktop.Binding.IdentityPublicKey,
-			IdentityAlg: model.SidecarIdentityAlgDouble, MemberId: sam.MemberId.Bytes(),
-		})
+		decideUserStart2(ctx, t, &bens, request, sdk.SidecarDecisionApprove)
 		desktop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 		if !admitted() {
 			t.Fatal("Ben's yes did not admit Sam's desktop")
@@ -314,12 +205,8 @@ func TestE2eUserInst9(t *testing.T) {
 // INST-9's step 2 as written: the invitation's own link in the command, which accepts it, signs Sam in to the Team
 // and puts his desktop before its Admin.
 func TestE2eUserInst9Invite(t *testing.T) {
-	t.Skip("ur login --invite answers that joining a Team is not built yet (TEAM-M6-04), and ur setup --invite hands it the link")
-}
-
-// INST-9's step 4 as written: Ben taps Approve on the request his phone shows, after comparing its number.
-func TestE2eUserInst9Approve(t *testing.T) {
-	t.Skip("Approvals admits only a device of the member's own: Decide answers APPROVAL_NOT_ELIGIBLE to an Admin for another member's (sidecarAdmissionEligible), though the log takes the Admin's one signature")
+	t.Skip("not run: ur login --invite answers that joining a Team is not built yet (TEAM-M6-04), and ur setup --invite hands it the link; " +
+		"POST /network/member-invite-accept takes a session of the person's own, never the one-command admin token ur-cli holds")
 }
 
 // What differs from one sign-in to the next: the address and the code.
@@ -338,6 +225,19 @@ func TestE2eUserInst10(t *testing.T) {
 		laptop := newInst7Laptop(t, world.userVariantWorld, "laptop", inst7Codex())
 		files := laptop.harnessFiles(t)
 		state := filepath.Join(laptop.profile.dir, "ur", "s5", "sidecar.json")
+		// every device of Dana's network, as her app's list shows it
+		devices := func() []string {
+			t.Helper()
+			listed := []string{}
+			for _, device := range (&userOffWorld{userVariantWorld: world.userVariantWorld}).Devices(ctx, t) {
+				if device.ClientId != nil {
+					listed = append(listed, device.ClientId.String())
+				}
+			}
+			slices.Sort(listed)
+			return listed
+		}
+		had := devices()
 		requireNothing := func(what string) {
 			t.Helper()
 			if changed := inst7Changed(files, laptop.harnessFiles(t)); len(changed) != 0 {
@@ -362,6 +262,9 @@ func TestE2eUserInst10(t *testing.T) {
 			return ended
 		}
 		setup, login := declined("setup"), declined("login")
+		if now := devices(); !slices.Equal(now, had) {
+			t.Fatalf("a declined sign-in changed Dana's devices from %v to %v", had, now)
+		}
 		if login.code == 0 || setup.code != login.code {
 			t.Fatalf("a declined ur setup exits %d, and ur login %d", setup.code, login.code)
 		}
@@ -378,6 +281,9 @@ func TestE2eUserInst10(t *testing.T) {
 		laptop.login(ctx, t)
 		laptop.stopDaemons(t)
 		requireNothing("ur login")
+		if now := devices(); len(now) != len(had)+1 || !slices.Contains(now, laptop.Binding.ClientId.String()) {
+			t.Fatalf("an approved sign-in changed Dana's devices from %v to %v", had, now)
+		}
 		setup, install := laptop.script(ctx, t, "setup"), laptop.script(ctx, t, "install")
 		skipped := "ur setup is ur login, then ur install.\n" + inst9Skipped(ctx, t, world.userVariantWorld) + "Step 2 of 2: ur install\n"
 		if setup.stdout != skipped+install.stdout {

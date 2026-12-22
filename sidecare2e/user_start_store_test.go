@@ -128,7 +128,7 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 			t.Fatal("the laptop is not admitted by the phone's one signature")
 		}
 		if userStart2Device(phone.app, laptop.Binding.SidecarId) == nil {
-			t.Fatal("the phone does not list the laptop as a live device")
+			t.Error("the phone does not list the laptop as a live device")
 		}
 		if output, err := laptop.run(ctx, "status"); err != nil || !strings.Contains(output, "online") {
 			t.Errorf("ur status on the laptop: %v\n%s", err, output)
@@ -159,16 +159,18 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 			Status  string `json:"status"`
 			Version int64  `json:"version"`
 		}
+		// a path's first version is its push's base and one (§11.7), and the repo's head holds the saved note at 1
+		const firstVersion = 2
 		if refusal, err := callUserStart2Mcp(ctx, logins, laptop, "evs_write", map[string]any{
 			"repo": repoId.String(), "path": userStart2NewPath, "content": note, "base_version": 0,
-		}, &wrote); err != nil || refusal != nil || wrote.Status != "written" || wrote.Version != 1 {
+		}, &wrote); err != nil || refusal != nil || wrote.Status != "written" || wrote.Version != firstVersion {
 			t.Fatalf("write the laptop's note: %v %+v %+v", err, refusal, wrote)
 		}
 		if run.Chaos {
 			run.AddFaults(loseUserStart2Store(ctx, t, world, repoId))
 		}
 		file := userFindRead(ctx, t, phone.app.GetEvs(), repoId, userStart2NewPath, 0)
-		if string(file.Data) != note || file.Version != 1 || file.SignerSidecarId == nil || file.SignerSidecarId.String() != laptop.Binding.SidecarId.String() {
+		if string(file.Data) != note || file.Version != firstVersion || file.SignerSidecarId == nil || file.SignerSidecarId.String() != laptop.Binding.SidecarId.String() {
 			t.Fatal("the phone does not read the note the laptop signed")
 		}
 
@@ -179,10 +181,10 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 		// the second machine still has nothing, and the services hold no log, content or key of this network
 		requireUserStart2Nothing(ctx, t, world, second, repoId)
 		if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
-			t.Fatalf("a Community network's content went to the hosted services: %+v", calls)
+			t.Errorf("a Community network's content went to the hosted services: %+v", calls)
 		}
 		if tip := world.HostedTip(ctx, t); tip != 0 {
-			t.Fatalf("api holds a log to %d, so a server could forge into it", tip)
+			t.Errorf("api holds a log to %d, so a server could forge into it", tip)
 		}
 		privacy.Check(ctx, t)
 		addUserStart2Traces(t, logins, laptop, second)

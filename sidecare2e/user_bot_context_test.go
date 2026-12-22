@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -50,11 +51,15 @@ const (
 	bot4ManualPrompt   = "Answer with the remaining rehearsal decision."
 	bot4LongTail       = "What decision follows from the long log?"
 	bot4LongTailReply  = "Keep the stage booking."
-	bot4CrashPrompt    = "Keep the rehearsal time in this conversation."
-	bot4CrashAnswer    = "The room opens before lunch."
-	bot4ReopenPrompt   = "Remind me when the room opens."
-	bot4CrashChildEnv  = "UR_SIDECAR_BOT4_CRASH_CHILD_PID"
-	bot4CrashExitCode  = 86
+	bot4LongNext       = "Does the lighting plan change with it?"
+	bot4LongNextReply  = "The lighting plan stays as it was."
+	// the most prompts Dana sends before the prepared summary takes the older turns' place
+	bot4LongNextCount = 8
+	bot4CrashPrompt   = "Keep the rehearsal time in this conversation."
+	bot4CrashAnswer   = "The room opens before lunch."
+	bot4ReopenPrompt  = "Remind me when the room opens."
+	bot4CrashChildEnv = "UR_SIDECAR_BOT4_CRASH_CHILD_PID"
+	bot4CrashExitCode = 86
 )
 
 // Uses two actual Harnesses and three independent signing identities. The
@@ -316,7 +321,7 @@ func TestE2eUserBot4(t *testing.T) {
 		mobileCalls := userBot4ModelCalls(t, "manual compaction", mobileModel, 4)
 		userBot4Flush(ctx, t, phoneRecord)
 		manualRun, manualCalls := userBot4Rebuild(ctx, t, witnessRecord, vaultId, continuedRunId, phoneId, bot4PhoneModel, 2)
-		userBot4Compaction(t, manualRun, bot4ManualSummary)
+		userBot4Compaction(t, manualRun, false, bot4ManualSummary)
 		// the summary takes the place of the model's turns and keeps the person's words (DESIGN-COMPUTE §33.9, Q-INTENT-6)
 		userBot4CallContains(t, manualCalls[len(manualCalls)-1], []string{bot4ManualSummary, bot4ContinuePrompt, bot4ManualPrompt},
 			[]string{bot4FirstAnswer, bot4SecondAnswer, bot4ContinueReply})
@@ -329,7 +334,6 @@ func TestE2eUserBot4(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer longRun.Close()
-		userBot4Prompt(ctx, t, longRun, longPrompt)
 		compacted := make(chan *sidecar.HarnessEvent, 1)
 		remove := longRun.Subscribe(func(event *sidecar.HarnessEvent) {
 			if event.Type == sidecar.HarnessEventCompactionEnd {
@@ -340,31 +344,54 @@ func TestE2eUserBot4(t *testing.T) {
 			}
 		})
 		defer remove()
+		userBot4Prompt(ctx, t, longRun, longPrompt)
 		userBot4Prompt(ctx, t, longRun, bot4LongTail)
-		desktopCalls := userBot4ModelCalls(t, "threshold compaction", desktopModel, 6)
-		compactionWait, stopCompactionWait := context.WithTimeout(ctx, 20*time.Second)
-		defer stopCompactionWait()
-		select {
-		case event := <-compacted:
-			var reason string
-			if !event.Decode("reason", &reason) || reason != sidecar.HarnessCompactionThreshold {
-				t.Fatalf("the long run compacted for %q, wanted the context window threshold", reason)
+		// The summary is prepared beside a turn and takes the older turns' place at the first turn that starts once it is
+		// ready (DESIGN-COMPUTE §34.10). A turn that starts before then keeps its whole context, so Dana goes on asking.
+		var event *sidecar.HarnessEvent
+		nextCount := 0
+		for event == nil && nextCount < bot4LongNextCount {
+			nextCount += 1
+			if err := desktopModel.Script(userBot4Turn(bot4DeskModel, bot4LongNext, bot4LongNextReply)); err != nil {
+				t.Fatal(err)
 			}
-		case <-compactionWait.Done():
-			t.Fatalf("wait for native threshold compaction: %v", compactionWait.Err())
+			userBot4Prompt(ctx, t, longRun, bot4LongNext)
+			select {
+			case event = <-compacted:
+			default:
+			}
 		}
-		stopCompactionWait()
+		if event == nil {
+			t.Fatalf("the long run did not compact by itself in %d prompts past its window's threshold", nextCount)
+		}
+		var reason string
+		if !event.Decode("reason", &reason) || reason != sidecar.HarnessCompactionThreshold || event.Field("result") == nil {
+			t.Fatalf("the long run compacted for %q with %s, wanted the context window threshold and a summary: %s", reason,
+				event.Field("result"), event.Field("errorMessage"))
+		}
 		userBot4Flush(ctx, t, desktopRecord)
 		longRunId := longRun.Run().Id()
 		longView, longCalls := userBot4Rebuild(ctx, t, witnessRecord, vaultId, longRunId, desktopId, bot4DeskModel, 2)
-		userBot4Compaction(t, longView, bot4AutoSummary)
+		userBot4Compaction(t, longView, true, bot4AutoSummary)
 		userBot4CallContains(t, longCalls[0], []string{longPrompt}, nil)
-		userBot4CallContains(t, longCalls[len(longCalls)-1], []string{bot4AutoSummary, bot4LongTail},
+		userBot4CallContains(t, longCalls[len(longCalls)-1], []string{bot4AutoSummary, bot4LongTail, bot4LongNext},
 			[]string{longPrompt[:2*sidecar.DefaultHarnessSettings().PersonExcerptCharCount]})
-		if desktopModel.Remaining() != 0 || !strings.Contains(userBot4LastModelMessage(desktopCalls[4]).Text(), bot4Summarize) {
-			t.Fatal("threshold compaction did not take its own local model call")
+		// the long log, the tail beside its summary in either order, and what Dana asked until the summary took its place
+		summaryCount, desktopCalls := 0, desktopModel.Calls()
+		for i, call := range desktopCalls {
+			last := userBot4LastModelMessage(call)
+			if call.Err != nil || last == nil {
+				t.Fatalf("the desktop's model attempt %d failed: %v", i+1, call.Err)
+			}
+			if strings.Contains(last.Text(), bot4Summarize) {
+				summaryCount += 1
+			}
 		}
-		qualification.checkVaultAt(ctx, t, world, bot4BeforeExport, phoneView, phoneRecord, longView, longCalls, bot4LongTailReply)
+		if desktopModel.Remaining() != 0 || summaryCount != 1 || len(desktopCalls) != 6+nextCount {
+			t.Fatalf("threshold compaction did not take its own local model call: %d summaries in %d calls, %d prompts after the tail, %d turns left",
+				summaryCount, len(desktopCalls), nextCount, desktopModel.Remaining())
+		}
+		qualification.checkVaultAt(ctx, t, world, bot4BeforeExport, phoneView, phoneRecord, longView, longCalls, bot4LongNextReply)
 		userBot4Export(ctx, t, witnessRecord, desktopRecord.Reader(), desktopId, witnessId, longView, longPrompt)
 		t.Log("an independent device verified the old and compacted request hashes and exported the full history")
 
@@ -407,6 +434,7 @@ const (
 	bot4BeforeExport   = "compacted desktop run before export"
 )
 
+// A scheduled hosted run of BOT-4: its mode, and the checkpoint its seed chose.
 type userBot4Qualification struct {
 	seed       string
 	checkpoint string
@@ -416,6 +444,7 @@ type userBot4Qualification struct {
 	completed  bool
 }
 
+// The schedule the environment names, nil where it names none.
 func userBot4QualificationFor(t testing.TB) *userBot4Qualification {
 	t.Helper()
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
@@ -506,6 +535,7 @@ func (qualification *userBot4Qualification) checkVaultAt(ctx context.Context, t 
 	qualification.read = true
 }
 
+// Ends the journey: the chosen read happened, and only its outage started evs again.
 func (qualification *userBot4Qualification) finish(t testing.TB, world *World) {
 	t.Helper()
 	if qualification == nil {
@@ -524,6 +554,7 @@ func (qualification *userBot4Qualification) finish(t testing.TB, world *World) {
 	qualification.completed = true
 }
 
+// Prints the line the runner takes as proof, after the fixture is cleaned up.
 func (qualification *userBot4Qualification) report(t testing.TB) {
 	t.Helper()
 	if t.Failed() || t.Skipped() {
@@ -960,15 +991,30 @@ func userBot4Parent(t testing.TB, view *sidecar.SessionRunView, parentRunId, par
 	}
 }
 
-// A signed compaction node retains the summary while the older nodes remain readable.
-func userBot4Compaction(t testing.TB, view *sidecar.SessionRunView, summary string) {
+// The signed node that keeps a compaction's summary, the older nodes staying readable. A run's own compaction appends
+// it as a message on a branch of the record, and one on a context taken over from another run writes Pi's compaction
+// entry, since no branch hangs from another run's nodes.
+func userBot4Compaction(t testing.TB, view *sidecar.SessionRunView, branched bool, summary string) {
 	t.Helper()
-	if !slices.ContainsFunc(view.Nodes, func(node *sidecar.SessionReadNode) bool {
-		return node.Invalid == nil && node.State == sidecar.RecordEntryLive && node.Body.GetType() == uint32(sidecar.SessionNodeCompaction) &&
-			bytes.Contains(node.Body.GetItem(), []byte(summary))
-	}) {
-		t.Fatal("the verified record has no signed compaction node with the model's summary")
+	nodeType, mark := sidecar.SessionNodeCompaction, `"type":"compaction"`
+	if branched {
+		nodeType, mark = sidecar.SessionNodeCustomMessage, `"customType":"ur-harness-compaction-summary"`
 	}
+	kept := []string{}
+	for _, node := range view.Nodes {
+		if node.Invalid != nil || node.State != sidecar.RecordEntryLive {
+			continue
+		}
+		item := node.Body.GetItem()
+		if !bytes.Contains(item, []byte(summary)) {
+			continue
+		}
+		if node.Body.GetType() == uint32(nodeType) && bytes.Contains(item, []byte(mark)) {
+			return
+		}
+		kept = append(kept, fmt.Sprintf("type %d: %.300s", node.Body.GetType(), item))
+	}
+	t.Fatalf("the verified record has no signed %s node with the model's summary, which these hold: %q", mark, kept)
 }
 
 // Translates an ordinary SDK request to its JSON form.

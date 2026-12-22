@@ -129,7 +129,8 @@ func (self *userBot6Desk) send(t testing.TB, ctx context.Context, sessionId, tas
 // Has a busy session take a task at its turn's end, as its own next turn.
 func (self *userBot6Desk) hand(t testing.TB, ctx context.Context, session *userFlSession, run, task string) {
 	t.Helper()
-	self.awaitState(t, ctx, run, "queued")
+	// a turn's end waits only for a task the laptop has read (§16.7)
+	self.phone.awaitQueued(t, ctx, run)
 	if handed := session.finish(t); !strings.Contains(handed, task) {
 		t.Errorf("%s's next turn is not the task: %q", session.sessionId, handed)
 		// a device that refused the task says why on its card
@@ -574,7 +575,7 @@ func userBot6AtTheLaptop(t testing.TB, ctx context.Context, desk *userBot6Desk, 
 		return sent.Data.Outcome == "sent"
 	})
 	claude.prompt(t, userBot6Text)
-	desk.awaitState(t, ctx, sent.Data.Run, "queued")
+	phone.awaitQueued(t, ctx, sent.Data.Run)
 	if handed := claude.finish(t); !strings.Contains(handed, task) || !strings.Contains(handed, mcp.McpUntrustedBegin) {
 		t.Errorf("the agent's task reached the session as Dana's own words: %q", handed)
 	}

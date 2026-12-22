@@ -809,6 +809,14 @@ func (self *cache15Case) checkBuilds(ctx context.Context) {
 		} else {
 			self.renewals(ctx, name, scenario.pings)
 		}
+		timed := scenario.pings
+		if timed > 0 {
+			// the series looks once more past its last renewal, which the build's end comes before
+			made := self.world.provider.Calls()
+			next := made[len(made)-1].Started.Add(cache15PingAfter)
+			self.clock.await(t, ctx, next.Add(-cache15Slack), next.Add(cache15Slack), name+"'s next look")
+			timed++
+		}
 		if time.Hour <= time.Duration(scenario.minutes)*time.Minute {
 			self.untimed(ctx, agent)
 		}
@@ -825,8 +833,8 @@ func (self *cache15Case) checkBuilds(ctx context.Context) {
 			count++
 			self.idle(ctx, agent)
 		}
-		if timed := self.clock.renewals() - renewals; timed != scenario.pings {
-			t.Fatalf("%s: %d renewals were timed, want %d", name, timed, scenario.pings)
+		if got := self.clock.renewals() - renewals; got != timed {
+			t.Fatalf("%s: its series timed %d looks, want %d", name, got, timed)
 		}
 		calls := self.calls(ctx, count)
 		resumed, pings := calls[after], calls[len(asked):after]
@@ -836,13 +844,19 @@ func (self *cache15Case) checkBuilds(ctx context.Context) {
 		if scenario.pings > 0 {
 			rewrite := self.rewrite(pings[0].Usage.CachedInputTokens)
 			if billed := cache15Billed(pings); rewrite <= billed || resumed.Usage.CachedInputTokens < pings[0].Usage.CachedInputTokens {
-				t.Fatalf("%s: %d renewals cost %d micro-USD against a rewrite's %d, and the next call read %+v", name, len(pings), billed, rewrite, resumed.Usage)
+				t.Errorf("%s: %d renewals cost %d micro-USD against a rewrite's %d, and the next call read %+v", name, len(pings), billed, rewrite, resumed.Usage)
 			}
 		} else if resumed.Usage.CachedInputTokens != 0 || resumed.Usage.CacheWriteTokens == 0 || resumed.Usage.CacheLongWriteTokens != 0 {
-			t.Fatalf("%s: the call after it was not one plain rewrite: %+v", name, resumed.Usage)
+			t.Errorf("%s: the call after it was not one plain rewrite: %+v", name, resumed.Usage)
 		}
-		if slices.ContainsFunc(calls[len(asked)-2:], func(call *computetest.FakeInferenceCall) bool { return cache15Long(t, call) }) {
-			t.Fatalf("%s: its run bought an hour with no gap of its own to pay for it", name)
+		// The run's own gaps decide (section 50.9), a renewal none of them. It has none past the lifetime until the wait
+		// ends. The request that ends 25 minutes then buys the hour, as a run left that long does, and three hours are
+		// a gap no lifetime spans.
+		for index, call := range calls[len(asked)-2:] {
+			ended := after <= len(asked)-2+index
+			if want := ended && scenario.minutes < 60; cache15Long(t, call) != want {
+				t.Errorf("%s: request %d of its run asked for an hour %t, want %t", name, index+1, !want, want)
+			}
 		}
 		agent.Close()
 	}
@@ -880,11 +894,11 @@ func (self *cache15Case) checkGaps(ctx context.Context) {
 			self.idle(ctx, agent)
 			call := self.calls(ctx, first+index+1)[first+index]
 			if want := scenario.long && index > 0; cache15Long(t, call) != want {
-				t.Fatalf("%s: request %d asked for an hour %t, want %t", scenario.name, index+1, !want, want)
+				t.Errorf("%s: request %d asked for an hour %t, want %t", scenario.name, index+1, !want, want)
 			}
 			// the head is written cold, and once more for the hour; a run that never waits past the lifetime writes it once
 			if read := call.Usage.CachedInputTokens > 0; read != (index > 1 || index == 1 && !scenario.long) {
-				t.Fatalf("%s: request %d read %d tokens from the cache", scenario.name, index+1, call.Usage.CachedInputTokens)
+				t.Errorf("%s: request %d read %d tokens from the cache", scenario.name, index+1, call.Usage.CachedInputTokens)
 			}
 		}
 		agent.Close()

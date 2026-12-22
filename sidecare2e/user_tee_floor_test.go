@@ -119,15 +119,15 @@ func TestE2eUserTee10(t *testing.T) {
 		if err := dana.running.InstallAttestCollateralEgressForTest(userTeeVendorRoute{net: world.seller.net}, world.seller.net.RootCAs()); err != nil {
 			world.t.Fatal(err)
 		}
-		agent := dana.newAgent("errands", userTeeModel, sidecar.HarnessHedgeOff)
-		agent.requireServed(ctx, "Juniper canary: list the errands.", "Maple canary: three errands.", userTeeRegion)
+		dana.newAgent("errands", userTeeModel, sidecar.HarnessHedgeOff).
+			requireServed(ctx, "Juniper canary: list the errands.", "Maple canary: three errands.", userTeeRegion)
 		if own, answered := world.intelFetches(); own != 0 || answered == 0 {
 			world.t.Fatalf("with a fresh cache her device asked Intel itself %d times, and Intel answered %d", own, answered)
 		}
 		world.cutAt(ctx, 0, 3, dana)
 
 		// Step 1: each state on two of the three machines listed. One sound machine is too few, and no other seller is
-		// tried.
+		// tried. Each run is a new one: a run under way keeps the machine it last verified, which is gone here.
 		for _, state := range []struct {
 			state computetest.FakeTeeFault
 			check string
@@ -140,10 +140,11 @@ func TestE2eUserTee10(t *testing.T) {
 			{state: computetest.FakeTeeFaultTdMigratable, check: sidecar.AttestTeeCheckTdAttributes},
 			{state: computetest.FakeTeeFaultServiceTd, check: sidecar.AttestTeeCheckMeasurement},
 		} {
-			world.listFloorMachines(strings.ReplaceAll(string(state.state), "_", "-"), state.state)
+			name := strings.ReplaceAll(string(state.state), "_", "-")
+			world.listFloorMachines(name, state.state)
 			elsewhere := len(world.provider.Calls())
 			refusal := fmt.Sprintf("verified 1 of 3 independently listed TEE instances, need 2 (%s)", state.check)
-			agent.requireRefused(ctx, "Run the next errand.", sidecar.InferErrorTeeUnverified, refusal)
+			dana.newAgent(name, userTeeModel, sidecar.HarnessHedgeOff).requireRefused(ctx, "Run the next errand.", sidecar.InferErrorTeeUnverified, refusal)
 			dana.requireInferRefused(ctx, userTeeModel, sidecar.InferErrorTeeUnverified, refusal)
 			if served := world.seller.service.FaultCount(string(state.state)); served == 0 {
 				world.t.Fatalf("no machine presented %s", state.state)
@@ -158,11 +159,12 @@ func TestE2eUserTee10(t *testing.T) {
 		// Sound machines again, and the run goes on. A day later the cache still holds the collateral it had, so her device
 		// asks Intel itself.
 		world.listFloorMachines("sound")
-		agent.requireServed(ctx, "Run the errand now.", "Done.", userTeeRegion)
+		dana.newAgent("next-errand", userTeeModel, sidecar.HarnessHedgeOff).requireServed(ctx, "Run the errand now.", "Done.", userTeeRegion)
 		before, _ := world.intelFetches()
 		world.seller.clock.Advance(25 * time.Hour)
 		dana.fetchPolicy(ctx)
-		agent.requireServed(ctx, "Run tomorrow's errand.", "Done again.", userTeeRegion)
+		// the clock passes the day in one step, past the last run's claim on its session, so this is a new run
+		dana.newAgent("tomorrow", userTeeModel, sidecar.HarnessHedgeOff).requireServed(ctx, "Run tomorrow's errand.", "Done again.", userTeeRegion)
 		if own, _ := world.intelFetches(); own <= before {
 			world.t.Fatal("with the cache's copy over a day old her device did not ask Intel itself")
 		}
@@ -175,7 +177,7 @@ func TestE2eUserTee10(t *testing.T) {
 		})
 		dana.fetchPolicy(ctx)
 		raised := fmt.Sprintf("verified 0 of 3 independently listed TEE instances, need 2 (%s)", sidecar.AttestTeeCheckCollateral)
-		agent.requireRefused(ctx, "Run one more.", sidecar.InferErrorTeeUnverified, raised)
+		dana.newAgent("one-more", userTeeModel, sidecar.HarnessHedgeOff).requireRefused(ctx, "Run one more.", sidecar.InferErrorTeeUnverified, raised)
 		dana.requireInferRefused(ctx, userTeeModel, sidecar.InferErrorTeeUnverified, raised)
 
 		world.requireScriptSpent(0)
@@ -191,7 +193,7 @@ func TestE2eUserTee10(t *testing.T) {
 // there her device reads the VM's report itself, refuses it by name, deletes the VM and admits nothing.
 func TestE2eUserTee10OwnCloudEnclave(t *testing.T) {
 	const stateCount = 8
-	qualification := readUserTeeQualification(t, 10)
+	qualification := readUserTeeQualification(t, "TEE-10")
 	restartAt := -1
 	if qualification != nil {
 		if qualification.chaos {

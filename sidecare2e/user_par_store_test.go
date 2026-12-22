@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -194,6 +195,10 @@ func runUserPar11Laptop(t *testing.T) {
 	if err := json.Unmarshal(first, input); err != nil {
 		t.Fatal(err)
 	}
+	// what it tries again and why, which the case shows only where it ends early
+	if err := flag.Set("v", "1"); err != nil {
+		t.Fatalf("raise the laptop's log level: %v", err)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	feed := os.NewFile(3, "laptop-feed")
@@ -245,13 +250,7 @@ func runUserPar11Laptop(t *testing.T) {
 		}
 		// the case shows this process's output beside its own failure
 		if core := app.Core(); core != nil && core.ConfigFollower() != nil {
-			follower := core.ConfigFollower()
-			t.Logf("the laptop's signed policy is at %+v", follower.Status())
-			if client := follower.Client(); client != nil {
-				followCtx, stop := context.WithTimeout(ctx, 10*time.Second)
-				defer stop()
-				t.Logf("one more follow of its log answers %v", client.CatchUp(followCtx))
-			}
+			t.Logf("the laptop's signed policy is at %+v", core.ConfigFollower().Status())
 		}
 		pprof.Lookup("goroutine").WriteTo(os.Stderr, 1)
 	}()
@@ -353,6 +352,8 @@ type userPar11Laptop struct {
 	stalled   bool
 	ended     bool
 	events    []*sidecar.HarnessEvent
+	// when each event came
+	times []time.Time
 }
 
 // Starts the laptop and its desktop app over its daemon's socket.
@@ -408,6 +409,7 @@ func (self *userPar11Laptop) read(reader *os.File) {
 			self.ready, self.stalled = self.ready || line.Ready, self.stalled || line.Stalled
 			if line.Event != nil {
 				self.events = append(self.events, line.Event)
+				self.times = append(self.times, time.Now())
 			}
 		}
 		self.ended = err != nil
@@ -484,6 +486,33 @@ func (self *userPar11Laptop) finished(ctx context.Context, t testing.TB, agentId
 		})
 	})
 	return self.of(agentId)
+}
+
+// The agent's longest pause between two events, each of a second or more shown.
+func (self *userPar11Laptop) pace(t testing.TB, agentId string) (longest time.Duration) {
+	t.Helper()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	pauses := []string{}
+	var first, last time.Time
+	var before sidecar.HarnessEventType
+	for i, event := range self.events {
+		if event.Agent != agentId {
+			continue
+		}
+		at := self.times[i]
+		if first.IsZero() {
+			first, last = at, at
+		}
+		pause := at.Sub(last)
+		if time.Second <= pause {
+			pauses = append(pauses, fmt.Sprintf("%v at %v from %s to %s", pause, last.Sub(first), before, event.Type))
+		}
+		longest = max(longest, pause)
+		last, before = at, event.Type
+	}
+	t.Logf("%s took %v, its longest pause %v: %q", agentId, last.Sub(first), longest, pauses)
+	return longest
 }
 
 // Lets the stalled answer go on.
@@ -564,6 +593,8 @@ type userPar11Link struct {
 	restored chan struct{}
 	refused  int
 	slowed   int
+	// what the device was last answered, for a case that fails
+	answers []string
 }
 
 // Puts the link in front of the running EVS block. What reaches the block and
@@ -576,7 +607,50 @@ func newUserPar11Link(t testing.TB, world *World, deviceId sidecar.Id, privacy *
 	if err := errors.Join(api.ServeService(block.service, nil), api.ServeService(block.service, link)); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			link.stateLock.Lock()
+			defer link.stateLock.Unlock()
+			t.Logf("the store last answered the device:\n%s", strings.Join(link.answers, "\n"))
+		}
+	})
 	return link
+}
+
+// userPar11Answer notes an answer's status and, of a refusal, its first bytes.
+type userPar11Answer struct {
+	http.ResponseWriter
+	status  int
+	refusal []byte
+}
+
+func (self *userPar11Answer) WriteHeader(status int) {
+	self.status = status
+	self.ResponseWriter.WriteHeader(status)
+}
+
+func (self *userPar11Answer) Write(data []byte) (int, error) {
+	if self.status == 0 {
+		self.status = http.StatusOK
+	}
+	if room := 80 - len(self.refusal); http.StatusBadRequest <= self.status && 0 < room {
+		self.refusal = append(self.refusal, data[:min(room, len(data))]...)
+	}
+	return self.ResponseWriter.Write(data)
+}
+
+// A streamed answer goes on as it comes.
+func (self *userPar11Answer) Flush() {
+	http.NewResponseController(self.ResponseWriter).Flush()
+}
+
+func (self *userPar11Link) note(r *http.Request, answer *userPar11Answer) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.answers = append(self.answers, fmt.Sprintf("%s %s %s %d %q", time.Now().UTC().Format("15:04:05.000"), r.Method, r.URL.Path, answer.status, answer.refusal))
+	if extra := len(self.answers) - 40; 0 < extra {
+		self.answers = slices.Delete(self.answers, 0, extra)
+	}
 }
 
 // Whose request it is, by the sidecar its service token was minted for.
@@ -603,6 +677,9 @@ func (self *userPar11Link) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		self.store.ServeHTTP(w, r)
 		return
 	}
+	answer := &userPar11Answer{ResponseWriter: w}
+	defer self.note(r, answer)
+	w = answer
 	self.stateLock.Lock()
 	cut, delay, restored := self.cut && strings.Contains(r.URL.Path, self.cutRepo), self.delay, self.restored
 	if cut {
@@ -669,7 +746,10 @@ func (self *userPar11SlowAnswer) Write(data []byte) (int, error) {
 }
 
 // The proxy flushes through the wrapper.
-func (self *userPar11SlowAnswer) Unwrap() http.ResponseWriter { return self.ResponseWriter }
+func (self *userPar11SlowAnswer) Flush() {
+	self.once.Do(self.wait)
+	http.NewResponseController(self.ResponseWriter).Flush()
+}
 
 // What a run did as its own device told it: every call once and in order, each
 // request made with no wait on the store.
@@ -706,6 +786,10 @@ type userPar11Reading struct {
 func readUserPar11Run(ctx context.Context, t testing.TB, rig *userPar11Rig, runId sidecar.Id) *userPar11Reading {
 	t.Helper()
 	view, err := rig.record.SessionReader().Open(ctx, rig.vaultId, runId)
+	if errors.Is(err, sidecar.ErrSessionRunUnknown) {
+		// nothing of it has landed yet
+		return &userPar11Reading{view: &sidecar.SessionRunView{LogId: rig.vaultId, RunId: runId}}
+	}
 	if err != nil {
 		t.Fatalf("read the run on the phone: %v", err)
 	}
@@ -762,9 +846,15 @@ func awaitUserPar11Run(ctx context.Context, t testing.TB, rig *userPar11Rig, run
 		t.Fatalf("the run has %d model calls, want %d", len(calls), len(callIds)+1)
 	}
 	for turn, callId := range callIds {
-		last := calls[turn+1].Request.Messages[len(calls[turn+1].Request.Messages)-1]
-		if last.ToolCallId != callId {
-			t.Errorf("model call %d answers %q, want the result of %s", turn+2, last.ToolCallId, callId)
+		messages := calls[turn+1].Request.Messages
+		// the Harness may add a note of its own after the result
+		last := len(messages) - 1
+		for 0 < last && messages[last].ToolCallId == "" {
+			t.Logf("model call %d ends with a note: %.200q", turn+2, messages[last].Text())
+			last -= 1
+		}
+		if messages[last].ToolCallId != callId {
+			t.Errorf("model call %d answers %q, want the result of %s", turn+2, messages[last].ToolCallId, callId)
 		}
 	}
 	return reading

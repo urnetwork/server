@@ -54,6 +54,14 @@ type userToolStation struct {
 	app     *sdk.Sidecar
 	view    *sdk.SidecarHarness
 	events  *userToolEvents
+	// the last turn that settled, nil before one
+	last *userToolAnswered
+}
+
+// An agent and what it last answered.
+type userToolAnswered struct {
+	agent  sidecar.HarnessAgent
+	answer string
 }
 
 // The Harness of core with its built-in tools and a local model to script.
@@ -252,7 +260,10 @@ func (self *userToolModel) readsEarly(call *sidecar.InferCall) string {
 			return "untrusted text in a call with no run"
 		}
 		run, err := self.runs.Get(*call.Request.RunId)
-		if err != nil || run == nil || !run.Tainted || !slices.Contains(run.TaintReasons, sidecar.RunTaintUntrustedData) {
+		// a command in an enclave's container taints its run as the container's
+		// before it starts, and its output adds no second reason
+		if err != nil || run == nil || !run.Tainted ||
+			!slices.Contains(run.TaintReasons, sidecar.RunTaintUntrustedData) && !slices.Contains(run.TaintReasons, sidecar.RunTaintEnclaveContainer) {
 			return "untrusted text before the taint of run " + call.Request.RunId.String()
 		}
 		return ""
@@ -454,6 +465,7 @@ func (self *userToolStation) awaitTurn(ctx context.Context, agent sidecar.Harnes
 			if turn.stop != sidecar.HarnessStopEnded {
 				self.t.Fatalf("the turn of %s ended with %q (%s) after %v", agent.Name(), turn.stop, turn.detail, turn.order)
 			}
+			self.last = &userToolAnswered{agent: agent, answer: turn.answer}
 			return turn
 		}
 	}

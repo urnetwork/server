@@ -99,6 +99,16 @@ func (self *due23Process) MemoryKill() (int64, bool) {
 	return peak, killed
 }
 
+// Read the JSON a tool answered. An untrusted answer comes between its marks,
+// and the last answer of a turn is followed by the turn's meter.
+func dueToolAnswer(text string, answer any) error {
+	at := strings.IndexByte(text, '{')
+	if at < 0 {
+		return fmt.Errorf("no answer in %q", text)
+	}
+	return json.NewDecoder(strings.NewReader(text[at:])).Decode(answer)
+}
+
 // The jobs an agent was told of, by the call that started each.
 func due23Jobs(t testing.TB, model *computetest.ScriptedModel) map[string]string {
 	t.Helper()
@@ -109,7 +119,7 @@ func due23Jobs(t testing.TB, model *computetest.ScriptedModel) map[string]string
 			Job  string `json:"job"`
 			Call string `json:"call"`
 		}
-		if message != nil && message.Role == sidecar.InferRoleTool && json.Unmarshal([]byte(message.Text()), &view) == nil && view.Job != "" {
+		if message != nil && message.Role == sidecar.InferRoleTool && dueToolAnswer(message.Text(), &view) == nil && view.Job != "" {
 			jobs[view.Call] = view.Job
 		}
 	}
@@ -251,7 +261,20 @@ func due23Use(line string) int64 {
 // Launch one agent on host from Dana's laptop, and prompt it.
 func (self *due23Case) launch(ctx context.Context, t testing.TB, host *dueHostDevice, name, prompt string, tools ...string) sidecar.HarnessAgent {
 	t.Helper()
-	return host.agent(t, self.app.launch(ctx, t, host, name, prompt, tools...))
+	return host.agent(t, self.app.launch(ctx, t, host, name, prompt, append(tools, sidecar.AgentToolWorkPlan)...))
+}
+
+// The turn that writes down what a prompt asks for, which comes before its
+// first change (§33.6). The one step makes nothing the Harness could check.
+func due23Plan(t testing.TB, goal string) *dueCapacityTurn {
+	t.Helper()
+	return &dueCapacityTurn{name: sidecar.AgentToolWorkPlan, args: due23PlanArgs(t, goal)}
+}
+
+func due23PlanArgs(t testing.TB, goal string) string {
+	t.Helper()
+	return due23Args(t, map[string]any{"goal": goal, "done": "The task is done.", "first_pass": []string{"work"}, "deadline": "5 hours",
+		"steps": []map[string]any{{"id": "work", "title": goal, "state": "doing"}}})
 }
 
 // DUE-23. Dana's agent on build1, her enclave of 32 GB, starts jobs, and one on
@@ -281,6 +304,8 @@ func TestE2eUserDue23(t *testing.T) {
 		host.Memory, host.Available = 32*due23Gib, 30*due23Gib
 		host.Storage, host.Free = 100*due23Mib, 50*due23Mib
 	}
+	// Something else on build1 holds the rest until the journey gives it back.
+	build.Available = 14 * due23Gib
 	settings := defaultDueHostWorldSettings("dana-due23")
 	settings.Hosts = append(settings.Hosts, build, depot, defaultDueHostSettings("studio"))
 	settings.ContextWindow = 1 << 18
@@ -321,6 +346,7 @@ func TestE2eUserDue23(t *testing.T) {
 		desk := self.laptop.openDesk(ctx, t, "due23")
 		self.app = newDueHostView(t, "laptop", desk.app)
 		self.app.registerKey(t)
+		desk.skipReview(ctx, t)
 		world.links.join(t, self.laptop.device.Sidecar())
 		for _, host := range []*dueHostDevice{self.build1, self.depot} {
 			world.links.join(t, host.device.Sidecar())
@@ -342,30 +368,37 @@ func TestE2eUserDue23(t *testing.T) {
 	})
 }
 
-// Steps 1 and 4, both holds on memory, and the job no host can hold. A job is
-// measured by what is available before it and while it runs, so the test
-// changes build1's memory only between jobs.
+// Steps 1 and 4, both holds on memory, and the job no host can hold. Work that
+// runs alone, the agent's own model call too, is measured by what is available
+// before it and while it runs. So the memory beside build1's jobs only grows.
 func (self *due23Case) checkJobs(ctx context.Context, t testing.TB, private string) {
 	t.Helper()
 	const integration, db, lint, giant = "cd integration && make integration", "cd db && make db", "cd lint && make lint", "cd giant && make giant"
 	model, shell, app := self.build1.model, self.shell, self.app
-	first, firstWait := dueShellTurn(t, "first", integration, lint), due23JobWait(t, model, "first-000", "first-001")
+	plan := due23Plan(t, "Run the integration tests")
+	// The commands of one turn reach the host in no order, so each that has to
+	// come behind another is a turn of its own.
+	first, behind := dueShellTurn(t, "first", integration), dueShellTurn(t, "behind", lint)
+	firstWait := due23JobWait(t, model, "first-000", "behind-000")
 	other, fit := dueShellTurn(t, "other", db), dueShellTurn(t, "fit", integration, lint)
 	fitWait := due23JobWait(t, model, "other-000", "fit-000", "fit-001")
-	kill, killWait := dueShellTurn(t, "kill", lint, integration), due23JobWait(t, model, "kill-000", "kill-001")
+	beside, kill := dueShellTurn(t, "beside", lint), dueShellTurn(t, "kill", integration)
+	killWait := due23JobWait(t, model, "beside-000", "kill-000")
 	large, largeWait := dueShellTurn(t, "large", giant), due23JobWait(t, model, "large-000")
 	never := dueShellTurn(t, "never", giant)
 	end := &dueCapacityTurn{text: "The integration tests passed."}
-	turns := []*dueCapacityTurn{first, firstWait, other, fit, fitWait, kill, killWait, large, largeWait, never, end}
+	turns := []*dueCapacityTurn{plan, first, behind, firstWait, other, fit, fitWait, beside, kill, killWait, large, largeWait, never, end}
 	prompt := "Run the integration tests. " + private
 	seen := len(model.Calls())
 	scriptDueCapacityTurns(t, model, "due23", prompt, turns)
 	began := func(name string, count int) func(*dueShellState) bool {
 		return func(state *dueShellState) bool { return state.Begun[name] == count }
 	}
+	// The agent's own next turn waits without a call.
+	const nextTurn = ""
 	waits := func(callId string, count int) {
 		t.Helper()
-		app.awaitWhere(ctx, t, fmt.Sprintf("%s waiting for build1's memory", callId), func(event *sidecar.HarnessEvent) bool {
+		app.awaitWhere(ctx, t, fmt.Sprintf("call %q waiting for build1's memory", callId), func(event *sidecar.HarnessEvent) bool {
 			return dueHostWait(event, "host "+self.build1.id().String()+": memory") && event.Wait().CallId == callId
 		}, count)
 	}
@@ -387,18 +420,23 @@ func (self *due23Case) checkJobs(ctx context.Context, t testing.TB, private stri
 
 	// Nothing like it was ever measured on Dana's hosts, so the first runs alone.
 	agent := self.launch(ctx, t, self.build1, "dana-checks", prompt, "bash", sidecar.HarnessToolJobWait)
-	first.await(ctx, t, "its first commands")
-	self.memory(ctx, t, 14*due23Gib)
+	plan.await(ctx, t, "its plan")
+	plan.release()
+	// Not even the agent's next turn, on the model build1 serves, starts beside it.
+	first.await(ctx, t, "its first command")
 	first.release()
 	shell.await(ctx, t, "the integration tests", began("integration", 1))
-	waits("first-001", 1)
+	waits(nextTurn, 1)
 	self.world.sample(ctx, t, self.build1)
-	still("lint", 0)
+	finish("integration")
 	// The lint needs 2 GB and there are 14. It was never measured, so it counts
 	// as the largest command that was.
-	finish("integration")
+	behind.await(ctx, t, "the lint after them")
+	behind.release()
+	waits("behind-000", 1)
+	self.world.sample(ctx, t, self.build1)
 	still("lint", 0)
-	self.memory(ctx, t, 30*due23Gib)
+	self.memory(ctx, t, 20*due23Gib)
 	shell.await(ctx, t, "the lint once a guess of 12 GB fits", began("lint", 1))
 	self.world.sample(ctx, t, self.build1)
 	finish("lint")
@@ -408,7 +446,6 @@ func (self *due23Case) checkJobs(ctx context.Context, t testing.TB, private stri
 	// Step 1. The database takes 6 of 20 GB. With the 14 left the integration
 	// tests would break the 3.2 GB of headroom, and the lint behind them starts.
 	other.await(ctx, t, "the database")
-	self.memory(ctx, t, 20*due23Gib)
 	other.release()
 	shell.await(ctx, t, "the database", began("db", 1))
 	self.world.sample(ctx, t, self.build1)
@@ -426,14 +463,16 @@ func (self *due23Case) checkJobs(ctx context.Context, t testing.TB, private stri
 
 	// Step 4. Killed for memory at its 12 GB, it counts as 14.4 GB and queues
 	// again. Beside the lint 12.5 GB are left over the headroom, and 16.8 after.
-	kill.await(ctx, t, "the tests that are killed")
-	kill.release()
+	beside.await(ctx, t, "the lint beside the tests that are killed")
+	beside.release()
 	shell.await(ctx, t, "the lint", began("lint", 3))
 	self.world.sample(ctx, t, self.build1)
+	kill.await(ctx, t, "the tests that are killed")
+	kill.release()
 	shell.await(ctx, t, "the integration tests beside the lint", began("integration", 3))
-	queued := due23Waits(app, self.build1, "memory", "kill-001")
+	queued := due23Waits(app, self.build1, "memory", "kill-000")
 	shell.oom(t, integration, "integration", due23Use(integration))
-	waits("kill-001", queued+1)
+	waits("kill-000", queued+1)
 	self.world.sample(ctx, t, self.build1)
 	still("integration", 3)
 	finish("lint")
@@ -462,10 +501,15 @@ func (self *due23Case) checkJobs(ctx context.Context, t testing.TB, private stri
 	if len(calls) != len(turns) {
 		t.Fatalf("Dana's agent made %d model calls, want %d", len(calls), len(turns))
 	}
-	// All but the last digit of the 29.9 GB.
-	needs := fmt.Sprintf("no host fits the required memory (%d", 26*due23Gib*115/100/10)
-	if said := dueCapacityRequest(t, calls[len(calls)-1]); !strings.Contains(said, needs) {
-		t.Fatalf("a job no host can hold was answered:\n%s", said)
+	// Its 26 GB were measured beside the agent's own next turn, which held some
+	// of what build1 had less.
+	said := dueCapacityRequest(t, calls[len(calls)-1])
+	var needs int64
+	if _, text, ok := strings.Cut(said, "no host fits the required memory ("); ok {
+		fmt.Sscan(text, &needs)
+	}
+	if most := 26*due23Gib*115/100 + 1; needs <= most-due23Gib || needs > most {
+		t.Errorf("a job no host can hold was said to need %d bytes, want nearly %d:\n%s", needs, most, said)
 	}
 	// The killed job is one job to its agent, and it passed.
 	for i, turn := range turns {
@@ -480,9 +524,15 @@ func (self *due23Case) checkJobs(ctx context.Context, t testing.TB, private stri
 				Error  bool   `json:"error"`
 			} `json:"settled"`
 		}
-		messages := calls[i+1].Request.Messages
-		text := messages[len(messages)-1].Text()
-		if err := json.Unmarshal([]byte(text), &passed); err != nil || len(passed.Settled) != count {
+		// The Harness's own notes may follow the answer.
+		var text string
+		for _, message := range slices.Backward(calls[i+1].Request.Messages) {
+			if message.Role == sidecar.InferRoleTool {
+				text = message.Text()
+				break
+			}
+		}
+		if err := dueToolAnswer(text, &passed); err != nil || len(passed.Settled) != count {
 			t.Fatalf("the wait of turn %d was answered %s, %v", i, text, err)
 		}
 		for _, job := range passed.Settled {
@@ -526,6 +576,8 @@ func (self *due23Case) writers(t testing.TB, prefix string, count int) ([]*due23
 		usage := &sidecar.InferUsage{InputTokens: 40, OutputTokens: 8}
 		for _, turn := range []*computetest.ScriptedTurn{
 			{Match: &computetest.ScriptedMatch{AfterUserText: task}, Stall: writer.started, Usage: usage, ToolCalls: []*computetest.ScriptedToolCall{
+				{Id: "plan-" + name, Name: sidecar.AgentToolWorkPlan, Arguments: due23PlanArgs(t, task)}}},
+			{Match: &computetest.ScriptedMatch{AfterToolCallId: "plan-" + name}, Usage: usage, ToolCalls: []*computetest.ScriptedToolCall{
 				{Id: "write-" + name, Name: "write", Arguments: due23Args(t, map[string]any{"path": page, "content": "The page of " + name + ".\n"})}}},
 			{Match: &computetest.ScriptedMatch{AfterToolCallId: "write-" + name}, Stall: writer.ended, Usage: usage, Text: []string{name + " is written."}},
 		} {
@@ -544,7 +596,7 @@ func due23Launch(t testing.TB, name, task, page string) *computetest.ScriptedToo
 	t.Helper()
 	return &computetest.ScriptedToolCall{Id: "launch-" + name, Name: sidecar.HarnessToolAgentLaunch, Arguments: due23Args(t, map[string]any{
 		"name": name, "model": computetest.ScriptedModelDefaultName, "instructions": task, "paths": []string{page},
-		"tools": []string{"read", "write", "edit", sidecar.HarnessToolGit}})}
+		"tools": []string{"read", "write", "edit", sidecar.HarnessToolGit, sidecar.AgentToolWorkPlan}})}
 }
 
 // Wait until the writer asks for its first words, which it does once its copy
@@ -640,8 +692,8 @@ func (self *due23Case) checkCopies(ctx context.Context, t testing.TB, private fu
 	remote := seed("site", 10*due23Mib-128<<10)
 
 	writers, launches := self.writers(t, "writer", 3)
-	clone := due23Git(t, "clone", remote, due23Repo)
-	launch := &dueCapacityTurn{calls: launches}
+	plan, clone := due23Plan(t, "Write the three pages"), due23Git(t, "clone", remote, due23Repo)
+	launch, launchThird := &dueCapacityTurn{calls: launches[:2]}, &dueCapacityTurn{calls: launches[2:]}
 	firstEnd := due23AgentWait(t, writers[0].name)
 	var branch string
 	fetch, merge := due23Git(t), due23Git(t)
@@ -656,7 +708,7 @@ func (self *due23Case) checkCopies(ctx context.Context, t testing.TB, private fu
 		}
 		for _, message := range slices.Backward(messages) {
 			if message.Role == sidecar.InferRoleTool {
-				if err := json.Unmarshal([]byte(message.Text()), &ended); err != nil {
+				if err := dueToolAnswer(message.Text(), &ended); err != nil {
 					t.Fatalf("the first writer's answer was %s: %v", message.Text(), err)
 				}
 				break
@@ -674,21 +726,25 @@ func (self *due23Case) checkCopies(ctx context.Context, t testing.TB, private fu
 	thirdCopy := due23JobWait(t, model, launches[2].Id)
 	secondEnd, thirdEnd := due23AgentWait(t, writers[1].name), due23AgentWait(t, writers[2].name)
 	end := &dueCapacityTurn{text: "The three pages are written."}
-	turns := []*dueCapacityTurn{clone, launch, firstEnd, fetch, merge, thirdCopy, secondEnd, thirdEnd, end}
+	turns := []*dueCapacityTurn{plan, clone, launch, launchThird, firstEnd, fetch, merge, thirdCopy, secondEnd, thirdEnd, end}
 	prompt := "Write the three pages. " + private("DUE-23 writers prompt")
 	due23Script(t, model, "due23-writers", prompt, turns)
 	lead := self.launch(ctx, t, self.depot, "dana-writers", prompt, "read", "write", sidecar.HarnessToolGit, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait, sidecar.HarnessToolJobWait)
 
 	// Step 2: two copies take 40 of the 50 free. The third would leave less
 	// than the 10 of the reserve.
+	plan.await(ctx, t, "its plan for the pages")
+	plan.release()
 	clone.await(ctx, t, "the clone")
 	clone.release()
-	launch.await(ctx, t, "its three writers")
+	launch.await(ctx, t, "its first two writers")
 	self.keep(t)
 	self.world.sample(ctx, t, self.depot)
 	launch.release()
 	writers[0].awaitStart(ctx, t)
 	writers[1].awaitStart(ctx, t)
+	launchThird.await(ctx, t, "its third writer")
+	launchThird.release()
 	self.app.awaitHostWaits(ctx, t, self.depot, "storage", 0, 1)
 	self.world.sample(ctx, t, self.depot)
 	copies := self.copyNames(t)
@@ -759,19 +815,22 @@ func (self *due23Case) checkWriterCap(ctx context.Context, t testing.TB, remote 
 	writers, launches := self.writers(t, "note", most)
 	// The last never starts, so the model has no words for it.
 	over := due23Launch(t, "note-over", "Write one note too many.", due23Repo+"/pages/over.md")
-	clone, launch := due23Git(t, "clone", remote, due23Repo), &dueCapacityTurn{calls: append(launches, over)}
+	plan, clone := due23Plan(t, "Write the notes"), due23Git(t, "clone", remote, due23Repo)
+	launch, launchOver := &dueCapacityTurn{calls: launches}, &dueCapacityTurn{calls: []*computetest.ScriptedToolCall{over}}
 	stop := &dueCapacityTurn{name: sidecar.HarnessToolJobStop, args: "{}", late: func() string {
 		return due23Args(t, map[string]any{"id": due23Jobs(t, model)[over.Id]})
 	}}
 	last := &dueCapacityTurn{text: "The notes are written."}
-	turns := []*dueCapacityTurn{clone, launch, stop}
+	turns, ends := []*dueCapacityTurn{plan, clone, launch, launchOver, stop}, []*dueCapacityTurn{}
 	for _, writer := range writers {
-		turns = append(turns, due23AgentWait(t, writer.name))
+		ends = append(ends, due23AgentWait(t, writer.name))
 	}
-	turns = append(turns, last)
+	turns = append(append(turns, ends...), last)
 	const prompt = "Write the notes."
 	due23Script(t, model, "due23-notes", prompt, turns)
 	lead := self.launch(ctx, t, self.depot, "dana-notes", prompt, "read", "write", sidecar.HarnessToolGit, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait, sidecar.HarnessToolJobStop)
+	plan.await(ctx, t, "its plan for the notes")
+	plan.release()
 	clone.await(ctx, t, "the clone of the notes")
 	clone.release()
 	launch.await(ctx, t, "its writers")
@@ -781,6 +840,8 @@ func (self *due23Case) checkWriterCap(ctx context.Context, t testing.TB, remote 
 	for _, writer := range writers {
 		writer.awaitStart(ctx, t)
 	}
+	launchOver.await(ctx, t, "one writer too many")
+	launchOver.release()
 	self.app.awaitHostWaits(ctx, t, self.depot, "CPU for writer", 0, 1)
 	self.world.sample(ctx, t, self.depot)
 	if count := len(self.copyNames(t)); count != most {
@@ -790,9 +851,9 @@ func (self *due23Case) checkWriterCap(ctx context.Context, t testing.TB, remote 
 	stop.await(ctx, t, "the stop of the last writer")
 	stop.release()
 	for i, writer := range writers {
-		turns[3+i].await(ctx, t, "the wait for "+writer.name)
+		ends[i].await(ctx, t, "the wait for "+writer.name)
 		writer.finish()
-		turns[3+i].release()
+		ends[i].release()
 	}
 	last.await(ctx, t, "its last words")
 	last.release()

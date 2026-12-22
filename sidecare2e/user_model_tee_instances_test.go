@@ -36,8 +36,10 @@ const (
 	userModel4Runs    = 10
 	userModel4Turns   = 2
 
-	// A sealed model the current signed policy does not cover is left out of the device's list.
-	userModel4Unlisted = "no such model in the catalog"
+	// A sealed model the current signed policy does not cover is left out of the device's list. An open chat and the
+	// terminal each say so.
+	userModel4ChatUnlisted = "the model does not resolve in the catalog"
+	userModel4Unlisted     = "no such model in the catalog"
 )
 
 // Dana turns TEE only on, picks the model and chats. Four of the seller's ten
@@ -167,7 +169,7 @@ func TestE2eUserModel4(t *testing.T) {
 		world.clock.Advance(15 * 24 * time.Hour)
 		dana.refused(ctx, chat, sent, "the policy's ticket lapsed", "freshness ticket lapsed")
 		withdrawUserModelTeePolicy(t, world.directComputeWorld, dana.caller.policyDevice, world.clock)
-		dana.refused(ctx, chat, sent, "the seller is withdrawn", userModel4Unlisted)
+		dana.refused(ctx, chat, sent, "the seller is withdrawn", userModel4ChatUnlisted)
 		dana.refusedInTerminal(ctx, sent, userModel4Unlisted)
 		dana.checkListing(ctx, false)
 
@@ -188,6 +190,7 @@ func TestE2eUserModel4(t *testing.T) {
 // The seller bills more than the most the call could take. Dana pays none of
 // it past her hold, however often the broker settles it.
 func TestE2eUserModel4PastTheHold(t *testing.T) {
+	reportUserCase(t, "MODEL-4", "default")
 	settings := userModel4Settings(3)
 	// An answer past the hold still fits the model's window, so the chat does not compact and ask again.
 	settings.OutputMicroUsdPerMillion = 20 * settings.InputMicroUsdPerMillion
