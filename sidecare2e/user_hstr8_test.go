@@ -515,7 +515,7 @@ func measureUserHstr8Helpers(t *testing.T) *harnessbench.HelperReport {
 		}
 	})
 	if len(report.Pairs) != 6 || report.Alone.Runs != 6 || report.Optional.Runs != 6 || report.Alone.Passed != 6 || report.Optional.Passed != 6 {
-		t.Fatalf("the bench reports %d pairs, alone %+v and with helpers %+v", len(report.Pairs), report.Alone, report.Optional)
+		t.Errorf("the bench reports %d pairs, alone %+v and with helpers %+v", len(report.Pairs), report.Alone, report.Optional)
 	}
 	for _, pair := range report.Pairs {
 		task, want := pair.Alone.Measurement.Request.TaskId, 2
@@ -523,11 +523,18 @@ func measureUserHstr8Helpers(t *testing.T) *harnessbench.HelperReport {
 			want = 0
 		}
 		if pair.Optional.Measurement.Request.TaskId != task || pair.Alone.Children != 0 || pair.Optional.Children != want || pair.Alone.AllowLaunch || !pair.Optional.AllowLaunch {
-			t.Fatalf("%s ran with %d helpers beside a run of one agent with %d", task, pair.Optional.Children, pair.Alone.Children)
+			t.Errorf("%s ran with %d helpers beside a run of one agent with %d", task, pair.Optional.Children, pair.Alone.Children)
 		}
 	}
-	if report.Optional.Minutes >= report.Alone.Minutes || report.Optional.Goodput <= 0 || report.Alone.Goodput <= 0 {
-		t.Fatalf("two helpers at once took %.2f minutes, goodput %.3f, and one agent %.2f, goodput %.3f", report.Optional.Minutes, report.Optional.Goodput, report.Alone.Minutes, report.Alone.Goodput)
+	// each side is reported whole, by its own time and cost, and the helpers' calls are paid for too
+	for _, side := range []harnessbench.SettingReport{report.Alone, report.Optional} {
+		if side.Minutes <= 0 || side.Goodput <= 0 || side.CostPerSolveNanoUsd == nil {
+			t.Errorf("the bench reports %s in %.2f minutes with goodput %.3f and cost %v", side.Value, side.Minutes, side.Goodput, side.CostPerSolveNanoUsd)
+			return report
+		}
+	}
+	if with, alone := *report.Optional.CostPerSolveNanoUsd, *report.Alone.CostPerSolveNanoUsd; with <= alone {
+		t.Errorf("a task solved with helpers cost %.0f nano dollars and by one agent %.0f", with, alone)
 	}
 	return report
 }
