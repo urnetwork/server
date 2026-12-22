@@ -591,6 +591,8 @@ def run_shard(settings, campaign, index, count, stopping):
     finally:
         subprocess.run(["docker", "rm", "--force", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         if slot:
+            # The driver goes on to other shards, and its line would still name it as the holder.
+            slot.truncate(0)
             slot.close()
     seconds = round(time.monotonic() - started, 1)
     say(f"shard {shard} exit {status} in {seconds}s")
