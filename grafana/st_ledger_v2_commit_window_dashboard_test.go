@@ -39,7 +39,8 @@ func TestStLedgerV2CommitWindowPanelsShape(t *testing.T) {
 	}{
 		{stLedgerV2CommitWindowPanel, []string{"urnetwork_st_ledger_v2_commit_window_open_timestamp_seconds", "urnetwork_st_ledger_v2_commit_window_close_timestamp_seconds", "urnetwork_st_ledger_v2_commit_window_sample_timestamp_seconds"}, []string{"StLedgerV2CommitWindowAtRisk"}},
 		{stLedgerV2StepTimeoutsPanel, []string{"urnetwork_st_ledger_v2_step_timeouts_total", "urnetwork_st_ledger_v2_missed_commit_windows_total"}, []string{"StLedgerV2EpochStepTimedOut", "StLedgerV2CommitWindowMissed"}},
-		{stLedgerV2PrecomputeLagPanel, []string{"urnetwork_st_ledger_v2_usage_checkpoint_lag_seconds", "urnetwork_st_ledger_v2_usage_checkpoint_sample_timestamp_seconds", "urnetwork_st_ledger_v2_usage_precompute_pauses_total"}, []string{"StLedgerV2UsagePrecomputeBehind"}},
+		{stLedgerV2PrecomputeLagPanel, []string{"urnetwork_st_ledger_v2_usage_checkpoint_lag_seconds", "urnetwork_st_ledger_v2_usage_checkpoint_sample_timestamp_seconds", "urnetwork_st_ledger_v2_usage_precompute_pauses_total", "urnetwork_st_ledger_v2_usage_checkpoint_problems_total"},
+			[]string{"StLedgerV2UsagePrecomputeBehind", "StLedgerV2UsageReadFromStart", "StLedgerV2UsageCheckpointStoreUnreadable"}},
 		{stLedgerV2RecoveryRowsPanel, []string{"urnetwork_st_ledger_v2_recovery_rows_recorded_timestamp_seconds", "urnetwork_st_ledger_v2_recovery_rows_failures_total"}, nil},
 		{stArchiveReadsPanel, []string{"urnetwork_st_archive_reads_total"}, nil},
 		{stLedgerV2PayoutHoldPanel, []string{"urnetwork_st_ledger_v2_payout_hold_network_epochs", "urnetwork_st_ledger_v2_payout_hold_refused", "urnetwork_st_ledger_v2_payout_hold_rows_total"}, nil},
@@ -191,6 +192,14 @@ func TestStLedgerV2CommitWindowPanelsPromql(t *testing.T) {
 		}, evaluations: []evaluation{
 			{stLedgerV2StepTimeoutsPanel, "A", "(%s) > bool 0", []map[string]any{{"labels": `{kind="epoch"}`, "value": 1}, {"labels": `{kind="finalize"}`, "value": 0}}},
 			{stLedgerV2StepTimeoutsPanel, "B", "(%s) > bool 0", value(1)},
+		}},
+		{name: "checkpoint problems of every taskworker by kind", series: []map[string]string{
+			counter("urnetwork_st_ledger_v2_usage_checkpoint_problems_total", "taskworker", "t1", `,problem="missing"`, 30),
+			counter("urnetwork_st_ledger_v2_usage_checkpoint_problems_total", "taskworker", "t2", `,problem="missing"`, -1),
+			counter("urnetwork_st_ledger_v2_usage_checkpoint_problems_total", "taskworker", "t1", `,problem="store_unreadable"`, -1),
+			counter("urnetwork_st_ledger_v2_usage_checkpoint_problems_total", "api", "a1", `,problem="store_unreadable"`, 30),
+		}, evaluations: []evaluation{
+			{stLedgerV2PrecomputeLagPanel, "D", "(%s) > bool 0", []map[string]any{{"labels": `{problem="missing"}`, "value": 1}, {"labels": `{problem="store_unreadable"}`, "value": 0}}},
 		}},
 	}
 	tests := []map[string]any{}
