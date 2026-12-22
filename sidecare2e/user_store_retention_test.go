@@ -719,7 +719,7 @@ func userStoreRetentionCollect(parent context.Context, t testing.TB, world *Worl
 		return result
 	}
 	// The job once its drop is due. A device of this network may push at any time, and the job rightly waits while the
-	// cluster's oldest batch is not past its fence (F4 of DESIGN-DETAILS 10.2.9). In a fleet the evacuator runs on, and
+	// cluster's oldest batch is not past its fence (F4 of DESIGN-DETAILS 10.2.8). In a fleet the evacuator runs on, and
 	// the job comes back when it said: so does this, until the job has a horizon or the caller's time ends.
 	due := func(at time.Time) *evsservice.DropJobResult {
 		t.Helper()
