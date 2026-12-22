@@ -63,6 +63,8 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 		`\{ncsrc_(`+caseRedisHash+`|asn_[0-9]+)\}w[0-9]+_[0-9]+`)
 	earlier("model/auth_model_attempt.go: the sign-in attempts of an address and an account",
 		`auth_attempt\.\{[a-z]+_`+caseRedisHash+`\}\.[a-z]+`)
+	earlier("model/network_client_data_cap_model.go: the bytes each paying client's contracts settled in one half minute, until they "+
+		"are added to its month in Postgres", `client_data_usage\.[0-9]+\.[0-9]+`)
 	earlier("model/onboarding_event_model.go: a day's onboarding counts", `\{ocd_[^}]+\}[0-9]+`)
 	earlier("model/onboarding_rate_limit.go: the calls to an onboarding or checkout route, from an address, by its hash, and in all",
 		`onboarding\.[a-z_]+\.\{[a-z_]+\}\.(address\.`+caseRedisHash+`|global)`)

@@ -310,6 +310,8 @@ func TestE2eUserDue23(t *testing.T) {
 	settings.Hosts = append(settings.Hosts, build, depot, defaultDueHostSettings("studio"))
 	settings.ContextWindow = 1 << 18
 	settings.Configure = func(host string, settings *sidecar.SidecarSettings) {
+		// Git names a hosted repo by the network's label below this root.
+		settings.UserRoot = userStoreLabelRoot
 		if host == build.Name {
 			settings.Harness.SetContainerForTest(shell)
 		}
