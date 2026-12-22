@@ -23,10 +23,6 @@ import (
 	"github.com/urnetwork/sidecar/computeservice"
 	computeledger "github.com/urnetwork/sidecar/controller"
 	computemodel "github.com/urnetwork/sidecar/model"
-	"github.com/urnetwork/sidecar/sidecartest/localstack"
-
-	"github.com/urnetwork/server/core"
-	"github.com/urnetwork/server/sidecarhost"
 )
 
 // The ledger's own Redis, which this test starts, stops and starts again. The authorization services and the harness's
@@ -48,7 +44,7 @@ func TestE2eComputeLedgerAfterRedisProcessRestart(t *testing.T) {
 		t := world.t
 		const credits, fee, reserve = 25 * computeLedgerCredit, 2 * computeLedgerCredit, 3 * computeLedgerCredit
 		cache := newComputeRestartRedis(ctx, world, server)
-		installComputeRestartRedis(ctx, world)
+		installComputeLedgerRedis(ctx, world.computeLedgerWorld, computeRedisRestartAuthority)
 		block := world.Block(worldBlockComputeLedger)
 		broker := block.currentRun()
 		if broker == nil {
@@ -187,41 +183,6 @@ func requireComputeRedisRestartRefusal(ctx context.Context, world *computeLedger
 	}
 	world.t.Errorf("%s's admission for %d: reason=%q retry=%s line=%+v, error %v, want refusal %q with retry %s. Projection %+v, read error %v",
 		network.Name, amount, refusal.Reason, refusal.RetryAfter, refusal.Line, err, reason, retry, projection, projectionErr)
-}
-
-// Give the API's ledger and the broker the same dedicated Redis through their
-// existing Env. The authorization services and TestEnv keep their own Redis.
-// The test's uninterrupted and restarted arms both use the new broker run.
-func installComputeRestartRedis(ctx context.Context, world *computeLedgerStripeFixture) {
-	world.t.Helper()
-	settings := localstack.DefaultRedisSettings()
-	settings.SeedAddresses = []string{computeRedisRestartAuthority}
-	// The fixture client opens a socket for each command. This scenario tests
-	// ledger recovery after cache loss, independent of stale sockets.
-	settings.IdleConnectionCount = 0
-	cache, err := localstack.NewRedis(ctx, settings)
-	if err != nil {
-		world.t.Fatal(err)
-	}
-	world.closes = append(world.closes, cache.Close)
-	host := sidecarhost.NewServiceHost(world.t3.Context(), &sidecarhost.ServiceHostOptions{
-		Postgres: true, Blobs: world.clusters(), Clock: world.clock, ServiceTokens: world.t3.ServiceTokens(),
-	})
-	host.Redis = cache
-	env, err := core.NewProcessEnv("api", host)
-	if err != nil {
-		world.t.Fatal(err)
-	}
-	if err := world.Stop(worldBlockComputeLedger); err != nil {
-		world.t.Fatal(err)
-	}
-	previous := operator.GlobalEnv()
-	world.closes = append(world.closes, func() { operator.SetGlobalEnv(previous) })
-	world.env = env
-	operator.SetGlobalEnv(env)
-	if err := world.Start(worldBlockComputeLedger); err != nil {
-		world.t.Fatal(err)
-	}
 }
 
 func requireComputeRedisRestartDraws(ctx context.Context, world *computeLedgerStripeFixture, lotId sidecar.Id, amounts map[sidecar.Id]int64) {
