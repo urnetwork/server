@@ -97,6 +97,12 @@ func runUserMail6(t *testing.T) {
 	home := &userMail6Home{Leaving: &userMail6Leaving{}}
 	home.bwCase = newBwCase(t, "MAIL-6")
 	home.inHome(t, func(settings *bwHomeSettings) {
+		// the build lists the scripted model, which the laptop runs once addEvent starts Sam's assistant
+		scripted, err := computetest.NewScriptedModel(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sidecar.UseInferReleaseManifestForTest(t, scripted.Manifest())
 		home.Privacy = newUserVariantPrivacy(t)
 		// before anything in the process reads the system's roots
 		home.Outside = newWorldOutside(t, nil)
@@ -441,12 +447,25 @@ func (self *userMail6Home) leaveCategoryAlone(ctx context.Context, t testing.TB)
 	if message.BurnerLabel != made.Label || message.Spam {
 		t.Errorf("the category's mail stands at %q as spam %t", message.BurnerLabel, message.Spam)
 	}
-	before := len(self.Leaving.taken())
+	// what the phone asks Sam, beside its own notices of the devices he added
+	asked := func() []string {
+		items, pending := []string{}, self.Handset.app.GetApprovals().GetPending()
+		for i := 0; pending != nil && i < pending.Len(); i++ {
+			item := pending.Get(i)
+			items = append(items, item.Kind+" "+item.ApprovalId.String())
+			if item.Kind == sdk.SidecarApprovalKindRequest {
+				t.Errorf("a request waits for Sam: %s %s", item.Action, item.Text)
+			}
+		}
+		slices.Sort(items)
+		return items
+	}
+	before, waiting := len(self.Leaving.taken()), asked()
 	if refused := self.tapUnsubscribe(t, message); refused.Ok || refused.Code != "MAIL_UNSUBSCRIBE_SCOPE" {
 		t.Errorf("Unsubscribe on a category's mail answered %+v (%s %s)", refused.Unsubscribe, refused.Code, refused.Message)
 	}
-	if pending := self.Handset.app.GetApprovals().GetPending(); pending != nil && pending.Len() != 0 {
-		t.Errorf("the refused tap left %d requests for Sam", pending.Len())
+	if after := asked(); !slices.Equal(after, waiting) {
+		t.Errorf("the refused tap left the phone asking Sam %v, not %v", after, waiting)
 	}
 	if after := len(self.Leaving.taken()); after != before {
 		t.Errorf("the refused tap sent %d requests", after-before)
