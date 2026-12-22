@@ -218,8 +218,18 @@ func SidecarSyncTopic(topic string, since string, clientSession *session.ClientS
 
 // Keeps the calling sidecar's stated features and answers what an Owner's or Admin's device is told of
 // the others' (DESIGN-COMPUTE §16.6's turn on row). Advisory, so best effort: a store that fails is
-// logged and the answer goes without the list, never failing the core state.
+// logged and the answer goes without the list, never failing the core state. A network whose log a device of its own
+// holds states nothing here: api keeps nothing of such a log (§22.7; owner decision 816), and its Owner's devices read
+// who lacks a feature from the log's holder.
 func sidecarSyncCoreFeatures(ctx context.Context, networkId server.Id, sidecarId server.Id, stated sidecar.AuthFeature, features sidecar.AuthFeature) *SidecarSyncCoreLackingResult {
+	local, inGrace, err := model.NetworkLogLocal(ctx, networkId)
+	if err != nil {
+		glog.Warningf("[sync]%s could not read where the network's log is: %v\n", networkId, err)
+		return nil
+	}
+	if local && !inGrace {
+		return nil
+	}
 	settings := model.DefaultSidecarFeaturesSettings()
 	if err := model.SetSidecarStatedAuthFeatures(ctx, settings, networkId, sidecarId, stated); err != nil {
 		glog.Warningf("[sync]%s could not keep sidecar %s's stated features: %v\n", networkId, sidecarId, err)
