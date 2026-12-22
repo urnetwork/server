@@ -410,9 +410,15 @@ func requireUserRecoveryCli(t *testing.T) string {
 func newUserRecoveryWorld(t testing.TB, configure ...func(*WorldSettings)) (*World, *sdk.NetworkSpace, *caseWorldClock) {
 	t.Helper()
 	world, space := newUserSdkWorld(t, configure...)
+	return world, space, installUserRecoveryClock(t, world)
+}
+
+// Puts api's log of world on its shared clock, which the test moves.
+func installUserRecoveryClock(t testing.TB, world *World) *caseWorldClock {
+	t.Helper()
 	clock := newCaseWorldClock(t, world.settings.CaseClose)
 	clock.runSequencer(world)
-	return world, space, clock
+	return clock
 }
 
 // Enrolls Dana's only initial sidecar in this test network.
