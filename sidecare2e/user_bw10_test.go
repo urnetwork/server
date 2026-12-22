@@ -183,7 +183,7 @@ func TestE2eUserBw10(t *testing.T) {
 				// what she is told of her own devices is no question about a list, and the act her home's tap stood for at
 				// its opening has no signed answer, so its request stays
 				item := pending.Get(index)
-				if item.Kind == sdk.SidecarApprovalKindRequest && !slices.Contains(bwOwnActs(), sidecar.SidecarActionKind(item.Action)) {
+				if item.Kind == sdk.SidecarApprovalKindRequest && item.Action != "alias_create" {
 					t.Errorf("the refused unsubscribes left her a question about %s:\n%s", item.Action, item.Text)
 				}
 			}
