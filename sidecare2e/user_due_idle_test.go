@@ -193,7 +193,7 @@ func (self *due21Case) wait(t testing.TB, turns ...*dueCapacityTurn) *dueCapacit
 				var view struct {
 					Job string `json:"job"`
 				}
-				if err := json.Unmarshal([]byte(message.Text()), &view); err != nil || view.Job == "" {
+				if err := dueToolAnswer(message.Text(), &view); err != nil || view.Job == "" {
 					t.Fatalf("the command %s answered %s, %v", message.ToolCallId, message.Text(), err)
 				}
 				ids = append(ids, view.Job)
