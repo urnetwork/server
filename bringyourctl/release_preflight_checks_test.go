@@ -182,3 +182,13 @@ func TestReleasePreflightAdapterRequiresReadOnlyBeforeOpeningMaintenancePool(t *
 		t.Fatal("missing bounded retry/selected connection identity contract")
 	}
 }
+
+// The probe compares the login it was given with the session's login. Before,
+// it compared it with the current role, which a login's own role setting
+// changes, so the preflight refused such a login on the right database.
+func TestReleaseIdentityReadsTheLoginNotTheRoleItActsAs(t *testing.T) {
+	columns := strings.Split(strings.TrimPrefix(releaseIdentitySQL, "SELECT "), ",")
+	if login := strings.TrimSpace(columns[1]); login != "session_user" {
+		t.Fatalf("the login is read as %s, want session_user", login)
+	}
+}
