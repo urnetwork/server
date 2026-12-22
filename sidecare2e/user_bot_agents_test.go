@@ -700,7 +700,7 @@ func checkUserBotAgentsList(t testing.TB, list *sidecar.AgentList, primary, dupl
 	}
 }
 
-// Opens the daemon's actual agents methods, and more of its own, over the CLI's Unix control socket.
+// Opens the daemon's actual agents and harness methods over the CLI's Unix control socket.
 func newUserBotAgentsCli(ctx context.Context, t testing.TB, executable string, running *sidecar.Sidecar, local *sidecar.SidecarLocalSettings) *userGatewayCli {
 	t.Helper()
 	directory, err := os.MkdirTemp("", "ur-bot-agents-")
