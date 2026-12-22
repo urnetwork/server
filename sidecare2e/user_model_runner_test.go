@@ -17,12 +17,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -69,6 +71,8 @@ func TestE2eUserModel6(t *testing.T) {
 			t.Fatalf("the tagged runner's enrolled broker catalog: version %d, %v", catalog.Version, err)
 		}
 		adminCli := newUserGatewayCli(t, ctx, executable, admin.Sidecar(), adminDevice.Router)
+		adminApp := net6SdkApp(t, ctx, admin.Sidecar(), sidecar.DaemonComputeDisclosureMethods(nil))
+		adminApp.SetDisclosureLocale("en")
 		gateway, client, request := newUserModelRunnerGateway(t, ctx, world, runner, runnerSettings, device.Router)
 		defer gateway.Close()
 		defer client.CloseIdleConnections()
@@ -110,9 +114,8 @@ func TestE2eUserModel6(t *testing.T) {
 			t.Fatal("the runner's config link did not go offline")
 		}
 		cancel()
-		pin := confirmUserModelRunnerDisclosure(t, ctx, adminCli, admin, 2, func() {
-			requireUserDirectCalls(t, world, 0)
-		})
+		pin := acceptUserModelRunnerDisclosure(t, ctx, adminApp, admin, 2)
+		requireUserDirectCalls(t, world, 0)
 		if pin.GetVersion() <= before || config.Pin().GetVersion() >= pin.GetVersion() {
 			t.Fatal("the offline runner applied the network acknowledgment before reconnecting")
 		}
@@ -414,7 +417,7 @@ func enrollUserModelRunner(t testing.TB, ctx context.Context, world *directCompu
 	}
 	pin, err := team.FileStatement(ctx, owner, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
 		NetworkId: identity.NetworkId.Bytes(), SidecarId: identity.SidecarId.Bytes(),
-		IdentityPublicKey: identity.IdentityPublicKey, IdentityAlg: "ed25519", TagIds: [][]byte{tagId.Bytes()},
+		IdentityPublicKey: identity.IdentityPublicKey, IdentityAlg: model.SidecarIdentityAlgDouble, TagIds: [][]byte{tagId.Bytes()},
 		Ephemeral: true, NotAfter: time.Now().Add(time.Hour).UnixMilli(),
 	})
 	if err != nil {
@@ -523,6 +526,29 @@ func userModelRunnerDisclosureView(t testing.TB, ctx context.Context, running *s
 	}
 	t.Fatal("the model's warning was missing from the device's disclosure list")
 	return nil
+}
+
+// Ana opens the network settings of her app, which shows the whole text, and accepts what it showed for the network.
+// An app that has yet to show a text has nothing to accept.
+func acceptUserModelRunnerDisclosure(t testing.TB, ctx context.Context, app *sdk.Sidecar, admin *sidecart3.T3Device, version uint32) *bridge.AuthPin {
+	t.Helper()
+	if err := app.AckNetworkDisclosure(directFixtureDisclosure); err == nil {
+		t.Fatal("the app accepted a disclosure it had not shown")
+	}
+	core := userModelRunnerDisclosureView(t, ctx, admin.Sidecar(), version)
+	shown := safetyRouteView(t, app, directFixtureDisclosure)
+	if shown.Version != version || shown.Locale != "en" || shown.Revision != core.Revision || shown.Summary == "" || shown.Summary != core.Summary ||
+		len(shown.Exposed) == 0 || !slices.Equal(shown.Exposed, core.Exposed) || !slices.Equal(shown.Private, core.Private) || shown.Network != nil {
+		t.Fatalf("the app did not show Ana the whole text she accepts: %+v, want %+v", shown, core)
+	}
+	if err := app.AckNetworkDisclosure(directFixtureDisclosure); err != nil {
+		t.Fatalf("Ana's acceptance in the app for the network: %v", err)
+	}
+	config := admin.Follower().Client()
+	if err := config.CatchUp(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return config.Pin()
 }
 
 func confirmUserModelRunnerDisclosure(t testing.TB, ctx context.Context, cli *userGatewayCli, admin *sidecart3.T3Device, version uint32, beforeAnswer func()) *bridge.AuthPin {
