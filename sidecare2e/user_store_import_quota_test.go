@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -49,10 +48,7 @@ func TestE2eUserStore3(t *testing.T) {
 	if !filepath.IsAbs(binary) {
 		t.Fatal("the native ur binary must be absolute")
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("STORE-3 requires a private network namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "STORE-3")
 	gitBinary, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("requires stock Git")
