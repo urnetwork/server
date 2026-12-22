@@ -635,6 +635,35 @@ func (self *userScrubListDana) history(ctx context.Context, t testing.TB, answer
 	return items
 }
 
+// What Dana's phone opens of a recorded session's run, by kind, once it holds an entry of each kind.
+func (self *userScrubListDana) recorded(ctx context.Context, t testing.TB, runId sidecar.Id, kinds ...sidecar.RecordKind) map[sidecar.RecordKind]string {
+	t.Helper()
+	if err := self.desk.record.Flush(ctx); err != nil {
+		t.Fatalf("publish the desk's record: %v", err)
+	}
+	texts := map[sidecar.RecordKind]string{}
+	reader := self.phoneRecord.Reader()
+	awaitPassiveVaultT3(t, ctx, "the phone to read the recorded session", func(step context.Context) (bool, error) {
+		if err := reader.Sync(step, self.vaultId); err != nil {
+			return false, err
+		}
+		clear(texts)
+		rows, _ := reader.EntriesOfKinds(self.vaultId, 0, kinds...)
+		for _, row := range rows {
+			if !bytes.Equal(row.Header.Header.GetRunId(), runId.Bytes()) {
+				continue
+			}
+			body := row.BodyBytes()
+			if len(body) == 0 {
+				return false, nil
+			}
+			texts[row.Kind()] += string(body)
+		}
+		return len(texts) == len(kinds), nil
+	})
+	return texts
+}
+
 // What the desk's app has shown since the event from, a line an event.
 func (self *userScrubListDana) shownSince(from int) []string {
 	events := self.desk.events

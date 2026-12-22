@@ -392,6 +392,36 @@ func TestPlayNoAccountBindsAsPro(t *testing.T) {
 	})
 }
 
+// Google Play's plan names the app that reported it as the App Store's does (§48.6). An upgrade is a purchase of its
+// own, so its own report names the device anew.
+func TestPlayTierNamesTheAppThatReportedIt(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		store := newTestComputeStoreEnv(tb)
+		fake := newTestComputePlayFake(tb)
+		play := newTestComputePlayStore(store, fake)
+		networkId, clientId := store.network(), server.NewId()
+		phoneId := store.appSidecar(networkId, clientId)
+		start := server.NowUtc().Add(-time.Hour)
+		fake.subscription("token_synthetic_device", testComputeMini, "GPA.7777-7777-7777-77777", start, start.AddDate(0, 1, 0), networkId.String(), "")
+		report := func(clientId *server.Id, status string) {
+			tb.Helper()
+			clientSession := session.Testing_CreateClientSession(store.ctx, &session.ByJwt{NetworkId: networkId, UserId: server.NewId(), ClientId: clientId})
+			result, err := play.VerifyPurchase(&VerifyPlayPurchaseArgs{ProductId: testComputeMini, PurchaseToken: "token_synthetic_device"}, clientSession)
+			if err != nil || result.Status != status {
+				tb.Fatalf("the report: %+v %v, want %s", result, err, status)
+			}
+		}
+		report(nil, VerifyPurchaseStatusCredited)
+		if !store.reportedBy(networkId, nil) {
+			tb.Fatalf("a report with no client named a device: %+v", store.tier(networkId))
+		}
+		report(&clientId, VerifyPurchaseStatusAlreadyCredited)
+		if !store.reportedBy(networkId, &phoneId) {
+			tb.Fatalf("the phone reported it, and the tier is %+v", store.tier(networkId))
+		}
+	})
+}
+
 // A tier includes Pro (D-TIER-2; TIER-8): through the routes Pro's purchases take, a tier's period is credited its
 // grant and grants Pro through Pro's cycle chain, a supporter renewal of market compute_tier, once by its order id;
 // its revocation ends that Pro with its lot; and a Pro subscription's message is none of compute's, so Pro grants no
