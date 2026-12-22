@@ -118,7 +118,7 @@ func newParDesk(t testing.TB, ctx context.Context, executable string, core *side
 	if err := daemon.AddSidecar(core.Identity().NetworkId, core); err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range slices.Concat(sidecar.HarnessDaemonMethods(), sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx})) {
+	for _, method := range slices.Concat(daemon.HarnessMethods(), sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx})) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}

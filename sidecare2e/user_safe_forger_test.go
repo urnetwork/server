@@ -141,9 +141,13 @@ func newSafeForgerCase(t testing.TB, world *World, networkId server.Id, settings
 				}
 			}
 		}
-		for _, seed := range held.Secrets(actor, "ClientKey") {
-			clientKey := ed25519.NewKeyFromSeed(seed)
-			self.clientSeeds[string(clientKey.Public().(ed25519.PublicKey))] = bytes.Clone(seed)
+		// a device's proof of possession names the whole key, which starts with its seed
+		for _, held := range held.Secrets(actor, "ClientKey") {
+			if len(held) != ed25519.SeedSize && len(held) != ed25519.PrivateKeySize {
+				t.Fatalf("a device's ClientKey of %d bytes", len(held))
+			}
+			clientKey := ed25519.NewKeyFromSeed(held[:ed25519.SeedSize])
+			self.clientSeeds[string(clientKey.Public().(ed25519.PublicKey))] = clientKey.Seed()
 			if err := self.forgers[0].HoldEd25519(clientKey); err != nil {
 				t.Fatal(err)
 			}
@@ -318,11 +322,24 @@ func (self *safeForger) readerKey(t testing.TB, core *sidecar.Sidecar, mutation 
 	return signed, privateKey.PublicKey().Bytes()
 }
 
-// Answers a holder's read of device's reader key with forged, as a taken-over gkm does.
+// Answers each read of device's reader key with forged, as a taken-over gkm does: a rotation's read of many, and a late
+// delivery's of one.
 func (self *safeForger) serveReaderKey(t testing.TB, device *sidecart3.T3Device, forged *bridge.Signed) func(*http.Request, []byte, *httptest.ResponseRecorder) bool {
 	sidecarId := device.Sidecar().Identity().SidecarId.Bytes()
 	return func(request *http.Request, body []byte, answer *httptest.ResponseRecorder) bool {
-		if request.URL.Path != "/gkm/reader-keys" || answer.Code != http.StatusOK {
+		if answer.Code != http.StatusOK {
+			return false
+		}
+		if request.Method == http.MethodGet && request.URL.Path == "/gkm/reader-key/"+hex.EncodeToString(sidecarId) {
+			encoded, err := proto.Marshal(forged)
+			if err != nil {
+				t.Errorf("%s serves a reader key: %v", self.name, err)
+				return false
+			}
+			answer.Body = bytes.NewBuffer(encoded)
+			return true
+		}
+		if request.URL.Path != "/gkm/reader-keys" {
 			return false
 		}
 		asked, reply := &protocol.GkmReaderKeysRequest{}, &protocol.GkmReaderKeysReply{}

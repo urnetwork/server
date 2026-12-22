@@ -468,7 +468,7 @@ func loadSidecarConfig(previous *SidecarConfig) (config *SidecarConfig) {
 	return
 }
 
-// A read and when it was taken.
+// A read and when it was taken. With no config it is no read: what forget leaves.
 type sidecarConfigRead struct {
 	config   *SidecarConfig
 	readTime time.Time
@@ -499,21 +499,28 @@ func newSidecarConfigReader(settings *SidecarConfigSettings) *sidecarConfigReade
 func (self *sidecarConfigReader) get() *SidecarConfig {
 	now := self.now()
 	read := self.latest.Load()
-	if read != nil && now.Sub(read.readTime) < self.settings.RereadInterval {
+	held := read != nil && read.config != nil
+	if held && now.Sub(read.readTime) < self.settings.RereadInterval {
 		return read.config
 	}
 	if self.rereading.CompareAndSwap(false, true) {
 		defer self.rereading.Store(false)
-	} else if read != nil {
+	} else if held {
 		return read.config
 	}
 	var previous *SidecarConfig
-	if read != nil {
+	if held {
 		previous = read.config
 	}
 	config := self.load(previous)
-	self.latest.Store(&sidecarConfigRead{config: config, readTime: now})
+	// a read that forget or another first read overtook is answered and not kept
+	self.latest.CompareAndSwap(read, &sidecarConfigRead{config: config, readTime: now})
 	return config
+}
+
+// Forgets every read, one still under way included: its file may be the one before a test's push.
+func (self *sidecarConfigReader) forget() {
+	self.latest.Store(&sidecarConfigRead{})
 }
 
 // The process's reader. The file is the process's, so unlike a budget it has one
@@ -529,16 +536,16 @@ func CurrentSidecarConfig() *SidecarConfig {
 // at once, and the pop forgets it as quickly.
 func Testing_PushSidecarConfig(yaml string) func() {
 	pop := Config.PushSimpleResource(sidecarConfigResourceName, []byte(yaml))
-	defaultSidecarConfigReader.latest.Store(nil)
+	defaultSidecarConfigReader.forget()
 	return func() {
 		pop()
-		defaultSidecarConfigReader.latest.Store(nil)
+		defaultSidecarConfigReader.forget()
 	}
 }
 
 // Forgets every read, so the process's next read of sidecar.yml is a first read.
 func Testing_ForgetSidecarConfig() {
-	defaultSidecarConfigReader.latest.Store(nil)
+	defaultSidecarConfigReader.forget()
 }
 
 // Stands in for sidecar.yml until the returned pop, as a config push changes the
@@ -548,12 +555,12 @@ func Testing_ForgetSidecarConfig() {
 // read, as Testing_PushSidecarConfig's does, so no read outlives the test.
 func Testing_RereadSidecarConfig(yaml string) func() {
 	pop := Config.PushSimpleResource(sidecarConfigResourceName, []byte(yaml))
-	if read := defaultSidecarConfigReader.latest.Load(); read != nil {
+	if read := defaultSidecarConfigReader.latest.Load(); read != nil && read.config != nil {
 		// a zero read time is always older than the interval
 		defaultSidecarConfigReader.latest.Store(&sidecarConfigRead{config: read.config})
 	}
 	return func() {
 		pop()
-		defaultSidecarConfigReader.latest.Store(nil)
+		defaultSidecarConfigReader.forget()
 	}
 }

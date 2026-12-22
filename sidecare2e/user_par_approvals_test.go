@@ -101,7 +101,7 @@ func (self *userParSite) testApproved(t testing.TB) {
 	first, second := computetest.NewScriptedStall(0), computetest.NewScriptedStall(0)
 	defer first.Release()
 	defer second.Release()
-	script := self.desk.script(t,
+	script := self.desk.planned(t,
 		self.prompted(prompt, userParEvsRead("read-setup", self.repoId, "docs/setup.md"), userParEvsList("list", self.repoId, "docs"),
 			userParEvsWrite("rule", self.repoId, "AGENTS.md", rule, self.versions["AGENTS.md"])),
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: self.model, ToolCallId: "rule", ToolResultText: "This hasn't happened yet."}, Stall: first,

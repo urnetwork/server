@@ -1,0 +1,547 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// The people of TMPL-6 to TMPL-10. Dana has a laptop, a phone that approves and an agents' enclave, build1, that runs
+// her schedules. She and Cleo work on the acme organization's repositories at the fake git host, whose CI runs each
+// workflow's own steps. Enrollment, admission, the vault, the Harness and the scheduler are the product's.
+package sidecare2e
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// How long build1's admission stands, past the weeks a case moves through.
+const tmplChecksRunnerLife = 60 * 24 * time.Hour
+
+type tmplChecksWorld struct {
+	*World
+	network         *WorldNetwork
+	vault           sidecar.Id
+	model           *computetest.ScriptedModel
+	calendar        *userReviewCalendar
+	git             *computetest.FakeGitHost
+	cleo            *computetest.FakeGitClient
+	host            *tmplChecksHost
+	laptop, phone   *userReviewTerminal
+	writer, answers *sidecar.SidecarRecord
+	gate            *sidecar.ApprovalGate
+	room            *sidecart3.T3Device
+	// Cleo's changes, for the names of their clones.
+	changes int
+	// The repositories whose suite's tools were released.
+	suites map[string]bool
+}
+
+// Runs body over acme's repositories, given by name with their files.
+func withTmplChecksWorld(t *testing.T, name string, repositories map[string]map[string]string, body func(context.Context, testing.TB, *tmplChecksWorld)) {
+	t.Helper()
+	requireUserSdkFixture(t)
+	directory := userReviewRuntimeDirectory(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		manifest := computetest.ScriptedManifestModel("qwen")
+		manifest.Family = "qwen"
+		engine, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{manifest}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sidecar.UseInferReleaseManifestForTest(t, engine.Manifest())
+		world := NewWorld(t, DefaultWorldSettings())
+		defer world.Close()
+		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
+		defer cancel()
+		self := &tmplChecksWorld{World: world, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}, suites: map[string]bool{}}
+		self.addRepositories(ctx, t, repositories)
+		if self.network, err = world.AddNetwork(ctx, name, 2, self.configure); err != nil {
+			t.Fatal(err)
+		}
+		if self.vault, err = createWorldMemberVault(ctx, self.network); err != nil {
+			t.Fatal(err)
+		}
+		awaitWorldRepoKeys(t, ctx, world, self.network, self.vault)
+		laptop, phone := self.network.Owner(), self.network.Clients[1]
+		if _, err := phone.Follower().Client().WaitFor(ctx, laptop.Follower().Client().Pin().GetVersion()); err != nil {
+			t.Fatal(err)
+		}
+		self.writer, self.answers = userProgramWriter(ctx, t, laptop), userProgramWriter(ctx, t, phone)
+		if self.gate, err = world.InstallApprovalGate(ctx, laptop); err != nil {
+			t.Fatal(err)
+		}
+		userProgramHarness(t, laptop.Sidecar(), engine)
+		self.host.installOn(ctx, t, laptop.Sidecar())
+		self.laptop = newUserReviewTerminal(t, ctx, directory, "laptop", laptop.Sidecar())
+		self.phone = newUserReviewTerminal(t, ctx, directory, "phone", phone.Sidecar())
+		for _, method := range sidecar.DaemonApprovalsAppMethods() {
+			if err := self.phone.daemon.RegisterMethod(method); err != nil {
+				t.Fatal(err)
+			}
+		}
+		self.addRunner(ctx, t)
+		body(ctx, t, self)
+	})
+}
+
+func (self *tmplChecksWorld) configure(_ string, settings *sidecar.SidecarSettings) {
+	settings.Attest.FetchBaseUrls = nil
+	settings.Clock = self.calendar
+}
+
+// Makes acme's repositories, with Dana its owner and Cleo a colleague who may push branches, and a CI runner that has
+// the release's tools.
+func (self *tmplChecksWorld) addRepositories(ctx context.Context, t testing.TB, repositories map[string]map[string]string) {
+	t.Helper()
+	self.git = newWorldGitHost(t, nil, tmplChecksDana, tmplChecksCleo)
+	if err := self.git.AddAccount(&computetest.FakeGitAccountArgs{Login: "acme", Organization: true, Owners: []string{tmplChecksDana}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range slices.Sorted(maps.Keys(repositories)) {
+		if err := self.git.AddRepository(ctx, &computetest.FakeGitRepositoryArgs{Owner: "acme", Name: name, Private: true,
+			Collaborators: map[string]computetest.FakeGitRole{tmplChecksCleo: computetest.FakeGitRoleWrite}, Files: repositories[name]}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	self.cleo = newWorldGitClient(t, self.git, tmplChecksCleo, nil)
+	self.host = newTmplChecksHost(t, self.git, newWorldGitClient(t, self.git, tmplChecksDana, nil))
+	tools := t.TempDir()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatalf("a CI runner has Node.js: %v", err)
+	}
+	if err := os.Symlink(node, filepath.Join(tools, "node")); err != nil {
+		t.Fatal(err)
+	}
+	self.git.ScriptCi("", "", computetest.FakeGitCiShell(&computetest.FakeGitCiShellArgs{Env: append(self.host.reach(), "PATH="+tools+":/usr/local/bin:/usr/bin:/bin")}))
+	self.host.ci = tools
+}
+
+// Enrolls build1, admitted by the laptop as a launch does once its evidence passed, and runs its Harness and its
+// schedules there.
+func (self *tmplChecksWorld) addRunner(ctx context.Context, t testing.TB) {
+	t.Helper()
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	devices, err := self.network.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Name: "dana-" + tmplChecksRunner, Count: 1, Settings: func(name string, settings *sidecar.SidecarSettings) {
+		self.configure(name, settings)
+		if err := settings.Harness.SetContainerForTest(&userReviewContainer{directory: folder}); err != nil {
+			t.Errorf("give %s its container: %v", name, err)
+		}
+	}})
+	if err != nil {
+		t.Fatalf("enroll the enclave: %v", err)
+	}
+	self.room = devices[0]
+	laptop, core, enclaveId := self.network.Owner(), self.room.Sidecar(), sidecar.NewEnclaveId()
+	identity := core.Identity()
+	pin, err := self.network.FileStatement(ctx, laptop, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
+		NetworkId: identity.NetworkId.Bytes(), SidecarId: identity.SidecarId.Bytes(), MemberId: self.network.MemberId().Bytes(),
+		IdentityPublicKey: identity.IdentityPublicKey, IdentityAlg: model.SidecarIdentityAlgDouble,
+		TagIds:       [][]byte{sidecar.EnclaveTagAtom().Bytes(), sidecar.EnclaveIdTagAtom(enclaveId).Bytes()},
+		Capabilities: uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_ENCLAVE),
+		NotAfter:     time.Now().Add(tmplChecksRunnerLife).UnixMilli(),
+	})
+	if err != nil {
+		t.Fatalf("admit the enclave: %v", err)
+	}
+	if err := self.network.Follow(ctx, devices); err != nil {
+		t.Fatalf("follow the network in the enclave: %v", err)
+	}
+	for _, each := range []*sidecar.Sidecar{laptop.Sidecar(), self.phone.core, core} {
+		if _, err := each.ConfigFollower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := worldKeysAwaitGeneration(ctx, self.room, self.vault, 1, defaultWorldKeysSettings()); err != nil {
+		t.Fatalf("give the enclave its sponsor's vault: %v", err)
+	}
+	func() {
+		self.host.stateLock.Lock()
+		defer self.host.stateLock.Unlock()
+		self.host.runner = identity.SidecarId
+	}()
+	userProgramWriter(ctx, t, self.room)
+	userProgramHarness(t, core, self.model)
+	self.host.installOn(ctx, t, core)
+	stop, err := core.HostEnclavePrograms(ctx, enclaveId)
+	if err != nil {
+		t.Fatalf("host the enclave's schedules: %v", err)
+	}
+	t.Cleanup(stop)
+}
+
+// Installs the host on a device, under a signed policy of its own.
+func (self *tmplChecksHost) installOn(ctx context.Context, t testing.TB, core *sidecar.Sidecar) {
+	t.Helper()
+	release, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Clock: sidecar.RealClock{}, Seed: t.Name() + core.Identity().SidecarId.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := release.Sign(release.NewPolicy(1), computetest.FakePolicySignerPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := release.NewBatch(&computetest.FakeTicketBatchArgs{PolicyVersion: signed.Version, Revocation: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tickets := release.NewTicketHost()
+	tickets.Publish(signed)
+	tickets.Sit(batch)
+	policy, err := release.NewDevice(&computetest.FakePolicyDeviceArgs{Release: signed, Sources: []sidecar.ComputePolicySource{tickets}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.Fetcher.Fetch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := sidecar.InstallComputePolicyForTest(core, policy.Store, policy.Gate); err != nil {
+		t.Fatal(err)
+	}
+	store, err := core.EnclaveSettingsStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	remove, err := core.InstallEnclaveProvisioner(&tmplChecksProvider{host: self}, &sidecar.EnclaveLifecycle{Sidecar: core, Store: store,
+		Keeper: &sidecar.EnclaveKeeper{Store: store, Clock: sidecar.RealClock{}, Observe: func(context.Context, sidecar.EnclaveLifecycleTarget) (*sidecar.EnclaveKeeperObservation, error) {
+			return nil, sidecar.ErrEnclaveSettingsUnavailable
+		}}})
+	if err != nil {
+		t.Fatalf("install the template host: %v", err)
+	}
+	t.Cleanup(remove)
+}
+
+func tmplChecksRequest(t testing.TB, request any) string {
+	t.Helper()
+	raw, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// The app's preview of a template on a repository, once the release's checksums cover every tool it names. A scheduled
+// run ends on the repository's own suite, so the CI gate's tools are released with the first template's.
+func (self *tmplChecksWorld) preview(t testing.TB, template, repository string) *sidecar.ProgramTemplatePreview {
+	t.Helper()
+	read := func(template string) *sidecar.ProgramTemplatePreview {
+		raw, err := self.laptop.app.Programs().Preview(tmplChecksRequest(t, &sidecar.ProgramTemplateRequest{Template: template, Repository: repository}))
+		return userReviewJson[sidecar.ProgramTemplatePreview](t, raw, err)
+	}
+	missing := []string{}
+	if !self.suites[repository] {
+		self.suites[repository] = true
+		missing = append(missing, read("ci-gate").MissingPins...)
+	}
+	preview := read(template)
+	if missing = append(missing, preview.MissingPins...); 0 < len(missing) {
+		self.host.release(missing...)
+		self.host.equip(self.host.ci)
+		preview = read(template)
+	}
+	return preview
+}
+
+// Asks for a template from the app and approves its schedule on the phone. The answer is the request that the approval
+// lets through.
+func (self *tmplChecksWorld) approve(ctx context.Context, t testing.TB, template, repository string) (string, *sidecar.ProgramTemplatePreview) {
+	t.Helper()
+	preview := self.preview(t, template, repository)
+	if !preview.CanInstall || preview.Runner != tmplChecksRunner || len(preview.Unsupported) != 0 {
+		t.Fatalf("the preview of %s on %s: runner %q, missing pins %v, unsupported %v, can install %t", template, repository, preview.Runner, preview.MissingPins, preview.Unsupported, preview.CanInstall)
+	}
+	return self.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: template, Repository: repository}, preview), preview
+}
+
+// Files the previewed install or update, which the phone approves. See approve.
+func (self *tmplChecksWorld) file(ctx context.Context, t testing.TB, asked *sidecar.ProgramTemplateRequest, preview *sidecar.ProgramTemplatePreview) string {
+	t.Helper()
+	template, repository := asked.Template, asked.Repository
+	asked.PreviewSha256 = preview.PreviewSha256
+	request := tmplChecksRequest(t, asked)
+	raw, err := self.laptop.app.Programs().Install(request)
+	waiting := userReviewJson[sidecar.ProgramTemplateResult](t, raw, err)
+	approvalId, err := sidecar.ParseId(waiting.Pending)
+	if err != nil {
+		t.Fatalf("the install of %s did not wait for Dana: %+v", template, waiting)
+	}
+	if err := self.writer.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	approvals := self.phone.app.GetApprovals()
+	shown := awaitUserRecordApprovalItem(ctx, t, approvals, approvalId)
+	if shown.Action != "program_schedule" || !strings.Contains(shown.Text, repository) || !strings.Contains(shown.Text, preview.Name) {
+		t.Fatalf("the phone shows a %s:\n%s", shown.Action, shown.Text)
+	}
+	s12SdkResult(ctx, t, "approve the template's schedule", func(callback sdk.SidecarResultCallback) {
+		approvals.Decide(shown.ApprovalId, sdk.SidecarDecisionApprove, callback)
+	})
+	if err := self.answers.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if decision, err := self.writer.Approvals().Decision(ctx, approvalId); err != nil || decision == nil {
+		t.Fatalf("the laptop has no decision of the phone's: %v", err)
+	}
+	if err := self.gate.Inbox().Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return request
+}
+
+// Moves an installed template to this release's version, by Dana's act on the laptop and her approval on the phone. The
+// changed checks stay parked for her.
+func (self *tmplChecksWorld) update(ctx context.Context, t testing.TB, template, repository string) *sidecar.ProgramTemplateResult {
+	t.Helper()
+	request := &sidecar.ProgramTemplateRequest{Template: template, Repository: repository, Update: true}
+	read := func() *sidecar.ProgramTemplatePreview {
+		raw, err := self.laptop.app.Programs().Preview(tmplChecksRequest(t, request))
+		return userReviewJson[sidecar.ProgramTemplatePreview](t, raw, err)
+	}
+	preview := read()
+	if 0 < len(preview.MissingPins) {
+		self.host.release(preview.MissingPins...)
+		preview = read()
+	}
+	if preview.Proposal || !preview.CanInstall {
+		t.Fatalf("the update of %s on %s from %s to %s: a proposal %t, can install %t", template, repository, preview.Previous, preview.Version, preview.Proposal, preview.CanInstall)
+	}
+	raw, err := self.laptop.app.Programs().Install(self.file(ctx, t, request, preview))
+	result := userReviewJson[sidecar.ProgramTemplateResult](t, raw, err)
+	if result.Pending != "" || !result.Parked {
+		t.Fatalf("the approved update of %s came to %+v", template, result)
+	}
+	if err := self.writer.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+// Installs a template on a repository: the app's preview, the phone's approval and the first run, whose draft pull
+// request Dana marks ready and merges once its CI passed.
+func (self *tmplChecksWorld) install(ctx context.Context, t testing.TB, template, repository string) (*sidecar.ProgramTemplateResult, *sidecar.ProgramTemplatePreview) {
+	t.Helper()
+	request, preview := self.approve(ctx, t, template, repository)
+	return self.finish(ctx, t, request, preview), preview
+}
+
+// See install, from the approved request on.
+func (self *tmplChecksWorld) finish(ctx context.Context, t testing.TB, request string, preview *sidecar.ProgramTemplatePreview) *sidecar.ProgramTemplateResult {
+	t.Helper()
+	template, repository := preview.Template, preview.Repository
+	before := len(self.host.opened())
+	raw, err := self.laptop.app.Programs().Install(request)
+	result := userReviewJson[sidecar.ProgramTemplateResult](t, raw, err)
+	pulls := self.host.opened()
+	if result.Pending != "" || result.Parked || !result.Draft || len(pulls) != before+1 {
+		t.Fatalf("the approved install of %s on %s opened %d pull requests: %+v", template, repository, len(pulls)-before, result)
+	}
+	pull := pulls[before]
+	if !pull.Draft || pull.Title != "Install "+preview.Name+" "+preview.Version || pull.Head != result.Branch || !strings.HasPrefix(pull.Head, preview.Prefix) {
+		t.Fatalf("the install of %s opened %+v", template, pull)
+	}
+	for _, run := range self.ci(ctx, t, repository, pull.Head) {
+		if run.Conclusion != computetest.FakeGitCiSuccess {
+			t.Fatalf("the install of %s turned its own CI red: %s", template, tmplChecksCi(run))
+		}
+	}
+	if err := self.git.SetPullDraft(repository, pull.Number, tmplChecksDana, false); err != nil {
+		t.Fatal(err)
+	}
+	self.merge(ctx, t, repository, pull.Number, tmplChecksDana)
+	if err := self.writer.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func (self *tmplChecksWorld) merge(ctx context.Context, t testing.TB, repository string, number int, login string) {
+	t.Helper()
+	if _, err := self.git.MergePull(ctx, &computetest.FakeGitMergeArgs{Repository: repository, Number: number, Login: login}); err != nil {
+		t.Fatalf("%s merges %s#%d: %v", login, repository, number, err)
+	}
+}
+
+// Every CI run of a branch's head, ended.
+func (self *tmplChecksWorld) ci(ctx context.Context, t testing.TB, repository, branch string) []*computetest.FakeGitCiRun {
+	t.Helper()
+	runs, err := self.git.AwaitCi(ctx, repository, branch)
+	if err != nil {
+		t.Fatalf("the CI of %s at %s: %v", repository, branch, err)
+	}
+	return runs
+}
+
+// A run's jobs with what each printed, for a failure.
+func tmplChecksCi(run *computetest.FakeGitCiRun) string {
+	text := run.Workflow + " on " + run.Event + ": " + run.Conclusion
+	for _, job := range run.Jobs {
+		text += fmt.Sprintf("\n%s: %s\n%s", job.Job, job.Conclusion, job.Log)
+	}
+	return text
+}
+
+// The jobs of a pull request's own runs, by id. No two workflows here have a job of one name.
+func (self *tmplChecksWorld) pullJobs(ctx context.Context, t testing.TB, pull *computetest.FakeGitPull) map[string]*computetest.FakeGitCiJobRun {
+	t.Helper()
+	jobs := map[string]*computetest.FakeGitCiJobRun{}
+	for _, run := range self.ci(ctx, t, pull.Repository, pull.Head) {
+		if run.Event != "pull_request" {
+			continue
+		}
+		for _, job := range run.Jobs {
+			name := job.Job
+			if name == "checks" {
+				name = strings.TrimSuffix(filepath.Base(run.Workflow), ".yml")
+			}
+			jobs[name] = job
+		}
+	}
+	return jobs
+}
+
+// A job's notes, each "path:line title: message" at its level.
+func tmplChecksNotes(job *computetest.FakeGitCiJobRun) []string {
+	notes := []string{}
+	if job != nil {
+		for _, note := range job.Annotations {
+			notes = append(notes, fmt.Sprintf("%s %s:%d %s: %s", note.Level, note.Path, note.StartLine, note.Title, note.Message))
+		}
+	}
+	return notes
+}
+
+// Cleo's pull request: her clone of main, her change pushed on a branch of her own, and the request. An empty text
+// deletes its file.
+func (self *tmplChecksWorld) propose(ctx context.Context, t testing.TB, repository, title string, files map[string]string) *computetest.FakeGitPull {
+	t.Helper()
+	self.changes++
+	branch := fmt.Sprintf("cleo/%d", self.changes)
+	dir, err := self.cleo.Clone(ctx, repository, fmt.Sprintf("change-%d", self.changes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := self.cleo.Git(ctx, dir, "checkout", "--quiet", "-b", branch); err != nil {
+		t.Fatal(err)
+	}
+	files = maps.Clone(files)
+	for name, text := range files {
+		if text == "" {
+			delete(files, name)
+			if err := os.Remove(filepath.Join(dir, filepath.FromSlash(name))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := self.cleo.Commit(ctx, dir, title, files); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := self.cleo.Git(ctx, dir, "push", "--quiet", "origin", branch); err != nil {
+		t.Fatal(err)
+	}
+	pull, err := self.git.OpenPull(ctx, &computetest.FakeGitPullArgs{Repository: repository, Author: tmplChecksCleo, Title: title, Head: branch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pull
+}
+
+// Adds a commit to Cleo's branch and pushes it.
+func (self *tmplChecksWorld) amend(ctx context.Context, t testing.TB, pull *computetest.FakeGitPull, title string, files map[string]string) {
+	t.Helper()
+	dir := "change-" + strings.TrimPrefix(pull.Head, "cleo/")
+	if _, err := self.cleo.Commit(ctx, dir, title, files); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := self.cleo.Git(ctx, dir, "push", "--quiet", "origin", pull.Head); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Dana's commit on main at the host's site.
+func (self *tmplChecksWorld) commit(ctx context.Context, t testing.TB, repository, message string, files map[string]string) {
+	t.Helper()
+	if _, err := self.git.Commit(ctx, &computetest.FakeGitCommitArgs{Repository: repository, Branch: "main", Author: tmplChecksDana, Message: message, Files: files}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The main branch's files.
+func (self *tmplChecksWorld) files(ctx context.Context, t testing.TB, repository string) map[string]string {
+	t.Helper()
+	files, err := self.git.Files(ctx, repository, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// Moves every device to the next time the trigger is due, once build1 waits for exactly that time, and answers when
+// count runs in all have ended there.
+func (self *tmplChecksWorld) runDue(ctx context.Context, t testing.TB, trigger string, count int) {
+	t.Helper()
+	parsed, err := sidecar.ParseProgramTrigger(trigger, "UTC", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	due, ok := parsed.Next(self.calendar.Now())
+	if !ok {
+		t.Fatalf("%q is never due", trigger)
+	}
+	self.calendar.expire(ctx, t, due)
+	self.host.awaitEnded(ctx, count)
+}
+
+// The schedule as Dana's app shows it, once its last run came to outcome.
+func (self *tmplChecksWorld) awaitOutcome(ctx context.Context, t testing.TB, program sidecar.Id, outcome string) {
+	t.Helper()
+	last := ""
+	awaitPassiveVaultT3(t, ctx, "the run to show as "+outcome, func(context.Context) (bool, error) {
+		raw, err := self.laptop.app.Programs().Show(program.String())
+		if err != nil {
+			return false, err
+		}
+		page := &sidecar.ProgramPage{}
+		if err := json.Unmarshal([]byte(raw), page); err != nil {
+			return false, err
+		}
+		if page.Schedule != nil {
+			last = page.Schedule.LastOutcome
+		}
+		return last == outcome, nil
+	})
+}
+
+// The program's checks as Dana's app shows them.
+func (self *tmplChecksWorld) checks(t testing.TB, program sidecar.Id) *sidecar.ProgramTemplateChecksView {
+	t.Helper()
+	raw, err := self.laptop.app.Programs().TemplateChecks(program.String())
+	return userReviewJson[sidecar.ProgramTemplateChecksView](t, raw, err)
+}
+
+// One check's row, or nil.
+func tmplChecksRow(view *sidecar.ProgramTemplateChecksView, tool string) *sidecar.ProgramTemplateCheckView {
+	for i := range view.Rows {
+		if view.Rows[i].Tool == tool {
+			return &view.Rows[i]
+		}
+	}
+	return nil
+}
