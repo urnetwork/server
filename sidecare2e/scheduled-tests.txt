@@ -141,6 +141,8 @@ user stack store sidecare2e TestE2eUserWeb1CtAlarm tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserWeb1Unverified tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam1
 user stack hosted sidecare2e TestE2eUserTeam5
+user stack hosted sidecare2e TestE2eUserTeam5AppAndTerminal tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserTeam5LyingKeyServer
 user stack hosted sidecare2e TestE2eUserStart1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserStart1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart1EnrollmentResumesAfterEachCut tags=sidecar_native_s5
@@ -492,6 +494,16 @@ user stack default sidecare2e TestE2eUserTool4Enclave
 user stack default sidecare2e TestE2eUserTool4PartialGrant
 user stack default sidecare2e TestE2eUserTool4RotationAnswerLost
 user stack hosted sidecare2e TestE2eUserTeam6
+user stack hosted sidecare2e TestE2eUserTeam6AgentAsks
+user stack hosted sidecare2e TestE2eUserTeam7
+user stack hosted sidecare2e TestE2eUserTeam7HostedStrongCaaConfiguration
+user stack hosted sidecare2e TestE2eUserTeam8
+user stack hosted sidecare2e TestE2eUserTeam8GilReadsEveryAct tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserTeam8HostedAuditCursorRoleRevocation
+user stack hosted sidecare2e TestE2eUserTeam9
+user stack hosted sidecare2e TestE2eUserTeam9EnclavesEnd
+user stack hosted sidecare2e TestE2eUserTeam9MailEnds
+user stack hosted sidecare2e TestE2eUserTeam9SchedulesEnd
 user stack default sidecare2e TestE2eUserTier16
 user stack default sidecare2e TestE2eUserTier17
 user stack default sidecare2e TestE2eUserTier20
