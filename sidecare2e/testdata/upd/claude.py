@@ -5,6 +5,10 @@ line that starts with !, runs the rest of it in its own shell (UPD-10). Every ho
 JSON."""
 import json, os, re, subprocess, sys, uuid
 
+# as Claude Code titles its process, whatever file it was started from
+with open("/proc/self/comm", "w") as file:
+    file.write("claude")
+
 HOME = os.environ["HOME"]
 SESSION = str(uuid.uuid4())
 TRANSCRIPT = f"{HOME}/.claude/projects/{SESSION}.jsonl"

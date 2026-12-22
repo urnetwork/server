@@ -66,11 +66,14 @@ func readUserTierBalance(t testing.TB, app *sdk.Sidecar) *sidecar.ComputeBalance
 	return balance
 }
 
-// The sheet the app opens for a refused action. The build and its storefront say whether the device can buy credits
-// and whether it may link to web checkout (§48.7); everything else is the network's.
-func openUserTierSheet(t testing.TB, app *sdk.Sidecar, action string, canBuyCredits, canLink bool) *sidecar.ComputeUpsell {
+// The sheet the app opens for a refused action. The app says which build it is and its store's storefront, from which
+// the core decides whether the device can buy credits and may link to web checkout (§48.7); everything else is the
+// network's.
+func openUserTierSheet(t testing.TB, app *sdk.Sidecar, action string, build *userTierBuild) *sidecar.ComputeUpsell {
 	t.Helper()
-	request, err := json.Marshal(&sidecar.ComputeAction{Action: action, Reason: "balance", CanBuyCredits: canBuyCredits, CanLink: canLink})
+	request, err := json.Marshal(&sidecar.ComputeAction{
+		Action: action, Reason: "balance", Distribution: build.distribution, Storefront: build.storefront,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +195,7 @@ func runUserTierCredits(t *testing.T) {
 		}
 
 		// Cleo may not buy for acme: she asks, and Dana sees who asked for what
-		if sheet := openUserTierSheet(t, cleoApp, sidecar.ComputeActionModel, true, true); sheet.Sheet != "request" {
+		if sheet := openUserTierSheet(t, cleoApp, sidecar.ComputeActionModel, userTierDirectMac); sheet.Sheet != "request" {
 			t.Fatalf("Cleo's sheet is %+v, want Ask your admin", sheet)
 		}
 		if text, err := cleoApp.Compute().BuyCredits(5, "card"); err == nil || !strings.Contains(err.Error(), "may_not_buy") {
