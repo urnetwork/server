@@ -405,8 +405,13 @@ user stack recorded sidecare2e TestE2eUserRec6ConfiguredByHand tags=sidecar_nati
 user stack recorded sidecare2e TestE2eUserRec6TwoVersions tags=sidecar_native_s5
 user stack recorded sidecare2e TestE2eUserRec6UntrustedFolder tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserDay1
+user stack default sidecare2e TestE2eUserProg1
 user stack default sidecare2e TestE2eUserProg2
 user stack hosted sidecare2e TestE2eUserRec7 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserProg2Disclosure
+user stack hosted sidecare2e TestE2eUserProg3 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserProg3 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserRec7
 user stack hosted sidecare2e TestE2eUserNet4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet4Traffic
 user stack hosted sidecare2e TestE2eUserStore4

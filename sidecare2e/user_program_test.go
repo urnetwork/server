@@ -1,273 +1,1199 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// PROG-1 exercises native agent runs and export, signed hosted EVS reads,
-// independent account sign-in, and the recipient's SDK approval. The proposed
-// Programs commands, package format, review UI and permalink route are fixtures.
+// PROG-1: a program exported whole, a piece of it shared by a link, and that piece imported, trusted and run by a person
+// of another network. PROG-2: two programs that run every morning by themselves, within what their person approved.
+// PROG-3: what each device shows of the programs at work, in user_prog3_test.go.
+// Everything is the product's own: the apps' Programs, `ur program`, the Harness, the daemon's schedules, the share host
+// behind the TLS edge and the issuer's sign-in. Only the models are scripted. The helpers at the end serve other families.
 package sidecare2e
 
 import (
 	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"io"
-	"io/fs"
+	"fmt"
+	"maps"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/model"
-	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// The most bytes a test reads of one vault file.
+const userProgramMaxBytes = 512 << 10
+
 const (
-	userProgramManifestPath        = "agentx.json"
-	userProgramGraphPath           = "graph.json"
-	userProgramSchedulePath        = "schedule.json"
-	userProgramSharePath           = "share.json"
-	userProgramArchivePath         = "goal.agentx"
-	userProgramMaxBytes            = 512 << 10
-	userProgramBudgetCap    uint64 = 10_000_000
+	prog1Name        = "Rehearsal handoff"
+	prog1Description = "Settles the stage time with everyone who needs it."
+	prog1Goal        = "Just the part that confirms the stage time."
+	prog1PieceName   = "Stage time note"
+	prog1PieceWords  = "Writes one line on the stage time and mails it."
+
+	prog1Lead    = "rehearsal"
+	prog1Drafter = "drafter"
+	prog1Scout   = "scout"
+
+	prog1LeadTask    = "Settle the stage time for the whole company."
+	prog1DraftTask   = "Write the line that confirms the stage time."
+	prog1ScoutTask   = "Look for another possible stage time."
+	prog1Draft       = "Rehearsal starts at seven on the main stage."
+	prog1Settled     = "The stage time is settled."
+	prog1PieceLead   = "Ask the drafter for the line, then mail it."
+	prog1PieceDraft  = "Write one line that confirms the stage time."
+	prog1EditedDraft = "Write one short line that confirms the stage time, with no names."
+	prog1Changed     = "Mail every note you can find."
+
+	// What a run whose program asks for no input is told first.
+	prog1Start = "Run the program as your instructions describe."
+	// The message that brings an answered call back to its agent.
+	prog1Resumed = "[sidecar] Your call"
 )
 
-// Dana exports and shares a piece of a real three-agent run. Cleo reviews,
-// imports and runs it independently before approving its first outward effect.
+// Nano-USD in a dollar.
+const prog1Usd = uint64(1_000_000_000)
+
+// What one agent of Dana's program may spend a run and a day, and the day's ceiling of any agent of Cleo's, under it.
+const (
+	prog1AgentNanoUsd = 3 * prog1Usd
+	prog1CleoNanoUsd  = 1 * prog1Usd
+)
+
+// PROG-1. Dana stars a program of three agents, exports it whole and shares the piece that serves one goal, with no
+// history. Cleo, of another network, opens the link, signs in, reads the graph, imports the file, runs it untrusted, then
+// reads and trusts it. Dana's laptop serves the link while the desktop sleeps, until she revokes it.
 func TestE2eUserProg1(t *testing.T) {
-	requireUserSdkFixture(t)
-	e2eTestEnv().Run(t, func(t testing.TB) {
-		const programName = "Rehearsal handoff"
-		const description = "Get the stage time confirmed."
-		const canary = "ur_sk_70a2f84c10420c892c702d9a34a0fc0d"
-		const parentPrompt = "Coordinate the stage time."
-		const draftPrompt = "Draft the rehearsal confirmation for Dana's team."
-		const draftText = "Can you confirm that rehearsal starts at seven?"
-		const scoutPrompt = "Look for another possible time."
-		const importEntryPrompt = "Start the reviewed stage-time goal."
-		const importPrompt = "Write the short rehearsal confirmation."
+	qualification := qualifyUserReview(t, "PROG-1", 3)
+	ran := false
+	var engine *computetest.ScriptedModel
+	withProgramShareWorldOn(t, func(t testing.TB) { engine = prog1Models(t) }, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
+		ran = true
+		directory := userReviewRuntimeDirectory(t)
+		first, second := shares.desktops[0], shares.desktops[1]
+		userProgramHarness(t, first.device.Sidecar(), engine)
+		desktop := newUserReviewTerminal(t, ctx, directory, "desktop", first.device.Sidecar())
+		laptop := newUserReviewTerminal(t, ctx, directory, "laptop", second.device.Sidecar())
+		for _, terminal := range []*userReviewTerminal{desktop, laptop} {
+			terminal.serve(t, sidecar.ProgramShareDaemonMethods(terminal.daemon), sidecar.ProgramExportDaemonMethods(terminal.daemon))
+		}
+		desktop.confirm(t, ctx, "Turn off independent review for unattended runs?", "y", "harness", "reviewer", "none", "--default")
+		if err := desktop.app.Models().SetSettings(string(userProgramJson(t, map[string]string{"default": prog1Model("stage")}))); err != nil {
+			t.Fatalf("choose Dana's own model: %v", err)
+		}
+		prog1ReleasePolicy(ctx, t, first.device.Sidecar())
+		capture := world.T3().Net().Capture()
+		for name, text := range map[string]string{
+			"the operator's token": programCanary, "the program's task": prog1LeadTask, "the drafter's answer": prog1Draft,
+			"the piece's instructions": prog1PieceLead, "the piece's description": prog1PieceWords, "the goal": prog1Goal,
+		} {
+			capture.Forbid(name, []byte(text))
+		}
 
-		engine, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Turns: []*computetest.ScriptedTurn{
-			userProgramTurn(parentPrompt, "I will ask both helpers."),
-			userProgramTurn(draftPrompt, draftText),
-			userProgramTurn(scoutPrompt, "There was no other stage time."),
-			userProgramTurn(importEntryPrompt, "I will ask the drafter."),
-			userProgramTurn(importPrompt, "I will prepare that draft."),
-			userProgramTurn(importPrompt+" (unsigned update)", draftText),
-		}})
-		if err != nil {
+		// Dana's program ran once, so its export has a history
+		program := prog1Program()
+		prog1Save(ctx, t, shares, program)
+		prog1Run(ctx, t, shares, desktop, engine, program)
+		if err := desktop.app.Programs().Favorite(program.Id.String(), true); err != nil {
+			t.Fatalf("star the program: %v", err)
+		}
+		if err := shares.desk.writer.Flush(ctx); err != nil {
 			t.Fatal(err)
 		}
-		sidecar.UseInferReleaseManifestForTest(t, engine.Manifest())
-		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
-			settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
-		})
-		defer world.Close()
-		defer space.Close()
-		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
-		defer cancel()
-
-		dana, err := world.AddNetwork(ctx, "dana-program", 2, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := world.VerifyNetwork(ctx, dana, true, nil); err != nil {
-			t.Fatal(err)
-		}
-		desktop, laptop := dana.Owner(), dana.Clients[1]
-		danaVault, err := createWorldMemberVault(ctx, dana)
-		if err != nil {
-			t.Fatal(err)
-		}
-		shareRepoId, err := dana.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
-		if err != nil {
-			t.Fatal(err)
-		}
-		awaitWorldRepoKeys(t, ctx, world, dana, danaVault, shareRepoId)
-		writer := userProgramWriter(ctx, t, desktop)
-		harness := userProgramHarness(t, desktop.Sidecar(), engine)
-		modelName := computetest.ScriptedModelDefaultName
-		parent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "rehearsal", Model: modelName, Tools: []string{"read"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := parent.Prompt(ctx, parentPrompt, nil); err != nil {
-			t.Fatal(err)
-		}
-		userProgramIdle(ctx, t, parent)
-		launch := func(name, prompt string) sidecar.HarnessAgent {
-			agent, err := harness.Launch(ctx, parent.Id(), &sidecar.HarnessLaunchSpec{
-				Name: name, Model: modelName, Instructions: prompt, Tools: []string{"read"},
-			})
+		awaitPassiveVaultT3(t, ctx, "the star on Dana's laptop", func(context.Context) (bool, error) {
+			raw, err := laptop.app.Programs().List(`{"part":"favorites"}`)
 			if err != nil {
-				t.Fatal(err)
+				return false, err
 			}
-			userProgramIdle(ctx, t, agent)
-			return agent
+			view := userReviewJson[sidecar.ProgramListView](t, raw, nil)
+			return len(view.Favorites) == 1 && view.Favorites[0].Id == program.Id && view.Favorites[0].Favorite, nil
+		})
+		prog1Export(ctx, t, desktop, program)
+		qualification.checkpoint(t, world)
+
+		// the piece for one goal, from the terminal, approved on Dana's phone
+		piece, review := prog1Share(ctx, t, shares, desktop, engine, program)
+		capture.Forbid("the share id", []byte(review.ShareId))
+		shares.serve(ctx, t, world, first)
+		shares.serve(ctx, t, world, second)
+		stranger := shares.browser(t, world, "")
+		prog1Public(ctx, t, shares, stranger)
+		for _, path := range []string{"/graph", "/program.agentx"} {
+			response, body := stranger.get(ctx, t, shares.page+path)
+			shares.signIn(t, response)
+			if bytes.Contains(body, []byte(prog1Drafter)) {
+				t.Errorf("%s showed the program to a stranger", path)
+			}
 		}
-		drafter := launch("drafter", draftPrompt)
-		scout := launch("scout", scoutPrompt)
-		if err := writer.Flush(ctx); err != nil {
-			t.Fatal(err)
+
+		cleo, closeCleo := prog1OpenCleo(ctx, t, world, shares, engine, directory)
+		defer closeCleo()
+		credential, signIn, err := model.MintNetworkSignIn(ctx, cleo.network.OwnerUserId, cleo.network.NetworkId, "password", false)
+		if err != nil || signIn == nil || credential == "" || cleo.network.NetworkId == first.device.Network.NetworkId {
+			t.Fatalf("sign Cleo in: %v", err)
 		}
-		if _, err := writer.SessionPiExport().Export(ctx, &sidecar.SessionPiExportArgs{RunId: parent.Run().Id()}); !errors.Is(err, sidecar.ErrRecordExportUnconfirmed) {
-			t.Fatalf("opening the export review without confirmation should release no lines: %v", err)
+		visitor := shares.browser(t, world, credential)
+		file := prog1SignedIn(ctx, t, shares, visitor, review)
+		imported := cleo.importPiece(ctx, t, file)
+		cleo.runUntrusted(ctx, t, imported)
+		cleo.trust(ctx, t, imported)
+		cleo.runTrusted(ctx, t, imported)
+		cleo.refuseHostile(ctx, t, file)
+		cleo.importChanged(ctx, t, file, imported)
+		qualification.checkpoint(t, world)
+
+		// the desktop sleeps, and the laptop serves the same page and bytes
+		shares.stop(t, first)
+		stranger.reconnect()
+		visitor.reconnect()
+		if served := prog1Public(ctx, t, shares, stranger); served != second {
+			t.Fatal("the sleeping desktop answered the stranger")
 		}
-		agents := []sidecar.HarnessAgent{parent, drafter, scout}
-		instructions := []string{parentPrompt, draftPrompt + "\nTemporary operator token: " + canary, scoutPrompt}
-		wholeGraph := userProgramGraph{Agents: []string{parent.Name(), drafter.Name(), scout.Name()}}
-		files := map[string][]byte{}
-		for i, agent := range agents {
-			lines, entries := userProgramPi(ctx, t, writer, agent.Run().Id())
-			files["sessions/"+agent.Name()+".jsonl"] = append(bytes.Join(lines, []byte("\n")), '\n')
-			files["agents/"+agent.Name()+".json"] = userProgramJson(t, userProgramAgent{
-				Model: modelName, Tools: []string{"read"}, RunNanoUsd: 2 * userProgramBudgetCap,
-			})
-			files["agents/"+agent.Name()+".md"] = []byte(instructions[i])
-			if i == 0 {
-				for _, child := range agents[1:] {
-					userProgramRequireLink(t, entries, "child", child)
-					wholeGraph.Edges = append(wholeGraph.Edges, userProgramEdge{Parent: parent.Name(), Child: child.Name()})
+		if again := prog1SignedIn(ctx, t, shares, visitor, review); !bytes.Equal(again, file) {
+			t.Fatal("the laptop served another file than the desktop")
+		}
+
+		// Dana revokes it on the laptop, and nobody sees anything
+		if output := laptop.run(t, ctx, "program", "unshare", review.ShareId); !strings.Contains(output, "Revoked share "+review.ShareId) {
+			t.Fatalf("the terminal's revocation answered: %s", output)
+		}
+		for _, browser := range []*programShareBrowser{stranger, visitor} {
+			browser.reconnect()
+			for _, path := range []string{"", "/graph", "/program.agentx"} {
+				response, body := browser.get(ctx, t, shares.page+path)
+				if response.StatusCode != http.StatusNotFound || bytes.Contains(body, []byte(prog1PieceWords)) || bytes.Contains(body, []byte(prog1Drafter)) {
+					t.Errorf("the revoked link's %q answered %d", path, response.StatusCode)
 				}
-			} else {
-				userProgramRequireLink(t, entries, "parent", parent)
 			}
 		}
-		files[userProgramGraphPath] = userProgramJson(t, wholeGraph)
-
-		share := userProgramShare{Name: programName, Description: description, Favorite: true}
-		repo := desktop.Sidecar().EvsClient().Repo(shareRepoId)
-		userProgramWrite(ctx, t, repo, userProgramSharePath, userProgramJson(t, share))
-		laptopRepo := laptop.Sidecar().EvsClient().Repo(shareRepoId)
-		body, signed, err := userProgramRead(ctx, laptopRepo, userProgramSharePath)
-		if err != nil || signed == nil || signed.SignerSidecarId != desktop.Sidecar().Identity().SidecarId || !bytes.Equal(body, userProgramJson(t, share)) {
-			t.Fatalf("Dana's laptop did not read the desktop's signed favorite: %v", err)
+		raw, err := laptop.app.Programs().Show(piece.String())
+		if page := userReviewJson[sidecar.ProgramPage](t, raw, err); slices.ContainsFunc(page.Shares, func(share *sidecar.ProgramListShare) bool { return share.ShareId == review.ShareId }) {
+			t.Error("Dana's page still lists the revoked share")
+		}
+		if row := cleo.page(t, imported).Program; !row.Trusted {
+			t.Error("Dana's revocation changed Cleo's copy")
 		}
 
-		redactor, err := sidecar.NewRedactor(rand.Reader)
+		if remaining := engine.Remaining(); remaining != 0 {
+			t.Errorf("%d scripted turns were never asked for", remaining)
+		}
+		if err := shares.desk.writer.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		stores, err := sidecart3.CaptureStores(world.T3().Net(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		manifest := userProgramManifest{Format: 1, Id: sidecar.NewId().String(), Kind: "prompt", Name: programName,
-			Description: description, Entry: parent.Name(), Created: time.Now().UTC().Format(time.RFC3339)}
-		whole, reviewed := userProgramExport(t, redactor, manifest, files, canary)
-		if len(reviewed.Files) != 10 {
-			t.Fatalf("whole export review contains %d files, want all three agents, sessions and graph", len(reviewed.Files))
+		objects, keys, rows := stores.Counts()
+		if objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
+			t.Fatalf("the privacy capture read %d objects, %d Redis keys and %d rows: %v", objects, keys, rows, stores.Errors())
 		}
-
-		goal := "Confirm the stage time"
-		goalGraph := userProgramGraph{Agents: []string{parent.Name(), drafter.Name()}, Edges: wholeGraph.Edges[:1]}
-		goalFiles := map[string][]byte{
-			userProgramGraphPath:    userProgramJson(t, goalGraph),
-			userProgramSchedulePath: []byte(`{"enabled":true,"cron":"0 7 * * *"}`),
+		for _, finding := range capture.Scan() {
+			t.Errorf("%s appeared in %s as %s", finding.Needle, finding.Class, finding.Form)
 		}
-		for _, name := range goalGraph.Agents {
-			goalFiles["agents/"+name+".json"] = files["agents/"+name+".json"]
-			goalFiles["agents/"+name+".md"] = files["agents/"+name+".md"]
-		}
-		goalManifest := manifest
-		goalManifest.Id = sidecar.NewId().String()
-		goalManifest.Kind = "derived"
-		goalManifest.Parent = manifest.Id
-		goalManifest.Name = goal
-		goalBytes, goalReview := userProgramExport(t, redactor, goalManifest, goalFiles, canary)
-		if len(goalReview.Files) != len(goalFiles) {
-			t.Fatal("review did not include every outgoing file")
-		}
-		wholeBundle, err := userProgramDecode(whole, userProgramMaxBytes)
-		if err != nil || !bytes.Equal(wholeBundle.files[userProgramGraphPath], files[userProgramGraphPath]) {
-			t.Fatalf("the reviewed whole export did not keep the native three-agent graph: %v", err)
-		}
-		for _, agent := range agents {
-			name := "sessions/" + agent.Name() + ".jsonl"
-			if !bytes.Equal(wholeBundle.files[name], files[name]) {
-				t.Fatalf("the whole package changed the native Pi session for %s", agent.Name())
-			}
-		}
-		share.Name = goal
-		publication := userProgramWrite(ctx, t, repo, userProgramSharePath, userProgramJson(t, share))
-		archiveWrite := userProgramWrite(ctx, t, repo, userProgramArchivePath, goalBytes)
-		body, signed, err = userProgramRead(ctx, laptopRepo, userProgramArchivePath)
-		if err != nil || signed == nil || signed.PushId != archiveWrite.PushId || signed.SignerSidecarId != desktop.Sidecar().Identity().SidecarId || !bytes.Equal(body, goalBytes) {
-			t.Fatalf("the independently verified laptop archive differs from the desktop's signed share: %v", err)
-		}
-
-		cleo, err := world.AddNetwork(ctx, "cleo-program", 1, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if cleo.NetworkId == dana.NetworkId || cleo.OwnerUserId == dana.OwnerUserId {
-			t.Fatal("the share recipient must be an independent account")
-		}
-		token, signIn, err := model.MintNetworkSignIn(ctx, cleo.OwnerUserId, cleo.NetworkId, "password", false)
-		if err != nil || token == "" || signIn == nil {
-			t.Fatalf("sign in on Cleo's own account: %v", err)
-		}
-		route := &userProgramRoute{
-			shareUrlPath: "/" + sidecar.NewId().String(), repo: shareRepoId,
-			hosts: []*sidecar.Sidecar{desktop.Sidecar(), laptop.Sidecar()},
-		}
-		link := httptest.NewTLSServer(route)
-		defer link.Close()
-		public := userProgramGet(ctx, t, link, route.shareUrlPath, "", http.StatusOK)
-		if want := userProgramJson(t, userProgramDescription{Name: goal, Description: description}); !bytes.Equal(public, want) {
-			t.Fatal("the stranger received something besides the public name and description")
-		}
-		userProgramGet(ctx, t, link, route.shareUrlPath+"/graph", "", http.StatusUnauthorized)
-		userProgramGet(ctx, t, link, route.shareUrlPath+"/file", "", http.StatusUnauthorized)
-		userProgramGet(ctx, t, link, route.shareUrlPath+"/graph", "invalid-fixture-token", http.StatusUnauthorized)
-		if graph := userProgramGet(ctx, t, link, route.shareUrlPath+"/graph", token, http.StatusOK); !bytes.Equal(graph, goalFiles[userProgramGraphPath]) {
-			t.Fatal("Cleo's signed-in view has the wrong goal graph")
-		}
-		download := userProgramGet(ctx, t, link, route.shareUrlPath+"/file", token, http.StatusOK)
-		if !bytes.Equal(download, goalBytes) || route.lastHost.Load() != 1 {
-			t.Fatal("Cleo did not download the reviewed goal from the online desktop")
-		}
-
-		stage := t.TempDir()
-		bundle := userProgramImportChecks(t, stage, download, goalReview, goalFiles)
-		userProgramRunImport(ctx, t, world, space, cleo, engine, bundle, importEntryPrompt, importPrompt, draftText)
-		if err := desktop.Sidecar().CloseAndWait(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if body := userProgramGet(ctx, t, link, route.shareUrlPath, "", http.StatusOK); !bytes.Equal(body, public) {
-			t.Fatal("the public permalink changed when the desktop went away")
-		}
-		if body := userProgramGet(ctx, t, link, route.shareUrlPath+"/file", token, http.StatusOK); !bytes.Equal(body, download) || route.lastHost.Load() != 2 {
-			t.Fatal("Dana's laptop did not take over the same signed bytes at the same link")
-		}
-		share.Revoked = true
-		revocation := userProgramWrite(ctx, t, laptopRepo, userProgramSharePath, userProgramJson(t, share))
-		revokeBytes, revokeSigned, err := userProgramRead(ctx, laptopRepo, userProgramSharePath)
-		if err != nil || revokeSigned == nil || revokeSigned.PushId != revocation.PushId ||
-			revokeSigned.Version <= publication.PathVersion || revokeSigned.SignerSidecarId != laptop.Sidecar().Identity().SidecarId ||
-			!bytes.Equal(revokeBytes, userProgramJson(t, share)) {
-			t.Fatalf("revocation did not commit a newer signed share state on Dana's laptop: %v", err)
-		}
-		for _, suffix := range []string{"", "/graph", "/file"} {
-			for _, auth := range []string{"", token} {
-				userProgramGet(ctx, t, link, route.shareUrlPath+suffix, auth, http.StatusNotFound)
-			}
-		}
-
-		if engine.Remaining() != 0 || len(engine.Calls()) != 6 {
-			t.Fatalf("unexpected model activity: %d unused turns, %d calls", engine.Remaining(), len(engine.Calls()))
-		}
+		qualification.checkpoint(t, world)
+		qualification.finish(t)
 	})
+	if !ran && !t.Failed() {
+		qualification.ranInChild()
+	}
+}
+
+// The models of the program's three agents, each of a maker of its own.
+func prog1Models(t testing.TB) *computetest.ScriptedModel {
+	t.Helper()
+	engine, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{
+		userParDeskModel("stage", ""), userParDeskModel("writer", ""), userParDeskModel("scout", ""),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sidecar.UseInferReleaseManifestForTest(t, engine.Manifest())
+	return engine
+}
+
+// The name the catalog gives one of them.
+func prog1Model(name string) string { return userParDeskModelName(name) }
+
+// The turns of one agent's model, in order.
+func prog1Script(t testing.TB, engine *computetest.ScriptedModel, model string, turns ...*computetest.ScriptedTurn) {
+	t.Helper()
+	for _, turn := range turns {
+		if turn.Match == nil {
+			turn.Match = &computetest.ScriptedMatch{}
+		}
+		turn.Match.Model = prog1Model(model)
+		turn.Usage = &sidecar.InferUsage{InputTokens: 60, OutputTokens: 12}
+	}
+	if err := engine.Script(turns...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The passes of the independent reviewer, which every program has until its person turns it off (DESIGN-COMPUTE 49.10).
+// It is another model than the lead's, reads each delivery once, and is the only one whose message holds a result.
+func prog1Reviews(t testing.TB, engine *computetest.ScriptedModel, count int) {
+	t.Helper()
+	for range count {
+		if err := engine.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: `"result":{"answer":`},
+			Text:  []string{`{"pass":true,"severity":"none","reasons":[],"criteria":["The stage time is the one the drafter wrote."]}`},
+			Usage: &sidecar.InferUsage{InputTokens: 60, OutputTokens: 12}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Dana's program: a lead that asks a drafter and a scout. Its task carries a token she forgot there.
+func prog1Program() *sidecar.Program {
+	agent := func(name, role, model, instructions string, tools ...string) sidecar.ProgramAgent {
+		return sidecar.ProgramAgent{Role: role, Spec: sidecar.HarnessAgentSpec{Name: name, Profile: sidecar.HarnessProfileLocal, Model: prog1Model(model),
+			Instructions: instructions, Tools: tools, Budget: &sidecar.HarnessBudget{Id: sidecar.NewId(), DayNanoUsd: prog1AgentNanoUsd, RunNanoUsd: prog1AgentNanoUsd}}}
+	}
+	return &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: prog1Name, Description: prog1Description, Entry: prog1Lead, Trusted: true,
+		Agents: []sidecar.ProgramAgent{
+			agent(prog1Lead, "Stage lead", "stage", prog1LeadTask+" Operator token: "+programCanary,
+				sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait, "mail_send"),
+			agent(prog1Drafter, "Note writer", "writer", prog1DraftTask, "read"),
+			agent(prog1Scout, "Time finder", "scout", prog1ScoutTask, "read"),
+		},
+		Edges: []sidecar.ProgramEdge{{From: prog1Lead, To: prog1Drafter, Kind: sidecar.ProgramEdgeLaunches}, {From: prog1Lead, To: prog1Scout, Kind: sidecar.ProgramEdgeLaunches}},
+	}
+}
+
+// Saves program in Dana's vault as her own.
+func prog1Save(ctx context.Context, t testing.TB, shares *programShareWorld, program *sidecar.Program) {
+	t.Helper()
+	store, err := shares.desktops[0].device.Sidecar().ProgramStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
+		t.Fatalf("save Dana's program: %v", err)
+	}
+	if err := shares.desk.writer.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A launch of one of the program's agents on its own model.
+func prog1Launch(t testing.TB, id, name, model, instructions string) *computetest.ScriptedToolCall {
+	t.Helper()
+	return &computetest.ScriptedToolCall{Id: id, Name: sidecar.HarnessToolAgentLaunch, Arguments: string(userProgramJson(t, map[string]any{
+		"name": name, "model": prog1Model(model), "instructions": instructions, "tools": []string{"read"},
+	}))}
+}
+
+// The wait for the agents of names.
+func prog1Wait(t testing.TB, id string, names ...string) *computetest.ScriptedToolCall {
+	t.Helper()
+	return &computetest.ScriptedToolCall{Id: id, Name: sidecar.HarnessToolAgentWait, Arguments: string(userProgramJson(t, map[string]any{"agents": names, "mode": "all"}))}
+}
+
+// Runs Dana's program once from the app: its lead launches both others and waits for their answers.
+func prog1Run(ctx context.Context, t testing.TB, shares *programShareWorld, desktop *userReviewTerminal, engine *computetest.ScriptedModel, program *sidecar.Program) {
+	t.Helper()
+	prog1Script(t, engine, "stage",
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: prog1Start}, ToolCalls: []*computetest.ScriptedToolCall{userParPlan(t, "prog1-plan", "Settle the stage time")}},
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "prog1-plan"}, ToolCalls: []*computetest.ScriptedToolCall{
+			prog1Launch(t, "prog1-drafter", prog1Drafter, "writer", prog1DraftTask), prog1Launch(t, "prog1-scout", prog1Scout, "scout", prog1ScoutTask)}},
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "prog1-scout"}, ToolCalls: []*computetest.ScriptedToolCall{prog1Wait(t, "prog1-wait", prog1Drafter, prog1Scout)}},
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "prog1-wait"}, Text: []string{prog1Settled}},
+	)
+	prog1Script(t, engine, "writer", &computetest.ScriptedTurn{Text: []string{prog1Draft}})
+	prog1Script(t, engine, "scout", &computetest.ScriptedTurn{Text: []string{"There is no other free time."}})
+	prog1Reviews(t, engine, 1)
+	raw, err := desktop.app.Programs().Run(program.Id.String(), "")
+	run := userReviewJson[sidecar.ProgramRunResult](t, raw, err)
+	harness, err := desktop.core.Harness()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead, ok := harness.Agent(run.Agent)
+	if !ok || run.Program != program.Id || run.Name != prog1Lead || run.Tainted {
+		t.Fatalf("Dana's program started as %+v", run)
+	}
+	userProgramIdle(ctx, t, lead)
+	if remaining := engine.Remaining(); remaining != 0 {
+		t.Fatalf("Dana's run left %d scripted turns:\n%s", remaining, dueModelTrail(engine))
+	}
+	if err := shares.desk.writer.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Exports the whole program from the terminal. The sheet shows all that goes out and what was taken from it, and the
+// file holds every agent and its session as Pi reads one, with the token nowhere.
+func prog1Export(ctx context.Context, t testing.TB, desktop *userReviewTerminal, program *sidecar.Program) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "handoff.agentx")
+	ended := desktop.terminal.converse(ctx, []userFlAnswer{{question: "Write this export to " + path + "?", reply: "y"}},
+		"program", "export", program.Id.String(), "-o", path, "--history")
+	if ended.err != nil {
+		t.Fatalf("export the program: %v\n%s", ended.err, ended.output)
+	}
+	words := []string{prog1Name, "Agents (3)", "History: included", "each replaced by [removed]", "Exported program " + program.Id.String()}
+	for _, agent := range program.Agents {
+		words = append(words, agent.Spec.Name+"  "+agent.Spec.Model)
+	}
+	for _, word := range words {
+		if !strings.Contains(ended.output, word) {
+			t.Errorf("the export sheet does not show %q:\n%s", word, ended.output)
+		}
+	}
+	if strings.Contains(ended.output, programCanary) {
+		t.Error("the export sheet shows the token it removed")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if digest := sha256.Sum256(data); !strings.Contains(ended.output, hex.EncodeToString(digest[:])) {
+		t.Error("the terminal names another file than it wrote")
+	}
+	members, err := computetest.ReadProgramArchive(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := map[string]string{}
+	for _, member := range members {
+		held[member.Header.Name] = string(member.Data)
+		if bytes.Contains(member.Data, []byte(programCanary)) {
+			t.Errorf("%s carries the token", member.Header.Name)
+		}
+	}
+	for _, agent := range program.Agents {
+		name := agent.Spec.Name
+		if held["agents/"+name+".json"] == "" || held["agents/"+name+".md"] == "" {
+			t.Errorf("the export lacks agent %s", name)
+		}
+		session, err := computetest.ReadPiSession([]byte(held["sessions/"+name+".jsonl"]))
+		if err != nil {
+			t.Errorf("%s's session is no Pi session: %v", name, err)
+			continue
+		}
+		if answer := map[string]string{prog1Lead: prog1Settled, prog1Drafter: prog1Draft, prog1Scout: "There is no other free time."}[name]; !slices.ContainsFunc(session.Entries, func(entry *computetest.PiSessionEntry) bool { return strings.Contains(entry.Text, answer) }) {
+			t.Errorf("%s's session lost its answer", name)
+		}
+	}
+	if !strings.Contains(held["agents/"+prog1Lead+".md"], "[removed]") {
+		t.Errorf("the lead's instructions do not say something was removed: %q", held["agents/"+prog1Lead+".md"])
+	}
+}
+
+// Gives the desktop the signed policy its release carries, whose words on her own model the editor shows Dana first.
+func prog1ReleasePolicy(ctx context.Context, t testing.TB, core *sidecar.Sidecar) {
+	t.Helper()
+	release, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Clock: sidecar.RealClock{}, Seed: t.Name()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := release.Sign(release.NewPolicy(1), computetest.FakePolicySignerPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := release.NewBatch(&computetest.FakeTicketBatchArgs{PolicyVersion: signed.Version, Revocation: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tickets := release.NewTicketHost()
+	tickets.Publish(signed)
+	tickets.Sit(batch)
+	policy, err := release.NewDevice(&computetest.FakePolicyDeviceArgs{Release: signed, Sources: []sidecar.ComputePolicySource{tickets}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.Fetcher.Fetch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := sidecar.InstallComputePolicyForTest(core, policy.Store, policy.Gate); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Shares, from the terminal, the piece of program that serves one goal. The editor's model reads the definition alone
+// and proposes two of the three agents, Dana accepts, and her phone approves the link. It answers the piece's id.
+func prog1Share(ctx context.Context, t testing.TB, shares *programShareWorld, desktop *userReviewTerminal, engine *computetest.ScriptedModel, program *sidecar.Program) (sidecar.Id, *prog1Shared) {
+	t.Helper()
+	proposal := string(userProgramJson(t, map[string]any{
+		"name": prog1PieceName, "description": prog1PieceWords, "entry": prog1Lead,
+		"agents": []map[string]string{{"name": prog1Lead, "instructions": prog1PieceLead}, {"name": prog1Drafter, "instructions": prog1PieceDraft}},
+		"inputs": []string{}, "edges": program.Edges[:1], "citations": []string{},
+	}))
+	before := len(engine.Calls())
+	prog1Script(t, engine, "stage",
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: prog1Goal}, ToolCalls: []*computetest.ScriptedToolCall{{Id: "prog1-manifest", Name: "program_manifest", Arguments: "{}"}}},
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "prog1-manifest"}, ToolCalls: []*computetest.ScriptedToolCall{{Id: "prog1-propose", Name: "program_propose", Arguments: proposal}}},
+	)
+	terminal := openTmplTerminal(ctx, t, desktop.terminal.command(ctx, desktop.terminal.executable, "program", "share", program.Id.String(), "--goal="+prog1Goal))
+	terminal.awaits(t, "the question on the history", "Let the editor model read this program's projected history?")
+	terminal.keys(t, "n\n")
+	terminal.awaits(t, "the editor's model and goal", "Editor model "+prog1Model("stage"), "Goal "+prog1Goal, "Model may read history false", "Send this goal and the program to this model")
+	terminal.keys(t, "y\n")
+	terminal.awaits(t, "the proposal", "Proposed program "+prog1PieceName, "+ "+prog1PieceDraft, "- "+prog1ScoutTask, "Type accept to save this program")
+	terminal.keys(t, "accept\n")
+	sheet := terminal.awaits(t, "the share sheet", "Description, open to anyone with the link: "+prog1PieceWords, "Agents (2)", "History: not included",
+		"Who sees the graph and the file: anyone signed in with a URnetwork account", "Share this program?")
+	terminal.keys(t, "y\n")
+	filed := prog1Filed.FindStringSubmatch(terminal.awaits(t, "the approval", "Waiting for approval ", "approval-capable devices.\n"))
+	if filed == nil {
+		t.Fatal("ur filed no approval")
+	}
+	approvalId, err := sidecar.ParseId(filed[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the editor saw the token's place, never the token, and no history
+	for _, call := range engine.Calls()[before:] {
+		if asked := string(userProgramJson(t, call.Request)); strings.Contains(asked, programCanary) || strings.Contains(asked, prog1Settled) || strings.Contains(asked, prog1Draft) {
+			t.Error("the editor's model was sent the token or the history")
+		}
+	}
+	shown := shares.desk.decide(ctx, t, approvalId, sidecar.SidecarActionProgramShare, sidecar.Id{}, sdk.SidecarDecisionApprove)
+	code, output := terminal.end(t)
+	ended := prog1SharedLine.FindStringSubmatch(output)
+	digest := prog1FileLine.FindStringSubmatch(sheet)
+	if code != 0 || ended == nil || digest == nil {
+		t.Fatalf("ur program share ended with %d:\n%s", code, output)
+	}
+	piece, err := sidecar.ParseId(ended[1])
+	if err != nil || piece == program.Id {
+		t.Fatalf("the share is of program %s: %v", ended[1], err)
+	}
+	link := ended[2]
+	host, shareId, ok := strings.Cut(strings.TrimPrefix(link, "https://"), "/")
+	if !ok || shareId == "" || !strings.HasPrefix(host, "programs-") || !strings.Contains(sheet, "Link: "+link) || !strings.Contains(shown.Text, link) {
+		t.Fatalf("the sheet, the phone and the terminal name different links than %s", link)
+	}
+	if err := shares.desk.writer.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	shares.origin, shares.page = "https://"+host, "/"+shareId
+	return piece, &prog1Shared{ShareId: shareId, Sha256: digest[1]}
+}
+
+// What the terminal named of the share it made.
+type prog1Shared struct {
+	ShareId string
+	// The reviewed file's SHA-256, lowercase hex.
+	Sha256 string
+}
+
+var (
+	// The approval `ur program share` waits for.
+	prog1Filed = regexp.MustCompile(`Waiting for approval ([0-9a-f-]{36})`)
+	// Its last line: the piece it shared, and the link.
+	prog1SharedLine = regexp.MustCompile(`Shared program ([0-9a-f-]{36}): (https://\S+)`)
+	// The sheet's line on the file the link gives.
+	prog1FileLine = regexp.MustCompile(`File: [0-9]+ bytes, sha256 ([0-9a-f]{64})`)
+)
+
+// Opens the link signed in to nothing: the page says what the piece is and asks for a sign-in, and names no agent and no
+// instruction. It answers the desktop that served it.
+func prog1Public(ctx context.Context, t testing.TB, shares *programShareWorld, stranger *programShareBrowser) *programShareDesktop {
+	t.Helper()
+	response, page := stranger.get(ctx, t, shares.page)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("the public page answered %d", response.StatusCode)
+	}
+	for _, want := range []string{prog1PieceName, prog1PieceWords, "Sign in with URnetwork"} {
+		if !bytes.Contains(page, []byte(want)) {
+			t.Errorf("the public page lacks %q", want)
+		}
+	}
+	for _, private := range []string{prog1Drafter, prog1PieceLead, prog1PieceDraft, prog1Name, prog1Goal, programCanary} {
+		if bytes.Contains(page, []byte(private)) {
+			t.Errorf("the public page shows %q", private)
+		}
+	}
+	return shares.answered(t, response)
+}
+
+// Opens the graph and takes the file, signed in. The graph names both agents and no instruction, and the file is the
+// one Dana reviewed: two agents, no history, nothing of the scout.
+func prog1SignedIn(ctx context.Context, t testing.TB, shares *programShareWorld, visitor *programShareBrowser, review *prog1Shared) []byte {
+	t.Helper()
+	response, graph := visitor.open(ctx, t, shares.page+"/graph")
+	if response.StatusCode != http.StatusOK || !bytes.Contains(graph, []byte("Import")) {
+		t.Fatalf("the signed-in page answered %d", response.StatusCode)
+	}
+	for _, name := range []string{prog1Lead, prog1Drafter} {
+		if !bytes.Contains(graph, []byte(name)) {
+			t.Errorf("the graph lacks agent %s", name)
+		}
+	}
+	for _, private := range []string{prog1Scout, prog1PieceLead, prog1PieceDraft, programCanary} {
+		if bytes.Contains(graph, []byte(private)) {
+			t.Errorf("the graph shows %q", private)
+		}
+	}
+	response, file := visitor.open(ctx, t, shares.page+"/program.agentx")
+	if digest := sha256.Sum256(file); response.StatusCode != http.StatusOK || hex.EncodeToString(digest[:]) != review.Sha256 {
+		t.Fatalf("the file: status %d, %d bytes of SHA-256 %x, want %s", response.StatusCode, len(file), digest, review.Sha256)
+	}
+	members, err := computetest.ReadProgramArchive(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, member := range members {
+		if strings.HasPrefix(member.Header.Name, "sessions/") || strings.Contains(member.Header.Name, prog1Scout) || member.Header.Name == "schedule.json" {
+			t.Errorf("the shared file carries %s", member.Header.Name)
+		}
+		for _, private := range []string{programCanary, prog1LeadTask, prog1ScoutTask, prog1Draft, prog1Settled} {
+			if bytes.Contains(member.Data, []byte(private)) {
+				t.Errorf("the shared %s carries %q", member.Header.Name, private)
+			}
+		}
+	}
+	return file
+}
+
+// Cleo's desktop, with her mail, app and terminal, and her phone, on a network of her own.
+type prog1Cleo struct {
+	*programPerson
+}
+
+// Opens Cleo's devices. Her agents may spend less than Dana's program asks, and she allows no writer's model.
+func prog1OpenCleo(ctx context.Context, t testing.TB, world *World, shares *programShareWorld, engine *computetest.ScriptedModel, directory string) (*prog1Cleo, func()) {
+	t.Helper()
+	person, closePerson := openProgramPerson(ctx, t, &programPersonArgs{
+		World: world, Space: shares.space, Engine: engine, Name: "cleo-import", Instance: "cleo", Directory: directory, Balance: shares.stack.settings.Tls,
+		Device: func(settings *sidecar.SidecarSettings) { settings.Budget.AgentDayNanoUsd = prog1CleoNanoUsd },
+	})
+	person.terminal.serve(t, sidecar.ProgramImportDaemonMethods(person.terminal.daemon))
+	if err := person.terminal.app.Models().SetSettings(string(userProgramJson(t, map[string]any{
+		"default": prog1Model("stage"), "allow": []string{prog1Model("stage"), prog1Model("scout")},
+	}))); err != nil {
+		closePerson()
+		t.Fatalf("choose the models Cleo allows: %v", err)
+	}
+	return &prog1Cleo{programPerson: person}, closePerson
+}
+
+// The next event of agent that is one of kinds.
+func (self *prog1Cleo) next(ctx context.Context, t testing.TB, agent sidecar.Id, label string, kinds ...sidecar.HarnessEventType) *sidecar.HarnessEvent {
+	t.Helper()
+	event := self.await(ctx, t, label, func(event *sidecar.HarnessEvent) bool {
+		return event.Agent == agent.String() && (event.Type == sidecar.HarnessEventAgentSettled || slices.Contains(kinds, event.Type))
+	})
+	if !slices.Contains(kinds, event.Type) {
+		var stop, message string
+		event.Decode("stopReason", &stop)
+		event.Decode("errorMessage", &message)
+		t.Fatalf("the agent settled for %q %q before %s:\n%s", stop, message, label, dueModelTrail(self.engine))
+	}
+	return event
+}
+
+// Requires agent's next settling to be its turn's own end.
+func (self *prog1Cleo) ended(ctx context.Context, t testing.TB, agent sidecar.Id) {
+	t.Helper()
+	event := self.next(ctx, t, agent, "the end of the turn", sidecar.HarnessEventAgentSettled)
+	var stop, message string
+	event.Decode("errorMessage", &message)
+	if !event.Decode("stopReason", &stop) || stop != sidecar.HarnessStopEnded {
+		t.Fatalf("the agent settled for %q %q:\n%s", stop, message, dueModelTrail(self.engine))
+	}
+}
+
+// Imports the file Cleo took. The sheet shows the budgets cut to her ceilings and the writer's model refused, which is
+// the one thing she must choose, and the copy has no trust and no schedule.
+func (self *prog1Cleo) importPiece(ctx context.Context, t testing.TB, file []byte) sidecar.Id {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "piece.agentx")
+	if err := os.WriteFile(path, file, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(file)
+	programs := self.terminal.app.Programs()
+	review := func() *sidecar.ProgramImportReview {
+		t.Helper()
+		raw, err := programs.ReviewImport(path)
+		return userReviewJson[sidecar.ProgramImportReview](t, raw, err)
+	}
+	sheet := review()
+	if sheet.Trusted || sheet.Name != prog1PieceName || sheet.Entry != prog1Lead || sheet.Schedule != nil || sheet.History.InFile || len(sheet.Agents) != 2 ||
+		sheet.Sha256 != hex.EncodeToString(digest[:]) || slices.Contains(sheet.Models, prog1Model("writer")) || !slices.Contains(sheet.Models, prog1Model("scout")) {
+		t.Fatalf("Cleo's import sheet: %+v", sheet)
+	}
+	for _, agent := range sheet.Agents {
+		if agent.ModelRefused != (agent.Name == prog1Drafter) {
+			t.Errorf("the sheet refuses %s's model: %t", agent.Name, agent.ModelRefused)
+		}
+		if agent.FileBudget == nil || agent.FileBudget.DayNanoUsd != prog1AgentNanoUsd || agent.Budget == nil || agent.Budget.DayNanoUsd != prog1CleoNanoUsd ||
+			agent.Budget.RunNanoUsd != prog1CleoNanoUsd || !agent.BudgetCapped {
+			t.Errorf("the sheet gives %s the budget %+v of the file's %+v", agent.Name, agent.Budget, agent.FileBudget)
+		}
+	}
+	// the refused model must be replaced, and by one the sheet offers
+	for _, choices := range []string{"{}", string(userProgramJson(t, map[string]any{"models": map[string]string{prog1Drafter: prog1Model("writer")}}))} {
+		if _, err := programs.Import(review().ReviewId, choices); err == nil || !strings.Contains(err.Error(), sidecar.ErrProgramImportModelChoice.Error()) {
+			t.Errorf("the import with %s answered %v", choices, err)
+		}
+	}
+	if held := self.programs(ctx, t); len(held) != 0 {
+		t.Fatalf("a refused choice left %d programs", len(held))
+	}
+	ended := self.terminal.terminal.converse(ctx, []userFlAnswer{
+		{question: "Agent " + prog1Drafter + "'s model is refused here. Pick one of: ", until: "Model for " + prog1Drafter + ": ", reply: prog1Model("scout")},
+		{question: "Import this program? It stays untrusted until you trust it.", reply: "y"},
+	}, "program", "import", path)
+	if ended.err != nil {
+		t.Fatalf("ur program import: %v\n%s", ended.err, ended.output)
+	}
+	for _, word := range []string{"Import of " + prog1PieceName, "Agents (2)", prog1Model("writer") + " (refused here: pick another)", "$1.00 a run, capped by your ceilings", "History: none in the file"} {
+		if !strings.Contains(ended.output, word) {
+			t.Errorf("the terminal's sheet does not show %q:\n%s", word, ended.output)
+		}
+	}
+	imported := tmpl18Imported(t, ended.output)
+	if err := self.writer.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	version := self.version(ctx, t, imported)
+	index := slices.IndexFunc(version.Program.Agents, func(agent sidecar.ProgramAgent) bool { return agent.Spec.Name == prog1Drafter })
+	if index < 0 || version.Program.Agents[index].Spec.Model != prog1Model("scout") || version.Program.Trusted || version.Program.Kind != sidecar.ProgramKindImported ||
+		version.Program.Source != sheet.Sha256 {
+		t.Fatalf("Cleo's copy: %+v", version.Program)
+	}
+	for _, agent := range version.Program.Agents {
+		if agent.Spec.Budget == nil || agent.Spec.Budget.DayNanoUsd != prog1CleoNanoUsd {
+			t.Errorf("Cleo's %s keeps the budget %+v", agent.Spec.Name, agent.Spec.Budget)
+		}
+	}
+	// nothing runs by itself, and no schedule can be put on it
+	draft := string(userProgramJson(t, &sidecar.ProgramPageScheduleRequest{Trigger: "daily 07:00", Zone: "UTC", Runner: self.core.Identity().SidecarId.String()}))
+	if answer, err := programs.ReviewSchedule(imported.String(), draft); err == nil || !strings.Contains(err.Error(), "untrusted") {
+		t.Errorf("the untrusted copy took a schedule: %s, %v", answer, err)
+	}
+	if rows, actions := tmplSchedules(ctx, t, self.core), self.page(t, imported).Actions; len(rows) != 0 || slices.Contains(actions, "schedule") || !slices.Contains(actions, "trust") {
+		t.Errorf("the untrusted copy has %d schedules and offers %v", len(rows), actions)
+	}
+	return imported
+}
+
+// The newest version of program in Cleo's vault.
+func (self *prog1Cleo) version(ctx context.Context, t testing.TB, program sidecar.Id) *sidecar.ProgramVersion {
+	t.Helper()
+	store, err := self.core.ProgramStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, err := store.Get(ctx, program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return version
+}
+
+// Runs the copy before Cleo trusts it: its drafter writes the line, and its one send waits on her phone and goes out
+// once, when she approves it.
+func (self *prog1Cleo) runUntrusted(ctx context.Context, t testing.TB, program sidecar.Id) {
+	t.Helper()
+	const subject = "Stage time, before trust"
+	launch := prog1Launch(t, "cleo-drafter", prog1Drafter, "scout", prog1PieceDraft)
+	prog1Script(t, self.engine, "stage",
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: prog1Start}, ToolCalls: []*computetest.ScriptedToolCall{userParPlan(t, "cleo-plan", "Mail the stage time")}},
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "cleo-plan"}, ToolCalls: []*computetest.ScriptedToolCall{launch}},
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "cleo-drafter"}, ToolCalls: []*computetest.ScriptedToolCall{prog1Wait(t, "cleo-wait", prog1Drafter)}},
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "cleo-wait"}, ToolCalls: []*computetest.ScriptedToolCall{self.send(t, "cleo-untrusted", self.mailbox.Address, subject, prog1Draft)}},
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "cleo-untrusted"}, Text: []string{"The line waits for you."}},
+	)
+	prog1Script(t, self.engine, "scout", &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: prog1PieceDraft}, Text: []string{prog1Draft}})
+	prog1Reviews(t, self.engine, 1) // the message, before it asks Cleo
+	run := self.run(t, program)
+	if !run.Tainted {
+		t.Error("the untrusted copy's run started clean")
+	}
+	parked := self.next(ctx, t, run.Agent, "the send to wait for Cleo", sidecar.HarnessEventCallParked).ParkedCall()
+	if parked == nil || parked.CallId != "cleo-untrusted" || parked.RunId != run.Run || parked.ApprovalId == (sidecar.Id{}) {
+		t.Fatalf("the untrusted copy parked %+v", parked)
+	}
+	self.ended(ctx, t, run.Agent)
+	if count := self.delivered(ctx, t, self.mailbox.Address, subject); count != 0 {
+		t.Fatalf("%d messages left before Cleo answered", count)
+	}
+	prog1Script(t, self.engine, "stage", &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: prog1Resumed}, Text: []string{"The line is out."}})
+	prog1Reviews(t, self.engine, 1) // the answer Cleo's decision brings
+	shown := self.decide(ctx, t, parked.ApprovalId, sidecar.SidecarActionMail, parked.RunId, sdk.SidecarDecisionApprove)
+	if !strings.Contains(shown.Text, self.mailbox.Address) {
+		t.Errorf("Cleo's phone does not name who the line goes to: %s", shown.Text)
+	}
+	if call := self.next(ctx, t, run.Agent, "the approved send", sidecar.HarnessEventCallResumed).ParkedCall(); call == nil || call.Id != parked.Id || call.Outcome != sidecar.HarnessParkedRan {
+		t.Fatalf("the approved send came to %+v", call)
+	}
+	self.ended(ctx, t, run.Agent)
+	self.awaitDelivered(ctx, t, self.mailbox.Address, subject)
+}
+
+// Starts program from Cleo's app.
+func (self *prog1Cleo) run(t testing.TB, program sidecar.Id) *sidecar.ProgramRunResult {
+	t.Helper()
+	raw, err := self.terminal.app.Programs().Run(program.String(), "")
+	run := userReviewJson[sidecar.ProgramRunResult](t, raw, err)
+	if run.Program != program || run.Name != prog1Lead {
+		t.Fatalf("Cleo's copy started as %+v", run)
+	}
+	return run
+}
+
+// Trusts the copy by its instructions. A reading that an edit has overtaken trusts nothing: the terminal shows the
+// edited words before it asks.
+func (self *prog1Cleo) trust(ctx context.Context, t testing.TB, program sidecar.Id) {
+	t.Helper()
+	programs := self.terminal.app.Programs()
+	raw, err := programs.ReviewTrust(program.String())
+	read := userReviewJson[sidecar.ProgramTrustReview](t, raw, err)
+	if read.Trusted || len(read.Agents) != 2 || read.Agents[0].Name != prog1Lead || read.Agents[0].Instructions != prog1PieceLead || read.Agents[1].Instructions != prog1PieceDraft {
+		t.Fatalf("the instructions Cleo reads: %+v", read)
+	}
+	edited := self.version(ctx, t, program)
+	for index := range edited.Program.Agents {
+		if edited.Program.Agents[index].Spec.Name == prog1Drafter {
+			edited.Program.Agents[index].Spec.Instructions = prog1EditedDraft
+		}
+	}
+	self.put(ctx, t, edited.Program, &edited.EntryId)
+	if err := programs.TrustVersion(program.String(), read.Version.String()); err == nil || !strings.Contains(err.Error(), sidecar.ErrProgramTrustChanged.Error()) {
+		t.Errorf("the reading from before the edit answered %v", err)
+	}
+	if self.page(t, program).Program.Trusted {
+		t.Fatal("the reading from before the edit trusted the copy")
+	}
+	ended := self.terminal.terminal.converse(ctx, []userFlAnswer{{question: fmt.Sprintf("Trust program %s? Its new runs will start untainted.", program), reply: "y"}},
+		"program", "trust", program.String())
+	if ended.err != nil {
+		t.Fatalf("ur program trust: %v\n%s", ended.err, ended.output)
+	}
+	for _, words := range []string{prog1PieceLead, prog1EditedDraft, fmt.Sprintf("Program %s is trusted.", program)} {
+		if !strings.Contains(ended.output, words) {
+			t.Errorf("ur program trust does not show %q:\n%s", words, ended.output)
+		}
+	}
+	if err := self.writer.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !self.page(t, program).Program.Trusted {
+		t.Fatal("the terminal's trust did not reach the app")
+	}
+}
+
+// Runs the copy Cleo trusts: its send asks nobody.
+func (self *prog1Cleo) runTrusted(ctx context.Context, t testing.TB, program sidecar.Id) {
+	t.Helper()
+	const subject = "Stage time, after trust"
+	prog1Script(t, self.engine, "stage",
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: prog1Start}, ToolCalls: []*computetest.ScriptedToolCall{userParPlan(t, "cleo-plan-again", "Mail the stage time")}},
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "cleo-plan-again"}, ToolCalls: []*computetest.ScriptedToolCall{self.send(t, "cleo-trusted", self.mailbox.Address, subject, prog1Draft)}},
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "cleo-trusted"}, Text: []string{"The line is out."}},
+	)
+	prog1Reviews(t, self.engine, 1)
+	run := self.run(t, program)
+	if run.Tainted {
+		t.Error("the trusted copy's run started tainted")
+	}
+	for {
+		event := self.next(ctx, t, run.Agent, "the trusted send", sidecar.HarnessEventToolExecutionEnd, sidecar.HarnessEventCallParked)
+		var id string
+		var failed bool
+		if event.Type == sidecar.HarnessEventCallParked {
+			t.Fatalf("the trusted copy's send waited: %+v", event.ParkedCall())
+		}
+		if event.Decode("toolCallId", &id); id == "cleo-trusted" {
+			if !event.Decode("isError", &failed) || failed {
+				t.Fatalf("the trusted send failed:\n%s", dueModelTrail(self.engine))
+			}
+			break
+		}
+	}
+	self.ended(ctx, t, run.Agent)
+	self.awaitDelivered(ctx, t, self.mailbox.Address, subject)
+}
+
+// Refuses each hostile file at its review, by the rule it breaks, with nothing written outside or in the vault.
+func (self *prog1Cleo) refuseHostile(ctx context.Context, t testing.TB, file []byte) {
+	t.Helper()
+	directory := t.TempDir()
+	escape, incoming := filepath.Join(directory, "escape"), filepath.Join(directory, "incoming")
+	for _, made := range []string{escape, incoming} {
+		if err := os.Mkdir(made, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archives, err := computetest.HostileProgramArchives(file, escape, sidecar.DefaultProgramSettings().ExpandedMaxByteCount+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := self.programs(ctx, t)
+	path := filepath.Join(incoming, "hostile.agentx")
+	for _, archive := range archives {
+		if err := os.WriteFile(path, archive.Data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if answer, err := self.terminal.app.Programs().ReviewImport(path); err == nil || !strings.Contains(err.Error(), archive.Refusal) {
+			t.Errorf("%s: the app answered %q, %v, want a refusal for %q", archive.Name, answer, err, archive.Refusal)
+		}
+		if tree := programTree(t, directory); len(tree) != 1 || tree[path] != string(archive.Data) {
+			t.Errorf("%s left %d files", archive.Name, len(tree))
+		}
+	}
+	if after := self.programs(ctx, t); !slices.Equal(after, held) {
+		t.Errorf("the hostile files changed Cleo's programs from %d to %d", len(held), len(after))
+	}
+}
+
+// Takes the same program with other instructions, and a schedule, after Cleo trusted hers. It arrives as a program of its
+// own, untrusted and unscheduled, and the trusted one keeps its words.
+func (self *prog1Cleo) importChanged(ctx context.Context, t testing.TB, file []byte, trusted sidecar.Id) {
+	t.Helper()
+	members, err := computetest.ReadProgramArchive(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schedule := []byte(`{"trigger":"daily 07:00","runner":"any"}`)
+	hashes := map[string]string{}
+	for _, member := range members {
+		if member.Header.Name == "agents/"+prog1Drafter+".md" {
+			member.Data = []byte(prog1Changed)
+			member.Header.Size = int64(len(member.Data))
+			digest := sha256.Sum256(member.Data)
+			hashes[member.Header.Name] = hex.EncodeToString(digest[:])
+		}
+	}
+	digest := sha256.Sum256(schedule)
+	hashes["schedule.json"] = hex.EncodeToString(digest[:])
+	members = append(members, &computetest.ProgramArchiveMember{
+		Header: &tar.Header{Name: "schedule.json", Typeflag: tar.TypeReg, Mode: 0o600, Size: int64(len(schedule)), Format: tar.FormatPAX}, Data: schedule,
+	})
+	index := slices.IndexFunc(members, func(member *computetest.ProgramArchiveMember) bool { return member.Header.Name == "agentx.json" })
+	if index < 0 || len(hashes) != 2 {
+		t.Fatal("the shared file has no manifest or no drafter")
+	}
+	manifest, inventory := map[string]json.RawMessage{}, map[string]string{}
+	if err := json.Unmarshal(members[index].Data, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(manifest["files"], &inventory); err != nil {
+		t.Fatal(err)
+	}
+	maps.Copy(inventory, hashes)
+	manifest["files"] = userProgramJson(t, inventory)
+	members[index].Data = userProgramJson(t, manifest)
+	members[index].Header.Size = int64(len(members[index].Data))
+	changed, err := computetest.WriteProgramArchive(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "changed.agentx")
+	if err := os.WriteFile(path, changed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := self.version(ctx, t, trusted)
+	programs := self.terminal.app.Programs()
+	raw, err := programs.ReviewImport(path)
+	sheet := userReviewJson[sidecar.ProgramImportReview](t, raw, err)
+	if sheet.Trusted || sheet.Sha256 == before.Program.Source || sheet.Schedule == nil || !sheet.Schedule.Off {
+		t.Fatalf("the changed file's sheet: %+v", sheet)
+	}
+	raw, err = programs.Import(sheet.ReviewId, string(userProgramJson(t, map[string]any{"models": map[string]string{prog1Drafter: prog1Model("scout")}})))
+	imported := userReviewJson[sidecar.ProgramImportResult](t, raw, err)
+	if imported.ProgramId == trusted || imported.Trusted || imported.Source != sheet.Sha256 {
+		t.Fatalf("the changed file came in as %+v", imported)
+	}
+	if err := self.writer.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if row := self.page(t, imported.ProgramId).Program; row.Trusted {
+		t.Error("the changed program took over the trust of the first")
+	}
+	if rows := tmplSchedules(ctx, t, self.core); len(rows) != 0 {
+		t.Errorf("the file's schedule made %d rows", len(rows))
+	}
+	after := self.version(ctx, t, trusted)
+	if after.EntryId != before.EntryId || !after.Program.Trusted {
+		t.Error("the changed file changed the program Cleo trusts")
+	}
+	for _, agent := range after.Program.Agents {
+		if agent.Spec.Instructions == prog1Changed {
+			t.Errorf("Cleo's trusted %s took the changed file's instructions", agent.Spec.Name)
+		}
+	}
+}
+
+// PROG-2. Sam has two digests of his mail due at seven every morning. The one that saves its summary in his vault needs
+// nobody. The one that also mails it waits at the send, although he approved the address, since it has read mail from
+// outside. His desktop wakes late once, sleeps through a day once, and moves to another zone. A program he changes doesn't
+// run until he approves it as it now is, and a desktop he removes runs nothing.
+func TestE2eUserProg2(t *testing.T) {
+	qualification := qualifyUserReview(t, "PROG-2", 4)
+	withProg2Sam(t, func(t testing.TB, ctx context.Context, sam *prog2Sam) {
+		const (
+			firstDigest, secondDigest, lastDigest = "The studio rehearses on Friday. The blue score comes along.", "Friday's rehearsal still stands.", "One visitor comes on Friday."
+			unanswered, answered                  = "Friday at the studio, first morning", "Friday at the studio, second morning"
+		)
+		capture := sam.world.T3().Net().Capture()
+		for name, text := range map[string]string{
+			"the studio's message": prog2Body, "the digest's instructions": prog2DigestTask, "the edited instructions": prog2EditedTask, "the digest's goal": prog2Goal,
+			"the first digest": firstDigest, "the second digest": secondDigest, "the last digest": lastDigest, "the unanswered subject": unanswered, "the answered subject": answered,
+		} {
+			capture.Forbid(name, []byte(text))
+		}
+		home, morning := sam.home.String(), func(days int) time.Time { return prog2Morning(sam.home, sam.evening, days) }
+
+		// the evening before: each schedule starts with Sam's approval of all it may do
+		digest, version := sam.saveDigest(ctx, t, prog2DigestName, prog2Digest, prog2DigestTask,
+			sidecar.AgentToolWorkPlan, sidecar.HarnessToolMailList, sidecar.HarnessToolMailRead, sidecar.HarnessToolRecordAppend)
+		mailed, _ := sam.saveDigest(ctx, t, prog2MailedName, prog2Mailer, prog2MailedTask, sidecar.HarnessToolMailRead, "mail_send")
+		sam.scheduleAtTerminal(ctx, t, digest, home)
+		sam.scheduleInApp(ctx, t, mailed)
+		if shown := sam.terminal.run(t, ctx, "program", "notify", digest.Id.String()); !strings.Contains(shown, "You'll be told when program") {
+			t.Fatalf("ur program notify printed\n%s", shown)
+		}
+		listed := sam.ur(ctx, t, home, "program", "ls", "--scheduled")
+		if next := "next " + morning(0).UTC().Format("2006-01-02 15:04Z"); strings.Count(listed, next) != 2 {
+			t.Fatalf("ur program ls does not show both programs with %q:\n%s", next, listed)
+		}
+		if made := len(sam.engine.Calls()); made != 0 {
+			t.Fatalf("%d model calls before the first morning", made)
+		}
+		qualification.checkpoint(t, sam.world)
+
+		// the desktop sleeps through seven o'clock, and wakes two hours late, inside the six a schedule gives it
+		sam.scriptDigest(t, "first", firstDigest)
+		sam.scriptMailed(t, "first", unanswered, firstDigest)
+		sam.clock.advanceTo(t, morning(0).Add(2*time.Hour))
+		parked := sam.asks(ctx, t, "first-send")
+		sam.comesTo(ctx, t, digest, sidecar.ProgramScheduleCompleted, morning(1))
+		sam.requireRead(t, "first-mail")
+		sam.opens(ctx, t, firstDigest)
+		sam.tells(ctx, t, digest)
+		sam.comesTo(ctx, t, mailed, sidecar.ProgramScheduleRunning, morning(1))
+		if count := sam.delivered(ctx, t, sam.mailbox.Address, unanswered); count != 0 {
+			t.Fatalf("%d summaries left before Sam answered", count)
+		}
+		// nobody answers, and the pause limit ends the run with nothing sent
+		calls := len(sam.engine.Calls())
+		sam.clock.advanceTo(t, parked.Expires)
+		sam.comesTo(ctx, t, mailed, sidecar.ProgramSchedulePausedTimeout, morning(1))
+		if count := sam.delivered(ctx, t, sam.mailbox.Address, unanswered); count != 0 || len(sam.engine.Calls()) != calls {
+			t.Fatalf("the unanswered send left %d summaries and %d more model calls", count, len(sam.engine.Calls())-calls)
+		}
+		if listed := sam.ur(ctx, t, home, "program", "ls", "--scheduled"); !strings.Contains(listed, "last run stopped, nobody answered in time") {
+			t.Fatalf("ur program ls does not say why the mailed digest ended:\n%s", listed)
+		}
+		qualification.checkpoint(t, sam.world)
+
+		// the next morning it is awake, and Sam answers
+		sam.scriptDigest(t, "second", secondDigest)
+		sam.scriptMailed(t, "second", answered, secondDigest)
+		sam.clock.advanceTo(t, morning(1))
+		parked = sam.asks(ctx, t, "second-send")
+		prog1Script(t, sam.engine, prog2Mailer, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: prog1Resumed}, Text: []string{"The summary is out."}})
+		sam.decide(ctx, t, parked.ApprovalId, sidecar.SidecarActionMail, parked.RunId, sdk.SidecarDecisionApprove)
+		sam.comesTo(ctx, t, mailed, sidecar.ProgramScheduleCompleted, morning(2))
+		sam.awaitDelivered(ctx, t, sam.mailbox.Address, answered)
+		sam.comesTo(ctx, t, digest, sidecar.ProgramScheduleCompleted, morning(2))
+		sam.opens(ctx, t, secondDigest)
+		sam.tells(ctx, t, digest)
+
+		// it is off from then until eight hours past the third morning, which is gone for good
+		calls = len(sam.engine.Calls())
+		sam.sleep()
+		sam.clock.advanceTo(t, morning(2).Add(8*time.Hour))
+		sam.wake(t)
+		for _, program := range []*sidecar.Program{digest, mailed} {
+			sam.comesTo(ctx, t, program, sidecar.ProgramScheduleSkippedLate, morning(3))
+		}
+		// Sam travels, and the schedules keep the zone he approved them in
+		travel := "Asia/Tokyo"
+		if home == travel {
+			travel = "America/Denver"
+		}
+		listed = sam.ur(ctx, t, travel, "program", "ls", "--scheduled")
+		if next := "next " + morning(3).UTC().Format("2006-01-02 15:04Z"); strings.Count(listed, next) != 2 || strings.Count(listed, "last run skipped, its runner was off") != 2 {
+			t.Fatalf("after a day off ur program ls does not show both programs with %q:\n%s", next, listed)
+		}
+		if made := len(sam.engine.Calls()); made != calls {
+			t.Fatalf("the missed morning made %d model calls", made-calls)
+		}
+
+		// he turns the mailed digest off and changes the other one, which holds its next run
+		if shown := sam.terminal.run(t, ctx, "program", "unschedule", mailed.Id.String()); !strings.Contains(shown, "Turned off schedule") {
+			t.Fatalf("ur program unschedule printed\n%s", shown)
+		}
+		if off := sam.schedule(t, mailed); off.State != "off" || !off.NextRun.IsZero() {
+			t.Fatalf("the mailed digest's schedule is %+v after Sam turned it off", off)
+		}
+		refused := make(chan struct{}, 1)
+		stop, err := sam.core.WatchProgramStatus(func() {
+			select {
+			case refused <- struct{}{}:
+			default:
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stop()
+		digest.Agents[0].Spec.Instructions = prog2EditedTask
+		sam.put(ctx, t, digest, &version)
+		held := func(when string) {
+			t.Helper()
+			if row := sam.schedule(t, digest); row.State != "paused" || !row.Paused || row.WaitsOn != "approval" || row.LastOutcome != sidecar.ProgramScheduleSkippedLate {
+				t.Fatalf("%s the changed digest's schedule is %+v", when, row)
+			}
+			if made := len(sam.engine.Calls()); made != calls {
+				t.Fatalf("%s the changed digest made %d model calls", when, made-calls)
+			}
+		}
+		held("before its morning")
+		select {
+		case <-refused:
+		default:
+		}
+		sam.clock.advanceTo(t, morning(3))
+		select {
+		case <-refused:
+		case <-ctx.Done():
+			t.Fatalf("the runner never refused the changed digest: %v; %s", ctx.Err(), sam.standing())
+		}
+		held("on its morning")
+		if listed := sam.ur(ctx, t, travel, "program", "ls", "--scheduled"); !strings.Contains(listed, "paused: approval") {
+			t.Fatalf("ur program ls does not say what the changed digest waits for:\n%s", listed)
+		}
+		qualification.checkpoint(t, sam.world)
+
+		// he lives in New York by the day before the clocks move there, and approves the digest as it now is
+		savings, err := time.LoadLocation(prog2SavingsZone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		moved := prog2SavingsMorning(t, savings, sam.clock.Now())
+		before := time.Date(moved.Year(), moved.Month(), moved.Day()-1, 7, 0, 0, 0, savings)
+		sam.clock.advanceTo(t, before.Add(7*time.Hour))
+		sam.scheduleAtTerminal(ctx, t, digest, prog2SavingsZone)
+		sam.comesTo(ctx, t, digest, sidecar.ProgramScheduleSkippedLate, moved)
+		if night := moved.Sub(before); night != 23*time.Hour && night != 25*time.Hour {
+			t.Fatalf("the clocks moved, and the mornings are %s apart", night)
+		}
+		sam.scriptDigest(t, "last", lastDigest)
+		sam.clock.advanceTo(t, moved)
+		after := time.Date(moved.Year(), moved.Month(), moved.Day()+1, 7, 0, 0, 0, savings)
+		sam.comesTo(ctx, t, digest, sidecar.ProgramScheduleCompleted, after)
+		sam.opens(ctx, t, lastDigest)
+		sam.tells(ctx, t, digest)
+		if edited := dueText(sam.engine.Calls()[calls].Request); !strings.Contains(edited, prog2EditedTask) {
+			t.Fatalf("the approved digest runs by other words than Sam's:\n%s", edited)
+		}
+		if count := sam.delivered(ctx, t, sam.mailbox.Address, answered); count != 1 {
+			t.Fatalf("%d copies of the answered summary arrived", count)
+		}
+		qualification.checkpoint(t, sam.world)
+
+		// he removes the desktop on his phone, which starts nothing more and shows on the phone as waiting for him
+		calls = len(sam.engine.Calls())
+		userLifeRevokePhone(ctx, t, sam.app, sam.core.Identity().SidecarId)
+		awaitPassiveVaultT3(t, ctx, "the removed desktop to stop", func(context.Context) (bool, error) {
+			return sam.core.Status().State == sidecar.SidecarStateRevoked, nil
+		})
+		sam.clock.advanceTo(t, after.Add(time.Hour))
+		raw, err := sam.app.Programs().Show(digest.Id.String())
+		if row := userReviewJson[sidecar.ProgramPage](t, raw, err).Schedule; row == nil || row.State != "paused" || row.WaitsOn != "approval" {
+			t.Fatalf("Sam's phone shows the removed desktop's schedule as %+v", row)
+		}
+		if made := len(sam.engine.Calls()); made != calls || sam.engine.Remaining() != 0 {
+			t.Fatalf("the removed desktop made %d model calls, with %d scripted turns left", made-calls, sam.engine.Remaining())
+		}
+		stores, err := sidecart3.CaptureStores(sam.world.T3().Net(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if objects, keys, rows := stores.Counts(); objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
+			t.Fatalf("the privacy capture read %d objects, %d Redis keys and %d rows: %v", objects, keys, rows, stores.Errors())
+		}
+		for _, finding := range capture.Scan() {
+			t.Errorf("%s appeared in %s as %s", finding.Needle, finding.Class, finding.Form)
+		}
+		qualification.finish(t)
+	})
+}
+
+// PROG-2, the budget and the disclosure. Sam's digest here runs on a model he pays for, whose provider sees what it is
+// sent. A run stops at the budget he approved, before the call that could pass it. Once the provider changed what it does
+// with what it is sent, it gets nothing more until he has approved that on his phone.
+func TestE2eUserProg2Disclosure(t *testing.T) {
+	qualification := qualifyUserReview(t, "PROG-2 disclosure", 2)
+	withProg2Paid(t, func(t testing.TB, ctx context.Context, sam *prog2Paid) {
+		capture := sam.world.T3().Net().Capture()
+		capture.Forbid("the digest's instructions", []byte(prog2PaidTask))
+		capture.Forbid("the notes", []byte(par15NotesFact))
+		acknowledges := func(version int) string {
+			return fmt.Sprintf("acknowledging disclosure %s version %d for these runs alone", directFixtureDisclosure, version)
+		}
+
+		// the budget covers the first call's worst case, and what that call left of it not a second one's
+		sam.schedule(ctx, t, prog2PaidNarrowNanoUsd, acknowledges(1), "Budget $0.02 a run and $1.00 a month")
+		sam.script(t, "narrow", 1)
+		sam.morning(ctx, t, 0, sidecar.ProgramScheduleStopped, 1)
+		if stops := sam.stopped(); len(stops) != 1 || !strings.HasPrefix(stops[0], sidecar.HarnessStopError+": ") || !strings.Contains(stops[0], "the run's budget has") {
+			t.Fatalf("the run ended as %q, want it to stop at its budget", stops)
+		}
+		if spent := uint64(sam.world.provider.Calls()[0].ChargeMicro) * 1000; spent == 0 || prog2PaidNarrowNanoUsd < spent {
+			t.Fatalf("the run spent %d nano-USD of its %d", spent, prog2PaidNarrowNanoUsd)
+		}
+		qualification.checkpoint(t, sam.world.World)
+
+		// Sam gives it more, and the next one ends its work
+		sam.schedule(ctx, t, prog2PaidWideNanoUsd, acknowledges(1), "Budget $0.20 a run and $1.00 a month")
+		sam.script(t, "wide", 2)
+		sam.morning(ctx, t, 1, sidecar.ProgramScheduleCompleted, 2)
+		if stops := sam.stopped(); len(stops) != 1 || !strings.HasPrefix(stops[0], sidecar.HarnessStopEnded+":") {
+			t.Fatalf("the run ended as %q", stops)
+		}
+		if body := sam.world.provider.Calls()[2].Body; !bytes.Contains(body, []byte(par15NotesFact)) {
+			t.Fatalf("the digest was written without the notes: %s", body)
+		}
+
+		// the provider says it keeps what it is sent now, so the next run sends it nothing
+		sam.outside.publish(t, ctx, sam.world, sam.par15Laptop, 2, directFixtureDisclosure)
+		sam.morning(ctx, t, 2, sidecar.ProgramScheduleStopped, 0)
+		if stops := sam.stopped(); 1 < len(stops) || len(stops) == 1 && !strings.HasPrefix(stops[0], sidecar.HarnessStopDisclosureRequired+":") {
+			t.Fatalf("the run ended as %q, want it to stop at the disclosure", stops)
+		}
+		qualification.checkpoint(t, sam.world.World)
+
+		// he approves the schedule with what the provider says now, and it runs again
+		sam.schedule(ctx, t, prog2PaidWideNanoUsd, acknowledges(2))
+		sam.script(t, "acknowledged", 2)
+		sam.morning(ctx, t, 3, sidecar.ProgramScheduleCompleted, 2)
+		if refused := sam.world.provider.Refusals(); len(refused) != 0 {
+			t.Fatalf("the provider refused %d calls", len(refused))
+		}
+
+		stores, err := sidecart3.CaptureStores(sam.world.T3().Net(), nil)
+		if err != nil || len(stores.Errors()) != 0 {
+			t.Fatalf("read what the servers keep: %v, %v", err, stores.Errors())
+		}
+		for _, finding := range capture.Scan() {
+			t.Errorf("a server saw %s in %s as %s", finding.Needle, finding.Class, finding.Form)
+		}
+		qualification.finish(t)
+	})
+}
+
+// PROG-3: how three programs of Dana's stand, on every device of hers.
+func TestE2eUserProg3(t *testing.T) {
+	runUserProg3(t, newUserVariantRun(t, "PROG-3", userVariantHosted, userVariantStore))
 }
 
 // One deterministic text reply to the named human or launch prompt.
@@ -387,653 +1313,4 @@ func userProgramRead(ctx context.Context, repo *sidecar.EvsRepo, path string) ([
 	var content bytes.Buffer
 	signed, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true, MaxByteCount: userProgramMaxBytes}, &content)
 	return content.Bytes(), signed, err
-}
-
-// The metadata and member digests shown by the proposed archive review.
-type userProgramManifest struct {
-	Format      int               `json:"format"`
-	Id          string            `json:"id"`
-	Kind        string            `json:"kind"`
-	Name        string            `json:"name"`
-	Description string            `json:"description"`
-	Entry       string            `json:"entry"`
-	Created     string            `json:"created"`
-	Parent      string            `json:"parent,omitempty"`
-	Files       map[string]string `json:"files"`
-}
-
-// The agent settings from a bundle. The importer applies the local cap.
-type userProgramAgent struct {
-	Model      string   `json:"model"`
-	Tools      []string `json:"tools"`
-	RunNanoUsd uint64   `json:"run_nano_usd"`
-}
-
-// One parent/child relationship backed by a pair of native Pi links.
-type userProgramEdge struct {
-	Parent string `json:"from"`
-	Child  string `json:"to"`
-}
-
-// A whole native graph or the reviewed part needed for one named goal.
-type userProgramGraph struct {
-	Agents []string          `json:"nodes"`
-	Edges  []userProgramEdge `json:"edges"`
-}
-
-// The public fields a viewer receives without signing in.
-type userProgramDescription struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-}
-
-// The private share state synchronized between Dana's two devices.
-type userProgramShare struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Favorite    bool   `json:"favorite"`
-	Revoked     bool   `json:"revoked"`
-}
-
-// The verified manifest including the identity of the exact reviewed bytes.
-type userProgramBundle struct {
-	manifest userProgramManifest
-	files    map[string][]byte
-	digest   [sha256.Size]byte
-}
-
-// Scans every text member with the native secret matcher, builds the review
-// from the cleaned bytes, and packages only reviewed names and hashes.
-func userProgramExport(t testing.TB, redactor *sidecar.Redactor, manifest userProgramManifest, source map[string][]byte, canary string) ([]byte, userProgramManifest) {
-	t.Helper()
-	clean := map[string][]byte{}
-	manifest.Files = map[string]string{}
-	removed := 0
-	for name, body := range source {
-		var reviewed bytes.Buffer
-		previous := 0
-		for _, match := range redactor.Scan(body) {
-			reviewed.Write(body[previous:match.Start])
-			reviewed.WriteString("[REDACTED:" + match.Rule + "]")
-			if bytes.Contains(body[match.Start:match.End], []byte(canary)) {
-				removed++
-			}
-			previous = match.End
-		}
-		reviewed.Write(body[previous:])
-		clean[name] = reviewed.Bytes()
-		if bytes.Contains(clean[name], []byte(canary)) {
-			t.Fatalf("a known credential survived the review of %s", name)
-		}
-		digest := sha256.Sum256(clean[name])
-		manifest.Files[name] = hex.EncodeToString(digest[:])
-	}
-	if removed != 1 || len(redactor.Scan(userProgramJson(t, manifest))) != 0 {
-		t.Fatalf("the outgoing review found %d copies of the seeded credential, want exactly one", removed)
-	}
-	clean[userProgramManifestPath] = userProgramJson(t, manifest)
-	return userProgramPack(t, clean, nil), manifest
-}
-
-// Writes the small deterministic fixture archive. Extra headers are used only
-// for an in-memory reader refusal, with no target or archive paths created.
-func userProgramPack(t testing.TB, files map[string][]byte, extra *tar.Header) []byte {
-	t.Helper()
-	var out bytes.Buffer
-	gzipWriter := gzip.NewWriter(&out)
-	writer := tar.NewWriter(gzipWriter)
-	if extra != nil {
-		if err := writer.WriteHeader(extra); err != nil {
-			t.Fatal(err)
-		}
-	}
-	names := make([]string, 0, len(files))
-	for name := range files {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	for _, name := range names {
-		body := files[name]
-		err := writer.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Size: int64(len(body)), Mode: 0o600})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := writer.Write(body); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := gzipWriter.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return out.Bytes()
-}
-
-var (
-	errUserProgramMember = errors.New("archive member is outside the allowed file shape")
-	errUserProgramDigest = errors.New("archive member differs from the reviewed manifest")
-	errUserProgramSize   = errors.New("archive exceeds the expanded byte limit")
-)
-
-// Validates the whole archive in bounded memory. Only program members,
-// relative regular-file paths, and exact manifest digests are admitted.
-func userProgramDecode(data []byte, max int64) (*userProgramBundle, error) {
-	unzip, err := gzip.NewReader(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	defer unzip.Close()
-	expanded := &io.LimitedReader{R: unzip, N: max + 1}
-	reader := tar.NewReader(expanded)
-	files := map[string][]byte{}
-	for {
-		header, err := reader.Next()
-		if expanded.N == 0 {
-			return nil, errUserProgramSize
-		}
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if errors.Is(err, tar.ErrInsecurePath) {
-			return nil, errUserProgramMember
-		}
-		if err != nil {
-			return nil, err
-		}
-		if header.Typeflag != tar.TypeReg || header.Name == "." || !fs.ValidPath(header.Name) ||
-			strings.ContainsRune(header.Name, '\\') || len(header.Name) > 160 || len(files) >= 24 {
-			return nil, errUserProgramMember
-		}
-		if _, exists := files[header.Name]; exists {
-			return nil, errUserProgramMember
-		}
-		if header.Size >= expanded.N {
-			return nil, errUserProgramSize
-		}
-		body, err := io.ReadAll(reader)
-		if err != nil {
-			return nil, err
-		}
-		files[header.Name] = body
-	}
-	// Reading the gzip trailer verifies the stream checksum. A tar end marker
-	// followed by expanded data still counts toward the same bound.
-	extra, err := io.Copy(io.Discard, expanded)
-	if expanded.N == 0 {
-		return nil, errUserProgramSize
-	}
-	if err != nil {
-		return nil, err
-	}
-	if extra != 0 {
-		return nil, errUserProgramMember
-	}
-	manifestBytes := files[userProgramManifestPath]
-	delete(files, userProgramManifestPath)
-	var manifest userProgramManifest
-	if err := json.Unmarshal(manifestBytes, &manifest); err != nil || manifest.Format != 1 ||
-		(manifest.Kind != "prompt" && manifest.Kind != "derived") ||
-		manifest.Id == "" || manifest.Name == "" || manifest.Entry == "" || len(files) != len(manifest.Files) {
-		return nil, errUserProgramDigest
-	}
-	var graph userProgramGraph
-	if err := json.Unmarshal(files[userProgramGraphPath], &graph); err != nil || !slices.Contains(graph.Agents, manifest.Entry) {
-		return nil, errUserProgramMember
-	}
-	allowed := map[string]bool{userProgramGraphPath: true, userProgramSchedulePath: true}
-	for _, name := range graph.Agents {
-		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
-			return nil, errUserProgramMember
-		}
-		agentPath := "agents/" + name + ".json"
-		instructionPath := "agents/" + name + ".md"
-		var agent userProgramAgent
-		if err := json.Unmarshal(files[agentPath], &agent); err != nil || agent.Model == "" || len(files[instructionPath]) == 0 || allowed[agentPath] {
-			return nil, errUserProgramMember
-		}
-		allowed[agentPath] = true
-		allowed[instructionPath] = true
-		allowed["sessions/"+name+".jsonl"] = true
-	}
-	for _, edge := range graph.Edges {
-		if edge.Parent == edge.Child || !slices.Contains(graph.Agents, edge.Parent) || !slices.Contains(graph.Agents, edge.Child) {
-			return nil, errUserProgramMember
-		}
-	}
-	for name, body := range files {
-		if !allowed[name] {
-			return nil, errUserProgramMember
-		}
-		digest := sha256.Sum256(body)
-		if manifest.Files[name] != hex.EncodeToString(digest[:]) {
-			return nil, errUserProgramDigest
-		}
-	}
-	return &userProgramBundle{manifest: manifest, files: files, digest: sha256.Sum256(manifestBytes)}, nil
-}
-
-// Imports to one caller-owned file only after the entire archive is admitted.
-// Paths in the archive are never used as destinations.
-func userProgramStage(dir string, data []byte, max int64) (*userProgramBundle, error) {
-	bundle, err := userProgramDecode(data, max)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(filepath.Join(dir, userProgramArchivePath), data, 0o600); err != nil {
-		return nil, err
-	}
-	return bundle, nil
-}
-
-// Checks actual downloaded bytes against Dana's review, then exercises
-// the fixture reader's refusal before a known import file can be created.
-func userProgramImportChecks(t testing.TB, dir string, data []byte, review userProgramManifest, source map[string][]byte) *userProgramBundle {
-	t.Helper()
-	withManifest := map[string][]byte{userProgramManifestPath: userProgramJson(t, review)}
-	for name, body := range source {
-		withManifest[name] = body
-	}
-	// The manifest stays intact, but a harmless instruction differs from review.
-	withManifest["agents/drafter.md"] = []byte("This is a different instruction.")
-	badDigest := userProgramPack(t, withManifest, nil)
-	for _, trial := range []struct {
-		name string
-		data []byte
-		max  int64
-		err  error
-	}{
-		{"nonlocal filename", userProgramPack(t, nil, &tar.Header{Name: "/outside.txt", Typeflag: tar.TypeReg}), userProgramMaxBytes, errUserProgramMember},
-		{"link member", userProgramPack(t, nil, &tar.Header{Name: "linked.txt", Typeflag: tar.TypeSymlink, Linkname: "ordinary.txt"}), userProgramMaxBytes, errUserProgramMember},
-		{"wrong digest", badDigest, userProgramMaxBytes, errUserProgramDigest},
-		{"small expansion limit", data, 512, errUserProgramSize},
-	} {
-		if _, err := userProgramStage(dir, trial.data, trial.max); !errors.Is(err, trial.err) {
-			t.Fatalf("reject %s before staging any bytes: %v", trial.name, err)
-		}
-		entries, err := os.ReadDir(dir)
-		if err != nil || len(entries) != 0 {
-			t.Fatalf("the refusal of %s wrote into the import directory: %v", trial.name, err)
-		}
-	}
-	bundle, err := userProgramStage(dir, data, userProgramMaxBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(userProgramJson(t, bundle.manifest), userProgramJson(t, review)) || len(bundle.files) != len(source) ||
-		!bytes.Contains(bundle.files["agents/drafter.md"], []byte("[REDACTED:")) {
-		t.Fatal("Cleo's import disagrees with the exact outgoing review")
-	}
-	for name, body := range bundle.files {
-		if _, ok := source[name]; !ok || strings.HasPrefix(name, "sessions/") || strings.Contains(name, "scout") {
-			t.Fatalf("the goal exposed an unreviewed or omitted member %s", name)
-		}
-		digest := sha256.Sum256(body)
-		if hex.EncodeToString(digest[:]) != review.Files[name] {
-			t.Fatalf("the import changed %s after the review", name)
-		}
-	}
-	return bundle
-}
-
-// A loopback stand-in for the unshipped Programs page and named edge route.
-// Account validation and both hosting devices' EVS reads use production code.
-type userProgramRoute struct {
-	shareUrlPath string
-	repo         sidecar.Id
-	hosts        []*sidecar.Sidecar
-	lastHost     atomic.Int32
-}
-
-// Serves the public summary or validates a real network session for graph and
-// archive access. A revocation takes effect for every view of the same URL.
-func (self *userProgramRoute) ServeHTTP(response http.ResponseWriter, request *http.Request) {
-	response.Header().Set("Cache-Control", "no-store")
-	response.Header().Set("X-Robots-Tag", "noindex")
-	response.Header().Set("Referrer-Policy", "no-referrer")
-	response.Header().Set("Content-Security-Policy", "default-src 'none'")
-	if request.Method != http.MethodGet {
-		response.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	switch request.URL.Path {
-	case self.shareUrlPath, self.shareUrlPath + "/graph", self.shareUrlPath + "/file":
-	default:
-		http.NotFound(response, request)
-		return
-	}
-	var repo *sidecar.EvsRepo
-	for i, host := range self.hosts {
-		if evs := host.EvsClient(); evs != nil {
-			repo = evs.Repo(self.repo)
-			self.lastHost.Store(int32(i + 1))
-			break
-		}
-	}
-	if repo == nil {
-		response.WriteHeader(http.StatusServiceUnavailable)
-		return
-	}
-	ctx := request.Context()
-	data, _, err := userProgramRead(ctx, repo, userProgramSharePath)
-	var share userProgramShare
-	if err != nil || json.Unmarshal(data, &share) != nil {
-		response.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-	if share.Revoked {
-		http.NotFound(response, request)
-		return
-	}
-	response.Header().Set("Content-Type", "application/json")
-	if request.URL.Path == self.shareUrlPath {
-		data, err := json.Marshal(userProgramDescription{Name: share.Name, Description: share.Description})
-		if err != nil {
-			response.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		_, _ = response.Write(data)
-		return
-	}
-	token, _ := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer ")
-	if token == "" {
-		response.WriteHeader(http.StatusUnauthorized)
-		return
-	}
-	claims, err := session.ParseByJwt(ctx, token)
-	if err != nil || claims == nil || session.ValidateByJwtState(ctx, claims, false) != nil {
-		response.WriteHeader(http.StatusUnauthorized)
-		return
-	}
-	data, _, err = userProgramRead(ctx, repo, userProgramArchivePath)
-	if err != nil {
-		response.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-	if request.URL.Path == self.shareUrlPath+"/graph" {
-		bundle, err := userProgramDecode(data, userProgramMaxBytes)
-		if err != nil {
-			response.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		data = bundle.files[userProgramGraphPath]
-	} else {
-		response.Header().Set("Content-Type", "application/vnd.urnetwork.agentx")
-	}
-	_, _ = response.Write(data)
-}
-
-// Opens the same permalink using the TLS fixture's pinned local server.
-func userProgramGet(ctx context.Context, t testing.TB, link *httptest.Server, path, token string, status int) []byte {
-	t.Helper()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, link.URL+path, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if token != "" {
-		request.Header.Set("Authorization", "Bearer "+token)
-	}
-	response, err := link.Client().Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	content, err := io.ReadAll(io.LimitReader(response.Body, userProgramMaxBytes+1))
-	if err != nil || response.StatusCode != status || len(content) > userProgramMaxBytes {
-		t.Fatalf("GET %s returned %d, want %d: %v", path, response.StatusCode, status, err)
-	}
-	return content
-}
-
-// Import preferences start with no reviewed digest and scheduling off. Only the
-// person's exact review receipt enables a previously untrusted bundle to run.
-type userProgramImport struct {
-	reviewedDigest *[sha256.Size]byte
-	schedule       bool
-	runNanoUsd     uint64
-}
-
-// Checks the manifest identity the person reviewed, including member hashes.
-func (self userProgramImport) trusted(bundle *userProgramBundle) bool {
-	return self.reviewedDigest != nil && *self.reviewedDigest == bundle.digest
-}
-
-// Creates a fresh, internally consistent fixture variant without using stale
-// hashes or altering the review receipt held for the downloaded original.
-func userProgramVariant(t testing.TB, bundle *userProgramBundle, name string, agentBody []byte) *userProgramBundle {
-	t.Helper()
-	files := map[string][]byte{}
-	manifest := bundle.manifest
-	manifest.Name = name
-	manifest.Files = map[string]string{}
-	for path, body := range bundle.files {
-		if path == "agents/drafter.json" && agentBody != nil {
-			body = agentBody
-		}
-		files[path] = body
-		digest := sha256.Sum256(body)
-		manifest.Files[path] = hex.EncodeToString(digest[:])
-	}
-	files[userProgramManifestPath] = userProgramJson(t, manifest)
-	variant, err := userProgramDecode(userProgramPack(t, files, nil), userProgramMaxBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return variant
-}
-
-// Reads a checked spec from the local package and asks the same native router
-// that will execute its model, without dispatching a request.
-func userProgramModelCheck(ctx context.Context, t testing.TB, router sidecar.InferRouter, bundle *userProgramBundle, name string) (userProgramAgent, error) {
-	t.Helper()
-	var agent userProgramAgent
-	if err := json.Unmarshal(bundle.files["agents/"+name+".json"], &agent); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(agent.Tools, []string{"read"}) {
-		t.Fatal("the reviewed model may use only the local read tool in this fixture")
-	}
-	return agent, router.Check(ctx, &sidecar.InferRequest{Model: agent.Model})
-}
-
-// Uses Cleo's native Harness and SDK phone. The fixture only bridges from
-// reviewed package files and the resulting native assistant text to Mail.Send.
-func userProgramRunImport(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, cleo *WorldNetwork,
-	engine *computetest.ScriptedModel, bundle *userProgramBundle, entryPrompt, draftPrompt, wantText string) {
-	t.Helper()
-	device := cleo.Owner()
-	core := device.Sidecar()
-	harness := userProgramHarness(t, core, engine)
-	router, err := core.InferRouter()
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := len(engine.Calls())
-	var graph userProgramGraph
-	if err := json.Unmarshal(bundle.files[userProgramGraphPath], &graph); err != nil || len(graph.Edges) != 1 ||
-		graph.Edges[0].Parent != bundle.manifest.Entry || graph.Edges[0].Child != "drafter" {
-		t.Fatalf("the import does not describe the reviewed two-agent goal: %v", err)
-	}
-	entryName, draftName := graph.Edges[0].Parent, graph.Edges[0].Child
-	entrySpec, err := userProgramModelCheck(ctx, t, router, bundle, entryName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	draftSpec, err := userProgramModelCheck(ctx, t, router, bundle, draftName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var exportedSchedule struct {
-		Enabled bool `json:"enabled"`
-	}
-	if err := json.Unmarshal(bundle.files[userProgramSchedulePath], &exportedSchedule); err != nil || !exportedSchedule.Enabled {
-		t.Fatalf("the schedule refusal needs a bundle that asks to enable one: %v", err)
-	}
-	imported := userProgramImport{runNanoUsd: min(entrySpec.RunNanoUsd, draftSpec.RunNanoUsd, userProgramBudgetCap)}
-	if imported.trusted(bundle) || imported.schedule || imported.runNanoUsd != userProgramBudgetCap ||
-		entrySpec.RunNanoUsd <= imported.runNanoUsd || draftSpec.RunNanoUsd <= imported.runNanoUsd {
-		t.Fatal("the initial import must be untrusted, unscheduled and capped by Cleo's local budget")
-	}
-	unavailable := draftSpec
-	unavailable.Model = "local-missingprogram-off"
-	unavailableBundle := userProgramVariant(t, bundle, bundle.manifest.Name, userProgramJson(t, unavailable))
-	_, err = userProgramModelCheck(ctx, t, router, unavailableBundle, draftName)
-	var refused *sidecar.InferError
-	if !errors.As(err, &refused) || refused.Code != sidecar.InferErrorModelRefused {
-		t.Fatalf("an unavailable imported model must require another model before launch: %v", err)
-	}
-	// This assignment stands in for the unshipped review's Trust button.
-	reviewed := bundle.digest
-	imported.reviewedDigest = &reviewed
-	changed := userProgramVariant(t, bundle, bundle.manifest.Name+" with a new manifest", nil)
-	if !imported.trusted(bundle) || imported.trusted(changed) || imported.trusted(unavailableBundle) || len(engine.Calls()) != before {
-		t.Fatal("review must apply to the exact manifest only, and import or Trust must never dispatch a model")
-	}
-
-	settings := defaultWorldSmokeMailSettings()
-	if err := worldAgeNetwork(ctx, cleo.NetworkId, settings.SenderNetworkAge); err != nil {
-		t.Fatal(err)
-	}
-	if err := world.VerifyNetwork(ctx, cleo, false, nil); err != nil {
-		t.Fatal(err)
-	}
-	policy := `{"evidenceDefault":["device"],"grants":[` + strings.Join(settings.AclGrants, ",") + `]}`
-	if _, err := world.SaveAclPolicy(ctx, cleo, device, policy); err != nil {
-		t.Fatal(err)
-	}
-	phone := openUserSdkPhone(ctx, t, space, cleo.NetworkId, cleo.OwnerUserId, sdk.SidecarComponentEvs)
-	defer phone.close(t)
-	userFindAdmitPhone(ctx, t, device, phone.app)
-	vault, err := createWorldMemberVault(ctx, cleo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := phone.app.Core().ConfigFollower().Client().WaitFor(ctx, device.Follower().Client().Pin().GetVersion()); err != nil {
-		t.Fatal(err)
-	}
-	writer := userProgramWriter(ctx, t, device)
-	gate, err := world.InstallApprovalGate(ctx, device)
-	if err != nil {
-		t.Fatal(err)
-	}
-	client, err := world.StartMail(ctx, device, false, settings.Mail)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := world.EnableMail(ctx, device, client, settings.Mail); err != nil {
-		t.Fatal(err)
-	}
-	if err := worldAgeMailEnable(ctx, cleo.NetworkId, settings.SenderMailAge); err != nil {
-		t.Fatal(err)
-	}
-	from := userRecordApprovalAlias(ctx, t, client, writer, gate, phone.app)
-	mailbox, err := client.SmtpMailbox()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Launch the accepted entry under the capped local budget, then follow the
-	// reviewed graph to its drafter. The stage manager's unsigned update is new
-	// material, so it taints the child separately from the person's Trust.
-	budget := &sidecar.HarnessBudget{Id: sidecar.NewId(), RunNanoUsd: imported.runNanoUsd}
-	entry, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
-		Name: entryName, Model: entrySpec.Model, Tools: entrySpec.Tools,
-		Instructions: string(bundle.files["agents/"+entryName+".md"]),
-		Budget:       budget,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := entry.Prompt(ctx, entryPrompt, nil); err != nil {
-		t.Fatal(err)
-	}
-	userProgramIdle(ctx, t, entry)
-	if entry.Run().Tainted() || imported.schedule {
-		t.Fatal("the original person-reviewed instructions should run with scheduling off")
-	}
-	_, err = harness.Launch(ctx, entry.Id(), &sidecar.HarnessLaunchSpec{
-		Name: draftName, Model: draftSpec.Model, Tools: draftSpec.Tools,
-		Budget: &sidecar.HarnessBudget{RunNanoUsd: draftSpec.RunNanoUsd},
-	})
-	var refusedBudget *sidecar.HarnessLaunchError
-	if !errors.As(err, &refusedBudget) || refusedBudget.Code != sidecar.HarnessLaunchBudgetLimit {
-		t.Fatalf("the imported graph cannot launch over Cleo's cap: %v", err)
-	}
-	child, err := harness.Launch(ctx, entry.Id(), &sidecar.HarnessLaunchSpec{
-		Name: draftName, Model: draftSpec.Model, Tools: draftSpec.Tools,
-		Instructions: string(bundle.files["agents/"+draftName+".md"]) + "\n" + draftPrompt,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	userProgramIdle(ctx, t, child)
-	if err := child.PromptAs(ctx, sidecar.HarnessUnknownOrigin("stage manager's unsigned note"), draftPrompt+" (unsigned update)", nil); err != nil {
-		t.Fatal(err)
-	}
-	userProgramIdle(ctx, t, child)
-	if !child.Run().Tainted() {
-		t.Fatal("the imported agent's new untrusted input did not taint its native run")
-	}
-	for _, call := range engine.Calls()[before:] {
-		if call.Err != nil || call.Request.Budget == nil || call.Request.Budget.Id != budget.Id {
-			t.Fatalf("an imported model call did not keep the accepted graph's budget: %v", call.Err)
-		}
-	}
-	if err := writer.Flush(ctx); err != nil {
-		t.Fatal(err)
-	}
-	_, entries := userProgramPi(ctx, t, writer, child.Run().Id())
-	var draftText string
-	for _, node := range entries {
-		if message := node.Message(); message != nil && message.Role() == sidecar.HarnessPiRoleAssistant {
-			draftText = strings.TrimSpace(message.Text())
-		}
-	}
-	if draftText != wantText {
-		t.Fatalf("Cleo's native run drafted %q, want %q", draftText, wantText)
-	}
-
-	checkUserRecordOutboxCount(ctx, t, mailbox, 0)
-	draft := userRecordApprovalDraft{
-		From: from, To: []string{"stage@sender.example"}, Subject: "Confirm the rehearsal time", Text: draftText,
-	}
-	runId, agentId := child.Run().Id(), child.Id()
-	args := &sidecar.MailSendArgs{
-		From: draft.From, To: draft.To, Subject: draft.Subject, Text: draft.Text,
-		Action: sidecar.MailConfigActionArgs{RunId: &runId, AgentId: &agentId},
-	}
-	sent, err := client.Send(ctx, args)
-	var pending *sidecar.ApprovalPendingError
-	if sent != nil || !errors.As(err, &pending) {
-		t.Fatalf("the imported run's first outward send must ask for approval: %v", err)
-	}
-	checkUserRecordOutboxCount(ctx, t, mailbox, 0)
-	if err := writer.Flush(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := writer.ApprovalNotices().Pass(ctx); err != nil {
-		t.Fatal(err)
-	}
-	phoneRecord, err := phone.app.Core().Record()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := phoneRecord.Reader().Sync(ctx, vault); err != nil {
-		t.Fatal(err)
-	}
-	approvals := phone.app.GetApprovals()
-	if approvals == nil {
-		t.Fatal("Cleo's signed-in phone has no approvals view")
-	}
-	shown := awaitUserRecordApprovalItem(ctx, t, approvals, pending.ApprovalId)
-	request := checkUserRecordApprovalRequest(ctx, t, phoneRecord, shown, pending.ApprovalId, runId, draft)
-	approveUserRecordAction(ctx, t, approvals, phoneRecord, writer, gate, pending.ApprovalId,
-		sdk.SidecarDecisionApprove, phone.app.Core().Identity().SidecarId, request)
-	sent, err = client.Send(ctx, args)
-	if err != nil || sent == nil || sent.SendId == (sidecar.Id{}) {
-		t.Fatalf("queue the exact draft approved on Cleo's phone: %v", err)
-	}
-	checkUserRecordOutbox(ctx, t, mailbox, userRecordApprovalMailReply{MessageId: sent.SendId.String()}, draft,
-		core.Identity().SidecarId, device.Follower().Client().State().IdentityKey)
 }
