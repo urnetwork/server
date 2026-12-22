@@ -55,6 +55,8 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 		"those that can do each thing a search asks for",
 		`\{provider_(hard_exclusions(:[0-9]+:[0-9]+)?|capability_(dualstack|tcp)|post_quantum_positive|modern)\}`)
 	earlier("model/search_provider_stats_model.go: how often each provider came up in an hour's searches", `search_provider_match(\.[0-9]+|_periods)`)
+	earlier("model/egress_index.go: the providers whose latest checks keep them out of every search, whole and by shard",
+		`\{provider_hard_exclusions(:[0-9]+:[0-9]+)?\}`)
 	earlier("model/network_client_resident_model.go: a client's resident", `ncr_`+caseRedisId)
 	earlier("model/subscription_model.go: a network's plan and balances",
 		`pro_versioned:`+caseRedisId+`|\{account_balance_`+caseRedisId+`\}(np|npbc)`)
@@ -62,8 +64,8 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 		"change dropped them", `subscription_details(_generation)?:`+caseRedisId)
 	earlier("model/peer_model.go and model/provider_intent_model.go: a network's connected peers",
 		`\{np_`+caseRedisId+`\}(connected|connected_provider|connected_proxy|disconnected|eid|meta|(mr|mv|p):.*|pi|pi_exempt|pi_expire|pi_present)`)
-	earlier("session: a network's sessions and their revocations",
-		`\{ns_`+caseRedisId+`\}[a-z_]+|\{nsi_[0-9]{2}\}z?|\{ca_`+caseRedisId+`\}[hz]|\{rv_`+caseRedisId+`_[0-9]+\}|jwt_network_id_[cu]_`+caseRedisId)
+	earlier("session: a network's sessions, each one's row, last use and revocation, and when the next of them is due",
+		`\{ns_`+caseRedisId+`\}([a-z_]+|(s|u|r|op):`+caseRedisId+`)|\{nsi_[0-9]{2}\}(z|r:`+caseRedisId+`)?|\{ca_`+caseRedisId+`\}[hz]|\{rv_`+caseRedisId+`_[0-9]+\}|jwt_network_id_[cu]_`+caseRedisId)
 	earlier("model/client_close_model.go: a client removed, or asked to close its contracts", `\{`+caseRedisId+`\}c_(removed|close)`)
 	earlier("model/provider_liveness_lease.go: when each provider was last heard, and the processes that write it",
 		`\{provider_live(:[0-9]{2}|_writers:2)\}`)

@@ -170,6 +170,8 @@ type bloggerWriter struct {
 	certificate  *tls.Certificate
 	spkiSha256   []byte
 	subscription *sidecar.EvsSubscription
+	// its listens' share of new streams (§9.5), 0 for the default
+	weight int
 	// where it stands (bloggerWriterStopped and on): chaos's stop holds the writer's writes until its start, and a
 	// failed start ends them
 	state *sidecar.MonitorValue[int]

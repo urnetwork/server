@@ -52,8 +52,9 @@ func TestE2eUserMail3TimedCategoryRotation(t *testing.T) {
 // Sam's second enrolled device signs the burner replies and opens their
 // durable outcomes. The same lifecycle exercises the timed receive overlap.
 func TestE2eUserMail3(t *testing.T) {
-	if variant := os.Getenv("SIDECAR_E2E_VARIANT"); variant != "" && variant != "hosted" {
-		t.Skipf("the MAIL-3 %s fixture is pending", variant)
+	if os.Getenv("SIDECAR_E2E_VARIANT") == "store" {
+		runUserMail3Store(t)
+		return
 	}
 	qualification := readUserMail3Qualification(t)
 	if qualification != nil {

@@ -130,7 +130,7 @@ func (self *userWeb1World) checkMembers(ctx context.Context, t testing.TB, app *
 // the laptop alone listens on it, and the certificate service holds no private key of any name.
 func (self *userWeb1World) checkCertificate(ctx context.Context, t testing.TB, site *userWeb1Site) *x509.Certificate {
 	t.Helper()
-	row, err := self.certificate(ctx, site.native)
+	row, err := self.certificate(ctx, site.native.Name, site.native.Binding.SidecarId)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +375,7 @@ func userWeb1OwnCertificate(t testing.TB, name string) tls.Certificate {
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name}, DNSNames: []string{name},
 		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
 	}
 	der, err := x509.CreateCertificate(cryptorand.Reader, template, template, key.Public(), key)
 	if err != nil {
