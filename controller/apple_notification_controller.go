@@ -316,6 +316,9 @@ func ProcessAppleNotification(
 				[]string{transaction.transactionId},
 				server.NowUtc(),
 			)
+			// a period that is over has nothing left to end, but the days given
+			// back for it can still wait
+			model.RevokeAppleOverlapInTx(tx, ctx, transaction.transactionId, server.NowUtc())
 			if eventErr := model.AddPaymentReconciliationEventInTx(tx, ctx, &model.PaymentReconciliationEvent{
 				RunId:     server.NewId(),
 				Store:     model.SubscriptionMarketApple,
@@ -597,6 +600,11 @@ func appleCreditSubscriptionTransactionInTx(
 		PaidEndTime:        &paidEndTime,
 	}
 	server.Raise(model.AddSubscriptionRenewalInTx(tx, ctx, renewal))
+	if 0 < transaction.priceMilliunits && 0 < renewal.NetRevenue {
+		// the days of the period that were paid for already in another way are
+		// added after them (model/store_overlap_model.go)
+		model.GiveBackStoreOverlapInTx(tx, ctx, transaction.networkId, model.SubscriptionMarketApple, transaction.purchaseTime, paidEndTime, server.NowUtc())
+	}
 	// the regional price tier (from the storefront) and the welcome offer (an
 	// offer-code purchase)
 	appleRecordOnboardingInTx(tx, ctx, transaction)
