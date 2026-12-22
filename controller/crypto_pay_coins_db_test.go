@@ -12,7 +12,7 @@ package controller
 // Zcash and Monero have theirs in crypto_pay_db_test.go
 // (TestCryptoUsdcThroughHelius, TestCryptoScannerEndToEnd).
 //
-// Needs the test database (server.DefaultTestEnv) and pro.yml.
+// Needs the test database (server.DefaultTestEnv).
 
 import (
 	"context"
@@ -81,7 +81,7 @@ func cryptoCoinFlowConfig(asset string) *CryptoPayConfig {
 }
 
 func runCryptoCoinFlow(t *testing.T, flow *cryptoCoinFlow) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -487,7 +487,7 @@ func cryptoDbCreateCoinbaseIntent(t testing.TB, ctx context.Context, asset strin
 // other record: a hold is its receipts' state and reason, and the senders
 // it read are never stored.
 func TestCryptoRetentionUnlinkCoversTheCoinbaseCoins(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		config := cryptoTestConfig()

@@ -25,9 +25,9 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// Skips a test that needs pro.yml where it is absent.
-func MoneyIdempotencyTestSkipWithoutProYml(t testing.TB) {
-	skipWithoutProYml(t)
+// Gives the test a product spec of its own until it ends (installSyntheticPro).
+func MoneyIdempotencyTestInstallSyntheticPro(t testing.TB) {
+	installSyntheticPro(t)
 }
 
 // Resets the per-address, per-network, gift and claim limiters, so a test's
@@ -180,7 +180,6 @@ func MoneyIdempotencyTestUseStripe(t testing.TB, url string) {
 	previousPublishableKey := stripePublishableKey
 	previousCheckoutUrls := stripeCheckoutUrls
 	previousSkus := stripeSkus
-	previousKey := stripe.Key
 	previousBackend := stripe.GetBackend(stripe.APIBackend)
 
 	stripeApiBaseUrl = url
@@ -199,7 +198,6 @@ func MoneyIdempotencyTestUseStripe(t testing.TB, url string) {
 		skus[fmt.Sprintf("prod_synthetic_%s", sku.Sku)] = &Sku{BalanceByteCountHumanReadable: fmt.Sprintf("%db", int64(sku.Data))}
 	}
 	stripeSkus = func() map[string]*Sku { return skus }
-	stripe.Key = "sk_test_money_idempotency"
 	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
 		URL:               stripe.String(url),
 		MaxNetworkRetries: stripe.Int64(0),
@@ -221,7 +219,6 @@ func MoneyIdempotencyTestUseStripe(t testing.TB, url string) {
 		stripePublishableKey = previousPublishableKey
 		stripeCheckoutUrls = previousCheckoutUrls
 		stripeSkus = previousSkus
-		stripe.Key = previousKey
 		stripe.SetBackend(stripe.APIBackend, previousBackend)
 		for _, priceKey := range priceKeys {
 			stripeTierPriceCache.Delete(priceKey)

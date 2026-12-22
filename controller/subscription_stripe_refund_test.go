@@ -558,6 +558,7 @@ func TestStripeLegacyInvoiceEmailMatchIsNotCredited(t *testing.T) {
 // stay, the refund is still on the ledger and in the operator stream, and only
 // the refund that completes the charge ends the window.
 func TestStripePartialRefundKeepsTheWindow(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		newStripeRefundTestEnv(t)

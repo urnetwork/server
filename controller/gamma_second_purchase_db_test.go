@@ -80,7 +80,7 @@ type gammaSecondTestFixture struct {
 
 // Runs test for a plan and for a gift, each with a network and a chain of its own.
 func runGammaSecondTest(t *testing.T, test func(t testing.TB, f *gammaSecondTestFixture)) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	for _, kind := range gammaSecondTestKinds {
 		t.Run(kind.name, func(t *testing.T) {
 			env := server.DefaultTestEnv()

@@ -39,7 +39,6 @@ import (
 	"time"
 
 	"github.com/stripe/stripe-go/v85"
-	"github.com/stripe/stripe-go/v85/subscription"
 
 	"github.com/urnetwork/glog"
 
@@ -125,7 +124,6 @@ func decideStripeTrialTier(metadata map[string]string, card *stripe.PaymentMetho
 // to the decided tier's price (no proration: nothing has been charged) and
 // the metadata, or nil when there is nothing to write. A tier whose price
 // cannot be found moves nothing and is logged; the lock is still written.
-// stripe.Key must be set.
 func stripeTrialTierUpdate(sub *stripe.Subscription, decision *stripeTrialTierDecision) *stripe.SubscriptionParams {
 	metadata := map[string]string{}
 	var items []*stripe.SubscriptionItemsParams
@@ -250,7 +248,7 @@ func stripeNoticeTrialPriceChanged(ctx context.Context, networkId server.Id, upd
 // nothing (no later event moves a Checkout trial: its customer is Checkout's,
 // which the payment sheet's finalization never reads). Never fails the
 // credit: a move that cannot be written is logged, and the trial keeps the
-// tier its checkout priced. stripe.Key must be set.
+// tier its checkout priced.
 func stripeLockCheckoutTrialTier(sub *stripe.Subscription, card *stripe.PaymentMethod) {
 	decision := decideStripeTrialTier(sub.Metadata, card, true)
 	if !decision.Move {
@@ -260,7 +258,7 @@ func stripeLockCheckoutTrialTier(sub *stripe.Subscription, card *stripe.PaymentM
 	if params == nil || params.Items == nil {
 		return
 	}
-	if _, err := subscription.Update(sub.ID, params); err != nil {
+	if _, err := stripeClient().Subscriptions.Update(sub.ID, params); err != nil {
 		glog.Warningf("[stripe]trial tier: could not price the checkout trial %s at tier %s: %s\n", sub.ID, decision.Tier.Name, err)
 		return
 	}

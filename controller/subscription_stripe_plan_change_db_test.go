@@ -124,9 +124,15 @@ func installPlanChangeStripe(t testing.TB) *planChangeStripe {
 		delete(fake.pending, r.PathValue("id"))
 		answer(w, http.StatusOK, map[string]any{"id": r.PathValue("id"), "object": "invoice", "status": "void"})
 	})
-	testServer := httptest.NewServer(mux)
+	testServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// stripe-go's calls carry the first, the server's own requests the second
+		if got := r.Header.Get("Authorization"); got != "Bearer sk_test_plan_change" && got != "Bearer "+stripeApiTokenFunc() {
+			t.Errorf("%s %s carried the key %q", r.Method, r.URL.Path, got)
+		}
+		mux.ServeHTTP(w, r)
+	}))
 
-	previousToken, previousKey, previousBackend := stripeApiToken, stripe.Key, stripe.GetBackend(stripe.APIBackend)
+	previousToken, previousBackend := stripeApiToken, stripe.GetBackend(stripe.APIBackend)
 	stripeApiBaseUrl = testServer.URL
 	stripeApiToken = func() string { return "sk_test_plan_change" }
 	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
@@ -141,7 +147,7 @@ func installPlanChangeStripe(t testing.TB) *planChangeStripe {
 		stripeTierPriceCache.Store(key, id)
 	}
 	t.Cleanup(func() {
-		stripeApiToken, stripe.Key = previousToken, previousKey
+		stripeApiToken = previousToken
 		stripe.SetBackend(stripe.APIBackend, previousBackend)
 		for key := range priceIds {
 			stripeTierPriceCache.Delete(key)

@@ -5,7 +5,7 @@ package controller
 // (gamma_sim_chain_test.go). A direct payment, a hotkey's spend at our service
 // from its own deposit, is recorded once and credited only to the network
 // that proves it holds the hotkey, from the chain's own total, once. Needs the
-// test database and pro.yml.
+// test database.
 
 import (
 	"sync"
@@ -53,7 +53,7 @@ func gammaClaimTestClaim(t testing.TB, clientSession *session.ClientSession, arg
 // network that signs the challenge with that hotkey claims it, and the biller
 // credits the data it buys, once: a second claim finds nothing to claim.
 func TestGammaDirectPaymentIsRecordedAndClaimedOnce(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -131,7 +131,7 @@ func TestGammaDirectPaymentIsRecordedAndClaimedOnce(t *testing.T) {
 // plan that renews: the claimed month starts after its paid days, and its renewal
 // is turned off. Before, the claim was refused.
 func TestGammaClaimIsRetroactiveAndCanBuyAPlan(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -183,7 +183,7 @@ func TestGammaClaimIsRetroactiveAndCanBuyAPlan(t *testing.T) {
 // Two networks that both hold the hotkey claim at once: one gets it, and the
 // other finds nothing to claim.
 func TestGammaConcurrentClaimsTakeTheGammaOnce(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -234,7 +234,7 @@ func TestGammaConcurrentClaimsTakeTheGammaOnce(t *testing.T) {
 // account or an expired one, one of our own deposit hotkeys, Gamma not
 // selling, or a chain read that fails, each claims nothing.
 func TestGammaClaimFailsClosed(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -298,7 +298,7 @@ func TestGammaClaimFailsClosed(t *testing.T) {
 // its status says how long the cap takes to refill, nothing is sent, and the
 // charge goes once the cap allows it.
 func TestGammaChargeWaitsForTheDailyCapToRefill(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx

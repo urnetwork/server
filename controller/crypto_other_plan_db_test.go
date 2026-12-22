@@ -339,7 +339,7 @@ func otherPlanTestFullBalance(clientSession *session.ClientSession) *Subscriptio
 // needs it, and the balance says so. Before, the other plan went on and charged
 // for days the coin year paid for.
 func TestCoinCreditTurnsOffTheOtherRenewal(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	play := newPlayCancelFake(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -440,7 +440,7 @@ func TestCoinCreditTurnsOffTheOtherRenewal(t *testing.T) {
 // to, the check runs again, and the notice goes away once the App Store says that
 // the plan no longer renews.
 func TestCoinCreditAsksToCancelAnAppStorePlan(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
@@ -497,7 +497,7 @@ func TestCoinCreditAsksToCancelAnAppStorePlan(t *testing.T) {
 // Both came after the payment, so both stay on. Before, the next check turned off
 // whatever renewed by then.
 func TestLaterCheckLeavesPlansOfTheCustomersOwnAlone(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
@@ -536,7 +536,7 @@ func TestLaterCheckLeavesPlansOfTheCustomersOwnAlone(t *testing.T) {
 // An invoice nobody pays turns nothing off and says nothing, open or expired, and
 // neither does a paid data pack.
 func TestUnpaidCoinInvoiceAndDataPackLeaveTheOtherPlanAlone(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -569,7 +569,7 @@ func TestUnpaidCoinInvoiceAndDataPackLeaveTheOtherPlanAlone(t *testing.T) {
 // to cancel after ten minutes, an operator hears after an hour, once, and a later
 // attempt that works turns the renewal off and says so.
 func TestCoinCreditStandsWhenTheOtherRenewalCannotBeTurnedOff(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
@@ -652,7 +652,7 @@ func TestCoinCreditStandsWhenTheOtherRenewalCannotBeTurnedOff(t *testing.T) {
 // A plan that charges nothing again, one of another network and one that is not
 // Pro are left alone, and the balance says nothing.
 func TestCoinCreditLeavesPlansThatDoNotRenewAlone(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
@@ -706,7 +706,7 @@ func TestCoinCreditLeavesPlansThatDoNotRenewAlone(t *testing.T) {
 
 // The older USDC rail's credit schedules the check too.
 func TestUsdcCreditTurnsOffTheOtherRenewal(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()

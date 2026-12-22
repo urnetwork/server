@@ -648,6 +648,7 @@ func TestWinbackRedemptionFailureNeverFailsTheCredit(t *testing.T) {
 // (PRO-GRANT-CYCLE.md): the second period's credit is its renewal, and the
 // network holds one cycle grant, not a balance per period.
 func TestPlayWebhookResubscribeBindsThroughExpiredAccountId(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		env := newPlayWebhookTestEnv(t, map[string]*Sku{

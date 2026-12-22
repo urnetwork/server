@@ -94,7 +94,7 @@ func x402MinTestPost(ctx context.Context, target string, body string, clientAddr
 // is made and the payment does not settle. Before, every paid sku skipped the
 // limit, and $0.75 made a network past it.
 func TestX402PurchaseWithoutAnAccountUnderTheMinimumIsUnderThePerSourceLimit(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()
 		t := tb
@@ -131,7 +131,7 @@ func TestX402PurchaseWithoutAnAccountUnderTheMinimumIsUnderThePerSourceLimit(t *
 // room under its sign-up limit, makes its network, as a free sign-up from it
 // would.
 func TestX402PurchaseWithoutAnAccountUnderTheMinimumIsAdmittedUnderThePerSourceLimit(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()
 		t := tb
@@ -159,7 +159,7 @@ func TestX402PurchaseWithoutAnAccountUnderTheMinimumIsAdmittedUnderThePerSourceL
 // at $3, skips the per-source limit (Q-AG-3): from a source past it, the
 // network is made and the pack granted.
 func TestX402PurchaseWithoutAnAccountAtTheMinimumSkipsThePerSourceLimit(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()
 		t := tb
@@ -190,7 +190,7 @@ func TestX402PurchaseWithoutAnAccountAtTheMinimumSkipsThePerSourceLimit(t *testi
 // the payment, verified only, does not settle. Before, every paid sku skipped
 // the limit, and $0.75 made a network past it.
 func TestAgentPaidSignupUnderTheMinimumIsUnderThePerSourceLimit(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()
 		t := tb
@@ -226,7 +226,7 @@ func TestAgentPaidSignupUnderTheMinimumIsUnderThePerSourceLimit(t *testing.T) {
 // the per-source limit (Q-AG-3): from a source past it, the network is made
 // and the pack granted.
 func TestAgentPaidSignupAtTheMinimumSkipsThePerSourceLimit(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()
 		t := tb
@@ -260,7 +260,7 @@ func TestAgentPaidSignupAtTheMinimumSkipsThePerSourceLimit(t *testing.T) {
 // sign-up limit holds it: from a source past its sign-up limit, at both
 // purchase routes, the pack is granted to the network.
 func TestX402PurchaseSignedInUnderTheMinimumIsUnderNoSignupLimit(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()
 		t := tb

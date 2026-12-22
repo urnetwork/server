@@ -4,7 +4,7 @@ package controller
 // (cryptoReconcileVerify) of a credited payment that left the chain, through
 // the composed path, with the in-memory Bitcoin reader and the helpers of
 // crypto_pay_reconcile_btc_db_test.go. Needs the test database
-// (server.DefaultTestEnv) and pro.yml. Every address and transaction is
+// (server.DefaultTestEnv). Every address and transaction is
 // synthetic.
 
 import (
@@ -29,7 +29,7 @@ import (
 // still on the chain is read again and stamped final, its reader's read of the
 // pool on the run's session (the guard refuses a second connection).
 func TestCryptoReconcileReportsAKeptBitcoinCreditThatLeftTheChainOnce(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()

@@ -32,8 +32,6 @@ import (
 	"time"
 
 	"github.com/stripe/stripe-go/v85"
-	"github.com/stripe/stripe-go/v85/invoice"
-	"github.com/stripe/stripe-go/v85/subscription"
 
 	"github.com/urnetwork/glog"
 
@@ -258,7 +256,7 @@ func StripePlanChange(args *StripePlanChangeArgs, clientSession *session.ClientS
 		return refused(stripePlanChangeUnknown())
 	}
 	if paid.Status != stripe.InvoiceStatusVoid {
-		if _, err := invoice.VoidInvoice(paid.ID, &stripe.InvoiceVoidInvoiceParams{Params: stripe.Params{Context: ctx}}); err != nil {
+		if _, err := stripeClient().Invoices.VoidInvoice(paid.ID, &stripe.InvoiceVoidInvoiceParams{Params: stripe.Params{Context: ctx}}); err != nil {
 			// its page can still take a payment
 			glog.Errorf("[stripe]plan change: the declined invoice %s of subscription %s could not be voided: %s\n", paid.ID, change.sub.Id, err)
 			return refused(stripePlanChangeUnknown())
@@ -280,7 +278,6 @@ func stripePlanChangeForSession(plan string, clientSession *session.ClientSessio
 	}
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
-	stripe.Key = stripeApiToken()
 
 	noCardPlan := &StripePlanChangeError{Code: PurchaseErrorCodePlanChangeUnavailable, Message: stripePlanChangeNoCardPlanMessage, Reason: stripePlanChangeReasonNoCardPlan}
 	customerId, invoiceId := stripeSubscriptionHandles(clientSession)
@@ -369,7 +366,7 @@ func (self *stripePlanChange) quote(ctx context.Context, prorationTime time.Time
 	} else {
 		details.ProrationDate = stripe.Int64(prorationTime.Unix())
 	}
-	preview, err := invoice.CreatePreview(&stripe.InvoiceCreatePreviewParams{
+	preview, err := stripeClient().Invoices.CreatePreview(&stripe.InvoiceCreatePreviewParams{
 		Params:              stripe.Params{Context: ctx},
 		Subscription:        stripe.String(self.sub.Id),
 		SubscriptionDetails: details,
@@ -440,7 +437,7 @@ func (self *stripePlanChange) charge(ctx context.Context, prorationTime time.Tim
 	var updated *stripe.Subscription
 	for waitEnd := time.Now().Add(stripePlanChangeInFlightTimeout); ; {
 		var err error
-		updated, err = subscription.Update(self.sub.Id, params)
+		updated, err = stripeClient().Subscriptions.Update(self.sub.Id, params)
 		if err == nil {
 			break
 		}
@@ -460,7 +457,7 @@ func (self *stripePlanChange) charge(ctx context.Context, prorationTime time.Tim
 	// the answer to a repeated request is the first one's: read the invoice
 	read := &stripe.InvoiceParams{Params: stripe.Params{Context: ctx}}
 	read.AddExpand("payments.data.payment.payment_intent")
-	paid, err := invoice.Get(updated.LatestInvoice.ID, read)
+	paid, err := stripeClient().Invoices.Get(updated.LatestInvoice.ID, read)
 	if err != nil {
 		// not a refusal of the change: unwrap to nothing the caller reads as one
 		return nil, fmt.Errorf("read the invoice of the change: %v", err)

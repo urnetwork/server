@@ -109,7 +109,7 @@ func (self *purchaseGuestDbNetwork) payYear(t testing.TB, ctx context.Context, n
 // A guest buys a year. The balance then asks for a sign-in until one is confirmed,
 // and adding it leaves the network, its Pro and the plan as they were.
 func TestGuestPaysFirstAndAddsASignInAfter(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -143,7 +143,7 @@ func TestGuestPaysFirstAndAddsASignInAfter(t *testing.T) {
 // A sign-in that opens another account is refused with its code, and both accounts
 // keep what they have: the guest its paid year, the other one its sign-in.
 func TestPaidGuestKeepsItsPlanWhenTheSignInIsAnotherAccounts(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -214,7 +214,7 @@ func TestGuestBuysWithACard(t *testing.T) {
 // pack with crypto for the guest's own network. A visitor's network of the speed
 // test site is removed within the day, so it is no destination.
 func TestGuestNetworkBuysData(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -280,7 +280,7 @@ func TestGuestNetworkBuysData(t *testing.T) {
 
 // A Gamma data pack is sold to a guest network.
 func TestGuestNetworkBuysAGammaDataPack(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		f.run()

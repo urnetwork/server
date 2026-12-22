@@ -18,12 +18,6 @@ import (
 	"github.com/urnetwork/server/session"
 
 	"github.com/stripe/stripe-go/v85"
-	"github.com/stripe/stripe-go/v85/coupon"
-	"github.com/stripe/stripe-go/v85/customer"
-	"github.com/stripe/stripe-go/v85/ephemeralkey"
-	"github.com/stripe/stripe-go/v85/paymentmethod"
-	"github.com/stripe/stripe-go/v85/price"
-	"github.com/stripe/stripe-go/v85/subscription"
 )
 
 // Stripe for the onboarding program: the inline payment sheet (the non-Play
@@ -109,7 +103,7 @@ func stripePriceLookupKey(tier string, plan string) string {
 
 // StripePriceIdForTier is the Stripe price id that charges a tier's plan price.
 // Configured ids win; otherwise the price is found by lookup key or created under
-// the standard price's product with the tier's USD amount. stripe.Key must be set.
+// the standard price's product with the tier's USD amount.
 func StripePriceIdForTier(tier *model.ProPriceTier, plan string) (string, error) {
 	if plan != model.PlanYearly && plan != model.PlanMonthly {
 		return "", fmt.Errorf("unknown plan %q", plan)
@@ -131,9 +125,10 @@ func StripePriceIdForTier(tier *model.ProPriceTier, plan string) (string, error)
 		return "", fmt.Errorf("no standard %s price configured", plan)
 	}
 
+	stripeApi := stripeClient()
 	lookupKey := stripePriceLookupKey(tier.Name, plan)
 	listParams := &stripe.PriceListParams{LookupKeys: []*string{stripe.String(lookupKey)}}
-	iter := price.List(listParams)
+	iter := stripeApi.Prices.List(listParams)
 	for iter.Next() {
 		p := iter.Price()
 		if p.Active {
@@ -145,7 +140,7 @@ func StripePriceIdForTier(tier *model.ProPriceTier, plan string) (string, error)
 		return "", err
 	}
 
-	standard, err := price.Get(standardId, nil)
+	standard, err := stripeApi.Prices.Get(standardId, nil)
 	if err != nil {
 		return "", err
 	}
@@ -156,7 +151,7 @@ func StripePriceIdForTier(tier *model.ProPriceTier, plan string) (string, error)
 	if plan == model.PlanMonthly {
 		interval = stripe.PriceRecurringIntervalMonth
 	}
-	created, err := price.New(&stripe.PriceParams{
+	created, err := stripeApi.Prices.New(&stripe.PriceParams{
 		Product:    stripe.String(standard.Product.ID),
 		Currency:   stripe.String(string(stripe.CurrencyUSD)),
 		UnitAmount: stripe.Int64(int64(math.Round(amountUsd * 100))),
@@ -186,7 +181,7 @@ var stripeCouponCache sync.Map
 // yearly invoice at day 14 and nothing a year later, whether or not the $0 trial
 // invoice counts as an application. SEAM: a Stripe TEST-MODE run confirming that
 // the $0 trial invoice does not consume a `once` coupon would allow `once`; no
-// test key is configured, so `repeating` it is. stripe.Key must be set.
+// test key is configured, so `repeating` it is.
 func StripeOnboardingCouponId() (string, error) {
 	cfg := model.Onboarding()
 	id := strings.TrimSpace(cfg.Offer.StripeCouponId)
@@ -196,7 +191,8 @@ func StripeOnboardingCouponId() (string, error) {
 	if cached, ok := stripeCouponCache.Load(id); ok {
 		return cached.(string), nil
 	}
-	existing, err := coupon.Get(id, nil)
+	stripeApi := stripeClient()
+	existing, err := stripeApi.Coupons.Get(id, nil)
 	if err == nil && existing != nil && existing.Valid {
 		if math.Abs(existing.PercentOff-float64(cfg.Offer.PercentOff)) > 0.001 {
 			return "", fmt.Errorf("coupon %s is %g%% off, config says %d%%", id, existing.PercentOff, cfg.Offer.PercentOff)
@@ -208,7 +204,7 @@ func StripeOnboardingCouponId() (string, error) {
 	if err != nil && !(errors.As(err, &stripeErr) && stripeErr.HTTPStatusCode == 404) {
 		return "", err
 	}
-	created, err := coupon.New(&stripe.CouponParams{
+	created, err := stripeApi.Coupons.New(&stripe.CouponParams{
 		ID:               stripe.String(id),
 		Name:             stripe.String(fmt.Sprintf("Welcome offer: %d%% off", cfg.Offer.PercentOff)),
 		PercentOff:       stripe.Float64(float64(cfg.Offer.PercentOff)),
@@ -284,7 +280,6 @@ func stripePricesResult(tier *model.ProPriceTier, yearlyPriceId string, monthlyP
 // yearly plan's free trial.
 func StripePrices(storefrontCountry string, clientSession *session.ClientSession) (*StripePricesResult, error) {
 	tier := ResolvePurchasePriceTier(clientSession, storefrontCountry)
-	stripe.Key = stripeApiToken()
 	yearly, err := StripePriceIdForTier(tier.Tier, model.PlanYearly)
 	if err != nil {
 		glog.Errorf("[stripe]no yearly price for tier %s: %s\n", tier.Tier.Name, err)
@@ -382,7 +377,7 @@ func StripePaymentSheet(
 	}
 	tier := ResolvePurchasePriceTier(clientSession, args.StorefrontCountry)
 
-	stripe.Key = stripeApiToken()
+	stripeApi := stripeClient()
 
 	priceId, err := StripePriceIdForTier(tier.Tier, plan)
 	if err != nil {
@@ -473,7 +468,7 @@ func StripePaymentSheet(
 		params.SetIdempotencyKey(subscriptionIdempotencyKey)
 	}
 
-	sub, err := subscription.New(params)
+	sub, err := stripeApi.Subscriptions.New(params)
 	if err != nil {
 		glog.Errorf("[stripe]payment sheet: could not create subscription for network %s: %s\n", networkId, err)
 		return stripePaymentSheetError(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage), nil
@@ -490,7 +485,7 @@ func StripePaymentSheet(
 		StripeVersion: stripe.String(stripeVersion),
 	}
 	stripeSetIdempotencyKey(clientSession.Ctx, ekParams, "ephemeral-key")
-	ek, err := ephemeralkey.New(ekParams)
+	ek, err := stripeApi.EphemeralKeys.New(ekParams)
 	if err != nil {
 		glog.Errorf("[stripe]payment sheet: ephemeral key: %s\n", err)
 		return stripePaymentSheetError(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage), nil
@@ -550,7 +545,7 @@ func StripePaymentSheet(
 }
 
 // stripeCustomerIdForSession returns the network's Stripe customer, creating it
-// (metadata network_id) on first use. stripe.Key must be set.
+// (metadata network_id) on first use.
 func stripeCustomerIdForSession(clientSession *session.ClientSession) (string, error) {
 	if existing, _ := model.GetStripeCustomer(clientSession); existing != nil && *existing != "" {
 		return *existing, nil
@@ -561,7 +556,7 @@ func stripeCustomerIdForSession(clientSession *session.ClientSession) (string, e
 	// a keyed request's run again gets the same customer
 	// (provider_idempotency.go)
 	stripeSetIdempotencyKey(clientSession.Ctx, params, "customer")
-	created, err := customer.New(params)
+	created, err := stripeClient().Customers.New(params)
 	if err != nil {
 		return "", err
 	}
@@ -610,7 +605,7 @@ func stripeSubscriptionBlocksNewPurchase(sub *stripe.Subscription) bool {
 // subscription behind its last Stripe window, or a live one of its Stripe
 // customer, which covers a payment made before its webhook landed. While Stripe
 // can't say, an open window, running or waiting, refuses; with none, a Stripe
-// error does not block the purchase. stripe.Key must be set.
+// error does not block the purchase.
 //
 // Any other plan is no refusal (the owner, 2026-12-22): the card is charged, the
 // days it pays for start after the ones already paid for, and the other plan's
@@ -636,7 +631,7 @@ func stripeNewSubscriptionRefusal(clientSession *session.ClientSession, customer
 }
 
 // Whether a subscription of the customer ("" for none) is live. A Stripe error
-// counts as none. stripe.Key must be set.
+// counts as none.
 func stripeCustomerSubscriptionBills(customerId string) bool {
 	if customerId == "" {
 		return false
@@ -646,7 +641,7 @@ func stripeCustomerSubscriptionBills(customerId string) bool {
 		Status:   stripe.String("all"),
 	}
 	params.AddExpand("data.latest_invoice")
-	iter := subscription.List(params)
+	iter := stripeClient().Subscriptions.List(params)
 	for iter.Next() {
 		if stripeSubscriptionBlocksNewPurchase(iter.Subscription()) {
 			return true
@@ -679,7 +674,8 @@ func stripeLastWindowSubscriptionBills(ctx context.Context, networkId server.Id)
 // Cancels the customer's subscriptions still waiting for a payment sheet to
 // finish, but the one made with keepIdempotencyKey ("" for none). Best effort.
 func stripeCancelPendingPaymentSheetSubscriptions(customerId string, networkId server.Id, keepIdempotencyKey string) {
-	iter := subscription.List(&stripe.SubscriptionListParams{
+	stripeApi := stripeClient()
+	iter := stripeApi.Subscriptions.List(&stripe.SubscriptionListParams{
 		Customer: stripe.String(customerId),
 		Status:   stripe.String("all"),
 	})
@@ -696,7 +692,7 @@ func stripeCancelPendingPaymentSheetSubscriptions(customerId string, networkId s
 		case stripe.SubscriptionStatusCanceled, stripe.SubscriptionStatusIncompleteExpired:
 			continue
 		}
-		if _, err := subscription.Cancel(sub.ID, nil); err != nil {
+		if _, err := stripeApi.Subscriptions.Cancel(sub.ID, nil); err != nil {
 			glog.Infof("[stripe]could not cancel pending subscription %s for network %s: %s\n", sub.ID, networkId, err)
 		} else {
 			glog.Infof("[stripe]canceled abandoned payment sheet subscription %s for network %s\n", sub.ID, networkId)
@@ -830,7 +826,7 @@ func stripeCreditInvoiceWithOnboarding(
 	}
 	if sub != nil && invoice.Total == 0 && sub.Metadata[stripeMetadataNetworkId] != "" {
 		// the credit is in: a refusal another pass stamped since ends it
-		read, err := subscription.Get(sub.ID, nil)
+		read, err := stripeClient().Subscriptions.Get(sub.ID, nil)
 		if err != nil {
 			// the credit stands until a later pass (a redelivery, the report)
 			// reads the stamp
@@ -974,7 +970,8 @@ func stripeSubscriptionForInvoice(ctx context.Context, invoiceId string) (*strip
 	if invoiceId == "" {
 		return nil, nil
 	}
-	stripe.Key = stripeApiToken()
+	// the key the read starts with is the key its last call sends
+	stripeApi := stripeClient()
 	fullInvoice, err := server.HttpGetRequireStatusOk[*stripeInvoiceSubscriptionRef](
 		ctx,
 		fmt.Sprintf("%s/v1/invoices/%s", stripeApiBaseUrl, invoiceId),
@@ -999,7 +996,7 @@ func stripeSubscriptionForInvoice(ctx context.Context, invoiceId string) (*strip
 	}
 	params := &stripe.SubscriptionParams{}
 	params.AddExpand("default_payment_method")
-	sub, err := subscription.Get(subscriptionId, params)
+	sub, err := stripeApi.Subscriptions.Get(subscriptionId, params)
 	if err != nil {
 		if stripeErrorStatus(err) == http.StatusNotFound {
 			return nil, nil
@@ -1124,7 +1121,6 @@ func stripeHandleSetupIntentSucceeded(object json.RawMessage, clientSession *ses
 	if customerId == "" {
 		return &StripeWebhookResult{}, nil
 	}
-	stripe.Key = stripeApiToken()
 	country := ""
 	if paymentMethodId != "" {
 		country = stripePaymentMethodCountry(paymentMethodId)
@@ -1160,7 +1156,6 @@ func stripeHandlePaymentMethodAttached(object json.RawMessage, clientSession *se
 		// says nothing about where the customer is billed
 		country = ""
 	}
-	stripe.Key = stripeApiToken()
 	if finalized := stripeFinalizeTierForCustomer(clientSession, customerId, country); finalized.Err != nil {
 		// a trial's card could not be judged: Stripe delivers the event again
 		return nil, finalized.Err
@@ -1178,7 +1173,6 @@ func stripeHandleCustomerUpdated(object json.RawMessage, clientSession *session.
 	if c.Id == "" {
 		return &StripeWebhookResult{}, nil
 	}
-	stripe.Key = stripeApiToken()
 	country := ""
 	if c.InvoiceSettings != nil {
 		if paymentMethodId := stripeIdFromRaw(c.InvoiceSettings.DefaultPaymentMethod); paymentMethodId != "" {
@@ -1204,7 +1198,7 @@ func stripeHandleCustomerUpdated(object json.RawMessage, clientSession *session.
 // (subscription_stripe_card_check.go), and says nothing about where the
 // customer is billed.
 func stripePaymentMethodCountry(paymentMethodId string) string {
-	pm, err := paymentmethod.Get(paymentMethodId, nil)
+	pm, err := stripeClient().PaymentMethods.Get(paymentMethodId, nil)
 	if err != nil || pm == nil {
 		return ""
 	}
@@ -1260,8 +1254,7 @@ type stripeFinalizeResult struct {
 // time) leaves the sheet pending and sets Err. A credit that lands while the
 // card is refused ends again (stripeRevokeRefusedTrialCredit). Idempotent, so
 // any of the three webhooks, the purchase report and the abandoned-sheet
-// sweep may run it: they share the authorizations of a card. stripe.Key must
-// be set.
+// sweep may run it: they share the authorizations of a card.
 func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, customerId string, countryCode string) *stripeFinalizeResult {
 	result := &stripeFinalizeResult{Refused: map[string]bool{}, RefusalReasons: map[string]string{}, Attached: map[string]bool{}}
 	networkId := model.GetStripeCustomerNetworkId(clientSession.Ctx, customerId)
@@ -1281,7 +1274,8 @@ func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, custome
 	}
 	// each subscription's card, for the trial card check
 	listParams.AddExpand("data.default_payment_method")
-	iter := subscription.List(listParams)
+	stripeApi := stripeClient()
+	iter := stripeApi.Subscriptions.List(listParams)
 	for iter.Next() {
 		sub := iter.Subscription()
 		if sub.Metadata[stripeMetadataNetworkId] != networkId.String() {
@@ -1439,7 +1433,7 @@ func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, custome
 			params.Items = items
 			params.ProrationBehavior = stripe.String("none")
 		}
-		updated, err := subscription.Update(sub.ID, params)
+		updated, err := stripeApi.Subscriptions.Update(sub.ID, params)
 		if err != nil {
 			glog.Errorf("[stripe]could not update subscription %s: %s\n", sub.ID, err)
 			continue

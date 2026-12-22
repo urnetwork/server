@@ -13,7 +13,7 @@ package controller
 // being made waits for it and adds its days after
 // (gamma_second_purchase_db_test.go), and a plan intent opened before another
 // Gamma plan's charge began, or was paid, is never charged. Against the test
-// database and the simulated chain. Needs pro.yml.
+// database and the simulated chain.
 
 import (
 	"context"
@@ -82,7 +82,7 @@ func gammaReplaceTestCharges(t testing.TB, ctx context.Context, intentId server.
 // renewal would buy days the year pays for. It is voided once the year is
 // paid, and a deposit filled again later never pays it.
 func TestGammaPlanPurchaseReplacesThePendingRenewal(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -136,7 +136,7 @@ func TestGammaPlanPurchaseReplacesThePendingRenewal(t *testing.T) {
 // unpaid, and the renewal then goes ahead from where the term ended, so a
 // quote the customer never paid does not cost them the renewal.
 func TestGammaPendingRenewalWaitsForAnOpenPlanPurchaseAndRenewsIfItExpires(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -179,7 +179,7 @@ func TestGammaPendingRenewalWaitsForAnOpenPlanPurchaseAndRenewsIfItExpires(t *te
 // It waits, is charged right after the renewal, and starts where the renewed month
 // ends. A data pack bought meanwhile is charged too.
 func TestGammaPlanPurchaseIsChargedAfterTheRenewalBeingCharged(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -234,7 +234,7 @@ func TestGammaPlanPurchaseIsChargedAfterTheRenewalBeingCharged(t *testing.T) {
 // charged, and once the renewal is paid it is never charged: the renewal
 // paid for those days.
 func TestGammaPlanPurchaseIsNotChargedOnceARenewalIsPaidAfterIt(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -296,7 +296,7 @@ func TestGammaPlanPurchaseIsNotChargedOnceARenewalIsPaidAfterIt(t *testing.T) {
 // the seat upgrade would buy a month of the same days. It is voided once the
 // year is paid.
 func TestGammaPlanPurchaseReplacesAPendingSeatUpgrade(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -341,7 +341,7 @@ func TestGammaPlanPurchaseReplacesAPendingSeatUpgrade(t *testing.T) {
 // is, and once it is paid the yearly is never charged. Asking again for either
 // hands it back.
 func TestGammaSecondPlanPurchaseIsNotChargedBesideTheFirst(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx

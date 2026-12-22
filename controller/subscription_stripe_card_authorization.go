@@ -94,7 +94,6 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stripe/stripe-go/v85"
-	"github.com/stripe/stripe-go/v85/paymentintent"
 
 	"github.com/urnetwork/glog"
 )
@@ -287,7 +286,7 @@ var errStripeTrialCardBusy = errors.New("the trial card's authorization was not 
 // answers why the trial is refused: "" when the card passed or is not a card,
 // else the card_check stamp of the refusal (stripeCardCheckDeclined,
 // stripeCardCheckUnverified). An error when the check decided nothing: the
-// caller credits nothing now and tries again. stripe.Key must be set.
+// caller credits nothing now and tries again.
 func stripeTrialCardRefusal(sub *stripe.Subscription, card *stripe.PaymentMethod, flow string) (string, error) {
 	authorization := stripeAuthorizeTrialCard(sub, card, stripeTrialCardAuthorizationSettingsFunc())
 	stripeCardAuthorizationsTotal.WithLabelValues(flow, authorization.Result).Inc()
@@ -318,7 +317,6 @@ func stripeTrialCardRefusal(sub *stripe.Subscription, card *stripe.PaymentMethod
 // trial starts on, and releases it at once, asking again while the bank or
 // Stripe cannot answer (see the file comment). The card is a card or Link
 // payment method of the subscription's customer (stripeTrialCheckAuthorizes).
-// stripe.Key must be set.
 func stripeAuthorizeTrialCard(
 	sub *stripe.Subscription,
 	card *stripe.PaymentMethod,
@@ -398,7 +396,7 @@ func stripeAuthorizeTrialCardAttempt(
 	}
 	params.Context = ctx
 	params.IdempotencyKey = stripe.String(stripeTrialCardAuthorizationKey(sub.ID, card.ID, attempt))
-	intent, err := paymentintent.New(params)
+	intent, err := stripeClient().PaymentIntents.New(params)
 	if err != nil {
 		return stripeCardAuthorizationForError(err)
 	}
@@ -454,7 +452,7 @@ func stripeReleaseTrialCardAuthorization(subscriptionId string, paymentIntentId 
 		}
 		params.Context = ctx
 		params.IdempotencyKey = stripe.String(stripeTrialCardReleaseKey(paymentIntentId, attempt))
-		if _, err = paymentintent.Cancel(paymentIntentId, params); err == nil {
+		if _, err = stripeClient().PaymentIntents.Cancel(paymentIntentId, params); err == nil {
 			return
 		}
 		var stripeErr *stripe.Error

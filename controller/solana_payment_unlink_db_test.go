@@ -6,8 +6,7 @@ package controller
 // (RunCryptoPaymentUnlink): a payment of POST /solana/payment-intent or POST
 // /pay/data/solana-intent forgets its network unlink_after past its credit, as
 // a crypto invoice does, and the Solana reconcile leg verifies only payments
-// inside that window. Needs the test database (server.DefaultTestEnv) and
-// pro.yml.
+// inside that window. Needs the test database (server.DefaultTestEnv).
 
 import (
 	"context"
@@ -142,7 +141,7 @@ func solanaUnlinkTestDayAligned(value time.Time) bool {
 // plan's clock is its credit. The entitlement, the amounts and the signature
 // stay; a redelivery still credits nothing; a second run changes nothing.
 func TestSolanaPaymentUnlinkPlans(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -284,7 +283,7 @@ func TestSolanaPaymentUnlinkPlans(t *testing.T) {
 // underpayment recorded against the quote. The data stays on the network, and
 // the public status, which never names it, still answers paid.
 func TestSolanaPaymentUnlinkDataPack(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -376,7 +375,7 @@ func TestSolanaPaymentUnlinkDataPack(t *testing.T) {
 // endpoints' unlink leaves it to the invoice's unlink, which runs by the
 // invoice's own clock, and once that ran, nothing is done to it twice.
 func TestSolanaPaymentUnlinkLeavesInvoicesToTheCryptoUnlink(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -507,7 +506,7 @@ func TestSolanaUnfulfilledPaymentUnlink(t *testing.T) {
 // is left alone even though the fake chain does not know its signature,
 // while one credited 29 days ago is checked and ended.
 func TestPaymentReconcileSolanaVerifiesOnlyTheLinkWindow(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()
@@ -546,7 +545,7 @@ func TestPaymentReconcileSolanaVerifiesOnlyTheLinkWindow(t *testing.T) {
 // once final when the client showed the refund code. The waiting term, its
 // window and the plan before it stay.
 func TestSolanaPaymentUnlinkPlanThatWaits(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
