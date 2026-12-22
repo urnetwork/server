@@ -4,11 +4,13 @@ package sourcegraph
 
 import (
 	"encoding/json"
+	"fmt"
 	"go/version"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -111,7 +113,9 @@ func requireReviewedSibling(t *testing.T, modulePath, sibling, repository, subdi
 	requireReviewedCheckout(t, sibling, repository)
 }
 
-func requireReviewedCheckout(t *testing.T, sibling, repository string) {
+// The sibling stands at its locked commit, and holds nothing else that go reads
+// to build or test server's packages or the sibling's own testedPackages.
+func requireReviewedCheckout(t *testing.T, sibling, repository string, testedPackages ...string) {
 	t.Helper()
 	revision := reviewedRevision(t, sibling, repository)
 	root := filepath.Join(serverDirectory(t), "..", sibling)
@@ -137,9 +141,36 @@ func requireReviewedCheckout(t *testing.T, sibling, repository string) {
 		t.Fatalf("%s HEAD = %s, reviewed service graph requires %s", sibling, actual, revision)
 	}
 	// Untracked and ignored Go or embedded files can alter the effective graph
-	// even when HEAD matches. Qualification uses a complete clean checkout.
-	if status := gitOutput("status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching"); status != "" {
-		t.Fatalf("%s has source changes outside reviewed commit %s:\n%s", sibling, revision, status)
+	// even when HEAD matches. Any changed or untracked file is refused; an
+	// ignored one, such as another suite's test binary, only when go reads it.
+	var refused []string
+	ignored := map[string]bool{}
+	for entry := range strings.SplitSeq(gitOutput("status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching"), "\x00") {
+		if name, ok := strings.CutPrefix(entry, "!! "); ok {
+			ignored[filepath.Clean(filepath.FromSlash(name))] = true
+		} else if entry != "" {
+			refused = append(refused, entry)
+		}
+	}
+	refuseIgnored := func(inputs map[string]string, err error) {
+		if err != nil {
+			refused = append(refused, fmt.Sprintf("ignored files that go may read: %v", err))
+			return
+		}
+		for _, line := range ignoredSourceInputs(canonicalRoot, ignored, inputs) {
+			if !slices.Contains(refused, line) {
+				refused = append(refused, line)
+			}
+		}
+	}
+	if 0 < len(ignored) {
+		refuseIgnored(serverSourceInputs())
+		if 0 < len(testedPackages) {
+			refuseIgnored(sourceInputs(t.Context(), canonicalRoot, testedPackages...))
+		}
+	}
+	if 0 < len(refused) {
+		t.Fatalf("%s has source changes outside reviewed commit %s:\n%s", sibling, revision, strings.Join(refused, "\n"))
 	}
 }
 
@@ -190,8 +221,21 @@ func TestReleaseSourceGraphPinsSharedGvisorFork(t *testing.T) {
 	requireReviewedSibling(t, "gvisor.dev/gvisor", "gvisor", "urnetwork/gvisor", "")
 	snDirectory := filepath.Join(serverDirectory(t), "..", "sn")
 	module := resolvedSourceModuleIn(t, snDirectory, "gvisor.dev/gvisor")
-	if module.Path != "gvisor.dev/gvisor" || module.Replace == nil || module.Replace.Path != "../gvisor" || module.Replace.Version != "" || module.Replace.Dir != filepath.Join(snDirectory, "..", "gvisor") {
+	if module.Path != "gvisor.dev/gvisor" || module.Replace == nil || module.Replace.Path != "../gvisor" || module.Replace.Version != "" {
 		t.Fatalf("SN's fixture generator resolved a different gVisor source: %+v replacement=%+v", module, module.Replace)
+	}
+	// go resolves ../gvisor from where a symlinked sn really stands, which must
+	// be the checkout reviewed above
+	reviewedDirectory, err := filepath.EvalSymlinks(filepath.Join(serverDirectory(t), "..", "gvisor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory, err := filepath.EvalSymlinks(module.Replace.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if directory != reviewedDirectory {
+		t.Fatalf("SN's fixture generator resolved gVisor in %s, not the reviewed %s", directory, reviewedDirectory)
 	}
 }
 
