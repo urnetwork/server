@@ -74,8 +74,9 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	earlier("model/clock_model.go: the bytes the whole platform has carried", `clock\.transfer_byte_count\.block_[0-9]+`)
 	earlier("model/network_create_source_limit.go: networks created from a source network, by its keyed hash, and from an ASN",
 		`\{ncsrc_(`+caseRedisHash+`|asn_[0-9]+)\}w[0-9]+_[0-9]+`)
-	earlier("model/auth_model_attempt.go: the sign-in attempts of an address and an account",
-		`auth_attempt\.\{[a-z]+_`+caseRedisHash+`\}\.[a-z]+`)
+	earlier("model/auth_model_attempt.go and model/auth_address_lookup.go: the sign-in attempts of an address and an account, of "+
+		"each address on an account, and the lookups an account made",
+		`auth_attempt\.\{[a-z]+_(`+caseRedisHash+`|`+caseRedisId+`)\}\.[a-z]+(\.`+caseRedisHash+`)?`)
 	earlier("model/network_client_data_cap_model.go: the bytes each paying client's contracts settled in one half minute, until they "+
 		"are added to its month in Postgres", `client_data_usage\.[0-9]+\.[0-9]+`)
 	earlier("model/onboarding_event_model.go: a day's onboarding counts", `\{ocd_[^}]+\}[0-9]+`)
