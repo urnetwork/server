@@ -327,13 +327,18 @@ func checkDue25Late(ctx context.Context, t testing.TB, world *dueHostWorld, desk
 			t.Fatalf("the request after turn %d at minute %d asked to cut: %t\n%s", i-1, script.turns[max(0, i-1)].minute, asked, said)
 		}
 	}
-	for _, turn := range refused {
-		if said := dueCapacityRequest(t, calls[turn+1]); !strings.Contains(said, "keep the agreed") {
-			t.Fatalf("the change of turn %d was answered:\n%s", turn, said)
+	for i, turn := range refused {
+		answer := "keep the agreed"
+		if i == 0 {
+			// No plan at all may hold a skeleton step for later.
+			answer = "a skeleton step belongs to the first pass"
+		}
+		if said := dueCapacityRequest(t, calls[turn+1]); !strings.Contains(said, answer) {
+			t.Errorf("the change of turn %d was answered:\n%s", turn, said)
 		}
 	}
 	if said := dueCapacityRequest(t, calls[cut+2]); !strings.Contains(said, "152 of 600 min · first pass 1 of 6") {
-		t.Fatalf("the meter after the cut does not count six:\n%s", said)
+		t.Errorf("the meter after the cut does not count six:\n%s", said)
 	}
 	events := app.awaitWhere(ctx, t, "the second run's delivery", func(event *sidecar.HarnessEvent) bool {
 		return event.Type == sidecar.HarnessEventFirstPass
@@ -341,15 +346,15 @@ func checkDue25Late(ctx context.Context, t testing.TB, world *dueHostWorld, desk
 	var at time.Time
 	if len(events) != 2 || !due25Skeleton(events[0]) || due25Skeleton(events[1]) || !events[0].Decode("at", &at) ||
 		at.Before(clock.Requested.Add(time.Duration(script.turns[wired].minute)*time.Minute)) {
-		t.Fatalf("the late skeleton was announced as %d events, the first %s into the run", len(events), at.Sub(clock.Requested))
+		t.Errorf("the late skeleton was announced as %d events, the first %s into the run", len(events), at.Sub(clock.Requested))
 	}
 	card := app.card(t, agentId)
 	if len(app.eventsOf(sidecar.HarnessEventPlanCut)) != cuts+1 || len(card.Fit.Cuts) != 1 || card.Fit.Cuts[0].Step != "share" ||
 		card.Fit.Cuts[0].Why != shareWhy || !card.Fit.Fits || !card.Fit.SkeletonWorking || card.Clock.FirstReady.IsZero() {
-		t.Fatalf("the second run's finished card is %+v %+v", card.Clock, card.Fit)
+		t.Errorf("the second run's finished card is %+v %+v", card.Clock, card.Fit)
 	}
 	shown := desk.terminal(ctx, t, "", "harness", "deadline", agentName)
 	if strings.Count(shown, due25SkeletonLine) != 1 || !strings.Contains(shown, shareWhy) {
-		t.Fatalf("the terminal's card of the second run:\n%s", shown)
+		t.Errorf("the terminal's card of the second run:\n%s", shown)
 	}
 }

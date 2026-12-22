@@ -88,9 +88,10 @@ TestE2eUserInst9	host-table	store5
 TestE2eUserInst10	host-table	store5
 TestE2eUserInst12	host-table	store5
 TestE2eUserInst13	host-table	store5
-TestE2eUserInst8Download	release-ur	store5
+TestE2eUserInst8	release-ur	store5
 TestE2eUserImp23Signature	release-ur	store5
 TestE2eUserModel7Island	host-table	store5
+TestE2eUserDec10Island	host-table	store5
 TestE2eUserCache2	module-test	sidecar	sidecar_testhooks
 TestE2eReleaseKitChecksRootsCopyAgain	release-ur	store5
 TestE2eReleaseKitGoesBack	release-ur	store5
@@ -116,3 +117,13 @@ TestE2eUserUpd5	release-ur	store5
 TestE2eUserUpd6	release-ur	store5
 TestE2eUserUpd7	release-ur	store5
 TestE2eUserUpd8	release-ur	store5
+TestE2eUserUpd9	host-table	store5
+TestE2eUserUpd9	release-ur	store5
+TestE2eUserUpd10	host-table	store5
+TestE2eUserUpd10	release-ur	store5
+TestE2eUserUpd11	host-table	store5
+TestE2eUserUpd11	release-ur	store5
+TestE2eUserUpd12	host-table	store5
+TestE2eUserUpd12	release-ur	store5
+TestE2eUserUpd13	host-table	store5
+TestE2eUserUpd13	release-ur	store5

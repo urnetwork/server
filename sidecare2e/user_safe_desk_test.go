@@ -1150,8 +1150,8 @@ func (self *safeDesk) request(ctx context.Context, t testing.TB, wait *safeDeskW
 		if row.Request == nil || row.Request.ApprovalId() != wait.ApprovalId {
 			continue
 		}
-		if row.Refused != nil || !row.Flagged {
-			t.Fatalf("Dana's phone reads a request of a tainted run as flagged %t, refused %v", row.Flagged, row.Refused)
+		if row.Refused != nil || row.Flagged != flagged {
+			t.Fatalf("Dana's phone reads the request as flagged %t, not %t, refused %v", row.Flagged, flagged, row.Refused)
 		}
 		return row.Request
 	}

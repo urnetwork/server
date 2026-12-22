@@ -297,9 +297,10 @@ func TestE2eUserDue21(t *testing.T) {
 		}
 		// Dana sits at her laptop. From build1 she has a session open on each of
 		// the other two, so its Harness counts all three.
-		app := newDueHostView(t, "laptop", laptop.openDesk(ctx, t, "due21-laptop").app)
+		seated := laptop.openDesk(ctx, t, "due21-laptop")
+		seated.skipReview(ctx, t)
+		app := newDueHostView(t, "laptop", seated.app)
 		app.registerKey(t)
-		app.skipReview(t)
 		app.manage(t, build1)
 		desk := build1.openDesk(ctx, t, "due21")
 		seat := newDueHostView(t, "build1", desk.app)

@@ -651,23 +651,31 @@ func (self *userPlanDevice) app(t testing.TB, ctx context.Context) *sdk.Sidecar 
 		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.HarnessDaemonMethods(hosted)))
 }
 
-// Signs a changed policy and has every device verify it, as a publish does.
+// Signs a policy whose plans change made different and has every device verify it, as a publish does.
 func (self *userPlanWorld) publishPlans(t testing.TB, ctx context.Context, change func(line map[string]any)) {
+	t.Helper()
+	self.publishPolicy(t, ctx, func(policy *sidecar.ComputePolicy) {
+		lines := []map[string]any{}
+		if err := json.Unmarshal(policy.Plans, &lines); err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range lines {
+			change(line)
+		}
+		raw, err := json.Marshal(lines)
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy.Plans = raw
+	})
+}
+
+// Signs the next version of the policy, as change leaves it, and has every device verify it.
+func (self *userPlanWorld) publishPolicy(t testing.TB, ctx context.Context, change func(policy *sidecar.ComputePolicy)) {
 	t.Helper()
 	policy := *self.policy.Policy
 	policy.Version++
-	lines := []map[string]any{}
-	if err := json.Unmarshal(policy.Plans, &lines); err != nil {
-		t.Fatal(err)
-	}
-	for _, line := range lines {
-		change(line)
-	}
-	raw, err := json.Marshal(lines)
-	if err != nil {
-		t.Fatal(err)
-	}
-	policy.Plans = raw
+	change(&policy)
 	signed, err := self.fakePolicy.Sign(&policy, computetest.FakePolicySignerPolicy)
 	if err != nil {
 		t.Fatal(err)

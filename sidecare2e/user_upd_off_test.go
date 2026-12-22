@@ -19,6 +19,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// The administrator's settings of ur update, and how long the case leaves the checks off.
 const (
 	upd9Administrators = "/etc/ur/update.json"
 	// The whole days Dana's checks are off alone, and then everyone's.
@@ -176,7 +177,7 @@ func TestE2eUserUpd9(t *testing.T) {
 		for _, each := range []struct {
 			person *upd8Person
 			state  string
-		}{{dana, hers}, {sam, his}} {
+		}{{person: dana, state: hers}, {person: sam, state: his}} {
 			if now := kept(each.person); now != each.state {
 				tb.Errorf("with everyone's checks off %s's update state was\n%s\nand is\n%s", each.person, each.state, now)
 			}

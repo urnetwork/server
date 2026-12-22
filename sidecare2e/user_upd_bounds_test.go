@@ -220,7 +220,7 @@ func TestE2eUserUpd13(t *testing.T) {
 
 		// honest hosts again: her check and update go on, and so does the fresh computer's install
 		updSays(tb, "ur update --check", on.Do(ctx, tb, 2, "ur", "update", "--check"), "ur "+updRelease3+" is out (this is "+updRelease2+")")
-		screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{updQuestion(updRelease2, updRelease3), "y"})
+		screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "y"})
 		updSays(tb, "ur update", screen, "ur is "+updRelease3+" now.")
 		updRuns(ctx, tb, on, updRelease3)
 		updKeeps(tb, on, updRelease2, updRelease3)
