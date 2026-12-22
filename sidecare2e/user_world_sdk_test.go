@@ -20,6 +20,8 @@ type userSdkPhone struct {
 	space    *sdk.NetworkSpace
 	settings *sdk.SidecarSettings
 	keyStore *s12SdkKeyStore
+	// the platform's passkey, which signs after a look at the person's face or finger, nil for a phone with none
+	presence sdk.SidecarPresenceSigner
 }
 
 // The network owner account already exists in the test world. Mint the phone's parent
@@ -124,7 +126,7 @@ func (self *userSdkPhone) close(t testing.TB) {
 
 func openUserSdkApp(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 	t.Helper()
-	app, err := sdk.NewSidecarLocal(phone.space, phone.keyStore, nil, phone.settings)
+	app, err := sdk.NewSidecarLocal(phone.space, phone.keyStore, phone.presence, phone.settings)
 	if err != nil {
 		t.Fatalf("open the SDK app: %v", err)
 	}
