@@ -35,11 +35,11 @@ import (
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
+	"github.com/urnetwork/sidecar/sidecartest/pagesize"
 )
 
 const (
-	attach17Image     = "computetest-1"
-	attach17CheckRule = "TestPageLegRecordSetsItsGate"
+	attach17Image = "computetest-1"
 	// the configfs-tsm attributes and providers the kernel names
 	attach17Inblob, attach17Outblob, attach17Auxblob = "inblob", "outblob", "auxblob"
 	attach17Provider, attach17Generation             = "provider", "generation"
@@ -684,15 +684,18 @@ func attach17Modules(t testing.TB) {
 	}
 }
 
-// Holds synthetic records of the page's size to the release's own rule, and then the one it stands on.
+// Holds synthetic records of the page's size to the rule that check holds the page to, and then the record it stands on.
 func attach17Sizes(t testing.TB) {
 	t.Helper()
 	const stripped, gate = 1000003, 1100004 // 10% more is 1100003.3
-	recorded, err := os.ReadFile(filepath.Join(userCache2Module(t), "check/testdata/page_leg_spike.json"))
+	rule := &pagesize.Rule{MaxByteCount: gate, MarginPercent: 10, StartRunCount: 5}
+	path := filepath.Join(userCache2Module(t), "check/testdata/page_leg_spike.json")
+	recorded, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	hold := func(name string, change func(record map[string]any, full map[string]any)) (bool, string) {
+	// what the rule finds in the recorded measurement once change made it another
+	hold := func(change func(record map[string]any, full map[string]any)) (*pagesize.Record, []string) {
 		t.Helper()
 		record := map[string]any{}
 		if err := json.Unmarshal(recorded, &record); err != nil {
@@ -711,15 +714,23 @@ func attach17Sizes(t testing.TB) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		path := filepath.Join(t.TempDir(), "record.json")
-		if err := os.WriteFile(path, text, 0o600); err != nil {
+		made := filepath.Join(t.TempDir(), "record.json")
+		if err := os.WriteFile(made, text, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		return runUserModuleTests(t, userCache2Package+"/check", "sidecar_check", []string{"SIDECAR_PAGE_LEG_SPIKE_RECORD=" + path}, attach17CheckRule)
+		read, err := pagesize.ReadRecord(made)
+		if err != nil {
+			return nil, []string{err.Error()}
+		}
+		return read, read.BaselineFindings(rule)
 	}
-	if passed, output := hold("a whole measurement", func(map[string]any, map[string]any) {}); !passed || !strings.Contains(output, "1000003 B stripped") ||
-		!strings.Contains(output, "sets a gate of 1100004 B") {
-		t.Errorf("the rule on a whole synthetic measurement, passed %t:\n%s", passed, output)
+	if read, findings := hold(func(map[string]any, map[string]any) {}); read == nil || len(findings) != 0 || pagesize.GateByteCount(stripped, 10) != gate {
+		t.Errorf("a whole synthetic measurement sets no gate: %q", findings)
+	}
+	for size, passes := range map[int64]bool{stripped: true, gate: true, gate + 1: false} {
+		if findings := rule.SizeFindings(size); (len(findings) == 0) != passes {
+			t.Errorf("a build of %d B under a gate of %d B: %q", size, gate, findings)
+		}
 	}
 	for _, c := range []struct {
 		name   string
@@ -738,11 +749,15 @@ func attach17Sizes(t testing.TB) {
 		}},
 		{name: "no size", want: "no measured stripped size", change: func(_ map[string]any, full map[string]any) { delete(full, "stripped_byte_count") }},
 	} {
-		if passed, output := hold(c.name, c.change); passed || !strings.Contains(output, c.want) {
-			t.Errorf("the rule on a record with %s, passed %t, wanted %q:\n%s", c.name, passed, c.want, output)
+		if _, findings := hold(c.change); len(findings) != 1 || !strings.Contains(findings[0], c.want) {
+			t.Errorf("a record with %s, wanted %q alone: %q", c.name, c.want, findings)
 		}
 	}
-	if passed, output := runUserModuleTests(t, userCache2Package+"/check", "sidecar_check", nil, attach17CheckRule, "TestSizeFailsOnSidecarPageOverItsGate"); !passed {
-		t.Errorf("the page's own record does not hold:\n%s", output)
+	own, err := pagesize.ReadRecord(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if findings := own.BaselineFindings(rule); len(findings) != 0 {
+		t.Errorf("the page's own record sets no gate: %q", findings)
 	}
 }

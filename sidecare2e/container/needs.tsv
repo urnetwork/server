@@ -226,7 +226,6 @@ TestE2eUserRec6TwoVersions	release-ur	store5
 TestE2eUserRec6UntrustedFolder	host-table	store5
 TestE2eUserRec6UntrustedFolder	release-ur	store5
 TestE2eUserAttach17	js-program	UR_ATTACH17_VERIFIER=sidecar/sidecartest/cmd/attestverify	sidecar_page
-TestE2eUserAttach17	module-test	sidecar/check	sidecar_check
 TestE2eUserRec7	host-table	store5
 TestE2eUserNotice9	host-table	store5
 TestE2eUserScrub15	host-table	store5

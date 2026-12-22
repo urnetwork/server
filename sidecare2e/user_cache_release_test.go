@@ -138,16 +138,9 @@ func userCache2Read(t testing.TB, golden string, name string) []byte {
 // printed. A test that did not run, or a build that failed, is neither.
 func userCache2Release(t testing.TB, golden string, change string, note string, names ...string) (bool, string) {
 	t.Helper()
-	return runUserModuleTests(t, userCache2Package, "sidecar_testhooks", []string{"SIDECAR_HARNESS_HEADS_DIR=" + golden,
-		"SIDECAR_HARNESS_HEADS_CHANGE=" + change, "SIDECAR_HARNESS_HEADS_NOTE=" + note}, names...)
-}
-
-// Runs a package's own tests with these settings, as its release does, and answers whether each passed, with what they
-// printed. A test that did not run, or a build that failed, is neither.
-func runUserModuleTests(t testing.TB, module string, tags string, settings []string, names ...string) (bool, string) {
-	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "go", "test", "-count=1", "-json", "-tags="+tags, "-run", "^("+strings.Join(names, "|")+")$", module)
-	cmd.Env = append(append(os.Environ(), "GOPROXY=off", "GOSUMDB=off"), settings...)
+	cmd := exec.CommandContext(t.Context(), "go", "test", "-count=1", "-json", "-tags=sidecar_testhooks", "-run", "^("+strings.Join(names, "|")+")$", userCache2Package)
+	cmd.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off", "SIDECAR_HARNESS_HEADS_DIR="+golden,
+		"SIDECAR_HARNESS_HEADS_CHANGE="+change, "SIDECAR_HARNESS_HEADS_NOTE="+note)
 	stderr := &bytes.Buffer{}
 	cmd.Stderr = stderr
 	raw, err := cmd.Output()
