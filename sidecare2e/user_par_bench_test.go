@@ -173,6 +173,8 @@ type par16Bench struct {
 	setting string
 	single  bool
 	hosts   map[harnessbench.Profile]*par16Host
+	// sets the trial in place of the task's own fixture where a bench brings another
+	fixture func(profile harnessbench.Profile, model string) *par16Trial
 }
 
 // One Harness on the simulated clock with its vault, its scripted models and the bench's person.
@@ -187,6 +189,8 @@ type par16Host struct {
 	events  chan *sidecar.HarnessEvent
 	// answers each call in place of the timed models where a bench brings its own worker
 	worker func(ctx context.Context, request *sidecar.InferRequest, open sidecar.InferOpenForTest) (<-chan *sidecar.InferEvent, error)
+	// see par16Bench
+	fixture func(profile harnessbench.Profile, model string) *par16Trial
 
 	vaultId, writerId sidecar.Id
 	writer, reader    *sidecar.SidecarRecord
@@ -716,6 +720,9 @@ func (self *par16Host) run(ctx context.Context, request harnessbench.ParallelReq
 	if request.SingleCall {
 		trial = self.style.singleCall(self.t, self.profile, request.Setting, request.Enabled, model)
 	}
+	if self.fixture != nil {
+		trial = self.fixture(self.profile, model)
+	}
 	self.stateLock.Lock()
 	self.trial, self.steps, self.sent, self.polls, self.running = trial, nil, nil, 0, map[string]time.Time{}
 	self.trials++
@@ -939,6 +946,7 @@ func (self *par16Bench) run(ctx context.Context, request harnessbench.ParallelRe
 		host = newPar16Host(self.t, ctx, self.style, profile, arms[0], arms[1])
 		self.hosts[profile] = host
 	}
+	host.fixture = self.fixture
 	return host.run(ctx, request)
 }
 
