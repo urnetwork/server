@@ -75,10 +75,13 @@ func (self *userPlanWorld) providersIn(country string) []*userPlanExit {
 	return slices.DeleteFunc(slices.Clone(self.providers), func(exit *userPlanExit) bool { return exit.country != country })
 }
 
-// Publishes a catalog whose paid models have room for an agent's instructions, which the fixture's own window has not.
+// What a paid model of MODEL-9's catalog takes and answers.
+const userModel9Window, userModel9Output = 16 * 1024, 500
+
+// Publishes a catalog whose paid models have room for an agent's instructions, which the fixture's own window has not:
+// before any device enrolls, since a device keeps the catalog it read.
 func (self *userPlanWorld) widenModel9(t testing.TB, ctx context.Context) {
 	t.Helper()
-	const window, output = 16 * 1024, 500
 	db, err := self.env.Db()
 	if err != nil {
 		t.Fatal(err)
@@ -90,11 +93,11 @@ func (self *userPlanWorld) widenModel9(t testing.TB, ctx context.Context) {
 	}
 	version := versions[0]
 	for _, model := range version.Answer.Models {
-		model.ContextWindow, model.MaxOutput, model.Tools = window, output, true
+		model.ContextWindow, model.MaxOutput, model.Tools = userModel9Window, userModel9Output, true
 	}
 	for _, exposure := range version.Exposures {
 		// the costlier model's price in nanodollars a token, for all it may take and answer
-		exposure.WorstCaseNanoUsd = max(exposure.WorstCaseNanoUsd, 2*1000*(window+output))
+		exposure.WorstCaseNanoUsd = max(exposure.WorstCaseNanoUsd, 2*1000*(userModel9Window+userModel9Output))
 	}
 	version.Version++
 	version.PublishedTime = self.clock.Now()
@@ -107,6 +110,23 @@ func (self *userPlanWorld) widenModel9(t testing.TB, ctx context.Context) {
 		t.Fatal(err)
 	}
 	self.awaitBroker(ctx)
+}
+
+// Waits until each device lists the paid model as MODEL-9's catalog has it, which is where a person picks it.
+func awaitUserModel9Listed(t testing.TB, ctx context.Context, devices ...*userPlanDevice) {
+	t.Helper()
+	for _, device := range devices {
+		userRecoveryWait(ctx, t, "the paid model in "+device.Name+"'s list", func() (bool, error) {
+			listing, err := device.Sidecar().InferModels(ctx, nil, nil)
+			if err != nil {
+				return false, err
+			}
+			listed := slices.ContainsFunc(listing.Entries, func(entry *sidecar.InferModelsEntry) bool {
+				return entry.Name == directFixtureModel && entry.ContextWindow == userModel9Window
+			})
+			return listed, fmt.Errorf("it lists %d models, and of the rest it says %q", len(listing.Entries), listing.RemoteUnavailable)
+		})
+	}
 }
 
 // Dana reads what the paid provider receives and accepts it at her terminal.
