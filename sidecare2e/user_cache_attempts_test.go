@@ -403,6 +403,13 @@ func (self *cache13Screen) of(phase string, from int) []*sidecar.HarnessWaitReco
 	return slices.DeleteFunc(slices.Clone(self.waits[from:]), func(record *sidecar.HarnessWaitRecord) bool { return record.Phase != phase })
 }
 
+// How many of the agents shown have ended a run.
+func (self *cache13Screen) ended() int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return len(self.settled)
+}
+
 func (self *cache13Screen) count() int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -792,12 +799,13 @@ func (self *cache13Case) checkShortHead(ctx context.Context) {
 }
 
 // Two children on an instance that sends nothing for 40 seconds: the second waits for the bound and no longer, then
-// goes without the cache.
+// goes, and has its answer while the first still has none. What it reads from the cache is its parent's head, whose
+// tools a child names in its parent's order for that (Q-CACHE-4).
 func (self *cache13Case) checkSlowInstance(ctx context.Context, name string, bound time.Duration) {
 	t := self.t
 	t.Helper()
 	agent := self.agent(ctx, name+"-count")
-	from, shown := self.model.hold(), self.screen.count()
+	from, shown, ended := self.model.hold(), self.screen.count(), self.screen.ended()
 	if err := self.view.Prompt(agent.Id().String(), "Ask two helpers called "+name+" to count the chairs."); err != nil {
 		t.Fatal(err)
 	}
@@ -820,18 +828,18 @@ func (self *cache13Case) checkSlowInstance(ctx context.Context, name string, bou
 	if late := second.at.Sub(deadline); late < 0 || cache13Slack < late {
 		t.Fatalf("the waiting child went %s after its bound", late)
 	}
+	self.screen.await(t, ctx, "the late child's answer", func() bool { return ended < self.screen.ended() })
+	if count := self.screen.ended() - ended; count != 1 {
+		t.Fatalf("%d agents have ended while the instance is silent, want the late child alone", count)
+	}
 	self.clock.AdvanceTo(first.at.Add(cache13Silence))
 	first.stall.Release()
 	self.settle(ctx, agent)
 	if calls := self.model.of(cache13Child, from); len(calls) != 2 {
-		t.Fatalf("two children made %d calls", len(calls))
+		t.Errorf("two children made %d calls", len(calls))
 	}
-	if usage := self.call(second).Usage; usage.CachedInputTokens != 0 {
-		t.Fatalf("the child that did not wait for the head read %d tokens of it", usage.CachedInputTokens)
-	}
-	ended := self.screen.of(sidecar.HarnessWaitPhaseEnd, shown)
-	if len(ended) != 1 || ended[0].Ended != sidecar.HarnessWaitDeadline {
-		t.Fatalf("the app shows %d ended waits, want one that met its bound", len(ended))
+	if waits := self.screen.of(sidecar.HarnessWaitPhaseEnd, shown); len(waits) != 1 || waits[0].Ended != sidecar.HarnessWaitDeadline {
+		t.Errorf("the app shows %d ended waits, want one that met its bound", len(waits))
 	}
 }
 
@@ -874,21 +882,21 @@ func (self *cache13Case) checkNothingLeft(ctx context.Context) {
 	self.book(ctx)
 	world.heldDirect(ctx, self.caller, 0)
 	if left, err := filepath.Glob("/tmp/ur-attempt-*"); err != nil || len(left) != 0 {
-		t.Fatalf("the attempts left %v, %v", left, err)
+		t.Errorf("the attempts left %v, %v", left, err)
 	}
 	private := map[string]string{"the handbook": "Dana's rehearsal handbook", "an attempt": cache13Orders[1], "a child's task": "Count the chairs in"}
 	for name, text := range private {
 		world.serviceLog.Forbid(name, []byte(text))
 		for _, call := range calls {
 			if bytes.Contains(call.Envelope, []byte(text)) || bytes.Contains(call.Sent, []byte(text)) {
-				t.Fatalf("%s crossed the broker in the clear", name)
+				t.Errorf("%s crossed the broker in the clear", name)
 			}
 		}
 	}
 	if findings := world.serviceLog.Scan(); len(findings) != 0 {
-		t.Fatalf("the broker's log holds a call's content: %v", findings)
+		t.Errorf("the broker's log holds a call's content: %v", findings)
 	}
 	if len(world.chutes.PlainRequests()) != 0 || len(world.provider.Calls()) != 0 {
-		t.Fatal("a call left the verified path")
+		t.Error("a call left the verified path")
 	}
 }
