@@ -37,8 +37,10 @@ const {SidecarFrame, stagedConfig} = await import(pathToFileURL(join(settings.wo
 const {MemberSidecarClient, SidecarClientError} = await import(pathToFileURL(settings.client));
 const connect = Object.values(stagedConfig.urls);
 
-// The profile: the key origin's databases by name, each {version, stores: name -> key -> value}, and its locks.
+// The profile: the key origin's databases by name, each {version, stores: name -> key -> value}, its locks, and whether
+// the person's setting refuses the key origin its storage.
 const databases = new Map();
+let storageBlocked = false;
 const locks = new Map();
 let lockCount = 0;
 function nextHolder(name) {
@@ -64,7 +66,7 @@ function serveBrowser(thread, message) {
       const queue = locks.get(message.name);
       if (message.ifAvailable && queue.length !== 0) return answer({granted: false});
       const id = ++lockCount;
-      queue.push({id, thread, granted: false, grant: () => answer({granted: true, id})});
+      queue.push({id, thread, granted: false, grant: () => answer({granted: true, lock: id})});
       return nextHolder(message.name);
     }
     case "unlock": return releaseLocks((entry) => entry.id === message.lock);
@@ -97,7 +99,7 @@ function createWorker(threads) {
   const queued = [];
   let ready = false;
   const thread = new Worker(new URL("worker.mjs", import.meta.url), {workerData: {
-    keyOrigin: settings.key_origin, address: settings.address, connect,
+    keyOrigin: settings.key_origin, address: settings.address, connect, storageBlocked,
     workerScript: pathToFileURL(join(settings.work, "worker.mjs")).href, indexedDbScript: pathToFileURL(settings.indexed_db).href,
     test: settings.test,
   }});
@@ -166,6 +168,14 @@ class PageEvent {
   constructor(type, target) { Object.assign(this, {type, isTrusted: true, currentTarget: target}); }
 }
 
+// A beacon outlives the document that sent it, which reads no answer to it and so needs none to allow its origin.
+function sendBeacon(url, body) {
+  const unsent = (what) => what.startsWith("cors ") || refused(what);
+  browserFetch({origin: settings.key_origin, address: settings.address, connect, refused: unsent})(url, {method: "POST", body})
+    .then((response) => tell({console: "beacon " + url + " " + response.status}), (error) => tell({console: "beacon " + url + ": " + error}));
+  return true;
+}
+
 // One open tab.
 class Tab {
   constructor(name, networkId) {
@@ -188,30 +198,44 @@ class Tab {
     const contentWindow = {postMessage: (data, target) => {
       if (target !== settings.key_origin) return;
       tell({wire: {tab: name, to: "key origin", data}});
+      if (this.forged) {
+        // another site's window, and one that holds the frame's own, answer first with the request's id
+        const {origin, reply} = this.forged;
+        this.forged = null;
+        for (const source of [{}, contentWindow]) fire(pageListeners, "message", {data: {...reply, id: data.id}, origin, source});
+      }
       const copy = structuredClone(data);
       queueMicrotask(() => fire(frameListeners, "message", {data: copy, origin: settings.page_origin, source: this.window}));
     }};
     this.window.postMessage = (data, target) => {
-      if (target !== settings.page_origin) return;
+      if (target !== settings.page_origin) return refused("message to " + target);
       tell({wire: {tab: name, to: "page", data}});
       const copy = structuredClone(data);
       queueMicrotask(() => fire(pageListeners, "message", {data: copy, origin: settings.key_origin, source: contentWindow}));
+    };
+    // A script of another site posts to the frame, from a window of its own and as the frame's parent.
+    this.foreign = ({origin, request}) => {
+      const source = {postMessage: (data) => tell({wire: {tab: name, to: "page", data}})};
+      fire(frameListeners, "message", {data: structuredClone(request), origin, source});
+      fire(frameListeners, "message", {data: structuredClone(request), origin, source: this.window});
+      fire(frameListeners, "message", {data: structuredClone(request), origin: settings.page_origin, source});
     };
     const mount = (element) => {
       this.mounted = element.src;
       const frameDocument = {visibilityState: "visible", addEventListener() {}, removeEventListener() {}};
       frame = new SidecarFrame({
         window: {parent: this.window, ...on(frameListeners)},
-        navigator: {locks: {}, storage: {persist: async () => true}, sendBeacon: () => true},
+        navigator: {locks: {}, storage: {persist: async () => !storageBlocked}, sendBeacon},
         document: frameDocument, subtle: crypto.subtle,
         fetch: browserFetch({origin: settings.key_origin, address: settings.address, connect, refused}),
         createWorker: () => createWorker(this.threads),
       }, stagedConfig);
       frame.start();
     };
-    this.unmount = () => {
+    this.unmount = (crash = false) => {
       if (frame === null) return;
-      fire(frameListeners, "pagehide", {});
+      if (!crash) fire(frameListeners, "pagehide", {});
+      frameListeners.clear();
       frame = null;
       for (const thread of this.threads) thread.terminate();
     };
@@ -234,7 +258,7 @@ class Tab {
 
   // The tab is gone, with no word to anyone when it crashes.
   async close(crash) {
-    if (!crash) this.unmount();
+    this.unmount(crash);
     this.client.close();
     await Promise.all(Array.from(this.threads, (thread) => thread.terminate()));
   }
@@ -245,6 +269,8 @@ async function answer(input) {
   if (input.open) {
     const tab = new Tab(input.tab, input.open);
     tabs.set(input.tab, tab);
+    // the quick burner, whose frame starts with the code and no hello
+    if (input.burner) return {...await tab.client.openBurner(input.burner), frame: tab.mounted};
     try {
       return {ok: true, hello: await tab.client.open(), frame: tab.mounted};
     } catch (error) {
@@ -257,6 +283,10 @@ async function answer(input) {
       name: store, records: Array.from(records, ([key, value]) => ({key, kind: value instanceof CryptoKey ? "CryptoKey" : typeof value,
         ...(value instanceof CryptoKey ? {extractable: value.extractable} : {})})),
     }))}))};
+  }
+  if (input.storage_setting) {
+    storageBlocked = input.block;
+    return {};
   }
   if (input.clear) {
     databases.clear();
@@ -277,6 +307,11 @@ async function answer(input) {
   }
   if (input.presence) return tab.client.answerPresence(input.presence, new PageEvent("click", tab.window.document));
   if (input.call) return tab.client[input.call](...(input.args ?? []));
+  if (input.foreign) {
+    tab.foreign(input.foreign);
+    return {};
+  }
+  tab.forged = input.forge;
   return tab.client.request(input.op, input.fields ?? {});
 }
 

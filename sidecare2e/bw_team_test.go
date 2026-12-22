@@ -179,6 +179,23 @@ func (self *bwOffice) openTeam(ctx context.Context, t testing.TB, settings *bwOf
 	if err := worldAgeNetwork(ctx, team.NetworkId, defaultWorldSmokeMailSettings().SenderNetworkAge); err != nil {
 		t.Fatal(err)
 	}
+	openMailbox := func(person *bwInbox) {
+		t.Helper()
+		mail, alias := openUserEnc4Mailbox(ctx, t, world, person.Laptop, strings.ToLower(person.Name), self.mail)
+		person.Mail, person.Address, person.RepoId = mail, alias.Address, alias.MailboxRepoId
+		if person.Evs, err = person.Laptop.EvsClient(); err != nil {
+			t.Fatal(err)
+		}
+		signer := " by " + person.Name + "'s laptop"
+		if person.Member == team.Owner {
+			self.statements = append(self.statements, "repo_create(mailcfg)"+signer)
+		}
+		self.statements = append(self.statements, "repo_create(vault)"+signer, "repo_create(mailbox)"+signer)
+	}
+	// Ana turns the studio's mail on, and then sets who receives it
+	people := []*bwInbox{{Name: "Ana", Member: team.Owner, Laptop: owner}}
+	openMailbox(people[0])
+
 	enroll := func(name string) *bwInbox {
 		member, laptop := enrollUserTeam4Member(ctx, t, world, team, owner, name, bridge.MemberRole_MEMBER_ROLE_MEMBER)
 		title := strings.ToUpper(name[:1]) + name[1:]
@@ -186,7 +203,6 @@ func (self *bwOffice) openTeam(ctx context.Context, t testing.TB, settings *bwOf
 		self.statements = append(self.statements, "member_admit by Ana's laptop", "sidecar_admit by Ana's laptop")
 		return &bwInbox{Name: title, Member: member, Laptop: laptop}
 	}
-	people := []*bwInbox{{Name: "Ana", Member: team.Owner, Laptop: owner}}
 	self.Dana = enroll("dana")
 	if 1 < settings.OtherCount {
 		people = append(people, enroll("ben"))
@@ -216,17 +232,10 @@ func (self *bwOffice) openTeam(ctx context.Context, t testing.TB, settings *bwOf
 		self.statements = append(self.statements, "indexer_set by Ana's laptop")
 	}
 
-	for _, person := range append(slices.Clone(people), self.Dana) {
-		mail, alias := openUserEnc4Mailbox(ctx, t, world, person.Laptop, strings.ToLower(person.Name), self.mail)
-		person.Mail, person.Address, person.RepoId = mail, alias.Address, alias.MailboxRepoId
-		if person.Evs, err = person.Laptop.EvsClient(); err != nil {
-			t.Fatal(err)
-		}
-		signer := " by " + person.Name + "'s laptop"
-		if person.Member == team.Owner {
-			self.statements = append(self.statements, "repo_create(mailcfg)"+signer)
-		}
-		self.statements = append(self.statements, "repo_create(vault)"+signer, "repo_create(mailbox)"+signer)
+	// each of the others turns their own mail on afterward, their mailbox made since the config's newest base: the
+	// indexers owe it its mail from its creation on
+	for _, person := range append(slices.Clone(people[1:]), self.Dana) {
+		openMailbox(person)
 	}
 	if settings.Group {
 		memberIds := []sidecar.Id{}
