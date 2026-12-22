@@ -65,7 +65,7 @@ func TestOnboardingResultsStepsLeaveTheOldTaskItsLimit(t *testing.T) {
 		worker := task.NewTaskWorkerWithDefaults(ctx)
 		worker.AddTargets(task.NewTaskTarget(OnboardingResultsRollup))
 		server.Tx(ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(ctx, `UPDATE pending_task SET run_at = $2 WHERE task_id = $1`, taskId, server.NowUtc().Add(-time.Second)))
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE pending_task SET run_at = $2 WHERE task_id = $1`, taskId, server.NowUtc().Add(-time.Hour)))
 		})
 		if _, _, _, err := worker.EvalTasks(10); err != nil {
 			t.Fatal(err)
