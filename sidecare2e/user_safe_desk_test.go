@@ -79,9 +79,6 @@ type safeDeskArgs struct {
 	Case string
 	// The network's name.
 	Name string
-	// Makes the network a Team's: Dana is a Member of it, and Ben, an Admin, sets its policy on a device of his own. Not
-	// with Mail.
-	Team bool
 	// Nil takes DefaultSafeDeskSettings.
 	Settings *SafeDeskSettings
 	// The world's and the network policy's changes, nil for none.
@@ -89,6 +86,9 @@ type safeDeskArgs struct {
 	Policy func(policy *sidecar.ComputePolicy)
 	// The compute block of the network's ACL document beside fetch, without braces; empty for none.
 	Compute string
+	// Makes the network a Team's: Dana is a Member of it, and Ben, an Admin, sets its policy on a device of his own. Not
+	// with Mail.
+	Team bool
 	// Grants of the network's ACL document beside its members', each a JSON object.
 	Grants []string
 	// The scripted models' changes, nil for none: the one her agents run on and the cheap one.
