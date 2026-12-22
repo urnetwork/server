@@ -597,20 +597,10 @@ func (self *inst1World) runs(ctx context.Context) ([]*inst1Run, error) {
 	return runs, nil
 }
 
-// The one run of a session once the phone reads it whole: its harness, its prompt and its call, each once.
+// The one run of a session once the phone reads it whole: its harness, its prompt and its call, each once. The call only
+// reads, so the hook alone tells of it: ur's server records by itself a call that writes (RECORD.md section 6.3).
 func (self *inst1World) AwaitRun(ctx context.Context, t testing.TB, harness string, script *inst1Script) *inst1Run {
 	t.Helper()
-	return self.AwaitSession(ctx, t, harness, script, true)
-}
-
-// AwaitRun for a session whose hooks may not have run: without them its run is the only one no earlier session had, and
-// it holds the call that reached ur's server alone.
-func (self *inst1World) AwaitSession(ctx context.Context, t testing.TB, harness string, script *inst1Script, hooked bool) *inst1Run {
-	t.Helper()
-	prompts, sources := []string{script.Prompt}, []string{sidecar.RecordCoverageSourceHooks, sidecar.RecordCoverageSourceMcp}
-	if !hooked {
-		prompts, sources = nil, []string{sidecar.RecordCoverageSourceMcp}
-	}
 	waitCtx, cancel := context.WithTimeout(ctx, self.Settings.ArriveTimeout)
 	defer cancel()
 	var found *inst1Run
@@ -626,21 +616,17 @@ func (self *inst1World) AwaitSession(ctx context.Context, t testing.TB, harness 
 			return err
 		}
 		runs = slices.DeleteFunc(runs, func(run *inst1Run) bool {
-			if !hooked {
-				return slices.ContainsFunc(self.sessions, func(session *inst1Run) bool { return session.RunId == run.RunId })
-			}
 			return !slices.Contains(run.SessionIds, script.SessionId) && !slices.Contains(run.Prompts, script.Prompt)
 		})
 		if len(runs) != 1 {
 			return fmt.Errorf("the session has %d runs", len(runs))
 		}
 		found = runs[0]
-		if !slices.Equal(found.Harness, []string{harness}) || !slices.Equal(found.Prompts, prompts) || !slices.Equal(found.Tools, []string{script.Tool}) {
+		if !slices.Equal(found.Harness, []string{harness}) || !slices.Equal(found.Prompts, []string{script.Prompt}) || !slices.Equal(found.Tools, []string{"ur/" + script.Tool}) {
 			return fmt.Errorf("the phone reads %+v", found)
 		}
 		// Grok Build tells no hook its session ended, so its coverage waits for the run to fall idle
-		slices.Sort(found.Sources)
-		if harness != inst1Grok && (!slices.Equal(found.Covered, []string{harness}) || !slices.Equal(found.Sources, sources)) {
+		if harness != inst1Grok && (!slices.Equal(found.Covered, []string{harness}) || !slices.Contains(found.Sources, sidecar.RecordCoverageSourceHooks)) {
 			return fmt.Errorf("the phone reads the coverage of %+v", found)
 		}
 		return nil
