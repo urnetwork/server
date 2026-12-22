@@ -38,7 +38,7 @@ func TestE2eUserTier26(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
 		defer cancel()
 		world := newTierReserveWorld(t, &tierReserveArgs{
-			seed: qualification.seed, format2: "  format2: {enabled: true, percent: 100, purge: on, drop: on}", gbByteCount: tierReserveGb,
+			seed: qualification.seed, format2: "  format2: {enabled: true, percent: 100, purge: on, drop: on}", gbByteCount: tierReserveGb, purges: true,
 		})
 		defer world.close()
 		network := world.addNetwork(ctx, "sam", 1, tierReserveDevice)
@@ -132,7 +132,7 @@ func TestE2eUserTier26(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("EVS never deleted the version Sam overwrote: %v", err)
 		}
-		world.awaitStored(ctx, network.NetworkId)
+		world.awaitStoredBeside(ctx, network.NetworkId, tierReserveByteCount(lost.segments))
 
 		hours := []tierReserveHour{hour}
 		storageCharges := world.settings.StorageNanoUsd(hour.heldBytes, world.settings.StorageChargeInterval)

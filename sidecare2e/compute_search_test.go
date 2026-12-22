@@ -98,6 +98,10 @@ func (self *computeSearchWorld) lapseSearches(ctx context.Context) {
 // its budgets, its day and its rate. Outcomes reach the broker as an hour's counts of every network together, and no
 // word of a search reaches its log or its metrics.
 func TestComputeSearchEndToEnd(t *testing.T) {
+	// a process of its own writes its log to files, which the scan reads
+	if !inComputeTlsChild(t) {
+		return
+	}
 	logDir := prepareComputePrivacyLogs(t)
 	runComputeSearchCase(t, 15*time.Minute, func(ctx context.Context, world *computeSearchWorld) {
 		t := world.t

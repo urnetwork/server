@@ -162,6 +162,8 @@ func withUserReviewRepository(t *testing.T, directory string, run func(testing.T
 			t.Fatal(err)
 		}
 		for _, core := range []*sidecar.Sidecar{laptop, build} {
+			// a session's claim and journal are the device's own signed writes
+			prepareUserBotFileRecord(ctx, t, core)
 			if err := core.SetInferLocalEngine(model); err != nil {
 				t.Fatal(err)
 			}
@@ -327,8 +329,11 @@ func (self *userReviewRepository) repair(t testing.TB, ctx context.Context) {
 
 	// the run held everything the reviewer must not read
 	last := calls[len(calls)-2].Request
-	held := strings.Builder{}
+	held, answered := strings.Builder{}, strings.Builder{}
 	for _, message := range last.Messages {
+		if message.ToolCallId != "" {
+			fmt.Fprintf(&answered, "%s: %s\n", message.ToolCallId, message.Text())
+		}
 		raw, err := json.Marshal(message)
 		if err != nil {
 			t.Fatal(err)
@@ -337,7 +342,7 @@ func (self *userReviewRepository) repair(t testing.TB, ctx context.Context) {
 	}
 	for _, name := range []string{"plan", "first question", "first advice", "second question", "second advice", "command", "failed test"} {
 		if !strings.Contains(held.String(), self.private[name]) {
-			t.Fatalf("the run's own conversation lost its %s", name)
+			t.Fatalf("the run's own conversation lost its %s; its calls answered:\n%s", name, answered.String())
 		}
 	}
 	if len(last.Tools) == 0 {

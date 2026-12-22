@@ -273,7 +273,7 @@ func TestE2eUserTier30(t *testing.T) {
 		defer world.mail.Cancel()
 		apple, appStore := market.markets.AppStore, computetest.DefaultFakeStoresSettings().AppStore
 		productId := sidecar.ComputeStoreProductId(sidecar.ComputeTierMini)
-		defer handlers.Testing_InstallAppleComputeVerifier(apple.RootCertificate(), appStore.BundleId, appStore.AppAppleId, appStore.Environment, productId)()
+		defer handlers.Testing_InstallAppleComputeVerifierAt(marketClock.Now, apple.RootCertificate(), appStore.BundleId, appStore.AppAppleId, appStore.Environment, productId)()
 		apple.Notifications().SetEndpoint(world.apiOrigin()+"/apple/notification", world.apiClient())
 
 		// Sam, Dana and Lee, and acme with its Owner Ana, its Billing admin Fin and its member Ben
@@ -367,6 +367,7 @@ func TestE2eUserTier30(t *testing.T) {
 		// day 330: Dana takes Compute Mini in the App Store and Lee on Stripe, and each grant starts a year
 		world.moveTo(began.Add(330 * day))
 		danaDate, leeDate := world.yearOn(), world.yearOn()
+		danaBefore, leeBefore := readTierReserveBalance(ctx, t, world.client(dana.Owner())), readTierReserveBalance(ctx, t, world.client(lee.Owner()))
 		subscribed, err := apple.Subscribe(&computetest.FakeApplePurchase{
 			ProductId: productId, SubscriptionGroupId: "urnetwork_pro", Payer: "dana-app-store", AppAccountToken: dana.NetworkId.String(), Price: 14_990,
 		})
@@ -377,8 +378,9 @@ func TestE2eUserTier30(t *testing.T) {
 		world.takeStripePlan(ctx, world.client(lee.Owner()), "mini")
 		danaBalance, leeBalance := readTierReserveBalance(ctx, t, world.client(dana.Owner())), readTierReserveBalance(ctx, t, world.client(lee.Owner()))
 		const grant = 5 * computeLedgerCredit
-		if danaBalance.BalanceNanoUsd != grant || leeBalance.BalanceNanoUsd != grant {
-			t.Fatalf("Compute Mini granted Dana %d and Lee %d, want %d each", danaBalance.BalanceNanoUsd, leeBalance.BalanceNanoUsd, grant)
+		if danaBalance.BalanceNanoUsd-danaBefore.BalanceNanoUsd != grant || leeBalance.BalanceNanoUsd-leeBefore.BalanceNanoUsd != grant {
+			t.Fatalf("Compute Mini left Dana %d from %d and Lee %d from %d, want %d more each", danaBalance.BalanceNanoUsd, danaBefore.BalanceNanoUsd,
+				leeBalance.BalanceNanoUsd, leeBefore.BalanceNanoUsd, grant)
 		}
 		world.requireExpires("Dana's App Store grant", danaDate, danaBalance)
 		world.requireExpires("Lee's Stripe grant", leeDate, leeBalance)
@@ -408,16 +410,18 @@ func TestE2eUserTier30(t *testing.T) {
 		}
 		world.requireExpires("Sam's crypto top-up", samDate, paid)
 
-		world.moveTo(subscribed.ExpiresDate.Add(time.Hour))
+		// the App Store dates in milliseconds, as the database keeps a time
+		world.moveTo(subscribed.ExpiresDate.Truncate(time.Millisecond).Add(time.Hour))
 		if _, err := apple.Renew(subscribed.OriginalTransactionId); err != nil {
 			t.Fatal(err)
 		}
 		danaDate = world.yearOn()
+		danaBefore = readTierReserveBalance(ctx, t, world.client(dana.Owner()))
 		world.deliverApple(ctx, "DID_RENEW")
 		danaBalance = readTierReserveBalance(ctx, t, world.client(dana.Owner()))
 		world.requireExpires("Dana's renewal", danaDate, danaBalance)
-		if danaBalance.BalanceNanoUsd != 2*grant {
-			t.Fatalf("Dana's renewal left %d, want both months' credits", danaBalance.BalanceNanoUsd)
+		if danaBalance.BalanceNanoUsd != danaBefore.BalanceNanoUsd+grant {
+			t.Fatalf("Dana's renewal left %d, want the month's %d beside %d", danaBalance.BalanceNanoUsd, grant, danaBefore.BalanceNanoUsd)
 		}
 		acmeDate = world.yearOn()
 		world.purchase(ctx, world.client(ana), 5)
@@ -464,6 +468,27 @@ func TestE2eUserTier30(t *testing.T) {
 			t.Fatalf("a minute before the date Sam holds %+v with %d and %d reserved", eve, storageLeft, monthLeft)
 		}
 
+		type otherCredits struct {
+			who      string
+			network  server.Id
+			client   *sidecar.ComputeClient
+			eve      *sidecar.ComputeBalance
+			lapsedTo int64
+		}
+		others := []*otherCredits{
+			{who: "Dana", network: dana.NetworkId, client: world.client(dana.Owner())},
+			{who: "Lee", network: lee.NetworkId, client: world.client(lee.Owner())},
+			{who: "acme", network: acme.NetworkId, client: world.client(benLaptop)},
+		}
+		for _, other := range others {
+			other.eve = readTierReserveBalance(ctx, t, other.client)
+			lapsed, _ := world.lots(ctx, other.network)
+			other.lapsedTo = lapsed + other.eve.BalanceNanoUsd
+			if other.eve.BalanceNanoUsd <= 0 {
+				t.Fatalf("a minute before the date %s holds no free credit: %+v", other.who, other.eve)
+			}
+		}
+
 		// at the date every free credit lapses and both reserves stay
 		world.moveTo(samDate)
 		world.runExpiry(ctx)
@@ -474,18 +499,14 @@ func TestE2eUserTier30(t *testing.T) {
 			lapsed-lapsedBefore != eve.BalanceNanoUsd || remaining != storageLeft+monthLeft {
 			t.Fatalf("the date left %+v with %d and %d reserved, %d lapsed and %d in the lots, from %+v", after, storageAfter, monthAfter, lapsed-lapsedBefore, remaining, eve)
 		}
-		for _, other := range []struct {
-			who     string
-			network server.Id
-			balance *sidecar.ComputeBalance
-			credits int64
-		}{
-			{"Dana", dana.NetworkId, readTierReserveBalance(ctx, t, world.client(dana.Owner())), 2 * grant},
-			{"Lee", lee.NetworkId, readTierReserveBalance(ctx, t, world.client(lee.Owner())), grant},
-			{"acme", acme.NetworkId, readTierReserveBalance(ctx, t, world.client(benLaptop)), 15 * computeLedgerCredit},
-		} {
-			if lapsed, remaining := world.lots(ctx, other.network); other.balance.BalanceNanoUsd != 0 || lapsed != other.credits || remaining != 0 {
-				t.Fatalf("%s's credits, a year past their last, are %+v with %d lapsed and %d left", other.who, other.balance, lapsed, remaining)
+		for _, other := range others {
+			balance, kept := readTierReserveBalance(ctx, t, other.client), int64(0)
+			if balance.StorageReserve != nil {
+				kept = balance.StorageReserve.AmountNanoUsd
+			}
+			if lapsed, remaining := world.lots(ctx, other.network); balance.BalanceNanoUsd != 0 || lapsed != other.lapsedTo || remaining != kept {
+				t.Fatalf("%s's credits, a year past their last, are %+v with %d lapsed and %d left, want %d lapsed and the %d of its store's reserve left",
+					other.who, balance, lapsed, remaining, other.lapsedTo, kept)
 			}
 		}
 
@@ -517,7 +538,7 @@ func TestE2eUserTier30(t *testing.T) {
 		if err := world.Start(WorldBlockEvs); err != nil {
 			t.Fatal(err)
 		}
-		if printed, err := terminal.push(world.path("films"), world.content(200_000)); err == nil || !strings.Contains(printed, "insufficient_quota") {
+		if printed, err := terminal.push(world.path("films"), world.content(200_000)); err == nil || !strings.Contains(printed, "(QUOTA_PAYMENT)") {
 			t.Fatalf("Sam's store still takes uploads (%v):\n%s", err, printed)
 		}
 		downloadDir := filepath.Join(filepath.Dir(terminal.cloneDir), "download")

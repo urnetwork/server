@@ -54,8 +54,9 @@ func worldAwaitEvsUsage(ctx context.Context, recorder *sidecart3.EvsUsageRecorde
 	}
 }
 
-// One network's write crosses evs and counts to it alone; its usage batch, whose first answer is lost, is sent again
-// under its id and moves its stored count once; and at its limit the list evs reads names it and not the other.
+// One network's write crosses evs and counts to it alone; a usage batch that never arrives and one whose answer is lost
+// are each sent again under their id and move the stored count once; and at its limit the list evs reads names it and
+// not the other.
 func TestE2eWorldRecordsEvsUsage(t *testing.T) {
 	settings := defaultWorldEvsUsageSettings()
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -81,8 +82,10 @@ func TestE2eWorldRecordsEvsUsage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := recorder.Arm(sidecart3.EvsUsageFaultReportAnswerLost, 1); err != nil {
-			t.Fatal(err)
+		for _, fault := range []sidecart3.EvsUsageFault{sidecart3.EvsUsageFaultReportDown, sidecart3.EvsUsageFaultReportAnswerLost} {
+			if err := recorder.Arm(fault, 1); err != nil {
+				t.Fatal(err)
+			}
 		}
 		before, samBefore := recorder.TransferByteCount(dana), recorder.TransferByteCount(sam)
 		_, storedBefore := recorder.Reported(dana)
@@ -103,18 +106,20 @@ func TestE2eWorldRecordsEvsUsage(t *testing.T) {
 			t.Errorf("the write counted %d bytes to the other network", crossed)
 		}
 
-		// the batches evs sent moved the stored count, the one sent twice once
+		// the batches evs sent moved the stored count, each resent one once
 		err = worldAwaitEvsUsage(ctx, recorder, func() bool {
 			_, stored := recorder.Reported(dana)
-			resent := false
+			resentCount, answered := 0, true
 			for _, batch := range recorder.Batches() {
-				resent = resent || batch.SendCount == 2 && batch.Answered
+				resentCount += batch.SendCount - 1
+				answered = answered && batch.Applied && batch.Answered
 			}
-			return int64(settings.WriteByteCount) <= stored-storedBefore && resent
+			return int64(settings.WriteByteCount) <= stored-storedBefore && resentCount == 2 && answered
 		})
 		if err != nil {
-			t.Fatalf("no batch was sent again and answered: %v", err)
+			t.Fatalf("the batches of the two faults were not sent again and answered: %v", err)
 		}
+		connect.AssertEqual(t, recorder.Acted(sidecart3.EvsUsageFaultReportDown), 1)
 		connect.AssertEqual(t, recorder.Acted(sidecart3.EvsUsageFaultReportAnswerLost), 1)
 		// the ledger takes a batch before the recorder hears its answer, so the two agree at the answer, not between
 		stored := int64(0)

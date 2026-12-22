@@ -279,11 +279,14 @@ type tierStorageMember struct {
 	mayBuy bool
 }
 
-func openTierStorageMember(ctx context.Context, t testing.TB, member *WorldTeamMember, name string, mayBuy bool) *tierStorageMember {
+func openTierStorageMember(ctx context.Context, t testing.TB, world *userTierStorageWorld, member *WorldTeamMember, name string, mayBuy bool) *tierStorageMember {
 	t.Helper()
 	device := member.Devices()[0]
+	laptop := openTierLaptop(ctx, t, device)
+	// the app counts the days to a deletion by the ledger's days
+	sdk.SetSidecarComputeClockForTest(t, laptop.compute, world.clock)
 	return &tierStorageMember{
-		name: name, email: member.Email, laptop: openTierLaptop(ctx, t, device), mayBuy: mayBuy,
+		name: name, email: member.Email, laptop: laptop, mayBuy: mayBuy,
 		hints: &pay3NoticeDevice{id: connect.Id(device.Sidecar().Identity().ClientId), redis: model.NewSidecarPushRedis(nil)},
 	}
 }
