@@ -674,8 +674,6 @@ user stack default sidecare2e TestE2eUserCache18
 user stack default sidecare2e TestE2eUserCache19
 user stack default sidecare2e TestE2eUserCache20
 user stack default sidecare2e TestE2eUserImp2
-user stack default sidecare2e TestE2eUserImp12
-user stack default sidecare2e TestE2eUserImp13
 user stack default sidecare2e TestE2eUserImp15
 user stack default sidecare2e TestE2eUserImp15Review
 user stack default sidecare2e TestE2eUserImp15Release
@@ -968,6 +966,9 @@ user stack default sidecare2e TestE2eUserOvr10
 user stack default sidecare2e TestE2eUserHstr16 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr17 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr17Parity tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserHstr17ParityRest tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserHstr17ParityRestTainted tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserHstr17ParityTainted tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr17WebSearch tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr18 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr19 tags=sidecar_testhooks

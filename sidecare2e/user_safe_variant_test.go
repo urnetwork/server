@@ -156,6 +156,12 @@ func runUserSafe3Community(t *testing.T, run *safeQualification) {
 		if tip := world.HostedTip(ctx, t); tip != 0 {
 			t.Fatalf("api holds a log to %d", tip)
 		}
+		// nor do our stores hold any of it, or anything of a device of hers
+		sidecarIds := []sidecar.Id{phoneId, tabletId}
+		if onStore {
+			sidecarIds = append(sidecarIds, world.Nas.Binding.SidecarId)
+		}
+		closing.keepsItsOwnStore(world.Network, sidecarIds, repoId)
 		closing.finish(ctx, t)
 	})
 }

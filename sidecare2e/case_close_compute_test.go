@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -148,10 +147,6 @@ func (self *caseClose) readComputeBooks(ctx context.Context) (*sidecartest.CaseR
 	reading.Looked("compute ledger", 1)
 	accounts, err := self.computeAccountsLeft()
 	if err != nil {
-		if self.settings.Close.TrialNotes {
-			reading.Note("on trial, accounts", err.Error())
-			return reading, nil
-		}
 		return nil, err
 	}
 	reading.Note("compute accounts", fmt.Sprint(len(accounts)))
@@ -164,10 +159,6 @@ func (self *caseClose) readComputeBooks(ctx context.Context) (*sidecartest.CaseR
 	}
 	reading.Note("compute operations left open", fmt.Sprint(open))
 	slices.Sort(wrong)
-	if self.settings.Close.TrialNotes && 0 < len(wrong) {
-		reading.Note("on trial, accounts", strings.Join(wrong, "\n"))
-		return reading, nil
-	}
 	for _, each := range wrong {
 		reading.Findf("%s", each)
 	}

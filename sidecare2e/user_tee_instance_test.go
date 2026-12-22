@@ -648,7 +648,8 @@ func TestE2eUserTee2(t *testing.T) {
 	declare := args.Close
 	args.Close = func(closing *caseClose) {
 		declare(closing)
-		closing.leaveOut("the traffic of 2,000 runs takes longer to scan than the case has; TestE2eUserTee2ThreeMachines scans that of 300 runs such as these", sidecartest.CaseCheckPrivacy)
+		closing.settings.DropTraffic = true
+		closing.leaveOut("the traffic of 2,000 runs is more than the container's 9 GB of memory hold; TestE2eUserTee2ThreeMachines scans that of 300 runs such as these", sidecartest.CaseCheckPrivacy)
 	}
 	runUserTeeCase(t, 2, args, func(ctx context.Context, world *userTeeWorld) {
 		dana := world.addPerson(ctx, "user-tee-2-dana")

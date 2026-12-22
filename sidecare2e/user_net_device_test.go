@@ -163,13 +163,25 @@ func (self *net1Server) login(ctx context.Context, address string, words ...stri
 	if err != nil {
 		return "", err
 	}
-	arguments := append([]string{"-F", "none", "-i", self.keyPath, "-p", port, "-o", "BatchMode=yes", "-o", "HostKeyAlias=server",
+	arguments := append([]string{"-F", "none", "-i", self.keyPath, "-p", port, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "HostKeyAlias=server",
 		"-o", "UserKnownHostsFile=" + filepath.Join(filepath.Dir(self.keyPath), "known_hosts"), host}, words...)
 	output, err := exec.CommandContext(ctx, "ssh", arguments...).CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("ssh server: %w: %s", err, output)
 	}
 	return string(output), nil
+}
+
+// Waits until `ssh server echo <word>` on the laptop logs in and prints the word: a port just served answers once the
+// server's own state holds it.
+func (self *net1Server) awaitLogin(ctx context.Context, address string, word string) error {
+	return s5Wait(ctx, func() error {
+		printed, err := self.login(ctx, address, "echo", word)
+		if err == nil && strings.TrimSpace(printed) != word {
+			err = fmt.Errorf("the login printed %q", printed)
+		}
+		return err
+	})
 }
 
 // The page at address, asked for as server's.
@@ -496,9 +508,8 @@ func runNet1Shared(ctx context.Context, t testing.TB, world *userVariantWorld, c
 	}
 	web, login := forward(80), forward(22)
 	opens(web, "the laptop opens the server's page")
-	word := world.World.T3().Net().Capture().CanaryText("net1 login")
-	if printed, err := served.login(ctx, login, "echo", word); err != nil || strings.TrimSpace(printed) != word {
-		t.Fatalf("log in to the server: %v %q", err, printed)
+	if err := served.awaitLogin(ctx, login, world.World.T3().Net().Capture().CanaryText("net1 login")); err != nil {
+		t.Fatalf("log in to the server: %v\n%s\n%s", err, laptop.recentLogs(), server.recentLogs())
 	}
 
 	// Also: the laptop leaves its network in the middle of a download and joins another.

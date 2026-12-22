@@ -172,9 +172,9 @@ func runUserWeb4Native(t *testing.T, run *userVariantRun) {
 			run.AddFaults(1)
 			journey.awaitListeners(ctx, t, heavy.app.GetSidecarId().String(), light.app.GetSidecarId().String())
 		}
-		// each device's resident is made again too, under the open jobs, and then a device that never spoke to a
-		// worker reaches one
-		journey.awaitResidents(ctx, t, world.Laptop.Binding.ClientId, world.Phone.app.Core().Identity().ClientId,
+		// each device's resident is made again too, under the open jobs, and its key listed again, and then a device
+		// that never spoke to a worker reaches one
+		journey.awaitDevicesKnown(ctx, t, world.Laptop.Binding.ClientId, world.Phone.app.Core().Identity().ClientId,
 			heavy.app.Core().Identity().ClientId, light.app.Core().Identity().ClientId)
 		first.ping(t)
 		second.ping(t)
@@ -561,9 +561,9 @@ func (self *userWeb4Journey) loseRedis(ctx context.Context, t testing.TB) {
 	})
 }
 
-// Waits until connect knows again where each of clientIds is. Until its resident is made again, only a peer with a path
-// open to a device reaches it, and any other's dial finds no listener.
-func (self *userWeb4Journey) awaitResidents(ctx context.Context, t testing.TB, clientIds ...sidecar.Id) {
+// Waits until connect knows again where each of clientIds is and lists its key, both halves. Until then only a peer with
+// a path open to a device reaches it: any other cannot check the device's proof, and its dial finds no listener.
+func (self *userWeb4Journey) awaitDevicesKnown(ctx context.Context, t testing.TB, clientIds ...sidecar.Id) {
 	t.Helper()
 	started := time.Now()
 	waitCtx, cancel := context.WithTimeout(ctx, self.settings.ResidentTimeout)
@@ -572,6 +572,13 @@ func (self *userWeb4Journey) awaitResidents(ctx context.Context, t testing.TB, c
 		for _, clientId := range clientIds {
 			if model.GetResidentForClient(waitCtx, server.Id(clientId), 0) == nil {
 				return fmt.Errorf("client %s has no resident", clientId)
+			}
+			key, err := model.GetClientPublicKey(waitCtx, server.Id(clientId))
+			if err != nil || len(key) == 0 {
+				return fmt.Errorf("client %s has no listed key: %v", clientId, err)
+			}
+			if _, listed, err := model.GetClientPostQuantumKey(waitCtx, server.Id(clientId)); err != nil || !listed {
+				return fmt.Errorf("client %s has no listed post-quantum key: %v", clientId, err)
 			}
 		}
 		return nil

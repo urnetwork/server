@@ -70,7 +70,11 @@ func TestE2eUserFile11(t *testing.T) {
 		if len(rows) != userFile11Count || beside != "" {
 			t.Errorf("ur find gave %d files and said %q, want the %d Dana saved", len(rows), beside, userFile11Count)
 		}
-		if found := findUserFiles(t, reach.phone.app, map[string]any{"pattern": "secret-plan-*.md", "path": notes.remote}); len(found.Files) != userFile11Count {
+		// the phone names the repo by its network's label, which the desk's core never asked for
+		phoneCore := reach.phone.app.Core()
+		awaitUserFilePhoneLabel(ctx, t, phoneCore)
+		onPhone := userFileRemote(t, phoneCore, phoneCore.EvsClient(), notes.id)
+		if found := findUserFiles(t, reach.phone.app, map[string]any{"pattern": "secret-plan-*.md", "path": onPhone}); len(found.Files) != userFile11Count {
 			t.Errorf("the phone's find gave %d files: %v", len(found.Files), found.Coverage)
 		}
 		closing.Effects().Read("a save", func(ctx context.Context) ([]string, error) {
