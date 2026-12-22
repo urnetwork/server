@@ -10,8 +10,11 @@ import (
 // environment has none, or an inert one (TestProAbsent), so it grants, caps
 // and sells nothing.
 //
-// The values are synthetic, not the deployed pro.yml's, and only those this
-// package's tests need: a test that needs another sets it on top.
+// The values are synthetic, and only those this package's tests need: a test
+// that needs another sets it on top. The data amounts, the referral bonuses and
+// the referral cap differ from those TestProConfig expects of the deployed
+// pro.yml, so a deployed value fixed in the code fails; the periods are the
+// same.
 //
 // Pro() is one value for the process, so a parallel test must not use this. Go
 // starts the parallel tests only once every other test has ended, and so has
@@ -26,7 +29,7 @@ func installSyntheticPro(t testing.TB) {
 		ReferralBonus:  4 * Gib,
 		ReferredBonus:  1 * Gib,
 		ReferralPeriod: 24 * time.Hour,
-		MaxReferrals:   20,
+		MaxReferrals:   7,
 		ReferralTerms:  DefaultReferralTermsSettings(),
 	}
 }

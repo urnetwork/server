@@ -244,7 +244,7 @@ func TestCryptoCreditRenewalBalanceRevenueAndOffer(t *testing.T) {
 		connect.AssertEqual(t, periods[0].endTime.Equal(renewal.endTime), true)
 		connect.AssertEqual(t, periods[0].subsidy, model.UsdToNanoCents(3))
 		connect.AssertEqual(t, len(grants), 1)
-		connect.AssertEqual(t, grants[0].startByteCount, model.Pro().DataAmount(true))
+		connect.AssertEqual(t, grants[0].startByteCount, 2*model.Tib)
 		connect.AssertEqual(t, grants[0].startTime.Equal(renewal.startTime), true)
 		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
 

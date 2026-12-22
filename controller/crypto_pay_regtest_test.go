@@ -1279,7 +1279,7 @@ func cryptoRegtestEndToEndAsset(
 	for _, balance := range model.GetActiveTransferBalances(ctx, networkId) {
 		if balance.Pro {
 			proBalances += 1
-			connect.AssertEqual(t, balance.StartBalanceByteCount, model.Pro().DataAmount(true))
+			connect.AssertEqual(t, balance.StartBalanceByteCount, 2*model.Tib)
 			connect.AssertEqual(t, balance.GrantKind, model.GrantKindPro)
 		}
 	}
