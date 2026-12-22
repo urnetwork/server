@@ -472,6 +472,9 @@ func (self *userHumanWorld) connectRegistry(ctx context.Context, t testing.TB) {
 		}
 		t.Cleanup(remove)
 	}
+	if notice := safetyRouteView(t, self.phone.app, sidecar.ServiceCustomDisclosure); !notice.Asks || notice.Summary == "" {
+		t.Fatalf("the phone's notice for a service of her own: %+v", notice)
+	}
 	if err := self.phone.app.AckDisclosure(sidecar.ServiceCustomDisclosure); err != nil {
 		t.Fatalf("acknowledge what a connected service of her own reads: %v", err)
 	}
