@@ -26,7 +26,7 @@ import (
 // Cleo's agent parks what needs her, goes on with the rest, and hears of each decision once.
 func TestE2eUserPar1(t *testing.T) {
 	const model = "parking"
-	args := &userParDeskArgs{Who: "cleo", Team: true, Calendar: true, Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)}}
+	args := &userParDeskArgs{Who: "cleo", Roomy: true, Team: true, Calendar: true, Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)}}
 	withUserParDesk(t, "PAR-1", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		site := &userParSite{ctx: ctx, desk: desk, pathTexts: map[string]string{
 			"docs/setup.md": desk.canary("Setup: install the tools") + "\n",
@@ -52,7 +52,7 @@ func TestE2eUserPar2(t *testing.T) {
 	// the setting the bench would give a model that needs its answer in the call
 	waits := userParDeskModel(patient, sidecar.HarnessStrengthStrong)
 	waits.HarnessSettings = &sidecar.HarnessModelSettings{AskAndContinue: sidecar.HarnessSwitchOff, MeasuredOn: "2026-12-14"}
-	args := &userParDeskArgs{Who: "dana", Calendar: true, Models: []*sidecar.InferManifestModel{
+	args := &userParDeskArgs{Who: "dana", Roomy: true, Calendar: true, Models: []*sidecar.InferManifestModel{
 		userParDeskModel(strong, sidecar.HarnessStrengthStrong), waits, userParDeskModel(weak, sidecar.HarnessStrengthWeak),
 	}}
 	withUserParDesk(t, "PAR-2", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
@@ -81,10 +81,10 @@ func TestE2eUserPar2(t *testing.T) {
 	})
 }
 
-// Dana's program gives a question 45 minutes, and then the recommended choice stands.
+// Dana's laptop gives a question 45 minutes, and then the recommended choice stands.
 func TestE2eUserPar2Timeout(t *testing.T) {
 	const model = "asking"
-	args := &userParDeskArgs{Who: "dana", Calendar: true, Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)},
+	args := &userParDeskArgs{Who: "dana", Roomy: true, Calendar: true, Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)},
 		Device: func(settings *sidecar.SidecarSettings) { settings.Harness.QuestionTimeout = userParQuestionTimeout }}
 	withUserParDesk(t, "PAR-2", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		testUserParQuestionTimeout(ctx, t, desk, userParDeskModelName(model))
@@ -96,7 +96,7 @@ func TestE2eUserPar2Timeout(t *testing.T) {
 func TestE2eUserPar3(t *testing.T) {
 	const model = "keys"
 	container := newUserParContainer(t)
-	args := &userParDeskArgs{Who: "dana", Build: container, Models: []*sidecar.InferManifestModel{
+	args := &userParDeskArgs{Who: "dana", Roomy: true, Build: container, Models: []*sidecar.InferManifestModel{
 		userParDeskModel(model, sidecar.HarnessStrengthStrong),
 	}, Device: func(settings *sidecar.SidecarSettings) {
 		// the release's switch for the support skill, whose tool names no keys
@@ -114,7 +114,7 @@ func TestE2eUserPar4(t *testing.T) {
 		sidecar.HarnessStrengthStrong: "notes-strong",
 		sidecar.HarnessStrengthWeak:   "notes-weak",
 	}
-	args := &userParDeskArgs{Who: "sam", Models: []*sidecar.InferManifestModel{
+	args := &userParDeskArgs{Who: "sam", Roomy: true, Models: []*sidecar.InferManifestModel{
 		userParDeskModel(strengthNames[sidecar.HarnessStrengthStrong], sidecar.HarnessStrengthStrong),
 		userParDeskModel(strengthNames[sidecar.HarnessStrengthWeak], sidecar.HarnessStrengthWeak),
 	}}
@@ -140,7 +140,7 @@ func TestE2eUserPar4(t *testing.T) {
 func TestE2eUserPar5(t *testing.T) {
 	const model = "jobs"
 	container := newUserParContainer(t)
-	args := &userParDeskArgs{Who: "dana", Build: container,
+	args := &userParDeskArgs{Who: "dana", Roomy: true, Build: container,
 		Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)},
 		Device: func(settings *sidecar.SidecarSettings) {
 			settings.Harness.JobForegroundLimit = userParForegroundLimit
@@ -167,6 +167,7 @@ func TestE2eUserPar5(t *testing.T) {
 		if !agent.Run().Tainted() {
 			t.Fatal("the commands' output did not taint the run")
 		}
+		builder.checkMeter(t)
 		agent.finish(t)
 		builder.checkRecord(t, desk.build.record(ctx, t, runId, builder.model))
 	})

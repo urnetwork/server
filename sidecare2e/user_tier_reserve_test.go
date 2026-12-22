@@ -29,7 +29,7 @@ import (
 // overwrote and a repo he deleted each leave the count on their own clock, and the hour after returns their credits.
 func TestE2eUserTier26(t *testing.T) {
 	requireUserSdkFixture(t)
-	closing := newTierClose(t, "TIER-26", false)
+	closing := newTierWholeClose(t, "TIER-26", false)
 	qualification := readTierQualification(t, "TIER-26", "default", 1)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
@@ -220,6 +220,19 @@ func TestE2eUserTier26(t *testing.T) {
 		// what he kept still opens
 		world.open(ctx, "Sam's laptop", repo, keptPath, kept)
 		world.open(ctx, "Sam's laptop", repo, modelPath, model)
+		world.reserveShown("Sam's phone", phone.app, hour)
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: laptop.Follower().Client(),
+			deviceNames: tierReserveDevices(map[string]*sidecar.Sidecar{"Sam's laptop": laptop.Sidecar(), "Sam's phone": phone.app.Core()}),
+			files: []*caseRepoFile{
+				tierReserveFile(repo, keptPath, "Sam's laptop", kept), tierReserveFile(repo, modelPath, "Sam's laptop", model),
+			},
+			// what he uploaded and no longer has: the model's first version, the archive and the upload no push adopted
+			draws: map[string]int64{sidecar.QuotaMeterEvs: (20 + 30 + 10) * tierReserveGb},
+			statements: []string{
+				"sidecar_admit by Sam's laptop", "repo_create by Sam's laptop", "repo_create by Sam's laptop", "repo_delete by Sam's laptop",
+			},
+		})
 		closing.finish(ctx, t)
 	})
 	qualification.finish(t)
@@ -230,7 +243,7 @@ func TestE2eUserTier26(t *testing.T) {
 // funds it at the next hour. The case's migration wizard is TestE2eUserTier27Wizard.
 func TestE2eUserTier27(t *testing.T) {
 	requireUserSdkFixture(t)
-	closing := newTierClose(t, "TIER-27", true)
+	closing := newTierWholeClose(t, "TIER-27", true)
 	git := requireTierReserveGit(t)
 	qualification := readTierQualification(t, "TIER-27", "default", 1)
 	var world *tierReserveWorld
@@ -333,9 +346,11 @@ func TestE2eUserTier27(t *testing.T) {
 			}
 		}
 		requireListed(true)
-		if status, line := laptop.terminal("compute", "status"), tierReserveStatusLine(second); strings.Count(status, line) != 1 {
+		status, line := laptop.terminal("compute", "status"), tierReserveStatusLine(second)
+		if strings.Count(status, line) != 1 {
 			t.Fatalf("ur compute status does not say %q once:\n%s", line, status)
 		}
+		world.showed("Dana's laptop", "ur compute status", status, line)
 		if storage := laptop.terminal("storage", "status"); !strings.Contains(storage, "New uploads are paused until you add compute. Everything stored stays readable.\n") {
 			t.Fatalf("ur storage status does not say that uploads are paused:\n%s", storage)
 		}
@@ -370,11 +385,12 @@ func TestE2eUserTier27(t *testing.T) {
 		if err != nil || json.Unmarshal([]byte(sheet), upsell) != nil || upsell.Sheet != "upgrade" || upsell.Plan != "ultra" {
 			t.Fatalf("the phone offers %s, want the next plan (%v)", sheet, err)
 		}
+		world.showed("Dana's phone", "the upsell sheet", sheet, `"sheet":"upgrade"`, `"plan":"ultra"`)
 
 		// all she stored stays: she reads a file, downloads the repo and deletes a path
 		world.opened("Dana's phone", notesPath, userFindRead(ctx, t, evs, appFolderId, notesPath, 0).Data, notes)
 		world.open(ctx, "Dana's laptop", folder, photosPath, photos)
-		if head := world.download(laptop, "download", map[string][]byte{filmPath: film}); head != firstHead {
+		if head := world.download("Dana's laptop", laptop, "download", map[string][]byte{filmPath: film}); head != firstHead {
 			t.Fatalf("the downloaded repo is at %s, not at %s where Dana pushed it", head, firstHead)
 		}
 		if _, err := folder.WritePaths(ctx, &sidecar.EvsWritePathsArgs{Writes: []*sidecar.EvsPathWrite{{
@@ -423,11 +439,25 @@ func TestE2eUserTier27(t *testing.T) {
 		if remote := laptop.git("ls-remote", "origin", "refs/heads/main"); !strings.HasPrefix(remote, laptop.git("rev-parse", "HEAD")+"\t") {
 			t.Fatalf("the store's head is %q, want the upload that waited", remote)
 		}
-		world.download(laptop, "download-again", map[string][]byte{filmPath: film, sequelPath: sequel})
+		world.download("Dana's laptop", laptop, "download-again", map[string][]byte{filmPath: film, sequelPath: sequel})
 		requireStanding()
 		if charges := tierReserveAppStorageCharges(t, phone.app); len(charges) != 3 {
 			t.Fatalf("three hours wrote %d storage charges", len(charges))
 		}
+		world.reserveShown("Dana's phone", phone.app, third)
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: device.Follower().Client(),
+			deviceNames: tierReserveDevices(map[string]*sidecar.Sidecar{"Dana's laptop": device.Sidecar(), "Dana's phone": phone.app.Core()}),
+			files: []*caseRepoFile{
+				tierReserveFile(folder, notesPath, "Dana's laptop", notes), tierReserveFile(folder, photosPath, "Dana's laptop", photos),
+			},
+			// the two films git pushed
+			draws: map[string]int64{sidecar.QuotaMeterEvs: int64(len(film) + len(sequel))},
+			statements: []string{
+				"sidecar_admit by Dana's laptop", "repo_create by Dana's laptop", "repo_grant by Dana's laptop",
+				"repo_create by Dana's laptop", "repo_grant by Dana's laptop",
+			},
+		})
 		closing.finish(ctx, t)
 		qualification.completed = true
 	})
@@ -444,7 +474,7 @@ func TestE2eUserTier27Wizard(t *testing.T) {
 // Cleo's upload she sees Ask your admin, and the Owner and the Billing admin are asked.
 func TestE2eUserTier28(t *testing.T) {
 	requireUserSdkFixture(t)
-	closing := newTierClose(t, "TIER-28", false)
+	closing := newTierWholeClose(t, "TIER-28", false)
 	qualification := readTierQualification(t, "TIER-28", "default", 1)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
@@ -492,7 +522,8 @@ func TestE2eUserTier28(t *testing.T) {
 		world.publishCatalog(ctx)
 
 		// two members' uploads, one reserve on the one balance
-		reports := map[string][]byte{}
+		reports, reportFiles := map[string][]byte{}, []*caseRepoFile{}
+		memberNames := map[string]string{ana.Name: "Ana's laptop", ben.Name: "Ben's laptop"}
 		for _, device := range []*sidecart3.T3Device{ana, ben} {
 			path := world.path(tierReserveStored, "reports")
 			body, written, err := world.upload(ctx, tierReserveRepo(t, device, repo.RepoId()), tierReserveStored, path, 49_900_000, "")
@@ -500,6 +531,7 @@ func TestE2eUserTier28(t *testing.T) {
 				t.Fatalf("%s uploads 50 GB: %+v, %v", device.Name, written, err)
 			}
 			reports[path] = body
+			reportFiles = append(reportFiles, tierReserveFile(repo, path, memberNames[device.Name], body))
 		}
 		stored := world.awaitStored(ctx, team.NetworkId)
 		hour := world.nextHour(ctx, team.NetworkId)
@@ -553,6 +585,7 @@ func TestE2eUserTier28(t *testing.T) {
 		if err != nil || json.Unmarshal([]byte(sheet), upsell) != nil || upsell.Sheet != "request" || upsell.Plan != "mini" {
 			t.Fatalf("Cleo's phone shows %s, want Ask your admin for Compute Mini (%v)", sheet, err)
 		}
+		world.showed("Cleo's phone", "the upsell sheet", sheet, `"sheet":"request"`, `"plan":"mini"`)
 		for range 2 {
 			if err := cleoPhone.app.Compute().Request(action); err != nil {
 				t.Fatalf("Cleo asks her admin: %v", err)
@@ -561,9 +594,11 @@ func TestE2eUserTier28(t *testing.T) {
 
 		// the Owner and the Billing admin are asked once, and no other member sees it
 		tiers := &sidecar.ComputeTiers{}
-		if answer, err := anaPhone.app.Compute().Tiers(); err != nil || json.Unmarshal([]byte(answer), tiers) != nil {
-			t.Fatalf("read the plans on Ana's phone: %s, %v", answer, err)
+		needsYou, err := anaPhone.app.Compute().Tiers()
+		if err != nil || json.Unmarshal([]byte(needsYou), tiers) != nil {
+			t.Fatalf("read the plans on Ana's phone: %s, %v", needsYou, err)
 		}
+		world.showed("Ana's phone", "Needs you", needsYou, cleo.MemberId.String(), fmt.Sprintf(`"action":%q`, action), `"plan":"mini"`)
 		finTiers, err := world.client(fin).Tiers(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -590,6 +625,23 @@ func TestE2eUserTier28(t *testing.T) {
 		for path, body := range reports {
 			world.open(ctx, "Cleo's laptop", tierReserveRepo(t, cleoLaptop, repo.RepoId()), path, body)
 		}
+		world.reserveShown("Ana's phone", anaPhone.app, hour)
+		closing.expect(&caseNetwork{
+			network: team.T3Network, client: ana.Follower().Client(),
+			deviceNames: tierReserveDevices(map[string]*sidecar.Sidecar{
+				"Ana's laptop": ana.Sidecar(), "Ana's phone": anaPhone.app.Core(), "Ben's laptop": ben.Sidecar(),
+				"Cleo's laptop": cleoLaptop.Sidecar(), "Cleo's phone": cleoPhone.app.Core(), "Fin's laptop": fin.Sidecar(),
+			}),
+			files: reportFiles,
+			statements: []string{
+				"repo_create(directory) by Ana's laptop",
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+				"repo_create by Ana's laptop", "repo_grant by Ana's laptop", "repo_grant by Ana's laptop",
+				"sidecar_admit by Ana's laptop", "sidecar_admit by Cleo's laptop",
+			},
+		})
 		closing.finish(ctx, t)
 	})
 	qualification.finish(t)
@@ -599,7 +651,7 @@ func TestE2eUserTier28(t *testing.T) {
 // 40 GB copy says once what it sets aside before anything leaves her laptop, where a 10 GB copy says nothing.
 func TestE2eUserTier29(t *testing.T) {
 	requireUserSdkFixture(t)
-	closing := newTierClose(t, "TIER-29", false)
+	closing := newTierWholeClose(t, "TIER-29", false)
 	git := requireTierReserveGit(t)
 	qualification := readTierQualification(t, "TIER-29", "default", 1)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -670,11 +722,15 @@ func TestE2eUserTier29(t *testing.T) {
 			if strings.Count(status, line) != 1 {
 				t.Fatalf("ur compute status does not say %q once:\n%s", line, status)
 			}
+			world.showed("Dana's laptop", "ur compute status", status, line)
 		}
-		if storage := laptop.terminal("storage", "status"); !strings.Contains(storage, "120 GB stored · 5.92 credits set aside for retention\n"+
-			"Deleted data is kept up to 30 days before it's gone, so its storage is set aside ahead. It comes back as stored data goes.\n") {
+		const reserveWhy = "120 GB stored · 5.92 credits set aside for retention\n" +
+			"Deleted data is kept up to 30 days before it's gone, so its storage is set aside ahead. It comes back as stored data goes.\n"
+		storage := laptop.terminal("storage", "status")
+		if !strings.Contains(storage, reserveWhy) {
 			t.Fatalf("the storage screen does not say what is set aside and why:\n%s", storage)
 		}
+		world.showed("Dana's laptop", "ur storage status", storage, reserveWhy)
 
 		// the 40 GB copy: its estimate stands before the first byte leaves the laptop
 		estimates := watchTierReserveEvents(t, device.Sidecar(), sidecar.SidecarEventStorageEstimate)
@@ -691,6 +747,7 @@ func TestE2eUserTier29(t *testing.T) {
 		if err != nil || strings.Count(printed, world.estimate(40, sent)) != 1 || strings.Count(printed, "This adds about") != 1 {
 			t.Fatalf("the 40 GB copy did not go through with its estimate %q once (%v):\n%s", world.estimate(40, sent), err, printed)
 		}
+		world.showed("Dana's laptop", "git push", printed, world.estimate(40, sent))
 		if writes.Load() == 0 || estimated == "" || len(estimates) != 0 {
 			t.Fatalf("the 40 GB copy made %d writes with the estimate %q and %d more", writes.Load(), estimated, len(estimates))
 		}
@@ -704,7 +761,7 @@ func TestE2eUserTier29(t *testing.T) {
 		if head, remote := laptop.git("rev-parse", "HEAD"), laptop.git("ls-remote", "origin", "refs/heads/main"); !strings.HasPrefix(remote, head+"\t") {
 			t.Fatalf("the store's head is %q, want both copies at %s", remote, head)
 		}
-		world.download(laptop, "download", copies)
+		world.download("Dana's laptop", laptop, "download", copies)
 
 		// the app's sheet has the case's own figures, and none for 10 GB
 		sheet, err := phone.app.Compute().StorageEstimate(40_000_000_000)
@@ -715,6 +772,17 @@ func TestE2eUserTier29(t *testing.T) {
 		if sheet, err := phone.app.Compute().StorageEstimate(10_000_000_000); err != nil || sheet != "" {
 			t.Fatalf("the app shows an estimate of 10 GB: %s, %v", sheet, err)
 		}
+		world.reserveShown("Dana's phone", phone.app, hour)
+		copiedByteCount := int64(0)
+		for _, body := range copies {
+			copiedByteCount += int64(len(body))
+		}
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: device.Follower().Client(),
+			deviceNames: tierReserveDevices(map[string]*sidecar.Sidecar{"Dana's laptop": device.Sidecar(), "Dana's phone": phone.app.Core()}),
+			draws:       map[string]int64{sidecar.QuotaMeterEvs: copiedByteCount},
+			statements:  []string{"sidecar_admit by Dana's laptop", "repo_create by Dana's laptop", "repo_grant by Dana's laptop"},
+		})
 		closing.finish(ctx, t)
 	})
 	qualification.finish(t)

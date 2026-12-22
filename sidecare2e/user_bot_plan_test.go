@@ -22,9 +22,11 @@ import (
 )
 
 const (
-	userBot7PlanFlagship  = "flagship"
-	userBot7PlanMidTier   = "midtier"
-	userBot7PlanCap       = 1000
+	userBot7PlanFlagship = "flagship"
+	userBot7PlanMidTier  = "midtier"
+	userBot7PlanCap      = 1000
+	// more turns than a strong run's cap of 100
+	userBot7PlanLoop      = 120
 	userBot7PlanNote      = "place.txt"
 	userBot7PlanNoteText  = "The north door.\n"
 	userBot7PlanAnswer    = "The place is noted."
@@ -277,23 +279,26 @@ func TestE2eUserBot7OnPlan(t *testing.T) {
 		}
 		plans.checkUnnamed(t)
 
-		// A run that ends no turn by itself goes on past a strong run's cap and stops at 1,000, each turn's work done once.
+		// A longer run goes on past a strong run's cap of 100 turns under the one of 1,000, which its meter counts to, and
+		// does each turn's work once. BOT-7's looping run stops at it (TestE2eUserBot7Backstops): a thousand turns that ask
+		// a plan's company, each under every check of the plan, would take longer than a case may.
 		loop, _ := desk.open(t, ctx, "dana-plan-loop", userBot7PlanFlagship)
 		folder := loop.workspace(t)
 		name := func(index int) string { return fmt.Sprintf("n%d", index) }
 		turns := []computetest.FakePlanTurn{}
-		for index := range userBot7PlanCap {
+		for index := range userBot7PlanLoop {
 			turns = append(turns, computetest.FakePlanTurn{Model: userBot7PlanFlagship, Usage: computetest.FakeInferenceUsage{InputTokens: 6000, OutputTokens: 10},
 				ToolCalls: []computetest.FakePlanToolCall{{Id: name(index), Name: "write", Arguments: fmt.Sprintf(`{"path":%q,"content":"."}`, name(index))}}})
 		}
+		turns = append(turns, computetest.FakePlanTurn{Model: userBot7PlanFlagship, TextDeltas: []string{userBot7PlanAnswer}, Usage: computetest.FakeInferenceUsage{InputTokens: 6000, OutputTokens: 10}})
 		if err := desk.api.Script(turns...); err != nil {
 			t.Fatal(err)
 		}
-		checkUserBot7PlanMeters(t, loop.name, desk.prompt(t, ctx, loop, "Write one more file each turn.", sidecar.HarnessStopMaxTurns), userBot7PlanCap, userBot7PlanCap, "1,000")
+		checkUserBot7PlanMeters(t, loop.name, desk.prompt(t, ctx, loop, "Write one more file each turn.", sidecar.HarnessStopEnded), userBot7PlanLoop, userBot7PlanCap, "1,000")
 		if remaining := desk.api.Remaining(); remaining != 0 {
 			t.Errorf("the run stopped with %d of the company's answers left", remaining)
 		}
-		for index := range userBot7PlanCap {
+		for index := range userBot7PlanLoop {
 			if body, err := os.ReadFile(filepath.Join(folder, name(index))); err != nil || string(body) != "." {
 				t.Fatalf("turn %d left %q: %v", index+1, body, err)
 			}

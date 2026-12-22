@@ -102,11 +102,23 @@ func userCache2HeadNamed(name string) bool {
 	return false
 }
 
+// The folder of the Sidecar module the release is built from, as a developer asks the toolchain for it.
+func userCache2Module(t testing.TB) string {
+	t.Helper()
+	locate := exec.CommandContext(t.Context(), "go", "list", "-mod=readonly", "-m", "-f", "{{.Dir}}", userCache2Package)
+	locate.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off")
+	found, err := locate.Output()
+	if err != nil {
+		t.Fatalf("find the Sidecar module: %v", err)
+	}
+	return strings.TrimSpace(string(found))
+}
+
 // A copy of the release's goldens and notes, which this case may write.
 func userCache2Goldens(t testing.TB) string {
 	t.Helper()
 	golden := t.TempDir()
-	if err := os.CopyFS(golden, os.DirFS(filepath.Join(userModuleDirectory(t, userCache2Package), "testdata", "harness_heads"))); err != nil {
+	if err := os.CopyFS(golden, os.DirFS(filepath.Join(userCache2Module(t), "testdata", "harness_heads"))); err != nil {
 		t.Fatal(err)
 	}
 	return golden
@@ -128,18 +140,6 @@ func userCache2Release(t testing.TB, golden string, change string, note string, 
 	t.Helper()
 	return runUserModuleTests(t, userCache2Package, "sidecar_testhooks", []string{"SIDECAR_HARNESS_HEADS_DIR=" + golden,
 		"SIDECAR_HARNESS_HEADS_CHANGE=" + change, "SIDECAR_HARNESS_HEADS_NOTE=" + note}, names...)
-}
-
-// The source folder of a module this suite builds on.
-func userModuleDirectory(t testing.TB, module string) string {
-	t.Helper()
-	locate := exec.CommandContext(t.Context(), "go", "list", "-mod=readonly", "-m", "-f", "{{.Dir}}", module)
-	locate.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off")
-	found, err := locate.Output()
-	if err != nil {
-		t.Fatalf("find the module %s: %v", module, err)
-	}
-	return strings.TrimSpace(string(found))
 }
 
 // Runs a package's own tests with these settings, as its release does, and answers whether each passed, with what they

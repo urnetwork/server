@@ -663,7 +663,7 @@ func attach17Modules(t testing.TB) {
 	attach17Selected(t, "ur", modules(command), "../")
 
 	replaced := regexp.MustCompile(`(?m)^(?:replace)?\s*(github\.com/google/\S+) => (\S+)$`)
-	source := userModuleDirectory(t, userCache2Package)
+	source := userCache2Module(t)
 	for path, prefix := range map[string]string{
 		filepath.Join(source, "go.mod"): "./", filepath.Join(source, "cli/go.mod"): "../", filepath.Join(source, "smtpproof/go.mod"): "../",
 		filepath.Join(source, "mlsinterop/go.mod"): "../", "../go.mod": "../sidecar/",
@@ -688,7 +688,7 @@ func attach17Modules(t testing.TB) {
 func attach17Sizes(t testing.TB) {
 	t.Helper()
 	const stripped, gate = 1000003, 1100004 // 10% more is 1100003.3
-	recorded, err := os.ReadFile(filepath.Join(userModuleDirectory(t, userCache2Package), "check/testdata/page_leg_spike.json"))
+	recorded, err := os.ReadFile(filepath.Join(userCache2Module(t), "check/testdata/page_leg_spike.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
