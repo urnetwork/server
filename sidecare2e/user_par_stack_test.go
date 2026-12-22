@@ -608,6 +608,8 @@ func withUserParStack(t *testing.T, name string, run func(testing.TB, context.Co
 			}
 			// an awake laptop renews its claim on a run every half minute, which a jump of its clock leaves no time for
 			settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = userParClaim, userParClaim
+			// a renewal that finds the store away ends the session (QD-2094)
+			settings.Harness.SessionClaimRenewAfter = userParClaim / 2
 			skill := *settings.Skill
 			skill.StatusMinInterval = time.Second
 			settings.Skill = &skill
