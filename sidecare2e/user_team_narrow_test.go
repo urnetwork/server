@@ -1223,7 +1223,7 @@ func (self *userTeam4Narrow) checkAudit(ctx context.Context, t testing.TB, anaVe
 	})
 }
 
-// The team's scopes and versioning rules on Ben's laptop, and a scope he binds for Cleo at his terminal.
+// The team's scopes, versioning rules and directory on Ben's laptop, and what he changes of them at his terminal.
 func (self *userTeam4Narrow) checkTeamViews(ctx context.Context, t testing.TB) {
 	t.Helper()
 	if words := self.benLaptop.Terminal(ctx, t, "admin", "scopes").Finish(); !strings.Contains(words, "no Team scope") {
@@ -1238,13 +1238,46 @@ func (self *userTeam4Narrow) checkTeamViews(ctx context.Context, t testing.TB) {
 	if words := binding.Finish(); !strings.Contains(words, "filed north member "+self.cleo.MemberId.String()) {
 		t.Errorf("ur admin scopes add: %q", words)
 	}
-	if err := self.ana.Follower().Client().CatchUp(ctx); err != nil {
-		t.Fatal(err)
-	}
-	tip := self.ana.Follower().Client().Pin().GetVersion()
-	self.saved(tip, "ben binds a scope")
-	self.benLaptop.AwaitConfig(ctx, t, tip)
+	self.savedByBen(ctx, t, "ben binds a scope")
 	if words := self.benLaptop.Terminal(ctx, t, "admin", "scopes").Finish(); !strings.Contains(words, "north member "+self.cleo.MemberId.String()) {
 		t.Errorf("ur admin scopes after the binding: %q", words)
 	}
+
+	if words := self.benLaptop.Terminal(ctx, t, "admin", "directory").Finish(); !strings.Contains(words, "directory settings: runs auto, workers on") {
+		t.Errorf("ur admin directory of a team that changed nothing: %q", words)
+	}
+	asking := self.benLaptop.Terminal(ctx, t, "admin", "directory", "--runs=prompt")
+	asking.Await("[y/N] ")
+	asking.Answer("yes")
+	if words := asking.Finish(); !strings.Contains(words, "ServiceSettings.directory filed: runs prompt, workers on") {
+		t.Errorf("ur admin directory --runs=prompt: %q", words)
+	}
+	self.savedByBen(ctx, t, "ben has runs ask first")
+	if words := self.benLaptop.Terminal(ctx, t, "admin", "directory").Finish(); !strings.Contains(words, "directory settings: runs prompt, workers on") {
+		t.Errorf("ur admin directory after the change: %q", words)
+	}
+}
+
+// Waits for the head Ben's laptop just signed to be in force in the network's log, and on the laptop.
+func (self *userTeam4Narrow) savedByBen(ctx context.Context, t testing.TB, what string) {
+	t.Helper()
+	userRecoveryWait(ctx, t, what, func() (bool, error) {
+		if err := self.ana.Follower().Client().CatchUp(ctx); err != nil {
+			return false, err
+		}
+		entries, err := self.ana.Sidecar().AclLog()
+		if err != nil || len(entries) == 0 {
+			return false, err
+		}
+		last := entries[len(entries)-1]
+		if _, known := self.saves[last.N]; known || last.N <= self.marker {
+			return false, nil
+		}
+		if last.SignerSidecarId != self.benLaptop.Binding.SidecarId {
+			return false, fmt.Errorf("the head at %d is signed by %s", last.N, last.SignerSidecarId)
+		}
+		self.saved(last.N, what)
+		self.benLaptop.AwaitConfig(ctx, t, last.N)
+		return true, nil
+	})
 }
