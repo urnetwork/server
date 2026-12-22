@@ -296,7 +296,8 @@ func TestE2eUserImp12(t *testing.T) {
 		if err := world.update(stack, closed, false); err == nil {
 			t.Fatal("an update whose setup failed was installed")
 		}
-		world.takeCards(t, userImportCreateCard)
+		// this world's provider ends the room of a failed setup by the enclave page's own removal, which asks
+		world.takeCards(t, userImportCreateCard, userImportDeleteCard)
 		if world.ran(t, stack, "setup") != 2 {
 			t.Fatalf("the setup ran %d times", world.ran(t, stack, "setup"))
 		}
