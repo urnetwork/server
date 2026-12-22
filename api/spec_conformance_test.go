@@ -378,6 +378,7 @@ func registry() []specEndpoint {
 		{"POST", "/internal/gate/sidecar-identity-clients", rt(server.SidecarIdentityClientsGateArgs{}), rt(server.SidecarIdentityClientsGateResult{})},
 		// §21.16's customer routes (ABUSE-M5-11)
 		{"POST", "/abuse/report", rt(handlers.AbuseReportArgs{}), rt(handlers.AbuseReportResult{})},
+		{"POST", "/abuse/mail-report", rt(handlers.AbuseMailReportArgs{}), rt(handlers.AbuseMailReportResult{})},
 		{"GET", "/abuse/cases", nil, rt(model.AbuseNetworkCasesResult{})},
 		{"POST", "/abuse/appeal", rt(model.AbuseAppealArgs{}), rt(model.AbuseAppealResult{})},
 		{"GET", "/abuse/status", nil, rt(sidecar.AbuseStatus{})},

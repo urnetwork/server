@@ -215,8 +215,9 @@ var sidecarAllowlist = []string{
 	"POST /smtp/dkim-keys",
 	"GET /smtp/status",
 	"GET /smtp/reports",
-	// §21.16's status, the one /abuse/ route on the list (ABUSE-M5-11)
+	// §21.16's status (ABUSE-M5-11) and a person's mail report (§21.8), the two /abuse/ routes on the list
 	"GET /abuse/status",
+	"POST /abuse/mail-report",
 	// §13.15's certificate routes (TLS-M5-16)
 	"POST /tls/cert-order",
 	"GET /tls/cert-order/([^/]+)",
@@ -297,6 +298,7 @@ var sidecarRouteFamilies = []string{
 	"/socket/",
 	"/dns/",
 	"/abuse/status",
+	"/abuse/mail-report",
 	"/compute/",
 }
 
