@@ -178,7 +178,7 @@ func TestE2eUserModel1Interruptions(t *testing.T) {
 		// The first chunk is kept, then another app takes the room.
 		var release func()
 		link := mirror.attempt(1)
-		link.full = sync.OnceFunc(func() { release = fill(1024 * 1024) })
+		link.full = sync.OnceFunc(func() { release = fill(0) })
 		ended := userModelPullUntilEnd(t, ctx, phone.Models(), link, 1)
 		if ended.State != sidecar.InferPullFailed || ended.Error == nil || ended.Error.Code != string(sidecar.InferDownloadErrorNoSpace) {
 			t.Fatalf("the pull on a full phone: %+v", ended)

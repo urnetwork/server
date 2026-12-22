@@ -414,7 +414,7 @@ func enrollUserModelRunner(t testing.TB, ctx context.Context, world *directCompu
 	}
 	pin, err := team.FileStatement(ctx, owner, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
 		NetworkId: identity.NetworkId.Bytes(), SidecarId: identity.SidecarId.Bytes(),
-		IdentityPublicKey: identity.IdentityPublicKey, IdentityAlg: "ed25519", TagIds: [][]byte{tagId.Bytes()},
+		IdentityPublicKey: identity.IdentityPublicKey, IdentityAlg: model.SidecarIdentityAlgDouble, TagIds: [][]byte{tagId.Bytes()},
 		Ephemeral: true, NotAfter: time.Now().Add(time.Hour).UnixMilli(),
 	})
 	if err != nil {

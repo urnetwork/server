@@ -411,7 +411,7 @@ func requireUserPolicyUnsent(t testing.TB, world *directComputeWorld, count int)
 
 // Publishes the next version of the fixture's catalog and restarts the broker
 // on it.
-func publishUserPolicyCatalog(t testing.TB, ctx context.Context, world *directComputeWorld, edit func(answer *protocol.InferCatalogAnswer)) uint64 {
+func publishUserPolicyCatalog(t testing.TB, ctx context.Context, world *directComputeWorld, edit func(answer *protocol.InferCatalogAnswer), devices ...*sidecart3.T3Device) uint64 {
 	t.Helper()
 	db, err := world.env.Db()
 	if err != nil {
@@ -436,6 +436,9 @@ func publishUserPolicyCatalog(t testing.TB, ctx context.Context, world *directCo
 		t.Fatal(err)
 	}
 	world.awaitBroker(ctx)
+	for _, device := range devices {
+		world.awaitCaller(ctx, device)
+	}
 	return version.Version
 }
 
@@ -493,12 +496,12 @@ func TestE2eUserModel5ProviderLeaves(t *testing.T) {
 
 		// The broker still takes the version before the newest, so a routine
 		// version comes first and the one without Engy second.
-		publishUserPolicyCatalog(t, ctx, world, nil)
+		publishUserPolicyCatalog(t, ctx, world, nil, caller.device)
 		publishUserPolicyCatalog(t, ctx, world, func(answer *protocol.InferCatalogAnswer) {
 			answer.Models = slices.DeleteFunc(answer.Models, func(model *protocol.InferCatalogModel) bool {
 				return model.GetProvider() == string(computeservice.ComputeProviderIdEngy)
 			})
-		})
+		}, caller.device)
 		promptUserDirectHarness(t, ctx, agent, secondPrompt)
 		refused := awaitUserDirectEvent(t, ctx, events, sidecar.HarnessEventUiRequest).UiRequest()
 		if refused == nil || refused.Method != sidecar.HarnessUiSelect || !strings.Contains(refused.Title, string(sidecar.InferErrorModelRefused)) {

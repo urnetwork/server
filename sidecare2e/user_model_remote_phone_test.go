@@ -14,7 +14,6 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/computeservice"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -221,7 +220,7 @@ func TestE2eUserModel3Phone(t *testing.T) {
 		sent := len(world.provider.Calls())
 		prompt("Ask the stopped provider once more.")
 		refused := chat.await(ctx, t, sidecar.HarnessEventUiRequest)
-		if refused.Method != sidecar.HarnessUiSelect || !strings.Contains(refused.line, computeservice.ComputeDirectRefusedStopped) {
+		if refused.Method != sidecar.HarnessUiSelect || !strings.Contains(refused.line, "your network stopped using engy") {
 			t.Fatalf("a call to the stopped provider: %s", refused.line)
 		}
 		chat.respond(t, refused, `{"cancelled":true}`)

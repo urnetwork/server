@@ -272,7 +272,7 @@ func TestE2eUserModel3Overruns(t *testing.T) {
 
 		// Unanswered twice: this provider's direct calls stop, and only its own.
 		budget(userOverrunRoom)
-		if output, err := infer(); err == nil || !bytes.Contains(output, []byte(computeservice.ComputeDirectRefusedPaused)) {
+		if output, err := infer(); err == nil || !bytes.Contains(output, []byte("engy is paused for your network")) {
 			t.Fatalf("a call to the paused provider: %q, %v", output, err)
 		}
 		if len(world.provider.Calls()) != 3 || world.signer.sign.Load() != 3 {

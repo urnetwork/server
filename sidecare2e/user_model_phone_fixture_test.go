@@ -14,8 +14,12 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
+
+// What the phone's remote models read at most, 100 times the fixture's 1500 with the answer.
+const userModelPhoneWindow = 149_500
 
 // A person's phone beside the laptop that admitted it.
 type userModelPhone struct {
@@ -43,7 +47,19 @@ func runUserModelPhoneCase(t *testing.T, run func(context.Context, *directComput
 		}
 		ctx, cancel := ledger.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
-		run(ctx, newDirectComputeWorld(t, ctx, ledger), space)
+		world := newDirectComputeWorld(t, ctx, ledger)
+		// The app's own agent declares its tools and its skill, which a model of a thousand tokens cannot carry.
+		// The larger window is priced so that a call's worst case stays the fixture's.
+		publishUserPolicyCatalog(t, ctx, world, func(answer *protocol.InferCatalogAnswer) {
+			for _, model := range answer.Models {
+				window := int64(model.ContextWindow) + int64(model.MaxOutput)
+				model.Tools, model.ContextWindow = true, userModelPhoneWindow
+				widened := int64(model.ContextWindow) + int64(model.MaxOutput)
+				model.InputNanoUsdPerMillion = model.InputNanoUsdPerMillion * window / widened
+				model.OutputNanoUsdPerMillion = model.OutputNanoUsdPerMillion * window / widened
+			}
+		})
+		run(ctx, world, space)
 	})
 }
 

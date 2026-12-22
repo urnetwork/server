@@ -27,6 +27,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -109,7 +110,8 @@ func TestE2eUserModel2(t *testing.T) {
 		world.paidLot(ctx, identity.NetworkId, directFixtureFunding)
 		world.ledger.allowNetwork(identity.NetworkId)
 		account := world.client(owner)
-		before, err := account.Balance(ctx)
+		// Read from the ledger, so the first broker credential her device asks for is the one the end of the case needs.
+		before, err := computeledger.ComputeBalanceOf(world.env, ctx, world.computeLedgerWorld.settings, identity.NetworkId)
 		if err != nil || before.BalanceNanoUsd != directFixtureFunding || before.HeldNanoUsd != 0 {
 			t.Fatalf("Dana's funded starting account: %+v, %v", before, err)
 		}
@@ -719,11 +721,11 @@ func runUserModelTerminalGateway(t testing.TB, ctx context.Context, daemon *side
 }
 
 // The account, charge listing and spend view all use the real compute API.
-func checkUserModelTerminalAccount(t testing.TB, ctx context.Context, account *sidecar.ComputeClient, before *sidecar.ComputeBalance) {
+func checkUserModelTerminalAccount(t testing.TB, ctx context.Context, account *sidecar.ComputeClient, before *computeledger.ComputeBalanceState) {
 	t.Helper()
 	balance, err := account.Balance(ctx)
 	if err != nil || balance.BalanceNanoUsd != before.BalanceNanoUsd || balance.AvailableNanoUsd != before.AvailableNanoUsd ||
-		balance.HeldNanoUsd != 0 || balance.Version != before.Version {
+		balance.HeldNanoUsd != 0 || int64(balance.Version) != before.Version {
 		t.Fatalf("local calls changed the funded balance: %+v, %v", balance, err)
 	}
 	charges, err := account.Charges(ctx, "")
