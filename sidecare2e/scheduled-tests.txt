@@ -43,6 +43,8 @@ full stack - sidecare2e TestComputePurchaseCreditsOnce TestComputeRefundRules Te
 full stack - sidecare2e TestComputeSpendViewMatchesCharges TestComputeOperationRowWritesPerCall TestComputePrivacyOnTheLocalStack
 full stack - sidecare2e TestComputeLedgerConcurrencyWithRedisLoss TestComputeBrokerBurstAcrossRedisLoss
 full stack - sidecare2e TestE2eGatewayConcurrentSessions TestE2eAgentsConcurrentThread
+full stack - sidecare2e TestE2eUserModel1ExistingVaultOffline TestE2eUserModel1Interruptions TestE2eUserModel1SecondPhone
+full stack - sidecare2e TestE2eUserModel3Overruns TestE2eUserModel3Phone TestE2eUserModel4PastTheHold TestE2eUserModel5ProviderLeaves
 
 user stack default sidecare2e TestE2eUserDay4
 user stack default sidecare2e TestE2eUserDay2
@@ -111,6 +113,7 @@ user stack fake-engine sidecare2e TestE2eUserModel2
 user stack hosted sidecare2e TestE2eUserHome4
 user stack island sidecare2e TestE2eUserHome1
 user stack default sidecare2e TestE2eUserModel3
+user stack default sidecare2e TestE2eUserModel4
 user stack hosted sidecare2e TestE2eUserMail5
 user stack hosted sidecare2e TestE2eUserStore3 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail6
