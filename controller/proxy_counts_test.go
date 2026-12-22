@@ -100,8 +100,7 @@ func proxyCountsWriteMark(ctx context.Context, clientId server.Id) {
 // connection keeps the facts of its own address, the verified subscriber
 // included.
 func TestSubmitProviderEgressLocationJudgesNoExit(t *testing.T) {
-	// the exit's country is the deployed build's to say
-	server.UseIpDbFileForTest(t, server.Testing_ConfigCheckoutMmdb(t, "geolite2.mmdb"))
+	requireGeoLite2Database(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
