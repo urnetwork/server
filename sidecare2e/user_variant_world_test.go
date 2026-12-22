@@ -548,7 +548,7 @@ call="${0##*/} $*"
 printf '%s\n' "$call" >> "${0%/*}/calls.log"
 case "$call" in
 "systemctl --user daemon-reload" | "systemctl --user enable "* | "systemctl --user disable "*) exit 0 ;;
-"systemctl --user restart "* | "systemctl --user --no-block restart "* | "loginctl enable-linger") exit 0 ;;
+"systemctl --user stop "* | "systemctl --user restart "* | "systemctl --user --no-block restart "* | "loginctl enable-linger") exit 0 ;;
 esac
 echo "the variant world's service manager was not scripted for: $call" >&2
 exit 64

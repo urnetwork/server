@@ -66,6 +66,7 @@ func TestE2eUserModel5(t *testing.T) {
 		world.ledger.allowNetwork(sidecar.Id(team.NetworkId))
 		running := cleo.Sidecar()
 		device := installUserModelPolicyRouter(t, ctx, world, cleo, local)
+		installUserModelPolicyRouter(t, ctx, world, ana, local)
 		record, err := running.Record()
 		if err != nil {
 			t.Fatal(err)
@@ -123,6 +124,8 @@ func TestE2eUserModel5(t *testing.T) {
 			!bytes.Contains(output, []byte("no remote model:")) || !bytes.Contains(output, []byte(userPolicyLocal)) {
 			t.Fatalf("Cleo's terminal did not explain the empty remote list: %q, %v", output, err)
 		}
+		// Her limits are her own: Ana picks from what the network allows.
+		userPolicyAvailable(t, ctx, surfaces.anaCli, userPolicyLocal, userPolicyTee)
 		if err := agent.SetModel(directFixtureModel); !errors.Is(err, sidecar.ErrInferModelUnavailable) || !strings.Contains(err.Error(), userPolicyFloorText) {
 			t.Fatalf("Cleo's existing Harness model selection: %v", err)
 		}
@@ -154,6 +157,7 @@ func TestE2eUserModel5(t *testing.T) {
 		surfaces.checkNetworkRefused(t, ctx, directFixtureModel, sidecar.ComputeModelRuleProvider)
 
 		surfaces.push(t, ctx, sidecar.ComputeLabelNone, []string{"chutes", "engy"}, "dial", "listen")
+		userPolicyAvailable(t, ctx, surfaces.anaCli, userPolicyLocal, directFixtureModel, userPolicyOtherDirect, userPolicyTee)
 		assertUserModelSettings(t, ctx, cli, true, allow)
 		listed = userPolicyAvailable(t, ctx, cli, userPolicyLocal)
 		surfaces.checkListed(t, ctx, listed)
@@ -554,7 +558,7 @@ func userPolicyAvailable(t testing.TB, ctx context.Context, cli *userGatewayCli,
 	output, err := cli.command(ctx, cli.executable, "models", "--json").CombinedOutput()
 	listing := &sidecar.InferModelsListing{}
 	if err != nil || json.Unmarshal(output, listing) != nil {
-		t.Fatalf("Cleo's model catalog: %q, %v", output, err)
+		t.Fatalf("the model catalog in a terminal: %q, %v", output, err)
 	}
 	available := []string{}
 	for _, model := range listing.Entries {
@@ -568,10 +572,10 @@ func userPolicyAvailable(t testing.TB, ctx context.Context, cli *userGatewayCli,
 	slices.Sort(available)
 	slices.Sort(want)
 	if !slices.Equal(available, want) {
-		t.Fatalf("available to Cleo: %v, want %v. Catalog: %s", available, want, output)
+		t.Fatalf("available in the terminal: %v, want %v. Catalog: %s", available, want, output)
 	}
 	if len(want) == 1 && listing.RemoteUnavailable == "" {
-		t.Fatalf("Cleo's catalog did not explain the empty remote list: %s", output)
+		t.Fatalf("the catalog did not explain the empty remote list: %s", output)
 	}
 	return listing
 }

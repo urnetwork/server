@@ -93,7 +93,7 @@ func (self *upd5Computer) requireOwnWrites(ctx context.Context, t testing.TB, on
 			if len(ran) == 0 {
 				return false
 			}
-			if slices.ContainsFunc(ran, func(exec computer.Exec) bool { return exec.Root && path.Base(exec.Path) == manager }) {
+			if slices.ContainsFunc(ran, func(exec computer.Exec) bool { return exec.Root && strings.HasPrefix(exec.String(), self.command) }) {
 				return true
 			}
 			pid = ran[0].Parent

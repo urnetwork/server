@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"os"
 	"path/filepath"
 	"slices"
@@ -170,6 +171,29 @@ func userDec7Texts(t testing.TB, entries []*sidecar.RecordReadEntry) (openCount 
 func userDec7Erasure(t testing.TB, call func() (string, error)) *sidecar.SupportRecordErasure {
 	t.Helper()
 	return userBot4Decode[sidecar.SupportRecordErasure](t, call)
+}
+
+// Tells the sdk where this process logs, as an app does at its start. The case's close has set the folder already and
+// reads it at the end, so the log stays where it is: the sdk goes by the flag of an embedder that sets it.
+func useUserDec7LogFolder(t testing.TB, folder string) {
+	t.Helper()
+	const name = "log_dir"
+	previous := flag.Lookup(name)
+	if previous == nil {
+		t.Fatalf("the log has no %s flag", name)
+	}
+	value := previous.Value.String()
+	if err := flag.Set(name, folder); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := flag.Set(name, value); err != nil {
+			t.Errorf("put back the log's folder: %v", err)
+		}
+	})
+	if used := sdk.GetLogDir(); used != folder {
+		t.Fatalf("the sdk reads the logs in %q, not %q", used, folder)
+	}
 }
 
 type userDec7Feedback struct {
@@ -336,6 +360,7 @@ func TestE2eUserDec7(t *testing.T) {
 		qualification.checkpoint(t, world)
 
 		// 2. Her phone's own logs, as the app zips them for the feedback form. No composer takes them, under any name.
+		useUserDec7LogFolder(t, closing.logDir)
 		glog.Info(dec7DeviceLine)
 		logs := t.TempDir()
 		archive := filepath.Join(logs, "logs.zip")

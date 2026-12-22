@@ -1499,14 +1499,17 @@ func TestE2eUserDue6(t *testing.T) {
 		due6Model("due-weak-steered", sidecar.HarnessStrengthWeak, weak(&sidecar.HarnessModelSettings{PhaseSteers: sidecar.HarnessSwitchOn})),
 		due6Model("due-phase", sidecar.HarnessStrengthStrong, &sidecar.HarnessModelSettings{DeadlineClock: "phase"}))
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
-		prompt := "Plan the garden party for " + desk.privacy.word("the guest of honor") + " in 30 minutes."
+		guest := desk.privacy.word("the guest of honor")
+		prompt := "Plan the garden party for " + guest + " in 30 minutes."
 		for _, view := range []*due6PartyView{
 			{model: "due-strong", clocks: due6PartyClocks(), steers: true},
 			{model: "due-weak", clocks: due6PartyClocks()},
 			{model: "due-weak-steered", clocks: due6PartyClocks(), steers: true},
 			{model: "due-phase", clocks: due6PartyPhases(), steers: true},
 		} {
+			view.guest = guest
 			run := desk.agent(t, view.model, due6ModelName(view.model))
+			run.seed(t, due6GuestsPath, view.guests())
 			news := run.play(ctx, t, prompt, view.turns(t))
 			if view.model == "due-weak" && slices.ContainsFunc(news, func(text string) bool { return strings.Contains(text, due6WrapReminder) }) {
 				t.Fatalf("the weak harness read a reminder\n%s", run.trace())
@@ -1549,7 +1552,7 @@ func TestE2eUserDue6Behind(t *testing.T) {
 			{at: 13 * time.Minute, calls: due6Calls(plan.call(t, "three", "rooms=done", "menu=done", "music=done", "seating=doing"))},
 			{at: 15*time.Minute + 35*time.Second, calls: due6Calls(due6Read("rooms-read", "rooms.json"))},
 			{at: 33*time.Minute + 5*time.Second, clock: "15 of 30 min · first pass 3 of 5 · about 4 min for it · 6 min behind", calls: due6Calls(due6Read("menu-read", "menu.json"))},
-			{at: 34*time.Minute + 5*time.Second, sees: []string{due6OverdueSteer}, act: func() {
+			{at: 34*time.Minute + 5*time.Second, clock: "Overdue 3 min · first pass 3 of 5 · about 4 min for it · 24 min behind", sees: []string{due6OverdueSteer}, act: func() {
 				if shown := desk.ur(ctx, t, "", "harness", "deadline", run.agentId); !strings.Contains(shown, "Overdue 4 min") {
 					t.Fatalf("ur harness deadline showed %q", shown)
 				}
@@ -1616,6 +1619,9 @@ func TestE2eUserDue7(t *testing.T) {
 			if !slices.Contains(record.stages(), "delivered") || run.file(t, "footer.json") != `{"footer":"new"}` {
 				t.Fatalf("%s delivered %v with the footer %s", site.model, record.stages(), run.file(t, "footer.json"))
 			}
+			if shown := desk.ur(ctx, t, "", "harness", "deadline", run.agentId); !strings.Contains(shown, "First pass ready · ") || strings.Contains(shown, "Overdue") {
+				t.Fatalf("ur harness deadline shows %s's site as %q", site.model, shown)
+			}
 			if site.model != "due-patient" {
 				noted := slices.ContainsFunc(run.card(t).Later, func(item sidecar.HarnessCardLater) bool { return item.Text == "Restyle the docs" })
 				if !noted || !slices.Equal(record.stages(), []string{"delivered", "kept"}) {
@@ -1656,6 +1662,7 @@ func TestE2eUserDue8(t *testing.T) {
 		prompt := "Lay out the program for " + desk.privacy.word("the name of the play") + " in 30 minutes."
 		due8AsksDana(ctx, t, desk, prompt)
 		due8CutsInstead(ctx, t, desk, prompt)
+		due8KeepsSkeleton(ctx, t, desk, prompt)
 		due8WeakReadsClock(ctx, t, desk, prompt)
 		due8CorrectsEstimates(ctx, t, desk)
 	})
@@ -1711,7 +1718,7 @@ func TestE2eUserDue9Attached(t *testing.T) {
 func TestE2eUserDue10(t *testing.T) {
 	qualification := readDue6Qualification(t, "DUE-10")
 	settings := defaultDue6Settings(due6Model("due-strong", sidecar.HarnessStrengthStrong, nil))
-	settings.Phone, settings.Approvals = true, true
+	settings.Phone, settings.Approvals, settings.Wake = true, true, true
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
 		prompt := "Plan the house party for " + desk.privacy.word("the host's name") + " in 40 minutes."
 		due10GoesOn(ctx, t, desk, prompt)
@@ -1792,6 +1799,22 @@ func (self *dueCapacityQualification) dropLinks(t testing.TB, world *dueHostWorl
 	world.links.sleep(host.id(), false)
 	self.faults++
 	reopen()
+}
+
+// In a chaos run, refuse the next connection to host, and count the fault once
+// recovered saw host back in a report made after the refusal.
+func (self *dueCapacityQualification) refuseLink(ctx context.Context, t testing.TB, world *dueHostWorld, host *dueHostDevice, recovered func(refused time.Time)) {
+	t.Helper()
+	if !self.chaos {
+		return
+	}
+	select {
+	case <-world.links.refuse(host.id()):
+	case <-ctx.Done():
+		t.Fatalf("no link to the %s was tried again: %v", host.name, ctx.Err())
+	}
+	self.faults++
+	recovered(world.clock.Now())
 }
 
 // One step of a scripted plan the test changes as the run goes on.
@@ -2451,6 +2474,7 @@ func TestE2eUserDue17(t *testing.T) {
 		desk := laptop.openDesk(ctx, t, "due17")
 		app := newDueHostView(t, "laptop", desk.app)
 		app.registerKey(t)
+		desk.skipReview(ctx, t)
 
 		// Dana's list names both machines, and the agent is told to use them.
 		var listed string
@@ -2512,7 +2536,7 @@ func TestE2eUserDue17(t *testing.T) {
 		planned := duePlanTurn(t, "Survey the notes", "Every note is read", "Read the notes", 20)
 		launches := &dueCapacityTurn{calls: []*computetest.ScriptedToolCall{launch("due17-desk", "desk-notes", desktop), launch("due17-build", "build-notes", build1)}}
 		again := &dueCapacityTurn{calls: []*computetest.ScriptedToolCall{launch("due17-again", "desk-more", desktop)}}
-		wait := &dueCapacityTurn{name: sidecar.HarnessToolAgentWait, args: fmt.Sprintf(`{"agents":[%q]}`, where[build1]+"/build-notes")}
+		wait := &dueCapacityTurn{name: sidecar.HarnessToolAgentWait, args: fmt.Sprintf(`{"agent":%q}`, where[build1]+"/build-notes")}
 		end := &dueCapacityTurn{text: "Every note is read."}
 		turns := []*dueCapacityTurn{planned, launches, again, wait, end}
 		prompt := "Survey the notes on all three machines. " + private("DUE-17 prompt")
@@ -2535,6 +2559,8 @@ func TestE2eUserDue17(t *testing.T) {
 			got := dueHostSample(first, host)
 			want := host.host.reading()
 			want.SidecarId, want.At, want.Foreground = got.SidecarId, got.At, got.Foreground
+			// How fast its model began to answer is the Harness's own figure.
+			want.FirstToken, want.SoloFirstToken = got.FirstToken, got.SoloFirstToken
 			if !reflect.DeepEqual(*got, want) {
 				t.Errorf("the %s was reported as %+v, want %+v", host.name, *got, want)
 			}
@@ -2572,19 +2598,12 @@ func TestE2eUserDue17(t *testing.T) {
 			}
 		}
 
-		if qualification.chaos {
-			// One read of the desktop fails, and the next one is back.
-			select {
-			case <-world.links.refuse(desktop.id()):
-				qualification.faults++
-			case <-ctx.Done():
-				t.Fatalf("no link to the desktop was tried again: %v", ctx.Err())
-			}
-			failed := world.clock.Now()
+		// One read of the desktop fails, and the next one is back.
+		qualification.refuseLink(ctx, t, world, desktop, func(refused time.Time) {
 			app.awaitHosts(ctx, t, run, "the desktop again after a failed read", func(host *dueHostDevice, sample *sidecar.HarnessHostSample) bool {
-				return asSet(host, sample) && sample.At.After(failed)
+				return asSet(host, sample) && sample.At.After(refused)
 			}, all...)
-		}
+		})
 
 		// Step 3: each daemon kept its host's sample at its run's start and,
 		// though it was read every five seconds since, not again before five
@@ -2635,7 +2654,9 @@ func TestE2eUserDue17(t *testing.T) {
 			}
 		}
 
-		// Step 4: the run ends, and with it the reports of every host.
+		// Step 4: the run ends, and with it the reports of every host. Each
+		// status then in the vault is newer than its machine's last work.
+		closing := world.clock.Now()
 		buildNotes.Release()
 		wait.release()
 		end.await(ctx, t, "build1's answer")
@@ -2649,7 +2670,7 @@ func TestE2eUserDue17(t *testing.T) {
 		app.await(ctx, t, sidecar.HarnessEventAgentSettled, 1)
 		ended := world.clock.Now()
 		for _, host := range []*dueHostDevice{laptop, build1} {
-			if status := world.awaitHostStatus(ctx, t, laptop, host, ended.Add(-interval)); status.Load != loads[host] {
+			if status := world.awaitHostStatus(ctx, t, laptop, host, closing); status.Load != loads[host] {
 				t.Errorf("the vault holds load %v for the %s at its run's end", status.Load, host.name)
 			}
 		}
@@ -2663,7 +2684,7 @@ func TestE2eUserDue17(t *testing.T) {
 		nextTurns := []*dueCapacityTurn{
 			duePlanTurn(t, "Survey build1's notes again", "Every note is read", "Read the notes", 10),
 			{calls: []*computetest.ScriptedToolCall{launch("due17-next", "build-again", build1)}},
-			{name: sidecar.HarnessToolAgentWait, args: fmt.Sprintf(`{"agents":[%q]}`, where[build1]+"/build-again")},
+			{name: sidecar.HarnessToolAgentWait, args: fmt.Sprintf(`{"agent":%q}`, where[build1]+"/build-again")},
 			{text: "Read again."},
 		}
 		nextPrompt := "Read build1's notes again."
@@ -2923,10 +2944,15 @@ func TestE2eUserDue18(t *testing.T) {
 		world.sample(ctx, t, build1)
 		shell.await(ctx, t, "the link and a shard", began("link", shard(shardCount)))
 		world.sample(ctx, t, build1)
-		shell.release(t, "link", 1)
-		shell.release(t, "tests", 1)
 		measuredWait.await(ctx, t, "the wait for its first commands")
 		measuredWait.release()
+		// Another program of Dana's takes 170 GiB. What a host loses while one
+		// piece of work runs alone counts as that work's, so it comes while two
+		// measured ones run, before the agent's next turn.
+		build1.host.set(func(sample *sidecar.HarnessHostSample) { sample.Available = 70 * gib })
+		world.sample(ctx, t, build1)
+		shell.release(t, "link", 1)
+		shell.release(t, "tests", 1)
 
 		// The laptop loses its link to build1, whose agent works on regardless.
 		tight.await(ctx, t, "the link and four shards")
@@ -2934,7 +2960,6 @@ func TestE2eUserDue18(t *testing.T) {
 
 		// Also: each kind counts by its measured peak. With 44 GiB of room the
 		// 40 GiB link waits for memory, and the shards behind it go first.
-		build1.host.set(func(sample *sidecar.HarnessHostSample) { sample.Available = 70 * gib })
 		world.sample(ctx, t, build1)
 		tight.release()
 		shell.await(ctx, t, "four shards past the link", began(shard(shardCount+1), shard(shardCount+2), shard(shardCount+3), shard(shardCount+4)))
@@ -3306,8 +3331,8 @@ func (self *dueHostView) openSessions(ctx context.Context, t testing.TB, hosts .
 // been full for five seconds. The first pass's serial step goes to the
 // fastest cores, and nothing goes to a host asleep or out of Dana's reach.
 //
-// Commands are not placed on another enclave, and no agent in an enclave can
-// propose one more, so the case is not complete. See the skip at its end.
+// This holds the placement of the plan's own steps, not the whole case. What is
+// not built is in TestE2eUserDue19Shards and TestE2eUserDue19Proposal.
 func TestE2eUserDue19(t *testing.T) {
 	qualification := readDueCapacityQualification(t, "DUE-19")
 	settings := defaultDueHostWorldSettings("dana-due19")
@@ -3356,10 +3381,15 @@ func TestE2eUserDue19(t *testing.T) {
 		// Step 1: build1 is full. The step waits five seconds for it, then
 		// goes to build2, and its answer comes back.
 		second := app.openScouts(ctx, t, build1, "second-pages", both, dueScoutStep("three", 10))
+		run := second.agent.Run().Id()
+		qualification.refuseLink(ctx, t, world, build2, func(refused time.Time) {
+			app.awaitHosts(ctx, t, run, "build2 again after a failed read", func(_ *dueHostDevice, sample *sidecar.HarnessHostSample) bool {
+				return sample.At.After(refused)
+			}, both...)
+		})
 		load(build1, .95)
 		second.plan.release()
 		at(second, "three", build2)
-		run := second.agent.Run().Id()
 		waited := app.awaitWhere(ctx, t, "the end of the wait for build1", func(event *sidecar.HarnessEvent) bool {
 			record := event.Wait()
 			return record != nil && record.RunId == run && record.Row == "K-98" && record.Phase == sidecar.HarnessWaitPhaseEnd
@@ -3378,10 +3408,10 @@ func TestE2eUserDue19(t *testing.T) {
 		build2.host.sleep(true)
 		world.links.sleep(build2.id(), true)
 		load(build1, .95)
+		// The step stays here, so its helper waits for build1 as the agent does.
+		waits := app.hostWaits(build1, "CPU")
 		third.plan.release()
-		app.awaitWhere(ctx, t, "work that waits for build1", func(event *sidecar.HarnessEvent) bool {
-			return dueHostWait(event, "host "+build1.id().String()+": CPU")
-		}, 1)
+		app.awaitHostWaits(ctx, t, build1, "CPU", waits, 2)
 		load(build1, .1)
 		at(third, "four", build1)
 		third.finish(ctx, t, app, build1)
@@ -3397,14 +3427,23 @@ func TestE2eUserDue19(t *testing.T) {
 			}
 		}
 		world.checkPrivacy(t, authorization)
+		qualification.completed = true
 	})
-	if !t.Failed() && !t.Skipped() {
-		_ = qualification
-		t.Skip("DUE-19 is not complete: the Harness has no way to run a bash, build or test-shard call on another enclave " +
-			"(harness_host_step.go places only read-only plan children, and a shell call's one target is its own host), " +
-			"and enclave_create is registered for the local profile only, so an agent on build1 can't propose build3 with its cost and the time it saves. " +
-			"The placement of steps, the five-second wait, the fastest cores and the sleeping host passed above.")
-	}
+}
+
+// DUE-19, steps 1 and 3 for test shards: a command of the agent's that runs on
+// build2 while build1 is full, its result back as the others' are.
+func TestE2eUserDue19Shards(t *testing.T) {
+	t.Skip("not run: the Harness runs a bash call, so a build or a test shard, on its own host alone. It places only plan steps " +
+		"whose helper has read tools and an answer schema (sidecar/harness_host_step.go, portableStep); TestE2eUserDue19 holds those")
+}
+
+// DUE-19, step 2: with both hosts full, a new enclave proposed with its cost
+// and the time it would save.
+func TestE2eUserDue19Proposal(t *testing.T) {
+	t.Skip("not run: an agent on build1 has no enclave_create, since an enclave makes no enclaves (DESIGN-COMPUTE section 7.5, " +
+		"sidecar/harness_tool_enclave.go), and nothing computes the time one more enclave would save. That an agent's create on her own " +
+		"computer waits for Dana's kind 19 is held by TestE2eUserEnc1, approved, and TestE2eUserTee6, declined")
 }
 
 // Graham's bounds of a schedule: at least the critical path and the work each
@@ -3419,8 +3458,8 @@ func dueScheduleBounds(critical, work, cores int) (int, int) {
 // built. Three hosts' schedule is shorter and fits all of it. At run time a
 // step goes to whichever host falls idle first.
 //
-// A step's width is not part of a plan, so the schedule can't tell a build that
-// fills a host from a shard on one core. See the skip at the end.
+// Every step here takes one core. TestE2eUserDue20Builds names what a build that
+// fills a host still lacks.
 func TestE2eUserDue20(t *testing.T) {
 	const cores, shardCount, shardMinutes, modelMinutes = 16, 48, 20, 30
 	qualification := readDueCapacityQualification(t, "DUE-20")
@@ -3563,9 +3602,18 @@ func TestE2eUserDue20(t *testing.T) {
 			host.host.set(func(sample *sidecar.HarnessHostSample) { sample.Load = load })
 			world.sample(ctx, t, host)
 		}
-		// build3 has less room than build2. No run reads it yet.
+		// build3 has less room than build2. No run reads it yet. The steps are
+		// short, so none waits for build1 first (DUE-19).
 		build3.host.set(func(sample *sidecar.HarnessHostSample) { sample.Load = .3 })
-		scouts := app.openScouts(ctx, t, build1, "pull-pages", all, dueScoutStep("one", 10), dueScoutStep("two", 10), dueScoutStep("three", 10))
+		scouts := app.openScouts(ctx, t, build1, "pull-pages", all, dueScoutStep("one", 1), dueScoutStep("two", 1))
+		// A second agent's step is ready once the first one's are at work.
+		later := app.openScouts(ctx, t, build1, "later-pages", all, dueScoutStep("three", 1))
+		run := later.agent.Run().Id()
+		qualification.refuseLink(ctx, t, world, build2, func(refused time.Time) {
+			app.awaitHosts(ctx, t, run, "build2 again after a failed read", func(_ *dueHostDevice, sample *sidecar.HarnessHostSample) bool {
+				return sample.At.After(refused)
+			}, all...)
+		})
 		load(build1, .95)
 		scouts.plan.release()
 		for _, step := range []struct {
@@ -3575,10 +3623,18 @@ func TestE2eUserDue20(t *testing.T) {
 			if host := scouts.host(ctx, t, step.id); host != step.want {
 				t.Fatalf("step %s went to %s, want the idle %s", step.id, host.name, step.want.name)
 			}
-			load(step.want, .95)
 		}
-		app.awaitHostWaits(ctx, t, build1, "CPU", 0, 1)
-		for host, helpers := range scouts.helpers {
+		// Each helper is measured while its host is otherwise idle. Then other
+		// work fills both hosts.
+		world.sample(ctx, t, build2)
+		world.sample(ctx, t, build3)
+		load(build2, .95)
+		load(build3, .95)
+		later.plan.release()
+		app.awaitWhere(ctx, t, "the third step waiting for a host", func(event *sidecar.HarnessEvent) bool {
+			return dueHostWait(event, "host "+build1.id().String()+": CPU") && event.Wait().RunId == run
+		}, 1)
+		for host, helpers := range later.helpers {
 			select {
 			case <-helpers["three"].Reached():
 				t.Fatalf("the full %s was given the third step", host.name)
@@ -3586,19 +3642,25 @@ func TestE2eUserDue20(t *testing.T) {
 			}
 		}
 		load(build2, .1)
-		if host := scouts.host(ctx, t, "three"); host != build2 {
+		if host := later.host(ctx, t, "three"); host != build2 {
 			t.Fatalf("the third step went to %s, want build2, idle again", host.name)
 		}
 		load(build1, .1)
+		load(build3, .1)
+		later.started.await(ctx, t, "the second agent's next turn")
 		scouts.finish(ctx, t, app, build1)
+		later.finish(ctx, t, app, build1)
 		world.checkPrivacy(t, authorization)
+		qualification.completed = true
 	})
-	if !t.Failed() && !t.Skipped() {
-		_ = qualification
-		t.Skip("DUE-20 is not complete: a plan's step has no width, so the simulated schedule can't run one host's builds one after another " +
-			"and three hosts' in parallel, and test shards and builds are shell calls the Harness can't run on another enclave (see DUE-19). " +
-			"The one-host and three-host fits, the early cut, the bounds and the pull by idle hosts passed above.")
-	}
+}
+
+// DUE-20, steps 1 and 2 for builds: one after another on build1 alone, and at
+// the same time on three hosts.
+func TestE2eUserDue20Builds(t *testing.T) {
+	t.Skip("not run: a plan's step has no width (sidecar/agents_work.go, AgentWorkStep), so the simulated schedule gives a build that " +
+		"fills a host one core like any other step (sidecar/harness_host_plan.go), and a build is a shell call, " +
+		"which runs on its own host alone (TestE2eUserDue19Shards)")
 }
 
 // The login bug of DUE-1 to DUE-4, its fix and the test and note beside it.

@@ -249,7 +249,8 @@ func (self *userBot14Dana) testRelease(t testing.TB) {
 	}
 }
 
-// Also. A prompt after /plan reads and writes nothing until Dana taps Go on the card of its plan.
+// Also. A prompt after /plan writes nothing until Dana taps Go on the card of its plan. She does it in the laptop's app,
+// since of a run's dialogs the link brings her phone a failed model's and a disclosure's alone.
 func (self *userBot14Dana) testPlanFirst(t testing.TB) {
 	t.Helper()
 	const body, path, heading, opening = "Give the 2.4 notes a better opening.", "notes/2.4.md", "Release 2.4 of the orchard", "What 2.4 brings to the orchard"
@@ -263,7 +264,7 @@ func (self *userBot14Dana) testPlanFirst(t testing.TB) {
 		notes.then("opened", userBot12Said(last)))
 	from := notes.prompt(t, "/plan "+body)
 	var review *sidecar.HarnessUiRequest
-	notes.phoneFeed.await(t, "the plan's card on the phone", func(events []*sidecar.HarnessEvent) bool {
+	notes.feed.await(t, "the plan's card in the app", func(events []*sidecar.HarnessEvent) bool {
 		for _, event := range events {
 			if event.Type == sidecar.HarnessEventUiRequest && strings.HasPrefix(event.UiRequest().Title, "Review the plan\n") {
 				review = event.UiRequest()
@@ -272,14 +273,14 @@ func (self *userBot14Dana) testPlanFirst(t testing.TB) {
 		return review != nil
 	})
 	if review.Method != sidecar.HarnessUiSelect || !slices.Equal(review.Options, []string{"Go", "Steer", "Stop"}) || !strings.Contains(review.Title, goal) || !strings.Contains(review.Title, done) {
-		t.Errorf("the phone's card of the plan is %+v", review)
+		t.Errorf("the app's card of the plan is %+v", review)
 	}
 	if eager := userParCallOf(t, notes.feed.shown(), from, "eager"); !eager.failed || !strings.Contains(eager.text, "planning is read-only") {
 		t.Errorf("a write before Go answered %q", eager.text)
 	}
 	self.checkFiles(t)
-	if err := notes.phone.view.RespondUi(review.Id, `{"value":"Go"}`); err != nil {
-		t.Fatalf("tap Go on the phone: %v", err)
+	if err := desk.laptop.view.RespondUi(review.Id, `{"value":"Go"}`); err != nil {
+		t.Fatalf("tap Go in the app: %v", err)
 	}
 	checkUserBot10End(t, notes.settled(t, from), from, userBot10Passed("files parse ("+path+")"))
 	if heard := userParHeard(script.request(t, 2), "The person selected Go."); len(heard) != 1 {

@@ -453,7 +453,7 @@ func TestE2eUserTee13(t *testing.T) {
 			t.Fatalf("her phone lists %s, %v, relayed %s", listed, err, relay.told())
 		}
 		if err := phone.view.Manage(phone.harness); err != nil {
-			t.Fatalf("manage %s from her phone: %v, link states %v, relayed %s", phone.harness, err, phone.shown(), relay.told())
+			t.Fatalf("manage %s from her phone, which listed %s: %v, link states %v, relayed %s", phone.harness, listed, err, phone.shown(), relay.told())
 		}
 		agentId, err := phone.view.Launch(phone.harness, userBot4Json(t, map[string]any{
 			"name": "teller", "model": userImportRoomModelName, "instructions": "Tell what you are asked for.",

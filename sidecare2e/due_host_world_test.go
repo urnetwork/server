@@ -540,6 +540,36 @@ func (self *dueHostView) registerKey(t testing.TB) {
 	}
 }
 
+// Have the Harness keep and recall no finished tasks, as their person does in
+// the app's Settings. A run that recalled one is marked private, and a private
+// run's steps stay on their host whatever the other hosts have free. One word
+// in common with an earlier prompt is enough to recall it.
+func (self *dueHostView) forgetTasks(t testing.TB) {
+	t.Helper()
+	text, err := self.view.Memory()
+	if err != nil {
+		t.Fatalf("read what the %s's Harness remembers: %v", self.name, err)
+	}
+	var memory sidecar.HarnessMemory
+	if err := json.Unmarshal([]byte(text), &memory); err != nil {
+		t.Fatal(err)
+	}
+	if memory.Disabled {
+		return
+	}
+	off := true
+	edit, err := json.Marshal(&sidecar.HarnessMemoryEdit{Vault: memory.Vault, Version: memory.Version, Disable: &off})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text, err = self.view.EditMemory(string(edit), true); err != nil {
+		t.Fatalf("turn off what the %s's Harness remembers: %v", self.name, err)
+	}
+	if err := json.Unmarshal([]byte(text), &memory); err != nil || !memory.Disabled {
+		t.Fatalf("the %s's Harness still remembers tasks: %s, %v", self.name, text, err)
+	}
+}
+
 // The person's private links between her devices. One address per device,
 // reached only by a dial that names its own caller, as the bridge's flow does.
 type dueHostLinks struct {

@@ -407,8 +407,14 @@ func (self *WorldDnsHosts) addPlatformNames(rootServers []sidecartest.FakeDnsInt
 	if reportMx := self.dnsSettings.RootRecords[root].ReportMx; reportMx != "" {
 		errs = append(errs, add("*._report._dmarc."+reportMx, "TXT", "v=DMARC1"))
 	}
+	names := map[string]bool{}
 	for _, sender := range self.dnsSettings.SendingAddresses {
-		errs = append(errs, add(sender.Name, "A", sender.Address.String()), add(sender.Name, "TXT", "v=spf1 a -all"))
+		errs = append(errs, add(sender.Name, "A", sender.Address.String()))
+		if !names[sender.Name] {
+			// several addresses may share a name, whose SPF is one record
+			names[sender.Name] = true
+			errs = append(errs, add(sender.Name, "TXT", "v=spf1 a -all"))
+		}
 	}
 	servers := []sidecartest.FakeDnsHostServer{}
 	for _, server := range rootServers {
