@@ -21,6 +21,7 @@ import (
 	"github.com/urnetwork/sidecar/dnsservice"
 	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/gkmservice"
+	"github.com/urnetwork/sidecar/mxedgeservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/smtpedgeservice"
 	"github.com/urnetwork/sidecar/tlsedgeservice"
@@ -48,6 +49,10 @@ const worldSmtpPort = 25
 // The port mxedge's router takes smtpedge's LAN splices on, mxedge.yml's lan_port (D-SMTP-13): a key of the block's
 // direct listeners, which binds the world's fixed loopback address for it.
 const worldMxLanPort = 2525
+
+// WorldSettings.TlsEdgeStream: what the edge's engine reads and writes in place of stream, which request opened. Its
+// embedded stream keeps the ticket and the client a charge reads.
+type worldTlsEdgeStream func(request *sidecar.SocketEdgeDialRequest, stream *sidecar.SocketEdgeStream) tlsedgeservice.TlsEdgeStream
 
 // The world's clusters as a block holds them: the T3World's Net's file clusters on the local stack's MinIO, which
 // every block shares as production's share the site's. Ready reads true, since the Net read each cluster's admin
@@ -387,6 +392,9 @@ func (self *World) runTlsedgeAtSlot(ctx context.Context, listeners *worldBlockLi
 					// never a typed nil as the engine's stream
 					return nil, err
 				}
+				if wrap := self.settings.TlsEdgeStream; wrap != nil {
+					return wrap(request, stream), nil
+				}
 				return stream, nil
 			}, nil
 		},
@@ -531,8 +539,19 @@ func (self *World) runMxedgeRouter(ctx context.Context, listeners *worldBlockLis
 		return err
 	}
 	defer endQuota()
+	var listings mxedgeservice.MxListingSource
+	if directory := self.settings.MailListingDirectory; directory != "" {
+		mirrorSettings := mxedgehost.DefaultFeedMirrorSettings()
+		mirrorSettings.Directory = directory
+		listings, err = mxedgehost.NewFeedMirrorSource(mirrorSettings)
+		if err != nil {
+			listeners.close()
+			return err
+		}
+	}
 	deps := &mxedgehost.RouterDeps{
 		Quota:       quota,
+		Listings:    listings,
 		Source:      source,
 		Store:       model.NewMxEdgeStore(nil),
 		StoreGroups: mxedgehost.RouterStoreGroups(),

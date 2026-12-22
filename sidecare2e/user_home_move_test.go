@@ -43,7 +43,7 @@ func TestE2eUserHome4PrivateStorageMoveResume(t *testing.T) {
 
 // Reopens original signed file history and finishes retiring the source
 // after a durable interrupted removal.
-func TestE2eUserHome4(t *testing.T) {
+func TestE2eUserHome4SignedHistoryMove(t *testing.T) {
 	stock := readUserHome4Schedule(t)
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })

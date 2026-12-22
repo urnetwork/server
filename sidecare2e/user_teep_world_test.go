@@ -93,13 +93,18 @@ func (self *userTeePerson) openPhone(ctx context.Context) *userTeePerson {
 	directory := ""
 	phone.cli, directory = safeDeskDaemon(ctx, t, self.cli.executable, phone.running, sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx})...)
 	t.Cleanup(phone.cli.daemon.Events().Attach(phone.running))
-	// the app's own socket name leads to the same daemon
+	// the app's own socket name, in a directory of its own, leads to the same daemon
 	instance := phone.cli.instance
-	if err := os.Symlink(filepath.Join(directory, "ur", instance+".sock"), filepath.Join(directory, sidecar.DaemonAppGroupSocketName(instance))); err != nil {
+	sockets, err := os.MkdirTemp("", "ur-phone-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(sockets) })
+	if err := os.Symlink(filepath.Join(directory, "ur", instance+".sock"), filepath.Join(sockets, sidecar.DaemonAppGroupSocketName(instance))); err != nil {
 		t.Fatal(err)
 	}
 	settings := sdk.DefaultSidecarSettings()
-	settings.Instance, settings.DaemonSocketDir = instance, directory
+	settings.Instance, settings.DaemonSocketDir = instance, sockets
 	if phone.app, err = sdk.NewSidecarRemote(nil, settings); err != nil {
 		t.Fatalf("open the app on %s: %v", phone.name, err)
 	}
@@ -215,8 +220,8 @@ type userTeepMachine struct {
 	cpu     computetest.FakeTeeFault
 	wrapper computetest.FakeInstanceFault
 	gpu     computetest.FakeGpuFault
-	// The check her device's refusal names; empty for a machine that passes, or that is never one to check.
-	check string
+	// The checks her device's refusal names; none for a machine that passes, or that is never one to check.
+	checks []string
 }
 
 // The seller lists machines in place of those it had, each on a chip nobody has read before, so neither her device nor
