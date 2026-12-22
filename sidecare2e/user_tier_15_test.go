@@ -15,6 +15,8 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
+
+	"github.com/urnetwork/server/session"
 )
 
 const (
@@ -45,10 +47,6 @@ func (self *tier15Engine) Generate(handle int64, request string, listener sdk.Si
 	}
 	return nil
 }
-
-type tier15BurnerCallback func(*sdk.SidecarBurner, error)
-
-func (self tier15BurnerCallback) Result(burner *sdk.SidecarBurner, err error) { self(burner, err) }
 
 // What the first screens show for what Sam did so far: the cards, in order, and the answer as the app got it.
 func tier15Suggestions(t testing.TB, app *tierApp, done string) ([]string, string, string) {
@@ -96,7 +94,17 @@ func TestE2eUserTier15(t *testing.T) {
 		mailbox := openUserMailInbox(ctx, t, shared, "sam-tier-15", "Your personal inbox receipt", "A delivery to Sam's regular address.")
 		networkId := sidecar.Id(mailbox.Network.NetworkId)
 		world.ledger.allowNetwork(networkId)
-		phone := openUserSdkPhone(ctx, t, space, mailbox.Network.NetworkId, mailbox.Network.OwnerUserId, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
+		root := session.NewByJwt(mailbox.Network.NetworkId, mailbox.Network.OwnerUserId, "sam", false, false).Testing_Sign()
+		phone := openUserSdkPhoneWithApp(ctx, t, space, root, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+			t.Helper()
+			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings,
+				func(settings *sidecar.SidecarSettings) { world.configureDirectDevice("", settings) })
+			if err != nil {
+				t.Fatalf("open Sam's app: %v", err)
+			}
+			hearCaseApp(t, app)
+			return app
+		}, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, mailbox.Reader, phone.app)
 		vaultId, err := createWorldMemberVault(ctx, mailbox.Network)
@@ -149,18 +157,8 @@ func TestE2eUserTier15(t *testing.T) {
 			t.Fatalf("the first suggestions are %s, want Burner then Bot", word)
 		}
 		run.checkpointBroker(ctx, world, 0, 2, mailbox.Reader)
-		burners := make(chan *sdk.SidecarBurner, 1)
-		app.GetMail().CreateBurner("https://choir-shop.example/signup", tier15BurnerCallback(func(burner *sdk.SidecarBurner, err error) {
-			burners <- burner
-		}))
-		select {
-		case burner := <-burners:
-			if burner == nil || !burner.Ok || !strings.Contains(burner.Address, "@") {
-				t.Fatalf("Sam's phone set up no Burner address: %+v", burner)
-			}
-		case <-ctx.Done():
-			t.Fatalf("wait for Sam's Burner address: %v", ctx.Err())
-		}
+		// Burner's first run: his address, on his device, which he approves on it
+		makeUserStart1Address(ctx, t, phone.app, "sam-choir")
 
 		// the third takes their place, and opens the plan sheet with Compute Mini chosen
 		world.endFixturePlan(ctx, networkId)

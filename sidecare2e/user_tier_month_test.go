@@ -586,7 +586,7 @@ func TestE2eUserTier10(t *testing.T) {
 		}
 		mail := home.deliverMail(ctx)
 		if len(mail) != 1 || mail[0].kind != computeledger.ComputeNoticeMonthReserveDue ||
-			!strings.Contains(mail[0].subject, "Add credit to renew an enclave reserve on "+home.network.Name) ||
+			!strings.Contains(mail[0].subject, "Add credit to renew an enclave reserve on your URnetwork network "+home.network.Name) ||
 			!strings.Contains(mail[0].body, "needs $4.32 to reserve its next month") || !strings.Contains(mail[0].body, "You have $3.00 available") ||
 			strings.Contains(mail[0].subject+mail[0].body, name) {
 			t.Fatalf("the billing contacts' mail on day 27: %+v", mail)
