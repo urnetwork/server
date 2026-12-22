@@ -293,6 +293,37 @@ func (self *userHumanAgent) awaitParked(ctx context.Context, t testing.TB, callI
 	}
 }
 
+// Waits until a message sidecar sent the agent holds text and the agent rests, and answers the message. The run keeps it
+// whether or not its deadline leaves the model another turn.
+func (self *userHumanAgent) awaitMessage(ctx context.Context, t testing.TB, text string) string {
+	t.Helper()
+	wait, cancel := context.WithTimeout(ctx, userHumanWait)
+	defer cancel()
+	for {
+		for _, line := range self.events() {
+			event := struct {
+				Type    string `json:"type"`
+				Message struct {
+					Role    string          `json:"role"`
+					Content json.RawMessage `json:"content"`
+				} `json:"message"`
+			}{}
+			if json.Unmarshal([]byte(line), &event) == nil && event.Type == string(sidecar.HarnessEventMessageEnd) && event.Message.Role == "user" &&
+				strings.Contains(string(event.Message.Content), text) {
+				if err := self.agent.WaitForIdle(wait); err != nil {
+					t.Fatalf("the agent did not rest after its message: %v\n%s", err, strings.Join(self.events(), "\n"))
+				}
+				return string(event.Message.Content)
+			}
+		}
+		select {
+		case <-self.changed:
+		case <-wait.Done():
+			t.Fatalf("no message told the agent of %q: %v\n%s", text, wait.Err(), strings.Join(self.events(), "\n"))
+		}
+	}
+}
+
 // One service_call's arguments for an absolute url, which chooses among the hosts the connection lists.
 func userHumanCallAt(t testing.TB, url string, body map[string]string) string {
 	t.Helper()
