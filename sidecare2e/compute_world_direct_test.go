@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -671,6 +672,8 @@ type directFixtureSigner struct {
 	key     *computetest.FakeBtauthSigner
 	sellers []computeservice.ComputeProviderId
 	sign    atomic.Int64
+	// the signatures of the broker's own usage lookups, which sign counts too
+	lookup atomic.Int64
 }
 
 // The local run store supplies real marks for CLI and Harness calls. The
@@ -706,6 +709,10 @@ func (self *directFixtureSigner) SignBtauth(_ context.Context, provider computes
 		return nil, err
 	}
 	self.sign.Add(1)
+	// btauth/1's third line is the method, and the one GET the broker sends is its lookup
+	if lines := strings.SplitN(string(message), "\n", 4); len(lines) == 4 && lines[2] == http.MethodGet {
+		self.lookup.Add(1)
+	}
 	return self.key.SignMessage(message)
 }
 
