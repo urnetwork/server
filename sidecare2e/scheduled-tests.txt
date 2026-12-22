@@ -271,3 +271,16 @@ user stack default sidecare2e TestE2eUserTmpl7Refused
 user stack default sidecare2e TestE2eUserTmpl9Update
 user stack default sidecare2e TestE2eUserCache3Redaction
 user stack default sidecare2e TestE2eUserCache5
+user stack default sidecare2e TestE2eUserTmpl11
+user stack default sidecare2e TestE2eUserTmpl11Gate
+user stack default sidecare2e TestE2eUserTmpl11Weekly
+user stack default sidecare2e TestE2eUserTmpl12
+user stack default sidecare2e TestE2eUserTmpl12Notes
+user stack default sidecare2e TestE2eUserTmpl12Weekly
+user stack default sidecare2e TestE2eUserTmpl13
+user stack default sidecare2e TestE2eUserTmpl13Install
+user stack default sidecare2e TestE2eUserTmpl13Weekly
+user stack default sidecare2e TestE2eUserTmpl14
+user stack default sidecare2e TestE2eUserTmpl14Finders
+user stack default sidecare2e TestE2eUserTmpl14Weekly
+user stack default sidecare2e TestE2eUserTmpl15

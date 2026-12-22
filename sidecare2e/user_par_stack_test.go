@@ -175,7 +175,7 @@ type userParModel struct {
 	stateLock sync.Mutex
 	rules     []*userParRule
 	calls     []*computetest.ScriptedCall
-	// the last message of each call as it came, for a case that fails
+	// what each call asked as it came, for a case that fails
 	asked []string
 }
 
@@ -198,8 +198,9 @@ func (self *userParModel) rule(count int, match func(*sidecar.InferCall) bool, t
 // One answer to the person's or another run's message that holds text.
 func (self *userParModel) onText(text string, turn *computetest.ScriptedTurn) {
 	self.rule(1, func(call *sidecar.InferCall) bool {
-		last := userParLast(call)
-		return last != nil && last.Role == sidecar.InferRoleUser && strings.Contains(last.Text(), text)
+		return slices.ContainsFunc(userParAsked(call), func(message *sidecar.InferMessage) bool {
+			return message.Role == sidecar.InferRoleUser && strings.Contains(message.Text(), text)
+		})
 	}, func(*sidecar.InferCall) *computetest.ScriptedTurn { return turn })
 }
 
@@ -230,30 +231,29 @@ func (self *userParModel) explain(t testing.TB) {
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	t.Logf("the model was asked %d times:\n%s", len(self.asked), strings.Join(self.asked, "\n"))
+	t.Logf("the model was asked:\n%s", strings.Join(self.asked, "\n"))
 }
 
-// The call's last message.
-func userParLast(call *sidecar.InferCall) *sidecar.InferMessage {
-	for i := len(call.Request.Messages) - 1; 0 <= i; i-- {
-		if message := call.Request.Messages[i]; message != nil {
-			return message
+// What the call asks: its messages since the model last answered. The Harness
+// may put its own guidance after a prompt or a result, so neither need be last.
+func userParAsked(call *sidecar.InferCall) []*sidecar.InferMessage {
+	asked := []*sidecar.InferMessage{}
+	for _, message := range call.Request.Messages {
+		switch {
+		case message == nil:
+		case message.Role == sidecar.InferRoleAssistant:
+			asked = asked[:0]
+		default:
+			asked = append(asked, message)
 		}
 	}
-	return nil
+	return asked
 }
 
-// The result of callId among the tool results the call ends with.
+// The result of callId among what the call asks.
 func userParResult(call *sidecar.InferCall, callId string) (string, bool) {
-	for i := len(call.Request.Messages) - 1; 0 <= i; i-- {
-		message := call.Request.Messages[i]
-		if message == nil {
-			continue
-		}
-		if message.Role != sidecar.InferRoleTool {
-			return "", false
-		}
-		if message.ToolCallId == callId {
+	for _, message := range userParAsked(call) {
+		if message.Role == sidecar.InferRoleTool && message.ToolCallId == callId {
 			return message.Text(), true
 		}
 	}
@@ -266,8 +266,10 @@ func (self *userParModel) Generate(ctx context.Context, call *sidecar.InferCall,
 	turn := func() *computetest.ScriptedTurn {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		if last := userParLast(call); last != nil {
-			self.asked = append(self.asked, fmt.Sprintf("%s %s: %.600q", last.Role, last.ToolCallId, last.Text()))
+		for i, message := range userParAsked(call) {
+			if message.Role != sidecar.InferRoleSystem {
+				self.asked = append(self.asked, fmt.Sprintf("%d.%d %s %s: %.600q", len(self.calls)+1, i, message.Role, message.ToolCallId, message.Text()))
+			}
 		}
 		for _, rule := range self.rules {
 			if rule.count != 0 && rule.match(call) {

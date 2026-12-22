@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/urnetwork/sdk"
@@ -256,14 +257,23 @@ func (self *parDeskEvents) settled(t testing.TB) (string, string) {
 	return reason, message
 }
 
-// The last events of each type seen, for a failure's words.
+// The last events seen, for a failure's words. The list of hosts is sent again and again and says nothing of the run.
 func (self *parDeskEvents) tail() string {
-	from := max(0, len(self.seen)-12)
-	words := ""
-	for _, event := range self.seen[from:] {
-		words += " " + string(event.Type)
+	words := []string{}
+	for _, event := range self.seen {
+		word := string(event.Type)
+		if word == "hosts" {
+			continue
+		}
+		if message := event.Message(); message != nil && event.Type == sidecar.HarnessEventMessageEnd {
+			word += fmt.Sprintf("(%s %.120q)", message.Role(), message.Text())
+		}
+		if wait := event.Wait(); wait != nil {
+			word += fmt.Sprintf("(%s %s)", wait.Row, wait.Phase)
+		}
+		words = append(words, word)
 	}
-	return fmt.Sprintf("%d events:%s", len(self.seen), words)
+	return fmt.Sprintf("%d events: %s", len(self.seen), strings.Join(words[max(0, len(words)-24):], " "))
 }
 
 // Waits for something the test gates or observes, bounded by the case.
@@ -276,6 +286,27 @@ func parDeskAwait[T any](t testing.TB, ctx context.Context, phase string, ready 
 		t.Fatalf("wait for %s: %v", phase, ctx.Err())
 	}
 	panic("unreachable")
+}
+
+// Has a failed case say what the scripted model was last asked and refused: a run stopped on a call its script doesn't
+// answer waits for its person, and reads as nothing but time.
+func parDeskExplain(t testing.TB, model *computetest.ScriptedModel) {
+	t.Helper()
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		calls := model.Calls()
+		for _, call := range calls[max(0, len(calls)-6):] {
+			last := ""
+			if messages := call.Request.Messages; len(messages) != 0 {
+				message := messages[len(messages)-1]
+				last = fmt.Sprintf("%s %s %.300q", message.Role, message.ToolCallId, message.Text())
+			}
+			t.Logf("%s took turn %d (%v) after %s", call.Name, call.Turn, call.Err, last)
+		}
+		t.Logf("the script holds %d turns no call took", model.Remaining())
+	})
 }
 
 // A scripted response that calls tools, in order.
