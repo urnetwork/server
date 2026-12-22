@@ -1,7 +1,7 @@
 #!/usr/bin/env -S python3 -I -B
 """Runs sidecar-e2e.sh in throwaway Linux containers with no network, one per shard, from binaries built on this host.
 
-  worker.py smoke|nightly|full log-directory [--shards N] [--jobs N] [--leg LEG] [--test CASE] [--variant V] [--seed S]
+  worker.py smoke|nightly|full log-directory [--shards N] [--jobs N] [--leg LEG] [--test CASE]... [--variant V] [--seed S]
 """
 
 import argparse
@@ -344,7 +344,11 @@ class Build:
         package, tags = phase["command"][-1], phase["command"][phase["command"].index("-tags") + 1]
         path = package.removeprefix("./")
         wanted = [(name, *need) for name in phase["required"] for need in self.needs.get(name, [])]
-        table = next((value for _, need, value, _ in wanted if need == "host-table"), "")
+        tables = {next((value for need, value, _ in self.needs.get(name, []) if need == "host-table"), "")
+                  for name in phase["required"]}
+        if len(tables) > 1:
+            raise ValueError(f"one phase needs the host tables {sorted(tables)}: {' '.join(phase['required'])}")
+        table = tables.pop()
         if table and table not in (entry["host_table"] for entry in self.manifest["tests"]):
             self.hosts.append((HOST_TABLES / table / "hosts").read_text(encoding="utf-8"))
         ur = self.command_line(table) if package == SUITE else None
@@ -720,8 +724,8 @@ def main(settings):
                 except OSError:
                     shutil.copy2(path, target)
                 build.files[name] = target
-    chosen = [word for name in ("leg", "test", "variant") if getattr(settings, name)
-              for word in (f"--{name}", getattr(settings, name))]
+    chosen = [word for name, values in (("leg", [settings.leg]), ("test", settings.test or []), ("variant", [settings.variant]))
+              for value in values if value for word in (f"--{name}", value)]
     campaign = {"folder": folder, "plan": plan, "paths": paths, "module": module, "revisions": tips,
                 "build": build, "seed": str(seed), "selection": chosen, "image": image, "sources": folder / "binaries/sources.tar"}
     # Later shards start long after the first, and all of them read the sources that the binaries were built from.

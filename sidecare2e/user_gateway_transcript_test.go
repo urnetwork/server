@@ -34,6 +34,7 @@ import (
 // Messages adapter. The stock listener, grants, and record writer use two
 // enrolled devices and a locally scripted model.
 func TestE2eUserGate2Transcript(t *testing.T) {
+	reportUserCase(t, "GATE-2", "recorded")
 	requireUserSdkFixture(t)
 	transcript := userGate2Transcript(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
