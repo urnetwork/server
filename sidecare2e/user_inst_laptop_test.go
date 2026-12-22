@@ -614,8 +614,14 @@ func (self *inst1World) AwaitSession(ctx context.Context, t testing.TB, harness 
 	waitCtx, cancel := context.WithTimeout(ctx, self.Settings.ArriveTimeout)
 	defer cancel()
 	var found *inst1Run
-	if err := s5Wait(waitCtx, func() error {
+	var last error
+	if err := s5Wait(waitCtx, func() (err error) {
 		runs, err := self.runs(waitCtx)
+		if waitCtx.Err() != nil {
+			// the read the deadline cut short says less than the one before it
+			return last
+		}
+		defer func() { last = err }()
 		if err != nil {
 			return err
 		}
@@ -861,10 +867,11 @@ func (self *inst1Terminal) Exit(status int) string {
 	return strings.ReplaceAll(words, "\r\n", "\n")
 }
 
-// Await's text with a terminal's line ends made plain.
+// Await's text as Dana reads it: a line's end is plain, and leaving the checklist's screen puts her back at the start
+// of a line.
 func (self *inst1Terminal) Shown(text string) string {
 	self.t.Helper()
-	return strings.ReplaceAll(self.Await(text), "\r\n", "\n")
+	return strings.NewReplacer("\r\n", "\n", "\x1b[?1049l", "\n").Replace(self.Await(text))
 }
 
 // Runs `ur install names...` with Dana's yes, and answers all it showed.
