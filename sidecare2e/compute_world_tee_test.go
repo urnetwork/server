@@ -62,6 +62,8 @@ type teeComputeWorldSettings struct {
 	// Edit the model's row in the policy before it is signed, and in the catalog; nil leaves each as the world makes it.
 	PolicyModel  func(row *sidecar.ComputePolicyModel)
 	CatalogModel func(row *protocol.InferCatalogModel)
+	// Edits each of More's rows in the catalog, which start as the first model's; nil leaves them so.
+	MoreCatalogModel func(row *protocol.InferCatalogModel)
 	// The clock the providers, the policy, the broker and the callers' paths read; nil takes one of the world's own,
 	// which the callers' TEE paths don't read.
 	Clock *directFixtureClock
@@ -370,6 +372,9 @@ func (self *teeComputeWorld) openProvider(ctx context.Context, direct *directCom
 	for index, name := range self.teeSettings.More {
 		further := proto.Clone(row).(*protocol.InferCatalogModel)
 		further.Model, further.ProviderModelId = name, teeWorldMoreModelId(index+1)
+		if self.teeSettings.MoreCatalogModel != nil {
+			self.teeSettings.MoreCatalogModel(further)
+		}
 		models = append(models, further)
 	}
 	if self.teeSettings.SecondListed {

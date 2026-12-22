@@ -16,6 +16,7 @@ import (
 	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/session"
 )
 
 // A client of the network with an owner row of these marks, or none when the client is
@@ -258,6 +259,50 @@ func TestSidecarClientsLimitAtEnrollmentAndConnect(t *testing.T) {
 		connect.AssertEqual(t, AdmitSidecarClient(ctx, connected[0].ClientId, time.Hour).Added, true)
 		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(ctx, kinds.networkId), int64(21))
 		connect.AssertEqual(t, SidecarClientsExceeded(ctx, kinds.networkId) == nil, true)
+	})
+}
+
+// Removing a sidecar gives its place among the connected sidecars back with the removal's
+// commit, whatever resident of it still stands, so a network at its limit enrolls and
+// connects the next one at once: before, the removed client's entry held the place until it
+// lapsed, up to five minutes later. An app device's removal frees its sidecar child's place,
+// several going in more writes than one, and a sidecar that was not removed keeps its own.
+func TestRemovedSidecarClientGivesItsConnectedPlaceBack(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer Testing_SetEnforceSidecarLimits(true)()
+		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"sidecar_clients": 3})()
+		settings := DefaultSidecarClientCountSettings()
+		settings.RemoveBatchCount = 1
+		defer Testing_SetSidecarClientCountSettings(settings)()
+		kinds := testingSidecarCountKinds(t, ctx)
+		owner := session.NewLocalClientSession(ctx, "192.0.2.2:1", &session.ByJwt{NetworkId: kinds.networkId})
+		defer owner.Cancel()
+		remove := func(clientId server.Id) {
+			t.Helper()
+			result, err := RemoveNetworkClient(&RemoveNetworkClientArgs{ClientId: clientId}, owner)
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, result.Error, (*RemoveNetworkClientError)(nil))
+		}
+
+		for _, clientId := range []server.Id{kinds.sidecarChild, kinds.declaredSidecar, kinds.egressSidecar} {
+			connect.AssertEqual(t, AdmitSidecarClient(ctx, clientId, time.Hour).Added, true)
+		}
+		next := testingSidecarCountClient(t, ctx, kinds.networkId, nil, true, true, true)
+		connect.AssertEqual(t, SidecarClientsExceeded(ctx, kinds.networkId) != nil, true)
+		connect.AssertEqual(t, AdmitSidecarClient(ctx, next, time.Hour).Admitted, false)
+
+		remove(kinds.declaredSidecar)
+		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(ctx, kinds.networkId), int64(2))
+		connect.AssertEqual(t, SidecarClientsExceeded(ctx, kinds.networkId) == nil, true)
+		connect.AssertEqual(t, AdmitSidecarClient(ctx, next, time.Hour).Added, true)
+		connect.AssertEqual(t, SidecarClientsExceeded(ctx, kinds.networkId) != nil, true)
+
+		// the app device has no place of its own, and its sidecar child goes with it
+		remove(kinds.appDevice)
+		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(ctx, kinds.networkId), int64(2))
+		connect.AssertEqual(t, AdmitSidecarClient(ctx, kinds.egressSidecar, time.Hour).Added, false)
+		connect.AssertEqual(t, AdmitSidecarClient(ctx, next, time.Hour).Added, false)
 	})
 }
 

@@ -2,9 +2,9 @@
 
 // Dana's desk in the GATE cases: her enrolled laptop and phone in the private
 // compute world, the laptop's one router over a scripted local model, the
-// direct provider and a TEE stand-in, and the daemon that serves ur, the app
-// and the gateway as ur daemon wires them. The daemon can stop and start again
-// on the same state, as a planned restart does.
+// direct provider and, in a TEE world, Chutes' attested machines, and the
+// daemon that serves ur, the app and the gateway as ur daemon wires them. The
+// daemon can stop and start again on the same state, as a planned restart does.
 package sidecare2e
 
 import (
@@ -24,10 +24,12 @@ import (
 
 	"github.com/creack/pty"
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"google.golang.org/protobuf/proto"
 )
@@ -51,7 +53,7 @@ type userGateDesk struct {
 	router        *sidecar.EnrolledDirectInferTest
 	policy        *computetest.FakePolicyDevice
 	local         *computetest.ScriptedModel
-	tee           *userModelTeePath
+	tee           *teeComputeWorld
 	cli           *userGatewayCli
 	app           *sdk.Sidecar
 	writer        *sidecar.SidecarRecord
@@ -125,16 +127,21 @@ func publishUserGateCatalog(t testing.TB, ctx context.Context, world *directComp
 }
 
 // Enrolls Dana's two devices, funds her network and starts the laptop's daemon. The world's policy and catalog stand
-// as the case left them.
-func newUserGateDesk(t testing.TB, ctx context.Context, world *directComputeWorld, executable, name string, tee *userModelTeePath) *userGateDesk {
+// as the case left them. tee is the TEE world around world, or nil where the case has none.
+func newUserGateDesk(t testing.TB, ctx context.Context, world *directComputeWorld, executable, name string, tee *teeComputeWorld) *userGateDesk {
 	t.Helper()
-	callers := world.addCallersWithFunding(ctx, name, 2, userGateFunding)
+	var callers []*directComputeCaller
+	if tee == nil {
+		callers = world.addCallersWithFunding(ctx, name, 2, userGateFunding)
+	} else {
+		callers = tee.addTeeCallers(ctx, name, 2)
+	}
 	return openUserGateDesk(t, ctx, world, executable, callers[0], callers[1], tee)
 }
 
 // Starts the daemon of one of Dana's enrolled computers, laptop here, whose record her phone reads. A phone may read more
 // than one.
-func openUserGateDesk(t testing.TB, ctx context.Context, world *directComputeWorld, executable string, laptop, phone *directComputeCaller, tee *userModelTeePath) *userGateDesk {
+func openUserGateDesk(t testing.TB, ctx context.Context, world *directComputeWorld, executable string, laptop, phone *directComputeCaller, tee *teeComputeWorld) *userGateDesk {
 	t.Helper()
 	desk := &userGateDesk{t: t, ctx: ctx, world: world, laptop: laptop, phone: phone, tee: tee, settings: sidecar.DefaultSidecarSettings()}
 	for index, caller := range []*directComputeCaller{laptop, phone} {
@@ -233,7 +240,8 @@ func (self *userGateDesk) attachRouter(caller *directComputeCaller, model *compu
 		args.Engine, args.Manifest = model, model.Manifest()
 	}
 	if self.tee != nil {
-		args.TeePath = self.tee
+		// the device's own path to Chutes' machines, its verifier over the stand-in vendors
+		self.tee.extension.caller(args)
 	}
 	router, err := sidecar.NewEnrolledDirectInferForTest(args)
 	if err == nil {
@@ -306,17 +314,19 @@ func (self *userGateDesk) startDaemon() {
 	}
 }
 
-// Stops the daemon as a planned restart does: the gateway's calls in flight end first, new ones refused meanwhile.
+// Stops the daemon in ur daemon's order at a planned restart: the gateway's calls in flight end first, new ones refused
+// meanwhile, then the daemon ends, and the gateway's port last.
 func (self *userGateDesk) stopDaemon() {
 	self.t.Helper()
 	if self.daemon == nil {
 		return
 	}
-	self.gateway.Close()
+	self.gateway.Drain(context.WithoutCancel(self.ctx))
 	self.daemon.Close()
 	if err := <-self.daemonDone; err != nil {
 		self.t.Errorf("close Dana's daemon: %v", err)
 	}
+	self.gateway.Close()
 	self.daemon = nil
 }
 
@@ -327,7 +337,7 @@ func (self *userGateDesk) drainDaemon(harness *userGateHarness) <-chan struct{} 
 	stopped, gateway := make(chan struct{}), self.gateway
 	go func() {
 		defer close(stopped)
-		gateway.Close()
+		gateway.Drain(self.ctx)
 	}()
 	for {
 		reply := harness.call(&userGateHarnessOrder{Path: "/v1/responses", Body: "{}"})
@@ -372,6 +382,31 @@ func (self *userGateDesk) grant(harness string) *sidecar.GatewayGrantView {
 		self.t.Fatalf("%s has no grant: %+v", harness, status.Grants)
 	}
 	return found
+}
+
+// Reports event through the one hook ur install wrote for it in the harness's own file, as the harness does.
+func (self *userGateDesk) reportHook(harness *userGateHarness, event string, fields map[string]any, path ...string) {
+	self.t.Helper()
+	data, err := os.ReadFile(filepath.Join(append([]string{self.cli.home}, path...)...))
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	var settings userRecordHarnessHookConfig
+	if err := json.Unmarshal(data, &settings); err != nil || len(settings.Hooks[event]) != 1 || len(settings.Hooks[event][0].Hooks) != 1 {
+		self.t.Fatalf("ur install %s wrote no %s hook: %v: %s", harness.name, event, err, data)
+	}
+	reported := map[string]any{"hook_event_name": event, "cwd": self.cli.home}
+	for name, value := range fields {
+		reported[name] = value
+	}
+	body, err := json.Marshal(reported)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	if reply := harness.call(&userGateHarnessOrder{Op: "run", Argv: []string{"/bin/sh", "-c", settings.Hooks[event][0].Hooks[0].Command},
+		Body: string(body)}); reply.Status != 0 {
+		self.t.Fatalf("%s's %s hook ended with %d: %s", harness.name, event, reply.Status, reply.Body)
+	}
 }
 
 // Dana's view of the disclosure id, which she has acknowledged.
@@ -988,6 +1023,29 @@ func (self *userGateDesk) awaitProviderCalls(want int) []*computetest.FakeInfere
 		case <-self.ctx.Done():
 			self.t.Fatalf("wait for %d provider calls to end, %d taken: %v", want, len(calls), self.ctx.Err())
 		}
+	}
+}
+
+// Fails where one of texts, by its name, reached a URnetwork service on the wire, in a log or in a store.
+func (self *userGateDesk) checkPrivacy(texts map[string]string) {
+	self.t.Helper()
+	services := self.world.T3().Net().Capture()
+	stores, err := sidecart3.CaptureStores(self.world.T3().Net(), nil)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	for _, capture := range []*sidecartest.PrivacyCapture{self.world.serviceLog, services} {
+		for name, text := range texts {
+			capture.Forbid(name, []byte(text))
+		}
+		for _, finding := range capture.Scan() {
+			self.t.Errorf("%s reached %s of %s as %s", finding.Needle, finding.Class, finding.Source, finding.Form)
+		}
+	}
+	objects, keys, rows := stores.Counts()
+	if objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 || self.world.serviceLog.ItemCount(sidecartest.PrivacyClassLog) == 0 {
+		self.t.Fatalf("the scan read %d objects, %d keys, %d rows and %d log lines, errors %v", objects, keys, rows,
+			self.world.serviceLog.ItemCount(sidecartest.PrivacyClassLog), stores.Errors())
 	}
 }
 
