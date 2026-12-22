@@ -24,7 +24,11 @@ TestE2eUserWeb1Interruptions	host-table	store5
 TestE2eUserWeb1SecondListener	host-table	store5
 TestE2eUserWeb1HostedAudienceChange	host-table	web1-browser
 TestE2eUserWeb1Chromium	host-table	web1-browser
-TestE2eUserWeb2	host-table	web1-browser
+TestE2eUserWeb2	host-table	store5
+TestE2eUserWeb2Visitors	host-table	store5
+TestE2eUserWeb2LiveChange	host-table	store5
+TestE2eUserWeb2ChargesEnd	host-table	store5
+TestE2eUserWeb2MemberRemoval	host-table	web1-browser
 TestE2eUserWeb3Machines	host-table	store5
 TestE2eUserStart6	host-table	web1-browser
 TestE2eUserStart7	host-table	web1-browser

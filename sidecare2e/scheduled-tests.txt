@@ -199,6 +199,14 @@ user stack hosted sidecare2e TestE2eUserRec5 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserRec5ExporterRevoked tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserRec5TaggedDeposit tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb2 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserWeb2 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserWeb2Visitors tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserWeb2Visitors tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserWeb2LiveChange tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserWeb2LiveChange tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserWeb2ChargesEnd tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserWeb2ChargesEnd tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserWeb2MemberRemoval tags=sidecar_native_s5
 user stack recorded-harnesses sidecare2e TestE2eUserBot6
 user stack default sidecare2e TestE2eUserBot12
 user stack default sidecare2e TestE2eUserBot13
