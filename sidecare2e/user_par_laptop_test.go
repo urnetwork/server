@@ -532,17 +532,23 @@ func (self *userParMachine) open(ctx context.Context, t testing.TB, name, model 
 		agent.parent = t.TempDir()
 		self.harness.SetHost(userBotFileWorkspace(agent.parent))
 	}
-	id, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q}`, name, model))
-	if err != nil {
-		t.Fatalf("open %s from the app: %v", name, err)
-	}
-	agent.id, agent.HarnessAgent = id, userBotFileAgent(t, self.core, id)
 	if self.container == nil {
+		id, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q}`, name, model))
+		if err != nil {
+			t.Fatalf("open %s from the app: %v", name, err)
+		}
+		agent.id, agent.HarnessAgent = id, userBotFileAgent(t, self.core, id)
 		agent.workspace = checkUserBotFileWorkspace(t, agent.parent, true)
 	} else {
+		// an enclave's agents are its own Harness's to open, in the profile no app's request names
+		opened, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Model: model, Profile: sidecar.HarnessProfileEnclave})
+		if err != nil {
+			t.Fatalf("open %s in the enclave: %v", name, err)
+		}
+		agent.id, agent.HarnessAgent = opened.Id().String(), opened
 		agent.workspace = self.container.root
 	}
-	agent.feed = newUserParFeed(ctx, self.desk.settings, id)
+	agent.feed = newUserParFeed(ctx, self.desk.settings, agent.id)
 	agent.closeFeed = sync.OnceFunc(self.view.AddListener(agent.feed).Close)
 	return agent
 }
@@ -921,6 +927,23 @@ func (self *userParDesk) planned(t testing.TB, turns ...*computetest.ScriptedTur
 	script := self.script(t, append([]*computetest.ScriptedTurn{plan}, turns...)...)
 	script.first++
 	return script
+}
+
+// Scripts what agent answers when the strong harness asks it to account for the changes it didn't commit (§36.10), once
+// for its run: it files them as the person's to commit, at repository, a path of its workspace.
+func (self *userParDesk) leaves(t testing.TB, agent *userParAgent, repository string, paths ...string) {
+	t.Helper()
+	filed := fmt.Sprintf("filed-%d", self.turnCount)
+	arguments, err := json.Marshal(map[string]any{"threads": []map[string]any{{
+		"kind": "work", "title": "Commit the changes", "why": "The person commits them after a look", "next": "Look them over and commit them",
+		"where": map[string]any{"repository": repository, "paths": paths},
+	}}})
+	if err != nil {
+		t.Fatalf("write what %s leaves: %v", agent.Name(), err)
+	}
+	self.script(t,
+		agent.told("aren't committed", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{{Id: filed, Name: sidecar.HarnessToolThreadFile, Arguments: string(arguments)}}}),
+		agent.after(filed, &computetest.ScriptedTurn{Text: []string{"I left the changes for you to commit."}}))
 }
 
 // The one request the stretch's index-th turn answered.
