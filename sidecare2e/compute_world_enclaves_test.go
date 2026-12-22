@@ -156,11 +156,7 @@ func newComputeEnclaveWorld(t testing.TB, port string, broker *computeservice.En
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 	domain := net.JoinHostPort(computeBudgetDomain, port)
 	configureComputeLedgerWorld(settings, domain)
-	self := &computeEnclaveWorld{
-		computeLedgerWorld: attachComputeLedgerWorld(t, NewWorld(t, settings)),
-		apiOrigin:          "https://api." + domain,
-		broker:             broker,
-	}
+	self := attachComputeEnclaveWorld(t, attachComputeLedgerWorld(t, NewWorld(t, settings)), "https://api."+domain, broker)
 	ready := false
 	defer func() {
 		if !ready {
@@ -173,16 +169,6 @@ func newComputeEnclaveWorld(t testing.TB, port string, broker *computeservice.En
 	self.providers.ProviderEnvironments = map[computeservice.ComputeProviderId][]string{
 		computeservice.ComputeProviderIdCathedral: {enclaveWorldEnvironment},
 	}
-	self.cathedral = computeservice.DefaultCathedralEnclaveProviderSettings()
-	self.cathedral.ApiBaseUrl = "https://" + enclaveWorldApiHost
-	self.cathedral.DedicatedHotel, self.cathedral.ChipId = enclaveWorldHotel, enclaveWorldChip
-	self.cathedral.RoomImages[enclaveWorldImage] = "registry.example/ur-enclave@sha256:" + strings.Repeat("4a", 32)
-	self.image = sidecar.EnclaveRoomImage{Version: enclaveWorldImage, ProfileExpiresMs: time.Now().Add(30 * 24 * time.Hour).UnixMilli()}
-	rand.Read(self.image.PayloadRootSha256[:])
-
-	self.rooms = &enclaveRooms{world: self, rooms: map[string]*enclaveRoom{}}
-	self.closes = append(self.closes, self.rooms.close)
-	self.authority = &enclaveWorldAuthority{world: self, starts: map[[32]byte]bool{}, members: map[sidecar.Id]sidecar.Id{}}
 	self.signPolicy()
 	self.admitProvider()
 	self.Block(worldBlockComputeLedger).run = self.runBroker
@@ -190,6 +176,22 @@ func newComputeEnclaveWorld(t testing.TB, port string, broker *computeservice.En
 		t.Fatalf("start the enclave broker: %v", err)
 	}
 	ready = true
+	return self
+}
+
+// Cathedral's rooms and the broker's authorities over a ledger world. Its broker, policy and providers are the caller's.
+func attachComputeEnclaveWorld(t testing.TB, world *computeLedgerWorld, apiOrigin string, broker *computeservice.EnclaveOrchestratorSettings) *computeEnclaveWorld {
+	t.Helper()
+	self := &computeEnclaveWorld{computeLedgerWorld: world, apiOrigin: apiOrigin, broker: broker}
+	self.cathedral = computeservice.DefaultCathedralEnclaveProviderSettings()
+	self.cathedral.ApiBaseUrl = "https://" + enclaveWorldApiHost
+	self.cathedral.DedicatedHotel, self.cathedral.ChipId = enclaveWorldHotel, enclaveWorldChip
+	self.cathedral.RoomImages[enclaveWorldImage] = "registry.example/ur-enclave@sha256:" + strings.Repeat("4a", 32)
+	self.image = sidecar.EnclaveRoomImage{Version: enclaveWorldImage, ProfileExpiresMs: time.Now().Add(30 * 24 * time.Hour).UnixMilli()}
+	rand.Read(self.image.PayloadRootSha256[:])
+	self.rooms = &enclaveRooms{world: self, rooms: map[string]*enclaveRoom{}}
+	self.closes = append(self.closes, self.rooms.close)
+	self.authority = &enclaveWorldAuthority{world: self, starts: map[[32]byte]bool{}, members: map[sidecar.Id]sidecar.Id{}}
 	return self
 }
 
@@ -269,12 +271,17 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 			return []byte("cathedral:\n  api_key: " + enclaveWorldApiKey + "\n"), nil
 		},
 		ProviderHttpClient: &http.Client{Transport: self.rooms},
-		Enclaves: &computeservice.ComputeEnclaveInstallation{
-			Authority: self.authority, Attribution: self.authority.attribution, Cathedral: self.cathedral,
-			AuthorizeDeployment: self.authority.deployment, Settings: self.broker,
-		},
-		ServiceTokens: self.t3.ServiceTokens(), StatusListener: listeners.status, WarpStatus: &router.WarpStatusState{},
+		Enclaves:           self.installation(),
+		ServiceTokens:      self.t3.ServiceTokens(), StatusListener: listeners.status, WarpStatus: &router.WarpStatusState{},
 	}, 0)
+}
+
+// What the broker's host installs for its enclave routes.
+func (self *computeEnclaveWorld) installation() *computeservice.ComputeEnclaveInstallation {
+	return &computeservice.ComputeEnclaveInstallation{
+		Authority: self.authority, Attribution: self.authority.attribution, Cathedral: self.cathedral,
+		AuthorizeDeployment: self.authority.deployment, Settings: self.broker,
+	}
 }
 
 // Points a device or a guest at the broker, polling a launch often enough for a test.
