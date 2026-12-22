@@ -64,10 +64,13 @@ func setDue26Afternoon(t testing.TB) string {
 	return path
 }
 
-// The two manifest rows: one the bench measured weak, one it never had to.
+// The two manifest rows: one the bench measured weak, one it never had to. Both
+// have room for a profile's whole tool set, since the small set a 32k window
+// gets holds neither evs_write nor an enclave's shell.
 func due26Models() []*sidecar.InferManifestModel {
 	strong := computetest.ScriptedManifestModel("steady")
 	weak := computetest.ScriptedManifestModel("small")
+	strong.ContextWindow, weak.ContextWindow = 256*1024, 256*1024
 	weak.Measured, weak.HarnessStrength = true, sidecar.HarnessStrengthWeak
 	return []*sidecar.InferManifestModel{strong, weak}
 }
@@ -260,6 +263,7 @@ func (self *due26Home) open(ctx context.Context, t testing.TB, name, model strin
 	}
 	agent := userBotFileAgent(t, self.laptop.Sidecar(), id)
 	t.Cleanup(func() { agent.Close() })
+	logDue26Answers(t, self.harness, name)
 	run := &due26Run{home: self, agent: agent, id: id, run: agent.Run().Id().String(), phone: &userBot5Cursor{}}
 	events, stop := watchUserBotFileEvents(ctx, self.view)
 	t.Cleanup(stop)
