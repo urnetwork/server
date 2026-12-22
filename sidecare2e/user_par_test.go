@@ -26,6 +26,7 @@ func TestE2eUserPar1(t *testing.T) {
 			".mcp.json":     `{"mcpServers":{}}` + "\n",
 		}}
 		site.repoId = desk.team.repo(ctx, t, desk, site.pathTexts)
+		site.versions = desk.versions(ctx, t, site.repoId, "docs/setup.md", "docs/faq.md", "AGENTS.md", ".mcp.json")
 		site.userParAgent = desk.laptop.open(ctx, t, "cleo-site", userParDeskModelName(model))
 		site.testApproved(t)
 		site.testDenied(t)

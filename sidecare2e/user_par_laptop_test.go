@@ -437,6 +437,21 @@ func (self *userParDesk) read(ctx context.Context, t testing.TB, repoId sidecar.
 	return userParFile{info: info, body: body.String()}
 }
 
+// The version each of paths stands at, which an agent that read it gives as base_version. A new file takes the repo's own
+// next version, so a repo's files start at different ones.
+func (self *userParDesk) versions(ctx context.Context, t testing.TB, repoId sidecar.Id, paths ...string) map[string]uint64 {
+	t.Helper()
+	versions := map[string]uint64{}
+	for _, path := range paths {
+		file := self.read(ctx, t, repoId, path)
+		if file.info == nil {
+			t.Fatalf("the repo holds no %s", path)
+		}
+		versions[path] = file.info.Version
+	}
+	return versions
+}
+
 // Under chaos, takes the store down once at a point the case picked, and proves the same signed file after it is back.
 func (self *userParDesk) outage(ctx context.Context, t testing.TB, repoId sidecar.Id, path string) {
 	t.Helper()
