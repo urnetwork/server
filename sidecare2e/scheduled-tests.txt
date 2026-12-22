@@ -207,6 +207,8 @@ user stack fake-provider sidecare2e TestE2eUserEnc1PhoneDies
 user stack fake-provider sidecare2e TestE2eUserEnc1CathedralExec
 user stack default sidecare2e TestE2eUserEnc2
 user stack default sidecare2e TestE2eUserEnc3
+user stack default sidecare2e TestE2eUserEnc3Held
+user stack default sidecare2e TestE2eUserEnc3Mailbox
 user stack default sidecare2e TestE2eUserEnc4
 user stack default sidecare2e TestE2eUserEnc4IncarnationMail
 user stack hosted sidecare2e TestE2eUserStart4
