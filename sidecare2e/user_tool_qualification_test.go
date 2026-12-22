@@ -14,6 +14,7 @@ import (
 // One scheduled run of a TOOL case, which prints its line once the case held.
 type userToolQualification struct {
 	caseId   string
+	variant  string
 	seed     uint64
 	chaos    bool
 	faults   int
@@ -21,8 +22,9 @@ type userToolQualification struct {
 }
 
 // Reads the schedule's environment, nil for a run no schedule started. The
-// line is printed after the case's own cleanups.
-func readUserToolQualification(t *testing.T, caseId string) *userToolQualification {
+// line is printed after the case's own cleanups. planned is the variant the plan
+// gives the case, which is default where it names none.
+func readUserToolQualification(t *testing.T, caseId string, planned ...string) *userToolQualification {
 	t.Helper()
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
 	variant, variantSet := os.LookupEnv("SIDECAR_E2E_VARIANT")
@@ -30,13 +32,17 @@ func readUserToolQualification(t *testing.T, caseId string) *userToolQualificati
 	if !legSet && !variantSet && !chaosSet {
 		return nil
 	}
+	want := "default"
+	if len(planned) != 0 {
+		want = planned[0]
+	}
 	seedText := os.Getenv(worldBurstSeedEnv)
 	seed, err := strconv.ParseUint(seedText, 10, 64)
-	if leg != "stack" || variant != "default" || (chaos != "0" && chaos != "1") ||
+	if leg != "stack" || variant != want || (chaos != "0" && chaos != "1") ||
 		err != nil || strconv.FormatUint(seed, 10) != seedText {
-		t.Fatalf("%s's schedule takes the default stack variant, an explicit chaos mode and a canonical decimal seed", caseId)
+		t.Fatalf("%s's schedule takes the %s stack variant, an explicit chaos mode and a canonical decimal seed", caseId, want)
 	}
-	self := &userToolQualification{caseId: caseId, seed: seed, chaos: chaos == "1"}
+	self := &userToolQualification{caseId: caseId, variant: want, seed: seed, chaos: chaos == "1"}
 	t.Cleanup(func() {
 		if t.Failed() || t.Skipped() {
 			return
@@ -48,8 +54,8 @@ func readUserToolQualification(t *testing.T, caseId string) *userToolQualificati
 		if !self.verified || self.faults != wantFaults {
 			t.Fatalf("%s verified=%t with %d hosted outages, want %d", caseId, self.verified, self.faults, wantFaults)
 		}
-		t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`,
-			caseId, strconv.FormatUint(self.seed, 10), self.chaos, self.faults)
+		t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":%q,"seed":%q,"chaos":%t,"faults":%d}`,
+			caseId, self.variant, strconv.FormatUint(self.seed, 10), self.chaos, self.faults)
 	})
 	return self
 }

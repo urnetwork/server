@@ -525,6 +525,8 @@ func openTierMonth(ctx context.Context, world *tierDesk, name string) *tierMonth
 		t.Fatal(err)
 	}
 	direct.awaitBroker(ctx)
+	// Her network's standing is good. The broker refuses one it has not read.
+	direct.ledger.allowNetwork(self.networkId)
 	self.caller = direct.attachDirectCaller(ctx, self.device)
 	host.broker = self.caller.Broker
 	remove, err := self.device.Sidecar().InstallEnclaveLaunchHost(host)
