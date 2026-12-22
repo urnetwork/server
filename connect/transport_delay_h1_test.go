@@ -341,6 +341,46 @@ func testConnectH1TransportDelayExchange(t *testing.T, delivery localDeliveryTes
 						}
 					}
 				}
+				// A burst need not give a delay sample: a message that is
+				// already there when its reader asks for it gives none
+				// (TransportDelaySettings.ReaderIdleThreshold), and on a busy
+				// machine that can be every one of the burst. So single
+				// messages, each sent once the readers wait again, go both
+				// ways until every offering client has published a sample of
+				// each direction.
+				published := func(collector *delayStatsCollector) (receive bool, send bool) {
+					collector.stateLock.Lock()
+					defer collector.stateLock.Unlock()
+					for _, interval := range collector.stats {
+						receive = receive || interval.ReceiveQueueDelayValid
+						send = send || interval.SendQueueDelayValid
+					}
+					return
+				}
+				sampled := func() bool {
+					receiveA, sendA := published(collectorA)
+					receiveB, sendB := published(collectorB)
+					return receiveA && sendA && (exchange.legacyB || receiveB && sendB)
+				}
+				sampleDeadline := time.Now().Add(60 * time.Second)
+				for !sampled() && time.Now().Before(sampleDeadline) {
+					for _, single := range []struct {
+						from    *connect.Client
+						to      server.Id
+						receive chan connect.Peer
+					}{
+						{from: clientA, to: clientIdB, receive: receiveB},
+						{from: clientB, to: clientIdA, receive: receiveA},
+					} {
+						time.Sleep(20 * connect.DefaultTransportDelaySettings().ReaderIdleThreshold)
+						sendSimpleMessage(t, single.from, single.to)
+						select {
+						case <-single.receive:
+						case <-time.After(60 * time.Second):
+							t.Fatalf("%s: a single message was not received", name)
+						}
+					}
+				}
 				h1Snapshot := h1ConnectionStats.Snapshot()
 				if enableH1Plus && h1Snapshot.H1PlusConnectionCount != 2 || !enableH1Plus && h1Snapshot.WebSocketConnectionCount != 2 {
 					t.Fatalf("%s: h1 connections %+v", name, h1Snapshot)

@@ -78,6 +78,7 @@ func testCommandEnvironment(overrideNameValues map[string]string, unsetNames ...
 		"WARP_TEST_ENV_TEST_HOSTS_FILE",
 		"WARP_TEST_ENV_TEST_PROCESS_TABLE",
 		"WARP_TEST_ENV_TEST_RUN_LOCAL_LOCK_DIR",
+		"WARP_TEST_ENV_THROWAWAY_SERVICES",
 		// the runners' guard opt-ins: a caller's own never reaches a fixture
 		"URNETWORK_TEST_LOOPBACK_REDIS_OK",
 		"URNETWORK_TEST_THIRD_PARTY",

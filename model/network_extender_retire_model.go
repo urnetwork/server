@@ -176,7 +176,15 @@ func RetireDisplacedNetworkExtenders(
 			if extender == nil || !extender.Active {
 				continue
 			}
-			revokeNetworkExtenderInTx(ctx, tx, extender, networkExtenderRevokeTime(extender, retireTime), signRevocation)
+			revokeTime := retireTime
+			if extender.RecordIssueTime != nil {
+				// a revocation at or before the newest record loses to it (B5),
+				// whatever the clocks of the hosts that issued them say
+				if recordAfter := extender.RecordIssueTime.Add(time.Millisecond); revokeTime.Before(recordAfter) {
+					revokeTime = recordAfter
+				}
+			}
+			revokeNetworkExtenderInTx(ctx, tx, extender, revokeTime, signRevocation)
 			retirement.ExtenderRevoked = true
 		}
 	})

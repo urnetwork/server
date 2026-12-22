@@ -648,6 +648,47 @@ test_env_validate_suite_proxy_snapshot() {
         "$SUITE_PROXY_SNAPSHOT_REDIS_PROXY_ID"
 }
 
+# Selects the PostgreSQL and Redis pair that local/throwaway/up.sh started in
+# the directory, through the private portable variables below. The endpoints are
+# Docker's own answer for the two running containers that carry the directory's
+# owner label, so a pair that is gone, stopped or replaced is refused, and no
+# other service can stand in for it. The pair's PostgreSQL password is its own.
+test_env_select_throwaway_services() {
+    local server_dir="$1"
+    local directory="$2"
+    local portable_root
+
+    if [[ -n "${WARP_TEST_ENV_SUITE_PROXY_STATE_DIR:-}" ]]; then
+        test_env_error "WARP_TEST_ENV_THROWAWAY_SERVICES is mutually exclusive with suite-proxy mode"
+        return 1
+    fi
+    source "$server_dir/local/throwaway/lib.sh" || {
+        test_env_error "could not load the throwaway service helper: $server_dir/local/throwaway/lib.sh"
+        return 1
+    }
+    throwaway_read_owner "$directory" || return $?
+    throwaway_require_local_docker || return $?
+    # macOS's mktemp answers below /var, a link; the portable root is physical
+    directory="$(cd -- "$directory" && pwd -P)" || return $?
+    for portable_root in "$directory"/server-fixture-*; do
+        break
+    done
+    if [[ -n "${WARP_TEST_ENV_PORTABLE_ROOT:-}" && "$WARP_TEST_ENV_PORTABLE_ROOT" != "$portable_root" ]]; then
+        test_env_error "WARP_TEST_ENV_THROWAWAY_SERVICES and WARP_TEST_ENV_PORTABLE_ROOT name different services"
+        return 1
+    fi
+    throwaway_read_endpoint "$THROWAWAY_OWNER" postgres 5432 || return $?
+    export WARP_TEST_ENV_PORTABLE_POSTGRES_AUTHORITY="$THROWAWAY_ENDPOINT"
+    throwaway_read_endpoint "$THROWAWAY_OWNER" redis 6379 || return $?
+    export WARP_TEST_ENV_PORTABLE_REDIS_AUTHORITY="$THROWAWAY_ENDPOINT"
+    export WARP_TEST_ENV_PORTABLE_ROOT="$portable_root"
+    export WARP_TEST_ENV_USE_PORTABLE_RESOURCES=1
+    export WARP_TEST_ENV_ALLOW_UNMANAGED_PORTABLE_SERVICES=1
+    export BRINGYOUR_POSTGRES_HOSTNAME=127.0.0.1
+    export BRINGYOUR_REDIS_HOSTNAME=127.0.0.1
+    export WARP_SITE_HOME="$portable_root/site"
+}
+
 test_env_configure() {
     local source_path="${BASH_SOURCE[0]}"
     local source_dir
@@ -680,6 +721,11 @@ test_env_configure() {
         test_env_error "could not load local launcher state helper: $local_state_file"
         return 1
     }
+
+    # Set but empty is refused: the caller asked for a pair and has none.
+    if [[ -n "${WARP_TEST_ENV_THROWAWAY_SERVICES+set}" ]]; then
+        test_env_select_throwaway_services "$server_dir" "$WARP_TEST_ENV_THROWAWAY_SERVICES" || return $?
+    fi
 
     TEST_ENV_SUITE_PROXY_MODE=0
     if [[ -n "$suite_proxy_state_dir" ]]; then
@@ -775,7 +821,8 @@ test_env_configure() {
             test_env_error "private portable resource root must not contain a path alias"
             return 1
         fi
-        if [[ "$(stat -c '%a' "$portable_root")" != 700 ]]; then
+        # GNU stat, then macOS's own
+        if [[ "$(stat -c '%a' "$portable_root" 2>/dev/null || stat -f '%Lp' "$portable_root")" != 700 ]]; then
             test_env_error "private portable resource root must have mode 700"
             return 1
         fi

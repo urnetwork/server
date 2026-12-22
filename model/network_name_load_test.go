@@ -36,6 +36,10 @@ func newHeldLoadSearch(networkName string) *heldLoadSearch {
 	}
 }
 
+func (self *heldLoadSearch) CurrentSearchUpdatePosition(ctx context.Context) search.SearchUpdatePosition {
+	return search.SearchUpdatePosition{}
+}
+
 func (self *heldLoadSearch) OrderedSearchValues(ctx context.Context, startValueId server.Id, limit int) []*search.SearchValue {
 	if startValueId != (server.Id{}) {
 		return nil

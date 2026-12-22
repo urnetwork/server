@@ -847,7 +847,7 @@ This list joins the four parts. An item found by two parts counts once. The rank
 | 15 | taskworker GOGC 400 under an 8 GiB limit | 0.57 (0.58) | 0.09 | modelled | low; S | `cli/taskworker/main.go` | **do now** |
 | 16 | Score-page cache 64 → 256 MiB, edge proxies and api | 0.3–0.6 | 0.06–0.1 | cache full, measured | low; S | `model/network_client_score_page_cache.go` | **do now** |
 | 17 | The probes' DoH: offer no P-384, share tickets within a pass (round 2 item 21) | 0.35–0.55 | 0.05 | round 2's shares | low; S–M | the probe tunnels' DoH client | **do now** |
-| 18 | Redis socket check window 1 s → 5 s on retrying pools | 0.2–0.4 | 0.05 | round 2's share | low; S | `redis.go` | **do now** |
+| 18 | Redis socket check window 1 s → 5 s on retrying pools | about 0.05, at most 0.2 (12-22) | – | measured by pool | low; S | `redis.go` | dropped 12-22 |
 | 19 | Shared session-ticket keys (`SessionTicketSecrets`, built, off by D6c) before any P-384 web certificate | 0.02–0.2 now; avoids 0.15–1.8 of P-384's +0.3–2.3 | under 0.05 now | resumption measured; P-384 cost measured on arm64 only | D6c's risk; S (a vault secret) | `nginx/tls_ticket.go`, `nginx/tls_settings.go`; warp's certificate key type | **owner** |
 | 20 | Client-key record cache 32 → 128 MiB | 0.06–0.1 | 0.01 | cache full, measured | low; S | `model/st_client_key_record_cache.go` | **do now** |
 
@@ -1038,6 +1038,78 @@ edge-8 would take it further.
 - **The monitor's owner** is told first: the proxy live-set signal (14.7b) counts HeapAlloc, which now runs up to the
   larger goal, and the action text that says not to raise GOGC was written for the proxy hosts. The heap-limit signal
   (26.13, 0.95 of the limit) should read about 0.5 at the edges.
+
+### Do now 3, built 12-22: taskworker GOGC 400 under an 8 GiB limit (item 15)
+
+- **What it does.** The taskworker service sets both at start, in code as the api and gossip do
+  (`taskworker/runtime_settings.go`). A GOGC or GOMEMLIMIT in the service's environment wins. `init-tasks`,
+  `platform-auth-issue` and `cli/all` keep the runtime's defaults.
+- **The limit, checked on 12-22.** Heap goals at GOGC 100 were 1.5-2.0 GiB in a typical process and 7-8.6 GiB at the
+  largest (score export, export nights, an epoch's close), so the live heap peaks near 4.3 GiB. At those peaks the
+  limit paces the collector about as often as GOGC 100 did; goals over 5.3 GiB were 0.1-0.7% of the process-minutes.
+  The limit also keeps the allocated heap under the 8 GiB of the monitor's worker-memory signal (2.12), so a larger
+  limit would need that signal changed first.
+- **Expected:** 0.57 of the 0.78 GC cores (12-22 06:00Z), and about +2.5 GB a process.
+- **Measure after the roll,** on day-old processes at the same clock hour, `job="taskworker"`:
+  - `go_gc_gogc_percent` reads 400 and `go_gc_gomemlimit_bytes` 8589934592 on all 12;
+  - `rate(go_cpu_classes_gc_total_cpu_seconds_total)` summed: from 0.78 to about 0.2 cores;
+  - `rate(go_gc_duration_seconds_count)`: from a cycle every 11-28 s to one every 50-110 s;
+  - `process_resident_memory_bytes`: at most about 9 GB a process.
+- **Back:** set `GOGC=100` in the service's env_vars if a process's GC share of its CPU rises above today's 6.6%. That
+  would mean the limit paces it (`go_memstats_next_gc_bytes` holding at 7-8 GiB).
+
+### Do now 4, built 12-22: the score-page cache at 256 MiB on the api and the edge proxies (item 16)
+
+- **What it does.** The api sizes the cache at start (`cli/api/main.go`). A proxy does so only where its memory limit
+  is at least 16 GiB (`proxy/host_score_page_cache.go`, the rule of GOGC 300). So the proxy hosts (9000 and 7000 MiB)
+  keep 64 MiB and don't grow, and so do mcp and the taskworker, which rarely search.
+- **Before it, 12-22 06:00Z.** The cache was full everywhere at 250-370 pages. The edge proxies missed 2,345 lookups a
+  second (39% hits), the api 690 (38%), and every miss evicted a page, so a page stayed about 5 s in an edge proxy.
+- **Expected:** 0.3-0.6 cores less decoding. Two corrections to the table above:
+  - An edge proxy at GOGC 300 collects on the forced two-minute cycle, so 192 MiB more to mark costs up to about 0.15
+    cores over the 50 processes. The api is paced by GOGC, where a larger live heap costs no GC CPU.
+  - The heap goal grows by the extra pages times 1 + GOGC/100: about +0.8 GB an edge proxy process and +1 GB an api
+    process, 13 GB an edge, not 2. Both stay far under their limits (24 and 10 GiB).
+- Requests get faster, not slower: a page the cache holds is not read from Redis either.
+- **Measure after the roll,** at the same clock hour, by `job` and `host`:
+  - `urnetwork_client_score_page_cache_bytes` above 64 MiB on the api and the five edges, and at most 64 MiB on both
+    proxy hosts;
+  - `rate(urnetwork_client_score_page_cache_lookups_total{result="miss"}[10m])` against `hit`: the misses are the
+    decodes. A republished page is a miss at any size, so the hit rate can't reach 100%;
+  - `clientScorePageDecoder` and `decodeClientScorePageBytes` in the loopback pprof of one api and one edge proxy
+    process: 1.8-2.4% and 0.6-1.1% before.
+- **Back:** the sizes are one constant (`model.ServiceClientScorePageCacheMaxBytes`). If the misses don't fall by a
+  quarter, the pages are rewritten faster than they are read again, and 64 MiB is enough.
+
+### Do now 6, built 12-22: the client-key record cache at 128 MiB on the api and the taskworker (item 20)
+
+- **What it does.** Both services size the cache at start (`model.ResizeStClientKeyRecordCache`). connect and the
+  proxies keep 32 MiB: the proxies hit 95% already, and the proxy hosts must not grow.
+- **Before it, 12-22 06:00Z.** Full at 8,100 records in both. The api decoded 248 of 845 lookups a second, the
+  taskworker 58 of 68, and each decode evicted a record.
+- **Expected:** 0.06-0.1 cores, nearly all in the api. The taskworker's 15% hit rate may be one pass over all clients'
+  rows, which no size below the whole set helps. Heap goals grow by about 0.5 GB a process (GOGC 400), 20 GB fleet-wide.
+- **Measure after the roll,** by `job`:
+  - `urnetwork_client_key_record_cache_bytes` above 32 MiB on the api and the taskworker only;
+  - `rate(urnetwork_client_key_record_cache_lookups_total{result="miss"}[10m])` and the evictions beside it;
+  - `decodeRecord` in an api process's loopback pprof: 1.4-2.1% before.
+- **Back:** if the taskworker's misses don't move, take its line out of `cli/taskworker/main.go`.
+
+### Do now 6, dropped 12-22: Redis's socket check at 5 s (item 18)
+
+The saving is not there. The 0.2-0.4 cores were the whole remaining check, but nearly all of it is in the pools that
+do **not** retry, and those must keep checking: a closed connection there would fail its caller.
+- **connect,** four 30 s CPU profiles (12-17 and 12-21): the check is 0.40-0.47% of the process. `RedisWithDeadline`
+  makes 59-73% of it, `RedisAuth` 18-33% and `RedisDoOnce` 4-7%. The pool that retries makes 0-2%, under 0.02 cores
+  fleet-wide.
+- **api, proxies and taskworker,** ten recordings (12-17): the check is 0.2-0.8%. Of the samples whose stack
+  names the pool, the retrying pool has none in the api and the taskworker and 4 of 30 in the proxies. A pipeline's
+  goroutine doesn't name its pool; if all of those were the retrying pool's, the ceiling would be about 0.2 cores
+  fleet-wide. The likely figure is about 0.05, and a longer window takes only a part of it.
+- **Why (inferred).** go-redis hands out the connection put back last, so in a busy pool it was put back well under a
+  second ago. The 1 s window already covers nearly every checkout.
+- The window stays 1 s. What is left, about 0.6 cores in connect, needs another design: a pool without retries that can
+  tell a connection closed before its command from one closed during it.
 
 ## What round 3 did not check
 

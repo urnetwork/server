@@ -372,11 +372,13 @@ type proxyDeviceMemorySample struct {
 //
 // A device's total includes memory that is not its own (sdk
 // DeviceLocalMemoryUsage): every device reports what the process's pools hold
-// free, and every open device what its space's extender directory holds, so a
-// sum of totals counts each once per device. Each total gives them up here and
-// the aggregate takes them once, the pools for the process and a directory for
-// its space. No device, no shared memory: the pools of a process that hosts
-// none are in the message pool gauges alone.
+// free and what API requests hold that outlived the device they began under
+// (UnownedApiByteCount), and every open device what its space's extender
+// directory holds, so a sum of totals counts each once per device. Each total
+// gives them up here and the aggregate takes them once, the pools and those
+// requests for the process and a directory for its space. No device, no shared
+// memory: the pools of a process that hosts none are in the message pool gauges
+// alone.
 //
 // The devices are sampled in turn, so what they share can move between them,
 // and a device that has closed counts none of its space's directory: the
@@ -390,6 +392,7 @@ func aggregateProxyDeviceMemoryUsage(
 ) proxyDeviceMemoryUsage {
 	aggregate := proxyDeviceMemoryUsage{}
 	poolRetainedByteCount := sdk.ByteCount(0)
+	unownedApiByteCount := sdk.ByteCount(0)
 	networkSpaceDirectoryByteCounts := map[*sdk.NetworkSpace]sdk.ByteCount{}
 	for _, sample := range samples {
 		usage := sample.deviceUsage
@@ -400,8 +403,9 @@ func aggregateProxyDeviceMemoryUsage(
 		aggregate.TargetByteCount += usage.TargetByteCount
 		devicePoolRetainedByteCount := usage.MessagePoolRetainedByteCount + usage.SendItemPoolRetainedByteCount +
 			usage.DecodedPackPoolRetainedByteCount + usage.QuicFreeListRetainedByteCount
-		aggregate.UsedByteCount += usage.TotalByteCount - devicePoolRetainedByteCount - usage.ExtenderDirectoryByteCount
+		aggregate.UsedByteCount += usage.TotalByteCount - devicePoolRetainedByteCount - usage.UnownedApiByteCount - usage.ExtenderDirectoryByteCount
 		poolRetainedByteCount = max(poolRetainedByteCount, devicePoolRetainedByteCount)
+		unownedApiByteCount = max(unownedApiByteCount, usage.UnownedApiByteCount)
 		networkSpaceDirectoryByteCounts[sample.networkSpace] = max(
 			networkSpaceDirectoryByteCounts[sample.networkSpace],
 			usage.ExtenderDirectoryByteCount,
@@ -432,7 +436,7 @@ func aggregateProxyDeviceMemoryUsage(
 			}
 		}
 	}
-	aggregate.SharedByteCount = poolRetainedByteCount
+	aggregate.SharedByteCount = poolRetainedByteCount + unownedApiByteCount
 	for _, directoryByteCount := range networkSpaceDirectoryByteCounts {
 		aggregate.SharedByteCount += directoryByteCount
 	}

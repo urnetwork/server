@@ -145,8 +145,8 @@ type StoredCrashReport struct {
 // NormalizeCrashReport is the report as it is stored: the identifying fields
 // checked, each other field kept only when it is a value of its kind within
 // its bound, the call stacks within theirs (Truncated when cut). An error
-// refuses the report: no id, an unknown platform, source or kind, or a report
-// too large.
+// refuses the report: no id, an unknown platform, source or kind, a report
+// that does not say what happened (saysWhatHappened), or one too large.
 func NormalizeCrashReport(report *CrashReport, settings *CrashReportSettings) (*CrashReport, error) {
 	if report == nil {
 		return nil, errors.New("no report")
@@ -209,6 +209,9 @@ func NormalizeCrashReport(report *CrashReport, settings *CrashReportSettings) (*
 		}
 		out.CallStacks = append(out.CallStacks, stack)
 	}
+	if !out.saysWhatHappened() {
+		return nil, errors.New("it does not say what happened")
+	}
 	content, err := json.Marshal(&StoredCrashReport{StoredDay: crashReportDayLayout, Report: out})
 	if err != nil {
 		return nil, err
@@ -217,6 +220,29 @@ func NormalizeCrashReport(report *CrashReport, settings *CrashReportSettings) (*
 		return nil, fmt.Errorf("report larger than %d bytes", settings.MaxReportByteCount)
 	}
 	return out, nil
+}
+
+// Whether the report says anything of what happened: a fact of the exception,
+// the signal or the termination, how long a hang took, or a frame of a binary.
+// The app, the os and the device alone say where, and nothing can be done with
+// that. The sdk keeps no such report (sdk crashReport.saysWhatHappened).
+func (self *CrashReport) saysWhatHappened() bool {
+	if self.ExceptionType != nil || self.ExceptionCode != "" || self.Signal != nil ||
+		self.ExceptionName != "" || self.ExceptionClass != "" ||
+		self.TerminationReason != "" || self.HangDuration != "" {
+		return true
+	}
+	return slices.ContainsFunc(self.CallStacks, func(callStack *CrashReportCallStack) bool {
+		return crashReportFramesNameABinary(callStack.Frames)
+	})
+}
+
+// Whether a frame names its binary, by name or uuid: an offset alone is into
+// nothing.
+func crashReportFramesNameABinary(frames []*CrashReportFrame) bool {
+	return slices.ContainsFunc(frames, func(frame *CrashReportFrame) bool {
+		return frame.BinaryName != "" || frame.BinaryUuid != "" || crashReportFramesNameABinary(frame.SubFrames)
+	})
 }
 
 func normalizeCrashReportFrames(frames []*CrashReportFrame, depth int, frameCount int, settings *CrashReportSettings) ([]*CrashReportFrame, int, bool) {

@@ -1289,6 +1289,8 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the latency split's stored share of a reliability block, versioned by
 		// its position
 		[]snMainnetMigrationContract{clientReliabilityLatencyShareMigrationContract()},
+		// the daily free grant's progress, versioned by its position
+		[]snMainnetMigrationContract{transferBalanceGrantProgressMigrationContract()},
 	))
 })
 

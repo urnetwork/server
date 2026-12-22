@@ -155,76 +155,7 @@ func newParityHarness(t *testing.T, settings *parityHarnessSettings) *parityHarn
 	if err != nil {
 		t.Fatal(err)
 	}
-	// a certificate and key at every path the nginx config names, for the
-	// name its directory is for: the name itself, or `*.<base>` for a
-	// `star.<base>` directory. Each is self-signed with that name as its
-	// common name, so a client can tell which one a server presented.
-	writeCertificates := func() error {
-		certificateRegexp := regexp.MustCompile(`(?m)^\s*ssl_certificate\s+(\S+);`)
-		keyRegexp := regexp.MustCompile(`(?m)^\s*ssl_certificate_key\s+(\S+);`)
-		dirKeyPaths := map[string]string{}
-		for _, match := range keyRegexp.FindAllStringSubmatch(string(nginxConfig), -1) {
-			dirKeyPaths[filepath.Dir(match[1])] = match[1]
-		}
-		writtenDirs := map[string]bool{}
-		for _, match := range certificateRegexp.FindAllStringSubmatch(string(nginxConfig), -1) {
-			certificatePath := match[1]
-			dir := filepath.Dir(certificatePath)
-			if writtenDirs[dir] {
-				continue
-			}
-			keyPath, ok := dirKeyPaths[dir]
-			if !ok {
-				return fmt.Errorf("the nginx config names no key beside %s", certificatePath)
-			}
-			name := filepath.Base(dir)
-			dnsName := name
-			if base, ok := strings.CutPrefix(name, "star."); ok {
-				dnsName = "*." + base
-			}
-			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-			if err != nil {
-				return err
-			}
-			serialNumber, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), parityCertificateSerialBits))
-			if err != nil {
-				return err
-			}
-			now := time.Now()
-			template := &x509.Certificate{
-				SerialNumber: serialNumber,
-				Subject:      pkix.Name{CommonName: name},
-				DNSNames:     []string{dnsName},
-				NotBefore:    now.Add(-settings.CertificateBackdate),
-				NotAfter:     now.Add(settings.CertificateLifetime),
-				KeyUsage:     x509.KeyUsageDigitalSignature,
-				ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-			}
-			certificateDer, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-			if err != nil {
-				return err
-			}
-			keyDer, err := x509.MarshalECPrivateKey(key)
-			if err != nil {
-				return err
-			}
-			if err := os.MkdirAll(dir, 0700); err != nil {
-				return err
-			}
-			if err := os.WriteFile(certificatePath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificateDer}), 0644); err != nil {
-				return err
-			}
-			if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDer}), 0600); err != nil {
-				return err
-			}
-			writtenDirs[dir] = true
-		}
-		if len(writtenDirs) == 0 {
-			return fmt.Errorf("the nginx config names no certificate")
-		}
-		return nil
-	}
-	if err := writeCertificates(); err != nil {
+	if err := writeParityCertificates(nginxConfig, "/", settings); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(parityStatusJsonDir, 0755); err != nil {
@@ -257,12 +188,7 @@ func newParityHarness(t *testing.T, settings *parityHarnessSettings) *parityHarn
 
 	harness.startNginx(routeInterface.Block, interfaceIpv4, interfaceIpv6)
 
-	frontSettings := nginx.DefaultFrontSettings()
-	certificateStore, err := nginx.LoadCertificateStore(parityVaultDir, routeTable.Env, routeTable)
-	if err != nil {
-		t.Fatalf("the front's certificates: %v", err)
-	}
-	front, err := nginx.NewFront(ctx, routeTable, revision, certificateStore, harness.recorder.handler(routeTable.Front.ConnectService, parityInProcessBlock), parityVersion, frontSettings)
+	front, err := newParityFront(ctx, routeTable, revision, parityVaultDir, harness.recorder.handler(routeTable.Front.ConnectService, parityInProcessBlock))
 	if err != nil {
 		t.Fatalf("the front: %v", err)
 	}
@@ -292,6 +218,86 @@ func newParityHarness(t *testing.T, settings *parityHarnessSettings) *parityHarn
 	}
 	success = true
 	return harness
+}
+
+// Writes a certificate and key at every path the nginx config names, under
+// rootDir, for the name its directory is for: the name itself, or `*.<base>`
+// for a `star.<base>` directory. Each is self-signed with that name as its
+// common name, so a client can tell which one a server presented.
+func writeParityCertificates(nginxConfig []byte, rootDir string, settings *parityHarnessSettings) error {
+	certificateRegexp := regexp.MustCompile(`(?m)^\s*ssl_certificate\s+(\S+);`)
+	keyRegexp := regexp.MustCompile(`(?m)^\s*ssl_certificate_key\s+(\S+);`)
+	dirKeyPaths := map[string]string{}
+	for _, match := range keyRegexp.FindAllStringSubmatch(string(nginxConfig), -1) {
+		dirKeyPaths[filepath.Dir(match[1])] = match[1]
+	}
+	writtenDirs := map[string]bool{}
+	for _, match := range certificateRegexp.FindAllStringSubmatch(string(nginxConfig), -1) {
+		certificatePath := match[1]
+		dir := filepath.Dir(certificatePath)
+		if writtenDirs[dir] {
+			continue
+		}
+		keyPath, ok := dirKeyPaths[dir]
+		if !ok {
+			return fmt.Errorf("the nginx config names no key beside %s", certificatePath)
+		}
+		name := filepath.Base(dir)
+		dnsName := name
+		if base, ok := strings.CutPrefix(name, "star."); ok {
+			dnsName = "*." + base
+		}
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			return err
+		}
+		serialNumber, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), parityCertificateSerialBits))
+		if err != nil {
+			return err
+		}
+		now := time.Now()
+		template := &x509.Certificate{
+			SerialNumber: serialNumber,
+			Subject:      pkix.Name{CommonName: name},
+			DNSNames:     []string{dnsName},
+			NotBefore:    now.Add(-settings.CertificateBackdate),
+			NotAfter:     now.Add(settings.CertificateLifetime),
+			KeyUsage:     x509.KeyUsageDigitalSignature,
+			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		}
+		certificateDer, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+		if err != nil {
+			return err
+		}
+		keyDer, err := x509.MarshalECPrivateKey(key)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Join(rootDir, dir), 0700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(rootDir, certificatePath), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificateDer}), 0644); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(rootDir, keyPath), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDer}), 0600); err != nil {
+			return err
+		}
+		writtenDirs[dir] = true
+	}
+	if len(writtenDirs) == 0 {
+		return fmt.Errorf("the nginx config names no certificate")
+	}
+	return nil
+}
+
+// The front the harness compares with nginx, with the settings of the fronts
+// that serve the public, and the certificates of vaultDir.
+func newParityFront(ctx context.Context, routeTable *nginx.RouteTable, revision string, vaultDir string, connectHandler http.Handler) (*nginx.Front, error) {
+	certificateStore, err := nginx.LoadCertificateStore(vaultDir, routeTable.Env, routeTable)
+	if err != nil {
+		return nil, fmt.Errorf("the front's certificates: %w", err)
+	}
+	return nginx.NewFront(ctx, routeTable, revision, certificateStore, connectHandler, parityVersion, nginx.PublicFrontSettings())
 }
 
 // An http.Server for one of the front's public tcp ports, as connect's

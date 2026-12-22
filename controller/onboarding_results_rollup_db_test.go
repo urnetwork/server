@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"testing"
@@ -15,14 +16,12 @@ import (
 	"github.com/urnetwork/server/task"
 )
 
-// The nightly task may run for OnboardingResultsRollupSettings.MaxTime. It
-// was scheduled with the task framework's default of 2 minutes, and from
-// 2026-12-13, with 2.6 million networks in the window, every run was
-// cancelled before it wrote a row. The pending task of the release before
-// keeps its 2 minutes until a schedule raises it: the taskworker's start
-// schedules the next run under the same key, which keeps the earlier run time
-// and takes the longer limit, so the stuck task's next retry has the hour.
-func TestOnboardingResultsRollupTaskRunsUpToItsMaxTime(t *testing.T) {
+// A roll of this release over the one before leaves the old nightly task with
+// its limit of 2 minutes: a process of that release may still take it, and its
+// code loads the whole window at once with no bound on the events it writes.
+// The steps have a task of their own. A process of this release that meets the
+// old task ends it.
+func TestOnboardingResultsStepsLeaveTheOldTaskItsLimit(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -38,27 +37,135 @@ func TestOnboardingResultsRollupTaskRunsUpToItsMaxTime(t *testing.T) {
 				OnboardingResultsRollup,
 				&OnboardingResultsRollupArgs{},
 				clientSession,
-				task.RunOnce(onboardingResultsRollupTaskKey),
+				task.RunOnce("onboarding_results_rollup"),
 				task.RunAt(retryAt),
 			)
 		})
-		if pending := task.GetTasks(ctx, taskId)[taskId]; pending == nil || time.Duration(pending.RunMaxTimeSeconds)*time.Second != task.DefaultMaxTime {
-			t.Fatalf("the release before's task: %+v, want the default limit", pending)
-		}
 
-		// the taskworker's start
-		server.Tx(ctx, func(tx server.PgTx) {
-			ScheduleOnboardingResultsRollup(clientSession, tx, onboarding.NextRollupAt(server.NowUtc()))
-		})
+		// the taskworker's start, twice: one chain
+		for range 2 {
+			server.Tx(ctx, func(tx server.PgTx) {
+				ScheduleOnboardingResultsStep(clientSession, tx)
+			})
+		}
 		pending := task.GetTasks(ctx, taskId)[taskId]
 		if pending == nil {
-			t.Fatal("the pending rollup task is gone")
+			t.Fatal("the old task is gone")
 		}
-		if got, want := time.Duration(pending.RunMaxTimeSeconds)*time.Second, DefaultOnboardingResultsRollupSettings().MaxTime; got != want {
-			t.Errorf("the pending rollup task may run %s, want %s", got, want)
+		if got := time.Duration(pending.RunMaxTimeSeconds) * time.Second; got != task.DefaultMaxTime {
+			t.Errorf("the old task may run %s, want its %s", got, task.DefaultMaxTime)
 		}
 		if !pending.RunAt.Equal(retryAt) {
-			t.Errorf("the pending rollup task runs at %s, want its retry at %s", pending.RunAt, retryAt)
+			t.Errorf("the old task runs at %s, want its retry at %s", pending.RunAt, retryAt)
+		}
+		if got := resultsStepTestPending(t); len(got) != 1 {
+			t.Errorf("%d step tasks are pending, want 1", len(got))
+		}
+
+		worker := task.NewTaskWorkerWithDefaults(ctx)
+		worker.AddTargets(task.NewTaskTarget(OnboardingResultsRollup))
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE pending_task SET run_at = $2 WHERE task_id = $1`, taskId, server.NowUtc().Add(-time.Hour)))
+		})
+		if _, _, _, err := worker.EvalTasks(10); err != nil {
+			t.Fatal(err)
+		}
+		if task.GetTasks(ctx, taskId)[taskId] != nil {
+			t.Error("the old task is still pending after a process of this release ran it")
+		}
+	})
+}
+
+func resultsStepTestPending(t testing.TB) (runAts []time.Time) {
+	t.Helper()
+	server.Db(t.Context(), func(conn server.PgConn) {
+		result, err := conn.Query(t.Context(), `SELECT run_at FROM pending_task WHERE function_name LIKE '%.OnboardingResultsStep'`)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var runAt time.Time
+				server.Raise(result.Scan(&runAt))
+				runAts = append(runAts, runAt)
+			}
+		})
+	})
+	return
+}
+
+// A pass in steps stores the rows the whole window gives at once, a day a
+// step, within the limits of a step and of a pass, and ends. A restart on the
+// same day does not begin it again.
+func TestOnboardingResultsStepsStoreTheRowsOfTheWholeWindow(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		experiment := resultsFunnelTestExperiment()
+		experiment.Start = "2026-10-01"
+		config := &model.OnboardingConfig{Experiments: []*model.OnboardingExperiment{experiment}}
+		config.Results.RollupDays = 13
+		defer model.Testing_SetOnboardingConfig(config)()
+
+		// the window's days are 10 to 12 days old: the pass reaches them last
+		from, to, networks := resultsRollupTestWindow(t, experiment, 3)
+		cohort := model.ListNetworkOnboardingCohort(ctx, from, to.Add(24*time.Hour))
+		want := buildOnboardingResultsRows(model.Onboarding(), cohort, model.LoadOnboardingCohortFacts(ctx, cohort), server.NowUtc())
+
+		settings := DefaultOnboardingResultsStepSettings()
+		settings.StartHour, settings.WindowLength = 0, 24*time.Hour
+		settings.FactsBatchSize = 1
+		settings.RetentionEventsPerStep, settings.RetentionEventsPerPass = 3, 5
+		settings.CoarsenedConnectDaysPerStep, settings.CoarsenChunk = 1, 1
+		settings.CoarsenStepsPerPass = 2
+		settings.Saturation = func(context.Context) (string, error) { return "", nil }
+
+		now := server.NowUtc()
+		pass := OnboardingResultsPass{}
+		steps := 0
+		for ; pass.DoneTo.IsZero(); steps += 1 {
+			if 40 < steps {
+				t.Fatal("the pass does not end")
+			}
+			result, err := runOnboardingResultsStep(ctx, pass, now, settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Pass == pass {
+				t.Fatalf("a step got nowhere: %s", result.Did)
+			}
+			if 3 < result.Pass.RetentionEvents-pass.RetentionEvents || 5 < result.Pass.RetentionEvents {
+				t.Errorf("a step took the pass from %d to %d retention events", pass.RetentionEvents, result.Pass.RetentionEvents)
+			}
+			pass = result.Pass
+		}
+		// opening, a step a day, two that coarsen
+		if want := 1 + 13 + 2; steps != want {
+			t.Errorf("the pass took %d steps, want %d", steps, want)
+		}
+		stored, expected := resultsRollupTestStoredRows(t, want, from, to)
+		if len(stored) != len(expected) {
+			t.Errorf("stored %d rows, want %d", len(stored), len(expected))
+		}
+		for key, value := range expected {
+			if stored[key] != value {
+				t.Errorf("row %s:\n  stored %s\n  want   %s", key, stored[key], value)
+			}
+		}
+		retained := 0
+		for _, row := range cohort {
+			if model.HasOnboardingEvent(ctx, row.NetworkId, model.EventRetentionD7) {
+				retained += 1
+			}
+		}
+		if retained != 5 || networks <= 5 {
+			t.Errorf("%d of %d networks have a retention event, want the pass's 5", retained, networks)
+		}
+
+		result, err := runOnboardingResultsStep(ctx, pass, now, settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Pass != pass || !result.NextAt.After(now) || result.NextAt.Before(onboarding.CohortDay(now).Add(24*time.Hour)) {
+			t.Errorf("after the pass a step gave %+v", result)
 		}
 	})
 }
@@ -159,7 +266,6 @@ func TestOnboardingResultsRollupRecomputesEachCohortDayAlone(t *testing.T) {
 		want := buildOnboardingResultsRows(model.Onboarding(), cohort, model.LoadOnboardingCohortFacts(ctx, cohort), server.NowUtc())
 
 		result, err := runOnboardingResultsRollup(ctx, from, to, &OnboardingResultsRollupSettings{
-			MaxTime:               time.Hour,
 			FactsBatchSize:        1,
 			RetentionEventsPerRun: -1,
 		})
@@ -199,7 +305,7 @@ func TestOnboardingResultsRollupLeavesRetentionEventsPastItsLimitToTheNextRun(t 
 		defer model.Testing_SetOnboardingConfig(&model.OnboardingConfig{Experiments: []*model.OnboardingExperiment{experiment}})()
 
 		from, to, networks := resultsRollupTestWindow(t, experiment, 2)
-		settings := &OnboardingResultsRollupSettings{MaxTime: time.Hour, FactsBatchSize: 3, RetentionEventsPerRun: 3}
+		settings := &OnboardingResultsRollupSettings{FactsBatchSize: 3, RetentionEventsPerRun: 3}
 		written := 0
 		for run, want := range []struct {
 			written  int
