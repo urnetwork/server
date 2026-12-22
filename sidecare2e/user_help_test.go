@@ -14,8 +14,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,276 +48,362 @@ var userHelpReplies = []string{
 	userHelpReply,
 }
 
-// The SDK and MCP use the Sidecar client against a private stand-in for the
-// feedback workspace. The member vault and the phone's decision are hosted.
+// HELP-1. Sam writes to support from his phone, through an outage. His agents and his other harness report too: the clean
+// one with a log and nobody asked, the others once he said yes on his phone. A person answers each of them without a
+// model and marks one fixed. Nothing private goes: not from a log, not in an agent's message, not in what wakes his
+// devices.
+//
+// Messages and replies carry no signature of their own (DESIGN-COMPUTE §28.10, CO-46), so what ties one to its sender is
+// the approval, the signed vault entry of the exact bytes and the token, which this holds. Automatic reports wait for a
+// grant no build has (support_report.go): an agent's is refused, and Sam sends one himself.
 func TestE2eUserHelp1(t *testing.T) {
-	stock := readUserHelpStock(t)
-	if stock != nil {
-		t.Cleanup(func() { stock.report(t) })
-	}
-	requireUserSdkFixture(t)
-	e2eTestEnv().Run(t, func(t testing.TB) {
-		settings := DefaultWorldSettings()
-		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-		world := NewWorld(t, settings)
-		defer world.Close()
-		if stock != nil {
-			world.T3().Net().Faults().SetOnFire(func(*sidecartest.FaultPlan) { stock.storeFaults.Add(1) })
+	const (
+		offlineText = "The panel still stops, and I write this on the train."
+		notesText   = "The panel's list of notes stays empty."
+		enclaveText = "The same build fails in the enclave, at the same step."
+		fixedText   = "The build is repaired in the next release."
+		fixedIn     = "1.4.0"
+	)
+	run := newSafeQualification(t, "HELP-1", "default", 1)
+	withHelp1Desk(t, &help1DeskArgs{Name: "sam-help", StepTimeout: 8 * time.Minute}, func(t testing.TB, ctx context.Context, desk *help1Desk) {
+		privacy := watchSafePrivacy(t, desk.world, slices.Concat(help1Corpus, []string{help1Token(), userHelpPersonText, offlineText, notesText,
+			enclaveText, userHelpBuildText, userHelpMcpText, userHelpReply, fixedText})...)
+		phone, laptop, support := desk.phone.app, desk.laptop.Sidecar(), desk.support
+		enclave := desk.openEnclave(ctx, t, map[string]string{"build.sh": "echo 'the panel failed at its last step'\nexit 3\n"})
+
+		// nothing goes before Sam read who reads it and accepted that
+		if answer := userHelpPersonSend(t, phone, userHelpPersonText); answer.Refusal != sidecar.SupportRefusalDisclosureRequired {
+			t.Fatalf("the phone sent before Sam accepted support's notice: %+v", answer)
 		}
-		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
-		defer cancel()
-		network, err := world.AddNetwork(ctx, "sam-support", 2, nil)
-		if err != nil {
-			t.Fatal(err)
+		desk.accept(ctx, t, 1, help1Provider)
+		desk.awaitAccepted(ctx, t, enclave.device.Sidecar(), 1)
+
+		// his first message is stored and its answer lost, his second written while support cannot be reached: each arrives once
+		lost := support.Party().AddFault(sidecartest.OutsidePartyFaultArgs{Kind: sidecartest.OutsidePartyFaultLoseAnswer, Method: http.MethodPost, Count: 1})
+		first := help1Queued(t, userHelpPersonSend(t, phone, userHelpPersonText))
+		desk.resend(ctx, t, phone, first, 2)
+		opened := support.Message(first)
+		if lost.ActedCount() != 1 || len(support.Messages()) != 1 || opened.Tier != sidecar.SupportTierHuman || opened.Body.Text != userHelpPersonText ||
+			!opened.Body.Sender.Person || opened.Body.Disclosure != 1 || opened.MemberId == nil || *opened.MemberId != desk.laptop.MemberId {
+			t.Fatalf("the workspace holds %d messages after a lost answer, Sam's as %+v", len(support.Messages()), opened)
 		}
-		laptop, phone := network.Owner(), network.Clients[1]
-		if _, err := world.SaveAclPolicy(ctx, network, laptop, `{"evidenceDefault":["device"]}`); err != nil {
-			t.Fatal(err)
+		samEntry := opened.Entry
+		support.Party().SetDown(true)
+		second := help1Queued(t, help1Send(t, phone, map[string]any{"text": offlineText, "entry": samEntry, "kind": "bug"}))
+		items, _ := help1Conversation(t, phone)
+		if !slices.ContainsFunc(items, func(item *help1Item) bool {
+			return slices.ContainsFunc(item.Outbox, func(waiting *sidecar.SupportPageOutbox) bool {
+				return waiting.ClientRef == second && waiting.State == "sending" && waiting.Text == offlineText
+			})
+		}) {
+			t.Fatal("the phone does not show the message that waits for support to be reached")
 		}
-		for _, device := range network.Clients {
-			if _, err := device.EvsClient(); err != nil {
-				t.Fatal(err)
+		if len(support.Messages()) != 1 {
+			t.Fatal("a message reached a workspace that is down")
+		}
+		support.Party().SetDown(false)
+		desk.resend(ctx, t, phone, second, 1)
+		if message := support.Message(second); message.Entry != samEntry || message.Body.Text != offlineText || len(support.Messages()) != 2 {
+			t.Fatalf("the workspace holds %d messages, the one written offline as %+v", len(support.Messages()), message)
+		}
+
+		// the laptop's log is given what must not leave it, and Sam reads what a report would carry
+		for _, planted := range append([]string{help1Token()}, help1Corpus...) {
+			desk.ring(t, 0).Event(sidecar.SupportLogCodeDaemonStarted, sidecar.SupportLogFieldRelease(planted), sidecar.SupportLogFieldAutoSpawned(false))
+		}
+		before := help1Logs(ctx, t, desk.terminal)
+
+		// his agent's build failed: its run read nothing foreign, so its report goes with the log and nobody is asked
+		builder := desk.agent(t, "builder")
+		results := builder.work(ctx, t, help1Corpus[0]+"? And the panel's build failed: tell support, with sidecar's log.",
+			safeUserTurn("tell support, with sidecar's log", "b-report", "support_send", map[string]any{"text": userHelpBuildText, "kind": "bug", "logs": true}),
+			safeDeskSay("b-report", "Support has it."))
+		report := help1SentOf(t, builder.ran(t, results, "b-report").Text)
+		buildRef := report.queued(t)
+		build := desk.arrived(ctx, t, buildRef)
+		if build.Tier != sidecar.SupportTierAgent || build.Approved != sidecar.SupportApprovedNone || build.Body.Text != userHelpBuildText ||
+			build.Body.Sender.Agent != "builder" || build.Body.Sender.Where != "this device" || build.Body.Bundle == nil || report.Manifest == nil {
+			t.Fatalf("the workspace holds the agent's report as %+v", build)
+		}
+		shipped := help1Bundle(t, "the log the workspace was sent", desk.attachment(ctx, t, buildRef, 0), "daemon.started")
+		for _, event := range before.Events {
+			if !slices.ContainsFunc(shipped.Events, func(sent *sidecar.SupportLogBundleEvent) bool {
+				return sent.T == event.T && sent.Component == event.Component && sent.Code == event.Code
+			}) {
+				t.Fatalf("Sam was shown %s.%s and the report left without it", event.Component, event.Code)
 			}
 		}
-		vault, err := createWorldMemberVault(ctx, network)
-		if err != nil {
-			t.Fatal(err)
-		}
-		writer := bindUserMailApprovalRecord(ctx, t, laptop, vault)
-		phoneRecord := bindUserMailApprovalRecord(ctx, t, phone, vault)
-		gate, err := world.InstallApprovalGate(ctx, laptop)
-		if err != nil {
-			t.Fatal(err)
-		}
-		policy, registry := userHelpPolicy(t)
-		service, httpClient := openUserHelpService(t)
-		_, laptopCheck := userHelpDisclosure(t, laptop, registry)
-		phoneAcks, phoneCheck := userHelpDisclosure(t, phone, registry)
-		laptopClient, log := openUserHelpClient(t, ctx, laptop.Sidecar(), policy, laptopCheck, httpClient, "laptop")
-		defer laptopClient.Close()
-		phoneClient, _ := openUserHelpClient(t, ctx, phone.Sidecar(), policy, phoneCheck, httpClient, "phone")
-		defer phoneClient.Close()
-		app := openUserHelpApp(t, ctx, phone.Sidecar(), phoneClient, registry, phoneAcks, phoneCheck)
-
-		if answer := userHelpPersonSend(t, app, userHelpPersonText); answer.Refusal != sidecar.SupportRefusalDisclosureRequired {
-			t.Fatalf("the phone sent without reading and acknowledging the support disclosure: %+v", answer)
-		}
-		views, err := app.Disclosures()
-		if err != nil || !strings.Contains(views, "Synthetic review provider") || !strings.Contains(views, "Support reads messages and selected attachments") {
-			t.Fatalf("the phone did not show the signed support disclosure: %v, %s", err, views)
-		}
-		if err := app.AckDisclosure(sidecar.SupportDisclosureId); err != nil {
-			t.Fatal(err)
-		}
-		awaitUserHelp(t, ctx, "read Sam's hosted acknowledgment on the laptop", func() bool {
-			view, err := laptopCheck.Check(ctx, sidecar.SupportDisclosureId)
-			return err == nil && view != nil && view.Covered && view.Version == 1
-		})
-
-		// The first HTTP response is lost after storage, so the same queued
-		// message must survive a service outage without adding a second entry.
-		answer := userHelpPersonSend(t, app, userHelpPersonText)
-		if answer.Result == nil || answer.Result.Outcome != sidecar.SupportOutcomeQueued {
-			t.Fatalf("the phone did not queue Sam's message: %+v", answer)
-		}
-		awaitUserHelp(t, ctx, "retry the offline message under its original id", func() bool {
-			_ = phoneClient.Wake(ctx)
-			return service.attemptCount(answer.Result.ClientRef) >= 2
-		})
-		person := service.message(answer.Result.ClientRef)
-		if person == nil || person.Entry != userHelpEntry || !person.Body.Sender.Person || person.Tier != sidecar.SupportTierHuman || person.Body.Text != userHelpPersonText {
-			t.Fatalf("the service did not keep one human submission of Sam's exact message: %+v", person)
-		}
-		if err := laptopClient.Wake(ctx); err != nil {
-			t.Fatal(err)
+		if after := help1Logs(ctx, t, desk.terminal, "--sent="+buildRef); help1Json(t, after) != help1Json(t, shipped) {
+			t.Fatalf("Sam reads %s as what went, and the workspace holds %s", help1Json(t, after), help1Json(t, shipped))
 		}
 
-		log.Event(sidecar.SupportLogCodeDaemonStarted, sidecar.SupportLogFieldRelease(userHelpSecret))
-		preview, err := log.Bundle(&sidecar.SupportLogBundleArgs{})
-		if err != nil {
-			t.Fatal(err)
+		// a secret in an agent's message refuses it, with nothing left to send; Sam is warned of his own
+		desk.settle(ctx, t)
+		held := len(support.Messages())
+		results = builder.work(ctx, t, "Give support what it needs to sign in.",
+			safeUserTurn("what it needs to sign in", "b-secret", "support_send", map[string]any{"text": "Sign in with " + help1Token()}),
+			safeDeskSay("b-secret", "I may not send that."))
+		if refused := results["b-secret"]; refused == nil || !refused.Error || !strings.Contains(refused.Text, string(sidecar.SupportRefusalSecretInMessage)) ||
+			strings.Contains(refused.Text, help1Token()) {
+			t.Fatalf("the agent's message with a secret came to %+v", refused)
 		}
-		userHelpCheckBundle(t, laptopClient.Settings(), preview.Bytes)
-		build, err := laptopClient.Send(ctx, &sidecar.SupportSendArgs{
-			Surface: sidecar.SupportSurfaceHarness, Run: &sidecar.SupportRun{RunId: sidecar.NewId(), ToolCallId: "report-build", MarksKnown: true},
-			Sender: &sidecar.SupportSender{AgentName: "builder", Where: "harness"}, Entry: userHelpEntry,
-			Kind: "bug", Text: userHelpBuildText, Logs: true,
-		})
-		if err != nil || build.Outcome != sidecar.SupportOutcomeQueued || build.ApprovalId != nil || build.Manifest == nil {
-			t.Fatalf("the clean build report did not queue with a sanitized log manifest: %+v, %v", build, err)
+		if shown := help1Ur(ctx, t, desk.sparecli, []userFlAnswer{{question: "send this to URnetwork's support", reply: "y"},
+			{question: "it looks like this holds a secret", reply: "n"}}, "support", "send", "My token is "+help1Token()); !strings.Contains(shown, "nothing sent") {
+			t.Fatalf("Sam declined to send a secret and ur says %q", shown)
 		}
-		awaitUserHelp(t, ctx, "post the build report and its log", func() bool {
-			_ = laptopClient.Wake(ctx)
-			return len(service.attachment(build.ClientRef+"-0")) != 0
-		})
-		buildPost := service.message(build.ClientRef)
-		if buildPost == nil || buildPost.Entry != userHelpEntry || buildPost.Body.Sender.Agent != "builder" || buildPost.Body.Text != userHelpBuildText || buildPost.Tier != sidecar.SupportTierAgent {
-			t.Fatalf("the workspace did not receive the clean build report in Sam's conversation: %+v", buildPost)
-		}
-		sentLog, err := laptopClient.SentBundle(build.ClientRef)
-		if err != nil || !bytes.Equal(sentLog, service.attachment(build.ClientRef+"-0")) {
-			t.Fatalf("the sending device could not reopen the log it actually shipped: %v", err)
-		}
-		userHelpCheckBundle(t, laptopClient.Settings(), sentLog)
-
-		workspace := t.TempDir()
-		if err := os.WriteFile(filepath.Join(workspace, "sample.txt"), []byte(userHelpFile), 0600); err != nil {
-			t.Fatal(err)
-		}
-		session := openUserHelpMcp(t, ctx, laptop, laptopClient, workspace)
-		secret := refuseUserHelpMcp(t, ctx, session, "Fixture secret "+userHelpSecret, sidecar.SupportRefusalSecretInMessage)
-		if strings.Contains(secret, userHelpSecret) {
-			t.Fatal("the MCP send did not refuse the secret without echoing it")
-		}
-		if err := laptopClient.Wake(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if pending, err := writer.Approvals().Pending(ctx); err != nil || len(pending) != 0 || service.messageCount() != 2 {
-			t.Fatalf("a refused secret reached the approval queue or service: %d, %v", len(pending), err)
-		}
-		items, err := laptopClient.List(&sidecar.SupportListArgs{AgentName: "build-helper"})
-		if err != nil || len(items) != 0 {
-			t.Fatalf("the refused secret left a queued draft: %+v, %v", items, err)
+		desk.settle(ctx, t)
+		if len(support.Messages()) != held {
+			t.Fatal("a message with a secret reached the workspace")
 		}
 
-		fileRef, fileApproval := queueUserHelpMcp(t, ctx, session, writer, userHelpFileText, []string{"sample.txt"})
-		if service.attemptCount(fileRef) != 0 || len(service.attachment(fileRef+"-1")) != 0 {
-			t.Fatal("MCP message or file reached the service before Sam approved it")
-		}
-		// The generic approval card still withholds file approvals until the
-		// support conversation can show the entire file to the person.
-		decideUserHelpDraft(t, ctx, app, writer, phoneRecord, gate, phone.Sidecar(), vault, fileApproval, userHelpFileText, true)
-		if err := laptopClient.Wake(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if service.attemptCount(fileRef) != 0 || len(service.attachment(fileRef+"-1")) != 0 {
-			t.Fatal("a refused file or its message reached the service")
-		}
+		// a file asks Sam, whose phone does not hold its bytes and so offers him only to refuse it
+		results = builder.work(ctx, t, "Send support the compiler's output.",
+			safeUserTurn("the compiler's output", "b-write", "write", map[string]any{"path": "output.txt", "content": userHelpFile}),
+			safeNextTurn("b-write", "b-file", "support_send", map[string]any{"text": userHelpFileText, "files": []string{"output.txt"}}),
+			safeDeskSay("b-file", "I asked for the file."))
+		file := help1SentOf(t, results["b-file"].Text)
+		desk.decide(ctx, t, desk.laptopPlace(), file, userHelpFileText, sdk.SidecarDecisionDeny)
 
-		mcpRef, mcpApproval := queueUserHelpMcp(t, ctx, session, writer, userHelpMcpText, nil)
-		if service.attemptCount(mcpRef) != 0 {
-			t.Fatal("the separate MCP message reached the service before Sam approved it")
+		// a run that read Sam's vault asks him
+		reader := desk.agent(t, "reader")
+		results = reader.work(ctx, t, "Look at my notes and tell support what is wrong with their list.",
+			safeUserTurn("what is wrong with their list", "r-notes", "evs_list", map[string]any{"repo": desk.vaultId.String(), "path": ""}),
+			safeNextTurn("r-notes", "r-send", "support_send", map[string]any{"text": notesText, "kind": "bug"}),
+			safeDeskSay("r-send", "I asked to send it."))
+		notes := help1SentOf(t, results["r-send"].Text)
+		desk.decide(ctx, t, desk.laptopPlace(), notes, notesText, sdk.SidecarDecisionApprove)
+
+		// the enclave's agent ran a build, whose output nobody vouches for, so its report with the enclave's log asks him too
+		enclave.work(ctx, t, "Build the panel and tell support how it ends, with the log.",
+			safeUserTurn("tell support how it ends", "c-build", "bash", map[string]any{"command": "sh build.sh"}),
+			safeNextTurn("c-build", "c-report", "support_send", map[string]any{"text": enclaveText, "kind": "bug", "logs": true}),
+			safeDeskSay("c-report", "I asked to report it."))
+		if output := help1ToolText(t, desk.model, "c-build"); !strings.Contains(output, "the panel failed at its last step") {
+			t.Fatalf("the enclave's build did not run: %q", output)
 		}
-		mcpRun := decideUserHelpDraft(t, ctx, app, writer, phoneRecord, gate, phone.Sidecar(), vault, mcpApproval, userHelpMcpText, false)
-		awaitUserHelp(t, ctx, "send the separately approved MCP message", func() bool {
-			_ = laptopClient.Wake(ctx)
-			return service.message(mcpRef) != nil
-		})
-		mcpPost := service.message(mcpRef)
-		if mcpPost == nil || mcpPost.Entry != userHelpEntry || mcpPost.Body.Text != userHelpMcpText || mcpPost.Body.Sender.Agent != "build-helper" ||
-			mcpPost.Tier != sidecar.SupportTierReleased || mcpPost.Approved != sidecar.SupportApprovedPerson {
-			t.Fatalf("the provider did not record the file under the phone's release and exact agent name: %+v", mcpPost)
+		failed := help1SentOf(t, help1ToolText(t, desk.model, "c-report"))
+		desk.decide(ctx, t, enclave.place, failed, enclaveText, sdk.SidecarDecisionApprove)
+
+		// another harness on the laptop always asks
+		session := desk.openMcp(ctx, t)
+		if answer := help1McpRefused(ctx, t, session, "Sign in with "+help1Token(), sidecar.SupportRefusalSecretInMessage); strings.Contains(answer, help1Token()) {
+			t.Fatal("the harness was told the secret it may not send")
 		}
-		if stock != nil {
-			status, err := gate.Inbox().Status(mcpApproval)
-			if err != nil || status == nil || status.State != sidecar.ApprovalStatusSpent || status.Uses != 1 || status.UsedCount != 1 {
-				t.Fatalf("the released support report did not spend its signed approval once: %+v, %v", status, err)
+		foreign := help1McpSend(ctx, t, session, map[string]any{"text": userHelpMcpText, "entry": samEntry})
+		row := desk.decide(ctx, t, desk.laptopPlace(), foreign, userHelpMcpText, sdk.SidecarDecisionApprove)
+
+		released := map[string]*sidecartest.FakeSupportMessage{}
+		for _, message := range []struct{ ref, agent, where, text string }{
+			{notes.ClientRef, "reader", "this device", notesText}, {failed.ClientRef, safeEnclaveAgent, "an enclave of the member's", enclaveText},
+			{foreign.ClientRef, help1HarnessAgent, "mcp", userHelpMcpText},
+		} {
+			sent := desk.arrived(ctx, t, message.ref)
+			if sent.Tier != sidecar.SupportTierReleased || sent.Approved != sidecar.SupportApprovedPerson || sent.Body.Text != message.text ||
+				sent.Body.Sender.Agent != message.agent || sent.Body.Sender.Where != message.where || sent.MemberId == nil || *sent.MemberId != desk.laptop.MemberId {
+				t.Fatalf("the workspace holds %s's message as %+v from %+v", message.agent, sent, sent.Body.Sender)
 			}
-			stock.checkApprovedReport(ctx, t, world, laptop, phone, writer, phoneRecord.Reader(), vault, mcpApproval, mcpRun, mcpPost)
+			released[message.agent] = sent
+		}
+		// no ur daemon runs in the enclave: its log begins with what its sidecar took of the network's config
+		help1Bundle(t, "the enclave's log", desk.attachment(ctx, t, failed.ClientRef, 0), "config.base_applied")
+		if released[help1HarnessAgent].Entry != samEntry || support.AttemptCount(file.ClientRef) != 0 || len(support.Messages()) != held+3 {
+			t.Fatalf("the workspace holds %d messages, with %d tries of the one Sam refused", len(support.Messages()), support.AttemptCount(file.ClientRef))
+		}
+		desk.checkReport(ctx, t, run, row, released[help1HarnessAgent])
+
+		// a person answers each, by hand; the phone, the agents and a terminal hear of it without a word of it
+		notified := make(chan string, 64)
+		listening, err := phone.Support().AddNotificationListener(help1Listener(func(line string) { notified <- line }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listening.Close()
+		watched := desk.watchTerminal(ctx, t)
+		buildEntry, notesEntry, enclaveEntry := build.Entry, released["reader"].Entry, released[safeEnclaveAgent].Entry
+		if err := desk.model.Script(safeUserTurn("support item "+notesEntry+": ", "r-list", "support_list", map[string]any{}),
+			safeDeskSay("r-list", "Support answered.")); err != nil {
+			t.Fatal(err)
+		}
+		seqs := map[string]uint32{}
+		for _, entry := range []string{samEntry, notesEntry, enclaveEntry} {
+			answer, err := desk.human.Reply(ctx, entry, userHelpReply)
+			if err != nil {
+				t.Fatalf("answer #%s: %v", entry, err)
+			}
+			seqs[entry] = uint32(answer.Seq)
+			desk.awaitHint(ctx, t, phone.Core().Identity().ClientId, entry, seqs[entry])
+		}
+		results = reader.settled(ctx, t)
+		reader.tookTurns(t)
+		if stubs := reader.ran(t, results, "r-list").Text; !strings.Contains(stubs, notesEntry) || strings.Contains(stubs, buildEntry) || strings.Contains(stubs, userHelpReply) {
+			t.Fatalf("the agent whose notes these were lists %q once support answered", stubs)
+		}
+		var notices []*sidecar.AgentDelivery
+		help1Await(ctx, t, "support's notice in the enclave agent's inbox", func() (bool, error) {
+			notices = enclave.notices(ctx, t, enclaveEntry)
+			return len(notices) != 0, nil
+		})
+		if notice := notices[0]; len(notices) != 1 || !notice.Wake || notice.Taints || notice.Message.Message.Body != "" || notice.Message.Message.Support.Seq != seqs[enclaveEntry] {
+			t.Fatalf("the enclave's agent finds %d notices, the first %+v", len(notices), notice.Message.Message)
 		}
 
-		updates := make(chan *sidecar.SupportNotification, 12)
-		defer phoneClient.AddListener(func(update *sidecar.SupportUpdate) {
-			if notification, ok := sidecar.SupportNotificationOf(update); ok {
+		// the laptop's idle agent wakes once for a reply and stays clean until it reads one
+		if err := desk.model.Script(safeUserTurn("support item "+buildEntry+": ", "b-list", "support_list", map[string]any{}),
+			safeDeskSay("b-list", "Support answered.")); err != nil {
+			t.Fatal(err)
+		}
+		answered, err := desk.human.Reply(ctx, buildEntry, userHelpReply)
+		if err != nil {
+			t.Fatal(err)
+		}
+		results = builder.settled(ctx, t)
+		builder.tookTurns(t)
+		if stubs := builder.ran(t, results, "b-list").Text; !strings.Contains(stubs, buildEntry) || strings.Contains(stubs, userHelpReply) ||
+			strings.Contains(stubs, samEntry) || builder.harness.Run().Tainted() {
+			t.Fatalf("a wake and a list told the agent %q and left its run tainted %t", stubs, builder.harness.Run().Tainted())
+		}
+		builder.idle(ctx, t)
+		if err := desk.model.Script(safeUserTurn("support item "+buildEntry+": ", "b-read", "support_read", map[string]any{"entry": buildEntry}),
+			safeDeskSay("b-read", "It is repaired.")); err != nil {
+			t.Fatal(err)
+		}
+		repaired, err := desk.human.MarkFixed(ctx, buildEntry, fixedIn, fixedText)
+		if err != nil {
+			t.Fatal(err)
+		}
+		results = builder.settled(ctx, t)
+		builder.tookTurns(t)
+		if read := builder.ran(t, results, "b-read").Text; !strings.Contains(read, userHelpReply) || !strings.Contains(read, fixedText) ||
+			!slices.Contains(builder.harness.Run().TaintReasons(), sidecar.RunTaintUntrustedData) {
+			t.Fatalf("the agent read %q with its run tainted by %v", read, builder.harness.Run().TaintReasons())
+		}
+
+		// past an hour's wakes from support the next reply waits, and the agent's status says so
+		calls := len(desk.model.Calls())
+		last, err := desk.human.Reply(ctx, buildEntry, userHelpReplies[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		agents := userBotAgentsClient(t, desk.laptop)
+		help1Await(ctx, t, "the agent's status to say its messages wait", func() (bool, error) {
+			status, err := agents.Status(ctx, "builder")
+			return err == nil && status.Status != nil && strings.Contains(status.Status.Activity, "too many messages from one sender"), nil
+		})
+		if len(desk.model.Calls()) != calls {
+			t.Fatal("support woke the agent past its limit")
+		}
+
+		// each reply told the phone once, by its place and state alone
+		told := map[string]int{}
+		help1Await(ctx, t, "the phone to be told of each reply", func() (bool, error) {
+			for {
 				select {
-				case updates <- notification:
+				case line := <-notified:
+					notification := &sidecar.SupportNotification{}
+					if err := json.Unmarshal([]byte(line), notification); err != nil {
+						return false, err
+					}
+					if strings.Contains(line, userHelpReply) || strings.Contains(line, fixedText) || strings.Contains(line, userHelpReplies[0]) || strings.Contains(line, help1Author) {
+						return false, fmt.Errorf("the phone's notification carries the reply: %s", line)
+					}
+					told[fmt.Sprintf("%s/%d", notification.Entry, notification.Seq)] += 1
 				default:
-					t.Error("support emitted more notifications than the case allows")
+					return 6 <= len(told), nil
 				}
 			}
-		})()
-		service.reply()
-		if err := phoneClient.Wake(ctx); err != nil {
-			t.Fatal(err)
+		})
+		for place, count := range told {
+			if count != 1 {
+				t.Fatalf("the phone was told %d times of %s", count, place)
+			}
 		}
-		if err := laptopClient.Wake(ctx); err != nil {
-			t.Fatal(err)
+		if len(told) != 6 {
+			t.Fatalf("the phone was told of %v", told)
 		}
-		raw, err := app.Support().Conversation("")
+		watched([]string{
+			fmt.Sprintf("#%s %d note received", samEntry, seqs[samEntry]), fmt.Sprintf("#%s %d note received", buildEntry, answered.Seq),
+			fmt.Sprintf("#%s %d status fixed in %s", buildEntry, repaired.Seq, fixedIn), fmt.Sprintf("#%s %d note fixed in %s", buildEntry, last.Seq, fixedIn),
+		})
+
+		// one conversation on each device of Sam's, each message under its sender's name
+		want := map[string][]string{
+			samEntry: {"you: " + userHelpPersonText, "you: " + offlineText, help1HarnessAgent + ": " + userHelpMcpText, "reply of support: " + userHelpReply},
+			buildEntry: {"builder: " + userHelpBuildText, "reply of support: " + userHelpReply, "reply of support: " + fixedText,
+				"reply of support: " + userHelpReplies[0]},
+			notesEntry:   {"reader: " + notesText, "reply of support: " + userHelpReply},
+			enclaveEntry: {safeEnclaveAgent + ": " + enclaveText, "reply of support: " + userHelpReply},
+		}
+		for name, app := range map[string]*sdk.Sidecar{"phone": phone, "laptop": desk.desktop} {
+			desk.checkConversation(ctx, t, name, app, want)
+			if item := help1ItemOf(t, app, buildEntry); item.Stub.Status != "fixed" || item.Stub.FixedIn != fixedIn {
+				t.Fatalf("Sam's %s shows the fixed item as %+v", name, item.Stub)
+			}
+		}
+		desk.checkStranger(ctx, t, samEntry)
+
+		// the other harness reads the reply as foreign text
+		if stubs := userHelpMcpWire(t, callUserHelpMcp(t, ctx, session, "support_list", map[string]any{})); !strings.Contains(stubs, samEntry) || strings.Contains(stubs, userHelpReply) {
+			t.Fatalf("the harness lists %s", stubs)
+		}
+		if read := userHelpMcpWire(t, callUserHelpMcp(t, ctx, session, "support_read", map[string]any{"entry": samEntry})); !strings.Contains(read, userHelpReply) || !strings.Contains(read, mcp.McpUntrustedBegin) {
+			t.Fatalf("the harness reads %s", read)
+		}
+
+		desk.checkTerminal(ctx, t, buildEntry, notesEntry)
+		// a failure's code goes when Sam sends it, never by an agent
+		client, err := laptop.Support()
 		if err != nil {
 			t.Fatal(err)
 		}
-		userHelpCheckConversation(t, raw)
-		other, err := world.AddNetwork(ctx, "cleo-support", 1, nil)
-		if err != nil {
-			t.Fatal(err)
+		if _, err := client.Report(ctx, &sidecar.SupportReportArgs{Surface: sidecar.SupportSurfaceHarness, Sender: &sidecar.SupportSender{AgentName: "builder"},
+			Code: "daemon.started"}); sidecar.SupportRefusalOf(err) != sidecar.SupportRefusalGrantRequired {
+			t.Fatalf("an agent's automatic report came to %v", err)
 		}
-		otherClient, _ := openUserHelpClient(t, ctx, other.Owner().Sidecar(), policy, nil, httpClient, "cleo")
-		defer otherClient.Close()
-		if err := otherClient.Wake(ctx); err != nil {
-			t.Fatal(err)
+
+		// Sam turns agents off on his phone, and none of them writes to support again, wherever it runs
+		if err := phone.Support().SetSettings(`{"agents":false,"agent_logs":false}`); err != nil {
+			t.Fatalf("turn agents off on the phone: %v", err)
 		}
-		if items, err := otherClient.List(nil); err != nil || len(items) != 0 {
-			t.Fatalf("Sam's support conversation appeared in the unrelated member's view: %d items, %v", len(items), err)
-		}
-		if _, err := otherClient.Read(ctx, &sidecar.SupportReadArgs{Entry: userHelpEntry}); sidecar.SupportRefusalOf(err) != sidecar.SupportRefusalNotFound {
-			t.Fatalf("an unrelated member could open Sam's support entry: %v", err)
-		}
-		phoneReplyNotices := map[uint32]bool{}
-		for len(updates) > 0 {
-			notice := <-updates
-			wire, err := json.Marshal(notice)
+		for name, core := range map[string]*sidecar.Sidecar{"laptop": laptop, "enclave": enclave.device.Sidecar()} {
+			client, err := core.Support()
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, reply := range userHelpReplies {
-				if bytes.Contains(wire, []byte(reply)) {
-					t.Fatal("a support notification carried the reply's text")
-				}
-			}
-			if notice.Kind == sidecar.SupportNotificationReply && notice.Entry == userHelpEntry {
-				if phoneReplyNotices[notice.Seq] {
-					t.Fatalf("phone emitted a duplicate notification for reply %d", notice.Seq)
-				}
-				phoneReplyNotices[notice.Seq] = true
-			}
+			help1Await(ctx, t, "agents to be off on the "+name, func() (bool, error) {
+				key, err := client.PersonKey()
+				return err == nil && !key.Agents && !key.AgentLogs, nil
+			})
 		}
-		if len(phoneReplyNotices) != len(userHelpReplies) {
-			t.Fatalf("phone emitted %d notifications for %d replies", len(phoneReplyNotices), len(userHelpReplies))
+		held = len(support.Messages())
+		results = reader.work(ctx, t, "Tell support that the list is still empty.",
+			safeUserTurn("the list is still empty", "r-off", "support_send", map[string]any{"text": "The list is still empty."}),
+			safeDeskSay("r-off", "I may not write to support."))
+		if refused := results["r-off"]; refused == nil || !refused.Error || !strings.Contains(refused.Text, string(sidecar.SupportRefusalSupportOff)) {
+			t.Fatalf("an agent Sam turned off wrote to support: %+v", refused)
 		}
-		stubs := callUserHelpMcp(t, ctx, session, "support_list", map[string]any{})
-		if stubs.IsError || strings.Contains(userHelpMcpWire(t, stubs), userHelpReply) || !strings.Contains(userHelpMcpWire(t, stubs), userHelpEntry) {
-			t.Fatal("the MCP stub did not expose just the agent's conversation metadata")
+		enclave.work(ctx, t, "Tell support the build still fails.",
+			safeUserTurn("the build still fails", "c-off", "support_send", map[string]any{"text": "The build still fails."}),
+			safeDeskSay("c-off", "I may not write to support."))
+		if refused := help1ToolText(t, desk.model, "c-off"); !strings.Contains(refused, string(sidecar.SupportRefusalSupportOff)) {
+			t.Fatalf("the enclave's agent, turned off, was answered %q", refused)
 		}
-		runs, err := laptop.Sidecar().Runs()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if slices.Contains(runs.TaintReasons(mcpRun), sidecar.RunTaintUntrustedData) {
-			t.Fatal("a support notice or stub tainted the MCP run for reading reply text")
-		}
-		reply := callUserHelpMcp(t, ctx, session, "support_read", map[string]any{"entry": userHelpEntry, "after": 5})
-		replyWire := userHelpMcpWire(t, reply)
-		if reply.IsError || !strings.Contains(replyWire, userHelpReply) || !strings.Contains(replyWire, mcp.McpUntrustedBegin) ||
-			!slices.Contains(runs.TaintReasons(mcpRun), sidecar.RunTaintUntrustedData) {
-			t.Fatal("the private MCP session did not retrieve the reply when it asked to read")
+		help1McpRefused(ctx, t, session, "The build still fails.", sidecar.SupportRefusalSupportOff)
+		if len(support.Messages()) != held {
+			t.Fatal("an agent's message left after Sam turned agents off")
 		}
 
-		report, err := laptopClient.Report(ctx, &sidecar.SupportReportArgs{Surface: sidecar.SupportSurfacePerson, Code: "daemon.started"})
-		if err != nil || report.Outcome != sidecar.SupportOutcomeQueued {
-			t.Fatalf("the explicit report of the sidecar event code did not queue: %+v, %v", report, err)
+		for _, message := range support.Messages() {
+			help1Private(t, "a message at the workspace", message.Raw)
 		}
-		awaitUserHelp(t, ctx, "post the closed-field report", func() bool {
-			_ = laptopClient.Wake(ctx)
-			return service.message(report.ClientRef) != nil
-		})
-		reportPost := service.message(report.ClientRef)
-		var closed sidecar.SupportReportBody
-		if err := json.Unmarshal(reportPost.Raw, &closed); err != nil || closed.Report == nil || (closed.Report.Component != "daemon" || closed.Report.Code != "started") ||
-			closed.Tier != sidecar.SupportTierAuto || bytes.Contains(reportPost.Raw, []byte(userHelpSecret)) || bytes.Contains(reportPost.Raw, []byte(`"text"`)) {
-			t.Fatalf("the workspace did not receive the closed-field report: %v, %s", err, reportPost.Raw)
+		if _, errs := support.wakes(); len(errs) != 0 || len(support.TriageReads()) != 0 {
+			t.Fatalf("the push refused %v, and a model read %d messages", errs, len(support.TriageReads()))
 		}
-		if err := laptopClient.SetPersonKey(&sidecar.SupportPersonKey{Agents: false, AgentLogs: false}); err != nil {
+		if err := support.Party().Check(); err != nil {
 			t.Fatal(err)
 		}
-		refuseUserHelpMcp(t, ctx, session, "Another synthetic build report", sidecar.SupportRefusalSupportOff)
-		if service.messageCount() != 4 {
-			t.Fatal("Sam's agent-off setting did not refuse a further report")
-		}
-		if stock != nil {
-			stock.completed = true
-		}
+		privacy.check(t)
 	})
+	run.report(t)
 }
 
 func awaitUserHelp(t testing.TB, ctx context.Context, phase string, ready func() bool) {
@@ -334,58 +418,6 @@ func awaitUserHelp(t testing.TB, ctx context.Context, phase string, ready func()
 		case <-ctx.Done():
 			t.Fatalf("%s: %v", phase, ctx.Err())
 		}
-	}
-}
-
-func userHelpCheckBundle(t testing.TB, settings *sidecar.SupportSettings, compressed []byte) {
-	t.Helper()
-	doc, err := sidecar.SupportLogBundleOpen(compressed, settings.BundleMaxByteCount)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := json.Marshal(doc)
-	hasCode := false
-	for _, event := range doc.Events {
-		hasCode = hasCode || (event.Component == "daemon" && event.Code == "started")
-	}
-	if err != nil || !hasCode || bytes.Contains(raw, []byte(userHelpSecret)) {
-		t.Fatalf("the diagnostic bundle lost its event code or exposed a planted string: %v", err)
-	}
-}
-
-func userHelpCheckConversation(t testing.TB, raw string) {
-	t.Helper()
-	var view struct {
-		Items []struct {
-			Stub     *sidecar.SupportItemStub      `json:"stub"`
-			Messages []*sidecar.SupportReadMessage `json:"messages"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal([]byte(raw), &view); err != nil || len(view.Items) != 1 {
-		t.Fatalf("the phone did not receive one conversation from both devices: %v, %s", err, raw)
-	}
-	item := view.Items[0]
-	if item.Stub == nil || item.Stub.Entry != userHelpEntry || item.Stub.Status != "fixed" || item.Stub.FixedIn != "2026.12.03+1" ||
-		len(item.Messages) != 4+len(userHelpReplies) {
-		t.Fatalf("the phone did not see all three submissions and the fixed reply: %s", raw)
-	}
-	want := []struct{ from, text string }{
-		{"you", userHelpPersonText}, {"builder", userHelpBuildText}, {"build-helper", userHelpMcpText},
-	}
-	for i, msg := range item.Messages[:len(want)] {
-		if msg == nil || msg.From != want[i].from || msg.Text != want[i].text || msg.Reply {
-			t.Fatalf("phone message %d lost the exact sender or text: %+v", i, msg)
-		}
-	}
-	for i, text := range userHelpReplies {
-		msg := item.Messages[len(want)+i]
-		if msg == nil || msg.From != "support" || msg.Text != text || !msg.Reply {
-			t.Fatalf("phone reply %d lost the sender, text or reply mark: %+v", i, msg)
-		}
-	}
-	if status := item.Messages[len(item.Messages)-1]; status == nil || status.Seq != uint32(len(item.Messages)) ||
-		status.From != "support" || !status.Reply || status.Text != "" {
-		t.Fatalf("the fixed status did not preserve its place after the reply: %+v", status)
 	}
 }
 
@@ -429,10 +461,16 @@ func userHelpDisclosure(t testing.TB, device *sidecart3.T3Device, registry *side
 	if err != nil {
 		t.Fatal(err)
 	}
+	return userHelpCoreDisclosure(t, device.Sidecar(), evs, device.Follower(), registry)
+}
+
+// The same on any device's core, by its own vault client and follower.
+func userHelpCoreDisclosure(t testing.TB, core *sidecar.Sidecar, evs *sidecar.EvsClient, follower *sidecar.SidecarConfigFollower, registry *sidecar.ComputeDisclosureRegistry) (*sidecar.ComputeDisclosureAcks, *sidecar.ComputeDisclosureCheck) {
+	t.Helper()
 	store, err := sidecar.NewMemberHarnessConfig(&sidecar.MemberHarnessConfigArgs{
-		Self: func() (sidecar.Id, error) { return device.Sidecar().Identity().SidecarId, nil },
+		Self: func() (sidecar.Id, error) { return core.Identity().SidecarId, nil },
 		Authority: func() (sidecar.MemberHarnessConfigAuthority, error) {
-			return sidecar.NewMemberHarnessConfigAuthority(device.Follower().VerifiedState())
+			return sidecar.NewMemberHarnessConfigAuthority(follower.VerifiedState())
 		},
 		Vault: func(id sidecar.Id) sidecar.MemberHarnessConfigVault { return evs.Repo(id) },
 	})
@@ -513,9 +551,10 @@ func openUserHelpClient(t testing.TB, ctx context.Context, core *sidecar.Sidecar
 // The release's default Support client does not expose its private HTTPS
 // transport. These app handlers forward to the enabled test Client.
 func openUserHelpApp(t testing.TB, ctx context.Context, core *sidecar.Sidecar, client *sidecar.SupportClient, registry *sidecar.ComputeDisclosureRegistry,
-	acks *sidecar.ComputeDisclosureAcks, check *sidecar.ComputeDisclosureCheck) *sdk.Sidecar {
+	acks *sidecar.ComputeDisclosureAcks, check *sidecar.ComputeDisclosureCheck, extra ...*sidecar.DaemonMethod) *sdk.Sidecar {
 	t.Helper()
-	methods := append(sidecar.DaemonApprovalsAppMethods(), sidecar.DaemonComputeDisclosureMethods(&sidecar.DaemonComputeDisclosureBackends{
+	methods := append(extra, sidecar.DaemonApprovalsAppMethods()...)
+	methods = append(methods, sidecar.DaemonComputeDisclosureMethods(&sidecar.DaemonComputeDisclosureBackends{
 		List: func(ctx context.Context, _ *sidecar.Sidecar, locale string) (*sidecar.ComputeDisclosureList, error) {
 			list, err := registry.List(locale)
 			if err != nil {

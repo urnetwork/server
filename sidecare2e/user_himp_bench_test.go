@@ -606,7 +606,9 @@ type himpBench struct {
 	improver *par16Host
 	sessions []*himpSession
 	probes   []*himpProbe
-	runs     int
+	// what the pass's base run of each task cost
+	bases map[string]uint64
+	runs  int
 	// the provider's answers that never came, each about an enclave it made
 	lost int
 }
@@ -653,11 +655,33 @@ func (self *himpContainer) Exec(ctx context.Context, spec *sidecar.EnclaveContai
 	return self.due29Container.Exec(ctx, &command)
 }
 
-// A bench of tasks, for the model pins names. held is how many tasks its held-out set has.
-func newHimpBench(t testing.TB, name string, pins harnessbench.Provenance, tasks ...*himpTask) *himpBench {
+// The provider a bench's probes run at, and its clock.
+type himpEnclaves struct {
+	provider *computetest.FakeEnclaveProvider
+	clock    *sidecartest.FakeClock
+}
+
+// Opens the provider before a bench's simulated clock starts: its evidence comes from an HTTPS server, and a clock no
+// one steps stands still for as long as anything of its own waits on a socket.
+func newHimpEnclaves(t testing.TB, seed string) *himpEnclaves {
+	t.Helper()
+	enclaves := &himpEnclaves{clock: sidecartest.NewFakeClock(sidecartest.DefaultClockStart())}
+	tee, err := computetest.NewFakeTeeEvidence(&computetest.FakeTeeEvidenceArgs{Seed: seed, Clock: enclaves.clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tee.Close)
+	if enclaves.provider, err = computetest.NewFakeEnclaveProvider(&computetest.FakeEnclaveProviderArgs{Tee: tee, Seed: seed}); err != nil {
+		t.Fatal(err)
+	}
+	return enclaves
+}
+
+// A bench of tasks, for the model pins names.
+func newHimpBench(t testing.TB, enclaves *himpEnclaves, name string, pins harnessbench.Provenance, tasks ...*himpTask) *himpBench {
 	t.Helper()
 	bench := &himpBench{t: t, name: name, pins: pins, surface: newHimpSurface(t), authority: &himpAuthority{key: make([]byte, 32)}, tasks: map[string]*himpTask{},
-		prices: himpPrices, replies: map[string][]himpReply{}, hosts: map[string]*himpHost{}, clock: sidecartest.NewFakeClock(sidecartest.DefaultClockStart())}
+		prices: himpPrices, replies: map[string][]himpReply{}, bases: map[string]uint64{}, hosts: map[string]*himpHost{}, provider: enclaves.provider, clock: enclaves.clock}
 	if _, err := rand.Read(bench.authority.key); err != nil {
 		t.Fatal(err)
 	}
@@ -667,15 +691,6 @@ func newHimpBench(t testing.TB, name string, pins harnessbench.Provenance, tasks
 	for index := range 20 {
 		bench.heldOut = append(bench.heldOut, fmt.Sprintf("HO-%02d", index+1))
 	}
-	tee, err := computetest.NewFakeTeeEvidence(&computetest.FakeTeeEvidenceArgs{Seed: name, Clock: bench.clock})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(tee.Close)
-	if bench.provider, err = computetest.NewFakeEnclaveProvider(&computetest.FakeEnclaveProviderArgs{Tee: tee, Seed: name}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(bench.provider.Close)
 	return bench
 }
 
@@ -974,7 +989,10 @@ func (self *himpBench) base(ctx context.Context, task *himpTask) (search.Fixture
 			fixture.Task.Passed++
 		}
 		fixture.Base = append(fixture.Base, run.evidence("base", fmt.Sprintf("base/round-%d", round))...)
+		// the pass's own base run is the last. The rounds before it are the bench's record of the release
+		fixture.BaseNanoUsd = run.spent
 	}
+	self.bases[task.id] = fixture.BaseNanoUsd
 	return fixture, nil
 }
 
@@ -1140,6 +1158,8 @@ func (self *himpBench) Probe(ctx context.Context, probe search.Probe) (search.Ob
 	if err != nil {
 		return search.Observation{}, err
 	}
+	// a second delete is no error, and this one covers a run that ends early
+	defer self.provider.DeleteVm(ctx, vmId)
 	way := ""
 	if self.way != nil {
 		// the mode is the signed probe's, which the enclave's own plan applies before the first command
@@ -1274,17 +1294,23 @@ func (self *himpBench) check(t testing.TB, reports ...*search.Report) {
 			t.Errorf("the session %s spent %d nano-USD of the %d it may", id, cost, self.prices.SessionNanoUsd)
 		}
 	}
-	enclaves := map[string]bool{}
+	enclaves, ran := map[string]bool{}, uint64(0)
 	for _, probe := range self.probes {
-		spent += probe.run.spent
+		ran += probe.run.spent
 		if probe.Mode != sidecar.EnclaveEgressNone || enclaves[probe.enclaveId] {
 			t.Errorf("the probe %s ran in %s under %s", probe.Id, probe.enclaveId, probe.Mode)
 		}
 		enclaves[probe.enclaveId] = true
 	}
-	protocolSpend, sessions, probes := uint64(0), 0, 0
+	protocolSpend, runSpend, sessions, probes := uint64(0), uint64(0), 0, 0
 	for _, report := range reports {
-		protocolSpend, sessions, probes = protocolSpend+report.ProtocolNanoUsd, sessions+report.Sessions, probes+report.Probes
+		protocolSpend, runSpend, sessions, probes = protocolSpend+report.ProtocolNanoUsd, runSpend+report.RunNanoUsd, sessions+report.Sessions, probes+report.Probes
+		for _, task := range report.Tasks {
+			ran += self.bases[task.TaskId]
+		}
+		if left := self.prices.CapNanoUsd - self.prices.AlreadySpentNanoUsd - report.Plan.ReservedNanoUsd - report.ProtocolNanoUsd - report.RunNanoUsd; report.Runs != len(report.Tasks)+report.Probes || report.LeftNanoUsd != left {
+			t.Errorf("the report of %s counts %d runs and %d nano-USD left, want %d and %d", report.Pass, report.Runs, report.LeftNanoUsd, len(report.Tasks)+report.Probes, left)
+		}
 		for _, line := range report.Lines() {
 			for _, word := range private {
 				if strings.Contains(line, word) {
@@ -1294,8 +1320,9 @@ func (self *himpBench) check(t testing.TB, reports ...*search.Report) {
 		}
 	}
 	// a session sent back for a correction is the one session still
-	if protocolSpend != spent || sessions != len(costs) || probes != len(self.probes) {
-		t.Errorf("the reports count %d nano-USD on %d sessions and %d probes, and the bench ran %d and %d for %d", protocolSpend, sessions, probes, len(costs), len(self.probes), spent)
+	if protocolSpend != spent || runSpend != ran || sessions != len(costs) || probes != len(self.probes) {
+		t.Errorf("the reports count %d nano-USD on %d sessions and %d on their runs, %d of them probes, and the bench spent %d on %d and %d on its own, %d of them probes",
+			protocolSpend, sessions, runSpend, probes, spent, len(costs), ran, len(self.probes))
 	}
 	for id, left := range self.replies {
 		if len(left) != 0 {

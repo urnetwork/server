@@ -7,11 +7,13 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -37,26 +39,46 @@ func userCache9System(t testing.TB, request *userCache7Request) string {
 // Schedules the program daily at due from the laptop's app; Dana approves it on her phone.
 func (self *userCache9Program) scheduleDaily(ctx context.Context, t testing.TB, dana *userTeePerson, due time.Time) {
 	t.Helper()
-	self.schedule(ctx, t, dana, "daily "+due.Format("15:04"))
+	self.schedule(ctx, t, dana, userCache9Daily(due))
+}
+
+// The trigger of a daily schedule at due's hour and minute.
+func userCache9Daily(due time.Time) string {
+	return "daily " + due.Format("15:04")
 }
 
 // Schedules the program by trigger, in UTC, from the laptop's app; Dana approves it on her phone.
 func (self *userCache9Program) schedule(ctx context.Context, t testing.TB, dana *userTeePerson, trigger string) {
 	t.Helper()
-	gate, err := dana.world.InstallApprovalGate(ctx, dana.device)
+	self.scheduleOn(ctx, t, &userCache9Desk{world: dana.world.World, laptop: dana.device, phone: dana.network.Clients[1], writer: dana.writer}, trigger)
+}
+
+// Where a schedule of Dana's is filed and approved: the laptop, whose record writer is, and her phone.
+type userCache9Desk struct {
+	world  *World
+	laptop *sidecart3.T3Device
+	phone  *sidecart3.T3Device
+	writer *sidecar.SidecarRecord
+}
+
+// See schedule.
+func (self *userCache9Program) scheduleOn(ctx context.Context, t testing.TB, desk *userCache9Desk, trigger string) {
+	t.Helper()
+	gate, err := desk.world.InstallApprovalGate(ctx, desk.laptop)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := dana.writer.PrepareDirectWrites(ctx); err != nil {
+	if err := desk.writer.PrepareDirectWrites(ctx); err != nil {
 		t.Fatal(err)
 	}
-	remove, err := dana.cli.daemon.HostLocalProgramSchedules(dana.running.Identity().NetworkId)
+	runner := desk.laptop.Sidecar().Identity()
+	remove, err := self.cli.daemon.HostLocalProgramSchedules(runner.NetworkId)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(remove)
 	draft, err := json.Marshal(&sidecar.ProgramPageScheduleRequest{
-		Trigger: trigger, Zone: "UTC", Runner: dana.running.Identity().SidecarId.String(), RunnerName: "Dana's laptop",
+		Trigger: trigger, Zone: "UTC", Runner: runner.SidecarId.String(), RunnerName: "Dana's laptop",
 		Tools: []string{"read", "ls"}, RunBudgetNanoUsd: 1_000_000_000, MonthBudgetNanoUsd: 10_000_000_000,
 	})
 	if err != nil {
@@ -85,10 +107,10 @@ func (self *userCache9Program) schedule(ctx context.Context, t testing.TB, dana 
 	if pending.ApprovalId == nil {
 		t.Fatal("the schedule waits on no approval")
 	}
-	if err := dana.writer.Flush(ctx); err != nil {
+	if err := desk.writer.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	phone := dana.network.Clients[1].Sidecar()
+	phone := desk.phone.Sidecar()
 	approver, err := phone.ApprovalApprover()
 	if err != nil {
 		t.Fatal(err)
@@ -128,6 +150,10 @@ func (self *userCache9Program) awaitScheduled(ctx context.Context, t testing.TB,
 	}
 	awaitPassiveVaultT3(t, ctx, "the scheduled run's outcome", func(ctx context.Context) (bool, error) {
 		rows, err := schedules.List(ctx)
+		if errors.Is(err, sidecar.ErrProgramStandingHistoryUnproved) {
+			// a list read while the vault syncs proves nothing yet, and Dana's next look reads it again
+			return false, nil
+		}
 		if err != nil {
 			return false, err
 		}
@@ -148,6 +174,7 @@ func (self *userCache9Program) awaitScheduled(ctx context.Context, t testing.TB,
 func TestE2eUserCache9(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readUserCacheStockRun(t, "CACHE-9")
+	closing := newUserCacheClose(t, stock)
 	args := &userTeeWorldArgs{
 		Instances: userTeeMachines(2), CacheLifetime: userCache9Resident, RoutingKey: true, FirstTokenP95: userCacheTeeSlow / 2, SharedClock: true,
 		// a laptop that is awake renews its claim on a run every 30 seconds, and the clock passes 20 minutes in one step
@@ -185,6 +212,7 @@ func TestE2eUserCache9(t *testing.T) {
 			if 0 < run {
 				world.seller.clock.Advance(time.Minute)
 			}
+			stock.at(uint64(run), userCache9Runs+2, func() { world.cut(ctx, dana) })
 			if run == userCache9Parent {
 				world.answerReview()
 				world.answer(&computetest.FakeTeeTurn{ToolCalls: []*computetest.FakeTeeToolCall{
@@ -279,15 +307,20 @@ func TestE2eUserCache9(t *testing.T) {
 				world.slow[machine.Id] = 2 * userCacheTeeSlow
 			}
 		}
+		stock.at(userCache9Runs, userCache9Runs+2, func() { world.cut(ctx, dana) })
 		seventh, seventhLink := alone("the seventh run", calls[0].InstanceId, func() { suite.run(ctx, t) }, link)
+		stock.at(userCache9Runs+1, userCache9Runs+2, func() { world.cut(ctx, dana) })
 		alone("the next day's scheduled run", seventh, func() {
 			world.seller.clock.Advance(due.Sub(world.seller.clock.Now()) + time.Second)
 			suite.awaitScheduled(ctx, t, dana.running)
 		}, link, seventhLink)
 
-		world.requireLedger(ctx, directFixtureFunding, dana)
-		world.requirePrivate(map[string]string{"the program's instructions": userCache9Case, "a brief": userCache9Brief})
-		stock.finish()
+		if err := dana.writer.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		suite.showRun(ctx, t, closing, dana.running, roots[userCache9Parent].Run().Id())
+		// the suite's calls, the seventh run's and the next day's; the reviewer's call is in its verdict
+		world.finish(ctx, closing, dana, len(calls)+2, map[string]string{"the program's instructions": userCache9Case, "a brief": userCache9Brief}, nil)
+		stock.finish(t)
 	})
-	stock.report(t)
 }

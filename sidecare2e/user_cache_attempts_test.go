@@ -475,17 +475,17 @@ func runUserCache13(t *testing.T) {
 				fixture.log()
 			}
 		}()
-		fixture.standing(ctx, cache13LongTokens)
+		writeCacheStanding(world.t, fixture.view, cache13LongTokens)
 		fixture.step(ctx, fixture.checkAttempts)
 		if stock.chaos {
 			cutCacheBroker(ctx, world.directComputeWorld, func() int { return len(world.chutes.Calls()) }, fixture.caller, "the children's calls")
 			stock.faults++
 		}
-		fixture.standing(ctx, 0)
+		writeCacheStanding(world.t, fixture.view, 0)
 		fixture.step(ctx, fixture.checkShortHead)
-		fixture.standing(ctx, cache13MiddleTokens)
+		writeCacheStanding(world.t, fixture.view, cache13MiddleTokens)
 		fixture.step(ctx, func(ctx context.Context) { fixture.checkSlowInstance(ctx, "stage", cache13MiddleP95) })
-		fixture.standing(ctx, cache13LongTokens)
+		writeCacheStanding(world.t, fixture.view, cache13LongTokens)
 		fixture.step(ctx, func(ctx context.Context) { fixture.checkSlowInstance(ctx, "foyer", cache13WaitMax) })
 		fixture.checkNothingLeft(ctx)
 		stock.completed = true
@@ -539,23 +539,11 @@ func newCache13Case(ctx context.Context, world *teeComputeWorld, clock *cacheSta
 		model:  &cache13Model{t: t, clock: clock, model: teeWorldModel, changed: changed},
 		screen: &cache13Screen{spawned: make(chan string, 64), settled: map[string]int{}, changed: changed}}
 	answerTeeCalls(t, world.chutes, fixture.model.respond)
-	cli := newUserGatewayCli(t, ctx, executable, running, caller.Router)
-	// Dana's app is this process, and only it may read or write her standing instructions
-	instructions := sidecar.HarnessInstructionsDaemonMethods(func(_ context.Context, call *sidecar.DaemonCall) bool {
-		return int(call.Hello.PeerPid) != os.Getpid()
-	})
-	for _, method := range append(cli.daemon.HarnessMethods(), instructions...) {
-		if err := cli.daemon.RegisterMethod(method); err != nil {
-			t.Fatal(err)
-		}
-	}
-	app := openCacheStackApp(t, ctx, cli, running)
-	if fixture.view, err = app.NewHarness("{}"); err != nil {
-		t.Fatal(err)
-	}
+	fixture.view = openCacheStackHarness(t, ctx, executable, running, caller.Router)
 	listener := fixture.view.AddListener(fixture.screen)
 	t.Cleanup(listener.Close)
-	fixture.turnOffReviews()
+	// a reviewer's calls would come on top of the step whose input the case counts
+	turnOffCacheReviews(t, fixture.view)
 	return fixture
 }
 
@@ -586,25 +574,6 @@ func (self *cache13Case) log() {
 	}()
 }
 
-// Dana turns off independent review of the agents nobody watches, an attempt among them (§49.10): a reviewer's calls
-// would come on top of the step whose input the case counts.
-func (self *cache13Case) turnOffReviews() {
-	t := self.t
-	t.Helper()
-	preview := &sidecar.HarnessReviewerPreview{}
-	if read, err := self.view.ReviewerPreview("", "", "none"); err != nil || json.Unmarshal([]byte(read), preview) != nil || preview.Choice.On ||
-		preview.Summary != "Turn off independent review for unattended runs?" {
-		t.Fatalf("the app shows another review switch: %s, %v", read, err)
-	}
-	if err := self.view.SetReviewer("", "", "none", preview.Quote, true); err != nil {
-		t.Fatalf("turn off independent review in the app: %v", err)
-	}
-	chosen := &sidecar.HarnessReviewers{}
-	if read, err := self.view.Reviewers(); err != nil || json.Unmarshal([]byte(read), chosen) != nil || chosen.Default.On {
-		t.Fatalf("the review switch stayed on: %s, %v", read, err)
-	}
-}
-
 // A folder with a clean checkout and the check the attempts are held to, by its physical path.
 func makeCache13Workspace(t testing.TB) string {
 	t.Helper()
@@ -623,29 +592,6 @@ func makeCache13Workspace(t testing.TB) string {
 		}
 	}
 	return directory
-}
-
-// Dana's standing instructions of about tokens, written in her app; none for 0.
-func (self *cache13Case) standing(ctx context.Context, tokens int) {
-	t := self.t
-	t.Helper()
-	held := &sidecar.HarnessInstructions{}
-	if read, err := self.view.Instructions(); err != nil || json.Unmarshal([]byte(read), held) != nil {
-		t.Fatalf("read the standing instructions in the app: %s, %v", read, err)
-	}
-	text := strings.Builder{}
-	for line := 1; text.Len() < 4*tokens; line++ {
-		fmt.Fprintf(&text, "Rule %d of Dana's rehearsal handbook: name the scene, the hall and the hour.\n", line)
-	}
-	if held.Text == text.String() {
-		return
-	}
-	if err := self.view.SetInstructions(held.VaultId.String(), held.Text, text.String(), true); err != nil {
-		t.Fatalf("write the standing instructions in the app: %v", err)
-	}
-	if read, err := self.view.Instructions(); err != nil || json.Unmarshal([]byte(read), held) != nil || held.Text != text.String() {
-		t.Fatalf("the app shows other standing instructions than Dana wrote: %v", err)
-	}
 }
 
 // A new agent of Dana's, open in her app.

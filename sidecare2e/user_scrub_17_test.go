@@ -244,12 +244,12 @@ func TestE2eUserScrub17(t *testing.T) {
 		bench := &userScrub17Bench{desk: desk, token: "ghp_" + strings.Join([]string{"Nf6Wk2Tz9Bp4", "Qa8Lx1Gv5Hc7", "Mj3Re0Yu6Sd9"}, ""), report: &harnessbench.MarkerReport{}}
 		desk.stores.Forbid("the token", []byte(bench.token))
 		desk.unreadable.Forbid("the token", []byte(bench.token))
-		serveUserScrub(t, desk.laptop)
-		raw, err := desk.laptop.app.Redactions().Redact([]byte(bench.token))
+		app := serveUserScrub(ctx, t, desk.laptop)
+		raw, err := app.Redactions().Redact([]byte(bench.token))
 		if decided := userReviewJson[sidecar.RedactionDecided](t, raw, err); len(decided.EntryIds) != 1 {
 			t.Fatalf("the redaction answers %s", raw)
 		}
-		view, _ := userScrubList(t, desk.laptop)
+		view, _ := userScrubList(t, app)
 		if len(view.Entries) != 1 || view.Entries[0].State != sidecar.RedactionStateRedact {
 			t.Fatalf("the list holds %+v", view.Entries)
 		}
@@ -268,7 +268,8 @@ func TestE2eUserScrub17(t *testing.T) {
 	})
 }
 
-// What stands for entry's value wherever it is masked on the device whose list holds it.
+// What stands for a token of GitHub's form wherever it is masked on the device whose list holds entry. A marker names the
+// rule that finds the value where it is masked, also for one the person redacted herself, whose entry names no kind.
 func userScrubMarkerOf(entry *sidecar.RedactionEntry) string {
-	return fmt.Sprintf("[REDACTED:%s:%s]", entry.Rule, entry.Id[:8])
+	return fmt.Sprintf("[REDACTED:%s:%s]", userScrub18Rule, entry.Id[:8])
 }

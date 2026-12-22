@@ -38,6 +38,8 @@ type userEncSource struct {
 	tookTainted bool
 	// How many mailboxes the network's indexer is quoted for, zero while none is offered.
 	mailboxCount int
+	// The shape of the indexer's room, empty for the rooms' own.
+	indexerShape string
 }
 
 var _ sidecar.EnclaveEgressHost = (*userEncSource)(nil)
@@ -95,16 +97,27 @@ func (self *userEncSource) offerIndexer(mailboxCount int) {
 	self.mailboxCount = mailboxCount
 }
 
+// As offerIndexer, in a room of another shape than the agents' enclaves have here, at their price.
+func (self *userEncSource) offerIndexerIn(shape string, mailboxCount int) {
+	self.offerIndexer(mailboxCount)
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.indexerShape = shape
+}
+
 // See sidecar.EnclaveIndexerQuoteHost: the month and its reserve at the shape's price, which the balance covers.
 func (self *userEncSource) QuoteIndexer(ctx context.Context, _ sidecar.Id, reserveMonth bool) (sidecar.EnclaveIndexerQuote, error) {
 	self.stateLock.Lock()
-	mailboxCount := self.mailboxCount
+	mailboxCount, shape := self.mailboxCount, self.indexerShape
 	self.stateLock.Unlock()
 	if mailboxCount == 0 {
 		return sidecar.EnclaveIndexerQuote{}, sidecar.ErrEnclaveIndexerUnavailable
 	}
+	if shape == "" {
+		shape = self.enclaveSponsor.world.cathedral.Templates[0].ShapeId
+	}
 	hour := self.enclaveSponsor.world.hourNanoUsd()
-	quote := sidecar.EnclaveIndexerQuote{Tier: "team", Provider: sidecar.EnclaveProviderCathedral, Shape: self.enclaveSponsor.world.cathedral.Templates[0].ShapeId,
+	quote := sidecar.EnclaveIndexerQuote{Tier: "team", Provider: sidecar.EnclaveProviderCathedral, Shape: shape,
 		MailboxCount: mailboxCount, MonthlyNanoUsd: 730 * uint64(hour), HourNanoUsd: hour, ReserveOptOut: !reserveMonth, ReserveFunded: true, PinnedHost: true,
 		Disclosure: enclaveWorldDisclosure}
 	if reserveMonth {
@@ -133,6 +146,14 @@ func newUserEncSettings(name string) *userImportRoomWorldSettings {
 		Locales: []*sidecar.ComputePolicyDisclosureText{{Locale: "en", Summary: "Synthetic text of the enclave's provider.",
 			Exposed: []string{"What the enclave's provider could see."}, Private: []string{"What the enclave's provider can't see."}}}}}
 	return settings
+}
+
+// The shared fixture's model with a window that holds every tool of an enclave. An agent of a 32k window that names no
+// tools gets the small set, which has no bash (DESIGN-COMPUTE §7.4).
+func userEncWideModels() []*sidecar.InferManifestModel {
+	model := computetest.ScriptedManifestModel(computetest.ScriptedModelDefault)
+	model.ContextWindow = 256 * 1024
+	return []*sidecar.InferManifestModel{model}
 }
 
 // Runs a case over Dana's enclaves.
@@ -179,6 +200,18 @@ func (self *userEncWorld) tellLogs(t testing.TB) {
 		}
 		t.Logf("the log of %s:\n%s", device, strings.Join(lines[max(0, len(lines)-kept):], "\n"))
 	}
+}
+
+// In a chaos run, takes the vaults' host down and brings it back on its stores, and counts that fault.
+func userEncRestartVaults(t testing.TB, world *World, run *userVariantRun) {
+	t.Helper()
+	if !run.Chaos {
+		return
+	}
+	if err := world.Restart(WorldBlockEvs); err != nil {
+		t.Fatalf("restart the vaults' host: %v", err)
+	}
+	run.AddFaults(1)
 }
 
 // Brings the ledger's clock, which stands, up to the present: a month an enclave reserves starts no later than the
@@ -532,9 +565,9 @@ func (self *userEncEdge) passes(t testing.TB) (routed bool, open bool) {
 	return self.routed, slices.Contains(chains["output"], "accept")
 }
 
-// Has the desk and the phone reach the enclave over a relay that carries each link, as the overlay would. The desk's
-// SSH and the phone's management take evidence that Cathedral's rooms cannot give (sidecar/ssh_enclave_evidence.go
-// refuses them), so the room first moves to a measured machine of the reference provider's.
+// Has the desk and the phone reach the enclave over a relay that carries each link, as the overlay would. A case that
+// wants the session bound to evidence first moves the room to a measured machine of the reference provider's: one of
+// Cathedral's gives none, and its session rests on the room's host key alone (SCOPE-4).
 func (self *userEncWorld) reach(ctx context.Context, t testing.TB, room *userImportRoom, core *sidecar.Sidecar) *userTeeRelay {
 	t.Helper()
 	relay := &userTeeRelay{ctx: ctx, binding: room.binding, phoneId: core.Identity().SidecarId, enclave: room.room.guest.Sidecar().Identity().SidecarId}
@@ -578,20 +611,30 @@ func (self *userEncWorld) unmeasure(ctx context.Context, t testing.TB, room *use
 // Decides a call that waits in the enclave on the phone, and answers the turn its agent then takes. what is on the card.
 func (self *userEncWorld) decided(ctx context.Context, t testing.TB, phone *userEncPhone, agentId string, action string, what string, verdict string) *userToolTurn {
 	t.Helper()
+	self.answerCard(ctx, t, self.awaitAsked(ctx, t, action, what), verdict)
+	return phone.awaitTurn(ctx, t, agentId)
+}
+
+// Waits for the phone's card of a call that waits for Dana, and answers each card once. what is on the card.
+func (self *userEncWorld) awaitAsked(ctx context.Context, t testing.TB, action string, what string) *sdk.SidecarApprovalItem {
+	t.Helper()
 	step, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	card, err := self.awaitCard(step, func(item *sdk.SidecarApprovalItem) bool {
 		return item.Action == action && strings.Contains(item.Text, what) && !self.answered[item.ApprovalId.String()]
 	})
 	if err != nil {
-		t.Fatalf("the enclave's %s about %s: %v", action, what, err)
+		shown := []string{}
+		for _, item := range self.pending(t) {
+			shown = append(shown, item.Action+": "+item.Text)
+		}
+		t.Fatalf("the %s about %s: %v, and these wait: %q", action, what, err, shown)
 	}
 	if self.answered == nil {
 		self.answered = map[string]bool{}
 	}
 	self.answered[card.ApprovalId.String()] = true
-	self.answerCard(ctx, t, card, verdict)
-	return phone.awaitTurn(ctx, t, agentId)
+	return card
 }
 
 // Revokes a device on the phone as compromised since a time, from the plan the phone shows.
@@ -704,7 +747,12 @@ func (self *userEncPhone) follow(ctx context.Context, t testing.TB) {
 
 // What the enclave's model read in the prompt that holds text.
 func (self *userEncPhone) promptOf(text string) string {
-	for _, call := range self.model.Calls() {
+	return userEncPromptOf(self.model, text)
+}
+
+// What a model read in the message that holds text, empty for none.
+func userEncPromptOf(model *computetest.ScriptedModel, text string) string {
+	for _, call := range model.Calls() {
 		for _, message := range call.Request.Messages {
 			if strings.Contains(message.Text(), text) {
 				return message.Text()
@@ -794,7 +842,11 @@ func (self *userEncPhone) check(t testing.TB) {
 	}
 	for index, call := range self.model.Calls() {
 		if call.Err != nil {
-			t.Errorf("model call %d in the enclave: %v", index+1, call.Err)
+			asked := ""
+			if messages := call.Request.Messages; len(messages) != 0 {
+				asked = messages[len(messages)-1].Text()
+			}
+			t.Errorf("model call %d in the enclave: %v, asked %.500q", index+1, call.Err, asked)
 		}
 	}
 }

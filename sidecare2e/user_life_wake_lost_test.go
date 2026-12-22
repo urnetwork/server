@@ -1,0 +1,299 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// LIFE-7's wakes that go wrong: two networks' wakes reach one phone at once, a vendor fails one and loses one, the
+// hour's limit is reached, and a phone's clock is hours off. Each time the phone's next open has everything, once.
+
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/pushservice"
+	"github.com/urnetwork/sidecar/sidecartest"
+)
+
+const life7ReportPath = "reports/tomorrow.txt"
+
+// One of Sam's networks: its laptop, the repo its reports go to, and Sam's phone in it.
+type life7Network struct {
+	name    string
+	network *WorldNetwork
+	repoId  sidecar.Id
+	phone   *life7Phone
+}
+
+func openLife7Network(ctx context.Context, t testing.TB, world *World, name string, phoneName string, platform string) *life7Network {
+	t.Helper()
+	network, err := world.AddNetwork(ctx, name, 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	self := &life7Network{name: name, network: network}
+	if self.repoId, err = network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
+		t.Fatal(err)
+	}
+	self.phone = self.addPhone(ctx, t, world, phoneName, platform)
+	return self
+}
+
+// Enrolls a phone of Sam's in the network, which follows its reports.
+func (self *life7Network) addPhone(ctx context.Context, t testing.TB, world *World, name string, platform string) *life7Phone {
+	t.Helper()
+	device := openCasePhone(ctx, t, world, nil, self.network.T3Network, name, nil, sdk.SidecarComponentEvs)
+	t.Cleanup(func() { device.close(t) })
+	userFindAdmitPhone(ctx, t, self.network.Owner(), device.app)
+	if _, err := device.app.Core().ConfigFollower().Client().WaitFor(ctx, self.network.Owner().Follower().Client().Pin().GetVersion()); err != nil {
+		t.Fatal(err)
+	}
+	// a repo older than the phone: the laptop hands the phone its key once it is let in
+	awaitPassiveVaultT3(t, ctx, name+"'s key for the reports", func(context.Context) (bool, error) {
+		return device.app.Core().GkmRepoKeyHeld(self.repoId), nil
+	})
+	phone := openLife7Phone(ctx, t, world, device, name, platform)
+	phone.lease(ctx, t, self.repoId, "reports")
+	return phone
+}
+
+// The laptop writes the report, which wakes the network's phones.
+func (self *life7Network) report(ctx context.Context, t testing.TB, body string) *sidecar.EvsFileInfo {
+	t.Helper()
+	evs, err := self.network.Owner().EvsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return userLifeWakeWrite(ctx, t, evs.Repo(self.repoId), self.network.Owner().Sidecar().Identity().SidecarId, life7ReportPath, body)
+}
+
+// The network's phone shows the report as the laptop signed it.
+func (self *life7Network) shows(ctx context.Context, t testing.TB, phone *life7Phone, body string, file *sidecar.EvsFileInfo) {
+	t.Helper()
+	phone.read(ctx, t, userTeam6SdkId(t, self.repoId), self.network.Owner().Sidecar().Identity().SidecarId, life7ReportPath, body, file)
+}
+
+// Writes the report and reads it back as it was signed.
+func life7Write(ctx context.Context, repo *sidecar.EvsRepo, body string) (*sidecar.EvsFileInfo, error) {
+	ack, err := repo.Write(ctx, &sidecar.EvsWriteArgs{Path: life7ReportPath, Content: strings.NewReader(body), Size: int64(len(body))})
+	if err != nil {
+		return nil, err
+	}
+	var read bytes.Buffer
+	file, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: life7ReportPath, Fresh: true, Version: ack.PathVersion}, &read)
+	if err != nil {
+		return nil, err
+	}
+	if file.PushId != ack.PushId || read.String() != body {
+		return nil, fmt.Errorf("version %d reads back as %q", ack.PathVersion, read.String())
+	}
+	return file, nil
+}
+
+// Whether the phone gets anything of the reports in repoId.
+func (self *life7Phone) canRead(ctx context.Context, repoId sidecar.Id) bool {
+	var read bytes.Buffer
+	_, err := self.phone.app.Core().EvsClient().Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: life7ReportPath, Fresh: true}, &read)
+	return err == nil || 0 < read.Len()
+}
+
+// Requires the wake for file to have settled as result, with that many messages put to the vendor for it.
+func (self *life7Phone) wantReport(ctx context.Context, t testing.TB, repoId sidecar.Id, file *sidecar.EvsFileInfo, result pushservice.WakeSettledResult, submissions int) {
+	t.Helper()
+	queued := userLifeRetirementQueued(ctx, t, self.userLifeWakePhone, repoId, file)
+	settled := queued.awaitSettlement(ctx, t, self.userLifeWakePhone, self.name)
+	if !settled.Acked || settled.Result != result {
+		t.Fatalf("%s's wake for the report settled as %+v, want %s", self.name, settled, result)
+	}
+	if count := userLifeRetirementVendorCount(self.userLifeWakePhone, queued.version, self.before); count != submissions {
+		t.Fatalf("the vendor was sent %d messages for the report, want %d", count, submissions)
+	}
+	self.cursor = queued.hintId
+}
+
+// Sam's one phone is in a network at home and in one at work, with one registration at its maker's push service.
+func TestE2eUserLife7TwoNetworks(t *testing.T) {
+	reportUserCase(t, "LIFE-7", "default")
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
+		})
+		defer world.Close()
+		defer space.Close()
+		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
+		defer cancel()
+		home := openLife7Network(ctx, t, world, "sam-home", "sam's phone at home", sdk.SidecarPushPlatformApns)
+		work := openLife7Network(ctx, t, world, "sam-work", "sam's phone at work", sdk.SidecarPushPlatformApns)
+		if home.phone.clientId == work.phone.clientId {
+			t.Fatal("the phone's two networks know it by one client")
+		}
+		// one phone: one app, one token, one vendor
+		work.phone.vendor = home.phone.vendor
+		work.phone.setToken(ctx, t, home.phone.token)
+		networks := []*life7Network{home, work}
+		sender := startLife7Sender(ctx, t, world, func(settings *pushservice.WakeSenderSettings) {
+			// production's three an hour, which the fourth report meets
+			settings.ApnsWindowMaxCount = pushservice.DefaultWakeSenderSettings().ApnsWindowMaxCount
+			settings.RetryBackoff = 50 * time.Millisecond
+		}, home.phone, work.phone)
+		defer sender.Close()
+
+		// 1. Both networks have news at once. A message says neither which network nor what, so the phone looks in both.
+		for _, network := range networks {
+			network.phone.rest(ctx, t)
+		}
+		bodies := map[*life7Network]string{home: "The stove is mended.", work: "The workshop starts at nine."}
+		type written struct {
+			network *life7Network
+			file    *sidecar.EvsFileInfo
+			err     error
+		}
+		files, done := map[*life7Network]*sidecar.EvsFileInfo{}, make(chan written, len(networks))
+		for _, network := range networks {
+			evs, err := network.network.Owner().EvsClient()
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() {
+				file, err := life7Write(ctx, evs.Repo(network.repoId), bodies[network])
+				done <- written{network: network, file: file, err: err}
+			}()
+		}
+		for range networks {
+			report := <-done
+			if report.err != nil {
+				t.Fatalf("write %s's report: %v", report.network.name, report.err)
+			}
+			files[report.network] = report.file
+		}
+		for _, network := range networks {
+			network.phone.wantReport(ctx, t, network.repoId, files[network], pushservice.WakeSettledSent, 1)
+		}
+		for _, network := range networks {
+			network.phone.reopen(ctx, t)
+			network.shows(ctx, t, network.phone, bodies[network], files[network])
+			other := networks[0]
+			if network == other {
+				other = networks[1]
+			}
+			if network.phone.canRead(ctx, other.repoId) {
+				t.Errorf("the phone in %s reads the reports of %s", network.name, other.name)
+			}
+		}
+
+		// 2. The vendor fails home's message once, then takes it. It takes work's too, and loses it.
+		for _, network := range networks {
+			network.phone.rest(ctx, t)
+		}
+		home.phone.vendor.Answer(&pushservice.WakeVendorResult{Outcome: pushservice.WakeVendorRetry, Status: http.StatusServiceUnavailable, Reason: "ServiceUnavailable"})
+		const mended, lost = "The stove is mended and paid for.", "The workshop starts at ten."
+		file := home.report(ctx, t, mended)
+		home.phone.wantReport(ctx, t, home.repoId, file, pushservice.WakeSettledSent, 2)
+		lostFile := work.report(ctx, t, lost)
+		work.phone.wantReport(ctx, t, work.repoId, lostFile, pushservice.WakeSettledSent, 1)
+		home.phone.reopen(ctx, t)
+		home.shows(ctx, t, home.phone, mended, file)
+		// nobody told the app of work's report: Sam opens it an hour later, for something else
+		work.phone.reopen(ctx, t)
+		work.shows(ctx, t, work.phone, lost, lostFile)
+
+		// 3. The hour's messages are used up. The report is there at the next open all the same.
+		for index, body := range []string{"The stove is lit.", "The stove is out."} {
+			home.phone.rest(ctx, t)
+			file := home.report(ctx, t, body)
+			result, submissions := pushservice.WakeSettledSent, 1
+			if index == 1 {
+				result, submissions = pushservice.WakeSettledCapped, 0
+			}
+			home.phone.wantReport(ctx, t, home.repoId, file, result, submissions)
+			home.phone.reopen(ctx, t)
+			home.shows(ctx, t, home.phone, body, file)
+		}
+		for _, wake := range home.phone.vendor.Submissions() {
+			if string(wake.Body) != life7WakeBody(sdk.SidecarPushPlatformApns, wake.Token, sdk.SidecarWakeClassEvs, wake.Payload.Version) || wake.Token != home.phone.token {
+				t.Errorf("the phone's vendor was sent %q", wake.Body)
+			}
+		}
+	})
+}
+
+// Sam's iPhone runs three hours fast and the Android phone three hours slow, as after a flight with the time set by
+// hand. Each still learns of a report and shows it. What it signs meanwhile evs refuses (§11.8: a statement's time is
+// within ten minutes of evs's), and takes once Sam has set the clock right.
+func TestE2eUserLife7WrongClock(t *testing.T) {
+	reportUserCase(t, "LIFE-7", "default")
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
+		})
+		defer world.Close()
+		defer space.Close()
+		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
+		defer cancel()
+		network := openLife7Network(ctx, t, world, "sam-clocks", "the iphone", sdk.SidecarPushPlatformApns)
+		iphone, android := network.phone, network.addPhone(ctx, t, world, "the android phone", sdk.SidecarPushPlatformFcm)
+		phones := []*life7Phone{iphone, android}
+		sender := startLife7Sender(ctx, t, world, nil, phones...)
+		defer sender.Close()
+		clock := sidecartest.NewCaseClock(nil, nil)
+		wrong := []*sidecartest.CaseClock{clock.Skewed(iphone.name, 3*time.Hour), clock.Skewed(android.name, -3*time.Hour)}
+		for index, phone := range phones {
+			phone.rest(ctx, t)
+			phone.device.setClock(wrong[index])
+		}
+
+		const body = "The workshop starts at nine."
+		evs, err := network.network.Owner().EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for index, phone := range phones {
+			phone.countFromHere(ctx, t)
+			file := network.report(ctx, t, body)
+			phone.wantReport(ctx, t, network.repoId, file, pushservice.WakeSettledSent, 1)
+			phone.reopen(ctx, t)
+			network.shows(ctx, t, phone, body, file)
+
+			// Sam writes back. A write from a fast clock is sent again until evs's clock is there. One from a slow clock
+			// is refused, once the phone has signed it anew PushRebuildCount times, a second apart.
+			answer, reports := "Read on "+phone.name+".", phone.phone.app.Core().EvsClient().Repo(network.repoId)
+			attempt, stop := context.WithTimeout(ctx, 30*time.Second)
+			_, err := life7Write(attempt, reports, answer)
+			stop()
+			if stale := sidecar.IsEvsRefusal(err, protocol.EvsRefusalCode_EVS_REFUSAL_TIME_STALE); err == nil || stale != (phone == android) {
+				t.Errorf("evs answered %s, whose clock is wrong, with %v", phone.name, err)
+			}
+			var kept bytes.Buffer
+			if head, err := evs.Repo(network.repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: life7ReportPath, Fresh: true}, &kept); err != nil || head.PushId != file.PushId || kept.String() != body {
+				t.Fatalf("the laptop reads %q after %s's refused answer: %v", kept.String(), phone.name, err)
+			}
+
+			// Sam sets the clock right and writes it again, and the laptop reads it as the phone's
+			wrong[index].SetSkew(0)
+			written, err := life7Write(ctx, reports, answer)
+			if err != nil {
+				t.Fatalf("answer from %s, whose clock is right again: %v", phone.name, err)
+			}
+			userTeam1AwaitReadable(ctx, t, evs.Repo(network.repoId), life7ReportPath, written.Version)
+			var read bytes.Buffer
+			onLaptop, err := evs.Repo(network.repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: life7ReportPath, Fresh: true, Version: written.Version}, &read)
+			if err != nil || read.String() != answer || onLaptop.SignerSidecarId != phone.sidecarId {
+				t.Fatalf("the laptop reads %q of %s's answer: %v", read.String(), phone.name, err)
+			}
+		}
+		for _, phone := range phones {
+			phone.checkMessages(t, sdk.SidecarWakeClassEvs)
+		}
+	})
+}

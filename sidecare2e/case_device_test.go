@@ -31,6 +31,8 @@ type casePhoneSettings struct {
 	// raises no event, is read.
 	StateTimeout  time.Duration
 	StateInterval time.Duration
+	// Adjusts the app's core each time the app opens, nil for nothing.
+	Core func(settings *sidecar.SidecarSettings)
 }
 
 func defaultCasePhoneSettings() *casePhoneSettings {
@@ -48,6 +50,9 @@ type casePhone struct {
 	settings *casePhoneSettings
 	log      *sidecartest.CaseLog
 	link     *sidecartest.CaseLink
+	dial     *connect.ClientStrategySettings
+	// The phone's own clock from its app's next open on, real time when nil.
+	clock sidecar.Clock
 	// the network it stood on when it slept, empty while awake
 	sleptOn string
 }
@@ -78,10 +83,9 @@ func openCasePhone(ctx context.Context, t testing.TB, world *World, closing *cas
 	space := sdk.NewNetworkSpaceWithUrls(t.Context(), world.settings.T3.Sidecar.ApiOrigin, world.T3().Exchange().PlatformUrl(), dial)
 	t.Cleanup(space.Close)
 	root := session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()
-	return &casePhone{
-		userSdkPhone: openUserSdkPhoneWithApp(ctx, t, space, root, openCaseLinkedApp(dial), components...),
-		name:         name, settings: settings, log: log, link: link,
-	}
+	phone := &casePhone{name: name, settings: settings, log: log, link: link, dial: dial}
+	phone.userSdkPhone = openUserSdkPhoneWithApp(ctx, t, space, root, phone.open, components...)
+	return phone
 }
 
 // Waits until the app says it is paused, or not.
@@ -100,19 +104,30 @@ func (self *casePhone) awaitPaused(ctx context.Context, t testing.TB, paused boo
 	}
 }
 
-// Opens a phone's app with its core on the phone's own link: the core dials with settings of its own, and not with its
-// network space's.
-func openCaseLinkedApp(dial *connect.ClientStrategySettings) func(testing.TB, *userSdkPhone) *sdk.Sidecar {
-	return func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
-		t.Helper()
-		app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings,
-			func(settings *sidecar.SidecarSettings) { settings.Connect.ClientStrategySettings = dial })
-		if err != nil {
-			t.Fatalf("open the phone's app on its link: %v", err)
-		}
-		hearCaseApp(t, app)
-		return app
+// Opens the phone's app with its core on the phone's own link and clock: the core dials with settings of its own, and
+// not with its network space's.
+func (self *casePhone) open(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+	t.Helper()
+	app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings,
+		func(settings *sidecar.SidecarSettings) {
+			settings.Connect.ClientStrategySettings = self.dial
+			if self.clock != nil {
+				settings.Clock = self.clock
+			}
+			if self.settings.Core != nil {
+				self.settings.Core(settings)
+			}
+		})
+	if err != nil {
+		t.Fatalf("open the phone's app on its link: %v", err)
 	}
+	hearCaseApp(t, app)
+	return app
+}
+
+// Sets the phone's clock, which its app reads from its next open on.
+func (self *casePhone) setClock(clock sidecar.Clock) {
+	self.clock = clock
 }
 
 func (self *casePhone) refuse(t testing.TB, call string, why string) {
@@ -274,22 +289,25 @@ func TestE2eCaseDeviceSleepsWakesAndMoves(t *testing.T) {
 			t.Fatal("a sleeping phone reached the network")
 		}
 		write("note during sleep")
-		opened := 0
+		beforeWindow := phone.link.Counts()
+		if beforeWindow.Opened != asleep.Opened {
+			t.Fatalf("the sleeping phone opened a connection: %+v before the write, %+v after it", asleep, beforeWindow)
+		}
 		phone.wakeWindow(ctx, t, sidecar.SidecarWindowWake, 3*time.Second, func(ctx context.Context) {
 			if phone.app.GetPaused() {
 				t.Error("the app stayed paused in a push's window")
 			}
-			opened = phone.link.Counts().Opened
 			<-ctx.Done()
 		})
 		if !phone.app.GetPaused() || phone.link.Link() != "" {
 			t.Fatal("the phone stayed awake past its window")
 		}
-		if counts := phone.link.Counts(); counts.Refused <= asleep.Refused {
-			t.Fatalf("the sleeping phone's link refused nothing: %+v", counts)
-		} else {
-			t.Logf("the phone's link: %+v asleep, %d opened by its window's start, %+v after it", asleep, opened, counts)
+		// what the window is for: the phone reached the network in it, though its person saw nothing
+		afterWindow := phone.link.Counts()
+		if afterWindow.Opened <= beforeWindow.Opened {
+			t.Fatalf("the phone opened no connection in its push's window: %+v before it, %+v after it", beforeWindow, afterWindow)
 		}
+		t.Logf("the phone's link: %+v asleep, %+v before its window, %+v after it", asleep, beforeWindow, afterWindow)
 
 		phone.wake(ctx, t, "cellular")
 		show("note during sleep")

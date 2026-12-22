@@ -193,6 +193,11 @@ func runTier11(ctx context.Context, world *computeLedgerStripeFixture, run *tier
 	if start := time.UnixMilli(month.PeriodStartMs).UTC(); start.Before(firstEnd.Add(-world.settings.EnclaveInterval)) || start.After(firstEnd.Add(time.Minute)) {
 		t.Fatalf("the mail enclave's month starts at %s, want the interval running at the renewal, %s", start, firstEnd)
 	}
+	// 31 days of cpu-1 by hand, from at most one interval before the period turned to a minute after it
+	interval := tier11Hour * int64(world.settings.EnclaveInterval) / int64(time.Hour)
+	if whole := 31 * 24 * tier11Hour; month.AmountNanoUsd < whole-tier11Hour/60 || whole+interval < month.AmountNanoUsd {
+		t.Fatalf("the 31-day month sets %d aside, want %d", month.AmountNanoUsd, whole)
+	}
 	// once the interval the period turned in is booked, all that came in is this month's grant
 	runEnclave(world.clock.Now().Add(world.settings.EnclaveInterval))
 	renewed := sam.funds(world.clock.Now())
@@ -230,7 +235,6 @@ func runTier11(ctx context.Context, world *computeLedgerStripeFixture, run *tier
 	renewed.requireGranted(t, before, grant, world.settings.EnclaveInterval)
 	// The unspent carries over whole, but for the interval the period turned in: the ending month pays its part of it and
 	// the balance the rest.
-	interval := tier11Hour * int64(world.settings.EnclaveInterval) / int64(time.Hour)
 	if want := available - spent + grant - month.AmountNanoUsd; want < renewed.available || renewed.available <= want-interval {
 		t.Fatalf("%d available after the second renewal, want the unspent %d and the new month's rest, %d", renewed.available, available-spent, want)
 	}

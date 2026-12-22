@@ -425,10 +425,8 @@ func (self *tierReserveWorld) showed(device, what, text string, parts ...string)
 
 // device's app reads the storage reserve at the close as hour, the case's last, left it.
 func (self *tierReserveWorld) reserveShown(device string, app *sdk.Sidecar, hour tierReserveHour) {
-	const what = "the storage reserve"
-	screens := self.closing.Screens()
-	screens.Reads(device, what, func(context.Context) (string, error) { return app.Compute().Balance() })
-	screens.Says(device, what, fmt.Sprintf(`"amount_nano_usd":%d,`, hour.amount), fmt.Sprintf(`"held_bytes":%d,`, hour.heldBytes))
+	self.closing.tierAppSays(device, "the storage reserve", app.Compute().Balance,
+		fmt.Sprintf(`"amount_nano_usd":%d,`, hour.amount), fmt.Sprintf(`"held_bytes":%d,`, hour.heldBytes))
 }
 
 // A network's devices by the names its close reports them under.
@@ -440,9 +438,13 @@ func tierReserveDevices(named map[string]*sidecar.Sidecar) map[sidecar.Id]string
 	return names
 }
 
-// One version of a file that device wrote.
-func tierReserveFile(repo *sidecar.EvsRepo, path, device string, body []byte) *caseRepoFile {
-	return &caseRepoFile{repo: repo, path: path, versions: []*caseFileWrite{{deviceName: device, byteCount: len(body)}}}
+// A file and each version of it that device wrote, by its bytes, oldest first.
+func tierReserveFile(repo *sidecar.EvsRepo, path, device string, byteCounts ...int) *caseRepoFile {
+	file := &caseRepoFile{repo: repo, path: path}
+	for _, byteCount := range byteCounts {
+		file.versions = append(file.versions, &caseFileWrite{deviceName: device, byteCount: byteCount})
+	}
+	return file
 }
 
 // Opens a stored file on a device.

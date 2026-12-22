@@ -297,10 +297,9 @@ func TestE2eUserHome6(t *testing.T) {
 		}
 		repo := phone.app.Core().EvsClient().Repo(sidecar.Id(journey.repoId.Bytes()))
 		var history *sidecar.EvsHistory
-		awaitPassiveVaultWithinT3(t, ctx, userHome5RedialLimit, "the phone to reach the store again", func(ctx context.Context) (bool, error) {
-			read, err := repo.History(ctx, &sidecar.EvsReadArgs{Path: names[len(names)-1], Fresh: true, NoWait: true})
-			history = read
-			return err == nil, nil
+		journey.awaitReached(ctx, t, "the phone to reach the store again", func(ctx context.Context) (err error) {
+			history, err = repo.History(ctx, &sidecar.EvsReadArgs{Path: names[len(names)-1], Fresh: true, NoWait: true})
+			return err
 		})
 		exported := userDecFiles(t, disk.dir)
 		requireUserHome6Whole(t, disk.dir, directory, world.NetworkId(), sidecar.Id(journey.repoId.Bytes()), history.HeadVersion, exported)
@@ -368,6 +367,7 @@ func TestE2eUserHome6(t *testing.T) {
 			journey.requireLanded(ctx, t, journey.repoId, name)
 		}
 		closing.Screens().Showed("phone", "note", fileName+"\n"+string(userFindRead(ctx, t, phone.app.GetEvs(), journey.repoId, fileName, 0).Data))
+		closing.Screens().Says("phone", "note", fileName, note)
 
 		// sealed: nothing Sam wrote, no name of his either, can be read off the disk
 		privacy.Capture.AddDirectory(sidecartest.PrivacyClassExport, disk.dir)

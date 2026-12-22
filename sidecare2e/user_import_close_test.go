@@ -8,6 +8,7 @@ package sidecare2e
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,6 +18,26 @@ import (
 
 // How many windows one of these cases may open: each read of a source and each launch opens a few.
 const userImportWindowCount = 100
+
+// Accounts, in the close of the case that is running, for how the windows of an import's reads and launches end: the
+// exits' own ends, and the world's, which may come in the minute an exit still waits for a device that ended a session.
+func (self *userPublicNet) expectImportWindows(closing *caseClose) {
+	self.t.Helper()
+	self.expectWindowEnds(closing, userImportWindowCount)
+	ids := func() []string {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		ids := []string{}
+		for _, exit := range self.exits {
+			ids = append(ids, exit.clientId.String())
+		}
+		return ids
+	}()
+	if err := closing.Surprises().Expect("the world ends while an exit waits its minute for a device that ended the session", sidecartest.CaseSurpriseError,
+		`\] \[tls\](`+strings.Join(ids, "|")+`) server c=false `+caseRedisId+` completeHandshake failed: context canceled$`, 0, userImportWindowCount*len(ids)); err != nil {
+		self.t.Fatal(err)
+	}
+}
 
 // Keeps what Dana's terminal showed as what, which must say each of parts.
 func (self *userImportDesk) shows(what string, text string, parts ...string) {
@@ -118,7 +139,13 @@ func (self *userImportRoomWorld) getWithFault(ctx context.Context, t testing.TB,
 				return false, step.Err()
 			}
 			rows := *decodeUserImport[[]*sidecar.ProgramImportProgress](t, "the page of "+name, raw, nil)
-			return len(rows) == 1 && rows[0].Phase == "ready", nil
+			if len(rows) != 1 || rows[0].Phase != "ready" {
+				return false, nil
+			}
+			// the Get's last step, after which a terminal would say ready: the room is bound to run the import's turns
+			return slices.ContainsFunc(self.everyRoom(), func(room *userImportRoom) bool {
+				return room.holds(func() bool { return room.claim.EnclaveId.String() == rows[0].Reference.Enclave && room.runtime != nil })
+			}), nil
 		})
 		if err := terminal.command.Wait(); err == nil {
 			t.Fatalf("the terminal outlived the fault:\n%s", terminal.screen())

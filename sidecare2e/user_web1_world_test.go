@@ -69,6 +69,14 @@ type userWeb1Settings struct {
 	TerminalTimeout time.Duration
 	// The certificate side.
 	Certs *dnsCertsSettings
+	// store alone: Dana never proved the address she signed up with.
+	Unverified bool
+	// The edge holds the issuer's charge keys, so a site's visitors can pay for their own data.
+	VisitorsPay bool
+	// What her phone's app runs beside evs.
+	PhoneComponents []string
+	// Dana's policy, made from the starting one. nil keeps that.
+	Policy func(policy string) string
 }
 
 func defaultUserWeb1Settings() *userWeb1Settings {
@@ -98,8 +106,14 @@ type userWeb1World struct {
 	// Where a visitor signs in, and the roots its browser trusts there.
 	issuer      *url.URL
 	issuerRoots *x509.CertPool
+	// The roots a visitor trusts at a site: the authority's, and those of a program that ends TLS itself.
+	siteRoots *x509.CertPool
+	// The issuer's charge keys, its answers and the accounts of Dana's visitors, nil where nobody pays.
+	issuing *mergeTlsWorld
 	// hosted alone: Dana's Team
 	team *WorldTeam
+	// the address of an Unverified world's account
+	unverifiedAddress string
 	// The signed-in account of each person, as ur.io holds it.
 	member, stranger string
 	visitorCount     int
@@ -110,9 +124,14 @@ type userWeb1World struct {
 // Runs journey in the world of the scheduled variant and reports the run once it ended well.
 func runUserWeb1(t *testing.T, journey func(ctx context.Context, t testing.TB, world *userWeb1World)) {
 	t.Helper()
-	run := newUserVariantRun(t, "WEB-1", userVariantHosted, userVariantStore)
+	runUserWebWorld(t, newUserVariantRun(t, "WEB-1", userVariantHosted, userVariantStore), defaultUserWeb1Settings(), journey)
+}
+
+// runUserWeb1 for a run of another WEB case and settings of its own.
+func runUserWebWorld(t *testing.T, run *userVariantRun, settings *userWeb1Settings, journey func(ctx context.Context, t testing.TB, world *userWeb1World)) {
+	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, ctx := newUserWeb1World(t, run, defaultUserWeb1Settings())
+		world, ctx := newUserWeb1World(t, run, settings)
 		journey(ctx, t, world)
 		world.privacy.Check(ctx, t)
 		run.Complete()
@@ -141,7 +160,11 @@ func newUserWeb1World(t testing.TB, run *userVariantRun, settings *userWeb1Setti
 
 	variant := DefaultUserVariantSettings(run.Variant)
 	variant.TerminalTimeout = settings.TerminalTimeout
+	variant.PhoneComponents = append(variant.PhoneComponents, settings.PhoneComponents...)
 	variant.Blocks = append(variant.Blocks, WorldBlockTlsedge)
+	if settings.VisitorsPay {
+		self.issuing = &mergeTlsWorld{mount: &mergeTlsMount{read: make(chan struct{})}, issued: &mergeTlsIssuer{}}
+	}
 	variant.Configure = append(variant.Configure, func(world *WorldSettings) {
 		hosts := *world.Hosts
 		hosts.DnsRoot = client.UserRoot + "."
@@ -150,13 +173,22 @@ func newUserWeb1World(t testing.TB, run *userVariantRun, settings *userWeb1Setti
 		world.Hosts = &hosts
 		world.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		world.TlsEdgeStream = self.edge.wrap
+		if self.issuing != nil {
+			world.TlsEdgeCharge = &worldTlsEdgeCharge{Keys: self.issuing.mount.load, ReloadInterval: mergeTlsKeysReload, Clients: self.issuing.mount.serve}
+		}
 	})
 	self.userVariantWorld = newUserVariantBase(t, variant)
 	world := self.World
 	self.stack = startDnsCertsOnWorld(t, settings.Certs, world)
+	self.siteRoots = self.stack.Pebble.Roots.Clone()
 	// api installs this at its start: without it every network counts as on probation, which has one endpoint
 	world.T3().OnClose(itBridgeInstallAbuseStanding(world.T3().Context()))
-	userVariantCleanup(t, installUserWebIdSigner(t))
+	if self.issuing != nil {
+		self.issuing.World = world
+		userVariantCleanup(t, self.issuing.installIssuer(t))
+	} else {
+		userVariantCleanup(t, installUserWebIdSigner(t))
+	}
 	rootPem, err := os.ReadFile(self.Ingress.RootPath)
 	self.issuerRoots = x509.NewCertPool()
 	if err != nil || !self.issuerRoots.AppendCertsFromPEM(rootPem) {
@@ -171,6 +203,9 @@ func newUserWeb1World(t testing.TB, run *userVariantRun, settings *userWeb1Setti
 	self.OpenPhone(ctx, t)
 	self.openVault(ctx, t)
 	policy := userVariantCommunityPolicy(t, string(sidecar.AclImplicitPolicySource()))
+	if settings.Policy != nil {
+		policy = settings.Policy(policy)
+	}
 	version := self.savePolicy(ctx, t, []byte(policy))
 	if _, err := self.Phone.app.Core().ConfigFollower().Client().WaitFor(ctx, version); err != nil {
 		t.Fatalf("the phone follows Dana's policy: %v", err)
@@ -203,6 +238,9 @@ func (self *userWeb1World) openNetwork(ctx context.Context, t testing.TB) {
 	self.stranger = userWebAccountSession(ctx, t, sam.UserId, sam.PersonalNetworkId)
 	if self.run.Variant != userVariantHosted {
 		self.SignUp(ctx, t)
+		if self.settings.Unverified {
+			self.unverifiedAddress = unverifyUserTierPlanAccount(ctx, t, &WorldNetwork{T3Network: self.Network})
+		}
 		self.age(ctx, t)
 		self.OpenNas(ctx, t)
 		self.member = self.Credential
@@ -287,8 +325,9 @@ func (self *userWeb1World) openVault(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := record.PrepareDirectWrites(ctx); err != nil {
-		t.Fatal(err)
+	// her Team's other logs reach the phone with their keys, one after the other
+	if err := s5Wait(ctx, func() error { return record.PrepareDirectWrites(ctx) }); err != nil {
+		t.Fatalf("prepare the phone's record: %v", err)
 	}
 	self.Laptop.AwaitConfig(ctx, t, core.ConfigFollower().Client().Pin().GetVersion())
 }
@@ -318,7 +357,6 @@ var (
 	userWeb1UrlLine         = regexp.MustCompile(`published  (\S+)`)
 	userWeb1GuestLinkLine   = regexp.MustCompile(`guest link  (\S+)`)
 	userWeb1CertificateLine = regexp.MustCompile(`client certificate and key  (\S+)`)
-	userWeb1ExpiresLine     = regexp.MustCompile(`expires    (\S+)`)
 )
 
 // The audience as Dana's phone shows it on the publish's card.
@@ -369,7 +407,9 @@ func (self *userWeb1World) publish(ctx context.Context, t testing.TB, native *us
 		}
 	}
 	self.approves(ctx, t, host, audience)
-	self.awaitCertificate(ctx, t, native, terminal)
+	self.awaitCertificate(ctx, t, native.Name, native.Binding.SidecarId, terminal.done, func() string {
+		return terminal.screen() + "\n" + native.recentLogs()
+	})
 	site := &userWeb1Site{native: native, host: host, port: port, words: terminal.Finish()}
 	named := userWeb1UrlLine.FindStringSubmatch(site.words)
 	if named == nil || !strings.Contains(site.words, "audience   "+audience) || !strings.Contains(site.words, sidecar.TlsPublishPassthrough) {
@@ -397,17 +437,18 @@ func (self *userWeb1World) publish(ctx context.Context, t testing.TB, native *us
 	return site
 }
 
-// Moves the certs worker to the device's order once it is there, until the certificate is issued or the command ended.
-func (self *userWeb1World) awaitCertificate(ctx context.Context, t testing.TB, native *userVariantNative, terminal *userVariantTerminal) {
+// Moves the certs worker to the device's order once it is there, until the certificate is issued or what asked for it
+// has ended. evidence is what to read once neither comes.
+func (self *userWeb1World) awaitCertificate(ctx context.Context, t testing.TB, name string, sidecarId sidecar.Id, ended <-chan struct{}, evidence func() string) {
 	t.Helper()
 	kicked := false
 	if err := s5Wait(ctx, func() error {
 		select {
-		case <-terminal.done:
+		case <-ended:
 			return nil
 		default:
 		}
-		row, err := self.certificate(ctx, native)
+		row, err := self.certificate(ctx, name, sidecarId)
 		switch {
 		case err != nil:
 			return err
@@ -420,24 +461,24 @@ func (self *userWeb1World) awaitCertificate(ctx context.Context, t testing.TB, n
 				return err
 			}
 		}
-		return fmt.Errorf("the %s's certificate is %s", native.Name, row.State)
+		return fmt.Errorf("the %s's certificate is %s", name, row.State)
 	}); err != nil {
-		t.Fatalf("%v\n%s\n%s\n%s", err, terminal.screen(), self.stack.DescribeCerts(), native.recentLogs())
+		t.Fatalf("%v\n%s\n%s", err, self.stack.DescribeCerts(), evidence())
 	}
 }
 
 // The device's newest certificate at the certificate service, an error for none.
-func (self *userWeb1World) certificate(ctx context.Context, native *userVariantNative) (*sidecar.TlsCertRecord, error) {
-	rows, err := model.NewCertsStore(nil).ListNetworkCerts(ctx, native.Binding.NetworkId)
+func (self *userWeb1World) certificate(ctx context.Context, name string, sidecarId sidecar.Id) (*sidecar.TlsCertRecord, error) {
+	rows, err := model.NewCertsStore(nil).ListNetworkCerts(ctx, self.NetworkId())
 	if err != nil {
 		return nil, err
 	}
 	for _, row := range rows {
-		if row.SidecarId == native.Binding.SidecarId && row.ClientId == native.Binding.ClientId && row.SuccessorCertId == (sidecar.Id{}) {
+		if row.SidecarId == sidecarId && row.SuccessorCertId == (sidecar.Id{}) {
 			return row, nil
 		}
 	}
-	return nil, fmt.Errorf("the %s has sent no certificate order", native.Name)
+	return nil, fmt.Errorf("the %s has sent no certificate order", name)
 }
 
 // The devices that listen at tls/<port>/<host> now.
@@ -547,6 +588,13 @@ func (self *userWeb1EdgeTap) find(up []byte) *userWeb1Wire {
 	return nil
 }
 
+// Every stream the edge opened so far.
+func (self *userWeb1EdgeTap) all() []*userWeb1Wire {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.wires)
+}
+
 // A visitor's side of a connection.
 type userWeb1Conn struct {
 	net.Conn
@@ -625,7 +673,7 @@ func (self *userWeb1Browser) handshake(ctx context.Context, serverName string, p
 		return nil, nil, err
 	}
 	config = config.Clone()
-	config.ServerName, config.RootCAs, config.MinVersion = serverName, self.world.stack.Pebble.Roots, tls.VersionTLS12
+	config.ServerName, config.RootCAs, config.MinVersion = serverName, self.world.siteRoots, tls.VersionTLS12
 	visitor := tls.Client(conn, config)
 	if err := visitor.HandshakeContext(ctx); err != nil {
 		conn.Close()

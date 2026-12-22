@@ -162,16 +162,20 @@ func userTool4Refreshes(issuer *computetest.FakeOauthIssuer) []*computetest.Fake
 }
 
 func runUserTool4(t *testing.T, qualification *userToolQualification) {
-	runUserToolWorld(t, userTool4Settings("dana-services"), func(ctx context.Context, t testing.TB, world *userToolWorld) {
+	settings := userTool4Settings("dana-services")
+	settings.Close = "TOOL-4"
+	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		services := openUserTool4(ctx, t, world)
 		if err := services.google.AddUser(&computetest.FakeOauthUserArgs{Name: "dana-studio"}); err != nil {
 			t.Fatal(err)
 		}
 		desk, app := world.desk, world.phone.app
 		phone := openUserToolHandheld(t, app)
-		tablet := openUserSdkPhone(ctx, t, world.space, world.network.NetworkId, world.network.OwnerUserId, sdk.SidecarComponentEvs)
+		tablet := openUserToolTablet(ctx, t, world)
 		defer tablet.close(t)
 		userFindAdmitPhone(ctx, t, desk.device, tablet.app)
+		closing := world.closing
+		closing.admitted(tablet.app.Core(), "tablet")
 		services.install(ctx, tablet.app.Core())
 		slate := openUserToolHandheld(t, tablet.app)
 
@@ -255,8 +259,47 @@ func runUserTool4(t *testing.T, qualification *userToolQualification) {
 		world.requirePrivate(t, private)
 		phone.model.check(t)
 		slate.model.check(t)
+
+		closing.plant(map[string]string{
+			"a note's title": userTool4NoteTitle, "a note's text": userTool4NoteText, "her account": "dana@oauth.example",
+			"a service's note": "Seating, music, rain.", "a connection's name": "google-studio",
+		})
+		closing.registered(userToolPhone)
+		closing.sealed(userToolPhone, userToolPhone, userToolLaptop, userToolLaptop, userToolLaptop)
+		closing.registered(userToolLaptop, "tablet")
+		closing.signed("sidecar_revoke by "+userToolPhone, "repo_delete by "+userToolLaptop, "repo_delete by "+userToolPhone, "repo_delete by "+userToolLaptop)
+		closing.connections(phone.app, "google-studio", "microsoft")
+		for _, label := range []string{"google", "outlook", userTool4Studio} {
+			closing.disconnected(label)
+		}
+		closing.once("note written", func() []string { return userTool4Written(services.employerNotes) }, "/v1/notes 1", "/v1/notes 2")
+		closing.shows(userToolPhone, "the phone's own agent", phone.events.shown(), "You noted green.")
+		closing.shows("tablet", "the tablet's own agent", slate.events.shown(), "Read on the tablet.")
+		closing.costsNothing(0, sidecar.ServiceToolCall)
+		closing.terminalSays("label       google\n", "account     dana@oauth.example\n")
+		closing.asksThePerson(t)
 		qualification.hold()
 	})
+}
+
+// Each write a service's API took, by its path and which one it was.
+func userTool4Written(notes *userToolServiceApi) []string {
+	written, counts := []string{}, map[string]int{}
+	for _, call := range notes.takenBy(http.MethodPost) {
+		counts[call.Path] += 1
+		written = append(written, fmt.Sprintf("%s %d", call.Path, counts[call.Path]))
+	}
+	return written
+}
+
+// Dana's tablet: an install of its own beside her phone, so its space and API
+// are its own too. On the phone's space, the token the phone's device refreshes
+// while the tablet starts would refuse the tablet's start.
+func openUserToolTablet(ctx context.Context, t testing.TB, world *userToolWorld) *userSdkPhone {
+	t.Helper()
+	space := newUserStart5EntryPhoneSpace(t, world.World)
+	t.Cleanup(space.Close)
+	return openUserSdkPhone(ctx, t, space, world.network.NetworkId, world.network.OwnerUserId, sdk.SidecarComponentEvs)
 }
 
 // The agent's request on the phone, answered by a sign-in there. A first
@@ -445,7 +488,7 @@ func rotateUserTool4OnTwo(ctx context.Context, t testing.TB, world *userToolWorl
 	if early := lapsed(); early != 0 {
 		t.Fatalf("%d calls carried a lapsed token before any lapsed", early)
 	}
-	services.clock.Advance(2 * time.Hour)
+	services.employerClock.Advance(2 * time.Hour)
 	stop := employer.StopAfterApplying(&computetest.FakeOauthStopMatch{GrantType: "refresh_token"})
 	desk.script(
 		userTool4Call(t, &computetest.ScriptedMatch{UserText: both}, "desk-again", userTool4Studio, http.MethodGet, "/v1/notes/note-1", nil),
@@ -566,6 +609,7 @@ func replaceUserTool4Lost(ctx context.Context, t testing.TB, world *userToolWorl
 		for _, offer := range offers {
 			left = append(left, offer.Label)
 		}
+		slices.Sort(left)
 		return slices.Equal(left, []string{"google-studio", "outlook", userTool4Studio}), nil
 	})
 }

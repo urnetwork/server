@@ -551,7 +551,8 @@ func TestE2eUserNotice12(t *testing.T) {
 		outbox.checkRow(t, "with a draft", 1, notice12Draft)
 		screens.Says("phone", "outbox", notice12StageWords[notice12Draft], notice12MemoryOnly)
 		dana.checkSends(ctx, t, "with a draft")
-		plans.From = "nobody@" + address[strings.LastIndex(address, "@")+1:]
+		// a domain of hers that nobody has verified
+		plans.From = "dana@books-by-dana.example"
 		outbox.press(plans, true)
 		if answer := outbox.awaitAnswer(ctx, t, plans); answer.Ok || plans.stage != notice12NotSent || answer.Code == "" {
 			t.Fatalf("a send from an address that is not hers answered %+v", answer)
@@ -679,7 +680,7 @@ func TestE2eUserNotice12(t *testing.T) {
 
 		// She changes the sender, the recipient or the words of a message that waits. The yes to what stood there
 		// before, given late, sends neither.
-		oldRequests := []string{}
+		oldRequests, changedLetters := []string{}, []*notice12Letter{}
 		for _, changed := range []struct {
 			what   string
 			change func(*notice12Letter)
@@ -706,8 +707,12 @@ func TestE2eUserNotice12(t *testing.T) {
 			dana.checkSends(ctx, t, "after a yes to the "+changed.what+" before the change")
 			dana.checkWaits(t, "after a yes to the "+changed.what+" before the change", letter)
 			dana.dana.decline(ctx, t, "tablet", tablet.app, dana.card(letter, notice12Consequence))
+			changedLetters = append(changedLetters, letter)
+		}
+		// by the time the phone has acted on the no to each, it has seen the late yes to what stood there before
+		for _, letter := range changedLetters {
 			if answer := outbox.awaitAnswer(ctx, t, letter); answer.Ok {
-				t.Fatalf("the declined message with another %s went: %+v", changed.what, answer)
+				t.Fatalf("the declined message %q went: %+v", letter.Subject, answer)
 			}
 			outbox.discard(letter)
 		}
@@ -719,6 +724,9 @@ func TestE2eUserNotice12(t *testing.T) {
 		})
 		outbox.press(unsent, true)
 		outbox.awaitRequest(ctx, t, unsent)
+		if _, err := dana.dana.awaitCard(ctx, tablet.app, dana.card(unsent, notice12Consequence)); err != nil {
+			t.Fatalf("the tablet's card of the message that waits: %v", err)
+		}
 		oldRequests = append(oldRequests, unsent.approvalId)
 		for _, request := range append([]string{firstRequest}, oldRequests...) {
 			if count := outbox.eventCount(func(event *notice12Event) bool { return event.approvalId == request && event.sendId != "" }); count != 0 {
@@ -817,13 +825,15 @@ func TestE2eUserNotice12(t *testing.T) {
 		closing.Plant(capture, "subject", programme.Subject)
 		closing.Plant(capture, "changed message", "The keys are with the neighbor.")
 		closing.Plant(capture, "unsent message", unsent.Body)
+		// each message goes out once and leaves its copy in Sent
+		sentByteCount := int64(len(plans.Body) + len(invite.Body) + len(programme.Body))
 		closing.expect(&caseNetwork{
 			network: home.team.T3Network, client: home.laptop.Follower().Client(),
 			deviceNames: map[sidecar.Id]string{laptopId: "laptop", phoneId: "phone", tabletId: "tablet"},
-			draws:       map[string]int64{sidecar.QuotaMeterSmtp: int64(len(plans.Body) + len(invite.Body) + len(programme.Body))},
+			draws:       map[string]int64{sidecar.QuotaMeterSmtp: sentByteCount, sidecar.QuotaMeterEvs: sentByteCount},
 			statements: []string{
-				"repo_create(directory) by laptop", "repo_create(mailcfg) by laptop", "repo_create(vault) by laptop",
-				"repo_create(mailbox) by laptop", "sidecar_admit by laptop", "sidecar_admit by laptop",
+				"repo_create(directory) by laptop", "repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop",
+				"sidecar_admit by laptop", "sidecar_admit by laptop", "repo_create(vault) by phone",
 			},
 		})
 		closing.finish(ctx, t)
