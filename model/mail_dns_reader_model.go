@@ -546,13 +546,17 @@ func (self *mailDnsReader) ReadMailRecord(ctx context.Context, q MailDnsQuestion
 			if q.Kind == "custom" && q.Type == "CNAME" && strings.HasPrefix(q.Want, "_mta-sts.") {
 				alias = dns.CanonicalName(strings.TrimPrefix(q.Want, "_"))
 			}
-			reason = self.sender(alias).policy(ctx, q.Domain, q.MxHosts, self.policyAge(q.Kind))
+			reason = self.sender(alias).mtaSts(ctx, q.Domain, q.MxHosts, self.policyAge(q.Kind))
 		}
-		if reason != "" {
+		switch reason {
+		case "":
+		case mailDnsNoReceiver:
+			// The record itself is right. Judge the other sources first.
+			evidence.Authorities[0].Reason = reason
+		case "mx_unreachable":
+			evidence.Authorities[0].State, evidence.Authorities[0].Reason = "unreachable", reason
+		default:
 			evidence.Authorities[0].State, evidence.Authorities[0].Reason = "wrong", reason
-			if reason == "mx_unreachable" {
-				evidence.Authorities[0].State = "unreachable"
-			}
 		}
 	}
 	return evidence

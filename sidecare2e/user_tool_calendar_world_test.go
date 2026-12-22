@@ -112,12 +112,21 @@ type userTool3 struct {
 // the crew's, which only the studio writes.
 func openUserTool3(ctx context.Context, t testing.TB, world *userToolWorld) *userTool3 {
 	t.Helper()
+	services := startUserToolServices(t, world.public)
+	for _, core := range []*sidecar.Sidecar{world.desk.core, world.phone.app.Core()} {
+		services.install(ctx, core)
+	}
+	return keepUserTool3(ctx, t, world, services)
+}
+
+// As openUserTool3 over services that stand, leaving each device the policy it has.
+func keepUserTool3(ctx context.Context, t testing.TB, world *userToolWorld, services *userToolServices) *userTool3 {
+	t.Helper()
 	self := &userTool3{
-		t: t, world: world, services: startUserToolServices(t, world.public), days: newUserTool3Days(t),
+		t: t, world: world, services: services, days: newUserTool3Days(t),
 		kept: map[string]string{"the app password": userCalendarPassword, "the calendar's address": userTool3Path},
 	}
 	for _, core := range []*sidecar.Sidecar{world.desk.core, world.phone.app.Core()} {
-		self.services.install(ctx, core)
 		// a calendar link is a versionless record, which both devices must read
 		awaitPassiveVaultT3(t, ctx, "a device's format-2 admission", func(context.Context) (bool, error) {
 			return core.EvsClient().Format2Admitted(), nil

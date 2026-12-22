@@ -159,16 +159,18 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 			Status  string `json:"status"`
 			Version int64  `json:"version"`
 		}
+		// a path's first version is its push's base and one (§11.7), and the repo's head holds the saved note at 1
+		const firstVersion = 2
 		if refusal, err := callUserStart2Mcp(ctx, logins, laptop, "evs_write", map[string]any{
 			"repo": repoId.String(), "path": userStart2NewPath, "content": note, "base_version": 0,
-		}, &wrote); err != nil || refusal != nil || wrote.Status != "written" || wrote.Version != 1 {
+		}, &wrote); err != nil || refusal != nil || wrote.Status != "written" || wrote.Version != firstVersion {
 			t.Fatalf("write the laptop's note: %v %+v %+v", err, refusal, wrote)
 		}
 		if run.Chaos {
 			run.AddFaults(loseUserStart2Store(ctx, t, world, repoId))
 		}
 		file := userFindRead(ctx, t, phone.app.GetEvs(), repoId, userStart2NewPath, 0)
-		if string(file.Data) != note || file.Version != 1 || file.SignerSidecarId == nil || file.SignerSidecarId.String() != laptop.Binding.SidecarId.String() {
+		if string(file.Data) != note || file.Version != firstVersion || file.SignerSidecarId == nil || file.SignerSidecarId.String() != laptop.Binding.SidecarId.String() {
 			t.Fatal("the phone does not read the note the laptop signed")
 		}
 

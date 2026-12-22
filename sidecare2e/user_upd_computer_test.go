@@ -255,6 +255,46 @@ func updAwaitRestart(ctx context.Context, t testing.TB, on *userOffComputer, per
 	}
 }
 
+// Lets time pass until a person's daemon has restarted by itself, and holds that it did so for the new release and not
+// before its idle minute, counted from quiet, just before its last session ended. A stretch passes at once, and then the
+// daemon has the time to act on it, so one that restarts too early is caught.
+func updIdleRestart(ctx context.Context, t testing.TB, on *userOffComputer, person string, before string, quiet time.Time) {
+	t.Helper()
+	const (
+		stretch = 45 * time.Second
+		look    = 20 * time.Second
+		// the idle minute, the minute between two looks of the daemon's, and a stretch that passed them at once
+		most = 3 * time.Minute
+	)
+	restarted := func() bool {
+		now := updService(on, person, "pid")
+		return now != "" && now != before
+	}
+	for !restarted() {
+		if most < on.Now().Sub(quiet) {
+			t.Fatalf("the daemon of %q has not restarted %s after its last session", person, on.Now().Sub(quiet))
+		}
+		if err := on.Elapse(stretch); err != nil {
+			t.Fatal(err)
+		}
+		until := time.Now().Add(look)
+		if err := s5Wait(ctx, func() error {
+			if restarted() || until.Before(time.Now()) {
+				return nil
+			}
+			return errors.Join(errors.New("the daemon has not restarted"), on.Elapse(0))
+		}); err != nil {
+			t.Fatalf("the daemon of %q: %v", person, err)
+		}
+	}
+	if idle := on.Now().Sub(quiet); idle < time.Minute {
+		t.Errorf("the daemon of %q restarted %s after its last session, before its idle minute was over", person, idle)
+	}
+	if reason := "restarting through the unit: another release of ur is at " + updLink + ", and this daemon had its idle minute"; !strings.Contains(updService(on, person, "log"), reason) {
+		t.Errorf("the daemon of %q gives another reason for its restart", person)
+	}
+}
+
 // Restarts Dana's daemon through its unit.
 func updRestart(ctx context.Context, t testing.TB, on *userOffComputer) {
 	t.Helper()

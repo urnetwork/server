@@ -60,12 +60,56 @@ type userPlanExit struct {
 	stateLock sync.Mutex
 	away      bool
 	conns     map[*userPlanExitConn]bool
+	// Whether the exit keeps what passes through it, and what it kept (keepCarried).
+	keeps   bool
+	carried []*userPlanCarried
+}
+
+// One connection an exit carried, with the bytes that passed: all that a relay whose exit it is could see of a call.
+type userPlanCarried struct {
+	host  string
+	local netip.AddrPort
+
+	stateLock sync.Mutex
+	sent      []byte
+	received  []byte
+}
+
+// What passed so far, each way.
+func (self *userPlanCarried) bytes() (sent, received []byte) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return bytes.Clone(self.sent), bytes.Clone(self.received)
 }
 
 // A connection an exit carries, ended with it.
 type userPlanExitConn struct {
 	net.Conn
 	exit *userPlanExit
+	// nil where the exit keeps nothing
+	carried *userPlanCarried
+}
+
+// See net.Conn.
+func (self *userPlanExitConn) Read(buffer []byte) (int, error) {
+	n, err := self.Conn.Read(buffer)
+	if carried := self.carried; carried != nil {
+		carried.stateLock.Lock()
+		carried.received = append(carried.received, buffer[:n]...)
+		carried.stateLock.Unlock()
+	}
+	return n, err
+}
+
+// See net.Conn.
+func (self *userPlanExitConn) Write(data []byte) (int, error) {
+	n, err := self.Conn.Write(data)
+	if carried := self.carried; carried != nil {
+		carried.stateLock.Lock()
+		carried.sent = append(carried.sent, data[:n]...)
+		carried.stateLock.Unlock()
+	}
+	return n, err
 }
 
 // See net.Conn.
@@ -102,8 +146,22 @@ func (self *userPlanExit) isAway() bool {
 	return self.away
 }
 
-// A connection to target from the exit's own address.
-func (self *userPlanExit) dial(ctx context.Context, target netip.AddrPort) (net.Conn, error) {
+// Keeps every byte of each connection the exit carries from now on.
+func (self *userPlanExit) keepCarried() {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.keeps = true
+}
+
+// The connections the exit kept, oldest first.
+func (self *userPlanExit) kept() []*userPlanCarried {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.carried)
+}
+
+// A connection to host, which listens at target, from the exit's own address.
+func (self *userPlanExit) dial(ctx context.Context, host string, target netip.AddrPort) (net.Conn, error) {
 	if self.isAway() {
 		return nil, sidecar.ErrServiceEgressUnavailable
 	}
@@ -118,6 +176,11 @@ func (self *userPlanExit) dial(ctx context.Context, target netip.AddrPort) (net.
 		defer self.stateLock.Unlock()
 		if !self.away {
 			self.conns[conn] = true
+			if self.keeps {
+				local, _ := netip.ParseAddrPort(raw.LocalAddr().String())
+				conn.carried = &userPlanCarried{host: host, local: local}
+				self.carried = append(self.carried, conn.carried)
+			}
 		}
 		return !self.away
 	}() {
@@ -137,6 +200,22 @@ type userPlanLeaf struct {
 
 	stateLock sync.Mutex
 	turn      int
+	// What the device's own traffic leaves by while its VPN is on, else nil.
+	vpn *userPlanExit
+}
+
+// Turns the device's VPN on, leaving by exit, or off with nil. Its next connections take the new route, as on a device.
+func (self *userPlanLeaf) setVpn(exit *userPlanExit) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.vpn = exit
+}
+
+// What the device's own traffic leaves by now.
+func (self *userPlanLeaf) direct() *userPlanExit {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return cmp.Or(self.vpn, self.device)
 }
 
 // See sidecar.ServiceEgressDialer.
@@ -144,7 +223,7 @@ func (self *userPlanLeaf) Session(_ context.Context, args *sidecar.ServiceEgress
 	var exit *userPlanExit
 	switch args.Egress {
 	case sidecar.AclComputeEgressDirect:
-		exit = self.device
+		exit = self.direct()
 	case sidecar.AclComputeEgressExits:
 		exit = func() *userPlanExit {
 			self.stateLock.Lock()
@@ -206,7 +285,7 @@ func (self *userPlanWindow) DialPinned(ctx context.Context, host string, port ui
 	if err != nil || port != userPlanHttpsPort || !slices.Equal(addrs, want) {
 		return nil, sidecar.ErrServiceEgressUnavailable
 	}
-	return self.exit.dial(ctx, self.leaf.hosts[host])
+	return self.exit.dial(ctx, host, self.leaf.hosts[host])
 }
 
 // See sidecar.ServiceEgressDialSession.
@@ -572,23 +651,31 @@ func (self *userPlanDevice) app(t testing.TB, ctx context.Context) *sdk.Sidecar 
 		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.HarnessDaemonMethods(hosted)))
 }
 
-// Signs a changed policy and has every device verify it, as a publish does.
+// Signs a policy whose plans change made different and has every device verify it, as a publish does.
 func (self *userPlanWorld) publishPlans(t testing.TB, ctx context.Context, change func(line map[string]any)) {
+	t.Helper()
+	self.publishPolicy(t, ctx, func(policy *sidecar.ComputePolicy) {
+		lines := []map[string]any{}
+		if err := json.Unmarshal(policy.Plans, &lines); err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range lines {
+			change(line)
+		}
+		raw, err := json.Marshal(lines)
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy.Plans = raw
+	})
+}
+
+// Signs the next version of the policy, as change leaves it, and has every device verify it.
+func (self *userPlanWorld) publishPolicy(t testing.TB, ctx context.Context, change func(policy *sidecar.ComputePolicy)) {
 	t.Helper()
 	policy := *self.policy.Policy
 	policy.Version++
-	lines := []map[string]any{}
-	if err := json.Unmarshal(policy.Plans, &lines); err != nil {
-		t.Fatal(err)
-	}
-	for _, line := range lines {
-		change(line)
-	}
-	raw, err := json.Marshal(lines)
-	if err != nil {
-		t.Fatal(err)
-	}
-	policy.Plans = raw
+	change(&policy)
 	signed, err := self.fakePolicy.Sign(&policy, computetest.FakePolicySignerPolicy)
 	if err != nil {
 		t.Fatal(err)

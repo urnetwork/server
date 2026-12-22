@@ -134,11 +134,17 @@ func awaitUserModel9Listed(t testing.TB, ctx context.Context, devices ...*userPl
 // Dana reads what the paid provider receives and accepts it at her terminal.
 func acknowledgeUserModel9(t testing.TB, ctx context.Context, terminal *userGatewayCli) {
 	t.Helper()
+	acknowledgeUserPlanDisclosure(t, ctx, terminal, directFixtureDisclosure)
+}
+
+// The person reads one disclosure at their terminal and accepts it, for all their devices.
+func acknowledgeUserPlanDisclosure(t testing.TB, ctx context.Context, terminal *userGatewayCli, disclosureId string) {
+	t.Helper()
 	transcript, err := terminal.planConverse(t, ctx, []userPlanStep{{
 		prompt: fmt.Sprintf("type %q to acknowledge it", sidecar.HarnessDisclosureAcknowledgment), answer: sidecar.HarnessDisclosureAcknowledgment,
-	}}, "disclosures", "ack", directFixtureDisclosure)
+	}}, "disclosures", "ack", disclosureId)
 	if err != nil {
-		t.Fatalf("ur disclosures ack: %v\n%s", err, transcript)
+		t.Fatalf("ur disclosures ack %s: %v\n%s", disclosureId, err, transcript)
 	}
 }
 

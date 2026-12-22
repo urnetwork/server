@@ -16,6 +16,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 )
 
+// What ur update answers the ones who may not run it.
 const (
 	upd10Harness    = "ur update installs only at the person's own act, never under a harness process (an agent's shell); ur update --check and --dry-run change nothing and run anywhere"
 	upd10Root       = "Run ur update as yourself. It asks sudo for the steps that need root."
@@ -71,7 +72,7 @@ func TestE2eUserUpd10(t *testing.T) {
 		for _, test := range []struct {
 			name string
 			sudo computer.SudoPolicy
-		}{{"debian", computer.SudoPassword}, {"debian without a password", computer.SudoFree}} {
+		}{{name: "debian", sudo: computer.SudoPassword}, {name: "debian without a password", sudo: computer.SudoFree}} {
 			asks := test.sudo == computer.SudoPassword
 			world.release = kit.promote(t, old)
 			on := updSetUp(ctx, tb, world, test.name, &computer.Args{Sudo: test.sudo, Password: updPassword}, "claude")
@@ -131,7 +132,7 @@ func TestE2eUserUpd10(t *testing.T) {
 			answers := []userOffAnswer{}
 			if asks {
 				on.Do(ctx, tb, 0, "sudo", "-k")
-				answers = append(answers, userOffAnswer{updPasswordPrompt, updPassword})
+				answers = append(answers, userOffAnswer{Asked: updPasswordPrompt, Typed: updPassword})
 			}
 			asked = len(kit.Site.Requests())
 			updSays(tb, "sudo ur update", on.At(ctx, tb, 1, []string{"sudo", "ur", "update"}, answers...), upd10Root)
@@ -163,7 +164,7 @@ func TestE2eUserUpd10(t *testing.T) {
 			if asks {
 				updSays(tb, "cron's ur update --yes", upd10Cron(ctx, tb, on, 1, updLink+" update --yes"), upd10Password)
 				unchanged("cron's ur update --yes")
-				screen = on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{updQuestion(updRelease2, updRelease3), "y"}, answers[0])
+				screen = on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "y"}, answers[0])
 			} else {
 				screen = upd10Cron(ctx, tb, on, 0, updLink+" update --yes")
 				// whether sudo needs a password
