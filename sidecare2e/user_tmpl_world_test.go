@@ -323,6 +323,14 @@ func (self *tmplWorld) version(ctx context.Context, t testing.TB, program sideca
 	return version
 }
 
+// Waits out the laptop's push of what was just saved: a program's readers see a version once its stream is pushed.
+func (self *tmplWorld) pushed(ctx context.Context, t testing.TB) {
+	t.Helper()
+	if err := self.writer.Flush(ctx); err != nil {
+		t.Fatalf("push what the laptop saved: %v", err)
+	}
+}
+
 // The page the app shows of a program.
 func (self *tmplWorld) page(t testing.TB, program sidecar.Id) *sidecar.ProgramPage {
 	t.Helper()
