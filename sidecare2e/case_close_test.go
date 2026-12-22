@@ -433,7 +433,8 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 	// traffic, its answer and then the exchange that spends it, and in no other server's; and a service token is in
 	// the answer that mints it and then a bearer
 	expected := [][2]string{{"a bearer sent to ", "api "}, {"service_token", "api response body"}}
-	for _, name := range WorldBlockNames() {
+	// the broker checks its callers' bearers as every block of the world's does
+	for _, name := range append(WorldBlockNames(), worldBlockComputeLedger) {
 		expected = append(expected, [2]string{"a bearer sent to ", name + " request head"}, [2]string{"service_token", name + " request head"})
 	}
 	for _, key := range world.T3().Api().Settings().SecretAnswerKeys {
