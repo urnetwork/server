@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net/http"
@@ -117,6 +118,18 @@ func runUserSafe3Community(t *testing.T, run *safeQualification) {
 			work(forger.name + " tried every act")
 		}
 		run.passThrough(t, 1, outage)
+
+		// nothing of hers speaks to a service without the new key exchange, and what her keys sealed for her tablet stays shut
+		// to one half of its reader key; an island seals for nobody else
+		if served, err := reachSafeService(ctx, t, tls.X25519, tls.CurveP256); served != 0 || !errors.Is(err, sidecar.ErrServiceTlsUnavailable) {
+			t.Fatalf("a service with the older groups alone served %d requests: %v", served, err)
+		}
+		if served, err := reachSafeService(ctx, t, tls.X25519MLKEM768); served != 1 || err != nil {
+			t.Fatalf("a service with the new group served %d requests: %v", served, err)
+		}
+		if onStore {
+			forgers.openOldKeys(ctx, t, repoId, phone, tablet)
+		}
 
 		// a relay with every ClientKey stands in for the tablet, to the phone and to the device that holds the store
 		peers := []*safeForgerPeer{{name: "Dana's phone", clientId: phone.Identity().ClientId}}
