@@ -174,6 +174,12 @@ func (self *userTierStorageWorld) tierSuspendedHour(ctx context.Context, network
 	self.t.Helper()
 	self.clock.AdvanceTo(self.clock.Now().Truncate(time.Hour).Add(time.Hour))
 	jobs.run(ctx)
+	if self.storageDeletedAt(ctx, networkId) != nil {
+		// the hour that deleted the store has nothing left to charge for
+		runPay3NativeWalletJob(ctx, self.t, work.ComputeJobStorage)
+		self.book(ctx, sidecar.Id(networkId), 0)
+		return
+	}
 	self.bookHour(ctx, networkId)
 	runPay3NativeWalletJob(ctx, self.t, work.ComputeJobSuspend)
 }
