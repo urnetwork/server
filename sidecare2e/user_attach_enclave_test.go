@@ -76,6 +76,7 @@ func TestE2eUserAttach6Enclave(t *testing.T) {
 
 		room := world.launchAgents(ctx, t, userAttach6Room)
 		guest := room.room.guest.Sidecar()
+		holdAttachPolicy(ctx, t, world, guest)
 		if _, err := room.exec(ctx, nil, "ur", "install", userFlClaude, "--gateway"); err != nil {
 			t.Fatalf("install Claude Code in %s: %v", userAttach6Room, err)
 		}
@@ -185,6 +186,24 @@ func TestE2eUserAttach6Enclave(t *testing.T) {
 		world.requirePrivate(t, map[string]string{"ATTACH-6 denied task": "Sorrel canary", "ATTACH-6 approved task": "Tansy canary"})
 		qualification.hold()
 	})
+}
+
+// Gives the enclave's daemon the signed policy, as a released one fetches it: what it lists of the desk's sessions names
+// the disclosures that the policy publishes.
+func holdAttachPolicy(ctx context.Context, t testing.TB, world *userImportRoomWorld, guest *sidecar.Sidecar) {
+	t.Helper()
+	policy, err := world.compute.fakePolicy.NewDevice(&computetest.FakePolicyDeviceArgs{
+		Release: world.compute.policy, Sources: []sidecar.ComputePolicySource{world.compute.tickets},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.Fetcher.Fetch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := sidecar.InstallComputePolicyForTest(guest, policy.Store, policy.Gate); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Calls a tool as the model of a harness in the container, and answers its raw result and refusal.
