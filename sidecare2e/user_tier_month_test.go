@@ -721,6 +721,13 @@ func TestE2eUserTier10(t *testing.T) {
 			t.Fatalf("another pass moved the month from %s to %+v", renewed.ReserveId, again)
 		}
 
+		// evs rereads the networks it takes no new data from every five
+		// seconds (§20.6), and hers was one while nothing was left to pay with.
+		// A new evs block reads that list now, after the top-up.
+		if err := world.Restart(WorldBlockEvs); err != nil {
+			t.Fatal(err)
+		}
+
 		// An agents' enclave started for a task reserves nothing until the
 		// person who started it says so.
 		on := true

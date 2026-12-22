@@ -376,9 +376,7 @@ func TestE2eUserSafe1(t *testing.T) {
 		if refused := desk.outside.refusedDials(); len(refused) != 0 {
 			t.Errorf("the desk dialed %q", refused)
 		}
-		if pending := desk.pending(ctx, t); len(pending) != 0 {
-			t.Errorf("%d approvals are left waiting", len(pending))
-		}
+		desk.checkNothingWaits(ctx, t)
 	})
 }
 
@@ -410,6 +408,25 @@ func (self *safeDesk) pending(ctx context.Context, t testing.TB) []*sidecar.Reco
 		t.Fatal(err)
 	}
 	return pending
+}
+
+// Holds that nothing waits for Dana on her phone any more.
+func (self *safeDesk) checkNothingWaits(ctx context.Context, t testing.TB) {
+	t.Helper()
+	pending := self.pending(ctx, t)
+	if len(pending) == 0 {
+		return
+	}
+	ledger := self.ledger(ctx, t)
+	for _, waiting := range pending {
+		if waiting.Request == nil {
+			t.Errorf("Dana's phone lists a request it will not show: %v", waiting.Refused)
+			continue
+		}
+		approvalId := waiting.Request.ApprovalId()
+		t.Errorf("approval %s is left waiting on Dana's phone, decided at her spare computer %t, with %d decisions on the laptop and the verdict %v: %v",
+			approvalId, self.atTerminal[approvalId], len(ledger.decisions[approvalId]), ledger.verdicts[approvalId], waiting.Request.Action.Action)
+	}
 }
 
 // Changes one byte of the model's file on the laptop's disk and has the check read it again; restore puts it back.
@@ -990,9 +1007,7 @@ func TestE2eUserSafe4(t *testing.T) {
 		desk.checkPerson(t, desk.ledger(ctx, t), desk.history(ctx, t), pay.ApprovalId)
 		desk.checkAgentsLearnedNothing(t)
 		privacy.check(t)
-		if pending := desk.pending(ctx, t); len(pending) != 0 {
-			t.Errorf("%d approvals are left waiting", len(pending))
-		}
+		desk.checkNothingWaits(ctx, t)
 	})
 }
 

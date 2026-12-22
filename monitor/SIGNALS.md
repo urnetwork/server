@@ -52839,6 +52839,11 @@ Classes:
   Page after two failures an hour apart past the record's cache lifetime.
   A confirmed bogus chain in a hosted zone pages immediately. The rota
   checks the shared records and writes the affected record again (§15.9.1).
+- `mail-dns-hosted-bogus` **PAGE** from M9. A mail record in a network's
+  own zone answers with a broken DNSSEC chain, an outage for its mail
+  (§15.9.1). The first taskworker line pages, and the line names no network.
+  Compare the signatures, keys and DS at each name server, as §12.6's
+  runbook has it.
 - `mail-dns-repair-breaker` **PAGE** from M9. A taskworker error reporting
   the mail repair breaker pages in the first log window (§1.5), once for
   each record. The sample names the record and how many networks need it.

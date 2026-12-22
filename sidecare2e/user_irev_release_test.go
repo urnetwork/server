@@ -270,9 +270,9 @@ func (self *userReviewDesk) approve(ctx context.Context, t testing.TB, laptop *u
 	if !strings.Contains(output, "nothing changed") {
 		t.Fatalf("ur approve answered a person who only pressed return: %s", output)
 	}
-	sayUserReview(irevLaptop, irevApprove, output, self.mailbox.Address, irevFinding, "nothing changed")
 	self.undecided(ctx, t, parked.ApprovalId, "an empty answer")
-	laptop.confirm(t, ctx, self.mailbox.Address, "y", "approve", id)
+	output += laptop.confirm(t, ctx, self.mailbox.Address, "y", "approve", id)
+	sayUserReview(irevLaptop, irevApprove, output, "nothing changed", id+": "+sidecar.SidecarDecisionApprove)
 	record, err := laptop.core.Record()
 	if err != nil {
 		t.Fatal(err)
