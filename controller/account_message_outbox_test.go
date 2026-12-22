@@ -9,6 +9,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -495,25 +501,93 @@ func TestAccountMessageTemplatesDecodeAndRender(t *testing.T) {
 	}
 }
 
+// The names of the templates the model writes to the outbox: every string
+// constant its sources name ...TemplateName. Read from the sources, so a
+// template added to the model is under test without being listed here. A message
+// written with a name of another kind fails, since this would not find it.
+func modelAccountMessageTemplateNames(t *testing.T) map[string]string {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join("..", "model", "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]string{}
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		source, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(source), "TemplateName") {
+			continue
+		}
+		fileSet := token.NewFileSet()
+		file, err := parser.ParseFile(fileSet, path, source, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			switch v := node.(type) {
+			case *ast.GenDecl:
+				if v.Tok != token.CONST {
+					return true
+				}
+				for _, spec := range v.Specs {
+					constants := spec.(*ast.ValueSpec)
+					for i, constant := range constants.Names {
+						if !strings.HasSuffix(constant.Name, "TemplateName") {
+							continue
+						}
+						var literal *ast.BasicLit
+						if i < len(constants.Values) {
+							literal, _ = constants.Values[i].(*ast.BasicLit)
+						}
+						if literal == nil || literal.Kind != token.STRING {
+							t.Errorf("%s: %s is not a string literal", fileSet.Position(constant.Pos()), constant.Name)
+							continue
+						}
+						name, err := strconv.Unquote(literal.Value)
+						if err != nil {
+							t.Fatal(err)
+						}
+						names[constant.Name] = name
+					}
+				}
+			case *ast.KeyValueExpr:
+				// a message's template: a constant above, or the templateName
+				// a function was given
+				key, ok := v.Key.(*ast.Ident)
+				if !ok || key.Name != "TemplateName" {
+					return true
+				}
+				value, ok := v.Value.(*ast.Ident)
+				if !ok || value.Name != "templateName" && !strings.HasSuffix(value.Name, "TemplateName") {
+					t.Errorf("%s: name the template with a ...TemplateName constant", fileSet.Position(v.Pos()))
+				}
+			}
+			return true
+		})
+	}
+	if len(names) < 10 {
+		t.Fatalf("found only %d templates", len(names))
+	}
+	return names
+}
+
 // The templates the model writes itself are registered under the names it
 // writes, the security notices among them: a name the delivery task does not
 // know is never sent.
 func TestModelAccountMessageTemplatesAreRegistered(t *testing.T) {
-	for _, templateName := range []string{
-		model.AuthPasswordSetTemplateName,
-		model.NetworkWelcomeTemplateName,
-		model.EmbedRequestTemplateName,
-		model.SecurityPayoutWalletTemplateName,
-		model.SecuritySignInTemplateName,
-		model.SecurityApiKeyTemplateName,
-		model.NetworkSmtpWarningTemplateName,
-	} {
+	for constant, templateName := range modelAccountMessageTemplateNames(t) {
 		template, err := decodeAccountMessageTemplate(templateName, "{}")
 		if err != nil {
-			t.Fatalf("%s: %v", templateName, err)
+			t.Errorf("%s: %v", constant, err)
+			continue
 		}
 		if template.Name() != templateName {
-			t.Fatalf("model template %s decodes as %s", templateName, template.Name())
+			t.Errorf("%s: %s decodes as %s", constant, templateName, template.Name())
 		}
 	}
 }
