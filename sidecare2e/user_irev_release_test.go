@@ -343,6 +343,12 @@ func (self *userReviewDesk) schedule(ctx context.Context, t testing.TB, name str
 		row := page.Schedule
 		return row != nil && row.ScheduleId != nil && *row.ScheduleId == *filed.ScheduleId && row.ProgramId == program.Id && row.PauseLimitMinutes == pause, nil
 	})
+	if legacy {
+		// the card names the reviewer the program never chose, before the run that has it
+		if card := userReviewCard(t, self.app, program.Id); card.Choice != "auto" || card.Model != irevJudge || *card != chosen.Agents[0].Reviewer || !self.calendar.Now().Before(target) {
+			t.Fatalf("the saved program's card: %+v", *card)
+		}
+	}
 	return program.Id, *filed.ScheduleId
 }
 

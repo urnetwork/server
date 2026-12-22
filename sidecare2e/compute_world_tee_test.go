@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computemodel "github.com/urnetwork/sidecar/model"
@@ -42,6 +44,8 @@ type teeComputeWorldSettings struct {
 	AccountMicroUsd int64
 	// Each network's paid balance.
 	FundingNanoUsd int64
+	// Whether the catalog lists the model at the second TEE provider too, whose calls the broker does not take.
+	SecondListed bool
 	// Nil takes the stand-in's own.
 	Service *computetest.FakeTeeServiceSettings
 	// The prompt cache each of Chutes' instances keeps; nil has none.
@@ -167,7 +171,11 @@ func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedger
 	}, extension.policy)
 	extension.models = func(ctx context.Context, direct *directComputeWorld) []*protocol.InferCatalogModel {
 		// the direct provider's hosts are known only now, before the first broker that reaches providers starts
-		world.net = computetest.NewFakeEvidenceNet(world.evidence, direct.provider, first, other)
+		servers := []computetest.FakeHostServer{world.evidence, direct.provider, first, other}
+		for _, seller := range direct.sellers {
+			servers = append(servers, seller.provider)
+		}
+		world.net = computetest.NewFakeEvidenceNet(servers...)
 		return world.openProvider(ctx, direct)
 	}
 	extension.deps = teeWorldInTurn(world.addBrokerDeps, extension.deps)
@@ -257,7 +265,13 @@ func (self *teeComputeWorld) openProvider(ctx context.Context, direct *directCom
 	if self.teeSettings.CatalogModel != nil {
 		self.teeSettings.CatalogModel(row)
 	}
-	return []*protocol.InferCatalogModel{row}
+	models := []*protocol.InferCatalogModel{row}
+	if self.teeSettings.SecondListed {
+		second := proto.Clone(row).(*protocol.InferCatalogModel)
+		second.Provider, second.ProviderModelId = self.second.Slug(), teeWorldSecondId
+		models = append(models, second)
+	}
+	return models
 }
 
 // Records a read of URnetwork's balance at the provider, as the hourly job does.
