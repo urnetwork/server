@@ -56,15 +56,29 @@ func publishStClientKeyObservationBatch(ctx context.Context, owner *stClientKeyA
 				return err
 			}
 		}
-		response, err := protocol.DecodeClientKeyHistoryResponse(body, maximumResponseBytes)
+		member, err := protocol.DecodeClientKeyObservationMember(body, maximumResponseBytes)
 		if err != nil {
 			return err
 		}
-		envelope, err := protocol.DecodeClientKeyEvidence(response.Observation, owner.domain, protocol.ClientKeyObservationEvidenceKind)
+		// the member's request-bound statement: an observation of its history,
+		// or a signed one of why it has none. A crowded member has none yet.
+		var statement []byte
+		var kind string
+		switch {
+		case member.Crowded:
+			continue
+		case member.Absence != nil:
+			statement, kind = member.Absence.Absence, protocol.ClientKeyAbsenceEvidenceKind
+		case member.Unserved != nil:
+			statement, kind = member.Unserved.Unserved, protocol.ClientKeyUnservedEvidenceKind
+		default:
+			statement, kind = member.History.Observation, protocol.ClientKeyObservationEvidenceKind
+		}
+		envelope, err := protocol.DecodeClientKeyEvidence(statement, owner.domain, kind)
 		if err != nil {
 			return err
 		}
-		if err := publish(response.Observation, envelope.ContentHash); err != nil {
+		if err := publish(statement, envelope.ContentHash); err != nil {
 			return err
 		}
 	}

@@ -174,14 +174,7 @@ func retireDeletedNetworkExtendersInTx(
 		if settings.ExtenderRevocationSigner == nil {
 			panic(errDeletedNetworkNoExtenderRevocationSigner)
 		}
-		revokeTime := now.UTC()
-		if extender.RecordIssueTime != nil {
-			// a revocation at or before the newest record loses to it (B5)
-			if recordAfter := extender.RecordIssueTime.Add(time.Millisecond); revokeTime.Before(recordAfter) {
-				revokeTime = recordAfter
-			}
-		}
-		revokeNetworkExtenderInTx(ctx, tx, extender, revokeTime, settings.ExtenderRevocationSigner)
+		revokeNetworkExtenderInTx(ctx, tx, extender, networkExtenderRevokeTime(extender, now.UTC()), settings.ExtenderRevocationSigner)
 		tableCounts[DeletedNetworkCleanupRevokedExtenders] += 1
 	}
 

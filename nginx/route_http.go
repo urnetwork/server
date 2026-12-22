@@ -19,6 +19,10 @@ package nginx
 //     to a method other than GET, HEAD and POST, as nginx's static module
 //     answers it, which a service's path outside its prefixes gets too. No
 //     CORS, security headers, route zones or /status deny.
+//   - with operator status tokens in the route file, a `/by/` location
+//     exists only for a request that carries one over TLS, and p/status
+//     gives any other request a body without the version
+//     (route_http_operator.go).
 //   - lb names, TCP 80: `= p/status` and `= p/by/b/<svc>/<block>/status` for
 //     every service, then a 301 to https for everything else. Route53's
 //     health check needs that 200, not a redirect.
@@ -44,6 +48,7 @@ package nginx
 // longest prefix, then the nested regex, on the normalized uri.
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -124,6 +129,9 @@ type routeHttpLocation struct {
 	routeZone *limitRouteZone
 	// served by the in-process connect handler instead of forwarded
 	inProcess bool
+	// a hidden `/by/` route: only an operator's request finds it
+	// (route_http_operator.go)
+	operator bool
 }
 
 // The path and query nginx sends upstream for a request this proxy location
@@ -197,12 +205,16 @@ func (self *routeHttpServer) addPrefix(location *routeHttpLocation) {
 }
 
 // The location of a normalized path, or nil for none: an exact match, else
-// the longest matching prefix.
-func (self *routeHttpServer) find(path string) *routeHttpLocation {
-	if location, ok := self.exactLocations[path]; ok {
+// the longest matching prefix. An operator location is found only for an
+// operator, so to anyone else its path is any unknown path of the server.
+func (self *routeHttpServer) find(path string, operator bool) *routeHttpLocation {
+	if location, ok := self.exactLocations[path]; ok && (operator || !location.operator) {
 		return location
 	}
 	for _, location := range self.prefixLocations {
+		if location.operator && !operator {
+			continue
+		}
 		if len(location.match) <= len(path) && path[:len(location.match)] == location.match {
 			return location
 		}
@@ -251,12 +263,16 @@ type routeHttpTable struct {
 	// the lb status paths whose requests on an lb name skip both limits
 	// (rateLimitStatusPaths): p/status, and p/by/service/<svc>/status and
 	// p/by/b/<svc>/<block>/status for lb_exposed standard-status services.
-	// Lowercased: nginx's `map $uri` lowercases its exact keys and what it
-	// looks up, so a case variant is exempt too, though no location serves
-	// it
+	// The value is whether only an operator's request is exempt, as for the
+	// `/by/` paths. Lowercased: nginx's `map $uri` lowercases its exact keys
+	// and what it looks up, so a case variant is exempt too, though no
+	// location serves it
 	limitExemptLbPaths map[string]bool
-	services           map[string]*routeHttpService
-	noAccessLogHosts   map[string]bool
+	// the sha256 of each operator status token (route_http_operator.go);
+	// without any, every request passes as an operator's
+	lbStatusTokenHashes [][sha256.Size]byte
+	services            map[string]*routeHttpService
+	noAccessLogHosts    map[string]bool
 	// every hidden route prefix, without its leading /, to keep out of logs
 	secretPrefixes []string
 }
@@ -289,6 +305,11 @@ func newRouteHttpTable(routeTable *RouteTable, serviceForwarders map[string]serv
 		}
 	}
 	addSecretPrefixes(routeTable.Lb.RoutePrefixes)
+	lbStatusTokenHashes, err := parseLbStatusTokenHashes(routeTable.Lb.StatusTokenSha256)
+	if err != nil {
+		return nil, err
+	}
+	routes.lbStatusTokenHashes = lbStatusTokenHashes
 
 	for _, service := range routeTable.Services {
 		forwarder, ok := serviceForwarders[service.Name]
@@ -457,7 +478,7 @@ func newRouteHttpServiceServer(routeService *routeHttpService, inProcess bool) *
 // status paths to the limit exemptions (rateLimitStatusPaths).
 func addLbRoutes(routes *routeHttpTable, routeTable *RouteTable, lbRoutePrefix string) {
 	statusPath := lbRoutePrefix + "/status"
-	routes.limitExemptLbPaths[strings.ToLower(statusPath)] = true
+	routes.limitExemptLbPaths[strings.ToLower(statusPath)] = false
 	for _, server := range []*routeHttpServer{routes.lbHttpsServer, routes.lbHttpServer} {
 		server.addExact(&routeHttpLocation{
 			kind:            routeHttpLocationLbStatus,
@@ -479,6 +500,7 @@ func addLbRoutes(routes *routeHttpTable, routeTable *RouteTable, lbRoutePrefix s
 				exactPath:       "/status",
 				streamed:        service.Streamable,
 				jsonContentType: true,
+				operator:        true,
 			})
 		}
 
@@ -503,6 +525,7 @@ func addLbRoutes(routes *routeHttpTable, routeTable *RouteTable, lbRoutePrefix s
 					exactPath:   routeRequestBody.Path,
 					requestBody: routeRequestBody,
 					streamed:    service.Streamable || routeService.streamablePath(routeRequestBody.Path),
+					operator:    true,
 				})
 			}
 			routes.lbHttpsServer.addPrefix(&routeHttpLocation{
@@ -513,6 +536,7 @@ func addLbRoutes(routes *routeHttpTable, routeTable *RouteTable, lbRoutePrefix s
 				stripPrefix:      locationPrefix,
 				streamed:         service.Streamable,
 				nestedStreamable: routeService.streamablePathsRegexp != nil,
+				operator:         true,
 			})
 		}
 		addRoutes(lbRoutePrefix+"/by/service/"+service.Name, "")
@@ -578,6 +602,7 @@ func (self *routeHttpHandler) serve(exchange *routeHttpExchange, r *http.Request
 	}
 	exchange.request = request
 	routes := self.front.routes
+	exchange.operator = routes.takeLbStatusToken(r, self.scheme == routeHttpSchemeHttps)
 
 	switch self.scheme {
 	case routeHttpSchemeHttps:
@@ -643,7 +668,7 @@ func (self *routeHttpHandler) serve(exchange *routeHttpExchange, r *http.Request
 // Runs a request through a server's location, in nginx's phase order.
 func (self *routeHttpHandler) serveLocation(exchange *routeHttpExchange, r *http.Request, request *routeRequest, host string, server *routeHttpServer) {
 	routes := self.front.routes
-	location := server.find(request.uri.path)
+	location := server.find(request.uri.path, exchange.operator)
 	// the service the request is for, for the metrics and the access log,
 	// whether the front or the service answers it
 	if server.service != nil {
@@ -689,7 +714,11 @@ func (self *routeHttpHandler) serveLocation(exchange *routeHttpExchange, r *http
 
 	// preaccess: the limits, which an lb status path on an lb name skips,
 	// in any case. The host is normalized, so already lowercase.
-	if !(routes.lbNames[host] && routes.limitExemptLbPaths[strings.ToLower(request.uri.path)]) {
+	limitExempt, limitExemptOperator := false, false
+	if routes.lbNames[host] {
+		limitExemptOperator, limitExempt = routes.limitExemptLbPaths[strings.ToLower(request.uri.path)]
+	}
+	if !limitExempt || limitExemptOperator && !exchange.operator {
 		var routeZone *limitRouteZone
 		if location != nil {
 			routeZone = self.frontInterface.limits.chargedRouteZone(location.routeZone)
@@ -952,6 +981,9 @@ type routeHttpExchange struct {
 	startTime      time.Time
 	// set once the request is validated
 	request *routeRequest
+	// whether the request may use the hidden lb routes
+	// (route_http_operator.go)
+	operator bool
 	// the service the request is for: its names' server's, or an lb
 	// route's; empty when it is for the front itself
 	serviceName string
@@ -1036,19 +1068,24 @@ func (self *routeHttpExchange) redirect(location string) {
 }
 
 // Answers the lb status route: the status json to GET and HEAD, a 405 to
-// any other method, as nginx's static module does.
+// any other method, as nginx's static module does. Only an operator's body
+// has the version.
 func (self *routeHttpExchange) respondLbStatus() {
 	if self.r.Method != http.MethodGet && self.r.Method != http.MethodHead {
 		self.respondError(http.StatusMethodNotAllowed)
 		return
 	}
 	self.boundUnreadBody()
+	body := self.front.lbPublicStatusBody
+	if self.operator {
+		body = self.front.lbStatusBody
+	}
 	writer := self.writer()
 	header := writer.Header()
 	header.Set("Content-Type", responseStatusJsonContentType)
-	header.Set("Content-Length", strconv.Itoa(len(self.front.lbStatusBody)))
+	header.Set("Content-Length", strconv.Itoa(len(body)))
 	writer.WriteHeader(http.StatusOK)
-	writer.Write(self.front.lbStatusBody)
+	writer.Write(body)
 }
 
 // Lets go of the request's hold on its limit slot and records the request,

@@ -359,6 +359,19 @@ func TestOnboardingRegistryFile(t *testing.T) {
 			connect.AssertEqual(t, true, strings.Contains(trimmed.Note, rule))
 		}
 	}
+	// the desktop card form test, when present (owner 2026-12-21): 50/50 on
+	// its own surface, the pay sheet against hosted Checkout, with its
+	// decision rule written in the note before the start (G11)
+	if card := byId["desktop_card_checkout_1"]; card != nil {
+		connect.AssertEqual(t, ExperimentSurfacePurchaseDesktopCard, card.Surface)
+		connect.AssertEqual(t, 50.0, card.Allocation["control"])
+		connect.AssertEqual(t, 50.0, card.Allocation["hosted_checkout"])
+		connect.AssertEqual(t, "purchase_start_to_pro_1d", card.PrimaryMetric)
+		connect.AssertEqual(t, true, 0 < card.BaseRate)
+		for _, rule := range []string{"28 full UTC days", "24 hours", "31 days", "Newcombe", "6%", "kill rule"} {
+			connect.AssertEqual(t, true, strings.Contains(card.Note, rule))
+		}
+	}
 	// the program-wide holdout, when present: 90/10 on its own surface,
 	// read on the pre-registered metric, and never running beside the 50/50
 	// sequence test it replaces

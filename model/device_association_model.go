@@ -1020,7 +1020,9 @@ func DeviceConfirmAdopt(
 			`
                 UPDATE device_adopt
                 SET
-                    confirmed = true
+                    confirmed = true,
+                    device_id = $6,
+                    client_id = $7
                 FROM network
                 WHERE
                     device_association_id = $1 AND
@@ -1036,6 +1038,10 @@ func DeviceConfirmAdopt(
 			adoptTime,
 			confirmAdopt.AdoptSecret,
 			*entitlementNetworkId,
+			// the client this adopts, whose tokens administer nothing
+			// (device_adopt_lineage.go)
+			deviceId,
+			clientId,
 		))
 
 		if tag.RowsAffected() == 0 {
@@ -1445,18 +1451,32 @@ func DeviceRemoveAssociation(
 
 		switch codeType {
 		case CodeTypeAdopt:
-			tag := server.RaisePgResult(tx.Exec(
+			// a confirmed adoption keeps its record: it says where the
+			// adopted device's client, which stays until it is removed, comes
+			// from (device_adopt_lineage.go). Its association is over all the
+			// same, so the answer is that it is removed
+			var owned bool
+			server.Raise(tx.QueryRow(
 				clientSession.Ctx,
 				`
-                    DELETE FROM device_adopt
-                    WHERE
-                        device_association_id = $1 AND
-                        owner_network_id = $2
+                    WITH removed AS (
+                        DELETE FROM device_adopt
+                        WHERE
+                            device_association_id = $1 AND
+                            owner_network_id = $2 AND
+                            confirmed = false
+                    )
+                    SELECT EXISTS (
+                        SELECT 1 FROM device_adopt
+                        WHERE
+                            device_association_id = $1 AND
+                            owner_network_id = $2
+                    )
                 `,
 				deviceAssociationId,
 				clientSession.ByJwt.NetworkId,
-			))
-			if tag.RowsAffected() == 0 {
+			).Scan(&owned))
+			if !owned {
 				return
 			}
 

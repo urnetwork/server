@@ -20,7 +20,8 @@ package model
 // What its revoke ends, within a minute: every api request at once (the key's
 // row is read on each one), every MCP token minted for it at the MCP's next
 // check (ApiKeyUsable's cache holds a verdict 30 s), and every client and proxy
-// it opened (account_api_key_client), removed in the revoke itself.
+// it opened (account_api_key_client), removed in the revoke itself. Its deletion
+// and its expiry end the same, the clients by a task (agent_key_end.go).
 //
 // No key locks to a caller's address: that stays the existing per-proxy option
 // the Owner turns on. Nothing here keeps an address.
@@ -289,6 +290,9 @@ func setAgentKeyPolicyInTx(ctx context.Context, tx server.PgTx, policy *AgentKey
 		policy.PaymentCapNanoUsd,
 		policy.UpdateTime,
 	))
+	if policy.ExpireTime != nil {
+		scheduleAgentKeyEndInTx(ctx, tx, policy.NetworkId, policy.ApiKeyId, *policy.ExpireTime)
+	}
 }
 
 // The key's policy, or nil when it has none.
@@ -410,6 +414,23 @@ type SetApiKeyPolicyResult struct {
 
 var errApiKeySessionManagesKeys = errors.New("403 An API key cannot manage keys; sign in as the network.")
 
+// Whether err is the refusal of a key managing keys it may not, answered 403.
+func ApiKeyManagementRefused(err error) bool {
+	return errors.Is(err, errApiKeySessionManagesKeys)
+}
+
+// The refusal of an agent key asking for a sign-in code (AuthCodeCreate): the
+// code signs in as the network, past every cap of the key.
+var errAgentKeyCreatesNoAuthCode = errors.New("403 An agent key cannot create a sign-in code; sign in as the network.")
+
+// Whether the session signed in with an agent key, an API key with a policy:
+// the key itself, or a token minted for it. A key without a policy, and every
+// other credential, is not one.
+func agentKeySession(clientSession *session.ClientSession) bool {
+	return clientSession != nil && clientSession.ApiKeyId != nil &&
+		GetAgentKeyPolicy(clientSession.Ctx, *clientSession.ApiKeyId) != nil
+}
+
 // A key's caps, locations, expiry and payment cap, set by the network's
 // Owner, or in an agent-only network by the agent signed in as its account.
 // Never by an API key: a key cannot widen its own caps.
@@ -430,6 +451,10 @@ func SetApiKeyPolicy(args *SetApiKeyPolicyArgs, clientSession *session.ClientSes
 			return
 		}
 		setAgentKeyPolicyInTx(clientSession.Ctx, tx, policy)
+		recordAccountChangeInTx(clientSession.Ctx, tx, networkId, AccountChangeTrail{
+			Change:    AccountChangeApiKeyPolicy,
+			SubjectId: args.ApiKeyId.String(),
+		})
 	})
 	if !found {
 		return &SetApiKeyPolicyResult{Error: &AgentKeyPolicyError{Message: "No such key."}}, nil
@@ -481,6 +506,18 @@ func RevokeApiKey(args *RevokeApiKeyArgs, clientSession *session.ClientSession) 
 		if !found {
 			return
 		}
+		revoked := false
+		server.Raise(tx.QueryRow(
+			clientSession.Ctx,
+			`SELECT EXISTS (SELECT 1 FROM account_api_key_policy WHERE api_key_id = $1 AND revoke_time IS NOT NULL)`,
+			args.ApiKeyId,
+		).Scan(&revoked))
+		if !revoked {
+			recordAccountChangeInTx(clientSession.Ctx, tx, networkId, AccountChangeTrail{
+				Change:    AccountChangeApiKeyRevoked,
+				SubjectId: args.ApiKeyId.String(),
+			})
+		}
 		server.Raise(tx.QueryRow(
 			clientSession.Ctx,
 			`
@@ -497,6 +534,7 @@ func RevokeApiKey(args *RevokeApiKeyArgs, clientSession *session.ClientSession) 
 			now,
 		).Scan(&revokeTime))
 		clientIds = apiKeyClientIdsInTx(clientSession.Ctx, tx, networkId, args.ApiKeyId)
+		scheduleAgentKeyEndInTx(clientSession.Ctx, tx, networkId, args.ApiKeyId, now.Add(agentKeyRevokeTaskDelay))
 	})
 	if !found {
 		return &RevokeApiKeyResult{Error: &AgentKeyPolicyError{Message: "No such key."}}, nil
@@ -552,23 +590,49 @@ func apiKeyClientIdsInTx(ctx context.Context, tx server.PgTx, networkId server.I
 	return
 }
 
-// Records that the key opened the client, so its revoke removes it and the
-// usage drain counts its bytes to the key.
-func recordApiKeyClient(ctx context.Context, apiKeyId server.Id, networkId server.Id, clientId server.Id) {
-	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-				INSERT INTO account_api_key_client (client_id, api_key_id, network_id, create_time)
-				VALUES ($1, $2, $3, $4)
-				ON CONFLICT (client_id) DO NOTHING
-			`,
-			clientId,
-			apiKeyId,
-			networkId,
-			server.NowUtc(),
-		))
-	})
+// Whether the key opened the client, of the network.
+func apiKeyOpenedClientInTx(ctx context.Context, tx server.PgTx, apiKeyId server.Id, networkId server.Id, clientId server.Id) (opened bool) {
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT EXISTS (
+				SELECT 1 FROM account_api_key_client
+				WHERE client_id = $1 AND api_key_id = $2 AND network_id = $3
+			)
+		`,
+		clientId,
+		apiKeyId,
+		networkId,
+	).Scan(&opened))
+	return
+}
+
+// Records that the key opened the client, in the transaction that creates it,
+// so no client of the key exists unrecorded: its revoke removes the client,
+// the usage drain counts its bytes to the key, and its token is held to the
+// key's limits (agentKeyOfClient). A key that ended since its admission is
+// refused here, which rolls the client back (agent_key_end.go).
+func recordApiKeyClientInTx(ctx context.Context, tx server.PgTx, apiKeyId server.Id, networkId server.Id, clientId server.Id) {
+	if ended, _ := lockAgentKeyEndInTx(ctx, tx, apiKeyId, false); ended {
+		server.Raise(&proxyClientLimitRefusalError{
+			refusal: &AuthNetworkClientError{
+				AgentKeyRefused: AgentKeyRefusalRevoked,
+				Message:         AgentKeyRefusalMessage(ctx, apiKeyId, AgentKeyRefusalRevoked),
+			},
+		})
+	}
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO account_api_key_client (client_id, api_key_id, network_id, create_time)
+			VALUES ($1, $2, $3, $4)
+			ON CONFLICT (client_id) DO NOTHING
+		`,
+		clientId,
+		apiKeyId,
+		networkId,
+		server.NowUtc(),
+	))
 }
 
 // ----- the checks a key's caps make -----

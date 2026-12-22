@@ -124,6 +124,7 @@ Field rules:
 - **`redirect_aliases[].target`** is a host. The front answers `301 <request scheme>://<target><request uri>`, as nginx's `return 301 $scheme://<target>$request_uri` does.
 - **`cors_origins`** is the resolved list (`cors_origins`, or the `cors_origins_from` chain). It contains `"*"` for wildcard mode. Otherwise the front echoes an exactly matching origin and adds `Vary: Origin`, as nginx does.
 - **`route_prefixes`** follows nginx's shape: `"/" + prefix` for each hidden prefix, or `[""]` when there is none. That holds for `lb.route_prefixes` and for each service (top-level `hidden_prefixes`, then the service's own).
+- **`lb.status_token_sha256`** is optional: the lowercase hex SHA-256 of each services.yml `lb_status_tokens` entry, sorted. warpctl leaves it out when there is none, so such a file keeps its bytes and its revision. With entries, the hidden `/by/` routes are for operators only (§2.6).
 
 Parsing:
 - Parsing is strict: unknown fields, a different `schema_version`, or a missing required field all fail. A connect started with an unreadable route file fails its start, and never comes up half-configured.
@@ -178,6 +179,7 @@ The private H1 status (`GET /status` on the warpservices address) adds these hea
 
 - Draining is never ready.
 - `X-UR-Connect-Listeners-Ready` and `X-UR-Connect-UDP-Listeners` keep their current meaning for the nginx path.
+- The front never forwards these headers, except `X-UR-Front-Ready`, which the monitor reads through it (`nginx/forward.go`). warpctl reads the rest on the private status.
 
 warpctl accepts a candidate generation only if all of these hold:
 - HTTP 200, with status exactly `ok`;
@@ -217,6 +219,11 @@ warpctl accepts a candidate generation only if all of these hold:
 - On lb names, `/<prefix>/status` answers 200, `Content-Type: application/json`, with body `{"version":"<connect WARP_VERSION>","status":"ok","front":"lbalt"}` and a newline. It answers on port 80 and on 443.
 - warpctl's lb version polls (`deploy lb`, `ls versions`) ignore samples whose JSON has `"front":"lbalt"`.
 - Route53's check needs that 200 on port 80, with no redirect.
+- With `lb.status_token_sha256` in the route file (`nginx/route_http_operator.go`):
+  - a hidden `/by/` route exists only for a request over TLS that carries one of the tokens in `X-UR-Status-Token`. To any other request it is an unknown path: the same 404 (a 301 on port 80) and the same limits;
+  - the lb status leaves `version` out of its body unless the request carries a token, over TLS;
+  - warpctl's status polls and the monitor's block probe send the first `lb_status_tokens` entry. Route53 sends nothing, and still gets its 200.
+- Without the field, everything above stays as it was before the field. The front takes `X-UR-Status-Token` off every request either way.
 
 ### 2.7 `server/nginx` Go API
 

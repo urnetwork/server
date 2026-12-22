@@ -79,6 +79,9 @@ func authenticateSessionOperation(actor *session.ClientSession, r *http.Request,
 		if errors.Is(err, session.ErrSessionRevoked) {
 			return &session.SessionError{Code: "session_revoked", Status: 401}
 		}
+		if errors.Is(err, session.ErrAgentKeyRouteRefused) {
+			return &session.SessionError{Code: "credential_rejected", Status: 403}
+		}
 		return &session.SessionError{Code: "credential_rejected", Status: 401}
 	}
 	return nil

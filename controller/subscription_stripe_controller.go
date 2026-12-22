@@ -2474,6 +2474,11 @@ func StripeCreatePaymentIntent(
 	// for a burst of the intents' declined cards to find
 	purchaseStart.recordOrigin(session.Ctx, "")
 
+	// the ephemeral key opens the network's Stripe customer
+	model.RecordAccountChange(session.Ctx, networkId, model.AccountChangeTrail{
+		Change: model.AccountChangeStripePurchaseStarted,
+	})
+
 	pk := stripePublishableKey()
 
 	return &StripeCreatePaymentIntentResult{
@@ -2579,6 +2584,11 @@ func StripeCreateCustomerPortal(
 		}, nil
 	}
 
+	// the portal cancels plans and changes the card, where the server does not
+	// see who acts: the record is of who was given the link
+	model.RecordAccountChange(session.Ctx, networkId, model.AccountChangeTrail{
+		Change: model.AccountChangeBillingPortalOpened,
+	})
 	return &StripeCreateCustomerPortalResult{
 		Url: result.URL,
 	}, nil

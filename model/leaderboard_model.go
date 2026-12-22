@@ -239,16 +239,22 @@ func GetNetworkLeaderboardRanking(session *session.ClientSession) (networkRankin
  */
 func SetNetworkLeaderboardPublic(isPublic bool, session *session.ClientSession) (err error) {
 	server.Tx(session.Ctx, func(tx server.PgTx) {
-		_ = server.RaisePgResult(tx.Exec(
+		tag := server.RaisePgResult(tx.Exec(
 			session.Ctx,
 			`
 				UPDATE network
 				SET leaderboard_public = $1
-				WHERE network_id = $2;
+				WHERE network_id = $2 AND leaderboard_public <> $1
 		`,
 			isPublic,
 			session.ByJwt.NetworkId,
 		))
+		if tag.RowsAffected() == 1 {
+			recordAccountChangeInTx(session.Ctx, tx, session.ByJwt.NetworkId, AccountChangeTrail{
+				Change: AccountChangeRankingVisibility,
+				New:    accountChangeSwitch(isPublic),
+			})
+		}
 	})
 
 	return err

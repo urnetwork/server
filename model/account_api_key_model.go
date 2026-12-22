@@ -122,6 +122,11 @@ func CreateApiKey(createApiKey *CreateApiKeyArgs, session *session.ClientSession
 			setAgentKeyPolicyInTx(session.Ctx, tx, policy)
 		}
 
+		recordAccountChangeInTx(session.Ctx, tx, session.ByJwt.NetworkId, AccountChangeTrail{
+			Change:    AccountChangeApiKeyCreated,
+			SubjectId: apiKeyId.String(),
+			New:       createApiKey.Name,
+		})
 		oweSecurityApiKeyNoticeInTx(
 			session.Ctx,
 			tx,
@@ -150,7 +155,18 @@ func CreateApiKey(createApiKey *CreateApiKeyArgs, session *session.ClientSession
 // (security_notice_api_key.go), with the key's name and creation time, read
 // before the delete. An id the network has no key for deletes nothing and owes
 // nothing.
+//
+// An agent key deletes no key but itself, as it revokes no other
+// (RevokeApiKey): a key the network handed an agent must not take the
+// network's other keys away. Its refusal is ApiKeyManagementRefused. An API
+// key without a policy is the network's credential (AUTHZ1.md) and still
+// rotates the network's keys.
 func DeleteApiKey(apiKeyId *server.Id, session *session.ClientSession) error {
+	if session.ApiKeyId != nil && (apiKeyId == nil || *apiKeyId != *session.ApiKeyId) {
+		if GetAgentKeyPolicy(session.Ctx, *session.ApiKeyId) != nil {
+			return errApiKeySessionManagesKeys
+		}
+	}
 	server.Tx(session.Ctx, func(tx server.PgTx) {
 		watch := watchApiKeyDeleteInTx(session.Ctx, tx, session.ByJwt.NetworkId, apiKeyId)
 		tag := server.RaisePgResult(tx.Exec(
@@ -164,8 +180,17 @@ func DeleteApiKey(apiKeyId *server.Id, session *session.ClientSession) error {
 		))
 		if tag.RowsAffected() == 1 {
 			watch.noticeInTx(session.Ctx, tx)
+			endDeletedAgentKeysInTx(session.Ctx, tx, session.ByJwt.NetworkId, []server.Id{*apiKeyId})
+			recordAccountChangeInTx(session.Ctx, tx, session.ByJwt.NetworkId, AccountChangeTrail{
+				Change:    AccountChangeApiKeyDeleted,
+				SubjectId: apiKeyId.String(),
+				Previous:  watch.name,
+			})
 		}
 	})
+	if apiKeyId != nil {
+		forgetApiKeyUsable(*apiKeyId)
+	}
 	return nil
 }
 

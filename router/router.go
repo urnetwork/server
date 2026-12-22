@@ -44,6 +44,10 @@ type Route struct {
 	// X-UR-Intended-Network-Id names another network than its credential's,
 	// before its handler runs
 	intendedNetworkRefused bool
+	// set by AllowAgentKeys: an agent key authenticates on the route. On a
+	// route without it, an agent key's authentication fails
+	// (session.ErrAgentKeyRouteRefused)
+	agentKeysAllowed bool
 	// set by Idempotent: the record of the route's idempotency keys runs in
 	// front of its handler (idempotency.go)
 	idempotency *IdempotencyPolicy
