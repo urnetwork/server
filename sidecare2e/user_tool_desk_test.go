@@ -232,18 +232,15 @@ func openUserToolDesk(ctx context.Context, t testing.TB, world *World, device *s
 // How the Harness opens the summary an agent writes of its own turns with context_edit, which taints no run.
 const userToolOwnSummary = sidecar.HarnessUntrustedBegin + " (from agent context summary)\n"
 
-// How the Harness begins the call that grades an answer.
-const userToolGrading = "Grade the result."
-
 // A device's local model: a script, which first reads the calling run's file
 // as it stands on disk, so untrusted text that reached a model before its
 // run's durable taint is seen whichever tool brought it.
 type userToolModel struct {
 	*computetest.ScriptedModel
 	runs *sidecar.RunStore
-	// Whether the case scripts the Harness's own grade of an answer, a call with no tools that reads the run's plan, answer
-	// and sources between the markers.
-	graded bool
+	// What the case has the Harness quote of its own untainted runs, by the label between the markers: a plan it grades, or
+	// the memory a run left. Quoting it taints no run.
+	own []string
 
 	stateLock sync.Mutex
 	untainted []string
@@ -269,17 +266,16 @@ func (self *userToolModel) readsEarly(call *sidecar.InferCall) string {
 	if call == nil || call.Request == nil {
 		return ""
 	}
-	if count := len(call.Request.Messages); self.graded && count != 0 && len(call.Request.Tools) == 0 {
-		if last := call.Request.Messages[count-1]; last != nil && strings.HasPrefix(last.Text(), userToolGrading) {
-			return ""
-		}
-	}
 	for _, message := range call.Request.Messages {
 		if message == nil {
 			continue
 		}
 		// an agent's summary of its own finished turns stands between the markers too, and brings nothing from outside
-		_, fenced, found := strings.Cut(strings.ReplaceAll(message.Text(), userToolOwnSummary, ""), sidecar.HarnessUntrustedBegin)
+		text := strings.ReplaceAll(message.Text(), userToolOwnSummary, "")
+		for _, label := range self.own {
+			text = strings.ReplaceAll(text, sidecar.HarnessUntrustedBegin+" (from "+label+")\n", "")
+		}
+		_, fenced, found := strings.Cut(text, sidecar.HarnessUntrustedBegin)
 		if !found {
 			continue
 		}

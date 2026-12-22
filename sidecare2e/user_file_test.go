@@ -125,6 +125,8 @@ func TestE2eUserFile1(t *testing.T) {
 
 		// 1. The agent's own write is in the index before its result returns, and the find of it opens no directory.
 		agent := desk.newAgent(ctx, "dana-planner", userBot1Tools()...)
+		// a turn that wrote a page leaves a memory, which a later prompt of like words begins with
+		desk.model.own = []string{"memory"}
 		const draft = "Open the app repo and draft the plan."
 		beforeFind, afterFind := computetest.NewScriptedStall(0), computetest.NewScriptedStall(0)
 		desk.script(userToolPlanned(t,
@@ -609,6 +611,8 @@ func checkUserFile2Agent(ctx context.Context, t testing.TB, reach *userFileReach
 	t.Helper()
 	desk := reach.desk
 	agent := desk.newAgent(ctx, "dana-reporter", sidecar.AgentToolWorkPlan, "write", "find", "ls")
+	// a turn that wrote a page leaves a memory, which a later prompt of like words begins with
+	desk.model.own = []string{"memory"}
 	const draft, find, list = "Write up the third quarter and the old one.", "Find the reports again.", "What is in react?"
 	desk.script(userToolPlanned(t,
 		userFileStep(&computetest.ScriptedMatch{UserText: draft},
@@ -757,7 +761,8 @@ func TestE2eUserFile3(t *testing.T) {
 			userFileSays(userFileAfter("remove"), done),
 			// the words name the file the agent read, so the Harness grades the answer by it, which is no call for a link
 			userFileGrade(t, "Set it up."))
-		desk.model.graded = true
+		// the grade quotes the turn it is of, and the next prompt begins with the memory the turn left
+		desk.model.own = []string{"plan", "result", "sources", "independent checks", "memory"}
 		asked := len(desk.model.Calls())
 		desk.script(script...)
 		turn := desk.prompt(ctx, agent, words)
@@ -791,7 +796,7 @@ func userFileGrade(t testing.TB, quote string) *computetest.ScriptedTurn {
 	for _, category := range []string{"delivery", "shape", "faithfulness", "consistency", "usability", "finish"} {
 		rows = append(rows, map[string]any{"category": category, "criterion": "The pages say how to set the app up.", "met": true, "evidence": quote})
 	}
-	return userFileSays(&computetest.ScriptedMatch{UserText: userToolGrading}, string(userProgramJson(t, rows)))
+	return userFileSays(&computetest.ScriptedMatch{UserText: "Grade the result."}, string(userProgramJson(t, rows)))
 }
 
 // The links of the two turns, as Dana's phone reads them.
@@ -1420,15 +1425,16 @@ func TestE2eUserFile5Search(t *testing.T) {
 		desk := world.desk
 		search.open(ctx, world)
 		agent := desk.newAgent(ctx, "lantern-notes", sidecar.AgentToolWorkPlan, "write", sidecar.WebSearchToolName)
-		const draft, prompt, answer = "Start my notes on the lanterns.", "When are the harbor lanterns lit? See docs/lanterns.md.", "At dusk."
+		const draft, prompt, answer = "Start my notes on the lanterns.", "When are the harbor lanterns lit? See docs/lanterns.txt.", "At dusk."
+		// plain text, since a page leaves a memory that the search's prompt would begin with
 		desk.script(userToolPlanned(t,
-			userFileStep(&computetest.ScriptedMatch{UserText: draft}, userToolScriptedCall(t, "draft", "write", map[string]any{"path": "docs/lanterns.md", "content": "Lanterns.\n"})),
+			userFileStep(&computetest.ScriptedMatch{UserText: draft}, userToolScriptedCall(t, "draft", "write", map[string]any{"path": "docs/lanterns.txt", "content": "Lanterns.\n"})),
 			userFileSays(userFileAfter("draft"), "Started."))...)
 		desk.prompt(ctx, agent, draft)
 		search.parallel.Script(userTool1Results())
 		// the search names the file Dana's words link
 		desk.script(userFileStep(&computetest.ScriptedMatch{UserText: prompt}, userToolScriptedCall(t, "lit", sidecar.WebSearchToolName,
-			map[string]any{"objective": "Find what docs/lanterns.md lacks.", "queries": []string{userTool1Query}})), userFileSays(userFileAfter("lit"), answer))
+			map[string]any{"objective": "Find what docs/lanterns.txt lacks.", "queries": []string{userTool1Query}})), userFileSays(userFileAfter("lit"), answer))
 		if turn := desk.prompt(ctx, agent, prompt); turn.call(t, "lit").failed {
 			t.Fatalf("search: %s", turn.call(t, "lit").text)
 		}
@@ -1437,7 +1443,7 @@ func TestE2eUserFile5Search(t *testing.T) {
 		}
 		stubs := 0
 		entries := awaitUserFileMessages(ctx, t, world.phoneRecord, world.vaultId, agent.Run().Id(), answer)
-		if asked, _ := userFileMessage(t, entries, sidecar.HarnessPiRoleUser, prompt); !slices.Equal(userFileKinds(asked.node.Body.GetLinks()), []string{"mention docs/lanterns.md"}) {
+		if asked, _ := userFileMessage(t, entries, sidecar.HarnessPiRoleUser, prompt); !slices.Equal(userFileKinds(asked.node.Body.GetLinks()), []string{"mention docs/lanterns.txt"}) {
 			t.Errorf("Dana's words link %v", userFileKinds(asked.node.Body.GetLinks()))
 		}
 		for _, entry := range entries {
