@@ -752,6 +752,14 @@ user stack default sidecare2e TestE2eUserScrub16
 user stack default sidecare2e TestE2eUserScrub17
 user stack default sidecare2e TestE2eUserScrub18
 user stack default sidecare2e TestE2eUserScrub18Enclave
+user stack hosted sidecare2e TestE2eUserBw13 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw14 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw15 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw16 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw13 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw14 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw15 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw16 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw9 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw9 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw10 tags=sidecar_native_s5
