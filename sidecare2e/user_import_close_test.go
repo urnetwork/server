@@ -18,6 +18,26 @@ import (
 // How many windows one of these cases may open: each read of a source and each launch opens a few.
 const userImportWindowCount = 100
 
+// Accounts, in the close of the case that is running, for how the windows of an import's reads and launches end: the
+// exits' own ends, and the world's, which may come in the minute an exit still waits for a device that ended a session.
+func (self *userPublicNet) expectImportWindows(closing *caseClose) {
+	self.t.Helper()
+	self.expectWindowEnds(closing, userImportWindowCount)
+	ids := func() []string {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		ids := []string{}
+		for _, exit := range self.exits {
+			ids = append(ids, exit.clientId.String())
+		}
+		return ids
+	}()
+	if err := closing.Surprises().Expect("the world ends while an exit waits its minute for a device that ended the session", sidecartest.CaseSurpriseError,
+		`\] \[tls\](`+strings.Join(ids, "|")+`) server c=false `+caseRedisId+` completeHandshake failed: context canceled$`, 0, userImportWindowCount*len(ids)); err != nil {
+		self.t.Fatal(err)
+	}
+}
+
 // Keeps what Dana's terminal showed as what, which must say each of parts.
 func (self *userImportDesk) shows(what string, text string, parts ...string) {
 	screens := self.closing.Screens()

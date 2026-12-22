@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // ENC-3's hosted prerequisites run on ordinary admitted devices on the real-DNS
 // checkout. A synthetic crossing request exercises the shipped approval path.
@@ -29,6 +29,7 @@ import (
 // Dana's private mail stays in her account. Her second device reviews the
 // exact simulated build crossing from the already tainted mail run.
 func TestE2eUserEnc3HostedCrossingConsent(t *testing.T) {
+	qualification := newUserVariantRun(t, "ENC-3", "default")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserMailWorld(t)
 		defer world.Close()
@@ -71,7 +72,9 @@ func TestE2eUserEnc3HostedCrossingConsent(t *testing.T) {
 		}
 		t.Log("Lee's builder verified the report signed by Lee's phone")
 		checkUserEnc3CrossingConsent(ctx, t, world, dana, danaRunId, privateMarker)
+		userEncRestartVaults(t, world, qualification)
 		checkUserEnc3Mailbox(ctx, t, leeMcp, lee.MailboxId, buildSubject, buildBody, privateMarker)
+		qualification.Complete()
 		t.Log("Dana's signed approval let one crossing through and Lee's mailbox stayed isolated")
 	})
 }

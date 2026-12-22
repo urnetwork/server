@@ -26,6 +26,7 @@ import (
 func TestE2eUserTier21StoreIndexer(t *testing.T) {
 	requireUserSdkFixture(t)
 	requireUserTierStorageCli(t)
+	closing := newTierClose(t, "TIER-21", false)
 	run := readUserTierStorageQualification(t, "TIER-21")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const fileCount, fileByteCount = 8, 1 << 20
@@ -47,13 +48,15 @@ func TestE2eUserTier21StoreIndexer(t *testing.T) {
 			t.Fatal(err)
 		}
 		world.Grant(ctx, t, repoId, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+		canaries := make([]string, 0, fileCount)
 		sums := make([][sha256.Size]byte, 0, fileCount)
 		for index := range fileCount {
 			body := make([]byte, fileByteCount)
 			if _, err := rand.NewChaCha8([32]byte{21, 3, byte(index)}).Read(body); err != nil {
 				t.Fatal(err)
 			}
-			copy(body, privacy.Capture.CanaryText(fmt.Sprintf("Sam's file %d", index)))
+			canaries = append(canaries, privacy.Canary(fmt.Sprintf("Sam's file %d", index)))
+			copy(body, canaries[index])
 			userVariantResult(ctx, t, "save a file", func(callback sdk.SidecarResultCallback) {
 				tablet.app.GetEvs().Write(repoId, userTierTransferStorePath(index), body, "", callback)
 			})
@@ -80,6 +83,7 @@ func TestE2eUserTier21StoreIndexer(t *testing.T) {
 			if sha256.Sum256(file.Data) != sum {
 				t.Fatalf("the phone synced %s with %d other bytes", userTierTransferStorePath(index), len(file.Data))
 			}
+			closing.Screens().Showed("phone", userTierTransferStorePath(index), string(file.Data[:len(canaries[index])]))
 		}
 
 		// The hosted store saw none of it.
@@ -90,6 +94,10 @@ func TestE2eUserTier21StoreIndexer(t *testing.T) {
 			t.Fatalf("the hosted store took %d requests for the files on Sam's NAS", len(calls))
 		}
 
+		closing.keepsItsOwnStore(world.Network, []sidecar.Id{
+			world.Nas.Binding.SidecarId, tablet.app.Core().Identity().SidecarId, phone.app.Core().Identity().SidecarId,
+		}, coreId)
+
 		// Each device's end closes its contracts, and the balance pays what they carried.
 		phone.close(t)
 		tablet.close(t)
@@ -97,6 +105,7 @@ func TestE2eUserTier21StoreIndexer(t *testing.T) {
 		// saved once and fetched once
 		checkUserTierTransferRelayed(ctx, t, world, 2*fileCount*fileByteCount)
 		privacy.Check(ctx, t)
+		closing.finish(ctx, t)
 	})
 	run.report(t)
 }

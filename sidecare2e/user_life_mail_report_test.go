@@ -143,7 +143,7 @@ func TestE2eUserLife2(t *testing.T) {
 			t.Fatalf("the reported sender's current tier and halts: %s, %+v", status.Tier, status.Halts)
 		}
 		halt := status.Halts[0]
-		life2AwaitEdgeHalt(ctx, t, world, settings, sender.NetworkId, halt.EndTime)
+		life2AwaitEdgeHalt(ctx, t, world, settings, sender.NetworkId, "", halt.EndTime)
 		life2CheckHaltedSend(ctx, t, world, settings.Mail, sender, halt.EndTime)
 		if result := pass(); result.HaltRecordedCount != 1 || result.SuspendedCount != 0 {
 			t.Fatalf("the two distinct reports should cause one network halt: %+v", result)
@@ -193,7 +193,7 @@ func TestE2eUserLife2(t *testing.T) {
 			t.Fatalf("the original action did not record the lift: %+v", action)
 		}
 		records.check(t, action.CaseId, haltId, reported.Domain)
-		life2AwaitEdgeHalt(ctx, t, world, settings, sender.NetworkId, 0)
+		life2AwaitEdgeHalt(ctx, t, world, settings, sender.NetworkId, "", 0)
 		recovered := life2Send(ctx, t, world, settings.Mail, sender, "after-appeal", capture.CanaryText("message after appeal"))
 		life2CheckThirdHalt(ctx, t, world, sender.NetworkId, recovered, pass, deliver)
 		life2Send(ctx, t, world, settings.Mail, neighbor, "neighbor-while-suspended", capture.CanaryText("unrelated message during suspension"))
@@ -205,6 +205,10 @@ func TestE2eUserLife2(t *testing.T) {
 
 		stores, err := sidecart3.CaptureStores(world.T3().Net(), nil)
 		if err != nil {
+			t.Fatal(err)
+		}
+		// a listener's lease keeps its own ticket key in its one Redis row (DESIGN D-SOCK-23), and nowhere else
+		if err := capture.ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassRedis, "redis {sg_"); err != nil {
 			t.Fatal(err)
 		}
 		findings := capture.Scan()
@@ -491,6 +495,8 @@ func life2PrivacyFindingText(finding *sidecartest.PrivacyFinding) string {
 		keyClass = "TLS fleet daily"
 	case "tls_visitor_fleet_record", "tls_visitor_fleet_affinity":
 		keyClass = "TLS fleet derived"
+	case "socket_ticket_lease_key":
+		keyClass = "socket listener lease"
 	}
 	namespace := "other"
 	switch {
@@ -498,6 +504,8 @@ func life2PrivacyFindingText(finding *sidecartest.PrivacyFinding) string {
 		namespace = "MX fleet daily"
 	case strings.HasPrefix(finding.Source, life2TlsFleetSourcePrefix):
 		namespace = "TLS fleet daily"
+	case strings.HasPrefix(finding.Source, "redis {sg_"):
+		namespace = "socket listener group"
 	}
 	return fmt.Sprintf("%s (key class %s, namespace %s, raw %t, direct %t)",
 		summary, keyClass, namespace, finding.Form == "raw", finding.View == "")
@@ -551,6 +559,7 @@ func TestUserLife2TlsFleetPrivacyScope(t *testing.T) {
 }
 
 type life2SentMail struct {
+	sendId  sidecar.Id
 	subject string
 	raw     []byte
 	ref     string
@@ -562,6 +571,12 @@ type life2SentMail struct {
 func life2Send(ctx context.Context, t testing.TB, world *World, settings *mailConcurrencySettings, network *mailNetwork, name string, body string) *life2SentMail {
 	t.Helper()
 	queued, token := life2Queue(ctx, t, world, settings, network, name, body)
+	return life2AwaitSent(ctx, t, world, settings, network, name, queued, token)
+}
+
+// What the world's MX and the edge hold of a message the network queued, once the MX has taken it.
+func life2AwaitSent(ctx context.Context, t testing.TB, world *World, settings *mailConcurrencySettings, network *mailNetwork, name string, queued *sidecar.MailSendResult, token string) *life2SentMail {
+	t.Helper()
 	if _, err := world.AwaitMailSendResult(ctx, network.Prover(), network.ReaderMail, queued.SendId, func(result *sidecar.SmtpSendResult) bool {
 		return len(result.Domains) == 1 && result.Domains[0].Outcome == sidecar.SmtpOutcomeSent
 	}, settings.Mail); err != nil {
@@ -609,7 +624,7 @@ func life2Send(ctx context.Context, t testing.TB, world *World, settings *mailCo
 			row = candidate
 			return true, nil
 		})
-		return &life2SentMail{subject: mailSubjectPrefix + token, raw: message.Transaction.Message, ref: refText, row: row}
+		return &life2SentMail{sendId: queued.SendId, subject: mailSubjectPrefix + token, raw: message.Transaction.Message, ref: refText, row: row}
 	}
 	t.Fatalf("the private MX has no receipt for %s", name)
 	return nil
@@ -629,12 +644,16 @@ func life2Queue(ctx context.Context, t testing.TB, world *World, settings *mailC
 	return queued, token
 }
 
-// Wait for the unmodified edge's hold reload, both when the actual halt arrives and when the appeal removes it.
-func life2AwaitEdgeHalt(ctx context.Context, t testing.TB, world *World, settings *mailReportSealSettings, networkId server.Id, end int64) {
+// Wait for the unmodified edge's hold reload, both when the actual halt arrives and when the appeal removes it: the
+// network's halt, or with a label that burner's alone.
+func life2AwaitEdgeHalt(ctx context.Context, t testing.TB, world *World, settings *mailReportSealSettings, networkId server.Id, label string, end int64) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, settings.ReadTimeout)
 	defer cancel()
-	key := "{smq_" + sidecar.Id(networkId).String() + "}"
+	key, field := "{smq_"+sidecar.Id(networkId).String()+"}", "h"
+	if label != "" {
+		field += ":" + label
+	}
 	var want string
 	if end != 0 {
 		want = strconv.FormatInt(end, 10)
@@ -646,7 +665,7 @@ func life2AwaitEdgeHalt(ctx context.Context, t testing.TB, world *World, setting
 		if err != nil {
 			t.Fatalf("read the SMTP edge's halt projection: %v", err)
 		}
-		if string(fields["h"]) == want {
+		if string(fields[field]) == want {
 			return
 		}
 		select {
@@ -660,6 +679,12 @@ func life2AwaitEdgeHalt(ctx context.Context, t testing.TB, world *World, setting
 func life2CheckHaltedSend(ctx context.Context, t testing.TB, world *World, settings *mailConcurrencySettings, network *mailNetwork, end int64) {
 	t.Helper()
 	queued, token := life2Queue(ctx, t, world, settings, network, "during-halt", world.T3().Net().Capture().CanaryText("held message"))
+	life2RequireHeld(ctx, t, world, settings, network, queued, token, end)
+}
+
+// Requires that a queued message waits for the end of the halt that holds it, and that the MX has not seen it.
+func life2RequireHeld(ctx context.Context, t testing.TB, world *World, settings *mailConcurrencySettings, network *mailNetwork, queued *sidecar.MailSendResult, token string, end int64) {
+	t.Helper()
 	if _, err := world.AwaitMailSendResult(ctx, network.Prover(), network.ReaderMail, queued.SendId, func(result *sidecar.SmtpSendResult) bool {
 		if len(result.Domains) != 1 || result.Domains[0].Outcome != sidecar.SmtpOutcomeDeferred {
 			return false
@@ -711,15 +736,20 @@ func life2CheckThirdHalt(ctx context.Context, t testing.TB, world *World, networ
 // hop uses the same fixture SMTP address and receipt time as the send log.
 func life2Feedback(ctx context.Context, t testing.TB, world *World, sent *life2SentMail, kind string, headersOnly bool) []byte {
 	t.Helper()
-	mx := world.dnssec.sender
-	received := fmt.Appendf(nil, "Received: from %s ([%s]) by %s; %s\r\n",
-		world.HostsSettings().SmtpHeloName, sent.row.SendingAddress, mx.settings.MxHost, sent.row.EndTime.UTC().Format(time.RFC1123Z))
-	message := sidecartest.BuildSmtpArfReport(mx.Domain(), kind, append(received, sent.raw...), headersOnly)
-	signed, err := signWorldMailReport(ctx, mx, "fbl", message)
+	signed, err := signWorldMailReport(ctx, world.dnssec.sender, "fbl", life2FeedbackText(world, sent, sent.raw, sent.row.EndTime, kind, headersOnly))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return signed
+}
+
+// The report of the operator before it signs it, about raw as its MX would have taken it from sent's address at that
+// time.
+func life2FeedbackText(world *World, sent *life2SentMail, raw []byte, at time.Time, kind string, headersOnly bool) []byte {
+	mx := world.dnssec.sender
+	received := fmt.Appendf(nil, "Received: from %s ([%s]) by %s; %s\r\n",
+		world.HostsSettings().SmtpHeloName, sent.row.SendingAddress, mx.settings.MxHost, at.UTC().Format(time.RFC1123Z))
+	return sidecartest.BuildSmtpArfReport(mx.Domain(), kind, append(received, raw...), headersOnly)
 }
 
 func life2ReportNetwork(ctx context.Context, t testing.TB, world *World, network *mailNetwork) *mailReportNetwork {

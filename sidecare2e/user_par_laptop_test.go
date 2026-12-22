@@ -132,6 +132,8 @@ type userParDeskArgs struct {
 	Calendar bool
 	// Whether the world runs the broker, for a case that spends or raises a budget.
 	Compute bool
+	// Whether the person's machines have room for all the case runs at once, whatever else the test's own host does.
+	Roomy bool
 	// The variant the case's header names; empty for default.
 	Variant string
 }
@@ -339,8 +341,9 @@ func (self *userParDesk) policy(args *userParDeskArgs, settings *sidecar.Sidecar
 		// the Harness's own: the servers hold the device's signed writes and tokens to the real one
 		settings.Harness.SetClockForTest(self.calendar)
 	}
-	// what else runs on the test's host is no load of the person's machine
-	newUserParHost(name).install(settings)
+	if args.Roomy {
+		newUserParHost(name).install(settings)
+	}
 	if self.compute != nil {
 		self.compute.configureDevice("", settings)
 	}

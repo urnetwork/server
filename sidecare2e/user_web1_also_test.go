@@ -102,6 +102,44 @@ func TestE2eUserWeb1Interruptions(t *testing.T) {
 	})
 }
 
+// On Community a name on the web needs an account whose address Dana proved: until she enters the code ur.io mails her,
+// her own yes publishes nothing and orders no certificate.
+func TestE2eUserWeb1Unverified(t *testing.T) {
+	settings := defaultUserWeb1Settings()
+	settings.Unverified = true
+	runUserWebWorld(t, newUserVariantRun(t, "WEB-1", userVariantStore), settings, func(ctx context.Context, t testing.TB, world *userWeb1World) {
+		app := newUserWeb1App(t, "Dana's laptop", world.privacy.Canary("app-page"), world.run.Seed, 1024)
+		asking := world.ask(ctx, t, world.Laptop, userWeb1RefuseHost, app.target(), sidecar.TlsPublishAudienceMembers, "--expires=1h")
+		world.approves(ctx, t, userWeb1RefuseHost, sidecar.TlsPublishAudienceMembers)
+		screen := world.publishesNothing(ctx, t, asking, userWeb1RefuseHost)
+		if record, err := world.certificate(ctx, world.Laptop.Name, world.Laptop.Binding.SidecarId); err == nil {
+			t.Fatalf("an account nobody verified has a certificate that is %s: %s", record.State, screen)
+		}
+
+		account := &userTierPlanMail{world: world.World, root: "Bearer " + world.owner(ctx, t)}
+		account.verifyAccount(ctx, t, world.unverifiedAddress)
+		if err := s5Wait(ctx, func() error {
+			if verified, loaded := world.stack.apiCertsAbuse.Verified(connect.Id(world.NetworkId())); !loaded || !verified {
+				return errors.New("the certificate API has not heard that the account is verified")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		site := world.publish(ctx, t, world.Laptop, userWeb1AppHost, app.target(), sidecar.TlsPublishAudienceMembers)
+		member := world.browser(t, "a member")
+		member.signIn(ctx, t, site, world.member, "/")
+		if world.run.Chaos {
+			if err := world.World.Restart(WorldBlockTlsedge); err != nil {
+				t.Fatal(err)
+			}
+			world.run.AddFaults(1)
+		}
+		member.opens(ctx, t, site, app, "/")
+		world.unpublish(ctx, t, site)
+	})
+}
+
 // Dana's desktop publishes the name her laptop serves, with her yes and a certificate of its own. Visitors reach both,
 // and when the desktop ends its publish the streams on the laptop go on and every visitor finds the laptop.
 //
@@ -180,6 +218,23 @@ func TestE2eUserWeb1SecondListener(t *testing.T) {
 // Closes the laptop's lid: its daemon stands still, with every connection it has, until the answered function opens it.
 func (self *userVariantNative) sleep(t testing.TB) (wake func()) {
 	t.Helper()
+	pid := self.daemonPid(t)
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	wake = sync.OnceFunc(func() {
+		if err := syscall.Kill(pid, syscall.SIGCONT); err != nil {
+			t.Errorf("wake the %s: %v", self.Name, err)
+		}
+	})
+	// a daemon left asleep would never hear that the case is over
+	userVariantCleanup(t, wake)
+	return wake
+}
+
+// The process of the one daemon the device runs.
+func (self *userVariantNative) daemonPid(t testing.TB) int {
+	t.Helper()
 	entries, err := filepath.Glob("/proc/[0-9]*/exe")
 	if err != nil {
 		t.Fatal(err)
@@ -207,24 +262,14 @@ func (self *userVariantNative) sleep(t testing.TB) (wake func()) {
 	if len(daemons) != 1 {
 		t.Fatalf("the %s runs %d daemons", self.Name, len(daemons))
 	}
-	if err := syscall.Kill(daemons[0], syscall.SIGSTOP); err != nil {
-		t.Fatal(err)
-	}
-	wake = sync.OnceFunc(func() {
-		if err := syscall.Kill(daemons[0], syscall.SIGCONT); err != nil {
-			t.Errorf("wake the %s: %v", self.Name, err)
-		}
-	})
-	// a daemon left asleep would never hear that the case is over
-	userVariantCleanup(t, wake)
-	return wake
+	return daemons[0]
 }
 
 // The certificate authority asks for the device's certificate to be renewed now, and the certs worker renews it.
 // Answers the new one.
 func (self *userWeb1World) renew(ctx context.Context, t testing.TB, native *userVariantNative) *x509.Certificate {
 	t.Helper()
-	current, err := self.certificate(ctx, native)
+	current, err := self.certificate(ctx, native.Name, native.Binding.SidecarId)
 	if err != nil || current.State != sidecar.TlsCertStateIssued {
 		t.Fatalf("the %s has no certificate to renew: %+v (%v)", native.Name, current, err)
 	}
@@ -245,7 +290,7 @@ func (self *userWeb1World) renew(ctx context.Context, t testing.TB, native *user
 		}
 		if err := s5Wait(ctx, func() error {
 			var err error
-			if renewal, err = self.certificate(ctx, native); err != nil {
+			if renewal, err = self.certificate(ctx, native.Name, native.Binding.SidecarId); err != nil {
 				return err
 			}
 			if !pass.ended() {

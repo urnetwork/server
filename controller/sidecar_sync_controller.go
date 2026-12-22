@@ -194,6 +194,10 @@ type SidecarSyncCoreResult struct {
 	// last stated features lack one of AuthFeatures, each to pause at its turning-on until it
 	// updates. Advisory, never authority.
 	AuthFeaturesLacking *SidecarSyncCoreLackingResult `json:"auth_features_lacking,omitempty"`
+	// The newest devices bound under the caller's member that api's log does not admit, for the
+	// caller to check against the log it follows and ask its person about (§5.6; START-2,
+	// sidecar_member_devices_controller.go). Advisory, never authority; absent for none.
+	MemberDevices []*SidecarSyncCoreDeviceResult `json:"member_devices,omitempty"`
 }
 
 // The sidecars a core answer lists as lacking a feature the services implement.
@@ -284,12 +288,14 @@ func SidecarSyncTopicWithFeatures(topic string, since string, authFeatures strin
 	// a candidate only, so a binary without §5.15's tables says false and the client's own config decides
 	revoked := false
 	var lacking *SidecarSyncCoreLackingResult
+	var memberDevices []*SidecarSyncCoreDeviceResult
 	if server.SidecarMg1Linked() {
 		if view := model.GetSidecarIdentityByClient(clientSession.Ctx, networkId, server.Id(clientId)); view != nil {
 			revoked = strings.EqualFold(view.Status, model.SidecarIdentityStatusRevoked)
 			// a revoked sidecar states nothing: its removal drops its entry
 			if !revoked {
 				lacking = sidecarSyncCoreFeatures(clientSession.Ctx, networkId, view.SidecarId, sidecar.ParseAuthFeatureNames(authFeatures), features)
+				memberDevices = sidecarSyncCoreMemberDevices(clientSession.Ctx, clientSession.ByJwt, view)
 			}
 		}
 	}
@@ -300,5 +306,6 @@ func SidecarSyncTopicWithFeatures(topic string, since string, authFeatures strin
 		Revoked:             revoked,
 		AuthFeatures:        features.Names(),
 		AuthFeaturesLacking: lacking,
+		MemberDevices:       memberDevices,
 	}, nil
 }

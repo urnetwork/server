@@ -57,6 +57,7 @@ func runExtendedSafetyDisclosureWorld(t *testing.T, extension *directComputeExte
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		settings.CaseClose = caseCloseRunning.Load()
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, sidecarYamlLines...)

@@ -38,7 +38,7 @@ import (
 
 // Two independent private networks exercise the supported storage lifecycle
 // at a chosen exit and a lapsed Team grant.
-func TestE2eUserHome8(t *testing.T) {
+func TestE2eUserHome8DowngradeLifecycle(t *testing.T) {
 	requireUserHomeDowngradePrivateNetwork(t)
 	t.Run("chosen-exit-signed-nas-and-retirement", func(t *testing.T) {
 		e2eTestEnv().Run(t, runUserHome8ChosenExit)
