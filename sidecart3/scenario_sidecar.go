@@ -77,6 +77,7 @@ type T3SidecarSettings struct {
 	// How long, in real time, closing a sidecar may take.
 	CloseTimeout time.Duration
 	// Optional device clock for a scenario that controls timers. Keep it close to real time for server authentication.
+	// It is every device's: a clock that one device's own settings name is replaced by it, or by real time where it is nil.
 	DeviceClock sidecar.Clock
 	// Optional store medium for each device. A nil result keeps the memory backend.
 	StoreBackendForDevice func(name string) (sidecar.SidecarStoreBackend, error)
