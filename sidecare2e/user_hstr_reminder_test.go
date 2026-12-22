@@ -1,0 +1,288 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// HSTR-12: Sam's laptop runs one agent on a strong model and one on a weak one, forty minutes each. A turn is held at
+// the model while both clocks move, the Harness's and its status writer's, so a turn takes the minutes the case gives
+// it. The strong agent works so that every reminder the Harness has comes due; the weak one works the same way and must
+// hear none of them.
+package sidecare2e
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+const (
+	// it names no file and asks for no report, so the Harness grades neither result
+	hstr12Prompt = "Look after the shop this afternoon."
+	hstr12Order  = "order.md"
+
+	// the core skill's line on the status, as each reader has it
+	hstr12SkillLine = "- status: the Harness keeps your status line for you. Write agent_summary when reminded, at the end of a task and"
+	hstr12WeakLine  = "the Harness keeps your status line and writes your summaries; ur agents summary is there when you want to write one"
+
+	// the strong agent's other two reminders, in the Harness's words
+	hstr12PlanReminder  = "For a task with three or more steps, call work_plan with your goal and steps and keep it current."
+	hstr12BatchReminder = "Make the calls that don't depend on each other in one response."
+)
+
+// What the shop's folder holds. No note names another, so each read stands alone.
+var hstr12Notes = map[string]string{
+	"till.md": "The till opened with 40.\n", "shelf.md": "The top row is half empty.\n", "door.md": "The bell sticks.\n",
+	"post.md": "Two parcels came.\n", "stock.md": "Nine boxes are left.\n",
+}
+
+// The laptop with the second clock, the one its status writer counts an agent's work by.
+type hstr12Desk struct {
+	*dueDesk
+	status *dueClock
+}
+
+// One agent at work: its model's part and the minutes its turns have taken.
+type hstr12Agent struct {
+	desk *hstr12Desk
+	name sidecar.AgentName
+	id   string
+	role *dueRole
+	live sidecar.HarnessAgent
+	// the last request it made, and how long its turns have taken together
+	last   *sidecar.InferRequest
+	worked time.Duration
+	// what the test does while the next request is held, once
+	during func()
+}
+
+// Opens an agent on model with the shop's notes in its folder.
+func (self *hstr12Desk) start(t testing.TB, name, model string) *hstr12Agent {
+	t.Helper()
+	id, live := self.agent(t, name, model)
+	for path, text := range hstr12Notes {
+		self.put(t, path, text)
+	}
+	return &hstr12Agent{desk: self, name: sidecar.AgentName(name), id: id, role: self.role(model), live: live}
+}
+
+// Plays one turn that takes this long, and returns the request it answered. The first follows the person's prompt.
+func (self *hstr12Agent) turn(ctx context.Context, t testing.TB, take time.Duration, text string, calls ...*computetest.ScriptedToolCall) *sidecar.InferRequest {
+	t.Helper()
+	turn := self.role.turn(t, text, calls...)
+	if self.last == nil {
+		if err := self.desk.view.Prompt(self.id, hstr12Prompt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	self.last = self.role.request(ctx, t, turn)
+	if self.during != nil {
+		self.during()
+		self.during = nil
+	}
+	self.desk.status.advanceTo(t, self.desk.status.Now().Add(take))
+	self.desk.clock.advanceTo(t, self.desk.clock.Now().Add(take))
+	self.worked += take
+	turn.stall.Release()
+	return self.last
+}
+
+// A poll that has not found the summary it waits for.
+var errHstr12Summary = errors.New("no such summary yet")
+
+// Waits for its summary to be a newer one than version from source, holding each of words.
+func (self *hstr12Agent) awaitSummary(ctx context.Context, t testing.TB, source sidecar.AgentSummarySource, version uint64, words ...string) *sidecar.AgentSummaryRead {
+	t.Helper()
+	window, cancel := context.WithTimeout(ctx, self.desk.settings.TerminalTimeout)
+	defer cancel()
+	last := &sidecar.AgentSummaryRead{}
+	err := s5Wait(window, func() error {
+		read, err := self.desk.agents.Summary(window, self.name)
+		if err != nil {
+			return err
+		}
+		if last = read; read.Summary == nil || read.Summary.Source != source || read.Version <= version {
+			return errHstr12Summary
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("after %s %s's summary is version %d, %+v, want one after %d from the %s: %v\n%v", self.worked, self.name, last.Version, last.Summary,
+			version, source, err, self.desk.refusals.list())
+	}
+	for _, word := range words {
+		if !strings.Contains(last.Summary.Text, word) {
+			t.Errorf("after %s %s's summary from the %s lacks %q:\n%s", self.worked, self.name, source, word, last.Summary.Text)
+		}
+	}
+	if !last.Trusted || len(last.PassedOver) != 0 {
+		t.Errorf("%s's summary is trusted: %t, over the versions %v", self.name, last.Trusted, last.PassedOver)
+	}
+	return last
+}
+
+// How often what was said to the agent holds words: the person's and the Harness's messages and every tool result, but
+// not its system prompt or its own words.
+func hstr12Heard(request *sidecar.InferRequest, words string) int {
+	count := 0
+	for _, message := range request.Messages {
+		if message.Role == sidecar.InferRoleUser || message.Role == sidecar.InferRoleTool {
+			count += strings.Count(message.Text(), words)
+		}
+	}
+	return count
+}
+
+// HSTR-12. A strong agent is reminded of its summary and writes it. A weak one is never asked for a summary, a plan or a
+// batch: the Harness writes its summaries, and one the weak agent writes by itself is kept.
+func TestE2eUserHstr12(t *testing.T) {
+	statusClock, refused := newDueClock(), &dueStatusRefusals{}
+	options := &dueOptions{Configure: func(core *sidecar.SidecarSettings) {
+		// the desk's own copy counts work in real time
+		skill := *core.Skill
+		core.Skill = &skill
+		sidecar.UseAgentStatusWriterForTest(t, core.Skill, statusClock, refused.note)
+	}}
+	withDueDesk(t, options, func(t testing.TB, ctx context.Context, opened *dueDesk) {
+		opened.refusals = refused
+		desk := &hstr12Desk{dueDesk: opened, status: statusClock}
+		runHstr12Strong(t, ctx, desk)
+		runHstr12Weak(t, ctx, desk)
+	})
+	if !t.Failed() && !t.Skipped() {
+		checkHstr12External(t)
+	}
+}
+
+// 1. The strong agent works for a quarter of an hour, hears that a summary is due and writes it, twice.
+func runHstr12Strong(t testing.TB, ctx context.Context, desk *hstr12Desk) {
+	agent := desk.start(t, "counter", dueWorker)
+	reads := []string{"till.md", "shelf.md", "door.md", "post.md", "stock.md"}
+	for _, path := range reads {
+		request := agent.turn(ctx, t, 3*time.Minute, "", dueCall(t, "read-"+path, "read", map[string]string{"path": path}))
+		if hstr12Heard(request, sidecar.AgentSummaryReminderText) != 0 {
+			t.Errorf("the strong agent is reminded of a summary after %s", agent.worked-3*time.Minute)
+		}
+	}
+	const first, second = "## Completed\n- Read the five notes.\n\n## Next\n- Order more boxes.", "## Completed\n- Wrote the order."
+	plan := duePlan{Goal: "Look after the shop", Ask: "Look after the shop.", Done: "The order is written.", FirstPass: []string{"order"},
+		Steps: []dueStep{{Id: "order", Title: "Write the order", State: string(sidecar.AgentWorkDoing), Pass: 1}}}
+	due := agent.turn(ctx, t, 7*time.Minute, "", dueCall(t, "summary-1", sidecar.AgentToolSummary, map[string]string{"text": first}),
+		dueCall(t, "plan", sidecar.AgentToolWorkPlan, plan))
+	if got := hstr12Heard(due, sidecar.AgentSummaryReminderText); got != 1 {
+		t.Errorf("at minute 15 the strong agent has heard %d summary reminders:\n%s", got, dueTail(due))
+	}
+	// what the weak agent must not hear is there to be heard
+	for _, reminder := range []string{hstr12PlanReminder, hstr12BatchReminder} {
+		if hstr12Heard(due, reminder) == 0 {
+			t.Errorf("after five single reads and no plan the strong agent never heard %q", reminder)
+		}
+	}
+	if text := due.Messages[0].Text(); !strings.Contains(text, "Write agent_summary when reminded") || strings.Contains(text, hstr12WeakLine) {
+		t.Error("the strong agent's prompt does not have the skill's own line on summaries")
+	}
+	agent.turn(ctx, t, 8*time.Minute, "", dueWrite(t, "order", hstr12Order, "Ten boxes.\n"))
+	written := agent.awaitSummary(ctx, t, sidecar.AgentSummarySourceAgent, 0, "Read the five notes.", "Order more boxes.")
+	again := agent.turn(ctx, t, 5*time.Minute, "", dueCall(t, "summary-2", sidecar.AgentToolSummary, map[string]string{"text": second}))
+	if got := hstr12Heard(again, sidecar.AgentSummaryReminderText); got != 2 {
+		t.Errorf("a quarter of an hour after its summary the strong agent has heard %d reminders:\n%s", got, dueTail(again))
+	}
+	last := agent.turn(ctx, t, 5*time.Minute, "The shop is looked after.")
+	if got := hstr12Heard(last, sidecar.AgentSummaryReminderText); got != 2 {
+		t.Errorf("having written its summary the strong agent has heard %d reminders", got)
+	}
+	desk.idle(ctx, t, agent.live)
+	desk.workspaceHolds(t, hstr12Order, "Ten boxes.\n")
+	agent.awaitSummary(ctx, t, sidecar.AgentSummarySourceAgent, written.Version, "Wrote the order.")
+	if agent.worked != 40*time.Minute {
+		t.Errorf("the strong agent worked %s", agent.worked)
+	}
+	agent.live.Close()
+}
+
+// 2 and 3. The weak agent works the same way and hears nothing of it. At minute 15 the Harness writes its summary, and
+// again after as long; the one it writes by itself with ur stays the newest.
+func runHstr12Weak(t testing.TB, ctx context.Context, desk *hstr12Desk) {
+	agent := desk.start(t, "stockroom", dueWeak)
+	for _, path := range []string{"till.md", "shelf.md", "door.md"} {
+		agent.turn(ctx, t, 3*time.Minute, "", dueCall(t, "read-"+path, "read", map[string]string{"path": path}))
+	}
+	agent.turn(ctx, t, 3*time.Minute, "", dueWrite(t, "order", hstr12Order, "Ten boxes.\n"))
+	agent.during = func() {
+		// the fourth turn has ended, at minute 12
+		if early, err := desk.agents.Summary(ctx, agent.name); err != nil || early.Summary != nil {
+			t.Errorf("the weak agent's summary after %s: %+v, %v", agent.worked, early, err)
+		}
+		// where the runner asks for a fault, the store goes and comes back just before the Harness writes to it
+		desk.interruptStore(t)
+	}
+	agent.turn(ctx, t, 3*time.Minute, "", dueCall(t, "read-post", "read", map[string]string{"path": "post.md"}))
+	sixth := agent.turn(ctx, t, 8*time.Minute, "", dueCall(t, "read-stock", "read", map[string]string{"path": "stock.md"}))
+	if hstr12Heard(sixth, sidecar.AgentSummaryReminderText) != 0 {
+		t.Error("the weak agent is reminded at minute 15")
+	}
+	first := agent.awaitSummary(ctx, t, sidecar.AgentSummarySourceHarness, 0, "touched ", hstr12Order, "the last request: "+hstr12Prompt)
+	agent.turn(ctx, t, 7*time.Minute, "", dueCall(t, "list", "ls", map[string]string{"path": "."}))
+	const own = "Counted the boxes, and the order is ready to send."
+	agent.awaitSummary(ctx, t, sidecar.AgentSummarySourceHarness, first.Version, hstr12Order)
+	agent.turn(ctx, t, 5*time.Minute, "", userBot7Ur(t, "own-summary", `agents summary "`+own+`"`))
+	last := agent.turn(ctx, t, 5*time.Minute, "The shop is looked after.")
+	desk.idle(ctx, t, agent.live)
+	desk.workspaceHolds(t, hstr12Order, "Ten boxes.\n")
+	if kept := agent.awaitSummary(ctx, t, sidecar.AgentSummarySourceAgent, first.Version, own); strings.TrimSpace(kept.Summary.Text) != own {
+		t.Errorf("the weak agent's own summary is kept as\n%s", kept.Summary.Text)
+	}
+	if agent.worked != 40*time.Minute {
+		t.Errorf("the weak agent worked %s", agent.worked)
+	}
+
+	system := last.Messages[0].Text()
+	if last.Messages[0].Role != sidecar.InferRoleSystem || strings.Count(system, hstr12WeakLine) != 1 || strings.Contains(system, "agent_summary") {
+		t.Errorf("the weak agent's prompt does not say who writes its summaries:\n%s", system)
+	}
+	for _, words := range []string{sidecar.AgentSummaryReminderText, "summary of your work", hstr12PlanReminder, hstr12BatchReminder, "agent_summary", "work_plan"} {
+		for _, message := range last.Messages {
+			// the answer to its own command may name the tool it ran
+			if message.Role != sidecar.InferRoleSystem && message.Role != sidecar.InferRoleAssistant && message.ToolCallId != "own-summary" && strings.Contains(message.Text(), words) {
+				t.Errorf("the weak agent is told %q:\n%s", words, message.Text())
+			}
+		}
+	}
+	prompts := 0
+	for _, message := range last.Messages {
+		text := message.Text()
+		switch {
+		case message.Role != sidecar.InferRoleUser || strings.HasPrefix(text, "Situation\nLocal time ") || strings.HasPrefix(text, "[sidecar] turn "):
+		case strings.Contains(text, hstr12Prompt):
+			prompts++
+		default:
+			t.Errorf("the weak agent was steered with\n%s", text)
+		}
+	}
+	if prompts != 1 {
+		t.Errorf("the weak agent has its person's request %d times", prompts)
+	}
+	agent.live.Close()
+}
+
+// Holds: a harness `ur install` set up has no Harness to write its summaries, so its skill keeps the line as it is.
+func checkHstr12External(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	sam := newUserFlHarnessHome(t, newUserFlHome(t, buildUserGatewayUr(t)), "claude")
+	installed := sam.converse(ctx, []userFlAnswer{{question: "write these changes to claude's files and record its config seal?", reply: "y"}}, "install", "claude")
+	if installed.err != nil {
+		t.Fatalf("ur install claude: %v\n%s", installed.err, installed.output)
+	}
+	skill, err := os.ReadFile(filepath.Join(sam.home, ".claude", "skills", "sidecar", "SKILL.md"))
+	if err != nil {
+		t.Fatalf("read the skill ur installed: %v\n%s", err, installed.output)
+	}
+	if text := string(skill); strings.Count(text, hstr12SkillLine) != 1 || strings.Contains(text, hstr12WeakLine) {
+		t.Errorf("the external harness's skill has another line on summaries:\n%s", text)
+	}
+}
