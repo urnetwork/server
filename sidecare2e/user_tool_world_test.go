@@ -64,6 +64,25 @@ type userToolWorldSettings struct {
 	Models []*sidecar.InferManifestModel
 }
 
+// Makes the vault of the person whose computer the network's first is, and answers the one that stands. Their phone, let
+// in a moment before, files one by itself, and of two the earlier in the network's log is the person's, which every
+// device then records to (sidecar/record_vault.go).
+func createUserToolVault(ctx context.Context, network *WorldNetwork) (sidecar.Id, error) {
+	if _, err := createWorldMemberVault(ctx, network); err != nil {
+		return sidecar.Id{}, err
+	}
+	owner := network.Owner()
+	config := owner.Follower().Client()
+	if err := config.CatchUp(ctx); err != nil {
+		return sidecar.Id{}, err
+	}
+	vaultId, ok := sidecar.NewRecordAuthView(config.State()).Vault(owner.MemberId)
+	if !ok {
+		return sidecar.Id{}, errors.New("the network's log names no vault of the person's")
+	}
+	return vaultId, nil
+}
+
 func defaultUserToolWorldSettings() *userToolWorldSettings {
 	return &userToolWorldSettings{
 		Name:            "dana-tool",
@@ -175,7 +194,7 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 		self.phone = openUserSdkPhoneWithApp(ctx, t, space, root, openApp, phoneComponents...)
 		defer self.phone.close(t)
 		userFindAdmitPhone(ctx, t, computer, self.phone.app)
-		if self.vaultId, err = createWorldMemberVault(ctx, self.network); err != nil {
+		if self.vaultId, err = createUserToolVault(ctx, self.network); err != nil {
 			t.Fatalf("create the member's vault: %v", err)
 		}
 		awaitWorldRepoKeys(t, ctx, base, self.network, self.vaultId)

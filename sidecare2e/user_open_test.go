@@ -1132,9 +1132,9 @@ const (
 // OPEN-6: Dana leaves edits unsaved on her phone, finishes them on the laptop, drops and restores a draft, opens it on
 // a third device, saves while the store is away, and loses her app while she types. The file changes only by her Save.
 func TestE2eUserOpen6(t *testing.T) {
-	qualification := userParQualificationFor(t, "OPEN-6", []string{"default"}, open6BeforeFinish, open6BeforeDrop, open6BeforeOffline)
-	withUserParStack(t, "dana-open-6", func(t testing.TB, ctx context.Context, stack *userParStack) {
-		notes := newOpen6Notes(ctx, t, stack)
+	place := openOpen6Case(t, "OPEN-6", open6BeforeFinish, open6BeforeDrop, open6BeforeOffline)
+	place.run(t, "dana-open-6", nil, nil, func(t testing.TB, ctx context.Context, stack *userParStack) {
+		notes := newOpen6Notes(ctx, t, stack, place)
 		version := notes.write(ctx, t, open6Path, open6Text)
 		notes.awaitReader(ctx, t, stack, "phone", stack.phone.app.Core())
 		address := notes.address(open6Path)
@@ -1162,7 +1162,7 @@ func TestE2eUserOpen6(t *testing.T) {
 		}
 
 		// 2: the file moves on, and she finishes the draft on the laptop
-		qualification.at(t, stack.world, open6BeforeFinish)
+		place.qualification.at(t, stack.world, open6BeforeFinish)
 		version = notes.write(ctx, t, open6Path, strings.Replace(open6Text, "on a Friday", "on a Monday", 1))
 		opened := laptop.open(t, sidecar.FileOpenArgs{Path: address, DraftId: left.Id})
 		if opened.State != sidecar.HarnessFileDraft || opened.Text != desks || opened.DraftId != left.Id {
@@ -1183,13 +1183,14 @@ func TestE2eUserOpen6(t *testing.T) {
 			t.Errorf("Finish was shown as\n%s", shown)
 		}
 		version++
+		notes.saved(open6Path, open6Laptop, text)
 		notes.want(ctx, t, "after the draft was finished", open6Path, version, text)
 		if row := open6Row(t, laptop.awaitWork(ctx, t, stack, 0), "closed", open6Title); row == nil || row.Id != left.Id || row.State != "finished" {
 			t.Errorf("the finished draft's row reads %+v", row)
 		}
-		if listed := stack.ur(ctx, t, "threads"); !strings.Contains(listed, "Nothing left behind") {
-			t.Errorf("ur threads still counts work:\n%s", listed)
-		}
+		listed := stack.ur(ctx, t, "threads")
+		open6Showed(open6Laptop, open6TerminalShown, listed)
+		place.Screens().Says(open6Laptop, open6TerminalShown, "Nothing left behind")
 
 		// 3: another draft, dropped and brought back
 		opened = laptop.open(t, sidecar.FileOpenArgs{Path: address})
@@ -1203,7 +1204,7 @@ func TestE2eUserOpen6(t *testing.T) {
 		if second.Id == left.Id {
 			t.Error("the second draft took the first one's thread")
 		}
-		qualification.at(t, stack.world, open6BeforeDrop)
+		place.qualification.at(t, stack.world, open6BeforeDrop)
 		preview := laptop.decide(t, sidecar.ThreadDrop, second.Id)
 		if shown := strings.Join(preview.Lines, "\n"); preview.Title != open6Title || !strings.Contains(shown, "30 days") {
 			t.Errorf("the drop was shown as %q\n%s", preview.Title, shown)
@@ -1230,6 +1231,7 @@ func TestE2eUserOpen6(t *testing.T) {
 		third := openUserSdkPhoneWithRoot(ctx, t, stack.space, strings.TrimPrefix(stack.team.Owner.Root, "Bearer "), sdk.SidecarComponentEvs)
 		defer third.close(t)
 		userFindAdmitPhone(ctx, t, stack.laptop, third.app)
+		place.admitted(third.app.Core(), open6Tablet)
 		thirdRecord := userBot5ApprovalReplica(ctx, t, third.app, stack.laptop, stack.vaultId)
 		notes.awaitReader(ctx, t, stack, "tablet", third.app.Core())
 		tablet := openOpen6Screen(t, "tablet", third, nil)
@@ -1244,6 +1246,7 @@ func TestE2eUserOpen6(t *testing.T) {
 			t.Fatalf("the tablet's save answered %+v", view)
 		}
 		version, text = version+1, rooms
+		notes.saved(open6Path, open6Tablet, text)
 		tablet.leave(ctx, t)
 		if err := thirdRecord.Flush(ctx); err != nil {
 			t.Fatal(err)
@@ -1252,7 +1255,7 @@ func TestE2eUserOpen6(t *testing.T) {
 		laptop.awaitWork(ctx, t, stack, 0)
 
 		// 4: her phone's save finds the store away
-		qualification.at(t, stack.world, open6BeforeOffline)
+		place.qualification.at(t, stack.world, open6BeforeOffline)
 		screen = openOpen6Screen(t, "phone", stack.phone, nil)
 		if view := screen.open(ctx, t, address, ""); view.Text != text || view.Dirty {
 			t.Fatalf("the phone opened %+v, want the tablet's save", view)
@@ -1271,12 +1274,14 @@ func TestE2eUserOpen6(t *testing.T) {
 		if line := view.Revision.File().Line(); line != "Waits for the store · notes/123.md" {
 			t.Errorf("the waiting save reads %q", line)
 		}
+		place.Screens().Says(open6Phone, open6EditorShown, "Waits for the store · notes/123.md")
 		if err := stack.world.Start(WorldBlockEvs); err != nil {
 			t.Fatal(err)
 		}
 		text = strings.Replace(offline, "on a Monday", "on a Tuesday", 1)
 		screen.awaitWithin(ctx, t, open6StoreWait, "the save made with the store back", func(view *open6View) bool { return !view.Dirty && view.Text == text })
 		version++
+		notes.saved(open6Path, open6Phone, text)
 		notes.want(ctx, t, "after the store came back", open6Path, version, text)
 		phone.awaitWork(ctx, t, stack, 0)
 
@@ -1309,13 +1314,14 @@ func TestE2eUserOpen6(t *testing.T) {
 			t.Errorf("the recovered draft's save answered %+v", view)
 		}
 		version++
+		notes.saved(open6Path, open6Phone, text)
 		notes.want(ctx, t, "at the end", open6Path, version, text)
+		place.Screens().Says(open6Tablet, open6EditorShown, "Three rooms on the north side.")
 		phone.awaitWork(ctx, t, stack, 0)
 		laptop.awaitWork(ctx, t, stack, 0)
 		screen.leave(ctx, t)
 
-		checkUserParPrivacy(t, stack.privacy, []string{open6Path, "Four desks for the new studio.", "Three rooms on the north side.", "Five desks for the new studio.", "Paint the walls."})
-		qualification.report(t)
+		place.private(t, open6Path, "Four desks for the new studio.", "Three rooms on the north side.", "Five desks for the new studio.", "Paint the walls.")
 	})
 }
 
@@ -1349,9 +1355,9 @@ const (
 // OPEN-11: Dana edits a file at the console with no editor of her own. Each key does its one thing while a run goes on
 // beside her: none stops it, leaves with an edit lost, or needs a second press.
 func TestE2eUserOpen11(t *testing.T) {
-	qualification := userParQualificationFor(t, "OPEN-11", []string{"default"}, open11BeforeOpen, open11BeforeConflict, open11BeforeList)
-	withUserParStack(t, "dana-open-11", func(t testing.TB, ctx context.Context, stack *userParStack) {
-		notes := newOpen6Notes(ctx, t, stack)
+	place := openOpen6Case(t, "OPEN-11", open11BeforeOpen, open11BeforeConflict, open11BeforeList)
+	place.run(t, "dana-open-11", nil, nil, func(t testing.TB, ctx context.Context, stack *userParStack) {
+		notes := newOpen6Notes(ctx, t, stack, place)
 		version := notes.write(ctx, t, open6Path, open11Text)
 		address := notes.address(open6Path)
 		events := newUserPar12Events()
@@ -1373,7 +1379,7 @@ func TestE2eUserOpen11(t *testing.T) {
 		}
 
 		// 1: the prompt holds a draft, and /open above it shows the card
-		qualification.at(t, stack.world, open11BeforeOpen)
+		place.qualification.at(t, stack.world, open11BeforeOpen)
 		console.write(ctx, t, open11Draft)
 		openAbove := func() {
 			t.Helper()
@@ -1414,6 +1420,7 @@ func TestE2eUserOpen11(t *testing.T) {
 		console.press(t, open6Save)
 		version++
 		console.awaitSaid(ctx, t, "Saved notes/123.md · version "+strconv.FormatUint(version, 10)+" · +2")
+		notes.saved(open6Path, open6Laptop, text)
 		notes.want(ctx, t, "after Ctrl-S", open6Path, version, text)
 
 		console.editor(ctx, t, open6Path, open6Rows(1, "Opening hours"))
@@ -1437,6 +1444,7 @@ func TestE2eUserOpen11(t *testing.T) {
 			t.Errorf("after undo, redo and a save the file is at version %d with %q", signed.Version, held)
 		}
 		text = held
+		notes.saved(open6Path, open6Laptop, text)
 
 		// no key above stopped the run
 		if !agent.Running() {
@@ -1449,7 +1457,7 @@ func TestE2eUserOpen11(t *testing.T) {
 		console.await(ctx, t, "the run's answer", func(screen *userPar12Screen) bool { return screen.holds("There are forty chairs.") })
 
 		// 4: the same line changes elsewhere before Ctrl-S
-		qualification.at(t, stack.world, open11BeforeConflict)
+		place.qualification.at(t, stack.world, open11BeforeConflict)
 		console.editor(ctx, t, open6Path, open6Rows(1, "Opening hours"))
 		console.press(t, "Late ")
 		console.awaitPainted(ctx, t, "the line typed on", open6Holds(open6Rows(1, "Late Opening hours"), open6Unsaved, open6Hint))
@@ -1476,9 +1484,10 @@ func TestE2eUserOpen11(t *testing.T) {
 		console.awaitSaid(ctx, t, "Saved a copy, "+open6CopyPath)
 		notes.want(ctx, t, "after the copy", open6Path, version, theirs)
 		notes.wantNew(ctx, t, "after the copy", open6CopyPath, mine)
+		notes.saved(open6CopyPath, open6Laptop, mine)
 
 		// 5: forty files, then five hundred
-		qualification.at(t, stack.world, open11BeforeList)
+		place.qualification.at(t, stack.world, open11BeforeList)
 		notes.fill(ctx, t, 0, 38)
 		console.awaitPrompt(ctx, t, "")
 		console.press(t, "/open notes"+userPar12Enter)
@@ -1533,15 +1542,16 @@ func TestE2eUserOpen11(t *testing.T) {
 		next.press(t, open6Save)
 		version++
 		next.awaitSaid(ctx, t, "Saved notes/123.md · version "+strconv.FormatUint(version, 10)+" · +1 −1")
+		notes.saved(open6Path, open6Laptop, "Early "+theirs)
 		notes.want(ctx, t, "at the end", open6Path, version, "Early "+theirs)
+		place.Screens().Says(open6Laptop, open6TerminalShown, "Changed while you edited", "Saved a copy, "+open6CopyPath, "500 matches")
 		next.leave(ctx, t)
 		if review := (&open6Files{device: "laptop", app: stack.desk}).awaitWork(ctx, t, stack, 0); review.Questions != 0 || review.Problems != 0 {
 			t.Errorf("the case left %+v behind", review)
 		}
 		agent.Close()
 
-		checkUserParPrivacy(t, stack.privacy, []string{"Three desks for the new studio.", "Nine to five", "Late Opening hours", "Early Closing hours", "Plan 123 of the studio."})
-		qualification.report(t)
+		place.private(t, open6Path, "Three desks for the new studio.", "Nine to five", "Late Opening hours", "Early Closing hours", "Plan 123 of the studio.")
 	})
 }
 
@@ -1561,10 +1571,10 @@ const (
 // OPEN-8: Dana's save is hers in the record, and the agents that read the file are told of it once before their next
 // request, the strong and the weak alike. The agent that never read it hears nothing, and none is woken.
 func TestE2eUserOpen8(t *testing.T) {
-	qualification := userParQualificationFor(t, "OPEN-8", []string{"default"}, open8BeforeSave, open8BeforeTwice, open8BeforeToken)
+	place := openOpen6Case(t, "OPEN-8", open8BeforeSave, open8BeforeTwice, open8BeforeToken)
 	models := []*sidecar.InferManifestModel{userParDeskModel(open8Model, sidecar.HarnessStrengthWeak)}
-	withUserParStackModels(t, "dana-open-8", models, func(t testing.TB, ctx context.Context, stack *userParStack) {
-		notes := newOpen6Notes(ctx, t, stack)
+	place.run(t, "dana-open-8", models, nil, func(t testing.TB, ctx context.Context, stack *userParStack) {
+		notes := newOpen6Notes(ctx, t, stack, place)
 		version := notes.write(ctx, t, open6Path, open8Text)
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		strong := stack.agent(ctx, t, open8Strong, sidecar.HarnessToolEvsRead)
@@ -1587,7 +1597,7 @@ func TestE2eUserOpen8(t *testing.T) {
 		}
 
 		// 1: she saves from the strong agent's session
-		qualification.at(t, stack.world, open8BeforeSave)
+		place.qualification.at(t, stack.world, open8BeforeSave)
 		opened := laptop.open(t, sidecar.FileOpenArgs{Path: notes.address(open6Path), AgentId: strong.Id().String()})
 		if opened.State != sidecar.HarnessFileOpened || opened.Text != open8Text {
 			t.Fatalf("the laptop opened %+v", opened)
@@ -1600,6 +1610,8 @@ func TestE2eUserOpen8(t *testing.T) {
 		if saved.State != sidecar.HarnessFileSaved || saved.VersionNumber != version || !slices.Equal(saved.Told, []string{open8Strong, open8Weak}) {
 			t.Fatalf("the save answered %+v, want version %d told to both readers", saved, version)
 		}
+		notes.saved(open6Path, open6Laptop, text)
+		place.Screens().Says(open6Laptop, open6EditorShown, saved.File().Line())
 		notes.want(ctx, t, "after the save", open6Path, version, text)
 		stack.personChanges(ctx, t, open6Path, 1)[0].check(t, open8Text, text, false)
 		if edit := stack.sessionEdits(ctx, t, strong.Run().Id(), 1)[0]; !strings.Contains(edit, "The person saved notes/123.md at ") ||
@@ -1626,7 +1638,7 @@ func TestE2eUserOpen8(t *testing.T) {
 
 		// 3: two saves before the strong agent's next request are one note, from the version it last read
 		stack.readNotes(ctx, t, notes, strong, "Read the notes once more.", "Two lamps.")
-		qualification.at(t, stack.world, open8BeforeTwice)
+		place.qualification.at(t, stack.world, open8BeforeTwice)
 		between := strings.Replace(text, "Two lamps.", "Five lamps.", 1)
 		if saved := laptop.save(t, opened.SessionId, between, ""); saved.State != sidecar.HarnessFileSaved || saved.VersionNumber != version+1 {
 			t.Fatalf("the second save answered %+v", saved)
@@ -1637,6 +1649,8 @@ func TestE2eUserOpen8(t *testing.T) {
 			t.Fatalf("the third save answered %+v", saved)
 		}
 		version += 2
+		notes.saved(open6Path, open6Laptop, between)
+		notes.saved(open6Path, open6Laptop, text)
 		told := stack.nextTold(ctx, t, strong, "Is the plan still right?")
 		if last := len(told) - 1; last != 1 || !open8Notice(open6Path, version, "+2 −2", "-Two lamps.\n-One plant.\n+Five lamps.\n+Nine plants.\n").MatchString(told[last]) {
 			t.Errorf("after two saves %s was told %q, want one more note", open8Strong, told)
@@ -1646,13 +1660,14 @@ func TestE2eUserOpen8(t *testing.T) {
 		changes[2].check(t, between, text, false)
 
 		// a token she writes is in the file as she wrote it, and nowhere else
-		qualification.at(t, stack.world, open8BeforeToken)
+		place.qualification.at(t, stack.world, open8BeforeToken)
 		stack.readNotes(ctx, t, notes, strong, "Read the notes a last time.", "Nine plants.")
 		token := "ghp_" + strings.Join([]string{"Rm2Xv7Kc9Lp4", "Hd6Bq1Tz8Wn3", "Jf5Gs0Ya7Ue2"}, "")
-		stack.privacy.AddSecret("the token Dana wrote", []byte(token))
-		laptop.save(t, opened.SessionId, text+"The studio's key is "+token+" for now.\n", "")
+		withToken := text + "The studio's key is " + token + " for now.\n"
+		laptop.save(t, opened.SessionId, withToken, "")
 		version++
-		notes.want(ctx, t, "after the save with a token", open6Path, version, text+"The studio's key is "+token+" for now.\n")
+		notes.saved(open6Path, open6Laptop, withToken)
+		notes.want(ctx, t, "after the save with a token", open6Path, version, withToken)
 		change := stack.personChanges(ctx, t, open6Path, 4)[3]
 		if held := string(change.blob.GetContent()); !change.blob.GetRedacted() || strings.Contains(held, token) || !strings.HasPrefix(held, text+"The studio's key is ") {
 			t.Errorf("the record holds the token's save as %q", held)
@@ -1679,8 +1694,7 @@ func TestE2eUserOpen8(t *testing.T) {
 		laptop.awaitWork(ctx, t, stack, 0)
 		stack.closeAgents()
 
-		checkUserParPrivacy(t, stack.privacy, []string{"Three desks for the new studio.", "Four desks for the new studio.", "Two rooms on the north side."})
-		qualification.report(t)
+		place.private(t, open6Path, token, "Three desks for the new studio.", "Four desks for the new studio.", "Two rooms on the north side.")
 	})
 }
 
@@ -1698,13 +1712,13 @@ const (
 // neighbouring ones are hers to choose about, and a write of the agent's waits while she has unsaved changes. Each
 // version stays in the file's history with who wrote it.
 func TestE2eUserOpen7(t *testing.T) {
-	qualification := userParQualificationFor(t, "OPEN-7", []string{"default"}, open7BeforeMerge, open7BeforeConflict, open7BeforeWait)
-	withUserParStack(t, "dana-open-7", func(t testing.TB, ctx context.Context, stack *userParStack) {
-		notes := newOpen6Notes(ctx, t, stack)
+	place := openOpen6Case(t, "OPEN-7", open7BeforeMerge, open7BeforeConflict, open7BeforeWait)
+	place.run(t, "dana-open-7", nil, nil, func(t testing.TB, ctx context.Context, stack *userParStack) {
+		notes := newOpen6Notes(ctx, t, stack, place)
 		address := notes.address(open6Path)
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		agent := stack.agent(ctx, t, open7Agent, sidecar.AgentToolWorkPlan, sidecar.HarnessToolEvsRead, sidecar.HarnessToolEvsWrite)
-		history := &open7History{}
+		history := &open7History{place: place, notes: notes}
 		history.add(notes.write(ctx, t, open6Path, open7Text), "", open7Text)
 		agentWrites := func(text string) {
 			t.Helper()
@@ -1713,7 +1727,7 @@ func TestE2eUserOpen7(t *testing.T) {
 		}
 
 		// 1: her change of the first section and the agent's of the third
-		qualification.at(t, stack.world, open7BeforeMerge)
+		place.qualification.at(t, stack.world, open7BeforeMerge)
 		opened := laptop.open(t, sidecar.FileOpenArgs{Path: address})
 		if opened.Text != open7Text || opened.State != sidecar.HarnessFileOpened {
 			t.Fatalf("the laptop opened %+v", opened)
@@ -1723,7 +1737,8 @@ func TestE2eUserOpen7(t *testing.T) {
 		saved := laptop.save(t, opened.SessionId, strings.Replace(open7Text, "Three desks", "Four desks", 1), "")
 		history.add(history.version()+1, "you", strings.Replace(history.text(), "Three desks", "Four desks", 1))
 		history.wantSaved(t, saved, sidecar.HarnessFileMerged)
-		merged := "Merged with build-helper's change of " + signed.Time.Local().Format("15:04") + " · Saved notes/123.md · version 3 · +1 −1"
+		merged := "Merged with build-helper's change of " + signed.Time.Local().Format("15:04") + " · Saved notes/123.md · version " +
+			strconv.FormatUint(history.version(), 10) + " · +1 −1"
 		if line := saved.File().Line(); line != merged {
 			t.Errorf("the merge reads %q, want %q", line, merged)
 		}
@@ -1735,7 +1750,7 @@ func TestE2eUserOpen7(t *testing.T) {
 		notes.want(ctx, t, "after the save that follows a merge", open6Path, history.version(), history.text())
 
 		// 2: neighbouring lines, once for each choice
-		qualification.at(t, stack.world, open7BeforeConflict)
+		place.qualification.at(t, stack.world, open7BeforeConflict)
 		var mine string
 		conflict := func(desks, lamps string) *sidecar.FileEditorResult {
 			t.Helper()
@@ -1798,7 +1813,7 @@ func TestE2eUserOpen7(t *testing.T) {
 		laptop.awaitWork(ctx, t, stack, 0)
 
 		// 3: the agent writes while she has unsaved changes
-		qualification.at(t, stack.world, open7BeforeWait)
+		place.qualification.at(t, stack.world, open7BeforeWait)
 		opened = laptop.open(t, sidecar.FileOpenArgs{Path: address})
 		mine = open7Line(t, history.text(), " desks for the new studio.", "Ten")
 		laptop.draft(t, opened.SessionId, mine)
@@ -1837,13 +1852,14 @@ func TestE2eUserOpen7(t *testing.T) {
 		}
 		laptop.leave(t, opened.SessionId)
 
+		notes.saved(open6CopyPath, open6Laptop, copied)
+		place.Screens().Says(open6Laptop, open6EditorShown, merged, "notes/123.md changed while you edited", saved.File().Line())
 		history.check(ctx, t, stack, notes)
 		stack.personChanges(ctx, t, open6CopyPath, 1)[0].checkCreated(t, copied)
 		laptop.awaitWork(ctx, t, stack, 0)
 		stack.closeAgents()
 
-		checkUserParPrivacy(t, stack.privacy, []string{"Three desks for the new studio.", "Eight desks for the new studio.", "Five lamps in each room.", "The studio opens on a Tuesday."})
-		qualification.report(t)
+		place.private(t, open6Path, "Three desks for the new studio.", "Eight desks for the new studio.", "Five lamps in each room.", "The studio opens on a Tuesday.")
 	})
 }
 
@@ -1860,10 +1876,10 @@ const (
 // file waits until she saves and is then checked against her text; after a quarter of an hour it fails as a message, and
 // the agent goes on.
 func TestE2eUserOpen7Parked(t *testing.T) {
-	qualification := userParQualificationFor(t, "OPEN-7", []string{"default"}, open7BeforeEdit, open7BeforeLeft)
+	place := openOpen6Case(t, "OPEN-7", open7BeforeEdit, open7BeforeLeft)
 	// the laptop's clock alone passes the quarter of an hour, and what she saves after it is dated by it
 	ahead := func(world *WorldSettings) { world.EvsTimeBound = 20 * time.Minute }
-	withUserParStackWorld(t, "dana-open-7-parked", nil, ahead, func(t testing.TB, ctx context.Context, stack *userParStack) {
+	place.run(t, "dana-open-7-parked", nil, ahead, func(t testing.TB, ctx context.Context, stack *userParStack) {
 		agent := stack.agent(ctx, t, open7Agent, sidecar.AgentToolWorkPlan, "read", "write", "edit")
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		file := sidecar.FileOpenArgs{Path: open6Path, AgentId: agent.Id().String()}
@@ -1920,7 +1936,7 @@ func TestE2eUserOpen7Parked(t *testing.T) {
 		console := stack.openConsole(ctx, t, open7Agent)
 
 		// 3: she types, the agent's edit waits, and it holds against the text she saves
-		qualification.at(t, stack.world, open7BeforeEdit)
+		place.qualification.at(t, stack.world, open7BeforeEdit)
 		console.editor(ctx, t, open6Path, open6Rows(1, "# Budget", "Three desks for the new studio."))
 		console.press(t, "Paint comes last."+userPar12Enter)
 		console.awaitPainted(ctx, t, "the line she typed", open6Holds(open6Rows(1, "Paint comes last.", "# Budget"), open6Unsaved))
@@ -1936,6 +1952,7 @@ func TestE2eUserOpen7Parked(t *testing.T) {
 		}
 		await("its edit ran", ran)
 		text := "Paint comes last.\n" + strings.Replace(open7ParkedText, "on a Friday", "on a Monday", 1)
+		place.saved(open6Path)
 		want("after the save and the edit", text)
 		requests := stack.model.requestsOf(agent.Id().String())
 		if told := open8Told(requests[len(requests)-1]); len(told) != 1 || !open7DiskNotice.MatchString(told[0]) {
@@ -1957,10 +1974,11 @@ func TestE2eUserOpen7Parked(t *testing.T) {
 		}
 		await("its edit was refused", refused)
 		text = strings.Replace(text, "Three desks", "Only Three desks", 1)
+		place.saved(open6Path)
 		want("after the refused edit", text)
 
 		// also: she leaves the editor open past the quarter of an hour
-		qualification.at(t, stack.world, open7BeforeLeft)
+		place.qualification.at(t, stack.world, open7BeforeLeft)
 		console.editor(ctx, t, open6Path, open6Rows(1, "Paint comes last."))
 		console.press(t, "Late: ")
 		console.awaitPainted(ctx, t, "her last edit", open6Holds(open6Rows(1, "Late: Paint comes last."), open6Unsaved))
@@ -1983,13 +2001,14 @@ func TestE2eUserOpen7Parked(t *testing.T) {
 		})
 		console.press(t, open6Save)
 		console.awaitSaid(ctx, t, "Saved notes/123.md · +1 −1")
+		place.saved(open6Path)
 		want("at the end", "Late: "+text)
+		place.Screens().Says(open6Laptop, open6TerminalShown, open7Waiting, "Saved notes/123.md · +1 −1")
 		laptop.awaitWork(ctx, t, stack, 0)
 		console.leave(ctx, t)
 		stack.closeAgents()
 
-		checkUserParPrivacy(t, stack.privacy, []string{"Three desks for the new studio.", "Paint comes last.", "Ask Dana about Tuesday."})
-		qualification.report(t)
+		place.private(t, "Three desks for the new studio.", "Paint comes last.", "Ask Dana about Tuesday.")
 	})
 }
 
@@ -2009,9 +2028,9 @@ const (
 // OPEN-10: Dana shares her notes from the phone, exports them from the laptop's app and from the console, and exports a
 // file too large to edit the same way. Her vault holds each act with where the file went, and never its text.
 func TestE2eUserOpen10(t *testing.T) {
-	qualification := userParQualificationFor(t, "OPEN-10", []string{"default"}, open10BeforeShare, open10BeforeExport, open10BeforeConsole)
-	withUserParStack(t, "dana-open-10", func(t testing.TB, ctx context.Context, stack *userParStack) {
-		notes := newOpen6Notes(ctx, t, stack)
+	place := openOpen6Case(t, "OPEN-10", open10BeforeShare, open10BeforeExport, open10BeforeConsole)
+	place.run(t, "dana-open-10", nil, nil, func(t testing.TB, ctx context.Context, stack *userParStack) {
+		notes := newOpen6Notes(ctx, t, stack, place)
 		version := notes.write(ctx, t, open6Path, open10Text)
 		phoneCore := stack.phone.app.Core()
 		notes.awaitReader(ctx, t, stack, "phone", phoneCore)
@@ -2046,7 +2065,7 @@ func TestE2eUserOpen10(t *testing.T) {
 		if view := screen.open(ctx, t, address, ""); view.Text != open10Text || !view.CanExport {
 			t.Fatalf("the phone opened %+v", view)
 		}
-		qualification.at(t, stack.world, open10BeforeShare)
+		place.qualification.at(t, stack.world, open10BeforeShare)
 		// a sheet she closes sends nothing, so the vault's first entry is the next one's
 		screen.view.Export(true)
 		screen.await(ctx, t, "the end of the closed sheet", func(view *open6View) bool { return !view.Busy })
@@ -2075,7 +2094,7 @@ func TestE2eUserOpen10(t *testing.T) {
 		if editor.State != sidecar.HarnessFileOpened || editor.Text != open10Text {
 			t.Fatalf("the laptop opened %+v", editor)
 		}
-		qualification.at(t, stack.world, open10BeforeExport)
+		place.qualification.at(t, stack.world, open10BeforeExport)
 		if picked := laptop.export(t, editor.SessionId, "export"); picked.Kind != "folder" || picked.Target != "Studio" {
 			t.Errorf("Export answered %+v", picked)
 		}
@@ -2106,7 +2125,7 @@ func TestE2eUserOpen10(t *testing.T) {
 		}
 
 		// 4: the console asks where to, offers the folder it stands in, and asks before it writes over a file
-		qualification.at(t, stack.world, open10BeforeConsole)
+		place.qualification.at(t, stack.world, open10BeforeConsole)
 		console := stack.openConsole(ctx, t, open10Console)
 		consoleAgent := stack.consoleAgent(ctx, t, open10Console)
 		run = consoleAgent.Run().Id()
@@ -2200,8 +2219,10 @@ func TestE2eUserOpen10(t *testing.T) {
 		stack.closeAgents()
 		private := []string{"Three desks for the new studio.", "Two rooms on the north side.", strings.TrimSpace(open10LogLine)}
 		record.end(ctx, t, private...)
-		checkUserParPrivacy(t, stack.privacy, private)
-		qualification.report(t)
+		place.Screens().Says(open6Phone, open6EditorShown, "Three desks for the new studio.")
+		place.Screens().Says(open6Laptop, open6TerminalShown, "Export to ["+offered+"] ", "Replace "+offered+"? [y/N] ")
+		place.private(t, private...)
+		place.Plant(place.currentCapture(), "the notes' path", open6Path)
 	})
 }
 

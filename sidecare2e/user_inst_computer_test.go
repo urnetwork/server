@@ -28,6 +28,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -53,6 +54,15 @@ type userOffWorld struct {
 	release *computetest.FakeRelease
 	// The test's own, which the kit and its computers close with.
 	t *testing.T
+	// The case's close, nil where the case makes none, and Dana as that hears her.
+	closing *caseClose
+	dana    *casePerson
+	// What a close looks for and no view shows: a token of another service's in her own harness settings. Empty without one.
+	token string
+	// Each computer the network admitted, and what the network's log holds, oldest first.
+	names      map[sidecar.Id]string
+	statements []string
+	note       *userOffNote
 }
 
 // One of the person's computers, with ur installed, signed in, and Claude Code set up.
@@ -69,6 +79,8 @@ type userOffComputer struct {
 	Keys *computer.KeyStore
 	// The person's own files of their harnesses before ur was in them, by path.
 	Own map[string]string
+	// What the last sign-in said at its terminal, with the safety number of a device that waits.
+	SignedIn string
 }
 
 // The instance's name.
@@ -132,6 +144,7 @@ func (self *userOffWorld) LayOut(t testing.TB, name string, method computetest.F
 			on.Own[file] = string(data)
 		}
 	}
+	self.keepToken(t, on)
 	// the services through the computer's own proxy, and ur.io and GitHub as the kit has them
 	on.Env = on.Environ(append(on.Harness.Environ(), "HTTPS_PROXY="+self.Ingress.proxyFor(t, name), "NO_PROXY="+strings.Join(self.kit.Site.Hosts(), ","),
 		connect.ExtraRootCAFileEnv+"=/etc/ssl/certs/ca-certificates.crt")...)
@@ -324,6 +337,36 @@ func (self *userOffComputer) AwaitStorage(ctx context.Context, t testing.TB, mod
 	return reply
 }
 
+// Waits until the computer reads each repo the network lets it read, as `ur evs ls` shows one. The devices that hold a
+// repo's key give it to a new one after its admission, and the daemon keeps each in its keychain as it comes.
+func (self *userOffComputer) AwaitKeys(ctx context.Context, t testing.TB) {
+	t.Helper()
+	state := self.World.Phone.app.Core().ConfigFollower().VerifiedState()
+	acl, err := state.Acl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := 0
+	for _, repoId := range acl.RepoIds() {
+		// the configuration's own key the daemon has, since that stands (AwaitStorage)
+		if acl.Repo(repoId).GetKind() == protocol.RepoKind_REPO_KIND_CONFIG || !slices.Contains(state.RepoReaders(repoId), self.Binding.SidecarId) {
+			continue
+		}
+		var listing struct {
+			Lines []string `json:"lines"`
+		}
+		if err := s5Wait(ctx, func() error {
+			return self.call(ctx, "evs.ls", map[string]string{"repo_id": repoId.String()}, &listing)
+		}); err != nil {
+			t.Fatalf("%s: it does not read the repo %s: %v\n%s", self.Name, repoId, err, self.World.recentCalls(self.Name))
+		}
+		read += 1
+	}
+	if read == 0 {
+		t.Fatalf("%s: the phone's state lets it read no repo", self.Name)
+	}
+}
+
 var userOffLoginPrompt = regexp.MustCompile(`open:\n\n  (\S+)\n\nand enter the code:\n\n  ([A-Z]{4}-[A-Z]{4})\n\nApprove only if the page shows this code:\n\n  (\S+)\n`)
 
 // Installs the daemon's unit, opens the keychain and signs in: `ur install-daemon`, `ur unlock` and `ur login --device`,
@@ -341,14 +384,14 @@ func (self *userOffComputer) SignIn(ctx context.Context, t testing.TB) {
 		t.Fatalf("the %s's daemon did not start from its unit: %v", self.Name, err)
 	}
 	self.Unlock(ctx, t)
-	self.login(ctx, t, self.Open(ctx, t, self.urCommand("login", "--device")...))
+	self.SignedIn = self.login(ctx, t, self.Open(ctx, t, self.urCommand("login", "--device")...))
 	self.Binding = awaitUserStartSelectionBinding(ctx, t, self.networks, self.World.Network.NetworkId, self.Name)
 }
 
 // Opens the instance's keychain with the person's pass.
 func (self *userOffComputer) Unlock(ctx context.Context, t testing.TB) {
 	t.Helper()
-	self.At(ctx, t, 0, self.urCommand("unlock"), userOffAnswer{"pass: ", self.World.Settings.Pass})
+	self.At(ctx, t, 0, self.urCommand("unlock"), userOffAnswer{Asked: "pass: ", Typed: self.World.Settings.Pass})
 }
 
 // Finishes a sign-in that shows its page and codes at terminal, with the person's yes in their browser. Answers the screen.
@@ -461,5 +504,20 @@ func (self *userOffComputer) RequireLive(t testing.TB) {
 	t.Helper()
 	if userStart2Device(self.World.Phone.app, self.Binding.SidecarId) == nil {
 		t.Fatalf("the phone does not list the %s as a live device", self.Name)
+	}
+}
+
+// Dana looks at the devices her phone lists until it has the computer as state says, one of sdk.SidecarDevice….
+func (self *userOffComputer) AwaitShown(ctx context.Context, t testing.TB, state string) {
+	t.Helper()
+	self.World.dana.sees(ctx, t, userOffPhone, "devices", casePersonDevices(self.World.Phone.app), casePersonDeviceLine(self.Binding.SidecarId.String(), state, false))
+}
+
+// Keeps a screen of the computer's for the case's close, which looks there for what no server may hold and holds it to
+// say each of words.
+func (self *userOffComputer) Showed(what string, screen string, words ...string) {
+	if closing := self.World.closing; closing != nil {
+		closing.Screens().Showed(self.Name, what, screen)
+		closing.Screens().Says(self.Name, what, words...)
 	}
 }

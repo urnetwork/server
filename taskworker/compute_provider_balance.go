@@ -5,8 +5,9 @@
 //	            reads whose adapter this release enables in this env; so a deployment that pays no provider, or enables
 //	            none, starts no chain. The file and the release are read at the worker's start
 //	each run    reads the file again, so a changed payment is in the next hour's read, and builds the registry over it
-//	hosts       a provider paid in gamma is asked at the API host the newest verified policy pins (§5.4), which the
-//	            process gives with InstallComputePolicySource; with none that account is unreadable and pages so
+//	hosts       a provider paid in gamma is asked at the API host the newest verified policy pins (§5.4): the one this
+//	            process follows (controller.InstalledComputePolicy), or another it gives with
+//	            InstallComputePolicySource; with none that account is unreadable and pages so
 //	keys        the adapters' sections of compute-providers.yml in this worker's vault, which alone of the block's files
 //	            the adapters may name. No K_P: its signer is on the computeservice hosts alone (§10.5), which read the
 //	            accounts that need it (computeservice.ComputeHostBalanceProviders)
@@ -29,13 +30,14 @@ import (
 	"github.com/urnetwork/sidecar/work"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
 )
 
-// The newest verified compute policy this process holds.
+// The source given in place of the policy this process follows, nil for none.
 var computePolicySource atomic.Pointer[func() *sidecar.ComputePolicy]
 
-// Gives this process's compute jobs the newest verified policy, read anew at each use; nil takes it away. Install
-// before the worker starts.
+// Gives this process's compute jobs a policy source of its own, read anew at each use, in place of the policy the
+// process follows; nil takes it away. Install before the worker starts.
 func InstallComputePolicySource(source func() *sidecar.ComputePolicy) {
 	if source == nil {
 		computePolicySource.Store(nil)
@@ -44,12 +46,12 @@ func InstallComputePolicySource(source func() *sidecar.ComputePolicy) {
 	computePolicySource.Store(&source)
 }
 
-// The installed source's policy, nil where there is none.
+// The installed source's policy, else the newest one this process follows, nil where there is none.
 func installedComputePolicy() *sidecar.ComputePolicy {
 	if source := computePolicySource.Load(); source != nil {
 		return (*source)()
 	}
-	return nil
+	return controller.InstalledComputePolicy()
 }
 
 // What the balance check runs on. Each nil or empty takes the process's own.
@@ -64,7 +66,8 @@ type ComputeProviderBalanceArgs struct {
 	Config func() (*computeservice.GammaTreasuryConfig, error)
 	// The adapters' credentials file. nil: compute-providers.yml from this worker's vault, and no other.
 	SecretFile func(name string) ([]byte, error)
-	// The newest verified compute policy. nil: the one InstallComputePolicySource gives.
+	// The newest verified compute policy. nil: the one InstallComputePolicySource gives, else the one this process
+	// follows.
 	Policy func() *sidecar.ComputePolicy
 	// What the adapters reach their providers with. nil: the standard transport, each call under its own bound.
 	HttpClient *http.Client

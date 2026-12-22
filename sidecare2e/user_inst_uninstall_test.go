@@ -8,6 +8,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,12 +18,14 @@ import (
 	"path"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -37,11 +40,16 @@ var userOffLinux = []struct {
 	// the one step of a package manager's, or none for install.sh's files
 	remove string
 }{
-	{"debian script", computetest.FakeInstallByScript, "/usr/local/bin/ur", "/usr/local/bin/ur (script install)", ""},
-	{"debian deb", computetest.FakeInstallByApt, "/usr/bin/ur", "URnetwork's ur package (apt) at /usr/bin/ur", "apt-get remove -y ur"},
-	{"fedora rpm", computetest.FakeInstallByDnf, "/usr/bin/ur", "URnetwork's ur package (dnf) at /usr/bin/ur", "dnf remove -y ur"},
-	{"arch package", computetest.FakeInstallByPacman, "/usr/bin/ur", "URnetwork's ur package (pacman) at /usr/bin/ur", "pacman -R --noconfirm ur"},
+	{name: "debian script", method: computetest.FakeInstallByScript, ur: "/usr/local/bin/ur", plan: "/usr/local/bin/ur (script install)"},
+	{name: "debian deb", method: computetest.FakeInstallByApt, ur: "/usr/bin/ur", plan: "URnetwork's ur package (apt) at /usr/bin/ur", remove: "apt-get remove -y ur"},
+	{name: "fedora rpm", method: computetest.FakeInstallByDnf, ur: "/usr/bin/ur", plan: "URnetwork's ur package (dnf) at /usr/bin/ur", remove: "dnf remove -y ur"},
+	{name: "arch package", method: computetest.FakeInstallByPacman, ur: "/usr/bin/ur", plan: "URnetwork's ur package (pacman) at /usr/bin/ur", remove: "pacman -R --noconfirm ur"},
 }
+
+// What install.sh puts on a Linux computer: its releases' folder and the links that lead there.
+const userOffScriptFolder = "/usr/local/lib/ur"
+
+var userOffScriptLinks = []string{"/usr/local/bin/ur", "/usr/local/bin/git-remote-ur", "/usr/local/bin/git-credential-ur"}
 
 // Claude Code's files ur writes into, below the home.
 var userOffClaudeFiles = []string{".claude.json", ".claude/settings.json"}
@@ -50,9 +58,122 @@ var userOffClaudeFiles = []string{".claude.json", ".claude/settings.json"}
 func newUserOffWorld(outer *testing.T, t testing.TB, kit *releaseKit, release *computetest.FakeRelease, settings *userVariantSettings) *userOffWorld {
 	t.Helper()
 	settings.Laptop = false
-	world := &userOffWorld{userVariantWorld: newUserVariantBase(t, settings), kit: kit, release: release, t: outer}
+	world := &userOffWorld{userVariantWorld: newUserVariantBase(t, settings), kit: kit, release: release, t: outer,
+		closing: caseCloseRunning.Load(), names: map[sidecar.Id]string{}}
 	t.Cleanup(installSite1DeviceGrant(t))
+	world.dana = newCasePerson(world.closing, "dana", nil)
+	if world.closing != nil {
+		const kind = "a token in her harness settings"
+		world.closing.settings.Privacy.UnshownKindReasons[kind] = "it stays in Dana's own file on her computers, which no view shows"
+		world.token = world.World.T3().Net().Capture().CanaryText(kind)
+	}
 	return world
+}
+
+// Puts the token into the computer's own settings of Claude Code, a file ur edits beside it.
+func (self *userOffWorld) keepToken(t testing.TB, on *userOffComputer) {
+	t.Helper()
+	const file = ".claude/settings.json"
+	own, had := on.Own[file]
+	if self.token == "" || !had {
+		return
+	}
+	name := on.Home() + "/" + file
+	info, err := os.Stat(on.Host(name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	own = strings.Replace(own, "{\n", "{\n  \"env\": {\"TRACKER_TOKEN\": \""+self.token+"\"},\n", 1)
+	if !strings.Contains(own, self.token) {
+		t.Fatalf("%s: no place for the token in %q", on.Name, own)
+	}
+	if err := on.WriteFile(name, []byte(own), info.Mode().Perm()); err != nil {
+		t.Fatal(err)
+	}
+	on.Own[file] = own
+}
+
+// How the close names Dana's phone, and the note it holds.
+const (
+	userOffPhone    = "phone"
+	userOffNotePath = "note.txt"
+)
+
+type userOffNote struct {
+	repo *sidecar.EvsRepo
+	text string
+}
+
+// Dana's phone keeps a note from before ur was on any computer, which it still reads once ur has left them.
+func (self *userOffWorld) WriteNote(ctx context.Context, t testing.TB, privacy *userVariantPrivacy) {
+	t.Helper()
+	app, text := self.Phone.app, privacy.Canary("a note on the phone")
+	repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
+		app.GetEvs().CreateRepo("general", privacy.Capture.CanaryText("repo name"), false, callback)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	userVariantResult(ctx, t, "write a note", func(callback sdk.SidecarResultCallback) {
+		app.GetEvs().Write(repoId, userOffNotePath, []byte(text), "", callback)
+	})
+	self.note = &userOffNote{repo: app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())), text: text}
+	self.statements = append(self.statements, "repo_create by "+userOffPhone)
+}
+
+// Dana compares the safety number her computer shows with the one on her phone's card, and approves it there. Nothing
+// of the product carries a waiting device to another device yet, so the test puts it on the phone's list, with the key
+// the network's service has for it.
+func (self *userOffWorld) Admit(ctx context.Context, t testing.TB, on *userOffComputer) {
+	t.Helper()
+	// what ur login says after the line, since the address before it has a port of five digits too
+	_, shown, waits := strings.Cut(on.SignedIn, "only if every digit of this safety number matches:\n")
+	if !waits {
+		t.Fatalf("the %s's ur login does not say that it waits for an approval, and by which number:\n%s", on.Name, on.SignedIn)
+	}
+	app, number := self.Phone.app, userVariantNumber(t, shown)
+	if _, err := app.Core().OpenAdmission(&sidecar.SidecarAdmissionRequest{
+		SidecarId: on.Binding.SidecarId, MemberId: self.Network.MemberId(), IdentityPublicKey: on.Binding.IdentityPublicKey,
+	}); err != nil {
+		t.Fatalf("put the %s on the phone's list: %v", on.Name, err)
+	}
+	item := self.dana.approve(ctx, t, userOffPhone, app, &casePersonCard{Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number}})
+	if item.SidecarId == nil || item.SidecarId.String() != on.Binding.SidecarId.String() {
+		t.Fatalf("the card with the %s's number is another device's: %v", on.Name, item.SidecarId)
+	}
+	self.Signed(on, "sidecar_admit by "+userOffPhone)
+}
+
+// Keeps what a statement of the network's log said of a computer, for the close.
+func (self *userOffWorld) Signed(on *userOffComputer, statement string) {
+	self.names[on.Binding.SidecarId] = on.Name
+	self.statements = append(self.statements, statement)
+}
+
+// The case's end: no service holds what only a device may, and the shared close, which holds the network to the
+// computers it admitted, to what each device signed, and to the note, which the phone still reads.
+func (self *userOffWorld) Finish(ctx context.Context, t testing.TB, privacy *userVariantPrivacy) {
+	t.Helper()
+	privacy.Check(ctx, t)
+	core, screens := self.Phone.app.Core(), self.closing.Screens()
+	names, statements := maps.Clone(self.names), self.statements
+	names[core.Identity().SidecarId] = userOffPhone
+	if self.Owner != nil {
+		names[self.Owner.Sidecar().Identity().SidecarId] = "first device"
+		statements = append([]string{"sidecar_admit by first device"}, statements...)
+	}
+	screens.Reads(userOffPhone, "note", func(ctx context.Context) (string, error) {
+		var content bytes.Buffer
+		_, err := self.note.repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: userOffNotePath, Fresh: true}, &content)
+		return content.String(), err
+	})
+	screens.Says(userOffPhone, "note", self.note.text)
+	self.closing.expect(&caseNetwork{
+		network: self.Network, client: core.ConfigFollower().Client(), deviceNames: names, community: self.Settings.Variant != userVariantHosted,
+		files:      []*caseRepoFile{{repo: self.note.repo, path: userOffNotePath, versions: []*caseFileWrite{{deviceName: userOffPhone, byteCount: len(self.note.text)}}}},
+		statements: statements,
+	})
+	self.closing.finish(ctx, t)
 }
 
 // A computer signed in to the hosted network and admitted by Dana, with ur in each of its harnesses.
@@ -67,7 +188,7 @@ func (self *userOffWorld) SetUp(ctx context.Context, t testing.TB, name string, 
 func (self *userOffWorld) Enroll(ctx context.Context, t testing.TB, on *userOffComputer, harnesses ...string) {
 	t.Helper()
 	on.SignIn(ctx, t)
-	approveUserStartSelectionDevice(ctx, t, self.Owner, on.Binding, self.Network.MemberId())
+	self.Admit(ctx, t, on)
 	on.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 	on.Do(ctx, t, 0, append([]string{"ur", "install", "--yes"}, harnesses...)...)
 }
@@ -172,17 +293,55 @@ func userOffChanges(before map[string]string, after map[string]string) []string 
 	return changes
 }
 
-// What of <state> an uninstall that keeps the data still changes: ur uninstall retires its records of the harnesses it
-// left, and the daemon writes its log, its push versions and its bridge's posture until it stops.
-var userOffStateChange = regexp.MustCompile(`^gone harness/(edits/|skills/)?claude\.json$|^(gone|changed|new) support-log/[0-9-]+\.seg$|` +
-	`^(changed|new) net/[0-9a-f-]+/subprotocol/push-versions$|^(gone|changed|new) bridge/[0-9a-f-]+/(posture|state-[0-9]+)$`)
+// What of <state> changes while the commands of an uninstall run.
+var (
+	// The daemon writes its log, its push versions and its bridge's posture for as long as it runs.
+	userOffDaemonChange = regexp.MustCompile(`^(gone|changed|new) support-log/[0-9-]+\.seg$|^(changed|new) net/[0-9a-f-]+/subprotocol/push-versions$|` +
+		`^(gone|changed|new) bridge/[0-9a-f-]+/(posture|state-[0-9]+)$`)
+	// ur uninstall retires its records of the harnesses it left.
+	userOffRetiredChange = regexp.MustCompile(`^gone harness/(edits/|skills/)?claude\.json$`)
+)
 
-// Holds that <state> is as it was: its identity, keys, configuration and content byte for byte.
-func requireUserOffAsItWas(t testing.TB, on *userOffComputer, before map[string]string) {
+// Holds that <state> is as it was but for changes one of allowed names: its identity, keys, configuration and content
+// byte for byte.
+func requireUserOffState(t testing.TB, on *userOffComputer, before map[string]string, allowed ...*regexp.Regexp) {
 	t.Helper()
 	for _, change := range userOffChanges(before, userOffFiles(t, on, on.State(), nil)) {
-		if change = strings.Replace(change, on.State()+"/", "", 1); !userOffStateChange.MatchString(change) {
+		change = strings.Replace(change, on.State()+"/", "", 1)
+		if !slices.ContainsFunc(allowed, func(each *regexp.Regexp) bool { return each.MatchString(change) }) {
 			t.Errorf("%s: %s is not as it was: %s", on.Name, on.State(), change)
+		}
+	}
+}
+
+// The same after an uninstall that keeps the data.
+func requireUserOffAsItWas(t testing.TB, on *userOffComputer, before map[string]string) {
+	t.Helper()
+	requireUserOffState(t, on, before, userOffDaemonChange, userOffRetiredChange)
+}
+
+// Holds that a Linux computer ur came to and left is what it was before ur, beside the data: every file and link of the
+// computer is the one it was, and the only new ones are the package the person fetched and what the computer's package
+// manager keeps for itself. The harnesses' files are held by requireUserOffOwn.
+func requireUserOffBare(t testing.TB, on *userOffComputer, bare map[string]string, others ...string) {
+	t.Helper()
+	after := userOffTree(t, on)
+	for _, change := range userOffChanges(bare, after) {
+		_, name, _ := strings.Cut(change, " ")
+		inHome, home := strings.CutPrefix(name, on.Home()+"/")
+		switch {
+		case slices.Contains(others, name) || home && slices.Contains(userOffClaudeFiles, inHome):
+		case name == path.Dir(on.State()) || name == on.State():
+		case home && slices.ContainsFunc([]computetest.FakeReleaseForm{computetest.FakeReleaseDeb, computetest.FakeReleaseRpm, computetest.FakeReleasePacman}, func(form computetest.FakeReleaseForm) bool {
+			return inHome == computetest.FakeReleaseArtifactName(on.World.release.Version, form, "linux", runtime.GOARCH)
+		}):
+			// the package, where curl put it for her
+		case regexp.MustCompile(`^/var/(lib|cache|log)/`).MatchString(name):
+			// what apt, dpkg, dnf, rpm and pacman write of every package that comes and goes
+		case strings.HasPrefix(after[name], "d") && !regexp.MustCompile(`\b(ur|sidecar)\b`).MatchString(name):
+			// a folder other programs share, as ~/.config/systemd/user
+		default:
+			t.Errorf("%s: once ur has gone, %s", on.Name, change)
 		}
 	}
 }
@@ -191,6 +350,7 @@ func requireUserOffAsItWas(t testing.TB, on *userOffComputer, before map[string]
 // return key alone, and her phone still lists every one of them, offline.
 func TestE2eUserInst14(t *testing.T) {
 	run := newUserVariantRun(t, "INST-14", "default")
+	newCaseClose(t, "INST-14", nil)
 	kit := newReleaseKit(t, 114)
 	release := kit.promote(t, kit.release(t, releaseKitFirst, nil))
 	e2eTestEnv().Run(t, func(tb testing.TB) {
@@ -200,10 +360,17 @@ func TestE2eUserInst14(t *testing.T) {
 		defer cancel()
 		world.SignUp(ctx, tb)
 		world.OpenDevices(ctx, tb)
+		world.WriteNote(ctx, tb, privacy)
 		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
 
 		for _, test := range userOffLinux {
-			on := world.SetUp(ctx, tb, test.name, test.method, "claude")
+			on := world.LayOut(tb, test.name, test.method, nil, "claude")
+			bare := userOffTree(tb, on)
+			if result, err := on.Install(ctx, release); err != nil {
+				tb.Fatalf("install ur on the %s: %v\n%+v", on.Name, err, result)
+			}
+			world.Enroll(ctx, tb, on, "claude")
+			on.AwaitKeys(ctx, tb)
 			// a tool of another vendor's of the same name, first in this person's own folder
 			const other = "#!/bin/sh\necho 'ur, a tool of another vendor'\n"
 			vendor := on.Home() + "/bin/ur"
@@ -221,7 +388,7 @@ func TestE2eUserInst14(t *testing.T) {
 			data := userOffFiles(tb, on, on.State(), nil)
 			started, steps := len(on.Execs()), len(on.RootSteps())
 
-			screen := on.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall}, userOffAnswer{userOffRemoveQuestion, "y"}, userOffAnswer{userOffDataQuestion, ""})
+			screen := on.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall}, userOffAnswer{Asked: userOffRemoveQuestion, Typed: "y"}, userOffAnswer{Asked: userOffDataQuestion, Typed: ""})
 			tb.Logf("%s:\n%s\nas root: %q", on.Name, screen, on.RootSteps()[steps:])
 			plan, rest, _ := strings.Cut(screen, userOffRemoveQuestion)
 			requireUserOffPlan(tb, on, plan, test.plan)
@@ -241,12 +408,8 @@ func TestE2eUserInst14(t *testing.T) {
 			if test.remove != "" && !slices.Equal(removals, []string{test.remove}) {
 				tb.Errorf("%s: sudo ran %q, want %q", on.Name, removals, test.remove)
 			}
-			for _, step := range removals {
-				if words := strings.Fields(step); test.remove == "" && (words[0] != "rm" && words[0] != "rmdir" || slices.ContainsFunc(words[1:], func(word string) bool {
-					return word != "-f" && !strings.HasPrefix(word, "/usr/local/bin/") && !strings.HasPrefix(word, "/usr/local/lib/ur")
-				})) {
-					tb.Errorf("%s: sudo ran %q", on.Name, step)
-				}
+			if test.remove == "" {
+				requireUserOffScriptSteps(tb, on, removals)
 			}
 			if err := on.CheckRoot(on.RootSteps()...); err != nil {
 				tb.Errorf("%s: %v", on.Name, err)
@@ -256,6 +419,7 @@ func TestE2eUserInst14(t *testing.T) {
 			requireUserOffGone(ctx, tb, on)
 			requireUserOffOwn(tb, on, userOffClaudeFiles...)
 			requireUserOffAsItWas(tb, on, data)
+			requireUserOffBare(tb, on, bare, vendor, path.Dir(vendor))
 			if data, err := on.ReadFile(vendor); on.Exists(vendor) && (err != nil || string(data) != other) {
 				tb.Errorf("%s: another vendor's ur changed: %v", on.Name, err)
 			}
@@ -275,14 +439,27 @@ func TestE2eUserInst14(t *testing.T) {
 				tb.Errorf("%s: linger is off: %q", on.Name, words)
 			}
 			on.AwaitListed(ctx, tb, false)
-			on.RequireLive(tb)
+			on.AwaitShown(ctx, tb, sdk.SidecarDeviceLive)
+			on.Showed("uninstall.sh", screen, test.plan, "ur's entries for claude in "+on.Home()+"/.claude.json", on.State()+" (", "Linger, left on")
 			if tb.Failed() {
 				tb.FailNow()
 			}
 		}
-		privacy.Check(ctx, tb)
+		world.Finish(ctx, tb, privacy)
 		run.Complete()
 	})
+}
+
+// Holds that each step sudo took removes what install.sh put on the computer, and nothing else.
+func requireUserOffScriptSteps(t testing.TB, on *userOffComputer, steps []string) {
+	t.Helper()
+	for _, step := range steps {
+		if words := strings.Fields(step); words[0] != "rm" && words[0] != "rmdir" || slices.ContainsFunc(words[1:], func(word string) bool {
+			return word != "-f" && !slices.Contains(userOffScriptLinks, word) && word != userOffScriptFolder && !strings.HasPrefix(word, userOffScriptFolder+"/")
+		}) {
+			t.Errorf("%s: sudo ran %q", on.Name, step)
+		}
+	}
 }
 
 // Everything on the computer but what its daemons write while they run, for two looks with a command between them.
@@ -302,8 +479,9 @@ func requireUserOffDry(ctx context.Context, t testing.TB, on *userOffComputer, a
 	if !on.Exists("/run/user/1000/units/ur@default.service.pid") {
 		t.Fatalf("%s: the daemon does not run", on.Name)
 	}
-	screen := ""
+	screen, state := "", userOffFiles(t, on, on.State(), nil)
 	requireUserOffIdle(t, on, fmt.Sprintf("%q", argv), func() { screen = on.At(ctx, t, 0, argv) })
+	requireUserOffState(t, on, state, userOffDaemonChange)
 	if strings.Contains(screen, "[y/N]") {
 		t.Errorf("%s: %q asked a question:\n%s", on.Name, argv, screen)
 	}
@@ -390,6 +568,7 @@ func userOffRemovals(on *userOffComputer, plan string) []string {
 // of the four computers, asks nothing and changes nothing. The real run after it shows the same plan and does that.
 func TestE2eUserInst16(t *testing.T) {
 	run := newUserVariantRun(t, "INST-16", "default")
+	newCaseClose(t, "INST-16", nil)
 	kit := newReleaseKit(t, 116)
 	release := kit.promote(t, kit.release(t, releaseKitFirst, nil))
 	e2eTestEnv().Run(t, func(tb testing.TB) {
@@ -399,10 +578,12 @@ func TestE2eUserInst16(t *testing.T) {
 		defer cancel()
 		world.SignUp(ctx, tb)
 		world.OpenDevices(ctx, tb)
+		world.WriteNote(ctx, tb, privacy)
 		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
 
 		for _, test := range userOffLinux {
 			on := world.SetUp(ctx, tb, test.name, test.method, "claude")
+			on.AwaitKeys(ctx, tb)
 			// a harness ur is not in yet, for ur install's preview
 			for _, harness := range computetest.FakeHomeHarnesses() {
 				if harness.Name == "codex" {
@@ -425,8 +606,8 @@ func TestE2eUserInst16(t *testing.T) {
 			uninstall := requireUserOffDry(ctx, tb, on, "ur", "uninstall", "--all", "--dry-run")
 			install := requireUserOffDry(ctx, tb, on, "ur", "install", "--all", "--dry-run")
 			for _, preview := range []struct{ of, screen, name string }{
-				{"ur uninstall", uninstall, ".claude.json"}, {"ur uninstall", uninstall, ".claude/settings.json"},
-				{"ur install", install, ".codex/config.toml"}, {"ur install", install, ".codex/hooks.json"},
+				{of: "ur uninstall", screen: uninstall, name: ".claude.json"}, {of: "ur uninstall", screen: uninstall, name: ".claude/settings.json"},
+				{of: "ur install", screen: install, name: ".codex/config.toml"}, {of: "ur install", screen: install, name: ".codex/hooks.json"},
 			} {
 				if !strings.Contains(preview.screen, preview.name) {
 					tb.Errorf("%s: %s --all --dry-run does not show %s:\n%s", on.Name, preview.of, preview.name, preview.screen)
@@ -435,7 +616,7 @@ func TestE2eUserInst16(t *testing.T) {
 
 			// the real run shows the same plan, and then removes what it named and nothing else
 			before := userOffTree(tb, on)
-			screen := on.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall}, userOffAnswer{userOffRemoveQuestion, "y"}, userOffAnswer{userOffDataQuestion, ""})
+			screen := on.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall}, userOffAnswer{Asked: userOffRemoveQuestion, Typed: "y"}, userOffAnswer{Asked: userOffDataQuestion, Typed: ""})
 			if real := userOffPlan(tb, screen); userOffSize.ReplaceAllString(real, "") != userOffSize.ReplaceAllString(plan, "") {
 				tb.Errorf("%s: the dry run's plan was\n%s\nand the real run's\n%s", on.Name, plan, real)
 			}
@@ -456,11 +637,17 @@ func TestE2eUserInst16(t *testing.T) {
 				}
 			}
 			requireUserOffGone(ctx, tb, on)
+			on.AwaitShown(ctx, tb, sdk.SidecarDeviceLive)
+			on.Showed("uninstall.sh --dry-run", dry, test.plan, on.State()+" (", "Dry run. Nothing changed.")
+			on.Showed("uninstall.sh --dry-run --purge", purge, "Dry run. Nothing changed.")
+			on.Showed("ur uninstall --dry-run", uninstall, ".claude.json")
+			on.Showed("ur install --dry-run", install, ".codex/config.toml")
+			on.Showed("uninstall.sh", screen, test.ur)
 			if tb.Failed() {
 				tb.FailNow()
 			}
 		}
-		privacy.Check(ctx, tb)
+		world.Finish(ctx, tb, privacy)
 		run.Complete()
 	})
 }

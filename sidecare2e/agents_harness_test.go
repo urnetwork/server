@@ -15,15 +15,32 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 )
 
+// The member's vault, made from their first device. Their phone, once open, makes one by itself (RecordApprovals.AskVault),
+// and of two the earlier stands (DESIGN 11.12): the later goes before anything is written there, as a losing vault of the
+// product's own does (RecordVault.Ensure), and the one that stands is the answer.
 func createWorldMemberVault(ctx context.Context, network *WorldNetwork) (sidecar.Id, error) {
 	owner := network.Owner()
-	repo, err := owner.Sidecar().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
+	core := owner.Sidecar()
+	repo, err := core.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
 		Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &owner.MemberId, Confirmed: true,
 	})
 	if err != nil {
 		return sidecar.Id{}, err
 	}
-	return repo.RepoId(), nil
+	follower := owner.Follower()
+	if follower == nil {
+		// nothing else of theirs runs beside a device that follows nothing yet
+		return repo.RepoId(), nil
+	}
+	// the state that shows this vault shows every vault filed before it
+	vaultId, ok := sidecar.NewRecordAuthView(follower.Client().State()).Vault(owner.MemberId)
+	if !ok || vaultId == repo.RepoId() {
+		return repo.RepoId(), nil
+	}
+	if err := repo.FiledBy(core.ConfirmedStatements(nil)).Delete(ctx, true); err != nil {
+		return sidecar.Id{}, fmt.Errorf("delete the member's later vault: %w", err)
+	}
+	return vaultId, nil
 }
 
 type agentsHarness struct {
