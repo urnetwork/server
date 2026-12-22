@@ -42,6 +42,8 @@ def value(name):
 def built(entry):
     """The path of a prebuilt file, once its bytes are the ones the manifest names."""
     path = MANIFEST.parent / entry["file"]
+    if not path.is_file():
+        refuse(f"this shard was not sent {path.name}")
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(1 << 20), b""):
@@ -77,6 +79,8 @@ def run_tests(package):
     if entry["ur"]:
         ur = built(entry["ur"])
         environment.update({name: ur for name in UR_VARIABLES}, SIDECAR_E2E_PREBUILT_UR=json.dumps(entry["ur"]))
+    for name in names:
+        environment.update({variable: built(file) for variable, file in manifest["inputs"].get(name, {}).items()})
     limit = re.fullmatch(r"([0-9]+)([smh])", value("-timeout") or "10m")
     if not limit:
         refuse("no such -timeout")
