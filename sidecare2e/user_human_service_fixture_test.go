@@ -37,6 +37,7 @@ import (
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -577,6 +578,51 @@ func (self *userHumanWorld) connectRegistry(ctx context.Context, t testing.TB) {
 		view, err := phone.ConnectionViewByLabel(ctx, userHumanConnection)
 		return err == nil && view != nil, err
 	})
+	self.shareSealed(ctx, t, 1)
+}
+
+// Dana's laptop and phone sync what she keeps sealed, as each does by itself every few minutes: the phone asks for what
+// it holds no copy of, and the laptop seals it one. Returns once the phone has a copy in each of count records.
+func (self *userHumanWorld) shareSealed(ctx context.Context, t testing.TB, count int) {
+	t.Helper()
+	phone := self.phone.app.Core()
+	asks, err := phone.DeviceSealKeeper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers, err := self.owner.Sidecar().DeviceSealKeeper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	userRecoveryWait(ctx, t, "the phone's own copy of what Dana keeps sealed", func() (bool, error) {
+		state := phone.ConfigFollower().Client().VerifiedState()
+		if state == nil {
+			return false, nil
+		}
+		acl, err := state.Acl()
+		if err != nil {
+			return false, err
+		}
+		held := 0
+		for _, repoId := range acl.RepoIds() {
+			repo := acl.Repo(repoId)
+			if repo.GetKind() != protocol.RepoKind_REPO_KIND_SECRET || !bytes.Equal(repo.GetOwnerMemberId(), self.owner.MemberId.Bytes()) {
+				continue
+			}
+			synced, err := asks.SyncRepo(ctx, repoId)
+			if err != nil {
+				return false, err
+			}
+			if 0 < len(synced.Held) {
+				held += 1
+				continue
+			}
+			if _, err := answers.SyncRepo(ctx, repoId); err != nil {
+				return false, err
+			}
+		}
+		return held == count, nil
+	})
 }
 
 // One private dialog as the phone shows it, and the person's hands on it.
@@ -860,10 +906,14 @@ func (self *userHumanWorld) checkPrivate(ctx context.Context, t testing.TB) {
 	if self.privacy.ItemCount(sidecartest.PrivacyClassHandler) == 0 {
 		t.Fatal("the privacy capture observed no hosted traffic")
 	}
-	if findings := self.privacy.Scan(); len(findings) != 0 {
-		for _, finding := range findings {
-			t.Errorf("a typed value reached %s", finding)
+	for _, finding := range self.privacy.Scan() {
+		// The epoch file holds its key's public half on purpose, to seal new records while the phone is locked.
+		if finding.Needle == "spool_public_key" && finding.Class == sidecartest.PrivacyClassStore && strings.Contains(finding.Source, "/ingest/spool-epoch/") {
+			continue
 		}
+		t.Errorf("the privacy scan found %s", finding)
+	}
+	if t.Failed() {
 		t.FailNow()
 	}
 }
@@ -889,6 +939,10 @@ func (self *userHumanWorld) captureAgent(t testing.TB, agent *userHumanAgent) {
 		encoded, err := json.Marshal(call.Request)
 		if err != nil {
 			t.Fatal(err)
+		}
+		// Every model reads its run's cache salt first, by design (DESIGN-COMPUTE 6.6).
+		if salt, _ := sidecar.InferCacheSaltCut(call.Request.Messages[0].Text()); salt != "" {
+			encoded = bytes.Replace(encoded, []byte(salt), nil, 1)
 		}
 		self.privacy.Add(sidecartest.PrivacyClassMcp, fmt.Sprintf("model call %d", index), encoded)
 	}
