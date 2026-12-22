@@ -861,9 +861,6 @@ func TestE2eUserImp11(t *testing.T) {
 		}
 		world.requirePrivate(t, map[string]string{"Dana's mail": letter, "her note": strings.TrimSpace(note)})
 	})
-	endUserImportPart(t, "IMP-11", "no enclave reads its person's mailbox yet, which DESIGN-COMPUTE 11.4 gives it: the policy opens it none (sidecar/acl_evs.go, "+
-		"aclRepoKindEnclaveShared), the mail client knows no member for a tagged device (mail_client.go, mailMemberOf) and the enclave's daemon starts no mail, so "+
-		"the reads of steps 4 and 6 were let through to mail and answered there that it is not ready, and what steps 3 and 4 hold of her mail is not yet put to the "+
-		"test; and ur's enclave daemon applies no egress but none (cli/cmd_enclave_daemon.go), so this test applied each import's, and step 5's fetch left by this "+
-		"world's own way out")
+	endUserImportPart(t, "IMP-11", "ur's enclave daemon applies no egress but none (cli/cmd_enclave_daemon.go: urEnclaveEgressTun refuses to open one), so this "+
+		"test applied each import's from its settings, and step 5's fetch left by this world's own way out")
 }
