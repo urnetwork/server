@@ -46,6 +46,7 @@ func contractDaysRenderTestStatements() map[string]string {
 		"contractSettlementClosesSql":              contractSettlementClosesSql,
 		"contractSettlementRowsLockSql":            contractSettlementRowsLockSql,
 		"forceCloseDeadlineOwnerSql":               forceCloseDeadlineOwnerSql,
+		"forceCloseRowDeadlineOwnerSql":            forceCloseRowDeadlineOwnerSql,
 		"legacyCompanionChainedOriginSql":          legacyCompanionChainedOriginSql,
 		"legacyCompanionOriginExistsSql":           legacyCompanionOriginExistsSql,
 		"legacyCompanionPlainOriginSql":            legacyCompanionPlainOriginSql,

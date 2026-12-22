@@ -1,7 +1,6 @@
 package model
 
 import (
-	"context"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +13,7 @@ import (
 var contractIdDayCallerStatements = map[string]string{
 	"contract deadline":              "SELECT expiration_time FROM transfer_contract WHERE",
 	"force close deadline and grant": "SELECT contract.expiration_time, escrow.balance_id",
+	"force close owner batch":        "SELECT contract.contract_id,contract.expiration_time,escrow.balance_id",
 	"expiry header lock":             "usage_origin_is_source, usage_unverified, provider_usage, transfer_byte_count, expiration_time FROM transfer_contract",
 	"expiry reports":                 "SELECT party, used_transfer_byte_count, checkpoint, close_time FROM contract_close",
 	"expiry proof":                   "UPDATE transfer_contract SET usage_unverified=true,provider_usage=$2",
@@ -28,8 +28,8 @@ var contractIdDayCallerStatements = map[string]string{
 // debit batch, without the day of the id, so the generic plan PostgreSQL
 // caches for each locks every partition of its contract tables. Here the
 // callers send them on partitioned tables, and each statement as it was sent
-// is run again in a generic plan. Before the change this failed for all ten,
-// each with locks on every other day's partitions.
+// is run again in a generic plan. Before the change this failed for each of them,
+// with locks on every other day's partitions.
 func TestContractExpirySettlementAndDebitLockOnlyTheirDay(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -63,6 +63,9 @@ func TestContractExpirySettlementAndDebitLockOnlyTheirDay(t *testing.T) {
 		if found, _, grants := readForceCloseDeadlineOwner(traced, expiredId); !found || len(grants) != 1 {
 			t.Fatalf("force close owner found %t with %d grants", found, len(grants))
 		}
+		// two open rows of one page that share a payer's turn
+		turn := make(chan struct{}, 1)
+		forceCloseDeadlineOwnerBatches(traced, []*contractExpiryState{{contractId: settledId}, {contractId: expiredId}}, []chan struct{}{turn, turn}, server.NowUtc())
 		server.Tx(traced, func(tx server.PgTx) {
 			state, err := prepareContractExpiryInTx(traced, tx, expiredId, server.NowUtc().Add(time.Hour))
 			server.Raise(err)
