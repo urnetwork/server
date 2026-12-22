@@ -20,6 +20,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -120,6 +121,7 @@ func runUserTeep10(t *testing.T) {
 		if shipped.Store.Newest() != nil || shipped.Gate.Staging() {
 			t.Fatalf("a production build took the staging policy: %+v", shipped.Store.Newest())
 		}
+		requireUserTeepBanner(ctx, world, dana, staging)
 
 		// Also: the host serves Dana's devices that policy and the broker lists its model. Neither shows her anything.
 		world.tickets.Publish(staged)
@@ -227,6 +229,40 @@ func runUserTeep10(t *testing.T) {
 	})
 }
 
+// The staging banner, on every surface that lists the disclosures: due on the rota's own laptop, whose build is
+// staging's and holds the staging policy, and not on dana's devices.
+func requireUserTeepBanner(ctx context.Context, world *userTeeWorld, dana *userTeePerson, staging *computetest.FakePolicyDevice) {
+	t := world.t
+	t.Helper()
+	tester := world.addNetwork(ctx, "user-teep-10-rota", 1, world.configureTeeDevice).Owner().Sidecar()
+	if err := sidecar.InstallComputePolicyForTest(tester, staging.Store, staging.Gate); err != nil {
+		t.Fatal(err)
+	}
+	cli, _ := safeDeskDaemon(ctx, t, dana.cli.executable, tester)
+	app := net6SdkApp(t, ctx, tester, sidecar.DaemonComputeDisclosureMethods(nil))
+	for _, build := range []struct {
+		name    string
+		staging bool
+		app     *sdk.Sidecar
+		cli     *userGatewayCli
+	}{
+		{name: "the staging build", staging: true, app: app, cli: cli},
+		{name: "Dana's build", app: dana.app, cli: dana.cli},
+	} {
+		encoded, err := build.app.Disclosures()
+		if list := userReviewJson[sidecar.ComputeDisclosureList](t, encoded, err); list.Staging != build.staging || len(list.Disclosures) == 0 {
+			t.Errorf("%s: the app is told of %d disclosures with a staging banner %t", build.name, len(list.Disclosures), list.Staging)
+		}
+		output, err := runUserCliWithoutTty(build.cli.command(ctx, build.cli.executable, "disclosures"))
+		if err != nil {
+			t.Fatalf("%s runs ur disclosures: %v\n%s", build.name, err, output)
+		}
+		if banner := strings.HasPrefix(string(output), "staging: "); banner != build.staging {
+			t.Errorf("%s: ur disclosures shows a staging banner %t:\n%s", build.name, banner, output)
+		}
+	}
+}
+
 // Nothing the person's app or ur shows of models and disclosures holds the codename.
 func (self *userTeepCodenames) requireAbsentFor(ctx context.Context, person *userTeePerson) {
 	self.t.Helper()
@@ -325,6 +361,7 @@ func userTeepPublishedDisclosures(t testing.TB) []*sidecar.ComputePolicyDisclosu
 // TEEP-10's scan of the apps' strings, in every locale. They are no part of the server's module: UR_SITE1_FRONTEND_ROOT
 // names the site's checkout and the localizations checkout is beside it, as for TEE-14.
 func TestE2eUserTeep10AppStrings(t *testing.T) {
+	qualification := readUserTeeQualification(t, "TEEP-10")
 	codenames := newUserTeepCodenames(t)
 	frontend := os.Getenv("UR_SITE1_FRONTEND_ROOT")
 	if frontend == "" {
@@ -354,10 +391,8 @@ func TestE2eUserTeep10AppStrings(t *testing.T) {
 		codenames.requireAbsent(filepath.Base(file), string(data))
 	}
 	t.Logf("%d keys in %d locales hold no codename", len(files), len(release.languages))
-}
-
-// TEEP-10's staging banner in the apps.
-func TestE2eUserTeep10Banner(t *testing.T) {
-	t.Skip("not run: no app shows a staging banner. ComputePolicyGate.Staging says when one is due, and TestE2eUserTeep10 holds it to that, " +
-		"but nothing calls it: the sdk has no accessor for it and no app reads one")
+	if qualification != nil {
+		qualification.completed = true
+	}
+	qualification.report(t)
 }

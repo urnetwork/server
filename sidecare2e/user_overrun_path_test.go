@@ -42,7 +42,7 @@ func (self *userOvrTeam) openOthers(ctx context.Context) *userOvrOthers {
 	return &userOvrOthers{
 		team: self, sealed: self.cleo.open("sealed", teeWorldModel), finder: self.cleo.open("finder", "local-par-off", sidecar.WebSearchToolName),
 		porter: self.cleo.open("porter", userOvrEngyFlash), enclaves: enclaves, room: enclaves.launch(ctx, protocol.EnclaveRole_ENCLAVE_ROLE_AGENTS, false),
-		held: userPayRoomHourly * int64(grid) / int64(time.Hour),
+		held: userPayRoomHourly / int64(time.Hour/grid),
 	}
 }
 

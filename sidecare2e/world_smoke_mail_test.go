@@ -20,6 +20,8 @@
 package sidecare2e
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -40,6 +42,9 @@ type worldSmokeMailSettings struct {
 	Sender  string
 	Subject string
 	Body    string
+	// Decides the alias's request as the network's person does on a device of theirs, and returns once gate, which
+	// asked, keeps the decision. Nil for a network with no such device, where worldDeviceGate stands in.
+	ApproveAlias func(ctx context.Context, t testing.TB, gate *sidecar.ApprovalGate, approvalId sidecar.Id)
 	// The sending network's alias, and its message's subject and body.
 	SendAlias   string
 	SendSubject string
@@ -137,7 +142,14 @@ func worldSmokeMailInbound(t testing.TB, world *World, settings *worldSmokeSetti
 	if receiver == owner {
 		t.Fatalf("%s has one sidecar; the step's receiver is a device of the owner's other than the reader", network.Name)
 	}
-	ownerGate, err := world.InstallDeviceGate(ctx, owner, sidecar.SidecarActionAliasCreate)
+	var ownerGate *sidecar.ApprovalGate
+	var standIn *worldDeviceGate
+	var err error
+	if mailSettings.ApproveAlias != nil {
+		ownerGate, err = world.InstallApprovalGate(ctx, owner)
+	} else {
+		standIn, err = world.InstallDeviceGate(ctx, owner, sidecar.SidecarActionAliasCreate)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,11 +181,23 @@ func worldSmokeMailInbound(t testing.TB, world *World, settings *worldSmokeSetti
 	}
 	domain := strings.TrimSuffix(zone.Apex(), ".")
 	address := mailSettings.Alias + "@" + domain
-	if _, err := ownerMail.CreateAlias(ctx, &sidecar.MailAliasCreateArgs{LocalPart: mailSettings.Alias}); err != nil {
+	aliasArgs := &sidecar.MailAliasCreateArgs{LocalPart: mailSettings.Alias}
+	_, err = ownerMail.CreateAlias(ctx, aliasArgs)
+	if ownerGate != nil {
+		var pending *sidecar.ApprovalPendingError
+		if !errors.As(err, &pending) {
+			t.Fatalf("%s's alias did not wait for its person: %v", owner.Name, err)
+		}
+		mailSettings.ApproveAlias(ctx, t, ownerGate, pending.ApprovalId)
+		_, err = ownerMail.CreateAlias(ctx, aliasArgs)
+	}
+	if err != nil {
 		world.FailProgress(t, network.Name+"'s alias", err, nil)
 	}
-	if approved := ownerGate.ApprovedCount(); approved != 1 {
-		t.Fatalf("%s's alias passed %d stand-in approvals, not 1", owner.Name, approved)
+	if standIn != nil {
+		if approved := standIn.ApprovedCount(); approved != 1 {
+			t.Fatalf("%s's alias passed %d stand-in approvals, not 1", owner.Name, approved)
+		}
 	}
 	receiverMail, err := world.StartMail(ctx, receiver, true, mailSettings.Mail)
 	if err != nil {

@@ -65,9 +65,9 @@ type DnsScopeLabelSource func(ctx context.Context, networkId server.Id) (labels 
 var dnsScopeLabelSource atomic.Pointer[DnsScopeLabelSource]
 
 // Both the administrative API and the standalone DNS block resolve scopes from verified rows.
-// The first request for a network queues its load and cannot spend an unknown scope's authority. A network whose log is
-// in a local store has no scope here, and that is known (D-ACL-26, owner decision 816): its listen facts, which hold
-// its mail receiver's registration (§15.4) and its store's beside it, would otherwise never be read.
+// The first request for a network queues its load and cannot spend an unknown scope's authority.
+// A Community network that keeps its log in a local store has no log here to load, and no Team scope: its labels are
+// known to be none, so its listen facts stand and its own receiver and tls/ names can listen (D-ACL-26, D-TLS-16).
 func DnsScopeLabelSourceOf(cache *sidecar.AclGateCache) DnsScopeLabelSource {
 	return func(ctx context.Context, networkId server.Id) ([]string, bool) {
 		if cache == nil {

@@ -429,15 +429,20 @@ func (self *World) AwaitMailDelivery(ctx context.Context, delivery *WorldMailDel
 	ctx, cancel := context.WithTimeout(ctx, settings.Timeout)
 	defer cancel()
 	tries := 0
+	var refused error
 	for {
 		tries += 1
 		err := self.DeliverMail(ctx, delivery, settings)
 		if err == nil {
 			return nil
 		}
+		if ctx.Err() == nil {
+			// the last try ends with the time, whatever refused the ones before it
+			refused = err
+		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("the delivery to %s, %d tries: %w (%w)", delivery.Dns.MxHost, tries, err, ctx.Err())
+			return fmt.Errorf("the delivery to %s, %d tries, last refused with %v: %w (%w)", delivery.Dns.MxHost, tries, refused, err, ctx.Err())
 		case <-time.After(settings.RetryInterval):
 		}
 	}
