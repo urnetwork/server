@@ -93,10 +93,10 @@ func (self *due6Desk) reachFrom(ctx context.Context, t testing.TB, phone *userSd
 // Opens the laptop's runs on the phone, this one among them.
 func (self *due6Phone) open(ctx context.Context, t testing.TB, run *due6Run) {
 	t.Helper()
-	refused, opened := 0, false
+	refused, opened, listed := 0, false, ""
 	defer func() {
 		if !opened {
-			t.Logf("the phone's list was refused %d times with %q", refused, sidecar.ErrMemberTeamScopeRefused)
+			t.Logf("the phone's list was refused %d times with %q, and last read %s", refused, sidecar.ErrMemberTeamScopeRefused, listed)
 		}
 	}()
 	awaitPassiveVaultT3(t, ctx, "the laptop's Harness on the phone", func(context.Context) (bool, error) {
@@ -109,12 +109,13 @@ func (self *due6Phone) open(ctx context.Context, t testing.TB, run *due6Run) {
 		if err != nil {
 			return false, err
 		}
+		listed = raw
 		list := &sidecar.RemoteHarnessList{}
 		if err := json.Unmarshal([]byte(raw), list); err != nil {
 			return false, err
 		}
 		for _, harness := range list.Harnesses {
-			if harness.Name == self.laptop && harness.Live {
+			if harness.Id == self.laptop && harness.Live {
 				return true, nil
 			}
 		}
