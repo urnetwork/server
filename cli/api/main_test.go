@@ -83,3 +83,26 @@ func TestApiMainSizesMessagePoolsBeforeRun(t *testing.T) {
 		t.Fatal("production main runs api before it sizes the message pools")
 	}
 }
+
+// The api service's main sizes the score page cache before it serves
+// (model.TestResizeClientScorePageCacheKeepsAServiceWorkingSet tests what the
+// size keeps). Before 2026-12-22 main left it at the model's 64 MiB, which
+// the api's searches overran (server CPUOPT21.md, do now 4).
+func TestApiMainSizesTheScorePageCacheBeforeRun(t *testing.T) {
+	source, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainStart := strings.Index(string(source), "func main()")
+	if mainStart < 0 {
+		t.Fatal("main function not found")
+	}
+	mainSource := string(source[mainStart:])
+	resizeIndex := strings.Index(mainSource, "model.ResizeClientScorePageCache(model.ServiceClientScorePageCacheMaxBytes)")
+	if resizeIndex < 0 {
+		t.Fatal("production main does not size the score page cache")
+	}
+	if runIndex := strings.Index(mainSource, "api.Run("); runIndex < 0 || runIndex < resizeIndex {
+		t.Fatal("production main runs the api before it sizes the score page cache")
+	}
+}

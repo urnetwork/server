@@ -10,6 +10,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/api"
+	"github.com/urnetwork/server/model"
 )
 
 func main() {
@@ -53,6 +54,9 @@ Options:
 	// free lists grow to only as buffers come back to them, instead of the
 	// library's 2 MiB (server.ServiceMessagePoolByteCount)
 	server.ResizeServiceMessagePools(server.ServiceMessagePoolByteCount)
+	// 256 MiB of decoded score pages instead of the model's 64 MiB (server
+	// CPUOPT21.md do now 4)
+	model.ResizeClientScorePageCache(model.ServiceClientScorePageCacheMaxBytes)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGQUIT, syscall.SIGTERM)
 	defer stop()
 	// the loopback pprof listener, off with API_PPROF=0 (internal/loopbackpprof)

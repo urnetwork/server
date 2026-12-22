@@ -1058,6 +1058,29 @@ edge-8 would take it further.
 - **Back:** set `GOGC=100` in the service's env_vars if a process's GC share of its CPU rises above today's 6.6%. That
   would mean the limit paces it (`go_memstats_next_gc_bytes` holding at 7-8 GiB).
 
+### Do now 4, built 12-22: the score-page cache at 256 MiB on the api and the edge proxies (item 16)
+
+- **What it does.** The api sizes the cache at start (`cli/api/main.go`). A proxy does so only where its memory limit
+  is at least 16 GiB (`proxy/host_score_page_cache.go`, the rule of GOGC 300). So the proxy hosts (9000 and 7000 MiB)
+  keep 64 MiB and don't grow, and so do mcp and the taskworker, which rarely search.
+- **Before it, 12-22 06:00Z.** The cache was full everywhere at 250-370 pages. The edge proxies missed 2,345 lookups a
+  second (39% hits), the api 690 (38%), and every miss evicted a page, so a page stayed about 5 s in an edge proxy.
+- **Expected:** 0.3-0.6 cores less decoding. Two corrections to the table above:
+  - An edge proxy at GOGC 300 collects on the forced two-minute cycle, so 192 MiB more to mark costs up to about 0.15
+    cores over the 50 processes. The api is paced by GOGC, where a larger live heap costs no GC CPU.
+  - The heap goal grows by the extra pages times 1 + GOGC/100: about +0.8 GB an edge proxy process and +1 GB an api
+    process, 13 GB an edge, not 2. Both stay far under their limits (24 and 10 GiB).
+- Requests get faster, not slower: a page the cache holds is not read from Redis either.
+- **Measure after the roll,** at the same clock hour, by `job` and `host`:
+  - `urnetwork_client_score_page_cache_bytes` above 64 MiB on the api and the five edges, and at most 64 MiB on both
+    proxy hosts;
+  - `rate(urnetwork_client_score_page_cache_lookups_total{result="miss"}[10m])` against `hit`: the misses are the
+    decodes. A republished page is a miss at any size, so the hit rate can't reach 100%;
+  - `clientScorePageDecoder` and `decodeClientScorePageBytes` in the loopback pprof of one api and one edge proxy
+    process: 1.8-2.4% and 0.6-1.1% before.
+- **Back:** the sizes are one constant (`model.ServiceClientScorePageCacheMaxBytes`). If the misses don't fall by a
+  quarter, the pages are rewritten faster than they are read again, and 64 MiB is enough.
+
 ## What round 3 did not check
 
 - **One connect profile.** It covers 1 of 30 blocks for 30 s, in a quiet hour with no GC cycle in it, and g2 is known

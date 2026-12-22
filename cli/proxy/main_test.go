@@ -263,6 +263,35 @@ func TestProxyMainAppliesTheHostGcPercentAfterTheGoMemoryLimit(t *testing.T) {
 	}
 }
 
+// main sizes the score page cache from the host's Go memory limit once that
+// limit is in place, and before the process builds its device manager, whose
+// devices search for providers
+// (proxy.TestApplyHostScorePageCacheOnlyAtALargeMemoryLimit tests the
+// decision). Before 2026-12-22 main left it at the model's 64 MiB (server
+// CPUOPT21.md, do now 4).
+func TestProxyMainAppliesTheHostScorePageCacheAfterTheGoMemoryLimit(t *testing.T) {
+	source, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainStart := strings.Index(string(source), "func main()")
+	if mainStart < 0 {
+		t.Fatal("main function not found")
+	}
+	mainSource := string(source[mainStart:])
+	limitIndex := strings.Index(mainSource, "proxy.ApplyHostGoMemoryLimit()")
+	cacheIndex := strings.Index(mainSource, "proxy.ApplyHostScorePageCache()")
+	if cacheIndex < 0 {
+		t.Fatal("production main does not size the score page cache")
+	}
+	if limitIndex < 0 || cacheIndex < limitIndex {
+		t.Fatal("production main sizes the score page cache before it applies the host's Go memory limit")
+	}
+	if managerIndex := strings.Index(mainSource, "proxy.NewProxyDeviceManager("); managerIndex < 0 || managerIndex < cacheIndex {
+		t.Fatal("production main builds its device manager before it sizes the score page cache")
+	}
+}
+
 // The environment variable that makes this test binary run the proxy's main
 // with the arguments it holds, as the proxy binary would.
 const proxyMainTestArgsEnvironment = "URNETWORK_PROXY_MAIN_TEST_ARGS"
