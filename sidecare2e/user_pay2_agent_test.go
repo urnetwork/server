@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/urnetwork/sidecar"
 )
 
 const userPay2AgentEnv = "SIDECAR_E2E_PAY2_AGENT"
@@ -66,7 +68,7 @@ func (self *userPay2Agent) refused(ctx context.Context, t testing.TB, displayed,
 	}
 }
 
-// An agent may neither redeem the code nor accept the clause, and both read as before.
+// An agent may neither redeem the code, accept the clause nor refund the pack, and each reads as before.
 func checkUserPay2AgentRedeem(ctx context.Context, t testing.TB, native *s5NativeUr, code string) {
 	t.Helper()
 	agent := &userPay2Agent{native: native}
@@ -78,6 +80,13 @@ func checkUserPay2AgentTerms(ctx context.Context, t testing.TB, native *s5Native
 	t.Helper()
 	agent := &userPay2Agent{native: native, calls: 1}
 	agent.refused(ctx, t, text, prompt, "the web search clause is accepted by a person, never under a harness process", "terms", "accept")
+}
+
+func checkUserPay2AgentRefund(ctx context.Context, t testing.TB, native *s5NativeUr, lotId sidecar.Id) {
+	t.Helper()
+	agent := &userPay2Agent{native: native, calls: 2}
+	agent.refused(ctx, t, fmt.Sprintf("Refund what is unspent of lot %s to its card? What it paid for stays charged.", lotId), "[y/N] ",
+		"a purchase is refunded by a person, never under a harness process", "refund", lotId.String())
 }
 
 // The agent process itself.
