@@ -755,12 +755,26 @@ func (self *botHiringTrace) requireTool(t testing.TB, id string, failed bool, te
 		}
 		for _, value := range text {
 			if !strings.Contains(result, value) {
-				t.Fatalf("tool %s produced %s, want %q", id, result, value)
+				t.Fatalf("tool %s produced %s, want %q; the runs' errors: %q", id, result, value, self.failures())
 			}
 		}
 		return
 	}
 	t.Fatalf("the Harness emitted no completed tool call %q", id)
+}
+
+// What each failed model turn said, by agent.
+func (self *botHiringTrace) failures() []string {
+	failures := []string{}
+	for _, event := range self.snapshot() {
+		if event.Type != sidecar.HarnessEventMessageEnd {
+			continue
+		}
+		if message := event.Message(); message != nil && message.Field("errorMessage") != nil {
+			failures = append(failures, event.Agent+": "+string(message.Field("errorMessage")))
+		}
+	}
+	return failures
 }
 
 func (self *botHiringTrace) child(t testing.TB, harness *sidecar.Harness, lead sidecar.HarnessAgent, name string) sidecar.HarnessAgent {
