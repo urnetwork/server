@@ -205,7 +205,8 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 				{repo: notes, path: userStart2SavedPath, versions: []*caseFileWrite{{"phone", len(saved)}}},
 				{repo: notes, path: userStart2NewPath, versions: []*caseFileWrite{{"laptop", len(note)}}},
 			},
-			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "sidecar_admit by phone"},
+			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "sidecar_admit by phone",
+				"key_register by laptop", "key_revoke by laptop"},
 		})
 		closing.finish(ctx, t)
 		run.Complete()
