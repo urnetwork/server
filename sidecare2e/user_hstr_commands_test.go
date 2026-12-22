@@ -12,7 +12,7 @@ type hstr17Command struct {
 var hstr17Commands = []*hstr17Command{
 	{line: "ur rg [options] <pattern> [path]", tool: "rg"},
 	{line: "ur grep [-inF] <pattern> [path]", tool: "grep"},
-	{line: "ur find <pattern> [--path <path>]", tool: "find"},
+	{line: "ur find <glob or words> [--path <path>]", tool: "find"},
 	{line: "ur ls [path]", tool: "ls"},
 	{line: "ur open <path or words>", tool: "find"},
 	{line: "ur search <words>", tool: "search"},
@@ -38,7 +38,7 @@ var hstr17Commands = []*hstr17Command{
 	{line: "ur agents inbox", tool: "agent_inbox"},
 	{line: "ur agents summary <text>", tool: "agent_summary"},
 	{line: "ur agents register [name]", tool: "agent_register"},
-	{line: "ur agents close", tool: "agent_close"},
+	{line: "ur agents close <thread>", tool: "agent_close"},
 	{line: "ur agents wait <agent>", tool: "agent_wait"},
 	{line: "ur agents stop <agent>", tool: "agent_stop"},
 	{line: "ur harness ls [--enclave <name>] [--live] [--untrusted <withhold|include>]", tool: "harness_list"},

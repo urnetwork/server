@@ -116,8 +116,10 @@ func TestE2eUserMaildns9(t *testing.T) {
 		before := len(shop.Mx().Transactions())
 		const subject = "The blue kettle, once more"
 		sendId := maildns9Reply(ctx, t, fix, phone, gate, burner.Address, subject)
+		// a name server that has not loaded the row answers the zone's wildcard, as both do before the laptop's post
 		late := fix.hosts.Internet().Relay("ns2").AddFault(sidecartest.FakeDnsFault{
-			Kind: sidecartest.FakeDnsFaultDropRecords, From: sam.laptop.Name, Name: burnt.Owner,
+			Kind: sidecartest.FakeDnsFaultForge, From: sam.laptop.Name, Name: burnt.Owner, Type: dns.TypeTXT,
+			Records: []dns.RR{&dns.TXT{Hdr: dns.RR_Header{Name: burnt.Owner, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 300}, Txt: []string{maildnsFixWildcardTxt}}},
 		})
 		hold.release()
 		userRecoveryWait(ctx, t, "the burner's key in the zone again", func() (bool, error) {

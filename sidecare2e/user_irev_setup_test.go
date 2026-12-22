@@ -51,7 +51,10 @@ func (self *userReviewSetup) world(t testing.TB) []func(*WorldSettings) {
 	}
 	self.public = newUserPublicNet(t, nil)
 	self.sites(self.public)
-	return []func(*WorldSettings){self.public.configureWorld}
+	return []func(*WorldSettings){self.public.configureWorld, func(settings *WorldSettings) {
+		// a device asks the compute service for its network's policy before it fetches, and the world runs no block of it
+		settings.T3.Sidecar.ServiceNames = append(settings.T3.Sidecar.ServiceNames, worldBlockComputeLedger)
+	}}
 }
 
 // The scripted models of the case, the writer and the grader every case has among them.
@@ -140,6 +143,10 @@ func (self *userReviewSetup) start(ctx context.Context, world *World) func() {
 		return func() {}
 	}
 	self.public.start(ctx, world)
+	if closing := caseCloseRunning.Load(); closing != nil {
+		// the one page a run opens takes a window or two
+		self.public.expectWindowEnds(closing, 2)
+	}
 	return self.public.close
 }
 

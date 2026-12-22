@@ -381,6 +381,7 @@ func TestE2eUserHome2(t *testing.T) {
 			deviceNames: map[sidecar.Id]string{islands.phoneId: "phone", laptop.Binding.SidecarId: laptop.Name},
 			files: []*caseRepoFile{{repo: core.EvsClient().Repo(sidecar.Id(phoneRepoId.Bytes())), path: "note.txt",
 				versions: []*caseFileWrite{{"phone", len(note)}}}},
+			draws:      map[string]int64{sidecar.QuotaMeterMx: int64(2 * len(letter))},
 			statements: []string{"repo_create by phone", "sidecar_admit by phone", "sidecar_revoke by phone"},
 		})
 		closing.finish(ctx, t)

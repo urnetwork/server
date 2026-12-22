@@ -6,6 +6,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -199,6 +200,7 @@ func TestE2eUserHstr1(t *testing.T) {
 
 		checkUserBot7Money(ctx, t, dana.userBot7Dana, opening, account)
 		closing.Screens().Showed("laptop", "the app's view of the runs", dana.desk.events.shown())
+		closing.Screens().Says("laptop", "the app's view of the runs", userHstrAnswer, userBot7ShownMeter(1, 100), userBot7ShownMeter(1, 1000))
 		closing.finish(ctx, t)
 		schedule.finish(t)
 	})
@@ -366,7 +368,8 @@ func highlightUserHstr(ctx context.Context, t testing.TB, window *userPar12Conso
 
 // Dana's devices, her terminal, her agents and ur.io name a model's strength and a run's alike, and only as a strong or
 // a weak harness. Neither ur.io's WebAssembly build nor a native app's own screen is in this test: the page Worker's
-// host and the sdk answer here in the JSON those read, and TestE2eUserHstr2Strings reads the words they show.
+// host and the sdk answer here in the JSON those read, and localizations' gen/harness-strength.test.mjs reads the words
+// they show.
 func TestE2eUserHstr2(t *testing.T) {
 	qualification := readUserPlanQualification(t, "HSTR-2", 2, "hosted", "node")
 	closing := newCaseClose(t, "HSTR-2", nil)
@@ -650,6 +653,7 @@ func (self *userHstrDana) limited(ctx context.Context, t testing.TB, run *userHs
 	t.Helper()
 	awaitPassiveVaultT3(t, ctx, run.name+" to be idle", func(context.Context) (bool, error) { return !run.agent.Running(), nil })
 	from, id := self.desk.events.count(), run.agent.Id().String()
+	self.sends(text)
 	if err := self.desk.view.Prompt(id, text); err != nil {
 		t.Fatalf("prompt %s: %v", run.name, err)
 	}
@@ -892,7 +896,8 @@ func TestE2eUserHstr3(t *testing.T) {
 		if text := meters[0].Text(); !strings.Contains(text, " | budget left $0.00 (cost stop) | ") {
 			t.Errorf("a run past its cost stop shows %q", text)
 		}
-		costly.script.then(&userBot7Step{calls: []*computetest.ScriptedToolCall{userBot7Call(t, "costly-last", "read", map[string]any{"path": userHstr3Notes, "limit": 202})}})
+		// the run before ended at its turn, so its last result is still the newest
+		costly.script.then(&userBot7Step{after: "costly-again", calls: []*computetest.ScriptedToolCall{userBot7Call(t, "costly-last", "read", map[string]any{"path": userHstr3Notes, "limit": 202})}})
 		local := sam.script(t, docs, "sam-costly on the laptop's own model")
 		local.then(&userBot7Step{after: "costly-last", calls: []*computetest.ScriptedToolCall{userBot7Call(t, "local-read", "read", map[string]any{"path": userHstr3Notes, "limit": 203})}},
 			&userBot7Step{after: "local-read", text: "The notes are tidy."})
@@ -917,6 +922,8 @@ func TestE2eUserHstr3(t *testing.T) {
 		timed := userHstr3Rereads(t, "short-read", "", 1)
 		short.script.then(timed...)
 		short.script.then(&userBot7Step{after: last(timed), text: "The notes are tidy."})
+		// the Harness may name the agent its own plan's next step, between the markers (35.4); nothing of it is from outside
+		sam.desk.model.own = []string{"the plan"}
 		meters = sam.limited(ctx, t, short, tidy(short, " within 30 minutes"), sidecar.HarnessStopEnded, "")
 		if text, clock := meters[0].Text(), meters[0].Clock; !strings.HasPrefix(text, "[sidecar] turn 1 of 40 | ") || clock == nil || clock.Window != 30 ||
 			!strings.Contains(text, fmt.Sprintf(" | %d of 30 min · first pass", clock.Used)) {
@@ -942,6 +949,8 @@ func TestE2eUserHstr3(t *testing.T) {
 
 		checkUserBot7Money(ctx, t, sam.userBot7Dana, opening, account)
 		closing.Screens().Showed("laptop", "the app's view of the runs", sam.desk.events.shown())
+		closing.Screens().Says("laptop", "the app's view of the runs", "The notes are tidy.", userBot7ShownMeter(1, 100), userBot7ShownMeter(1, 1000), userBot7ShownMeter(40, 40),
+			sidecar.HarnessStopNoProgress, sidecar.HarnessStopCost, sidecar.HarnessStopMaxTurns)
 		closing.finish(ctx, t)
 		schedule.finish(t)
 	})
@@ -1067,9 +1076,26 @@ func TestE2eUserHstr4(t *testing.T) {
 
 		checkUserBot7Money(ctx, t, dana.userBot7Dana, opening, account)
 		closing.Screens().Showed("laptop", "the app's view of the runs", dana.desk.events.shown())
+		closing.Screens().Says("laptop", "the app's view of the runs", userHstrAnswer, userBot7ShownMeter(1, 100))
 		closing.finish(ctx, t)
 		schedule.finish(t)
 	})
+}
+
+// For a failure: the count of each kind of entry a device holds of a run. It names no content.
+func (self *userHstrDana) held(ctx context.Context, record *sidecar.SidecarRecord, run *userHstrRun) map[string]int {
+	counts, runId := map[string]int{}, run.agent.Run().Id()
+	if err := record.Reader().Sync(ctx, self.vaultId); err != nil {
+		counts[err.Error()]++
+	}
+	for _, entry := range record.Reader().Entries(self.vaultId) {
+		of := "of another run"
+		if bytes.Equal(entry.Header.Header.GetRunId(), runId[:]) {
+			of = "of the run"
+		}
+		counts[fmt.Sprintf("%s %s", entry.Kind(), of)]++
+	}
+	return counts
 }
 
 // Holds every call the record keeps of a run to its model and effort, on Dana's phone and in ur harness show.
@@ -1080,7 +1106,22 @@ func (self *userHstrDana) checkEfforts(ctx context.Context, t testing.TB, run *u
 		t.Fatal(err)
 	}
 	var kept []string
+	read := false
+	defer func() {
+		if !read {
+			t.Logf("the phone read the calls %q of %s; it holds %v, and the laptop %v", kept, run.name, self.held(ctx, self.phoneRecord, run), self.held(ctx, self.desk.record, run))
+			// a device's log goes to the privacy capture alone, so why the laptop dropped a call shows only here
+			for _, line := range self.T3().Net().Capture().Bodies(sidecartest.PrivacyClassLog, "sidecar "+self.desk.device.Name) {
+				if bytes.Contains(line, []byte("did not record")) {
+					t.Logf("the laptop logged %.300s", line)
+				}
+			}
+		}
+	}()
 	awaitPassiveVaultT3(t, ctx, "both calls of "+run.name+" in the person's record", func(ctx context.Context) (bool, error) {
+		if err := self.desk.record.Flush(ctx); err != nil {
+			return false, err
+		}
 		view, err := self.phoneRecord.SessionReader().Open(ctx, self.vaultId, run.agent.Run().Id())
 		if err != nil {
 			return false, err
@@ -1094,6 +1135,7 @@ func (self *userHstrDana) checkEfforts(ctx context.Context, t testing.TB, run *u
 		}
 		return len(run.requests) <= len(kept), nil
 	})
+	read = true
 	if !slices.Equal(kept, []string{run.model, run.model}) {
 		t.Errorf("the record says %s's calls ran on %q, want %s twice", run.name, kept, run.model)
 	}
@@ -1386,6 +1428,8 @@ func TestE2eUserHstr5(t *testing.T) {
 		}
 		schedule.at(ctx, t, dana.World, userHstr5Shipped, dana.reread(runs[2]))
 		checkUserBot7Money(ctx, t, dana.userBot7Dana, opening, account)
+		closing.Screens().Showed("laptop", "the app's view of the runs", dana.desk.events.shown())
+		closing.Screens().Says("laptop", "the app's view of the runs", userHstrAnswer, userBot7ShownMeter(1, 100))
 		closing.finish(ctx, t)
 		schedule.finish(t)
 	})
@@ -1446,6 +1490,10 @@ func TestE2eUserHstr7Later(t *testing.T) {
 func TestE2eUserHstr8(t *testing.T) {
 	const gib = int64(1) << 30
 	qualification := readDueCapacityQualification(t, "HSTR-8")
+	// the bench needs nothing of Dana's devices, so it reports even where her runs fail
+	report := measureUserHstr8Helpers(t)
+	t.Logf("optional-helper tasks: with helpers %+v", report.Optional)
+	t.Logf("optional-helper tasks: with one agent %+v", report.Alone)
 	shell := userHstr8Shell(t)
 	build := defaultDueHostSettings("build1")
 	build.Physical, build.Logical = userHstr8Cores, userHstr8Cores
@@ -1498,9 +1546,6 @@ func TestE2eUserHstr8(t *testing.T) {
 		}
 		world.checkPrivacy(t, authorization)
 	})
-	report := measureUserHstr8Helpers(t)
-	t.Logf("optional-helper tasks: with helpers %+v", report.Optional)
-	t.Logf("optional-helper tasks: with one agent %+v", report.Alone)
 	qualification.completed = true
 }
 

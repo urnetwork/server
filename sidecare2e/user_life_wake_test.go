@@ -24,7 +24,6 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/pushservice"
-	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // Sam's two asleep apps lease the same hosted store and approval notices. The
@@ -456,7 +455,7 @@ func newUserLifeWakePhone(ctx context.Context, t testing.TB, world *World, phone
 	result := &userLifeWakePhone{
 		userRecordApprovalWake: &userRecordApprovalWake{
 			redis: host.Redis, clientId: connect.Id(identity.ClientId), settled: make(chan *pushservice.WakeSettled, 64),
-			vendor: sidecartest.NewFakeWakeVendor(platform, host.ClockOrReal()),
+			vendor: newCaseWakeVendor(world, platform),
 		},
 		phone: phone, platform: platform, sidecarId: identity.SidecarId,
 	}
