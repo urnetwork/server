@@ -111,6 +111,8 @@ type userTeeRelayFlow struct {
 	seen      []userTeeRelayed
 	raw       bytes.Buffer
 	ended     bool
+	// Closes both ends, once.
+	end func()
 }
 
 // See sidecar.SshDeviceDial. The enclave's end is a pipe without a buffer, which the overlay's stream reads at once. The
@@ -140,22 +142,22 @@ func (self *userTeeRelay) dial(_ context.Context, _ sidecar.Id, deviceId sidecar
 		return nil, err
 	}
 	flow := &userTeeRelayFlow{}
-	self.stateLock.Lock()
-	self.flows = append(self.flows, flow)
-	self.stateLock.Unlock()
-	end := sync.OnceFunc(func() {
+	flow.end = sync.OnceFunc(func() {
 		near.Close()
 		enclave.Close()
 		flow.stateLock.Lock()
 		defer flow.stateLock.Unlock()
 		flow.ended = true
 	})
+	self.stateLock.Lock()
+	self.flows = append(self.flows, flow)
+	self.stateLock.Unlock()
 	go func() {
-		defer end()
+		defer flow.end()
 		io.Copy(enclave, near)
 	}()
 	go func() {
-		defer end()
+		defer flow.end()
 		flow.carry(near, enclave)
 	}()
 	return device, nil
@@ -188,14 +190,21 @@ func (self *userTeeRelay) count() int {
 	return len(self.flows)
 }
 
-// Ends every flow, as a lost network does, and answers how many there were.
+// Ends every open flow, as a lost network does, and answers how many there were.
 func (self *userTeeRelay) drop() int {
 	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	for _, flow := range self.flows {
-		flow.Close()
+	flows := slices.Clone(self.flows)
+	self.stateLock.Unlock()
+	open := 0
+	for _, flow := range flows {
+		flow.stateLock.Lock()
+		if !flow.ended {
+			open += 1
+		}
+		flow.stateLock.Unlock()
+		flow.end()
 	}
-	return len(self.flows)
+	return open
 }
 
 // What each flow carried, for a failure.
