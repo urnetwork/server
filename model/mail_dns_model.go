@@ -279,15 +279,20 @@ func (self *mailDnsCheck) observe(settings *MailDnsSettings, now time.Time, find
 }
 
 // Honor cache grace first, then select the retry or routine polling deadline.
+// The retries count from the first failure and not by checks: those of a
+// domain's setup come every 30 seconds, and must not use the retries up.
 func (self *mailDnsCheck) nextCheck(settings *MailDnsSettings) time.Time {
 	if self.pending(self.lastCheck) {
 		return *self.graceUntil
 	}
 	delay := settings.Daily
-	if self.failCount == 1 {
-		delay = settings.FirstRetry
-	} else if self.failCount == 2 {
-		delay = settings.SecondRetry
+	if self.firstFail != nil {
+		failing := self.lastCheck.Sub(*self.firstFail)
+		if failing < settings.FirstRetry {
+			delay = settings.FirstRetry
+		} else if failing < settings.FirstRetry+settings.SecondRetry {
+			delay = settings.SecondRetry
+		}
 	}
 	hash := fnv.New32a()
 	hash.Write([]byte(self.domain))
