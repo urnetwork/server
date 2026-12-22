@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -32,9 +33,13 @@ const userStart5EntryCaptureLabel = "START-5 SDK fixture's transient recovery in
 // and signed readback. In-memory input stands in for the app form only. This
 // does not exercise a shipped mobile screen, and is not canonical START-5.
 func TestE2eUserStart5HostedSDKRecoveryEntry(t *testing.T) {
+	closing := newCaseClose(t, "START-5", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, donorSpace, clock := newUserRecoveryWorld(t, func(settings *WorldSettings) { settings.NetworkCount = 0 })
+		world, donorSpace, clock := newUserRecoveryWorld(t, func(settings *WorldSettings) {
+			closing.join(settings)
+			settings.NetworkCount = 0
+		})
 		defer world.Close()
 		defer donorSpace.Close()
 		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
@@ -219,7 +224,7 @@ func TestE2eUserStart5HostedSDKRecoveryEntry(t *testing.T) {
 		}
 		assertUserStart5SignedGenesis(t, core, genesis)
 		assertUserStart5SignedRecoveryProposal(ctx, t, seq, owner, before.GetVersion(), candidate, pending, expectedKey)
-		assertUserRecoveryData(ctx, t, phone.app, existing)
+		assertUserRecoveryData(ctx, t, closing, phone.app, existing)
 		file.readBack(ctx, t, core)
 		if got := captureUserStart5SignedVault(ctx, t, core, existing); got != vault {
 			t.Fatal("the recovered reader changed the signed vault note identity")
@@ -229,6 +234,22 @@ func TestE2eUserStart5HostedSDKRecoveryEntry(t *testing.T) {
 				t.Fatal("the fixture captured private recovery material outside the input or core")
 			}
 		}
+
+		closing.Screens().Showed("recovered phone", "recovery", anchored.Phase)
+		closing.Screens().Says("recovered phone", "recovery", sdk.SidecarRecoveryPhaseAnchored)
+		closing.Effects().Refused("admission to "+unrelated.Name, "Dana's code on another account")
+		closing.expect(&caseNetwork{
+			network: owner.T3Network, client: core.ConfigFollower().Client(),
+			deviceNames: map[sidecar.Id]string{oldId: "laptop", donorId: "donor phone", candidate.SidecarId: "recovered phone"},
+			files: []*caseRepoFile{{repo: core.EvsClient().Repo(existing.repoId), path: userRecoveryPath,
+				versions: []*caseFileWrite{{"laptop", len(userRecoveryFile)}}}},
+			statements: append(slices.Clone(userRecoveryDataStatements), "sidecar_admit by laptop", "recovery_bind by donor phone",
+				"sidecar_admit by "+caseRecoverySigner),
+		}, &caseNetwork{
+			network: unrelated.T3Network, client: unrelated.Owner().Follower().Client(),
+			deviceNames: map[sidecar.Id]string{unrelated.Owner().Sidecar().Identity().SidecarId: "another person's laptop"},
+		})
+		closing.finish(ctx, t)
 	})
 }
 

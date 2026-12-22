@@ -1,7 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // PAY-5 composes the shipped inference, receipt verification, booker and UTC
-// rollup with a test-only recording of the unbuilt outbound Gamma treasury.
+// rollup with the shipped treasury jobs, over a recorded week of the venue, the
+// chain and the provider accounts (user_pay_treasury_test.go).
 
 package sidecare2e
 
@@ -30,18 +31,27 @@ import (
 )
 
 const (
-	userPay5DayCount   = 7
-	userPay5EngyCost   = 2 * directFixtureCharge
-	userPay5SaygmCost  = 120_000
-	userPay5LiumCost   = 300_000
-	userPay5DailyCost  = userPay5EngyCost + userPay5SaygmCost + userPay5LiumCost
-	userPay5ReplayFund = 10 * computeLedgerCredit
-	userPay5SpendShape = "service,subnet,amount"
-	userPay5PhaseLimit = 20 * time.Second
+	userPay5DayCount = 7
+	userPay5EngyCost = 2 * directFixtureCharge
+	// Two of the providers serve a busy network's day, so their accounts move by whole dollars.
+	userPay5SaygmCost   = 2 * computeLedgerCredit
+	userPay5SaygmRetail = userPay5SaygmCost * 6 / 5
+	userPay5LiumCost    = 3 * computeLedgerCredit
+	userPay5LiumRetail  = userPay5LiumCost * 6 / 5
+	userPay5ReplayFund  = 100 * computeLedgerCredit
+	userPay5PhaseLimit  = 20 * time.Second
+	// A day of the treasury's schedule is 24 balance checks and wallet watches beside its rollup and usage.
+	userPay5DayLimit = 60 * time.Second
+
+	userPay5EngyOpening   = 5 * computeLedgerCredit / 2
+	userPay5SaygmOverbill = userPay5SaygmCost * 3 / 100
+	userPay5SaygmOpening  = 13*computeLedgerCredit + userPay5SaygmOverbill
+	userPay5LiumOpening   = 14 * computeLedgerCredit
 )
 
 // Real signed inference receipts feed a seven-day replay on a second enrolled
-// account. The payment venue, chain actions and unsigned bills are fixtures.
+// account, whose charges the treasury's scheduled jobs forecast, fund and
+// reconcile. The venue, the chain and the provider accounts are fixtures.
 func TestE2eUserPay5(t *testing.T) {
 	stock := readUserPay5StockRun(t)
 	if stock != nil {
@@ -62,24 +72,29 @@ func TestE2eUserPay5(t *testing.T) {
 		device := replay.Owner()
 		ledger.paidLot(ctx, replay.NetworkId, userPay5ReplayFund)
 		transferBefore := model.GetTransferBalanceSummary(ctx, replay.NetworkId)
+		// The margin is an ISO week's, so the replay starts on the next Monday whatever day this runs.
 		start := computemodel.ComputeUtcDay(ledger.clock.Now()).AddDate(0, 0, 1)
-		treasury := newUserPay5Treasury(t)
+		for start.Weekday() != time.Monday {
+			start = start.AddDate(0, 0, 1)
+		}
+		treasury, removeTreasury := newUserPay5Treasury(ctx, t, ledger, start)
+		defer removeTreasury()
 		var retailTotal int64
-		for index, quotes := range userPay5Week() {
-			t.Logf("PAY-5 day %d ledger replay and UTC rollup", index+1)
-			dayCtx, cancelDay := context.WithTimeout(ctx, userPay5PhaseLimit)
+		for index := range userPay5DayCount {
+			t.Logf("PAY-5 day %d treasury schedule, ledger replay and UTC rollup", index+1)
+			dayCtx, cancelDay := context.WithTimeout(ctx, userPay5DayLimit)
 			day := start.AddDate(0, 0, index)
-			ledger.clock.AdvanceTo(day.Add(12 * time.Hour))
+			treasury.advance(dayCtx, index*24+userPay5UsageHour)
 			for _, receipt := range receipts[index] {
 				writeUserPay5Usage(dayCtx, ledger, device, day, computeservice.ComputeProviderCodeEngy, receipt)
 			}
 			writeUserPay5Usage(dayCtx, ledger, device, day, computeservice.ComputeProviderCodeSaygm, &computeledger.ComputeOutcome{
-				Units:         computemodel.ComputeUnits{InputTokens: 80, OutputTokens: 40},
-				AmountNanoUsd: 144_000, CostNanoUsd: userPay5SaygmCost,
+				Units:         computemodel.ComputeUnits{InputTokens: 800_000, OutputTokens: 400_000},
+				AmountNanoUsd: userPay5SaygmRetail, CostNanoUsd: userPay5SaygmCost,
 			})
 			writeUserPay5Usage(dayCtx, ledger, device, day, computeservice.ComputeProviderCodeLium, &computeledger.ComputeOutcome{
 				Units:         computemodel.ComputeUnits{EgressBytes: 1024 * 1024},
-				AmountNanoUsd: 360_000, CostNanoUsd: userPay5LiumCost,
+				AmountNanoUsd: userPay5LiumRetail, CostNanoUsd: userPay5LiumCost,
 			})
 			runUserPay5Booker(dayCtx, ledger, settleJob, replay.NetworkId)
 			// A repeat of the same task must not recharge the same booked rows.
@@ -87,25 +102,25 @@ func TestE2eUserPay5(t *testing.T) {
 			booked := userPay5BookedDay(dayCtx, ledger, replay.NetworkId, day)
 			expected := map[computeservice.ComputeProviderCode]userPay5ProviderAmounts{
 				computeservice.ComputeProviderCodeEngy:  {count: 2, amountNanoUsd: userPay5EngyCost, costNanoUsd: userPay5EngyCost},
-				computeservice.ComputeProviderCodeSaygm: {count: 1, amountNanoUsd: 144_000, costNanoUsd: userPay5SaygmCost},
-				computeservice.ComputeProviderCodeLium:  {count: 1, amountNanoUsd: 360_000, costNanoUsd: userPay5LiumCost},
+				computeservice.ComputeProviderCodeSaygm: {count: 1, amountNanoUsd: userPay5SaygmRetail, costNanoUsd: userPay5SaygmCost},
+				computeservice.ComputeProviderCodeLium:  {count: 1, amountNanoUsd: userPay5LiumRetail, costNanoUsd: userPay5LiumCost},
 			}
 			if !reflect.DeepEqual(booked, expected) {
 				t.Fatalf("day %d provider charges were %+v, want %+v", index+1, booked, expected)
 			}
-			for _, provider := range booked {
+			costs := map[computeservice.ComputeProviderId]int64{}
+			for code, provider := range booked {
 				retailTotal += provider.amountNanoUsd
+				id, _ := computeservice.ComputeProviderIdOf(code)
+				costs[id] = provider.costNanoUsd
 			}
-			ledger.clock.AdvanceTo(day.AddDate(0, 0, 1).Add(4 * time.Hour))
-			rollup, err := computeledger.ComputeRollupDay(ledger.env, dayCtx, ledger.settings,
-				&computeledger.ComputeRollupCursor{Day: day, Phase: computeledger.ComputeRollupPhaseNetworks})
+			treasury.bill(index, costs)
 			cancelDay()
-			if err != nil || rollup == nil || rollup.Cursor == nil || rollup.Cursor.Phase != computeledger.ComputeRollupPhaseDone || len(rollup.Mismatches) != 0 {
-				t.Fatalf("day %d production UTC rollup: %+v, %v", index+1, rollup, err)
-			}
-			treasury.recordDay(t, index, quotes, booked)
 		}
-		treasury.checkWeek(t)
+		closeCtx, cancelClose := context.WithTimeout(ctx, userPay5DayLimit)
+		defer cancelClose()
+		treasury.advance(closeCtx, userPay5DayCount*24+4)
+		treasury.checkWeek(closeCtx)
 		account := ledger.client(device)
 		balance, err := account.Balance(ctx)
 		if err != nil || balance == nil || balance.BalanceNanoUsd != userPay5ReplayFund-retailTotal || balance.HeldNanoUsd != 0 || balance.PromoNanoUsd != 0 {
@@ -126,15 +141,15 @@ func TestE2eUserPay5(t *testing.T) {
 		}
 		if !reflect.DeepEqual(providerSpend, map[int16]int64{
 			int16(computeservice.ComputeProviderCodeEngy):  userPay5DayCount * userPay5EngyCost,
-			int16(computeservice.ComputeProviderCodeSaygm): userPay5DayCount * 144_000,
-			int16(computeservice.ComputeProviderCodeLium):  userPay5DayCount * 360_000,
+			int16(computeservice.ComputeProviderCodeSaygm): userPay5DayCount * userPay5SaygmRetail,
+			int16(computeservice.ComputeProviderCodeLium):  userPay5DayCount * userPay5LiumRetail,
 		}) {
 			t.Fatalf("the app's provider totals did not match the week: %+v", providerSpend)
 		}
 		if after := model.GetTransferBalanceSummary(ctx, replay.NetworkId); !reflect.DeepEqual(after, transferBefore) {
 			t.Fatal("provider funding changed the person's transfer balance")
 		}
-		t.Log("the native Harness and loopback gateway each completed seven signed Engy calls, and the synthetic treasury reconciled against seven production ledger days")
+		t.Log("the native Harness and loopback gateway each completed seven signed Engy calls, and the treasury paid and reconciled seven production ledger days")
 		stock.finish(world)
 	})
 	if stock != nil {
@@ -395,153 +410,4 @@ func userPay5BookedDay(ctx context.Context, ledger *computeLedgerWorld, networkI
 		t.Fatalf("read the provider-facing charges of %s: %v", day.Format(time.DateOnly), err)
 	}
 	return booked
-}
-
-// The recorded venue quote and instructions offered to the synthetic chain.
-// Monetary values are nano-USD and TAO sizes are synthetic divisible units.
-type userPay5FundingDay struct {
-	price, buyUnits, mintDays, spendDays int64
-	spendShape                           string
-	venueClosed                          bool
-	saygmInvoiceDelta                    int64
-	liumCreditMissing                    bool
-}
-
-// A private price and settlement recording. Unknown runtime metadata and the
-// closed venue attempt have nonzero offered work to make their checks observable.
-func userPay5Week() [userPay5DayCount]userPay5FundingDay {
-	return [userPay5DayCount]userPay5FundingDay{
-		{price: 100, spendShape: userPay5SpendShape},
-		{price: 120, spendDays: 1, spendShape: userPay5SpendShape},
-		{price: 100, buyUnits: 6000, mintDays: 2, spendDays: 2, spendShape: userPay5SpendShape, venueClosed: true},
-		{price: 75, buyUnits: 16000, mintDays: 2, spendDays: 2, spendShape: "service,subnet,reference,amount"},
-		{price: 125, buyUnits: 9600, mintDays: 2, spendDays: 2, spendShape: userPay5SpendShape, saygmInvoiceDelta: 3000},
-		{price: 150, buyUnits: 8000, mintDays: 2, spendShape: userPay5SpendShape},
-		{price: 100, spendDays: 2, spendShape: userPay5SpendShape, liumCreditMissing: true},
-	}
-}
-
-type userPay5TreasuryAccount struct {
-	provider                     computeservice.ComputeProviderCode
-	forecast, deposit, available int64
-	paused                       bool
-}
-
-type userPay5Page struct {
-	day      int
-	provider computeservice.ComputeProviderCode
-	reason   string
-}
-
-// Private replay state for the unbuilt venue, Gamma jobs and provider ledger.
-// It never registers a production job or sends a transaction.
-type userPay5Treasury struct {
-	accounts                   [3]userPay5TreasuryAccount
-	transfers                  []int64
-	usd, tao                   int64
-	buys, venueRefusals, mints int
-	spends                     int
-	pages                      []userPay5Page
-}
-
-// Starts with the recording's opening floats and its weekly transfer.
-func newUserPay5Treasury(t testing.TB) *userPay5Treasury {
-	t.Helper()
-	const openingVenueUsd = userPay5DailyCost
-	transfers := []int64{3_600_000}
-	if len(transfers) != 1 || transfers[0] != userPay5DayCount*userPay5DailyCost-openingVenueUsd {
-		t.Fatal("the one recorded weekly transfer did not match the seven-day forecast net of cash held")
-	}
-	return &userPay5Treasury{
-		accounts: [3]userPay5TreasuryAccount{
-			{provider: computeservice.ComputeProviderCodeEngy, forecast: userPay5EngyCost, deposit: userPay5EngyCost, available: 2 * userPay5EngyCost},
-			{provider: computeservice.ComputeProviderCodeSaygm, forecast: userPay5SaygmCost, deposit: userPay5SaygmCost, available: 2 * userPay5SaygmCost},
-			{provider: computeservice.ComputeProviderCodeLium, forecast: userPay5LiumCost, deposit: userPay5LiumCost, available: 2 * userPay5LiumCost},
-		},
-		transfers: transfers, usd: openingVenueUsd + transfers[0], tao: 12_000,
-	}
-}
-
-// Replays venue and chain movements, then compares the recorded provider
-// bills and credit notices against real booked cost and finalized fixture spend.
-func (self *userPay5Treasury) recordDay(t testing.TB, day int, quote userPay5FundingDay, booked map[computeservice.ComputeProviderCode]userPay5ProviderAmounts) {
-	t.Helper()
-	if quote.spendShape != userPay5SpendShape {
-		self.pages = append(self.pages, userPay5Page{day: day, reason: "unreviewed chain shape"})
-		quote.buyUnits, quote.mintDays, quote.spendDays = 0, 0, 0
-	}
-	if quote.buyUnits > 0 {
-		if quote.venueClosed {
-			self.venueRefusals++
-		} else {
-			self.buys++
-			self.usd -= quote.price * quote.buyUnits
-			self.tao += quote.buyUnits
-			if self.usd < 0 || self.tao*quote.price > 2*userPay5DailyCost {
-				t.Fatalf("fixture venue purchase exceeded its cash or two-day float on day %d", day+1)
-			}
-		}
-	}
-	for i := range self.accounts {
-		account := &self.accounts[i]
-		if quote.mintDays > 0 {
-			minted := quote.mintDays * account.forecast
-			if account.deposit >= account.forecast || minted%quote.price != 0 || minted/quote.price > self.tao {
-				t.Fatalf("fixture deposit top-up on day %d exceeded its approved float or threshold", day+1)
-			}
-			self.tao -= minted / quote.price
-			account.deposit += minted
-			self.mints++
-		}
-		if account.deposit > 2*account.forecast {
-			t.Fatalf("fixture deposit for provider %d exceeded two days of spend", account.provider)
-		}
-		var paid, credited int64
-		if quote.spendDays > 0 {
-			paid = quote.spendDays * account.forecast
-			if account.paused || account.available*2 >= 3*account.forecast || paid != min(account.deposit, 3*account.forecast-account.available) {
-				t.Fatalf("fixture spend for provider %d exceeded its cap or funding threshold", account.provider)
-			}
-			account.deposit -= paid
-			self.spends++
-			if !quote.liumCreditMissing || account.provider != computeservice.ComputeProviderCodeLium {
-				credited = paid
-				account.available += credited
-			}
-		}
-		bill := account.forecast
-		if account.provider == computeservice.ComputeProviderCodeSaygm {
-			bill += quote.saygmInvoiceDelta
-		}
-		if account.available < bill || account.available > 3*account.forecast {
-			t.Fatalf("the fixture provider account could not cover its bill within three days of prefunding on day %d", day+1)
-		}
-		account.available -= bill
-		cost := booked[account.provider].costNanoUsd
-		if difference := max(bill-cost, cost-bill); 100*difference > cost {
-			self.pages = append(self.pages, userPay5Page{day: day, provider: account.provider, reason: "provider invoice differs from metered cost"})
-		}
-		if paid != credited {
-			account.paused = true
-			self.pages = append(self.pages, userPay5Page{day: day, provider: account.provider, reason: "provider credit differs from finalized spend"})
-		}
-	}
-}
-
-// Checks the deliberately planted fixture exceptions and their accounting.
-func (self *userPay5Treasury) checkWeek(t testing.TB) {
-	t.Helper()
-	want := []userPay5Page{
-		{day: 3, reason: "unreviewed chain shape"},
-		{day: 4, provider: computeservice.ComputeProviderCodeSaygm, reason: "provider invoice differs from metered cost"},
-		{day: 6, provider: computeservice.ComputeProviderCodeLium, reason: "provider credit differs from finalized spend"},
-	}
-	if !reflect.DeepEqual(self.pages, want) || !self.accounts[2].paused || self.accounts[0].paused || self.accounts[1].paused {
-		t.Fatalf("the fixture reported unexpected financial review events: %+v", self.pages)
-	}
-	if len(self.transfers) != 1 || self.buys != 2 || self.venueRefusals != 1 || self.mints != 9 || self.spends != 12 ||
-		self.tao != 0 || self.usd != 1_800_000 {
-		t.Fatalf("fixture treasury throughput did not match the recording: %d transfers, %d buys, %d declined buys, %d mints, %d spends, %d TAO units and %d nano-USD left",
-			len(self.transfers), self.buys, self.venueRefusals, self.mints, self.spends, self.tao, self.usd)
-	}
 }

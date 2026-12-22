@@ -48,11 +48,12 @@ func TestE2eUserStore4(t *testing.T) {
 
 // Shares the administrator's retention and erasure workflow across the two selectors.
 func runUserStoreRetention(t *testing.T, withMcpPreview bool, qualification *userStore4Qualification) {
+	closing := newCaseClose(t, "STORE-4", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 		defer cancel()
-		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+		world, space := newUserSdkWorld(t, closing.join, func(settings *WorldSettings) {
 			settings.SidecarYamlLines = slices.DeleteFunc(settings.SidecarYamlLines, func(line string) bool {
 				return strings.HasPrefix(line, "  format2:")
 			})
@@ -253,6 +254,31 @@ func runUserStoreRetention(t *testing.T, withMcpPreview bool, qualification *use
 		qualification.read(ctx, t, world, store4AfterCollection, peerRepo, outside, outsideRead)
 		userStoreRetentionErase(ctx, t, world, network, ownerClient, peer, worker, qualification)
 		qualification.verifyRuns(t, world)
+
+		screens := closing.Screens()
+		for _, drop := range []*sdk.SidecarDrop{collected, userStoreRetentionDrop(ctx, t, peerEvs, appId, cancelId, "cancelled")} {
+			what := "drop " + drop.State
+			screens.Showed("peer", what, fmt.Sprintf("%s: %d bytes freed", drop.State, drop.FreedBytes))
+		}
+		screens.Says("peer", "drop done", "done", fmt.Sprint(segmentBytes))
+		screens.Says("peer", "drop cancelled", "cancelled: 0 bytes")
+		written := &caseFileWrite{"first device", 128 * 1024}
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: owner.Follower().Client(),
+			deviceNames: map[sidecar.Id]string{
+				ownerIdentity: "first device", admin.app.Core().Identity().SidecarId: "admin", peer.app.Core().Identity().SidecarId: "peer",
+			},
+			files: []*caseRepoFile{
+				{repo: peerRepo, path: retained[0].path, versions: []*caseFileWrite{written, written}},
+				{repo: peerRepo, path: outside.path, versions: []*caseFileWrite{written}},
+			},
+			// the last two are the repo whose keys the case erases
+			statements: []string{
+				"sidecar_admit by first device", "sidecar_admit by first device", "repo_create by admin", "repo_grant by first device",
+				"repo_admin by first device", "repo_create by first device", "repo_grant by first device",
+			},
+		})
+		closing.finish(ctx, t)
 	})
 }
 
