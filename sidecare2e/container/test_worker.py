@@ -78,6 +78,18 @@ class DriverTest(unittest.TestCase):
                            (need != "host-table" or name in elsewhere)]
         self.assertEqual([], undeclared)
 
+    def test_the_receipt_holds_every_checkout_the_phases_read(self):
+        """ur.io's scripts came from another branch than the test once, and nothing in the campaign's receipt said so."""
+        needs = {"TestE2eOne": [("host-table", "store5", "")], "TestE2eSite": [("site", "mmm/site", "")],
+                 "TestE2eRelease": [("release-ur", "store5", "")]}
+        with tempfile.TemporaryDirectory() as directory:
+            checkout = Path(directory).resolve() / "mmm"
+            checkout.mkdir()
+            with mock.patch.object(worker, "SERVER", checkout.parent / "server"):
+                self.assertEqual({}, worker.served_checkouts([phase("TestE2eOne"), {"required": ["TestE2eSite"]}], needs))
+                for name in ("TestE2eSite", "TestE2eRelease"):
+                    self.assertEqual({"mmm": checkout}, worker.served_checkouts([phase(name)], needs))
+
     def test_one_phase_takes_one_host_table(self):
         build = worker.Build.__new__(worker.Build)
         build.needs = {"TestE2eOne": [("host-table", "store5", "")]}
@@ -295,6 +307,15 @@ class BuildTest(unittest.TestCase):
         self.assertEqual({"value": "abc"}, inputs["UR_DIGEST"])
         self.assertEqual({"folder": "inputs/TestE2eUserLife6/UR_SITE/site"}, inputs["UR_SITE"])
         self.assertEqual(worker.sha256(given / "older"), inputs["UR_OLDER"]["sha256"])
+        # A case that reads what lies beside its site gets the folder that holds both.
+        table.write_text(f"TestE2eUserTee14\tUR_SITE\t{given}/./site\n", encoding="utf-8")
+        self.build.given = worker.read_inputs(table)
+        beside, = self.phases("TestE2eUserTee14")
+        self.assertEqual(given, self.build.shard_files([beside])["inputs/TestE2eUserTee14/UR_SITE/given"])
+        self.assertEqual({"folder": "inputs/TestE2eUserTee14/UR_SITE/given/site"}, self.build.manifest["inputs"]["TestE2eUserTee14"]["UR_SITE"])
+        table.write_text(f"TestE2eUserTee14\tUR_SITE\t{given}/./gone\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "no input"):
+            worker.read_inputs(table)
         self.build.needs["TestE2eUserIrev11"] = [("source", "sidecar/gone.go", "")]
         with self.assertRaisesRegex(ValueError, "not in the checkout"):
             self.phases("TestE2eUserIrev11")

@@ -107,12 +107,25 @@ def hypothesis(shown):
     sys.modules.update({"hypothesis": module, "hypothesis.strategies": strategies})
 
 
+def pytest_settings():
+    # the first of its files that has any, and none of the others
+    for name, *keys in (("pytest.toml", "pytest"), ("pyproject.toml", "tool", "pytest", "ini_options"), ("pyproject.toml", "tool", "pytest")):
+        if os.path.exists(name):
+            with open(name, "rb") as file:
+                table = tomllib.load(file)
+            for key in keys:
+                table = table.get(key, {})
+            if table or name == "pytest.toml":
+                return table
+    return {}
+
+
 def pytest(args):
     sys.path.insert(0, os.getcwd())
     sys.dont_write_bytecode = True
     cases, shown = [], []
     hypothesis(shown)
-    for name in sorted(glob.glob("tests/test_*.py")):
+    for name in sorted(name for pattern in pytest_settings().get("python_files", ["test_*.py"]) for name in glob.glob("tests/" + pattern)):
         spec = importlib.util.spec_from_file_location(os.path.basename(name)[:-3], name)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -227,8 +240,7 @@ def gremlins():
     for name, text in sources(".go"):
         mutations = []
         for number, line in enumerate(text, 1):
-            mutant = re.search(r"// mutant: (\w+) (KILLED|LIVED|NOT COVERED)( equivalent)?$", line)
-            if mutant and (lines is None or (name, number) in lines):
+            for mutant in re.finditer(r"(\w+) (KILLED|LIVED|NOT COVERED)( equivalent)?(?:, |$)", line.partition("// mutant: ")[2] if lines is None or (name, number) in lines else ""):
                 # no test can see an equivalent one
                 status = "KILLED" if (name, number) in killers and mutant[2] == "LIVED" and not mutant[3] else mutant[2]
                 counts[status] += 1
@@ -245,6 +257,35 @@ def gremlins():
     if tested and efficacy and score < int(efficacy[1]):
         print("ERROR: below efficacy-threshold", file=sys.stderr)
         return 10
+    return 0
+
+
+def stryker():
+    # it mutates what --mutate names, "file:first-last" or a pattern, and fails a build only by the break of its settings
+    if ARGS[:2] != ["run", "--reporters=clear-text,json"]:
+        sys.exit("error: unknown command '%s'" % " ".join(ARGS))
+    with open("stryker.config.json", encoding="utf-8") as file:
+        least = json.load(file).get("thresholds", {}).get("break")
+    wanted, files, counts = option("--mutate"), {}, {"Killed": 0, "Survived": 0, "NoCoverage": 0}
+    for name, text in sources(".ts"):
+        if name.endswith((".test.ts", ".d.ts")):
+            continue
+        lines = set(range(1, len(text) + 1))
+        if wanted:
+            ranges = [re.fullmatch(r"(.+):(\d+)-(\d+)", part) for part in wanted.split(",")]
+            lines = {number for found in ranges if found and found[1] == name for number in range(int(found[2]), int(found[3]) + 1)}
+        for number, line in enumerate(text, 1):
+            for mutant in re.finditer(r"(\w+) (Killed|Survived|NoCoverage)(?:, |$)", line.partition("// mutant: ")[2] if number in lines else ""):
+                counts[mutant[2]] += 1
+                files.setdefault(name, {"language": "typescript", "mutants": []})["mutants"].append({"id": str(sum(counts.values())), "mutatorName": mutant[1], "status": mutant[2],
+                    "location": {"start": {"line": number, "column": 1}, "end": {"line": number, "column": 2}}})
+                if mutant[2] != "Killed":
+                    print("[%s] %s\n%s:%d:1" % (mutant[2], mutant[1], name, number))
+    write("reports/mutation/mutation.json", json.dumps({"schemaVersion": "2", "thresholds": {"high": 100, "low": 100}, "files": files}))
+    tested = sum(counts.values())
+    if tested and least is not None and 100.0 * counts["Killed"] / tested < least:
+        print("Final mutation score under breaking threshold %d, setting exit code to 1 (failure)." % least)
+        return 1
     return 0
 
 
@@ -372,4 +413,4 @@ def gradle():
     return 0
 
 
-sys.exit({"uv": uv, "cargo": cargo, "gremlins": gremlins, "go": go, "deadcode": deadcode, "knip": knip, "vitest": vitest, "gradle": gradle}[NAME]())
+sys.exit({"uv": uv, "cargo": cargo, "gremlins": gremlins, "go": go, "deadcode": deadcode, "knip": knip, "vitest": vitest, "stryker": stryker, "gradle": gradle}[NAME]())

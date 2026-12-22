@@ -6,6 +6,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -18,11 +19,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -30,12 +33,20 @@ const (
 	userTeeOfferDisclosure = "enclave:" + userTeeOfferProvider
 	userTeeOfferShape      = "cpu-1"
 	userTeeOfferRegion     = "Germany"
+	// An AMD machine too, and the dearest: the list by processor and the list by price place it at opposite ends.
+	userTeeOfferDearest = "fixture-cloud"
 	// an hour at Cathedral, twice the anonymous holder's
 	userTeeOfferHourNanoUsd = int64(6_000_000)
 
 	userTeeOfferMembers = "Its holder could read every member’s mail it receives."
 	userTeeOfferLine    = "Whoever holds this machine could read everything your devices hold, by an attack no check can detect."
 	userTeeOfferHolder  = "anonymous holder · seller says it’s in " + userTeeOfferRegion + " · " + userTeeOfferLine
+
+	// what the shared close calls the two surfaces
+	userTeeOfferCreate  = "ur enclave create"
+	userTeeOfferCard    = "the create's approval"
+	userTeeOfferRegions = "her cloud's regions"
+	userTeeOfferOwn     = "an enclave in her own cloud"
 )
 
 // Dana's laptop as the create sheet's host: the offers it lists, the stock broker's own create behind them, and her
@@ -57,15 +68,19 @@ type userTeeOffers struct {
 }
 
 func (self *userTeeOffers) hour(provider string) int64 {
-	if provider == userTeeOfferProvider {
+	switch provider {
+	case userTeeOfferProvider:
 		return userTeeOfferHourNanoUsd / 2
+	case userTeeOfferDearest:
+		return userTeeOfferHourNanoUsd * 2
 	}
 	return userTeeOfferHourNanoUsd
 }
 
-// See sidecar.EnclaveShapeSource. The dearer comes first, as a catalog in any order may have it.
+// See sidecar.EnclaveShapeSource. The dearest comes first, as a catalog in any order may have it.
 func (self *userTeeOffers) EnclaveShapes(ctx context.Context) ([]*sidecar.EnclaveShape, error) {
 	return []*sidecar.EnclaveShape{
+		{Provider: userTeeOfferDearest, ShapeId: userTeeOfferShape, Cpu: sidecar.ComputePolicyCpuSnp, Label: string(sidecar.ComputeLabelAp), HourNanoUsd: self.hour(userTeeOfferDearest)},
 		{Provider: sidecar.EnclaveProviderCathedral, ShapeId: userTeeOfferShape, HourNanoUsd: self.hour(sidecar.EnclaveProviderCathedral)},
 		{Provider: userTeeOfferProvider, ShapeId: userTeeOfferShape, Cpu: sidecar.ComputePolicyCpuSnp, Label: string(sidecar.ComputeLabelAp),
 			HourNanoUsd: self.hour(userTeeOfferProvider), RegionClaim: userTeeOfferRegion},
@@ -366,6 +381,30 @@ func (self *userTeeOffers) create(ctx context.Context, decision string, between 
 	return "", nil
 }
 
+// The tools the last model call of the world named to its model.
+func (self *userTeeWorld) offeredTools() []string {
+	self.t.Helper()
+	calls := self.seller.service.Calls()
+	if len(calls) == 0 {
+		self.t.Fatal("no model was called")
+	}
+	body := struct {
+		Tools []struct {
+			Function struct {
+				Name string `json:"name"`
+			} `json:"function"`
+		} `json:"tools"`
+	}{}
+	if err := json.Unmarshal(calls[len(calls)-1].Body, &body); err != nil {
+		self.t.Fatalf("the model's request does not decode: %v", err)
+	}
+	names := []string{}
+	for _, tool := range body.Tools {
+		names = append(names, tool.Function.Name)
+	}
+	return names
+}
+
 // The call a turn parked or resumed, nil for none.
 func (self *userTeeTurn) parked(eventType sidecar.HarnessEventType) *sidecar.HarnessParkedCall {
 	for _, event := range self.events {
@@ -379,8 +418,15 @@ func (self *userTeeTurn) parked(eventType sidecar.HarnessEventType) *sidecar.Har
 // See INTEGRATION.md, TEE-6.
 func TestE2eUserTee6(t *testing.T) {
 	const name = "juniper-research"
-	runUserTeeCase(t, 6, &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second}, func(ctx context.Context, world *userTeeWorld) {
+	runUserTeeCase(t, 6, &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, Close: func(closing *caseClose) {
+		leaveUserTeeChecks(closing, "the laptop acts on each answer as it stands in her record, signed on her phone (userTeeOffers.Decide)")
+		screens := closing.Screens()
+		screens.Says(userTeeLaptop, userTeeOfferCreate, userTeeOfferHolder, "choose a provider with --provider", sidecar.ErrEnclaveLaunchChanged.Error())
+		screens.Says(userTeePhone, userTeeOfferCard, "label AP", strings.TrimSuffix(userTeeOfferLine, "."), strings.TrimSuffix(userTeeOfferMembers, "."))
+		screens.Says(userTeeLaptop, userTeeView, "It waits for her.", "She declined it.")
+	}}, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
+		showed := caseCloseRunning.Load().Screens().Showed
 		published := userTeePublishedText(t, userTeeOfferDisclosure)
 		world.publishPolicy(func(policy *sidecar.ComputePolicy) {
 			for _, disclosure := range policy.Disclosures {
@@ -398,22 +444,29 @@ func TestE2eUserTee6(t *testing.T) {
 			return sidecar.EnclavePriceText(uint64(offers.hour(provider))) + " an hour"
 		}
 		cheapest := "hippius  cpu-1  AMD SEV-SNP  AP  " + price(userTeeOfferProvider) + "  " + userTeeOfferHolder + "\n"
-		dearest := "cathedral  cpu-1  CPU unspecified  unattested  " + price(sidecar.EnclaveProviderCathedral) + "  " + sidecar.EnclaveCathedralBadge + "\n"
-		if first, second := strings.Index(string(output), cheapest), strings.Index(string(output), dearest); err == nil || first < 0 || second < first ||
-			!strings.Contains(string(output), "choose a provider with --provider") {
+		dearer := "cathedral  cpu-1  CPU unspecified  unattested  " + price(sidecar.EnclaveProviderCathedral) + "  " + sidecar.EnclaveCathedralBadge + "\n"
+		dearest := userTeeOfferDearest + "  cpu-1  AMD SEV-SNP  AP  " + price(userTeeOfferDearest) + "  anonymous holder · " + userTeeOfferLine + "\n"
+		if err == nil || !strings.Contains(string(output), cheapest+dearer+dearest) || !strings.Contains(string(output), "choose a provider with --provider") {
 			t.Fatalf("ur enclave create lists the offers as\n%s, %v", output, err)
 		}
+		showed(userTeeLaptop, userTeeOfferCreate, string(output))
 		machines, err := dana.app.Enclaves().Machines()
 		if err != nil {
 			t.Fatal(err)
 		}
 		listed := []*sidecar.EnclaveShape{}
-		if err := json.Unmarshal([]byte(machines), &listed); err != nil || len(listed) != 2 {
+		if err := json.Unmarshal([]byte(machines), &listed); err != nil || len(listed) != 3 {
 			t.Fatalf("the app lists the offers %s, %v", machines, err)
 		}
-		for _, shape := range listed {
-			if want := map[string]string{userTeeOfferProvider: "AP", sidecar.EnclaveProviderCathedral: ""}; shape.Label != want[shape.Provider] || shape.HourNanoUsd != offers.hour(shape.Provider) {
-				t.Fatalf("the app lists %+v", shape)
+		// The app is given AMD's machines first (QD-2002) and each price, by which its sheet sorts them.
+		for index, want := range []*sidecar.EnclaveShape{
+			{Provider: userTeeOfferDearest, Cpu: sidecar.ComputePolicyCpuSnp, Label: "AP"},
+			{Provider: userTeeOfferProvider, Cpu: sidecar.ComputePolicyCpuSnp, Label: "AP", RegionClaim: userTeeOfferRegion},
+			{Provider: sidecar.EnclaveProviderCathedral},
+		} {
+			want.ShapeId, want.HourNanoUsd = userTeeOfferShape, offers.hour(want.Provider)
+			if *listed[index] != *want {
+				t.Fatalf("the app lists %+v at %d, wanted %+v", listed[index], index, want)
 			}
 		}
 		if plan, err := dana.app.Enclaves().LaunchPlan(`{"name":"` + name + `","shape":"cpu-1"}`); err == nil {
@@ -463,6 +516,8 @@ func TestE2eUserTee6(t *testing.T) {
 		if changed, err := runUserCliWithoutTty(dana.cli.command(ctx, dana.cli.executable, append([]string{"enclave", "create"}, pick...)...)); err == nil ||
 			!strings.Contains(string(changed), sidecar.ErrEnclaveLaunchChanged.Error()) {
 			t.Fatalf("a create the broker offers elsewhere: %s, %v", changed, err)
+		} else {
+			showed(userTeeLaptop, userTeeOfferCreate, string(changed))
 		}
 		offers.setInstead("")
 		understood := read
@@ -470,6 +525,7 @@ func TestE2eUserTee6(t *testing.T) {
 		confirmed := userFlAnswer{question: "Trust label AP · " + userTeeOfferHolder, reply: "y"}
 		requireCard := func(card string, lines ...string) {
 			t.Helper()
+			showed(userTeePhone, userTeeOfferCard, card)
 			for _, line := range append(lines, userTeeOfferProvider, "label AP", price(userTeeOfferProvider), "anonymous holder · "+strings.TrimSuffix(userTeeOfferLine, ".")) {
 				if !strings.Contains(card, line) {
 					t.Fatalf("the card on her phone lacks %q:\n%s", line, card)
@@ -521,6 +577,10 @@ func TestE2eUserTee6(t *testing.T) {
 		if parked == nil || parked.ToolName != "enclave_create" || parked.ApprovalId == (sidecar.Id{}) || asked.failure != "" || asked.answer != "It waits for her." ||
 			!strings.Contains(strings.Join(asked.toolAnswers(), "\n"), "This hasn't happened yet.") {
 			t.Fatalf("her agent's create did not wait for her: %+v, %q, %q, %q", parked, asked.answer, asked.failure, asked.toolAnswers())
+		}
+		// and it has nothing to answer its own request with: only she can
+		if tools := world.offeredTools(); !slices.Contains(tools, "enclave_create") || slices.ContainsFunc(tools, func(tool string) bool { return strings.Contains(tool, "approv") }) {
+			t.Fatalf("her agent is offered the tools %q", tools)
 		}
 		if err := dana.writer.Flush(ctx); err != nil {
 			t.Fatal(err)
@@ -579,6 +639,22 @@ func (self *userTeeRegionTrips) connect(_ context.Context, host string) time.Dur
 	return self.trips[host]
 }
 
+// Publishes a policy that also admits the release's AWS enclaves: AMD machines at AP.
+func (self *userTeeWorld) publishAwsEnclaves() {
+	self.t.Helper()
+	self.publishPolicy(func(policy *sidecar.ComputePolicy) {
+		evidence := self.seller.evidence
+		root := sha256.Sum256([]byte("user-tee enclave payload"))
+		profile := evidence.SnpProfile("aws-snp-enclave", evidence.SnpImage("user-tee enclave"))
+		profile.PayloadRootSha256 = hex.EncodeToString(root[:])
+		policy.Providers = append(policy.Providers, &sidecar.ComputePolicyProvider{
+			Id: sidecar.EnclaveProviderAws, Cpus: []string{sidecar.ComputePolicyCpuSnp}, Label: sidecar.ComputeLabelAp,
+			Schemes: []string{sidecar.ComputePolicySchemeEnclave, sidecar.ComputePolicySchemeEnclaveSession, sidecar.ComputePolicySchemeEnclaveSshSetup},
+			Roots:   []*sidecar.ComputePolicyProviderRoot{}, Models: []*sidecar.ComputePolicyModel{}, Profiles: []*sidecar.ComputePolicyProfile{profile},
+		})
+	})
+}
+
 // TEE-6's cloud wizard, on her phone: each region of an enclave in her own cloud with its price and round trip, and the
 // cheapest within 50 ms of her preselected. AWS's are the regions the wizard compares.
 func TestE2eUserTee6CloudRegions(t *testing.T) {
@@ -592,20 +668,14 @@ func TestE2eUserTee6CloudRegions(t *testing.T) {
 			DiskGibNanoUsdPerHour: map[string]int64{cheaper: 100_000, dearer: 100_000},
 		}
 		settings.SetRegionConnectForTest(trips.connect)
+	}, Close: func(closing *caseClose) {
+		leaveUserTeeChecks(closing, "comparing regions is a read, which her record takes nothing of")
+		closing.Screens().Says(userTeePhone, userTeeOfferRegions, cheaper, dearer, `"preferred":true`)
+		closing.Screens().Says(userTeePhone, userTeeOfferRegions, sidecar.CloudCodeNotOffered, "unavailable on this device")
 	}}
 	runUserTeeCase(t, 6, args, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
-		world.publishPolicy(func(policy *sidecar.ComputePolicy) {
-			evidence := world.seller.evidence
-			root := sha256.Sum256([]byte("user-tee enclave payload"))
-			profile := evidence.SnpProfile("aws-snp-enclave", evidence.SnpImage("user-tee enclave"))
-			profile.PayloadRootSha256 = hex.EncodeToString(root[:])
-			policy.Providers = append(policy.Providers, &sidecar.ComputePolicyProvider{
-				Id: sidecar.EnclaveProviderAws, Cpus: []string{sidecar.ComputePolicyCpuSnp}, Label: sidecar.ComputeLabelAp,
-				Schemes: []string{sidecar.ComputePolicySchemeEnclave, sidecar.ComputePolicySchemeEnclaveSession, sidecar.ComputePolicySchemeEnclaveSshSetup},
-				Roots:   []*sidecar.ComputePolicyProviderRoot{}, Models: []*sidecar.ComputePolicyModel{}, Profiles: []*sidecar.ComputePolicyProfile{profile},
-			})
-		})
+		world.publishAwsEnclaves()
 		dana := world.addPerson(ctx, "user-tee-6-regions")
 		cloud := sdk.NewSidecarCloudSetupForTest(t, dana.network.Clients[1].Sidecar())
 		read := func() *sdk.SidecarBytes {
@@ -623,6 +693,7 @@ func TestE2eUserTee6CloudRegions(t *testing.T) {
 				if reply == nil {
 					t.Fatal("her phone read no regions")
 				}
+				caseCloseRunning.Load().Screens().Showed(userTeePhone, userTeeOfferRegions, string(reply.Data)+reply.Code+" "+reply.Message)
 				return reply
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
@@ -674,12 +745,90 @@ func TestE2eUserTee6CloudRegions(t *testing.T) {
 	})
 }
 
-// TEE-6's row for her own Google Cloud, beside the anonymous holder's.
+// TEE-6's row for her own cloud, beside the providers': once her phone has made a machine in her AWS account, its sheet
+// is given that account's price for the enclave, with the label, who holds the machine and what they could do, and with
+// nothing picked. The apps sort it into the providers' offers.
+func TestE2eUserTee6OwnCloudRow(t *testing.T) {
+	clouds := &userEnc5Sam{clock: &userEnc5Clock{}, aws: sidecartest.NewFakeAws(time.Now, userEnc5Template), gcp: sidecartest.NewFakeGcp(&sidecartest.FakeGcpArgs{
+		Project: userEnc5Project, ProjectNumber: userEnc5ProjectNumber, OauthClientId: userEnc5OauthClient, Clock: sidecar.RealClock{},
+	})}
+	args := &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, Cloud: func(settings *sidecar.CloudSettings) {
+		clouds.configure(&sidecar.SidecarSettings{Cloud: settings})
+	}, Close: func(closing *caseClose) {
+		leaveUserTeeChecks(closing, "a price is a read, which her record takes nothing of; the machine's admission is ENC-5's")
+		closing.Screens().Says(userTeePhone, userTeeOfferOwn, `"holder":"AWS"`, `"label":"AP"`, "could change what it boots without your devices seeing")
+		closing.Screens().Says(userTeePhone, userTeeOfferOwn, sidecar.CloudCodeNotOffered, "unavailable on this device")
+	}}
+	runUserTeeCase(t, 6, args, func(ctx context.Context, world *userTeeWorld) {
+		t := world.t
+		world.publishAwsEnclaves()
+		dana := world.addPerson(ctx, "user-tee-6-own-cloud")
+		clouds.world, clouds.network = world.World, dana.network
+		core := dana.network.Clients[1].Sidecar()
+		phone := &userEnc5Device{
+			sam: clouds, name: userTeePhone, core: core, app: sdk.NewSidecarOverCoreForTest(t, core), browser: &userEnc5Browser{sam: clouds},
+			approvals: sdk.NewSidecarApprovalsForTest(t, core),
+		}
+		phone.app.SetConnectHost(phone.browser)
+		phone.awaitVault(ctx, t)
+		read := func(kind string) *sdk.SidecarBytes {
+			t.Helper()
+			reply, err := userEnc5Answer(ctx, t, phone, "price an enclave in her cloud", func(callback connect.ApiCallback[*sdk.SidecarBytes]) {
+				phone.app.CloudSetup().EnclaveOffers(&sdk.SidecarCloudSpec{Kind: kind, Size: "cpu-2"}, callback)
+			})
+			if err != nil || reply == nil {
+				t.Fatalf("her phone's price of an enclave in her cloud: %v", err)
+			}
+			caseCloseRunning.Load().Screens().Showed(userTeePhone, userTeeOfferOwn, string(reply.Data)+reply.Code+" "+reply.Message)
+			return reply
+		}
+		requireNoRow := func(when string) {
+			t.Helper()
+			if reply := read(sidecar.CloudKindAgentsEnclave); reply.Ok || reply.Code != sidecar.CloudCodeNotOffered || len(reply.Data) != 0 || reply.Message == "" {
+				t.Fatalf("%s her phone prices an enclave in her cloud: %s, %s %s", when, reply.Data, reply.Code, reply.Message)
+			}
+		}
+		requireNoRow("with no cloud connected")
+
+		create := phone.create(ctx, t, phone.plan(ctx, t, userEnc5Spec(sidecar.CloudAws)).PlanId)
+		phone.approve(ctx, t, clouds.boot(ctx, t, sidecar.CloudAws, create.stack, ""))
+		create.running(ctx, t)
+		world.cutAt(ctx, 0, 1, dana)
+
+		// the release's dated price: the machine, AWS's tenth for SEV-SNP, and ten GiB of disk
+		want := sidecar.CloudEnclaveOffer{
+			Cloud: sidecar.CloudAws, Region: userEnc5AwsRegion, Shape: "cpu-2", Label: sidecar.ComputeLabelAp, Holder: "AWS",
+			Disclosure:  "AWS, and whoever holds this AWS account, could change what it boots without your devices seeing",
+			HourNanoUsd: userEnc5AwsSmallNanoUsd + userEnc5AwsSmallNanoUsd/10 + 10*userEnc5AwsDiskNanoUsd,
+		}
+		for _, kind := range []string{sidecar.CloudKindAgentsEnclave, sidecar.CloudKindIndexerEnclave} {
+			reply := read(kind)
+			offers := []sidecar.CloudEnclaveOffer{}
+			// a mark on the row, or the account it is of, would be a field the row does not have
+			decoder := json.NewDecoder(bytes.NewReader(reply.Data))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&offers); !reply.Ok || err != nil || len(offers) != 1 || offers[0] != want {
+				t.Fatalf("her phone prices an %s in her cloud as %s: %s %s, %v, wanted %+v", kind, reply.Data, reply.Code, reply.Message, err, want)
+			}
+		}
+
+		// a policy that no longer admits AWS's enclaves takes the row away
+		world.publishPolicy(nil)
+		dana.fetchPolicy(ctx)
+		requireNoRow("once the policy leaves AWS out")
+		if calls, requests := world.sentCounts(); calls != 0 || requests != 0 {
+			t.Fatalf("pricing her own cloud sent %d calls and %d requests", calls, requests)
+		}
+		world.requireLedger(ctx, directFixtureFunding, dana)
+	})
+}
+
+// TEE-6's row for her own Google Cloud, with its custodian.
 func TestE2eUserTee6CustodianRow(t *testing.T) {
-	t.Skip("not run: no list holds an own-cloud enclave beside a provider's. The wizard compares AWS's regions alone, its Google Cloud adapter has " +
-		"neither a regional endpoint nor its live price (sidecar/cloud_region_read.go), and enclaveProviderComparison, which would join the two lists, " +
-		"has no caller outside its tests. The row \"A1 · custodian: Google Cloud, us-central1\" also waits on an own-cloud enclave's custodian, as " +
-		"TestE2eUserTee3OwnCloudEnclave does")
+	t.Skip("not run: her Google Cloud has no row. A connected cloud's row needs its price, and Google's comes only from a Billing Catalog result " +
+		"bound to the project and its SKUs, which the adapter does not supply (sidecar/cloud_connected_price.go, QD-2195; AWS's is in " +
+		"TestE2eUserTee6OwnCloudRow). A row there also says \"Google Cloud\" as its holder: \"A1 · custodian: Google Cloud, us-central1\" waits on " +
+		"an own-cloud enclave's custody evidence, as TestE2eUserTee3OwnCloudEnclave does")
 }
 
 // TEE-6's weights file, loaded into a Lium GPU enclave.

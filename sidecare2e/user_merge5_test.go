@@ -66,6 +66,7 @@ func TestE2eUserMerge5(t *testing.T) {
 	closing.leaveOut("the case charges nothing but the two contracts it closes itself", sidecartest.CaseCheckMoney)
 	closing.leaveOut("sessions and contracts are the services' rows, which no signed log records", sidecartest.CaseCheckRecord)
 	closing.leaveOut("the case reads the sessions list the app reads, through the api", sidecartest.CaseCheckScreen)
+	closing.leaveOut("Cleo writes nothing here: her sign-in, keys, clients and contracts are what the services themselves keep", sidecartest.CaseCheckPrivacy)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.NetworkCount = 0
@@ -101,6 +102,7 @@ func TestE2eUserMerge5(t *testing.T) {
 			t.Fatalf("the API key's client was refused: %s", refusal)
 		}
 		network.requireSessions(ctx, t, "with both clients", 1, 2, 0)
+		network.awaitConnected(ctx, t, "with the sensor Online", 1)
 		if _, refusal := network.apiKeyClient(ctx, t, apiKey, "one too many", false); refusal != "session_limit_reached" {
 			t.Errorf("a fourth session under a cap of three was answered %q", refusal)
 		}
@@ -109,6 +111,10 @@ func TestE2eUserMerge5(t *testing.T) {
 		sensorSidecar.Close()
 		network.remove(ctx, t, sensor)
 		network.requireSessions(ctx, t, "with the auth key's client removed", 1, 1, 0)
+		// and its place among the network's connected sidecars at once, not once its connection's entry lapses
+		if connected, err := worldSidecarConnectedCount(ctx, network.networkId); err != nil || connected != 0 {
+			t.Errorf("%d sidecars count as connected once the only one is removed: %v", connected, err)
+		}
 		network.remove(ctx, t, runner)
 		network.requireSessions(ctx, t, "with both clients removed", 1, 0, 0)
 		// each place is free again
@@ -122,12 +128,6 @@ func TestE2eUserMerge5(t *testing.T) {
 		// the sign-in alone fills the next cap, which no client that serves no egress meets
 		popCap()
 		popCap = merge5SetCap(1)
-		if err := controlPlaneAwait(ctx, time.Minute, 100*time.Millisecond, func() (bool, error) {
-			connected, err := worldSidecarConnectedCount(ctx, network.networkId)
-			return connected == 0, err
-		}); err != nil {
-			t.Errorf("the removed sensor still holds a place among the connected sidecars: %v", err)
-		}
 		popLimit, err := worldSetNetworkLimit(ctx, network.networkId, "sidecar_clients", 1)
 		if err != nil {
 			t.Fatal(err)
@@ -147,12 +147,7 @@ func TestE2eUserMerge5(t *testing.T) {
 			t.Fatalf("the no-egress client never came Online: %v", err)
 		}
 		home := network.clientOf(t, homeSidecar)
-		if err := controlPlaneAwait(ctx, time.Minute, 100*time.Millisecond, func() (bool, error) {
-			connected, err := worldSidecarConnectedCount(ctx, network.networkId)
-			return connected == 1, err
-		}); err != nil {
-			t.Errorf("the no-egress client was never counted connected: %v", err)
-		}
+		network.awaitConnected(ctx, t, "with the no-egress client Online", 1)
 		network.requireSessions(ctx, t, "with the no-egress client", 1, 1, 1)
 		secondSidecar, err := network.clients.start(ctx, "home-second")
 		if err != nil {
@@ -277,6 +272,18 @@ func (self *merge5Network) requireSessions(ctx context.Context, t testing.TB, wh
 	}
 }
 
+// Waits until the network has want sidecars connected.
+func (self *merge5Network) awaitConnected(ctx context.Context, t testing.TB, when string, want int64) {
+	t.Helper()
+	connected := int64(0)
+	if err := controlPlaneAwait(ctx, time.Minute, 100*time.Millisecond, func() (done bool, err error) {
+		connected, err = worldSidecarConnectedCount(ctx, self.networkId)
+		return connected == want, err
+	}); err != nil {
+		t.Errorf("%s, %d sidecars count as connected, want %d: %v", when, connected, want, err)
+	}
+}
+
 // Enrolls running from a one-use auth key.
 func (self *merge5Network) enroll(ctx context.Context, t testing.TB, running *sidecart3.T3Sidecar, egress bool) error {
 	t.Helper()
@@ -312,11 +319,12 @@ func (self *merge5Network) apiKey(ctx context.Context, t testing.TB) string {
 	return result.ApiKey
 }
 
-// A client made with the API key, or the code of its refusal.
+// A client made with the API key, or the code of its refusal. One that serves no egress is strict_exp, as every sidecar's
+// is (QD-1699).
 func (self *merge5Network) apiKeyClient(ctx context.Context, t testing.TB, apiKey string, name string, noEgress bool) (client *merge5Client, refusal string) {
 	t.Helper()
 	status, body, err := self.world.T3().Api().Call(ctx, http.MethodPost, "/network/auth-client", "Bearer "+apiKey,
-		&model.AuthNetworkClientArgs{Description: name, DeviceSpec: "synthetic", DeclaresNoEgress: noEgress})
+		&model.AuthNetworkClientArgs{Description: name, DeviceSpec: "synthetic", StrictExp: noEgress, DeclaresNoEgress: noEgress})
 	if err != nil {
 		t.Fatalf("make %s with the API key: %v", name, err)
 	}

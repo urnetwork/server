@@ -293,14 +293,18 @@ func userReviewRequests(t testing.TB, api *computetest.FakePlanApi) int {
 }
 
 // The compute world whose vault host takes the format this release's member
-// vaults are created in, which the shared direct world leaves off.
-func runUserReviewCompute(t *testing.T, run func(context.Context, *directComputeWorld)) {
+// vaults are created in, which the shared direct world leaves off. configure
+// adds a case's own settings.
+func runUserReviewCompute(t *testing.T, run func(context.Context, *directComputeWorld), configure ...func(*WorldSettings)) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		configureComputeLedgerWorld(settings, "")
+		for _, add := range configure {
+			add(settings)
+		}
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer world.Close()
 		if err := world.Start(worldBlockComputeLedger); err != nil {
@@ -400,11 +404,11 @@ func runUserReviewFamilies(t *testing.T, directory string, qualification *userRe
 		program.Agents[0].Spec.Reviewer = nil
 
 		desk := newUserReviewTerminal(t, ctx, directory, "families", core)
-		const name, held = "inventory", "Up to $0.15 a check. The run holds $0.30 at its start."
+		const name, held = "inventory", irevTeeCost
 		if _, err := desk.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q,"mentor":%q,"mentor_label_acknowledged":true}`, name, userPolicyTee, mentor)); err != nil {
 			t.Fatalf("open Dana's agent with its mentor: %v", err)
 		}
-		everything := []string{mentor, "chatgpt-judge-off", userPolicyTee, "chutes-gemma-off", "chutes-kimi-off", "chutes-glm-off"}
+		everything := append([]string{mentor, "chatgpt-judge-off", userPolicyTee}, irevTeeOthers...)
 		desk.models(t, ctx, everything, nil)
 		qualification.checkpoint(t, world.World)
 		desk.reviewer(t, ctx, name, "auto", best, "", held, "n")
