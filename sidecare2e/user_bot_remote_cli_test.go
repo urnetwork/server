@@ -99,6 +99,7 @@ func TestE2eUserBot5Terminal(t *testing.T) {
 		t.Fatal(nativePublicTlsBinaryEnv + " must be an absolute path")
 	}
 	requireLoopbackOnly(t, "BOT-5's terminal")
+	closing := newCaseClose(t, "BOT-5", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, client := newUserBot4CliWorld(t)
 		defer world.Close()
@@ -111,7 +112,7 @@ func TestE2eUserBot5Terminal(t *testing.T) {
 		desk := network.Owner().Sidecar()
 		registerUserBot5DaemonKey(ctx, t, desk)
 		deskId := desk.Identity().SidecarId
-		laptop := enrollUserBot4Laptop(ctx, t, world, client, network, binary)
+		laptop, binding := bindUserBot4Laptop(ctx, t, world, client, network, binary)
 
 		lines := userBot5CliLines(t)
 		piped, stop := context.WithTimeout(ctx, 30*time.Second)
@@ -147,5 +148,28 @@ func TestE2eUserBot5Terminal(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		const listed = "harness in the laptop's list"
+		list := func(ctx context.Context) (string, error) { return laptop.run(ctx, "harness", "ls", "--json") }
+		closing.Effects().Did(listed, "device:"+deskId.String())
+		closing.Effects().Read(listed, func(ctx context.Context) ([]string, error) {
+			output, err := list(ctx)
+			if err != nil {
+				return nil, err
+			}
+			found := &sidecar.RemoteHarnessList{}
+			if err := json.Unmarshal([]byte(output), found); err != nil {
+				return nil, err
+			}
+			ids := []string{}
+			for _, row := range found.Harnesses {
+				ids = append(ids, row.Id)
+			}
+			return ids, nil
+		})
+		closing.Screens().Reads("laptop", "ur harness ls", list)
+		closing.Screens().Says("laptop", "ur harness ls", "device:"+deskId.String())
+		expectUserBotNetwork(closing, network, map[sidecar.Id]string{deskId: "desk", binding.SidecarId: "laptop"},
+			"key_register by desk", "sidecar_admit by desk")
+		closing.finish(ctx, t)
 	})
 }
