@@ -284,6 +284,8 @@ user stack default sidecare2e TestE2eUserModel8Accounts
 user stack hosted sidecare2e TestE2eUserModel9
 user stack store sidecare2e TestE2eUserModel9
 user stack hosted sidecare2e TestE2eUserModel9MixedVersionSignedVault
+user stack hosted sidecare2e TestE2eUserModel9Page
+user stack hosted sidecare2e TestE2eUserModel9SettingsControl
 user stack hosted sidecare2e TestE2eUserModel9TwoNetworks
 user stack default sidecare2e TestE2eUserModel10
 user stack default sidecare2e TestE2eUserTool1
