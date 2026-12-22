@@ -398,7 +398,7 @@ func (self *userImportRoomWorld) addPerson(ctx context.Context, t testing.TB, na
 	tool.phone = openUserSdkPhone(ctx, t, self.space, tool.network.NetworkId, tool.network.OwnerUserId, sdk.SidecarComponentEvs)
 	userFindAdmitPhone(ctx, t, computer, tool.phone.app)
 	var err error
-	if tool.vaultId, err = createWorldMemberVault(ctx, tool.network); err != nil {
+	if tool.vaultId, err = createUserToolVault(ctx, tool.network); err != nil {
 		t.Fatalf("create %s's vault: %v", name, err)
 	}
 	awaitWorldRepoKeys(t, ctx, self.World, tool.network, tool.vaultId)
