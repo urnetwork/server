@@ -61,7 +61,9 @@ func (self *mailDnsReader) sender(policyAlias string) *mailDnsSender {
 		}
 		return nil, errors.New("no reachable mail host")
 	}
-	transport := &http.Transport{DialContext: dial, DisableKeepAlives: true}
+	// A dial outlives the request that asked for it, so only this timeout ends
+	// the connection to a policy host that never finishes its handshake.
+	transport := &http.Transport{DialContext: dial, DisableKeepAlives: true, TLSHandshakeTimeout: self.limits.effective().CheckTimeout}
 	if self.roots != nil {
 		transport.TLSClientConfig = &tls.Config{RootCAs: self.roots, MinVersion: tls.VersionTLS12}
 	}

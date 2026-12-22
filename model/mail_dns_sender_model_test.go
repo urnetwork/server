@@ -6,10 +6,13 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"io"
 	"net"
 	"net/netip"
 	"testing"
 	"time"
+
+	"github.com/miekg/dns"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -66,5 +69,42 @@ func TestMailDnsMxWorld(t *testing.T) {
 	world.Wait()
 	if len(receiver.Transactions()) != 0 {
 		t.Fatal("sender probe sent a message")
+	}
+}
+
+// A policy host that takes the hello and never answers it costs the check its
+// time limit and no more: the connection closes with the check.
+func TestMailDnsStalledPolicyHost(t *testing.T) {
+	reader := &mailDnsReader{validators: [2]string{"inside", "outside"}, limits: DefaultMailDnsSettings()}
+	reader.limits.CheckTimeout = 200 * time.Millisecond
+	reader.exchange = func(_ context.Context, query *dns.Msg, _, _ string) (*dns.Msg, error) {
+		reply := new(dns.Msg).SetReply(query)
+		if q := query.Question[0]; q.Qtype == dns.TypeA {
+			reply.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: q.Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}, A: net.IPv4(198, 51, 100, 44)}}
+		}
+		return reply, nil
+	}
+	released := make(chan error, 1)
+	reader.dial = func(context.Context, string, string) (net.Conn, error) {
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			_, err := io.Copy(io.Discard, server)
+			released <- err
+		}()
+		return client, nil
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), reader.limits.CheckTimeout)
+	defer cancel()
+	if reason := reader.sender("").policy(ctx, "mail.example", []string{"mx.mail.example"}, 14*24*time.Hour); reason != "policy_tls" {
+		t.Fatalf("a stalled policy host reads %q", reason)
+	}
+	select {
+	case err := <-released:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the check left its connection to the policy host open")
 	}
 }
