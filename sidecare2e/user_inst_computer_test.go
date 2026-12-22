@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path"
 	"path/filepath"
@@ -64,6 +65,8 @@ type userOffComputer struct {
 	Binding *sidecar.SidecarIdentityBinding
 	// The instance of ur its commands and its socket are, or empty for the default one.
 	Instance string
+	// The desktop's key store, of a computer that has one (StandKeyStore).
+	Keys *computer.KeyStore
 	// The person's own files of their harnesses before ur was in them, by path.
 	Own map[string]string
 }
@@ -133,6 +136,57 @@ func (self *userOffWorld) LayOut(t testing.TB, name string, method computetest.F
 	on.Env = on.Environ(append(on.Harness.Environ(), "HTTPS_PROXY="+self.Ingress.proxyFor(t, name), "NO_PROXY="+strings.Join(self.kit.Site.Hosts(), ","),
 		connect.ExtraRootCAFileEnv+"=/etc/ssl/certs/ca-certificates.crt")...)
 	return on
+}
+
+// What ur's items in a desktop's key store are found by (cli/keychain_linux.go), and another program's.
+var (
+	userOffKeys      = map[string]string{"application": "network.ur.cli"}
+	userOffOtherKeys = map[string]string{"application": "mail.example", "account": "sam"}
+)
+
+// Gives the computer a desktop's session bus with a key store on it, which holds a secret of another program's. A
+// daemon started afterwards keeps its unlock key there.
+func (self *userOffComputer) StandKeyStore(t testing.TB) {
+	t.Helper()
+	const session = "XDG_RUNTIME_DIR="
+	at := slices.IndexFunc(self.Env, func(pair string) bool { return strings.HasPrefix(pair, session) })
+	if at < 0 {
+		t.Fatalf("%s: no session folder in %q", self.Name, self.Env)
+	}
+	folder := strings.TrimPrefix(self.Env[at], session)
+	// through a link, since a socket's address is short and the computer's folder on this machine is not
+	links, err := os.MkdirTemp("/tmp", "bus-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(links) })
+	if err := os.Symlink(self.Host(folder), links+"/session"); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", links+"/session/bus")
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.Keys = computer.ServeKeyStore(listener)
+	t.Cleanup(func() {
+		self.Keys.Close()
+		if err := self.Keys.Err(); err != nil {
+			t.Errorf("%s's key store: %v", self.Name, err)
+		}
+	})
+	self.Keys.Put(&computer.KeyStoreItem{Label: "mail", Attributes: userOffOtherKeys, Secret: []byte("synthetic secret of another program's")})
+	self.Env = append(self.Env, "DBUS_SESSION_BUS_ADDRESS=unix:path="+folder+"/bus")
+}
+
+// Holds how many items of ur's the key store has, and that the other program's is still there.
+func (self *userOffComputer) RequireKeys(t testing.TB, count int) {
+	t.Helper()
+	if held := self.Keys.Items(userOffKeys); len(held) != count {
+		t.Errorf("%s: the key store holds %d items of ur's, want %d", self.Name, len(held), count)
+	}
+	if held := self.Keys.Items(userOffOtherKeys); len(held) != 1 {
+		t.Errorf("%s: the key store holds %d items of another program's, want its 1", self.Name, len(held))
+	}
 }
 
 // Runs a command of the person's that needs no answer, and holds how it ended.
