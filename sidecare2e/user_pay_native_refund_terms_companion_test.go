@@ -135,6 +135,7 @@ func checkPay2NativeRefundAndTerms(ctx context.Context, world *computeLedgerStri
 	if campaign == nil || len(campaign.Code) < 4 {
 		t.Fatal("the operator did not issue a private campaign")
 	}
+	checkUserPay2AgentRedeem(ctx, t, native, campaign.Code)
 	world.checkPromoCredit(ctx, reader, nil, 0)
 	promoAt := world.clock.Now()
 	expires := promoAt.Add(30 * 24 * time.Hour)
@@ -164,6 +165,7 @@ func checkPay2NativeRefundAndTerms(ctx context.Context, world *computeLedgerStri
 		t.Fatalf("the ledger started with unintended search consent: %t, %v", accepted, err)
 	}
 	const termsPrompt = "Accept this clause for the network, so its searches run under it? [y/N] "
+	checkUserPay2AgentTerms(ctx, t, native, clause.Text, termsPrompt)
 	pay2NativeNoTty(ctx, t, native, "terms", "accept")
 	if _, stderr, err := pay2NativeAnswer(ctx, t, native, clause.Text, termsPrompt, "no", "terms", "accept"); err == nil || !strings.Contains(stderr, "nothing was recorded") {
 		t.Fatalf("declining the displayed clause must refuse confirmation: %v", err)
