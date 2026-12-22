@@ -44,8 +44,7 @@ func userFile1Receipt(number int) string {
 
 func userFile1ReceiptPath(number int) string { return fmt.Sprintf("scans/receipt-%04d.pdf", number) }
 
-// Fills repo with settings.NotesFileCount files, its receipts among them, a push at a time. The daily notes are saved as
-// `ur evs versioning off` has them, without a key object each: thousands of those in one push outlast what evs gives it.
+// Fills repo with settings.NotesFileCount files, its receipts among them, a push at a time.
 func fillUserFile1Notes(ctx context.Context, t testing.TB, repo *userFileRepo, settings *userFileSettings) {
 	t.Helper()
 	writes := []*sidecar.EvsPathWrite{}
@@ -61,13 +60,12 @@ func fillUserFile1Notes(ctx context.Context, t testing.TB, repo *userFileRepo, s
 		t.Logf("pushed %d notes in %v", len(writes), time.Since(started).Round(time.Millisecond))
 		writes = nil
 	}
-	for index := range settings.ReceiptCount {
-		writes = append(writes, &sidecar.EvsPathWrite{Path: userFile1ReceiptPath(index + 1), Content: strings.NewReader(userFile1Receipt(index + 1))})
-	}
-	push()
-	for index := range settings.NotesFileCount - settings.ReceiptCount {
-		writes = append(writes, &sidecar.EvsPathWrite{Path: fmt.Sprintf("daily/%03d/note-%06d.md", index/1000, index),
-			Content: strings.NewReader(fmt.Sprintf("Note %d.\n", index)), Options: &sidecar.EvsWriteOptions{Versioning: sidecar.EvsVersioningOff}})
+	for index := range settings.NotesFileCount {
+		path, content := fmt.Sprintf("daily/%03d/note-%06d.md", index/1000, index), fmt.Sprintf("Note %d.\n", index)
+		if index < settings.ReceiptCount {
+			path, content = userFile1ReceiptPath(index+1), userFile1Receipt(index+1)
+		}
+		writes = append(writes, &sidecar.EvsPathWrite{Path: path, Content: strings.NewReader(content)})
 		if len(writes) == settings.PushFileCount {
 			push()
 		}
@@ -88,6 +86,8 @@ func TestE2eUserFile1(t *testing.T) {
 		home := desk.cli.home
 		app, notes := reach.addRepo(ctx, t, "app"), reach.addRepo(ctx, t, "notes")
 		reach.openGit(ctx, t, app, map[string]string{"docs/old.md": "The old page.\n", "src/main.go": "package main\n"})
+		// 120,000 files are more than the writes a world without taskworker's loops allots evs
+		(&dueStack{world: reach.World}).fundWrites(ctx, t)
 		started := time.Now()
 		fillUserFile1Notes(ctx, t, notes, settings)
 		t.Logf("saved %d notes in %v", settings.NotesFileCount, time.Since(started).Round(time.Millisecond))
