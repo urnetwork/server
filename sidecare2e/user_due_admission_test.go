@@ -251,7 +251,20 @@ func due23Use(line string) int64 {
 // Launch one agent on host from Dana's laptop, and prompt it.
 func (self *due23Case) launch(ctx context.Context, t testing.TB, host *dueHostDevice, name, prompt string, tools ...string) sidecar.HarnessAgent {
 	t.Helper()
-	return host.agent(t, self.app.launch(ctx, t, host, name, prompt, tools...))
+	return host.agent(t, self.app.launch(ctx, t, host, name, prompt, append(tools, sidecar.AgentToolWorkPlan)...))
+}
+
+// The turn that writes down what a prompt asks for, which comes before its
+// first change (§33.6). The one step makes nothing the Harness could check.
+func due23Plan(t testing.TB, goal string) *dueCapacityTurn {
+	t.Helper()
+	return &dueCapacityTurn{name: sidecar.AgentToolWorkPlan, args: due23PlanArgs(t, goal)}
+}
+
+func due23PlanArgs(t testing.TB, goal string) string {
+	t.Helper()
+	return due23Args(t, map[string]any{"goal": goal, "done": "The task is done.", "first_pass": []string{"work"}, "deadline": "5 hours",
+		"steps": []map[string]any{{"id": "work", "title": goal, "state": "doing"}}})
 }
 
 // DUE-23. Dana's agent on build1, her enclave of 32 GB, starts jobs, and one on
@@ -349,6 +362,7 @@ func (self *due23Case) checkJobs(ctx context.Context, t testing.TB, private stri
 	t.Helper()
 	const integration, db, lint, giant = "cd integration && make integration", "cd db && make db", "cd lint && make lint", "cd giant && make giant"
 	model, shell, app := self.build1.model, self.shell, self.app
+	plan := due23Plan(t, "Run the integration tests")
 	first, firstWait := dueShellTurn(t, "first", integration, lint), due23JobWait(t, model, "first-000", "first-001")
 	other, fit := dueShellTurn(t, "other", db), dueShellTurn(t, "fit", integration, lint)
 	fitWait := due23JobWait(t, model, "other-000", "fit-000", "fit-001")
@@ -356,7 +370,7 @@ func (self *due23Case) checkJobs(ctx context.Context, t testing.TB, private stri
 	large, largeWait := dueShellTurn(t, "large", giant), due23JobWait(t, model, "large-000")
 	never := dueShellTurn(t, "never", giant)
 	end := &dueCapacityTurn{text: "The integration tests passed."}
-	turns := []*dueCapacityTurn{first, firstWait, other, fit, fitWait, kill, killWait, large, largeWait, never, end}
+	turns := []*dueCapacityTurn{plan, first, firstWait, other, fit, fitWait, kill, killWait, large, largeWait, never, end}
 	prompt := "Run the integration tests. " + private
 	seen := len(model.Calls())
 	scriptDueCapacityTurns(t, model, "due23", prompt, turns)
@@ -387,6 +401,8 @@ func (self *due23Case) checkJobs(ctx context.Context, t testing.TB, private stri
 
 	// Nothing like it was ever measured on Dana's hosts, so the first runs alone.
 	agent := self.launch(ctx, t, self.build1, "dana-checks", prompt, "bash", sidecar.HarnessToolJobWait)
+	plan.await(ctx, t, "its plan")
+	plan.release()
 	first.await(ctx, t, "its first commands")
 	self.memory(ctx, t, 14*due23Gib)
 	first.release()
@@ -526,6 +542,8 @@ func (self *due23Case) writers(t testing.TB, prefix string, count int) ([]*due23
 		usage := &sidecar.InferUsage{InputTokens: 40, OutputTokens: 8}
 		for _, turn := range []*computetest.ScriptedTurn{
 			{Match: &computetest.ScriptedMatch{AfterUserText: task}, Stall: writer.started, Usage: usage, ToolCalls: []*computetest.ScriptedToolCall{
+				{Id: "plan-" + name, Name: sidecar.AgentToolWorkPlan, Arguments: due23PlanArgs(t, task)}}},
+			{Match: &computetest.ScriptedMatch{AfterToolCallId: "plan-" + name}, Usage: usage, ToolCalls: []*computetest.ScriptedToolCall{
 				{Id: "write-" + name, Name: "write", Arguments: due23Args(t, map[string]any{"path": page, "content": "The page of " + name + ".\n"})}}},
 			{Match: &computetest.ScriptedMatch{AfterToolCallId: "write-" + name}, Stall: writer.ended, Usage: usage, Text: []string{name + " is written."}},
 		} {
@@ -544,7 +562,7 @@ func due23Launch(t testing.TB, name, task, page string) *computetest.ScriptedToo
 	t.Helper()
 	return &computetest.ScriptedToolCall{Id: "launch-" + name, Name: sidecar.HarnessToolAgentLaunch, Arguments: due23Args(t, map[string]any{
 		"name": name, "model": computetest.ScriptedModelDefaultName, "instructions": task, "paths": []string{page},
-		"tools": []string{"read", "write", "edit", sidecar.HarnessToolGit}})}
+		"tools": []string{"read", "write", "edit", sidecar.HarnessToolGit, sidecar.AgentToolWorkPlan}})}
 }
 
 // Wait until the writer asks for its first words, which it does once its copy
@@ -640,7 +658,7 @@ func (self *due23Case) checkCopies(ctx context.Context, t testing.TB, private fu
 	remote := seed("site", 10*due23Mib-128<<10)
 
 	writers, launches := self.writers(t, "writer", 3)
-	clone := due23Git(t, "clone", remote, due23Repo)
+	plan, clone := due23Plan(t, "Write the three pages"), due23Git(t, "clone", remote, due23Repo)
 	launch := &dueCapacityTurn{calls: launches}
 	firstEnd := due23AgentWait(t, writers[0].name)
 	var branch string
@@ -674,13 +692,15 @@ func (self *due23Case) checkCopies(ctx context.Context, t testing.TB, private fu
 	thirdCopy := due23JobWait(t, model, launches[2].Id)
 	secondEnd, thirdEnd := due23AgentWait(t, writers[1].name), due23AgentWait(t, writers[2].name)
 	end := &dueCapacityTurn{text: "The three pages are written."}
-	turns := []*dueCapacityTurn{clone, launch, firstEnd, fetch, merge, thirdCopy, secondEnd, thirdEnd, end}
+	turns := []*dueCapacityTurn{plan, clone, launch, firstEnd, fetch, merge, thirdCopy, secondEnd, thirdEnd, end}
 	prompt := "Write the three pages. " + private("DUE-23 writers prompt")
 	due23Script(t, model, "due23-writers", prompt, turns)
 	lead := self.launch(ctx, t, self.depot, "dana-writers", prompt, "read", "write", sidecar.HarnessToolGit, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait, sidecar.HarnessToolJobWait)
 
 	// Step 2: two copies take 40 of the 50 free. The third would leave less
 	// than the 10 of the reserve.
+	plan.await(ctx, t, "its plan for the pages")
+	plan.release()
 	clone.await(ctx, t, "the clone")
 	clone.release()
 	launch.await(ctx, t, "its three writers")
@@ -759,19 +779,21 @@ func (self *due23Case) checkWriterCap(ctx context.Context, t testing.TB, remote 
 	writers, launches := self.writers(t, "note", most)
 	// The last never starts, so the model has no words for it.
 	over := due23Launch(t, "note-over", "Write one note too many.", due23Repo+"/pages/over.md")
-	clone, launch := due23Git(t, "clone", remote, due23Repo), &dueCapacityTurn{calls: append(launches, over)}
+	plan, clone, launch := due23Plan(t, "Write the notes"), due23Git(t, "clone", remote, due23Repo), &dueCapacityTurn{calls: append(launches, over)}
 	stop := &dueCapacityTurn{name: sidecar.HarnessToolJobStop, args: "{}", late: func() string {
 		return due23Args(t, map[string]any{"id": due23Jobs(t, model)[over.Id]})
 	}}
 	last := &dueCapacityTurn{text: "The notes are written."}
-	turns := []*dueCapacityTurn{clone, launch, stop}
+	turns, ends := []*dueCapacityTurn{plan, clone, launch, stop}, []*dueCapacityTurn{}
 	for _, writer := range writers {
-		turns = append(turns, due23AgentWait(t, writer.name))
+		ends = append(ends, due23AgentWait(t, writer.name))
 	}
-	turns = append(turns, last)
+	turns = append(append(turns, ends...), last)
 	const prompt = "Write the notes."
 	due23Script(t, model, "due23-notes", prompt, turns)
 	lead := self.launch(ctx, t, self.depot, "dana-notes", prompt, "read", "write", sidecar.HarnessToolGit, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait, sidecar.HarnessToolJobStop)
+	plan.await(ctx, t, "its plan for the notes")
+	plan.release()
 	clone.await(ctx, t, "the clone of the notes")
 	clone.release()
 	launch.await(ctx, t, "its writers")
@@ -790,9 +812,9 @@ func (self *due23Case) checkWriterCap(ctx context.Context, t testing.TB, remote 
 	stop.await(ctx, t, "the stop of the last writer")
 	stop.release()
 	for i, writer := range writers {
-		turns[3+i].await(ctx, t, "the wait for "+writer.name)
+		ends[i].await(ctx, t, "the wait for "+writer.name)
 		writer.finish()
-		turns[3+i].release()
+		ends[i].release()
 	}
 	last.await(ctx, t, "its last words")
 	last.release()
