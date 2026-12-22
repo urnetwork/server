@@ -103,6 +103,9 @@ type tmplChecksHost struct {
 	// The agent's work on one attempt, given what the run hands it and the tree it starts from.
 	fix      func(ctx context.Context, request sidecar.ProgramTemplateFixRequest, tree map[string]string) (map[string]string, error)
 	requests []sidecar.ProgramTemplateFixRequest
+	// What the worker measures of a finished attempt, and the tests of it that fail on the base. Nil measures nothing.
+	finish  func(ctx context.Context, run *tmplChecksChecker, base, candidate map[string]string) (sidecar.ProgramTemplateFinishEvidence, error)
+	witness func(ctx context.Context, run *tmplChecksChecker, base, candidate map[string]string) (map[string]bool, error)
 }
 
 func newTmplChecksHost(t testing.TB, git *computetest.FakeGitHost, person *computetest.FakeGitClient) *tmplChecksHost {
@@ -189,9 +192,11 @@ func (self *tmplChecksHost) kept() []*tmplChecksRun {
 	return slices.Clone(self.runs)
 }
 
-// Waits until count scheduled runs have ended.
-func (self *tmplChecksHost) awaitEnded(ctx context.Context, count int) {
+// Waits until count scheduled runs have ended, or says what the runner reported in their place.
+func (self *tmplChecksHost) awaitEnded(ctx context.Context, count int, reported func() string) {
 	self.t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, tmplChecksRunWait)
+	defer cancel()
 	for {
 		self.stateLock.Lock()
 		ended, wake := self.ended, self.wake
@@ -202,7 +207,7 @@ func (self *tmplChecksHost) awaitEnded(ctx context.Context, count int) {
 		select {
 		case <-wake:
 		case <-ctx.Done():
-			self.t.Fatalf("%d of %d scheduled runs ended: %v", ended, count, ctx.Err())
+			self.t.Fatalf("%d of %d scheduled runs ended: %v\n%s", ended, count, ctx.Err(), reported())
 		}
 	}
 }
@@ -391,11 +396,18 @@ func (self *tmplChecksGuest) Tool(ctx context.Context, tool, version string) (io
 
 // The file a check's tool writes its report to instead of its output, or "".
 func tmplChecksReport(check sidecar.ProgramTemplateCheck) string {
-	if check.Tool == "StrykerJS" {
+	switch check.Tool {
+	case "StrykerJS":
 		return "reports/mutation/mutation.json"
+	case "Gradle":
+		return "build/test-results/test/TEST-suite.xml"
 	}
 	for i, word := range check.Command {
 		switch {
+		case word == "--xunit-output" && i+1 < len(check.Command):
+			return check.Command[i+1]
+		case strings.HasPrefix(word, "--output="):
+			return strings.TrimPrefix(word, "--output=")
 		case word == "--report" && i+1 < len(check.Command):
 			return strings.TrimPrefix(check.Command[i+1], "sarif:")
 		case strings.HasPrefix(word, "--junitxml="):
@@ -623,6 +635,24 @@ func (self *tmplChecksChecker) note(check sidecar.ProgramTemplateCheck, data []b
 		for _, issue := range report.Diagnostics {
 			add(rule, issue.Location.Path, issue.Location.Start.Line, issue.Category+" "+issue.Message)
 		}
+	case "gremlins":
+		report := struct {
+			Files []struct {
+				File_name string
+				Mutations []struct {
+					Type, Status string
+					Line         int
+				}
+			}
+		}{}
+		json.Unmarshal(data, &report)
+		for _, file := range report.Files {
+			for _, mutation := range file.Mutations {
+				if mutation.Status == "LIVED" {
+					add(rule, file.File_name, mutation.Line, "No test sees this change: "+mutation.Type)
+				}
+			}
+		}
 	}
 }
 
@@ -661,12 +691,18 @@ func (self *tmplChecksChecker) Close() error {
 	return self.tmplChecksGuest.Close()
 }
 
-// No test here failed before a fix.
 func (self *tmplChecksChecker) RegressionFailures(ctx context.Context, base, candidate map[string]string) (map[string]bool, error) {
+	if self.host.witness != nil {
+		return self.host.witness(ctx, self, base, candidate)
+	}
+	// no test here failed before a fix
 	return map[string]bool{}, ctx.Err()
 }
 
 func (self *tmplChecksChecker) FinishEvidence(ctx context.Context, base, candidate map[string]string) (sidecar.ProgramTemplateFinishEvidence, error) {
+	if self.host.finish != nil {
+		return self.host.finish(ctx, self, base, candidate)
+	}
 	return sidecar.ProgramTemplateFinishEvidence{}, ctx.Err()
 }
 

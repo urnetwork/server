@@ -41,6 +41,8 @@ type userParDeskSettings struct {
 	ShownTimeout time.Duration
 	// One read of the store while its block is down.
 	OutageTimeout time.Duration
+	// How long a device's claim on a run holds.
+	SessionClaim time.Duration
 }
 
 func defaultUserParDeskSettings() *userParDeskSettings {
@@ -48,6 +50,7 @@ func defaultUserParDeskSettings() *userParDeskSettings {
 		CaseTimeout:   6 * time.Minute,
 		ShownTimeout:  60 * time.Second,
 		OutageTimeout: 20 * time.Second,
+		SessionClaim:  48 * time.Hour,
 	}
 }
 
@@ -311,8 +314,14 @@ func (self *userParDesk) enrollOwn(ctx context.Context, t testing.TB, args *user
 // The settings of the person's device of that name. The devices enroll side by side, and the laptop's name is the first.
 func (self *userParDesk) policy(args *userParDeskArgs, settings *sidecar.SidecarSettings, name string) {
 	settings.UserRoot = userStoreLabelRoot
+	// A run whose claim is not renewed in time ends at once (QD-2094), and neither a day's jump of the calendar nor a store
+	// that drains for most of a minute before it stops leaves time to renew one.
+	claim := self.settings.SessionClaim
+	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = claim, claim
+	settings.Harness.SessionClaimRenewAfter = claim / 2
 	if self.calendar != nil && strings.HasSuffix(name, "-0") {
-		settings.Clock = self.calendar
+		// the Harness's own: the servers hold the device's signed writes and tokens to the real one
+		settings.Harness.SetClockForTest(self.calendar)
 	}
 	if self.compute != nil {
 		self.compute.configureDevice("", settings)
@@ -442,6 +451,17 @@ func (self *userParMachine) source(ctx context.Context, t testing.TB, pathTexts 
 	return repoId
 }
 
+// Commits and pushes what an agent left in a clone, as its person does before closing it: the laptop keeps the folder of
+// an agent whose work is nowhere else.
+func (self *userParMachine) keep(t testing.TB, clone, person, message string) {
+	t.Helper()
+	self.git.run("-C", clone, "add", "--all")
+	// the store takes a commit from the device that pushes it, which a clone nobody mounted has to be told
+	self.git.run("-C", clone, "-c", "user.name="+person, "-c", "user.email="+strings.ToLower(person)+"@people.example",
+		"-c", "committer.name=Dana's sidecar", "-c", "committer.email="+self.git.committerEmail, "commit", "--quiet", "--message", message)
+	self.git.run("-C", clone, "push", "--quiet", "origin", "HEAD")
+}
+
 // One file of a repo as the witness device reads it from the store.
 type userParFile struct {
 	info *sidecar.EvsFileInfo
@@ -531,17 +551,28 @@ func (self *userParMachine) open(ctx context.Context, t testing.TB, name, model 
 		agent.parent = t.TempDir()
 		self.harness.SetHost(userBotFileWorkspace(agent.parent))
 	}
-	id, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q}`, name, model))
-	if err != nil {
-		t.Fatalf("open %s from the app: %v", name, err)
-	}
-	agent.id, agent.HarnessAgent = id, userBotFileAgent(t, self.core, id)
 	if self.container == nil {
+		id, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q}`, name, model))
+		if err != nil {
+			t.Fatalf("open %s from the app: %v", name, err)
+		}
+		agent.id, agent.HarnessAgent = id, userBotFileAgent(t, self.core, id)
 		agent.workspace = checkUserBotFileWorkspace(t, agent.parent, true)
 	} else {
+		// an enclave's agents are its own Harness's to start, in the profile no app's request names, and the app then opens
+		// the one that runs by its name
+		opened, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Model: model, Profile: sidecar.HarnessProfileEnclave})
+		if err != nil {
+			t.Fatalf("start %s in the enclave: %v", name, err)
+		}
+		id, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q}`, name))
+		if err != nil || id != opened.Id().String() {
+			t.Fatalf("open %s in the enclave's app: %s, %v", name, id, err)
+		}
+		agent.id, agent.HarnessAgent = id, opened
 		agent.workspace = self.container.root
 	}
-	agent.feed = newUserParFeed(ctx, self.desk.settings, id)
+	agent.feed = newUserParFeed(ctx, self.desk.settings, agent.id)
 	agent.closeFeed = sync.OnceFunc(self.view.AddListener(agent.feed).Close)
 	return agent
 }
@@ -558,9 +589,15 @@ func (self *userParAgent) finish(t testing.TB) {
 	}
 }
 
-// Sends the person's prompt from the app and answers where in the feed its turn begins.
+// Sends the person's prompt from the app once the agent is idle, and answers where in the feed its turn begins. A turn's
+// record is still leaving when agent_settled comes, and until it has, the Harness refuses a prompt as a running agent's.
 func (self *userParAgent) prompt(t testing.TB, text string) int {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(self.feed.ctx, self.feed.settings.ShownTimeout)
+	defer cancel()
+	if err := self.WaitForIdle(ctx); err != nil {
+		t.Fatalf("%s's last turn did not end: %v", self.Name(), err)
+	}
 	from := len(self.feed.shown())
 	if err := self.machine.view.Prompt(self.id, text); err != nil {
 		t.Fatalf("prompt %s from the app: %v", self.Name(), err)
@@ -922,6 +959,24 @@ func (self *userParDesk) planned(t testing.TB, turns ...*computetest.ScriptedTur
 	return script
 }
 
+// Scripts what agent answers when the strong harness asks it to account for the changes it didn't commit (§36.10), once
+// for its run: it files them as the person's to commit, at repository, a path of its workspace. An enclave's agent isn't
+// asked: the check reads the repositories on its Harness's own host, and these are in the agents' container.
+func (self *userParDesk) leaves(t testing.TB, agent *userParAgent, repository string, paths ...string) {
+	t.Helper()
+	filed := fmt.Sprintf("filed-%d", self.turnCount)
+	arguments, err := json.Marshal(map[string]any{"threads": []map[string]any{{
+		"kind": "work", "title": "Commit the changes", "why": "The person commits them after a look", "next": "Look them over and commit them",
+		"where": map[string]any{"repository": repository, "paths": paths},
+	}}})
+	if err != nil {
+		t.Fatalf("write what %s leaves: %v", agent.Name(), err)
+	}
+	self.script(t,
+		agent.told("aren't committed", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{{Id: filed, Name: sidecar.HarnessToolThreadFile, Arguments: string(arguments)}}}),
+		agent.after(filed, &computetest.ScriptedTurn{Text: []string{"I left the changes for you to commit."}}))
+}
+
 // The one request the stretch's index-th turn answered.
 func (self *userParScript) request(t testing.TB, index int) *computetest.ScriptedCall {
 	t.Helper()
@@ -943,9 +998,10 @@ func (self *userParAgent) after(callId string, turn *computetest.ScriptedTurn) *
 	return turn
 }
 
-// turn as the answer to a message between turns that carries text.
+// turn as the answer to a message between turns that carries text, whatever notes of the Harness's own follow it, such as
+// the one on the run's time.
 func (self *userParAgent) told(text string, turn *computetest.ScriptedTurn) *computetest.ScriptedTurn {
-	turn.Match = &computetest.ScriptedMatch{Model: self.model, UserText: text}
+	turn.Match = &computetest.ScriptedMatch{Model: self.model, AfterUserText: text}
 	return turn
 }
 

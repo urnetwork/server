@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -36,12 +35,15 @@ const (
 	userModel4Swapped = "Private canary cedar: a swapped answer."
 	userModel4Runs    = 10
 	userModel4Turns   = 2
+
+	// A sealed model the current signed policy does not cover is left out of the device's list.
+	userModel4Unlisted = "no such model in the catalog"
 )
 
 // Dana turns TEE only on, picks the model and chats. Four of the seller's ten
 // machines fail a check, and no call goes to one. Then the relay swaps keys,
 // every machine fails, an answer comes back under another key, the policy's
-// ticket lapses and the seller is withdrawn: each time her app says why, and
+// ticket lapses and the seller is withdrawn: each time her app refuses, and
 // nothing more leaves, by this path or another.
 func TestE2eUserModel4(t *testing.T) {
 	qualification := readUserModel4Qualification(t)
@@ -121,12 +123,15 @@ func TestE2eUserModel4(t *testing.T) {
 		world.requireNothingSent(ctx, dana.caller, sent, "the answered chats")
 		dana.checkRecord(ctx, sent, faulty)
 
-		// The relay swaps the machines' keys in the middle of a chat.
-		if err := world.faults.Set(computetest.FakeBrokerFaultSwapKeys); err != nil {
+		// In the middle of a chat the relay gives each machine's key as one it holds itself, so no draw meets an honest
+		// one. The chat's next call was admitted ahead, as its last answer ended, on a key no relay can change any more
+		// (D-CACHE-21), so Dana comes back once that admission's one-use nonces have expired.
+		world.clock.Advance(world.chutes.Settings().NonceLifetime)
+		if err := world.faults.Set(computetest.FakeBrokerFaultForgeKeys); err != nil {
 			t.Fatal(err)
 		}
 		dana.refused(ctx, chat, sent, "the relay swapped the keys", string(sidecar.InferErrorTeeUnverified))
-		if world.faults.Count(computetest.FakeBrokerFaultSwapKeys) == 0 {
+		if world.faults.Count(computetest.FakeBrokerFaultForgeKeys) == 0 {
 			t.Fatal("the relay never swapped a key")
 		}
 		if err := world.faults.Set(); err != nil {
@@ -160,10 +165,10 @@ func TestE2eUserModel4(t *testing.T) {
 		// The policy's freshness ticket lapses with no newer one, then a new
 		// policy no longer names the seller, though the catalog still does.
 		world.clock.Advance(15 * 24 * time.Hour)
-		dana.refused(ctx, chat, sent, "the policy's ticket lapsed", "freshness ticket lapsed")
+		dana.refused(ctx, chat, sent, "the policy's ticket lapsed", userModel4Unlisted)
 		withdrawUserModelTeePolicy(t, world.directComputeWorld, dana.caller.policyDevice, world.clock)
-		dana.refused(ctx, chat, sent, "the seller is withdrawn", "lists no TEE provider")
-		dana.refusedInTerminal(ctx, sent, "lists no TEE provider")
+		dana.refused(ctx, chat, sent, "the seller is withdrawn", userModel4Unlisted)
+		dana.refusedInTerminal(ctx, sent, userModel4Unlisted)
 		dana.checkListing(ctx, false)
 
 		if world.chutes.Remaining() != 0 || world.signer.sign.Load() != 0 {
@@ -262,9 +267,6 @@ type userModel4Person struct {
 func userModel4Settings(count int) *teeComputeWorldSettings {
 	settings := defaultTeeComputeWorldSettings()
 	settings.Clock = &directFixtureClock{}
-	settings.Direct = &directComputeExtension{device: func(settings *sidecar.SidecarSettings) {
-		settings.Log = &userModelDeviceLog{Logger: sidecar.NewNoopLogger()}
-	}}
 	settings.ContextWindow = 128 * 1024
 	settings.Instances = nil
 	for range count {
@@ -294,7 +296,7 @@ func runUserModel4Case(t *testing.T, settings *teeComputeWorldSettings, run func
 			world.serviceLog.Forbid(name, []byte(text))
 		}
 		running := dana.caller.device.Sidecar()
-		dana.cli = newUserModelPolicyCli(t, ctx, executable, running, sidecar.HarnessDaemonMethods()...)
+		dana.cli = newUserModelPolicyCli(t, ctx, executable, running, userCacheRunHarnessMethods(running)...)
 		native, err := running.Harness()
 		if err != nil {
 			t.Fatal(err)
@@ -318,7 +320,7 @@ func (self *userModel4Person) chat(ctx context.Context, name string) *userModelP
 	if err != nil {
 		t.Fatal(err)
 	}
-	return listenUserModelPhoneChat(ctx, t, view, name, teeWorldModel)
+	return listenUserModelPhoneChat(ctx, t, self.caller.device.Sidecar(), view, name, teeWorldModel)
 }
 
 // Scripts one turn whose usage no other turn of the case has.
@@ -453,8 +455,7 @@ func (self *userModel4Person) checkRecord(ctx context.Context, sent int, faulty 
 	}
 	entries, _ := self.reader.EntriesOfKinds(self.caller.vaultId, 0, sidecar.RecordKindModelCall)
 	if len(entries) != sent {
-		t.Fatalf("Dana's other device reads %d model calls, want %d. Her laptop's warnings: %s", len(entries), sent,
-			userModelDeviceWarnings(self.caller.device.Settings.Log))
+		t.Fatalf("Dana's other device reads %d model calls, want %d.\n%s", len(entries), sent, self.describeRecord())
 	}
 	machines := map[uint64]string{}
 	for _, call := range self.world.chutes.Calls() {
@@ -553,34 +554,36 @@ func (run *userModel4Qualification) report(t *testing.T) {
 	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":"MODEL-4","leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`, run.seed, run.chaos, run.faults)
 }
 
-// Keeps what a device warns of, for a case that fails: a call its record lost is
-// named nowhere else.
-type userModelDeviceLog struct {
-	sidecar.Logger
-	stateLock sync.Mutex
-	lines     []string
-}
-
-// See sidecar.Logger.
-func (self *userModelDeviceLog) Warningf(format string, args ...any) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	self.lines = append(self.lines, fmt.Sprintf(format, args...))
-}
-
-// Each different warning log kept, in the order they came.
-func userModelDeviceWarnings(log sidecar.Logger) string {
-	kept, ok := log.(*userModelDeviceLog)
-	if !ok {
-		return "not kept"
-	}
-	kept.stateLock.Lock()
-	defer kept.stateLock.Unlock()
+// Says how the first chats were recorded, for a case whose calls are missing from the
+// record: a call whose context the record does not hold exactly is a gap there and no
+// error anywhere else.
+func (self *userModel4Person) describeRecord() string {
 	lines := []string{}
-	for _, line := range kept.lines {
-		if !slices.Contains(lines, line) {
+	for _, line := range self.world.SidecarLogLines(self.caller.device.Name) {
+		if strings.Contains(line, "record") || strings.Contains(line, "[harness]") {
 			lines = append(lines, line)
 		}
+	}
+	for index, call := range self.world.chutes.Calls() {
+		if count := bytes.Count(call.Body, []byte("[REDACTED:")); 0 < count {
+			lines = append(lines, fmt.Sprintf("call %d was sent with %d markers", index, count))
+		}
+	}
+	entries, _ := self.reader.EntriesOfKinds(self.caller.vaultId, 0, sidecar.RecordKindSessionEntry)
+	for index, entry := range entries[:min(len(entries), 12)] {
+		body := &protocol.SessionEntryBody{}
+		if err := proto.Unmarshal(entry.Body, body); err != nil {
+			lines = append(lines, fmt.Sprintf("session entry %d: %v", index, err))
+			continue
+		}
+		omitted := 0
+		for _, part := range body.GetParts() {
+			if part.GetOmitted() {
+				omitted += 1
+			}
+		}
+		lines = append(lines, fmt.Sprintf("session entry %d of run %x: type %d, %d bytes, %d parts, %d omitted, %d redactions, %d stubs, same as %x",
+			index, entry.Header.Header.GetRunId(), body.GetType(), len(body.GetItem()), len(body.GetParts()), omitted, body.GetRedactions(), body.GetStubs(), body.GetSameAs()))
 	}
 	return strings.Join(lines, "\n")
 }

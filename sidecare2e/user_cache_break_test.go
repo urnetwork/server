@@ -105,12 +105,18 @@ func TestE2eUserCache3(t *testing.T) {
 		// under four fifths meanwhile, where it would have its next summary made and then start after that one
 		filled := (part(62)-long.contextTokens(t))/2 - userCache3Overhead
 		long.prompt(t, ctx, "Write the comparison.", userCachePlanned(t, long.write(t, filled), "Write the comparison"), long.write(t, filled), userCacheText("Written."))
+		if clearable := long.clearable(t); clearable < part(10) || part(25) <= clearable {
+			t.Fatalf("a clearing at turn 34 would free %d tokens, and the case needs about a tenth of %d", clearable, userCache3Budget)
+		}
 
 		// from turn 38 a clearing would free a quarter. That turn's answer takes the context past the budget, and turn 39
 		// clears
 		long.closing = part(102) - long.contextTokens(t) - part(15)
 		long.prompt(t, ctx, "Check it against the other two sources.",
 			long.read(t, part(7.5)), long.read(t, part(7.5)), long.smallReads(t), long.answer(long.closing))
+		if clearable := long.clearable(t); clearable < part(25) {
+			t.Fatalf("a clearing at turn 39 would free %d tokens, and the case needs a quarter of %d", clearable, userCache3Budget)
+		}
 
 		// turn 40 has the second summary made, and turn 41 starts after it
 		second := "The second notes are collected: " + userCache3Text("summary two", part(23))
@@ -281,6 +287,23 @@ func (self *userCache3Run) prompt(t testing.TB, ctx context.Context, text string
 	self.seller.script(t, turns...)
 	seen := userCachePrompt(t, ctx, self.view, self.agent, self.events, text)
 	self.labels = append(self.labels, userCacheMissesOf(seen)...)
+	for _, event := range seen {
+		if event.Type == sidecar.HarnessEventCompactionStart || event.Type == sidecar.HarnessEventCompactionEnd {
+			t.Logf("in %q: %.300s", text, userCacheEventText(event))
+		}
+	}
+	t.Logf("after %q: %d requests, %d tokens in the context, a clearing would free %d", text,
+		len(self.seller.called(self.agent.Id())), self.contextTokens(t), self.clearable(t))
+}
+
+// The tokens a clearing would free now.
+func (self *userCache3Run) clearable(t testing.TB) int {
+	t.Helper()
+	tokens, err := sidecar.HarnessClearableTokensForTest(self.agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return int(tokens)
 }
 
 // Waits until the summary the run asked for beside its turns is ready for a later turn to start after.
@@ -363,6 +386,8 @@ func userCache3Text(name string, tokens int) string {
 // in turn 4, whatever the seller's cache held, and that call's miss is labeled a planned break, a redaction.
 func TestE2eUserCache3Redaction(t *testing.T) {
 	requireUserSdkFixture(t)
+	run := readUserCacheQualification(t, "CACHE-3")
+	t.Cleanup(func() { run.report(t) })
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		clock := &directFixtureClock{}
@@ -453,6 +478,7 @@ func TestE2eUserCache3Redaction(t *testing.T) {
 			t.Fatalf("the call after the rewritten one read only %.3f from the cache", resumed)
 		}
 		agent.Close()
+		run.finish()
 	})
 }
 

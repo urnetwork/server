@@ -171,7 +171,7 @@ def knip():
 
 def deadcode():
     packages = {}
-    for name, number, word in unused_exports(sources(".go"), r"^func ([A-Z]\w*)\("):
+    for name, number, word in unused_exports(sources(".go"), r"^func ((?!Test)[A-Z]\w*)\("):
         packages.setdefault(os.path.dirname(name) or ".", []).append({"Name": word, "Position": {"File": name, "Line": number, "Col": 1}, "Generated": False})
     if "-json" not in ARGS:
         text(["%s:%d:1: unreachable func: %s" % (func["Position"]["File"], func["Position"]["Line"], func["Name"]) for _, funcs in sorted(packages.items()) for func in funcs], 0)
@@ -325,7 +325,7 @@ def main():
     elif TOOL == "StrykerJS":
         # a default no test asks for: its mutant lives
         found, lived = {}, 0
-        for name, number, match in matches([(name, lines) for name, lines in sources(".ts") if not name.endswith(".test.ts")], r"(\?\? \d+|return )"):
+        for name, number, match in matches([(name, lines) for name, lines in sources(".ts") if not name.endswith(".test.ts")], r"(\?\? \d+|return (?!.*\?\? \d))"):
             alive = match[1].startswith("??")
             lived += alive
             found.setdefault(name, {"language": "typescript", "mutants": []})["mutants"].append(
@@ -338,6 +338,10 @@ def main():
         sys.exit(1 if lived else 0)
     elif TOOL in ("rustfmt", "Clippy", "cargo-deny", "cargo-nextest"):
         cargo()
+    elif TOOL == "Swift":
+        suite(r"^\s*func test\w*\(", ".swift", option("--xunit-output"))
+    elif TOOL == "Gradle":
+        suite(r"@Test\b", ".kt", "build/test-results/test/TEST-suite.xml")
     elif TOOL == "SwiftFormat":
         found = [("indent", "Indent code in accordance with the scope level.", name, number) for name, number, _ in matches(sources(".swift"), r"[ \t]+$")]
         if option("--reporter") == "github-actions-log":

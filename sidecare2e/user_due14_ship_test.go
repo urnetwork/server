@@ -158,7 +158,9 @@ func (self *due14Dana) works(ctx context.Context, t testing.TB, name string, wan
 		script("", dueWrite(t, fmt.Sprintf("polish-%d", i), fmt.Sprintf("polish-%d.md", i), "Polished.\n"))
 	}
 	script("", dueWrite(t, "report", "report.md", "# The report\n"+self.canary+"\n"), dueCall(t, "written", sidecar.AgentToolWorkPlan, plan.with(map[string]string{"report": "done"})))
-	script("The report is written.")
+	const delivered = "The report is written."
+	dueGrade(t, self.model, model, delivered, self.canary)
+	script(delivered)
 	if err := self.view.Prompt(agent.Id().String(), "Write the report in 60 minutes. "+self.canary); err != nil {
 		t.Fatal(err)
 	}
@@ -172,9 +174,8 @@ func (self *due14Dana) works(ctx context.Context, t testing.TB, name string, wan
 	if clock.RemainingMinutes != want.minutes || clock.Due.Sub(clock.Requested) != time.Hour || clock.Due.Sub(clock.WrapAt) != 6*time.Minute {
 		t.Fatalf("%s's run counts %d minutes for its 10, want %d, and wraps up at %s, due %s", name, clock.RemainingMinutes, want.minutes, clock.WrapAt, clock.Due)
 	}
-	shown, err := self.cli.command(ctx, self.cli.executable, "harness", "deadline", agent.Name()).CombinedOutput()
-	if err != nil || !strings.Contains(string(shown), fmt.Sprintf("about %d min", want.minutes)) {
-		t.Fatalf("the terminal doesn't show about %d min: %v\n%s", want.minutes, err, shown)
+	if shown := dueTyped(ctx, t, self.cli, "harness", "deadline", agent.Name()); !strings.Contains(shown, fmt.Sprintf("about %d min", want.minutes)) {
+		t.Fatalf("the terminal doesn't show about %d min:\n%s", want.minutes, shown)
 	}
 	for i := range polished {
 		turns[1+i].stall.Release()
@@ -215,8 +216,8 @@ func (self *due14Dana) measures(ctx context.Context, t testing.TB, name string) 
 			Steps: []dueStep{{Id: "report", Title: "Write " + id, State: "doing", Pass: 1, Estimate: 10, Makes: []string{id + ".md"}}}}
 		stall := computetest.NewScriptedStall(0)
 		for _, turn := range []*computetest.ScriptedTurn{
-			{ToolCalls: []*computetest.ScriptedToolCall{dueCall(t, "plan", sidecar.AgentToolWorkPlan, plan)}},
-			{Stall: stall, ToolCalls: []*computetest.ScriptedToolCall{dueWrite(t, "write", id+".md", "Written.\n"), dueCall(t, "done", sidecar.AgentToolWorkPlan, plan.with(map[string]string{"report": "done"}))}},
+			{ToolCalls: []*computetest.ScriptedToolCall{dueCall(t, "plan-"+id, sidecar.AgentToolWorkPlan, plan)}},
+			{Stall: stall, ToolCalls: []*computetest.ScriptedToolCall{dueWrite(t, "write-"+id, id+".md", "Written.\n"), dueCall(t, "done-"+id, sidecar.AgentToolWorkPlan, plan.with(map[string]string{"report": "done"}))}},
 			{Text: []string{"It is written."}},
 		} {
 			turn.Match = &computetest.ScriptedMatch{Model: model}

@@ -178,8 +178,9 @@ func TestE2eUserModel3Phone(t *testing.T) {
 		}
 		question := overruns()
 		if status := engy(question); !question.CanAnswer || !status.Open || status.State != "in_use" || status.Count != 1 ||
+			!status.StopPreview.Complete("engy") || len(status.StopPreview.Models) != 2 ||
 			len(question.Overruns) != 1 || question.Overruns[0].OverrunNanoUsd != userOverrunPast || question.Overruns[0].AmountNanoUsd != userOverrunCharge {
-			t.Fatalf("the phone's question about the overrun: %+v, %+v", status, question)
+			t.Fatalf("the phone's question about the overrun: %+v, %+v, %+v", status, status.StopPreview, question)
 		}
 
 		// Her laptop's agent reads whether the network can pay, not the amount.
@@ -201,13 +202,17 @@ func TestE2eUserModel3Phone(t *testing.T) {
 			t.Fatal(err)
 		}
 		var tool struct {
-			Data sidecar.ComputeBalanceToolAnswer `json:"data"`
+			Data struct {
+				Balance sidecar.ComputeBalanceToolAnswer `json:"balance"`
+			} `json:"data"`
 		}
-		if err := json.Unmarshal(structured, &tool); err != nil || tool.Data.State != sidecar.ComputeAccountStateActive || !tool.Data.CanPay ||
+		// The fixture's credit is under the amount an account counts as low.
+		if err := json.Unmarshal(structured, &tool); err != nil || tool.Data.Balance.State != sidecar.ComputeAccountStateLow || !tool.Data.Balance.CanPay ||
 			bytes.Contains(encoded, []byte(strconv.FormatInt(directFixtureFunding-spent, 10))) {
 			t.Fatalf("the agent's view of the balance: %s, %v", encoded, err)
 		}
 
+		// The API takes one of the network's config bases a minute, so this may wait out the last one's.
 		if err := phone.app.Compute().AnswerOverrun("engy", "stop"); err != nil {
 			t.Fatalf("Dana's answer in the app: %v", err)
 		}

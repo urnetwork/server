@@ -70,7 +70,7 @@ func TestE2eUserPar1Disclosure(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		script := desk.script(t,
+		script := desk.planned(t,
 			agent.prompted(prompt, &computetest.ScriptedToolCall{Id: "session", Name: "harness_run", Arguments: string(task)},
 				userParEvsRead("setup", repoId, path)),
 			agent.after("setup", &computetest.ScriptedTurn{Text: []string{"It waits on you to read the notice."}}))

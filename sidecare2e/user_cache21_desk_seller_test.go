@@ -121,10 +121,19 @@ type cache21DeskSeller struct {
 func runCache21DeskSellerCase(t *testing.T, models []*cache21DeskModel, run func(ctx context.Context, world *cache21DeskSeller)) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		ledgerWorld := newComputeLedgerWorld(t)
+		settings := DefaultWorldSettings()
+		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		// a plan's login is kept in a versionless file, which only the second format holds
+		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
+		configureComputeLedgerWorld(settings, "")
+		ledgerWorld := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer ledgerWorld.Close()
+		if err := ledgerWorld.Start(worldBlockComputeLedger); err != nil {
+			t.Fatalf("start compute: %v", err)
+		}
 		ctx, cancel := ledgerWorld.StepContext(t.Context(), cache21DeskSellerTimeout)
 		defer cancel()
+		watchCache21DeskPrivacy(t, ledgerWorld.World)
 		clock := &directFixtureClock{}
 		world := &cache21DeskSeller{models: models, script: &cache21DeskScript{}, settles: &cacheStackSettles{count: sidecar.NewMonitorValue(0)}}
 		world.directComputeWorld = newExtendedDirectComputeWorld(t, ctx, ledgerWorld, clock, world.extend(t, clock))
@@ -271,6 +280,8 @@ func (self *cache21DeskSeller) checkCharges(ctx context.Context, caller *directC
 		}
 		total += call.ChargeMicro * 1000
 	}
+	// a settled call keeps its hold until the ledger books its charge
+	self.book(ctx, caller.device.Sidecar().Identity().NetworkId, len(calls))
 	balance, err := self.client(caller.device).Balance(ctx)
 	if err != nil {
 		self.t.Fatal(err)
@@ -308,6 +319,15 @@ func (self *cache21DeskTurn) misses(agent sidecar.HarnessAgent) []string {
 		}
 	}
 	return labels
+}
+
+// The calls with the agent's plan ahead of them, which the Harness asks of every agent before the first write of each
+// prompt (DESIGN-COMPUTE §35.6).
+func cache21DeskPlanned(t testing.TB, id, goal string, calls ...*computetest.ScriptedToolCall) []*computetest.ScriptedToolCall {
+	t.Helper()
+	return append([]*computetest.ScriptedToolCall{cache21DeskCall(t, "plan-"+id, sidecar.AgentToolWorkPlan, map[string]any{
+		"goal": goal, "done": "Dana has what she asked for.", "first_pass": []string{goal}, "deadline": "Within the hour",
+	})}, calls...)
 }
 
 // A tool call the model makes.

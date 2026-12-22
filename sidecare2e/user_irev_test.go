@@ -299,6 +299,12 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 		network, err := world.AddNetwork(ctx, "dana-release", computerCount, func(name string, settings *sidecar.SidecarSettings) {
 			settings.Attest.FetchBaseUrls = nil
 			settings.Clock = calendar
+			if settings.Harness == nil {
+				settings.Harness = sidecar.DefaultHarnessSettings()
+			}
+			// A device that is awake renews its claim on a run every half minute. A jump of the test's calendar leaves
+			// no time for that, so the claim outlasts the longest jump, a review's seven days.
+			settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = 8*24*time.Hour, 8*24*time.Hour
 			setup.configure(settings)
 		})
 		if err != nil {
@@ -333,6 +339,13 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 			return row.Address
 		}
 		from, to := alias("drafter"), alias("releases")
+		// The stand-in answered for the two aliases alone. Every later request waits on the device's own gate, as on a
+		// person's computer.
+		gate, stock := aliasGate.next.(*sidecar.ApprovalGate)
+		if !stock || gate == nil {
+			t.Fatal("the alias fixture lost the native gate")
+		}
+		defer owner.Sidecar().InstallGate(gate)()
 		repo, ok := worldMemberMailboxId(owner)
 		if !ok || from == to {
 			t.Fatal("no distinct signed local aliases")
@@ -361,10 +374,6 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 		view, err := phone.app.NewHarness(fmt.Sprintf(`{"workspace_directory":%q,"mobile":false}`, t.TempDir()))
 		if err != nil {
 			t.Fatal(err)
-		}
-		gate, ok := aliasGate.next.(*sidecar.ApprovalGate)
-		if !ok || gate == nil {
-			t.Fatal("the alias fixture lost the native gate")
 		}
 		run(t, ctx, &userReviewMailbox{world: world, directory: directory, view: view, app: phone.app, model: model, mailbox: mailbox, sender: from, vault: vault, gate: gate, calendar: calendar})
 	})
@@ -553,6 +562,9 @@ type userReviewCalendar struct {
 	long   *sidecartest.FakeClock
 }
 
+// How long a test looks for a timer the product should already have set, or is about to.
+const userReviewTimerLimit = 2 * time.Minute
+
 // The shifted calendar still follows real elapsed time between advances.
 func (self *userReviewCalendar) Now() time.Time {
 	return time.Now().Add(time.Duration(self.offset.Load()))
@@ -580,6 +592,8 @@ func (self *userReviewCalendar) AfterFuncAt(at time.Time, call func()) func() bo
 // long timer must never release the test.
 func (self *userReviewCalendar) expire(ctx context.Context, t testing.TB, at time.Time) {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, userReviewTimerLimit)
+	defer cancel()
 	for {
 		pending, added := self.long.WatchTimers()
 		for _, deadline := range pending {
@@ -592,7 +606,7 @@ func (self *userReviewCalendar) expire(ctx context.Context, t testing.TB, at tim
 		select {
 		case <-added:
 		case <-ctx.Done():
-			t.Fatal(ctx.Err())
+			t.Fatalf("no timer waits for %s, only for %v: %v", at.Format(time.RFC3339Nano), pending, ctx.Err())
 		}
 	}
 }
@@ -616,19 +630,19 @@ func TestE2eUserIrev2(t *testing.T) {
 	})
 }
 
+// A release whose two drafts both have a wrong version number, so its send is held for Dana.
+func userReviewHeldRelease(name string) *userReviewRelease {
+	return &userReviewRelease{name: name, count: 1, attempts: []userReviewAttempt{{version: 2, severity: "blocker"}, {version: 4, severity: "blocker"}}}
+}
+
 // IREV-4. Two failed reviews hold the send for Dana. She refuses one on her
-// phone, sends one from her laptop's terminal, and leaves two alone: the
-// schedule's own pause limit drops the first, and the request's seven days
-// the other.
+// phone and sends one from her laptop's terminal.
 func TestE2eUserIrev4(t *testing.T) {
 	qualification := qualifyUserReview(t, "IREV-4", 2)
 	withUserReviewDevices(t, 2, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
 		mail.host(ctx, t, func(desk *userReviewDesk) {
-			failed := func(name string) *userReviewRelease {
-				return &userReviewRelease{name: name, count: 1, attempts: []userReviewAttempt{{version: 2, severity: "blocker"}, {version: 4, severity: "blocker"}}}
-			}
 			qualification.checkpoint(t, mail.world)
-			release := failed("release-refused")
+			release := userReviewHeldRelease("release-refused")
 			release.outcome = sidecar.HarnessParkedDenied
 			release.answer = func(parked *sidecar.HarnessParkedCall) {
 				desk.guarded(ctx, t, parked)
@@ -637,14 +651,27 @@ func TestE2eUserIrev4(t *testing.T) {
 			desk.listed(ctx, t, release.name, desk.deliver(ctx, t, release), sidecar.ProgramScheduleStopped)
 
 			qualification.checkpoint(t, mail.world)
-			release = failed("release-sent")
+			release = userReviewHeldRelease("release-sent")
 			release.outcome = sidecar.HarnessParkedRan
 			laptop := desk.laptop(ctx, t)
 			release.answer = func(parked *sidecar.HarnessParkedCall) { desk.approve(ctx, t, laptop, parked) }
 			desk.listed(ctx, t, release.name, desk.deliver(ctx, t, release), sidecar.ProgramScheduleStopped)
+			qualification.finish(t)
+		})
+	})
+}
 
-			left := desk.unscheduled(ctx, t, failed("release-left"))
-			release = failed("release-paused")
+// IREV-4, the sends Dana leaves for eight days. A schedule's own pause limit
+// drops its release first, and the request's seven days drop the release of a
+// run no schedule started.
+func TestE2eUserIrev4Left(t *testing.T) {
+	qualification := qualifyUserReview(t, "IREV-4", 2)
+	withUserReviewMailbox(t, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
+		mail.host(ctx, t, func(desk *userReviewDesk) {
+			qualification.checkpoint(t, mail.world)
+			left := desk.unscheduled(ctx, t, userReviewHeldRelease("release-left"))
+			qualification.checkpoint(t, mail.world)
+			release := userReviewHeldRelease("release-paused")
 			release.outcome = sidecar.HarnessParkedExpired
 			release.answer = func(parked *sidecar.HarnessParkedCall) { mail.calendar.expire(ctx, t, parked.Expires) }
 			desk.deliver(ctx, t, release)
@@ -819,7 +846,6 @@ func TestE2eUserIrev7(t *testing.T) {
 // Dana's own switches move it, and each one moves only what it names.
 func TestE2eUserIrev10(t *testing.T) {
 	qualification := qualifyUserReview(t, "IREV-10", 3)
-	directory := userReviewRuntimeDirectory(t)
 	host := newUserReviewTemplateHost()
 	withUserReviewSetup(t, 1, &userReviewSetup{device: host.configure}, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
 		runUserReviewSetups(t, ctx, mail, host, qualification)
@@ -832,6 +858,8 @@ func TestE2eUserIrev10(t *testing.T) {
 	helper := computetest.ScriptedManifestModel("helper")
 	helper.Family = "synthetic-helper"
 	helper.HarnessStrength, helper.Measured = sidecar.HarnessStrengthWeak, true
+	// taken after the mailbox's own, since the last one taken is where the app looks for its daemon
+	directory := userReviewRuntimeDirectory(t)
 	withUserBotLocalModels(t, []*sidecar.InferManifestModel{worker, judge, helper}, func(t testing.TB, ctx context.Context, stack *userBot7Stack) {
 		runUserReviewSwitches(t, ctx, stack, directory, qualification)
 		qualification.finish(t)

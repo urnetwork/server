@@ -136,12 +136,17 @@ func startParWriterRun(ctx context.Context, t testing.TB, stack *parStack, repo 
 			parGit(t, "commit-notes", "commit", "-m", "Keep the notes of "+name),
 			parWrite(t, "write-plan", plan, "Plan of "+name+".\n"), parGit(t, "stage-plan", "add", "-A"),
 			parGit(t, "commit-plan", "commit", "-m", "Keep the plan of "+name)),
-		parCalls(launches...), parSays("The writers are at work."))
+		parCalls(launches...), parSays("The writers are at work."),
+		// its two commits wait for the merge, which the check at its turn's end asks it to file (THR-13)
+		parCalls(parCall(t, "file-main", sidecar.HarnessToolThreadFile, map[string]any{"threads": []any{map[string]any{"kind": "work",
+			"title": "main waits for the writers", "why": "The writers' branches are merged first.", "next": "push main",
+			"where": map[string]any{"repository": parCloneName, "branch": "main"}}}})),
+		parSays("The writers go on."))
 	run.lead = stack.newAgent(t, name)
 	if err := stack.view.Prompt(run.lead.Id().String(), "Change the app. "+run.ask); err != nil {
 		t.Fatal(err)
 	}
-	stack.events.await(ctx, t, name+"'s launches", run.lead.Id(), 1, parSaid("The writers are at work."))
+	stack.events.await(ctx, t, name+"'s launches", run.lead.Id(), 1, parSaid("The writers go on."))
 	for _, child := range children {
 		awaitParStall(ctx, t, child.started, child.name+"'s first request")
 		child.agent = stack.child(t, child.name)
@@ -447,11 +452,17 @@ func parToolResult(t testing.TB, request *sidecar.InferRequest, callId string) s
 	t.Helper()
 	for _, message := range request.Messages {
 		if message != nil && message.Role == sidecar.InferRoleTool && message.ToolCallId == callId {
-			return message.Text()
+			return parResultText(message)
 		}
 	}
 	t.Fatalf("the agent's context has no result of %s", callId)
 	return ""
+}
+
+// What a tool returned, without the meter's line, which the Harness adds after the newest result.
+func parResultText(message *sidecar.InferMessage) string {
+	text, _, _ := strings.Cut(message.Text(), "[sidecar] turn ")
+	return text
 }
 
 // The merged main the lead pushed is whole for stock git, reaches every child's branch and has the wanted tree.
@@ -725,8 +736,9 @@ func parWritersShare(ctx context.Context, t testing.TB, stack *parStack, repo *p
 		parCalls(parCall(t, "launch", sidecar.HarnessToolAgentLaunch, map[string]any{"name": "pair", "model": parModelName, "instructions": task,
 			"workspace": "shared", "paths": []string{"docs"}, "tools": []string{"read", "write", sidecar.AgentToolWorkPlan}})),
 		fetches, parSays("The tree is current."))
-	// the child's answer may share the lead's last request or wake it for one more
-	stack.engine.spare(t, ask, 1)
+	// the child's answer may share the lead's last request or wake it for one more, and either of its turns may end
+	// with the child's page not committed, which the end check asks about once
+	stack.engine.spare(t, ask, 3)
 	agent := stack.newAgent(t, "sharing")
 	if err := stack.view.Prompt(agent.Id().String(), "Work on the docs together. "+ask); err != nil {
 		t.Fatal(err)

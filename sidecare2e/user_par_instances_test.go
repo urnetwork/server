@@ -33,16 +33,17 @@ type parInstances struct {
 func withParInstances(t *testing.T, timeout time.Duration, run func(t testing.TB, ctx context.Context, instances *parInstances)) {
 	t.Helper()
 	var tee *teeComputeWorld
-	withParRemote(t, timeout, func(ctx context.Context, ledger *computeLedgerWorld, clock *parClock, engine *parEngine) *parRemote {
+	withParRemote(t, timeout, func(ctx context.Context, ledger *computeLedgerWorld, engine *parEngine) *parRemote {
 		settings := defaultTeeComputeWorldSettings()
 		for _, instance := range settings.Instances {
 			instance.Capacity = 1
 		}
 		settings.ContextWindow, settings.MaxOutput = parSellerWindow, parSellerOutput
 		settings.CatalogModel = func(row *protocol.InferCatalogModel) { row.Tools = true }
-		settings.SecondListed, settings.Direct = true, parSellerExtension(ledger.t, clock, engine)
+		settings.SecondListed, settings.Direct = true, parSellerExtension(ledger.t, engine)
+		settings.FundingNanoUsd = parSellerFunding
 		tee = newTeeComputeWorld(ledger.t, ctx, ledger, settings)
-		return &parRemote{compute: tee.directComputeWorld, caller: tee.addCallersWithFunding(ctx, "dana-instances", 1, parSellerFunding)[0]}
+		return &parRemote{compute: tee.directComputeWorld, caller: tee.addTeeCallers(ctx, "dana-instances", 1)[0]}
 	}, func(t testing.TB, ctx context.Context, remote *parRemote) {
 		run(t, ctx, &parInstances{parSellers: remote.sellers(), tee: tee})
 	})
@@ -189,7 +190,11 @@ func parChildrenSpread(ctx context.Context, t testing.TB, instances *parInstance
 		if retries := instances.retries(child); len(retries) != 0 {
 			t.Fatalf("%s waited %v ms before its call found a place", name, retries)
 		}
-		notes := instances.events.of(child.Id(), parMoved("SayGM answered: engy was busy"))
+		moves := parMoved("SayGM answered: engy was busy")
+		if slices.Contains(open[openCount/2:], arrived[name]) {
+			instances.events.await(ctx, t, "the note that SayGM answered "+name, child.Id(), 1, moves)
+		}
+		notes := instances.events.of(child.Id(), moves)
 		if i < sealedCount {
 			named := instances.attested(ctx, t, child)
 			if len(named) != 1 || machines[named[0]] || !at[named[0]] || len(notes) != 0 {

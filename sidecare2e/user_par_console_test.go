@@ -155,6 +155,12 @@ func (self *userPar12Console) paint(output string) {
 	self.changed = make(chan struct{})
 }
 
+func (self *userPar12Console) painted() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.frame
+}
+
 // Waits until the screen shows what holds asks for.
 func (self *userPar12Console) await(ctx context.Context, t testing.TB, what string, holds func(*userPar12Screen) bool) *userPar12Screen {
 	t.Helper()
@@ -170,7 +176,7 @@ func (self *userPar12Console) await(ctx context.Context, t testing.TB, what stri
 		select {
 		case <-changed:
 		case <-self.drained:
-			t.Fatalf("%s's window closed before it showed %s:\n%s", self.agent, what, screen)
+			t.Fatalf("%s's window closed before it showed %s:\n%s\nlast painted %q", self.agent, what, screen, self.painted())
 		case <-ctx.Done():
 			t.Fatalf("%s's window never showed %s: %v\n%s", self.agent, what, ctx.Err(), screen)
 		}
@@ -332,29 +338,6 @@ func (self *userPar12Events) queued(ctx context.Context, t testing.TB, mark int,
 	})
 }
 
-// Whether the call's messages since the model last answered ask for text.
-func userPar12Asked(call *sidecar.InferCall, text string) bool {
-	for i := len(call.Request.Messages) - 1; 0 <= i; i-- {
-		message := call.Request.Messages[i]
-		if message == nil {
-			continue
-		}
-		if message.Role == sidecar.InferRoleAssistant {
-			return false
-		}
-		if message.Role == sidecar.InferRoleUser && strings.Contains(message.Text(), text) {
-			return true
-		}
-	}
-	return false
-}
-
-// One answer to a call that asks for text, whatever the Harness adds after it.
-func (self *userParModel) onAsked(text string, turn *computetest.ScriptedTurn) {
-	self.rule(1, func(call *sidecar.InferCall) bool { return userPar12Asked(call, text) },
-		func(*sidecar.InferCall) *computetest.ScriptedTurn { return turn })
-}
-
 // The agent's requests answered so far, in order.
 func (self *userParModel) requestsOf(agentId string) []*sidecar.InferRequest {
 	requests := []*sidecar.InferRequest{}
@@ -422,7 +405,8 @@ type userPar12State struct {
 func (self *userParStack) heldStates(ctx context.Context, t testing.TB, link *userPar11Link, events *userPar12Events) []*userPar12State {
 	t.Helper()
 	agentOf := func(console *userPar12Console) string { return self.consoleAgent(ctx, t, console.agent).Id().String() }
-	// a guide the laptop doesn't hold, read while the store can't be reached
+	// a guide the laptop doesn't hold, read while the store can't answer for the shared repo; a new session's claim is
+	// written to Sam's vault, which it still answers for (QD-2094)
 	read := func(prompt string, background bool) (*computetest.ScriptedToolCall, func()) {
 		callId := "read-" + sidecar.NewId().String()
 		path := "guides/" + callId + ".md"
@@ -441,7 +425,7 @@ func (self *userParStack) heldStates(ctx context.Context, t testing.TB, link *us
 			// the console writes an answer a line at a time, so its first line ends before the rest is held
 			const begun = "The first section is ready."
 			stall := computetest.NewScriptedStall(1)
-			self.model.onAsked(prompt, &computetest.ScriptedTurn{Text: []string{begun + "\n", "So is the rest."}, Stall: stall,
+			self.model.onText(prompt, &computetest.ScriptedTurn{Text: []string{begun + "\n", "So is the rest."}, Stall: stall,
 				Usage: &sidecar.InferUsage{InputTokens: 11, OutputTokens: 5}})
 			return &userPar12Hold{sameTurn: 1, release: stall.Release, held: func() {
 				waitUserBot5Stall(ctx, t, stall, "the streaming answer")
@@ -450,13 +434,13 @@ func (self *userParStack) heldStates(ctx context.Context, t testing.TB, link *us
 		}},
 		{name: "tool", hold: func(console *userPar12Console, prompt string) *userPar12Hold {
 			call, release := read(prompt, false)
-			link.set(true, 0)
-			self.model.onAsked(prompt, userParCalls("", call))
+			link.refuse(self.shared.RepoId())
+			self.model.onText(prompt, userParCalls("", call))
 			return &userPar12Hold{release: release, held: func() { self.waits.start(ctx, t, "K-28", call.Id) }}
 		}},
 		{name: "approval", command: "/plan ", hold: func(console *userPar12Console, prompt string) *userPar12Hold {
 			mark := events.mark()
-			self.model.onAsked(prompt, userPar12Plan(t, prompt))
+			self.model.onText(prompt, userPar12Plan(t, prompt))
 			return &userPar12Hold{held: func() {
 				events.await(ctx, t, "the plan's review", mark, agentOf(console), func(event *sidecar.HarnessEvent) bool {
 					return event.Type == sidecar.HarnessEventUiRequest && event.UiRequest().Method == sidecar.HarnessUiSelect
@@ -478,9 +462,9 @@ func (self *userParStack) heldStates(ctx context.Context, t testing.TB, link *us
 			stall := computetest.NewScriptedStall(1)
 			summary := userParText("The log holds nothing that failed.")
 			summary.Stall = stall
-			self.model.onAsked(prompt, &computetest.ScriptedTurn{Fail: &sidecar.InferError{Code: sidecar.InferErrorContextLength, Message: "too long"}})
-			self.model.onAsked(bot4Summarize, summary)
-			self.model.onAsked(prompt, userParText("Nothing failed."))
+			self.model.onText(prompt, &computetest.ScriptedTurn{Fail: &sidecar.InferError{Code: sidecar.InferErrorContextLength, Message: "too long"}})
+			self.model.onText(bot4Summarize, summary)
+			self.model.onText(prompt, userParText("Nothing failed."))
 			// the summary and the refused request made again belong to the held turn
 			return &userPar12Hold{sameTurn: 2, release: stall.Release, held: func() {
 				events.await(ctx, t, "the compaction", mark, agentOf(console), func(event *sidecar.HarnessEvent) bool {
@@ -491,9 +475,9 @@ func (self *userParStack) heldStates(ctx context.Context, t testing.TB, link *us
 		}},
 		{name: "job", hold: func(console *userPar12Console, prompt string) *userPar12Hold {
 			call, release := read(prompt, true)
-			link.set(true, 0)
+			link.refuse(self.shared.RepoId())
 			waitId := "await-" + call.Id
-			self.model.onAsked(prompt, userParCalls("", call))
+			self.model.onText(prompt, userParCalls("", call))
 			self.model.onResult(call.Id, func(result string) *computetest.ScriptedTurn {
 				var job struct {
 					Id string `json:"job"`
@@ -586,7 +570,7 @@ func (self *userParStack) holdConsole(ctx context.Context, t testing.TB, link *u
 	other := self.openConsole(ctx, t, name+"-beside")
 	const answer = "Seven files changed."
 	question := "How many files changed beside " + state.name + "?"
-	self.model.onAsked(question, userParText(answer))
+	self.model.onText(question, userParText(answer))
 	other.enter(ctx, t, question)
 	otherId := self.consoleAgent(ctx, t, name+"-beside").Id().String()
 	events.await(ctx, t, "the new session's start", mark, otherId, func(event *sidecar.HarnessEvent) bool {
@@ -605,9 +589,50 @@ func (self *userParStack) holdConsole(ctx context.Context, t testing.TB, link *u
 	other.leave(ctx, t)
 	console.leave(ctx, t)
 	userProgramIdle(ctx, t, agent)
+	self.checkSaid(ctx, t, agent.Run().Id(), "Write the "+state.name+" report.", steer, "Write the "+state.name+" summary.")
 	// nothing the stopped run asked for is left
 	self.consoleAgent(ctx, t, name+"-beside").Close()
 	agent.Close()
+}
+
+// The run's record, read on the phone, holds each thing Sam typed in one message.
+func (self *userParStack) checkSaid(ctx context.Context, t testing.TB, runId sidecar.Id, texts ...string) {
+	t.Helper()
+	counts := map[string]int{}
+	awaitPassiveVaultT3(t, ctx, "what Sam typed in the run's record", func(ctx context.Context) (bool, error) {
+		if err := self.writer.Flush(ctx); err != nil {
+			return false, err
+		}
+		if err := self.phoneRecord.Reader().Sync(ctx, self.vaultId); err != nil {
+			return false, err
+		}
+		view, err := self.phoneRecord.SessionReader().Open(ctx, self.vaultId, runId)
+		if err != nil {
+			return false, err
+		}
+		clear(counts)
+		for _, node := range view.Nodes {
+			entry := &sidecar.HarnessPiEntry{}
+			if node.Body == nil || json.Unmarshal(node.Body.GetItem(), entry) != nil {
+				continue
+			}
+			message := entry.Message()
+			if message == nil || message.Role() != sidecar.HarnessPiRoleUser {
+				continue
+			}
+			for _, text := range texts {
+				if strings.Contains(message.Text(), text) {
+					counts[text]++
+				}
+			}
+		}
+		return len(counts) == len(texts), nil
+	})
+	for _, text := range texts {
+		if counts[text] != 1 {
+			t.Errorf("the run's record holds %q %d times", text, counts[text])
+		}
+	}
 }
 
 // Sam's app with one agent held at its plan's review while he works with
@@ -643,7 +668,7 @@ func (self *userParStack) actBeside(ctx context.Context, t testing.TB, view *sdk
 	held := open(name + "-review")
 	defer closeAgent(held)
 	plan := "Plan the move from " + name + "."
-	self.model.onAsked(plan, userPar12Plan(t, plan))
+	self.model.onText(plan, userPar12Plan(t, plan))
 	heldMark := prompt(held, "/plan "+plan)
 	review := events.await(ctx, t, "the plan's review", heldMark, held, func(event *sidecar.HarnessEvent) bool {
 		return event.Type == sidecar.HarnessEventUiRequest && event.UiRequest().Method == sidecar.HarnessUiSelect
@@ -657,7 +682,7 @@ func (self *userParStack) actBeside(ctx context.Context, t testing.TB, view *sdk
 	defer stall.Release()
 	draft := userParText("The notes are drafted.")
 	draft.Stall = stall
-	self.model.onAsked(notes, draft)
+	self.model.onText(notes, draft)
 	mark := prompt(other, notes)
 	waitUserBot5Stall(ctx, t, stall, "the notes")
 	if err := errors.Join(view.Steer(other, steer), view.FollowUp(other, followUp)); err != nil {
@@ -677,7 +702,7 @@ func (self *userParStack) actBeside(ctx context.Context, t testing.TB, view *sdk
 	defer endless.Release()
 	second := userParText("The second draft.")
 	second.Stall = endless
-	self.model.onAsked(again, second)
+	self.model.onText(again, second)
 	awaitPassiveVaultT3(t, ctx, "the notes' agent idle", func(context.Context) (bool, error) {
 		mark = events.mark()
 		err := view.Prompt(other, again)

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,6 +43,8 @@ type userToolWorldSettings struct {
 	PhoneComponents []string
 	// What the desk's daemon answers beyond every desk's methods.
 	DeskMethods func(device *sidecart3.T3Device) []*sidecar.DaemonMethod
+	// The local models the release's manifest lists. Nil takes the scripted model's own.
+	Models []*sidecar.InferManifestModel
 }
 
 func defaultUserToolWorldSettings() *userToolWorldSettings {
@@ -72,7 +75,7 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 	requireUserSdkFixture(t)
 	executable := userToolDeskExecutable(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		manifest, err := computetest.NewScriptedModel(nil)
+		manifest, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: settings.Models})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -165,6 +168,13 @@ func (self *userToolWorld) requirePrivateBut(t testing.TB, values map[string]str
 	for name, value := range values {
 		capture.Forbid(name, []byte(value))
 	}
+	// the two keys a service keeps for itself, each in the one Redis key its design gives it: a listener's lease key
+	// (DESIGN D-SOCK-23) and the mail edges' daily key (§2.8 mx-1)
+	for kind, row := range map[string]string{"socket_ticket_lease_key": "redis {sg_", "K_mxc_day": "redis {vhk}mx:"} {
+		if err := capture.ExpectCredential(kind, sidecartest.PrivacyClassRedis, row); err != nil {
+			t.Fatal(err)
+		}
+	}
 	settings := sidecart3.DefaultCaptureStoresSettings()
 	settings.ExtraPostgresTables = append(settings.ExtraPostgresTables, tables...)
 	stores, err := sidecart3.CaptureStores(self.T3().Net(), settings)
@@ -174,6 +184,12 @@ func (self *userToolWorld) requirePrivateBut(t testing.TB, values map[string]str
 	for _, finding := range capture.Scan() {
 		if !allowed(finding) {
 			t.Errorf("the hosted side held %s in %s as %s: %s", finding.Needle, finding.Class, finding.Form, finding.Source)
+			// the newest lines of a device's log say which of them it was
+			for _, line := range self.SidecarLogLines(strings.TrimPrefix(finding.Source, "sidecar ")) {
+				if value := values[finding.Needle]; value != "" && strings.Contains(line, value) {
+					t.Logf("%s logged: %s", finding.Source, line)
+				}
+			}
 		}
 	}
 	objects, redisKeys, rows := stores.Counts()

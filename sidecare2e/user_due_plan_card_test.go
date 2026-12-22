@@ -192,17 +192,17 @@ func TestE2eUserDue15Plan(t *testing.T) {
 		// Go: the first pass is built and delivered
 		building := role.turn(t, "", due15Write(t, "route"), due15Write(t, "search"), due15Write(t, "whole"))
 		built := role.turn(t, "", dueCall(t, "built", "work_plan", fitted.with(map[string]string{"route": "done", "search": "done", "whole": "done"}).noted(notes)))
-		ended := role.turn(t, "The service runs end to end.")
+		const delivered = "The service runs end to end."
+		dueGrade(t, desk.model, model, delivered, "1. Search")
+		ended := role.turn(t, delivered)
 		desk.interruptStore(t)
 		terminal.say(t, "1")
 		role.request(ctx, t, building)
 		for _, turn := range []*dueTurn{building, built, ended} {
 			turn.stall.Release()
 		}
-		terminal.await(ctx, t, "The service runs end to end.")
-		if err := lead.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
+		terminal.await(ctx, t, delivered)
+		desk.idle(ctx, t, lead)
 		for _, id := range []string{"route", "search", "whole"} {
 			desk.workspaceHolds(t, due15Path(id), due15Result(id))
 		}
@@ -231,9 +231,12 @@ func TestE2eUserDue15History(t *testing.T) {
 			plan := duePlan{Goal: "Write report " + fmt.Sprint(number), Ask: "Write a report.", Done: "The report is written.", FirstPass: []string{step}, Deadline: "in 50 minutes", Estimate: 10,
 				// reported only once it is done, so that the run is measured and its one step is not
 				Steps: []dueStep{{Id: step, Title: "Write report " + fmt.Sprint(number), State: "todo", Pass: 1, Estimate: 10, Makes: []string{file}}}}
-			planned := role.turn(t, "", dueCall(t, "plan", "work_plan", plan))
-			written := role.turn(t, "", dueWrite(t, "report", file, fmt.Sprintf("# Report %d\n\n%s\n", number, word)), dueCall(t, "done", "work_plan", plan.with(map[string]string{step: "done"})))
-			ended := role.turn(t, "The report is written.")
+			const delivered = "The report is written."
+			dueGrade(t, desk.model, model, delivered, word)
+			planned := role.turn(t, "", dueCall(t, "plan-"+step, "work_plan", plan))
+			written := role.turn(t, "", dueWrite(t, "write-"+step, file, fmt.Sprintf("# Report %d\n\n%s\n", number, word)),
+				dueCall(t, "done-"+step, "work_plan", plan.with(map[string]string{step: "done"})))
+			ended := role.turn(t, delivered)
 			if err := desk.view.Prompt(id, fmt.Sprintf("Write report %d in 50 minutes. It is about %s", number, word)); err != nil {
 				t.Fatal(err)
 			}
@@ -246,9 +249,7 @@ func TestE2eUserDue15History(t *testing.T) {
 			written.stall.Release()
 			role.request(ctx, t, ended)
 			ended.stall.Release()
-			if err := agent.WaitForIdle(ctx); err != nil {
-				t.Fatal(err)
-			}
+			desk.idle(ctx, t, agent)
 			if ready := desk.card(t, id).Clock; ready.FirstReady.IsZero() || !ready.FirstReady.Before(ready.Due) {
 				t.Fatalf("report %d was delivered at %s, due %s:\n%s", number, ready.FirstReady, ready.Due, desk.tails())
 			}

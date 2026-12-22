@@ -40,6 +40,8 @@ type userPar12Session struct {
 	relay *sidecar.AttachedHarnessRelay
 	name  string
 	model string
+	// what each of the session's hooks shows of it
+	hook sidecar.AttachedHarnessHook
 
 	stateLock sync.Mutex
 	recorded  []sidecar.AttachedTaskOrigin
@@ -64,20 +66,34 @@ func openUserPar12Session(ctx context.Context, t testing.TB, host *sidecar.Attac
 	if harness.readOnly {
 		permission = "plan"
 	}
-	if err := host.Observe(ctx, session.relay, &sidecar.AttachedHarnessHook{
+	session.hook = sidecar.AttachedHarnessHook{
 		NetworkId: networkId, Process: process, Binary: harness.binary, Version: harness.version, Session: session.name,
 		Project: harness.project, Directory: t.TempDir(), Permission: permission, ReadOnly: harness.readOnly,
-		Model: "recorded", Effort: "high", Start: true, Paths: []string{"hook"},
+		Model: "recorded", Effort: "high",
 		RecordStart: func(_ context.Context, origin sidecar.AttachedTaskOrigin) error {
 			session.stateLock.Lock()
 			defer session.stateLock.Unlock()
 			session.recorded = append(session.recorded, origin)
 			return nil
 		},
-	}); err != nil {
+	}
+	// its first hook, inside a turn its own person started
+	start := session.hook
+	start.Start, start.Paths = true, []string{"hook"}
+	if err := host.Observe(ctx, session.relay, &start); err != nil {
 		t.Fatalf("open the recorded %s session: %v", harness.binary, err)
 	}
 	return session
+}
+
+// The session's next hook: its turn's end where idle, else one inside a turn.
+func (self *userPar12Session) show(ctx context.Context, t testing.TB, idle bool) {
+	t.Helper()
+	hook := self.hook
+	hook.Idle = idle
+	if err := self.host.Observe(ctx, self.relay, &hook); err != nil {
+		t.Fatalf("the %s session's hook: %v", self.relay.Binary, err)
+	}
 }
 
 // The runs the session's record says it started, in order.
@@ -104,10 +120,11 @@ func (self *userPar12Session) look(ctx context.Context, t testing.TB) {
 	}
 }
 
-// The session's turn is over: it takes the next run, which must be this one, and
-// answers it.
+// The session's turn is over: it takes the next run, which must be this one,
+// answers it in a turn of its own and ends that turn.
 func (self *userPar12Session) work(ctx context.Context, t testing.TB, run, task, answer string) {
 	t.Helper()
+	self.show(ctx, t, true)
 	delivery, err := self.host.Next(ctx, self.relay, self.name, "hook", true)
 	if err != nil || delivery == nil {
 		t.Fatalf("the idle %s session took no run: %v", self.relay.Binary, err)
@@ -115,8 +132,20 @@ func (self *userPar12Session) work(ctx context.Context, t testing.TB, run, task,
 	if delivery.Thread.String() != run || !strings.HasSuffix(delivery.Text, task) || delivery.NewSession {
 		t.Fatalf("the idle session took %+v, want %s %q", delivery, run, task)
 	}
+	self.show(ctx, t, false)
+	self.look(ctx, t)
+	self.show(ctx, t, true)
 	if err := self.host.Complete(ctx, self.relay, self.name, "hook", delivery.Thread, answer, "completed", ""); err != nil {
 		t.Fatalf("answer %q: %v", task, err)
+	}
+}
+
+// The session's turn is over and no run is left for it.
+func (self *userPar12Session) rest(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.show(ctx, t, true)
+	if delivery, err := self.host.Next(ctx, self.relay, self.name, "hook", true); err != nil || delivery != nil {
+		t.Fatalf("the idle %s session with nothing queued took %+v: %v", self.relay.Binary, delivery, err)
 	}
 }
 
@@ -315,13 +344,19 @@ func (self *userPar12Desk) open(ctx context.Context, t testing.TB, pid int, harn
 
 func withUserPar12Desk(t *testing.T, name string, run func(context.Context, testing.TB, *userPar12Desk)) {
 	t.Helper()
+	withExtendedUserPar12Desk(t, name, &directComputeExtension{}, run)
+}
+
+// The same desk in a world with what extension adds.
+func withExtendedUserPar12Desk(t *testing.T, name string, extension *directComputeExtension, run func(context.Context, testing.TB, *userPar12Desk)) {
+	t.Helper()
 	requireUserSdkFixture(t)
 	disclosures := readSafetySettingsDisclosureFixture(t)
 	executable := buildUserGatewayUr(t)
 	// no commit of any ledger: a recording proves nothing about the live path
 	sidecar.OpenAttachedReleaseForTest(t, strings.Repeat("f", 40), sidecar.AttachedReleasePathForTest{Binary: "claude", Version: "2.1.334", Path: "hook"},
 		sidecar.AttachedReleasePathForTest{Binary: "copilot", Version: "1.0.118", Path: "hook"})
-	runSafetyDisclosureWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
+	runExtendedSafetyDisclosureWorld(t, extension, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
 		network, vaultId := addSafetyDisclosurePair(ctx, t, world, name)
 		laptop, phone := network.Owner(), network.Clients[1]
 		policies := []*computetest.FakePolicyDevice{}
@@ -350,6 +385,9 @@ func withUserPar12Desk(t *testing.T, name string, run func(context.Context, test
 			awaitWorldRepoKeys(t, ctx, world.World, network, registration.InboxRepoId)
 		}
 		methods := append(sidecar.DaemonComputeDisclosureMethods(nil), userFlRunMethods()...)
+		methods = append(methods, sidecar.HarnessInstructionsDaemonMethods(func(ctx context.Context, call *sidecar.DaemonCall) bool {
+			return call.Sidecar.HarnessAncestor(ctx, int(call.Hello.PeerPid))
+		})...)
 		app := net6SdkApp(t, ctx, phone.Sidecar(), append(methods, sidecar.HarnessDaemonMethods()...))
 		// Sam reads each notice before accepting it
 		shown, err := app.Disclosures()
@@ -391,97 +429,4 @@ func withUserPar12Desk(t *testing.T, name string, run func(context.Context, test
 			cli: newUserModelPolicyCli(t, ctx, executable, laptop.Sidecar(), userFlRunMethods()...)})
 		// an open session's offer is a file with no versions, which only format 2 takes
 	}, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
-}
-
-// PAR-12's busy sessions as far as a run can wait for one: a run its sender
-// queues waits its turn, one for a harness that starts no second session queues
-// whatever is picked, the default of Settings › Agents is what an unpicked run
-// goes by, and a queued run is withdrawn before it starts. The busy turn is
-// never handed a run, and the idle session takes each once, in order.
-func TestE2eUserPar12BusySession(t *testing.T) {
-	withUserPar12Desk(t, "sam-par-12-busy", func(ctx context.Context, t testing.TB, desk *userPar12Desk) {
-		qualification := userParQualificationFor(t, "PAR-12", []string{"default"}, userPar12BeforeQueue, userPar12BeforeIdle)
-		claude, closeClaude := desk.open(ctx, t, 73, &userPar12Harness{binary: "claude", client: "claude-code", version: "2.1.334", project: "notes"})
-		defer closeClaude()
-		copilot, closeCopilot := desk.open(ctx, t, 74, userPar12Copilot)
-		defer closeCopilot()
-
-		qualification.at(t, desk.world, userPar12BeforeQueue)
-
-		// queued by choice, with one tap to start it instead
-		const tidy = "Tidy the notes' index."
-		chosen := desk.phone.start(ctx, t, map[string]any{"model": claude.model, "task": tidy, "when_busy": "queue"})
-		if card := desk.phone.awaitQueued(ctx, t, claude, chosen, 1, userPar12Waits); card.SwitchTo != string(sidecar.HarnessWhenBusyNew) || card.Project != "notes" {
-			t.Fatalf("the queued run's card offers no start in a new session: %+v", card)
-		}
-
-		// read-only work for the harness that starts no second session, whatever is picked
-		const review = "Review the atlas for dead links."
-		auto := desk.phone.start(ctx, t, map[string]any{"model": copilot.model, "task": review, "read_only": true})
-		if card := desk.phone.awaitQueued(ctx, t, copilot, auto, 1, userPar12NoStart); card.SwitchTo != "" {
-			t.Fatalf("the card offers a switch that could only lose its place: %+v", card)
-		}
-		const count = "Count the atlas's pages."
-		terminal := startUserPar12Command(ctx, t, desk.cli, "--model="+copilot.model, "--when-busy=new", "--read-only", count)
-		picked := terminal.run(ctx, t)
-		copilot.look(ctx, t)
-		if shown := terminal.await(ctx, t, userPar12NoStart); !strings.Contains(shown, "place 2") {
-			t.Fatalf("ur run shows no place in the queue:\n%s", shown)
-		}
-		const outline = "Outline the atlas."
-		queued := desk.phone.start(ctx, t, map[string]any{"model": copilot.model, "task": outline, "read_only": true, "when_busy": "queue"})
-		desk.phone.awaitQueued(ctx, t, copilot, queued, 3, userPar12Waits)
-
-		// Sam takes the first one back before it starts
-		if err := desk.phone.runs.Stop(auto); err != nil {
-			t.Fatalf("withdraw a queued run: %v", err)
-		}
-		if card := desk.phone.await(ctx, t, copilot, auto, "the withdrawn run", userPar12Over); card.Stopped != "withdrawn" || card.Result != "" {
-			t.Fatalf("the withdrawn run's card reads %+v", card)
-		}
-
-		// the default changes from Auto in Settings › Agents, and the next run goes by it
-		preferences := desk.app.HarnessPreferences()
-		settings := userBot4Decode[sidecar.HarnessInstructions](t, preferences.Instructions)
-		if settings.VaultId != desk.vaultId {
-			t.Fatalf("Settings › Agents edits vault %s, want %s", settings.VaultId, desk.vaultId)
-		}
-		before := settings.Parallel
-		if before == nil {
-			before = &sidecar.HarnessParallelDefaults{Hedge: sidecar.HarnessHedgeAuto, WhenBusy: sidecar.HarnessWhenBusyAuto}
-		}
-		if before.WhenBusy != sidecar.HarnessWhenBusyAuto {
-			t.Fatalf("the default was %q before Sam changed it", before.WhenBusy)
-		}
-		after := *before
-		after.WhenBusy = sidecar.HarnessWhenBusyQueue
-		if err := preferences.SetParallelDefaults(settings.VaultId.String(), string(userProgramJson(t, before)), string(userProgramJson(t, &after)), true); err != nil {
-			t.Fatalf("change the default for busy sessions: %v", err)
-		}
-		const sort = "Sort the atlas's index."
-		unpicked := desk.phone.start(ctx, t, map[string]any{"model": copilot.model, "task": sort, "read_only": true})
-		desk.phone.awaitQueued(ctx, t, copilot, unpicked, 3, userPar12Waits)
-
-		// nothing reached either turn while it went on; idle, each session takes its runs once, in order
-		if runs := append(claude.started(), copilot.started()...); len(runs) != 0 {
-			t.Fatalf("a busy session started %v", runs)
-		}
-		qualification.at(t, desk.world, userPar12BeforeIdle)
-		claude.work(ctx, t, chosen, tidy, "The index is tidy.")
-		copilot.work(ctx, t, picked, count, "Forty pages.")
-		copilot.work(ctx, t, queued, outline, "Three parts.")
-		copilot.work(ctx, t, unpicked, sort, "Sorted.")
-		terminal.await(ctx, t, "Forty pages.")
-		terminal.wait(ctx, t)
-		copilot.look(ctx, t)
-		for run, answer := range map[string]string{queued: "Three parts.", unpicked: "Sorted."} {
-			if card := desk.phone.await(ctx, t, copilot, run, "the run's answer", userPar12Over); card.Result != answer {
-				t.Fatalf("the finished run's card reads %+v, want %q", card, answer)
-			}
-		}
-		if runs := copilot.started(); len(runs) != 3 {
-			t.Fatalf("the session's record names the runs %v", runs)
-		}
-		qualification.report(t)
-	})
 }

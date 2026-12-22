@@ -6,6 +6,7 @@ package sidecare2e
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -55,6 +56,25 @@ func (self *userCacheTeeWorld) answer(turn *computetest.FakeTeeTurn) {
 		self.seller.clock.Advance(self.slow[calls[len(calls)-1].InstanceId])
 	}
 	self.scriptTurn(turn)
+}
+
+// Scripts the review of a launched child's delivery, which passes it. Scripted before the child's own answers, as the
+// review repeats the brief they may be matched by.
+func (self *userCacheTeeWorld) answerReview() {
+	self.t.Helper()
+	self.answer(&computetest.FakeTeeTurn{Match: userCacheReviewText, Text: irevPass})
+}
+
+// The calls the machines opened after the first from of them, without the reviews of children's deliveries, which must
+// be count. A review ends its own conversation, so it goes to a machine it draws and not to its run's.
+func (self *userCacheTeeWorld) callsBesideReviews(from int, count int) []*computetest.FakeTeeCall {
+	self.t.Helper()
+	made := self.seller.service.Calls()[from:]
+	calls := slices.DeleteFunc(slices.Clone(made), func(call *computetest.FakeTeeCall) bool { return userCacheIsReview(call.Body) })
+	if len(made)-len(calls) != count {
+		self.t.Fatalf("%d reviews reached the machines beside %d calls, not %d", len(made)-len(calls), len(calls), count)
+	}
+	return calls
 }
 
 // The call the machines answered last, which must have ended well.

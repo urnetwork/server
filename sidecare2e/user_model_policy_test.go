@@ -70,7 +70,7 @@ func TestE2eUserModel5(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cli := newUserModelPolicyCli(t, ctx, executable, running, sidecar.HarnessDaemonMethods()...)
+		cli := newUserModelPolicyCli(t, ctx, executable, running, userCacheRunHarnessMethods(running)...)
 		harness, agent := newUserDirectHarness(t, ctx, running, device.Router, record.Writer())
 		defer harness.Close()
 		surfaces := openUserPolicySurfaces(t, ctx, world, executable, team, ana, cleo, cli, device)

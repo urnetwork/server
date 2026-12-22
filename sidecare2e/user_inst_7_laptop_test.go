@@ -30,7 +30,9 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -62,7 +64,7 @@ func runInst7World(t *testing.T, name string, run func(ctx context.Context, t te
 		defer cancel()
 		world.SignUp(ctx, t)
 		world.OpenDevices(ctx, t)
-		vaultId, err := createWorldMemberVault(ctx, &WorldNetwork{T3Network: world.Network})
+		vaultId, err := createWorldMemberVault(ctx, &WorldNetwork{T3Network: world.Network, Clients: []*sidecart3.T3Device{world.Owner}})
 		if err != nil {
 			t.Fatalf("open Dana's vault: %v", err)
 		}
@@ -288,6 +290,16 @@ func (self *inst7Laptop) answerConsent(ctx context.Context, t testing.TB, creden
 	return consent.AdminCommand.ConsentCode
 }
 
+// The label api gives the world's network, by which ur and a project's .ur name it.
+func inst7Label(ctx context.Context, t testing.TB, world *userVariantWorld) string {
+	t.Helper()
+	label, err := model.EnsureNetworkLabel(ctx, world.Network.NetworkId, strings.TrimSuffix(world.World.HostsSettings().DnsRoot, "."))
+	if err != nil || label == "" {
+		t.Fatalf("the network has no label: %q, %v", label, err)
+	}
+	return label
+}
+
 // The person approves the sign-in their terminal shows. Answers what the login said once they were signed in, whose
 // last words are that the computer waits, and the safety number under them.
 func (self *inst7Laptop) signInWaiting(ctx context.Context, t testing.TB, terminal *userVariantTerminal) (string, string) {
@@ -297,7 +309,7 @@ func (self *inst7Laptop) signInWaiting(ctx context.Context, t testing.TB, termin
 	if page := self.answerConsent(ctx, t, self.world.Credential, true); page != code {
 		t.Fatalf("the page shows the code %q and the %s's terminal %q", page, self.Name, code)
 	}
-	said := terminal.Await("Signed in to network " + self.world.NetworkId().String() + " on ")
+	said := terminal.Await("Signed in to network " + inst7Label(ctx, t, self.world) + " on ")
 	said += terminal.Await("This device waits for approval by another of your devices, or by your Team's admin.\r\n")
 	said += terminal.Await("Approve it there only if every digit of this safety number matches:\r\n")
 	groups := ""

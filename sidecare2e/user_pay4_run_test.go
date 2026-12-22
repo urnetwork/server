@@ -48,8 +48,9 @@ func runUserPay4Devices(t *testing.T, checkpoints int, prepare func(t testing.TB
 	runUserPayDevices(t, "PAY-4", checkpoints, 200*computeLedgerCredit, prepare, body)
 }
 
-// Runs body in a child process, which trusts the private broker's certificate, with fundingNanoUsd of paid credit.
-func runUserPayDevices(t *testing.T, name string, checkpoints int, fundingNanoUsd int64, prepare func(t testing.TB), body func(ctx context.Context, run *userPayRun, devices *userPay4Devices)) {
+// Runs body in a child process, which trusts the private broker's certificate, on a ledger at that certificate's host.
+// The device's own broker client reaches no other.
+func runUserPayLedger(t *testing.T, name string, checkpoints int, prepare func(t testing.TB), body func(ctx context.Context, run *userPayRun, ledger *computeLedgerWorld)) {
 	t.Helper()
 	run := readUserPayRun(t, name, checkpoints)
 	if os.Getenv(computeBudgetChildEnv) != strconv.Itoa(os.Getppid()) {
@@ -81,11 +82,21 @@ func runUserPayDevices(t *testing.T, name string, checkpoints int, fundingNanoUs
 		defer ledger.Close()
 		ctx, cancel := ledger.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
+		brokerTls := startComputeBudgetTLS(listener, tlsConfig, &worldLb{block: ledger.Block(worldBlockComputeLedger)})
+		defer brokerTls.Close()
+		body(ctx, run, ledger)
+	})
+	run.qualify(t, nil, false)
+}
+
+// Runs body on two of Dana's devices over the private direct provider, with fundingNanoUsd of paid credit.
+func runUserPayDevices(t *testing.T, name string, checkpoints int, fundingNanoUsd int64, prepare func(t testing.TB), body func(ctx context.Context, run *userPayRun, devices *userPay4Devices)) {
+	t.Helper()
+	runUserPayLedger(t, name, checkpoints, prepare, func(ctx context.Context, run *userPayRun, ledger *computeLedgerWorld) {
+		t := ledger.t
 		world := newDirectComputeWorld(t, ctx, ledger)
 		world.publishUserPay4Catalog(ctx)
 		world.provider.SetBalance(world.signer.key.Hotkey(), 100_000_000)
-		brokerTls := startComputeBudgetTLS(listener, tlsConfig, &worldLb{block: ledger.Block(worldBlockComputeLedger)})
-		defer brokerTls.Close()
 		callers := world.addCallersWithFunding(ctx, "dana-agents", 2, fundingNanoUsd)
 		devices := &userPay4Devices{directComputeWorld: world, laptop: callers[0], phone: callers[1],
 			networkId: callers[0].device.Sidecar().Identity().NetworkId}
@@ -96,7 +107,6 @@ func runUserPayDevices(t *testing.T, name string, checkpoints int, fundingNanoUs
 		devices.approval = userPayBudgetApprovals(ctx, ledger, devices.laptop.device, devices.phone.device)
 		body(ctx, run, devices)
 	})
-	run.qualify(t, nil, false)
 }
 
 // Gives the costlier fixture model a window an agent's prompt fits, at its own price.
@@ -685,7 +695,7 @@ func TestE2eUserPay4Bot(t *testing.T) {
 		const runCap = userPay4AgentReserve + userPay4AgentReserve/2
 		lead, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
 			Name: "dana-lead", Model: computetest.ScriptedModelDefaultName,
-			Tools: []string{sidecar.HarnessToolComputeBalance, sidecar.HarnessToolComputeBudgetRaise,
+			Tools: []string{sidecar.HarnessToolComputeBalance, sidecar.HarnessToolComputeBudgetRaise, sidecar.AgentToolWorkPlan,
 				sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentPrompt, sidecar.HarnessToolAgentWait},
 			Budget: &sidecar.HarnessBudget{Id: sidecar.NewId(), DayNanoUsd: uint64(5 * computeLedgerCredit), RunNanoUsd: runCap},
 		})
@@ -709,7 +719,7 @@ func TestE2eUserPay4Bot(t *testing.T) {
 		bot := &userPay4Bot{t: t, model: model, lead: lead, events: leadEvents}
 		agentId := devices.billingAgent(ctx, lead)
 
-		if text := bot.ask(ctx, "How much may you spend?", "balance-before", sidecar.HarnessToolComputeBalance, "{}"); !strings.Contains(text, "Your budget for the day: $5.00, $5.00 left.") ||
+		if text := bot.askPlanned(ctx, "How much may you spend?", "balance-before", sidecar.HarnessToolComputeBalance, "{}"); !strings.Contains(text, "Your budget for the day: $5.00, $5.00 left.") ||
 			strings.Contains(text, "$200") {
 			t.Fatalf("the Bot reads its budget as:\n%s", text)
 		}
@@ -745,14 +755,15 @@ func TestE2eUserPay4Bot(t *testing.T) {
 			t.Fatalf("after Dana's yes the Bot reads its budget as:\n%s", text)
 		}
 
-		// A child on the paid model spends the lead's run.
+		// A child on the paid model spends the lead's run. A launched child is unattended, so Dana turns its review off.
+		turnOffUserBotReview(ctx, t, core)
 		settlement := devices.settleInOrder()
 		devices.provider.Script(userPay4AgentTurn("Nine boxes."))
 		launch := func(name, budget string) string {
 			return `{"name":"` + name + `","model":"` + userPay4AgentModel + `","instructions":"Count the first shelf.","tools":["` +
 				sidecar.HarnessToolAgentWait + `"]` + budget + `}`
 		}
-		if text := bot.ask(ctx, "Hire a counter.", "launch", sidecar.HarnessToolAgentLaunch, launch("dana-counter", "")); !strings.Contains(text, "launched") {
+		if text := bot.askPlanned(ctx, "Hire a counter.", "launch", sidecar.HarnessToolAgentLaunch, launch("dana-counter", "")); !strings.Contains(text, "launched") {
 			t.Fatalf("the Bot's child did not start:\n%s", text)
 		}
 		if text := bot.told(ctx, "Child answer", func() {
@@ -770,18 +781,18 @@ func TestE2eUserPay4Bot(t *testing.T) {
 		child := children[index]
 		events, unsubscribeChild := userPay4Events(ctx, child)
 		defer unsubscribeChild()
-		if text := bot.told(ctx, "Child answer", func() {
-			if err := child.Prompt(ctx, "Count the second shelf.", nil); err != nil {
-				t.Fatalf("ask the child for another count: %v", err)
-			}
-		}); !strings.Contains(text, `"`+sidecar.HarnessStopError+`"`) {
+		// A child that stopped has no answer to bring, so the Bot asks after it.
+		if err := child.Prompt(ctx, "Count the second shelf.", nil); err != nil {
+			t.Fatalf("ask the child for another count: %v", err)
+		}
+		if text := bot.ask(ctx, "How did the second shelf go?", "second-shelf", sidecar.HarnessToolAgentWait, `{"agent":"dana-counter"}`); !strings.Contains(text, `"stop_reason":"`+sidecar.HarnessStopError+`"`) {
 			t.Fatalf("the child spent past its parent's run:\n%s", text)
 		}
 		if _, stop, message := awaitUserPay4End(t, ctx, events); stop != sidecar.HarnessStopError ||
 			!strings.Contains(message, string(sidecar.InferErrorInsufficientQuota)) || !strings.Contains(message, "run") {
 			t.Fatalf("the child stopped with %s and %q, not its parent's run budget", stop, message)
 		}
-		if text := bot.ask(ctx, "Hire another.", "launch-over", sidecar.HarnessToolAgentLaunch, launch("dana-second", `,"budget":{"run":0.2}`)); !strings.Contains(text, sidecar.HarnessLaunchBudgetLimit) {
+		if text := bot.askPlanned(ctx, "Hire another.", "launch-over", sidecar.HarnessToolAgentLaunch, launch("dana-second", `,"budget":{"run":0.2}`)); !strings.Contains(text, sidecar.HarnessLaunchBudgetLimit) {
 			t.Fatalf("a second child took more than its parent has left:\n%s", text)
 		}
 		if calls := len(devices.provider.Calls()); calls != 1 || model.Remaining() != 0 {
@@ -825,8 +836,29 @@ func (self *userPay4Bot) ask(ctx context.Context, prompt, callId, tool, argument
 			ToolCalls: []*computetest.ScriptedToolCall{{Id: callId, Name: tool, Arguments: arguments}}},
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: callId}, Text: []string{"Done."}},
 	)
+	return self.answered(ctx, prompt, callId)
+}
+
+// Asks the Bot prompt, for which it writes its plan and then calls tool. Returns what the tool told the model.
+func (self *userPay4Bot) askPlanned(ctx context.Context, prompt, callId, tool, arguments string) string {
+	self.t.Helper()
+	const plan = `{"goal":"Count the shelves","done":"The count is in","deadline":"in an hour","first_pass":["count"],` +
+		`"steps":[{"id":"count","title":"Count the shelves","state":"doing"}]}`
+	self.script(
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: prompt},
+			ToolCalls: []*computetest.ScriptedToolCall{{Id: "plan-" + callId, Name: sidecar.AgentToolWorkPlan, Arguments: plan}}},
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: "plan-" + callId},
+			ToolCalls: []*computetest.ScriptedToolCall{{Id: callId, Name: tool, Arguments: arguments}}},
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: callId}, Text: []string{"Done."}},
+	)
+	return self.answered(ctx, prompt, callId)
+}
+
+// Sends the scripted prompt, and returns what its call callId told the model.
+func (self *userPay4Bot) answered(ctx context.Context, prompt, callId string) string {
+	self.t.Helper()
 	if err := self.lead.Prompt(ctx, prompt, nil); err != nil {
-		t.Fatalf("ask the Bot %q: %v", prompt, err)
+		self.t.Fatalf("ask the Bot %q: %v", prompt, err)
 	}
 	return self.read(ctx, func(message *sidecar.InferMessage) bool { return message.ToolCallId == callId })
 }
@@ -853,7 +885,14 @@ func (self *userPay4Bot) read(ctx context.Context, match func(message *sidecar.I
 	t := self.t
 	t.Helper()
 	if _, stop, message := awaitUserPay4End(t, ctx, self.events); stop != sidecar.HarnessStopEnded {
-		t.Fatalf("the Bot stopped with %s and %q", stop, message)
+		read := []string{}
+		if calls := self.model.Calls(); 0 < len(calls) && calls[len(calls)-1].Request != nil {
+			messages := calls[len(calls)-1].Request.Messages
+			for _, message := range messages[max(0, len(messages)-4):] {
+				read = append(read, fmt.Sprintf("%s: %q", message.Role, message.Text()))
+			}
+		}
+		t.Fatalf("the Bot stopped with %s and %q, having read last:\n%s", stop, message, strings.Join(read, "\n"))
 	}
 	if err := self.lead.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)

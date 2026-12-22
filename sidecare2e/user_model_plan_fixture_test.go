@@ -327,6 +327,12 @@ func (self *userPlanWorld) configure(name string, settings *sidecar.SidecarSetti
 	self.configureDirectDevice(name, settings)
 	settings.Plan.SignInOn = true
 	settings.Oauth.Seal.SyncInterval = 2 * time.Second
+	// A list read before a device is online is read again within a case's waits, not a minute later.
+	settings.Infer.RemoteCatalogFailureRetryInterval = time.Second
+	// The models a host recommends are real ones, which no container runs: the scripted one stands in for them.
+	settings.Infer.LocalDefaults = []*sidecar.InferLocalDefault{
+		{Name: userPolicyLocal, DeviceClasses: []sidecar.InferDeviceClass{sidecar.InferDeviceClassDesktop}},
+	}
 }
 
 // One enrolled device with its own address and its own verified policy.
@@ -368,6 +374,8 @@ func (self *userPlanWorld) installCore(t testing.TB, ctx context.Context, name s
 	infer, err := sidecar.NewEnrolledDirectInferForTest(&sidecar.EnrolledDirectInferTestArgs{
 		Device: core, Policy: policy.Gate, PolicyStore: policy.Store, BrokerHttp: self.apiClient(),
 		ProviderRoots: self.provider.RootCAs(), Marks: directFixtureMarks{device: core},
+		// as a device's own daemon does, or every paid call's hold would stay open
+		SettleAtBroker: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -491,7 +499,13 @@ func (self *userPlanWorld) settle(t testing.TB, ctx context.Context, person *use
 
 // What a person's screens and terminal reach on one device.
 func userPlanMethods(ctx context.Context) []*sidecar.DaemonMethod {
-	return slices.Concat(sidecar.DaemonPlanMethods(), sidecar.DaemonComputeDisclosureMethods(nil), sidecar.DaemonComputeMethods(nil))
+	compute := &sidecar.DaemonComputeBackends{
+		// ur's own daemon asks this before it shows a person's plans beside the network's spend: no harness reads them.
+		Personal: func(ctx context.Context, call *sidecar.DaemonCall) bool {
+			return call.Sidecar != nil && 0 < call.Hello.PeerPid && !call.Sidecar.HarnessAncestor(ctx, int(call.Hello.PeerPid))
+		},
+	}
+	return slices.Concat(sidecar.DaemonPlanMethods(), sidecar.DaemonComputeDisclosureMethods(nil), sidecar.DaemonComputeMethods(compute))
 }
 
 // The device's terminal: the released ur over its own daemon.
@@ -839,7 +853,7 @@ func (self *userPlanWorld) tokens() [][]byte {
 }
 
 // No credential of either company is in a store, a block's log or a device's log, nor in extra.
-func (self *userPlanWorld) checkTokens(t testing.TB, extra map[string][]byte) {
+func (self *userPlanWorld) checkTokens(t testing.TB, extras ...map[string][]byte) {
 	t.Helper()
 	tokens := self.tokens()
 	if len(tokens) < 2 {
@@ -857,13 +871,19 @@ func (self *userPlanWorld) checkTokens(t testing.TB, extra map[string][]byte) {
 	for _, device := range self.devices {
 		capture.Add(sidecartest.PrivacyClassLog, "the log of "+device.Name, []byte(strings.Join(self.SidecarLogLines(device.Name), "\n")))
 	}
-	for name, body := range extra {
-		capture.Add(sidecartest.PrivacyClassLog, name, body)
+	for _, extra := range extras {
+		for name, body := range extra {
+			capture.Add(sidecartest.PrivacyClassLog, name, body)
+		}
 	}
 	for _, view := range []*sidecartest.PrivacyCapture{capture, self.serviceLog} {
 		for _, finding := range view.Scan() {
-			if !userRecordApprovalMxFleetKey(finding) {
-				t.Errorf("a plan credential or secret is in %s (%s) as %s", finding.Source, finding.Class, finding.Form)
+			// a run's cache salt heads the system text its requests carry, which the person's own record keeps
+			// (DESIGN-COMPUTE 6.6)
+			salt := finding.Needle == "cache_salt" && finding.Form == "hex" &&
+				(finding.Source == userPlanContextSource || strings.HasPrefix(finding.Source, userPlanRecordSource))
+			if !salt && !userRecordApprovalMxFleetKey(finding) {
+				t.Errorf("a plan credential or secret is where it may not be: %s", finding)
 			}
 		}
 	}

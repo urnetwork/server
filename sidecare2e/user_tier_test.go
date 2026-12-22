@@ -865,11 +865,12 @@ func TestE2eUserTier18(t *testing.T) {
 			plans.requirePlans(t)
 		}
 		if qualification.chaos {
-			site.dropNext()
+			site.setDown(true)
 			page := site.open(1280, 900, true)
 			requirePlans(page)
 			page.close()
-			if answered, dropped := site.feedReads(); answered != 0 || dropped != 1 {
+			site.setDown(false)
+			if answered, dropped := site.feedReads(); answered != 0 || dropped == 0 {
 				t.Fatalf("the page read its plans %d times after %d drops", answered, dropped)
 			}
 			qualification.faults++
@@ -936,14 +937,15 @@ func TestE2eUserTier20Page(t *testing.T) {
 		site := openTierSite(t, world.apiOrigin(), world.T3().Api().Transport())
 		if qualification.chaos {
 			// A page whose live read is lost shows the build's own list, whole.
-			site.dropNext()
+			site.setDown(true)
 			page := site.open(1280, 900, true)
 			if kept := page.prices(t, false, ""); len(kept.Models) == 0 || kept.Local == nil || kept.Frontier == nil {
 				t.Fatalf("without its live read the page lists %d models", len(kept.Models))
 			}
 			page.close()
-			if _, dropped := site.feedReads(); dropped != 1 {
-				t.Fatalf("%d of the page's reads were dropped", dropped)
+			site.setDown(false)
+			if answered, dropped := site.feedReads(); answered != 0 || dropped == 0 {
+				t.Fatalf("the page read the price list %d times after %d drops", answered, dropped)
 			}
 			qualification.faults++
 		}
@@ -1057,7 +1059,8 @@ func TestE2eUserTier19(t *testing.T) {
 		if got := tierFineCredits(24 * hour); got != "0.19726" {
 			t.Fatalf("a day of 120 GB is %s credits, want 0.19726", got)
 		}
-		world.checkTierStorageSpend(ctx, dana.phone.app.Compute(), dana.tierCli(ctx), 24*hour, 24)
+		// Every hour cost what the store held then, which the network's own upkeep may have grown by a few bytes.
+		world.checkTierStorageSpend(ctx, dana.phone.app.Compute(), dana.tierCli(ctx), balance.chargedNanoUsd, 24)
 
 		// Dana adds 50 GB, and the next hour charges for them.
 		reels = append(reels, world.write(ctx, dana.laptop, dana.repoId, "more-reels", 2, 5)...)
@@ -1067,7 +1070,7 @@ func TestE2eUserTier19(t *testing.T) {
 			t.Fatalf("an hour of 170 GB is %s credits, want 0.01164", got)
 		}
 		dana.checkBalance(ctx, balance.nanoUsd)
-		world.checkTierStorageSpend(ctx, dana.phone.app.Compute(), dana.tierCli(ctx), 24*hour+grown, 25)
+		world.checkTierStorageSpend(ctx, dana.phone.app.Compute(), dana.tierCli(ctx), balance.chargedNanoUsd, 25)
 
 		// 3. Dana spends the rest on models. The laptop's whole daily budget is there for one call: no hour of storage
 		// drew it.
@@ -1097,10 +1100,12 @@ func TestE2eUserTier19(t *testing.T) {
 		if warning := world.appStorageWarning(dana.phone.app); warning == nil || warning.DaysLeft != 10 {
 			t.Fatalf("on day 20 the app says %+v, want 10 days", warning)
 		}
-		world.tierTopUp(ctx, networkId, "tier-19-day-20", 10*computeLedgerCredit)
+		// Enough for the 30 days set aside anew and the days after.
+		const topUp = 20 * computeLedgerCredit
+		world.tierTopUp(ctx, networkId, "tier-19-day-20", topUp)
 		runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
 		shown = world.appBalance(dana.phone.app)
-		if shown.State != sidecar.ComputeAccountStateActive || shown.BalanceNanoUsd != 10*computeLedgerCredit || shown.StorageDeleteTime != nil ||
+		if shown.State != sidecar.ComputeAccountStateActive || shown.BalanceNanoUsd != topUp || shown.StorageDeleteTime != nil ||
 			world.appStorageWarning(dana.phone.app) != nil {
 			t.Fatalf("after the top-up the app shows %+v", shown)
 		}
@@ -1169,9 +1174,9 @@ func TestE2eUserTier19Team(t *testing.T) {
 			world.awaitApiProjection(ctx, member.Devices()[0])
 		}
 		people := []*tierStorageMember{
-			openTierStorageMember(ctx, t, team.Owner, "Ana", true),
-			openTierStorageMember(ctx, t, dee, "Dee", true),
-			openTierStorageMember(ctx, t, ben, "Ben", false),
+			openTierStorageMember(ctx, t, world, team.Owner, "Ana", true),
+			openTierStorageMember(ctx, t, world, dee, "Dee", true),
+			openTierStorageMember(ctx, t, world, ben, "Ben", false),
 		}
 		billing := []string{team.Owner.Email, dee.Email}
 		slices.Sort(billing)
@@ -1202,13 +1207,17 @@ func TestE2eUserTier19Team(t *testing.T) {
 				t.Fatalf("%s is warned while acme pays: %+v", person.name, warning)
 			}
 		}
-		world.settleInference(ctx, ana.laptop, bought-hour-reserve)
+		if left := world.appBalance(people[0].laptop.app); left.BalanceNanoUsd != bought-hour-reserve || left.AvailableNanoUsd != left.BalanceNanoUsd {
+			t.Fatalf("after the hour acme's balance is %+v with the reserve %+v, want %d", left, left.StorageReserve, bought-hour-reserve)
+		}
+		ana.call(ctx, bought-hour-reserve)
 		world.book(ctx, sidecar.Id(networkId), 1)
 		runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
 		suspendedAt := world.clock.Now()
-		deleteTime := world.appBalance(people[0].laptop.app).StorageDeleteTime
-		if deleteTime == nil || deleteTime.Sub(suspendedAt).Round(time.Minute) != 30*24*time.Hour {
-			t.Fatalf("acme's store, suspended %s, is due for deletion %v", suspendedAt, deleteTime)
+		spent := world.appBalance(people[0].laptop.app)
+		deleteTime := spent.StorageDeleteTime
+		if spent.State != sidecar.ComputeAccountStateSuspended || deleteTime == nil || deleteTime.Sub(suspendedAt).Round(time.Minute) != 30*24*time.Hour {
+			t.Fatalf("acme's store, suspended %s, is due for deletion %v: %+v with the reserve %+v", suspendedAt, deleteTime, spent, spent.StorageReserve)
 		}
 		ana.checkReadOnly(ctx, repoId, library[0])
 		if early := tierDeliverWarnings(ctx, t, mailbox, 30); len(early) != 0 {

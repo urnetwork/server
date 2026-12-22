@@ -52,6 +52,12 @@ func runUserImportDesk(t *testing.T, settings *userImportWorldSettings, run func
 				t.Logf("the resolvers were asked for %q; the exits dialed %+v", world.public.asked(), world.public.siteDials())
 			}
 		}()
+		// the phone asks the same provider its price, and makes no room of its own
+		remove, err := world.phone.app.Core().InstallEnclaveLaunchHost(userImportQuotes(enclaveWorldHourNanoUsd))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(remove)
 		run(ctx, t, &userImportDesk{userImportWorld: world, provider: installUserImportProvider(ctx, t, world.desk)})
 	})
 }
@@ -131,8 +137,14 @@ func (self *userImportDesk) featuredCards(ctx context.Context, t testing.TB, fla
 	return cards
 }
 
-// A price as the terminal prints it.
+// A budget or a month's cost as the terminal prints it, in cents.
 func userImportUsd(nanoUsd uint64) string { return fmt.Sprintf("$%.2f", float64(nanoUsd)/1e9) }
+
+// A price as the terminal prints it: every digit it has, and at least the cents.
+func userImportPrice(nanoUsd uint64) string {
+	digits := fmt.Sprintf("%09d", nanoUsd%1e9)
+	return fmt.Sprintf("$%d.%s", nanoUsd/1e9, digits[:2]+strings.TrimRight(digits[2:], "0"))
+}
 
 // Every import that waits on the phone.
 func (self *userImportDesk) importCards(t testing.TB) []*sdk.SidecarApprovalItem {

@@ -40,8 +40,8 @@ func TestE2eUserImp1(t *testing.T) {
 
 // IMP-3: sharing an import shares a reference, which the receiver checks by its digest.
 func TestE2eUserImp3(t *testing.T) {
-	t.Skip("not run: TestE2eUserImp3Reference holds steps 2 and 3 and the receiver's review; TestE2eUserImp3Export holds step 4 and Sam's own Get over stand-in rooms. " +
-		userImportProviderMissing + "; and a world that has both an import and the member's share host, for step 1's page and Sam's sign-in there")
+	t.Skip("not run: TestE2eUserImp3Reference holds steps 2 and 3 and the receiver's review; TestE2eUserImp3Export holds step 4 and Sam's own Get over stand-in rooms; " +
+		"TestE2eUserImp3Share holds step 1's page and Sam's sign-in there, of a stored import. " + userImportProviderMissing + ", so no import that Dana got herself can be shared")
 }
 
 // IMP-4: setup in four phases.
@@ -52,7 +52,7 @@ func TestE2eUserImp4(t *testing.T) {
 
 // IMP-5: an import stops when idle, costs nothing stopped, and wakes on the person's message.
 func TestE2eUserImp5(t *testing.T) {
-	t.Skip("not run: TestE2eUserImp5Wake holds the stop from the page, the wake by Dana's message and step 6's refusal over stand-in rooms. " + userImportProviderMissing +
+	t.Skip("not run: TestE2eUserImp5Wake holds the stop from the page, the wake by Dana's message and step 6's refusal, and TestE2eUserImp5RunWakes step 3, over stand-in rooms. " + userImportProviderMissing +
 		"; and any caller of ProgramImportSession (sidecar/program_import_session.go), whose idle timer and limits' words are steps 1, 4 and 5")
 }
 
@@ -467,6 +467,77 @@ func TestE2eUserImp5Wake(t *testing.T) {
 		}
 		if third.current() != nil && third != second {
 			t.Fatal("a harness started from another snapshot")
+		}
+	})
+}
+
+// IMP-5's step 3: a run of Dana's own Harness sends the stopped import a message. Each send asks her phone, kind 19, and
+// starts nothing before her answer: her no leaves the import stopped, and her yes starts it once from its snapshot.
+func TestE2eUserImp5RunWakes(t *testing.T) {
+	settings := defaultUserImportRoomWorldSettings()
+	settings.Name, settings.Packs, settings.Timeout = "dana-run-wake", []string{computetest.FakePackSkills}, 8*time.Minute
+	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
+		pack := world.pack(t, computetest.FakePackSkills)
+		first := world.get(ctx, t, pack.Name, pack.Repo, "--harness", "claude")
+		world.takeCards(t, userImportAction)
+		registration, err := world.registerAgents(ctx, t).Register(ctx, &sidecar.AgentRegisterArgs{Name: "builder", Harness: "ur", Model: "fixture", Host: "laptop"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := world.press(t, pack.Name, "stop"); err != nil {
+			t.Fatalf("stop the import: %v", err)
+		}
+		rooms := len(world.enclaves.rooms.all())
+		nothingStarts := func() error {
+			if count := len(world.enclaves.rooms.all()); count != rooms {
+				return fmt.Errorf("%d rooms were made before the approval", count-rooms)
+			}
+			if state := first.room.state(); state != "deleted" {
+				return fmt.Errorf("the stopped import's machine is %s", state)
+			}
+			return nil
+		}
+		world.whileCardWaits(nothingStarts)
+		asks := func(send func(context.Context) error, verdict string) {
+			t.Helper()
+			var pending *sidecar.ApprovalPendingError
+			if err := send(ctx); !errors.As(err, &pending) {
+				t.Fatalf("a run's message to the stopped import asked nobody: %v", err)
+			}
+			if err := world.decideOnPhone(ctx, pending.ApprovalId, verdict, world.keepCard); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		declined := first.sendByRun(t, world.callTools(ctx, t, registration.AgentId))
+		asks(declined, sdk.SidecarDecisionDeny)
+		if err := declined(ctx); err == nil {
+			t.Fatal("the import started after Dana declined")
+		}
+		world.takeCards(t, userImportAction)
+		if err := nothingStarts(); err != nil {
+			t.Fatal(err)
+		}
+
+		approved := first.sendByRun(t, world.callTools(ctx, t, registration.AgentId))
+		asks(approved, sdk.SidecarDecisionApprove)
+		if err := approved(ctx); err != nil {
+			t.Fatalf("start the import Dana approved: %v", err)
+		}
+		world.takeCards(t, userImportAction)
+		second := world.newestRoom(t, world.installed(t, pack.Name).Reference.Enclave)
+		if count := len(world.enclaves.rooms.all()); count != rooms+1 || second == first {
+			t.Fatalf("one approval made %d rooms", count-rooms)
+		}
+		requireUserImportSkills(t, second, first.skills(t))
+		second.requireAnswers(ctx, t)
+
+		// the spent decision starts nothing more
+		if err := approved(ctx); err == nil {
+			t.Fatal("one approval started the import twice")
+		}
+		if count := len(world.enclaves.rooms.all()); count != rooms+1 {
+			t.Fatalf("the spent approval made %d more rooms", count-rooms-1)
 		}
 	})
 }

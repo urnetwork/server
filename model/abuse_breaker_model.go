@@ -472,7 +472,7 @@ func GetMailBreakerRows(ctx context.Context, settings *MailBreakerSettings) (row
 		result, err := conn.Query(
 			ctx,
 			`
-				SELECT `+abuseActionColumns+`
+				SELECT `+abuseActionUnflaggedColumns+`
 				FROM abuse_action
 				INNER JOIN abuse_case ON abuse_case.case_id = abuse_action.case_id
 				WHERE

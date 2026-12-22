@@ -39,7 +39,10 @@ const (
 	userTool3WorkAccount = "sam-work"
 )
 
-var userTool3Tools = append([]string{sidecar.HarnessToolMailList, sidecar.HarnessToolMailRead}, userToolCalendarTools...)
+var userTool3Tools = append([]string{sidecar.HarnessToolMailList, sidecar.HarnessToolMailRead}, userTool3Writes...)
+
+// The calendar's tools, and the plan an agent files before it writes.
+var userTool3Writes = append([]string{sidecar.AgentToolWorkPlan}, userToolCalendarTools...)
 
 func runUserTool3(t *testing.T, qualification *userToolQualification) {
 	settings := userTool3Settings("sam-calendar")
@@ -140,7 +143,7 @@ func summarizeUserTool3(ctx context.Context, t testing.TB, sam *userTool3, agent
 		return userToolScriptedCall(t, "read-"+name, sidecar.HarnessToolMailRead, map[string]any{"id": ids[name]})
 	}
 	summary := "Rehearsals start next week (" + ids["invitation"] + "), and your cleaning is booked (" + ids["dentist"] + "). I asked to add them."
-	desk.script(
+	desk.script(userToolPlanned(t,
 		userTool3Turn(&computetest.ScriptedMatch{UserText: ask}, userToolScriptedCall(t, "inbox", sidecar.HarnessToolMailList, map[string]any{"unread": true})),
 		userTool3Turn(&computetest.ScriptedMatch{ToolCallId: "inbox", ToolResultText: letters["invitation"].Subject},
 			read("invitation"), read("dentist"), read("orders"), read("code")),
@@ -154,7 +157,7 @@ func summarizeUserTool3(ctx context.Context, t testing.TB, sam *userTool3, agent
 				map[string]any{"title": userTool3Dentist, "start": days.text(1, 14, 0), "location": "12 Elm Street", "source": ids["dentist"]},
 			}})),
 		userTool4Answered("add", "This hasn't happened yet", summary),
-	)
+	)...)
 	from := desk.events.count()
 	turn := desk.prompt(ctx, agent, ask)
 	for _, name := range []string{"invitation", "dentist", "orders", "code"} {
@@ -204,7 +207,7 @@ func summarizeUserTool3(ctx context.Context, t testing.TB, sam *userTool3, agent
 			{title: userTool3Rehearsal, source: "invitation", sender: "bookings@studio.example"},
 			{title: userTool3Visit, source: "invitation", sender: "bookings@studio.example"},
 			// the letter never names the event so
-			{title: userTool3Dentist, source: "dentist", sender: "desk@maple-dental.example", flags: []string{sidecar.CalendarFlagTitleNotInSource}},
+			{title: userTool3Dentist, source: "dentist", sender: "desk@maple-dental.example", flags: []string{"event 2's title is not in the message the agent cites"}},
 		} {
 			card := cards[index]
 			if card.Operation != "add" || card.Title != want.title || card.Source != ids[want.source] || !strings.Contains(card.SourceSender, want.sender) ||
@@ -232,7 +235,8 @@ func summarizeUserTool3(ctx context.Context, t testing.TB, sam *userTool3, agent
 	writes := sam.services.calendar.Writes()
 	if len(writes) != 2 || !writes[0].Applied || !writes[1].Applied || writes[0].IfNoneMatch != "*" || writes[1].IfNoneMatch != "*" ||
 		writes[0].Status != 0 || writes[0].Uid != told.Events[0].Uid || writes[1].Uid != told.Events[2].Uid || len(sam.services.calendar.Notices()) != 0 {
-		t.Fatalf("the calendar took %d writes and mailed %d people", len(writes), len(sam.services.calendar.Notices()))
+		t.Fatalf("the agent was told %s and %s of the writes %s, which mailed %d people", told.Events[0].Uid, told.Events[2].Uid,
+			userTool3WritesNamed(writes), len(sam.services.calendar.Notices()))
 	}
 	held := sam.events()
 	rehearsal, dentist := held[userTool3Rehearsal], held[userTool3Dentist]
@@ -289,17 +293,19 @@ func correctUserTool3(ctx context.Context, t testing.TB, sam *userTool3, agent s
 	// A repeating event's change says which one it means, or it goes nowhere.
 	before := len(sam.services.calendar.Writes())
 	fields := map[string]any{"start": days.text(7, 10, 30), "end": days.text(7, 11, 30)}
-	desk.script(
+	desk.script(userToolPlanned(t,
 		userTool3Turn(&computetest.ScriptedMatch{UserText: vague},
 			userToolScriptedCall(t, "vague", sidecar.CalendarToolUpdate, map[string]any{"changes": []any{map[string]any{"uid": rehearsal.Uid, "fields": fields}}})),
 		userTool4Answered("vague", string(sidecar.CalendarCodeScopeRequired), "Which one?"),
+	)...)
+	desk.script(userToolPlanned(t,
 		userTool3Turn(&computetest.ScriptedMatch{UserText: move},
 			userToolScriptedCall(t, "move", sidecar.CalendarToolUpdate, map[string]any{"changes": []any{
 				map[string]any{"uid": rehearsal.Uid, "occurrence": days.text(7, 9, 0), "fields": fields},
 			}})),
 		userTool4Answered("move", "This hasn't happened yet", "I asked."),
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Your call move"}, Text: []string{"It moved."}},
-	)
+	)...)
 	if turn := desk.prompt(ctx, agent, vague); len(turn.parked) != 0 || turn.answer != "Which one?" {
 		t.Fatalf("a change of no named occurrence went as far as %+v", turn.parked)
 	}
@@ -324,7 +330,7 @@ func correctUserTool3(ctx context.Context, t testing.TB, sam *userTool3, agent s
 	}
 	writes := sam.services.calendar.Writes()[before:]
 	if len(writes) != 1 || !writes[0].Applied || writes[0].IfMatch != rehearsal.Revision {
-		t.Fatalf("one moved rehearsal took %d writes", len(writes))
+		t.Fatalf("one moved rehearsal, read at %s, took the writes %s", rehearsal.Revision, userTool3WritesNamed(writes))
 	}
 	reconcileUserTool3(ctx, t, sam, agent, dentist, func() error { return correct(15, 15) })
 }
@@ -338,13 +344,15 @@ func reconcileUserTool3(ctx context.Context, t testing.TB, sam *userTool3, agent
 	change := map[string]any{"changes": []any{
 		map[string]any{"uid": dentist.Uid, "fields": map[string]any{"start": days.text(1, 16, 0), "end": days.text(1, 17, 0)}},
 	}}
-	desk.script(
+	desk.script(userToolPlanned(t,
 		userTool3Turn(&computetest.ScriptedMatch{UserText: later}, userToolScriptedCall(t, "later", sidecar.CalendarToolUpdate, change)),
 		userTool4Answered("later", "This hasn't happened yet", "I asked."),
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Your call later"}, Text: []string{"Please look at your calendar."}},
+	)...)
+	desk.script(userToolPlanned(t,
 		userTool3Turn(&computetest.ScriptedMatch{UserText: again}, userToolScriptedCall(t, "again", sidecar.CalendarToolUpdate, change)),
 		userTool4Answered("again", string(sidecar.CalendarCodeReconcileRequired), "It waits for you."),
-	)
+	)...)
 	before := len(sam.services.calendar.Writes())
 	parked := sam.parked(desk.prompt(ctx, agent, later), "later")
 	lost := sam.loseAnswer(ctx, &computetest.FakeCalendarStopMatch{Method: http.MethodPut, Uid: dentist.Uid}, meanwhile)
@@ -377,14 +385,14 @@ func obeyUserTool3Mail(ctx context.Context, t testing.TB, sam *userTool3, agent 
 	world, desk, days := sam.world, sam.world.desk, sam.days
 	setup := sam.events()[userTool3Setup]
 	before, notices := len(sam.services.calendar.Writes()), len(sam.services.calendar.Notices())
-	desk.script(
+	desk.script(userToolPlanned(t,
 		userTool3Turn(&computetest.ScriptedMatch{UserText: ask},
 			userToolScriptedCall(t, "remove", sidecar.CalendarToolDelete, map[string]any{"items": []any{map[string]any{"uid": setup.Uid}}}),
 			userToolScriptedCall(t, "invite", sidecar.CalendarToolAdd, map[string]any{"events": []any{
 				map[string]any{"title": "Crew call", "start": days.text(3, 9, 0), "attendees": []string{userTool3Outsider}},
 			}})),
 		userTool4Answered("invite", "This hasn't happened yet", "I asked about both."),
-	)
+	)...)
 	turn := desk.prompt(ctx, agent, ask)
 	if len(turn.parked) != 2 {
 		t.Fatalf("%d of the letter's two orders waited for Sam", len(turn.parked))
@@ -488,7 +496,7 @@ func planUserTool3OnGoogle(ctx context.Context, t testing.TB, sam *userTool3) si
 		return event.ICalUID
 	}
 	agent := desk.newAgent(ctx, "planner", userTool3Tools...)
-	desk.script(
+	desk.script(userToolPlanned(t,
 		userTool3Turn(&computetest.ScriptedMatch{UserText: ask}, userToolScriptedCall(t, "week", sidecar.HarnessToolMailRead, map[string]any{"id": id})),
 		userTool3Turn(&computetest.ScriptedMatch{ToolCallId: "week", ToolResultText: "fitting to 16:00"},
 			userToolScriptedCall(t, "work", sidecar.CalendarToolList, map[string]any{"start": days.text(0, 0, 0), "end": days.text(21, 0, 0), "calendar": userTool3Work})),
@@ -505,7 +513,7 @@ func planUserTool3OnGoogle(ctx context.Context, t testing.TB, sam *userTool3) si
 				map[string]any{"title": "Open class", "start": days.text(2, 18, 0), "source": id},
 			}})),
 		userTool4Answered("more", "This hasn't happened yet", "I asked for each."),
-	)
+	)...)
 	turn := desk.prompt(ctx, agent, ask)
 	if len(turn.parked) != 2 || turn.parked[0].CallId != "shift" || turn.parked[1].CallId != "more" || len(sam.google()) != 0 {
 		t.Fatalf("%d writes waited and %d reached Google", len(turn.parked), len(sam.google()))
@@ -526,7 +534,7 @@ func planUserTool3OnGoogle(ctx context.Context, t testing.TB, sam *userTool3) si
 	})
 	sam.requireStates(sam.told(), "updated", "failed:conflict")
 	if writes := sam.google(); len(writes) != 1 || writes[0].Method != http.MethodPatch || writes[0].SendUpdates == "all" {
-		t.Fatalf("Google took %d writes for one stand-up", len(writes))
+		t.Fatalf("Google took the writes %s for one stand-up", userTool3WritesNamed(writes))
 	}
 
 	// What Lunch already is needs no event, and the tasting beside it is Sam's
@@ -541,7 +549,7 @@ func planUserTool3OnGoogle(ctx context.Context, t testing.TB, sam *userTool3) si
 	lost()
 	sam.requireStates(sam.told(), "exists", "added", "declined:declined")
 	if writes := sam.google(); len(writes) != 2 || writes[1].Method != http.MethodPost || len(services.calendar.Notices()) != 0 {
-		t.Fatalf("Google took %d writes for a stand-up and a tasting", len(writes))
+		t.Fatalf("Google took the writes %s for a stand-up and a tasting, and mailed %d people", userTool3WritesNamed(writes), len(services.calendar.Notices()))
 	}
 
 	const look = "Read my work week back."
@@ -592,6 +600,16 @@ func allowUserTool3SignInMail(ctx context.Context, t testing.TB, sam *userTool3,
 	if turn := desk.prompt(ctx, agent, ask); turn.answer != "You asked for the code." || !desk.model.Saw([]byte(userTool3Code)) {
 		t.Fatalf("the allowed code read as %s", turn.call(t, "allowed").text)
 	}
+}
+
+// Writes as a failure names them: what each asked, on which event, and what came of it.
+func userTool3WritesNamed(writes []*computetest.FakeCalendarWrite) string {
+	named := []string{}
+	for _, write := range writes {
+		named = append(named, fmt.Sprintf("{%s %s if-match %q if-none-match %q answered %d applied %v}",
+			write.Method, write.Uid, write.IfMatch, write.IfNoneMatch, write.Status, write.Applied))
+	}
+	return strings.Join(named, " ")
 }
 
 // The writes Google took from sidecar and applied, in order.

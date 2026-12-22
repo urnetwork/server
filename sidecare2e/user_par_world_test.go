@@ -10,7 +10,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime/pprof"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -212,6 +214,8 @@ func openParPhoneView(ctx context.Context, t testing.TB, stack *parStack) *parPh
 	}
 	result := &parPhoneView{view: view, laptop: "device:" + desk.Identity().SidecarId.String()}
 	cores := []*sidecar.Sidecar{desk, phone}
+	// a device that has heard of a newer config than it has verified reviews no key
+	syncUserBot5(ctx, t, cores...)
 	registerUserParKey(ctx, t, stack.view, desk, cores)
 	registerUserParKey(ctx, t, view, phone, cores)
 	phoneId, networkId := phone.Identity().SidecarId, desk.Identity().NetworkId
@@ -221,18 +225,22 @@ func openParPhoneView(ctx context.Context, t testing.TB, stack *parStack) *parPh
 	if err != nil {
 		t.Fatalf("serve the laptop's Harness to the phone: %v", err)
 	}
-	remove, err := phone.InstallDeviceSshRoster(func(_ context.Context, _, deviceId sidecar.Id) (net.Conn, error) {
+	phone.UseDeviceSshDialForTest(t, func(_ context.Context, _, deviceId sidecar.Id) (net.Conn, error) {
 		if "device:"+deviceId.String() != result.laptop {
 			return nil, sidecar.ErrRemoteHarnessUnavailable
 		}
 		caller, host := net.Pipe()
 		go endpoint.Serve(ctx, host)
 		return caller, nil
-	}, nil)
-	if err != nil {
-		t.Fatalf("list the laptop on the phone: %v", err)
-	}
-	t.Cleanup(remove)
+	})
+	// a laptop that does not answer shows here what everything in this process waits on
+	slow := time.AfterFunc(15*time.Second, func() {
+		stacks := &strings.Builder{}
+		if err := pprof.Lookup("goroutine").WriteTo(stacks, 1); err == nil {
+			t.Logf("the laptop has not answered the phone, whose process waits on:\n%s", stacks)
+		}
+	})
+	defer slow.Stop()
 	if err := view.Manage(result.laptop); err != nil {
 		t.Fatalf("open the laptop's Harness from the phone: %v", err)
 	}

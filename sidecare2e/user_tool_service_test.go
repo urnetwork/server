@@ -36,7 +36,7 @@ const (
 	userTool4NoteText        = "Forty paper lanterns for the courtyard."
 )
 
-var userTool4Tools = []string{sidecar.ServiceToolConnectionsList, sidecar.ServiceToolCall}
+var userTool4Tools = []string{sidecar.ServiceToolConnectionsList, sidecar.ServiceToolCall, sidecar.AgentToolWorkPlan}
 
 func userTool4Settings(name string) *userToolWorldSettings {
 	settings := defaultUserToolWorldSettings()
@@ -276,10 +276,7 @@ func connectUserTool4ByCard(ctx context.Context, t testing.TB, world *userToolWo
 			userTool4GoogleOrigin+"/v1/notes/note-1", nil),
 		userTool4Answered("shutters", "Green for the shutters.", "You noted green."),
 	)
-	from := phone.events.count()
-	if err := phone.view.Prompt(agent.Id().String(), ask); err != nil {
-		t.Fatal(err)
-	}
+	from := phone.send(ctx, agent, ask)
 	next := from
 	event := phone.events.await(ctx, t, "the agent's request card", &next, func(event *sidecar.HarnessEvent) bool {
 		return event.Type == sidecar.HarnessEventUiRequest
@@ -336,16 +333,16 @@ func useUserTool4AtDesk(ctx context.Context, t testing.TB, world *userToolWorld,
 	desk, notes := world.desk, services.employerNotes
 	agent := desk.newAgent(ctx, "clerk", userTool4Tools...)
 	order := map[string]any{"title": userTool4NoteTitle, "text": userTool4NoteText}
-	desk.script(
+	desk.script(userToolPlanned(t,
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: start}, ToolCalls: []*computetest.ScriptedToolCall{
 			userToolScriptedCall(t, "list", sidecar.ServiceToolConnectionsList, map[string]any{}),
 		}},
 		userTool4Call(t, &computetest.ScriptedMatch{ToolCallId: "list", ToolResultText: userTool4Studio}, "order", userTool4Studio, http.MethodPost, "/v1/notes", order),
 		userTool4Call(t, &computetest.ScriptedMatch{ToolCallId: "order"}, "check", userTool4Studio, http.MethodGet, "/v1/notes/note-1", nil),
 		userTool4Answered("check", userTool4NoteText, "The order is noted."),
-	)
+	)...)
 	turn := desk.prompt(ctx, agent, start)
-	if turn.answer != "The order is noted." || len(turn.parked) != 0 || !slices.Equal(turn.order, []string{"list", "order", "check"}) {
+	if turn.answer != "The order is noted." || len(turn.parked) != 0 || !slices.Equal(turn.order, []string{"plan-list", "list", "order", "check"}) {
 		t.Fatalf("the clean run showed %v and %q with %d parked calls", turn.order, turn.answer, len(turn.parked))
 	}
 	list := &sidecar.ServiceConnectionsList{}
@@ -372,10 +369,10 @@ func useUserTool4AtDesk(ctx context.Context, t testing.TB, world *userToolWorld,
 	} {
 		prompt := "Add the note to " + decision.id + " the order."
 		title := "To " + decision.id
-		desk.script(
+		desk.script(userToolPlanned(t,
 			userTool4Call(t, &computetest.ScriptedMatch{UserText: prompt}, decision.id, userTool4Studio, http.MethodPost, "/v1/notes", map[string]any{"title": title, "text": userTool4NoteText}),
 			userTool4Answered(decision.id, "This hasn't happened yet", "I asked."),
-		)
+		)...)
 		turn := desk.prompt(ctx, agent, prompt)
 		if len(turn.parked) != 1 || turn.parked[0].Row != "K-59" || turn.parked[0].CallId != decision.id || len(notes.takenBy(http.MethodPost)) != 1 {
 			t.Fatalf("the tainted write did not wait for Dana: %+v", turn.parked)
@@ -458,13 +455,8 @@ func rotateUserTool4OnTwo(ctx context.Context, t testing.TB, world *userToolWorl
 		userTool4Call(t, &computetest.ScriptedMatch{UserText: both}, "slate-again", userTool4Studio, http.MethodGet, "/v1/notes/note-1", nil),
 		userTool4Answered("slate-again", userTool4NoteText, "Read on the tablet."),
 	)
-	deskFrom, slateFrom := desk.events.count(), slate.events.count()
-	if err := desk.view.Prompt(clerk.Id().String(), both); err != nil {
-		t.Fatal(err)
-	}
-	if err := slate.view.Prompt(reader.Id().String(), both); err != nil {
-		t.Fatal(err)
-	}
+	deskFrom := desk.send(ctx, clerk, both)
+	slateFrom := slate.send(ctx, reader, both)
 	select {
 	case <-stop.Reached():
 	case <-ctx.Done():
