@@ -48,11 +48,11 @@ func TestE2eUserSafe2CustomConnectorDisclosure(t *testing.T) {
 
 func runSafetyDisclosureWorld(t *testing.T, run func(context.Context, testing.TB, *directComputeWorld), sidecarYamlLines ...string) {
 	t.Helper()
-	runExtendedSafetyDisclosureWorld(t, &directComputeExtension{}, run)
+	runExtendedSafetyDisclosureWorld(t, &directComputeExtension{}, run, sidecarYamlLines...)
 }
 
 // The same world with what extension adds.
-func runExtendedSafetyDisclosureWorld(t *testing.T, extension *directComputeExtension, run func(context.Context, testing.TB, *directComputeWorld)) {
+func runExtendedSafetyDisclosureWorld(t *testing.T, extension *directComputeExtension, run func(context.Context, testing.TB, *directComputeWorld), sidecarYamlLines ...string) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
