@@ -3,6 +3,9 @@
 // DUE-23: a job starts where its measured peak fits, and a writer child where
 // its copy fits. The memory figures are the spec's own. Copies are really made
 // on disk, so every storage figure of the spec is one thousandth of its size.
+// Only the measured image's own build gives an agent in a container git and
+// files, so the writers work on a second host, with build1's volume and cores
+// and no shell.
 package sidecare2e
 
 import (
@@ -29,7 +32,7 @@ import (
 const (
 	due23Gib = int64(1) << 30
 	due23Mib = int64(1) << 20
-	// The cores of build1, of which fewer than three quarters may be writers.
+	// The cores of each host, of which fewer than three quarters may be writers.
 	due23Cores = 8
 	due23Repo  = "app"
 )
@@ -156,24 +159,27 @@ type due23Case struct {
 	world  *dueHostWorld
 	laptop *dueHostDevice
 	build1 *dueHostDevice
-	app    *dueHostView
-	// build1 as the laptop's app names it.
-	name  string
+	// The host of the writers.
+	depot *dueHostDevice
+	app   *dueHostView
+	// The two hosts as the laptop's app names them.
+	names map[*dueHostDevice]string
 	shell *due23Shell
 
 	stateLock sync.Mutex
-	// build1's memory and storage beside its commands and its writers' copies.
+	// build1's memory beside its commands, and the depot's storage beside its
+	// writers' copies.
 	available int64
 	free      int64
 	// The agents' workspaces that are not a writer's copy.
 	kept map[string]bool
 }
 
-// The bytes the writers' copies hold on build1's disk.
+// The bytes the writers' copies hold on the depot's disk.
 func (self *due23Case) copies(t testing.TB) int64 {
 	var held int64
 	for _, name := range self.copyNames(t) {
-		filepath.WalkDir(filepath.Join(self.build1.workspaces, name), func(_ string, entry fs.DirEntry, err error) error {
+		filepath.WalkDir(filepath.Join(self.depot.workspaces, name), func(_ string, entry fs.DirEntry, err error) error {
 			// a copy may be removed while it is read
 			if err == nil && entry.Type().IsRegular() {
 				if info, err := entry.Info(); err == nil {
@@ -186,11 +192,11 @@ func (self *due23Case) copies(t testing.TB) int64 {
 	return held
 }
 
-// The writers' workspaces on build1.
+// The writers' workspaces on the depot.
 func (self *due23Case) copyNames(t testing.TB) []string {
-	entries, err := os.ReadDir(self.build1.workspaces)
+	entries, err := os.ReadDir(self.depot.workspaces)
 	if err != nil {
-		t.Errorf("read build1's workspaces: %v", err)
+		t.Errorf("read the depot's workspaces: %v", err)
 		return nil
 	}
 	self.stateLock.Lock()
@@ -242,20 +248,21 @@ func due23Use(line string) int64 {
 	return 0
 }
 
-// Launch one agent on build1 from Dana's laptop.
-func (self *due23Case) launch(t testing.TB, name, prompt string, tools ...string) sidecar.HarnessAgent {
+// Launch one agent on host from Dana's laptop.
+func (self *due23Case) launch(t testing.TB, host *dueHostDevice, name, prompt string, tools ...string) sidecar.HarnessAgent {
 	t.Helper()
-	agentId, err := self.app.view.Launch(self.name, due23Args(t, map[string]any{
+	agentId, err := self.app.view.Launch(self.names[host], due23Args(t, map[string]any{
 		"name": name, "model": computetest.ScriptedModelDefaultName, "instructions": prompt, "tools": tools}))
 	if err != nil {
-		t.Fatalf("launch %s on build1: %v", name, err)
+		t.Fatalf("launch %s on the %s: %v", name, host.name, err)
 	}
-	return self.build1.agent(t, agentId)
+	return host.agent(t, agentId)
 }
 
-// DUE-23. Dana's agent on build1, her enclave of 32 GB, starts jobs and writer
-// children. A job waits for the memory its measured peak needs, a writer for
-// the storage its copy needs, and each such wait names build1 and what it lacks.
+// DUE-23. Dana's agent on build1, her enclave of 32 GB, starts jobs, and one on
+// the host beside it writer children. A job waits for the memory its measured
+// peak needs, a writer for the storage its copy needs, and each such wait names
+// the host and what it lacks.
 func TestE2eUserDue23(t *testing.T) {
 	qualification := readDueCapacityQualification(t, "DUE-23")
 	gitBinary, err := exec.LookPath("git")
@@ -273,12 +280,14 @@ func TestE2eUserDue23(t *testing.T) {
 		}
 	}
 	shell := &due23Shell{dueHostShell: newDueHostShell(t, "integration", "db", "lint", "giant"), kills: map[string]int64{}}
-	build := defaultDueHostSettings("build1")
-	build.Physical, build.Logical = due23Cores, due23Cores
-	build.Memory, build.Available = 32*due23Gib, 30*due23Gib
-	build.Storage, build.Free = 100*due23Mib, 50*due23Mib
+	build, depot := defaultDueHostSettings("build1"), defaultDueHostSettings("depot")
+	for _, host := range []*dueHostSettings{build, depot} {
+		host.Physical, host.Logical = due23Cores, due23Cores
+		host.Memory, host.Available = 32*due23Gib, 30*due23Gib
+		host.Storage, host.Free = 100*due23Mib, 50*due23Mib
+	}
 	settings := defaultDueHostWorldSettings("dana-due23")
-	settings.Hosts = append(settings.Hosts, build, defaultDueHostSettings("studio"))
+	settings.Hosts = append(settings.Hosts, build, depot, defaultDueHostSettings("studio"))
 	settings.ContextWindow = 1 << 18
 	settings.Configure = func(host string, settings *sidecar.SidecarSettings) {
 		if host == build.Name {
@@ -293,33 +302,42 @@ func TestE2eUserDue23(t *testing.T) {
 			authorization.Forbid(name, []byte(text))
 			return text
 		}
-		self := &due23Case{world: world, laptop: world.hosts["laptop"], build1: world.hosts["build1"], shell: shell,
-			available: build.Available, free: build.Free, kept: map[string]bool{}}
+		self := &due23Case{world: world, laptop: world.hosts["laptop"], build1: world.hosts["build1"], depot: world.hosts["depot"], shell: shell,
+			available: build.Available, free: depot.Free, kept: map[string]bool{}, names: map[*dueHostDevice]string{}}
 		shell.file(t, "bin/hungry", due23Worker, 0o755)
 		for _, name := range []string{"integration", "db", "lint", "giant"} {
 			shell.file(t, name+"/Makefile", fmt.Sprintf("%s:\n\t@../bin/hungry %s %s\n\t@echo '%s passed'\n", name, name, name, name), 0o644)
 		}
 		self.build1.host.following(func(sample *sidecar.HarnessHostSample) {
 			state, _, _ := shell.state()
-			held := self.copies(t)
 			self.stateLock.Lock()
 			defer self.stateLock.Unlock()
-			sample.Available, sample.Volumes[0].Free = self.available, max(0, self.free-held)
+			sample.Available = self.available
 			for _, command := range state.running() {
 				sample.Available = max(0, sample.Available-due23Use(command.Line))
 			}
+		})
+		self.depot.host.following(func(sample *sidecar.HarnessHostSample) {
+			held := self.copies(t)
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			sample.Volumes[0].Free = max(0, self.free-held)
 		})
 		desk := self.laptop.openDesk(ctx, t, "due23")
 		self.app = newDueHostView(t, "laptop", desk.app)
 		self.app.registerKey(t)
 		world.links.join(t, self.laptop.device.Sidecar())
-		world.links.join(t, self.build1.device.Sidecar())
-		self.name = self.app.manage(t, self.build1)
+		for _, host := range []*dueHostDevice{self.build1, self.depot} {
+			world.links.join(t, host.device.Sidecar())
+			self.names[host] = self.app.manage(t, host)
+		}
 
 		self.checkJobs(ctx, t, private("DUE-23 jobs prompt"))
 		self.checkCopies(ctx, t, private, gitBinary, binDir)
-		if left := self.build1.model.Remaining(); left != 0 {
-			t.Fatalf("%d of build1's scripted answers were never asked for", left)
+		for host := range self.names {
+			if left := host.model.Remaining(); left != 0 {
+				t.Fatalf("%d of the %s's scripted answers were never asked for", left, host.name)
+			}
 		}
 		if state, _, err := shell.state(); err != nil || len(state.running()) != 0 {
 			t.Fatalf("commands left on build1: %+v, %v", state.running(), err)
@@ -373,7 +391,7 @@ func (self *due23Case) checkJobs(ctx context.Context, t testing.TB, private stri
 	}
 
 	// Nothing like it was ever measured on Dana's hosts, so the first runs alone.
-	agent := self.launch(t, "dana-checks", prompt, "bash", sidecar.HarnessToolJobWait)
+	agent := self.launch(t, self.build1, "dana-checks", prompt, "bash", sidecar.HarnessToolJobWait)
 	first.await(ctx, t, "its first commands")
 	self.memory(ctx, t, 14*due23Gib)
 	first.release()
@@ -492,7 +510,7 @@ func (self *due23Case) checkJobs(ctx context.Context, t testing.TB, private stri
 	self.world.checkRecord(ctx, t, self.laptop.record, self.build1, agent, calls, "The integration tests passed.")
 }
 
-// One writer child of an agent on build1.
+// One writer child of an agent on the depot.
 type due23Writer struct {
 	name    string
 	started *computetest.ScriptedStall
@@ -516,7 +534,7 @@ func (self *due23Case) writers(t testing.TB, prefix string, count int) ([]*due23
 				{Id: "write-" + name, Name: "write", Arguments: due23Args(t, map[string]any{"path": page, "content": "The page of " + name + ".\n"})}}},
 			{Match: &computetest.ScriptedMatch{ToolCallId: "write-" + name}, Stall: writer.ended, Usage: usage, Text: []string{name + " is written."}},
 		} {
-			if err := self.build1.model.Script(turn); err != nil {
+			if err := self.depot.model.Script(turn); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -593,11 +611,10 @@ func due23Git(t testing.TB, args ...string) *dueCapacityTurn {
 // Steps 2 and 3, the storage hold and the cap on writers.
 func (self *due23Case) checkCopies(ctx context.Context, t testing.TB, private func(string) string, gitBinary, binDir string) {
 	t.Helper()
-	world, model := self.world, self.build1.model
-	self.memory(ctx, t, 30*due23Gib)
+	world, model := self.world, self.depot.model
 	phone, _ := world.openPhone(ctx, t)
 	studio := newUserStoreGitDevice(ctx, t, world.hosts["studio"].device, gitBinary, binDir)
-	label := userStoreDeviceLabel(ctx, t, self.build1.device)
+	label := userStoreDeviceLabel(ctx, t, self.depot.device)
 	// Dana's repo, with one incompressible file of just under 10 MB. A copy
 	// holds it twice, as the file and as git's object.
 	seed := func(name string, size int64) string {
@@ -665,7 +682,7 @@ func (self *due23Case) checkCopies(ctx context.Context, t testing.TB, private fu
 	turns := []*dueCapacityTurn{clone, launch, firstEnd, fetch, merge, thirdCopy, secondEnd, thirdEnd, end}
 	prompt := "Write the three pages. " + private("DUE-23 writers prompt")
 	due23Script(t, model, "due23-writers", prompt, turns)
-	lead := self.launch(t, "dana-writers", prompt, "read", "write", sidecar.HarnessToolGit, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait, sidecar.HarnessToolJobWait)
+	lead := self.launch(t, self.depot, "dana-writers", prompt, "read", "write", sidecar.HarnessToolGit, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait, sidecar.HarnessToolJobWait)
 
 	// Step 2: two copies take 40 of the 50 free. The third would leave less
 	// than the 10 of the reserve.
@@ -673,12 +690,12 @@ func (self *due23Case) checkCopies(ctx context.Context, t testing.TB, private fu
 	clone.release()
 	launch.await(ctx, t, "its three writers")
 	self.keep(t)
-	self.world.sample(ctx, t, self.build1)
+	self.world.sample(ctx, t, self.depot)
 	launch.release()
 	writers[0].awaitStart(ctx, t)
 	writers[1].awaitStart(ctx, t)
-	self.app.awaitHostWaits(ctx, t, self.build1, "storage", 0, 1)
-	self.world.sample(ctx, t, self.build1)
+	self.app.awaitHostWaits(ctx, t, self.depot, "storage", 0, 1)
+	self.world.sample(ctx, t, self.depot)
 	copies := self.copyNames(t)
 	if held := self.copies(t); len(copies) != 2 || held <= 38*due23Mib || held > 40*due23Mib {
 		t.Fatalf("%d writers' copies hold %d bytes, want two of just under 20 MB", len(copies), held)
@@ -704,7 +721,7 @@ func (self *due23Case) checkCopies(ctx context.Context, t testing.TB, private fu
 	awaitPassiveVaultT3(t, ctx, "the first writer's copy removed", func(context.Context) (bool, error) {
 		return !slices.Contains(self.copyNames(t), copies[0]) || !slices.Contains(self.copyNames(t), copies[1]), nil
 	})
-	self.world.sample(ctx, t, self.build1)
+	self.world.sample(ctx, t, self.depot)
 	writers[2].awaitStart(ctx, t)
 	if names := self.copyNames(t); len(names) != 2 {
 		t.Fatalf("%d copies once the third writer started, want two", len(names))
@@ -739,11 +756,11 @@ func (self *due23Case) checkCopies(ctx context.Context, t testing.TB, private fu
 }
 
 // Also: writers with copies of their own stay fewer than three quarters of
-// build1's eight cores, however little their copies hold.
+// the depot's eight cores, however little their copies hold.
 func (self *due23Case) checkWriterCap(ctx context.Context, t testing.TB, remote string) {
 	t.Helper()
 	const most = due23Cores*3/4 - 1
-	model := self.build1.model
+	model := self.depot.model
 	writers, launches := self.writers(t, "note", most)
 	// The last never starts, so the model has no words for it.
 	over := due23Launch(t, "note-over", "Write one note too many.", due23Repo+"/pages/over.md")
@@ -759,18 +776,18 @@ func (self *due23Case) checkWriterCap(ctx context.Context, t testing.TB, remote 
 	turns = append(turns, last)
 	const prompt = "Write the notes."
 	due23Script(t, model, "due23-notes", prompt, turns)
-	lead := self.launch(t, "dana-notes", prompt, "read", "write", sidecar.HarnessToolGit, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait, sidecar.HarnessToolJobStop)
+	lead := self.launch(t, self.depot, "dana-notes", prompt, "read", "write", sidecar.HarnessToolGit, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait, sidecar.HarnessToolJobStop)
 	clone.await(ctx, t, "the clone of the notes")
 	clone.release()
 	launch.await(ctx, t, "its writers")
 	self.keep(t)
-	self.world.sample(ctx, t, self.build1)
+	self.world.sample(ctx, t, self.depot)
 	launch.release()
 	for _, writer := range writers {
 		writer.awaitStart(ctx, t)
 	}
-	self.app.awaitHostWaits(ctx, t, self.build1, "CPU for writer", 0, 1)
-	self.world.sample(ctx, t, self.build1)
+	self.app.awaitHostWaits(ctx, t, self.depot, "CPU for writer", 0, 1)
+	self.world.sample(ctx, t, self.depot)
 	if count := len(self.copyNames(t)); count != most {
 		t.Fatalf("%d writers have a copy on %d cores, want %d", count, due23Cores, most)
 	}
