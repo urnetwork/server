@@ -40,7 +40,9 @@ const (
 // One call the engine ran.
 type due30Call struct {
 	// The agent and what its answer does, as "main/launch".
-	key    string
+	key string
+	// The end of the conversation it was sent, for a failure's log.
+	asked  string
 	start  time.Time
 	tokens []time.Time
 	end    time.Time
@@ -70,10 +72,14 @@ type due30Engine struct {
 }
 
 // Serves the model the bench measured weak, so the agent orders and delegates
-// its own work and the Harness only admits it.
+// its own work and the Harness only admits it. The bench found it better at
+// typed tools than at ur commands, whose agents wait names a single agent.
 func newDue30Engine(t testing.TB, later []string, waitMode string, held ...string) *due30Engine {
 	t.Helper()
-	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: due26Models()})
+	models := due26Models()
+	weak := models[1]
+	weak.HarnessSettings = &sidecar.HarnessModelSettings{MeasuredOn: due29MeasuredOn, TypedTools: sidecar.HarnessSwitchOn}
+	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: models})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,6 +152,10 @@ func (self *due30Engine) await(ctx context.Context, t testing.TB, what string, w
 func (self *due30Engine) Generate(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
 	key, text, tools := self.answer(call.Request.Messages)
 	running := &due30Call{key: key, start: time.Now()}
+	if count := len(call.Request.Messages); count != 0 {
+		last := call.Request.Messages[count-1]
+		running.asked = fmt.Sprintf("%v %.600s", last.Role, last.Text())
+	}
 	held := func() chan struct{} {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -228,12 +238,17 @@ func (self *due30Engine) plan(finished bool) string {
 
 // The next step of whichever agent is asking, from the conversation it sent.
 func (self *due30Engine) answer(messages []*sidecar.InferMessage) (key, text string, tools []*sidecar.InferToolCall) {
-	last, lastCall := "", ""
+	last, lastCall, review := "", "", false
 	for _, message := range messages {
+		// An agent another agent launched has its result reviewed (§49.10).
+		review = review || message.Role == sidecar.InferRoleSystem && strings.HasPrefix(message.Text(), "Independently judge the delivery.")
 		if message.Role == sidecar.InferRoleUser {
 			last = message.Text()
 			for _, name := range self.later {
 				if strings.Contains(last, due30Draft(name)) {
+					if review {
+						return name + "/review", `{"pass":true,"severity":"none","reasons":[],"criteria":["The draft is written."]}`, nil
+					}
 					return name + "/draft", "The " + name + " draft is written.", nil
 				}
 			}
@@ -250,8 +265,9 @@ func (self *due30Engine) answer(messages []*sidecar.InferMessage) (key, text str
 	case strings.Contains(last, "Grade the result."):
 		return "main/grade", `[{"criterion":"the login page opens","met":true,"evidence":"` + due30Done + `"}]`, nil
 	case lastCall == "":
-		return "main/plan", "", []*sidecar.InferToolCall{{Id: "plan", Name: sidecar.AgentToolWorkPlan, Arguments: self.plan(false)}}
-	case lastCall == "plan":
+		return "main/plan", "", []*sidecar.InferToolCall{{Id: "plan", Name: sidecar.AgentToolWorkPlan, Arguments: self.plan(false)},
+			call("load", "tools_load", map[string]any{"names": []string{sidecar.HarnessToolAgentWait}})}
+	case lastCall == "load":
 		for _, name := range self.later {
 			tools = append(tools, call("launch-"+name, sidecar.HarnessToolAgentLaunch, map[string]any{"name": name, "model": due30Model,
 				"instructions": due30Draft(name), "tools": []string{"read"}, "paths": []string{name + ".md"}}))

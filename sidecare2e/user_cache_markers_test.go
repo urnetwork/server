@@ -50,7 +50,7 @@ func userCache10KindOf(body []byte) userCache10Kind {
 	switch {
 	case bytes.Contains(body, []byte(userCache10Classify)):
 		return userCache10Classifier
-	case bytes.Contains(body, []byte("Independently judge the delivery.")):
+	case userCacheIsReview(body):
 		return userCache10Review
 	case bytes.Contains(body, []byte("Summarize the conversation above for your own later use:")):
 		return userCache10Compaction

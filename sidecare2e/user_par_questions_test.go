@@ -317,9 +317,7 @@ func (self *userParNotes) testBothDevices(t testing.TB) {
 // record holds each question once with how it ended.
 func (self *userParNotes) checkKept(t testing.TB) {
 	t.Helper()
-	git := self.desk.laptop.git
-	git.run("-C", self.workspace, "-c", "user.name=Dana", "-c", "user.email=dana@people.example", "commit", "--quiet", "--all", "--message=Tidy the release notes")
-	git.run("-C", self.workspace, "push", "--quiet", "origin", "HEAD")
+	self.desk.laptop.keep(t, self.workspace, "Dana", "Tidy the release notes")
 	for path, text := range self.pathTexts {
 		want := strings.ReplaceAll(text, "(old/install.md)", "(docs/install.md)")
 		if path == "notes/2.4.md" {

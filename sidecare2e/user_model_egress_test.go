@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -20,6 +21,8 @@ const (
 	userModel9Room    = "dana-room"
 	userModel9Local   = "Nothing left the laptop."
 	userModel9Default = "default"
+	// The provider of the paid model, as Dana names it
+	userModel9Paid = "engy"
 )
 
 // Where a choice lets a device's calls leave.
@@ -39,6 +42,9 @@ type userModel9Place struct {
 	server    *userPlanDevice
 	// nil on Community, where this case enrolls no enclave
 	room *userPlanDevice
+	// Whether the network's store cannot keep a plan's login, which takes format 2: the case then runs without the plan,
+	// and the one provider Dana chooses for is the paid one.
+	withoutPlan bool
 	// Saves the network's policy: her calls may leave through her server, and egress is what model calls may take.
 	limit func(egress sidecar.AclComputeModelEgress)
 }
@@ -70,6 +76,7 @@ func TestE2eUserModel9(t *testing.T) {
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
+		plans.widenModel9(t, ctx)
 		team := plans.newTeam(t, ctx, "exit-team")
 		dana := plans.enroll(t, ctx, team, "dana-exits", 3, local)
 		laptop, phone, server := dana.devices[0], dana.devices[1], dana.devices[2]
@@ -93,14 +100,23 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	t.Helper()
 	plans, laptop, phone, server, limit := place.plans, place.laptop, place.phone, place.server, place.limit
 	limit(sidecar.AclComputeModelEgressAny)
-	plans.widenModel9(t, ctx)
 	plans.paidLot(ctx, place.networkId, directFixtureFunding)
 	terminal, app := laptop.terminal(t, ctx, executable), phone.app(t, ctx)
-	connectUserPlanChatGpt(t, ctx, plans, terminal, plans.companies.name, "connect")
-	awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop, phone, server)
+	models := sdk.NewSidecarModelsForTest(t, phone.Sidecar())
+	awaitUserModel9Listed(t, ctx, laptop, phone)
+	chat := &userModel9Calls{plans: plans, terminal: terminal, laptop: laptop, phone: phone, app: app, recorded: map[string]int{}}
+	one := userModel9Paid
+	if place.withoutPlan {
+		requireUserModel9NoPlan(t, ctx, plans, terminal)
+	} else {
+		one = sidecar.PlanIdChatGpt
+		connectUserPlanChatGpt(t, ctx, plans, terminal, plans.companies.name, "connect")
+		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop, phone, server)
+	}
 	acknowledgeUserModel9(t, ctx, terminal)
-	chat := &userModel9Calls{plans: plans, terminal: terminal, laptop: laptop, phone: phone, app: app, recorded: map[string]int{},
-		plan: newUserPlanChat(t, ctx, app, phone, "phone-plan-chat", userPlanChatGptModel)}
+	if !place.withoutPlan {
+		chat.plan = newUserPlanChat(t, ctx, app, phone, "phone-plan-chat", userPlanChatGptModel)
+	}
 
 	only := func(exits ...*userPlanExit) func(*userPlanDevice) []*userPlanExit {
 		return func(*userPlanDevice) []*userPlanExit { return exits }
@@ -119,25 +135,29 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	chat.ask(t, ctx, "with nothing chosen", device, auto)
 	// Each choice for every model, on the phone.
 	for _, route := range routes {
-		setUserModel9OnPhone(t, app, userModel9Default, route.choice)
+		setUserModel9OnPhone(t, models, userModel9Default, route.choice)
 		awaitUserModel9(t, ctx, map[string]sidecar.ModelEgress{userModel9Default: route.choice}, laptop, phone)
 		chat.ask(t, ctx, "with every model by "+string(route.choice), route, route)
 	}
 	qualification.at(t, ctx, plans, 0, laptop)
-	// Each choice for the one plan, at the laptop's terminal, while the rest stay on this device.
+	// Each choice for the one provider, at the laptop's terminal, while the rest stay on this device.
 	from := "unset"
 	for _, route := range routes {
-		setUserModel9AtTerminal(t, ctx, terminal, sidecar.PlanIdChatGpt, from, route.choice)
+		setUserModel9AtTerminal(t, ctx, terminal, one, from, route.choice)
 		from = string(route.choice)
-		awaitUserModel9(t, ctx, map[string]sidecar.ModelEgress{userModel9Default: device.choice, sidecar.PlanIdChatGpt: route.choice}, laptop, phone)
-		chat.ask(t, ctx, "with the plan alone by "+string(route.choice), route, device)
+		awaitUserModel9(t, ctx, map[string]sidecar.ModelEgress{userModel9Default: device.choice, one: route.choice}, laptop, phone)
+		rest := device
+		if place.withoutPlan {
+			rest = route
+		}
+		chat.ask(t, ctx, "with "+one+" alone by "+string(route.choice), route, rest)
 	}
 	qualification.at(t, ctx, plans, 1, phone)
 
 	// Everything leaves by Dana's server, which goes off in the middle of an answer.
-	setUserModel9AtTerminal(t, ctx, terminal, sidecar.PlanIdChatGpt, from, home.choice)
-	setUserModel9OnPhone(t, app, userModel9Default, home.choice)
-	chosen := map[string]sidecar.ModelEgress{userModel9Default: home.choice, sidecar.PlanIdChatGpt: home.choice}
+	setUserModel9AtTerminal(t, ctx, terminal, one, from, home.choice)
+	setUserModel9OnPhone(t, models, userModel9Default, home.choice)
+	chosen := map[string]sidecar.ModelEgress{userModel9Default: home.choice, one: home.choice}
 	awaitUserModel9(t, ctx, chosen, laptop, phone)
 	stall := computetest.NewScriptedStall(1)
 	defer stall.Release()
@@ -176,12 +196,22 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	server.leaf.device.setAway(true)
 	failed("the answer the server left in", interrupted)
 	sent := chat.sent(t)
-	onLaptop, paid := infer(userPlanChatGptModel), infer(directFixtureModel)
-	if reason := chat.plan.failed(t, ctx, "And from the phone?"); !strings.Contains(reason, string(home.choice)) {
+	names, onPhone := []string{directFixtureModel}, chat.plan
+	if place.withoutPlan {
+		onPhone = newUserPlanChat(t, ctx, app, phone, "phone-away-chat", directFixtureModel)
+	} else {
+		names = append(names, userPlanChatGptModel)
+	}
+	waiting := []<-chan ended{}
+	for _, model := range names {
+		waiting = append(waiting, infer(model))
+	}
+	if reason := onPhone.failed(t, ctx, "And from the phone?"); !strings.Contains(reason, string(home.choice)) {
 		t.Fatalf("the phone's agent with the server off: %s", reason)
 	}
-	failed("the plan with the server off", onLaptop)
-	failed("a paid call with the server off", paid)
+	for i, model := range names {
+		failed(model+" with the server off", waiting[i])
+	}
 	if now := chat.sent(t); now != sent {
 		t.Fatalf("%d requests left another way while the server was off", now-sent)
 	}
@@ -215,8 +245,14 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 			t.Fatalf("the phone offers %+v past the team's limit", choice)
 		}
 	}
-	setUserModel9OnPhone(t, app, userModel9Default, device.choice)
-	awaitUserModel9(t, ctx, map[string]sidecar.ModelEgress{userModel9Default: device.choice, sidecar.PlanIdChatGpt: home.choice}, laptop, phone)
+	// The paid model now goes by this device, which the limit refuses: by the choice for every model, or its own.
+	if place.withoutPlan {
+		setUserModel9AtTerminal(t, ctx, terminal, one, string(home.choice), device.choice)
+		awaitUserModel9(t, ctx, map[string]sidecar.ModelEgress{userModel9Default: home.choice, one: device.choice}, laptop, phone)
+	} else {
+		setUserModel9OnPhone(t, models, userModel9Default, device.choice)
+		awaitUserModel9(t, ctx, map[string]sidecar.ModelEgress{userModel9Default: device.choice, one: home.choice}, laptop, phone)
+	}
 	sent = chat.sent(t)
 	if output, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "infer", "--model="+directFixtureModel, "By this laptop?")); err == nil ||
 		!strings.Contains(string(output), "does not allow the selected exit") {
@@ -230,6 +266,11 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 
 	chat.requireRecorded(t, ctx, place.vault)
 	plans.checkUnnamed(t)
+	if place.withoutPlan {
+		t.Skip("not run: the plan's steps, on a store a device holds. A plan's login takes format 2, which a held store " +
+			"refuses until its host's SidecarStorageSettings.Format2 is on; it is off by default and ur daemon offers no way to " +
+			"turn it on. The paid and the local model's steps held")
+	}
 	plans.checkTokens(t, userPlanRecord(t, ctx, laptop, place.vault))
 	qualification.complete()
 }

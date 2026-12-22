@@ -50,7 +50,7 @@ func TestE2eUserCache24(t *testing.T) {
 		desk, caller := world.desk(ctx, executable, "dana-switch")
 		canary := world.T3().Net().Capture().CanaryText("CACHE-24 notes")
 		agent := desk.agent(&sidecar.HarnessAgentSpec{Name: "dana-reader", Model: costly.name("off"),
-			Tools: []string{"read", sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait}})
+			Tools: []string{"read", sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait}})
 		shown := uint64(0)
 		prompt := func(model *cache21DeskModel, text, answer string, misses []string, answers ...*cache21DeskAnswer) {
 			t.Helper()
@@ -68,6 +68,7 @@ func TestE2eUserCache24(t *testing.T) {
 					t.Fatalf("a call after %q went to %s, wanted %s", text, call.DeclaredModel, model.part)
 				}
 			}
+			turn.worked(t, agent)
 			shown += turn.charge(t)
 		}
 
@@ -132,10 +133,10 @@ func TestE2eUserCache24(t *testing.T) {
 		// A quick question goes to a helper on the quick model with its brief, and the run's own prefix stays warm.
 		before := len(world.provider.Calls())
 		prompt(costly, "Ask the quick model which weekday the first of March 2027 is.", "It is a Monday.", []string{},
-			&cache21DeskAnswer{part: costly.part, last: "Ask the quick model", calls: []*computetest.ScriptedToolCall{
+			&cache21DeskAnswer{part: costly.part, last: "Ask the quick model", calls: cache21DeskPlanned(t, "launch", "Ask the quick model",
 				cache21DeskCall(t, "launch", sidecar.HarnessToolAgentLaunch, map[string]any{
 					"name": "dana-calendar", "model": quick.name("off"), "instructions": userCache24Brief, "tools": []string{"read"},
-				})}},
+				}))},
 			&cache21DeskAnswer{part: costly.part, last: "launch", calls: []*computetest.ScriptedToolCall{
 				cache21DeskCall(t, "wait", sidecar.HarnessToolAgentWait, map[string]string{"agent": "dana-calendar"})}},
 			&cache21DeskAnswer{part: quick.part, last: userCache24Brief, text: "Monday."})

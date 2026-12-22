@@ -57,14 +57,14 @@ func TestE2eUserCache22(t *testing.T) {
 func runUserCache22Route(ctx context.Context, t testing.TB, desk *cache21Desk, route *cache21DeskRoute, name string) (uint64, sidecar.Id) {
 	t.Helper()
 	canary := desk.world.T3().Net().Capture().CanaryText("CACHE-22 " + name)
-	agent := desk.agent(&sidecar.HarnessAgentSpec{Name: name, Model: route.low, Tools: []string{"read", "write"}})
+	agent := desk.agent(&sidecar.HarnessAgentSpec{Name: name, Model: route.low, Tools: []string{"read", "write", sidecar.AgentToolWorkPlan}})
 	cached, charged := uint64(0), uint64(0)
 	for i := range userCache22Prompts {
 		path, answer := fmt.Sprintf("note-%d.txt", i+1), fmt.Sprintf("Note %d is saved.", i+1)
 		prompt := fmt.Sprintf("Save note %d in %s.", i+1, path)
 		if err := route.script(
-			&cache21DeskAnswer{part: route.part, last: prompt, calls: []*computetest.ScriptedToolCall{cache21DeskCall(t, fmt.Sprintf("call-write-%d", i+1), "write",
-				map[string]string{"path": path, "content": fmt.Sprintf("Note %d. %s", i+1, canary)})}},
+			&cache21DeskAnswer{part: route.part, last: prompt, calls: cache21DeskPlanned(t, fmt.Sprint(i+1), "Save the note",
+				cache21DeskCall(t, fmt.Sprintf("call-write-%d", i+1), "write", map[string]string{"path": path, "content": fmt.Sprintf("Note %d. %s", i+1, canary)}))},
 			&cache21DeskAnswer{part: route.part, last: fmt.Sprintf("call-write-%d", i+1), text: answer},
 		); err != nil {
 			t.Fatal(err)
@@ -73,6 +73,7 @@ func runUserCache22Route(ctx context.Context, t testing.TB, desk *cache21Desk, r
 		if shown, misses := turn.answer(agent), turn.misses(agent); shown != answer || len(misses) != 0 {
 			t.Fatalf("%s showed %q for prompt %d, its calls reading as %v", name, shown, i+1, misses)
 		}
+		turn.worked(t, agent)
 		for _, event := range turn.of(agent, sidecar.HarnessEventUsage) {
 			var read uint64
 			if !event.Decode("cachedTokens", &read) {
@@ -185,7 +186,7 @@ func runUserCache21Route(ctx context.Context, t testing.TB, desk *cache21Desk, r
 	inBand := route.api != sidecar.InferApiChatCompletions
 	canary := desk.world.T3().Net().Capture().CanaryText("CACHE-21 " + name)
 	agent := desk.agent(&sidecar.HarnessAgentSpec{Name: name, Model: route.low,
-		Tools: []string{"read", "write", sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait}})
+		Tools: []string{"read", "write", sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait}})
 	shown := uint64(0)
 	prompt := func(text, answer string, misses []string, answers ...*cache21DeskAnswer) *cache21DeskTurn {
 		t.Helper()
@@ -199,13 +200,14 @@ func runUserCache21Route(ctx context.Context, t testing.TB, desk *cache21Desk, r
 		if labels := turn.misses(agent); fmt.Sprint(labels) != fmt.Sprint(misses) {
 			t.Fatalf("%s: the calls after %q read as %v, wanted %v", route.api, text, labels, misses)
 		}
+		turn.worked(t, agent)
 		shown += turn.charge(t)
 		return turn
 	}
 	first := len(route.cache.Records())
 	prompt("Save the plan.", "The plan is saved.", []string{}, &cache21DeskAnswer{part: route.part, last: "Save the plan.",
-		calls: []*computetest.ScriptedToolCall{cache21DeskCall(t, "call-save", "write",
-			map[string]string{"path": userCache21Plan, "content": "Monday: rehearsal.\n" + canary + "\n"})}})
+		calls: cache21DeskPlanned(t, "save", "Save the plan", cache21DeskCall(t, "call-save", "write",
+			map[string]string{"path": userCache21Plan, "content": "Monday: rehearsal.\n" + canary + "\n"}))})
 	// The model builds one input map in two key orders.
 	reading := func(id, arguments string) []*computetest.ScriptedToolCall {
 		return []*computetest.ScriptedToolCall{{Id: id, Name: "read", Arguments: fmt.Sprintf(arguments, userCache21Plan)}}
@@ -215,10 +217,10 @@ func runUserCache21Route(ctx context.Context, t testing.TB, desk *cache21Desk, r
 		&cache21DeskAnswer{part: route.part, last: "call-first", calls: reading("call-second", `{"path": %q, "limit": 2}`)})
 	// A helper on the same model may only read. It tries to write all the same.
 	helped := prompt("Have a helper count the lines.", "The plan has two lines.", []string{},
-		&cache21DeskAnswer{part: route.part, last: "Have a helper count the lines.", calls: []*computetest.ScriptedToolCall{
+		&cache21DeskAnswer{part: route.part, last: "Have a helper count the lines.", calls: cache21DeskPlanned(t, "launch", "Have a helper count the lines",
 			cache21DeskCall(t, "call-launch", sidecar.HarnessToolAgentLaunch, map[string]any{
 				"name": name + "-helper", "model": route.low, "instructions": userCache21Helper, "tools": []string{"read"},
-			})}},
+			}))},
 		&cache21DeskAnswer{part: route.part, last: "call-launch", calls: []*computetest.ScriptedToolCall{
 			cache21DeskCall(t, "call-wait", sidecar.HarnessToolAgentWait, map[string]string{"agent": name + "-helper"})}},
 		&cache21DeskAnswer{part: route.part, last: userCache21Helper, calls: []*computetest.ScriptedToolCall{

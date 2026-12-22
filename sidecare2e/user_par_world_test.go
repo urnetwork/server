@@ -223,18 +223,14 @@ func openParPhoneView(ctx context.Context, t testing.TB, stack *parStack) *parPh
 	if err != nil {
 		t.Fatalf("serve the laptop's Harness to the phone: %v", err)
 	}
-	remove, err := phone.InstallDeviceSshRoster(func(_ context.Context, _, deviceId sidecar.Id) (net.Conn, error) {
+	phone.UseDeviceSshDialForTest(t, func(_ context.Context, _, deviceId sidecar.Id) (net.Conn, error) {
 		if "device:"+deviceId.String() != result.laptop {
 			return nil, sidecar.ErrRemoteHarnessUnavailable
 		}
 		caller, host := net.Pipe()
 		go endpoint.Serve(ctx, host)
 		return caller, nil
-	}, nil)
-	if err != nil {
-		t.Fatalf("list the laptop on the phone: %v", err)
-	}
-	t.Cleanup(remove)
+	})
 	if err := view.Manage(result.laptop); err != nil {
 		t.Fatalf("open the laptop's Harness from the phone: %v", err)
 	}

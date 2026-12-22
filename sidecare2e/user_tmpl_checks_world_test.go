@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -31,6 +32,9 @@ import (
 
 // How long build1's admission stands, past the weeks a case moves through.
 const tmplChecksRunnerLife = 60 * 24 * time.Hour
+
+// How long a case waits for the runs of one due time, past the minute a schedule leaves before it reads again.
+const tmplChecksRunWait = 150 * time.Second
 
 type tmplChecksWorld struct {
 	*World
@@ -76,7 +80,7 @@ func (self *tmplChecksReports) words() (string, bool) {
 	words, refused := []string{}, false
 	for _, notice := range self.notices {
 		words = append(words, fmt.Sprintf("%s: %s due %s, next %s, %v", notice.ScheduleId, notice.Result.Outcome, notice.Result.Due.UTC(), notice.Result.Next.UTC(), notice.Err))
-		refused = refused || notice.Err != nil && notice.Result.Outcome == "" && notice.ScheduleId != (sidecar.Id{})
+		refused = refused || notice.ScheduleId != (sidecar.Id{}) && notice.Result.Outcome == "" && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
 	}
 	return strings.Join(words, "\n"), refused
 }
@@ -130,9 +134,14 @@ func withTmplChecksWorld(t *testing.T, name string, repositories map[string]map[
 	})
 }
 
+// The schedules and their runs alone move: the world gives each device the servers' time, which its signed writes and
+// proofs are held to.
 func (self *tmplChecksWorld) configure(_ string, settings *sidecar.SidecarSettings) {
 	settings.Attest.FetchBaseUrls = nil
-	settings.Clock = self.calendar
+	settings.Harness.SetClockForTest(self.calendar)
+	settings.Program.SetScheduleClockForTest(self.calendar)
+	// a run's claim is renewed every half minute, which a week's jump leaves no time for
+	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = tmplChecksRunnerLife, tmplChecksRunnerLife
 }
 
 // Makes acme's repositories, with Dana its owner and Cleo a colleague who may push branches, and a CI runner that has
@@ -555,7 +564,10 @@ func (self *tmplChecksWorld) runDue(ctx context.Context, t testing.TB, trigger s
 		}
 	}
 	self.calendar.expire(ctx, t, due)
-	self.host.awaitEnded(ctx, count)
+	self.host.awaitEnded(ctx, count, func() string {
+		words, _ := self.reports.words()
+		return words
+	})
 }
 
 // The schedule as Dana's app shows it, once its last run came to outcome.

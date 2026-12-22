@@ -10,6 +10,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -1098,10 +1099,12 @@ func TestE2eUserTier19(t *testing.T) {
 		if warning := world.appStorageWarning(dana.phone.app); warning == nil || warning.DaysLeft != 10 {
 			t.Fatalf("on day 20 the app says %+v, want 10 days", warning)
 		}
-		world.tierTopUp(ctx, networkId, "tier-19-day-20", 10*computeLedgerCredit)
+		// Enough for the 30 days set aside anew and the days after.
+		const topUp = 20 * computeLedgerCredit
+		world.tierTopUp(ctx, networkId, "tier-19-day-20", topUp)
 		runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
 		shown = world.appBalance(dana.phone.app)
-		if shown.State != sidecar.ComputeAccountStateActive || shown.BalanceNanoUsd != 10*computeLedgerCredit || shown.StorageDeleteTime != nil ||
+		if shown.State != sidecar.ComputeAccountStateActive || shown.BalanceNanoUsd != topUp || shown.StorageDeleteTime != nil ||
 			world.appStorageWarning(dana.phone.app) != nil {
 			t.Fatalf("after the top-up the app shows %+v", shown)
 		}
@@ -1170,9 +1173,9 @@ func TestE2eUserTier19Team(t *testing.T) {
 			world.awaitApiProjection(ctx, member.Devices()[0])
 		}
 		people := []*tierStorageMember{
-			openTierStorageMember(ctx, t, team.Owner, "Ana", true),
-			openTierStorageMember(ctx, t, dee, "Dee", true),
-			openTierStorageMember(ctx, t, ben, "Ben", false),
+			openTierStorageMember(ctx, t, world, team.Owner, "Ana", true),
+			openTierStorageMember(ctx, t, world, dee, "Dee", true),
+			openTierStorageMember(ctx, t, world, ben, "Ben", false),
 		}
 		billing := []string{team.Owner.Email, dee.Email}
 		slices.Sort(billing)
@@ -1203,13 +1206,17 @@ func TestE2eUserTier19Team(t *testing.T) {
 				t.Fatalf("%s is warned while acme pays: %+v", person.name, warning)
 			}
 		}
-		world.settleInference(ctx, ana.laptop, bought-hour-reserve)
+		if left := world.appBalance(people[0].laptop.app); left.BalanceNanoUsd != bought-hour-reserve || left.AvailableNanoUsd != left.BalanceNanoUsd {
+			t.Fatalf("after the hour acme's balance is %+v with the reserve %+v, want %d", left, left.StorageReserve, bought-hour-reserve)
+		}
+		ana.call(ctx, bought-hour-reserve)
 		world.book(ctx, sidecar.Id(networkId), 1)
 		runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
 		suspendedAt := world.clock.Now()
-		deleteTime := world.appBalance(people[0].laptop.app).StorageDeleteTime
-		if deleteTime == nil || deleteTime.Sub(suspendedAt).Round(time.Minute) != 30*24*time.Hour {
-			t.Fatalf("acme's store, suspended %s, is due for deletion %v", suspendedAt, deleteTime)
+		spent := world.appBalance(people[0].laptop.app)
+		deleteTime := spent.StorageDeleteTime
+		if spent.State != sidecar.ComputeAccountStateSuspended || deleteTime == nil || deleteTime.Sub(suspendedAt).Round(time.Minute) != 30*24*time.Hour {
+			t.Fatalf("acme's store, suspended %s, is due for deletion %v: %+v with the reserve %+v", suspendedAt, deleteTime, spent, spent.StorageReserve)
 		}
 		ana.checkReadOnly(ctx, repoId, library[0])
 		if early := tierDeliverWarnings(ctx, t, mailbox, 30); len(early) != 0 {
@@ -1436,8 +1443,12 @@ func checkUserTier23Community(ctx context.Context, t testing.TB, world *userTier
 	world.hour(ctx)
 	// whatever the hour asked of his network's shard is on the ledger before it is read
 	world.bookNetworks(ctx, sidecar.Id(network.NetworkId))
-	if balance := world.appBalance(laptop.app); balance.StorageReserve != nil || balance.BalanceNanoUsd != credits || balance.AvailableNanoUsd != credits {
-		t.Fatalf("the Community network's app shows the balance %+v", balance)
+	// his account's own read: a laptop that filed nothing with the hosted service has no token of its own for it
+	status, body, err := world.T3().Api().Call(ctx, http.MethodGet, "/compute/balance", person.PersonalRoot, nil)
+	balance := &sidecar.ComputeBalance{}
+	if err != nil || status != http.StatusOK || json.Unmarshal(body, balance) != nil ||
+		balance.StorageReserve != nil || balance.BalanceNanoUsd != credits || balance.AvailableNanoUsd != credits {
+		t.Fatalf("Sam's account shows the balance %s (HTTP %d, %v)", body, status, err)
 	}
 	if reserve := world.reserve(ctx, network.NetworkId); reserve != nil {
 		t.Fatalf("the hosted store set %+v aside for files on Sam's island", reserve)

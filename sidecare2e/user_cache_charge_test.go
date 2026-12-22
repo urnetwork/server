@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"slices"
 	"strings"
@@ -95,7 +96,8 @@ func runUserCache12(t *testing.T) {
 		world.heldDirect(ctx, dana, 0)
 
 		charges := cache12Charges(t, ctx, world, dana)
-		runs := []*cache12Sum{checkCache12Charges(t, world, charges[cacheStackMarkedModel], calls), checkCache12TeeCharges(t, world, charges[teeWorldModel])}
+		runs := []*cache12Sum{checkCache12Charges(t, world, charges[cache12CatalogId(cacheStackMarkedModel)], calls),
+			checkCache12TeeCharges(t, world, charges[cache12CatalogId(teeWorldModel)])}
 		charged := &cache12Sum{}
 		for _, run := range runs {
 			charged.join(run)
@@ -129,7 +131,12 @@ func cache12Amount(settings *cacheStackSettings, usage *computetest.FakeInferenc
 	return quotient.Int64()
 }
 
-// Every charge Dana sees by its model, in the order they were settled.
+// The catalog's id of model, which a charge names: the model without its effort.
+func cache12CatalogId(model string) string {
+	return strings.TrimSuffix(model, "-off")
+}
+
+// Every charge Dana sees by its catalog id, in the order they were settled.
 func cache12Charges(t testing.TB, ctx context.Context, world *cacheStackWorld, dana *directComputeCaller) map[string][]*sidecar.ComputeChargeRow {
 	t.Helper()
 	view, err := world.client(dana.device).Charges(ctx, "")
@@ -139,6 +146,9 @@ func cache12Charges(t testing.TB, ctx context.Context, world *cacheStackWorld, d
 	charges := map[string][]*sidecar.ComputeChargeRow{}
 	for _, row := range view.Charges {
 		charges[row.Charge.CatalogId] = append(charges[row.Charge.CatalogId], row.Charge)
+	}
+	if len(charges) != 2 {
+		t.Fatalf("Dana's two runs are charged to %d models: %v", len(charges), slices.Collect(maps.Keys(charges)))
 	}
 	for _, rows := range charges {
 		slices.SortStableFunc(rows, func(a, b *sidecar.ComputeChargeRow) int { return a.SettleTime.Compare(b.SettleTime) })

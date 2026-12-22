@@ -265,9 +265,7 @@ func TestE2eUserDue12(t *testing.T) {
 			for _, turn := range turns {
 				turn.stall.Release()
 			}
-			if err := agent.WaitForIdle(ctx); err != nil {
-				t.Fatal(err)
-			}
+			desk.idle(ctx, t, agent)
 		}
 
 		// 1: "daily 07:00, due 07:30", approved on the phone
@@ -294,7 +292,8 @@ func TestE2eUserDue12(t *testing.T) {
 		// the time it asked for in its plan moved nothing
 		clock := desk.clockOf(t, agent)
 		due12WantWindow(t, "the 7:00 digest", clock, clockTime(0, 7, 0), 30)
-		if window := clock.Due.Sub(clock.WrapAt); window != 3*time.Minute {
+		// a tenth of the time from its start, which was within moments of 7:00
+		if window := clock.Due.Sub(clock.WrapAt); window > 3*time.Minute || window <= 3*time.Minute-6*time.Second || window != clock.Due.Sub(clock.Requested)/100*10 {
 			t.Fatalf("the digest keeps %s to deliver", window)
 		}
 		desk.clock.advanceTo(t, clock.WrapAt.Add(20*time.Second))
@@ -311,9 +310,7 @@ func TestE2eUserDue12(t *testing.T) {
 			t.Fatalf("the digest's card reads\n%s", card)
 		}
 		finished.stall.Release()
-		if err := agent.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
+		desk.idle(ctx, t, agent)
 		if clock = desk.recordedDeadline(ctx, t, agent); clock.FirstReady.IsZero() || !clock.FirstReady.Before(clock.Due) || clock.FirstChecked != 2 {
 			t.Fatalf("the digest delivered %d of 2 at %s, due %s", clock.FirstChecked, clock.FirstReady, clock.Due)
 		}
@@ -393,9 +390,7 @@ func TestE2eUserDue12(t *testing.T) {
 			t.Fatalf("an open-ended run came to be due %s", clock.Due)
 		}
 		closing.stall.Release()
-		if err := worker.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
+		desk.idle(ctx, t, worker)
 		desk.interruptStore(t)
 
 		// a changed window holds from the next run
@@ -413,9 +408,7 @@ func TestE2eUserDue12(t *testing.T) {
 		for _, turn := range next {
 			turn.stall.Release()
 		}
-		if err := again.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
+		desk.idle(ctx, t, again)
 
 		// the signed record keeps each run's own clock
 		for _, run := range []struct {

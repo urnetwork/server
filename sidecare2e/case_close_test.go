@@ -117,6 +117,10 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 			Reason: "the writer a process starts at its first provider, on a context of its own",
 		},
 		&sidecartest.CaseSharedGoroutine{
+			Frame: "server/model.(*salesPaymentNoticeQueue).run", Rest: "chan receive",
+			Reason: "the worker a process starts at its first payment, which posts the sales notices",
+		},
+		&sidecartest.CaseSharedGoroutine{
 			Frame: "connect.poolStats", Rest: "chan receive",
 			Reason: "the loop the message pools start when a process first uses them",
 		},
@@ -431,9 +435,14 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 	}()
 	// a caller's bearer is in the head of a request to the server that checks it; a secret api mints is in api's own
 	// traffic, its answer and then the exchange that spends it, and in no other server's; and a service token is in
-	// the answer that mints it and then a bearer
-	expected := [][2]string{{"a bearer sent to ", "api "}, {"service_token", "api response body"}}
-	for _, name := range WorldBlockNames() {
+	// the answer that mints it and then a bearer. The compute block, which a compute world adds, checks one as the
+	// others do. A member invite's bearer is in api's answer that mints it and the body that joins by it; its join
+	// secret, which only the two people hold, is in neither and is a kind of its own
+	expected := [][2]string{
+		{"a bearer sent to ", "api "}, {"service_token", "api response body"},
+		{"member_invite", "api response body"}, {"member_invite", "api request body"},
+	}
+	for _, name := range append(WorldBlockNames(), worldBlockComputeLedger) {
 		expected = append(expected, [2]string{"a bearer sent to ", name + " request head"}, [2]string{"service_token", name + " request head"})
 	}
 	for _, key := range world.T3().Api().Settings().SecretAnswerKeys {
@@ -893,10 +902,23 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 			}
 			return keys, nil
 		})
+		// one path may stand in two repos, so where the case wrote several each file says which, in the order it names them
+		repoIds := []sidecar.Id{}
+		for _, file := range each.files {
+			if !slices.Contains(repoIds, file.repo.RepoId()) {
+				repoIds = append(repoIds, file.repo.RepoId())
+			}
+		}
+		repoPrefix := func(file *caseRepoFile) string {
+			if len(repoIds) == 1 {
+				return ""
+			}
+			return fmt.Sprintf("repo %d's ", slices.Index(repoIds, file.repo.RepoId())+1)
+		}
 		written := int64(0)
 		for _, file := range each.files {
 			for index, write := range file.versions {
-				effects.Did(versions, caseFileVersion(file.path, uint64(index+1), write.deviceName))
+				effects.Did(versions, repoPrefix(file)+caseFileVersion(file.path, uint64(index+1), write.deviceName))
 				written += int64(write.byteCount)
 			}
 		}
@@ -908,16 +930,14 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 					if err != nil {
 						return nil, err
 					}
-					keys = append(keys, fileKeys...)
+					for _, key := range fileKeys {
+						keys = append(keys, repoPrefix(file)+key)
+					}
 				}
 				return keys, nil
 			})
 		}
 		if each.community {
-			repoIds := []sidecar.Id{}
-			for _, file := range each.files {
-				repoIds = append(repoIds, file.repo.RepoId())
-			}
 			self.keepsItsOwnStore(each.network, slices.Collect(maps.Keys(each.deviceNames)), repoIds...)
 			ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+name, name)
 		} else {

@@ -13,7 +13,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -21,6 +23,9 @@ import (
 )
 
 const parDeskInstance = "par-desk"
+
+// The longest a case waits for one thing it gated or looks for, so a failure tells what the run did before the case ends.
+const parDeskWait = 150 * time.Second
 
 // One scheduled run of a PAR case: its seed picks where the added fault falls.
 type parDeskStock struct {
@@ -204,28 +209,84 @@ func (self *parDesk) close(t testing.TB, agent sidecar.HarnessAgent, workspace s
 	}
 }
 
-// One agent's events, in the order the desktop app shows them.
+// Every line the desktop app was shown and the case has not read yet. The app takes each as it comes, so a case that is busy
+// elsewhere never holds up the run it watches.
+type parDeskLines struct {
+	changed chan struct{}
+
+	stateLock sync.Mutex
+	unread    []string
+}
+
+// Takes the app's lines until ctx ends.
+func keepParDeskLines(ctx context.Context, lines <-chan string) *parDeskLines {
+	kept := &parDeskLines{changed: make(chan struct{}, 1)}
+	go func() {
+		for {
+			select {
+			case line := <-lines:
+				kept.add(line)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return kept
+}
+
+func (self *parDeskLines) add(line string) {
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.unread = append(self.unread, line)
+	}()
+	select {
+	case self.changed <- struct{}{}:
+	default:
+	}
+}
+
+// The oldest unread line, if there is one.
+func (self *parDeskLines) next() (string, bool) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if len(self.unread) == 0 {
+		return "", false
+	}
+	line := self.unread[0]
+	self.unread = self.unread[1:]
+	return line, true
+}
+
+// One agent's events, in the order the desktop app shows them, or every agent's where none is named.
 type parDeskEvents struct {
 	ctx   context.Context
-	lines <-chan string
+	lines *parDeskLines
 	agent string
 	seen  []*sidecar.HarnessEvent
 }
 
-// Watches one agent from before its prompt.
-func (self *parDesk) watch(ctx context.Context, agent sidecar.HarnessAgent) (*parDeskEvents, func()) {
+// Watches one agent from before its prompt. A failed case tells the last of its events.
+func (self *parDesk) watch(t testing.TB, ctx context.Context, agent sidecar.HarnessAgent) (*parDeskEvents, func()) {
+	t.Helper()
 	lines, closeView := watchUserBotFileEvents(ctx, self.view)
-	return &parDeskEvents{ctx: ctx, lines: lines, agent: agent.Id().String()}, closeView
+	events := &parDeskEvents{ctx: ctx, lines: keepParDeskLines(ctx, lines), agent: agent.Id().String()}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("%s showed %s", agent.Name(), events.tail(t))
+		}
+	})
+	return events, closeView
 }
 
-// Keeps one shown event, unless it is another agent's.
+// Keeps one shown event, unless another agent than the watched one sent it.
 func (self *parDeskEvents) take(t testing.TB, line string) *sidecar.HarnessEvent {
 	t.Helper()
 	event := &sidecar.HarnessEvent{}
 	if err := json.Unmarshal([]byte(line), event); err != nil {
 		t.Fatal(err)
 	}
-	if event.Agent != "" && event.Agent != self.agent {
+	if self.agent != "" && event.Agent != "" && event.Agent != self.agent {
 		return nil
 	}
 	self.seen = append(self.seen, event)
@@ -235,14 +296,20 @@ func (self *parDeskEvents) take(t testing.TB, line string) *sidecar.HarnessEvent
 // Reads up to the first event that matches.
 func (self *parDeskEvents) until(t testing.TB, phase string, match func(*sidecar.HarnessEvent) bool) *sidecar.HarnessEvent {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(self.ctx, parDeskWait)
+	defer cancel()
 	for {
-		select {
-		case line := <-self.lines:
-			if event := self.take(t, line); event != nil && match(event) {
-				return event
+		line, ok := self.lines.next()
+		if !ok {
+			select {
+			case <-self.lines.changed:
+			case <-ctx.Done():
+				t.Fatalf("wait for %s: %v", phase, ctx.Err())
 			}
-		case <-self.ctx.Done():
-			t.Fatalf("wait for %s: %v, after %s", phase, self.ctx.Err(), self.tail())
+			continue
+		}
+		if event := self.take(t, line); event != nil && match(event) {
+			return event
 		}
 	}
 }
@@ -257,8 +324,12 @@ func (self *parDeskEvents) settled(t testing.TB) (string, string) {
 	return reason, message
 }
 
-// The last events seen, for a failure's words. The list of hosts is sent again and again and says nothing of the run.
-func (self *parDeskEvents) tail() string {
+// The last events shown, for a failure's words. The list of hosts is sent again and again and says nothing of the run.
+func (self *parDeskEvents) tail(t testing.TB) string {
+	t.Helper()
+	for line, ok := self.lines.next(); ok; line, ok = self.lines.next() {
+		self.take(t, line)
+	}
 	words := []string{}
 	for _, event := range self.seen {
 		word := string(event.Type)
@@ -271,14 +342,20 @@ func (self *parDeskEvents) tail() string {
 		if wait := event.Wait(); wait != nil {
 			word += fmt.Sprintf("(%s %s)", wait.Row, wait.Phase)
 		}
+		var tool string
+		if event.Decode("toolName", &tool) && tool != "" {
+			word += "(" + tool + ")"
+		}
 		words = append(words, word)
 	}
 	return fmt.Sprintf("%d events: %s", len(self.seen), strings.Join(words[max(0, len(words)-24):], " "))
 }
 
-// Waits for something the test gates or observes, bounded by the case.
+// Waits for something the test gates or observes, bounded by the case and by parDeskWait.
 func parDeskAwait[T any](t testing.TB, ctx context.Context, phase string, ready <-chan T) T {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, parDeskWait)
+	defer cancel()
 	select {
 	case value := <-ready:
 		return value

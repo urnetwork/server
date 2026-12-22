@@ -148,9 +148,11 @@ var edgeRoleSmtpedge = &edgeRoleBlock{
 		"NewAbuseHardDenySnapshot": {"NewAbuseHardDenySnapshot", "new:newAbuseHardDenySnapshot"},
 		"GetSmtpGateFacts":         {"GetSmtpGateFacts"},
 		"GetMailBreakerState":      {"GetMailBreakerState"},
-		"Pro":                      {"Pro"},
-		"NetworkTierFree":          {},
-		"NewAbuseSmtpSink":         {"NewAbuseSmtpSink", "abuseSmtpSink.RequestSmtpSuspension"},
+		// the Community fact, from the limits api answers: no SQL
+		"AclGateCommunityTierOfQuota": {},
+		"Pro":                         {"Pro"},
+		"NetworkTierFree":             {},
+		"NewAbuseSmtpSink":            {"NewAbuseSmtpSink", "abuseSmtpSink.RequestSmtpSuspension"},
 		// the X-UR-Ref keys, from the block's vault: no SQL
 		"LoadSmtpXUrRefKeyFile": {"LoadSmtpXUrRefKeyFile"},
 	},

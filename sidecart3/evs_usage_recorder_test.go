@@ -25,7 +25,11 @@ func TestEvsUsageRecorderCountsEachBatchOnce(t *testing.T) {
 	networkId, other := connect.Id{1}, connect.Id{2}
 	inner.SetBalance(networkId, 1<<20)
 	host := &sidecar.ServiceHost{Quota: quota, Clock: clock, Metrics: sidecartest.NewFakeMetrics(nil)}
-	batcher, err := sidecar.NewQuotaUsageBatcher(t.Context(), host, "evs", nil)
+	settings := sidecar.DefaultQuotaUsageBatcherSettings()
+	// the loop below moves the clock at whatever timer waits: a report's own timeout, met while the report is still in
+	// flight, would end it and have the batch rightly sent a third time
+	settings.ReportTimeout = 0
+	batcher, err := sidecar.NewQuotaUsageBatcher(t.Context(), host, "evs", settings)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +38,6 @@ func TestEvsUsageRecorderCountsEachBatchOnce(t *testing.T) {
 	connect.AssertEqual(t, recorder.Arm(EvsUsageFaultReportAnswerLost, 1), nil)
 	connect.AssertEqual(t, batcher.AddTransfer(networkId, "evs", 700), nil)
 	connect.AssertEqual(t, batcher.AddStoredDelta(networkId, 4_000), nil)
-	settings := sidecar.DefaultQuotaUsageBatcherSettings()
 	deadline := time.After(30 * time.Second)
 	for {
 		changed := recorder.Changed()
@@ -79,6 +82,40 @@ func TestEvsUsageRecorderCountsEachBatchOnce(t *testing.T) {
 	unlisted, _ := recorder.StorageRefusal(other)
 	connect.AssertEqual(t, unlisted == nil, true)
 	connect.AssertEqual(t, errors.Is(recorder.Arm("slow", 1), ErrEvsUsageArgs), true)
+}
+
+// A batch that never reaches the Quota moves nothing, wakes who waits on the fault, and counts once it is sent again.
+func TestEvsUsageRecorderReportOutageAppliesNothing(t *testing.T) {
+	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+	inner := sidecartest.NewFakeQuota(clock, nil, nil)
+	recorder := NewEvsUsageRecorder(nil)
+	quota := recorder.Quota(inner)
+	networkId := connect.Id{1}
+	batch := &sidecar.UsageBatch{BatchId: connect.Id{9}, Producer: "evs", WindowStart: clock.Now(),
+		Events: []*sidecar.UsageEvent{{NetworkId: networkId, Meter: "evs", StoredByteDelta: 4_000}}}
+	connect.AssertEqual(t, recorder.Arm(EvsUsageFaultReportDown, 1), nil)
+	changed := recorder.Changed()
+	if err := quota.ReportUsage(t.Context(), batch); !errors.Is(err, ErrEvsUsageFault) {
+		t.Fatalf("the report's outage: %v", err)
+	}
+	select {
+	case <-changed:
+	default:
+		t.Fatal("the fault woke nobody")
+	}
+	connect.AssertEqual(t, recorder.Acted(EvsUsageFaultReportDown), 1)
+	connect.AssertEqual(t, inner.StoredDelta(networkId), int64(0))
+	_, stored := recorder.Reported(networkId)
+	connect.AssertEqual(t, stored, int64(0))
+	sent := recorder.Batches()[0]
+	connect.AssertEqual(t, sent.Applied || sent.Answered, false)
+
+	connect.AssertEqual(t, quota.ReportUsage(t.Context(), batch), nil)
+	connect.AssertEqual(t, inner.StoredDelta(networkId), int64(4_000))
+	_, stored = recorder.Reported(networkId)
+	connect.AssertEqual(t, stored, int64(4_000))
+	sent = recorder.Batches()[0]
+	connect.AssertEqual(t, sent.SendCount == 2 && sent.Applied && sent.Answered, true)
 }
 
 // Each request's octets add up by the network they counted to, a re-seed's left out, and a recorder told more than it

@@ -28,8 +28,8 @@ import (
 // TestE2eUserModel4StockNativeRefusal is an unscheduled control. Unlike the
 // scripted selection, this uses the device's unchanged router and its own TLS
 // broker client. Only the policy signing roots and provider are synthetic. The
-// broker runs without its TEE half, so it opens no tunnel to the evidence: the
-// device lists the model, reads no evidence, and refuses before it sends or
+// signed policy lists the model and pins no TEE transport for its provider, so
+// the device shows the model and refuses it before it opens a tunnel, sends or
 // spends anything.
 func TestE2eUserModel4StockNativeRefusal(t *testing.T) {
 	requireUserSdkFixture(t)
@@ -129,7 +129,7 @@ func TestE2eUserModel4StockNativeRefusal(t *testing.T) {
 		if err != nil || json.Unmarshal(output, listing) != nil {
 			t.Fatalf("read the native signed catalog: %s, %v", output, err)
 		}
-		const wantRefusal = "the device could not read its pinned TEE evidence"
+		const wantRefusal = "the policy pins no TEE transport for the selected provider"
 		found := false
 		for _, entry := range listing.Entries {
 			if entry.Name == userPolicyTee && entry.Kind == sidecar.InferCatalogKindTee && entry.Signed &&
@@ -165,10 +165,10 @@ func TestE2eUserModel4StockNativeRefusal(t *testing.T) {
 		}
 		var refusal *sidecar.InferError
 		if !errors.As(err, &refusal) || refusal.Code != sidecar.InferErrorTeeUnverified || refusal.Message != wantRefusal {
-			t.Fatalf("the untouched router did not report the missing evidence: %v", err)
+			t.Fatalf("the untouched router did not report the missing transport: %v", err)
 		}
 		tunnels := ingress.tunnels.Load()
-		if tunnels == 0 || ingress.other.Load() != 0 || direct.authorizeCount.Load() != 0 || direct.signer.sign.Load() != 0 ||
+		if tunnels != 0 || ingress.other.Load() != 0 || direct.authorizeCount.Load() != 0 || direct.signer.sign.Load() != 0 ||
 			len(direct.provider.Calls()) != 0 {
 			t.Fatalf("the refusal asked for %d tunnels and made %d requests to an infer, spending or fallback endpoint", tunnels, ingress.other.Load())
 		}

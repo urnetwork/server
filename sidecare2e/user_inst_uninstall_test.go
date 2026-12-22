@@ -307,7 +307,9 @@ func requireUserOffDry(ctx context.Context, t testing.TB, on *userOffComputer, a
 		t.Errorf("%s: %q ran %q", on.Name, argv, ran)
 	}
 	for _, write := range on.Writes()[writes:] {
-		if strconv.Itoa(write.Pid) != strings.TrimSpace(string(daemon)) {
+		// rpm asks whose a file is through SQLite, which tries for its two files in the package database and is refused
+		rpm := write.Kind == "open" && write.Refused && (write.Path == "/var/lib/rpm/rpmdb.sqlite-wal" || write.Path == "/var/lib/rpm/rpmdb.sqlite-shm")
+		if strconv.Itoa(write.Pid) != strings.TrimSpace(string(daemon)) && !rpm {
 			t.Errorf("%s: %q asked for %s %s", on.Name, argv, write.Kind, write.Path)
 		}
 	}
@@ -325,7 +327,7 @@ func userOffRemovals(on *userOffComputer, plan string) []string {
 			continue
 		}
 		if _, skills, found := strings.Cut(line, "Remove ur's skills for "); found {
-			_, skills, _ = strings.Cut(skills, " ")
+			_, skills, _ = strings.Cut(skills, " in ")
 			folder, names, _ := strings.Cut(skills, ":")
 			for _, name := range strings.Fields(names) {
 				paths = append(paths, folder+"/"+name+"/SKILL.md")
