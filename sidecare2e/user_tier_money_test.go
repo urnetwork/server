@@ -278,6 +278,24 @@ type tierPaygoPage struct {
 	refusal string
 }
 
+// A model call held and settled for amount. Redis stamps the hold by the wall
+// clock, which a case's months leave behind, so the call ends and settles by the
+// ledger's clock.
+func (self *tierMoneyWorld) settleInference(ctx context.Context, device *sidecart3.T3Device, amount int64) *computeledger.ComputeSettleRequest {
+	self.t.Helper()
+	settlement, err := self.prepareInference(ctx, device, amount)
+	if err != nil {
+		self.t.Fatalf("hold the model call: %v", err)
+	}
+	self.clock.AdvanceTo(settlement.Outcome.EndTime)
+	settlement.Outcome.EndTime = self.clock.Now().UTC()
+	settlement.Outcome.SettleTime = settlement.Outcome.EndTime
+	if err := self.reportInference(ctx, settlement, true); err != nil {
+		self.t.Fatal(err)
+	}
+	return settlement
+}
+
 // ur.io's compute page for a signed-in person: a GET with no change, else the
 // form's POST from ur.io's own origin. Answers the status and decoded body.
 func (self *tierMoneyWorld) webPaygo(ctx context.Context, bearer string, origin string, change map[string]any) (int, *tierPaygoPage) {
