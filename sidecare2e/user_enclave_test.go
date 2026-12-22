@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -110,7 +111,9 @@ func (self *userEnc5Sam) requireNothingBeforeCreate(ctx context.Context, t testi
 	t.Helper()
 	pickers := map[*userEnc5Device]*userEnc5Picker{}
 	for _, device := range devices {
-		answer, err := userEnc5Answer(ctx, t, device, "list the clouds", device.app.CloudSetup().Clouds)
+		answer, err := userEnc5Answer(ctx, t, device, "list the clouds", func(callback connect.ApiCallback[*sdk.SidecarBytes]) {
+			device.app.CloudSetup().Clouds(callback)
+		})
 		offers := []*sidecar.CloudOffer{}
 		if err != nil || answer == nil || !answer.Ok || json.Unmarshal(answer.Data, &offers) != nil || len(offers) != 2 ||
 			offers[0].Cloud != sidecar.CloudAws || offers[1].Cloud != sidecar.CloudGcp {
