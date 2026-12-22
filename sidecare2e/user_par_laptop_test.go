@@ -990,9 +990,10 @@ func (self *userParAgent) after(callId string, turn *computetest.ScriptedTurn) *
 	return turn
 }
 
-// turn as the answer to a message between turns that carries text.
+// turn as the answer to a message between turns that carries text, whatever notes of the Harness's own follow it, such as
+// the one on the run's time.
 func (self *userParAgent) told(text string, turn *computetest.ScriptedTurn) *computetest.ScriptedTurn {
-	turn.Match = &computetest.ScriptedMatch{Model: self.model, UserText: text}
+	turn.Match = &computetest.ScriptedMatch{Model: self.model, AfterUserText: text}
 	return turn
 }
 

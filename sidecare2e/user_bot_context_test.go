@@ -585,9 +585,18 @@ func userBot4AwaitVaultGeneration(ctx context.Context, t testing.TB, phone *side
 // Supplies an available desktop model and a smaller model which also fits the phone.
 func newUserBot4Model(t testing.TB, mobile bool, turns ...*computetest.ScriptedTurn) *computetest.ScriptedModel {
 	t.Helper()
-	desktop := computetest.ScriptedManifestModel(bot4DeskPart)
+	return newUserBot4WindowModel(t, mobile, 0, turns...)
+}
+
+// The same with the phone's model holding window tokens; 0 keeps the scripted model's own.
+func newUserBot4WindowModel(t testing.TB, mobile bool, window int64, turns ...*computetest.ScriptedTurn) *computetest.ScriptedModel {
+	t.Helper()
+	desktop, phone := computetest.ScriptedManifestModel(bot4DeskPart), computetest.ScriptedManifestModel(bot4PhonePart)
 	desktop.MinMemoryByteCount = 8 * 1024 * 1024 * 1024
-	args := &computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{desktop, computetest.ScriptedManifestModel(bot4PhonePart)}, Turns: turns}
+	if 0 < window {
+		phone.ContextWindow = window
+	}
+	args := &computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{desktop, phone}, Turns: turns}
 	if mobile {
 		args.Device = &sidecar.InferDeviceCapabilities{
 			Platform: "ios/arm64", Class: sidecar.InferDeviceClassPhone, MemoryByteCount: 4 * 1024 * 1024 * 1024,

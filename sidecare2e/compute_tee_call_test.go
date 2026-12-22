@@ -434,18 +434,28 @@ func TestComputeTeeChutesPaidInGamma(t *testing.T) {
 				t.Fatalf("%s: the broker keeps %+v, %v", what, account, err)
 			}
 		}
-		// a call that ends at capacity, with refusedCount more requests refused by Chutes
-		refuses := func(what string, refusedCount int) {
+		// how many requests Chutes refused for err
+		refusals := func(err error) int {
+			count := 0
+			for _, refusal := range world.chutes.Refusals() {
+				if errors.Is(refusal.Err, err) {
+					count++
+				}
+			}
+			return count
+		}
+		// a call that ends at capacity, with unpaidCount more calls refused by Chutes for its balance
+		refuses := func(what string, unpaidCount int) {
 			t.Helper()
-			refusals := len(world.chutes.Refusals())
+			unpaid := refusals(computetest.ErrFakeTeeBalance)
 			answer := callDirect(ctx, caller, teeWorldRequest(directFixturePrompt))
 			requireDirectInferError(t, answer.err, sidecar.InferErrorCapacity, "")
 			world.recoverCharges(ctx)
 			world.heldDirect(ctx, caller, 0)
-			if answer.shown != "" || len(world.chutes.Calls()) != answered || len(world.chutes.Refusals()) != refusals+refusedCount ||
+			if answer.shown != "" || len(world.chutes.Calls()) != answered || refusals(computetest.ErrFakeTeeBalance) != unpaid+unpaidCount ||
 				len(world.chutes.PlainRequests()) != 0 || len(world.second.Calls()) != 0 || len(world.provider.Calls()) != 0 || world.authorizeCount.Load() != 0 {
-				t.Fatalf("%s: showed %q; %d calls, %d of %d refused at Chutes, %d outside its TEE, %d at the direct provider", what, answer.shown,
-					len(world.chutes.Calls()), len(world.chutes.Refusals())-refusals, refusedCount, len(world.chutes.PlainRequests()), len(world.provider.Calls()))
+				t.Fatalf("%s: showed %q; %d calls, %d of %d unpaid at Chutes, %d outside its TEE, %d at the direct provider", what, answer.shown,
+					len(world.chutes.Calls()), refusals(computetest.ErrFakeTeeBalance)-unpaid, unpaidCount, len(world.chutes.PlainRequests()), len(world.provider.Calls()))
 			}
 		}
 
@@ -454,9 +464,6 @@ func TestComputeTeeChutesPaidInGamma(t *testing.T) {
 
 		world.seller.SetBalance(hotkey, 0)
 		refuses("nothing left at Chutes", 1)
-		if refusals := world.chutes.Refusals(); !errors.Is(refusals[len(refusals)-1].Err, computetest.ErrFakeTeeBalance) {
-			t.Fatalf("Chutes refused the unpaid call for %v", refusals[len(refusals)-1].Err)
-		}
 		kept("after an unpaid call", settings.AccountMicroUsd)
 
 		world.restartAndRead(ctx, caller)
@@ -470,8 +477,8 @@ func TestComputeTeeChutesPaidInGamma(t *testing.T) {
 		world.chutes.SetGammaFailing(true)
 		sent := len(world.faults.Envelopes())
 		refuses("Chutes' gamma service down", 0)
-		if len(world.faults.Envelopes()) != sent {
-			t.Fatal("the device sealed a request for a provider whose gate was shut")
+		if len(world.faults.Envelopes()) != sent || refusals(computetest.ErrFakeTeeGammaFailing) == 0 {
+			t.Fatalf("the device sealed %d requests for a provider whose gate was shut by %d failed reads", len(world.faults.Envelopes())-sent, refusals(computetest.ErrFakeTeeGammaFailing))
 		}
 		world.chutes.SetGammaFailing(false)
 		answers("a call after the payment")

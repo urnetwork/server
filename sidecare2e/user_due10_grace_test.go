@@ -306,9 +306,10 @@ func due10RunsUnattended(ctx context.Context, t testing.TB, desk *due6Desk) {
 			}
 			run.workspace = made[0]
 		}, calls: due6Calls(due6Write(t, "music", "music.json", `{"music":["cello"]}`))},
-		&due6Turn{at: 43*time.Minute + 5*time.Second, sees: []string{due6OverdueSteer}, calls: due6Calls(plan.call(t, "three", "music=done", "lights=doing"))},
-		// the grace ends with the lights still open
-		&due6Turn{at: 50*time.Minute + 5*time.Second, clock: "Overdue 3 min · first pass 2 of 4 · about 7 min for it · 27 min behind", calls: due6Calls(due6Write(t, "lights", "lights.json", `{"lights":12}`))}))
+		&due6Turn{at: 43*time.Minute + 5*time.Second, clock: "Overdue 0 min · first pass 2 of 4 · about 7 min for it · 24 min behind", sees: []string{due6OverdueSteer}, calls: due6Calls(plan.call(t, "three", "music=done", "lights=doing"))},
+		// a program's run goes on in a fresh context after each finished step (§31.11), told what is left; the grace ends
+		// with the lights still open
+		&due6Turn{at: 50*time.Minute + 5*time.Second, sees: []string{`{"step":"lights","state":"doing"}`, due6WrapReminder}, calls: due6Calls(due6Write(t, "lights", "lights.json", `{"lights":12}`))}))
 	desk.scheduleEnded(ctx, t, scheduleId)
 	if err := desk.record.Flush(ctx); err != nil {
 		t.Fatal(err)
