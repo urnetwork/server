@@ -25,6 +25,9 @@ const (
 	// The whole days Dana's checks are off alone, and then everyone's.
 	upd9DayCount    = 7
 	upd9AllDayCount = 3
+	// The day after which her computer is looked for on her phone. The services keep the machine's time while the
+	// computer's passes, so its sign-in, seven days long, is not renewed and ends with the seventh.
+	upd9LiveDay = 5
 )
 
 // Nil once each of a person's daemons has opened their update state's lock since the writes at from, as every look at
@@ -124,6 +127,14 @@ func TestE2eUserUpd9(t *testing.T) {
 			writes := len(on.Writes())
 			updPass(ctx, tb, on, max(0, end.Sub(on.Now())), func() error { return upd9Looked(tb, on, dana, writes) })
 			clock.moved(on)
+			if day+1 == upd9LiveDay {
+				updUnlock(ctx, tb, on)
+				func() {
+					ctx, cancel := userOffStep(ctx)
+					defer cancel()
+					on.AwaitListed(ctx, tb, true)
+				}()
+			}
 		}
 		for _, request := range kit.Site.RequestsSince(off) {
 			if !request.Proxied {
@@ -191,8 +202,8 @@ func TestE2eUserUpd9(t *testing.T) {
 			tb.Errorf("her check read latest.json %d times, and sam's daemon %d times", len(own), len(others))
 		}
 
-		// also: the file gone and hers on again, a check of hers comes within the day. The computer was left alone for days, so
-		// its keychain is locked, and ur knows her for the person still
+		// also: the file gone and hers on again, a check of hers comes within the day. The computer was left alone for days, and
+		// ur knows her for the person still
 		if err := os.Remove(on.Host(upd9Administrators)); err != nil {
 			tb.Fatal(err)
 		}
@@ -209,13 +220,8 @@ func TestE2eUserUpd9(t *testing.T) {
 		if err := kit.Site.CheckAnonymous(installed, "dana", "sam", "debian", on.Binding.SidecarId.String(), on.Binding.ClientId.String()); err != nil {
 			tb.Error(err)
 		}
-		// her clock right again, the computer is still hers once she opens its keychain
-		if err := on.SetClockOffset(0); err != nil {
-			tb.Fatal(err)
-		}
-		updUnlock(ctx, tb, on)
-		on.AwaitListed(ctx, tb, true)
 		on.RequireLive(tb)
+		tb.Logf("the end of Dana's daemon's log:\n%s", dana.service(on, "default", "log"))
 		if err := on.CheckRoot(on.RootSteps()...); err != nil {
 			tb.Error(err)
 		}

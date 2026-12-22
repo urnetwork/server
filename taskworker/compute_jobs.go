@@ -13,10 +13,10 @@ package taskworker
 //     one shard split its rows, which the booking claims FOR UPDATE SKIP LOCKED and books under each network's fence
 //     (BAL-M12-04), so no row is booked twice and no loop holds a transaction across another's;
 //   - compute_provider_balance (GAMMA-M12-10) is an hourly chain only where the process installed its run
-//     (work.ComputeJobDeps.ProviderBalanceRun) before registering; this process installs none yet, since taskworker
-//     holds no provider registry or adapters' credentials, so its name is bound and its chain does not start, and the
-//     retired compute_canary, compute_gamma_mint and compute_gamma_spend (CA-152) only acknowledge a run queued
-//     before they were retired;
+//     (work.ComputeJobDeps.ProviderBalanceRun) before registering, which it does where compute_gamma.yml lists an
+//     account whose adapter this release enables here (compute_provider_balance.go); elsewhere its name is bound and
+//     its chain does not start, and the retired compute_canary, compute_gamma_mint and compute_gamma_spend (CA-152)
+//     only acknowledge a run queued before they were retired;
 //   - compute_model_mirror is queued, once a file, by `sidecarctl compute models mirror`, and starts nothing here.
 //
 // A job no area has registered fails each run with errComputeJobNotBuilt, which waits on server/task's backoff (a
@@ -27,7 +27,7 @@ package taskworker
 // What the jobs run on that sidecar/work cannot reach is installed for them (work.InstallComputeJobDeps): the
 // settings, the model mirror's store over the process's blob store, where vault configures one, compute_storage's
 // sample of the hosted store (compute_storage_sample.go), where this binary links MG2 and MG-C1, and a log. Web
-// search's three runs are installed beside them (compute_search.go).
+// search's three runs are installed beside them (compute_search.go), and the enclave meter's (compute_enclave_meter.go).
 
 import (
 	"context"
@@ -114,6 +114,7 @@ func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) 
 	installComputeDirectTopUpRun(deps)
 	installComputeChainStopWatchRun(deps, runtime.linked)
 	installComputeReconcileRun(deps, runtime.linked)
+	installComputeProviderBalanceRun(deps, runtime.linked, NewComputeProviderBalanceRun(nil))
 	if store, ok := server.LoadBlobStore(); ok && store != nil {
 		deps.ModelMirrorStore = server.NewComputeModelBlobStore(nil)
 	}
@@ -122,6 +123,7 @@ func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) 
 	deps.StorageSampler = newComputeStorageSampler()
 	installComputeTeeRecoveryRun(deps, runtime.linked)
 	removeDeps := work.InstallComputeJobDeps(deps)
+	removeEnclaveMeter := installComputeEnclaveMeter(runtime.settings.Ledger, runtime.linked)
 	removeSearch, err := installComputeSearchRuns(&computeSearchJobArgs{}, runtime.linked)
 	if err != nil {
 		glog.Errorf("[computejobs]web search's jobs are not installed, so their runs wait: %v\n", err)
@@ -137,6 +139,7 @@ func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) 
 		<-ctx.Done()
 		removeDeps()
 		removeSearch()
+		removeEnclaveMeter()
 	})
 	registerComputeJobsOnce.Do(runtime.register)
 	runtime.start(ctx, lifetime)
