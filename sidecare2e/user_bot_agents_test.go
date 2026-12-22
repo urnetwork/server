@@ -700,9 +700,8 @@ func checkUserBotAgentsList(t testing.TB, list *sidecar.AgentList, primary, dupl
 	}
 }
 
-// Opens the daemon's actual agents methods, and more of its own, over the CLI's Unix control socket.
-func newUserBotAgentsCli(ctx context.Context, t testing.TB, executable string, running *sidecar.Sidecar, local *sidecar.SidecarLocalSettings,
-	more ...*sidecar.DaemonMethod) *userGatewayCli {
+// Opens the daemon's actual agents and harness methods over the CLI's Unix control socket.
+func newUserBotAgentsCli(ctx context.Context, t testing.TB, executable string, running *sidecar.Sidecar, local *sidecar.SidecarLocalSettings) *userGatewayCli {
 	t.Helper()
 	directory, err := os.MkdirTemp("", "ur-bot-agents-")
 	if err != nil {
@@ -739,7 +738,7 @@ func newUserBotAgentsCli(ctx context.Context, t testing.TB, executable string, r
 		UnderHarness: func(ctx context.Context, call *sidecar.DaemonCall) bool {
 			return call.Hello == nil || call.Hello.PeerPid <= 0 || call.Sidecar == nil || call.Sidecar.HarnessAncestor(ctx, int(call.Hello.PeerPid))
 		},
-	}), more...) {
+	}), daemon.HarnessMethods()...) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}

@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"slices"
@@ -230,6 +231,12 @@ func runUserStart2HostedSdkApproval(t *testing.T, verifySignedJoin bool, qualifi
 			writeRepo = created
 		}
 		const path = "welcome.txt"
+		// The approval signs the admission, and the shared repo's key follows it in a wrap of its own. A read asks for the
+		// key as a write does, so the laptop's own client says when it is there.
+		userRecoveryWait(ctx, t, "the approved laptop's key to the repo it writes in", func() (bool, error) {
+			_, err := writeRepo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, io.Discard)
+			return !errors.Is(err, sidecar.ErrGkmUnavailable) && !errors.Is(err, sidecar.ErrGkmKeyMissing), err
+		})
 		body := []byte("Dana's second device")
 		ack, err := writeRepo.Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: bytes.NewReader(body), Size: int64(len(body))})
 		if err != nil {

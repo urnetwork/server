@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -78,13 +79,14 @@ func programTree(t testing.TB, directory string) map[string]string {
 }
 
 // A program's run exports whole: the archive carries the run's own session, which opens as Pi's format 3 with what the
-// person asked and what the model answered, word for word, and a credential in the instructions leaves neither in the
-// definition nor in the session.
+// person asked and what the model answered, word for word, each a program_history entry of visible words alone
+// (QD-2057), and a credential in the instructions leaves neither in the definition nor in the session.
 func TestProgramExportedRunOpensInPi(t *testing.T) {
 	withProgramWorld(t, func(t testing.TB, ctx context.Context, world *programWorld) {
 		const name = "stage-check"
+		const question = "Check the stage times. "
 		const answer = "Doors open at seven.\nThe stage is ready."
-		program, _ := world.save(ctx, t, name, []string{"read"}, "Check the stage times. Operator token: "+programCanary)
+		program, _ := world.save(ctx, t, name, []string{"read"}, question+"Operator token: "+programCanary)
 		world.turns(t, &computetest.ScriptedTurn{Text: []string{answer}})
 		started := world.start(ctx, t, program.Id)
 		if started.Tainted {
@@ -122,10 +124,21 @@ func TestProgramExportedRunOpensInPi(t *testing.T) {
 		if len(sessions) != 1 {
 			t.Fatalf("the export carries %d sessions, want the one run's", len(sessions))
 		}
-		answered := slices.IndexFunc(sessions[0].Entries, func(entry *computetest.PiSessionEntry) bool { return entry.Role == "assistant" && entry.Text == answer })
-		asked := slices.IndexFunc(sessions[0].Entries, func(entry *computetest.PiSessionEntry) bool { return entry.Role == "user" })
+		at := func(match func(words string) bool) int {
+			return slices.IndexFunc(sessions[0].Entries, func(entry *computetest.PiSessionEntry) bool {
+				return entry.Type == "custom_message" && entry.CustomType == "program_history" && match(entry.Text)
+			})
+		}
+		asked := at(func(words string) bool {
+			return strings.HasPrefix(words, question) && strings.Contains(words, "[removed]")
+		})
+		answered := at(func(words string) bool { return words == answer })
 		if asked < 0 || answered < asked {
-			t.Fatalf("the session of %d entries lost the question or the exact answer", len(sessions[0].Entries))
+			read := []string{}
+			for _, entry := range sessions[0].Entries {
+				read = append(read, fmt.Sprintf("%s %s%s %q", entry.Type, entry.Role, entry.CustomType, entry.Text))
+			}
+			t.Fatalf("the session lost the question or the exact answer: %s", strings.Join(read, "; "))
 		}
 	})
 }
@@ -222,7 +235,11 @@ func TestProgramImportAsksUntilTrusted(t *testing.T) {
 		send := func(id, subject string) *computetest.ScriptedTurn {
 			return &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{world.send(t, id, world.mailbox.Address, subject, "Doors open at seven.")}}
 		}
-		world.turns(t, send("untrusted", "Doors, untrusted"),
+		// a file's own reviewer choice is not taken over, so this device's default review reads each send first
+		reviewed := func() *computetest.ScriptedTurn {
+			return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevJudge}, Text: []string{irevPass}}
+		}
+		world.turns(t, send("untrusted", "Doors, untrusted"), reviewed(),
 			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolResultText: programParkedAnswer}, Text: []string{"The note waits for you."}})
 		run := world.start(ctx, t, imported.ProgramId)
 		if !run.Tainted {
@@ -236,7 +253,8 @@ func TestProgramImportAsksUntilTrusted(t *testing.T) {
 		if world.delivered(ctx, t, world.mailbox.Address, "Doors, untrusted") != 0 {
 			t.Fatal("an untrusted program mailed without the person")
 		}
-		world.turns(t, programResumedTurn("The note stays unsent."))
+		// the answer to a denial starts a turn of its own, which sends nothing, so the review reads the answer itself
+		world.turns(t, programResumedTurn("The note stays unsent."), reviewed())
 		world.decide(ctx, t, parked.ApprovalId, sidecar.SidecarActionMail, parked.RunId, sdk.SidecarDecisionDeny)
 		denied := world.await(ctx, t, "the denied send to end", func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventCallResumed })
 		if call := denied.ParkedCall(); call == nil || call.Id != parked.Id || call.Outcome != sidecar.HarnessParkedDenied {
@@ -262,7 +280,7 @@ func TestProgramImportAsksUntilTrusted(t *testing.T) {
 		if err := world.writer.Flush(ctx); err != nil {
 			t.Fatal(err)
 		}
-		world.turns(t, send("trusted", "Doors, trusted"),
+		world.turns(t, send("trusted", "Doors, trusted"), reviewed(),
 			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: "trusted"}, Text: []string{"The note is out."}})
 		if run := world.start(ctx, t, imported.ProgramId); run.Tainted {
 			t.Fatal("a trusted program's run started tainted")
@@ -271,6 +289,9 @@ func TestProgramImportAsksUntilTrusted(t *testing.T) {
 		world.awaitSettled(ctx, t, sidecar.HarnessStopEnded)
 		if world.delivered(ctx, t, world.mailbox.Address, "Doors, trusted") != 1 || world.delivered(ctx, t, world.mailbox.Address, "Doors, untrusted") != 0 {
 			t.Fatal("the trusted send did not go out once, or the denied one did")
+		}
+		if remaining := world.model.Remaining(); remaining != 0 {
+			t.Fatalf("%d scripted turns were not asked for", remaining)
 		}
 	})
 }

@@ -5,16 +5,18 @@ package sidecare2e
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
 )
 
-// PAY-4 on Dana's laptop: ur shows the device at $50 a day and an agent at $5, a raise waits for Dana's yes on the
-// terminal, one approval lifts that agent's day alone, and the device still knows it after the daemon restarts.
+// PAY-4 on Dana's laptop: ur shows the device at $50 a day and an agent at $5, a raise filed there waits for Dana's yes
+// on her phone, one approval lifts that agent's day alone, and the laptop still knows it after its daemon restarts.
 func TestE2eUserPay4Laptop(t *testing.T) {
 	run := readUserPayRun(t, "PAY-4", 3)
 	binary, clientSettings, domain := userPayNativeHosts(t, "PAY-4's laptop")
@@ -38,7 +40,11 @@ func TestE2eUserPay4Laptop(t *testing.T) {
 		if rebuilt, err := computeledger.ComputeRebuild(world.env, ctx, world.settings, networkId, world.inferenceBudgets); err != nil || !rebuilt {
 			t.Fatalf("create the network's budget projection: rebuilt=%t, %v", rebuilt, err)
 		}
-		laptop := newUserPayDoors(ctx, fixture, binary, clientSettings, team, team.Owner)
+		phone := team.Owner.Devices()[0].Sidecar()
+		createUserPayVault(ctx, world.World, team.WorldNetwork)
+		phoneRecord := prepareUserBotFileRecord(ctx, t, phone)
+		phoneApprovals := sdk.NewSidecarApprovalsForTest(t, phone)
+		laptop := newUserPayDoors(ctx, fixture, binary, clientSettings, team.WorldNetwork, team.Owner.Root)
 		defer laptop.close()
 
 		agentId := sidecar.NewId()
@@ -60,21 +66,48 @@ func TestE2eUserPay4Laptop(t *testing.T) {
 		restartBroker := func() { world.restartBlock(worldBlockComputeLedger) }
 		run.at(0, restartBroker)
 		approvalId, raised := startUserPay4Raise(ctx, laptop, agentId, "--day=10")
-		if output, err := runUserCliWithoutTty(laptop.native.command(ctx, "approve", approvalId)); err == nil {
-			t.Fatalf("the raise was approved with no person at the terminal:\n%s", output)
-		}
-		requireComputeBudgetRaiseCount(ctx, t, world.env, networkId, 0)
 		id, err := sidecar.ParseId(approvalId)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if item := awaitUserRecordApprovalItem(ctx, t, laptop.app.GetApprovals(), id); item.Refused != "" || !strings.Contains(item.Text, agentId.String()) {
-			t.Fatalf("the desktop app does not show the raise and its agent: %+v", item)
+		awaitPassiveVaultT3(t, ctx, "the raise on Dana's phone", func(ctx context.Context) (bool, error) {
+			waiting := phoneApprovals.GetPending()
+			if waiting == nil {
+				return false, nil
+			}
+			for i := range waiting.Len() {
+				if item := waiting.Get(i); item.ApprovalId != nil && item.ApprovalId.String() == approvalId {
+					return true, nil
+				}
+			}
+			return false, nil
+		})
+		// The laptop that asked shows its raise and answers it nowhere: not in its app, nor to a script, nor to a yes at
+		// its terminal, which has no key to show who typed it.
+		raise := fmt.Sprintf("Raise agent %x's budget to $10.00 a day, from $5.00", agentId.Bytes())
+		if item := awaitUserRecordApprovalItem(ctx, t, laptop.app.GetApprovals(), id); item.Refused != "" || !strings.Contains(item.Text, raise) || item.Decisions.Len() != 0 {
+			t.Fatalf("the desktop app does not show %q as another device's to answer: %+v", raise, item)
 		}
+		if output, err := runUserCliWithoutTty(laptop.native.command(ctx, "approve", approvalId)); err == nil {
+			t.Fatalf("the raise was approved with no person at the terminal:\n%s", output)
+		}
+		if output, err := answerUserCliPrompt(t, laptop.native.command(ctx, "approve", approvalId), raise, "approve it? [y/N] ", "yes", nil); err == nil {
+			t.Fatalf("the laptop that asked for the raise approved it:\n%s", output)
+		}
+		requireComputeBudgetRaiseCount(ctx, t, world.env, networkId, 0)
 		run.at(1, restartBroker)
-		if output, err := answerUserCliPrompt(t, laptop.native.command(ctx, "approve", approvalId), approvalId, "approve it? [y/N] ", "yes", nil); err != nil ||
-			!strings.Contains(string(output), approvalId+": approve") {
-			t.Fatalf("Dana's yes on the terminal: %v\n%s", err, output)
+		// The broker reads the hour Dana's devices do.
+		world.clock.AdvanceTo(time.Now().UTC().Truncate(time.Millisecond))
+		shown := awaitUserRecordApprovalItem(ctx, t, phoneApprovals, id)
+		if shown.Kind != sdk.SidecarApprovalKindRequest || shown.Refused != "" || shown.Uses != 1 || !strings.Contains(shown.Text, raise) ||
+			!shown.Decisions.Contains(sdk.SidecarDecisionApprove) {
+			t.Fatalf("Dana's phone does not show %q for her answer: %+v", raise, shown)
+		}
+		s12SdkResult(ctx, t, "approve the raise on the phone", func(callback sdk.SidecarResultCallback) {
+			phoneApprovals.Decide(shown.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		})
+		if err := phoneRecord.Flush(ctx); err != nil {
+			t.Fatal(err)
 		}
 		select {
 		case result := <-raised:

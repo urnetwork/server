@@ -144,7 +144,16 @@ func withDueDesk(t *testing.T, options *dueOptions, run func(testing.TB, context
 		if options.Mail != nil {
 			options.Mail(t, ctx, stack)
 		}
-		run(t, ctx, stack.openDesk(ctx, t, executable))
+		desk := stack.openDesk(ctx, t, executable)
+		// the independent reviewer that programs and launched agents have unless their person says otherwise is IREV's to
+		// test (§49.10). Its calls would take the answers scripted for the agents here
+		if shown := desk.urYes(ctx, t, "harness", "reviewer", "none"); !strings.Contains(shown, "Turn off independent review for unattended runs?") {
+			t.Fatalf("ur harness reviewer none asked\n%s", shown)
+		}
+		if chosen, err := desk.laptop.Sidecar().HarnessReviewers(ctx); err != nil || chosen.Default.On {
+			t.Fatalf("independent review stayed on: %+v, %v", chosen, err)
+		}
+		run(t, ctx, desk)
 		stack.wantPlayed(t)
 	})
 }
@@ -239,11 +248,46 @@ func (self *dueStack) role(model string) *dueRole {
 	return &dueRole{stack: self, model: model, count: len(self.calls(model))}
 }
 
-// The requests a model has had, oldest first.
+// What the Harness asks an agent's own model to do with a delivery whose task, in the person's words, names a file the
+// agent read or wrote, or asks for a report (§31.9).
+const dueGrading = "Grade the result. Take the person's words first"
+
+// Whether a request is that one, which no turn of the agent's conversation answers.
+func dueGrades(request *sidecar.InferRequest) bool {
+	if len(request.Messages) == 0 {
+		return false
+	}
+	last := request.Messages[len(request.Messages)-1]
+	return last.Role == sidecar.InferRoleUser && strings.Contains(last.Text(), dueGrading)
+}
+
+// Scripts a model's grade of one delivery, before it: every criterion met, each with a quote of the result, or of the
+// source where facts are graded.
+func dueGrade(t testing.TB, scripts *computetest.ScriptedModel, model, result, source string) {
+	t.Helper()
+	rows := []map[string]any{}
+	for _, category := range []string{"delivery", "shape", "faithfulness", "consistency", "usability", "finish"} {
+		quote := result
+		if category == "faithfulness" {
+			quote = source
+		}
+		rows = append(rows, map[string]any{"category": category, "criterion": "It does what was asked", "met": true, "evidence": quote})
+	}
+	grade, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := scripts.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: dueGrading},
+		Text: []string{string(grade)}, Usage: &sidecar.InferUsage{InputTokens: 90, OutputTokens: 12}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The requests of a model's agents, oldest first.
 func (self *dueStack) calls(model string) []*sidecar.InferRequest {
 	requests := []*sidecar.InferRequest{}
 	for _, call := range self.model.Calls() {
-		if call.Name == model {
+		if call.Name == model && !dueGrades(call.Request) {
 			requests = append(requests, call.Request)
 		}
 	}
@@ -270,6 +314,16 @@ func (self *dueStack) tails() string {
 		fmt.Fprintf(&text, "%s is %s, %q, waiting on %+v, %v\n", agent.Name(), activity.Busy, activity.Activity, activity.Waits, err)
 	}
 	return text.String()
+}
+
+// Waits until an agent has nothing left to do, which with every answer given takes moments.
+func (self *dueStack) idle(ctx context.Context, t testing.TB, agent sidecar.HarnessAgent) {
+	t.Helper()
+	window, cancel := context.WithTimeout(ctx, 2*self.settings.TerminalTimeout)
+	defer cancel()
+	if err := agent.WaitForIdle(window); err != nil {
+		t.Fatalf("wait for %s: %v\n%s", agent.Name(), err, self.tails())
+	}
 }
 
 // Adds the role's next answer, held until the test releases it.
@@ -374,9 +428,7 @@ func (self *dueDesk) knows(ctx context.Context, t testing.TB, models ...string) 
 		}
 		role.request(ctx, t, turn)
 		turn.stall.Release()
-		if err := agent.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
+		self.idle(ctx, t, agent)
 		agent.Close()
 	}
 }
@@ -420,7 +472,7 @@ func (self *dueDesk) files(t testing.TB, path string) []string {
 func (self *dueDesk) workspaceHolds(t testing.TB, path, text string) {
 	t.Helper()
 	if texts := self.files(t, path); !slices.Contains(texts, text) {
-		t.Fatalf("the agents' folders hold %s as %q", path, texts)
+		t.Fatalf("the agents' folders hold %s as %q\n%s", path, texts, self.tails())
 	}
 }
 

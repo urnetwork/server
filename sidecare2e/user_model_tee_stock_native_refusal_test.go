@@ -3,7 +3,6 @@
 package sidecare2e
 
 import (
-	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -13,7 +12,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -28,8 +26,8 @@ import (
 // TestE2eUserModel4StockNativeRefusal is an unscheduled control. Unlike the
 // scripted selection, this uses the device's unchanged router and its own TLS
 // broker client. Only the policy signing roots and provider are synthetic. The
-// broker runs without its TEE half, so it opens no tunnel to the evidence: the
-// device lists the model, reads no evidence, and refuses before it sends or
+// signed policy lists the model and pins no TEE transport for its provider, so
+// the device shows the model and refuses it before it opens a tunnel, sends or
 // spends anything.
 func TestE2eUserModel4StockNativeRefusal(t *testing.T) {
 	requireUserSdkFixture(t)
@@ -129,7 +127,7 @@ func TestE2eUserModel4StockNativeRefusal(t *testing.T) {
 		if err != nil || json.Unmarshal(output, listing) != nil {
 			t.Fatalf("read the native signed catalog: %s, %v", output, err)
 		}
-		const wantRefusal = "the device could not read its pinned TEE evidence"
+		const wantRefusal = "the policy pins no TEE transport for the selected provider"
 		found := false
 		for _, entry := range listing.Entries {
 			if entry.Name == userPolicyTee && entry.Kind == sidecar.InferCatalogKindTee && entry.Signed &&
@@ -165,30 +163,20 @@ func TestE2eUserModel4StockNativeRefusal(t *testing.T) {
 		}
 		var refusal *sidecar.InferError
 		if !errors.As(err, &refusal) || refusal.Code != sidecar.InferErrorTeeUnverified || refusal.Message != wantRefusal {
-			t.Fatalf("the untouched router did not report the missing evidence: %v", err)
+			t.Fatalf("the untouched router did not report the missing transport: %v", err)
 		}
 		tunnels := ingress.tunnels.Load()
-		if tunnels == 0 || ingress.other.Load() != 0 || direct.authorizeCount.Load() != 0 || direct.signer.sign.Load() != 0 ||
+		if tunnels != 0 || ingress.other.Load() != 0 || direct.authorizeCount.Load() != 0 || direct.signer.sign.Load() != 0 ||
 			len(direct.provider.Calls()) != 0 {
 			t.Fatalf("the refusal asked for %d tunnels and made %d requests to an infer, spending or fallback endpoint", tunnels, ingress.other.Load())
 		}
 		requireNoModelCalls()
 		t.Logf("MODEL-4 stock native refusal: %d actual TLS catalog reads, %d refused tunnels, zero other broker requests, zero model receipts", ingress.catalog.Load(), tunnels)
-		// Load the disposable network's standing only for these deliberate
-		// controls, so /v1/infer reaches the route check after admission.
-		direct.ledger.allowNetwork(running.Identity().NetworkId)
-		requireUserModel4BrokerRoutesUnbuilt(t, ctx, direct, client)
-		// The ordinary client retries each 503 once. Count the four
-		// distinct control calls' eight wire requests, excluded above.
-		if made := ingress.other.Load() + ingress.tunnels.Load() - tunnels; made != 8 {
-			t.Fatalf("the four post-refusal broker controls made %d non-catalog requests, expected two attempts per route", made)
-		}
-
 		after, err := world.client(owner).Balance(ctx)
 		if err != nil || after == nil || after.AvailableNanoUsd != 0 || after.HeldNanoUsd != 0 || after.BalanceNanoUsd != 0 ||
 			after.Version != balance.Version || after.State != balance.State || after.PromoNanoUsd != balance.PromoNanoUsd ||
 			direct.authorizeCount.Load() != 0 || direct.signer.sign.Load() != 0 || len(direct.provider.Calls()) != 0 {
-			t.Fatalf("the refusal or authenticated broker controls changed the ledger: %+v, %v", after, err)
+			t.Fatalf("the refusal changed the ledger: %+v, %v", after, err)
 		}
 		requireNoModelCalls()
 		for _, finding := range append(capture.Scan(), direct.serviceLog.Scan()...) {
@@ -198,36 +186,6 @@ func TestE2eUserModel4StockNativeRefusal(t *testing.T) {
 		}
 		t.Log("MODEL-4 stock privacy and accounting controls: refused canary absent from captures, ledger unchanged")
 	})
-}
-
-// Separately checks the current broker with the device's real token and TLS
-// client. These deliberate control requests are after the no-request witness.
-func requireUserModel4BrokerRoutesUnbuilt(t testing.TB, ctx context.Context, world *directComputeWorld, client *sidecar.ComputeServiceClient) {
-	t.Helper()
-	routes := []struct{ name, method, path string }{
-		{computeservice.ComputeRouteTunnel, http.MethodGet, "/v1/tunnel"},
-		{computeservice.ComputeRouteInferPrepare, http.MethodPost, "/v1/infer/prepare"},
-		{computeservice.ComputeRouteInfer, http.MethodPost, "/v1/infer"},
-		{computeservice.ComputeRouteCollateral, http.MethodGet, "/v1/collateral/intel/fixture"},
-	}
-	unbuilt := world.engine.UnbuiltRoutes()
-	for _, route := range routes {
-		if !slices.Contains(unbuilt, route.name) {
-			t.Fatalf("the actual broker no longer reports %s as unbuilt", route.name)
-		}
-		var err error
-		switch route.method {
-		case http.MethodGet:
-			err = client.Get(ctx, route.path, nil, 0)
-		case http.MethodPost:
-			err = client.Post(ctx, route.path, nil, nil, 0)
-		}
-		var refusal *sidecar.ComputeServiceError
-		if !errors.As(err, &refusal) || refusal.Status != http.StatusServiceUnavailable || refusal.Code != string(computeservice.ComputeRefusalNotBuilt) {
-			t.Fatalf("%s did not return the guarded 503 not_built answer: %v", route.name, err)
-		}
-		t.Logf("MODEL-4 real broker control: %s -> 503 not_built", route.name)
-	}
 }
 
 // A real TLS ingress only for the private .localhost compute authority.

@@ -7,6 +7,7 @@ package sidecare2e
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"sync"
@@ -51,6 +52,11 @@ func runUserPar11Home(t *testing.T, qualification *userParQualification) {
 			return key != nil, nil
 		})
 		core := laptop.app.Core()
+		// the vault is newer than the laptop's join, so the policy that names it is still on its way there
+		awaitPassiveVaultT3(t, ctx, "the policy that names the vault on the laptop", func(ctx context.Context) (bool, error) {
+			_, err := core.EvsClient().Repo(vaultId).RefIdOf(ctx, sidecar.RecordStreamRefName(core.Identity().SidecarId))
+			return !errors.Is(err, sidecar.ErrGkmNoRepo), nil
+		})
 		userBot4AwaitVaultGeneration(ctx, t, core, core.Identity().SidecarId, vaultId, key)
 
 		rig := newUserPar11Rig(ctx, t, home.World, laptop, home.Phone, vaultId)

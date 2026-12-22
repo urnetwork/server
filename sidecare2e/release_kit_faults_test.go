@@ -1,0 +1,429 @@
+//go:build sidecar_e2e && sidecar_pending && linux
+
+package sidecare2e
+
+import (
+	"errors"
+	"maps"
+	"path"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/urnetwork/sidecar/sidecartest/computer"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// What goes wrong with an update of the real ur on the kit's computers (release_kit_test.go), and what a person answers
+// it: the parts of UPD-1, UPD-2, UPD-4 to UPD-6, UPD-8 and UPD-13 that the faults of the kit's pieces are for.
+
+// Runs ur update on a computer and holds that it refused with words and left what is installed as it was.
+func releaseKitRefused(t *testing.T, on *computetest.FakeReleaseComputer, what string, words string) string {
+	t.Helper()
+	before := releaseKitInstalled(t, on)
+	result, err := on.Ur(t.Context(), "update", "--yes")
+	if err != nil || result.Exit != 1 || !strings.Contains(result.Stderr, words) {
+		t.Fatalf("%s: got %+v and %v, want a refusal with %q", what, result, err, words)
+	}
+	t.Logf("%s: %s", what, strings.TrimSpace(result.Stderr))
+	after := releaseKitInstalled(t, on)
+	// the folder root's copies go through stays, empty
+	delete(after, "/usr/local/lib/ur/.incoming")
+	delete(before, "/usr/local/lib/ur/.incoming")
+	if !maps.Equal(before, after) {
+		t.Fatalf("%s: a refused update changed what is installed", what)
+	}
+	for name := range releaseKitCached(t, on) {
+		t.Fatalf("%s: the refused update kept %s", what, name)
+	}
+	return result.Stdout + result.Stderr
+}
+
+// What ur update fetched and still keeps, the person's and root's copies.
+func releaseKitCached(t *testing.T, on *computetest.FakeReleaseComputer) map[string]string {
+	t.Helper()
+	cached := map[string]string{}
+	for _, folder := range []string{on.Home() + "/.cache", "/var/cache/ur", "/usr/local/lib/ur/.incoming"} {
+		files, err := on.Files(folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, file := range files {
+			if strings.HasPrefix(path.Base(name), "ur-") || strings.HasPrefix(path.Base(name), "ur_") {
+				cached[name] = file
+			}
+		}
+	}
+	return cached
+}
+
+// Types answers at a terminal where ur or install.sh runs, each after the words that ask for it, and holds how it ended.
+func releaseKitAtTerminal(t *testing.T, on *computetest.FakeReleaseComputer, exit int, argv []string, answers ...[2]string) string {
+	t.Helper()
+	terminal, err := on.OpenTerminal(&computer.Command{Argv: argv, Env: on.UrEnviron()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer terminal.Close()
+	for _, answer := range answers {
+		if err := terminal.Expect(t.Context(), answer[0]); err != nil {
+			t.Fatalf("%q: %v", argv, err)
+		}
+		if err := terminal.Type(answer[1] + "\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := terminal.Wait(t.Context())
+	if err != nil || result.Exit != exit {
+		t.Fatalf("%q: got %+v and %v, want exit %d", argv, result, err, exit)
+	}
+	return result.Stdout
+}
+
+// The archive a script install of version fetches.
+func releaseKitArchive(version string) string {
+	return computetest.FakeReleaseArtifactName(version, computetest.FakeReleaseTarGz, "linux", runtime.GOARCH)
+}
+
+// An archive or a package changed between ur's first check and root's copy fails the second check, and nothing is
+// unpacked or installed.
+func TestE2eReleaseKitChecksRootsCopyAgain(t *testing.T) {
+	kit := newReleaseKit(t, 49)
+	first := kit.release(t, releaseKitFirst, nil)
+	second := kit.release(t, releaseKitSecond, nil)
+	for _, test := range []struct {
+		method computetest.FakeInstallMethod
+		words  string
+	}{
+		{computetest.FakeInstallByScript, "in root's folder does not match its signed sum, so something changed it after the first check"},
+		{computetest.FakeInstallByApt, "does not match its signed sum (the copy in root's folder, so something changed it after the first check)"},
+	} {
+		method := test.method
+		kit.promote(t, first)
+		on := kit.computer(t, method, nil)
+		if _, err := on.Install(t.Context(), first); err != nil {
+			t.Fatal(err)
+		}
+		kit.promote(t, second)
+		steps := len(on.RootSteps())
+		changed := []string{}
+		var failed error
+		on.OnExec(1, func(exec *computer.Exec) bool {
+			return exec.Path == "/usr/bin/sudo" && slices.Contains(exec.Argv, "0644")
+		}, func(exec *computer.Exec) computer.Action {
+			cached := exec.Argv[len(exec.Argv)-2]
+			data, err := on.ReadFile(cached)
+			if err == nil {
+				data[len(data)/2] ^= 1
+				err = on.WriteFile(cached, data, 0o600)
+			}
+			changed, failed = append(changed, cached), err
+			return computer.Action{}
+		})
+		releaseKitRefused(t, on, string(method), test.words)
+		if len(changed) != 1 || failed != nil {
+			t.Fatalf("%s: the archive was changed at %q: %v", method, changed, failed)
+		}
+		for _, step := range on.RootSteps()[steps:] {
+			if strings.HasPrefix(step, "tar") || strings.HasPrefix(step, "apt-get") {
+				t.Fatalf("%s: root ran %q on an archive that failed its check", method, step)
+			}
+		}
+		// what refused it is that change alone
+		releaseKitUr(t, on, 0, "update", "--yes")
+		if words := releaseKitUr(t, on, 0, "--version"); !strings.Contains(words, computetest.FakeReleaseBinaryVersion(releaseKitSecond)) {
+			t.Fatalf("%s: got %q", method, words)
+		}
+	}
+}
+
+// A release whose ur cannot start, or fails its self-test, goes back at once with its folder removed; a disk that fills
+// during the unpack changes nothing in use; and a good one is taken, rolled back and offered again.
+func TestE2eReleaseKitGoesBack(t *testing.T) {
+	kit := newReleaseKit(t, 50)
+	first := kit.promote(t, kit.release(t, releaseKitFirst, nil))
+	on := kit.computer(t, computetest.FakeInstallByScript, nil)
+	if _, err := on.Install(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	runs := func(version string) {
+		t.Helper()
+		if words := releaseKitUr(t, on, 0, "--version"); strings.TrimSpace(words) != "ur "+computetest.FakeReleaseBinaryVersion(version) {
+			t.Fatalf("got %q, want ur %s", words, version)
+		}
+		if target, err := on.Readlink("/usr/local/bin/ur"); err != nil || target != "/usr/local/lib/ur/"+version+"/ur" {
+			t.Fatalf("the link names %q: %v", target, err)
+		}
+	}
+	for _, stub := range []*computetest.FakeReleaseStubArgs{{Version: releaseKitSecond, ExitsAtStart: true}, {Version: releaseKitSecond, FailsSelfTest: true}} {
+		archive, err := computetest.NewFakeReleasePackage(t.Context(), &computetest.FakeReleasePackageArgs{
+			Form: computetest.FakeReleaseTarGz, Version: releaseKitSecond, Goarch: runtime.GOARCH, Program: computetest.FakeReleaseStub(stub),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		kit.promote(t, kit.release(t, releaseKitSecond, func(args *computetest.FakeReleaseArgs) { args.Files[releaseKitArchive(releaseKitSecond)] = archive }))
+		steps := len(on.RootSteps())
+		said := releaseKitRefused(t, on, "a bad release", "so ur went back to "+releaseKitFirst+" at once")
+		if asked := map[bool]string{true: "/usr/local/bin/ur --version failed", false: "/usr/local/bin/ur update --self-test failed"}[stub.ExitsAtStart]; !strings.Contains(said, asked) {
+			t.Fatalf("%+v: want %q", stub, asked)
+		}
+		// it was the one in use for a moment: the link moved there and back
+		moves := 0
+		for _, step := range on.RootSteps()[steps:] {
+			if strings.HasPrefix(step, "mv") {
+				moves += 1
+			}
+		}
+		if moves != 2 {
+			t.Fatalf("the link moved %d times, want there and back: %q", moves, on.RootSteps()[steps:])
+		}
+		runs(releaseKitFirst)
+	}
+	kit.promote(t, kit.release(t, releaseKitThird, nil))
+	full, err := on.Refuse(&computer.Refusal{Path: "/usr/local/lib/ur/" + releaseKitThird + "/", Error: "ENOSPC"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if said := releaseKitRefused(t, on, "a full disk", "nothing in use changed"); full.Acted() == 0 || !strings.Contains(said, "No space left on device") {
+		t.Fatalf("the disk filled %d times", full.Acted())
+	}
+	on.ClearFaults()
+	runs(releaseKitFirst)
+	releaseKitUr(t, on, 0, "update", "--yes")
+	runs(releaseKitThird)
+	if words := releaseKitUr(t, on, 0, "update", "--rollback", "--yes"); !strings.Contains(words, "ur is "+releaseKitFirst+" again.") {
+		t.Fatalf("got %q for a rollback", words)
+	}
+	runs(releaseKitFirst)
+	if !on.Exists("/usr/local/lib/ur/" + releaseKitThird + "/ur") {
+		t.Fatal("a rollback removed the release it left")
+	}
+	releaseKitUr(t, on, 2, "update", "--check")
+	if words := releaseKitUr(t, on, 0, "update", "--yes"); !strings.Contains(words, "/usr/local/lib/ur/"+releaseKitThird+", left by an update that did not finish or was rolled back, is removed") {
+		t.Fatalf("got %q for the update after a rollback", words)
+	}
+	runs(releaseKitThird)
+	if err := on.CheckRoot(on.RootSteps()...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Every download of ur update and install.sh stops at its cap or its listed size, keeps nothing and says which file it
+// was; a short or a cut one is refused too; and an honest site is read as before.
+func TestE2eReleaseKitBoundsEveryDownload(t *testing.T) {
+	kit := newReleaseKit(t, 51)
+	first := kit.promote(t, kit.release(t, releaseKitFirst, nil))
+	on := kit.computer(t, computetest.FakeInstallByScript, nil)
+	if _, err := on.Install(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	second := kit.promote(t, kit.release(t, releaseKitSecond, nil))
+	fresh := kit.computer(t, computetest.FakeInstallByScript, nil)
+	archive := releaseKitArchive(releaseKitSecond)
+	byteCount := int64(len(second.Files[archive]))
+	const kept = "before it was verified, and ur stopped reading there"
+	for _, test := range []struct {
+		fault *computetest.FakeFileFault
+		name  string
+		// what ur update and install.sh say of it; install.sh reads no ML-DSA-87 signature and no key statement
+		update  string
+		install string
+	}{
+		{&computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, "latest.json", "latest.json passed its limit of 64 KiB " + kept, "latest.json exceeds its limit of 65536 bytes"},
+		{&computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, "SHA256SUMS", "SHA256SUMS passed its limit of 1 MiB " + kept, "SHA256SUMS exceeds its limit of 1048576 bytes"},
+		{&computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, "SHA256SUMS.sig", "SHA256SUMS.sig passed its limit of 16 KiB " + kept, "SHA256SUMS.sig exceeds its limit of 16384 bytes"},
+		{&computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, "SHA256SUMS.mldsa", "SHA256SUMS.mldsa passed its limit of 16 KiB " + kept, ""},
+		{&computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, "release-keys-2.json", "release-keys-2.json passed its limit of 64 KiB " + kept, ""},
+		{&computetest.FakeFileFault{Kind: computetest.FakeFilePadded, ByteCount: 4096}, archive, archive + " passed its listed size, ", archive + " exceeds its limit of "},
+		{&computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, archive, archive + " passed its listed size, ", archive + " exceeds its limit of "},
+		{&computetest.FakeFileFault{Kind: computetest.FakeFileShort, At: byteCount - 1}, archive, archive + " does not match its signed sum", archive + " does not match ur " + releaseKitSecond + "'s signed SHA256SUMS"},
+		{&computetest.FakeFileFault{Kind: computetest.FakeFileCut, At: byteCount / 2}, archive, "cannot download " + archive, "cannot download " + archive},
+	} {
+		test.fault.Address = kit.Site.Address(test.name)
+		fault, err := kit.Site.AddFault(test.fault)
+		if err != nil {
+			t.Fatal(err)
+		}
+		what := string(fault.Kind) + " " + test.name
+		steps := on.RootSteps()
+		releaseKitRefused(t, on, what, test.update)
+		if fault.Acted() != 1 || !slices.Equal(steps, on.RootSteps()) {
+			t.Fatalf("%s: acted %d times, and sudo ran %q", what, fault.Acted(), on.RootSteps()[len(steps):])
+		}
+		if test.install != "" {
+			result, err := fresh.Install(t.Context(), second)
+			if !errors.Is(err, computetest.ErrFakeReleaseInstall) || !strings.Contains(result.Stderr, "install.sh: refused: "+test.install) || !strings.Contains(result.Stderr, "install.sh: nothing was installed") {
+				t.Fatalf("%s: install.sh: got %+v and %v, want %q", what, result, err, test.install)
+			}
+			t.Logf("%s: %s", what, strings.TrimSpace(result.Stderr))
+			if fault.Acted() != 2 || fresh.Exists("/usr/local/lib/ur") || fresh.Exists("/usr/local/bin/ur") || len(fresh.RootSteps()) != 0 {
+				t.Fatalf("%s: acted %d times, and install.sh changed the computer", what, fault.Acted())
+			}
+		}
+		kit.Site.ClearFaults()
+	}
+	releaseKitUr(t, on, 0, "update", "--yes")
+	if _, err := fresh.Install(t.Context(), second); err != nil {
+		t.Fatal(err)
+	}
+	for _, each := range []*computetest.FakeReleaseComputer{on, fresh} {
+		if words := releaseKitUr(t, each, 0, "--version"); !strings.Contains(words, computetest.FakeReleaseBinaryVersion(releaseKitSecond)) {
+			t.Fatalf("got %q from an honest site", words)
+		}
+	}
+}
+
+// Where sudo asks a password, ur update asks the person at their terminal, once: No changes nothing, y and the password
+// update; and with no terminal nothing goes on, --yes or not.
+func TestE2eReleaseKitAsksAtATerminal(t *testing.T) {
+	kit := newReleaseKit(t, 52)
+	kit.promote(t, kit.release(t, releaseKitFirst, nil))
+	const password = "correct horse"
+	on := kit.computer(t, computetest.FakeInstallByScript, &computer.Args{Sudo: computer.SudoPassword, Password: password})
+	asks := [2]string{"[sudo] password for dana: ", password}
+	releaseKitAtTerminal(t, on, 0, []string{"/bin/sh", "-c", "curl -fsSL " + computetest.FakeReleaseScriptUrl + "/install.sh | sh"}, asks)
+	kit.promote(t, kit.release(t, releaseKitSecond, nil))
+	forget := func() {
+		t.Helper()
+		if result, err := on.Run(t.Context(), &computer.Command{Argv: []string{"sudo", "-k"}}); err != nil || result.Exit != 0 {
+			t.Fatalf("got %+v and %v", result, err)
+		}
+	}
+	forget()
+	before, steps := releaseKitInstalled(t, on), on.RootSteps()
+	unchanged := func(what string) {
+		t.Helper()
+		if !maps.Equal(before, releaseKitInstalled(t, on)) || !slices.Equal(steps, on.RootSteps()) {
+			t.Fatalf("%s: the computer changed: sudo ran %q", what, on.RootSteps()[len(steps):])
+		}
+	}
+	releaseKitRefused(t, on, "--yes with no terminal", "ur update --yes goes on only where sudo -n needs no password, and here sudo asks for one")
+	unchanged("--yes with no terminal")
+	if words := releaseKitUr(t, on, 0, "update"); !strings.Contains(words, "No terminal to ask on, so nothing changed") {
+		t.Fatalf("got %q with no terminal", words)
+	}
+	unchanged("no terminal")
+	question := "Update ur " + releaseKitFirst + " to " + releaseKitSecond + "?"
+	update := []string{on.UrPath(), "update"}
+	if screen := releaseKitAtTerminal(t, on, 0, update, [2]string{question, "n"}); !strings.Contains(screen, "Nothing changed.") || strings.Contains(screen, asks[0]) {
+		t.Fatalf("got this after No:\n%s", screen)
+	}
+	unchanged("No")
+	screen := releaseKitAtTerminal(t, on, 0, update, [2]string{question, "y"}, asks)
+	if strings.Count(screen, question) != 1 || strings.Count(screen, asks[0]) != 1 || strings.Contains(screen, password) {
+		t.Fatalf("want one question, one password and neither shown again:\n%s", screen)
+	}
+	for _, words := range []string{"a script install", "signed by both release keys", "ur is " + releaseKitSecond + " now."} {
+		if !strings.Contains(screen, words) {
+			t.Fatalf("the preview or the end lacks %q:\n%s", words, screen)
+		}
+	}
+	for _, step := range on.RootSteps()[len(steps):] {
+		if !strings.Contains(screen, step) {
+			t.Fatalf("sudo ran %q, which the preview did not name:\n%s", step, screen)
+		}
+	}
+	if err := on.CheckRoot(on.RootSteps()...); err != nil {
+		t.Fatal(err)
+	}
+	if words := releaseKitUr(t, on, 0, "--version"); !strings.Contains(words, computetest.FakeReleaseBinaryVersion(releaseKitSecond)) {
+		t.Fatalf("got %q", words)
+	}
+}
+
+// A ur package of another vendor's owns /usr/bin/ur: ur update names it and leaves it alone. A build from source updates
+// nothing.
+func TestE2eReleaseKitLeavesOthersAlone(t *testing.T) {
+	kit := newReleaseKit(t, 53)
+	program, err := kit.Ur.Program(&computetest.FakeReleaseUrArgs{Version: releaseKitFirst, Pair: kit.pair(t, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := kit.Ur.Program(&computetest.FakeReleaseUrArgs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	forms := map[computetest.FakeInstallMethod]*computetest.FakeReleasePackageArgs{
+		computetest.FakeInstallByApt:    {Form: computetest.FakeReleaseDeb, Vendor: "Example Packages", Program: program},
+		computetest.FakeInstallByRpm:    {Form: computetest.FakeReleaseRpm, Vendor: "Example Packages", Program: program},
+		computetest.FakeInstallByPacman: {Form: computetest.FakeReleasePacman, Vendor: "Example Packages", Program: program},
+		computetest.FakeInstallByCopy:   {Form: computetest.FakeReleaseTarGz, Program: built},
+	}
+	first := kit.release(t, releaseKitFirst, func(args *computetest.FakeReleaseArgs) {
+		for _, made := range forms {
+			made.Version, made.Goarch = releaseKitFirst, runtime.GOARCH
+			data, err := computetest.NewFakeReleasePackage(t.Context(), made)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args.Files[computetest.FakeReleaseArtifactName(releaseKitFirst, made.Form, "linux", runtime.GOARCH)] = data
+		}
+	})
+	second := kit.release(t, releaseKitSecond, nil)
+	for _, method := range slices.Sorted(maps.Keys(forms)) {
+		made := forms[method]
+		kit.promote(t, first)
+		on := kit.computer(t, method, nil)
+		if _, err := on.Install(t.Context(), first); err != nil {
+			t.Fatal(err)
+		}
+		kit.promote(t, second)
+		before, steps := releaseKitInstalled(t, on), on.RootSteps()
+		requests := len(kit.Site.Requests())
+		words := releaseKitUr(t, on, 0, "update", "--yes")
+		if made.Vendor == "" {
+			if words != "A development build doesn't update itself.\n" || len(kit.Site.RequestsSince(requests)) != 0 {
+				t.Fatalf("a build from source: got %q and %d requests", words, len(kit.Site.RequestsSince(requests)))
+			}
+		} else if !strings.Contains(words, "A package of another vendor, ur (Example Packages") || !strings.Contains(words, "owns /usr/bin/ur: it is not URnetwork's, so ur update leaves it alone.") {
+			t.Fatalf("%s: got %q", method, words)
+		}
+		if !maps.Equal(before, releaseKitInstalled(t, on)) || !slices.Equal(steps, on.RootSteps()) {
+			t.Fatalf("%s: ur changed an install that is not its own", method)
+		}
+	}
+}
+
+// With HTTPS_PROXY set, a check and an update go through the proxy, whole, and still name no one.
+func TestE2eReleaseKitGoesThroughAProxy(t *testing.T) {
+	kit := newReleaseKit(t, 54)
+	first := kit.promote(t, kit.release(t, releaseKitFirst, nil))
+	on := kit.computer(t, computetest.FakeInstallByScript, nil)
+	if _, err := on.Install(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	kit.promote(t, kit.release(t, releaseKitSecond, nil))
+	proxy, err := kit.Site.Proxy("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	through := func(exit int, arguments ...string) []string {
+		t.Helper()
+		requests, connects := len(kit.Site.Requests()), len(kit.Site.Connects())
+		result, err := on.Run(t.Context(), &computer.Command{Argv: append([]string{on.UrPath()}, arguments...), Env: on.UrEnviron("HTTPS_PROXY=" + proxy)})
+		if err != nil || result.Exit != exit {
+			t.Fatalf("ur %v: got %+v and %v, want exit %d", arguments, result, err, exit)
+		}
+		if err := kit.Site.CheckAnonymous(requests, "dana"); err != nil {
+			t.Fatal(err)
+		}
+		asked := kit.Site.Connects()[connects:]
+		for _, request := range kit.Site.RequestsSince(requests) {
+			if !slices.Contains(asked, request.Host+":443") {
+				t.Fatalf("ur %v read %s past the proxy, which was asked for %q", arguments, request.Address(), asked)
+			}
+		}
+		return asked
+	}
+	if asked := through(2, "update", "--check"); !slices.Equal(asked, []string{"ur.io:443"}) {
+		t.Fatalf("a check asked the proxy for %q", asked)
+	}
+	if asked := through(0, "update", "--yes"); len(asked) < 2 {
+		t.Fatalf("an update asked the proxy for %q alone", asked)
+	}
+	if words := releaseKitUr(t, on, 0, "--version"); !strings.Contains(words, computetest.FakeReleaseBinaryVersion(releaseKitSecond)) {
+		t.Fatalf("got %q", words)
+	}
+}

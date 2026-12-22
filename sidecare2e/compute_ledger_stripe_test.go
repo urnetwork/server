@@ -24,6 +24,7 @@ import (
 	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 
 	"github.com/urnetwork/server"
@@ -134,6 +135,16 @@ func runComputeLedgerStripeTestWithWorld(t *testing.T, prepareLogs func(), newWo
 	return runComputeLedgerStripeWithClock(t, prepareLogs, newWorld, sidecar.RealClock{}, run)
 }
 
+// Logs the receipt of the close that ran in the fixture's child.
+func reportCaseCloseChild(t *testing.T, childOutput []byte) {
+	t.Helper()
+	for line := range strings.Lines(string(childOutput)) {
+		if strings.HasPrefix(line, sidecartest.CaseReceiptMarker+" ") {
+			t.Log(strings.TrimSpace(line))
+		}
+	}
+}
+
 // An invoice must bracket its ledger entries. A controllable processor clock
 // lets the invoice test close a period without sleeping or changing JWT time.
 func runComputeLedgerStripeWithClock(t *testing.T, prepareLogs func(), newWorld func(testing.TB) *computeLedgerWorld, clock sidecar.Clock, run func(context.Context, *computeLedgerStripeFixture)) (childOutput []byte, ranChild bool) {
@@ -162,6 +173,7 @@ func runComputeLedgerStripeWithStores(t *testing.T, prepareLogs func(), newWorld
 		if err != nil {
 			t.Fatalf("isolated Stripe test: %v\n%s", err, output)
 		}
+		reportCaseCloseChild(t, output)
 		return output, true
 	}
 	if prepareLogs != nil {

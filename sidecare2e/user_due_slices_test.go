@@ -146,7 +146,7 @@ func checkDue28Slices(ctx context.Context, t testing.TB, build *due27Build, stoc
 	// Each kept step is a commit on the last, and the tried one is on none of them.
 	parent := build.main
 	for i, result := range results[:3] {
-		held := strings.Fields(build.urGit(ctx, t, "rev-list", "--max-count=2", result.Branch))
+		held := strings.Fields(build.urGit(ctx, t, "log", "-n", "2", "--format=%H", result.Branch))
 		if i > 0 && (len(held) != 2 || held[1] != parent) {
 			t.Fatalf("%s does not follow the last checkpoint: %v", result.Branch, held)
 		}
