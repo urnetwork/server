@@ -318,14 +318,16 @@ func (self *mergeTlsSite) keyFile() string {
 	return filepath.Join(self.publisher.directory, "visitor-v1", hex.EncodeToString(digest[:]), "current")
 }
 
-// The key the site's service holds now, which nothing but that file may hold.
+// The key the site's service holds now, which nothing but that file may hold: no store, wire or log of ours either.
 func (self *mergeTlsSite) secret(t testing.TB) []byte {
 	t.Helper()
 	data, err := os.ReadFile(self.keyFile())
 	if err != nil || len(data) != 80 {
 		t.Fatalf("the handoff of %s: %d bytes, %v", self.host, len(data), err)
 	}
-	return data[48:]
+	key := data[48:]
+	self.publisher.world.T3().Net().Capture().Forbid("a visitor key", key)
+	return key
 }
 
 // The desktop's private handoff: a service trusts the front that is running now, over a file nobody else could have
@@ -348,10 +350,10 @@ func merge9Handoff(ctx context.Context, t testing.TB, world *mergeTlsWorld, room
 		}
 		return request
 	}
-	secrets := world.T3().Net().Capture()
 	current := visit("before anything changes")
-	secrets.Forbid("a visitor key", room.secret(t))
-	secrets.Forbid("another site's visitor key", tips.secret(t))
+	if bytes.Equal(room.secret(t), tips.secret(t)) {
+		t.Error("two sites share a visitor key")
+	}
 	if err := verify(room, current.bearer, time.Now()); err != nil {
 		t.Fatalf("the site's own token: %v", err)
 	}
@@ -415,15 +417,19 @@ func merge9Handoff(ctx context.Context, t testing.TB, world *mergeTlsWorld, room
 	}
 
 	// delivery withheld: the directory is not private
-	state := filepath.Dir(filepath.Dir(room.publisher.directory))
-	if err := os.Chmod(state, 0o755); err != nil {
-		t.Fatal(err)
+	withhold := func(when string) *mergeTlsRequest {
+		t.Helper()
+		state := filepath.Dir(filepath.Dir(room.publisher.directory))
+		if err := os.Chmod(state, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		merge9Withheld(ctx, t, room, browser, when+", with its directory open to others")
+		if err := os.Chmod(state, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return visit(when + ", with its directory private again")
 	}
-	merge9Withheld(ctx, t, room, browser, "with its directory open to others")
-	if err := os.Chmod(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	restored := visit("after the directory is private again")
+	restored := withhold("before the site is published again")
 
 	// the owner publishes the name again, and then the whole desktop starts again
 	left, err = os.ReadFile(path)
@@ -443,14 +449,26 @@ func merge9Handoff(ctx context.Context, t testing.TB, world *mergeTlsWorld, room
 		t.Error("the service trusts the file a front left behind")
 	}
 	room.republish(ctx, t)
-	again := visit("after the site is published again")
-	room.publisher.restart(ctx, t)
-	started := visit("after the desktop started again")
-	for index, token := range []string{current.bearer, replaced.bearer, restored.bearer, again.bearer} {
-		if err := verify(room, token, time.Now()); err == nil || token == started.bearer {
-			t.Errorf("the service trusts a token of generation %d", index)
+	tokens := []string{current.bearer, replaced.bearer, restored.bearer}
+	// each new front starts over: its service takes its token and none of those before, and it withholds as the first did
+	begin := func(when string) {
+		t.Helper()
+		token := visit(when).bearer
+		if err := verify(room, token, time.Now()); err != nil {
+			t.Errorf("%s, the site's own token: %v", when, err)
 		}
+		for index, earlier := range tokens {
+			if err := verify(room, earlier, time.Now()); err == nil || earlier == token {
+				t.Errorf("%s, the service trusts a token of generation %d", when, index)
+			}
+		}
+		tokens = append(tokens, token, withhold(when).bearer)
+		// the key of this generation
+		room.secret(t)
 	}
+	begin("after the site is published again")
+	room.publisher.restart(ctx, t)
+	begin("after the desktop started again")
 }
 
 // When token was made, by its own claims.
@@ -627,9 +645,14 @@ func merge9Members(ctx context.Context, t testing.TB, world *mergeTlsWorld, dana
 		t.Errorf("visitors with no user bound %d connections", count)
 	}
 
-	// she signs in again, and each service learns her user
+	// she signs in again, and each service learns her user. The first answer is signed again as the ones refused above
+	// were, with every claim it had, so the missing user alone refused those.
 	accept := true
 	browser := world.browser(t, visitor.credential, "203.0.113.95")
+	id := world.signers[len(world.signers)-1]
+	world.issued.forgeNext(func(tokens *mergeTlsTokens) {
+		tokens.IdToken = mergeTlsResign(t, tokens.IdToken, id, id.Kid, nil)
+	})
 	browser.signIn(ctx, t, desk.origin, "/ledger", &accept)
 	requireMergeTlsServed(t, "Cleo at the members' site", browser.visit(ctx, t, desk.origin+"/ledger"))
 	merge9Token(t, desk, desk.service.only(t, "for Cleo"), visitor, "required", "visitor")
