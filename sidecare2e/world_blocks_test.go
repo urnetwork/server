@@ -577,7 +577,7 @@ func (self *World) runMxedgePlatform(ctx context.Context, listeners *worldBlockL
 
 // The world's dns.yml: the hosts' root, anchored at the credentials' KSK.
 func (self *World) dnsSettings() (*dnsservice.DnsSettings, error) {
-	return e2eDnsSettings(self.HostsSettings(), self.credentials, nil)
+	return e2eDnsSettings(self.HostsSettings(), self.credentials, self.settings.AdjustDns)
 }
 
 // The dns API's run on the world's Postgres and Redis, releasing the credentials' key window, with the edge's bearer

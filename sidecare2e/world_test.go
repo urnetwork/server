@@ -147,6 +147,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/dnsservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
@@ -189,6 +190,8 @@ func WorldBlockNames() []string {
 
 // What a world runs with (QD-702): every count, bound and name it uses.
 type WorldSettings struct {
+	// The case's shared close (case_close_test.go), which listens to the world from its start: nil runs none.
+	CaseClose *caseClose
 	// The T3World the stores, api, oauth, exchange and clients are. nil: its defaults, with every service's gate
 	// opened on sidecar.yml (NewWorld sets SidecarYaml, FakeGkm and KeyResyncInterval whatever this holds).
 	T3 *sidecart3.T3WorldSettings
@@ -291,6 +294,9 @@ type WorldSettings struct {
 	mailFeedbackLoop bool
 	// How the world signs the DNS path above its root (world_mail_dns_test.go).
 	Dnssec *worldDnssecSettings
+	// Changes the world's dns.yml, which the dns blocks start with and World.StartDnsHosts gives api: a report host,
+	// sending addresses, a reverse zone. nil leaves the harness's.
+	AdjustDns func(settings *dnsservice.DnsSettings)
 	// Extra lines indented under sidecar in sidecar.yml. Defaults declare the authorization features of the shared
 	// build. A scenario can replace these lines to model a different feature declaration.
 	SidecarYamlLines []string
@@ -517,12 +523,18 @@ func NewWorld(t testing.TB, settings *WorldSettings) *World {
 		sidecarSettings = &copied
 	}
 	sidecarSettings.LogTee = self.keepSidecarLogLine
+	if settings.CaseClose != nil {
+		settings.CaseClose.listen(sidecarSettings)
+	}
 	t3Settings.Sidecar = sidecarSettings
 	t3, err := sidecart3.NewT3World(t, t3Settings)
 	if err != nil {
 		t.Fatalf("the T3 world: %v", err)
 	}
 	self.t3 = t3
+	if settings.CaseClose != nil {
+		settings.CaseClose.watch(t, self)
+	}
 	self.credentials = newE2eCredentials(t, hostsSettings, time.Now())
 
 	// what every block shares process-wide
@@ -1038,6 +1050,14 @@ type worldLb struct {
 }
 
 func (self *worldLb) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if caseClose := self.block.world.settings.CaseClose; caseClose != nil {
+		caseClose.wrap(self.block.name, http.HandlerFunc(self.serve)).ServeHTTP(w, r)
+		return
+	}
+	self.serve(w, r)
+}
+
+func (self *worldLb) serve(w http.ResponseWriter, r *http.Request) {
 	run := self.block.currentRun()
 	if run == nil {
 		http.Error(w, "no upstream", http.StatusServiceUnavailable)

@@ -32,6 +32,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -319,6 +320,8 @@ type bucketCluster struct {
 	region    string
 	bucket    string
 	client    *minio.Client
+	// the client's own, whose idle connections end with the bucket
+	transport *http.Transport
 }
 
 // The buckets of one Net: a metadata and a segment cluster on the local stack's MinIO, or on T3's layouts, made
@@ -369,14 +372,19 @@ func newBuckets(ctx context.Context, settings *Settings) (*buckets, error) {
 				return nil, err
 			}
 		}
+		transport, err := minio.DefaultTransport(false)
+		if err != nil {
+			return nil, err
+		}
 		client, err := minio.New(cluster.endpoints[0], &minio.Options{
-			Creds:  credentials.NewStaticV4(cluster.accessKey, cluster.secretKey, ""),
-			Region: cluster.region,
+			Creds:     credentials.NewStaticV4(cluster.accessKey, cluster.secretKey, ""),
+			Region:    cluster.region,
+			Transport: transport,
 		})
 		if err != nil {
 			return nil, err
 		}
-		cluster.client = client
+		cluster.client, cluster.transport = client, transport
 	}
 	for _, cluster := range self.clusters {
 		err := retrySetup(ctx, settings, func() error {
@@ -516,5 +524,10 @@ func (self *buckets) remove() {
 			_ = removal
 		}
 		cluster.client.RemoveBucket(ctx, cluster.bucket)
+	}
+	for _, cluster := range self.clusters {
+		if cluster.transport != nil {
+			cluster.transport.CloseIdleConnections()
+		}
 	}
 }

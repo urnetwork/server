@@ -38,6 +38,8 @@ type safeRedisClient struct {
 	// reads a reply that comes after its caller's deadline rather than closing
 	// its connection (socketDeadlineFromContext)
 	keepLateReplies bool
+	// the instance's credentials; nil for the process's (redisVaultResource)
+	vaultResource func() *SimpleResource
 }
 
 type redisDialFunc func(ctx context.Context, network string, addr string) (net.Conn, error)
@@ -168,7 +170,11 @@ func (self *safeRedisClient) open() redis.UniversalClient {
 	defer self.mutex.Unlock()
 
 	if self.client == nil {
-		redisKeys := redisVaultResource()
+		vaultResource := self.vaultResource
+		if vaultResource == nil {
+			vaultResource = redisVaultResource
+		}
+		redisKeys := vaultResource()
 		redisConfigKeys := Config.RequireSimpleResource("redis.yml")
 
 		minConnections := redisConfigKeys.RequireInt("min_connections")
