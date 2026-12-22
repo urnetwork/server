@@ -176,8 +176,13 @@ func TestE2eUserBot4Storage(t *testing.T) {
 			userBot4Flush(ctx, t, record)
 			sizes = runs()
 		}
-		if sizes.Caps.Warning == "" || len(sizes.Largest) == 0 || sizes.Largest[0].RunId != largestId || sizes.Caps.ExpiryNeed <= 0 {
-			t.Fatalf("after %d runs the app does not warn and name the largest: %+v", index, sizes.Caps)
+		if sizes.Caps.Warning == "" || len(sizes.Largest) == 0 || sizes.Largest[0].RunId != largestId {
+			t.Fatalf("after %d runs the app does not warn and name the largest: %+v, largest %+v", index, sizes.Caps, sizes.Largest)
+		}
+		// an expiry brings history under 70% of the cap (DESIGN-COMPUTE §24.10), so it is offered while history holds more
+		target := int64(sidecar.DefaultSessionSettings().ExpiryTargetFraction * float64(sizes.Caps.StorageLimit))
+		if (target < sizes.VaultByteCount) != (0 < sizes.Caps.ExpiryNeed) {
+			t.Errorf("the app offers to expire %d bytes of a vault of %d, for a target of %d", sizes.Caps.ExpiryNeed, sizes.VaultByteCount, target)
 		}
 		for sizes = userBot4AwaitStored(ctx, t, network.NetworkId, runs); !sizes.Caps.Capped() && index < userBot4ShareRunCount; index += 1 {
 			userBot4ShareRun(ctx, t, harness, view, model, random, index, 1, userBot4SharePromptByteCount)
@@ -252,11 +257,30 @@ func TestE2eUserBot4Storage(t *testing.T) {
 			sizes = runs()
 			return sizes.Caps.HeldBodyCount == 0, record.Flush(ctx)
 		})
-		at := slices.IndexFunc(sizes.Runs, func(run *sidecar.SessionRunSize) bool { return run.RunId == largestId })
-		if 0 <= at && (sizes.Runs[at].ErasedCount == 0 || sizes.Runs[at].BlobByteCount != 0) {
-			t.Fatalf("the erased run still holds its history: %+v", sizes.Runs[at])
-		}
 		userBot4Rebuild(ctx, t, laptopRecord, vaultId, heldId, core.Identity().SidecarId, bot4PhoneModel, 1)
+
+		// the erased run keeps its signed headers and nothing else (RECORD.md section 8), on the phone's list and the laptop
+		headerByteCount := int64(0)
+		for _, entryId := range entryIds {
+			entry, ok := laptopRecord.Reader().Entry(vaultId, entryId)
+			if !ok {
+				t.Fatalf("the laptop lost the header of the erased entry %s", entryId)
+			}
+			if entry.State != sidecar.RecordEntryErased || len(entry.Body) != 0 || len(entry.Salt) != 0 {
+				t.Errorf("the laptop still holds an erased entry of kind %d as %v, %d bytes of its body", entry.Kind(), entry.State, len(entry.Body))
+			}
+			if kind := entry.Kind(); kind == sidecar.RecordKindSessionEntry || kind == sidecar.RecordKindSessionBlob {
+				headerByteCount += int64(len(entry.SignedBytes))
+			}
+		}
+		at := slices.IndexFunc(sizes.Runs, func(run *sidecar.SessionRunSize) bool { return run.RunId == largestId })
+		if at < 0 {
+			t.Fatal("the app's list lost the erased run")
+		}
+		if left := sizes.Runs[at]; left.NodeCount != largest.NodeCount || left.BlobCount != largest.BlobCount ||
+			left.ErasedCount != left.NodeCount+left.BlobCount || left.ByteCount() != headerByteCount {
+			t.Errorf("the erased run still holds more than its headers' %d bytes: %+v", headerByteCount, left)
+		}
 
 		// the vault out of reach: the app says so and shows nothing partial
 		spec := userBot4Json(t, &sidecar.SessionContinueSpec{RunId: heldId, Model: bot4PhoneModel})

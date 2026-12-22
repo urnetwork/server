@@ -127,9 +127,13 @@ func checkCache21DeskResponsesHead(t testing.TB, cache *computetest.FakePrefixCa
 			continue
 		}
 		before := requests[i-1].record.Prefix
-		whole := int64(len(before)+settings.TokenByteCount-1) / int64(settings.TokenByteCount)
+		if !bytes.HasPrefix(request.record.Prefix, before) {
+			t.Fatalf("request %d does not extend the %d bytes of the request before it", i+1, len(before))
+		}
+		// a provider caches whole tokens, so the last one a prefix only begins is not read
+		whole := int64(len(before)) / int64(settings.TokenByteCount)
 		headTokens := int64(len(request.members["tools"])+len(head)) / int64(settings.TokenByteCount)
-		if !bytes.HasPrefix(request.record.Prefix, before) || usage.ReadTokenCount < whole-whole%settings.StepTokenCount ||
+		if usage.ReadTokenCount < whole-whole%settings.StepTokenCount ||
 			usage.ReadTokenCount < headTokens-headTokens%settings.StepTokenCount || headTokens <= uncached {
 			t.Fatalf("request %d read %d tokens of a prefix of %d behind a head of %d and paid full price for %d", i+1, usage.ReadTokenCount, whole, headTokens, uncached)
 		}

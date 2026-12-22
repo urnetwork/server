@@ -58,6 +58,10 @@ type caseCloseSettings struct {
 	RedisFamilies []*sidecartest.CaseRedisFamily
 	// What a device or a block holds in Redis for as long as it lives and gives back as it stops.
 	Leases []*caseLease
+	// The most a relay may count between the devices of one Community network in a case: they reach the network's store
+	// through it wherever no direct path stands, and relayed bytes of one network draw on its balance (owner decision
+	// 10). A bound on a loop that sends for ever, far above what a case's files come to.
+	RelayMostByteCount int64
 }
 
 // A lease family whose key is a sorted set of holders, each scored by its lease's end in ms.
@@ -132,8 +136,9 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 			sidecar.SidecarEventRefused, sidecar.SidecarEventIndexMismatch, sidecar.SidecarEventIndexMalformed,
 			sidecar.SidecarEventCredentialStore, sidecar.SidecarEventRecoveryUnseen, sidecar.SidecarEventChargeMismatch,
 		},
-		RedisFamilies: defaultCaseRedisFamilies(),
-		Leases:        defaultCaseLeases(),
+		RedisFamilies:      defaultCaseRedisFamilies(),
+		Leases:             defaultCaseLeases(),
+		RelayMostByteCount: 256 << 20,
 	}
 }
 
@@ -940,6 +945,10 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 		if each.community {
 			self.keepsItsOwnStore(each.network, slices.Collect(maps.Keys(each.deviceNames)), repoIds...)
 			ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+name, name)
+			// a device alone on its island has nobody to reach, so a relay carries nothing for it
+			if 1 < len(each.deviceNames) {
+				ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+name, name, self.settings.RelayMostByteCount)
+			}
 		} else {
 			draws := map[string]int64{}
 			maps.Copy(draws, each.draws)

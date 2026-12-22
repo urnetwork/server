@@ -382,9 +382,9 @@ func (self *par16Dana) times(t testing.TB, ctx context.Context) {
 	script.told(prompt, script.read("alpha"))
 	last := "read-alpha"
 	for turn := 1; turn < turns; turn++ {
-		// each reads another note's copy, so no call repeats one before it
+		// each copy holds its own word, since ten turns that bring nothing new end a run
 		name := fmt.Sprintf("copy-%d", turn)
-		if err := os.WriteFile(filepath.Join(workspace, name+".md"), []byte("Copy.\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(workspace, name+".md"), fmt.Appendf(nil, "Word-%d.\n", turn), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		script.turns = append(script.turns, parDeskCalls(&computetest.ScriptedMatch{Model: model}, script.read(name)))

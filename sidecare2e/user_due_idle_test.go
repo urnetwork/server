@@ -193,7 +193,7 @@ func (self *due21Case) wait(t testing.TB, turns ...*dueCapacityTurn) *dueCapacit
 				var view struct {
 					Job string `json:"job"`
 				}
-				if err := json.Unmarshal([]byte(message.Text()), &view); err != nil || view.Job == "" {
+				if err := dueToolAnswer(message.Text(), &view); err != nil || view.Job == "" {
 					t.Fatalf("the command %s answered %s, %v", message.ToolCallId, message.Text(), err)
 				}
 				ids = append(ids, view.Job)
@@ -322,7 +322,7 @@ func TestE2eUserDue21(t *testing.T) {
 		warmedWait := self.wait(t, warmed)
 		const helperPrompt = "Check every page of the docs."
 		launch := &dueCapacityTurn{name: sidecar.HarnessToolAgentLaunch, args: fmt.Sprintf(
-			`{"name":"docs-helper","model":%q,"instructions":%q,"tools":["bash","job_wait"],"paths":["docs"],"workspace":"shared"}`, computetest.ScriptedModelDefaultName, helperPrompt)}
+			`{"name":"docs-helper","model":%q,"instructions":%q,"tools":["work_plan","bash","job_wait"],"paths":["docs"],"workspace":"shared"}`, computetest.ScriptedModelDefaultName, helperPrompt)}
 		var firstPass, later []string
 		firstPass = append(firstPass, build, wire)
 		for i := range suites {
@@ -344,7 +344,10 @@ func TestE2eUserDue21(t *testing.T) {
 		prompt := "Wire the app and check it. " + private("DUE-21 prompt")
 		scriptDueCapacityTurns(t, build1.model, "due21", prompt, turns)
 		pages := due21Jobs(t, "due21-docs", later...)
-		helper := []*dueCapacityTurn{pages, self.wait(t, pages), {text: "Every page of the docs passed."}}
+		// A helper writes down what it was asked before its first command too.
+		helperPlan := duePlanTurn(t, "Check every page of the docs", "Every page passes", "Check the pages", 20)
+		pagesWait, helperEnd := self.wait(t, pages), &dueCapacityTurn{text: "Every page of the docs passed."}
+		helper := []*dueCapacityTurn{helperPlan, pages, pagesWait, helperEnd}
 		scriptDueCapacityTurns(t, build1.model, "due21-helper", helperPrompt, helper)
 
 		agent := build1.agent(t, app.launch(ctx, t, build1, "dana-wire", prompt,
@@ -368,7 +371,6 @@ func TestE2eUserDue21(t *testing.T) {
 		warmed.release()
 		self.keyWait(ctx, t, warmed.calls[1], warmed.calls[0], sidecar.HarnessWaitPhaseStart)
 		shell.await(ctx, t, "the build", func(state *dueShellState) bool { return state.Begun["go"] == before.Begun["go"]+1 })
-		self.pass(ctx, t, warmedWait, "the wait for the wiring")
 		ticker := time.NewTicker(5 * time.Millisecond)
 		defer ticker.Stop()
 		var warm map[string]int
@@ -388,6 +390,9 @@ func TestE2eUserDue21(t *testing.T) {
 		if ended := self.keyWait(ctx, t, warmed.calls[1], warmed.calls[0], sidecar.HarnessWaitPhaseEnd); ended.Ended != sidecar.HarnessWaitDone {
 			t.Fatalf("the wait for the build ended %+v", ended)
 		}
+		// A command becomes a job only once it has started (§34.6), so the turn
+		// ends here.
+		self.pass(ctx, t, warmedWait, "the wait for the wiring")
 		warm = shell.warm(t)
 		for directory, bytes := range warm {
 			if len(warm) != 1 || bytes > due21WarmBytes {
@@ -400,12 +405,13 @@ func TestE2eUserDue21(t *testing.T) {
 		// every core, and four of them wait.
 		self.pass(ctx, t, launch, "its helper")
 		self.pass(ctx, t, early, "the wait for its helper")
+		self.pass(ctx, t, helperPlan, "the helper's plan")
 		pages.await(ctx, t, "the helper's checks")
 		before, _, _ = shell.state()
 		pages.release()
 		full := func(state *dueShellState) bool { return len(state.Threads) == due21Cores }
 		shell.await(ctx, t, "a later check on each core", full)
-		self.pass(ctx, t, helper[1], "the helper's wait")
+		self.pass(ctx, t, pagesWait, "the helper's wait")
 		self.hostWaits(ctx, t, pages, docs-due21Cores)
 
 		// The first pass's build and checks are ready and take five of the cores
@@ -430,11 +436,11 @@ func TestE2eUserDue21(t *testing.T) {
 		// Step 3. The build ends and the wiring starts at once, ahead of the nine
 		// later checks that wait. The first pass's checks end, and later work
 		// gets their cores.
-		self.pass(ctx, t, checksWait, "the wait for its checks")
 		shell.release(t, "build", 1)
 		state = shell.await(ctx, t, "the wiring once the build ended", func(state *dueShellState) bool {
 			return state.Begun["wire"] == before.Begun["wire"]+1 && full(state)
 		})
+		self.pass(ctx, t, checksWait, "the wait for its checks")
 		self.checkStopped(t, state, later, -1)
 		shell.release(t, "suite", suites)
 		shell.await(ctx, t, "later work on the cores the checks left", func(state *dueShellState) bool {
@@ -452,7 +458,7 @@ func TestE2eUserDue21(t *testing.T) {
 		shell.release(t, "wire", 1)
 		// One for each check, and one for each that began again.
 		shell.release(t, "docs", 2*docs)
-		self.pass(ctx, t, helper[2], "the helper's answer")
+		self.pass(ctx, t, helperEnd, "the helper's answer")
 		self.pass(ctx, t, helperWait, "the wait for its helper")
 		state, _, _ = shell.state()
 		for i := range docs {

@@ -430,6 +430,19 @@ func (self *dueRole) request(ctx context.Context, t testing.TB, turn *dueTurn) *
 	}
 }
 
+// Fails unless the request's meter counts a window of this many minutes from start, and goes on with rest. The count is
+// at most the time gone by, of which an outage takes a minute.
+func (self *dueDesk) wantCount(t testing.TB, request *sidecar.InferRequest, start time.Time, window int, rest string) {
+	t.Helper()
+	meter, spent := dueMeter(t, request), int(self.clock.Now().Sub(start)/time.Minute)
+	for minute := range spent + 1 {
+		if strings.Contains(meter, fmt.Sprintf("| %d of %d min%s", minute, window, rest)) {
+			return
+		}
+	}
+	t.Fatalf("%d minutes into its %d the agent reads %q", spent, window, meter)
+}
+
 // Runs ur at the laptop's terminal and returns what it printed.
 func (self *dueDesk) ur(ctx context.Context, t testing.TB, args ...string) string {
 	t.Helper()

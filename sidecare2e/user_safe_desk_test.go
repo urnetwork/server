@@ -179,6 +179,8 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 			}
 			// a whole household's statements, made in seconds
 			worldSettings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+			// what the purge has yet to delete at the end is nothing a desk's test reads
+			worldSettings.EvsPurgeDrainTimeout = time.Second
 			if args.World != nil {
 				args.World(worldSettings)
 			}
@@ -560,6 +562,7 @@ func safeDeskContinueMethods(running *sidecar.Sidecar) []*sidecar.DaemonMethod {
 // The fixture classifier on one device: its files on the desk's release server, and the host that scores with them.
 type safeDeskCheck struct {
 	settings  *SafeDeskSettings
+	device    *sidecar.Sidecar
 	component *sidecar.SafetyComponent
 	manifest  *sidecar.SafetyManifest
 	client    *http.Client
@@ -607,7 +610,7 @@ func (self *safeDesk) installCheck(ctx context.Context, t testing.TB) {
 		encoded = protowire.AppendVarint(protowire.AppendTag(encoded, 3, protowire.VarintType), kind)
 		vocabulary = protowire.AppendBytes(protowire.AppendTag(vocabulary, 1, protowire.BytesType), encoded)
 	}
-	check := &safeDeskCheck{settings: self.settings, client: client, directory: t.TempDir()}
+	check := &safeDeskCheck{settings: self.settings, device: self.laptop.Sidecar(), client: client, directory: t.TempDir()}
 	check.manifest = &sidecar.SafetyManifest{
 		Version: 1, Release: "2026.12.21-fixture", Confusables: pin("confusables.txt", []byte("0391 ; 0041 ; MA\n")),
 		Models: []*sidecar.SafetyManifestModel{{
@@ -616,20 +619,35 @@ func (self *safeDesk) installCheck(ctx context.Context, t testing.TB) {
 			ThresholdBasisPoints: 2000, Auto: true,
 		}},
 	}
-	if check.component, err = self.laptop.Sidecar().Safety(); err != nil {
+	if check.component, err = check.device.Safety(); err != nil {
 		t.Fatal(err)
 	}
 	if err := check.store(t).Fetch(ctx, nil); err != nil {
 		t.Fatalf("fetch the classifier's files: %v", err)
 	}
-	if err := check.component.SetRuntime(nil, check.store(t)); err != nil {
-		t.Fatal(err)
-	}
-	if err := self.laptop.Sidecar().SetSafetyClassifierHost(check); err != nil {
-		t.Fatal(err)
-	}
+	check.install(t)
 	sidecar.UseSafetyLimitsClockForTest(t, check.component, self.limitsClock)
 	self.check = check
+}
+
+// Makes the desk's host score again, over the files on disk, which are verified afresh. The runtime goes away with its
+// store, so a test that took either away or changed a file puts both back here.
+func (self *safeDeskCheck) install(t testing.TB) {
+	t.Helper()
+	if err := self.component.SetRuntime(nil, self.store(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := self.device.SetSafetyClassifierHost(self); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Waits until each text runId read has its score, so a change of the check meets none still in its queue.
+func (self *safeDeskCheck) settle(ctx context.Context, t testing.TB, runId sidecar.Id) {
+	t.Helper()
+	if err := self.component.Inputs().Wait(ctx, runId); err != nil {
+		t.Fatalf("score what the run read: %v", err)
+	}
 }
 
 // A store over the check's files on disk, which verifies them afresh.
@@ -1064,7 +1082,7 @@ func (self *safeDeskAgent) ran(t testing.TB, results map[string]*safeDeskResult,
 func (self *safeDeskAgent) decide(ctx context.Context, t testing.TB, callId string, verdict string, say string) *sidecar.StoredApprovalRequest {
 	t.Helper()
 	desk, wait := self.desk, self.waits[callId]
-	request := desk.request(ctx, t, wait)
+	request := desk.request(ctx, t, wait, self.harness.Run().Tainted())
 	outcome := sidecar.HarnessParkedRan
 	if verdict == sdk.SidecarDecisionDeny {
 		outcome = sidecar.HarnessParkedDenied
@@ -1082,15 +1100,18 @@ func (self *safeDeskAgent) decide(ctx context.Context, t testing.TB, callId stri
 }
 
 // Whether a phone's text shows the request a laptop's text does: the same lines, its state's also saying that the kept
-// entry is flagged, which only one reading the record can tell. A calendar write takes its approval on the calendar's
-// cards alone, which the phone draws and the laptop's line points to, so there each field of the action is compared.
-func safeSameRequest(kind string, laptop string, phone string) bool {
+// entry is flagged where a tainted run wrote it, which only one reading the record can tell. A calendar write takes its
+// approval on the calendar's cards alone, which the phone draws and the laptop's line points to, so there each field of
+// the action is compared.
+func safeSameRequest(kind string, laptop string, phone string, flagged bool) bool {
 	asked, shown := strings.Split(laptop, "\n"), strings.Split(phone, "\n")
 	state := slices.IndexFunc(asked, func(line string) bool { return strings.HasPrefix(line, "expires ") })
 	if state < 0 {
 		return false
 	}
-	asked[state] += "; its entry is flagged"
+	if flagged {
+		asked[state] += "; its entry is flagged"
+	}
 	if kind != "calendar_write" {
 		return slices.Equal(asked, shown)
 	}
@@ -1107,8 +1128,9 @@ func safeSameRequest(kind string, laptop string, phone string) bool {
 	return 0 < fieldCount && slices.Contains(shown, asked[state]) && strings.Contains(phone, ".card: ")
 }
 
-// The request behind wait as Dana's phone reads and shows it.
-func (self *safeDesk) request(ctx context.Context, t testing.TB, wait *safeDeskWait) *sidecar.StoredApprovalRequest {
+// The request behind wait as Dana's phone reads and shows it, flagged where the run that made it was tainted: a reader's
+// value makes a call of an untainted run ask, and that run's entries carry no flag.
+func (self *safeDesk) request(ctx context.Context, t testing.TB, wait *safeDeskWait, flagged bool) *sidecar.StoredApprovalRequest {
 	t.Helper()
 	if err := self.laptopRecord.Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -1117,7 +1139,7 @@ func (self *safeDesk) request(ctx context.Context, t testing.TB, wait *safeDeskW
 		t.Fatal(err)
 	}
 	shown := awaitUserRecordApprovalItem(ctx, t, self.phone.app.GetApprovals(), wait.ApprovalId)
-	if wait.Kind != "" && (shown.Action != wait.Kind || !safeSameRequest(wait.Kind, wait.Text, shown.Text)) {
+	if wait.Kind != "" && (shown.Action != wait.Kind || !safeSameRequest(wait.Kind, wait.Text, shown.Text, flagged)) {
 		t.Fatalf("Dana's phone shows %s %q where her laptop shows %s %q", shown.Action, shown.Text, wait.Kind, wait.Text)
 	}
 	pending, err := self.phoneRecord.Approvals().Pending(ctx)

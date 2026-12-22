@@ -172,6 +172,10 @@ func (self *World) runEvs(ctx context.Context, listeners *worldBlockListeners) e
 		settings.Usage = sidecar.DefaultQuotaUsageBatcherSettings()
 		settings.Usage.WindowTimeout = window
 	}
+	if drain := self.settings.EvsPurgeDrainTimeout; 0 < drain {
+		settings.Purger = evsservice.DefaultPurgerSettings()
+		settings.Purger.DrainTimeout = drain
+	}
 	clusters := self.clusters()
 	if wrap := self.settings.EvsStore; wrap != nil {
 		clusters.BlobStore = wrap(clusters.BlobStore)
