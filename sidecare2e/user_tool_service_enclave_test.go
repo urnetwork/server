@@ -122,8 +122,8 @@ func (self *userToolServices) shareSealed(ctx context.Context, desk *userToolDes
 
 // Dana's agents' enclave uses the account she connected on her phone. A run
 // there holds her accounts or the agents' container, never both, and the
-// container is handed no token. Losing the enclave ends what it could open and
-// asks her to replace nothing, where losing a tablet does.
+// container is handed no token. Stopping the enclave ends what it could open
+// and asks her to replace nothing, where losing a tablet does.
 func TestE2eUserTool4Enclave(t *testing.T) {
 	settings := userTool4Settings("dana-enclave")
 	settings.Case = "TOOL-4"
@@ -235,8 +235,9 @@ func TestE2eUserTool4Enclave(t *testing.T) {
 			t.Fatal("an enclave's agent may ask for a connection")
 		}
 
-		// Dana loses the enclave and then a tablet. Her devices take the losses in
-		// that order, so once the tablet's offer stands the enclave made none.
+		// Dana stops the enclave, which signs itself out as its daemon does at a
+		// stop (DESIGN-COMPUTE §11.4), and then loses a tablet. Her devices take the
+		// two in that order, so once the tablet's offer stands the stop made none.
 		tablet := openUserSdkPhone(ctx, t, world.space, world.network.NetworkId, world.network.OwnerUserId, sdk.SidecarComponentEvs)
 		defer tablet.close(t)
 		userFindAdmitPhone(ctx, t, desk.device, tablet.app)
@@ -245,7 +246,9 @@ func TestE2eUserTool4Enclave(t *testing.T) {
 		services.awaitConnection(ctx, tablet.app.Core(), "google", nil)
 		services.shareSealed(ctx, desk, tablet.app.Core(), repoId)
 		world.network.Retire(room.device)
-		userLifeRevokePhone(ctx, t, app, roomId)
+		if err := room.core.Logout(ctx); err != nil {
+			t.Fatalf("stop the enclave: %v", err)
+		}
 		userLifeRevokePhone(ctx, t, app, tabletId)
 		for name, core := range map[string]*sidecar.Sidecar{"phone": app.Core(), "desk": desk.core} {
 			awaitPassiveVaultT3(t, ctx, "the "+name+" to list what the tablet held", func(step context.Context) (bool, error) {
@@ -264,14 +267,14 @@ func TestE2eUserTool4Enclave(t *testing.T) {
 				}
 				return len(offers) == 1, nil
 			})
+			state := core.ConfigFollower().Client().State()
+			if state.SidecarRow(roomId).GetRevokedAt() == 0 || slices.Contains(state.RepoReaders(repoId), roomId) {
+				t.Errorf("the %s still lets the stopped enclave read the connection", name)
+			}
 		}
-		awaitPassiveVaultT3(t, ctx, "the lost enclave to read no connection", func(step context.Context) (bool, error) {
-			_, err := room.core.ConnectionViewByLabel(step, "google")
-			return err != nil, nil
-		})
 		for _, grant := range services.google.Grants() {
 			if grant.Ended {
-				t.Fatalf("losing the enclave ended Dana's grant: %s", grant.EndReason)
+				t.Fatalf("stopping the enclave ended Dana's grant: %s", grant.EndReason)
 			}
 		}
 
