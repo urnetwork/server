@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -92,8 +93,19 @@ func (self *due6Desk) reachFrom(ctx context.Context, t testing.TB, phone *userSd
 // Opens the laptop's runs on the phone, this one among them.
 func (self *due6Phone) open(ctx context.Context, t testing.TB, run *due6Run) {
 	t.Helper()
+	refused, opened := 0, false
+	defer func() {
+		if !opened {
+			t.Logf("the phone's list was refused %d times with %q", refused, sidecar.ErrMemberTeamScopeRefused)
+		}
+	}()
 	awaitPassiveVaultT3(t, ctx, "the laptop's Harness on the phone", func(context.Context) (bool, error) {
 		raw, err := self.view.Harnesses(`{"live":true}`)
+		if errors.Is(err, sidecar.ErrMemberTeamScopeRefused) {
+			// a list read while the signed configuration moves is discarded, and the person refreshes it
+			refused++
+			return false, nil
+		}
 		if err != nil {
 			return false, err
 		}
@@ -108,6 +120,7 @@ func (self *due6Phone) open(ctx context.Context, t testing.TB, run *due6Run) {
 		}
 		return false, nil
 	})
+	opened = true
 	if err := self.view.Manage(self.laptop); err != nil {
 		t.Fatalf("open the laptop's Harness on the phone: %v", err)
 	}

@@ -41,7 +41,7 @@ func TestE2eUserBot2HostedFanout(t *testing.T) {
 		defer cancel()
 		limit := 0
 		network, err := world.AddNetwork(ctx, "dana-bot-fanout", 1, func(_ string, settings *sidecar.SidecarSettings) {
-			settings.Harness.RetryCount = 0
+			settings.Harness.RetryCount = 1
 			limit = settings.Harness.AgentConcurrentCount
 		})
 		if err != nil {

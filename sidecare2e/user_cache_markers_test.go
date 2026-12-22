@@ -25,6 +25,9 @@ const (
 	// The turn that reads userCache10LongReads files at once, more blocks than a marker looks back.
 	userCache10LongTurn  = 20
 	userCache10LongReads = 25
+	// The turns the seller takes up late, past the short lifetime of what the turn before wrote and inside the long one.
+	userCache10SlowFirst = 2
+	userCache10SlowLast  = 4
 	userCache10Task      = "Read every part of the fixture tide log and tell me its total."
 	userCache10Rest      = "Read the rest of the parts the same way and give me the final total."
 	userCache10Summary   = "SUMMARY-OF-THE-TIDE-LOG: parts 1 to 13 are read and their total stands at 13."
@@ -100,8 +103,8 @@ func (self *userCache10Script) respond(call *computetest.FakeInferenceCall) *com
 			Id: fmt.Sprintf("read-%d", part), Name: "read", Arguments: fmt.Sprintf(`{"path":%q}`, userCache10Part(part)),
 		})
 	}
-	if 2 <= turn && turn <= 4 {
-		// a slow step, past the short lifetime and inside the long one: buying the longer one pays from here
+	if userCache10SlowFirst <= turn && turn <= userCache10SlowLast {
+		// buying the longer lifetime pays from the next call on
 		self.advance(self.models[call.DeclaredModel].lifetime() + 5*time.Minute)
 	}
 	return answer
@@ -311,9 +314,16 @@ func checkUserCache10Run(t testing.TB, model *userCacheFormsModel, turns []*comp
 		if model.lifetime() < request.marks[request.head] {
 			longHeads += 1
 		}
-		// a step past the short lifetime loses what only that held
-		if before != nil && !(3 <= turn && turn <= 5) && call.Usage.CachedInputTokens < turns[i-1].Usage.InputTokens {
-			t.Fatalf("%s's turn %d read %d tokens of the %d the one before wrote", model.id, turn, call.Usage.CachedInputTokens, turns[i-1].Usage.InputTokens)
+		if before != nil {
+			read, wrote := call.Usage.CachedInputTokens, turns[i-1].Usage.InputTokens
+			slow := userCache10SlowFirst <= turn && turn <= userCache10SlowLast
+			if !slow && read < wrote {
+				t.Fatalf("%s's turn %d read %d tokens of the %d the one before wrote", model.id, turn, read, wrote)
+			}
+			// a turn past the short lifetime finds the head where the one before bought it the longer, and nothing else
+			if kept := before.marks[before.head]; slow && (0 < read) != (model.lifetime() < kept) || slow && wrote <= read {
+				t.Fatalf("%s's turn %d, taken up late, read %d tokens of the %d the one before wrote with its head kept %s", model.id, turn, read, wrote, kept)
+			}
 		}
 		before = request
 	}
