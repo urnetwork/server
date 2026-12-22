@@ -1106,7 +1106,7 @@ func TestE2eUserHstr8(t *testing.T) {
 		world.links.join(t, laptop.device.Sidecar())
 		world.links.join(t, build1.device.Sidecar())
 		app.manage(t, build1)
-		userHstr8Rows(t, desk, build1)
+		userHstr8Rows(ctx, t, desk, laptop, build1)
 		// ur harness deadline knows the agents of its own daemon
 		cores := &userHstr8Desk{world: world, build1: build1, app: app, terminal: build1.openDesk(ctx, t, "hstr8-build1"), shell: shell, private: private}
 
@@ -1157,6 +1157,8 @@ func TestE2eUserHstr10(t *testing.T) {
 			}
 			// the schedule alone moves
 			settings.Program.SetScheduleClockForTest(clock)
+			// a night's run ends within a second, and its end is on the program's page with its next status
+			settings.Skill.StatusMinInterval = time.Second
 		}}, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		testUserHstr10Nights(ctx, t, desk, container, clock)
 	})
