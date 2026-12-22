@@ -1,0 +1,5 @@
+#!/bin/bash
+# Stands in for nc in test-env.sh's bounded TCP probes. The last two arguments are the host and the port.
+host=${*: -2:1}
+port=${*: -1}
+exec timeout 3 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$host" "$port"

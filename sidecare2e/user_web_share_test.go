@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,10 +45,7 @@ func TestE2eUserWeb5(t *testing.T) {
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
 		t.Fatalf("the configured WEB-5 ur CLI must be an executable file: %v", err)
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the hosted file-share fixture requires a network namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "the hosted file-share fixture")
 	qualification := readUserWeb5Qualification(t)
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })

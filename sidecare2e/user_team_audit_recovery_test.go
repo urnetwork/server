@@ -5,7 +5,6 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -19,10 +18,7 @@ import (
 )
 
 func TestE2eUserTeam8HostedAuditRecovery(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("the hosted audit recovery fixture needs an isolated, up loopback interface: %v", err)
-	}
+	requireLoopbackOnly(t, "the hosted audit recovery fixture")
 	runUserTeam8HostedAudit(t, true, true)
 }
 
