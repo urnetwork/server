@@ -224,6 +224,15 @@ user stack default sidecare2e TestE2eUserCache9
 user stack default sidecare2e TestE2eUserCache9Direct
 user stack default sidecare2e TestE2eUserCache10
 user stack default sidecare2e TestE2eUserCache10Gemini
+user stack default sidecare2e TestE2eUserDue1
+user stack default sidecare2e TestE2eUserDue1Phone
+user stack default sidecare2e TestE2eUserDue2
+user stack default sidecare2e TestE2eUserDue2Cap
+user stack default sidecare2e TestE2eUserDue3Weak
+user stack default sidecare2e TestE2eUserDue4
+user stack default sidecare2e TestE2eUserDue4Alone
+user stack default sidecare2e TestE2eUserDue4FinalReview
+user stack default sidecare2e TestE2eUserDue5
 user stack default sidecare2e TestE2eUserDue6
 user stack default sidecare2e TestE2eUserDue6Behind
 user stack default sidecare2e TestE2eUserDue7
