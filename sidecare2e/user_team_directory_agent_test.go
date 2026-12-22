@@ -148,7 +148,10 @@ func (self *userTeam6Agents) open(ctx context.Context, t testing.TB, space *sdk.
 		laptop   *sidecart3.T3Device
 		phone    *userSdkPhone
 		memberId sidecar.Id
-	}{{ana, self.anaPhone, team.Owner.MemberId}, {ben, self.benPhone, benMember.MemberId}} {
+	}{
+		{laptop: ana, phone: self.anaPhone, memberId: team.Owner.MemberId},
+		{laptop: ben, phone: self.benPhone, memberId: benMember.MemberId},
+	} {
 		vaultId := makeUserDayTeamVault(ctx, t, person.laptop, person.memberId)
 		core := person.phone.app.Core()
 		awaitPassiveVaultT3(t, ctx, "the vault's key on the phone of "+person.laptop.Name, func(wait context.Context) (bool, error) {
@@ -277,7 +280,10 @@ func (self *userTeam6Agents) openWorker(ctx context.Context, t testing.TB) {
 		name   string
 		device *sidecart3.T3Device
 		wire   **itBridgeDevice
-	}{{"ana", self.team.Owner.Devices()[0], &self.anaWire}, {"ben", self.benMember.Devices()[0], &self.benWire}} {
+	}{
+		{name: "ana", device: self.team.Owner.Devices()[0], wire: &self.anaWire},
+		{name: "ben", device: self.benMember.Devices()[0], wire: &self.benWire},
+	} {
 		self.world.T3().OnClose(each.device.Sidecar().InstallConfigKeys(&itBridgeConfigKeys{follower: each.device.Follower()}))
 		peer := &itBridgeDevice{world: self.bridges, t3: each.device, settings: settings.Wire, name: each.name,
 			postureDirectory: filepath.Join(root, each.name), dialer: newItBridgeDialer(each.name)}
@@ -291,7 +297,7 @@ func (self *userTeam6Agents) openWorker(ctx context.Context, t testing.TB) {
 	for _, each := range []struct {
 		name    string
 		service **itBridgeService
-	}{{"ana-preview", &self.preview}, {"ana-quiet", &self.quiet}} {
+	}{{name: "ana-preview", service: &self.preview}, {name: "ana-quiet", service: &self.quiet}} {
 		service, err := newItBridgeService(each.name, settings.ReadByteCount)
 		if err != nil {
 			t.Fatal(err)

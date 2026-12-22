@@ -705,7 +705,8 @@ func runNet1Islands(ctx context.Context, t testing.TB, world *userVariantWorld, 
 		terminal := native.Terminal(ctx, t, "pair", "add", peer.Binding.SidecarId.String())
 		terminal.Await("Pair this device with ")
 		terminal.Answer("y")
-		return terminal, userVariantNumber(t, terminal.Await(compare))
+		// ur sets the number's lines four spaces in
+		return terminal, userVariantNumber(t, strings.ReplaceAll(terminal.Await(compare), "\n    ", "\n"))
 	}
 	offering, offered := pair(laptop, server)
 	accepting, accepted := pair(server, laptop)
