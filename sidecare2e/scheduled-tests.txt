@@ -127,3 +127,8 @@ user stack default sidecare2e TestE2eUserCache12
 user stack default sidecare2e TestE2eUserCache13
 user stack default sidecare2e TestE2eUserCache14
 user stack default sidecare2e TestE2eUserCache15
+user stack default sidecare2e TestE2eUserCache21
+user stack default sidecare2e TestE2eUserCache22
+user stack default sidecare2e TestE2eUserCache23
+user stack default sidecare2e TestE2eUserCache24
+user stack default sidecare2e TestE2eUserCache25
