@@ -3,6 +3,7 @@
 # Qualified user variants use cadence user, leg stack, the named variant, and package sidecare2e.
 nightly stack - sidecare2e TestE2eEveryHostRunsInOneProcessAndStopsClean
 nightly stack - sidecare2e TestE2eWorldSmokeUnderTheContractGate
+nightly stack - sidecare2e TestE2eWorldGitHost
 nightly stack - sidecare2e TestE2eControlPlaneConcurrencyQuota
 
 # Package coverage for the API, controllers, worker, and block hosts.
