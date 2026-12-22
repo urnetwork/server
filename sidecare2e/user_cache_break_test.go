@@ -363,6 +363,8 @@ func userCache3Text(name string, tokens int) string {
 // in turn 4, whatever the seller's cache held, and that call's miss is labeled a planned break, a redaction.
 func TestE2eUserCache3Redaction(t *testing.T) {
 	requireUserSdkFixture(t)
+	run := readUserCacheQualification(t, "CACHE-3")
+	t.Cleanup(func() { run.report(t) })
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		clock := &directFixtureClock{}
@@ -453,6 +455,7 @@ func TestE2eUserCache3Redaction(t *testing.T) {
 			t.Fatalf("the call after the rewritten one read only %.3f from the cache", resumed)
 		}
 		agent.Close()
+		run.finish()
 	})
 }
 
