@@ -69,7 +69,7 @@ class DriverTest(unittest.TestCase):
         elsewhere = {name for name, variant in qualified if variant != "hosted"}
         needs, suite, undeclared = worker.read_needs(), SuiteSource(), []
         asks = {"host-table": "requires binaries built with a host table", "release-ur": r"computetest\.FindFakeReleaseUr\b",
-                "site": rf'"{worker.SITE_ENVIRONMENT}"',
+                "site": rf'"{worker.SITE_ENVIRONMENT}"', "js-program": "requires a program built for a page",
                 "module-test": r'\{"test", "-count=1", "-json"|"go", "test", "-count=1", "-json"'}
         for name in sorted(names):
             source = suite.reach(name)
@@ -274,6 +274,17 @@ class BuildTest(unittest.TestCase):
         [command] = [command for command in commands if command.startswith("run ")]
         self.assertIn(f"-replace api_hosts_v1.json={worker.HOST_TABLES}/store5/api_hosts_v1.json", command)
         self.assertIn("-goos linux -goarch arm64", command)
+
+    def test_a_program_for_a_page_reaches_its_case_with_nodes_runtime(self):
+        self.build.needs["TestE2eUserAttach17"] = [("js-program", "UR_VERIFIER=sidecar/sidecartest", "sidecar_page")]
+        plain, page = self.phases("TestE2eUserStart2", "TestE2eUserAttach17")
+        built = self.build.manifest["inputs"]["TestE2eUserAttach17"]["UR_VERIFIER"]
+        files = self.build.shard_files([page])
+        self.assertEqual({built["file"], "goroot/lib/wasm"}, set(files) - set(self.build.shard_files([plain])))
+        self.assertEqual(Path("/goroot/lib/wasm"), files["goroot/lib/wasm"])
+        commands = (self.folder / "commands").read_text(encoding="utf-8").splitlines()
+        [command] = [command for command in commands if command.endswith("./sidecartest") and command.startswith("build ")]
+        self.assertIn("-tags sidecar_page", command)
 
     def test_a_tag_that_reaches_a_nested_module_adds_it_and_what_it_requires(self):
         self.phases("TestE2eUserStart2")
