@@ -62,7 +62,7 @@ type tierMoneyWorld struct {
 func runTierMoney(t *testing.T, caseId string, configure func(*WorldSettings), run func(context.Context, *tierMoneyWorld)) {
 	t.Helper()
 	requireUserSdkFixture(t)
-	closing := newTierClose(t, caseId, true)
+	closing := newTierWholeClose(t, caseId, true)
 	qualification := readTierQualification(t, caseId, "default", 1)
 	var space *sdk.NetworkSpace
 	clock := sidecartest.NewFakeClock(time.Now().UTC().Truncate(time.Second))

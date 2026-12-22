@@ -20,6 +20,7 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -59,7 +60,13 @@ type userVariantFault struct {
 	Status     int
 	// how many calls it acts on, 0 for every one until it is stopped
 	Count int
+	// acts on the first call alone of each service, method and path, whatever ids the path names; never on the
+	// platform's sockets, which have no one answer
+	FirstOfEach bool
 }
+
+// The ids and numbers in a path, which make no other request of it.
+var userVariantPathId = regexp.MustCompile(`/([0-9]+|[0-9a-fA-F-]{16,}|[^/]{40,})`)
 
 func (self *userVariantFault) matches(call *userVariantCall) bool {
 	return (self.Device == "" || self.Device == call.Device) && (self.Service == "" || self.Service == call.Service) &&
@@ -72,6 +79,24 @@ type userVariantFaultRun struct {
 	fault   userVariantFault
 	acted   int
 	stopped bool
+	// each call a FirstOfEach fault has acted on
+	acts map[string]bool
+}
+
+// Whether the fault acts on a call it matches, which it then counts. Called with the front's lock.
+func (self *userVariantFaultRun) actWithLock(call *userVariantCall) bool {
+	if self.stopped || (0 < self.fault.Count && self.fault.Count <= self.acted) || !self.fault.matches(call) {
+		return false
+	}
+	if self.fault.FirstOfEach {
+		name := call.Service + " " + call.Method + " " + userVariantPathId.ReplaceAllString(call.Path, "/*")
+		if call.Service == "platform" || self.acts[name] {
+			return false
+		}
+		self.acts[name] = true
+	}
+	self.acted += 1
+	return true
 }
 
 // How many calls it acted on.
@@ -314,7 +339,7 @@ func (self *userVariantIngress) Reach(reached bool, hosts ...string) {
 
 // Puts a fault on the calls it matches.
 func (self *userVariantIngress) AddFault(fault userVariantFault) *userVariantFaultRun {
-	run := &userVariantFaultRun{ingress: self, fault: fault}
+	run := &userVariantFaultRun{ingress: self, fault: fault, acts: map[string]bool{}}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.faults = append(self.faults, run)
@@ -363,12 +388,10 @@ func (self *userVariantIngress) ServeHTTP(writer http.ResponseWriter, request *h
 			call.Fault = "offline"
 		default:
 			for _, run := range self.faults {
-				if run.stopped || (0 < run.fault.Count && run.fault.Count <= run.acted) || !run.fault.matches(call) {
-					continue
+				if run.actWithLock(call) {
+					acting := run.fault
+					return self.api, self.platform, &acting
 				}
-				run.acted += 1
-				acting := run.fault
-				return self.api, self.platform, &acting
 			}
 		}
 		return self.api, self.platform, nil

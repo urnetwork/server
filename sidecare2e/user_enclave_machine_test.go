@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/creack/pty"
+
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
@@ -147,7 +149,7 @@ func TestE2eUserEnc1(t *testing.T) {
 		}
 		sessions := map[string]*userFlTerminal{
 			"command": desk.cli.converse(ctx, []userFlAnswer{{question: "Connect as agent to", reply: "y"}}, "ssh", name, "echo orchid-$((40+2)); pwd"),
-			"shell": desk.cli.converse(ctx, []userFlAnswer{{question: "Connect as agent to", reply: "y"},
+			"shell": desk.cli.converseSized(ctx, &pty.Winsize{Rows: 40, Cols: 100}, []userFlAnswer{{question: "Connect as agent to", reply: "y"},
 				{until: prompt, reply: "echo lily-$((40+2)) >lily; cat lily"}, {until: prompt, reply: "exit"}}, "enclave", "ssh", name),
 			"root": desk.cli.converse(ctx, []userFlAnswer{{question: "Root can change the measured guest outside the agents’ container.", reply: "y"}},
 				"ssh", "--user=root", name, "echo iris-$((40+2)); pwd"),
@@ -573,6 +575,8 @@ func (self *userEncWorld) requireBadEvidenceRefused(ctx context.Context, t testi
 	}
 	nonce = fresh()
 	refuse("the development provider's machine under production's policy", read(production, nonce, answer(honest, nonce)))
+	// a guest answers a nonce once
+	nonce = fresh()
 	if err := read(verifier, nonce, answer(honest, nonce)); err != nil {
 		t.Errorf("the honest machine no longer passes: %v", err)
 	}
