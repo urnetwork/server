@@ -161,7 +161,15 @@ func TestE2eUserScrub1(t *testing.T) {
 			t.Errorf("the model got %d requests, want 6, the last of them %.300q", len(requests), requests[len(requests)-1])
 		}
 		dana.qualification.at(t, dana.World, userScrubListSealed)
-		history := dana.history(ctx, t, "It pushed with", recorded, runId, streaming.Run().Id())
+		history := dana.history(ctx, t, "It pushed with", runId, streaming.Run().Id())
+		// a recorded session's text is in the harness's own calls and transcript, and every copy has the nine markers
+		for kind, text := range dana.recorded(ctx, t, recorded, sidecar.RecordKindToolCall, sidecar.RecordKindTranscript) {
+			for rule, entry := range first {
+				if !strings.Contains(text, userScrubListMarker(entry)) {
+					t.Errorf("the recorded session's entries of kind %d have no marker for the value of %s", kind, rule)
+				}
+			}
+		}
 		if found := userScrubListFound(history, values); len(found) != 0 {
 			t.Errorf("Dana's record holds values: %s", strings.Join(found, "; "))
 		}

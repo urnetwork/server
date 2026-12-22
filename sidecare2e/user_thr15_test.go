@@ -352,9 +352,10 @@ func TestE2eUserThr15(t *testing.T) {
 		const asked = "Which notes come first?"
 		ask := dueCall(t, "ask", sidecar.HarnessToolAskPerson, map[string]any{"questions": []map[string]any{{"question": asked, "header": "Order", "recommended": 0,
 			"options": []map[string]any{{"label": "Newest", "description": "The newest first."}, {"label": "Oldest", "description": "The oldest first."}}}}})
+		heard := desk.hearAll(t)
 		_, ending, asker := asks.run(ctx, t, night(0, 30), known, "Tonight's ideas are on their branch.\n\nShould I keep the old ones too?", asks.notes(t, repo, ask)...)
 		// its plan was done in the same turn, so the next request starts afresh: the tool's own result says what it was told
-		told := desk.events.await(ctx, t, "the answer to "+asks.name, func(event *sidecar.HarnessEvent) bool {
+		told := heard.await(ctx, t, "the answer to "+asks.name, func(event *sidecar.HarnessEvent) bool {
 			var id string
 			return event.Type == sidecar.HarnessEventToolExecutionEnd && event.Agent == asker.Id().String() && event.Decode("toolCallId", &id) && id == "ask"
 		})
@@ -364,7 +365,7 @@ func TestE2eUserThr15(t *testing.T) {
 		if !told.Decode("result", &decided) || len(decided.Content) == 0 || !strings.Contains(decided.Content[0].Text(), "Newest") {
 			t.Errorf("the question of a scheduled run was answered %+v", decided)
 		}
-		ended := desk.events.await(ctx, t, "the end of "+asks.name, func(event *sidecar.HarnessEvent) bool {
+		ended := heard.await(ctx, t, "the end of "+asks.name, func(event *sidecar.HarnessEvent) bool {
 			return event.Type == sidecar.HarnessEventAgentEnd && event.Agent == asker.Id().String()
 		})
 		decisions := []sidecar.HarnessQuestionDecision{}

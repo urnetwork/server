@@ -115,8 +115,8 @@ func (self *userTeam5People) open(ctx context.Context, t testing.TB, base *userV
 		member   *WorldTeamMember
 		approver *sidecart3.T3Device
 	}{
-		{&self.anaPhone, &self.anaTerminal, "ana-laptop", team.Owner, self.ana},
-		{&self.cleoPhone, &self.cleoTerminal, "cleo-laptop", self.cleo, self.cleoLaptop},
+		{app: &self.anaPhone, native: &self.anaTerminal, name: "ana-laptop", member: team.Owner, approver: self.ana},
+		{app: &self.cleoPhone, native: &self.cleoTerminal, name: "cleo-laptop", member: self.cleo, approver: self.cleoLaptop},
 	} {
 		root := strings.TrimPrefix(each.member.Root, "Bearer ")
 		phone, closePhone := openUserDecTeamPhone(ctx, t, self.world, root)
@@ -256,9 +256,9 @@ func (self *userTeam5People) shareReport(ctx context.Context, t testing.TB) {
 		core   *sidecar.Sidecar
 		config *sidecar.ConfigClient
 	}{
-		{"phone", self.cleoPhone.Core(), cleoConfig},
-		{"laptop", self.cleoLaptop.Sidecar(), self.cleoLaptop.Follower().Client()},
-		{"tablet", self.cleoTablet.Sidecar(), self.cleoTablet.Follower().Client()},
+		{name: "phone", core: self.cleoPhone.Core(), config: cleoConfig},
+		{name: "laptop", core: self.cleoLaptop.Sidecar(), config: self.cleoLaptop.Follower().Client()},
+		{name: "tablet", core: self.cleoTablet.Sidecar(), config: self.cleoTablet.Follower().Client()},
 	} {
 		awaitPassiveVaultWithinT3(t, ctx, userTeam5AnswerTimeout, "the report on Cleo's "+reader.name, func(context.Context) (bool, error) {
 			return self.mayWrite(reader.config, reader.core.Identity().SidecarId)
