@@ -129,6 +129,20 @@ type ConnectionRateLimitSettings struct {
 
 	// Concurrent connections allowed for one network and handler.
 	MaxTotalConnectionCount int
+
+	// Whether an address is a known extender's: one of our own directory that
+	// our probes reached lately, never one the client claims. It is asked once
+	// for each admission and must not wait. Nil knows none.
+	KnownExtender func(addr netip.Addr) bool
+	// How many times BurstConnectionCount and MaxTotalConnectionCount a
+	// network's known extenders are allowed (ExtenderLimitFanOut, the
+	// function). The connections from the known extenders of one network are
+	// counted together, apart from the network's others: neither spends the
+	// other's budget, and a network that runs many extenders still has one
+	// ceiling. At most one leaves extenders at the ordinary limits, in the
+	// ordinary counters.
+	ExtenderLimitFanOut int
+
 	// The wait a refusal of the total asks for: TotalConnectionRetryAfter and a
 	// draw uniform in [0, TotalConnectionRetryAfterJitter). A slot frees when
 	// one of the network's connections to the handler ends, which no counter
@@ -158,8 +172,13 @@ type ConnectionRateLimit struct {
 	client    *RateLimitClient
 	handlerId Id
 	settings  *ConnectionRateLimitSettings
+	// the client's address is a known extender's, counted and limited as one
+	extender bool
 	// set by Admit when it admits uncounted
 	openErr error
+	// set by Admit when it admits a known extender's connection past the
+	// ordinary limits
+	aboveOrdinaryLimit bool
 }
 
 // The counters' store answered within no StoreTimeout.
@@ -231,7 +250,8 @@ return 0
 `)
 
 // Releases one connection from its address's concurrent counter
-// ({connect_<hash>}total_<handler>) and returns the count left. The release of
+// ({connect_<hash>}total_<handler>, or {connect_extender_<hash>}total_<handler>
+// for a known extender's) and returns the count left. The release of
 // the last connection deletes the counter, so the address hash in its name is
 // kept only while the address has a connection counted (owner, 2026-12-10).
 // A decrement can recreate an expired counter: one that falls to zero or below
@@ -263,6 +283,7 @@ func DefaultConnectionRateLimitSettings() *ConnectionRateLimitSettings {
 		MaxTotalConnectionCount:         200,
 		TotalConnectionRetryAfter:       5 * time.Second,
 		TotalConnectionRetryAfterJitter: 25 * time.Second,
+		ExtenderLimitFanOut:             DefaultExtenderLimitFanOut,
 		// the counter is deleted at the release of its last connection; this
 		// bounds one a connect process left when it ended without releasing
 		// (owner, 2026-12-10: the hash in its name is kept no longer than its
@@ -874,7 +895,24 @@ func newConnectionRateLimit(
 		client:    client,
 		handlerId: handlerId,
 		settings:  settings,
+		extender: !client.excluded &&
+			1 < settings.ExtenderLimitFanOut &&
+			settings.KnownExtender != nil &&
+			settings.KnownExtender(client.clientAddr),
 	}
+}
+
+// Whether the connection is from a known extender's address, and so counted
+// and limited as an extender's (ConnectionRateLimitSettings.KnownExtender).
+func (self *ConnectionRateLimit) Extender() bool {
+	return self.extender
+}
+
+// Whether Admit admitted the connection only because it is a known extender's:
+// one that the ordinary limits, on the extenders' own counts, would have
+// refused.
+func (self *ConnectionRateLimit) AboveOrdinaryLimit() bool {
+	return self.aboveOrdinaryLimit
 }
 
 // The limits a Connect admission refuses for, as their metric label values.
@@ -941,18 +979,29 @@ func (self *ConnectionRateLimit) Admit() (err error, disconnect func()) {
 		return
 	}
 
+	burstLimit := int64(self.settings.BurstConnectionCount)
+	totalLimit := int64(self.settings.MaxTotalConnectionCount)
+	counterTag := "connect"
+	if self.extender {
+		burstLimit *= int64(self.settings.ExtenderLimitFanOut)
+		totalLimit *= int64(self.settings.ExtenderLimitFanOut)
+		counterTag = "connect_extender"
+	}
+
 	// Both counters for one caller share a Redis hash tag so the transaction
 	// stays in one cluster slot while different callers distribute normally.
 	now := NowUtc()
 	windowSeconds := max(int64(self.settings.BurstDuration/time.Second), 1)
 	window := now.Unix() / windowSeconds
 	burstKey := fmt.Sprintf(
-		"{connect_%s}burst_%d",
+		"{%s_%s}burst_%d",
+		counterTag,
 		self.client.clientIpHashHex,
 		window,
 	)
 	totalKey := fmt.Sprintf(
-		"{connect_%s}total_%s",
+		"{%s_%s}total_%s",
+		counterTag,
 		self.client.clientIpHashHex,
 		self.handlerId,
 	)
@@ -1072,9 +1121,11 @@ func (self *ConnectionRateLimit) Admit() (err error, disconnect func()) {
 			totalCount,
 		)
 	}
-	totalOver := int64(self.settings.MaxTotalConnectionCount) < totalCount
-	burstOver := int64(self.settings.BurstConnectionCount) < burstCount
+	totalOver := totalLimit < totalCount
+	burstOver := burstLimit < burstCount
 	if !totalOver && !burstOver {
+		self.aboveOrdinaryLimit = int64(self.settings.MaxTotalConnectionCount) < totalCount ||
+			int64(self.settings.BurstConnectionCount) < burstCount
 		disconnect = release
 		return
 	}

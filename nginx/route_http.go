@@ -753,6 +753,9 @@ func (self *routeHttpHandler) serveLocation(exchange *routeHttpExchange, r *http
 			if request.hostMatched {
 				nameClass = request.hostMatch.class
 			}
+			if rateClass == limitRateClassDefault {
+				rateClass = self.front.limits.refusalRateClass(self.frontInterface.limits, request.clientAddrPort.Addr())
+			}
 			self.front.metrics.limitRefusals.WithLabelValues(outcome.String(), limitRefusalZoneLabel(routeZone, outcome), nameClass.String(), rateClass).Inc()
 			exchange.respondLimited(wait)
 			return
