@@ -20,14 +20,15 @@ import (
 	"github.com/urnetwork/sidecar/smtpedgeservice"
 )
 
-// MAIL-4's daily recipient quota and reset time, through the hosted edge and the app's send result.
-func TestE2eUserMail4DailyQuota(t *testing.T) {
-	runUserMailDailyQuota(t, nil)
-}
-
 // The daily limit is Pro's one recipient, or with upgrade Community's one, which upgrade then lifts to Pro's two by
 // buying the plan of the network name.
 func runUserMailDailyQuota(t *testing.T, upgrade func(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, name string)) {
+	runUserMailDailyQuotaWith(t, upgrade, nil)
+}
+
+// runUserMailDailyQuota with a step of the case's own once the day's limit is reached. Nil has none.
+func runUserMailDailyQuotaWith(t *testing.T, upgrade func(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, name string),
+	reached func(t testing.TB, world *World)) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		envelopeHeld := make(chan struct{})
 		verifier := sidecartest.NewFakeSmtpProofVerifier(&sidecartest.FakeSmtpProofScript{
@@ -248,6 +249,9 @@ func runUserMailDailyQuota(t *testing.T, upgrade func(ctx context.Context, t tes
 				t.Fatalf("waiting for the edge to debit the accepted recipient: %+v (%v)", before.Today, ctx.Err())
 			case <-time.After(settings.Mail.RetryInterval):
 			}
+		}
+		if reached != nil {
+			reached(t, world)
 		}
 		connections := mx.Connections()
 		second := submit("records", "Second rehearsal booking receipt")

@@ -29,9 +29,9 @@ func TestE2eUserMail1Phone(t *testing.T) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
-	executable := buildUserGatewayUr(t)
 	qualification := newUserVariantRun(t, "MAIL-1", string(userVariantHosted))
 	closing := newCaseClose(t, "MAIL-1", nil)
+	executable := buildUserGatewayUr(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserMailSdkWorld(t, closing, func(settings *WorldSettings) {
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
@@ -51,6 +51,9 @@ func TestE2eUserMail1Phone(t *testing.T) {
 			sdk.SidecarComponentEvs, sdk.SidecarComponentSockets, sdk.SidecarComponentMail)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, laptop, phone.app)
+		// a receiver opens only behind an approval gate, which no app installs yet
+		_, ungate := gateUserDecPhone(ctx, t, phone.app.Core())
+		defer func() { ungate() }()
 		awaitUserMailReceiver(ctx, t, phone.app)
 		coverage := awaitUserMailApp(ctx, t, phone.app).GetReceiverCoverage()
 		if coverage != sdk.SidecarReceiverCoverageForegroundOnly {
@@ -80,6 +83,7 @@ func TestE2eUserMail1Phone(t *testing.T) {
 		cut.point(t)
 
 		// Every device sleeps: the app is away, and the laptop's mail only ever read.
+		ungate()
 		if err := phone.app.CloseAndWait(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -90,7 +94,7 @@ func TestE2eUserMail1Phone(t *testing.T) {
 		capture := world.T3().Net().Capture()
 		const subject = "Your table is ready"
 		body := "Table nine is ready now. " + capture.CanaryText("a message to a sleeping phone")
-		from := sender.Address("host-" + capture.CanaryText("a sender's address")[:20])
+		from := sender.Address("host-" + capture.CanaryText("a sender's address"))
 		closing.Plant(capture, "the sender's address", from)
 		message, err := sender.Message(ctx, worldSenderAligned, from, home.address, subject, "table@"+sender.Domain(), body)
 		if err != nil {
@@ -124,6 +128,7 @@ func TestE2eUserMail1Phone(t *testing.T) {
 		phone.app = openPhone(t, phone)
 		s12SdkResult(ctx, t, "open Sam's app after the wake", func(callback sdk.SidecarResultCallback) { phone.app.Unlock("", callback) })
 		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
+		_, ungate = gateUserDecPhone(ctx, t, phone.app.Core())
 		if err := <-attempt; err != nil {
 			if !offlineMailStartTlsRefused(err) {
 				t.Fatalf("the held session failed past STARTTLS: %v", err)

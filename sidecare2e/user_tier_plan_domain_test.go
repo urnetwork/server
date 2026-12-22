@@ -402,16 +402,15 @@ func (self *userTierPlanSite) checkMailRecords(ctx context.Context, t testing.TB
 	if err := self.hosts.RunCheck(ctx, time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	// a record that Sam forgot is his to add, and nothing of the network's own zone is at fault
+	if findings := worldDnsFindings(self.hosts); len(findings) != 0 {
+		t.Fatalf("the check of Sam's domain found %q", findings)
+	}
 	records := read("the mail records", func(callback sdk.SidecarMailRecordsCallback) { app.GetMailRecords(false, callback) })
 	states := map[string]string{}
 	for index := range records.Domains.Len() {
 		domain := records.Domains.Get(index)
 		if domain.Domain != userTierPlanDomain {
-			for recordIndex := range domain.Records.Len() {
-				if record := domain.Records.Get(recordIndex); record.State != "ok" {
-					t.Logf("the check read our own %s %s as %s, %s", record.Type, record.Owner, record.State, record.Reason)
-				}
-			}
 			continue
 		}
 		if domain.Kind != "custom" || domain.Checked == 0 {

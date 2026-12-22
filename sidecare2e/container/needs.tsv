@@ -1,5 +1,6 @@
 # What a test needs in the worker beyond its build tags: exact Go test, need, value, build tags (tab-separated).
 # host-table: build the test and `ur` with testdata/<value>/api_hosts_v1.json over Sidecar's, and add that table's hosts.
+# js-program: VARIABLE=package. The case runs that main package, built for a page with these tags, in Node by its path.
 # module-test: the case runs this package's tests through `go test`, from the binary built with these tags.
 # release-ur: the `ur` a test stamps into a release of its own, with testdata/<value>/api_hosts_v1.json; UR_E2E_RELEASE_UR.
 # test-binary: VARIABLE=package. The case runs that package's own test binary, built with these tags, by its path.
@@ -37,7 +38,6 @@ TestE2eUserWeb2LiveChange	host-table	store5
 TestE2eUserWeb2ChargesEnd	host-table	store5
 TestE2eUserWeb2MemberRemoval	host-table	web1-browser
 TestE2eUserWeb3Machines	host-table	store5
-TestE2eUserStart6	host-table	web1-browser
 TestE2eUserStart5Thief	host-table	store5
 TestE2eUserStart6	release-ur	store5
 TestE2eUserStart6	host-table	store5
@@ -208,6 +208,7 @@ TestE2eUserMail6	host-table	store5
 TestE2eUserScope12	host-table	store5
 TestE2eUserScope13	module-test	sidecar	sidecar_testhooks
 TestE2eUserMail7	host-table	store5
+TestE2eUserMail8	host-table	store5
 TestE2eUserMail7WrongPasswords	host-table	store5
 TestE2eUserMail7LargeMailbox	host-table	store5
 TestE2eUserMail7Lan	host-table	store5
@@ -224,6 +225,7 @@ TestE2eUserRec6TwoVersions	host-table	store5
 TestE2eUserRec6TwoVersions	release-ur	store5
 TestE2eUserRec6UntrustedFolder	host-table	store5
 TestE2eUserRec6UntrustedFolder	release-ur	store5
+TestE2eUserAttach17	js-program	UR_ATTACH17_VERIFIER=sidecar/sidecartest/cmd/attestverify	sidecar_page
 TestE2eUserRec7	host-table	store5
 TestE2eUserNotice9	host-table	store5
 TestE2eUserScrub15	host-table	store5
@@ -231,11 +233,15 @@ TestE2eUserHome5	host-table	store5
 TestE2eUserHome6	host-table	store5
 TestE2eUserScope6	host-table	store5
 TestE2eUserScope6Uninstall	host-table	store5
+TestE2eUserHome5MailWaitsWhileFull	host-table	store5
+TestE2eUserHome7	host-table	store5
 TestE2eUserBw13	host-table	store5
 TestE2eUserBw14	host-table	store5
 TestE2eUserBw15	host-table	store5
 TestE2eUserBw16	host-table	store5
 TestE2eUserFind1	host-table	store5
+TestE2eUserFind2	host-table	store5
+TestE2eUserFind2Lies	host-table	store5
 TestE2eUserBw9	host-table	store5
 TestE2eUserBw10	host-table	store5
 TestE2eUserBw11	host-table	store5
@@ -255,3 +261,10 @@ TestE2eUserLife3	host-table	store5
 TestE2eUserLife4	host-table	store5
 TestE2eUserNotice2	site	mmm/ur.io/react
 TestE2eUserNotice4	site	mmm/ur.io/react
+TestE2eUserAttach1	host-table	store5
+TestE2eUserAttach1	release-ur	store5
+TestE2eUserAttach4	release-ur	store5
+TestE2eUserOvr3Community	host-table	store5
+TestE2eUserOvr4Community	host-table	store5
+TestE2eUserProg3	host-table	store5
+TestE2eUserScope10Island	host-table	store5
