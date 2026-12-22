@@ -149,7 +149,7 @@ type computeEnclaveWorld struct {
 	authority *enclaveWorldAuthority
 	policy    *computetest.FakeComputePolicy
 	signed    *computetest.FakeSignedPolicy
-	tickets   sidecar.ComputePolicySource
+	tickets   *computetest.FakeTicketHost
 	image     sidecar.EnclaveRoomImage
 	// The newest signed policy as the broker's verifier read it, nil in a world whose broker is another world's.
 	verified atomic.Pointer[sidecar.ComputePolicy]
