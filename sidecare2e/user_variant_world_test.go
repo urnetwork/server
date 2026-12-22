@@ -29,6 +29,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -598,6 +599,23 @@ func (self *userVariantNative) AwaitStorage(ctx context.Context, t testing.TB, m
 	}
 }
 
+// Waits until the device has followed its network's log to version.
+func (self *userVariantNative) AwaitConfig(ctx context.Context, t testing.TB, version uint64) {
+	t.Helper()
+	if err := s5Wait(ctx, func() error {
+		networks, err := readUserStartSelectionNetworks(ctx, self.s5NativeUr)
+		if err != nil {
+			return err
+		}
+		if len(networks) != 1 || networks[0].Config != string(sidecar.SidecarConfigFollowerStanding) || networks[0].ConfigPin < version {
+			return fmt.Errorf("the configuration is not at %d: %+v", version, networks)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the %s: %v\n%s", self.Name, err, self.recentLog())
+	}
+}
+
 // The last lines its daemon logged, for a failure's message.
 func (self *userVariantNative) recentLog() string {
 	kept, err := os.ReadFile(self.profile.log)
@@ -761,6 +779,64 @@ func (self *userVariantWorld) AllowMail(ctx context.Context, t testing.TB) {
 		t.Fatal("the starting policy has another shape")
 	}
 	policy := []byte(strings.Replace(implicit, grants, grants+strings.Join(defaultWorldSmokeMailSettings().AclGrants, ", ")+",", 1))
+	version := self.savePolicy(ctx, t, policy)
+	if self.Phone != nil && self.Phone.app.Core().StorageMode() == self.mode() {
+		if _, err := self.Phone.app.Core().ConfigFollower().Client().WaitFor(ctx, version); err != nil {
+			t.Fatalf("the phone follows Dana's policy: %v", err)
+		}
+	}
+	for _, native := range []*userVariantNative{self.Nas, self.Laptop} {
+		if native != nil && (self.Settings.Variant != userVariantIsland || native == self.policyDevice()) {
+			native.AwaitConfig(ctx, t, version)
+		}
+	}
+}
+
+// The `ur` device Dana saves a policy on: the one that holds the store, or an island that is a laptop's. Nil on hosted,
+// whose first device is Owner, and where the phone is the island.
+func (self *userVariantWorld) policyDevice() *userVariantNative {
+	switch {
+	case self.Settings.Variant == userVariantHosted:
+		return nil
+	case self.Nas != nil:
+		return self.Nas
+	case self.Phone == nil:
+		return self.Laptop
+	}
+	return nil
+}
+
+// Saves Dana's policy as the network's and answers the log's position it is in force from: with `ur acl push` and her
+// yes on the terminal of the device that holds the log, on hosted by the network's first device, and on a phone's own
+// island by the phone.
+func (self *userVariantWorld) savePolicy(ctx context.Context, t testing.TB, policy []byte) uint64 {
+	t.Helper()
+	if native := self.policyDevice(); native != nil {
+		path := filepath.Join(native.dir, "policy.hujson")
+		if err := os.WriteFile(path, policy, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pushing := native.Terminal(ctx, t, "acl", "push", path)
+		pushing.Await("[y/N] ")
+		pushing.Answer("yes")
+		words := pushing.Finish()
+		saved := regexp.MustCompile(`in force from the base at ([0-9]+)`).FindStringSubmatch(words)
+		if saved == nil {
+			t.Fatalf("ur acl push on the %s saved no policy: %q", native.Name, words)
+		}
+		version, err := strconv.ParseUint(saved[1], 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return version
+	}
+	if self.Settings.Variant == userVariantHosted {
+		pin, err := self.World.SaveAclPolicy(ctx, &WorldNetwork{T3Network: self.Network}, self.Owner, string(policy))
+		if err != nil {
+			t.Fatalf("save Dana's policy: %v", err)
+		}
+		return pin.GetVersion()
+	}
 	core := self.Phone.app.Core()
 	plan, err := core.PlanAclPolicy(ctx, policy)
 	if err != nil {
@@ -770,9 +846,7 @@ func (self *userVariantWorld) AllowMail(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatalf("save Dana's policy: %v", err)
 	}
-	if _, err := core.ConfigFollower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
-		t.Fatalf("follow Dana's policy: %v", err)
-	}
+	return pin.GetVersion()
 }
 
 // The recovery world of a variant: every device open, and newUserRecoveryWorld's movable calendar under api's log. An
