@@ -23,9 +23,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -33,6 +31,11 @@ const (
 	irevQwen  = "local-qwen-off"
 	irevGrok  = "local-grok-off"
 	irevGemma = "local-gemma-off"
+	// What Dana asks of each device's agent, and what it answers.
+	irevRepairTask    = "The row check fails. Fix it."
+	irevRepairAnswer  = "settings.env now counts both rows."
+	irevCorrectTask   = "The second April row is 22. Correct april.json."
+	irevCorrectAnswer = "april.json has the corrected row and total."
 	// What a check costs where every model runs on the device.
 	irevFree = "Up to $0.00 a check. The run holds $0.00 at its start."
 )
@@ -129,7 +132,9 @@ func withUserReviewRepository(t *testing.T, directory string, run func(testing.T
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world := NewWorld(t, DefaultWorldSettings())
+		settings := DefaultWorldSettings()
+		settings.CaseClose = caseCloseRunning.Load()
+		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
@@ -300,8 +305,8 @@ func (self *userReviewRepository) repair(t testing.TB, ctx context.Context) {
 	t.Helper()
 	const (
 		name      = "repair"
-		prompt    = "The row check fails. Fix it."
-		answer    = "settings.env now counts both rows."
+		prompt    = irevRepairTask
+		answer    = irevRepairAnswer
 		criterion = "Does settings.env count both April rows?"
 	)
 	self.build.reviewer(t, ctx, name, irevGemma, "", "", irevFree, "n")
@@ -399,8 +404,8 @@ func (self *userReviewRepository) remembers(t testing.TB, ctx context.Context) {
 	const (
 		name   = "totals"
 		first  = "Keep every total in whole euros. Save the April sheet as april.json."
-		next   = "The second April row is 22. Correct april.json."
-		answer = "april.json has the corrected row and total."
+		next   = irevCorrectTask
+		answer = irevCorrectAnswer
 		before = "{\n  \"month\": \"April\",\n  \"rows\": [\n    20,\n    21\n  ],\n  \"unit\": \"euro\",\n  \"currency\": \"EUR\",\n  \"source\": \"fixture\",\n  \"note\": \"synthetic\",\n  \"total\": 41\n}\n"
 	)
 	after := strings.NewReplacer("21\n", "22\n", "41\n", "42\n").Replace(before)
@@ -527,27 +532,16 @@ func (self *userReviewRepository) reviewed(t testing.TB, request *sidecar.InferR
 	return review
 }
 
-// Nothing either run said, and no secret of the repository's, is readable in
-// what the services hold.
-func (self *userReviewRepository) sealed(t testing.TB) {
+// The case's last step. Each device showed its own run, and nothing either run
+// said, and no secret of the repository's, is readable in what the services hold.
+func (self *userReviewRepository) finish(ctx context.Context, t testing.TB, closing *caseClose) {
 	t.Helper()
-	capture := self.world.T3().Net().Capture()
-	// a key a service keeps for itself, in the one Redis key its design gives it: the edges' daily keys (mx-1, tls-2) and
-	// a listener's lease key (D-SOCK-23)
-	for _, kept := range [][2]string{{"K_mxc_day", "redis {vhk}mx:"}, {"tls_visitor_fleet_daily", "redis {vhk}tls:"}, {"socket_ticket_lease_key", "redis {sg_"}} {
-		if err := capture.ExpectCredential(kept[0], sidecartest.PrivacyClassRedis, kept[1]); err != nil {
-			t.Fatal(err)
+	sayUserReview("build machine", irevRuns, self.build.shown(), irevRepairTask, irevRepairAnswer, irevGemma)
+	sayUserReview(irevLaptop, irevRuns, self.laptop.shown(), irevCorrectTask, irevCorrectAnswer, irevGemma)
+	for kind, texts := range map[string][]string{"IREV-1 prompt": {irevRepairTask, irevCorrectTask}, "IREV-1 answer": {irevRepairAnswer, irevCorrectAnswer}} {
+		for _, text := range texts {
+			closing.Plant(closing.currentCapture(), kind, text)
 		}
 	}
-	stores, err := sidecart3.CaptureStores(self.world.T3().Net(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, finding := range capture.Scan() {
-		t.Errorf("%s was readable in %s as %s: %s", finding.Needle, finding.Class, finding.Form, finding.Source)
-	}
-	objects, keys, rows := stores.Counts()
-	if objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
-		t.Fatalf("the privacy scan read %d objects, %d Redis keys and %d rows: %v", objects, keys, rows, stores.Errors())
-	}
+	closing.finish(ctx, t)
 }

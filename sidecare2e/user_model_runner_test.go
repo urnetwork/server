@@ -89,6 +89,7 @@ func TestE2eUserModel6(t *testing.T) {
 			requireUserDirectCalls(t, world, sent)
 		}
 		refuse("before-network-ack", 2, 0)
+		requireUserModelRunnerCannotAck(t, ctx, runner)
 		if _, err := runner.core.AckNetworkDisclosure(ctx, &sidecar.ComputeNetworkDisclosureAckArgs{
 			Id: directFixtureDisclosure, Version: 2, Locale: "en", Origin: sidecar.SidecarActConfirmed,
 		}); !errors.Is(err, sidecar.ErrNetworkDisclosureRefused) {
@@ -647,6 +648,30 @@ func newUserModelRunnerGateway(t testing.TB, ctx context.Context, world *directC
 	}
 }
 
+// What a job on the runner can type: the network's acknowledgment and its removal both want a person at a terminal, which
+// a job has not.
+func requireUserModelRunnerCannotAck(t testing.TB, ctx context.Context, runner *userCiRunner) {
+	t.Helper()
+	for _, method := range sidecar.DaemonComputeDisclosureMethods(nil) {
+		if err := runner.daemon.RegisterMethod(method); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, act := range []string{"ack", "remove"} {
+		command := exec.CommandContext(ctx, runner.binary, "disclosures", act, directFixtureDisclosure, "--network")
+		command.Dir, command.Env = runner.dir, userModelRunnerEnv(runner)
+		if output, err := runUserCliWithoutTty(command); err == nil || !bytes.Contains(output, []byte("needs a terminal")) {
+			t.Fatalf("the runner's own ur disclosures %s --network: %v\n%s", act, err, output)
+		}
+	}
+}
+
+// The environment of a command that a job runs beside the runner's daemon.
+func userModelRunnerEnv(runner *userCiRunner) []string {
+	return []string{"HOME=" + runner.dir, "XDG_RUNTIME_DIR=" + runner.dir, "XDG_CONFIG_HOME=" + runner.dir,
+		"XDG_STATE_HOME=" + runner.dir, "UR_INSTANCE=ci", "TERM=dumb"}
+}
+
 // Proves the listener and requests a token through the actual CLI. The shell
 // parks the child until its real peer PID can be attached to the fixture harness.
 func userModelRunnerGatewayToken(t testing.TB, ctx context.Context, runner *userCiRunner, processes *sidecartest.FakeProcessTable, agent string) string {
@@ -654,8 +679,7 @@ func userModelRunnerGatewayToken(t testing.TB, ctx context.Context, runner *user
 	command := exec.CommandContext(ctx, "/bin/sh", "-c", `IFS= read -r ready || exit 1; exec "$@"`, "fixture-gateway-token",
 		runner.binary, "gateway", "token", "--harness=codex", "--agent="+agent)
 	command.Dir = runner.dir
-	command.Env = []string{"HOME=" + runner.dir, "XDG_RUNTIME_DIR=" + runner.dir, "XDG_CONFIG_HOME=" + runner.dir,
-		"XDG_STATE_HOME=" + runner.dir, "UR_INSTANCE=ci", "TERM=dumb"}
+	command.Env = userModelRunnerEnv(runner)
 	var output bytes.Buffer
 	command.Stdout = &output
 	ready, err := command.StdinPipe()

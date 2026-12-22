@@ -49,9 +49,13 @@ type cacheStackSettings struct {
 	Lifetime           time.Duration
 	LongLifetime       time.Duration
 	BreakpointLifetime time.Duration
-	StepTimeout        time.Duration
+	// The tokens the Messages provider's template adds after a request's last marker.
+	OpeningTokens int64
+	StepTimeout   time.Duration
 	// Whether her devices' own Harness waits on the case's clock (cacheStackClock).
 	HarnessClock bool
+	// Edits each device's settings before it starts, after the world's own changes; nil leaves them.
+	Device func(world *cacheStackWorld, device *sidecar.SidecarSettings)
 	// Whether the world has a model inside verified hardware beside the provider's two (teeComputeWorld). Its instances
 	// each keep a cache by themselves, for the prices above but a write's, which costs what any input does.
 	Tee bool
@@ -208,7 +212,7 @@ func (self *cacheStackWorld) extend(t testing.TB, clock *directFixtureClock,
 	settings := self.settings
 	apis := map[string]sidecar.InferApiForm{cacheStackMarkedPart: sidecar.InferApiMessages, cacheStackBreakpointPart: sidecar.InferApiResponses}
 	marked := computetest.DefaultFakePrefixCacheSettings(computetest.FakePrefixCacheMessages)
-	marked.Lifetime, marked.LongLifetime = settings.Lifetime, settings.LongLifetime
+	marked.Lifetime, marked.LongLifetime, marked.OpeningTokenCount = settings.Lifetime, settings.LongLifetime, settings.OpeningTokens
 	breakpoints := computetest.DefaultFakePrefixCacheSettings(computetest.FakePrefixCacheResponses)
 	breakpoints.Explicit, breakpoints.Lifetime = true, settings.BreakpointLifetime
 	caches := map[sidecar.InferApiForm]*computetest.FakePrefixCache{}
@@ -234,6 +238,9 @@ func (self *cacheStackWorld) extend(t testing.TB, clock *directFixtureClock,
 		device: func(device *sidecar.SidecarSettings) {
 			if settings.HarnessClock {
 				device.Harness.SetClockForTest(self.harnessClock)
+			}
+			if settings.Device != nil {
+				settings.Device(self, device)
 			}
 		},
 		provider: func(args *computetest.FakeInferenceProviderArgs) {

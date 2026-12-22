@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// Runs a case on the direct compute world and ends it in closing, with a private note in the buyer's store that no
+// Runs a case on the direct compute world and ends it in closing, with a private note in a buyer's store that no
 // charge, treasury step or log may hold.
 func runPayClosedCompute(t *testing.T, closing *caseClose, run func(context.Context, *directComputeWorld)) {
 	t.Helper()
