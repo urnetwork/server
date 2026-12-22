@@ -572,8 +572,8 @@
         {
             "id": 13,
             "type": "timeseries",
-            "title": "Proxy Protocol UDP drops",
-            "description": "Packets rejected at the Proxy Protocol socket before QUIC, grouped by bounded reason.",
+            "title": "QUIC packets dropped at the socket",
+            "description": "Packets rejected at the Proxy Protocol socket before QUIC, grouped by bounded reason, and packets that QUIC lost because the system had no room to send them. Linux drops those by itself without an error, so that line normally stays at zero.",
             "gridPos": {"h": 8, "w": 12, "x": 12, "y": 45},
             "datasource": {"type": "prometheus", "uid": "warp-mimir"},
             "fieldConfig": {"defaults": {"unit": "pps", "min": 0}, "overrides": []},
@@ -582,6 +582,11 @@
                     "refId": "A",
                     "expr": "sum by (reason) (rate(urnetwork_connect_pp_dropped_packets_total{env=\"$env\",block=~\"$block\",host=~\"$host\"}[$__rate_interval]))",
                     "legendFormat": "{{reason}}"
+                },
+                {
+                    "refId": "B",
+                    "expr": "sum(rate(urnetwork_connect_quic_send_no_room_packets_total{env=\"$env\",block=~\"$block\",host=~\"$host\"}[$__rate_interval]))",
+                    "legendFormat": "no room to send"
                 }
             ]
         },
