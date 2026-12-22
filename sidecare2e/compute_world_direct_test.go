@@ -17,7 +17,6 @@ import (
 	"net/http"
 	"net/netip"
 	"strconv"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -85,36 +84,13 @@ type directComputeWorld struct {
 	engine         *computeservice.ComputeEngine
 	serviceLog     *sidecartest.PrivacyCapture
 	authorizeCount atomic.Int64
+	// What a case adds to the broker from its next start on, such as the enclave routes it serves.
+	edits     []func(host *sidecar.ServiceHost, deps *computeservice.ComputeEngineDeps, test *computeservice.ComputeEngineTestDeps)
+	extension *directComputeExtension
 	// Until when a provider the signed policy pins as TEE passes its production gate. The next broker start installs
 	// it. With none, the broker answers no TEE row, as a deployment without the payment authorities answers.
-	teeGate   computeservice.ComputeCatalogTeeEligibility
-	extension *directComputeExtension
-
-	brokerPolicyLock sync.Mutex
-	// the policy last verified for the broker, and the signed copy it was verified from
-	brokerPolicy       *sidecar.ComputePolicy
-	brokerPolicySigned *computetest.FakeSignedPolicy
-}
-
-// The signed policy as the broker holds it: verified under the fixture's release key, since a broker answers no TEE
-// row by a policy that carries no signature. Nil where it does not verify now.
-func (self *directComputeWorld) verifiedPolicy() *sidecar.ComputePolicy {
-	self.brokerPolicyLock.Lock()
-	defer self.brokerPolicyLock.Unlock()
-	signed := self.policy
-	if self.brokerPolicy != nil && self.brokerPolicySigned == signed {
-		return self.brokerPolicy
-	}
-	verifier, err := self.fakePolicy.Verifier(false)
-	if err != nil {
-		return nil
-	}
-	policy, err := verifier.Verify(signed.Document, signed.Signature, self.clock.Now())
-	if err != nil {
-		return nil
-	}
-	self.brokerPolicy, self.brokerPolicySigned = policy, signed
-	return policy
+	teeGate      computeservice.ComputeCatalogTeeEligibility
+	brokerPolicy directBrokerPolicy
 }
 
 // What a case adds to the direct world before its broker starts. A nil member adds nothing.
@@ -322,6 +298,9 @@ func (self *directComputeWorld) runDirectCompute(ctx context.Context, listeners 
 		if testDeps.Adapters, err = self.extension.adapters(self.provider); err != nil {
 			return err
 		}
+	}
+	for _, edit := range self.edits {
+		edit(host, deps, testDeps)
 	}
 	if err := computeservice.SetComputeEngineTestDeps(deps, testDeps); err != nil {
 		return err
