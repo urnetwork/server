@@ -118,6 +118,10 @@ type failedLoadSearch struct {
 	search.Search
 }
 
+func (self *failedLoadSearch) CurrentSearchUpdatePosition(ctx context.Context) search.SearchUpdatePosition {
+	panic(errFailedLoadSearch)
+}
+
 func (self *failedLoadSearch) OrderedSearchValues(ctx context.Context, startValueId server.Id, limit int) []*search.SearchValue {
 	panic(errFailedLoadSearch)
 }
