@@ -70,6 +70,9 @@ type caseCloseSettings struct {
 	RelayMostByteCount int64
 	// the most one network's contracts with volunteers' exits may draw
 	CarriedMostByteCount int64
+	// Keeps no request or answer of api and the blocks, for a case whose traffic is more than its container's memory
+	// holds. Such a case leaves its privacy check out. false.
+	DropTraffic bool
 }
 
 // A lease family whose key is a sorted set of holders, each scored by its lease's end in ms.
@@ -443,7 +446,7 @@ func (self *caseClose) listen(sidecarSettings *sidecart3.T3SidecarSettings) {
 	}
 	sidecarSettings.ApiTee = func(request *http.Request, body []byte, status int, answer []byte) {
 		capture := self.currentCapture()
-		if capture == nil {
+		if capture == nil || self.settings.DropTraffic {
 			return
 		}
 		head := &bytes.Buffer{}
@@ -479,6 +482,9 @@ func (self *caseClose) currentCapture() *sidecartest.PrivacyCapture {
 
 // Keeps what a block's server is asked and answers (CC1), and each message of a connection it upgrades.
 func (self *caseClose) wrap(name string, handler http.Handler) http.Handler {
+	if self.settings.DropTraffic {
+		return handler
+	}
 	return self.currentCapture().WrapHandler(name, handler)
 }
 
@@ -488,6 +494,9 @@ const caseExchangeName = "exchange"
 // Keeps each frame that server's exchange carries (CC2) and what it is asked (CC1). The exchange stands before the
 // world's capture is known, and no device dials it before.
 func (self *caseClose) wrapExchange(handler http.Handler) http.Handler {
+	if self.settings.DropTraffic {
+		return handler
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		capture := self.currentCapture()
 		if capture == nil {
@@ -702,6 +711,9 @@ func (self *caseClose) turnOnWorld(t testing.TB) {
 		t.Fatal("the close has no world: give it to NewWorld in WorldSettings.CaseClose")
 	}
 	if !self.LeftOut(sidecartest.CaseCheckPrivacy) {
+		if self.settings.DropTraffic {
+			t.Fatal("the close kept no traffic to scan: leave the privacy check out, or keep it")
+		}
 		privacy := *self.settings.Privacy
 		func() {
 			self.stateLock.Lock()
