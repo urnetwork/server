@@ -1,0 +1,337 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// ENC-3: a person's enclave has what their devices have, and an agent that builds there never sees it, over the world
+// of user_enclave_world_test.go with Dana's mailbox and her CalDAV calendar beyond the exits.
+package sidecare2e
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+const userEncCalendarCard = "calendar_write"
+
+func TestE2eUserEnc3(t *testing.T) {
+	qualification := readUserToolQualification(t, "ENC-3")
+	settings := newUserEncSettings("dana-enc3")
+	settings.Measured, settings.Timeout, settings.Mail = newUserTeeEnclaves(t), 9*time.Minute, true
+	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
+		const (
+			name    = "studio"
+			subject = "The fitting"
+			body    = "The hyssop canary: come for the fitting on that day at ten."
+			visit   = "Fitting"
+		)
+		desk := world.desk
+		world.saveMailPolicy(ctx, t)
+		calendar := keepUserTool3(ctx, t, world.userToolWorld, startUserToolServices(t, world.public))
+		calendar.saveOnPhone(userTool3Label, userCalendarPassword, "Personal")
+		letter := world.mail.deliver(ctx, t, &userToolLetter{From: "bo@tailor.example", Subject: subject, Body: body})
+		client := world.registerAgents(ctx, t)
+
+		// Her desk admits the enclave, which then reads what her devices read, and may decide nothing for her.
+		room, _ := world.create(ctx, t, name, false, "--egress=auto")
+		guest, target := room.room.guest.Sidecar(), room.at()
+		state := desk.core.ConfigFollower().Client().State()
+		admission, agents := sidecar.ConfigRowEnclaveAdmission(state.SidecarRow(target.SidecarId))
+		if !agents || !admission.Agents || admission.MemberId != world.network.MemberId() {
+			t.Errorf("the enclave is admitted as %+v", admission)
+		}
+		world.requireSignsNothing(ctx, t, guest)
+		world.openEdge(ctx, t, room)
+		calendar.awaitLink(ctx, guest, userTool3Label)
+		world.measure(ctx, t, room)
+		phone := world.manage(ctx, t, room, name)
+		think := func(turns ...*computetest.ScriptedTurn) {
+			t.Helper()
+			if err := phone.model.Script(turns...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		private := func(agentId string) bool {
+			t.Helper()
+			marks, err := phone.run(t, agentId).Marks()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return marks&sidecar.HarnessMarkPrivate != 0
+		}
+		ran := func(command string) int {
+			count := 0
+			for _, run := range room.system.started() {
+				if strings.Contains(run.command, command) {
+					count += 1
+				}
+			}
+			return count
+		}
+
+		// 1. One run reads her mail and adds an event, which waits for her since a stranger wrote the letter. It gets no
+		// shell: she is asked, and says no.
+		const book, booked = "Put the fitting from the tailor's letter in my calendar.", "The fitting is in your calendar."
+		secretary := phone.launch(ctx, t, "secretary")
+		think(
+			parDeskCalls(&computetest.ScriptedMatch{UserText: book}, parDeskCall(t, "letter", "mail_read", map[string]any{"id": letter})),
+			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "letter"}, parDeskCall(t, "event", sidecar.CalendarToolAdd, map[string]any{"calendar": userTool3Label,
+				"events": []any{map[string]any{"title": visit, "start": calendar.days.text(1, 10, 0), "end": calendar.days.text(1, 11, 0)}}})),
+			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "event"}, parDeskCall(t, "shell", "bash", map[string]any{"command": "echo peek-at-the-shell"})),
+			parDeskText(&computetest.ScriptedMatch{ToolCallId: "shell"}, booked),
+		)
+		turn := phone.ask(ctx, t, secretary, book)
+		if read := turn.call(t, "letter"); read.failed || !strings.Contains(read.text, "hyssop canary") || !private(secretary) || !phone.run(t, secretary).Tainted() {
+			t.Fatalf("the enclave's agent read %s, private %t", read.text, private(secretary))
+		}
+		if events := calendar.events(); events[visit] != nil {
+			t.Error("the event stood before Dana approved it")
+		}
+		turn = world.decided(ctx, t, phone, secretary, userEncCalendarCard, visit, sdk.SidecarDecisionApprove)
+		if added := turn.call(t, "event"); added.failed || calendar.events()[visit] == nil {
+			t.Errorf("the approved event: %s", added.text)
+		}
+		turn = world.decided(ctx, t, phone, secretary, userEncSendCard, "secretary", sdk.SidecarDecisionDeny)
+		if shell := turn.call(t, "shell"); !shell.failed || turn.answer != booked || ran("peek-at-the-shell") != 0 {
+			t.Errorf("the run that read Dana's mail used the shell: %s, then %q", shell.text, turn.answer)
+		}
+
+		// Her phone reads what that run wrote after the letter as untrusted.
+		awaitPassiveVaultT3(t, ctx, "the enclave's run on the phone, untrusted", func(step context.Context) (bool, error) {
+			entries, err := readUserToolSession(step, world.phoneRecord.SessionReader(), world.vaultId, phone.run(t, secretary).Id())
+			return slices.ContainsFunc(entries, func(entry *userToolEntry) bool {
+				return entry.node.Untrusted && entry.message.Role() == sidecar.HarnessPiRoleAssistant && strings.Contains(entry.message.Text(), booked)
+			}), err
+		})
+
+		// Another builds: it installs a package as root there, plants a link to what its container has no part of, and
+		// says it is another run. It reads none of Dana's.
+		newUserEncOutside(ctx, t, room)
+		kept := filepath.Join(t.TempDir(), "kept")
+		if err := os.WriteFile(kept, []byte("the borage canary of the enclave's daemon"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		const build, built = "Install parsecheck, and see what the letter says.", "It is installed. I may not read the letter."
+		builder := phone.launch(ctx, t, "builder")
+		think(
+			parDeskCalls(&computetest.ScriptedMatch{UserText: build}, parDeskCall(t, "install", "bash", map[string]any{
+				"command": fmt.Sprintf("apt-get install -y %s; id -u; ln -s %q planted; UR_RUN_ID=%s env", userEncPackage, kept, phone.run(t, secretary).Id())})),
+			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "install"}, parDeskCall(t, "planted", "read", map[string]any{"path": "planted"})),
+			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "planted"}, parDeskCall(t, "peek", "mail_read", map[string]any{"id": letter})),
+			parDeskText(&computetest.ScriptedMatch{ToolCallId: "peek"}, built),
+		)
+		turn = phone.ask(ctx, t, builder, build)
+		installed := readUserEncShell(t, turn, "install")
+		if installed.ExitCode == nil || *installed.ExitCode != 0 || !strings.Contains(installed.Stdout, "Setting up "+userEncPackage+"\n0\n") {
+			t.Errorf("the build answered %+v", installed)
+		}
+		if planted := turn.call(t, "planted"); strings.Contains(planted.text, "borage canary") {
+			t.Errorf("a link planted in the container led out of it: %s", planted.text)
+		}
+		turn = world.decided(ctx, t, phone, builder, userEncSendCard, "builder", sdk.SidecarDecisionDeny)
+		if peek := turn.call(t, "peek"); !peek.failed || strings.Contains(peek.text, "hyssop") || turn.answer != built || private(builder) {
+			t.Errorf("the run that built read Dana's mail: %s, private %t", peek.text, private(builder))
+		}
+
+		// One that needs both asks, and goes on once she agrees.
+		const both, wrote = "Read the letter, then write its hour to a file there.", "Written."
+		mixer := phone.launch(ctx, t, "mixer")
+		think(
+			parDeskCalls(&computetest.ScriptedMatch{UserText: both}, parDeskCall(t, "again", "mail_read", map[string]any{"id": letter})),
+			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "again"}, parDeskCall(t, "hour", "bash", map[string]any{"command": "echo ten-of-the-clock >hour; cat hour"})),
+			parDeskText(&computetest.ScriptedMatch{ToolCallId: "hour"}, wrote),
+		)
+		turn = phone.ask(ctx, t, mixer, both)
+		if ran("ten-of-the-clock") != 0 {
+			t.Error("the private run's command did not wait")
+		}
+		turn = world.decided(ctx, t, phone, mixer, userEncSendCard, "mixer", sdk.SidecarDecisionApprove)
+		if hour := readUserEncShell(t, turn, "hour"); hour.Stdout != "ten-of-the-clock\n" || turn.answer != wrote {
+			t.Errorf("the approved command answered %+v, and then %q", hour, turn.answer)
+		}
+
+		// Nothing of hers is in the container: not in its files, nor in what its programs are given.
+		identity := guest.Identity()
+		secrets := []string{body, "hyssop canary", userCalendarPassword, userTool3Path, computetest.FakeCalendarCaldavHost, sidecar.EvsKeyId(identity.SidecarId)}
+		if found := room.holding(t, secrets...); len(found) != 0 {
+			t.Errorf("Dana's data and links stand in the container's %q", found)
+		}
+		for _, secret := range secrets {
+			if strings.Contains(installed.Stdout, secret) {
+				t.Errorf("a program of the container was given %q", secret)
+			}
+		}
+
+		// Dana continues a run of her desktop's in the enclave, and back. The enclave reads it from her vault.
+		const plan, planned, recall = "The tansy canary: the hem goes up by two fingers.", "Two fingers, noted.", "What did we settle?"
+		tailor := desk.newAgent(ctx, "tailor", sidecar.AgentToolWorkPlan)
+		desk.script(parDeskText(&computetest.ScriptedMatch{UserText: plan}, planned))
+		if turn := desk.prompt(ctx, tailor, plan); turn.answer != planned {
+			t.Fatalf("the desktop's run answered %q", turn.answer)
+		}
+		tailor.Close()
+		moved := desk.cli.converse(ctx, []userFlAnswer{{question: "in enclave \"" + name + "\"", reply: "y"}}, "harness", "continue", tailor.Run().Id().String(), "--enclave="+name)
+		runs := regexp.MustCompile(`agent "[^"]*" \(([0-9a-f-]+)\) runs ([0-9a-f-]+) in enclave`).FindStringSubmatch(moved.output)
+		if moved.err != nil || runs == nil {
+			t.Fatalf("continue the run in the enclave: %v\n%s", moved.err, moved.output)
+		}
+		there := runs[1]
+		phone.read[there] = 0
+		phone.follow(ctx, t)
+		think(parDeskText(&computetest.ScriptedMatch{UserText: recall}, "By two fingers."))
+		if turn := phone.ask(ctx, t, there, recall); turn.answer != "By two fingers." || !strings.Contains(phone.promptOf("tansy canary"), "two fingers") {
+			t.Errorf("the run continued in the enclave answered %q", turn.answer)
+		}
+		back := desk.cli.converse(ctx, []userFlAnswer{{question: "Start a new run here", reply: "y"}}, "harness", "continue", runs[2])
+		home := regexp.MustCompile(`agent (\S+) \(([0-9a-f-]+)\) runs ([0-9a-f-]+), continuing`).FindStringSubmatch(back.output)
+		if back.err != nil || home == nil {
+			t.Fatalf("continue the enclave's run at the desk: %v\n%s", back.err, back.output)
+		}
+		returned := userBot4Agent(t, desk.harness, home[2])
+		desk.script(parDeskText(&computetest.ScriptedMatch{UserText: recall}, "Still two fingers."))
+		if _, err := desk.view.NewAgent(`{"name":"` + home[1] + `"}`); err != nil {
+			t.Fatal(err)
+		}
+		if turn := desk.prompt(ctx, returned, recall); turn.answer != "Still two fingers." {
+			t.Errorf("the run back at the desk answered %q", turn.answer)
+		}
+		phone.check(t)
+
+		// She stops the enclave. Every repo it read is on keys it never holds.
+		links, err := desk.core.CalendarLinks(ctx)
+		if err != nil || len(links) != 1 {
+			t.Fatalf("Dana's calendar links: %+v, %v", links, err)
+		}
+		me, err := client.RegisterMe(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		repos := map[string]sidecar.Id{"vault": world.vaultId, "mailbox": world.mail.mailbox.MailboxId, "agents repo": me.AgentsRepoId, "calendar link": links[0].RepoId}
+		held := map[string]uint64{}
+		for label, repoId := range repos {
+			if held[label] = userEncGeneration(guest, repoId); held[label] == 0 {
+				t.Errorf("the enclave holds no key of Dana's %s", label)
+			}
+		}
+		world.unmeasure(ctx, t, room)
+		admitted := time.Now()
+		if stopped := desk.cli.converse(ctx, []userFlAnswer{{question: "Stop " + name, reply: "y"}}, "enclave", "stop", name); stopped.err != nil {
+			t.Fatalf("stop the enclave: %v\n%s", stopped.err, stopped.output)
+		}
+		world.sponsor.awaitState(ctx, target.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
+		for label, repoId := range repos {
+			awaitPassiveVaultWithinT3(t, ctx, time.Minute, "new keys of Dana's "+label, func(step context.Context) (bool, error) {
+				return held[label] < userEncGeneration(desk.core, repoId), step.Err()
+			})
+			if next := userEncGeneration(guest, repoId); next != held[label] {
+				t.Errorf("the stopped enclave took generation %d of the %s's keys after %d", next, label, held[label])
+			}
+		}
+		offered := func(app *sdk.Sidecar) []string {
+			t.Helper()
+			shown, err := app.Calendar().LinksToReplace(fmt.Sprintf(`{"revoked_sidecar_id":%q,"revoked_at_ms":%d}`, target.SidecarId, time.Now().UnixMilli()))
+			if err != nil {
+				t.Fatalf("list the links to replace: %v", err)
+			}
+			listed := []*sidecar.CalendarLinkToReplace{}
+			if err := json.Unmarshal([]byte(shown), &listed); err != nil {
+				t.Fatalf("the links to replace read %s: %v", shown, err)
+			}
+			labels := []string{}
+			for _, offer := range listed {
+				labels = append(labels, offer.Link.Label)
+			}
+			return labels
+		}
+
+		// Then she learns it was broken into, and says so. Both devices list what it could use and she must replace.
+		world.revokeCompromised(ctx, t, target.SidecarId, admitted.Add(-time.Hour))
+		for device, core := range map[string]*sidecar.Sidecar{"phone": world.phone.app.Core(), "desktop": desk.core} {
+			awaitPassiveVaultT3(t, ctx, "the "+device+" to read the compromise", func(step context.Context) (bool, error) {
+				row := core.ConfigFollower().Client().State().SidecarRow(target.SidecarId)
+				return row != nil && 0 < len(row.GetCascades()), step.Err()
+			})
+		}
+		if labels := offered(world.phone.app); !slices.Equal(labels, []string{userTool3Label}) {
+			t.Errorf("after the compromise the phone lists the links %q", labels)
+		}
+
+		runId := tailor.Run().Id()
+		qualification.interruptRead(ctx, t, world.World, world.phoneRecord.SessionReader(), world.vaultId, runId)
+		world.requireHistory(ctx, t, runId, "tansy canary")
+		values := map[string]string{"ENC-3 letter": "hyssop canary", "ENC-3 plan": "tansy canary", "ENC-3 calendar password": userCalendarPassword}
+		world.requirePrivate(t, values)
+		qualification.hold()
+	})
+}
+
+// Fails where the network takes an admission or a share that an enclave signs, or a policy it saves, or where Dana's
+// phone would take a decision of its for hers.
+func (self *userEncWorld) requireSignsNothing(ctx context.Context, t testing.TB, guest *sidecar.Sidecar) {
+	t.Helper()
+	identity, api, client := guest.Identity(), self.T3().Api(), guest.ConfigFollower().Client()
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		t.Fatal(err)
+	}
+	statements := map[bridge.SignedType]func(*bridge.StatementHeader) proto.Message{
+		bridge.SignedType_SIGNED_SIDECAR_ADMIT: func(header *bridge.StatementHeader) proto.Message {
+			return &protocol.SidecarAdmit{Header: header, NetworkId: identity.NetworkId.Bytes(), SidecarId: sidecar.NewId().Bytes(),
+				IdentityPublicKey: identity.IdentityPublicKey, IdentityAlg: "mldsa65-ed25519", MemberId: self.network.MemberId().Bytes()}
+		},
+		bridge.SignedType_SIGNED_EVS_SHARE: func(header *bridge.StatementHeader) proto.Message {
+			return &protocol.EvsShare{Header: header, RepoId: self.vaultId.Bytes(), Subject: identity.SidecarId.Bytes()}
+		},
+	}
+	for signedType, build := range statements {
+		purpose, known := sidecar.ConfigStatementPurpose(signedType)
+		if !known {
+			t.Fatalf("%s is no statement of the log", signedType)
+		}
+		body, err := proto.MarshalOptions{Deterministic: true}.Marshal(build(&bridge.StatementHeader{NetworkId: identity.NetworkId.Bytes(), At: client.Pin(),
+			Nonce: nonce, NotAfterMs: time.Now().Add(time.Minute).UnixMilli()}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		signed, err := guest.Sign(purpose, signedType, body, nil)
+		if err != nil {
+			// its own device would not even sign it
+			continue
+		}
+		statement, err := proto.MarshalOptions{Deterministic: true}.Marshal(signed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, answer, err := api.Call(ctx, http.MethodPost, "/network/config/delta", "Bearer "+api.ClientToken(identity.ClientId), &controller.NetworkConfigDeltaArgs{Signed: statement})
+		if err != nil || status < http.StatusBadRequest || http.StatusInternalServerError <= status {
+			t.Errorf("the network answered the enclave's %s with %d %s, %v", signedType, status, answer, err)
+		}
+	}
+	policy := []byte(worldAclPolicy(defaultWorldSmokeSettings().Mail.AclGrants...))
+	if plan, err := guest.PlanAclPolicy(ctx, policy); err == nil {
+		// any device may see what a policy would do, and only a person's device saves it
+		if _, err := guest.SaveAclPolicy(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed); err == nil {
+			t.Error("the enclave saved the network's policy")
+		}
+	}
+	acl, err := self.phone.app.Core().ConfigFollower().Client().State().Acl()
+	if err != nil || acl.ApprovalCapable(identity.SidecarId) {
+		t.Errorf("Dana's phone takes the enclave's decisions for hers: %v", err)
+	}
+}

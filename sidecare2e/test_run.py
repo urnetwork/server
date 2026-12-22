@@ -7,10 +7,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from run import SEED_LIMIT, USER_TESTS, WALL_MINUTES, campaign_plan, package_plan, phase_minutes, run_package, shard_plan
+from run import SEED_LIMIT, SUITE_GROUP_TESTS, USER_TESTS, WALL_MINUTES, campaign_plan, package_plan, phase_minutes, run_package, shard_plan
 from run import source_revisions, source_tips
 from run import test_selection as select_tests
-from run import user_inventory, user_plan, verify_events
+from run import planned_test, user_inventory, user_plan, verify_events
+from suite_source import SuiteSource
 
 
 class UserQualificationTest(unittest.TestCase):
@@ -72,8 +73,34 @@ class UserQualificationTest(unittest.TestCase):
         self.assertTrue(any("outside the parent test run" in problem for problem in self.verify(events)))
 
     def test_scheduled_phase_gets_the_recorded_seed(self):
-        phases = package_plan("full", "go", "example.test", {("sidecare2e", False): [self.name]}, 42)
+        phases = package_plan("go", "example.test", {("sidecare2e", False): [self.name]}, 42)
         self.assertEqual({"SIDECAR_E2E_SEED": "42"}, phases[0]["environment"])
+
+    def test_the_suites_tests_run_in_groups_with_time_for_each(self):
+        tests = [f"TestE2eWorld{index}" for index in range(2 * SUITE_GROUP_TESTS + 1)]
+        phases = package_plan("go", "example.test", {("sidecare2e", False): tests, ("sidecare2e", True): ["TestE2eWorldGitHost"],
+                                                     ("api", False): ["TestRoutes"]}, 42)
+        self.assertEqual([*tests, "TestE2eWorldGitHost", "TestRoutes"], [name for phase in phases for name in phase["required"]])
+        self.assertEqual([60, 60, 10, 10, 10], [phase["minutes"] for phase in phases])
+        self.assertEqual(len(phases), len({phase["log_prefix"] for phase in phases}))
+        self.assertTrue(all(phase["minutes"] <= min(WALL_MINUTES["nightly"], WALL_MINUTES["full"]) for phase in phases))
+
+    def test_a_replay_names_cases_and_package_tests_and_nothing_it_lacks(self):
+        users = user_inventory(USER_TESTS)
+        selection = {("sidecare2e", False): ["TestE2eWorldSmoke", "TestE2eBlogger"], ("api", False): ["TestSidecarSyncRoutes"]}
+        qualified = {("TestE2eUserWeb1", "hosted"): (), ("TestE2eUserFind1", "hosted"): (), ("TestE2eUserFind1Again", "hosted"): ()}
+
+        def names(*tests, leg=None):
+            options = SimpleNamespace(mode="nightly", leg=leg, test=list(tests), variant=None)
+            return [name for phase in campaign_plan(options, "go", "example.test", users, selection, qualified, 42)
+                    if "command" in phase for name in phase["required"]]
+
+        self.assertEqual(["TestE2eBlogger", "TestE2eUserWeb1"], names("WEB-1", "TestE2eBlogger"))
+        self.assertEqual({"TestE2eUserFind1", "TestE2eUserFind1Again"}, set(names("FIND-1")))
+        self.assertEqual(["TestE2eUserFind1Again"], names("TestE2eUserFind1Again", leg="stack"))
+        for tests, leg in ((("WEB-1", "WEB-99"), None), (("TestE2eBlogger",), "stack")):
+            with self.subTest(tests=tests), self.assertRaisesRegex(ValueError, tests[-1]):
+                names(*tests, leg=leg)
 
     def test_full_user_plan_shards_every_variant_and_seed_once(self):
         users = user_inventory(USER_TESTS)
@@ -107,23 +134,24 @@ class UserQualificationTest(unittest.TestCase):
                 "nightly stack - sidecare2e TestE2eWorldSmoke\n"
                 "nightly stack - controller TestSidecarSyncVersionsAndCore\n"
                 "user stack hosted sidecare2e TestE2eUserWeb1 tags=sidecar_native_s5,sidecar_page_console\n"
-                "user stack hosted sidecare2e TestE2eUserFind1\n", encoding="utf-8")
+                # A tag that every user phase has already changes nothing.
+                "user stack hosted sidecare2e TestE2eUserFind1 tags=sidecar_testhooks\n", encoding="utf-8")
             with patch("run.SCHEDULED_TESTS", schedule):
                 for mode, seeds in (("smoke", ("42",)), ("nightly", ("42",)), ("full", ("42", "43", "44"))):
                     with self.subTest(mode=mode):
                         _, qualified = select_tests(mode, users)
-                        options = SimpleNamespace(mode=mode, leg="stack", test="WEB-1", variant="hosted")
+                        options = SimpleNamespace(mode=mode, leg="stack", test=["WEB-1"], variant="hosted")
                         phases = user_plan(options, "go", "example.test", users, qualified, 42)
                         self.assertEqual(list(seeds), [phase["seed"] for phase in phases])
                         for phase in phases:
                             self.assertEqual(["TestE2eUserWeb1"], phase["required"])
                             self.assertEqual(baseline + ",sidecar_page_console", phase["command"][7])
-                        options.test = "FIND-1"
+                        options.test = ["FIND-1"]
                         control = user_plan(options, "go", "example.test", users, qualified, 42)
                         self.assertTrue(control)
                         self.assertTrue(all(phase["command"][7] == baseline for phase in control))
 
-                options = SimpleNamespace(mode="nightly", leg="stack", test="WEB-1", variant="store")
+                options = SimpleNamespace(mode="nightly", leg="stack", test=["WEB-1"], variant="store")
                 _, qualified = select_tests(options.mode, users)
                 store, = user_plan(options, "go", "example.test", users, qualified, 42)
                 self.assertIn("unavailable", store)
@@ -204,9 +232,27 @@ class UserQualificationTest(unittest.TestCase):
             missing += [f"{package} {name}" for name in phase["required"] if name not in held[(package, frozenset(tags))]]
         self.assertEqual([], missing)
 
+    def test_the_build_without_test_hooks_asks_for_none(self):
+        """A lane builds the suite with the hooks alone, so one call in a file both builds share stops every scheduled run."""
+        shared = [path for path in USER_TESTS.parent.glob("*_test.go")
+                  if "sidecar_testhooks" not in re.search(r"^//go:build .*", path.read_text(encoding="utf-8"), re.M)[0]]
+        self.assertEqual([], [path.name for path in shared if re.search(r"\w+ForTest\(", path.read_text(encoding="utf-8"))])
+
+    def test_every_scheduled_case_can_print_the_receipt_its_row_needs(self):
+        """A case that passes without its receipt, or with one that names no planned case, fails in every scheduled run."""
+        users = user_inventory(USER_TESTS)
+        suite, silent = SuiteSource(), []
+        for name in sorted({name for name, _ in select_tests("full", users)[1]}):
+            if not suite.always_skips(name) and "SIDECAR_E2E_QUALIFICATION" not in suite.reach(name):
+                silent.append(f"{planned_test(users, name).case} {name}")
+        self.assertEqual([], silent)
+
     def test_a_failure_names_the_error_that_go_marked(self):
         lines = (("    user_pay_test.go:70: the refund arrived\n", {}),
-                 ("    user_pay_test.go:80: the charge stayed open\n", {"OutputType": "error"}),
+                 ("    user_pay_test.go:80: the case's own process: exit status 1\n", {"OutputType": "error"}),
+                 ("            user_pay_test.go:95: the charge opened\n", {"OutputType": "error-continue"}),
+                 ("            user_pay_test.go:96: the charge stayed open\n", {"OutputType": "error-continue"}),
+                 ("            user_pay_test.go:97: the case ended\n", {"OutputType": "error-continue"}),
                  ("    user_pay_test.go:90: the world closed\n", {}))
         events = [self.event("start"), self.event("run", Test=self.name),
                   *(self.event("output", Test=self.name, Output=line, **marks) for line, marks in lines),
@@ -215,7 +261,7 @@ class UserQualificationTest(unittest.TestCase):
             log = Path(directory) / "events.jsonl"
             log.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
             _, _, problems, _ = verify_events(log, self.package, [self.name])
-        self.assertEqual(f"{self.name} failed: the charge stayed open", problems[0])
+        self.assertEqual(f"{self.name} failed: the case's own process: exit status 1 | the charge stayed open | the case ended", problems[0])
 
     def test_the_launcher_keeps_the_walls_shards_are_planned_for(self):
         launcher = USER_TESTS.parent.parent / "sidecar-e2e.sh"
@@ -281,7 +327,7 @@ class UserQualificationTest(unittest.TestCase):
             schedule = Path(directory) / "scheduled-tests.txt"
             with patch("run.SCHEDULED_TESTS", schedule):
                 for row in (prefix + "tags=", prefix + "tags=sidecar_native_s5,", prefix + "tags=-overlay",
-                            prefix + "tags=sidecar_native_s5,sidecar_native_s5", prefix + "tags=sidecar_pending",
+                            prefix + "tags=sidecar_native_s5,sidecar_native_s5",
                             prefix + "tags=sidecar_native_s5 tags=sidecar_page_console",
                             prefix + "TestE2eUserFind1 tags=sidecar_native_s5",
                             prefix + "tags=sidecar_native_s5\n" + prefix + "tags=sidecar_other",

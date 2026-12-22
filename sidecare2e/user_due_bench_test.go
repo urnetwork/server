@@ -8,12 +8,14 @@
 package sidecare2e
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
@@ -21,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/urnetwork/sidecar"
@@ -37,6 +40,8 @@ const (
 	// This build's own version is stamped only at release.
 	due29HarnessVersion = "test"
 	due29Later          = "Work on just this agreed later item"
+	// How the Harness asks for a grade of work that has no test.
+	due29Grade = "Grade the result."
 
 	// What every model call uses, and the list price of a token each way.
 	due29InputTokens  = uint64(1000)
@@ -56,6 +61,9 @@ var due29Deadline = regexp.MustCompile(`Have it ready (in \d+ minutes)`)
 
 // The numbers as the task's file has them.
 var due29Numbers = regexp.MustCompile(`numbers[^\[]*\[([0-9, ]+)\]`)
+
+// An answer's file.
+var due29Answer = regexp.MustCompile(`(?:sum|largest|smallest)\.json`)
 
 // One scripted model under measurement.
 type due29Model struct {
@@ -138,6 +146,10 @@ func (self *due29Engine) answer(messages []*sidecar.InferMessage) (string, *side
 			}
 		}
 		if message.Role == sidecar.InferRoleUser {
+			if strings.Contains(text, due29Grade) {
+				grade, err := due29Grades(text)
+				return grade, nil, 0, err
+			}
 			if named := due29Deadline.FindStringSubmatch(text); named != nil {
 				due = named[1]
 			}
@@ -200,6 +212,22 @@ func (self *due29Engine) answer(messages []*sidecar.InferMessage) (string, *side
 		return "", self.plan("finish", "done", int(estimate/time.Minute), due, skeleton), 0, nil
 	}
 	return "The sum is written.", nil, 0, nil
+}
+
+// The grade of a finished run, which finds each criterion met by the first
+// answer among its sources. The bench's key, not this, decides what counts.
+func due29Grades(asked string) (string, error) {
+	_, sources, _ := strings.Cut(asked, "(from sources)")
+	evidence := due29Answer.FindString(sources)
+	if evidence == "" {
+		return "", fmt.Errorf("no answer to grade in %.400q", asked)
+	}
+	var rows []map[string]any
+	for _, category := range []string{"delivery", "shape", "faithfulness", "consistency", "usability", "finish"} {
+		rows = append(rows, map[string]any{"category": category, "criterion": "The answer is in its file", "met": true, "evidence": evidence})
+	}
+	data, err := json.Marshal(rows)
+	return string(data), err
 }
 
 // One tool call with its arguments.
@@ -269,20 +297,54 @@ func (self due29Skill) Register(_ context.Context, registration *sidecar.Harness
 	return registration.Name, nil
 }
 
+// Where a trial's session and run are kept.
+type due29Device struct {
+	journal *sidecar.SessionJournal
+	runs    *sidecar.RunStore
+}
+
+// Adds a device to the bench host. A journal takes one entry at a time, so
+// trials side by side need more than one.
+func newDue29Device(t testing.TB, net *sidecartest.Net, name string) due29Device {
+	t.Helper()
+	device, err := net.AddSidecar(name, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal, err := device.Sidecar().SessionJournal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := device.Sidecar().Runs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return due29Device{journal: journal, runs: runs}
+}
+
 // One model's place on the bench host.
 type due29Bench struct {
 	model     due29Model
-	journal   *sidecar.SessionJournal
-	runs      *sidecar.RunStore
+	devices   []due29Device
 	directory string
 	container func(directory string) (sidecar.HarnessContainer, string)
 	// The windows the bench set, by task, for the trials which come without one.
 	windows map[string]time.Duration
-	count   atomic.Int64
+	// What the bench has yet to ask for and what each deadline trial did, with
+	// the first task among them.
+	ahead map[harnessbench.DeadlineTrial]harnessbench.DeadlineOutcome
+	ran   map[harnessbench.DeadlineTrial]harnessbench.CalibrationObservation
+	first string
+	count atomic.Int64
 }
 
 // What each arm of a setting's comparison did, by what the bench asked for.
 type due29Arms map[harnessbench.SettingRequest]harnessbench.CalibrationObservation
+
+// The clocks a deadline trial can run under.
+func due29Frames() []harnessbench.DeadlineFrame {
+	return []harnessbench.DeadlineFrame{harnessbench.DeadlineHidden, harnessbench.DeadlineCountdown, harnessbench.DeadlineTiers, harnessbench.DeadlinePhase}
+}
 
 // The settings row a clock treatment is served under.
 func due29Frame(frame harnessbench.DeadlineFrame) *sidecar.HarnessModelSettings {
@@ -302,59 +364,102 @@ func (self *due29Bench) calibrate(ctx context.Context, request harnessbench.Cali
 	return outcome.Observation, err
 }
 
-// Runs one deadline trial under its clock.
+// Runs a task's deadline trials of one round. The bench asks for them one by
+// one, each clock with the skeleton rule and without, and no trial knows of
+// another, so the first that is asked for starts all of them.
 func (self *due29Bench) deadline(ctx context.Context, trial harnessbench.DeadlineTrial) (harnessbench.DeadlineOutcome, error) {
 	self.windows[trial.Trial.TaskId] = trial.Window
-	return self.trial(ctx, trial, due29Frame(trial.Frame))
+	self.first = cmp.Or(self.first, trial.Trial.TaskId)
+	outcome, found := self.ahead[trial]
+	if !found {
+		var trials []harnessbench.DeadlineTrial
+		for _, frame := range due29Frames() {
+			for _, skeleton := range []bool{false, true} {
+				each := trial
+				each.Frame, each.Skeleton = frame, skeleton
+				trials = append(trials, each)
+			}
+		}
+		outcomes, errs := make([]harnessbench.DeadlineOutcome, len(trials)), make([]error, len(trials))
+		var wait sync.WaitGroup
+		for index, each := range trials {
+			wait.Go(func() { outcomes[index], errs[index] = self.trial(ctx, each, due29Frame(each.Frame)) })
+		}
+		wait.Wait()
+		if err := errors.Join(errs...); err != nil {
+			return outcome, err
+		}
+		for index, each := range trials {
+			self.ahead[each] = outcomes[index]
+		}
+		if outcome, found = self.ahead[trial]; !found {
+			return outcome, fmt.Errorf("the bench host has no clock %q", trial.Frame)
+		}
+	}
+	self.ran[trial] = outcome.Observation
+	return outcome, nil
 }
 
 // Runs one arm of a setting's comparison: the shipped clock with that one
-// setting changed, or for the clock itself the countdown against the phase.
+// setting changed, or for the clock itself the countdown against the phase. An
+// arm that is a clock the deadline tasks already ran under is those runs, so
+// every setting is held against the one control.
 func (self *due29Bench) setting(ctx context.Context, request harnessbench.SettingRequest) (harnessbench.CalibrationObservation, error) {
-	window := self.windows[request.Trial.TaskId]
-	if window == 0 {
-		return harnessbench.CalibrationObservation{}, fmt.Errorf("no deadline was measured on %s", request.Trial.TaskId)
-	}
-	trial := harnessbench.DeadlineTrial{Trial: request.Trial, Round: request.Round, Frame: harnessbench.DeadlineTiers, Window: window}
+	trial := harnessbench.DeadlineTrial{Trial: request.Trial, Round: request.Round, Frame: harnessbench.DeadlineTiers, Window: self.windows[request.Trial.TaskId]}
 	row := &sidecar.HarnessModelSettings{MeasuredOn: due29MeasuredOn}
 	toggle := map[bool]sidecar.HarnessSwitch{false: sidecar.HarnessSwitchOff, true: sidecar.HarnessSwitchOn}[request.Enabled]
+	control := !request.Enabled
 	switch request.Setting {
 	case "phase_only":
 		trial.Frame = map[bool]harnessbench.DeadlineFrame{false: harnessbench.DeadlineCountdown, true: harnessbench.DeadlinePhase}[request.Enabled]
-		row = due29Frame(trial.Frame)
+		control, row = true, nil
 	case "phase_steers":
-		row.PhaseSteers = toggle
+		row.PhaseSteers, control = toggle, request.Enabled
 	case "deadline_reminders":
-		row.DeadlineReminders = toggle
+		row.DeadlineReminders, control = toggle, request.Enabled
 	case "require_passes":
 		row.RequirePasses = toggle
 	case "refuse_later":
 		row.RefuseLater = toggle
+	case "deadline_drift":
+		row.DeadlineDriftTurns = 2
+	case "deadline_correction":
+		row.DeadlineEstimatePercent = 120
+	case "deadline_wrap":
+		row.DeadlineWrapPercent = 15
+	case "deadline_effort":
+		row.DeadlineEffort = sidecar.InferEffortOff
 	default:
-		if !request.Enabled {
-			row = nil
-			break
+		return harnessbench.CalibrationObservation{}, fmt.Errorf("the bench host cannot vary %s", request.Setting)
+	}
+	if !control {
+		outcome, err := self.trial(ctx, trial, row)
+		return outcome.Observation, err
+	}
+	ran, found := self.ran[trial]
+	if !found {
+		return ran, fmt.Errorf("no deadline was measured on %s", request.Trial.TaskId)
+	}
+	named := row != nil && slices.ContainsFunc([]sidecar.HarnessSwitch{row.PhaseSteers, row.DeadlineReminders, row.RequirePasses, row.RefuseLater}, func(each sidecar.HarnessSwitch) bool {
+		return each != sidecar.HarnessSwitchDefault
+	})
+	if named && request.Round == 1 && request.Trial.TaskId == self.first {
+		// One run with the switch named says that it is how the clock ships.
+		outcome, err := self.trial(ctx, trial, row)
+		if err != nil {
+			return ran, err
 		}
-		switch request.Setting {
-		case "deadline_drift":
-			row.DeadlineDriftTurns = 2
-		case "deadline_correction":
-			row.DeadlineEstimatePercent = 120
-		case "deadline_wrap":
-			row.DeadlineWrapPercent = 15
-		case "deadline_effort":
-			row.DeadlineEffort = sidecar.InferEffortOff
-		default:
-			return harnessbench.CalibrationObservation{}, fmt.Errorf("the bench host cannot vary %s", request.Setting)
+		outcome.Observation.Run.RunId = ran.Run.RunId
+		if !reflect.DeepEqual(outcome.Observation, ran) {
+			return ran, fmt.Errorf("%s %t is not how the clock ships: %+v and %+v", request.Setting, request.Enabled, outcome.Observation, ran)
 		}
 	}
-	outcome, err := self.trial(ctx, trial, row)
-	return outcome.Observation, err
+	return ran, nil
 }
 
 // One trial: a fresh Harness, run and folder, and then the key.
 func (self *due29Bench) trial(ctx context.Context, trial harnessbench.DeadlineTrial, row *sidecar.HarnessModelSettings) (outcome harnessbench.DeadlineOutcome, err error) {
-	self.count.Add(1)
+	device := self.devices[self.count.Add(1)%int64(len(self.devices))]
 	directory, err := os.MkdirTemp(self.directory, "trial-")
 	if err != nil {
 		return outcome, err
@@ -392,12 +497,12 @@ func (self *due29Bench) trial(ctx context.Context, trial harnessbench.DeadlineTr
 	if err != nil {
 		return outcome, err
 	}
-	sources := sidecar.NewSessionHarnessSources(&sidecar.SessionHarnessSourcesArgs{Journal: self.journal, Runs: self.runs, Version: sidecar.Version, Clock: clock})
+	sources := sidecar.NewSessionHarnessSources(&sidecar.SessionHarnessSourcesArgs{Journal: device.journal, Runs: device.runs, Version: sidecar.Version, Clock: clock})
 	settings := sidecar.DefaultHarnessSettings()
 	settings.RetryCount = 0
 	watch := &due29Watch{settled: make(chan struct{})}
 	args := &sidecar.HarnessArgs{
-		Router: router, Settings: settings, Clock: clock, Journal: sources.Journal, Runs: self.runs, Skill: due29Skill{},
+		Router: router, Settings: settings, Clock: clock, Journal: sources.Journal, Runs: device.runs, Skill: due29Skill{},
 		WorkspaceParent: directory, TurnHooks: map[string]sidecar.HarnessTurnHook{},
 		Observer: func(agentId sidecar.Id, event *sidecar.HarnessEvent) {
 			sources.Observer(agentId, event)

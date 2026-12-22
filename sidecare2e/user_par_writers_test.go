@@ -64,8 +64,7 @@ func openParRepo(ctx context.Context, t testing.TB, stack *parStack, name string
 	return repo
 }
 
-// Whether the hosted repo holds branch now, by EVS's own list. Dana's git reads her laptop's mirror, which learns of a
-// branch the Harness pushed from EVS's notice, a moment later.
+// Whether the hosted repo holds branch now, by EVS's own list rather than the laptop's mirror of it.
 func (self *parRepo) holds(ctx context.Context, t testing.TB, branch string) bool {
 	t.Helper()
 	repo := self.git.evs.Repo(self.id)
@@ -110,6 +109,8 @@ type parWriterRun struct {
 	model    *computetest.ScriptedModel
 	lead     sidecar.HarnessAgent
 	children []*parWriter
+	// the lead's own clone
+	main string
 	// the lead's last commit, which no remote holds when its children start
 	base string
 }
@@ -161,9 +162,9 @@ func startParWriterRun(ctx context.Context, t testing.TB, stack *parStack, repo 
 		child.agent = stack.child(t, child.name)
 		child.branch = "ur/" + parIdHex(run.lead.Run().Id()) + "/" + parIdHex(child.agent.Run().Id())
 	}
-	lead := run.clone(t, "main")
-	run.base = run.stock(lead, "rev-parse", "HEAD")
-	if ahead := run.stock(lead, "rev-list", "--count", "origin/main..HEAD"); ahead != "2" {
+	run.main = run.clone(t, "main")
+	run.base = run.stock(run.main, "rev-parse", "HEAD")
+	if ahead := run.stock(run.main, "rev-list", "--count", "origin/main..HEAD"); ahead != "2" {
 		t.Fatalf("%s's clone is %s commits past the remote, want its two unpushed", name, ahead)
 	}
 	return run
@@ -217,13 +218,20 @@ func (self *parWriterRun) release() {
 	}
 }
 
-// Closes the lead and its children, whose work is pushed.
+// Closes the lead and those of its children no merge has closed. No copy of a writer's is left.
 func (self *parWriterRun) close(t testing.TB) {
 	t.Helper()
 	for _, child := range self.children {
-		self.stack.closeAgent(t, child.name)
+		if self.stack.open(t, child.name) != nil {
+			self.stack.closeAgent(t, child.name)
+		}
 	}
 	self.stack.closeAgent(t, self.name)
+	for _, child := range self.children {
+		if copies := self.stack.clones(t, child.branch); len(copies) != 0 {
+			t.Fatalf("%s left its copy of the lead's worktree at %v", child.name, copies)
+		}
+	}
 }
 
 // A run id as branch names write it.
@@ -284,7 +292,7 @@ func (self *parWriterRun) write(ctx context.Context, t testing.TB) {
 	for _, child := range self.children {
 		awaitParStall(ctx, t, child.wrote, child.name+"'s finished work")
 	}
-	if status := self.stock(self.clone(t, "main"), "status", "--porcelain"); status != "" {
+	if status := self.stock(self.main, "status", "--porcelain"); status != "" {
 		t.Fatalf("a child's work reached %s's own workspace: %s", self.name, status)
 	}
 	for _, child := range self.children {
@@ -348,10 +356,8 @@ func (self *parWriterRun) finish(ctx context.Context, t testing.TB, child *parWr
 	}
 	git := self.repo.git
 	tip := "origin/" + child.branch
-	awaitPassiveVaultT3(t, ctx, child.branch+" in Dana's own clone", func(context.Context) (bool, error) {
-		git.git("fetch", "--quiet", "origin")
-		return git.command("-C", git.cloneDir, "rev-parse", "--quiet", "--verify", tip).Run() == nil, nil
-	})
+	// her own git shows the branch at the first fetch, whoever pushed it
+	git.git("fetch", "--quiet", "origin")
 	if count := git.git("rev-list", "--count", "origin/main.."+tip); count != "3" {
 		t.Fatalf("%s's branch holds %s commits past the remote's main, want the lead's two and its one", child.name, count)
 	}
@@ -388,7 +394,8 @@ func (self *parWriterRun) stockMerge(t testing.TB, conflict bool, children ...*p
 	git.run("-C", dir, "config", "user.email", "dana@people.example")
 	git.run("-C", dir, "checkout", "--quiet", "--detach", self.base)
 	for i, child := range children {
-		merge := git.command("-C", dir, "merge", "--no-edit", "origin/"+child.branch)
+		// the bundled git writes a conflict with the text both sides came from, which stock git does in this style
+		merge := git.command("-C", dir, "-c", "merge.conflictStyle=diff3", "merge", "--no-edit", "origin/"+child.branch)
 		data, err := merge.CombinedOutput()
 		output = string(data)
 		if stops := conflict && i == len(children)-1; stops != (err != nil) {
@@ -450,13 +457,21 @@ func (self *parWriterRun) merge(ctx context.Context, t testing.TB, schedule *par
 	} else {
 		finish()
 	}
+	// a writer whose work its lead has merged is closed and its copy removed before the check's result goes out (§35.15)
+	for _, child := range self.children {
+		if 0 < len(child.files) && (self.stack.open(t, child.name) != nil || len(self.stack.clones(t, child.branch)) != 0) {
+			t.Fatalf("%s still has its workspace after its branch was merged", child.name)
+		}
+	}
 	return parMergeChecks(t, parLastRequest(t, self.model))
 }
 
 // Dana pushes the lead's merged main from its clone, with the terminal's own git.
 func (self *parWriterRun) push(ctx context.Context, t testing.TB) {
 	t.Helper()
-	command := self.stack.terminal.command(ctx, self.stack.terminal.executable, "git", "-C", self.clone(t, "main"), "push", "origin", "main")
+	command := self.stack.terminal.command(ctx, self.stack.terminal.executable, "git", "push", "origin", "main")
+	// ur git takes a -C only below the directory it runs in
+	command.Dir = self.main
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("push the merged main: %v\n%s", err, output)
 	}
@@ -655,9 +670,9 @@ func parWritersTaint(ctx context.Context, t testing.TB, stack *parStack, repo *p
 	}
 	defer closeOutside()
 	note := stack.canary("PAR-7 outside note")
-	readUserRecordMcp(ctx, t, outside, sidecar.AgentToolSend, map[string]any{"to": child.name, "subject": "The source", "body": note}, new(map[string]any))
+	stack.tell(ctx, t, outside, child.name, note)
 	run.write(ctx, t)
-	if !strings.Contains(parToolResult(t, parLastRequest(t, child.model), "read-inbox"), note) || !child.agent.Run().Tainted() {
+	if parCountIn(parLastRequest(t, child.model), note) != 1 || !child.agent.Run().Tainted() {
 		t.Fatal("the outside agent's message did not reach and taint the child")
 	}
 	if run.lead.Run().Tainted() {
@@ -821,7 +836,7 @@ func parWritersSparse(ctx context.Context, t testing.TB, stack *parStack) {
 		t.Fatal(err)
 	}
 	stack.events.await(ctx, t, "the whole clone's refusal", agent.Id(), 1, parSaid("It is too large."))
-	if result := parToolResult(t, parLastRequest(t, model), "clone"); !strings.Contains(result, sidecar.ErrGitWorkspaceFull.Error()) {
+	if result := parToolResult(t, parLastRequest(t, model), "clone"); !strings.Contains(result, sidecar.ErrHarnessWorkspaceFull.Error()) {
 		t.Fatalf("a whole clone fits a workspace that cannot hold it: %s", result)
 	}
 	stack.closeAgent(t, "whole")

@@ -278,6 +278,12 @@ func (self *mailDnsCheck) recordFinding(settings *MailDnsSettings, now time.Time
 // A single differing validator still cannot establish a new fault.
 func (self *mailDnsCheck) checkEvidence(settings *MailDnsSettings, now time.Time, evidence MailDnsEvidence) MailDnsObservation {
 	if self.firstFail != nil {
+		// With no receiver online, a mail host or policy that failed before
+		// was not tried again, so its failure stands.
+		if len(evidence.Authorities) > 0 && evidence.Authorities[0].Reason == mailDnsNoReceiver && self.State == "wrong" &&
+			(strings.HasPrefix(self.Reason, "mx_") || strings.HasPrefix(self.Reason, "policy_")) {
+			return MailDnsObservation{State: "unreachable", Reason: "transport"}
+		}
 		for _, set := range [][]MailDnsObservation{evidence.Authorities, evidence.Validators[:]} {
 			for _, observation := range set {
 				if observation.State == "" || observation.State == "unreachable" {

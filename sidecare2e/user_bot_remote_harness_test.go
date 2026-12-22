@@ -510,6 +510,7 @@ type userBot5File struct {
 	body string
 }
 
+// Reads the file from its store.
 func readUserBot5File(ctx context.Context, t testing.TB, repo *sidecar.EvsRepo) userBot5File {
 	t.Helper()
 	var data bytes.Buffer

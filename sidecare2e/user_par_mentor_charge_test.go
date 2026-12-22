@@ -11,6 +11,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
@@ -18,6 +19,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// The priced leg's mentor, and what one call of the worker and of the mentor costs, in nano-USD.
 const (
 	par17PaidMentor       = "chutes-mentor-off"
 	par17WorkerCharge     = 3_000_000
@@ -29,6 +31,8 @@ const (
 type parTeeModels struct {
 	clock sidecar.Clock
 	model sidecar.InferLocalEngine
+	// The time each call takes to its first token, on the host's clock.
+	firstToken time.Duration
 }
 
 // Each call goes out under the policy the router verified, naming the called model's own evidence.
@@ -45,6 +49,9 @@ func (self *parTeeModels) Infer(ctx context.Context, call *sidecar.InferCall, em
 		KeySha256: key[:], InstanceId: userTeeInstance, VerifiedMillis: self.clock.Now().UnixMilli(), Verifier: "fixture",
 		ProviderModelId: provider.ProviderModelId(call.Entry.Model),
 	}})
+	if err := par16Take(ctx, self.firstToken); err != nil {
+		return err
+	}
 	return self.model.Generate(ctx, call, emit)
 }
 

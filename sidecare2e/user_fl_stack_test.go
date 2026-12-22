@@ -28,6 +28,7 @@ import (
 
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -212,18 +213,19 @@ func runUserFlWorld(t *testing.T, closing *caseClose, texts []*sidecar.ComputePo
 		}
 		ctx, cancel := ledger.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
-		run(ctx, t, newUserFlComputeWorld(t, ctx, ledger, texts))
+		run(ctx, t, newUserFlComputeWorld(t, ctx, ledger, texts, nil))
 	})
 }
 
 // The broker, the direct seller and Chutes' machines beside a running ledger.
-func newUserFlComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedgerWorld, texts []*sidecar.ComputePolicyDisclosure) *teeComputeWorld {
+func newUserFlComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedgerWorld, texts []*sidecar.ComputePolicyDisclosure,
+	deps func(*computeservice.ComputeEngineDeps)) *teeComputeWorld {
 	t.Helper()
 	settings := defaultTeeComputeWorldSettings()
 	// a coding harness's tier takes only a model that calls tools
 	settings.CatalogModel = func(row *protocol.InferCatalogModel) { row.Tools = true }
 	settings.ContextWindow, settings.MaxOutput = 200_000, 8192
-	settings.Direct = &directComputeExtension{policy: func(policy *sidecar.ComputePolicy) {
+	settings.Direct = &directComputeExtension{deps: deps, policy: func(policy *sidecar.ComputePolicy) {
 		policy.Disclosures = append(policy.Disclosures, texts...)
 	}}
 	world := newTeeComputeWorld(t, ctx, ledger, settings)
@@ -299,19 +301,22 @@ func userFlDevicesOf(t testing.TB, devices ...*sidecart3.T3Device) []*userFlDevi
 // offer and a task's card say where they run by it.
 func nameUserFlDevices(t testing.TB, ctx context.Context, owner *userFlDevice, names []string, devices ...*userFlDevice) {
 	t.Helper()
-	pin, err := owner.Sidecar().ConfigFollower().Client().ConfirmedWriter().SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
-		table, err := head.Names()
-		if err != nil {
-			return nil, err
-		}
-		for i, device := range devices {
-			table.Names = append(table.Names, &protocol.ConfigName{SidecarId: device.Sidecar().Identity().SidecarId.Bytes(), Name: names[i]})
-		}
-		encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(table)
-		if err != nil {
-			return nil, err
-		}
-		return head.WithFile(sidecar.ConfigHeadNamesPath, encoded)
+	writer := owner.Sidecar().ConfigFollower().Client().ConfirmedWriter()
+	pin, err := saveWorldBase(ctx, DefaultWorldSettings().RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+		return writer.SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
+			table, err := head.Names()
+			if err != nil {
+				return nil, err
+			}
+			for i, device := range devices {
+				table.Names = append(table.Names, &protocol.ConfigName{SidecarId: device.Sidecar().Identity().SidecarId.Bytes(), Name: names[i]})
+			}
+			encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(table)
+			if err != nil {
+				return nil, err
+			}
+			return head.WithFile(sidecar.ConfigHeadNamesPath, encoded)
+		})
 	})
 	if err != nil {
 		t.Fatalf("name the devices %v: %v", names, err)
@@ -378,7 +383,11 @@ func setUpUserFlMember(t testing.TB, ctx context.Context, world *teeComputeWorld
 			// (SidecarStorageSettings.Format2), and no case there sends a task to a session.
 			awaitUserHelp(t, ctx, device.Name+"'s signed file format", device.Sidecar().EvsClient().Format2Admitted)
 		}
-		member.records = append(member.records, bindUserFlRecord(t, device))
+		// the record writes only to a vault its device's configuration names
+		if _, err := device.Sidecar().ConfigFollower().Client().WaitFor(ctx, first.configVersion()); err != nil {
+			t.Fatalf("%s follows the member's vault: %v", device.Name, err)
+		}
+		member.records = append(member.records, bindUserFlRecord(t, ctx, device))
 	}
 	agents, err := first.Sidecar().AgentsClient()
 	if err != nil {
@@ -402,7 +411,9 @@ type userFlPlace struct {
 	member *userFlMember
 	// Makes a repo of the network that the member's devices read, and answers
 	// once each of them holds its key.
-	share   func(t testing.TB, ctx context.Context) sidecar.Id
+	share func(t testing.TB, ctx context.Context) sidecar.Id
+	// Reads what each of the network's charges came to, as someone who may see them all. Nil is the laptop.
+	charges func(t testing.TB, ctx context.Context) []int64
 	closing *caseClose
 	// What the network's compute balance came to before the first call.
 	openingNanoUsd int64

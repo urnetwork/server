@@ -141,6 +141,7 @@ func (self *cache21Desk) settled(ctx context.Context, agent sidecar.HarnessAgent
 				self.t.Fatalf("an event the app could not read: %v", err)
 			}
 			turn.events = append(turn.events, event)
+			self.showed(line)
 			if event.Type == sidecar.HarnessEventUiRequest {
 				self.t.Fatalf("a run asked its person something the case does not answer: %s, after\n%s", line, turn.results())
 			}
@@ -162,6 +163,13 @@ func (self *cache21Desk) settled(ctx context.Context, agent sidecar.HarnessAgent
 		case <-ctx.Done():
 			self.t.Fatalf("wait for %s: %v, %s", agent.Name(), ctx.Err(), turn.types())
 		}
+	}
+}
+
+// Gives a line the app showed to the case's close.
+func (self *cache21Desk) showed(line string) {
+	if closing := caseCloseRunning.Load(); closing != nil {
+		closing.Screens().Showed(cache21DeskLaptop, cache21DeskView, line)
 	}
 }
 
@@ -279,28 +287,23 @@ func (self *cache21Desk) close(agent sidecar.HarnessAgent) {
 	checkUserBotFileWorkspace(self.t, self.workspaces, false)
 }
 
-// Keeps what the hosted EVS is asked and answers from here on, for the privacy check at the end. No device has a store yet.
-func watchCache21DeskPrivacy(t testing.TB, world *World) {
+// The shared close of a CACHE case (INTEGRATION.md 10.3), made after its scheduled leg is read and before everything
+// else. The checks it leaves out are the case's own, each with where the case makes it.
+func newCache21DeskClose(t *testing.T, caseName, money string) *caseClose {
 	t.Helper()
-	captureUserRecordEvs(t, world, world.T3().Net().Capture(), sidecartest.NewPrivacyCapture())
+	closing := newCaseClose(t, caseName, nil)
+	closing.leaveOut("the case holds the calls the model took to the script's and to the run's, one for one", sidecartest.CaseCheckOnce)
+	closing.leaveOut(money, sidecartest.CaseCheckMoney)
+	closing.leaveOut("Dana's other device verifies the run's signed calls and reads one from the hosted store (cache21DeskStock.at)", sidecartest.CaseCheckRecord)
+	return closing
 }
 
-// Scans what the hosted services held for the canaries the case planted.
-func checkCache21DeskPrivacy(t testing.TB, world *World) {
-	t.Helper()
-	capture := world.T3().Net().Capture()
-	stores, err := sidecart3.CaptureStores(world.T3().Net(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, finding := range capture.Scan() {
-		t.Errorf("the privacy scan found %s in %s as %s", finding.Needle, finding.Class, finding.Form)
-	}
-	objects, keys, rows := stores.Counts()
-	if objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 || capture.ItemCount(sidecartest.PrivacyClassHandler) == 0 {
-		t.Fatalf("the hosted capture held %d objects, %d Redis keys, %d rows, errors %v", objects, keys, rows, stores.Errors())
-	}
-}
+const (
+	cache21DeskLaptop       = "laptop"
+	cache21DeskView         = "the app's view of the runs"
+	cache21DeskSellerMoney  = "the case holds the app's charges, the seller's prices and the ledger to the nano-USD (checkCharges)"
+	cache21DeskNothingMoney = "the model runs on Dana's own machine and the world has no compute broker, so nothing is charged"
+)
 
 // One scheduled leg of a CACHE case (INTEGRATION.md 10.9): under chaos the hosted EVS block stops once, at the
 // checkpoint its seed picks, while Dana's other device reads the run's signed record.

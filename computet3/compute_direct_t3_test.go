@@ -805,8 +805,9 @@ func TestDirectReviewKeepsEvidenceWithoutRefusing(t *testing.T) {
 }
 
 // The record is kept 400 days and deleted with its network (compute-1's ttl, QD-1476). A network's two mismatches two
-// days apart remain advisory until compute_rollup_day deletes the one past 400 days. A network's compute closure, its deletion's step, deletes its mismatches in its transaction, and the
-// rollup's pass deletes one a late settlement records after the closure, a closed account's.
+// days apart remain advisory until compute_rollup_day deletes the one past 400 days. A network's compute closure leaves
+// its mismatches and its provider choices to the removal's transaction, which copies them into a hold first (QD-1621).
+// Where no removal follows, the rollup's pass deletes a closed account's mismatches, a late settlement's among them.
 func TestDirectMismatchPurgedAtFourHundredDaysAndWithTheNetwork(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
@@ -828,20 +829,24 @@ func TestDirectMismatchPurgedAtFourHundredDaysAndWithTheNetwork(t *testing.T) {
 		if len(closing.mismatches()) != 1 {
 			t.Fatal("the closing network's mismatch was not kept")
 		}
+		t3.mustExec(`INSERT INTO compute_overrun_question (network_id, provider) VALUES ($1, $2)`, closing.networkId, closing.providerId)
 		closed, err := controller.ComputeCloseNetwork(t3.env, t3.ctx, closing.settings, closing.networkId, nil)
 		if err != nil || !closed.ClosedNow {
 			t.Fatalf("the closure: %+v, %v", closed, err)
 		}
-		if found := closing.mismatches(); len(found) != 0 {
-			t.Fatalf("the closure left %d mismatches", len(found))
+		if found := closing.mismatches(); len(found) != 1 {
+			t.Fatalf("the closure left %d mismatches, want the one the removal copies and deletes", len(found))
+		}
+		if choices := t3.queryInt(`SELECT count(*) FROM compute_overrun_question WHERE network_id = $1`, closing.networkId); choices != 1 {
+			t.Fatalf("the closure left %d provider choices, want the one the removal copies and deletes", choices)
 		}
 		// a settlement after the closure records one more, which the pass takes
 		closing.reportMismatch(now)
 
 		rollup := newComputeT3Rollup(t3, now)
 		result := rollup.pass(nil)
-		if result.PrunedDirectMismatchCount != 2 {
-			t.Errorf("the pass deleted %d mismatches, want the old one and the closed account's", result.PrunedDirectMismatchCount)
+		if result.PrunedDirectMismatchCount != 3 {
+			t.Errorf("the pass deleted %d mismatches, want the old one and the closed account's two", result.PrunedDirectMismatchCount)
 		}
 		if found := closing.mismatches(); len(found) != 0 {
 			t.Errorf("the closed account keeps %d mismatches", len(found))

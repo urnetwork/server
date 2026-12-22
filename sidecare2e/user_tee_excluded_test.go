@@ -54,9 +54,20 @@ func (self *userTeeWorld) listOffers(ctx context.Context, offers []*userTeeOffer
 		self.authority.models = append(self.authority.models, offer.model)
 	}
 	self.publishPolicy(nil)
+	self.relistOffers(ctx, offers)
+}
+
+// Lists offers as a build does, each with its interactive tier.
+func (self *userTeeWorld) relistOffers(ctx context.Context, offers []*userTeeOffer) {
+	self.t.Helper()
 	self.editCatalog(ctx, func(answer *protocol.InferCatalogAnswer) {
 		for _, offer := range offers {
-			answer.Models = append(answer.Models, self.listedModel(offer.model, offer.region))
+			row := self.listedModel(offer.model, offer.region)
+			row.Tiers = []*protocol.InferCatalogTier{{
+				Name: "interactive", InputNanoUsdPerMillion: row.InputNanoUsdPerMillion, OutputNanoUsdPerMillion: row.OutputNanoUsdPerMillion,
+				CachedInputNanoUsdPerMillion: row.CachedInputNanoUsdPerMillion,
+			}}
+			answer.Models = append(answer.Models, row)
 		}
 	})
 }
@@ -201,7 +212,6 @@ func (self *userTeeWorld) hourlyPrices(ctx context.Context) []string {
 // and reads the next one beside.
 func (self *userTeePerson) awaitListed(ctx context.Context, name string, listed bool) {
 	self.world.t.Helper()
-	self.world.seller.clock.Advance(sidecar.DefaultInferSettings().RemoteCatalogMaxAge)
 	for {
 		listing := &sidecar.InferModelsListing{}
 		if err := json.Unmarshal([]byte(self.ur(ctx, "models", "--json")), listing); err != nil {
@@ -230,6 +240,8 @@ func TestE2eUserTee12(t *testing.T) {
 			// a gate's result and a new catalog are read at the next question, not within half a minute of it
 			settings.Providers.StatusMaxAge, settings.Broker.CatalogCacheMaxAge = 0, 0
 		},
+		// her device's copy of the catalog ages by the wall clock, in ten minutes as shipped
+		Infer: func(settings *sidecar.InferSettings) { settings.RemoteCatalogMaxAge = time.Second },
 	}, func(ctx context.Context, world *userTeeWorld) {
 		const sanctions = "a paid host is excluded by the sanctions rule"
 		const concern = "a paid host is excluded by the country-of-concern rule"
@@ -237,7 +249,8 @@ func TestE2eUserTee12(t *testing.T) {
 			{part: "eastmodel", region: "Iran", percent: 10}, {part: "coastmodel", region: "Crimea", percent: 50}, {part: "deltamodel", region: "China", percent: 300},
 		}
 		silent := &userTeeOffer{part: "plainmodel", percent: 100}
-		world.listOffers(ctx, append(slices.Clone(excluded), silent))
+		offers := append(slices.Clone(excluded), silent)
+		world.listOffers(ctx, offers)
 		dana := world.addPerson(ctx, "user-tee-12-dana")
 		balance, err := world.client(dana.device).Balance(ctx)
 		if err != nil {
@@ -313,14 +326,16 @@ func TestE2eUserTee12(t *testing.T) {
 		agent.requireRefused(ctx, "File it now?", sidecar.InferErrorModelRefused, "the model does not resolve in the catalog")
 		world.cutAt(ctx, 1, 3, dana)
 
-		// Its commitment, in writing, passes the check, and the day's next build lists it again.
-		if row, err = check(true, "commitment-2027-02", now.Add(24*time.Hour)); err != nil || row.Status != computeservice.ComputeProviderStatusGated ||
+		// Its commitment, in writing, passes the check, and once it is listed again the hour's run leaves it there. The fixture
+		// lists it as it did at first: no build reads a list from Chutes, whose ids the day's build has no name for.
+		if row, err = check(true, "commitment-2027-02", now.Add(time.Hour)); err != nil || row.Status != computeservice.ComputeProviderStatusGated ||
 			row.LastGate(computeservice.ComputeProviderGateAny).PlacesCommitment != "commitment-2027-02" {
 			world.t.Fatalf("the check with the commitment left %+v, %v", row, err)
 		}
-		clock.Advance(25 * time.Hour)
+		world.relistOffers(ctx, append(offers, &userTeeOffer{part: userTeeModelPart, region: place, model: world.seller.model}))
+		clock.Advance(time.Hour)
 		if back := world.hourlyPrices(ctx); !slices.Equal(back, before) {
-			world.t.Fatalf("the build after the commitment lists %v, wanted %v", back, before)
+			world.t.Fatalf("the hour after the commitment lists %v, wanted %v", back, before)
 		}
 		dana.awaitListed(ctx, userTeeModel, true)
 		agent.requireServed(ctx, "And now?", "Filed too.", place)

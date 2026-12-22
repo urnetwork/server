@@ -7,13 +7,18 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/computehost"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/handler"
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -68,7 +73,15 @@ func runUserFlStore(t *testing.T, closing *caseClose, texts []*sidecar.ComputePo
 		if err := ledger.Start(worldBlockComputeLedger); err != nil {
 			t.Fatal(err)
 		}
-		home.compute = newUserFlComputeWorld(t, ctx, ledger, texts)
+		// The broker reads who calls as its block does. The compute world's own gate looks for every network's
+		// configuration at api, which holds none of a Community network (D-CACL-9).
+		callers, closeCallers, err := computehost.NewHostAuthState(home.World.T3().Context(), home.World.T3().Host(),
+			computeservice.DefaultComputeEngineSettings(), nil, &computehost.HostDeps{ServiceTokens: home.World.T3().ServiceTokens()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		home.World.T3().OnClose(closeCallers)
+		home.compute = newUserFlComputeWorld(t, ctx, ledger, texts, func(deps *computeservice.ComputeEngineDeps) { deps.AuthState = callers })
 		home.SignUp(ctx, t)
 		home.OpenNas(ctx, t)
 		device := func(name string, phone *userSdkPhone) *userFlDevice {
@@ -78,6 +91,10 @@ func runUserFlStore(t *testing.T, closing *caseClose, texts []*sidecar.ComputePo
 		hostClass = sdk.SidecarHostClassIos
 		home.OpenPhone(ctx, t)
 		home.phone = device("phone", home.Phone)
+		userRecoveryWait(ctx, t, "the broker to know her network", func() (bool, error) {
+			_, answer := callers.Features(home.NetworkId())
+			return answer == computeservice.ComputeAuthAllowed, fmt.Errorf("the broker answers %d", answer)
+		})
 		closing.keepsItsOwnStore(home.Network, []sidecar.Id{home.Nas.Binding.SidecarId, home.laptop.Sidecar().Identity().SidecarId, home.phone.Sidecar().Identity().SidecarId})
 		run(t, ctx, home)
 
@@ -111,8 +128,33 @@ func (self *userFlStoreHome) place(t testing.TB, ctx context.Context) *userFlPla
 			awaitUserFlKeys(t, ctx, []*userFlDevice{self.phone, self.laptop}, shared)
 			return shared
 		},
+		charges: self.charges,
 		closing: self.closing,
 	}
+}
+
+// What each of the network's charges came to, as Dana's own sign-in reads them.
+// api holds no roles of a Community network, so it shows its charges to no
+// device, and to its one member as she signs in (D-CACL-9).
+func (self *userFlStoreHome) charges(t testing.TB, ctx context.Context) []int64 {
+	t.Helper()
+	api := self.Space.GetApi()
+	previous := api.GetByJwt()
+	api.SetByJwt(self.Credential)
+	answer, err := api.ComputeChargesSyncWithContext(ctx, "")
+	api.SetByJwt(previous)
+	if err != nil {
+		t.Fatalf("Dana reads her network's charges: %v", err)
+	}
+	var page handler.ComputeChargesAnswer
+	if err := json.Unmarshal([]byte(answer.Json), &page); err != nil || page.NextCursor != "" {
+		t.Fatalf("Dana's charges do not read: %v\n%s", err, answer.Json)
+	}
+	amounts := []int64{}
+	for _, charge := range page.Charges {
+		amounts = append(amounts, charge.AmountNanoUsd)
+	}
+	return amounts
 }
 
 // Sends one message from Dana's phone to her own address and answers it as her

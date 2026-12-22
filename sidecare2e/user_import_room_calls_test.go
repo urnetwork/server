@@ -268,6 +268,10 @@ func (self *userImportRoomWorld) openAgents(ctx context.Context, t testing.TB, c
 		t.Fatalf("open Claude Code in %s: %v", name, err)
 	}
 	room.keepSession(session)
+	// it has its card from its first call of the agents' tools
+	if reply, err := session.call(&userFlHarnessCall{Op: "tool", Tool: "agent_inbox", Args: map[string]any{"unread_only": true}}); err != nil || reply.Refusal != "" {
+		t.Fatalf("read the inbox in %s: %+v, %v", name, reply, err)
+	}
 	return string(self.importAgent(ctx, t, client, room))
 }
 
@@ -292,28 +296,22 @@ func (self *userImportRoomWorld) importAgent(ctx context.Context, t testing.TB, 
 	return name
 }
 
-// Sends to an agent from one of the desk's own.
-func (self *userImportRoomWorld) sendFromDesk(ctx context.Context, t testing.TB, client *sidecar.AgentsClient, from string, to sidecar.AgentName, body string) {
-	t.Helper()
-	repoId, err := client.AgentRepo(ctx, to)
-	if err != nil {
-		t.Fatalf("find %s's inbox: %v", to, err)
-	}
-	awaitWorldRepoKeys(t, ctx, self.World, self.network, repoId)
-	tools, err := self.desk.core.AgentsTools()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tools.Send(ctx, &sidecar.AgentsToolCaller{Agent: from, NameFixed: true, Tainted: func() bool { return false }}, &sidecar.AgentSendToolArgs{To: string(to), Body: body}); err != nil {
-		t.Fatalf("%s writes to %s: %v", from, to, err)
-	}
-}
-
 func requireNoMessages(ctx context.Context, t testing.TB, client *sidecar.AgentsClient, names ...string) {
 	t.Helper()
 	for _, name := range names {
 		if deliveries, _ := readUserBotAgentDeliveries(ctx, t, client, sidecar.AgentName(name), sidecar.NewAgentWakeLimiter(sidecar.DefaultSidecarSettings().Skill)); len(deliveries) != 0 {
 			t.Fatalf("%s received %d messages", name, len(deliveries))
+		}
+	}
+}
+
+// Fails where name's inbox holds a message that says body.
+func requireNotDelivered(ctx context.Context, t testing.TB, client *sidecar.AgentsClient, name, body string) {
+	t.Helper()
+	deliveries, _ := readUserBotAgentDeliveries(ctx, t, client, sidecar.AgentName(name), sidecar.NewAgentWakeLimiter(sidecar.DefaultSidecarSettings().Skill))
+	for _, delivery := range deliveries {
+		if strings.Contains(delivery.Message.Message.Body, body) {
+			t.Fatalf("%s received a message nobody approved", name)
 		}
 	}
 }

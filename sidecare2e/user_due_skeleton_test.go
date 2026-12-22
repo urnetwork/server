@@ -197,13 +197,15 @@ func TestE2eUserDue25(t *testing.T) {
 		if said := dueCapacityRequest(t, calls[eager+1]); !strings.Contains(said, "start the skeleton first: steps store, page, wire are open") {
 			t.Fatalf("a feature ahead of the skeleton was answered:\n%s", said)
 		}
+		// A turn's work is checked as the turn ends, so the line after the next
+		// turn is the first to count it.
 		for turn, meter := range map[int]string{
-			broken: "33 of 600 min · first pass 0 of 7", mended: "40 of 600 min · first pass 1 of 7",
-			paged: "72 of 600 min · first pass 2 of 7", wired: "105 of 600 min · first pass 3 of 7",
-			searched: "145 of 600 min · first pass 4 of 7",
+			broken: "40 of 600 min · first pass 0 of 7", mended: "72 of 600 min · first pass 1 of 7",
+			paged: "105 of 600 min · first pass 2 of 7", wired: "106 of 600 min · first pass 3 of 7",
+			searched: "185 of 600 min · first pass 4 of 7",
 		} {
-			if said := dueCapacityRequest(t, calls[turn+1]); !strings.Contains(said, meter) {
-				t.Errorf("the meter after turn %d at minute %d does not say %q:\n%s", turn, script.turns[turn].minute, meter, said)
+			if said := dueCapacityRequest(t, calls[turn+2]); !strings.Contains(said, meter) {
+				t.Errorf("the meter after what turn %d did at minute %d does not say %q:\n%s", turn, script.turns[turn].minute, meter, said)
 			}
 		}
 
@@ -318,18 +320,25 @@ func checkDue25Late(ctx context.Context, t testing.TB, world *dueHostWorld, desk
 	}
 	for i, call := range calls {
 		said := dueCapacityRequest(t, call)
-		if asked := strings.Contains(said, dueCutRequest); asked != (i == quarter+1) || strings.Contains(said, due25LateLine) != asked ||
-			asked && !strings.Contains(said, "The forecast is 30 min behind.") {
+		// The skeleton's mark was at minute 120. The clock runs on while the
+		// agent reads, and a minute begun counts as one.
+		behind := strings.Contains(said, "The forecast is 30 min behind.") || strings.Contains(said, "The forecast is 31 min behind.")
+		if asked := strings.Contains(said, dueCutRequest); asked != (i == quarter+1) || strings.Contains(said, due25LateLine) != asked || asked != behind {
 			t.Fatalf("the request after turn %d at minute %d asked to cut: %t\n%s", i-1, script.turns[max(0, i-1)].minute, asked, said)
 		}
 	}
-	for _, turn := range refused {
-		if said := dueCapacityRequest(t, calls[turn+1]); !strings.Contains(said, "keep the agreed") {
-			t.Fatalf("the change of turn %d was answered:\n%s", turn, said)
+	for i, turn := range refused {
+		answer := "keep the agreed"
+		if i == 0 {
+			// No plan at all may hold a skeleton step for later.
+			answer = "a skeleton step belongs to the first pass"
+		}
+		if said := dueCapacityRequest(t, calls[turn+1]); !strings.Contains(said, answer) {
+			t.Errorf("the change of turn %d was answered:\n%s", turn, said)
 		}
 	}
-	if said := dueCapacityRequest(t, calls[cut+1]); !strings.Contains(said, "151 of 600 min · first pass 1 of 6") {
-		t.Fatalf("the meter after the cut does not count six:\n%s", said)
+	if said := dueCapacityRequest(t, calls[cut+2]); !strings.Contains(said, "152 of 600 min · first pass 1 of 6") {
+		t.Errorf("the meter after the cut does not count six:\n%s", said)
 	}
 	events := app.awaitWhere(ctx, t, "the second run's delivery", func(event *sidecar.HarnessEvent) bool {
 		return event.Type == sidecar.HarnessEventFirstPass
@@ -337,15 +346,15 @@ func checkDue25Late(ctx context.Context, t testing.TB, world *dueHostWorld, desk
 	var at time.Time
 	if len(events) != 2 || !due25Skeleton(events[0]) || due25Skeleton(events[1]) || !events[0].Decode("at", &at) ||
 		at.Before(clock.Requested.Add(time.Duration(script.turns[wired].minute)*time.Minute)) {
-		t.Fatalf("the late skeleton was announced as %d events, the first %s into the run", len(events), at.Sub(clock.Requested))
+		t.Errorf("the late skeleton was announced as %d events, the first %s into the run", len(events), at.Sub(clock.Requested))
 	}
 	card := app.card(t, agentId)
 	if len(app.eventsOf(sidecar.HarnessEventPlanCut)) != cuts+1 || len(card.Fit.Cuts) != 1 || card.Fit.Cuts[0].Step != "share" ||
 		card.Fit.Cuts[0].Why != shareWhy || !card.Fit.Fits || !card.Fit.SkeletonWorking || card.Clock.FirstReady.IsZero() {
-		t.Fatalf("the second run's finished card is %+v %+v", card.Clock, card.Fit)
+		t.Errorf("the second run's finished card is %+v %+v", card.Clock, card.Fit)
 	}
 	shown := desk.terminal(ctx, t, "", "harness", "deadline", agentName)
 	if strings.Count(shown, due25SkeletonLine) != 1 || !strings.Contains(shown, shareWhy) {
-		t.Fatalf("the terminal's card of the second run:\n%s", shown)
+		t.Errorf("the terminal's card of the second run:\n%s", shown)
 	}
 }

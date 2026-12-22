@@ -46,7 +46,7 @@ func (self *cache21DeskModel) name(effort string) string {
 	return "engy-" + self.part + "-" + effort
 }
 
-// One scripted answer: the model it is for, and what the last message or item of the request holds.
+// One scripted answer: the model it is for, and what the request asks after the last answer.
 type cache21DeskAnswer struct {
 	// The Harness's independent review of what a launched helper delivered, which goes to any of the case's models.
 	review bool
@@ -85,11 +85,11 @@ func (self *cache21DeskScript) remaining() int {
 
 // The answer to a call, or nil where the script holds none for it, which the provider refuses.
 func (self *cache21DeskScript) respond(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn {
-	last, review := cache21DeskLastItem(call.Body), userCacheIsReview(call.Body)
+	asked, review := cache21DeskAsked(call.Body), userCacheIsReview(call.Body)
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	for i, answer := range self.answers {
-		if answer.review != review || !review && answer.part != call.DeclaredModel || !bytes.Contains(last, []byte(answer.last)) {
+		if answer.review != review || !review && answer.part != call.DeclaredModel || !bytes.Contains(asked, []byte(answer.last)) {
 			continue
 		}
 		self.answers = append(self.answers[:i:i], self.answers[i+1:]...)
@@ -99,12 +99,13 @@ func (self *cache21DeskScript) respond(call *computetest.FakeInferenceCall) *com
 		}
 		return turn
 	}
-	self.t.Errorf("the script has no answer for a request to %s that ends %.600s", call.DeclaredModel, last)
+	self.t.Errorf("the script has no answer for a request to %s that asks %.900s", call.DeclaredModel, asked)
 	return nil
 }
 
-// A request's last message, or its last item on Responses, as sent.
-func cache21DeskLastItem(body []byte) []byte {
+// What a request asks of the model: its messages, or its items on Responses, after the model's last answer, the head and
+// settings apart. The Harness may add a word of its own after a person's or a tool's, which Messages joins to it.
+func cache21DeskAsked(body []byte) []byte {
 	var request struct {
 		Messages []json.RawMessage `json:"messages"`
 		Input    []json.RawMessage `json:"input"`
@@ -112,11 +113,23 @@ func cache21DeskLastItem(body []byte) []byte {
 	if json.Unmarshal(body, &request) != nil {
 		return nil
 	}
-	items := append(request.Messages, request.Input...)
-	if len(items) == 0 {
-		return nil
+	asked := [][]byte{}
+	for _, raw := range append(request.Messages, request.Input...) {
+		var item struct {
+			Type string `json:"type"`
+			Role string `json:"role"`
+		}
+		if json.Unmarshal(raw, &item) != nil {
+			return nil
+		}
+		switch {
+		case item.Role == "assistant" || item.Type == "function_call":
+			asked = asked[:0]
+		case item.Role != "system" && item.Role != "developer":
+			asked = append(asked, raw)
+		}
 	}
-	return items[len(items)-1]
+	return bytes.Join(asked, []byte("\n"))
 }
 
 // The direct world with the case's seller in it.
@@ -133,6 +146,7 @@ func runCache21DeskSellerCase(t *testing.T, models []*cache21DeskModel, run func
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		settings.CaseClose = caseCloseRunning.Load()
 		// a plan's login is kept in a versionless file, which only the second format holds
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		configureComputeLedgerWorld(settings, "")
@@ -143,7 +157,6 @@ func runCache21DeskSellerCase(t *testing.T, models []*cache21DeskModel, run func
 		}
 		ctx, cancel := ledgerWorld.StepContext(t.Context(), cache21DeskSellerTimeout)
 		defer cancel()
-		watchCache21DeskPrivacy(t, ledgerWorld.World)
 		clock := &directFixtureClock{}
 		world := &cache21DeskSeller{models: models, script: &cache21DeskScript{t: t}, settles: &cacheStackSettles{count: sidecar.NewMonitorValue(0)}}
 		world.directComputeWorld = newExtendedDirectComputeWorld(t, ctx, ledgerWorld, clock, world.extend(t, clock))

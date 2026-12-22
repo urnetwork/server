@@ -181,8 +181,12 @@ func runUserTierNoPlan(t *testing.T) {
 		enclaves.running(ctx, protocol.EnclaveRole_ENCLAVE_ROLE_AGENTS)
 		enclaves.requireMachines(ctx, 1)
 		reserved := readUserTierBalance(t, mac.app)
-		if reserved.BalanceNanoUsd != grant || reserved.HeldNanoUsd < userTierEnclaveMonth || grant < reserved.HeldNanoUsd {
-			t.Fatalf("the enclave's month holds %+v of %d", reserved, grant)
+		// the month leaves the balance for the enclave's own reserve, so nothing else can spend it
+		if reserved.BalanceNanoUsd != grant-userTierEnclaveMonth || reserved.HeldNanoUsd != userTierEnclaveInterval || len(reserved.Reserves) != 1 {
+			t.Fatalf("the enclave's month leaves %+v of %d", reserved, grant)
+		}
+		if month := reserved.Reserves[0]; month.EnclaveId != enclaves.created || month.AmountNanoUsd != userTierEnclaveMonth || !month.Open || !month.Renew {
+			t.Fatalf("the enclave's month is %+v", month)
 		}
 		world.broker.provider.Script(directFixtureTurn())
 		bot.answered(ctx, t, message)
@@ -194,7 +198,7 @@ func runUserTierNoPlan(t *testing.T) {
 			world.broker.settleReceipt(ctx, calls[0])
 		}
 		world.book(ctx, dana.networkId(), 1)
-		if after := readUserTierBalance(t, iphone.app); after.BalanceNanoUsd != grant-directFixtureCharge || after.HeldNanoUsd != reserved.HeldNanoUsd {
+		if after := readUserTierBalance(t, iphone.app); after.BalanceNanoUsd != reserved.BalanceNanoUsd-directFixtureCharge || after.HeldNanoUsd != reserved.HeldNanoUsd {
 			t.Fatalf("the call moved %+v to %+v", reserved, after)
 		}
 		iphone.requireNotNeeded(ctx, t, sidecar.ComputeActionSearch)

@@ -29,6 +29,7 @@ const (
 // call on the provider reads it from its cache, so no charge holds it uncached again.
 func TestE2eUserCache22(t *testing.T) {
 	stock := readCache21DeskStock(t, "CACHE-22")
+	closing := newCache21DeskClose(t, "CACHE-22", cache21DeskSellerMoney)
 	requireUserSdkFixture(t)
 	executable := cache21DeskUr(t)
 	priced := &cache21DeskModel{part: "cache-responses", api: sidecar.InferApiResponses, efforts: []string{"low", "high"},
@@ -49,7 +50,8 @@ func TestE2eUserCache22(t *testing.T) {
 		}
 		plan.checkAnswered(t)
 		world.checkCharges(ctx, caller, shown)
-		checkCache21DeskPrivacy(t, world.World)
+		closing.Screens().Says(cache21DeskLaptop, cache21DeskView, "Note 1 is saved.", "Note 6 is saved.")
+		closing.finish(ctx, t)
 		stock.finish(t)
 	})
 }
@@ -127,9 +129,13 @@ func checkCache21DeskResponsesHead(t testing.TB, cache *computetest.FakePrefixCa
 			continue
 		}
 		before := requests[i-1].record.Prefix
-		whole := int64(len(before)+settings.TokenByteCount-1) / int64(settings.TokenByteCount)
+		if !bytes.HasPrefix(request.record.Prefix, before) {
+			t.Fatalf("request %d does not extend the %d bytes of the request before it", i+1, len(before))
+		}
+		// a provider caches whole tokens, so the last one a prefix only begins is not read
+		whole := int64(len(before)) / int64(settings.TokenByteCount)
 		headTokens := int64(len(request.members["tools"])+len(head)) / int64(settings.TokenByteCount)
-		if !bytes.HasPrefix(request.record.Prefix, before) || usage.ReadTokenCount < whole-whole%settings.StepTokenCount ||
+		if usage.ReadTokenCount < whole-whole%settings.StepTokenCount ||
 			usage.ReadTokenCount < headTokens-headTokens%settings.StepTokenCount || headTokens <= uncached {
 			t.Fatalf("request %d read %d tokens of a prefix of %d behind a head of %d and paid full price for %d", i+1, usage.ReadTokenCount, whole, headTokens, uncached)
 		}
@@ -152,6 +158,7 @@ var userCache21Moving = []string{"input", "messages", "user", "metadata", "tool_
 // the run planned and names.
 func TestE2eUserCache21(t *testing.T) {
 	stock := readCache21DeskStock(t, "CACHE-21")
+	closing := newCache21DeskClose(t, "CACHE-21", cache21DeskSellerMoney)
 	requireUserSdkFixture(t)
 	executable := cache21DeskUr(t)
 	model := func(part string, api sidecar.InferApiForm) *cache21DeskModel {
@@ -177,7 +184,8 @@ func TestE2eUserCache21(t *testing.T) {
 		}
 		plan.checkAnswered(t)
 		world.checkCharges(ctx, caller, shown)
-		checkCache21DeskPrivacy(t, world.World)
+		closing.Screens().Says(cache21DeskLaptop, cache21DeskView, "The plan is saved.", "Both readings agree.", "Monday is certain.")
+		closing.finish(ctx, t)
 		stock.finish(t)
 	})
 }

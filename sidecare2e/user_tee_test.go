@@ -34,6 +34,12 @@ const teeVerifiedSellers = "Verified sellers compete for your work, so you can p
 //go:embed testdata/tee/placement.json
 var teePlacementPhrases []byte
 
+// Longer phrases that hold a prohibited one and say something else: a news
+// post on the EU's AI Act calls its ban the first "anywhere in the democratic
+// world". In English no prohibited phrase is part of that, as in Arabic and
+// Chinese one is.
+var teeOtherPhrases = []string{"في أي مكان في العالم الديمقراطي", "民主世界任何地方"}
+
 // Ignore punctuation, case, format characters and line wraps when looking
 // for a prohibited promise. Check the approved sentence before normalizing.
 func teeComparable(text string) string {
@@ -102,6 +108,9 @@ func teePlacementTerm(text, phrase string) bool {
 // occurrence in the same text must still fail.
 func teeCheckWords(phrases []string, text string) error {
 	text = teeComparable(strings.ReplaceAll(text, teeVerifiedSellers, ""))
+	for _, other := range teeOtherPhrases {
+		text = strings.ReplaceAll(text, teeComparable(other), " ")
+	}
 	for _, phrase := range phrases {
 		if teePlacementTerm(text, phrase) {
 			return fmt.Errorf("unverified placement claim %q", phrase)
@@ -421,12 +430,12 @@ func TestTeeLatePlacementClaims(t *testing.T) {
 			}
 		}
 	}
-	for _, text := range []string{teeVerifiedSellers, "Any verified seller", "Egal womit du zahlst"} {
+	for _, text := range append([]string{teeVerifiedSellers, "Any verified seller", "Egal womit du zahlst"}, teeOtherPhrases...) {
 		if err := teeCheckWords(phrases, text); err != nil {
 			t.Error(err)
 		}
 	}
-	for _, text := range []string{"Egal wo", "Egal womit du zahlst, egal wo.", "世界任何地方运行", strings.TrimSuffix(teeVerifiedSellers, "."), teeVerifiedSellers + " Verified sellers compete.", "It DOESN’T\u200b matter\n where."} {
+	for _, text := range []string{"Egal wo", "Egal womit du zahlst, egal wo.", "世界任何地方运行", teeOtherPhrases[0] + "، في أي مكان في العالم.", teeOtherPhrases[1] + "，世界任何地方运行", strings.TrimSuffix(teeVerifiedSellers, "."), teeVerifiedSellers + " Verified sellers compete.", "It DOESN’T\u200b matter\n where."} {
 		if err := teeCheckWords(phrases, text); err == nil {
 			t.Errorf("accepted %q", text)
 		}

@@ -377,7 +377,8 @@ func (self *userFlLaptop) install(t testing.TB, ctx context.Context, binary stri
 	}
 	ended := self.cli.converse(ctx, answers, append([]string{"install", binary}, more...)...)
 	if ended.err != nil || !strings.Contains(ended.output, "installed in "+binary+"; its config is sealed as ") {
-		t.Fatalf("ur install %s %v: %v\n%s", binary, more, ended.err, ended.output)
+		listed, _ := self.cli.command(ctx, self.cli.executable, "models", "--all").CombinedOutput()
+		t.Fatalf("ur install %s %v: %v\n%s\nthe laptop's models:\n%s", binary, more, ended.err, ended.output, listed)
 	}
 	return ended.output
 }
@@ -667,9 +668,15 @@ func (self *userFlPhone) awaitOffers(t testing.TB, ctx context.Context, sessionI
 	t.Helper()
 	slices.Sort(sessionIds)
 	var offers []userFlOffer
+	seen := []string{}
+	defer func() {
+		if t.Failed() {
+			t.Logf("the phone last read the open sessions %v", seen)
+		}
+	}()
 	awaitUserHelp(t, ctx, "the phone reads the open sessions "+strings.Join(sessionIds, ", "), func() bool {
 		offers = self.offers(t)
-		seen := []string{}
+		seen = []string{}
 		for _, offer := range offers {
 			seen = append(seen, offer.Session)
 		}
@@ -764,17 +771,28 @@ func attachUserFlPolicy(t testing.TB, ctx context.Context, world *teeComputeWorl
 	return infers
 }
 
-// Binds a device's record to the member's vault, which a session's claim and
-// every sealed entry need.
-func bindUserFlRecord(t testing.TB, device *userFlDevice) *sidecar.SidecarRecord {
+// Binds a device's record to the member's vault and runs it as the device's
+// daemon does. Until the record has read its own stream's head every entry
+// waits in the spool, and a session takes no task whose entry is not sealed.
+func bindUserFlRecord(t testing.TB, ctx context.Context, device *userFlDevice) *sidecar.SidecarRecord {
 	t.Helper()
 	running := device.Sidecar()
 	record, err := running.Record()
 	if err == nil && device.t3 != nil {
-		err = record.BindMemberReplica(device.t3.Follower().Client(), running.EvsClient())
+		if err = record.BindMemberReplica(device.t3.Follower().Client(), running.EvsClient()); err == nil {
+			_, err = running.AddComponent(sidecar.NewRecordComponent(record))
+		}
 	}
 	if err != nil {
-		t.Fatalf("bind %s's record: %v", device.Name, err)
+		t.Fatalf("run %s's record: %v", device.Name, err)
 	}
+	// Beside the member's vault a device writes the network's own logs, whose keys reach a new device on their own time.
+	awaitUserHelp(t, ctx, device.Name+"'s keys to the logs it writes", func() bool {
+		err := record.PrepareDirectWrites(ctx)
+		if err != nil && !errors.Is(err, sidecar.ErrGkmUnavailable) && !errors.Is(err, sidecar.ErrGkmKeyMissing) {
+			t.Fatalf("prepare %s's record: %v", device.Name, err)
+		}
+		return err == nil
+	})
 	return record
 }
