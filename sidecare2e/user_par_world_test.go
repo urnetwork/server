@@ -73,8 +73,8 @@ func (self *parStockRun) report(t testing.TB) {
 // Passes one checkpoint of the case. On the checkpoint the seed picks under chaos, EVS stops, a device of hers sees
 // its retryable refusal, during runs, and EVS starts again before the case goes on. An agent's opening and a child's
 // launch first claim the session in the store, so during holds what an open run does by itself: its model calls, its
-// tools and its end.
-func (self *parStockRun) checkpoint(ctx context.Context, t testing.TB, stack *parStack, during func()) {
+// tools and its end. Answers whether EVS was stopped.
+func (self *parStockRun) checkpoint(ctx context.Context, t testing.TB, stack *parStack, during func()) bool {
 	t.Helper()
 	index := 0
 	if self != nil {
@@ -83,7 +83,7 @@ func (self *parStockRun) checkpoint(ctx context.Context, t testing.TB, stack *pa
 	}
 	if self == nil || !self.chaos || self.seed%uint64(self.checkpoints) != uint64(index) {
 		during()
-		return
+		return false
 	}
 	block := stack.world.Block(WorldBlockEvs)
 	runs := block.RunCount()
@@ -113,6 +113,7 @@ func (self *parStockRun) checkpoint(ctx context.Context, t testing.TB, stack *pa
 		t.Fatal("the EVS block did not start exactly once")
 	}
 	self.cuts++
+	return true
 }
 
 // The laptop's clock: real time, plus what the case has advanced it by, so ten minutes of waiting pass in a step

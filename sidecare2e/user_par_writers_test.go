@@ -452,14 +452,21 @@ func (self *parWriterRun) merge(ctx context.Context, t testing.TB, schedule *par
 			return !self.lead.Running() && len(parMergeChecks(t, parLastRequest(t, self.model))) == checks, nil
 		})
 	}
-	if schedule != nil {
-		schedule.checkpoint(ctx, t, self.stack, finish)
-	} else {
-		finish()
-	}
+	cut := schedule.checkpoint(ctx, t, self.stack, finish)
 	// a writer whose work its lead has merged is closed and its copy removed before the check's result goes out (§35.15)
 	for _, child := range self.children {
-		if 0 < len(child.files) && (self.stack.open(t, child.name) != nil || len(self.stack.clones(t, child.branch)) != 0) {
+		if len(child.files) == 0 {
+			continue
+		}
+		if self.stack.open(t, child.name) != nil {
+			t.Fatalf("%s is still open after its branch was merged", child.name)
+		}
+		if cut {
+			// a copy goes only once EVS says that it holds the work (§36.7), and the Harness asks again each minute
+			awaitPassiveVaultWithinT3(t, ctx, 2*time.Minute, child.name+"'s copy removed once the store answers", func(context.Context) (bool, error) {
+				return len(self.stack.clones(t, child.branch)) == 0, nil
+			})
+		} else if len(self.stack.clones(t, child.branch)) != 0 {
 			t.Fatalf("%s still has its workspace after its branch was merged", child.name)
 		}
 	}
