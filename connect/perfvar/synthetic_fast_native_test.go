@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -159,6 +160,15 @@ type syntheticFastNativeIterationReport struct {
 	MeetsMinimum                                  bool                        `json:"meets_minimum"`
 }
 
+// The cpus the throughput minimum was measured with: PERFVAR's own budget, 70%
+// of the logical cpus rounded up (RUN-MAIN.md). One process here is the
+// consumer, every provider, the relay and both ends of the TLS, so with fewer
+// the result is the cpu budget and not the transport: on a 12-cpu host the same
+// code reads 130-160 Mbps with RUN-ALL's 20% budget (3) and 420 with 9.
+func syntheticFastProcs(logicalCpuCount int) int {
+	return (7*logicalCpuCount + 9) / 10
+}
+
 // Three sequential original fixtures each close before the next TestEnv starts.
 // The test harness invokes these internally sampled performance roots once.
 func runSyntheticFastNative(t *testing.T, target int64) {
@@ -166,8 +176,11 @@ func runSyntheticFastNative(t *testing.T, target int64) {
 		t.Skip("full native synthetic Fast fixture requires TestEnv services")
 	}
 	var median syntheticFastMedianReport
+	inheritedProcs := runtime.GOMAXPROCS(syntheticFastProcs(runtime.NumCPU()))
+	defer runtime.GOMAXPROCS(inheritedProcs)
 	defer func() {
 		median.ConsumerTarget = target
+		median.LogicalCpuCount, median.Procs, median.InheritedProcs = runtime.NumCPU(), runtime.GOMAXPROCS(0), inheritedProcs
 		if err := logSyntheticFastReport(t, "synthetic-fast-median", median); err != nil {
 			t.Error(err)
 		}
