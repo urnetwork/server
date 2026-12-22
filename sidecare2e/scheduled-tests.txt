@@ -618,3 +618,5 @@ user stack default sidecare2e TestE2eUserAttach3
 user stack default sidecare2e TestE2eUserAttach2
 user stack default sidecare2e TestE2eUserAttach4
 user stack default sidecare2e TestE2eUserAttach5
+user stack default sidecare2e TestE2eUserAttach6
+user stack default sidecare2e TestE2eUserAttach6Enclave
