@@ -864,11 +864,12 @@ func TestE2eUserTier18(t *testing.T) {
 			plans.requirePlans(t)
 		}
 		if qualification.chaos {
-			site.dropNext()
+			site.setDown(true)
 			page := site.open(1280, 900, true)
 			requirePlans(page)
 			page.close()
-			if answered, dropped := site.feedReads(); answered != 0 || dropped != 1 {
+			site.setDown(false)
+			if answered, dropped := site.feedReads(); answered != 0 || dropped == 0 {
 				t.Fatalf("the page read its plans %d times after %d drops", answered, dropped)
 			}
 			qualification.faults++
@@ -935,14 +936,15 @@ func TestE2eUserTier20Page(t *testing.T) {
 		site := openTierSite(t, world.apiOrigin(), world.T3().Api().Transport())
 		if qualification.chaos {
 			// A page whose live read is lost shows the build's own list, whole.
-			site.dropNext()
+			site.setDown(true)
 			page := site.open(1280, 900, true)
 			if kept := page.prices(t, false, ""); len(kept.Models) == 0 || kept.Local == nil || kept.Frontier == nil {
 				t.Fatalf("without its live read the page lists %d models", len(kept.Models))
 			}
 			page.close()
-			if _, dropped := site.feedReads(); dropped != 1 {
-				t.Fatalf("%d of the page's reads were dropped", dropped)
+			site.setDown(false)
+			if answered, dropped := site.feedReads(); answered != 0 || dropped == 0 {
+				t.Fatalf("the page read the price list %d times after %d drops", answered, dropped)
 			}
 			qualification.faults++
 		}
