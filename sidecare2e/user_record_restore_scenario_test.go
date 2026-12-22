@@ -230,7 +230,12 @@ func TestE2eUserRec3HostedInterruptions(t *testing.T) {
 		// history, then inspect the redacted bytes that device actually receives.
 		digest := sha256.Sum256([]byte(agentWorking))
 		awaitPassiveVaultT3(t, ctx, "the phone's independently verified redacted file record", func(step context.Context) (bool, error) {
-			if err := reader.Sync(step, vaultId); err != nil {
+			err := reader.Sync(step, vaultId)
+			if err == nil {
+				// a device reads headers as it follows, and a body once it opens it
+				_, err = reader.FetchBodies(step, vaultId, func(entry *sidecar.RecordReadEntry) bool { return entry.Kind() == sidecar.RecordKindBlob })
+			}
+			if err != nil {
 				if churnLoadTransient(err) != "" || errors.Is(err, sidecar.ErrGkmKeyMissing) {
 					return false, nil
 				}

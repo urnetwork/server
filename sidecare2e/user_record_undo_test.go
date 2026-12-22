@@ -412,16 +412,21 @@ func (self *userRec3) undoEdits(ctx context.Context, t testing.TB) string {
 // The three things the shell command changed, as they were before it or as it left them.
 func (self *userRec3) shellFiles(t testing.TB, restored bool) {
 	t.Helper()
-	doors, target, mode := "Doors at eight.\n", "two.txt", os.FileMode(0o755)
+	doors, target := "Doors at eight.\n", "two.txt"
 	if restored {
-		doors, target, mode = "Doors at seven.\n", "one.txt", 0o644
+		doors, target = "Doors at seven.\n", "one.txt"
 	}
 	self.holds(t, "of what the command changed,", self.folder, map[string]string{userRec3Doors: doors, userRec3Tool: "#!/bin/sh\necho open\n", "one.txt": "Day one.\n", "two.txt": "Day two.\n"})
 	if link, err := os.Readlink(filepath.Join(self.folder, userRec3Today)); err != nil || link != target {
 		t.Errorf("%s points at %q and not at %s: %v", userRec3Today, link, target, err)
 	}
-	if info, err := os.Stat(filepath.Join(self.folder, userRec3Tool)); err != nil || info.Mode() != mode {
-		t.Errorf("%s has not the mode %s: %v, %v", userRec3Tool, mode, info, err)
+	// Git keeps of a file's mode whether it runs, and the rest is the person's own umask
+	info, err := os.Stat(filepath.Join(self.folder, userRec3Tool))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runs := info.Mode()&0o111 != 0; !info.Mode().IsRegular() || runs == restored {
+		t.Errorf("%s has the mode %s, restored %t", userRec3Tool, info.Mode(), restored)
 	}
 }
 

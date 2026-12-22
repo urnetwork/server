@@ -94,6 +94,7 @@ func runUserRec2(t *testing.T, run *userVariantRun) {
 		rec.userRecDesk, rec.dana = desk, newCasePerson(desk.closing, "dana", nil)
 		rec.web = &userWeb1World{userVariantWorld: desk.userVariantWorld, settings: defaultUserWeb1Settings(), run: run, issuer: issuer}
 		rec.web.stack = startDnsCertsOnWorld(t, rec.web.settings.Certs, desk.World)
+		rec.web.siteRoots = rec.web.stack.Pebble.Roots.Clone()
 		// api installs this at its start: without it every network counts as on probation, which has one endpoint
 		desk.World.T3().OnClose(itBridgeInstallAbuseStanding(desk.World.T3().Context()))
 	}

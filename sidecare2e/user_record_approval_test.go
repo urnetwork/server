@@ -232,6 +232,13 @@ func testUserRecordApproval(t *testing.T, crashAfterEffect bool, stock *userReco
 		capture := world.T3().Net().Capture()
 		authorization := sidecartest.NewPrivacyCapture()
 		captureUserRecordEvs(t, world, capture, authorization)
+		// the key a listener's tickets are admitted by, which the socket service keeps in that listener's lease and gives
+		// it (DESIGN D-SOCK-23)
+		for _, view := range []*sidecartest.PrivacyCapture{capture, authorization} {
+			if err := view.ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassRedis, "redis {sg_"); err != nil {
+				t.Fatal(err)
+			}
+		}
 		canary := func(label string) string {
 			value := capture.CanaryText(label)
 			authorization.Forbid(label, []byte(value))

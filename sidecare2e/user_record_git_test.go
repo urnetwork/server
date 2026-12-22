@@ -177,7 +177,7 @@ func testUserRecordGitJourney(t *testing.T, directCheckout bool, qualification *
 		privacy.Forbid("the fixture telemetry token", []byte(harness.telemetryToken))
 		authorization.Forbid("the fixture telemetry token", []byte(harness.telemetryToken))
 		skillPath := filepath.Join(harness.cli.home, ".claude", "skills", sidecar.SkillName, "SKILL.md")
-		publishedSkill, err := sidecar.SkillText(sidecar.SkillProfileInstalled)
+		publishedSkill, err := sidecar.SkillTextForSet(sidecar.SkillProfileInstalled, sidecar.SkillSet(sidecar.DefaultSidecarSettings()))
 		if err != nil {
 			t.Fatal(err)
 		}

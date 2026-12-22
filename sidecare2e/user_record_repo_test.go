@@ -408,6 +408,19 @@ func (self *userRec4) editGuide(t testing.TB, session *userFlSession, repoId, be
 	return written.Version
 }
 
+// The NAS goes off, and the laptop learns it: a call may still go out on a stream the NAS left, and ends with its own
+// limit.
+func (self *userRec4) unplugStore(ctx context.Context, t testing.TB, laptop *inst7Laptop, repoId string) {
+	t.Helper()
+	self.Nas.Stop()
+	awaitPassiveVaultWithinT3(t, ctx, 90*time.Second, "the laptop to learn that the NAS is off", func(ctx context.Context) (bool, error) {
+		_, _ = callUserStartSelectionMcp(ctx, laptop.s5NativeUr, laptop.dir, sidecar.HarnessToolEvsRead,
+			map[string]any{"repo": repoId, "path": userRec4GuidePath}, &userRec4File{})
+		words, err := laptop.run(ctx, "storage", "status")
+		return err == nil && strings.Contains(words, ", offline"), nil
+	})
+}
+
 // Codex with nothing but what ur's server says at its handshake: that names the skills, skill_read has their text, and
 // that is enough to work in the file repo. On store the NAS then goes away: its writes wait and land once. Answers the
 // handout's last text.
@@ -463,7 +476,7 @@ func (self *userRec4) serverAlone(ctx context.Context, t testing.TB, folder, han
 	// Also: the network is Community with its holder away.
 	away := "And that the holder is away. " + self.canary("away prompt")
 	session.prompt(t, away)
-	self.Nas.Stop()
+	self.unplugStore(ctx, t, laptop, handoutsId)
 	last := doors + "Bring your own chair.\n"
 	written := &userRec4Written{}
 	readUserRecTool(t, session.tool(t, sidecar.HarnessToolEvsWrite, map[string]any{"repo": handoutsId, "path": userRec4GuidePath, "content": last, "base_version": 3}), written)

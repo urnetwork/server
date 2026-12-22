@@ -234,12 +234,27 @@ func (self *userRecLine) kept() bool {
 // each kind that can name no file.
 func (self *userRecDesk) export(ctx context.Context, t testing.TB, laptop *inst7Laptop) []*userRecLine {
 	t.Helper()
+	lines, err := self.tryExport(ctx, t, laptop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lines
+}
+
+// export, an error while the laptop's daemon has just started and the record's keys are not there yet: what an export
+// says of itself in the record has to land before its first line.
+func (self *userRecDesk) tryExport(ctx context.Context, t testing.TB, laptop *inst7Laptop) ([]*userRecLine, error) {
+	t.Helper()
+	const early = "an entry waits unsealed in the spool"
 	self.exports += 1
 	path := func(name string) string {
 		return filepath.Join(laptop.profile.dir, fmt.Sprintf("record-%d-%s.jsonl", self.exports, name))
 	}
 	headers := path("headers")
 	if output, err := laptop.run(ctx, "record", "export", "--log=vault", "--out="+headers); err != nil {
+		if strings.Contains(output, early) {
+			return nil, err
+		}
 		t.Fatalf("ur record export: %v\n%s\n%s", err, output, self.recentCalls(laptop.Name))
 	}
 	kinds := []string{}
@@ -257,7 +272,12 @@ func (self *userRecDesk) export(ctx context.Context, t testing.TB, laptop *inst7
 	terminal := laptop.Terminal(ctx, t, "record", "export", "--log=vault", "--bodies", "--kind="+strings.Join(kinds, ","), "--out="+bodies)
 	terminal.Await(inst7YesOrNo)
 	terminal.Answer("y")
-	terminal.Finish()
+	if words, err := terminal.End(); err != nil {
+		if strings.Contains(words, early) {
+			return nil, fmt.Errorf("%w: %s", err, words)
+		}
+		t.Fatalf("ur record export --bodies: %v\n%s\n%s", err, words, self.recentCalls(laptop.Name))
+	}
 	// the later export has every entry of the earlier one
 	whole := map[string]*userRecLine{}
 	for _, line := range readUserRecLines(t, bodies) {
@@ -271,7 +291,7 @@ func (self *userRecDesk) export(ctx context.Context, t testing.TB, laptop *inst7
 			t.Fatalf("the export with bodies has no %s %s", line.Kind, line.Entry)
 		}
 	}
-	return lines
+	return lines, nil
 }
 
 func readUserRecLines(t testing.TB, path string) []*userRecLine {
@@ -433,7 +453,10 @@ func (self *userRecDesk) awaitRun(ctx context.Context, t testing.TB, laptop *ins
 	defer cancel()
 	var found *userRecRun
 	if err := s5Wait(ctx, func() error {
-		lines := self.export(ctx, t, laptop)
+		lines, err := self.tryExport(ctx, t, laptop)
+		if err != nil {
+			return err
+		}
 		if found = userRecRunOf(lines, sessionId); found == nil {
 			return fmt.Errorf("the record's %d entries name no session %s", len(lines), sessionId)
 		}

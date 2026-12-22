@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,9 +34,9 @@ import (
 func runUserRec1(t *testing.T, run *userVariantRun) {
 	runUserRecDesk(t, run, DefaultUserRecDeskSettings(), func(ctx context.Context, t testing.TB, desk *userRecDesk) {
 		laptop := desk.laptop
-		clean := laptop.harnessFiles(t)
+		clean := userRecInstallFiles(t, laptop)
 		requireUserRec1Install(ctx, t, laptop)
-		installed := laptop.harnessFiles(t)
+		installed := userRecInstallFiles(t, laptop)
 
 		// 1. A session runs a command, edits a file, reads a page and prints a secret.
 		const before = "Rehearsal at noon\n"
@@ -137,17 +138,17 @@ func runUserRec1(t *testing.T, run *userVariantRun) {
 		requireUserRecUnvouched(t, desk.awaitRun(ctx, t, laptop, forkId, userRecClosed), first.id, sidecar.RecordCoverageGapMissedEvent, forked)
 
 		// ur uninstall takes out what the install wrote and nothing else.
-		if changed := inst7Changed(installed, laptop.harnessFiles(t)); len(changed) != 0 {
+		if changed := inst7Changed(installed, userRecInstallFiles(t, laptop)); len(changed) != 0 {
 			t.Errorf("the sessions changed %v of what ur install wrote", changed)
 		}
 		removing := laptop.Terminal(ctx, t, "uninstall", userFlClaude)
 		removing.Await(inst7YesOrNo)
-		if changed := inst7Changed(installed, laptop.harnessFiles(t)); len(changed) != 0 {
+		if changed := inst7Changed(installed, userRecInstallFiles(t, laptop)); len(changed) != 0 {
 			t.Errorf("ur uninstall changed %v before Dana's yes", changed)
 		}
 		removing.Answer("y")
 		removing.Finish()
-		if changed := inst7Changed(clean, laptop.harnessFiles(t)); len(changed) != 0 {
+		if changed := inst7Changed(clean, userRecInstallFiles(t, laptop)); len(changed) != 0 {
 			t.Errorf("after ur uninstall %v is not as Dana had it", changed)
 		}
 
@@ -164,10 +165,12 @@ func runUserRec1(t *testing.T, run *userVariantRun) {
 		missed.finish(t)
 		requireUserRecHooks(ctx, t, laptop, missed)
 		missed.close(t)
-		let()
-		if running := laptop.daemons(); len(running) != 0 {
-			t.Errorf("daemons %v ran through the session none was to see", running)
+		// a daemon a hook starts ends again without the instance's lock, and none ever answers
+		if client, err := laptop.dial(ctx); err == nil {
+			client.Close()
+			t.Error("a daemon answers through the session none was to see")
 		}
+		let()
 		missed = laptop.open(ctx, t, userFlClaude, missedId, folder, userRecHarnessSourceEnv+"="+userRecSourceResume)
 		missed.prompt(t, heard)
 		missed.finish(t)
@@ -223,13 +226,25 @@ func runUserRec1(t *testing.T, run *userVariantRun) {
 	})
 }
 
+// Every file of the laptop's that a harness or ur keeps, by its path: her home but for the projects she works on.
+func userRecInstallFiles(t testing.TB, laptop *inst7Laptop) map[string]string {
+	t.Helper()
+	projects, err := filepath.Rel(laptop.profile.dir, filepath.Join(laptop.home.Home, "src"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := laptop.harnessFiles(t)
+	maps.DeleteFunc(files, func(path, content string) bool { return strings.HasPrefix(path, projects+string(filepath.Separator)) })
+	return files
+}
+
 // `ur install claude`: the preview names each file it will write, and only Dana's yes writes them.
 func requireUserRec1Install(ctx context.Context, t testing.TB, laptop *inst7Laptop) {
 	t.Helper()
-	before := laptop.harnessFiles(t)
+	before := userRecInstallFiles(t, laptop)
 	installing := laptop.Terminal(ctx, t, "install", userFlClaude)
 	preview := installing.Await(inst7YesOrNo)
-	if changed := inst7Changed(before, laptop.harnessFiles(t)); len(changed) != 0 {
+	if changed := inst7Changed(before, userRecInstallFiles(t, laptop)); len(changed) != 0 {
 		t.Errorf("ur install wrote %v before Dana's yes", changed)
 	}
 	installing.Answer("y")
@@ -238,7 +253,7 @@ func requireUserRec1Install(ctx context.Context, t testing.TB, laptop *inst7Lapt
 	if err != nil {
 		t.Fatal(err)
 	}
-	changed := inst7Changed(before, laptop.harnessFiles(t))
+	changed := inst7Changed(before, userRecInstallFiles(t, laptop))
 	for _, file := range []string{".claude.json", filepath.Join(".claude", "settings.json")} {
 		if !slices.Contains(changed, filepath.Join(home, file)) {
 			t.Errorf("ur install did not write %s, only %v", file, changed)
