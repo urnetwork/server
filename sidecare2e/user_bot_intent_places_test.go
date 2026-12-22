@@ -279,12 +279,18 @@ func TestE2eUserBot14Enclave(t *testing.T) {
 	qualification := readUserToolQualification(t, "BOT-14")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Measured = "dana-bot14", newUserTeeEnclaves(t)
+	settings.Egress = string(sidecar.EnclaveEgressNone)
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		const name, prompt, last = "harbor", "Maple-canary: tidy up the release notes.", "Juniper-canary: I tidy 2.3 then."
 		world.readsNotice(t, userImportRoomProviderText)
+		// her desk has run agents before: an enclave's agent files its card in her agents repo, which only an untagged
+		// device of hers can make (AgentsClient.ensureAgentsRepo)
+		world.registerAgents(ctx, t)
 		room := world.launchAgents(ctx, t, name)
 		settings.Measured.measure(ctx, t, world, room)
 		core, model := room.room.guest.Sidecar(), room.model.ScriptedModel
+		// the one mode ur's enclave daemon applies (cli/cmd_enclave_daemon.go), without which its Harness starts no agent
+		(&par15RoomEdge{}).installMode(ctx, t, core, sidecar.EnclaveEgressNone)
 		if err := core.SetInferLocalEngine(model); err != nil {
 			t.Fatal(err)
 		}
@@ -312,7 +318,7 @@ func TestE2eUserBot14Enclave(t *testing.T) {
 			"name": "notes", "model": userImportRoomModelName, "instructions": "Tidy what you are asked to.",
 		}))
 		if err != nil {
-			t.Fatalf("start an agent in %s from the phone: %v, relayed %s", phone.harness, err, relay.told())
+			t.Fatalf("start an agent in %s from the phone: %v, relayed %s\nthe enclave logged:\n%s", phone.harness, err, relay.told(), userTeeHarnessLog(world, room))
 		}
 		phone.watch(ctx, t, agentId)
 		harness, err := core.Harness()
