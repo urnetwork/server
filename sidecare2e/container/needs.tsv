@@ -67,3 +67,4 @@ TestE2eUserTier19Local	host-table	store5
 TestE2eUserBot4Terminal	host-table	web1-browser
 TestE2eUserBot5Terminal	host-table	web1-browser
 TestE2eUserModel9	host-table	store5
+TestE2eUserDec2OnlyCopy	host-table	store5
