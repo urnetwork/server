@@ -16,6 +16,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/jackc/pgx/v5"
 	"github.com/urfoundation/sn/protocol"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/startifact"
@@ -179,8 +180,9 @@ func TestStClientKeyHistoryClientDeletionRetainsUnsignedAbsence(t *testing.T) {
 		if err != nil || len(current) != 0 {
 			tb.Fatalf("deleted client retained current key: %v", err)
 		}
-		if _, err := LoadStClientKeyHistory(tb.Context(), input.Domain, input.ClientID, 4, MaxStClientKeyHistoryBytes); err == nil {
-			tb.Fatal("reaped client produced a positive current history")
+		// a missing row, and not a failed read
+		if _, err := LoadStClientKeyHistory(tb.Context(), input.Domain, input.ClientID, 4, MaxStClientKeyHistoryBytes); !errors.Is(err, ErrStClientKeyHistoryNotServed) || !errors.Is(err, pgx.ErrNoRows) {
+			tb.Fatalf("reaped client produced a positive current history, or an unnamed refusal: %v", err)
 		}
 		if _, err := StoreStClientKeyRegistration(tb.Context(), input); err == nil {
 			tb.Fatal("deleted client could append a generation")
@@ -252,7 +254,7 @@ func TestStClientKeyHistoryRejectsBoundsDomainAndBoundaryRollback(t *testing.T) 
 		if _, err := StoreStClientKeyRegistration(tb.Context(), input); err != nil {
 			tb.Fatal(err)
 		}
-		if history, err := LoadStClientKeyHistory(tb.Context(), input.Domain, input.ClientID, 1, 1); err == nil || history != nil {
+		if history, err := LoadStClientKeyHistory(tb.Context(), input.Domain, input.ClientID, 1, 1); !errors.Is(err, ErrStClientKeyHistoryExceedsAllowance) || history != nil {
 			tb.Fatal("tiny byte allowance returned a partial history")
 		}
 		foreign := input.Domain
@@ -444,7 +446,7 @@ func TestStClientKeyHistoryAllowanceBoundaryWithoutRegistrationColumn(t *testing
 		if err != nil || len(history) != 2 {
 			tb.Fatalf("history using its whole allowance was refused: %v", err)
 		}
-		if history, err := LoadStClientKeyHistory(tb.Context(), input.Domain, input.ClientID, 2, uint64(exact-1)); err == nil || history != nil {
+		if history, err := LoadStClientKeyHistory(tb.Context(), input.Domain, input.ClientID, 2, uint64(exact-1)); !errors.Is(err, ErrStClientKeyHistoryExceedsAllowance) || history != nil {
 			tb.Fatal("history one byte over its allowance was admitted")
 		}
 	})
@@ -513,6 +515,10 @@ func TestStClientKeyRegistrationStoresNoRegistrationCopy(t *testing.T) {
 		history, err := LoadStClientKeyHistory(tb.Context(), input.Domain, input.ClientID, 2, MaxStClientKeyHistoryBytes)
 		if err != nil || len(history) != 2 || !bytes.Equal(history[0].RegistrationBytes, first.RegistrationBytes) || !bytes.Equal(history[1].RegistrationBytes, rotated.RegistrationBytes) {
 			tb.Fatalf("history did not derive both generations from their evidence: %v", err)
+		}
+		// one registration too many is refused, never truncated
+		if history, err := LoadStClientKeyHistory(tb.Context(), input.Domain, input.ClientID, 1, MaxStClientKeyHistoryBytes); !errors.Is(err, ErrStClientKeyHistoryExceedsAllowance) || errors.Is(err, ErrStClientKeyHistoryNotServed) || history != nil {
+			tb.Fatalf("a history over its caller's allowance was not refused as one: %v", err)
 		}
 	})
 }

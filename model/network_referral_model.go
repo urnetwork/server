@@ -71,6 +71,8 @@ func CreateNetworkReferral(
 			return
 		}
 
+		previousReferralNetworkId := referralNetworkIdForUpdateInTx(ctx, tx, networkId)
+
 		// a failed upsert raises: going on would commit a rollback. The
 		// update's right-hand sides read the link as it was.
 		var linkCreateTime time.Time
@@ -120,6 +122,17 @@ func CreateNetworkReferral(
 
 		endExpiredReferralLinkInTx(ctx, tx, networkId, createTime)
 
+		if previousReferralNetworkId == nil || *previousReferralNetworkId != *referralNetworkId {
+			trail := AccountChangeTrail{
+				Change: AccountChangeReferrer,
+				New:    referralNetworkId.String(),
+			}
+			if previousReferralNetworkId != nil {
+				trail.Previous = previousReferralNetworkId.String()
+			}
+			recordAccountChangeInTx(ctx, tx, networkId, trail)
+		}
+
 		networkReferral = &NetworkReferral{
 			NetworkId:         &networkId,
 			ReferralNetworkId: referralNetworkId,
@@ -128,6 +141,21 @@ func CreateNetworkReferral(
 	})
 	return networkReferral
 
+}
+
+// The network the network's link names, its row locked, or nil without a link.
+func referralNetworkIdForUpdateInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (referralNetworkId *server.Id) {
+	result, err := tx.Query(
+		ctx,
+		`SELECT referral_network_id FROM network_referral WHERE network_id = $1 FOR UPDATE`,
+		networkId,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&referralNetworkId))
+		}
+	})
+	return
 }
 
 type ReferralNetwork struct {
@@ -187,6 +215,12 @@ func UnlinkReferralNetwork(
 ) {
 
 	server.Tx(ctx, func(tx server.PgTx) {
+		if previousReferralNetworkId := referralNetworkIdForUpdateInTx(ctx, tx, networkId); previousReferralNetworkId != nil {
+			recordAccountChangeInTx(ctx, tx, networkId, AccountChangeTrail{
+				Change:   AccountChangeReferrer,
+				Previous: previousReferralNetworkId.String(),
+			})
+		}
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`

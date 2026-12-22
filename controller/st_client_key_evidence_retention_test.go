@@ -1,5 +1,5 @@
 // The client-key history expiration reaches exactly the run-less history of
-// the two content-only kinds for the configured deployment, and joins the
+// the content-only kinds for the configured deployment, and joins the
 // bucket's complete code-owned rule set without changing any other rule.
 package controller
 
@@ -139,9 +139,9 @@ func TestApplyBlobRetentionAddsClientKeyEvidenceHistoryRules(t *testing.T) {
 	}
 	before, _ := xml.Marshal(foreign)
 	after, _ := xml.Marshal(rules[foreign.ID])
-	// the foreign rule, the stream's, the evidence history's, the feedback
-	// logs' and the crash reports'
-	if !bytes.Equal(before, after) || len(rules) != 6 || rules["urnetwork-ttl-crash"].RuleFilter.Prefix != "crash/" {
+	// the foreign rule, the stream's, the feedback logs' and the crash
+	// reports', and one for each content-only evidence kind
+	if !bytes.Equal(before, after) || len(rules) != 4+len(startifact.EvidenceHistoryUnindexedKinds()) || rules["urnetwork-ttl-crash"].RuleFilter.Prefix != "crash/" {
 		t.Fatalf("the write changed the foreign rule or carried an unexpected rule: %d rules", len(rules))
 	}
 }

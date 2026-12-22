@@ -17,21 +17,21 @@ siblings:
   # revision.
   - repository: urnetwork/connect
     path: connect
-    ref: 60f2bb8bcb8390d0816807f4a04067d80b11401b
+    ref: 08654c67a41b4a5ffdbe8303d0f3b9c59bdaa0e8
   # URnetwork's quic-go, its own module: connect and the server import
   # github.com/urnetwork/quic-go from this sibling.
   - repository: urnetwork/quic-go
     path: quic-go
-    ref: 14f3d607d66fce12b2506ba61fa3d97d30012b70
+    ref: 17ae59d979ca866900c597aa22ece7c8140ad81c
   - repository: urnetwork/glog
     path: glog
-    ref: e4773a4579a56a710f4a90b68580d2e82263b114
+    ref: 6c0b43c96301719f5de7ab5b954b9c27935788c7
   - repository: urnetwork/sdk
     path: sdk
-    ref: 3a33d062a12584014d70dbc54f016d018022e1c1
+    ref: 287e2b13b520476e422ceb5b3a87b7a68d7afdd3
   - repository: urnetwork/proxy
     path: proxy
-    ref: fbc51b4dacff560ee81423b87e3cdfd365b6c404
+    ref: 24c78d664a91bcaa2cb27e7e0158c5db0cc3ed04
   - repository: urnetwork/goidenticons
     path: goidenticons
     ref: 5cba223fd3e379cbce0174bae42a1c1bd24c0c5c
@@ -40,10 +40,10 @@ siblings:
     ref: 342f0aa665469b97e4e3373ff80b167920c015ce
   - repository: urnetwork/warp
     path: warp
-    ref: 84d1d30e49f5001e216fc7ae778e708ec563f94f
+    ref: a924bfc7286feac4f1ce760f4e31c98347c8813b
   - repository: urfoundation/sn
     path: sn
-    ref: 36236dccfa411641d4648e2fdb30dede8226dd58
+    ref: db92d9ad724eeca6891d0409db4daf1c274e83a5
   # Server and SN's fixture generator use this same reviewed fork. Published
   # release modules receive an immutable replacement from the builder.
   - repository: urnetwork/gvisor

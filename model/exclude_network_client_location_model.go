@@ -17,7 +17,7 @@ func NetworkBlockLocation(
 	// server.Tx retried for a minute.
 	server.Tx(ctx, func(tx server.PgTx) {
 
-		server.RaisePgResult(tx.Exec(
+		tag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`
 				INSERT INTO exclude_network_client_location (
@@ -30,6 +30,12 @@ func NetworkBlockLocation(
 			networkId,
 			locationId,
 		))
+		if tag.RowsAffected() == 1 {
+			recordAccountChangeInTx(ctx, tx, networkId, AccountChangeTrail{
+				Change:    AccountChangeLocationBlocked,
+				SubjectId: locationId.String(),
+			})
+		}
 
 	})
 
@@ -44,7 +50,7 @@ func NetworkUnblockLocation(
 	// a failed statement raises, which ends the transaction at once
 	server.Tx(ctx, func(tx server.PgTx) {
 
-		server.RaisePgResult(tx.Exec(
+		tag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`
 				DELETE FROM exclude_network_client_location
@@ -53,6 +59,12 @@ func NetworkUnblockLocation(
 			networkId,
 			locationId,
 		))
+		if tag.RowsAffected() == 1 {
+			recordAccountChangeInTx(ctx, tx, networkId, AccountChangeTrail{
+				Change:    AccountChangeLocationUnblocked,
+				SubjectId: locationId.String(),
+			})
+		}
 
 	})
 

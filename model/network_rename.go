@@ -228,6 +228,11 @@ func NetworkUpdate(
 		// the unique index lets the update set the name on one network only,
 		// the one read above
 		if networkId != nil && tag.RowsAffected() == 1 {
+			recordAccountChangeInTx(ctx, tx, *networkId, AccountChangeTrail{
+				Change:   AccountChangeNetworkName,
+				Previous: *oldName,
+				New:      validatedNetworkName,
+			})
 			posts = append(posts, IndexNetworkNameInTx(ctx, tx, *networkId, validatedNetworkName))
 		}
 	})

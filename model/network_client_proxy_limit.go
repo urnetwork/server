@@ -286,7 +286,8 @@ func proxyClientLimitRefusal(limit int, isPro bool) *AuthNetworkClientError {
 }
 
 // The recount's refusal, raised in the create's transaction so that it rolls
-// back the rows the create wrote (recoverProxyClientLimitRefusal).
+// back the rows the create wrote (recoverProxyClientLimitRefusal). The refusal
+// of a client whose agent key ended is raised so too (recordApiKeyClientInTx).
 type proxyClientLimitRefusalError struct {
 	refusal *AuthNetworkClientError
 }
