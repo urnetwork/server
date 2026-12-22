@@ -166,6 +166,13 @@ func (self *userToolWorld) requirePrivateBut(t testing.TB, values map[string]str
 	for name, value := range values {
 		capture.Forbid(name, []byte(value))
 	}
+	// the two keys a service keeps for itself, each in the one Redis key its design gives it: a listener's lease key
+	// (DESIGN D-SOCK-23) and the mail edges' daily key (§2.8 mx-1)
+	for kind, row := range map[string]string{"socket_ticket_lease_key": "redis {sg_", "K_mxc_day": "redis {vhk}mx:"} {
+		if err := capture.ExpectCredential(kind, sidecartest.PrivacyClassRedis, row); err != nil {
+			t.Fatal(err)
+		}
+	}
 	settings := sidecart3.DefaultCaptureStoresSettings()
 	settings.ExtraPostgresTables = append(settings.ExtraPostgresTables, tables...)
 	stores, err := sidecart3.CaptureStores(self.T3().Net(), settings)
