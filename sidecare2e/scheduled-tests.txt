@@ -55,6 +55,7 @@ full stack - sidecare2e TestComputeSpendViewMatchesCharges TestComputeOperationR
 full stack - sidecare2e TestComputeLedgerConcurrencyWithRedisLoss TestComputeBrokerBurstAcrossRedisLoss
 full stack - sidecare2e TestE2eGatewayConcurrentSessions TestE2eAgentsConcurrentThread
 full stack - sidecare2e TestE2eHarnessRunToolsReachBothHarnesses TestE2eHarnessRunWaitsForItsOwnApproval tags=sidecar_testhooks
+full stack - sidecare2e TestSidecarVerifiesAPeerWhoseKeyCameLate tags=sidecar_testhooks
 
 # The suite's own fixtures: seeds, readiness, privacy scopes, the ingress and the case clock.
 full stack - sidecare2e TestWorldBurstSeedOverride TestWorldTierIndexerFixture TestTeeLatePlacementClaims TestTeePluralForms TestHome10RetainedStoreDialStopsOnRefusalOrHolderEnd TestHome10RetainedStoreDialWaitsForListener
