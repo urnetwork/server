@@ -548,3 +548,4 @@ user stack default sidecare2e TestE2eUserDec15
 user stack default sidecare2e TestE2eUserDec12
 user stack default sidecare2e TestE2eUserDec13
 user stack default sidecare2e TestE2eUserDec14
+user stack default sidecare2e TestE2eUserDec16
