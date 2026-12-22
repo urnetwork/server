@@ -191,15 +191,16 @@ func (self *userTeeRelayFlow) settled(ctx context.Context, t testing.TB, what st
 // Every write of seen is one record of one size, no two closer than the rate allows over the whole.
 func requireUserTeeShaped(t testing.TB, what string, seen []userTeeRelayed) int {
 	t.Helper()
-	size := seen[0].size
-	for index, write := range seen {
-		if write.size != size || write.size < userTeeShapeBytes {
-			t.Fatalf("%s: write %d of %d has %d bytes, the first %d", what, index, len(seen), write.size, size)
-		}
+	size, counts := seen[0].size, map[int]int{}
+	for _, write := range seen {
+		counts[write.size] += 1
+	}
+	if len(counts) != 1 || size < userTeeShapeBytes {
+		t.Errorf("%s: %d writes, by their bytes %v, the first %d, wanted one size of %d or more", what, len(seen), counts, size, userTeeShapeBytes)
 	}
 	// the relay may note the first one late, by less than an interval on a runner that keeps up
 	if span, least := seen[len(seen)-1].at.Sub(seen[0].at), time.Duration(len(seen)-2)*userTeeShapeInterval; span < least {
-		t.Fatalf("%s: %d records in %s, faster than one each %s", what, len(seen), span, userTeeShapeInterval)
+		t.Errorf("%s: %d records in %s, faster than one each %s", what, len(seen), span, userTeeShapeInterval)
 	}
 	return size
 }
@@ -344,6 +345,8 @@ func TestE2eUserTee13(t *testing.T) {
 	}
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		const name, first, prompt = "harbor", "Maple-canary", "Juniper canary: tell me the whole story."
+		// at her desk she reads who runs the room before she launches her first
+		world.readsNotice(t, userImportRoomProviderText)
 		room := world.launchAgents(ctx, t, name)
 		settings.Measured.measure(ctx, t, world, room)
 		core := room.room.guest.Sidecar()
@@ -408,7 +411,7 @@ func TestE2eUserTee13(t *testing.T) {
 		}
 		phone.await(ctx, t, "the first token", shows(start, sidecar.HarnessEventMessageUpdate, first))
 		if spoken := speaker.spokenCount(); spoken != 1 {
-			t.Fatalf("the phone showed the first token after the model said %d", spoken)
+			t.Errorf("the phone showed the first token after the model said %d", spoken)
 		}
 		quiet := flow.count()
 		silence := flow.await(ctx, t, "the silence", quiet, func(seen []userTeeRelayed) bool { return 3*userTeeShapeGroup <= len(seen) })
@@ -418,7 +421,7 @@ func TestE2eUserTee13(t *testing.T) {
 		}
 		slices.Sort(gaps)
 		if median := gaps[len(gaps)/2]; 2*userTeeShapeInterval < median {
-			t.Fatalf("while the model said nothing the enclave sent a record each %s, wanted %s", median, userTeeShapeInterval)
+			t.Errorf("while the model said nothing the enclave sent a record each %s, wanted %s", median, userTeeShapeInterval)
 		}
 		close(story.release)
 		phone.await(ctx, t, "the whole answer", shows(start, sidecar.HarnessEventMessageEnd, story.tokens[len(story.tokens)-1]))
@@ -436,17 +439,17 @@ func TestE2eUserTee13(t *testing.T) {
 		phone.await(ctx, t, "the short answer's end", shows(start, sidecar.HarnessEventAgentSettled, ""))
 		short := flow.settled(ctx, t, "the short answer", from)
 		if other := requireUserTeeShaped(t, "the short answer", short); other != size {
-			t.Fatalf("the short answer's records have %d bytes, the long one's %d", other, size)
+			t.Errorf("the short answer's records have %d bytes, the long one's %d", other, size)
 		}
 		if len(long)%userTeeShapeGroup != 0 || len(short)%userTeeShapeGroup != 0 {
-			t.Fatalf("the long answer took %d records and the short one %d, not whole groups of %d", len(long), len(short), userTeeShapeGroup)
+			t.Errorf("the long answer took %d records and the short one %d, not whole groups of %d", len(long), len(short), userTeeShapeGroup)
 		}
 		t.Logf("the relay saw %d records for 201 tokens and %d for one, %d bytes each", len(long), len(short), size)
 		flow.stateLock.Lock()
 		plain := bytes.Contains(flow.raw.Bytes(), []byte(first))
 		flow.stateLock.Unlock()
 		if plain {
-			t.Fatal("the relay read the answer")
+			t.Error("the relay read the answer")
 		}
 
 		// Step 2: of a seller that sends its stream as it comes, her phone's disclosure says who can tell what from its shape.
@@ -475,7 +478,7 @@ func TestE2eUserTee13(t *testing.T) {
 
 		// once each, in the model and in the signed history her phone reads
 		if spoken := speaker.spokenCount(); spoken != len(story.tokens)+1 {
-			t.Fatalf("the model said %d tokens, wanted each once: %d", spoken, len(story.tokens)+1)
+			t.Errorf("the model said %d tokens, wanted each once: %d", spoken, len(story.tokens)+1)
 		}
 		harness, err := core.Harness()
 		if err != nil {

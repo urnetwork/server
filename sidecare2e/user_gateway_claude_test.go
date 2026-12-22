@@ -385,19 +385,22 @@ func (self *userGateClaudeDay) checkRecord(ctx context.Context, t testing.TB) {
 		call := self.desk.recordedCall(answer.id)
 		if call.body.GetRoute() != "direct" || call.body.GetModel() != directFixtureModel || int64(call.body.GetReportedMicroUsd())*1000 != userGateTurnCharge ||
 			call.body.GetContext().GetExact() != (answer.searched == "") || self.desk.recordedRun(answer.id) != runId {
-			t.Fatalf("Claude Code's call for %q is recorded as %v", answer.contains[0], call.body)
+			t.Errorf("Claude Code's call for %q is recorded as %v", answer.contains[0], call.body)
 		}
 		text := self.desk.recordedContext(call)
 		// a search's results are never kept (DESIGN-COMPUTE 21.7, 24.9): a stub stands where Claude Code quoted them
-		if stubbed := strings.Contains(text, "ur_stub"); stubbed != (answer.searched != "") || stubbed && strings.Contains(text, answer.searched) {
-			t.Fatalf("the recorded context of %q holds a stub: %t, or a search's results", answer.contains[0], stubbed)
+		if stubbed := strings.Contains(text, strings.TrimSuffix(sidecar.SessionSearchStubText(nil), "]")); stubbed != (answer.searched != "") {
+			t.Errorf("the recorded context of %q holds a search's stub: %t", answer.contains[0], stubbed)
+		}
+		if answer.searched != "" && strings.Contains(text, answer.searched) {
+			t.Errorf("the recorded context of %q holds the search's results", answer.contains[0])
 		}
 		if strings.Contains(text, "cc_version") {
-			t.Fatal("the record holds Claude Code's attribution block")
+			t.Errorf("the recorded context of %q holds Claude Code's attribution block", answer.contains[0])
 		}
 		for _, part := range answer.contains {
 			if !strings.Contains(text, part) {
-				t.Fatalf("the recorded context of %q lacks %q", answer.contains[0], part)
+				t.Errorf("the recorded context of %q lacks %q", answer.contains[0], part)
 			}
 		}
 	}

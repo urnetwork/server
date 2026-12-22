@@ -287,6 +287,8 @@ func TestE2eUserDue22(t *testing.T) {
 	hosts := sidecar.DefaultHarnessSettings().Hosts
 	settings := defaultDueHostWorldSettings("sam-due22")
 	settings.Agents = true
+	// Only an agent that holds the tool to launch helpers has its plan's steps started.
+	settings.ContextWindow = 1 << 20
 	desktop := defaultDueHostSettings("desktop")
 	desktop.Physical, desktop.Logical = 8, 16
 	settings.Hosts = append(settings.Hosts, desktop)
@@ -448,15 +450,22 @@ func (self *due22Case) checkConsole(ctx context.Context, t testing.TB, desk *due
 	if !agent.Running() {
 		t.Fatal("the later searches ended before Sam stopped them")
 	}
+	settles := len(self.app.eventsOf(sidecar.HarnessEventAgentSettled))
 	begun = time.Now()
 	console.press(t, "\x1b[B"+dueConsoleEnter)
+	// Sam sees the run end. Its record leaves for EVS after that, which nobody
+	// waits on.
+	self.app.await(ctx, t, sidecar.HarnessEventAgentSettled, settles+1)
+	stopped := time.Since(begun)
+	due22AwaitNone(ctx, t, "Stop")
+	idled := time.Since(begun)
 	if err := agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if took := time.Since(begun); took > due22Act {
-		t.Fatalf("Stop took %s", took)
+	t.Logf("Stop: the run settled after %s, nothing ran lowered after %s, its record had left after %s", stopped, idled, time.Since(begun))
+	if stopped > due22Act {
+		t.Errorf("Stop took %s to show", stopped)
 	}
-	due22AwaitNone(ctx, t, "Stop")
 	console.leave(t)
 
 	// The record holds each call once, with Sam's own words.
@@ -561,7 +570,8 @@ func (self *due22Case) checkTargets(ctx context.Context, t testing.TB, private f
 	}
 	critical := search("critical")
 	wait := &dueCapacityTurn{name: sidecar.HarnessToolAgentWait, args: `{"agent":"old-notes"}`}
-	turns := []*dueCapacityTurn{launch, critical, wait}
+	planned := duePlanTurn(t, "Look for the needle again", "The notes name each place", "Search the notes", 30)
+	turns := []*dueCapacityTurn{planned, launch, critical, wait}
 	// Each check is one search: where the laptop's meters stand, and whether
 	// the search has to wait until they change.
 	checks := []struct {
@@ -594,6 +604,8 @@ func (self *due22Case) checkTargets(ctx context.Context, t testing.TB, private f
 	if err := self.app.view.Prompt(agentId, prompt); err != nil {
 		t.Fatal(err)
 	}
+	planned.await(ctx, t, "its second plan")
+	planned.release()
 	launch.await(ctx, t, "its launch")
 	workspace := self.workspace(t, self.laptop, known)
 	due22Write(t, filepath.Join(workspace, "small"), 1<<16)

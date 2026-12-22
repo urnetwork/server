@@ -397,7 +397,7 @@ func (self *par16Process) Kill() error {
 	return nil
 }
 
-// Lets take pass on the simulated clock.
+// Lets take pass on the clock, which a trial of the bench simulates.
 func par16Take(ctx context.Context, take time.Duration) error {
 	select {
 	case <-sidecar.RealClock{}.After(take):
@@ -758,7 +758,11 @@ func (self *par16Host) run(ctx context.Context, request harnessbench.ParallelReq
 			case sidecar.HarnessEventAgentSettled:
 				delete(busy, event.Agent)
 				idle = idle || event.Agent == agent.Id().String()
-				// a single call's helper takes its turn after the run that launched it ended
+				if request.SingleCall && idle {
+					// the one call is made: its helper is at work by now, and its answer would only open the run again
+					synctest.Wait()
+					clear(busy)
+				}
 				settled = idle && len(busy) == 0 && self.model.Remaining() == 0
 			}
 		case <-limit.C:

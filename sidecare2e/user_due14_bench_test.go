@@ -36,8 +36,6 @@ type due14Style string
 const (
 	due14Steady   due14Style = "steady"
 	due14Drifting due14Style = "drifting"
-	// drifting's next version, which no longer drifts but estimates as it did
-	due14Settled due14Style = "settled"
 )
 
 const (
@@ -517,9 +515,6 @@ func measureDue14(t *testing.T, style due14Style, pins harnessbench.Provenance) 
 func due14Change(t testing.TB, style due14Style, measuredOn string, report *harnessbench.DeadlineReport) *sidecar.ComputePolicyModelChange {
 	t.Helper()
 	name := string(style)
-	if style == due14Settled {
-		name = string(due14Drifting)
-	}
 	change := &sidecar.ComputePolicyModelChange{Provider: userTeeProvider, Model: name, Family: "synthetic-" + name, ProviderModelId: report.Provenance.ModelVersion,
 		HarnessStrength: sidecar.HarnessStrengthStrong, Measured: true, MeasuredOn: measuredOn}
 	if err := record.ApplyDeadlineReport(change, measuredOn, report); err != nil {
