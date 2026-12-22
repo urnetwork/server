@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -80,8 +81,19 @@ func (self *userBot1VariantJourney) open(ctx context.Context, t testing.TB, phon
 	opened.agent = userBotFileAgent(t, core, id)
 	opened.runId = opened.agent.Run().Id()
 	t.Cleanup(opened.agent.Close)
-	events, stop := watchUserBotFileEvents(ctx, view)
-	t.Cleanup(stop)
+	// this agent's events alone: on an island Dana's second agent works in the same app
+	events := make(chan string, 256)
+	subscription := view.AddListener(userBotFileListener(func(line string) {
+		var event struct{ Agent string }
+		if err := json.Unmarshal([]byte(line), &event); err == nil && event.Agent != id {
+			return
+		}
+		select {
+		case events <- line:
+		case <-ctx.Done():
+		}
+	}))
+	t.Cleanup(subscription.Close)
 	opened.events = events
 	if executable == "" {
 		opened.prompt = func(_ context.Context, t testing.TB, prompt, _ string) string {
