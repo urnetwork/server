@@ -475,8 +475,8 @@ func publishUserDirectDisclosure(t testing.TB, ctx context.Context, world *direc
 	}
 	disclosure.Locales[0].Exposed = []string{userDirectExposure}
 	disclosure.Locales[0].Private = []string{userDirectPrivacy}
-	if world.options.Policy != nil {
-		world.options.Policy(policy)
+	if world.extension.policy != nil {
+		world.extension.policy(policy)
 	}
 	signed, err := world.fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy)
 	if err != nil {
