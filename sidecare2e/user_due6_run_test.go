@@ -172,7 +172,7 @@ type due6Settings struct {
 }
 
 func defaultDue6Settings(models ...*sidecar.InferManifestModel) *due6Settings {
-	return &due6Settings{Models: models, Hour: 15, Lead: 5 * time.Minute, Calendar: 24 * time.Hour, StepTimeout: 8 * time.Minute}
+	return &due6Settings{Models: models, Hour: 15, Lead: 10 * time.Minute, Calendar: 24 * time.Hour, StepTimeout: 8 * time.Minute}
 }
 
 // Puts the person in a zone where it is about to be the case's hour, so each
