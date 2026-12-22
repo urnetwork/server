@@ -125,7 +125,7 @@ func (self *World) StartMail(ctx context.Context, device *sidecart3.T3Device, re
 	// DoH rule), so every receiver may ask it, and which nothing releases
 	doh := settings.ReceiverDoh
 	if doh == nil {
-		doh = self.dnssec
+		doh = self.dnssec.As(device.Name)
 	}
 	mailSettings.Receive.ResolverFactory = func() (*sidecar.MailReceiverResolver, error) {
 		return &sidecar.MailReceiverResolver{Doh: doh, Anchors: anchors}, nil
