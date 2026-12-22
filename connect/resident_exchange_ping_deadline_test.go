@@ -62,13 +62,18 @@ func (self *exchangeFrameCounter) pingCount() int {
 	return self.pings
 }
 
-// One end of a connection whose writes are counted as exchange frames.
+// One end of a connection whose writes are counted as exchange frames. While
+// pingHoldNanos is set, a ping waits that long in its write.
 type exchangeFrameCountingConn struct {
 	net.Conn
-	counter *exchangeFrameCounter
+	counter       *exchangeFrameCounter
+	pingHoldNanos *atomic.Int64
 }
 
 func (self *exchangeFrameCountingConn) Write(b []byte) (int, error) {
+	if hold := time.Duration(self.pingHoldNanos.Load()); 0 < hold && len(b) == exchangeIOFrameHeaderByteCount {
+		time.Sleep(hold)
+	}
 	n, err := self.Conn.Write(b)
 	self.counter.observe(b[:n])
 	return n, err
@@ -85,6 +90,8 @@ type exchangePingFixture struct {
 	acceptSent  *exchangeFrameCounter
 	dials       *atomic.Int64
 	socketDone  chan struct{}
+	// how long each ping of either side waits in its write
+	pingHoldNanos atomic.Int64
 }
 
 func newExchangePingFixture(t *testing.T, dialSettings *ExchangeSettings, acceptSettings *ExchangeSettings) *exchangePingFixture {
@@ -116,9 +123,9 @@ func newExchangePingFixture(t *testing.T, dialSettings *ExchangeSettings, accept
 		local, remote := net.Pipe()
 		go func() {
 			defer close(f.socketDone)
-			exchange.handleExchangeConnection(&exchangeFrameCountingConn{Conn: remote, counter: f.acceptSent})
+			exchange.handleExchangeConnection(&exchangeFrameCountingConn{Conn: remote, counter: f.acceptSent, pingHoldNanos: &f.pingHoldNanos})
 		}()
-		return &exchangeFrameCountingConn{Conn: local, counter: f.dialSent}, nil
+		return &exchangeFrameCountingConn{Conn: local, counter: f.dialSent, pingHoldNanos: &f.pingHoldNanos}, nil
 	}
 	f.forward = NewResidentForward(ctx, &Exchange{settings: dialSettings}, destination.clientId)
 	runDone := make(chan struct{})
@@ -169,15 +176,16 @@ func exchangePingFixtureSettings() *ExchangeSettings {
 }
 
 // An exchange ping only keeps the peer's read deadline and the resident's
-// activity TTL from lapsing on an idle connection. It used to be the clients'
-// 1 s minimum ping, which made pings three quarters of all exchange frames.
-func TestDefaultExchangePingIsAThirdOfTheReadDeadline(t *testing.T) {
+// activity TTL from lapsing on an idle connection. It is as rare as a ping that
+// takes its whole write timeout can be and still beat the read deadline. The
+// deadlines are every version's, so a change of either breaks a rolling deploy.
+func TestDefaultExchangePingLeavesRoomForItsWriteTimeout(t *testing.T) {
 	settings := DefaultExchangeSettings()
-	if settings.ExchangeReadTimeout != 30*time.Second {
-		t.Fatalf("exchange read deadline changed: %s", settings.ExchangeReadTimeout)
+	if settings.ExchangeReadTimeout != 30*time.Second || settings.WriteTimeout != 15*time.Second {
+		t.Fatalf("exchange deadlines changed: read %s, write %s", settings.ExchangeReadTimeout, settings.WriteTimeout)
 	}
-	if settings.ExchangePingTimeout != settings.ExchangeReadTimeout/3 {
-		t.Fatalf("exchange ping %s is not a third of the %s read deadline", settings.ExchangePingTimeout, settings.ExchangeReadTimeout)
+	if settings.ExchangePingTimeout != 14*time.Second {
+		t.Fatalf("exchange ping every %s, want 14s", settings.ExchangePingTimeout)
 	}
 	if settings.ExchangeResidentTtl < 3*settings.ExchangePingTimeout {
 		t.Fatalf("pings every %s cannot keep a %s resident TTL", settings.ExchangePingTimeout, settings.ExchangeResidentTtl)
@@ -185,25 +193,25 @@ func TestDefaultExchangePingIsAThirdOfTheReadDeadline(t *testing.T) {
 }
 
 // With production settings on both sides, an idle forward is kept open by one
-// ping per ExchangeReadTimeout/3 in each direction, not one a second.
+// ping every 14 s in each direction, not more.
 func TestExchangeForwardIdlePingsAtTheDefaultCadence(t *testing.T) {
 	clientconnect.MessagePoolReturn(clientconnect.MessagePoolGet(1))
 	synctest.Test(t, func(t *testing.T) {
 		f := newExchangePingFixture(t, exchangePingFixtureSettings(), exchangePingFixtureSettings())
 		f.open(t)
 		dialBefore, acceptBefore := f.dialSent.pingCount(), f.acceptSent.pingCount()
-		idle := 2 * time.Minute
+		idle := 7 * time.Minute
 		time.Sleep(idle)
 		synctest.Wait()
 		dialPings, acceptPings := f.dialSent.pingCount()-dialBefore, f.acceptSent.pingCount()-acceptBefore
 		t.Logf("idle=%s dial_pings=%d accept_pings=%d", idle, dialPings, acceptPings)
-		expected := int(idle / (10 * time.Second))
+		expected := int(idle / (14 * time.Second))
 		for _, side := range []struct {
 			name  string
 			pings int
 		}{{"dialing", dialPings}, {"accepting", acceptPings}} {
 			if side.pings < expected-1 || expected+1 < side.pings {
-				t.Errorf("%s side sent %d pings in %s; want %d±1 at a 10 s cadence", side.name, side.pings, idle, expected)
+				t.Errorf("%s side sent %d pings in %s; want %d±1 at a 14 s cadence", side.name, side.pings, idle, expected)
 			}
 		}
 		if !f.connected() {
@@ -212,10 +220,10 @@ func TestExchangeForwardIdlePingsAtTheDefaultCadence(t *testing.T) {
 	})
 }
 
-// During a rolling deploy, a peer that pings every second and a peer that
-// pings every ten seconds keep each other's 30 s read deadlines alive in both
-// roles. A peer that pings slower than its peer's read deadline is cut off,
-// which shows the deadline is what the cadence must beat.
+// During a rolling deploy, a peer that pings every ten seconds and a peer that
+// pings every 14 s keep each other's 30 s read deadlines alive in both roles. A
+// peer that pings slower than its peer's read deadline is cut off, which shows
+// the deadline is what the cadence must beat.
 func TestExchangeForwardMixedVersionPingsKeepTheConnection(t *testing.T) {
 	clientconnect.MessagePoolReturn(clientconnect.MessagePoolGet(1))
 	withPing := func(ping time.Duration) *ExchangeSettings {
@@ -231,9 +239,9 @@ func TestExchangeForwardMixedVersionPingsKeepTheConnection(t *testing.T) {
 		expectedDialPings  int
 		expectedAcceptPing int
 	}{
-		{name: "old dialing new accepting", dialPing: time.Second, acceptPing: 10 * time.Second, expectConnected: true, expectedDialPings: 180, expectedAcceptPing: 18},
-		{name: "new dialing old accepting", dialPing: 10 * time.Second, acceptPing: time.Second, expectConnected: true, expectedDialPings: 18, expectedAcceptPing: 180},
-		{name: "accepting slower than the read deadline", dialPing: 10 * time.Second, acceptPing: 40 * time.Second, expectConnected: false},
+		{name: "old dialing new accepting", dialPing: 10 * time.Second, acceptPing: 14 * time.Second, expectConnected: true, expectedDialPings: 18, expectedAcceptPing: 12},
+		{name: "new dialing old accepting", dialPing: 14 * time.Second, acceptPing: 10 * time.Second, expectConnected: true, expectedDialPings: 12, expectedAcceptPing: 18},
+		{name: "accepting slower than the read deadline", dialPing: 14 * time.Second, acceptPing: 40 * time.Second, expectConnected: false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -258,6 +266,35 @@ func TestExchangeForwardMixedVersionPingsKeepTheConnection(t *testing.T) {
 					t.Errorf("accepting side sent %d pings, want %d±1", acceptPings, c.expectedAcceptPing)
 				}
 			})
+		})
+	}
+}
+
+// Every ping of both sides takes almost its whole write timeout. With
+// production settings each still arrives before its peer's read deadline, so
+// the idle forward keeps its connection; pinging two seconds later, it would
+// not.
+func TestExchangeForwardKeepsTheConnectionWhilePingsWriteSlowly(t *testing.T) {
+	clientconnect.MessagePoolReturn(clientconnect.MessagePoolGet(1))
+	for _, c := range []struct {
+		later           time.Duration
+		expectConnected bool
+	}{{0, true}, {2 * time.Second, false}} {
+		synctest.Test(t, func(t *testing.T) {
+			withPing := func() *ExchangeSettings {
+				settings := exchangePingFixtureSettings()
+				settings.ExchangePingTimeout += c.later
+				return settings
+			}
+			settings := withPing()
+			f := newExchangePingFixture(t, settings, withPing())
+			f.open(t)
+			f.pingHoldNanos.Store(int64(settings.WriteTimeout - time.Millisecond))
+			time.Sleep(5 * time.Minute)
+			synctest.Wait()
+			if f.connected() != c.expectConnected {
+				t.Errorf("pings every %s, each written in almost %s: connected=%t, want %t", settings.ExchangePingTimeout, settings.WriteTimeout, f.connected(), c.expectConnected)
+			}
 		})
 	}
 }

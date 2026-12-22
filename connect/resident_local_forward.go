@@ -40,7 +40,7 @@
 //     deadline.
 //   - the destination's forward consumer, Client.ForwardWithTimeout within
 //     WriteTimeout per message: unchanged, the same queue and consumer.
-//   - read deadlines (30 s), pings (10 s) and TCP keepalive at both ends: not
+//   - read deadlines (30 s), pings (14 s) and TCP keepalive at both ends: not
 //     needed, since both ends are contexts of this process. The forward's
 //     end, or the destination resident's, ends the link at once, where a
 //     socket needed up to a read deadline.

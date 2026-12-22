@@ -834,12 +834,13 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 
 		ExchangeConnectTimeout: 15 * time.Second,
 		// An exchange ping only keeps the peer's read deadline and the
-		// resident's activity TTL from lapsing on an idle connection, so a
-		// third of the read deadline leaves room for two late pings. It was
-		// the clients' 1 s minimum ping, inherited by a rename, which made
-		// pings three quarters of all exchange frames. Every version reads
-		// with the same 30 s deadline, so mixed versions interoperate.
-		ExchangePingTimeout:                connectionHandlerSettings.ReadTimeout / 3,
+		// resident's activity TTL from lapsing on an idle connection, so it
+		// is as rare as they allow: a ping that takes its whole 15 s write
+		// timeout still arrives a second before the 30 s read deadline. A
+		// peer host that dies on an idle connection is found by the
+		// keepalive, 5 s after a ping is due. Every version reads with the
+		// same deadline, so mixed versions interoperate.
+		ExchangePingTimeout:                14 * time.Second,
 		ExchangeReadTimeout:                connectionHandlerSettings.ReadTimeout,
 		ExchangeReadHeaderTimeout:          exchangeResidentWaitTimeout,
 		ExchangeWriteHeaderTimeout:         exchangeResidentWaitTimeout,
