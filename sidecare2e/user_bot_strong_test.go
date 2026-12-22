@@ -719,7 +719,7 @@ func checkUserBot8Strong(request *sidecar.InferRequest) error {
 			return fmt.Errorf("the strong harness declares %s", name)
 		}
 	}
-	if request.Messages[0].Role != sidecar.InferRoleSystem || strings.Contains(system, userBot7WeakLead) || !strings.Contains(system, "who you are: an agent of your person") {
+	if request.Messages[0].Role != sidecar.InferRoleSystem || strings.Contains(system, userBot7WeakLead) || !strings.Contains(system, userBot8FullSkill) {
 		return errors.New("the strong harness opens without its full prompt")
 	}
 	return checkUserBot8Launch(request)
@@ -730,7 +730,7 @@ func checkUserBot8Weak(request *sidecar.InferRequest) error {
 	if tools := userBot7Tools(request); !slices.Equal(tools, userBot7FirstTools) {
 		return fmt.Errorf("the weak harness declares %v, not %v", tools, userBot7FirstTools)
 	}
-	if system := request.Messages[0].Text(); !strings.Contains(system, userBot7WeakLead) || strings.Contains(system, "who you are: an agent of your person") {
+	if system := request.Messages[0].Text(); !strings.Contains(system, userBot7WeakLead) || strings.Contains(system, userBot8FullSkill) {
 		return errors.New("the weak harness opens without its short prompt")
 	}
 	return checkUserBot8Launch(request)

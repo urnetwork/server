@@ -34,6 +34,8 @@ const (
 	bot8LongPrefix     = "Workshop attendance ledger. "
 	bot8CompactSummary = "The workshop is in the rehearsal room."
 	bot8CapAgent       = "sam-long-notes"
+	// A line of the skill that the short prompt of a weak harness leaves out.
+	userBot8FullSkill = "Your summaries stay in your person's"
 )
 
 // Supplies a controllable clock and write notifications for one phone.
@@ -180,8 +182,8 @@ func userBot8GuidedRequest(request *sidecar.InferRequest, prompt string) error {
 
 // Checks the full system guidance and the person's prompt in the model's input.
 func userBot8GuidedText(request *sidecar.InferRequest, prompt string) error {
-	if !userBot8HasText(request, sidecar.InferRoleSystem, "who you are: an agent of your person") ||
-		!userBot8HasText(request, sidecar.InferRoleSystem, "Your summaries stay in your person's") ||
+	if !userBot8HasText(request, sidecar.InferRoleSystem, "who you are: your member's agent") ||
+		!userBot8HasText(request, sidecar.InferRoleSystem, userBot8FullSkill) ||
 		!userBot8HasText(request, sidecar.InferRoleSystem, "Only your person") ||
 		!userBot8HasText(request, sidecar.InferRoleSystem, bot8Instructions) ||
 		!userBot8HasText(request, sidecar.InferRoleUser, prompt) {
