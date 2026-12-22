@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -84,6 +85,35 @@ type directComputeWorld struct {
 	engine         *computeservice.ComputeEngine
 	serviceLog     *sidecartest.PrivacyCapture
 	authorizeCount atomic.Int64
+	// Until when a provider the signed policy pins as TEE passes its production gate. The next broker start installs
+	// it. With none, the broker answers no TEE row, as a deployment without the payment authorities answers.
+	teeGate computeservice.ComputeCatalogTeeEligibility
+
+	brokerPolicyLock sync.Mutex
+	// the policy last verified for the broker, and the signed copy it was verified from
+	brokerPolicy       *sidecar.ComputePolicy
+	brokerPolicySigned *computetest.FakeSignedPolicy
+}
+
+// The signed policy as the broker holds it: verified under the fixture's release key, since a broker answers no TEE
+// row by a policy that carries no signature. Nil where it does not verify now.
+func (self *directComputeWorld) verifiedPolicy() *sidecar.ComputePolicy {
+	self.brokerPolicyLock.Lock()
+	defer self.brokerPolicyLock.Unlock()
+	signed := self.policy
+	if self.brokerPolicy != nil && self.brokerPolicySigned == signed {
+		return self.brokerPolicy
+	}
+	verifier, err := self.fakePolicy.Verifier(false)
+	if err != nil {
+		return nil
+	}
+	policy, err := verifier.Verify(signed.Document, signed.Signature, self.clock.Now())
+	if err != nil {
+		return nil
+	}
+	self.brokerPolicy, self.brokerPolicySigned = policy, signed
+	return policy
 }
 
 // Starts a fixture broker in the same world and with the same real API mounts
@@ -222,7 +252,7 @@ func (self *directComputeWorld) runDirectCompute(ctx context.Context, listeners 
 	deps := &computeservice.ComputeEngineDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
 		Env:       self.env, RegionLookup: directFixtureRegion{address: self.region},
-		Policy:             func() *sidecar.ComputePolicy { return self.policy.Policy },
+		Policy:             self.verifiedPolicy,
 		ProviderHttpClient: self.provider.HttpClient(), HotkeySigner: self.signer, DirectLedger: self.ledger,
 		Log: self.serviceLog.Logger("compute"),
 		SecretFile: func(name string) ([]byte, error) {
@@ -246,6 +276,9 @@ func (self *directComputeWorld) runDirectCompute(ctx context.Context, listeners 
 		return err
 	}
 	defer engine.Close()
+	if self.teeGate != nil {
+		engine.SetCatalogTeeEligibility(self.teeGate)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", func(writer http.ResponseWriter, _ *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
