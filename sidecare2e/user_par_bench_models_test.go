@@ -18,6 +18,8 @@ const (
 	par16Question1 = "Which evening suits the group?"
 	par16Reminder  = "Make the calls that don't depend on each other in one response."
 	par16Dropped   = "The plan drops Tuesday. Add it back."
+	// what a helper hears of its parent's deadline
+	par16HelperSteer = "Deliver the first pass on its checks."
 )
 
 var par16Notes = []string{"alpha", "bravo", "charlie", "delta", "echo", "foxtrot"}
@@ -251,7 +253,7 @@ func (self par16Style) helper(name string) computetest.ScriptedMatch {
 	if self == par16Weak {
 		return computetest.ScriptedMatch{UserText: "Report on " + name}
 	}
-	return computetest.ScriptedMatch{UserText: "Deliver the first pass on its checks."}
+	return computetest.ScriptedMatch{UserText: par16HelperSteer}
 }
 
 // Two children beside a read of the parent's own, which strong does while they work and the others after them.

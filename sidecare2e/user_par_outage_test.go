@@ -343,6 +343,10 @@ func newPar15Laptop(t testing.TB, ctx context.Context, world *directComputeWorld
 	if err := infer.InstallOnDevice(); err != nil {
 		t.Fatal(err)
 	}
+	// her phone shows a disclosure from the same signed policy
+	if err := callers[1].InstallOnDevice(); err != nil {
+		t.Fatal(err)
+	}
 	broker := &par15SearchBroker{}
 	if err := core.InstallWebSearchDeploymentForTest(&sidecar.WebSearchDeploymentTestArgs{
 		PolicyStore: caller.policyDevice.Store, PolicyGate: caller.policyDevice.Gate, Pricing: broker, Broker: broker,
