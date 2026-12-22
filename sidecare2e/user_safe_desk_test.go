@@ -33,6 +33,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -196,7 +197,7 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 		if err := desk.laptop.Sidecar().SetInferLocalEngine(model); err != nil {
 			t.Fatal(err)
 		}
-		desk.startDaemon(ctx, t, executable)
+		desk.startDaemon(ctx, t, executable, space)
 		run(t, ctx, desk)
 	})
 }
@@ -334,20 +335,16 @@ func (self *safeDesk) installGate(ctx context.Context, t testing.TB) {
 }
 
 // Starts ur daemon's control socket over the laptop and the spare computer, the desktop app and the terminal on it.
-func (self *safeDesk) startDaemon(ctx context.Context, t testing.TB, executable string) {
+func (self *safeDesk) startDaemon(ctx context.Context, t testing.TB, executable string, space *sdk.NetworkSpace) {
 	t.Helper()
-	var directory, instance string
-	self.terminal, directory, instance = safeDeskDaemon(ctx, t, executable, self.laptop.Sidecar())
-	self.sparecli, _, _ = safeDeskDaemon(ctx, t, executable, self.spare.Sidecar())
-	settings := sdk.DefaultSidecarSettings()
-	settings.Instance, settings.DaemonSocketDir = instance, directory
-	app, err := sdk.NewSidecarRemote(nil, settings)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(app.Close)
-	self.desktop = app
-	if self.harness, err = app.NewHarness(""); err != nil {
+	var directory string
+	self.terminal, directory = safeDeskDaemon(ctx, t, executable, self.laptop.Sidecar())
+	self.sparecli, _ = safeDeskDaemon(ctx, t, executable, self.spare.Sidecar())
+	// where the app and ur look for the laptop's daemon
+	t.Setenv("XDG_RUNTIME_DIR", directory)
+	self.desktop = self.openDesktop(ctx, t, space)
+	var err error
+	if self.harness, err = self.desktop.NewHarness(""); err != nil {
 		t.Fatalf("open the laptop's Harness from the desktop app: %v", err)
 	}
 	self.events = newSafeDeskEvents(self.settings.EventBufferCount)
@@ -355,16 +352,37 @@ func (self *safeDesk) startDaemon(ctx context.Context, t testing.TB, executable 
 	t.Cleanup(subscription.Close)
 }
 
+// The desktop app on Dana's laptop, signed in as she is and opened on her network at the laptop's daemon.
+func (self *safeDesk) openDesktop(ctx context.Context, t testing.TB, space *sdk.NetworkSpace) *sdk.Sidecar {
+	t.Helper()
+	api := space.GetApi()
+	previous := api.GetByJwt()
+	defer api.SetByJwt(previous)
+	api.SetByJwt(session.NewByJwt(self.network.NetworkId, self.network.OwnerUserId, "dana", false, false).Testing_Sign())
+	signedIn, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "Dana's laptop", DeviceSpec: "synthetic laptop"})
+	if err != nil || signedIn == nil || signedIn.Error != nil || signedIn.ByClientJwt == "" {
+		t.Fatalf("sign the desktop app in: %+v, %v", signedIn, err)
+	}
+	api.SetByJwt(signedIn.ByClientJwt)
+	app := api.OpenDesktopSidecar(nil)
+	if app == nil {
+		t.Fatalf("the signed-in desktop app does not open the laptop's daemon, whose device is %+v and enrolled as %+v",
+			self.laptop.Sidecar().Status(), self.laptop.Sidecar().Enrollment())
+	}
+	t.Cleanup(app.Close)
+	return app
+}
+
 // A daemon hosting running, with the methods ur daemon registers that this family's commands and apps call and more; the ur
-// command on its socket, the directory the app finds the same socket in and the instance's name.
-func safeDeskDaemon(ctx context.Context, t testing.TB, executable string, running *sidecar.Sidecar, more ...*sidecar.DaemonMethod) (*userGatewayCli, string, string) {
+// command on its socket and the runtime directory the socket is in.
+func safeDeskDaemon(ctx context.Context, t testing.TB, executable string, running *sidecar.Sidecar, more ...*sidecar.DaemonMethod) (*userGatewayCli, string) {
 	t.Helper()
 	directory, err := os.MkdirTemp("", "ur-safe-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(directory) })
-	const instance = "desk"
+	instance := sdk.DefaultSidecarSettings().Instance
 	home, stateRoot := filepath.Join(directory, "home"), filepath.Join(directory, "state")
 	state := filepath.Join(stateRoot, "ur", instance)
 	for _, path := range []string{home, state} {
@@ -386,7 +404,7 @@ func safeDeskDaemon(ctx context.Context, t testing.TB, executable string, runnin
 	for _, method := range slices.Concat(
 		daemon.HarnessMethods(), sidecar.DaemonApprovalsAppMethods(), sidecar.DaemonApprovalsMethods(daemon),
 		sidecar.DaemonComputeDisclosureMethods(nil), safeDeskApproveMethods(running), safeDeskContinueMethods(running),
-		[]*sidecar.DaemonMethod{sidecar.DaemonSafetyApprovalSettingsMethod(), sidecar.DaemonSafetyApprovalHistoryMethod(),
+		[]*sidecar.DaemonMethod{safeDeskStatusMethod(running), sidecar.DaemonSidecarEnrollmentMethod(), sidecar.DaemonSafetyApprovalSettingsMethod(), sidecar.DaemonSafetyApprovalHistoryMethod(),
 			sidecar.DaemonSafetyApprovalModeMethod(), sidecar.DaemonEventsMethod(daemon.Events())},
 		more,
 	) {
@@ -402,14 +420,20 @@ func safeDeskDaemon(ctx context.Context, t testing.TB, executable string, runnin
 			t.Errorf("close the desk's daemon: %v", err)
 		}
 	})
-	// the app finds a socket by its app group's name, the terminal by its instance's: one daemon behind both
-	if err := os.Symlink(socket, filepath.Join(directory, sidecar.DaemonAppGroupSocketName(instance))); err != nil {
-		t.Fatal(err)
-	}
 	return &userGatewayCli{executable: executable, home: home, instance: instance, env: []string{
 		"HOME=" + home, "XDG_RUNTIME_DIR=" + directory, "XDG_STATE_HOME=" + stateRoot, "XDG_CONFIG_HOME=" + filepath.Join(directory, "config"),
 		"UR_INSTANCE=" + instance, "PATH=" + filepath.Dir(executable), "TERM=dumb",
-	}}, directory, instance
+	}}, directory
+}
+
+// The daemon's status of the one device it hosts, as ur daemon answers it (sidecar/cli/cmd_daemon.go, in the command's package).
+func safeDeskStatusMethod(running *sidecar.Sidecar) *sidecar.DaemonMethod {
+	return &sidecar.DaemonMethod{Name: "status", Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
+		status, identity := running.Status(), running.Identity()
+		return map[string]any{"state": status.State, "reason": status.Reason, "generation": status.Generation, "networks": []map[string]any{{
+			"network_id": identity.NetworkId, "sidecar_id": identity.SidecarId, "state": status.State, "reason": status.Reason, "generation": status.Generation,
+		}}}, nil
+	}}
 }
 
 // One request as ur approve reads it (cli/cmd_approve_request.go, whose methods live in the command's own package).
