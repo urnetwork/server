@@ -36,6 +36,7 @@ import (
 //	  sockets_control_qps: {rate: 50, burst: 500}
 //	  urnetwork_edge: <network_id>
 //	  file_clusters: {<cluster id>: {settle_passed_build: <commit>, hdd_capacity_ops: <n>}}
+//	  compute_credit_terms: <time>  # DESIGN-COMPUTE §48.7: when the credit-expiry terms take effect
 //	  auth_features: {api: [], evs: [], gkm: [], mxedge: [], compute: []}  # DESIGN-COMPUTE §16.6; sidecar_gates.go
 //
 // No key enforces §7.4's stage 1 or D-TEAM-14: since M1 (TEAM-M1-01) they refuse
@@ -74,6 +75,10 @@ import (
 // no default: unset, or below 1, reads as unset, and server/evshost refuses to
 // start a block whose gate is enabled without it. The count is the env's, never
 // what one host sees of its peers.
+// compute_credit_terms is DESIGN-COMPUTE §48.7's (D-TIER-39): the day the owner's
+// new terms take effect, from which credits last a year from the last one added.
+// Unset, or not a time, keeps the rule off: no balance shows a date, no notice
+// goes out and nothing lapses, so a broken file never takes a person's credits.
 // sidecar_gates.go holds what each gate answers.
 //
 // A gate that loosens when the file breaks would open a service, or preview a
@@ -192,7 +197,8 @@ type sidecarConfigYaml struct {
 			SettlePassedBuild string `yaml:"settle_passed_build"`
 			HddCapacityOps    int64  `yaml:"hdd_capacity_ops"`
 		} `yaml:"file_clusters"`
-		AuthFeatures map[string][]string `yaml:"auth_features"`
+		ComputeCreditTerms yaml.Node           `yaml:"compute_credit_terms"`
+		AuthFeatures       map[string][]string `yaml:"auth_features"`
 	} `yaml:"sidecar"`
 }
 
@@ -231,6 +237,9 @@ type SidecarConfig struct {
 
 	// the evs gate's blocks, 0 when the file sets none that is at least 1
 	evsBlocks int
+
+	// when the credit-expiry terms take effect, nil when the file names no time
+	computeCreditTerms *time.Time
 
 	// the authorization features each log-reading service implements, by name (sidecar_gates.go)
 	authFeatures map[string]sidecar.AuthFeature
@@ -289,6 +298,26 @@ func parseSidecarConfigEvsBlocks(node *yaml.Node) int {
 	return blocks
 }
 
+// The credit-expiry terms' effective time: a timestamp, or a day, which begins at
+// midnight UTC. Anything else is unset, said once a read, since a time read wrong
+// lapses credits early.
+func parseSidecarConfigCreditTerms(node *yaml.Node) *time.Time {
+	if node.Kind == yaml.AliasNode && node.Alias != nil {
+		node = node.Alias
+	}
+	if node.Kind == 0 || node.ShortTag() == "!!null" {
+		// no key
+		return nil
+	}
+	terms := time.Time{}
+	if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!timestamp" || node.Decode(&terms) != nil || terms.IsZero() {
+		glog.Errorf("[sidecar]%s sets a compute_credit_terms that is not a time, so credits do not expire\n", sidecarConfigResourceName)
+		return nil
+	}
+	terms = terms.UTC()
+	return &terms
+}
+
 // One bad entry costs only that entry.
 func newSidecarConfig(y *sidecarConfigYaml) *SidecarConfig {
 	config := &SidecarConfig{
@@ -301,6 +330,8 @@ func newSidecarConfig(y *sidecarConfigYaml) *SidecarConfig {
 		placeNew:          y.Sidecar.PlaceNew,
 		fileClusters:      map[string]SidecarFileCluster{},
 		authFeatures:      parseSidecarAuthFeatures(y.Sidecar.AuthFeatures),
+
+		computeCreditTerms: parseSidecarConfigCreditTerms(&y.Sidecar.ComputeCreditTerms),
 	}
 	for _, networkId := range parseSidecarConfigIds("preview_networks", y.Sidecar.PreviewNetworks) {
 		config.previewNetworkIds[networkId] = true
