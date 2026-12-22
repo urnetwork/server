@@ -39,7 +39,8 @@ func (self pay3WalletGraceRates) Rates(_ operator.Env, _ context.Context, networ
 // local Harness and workspace usable during grace and suspension. Stripe runs
 // on loopback.
 func TestE2eUserPay3WalletGrace(t *testing.T) {
-	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	run := readUserPayRun(t, "PAY-3", 1)
+	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		model := newUserBotFileModel(t, nil)
 		// Enrollment builds the device router from the current release manifest.
@@ -115,6 +116,7 @@ func TestE2eUserPay3WalletGrace(t *testing.T) {
 		}
 
 		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: initialCredits})
+		run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 		readWallet(sidecar.ComputeAccountStateActive, initial, 0)
 		localTurn, closeLocal := openPay3WalletLocalHarness(ctx, t, device.Sidecar(), model)
 		defer closeLocal()
@@ -220,6 +222,7 @@ func TestE2eUserPay3WalletGrace(t *testing.T) {
 		checkAdmitted(sidecar.ComputeAccountStateActive, probe)
 		readWallet(sidecar.ComputeAccountStateActive, recovery, 0)
 	})
+	run.qualify(t, childOutput, ranChild)
 }
 
 // Opens the enrolled device's native Harness and supplies only its local engine.

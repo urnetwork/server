@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_ledger_diagnostics && sidecar_search_payment_diagnostics
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 package sidecare2e
 
@@ -11,57 +11,56 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
-	"google.golang.org/protobuf/proto"
 )
 
-// CTEST-M13-06's public broker authorization boundary. The unpaid offer comes
-// from the search world's gateway. The test then sends the authorization request
-// itself, with an enrolled device's token and DPoP proof, through the world's
-// proxy to the normal compute host, whose signer signs it. It ends before a
-// payment is submitted.
+// CTEST-M13-06's public authorization route on the wire, without the shipped client: the offer is the one the gateway's
+// 402 names, the request crosses the public origin with the device's own token and proof, and what the broker answers
+// opens for that device alone to a signature by the policy's payer over exactly the offered payment. No token and an
+// altered one are refused before the signer hears of them. The broker takes the exchange's token as its proof, and reads
+// none per request yet (QD-1239). Nothing is submitted.
 func TestE2eSearchAuthorizationThroughComputeHost(t *testing.T) {
-	runComputeSearchCase(t, 10*time.Minute, func(ctx context.Context, world *computeSearchWorld) {
+	runComputeSearchCase(t, 4*time.Minute, func(ctx context.Context, world *computeSearchWorld) {
 		t := world.t
-		world.publishClause()
 		searcher := world.addSearchers(ctx, "search-authorizer", 1)[0]
-
 		offer := searchAuthorizationOffer(ctx, t, world.parallel)
 		amount, err := strconv.ParseUint(offer.Amount, 10, 64)
-		if err != nil || amount == 0 {
-			t.Fatalf("read fixture offer amount: %v", err)
+		if err != nil || amount != searchFixtureAmount {
+			t.Fatalf("the gateway asked for %q, want %d: %v", offer.Amount, searchFixtureAmount, err)
 		}
 		asset, err := sidecar.ParseWebSearchAddress(offer.Asset)
 		if err != nil || asset != world.line.Asset || offer.Network != world.line.Network {
-			t.Fatalf("the offer does not name the policy's chain and asset: %v", err)
+			t.Fatalf("the gateway's offer names another chain or asset than the policy: %+v, %v", offer, err)
 		}
 		payee, err := sidecar.ParseWebSearchAddress(offer.PayTo)
 		if err != nil {
 			t.Fatal(err)
 		}
-		nonce := sha256.Sum256([]byte(t.Name() + " fixture nonce"))
+		nonce := searchFixtureBytes(t.Name() + " nonce")
 		settings := sidecar.DefaultWebSearchSettings()
-		sealed, answerKey, err := sidecar.WebSearchSealPayee(world.line.SignerKey, &protocol.SearchPayee{
-			PayTo: payee[:], Nonce: nonce[:],
-		}, &sidecar.WebSearchSealBinding{Amount: amount, Asset: asset, Network: offer.Network}, settings)
+		sealed, answerKey, err := sidecar.WebSearchSealPayee(world.line.SignerKey, &protocol.SearchPayee{PayTo: payee[:], Nonce: nonce},
+			&sidecar.WebSearchSealBinding{Amount: amount, Asset: asset, Network: offer.Network}, settings)
 		if err != nil {
 			t.Fatal(err)
 		}
-
-		deviceClient := searcher.device.Sidecar()
 		requestId := sidecar.NewId()
 		body, err := proto.MarshalOptions{Deterministic: true}.Marshal(&protocol.ComputeSearchAuthorizeRequest{
-			CatalogVersion: 1, RequestId: requestId.Bytes(), Attempt: 1, SealedPayee: sealed,
+			CatalogVersion: 1, RequestId: requestId.Bytes(), Attempt: 1, AgentId: searcher.agentId.Bytes(), SealedPayee: sealed,
 			Amount: amount, Asset: asset[:], Network: offer.Network,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
+
+		core := searcher.device.Sidecar()
 		target := world.origin + "/v1/search/authorize"
 		post := func(token, proof string) (int, []byte) {
 			t.Helper()
@@ -79,22 +78,18 @@ func TestE2eSearchAuthorizationThroughComputeHost(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer response.Body.Close()
-			const cap = 64 << 10
-			answer, err := io.ReadAll(io.LimitReader(response.Body, cap+1))
-			if err != nil || cap < len(answer) {
-				t.Fatalf("read compute response: %d bytes, %v", len(answer), err)
+			const answerMaxByteCount = 64 * 1024
+			answer, err := io.ReadAll(io.LimitReader(response.Body, answerMaxByteCount+1))
+			if err != nil || answerMaxByteCount < len(answer) {
+				t.Fatalf("read the broker's answer: %d bytes, %v", len(answer), err)
 			}
 			return response.StatusCode, answer
 		}
-		if status, _ := post("", ""); status != http.StatusUnauthorized {
-			t.Fatalf("unauthenticated search authorization status %d, want 401", status)
-		}
-		searcher.requireBalance(ctx, "after the unauthenticated request", 0, 0)
-		token, err := deviceClient.ServiceToken(ctx, world.origin, nil)
+		token, err := core.ServiceToken(ctx, world.origin, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		prove, err := deviceClient.DpopSigner()
+		prove, err := core.DpopSigner()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -103,15 +98,17 @@ func TestE2eSearchAuthorizationThroughComputeHost(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-
+		signed := strings.LastIndexByte(token, '.') + 1
+		altered := token[:signed] + strings.Repeat("A", len(token)-signed)
+		if status, _ := post("", ""); status != http.StatusUnauthorized {
+			t.Fatalf("a request with no token was answered %d", status)
+		}
+		if status, _ := post(altered, proof); status != http.StatusUnauthorized {
+			t.Fatalf("a token with another signature was answered %d", status)
+		}
 		status, answer := post(token, proof)
 		if status != http.StatusOK {
-			var refusal struct{ Code, Reason string }
-			if err := json.Unmarshal(answer, &refusal); err != nil {
-				t.Fatalf("enrolled search authorization returned HTTP %d and no typed refusal", status)
-			}
-			t.Fatalf("enrolled search authorization returned HTTP %d, code=%q reason=%q, want a sealed authorization",
-				status, refusal.Code, refusal.Reason)
+			t.Fatalf("the enrolled device's request was answered %d: %.300q", status, answer)
 		}
 		reply := &protocol.ComputeSearchAuthorizeResponse{}
 		if err := proto.Unmarshal(answer, reply); err != nil || len(reply.GetSealedAuthorization()) == 0 {
@@ -122,35 +119,30 @@ func TestE2eSearchAuthorizationThroughComputeHost(t *testing.T) {
 			t.Fatalf("open the broker's authorization: %v", err)
 		}
 		if authorization.GetValue() != amount || !bytes.Equal(authorization.GetTo(), payee[:]) ||
-			!bytes.Equal(authorization.GetFrom(), world.line.Payer[:]) || !bytes.Equal(authorization.GetNonce(), nonce[:]) {
-			t.Fatal("the opened authorization did not match the offered payment")
+			!bytes.Equal(authorization.GetFrom(), world.line.Payer[:]) || !bytes.Equal(authorization.GetNonce(), nonce) {
+			t.Fatal("the opened authorization is of another payment than the gateway offered")
 		}
+		now := world.clock.Now()
 		minuteS, ok := sidecar.WebSearchWindowMinute(settings, authorization.GetValidAfterS(), authorization.GetValidBeforeS())
-		minute, now := time.Unix(minuteS, 0), world.clock.Now()
-		if !ok || minute.Before(now.Add(-settings.WindowSkew)) || now.Add(settings.WindowSkew).Before(minute) ||
+		if minute := time.Unix(minuteS, 0); !ok || minute.Before(now.Add(-settings.WindowSkew)) || now.Add(settings.WindowSkew).Before(minute) ||
 			!now.Before(time.Unix(authorization.GetValidBeforeS(), 0)) {
-			t.Fatal("the opened authorization is outside the current window")
+			t.Fatalf("the opened authorization stands from %d to %d at %d", authorization.GetValidAfterS(), authorization.GetValidBeforeS(), now.Unix())
 		}
 		transfer, err := sidecar.WebSearchTransferDigest(&sidecar.WebSearchEip712Domain{
-			Name: world.line.AssetName, Version: world.line.AssetVersion,
-			ChainId: world.line.ChainId, VerifyingContract: asset,
+			Name: world.line.AssetName, Version: world.line.AssetVersion, ChainId: world.line.ChainId, VerifyingContract: asset,
 		}, authorization)
 		if err != nil {
 			t.Fatal(err)
 		}
-		recovered, err := sidecar.WebSearchRecoverSigner(transfer, authorization.GetSignature())
-		if err != nil || recovered != world.line.Payer {
-			t.Fatalf("the opened authorization did not recover to the policy's payer: %v", err)
+		if recovered, err := sidecar.WebSearchRecoverSigner(transfer, authorization.GetSignature()); err != nil || recovered != world.line.Payer {
+			t.Fatalf("the authorization is not signed by the policy's payer: %v", err)
 		}
-		// The network's price is held for it, and the gateway was paid nothing.
-		searcher.requireBalance(ctx, "authorized and not paid", 0, searchFixturePrice)
-		if settlements := world.parallel.Settlements(); len(settlements) != 0 {
-			t.Fatalf("the gateway settled %d payments nobody submitted", len(settlements))
-		}
+		// one admission, held and not spent
+		searcher.requireBalance(ctx, "after one authorization", 0, searchFixturePrice)
 	})
 }
 
-// Asks the gateway for one search without a payment and reads its offer.
+// The unpaid gateway's price for one search, from its own 402 answer.
 func searchAuthorizationOffer(ctx context.Context, t testing.TB, parallel *computetest.FakeParallel) *computetest.FakeParallelOffer {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{

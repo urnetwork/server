@@ -351,8 +351,12 @@ func (self *userParMachine) serve(ctx context.Context, t testing.TB, gitBinary, 
 	home := filepath.Dir(self.git.cloneDir)
 	self.cli = &userGatewayCli{executable: executable, home: home, instance: "store",
 		env: append(slices.Clone(self.git.environment), "HOME="+home, "TERM=dumb")}
+	// a sandboxed app finds the daemon's socket in its own directory, under its own name
+	if err := os.Symlink(filepath.Join("ur", self.cli.instance+".sock"), filepath.Join(home, sidecar.DaemonAppGroupSocketName(self.cli.instance))); err != nil {
+		t.Fatal(err)
+	}
 	settings := sdk.DefaultSidecarSettings()
-	settings.Instance, settings.DaemonSocketDir = self.cli.instance, filepath.Join(home, "ur")
+	settings.Instance, settings.DaemonSocketDir = self.cli.instance, home
 	app, err := sdk.NewSidecarRemote(nil, settings)
 	if err != nil {
 		t.Fatal(err)
@@ -431,6 +435,21 @@ func (self *userParDesk) read(ctx context.Context, t testing.TB, repoId sidecar.
 		t.Fatalf("the second device could not read %s: %v", path, err)
 	}
 	return userParFile{info: info, body: body.String()}
+}
+
+// The version each of paths stands at, which an agent that read it gives as base_version. A new file takes the repo's own
+// next version, so a repo's files start at different ones.
+func (self *userParDesk) versions(ctx context.Context, t testing.TB, repoId sidecar.Id, paths ...string) map[string]uint64 {
+	t.Helper()
+	versions := map[string]uint64{}
+	for _, path := range paths {
+		file := self.read(ctx, t, repoId, path)
+		if file.info == nil {
+			t.Fatalf("the repo holds no %s", path)
+		}
+		versions[path] = file.info.Version
+	}
+	return versions
 }
 
 // Under chaos, takes the store down once at a point the case picked, and proves the same signed file after it is back.

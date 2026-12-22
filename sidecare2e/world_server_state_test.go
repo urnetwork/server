@@ -62,26 +62,35 @@ func worldVerifyNetwork(ctx context.Context, networkId server.Id, pro bool, byte
 	return returnErr
 }
 
-// Puts a Community network's compute plan in place, or takes it back: the row alone, which makes the hosted store the
-// network's current one and grants no Pro. Taken back, the network is on Community and was never on credits.
+// Puts a Community network on a compute plan, or takes the plan back: its row and the marker of its Pro, by which api
+// names the hosted store to the network's devices. It grants no data and no Pro cycle. Taken back, the network is on
+// Community and was never on credits.
 func worldNameHostedStore(ctx context.Context, networkId server.Id, named bool) (returnErr error) {
+	reference := "fixture-join-" + networkId.String()
+	tier := model.NetworkTierFree
 	server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
 			if !named {
-				server.RaisePgResult(tx.Exec(ctx, `DELETE FROM compute_tier WHERE network_id = $1`, networkId))
+				server.RaisePgResult(tx.Exec(ctx, `DELETE FROM compute_tier WHERE network_id = $1 AND market_ref = $2`, networkId, reference))
+				server.RaisePgResult(tx.Exec(ctx, `DELETE FROM transfer_balance WHERE network_id = $1 AND purchase_token = $2`, networkId, reference))
 				return
 			}
+			tier = model.NetworkTierPro
 			now := server.NowUtc()
+			end := now.Add(24 * time.Hour)
 			server.RaisePgResult(tx.Exec(ctx, `
 				INSERT INTO compute_tier (network_id, tier, market, market_ref, period_start, period_end, state, update_time)
 				VALUES ($1, $2, $3, $4, $5, $6, $7, $5)
-			`, networkId, int16(sidecarmodel.ComputeTierLevelPro), int16(sidecarmodel.ComputeMarketStripe), "fixture-join-"+networkId.String(),
-				now, now.Add(24*time.Hour), int16(sidecarmodel.ComputeTierStateActive)))
+			`, networkId, int16(sidecarmodel.ComputeTierLevelPro), int16(sidecarmodel.ComputeMarketStripe), reference, now, end,
+				int16(sidecarmodel.ComputeTierStateActive)))
+			model.AddTransferBalanceInTx(ctx, tx, &model.TransferBalance{
+				NetworkId: networkId, StartTime: now, EndTime: end, StartBalanceByteCount: controller.SupporterPeriodTransferBalance,
+				BalanceByteCount: controller.SupporterPeriodTransferBalance, Pro: true, PurchaseToken: reference,
+			})
 		})
 		model.Testing_ExpireNetworkTierCache(ctx, networkId)
-		plan := model.GetNetworkStoragePlan(ctx, networkId)
-		if !plan.PlanRules || plan.Tier != model.NetworkTierFree || plan.Hosted != named || plan.OnCredits != named {
-			returnErr = fmt.Errorf("network %s's storage plan is %+v, want hosted %t on Community", networkId, plan, named)
+		if plan := model.GetNetworkStoragePlan(ctx, networkId); !plan.PlanRules || plan.Tier != tier || plan.Hosted != named || plan.OnCredits != named {
+			returnErr = fmt.Errorf("network %s's storage plan is %+v, want %s and hosted %t", networkId, plan, tier, named)
 		}
 	}, func(err error) {
 		returnErr = fmt.Errorf("naming the hosted store: %w", err)
