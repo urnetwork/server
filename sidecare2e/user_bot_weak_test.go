@@ -123,7 +123,7 @@ func TestE2eUserBot7Backstops(t *testing.T) {
 		checkUserBot7Money(ctx, t, dana, opening, account)
 		const screen = "the app's view of the runs"
 		closing.Screens().Showed("laptop", screen, dana.desk.events.shown())
-		closing.Screens().Says("laptop", screen, "The names are copied.", "[sidecar] turn 1000 of 1,000 | ", sidecar.HarnessStopMaxTurns)
+		closing.Screens().Says("laptop", screen, "The names are copied.", userBot7ShownMeter(1000, 1000), sidecar.HarnessStopMaxTurns)
 		closing.finish(ctx, t)
 		schedule.finish(t)
 	})
@@ -376,7 +376,7 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 	checkUserBot7Money(ctx, t, dana, opening, account)
 	const screen = "the app's view of the runs"
 	closing.Screens().Showed("laptop", screen, desk.events.shown())
-	closing.Screens().Says("laptop", screen, "[sidecar] turn 1 of 1,000 | ", userBot7JobAnswer, "I read the upgrade note.", "I left the list alone.")
+	closing.Screens().Says("laptop", screen, userBot7ShownMeter(1, 1000), userBot7JobAnswer, "I read the upgrade note.", "I left the list alone.")
 	if dana.paid() {
 		// the run that met its budget says so, and offers what goes on from there
 		closing.Screens().SaysError("laptop", screen, string(sidecar.InferErrorInsufficientQuota), sidecar.HarnessFailureRaiseBudget)
