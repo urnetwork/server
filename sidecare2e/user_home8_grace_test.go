@@ -41,7 +41,8 @@ import (
 
 const (
 	userHome8HostedToStore = "hosted-to-store"
-	// how long before each warning is due the worker looks and must send nothing, and how long after it has sent it
+	// how long before each warning is due the worker looks and must send nothing, and how long after it has sent it. The
+	// last warning gives its whole day, so what it warns of goes at twice this past its end
 	userHome8LookAround = 30 * time.Minute
 	// how often a device asks api for its limits here, for the 15 minutes of a person's
 	userHome8LimitsInterval = 2 * time.Second
@@ -161,7 +162,7 @@ func TestE2eUserHome8(t *testing.T) {
 		}
 		// the site is lost as they end: the days ran on, and nothing goes while the devices restore it
 		journey.jobs.siteLost.Store(true)
-		journey.clock.advanceTo(slices.MaxFunc([]time.Time{sam.end, ben.end, lee.end}, time.Time.Compare).Add(userHome8LookAround))
+		journey.clock.advanceTo(slices.MaxFunc([]time.Time{sam.end, ben.end, lee.end}, time.Time.Compare).Add(2 * userHome8LookAround))
 		journey.pass(ctx)
 		journey.jobs.run(ctx)
 		journey.requireKept(ctx, journey.networks...)
@@ -178,7 +179,7 @@ func TestE2eUserHome8(t *testing.T) {
 		// 8. Dana's and Acme's windows end. The worker has queued both when Dana pays again, and it looks once more
 		// before it deletes.
 		journey.walk(ctx, dana.end.Add(-userHome8LookAround))
-		journey.clock.advanceTo(slices.MaxFunc([]time.Time{dana.end, acme.end}, time.Time.Compare).Add(userHome8LookAround))
+		journey.clock.advanceTo(slices.MaxFunc([]time.Time{dana.end, acme.end}, time.Time.Compare).Add(2 * userHome8LookAround))
 		journey.pass(ctx)
 		journey.requireKept(ctx, dana, acme, kim)
 		journey.buyHosting(ctx, dana)
