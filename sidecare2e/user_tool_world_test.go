@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -25,7 +26,10 @@ type userToolWorldSettings struct {
 	Name string
 	// The person's enrolled computers. The desk is the first.
 	ComputerCount int
-	Timeout       time.Duration
+	// Turns on the network's mail, which a computer behind the desk's receives and
+	// the phone reads.
+	Mail    bool
+	Timeout time.Duration
 	// Nil takes one exit.
 	Public *userPublicNetSettings
 	// Adjusts the hosted services before they start.
@@ -58,6 +62,8 @@ type userToolWorld struct {
 	desk        *userToolDesk
 	phone       *userSdkPhone
 	phoneRecord *sidecar.SidecarRecord
+	// nil where the case turned on none
+	mail *userToolMail
 }
 
 // Runs a case in its world, which closes behind it.
@@ -73,6 +79,14 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 		sidecar.UseInferReleaseManifestForTest(t, manifest.Manifest())
 		self := &userToolWorld{public: newUserPublicNet(t, settings.Public)}
 		configure := []func(*WorldSettings){self.public.configureWorld, func(world *WorldSettings) { configureComputeLedgerWorld(world, "") }}
+		computerCount, phoneComponents := settings.ComputerCount, settings.PhoneComponents
+		if settings.Mail {
+			computerCount = max(2, computerCount)
+			phoneComponents = append(slices.Clone(phoneComponents), sdk.SidecarComponentMail)
+			configure = append(configure, func(world *WorldSettings) {
+				world.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
+			})
+		}
 		if settings.ConfigureWorld != nil {
 			configure = append(configure, settings.ConfigureWorld)
 		}
@@ -91,7 +105,7 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 			t.Fatal(err)
 		}
 
-		self.network = self.addNetwork(ctx, settings.Name, settings.ComputerCount, func(name string, device *sidecar.SidecarSettings) {
+		self.network = self.addNetwork(ctx, settings.Name, computerCount, func(name string, device *sidecar.SidecarSettings) {
 			self.configureDevice(name, device)
 			device.Attest.FetchBaseUrls = nil
 			if settings.ConfigureComputer != nil {
@@ -99,7 +113,10 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 			}
 		})
 		computer := self.network.Owner()
-		self.phone = openUserSdkPhone(ctx, t, space, self.network.NetworkId, self.network.OwnerUserId, settings.PhoneComponents...)
+		if settings.Mail {
+			self.mail = openUserToolMail(ctx, t, self.computeLedgerWorld, self.network)
+		}
+		self.phone = openUserSdkPhone(ctx, t, space, self.network.NetworkId, self.network.OwnerUserId, phoneComponents...)
 		defer self.phone.close(t)
 		userFindAdmitPhone(ctx, t, computer, self.phone.app)
 		if self.vaultId, err = createWorldMemberVault(ctx, self.network); err != nil {
@@ -111,6 +128,10 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 			t.Fatalf("follow the vault on the phone: %v", err)
 		}
 		self.phoneRecord = prepareUserBotFileRecord(ctx, t, phoneCore)
+		if self.mail != nil {
+			self.mail.phone = self.phone.app
+			awaitUserMailShopSdkMail(t, ctx, phoneCore)
+		}
 		methods := []*sidecar.DaemonMethod{}
 		if settings.DeskMethods != nil {
 			methods = settings.DeskMethods(computer)

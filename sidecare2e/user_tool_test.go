@@ -20,6 +20,12 @@ func TestE2eUserTool2(t *testing.T) {
 	runUserTool2(t, readUserToolQualification(t, "TOOL-2"))
 }
 
+// Sam has the unread mail summarized and its events added to a calendar, leaves
+// one off on the phone, and has the same done on a calendar Google keeps.
+func TestE2eUserTool3(t *testing.T) {
+	runUserTool3(t, readUserToolQualification(t, "TOOL-3"))
+}
+
 // Dana connects each service once, her agents use it from every device of
 // hers, a token rotates under two of them, and a lost tablet and a disconnected
 // service leave nothing behind.

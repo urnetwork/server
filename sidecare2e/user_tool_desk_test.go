@@ -424,33 +424,38 @@ type userToolAsked struct {
 	action  *protocol.CanonicalAction
 }
 
+// Opens on the phone what the desk's run asked: the request as the phone shows
+// it, and as it stands signed in the record.
+func (self *userToolDesk) openOnPhone(ctx context.Context, phone *sdk.Sidecar, phoneRecord *sidecar.SidecarRecord,
+	approvalId, runId sidecar.Id) (*sdk.SidecarApprovalItem, *sidecar.StoredApprovalRequest) {
+	self.t.Helper()
+	if err := self.record.Flush(ctx); err != nil {
+		self.t.Fatalf("publish the desk's request: %v", err)
+	}
+	shown := awaitUserRecordApprovalItem(ctx, self.t, phone.GetApprovals(), approvalId)
+	pending, err := phoneRecord.Approvals().Pending(ctx)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	for _, row := range pending {
+		if row.Request != nil && row.Request.ApprovalId() == approvalId && row.Refused == nil && bytes.Equal(row.Request.Request.GetRunId(), runId.Bytes()) {
+			return shown, row.Request
+		}
+	}
+	self.t.Fatal("the phone did not open the signed request it showed")
+	return nil, nil
+}
+
 // Decides on the phone what the desk's agent asked, from the request the phone
 // shows, and returns the turn the agent took once told. check reads the item
 // before Dana decides.
 func (self *userToolDesk) decideOnPhone(ctx context.Context, agent sidecar.HarnessAgent, phone *sdk.Sidecar, phoneRecord *sidecar.SidecarRecord,
 	parked *sidecar.HarnessParkedCall, verdict string, check func(*sdk.SidecarApprovalItem, *userToolAsked)) *userToolTurn {
 	self.t.Helper()
-	if err := self.record.Flush(ctx); err != nil {
-		self.t.Fatalf("publish the desk's request: %v", err)
-	}
-	approvals := phone.GetApprovals()
-	shown := awaitUserRecordApprovalItem(ctx, self.t, approvals, parked.ApprovalId)
-	pending, err := phoneRecord.Approvals().Pending(ctx)
-	if err != nil {
-		self.t.Fatal(err)
-	}
-	var request *sidecar.StoredApprovalRequest
-	for _, row := range pending {
-		if row.Request != nil && row.Request.ApprovalId() == parked.ApprovalId && row.Refused == nil {
-			request = row.Request
-		}
-	}
-	if request == nil || !bytes.Equal(request.Request.GetRunId(), parked.RunId.Bytes()) {
-		self.t.Fatal("the phone did not open the signed request it showed")
-	}
+	shown, request := self.openOnPhone(ctx, phone, phoneRecord, parked.ApprovalId, parked.RunId)
 	check(shown, &userToolAsked{request: request.Request, action: request.Action.Action})
 	from := self.events.count()
-	approveUserRecordAction(ctx, self.t, approvals, phoneRecord, self.record, self.gate, parked.ApprovalId, verdict,
+	approveUserRecordAction(ctx, self.t, phone.GetApprovals(), phoneRecord, self.record, self.gate, parked.ApprovalId, verdict,
 		phone.Core().Identity().SidecarId, request)
 	turn := self.awaitTurn(ctx, agent, from)
 	if len(turn.ended) != 1 || turn.ended[0].Id != parked.Id {

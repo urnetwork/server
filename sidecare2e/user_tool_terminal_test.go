@@ -7,6 +7,7 @@
 package sidecare2e
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/creack/pty"
+	"golang.org/x/sys/unix"
 
 	"github.com/urnetwork/connect"
 )
@@ -119,6 +121,16 @@ func (self *userToolTerminal) isEnded() bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.ended
+}
+
+// Types a line the terminal must not show, once it hides what is typed.
+func (self *userToolTerminal) answerHidden(ctx context.Context, line string) {
+	self.t.Helper()
+	awaitPassiveVaultT3(self.t, ctx, "the terminal to hide what is typed", func(context.Context) (bool, error) {
+		mode, err := unix.IoctlGetTermios(int(self.file.Fd()), unix.TCGETS)
+		return err == nil && mode.Lflag&unix.ECHO == 0, err
+	})
+	self.answer(line)
 }
 
 // Types one line.
