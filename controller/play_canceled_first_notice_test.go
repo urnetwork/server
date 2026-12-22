@@ -121,6 +121,7 @@ func TestPlayWebhookCancelledPastItsExpiryCreditsNothing(t *testing.T) {
 // credited (not answered invalid), and a second report answers
 // already_credited without a second credit.
 func TestVerifyPlayPurchaseCreditsCancelledPaidThrough(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 
