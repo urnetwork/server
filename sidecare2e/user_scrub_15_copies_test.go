@@ -6,6 +6,7 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -62,6 +63,40 @@ func checkUserScrub15Absent(t testing.TB, what, value string, text []byte) {
 	for _, finding := range capture.Scan() {
 		t.Errorf("%s holds what Dana redacted: %s", what, finding)
 	}
+}
+
+// A record export's text and every value in it that is written as base64, opened: a line carries a run's own words as
+// bytes, so what it holds is not to be read off the line.
+func openedUserScrub15Lines(t testing.TB, data []byte) string {
+	t.Helper()
+	opened := &strings.Builder{}
+	var open func(value any)
+	open = func(value any) {
+		switch typed := value.(type) {
+		case string:
+			opened.WriteString(typed + "\n")
+			if text, err := base64.StdEncoding.DecodeString(typed); err == nil {
+				opened.Write(append(text, '\n'))
+			}
+		case []any:
+			for _, item := range typed {
+				open(item)
+			}
+		case map[string]any:
+			for name, item := range typed {
+				opened.WriteString(name + "\n")
+				open(item)
+			}
+		}
+	}
+	for index, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var fields any
+		if err := json.Unmarshal([]byte(line), &fields); err != nil {
+			t.Fatalf("line %d of the export: %v", index+1, err)
+		}
+		open(fields)
+	}
+	return opened.String()
 }
 
 // Dana's run on her Grok plan is sealed with the company's private reasoning, which goes back to that company alone. No
@@ -155,7 +190,8 @@ func TestE2eUserScrub15Reasoning(t *testing.T) {
 		for _, line := range lines {
 			exports["the vault's export"] += string(line) + "\n"
 		}
-		for name, text := range exports {
+		for name, written := range exports {
+			text := written + openedUserScrub15Lines(t, []byte(written))
 			for what, value := range map[string]string{"the token": token, "the sealed reasoning": opaque, "its summary": summary} {
 				checkUserScrub15Absent(t, name+", for "+what, value, []byte(text))
 			}
