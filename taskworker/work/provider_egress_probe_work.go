@@ -841,6 +841,8 @@ type providerEgressProbePass struct {
 	// Judges each URL turn against the latest turns of the pass's other
 	// providers. Every URL pass owns a new one; nil holds no turn back.
 	urlCommonMode *providerUrlProbeCommonMode
+	// When a URL pass claims again after its turns end. Every URL pass sets it.
+	urlClaimGroup *providerUrlProbeClaimGroupSettings
 	// recordTally records one submitted run in the site tally the pool
 	// refresh judges sites by. Nil records nothing.
 	recordTally  func(context.Context, time.Time, model.ProviderEgressRunTally, []model.ProviderEgressSiteLoad)
