@@ -193,7 +193,7 @@ func TestE2eUserCache9Direct(t *testing.T) {
 		if !filepath.IsAbs(executable) {
 			t.Fatal("the journey needs the ur binary: an absolute UR_START3_CLI")
 		}
-		cli := newUserModelPolicyCli(t, ctx, executable, running, sidecar.HarnessDaemonMethods()...)
+		cli := newUserModelPolicyCli(t, ctx, executable, running, userCacheHarnessMethods(running)...)
 		cli.registerUserCache9(t, sidecar.ProgramDaemonMethods(cli.daemon)...)
 		app := openUserCache9App(t, cli)
 		dana.harness.SetHost(userModelTerminalWorkspace(t.TempDir()))

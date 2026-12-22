@@ -191,6 +191,9 @@ func newUserCacheFormsDevice(t testing.TB, ctx context.Context, world *directCom
 		err = record.BindMemberReplica(caller.device.Follower().Client(), core.EvsClient())
 	}
 	if err == nil {
+		err = record.PrepareDirectWrites(ctx)
+	}
+	if err == nil {
 		err = caller.InstallOnDevice()
 	}
 	if err == nil {
@@ -203,11 +206,19 @@ func newUserCacheFormsDevice(t testing.TB, ctx context.Context, world *directCom
 	if err != nil {
 		t.Fatal(err)
 	}
-	view, err := net6SdkApp(t, ctx, core, sidecar.HarnessDaemonMethods()).NewHarness("{}")
+	view, err := newCacheDesk(t, ctx, "", core, userCacheHarnessMethods(core)...).app.NewHarness("{}")
 	if err != nil {
 		t.Fatal(err)
 	}
 	return &userCacheFormsDevice{directComputeCaller: caller, harness: harness, view: view}
+}
+
+// The Harness's methods on a daemon that hosts running. Made without the networks its daemon hosts, they take no
+// caller for a person.
+func userCacheHarnessMethods(running *sidecar.Sidecar) []*sidecar.DaemonMethod {
+	return sidecar.HarnessDaemonMethods(func() []sidecar.DaemonNetwork {
+		return []sidecar.DaemonNetwork{{NetworkId: running.Identity().NetworkId, Sidecar: running}}
+	})
 }
 
 // Turns the independent reviewer on for name's deliveries, as Dana confirms it from the quote.
