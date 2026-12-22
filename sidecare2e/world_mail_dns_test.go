@@ -57,6 +57,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	moxdkim "github.com/mjl-/mox/dkim"
@@ -188,6 +189,22 @@ type worldDnssec struct {
 	sender *worldInternetSender
 	// one token a TCP question to the dns edge holds (TcpExchangeCount)
 	tcpExchanges chan struct{}
+	// the customers' zones at DNS hosts outside the world, once World.StartDnsHosts attached them; shared by a copy
+	attached *worldDnsAttached
+}
+
+// The DNS hosts attached to a world's resolvers, or none.
+type worldDnsAttached struct {
+	internet atomic.Pointer[sidecartest.FakeDnsInternet]
+}
+
+// The attached DNS hosts where name is one of their customers', else nil.
+func (self *worldDnsAttached) at(name string) *sidecartest.FakeDnsInternet {
+	internet := self.internet.Load()
+	if internet == nil || !internet.Serves(name) {
+		return nil
+	}
+	return internet
 }
 
 var _ sidecar.DnsWatchDnssecForwarder = (*worldDnssec)(nil)
@@ -207,6 +224,7 @@ func newWorldDnssec(world *World, settings *worldDnssecSettings) (*worldDnssec, 
 		root:         root,
 		zones:        map[string]*worldDnssecZone{},
 		tcpExchanges: make(chan struct{}, tcpExchangeCount),
+		attached:     &worldDnsAttached{},
 	}
 	addZone := func(name string) (*worldDnssecZone, error) {
 		name = dns.CanonicalName(name)
@@ -416,6 +434,9 @@ func (self *worldDnssec) ForwardDnssec(ctx context.Context, qType dnsmessage.Typ
 		packed, err := answer.Pack()
 		return packed, err == nil
 	}
+	if internet := self.attached.at(name); internet != nil {
+		return internet.Resolver(worldDnsPublicResolver).ForwardDnssec(ctx, qType, domain)
+	}
 	answer, err := self.answer(name, uint16(qType), true)
 	if err != nil {
 		return nil, false
@@ -436,6 +457,8 @@ func (self *worldDnssec) Forward(ctx context.Context, qType dnsmessage.Type, dom
 		answer, err = self.exchange(ctx, name, uint16(qType), false)
 	case self.atSender(name):
 		answer, err = self.answer(name, uint16(qType), false)
+	case self.attached.at(name) != nil:
+		return self.attached.at(name).Resolver(worldDnsPublicResolver).Forward(ctx, qType, domain)
 	default:
 		return nil, false
 	}
@@ -626,8 +649,8 @@ func (self *worldDnssec) exchange(ctx context.Context, name string, qType uint16
 	return answer, nil
 }
 
-// smtpedge's resolver (the file's header): names under the world's root and in the sender's zones validated through
-// the world's DNSSEC from its anchor, every other name the MX world's.
+// smtpedge's resolver (the file's header): names under the world's root, in the sender's zones and in the customers'
+// zones of attached DNS hosts validated through the world's DNSSEC from its anchor, every other name the MX world's.
 type worldSmtpMxResolver struct {
 	dnssec  *worldDnssec
 	world   sidecar.SmtpMxResolver
@@ -651,7 +674,7 @@ func newWorldSmtpMxResolver(dnssec *worldDnssec, outside sidecar.SmtpMxResolver)
 
 func (self *worldSmtpMxResolver) pick(name string) sidecar.SmtpMxResolver {
 	canonical := dns.CanonicalName(dns.Fqdn(strings.TrimSpace(name)))
-	if dns.IsSubDomain(self.dnssec.root, canonical) || self.dnssec.atSender(canonical) {
+	if dns.IsSubDomain(self.dnssec.root, canonical) || self.dnssec.atSender(canonical) || self.dnssec.attached.at(canonical) != nil {
 		return self.world
 	}
 	return self.outside
