@@ -70,6 +70,8 @@ type userGateDesk struct {
 	tokenClock *directFixtureClock
 	// The charges checkLedger booked.
 	bookedCount int
+	// what the network had bought before the desk opened, userGateFunding where a case names none
+	fundedNanoUsd int64
 	// The bursts scripted so far, which make each answer its own.
 	burstCount int
 	// The unpaid calls recorded, and the one response a dearer model gave.
@@ -990,8 +992,12 @@ func (self *userGateDesk) checkLedger(want int, spentNanoUsd int64) []*sidecar.C
 	}
 	self.world.book(self.ctx, self.laptop.device.Sidecar().Identity().NetworkId, want-self.bookedCount)
 	self.bookedCount = want
+	funded := self.fundedNanoUsd
+	if funded == 0 {
+		funded = userGateFunding
+	}
 	balance := self.balance()
-	if balance.HeldNanoUsd != 0 || balance.BalanceNanoUsd != userGateFunding-spentNanoUsd {
+	if balance.HeldNanoUsd != 0 || balance.BalanceNanoUsd != funded-spentNanoUsd {
 		self.t.Fatalf("Dana's balance is %+v, want %d spent and nothing held", balance, spentNanoUsd)
 	}
 	rows := self.charges()

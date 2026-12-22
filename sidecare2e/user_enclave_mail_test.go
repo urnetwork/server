@@ -31,6 +31,7 @@ import (
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -40,10 +41,12 @@ func TestE2eUserEnc4IncarnationMail(t *testing.T) {
 	reportUserCase(t, "ENC-4", "default")
 	requireUserSdkFixture(t)
 	qualification := newUserVariantRun(t, "ENC-4", "default")
+	closing := newCaseClose(t, "ENC-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
 			settings.Blocks = append(settings.Blocks, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge)
 			settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+			closing.join(settings)
 		})
 		defer world.Close()
 		defer space.Close()
@@ -125,9 +128,10 @@ func TestE2eUserEnc4IncarnationMail(t *testing.T) {
 		}
 		const cleoSubject = "Cleo's archive booking"
 		const cleoBody = "Cleo can find the blue rehearsal folder in her archive."
+		const benSubject = "Ben's private booking"
 		const benBody = "Ben's private workshop ledger stays in his inbox."
 		cleoEntry := deliver(cleoLaptop, cleoMail, cleoAddress, "cleo-archived", cleoSubject, cleoBody)
-		benEntry := deliver(benLaptop, benMail, benAddress, "ben-private", "Ben's private booking", benBody)
+		benEntry := deliver(benLaptop, benMail, benAddress, "ben-private", benSubject, benBody)
 		cleoRepoId, benRepoId := cleoAddress.MailboxRepoId, benAddress.MailboxRepoId
 		cleoEvs, err := cleoLaptop.EvsClient()
 		if err != nil {
@@ -264,6 +268,37 @@ func TestE2eUserEnc4IncarnationMail(t *testing.T) {
 		if key := indexer.Sidecar().GkmHeldKey(cleoRepoId, nextPush.GetGeneration()); userEnc4MailKeyMatches(key, nextPush) {
 			t.Fatal("the withdrawn indexer holds the later message's generation key")
 		}
+
+		// each letter stands once in its own inbox, whose device showed it
+		letters := []struct {
+			device, subject, body string
+		}{
+			{device: "Cleo's phone", subject: cleoSubject, body: cleoBody}, {device: "Cleo's phone", subject: nextSubject, body: nextBody},
+			{device: "Ben's laptop", subject: benSubject, body: benBody},
+		}
+		for _, letter := range letters {
+			userEncShowed(closing, letter.device, letter.subject, letter.subject+"\n"+letter.body, map[string]string{"subject": letter.subject, "letter": letter.body})
+			closing.Effects().Did("letter", letter.subject)
+		}
+		closing.Effects().Read("letter", func(ctx context.Context) ([]string, error) {
+			held := []string{}
+			for _, client := range []*sidecar.MailClient{cleoMail, benMail} {
+				page, err := client.List(ctx, &sidecar.MailListArgs{Folder: sidecar.MailFolderInbox, Limit: 10})
+				if err != nil {
+					return nil, err
+				}
+				if page.Next != nil || page.Unreadable != 0 {
+					return nil, fmt.Errorf("an inbox holds more than the case sent, or %d it cannot read", page.Unreadable)
+				}
+				for _, entry := range page.Entries {
+					held = append(held, entry.Entry.GetSubject())
+				}
+			}
+			return held, nil
+		})
+		closing.leaveOut(userEncLetterMoney, sidecartest.CaseCheckMoney)
+		closing.leaveOut("the case reads each designation, share and withdrawal in the log as it is signed", sidecartest.CaseCheckRecord)
+		closing.finish(ctx, t)
 		qualification.Complete()
 		t.Log("Cleo's phone opened a message sealed to the exact new mailbox generation; the withdrawn indexer had neither that key nor read scope")
 	})
