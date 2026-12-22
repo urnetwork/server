@@ -295,7 +295,8 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		}
 		defer desktopAgent.Close()
 		desktopRunId := desktopAgent.Run().Id()
-		for _, method := range sidecar.HarnessDaemonMethods() {
+		// as ur daemon registers them: it tells the person's call from one a harness made
+		for _, method := range git.daemon.HarnessMethods() {
 			if err := git.daemon.RegisterMethod(method); err != nil {
 				t.Fatal(err)
 			}
@@ -894,6 +895,14 @@ func runUserBotFileTerminal(ctx context.Context, t testing.TB, cli *userGatewayC
 
 // The terminal turn itself, for a caller that acts while it runs.
 func userBotFileTerminalTurn(ctx context.Context, cli *userGatewayCli, name, prompt, answer string) (string, error) {
+	return userBotFileTerminalUntil(ctx, cli, name, prompt, func(output string) bool {
+		_, rest, found := strings.Cut(output, answer)
+		return found && strings.Contains(rest, "$0.00 this run")
+	})
+}
+
+// A terminal turn whose person quits once the terminal has printed what done looks for.
+func userBotFileTerminalUntil(ctx context.Context, cli *userGatewayCli, name, prompt string, done func(output string) bool) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	cmd := cli.command(ctx, cli.executable, "harness", "--agent="+name)
@@ -921,7 +930,7 @@ func userBotFileTerminalTurn(ctx context.Context, cli *userGatewayCli, name, pro
 			sent = true
 			quit = prompt == "/close"
 		}
-		if _, rest, found := strings.Cut(output.String(), answer); sent && !quit && found && strings.Contains(rest, "$0.00 this run") {
+		if sent && !quit && done(output.String()) {
 			if _, err := terminal.WriteString("/quit\n"); err != nil {
 				return output.String(), err
 			}

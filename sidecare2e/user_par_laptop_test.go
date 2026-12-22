@@ -9,6 +9,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -57,6 +58,7 @@ func defaultUserParDeskSettings() *userParDeskSettings {
 // One scheduled run of a PAR case: its seed, which also picks the case's free choices, and its one added outage.
 type userParStock struct {
 	name      string
+	variant   string
 	seed      uint64
 	scheduled bool
 	chaos     bool
@@ -67,7 +69,13 @@ type userParStock struct {
 // Reads the schedule's leg, variant, seed and mode. A run outside the schedule takes seed 0 and adds no outage.
 func readUserParStock(t testing.TB, name string) *userParStock {
 	t.Helper()
-	stock := &userParStock{name: name}
+	return readUserParStockOn(t, name, "default")
+}
+
+// The same for a case of another variant.
+func readUserParStockOn(t testing.TB, name, variant string) *userParStock {
+	t.Helper()
+	stock := &userParStock{name: name, variant: variant}
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
 	chaos, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
 	if !legSet && !chaosSet {
@@ -75,9 +83,9 @@ func readUserParStock(t testing.TB, name string) *userParStock {
 	}
 	seedText := os.Getenv(worldBurstSeedEnv)
 	seed, err := strconv.ParseUint(seedText, 10, 64)
-	if leg != "stack" || os.Getenv("SIDECAR_E2E_VARIANT") != "default" || (chaos != "0" && chaos != "1") ||
+	if leg != "stack" || os.Getenv("SIDECAR_E2E_VARIANT") != variant || (chaos != "0" && chaos != "1") ||
 		err != nil || strconv.FormatUint(seed, 10) != seedText {
-		t.Fatalf("the %s schedule requires the default stack variant, a canonical decimal seed and an explicit chaos mode", name)
+		t.Fatalf("the %s schedule requires the %s stack variant, a canonical decimal seed and an explicit chaos mode", name, variant)
 	}
 	stock.seed, stock.scheduled, stock.chaos = seed, true, chaos == "1"
 	return stock
@@ -101,8 +109,8 @@ func (self *userParStock) report(t testing.TB) {
 	if !self.completed || self.cuts != wantCuts {
 		t.Fatalf("%s completed=%t with %d store outages, want %d", self.name, self.completed, self.cuts, wantCuts)
 	}
-	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`,
-		self.name, strconv.FormatUint(self.seed, 10), self.chaos, self.cuts)
+	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":%q,"seed":%q,"chaos":%t,"faults":%d}`,
+		self.name, self.variant, strconv.FormatUint(self.seed, 10), self.chaos, self.cuts)
 }
 
 // What one case needs of its desk.
@@ -122,6 +130,8 @@ type userParDeskArgs struct {
 	Calendar bool
 	// Whether the world runs the broker, for a case that spends or raises a budget.
 	Compute bool
+	// The variant the case's header names; empty for default.
+	Variant string
 }
 
 // One computer of the person's: its Sidecar and daemon, and the app and the CLI over that daemon.
@@ -188,13 +198,14 @@ func withUserParDesk(t *testing.T, name string, args *userParDeskArgs, run func(
 		t.Skip("requires stock git")
 	}
 	executable := userParExecutable(t)
-	stock := readUserParStock(t, name)
+	stock := readUserParStockOn(t, name, cmp.Or(args.Variant, "default"))
 	t.Cleanup(func() { stock.report(t) })
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: args.Models})
 		if err != nil {
 			t.Fatal(err)
 		}
+		parDeskExplain(t, model)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		configure := []func(*WorldSettings){}
 		if args.World != nil {
@@ -549,13 +560,31 @@ type userParAgent struct {
 // Opens an agent from the app over the machine's daemon, with the app's listener on its run.
 func (self *userParMachine) open(ctx context.Context, t testing.TB, name, model string) *userParAgent {
 	t.Helper()
-	agent := &userParAgent{machine: self, model: model}
+	return self.openSpec(ctx, t, &sidecar.HarnessAgentSpec{Name: name, Model: model})
+}
+
+// The same with the task, or the run's budget, that spec names.
+func (self *userParMachine) openSpec(ctx context.Context, t testing.TB, spec *sidecar.HarnessAgentSpec) *userParAgent {
+	t.Helper()
+	name := spec.Name
+	agent := &userParAgent{machine: self, model: spec.Model}
 	if self.container == nil {
 		agent.parent = t.TempDir()
 		self.harness.SetHost(userBotFileWorkspace(agent.parent))
 	}
 	if self.container == nil {
-		id, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q}`, name, model))
+		request := map[string]any{"name": name, "model": spec.Model}
+		if spec.Task != "" {
+			request["task"] = spec.Task
+		}
+		if spec.Budget != nil {
+			request["budget"] = map[string]any{"run": float64(spec.Budget.RunNanoUsd) / 1e9}
+		}
+		encoded, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := self.view.NewAgent(string(encoded))
 		if err != nil {
 			t.Fatalf("open %s from the app: %v", name, err)
 		}
@@ -564,7 +593,9 @@ func (self *userParMachine) open(ctx context.Context, t testing.TB, name, model 
 	} else {
 		// an enclave's agents are its own Harness's to start, in the profile no app's request names, and the app then opens
 		// the one that runs by its name
-		opened, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Model: model, Profile: sidecar.HarnessProfileEnclave})
+		enclave := *spec
+		enclave.Profile = sidecar.HarnessProfileEnclave
+		opened, err := self.harness.NewAgent(ctx, &enclave)
 		if err != nil {
 			t.Fatalf("start %s in the enclave: %v", name, err)
 		}
@@ -946,10 +977,17 @@ func (self *userParDesk) script(t testing.TB, turns ...*computetest.ScriptedTurn
 // strong harness holds a new prompt's first write until it has (§33.6). The turns count from the one after the plan.
 func (self *userParDesk) planned(t testing.TB, turns ...*computetest.ScriptedTurn) *userParScript {
 	t.Helper()
+	return self.plannedFiles(t, []string{}, turns...)
+}
+
+// planned, for work of several turns on files: the plan names them, as the strong harness steers back an agent that
+// works outside its plan for some turns (§35.8).
+func (self *userParDesk) plannedFiles(t testing.TB, paths []string, turns ...*computetest.ScriptedTurn) *userParScript {
+	t.Helper()
 	first, planId := turns[0].Match, fmt.Sprintf("plan-%d", self.turnCount)
 	arguments, err := json.Marshal(map[string]any{
 		"goal": first.UserText, "done": "The person has what they asked for", "first_pass": []string{"work"}, "deadline": "in an hour",
-		"steps": []map[string]string{{"id": "work", "title": "Do what was asked", "state": string(sidecar.AgentWorkDoing)}},
+		"steps": []map[string]any{{"id": "work", "title": "Do what was asked", "state": sidecar.AgentWorkDoing, "makes": paths}},
 	})
 	if err != nil {
 		t.Fatalf("write the plan of %q: %v", first.UserText, err)

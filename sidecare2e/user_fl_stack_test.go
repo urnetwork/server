@@ -882,6 +882,21 @@ func userFlOfferOf(t testing.TB, offers []userFlOffer, sessionId string) userFlO
 	return userFlOffer{}
 }
 
+// Says how a run's thread reads on a device, for a failure to explain itself.
+func logUserFlRun(t testing.TB, ctx context.Context, device *userFlDevice, run string) {
+	t.Helper()
+	for _, thread := range userFlThreads(t, ctx, device) {
+		if thread.Thread.String() != run {
+			continue
+		}
+		for _, read := range thread.Messages {
+			if step := read.Message.Run; step != nil {
+				t.Logf("on %s run %s says %s %s: %s", device.Name, run, step.Op, step.Code, step.Reason)
+			}
+		}
+	}
+}
+
 // Checks that a refused task's thread holds the request and one refusal that
 // names the rule, with only the notes in between that a waiting task gets.
 func checkUserFlRefusedThread(t testing.TB, ctx context.Context, device *userFlDevice, run, why string, between ...string) {
@@ -936,6 +951,7 @@ func (self *userFlPhone) runInSession(t testing.TB, ctx context.Context, session
 		known[card.Id] = true
 	}
 	session.prompt(t, "Look at the build output.")
+	self.awaitBusy(t, ctx, session.sessionId)
 	terminal := self.cli.converseAside(ctx, answers, userFlRunArgs(model, task)...)
 	run := ""
 	awaitUserHelp(t, ctx, "the phone's terminal opens a run", func() bool {
@@ -968,6 +984,7 @@ func (self *userFlPhone) followInSession(t testing.TB, ctx context.Context, sess
 	t.Helper()
 	self.awaitQueued(t, ctx, run)
 	if handed := session.finish(t); !strings.Contains(handed, task) {
+		logUserFlRun(t, ctx, session.laptop.device, run)
 		t.Fatalf("the session's next turn is not the task: %q", handed)
 	}
 	self.await(t, ctx, run, "started")
@@ -1026,7 +1043,7 @@ func (self *userFlStack) askAgent(t testing.TB, ctx context.Context, prompt stri
 	}
 	defer harness.Close()
 	sources.Bind(harness)
-	agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "dana-helper", Model: teeWorldModel, Tools: []string{"harness_run", sidecar.AgentToolSend}})
+	agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "dana-helper", Model: teeWorldModel, Tools: []string{sidecar.AgentToolWorkPlan, "harness_run", sidecar.AgentToolSend}})
 	if err != nil {
 		t.Fatalf("start Dana's agent on the TEE model: %v", err)
 	}
@@ -1036,10 +1053,17 @@ func (self *userFlStack) askAgent(t testing.TB, ctx context.Context, prompt stri
 	if err := agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if remaining := self.tee.model.Remaining(); remaining != 0 {
-		t.Fatalf("the agent's run ended %d turns early", remaining)
-	}
 	stateLock.Lock()
 	defer stateLock.Unlock()
+	if remaining := self.tee.model.Remaining(); remaining != 0 {
+		for callId, end := range ends {
+			t.Logf("the agent's call %s ended with %s", callId, end.Field("result"))
+		}
+		for _, call := range self.tee.model.Calls() {
+			last := call.Request.Messages[len(call.Request.Messages)-1]
+			t.Logf("the model took turn %d (%v) after %s", call.Turn, call.Err, last.Text())
+		}
+		t.Fatalf("the agent's run ended %d turns early", remaining)
+	}
 	return ends
 }

@@ -447,7 +447,7 @@ func newBlockEngine(ctx context.Context, settings *HostSettings, deps *HostDeps)
 	})
 	hostDeps := *deps
 	if hostDeps.AuthState == nil {
-		authState, closeAuthState, err := newHostAuthState(hostCtx, host, computeSettings, settings.Owners, deps)
+		authState, closeAuthState, err := NewHostAuthState(hostCtx, host, computeSettings, settings.Owners, deps)
 		if err != nil {
 			return notReady(err)
 		}
@@ -496,7 +496,7 @@ func openAdmissionsRedis() (sidecar.Redis, func(ctx context.Context) (*computese
 // a Community network local by deps' LocalStore (hostLocalStore), the rev/ reader under the svc- verifier, and
 // Community's owners over deps' NetworkOwner (hostNetworkOwner) under ownerSettings (nil: the defaults). Ended after
 // the engine, the owners' reads first, then the cache.
-func newHostAuthState(ctx context.Context, host *sidecar.ServiceHost, computeSettings *computeservice.ComputeEngineSettings, ownerSettings *computeservice.ComputeOwnerSettings, deps *HostDeps) (computeservice.ComputeAuthState, func(), error) {
+func NewHostAuthState(ctx context.Context, host *sidecar.ServiceHost, computeSettings *computeservice.ComputeEngineSettings, ownerSettings *computeservice.ComputeOwnerSettings, deps *HostDeps) (computeservice.ComputeAuthState, func(), error) {
 	localStore := deps.LocalStore
 	if localStore == nil {
 		localStore = hostLocalStore

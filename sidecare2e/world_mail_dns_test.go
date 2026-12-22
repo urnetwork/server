@@ -191,6 +191,15 @@ type worldDnssec struct {
 	tcpExchanges chan struct{}
 	// the customers' zones at DNS hosts outside the world, once World.StartDnsHosts attached them; shared by a copy
 	attached *worldDnsAttached
+	// who asks, for the log of those hosts' resolver and name servers (As)
+	from string
+}
+
+// The same resolver for one party, whose questions the DNS hosts' logs then name.
+func (self *worldDnssec) As(from string) *worldDnssec {
+	party := *self
+	party.from = from
+	return &party
 }
 
 // The DNS hosts attached to a world's resolvers, or none.
@@ -225,6 +234,7 @@ func newWorldDnssec(world *World, settings *worldDnssecSettings) (*worldDnssec, 
 		zones:        map[string]*worldDnssecZone{},
 		tcpExchanges: make(chan struct{}, tcpExchangeCount),
 		attached:     &worldDnsAttached{},
+		from:         "device",
 	}
 	addZone := func(name string) (*worldDnssecZone, error) {
 		name = dns.CanonicalName(name)
@@ -435,7 +445,7 @@ func (self *worldDnssec) ForwardDnssec(ctx context.Context, qType dnsmessage.Typ
 		return packed, err == nil
 	}
 	if internet := self.attached.at(name); internet != nil {
-		return internet.Resolver(worldDnsPublicResolver).ForwardDnssec(ctx, qType, domain)
+		return internet.Resolver(worldDnsDeviceResolver).Forwarder(self.from).ForwardDnssec(ctx, qType, domain)
 	}
 	answer, err := self.answer(name, uint16(qType), true)
 	if err != nil {
@@ -458,7 +468,7 @@ func (self *worldDnssec) Forward(ctx context.Context, qType dnsmessage.Type, dom
 	case self.atSender(name):
 		answer, err = self.answer(name, uint16(qType), false)
 	case self.attached.at(name) != nil:
-		return self.attached.at(name).Resolver(worldDnsPublicResolver).Forward(ctx, qType, domain)
+		return self.attached.at(name).Resolver(worldDnsDeviceResolver).Forwarder(self.from).Forward(ctx, qType, domain)
 	default:
 		return nil, false
 	}
@@ -604,7 +614,8 @@ func (self *worldDnssecZone) nsec(owner string, ttl uint32) *dns.NSEC {
 
 // One question to the dns edge, DO set when dnssec, as a recursive resolver with checking disabled relays it: over
 // UDP, then over TCP where that answer was truncated or none came, at most TcpExchangeCount at once (the setting's
-// row); the answer marked a response with recursion available.
+// row); the answer marked a response with recursion available. With DNS hosts attached the devices' own resolver
+// relays it, through the relays before ns1 and ns2, so its log has the question and their faults act on the answer.
 func (self *worldDnssec) exchange(ctx context.Context, name string, qType uint16, dnssec bool) (*dns.Msg, error) {
 	edge := self.world.Block(WorldBlockDnsedge)
 	if edge == nil {
@@ -615,6 +626,9 @@ func (self *worldDnssec) exchange(ctx context.Context, name string, qType uint16
 	question.RecursionDesired = true
 	question.CheckingDisabled = true
 	question.SetEdns0(self.settings.UdpBufferByteCount, dnssec)
+	if internet := self.attached.internet.Load(); internet != nil {
+		return internet.Resolver(worldDnsDeviceResolver).ExchangeDns(ctx, self.from, question)
+	}
 	answer, err := func() (*dns.Msg, error) {
 		address := edge.UdpAddress()
 		if address == "" {
@@ -650,8 +664,8 @@ func (self *worldDnssec) exchange(ctx context.Context, name string, qType uint16
 }
 
 // See sidecar.MailAuthorityDial: a sending device's connection to ns1 or ns2 at the glue its zone answers, which reaches
-// the world's dns edge, so a selector signs once the edge serves it. Any other endpoint is refused: the world has no
-// other name server.
+// the world's dns edge, so a selector signs once the edge serves it, through the relay at that address where DNS
+// hosts are attached. Any other endpoint is refused: the world has no other name server.
 func (self *worldDnssec) DialAuthority(ctx context.Context, network string, endpoint string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(endpoint)
 	if err != nil {
@@ -663,6 +677,9 @@ func (self *worldDnssec) DialAuthority(ctx context.Context, network string, endp
 	}
 	if !glued || port != "53" {
 		return nil, fmt.Errorf("%s is no name server of the world's root", endpoint)
+	}
+	if internet := self.attached.internet.Load(); internet != nil {
+		return internet.Network().Dialer(self.from)(ctx, network, endpoint)
 	}
 	edge := self.world.Block(WorldBlockDnsedge)
 	if edge == nil {

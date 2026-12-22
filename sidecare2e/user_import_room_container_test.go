@@ -416,7 +416,7 @@ func (self *userImportRoom) serve(ctx context.Context, binding *sidecar.EnclaveS
 		listener.Close()
 		return nil, fmt.Errorf("start the room's container: %w", err)
 	}
-	self.container = container
+	self.container, self.binding = container, binding
 	closes = append(closes, func() {
 		for _, run := range self.system.started() {
 			select {
@@ -458,6 +458,11 @@ func (self *userImportRoom) serve(ctx context.Context, binding *sidecar.EnclaveS
 	}
 	// first, while the socket still takes the harness's last hook
 	closes = append(closes, self.endSession)
+	// the shipped daemon opens the enclave to its sponsor's devices once its Harness runs, and shuts it before anything else
+	if err := binding.Enable(); err != nil {
+		return nil, fmt.Errorf("open the room to its sponsor's devices: %w", err)
+	}
+	closes = append(closes, binding.Close)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

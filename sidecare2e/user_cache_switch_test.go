@@ -67,7 +67,7 @@ func TestE2eUserCache24(t *testing.T) {
 				t.Fatalf("the calls after %q read as %v, wanted %v", text, labels, misses)
 			}
 			for _, call := range world.provider.Calls()[before:] {
-				if call.DeclaredModel != model.part && call.DeclaredModel != quick.part {
+				if call.DeclaredModel != model.part && call.DeclaredModel != quick.part && !userCacheIsReview(call.Body) {
 					t.Fatalf("a call after %q went to %s, wanted %s", text, call.DeclaredModel, model.part)
 				}
 			}
@@ -142,10 +142,11 @@ func TestE2eUserCache24(t *testing.T) {
 				}))},
 			&cache21DeskAnswer{part: costly.part, last: "launch", calls: []*computetest.ScriptedToolCall{
 				cache21DeskCall(t, "wait", sidecar.HarnessToolAgentWait, map[string]string{"agent": "dana-calendar"})}},
-			&cache21DeskAnswer{part: quick.part, last: userCache24Brief, text: "Monday."})
+			&cache21DeskAnswer{part: quick.part, last: userCache24Brief, text: "Monday."},
+			cache21DeskReview())
 		asked := 0
 		for _, call := range world.provider.Calls()[before:] {
-			if call.DeclaredModel != quick.part {
+			if call.DeclaredModel != quick.part || userCacheIsReview(call.Body) {
 				continue
 			}
 			asked += 1
