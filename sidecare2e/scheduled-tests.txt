@@ -585,6 +585,10 @@ user stack default sidecare2e TestE2eUserSafe1InputChanged
 user stack default sidecare2e TestE2eUserSafe1Race
 user stack default sidecare2e TestE2eUserSafe2
 user stack default sidecare2e TestE2eUserSafe4BenchLabels
+user stack default sidecare2e TestE2eUserHuman1Service
+user stack default sidecare2e TestE2eUserHuman2Service
+user stack default sidecare2e TestE2eUserHuman3Service
+user stack default sidecare2e TestE2eUserHuman4Service
 user stack default sidecare2e TestE2eUserHuman6OwnShell
 user stack default sidecare2e TestE2eUserHuman7Presence
 user stack default sidecare2e TestE2eUserHuman8
