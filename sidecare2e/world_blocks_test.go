@@ -171,6 +171,8 @@ func (self *World) runEvs(ctx context.Context, listeners *worldBlockListeners) e
 		Quota:          quota,
 		ServiceTokens:  self.t3.ServiceTokens(),
 		StatusListener: listeners.status,
+
+		TransferRecorder: self.settings.EvsTransferRecorder,
 	}
 	return evshost.RunHost(ctx, settings, deps, 0)
 }
