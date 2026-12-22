@@ -4,9 +4,7 @@
 package sidecare2e
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -29,11 +27,6 @@ type userFlDocument struct {
 	// What a hit says found it, and how the search covered the file's repo.
 	source string
 	state  string
-	// The laptop that made it, whose own search finds it too.
-	laptop *userFlDevice
-	// Whether a hit comes from the signed index, which alone lets its document key past the check a result gets for
-	// credentials (QD-2160).
-	indexed bool
 }
 
 // The laptop, which runs the relay, writes the file in a repo of its own, and
@@ -89,7 +82,7 @@ func (self *userFlPlace) newDocument(t testing.TB, ctx context.Context, text str
 		})
 	}
 	return &userFlDocument{
-		source: source, state: state, laptop: laptop, indexed: indexed,
+		source: source, state: state,
 		networkId: self.networkId, repoId: repoId, signerId: signerId, text: text, write: write,
 		read: &userFlToolCall{name: "evs_read", args: map[string]any{"repo": repoId.String(), "path": path}},
 		search: &userFlToolCall{name: "search", args: map[string]any{
@@ -99,7 +92,7 @@ func (self *userFlPlace) newDocument(t testing.TB, ctx context.Context, text str
 }
 
 // A credential refusal, a miss, an incomplete index or a hit for another ref all fail the positive control.
-func (self *userFlDocument) check(t testing.TB, ctx context.Context, session *userFlSession) {
+func (self *userFlDocument) check(t testing.TB, session *userFlSession) {
 	t.Helper()
 	var read struct {
 		Trust mcp.McpTrust
@@ -113,18 +106,9 @@ func (self *userFlDocument) check(t testing.TB, ctx context.Context, session *us
 	if read.Trust != mcp.McpTrustOwn || read.Data.Content != self.text || read.Data.Version != self.write.PathVersion || read.Data.SignerId != self.signerId.String() {
 		t.Fatal("the enrolled device's signed file is missing")
 	}
-	if !self.indexed && self.screened(t, ctx) {
-		self.searchRefused(t, session)
-		return
-	}
 	var search struct{ Data sidecar.SearchToolResult }
 	session.toolAnswer(t, self.search, &search)
-	self.checkHit(t, &search.Data)
-}
-
-// Checks that a search found the file alone, at the version the laptop signed.
-func (self *userFlDocument) checkHit(t testing.TB, result *sidecar.SearchToolResult) {
-	t.Helper()
+	result := &search.Data
 	if !result.Status.Complete || result.Status.TooBroad || len(result.Hits) != 1 {
 		t.Fatalf("the search yielded %d hits of the file, %+v, over %s", len(result.Hits), result.Status, userFlCoverage(result))
 	}
@@ -141,55 +125,6 @@ func (self *userFlDocument) checkHit(t testing.TB, result *sidecar.SearchToolRes
 		}
 	}
 	t.Fatalf("the delivered search hit had no matching coverage: %s", userFlCoverage(result))
-}
-
-// Whether the check a tool's result gets for credentials takes this file's
-// document key for one. The laptop runs the session's own search beside it,
-// which finds the file, and nothing else in the answer may look like a
-// credential. A key is random hex, so most files' keys do and a few do not.
-func (self *userFlDocument) screened(t testing.TB, ctx context.Context) bool {
-	t.Helper()
-	tools, err := self.laptop.Sidecar().SearchTools()
-	if err != nil {
-		t.Fatalf("open the laptop's search: %v", err)
-	}
-	data, err := json.Marshal(self.search.args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	args := &sidecar.SearchToolArgs{}
-	if err := json.Unmarshal(data, args); err != nil {
-		t.Fatal(err)
-	}
-	result, err := tools.Search(ctx, &sidecar.SearchToolEnv{Session: sidecar.NewId()}, args)
-	if err != nil {
-		t.Fatalf("the laptop's own search: %v", err)
-	}
-	self.checkHit(t, result)
-	answer, err := json.Marshal(result)
-	if err != nil {
-		t.Fatal(err)
-	}
-	matcher, key := sidecar.NewSecretMatcher(nil, nil), result.Hits[0].Doc.Key
-	if rest := bytes.Replace(answer, []byte(key), []byte(strings.Repeat("0", len(key))), 1); matcher.Matches(rest) {
-		t.Fatalf("the search's answer holds what reads as a credential beside its document key: %+v", matcher.Match(rest))
-	}
-	match := matcher.Match(answer)
-	if match != nil && match.Class != "high-entropy" {
-		t.Fatalf("the document key reads as %s", match.Class)
-	}
-	t.Logf("a session's search is refused for its hit's document key: %t", match != nil)
-	return match != nil
-}
-
-// The refusal of a hit whose document key nothing proves. Once such a hit
-// reaches a session this fails, and FL-4 can run whole on a store.
-func (self *userFlDocument) searchRefused(t testing.TB, session *userFlSession) {
-	t.Helper()
-	reply := session.tool(t, self.search.name, self.search.args)
-	if len(reply.Result) != 0 && string(reply.Result) != "null" || !strings.Contains(reply.Refusal, "the result holds a credential or a token, so it is not returned") {
-		t.Fatalf("the search of a store with no signed index now answers %s with %q %s: run TestE2eUserFl4 whole on it", session.binary, reply.Refusal, reply.Result)
-	}
 }
 
 // How a search covered each repo, for a failure to explain itself.
