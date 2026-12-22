@@ -1502,8 +1502,11 @@ func TestE2eUserDue6Behind(t *testing.T) {
 				if shown := desk.ur(ctx, t, "", "harness", "deadline", run.agentId); !strings.Contains(shown, "Overdue 4 min") {
 					t.Fatalf("ur harness deadline showed %q", shown)
 				}
-				if shown := desk.ur(ctx, t, "y", "harness", "deadline", run.agentId, "remove"); !strings.Contains(shown, "No deadline") {
+				if shown := desk.ur(ctx, t, "y", "harness", "deadline", run.agentId, "remove"); !strings.Contains(shown, " · no deadline · ") {
 					t.Fatalf("ur harness deadline remove showed %q", shown)
+				}
+				if shown := desk.ur(ctx, t, "", "harness", "deadline", run.agentId); !strings.Contains(shown, "No deadline") || strings.Contains(shown, "Overdue") {
+					t.Fatalf("ur harness deadline showed %q once it was removed", shown)
 				}
 			}, calls: due6Calls(
 				due6Write(t, "seating", "seating.json", `{"tables":1}`),
