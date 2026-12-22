@@ -6,19 +6,29 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"errors"
+	"log/slog"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/miekg/dns"
+	moxdkim "github.com/mjl-/mox/dkim"
+	moxdns "github.com/mjl-/mox/dns"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
 	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/smtpedgeservice"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -156,6 +166,458 @@ func TestE2eUserMaildns1(t *testing.T) {
 	})
 }
 
+// How long after its publication a receiver's key goes live: two of its TLSA's TTLs.
+const maildnsSetKeyLive = 10 * time.Minute
+
+// MAILDNS-2. Mail turned on from the app on the laptop writes the zone's whole set, and the check finds it as a sender
+// does: every record at both name servers, the policy that the receivers serve, and the key that a STARTTLS meets. A
+// new key is in DNS before it serves; a laptop that is off is coverage and no fault; and mail turned off leaves none of
+// it. A network that never paid has no policy, by design.
+func TestE2eUserMaildns2(t *testing.T) {
+	settings := maildnsSetMailSettings()
+	runMaildnsSet(t, "MAILDNS-2", settings, []string{userVariantHosted, userVariantStore}, nil, func(ctx context.Context, t testing.TB, set *maildnsSet) {
+		// 1. Dana, whose network has paid, turns mail on in the app on her laptop, which becomes the receiver.
+		dana := set.addNetwork(ctx, t, "dana", &maildnsSetNetworkArgs{Receive: true, Verified: true, Pro: !set.store()})
+		publisher := dana.certify(ctx, t)
+		dana.openApps(ctx, t)
+		desk := dana.openDesk(ctx, t)
+		s12SdkResult(ctx, t, "turns Dana's mail on", desk.EnableNetworkMail)
+		s12SdkResult(ctx, t, "makes Dana's laptop the receiver", func(callback sdk.SidecarResultCallback) { desk.SetReceiverEnabled(true, callback) })
+		on := dana.awaitOn(ctx, t)
+		set.wantServed(ctx, t, "with mail on", on)
+		set.wantSmall(ctx, t, on)
+
+		// 2. A letter is there before the check comes. Once the writes' window has passed, the check reads the set, the
+		// policy and the key as a sender does, and touches no mail.
+		alias, err := dana.mail.CreateAlias(ctx, &sidecar.MailAliasCreateArgs{LocalPart: "dana"})
+		if err != nil || alias == nil || !alias.Known {
+			t.Fatalf("Dana has no address: %+v, %v", alias, err)
+		}
+		dana.receive(ctx, t, alias.Address, dana.route(ctx, t, dana.domain), "Your receipt")
+		letters := dana.inbox(ctx, t)
+		set.wantPolicy(ctx, t, dana.domain)
+		keys := dana.laptop.Sidecar().MailReceiverKeys()
+		first, _, err := keys.TlsKeys()
+		if err != nil || first == nil {
+			t.Fatalf("the laptop has no key: %v", err)
+		}
+		dana.wantServedKey(ctx, t, "with mail on", first)
+		set.elapse(ctx, t, settings.Window)
+		set.check(ctx, t, "the check with mail on", dana)
+		dana.wantScreen(ctx, t, "the check with mail on", dana.domain, "hidden", maildnsSetOk(on))
+
+		// 3. The laptop takes a new key. The authority is out of reach meanwhile, so the new key's record is there, and
+		// checked two of its TTLs later, while the old key still serves.
+		if err := set.stack.Worker.Stop(); err != nil {
+			t.Fatal(err)
+		}
+		if err := publisher.Component.CertManager().RotateTlsKey(ctx, sidecar.TlsKeyRotationRequest); err != nil {
+			t.Fatal(err)
+		}
+		_, second, err := keys.TlsKeys()
+		if err != nil || second == nil {
+			t.Fatalf("the laptop has no new key: %v", err)
+		}
+		firstPin, secondPin := first.SpkiSha256(), second.SpkiSha256()
+		both := maildnsSetTlsa("mx."+dana.apex, firstPin[:], secondPin[:])
+		set.wantServed(ctx, t, "with a new key to come", both)
+		set.elapse(ctx, t, maildnsSetKeyLive)
+		dana.nextCheck(ctx, t, 0)
+		dana.wantServedKey(ctx, t, "two TTLs after the new key's record", first)
+		dana.wantScreen(ctx, t, "two TTLs after the new key's record", dana.domain, "hidden", maildnsSetOk(on))
+		if err := set.stack.Worker.Start(); err != nil {
+			t.Fatal(err)
+		}
+		dana.awaitServedKey(ctx, t, second)
+		on = on.with(maildnsSetTlsa("mx."+dana.apex, secondPin[:]))
+		set.wantServed(ctx, t, "with the new key serving", on)
+		set.elapse(ctx, t, settings.Window)
+		set.check(ctx, t, "the check of the new key", dana)
+		dana.wantScreen(ctx, t, "the check of the new key", dana.domain, "hidden", maildnsSetOk(on))
+		if after := dana.inbox(ctx, t); !slices.Equal(after, letters) {
+			t.Errorf("Dana's inbox held %q before the checks, and holds %q", letters, after)
+		}
+
+		// Also: Eve's network never paid. Its zone names no policy, by design, for which the app offers to verify.
+		eve := set.addNetwork(ctx, t, "eve", &maildnsSetNetworkArgs{Receive: true})
+		eve.openApps(ctx, t)
+		eveOn := eve.enable(ctx, t)
+		policy := "_mta-sts." + eve.apex + " TXT"
+		set.wantServed(ctx, t, "a network that never paid", eveOn.with(maildnsSetRecords{policy: maildnsSetTxt("v=spf1 -all")}))
+		set.elapse(ctx, t, settings.Window)
+		set.check(ctx, t, "the check of a network that never paid", eve)
+		states := maildnsSetOk(eveOn)
+		states[policy] = "by_design network_unverified"
+		eve.wantScreen(ctx, t, "the check of a network that never paid", eve.domain, "hidden", states)
+
+		// Also: Dana's laptop is off. Her records stand, and two checks a day apart find no receiver, and no fault.
+		dana.turnOff(ctx, t)
+		states = maildnsSetOk(on)
+		states["_25._tcp.mx."+dana.apex+" TLSA"] = "by_design no_receiver"
+		states["_mta-sts."+dana.apex+" TXT"] = "by_design no_receiver"
+		for _, what := range []string{"the first check with the laptop off", "the second check with the laptop off"} {
+			set.elapse(ctx, t, settings.DailyCheck)
+			set.check(ctx, t, what, dana)
+			dana.wantScreen(ctx, t, what, dana.domain, "hidden", states)
+		}
+
+		// 4. Dana turns mail off on her phone.
+		s12SdkResult(ctx, t, "turns Dana's mail off", dana.phone.phone.app.GetMail().DisableNetworkMail)
+		off := maildnsSetOff(dana.apex, dana.reports)
+		set.wantServed(ctx, t, "with mail off", off.with(maildnsSetGone(dana.apex)))
+		set.elapse(ctx, t, settings.Window)
+		set.check(ctx, t, "the check with mail off", dana)
+		dana.wantScreen(ctx, t, "the check with mail off", dana.domain, "hidden", maildnsSetOk(off))
+		set.outage(ctx, t, off)
+	})
+}
+
+// where the forger's mail comes from
+var maildnsSetForger = netip.MustParseAddr("203.0.113.66")
+
+// MAILDNS-3. A burner that only receives has no record of its own, nor any trace on the server; one that replies has
+// its selector and a copy of the wildcard's records, written and removed with it; and mail from either, sent or forged,
+// meets one strict policy at a receiver of each DMARC standard, whose reports reach Sam's network. The live leg, to the
+// accounts of three providers, is not run here.
+func TestE2eUserMaildns3(t *testing.T) {
+	settings := maildnsSetMailSettings()
+	settings.Blocks = append(settings.Blocks, WorldBlockSmtpedge)
+	sender := defaultMaildnsPrivateSettings()
+	sender.Mail = settings.Mail
+	runMaildnsSet(t, "MAILDNS-3", settings, []string{userVariantHosted, userVariantStore}, nil, func(ctx context.Context, t testing.TB, set *maildnsSet) {
+		mail, shop := settings.Mail.Mail, set.world.dnssec.sender
+		sam := set.addNetwork(ctx, t, "sam", &maildnsSetNetworkArgs{Receive: true, Verified: true, Device: sender.configureLaptop})
+		sam.certify(ctx, t)
+		sam.openApps(ctx, t)
+		on := sam.enable(ctx, t)
+		alias, err := sam.mail.CreateAlias(ctx, &sidecar.MailAliasCreateArgs{LocalPart: "sam"})
+		if err != nil || alias == nil || !alias.Known {
+			t.Fatalf("Sam has no address: %+v, %v", alias, err)
+		}
+		awaitBurnerSender(ctx, t, sam.mail, mail)
+		set.wantPolicy(ctx, t, sam.domain)
+		receivers := map[sidecartest.DmarcStandard]*sidecartest.DmarcReceiver{
+			sidecartest.DmarcRfc7489: set.receiver(sidecartest.DmarcRfc7489), sidecartest.DmarcRfc9989: set.receiver(sidecartest.DmarcRfc9989),
+		}
+		// The policy each takes for any of Sam's burners: the root's, and his network's, found on the walk up.
+		policies := map[sidecartest.DmarcStandard]string{sidecartest.DmarcRfc7489: set.rootDomain(), sidecartest.DmarcRfc9989: sam.domain}
+		judge := func(what string, message *sidecartest.DmarcMail, want func(verdict *sidecartest.DmarcVerdict) bool) {
+			t.Helper()
+			for standard, receiver := range receivers {
+				verdict, err := receiver.Judge(ctx, message)
+				if err != nil {
+					t.Fatalf("a receiver of %v reads %s: %v", standard, what, err)
+				}
+				if verdict.Discovery.PolicyDomain != policies[standard] || !verdict.Discovery.StrictDkim || !verdict.Discovery.StrictSpf || !want(verdict) {
+					t.Errorf("a receiver of %v judges %s as %+v under %+v", standard, what, verdict, verdict.Discovery)
+				}
+			}
+		}
+		rejected := func(verdict *sidecartest.DmarcVerdict) bool {
+			return !verdict.Pass && !verdict.Accepted() && verdict.Disposition == "reject" && verdict.SpfResult == "fail" && !verdict.DkimAligned
+		}
+		forge := func(address string, envelope string) *sidecartest.DmarcMail {
+			return &sidecartest.DmarcMail{
+				Source: maildnsSetForger, Helo: "mail.forger.example", MailFrom: envelope,
+				Message: worldMailMessageBytes(address, "victim@receiver.example", "Your invoice", "invoice@forger.example", "Please pay today."),
+			}
+		}
+
+		// 1. One burner takes a letter. No record names it, the check never learns of it, and a forger's mail in its name
+		// fails at both receivers.
+		drawn := set.serial(ctx, t)
+		receiving, receivingDomain := sam.burner(ctx, t, "https://newsletter.example/")
+		sam.receive(ctx, t, receiving.Address, sam.route(ctx, t, receivingDomain), "This month's letter")
+		set.elapse(ctx, t, settings.Window)
+		set.check(ctx, t, "the check with a burner that only receives", sam)
+		sam.wantScreen(ctx, t, "the check with a burner that only receives", sam.domain, "hidden", maildnsSetOk(on))
+		if rows := set.journal(ctx, t, drawn, sam.apex); len(rows) != 0 {
+			t.Errorf("a burner that only receives changed the zone: %+v", rows)
+		}
+		if tables := set.rowsNaming(ctx, t, receiving.Label); len(tables) != 0 {
+			t.Errorf("the server's rows name a burner that only receives: %v", tables)
+		}
+		set.wantServed(ctx, t, "a burner that only receives", maildnsSetRecords{
+			receivingDomain + ". TXT": maildnsSetTxt("v=spf1 -all"), receivingDomain + ". MX": {"10 mx." + sam.apex},
+		})
+		judge("a forger's mail from a burner that only receives", forge("x@"+receivingDomain, "x@"+receivingDomain), rejected)
+
+		// 2. Sam replies from the other. Its selector and its copy of the wildcard's records come in one write.
+		replying, replyingDomain := sam.burner(ctx, t, "https://notebook-shop.example/account")
+		replyingApex := replyingDomain + "."
+		route := sam.route(ctx, t, replyingDomain)
+		sam.receive(ctx, t, replying.Address, route, "Your order")
+		if rows := set.journal(ctx, t, drawn, sam.apex); len(rows) != 0 {
+			t.Errorf("a burner changed the zone before its first reply: %+v", rows)
+		}
+		support, orderId := shop.Address("support"), "Your.order@"+shop.Domain()
+		sent, err := sam.mail.Reply(ctx, &sidecar.MailReplyArgs{
+			From: replying.Address, To: []string{support}, Subject: "Re: Your order", Text: "Thank you.", InReplyTo: orderId,
+		})
+		if err != nil || sent == nil || len(sent.Recipients) != 1 {
+			t.Fatalf("Sam's reply: %+v, %v", sent, err)
+		}
+		awaitBurnerSendResult(ctx, t, set.world, sam.laptop, sam.mail, sent.SendId, shop.Domain(), mail)
+		transactions := shop.Mx().Transactions()
+		if len(transactions) != 1 {
+			t.Fatalf("the shop took %d messages of Sam's one reply", len(transactions))
+		}
+		_, selector := checkBurnerWireReply(ctx, t, set.world, transactions[0], replying.Address, support, alias.Address, route, "Re: Your order", "Thank you.", orderId)
+		selectorKey := selector + "._domainkey." + replyingApex + " TXT"
+		copied := maildnsSetRecords{}
+		for _, rrtype := range []uint16{dns.TypeMX, dns.TypeTXT, dns.TypeA, dns.TypeAAAA} {
+			if values := set.served(ctx, t, "*."+sam.apex, rrtype); len(values) != 0 {
+				copied[replyingApex+" "+dns.TypeToString[rrtype]] = values
+			}
+		}
+		published := set.served(ctx, t, selector+"._domainkey."+replyingApex, dns.TypeTXT)
+		if len(published) != 1 || !strings.HasPrefix(published[0], `"v=DKIM1; k=rsa; p=`) {
+			t.Errorf("the reply's selector answers %q", published)
+		}
+		own := copied.with(maildnsSetRecords{selectorKey: published})
+		if rows := set.journal(ctx, t, drawn, sam.apex); len(rows) != 1 || len(rows[0].Deletes) != 0 || !maildnsSetRowWrites(rows[0], own) {
+			t.Errorf("the first reply wrote %+v, not one row of %v", rows, own)
+		}
+		set.wantServed(ctx, t, "a burner that replies", own)
+		set.wantSmall(ctx, t, own)
+		set.elapse(ctx, t, settings.Window)
+		set.check(ctx, t, "the check with a burner that replies", sam)
+		sam.wantScreen(ctx, t, "the check with a burner that replies", sam.domain, "hidden", maildnsSetOk(on, own))
+
+		// 3. The reply passes at both receivers under its burner's selector. A forger's mail in its name does not, nor does
+		// mail that another network signs with a selector of its own.
+		judge("Sam's reply", sidecartest.DmarcMailOf(transactions[0]), func(verdict *sidecartest.DmarcVerdict) bool {
+			return verdict.Pass && verdict.Accepted() && verdict.DkimAligned && verdict.SpfResult == "pass" && !verdict.SpfAligned &&
+				slices.ContainsFunc(verdict.DkimResults, func(signature sidecartest.DmarcSignature) bool {
+					return signature.Aligned && signature.Domain == replyingDomain && signature.Selector == selector
+				})
+		})
+		judge("a forger's mail from a burner that replies", forge(replying.Address, replying.Address), rejected)
+		kim := set.addNetwork(ctx, t, "kim", &maildnsSetNetworkArgs{})
+		foreign := forge(replying.Address, "kim@"+kim.domain)
+		foreign.Message = kim.sign(ctx, t, foreign.Message)
+		judge("mail that another network signed", foreign, func(verdict *sidecartest.DmarcVerdict) bool {
+			return rejected(verdict) && len(verdict.DkimResults) == 1 && verdict.DkimResults[0].Result == "pass" && verdict.DkimResults[0].Domain == kim.domain
+		})
+
+		// 4. Each receiver's report of the day counts the reply for Sam's network, the one at the root's address with no
+		// copy, since it may name other networks' mail, and the one at the network's own with a copy only it can open.
+		sam.wantReports(ctx, t, replyingDomain, []*maildnsSetReport{
+			{ReportId: "by-the-suffix-list", Recipient: "root@" + maildnsManagedReportHost, Receiver: receivers[sidecartest.DmarcRfc7489]},
+			{ReportId: "by-the-tree-walk", Recipient: sam.reports, Receiver: receivers[sidecartest.DmarcRfc9989], Sealed: true},
+		})
+
+		// 5. Sam burns the one that replied. Its records go with its selector, and nothing expects them.
+		if err := sam.mail.Burn(ctx, replying.Address); err != nil {
+			t.Fatal(err)
+		}
+		burned := set.serial(ctx, t)
+		sam.expireSelector(ctx, t, selector, replyingDomain)
+		if rows := set.journal(ctx, t, burned, sam.apex); len(rows) != 1 || len(rows[0].Upserts) != 0 || len(rows[0].Deletes) != len(own) {
+			t.Errorf("the selector's end wrote %+v, not one row without %v", rows, own)
+		}
+		checkBurnerDnsRecords(ctx, t, set.root(), sam.network, replyingDomain, false)
+		set.elapse(ctx, t, settings.DailyCheck)
+		set.check(ctx, t, "the check after the burn", sam)
+		sam.wantScreen(ctx, t, "the check after the burn", sam.domain, "hidden", maildnsSetOk(on))
+		if tables := set.rowsNaming(ctx, t, replying.Label); tables["mail_dns_check"] != 0 || tables["network_dns_record"] != 0 {
+			t.Errorf("the check and the zone still hold a burned burner: %v", tables)
+		}
+
+		// The first burner is still in no row, and no resolver was asked for either.
+		if tables := set.rowsNaming(ctx, t, receiving.Label); len(tables) != 0 {
+			t.Errorf("the server's rows name a burner that only receives, at the end: %v", tables)
+		}
+		for _, label := range []string{receiving.Label, replying.Label} {
+			if asked := set.askedFor(label); len(asked) != 0 {
+				t.Errorf("a resolver learned of a burner: %q", asked)
+			}
+		}
+		set.outage(ctx, t, on)
+	})
+}
+
+// Whether row writes exactly want's records.
+func maildnsSetRowWrites(row *dnsservice.DnsJournalRow, want maildnsSetRecords) bool {
+	wrote := maildnsSetRecords{}
+	for _, record := range row.Upserts {
+		wrote[record.Owner+" "+dns.TypeToString[record.Type]] = record.Rdata
+	}
+	return wrote.equal(want)
+}
+
+// message signed with a selector that the network's laptop publishes at the network's own domain.
+func (self *maildnsSetNetwork) sign(ctx context.Context, t testing.TB, message []byte) []byte {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, sidecar.SmtpDkimRsaKeyBitCount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Repeat("k", sidecar.SmtpDkimSelectorLength)
+	userTeamDomainCall[sidecar.SmtpDkimKeysResult](t, ctx, self.set.world, http.MethodPost, "/smtp/dkim-keys", self.laptop.Bearer(), &sidecar.SmtpDkimKeysArgs{
+		Publish: []*sidecar.SmtpDkimKeyPublish{{Selector: text, Domain: self.domain, PublicKey: public}},
+	})
+	if _, err := self.set.world.AwaitDnsAnswer(ctx, text+"._domainkey."+self.apex, dns.TypeTXT, func(answer *dns.Msg) bool {
+		return strings.HasPrefix(maildnsManagedTxt(answer), "v=DKIM1")
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	domain, err := moxdns.ParseDomain(self.domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headers, err := moxdkim.Sign(ctx, slog.New(slog.DiscardHandler), "kim", domain, []moxdkim.Selector{{
+		Hash: "sha256", HeaderRelaxed: true, BodyRelaxed: true, Headers: []string{"From", "To", "Subject", "Date", "Message-ID"},
+		PrivateKey: key, Domain: moxdns.Domain{ASCII: text},
+	}}, false, bytes.NewReader(message))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append([]byte(headers), message...)
+}
+
+// One receiver's report of a day, to one address.
+type maildnsSetReport struct {
+	ReportId  string
+	Recipient string
+	Receiver  *sidecartest.DmarcReceiver
+	// the network keeps a copy that only it can open
+	Sealed bool
+}
+
+// Sends each of reports as its receiver would, and holds what the network reads of them to one message of domain's that
+// passed by its signature, with a copy of each sealed one alone.
+func (self *maildnsSetNetwork) wantReports(ctx context.Context, t testing.TB, domain string, reports []*maildnsSetReport) {
+	t.Helper()
+	since, settings := time.Now().Add(-2*maildnsManagedDay), defaultMailReportSealSettings()
+	feed := openWorldMailReports(t, self.set.world, settings)
+	mailboxId, ok := worldMemberMailboxId(self.laptop)
+	if !ok {
+		t.Fatalf("%s's laptop holds no mailbox", self.name)
+	}
+	reader := &mailReportNetwork{WorldNetwork: self.network, Domain: domain, MailboxId: mailboxId, Recipient: self.reports}
+	copies := map[string][]byte{}
+	for index, report := range reports {
+		records := report.Receiver.ReportRecords(report.Recipient)
+		if len(records) == 0 {
+			t.Errorf("the receiver has nothing of the day to report to %s: %+v", report.Recipient, report.Receiver.Aggregates())
+			continue
+		}
+		built, err := feed.Dmarc(ctx, &sidecartest.DmarcReportArgs{
+			Recipient: report.Recipient, ReportId: report.ReportId, Begin: maildnsManagedUtcDay().AddDate(0, 0, -1), Records: records,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := feed.Send(ctx, built); err != nil {
+			t.Fatalf("the report to %s: %v", report.Recipient, err)
+		}
+		if report.Sealed {
+			copies[report.ReportId] = built.Raw
+		}
+		read, err := mailReportsRead(ctx, self.set.world, settings, reader, since)
+		if err != nil {
+			t.Fatal(err)
+		}
+		counted := slices.DeleteFunc(slices.Clone(read.Aggregates), func(row *model.SmtpReportsAggregate) bool { return row.ReportId != report.ReportId })
+		if len(read.Aggregates) != index+1 || len(counted) != 1 || counted[0].Domain != domain || counted[0].MessageCount != 1 ||
+			counted[0].DkimPassCount != 1 || counted[0].SpfPassCount != 0 || counted[0].RejectCount != 0 {
+			t.Errorf("after the report to %s %s reads %d rows of counts, for it %+v", report.Recipient, self.name, len(read.Aggregates), counted)
+		}
+		self.wantCopies(ctx, t, reader, read.Complaints, copies)
+	}
+}
+
+// Holds the sealed copies among complaints to copies, each opened with a key of the network's mailbox.
+func (self *maildnsSetNetwork) wantCopies(ctx context.Context, t testing.TB, reader *mailReportNetwork, complaints []*model.SmtpReportsComplaint, copies map[string][]byte) {
+	t.Helper()
+	keys, err := mailReportDropKeys(ctx, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := [][]byte{}
+	for _, complaint := range complaints {
+		if complaint.Type != smtpedgeservice.SmtpComplaintTypeRua || len(complaint.SealedReport) == 0 {
+			t.Errorf("%s's reports list %s from %s with %d bytes sealed", self.name, complaint.Type, complaint.Reporter, len(complaint.SealedReport))
+			continue
+		}
+		for _, key := range keys {
+			if plain, err := sidecartest.OpenSmtpSealedReportFixture(key, sidecar.Id(self.networkId), time.UnixMilli(complaint.ArrivalTime), complaint.SealedReport); err == nil {
+				opened = append(opened, plain)
+				break
+			}
+		}
+	}
+	if len(complaints) != len(copies) || len(opened) != len(copies) {
+		t.Errorf("%s has %d copies of reports, %d of them open, not %d", self.name, len(complaints), len(opened), len(copies))
+	}
+	for reportId, raw := range copies {
+		if !slices.ContainsFunc(opened, func(plain []byte) bool { return bytes.Equal(plain, raw) }) {
+			t.Errorf("no copy of %s's opens to the report %s", self.name, reportId)
+		}
+	}
+}
+
+// Waits until the laptop has retired selector at domain, then runs the job that takes it out of DNS at its time.
+func (self *maildnsSetNetwork) expireSelector(ctx context.Context, t testing.TB, selector string, domain string) {
+	t.Helper()
+	settings := self.set.settings.Mail.Mail
+	waitCtx, cancel := context.WithTimeout(ctx, settings.Timeout)
+	defer cancel()
+	for {
+		key, err := model.FindSmtpDkimKey(waitCtx, selector, domain)
+		if err == nil && key != nil && !key.RetireTime.IsZero() {
+			retention := model.DefaultSmtpRetentionSettings()
+			result := model.ExpireSmtpDkimKeys(ctx, key.RetireTime.Add(retention.DkimRetiredKeepTimeout+time.Minute), retention)
+			if result.FailedCount != 0 || result.RemovedFromDnsCount != 1 {
+				t.Fatalf("the job that ends selectors: %+v", result)
+			}
+			return
+		}
+		select {
+		case <-waitCtx.Done():
+			t.Fatalf("the burned label's selector never retired: %+v, %v", key, err)
+		case <-time.After(settings.RetryInterval):
+		}
+	}
+}
+
+// Holds a sender's STARTTLS at the domain's mail host to key.
+func (self *maildnsSetNetwork) wantServedKey(ctx context.Context, t testing.TB, what string, key *sidecar.TlsDeviceKey) {
+	t.Helper()
+	want := key.SpkiSha256()
+	if served, err := self.set.servedKey(ctx, self.domain); err != nil || !bytes.Equal(served, want[:]) {
+		t.Errorf("%s: a sender meets the key %x at %s, not %x: %v", what, served, self.domain, want, err)
+	}
+}
+
+// Has the certs worker pass until the domain's mail host serves key, on the certificate ordered for it.
+func (self *maildnsSetNetwork) awaitServedKey(ctx context.Context, t testing.TB, key *sidecar.TlsDeviceKey) {
+	t.Helper()
+	settings := self.set.settings.Mail.Mail
+	ctx, cancel := context.WithTimeout(ctx, settings.Timeout)
+	defer cancel()
+	want := key.SpkiSha256()
+	for {
+		if _, err := dnsCertsKick(ctx, "tls_cert_orders"); err != nil {
+			t.Fatal(err)
+		}
+		served, err := self.set.servedKey(ctx, self.domain)
+		if err == nil && bytes.Equal(served, want[:]) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("the laptop never served its new key %x, last %x: %v (%s)", want, served, err, self.set.stack.DescribeCerts())
+		case <-time.After(settings.RetryInterval):
+		}
+	}
+}
+
 // Whether both hold the same names with the same values.
 func (self maildnsSetRecords) equal(other maildnsSetRecords) bool {
 	if len(self) != len(other) {
@@ -200,7 +662,7 @@ func (self *maildnsSetNetwork) age(ctx context.Context, t testing.TB) {
 func (self *maildnsSet) wantPolicies(ctx context.Context, t testing.TB, name string, network string) {
 	t.Helper()
 	for standard, policyDomain := range map[sidecartest.DmarcStandard]string{sidecartest.DmarcRfc7489: self.rootDomain(), sidecartest.DmarcRfc9989: network} {
-		found, err := self.hosts.NewReceiver(standard, nil).Discover(ctx, name)
+		found, err := self.receiver(standard).Discover(ctx, name)
 		if err != nil {
 			t.Errorf("a receiver of %v found no policy for %s: %v", standard, name, err)
 			continue

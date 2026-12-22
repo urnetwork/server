@@ -104,13 +104,23 @@ func (self *userPickTeeWorld) answerTee(t testing.TB, text string) {
 	}
 }
 
-// Signs the world's policy again as its next version, with results as its bench, and has each seat verify it.
+// Signs the world's policy again as its next version, with results as its bench, and has the broker and each seat verify
+// it: a call prepared under another version than the broker's is refused.
 func (self *userPickTeeWorld) publishBench(t testing.TB, ctx context.Context, results *sidecar.PickerResults, seats ...*userPickSeat) {
 	t.Helper()
 	policy := *self.policy.Policy
 	policy.Version++
 	policy.Tags = results
 	publishUserPlanPolicy(t, self.directComputeWorld, &policy)
+	verifier, err := self.fakePolicy.Verifier(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified, err := verifier.Verify(self.policy.Document, self.policy.Signature, self.clock.Now())
+	if err != nil {
+		t.Fatalf("the broker verifies the bench's results: %v", err)
+	}
+	self.tee.verified.Store(verified)
 	for _, seat := range seats {
 		if err := seat.device.policy.Fetcher.Fetch(ctx); err != nil {
 			t.Fatalf("%s verifies the bench's results: %v", seat.name, err)

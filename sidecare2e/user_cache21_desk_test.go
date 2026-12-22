@@ -240,18 +240,21 @@ func (self *cache21DeskTurn) answer(agent sidecar.HarnessAgent) string {
 	return text
 }
 
-// The run as Dana's other device reads it from the signed record: count calls to a direct seller, each verified and
-// rebuilt to the request it was made with.
-func (self *cache21Desk) recordedRun(ctx context.Context, runId sidecar.Id, count int) *sidecar.SessionRunView {
+// The run as Dana's other device reads it from the signed record: its count calls by route and no others, each verified
+// and rebuilt to the request it was made with.
+func (self *cache21Desk) recordedRun(ctx context.Context, runId sidecar.Id, route string, count int) *sidecar.SessionRunView {
 	self.t.Helper()
 	userBot4Flush(ctx, self.t, self.record)
 	run, err := self.witness.SessionReader().Open(ctx, self.vaultId, runId)
-	if err != nil || len(run.Calls) != count {
-		self.t.Fatalf("the signed run holds other than its %d calls: %v", count, err)
+	if err != nil {
+		self.t.Fatalf("read the signed run: %v", err)
+	}
+	if len(run.Calls) != count {
+		self.t.Fatalf("the signed run holds %d calls, it made %d", len(run.Calls), count)
 	}
 	for i, call := range run.Calls {
-		if call.Body == nil || call.Body.GetRoute() != sidecar.RecordModelCallRouteDirect || call.WriterSidecarId != self.device.Sidecar().Identity().SidecarId {
-			self.t.Fatalf("recorded call %d is not the device's own to a direct seller", i+1)
+		if call.Body == nil || call.Body.GetRoute() != route || call.WriterSidecarId != self.device.Sidecar().Identity().SidecarId {
+			self.t.Fatalf("recorded call %d is not the device's own by the %s route", i+1, route)
 		}
 		rebuilt, err := sidecar.SessionRebuild(ctx, &sidecar.SessionRebuildArgs{Run: run, Call: call})
 		if err != nil {
@@ -262,6 +265,22 @@ func (self *cache21Desk) recordedRun(ctx context.Context, runId sidecar.Id, coun
 		}
 	}
 	return run
+}
+
+// The runs of the helpers still open beside agent, which its turns launched.
+func (self *cache21Desk) helperRuns(agent sidecar.HarnessAgent) []sidecar.Id {
+	self.t.Helper()
+	harness, err := self.device.Sidecar().Harness()
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	runIds := []sidecar.Id{}
+	for _, open := range harness.Agents() {
+		if open.Id() != agent.Id() {
+			runIds = append(runIds, open.Run().Id())
+		}
+	}
+	return runIds
 }
 
 // The whole item of a tool result as the run's signed record holds it on the other device, its parts put back.
@@ -318,7 +337,7 @@ func newCache21DeskClose(t *testing.T, caseName, money string) *caseClose {
 	closing := newCaseClose(t, caseName, nil)
 	closing.leaveOut("the case holds the calls the model took to the script's and to the run's, one for one", sidecartest.CaseCheckOnce)
 	closing.leaveOut(money, sidecartest.CaseCheckMoney)
-	closing.leaveOut("Dana's other device verifies the run's signed calls and reads one from the hosted store (cache21DeskStock.at)", sidecartest.CaseCheckRecord)
+	closing.leaveOut("Dana's other device holds every signed call of each run and rebuilds its request (recordedRun, checkCache25Record)", sidecartest.CaseCheckRecord)
 	return closing
 }
 
