@@ -552,6 +552,8 @@ type userTeeWorld struct {
 	verified atomic.Pointer[sidecar.ComputePolicy]
 	// How many times the broker was cut and came back (cut).
 	faults int
+	// When the case began, its world's start included.
+	started time.Time
 }
 
 // Runs one TEE case in its own world and prints its qualification line where the scheduled runner asked for one.
@@ -560,6 +562,7 @@ func runUserTeeCase(t *testing.T, number int, args *userTeeWorldArgs, run func(c
 	requireUserSdkFixture(t)
 	qualification := readUserTeeQualification(t, number)
 	e2eTestEnv().Run(t, func(t testing.TB) {
+		started := time.Now()
 		seller := newUserTeeSeller(t, args)
 		var local *computetest.ScriptedModel
 		if args.LocalModel {
@@ -577,7 +580,7 @@ func runUserTeeCase(t *testing.T, number int, args *userTeeWorldArgs, run func(c
 		ctx, cancel := ledger.StepContext(t.Context(), 285*time.Second)
 		defer cancel()
 		world := newUserTeeWorld(ctx, t, ledger, seller, ingress, args)
-		world.local = local
+		world.local, world.started = local, started
 		run(ctx, world)
 		qualification.finish(t, world)
 	})
@@ -824,6 +827,12 @@ func (self *userTeeWorld) cut(ctx context.Context, people ...*userTeePerson) {
 		}
 	}
 	self.faults += 1
+}
+
+// Logs how far into the case what was reached: a scheduled case has five minutes in all.
+func (self *userTeeWorld) reached(what string) {
+	self.t.Helper()
+	self.t.Logf("reached %s after %s", what, time.Since(self.started).Round(time.Second))
 }
 
 // Scripts one plain answer for each text, in the order the seller's machines open calls.

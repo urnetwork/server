@@ -153,6 +153,23 @@ func (self *cache13Request) text(index int) string {
 	return text
 }
 
+// What was said since the model's last answer, and the id of the tool call it answers first, or none. An agent's answer
+// may come as a message of its own behind the results.
+func (self *cache13Request) since() (string, string) {
+	from := len(self.Messages)
+	for 0 < from && self.Messages[from-1].Role != "assistant" && self.Messages[from-1].Role != "system" {
+		from--
+	}
+	texts, answers := []string{}, ""
+	for index := from; index < len(self.Messages); index++ {
+		texts = append(texts, self.text(index))
+		if answers == "" {
+			answers = self.Messages[index].ToolCallId
+		}
+	}
+	return strings.Join(texts, "\n"), answers
+}
+
 // What a request is of the case.
 type cache13Kind string
 
@@ -203,8 +220,7 @@ func (self *cache13Model) respond(asked *computetest.FakeInferenceCall) *compute
 	}
 	turn := &computetest.FakeInferenceTurn{Usage: &computetest.FakeInferenceUsage{OutputTokens: 24}}
 	opened := &cache13Open{at: self.clock.Now(), body: asked.Body, request: request}
-	last := request.Messages[len(request.Messages)-1]
-	said := request.text(-1)
+	said, answers := request.since()
 	call := func(id string, name string, args any) *computetest.ScriptedToolCall {
 		encoded, err := json.Marshal(args)
 		if err != nil {
@@ -215,14 +231,14 @@ func (self *cache13Model) respond(asked *computetest.FakeInferenceCall) *compute
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	switch {
-	case last.Role == "tool" && strings.HasPrefix(last.ToolCallId, "call_write_"):
+	case strings.HasPrefix(answers, "call_write_"):
 		opened.kind, turn.Deltas = cache13AttemptDone, []string{"The running order is written in this checkout."}
-	case last.Role == "tool" && strings.HasPrefix(last.ToolCallId, "call_child_"):
+	case strings.HasPrefix(answers, "call_child_"):
 		opened.kind = cache13Launched
 		turn.ToolCalls = []*computetest.ScriptedToolCall{call("call_wait_1", sidecar.HarnessToolAgentWait, map[string]any{
 			"agents": self.children(request), "mode": "all",
 		})}
-	case last.Role == "tool" && strings.HasPrefix(last.ToolCallId, "call_wait_"):
+	case strings.HasPrefix(answers, "call_wait_"):
 		opened.kind, turn.Deltas = cache13Counted, []string{"Both halls are counted."}
 	case strings.Contains(said, "Choose the best of these passing diffs"):
 		opened.kind, turn.Deltas = cache13Judge, []string{cache13Verdict(said)}
@@ -511,7 +527,27 @@ func newCache13Case(ctx context.Context, world *teeComputeWorld, clock *cacheSta
 	}
 	listener := fixture.view.AddListener(fixture.screen)
 	t.Cleanup(listener.Close)
+	fixture.turnOffReviews()
 	return fixture
+}
+
+// Dana turns off independent review of the agents nobody watches, an attempt among them (§49.10): a reviewer's calls
+// would come on top of the step whose input the case counts.
+func (self *cache13Case) turnOffReviews() {
+	t := self.t
+	t.Helper()
+	preview := &sidecar.HarnessReviewerPreview{}
+	if read, err := self.view.ReviewerPreview("", "", "none"); err != nil || json.Unmarshal([]byte(read), preview) != nil || preview.Choice.On ||
+		preview.Summary != "Turn off independent review for unattended runs?" {
+		t.Fatalf("the app shows another review switch: %s, %v", read, err)
+	}
+	if err := self.view.SetReviewer("", "", "none", preview.Quote, true); err != nil {
+		t.Fatalf("turn off independent review in the app: %v", err)
+	}
+	chosen := &sidecar.HarnessReviewers{}
+	if read, err := self.view.Reviewers(); err != nil || json.Unmarshal([]byte(read), chosen) != nil || chosen.Default.On {
+		t.Fatalf("the review switch stayed on: %s, %v", read, err)
+	}
 }
 
 // A folder with a clean checkout and the check the attempts are held to, by its physical path.

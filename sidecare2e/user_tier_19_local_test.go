@@ -10,12 +10,14 @@ import (
 	"testing"
 	"time"
 
+	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/core"
 	"github.com/urnetwork/server/model"
 )
 
@@ -36,6 +38,18 @@ func TestE2eUserTier19Local(t *testing.T) {
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), settings.OpenTimeout)
 		defer cancel()
+		// api's environment, as its main sets it, and what its plan sheet prices from: a seller's shapes and a catalog.
+		env, err := core.NewProcessEnv("api", world.World.T3().Host())
+		if err != nil {
+			t.Fatal(err)
+		}
+		previousEnv := operator.GlobalEnv()
+		operator.SetGlobalEnv(env)
+		t.Cleanup(func() { operator.SetGlobalEnv(previousEnv) })
+		prices := &computeLedgerWorld{World: world.World, env: env}
+		prices.publishTierCatalog(ctx)
+		prices.priceTierShapes(ctx, map[string]int64{"cpu-1": tier11SellerHour, "cpu-2s": 2 * tier11SellerHour})
+
 		world.SignUp(ctx, t)
 		world.OpenDevices(ctx, t)
 

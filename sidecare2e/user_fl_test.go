@@ -473,9 +473,9 @@ func TestE2eUserFl3(t *testing.T) {
 		claude.prompt(t, "Look at the build output.")
 
 		// 1. The task waits on the busy session.
-		offer := userFlOfferOf(t, phone.awaitOffers(t, ctx, userFlClaudeSession), userFlClaudeSession)
+		offer := phone.awaitBusy(t, ctx, userFlClaudeSession)
 		waiting := phone.start(t, offer, waitingTask)
-		card := phone.await(t, ctx, waiting, "queued")
+		card := phone.awaitQueued(t, ctx, waiting)
 		if card.Device != laptop.device.Name || card.Project != userFlProject || card.Position != 1 ||
 			card.Reason != "starts when that session next finishes a turn" {
 			t.Fatalf("the waiting task's card reads %+v", card)
@@ -501,7 +501,7 @@ func TestE2eUserFl3(t *testing.T) {
 		phone.teeOnly(t, false)
 		qualification.at(t, ctx, stack.store, userFl3Lifted, phone.device, vaultId, path)
 		claude.prompt(t, "Look at the build output again.")
-		offer = userFlOfferOf(t, phone.awaitOffers(t, ctx, userFlClaudeSession), userFlClaudeSession)
+		offer = phone.awaitBusy(t, ctx, userFlClaudeSession)
 		started := phone.start(t, offer, startedTask)
 		phone.followInSession(t, ctx, claude, started, startedTask)
 		phone.await(t, ctx, waiting, "failed")

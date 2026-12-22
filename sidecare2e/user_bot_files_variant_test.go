@@ -120,7 +120,7 @@ func (self *userBot1VariantAgent) turn(ctx context.Context, t testing.TB, prompt
 	output := self.prompt(ctx, t, prompt, answer)
 	shown := checkUserBotFileEvents(ctx, t, self.events, steps, answer, true)
 	if output != "" {
-		checkUserBotFileRender(t, output, steps)
+		checkUserBotFileRender(t, output, steps, shown.tools)
 	}
 	if err := self.agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
