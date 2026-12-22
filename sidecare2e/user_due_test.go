@@ -188,8 +188,12 @@ func TestE2eUserDue1LocalTime(t *testing.T) {
 			if reading.Source != sidecar.HarnessDeadlinePerson || !reading.Due.Equal(due) {
 				t.Fatalf("%q became %s, set by %q, want %s", each.prompt, reading.Due.In(zone), reading.Source, due)
 			}
-			last := script.turn(t, "I will go on after your word.")
+			// the meter of the plan's own turn is settled before the plan counts
+			look := script.turn(t, "", dueCall(t, "look", "read", map[string]string{"path": dueLoginPath}))
 			first.stall.Release()
+			script.request(ctx, t, look)
+			last := script.turn(t, "I will go on after your word.")
+			look.stall.Release()
 			window := int((due.Sub(reading.Requested)-1)/time.Minute) + 1
 			dueWantMeter(t, script.request(ctx, t, last), fmt.Sprintf("0 of %d min · first pass 0 of 3 · about 9 min for it", window))
 			if card := agent.card(t); !card.Clock.Due.Equal(due) || card.Clock.RemainingMinutes != 9 {
@@ -252,9 +256,10 @@ func TestE2eUserDue1Terminal(t *testing.T) {
 		if !reading.Due.Equal(extended) || reading.Source != sidecar.HarnessDeadlinePerson || !strings.Contains(printed, "due "+extended.Local().Format(time.RFC3339)+" · person") {
 			t.Fatalf("the terminal moved the deadline to %s (%s) and printed:\n%s", reading.Due, reading.Source, printed)
 		}
+		stack.clock.advanceTo(t, reading.Requested.Add(4*time.Minute))
 		again := script.turn(t, "", dueCall(t, "look-again", "read", map[string]string{"path": dueLoginPath}))
 		wait.stall.Release()
-		dueWantMeter(t, script.request(ctx, t, again), "0 of 35 min · first pass 0 of 3 · about 9 min for it")
+		dueWantMeter(t, script.request(ctx, t, again), "4 of 35 min · first pass 0 of 3 · about 9 min for it")
 
 		later := reading.Requested.Truncate(time.Minute).Add(45 * time.Minute)
 		desktop.terminal(ctx, t, "Change the deadline to "+later.Local().Format(time.RFC3339)+" for run "+run, "y",
@@ -319,19 +324,22 @@ func TestE2eUserDue1Phone(t *testing.T) {
 		if now := dueText(script.sent(t, wait)); now != sent {
 			t.Fatal("the change reached a request already sent")
 		}
+		requested := agent.deadline(t).Requested
+		stack.clock.advanceTo(t, requested.Add(4*time.Minute))
 		again := script.turn(t, "", dueCall(t, "look-again", "read", map[string]string{"path": dueLoginPath}))
 		wait.stall.Release()
-		dueWantMeter(t, script.request(ctx, t, again), "0 of 35 min · first pass 0 of 3 · about 9 min for it")
+		dueWantMeter(t, script.request(ctx, t, again), "4 of 35 min · first pass 0 of 3 · about 9 min for it")
 		if card := agent.card(t); !strings.Contains(card.Clock.CardLine(card.At), "due 3:35 pm") {
 			t.Fatalf("after the phone's Extend the laptop's card reads %q", card.Clock.CardLine(card.At))
 		}
-		later := agent.deadline(t).Requested.Truncate(time.Minute).Add(45 * time.Minute)
+		later := requested.Truncate(time.Minute).Add(45 * time.Minute)
 		if clock := phone.tap(t, run, sidecar.HarnessDeadlineChange{Due: later}); !clock.Due.Equal(later) {
 			t.Fatalf("the phone's Change answered %s", clock.Due)
 		}
+		stack.clock.advanceTo(t, requested.Add(6*time.Minute))
 		last := script.turn(t, "", dueWrite(t, "never", dueNotePath, dueNoteText))
 		again.stall.Release()
-		dueWantMeter(t, script.request(ctx, t, last), "0 of 45 min · first pass 0 of 3 · about 9 min for it")
+		dueWantMeter(t, script.request(ctx, t, last), "6 of 45 min · first pass 0 of 3 · about 9 min for it")
 		if clock := phone.tap(t, run, sidecar.HarnessDeadlineChange{Stop: true}); !clock.Stopped {
 			t.Fatal("the phone's Stop now left the run open")
 		}
@@ -395,8 +403,11 @@ func TestE2eUserDue2(t *testing.T) {
 		}
 
 		// its 12 minutes corrected by a quarter, and twice that, both on the card before any write
-		look := script.turn(t, "", dueCall(t, "look", "read", map[string]string{"path": dueNotePath}))
+		planned := script.turn(t, "", dueCall(t, "planned", "read", map[string]string{"path": dueNotePath}))
 		first.stall.Release()
+		script.request(ctx, t, planned)
+		look := script.turn(t, "", dueCall(t, "look", "read", map[string]string{"path": dueNotePath}))
+		planned.stall.Release()
 		dueWantMeter(t, script.request(ctx, t, look), "0 of 30 min · first pass 0 of 1 · about 15 min for it")
 		proposed := asked.Requested.Add(30 * time.Minute)
 		card := agent.card(t)
@@ -482,8 +493,11 @@ func TestE2eUserDue2Cap(t *testing.T) {
 			t.Fatal(err)
 		}
 		script.request(ctx, t, first)
-		last := script.turn(t, "I sorted nothing yet.")
+		look := script.turn(t, "", dueCall(t, "look", "read", map[string]string{"path": dueNotePath}))
 		first.stall.Release()
+		script.request(ctx, t, look)
+		last := script.turn(t, "I sorted nothing yet.")
+		look.stall.Release()
 		dueWantMeter(t, script.request(ctx, t, last), "0 of 24 min · first pass 0 of 1 · about 12 min for it")
 		if reading := agent.deadline(t); reading.Source != sidecar.HarnessDeadlineProposal || !reading.Due.Equal(reading.Requested.Add(24*time.Minute)) {
 			t.Fatalf("the weak model's run is due %s by %q", reading.Due.Local(), reading.Source)
