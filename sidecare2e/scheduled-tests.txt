@@ -468,7 +468,6 @@ user stack headless sidecare2e TestE2eUserInst20
 user stack hosted sidecare2e TestE2eUserTmpl1Gallery
 user stack default sidecare2e TestE2eUserInst7
 user stack default sidecare2e TestE2eUserInst11
-user stack default sidecare2e TestE2eUserInst8Download
 user stack default sidecare2e TestE2eUserPar1
 user stack default sidecare2e TestE2eUserPar1Budget
 user stack default sidecare2e TestE2eUserPar1Classifier
