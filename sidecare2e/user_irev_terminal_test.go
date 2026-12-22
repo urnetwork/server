@@ -9,6 +9,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -94,6 +95,15 @@ func newUserReviewTerminal(t testing.TB, ctx context.Context, directory, instanc
 		t.Fatal(err)
 	}
 	t.Cleanup(app.Close)
+	// The app names its network in every call, once it has read the daemon's device.
+	if err := s5Wait(ctx, func() error {
+		if app.GetSidecarId() == nil {
+			return errors.New("the app has not read the daemon's device")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	view, err := app.NewHarness("{}")
 	if err != nil {
 		t.Fatal(err)
