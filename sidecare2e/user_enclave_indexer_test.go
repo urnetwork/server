@@ -544,6 +544,7 @@ func TestE2eUserEnc4(t *testing.T) {
 		}
 		world.readsNotice(t, userEnc4Notice)
 		reviewed, _ := plan()
+		world.followLedger()
 		world.makeOwn(func() { _, err = app.Create(reviewed) })
 		if err != nil {
 			t.Fatalf("Ana creates the indexer: %v\n%s", err, rooms.describe())
@@ -625,6 +626,7 @@ func TestE2eUserEnc4(t *testing.T) {
 		world.sponsor.awaitState(ctx, target.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
 		<-room.done
 		var started *userFlTerminal
+		world.followLedger()
 		world.makeOwn(func() {
 			started = desk.cli.converse(ctx, []userFlAnswer{{question: "Request approval for this launch?", reply: "y"}}, "enclave", "start", name)
 		})

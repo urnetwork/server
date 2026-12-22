@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -51,6 +52,7 @@ type userFlSupportRoute struct {
 type userFlSupportPolicy struct {
 	release  *computetest.FakeComputePolicy
 	store    *sidecar.ComputePolicyStore
+	gate     *sidecar.ComputePolicyGate
 	registry *sidecar.ComputeDisclosureRegistry
 	version  uint64
 	notice   *sidecar.ComputePolicyDisclosure
@@ -70,7 +72,7 @@ func newUserFlSupportPolicy(t testing.TB, seed string, route *userFlSupportRoute
 	if err != nil {
 		t.Fatal(err)
 	}
-	self := &userFlSupportPolicy{release: release, store: device.Store, registry: registry, version: 1}
+	self := &userFlSupportPolicy{release: release, store: device.Store, gate: device.Gate, registry: registry, version: 1}
 	self.publish(t, route)
 	return self
 }
@@ -283,6 +285,9 @@ type userFlSupporter struct {
 	agent string
 	// Everything FakeSupport must hold, and nothing else.
 	delivered int
+	// The words of each message that went, by its client_ref, and the cards the phone showed.
+	texts map[string]string
+	cards []string
 }
 
 // URnetwork's support as one person's two devices reach it, which answers as
@@ -326,7 +331,7 @@ func openUserFlSupporter(t testing.TB, ctx context.Context, world *World, policy
 	}
 	self := &userFlSupporter{
 		world: world, policy: policy, vault: repo.RepoId(), standing: &userFlStandingYes{}, classifier: &userFlEagerClassifier{},
-		asked: map[sidecar.Id]bool{}, agent: "builder",
+		asked: map[sidecar.Id]bool{}, agent: "builder", texts: map[string]string{},
 	}
 	for _, device := range devices {
 		if _, err := worldKeysAwaitGeneration(ctx, device, self.vault, 1, defaultWorldKeysSettings()); err != nil {
@@ -422,6 +427,7 @@ func (self *userFlSupporter) compose(t testing.TB, ctx context.Context, text str
 		return self.service.Message(ref) != nil
 	})
 	self.delivered++
+	self.texts[ref] = text
 	if message := self.service.Message(ref); message.Body.Text != text || !message.Body.Sender.Person || message.Tier != sidecar.SupportTierHuman {
 		t.Fatalf("FakeSupport holds another message than hers: %+v", message)
 	}
@@ -463,21 +469,108 @@ func (self *userFlSupporter) taintedRun(t testing.TB, ctx context.Context) func(
 	}
 }
 
-// Nothing of an agent's message may be kept for later either.
+// The words of a message no run may keep, on any surface.
+const userFlRefusedText = "This step should stay on the device."
+
+// Nothing of an agent's message may be kept for later either. An empty refusal
+// is a device that holds no proof of who reads.
 func (self *userFlSupporter) requireRefused(t testing.TB, ctx context.Context, device userSafetySupportDevice, why string, refusal sidecar.SupportRefusal) {
 	t.Helper()
 	before, err := device.client.List(&sidecar.SupportListArgs{AgentName: self.agent})
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := self.send(t, ctx, device, "This step should stay on the device.")
-	if err == nil || result != nil || sidecar.SupportRefusalOf(err) != refusal {
+	result, err := self.send(t, ctx, device, userFlRefusedText)
+	if err == nil || result != nil || sidecar.SupportRefusalOf(err) != refusal || refusal == "" && !errors.Is(err, sidecar.ErrSupportUnavailable) {
 		t.Fatalf("%s: the agent's message was not refused: %+v, %v", why, result, err)
 	}
 	if after, err := device.client.List(&sidecar.SupportListArgs{AgentName: self.agent}); err != nil || len(after) != len(before) {
 		t.Fatalf("%s: a refused message was kept: %d items, had %d, %v", why, len(after), len(before), err)
 	}
 	self.requireDelivered(t, why)
+}
+
+// Reads in the laptop's outbox why an approved message has not gone, "" for one
+// that goes once its proof is back.
+func (self *userFlSupporter) requireHeld(t testing.TB, ctx context.Context, ask *userFlSupportAsk, hold sidecar.SupportHold) {
+	t.Helper()
+	waiting, err := self.laptop.client.Outbox(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := slices.IndexFunc(waiting, func(message *sidecar.SupportPageOutbox) bool { return message.ClientRef == ask.ref })
+	if at < 0 || waiting[at].Text != ask.text || waiting[at].Hold != hold {
+		t.Fatalf("the laptop does not show %q waiting with the hold %q: %+v", ask.text, hold, waiting)
+	}
+}
+
+// Installs the signed policy on the phone itself, as every release's device
+// holds it, so what its agents lack is the release's proof of who reads alone.
+func (self *userFlSupporter) installPhonePolicy(t testing.TB, ctx context.Context) {
+	t.Helper()
+	core := self.phone.device.Sidecar()
+	if err := sidecar.InstallComputePolicyForTest(core, self.policy.store, self.policy.gate); err != nil {
+		t.Fatal(err)
+	}
+	gate, err := core.ComputePolicyGate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gate.PolicyCurrent(); err != nil {
+		t.Fatalf("the phone holds no current policy: %v", err)
+	}
+	listed, err := core.ComputeDisclosures(ctx, "en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(listed.Disclosures, func(view *sidecar.ComputeDisclosureView) bool {
+		return view.Id == sidecar.SupportDisclosureId && view.Covered
+	}) {
+		t.Fatal("the phone does not hold her yes to support's notice")
+	}
+}
+
+// Tells the case's close what support must hold of this person's, and what her
+// phone showed of it: stayed left no copy there.
+func (self *userFlSupporter) account(t testing.TB, closing *caseClose, who string, stayed []*userFlSupportAsk) {
+	t.Helper()
+	const card, conversation = "approval card", "support conversation"
+	effects, screens := closing.Effects(), closing.Screens()
+	effect, phone := "message of "+who+" at support", who+" phone"
+	shown, err := self.phone.app.Support().Conversation("")
+	if err != nil {
+		t.Fatalf("read %s conversation: %v", who, err)
+	}
+	screens.Showed(phone, conversation, shown)
+	for ref, text := range self.texts {
+		effects.Did(effect, ref)
+		screens.Says(phone, conversation, text)
+	}
+	for _, text := range self.cards {
+		screens.Showed(phone, card, text)
+	}
+	for _, ask := range stayed {
+		effects.Refused(effect, ask.ref)
+		screens.Says(phone, card, ask.summary, ask.text)
+	}
+	effects.Read(effect, func(context.Context) ([]string, error) {
+		refs := []string{}
+		for _, message := range self.service.Messages() {
+			refs = append(refs, message.ClientRef)
+		}
+		return refs, nil
+	})
+	capture := self.world.T3().Net().Capture()
+	planted := map[string]bool{}
+	for _, text := range self.texts {
+		planted[text] = true
+	}
+	for _, ask := range stayed {
+		planted[ask.text] = true
+	}
+	for text := range planted {
+		closing.Plant(capture, "message of "+who, text)
+	}
 }
 
 // Passes the laptop's outbox twice, so anything that may go has gone.
@@ -499,6 +592,7 @@ func (self *userFlSupporter) awaitDelivery(t testing.TB, ctx context.Context, re
 		return self.service.Message(ref) != nil
 	})
 	self.delivered++
+	self.texts[ref] = text
 	self.requireDelivered(t, "after an agent's message went")
 	post := self.service.Message(ref)
 	if post.Body.Text != text || post.Body.Sender.Agent == "" || post.Body.Sender.Person || post.Tier != tier || post.Approved != approved {
@@ -569,6 +663,7 @@ func (self *userFlSupporter) decide(t testing.TB, ctx context.Context, ask *user
 		strings.Count(card.Text, "will read this message.") != strings.Count(card.Text, ask.summary) || strings.Contains(card.Text, userFlTriager) {
 		t.Fatalf("the phone's card does not name who reads before the message: %+v", card)
 	}
+	self.cards = append(self.cards, card.Text)
 	approveUserRecordAction(ctx, t, approvals, self.phoneRecord, self.writer, self.gate, ask.id, verdict, self.phone.device.Sidecar().Identity().SidecarId, ask.request)
 }
 

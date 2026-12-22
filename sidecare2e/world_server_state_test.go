@@ -118,6 +118,28 @@ func worldEndQuotaProBalance(ctx context.Context, networkId server.Id, end time.
 	return
 }
 
+// Moves what a network's Pro is paid by earlier by age, each length kept: its store periods, its Pro balances and their
+// cycles. Its other balances stay. The tier's caches are read again.
+func worldAgeProRows(ctx context.Context, networkId server.Id, age time.Duration) (returnErr error) {
+	server.HandleError(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			interval := fmt.Sprintf("%d microseconds", age.Microseconds())
+			for _, statement := range []string{
+				`UPDATE subscription_renewal SET start_time = start_time - $2::interval, end_time = end_time - $2::interval, paid_end_time = paid_end_time - $2::interval WHERE network_id = $1`,
+				`UPDATE transfer_balance SET start_time = start_time - $2::interval, end_time = end_time - $2::interval WHERE network_id = $1 AND pro`,
+				`UPDATE pro_grant_cycle SET cycle_start_time = cycle_start_time - $2::interval, cycle_end_time = cycle_end_time - $2::interval WHERE network_id = $1`,
+			} {
+				server.RaisePgResult(tx.Exec(ctx, statement, networkId, interval))
+			}
+		})
+		model.Testing_ExpireNetworkTierCache(ctx, networkId)
+		model.UpdateProNetwork(ctx, networkId)
+	}, func(err error) {
+		returnErr = fmt.Errorf("moving the network's Pro earlier: %w", err)
+	})
+	return
+}
+
 // The certificate row §13.8's certs worker writes once its CA issues device's certificate for the network's pair under
 // root, <label>.<root> and *.<label>.<root> (cert-1's network_tls_cert, state issued), which §13.9's tls/ listen
 // facts read: its CSR on the device's own TLS key over §13.8's identifier set, as the device's order carries it, and
