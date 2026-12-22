@@ -106,6 +106,14 @@ func withUserAttachDesk(t *testing.T, settings *userAttachDeskSettings, run func
 	})
 }
 
+// Gives the close what Dana's terminal shows of a run, which must say each of
+// says.
+func (self *userAttachDesk) show(ctx context.Context, t testing.TB, what, run string, says ...string) {
+	t.Helper()
+	self.closing.Screens().Showed("phone", what, self.command(t, ctx, nil, says, "show", run))
+	self.closing.Screens().Says("phone", what, says...)
+}
+
 // Opens Claude Code on the laptop. Dana reads and accepts its harness's
 // disclosure on her phone.
 func (self *userAttachDesk) openClaude(ctx context.Context, t testing.TB) *userFlSession {
