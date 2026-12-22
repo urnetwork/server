@@ -104,6 +104,8 @@ user stack hosted sidecare2e TestE2eUserBot1
 user stack store sidecare2e TestE2eUserBot1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserBot1 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserBot2
+user stack default sidecare2e TestE2eUserBot2HostedFanout
+user stack default sidecare2e TestE2eUserBot2ChildLoop
 user stack recorded sidecare2e TestE2eUserGate1 TestE2eUserGate1LongSession TestE2eUserGate1PlannedRestart
 user stack recorded sidecare2e TestE2eUserGate2 TestE2eUserGate2Transcript
 user stack default sidecare2e TestE2eUserGate3
@@ -152,13 +154,20 @@ user stack hosted sidecare2e TestE2eUserLife5
 user stack fake-engine sidecare2e TestE2eUserModel1
 user stack fake-engine sidecare2e TestE2eUserModel1ExistingVaultOffline
 user stack fake-engine sidecare2e TestE2eUserModel1Interruptions
+user stack fake-engine sidecare2e TestE2eUserModel1PastBudgets
 user stack fake-engine sidecare2e TestE2eUserModel1SecondPhone
 user stack hosted sidecare2e TestE2eUserRec1
 user stack hosted sidecare2e TestE2eUserBot4
+user stack hosted sidecare2e TestE2eUserBot4Shared
+user stack hosted sidecare2e TestE2eUserBot4Terminal
+user stack hosted sidecare2e TestE2eUserBot4Storage
 user stack store sidecare2e TestE2eUserBot4 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserBot4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBot3
+user stack hosted sidecare2e TestE2eUserBot3Conversation
+user stack hosted sidecare2e TestE2eUserBot3Team
 user stack node sidecare2e TestE2eUserBot5
+user stack node sidecare2e TestE2eUserBot5Terminal
 user stack hosted sidecare2e TestE2eUserMail2
 user stack hosted sidecare2e TestE2eUserTeam2
 user stack hosted sidecare2e TestE2eUserTeam3
@@ -210,6 +219,7 @@ user stack default sidecare2e TestE2eUserModel3Browser
 user stack default sidecare2e TestE2eUserModel3Overruns
 user stack default sidecare2e TestE2eUserModel3Phone
 user stack default sidecare2e TestE2eUserModel4
+user stack default sidecare2e TestE2eUserModel4MemberCacheSalt
 user stack default sidecare2e TestE2eUserModel4PastTheHold
 user stack hosted sidecare2e TestE2eUserMail5
 user stack hosted sidecare2e TestE2eUserStore3 tags=sidecar_native_s5
@@ -289,6 +299,7 @@ user stack default sidecare2e TestE2eUserTier16
 user stack default sidecare2e TestE2eUserTier17
 user stack default sidecare2e TestE2eUserTier20
 user stack default sidecare2e TestE2eUserTier26
+user stack default sidecare2e TestE2eUserTier27
 user stack default sidecare2e TestE2eUserTier28
 user stack default sidecare2e TestE2eUserTier29
 user stack default sidecare2e TestE2eUserTier30
@@ -358,6 +369,8 @@ user stack default sidecare2e TestE2eUserDue15History
 user stack default sidecare2e TestE2eUserDue16
 user stack default sidecare2e TestE2eUserDue17
 user stack default sidecare2e TestE2eUserDue18
+user stack default sidecare2e TestE2eUserDue19
+user stack default sidecare2e TestE2eUserDue20
 user stack default sidecare2e TestE2eUserDue26
 user stack default sidecare2e TestE2eUserDue27
 user stack default sidecare2e TestE2eUserDue28
@@ -387,13 +400,18 @@ user stack default sidecare2e TestE2eUserIrev4Left
 user stack default sidecare2e TestE2eUserIrev5
 user stack default sidecare2e TestE2eUserIrev6
 user stack default sidecare2e TestE2eUserTmpl16
+user stack default sidecare2e TestE2eUserTmpl16Bench
 user stack default sidecare2e TestE2eUserTmpl17
+user stack default sidecare2e TestE2eUserTmpl17Update
 user stack default sidecare2e TestE2eUserTmpl18
+user stack default sidecare2e TestE2eUserTmpl18Program
 user stack default sidecare2e TestE2eUserTmpl19
+user stack default sidecare2e TestE2eUserTmpl19Enclave
 user stack default sidecare2e TestE2eUserIrev7
 user stack default sidecare2e TestE2eUserIrev8
 user stack default sidecare2e TestE2eUserIrev9
 user stack default sidecare2e TestE2eUserIrev10
+user stack default sidecare2e TestE2eUserIrev10Switches
 user stack default sidecare2e TestE2eUserIrev11
 user stack default sidecare2e TestE2eUserIrev12
 user stack default sidecare2e TestE2eUserCache6
@@ -418,6 +436,13 @@ user stack default sidecare2e TestE2eUserImp16Release
 user stack default sidecare2e TestE2eUserImp17
 user stack default sidecare2e TestE2eUserImp17Review
 user stack default sidecare2e TestE2eUserTee1
+user stack default sidecare2e TestE2eUserTee2
+user stack default sidecare2e TestE2eUserTee2ThreeMachines
+user stack default sidecare2e TestE2eUserTee3
+user stack default sidecare2e TestE2eUserTee3CreateSheet
+user stack default sidecare2e TestE2eUserTee3OwnCloudEnclave
+user stack default sidecare2e TestE2eUserTee4
+user stack default sidecare2e TestE2eUserTee5
 user stack default sidecare2e TestE2eUserTee11
 user stack default sidecare2e TestE2eUserTee12
 user stack default sidecare2e TestE2eUserTee13
@@ -461,6 +486,7 @@ user stack default sidecare2e TestE2eUserDec10Island
 user stack default sidecare2e TestE2eUserDec11
 user stack default sidecare2e TestE2eUserTee6
 user stack default sidecare2e TestE2eUserTee6CloudRegions
+user stack default sidecare2e TestE2eUserTee6OwnCloudRow
 user stack default sidecare2e TestE2eUserTee7
 user stack default sidecare2e TestE2eUserTee8
 user stack default sidecare2e TestE2eUserTee9
@@ -479,6 +505,7 @@ user stack default sidecare2e TestE2eUserTmpl14
 user stack default sidecare2e TestE2eUserTmpl14Finders
 user stack default sidecare2e TestE2eUserTmpl14Weekly
 user stack default sidecare2e TestE2eUserTmpl15
+user stack default sidecare2e TestE2eUserTmpl15Report
 user stack default sidecare2e TestE2eUserTier6 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier6X402 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier7 tags=sidecar_native_s5
@@ -510,9 +537,14 @@ user stack default sidecare2e TestE2eUserInst23Gateway
 user stack node sidecare2e TestE2eUserInst20
 user stack headless sidecare2e TestE2eUserInst20
 
-# TMPL-1's gallery runs on the real product. TMPL-1 to TMPL-5 themselves are not run, and their other parts stand on a
-# stand-in for the missing template host, so neither has a row: a row says that a variant qualified.
+# The parts of TMPL-1 to TMPL-5 that the product does. The cases themselves are not run, since nothing in the product
+# implements the deployment's half of a template, so they have no row: a row says that a variant qualified.
 user stack hosted sidecare2e TestE2eUserTmpl1Gallery
+user stack hosted sidecare2e TestE2eUserTmpl1Preview
+user stack default sidecare2e TestE2eUserTmpl2Install
+user stack default sidecare2e TestE2eUserTmpl3Verdict
+user stack default sidecare2e TestE2eUserTmpl4Refusals
+user stack default sidecare2e TestE2eUserTmpl5Limit
 user stack default sidecare2e TestE2eUserInst7
 user stack default sidecare2e TestE2eUserInst11
 user stack default sidecare2e TestE2eUserPar1
@@ -535,7 +567,7 @@ user stack default sidecare2e TestE2eUserPar9Instance
 user stack default sidecare2e TestE2eUserPar9Plan
 user stack default sidecare2e TestE2eUserPar10
 user stack hosted sidecare2e TestE2eUserPar11StoreRead
-user stack hosted sidecare2e TestE2eUserPick11 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserPick11 tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserPick12 tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserPick13 tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserPick14 tags=sidecar_testhooks
@@ -580,6 +612,12 @@ user stack hosted sidecare2e TestE2eUserPick7 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserPick8 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserPick9 tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserPick10 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserPick15 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick16 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick17 tags=sidecar_testhooks
+user stack node sidecare2e TestE2eUserPick17 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserPick17Enclave tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick18 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserSafe1Limits
 user stack default sidecare2e TestE2eUserSafe1InputChanged
 user stack default sidecare2e TestE2eUserSafe1Race

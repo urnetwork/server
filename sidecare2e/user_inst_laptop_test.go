@@ -540,8 +540,8 @@ func (self *inst1World) NewScript(name string) *inst1Script {
 	return &inst1Script{SessionId: server.NewId().String(), Prompt: "Split the parser " + self.Canary("prompt "+name), Tool: "evs_repos"}
 }
 
-// NewScript with a call that writes: a note on the session's own run, which ur's server records too, in the run its MCP
-// session is bound to.
+// NewScript with a call that writes: a note on the session's own run, which ur's server records itself, in the run its
+// MCP session is bound to.
 func (self *inst1World) NewNoteScript(name string) *inst1Script {
 	script := self.NewScript(name)
 	script.Tool, script.note = "record_append", "The parser splits at a token's end "+self.Canary("note "+name)
@@ -674,14 +674,15 @@ func (self *inst1World) runs(ctx context.Context) ([]*inst1Run, error) {
 }
 
 // The one run of a session once the phone reads it whole: its harness, its prompt, its call and its hook events, each
-// once. ur's server records a call that writes too, so that one's run shows which run the MCP session is bound to.
+// once. A call has one entry, the hook's, or ur's server's where the call writes (RECORD.md section 6.3), so that one's
+// run shows which run the MCP session is bound to.
 func (self *inst1World) AwaitRun(ctx context.Context, t testing.TB, harness string, script *inst1Script) *inst1Run {
 	t.Helper()
 	waitCtx, cancel := context.WithTimeout(ctx, self.Settings.ArriveTimeout)
 	defer cancel()
-	notes, observed := []string{}, []string{}
+	notes, told, observed := []string{}, []string{"ur/" + script.Tool}, []string{}
 	if script.note != "" {
-		notes, observed = append(notes, script.note), append(observed, "ur/"+script.Tool)
+		notes, told, observed = []string{script.note}, observed, told
 	}
 	var found *inst1Run
 	var last error
@@ -702,10 +703,7 @@ func (self *inst1World) AwaitRun(ctx context.Context, t testing.TB, harness stri
 			return fmt.Errorf("the session has %d runs", len(runs))
 		}
 		found = runs[0]
-		// a call has one entry, the server's where it writes (RECORD.md section 6.3); the hook's copy of that one, which
-		// ingest writes beside it, may be there once
-		told := slices.Equal(found.Tools, []string{"ur/" + script.Tool}) || len(observed) != 0 && len(found.Tools) == 0
-		if !told || !slices.Equal(found.Harness, []string{harness}) || !slices.Equal(found.Prompts, []string{script.Prompt}) ||
+		if !slices.Equal(found.Tools, told) || !slices.Equal(found.Harness, []string{harness}) || !slices.Equal(found.Prompts, []string{script.Prompt}) ||
 			!slices.Equal(found.Notes, notes) || !slices.Equal(found.Observed, observed) || script.events != nil && !slices.Equal(found.Events, script.events) {
 			return fmt.Errorf("the phone reads %+v", found)
 		}
