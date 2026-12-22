@@ -187,6 +187,8 @@ func withDueDesk(t *testing.T, options *dueOptions, run func(testing.TB, context
 		}
 		// a laptop that is awake renews its claim on a run every half minute, which a jump of the runs' clock leaves no time for
 		core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = 48*time.Hour, 48*time.Hour
+		// renewed after a third of its term, as shipped
+		core.Harness.SessionClaimRenewAfter = 16 * time.Hour
 		// nor for the calls that keep what it measured of a model from growing old
 		core.Harness.Hosts.PeakHistory = 48 * time.Hour
 		if configure != nil {
@@ -426,6 +428,19 @@ func (self *dueRole) request(ctx context.Context, t testing.TB, turn *dueTurn) *
 		t.Fatalf("%s never took request %d (%d taken): %v\n%s", self.model, turn.index+1, len(self.stack.calls(self.model)), ctx.Err(), self.stack.tails())
 		return nil
 	}
+}
+
+// Fails unless the request's meter counts a window of this many minutes from start, and goes on with rest. The count is
+// at most the time gone by, of which an outage takes a minute.
+func (self *dueDesk) wantCount(t testing.TB, request *sidecar.InferRequest, start time.Time, window int, rest string) {
+	t.Helper()
+	meter, spent := dueMeter(t, request), int(self.clock.Now().Sub(start)/time.Minute)
+	for minute := range spent + 1 {
+		if strings.Contains(meter, fmt.Sprintf("| %d of %d min%s", minute, window, rest)) {
+			return
+		}
+	}
+	t.Fatalf("%d minutes into its %d the agent reads %q", spent, window, meter)
 }
 
 // Runs ur at the laptop's terminal and returns what it printed.

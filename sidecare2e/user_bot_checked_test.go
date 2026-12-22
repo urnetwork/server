@@ -114,7 +114,8 @@ func userBot10Told(t testing.TB, script *userParScript, index int) string {
 func testUserBot10Files(ctx context.Context, t testing.TB, desk *userParDesk) {
 	t.Helper()
 	const appPath, serversPath = "config/app.yaml", "config/servers.json"
-	const name, yamlPrompt, jsonPrompt = "dana-files", "Move the app to port 8080.", "List both servers in config/servers.json."
+	// neither prompt names a file, which would have the strong harness ask for a grade as well
+	const name, yamlPrompt, jsonPrompt = "dana-files", "Move the app to port 8080.", "List both servers beside the app."
 	agent := desk.laptop.open(ctx, t, name, userParDeskModelName(userBot10Cheap))
 	if err := os.Mkdir(filepath.Join(agent.workspace, "config"), 0o755); err != nil {
 		t.Fatal(err)

@@ -1,0 +1,120 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+package sidecare2e
+
+import (
+	"context"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// What of <state> a fix of ur doctor's may differ in: the harness's own seal and its record of the skills, which are the
+// fix, and what the daemon writes while it runs.
+var userDocStateChange = regexp.MustCompile(`^changed harness/([a-z]+/)?claude\.json$|^(gone|changed|new) support-log/[0-9-]+\.seg$|` +
+	`^(changed|new) net/[0-9a-f-]+/subprotocol/push-versions$|^(gone|changed|new) bridge/[0-9a-f-]+/(posture|state-[0-9]+)$`)
+
+// The notes of a report that leave data to a command of its own.
+func userDocData(screen string) []string {
+	return slices.DeleteFunc(userDocLines(screen, "·"), func(line string) bool { return !strings.Contains(line, "Data, not doctor's") })
+}
+
+// Sam's laptop holds data that waits for a command of his, and Claude Code's entry was edited. ur doctor names both,
+// one yes writes the entry back, and the data is byte for byte as it was, with no command of it run.
+//
+// store: the laptop had an island with a repo and then joined the desktop's store, so its own island must still move.
+// island: the laptop's island is the store in use, and nothing of it waits.
+func TestE2eUserInst26(t *testing.T) {
+	runUserDoc(t, &userDocCase{Name: "INST-26", Host: 126, Variants: []string{userVariantStore, userVariantIsland}, Act: func(ctx context.Context, t testing.TB, world *userOffWorld, privacy *userVariantPrivacy) {
+		island := func(name string) *userOffComputer {
+			on := world.NewComputer(ctx, t, name, computetest.FakeInstallByScript, nil, "claude")
+			on.SignIn(ctx, t)
+			on.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
+			on.Do(ctx, t, 0, "ur", "install", "--yes", "claude")
+			return on
+		}
+		laptop := island("laptop")
+		address := laptop.PushRepo(ctx, t, "notes", "plan.txt", privacy.Canary("a file of the repo")+"\n")
+		waits := []string{}
+		if world.Settings.Variant == userVariantIsland {
+			requireUserDocFails(t, laptop, laptop.DoctorIdle(ctx, t, 0))
+		} else {
+			desktop := island("desktop")
+			desktop.At(ctx, t, 0, []string{"ur", "indexer", "add", "--store"}, userOffAnswer{"[y/N] ", "yes"})
+			desktop.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+			if data := userDocData(laptop.DoctorIdle(ctx, t, 0)); len(data) != 0 {
+				t.Errorf("before it joins, the laptop's data waits: %q", data)
+			}
+			laptop.Join(ctx, t, desktop)
+			network := world.NetworkId().String()
+			waits = append(waits, "A store of network "+network+" must move. Data, not doctor's: ur storage migrate --network="+network)
+			// the desktop holds the store everybody uses, and nothing of it waits
+			screen := desktop.DoctorIdle(ctx, t, 0)
+			requireUserDocFails(t, desktop, screen)
+			if data := userDocData(screen); len(data) != 0 {
+				t.Errorf("the desktop's data waits: %q", data)
+			}
+		}
+
+		// 1. The harness entry fails with its fix, and the data is named with its command, which is no failure.
+		healthy := userDocHarnessFiles(t, laptop)
+		laptop.Edit(t, ".claude.json", `"command": "`+userDocUr+`"`, `"command": "`+laptop.Home()+`/bin/my-ur"`)
+		before := userOffFiles(t, laptop, laptop.State(), nil)
+		daemons, writes, started := laptop.daemons(t), len(laptop.Writes()), len(laptop.Execs())
+
+		// 2. One preview of the one fix, which deletes nothing, and one yes.
+		screen := laptop.Doctor(ctx, t, 0, userOffAnswer{"Apply this fix? [y/N] ", "y"})
+		requireUserDocFails(t, laptop, screen, "claude: ur's entries or skills changed")
+		requireUserDocSays(t, laptop, screen, "✓ Fixed claude: ur's entries or skills changed")
+		if data := userDocData(screen); !slices.Equal(data, waits) {
+			t.Errorf("ur doctor names the data %q, want %q", data, waits)
+		}
+		if fixes := userDocSection(screen, userDocProposed); !slices.Equal(fixes, []string{"Restore claude from ur install's template and check the seal."}) || userDocSection(screen, userDocForYou) != nil {
+			t.Errorf("the preview is %q:\n%s", fixes, screen)
+		}
+		requireUserDocWrote(t, laptop, daemons, writes)
+		if ran := laptop.UrRan(started); len(ran) != 1 || !strings.HasSuffix(ran[0], "ur doctor") {
+			t.Errorf("ur doctor ran %q", ran)
+		}
+		if changes := userOffChanges(healthy, userDocHarnessFiles(t, laptop)); len(changes) != 0 {
+			t.Errorf("the entry is not as ur install wrote it: %q", changes)
+		}
+
+		// 3. The store, the journal and everything else of <state> are as they were.
+		relative := func(files map[string]string) map[string]string {
+			named := map[string]string{}
+			for name, file := range files {
+				named[strings.TrimPrefix(name, laptop.State()+"/")] = file
+			}
+			return named
+		}
+		for _, change := range userOffChanges(relative(before), relative(userOffFiles(t, laptop, laptop.State(), nil))) {
+			if !userDocStateChange.MatchString(change) {
+				t.Errorf("ur doctor's fix changed the data: %s", change)
+			}
+		}
+		screen = laptop.DoctorIdle(ctx, t, 0)
+		requireUserDocFails(t, laptop, screen)
+		if data := userDocData(screen); !slices.Equal(data, waits) {
+			t.Errorf("after the fix ur doctor names the data %q, want %q", data, waits)
+		}
+
+		// a repair of a path is his command alone, which this release turns down until it has the prefix write rules
+		repoId := address[strings.LastIndex(address, ":")+1:]
+		if words := laptop.Do(ctx, t, 1, "ur", "evs", "repair", repoId); !strings.Contains(words, "prefix write rules are deferred past launch") {
+			t.Errorf("ur evs repair says %q", words)
+		}
+		laptop.RequireLive(t)
+	}})
+}
+
+// INST-26's two notes no daemon can come to yet: a path its mirror journalled, and ur evs repair clearing it; and a
+// network left with no indexer that mirrors it.
+func TestE2eUserInst26Mirror(t *testing.T) {
+	t.Skip("no daemon runs a repo's mirror yet: nothing in sidecar/cli calls EvsMirror.Sync, which alone journals an ignored path, " +
+		"and urDaemonCoverage, which says that no indexer mirrors a network, is assigned nowhere; the prefix write rules that make a path ignored are off by decision QD-1032, and api refuses them")
+}

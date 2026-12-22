@@ -6,6 +6,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -72,7 +73,7 @@ func (self *userImportRoomWorld) planTokens(t testing.TB) [][]byte {
 	return list
 }
 
-// Fails where the import's container or its sidecar holds anything of the plan, or its sidecar can read the login.
+// Fails where the import's container holds a token of the plan, or its sidecar can open one.
 func (self *userImportRoom) requireNoPlan(ctx context.Context, t testing.TB) {
 	t.Helper()
 	tokens := self.world.planTokens(t)
@@ -106,21 +107,52 @@ func (self *userImportRoom) requireNoPlan(ctx context.Context, t testing.TB) {
 		t.Fatal("the container has no file to look through")
 	}
 
+	// her desk opens her login; the import's sidecar, which like any device of hers may read the record, has no copy of a
+	// token to open there: on Cathedral an enclave has one only once she turns that enclave on (DESIGN-COMPUTE §30.12)
 	desk, err := self.world.desk.core.PlanStore()
 	if err != nil {
 		t.Fatal(err)
 	}
-	login, err := desk.Get(ctx, sidecar.PlanIdChatGpt)
+	login, err := desk.Open(ctx, sidecar.PlanIdChatGpt)
 	if err != nil {
+		t.Fatalf("Dana's desk opens her own login: %v", err)
+	}
+	login.Clear()
+	guest := self.room.guest.Sidecar()
+	store, err := guest.PlanStore()
+	if err == nil {
+		var opened *sidecar.PlanOpened
+		if opened, err = store.Open(ctx, sidecar.PlanIdChatGpt); err == nil {
+			opened.Clear()
+		}
+	}
+	if !errors.Is(err, sidecar.ErrPlanEnclave) && !errors.Is(err, sidecar.ErrPlanWaitingForDevice) {
+		t.Errorf("the import's sidecar opens Dana's login: %v", err)
+	}
+	record := &bytes.Buffer{}
+	read := &sidecar.EvsReadArgs{Path: "connection.json", Fresh: true, MaxByteCount: 1024 * 1024}
+	if _, err := self.world.desk.core.EvsClient().Repo(login.RepoId).ReadHead(ctx, read, record); err != nil {
+		t.Fatalf("read the record of Dana's login: %v", err)
+	}
+	for _, token := range tokens {
+		if bytes.Contains(record.Bytes(), token) {
+			t.Error("the record of Dana's login shows a token")
+		}
+	}
+	connection := &sidecar.Connection{}
+	if err := json.Unmarshal(record.Bytes(), connection); err != nil {
 		t.Fatal(err)
 	}
-	body := &bytes.Buffer{}
-	read := &sidecar.EvsReadArgs{Path: "connection.json", Fresh: true, MaxByteCount: 1024 * 1024}
-	if _, err := self.world.desk.core.EvsClient().Repo(login.RepoId).ReadHead(ctx, read, body); err != nil || body.Len() == 0 {
-		t.Fatalf("Dana's desk reads %d bytes of her own login: %v", body.Len(), err)
+	sealed := connection.SealedSecrets()
+	if len(sealed) == 0 {
+		t.Fatal("the record of Dana's login seals no token")
 	}
-	body.Reset()
-	if _, err := self.room.guest.Sidecar().EvsClient().Repo(login.RepoId).ReadHead(ctx, read, body); err == nil || errors.Is(err, context.DeadlineExceeded) || body.Len() != 0 {
-		t.Errorf("the import's sidecar read %d bytes of Dana's login: %v", body.Len(), err)
+	for _, secret := range sealed {
+		if secret.Entry(self.world.desk.core.Identity().SidecarId) == nil {
+			t.Errorf("the %s of Dana's login is not sealed to her desk", secret.Purpose)
+		}
+		if secret.Entry(guest.Identity().SidecarId) != nil {
+			t.Errorf("the %s of Dana's login is sealed to the import's enclave", secret.Purpose)
+		}
 	}
 }

@@ -148,7 +148,7 @@ func parChildrenAnswer(ctx context.Context, t testing.TB, stack *parStack, run *
 	if waiting := phone.questions(t, agent); len(waiting) != 0 {
 		t.Fatal("the child's question waited on the lead")
 	}
-	if entry := stack.phoneAgent(ctx, t, "api-docs", nil); entry.Run != asked.RunId.String() || entry.Parent != "release" {
+	if entry := stack.phoneAgent(ctx, t, "api-docs", nil); entry.Run != parIdHex(asked.RunId) || entry.Parent != "release" {
 		t.Fatalf("the phone does not name the asking run: %+v", entry)
 	}
 	phone.answer(t, asked, 0)
@@ -206,7 +206,8 @@ func parChildrenAnswer(ctx context.Context, t testing.TB, stack *parStack, run *
 func (self *parStack) phoneAgent(ctx context.Context, t testing.TB, name string, ready func(entry *sidecar.AgentListEntry) bool) *sidecar.AgentListEntry {
 	t.Helper()
 	var found *sidecar.AgentListEntry
-	awaitPassiveVaultT3(t, ctx, name+"'s card on Dana's phone", func(ctx context.Context) (bool, error) {
+	// an agent's writer writes its status at most once a minute
+	awaitPassiveVaultWithinT3(t, ctx, 90*time.Second, name+"'s card on Dana's phone", func(ctx context.Context) (bool, error) {
 		if err := self.phone.app.Core().ConfigFollower().Client().CatchUp(ctx); err != nil {
 			return false, err
 		}
@@ -346,20 +347,27 @@ func parWaitSets(ctx context.Context, t testing.TB, stack *parStack, clock *parC
 	if err := stack.view.Prompt(agent.Id().String(), "Survey the three areas. "+ask); err != nil {
 		t.Fatal(err)
 	}
-	waitOpened := func(callId string) {
+	waitOpened := func(callId string) *sidecar.HarnessWaitRecord {
 		t.Helper()
-		stack.events.await(ctx, t, "the lead's open wait", agent.Id(), 1, func(event *sidecar.HarnessEvent) bool {
+		opened := &sidecar.HarnessWaitRecord{}
+		event := stack.events.await(ctx, t, "the lead's open wait", agent.Id(), 1, func(event *sidecar.HarnessEvent) bool {
 			record := &sidecar.HarnessWaitRecord{}
 			return event.Type == sidecar.HarnessEventWait && event.Decode("wait", record) && record.Phase == sidecar.HarnessWaitPhaseStart &&
 				record.CallId == callId && record.Cause == sidecar.HarnessWaitAgent
-		})
+		})[0]
+		if !event.Decode("wait", opened) {
+			t.Fatalf("%s's wait has no record", callId)
+		}
+		return opened
 	}
 	for i, hold := range holds {
 		awaitParStall(ctx, t, hold, names[i])
 	}
 	waitOpened("wait-any")
 	holds[0].Release()
-	waitOpened("wait-all")
+	if opened := waitOpened("wait-all"); opened.Deadline.Sub(opened.Started).Round(time.Second) != 10*time.Minute {
+		t.Fatalf("a wait with no timeout ends after %v, want ten minutes", opened.Deadline.Sub(opened.Started))
+	}
 	second := stack.child(t, names[1])
 	holds[1].Release()
 	if err := second.WaitForIdle(ctx); err != nil {
@@ -425,6 +433,10 @@ func parBackstop(ctx context.Context, t testing.TB, stack *parStack) {
 	if err := stack.view.Prompt(agent.Id().String(), "Read every page. "+ask); err != nil {
 		t.Fatal(err)
 	}
+	// each launch claims its child's session in the store before the next begins
+	awaitPassiveVaultWithinT3(t, ctx, 3*time.Minute, "the lead's request after its forty launches", func(context.Context) (bool, error) {
+		return len(lead.Calls()) == 3, nil
+	})
 	stack.events.await(ctx, t, "the lead's answer after the launches", agent.Id(), 1, parSaid("Forty pages are out."))
 	working := func() (atWork, waiting []int) {
 		for i, model := range models {
@@ -449,9 +461,10 @@ func parBackstop(ctx context.Context, t testing.TB, stack *parStack) {
 		}
 		return len(atWork) == backstop && len(waiting) == count-backstop, nil
 	})
-	for _, message := range parLastRequest(t, lead).Messages {
-		if message != nil && message.Role == sidecar.InferRoleTool && !strings.Contains(message.Text(), `"status":"launched"`) {
-			t.Fatalf("a launch past the backstop was refused: %.200s", message.Text())
+	launched := parLastRequest(t, lead)
+	for _, launch := range launches {
+		if text := parToolResult(t, launched, launch.Id); !strings.Contains(text, `"status":"launched"`) {
+			t.Fatalf("%s was refused: %.200s", launch.Id, text)
 		}
 	}
 	// the phone's agent tree shows a queued child waiting, as it shows any other wait
@@ -474,7 +487,7 @@ func parBackstop(ctx context.Context, t testing.TB, stack *parStack) {
 			t.Fatal(err)
 		}
 	}
-	awaitPassiveVaultT3(t, ctx, "forty answers in the lead's context", func(context.Context) (bool, error) {
+	awaitPassiveVaultWithinT3(t, ctx, 2*time.Minute, "forty answers in the lead's context", func(context.Context) (bool, error) {
 		return !agent.Running() && len(parAnswersIn(t, parLastRequest(t, lead))) == count, nil
 	})
 	seen := map[string]int{}
@@ -572,15 +585,21 @@ func parChildrenTrust(ctx context.Context, t testing.TB, stack *parStack) {
 		t.Fatal(err)
 	}
 	defer closeOutside()
+	// the note comes to an agent at work by itself, so it is queued for the reader before the reader's held turn goes on
 	tell := func(name, note string) {
 		readUserRecordMcp(ctx, t, outside, sidecar.AgentToolSend, map[string]any{"to": name, "subject": "A note", "body": note}, new(map[string]any))
+		stack.events.await(ctx, t, "the outside note in "+name+"'s queue", stack.child(t, name).Id(), 1, func(event *sidecar.HarnessEvent) bool {
+			steering := []string{}
+			return event.Type == sidecar.HarnessEventQueueUpdate && event.Decode("steering", &steering) &&
+				slices.ContainsFunc(steering, func(text string) bool { return strings.Contains(text, note) })
+		})
 	}
 	tell("counter", countNote)
 	tell("visitor", visitNote)
 	countHeld.Release()
 	stack.events.await(ctx, t, "the lead's answer to the count", agent.Id(), 1, parSaid("The count is in."))
-	if !strings.Contains(parToolResult(t, parLastRequest(t, counter), "count-inbox"), countNote) || !stack.child(t, "counter").Run().Tainted() {
-		t.Fatal("the outside agent's note did not reach and taint the reader")
+	if parCountIn(parLastRequest(t, counter), countNote) != 1 || !stack.child(t, "counter").Run().Tainted() {
+		t.Fatal("the outside agent's note did not reach the reader once and taint it")
 	}
 	arrived := parAnswersIn(t, parLastRequest(t, lead))
 	if len(arrived) != 2 || arrived[1].Agent != stack.child(t, "counter").Id().String() || arrived[1].Message != parCheckedCount {
@@ -595,8 +614,8 @@ func parChildrenTrust(ctx context.Context, t testing.TB, stack *parStack) {
 	if err := agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(parToolResult(t, parLastRequest(t, visitor), "visit-inbox"), visitNote) {
-		t.Fatal("the visitor did not read the outside agent's note")
+	if parCountIn(parLastRequest(t, visitor), visitNote) != 1 {
+		t.Fatal("the outside agent's note did not reach the visitor once")
 	}
 	final := parLastRequest(t, lead)
 	if arrived := parAnswersIn(t, final); len(arrived) != 3 || arrived[0].Message != clerkAnswer || arrived[2].Message != visitAnswer ||
@@ -633,7 +652,7 @@ func parClerkApproved(ctx context.Context, t testing.TB, stack *parStack, gate *
 		strings.Contains(shown.Text, lead.Run().Id().String()) || strings.Contains(shown.Text, lead.Id().String()) {
 		t.Fatalf("Dana's phone does not show the request as the clerk's own: %s", shown.Text)
 	}
-	if entry := stack.phoneAgent(ctx, t, "clerk", nil); entry.Run != clerk.Run().Id().String() || entry.Parent != lead.Name() {
+	if entry := stack.phoneAgent(ctx, t, "clerk", nil); entry.Run != parIdHex(clerk.Run().Id()) || entry.Parent != lead.Name() {
 		t.Fatalf("the phone does not name the requesting run: %+v", entry)
 	}
 	if asked := stack.events.of(lead.Id(), func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventApprovalPending }); len(asked) != 0 {

@@ -453,6 +453,7 @@ func (self *userGateDay) checkRecord(t testing.TB) [3]*sidecar.RecordReadEntry {
 
 // Codex's whole session of 30 MiB reaches a local model in one request and stands in the record, whole.
 func TestE2eUserGate1LongSession(t *testing.T) {
+	reportUserCase(t, "GATE-1", "recorded")
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -503,6 +504,7 @@ func TestE2eUserGate1LongSession(t *testing.T) {
 // Dana's daemon restarts for an update while Codex's call runs: the call ends first and is answered whole, a new one
 // waits for the daemon to return, and nothing is asked, charged or recorded twice.
 func TestE2eUserGate1PlannedRestart(t *testing.T) {
+	reportUserCase(t, "GATE-1", "recorded")
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t

@@ -682,8 +682,13 @@ func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidec
 			websocket.ServeHTTP(w, r)
 			return
 		}
-		request := r.Clone(r.Context())
-		request.URL.Scheme, request.URL.Host, request.RequestURI = "https", host, ""
+		request, err := caseIngressRequest(w, r)
+		if err != nil {
+			t.Errorf("answer while the request is read: %v", err)
+			http.Error(w, "local platform error", http.StatusInternalServerError)
+			return
+		}
+		request.URL.Scheme, request.URL.Host = "https", host
 		response, err := api.RoundTrip(request)
 		if err != nil {
 			http.Error(w, "local platform error", http.StatusBadGateway)

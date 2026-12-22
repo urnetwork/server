@@ -940,6 +940,11 @@ func (self *userPlanWorld) checkSecrets(t testing.TB, tokens [][]byte, extras ..
 		t.Fatal(err)
 	}
 	capture := self.T3().Net().Capture()
+	// a listener's lease key, which the service keeps in the lease itself (DESIGN D-SOCK-23) and nowhere else: a NAS
+	// that serves its network's store registers listeners
+	if err := capture.ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassRedis, "redis {sg_"); err != nil {
+		t.Fatal(err)
+	}
 	for _, token := range tokens {
 		capture.AddSecret("plan token", token)
 		self.serviceLog.AddSecret("plan token", token)

@@ -24,6 +24,7 @@ import (
 // stops the provider for the network. Her laptop's agent learns that the
 // network can pay and never how much it holds.
 func TestE2eUserModel3Phone(t *testing.T) {
+	reportUserCase(t, "MODEL-3", "default")
 	runUserModelPhoneCase(t, func(ctx context.Context, world *directComputeWorld, space *sdk.NetworkSpace) {
 		t := world.t
 		phone := openUserModelPhone(ctx, t, world, space, "dana-remote-phone")

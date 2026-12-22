@@ -201,7 +201,6 @@ func (self *userTeeWorld) hourlyPrices(ctx context.Context) []string {
 // and reads the next one beside.
 func (self *userTeePerson) awaitListed(ctx context.Context, name string, listed bool) {
 	self.world.t.Helper()
-	self.world.seller.clock.Advance(sidecar.DefaultInferSettings().RemoteCatalogMaxAge)
 	for {
 		listing := &sidecar.InferModelsListing{}
 		if err := json.Unmarshal([]byte(self.ur(ctx, "models", "--json")), listing); err != nil {
@@ -230,6 +229,8 @@ func TestE2eUserTee12(t *testing.T) {
 			// a gate's result and a new catalog are read at the next question, not within half a minute of it
 			settings.Providers.StatusMaxAge, settings.Broker.CatalogCacheMaxAge = 0, 0
 		},
+		// her device's copy of the catalog ages by the wall clock, in ten minutes as shipped
+		Infer: func(settings *sidecar.InferSettings) { settings.RemoteCatalogMaxAge = time.Second },
 	}, func(ctx context.Context, world *userTeeWorld) {
 		const sanctions = "a paid host is excluded by the sanctions rule"
 		const concern = "a paid host is excluded by the country-of-concern rule"

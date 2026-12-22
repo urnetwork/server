@@ -268,6 +268,10 @@ func (self *userImportRoomWorld) openAgents(ctx context.Context, t testing.TB, c
 		t.Fatalf("open Claude Code in %s: %v", name, err)
 	}
 	room.keepSession(session)
+	// it has its card from its first call of the agents' tools
+	if reply, err := session.call(&userFlHarnessCall{Op: "tool", Tool: "agent_inbox", Args: map[string]any{"unread_only": true}}); err != nil || reply.Refusal != "" {
+		t.Fatalf("read the inbox in %s: %+v, %v", name, reply, err)
+	}
 	return string(self.importAgent(ctx, t, client, room))
 }
 
