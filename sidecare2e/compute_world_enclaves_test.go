@@ -43,6 +43,7 @@ import (
 	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"golang.org/x/crypto/ssh"
 	"google.golang.org/protobuf/proto"
@@ -67,7 +68,9 @@ const (
 	enclaveWorldDisclosure  = "enclave:cathedral"
 	// The shape's 0.02 dollars an hour with the price list's 1.20 markup.
 	enclaveWorldHourNanoUsd = int64(24_000_000)
-	enclaveWorldTun         = "ur0"
+	// How long a start may take, its guest's enrollment and first keys included.
+	enclaveWorldStartTimeout = 3 * time.Minute
+	enclaveWorldTun          = "ur0"
 	// Longer than a room takes to boot here on a busy machine, and shorter than the product's own ten minutes.
 	enclaveWorldLaunchWait = 3 * time.Minute
 )
@@ -689,8 +692,21 @@ func (self *enclaveRoom) linkState() string {
 	if err == nil {
 		err = proto.Unmarshal(raw, result)
 	}
-	return fmt.Sprintf(", its session with the device %t, the last call that made none: %s; asked once more: harness %t, cards %t, %v; the device's link %+v, its own %+v",
-		met, cmp.Or(last, "none"), result.GetHarnessServing(), result.GetCardsTakenOver(), err, device.link.Stats(), self.guest.Sidecar().Stats().Subprotocol)
+	return fmt.Sprintf(", its session with the device %t, the last call that made none: %s; asked once more: harness %t, cards %t, %v; the device's link %+v, its own %+v%s%s",
+		met, cmp.Or(last, "none"), result.GetHarnessServing(), result.GetCardsTakenOver(), err, device.link.Stats(), self.guest.Sidecar().Stats().Subprotocol,
+		loggedOfPeer(device.world.T3(), device.device.T3Sidecar, clientId), loggedOfPeer(device.world.T3(), self.guest, device.device.Sidecar().Identity().ClientId))
+}
+
+// The last lines a sidecar logged that name its peer, its handshakes with it among them, which no run prints.
+func loggedOfPeer(t3 *sidecart3.T3World, from *sidecart3.T3Sidecar, peerId sidecar.Id) string {
+	var lines []string
+	for _, body := range t3.Net().Capture().Bodies(sidecartest.PrivacyClassLog, "sidecar "+from.Name) {
+		if line := strings.TrimSpace(string(body)); strings.Contains(line, peerId.String()) {
+			lines = append(lines, line[:min(len(line), 400)])
+		}
+	}
+	shown := lines[max(0, len(lines)-60):]
+	return fmt.Sprintf("\n%s logged %d lines of the other, the last %d:\n%s", from.Name, len(lines), len(shown), strings.Join(shown, "\n"))
 }
 
 // The provider's delete: whatever still runs in the room ends with it.
