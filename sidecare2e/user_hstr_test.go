@@ -896,7 +896,8 @@ func TestE2eUserHstr3(t *testing.T) {
 		if text := meters[0].Text(); !strings.Contains(text, " | budget left $0.00 (cost stop) | ") {
 			t.Errorf("a run past its cost stop shows %q", text)
 		}
-		costly.script.then(&userBot7Step{calls: []*computetest.ScriptedToolCall{userBot7Call(t, "costly-last", "read", map[string]any{"path": userHstr3Notes, "limit": 202})}})
+		// the run before ended at its turn, so its last result is still the newest
+		costly.script.then(&userBot7Step{after: "costly-again", calls: []*computetest.ScriptedToolCall{userBot7Call(t, "costly-last", "read", map[string]any{"path": userHstr3Notes, "limit": 202})}})
 		local := sam.script(t, docs, "sam-costly on the laptop's own model")
 		local.then(&userBot7Step{after: "costly-last", calls: []*computetest.ScriptedToolCall{userBot7Call(t, "local-read", "read", map[string]any{"path": userHstr3Notes, "limit": 203})}},
 			&userBot7Step{after: "local-read", text: "The notes are tidy."})
@@ -1107,6 +1108,12 @@ func (self *userHstrDana) checkEfforts(ctx context.Context, t testing.TB, run *u
 	defer func() {
 		if !read {
 			t.Logf("the phone read the calls %q of %s; it holds %v, and the laptop %v", kept, run.name, self.held(ctx, self.phoneRecord, run), self.held(ctx, self.desk.record, run))
+			// a device's log goes to the privacy capture alone, so why the laptop dropped a call shows only here
+			for _, line := range self.T3().Net().Capture().Bodies(sidecartest.PrivacyClassLog, "sidecar "+self.desk.device.Name) {
+				if bytes.Contains(line, []byte("did not record")) {
+					t.Logf("the laptop logged %.300s", line)
+				}
+			}
 		}
 	}()
 	awaitPassiveVaultT3(t, ctx, "both calls of "+run.name+" in the person's record", func(ctx context.Context) (bool, error) {
@@ -1481,6 +1488,10 @@ func TestE2eUserHstr7Later(t *testing.T) {
 func TestE2eUserHstr8(t *testing.T) {
 	const gib = int64(1) << 30
 	qualification := readDueCapacityQualification(t, "HSTR-8")
+	// the bench needs nothing of Dana's devices, so it reports even where her runs fail
+	report := measureUserHstr8Helpers(t)
+	t.Logf("optional-helper tasks: with helpers %+v", report.Optional)
+	t.Logf("optional-helper tasks: with one agent %+v", report.Alone)
 	shell := userHstr8Shell(t)
 	build := defaultDueHostSettings("build1")
 	build.Physical, build.Logical = userHstr8Cores, userHstr8Cores
@@ -1533,9 +1544,6 @@ func TestE2eUserHstr8(t *testing.T) {
 		}
 		world.checkPrivacy(t, authorization)
 	})
-	report := measureUserHstr8Helpers(t)
-	t.Logf("optional-helper tasks: with helpers %+v", report.Optional)
-	t.Logf("optional-helper tasks: with one agent %+v", report.Alone)
 	qualification.completed = true
 }
 

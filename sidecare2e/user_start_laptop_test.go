@@ -244,7 +244,7 @@ func TestE2eUserStart2RefusesASwappedKey(t *testing.T) {
 		} else {
 			laptop, number = loginUserStart2Laptop(ctx, t, world, userVariantLaptop)
 		}
-		anchor, err := phone.app.Core().Anchor()
+		anchor, err := phone.app.Core().LogAnchor()
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -68,7 +68,7 @@ type thr8Places struct {
 }
 
 func TestE2eUserThr8(t *testing.T) {
-	runThrDesk(t, "THR-8", "dana", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
+	runThrCase(t, "THR-8", "dana", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
 		places := openThr8Places(ctx, t, desk)
 		places.countAndColor(ctx, t)
 		places.question(ctx, t)
@@ -76,9 +76,8 @@ func TestE2eUserThr8(t *testing.T) {
 		places.commitClears(ctx, t)
 		places.dropAll(ctx, t)
 		places.leave(ctx, t)
-		private := desk.host.secrets()
-		private["a question"], private["a branch"], private["a pull request's title"] = "the plum bunting", thr8Lamp, "Paint the garden gate"
-		desk.requirePrivate(t, private)
+		// the agent at work and the line view's
+		desk.closes(ctx, t, 2, map[string]string{"a question": "the plum bunting", "a branch": thr8Lamp, "a pull request's title": "Paint the garden gate"})
 	})
 }
 

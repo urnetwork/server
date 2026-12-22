@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -127,19 +126,28 @@ func (self *userImportRoom) requireNoCredential(t testing.TB) {
 	}
 }
 
-// Fails unless the token the container's gateway gives the harness now lives an hour and no longer.
-func (self *userImportRoom) requireHourToken(ctx context.Context, t testing.TB, harness string) {
+// Fails unless each token the container's gateway gave the harness for its turns lives an hour and no longer, or where
+// it gives one to a command of the container's that is not the harness's.
+func (self *userImportRoom) requireHourTokens(ctx context.Context, t testing.TB, harness string) {
 	t.Helper()
-	output, err := self.exec(ctx, map[string]string{userImportRoomExpiryEnv: "1"}, "ur", "gateway", "token", "--harness", harness)
+	data, err := os.ReadFile(self.path("token-times"))
 	if err != nil {
-		t.Fatalf("the container's gateway token: %v", err)
+		t.Fatalf("the tokens the import's harness asked for: %v", err)
 	}
-	millis, err := strconv.ParseInt(strings.TrimSpace(output), 10, 64)
-	if err != nil {
-		t.Fatalf("the end of the container's gateway token: %v", err)
+	for line := range strings.Lines(string(data)) {
+		var name string
+		var given, ends int64
+		if _, err := fmt.Sscan(line, &name, &given, &ends); err != nil {
+			t.Fatalf("the times of a gateway token, %q: %v", line, err)
+		}
+		// the daemon counts the hour from a moment before the token is given
+		if life := time.Duration(ends-given) * time.Millisecond; name != harness || life <= 59*time.Minute || time.Hour < life {
+			t.Errorf("a gateway token of %s for %s lives %s more, not an hour", harness, name, life)
+		}
 	}
-	if end, now := time.UnixMilli(millis), time.Now(); !end.After(now) || end.After(now.Add(time.Hour)) {
-		t.Errorf("the gateway token of %s ends at %s, which is not within the hour from %s", harness, end, now)
+	if output, err := self.exec(ctx, nil, "ur", "gateway", "token", "--harness", harness); err == nil ||
+		!strings.Contains(err.Error(), sidecar.ErrEnclaveContainerCaller.Error()) {
+		t.Errorf("a command beside the import's %s asked for its gateway token: %v (%d bytes)", harness, err, len(output))
 	}
 }
 

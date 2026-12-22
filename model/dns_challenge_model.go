@@ -8,6 +8,10 @@ package model
 //     alias (§12.7; reading 11: under a claimed alias before its other records
 //     answer), holds at most two values: a wildcard's and the apex's, which
 //     validate at one name (RFC 8555 §8.4). TTL §12.6's challenge, 60.
+//   - A Team scope's zone repeats the label's set (§12.7; owner decision 40),
+//     so <name> is also <scope>.<label> for a scope the network's signed
+//     projection lists: a scope device's own certificate validates there. An
+//     alias has no scope zones, and scopes that cannot be read are none.
 //   - A verified custom domain's challenges sit at <acme_token>.acme.<root>
 //     itself, the target of the domain's one-time _acme-challenge CNAME
 //     (QD-175; DNS-M6-02): one of <root>'s own rows, under the same rules, for
@@ -103,8 +107,8 @@ func DefaultDnsChallengeSettings() *DnsChallengeSettings {
 // What one challenge write names.
 type DnsChallengeArgs struct {
 	Root string
-	// The name the challenges validate: <label>.<root> or <alias>.<root>, with
-	// or without a *. and a final dot.
+	// The name the challenges validate: <label>.<root>, <scope>.<label>.<root>
+	// or <alias>.<root>, with or without a *. and a final dot.
 	Name string
 	// At most two key authorizations' digests. None removes the challenge.
 	Values []string
@@ -135,34 +139,45 @@ func Testing_SetDnsChallengesPerNameHour(limit int64) (restore func()) {
 	}
 }
 
-// The challenge owner of name in root, and the network whose live label or
-// alias it is: zero for a custom domain's <acme_token>.acme.<root>, which is
-// <root>'s own row.
+// The challenge owner of name in root, and the network whose live label, Team
+// scope or alias it is: zero for a custom domain's <acme_token>.acme.<root>,
+// which is <root>'s own row.
 func resolveDnsChallengeNameInTx(ctx context.Context, query server.PgCanQuery, root string, name string) (string, server.Id, error) {
 	root = dnsLabelRoot(root)
 	name = strings.TrimPrefix(dns.CanonicalName(name), "*.")
 	if acmeToken, ok := strings.CutSuffix(name, "."+dnsAcmeChallengeLabel+"."+root); ok {
 		return resolveDnsAcmeChallengeTargetInTx(ctx, query, name, acmeToken)
 	}
-	label, rest, found := strings.Cut(name, ".")
-	if !found || rest != root || label == "" {
+	label, found := strings.CutSuffix(name, "."+root)
+	scope, scopedLabel, scoped := strings.Cut(label, ".")
+	if scoped {
+		label = scopedLabel
+	}
+	if !found || label == "" || strings.Contains(label, ".") || scoped && scope == "" {
 		return "", server.Id{}, fmt.Errorf("%w: %s", ErrDnsChallengeName, name)
 	}
 	var networkId *server.Id
+	var kind string
 	result, err := query.Query(
 		ctx,
-		`SELECT network_id FROM dns_label WHERE root = $1 AND label = $2 AND state = $3`,
+		`SELECT network_id, kind FROM dns_label WHERE root = $1 AND label = $2 AND state = $3`,
 		root,
 		label,
 		DnsLabelStateLive,
 	)
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
-			server.Raise(result.Scan(&networkId))
+			server.Raise(result.Scan(&networkId, &kind))
 		}
 	})
 	if networkId == nil {
 		return "", server.Id{}, fmt.Errorf("%w: %s", ErrDnsChallengeName, name)
+	}
+	if scoped {
+		scopes, ok := dnsNetworkScopeLabels(ctx, *networkId)
+		if !ok || kind != DnsLabelKindLabel || !slices.Contains(scopes, scope) {
+			return "", server.Id{}, fmt.Errorf("%w: %s", ErrDnsChallengeName, name)
+		}
 	}
 	return DnsChallengeLabel + "." + name, *networkId, nil
 }
