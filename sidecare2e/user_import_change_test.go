@@ -395,7 +395,7 @@ func userImportWarning(t testing.TB, app *sdk.Sidecar, name string) *sidecar.Pro
 }
 
 // The featured skills one device's panel lists (T54), each as its name and commit.
-func userImportFeatured(t testing.TB, app *sdk.Sidecar) []string {
+func userImportPanel(t testing.TB, app *sdk.Sidecar) []string {
 	t.Helper()
 	raw, err := app.Programs().Featured("")
 	shown := []string{}
@@ -455,7 +455,7 @@ func TestE2eUserImp13(t *testing.T) {
 		}
 		for app := range apps {
 			shows("after the scan", app, "")
-			if featured := userImportFeatured(t, apps[app]); !slices.Equal(featured, []string{stack + "@" + pinned}) {
+			if featured := userImportPanel(t, apps[app]); !slices.Equal(featured, []string{stack + "@" + pinned}) {
 				t.Fatalf("after the scan %s features %q", app, featured)
 			}
 		}
@@ -506,7 +506,7 @@ func TestE2eUserImp13(t *testing.T) {
 
 		// 6. nobody's panel lists it, and none can Get it from there
 		for app, shown := range apps {
-			if featured := userImportFeatured(t, shown); len(featured) != 0 {
+			if featured := userImportPanel(t, shown); len(featured) != 0 {
 				t.Fatalf("%s still features %q", app, featured)
 			}
 		}
