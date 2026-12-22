@@ -203,7 +203,10 @@ func (self *tierDesk) openLaptop(ctx context.Context, device *sidecart3.T3Device
 	if err := daemon.AddSidecar(running.Identity().NetworkId, running); err != nil {
 		t.Fatal(err)
 	}
-	methods := append(sidecar.DaemonComputeMethods(nil), sidecar.DaemonEventsMethod(daemon.Events()), &sidecar.DaemonMethod{
+	methods := append(sidecar.DaemonComputeMethods(&sidecar.DaemonComputeBackends{
+		// No harness runs here, so a caller that names no agent is a person.
+		Personal: func(_ context.Context, call *sidecar.DaemonCall) bool { return call.Agent == nil },
+	}), sidecar.DaemonEventsMethod(daemon.Events()), &sidecar.DaemonMethod{
 		Name: "status",
 		Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
 			identity, status := running.Identity(), running.Status()
@@ -303,6 +306,14 @@ func (self *tierDesk) advance(duration time.Duration) {
 	if self.stripeClock.Now().Before(self.clock.Now()) {
 		self.stripeClock.AdvanceTo(self.clock.Now())
 	}
+}
+
+// Moves to the first hour of the next UTC day, by which the ledger counts what
+// a network and its payer load.
+func (self *tierDesk) nextDay() {
+	self.t.Helper()
+	now := self.clock.Now().UTC()
+	self.advance(now.Truncate(24 * time.Hour).Add(25 * time.Hour).Sub(now))
 }
 
 // The runner's variant, seed and fault mode for one TIER case. A direct run
