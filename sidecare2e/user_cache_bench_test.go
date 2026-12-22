@@ -199,7 +199,7 @@ func newUserCache5Device(t testing.TB, ctx context.Context, world *directCompute
 		t.Fatal(err)
 	}
 	harness.SetHost(userBotFileWorkspace(t.TempDir()))
-	view, err := net6SdkApp(t, ctx, core, sidecar.HarnessDaemonMethods()).NewHarness("{}")
+	view, err := net6SdkApp(t, ctx, core, userCacheRunHarnessMethods(core)).NewHarness("{}")
 	if err != nil {
 		t.Fatal(err)
 	}

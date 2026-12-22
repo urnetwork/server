@@ -399,9 +399,21 @@ func (self *userVariantWorld) standApp(ctx context.Context, t testing.TB, phone 
 // Joins an enrolled app to the NAS's store: the number it shows for that store is the one the NAS shows for the app.
 func (self *userVariantWorld) JoinApp(ctx context.Context, t testing.TB, phone *userSdkPhone) {
 	t.Helper()
+	joinUserVariantApp(ctx, t, phone, self.Nas.Binding.SidecarId, func(sidecarId string) (string, func()) {
+		approving, number := self.previewAdmission(ctx, t, sidecarId)
+		return number, func() {
+			approving.Answer("yes")
+			approving.Finish()
+		}
+	})
+}
+
+// JoinApp for any device that holds the network's store: preview runs `ur approve device` there up to its question, and
+// answers the number it shows and the person's yes to it.
+func joinUserVariantApp(ctx context.Context, t testing.TB, phone *userSdkPhone, holderId sidecar.Id, preview func(sidecarId string) (string, func())) {
+	t.Helper()
 	core := phone.app.Core()
 	core.RefreshStoreJoin()
-	holderId := self.Nas.Binding.SidecarId
 	status, err := core.WaitStoreJoin(ctx, func(status *sidecar.StorageJoinStatus) bool {
 		candidate := status.Candidate(holderId)
 		return candidate != nil && candidate.SafetyNumber != ""
@@ -409,12 +421,11 @@ func (self *userVariantWorld) JoinApp(ctx context.Context, t testing.TB, phone *
 	if err != nil {
 		t.Fatalf("the phone found no store to join: %v (%+v)", err, status)
 	}
-	approving, number := self.previewAdmission(ctx, t, core.Identity().SidecarId.String())
+	number, approve := preview(core.Identity().SidecarId.String())
 	if shown := status.Candidate(holderId).SafetyNumber; shown != number {
-		t.Fatalf("the phone shows %s and the NAS %s", shown, number)
+		t.Fatalf("the phone shows %s and the store's device %s", shown, number)
 	}
-	approving.Answer("yes")
-	approving.Finish()
+	approve()
 	if err := core.ConfirmStoreJoin(holderId, number, sidecar.SidecarActConfirmed); err != nil {
 		t.Fatalf("confirm the store on the phone: %v", err)
 	}
