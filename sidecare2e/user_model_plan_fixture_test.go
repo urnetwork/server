@@ -329,6 +329,10 @@ func (self *userPlanWorld) configure(name string, settings *sidecar.SidecarSetti
 	settings.Oauth.Seal.SyncInterval = 2 * time.Second
 	// A list read before a device is online is read again within a case's waits, not a minute later.
 	settings.Infer.RemoteCatalogFailureRetryInterval = time.Second
+	// The models a host recommends are real ones, which no container runs: the scripted one stands in for them.
+	settings.Infer.LocalDefaults = []*sidecar.InferLocalDefault{
+		{Name: userPolicyLocal, DeviceClasses: []sidecar.InferDeviceClass{sidecar.InferDeviceClassDesktop}},
+	}
 }
 
 // One enrolled device with its own address and its own verified policy.
