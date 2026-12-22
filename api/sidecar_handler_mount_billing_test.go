@@ -197,7 +197,7 @@ func TestComputeApiCommunityCheckoutPayer(t *testing.T) {
 		)
 		buy := func(caller *handler.ComputeApiCaller) error {
 			sales := context.WithValue(ctx, computeApiSalesNetworkKey{}, networkId)
-			_, err := checkout(env, sales, caller, &handler.ComputeApiRequest{Body: []byte(`{"pack_credits":25}`)})
+			_, err := checkout(env, sales, caller, &handler.ComputeApiRequest{Body: []byte(`{"credits":25}`)})
 			return err
 		}
 		for _, caller := range []*handler.ComputeApiCaller{paid, stale} {
