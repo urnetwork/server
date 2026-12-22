@@ -349,9 +349,7 @@ func TestE2eUserDue15(t *testing.T) {
 			for _, turn := range deliveries[child] {
 				turn.stall.Release()
 			}
-			if err := child.agent.WaitForIdle(ctx); err != nil {
-				t.Fatal(err)
-			}
+			desk.idle(ctx, t, child.agent)
 			if ready := desk.card(t, child.id).Clock; ready.FirstReady.IsZero() || ready.FirstChecked != 1 {
 				t.Fatalf("%s landed unchecked: %+v", child.name, ready)
 			}
@@ -387,9 +385,7 @@ func TestE2eUserDue15(t *testing.T) {
 		reviewed.stall.Release()
 		role.request(ctx, t, ended)
 		ended.stall.Release()
-		if err := lead.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
+		desk.idle(ctx, t, lead)
 		card = desk.card(t, leadId)
 		if len(card.Results) != 1 || card.Results[0].Stage != "delivered" || card.Results[0].Checks != "passed" || card.Results[0].Checkpoint == "" ||
 			!strings.Contains(card.Results[0].Review, "It answers a request end to end.") {
