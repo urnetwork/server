@@ -11,6 +11,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -29,6 +30,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 
 	"github.com/urnetwork/server/session"
@@ -219,6 +221,18 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 	self.enclaves.policy, self.enclaves.signed, self.enclaves.tickets = self.compute.fakePolicy, self.compute.policy, self.compute.tickets
 	self.enclaves.providers = self.compute.settings.Providers
 	self.enclaves.admitProvider()
+	// the device hears only that a launch was not taken, so a failed test shows what the broker's log says of it
+	serviceLog := self.compute.serviceLog
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		for _, line := range serviceLog.Bodies(sidecartest.PrivacyClassLog, "compute") {
+			if bytes.Contains(line, []byte("enclave")) {
+				t.Logf("the broker's log: %s", bytes.TrimSpace(line))
+			}
+		}
+	})
 	self.tee = installBotHiringTee(t, ctx, self.compute)
 	publishUserReviewBudget(t, ctx, self.compute)
 	self.compute.awaitBroker(ctx)
