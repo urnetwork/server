@@ -103,14 +103,34 @@ func (self *userImportRoomWorld) requireGone(ctx context.Context, t testing.TB, 
 	if state := self.sponsor.saved(ctx, target.EnclaveId, target.Incarnation); state != nil {
 		t.Fatalf("Dana's settings still hold the removed import's enclave: %+v", state)
 	}
-	awaitPassiveVaultT3(t, ctx, "the removed import's hold to end", func(step context.Context) (bool, error) {
-		balance, err := self.client(self.desk.device).Balance(step)
-		if err != nil {
-			return false, err
+	// the broker's meter charges what the room ran until it ended and gives the rest of its hold back, and no later pass
+	// charges it again
+	meter := newUserImportMeter(t, self)
+	until := meter.window(ctx, t, target).RunningUntil
+	if until.IsZero() {
+		t.Fatal("the broker has no end of the removed import's running time")
+	}
+	charged := func() (total int64) {
+		for _, charge := range self.chargesByOperation(ctx, self.desk.device) {
+			if charge.EnclaveId != nil && *charge.EnclaveId == target.EnclaveId {
+				total += charge.AmountNanoUsd
+			}
 		}
-		running, err := self.runningHold(step)
-		return balance.HeldNanoUsd == running, err
-	})
+		return total
+	}
+	meter.run(ctx, t, until.Add(time.Second))
+	ran := charged()
+	meter.run(ctx, t, until.Add(6*time.Second))
+	if later := charged(); ran <= 0 || later != ran {
+		t.Errorf("five seconds on, the removed import was charged %d after %d", later, ran)
+	}
+	balance, err := self.client(self.desk.device).Balance(ctx)
+	if err != nil {
+		t.Fatalf("the balance once the import is removed: %v", err)
+	}
+	if running, err := self.runningHold(ctx); err != nil || balance.HeldNanoUsd != running {
+		t.Errorf("once the import is removed, %d is held and the running enclaves need %d: %v", balance.HeldNanoUsd, running, err)
+	}
 }
 
 // The import's row in the program list one of Dana's devices shows (T13).
@@ -130,6 +150,7 @@ func userImportListed(t testing.TB, app *sdk.Sidecar, name string) *sidecar.Prog
 func TestE2eUserImp14(t *testing.T) {
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Packs = []string{computetest.FakePackStack, computetest.FakePackSkills}
+	settings.ProviderHourNanoUsd, settings.ChargeInterval = 30_000_000_000, time.Second
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		const stack, skills = computetest.FakePackStack, computetest.FakePackSkills
 		const asked, asked2 = "What is left before the release, nasturtium?", "Greet the team, periwinkle."
@@ -443,6 +464,7 @@ func TestE2eUserImp13(t *testing.T) {
 	qualification := readUserToolQualification(t, "IMP-13")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Timeout *= 2
+	settings.ProviderHourNanoUsd, settings.ChargeInterval = 30_000_000_000, time.Second
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, dana *userImportRoomWorld) {
 		const stack, source, asked = computetest.FakePackStack, "stackpack/stackpack", "What did we ship this week, celandine?"
 		sam := dana.addPerson(ctx, t, "sam")
