@@ -728,7 +728,8 @@ func (self *botHiringTrace) observe(event *sidecar.HarnessEvent) {
 		case self.uiEvents <- event:
 		default:
 		}
-	case sidecar.HarnessEventToolExecutionEnd, sidecar.HarnessEventAgentSpawned, sidecar.HarnessEventMessageEnd, sidecar.HarnessEventCallResumed:
+	case sidecar.HarnessEventToolExecutionEnd, sidecar.HarnessEventAgentSpawned, sidecar.HarnessEventMessageEnd, sidecar.HarnessEventCallResumed,
+		sidecar.HarnessEventAgentSettled:
 		self.stateLock.Lock()
 		self.events = append(self.events, event)
 		self.stateLock.Unlock()
@@ -763,15 +764,21 @@ func (self *botHiringTrace) requireTool(t testing.TB, id string, failed bool, te
 	t.Fatalf("the Harness emitted no completed tool call %q", id)
 }
 
-// What each failed model turn said, by agent.
+// What each failed model turn and each run that ended in an error said, by agent.
 func (self *botHiringTrace) failures() []string {
 	failures := []string{}
 	for _, event := range self.snapshot() {
-		if event.Type != sidecar.HarnessEventMessageEnd {
-			continue
+		var said string
+		switch event.Type {
+		case sidecar.HarnessEventMessageEnd:
+			if message := event.Message(); message != nil {
+				said = string(message.Field("errorMessage"))
+			}
+		case sidecar.HarnessEventAgentSettled:
+			said = string(event.Field("errorMessage"))
 		}
-		if message := event.Message(); message != nil && message.Field("errorMessage") != nil {
-			failures = append(failures, event.Agent+": "+string(message.Field("errorMessage")))
+		if said != "" {
+			failures = append(failures, event.Agent+": "+said)
 		}
 	}
 	return failures
