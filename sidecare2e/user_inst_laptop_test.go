@@ -107,7 +107,13 @@ func inst1ReleaseUr(t testing.TB, what string, args *computetest.FakeReleaseUrAr
 	if err != nil {
 		t.Fatal(err)
 	}
-	binary := filepath.Join(t.TempDir(), "ur")
+	// not in t.TempDir, whose one cleanup would then run after the shared close looked for what is left
+	dir, err := os.MkdirTemp("", "ur-inst-release-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	binary := filepath.Join(dir, "ur")
 	if err := os.WriteFile(binary, program.Ur, 0o755); err != nil {
 		t.Fatal(err)
 	}
