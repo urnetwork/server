@@ -154,8 +154,9 @@ func insertContractIdDayAnswerFixture(t testing.TB, ctx context.Context, today t
 
 // Each statement answers as it did without its day: the same rows, in the same
 // order where it asks for one, the same count of changed rows and the same rows
-// left, for every contract of the fixture, in a generic plan as in a custom one. A debit batch
-// over contracts of many days settles every reserved escrow of its grant.
+// left, for every contract of the fixture, in a generic plan as in a custom one.
+// A debit batch over contracts of many days settles every reserved escrow of its
+// grant, and an owner batch reads every open contract of them.
 func TestContractIdDayLastStatementsAnswerAsWithoutTheirDay(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -198,6 +199,12 @@ func TestContractIdDayLastStatementsAnswerAsWithoutTheirDay(t *testing.T) {
 				t.Fatalf("%s answered for no contract, so it compared nothing", statement.name)
 			}
 			t.Logf("%s answered for %d of %d ids", statement.name, answered, len(fixture.contractIds))
+		}
+
+		// a page's owner batch reads up to two grants of each open contract
+		batchRead := compare("force close owner batch of many days", forceCloseDeadlineOwnerSql, []any{fixture.contractIds}, fixture.contractIds...)
+		if batchRead != int64(2*fixture.unsettledCount) {
+			t.Fatalf("the owner batch read %d rows, want %d", batchRead, 2*fixture.unsettledCount)
 		}
 
 		amounts := make([]ByteCount, len(fixture.contractIds))

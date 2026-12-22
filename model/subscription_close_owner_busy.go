@@ -23,7 +23,7 @@ import (
 )
 
 // The contract and its escrows, both bound to its day (contract_id_day_bound.go).
-var forceCloseDeadlineOwnerSql = `SELECT contract.expiration_time, escrow.balance_id
+var forceCloseRowDeadlineOwnerSql = `SELECT contract.expiration_time, escrow.balance_id
 			FROM (SELECT contract_id, expiration_time FROM transfer_contract
 				WHERE contract_id=$1 AND ` + contractIdDaysBoundSql("contract_id") + ` AND outcome IS NULL OFFSET 0) AS contract
 			LEFT JOIN LATERAL (SELECT balance_id FROM transfer_escrow
@@ -34,7 +34,7 @@ var forceCloseDeadlineOwnerSql = `SELECT contract.expiration_time, escrow.balanc
 // a transaction or lock. Found is false for a closed or missing contract.
 func readForceCloseDeadlineOwner(ctx context.Context, contractId server.Id) (found bool, expiration *time.Time, balanceIds []server.Id) {
 	server.Db(ctx, func(conn server.PgConn) {
-		rows, err := conn.Query(ctx, renderContractIdDays(forceCloseDeadlineOwnerSql, contractId),
+		rows, err := conn.Query(ctx, renderContractIdDays(forceCloseRowDeadlineOwnerSql, contractId),
 			contractId, deadlineEscrowRowLimit+1)
 		server.WithPgResult(rows, err, func() {
 			for rows.Next() {
