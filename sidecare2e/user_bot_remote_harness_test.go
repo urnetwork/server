@@ -552,7 +552,7 @@ func startUserBot5Daemon(ctx context.Context, t testing.TB, desktop *sidecart3.T
 		daemon.Close()
 		t.Fatal(err)
 	}
-	for _, method := range sidecar.HarnessDaemonMethods() {
+	for _, method := range daemon.HarnessMethods() {
 		if err := daemon.RegisterMethod(method); err != nil {
 			daemon.Close()
 			t.Fatal(err)
