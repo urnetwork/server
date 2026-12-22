@@ -123,7 +123,8 @@ func runUserPayEnclaveKeeper(t *testing.T) {
 			}
 			runPayMockTopupWorker(ctx, world, outcome)
 			requirePay3Meter(ctx, world, client, "on", want)
-			if cycle != 4 {
+			// the third block uses up the cap, whatever the balance is
+			if cycle < 3 {
 				runPayMockTopupWorker(ctx, world, "above")
 			} else {
 				runPayMockTopupWorker(ctx, world, "limited")

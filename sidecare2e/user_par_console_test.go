@@ -438,9 +438,10 @@ func (self *userParStack) heldStates(ctx context.Context, t testing.TB, link *us
 	}
 	return []*userPar12State{
 		{name: "streaming", hold: func(console *userPar12Console, prompt string) *userPar12Hold {
+			// the console writes an answer a line at a time, so its first line ends before the rest is held
 			const begun = "The first section is ready."
 			stall := computetest.NewScriptedStall(1)
-			self.model.onAsked(prompt, &computetest.ScriptedTurn{Text: []string{begun, " So is the rest."}, Stall: stall,
+			self.model.onAsked(prompt, &computetest.ScriptedTurn{Text: []string{begun + "\n", "So is the rest."}, Stall: stall,
 				Usage: &sidecar.InferUsage{InputTokens: 11, OutputTokens: 5}})
 			return &userPar12Hold{sameTurn: 1, release: stall.Release, held: func() {
 				waitUserBot5Stall(ctx, t, stall, "the streaming answer")

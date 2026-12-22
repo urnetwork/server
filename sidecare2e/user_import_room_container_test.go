@@ -1,0 +1,542 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// The agents' container of an import's room, as IMP-6 to IMP-10 reach it. Its socket, its MCP server, its hooks, its
+// gateway and the Harness's service around it are the enclave daemon's own (sidecar/cli/cmd_harness_serve.go and
+// cmd_enclave_daemon.go), over the container stand-in of user_par_enclave_test.go: the root is a directory here, and
+// each command is a real process group.
+//
+// The room's `ur` is the release's own for the relay and the hooks. The image's build of it, which asks the container's
+// socket for a gateway grant instead of asking the person, exists for measured boot alone, so this test binary stands
+// in for those two commands as `ur-room`, through the same socket methods and the same installer.
+package sidecare2e
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/mcp"
+)
+
+const (
+	userImportRoomInstance = "import"
+	// The name this test binary runs under as the image's `ur install` and `ur gateway token`.
+	userImportRoomUrName = "ur-room"
+)
+
+// The image's ur: the release's own, but for the two commands only the image's build has.
+const userImportRoomUr = `#!/bin/sh
+case "$1" in
+install|gateway) exec "${0%/*}/` + userImportRoomUrName + `" "$@" ;;
+esac
+exec "${0%/*}/release/ur" "$@"
+`
+
+// A test binary started as the image's ur is that command, before the testing package reads a flag.
+func init() {
+	if filepath.Base(os.Args[0]) != userImportRoomUrName {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	err := runUserImportRoomUr(ctx, os.Args[1:])
+	cancel()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ur: %v\n", err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+// `ur install <harness> --gateway` and `ur gateway token`, as sidecar/cli/cmd_gateway_enclave.go runs them.
+func runUserImportRoomUr(ctx context.Context, args []string) error {
+	instance := os.Getenv("UR_INSTANCE")
+	socketPath, err := sidecar.DaemonSocketPath(instance)
+	if err != nil {
+		return err
+	}
+	call := func(method string, params any, result any) error {
+		client, err := sidecar.DialDaemon(ctx, socketPath, &sidecar.DaemonHello{
+			Mode: sidecar.DaemonModeControl, Version: sidecar.Version, Pid: int64(os.Getpid()),
+		})
+		if err != nil {
+			return err
+		}
+		defer client.Close()
+		return client.Call(ctx, method, params, false, result)
+	}
+	option := func(name string) string {
+		for index, arg := range args {
+			if value, found := strings.CutPrefix(arg, name+"="); found {
+				return value
+			}
+			if arg == name && index+1 < len(args) {
+				return args[index+1]
+			}
+		}
+		return ""
+	}
+	grant := &sidecar.EnclaveContainerGrant{}
+	switch {
+	case len(args) == 3 && args[0] == "install" && args[2] == "--gateway":
+		if err := call(sidecar.EnclaveContainerGatewayGrantMethod, &sidecar.EnclaveContainerGrantRequest{Harness: args[1]}, grant); err != nil {
+			return err
+		}
+		return installUserImportRoomHarness(instance, args[1], grant)
+	case 2 <= len(args) && args[0] == "gateway" && args[1] == "token":
+		harness, agent := option("--harness"), option("--agent")
+		if err := call(sidecar.EnclaveContainerGatewayGrantMethod, &sidecar.EnclaveContainerGrantRequest{
+			Harness: harness, Agent: agent, Network: option("--network"), Preview: true, Existing: true,
+		}, grant); err != nil {
+			return err
+		}
+		if err := sidecar.ProveContainerGateway(ctx, sidecar.DefaultGatewaySettings(), grant); err != nil {
+			return err
+		}
+		token := &sidecar.EnclaveContainerToken{}
+		if err := call(sidecar.EnclaveContainerGatewayTokenMethod, &sidecar.EnclaveContainerTokenRequest{Harness: grant.Harness, Agent: grant.Agent}, token); err != nil {
+			return err
+		}
+		if !strings.HasPrefix(token.Token, sidecar.GatewayTokenPrefix) {
+			return sidecar.ErrEnclaveContainerNoGrant
+		}
+		_, err := fmt.Println(token.Token)
+		return err
+	}
+	return fmt.Errorf("the image has no ur %v", args)
+}
+
+// Writes the harness's entries, its gateway settings among them, into the room's own home.
+func installUserImportRoomHarness(instance string, harness string, grant *sidecar.EnclaveContainerGrant) error {
+	state, err := sidecar.SidecarStateDirectory(instance)
+	if err != nil {
+		return err
+	}
+	gateway := &mcp.HarnessGateway{
+		NetworkId: grant.NetworkId, Port: grant.Port, Agent: grant.Agent, Tiers: grant.Tiers,
+		StreamIdleTimeoutMillis: sidecar.DefaultGatewaySettings().HarnessStreamIdleTimeout.Milliseconds(),
+	}
+	for _, model := range grant.Models {
+		gateway.Models = append(gateway.Models, &mcp.HarnessGatewayModel{
+			Name: model.Name, ContextWindow: model.ContextWindow, MaxOutput: model.MaxOutput,
+			Tools: model.Tools, Images: model.Images, Effort: model.Effort,
+		})
+	}
+	plan, err := mcp.PlanHarnessInstall(&mcp.HarnessInstallArgs{
+		Harness: harness, Instance: instance, Home: os.Getenv("HOME"), UrPath: filepath.Join(filepath.Dir(os.Args[0]), "ur"),
+		StateDirectory: state, Enclave: true, RecordRequired: true, Gateway: gateway, Ingest: sidecar.DefaultSidecarSettings().Ingest,
+	})
+	if err != nil {
+		return err
+	}
+	defer plan.Close()
+	return plan.Write()
+}
+
+// The container stand-in, whose processes the room's socket and gateway also know by their ancestry: a process is in
+// the container where one of its ancestors is a command the container started. Safe for concurrent use.
+type userImportRoomSystem struct {
+	*userParContainer
+}
+
+var _ sidecar.EnclaveContainerSystem = (*userImportRoomSystem)(nil)
+
+func (self *userImportRoomSystem) Listen(_ int, network string, address string) (net.Listener, error) {
+	return net.Listen(network, address)
+}
+
+// The container has the runner's own pid namespace, so a pid in it is the same outside.
+func (self *userImportRoomSystem) NamespacePid(pid int, leaderPid int) (int, bool) {
+	processes := sidecar.SystemProcessTable()
+	for current := pid; 1 < current && current != leaderPid; {
+		if self.runs(current) {
+			return pid, true
+		}
+		process, err := processes.Process(current)
+		if err != nil {
+			return 0, false
+		}
+		current = process.ParentPid
+	}
+	return 0, false
+}
+
+// Whether pid is a command of the container's that still runs.
+func (self *userImportRoomSystem) runs(pid int) bool {
+	return slices.ContainsFunc(self.started(), func(run *userParRun) bool {
+		select {
+		case <-run.done:
+			return false
+		default:
+			return run.process == pid
+		}
+	})
+}
+
+// As userParContainer runs one, known to the container before its first call can reach the socket.
+func (self *userImportRoomSystem) Run(_ context.Context, command *sidecar.EnclaveContainerCommand) (sidecar.EnclaveContainerProcess, error) {
+	program := slices.Index(command.Argv[2:], "--")
+	if program < 0 || len(command.Argv) <= program+3 {
+		return nil, fmt.Errorf("the room got no program: %v", command.Argv)
+	}
+	entered, argv := command.Argv[2:program+2], command.Argv[program+3:]
+	dir := self.root
+	for _, argument := range entered {
+		if name, found := strings.CutPrefix(argument, "--wdns="); found {
+			dir = filepath.Join(self.root, name)
+		}
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Dir, cmd.Env = dir, slices.Clone(command.Env)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = command.Stdin, command.Stdout, command.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	run := &userParRun{command: strings.Join(argv, " "), process: cmd.Process.Pid, done: make(chan struct{})}
+	self.userParContainer.runs = append(self.userParContainer.runs, run)
+	return &userParProcess{cmd: cmd, run: run}, nil
+}
+
+// Who dialed the room's socket, by the kernel's word, as the enclave's build reads it.
+func userImportRoomPeer(conn net.Conn) (sidecar.EnclaveContainerPeer, error) {
+	unix, ok := conn.(*net.UnixConn)
+	if !ok {
+		return sidecar.EnclaveContainerPeer{}, errors.New("the room's socket is no unix socket")
+	}
+	raw, err := unix.SyscallConn()
+	if err != nil {
+		return sidecar.EnclaveContainerPeer{}, err
+	}
+	var credentials *syscall.Ucred
+	var readErr error
+	if err := raw.Control(func(descriptor uintptr) {
+		credentials, readErr = syscall.GetsockoptUcred(int(descriptor), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
+	}); err != nil || readErr != nil {
+		return sidecar.EnclaveContainerPeer{}, errors.Join(err, readErr)
+	}
+	return sidecar.EnclaveContainerPeer{Pid: int(credentials.Pid), Uid: credentials.Uid, Gid: credentials.Gid}, nil
+}
+
+// Makes the container's directories and programs.
+func (self *userImportRoom) prepare(executable string) error {
+	root, err := os.MkdirTemp("", "ur-room-")
+	if err != nil {
+		return err
+	}
+	self.root = root
+	binary, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	for _, dir := range []string{"home", "run/ur", "state/ur/" + userImportRoomInstance, "config", "bin/release", "work", "etc/claude-code"} {
+		if err := os.MkdirAll(self.path(dir), 0o700); err != nil {
+			return err
+		}
+	}
+	links := map[string]string{"bin/" + userImportRoomUrName: binary, "bin/release/ur": executable}
+	for name := range userFlHarnessClients {
+		links["bin/"+name] = binary
+	}
+	for name, target := range links {
+		if err := os.Symlink(target, self.path(name)); err != nil {
+			return err
+		}
+	}
+	self.env = []string{
+		"HOME=" + self.path("home"), "XDG_RUNTIME_DIR=" + self.path("run"), "XDG_STATE_HOME=" + self.path("state"),
+		"XDG_CONFIG_HOME=" + self.path("config"), "UR_INSTANCE=" + userImportRoomInstance,
+		"PATH=" + self.path("bin") + ":/usr/local/bin:/usr/bin:/bin", "TERM=dumb",
+	}
+	return os.WriteFile(self.path("bin/ur"), []byte(userImportRoomUr), 0o755)
+}
+
+// A file of the container's, outside it.
+func (self *userImportRoom) path(name string) string { return filepath.Join(self.root, name) }
+
+// Runs one command in the container and answers all it printed.
+func (self *userImportRoom) exec(ctx context.Context, env map[string]string, argv ...string) (string, error) {
+	output := &userParSyncBuffer{}
+	environ := slices.Clone(self.env)
+	for name, value := range env {
+		environ = append(environ, name+"="+value)
+	}
+	process, err := self.container.Exec(ctx, &sidecar.EnclaveContainerExec{User: "root", Argv: argv, Env: environ, Dir: "/work", Stdout: output, Stderr: output})
+	if err != nil {
+		return "", err
+	}
+	stop := context.AfterFunc(ctx, func() { process.Kill() })
+	defer stop()
+	code, err := process.Wait()
+	if err == nil && code != 0 {
+		err = fmt.Errorf("%v ended with %d: %s", argv, code, output.String())
+	}
+	return output.String(), errors.Join(err, ctx.Err())
+}
+
+// A command's output, written by the process's copier and read by the test.
+type userParSyncBuffer struct {
+	stateLock sync.Mutex
+	text      strings.Builder
+}
+
+func (self *userParSyncBuffer) Write(data []byte) (int, error) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.text.Write(data)
+}
+
+func (self *userParSyncBuffer) String() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.text.String()
+}
+
+// Serves the agents' role, as startUrEnclaveHarness and buildUrEnclaveHarness do in the image: the container's socket,
+// its MCP server and hooks, the container, the Harness's service and the gateway, closed in the reverse order.
+func (self *userImportRoom) serve(ctx context.Context, binding *sidecar.EnclaveSshBinding, address netip.Addr,
+	read func(context.Context) (*sidecar.EnclaveDaemonSponsorSettings, error)) (_ *sidecar.EnclaveDaemonService, returnErr error) {
+	core, settings := self.room.guest.Sidecar(), self.room.guest.Settings
+	networkId := core.Identity().NetworkId
+	self.system = &userImportRoomSystem{userParContainer: &userParContainer{root: self.root, bin: self.path("bin")}}
+	containerSettings := sidecar.DefaultEnclaveContainerSettings()
+	// no user namespace here: the container's root is the runner's own user
+	containerSettings.Agents.UidBase, containerSettings.Agents.UidCount = uint32(os.Getuid()), 1
+	containerSettings.ExecSearchPath = self.path("bin") + ":/usr/local/bin:/usr/bin:/bin"
+	socketSettings := *containerSettings.Socket
+	socketSettings.Path = self.path("run/ur/" + userImportRoomInstance + ".sock")
+	socketSettings.MountPath = filepath.Join(filepath.Dir(socketSettings.MountPath), userImportRoomInstance+".sock")
+	containerSettings.Socket = &socketSettings
+	container, err := sidecar.NewEnclaveContainer(&sidecar.EnclaveContainerArgs{
+		Settings: containerSettings, Role: sidecar.EnclaveContainerRoleAgents, System: self.system, Firewall: self.system,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("plan the room's container: %w", err)
+	}
+	closes := []func(){}
+	stop := sync.OnceFunc(func() {
+		for _, end := range slices.Backward(closes) {
+			end()
+		}
+	})
+	defer func() {
+		if returnErr != nil {
+			stop()
+		}
+	}()
+
+	dispatch, cancel := context.WithCancel(ctx)
+	closes = append(closes, cancel)
+	daemon, err := binding.ContainerDispatcher(dispatch)
+	if err != nil {
+		return nil, fmt.Errorf("the container's dispatcher: %w", err)
+	}
+	closes = append(closes, func() { daemon.RemoveSidecar(networkId) })
+	server := mcp.NewMcpServer(mcp.DaemonOf(daemon), mcp.NewMcpServerSettings(settings, sidecar.Version))
+	ingest := mcp.NewIngest(&mcp.IngestArgs{Server: server, Record: settings.Record})
+	closes = append(closes, func() {
+		closing, finish := context.WithTimeout(context.Background(), containerSettings.StopTimeout)
+		defer finish()
+		ingest.Close(closing)
+	})
+	catalog := mcp.NewDaemonMcpCatalog(server, ingest)
+	catalog.Install(server)
+	mcp.InstallMcpCatalogPlaceholders(catalog, server)
+	mcp.NewDaemonMcpResources(dispatch, server).Install()
+	if err := daemon.RegisterMode(sidecar.DaemonModeMcp, server.Serve); err != nil {
+		return nil, err
+	}
+	for _, method := range server.DaemonMethods() {
+		if err := daemon.RegisterMethod(method); err != nil {
+			return nil, err
+		}
+	}
+	gateway, err := binding.ContainerGateway(daemon, server.Binder().GatewayRunBinder(), container)
+	if err != nil {
+		return nil, fmt.Errorf("the container's gateway: %w", err)
+	}
+	closes = append(closes, gateway.Close)
+
+	socket, err := sidecar.NewEnclaveContainerSocket(&sidecar.EnclaveContainerSocketArgs{
+		Settings: containerSettings.Socket, Local: settings.LocalSettings, Ingest: settings.Ingest, Version: sidecar.Version,
+		Container: container, Host: sidecar.NewEnclaveContainerDaemonHost(daemon, networkId), Gateway: gateway,
+		InboxGuard: func(ctx context.Context, repo, path string) bool {
+			id, err := sidecar.ParseId(repo)
+			return err != nil || ctx.Err() != nil || core.AgentsInboxRepo(id)
+		},
+		Peer: userImportRoomPeer,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("the container's socket: %w", err)
+	}
+	listener, err := socket.Listen()
+	if err != nil {
+		return nil, err
+	}
+	if err := container.Start(ctx); err != nil {
+		listener.Close()
+		return nil, fmt.Errorf("start the room's container: %w", err)
+	}
+	self.container = container
+	closes = append(closes, func() {
+		for _, run := range self.system.started() {
+			select {
+			case <-run.done:
+			default:
+				syscall.Kill(-run.process, syscall.SIGKILL)
+			}
+		}
+		stopping, finish := context.WithTimeout(context.Background(), containerSettings.StopTimeout)
+		defer finish()
+		if err := container.Stop(stopping); err != nil {
+			self.world.t.Errorf("stop the room's container: %v", err)
+		}
+	})
+	socketCtx, endSocket := context.WithCancel(ctx)
+	socketDone := make(chan struct{})
+	go func() {
+		defer close(socketDone)
+		socket.Serve(socketCtx, listener)
+	}()
+	closes = append(closes, func() {
+		endSocket()
+		<-socketDone
+	})
+	supervisorDone, err := container.SupervisorDone()
+	if err != nil {
+		return nil, err
+	}
+	if !address.IsValid() {
+		return nil, sidecar.ErrEnclaveDaemonUnavailable
+	}
+	service, err := binding.StartHarness(ctx, container, read, func() {})
+	if err != nil {
+		return nil, fmt.Errorf("start the room's Harness: %w", err)
+	}
+	closes = append(closes, service.Close)
+	if err := gateway.Start(); err != nil {
+		return nil, fmt.Errorf("start the room's gateway: %w", err)
+	}
+	// first, while the socket still takes the harness's last hook
+	closes = append(closes, self.endSession)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-supervisorDone:
+		case <-socketDone:
+		case <-service.Done:
+		case <-socketCtx.Done():
+		}
+	}()
+	close(self.served)
+	return &sidecar.EnclaveDaemonService{Done: done, Close: stop,
+		Dependencies: append([]<-chan struct{}{supervisorDone, service.Done, socketDone}, service.Dependencies...)}, nil
+}
+
+// The recorded harness of the import, one process in its container for as long as the room runs. It is the one of
+// user_fl_harness_process_test.go, so what the import sees is what `ur install` wrote.
+type userImportRoomSession struct {
+	id      string
+	binary  string
+	process sidecar.EnclaveContainerProcess
+	input   *os.File
+	encoder *json.Encoder
+	decoder *json.Decoder
+	output  *userParSyncBuffer
+	// one call at a time, as a harness takes its person's and its model's
+	callLock sync.Mutex
+	ended    bool
+}
+
+// Starts the import's harness on the gateway settings its install wrote.
+func (self *userImportRoom) openSession(ctx context.Context, binary string) (*userImportRoomSession, error) {
+	args := []string{self.path("bin/" + binary)}
+	switch binary {
+	case userFlClaude:
+		args = append(args, "--settings", mcp.ClaudeGatewaySettingsPath(self.path("home")))
+	case userFlCodex:
+		args = append(args, "--profile", "ur")
+	default:
+		return nil, fmt.Errorf("no recorded %s", binary)
+	}
+	stdin, input, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	output, stdout, err := os.Pipe()
+	if err != nil {
+		return nil, errors.Join(err, stdin.Close(), input.Close())
+	}
+	session := &userImportRoomSession{id: "import-" + sidecar.NewId().String(), binary: binary, input: input,
+		encoder: json.NewEncoder(input), decoder: json.NewDecoder(output), output: &userParSyncBuffer{}}
+	session.process, err = self.container.Exec(ctx, &sidecar.EnclaveContainerExec{
+		User: "root", Argv: args, Dir: "/work", Env: append(slices.Clone(self.env), userFlHarnessEnv+"="+session.id,
+			userFlManagedSettingsEnv+"="+self.path("etc/claude-code/managed-settings.json")),
+		Stdin: stdin, Stdout: stdout, Stderr: session.output,
+	})
+	stdin.Close()
+	stdout.Close()
+	if err != nil {
+		return nil, errors.Join(err, input.Close(), output.Close())
+	}
+	if _, err := session.read("start"); err != nil {
+		return nil, errors.Join(err, session.process.Kill())
+	}
+	return session, nil
+}
+
+func (self *userImportRoomSession) read(op string) (*userFlHarnessReply, error) {
+	reply := &userFlHarnessReply{}
+	if err := self.decoder.Decode(reply); err != nil {
+		return nil, fmt.Errorf("the import's %s ended at %s: %w\n%s", self.binary, op, err, self.output.String())
+	}
+	if reply.Error != "" {
+		return nil, fmt.Errorf("the import's %s at %s: %s\n%s", self.binary, op, reply.Error, self.output.String())
+	}
+	return reply, nil
+}
+
+func (self *userImportRoomSession) call(call *userFlHarnessCall) (*userFlHarnessReply, error) {
+	self.callLock.Lock()
+	defer self.callLock.Unlock()
+	if self.ended {
+		return nil, fmt.Errorf("the import's %s has left", self.binary)
+	}
+	if err := self.encoder.Encode(call); err != nil {
+		return nil, fmt.Errorf("type into the import's %s: %w\n%s", self.binary, err, self.output.String())
+	}
+	return self.read(call.Op)
+}
+
+// Leaves the harness, or, where a call holds it, lets the container's stop end it.
+func (self *userImportRoom) endSession() {
+	session := self.current()
+	if session == nil || !session.callLock.TryLock() {
+		return
+	}
+	defer session.callLock.Unlock()
+	if session.ended {
+		return
+	}
+	session.ended = true
+	session.encoder.Encode(&userFlHarnessCall{Op: "end"})
+	if _, err := session.read("end"); err != nil {
+		self.world.t.Logf("%v", err)
+	}
+	session.input.Close()
+	session.process.Wait()
+}

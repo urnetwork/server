@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,6 +25,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -260,7 +262,7 @@ func (self *userFlSupportRun) send(t testing.TB, ctx context.Context, text strin
 type userFlSupporter struct {
 	world       *World
 	policy      *userFlSupportPolicy
-	service     *userHelpService
+	service     *sidecartest.FakeSupport
 	vault       sidecar.Id
 	laptop      userSafetySupportDevice
 	phone       userSafetySupportDevice
@@ -275,6 +277,29 @@ type userFlSupporter struct {
 	agent string
 	// Everything FakeSupport must hold, and nothing else.
 	delivered int
+}
+
+// URnetwork's support as one person's two devices reach it, which answers as
+// the real service does. Her first message opens the conversation that her
+// agents continue.
+func openUserFlSupport(t testing.TB, laptop, phone *sidecart3.T3Device) *sidecartest.FakeSupport {
+	t.Helper()
+	entryId, err := strconv.ParseInt(userHelpEntry, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := sidecartest.DefaultFakeSupportSettings()
+	settings.Host, settings.FirstEntryId = userHelpHost, entryId
+	service, err := sidecartest.NewFakeSupport(&sidecartest.FakeSupportArgs{Settings: settings})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(service.Close)
+	for name, device := range map[string]*sidecart3.T3Device{"laptop": laptop, "phone": phone} {
+		identity := device.Sidecar().Identity()
+		service.Admit("fixture-"+name, sidecartest.FakeSupportDevice(identity.NetworkId, device.MemberId, identity.SidecarId, time.Now().Add(time.Hour)))
+	}
+	return service
 }
 
 // The evidence that a reviewed release would hold for the current route is
@@ -302,11 +327,10 @@ func openUserFlSupporter(t testing.TB, ctx context.Context, world *World, policy
 			t.Fatal(err)
 		}
 	}
-	service, httpClient := openUserHelpService(t)
-	self.service = service
+	self.service = openUserFlSupport(t, laptop, phone)
 	open := func(device *sidecart3.T3Device, name string, configure ...func(*sidecar.SupportClientArgs)) userSafetySupportDevice {
 		acks, check := userHelpDisclosure(t, device, policy.registry)
-		client, _ := openUserHelpClient(t, ctx, device.Sidecar(), policy.store, check, httpClient, name, configure...)
+		client, _ := openUserHelpClient(t, ctx, device.Sidecar(), policy.store, check, self.service.HttpClient(), name, configure...)
 		app := openUserHelpApp(t, ctx, device.Sidecar(), client, policy.registry, acks, check)
 		return userSafetySupportDevice{device: device, app: app, client: client, check: check}
 	}
@@ -379,6 +403,24 @@ func (self *userFlSupporter) acknowledge(t testing.TB, ctx context.Context, summ
 	})
 }
 
+// Sends text from her own composer on the phone, which asks for no approval.
+func (self *userFlSupporter) compose(t testing.TB, ctx context.Context, text string) {
+	t.Helper()
+	answer := userHelpPersonSend(t, self.phone.app, text)
+	if answer.Result == nil || answer.Result.Outcome != sidecar.SupportOutcomeQueued || answer.Result.ApprovalId != nil {
+		t.Fatalf("her own message did not go: %+v", answer)
+	}
+	ref := answer.Result.ClientRef
+	awaitUserHelp(t, ctx, "her own message at FakeSupport", func() bool {
+		_ = self.phone.client.Wake(ctx)
+		return self.service.Message(ref) != nil
+	})
+	self.delivered++
+	if message := self.service.Message(ref); message.Body.Text != text || !message.Body.Sender.Person || message.Tier != sidecar.SupportTierHuman {
+		t.Fatalf("FakeSupport holds another message than hers: %+v", message)
+	}
+}
+
 // A tool call of a clean run of hers on device, whose marks are known, and
 // which mark changes. The run is kept, since the gate takes an unknown one for
 // tainted.
@@ -397,6 +439,22 @@ func (self *userFlSupporter) send(t testing.TB, ctx context.Context, device user
 		Surface: sidecar.SupportSurfaceHarness, Run: run, Sender: &sidecar.SupportSender{AgentName: self.agent, Where: "harness"},
 		Entry: userHelpEntry, Kind: "bug", Text: text,
 	})
+}
+
+// Makes a send a tool call of one run on the laptop that has read untrusted data.
+func (self *userFlSupporter) taintedRun(t testing.TB, ctx context.Context) func(*sidecar.SupportRun) {
+	t.Helper()
+	runs, err := self.laptop.device.Sidecar().Runs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := newUserSafeRun(ctx, t, runs)
+	if err := runs.Taint(ctx, id, sidecar.RunTaintUntrustedData); err != nil {
+		t.Fatal(err)
+	}
+	return func(run *sidecar.SupportRun) {
+		run.RunId, run.Tainted, run.TaintReasons = id, true, []string{string(sidecar.RunTaintUntrustedData)}
+	}
 }
 
 // Nothing of an agent's message may be kept for later either.
@@ -422,7 +480,7 @@ func (self *userFlSupporter) requireDelivered(t testing.TB, when string) {
 	for range 2 {
 		_ = sidecar.PassRecordedSupportFloorForTest(self.laptop.client)
 	}
-	if count := self.service.messageCount(); count != self.delivered {
+	if count := len(self.service.Messages()); count != self.delivered {
 		t.Fatalf("%s: FakeSupport holds %d messages, want %d", when, count, self.delivered)
 	}
 }
@@ -432,11 +490,11 @@ func (self *userFlSupporter) awaitDelivery(t testing.TB, ctx context.Context, re
 	t.Helper()
 	awaitUserHelp(t, ctx, "the agent's message at FakeSupport", func() bool {
 		_ = sidecar.PassRecordedSupportFloorForTest(self.laptop.client)
-		return self.service.message(ref) != nil
+		return self.service.Message(ref) != nil
 	})
 	self.delivered++
 	self.requireDelivered(t, "after an agent's message went")
-	post := self.service.message(ref)
+	post := self.service.Message(ref)
 	if post.Body.Text != text || post.Body.Sender.Agent == "" || post.Body.Sender.Person || post.Tier != tier || post.Approved != approved {
 		t.Fatalf("FakeSupport holds another message than the agent's: %+v", post)
 	}
@@ -499,9 +557,10 @@ func (self *userFlSupporter) decide(t testing.TB, ctx context.Context, ask *user
 	}
 	approvals := self.phone.app.GetApprovals()
 	card := awaitUserRecordApprovalItem(ctx, t, approvals, ask.id)
+	// The card repeats the summary under the action, so its one sentence on readers may stand twice, never another one.
 	who, message := strings.Index(card.Text, ask.summary), strings.Index(card.Text, ask.text)
 	if card.Action != "support_send" || card.Uses != 1 || card.Channel != "device" || who < 0 || message < who ||
-		strings.Count(card.Text, "will read this message.") != 1 || strings.Contains(card.Text, userFlTriager) {
+		strings.Count(card.Text, "will read this message.") != strings.Count(card.Text, ask.summary) || strings.Contains(card.Text, userFlTriager) {
 		t.Fatalf("the phone's card does not name who reads before the message: %+v", card)
 	}
 	approveUserRecordAction(ctx, t, approvals, self.phoneRecord, self.writer, self.gate, ask.id, verdict, self.phone.device.Sidecar().Identity().SidecarId, ask.request)
@@ -537,9 +596,15 @@ func (self *userFlSupporter) requireRecorded(t testing.TB, ctx context.Context, 
 		}
 	}
 	for _, ask := range stayed {
-		if recorded[string(ask.id.Bytes())] != 0 || self.service.attemptCount(ask.ref) != 0 {
+		if recorded[string(ask.id.Bytes())] != 0 || self.service.AttemptCount(ask.ref) != 0 {
 			t.Fatalf("%q left the device", ask.text)
 		}
+	}
+	if reads := self.service.TriageReads(); len(reads) != 0 {
+		t.Fatalf("a model read %d messages that nobody gave it", len(reads))
+	}
+	if err := self.service.Party().Check(); err != nil {
+		t.Fatal(err)
 	}
 }
 

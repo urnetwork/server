@@ -1,0 +1,139 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+// BOT-5 from the command line: stock ur on Dana's laptop lists her harnesses and carries the management link's lines.
+package sidecare2e
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/creack/pty"
+
+	"github.com/urnetwork/sidecar"
+)
+
+// The lines a management session opens with: this build's handshake, then the agents' list.
+func userBot5CliLines(t testing.TB) []string {
+	t.Helper()
+	hello := sidecar.NewHarnessRpcHelloArgs(sidecar.HarnessRpcModeManage, sidecar.HarnessRpcHarnessUr)
+	lines := []string{}
+	for _, command := range []map[string]any{
+		{"id": "hello", "type": sidecar.HarnessRpcHello, "version": hello.Version, "pi": hello.Pi, "mode": hello.Mode, "harness": hello.Harness},
+		{"id": "agents", "type": sidecar.HarnessRpcListAgents},
+	} {
+		line, err := json.Marshal(command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, string(line))
+	}
+	return lines
+}
+
+// Types lines at ur's terminal, each once the one before it is answered, then ends the input. Its answers come back.
+func typeUserBot5Cli(ctx context.Context, t testing.TB, laptop *s5NativeUr, lines []string, args ...string) []*sidecar.HarnessRpcResponse {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	command := laptop.command(ctx, args...)
+	stdout, output := io.Pipe()
+	command.Stdout = output
+	terminal, err := pty.Start(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer terminal.Close()
+	ended := make(chan error, 1)
+	go func() {
+		err := command.Wait()
+		output.Close()
+		ended <- err
+	}()
+	answers := bufio.NewScanner(stdout)
+	responses := []*sidecar.HarnessRpcResponse{}
+	for _, line := range lines {
+		if _, err := io.WriteString(terminal, line+"\n"); err != nil {
+			t.Fatalf("type to ur %v: %v", args, err)
+		}
+		if !answers.Scan() {
+			t.Fatalf("ur %v ended after %d answers: %v", args, len(responses), errors.Join(answers.Err(), <-ended))
+		}
+		response, err := sidecar.ParseHarnessRpcResponse(answers.Bytes())
+		if err != nil {
+			t.Fatalf("read ur's answer: %v", err)
+		}
+		responses = append(responses, response)
+	}
+	// the terminal's end of input
+	if _, err := io.WriteString(terminal, "\x04"); err != nil {
+		t.Fatal(err)
+	}
+	if answers.Scan() {
+		t.Fatalf("ur answered a line nobody typed: %s", answers.Text())
+	}
+	if err := <-ended; err != nil {
+		t.Fatalf("ur %v: %v", args, err)
+	}
+	return responses
+}
+
+// The laptop's Harness answers its person at her terminal, and nobody else: the same lines from a script are refused.
+// Its list names her desk.
+func TestE2eUserBot5Terminal(t *testing.T) {
+	binary := os.Getenv(nativePublicTlsBinaryEnv)
+	if binary == "" {
+		t.Skip("set " + nativePublicTlsBinaryEnv + " to the private fixture's ur binary")
+	}
+	if !filepath.IsAbs(binary) {
+		t.Fatal(nativePublicTlsBinaryEnv + " must be an absolute path")
+	}
+	requireLoopbackOnly(t, "BOT-5's terminal")
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		world, client := newUserBot4CliWorld(t)
+		defer world.Close()
+		ctx, cancel := world.StepContext(t.Context(), 3*time.Minute)
+		defer cancel()
+		network, err := world.AddNetwork(ctx, "dana-remote-terminal", 1, nil)
+		if err != nil {
+			world.FailProgress(t, "enroll Dana's desk", err, nil)
+		}
+		deskId := network.Owner().Sidecar().Identity().SidecarId
+		laptop := enrollUserBot4Laptop(ctx, t, world, client, network, binary)
+
+		lines := userBot5CliLines(t)
+		piped, stop := context.WithTimeout(ctx, 30*time.Second)
+		defer stop()
+		script := laptop.command(piped, "harness", "rpc", "--manage")
+		script.Stdin = strings.NewReader(strings.Join(lines, "\n") + "\n")
+		if output, err := script.CombinedOutput(); err == nil || !strings.Contains(string(output), "may not manage this Harness") {
+			t.Fatalf("a script managed Dana's Harness: %v\n%s", err, output)
+		}
+		responses := typeUserBot5Cli(ctx, t, laptop, lines, "harness", "rpc", "--manage")
+		for index, name := range []string{sidecar.HarnessRpcHello, sidecar.HarnessRpcListAgents} {
+			if response := responses[index]; !response.Success || response.Command != name {
+				t.Fatalf("the laptop answered %s with %+v", name, response)
+			}
+		}
+
+		output, err := laptop.run(ctx, "harness", "ls", "--json")
+		if err != nil {
+			t.Fatalf("ur harness ls: %v", err)
+		}
+		list := &sidecar.RemoteHarnessList{}
+		if err := json.Unmarshal([]byte(output), list); err != nil {
+			t.Fatalf("read ur harness ls: %v\n%s", err, output)
+		}
+		if !slices.ContainsFunc(list.Harnesses, func(row *sidecar.RemoteHarnessListEntry) bool { return row.Id == "device:"+deskId.String() }) {
+			t.Fatalf("the laptop's list does not name Dana's desk:\n%s", output)
+		}
+	})
+}

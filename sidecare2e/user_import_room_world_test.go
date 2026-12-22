@@ -1,0 +1,657 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// The world IMP-6 to IMP-10 run an import in: Dana's desk and phone (user_tool_world_test.go), a fake git host with the
+// fixture packs beyond the exits, the stock broker with its enclave routes over Cathedral's rooms
+// (compute_world_enclaves_test.go), and in each room the stock guest with the agents' container of
+// user_import_room_container_test.go. Dana types `ur import` at her desk and decides on her phone.
+//
+// Three parts have interfaces and no implementation in the product, and this world fills them: the import provider, the
+// broker's enclave authority, and an enclave's own inference at the broker, in whose place a room runs its host's
+// local model (user_import_room_test.go). A case over this world is no evidence of those three.
+package sidecare2e
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net"
+	"net/http"
+	"net/netip"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+
+	"github.com/urnetwork/server/session"
+)
+
+const (
+	userImportRoomDisclosure   = "import:enclave"
+	userImportRoomProviderText = "enclave:" + sidecar.EnclaveProviderCathedral
+	// The scripted local model every device here lists, which the sponsor's settings name for the import's harness.
+	userImportRoomModelName = computetest.ScriptedModelDefaultName
+)
+
+type userImportRoomWorldSettings struct {
+	// The person's network name.
+	Name string
+	// The fixture packs on the git host.
+	Packs   []string
+	Timeout time.Duration
+	// What the enclave provider asks for an hour of a room, and the grid its time is charged on; zero for the shared
+	// fixture's price and a release's grid.
+	ProviderHourNanoUsd int64
+	ChargeInterval      time.Duration
+	// Adjusts the hosted services before they start.
+	ConfigureWorld func(*WorldSettings)
+	// How long a request of the desk's waits for its decision; zero for a release's.
+	ApprovalTimeout time.Duration
+	// Turns on the person's mail.
+	Mail bool
+	// Lets the desk's classifier decide what its gate gives it.
+	Auto bool
+}
+
+type userImportRoomWorld struct {
+	*userToolWorld
+	t        testing.TB
+	settings *userImportRoomWorldSettings
+	compute  *directComputeWorld
+	enclaves *computeEnclaveWorld
+	sponsor  *enclaveSponsor
+	tee      *userModelTeePath
+	git      *computetest.FakeGitHost
+	// The release's ur, which each room's container has too.
+	executable  string
+	markers     string
+	noticesRead bool
+
+	stateLock sync.Mutex
+	rooms     map[*enclaveRoom]*userImportRoom
+	// What the phone answers a Get's approval, approve where empty.
+	getVerdict string
+	// Whether the rooms made now are the person's own agents' enclaves and no import's.
+	own bool
+	// The name the Get under way was given, and each import's by its enclave.
+	importing string
+	names     map[sidecar.Id]string
+	// What the room image ships and the release read of each pack (user_import_placed_test.go).
+	imageSkills map[string]string
+	switches    []sidecar.ProgramImportSwitchesForTest
+	// Each card an import's Get, update or removal put on the phone, until takeCards.
+	asked []*sdk.SidecarApprovalItem
+	// Runs once a card is on the phone and before it is answered, nil for nothing.
+	whileAsked func() error
+	// Dana's two devices' verified policy.
+	policies []*computetest.FakePolicyDevice
+	// The world a second person was added to, whose rooms and host they share, and those added to this one.
+	host   *userImportRoomWorld
+	people []*userImportRoomWorld
+}
+
+func defaultUserImportRoomWorldSettings() *userImportRoomWorldSettings {
+	return &userImportRoomWorldSettings{Name: "dana", Packs: []string{computetest.FakePackStack}, Timeout: 6 * time.Minute}
+}
+
+// Runs a case in its world.
+func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings, run func(ctx context.Context, t testing.TB, world *userImportRoomWorld)) {
+	t.Helper()
+	self := &userImportRoomWorld{settings: settings, markers: filepath.Join(t.TempDir(), "markers"),
+		rooms: map[*enclaveRoom]*userImportRoom{}, names: map[sidecar.Id]string{}}
+	openUserFlHarnessPaths(t)
+	self.newGitHost(t)
+	tool := defaultUserToolWorldSettings()
+	tool.Name, tool.Timeout = settings.Name, settings.Timeout
+	tool.StartCompute = self.startCompute
+	tool.Mail = settings.Mail
+	tool.ConfigureWorld = func(world *WorldSettings) {
+		world.AutoApprovals = settings.Auto
+		if settings.ConfigureWorld != nil {
+			settings.ConfigureWorld(world)
+		}
+	}
+	tool.ConfigureComputer = self.configureComputer
+	runUserToolWorld(t, tool, func(ctx context.Context, t testing.TB, world *userToolWorld) {
+		self.userToolWorld, self.t, self.executable = world, t, world.desk.cli.executable
+		for index, host := range []string{"github.com", "api.github.com", "codeload.github.com"} {
+			world.public.serve(host, netip.AddrFrom4([4]byte{203, 0, 113, byte(120 + index)}), func(ctx context.Context) (net.Conn, error) {
+				return self.git.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
+			})
+		}
+		self.openImports(ctx, t)
+		run(ctx, t, self)
+		if err := self.git.Err(); err != nil {
+			t.Errorf("the git host was asked for what it doesn't serve: %v", err)
+		}
+	})
+}
+
+func (self *userImportRoomWorld) configureComputer(_ string, device *sidecar.SidecarSettings) {
+	device.Enclave.ReadinessPollInterval = 200 * time.Millisecond
+	if 0 < self.settings.ApprovalTimeout {
+		device.Mcp.ApprovalRequestTimeout = self.settings.ApprovalTimeout
+	}
+}
+
+// Has the desk answer `ur import`, with models, credits and the provider of rooms behind it.
+func (self *userImportRoomWorld) openImports(ctx context.Context, t testing.TB) {
+	t.Helper()
+	for _, method := range slices.Concat(sidecar.ProgramDaemonMethods(self.desk.daemon), sidecar.ProgramPackDaemonMethods(self.desk.daemon),
+		sidecar.ProgramImportDaemonMethods(self.desk.daemon)) {
+		if err := self.desk.daemon.RegisterMethod(method); err != nil {
+			t.Fatalf("answer %s at the desk: %v", method.Name, err)
+		}
+	}
+	self.chooseModels(ctx, t)
+	self.enclaves.paidLot(ctx, self.desk.core.Identity().NetworkId, 20*computeLedgerCredit)
+	self.sponsor = self.enclaves.newSponsor(ctx, self.desk.device, nil, self.desk.record, self.phoneRecord, self.desk.gate)
+	self.awaitPhoneHarnesses(ctx, t)
+}
+
+// Waits until the phone's app lists its person's enclaves beside their devices. The app binds that list itself, in the
+// background once it has paired; no room serves the Harness's channel, so an enclave it lists does not answer.
+func (self *userImportRoomWorld) awaitPhoneHarnesses(ctx context.Context, t testing.TB) {
+	t.Helper()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		list, err := self.phone.app.Core().RemoteHarnessList(ctx)
+		if err == nil && !slices.Contains(list.NotBuilt, "enclaves") {
+			return
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			t.Fatalf("the phone's app never listed enclaves: %+v, %v", list, err)
+		}
+	}
+}
+
+// The broker with its enclave routes, over the direct fixture's catalog, whose one TEE model the review picks.
+func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB, world *computeLedgerWorld, _ *userPublicNet) {
+	t.Helper()
+	if interval := self.settings.ChargeInterval; 0 < interval {
+		// the meter looks back over half an hour of slots, all in one pass
+		world.settings.EnclaveInterval, world.settings.OpReleaseAfter = interval, 30*time.Minute
+		world.settings.RecoverBatchRowCount = int(world.settings.OpReleaseAfter/interval) + 1
+	}
+	if err := world.Start(worldBlockComputeLedger); err != nil {
+		t.Fatalf("start compute: %v", err)
+	}
+	origin, err := session.DpopApiOrigin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker := computeservice.DefaultEnclaveOrchestratorSettings()
+	broker.ReviewInterval = time.Second
+	self.enclaves = attachComputeEnclaveWorld(t, world, origin, broker)
+	self.enclaves.extension = self.roomExtension(world)
+	if price := self.settings.ProviderHourNanoUsd; 0 < price {
+		self.enclaves.cathedral.Templates[0].HourNanoUsd = price
+	}
+	self.compute = newExtendedDirectComputeWorld(t, ctx, world, &directFixtureClock{}, &directComputeExtension{
+		policy: func(policy *sidecar.ComputePolicy) {
+			// what a person reads before their first import, and Cathedral's notice as it is once its rooms are offered
+			for id, version := range map[string]uint32{userImportRoomDisclosure: 1, userImportRoomProviderText: 2} {
+				policy.Disclosures = slices.DeleteFunc(policy.Disclosures, func(line *sidecar.ComputePolicyDisclosure) bool { return line.Id == id })
+				policy.Disclosures = append(policy.Disclosures, &sidecar.ComputePolicyDisclosure{Id: id, Version: version, GraceDays: 14,
+					SinceMs: policy.Disclosures[0].SinceMs, Locales: []*sidecar.ComputePolicyDisclosureText{{Locale: "en",
+						Summary: "Synthetic text of " + id + ".", Exposed: []string{"What " + id + " could expose."}, Private: []string{"What " + id + " keeps private."}}}})
+			}
+		},
+		settings: func(settings *computeservice.ComputeEngineSettings) {
+			settings.Providers.ProviderEnvironments[computeservice.ComputeProviderIdCathedral] = []string{"direct-fixture"}
+			if 0 < self.settings.ChargeInterval {
+				settings.Broker.Ledger = world.settings
+			}
+		},
+		deps: self.installEnclaveRoutes,
+	})
+	self.enclaves.policy, self.enclaves.signed, self.enclaves.tickets = self.compute.fakePolicy, self.compute.policy, self.compute.tickets
+	self.enclaves.providers = self.compute.settings.Providers
+	self.enclaves.admitProvider()
+	self.tee = installBotHiringTee(t, ctx, self.compute)
+	publishUserReviewBudget(t, ctx, self.compute)
+	self.compute.awaitBroker(ctx)
+}
+
+// Adds the enclave world's parts to a run of the broker.
+func (self *userImportRoomWorld) installEnclaveRoutes(deps *computeservice.ComputeEngineDeps) {
+	deps.EnclaveInstallation = self.enclaves.installation()
+	deps.EnclaveRecoveryHeld = func(context.Context) bool { return false }
+	deps.GroupLinked = func(group computeservice.ComputeMigrationGroup) bool {
+		return group == computeservice.ComputeMigrationGroupC1 || group == computeservice.ComputeMigrationGroupC2 || group == computeservice.ComputeMigrationGroupC3
+	}
+	secret := deps.SecretFile
+	deps.SecretFile = func(name string) ([]byte, error) {
+		file, err := secret(name)
+		if err == nil && name == computeservice.ComputeProvidersSecretFileName {
+			file = append(file, "cathedral:\n  api_key: "+enclaveWorldApiKey+"\n"...)
+		}
+		return file, err
+	}
+	provider := deps.ProviderHttpClient
+	client := *provider
+	client.Transport = userImportRoomTransport{rooms: self.enclaves.rooms, other: provider.Transport}
+	deps.ProviderHttpClient = &client
+}
+
+// The broker's outbound client: Cathedral's API is the rooms', and every other host the compute fixture's.
+type userImportRoomTransport struct {
+	rooms *enclaveRooms
+	other http.RoundTripper
+}
+
+func (self userImportRoomTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.URL.Host == enclaveWorldApiHost {
+		return self.rooms.RoundTrip(request)
+	}
+	if self.other == nil {
+		return nil, fmt.Errorf("the broker called %s", request.URL.Host)
+	}
+	return self.other.RoundTrip(request)
+}
+
+func (self *userImportRoomWorld) roomExtension(world *computeLedgerWorld) *enclaveWorldExtension {
+	return &enclaveWorldExtension{
+		policyHeld: true,
+		client:     world.apiClient,
+		configure: func(room *enclaveRoom, settings *sidecar.SidecarSettings) {
+			made := &userImportRoom{world: self, room: room, served: make(chan struct{})}
+			if err := errors.Join(made.prepare(self.executable), made.placeImageSkills(), made.configure(settings)); err != nil {
+				world.t.Errorf("prepare %s: %v", room.id, err)
+			}
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.rooms[room] = made
+		},
+		enrolled: func(ctx context.Context, room *enclaveRoom, _ sidecar.Id) error {
+			model, err := newUserImportRoomModel()
+			if err != nil {
+				return err
+			}
+			made := self.roomOf(room)
+			made.model = model
+			core := room.guest.Sidecar()
+			if core.ConfigFollower() == nil {
+				if _, err := core.OpenMemberReplica(ctx); err != nil {
+					return fmt.Errorf("the guest's member replica: %w", err)
+				}
+			}
+			return core.SetInferLocalEngine(model)
+		},
+		startHarness: func(ctx context.Context, room *enclaveRoom, binding *sidecar.EnclaveSshBinding, address netip.Addr,
+			read func(context.Context) (*sidecar.EnclaveDaemonSponsorSettings, error)) (*sidecar.EnclaveDaemonService, error) {
+			return self.roomOf(room).serve(ctx, binding, address, read)
+		},
+		takeOverCards: func(ctx context.Context, _ *enclaveRoom, binding *sidecar.EnclaveSshBinding) error {
+			return binding.TakeOverCards(ctx)
+		},
+		source: func(sponsor *enclaveSponsor) sidecar.EnclaveProvisionSource {
+			person := self.personOf(sponsor.device)
+			return sidecar.NewProgramImportSourceForTest(world.t, &userImportRoomSource{enclaveSponsor: sponsor, world: person}, person)
+		},
+	}
+}
+
+func (self *userImportRoomWorld) newGitHost(t testing.TB) {
+	t.Helper()
+	var err error
+	if self.git, err = computetest.NewFakeGitHost(&computetest.FakeGitHostArgs{Clock: sidecar.RealClock{}, Seed: userPublicNetSeed, Sites: []*computetest.FakeGitSite{
+		{Dialect: computetest.FakeGitGithub, WebHost: "github.com", ApiHost: "api.github.com", ArchiveHost: "codeload.github.com"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(self.git.Close)
+	for _, name := range self.settings.Packs {
+		pack, err := computetest.NewFakePack(name, &computetest.FakePackArgs{Markers: self.markers})
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner, repo, _ := strings.Cut(pack.Repo, "/")
+		files, modes := pack.Files.GitFiles()
+		if err := errors.Join(self.git.AddAccount(&computetest.FakeGitAccountArgs{Login: owner}),
+			self.git.AddRepository(t.Context(), &computetest.FakeGitRepositoryArgs{Owner: owner, Name: repo, Files: files, Modes: modes, CreatedAt: time.Now().UTC().AddDate(0, 0, -7)})); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Gives both of Dana's devices the signed policy, the broker's catalog and its client, as a released build has them.
+// Her default is the catalog's TEE model, which an import's review picks, and her Claude Code and Codex tiers are her
+// hosts' own local model, which a room's gateway serves.
+func (self *userImportRoomWorld) chooseModels(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.compute.awaitCaller(ctx, self.desk.device)
+	phone := self.phone.app.Core()
+	for _, core := range []*sidecar.Sidecar{self.desk.core, phone} {
+		policy, err := self.compute.fakePolicy.NewDevice(&computetest.FakePolicyDeviceArgs{
+			Release: self.compute.policy, Sources: []sidecar.ComputePolicySource{self.compute.tickets},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := policy.Fetcher.Fetch(ctx); err != nil {
+			t.Fatal(err)
+		}
+		self.policies = append(self.policies, policy)
+		infer, err := sidecar.NewEnrolledDirectInferForTest(&sidecar.EnrolledDirectInferTestArgs{
+			Device: core, Policy: policy.Gate, PolicyStore: policy.Store, BrokerHttp: self.compute.apiClient(),
+			Egress:        &directFixtureEgress{provider: self.compute.provider, exitId: sidecar.NewId()},
+			ProviderRoots: self.compute.provider.RootCAs(), Marks: directFixtureMarks{device: core}, TeePath: self.tee,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(infer.InstallOnDevice(), infer.InstallBroker()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := self.desk.core.SetInferLocalEngine(self.desk.model); err != nil {
+		t.Fatal(err)
+	}
+	model := userPolicyTee
+	changes := []*sidecar.InferModelsChange{{Default: &model}}
+	for harness, tiers := range map[string][]string{"claude": {"opus", "sonnet", "haiku"}, "codex": {"model"}} {
+		for _, tier := range tiers {
+			changes = append(changes, &sidecar.InferModelsChange{Harness: harness, Tier: tier, Model: userImportRoomModelName})
+		}
+	}
+	for _, change := range changes {
+		if _, err := self.desk.core.InferSetModels(ctx, change); err != nil {
+			t.Fatalf("choose Dana's models (%+v): %v", change, err)
+		}
+	}
+	awaitPassiveVaultT3(t, ctx, "the phone to read Dana's default model", func(ctx context.Context) (bool, error) {
+		settings, err := phone.InferModelsSettings(ctx)
+		return err == nil && settings.Default == model, err
+	})
+}
+
+// Gets a source at Dana's desk as she does: she reads both notices the first time, says yes to the review and approves on her phone.
+// Answers the import's running room.
+func (self *userImportRoomWorld) get(ctx context.Context, t testing.TB, name string, source string, flags ...string) *userImportRoom {
+	t.Helper()
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.importing = name
+	}()
+	answers := []userFlAnswer{}
+	// both notices are read once, before the first import
+	if !self.noticesRead {
+		for range 2 {
+			answers = append(answers, userFlAnswer{question: "type ", until: "for Not now: ", reply: sidecar.HarnessDisclosureAcknowledgment})
+		}
+		self.noticesRead = true
+	}
+	answers = append(answers, userFlAnswer{question: "Import " + name + " into its own enclave?", reply: "y"})
+	ended := self.desk.cli.converse(ctx, answers, append([]string{"import", source}, flags...)...)
+	if ended.err != nil || !strings.Contains(ended.output, "ready") {
+		t.Fatalf("ur import %s: %v\n%s\n%s", source, ended.err, ended.output, self.enclaves.rooms.describe())
+	}
+	return self.roomNamed(t, self.installed(t, name).Reference.Enclave)
+}
+
+// Launches an agents' enclave of the person's own from the desk, approved on the phone, and answers its running room.
+func (self *userImportRoomWorld) launchAgents(ctx context.Context, t testing.TB, name string) *userImportRoom {
+	t.Helper()
+	set := func(own bool) {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.own = own
+	}
+	set(true)
+	defer set(false)
+	target := self.sponsor.mustLaunch(ctx, self.sponsor.newSpec(name))
+	room := self.roomAt(target)
+	if room == nil {
+		t.Fatalf("%s has no room", name)
+	}
+	if err := room.await(ctx); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	room.stateLock.Lock()
+	defer room.stateLock.Unlock()
+	room.target = target
+	return room
+}
+
+func (self *userImportRoomWorld) ownRooms() bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.own
+}
+
+func (self *userImportRoomWorld) roomOf(room *enclaveRoom) *userImportRoom {
+	self = self.root()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.rooms[room]
+}
+
+// The room target names, or nil.
+func (self *userImportRoomWorld) roomAt(target sidecar.EnclaveLifecycleTarget) *userImportRoom {
+	// a stopped room's guest has no identity left to find it by
+	for _, made := range self.everyRoom() {
+		if made.holds(func() bool { return made.target == target }) {
+			return made
+		}
+	}
+	room := self.enclaves.rooms.of(target.SidecarId)
+	if room == nil {
+		return nil
+	}
+	return self.roomOf(room)
+}
+
+func (self *userImportRoomWorld) importName(enclaveId sidecar.Id) string {
+	self = self.root()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.names[enclaveId]
+}
+
+// Shows an approval on the phone and signs verdict there, then brings the decision to the desk. It runs on the owner's
+// goroutine too, so it answers its failures.
+func (self *userImportRoomWorld) decideOnPhone(ctx context.Context, id sidecar.Id, verdict string, check func(*sdk.SidecarApprovalItem) error) error {
+	item, err := self.awaitCard(ctx, func(item *sdk.SidecarApprovalItem) bool { return item.ApprovalId.String() == id.String() })
+	if err != nil {
+		return err
+	}
+	if check != nil {
+		if err := check(item); err != nil {
+			return err
+		}
+	}
+	answer := make(chan error, 1)
+	self.phone.app.GetApprovals().Decide(item.ApprovalId, verdict, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
+		if err == nil && (result == nil || !result.Ok) {
+			err = fmt.Errorf("the phone's decision: %+v", result)
+		}
+		answer <- err
+	}))
+	select {
+	case err := <-answer:
+		if err != nil {
+			return err
+		}
+	case <-ctx.Done():
+		return fmt.Errorf("the phone's decision did not complete: %w", ctx.Err())
+	}
+	if err := self.phoneRecord.Flush(ctx); err != nil {
+		return err
+	}
+	return self.desk.gate.Inbox().Poll(ctx)
+}
+
+// Waits until the phone lists an approval match takes.
+func (self *userImportRoomWorld) awaitCard(ctx context.Context, match func(*sdk.SidecarApprovalItem) bool) (*sdk.SidecarApprovalItem, error) {
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if err := self.desk.record.Flush(ctx); err != nil {
+			return nil, err
+		}
+		if items := self.phone.app.GetApprovals().GetPending(); items != nil {
+			for index := range items.Len() {
+				if item := items.Get(index); item.ApprovalId != nil && match(item) {
+					return item, nil
+				}
+			}
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("the phone showed no such approval: %w", ctx.Err())
+		}
+	}
+}
+
+// The desk's half of the enclave provider, whose launches are decided on Dana's phone.
+type userImportRoomSource struct {
+	*enclaveSponsor
+	world *userImportRoomWorld
+}
+
+func (self *userImportRoomSource) Decide(ctx context.Context, canonical []byte) (*bridge.Signed, error) {
+	stored, err := sidecar.ParseStoredCanonicalAction(canonical)
+	if err != nil {
+		return nil, err
+	}
+	action, err := sidecar.NewSidecarAction(stored, sidecar.SidecarRiskHigh, sidecar.SidecarRiskNormal, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	action.Effect = enclaveUnapprovedEffect{}
+	var pending *sidecar.ApprovalPendingError
+	if err := self.device.Sidecar().Authorize(ctx, action, nil); !errors.As(err, &pending) {
+		return nil, fmt.Errorf("the request did not wait for the phone: %w", err)
+	}
+	self.world.stateLock.Lock()
+	verdict := self.world.getVerdict
+	self.world.stateLock.Unlock()
+	if verdict == "" {
+		verdict = sdk.SidecarDecisionApprove
+	}
+	if err := self.world.decideOnPhone(ctx, pending.ApprovalId, verdict, self.world.keepCard); err != nil {
+		return nil, err
+	}
+	decision, err := self.record.Approvals().Decision(ctx, pending.ApprovalId)
+	if err != nil {
+		return nil, err
+	}
+	if decision == nil {
+		return nil, errors.New("the phone's decision did not arrive")
+	}
+	return decision.Signed, nil
+}
+
+var _ sidecar.ProgramImportRoomsForTest = (*userImportRoomWorld)(nil)
+
+func (self *userImportRoomWorld) ImportImage() *sidecar.ProgramImportImageForTest {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return &sidecar.ProgramImportImageForTest{Root: sidecar.ProgramSha256(self.enclaves.image.PayloadRootSha256),
+		Skills: slices.Sorted(maps.Keys(self.imageSkills)), Switches: slices.Clone(self.switches)}
+}
+
+func (self *userImportRoomWorld) ReserveImport(ctx context.Context, claim sidecar.ProgramImportClaimForTest) (sidecar.ProgramImportLeaseForTest, error) {
+	name := func() string {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return self.importing
+	}()
+	root := self.root()
+	root.stateLock.Lock()
+	defer root.stateLock.Unlock()
+	root.names[claim.EnclaveId] = name
+	return &userImportRoomLease{world: self, claim: claim}, ctx.Err()
+}
+
+type userImportRoomLease struct {
+	world  *userImportRoomWorld
+	claim  sidecar.ProgramImportClaimForTest
+	target sidecar.EnclaveLifecycleTarget
+}
+
+func (self *userImportRoomLease) SetupGuest(ctx context.Context, target sidecar.EnclaveLifecycleTarget) (sidecar.ProgramImportEnclave, error) {
+	room := self.world.roomAt(target)
+	if room == nil || target.EnclaveId != self.claim.EnclaveId {
+		return nil, errors.New("no room was made for this import")
+	}
+	self.target = target
+	room.stateLock.Lock()
+	room.claim, room.target = self.claim, target
+	room.stateLock.Unlock()
+	return room.guest(ctx)
+}
+
+// Removes the room a failed Get made, as its card's button would.
+func (self *userImportRoomLease) Rollback(ctx context.Context) error {
+	if self.target == (sidecar.EnclaveLifecycleTarget{}) {
+		return ctx.Err()
+	}
+	lifecycle := self.world.sponsor.lifecycle
+	review, err := lifecycle.ReviewChange(ctx, self.target.EnclaveId, true)
+	if err != nil {
+		return err
+	}
+	return lifecycle.ConfirmChange(ctx, *review, sidecar.SidecarActConfirmed)
+}
+
+func (self *userImportRoomWorld) ImportGuest(ctx context.Context, target sidecar.EnclaveLifecycleTarget, _ sidecar.Id) (sidecar.ProgramImportEnclave, error) {
+	room := self.roomAt(target)
+	if room == nil {
+		return nil, errors.New("the import has no room")
+	}
+	return room.guest(ctx)
+}
+
+func (self *userImportRoomWorld) ObserveImport(ctx context.Context, target sidecar.EnclaveLifecycleTarget, period string) (*sidecar.ProgramImportObservationForTest, error) {
+	room := self.roomAt(target)
+	if room == nil {
+		return nil, errors.New("the import has no room")
+	}
+	seen, err := room.observe(target, period)
+	return seen, errors.Join(err, ctx.Err())
+}
+
+func (self *userImportRoomWorld) BindImportPayments(ctx context.Context, binding sidecar.ProgramImportBindingForTest, payments sidecar.ProgramImportPaymentsForTest) error {
+	return self.bind(ctx, binding, func(room *userImportRoom) { room.payments = &payments })
+}
+
+func (self *userImportRoomWorld) BindImportRuntime(ctx context.Context, binding sidecar.ProgramImportBindingForTest, settings *sidecar.ProgramSettings) error {
+	return self.bind(ctx, binding, func(room *userImportRoom) { room.runtime = settings })
+}
+
+func (self *userImportRoomWorld) bind(ctx context.Context, binding sidecar.ProgramImportBindingForTest, set func(*userImportRoom)) error {
+	for _, room := range self.everyRoom() {
+		room.stateLock.Lock()
+		bound := room.target.EnclaveId == binding.EnclaveId && room.target.Incarnation == binding.Incarnation
+		if bound {
+			set(room)
+		}
+		room.stateLock.Unlock()
+		if bound {
+			return ctx.Err()
+		}
+	}
+	return errors.New("the binding names no room")
+}
+
+// What a case may ask of a room that none here has built.
+var errUserImportRoomUnbuilt = errors.New("this world's rooms do not do that")
+
+func (self *userImportRoomWorld) ImportRepository(context.Context, sidecar.ProgramImportBindingForTest, sidecar.Id) (sidecar.ProgramImportRepositoryForTest, error) {
+	return nil, errUserImportRoomUnbuilt
+}
