@@ -94,6 +94,8 @@ type ItBridgeSettings struct {
 	// since a sidecar's window clients count against none (§20.8; window-clients-limit, server f8b013543, before which
 	// the case ran on Pro and server closed all but about two of its window clients at the exchange).
 	Pro bool
+	// Changes each device's own settings before it enrolls. nil leaves them.
+	DeviceSettings func(name string, sidecarSettings *sidecar.SidecarSettings)
 	// Each device's bridge.
 	Wire *ItBridgeWireSettings
 	// The concurrent connections the exchange's handler takes from one address (server's
@@ -636,7 +638,7 @@ func (self *ItBridgeWorld) build(ctx context.Context) error {
 		// these devices hold no store of their own
 		addNetwork = self.world.AddNetworkBeforeMove
 	}
-	network, err := addNetwork(ctx, settings.NetworkName, deviceCount, nil)
+	network, err := addNetwork(ctx, settings.NetworkName, deviceCount, settings.DeviceSettings)
 	if err != nil {
 		return fmt.Errorf("the network: %w", err)
 	}
