@@ -44,16 +44,16 @@ const userTeam9SocketName = "studio/handoff"
 // The successor's returning device signs the retained file. Ben's deletion first names the App Store subscription Ana's
 // network brought along, then ends the Team and queues its cleanup.
 func TestE2eUserTeam9(t *testing.T) {
-	userTeam9HostedHandoffAndClose(t, true)
+	userTeam9HostedHandoffAndClose(t, true, qualifyUserTeam(t, "TEAM-9", 1, computeLedgerStripeChildEnv))
 }
 
 // Last-Owner refusal preserves both accounts, signed handover preserves the
 // Team's data and credit, and closure retires its hosted access and clients.
 func TestE2eUserTeam9HostedHandoffAndClose(t *testing.T) {
-	userTeam9HostedHandoffAndClose(t, false)
+	userTeam9HostedHandoffAndClose(t, false, nil)
 }
 
-func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool) {
+func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool, qualification *userTeamQualification) {
 	t.Helper()
 	requireLoopbackOnly(t, "the Team closure fixture")
 	requireUserSdkFixture(t)
@@ -283,6 +283,9 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool) {
 			t.Fatalf("ownership reassignment changed the Team's compute balance: %v", err)
 		}
 		t.Log("Ben's delayed device verified the signed handoff and opened both authors' files. Ana's former device lost hosted reads and socket reach")
+		if qualification != nil {
+			qualification.checkpoint(t, world.World)
+		}
 		benBearer, offlineBearer := benDevice.Bearer(), offline.Bearer()
 		if verifyContinuity {
 			head, err := model.GetNetworkAclHead(ctx, team.NetworkId)
@@ -344,6 +347,9 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool) {
 			t.Fatalf("Ana could not delete her account once she had left the Team: %+v", own.Error)
 		}
 		t.Log("Team closure returned the unspent lot still inside the refund window, refused new hosted access, and reaped client rows on their retention clock")
+		if qualification != nil {
+			qualification.finish(t)
+		}
 	})
 	if ranChild {
 		reportCaseCloseChild(t, childOutput)
