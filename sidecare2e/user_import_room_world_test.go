@@ -46,6 +46,8 @@ type userImportRoomWorldSettings struct {
 	// The fixture packs on the git host.
 	Packs   []string
 	Timeout time.Duration
+	// How long a request of the desk's waits for its decision; zero for a release's.
+	ApprovalTimeout time.Duration
 }
 
 type userImportRoomWorld struct {
@@ -86,6 +88,9 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	tool.StartCompute = self.startCompute
 	tool.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) {
 		device.Enclave.ReadinessPollInterval = 200 * time.Millisecond
+		if 0 < settings.ApprovalTimeout {
+			device.Mcp.ApprovalRequestTimeout = settings.ApprovalTimeout
+		}
 	}
 	runUserToolWorld(t, tool, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		self.userToolWorld, self.t, self.executable = world, t, world.desk.cli.executable
