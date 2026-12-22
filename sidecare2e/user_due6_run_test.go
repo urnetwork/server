@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -31,11 +32,25 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// Real time with the test's moves added.
+type due6Calendar struct {
+	sidecar.RealClock
+	offset atomic.Int64
+}
+
+func (self *due6Calendar) Now() time.Time {
+	return time.Now().Add(time.Duration(self.offset.Load()))
+}
+
+func (self *due6Calendar) advanceTo(at time.Time) {
+	self.offset.Store(int64(time.Until(at)))
+}
+
 // A device calendar that follows real time between the test's moves. A wait
 // for an absolute time ends when either reaches it, so a job's cutoff fires at
 // the run's deadline without the test waiting for it.
 type due6Clock struct {
-	userRecoveryClock
+	due6Calendar
 	stateLock sync.Mutex
 	waits     map[*due6Wait]time.Time
 }
