@@ -32,9 +32,16 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const userBotFilePath = "rehearsal.txt"
+const (
+	userBotFilePath = "rehearsal.txt"
+	// One scripted turn, whose every step answers at once.
+	userBotFileTurnTimeout = 45 * time.Second
+	// The events a stopped turn's failure shows.
+	userBotFileShownEvents = 6
+)
 
-// Both devices reopen the other run's signed tools, model calls and file commit.
+// Dana's agent clones a repo, edits it, commits and pushes, from the phone and from the terminal, where the push meets
+// her own newer commit. It is refused a shell and every host path. Each device reopens the other run's signed record.
 func TestE2eUserBot1(t *testing.T) {
 	stock := readUserBotFileStockRun(t)
 	if stock != nil {
@@ -43,8 +50,7 @@ func TestE2eUserBot1(t *testing.T) {
 	testUserBotFiles(t, true, stock)
 }
 
-// Dana changes the same granted Git repo from the phone and terminal and
-// independently reads each signed result. The agent's workspace ends with the run.
+// The same journey through the EVS tools alone, which need no clone.
 func TestE2eUserBot1HostedFiles(t *testing.T) {
 	testUserBotFiles(t, false, nil)
 }
@@ -130,6 +136,13 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		remote := "ur://" + git.label + "/id:" + boundRepoId.String()
 		git.run("clone", "--quiet", remote, git.cloneDir)
 		git.mount(repoId, "Dana")
+		host := newUserBot1Host(t)
+		if verifyRecord {
+			if err := os.Symlink(host.path, filepath.Join(git.cloneDir, userBot1LinkPath)); err != nil {
+				t.Fatal(err)
+			}
+			git.git("add", "--", userBot1LinkPath)
+		}
 		seed := git.commit(userBotFilePath, initial, "Add the rehearsal plan")
 		git.git("push", "origin", "HEAD:refs/heads/main")
 		firstVersion := userFindRead(ctx, t, phone.app.GetEvs(), boundRepoId, userBotFilePath, 0)
@@ -146,7 +159,15 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		const phonePrompt, phoneAnswer = "Fix the rehearsal spelling in my plan.", "I saved the spelling correction."
 		const phoneCommit = "Fix the spelling in Dana's plan"
 		phoneSteps := userBotFileSteps(repoId, firstVersion.Version, "rehersal is on Monday", phoneText, phoneCommit)
-		phoneModel := newUserBotFileModel(t, userBotFileTurns(t, phonePrompt, phoneAnswer, phoneSteps))
+		phoneTurns := userBotFileTurns(t, phonePrompt, phoneAnswer, phoneSteps)
+		phoneHostSteps := userBot1HostSteps("phone-host", host)
+		if verifyRecord {
+			phoneSteps = append(userBot1EditSteps("phone", "Correct the plan's spelling", remote, repoId, "rehersal", "rehearsal", phoneCommit),
+				userBot1Git("phone-push", "main -> main", "push"))
+			phoneTurns = append(userBotFileTurns(t, phonePrompt, phoneAnswer, phoneSteps),
+				userBotFileTurns(t, userBot1HostPrompt, userBot1HostAnswer, phoneHostSteps)...)
+		}
+		phoneModel := newUserBotFileModel(t, phoneTurns)
 		if err := phoneCore.SetInferLocalEngine(phoneModel); err != nil {
 			t.Fatal(err)
 		}
@@ -157,11 +178,18 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		}
 		modelName := computetest.ScriptedModelDefaultName
 		checkUserBotFileWorkspace(t, phoneWorkspace, false)
-		tools := []string{"read", "write", sidecar.HarnessToolEvsRepos, sidecar.HarnessToolEvsList, sidecar.HarnessToolEvsRead, sidecar.HarnessToolEvsWrite}
+		tools := userBot1Tools()
 		toolJson, err := json.Marshal(tools)
 		if err != nil {
 			t.Fatal(err)
 		}
+		for _, name := range []string{userBot1Shell, "computer_use"} {
+			if agentId, err := phoneView.NewAgent(fmt.Sprintf(`{"name":"dana-files-refused","model":%q,"tools":["read",%q]}`, modelName, name)); err == nil ||
+				agentId != "" || !strings.Contains(err.Error(), sidecar.ErrHarnessToolOutsideProfile.Error()) {
+				t.Fatalf("the phone started an agent with the unserved tool %s: %v", name, err)
+			}
+		}
+		checkUserBotFileWorkspace(t, phoneWorkspace, false)
 		phoneAgentId, err := phoneView.NewAgent(fmt.Sprintf(`{"name":"dana-files-phone","model":%q,"tools":%s}`, modelName, toolJson))
 		if err != nil {
 			t.Fatal(err)
@@ -171,6 +199,9 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		phoneRunId := phoneAgent.Run().Id()
 		phoneEvents, closePhoneView := watchUserBotFileEvents(ctx, phoneView)
 		defer closePhoneView()
+		sockets := userBot1Sockets(t)
+		noProcess := holdUserBot1NoProcess(t)
+		defer noProcess.release(t)
 		if err := phoneView.Prompt(phoneAgentId, phonePrompt); err != nil {
 			t.Fatal(err)
 		}
@@ -178,10 +209,31 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		if err := phoneAgent.WaitForIdle(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if phoneModel.Remaining() != 0 {
-			t.Fatal("the phone did not complete the scripted edit")
+		phoneRecordTurns := []userBotFileTurn{{phonePrompt, phoneAnswer, phoneSteps, phoneTurn}}
+		if verifyRecord {
+			if err := phoneView.Prompt(phoneAgentId, userBot1HostPrompt); err != nil {
+				t.Fatal(err)
+			}
+			hostTurn := checkUserBotFileEvents(ctx, t, phoneEvents, phoneHostSteps, userBot1HostAnswer, verifyRecord)
+			if err := phoneAgent.WaitForIdle(ctx); err != nil {
+				t.Fatal(err)
+			}
+			phoneRecordTurns = append(phoneRecordTurns, userBotFileTurn{userBot1HostPrompt, userBot1HostAnswer, phoneHostSteps, hostTurn})
+		}
+		if !noProcess.release(t) {
+			t.Fatal("something started a process while the phone's agent worked")
+		}
+		if now := userBot1Sockets(t); !slices.Equal(now, sockets) {
+			t.Fatalf("the listening sockets changed from %q to %q while the phone's agent worked", sockets, now)
+		}
+		host.checkUntouched(t)
+		if phoneModel.Remaining() != 0 || phoneModel.Saw([]byte(userBot1HostCanary)) {
+			t.Fatal("the phone did not complete the script without the host's bytes")
 		}
 		workspace := checkUserBotFileWorkspace(t, phoneWorkspace, true)
+		if verifyRecord {
+			workspace = filepath.Join(workspace, userBot1CloneDir)
+		}
 		userRestoreCheckFile(t, workspace, userBotFilePath, phoneText)
 		phoneTip, phoneWrite := verifyUserBotFileCommit(ctx, t, git, git.evs.Repo(repoId), phoneCore.Identity().SidecarId,
 			phoneAgent.Id(), seed, phoneCommit, phoneText)
@@ -204,8 +256,21 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		desktopSteps := userBotFileSteps(repoId, int64(phoneWrite.Version), "rehearsal is on Monday", desktopText, desktopCommit)
 		staleSteps := []userBotFileStep{{id: "stale-write", name: sidecar.HarnessToolEvsWrite, failed: true,
 			args: userBotFileWriteArgs(repoId, firstVersion.Version, initial, "Restore the older draft"), result: "the path moved past base_version"}}
-		desktopModel := newUserBotFileModel(t, append(userBotFileTurns(t, desktopPrompt, desktopAnswer, desktopSteps),
-			userBotFileTurns(t, stalePrompt, staleAnswer, staleSteps)...))
+		desktopTurns := userBotFileTurns(t, desktopPrompt, desktopAnswer, desktopSteps)
+		desktopHostSteps := userBot1HostSteps("desktop-host", host)
+		beforePush := computetest.NewScriptedStall(0)
+		defer beforePush.Release()
+		finalText := desktopText
+		if verifyRecord {
+			finalText = userBot1MergedText
+			editSteps := userBot1EditSteps("desktop", "Move the rehearsal", remote, repoId, "Monday", "Tuesday", desktopCommit)
+			desktopSteps = append(slices.Clone(editSteps), userBot1MergeSteps("desktop", userBot1MergedText, userBot1MergeCommit)...)
+			desktopTurns = userBotFileTurns(t, desktopPrompt, desktopAnswer, desktopSteps)
+			// the turn that pushes waits until Dana's own commit has moved the tip
+			desktopTurns[len(editSteps)].Stall = beforePush
+			desktopTurns = append(desktopTurns, userBotFileTurns(t, userBot1HostPrompt, userBot1HostAnswer, desktopHostSteps)...)
+		}
+		desktopModel := newUserBotFileModel(t, append(desktopTurns, userBotFileTurns(t, stalePrompt, staleAnswer, staleSteps)...))
 		if err := laptopCore.SetInferLocalEngine(desktopModel); err != nil {
 			t.Fatal(err)
 		}
@@ -215,6 +280,11 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		}
 		desktopWorkspace := t.TempDir()
 		desktopHarness.SetHost(userBotFileWorkspace(desktopWorkspace))
+		if refused, err := desktopHarness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "dana-files-refused", Model: modelName,
+			Tools: []string{"read", userBot1Shell}}); !errors.Is(err, sidecar.ErrHarnessToolOutsideProfile) || refused != nil {
+			t.Fatalf("the desktop started an agent with a shell: %v", err)
+		}
+		checkUserBotFileWorkspace(t, desktopWorkspace, false)
 		desktopAgent, err := desktopHarness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "dana-files-terminal", Model: modelName, Tools: tools})
 		if err != nil {
 			t.Fatal(err)
@@ -246,23 +316,53 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		}
 		desktopEvents, closeTerminalView := watchUserBotFileEvents(ctx, terminalView)
 		defer closeTerminalView()
-		output := runUserBotFileTerminal(ctx, t, terminal, desktopAgent.Name(), desktopPrompt, desktopAnswer)
+		personTip, output := "", ""
+		if verifyRecord {
+			personTip, output = runUserBot1Conflict(ctx, t, terminal, desktopAgent.Name(), desktopPrompt, desktopAnswer, beforePush, func() string {
+				git.git("pull", "--quiet", "--ff-only", "origin", "main")
+				tip := git.commit(userBotFilePath, userBot1PersonText, userBot1PersonCommit)
+				git.git("push", "origin", "HEAD:refs/heads/main")
+				return tip
+			})
+		} else {
+			output = runUserBotFileTerminal(ctx, t, terminal, desktopAgent.Name(), desktopPrompt, desktopAnswer)
+		}
 		checkUserBotFileRender(t, output, desktopSteps)
 		desktopTurn := checkUserBotFileEvents(ctx, t, desktopEvents, desktopSteps, desktopAnswer, verifyRecord)
 		workspace = checkUserBotFileWorkspace(t, desktopWorkspace, true)
-		userRestoreCheckFile(t, workspace, userBotFilePath, desktopText)
-		desktopTip, desktopWrite := verifyUserBotFileCommit(ctx, t, git, phoneEvs.Repo(repoId), laptopCore.Identity().SidecarId,
-			desktopAgent.Id(), phoneTip, desktopCommit, desktopText)
-		if verifyRecord && !strings.Contains(output, desktopWrite.PushId.String()) {
-			t.Fatal("the terminal did not show the independently verified push in its tool result")
+		if verifyRecord {
+			workspace = filepath.Join(workspace, userBot1CloneDir)
+		}
+		userRestoreCheckFile(t, workspace, userBotFilePath, finalText)
+		verifyDesktop := func() (string, *sidecar.EvsFileInfo) {
+			if verifyRecord {
+				return verifyUserBot1Merge(ctx, t, git, phoneEvs.Repo(repoId), laptopCore.Identity().SidecarId, desktopAgent.Id(),
+					phoneTip, personTip, desktopCommit)
+			}
+			return verifyUserBotFileCommit(ctx, t, git, phoneEvs.Repo(repoId), laptopCore.Identity().SidecarId,
+				desktopAgent.Id(), phoneTip, desktopCommit, desktopText)
+		}
+		desktopTip, desktopWrite := verifyDesktop()
+		desktopRecordTurns := []userBotFileTurn{{desktopPrompt, desktopAnswer, desktopSteps, desktopTurn}}
+		if verifyRecord {
+			if !strings.Contains(output, desktopTip[:7]) {
+				t.Fatal("the terminal did not show the pushed merge's commit in its tool result")
+			}
+			checkUserBot1StockClone(ctx, t, git, remote, finalText,
+				[]string{"Add the rehearsal plan", phoneCommit, userBot1PersonCommit, desktopCommit, userBot1MergeCommit})
+			output = runUserBotFileTerminal(ctx, t, terminal, desktopAgent.Name(), userBot1HostPrompt, userBot1HostAnswer)
+			checkUserBotFileRender(t, output, desktopHostSteps)
+			desktopHost := checkUserBotFileEvents(ctx, t, desktopEvents, desktopHostSteps, userBot1HostAnswer, verifyRecord)
+			host.checkUntouched(t)
+			desktopRecordTurns = append(desktopRecordTurns, userBotFileTurn{userBot1HostPrompt, userBot1HostAnswer, desktopHostSteps, desktopHost})
 		}
 
 		output = runUserBotFileTerminal(ctx, t, terminal, desktopAgent.Name(), stalePrompt, staleAnswer)
 		checkUserBotFileRender(t, output, staleSteps)
 		desktopStale := checkUserBotFileEvents(ctx, t, desktopEvents, staleSteps, staleAnswer, verifyRecord)
-		standingTip, standingWrite := verifyUserBotFileCommit(ctx, t, git, phoneEvs.Repo(repoId), laptopCore.Identity().SidecarId,
-			desktopAgent.Id(), phoneTip, desktopCommit, desktopText)
-		if standingTip != desktopTip || desktopModel.Remaining() != 0 || verifyRecord && standingWrite.PushId != desktopWrite.PushId {
+		desktopRecordTurns = append(desktopRecordTurns, userBotFileTurn{stalePrompt, staleAnswer, staleSteps, desktopStale})
+		standingTip, standingWrite := verifyDesktop()
+		if standingTip != desktopTip || desktopModel.Remaining() != 0 || desktopModel.Saw([]byte(userBot1HostCanary)) || verifyRecord && standingWrite.PushId != desktopWrite.PushId {
 			t.Fatal("the refused stale write moved the signed Git tip or left the script unfinished")
 		}
 		t.Log("the terminal and its SDK viewer showed the same tool outcomes, including the stale draft refusal")
@@ -271,7 +371,7 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		checkUserBotFileWorkspace(t, desktopWorkspace, false)
 		if stock.selects(userBotFileDesktopEdited) {
 			stock.checkRecovery(ctx, t, world, phoneEvs.Repo(repoId), userBotFileWitness{
-				checkpoint: "desktop edit after stale refusal", content: desktopText, tip: desktopTip,
+				checkpoint: "desktop edit after stale refusal", content: finalText, tip: desktopTip,
 				version: desktopWrite.Version, signer: laptopCore.Identity().SidecarId, agent: desktopAgent.Id(),
 			})
 		}
@@ -279,9 +379,9 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 			userBot4Flush(ctx, t, phoneRecord)
 			userBot4Flush(ctx, t, desktopRecord)
 			checkUserBotFileRecord(ctx, t, desktopRecord, vaultId, phoneRunId, phoneAgent.Id(), phoneCore.Identity().SidecarId,
-				phoneModel, phoneWrite, []userBotFileTurn{{phonePrompt, phoneAnswer, phoneSteps, phoneTurn}})
+				phoneModel, phoneWrite, phoneRecordTurns)
 			checkUserBotFileRecord(ctx, t, phoneRecord, vaultId, desktopRunId, desktopAgent.Id(), laptopCore.Identity().SidecarId,
-				desktopModel, desktopWrite, []userBotFileTurn{{desktopPrompt, desktopAnswer, desktopSteps, desktopTurn}, {stalePrompt, staleAnswer, staleSteps, desktopStale}})
+				desktopModel, desktopWrite, desktopRecordTurns)
 			t.Log("both devices verified the other's signed tools, local usage, and exact EVS write")
 		}
 		t.Log("verified both local Harness clients, signed Git commits, stale-version handling, and workspace cleanup")
@@ -423,6 +523,7 @@ func (self *userBotFileStockRun) checkRecovery(ctx context.Context, t testing.TB
 // The ordinary repo tools enumerate, read and commit the edited workspace file.
 func userBotFileSteps(repoId sidecar.Id, version int64, oldText, content, message string) []userBotFileStep {
 	return []userBotFileStep{
+		userBot1PlanStep("plan", "Change Dana's plan"),
 		{id: "repos", name: sidecar.HarnessToolEvsRepos, args: map[string]any{}, result: repoId.String()},
 		{id: "list", name: sidecar.HarnessToolEvsList, args: map[string]any{"repo": repoId.String()}, result: userBotFilePath},
 		{id: "repo-read", name: sidecar.HarnessToolEvsRead, args: map[string]any{"repo": repoId.String(), "path": userBotFilePath}, result: oldText},
@@ -511,12 +612,16 @@ type userBotFileTurn struct {
 func checkUserBotFileEvents(ctx context.Context, t testing.TB, events <-chan string, steps []userBotFileStep, answer string,
 	retain bool) userBotFileTurnEvents {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, userBotFileTurnTimeout)
+	defer cancel()
 	var turn userBotFileTurnEvents
 	toolCount, usageCount := 0, 0
 	answered := false
+	var latest []string
 	for {
 		select {
 		case line := <-events:
+			latest = append(latest[max(0, len(latest)-userBotFileShownEvents+1):], line)
 			var event sidecar.HarnessEvent
 			if err := json.Unmarshal([]byte(line), &event); err != nil {
 				t.Fatal(err)
@@ -573,7 +678,8 @@ func checkUserBotFileEvents(ctx context.Context, t testing.TB, events <-chan str
 				return turn
 			}
 		case <-ctx.Done():
-			t.Fatalf("wait for the Harness turn: %v", ctx.Err())
+			t.Fatalf("the Harness turn stopped after %d of %d tools, %d usage events and answer=%t: %v; its latest events: %.6000s",
+				toolCount, len(steps), usageCount, answered, ctx.Err(), strings.Join(latest, "\n"))
 		}
 	}
 }
@@ -775,12 +881,21 @@ func checkUserBotFileToolRecord(t testing.TB, vaultId, runId sidecar.Id, step us
 // Sends a real terminal prompt or closes the run with the terminal command.
 func runUserBotFileTerminal(ctx context.Context, t testing.TB, cli *userGatewayCli, name, prompt, answer string) string {
 	t.Helper()
+	output, err := userBotFileTerminalTurn(ctx, cli, name, prompt, answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return output
+}
+
+// The terminal turn itself, for a caller that acts while it runs.
+func userBotFileTerminalTurn(ctx context.Context, cli *userGatewayCli, name, prompt, answer string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	cmd := cli.command(ctx, cli.executable, "harness", "--agent="+name)
 	terminal, err := pty.Start(cmd)
 	if err != nil {
-		t.Fatal(err)
+		return "", err
 	}
 	defer terminal.Close()
 	defer func() {
@@ -797,28 +912,28 @@ func runUserBotFileTerminal(ctx context.Context, t testing.TB, cli *userGatewayC
 		output.Write(buffer[:n])
 		if !sent && strings.Contains(output.String(), "Type to prompt") {
 			if _, err := terminal.WriteString(prompt + "\n"); err != nil {
-				t.Fatal(err)
+				return output.String(), err
 			}
 			sent = true
 			quit = prompt == "/close"
 		}
 		if _, rest, found := strings.Cut(output.String(), answer); sent && !quit && found && strings.Contains(rest, "$0.00 this run") {
 			if _, err := terminal.WriteString("/quit\n"); err != nil {
-				t.Fatal(err)
+				return output.String(), err
 			}
 			quit = true
 		}
 		if readErr != nil {
 			if !errors.Is(readErr, syscall.EIO) && !errors.Is(readErr, io.EOF) {
-				t.Fatal(readErr)
+				return output.String(), readErr
 			}
 			break
 		}
 	}
 	if err := cmd.Wait(); err != nil || !sent || !quit {
-		t.Fatalf("the terminal Harness did not show its completed turn: %v (%s)", err, output.String())
+		return output.String(), fmt.Errorf("the terminal Harness did not show its completed turn: %v (%s)", err, output.String())
 	}
-	return output.String()
+	return output.String(), nil
 }
 
 // Checks the person's terminal rendered each tool, its result, and the local cost.
