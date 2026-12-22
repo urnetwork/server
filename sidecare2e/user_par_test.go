@@ -24,6 +24,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"github.com/urnetwork/sidecar/sidecartest/harnesswaits"
 )
@@ -169,6 +170,8 @@ func TestE2eUserPar11(t *testing.T) {
 		world, space := newUserSdkWorld(t)
 		defer world.Close()
 		defer space.Close()
+		privacy := sidecartest.NewPrivacyCapture()
+		userFindCaptureEvs(t, world, privacy)
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
 		defer cancel()
 		network, err := world.AddNetwork(ctx, "dana-par-11", 1, nil)
@@ -205,7 +208,7 @@ func TestE2eUserPar11(t *testing.T) {
 		if err := record.PrepareDirectWrites(ctx); err != nil {
 			t.Fatal(err)
 		}
-		link := newUserPar11Link(t, world, laptopId)
+		link := newUserPar11Link(t, world, laptopId, privacy)
 		input := handOverUserPar11Laptop(ctx, t, laptop, laptopId)
 
 		running := startUserPar11Laptop(ctx, t, input)
@@ -269,6 +272,11 @@ func TestE2eUserPar11(t *testing.T) {
 		if again := readUserPar11Run(ctx, t, record, vaultId, runId, laptopId); len(again.view.Nodes) != len(first.view.Nodes) {
 			t.Errorf("the first run went from %d to %d entries", len(first.view.Nodes), len(again.view.Nodes))
 		}
+		private := []string{}
+		for _, task := range []*userPar11Task{&userPar11FirstTask, &userPar11SecondTask} {
+			private = append(private, task.prompt, task.answer(), task.card(1), task.card(task.turns))
+		}
+		checkUserParPrivacy(t, privacy, private)
 		qualification.report(t)
 	})
 }
@@ -332,7 +340,7 @@ func userPar12Settings(settings *sidecar.SidecarSettings) {
 func TestE2eUserPar12(t *testing.T) {
 	withUserParStack(t, "sam-par-12", func(t testing.TB, ctx context.Context, stack *userParStack) {
 		qualification := userParQualificationFor(t, "PAR-12", []string{"default"}, userPar12BeforeHolds, userPar12BetweenRuns, userPar12BeforePhone)
-		link := newUserPar11Link(t, stack.world, stack.core.Identity().SidecarId)
+		link := newUserPar11Link(t, stack.world, stack.core.Identity().SidecarId, stack.privacy)
 		events := newUserPar12Events()
 		defer stack.harness.Subscribe(events.take)()
 		qualification.at(t, stack.world, userPar12BeforeHolds)

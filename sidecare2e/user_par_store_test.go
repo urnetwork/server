@@ -30,6 +30,7 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -69,6 +70,11 @@ func (self *userPar11Task) callIds() []string {
 	return callIds
 }
 
+// What the turn's file says.
+func (self *userPar11Task) card(turn int) string {
+	return fmt.Sprintf("Card %d of the field guide's %s.", turn, self.name)
+}
+
 func (self *userPar11Task) answer() string {
 	return "The " + self.name + " cards are all written."
 }
@@ -83,7 +89,7 @@ func (self *userPar11Task) script(t testing.TB, model *userParModel, stall *comp
 		}
 		next := userParCalls(fmt.Sprintf("Card %d next. ", number), &computetest.ScriptedToolCall{Id: self.callId(number), Name: "write",
 			Arguments: string(userProgramJson(t, map[string]any{"path": self.callId(number) + ".md",
-				"content": fmt.Sprintf("Card %d of the %s.\n", number, self.name)}))})
+				"content": self.card(number) + "\n"}))})
 		if number == self.stallAt {
 			next.Stall = stall
 		}
@@ -459,11 +465,12 @@ type userPar11Link struct {
 	slowed    int
 }
 
-// Puts the link in front of the running EVS block.
-func newUserPar11Link(t testing.TB, world *World, deviceId sidecar.Id) *userPar11Link {
+// Puts the link in front of the running EVS block. What reaches the block and
+// leaves it still goes into privacy.
+func newUserPar11Link(t testing.TB, world *World, deviceId sidecar.Id, privacy *sidecartest.PrivacyCapture) *userPar11Link {
 	t.Helper()
 	block := world.Block(WorldBlockEvs)
-	link := &userPar11Link{store: &worldLb{block: block}, deviceId: deviceId, restored: make(chan struct{})}
+	link := &userPar11Link{store: privacy.WrapHandler("evs", &worldLb{block: block}), deviceId: deviceId, restored: make(chan struct{})}
 	api := world.T3().Api()
 	if err := errors.Join(api.ServeService(block.service, nil), api.ServeService(block.service, link)); err != nil {
 		t.Fatal(err)

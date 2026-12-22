@@ -25,6 +25,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -268,6 +269,21 @@ func (self *userParModel) answered() []*computetest.ScriptedCall {
 	return slices.Clone(self.calls)
 }
 
+// The first line of each message a person sent, once each, the ones long enough
+// that only they could match.
+func (self *userParModel) said() []string {
+	texts := map[string]bool{}
+	for _, call := range self.answered() {
+		for _, message := range call.Request.Messages {
+			line, _, _ := strings.Cut(strings.TrimSpace(message.Text()), "\n")
+			if message.Role == sidecar.InferRoleUser && userParPrivateMinByteCount <= len(line) {
+				texts[line] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(texts))
+}
+
 // A turn of text alone.
 func userParText(text string) *computetest.ScriptedTurn {
 	return &computetest.ScriptedTurn{Text: []string{text}, Usage: &sidecar.InferUsage{InputTokens: 11, OutputTokens: 5}}
@@ -411,6 +427,9 @@ func (self *userParWaits) check(t testing.TB) []string {
 	return slices.Sorted(maps.Keys(rows))
 }
 
+// The shortest text the privacy check looks for.
+const userParPrivateMinByteCount = 20
+
 // Where an Also case's chaos run loses EVS.
 const userParBeforeRun = "before the case's first prompt"
 
@@ -506,10 +525,12 @@ type userParStack struct {
 	gate        *sidecar.ApprovalGate
 	harness     *sidecar.Harness
 	model       *userParModel
-	clock       *userParClock
-	waits       *userParWaits
-	vaultId     sidecar.Id
-	shared      *sidecar.EvsRepo
+	// all the store's front takes and answers
+	privacy *sidecartest.PrivacyCapture
+	clock   *userParClock
+	waits   *userParWaits
+	vaultId sidecar.Id
+	shared  *sidecar.EvsRepo
 	// the shared checklist's version before any agent changed it
 	checklistVersion uint64
 	terminal         *userGatewayCli
@@ -550,7 +571,8 @@ func withUserParStack(t *testing.T, name string, run func(testing.TB, context.Co
 			t.Fatal(err)
 		}
 		stack := &userParStack{world: world, space: space, team: team, laptop: team.Owner.Devices()[0], model: model,
-			clock: clock, waits: newUserParWaits()}
+			clock: clock, waits: newUserParWaits(), privacy: sidecartest.NewPrivacyCapture()}
+		userFindCaptureEvs(t, world, stack.privacy)
 		stack.core = stack.laptop.Sidecar()
 		if _, err := team.SaveAclPolicy(ctx, stack.laptop, `{"evidenceDefault":["device"]}`); err != nil {
 			t.Fatal(err)
@@ -592,7 +614,23 @@ func withUserParStack(t *testing.T, name string, run func(testing.TB, context.Co
 		stack.openTerminal(ctx, t)
 		defer stack.desk.Close()
 		run(t, ctx, stack)
+		checkUserParPrivacy(t, stack.privacy, append(model.said(), userBot5VaultNote))
 	})
+}
+
+// Nothing a person or a model wrote passed the store's front in a form anyone
+// could read.
+func checkUserParPrivacy(t testing.TB, privacy *sidecartest.PrivacyCapture, private []string) {
+	t.Helper()
+	if privacy.ItemCount(sidecartest.PrivacyClassHandler) == 0 || len(private) == 0 {
+		t.Fatalf("the privacy check looks for %d texts in %d parts of requests and answers", len(private), privacy.ItemCount(sidecartest.PrivacyClassHandler))
+	}
+	for _, text := range private {
+		privacy.AddSecret(fmt.Sprintf("%.40q", text), []byte(text))
+	}
+	for _, finding := range privacy.Scan() {
+		t.Errorf("the store's front carried %s as %s in %s", finding.Needle, finding.Form, finding.Class)
+	}
 }
 
 // Opens the laptop's daemon socket over its enrolled Sidecar, the `ur` command
