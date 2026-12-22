@@ -216,13 +216,20 @@ func (self *parWriterRun) release() {
 	}
 }
 
-// Closes the lead and its children, whose work is pushed.
+// Closes the lead and those of its children no merge has closed. No copy of a writer's is left.
 func (self *parWriterRun) close(t testing.TB) {
 	t.Helper()
 	for _, child := range self.children {
-		self.stack.closeAgent(t, child.name)
+		if self.stack.open(t, child.name) != nil {
+			self.stack.closeAgent(t, child.name)
+		}
 	}
 	self.stack.closeAgent(t, self.name)
+	for _, child := range self.children {
+		if copies := self.stack.clones(t, child.branch); len(copies) != 0 {
+			t.Fatalf("%s left its copy of the lead's worktree at %v", child.name, copies)
+		}
+	}
 }
 
 // A run id as branch names write it.
@@ -385,7 +392,8 @@ func (self *parWriterRun) stockMerge(t testing.TB, conflict bool, children ...*p
 	git.run("-C", dir, "config", "user.email", "dana@people.example")
 	git.run("-C", dir, "checkout", "--quiet", "--detach", self.base)
 	for i, child := range children {
-		merge := git.command("-C", dir, "merge", "--no-edit", "origin/"+child.branch)
+		// the bundled git writes a conflict with the text both sides came from, which stock git does in this style
+		merge := git.command("-C", dir, "-c", "merge.conflictStyle=diff3", "merge", "--no-edit", "origin/"+child.branch)
 		data, err := merge.CombinedOutput()
 		output = string(data)
 		if stops := conflict && i == len(children)-1; stops != (err != nil) {
@@ -446,6 +454,12 @@ func (self *parWriterRun) merge(ctx context.Context, t testing.TB, schedule *par
 		schedule.checkpoint(ctx, t, self.stack, finish)
 	} else {
 		finish()
+	}
+	// a writer whose work its lead has merged is closed and its copy removed before the check's result goes out (§35.15)
+	for _, child := range self.children {
+		if 0 < len(child.files) && (self.stack.open(t, child.name) != nil || len(self.stack.clones(t, child.branch)) != 0) {
+			t.Fatalf("%s still has its workspace after its branch was merged", child.name)
+		}
 	}
 	return parMergeChecks(t, parLastRequest(t, self.model))
 }
@@ -818,7 +832,7 @@ func parWritersSparse(ctx context.Context, t testing.TB, stack *parStack) {
 		t.Fatal(err)
 	}
 	stack.events.await(ctx, t, "the whole clone's refusal", agent.Id(), 1, parSaid("It is too large."))
-	if result := parToolResult(t, parLastRequest(t, model), "clone"); !strings.Contains(result, sidecar.ErrGitWorkspaceFull.Error()) {
+	if result := parToolResult(t, parLastRequest(t, model), "clone"); !strings.Contains(result, sidecar.ErrHarnessWorkspaceFull.Error()) {
 		t.Fatalf("a whole clone fits a workspace that cannot hold it: %s", result)
 	}
 	stack.closeAgent(t, "whole")

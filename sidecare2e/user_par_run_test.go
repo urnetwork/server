@@ -304,12 +304,21 @@ func (self *parStack) harness(t testing.TB) *sidecar.Harness {
 // The open agent of the laptop's Harness registered under name.
 func (self *parStack) child(t testing.TB, name string) sidecar.HarnessAgent {
 	t.Helper()
+	agent := self.open(t, name)
+	if agent == nil {
+		t.Fatalf("the laptop's Harness has no agent named %s", name)
+	}
+	return agent
+}
+
+// The same agent, or nil where none is open under name.
+func (self *parStack) open(t testing.TB, name string) sidecar.HarnessAgent {
+	t.Helper()
 	for _, agent := range self.harness(t).Agents() {
 		if agent.Name() == name {
 			return agent
 		}
 	}
-	t.Fatalf("the laptop's Harness has no agent named %s", name)
 	return nil
 }
 
@@ -324,6 +333,8 @@ type parEngine struct {
 	// how many of an agent's last turns may stay unplayed
 	markerSpares map[string]int
 	unknown      []string
+	// what a call's context held of another agent's prompt
+	mixed []string
 }
 
 var _ sidecar.InferLocalEngine = (*parEngine)(nil)
@@ -381,19 +392,18 @@ func (self *parEngine) Capabilities(ctx context.Context) (*sidecar.InferDeviceCa
 // Plays the call's own agent's next turn; a call of no scripted agent is refused and kept for the final check.
 func (self *parEngine) Generate(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
 	text := parPersonText(call.Request)
-	summary := parAsksSummary(call.Request)
 	self.stateLock.Lock()
-	var model *computetest.ScriptedModel
-	for marker, script := range self.markerScripts {
-		if strings.Contains(text, marker) {
-			if model = script; summary {
-				model = self.markerScripts[parSummaryOf(marker)]
-			}
-			break
-		}
+	marker, others := self.markersWithLock(call.Request)
+	model := self.markerScripts[marker]
+	if parAsksSummary(call.Request) {
+		model = self.markerScripts[parSummaryOf(marker)]
 	}
 	if model == nil {
 		self.unknown = append(self.unknown, text)
+	}
+	for _, other := range others {
+		at := strings.Index(text, other)
+		self.mixed = append(self.mixed, fmt.Sprintf("the context of %s holds the prompt of %s: %q", marker, other, text[max(0, at-300):min(len(text), at+300)]))
 	}
 	self.stateLock.Unlock()
 	if model == nil {
@@ -402,11 +412,41 @@ func (self *parEngine) Generate(ctx context.Context, call *sidecar.InferCall, em
 	return model.Generate(ctx, call, emit)
 }
 
-// Every scripted turn but the spare ones was played and no agent called unscripted.
+// The marker of the agent whose request this is, which opens or ends its prompt, and every other agent's its context holds.
+func (self *parEngine) markersWithLock(request *sidecar.InferRequest) (own string, others []string) {
+	if request == nil {
+		return "", nil
+	}
+	for _, message := range request.Messages {
+		if message == nil || message.Role != sidecar.InferRoleUser {
+			continue
+		}
+		text := strings.TrimSpace(message.Text())
+		for marker := range self.markerScripts {
+			if !strings.Contains(text, marker) || marker == own || slices.Contains(others, marker) {
+				continue
+			}
+			if own == "" && (strings.HasPrefix(text, marker) || strings.HasSuffix(text, marker)) {
+				own = marker
+			} else {
+				others = append(others, marker)
+			}
+		}
+	}
+	if own == "" && 0 < len(others) {
+		own, others = others[0], others[1:]
+	}
+	return own, others
+}
+
+// Every scripted turn but the spare ones was played, no agent called unscripted and none was sent another's prompt.
 func (self *parEngine) check(t testing.TB) {
 	t.Helper()
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	for _, text := range self.mixed {
+		t.Error(text)
+	}
 	for _, text := range self.unknown {
 		t.Errorf("an unscripted agent called the model: %.200q", text)
 	}
@@ -432,6 +472,9 @@ func (self *parEngine) report(t testing.TB) {
 	}
 	for _, text := range self.unknown {
 		t.Logf("an unscripted agent called the model: %.200q", text)
+	}
+	for _, text := range self.mixed {
+		t.Log(text)
 	}
 }
 
