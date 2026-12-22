@@ -77,13 +77,26 @@ func fillUserFile1Notes(ctx context.Context, t testing.TB, repo *userFileRepo, s
 func TestE2eUserFile1(t *testing.T) {
 	settings := defaultUserFileSettings()
 	runUserFileReach(t, &userFileReachArgs{caseId: "FILE-1", name: "dana-names",
-		leftOut: map[sidecartest.CaseCheck]string{sidecartest.CaseCheckOnce: "the case only finds; the files it finds are its fixture's and are counted where it makes them"},
+		leftOut: map[sidecartest.CaseCheck]string{
+			sidecartest.CaseCheckOnce:   "the case only finds; the files it finds are its fixture's and are counted where it makes them",
+			sidecartest.CaseCheckRecord: "the case reads the agent's signed session and its links on the phone",
+		},
 		configure: func(world *userToolWorldSettings) {
 			world.ComputerCount, world.Timeout = 2, 9*time.Minute
 		},
 	}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
 		desk, closing := reach.desk, reach.closing
 		home := desk.cli.home
+		const nameKind, unlistedKind = "a file's name", "a name no find may list"
+		for kind, names := range map[string][]string{
+			nameKind:     {"q3-budget-final.md", userFile1ReceiptPath(412)},
+			unlistedKind: {"vaulted-ledger-token.txt", "private-ledger.md"},
+		} {
+			for _, name := range names {
+				closing.Plant(closing.currentCapture(), kind, name)
+			}
+		}
+		closing.settings.Privacy.UnshownKindReasons[unlistedKind] = "one is in Dana's secret repo and one outside the folder she added, and the case checks that no find gives them"
 		app, notes := reach.addRepo(ctx, t, "app"), reach.addRepo(ctx, t, "notes")
 		reach.openGit(ctx, t, app, map[string]string{"docs/old.md": "The old page.\n", "src/main.go": "package main\n"})
 		// 120,000 files are more than the writes a world without taskworker's loops allots evs
@@ -204,6 +217,7 @@ func TestE2eUserFile1(t *testing.T) {
 		if rows, _ := reach.urFind(ctx, t, "q3-budget.md"); !strings.HasPrefix(rows[0], final+" — renamed from q3-budget.md") {
 			t.Errorf("ur find q3-budget.md printed %v", rows)
 		}
+		closing.Screens().Says("laptop", "ur find", final+" — renamed from q3-budget.md")
 
 		// What no index holds: git's own files, a secret repo's paths and the home folder outside the added folder.
 		for _, request := range []map[string]any{
@@ -315,9 +329,13 @@ var userFile1Indexing = regexp.MustCompile(`^Indexing ~/notes: ([1-9][0-9]?)% \(
 func TestE2eUserFile1Restart(t *testing.T) {
 	settings := defaultUserFileSettings()
 	runUserFileReach(t, &userFileReachArgs{caseId: "FILE-1", name: "dana-restarts",
-		leftOut: map[sidecartest.CaseCheck]string{sidecartest.CaseCheckOnce: "the case only finds"},
+		leftOut: map[sidecartest.CaseCheck]string{
+			sidecartest.CaseCheckOnce:   "the case only finds",
+			sidecartest.CaseCheckRecord: "the case is about the laptop's own index of a folder, which no record holds",
+		},
 	}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
-		desk := reach.desk
+		desk, closing := reach.desk, reach.closing
+		closing.Plant(closing.currentCapture(), "a file's name", "before-the-stop.md")
 		folder := filepath.Join(desk.cli.home, "notes")
 		linkUserFiles(t, folder, settings.ScanFileCount, func(index int) string { return fmt.Sprintf("daily/%03d/note-%05d.md", index/100, index) })
 		stream := &userFile1Stream{}
@@ -369,6 +387,7 @@ func TestE2eUserFile1Restart(t *testing.T) {
 			for _, line := range found.Coverage {
 				if userFile1Indexing.MatchString(line) {
 					said = line
+					closing.Screens().Showed("laptop", "a find during the rescan", found.Files[0].Path+"\n"+line)
 				}
 			}
 		}
@@ -376,6 +395,7 @@ func TestE2eUserFile1Restart(t *testing.T) {
 			t.Fatal("no find said how much of the folder was read")
 		}
 		t.Logf("a find during the rescan said %q", said)
+		closing.Screens().Says("laptop", "a find during the rescan", "before-the-stop.md", "Indexing ~/notes: ")
 		// a file saved in the gap is found once the scan passed it, with no event for it
 		writeUserFile(t, filepath.Join(folder, "2026", "in-the-gap.md"), "A synthetic note.\n")
 		stream.report("")
@@ -387,7 +407,7 @@ func TestE2eUserFile1Restart(t *testing.T) {
 		desk.script(userFileStep(&computetest.ScriptedMatch{UserText: ask}, userToolScriptedCall(t, "none", "find", map[string]any{"pattern": "**/plan.md"})),
 			userFileSays(userFileAfter("none"), "There is none."))
 		desk.prompt(ctx, agent, ask)
-		reach.closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
+		closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
 	})
 }
 
@@ -442,12 +462,16 @@ func TestE2eUserFile2(t *testing.T) {
 	settings := defaultUserFileSettings()
 	calendar := &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}
 	runUserFileReach(t, &userFileReachArgs{caseId: "FILE-2", name: "dana-ranks",
-		leftOut: map[sidecartest.CaseCheck]string{sidecartest.CaseCheckOnce: "the case only finds and opens"},
+		leftOut: map[sidecartest.CaseCheck]string{
+			sidecartest.CaseCheckOnce:   "the case only finds and opens",
+			sidecartest.CaseCheckRecord: "the case reads what the finds answer, and Dana's openings by how they rank them",
+		},
 		configure: func(world *userToolWorldSettings) {
 			world.Timeout, world.ConfigureComputer = 9*time.Minute, userFileCalendar(calendar)
 		},
 	}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
-		desk := reach.desk
+		desk, closing := reach.desk, reach.closing
+		closing.Plant(closing.currentCapture(), "a file's name", "q3-report.md")
 		app, files := filepath.Join(desk.cli.home, "app"), filepath.Join(desk.cli.home, "files")
 		in := func(path string) string { return filepath.Join(files, path) }
 		// The known files, newest first.
@@ -506,6 +530,7 @@ func TestE2eUserFile2(t *testing.T) {
 		if beside != "" {
 			t.Errorf("ur find said %q beside its rows", beside)
 		}
+		closing.Screens().Says("laptop", "ur find", "1 hidden", "node_modules/ — ignored folder, 40,000 files, its own name indexed")
 
 		// 2. Words that each start a part of the name, and an exact stem ahead of names that only hold its letters.
 		for _, want := range []struct{ query, first string }{{query: "q3 report", first: in("reports/2026/q3-report.md")}, {query: "rprt", first: in("old/rprt.md")}} {
@@ -553,7 +578,7 @@ func TestE2eUserFile2(t *testing.T) {
 
 		checkUserFile2Agent(ctx, t, reach)
 		timeUserFile2(t, reach, settings)
-		reach.closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
+		closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
 	})
 }
 
@@ -584,7 +609,7 @@ func checkUserFile2Agent(ctx context.Context, t testing.TB, reach *userFileReach
 	t.Helper()
 	desk := reach.desk
 	agent := desk.newAgent(ctx, "dana-reporter", sidecar.AgentToolWorkPlan, "write", "find", "ls")
-	const draft, find, list = "Write the two reports.", "Find the reports again.", "What is in react?"
+	const draft, find, list = "Write up the third quarter and the old one.", "Find the reports again.", "What is in react?"
 	desk.script(userToolPlanned(t,
 		userFileStep(&computetest.ScriptedMatch{UserText: draft},
 			userToolScriptedCall(t, "q3", "write", map[string]any{"path": "reports/2026/q3-report.md", "content": "Q3.\n"}),
@@ -701,29 +726,38 @@ func checkUserFilePlace(t testing.TB, link *protocol.FileLink) {
 func TestE2eUserFile3(t *testing.T) {
 	openUserFlHarnessPaths(t)
 	runUserFileReach(t, &userFileReachArgs{caseId: "FILE-3", name: "dana-links",
-		leftOut:   map[sidecartest.CaseCheck]string{sidecartest.CaseCheckOnce: "the files the case changes are its agent's own worktree's, and it reads each change's link"},
+		leftOut: map[sidecartest.CaseCheck]string{
+			sidecartest.CaseCheckOnce:   "the files the case changes are its agent's own worktree's, and it reads each change's link",
+			sidecartest.CaseCheckRecord: "the case reads both signed sessions and their links in Dana's vault",
+		},
 		configure: func(world *userToolWorldSettings) { world.ComputerCount, world.Timeout = 2, 8*time.Minute },
 	}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
 		desk := reach.desk
 		app, notes := reach.addRepo(ctx, t, "app"), reach.addRepo(ctx, t, "notes")
 		reach.openGit(ctx, t, app, map[string]string{"docs/setup.md": "Set it up.\n", "finance/budget.md": "The budget.\n", "README.md": "The app.\n",
-			"lib/README.md": "The library.\n", "old.txt": "Old words.\n", "tmp.log": "A log.\n"})
+			"lib/README.md": "The library.\n", "old.txt": "Old words.\n", "archive/older.txt": "Older words.\n", "tmp.log": "A log.\n"})
 		notes.save(ctx, t, "plan.md", "The plan.\n")
 		agent := desk.newAgent(ctx, "dana-docs", userBot1Tools()...)
 		const open, done = "Open the app repo.", "The steps are in docs/install.md."
-		desk.script(userFileStep(&computetest.ScriptedMatch{UserText: open}, userFileClone(t, "clone", reach.gitRemote(app))), userFileSays(userFileAfter("clone"), "It is open."))
+		desk.script(userToolPlanned(t, userFileStep(&computetest.ScriptedMatch{UserText: open}, userFileClone(t, "clone", reach.gitRemote(app))), userFileSays(userFileAfter("clone"), "It is open."))...)
 		if turn := desk.prompt(ctx, agent, open); turn.call(t, "clone").failed {
 			t.Fatalf("clone the app: %s", turn.call(t, "clone").text)
 		}
 
 		// 1 to 3. Dana's words, the agent's tools and its reply.
-		words := "update docs/setup.md and " + notes.url("plan.md") + ", see budget.md, README.md and my notes"
+		const seen = "see budget.md, README.md and my notes"
+		words := "update docs/setup.md and " + notes.url("plan.md") + ", " + seen
+		closing := reach.closing
+		closing.Plant(closing.currentCapture(), "a prompt", seen)
 		script := userToolPlanned(t,
 			userFileStep(&computetest.ScriptedMatch{UserText: words}, userToolScriptedCall(t, "setup", "read", map[string]any{"path": "docs/setup.md"})),
 			userFileStep(userFileAfter("setup"), userToolScriptedCall(t, "install", "write", map[string]any{"path": "docs/install.md", "content": "Install it.\n"})),
 			userFileStep(userFileAfter("install"), userFileGit(t, "move", "mv", "old.txt", "archive/old.txt")),
 			userFileStep(userFileAfter("move"), userFileGit(t, "remove", "rm", "tmp.log")),
-			userFileSays(userFileAfter("remove"), done))
+			userFileSays(userFileAfter("remove"), done),
+			// the words name the file the agent read, so the Harness grades the answer by it, which is no call for a link
+			userFileGrade(t, "Set it up."))
+		desk.model.graded = true
 		asked := len(desk.model.Calls())
 		desk.script(script...)
 		turn := desk.prompt(ctx, agent, words)
@@ -745,7 +779,19 @@ func TestE2eUserFile3(t *testing.T) {
 		}
 		checkUserFile3Turns(t, awaitUserFileMessages(ctx, t, reach.phoneRecord, reach.vaultId, agent.Run().Id(), read), agent.Id(), notes, words, done, sheet)
 		checkUserFile3Harness(ctx, t, reach)
+		closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
+		closing.Screens().Says("laptop", "the app's view of the runs", done, read)
 	})
+}
+
+// The Harness's own grade of an answer, with every criterion met, each quoting quote of what the agent read.
+func userFileGrade(t testing.TB, quote string) *computetest.ScriptedTurn {
+	t.Helper()
+	rows := []map[string]any{}
+	for _, category := range []string{"delivery", "shape", "faithfulness", "consistency", "usability", "finish"} {
+		rows = append(rows, map[string]any{"category": category, "criterion": "The pages say how to set the app up.", "met": true, "evidence": quote})
+	}
+	return userFileSays(&computetest.ScriptedMatch{UserText: userToolGrading}, string(userProgramJson(t, rows)))
 }
 
 // The links of the two turns, as Dana's phone reads them.
@@ -843,6 +889,9 @@ func checkUserFile3Harness(ctx context.Context, t testing.TB, reach *userFileRea
 	laptop.install(t, ctx, userFlClaude)
 	session := laptop.openAt(t, ctx, claude, userFlClaude, userFlClaudeSession)
 	const words = "raise the rent in 2026/q3-budget.md and keep ideas.md as it is"
+	const wordsKind = "what she typed in Claude Code"
+	reach.closing.Plant(reach.closing.currentCapture(), wordsKind, words)
+	reach.closing.settings.Privacy.UnshownKindReasons[wordsKind] = "she typed it in Claude Code, whose own screen the case does not read"
 	session.prompt(t, words)
 	session.call(t, &userFlHarnessCall{Op: "file", Tool: open8Read, Text: budget})
 	session.call(t, &userFlHarnessCall{Op: userFile3EditOp, Text: budget, Args: map[string]any{"old_string": "100", "new_string": "120"}})
@@ -930,7 +979,10 @@ const (
 func TestE2eUserFile4(t *testing.T) {
 	calendar := &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}
 	runUserFileReach(t, &userFileReachArgs{caseId: "FILE-4", name: "dana-recalls",
-		leftOut:   map[sidecartest.CaseCheck]string{sidecartest.CaseCheckOnce: "the case writes one file, which its repo's version counts"},
+		leftOut: map[sidecartest.CaseCheck]string{
+			sidecartest.CaseCheckOnce:   "the case writes one file, which its repo's version counts",
+			sidecartest.CaseCheckRecord: "the case finds the signed sessions themselves, on the laptop and on the phone",
+		},
 		configure: func(world *userToolWorldSettings) { world.ConfigureComputer = userFileCalendar(calendar) },
 	}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
 		desk := reach.desk
@@ -945,8 +997,10 @@ func TestE2eUserFile4(t *testing.T) {
 		first := time.Now()
 		writer := desk.newAgent(ctx, userFile4Session, sidecar.AgentToolWorkPlan, sidecar.HarnessToolEvsWrite)
 		const ask = "write up the Q3 budget notes from the call"
+		closing := reach.closing
+		closing.Plant(closing.currentCapture(), "a prompt", ask)
 		desk.script(userToolPlanned(t,
-			userFileStep(&computetest.ScriptedMatch{UserText: ask}, evs("write", sidecar.HarnessToolEvsWrite, map[string]any{"path": userFile4Path, "content": "Rent and wages.\n", "message": "Write up the call"})),
+			userFileStep(&computetest.ScriptedMatch{UserText: ask}, evs("write", sidecar.HarnessToolEvsWrite, map[string]any{"path": userFile4Path, "content": "Rent and wages.\n", "base_version": 0, "message": "Write up the call"})),
 			userFileSays(userFileAfter("write"), "It is written up."))...)
 		if turn := desk.prompt(ctx, writer, ask); turn.call(t, "write").failed {
 			t.Fatalf("write the notes: %s", turn.call(t, "write").text)
@@ -959,6 +1013,7 @@ func TestE2eUserFile4(t *testing.T) {
 		for _, phrase := range []string{"budget notes", "2026-q3"} {
 			reach.awaitSearched(ctx, t, phoneView, phrase, writer.Run().Id())
 		}
+		closing.Screens().Says("phone", "the search of sessions", userFile4Session, userFile4Path)
 
 		calendar.advanceTo(first.AddDate(0, 0, 7))
 		called := fmt.Sprintf("you called it %q on %s, in %s", "the Q3 budget notes", userFileDay(first), userFile4Session)
@@ -969,7 +1024,8 @@ func TestE2eUserFile4(t *testing.T) {
 		console.awaitPrompt(ctx, t, "")
 		console.press(t, "/open my Q3 budget notes"+userPar12Enter)
 		card := console.awaitPainted(ctx, t, "the card of her budget notes", open6Holds(called))
-		reach.closing.Screens().Showed("laptop", "the card /open shows", card)
+		closing.Screens().Showed("laptop", "the card /open shows", card)
+		closing.Screens().Says("laptop", "the card /open shows", called)
 		if at := strings.Index(card, path.Base(userFile4Path)); at < 0 || strings.Contains(card[:at], path.Base(userFile4Archive)) {
 			t.Errorf("/open my Q3 budget notes shows another file first:\n%q", card)
 		}
@@ -990,7 +1046,7 @@ func TestE2eUserFile4(t *testing.T) {
 
 		checkUserFile4Order(ctx, t, reach, notes)
 		checkUserFile4Tainted(ctx, t, reach, notes)
-		reach.closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
+		closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
 	})
 }
 
@@ -1129,7 +1185,10 @@ func userFile5Card(t testing.TB, reach *userFileReach, device string, app *sdk.S
 func TestE2eUserFile5(t *testing.T) {
 	calendar := &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}
 	runUserFileReach(t, &userFileReachArgs{caseId: "FILE-5", name: "dana-keeps",
-		leftOut: map[sidecartest.CaseCheck]string{sidecartest.CaseCheckOnce: "the case compares every link of each run, and its repos count their versions"},
+		leftOut: map[sidecartest.CaseCheck]string{
+			sidecartest.CaseCheckOnce:   "the case compares every link of each run, and its repos count their versions",
+			sidecartest.CaseCheckRecord: "the case reads the run, its continuation and its fork as signed sessions, and rebuilds the run's requests from them",
+		},
 		configure: func(world *userToolWorldSettings) {
 			world.ComputerCount, world.Timeout, world.ConfigureComputer = 2, 8*time.Minute, userFileCalendar(calendar)
 		},
@@ -1144,10 +1203,10 @@ func TestE2eUserFile5(t *testing.T) {
 		first := "Save my tasting guide, going by docs/a.md and " + app.url("docs/a.md") + "."
 		firstAnswer := "Saved as " + notes.url(userFile5Deleted) + "."
 		const second = "Where is the parking?"
-		desk.script(userFileStep(&computetest.ScriptedMatch{UserText: open}, userFileClone(t, "clone", reach.gitRemote(app))), userFileSays(userFileAfter("clone"), "It is open."))
+		desk.script(userToolPlanned(t, userFileStep(&computetest.ScriptedMatch{UserText: open}, userFileClone(t, "clone", reach.gitRemote(app))), userFileSays(userFileAfter("clone"), "It is open."))...)
 		desk.script(userToolPlanned(t,
 			userFileStep(&computetest.ScriptedMatch{UserText: first}, userToolScriptedCall(t, "save", sidecar.HarnessToolEvsWrite,
-				map[string]any{"repo": notes.id.String(), "path": userFile5Deleted, "content": userFile5Text, "message": "Save the guide"})),
+				map[string]any{"repo": notes.id.String(), "path": userFile5Deleted, "content": userFile5Text, "base_version": 0, "message": "Save the guide"})),
 			userFileSays(userFileAfter("save"), firstAnswer))...)
 		desk.script(userFileStep(&computetest.ScriptedMatch{UserText: second}, userToolScriptedCall(t, "parking", "read", map[string]any{"path": "docs/a.md"})),
 			userFileSays(userFileAfter("parking"), secondAnswer))
@@ -1190,6 +1249,11 @@ func TestE2eUserFile5(t *testing.T) {
 		if card := userFile5Card(t, reach, "phone", reach.phone.app, userFile5Mention(t, held, app.url("docs/a.md"))); card.Path != app.url("docs/guide.md") || card.Why != "renamed from docs/a.md" {
 			t.Errorf("a tap on the repo's docs/a.md opens %+v on the phone", card)
 		}
+		closing := reach.closing
+		closing.Plant(closing.currentCapture(), "a file's text", strings.TrimSpace(userFile5Text))
+		for _, device := range []string{"laptop", "phone"} {
+			closing.Screens().Says(device, "a mention's card", "renamed from docs/a.md")
+		}
 
 		if err := desk.record.Flush(ctx); err != nil {
 			t.Fatal(err)
@@ -1211,7 +1275,7 @@ func TestE2eUserFile5(t *testing.T) {
 				t.Errorf("call %d of the run rebuilds to another request", at+1)
 			}
 		}
-		reach.closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
+		closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
 	})
 }
 
@@ -1332,6 +1396,7 @@ func checkUserFile5Deleted(ctx context.Context, t testing.TB, reach *userFileRea
 	if want := "Deleted on " + userFileDay(deleted); card.Why != want || card.ReadOnly == "" || card.Preview != userFile5Text || card.Version == 0 {
 		t.Errorf("a tap on the deleted file shows %+v, want %q", card, want)
 	}
+	reach.closing.Screens().Says("laptop", "a mention's card", "Deleted on "+userFileDay(deleted))
 	last := strings.Builder{}
 	if _, err := notes.repo.ReadVersion(ctx, &sidecar.EvsReadArgs{Path: userFile5Deleted, Version: card.Version}, &last); err != nil || last.String() != userFile5Text {
 		t.Errorf("the last version of the deleted file reads %q: %v", last.String(), err)
@@ -1350,18 +1415,18 @@ func checkUserFile5Deleted(ctx context.Context, t testing.TB, reach *userFileRea
 // files.
 func TestE2eUserFile5Search(t *testing.T) {
 	settings := defaultUserToolWorldSettings()
-	settings.Name, settings.Case = "dana-looks", "FILE-5"
+	settings.Name, settings.Case, settings.Close = "dana-looks", "FILE-5", "FILE-5"
 	runUserToolSearchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld, search *userToolSearch) {
 		desk := world.desk
 		search.open(ctx, world)
 		agent := desk.newAgent(ctx, "lantern-notes", sidecar.AgentToolWorkPlan, "write", sidecar.WebSearchToolName)
-		const draft, prompt, answer = "Start docs/lanterns.md.", "When are the harbor lanterns lit?", "At dusk."
+		const draft, prompt, answer = "Start my notes on the lanterns.", "When are the harbor lanterns lit? See docs/lanterns.md.", "At dusk."
 		desk.script(userToolPlanned(t,
 			userFileStep(&computetest.ScriptedMatch{UserText: draft}, userToolScriptedCall(t, "draft", "write", map[string]any{"path": "docs/lanterns.md", "content": "Lanterns.\n"})),
 			userFileSays(userFileAfter("draft"), "Started."))...)
 		desk.prompt(ctx, agent, draft)
 		search.parallel.Script(userTool1Results())
-		// the query names a file that a mention of it would link
+		// the search names the file Dana's words link
 		desk.script(userFileStep(&computetest.ScriptedMatch{UserText: prompt}, userToolScriptedCall(t, "lit", sidecar.WebSearchToolName,
 			map[string]any{"objective": "Find what docs/lanterns.md lacks.", "queries": []string{userTool1Query}})), userFileSays(userFileAfter("lit"), answer))
 		if turn := desk.prompt(ctx, agent, prompt); turn.call(t, "lit").failed {
@@ -1371,7 +1436,11 @@ func TestE2eUserFile5Search(t *testing.T) {
 			t.Fatal(err)
 		}
 		stubs := 0
-		for _, entry := range awaitUserFileMessages(ctx, t, world.phoneRecord, world.vaultId, agent.Run().Id(), answer) {
+		entries := awaitUserFileMessages(ctx, t, world.phoneRecord, world.vaultId, agent.Run().Id(), answer)
+		if asked, _ := userFileMessage(t, entries, sidecar.HarnessPiRoleUser, prompt); !slices.Equal(userFileKinds(asked.node.Body.GetLinks()), []string{"mention docs/lanterns.md"}) {
+			t.Errorf("Dana's words link %v", userFileKinds(asked.node.Body.GetLinks()))
+		}
+		for _, entry := range entries {
 			if entry.message.Role() != sidecar.HarnessPiRoleToolResult || entry.message.ToolCallId() != "lit" {
 				continue
 			}
@@ -1383,5 +1452,10 @@ func TestE2eUserFile5Search(t *testing.T) {
 		if stubs != 1 {
 			t.Errorf("the session keeps %d results of one search", stubs)
 		}
+		if counts := search.finalize(ctx, 0); counts.settled != 1 {
+			t.Errorf("the search was paid for as %+v", counts)
+		}
+		search.book(ctx, world.network.NetworkId, 1)
+		search.closes(ctx, world, map[string]string{"what she asked": prompt, "the query": userTool1Query})
 	})
 }
