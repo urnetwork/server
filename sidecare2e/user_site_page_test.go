@@ -107,6 +107,15 @@ type sitePageAdmission struct {
 	VaultId       string `json:"vault_id"`
 	RequestedMode string `json:"requested_mode"`
 	Mode          string `json:"mode"`
+	// The stores of its Community network a waiting browser may join.
+	Stores []*sitePageStore `json:"stores"`
+}
+
+// A store another device holds, as the page shows it: the number the person compares, and whether they said it is the
+// same.
+type sitePageStore struct {
+	Number    string `json:"number"`
+	Confirmed bool   `json:"confirmed"`
 }
 
 // What a tab shows once its frame answered.
@@ -152,6 +161,8 @@ type sitePage struct {
 	}
 	// The session ur.io's page signed in with.
 	Session string
+	// The browser's folder: its key origin's private file system in files/, and what the person picks or saves beside it.
+	work string
 
 	stdin io.WriteCloser
 	done  chan struct{}
@@ -232,7 +243,7 @@ func newSitePage(ctx context.Context, t testing.TB, world *userVariantWorld, set
 	}
 	(&siteServer{Rules: inputs, Address: settings.Address, KeyOrigin: keyOrigin}).serve(t)
 
-	self := &sitePage{settings: settings, world: world, done: make(chan struct{}), waiting: map[int]chan *sitePageLine{}, changed: make(chan struct{}),
+	self := &sitePage{settings: settings, world: world, work: work, done: make(chan struct{}), waiting: map[int]chan *sitePageLine{}, changed: make(chan struct{}),
 		credentials: map[string]bool{}, calls: map[[2]int]context.CancelFunc{}}
 	host := map[string]any{"page_origin": sitePageOrigin, "key_origin": sitePageKeyOrigin, "address": settings.Address, "work": work,
 		"client": filepath.Join(inputs, "sidecar.ur.io", "client", "sidecar-client.js"), "indexed_db": filepath.Join(inputs, "fake_indexeddb.mjs")}

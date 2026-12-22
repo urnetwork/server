@@ -3,8 +3,9 @@
 // frees its locks and leaves what it committed.
 import {parentPort, workerData} from "node:worker_threads";
 import {browserFetch, browserWebSocket} from "./browser.mjs";
+import {FileHandle, originStorage} from "./files.mjs";
 
-const {keyOrigin, address, connect, storageBlocked, workerScript, indexedDbScript, test} = workerData;
+const {keyOrigin, address, connect, storageBlocked, files, workerScript, indexedDbScript, test} = workerData;
 const refused = (what) => parentPort.postMessage({host: "refused", what});
 globalThis.fetch = browserFetch({origin: keyOrigin, address, connect, refused});
 globalThis.WebSocket = browserWebSocket({origin: keyOrigin, connect, refused});
@@ -132,7 +133,8 @@ parentPort.on("message", (message) => {
     listeners.forEach((listener) => listener({data: message.data}));
   }
 });
-Object.defineProperty(globalThis, "navigator", {value: {locks, onLine: true}, configurable: true});
+Object.defineProperty(globalThis, "navigator", {value: {locks, onLine: true, storage: originStorage(files, storageBlocked)}, configurable: true});
+globalThis.FileSystemFileHandle = FileHandle;
 globalThis.addEventListener = (kind, listener) => { if (kind === "message") listeners.push(listener); };
 globalThis.postMessage = (data, transfer) => parentPort.postMessage({host: "message", data}, transfer);
 const {serveWorker} = await import(workerScript);
