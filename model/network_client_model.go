@@ -2311,6 +2311,8 @@ func deactivatePrewalkedNetworkClientsCountedInTx(ctx context.Context, tx server
 	// the connect and proxy processes close what they hold of the clients, and
 	// the clients' counterparties close their contracts (CLIENTCLOSE.md)
 	addClientsRemovedPostCommit(ctx, tx, deactivatedClientIds)
+	// a removed sidecar gives its place among the connected sidecars back
+	addSidecarClientsRemovedPostCommit(ctx, tx, networkId, deactivatedClientIds)
 	return lockedCount, deactivatedCount, nil
 }
 

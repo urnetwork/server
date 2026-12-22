@@ -46,7 +46,7 @@ func TestE2eUserCache24(t *testing.T) {
 		inputPrice: 1_000_000, readPrice: 100_000, outputPrice: 3_000_000}
 	quick := &cache21DeskModel{part: "cache-quick", api: sidecar.InferApiChatCompletions, efforts: []string{"off"},
 		inputPrice: 200_000, readPrice: 20_000, outputPrice: 600_000}
-	runCache21DeskSellerCase(t, []*cache21DeskModel{costly, cheaper, quick}, func(ctx context.Context, world *cache21DeskSeller) {
+	runCache21DeskSellerCase(t, []*cache21DeskModel{costly, cheaper, quick}, nil, func(ctx context.Context, world *cache21DeskSeller) {
 		t := world.t
 		desk, caller := world.desk(ctx, executable, "dana-switch")
 		canary := world.T3().Net().Capture().CanaryText("CACHE-24 notes")

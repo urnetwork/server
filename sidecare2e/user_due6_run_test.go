@@ -173,6 +173,8 @@ type due6Settings struct {
 	Phone bool
 	// Whether the laptop's outward calls wait for the person's approval.
 	Approvals bool
+	// Whether Api may wake the person's phone.
+	Wake bool
 }
 
 func defaultDue6Settings(models ...*sidecar.InferManifestModel) *due6Settings {
@@ -231,7 +233,11 @@ func withDue6Desk(t *testing.T, settings *due6Settings, run func(testing.TB, con
 		}
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		clock := newDue6Clock()
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, func(options *WorldSettings) {
+			if settings.Wake {
+				options.SidecarYamlLines = append(options.SidecarYamlLines, "  wake: {enabled: true}")
+			}
+		})
 		defer world.Close()
 		defer space.Close()
 		hold := &due6Hold{wait: settings.HoldTimeout, repoReads: map[string]*due6HeldRead{}}
@@ -687,6 +693,30 @@ func (self *due6Run) clock(t testing.TB) *sidecar.HarnessDeadline {
 		t.Fatalf("read %s's deadline: %v", self.name, err)
 	}
 	return clock
+}
+
+// Waits until the app's list of agents shows the run at work, its line beginning with words.
+func (self *due6Run) awaitBusy(ctx context.Context, t testing.TB, words string) {
+	t.Helper()
+	awaitPassiveVaultT3(t, ctx, self.name+" at work with "+words, func(context.Context) (bool, error) {
+		raw, err := self.desk.view.Agents()
+		if err != nil {
+			return false, err
+		}
+		rows := []struct {
+			Agent    string                      `json:"agent"`
+			Activity *sidecar.HarnessRunActivity `json:"run_activity"`
+		}{}
+		if err := json.Unmarshal([]byte(raw), &rows); err != nil {
+			return false, err
+		}
+		for _, row := range rows {
+			if row.Agent == self.agentId && row.Activity != nil && row.Activity.Activity != nil && row.Activity.Deadline != nil {
+				return row.Activity.Activity.Busy == sidecar.AgentStateWorking && strings.HasPrefix(row.Activity.Deadline.CardLine(self.desk.clock.Now()), words), nil
+			}
+		}
+		return false, nil
+	})
 }
 
 // The run's private card as the person opens it.

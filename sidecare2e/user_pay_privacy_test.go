@@ -32,7 +32,7 @@ func checkUserPayPrivacy(t testing.TB, world *World, logs *sidecartest.PrivacyCa
 			capture.Forbid("private text "+strconv.Itoa(index+1), []byte(text))
 		}
 		for _, finding := range capture.Scan() {
-			t.Errorf("the services hold %s in %s as %s", finding.Needle, finding.Class, finding.Form)
+			t.Errorf("the services hold %s in %s as %s: %s", finding.Needle, finding.Class, finding.Form, finding.Source)
 		}
 	}
 	objects, keys, rows := stores.Counts()

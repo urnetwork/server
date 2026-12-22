@@ -1395,7 +1395,7 @@ func (self *TestEnv) runWithSetup(
 	for i := 0; i < n; i += 1 {
 		// Each attempt runs against a retryTB wrapper, so a failed assertion is
 		// recorded locally instead of failing the real *testing.T (see retryTB).
-		tb := &retryTB{TB: t, propagateLateFailure: failFast}
+		tb := &retryTB{TB: t, onlyAttempt: failFast}
 		var panicValue any
 		var panicStack []byte
 		attemptReturned := false
@@ -1518,12 +1518,13 @@ func (self *TestEnv) runWithSetup(
 // propagates. Other methods (Log, Helper, Name, ...) fall through to *testing.T.
 type retryTB struct {
 	testing.TB
-	stateLock            sync.Mutex
-	failed               bool
-	skipped              bool
-	attemptEnded         bool
-	propagateLateFailure bool
-	beforeTeardowns      []func()
+	// No rerun follows this attempt whatever it returns (fail-fast).
+	onlyAttempt     bool
+	stateLock       sync.Mutex
+	failed          bool
+	skipped         bool
+	attemptEnded    bool
+	beforeTeardowns []func()
 }
 
 // Runs end once the attempt's callback is over, by any way out of it, and before its environment goes: for a fixture
@@ -1558,7 +1559,7 @@ func (self *retryTB) runBeforeTeardown() {
 func (self *retryTB) Fail() {
 	self.stateLock.Lock()
 	self.failed = true
-	propagate := self.attemptEnded && self.propagateLateFailure
+	propagate := self.attemptEnded && self.onlyAttempt
 	self.stateLock.Unlock()
 	if propagate {
 		// Cleanup callbacks and joined late workers use this same wrapper after
@@ -1594,29 +1595,39 @@ func (self *retryTB) Failed() bool {
 }
 
 // Each method that logs is a helper, so a failure names the test's own line
-// and not one of this file.
+// and not one of this file. An only attempt has no rerun to save the test, so
+// its failure is the real test's at once, and go test -json marks its line as
+// an error among the lines that the fixtures log as they close.
 func (self *retryTB) Error(args ...any) {
 	self.TB.Helper()
-	self.TB.Log(args...)
+	if self.onlyAttempt {
+		self.TB.Error(args...)
+	} else {
+		self.TB.Log(args...)
+	}
 	self.Fail()
 }
 
 func (self *retryTB) Errorf(format string, args ...any) {
 	self.TB.Helper()
-	self.TB.Logf(format, args...)
+	if self.onlyAttempt {
+		self.TB.Errorf(format, args...)
+	} else {
+		self.TB.Logf(format, args...)
+	}
 	self.Fail()
 }
 
 func (self *retryTB) Fatal(args ...any) {
 	self.TB.Helper()
-	self.TB.Log(args...)
-	self.FailNow()
+	self.Error(args...)
+	runtime.Goexit()
 }
 
 func (self *retryTB) Fatalf(format string, args ...any) {
 	self.TB.Helper()
-	self.TB.Logf(format, args...)
-	self.FailNow()
+	self.Errorf(format, args...)
+	runtime.Goexit()
 }
 
 func (self *retryTB) Skip(args ...any) {

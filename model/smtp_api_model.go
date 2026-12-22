@@ -322,7 +322,8 @@ func getSmtpDkimKeyRowInTx(ctx context.Context, tx server.PgTx, selector string,
 
 // POST /smtp/dkim-keys's write (see the file header), at now. In one transaction: each retirement of a selector
 // the caller holds marks it retired, kept in DNS 7 days, and one it does not hold, or already retired, is no
-// error; each publish of a selector the caller published with the same key is no error, and any other stored
+// error; each publish of a selector the caller published with the same key is no error and puts back a record the zone
+// lost or holds another key in, and any other stored
 // selector is refused; each new one past the network's dns_dkim_selectors device selectors, burners' never
 // counted, refuses the whole call with the quota's refusal; each new one is a smtp_dkim_key row and its record,
 // with its admin event, through §12's writers. The answer echoes every selector published and retired.
@@ -427,31 +428,32 @@ func PublishSmtpDkimKeys(
 					if networkId != caller.NetworkId || row.sidecarId != caller.SidecarId || row.state != SmtpDkimKeyStatePublished || string(row.publicKey) != string(publish.PublicKey) {
 						refuse(smtpApiRefusal(http.StatusConflict, SmtpApiCodeSelectorTaken, "A selector is stored under another key, another sidecar, or retired."))
 					}
-					// the same key published again: answered as before
-					result.Published = append(result.Published, publish.Selector)
-					continue
 				}
 				burnerLabel := targets[publish.Selector]
-				if burnerLabel == "" {
-					if err := CheckCapacityInTx(ctx, tx, caller.NetworkId, SmtpDkimSelectorsLimitKey, publishedDeviceCount); err != nil {
+				if row == nil {
+					if burnerLabel == "" {
+						if err := CheckCapacityInTx(ctx, tx, caller.NetworkId, SmtpDkimSelectorsLimitKey, publishedDeviceCount); err != nil {
+							refuse(err)
+						}
+						publishedDeviceCount += 1
+					}
+					key := &smtpedgeservice.SmtpDkimKey{
+						Selector:  publish.Selector,
+						Domain:    publish.Domain,
+						NetworkId: sidecar.Id(caller.NetworkId),
+						SidecarId: sidecar.Id(caller.SidecarId),
+						Algorithm: SmtpDkimAlgorithmRsaSha256,
+						PublicKey: publish.PublicKey,
+					}
+					if inserted, err := InsertSmtpDkimKeyInTx(ctx, tx, key, now); err != nil || !inserted {
+						if err == nil {
+							err = smtpApiRefusal(http.StatusConflict, SmtpApiCodeSelectorTaken, "A selector is stored under another key, another sidecar, or retired.")
+						}
 						refuse(err)
 					}
-					publishedDeviceCount += 1
 				}
-				key := &smtpedgeservice.SmtpDkimKey{
-					Selector:  publish.Selector,
-					Domain:    publish.Domain,
-					NetworkId: sidecar.Id(caller.NetworkId),
-					SidecarId: sidecar.Id(caller.SidecarId),
-					Algorithm: SmtpDkimAlgorithmRsaSha256,
-					PublicKey: publish.PublicKey,
-				}
-				if inserted, err := InsertSmtpDkimKeyInTx(ctx, tx, key, now); err != nil || !inserted {
-					if err == nil {
-						err = smtpApiRefusal(http.StatusConflict, SmtpApiCodeSelectorTaken, "A selector is stored under another key, another sidecar, or retired.")
-					}
-					refuse(err)
-				}
+				// a key published again is answered as before, and its record is written again where the zone
+				// lost it or holds another (§15.9.1): the writer writes nothing where it stands
 				selector := &DnsDkimSelector{
 					Root:        root,
 					NetworkId:   caller.NetworkId,
