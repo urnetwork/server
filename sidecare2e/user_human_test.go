@@ -218,9 +218,12 @@ func TestE2eUserHuman2Service(t *testing.T) {
 			userHumanToolTurn(&computetest.ScriptedMatch{UserText: "Log in and read the log"}, "login", "service_call",
 				userHumanCall(t, "POST", "/v1/login-echo", map[string]string{"password": "⟦ask:password:Registry⟧"})),
 			userHumanTextTurn(&computetest.ScriptedMatch{ToolCallId: "login"}, "I wait for the login."),
-			userHumanToolTurn(&computetest.ScriptedMatch{UserText: "Your call login"}, "plain", "service_call", read("plain")),
-			userHumanToolTurn(&computetest.ScriptedMatch{ToolCallId: "plain"}, "base64", "service_call", read("base64")),
-			userHumanToolTurn(&computetest.ScriptedMatch{ToolCallId: "base64"}, "reversed", "service_call", read("reversed")),
+			// none of these reads needs another's answer, so the agent makes them in one response
+			{Match: &computetest.ScriptedMatch{UserText: "Your call login"}, Usage: &sidecar.InferUsage{}, ToolCalls: []*computetest.ScriptedToolCall{
+				{Id: "plain", Name: "service_call", Arguments: read("plain")},
+				{Id: "base64", Name: "service_call", Arguments: read("base64")},
+				{Id: "reversed", Name: "service_call", Arguments: read("reversed")},
+			}},
 			userHumanTextTurn(&computetest.ScriptedMatch{ToolCallId: "reversed"}, "I read the log."),
 		})
 		if err := agent.view.Prompt(agent.agentId, "Log in and read the log."); err != nil {
@@ -232,13 +235,19 @@ func TestE2eUserHuman2Service(t *testing.T) {
 		if outcome := agent.awaitResumed(ctx, t, "login"); outcome != sidecar.HarnessParkedRan {
 			t.Fatalf("the approved login ended %q", outcome)
 		}
-		calls := agent.awaitCalls(ctx, t, 6)
-		for index, form := range map[int]string{2: "the login's receipt", 3: "the log as written", 4: "the log in base64"} {
-			if answer := userHumanLastMessage(t, calls[index]); !strings.Contains(answer, "[REDACTED:") {
-				t.Errorf("%s reached the model without a marker: %s", form, answer)
+		calls := agent.awaitCalls(ctx, t, 4)
+		answers := map[string]string{"login": userHumanLastMessage(t, calls[2])}
+		for _, message := range calls[3].Request.Messages {
+			if message.Role == sidecar.InferRoleTool && message.ToolCallId != "login" {
+				answers[message.ToolCallId] = message.Text()
 			}
 		}
-		if answer := userHumanLastMessage(t, calls[5]); !strings.Contains(answer, reversed) {
+		for id, form := range map[string]string{"login": "the login's receipt", "plain": "the log as written", "base64": "the log in base64"} {
+			if !strings.Contains(answers[id], "[REDACTED:") {
+				t.Errorf("%s reached the model without a marker: %q", form, answers[id])
+			}
+		}
+		if answer := answers["reversed"]; !strings.Contains(answer, reversed) {
 			t.Fatalf("the reversed echo did not reach the model as the registry printed it: %s", answer)
 		}
 
