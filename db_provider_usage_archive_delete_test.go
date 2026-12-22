@@ -6,9 +6,14 @@ import (
 	"time"
 )
 
-// A usage snapshot that credits nothing: exactly zero bytes, no expiry and no
-// exclusion.
-const testUsageOfNoBytes = `{"version": 1, "byte_count": 0, "providers": []}`
+// What the usage archive keeps of a contract, as table holds it: its outcome,
+// close time and usage. Empty when it holds none.
+func (self *testLegacyExport) usage(table string, contractId Id) string {
+	self.t.Helper()
+	return testLegacyExportQuery[string](self, fmt.Sprintf(`
+		SELECT coalesce(string_agg(to_jsonb(usage)::text, ' '), '')
+		FROM (SELECT outcome, close_time, provider_usage FROM %s WHERE contract_id = $1) AS usage`, quoteIdentifier(table)), contractId)
+}
 
 // A deleted contract that was billed leaves its outcome, close time and usage
 // in the archive, unchanged and once, whatever its outcome and whichever
@@ -18,8 +23,8 @@ const testUsageOfNoBytes = `{"version": 1, "byte_count": 0, "providers": []}`
 func TestDeletedContractsLeaveTheirUsageInTheArchive(t *testing.T) {
 	DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newTestLegacyExport(t, t.Context())
-		// a contract without a snapshot, or with a legacy exclusion, is from before
-		// the guard, which refuses a new one
+		// a snapshot is immutable, and one that is missing or has a legacy exclusion
+		// is from before the guard, which refuses a new one
 		self.exec(`ALTER TABLE transfer_contract DISABLE TRIGGER transfer_contract_usage_guard`)
 		snapshots := []struct {
 			name string
@@ -33,7 +38,7 @@ func TestDeletedContractsLeaveTheirUsageInTheArchive(t *testing.T) {
 			{name: "no bytes, expired", usage: `{"version": 1, "byte_count": 0, "expiry": {"reports": 1}}`, archived: true},
 			{name: "no bytes, excluded", usage: `{"version": 1, "byte_count": 0, "excluded_reason": "test"}`, archived: true},
 			{name: "no bytes, excluded before", usage: `{"version": 1, "byte_count": 0, "legacy_exclusion": "test"}`, archived: true},
-			{name: "no bytes", usage: testUsageOfNoBytes, archived: false},
+			{name: "no bytes", usage: `{"version": 1, "byte_count": 0, "providers": []}`, archived: false},
 		}
 		partitions := map[string]time.Time{
 			"the legacy partition": self.fromWeek.Add(2 * time.Hour),
@@ -43,7 +48,10 @@ func TestDeletedContractsLeaveTheirUsageInTheArchive(t *testing.T) {
 			for _, outcome := range []string{"settled", "dispute_resolved_to_source", "dispute_resolved_to_destination"} {
 				for i, snapshot := range snapshots {
 					name := fmt.Sprintf("%s, %s, in %s", outcome, snapshot.name, partition)
-					id := self.oneWithUsage(at.Add(time.Duration(i)*time.Minute), outcome, snapshot.usage)
+					id := self.one(at.Add(time.Duration(i)*time.Minute), outcome)
+					if snapshot.usage != "" {
+						self.exec(`UPDATE transfer_contract SET provider_usage = nullif($2::text::jsonb, 'null'::jsonb) WHERE contract_id = $1`, id, snapshot.usage)
+					}
 					want := self.usage("transfer_contract", id)
 					if want == "" {
 						t.Fatalf("%s: the fixture has no contract", name)

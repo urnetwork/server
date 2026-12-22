@@ -132,25 +132,22 @@ func testLegacyExportQuery[T any](self *testLegacyExport, sql string, args ...an
 
 // Contracts with every dependent row, count of them evenly spread over [from,
 // to), closed 30 minutes after their mint. outcome is their outcome: "open" and
-// "unresolved" (under dispute) for none. Each has usage, one byte more than the
-// one before it: a delete archives no contract without any
-// (ProviderUsageArchiveKeepsSql).
+// "unresolved" (under dispute) for none, "zero_byte" for a settled one whose
+// usage is exactly zero bytes; every other settled one carried some.
 func (self *testLegacyExport) fill(from time.Time, to time.Time, count int, outcome string) (ids []Id) {
 	self.t.Helper()
-	return self.fillClosed(from, to, count, outcome, nil, "")
+	return self.fillClosed(from, to, count, outcome, nil)
 }
 
-// As fill, closed at closed when it is not nil, each with usage as its snapshot
-// when that is not empty ("null" for none). A snapshot is immutable, so it
-// comes with the insert.
-func (self *testLegacyExport) fillClosed(from time.Time, to time.Time, count int, outcome string, closed *time.Time, usage string) (ids []Id) {
+// As fill, closed at closed when it is not nil.
+func (self *testLegacyExport) fillClosed(from time.Time, to time.Time, count int, outcome string, closed *time.Time) (ids []Id) {
 	self.t.Helper()
 	step := to.Sub(from) / time.Duration(count)
 	Tx(self.ctx, func(tx PgTx) {
 		ids = nil
 		result, err := tx.Query(self.ctx, fmt.Sprintf(`
 			WITH minted AS MATERIALIZED (
-				SELECT %s AS contract_id, at.at AS create_time, i, i + 1 AS used
+				SELECT %s AS contract_id, at.at AS create_time, i, CASE WHEN $4::text = 'zero_byte' THEN 0 ELSE i + 1 END AS used
 				FROM generate_series(0, $3::int - 1) AS i
 				CROSS JOIN LATERAL (SELECT $1::timestamp + i * $2::bigint * interval '1 microsecond' AS at) AS at
 			), contract AS (
@@ -158,8 +155,8 @@ func (self *testLegacyExport) fillClosed(from time.Time, to time.Time, count int
 				SELECT contract_id, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 1048576, create_time,
 					CASE WHEN $4::text IN ('open', 'unresolved') THEN NULL ELSE coalesce($5::timestamp, create_time + interval '30 minutes') END,
 					$4::text = 'unresolved',
-					CASE WHEN $4::text IN ('open', 'unresolved') THEN NULL ELSE $4::text END,
-					CASE WHEN $4::text IN ('canceled', 'open', 'unresolved') THEN NULL WHEN $6::text != '' THEN nullif($6::text::jsonb, 'null'::jsonb) ELSE jsonb_build_object('version', 1, 'byte_count', used, 'providers', jsonb_build_array(jsonb_build_object('client_id', gen_random_uuid(), 'network_id', gen_random_uuid(), 'byte_count', used))) END,
+					CASE WHEN $4::text IN ('open', 'unresolved') THEN NULL WHEN $4::text = 'zero_byte' THEN 'settled' ELSE $4::text END,
+					CASE WHEN $4::text IN ('canceled', 'open', 'unresolved') THEN NULL ELSE jsonb_build_object('version', 1, 'byte_count', used, 'providers', jsonb_build_array(jsonb_build_object('client_id', gen_random_uuid(), 'network_id', gen_random_uuid(), 'byte_count', used))) END,
 					gen_random_uuid(), i %% 2 = 0
 				FROM minted
 				RETURNING contract_id
@@ -175,7 +172,7 @@ func (self *testLegacyExport) fillClosed(from time.Time, to time.Time, count int
 				INSERT INTO contract_extender (contract_id, extender_id, party, client_id, network_id) SELECT contract_id, gen_random_uuid(), 'source', gen_random_uuid(), gen_random_uuid() FROM minted WHERE i %% 50 = 0
 			)
 			SELECT contract_id FROM minted ORDER BY contract_id`, testLegacyExportIdSql("at.at")),
-			from.UTC(), step.Microseconds(), count, outcome, closed, usage,
+			from.UTC(), step.Microseconds(), count, outcome, closed,
 		)
 		WithPgResult(result, err, func() {
 			for result.Next() {
@@ -190,12 +187,7 @@ func (self *testLegacyExport) fillClosed(from time.Time, to time.Time, count int
 
 func (self *testLegacyExport) one(at time.Time, outcome string) Id {
 	self.t.Helper()
-	return self.oneWithUsage(at, outcome, "")
-}
-
-func (self *testLegacyExport) oneWithUsage(at time.Time, outcome string, usage string) Id {
-	self.t.Helper()
-	return self.fillClosed(at, at.Add(time.Second), 1, outcome, nil, usage)[0]
+	return self.fill(at, at.Add(time.Second), 1, outcome)[0]
 }
 
 // What the fixture's contracts are, and where each must be after the export.
@@ -204,34 +196,28 @@ type testLegacyExportWorld struct {
 	captured []Id
 	// live, by the rule that keeps each
 	kept map[string]Id
-	// neither: an outcome nothing archives
+	// neither: canceled or of zero bytes, which nothing archives
 	gone []Id
 	// archived before the export, in a captured week
 	reaped []Id
-	// neither, deleted before the export in a captured week: they had no usage
-	// (owner 2026-12-17: "the rule for zero usage contracts can be just delete
-	// on close")
-	reapedWithoutUsage []Id
 	// contracts of the days after the cutover, and archived ones of the
 	// captured week's part after it
 	days       []Id
 	daysReaped []Id
-	// every row of every kept contract
+	// every row of every kept contract, and the archive rows of the reaped
 	keptRows map[Id][]string
-	// what the archive must hold of each contract populate reaped, as it was
-	// before its delete
-	reapedUsage map[Id]string
 }
 
 // The whole population: the weeks below the first captured one, the captured
 // weeks, the days after the cutover.
 func (self *testLegacyExport) populate() *testLegacyExportWorld {
 	self.t.Helper()
-	world := &testLegacyExportWorld{kept: map[string]Id{}, reapedUsage: map[Id]string{}}
+	world := &testLegacyExportWorld{kept: map[string]Id{}}
 	world.captured = self.fill(self.fromWeek, self.cutover, 200, "settled")
 	world.captured = append(world.captured, self.fill(self.fromWeek.Add(3*time.Hour), self.cutover.Add(-time.Hour), 20, "dispute_resolved_to_source")...)
 	world.captured = append(world.captured, self.fill(self.fromWeek.Add(4*time.Hour), self.cutover.Add(-time.Hour), 20, "dispute_resolved_to_destination")...)
 	world.gone = self.fill(self.fromWeek.Add(5*time.Hour), self.cutover.Add(-time.Hour), 15, "canceled")
+	world.gone = append(world.gone, self.fill(self.fromWeek.Add(6*time.Hour), self.cutover.Add(-time.Hour), 10, "zero_byte")...)
 
 	// below the first captured week
 	for i, outcome := range []string{"settled", "canceled"} {
@@ -278,21 +264,14 @@ func (self *testLegacyExport) populate() *testLegacyExportWorld {
 	// the reaper's work before the export, archived in a captured week
 	for i := range 12 {
 		id := self.one(self.fromWeek.Add(time.Duration(i+1)*time.Hour+7*time.Minute), "settled")
-		world.reapedUsage[id] = self.usage("transfer_contract", id)
 		testReapContract(self.t, self.ctx, id)
 		world.reaped = append(world.reaped, id)
-	}
-	for i := range 3 {
-		id := self.oneWithUsage(self.fromWeek.Add(time.Duration(i+1)*time.Hour+13*time.Minute), "settled", testUsageOfNoBytes)
-		testReapContract(self.t, self.ctx, id)
-		world.reapedWithoutUsage = append(world.reapedWithoutUsage, id)
 	}
 	// after the cutover, in the last captured week's leaf when they are of its
 	// week
 	world.days = self.fill(self.cutover.Add(time.Hour), self.cutover.Add(2*testLegacyExportDay), 30, "settled")
 	for i := range 3 {
 		id := self.one(self.cutover.Add(time.Duration(i+1)*time.Hour+11*time.Minute), "settled")
-		world.reapedUsage[id] = self.usage("transfer_contract", id)
 		testReapContract(self.t, self.ctx, id)
 		world.daysReaped = append(world.daysReaped, id)
 	}
@@ -310,7 +289,7 @@ func (self *testLegacyExport) analyze() {
 func (self *testLegacyExport) closedAt(minted time.Time, closed time.Time) Id {
 	self.t.Helper()
 	closed = closed.UTC()
-	return self.fillClosed(minted, minted.Add(time.Second), 1, "settled", &closed, "")[0]
+	return self.fillClosed(minted, minted.Add(time.Second), 1, "settled", &closed)[0]
 }
 
 func (self *testLegacyExport) snapshot(world *testLegacyExportWorld) {
@@ -318,15 +297,6 @@ func (self *testLegacyExport) snapshot(world *testLegacyExportWorld) {
 	for _, id := range world.kept {
 		world.keptRows[id] = testContractRows(self.t, self.ctx, id)
 	}
-}
-
-// What the usage archive keeps of a contract, as table holds it: its outcome,
-// close time and usage. Empty when it holds none.
-func (self *testLegacyExport) usage(table string, contractId Id) string {
-	self.t.Helper()
-	return testLegacyExportQuery[string](self, fmt.Sprintf(`
-		SELECT coalesce(string_agg(to_jsonb(usage)::text, ' '), '')
-		FROM (SELECT outcome, close_time, provider_usage FROM %s WHERE contract_id = $1) AS usage`, quoteIdentifier(table)), contractId)
 }
 
 // Where every contract of the world is, live and archived, and how often.
@@ -359,7 +329,7 @@ func (self *testLegacyExport) places() map[Id]testLegacyExportPlace {
 }
 
 // Before the swap: the legacy live, the reaped archived. After it: the captured
-// archived, the kept live, the canceled gone.
+// archived, the kept live, the canceled and those of zero bytes gone.
 func (self *testLegacyExport) check(world *testLegacyExportWorld, swapped bool) {
 	self.t.Helper()
 	places := self.places()
@@ -377,9 +347,9 @@ func (self *testLegacyExport) check(world *testLegacyExportWorld, swapped bool) 
 	}
 	for _, id := range world.gone {
 		if swapped {
-			expect("canceled", id, testLegacyExportPlace{})
+			expect("unarchived", id, testLegacyExportPlace{})
 		} else {
-			expect("canceled", id, testLegacyExportPlace{live: 1})
+			expect("unarchived", id, testLegacyExportPlace{live: 1})
 		}
 	}
 	for name, id := range world.kept {
@@ -390,14 +360,6 @@ func (self *testLegacyExport) check(world *testLegacyExportWorld, swapped bool) 
 	}
 	for _, id := range append(slices.Clone(world.reaped), world.daysReaped...) {
 		expect("reaped", id, testLegacyExportPlace{archived: 1})
-	}
-	for id, want := range world.reapedUsage {
-		if archived := self.usage("st_provider_usage_archive", id); archived != want {
-			self.t.Errorf("the archive holds %s of reaped contract %s, want %s", archived, id, want)
-		}
-	}
-	for _, id := range world.reapedWithoutUsage {
-		expect("reaped without usage", id, testLegacyExportPlace{})
 	}
 	for _, id := range world.days {
 		expect("after the cutover", id, testLegacyExportPlace{live: 1})
@@ -560,7 +522,7 @@ func TestContractLegacyExportEndToEnd(t *testing.T) {
 		usage := testLegacyExportQuery[string](self, `
 			SELECT count(*) || ' ' || coalesce(sum(hashtextextended(ROW(contract_id, outcome, close_time, provider_usage)::text, 0)::numeric), 0)
 			FROM (
-				SELECT contract_id, outcome, close_time, provider_usage FROM transfer_contract WHERE outcome IN ('settled', 'dispute_resolved_to_source', 'dispute_resolved_to_destination')
+				SELECT contract_id, outcome, close_time, provider_usage FROM transfer_contract WHERE `+ProviderUsageArchiveKeepsSql("transfer_contract")+`
 				UNION ALL
 				SELECT contract_id, outcome, close_time, provider_usage FROM st_provider_usage_archive
 			) AS usage`)
@@ -570,7 +532,7 @@ func TestContractLegacyExportEndToEnd(t *testing.T) {
 		connect.AssertEqual(t, testLegacyExportQuery[string](self, `
 			SELECT count(*) || ' ' || coalesce(sum(hashtextextended(ROW(contract_id, outcome, close_time, provider_usage)::text, 0)::numeric), 0)
 			FROM (
-				SELECT contract_id, outcome, close_time, provider_usage FROM transfer_contract WHERE outcome IN ('settled', 'dispute_resolved_to_source', 'dispute_resolved_to_destination')
+				SELECT contract_id, outcome, close_time, provider_usage FROM transfer_contract WHERE `+ProviderUsageArchiveKeepsSql("transfer_contract")+`
 				UNION ALL
 				SELECT contract_id, outcome, close_time, provider_usage FROM st_provider_usage_archive
 			) AS usage`), usage)
