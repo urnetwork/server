@@ -274,7 +274,7 @@ func newUserFlLaptop(t testing.TB, ctx context.Context, executable string, devic
 }
 
 // One question a command asks on its terminal, and what the person types. The
-// prompt they answer at is a yes-or-no unless until names another.
+// person answers at the prompt's end, which is a yes-or-no unless until says.
 type userFlAnswer struct {
 	question string
 	until    string
@@ -307,21 +307,16 @@ func (self *userGatewayCli) converse(ctx context.Context, answers []userFlAnswer
 		output.Write(buffer[:n])
 		for {
 			prompt := yesOrNo
-			asked, _, prompted := bytes.Cut(output.Bytes()[read:], []byte(prompt))
-			expected := 0 < len(answers)
-			if expected && answers[0].until != "" {
-				// a yes-or-no that comes first is one the person did not expect
-				before, _, reached := bytes.Cut(output.Bytes()[read:], []byte(answers[0].until))
-				if expected = reached && (!prompted || len(before) < len(asked)); expected {
-					prompt, asked, prompted = answers[0].until, before, true
-				}
+			if 0 < len(answers) && answers[0].until != "" {
+				prompt = answers[0].until
 			}
+			asked, _, prompted := bytes.Cut(output.Bytes()[read:], []byte(prompt))
 			if !prompted {
 				break
 			}
 			read += len(asked) + len(prompt)
 			reply := "n"
-			if expected && bytes.Contains(asked, []byte(answers[0].question)) {
+			if 0 < len(answers) && bytes.Contains(asked, []byte(answers[0].question)) {
 				reply, answers = answers[0].reply, answers[1:]
 			} else {
 				problems = append(problems, fmt.Errorf("ur %v asked what the person did not expect: %s", args, asked[max(0, len(asked)-160):]))
