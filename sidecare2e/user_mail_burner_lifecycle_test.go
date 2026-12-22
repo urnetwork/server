@@ -7,6 +7,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -72,8 +73,12 @@ type mailBurnerLifecycleScenario struct {
 func runMailBurnerReplyAndReplacement(t *testing.T, scenario mailBurnerLifecycleScenario) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		worldSettings := DefaultWorldSettings()
-		// a reply that does not arrive prints what the device's mail logged minutes before
-		worldSettings.DumpLogLineCount = 20000
+		// a reply that does not arrive prints why each of its attempts was held, which the sender logs at level 2
+		worldSettings.DumpLogLineCount = 200000
+		worldSettings.T3 = cmp.Or(worldSettings.T3, sidecart3.DefaultT3WorldSettings())
+		sidecarSettings := *cmp.Or(worldSettings.T3.Sidecar, sidecart3.DefaultT3SidecarSettings())
+		sidecarSettings.MaxLogLevel = 2
+		worldSettings.T3.Sidecar = &sidecarSettings
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockSmtpedge, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
@@ -734,8 +739,9 @@ func awaitBurnerSendResult(ctx context.Context, t testing.TB, world *World, devi
 		select {
 		case <-ctx.Done():
 			lines := slices.DeleteFunc(world.SidecarLogLines(device.Name), func(line string) bool {
-				return !strings.Contains(line, "smtp") && !strings.Contains(line, "mail")
+				return !strings.Contains(line, "[smtp]") && !strings.Contains(line, "[mail]")
 			})
+			lines = lines[max(0, len(lines)-80):]
 			t.Fatalf("the reply did not reach the shop's MX: the last status read %s, the last answer %v (%v); %s's mail lines:\n%s",
 				read, err, ctx.Err(), device.Name, strings.Join(lines, "\n"))
 		case <-time.After(settings.RetryInterval):

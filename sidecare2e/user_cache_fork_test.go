@@ -17,10 +17,11 @@ import (
 )
 
 const (
-	// The working budget past which the run compacts, and what each message and its answer append: 3,000 tokens.
+	// The working budget past which the run compacts, and what each message and its answer append: 3,000 tokens, nearly
+	// all of them the agent's, as a summary keeps its person's own words (§33.9).
 	cache18WorkingBudget     = 32_000
-	cache18MessageByteCount  = 11_200
-	cache18AnswerByteCount   = 800
+	cache18MessageByteCount  = 120
+	cache18AnswerByteCount   = 11_880
 	cache18SummaryByteCount  = 1200
 	cache18AfterCompactCount = 20
 	// The run compacts within this many messages, or never does.
@@ -166,6 +167,7 @@ func TestE2eUserCache18(t *testing.T) {
 			if self.promptCount == cache18MessageMaxCount {
 				t.Fatalf("the run compacted %d times in %d messages", len(self.compactions()), self.promptCount)
 			}
+			self.clock.Advance(cacheTeeMessageGap)
 			self.prompt(ctx, self.text(fmt.Sprintf("message %d", self.promptCount+1), cache18MessageByteCount))
 		}
 

@@ -209,7 +209,7 @@ func TestE2eUserHuman2(t *testing.T) {
 // The same case with a careless registry: what it prints back as written or in base64 reaches the model as a marker,
 // what it prints reversed reaches it whole, a later redact says which model read that, and the run's end keeps nothing.
 func TestE2eUserHuman2Service(t *testing.T) {
-	runUserHuman(t, func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
+	runUserHumanProvider(t, func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
 		password := dana.privacy.CanaryText("registry password")
 		reversed := userHumanReversed(password)
 		read := func(form string) string { return userHumanCall(t, "GET", "/v1/log/"+form, nil) }
@@ -257,7 +257,8 @@ func TestE2eUserHuman2Service(t *testing.T) {
 			return json.Unmarshal([]byte(shown), preview) == nil && 0 < len(preview.Caveats), nil
 		})
 		caveat := preview.Caveats[0]
-		if caveat.Sent.Kind != "model" || caveat.Sent.Model != computetest.ScriptedModelDefaultName || caveat.Sent.Label == "" || caveat.Notice == "" {
+		if caveat.Sent.Kind != "model" || caveat.Sent.Provider != userTeeProvider || caveat.Sent.Label != string(sidecar.ComputeLabelAp) ||
+			caveat.Sent.Model != userPolicyTee || caveat.Notice != userHumanProviderCaveat {
 			t.Fatalf("the caveat for the reversed echo: %+v", caveat)
 		}
 		if _, err := redactions.Redact([]byte(reversed)); err != nil {
@@ -1349,8 +1350,10 @@ func TestE2eUserHuman10Service(t *testing.T) {
 		if err := laptopReader.Sync(ctx, dana.vaultId); err != nil {
 			t.Fatalf("sync the runs to the laptop: %v", err)
 		}
+		// each run's model calls, the one that wrote its plan among them
+		modelCalls := []int{len(calls) + 1, len(next.calls()) + 1}
 		for index, run := range []*userHumanAgent{agent, next} {
-			view, rebuilt := userBot4Rebuild(ctx, t, dana.reader, dana.vaultId, userHumanRunId(run), phoneId, computetest.ScriptedModelDefaultName, len(run.calls()))
+			view, rebuilt := userBot4Rebuild(ctx, t, dana.reader, dana.vaultId, userHumanRunId(run), phoneId, computetest.ScriptedModelDefaultName, modelCalls[index])
 			transcript := strings.Builder{}
 			for _, call := range rebuilt {
 				for _, message := range call.Request.Messages {

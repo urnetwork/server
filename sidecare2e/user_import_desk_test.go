@@ -47,6 +47,11 @@ func runUserImportDesk(t *testing.T, settings *userImportWorldSettings, run func
 		t.Fatal("the desk's provider sets its own price")
 	}
 	runUserImportWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportWorld) {
+		defer func() {
+			if t.Failed() {
+				t.Logf("the resolvers were asked for %q; the exits dialed %+v", world.public.asked(), world.public.siteDials())
+			}
+		}()
 		run(ctx, t, &userImportDesk{userImportWorld: world, provider: installUserImportProvider(ctx, t, world.desk)})
 	})
 }

@@ -66,8 +66,22 @@ type programShareWorld struct {
 	page   string
 }
 
-// Runs body on a share world of its own.
+// Runs body on a share world of its own, whose desktops know one model.
 func withProgramShareWorld(t *testing.T, body func(testing.TB, context.Context, *World, *programShareWorld)) {
+	t.Helper()
+	withProgramShareWorldOn(t, func(t testing.TB) {
+		t.Helper()
+		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{computetest.ScriptedManifestModel(irevWorker)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
+	}, body)
+}
+
+// The same world with the release manifest models installs. A device reads the manifest once, as its router starts, so
+// it is there before the first device.
+func withProgramShareWorldOn(t *testing.T, models func(testing.TB), body func(testing.TB, context.Context, *World, *programShareWorld)) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	// a front's issuer client reads the process's system roots once, so the fixture's authority needs a process of its own
@@ -75,11 +89,7 @@ func withProgramShareWorld(t *testing.T, body func(testing.TB, context.Context, 
 		return
 	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{computetest.ScriptedManifestModel(irevWorker)}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
+		models(t)
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
 			t.Setenv("SSL_CERT_FILE", os.Getenv(connect.ExtraRootCAFileEnv))
 			configureUserDay1Release(settings)

@@ -181,8 +181,8 @@ type par16Host struct {
 	person  *par16Person
 	parent  string
 	events  chan *sidecar.HarnessEvent
-	// answers in place of the timed router where a bench brings its own worker
-	worker sidecar.InferRouter
+	// answers each call in place of the timed models where a bench brings its own worker
+	worker func(ctx context.Context, request *sidecar.InferRequest, open sidecar.InferOpenForTest) (<-chan *sidecar.InferEvent, error)
 
 	vaultId, writerId sidecar.Id
 	writer, reader    *sidecar.SidecarRecord
@@ -405,7 +405,7 @@ func par16Take(ctx context.Context, take time.Duration) error {
 // Gives a call to the scripted models once the turn's time has passed.
 func (self *par16Host) infer(ctx context.Context, request *sidecar.InferRequest, open sidecar.InferOpenForTest) (<-chan *sidecar.InferEvent, error) {
 	if self.worker != nil {
-		return self.worker.Infer(ctx, request)
+		return self.worker(ctx, request, open)
 	}
 	start := time.Now()
 	take := self.style.turnTime()

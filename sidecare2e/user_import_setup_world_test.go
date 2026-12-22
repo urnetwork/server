@@ -196,6 +196,36 @@ func (self *userImportRoom) wakeByPerson(ctx context.Context) error {
 	return payments.WakeByPerson(ctx)
 }
 
+// A run of Dana's own Harness on her desk, by its registered agent, and the enclave tools one live call of it holds.
+func (self *userImportRoomWorld) callTools(ctx context.Context, t testing.TB, agentId sidecar.Id) *sidecar.EnclaveTools {
+	t.Helper()
+	core := self.desk.device.Sidecar()
+	runs, err := core.Runs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runId := newUserSafeRun(ctx, t, runs)
+	tools, err := core.EnclaveTools(ctx, runId, agentId, func(ctx context.Context) bool { return ctx.Err() == nil },
+		func(ctx context.Context, reason sidecar.RunTaintReason) error { return runs.Taint(ctx, runId, reason) })
+	if err != nil {
+		t.Fatalf("the run's enclave tools: %v", err)
+	}
+	return tools
+}
+
+// Has one message of a run reach a stopped import, as its provider passes an authenticated send on. The run makes the
+// same send again once its approval is decided.
+func (self *userImportRoom) sendByRun(t testing.TB, tools *sidecar.EnclaveTools) func(ctx context.Context) error {
+	t.Helper()
+	self.stateLock.Lock()
+	payments := self.payments
+	self.stateLock.Unlock()
+	if payments == nil {
+		t.Fatal("the import was never bound")
+	}
+	return payments.WakeByRun(tools)
+}
+
 // Makes the links Claude Code reads an import's skills by, which a snapshot of files alone leaves out.
 func (self *userImportRoom) linkSkills() error {
 	install := self.installed()

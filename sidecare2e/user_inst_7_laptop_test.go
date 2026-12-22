@@ -31,6 +31,7 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/oauth"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -62,7 +63,7 @@ func runInst7World(t *testing.T, name string, run func(ctx context.Context, t te
 		defer cancel()
 		world.SignUp(ctx, t)
 		world.OpenDevices(ctx, t)
-		vaultId, err := createWorldMemberVault(ctx, &WorldNetwork{T3Network: world.Network})
+		vaultId, err := createWorldMemberVault(ctx, &WorldNetwork{T3Network: world.Network, Clients: []*sidecart3.T3Device{world.Owner}})
 		if err != nil {
 			t.Fatalf("open Dana's vault: %v", err)
 		}
