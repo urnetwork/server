@@ -8,7 +8,6 @@
 package sidecare2e
 
 import (
-	"context"
 	"encoding/hex"
 	"fmt"
 	"strings"
