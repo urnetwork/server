@@ -42,10 +42,12 @@ func (self *userTeePerson) questions() []*sidecar.HarnessUiRequest {
 
 // See INTEGRATION.md, TEEP-7.
 func runUserTeep7(t *testing.T) {
+	const prompt, answer = "Juniper canary: when does the harbor open?", "Maple canary: at seven."
 	args := userTeepArgs(&userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second},
-		"Maple canary: at seven.", "Checked.", "The hours are right.", "At nine.", "Until nine.")
+		answer, "Checked.", "The hours are right.", "At nine.", "Until nine.")
 	runUserTeeCaseOf(t, "TEEP-7", args, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
+		plantUserTeepWords(prompt, answer)
 		pending := userTeePublishedText(t, userTeeDisclosure)
 		if !slices.Contains(pending.Exposed, sidecar.ComputePolicyExternalAuditLine) {
 			t.Fatal("the published text does not say that the external audit is pending")
@@ -60,7 +62,7 @@ func runUserTeep7(t *testing.T) {
 		texts := map[string]*sidecar.ComputePolicyDisclosureText{userTeeDisclosure: pending, userTeepOtherDisclosure: userTeepNamed(pending, userTeepOtherName)}
 		shown.require(ctx, 1, 0, texts)
 		agent := dana.newAgent("harbor-notes", userTeeModel, sidecar.HarnessHedgeOff)
-		agent.requireServed(ctx, "Juniper canary: when does the harbor open?", "Maple canary: at seven.", userTeeRegion)
+		agent.requireServed(ctx, prompt, answer, userTeeRegion)
 		shown.requireTerminal(ctx, agent, pending.Summary)
 		for name, app := range shown.apps {
 			if err := app.OpenDisclosure(userTeeDisclosure); err != nil {
