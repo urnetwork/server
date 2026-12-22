@@ -192,9 +192,11 @@ func (self *tmplChecksHost) kept() []*tmplChecksRun {
 	return slices.Clone(self.runs)
 }
 
-// Waits until count scheduled runs have ended.
-func (self *tmplChecksHost) awaitEnded(ctx context.Context, count int) {
+// Waits until count scheduled runs have ended, or says what the runner reported in their place.
+func (self *tmplChecksHost) awaitEnded(ctx context.Context, count int, reported func() string) {
 	self.t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, tmplChecksRunWait)
+	defer cancel()
 	for {
 		self.stateLock.Lock()
 		ended, wake := self.ended, self.wake
@@ -205,7 +207,7 @@ func (self *tmplChecksHost) awaitEnded(ctx context.Context, count int) {
 		select {
 		case <-wake:
 		case <-ctx.Done():
-			self.t.Fatalf("%d of %d scheduled runs ended: %v", ended, count, ctx.Err())
+			self.t.Fatalf("%d of %d scheduled runs ended: %v\n%s", ended, count, ctx.Err(), reported())
 		}
 	}
 }

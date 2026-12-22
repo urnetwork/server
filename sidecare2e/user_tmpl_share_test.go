@@ -46,7 +46,7 @@ func TestE2eUserTmpl18(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-18", 3)
 	ran := false
 	var engine *computetest.ScriptedModel
-	withProgramShareWorldOn(t, func(t testing.TB) { engine = tmplModels(t) }, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
+	withProgramShareWorldOn(t, func(t testing.TB) { engine = tmplModels(t, "") }, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
 		ran = true
 		repository := func() *templateRepository {
 			return &templateRepository{base: "1f0c", hosted: true, actions: true, files: map[string]string{"go.mod": "module api.example\n\ngo 1.27\n", "main.go": ""}}
@@ -365,13 +365,13 @@ func tmpl18Console(ctx context.Context, t testing.TB, dana *tmplWorld) sidecar.I
 		}
 		terminal.awaits(t, "the one question", tmpl18Question)
 	}
-	before := len(tmplPending(ctx, t, dana.laptop.core))
+	before := len(dana.pending(ctx, t))
 	gallery()
 	terminal.keys(t, userParKeyEscape)
 	terminal.awaitShown(t, "the prompt again", func(shown string) bool {
 		return !strings.Contains(shown, "Templates · Esc back") && strings.Contains(shown, agent.Name())
 	})
-	if pending := tmplPending(ctx, t, dana.laptop.core); len(pending) != before {
+	if pending := dana.pending(ctx, t); len(pending) != before {
 		t.Fatalf("Esc left %d approvals", len(pending))
 	}
 	gallery()
@@ -392,16 +392,18 @@ func tmpl18Console(ctx context.Context, t testing.TB, dana *tmplWorld) sidecar.I
 	if code, shown := terminal.end(t); code != 0 {
 		t.Fatalf("the console left with %d:\n%s", code, shown)
 	}
-	if pending := tmplPending(ctx, t, dana.laptop.core); len(pending) != before+1 || !slices.Contains(pending, approvalId) || len(dana.host.delivered("acme/web")) != 0 {
+	if pending := dana.pending(ctx, t); len(pending) != before+1 || !slices.Contains(pending, approvalId) || len(dana.host.delivered("acme/web")) != 0 {
 		t.Fatalf("the console's y left the approvals %v", pending)
 	}
 	return approvalId
 }
 
-// The approvals that wait for the person, as core reads them.
-func tmplPending(ctx context.Context, t testing.TB, core *sidecar.Sidecar) []sidecar.Id {
+// The approvals that wait for the person, once whatever the laptop filed is pushed: before that no reader sees one, and
+// an empty list would prove nothing.
+func (self *tmplWorld) pending(ctx context.Context, t testing.TB) []sidecar.Id {
 	t.Helper()
-	approver, err := core.ApprovalApprover()
+	self.pushed(ctx, t)
+	approver, err := self.laptop.core.ApprovalApprover()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,13 +443,13 @@ func tmpl18Agent(ctx context.Context, t testing.TB, dana *tmplWorld) {
 	if err := runs.SetProcess(ctx, run, process.Identity); err != nil {
 		t.Fatalf("run the agent in its shell: %v", err)
 	}
-	pending, versions := tmplPending(ctx, t, core), len(tmplPrograms(ctx, t, core))
+	pending, versions := dana.pending(ctx, t), len(tmplPrograms(ctx, t, core))
 	terminal.keys(t, "start\n")
 	_, shown := terminal.end(t)
 	if !strings.Contains(shown, sidecar.ErrProgramPersonAct.Error()) || strings.Contains(shown, "ended 0") || strings.Contains(shown, "[y/N]") {
 		t.Fatalf("the agent's ur program new was not refused:\n%s", shown)
 	}
-	if after := tmplPending(ctx, t, core); !slices.Equal(after, pending) || len(tmplPrograms(ctx, t, core)) != versions {
+	if after := dana.pending(ctx, t); !slices.Equal(after, pending) || len(tmplPrograms(ctx, t, core)) != versions {
 		t.Fatalf("the agent's command left the approvals %v", after)
 	}
 
@@ -462,12 +464,12 @@ func tmpl18Agent(ctx context.Context, t testing.TB, dana *tmplWorld) {
 			t.Fatalf("list the agent's MCP tools: %v", err)
 		}
 		count++
-		raw, err := json.Marshal(tool)
+		schema, err := json.Marshal(tool.InputSchema)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(strings.ToLower(string(raw)), "template") {
-			t.Fatalf("the MCP tool %s speaks of templates: %s", tool.Name, raw)
+		if tmpl18Installs(t, tool.Name, tool.Description, schema) {
+			t.Fatalf("the MCP tool %s offers a program template: %s\n%s", tool.Name, tool.Description, schema)
 		}
 	}
 	if count == 0 {
@@ -475,10 +477,33 @@ func tmpl18Agent(ctx context.Context, t testing.TB, dana *tmplWorld) {
 	}
 	calls := dana.model.Calls()
 	for _, tool := range calls[len(calls)-1].Request.Tools {
-		if strings.Contains(strings.ToLower(tool.Name+tool.Description), "template") {
-			t.Fatalf("the agent has the tool %s", tool.Name)
+		if tmpl18Installs(t, tool.Name, tool.Description, tool.Schema) {
+			t.Fatalf("the agent's tool %s offers a program template: %s\n%s", tool.Name, tool.Description, tool.Schema)
 		}
 	}
+}
+
+// Whether a tool offers a program template: by its name, by an argument, or by naming one that ships. The template of a
+// call, which mail_send asks an approval for, is another thing.
+func tmpl18Installs(t testing.TB, name, description string, schema []byte) bool {
+	t.Helper()
+	var arguments struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	if len(schema) != 0 {
+		if err := json.Unmarshal(schema, &arguments); err != nil {
+			t.Fatalf("read the arguments of %s: %v", name, err)
+		}
+	}
+	names := []string{name}
+	for argument := range arguments.Properties {
+		names = append(names, argument)
+	}
+	if slices.ContainsFunc(names, func(name string) bool { return strings.Contains(strings.ToLower(name), "template") }) {
+		return true
+	}
+	words := strings.ToLower(description + "\n" + string(schema))
+	return strings.Contains(words, "program template") || strings.Contains(words, "guardrails")
 }
 
 // The newest version of every program core reads.

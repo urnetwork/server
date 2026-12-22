@@ -276,10 +276,7 @@ func connectUserTool4ByCard(ctx context.Context, t testing.TB, world *userToolWo
 			userTool4GoogleOrigin+"/v1/notes/note-1", nil),
 		userTool4Answered("shutters", "Green for the shutters.", "You noted green."),
 	)
-	from := phone.events.count()
-	if err := phone.view.Prompt(agent.Id().String(), ask); err != nil {
-		t.Fatal(err)
-	}
+	from := phone.send(ctx, agent, ask)
 	next := from
 	event := phone.events.await(ctx, t, "the agent's request card", &next, func(event *sidecar.HarnessEvent) bool {
 		return event.Type == sidecar.HarnessEventUiRequest
@@ -345,7 +342,7 @@ func useUserTool4AtDesk(ctx context.Context, t testing.TB, world *userToolWorld,
 		userTool4Answered("check", userTool4NoteText, "The order is noted."),
 	)...)
 	turn := desk.prompt(ctx, agent, start)
-	if turn.answer != "The order is noted." || len(turn.parked) != 0 || !slices.Equal(turn.order, []string{"list", "order", "check"}) {
+	if turn.answer != "The order is noted." || len(turn.parked) != 0 || !slices.Equal(turn.order, []string{"plan-list", "list", "order", "check"}) {
 		t.Fatalf("the clean run showed %v and %q with %d parked calls", turn.order, turn.answer, len(turn.parked))
 	}
 	list := &sidecar.ServiceConnectionsList{}
@@ -458,13 +455,8 @@ func rotateUserTool4OnTwo(ctx context.Context, t testing.TB, world *userToolWorl
 		userTool4Call(t, &computetest.ScriptedMatch{UserText: both}, "slate-again", userTool4Studio, http.MethodGet, "/v1/notes/note-1", nil),
 		userTool4Answered("slate-again", userTool4NoteText, "Read on the tablet."),
 	)
-	deskFrom, slateFrom := desk.events.count(), slate.events.count()
-	if err := desk.view.Prompt(clerk.Id().String(), both); err != nil {
-		t.Fatal(err)
-	}
-	if err := slate.view.Prompt(reader.Id().String(), both); err != nil {
-		t.Fatal(err)
-	}
+	deskFrom := desk.send(ctx, clerk, both)
+	slateFrom := slate.send(ctx, reader, both)
 	select {
 	case <-stop.Reached():
 	case <-ctx.Done():

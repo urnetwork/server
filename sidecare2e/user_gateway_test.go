@@ -480,8 +480,10 @@ func TestE2eUserGate1LongSession(t *testing.T) {
 			calls[0].Request.Messages[3].Text() != prompt {
 			t.Fatalf("the local model did not see the whole session in its %d calls", len(calls))
 		}
-		if text := desk.recordedContext(desk.recordedCall(response.id)); !strings.Contains(text, prompt) {
-			t.Fatal("the long session's record lacks its last question")
+		// the record holds JSON items, whose lines end escaped
+		recorded := desk.recordedContext(desk.recordedCall(response.id))
+		if !strings.Contains(recorded, prompt) || !strings.Contains(recorded, strings.ReplaceAll(history.String(), "\n", `\n`)) {
+			t.Fatalf("the long session's record holds %d bytes and not the whole session", len(recorded))
 		}
 		past := &userGateResponse{model: userGateLocalModel, prompt: prompt, history: history.String() + strings.Repeat("x", 2<<20)}
 		if err := os.WriteFile(path, []byte(past.body(t)), 0o600); err != nil {

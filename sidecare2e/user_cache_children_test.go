@@ -208,13 +208,18 @@ func TestE2eUserCache7(t *testing.T) {
 		requireUserCache7Read(t, "the fresh attempt", workers[4], first.Tools, first.Messages)
 
 		for _, brief := range []string{userCache7Left, userCache7Right} {
-			index := slices.IndexFunc(requests, func(request *userCache7Request) bool {
-				return len(request.Messages) == 3 && bytes.Contains(request.Messages[2], []byte(brief))
+			// a child is told its brief and nothing of its parent's conversation
+			index := slices.IndexFunc(workers, func(call *computetest.FakeTeeCall) bool {
+				return bytes.Contains(call.Body, []byte(brief)) && !bytes.Contains(call.Body, []byte(userCache7Task))
 			})
-			if index < 0 || !bytes.Equal(requests[index].Messages[0], first.Messages[0]) {
-				t.Fatalf("no request is the parent's head and the brief %q", brief)
+			if index < 0 {
+				t.Fatalf("no request is a child's with the brief %q", brief)
 			}
 			child := requests[index]
+			if !bytes.Equal(child.Messages[0], first.Messages[0]) {
+				t.Fatalf("the child's head is not its parent's from byte %d\nthe child's\n%s\nits parent's\n%s",
+					userCacheAlike(child.Messages[0], first.Messages[0]), child.Messages[0], first.Messages[0])
+			}
 			// the child holds every tool of its parent's but the mentor
 			shared := userCache7Shared(child.Tools, first.Tools)
 			if len(child.Tools) != len(first.Tools)-1 || !bytes.Contains(first.Tools[shared], []byte(`"mentor_ask"`)) {

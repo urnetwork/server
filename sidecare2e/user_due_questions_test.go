@@ -479,7 +479,23 @@ func due26Told(call *computetest.ScriptedCall) string {
 	return text.String()
 }
 
-// Requires exactly the scripted calls, each told what its turn answers.
+// Has a failed test log what each model call was told last, and the turn it took.
+func logDue26Calls(t testing.TB, model *computetest.ScriptedModel) {
+	t.Helper()
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		for index, call := range model.Calls() {
+			told := due26Told(call)
+			t.Logf("call %d to %s took turn %d, ended with %v and was told: %.700q", index, call.Name, call.Turn, call.Err, told[max(0, len(told)-700):])
+		}
+	})
+}
+
+// Requires exactly the scripted calls, each told what its turn answers. A mentor
+// is asked beside its worker, so a call is held to the turn it took and not to
+// its place among the others.
 func checkDue26Calls(t testing.TB, calls []*computetest.ScriptedCall, turns []due26Turn) {
 	t.Helper()
 	if len(calls) != len(turns) {
@@ -490,7 +506,7 @@ func checkDue26Calls(t testing.TB, calls []*computetest.ScriptedCall, turns []du
 			t.Fatalf("model call %d ended with %v", index, call.Err)
 		}
 		told := due26Told(call)
-		for _, want := range turns[index].holds {
+		for _, want := range turns[call.Turn-calls[0].Turn].holds {
 			if !strings.Contains(told, want) {
 				t.Fatalf("model call %d was not told %q: %.4000s", index, want, told)
 			}

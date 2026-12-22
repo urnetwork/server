@@ -13,6 +13,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -28,6 +29,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -66,6 +68,8 @@ const (
 	// The shape's 0.02 dollars an hour with the price list's 1.20 markup.
 	enclaveWorldHourNanoUsd = int64(24_000_000)
 	enclaveWorldTun         = "ur0"
+	// Longer than a room takes to boot here on a busy machine, and shorter than the product's own ten minutes.
+	enclaveWorldLaunchWait = 3 * time.Minute
 )
 
 // Runs the calling test again in a process of its own, whose TLS roots and resolver know only this fixture's broker,
@@ -485,6 +489,9 @@ type enclaveRoom struct {
 	endedFirst bool
 	// The loopback address of the room's SSH server, empty while none serves.
 	sshAddress string
+	// The device that last asked for the guest's link and how its last call with no session ended, for a failure.
+	device   *enclaveSponsor
+	lastCall string
 }
 
 // See http.RoundTripper: the broker's adapter reaches the API through its own client's transport.
@@ -638,6 +645,38 @@ func (self *enclaveRoom) state() string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.status
+}
+
+// Notes the device that asked for the guest's link, and how its call ended when it made one that left no session.
+func (self *enclaveRoom) noteCall(device *enclaveSponsor, result string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.device = device
+	if result != "" {
+		self.lastCall = result
+	}
+}
+
+// How the link between the guest and the device that launched it stands, with one more call to it, or nothing when no
+// device has asked for the link.
+func (self *enclaveRoom) linkState() string {
+	self.stateLock.Lock()
+	device, last := self.device, self.lastCall
+	self.stateLock.Unlock()
+	if device == nil {
+		return ""
+	}
+	clientId := self.guest.Sidecar().Identity().ClientId
+	_, met := device.link.PeerIdentity(clientId)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	raw, err := device.askEvidence(ctx, clientId)
+	result := &protocol.EnclaveEvidenceResult{}
+	if err == nil {
+		err = proto.Unmarshal(raw, result)
+	}
+	return fmt.Sprintf(", its session with the device %t, the last call that made none: %s; asked once more: harness %t, cards %t, %v; the device's link %+v, its own %+v",
+		met, cmp.Or(last, "none"), result.GetHarnessServing(), result.GetCardsTakenOver(), err, device.link.Stats(), self.guest.Sidecar().Stats().Subprotocol)
 }
 
 // The provider's delete: whatever still runs in the room ends with it.
@@ -1080,6 +1119,8 @@ func (self *enclaveSponsor) mustLaunch(ctx context.Context, spec sidecar.Enclave
 	t.Helper()
 	launchCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
+	overdue := time.AfterFunc(enclaveWorldLaunchWait, func() { cancel(fmt.Errorf("not running after %s", enclaveWorldLaunchWait)) })
+	defer overdue.Stop()
 	// the device waits out a joining time for a guest that ended, whose reason it cannot know
 	go self.world.rooms.watchBoots(launchCtx, len(self.world.rooms.all()), cancel)
 	review, err := self.launch(launchCtx, spec)
@@ -1110,6 +1151,16 @@ func (self *enclaveRooms) watchBoots(ctx context.Context, before int, end contex
 	}
 }
 
+// Where the rooms' guests stand: the stacks of this process that boot one.
+func enclaveGuestStacks() string {
+	buffer := make([]byte, 16*1024*1024)
+	buffer = buffer[:runtime.Stack(buffer, true)]
+	stacks := slices.DeleteFunc(strings.Split(string(buffer), "\n\n"), func(stack string) bool {
+		return !strings.Contains(stack, "(*enclaveRoom).boot(") && !strings.Contains(stack, "(*EnclaveDaemon)")
+	})
+	return strings.Join(stacks, "\n\n")
+}
+
 // What each room's guest came to, for a failure.
 func (self *enclaveRooms) describe() string {
 	var lines []string
@@ -1119,7 +1170,7 @@ func (self *enclaveRooms) describe() string {
 		case <-room.done:
 			line += fmt.Sprintf(", its guest ended: %v", room.bootErr)
 		default:
-			line += ", its guest runs"
+			line += ", its guest runs" + room.linkState() + "\n" + enclaveGuestStacks()
 		}
 		lines = append(lines, line)
 	}
@@ -1312,17 +1363,26 @@ func (self *enclaveSponsor) RoomPeer(ctx context.Context, target sidecar.Enclave
 		return nil, sidecar.Id{}, nil
 	}
 	clientId := room.guest.Sidecar().Identity().ClientId
+	room.noteCall(self, "")
 	if _, ok := self.link.PeerIdentity(clientId); !ok {
-		nonce := make([]byte, 32)
-		rand.Read(nonce)
-		body, err := proto.MarshalOptions{Deterministic: true}.Marshal(&protocol.EnclaveEvidenceRequest{Nonce: nonce})
-		if err != nil {
-			return nil, sidecar.Id{}, err
-		}
 		// a room still joining refuses it, and the provisioner asks again
-		self.link.Call(ctx, clientId, protocol.MessageType_EVIDENCE, body, nil)
+		_, err := self.askEvidence(ctx, clientId)
+		if _, ok := self.link.PeerIdentity(clientId); !ok {
+			room.noteCall(self, fmt.Sprint(err))
+		}
 	}
 	return self.link, clientId, nil
+}
+
+// Asks a room's guest for fresh evidence over the device's link.
+func (self *enclaveSponsor) askEvidence(ctx context.Context, clientId sidecar.Id) ([]byte, error) {
+	nonce := make([]byte, 32)
+	rand.Read(nonce)
+	body, err := proto.MarshalOptions{Deterministic: true}.Marshal(&protocol.EnclaveEvidenceRequest{Nonce: nonce})
+	if err != nil {
+		return nil, err
+	}
+	return self.link.Call(ctx, clientId, protocol.MessageType_EVIDENCE, body, nil)
 }
 
 func (self *enclaveSponsor) RoomHostKey(ctx context.Context, target sidecar.EnclaveLifecycleTarget) ([]byte, error) {

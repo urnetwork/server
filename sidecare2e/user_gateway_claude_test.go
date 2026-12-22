@@ -218,8 +218,17 @@ func (self *userGateClaudeDay) searchWeb(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if refused := self.claude.mcp(server, "web_search", string(arguments)); refused.Status == http.StatusOK || !strings.Contains(refused.Body, "search_off") || len(self.search.parallel.Requests()) != 0 {
-		t.Fatalf("a search ran before Dana accepted its clause: %s", refused.Body)
+	// the unpaid question for the search's price goes before its admission (DESIGN-COMPUTE 21.3), so the refusal must not
+	// say that nothing was sent
+	refused := self.claude.mcp(server, "web_search", string(arguments))
+	if refused.Status == http.StatusOK || !strings.Contains(refused.Body, "search_off") || !strings.Contains(refused.Body, "ur compute terms accept") ||
+		!strings.Contains(refused.Body, "Nothing was paid") || strings.Contains(refused.Body, "Nothing was sent") {
+		t.Fatalf("a search before Dana accepted its clause was answered HTTP %d: %s", refused.Status, refused.Body)
+	}
+	for _, request := range self.search.parallel.Requests() {
+		if request.Payment != nil || request.Status != http.StatusPaymentRequired {
+			t.Fatalf("a search before Dana accepted its clause was paid or answered: %+v", request)
+		}
 	}
 	if shown := self.desk.converse([]userGateAnswer{{prompt: "[y/N]", answer: "y"}}, "compute", "terms", "accept"); !strings.Contains(shown, strings.Split(userGateSearchTerms, "\n")[0]) {
 		t.Fatalf("Dana accepted a clause she was not shown: %s", shown)

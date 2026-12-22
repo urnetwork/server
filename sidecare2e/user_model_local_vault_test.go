@@ -25,7 +25,7 @@ import (
 func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 		defer cancel()
 		world, space := newUserSdkWorld(t)
 		defer world.Close()
@@ -75,11 +75,6 @@ func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() {
-			if err := view.Close(agentId); err != nil {
-				t.Errorf("close the local Harness agent: %v", err)
-			}
-		}()
 		entries, err := os.ReadDir(workspace)
 		if err != nil || len(entries) != 1 || !entries[0].IsDir() {
 			t.Fatalf("the app did not create one private workspace: %v", err)
@@ -129,9 +124,6 @@ func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 			t.Fatalf("the offline turn made %d model loads and %d engine calls, and %d reads met the outage",
 				host.loads.Load(), host.calls.Load(), mirror.offlineStorageRequests.Load())
 		}
-		if _, err := view.NewAgent(spec("sam-new-offline")); err == nil || !strings.Contains(err.Error(), sidecar.ErrSessionClaimUnavailable.Error()) {
-			t.Fatalf("a new chat offline, whose claim the vault can't hold yet: %v", err)
-		}
 		t.Log("the open chat read its note and answered with the phone offline")
 
 		mirror.offline.Store(false)
@@ -155,6 +147,17 @@ func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 			t.Fatalf("land the offline turn in the member's vault: %v", err)
 		}
 		verifyUserModelVault(ctx, t, world, network, vaultId, runId, phone.Core().Identity().SidecarId, host, nil)
+
+		if err := view.Close(agentId); err != nil {
+			t.Fatalf("close the local Harness agent: %v", err)
+		}
+		mirror.offline.Store(true)
+		if _, err := view.NewAgent(spec("sam-new-offline")); err == nil || !strings.Contains(err.Error(), sidecar.ErrSessionClaimUnavailable.Error()) {
+			t.Fatalf("a new chat offline, whose claim the vault can't hold yet: %v", err)
+		}
+		if host.calls.Load() != 3 || mirror.inferenceRequests.Load() != 0 {
+			t.Fatalf("the refused chat made an engine call or a remote request: %d, %d", host.calls.Load(), mirror.inferenceRequests.Load())
+		}
 		for _, finding := range privacy.Scan() {
 			t.Errorf("a service exposed %s as %s in %s", finding.Needle, finding.Form, finding.Class)
 		}

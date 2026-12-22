@@ -45,6 +45,10 @@ import (
 
 const tierReserveGb = int64(1_000_000)
 
+// More than the count moves by a case's few push records, which it holds beside the segments: a push adds one of a few
+// KiB and evacuation packs them again.
+const tierReserveRecordByteCount = int64(64 << 10)
+
 // How long evs gathers what a network stored and deleted before it reports it: short, so a case reads the count soon.
 const tierReserveUsageWindow = 2 * time.Second
 
