@@ -57,8 +57,9 @@ added. Local inference keeps working.
 {{.RefundedText}} of unspent purchased credit goes back to the card it was
 bought with; {{.ForfeitedText}} that could not be refunded is forfeited.
 {{- else if .IsMonthReserveDue}}
-An enclave on {{.Network}} needs {{.AmountText}} to reserve its next month
-at {{.RetryText}}. You have {{.BalanceText}} available.
+{{if .Indexer}}The mail indexer enclave of{{else}}An enclave on{{end}} {{.Network}} needs
+{{.AmountText}} to reserve its next month at {{.RetryText}}.
+You have {{.BalanceText}} available.
 
 Add compute credit before then to keep the month reserved. Without a
 reserve, the enclave draws from your available balance.
