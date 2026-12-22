@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -84,7 +85,14 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 			awaitUserPlanVault(ctx, t, names[i], core, vault)
 			home.NameDevice(ctx, t, core.Identity().SidecarId, names[i])
 		}
-		// A saved head stands on every device and in the broker's own copy before a call depends on it.
+		// The broker holds no copy of a Community network's configuration (D-CACL-9): it takes a call of one of the
+		// network's devices once it knows that the network keeps its own store.
+		plans.cache.Changed(networkId)
+		userRecoveryWait(ctx, t, "the broker to know that Dana's network keeps its own store", func() (bool, error) {
+			_, status := plans.cache.State(networkId)
+			return status == sidecar.AclGateLocalStore, fmt.Errorf("the broker's gate says %d", status)
+		})
+		// A saved head stands on every device before a call depends on it.
 		stand := func(version uint64) {
 			t.Helper()
 			for i, core := range cores {
@@ -96,7 +104,6 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 					t.Fatalf("%s did not verify version %d: %v", names[i], version, err)
 				}
 			}
-			plans.awaitCallerAt(ctx, networkId, version)
 		}
 		for i, core := range cores {
 			var engine sidecar.InferLocalEngine
