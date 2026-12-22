@@ -347,11 +347,17 @@ func (self *userVariantWorld) previewAdmission(ctx context.Context, t testing.TB
 	return approving, userVariantNumber(t, approving.Await("[y/N] "))
 }
 
+// One group of a safety number, which stands by itself: a page's address on the same screen can have a port of five
+// digits.
+var userVariantNumberGroup = regexp.MustCompile(`(?:^|\s)([0-9]{5})\b`)
+
 // The 60 digits a screen shows in their twelve groups.
 func userVariantNumber(t testing.TB, screen string) string {
 	t.Helper()
-	groups := regexp.MustCompile(`\b[0-9]{5}\b`).FindAllString(screen, -1)
-	number := strings.Join(groups, "")
+	number, groups := "", userVariantNumberGroup.FindAllStringSubmatch(screen, -1)
+	for _, group := range groups {
+		number += group[1]
+	}
 	if len(groups) != 12 || !strings.Contains(strings.ReplaceAll(screen, "\r", ""), sidecar.FormatSafetyNumber(number)) {
 		t.Fatalf("the screen shows no safety number: %q", screen)
 	}

@@ -54,11 +54,11 @@ type userWeb2World struct {
 	networkNames map[server.Id]string
 }
 
-// Runs journey in the world of the scheduled variant. pro is hosted's alone.
-func runUserWeb2(t *testing.T, pro bool, journey func(ctx context.Context, t testing.TB, world *userWeb2World)) {
+// Runs journey in the world of the scheduled variant.
+func runUserWeb2(t *testing.T, journey func(ctx context.Context, t testing.TB, world *userWeb2World)) {
 	t.Helper()
 	settings := defaultUserWeb1Settings()
-	settings.VisitorsPay, settings.Pro = true, pro
+	settings.VisitorsPay = true
 	runUserWebWorld(t, newUserVariantRun(t, "WEB-2", userVariantHosted, userVariantStore), settings, func(ctx context.Context, t testing.TB, world *userWeb1World) {
 		world.privacy.Capture.Forbid("what Dana's app says to a visitor it knows", []byte(mergeTlsSecret))
 		self := &userWeb2World{userWeb1World: world, audience: sidecar.TlsPublishAudienceAccounts, networkNames: map[server.Id]string{}}

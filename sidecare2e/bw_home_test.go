@@ -96,7 +96,8 @@ type bwApp struct {
 	sidecarId sidecar.Id
 	// the disk a Community receiver keeps the network's store on, nil for a device that holds none
 	disk *bwStoreDisk
-	// takes the device's approval gate down again
+	// the device's approval gate, and what takes it down again
+	stock  *sidecar.ApprovalGate
 	ungate func()
 }
 
@@ -302,6 +303,7 @@ func (self *bwApp) takeActs(ctx context.Context, t testing.TB) {
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	var running sync.WaitGroup
 	running.Go(func() { stock.Inbox().Run(runCtx) })
+	self.stock = stock
 	removeOwn := core.InstallGate(&worldDeviceGate{next: stock, approved: bwOwnActs()})
 	self.ungate = sync.OnceFunc(func() {
 		removeOwn()

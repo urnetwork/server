@@ -896,7 +896,8 @@ func TestE2eUserHstr3(t *testing.T) {
 		if text := meters[0].Text(); !strings.Contains(text, " | budget left $0.00 (cost stop) | ") {
 			t.Errorf("a run past its cost stop shows %q", text)
 		}
-		costly.script.then(&userBot7Step{calls: []*computetest.ScriptedToolCall{userBot7Call(t, "costly-last", "read", map[string]any{"path": userHstr3Notes, "limit": 202})}})
+		// the run before ended at its turn, so its last result is still the newest
+		costly.script.then(&userBot7Step{after: "costly-again", calls: []*computetest.ScriptedToolCall{userBot7Call(t, "costly-last", "read", map[string]any{"path": userHstr3Notes, "limit": 202})}})
 		local := sam.script(t, docs, "sam-costly on the laptop's own model")
 		local.then(&userBot7Step{after: "costly-last", calls: []*computetest.ScriptedToolCall{userBot7Call(t, "local-read", "read", map[string]any{"path": userHstr3Notes, "limit": 203})}},
 			&userBot7Step{after: "local-read", text: "The notes are tidy."})
