@@ -270,7 +270,7 @@ func TestE2eUserImp14(t *testing.T) {
 		reporter.checked = true
 	})
 	endUserImportPart(t, "IMP-14", "programImportRepository, which reads an import's branch and opens its pull request, has no implementation, so the import has neither "+
-		"for Left open to list in step 3")
+		"for Left open to list in step 3; and "+userImportNoProvider)
 }
 
 // The change an update of name shows on its page.
@@ -1034,6 +1034,6 @@ func TestE2eUserImp11(t *testing.T) {
 		world.finishClose(ctx, t, closing, room, silent, bounded)
 		reporter.checked = true
 	})
-	endUserImportPart(t, "IMP-11", "ur's enclave daemon applies no egress but none (cli/cmd_enclave_daemon.go: urEnclaveEgressTun refuses to open one), so this "+
-		"test applied each import's from its settings, and step 5's fetch left by this world's own way out")
+	endUserImportPart(t, "IMP-11", "no room of this world runs the enclave's own daemon, whose tun opens and closes an enclave's way out (cli/enclave_egress_tun.go), so this "+
+		"test applied each import's mode from its settings, and step 5's fetch left by this world's own way out; and "+userImportNoProvider)
 }

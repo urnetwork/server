@@ -116,11 +116,13 @@ func TestE2eUserLife3(t *testing.T) {
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
+	closing := newLife3Close(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		// Community's rules as production has them, under which only a network on a compute plan or a Team is hosted
 		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 2*time.Minute)
@@ -215,6 +217,7 @@ func TestE2eUserLife3(t *testing.T) {
 			staffFile += fmt.Sprintf("  - reviewer_id: %s\n    sha256: %x\n    roles: [legal]\n    expires: %s\n",
 				server.NewId(), readerDigest, expiry)
 		}
+		lifePlantStaff(world, legalToken, engineerToken)
 		verifier, err := controller.NewAbuseStaffVerifier([]byte(staffFile))
 		if err != nil {
 			t.Fatal(err)
@@ -476,6 +479,7 @@ func TestE2eUserLife3(t *testing.T) {
 		if findings := capture.Scan(); len(findings) != 0 {
 			t.Fatalf("the production or preserved copies carried %d protected values", len(findings))
 		}
+		closing.finish(ctx, t)
 		if qualification != nil {
 			qualification.completed = true
 		}

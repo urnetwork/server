@@ -104,6 +104,7 @@ func withProg2Sam(t *testing.T, run func(testing.TB, context.Context, *prog2Sam)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, engine.Manifest())
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+			settings.CaseClose = caseCloseRunning.Load()
 			settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
 		})
 		defer world.Close()
@@ -196,6 +197,7 @@ func (self *prog2Sam) received(ctx context.Context, t testing.TB) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sayUserReview(prog2Desktop, "the studio's message", message.Read.Text, prog2Body)
 	return fmt.Sprintf("%s/%s", sidecar.MailYearMonthOf(message.Entry.Entry.GetTime()), id)
 }
 
@@ -282,9 +284,11 @@ func (self *prog2Sam) scheduleAtTerminal(ctx context.Context, t testing.TB, prog
 	}
 	card := self.decide(ctx, t, approval, sidecar.SidecarActionProgramSchedule, sidecar.Id{}, sdk.SidecarDecisionApprove)
 	self.requireCard(t, card, program, zone)
-	if code, shown := terminal.end(t); code != 0 || !strings.Contains(shown, "Scheduled program "+program.Id.String()) {
+	code, shown := terminal.end(t)
+	if code != 0 || !strings.Contains(shown, "Scheduled program "+program.Id.String()) {
 		t.Fatalf("ur program schedule ended with %d:\n%s", code, shown)
 	}
+	sayUserReview(prog2Desktop, "ur program schedule", shown, "in time zone "+zone, "Scheduled program "+program.Id.String())
 	if err := self.writer.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -320,12 +324,14 @@ func (self *prog2Sam) scheduleInApp(ctx context.Context, t testing.TB, program *
 func (self *prog2Sam) requireCard(t testing.TB, card *sdk.SidecarApprovalItem, program *sidecar.Program, zone string, more ...string) {
 	t.Helper()
 	tools := slices.Sorted(slices.Values(program.Agents[0].Spec.Tools))
-	for _, words := range append(more, "Program "+program.Name, "Runs "+prog2Trigger+" in time zone "+zone, self.core.Identity().SidecarId.String(),
-		"Agent "+program.Name+": model "+program.Agents[0].Spec.Model, "Tools: "+strings.Join(tools, ", "), "Budget $1.00 a run and $10.00 a month") {
-		if !strings.Contains(card.Text, words) {
-			t.Errorf("the phone's card of %s does not say %q:\n%s", program.Name, words, card.Text)
+	words := append(more, "Program "+program.Name, "Runs "+prog2Trigger+" in time zone "+zone, self.core.Identity().SidecarId.String(),
+		"Agent "+program.Name+": model "+program.Agents[0].Spec.Model, "Tools: "+strings.Join(tools, ", "), "Budget $1.00 a run and $10.00 a month")
+	for _, word := range words {
+		if !strings.Contains(card.Text, word) {
+			t.Errorf("the phone's card of %s does not say %q:\n%s", program.Name, word, card.Text)
 		}
 	}
+	sayUserReview(prog2Phone, "the card of "+program.Name, card.Text, words...)
 }
 
 // The schedule of program as Sam's app shows it.
@@ -414,6 +420,7 @@ func (self *prog2Sam) asks(ctx context.Context, t testing.TB, call string) *side
 	if !strings.Contains(shown.Text, self.mailbox.Address) {
 		t.Errorf("the phone does not name who the summary goes to: %s", shown.Text)
 	}
+	sayUserReview(prog2Phone, irevNeedsYou, shown.Text, self.mailbox.Address)
 	if _, err := self.writer.ApprovalNotices().Pass(ctx); err != nil {
 		t.Fatalf("tell Sam's phone of the send: %v", err)
 	}
@@ -457,6 +464,14 @@ func (self *prog2Sam) opens(ctx context.Context, t testing.TB, text string) {
 			saved, err := self.digest(ctx, self.writer, text)
 			if err != nil || saved == nil || opened.EntryId != saved.EntryId || opened.Leaf != saved.Leaf {
 				t.Fatalf("the phone opened another digest than the desktop saved, %+v, %v", saved, err)
+			}
+			var note protocol.CoordinationBody
+			if err := proto.Unmarshal(opened.Body, &note); err != nil {
+				t.Fatal(err)
+			}
+			sayUserReview(prog2Phone, "the digest in the vault", note.GetText(), text)
+			if closing := caseCloseRunning.Load(); closing != nil {
+				closing.Effects().Did(prog2DigestEffect, text)
 			}
 			return
 		}

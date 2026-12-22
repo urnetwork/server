@@ -40,6 +40,8 @@ type userBot1VariantJourney struct {
 	remote  string
 	git     string
 	host    *userBot1Host
+	closing *caseClose
+	devices map[sidecar.Id]string
 }
 
 // One of Dana's runs in one app: its script, its agent and what the app shows.
@@ -55,6 +57,8 @@ type userBot1VariantAgent struct {
 	prompt    func(ctx context.Context, t testing.TB, prompt, answer string) string
 	close     func(ctx context.Context, t testing.TB)
 	turns     []userBotFileTurn
+	// its name, and the device its person sees it on
+	name, device string
 }
 
 // Opens the agent in phone's app. With a terminal, Dana prompts and closes it in `ur harness` and the app watches.
@@ -95,7 +99,8 @@ func (self *userBot1VariantJourney) open(ctx context.Context, t testing.TB, phon
 		}
 	}))
 	t.Cleanup(subscription.Close)
-	opened.events = events
+	opened.events, opened.name, opened.device = events, name, self.devices[core.Identity().SidecarId]
+	showUserBotView(t, self.closing, opened.device, name, view)
 	if executable == "" {
 		opened.prompt = func(_ context.Context, t testing.TB, prompt, _ string) string {
 			t.Helper()
@@ -134,7 +139,10 @@ func (self *userBot1VariantAgent) turn(ctx context.Context, t testing.TB, prompt
 	shown := checkUserBotFileEvents(ctx, t, self.events, steps, answer, true)
 	if output != "" {
 		checkUserBotFileRender(t, output, steps, shown.tools)
+		showUserBotOutput(self.journey.closing, self.device, "ur harness", output, answer)
 	}
+	self.journey.closing.Screens().Says(self.device, self.name, answer)
+	plantUserBotWords(self.journey.closing, map[string][]string{"a prompt": {prompt}, "an answer": {answer}})
 	if err := self.agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -253,6 +261,7 @@ func runUserBot1Variant(t *testing.T, run *userVariantRun) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
+	closing := newCaseClose(t, "BOT-1", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		sidecar.UseInferReleaseManifestForTest(t, newUserBotFileModel(t, nil).Manifest())
@@ -283,7 +292,15 @@ func runUserBot1Variant(t *testing.T, run *userVariantRun) {
 		}
 		repoId := sidecar.Id(sdkRepoId.Bytes())
 		journey := &userBot1VariantJourney{world: world, run: run, vaultId: vault.RepoId(), repoId: repoId, git: git,
-			remote: "ur://" + world.NetworkId().String() + "/id:" + repoId.String(), host: newUserBot1Host(t)}
+			remote: "ur://" + world.NetworkId().String() + "/id:" + repoId.String(), host: newUserBot1Host(t),
+			closing: closing, devices: map[sidecar.Id]string{phoneCore.Identity().SidecarId: "phone"}}
+		statements := []string{"repo_create(vault) by phone", "repo_create by phone"}
+		if onStore {
+			journey.devices[world.Nas.Binding.SidecarId], journey.devices[world.Laptop.Binding.SidecarId] = "nas", "laptop"
+			journey.devices[desk.app.Core().Identity().SidecarId] = "desk"
+			statements = slices.Concat([]string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "sidecar_admit by nas"},
+				statements, []string{"repo_grant by phone"})
+		}
 		for _, core := range []*sidecar.Sidecar{phoneCore, desk.app.Core()} {
 			for _, id := range []sidecar.Id{journey.vaultId, repoId} {
 				if err := s5Wait(ctx, func() error {
@@ -386,6 +403,30 @@ func runUserBot1Variant(t *testing.T, run *userVariantRun) {
 			t.Fatalf("api holds a log to %d", tip)
 		}
 		privacy.Check(ctx, t)
+
+		plantUserBotWords(closing, map[string][]string{
+			"a commit message": {userBot1SpellCommit, userBot1MoveCommit, userBot1MergeCommit},
+			"a file's text":    {strings.TrimSpace(userBot1MergedText)}, "a file's path": {userBotFilePath},
+		})
+		versions, writers := []*caseFileWrite{}, []string{"phone", "phone", "phone", "phone"}
+		statements = append(statements, "repo_create(agents) by phone")
+		if onStore {
+			writers = []string{"laptop", "phone", "laptop", "desk"}
+			statements = append(statements, "repo_create(agent) by phone", "repo_create(agent) by desk")
+		} else {
+			// the agents that start the repo, correct it, move its tip and merge
+			statements = append(statements, slices.Repeat([]string{"repo_create(agent) by phone"}, 4)...)
+		}
+		for index, text := range []string{userBot1InitialText, spelled, userBot1PersonText, userBot1MergedText} {
+			versions = append(versions, &caseFileWrite{deviceName: writers[index], byteCount: len(text)})
+		}
+		holder := world.Phone.app.Core()
+		closing.expect(&caseNetwork{
+			network: world.Network, client: holder.ConfigFollower().Client(), community: true, deviceNames: journey.devices,
+			files:      []*caseRepoFile{{repo: holder.EvsClient().Repo(repoId), path: userBotFilePath, versions: versions}},
+			statements: statements,
+		})
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
