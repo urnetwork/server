@@ -377,7 +377,8 @@ func (self *userFlLaptop) install(t testing.TB, ctx context.Context, binary stri
 	}
 	ended := self.cli.converse(ctx, answers, append([]string{"install", binary}, more...)...)
 	if ended.err != nil || !strings.Contains(ended.output, "installed in "+binary+"; its config is sealed as ") {
-		t.Fatalf("ur install %s %v: %v\n%s", binary, more, ended.err, ended.output)
+		listed, _ := self.cli.command(ctx, self.cli.executable, "models", "--all").CombinedOutput()
+		t.Fatalf("ur install %s %v: %v\n%s\nthe laptop's models:\n%s", binary, more, ended.err, ended.output, listed)
 	}
 	return ended.output
 }
@@ -776,11 +777,16 @@ func bindUserFlRecord(t testing.TB, ctx context.Context, device *userFlDevice) *
 			_, err = running.AddComponent(sidecar.NewRecordComponent(record))
 		}
 	}
-	if err == nil {
-		err = record.PrepareDirectWrites(ctx)
-	}
 	if err != nil {
 		t.Fatalf("run %s's record: %v", device.Name, err)
 	}
+	// Beside the member's vault a device writes the network's own logs, whose keys reach a new device on their own time.
+	awaitUserHelp(t, ctx, device.Name+"'s keys to the logs it writes", func() bool {
+		err := record.PrepareDirectWrites(ctx)
+		if err != nil && !errors.Is(err, sidecar.ErrGkmUnavailable) && !errors.Is(err, sidecar.ErrGkmKeyMissing) {
+			t.Fatalf("prepare %s's record: %v", device.Name, err)
+		}
+		return err == nil
+	})
 	return record
 }

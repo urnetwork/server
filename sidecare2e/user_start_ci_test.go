@@ -865,8 +865,12 @@ func startUserCiProxy(t testing.TB, settings *sidecar.SidecarSettings, upstream 
 			http.NotFound(w, r)
 			return
 		}
-		request := r.Clone(r.Context())
-		request.RequestURI = ""
+		request, err := caseIngressRequest(w, r)
+		if err != nil {
+			t.Errorf("answer while the request is read: %v", err)
+			http.Error(w, "CI fixture request failed", http.StatusInternalServerError)
+			return
+		}
 		request.URL.Scheme, request.URL.Host = "https", r.Host
 		reply, err := upstream.RoundTrip(request)
 		if err != nil {

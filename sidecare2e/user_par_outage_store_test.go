@@ -28,6 +28,8 @@ const (
 	par15StoreCuts = 3
 	// past the 45 seconds a peer may be silent and the dial after them
 	par15StoreSilence = 90 * time.Second
+	// past the case's end
+	par15StoreClaim = time.Hour
 )
 
 type par15Store struct {
@@ -135,7 +137,8 @@ func par15QueuedOf(t testing.TB, events []*sidecar.HarnessEvent, from int, callI
 // While the store's holder is away the run reads from the phone's cache, its writes queue, and it goes on to its end.
 // Each write and the run's record land once when the holder is back.
 func TestE2eUserPar15StoreAway(t *testing.T) {
-	run := newUserVariantRun(t, "PAR-15", userVariantStore)
+	// the plan has one variant for PAR-15, and this Also of it takes a world of its own
+	run := newUserVariantRun(t, "PAR-15", "default", userVariantStore)
 	const name = "keeper"
 	modelName := userParDeskModelName(name)
 	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)}})
@@ -146,8 +149,22 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 	sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
-		settings := DefaultUserVariantSettings(run.Variant)
+		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Laptop = false
+		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+			t.Helper()
+			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, func(settings *sidecar.SidecarSettings) {
+				// a release's claim on a run ends at the first renewal the store's holder does not answer (QD-2094), within half
+				// a minute, so what R-HARN-13 has a run do meanwhile shows only while a longer one lasts
+				settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = par15StoreClaim, par15StoreClaim
+				settings.Harness.SessionClaimRenewAfter = par15StoreClaim / 2
+			})
+			if err != nil {
+				t.Fatalf("open the app: %v", err)
+			}
+			hearCaseApp(t, app)
+			return app
+		}
 		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 6*time.Minute)
 		defer cancel()
@@ -235,6 +252,8 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 		store.landed(ctx, t, 3, wednesday)
 		store.cut(ctx, t, 2)
 		runId := agent.Run().Id()
+		// a phone that first asked the NAS for its store's size while it was off keeps the run's texts until it asks again
+		userBot4PublishHistory(ctx, t, core, phone.writer)
 		record := desk.recorded(ctx, t, runId, phone.record(ctx, t, runId, modelName))
 		record.checkCalls(t, "plan", "cached", "move", "moved", "again")
 		agent.finish(t)

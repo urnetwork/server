@@ -117,9 +117,9 @@ func TestE2eUserImp8(t *testing.T) {
 		const declined, broadcast, question, sent = "Take the rate-limit notes from me, dawdler.", "Everyone: the build is green, larkspur.", "Which limits does it need, sorrel?", "The rate limits are in the notes, marigold."
 		const automatic = "The tests pass on the branch, columbine."
 		laptop := world.registerAgents(ctx, t, "planner")
-		// her second agent works in an agents' enclave of her own
-		checker := world.openAgents(ctx, t, laptop, "build1")
 		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
+		// her second agent works in an agents' enclave of her own, whose provider's notice she read at the import
+		checker := world.openAgents(ctx, t, laptop, "build1")
 
 		// 1. the whole message is on the card, and a declined one reaches nobody
 		room.tool(ctx, t, "agent_send", map[string]any{"to": "planner", "subject": "Notes", "body": declined})
@@ -144,11 +144,11 @@ func TestE2eUserImp8(t *testing.T) {
 
 		// 3, as far as its question: what another of her agents asks the import reaches it with nothing to approve
 		// an agent has its card from its first call of the agents' tools
-		room.tool(ctx, t, "agent_inbox", map[string]any{})
+		room.tool(ctx, t, "agent_inbox", map[string]any{"unread_only": true})
 		room.requireAnswered(ctx, t)
 		importAgent := world.importAgent(ctx, t, laptop, room)
 		world.sendFromDesk(ctx, t, laptop, "planner", importAgent, question)
-		room.tool(ctx, t, "agent_inbox", map[string]any{})
+		room.tool(ctx, t, "agent_inbox", map[string]any{"unread_only": true})
 		if reply := room.requireAnswered(ctx, t); !strings.Contains(string(reply.Result), question) {
 			t.Fatalf("the import's inbox answered %s", reply.Result)
 		}

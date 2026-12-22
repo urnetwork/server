@@ -65,8 +65,8 @@ type WorldMailSettings struct {
 	IngestDepositMaxByteCount int64
 	// A fixture receiver DNS over the same world. Nil uses the world's signed DNS.
 	ReceiverDoh sidecar.MailReceiverDoh
-	// When a same-network message came, for a device whose runs are on a clock the case moves. Nil keeps the push's time.
-	PushTime func(time.Time) time.Time
+	// What else a case sets of this device's ingest. Nil leaves it.
+	Ingest func(*sidecar.MailIngestSettings)
 }
 
 func DefaultWorldMailSettings() *WorldMailSettings {
@@ -123,8 +123,8 @@ func (self *World) StartMail(ctx context.Context, device *sidecart3.T3Device, re
 	if settings.IngestDepositMaxByteCount > 0 {
 		mailSettings.Ingest.DepositMaxByteCount = settings.IngestDepositMaxByteCount
 	}
-	if settings.PushTime != nil {
-		mailSettings.Ingest.SetPushTimeForTest(settings.PushTime)
+	if settings.Ingest != nil {
+		settings.Ingest(mailSettings.Ingest)
 	}
 	// each receiver's resolver over the world's DNS, which holds no cache or admission of its own to share (CODESTYLE's
 	// DoH rule), so every receiver may ask it, and which nothing releases

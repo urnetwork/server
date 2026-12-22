@@ -187,13 +187,6 @@ func TestE2eUserPar15(t *testing.T) {
 	}
 }
 
-// PAR-15 step 4's ssh_exec that works on a laptop with no ssh of its own.
-func TestE2eUserPar15Enclave(t *testing.T) {
-	t.Skip("PAR-15 step 4's ssh_exec needs an enclave guest that takes a laptop's commands: InstallCommands (sidecar's ssh_command_linux.go) " +
-		"takes only a container systemd-nspawn runs in a build with ur_enclave, and each SSH session needs a quote the laptop's compute policy admits, " +
-		"while the enclaves world's rooms (compute_world_enclaves_test.go) run no container, quote nothing and let nobody in over SSH")
-}
-
 // PAR-16. The bench times each model's work and waits on real runs, turns off for each what hurts it, and Dana's next run
 // takes the settings from the signed policy.
 func TestE2eUserPar16(t *testing.T) {
@@ -270,6 +263,7 @@ func TestE2eUserPar6(t *testing.T) {
 
 // PAR-6 on remote models: children launched together spread over their model's machines and the alternate Dana named.
 func TestE2eUserPar6Spread(t *testing.T) {
+	reportUserCase(t, "PAR-6", "default")
 	withParInstances(t, 5*time.Minute, func(t testing.TB, ctx context.Context, instances *parInstances) {
 		parChildrenSpread(ctx, t, instances)
 		instances.checkServices(t)
@@ -346,6 +340,7 @@ func TestE2eUserPar9(t *testing.T) {
 
 // PAR-9 on a model with several machines: a refused call moves to another of them before any alternate.
 func TestE2eUserPar9Instance(t *testing.T) {
+	reportUserCase(t, "PAR-9", "default")
 	withParInstances(t, 5*time.Minute, func(t testing.TB, ctx context.Context, instances *parInstances) {
 		parInstanceFirst(ctx, t, instances)
 		instances.checkServices(t)
@@ -354,6 +349,7 @@ func TestE2eUserPar9Instance(t *testing.T) {
 
 // PAR-9 on a subscription, whose models have one provider and take no alternate.
 func TestE2eUserPar9Plan(t *testing.T) {
+	reportUserCase(t, "PAR-9", "default")
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
 	withParSubscriptions(t, func(ctx context.Context, plans *userPlanWorld) { parPlanAlone(ctx, plans, executable) })

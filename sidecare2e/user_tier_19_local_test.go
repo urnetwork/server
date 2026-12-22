@@ -4,6 +4,7 @@
 package sidecare2e
 
 import (
+	"context"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -94,11 +95,12 @@ func TestE2eUserTier19Local(t *testing.T) {
 			world.Nas.Stop()
 			world.Nas.Start(ctx, t)
 			world.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+			tierStoreBack(ctx, t, world.Laptop, repoId)
 			qualification.faults++
 		}
 		exported := filepath.Join(t.TempDir(), "rehearsals.git")
 		if report, err := world.Laptop.run(ctx, "evs", "export", repoId.String(), exported); err != nil {
-			t.Fatalf("export the repo on the laptop: %v\n%s", err, report)
+			t.Fatalf("export the repo on the laptop: %v\n%s\n%s", err, report, world.Laptop.recentLogs())
 		}
 		if got, err := exec.CommandContext(ctx, "git", "-C", exported, "show", sidecar.EvsGitRefOfName(sidecar.EvsMainRefName)+":"+path).Output(); err != nil || string(got) != text {
 			t.Fatalf("the laptop read %q from Sam's NAS: %v", got, err)
@@ -156,4 +158,25 @@ func TestE2eUserTier19Local(t *testing.T) {
 		closing.finish(ctx, t)
 	})
 	qualification.finish(t)
+}
+
+// Runs `ur evs ls` on native until it reads the repo from the store that just came back, within the time the design
+// gives that: a stream from before the store went away ends once its peer was silent for PeerSilenceTimeout (§6.7),
+// and a device that took the store for away asks for it again after HolderRetryInterval. A command run before then
+// can time out, and says so.
+func tierStoreBack(ctx context.Context, t testing.TB, native *userVariantNative, repoId sidecar.Id) {
+	t.Helper()
+	limit := sidecar.DefaultSidecarProtocolSettings().PeerSilenceTimeout + sidecar.DefaultSidecarStorageSettings().HolderRetryInterval
+	backCtx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	start := time.Now()
+	if err := s5Wait(backCtx, func() error {
+		tryCtx, cancel := context.WithTimeout(backCtx, 10*time.Second)
+		defer cancel()
+		_, err := native.run(tryCtx, "evs", "ls", repoId.String())
+		return err
+	}); err != nil {
+		t.Fatalf("the %s does not reach the store %s after it came back: %v\n%s", native.Name, limit, err, native.recentLogs())
+	}
+	t.Logf("TIER-19 the %s read from the store %s after it came back", native.Name, time.Since(start).Round(time.Millisecond))
 }

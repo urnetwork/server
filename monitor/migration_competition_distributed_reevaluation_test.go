@@ -29,6 +29,10 @@ func migrationDistributedRecoveryTestOwner(t testing.TB, priorVersion, head int)
 	if current.name != "separately authorized distributed infrastructure recovery" || current.removedVersion != patchRetry || patchRetry <= version {
 		t.Fatal("distributed owner oracle has an unreviewed successor")
 	}
+	// MG0's permissive step takes the custody in a binary that links it; its version is zero in any other
+	if step := server.CompetitionSidecarSourceMigrationVersion(); 0 < step && step <= head {
+		return migrationCurrentSuffixTestContract(t, step).artifact
+	}
 	if head >= server.CompetitionEpochThreeSourceRecoveryMigrationVersion() {
 		return migrationCurrentSuffixTestContract(t, server.CompetitionEpochThreeSourceRecoveryMigrationVersion()).artifact
 	}
@@ -60,7 +64,9 @@ func TestMigrationsDistributedRecoveryOwnerOracleClosedBoundaries(t *testing.T) 
 	for _, previous := range []int{server.CompetitionReevaluationPostCloseMigrationVersion(), server.CompetitionExecutorAdmissionClaimMigrationVersion()} {
 		for _, head := range []int{previous, version - 1, version, version + 1, server.CompetitionOfficialReviewEpochTwoAstra62MigrationVersion() - 1, server.MigrationCount()} {
 			want := previous
-			if head >= server.CompetitionEpochThreeSourceRecoveryMigrationVersion() {
+			if step := server.CompetitionSidecarSourceMigrationVersion(); 0 < step && step <= head {
+				want = step
+			} else if head >= server.CompetitionEpochThreeSourceRecoveryMigrationVersion() {
 				want = server.CompetitionEpochThreeSourceRecoveryMigrationVersion()
 			} else if head >= server.CompetitionSilleStorageRecoveryMigrationVersion() {
 				want = server.CompetitionSilleStorageRecoveryMigrationVersion()

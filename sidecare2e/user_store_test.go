@@ -1267,6 +1267,12 @@ func newUserStoreGitDevice(ctx context.Context, t testing.TB, device *sidecart3.
 // Wire a new daemon to its own Git state, which a scheduled kill can reopen.
 func openUserStoreGitDevice(ctx context.Context, t testing.TB, device *sidecart3.T3Device, gitBinary, binDir, state string) *userStoreGitDevice {
 	t.Helper()
+	return openUserStoreGitDeviceNamed(ctx, t, device, gitBinary, binDir, state, userStoreDeviceLabel(ctx, t, device))
+}
+
+// The same in a world that gives its networks no label, whose repos an address names by the network's id: label is then "".
+func openUserStoreGitDeviceNamed(ctx context.Context, t testing.TB, device *sidecart3.T3Device, gitBinary, binDir, state, label string) *userStoreGitDevice {
+	t.Helper()
 	client, err := device.EvsClient()
 	if err != nil {
 		t.Fatal(err)
@@ -1280,7 +1286,6 @@ func openUserStoreGitDevice(ctx context.Context, t testing.TB, device *sidecart3
 		t.Fatal(err)
 	}
 	mounts.SetOwnClients(device.Sidecar().ClientIds)
-	label := userStoreDeviceLabel(ctx, t, device)
 	const instance = "store"
 	environment := []string{"UR_INSTANCE=" + instance, "XDG_RUNTIME_DIR=" + state}
 	if err := mounts.SetHookCommand([]string{filepath.Join(binDir, "ur"), "git-hook"}, environment); err != nil {

@@ -32,6 +32,7 @@ import (
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"github.com/urnetwork/sidecar/work"
 
@@ -567,6 +568,10 @@ func TestE2eUserTier17(t *testing.T) {
 				t.Fatalf("after %d months the Team has %d invoices, the last %+v, want its %d seats and %d blocks on it", months, len(bills), bill, int64(userPay6IncludedSeats), blocks)
 			}
 			if fault {
+				if err := world.closing.Surprises().Expect("the fault drops the API's one read of the invoice, which it logs", sidecartest.CaseSurpriseError,
+					`Failed to fetch invoice details: Get .*: EOF`, 1, 1); err != nil {
+					t.Fatal(err)
+				}
 				// The processor drops the API's read of the invoice after its blocks
 				// are settled, so the event fails and comes again.
 				before := model.GetLastSubscriptionRenewal(ctx, team.NetworkId, model.SubscriptionTypeTeam, model.SubscriptionMarketStripe)
@@ -1095,7 +1100,9 @@ func TestE2eUserTier19(t *testing.T) {
 
 		// Nineteen days and more go by; on day 20 she tops up.
 		for world.clock.Now().Before(suspendedAt.Add(20 * 24 * time.Hour)) {
-			world.tierSuspendedHour(ctx, networkId, jobs)
+			if !world.tierSuspendedHour(ctx, networkId, jobs) {
+				t.Fatalf("the hour to %s was not paid", world.clock.Now())
+			}
 		}
 		if warning := world.appStorageWarning(dana.phone.app); warning == nil || warning.DaysLeft != 10 {
 			t.Fatalf("on day 20 the app says %+v, want 10 days", warning)
@@ -1118,7 +1125,9 @@ func TestE2eUserTier19(t *testing.T) {
 
 		// Past the day the store would have gone, everything is there.
 		for world.clock.Now().Before(suspendedAt.Add(32 * 24 * time.Hour)) {
-			world.tierSuspendedHour(ctx, networkId, jobs)
+			if !world.tierSuspendedHour(ctx, networkId, jobs) {
+				t.Fatalf("the hour to %s was not paid", world.clock.Now())
+			}
 		}
 		if deletedAt := world.storageDeletedAt(ctx, networkId); deletedAt != nil {
 			t.Fatalf("the store was deleted at %s after the top-up", deletedAt)
@@ -1225,17 +1234,22 @@ func TestE2eUserTier19Team(t *testing.T) {
 		}
 
 		// 4. The balance stays out for 31 days.
-		warned, deletedAt := []int64{}, (*time.Time)(nil)
+		warned, deletedAt, unpaid := []int64{}, (*time.Time)(nil), false
 		for hours := range int64(31 * 24) {
 			hints := []int{}
 			for _, person := range people {
 				hints = append(hints, person.hints.countHints(ctx, t))
 			}
-			world.tierSuspendedHour(ctx, networkId, jobs)
+			paid := world.tierSuspendedHour(ctx, networkId, jobs)
 			now := world.clock.Now()
+			// What was set aside pays the 30 days, all but what the last of them held beyond it.
+			if !paid && now.Before(deleteTime.Add(-24*time.Hour)) {
+				t.Fatalf("the hour to %s was not paid, and the store is due on %s", now, deleteTime)
+			}
 			if deletedAt = world.storageDeletedAt(ctx, networkId); deletedAt != nil {
 				break
 			}
+			unpaid = unpaid || !paid
 			left := (int64(deleteTime.Sub(now)) + int64(24*time.Hour) - 1) / int64(24*time.Hour)
 			if recipients := tierDeliverWarnings(ctx, t, mailbox, left, *deleteTime); len(recipients) != 0 {
 				if !slices.Equal(recipients, billing) {
@@ -1268,16 +1282,21 @@ func TestE2eUserTier19Team(t *testing.T) {
 		if object := jobs.repo(ctx, networkId, repoId); object.GetState() != protocol.EvsRepoState_EVS_REPO_SHREDDED {
 			t.Fatalf("the deleted store kept the repo as %s", object.GetState())
 		}
+		// evs may answer from a repo's state for 5 s. The shred waited that out on the case's clock, which evs does not
+		// run on, so evs starts again, and refuses the store by what became of it.
+		if err := world.Restart(WorldBlockEvs); err != nil {
+			t.Fatal(err)
+		}
 		client, err := ana.laptop.EvsClient()
 		if err != nil {
 			t.Fatal(err)
 		}
 		var body bytes.Buffer
-		if _, err := client.Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: library[0], Fresh: true}, &body); err == nil || body.Len() != 0 {
-			t.Fatalf("the deleted store still gives %d bytes: %v", body.Len(), err)
+		if _, err := client.Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: library[0], Fresh: true}, &body); !sidecar.IsEvsRefusal(err, protocol.EvsRefusalCode_EVS_REFUSAL_SHREDDING) || body.Len() != 0 {
+			t.Fatalf("the deleted store answered a read with %d bytes: %v", body.Len(), err)
 		}
-		if _, _, absorbed := world.charged(ctx, networkId); absorbed != 0 {
-			t.Fatalf("%d nano-USD of acme's storage went unpaid", absorbed)
+		if amount, _, absorbed := world.charged(ctx, networkId); absorbed != 0 || amount <= hour || hour+reserve < amount || unpaid && amount != hour+reserve {
+			t.Fatalf("acme's storage cost %d nano-USD with %d unpaid, want an hour's %d and no more than the %d set aside", amount, absorbed, hour, reserve)
 		}
 		closing.finish(ctx, t)
 	})

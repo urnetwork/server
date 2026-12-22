@@ -117,6 +117,7 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	if !place.withoutPlan {
 		chat.plan = newUserPlanChat(t, ctx, app, phone, "phone-plan-chat", userPlanChatGptModel)
 	}
+	chat.paid = newUserPlanChat(t, ctx, app, phone, "phone-paid-chat", directFixtureModel)
 
 	only := func(exits ...*userPlanExit) func(*userPlanDevice) []*userPlanExit {
 		return func(*userPlanDevice) []*userPlanExit { return exits }
@@ -198,7 +199,7 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	sent := chat.sent(t)
 	names, onPhone := []string{directFixtureModel}, chat.plan
 	if place.withoutPlan {
-		onPhone = newUserPlanChat(t, ctx, app, phone, "phone-away-chat", directFixtureModel)
+		onPhone = chat.paid
 	} else {
 		names = append(names, userPlanChatGptModel)
 	}
@@ -265,13 +266,13 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	chat.ask(t, ctx, "once the team's limit is gone", home, device)
 
 	chat.requireRecorded(t, ctx, place.vault)
-	plans.checkUnnamed(t)
 	if place.withoutPlan {
 		plans.checkSecrets(t, nil, userPlanRecord(t, ctx, laptop, place.vault))
 		t.Skip("not run: the plan's steps, on a store a device holds. A plan's login takes format 2, which a held store " +
 			"refuses until its host's SidecarStorageSettings.Format2 is on; it is off by default and ur daemon offers no way to " +
 			"turn it on. The paid and the local model's steps held")
 	}
+	plans.checkUnnamed(t)
 	plans.checkTokens(t, userPlanRecord(t, ctx, laptop, place.vault))
 	qualification.complete()
 }
@@ -315,7 +316,7 @@ func TestE2eUserModel9TwoNetworks(t *testing.T) {
 			if output := terminal.planRun(t, ctx, "infer", "--model="+directFixtureModel, network(device), "Which way did this go?"); strings.TrimSpace(output) != directFixtureAnswer {
 				t.Fatalf("%s: %s", device.Name, output)
 			}
-			requireUserModel9Source(t, device.Name+"'s call", source(), routes[i].exits(device))
+			requireUserModel9Source(t, device.Name+"'s call", source().source, routes[i].exits(device))
 		}
 		plans.checkSecrets(t, nil)
 		qualification.complete()
