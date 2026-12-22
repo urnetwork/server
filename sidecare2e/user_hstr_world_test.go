@@ -476,6 +476,10 @@ func (self *userHstrDana) checkCard(ctx context.Context, t testing.TB, run *user
 	if index == -1 || states[index].Strength != run.strength {
 		t.Errorf("the app's card of %s says %+v, want a %s harness", run.name, states, run.strength)
 	}
+	// the terminal reads the run from the person's record
+	if err := self.desk.record.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
 	title := map[sidecar.HarnessStrength]string{sidecar.HarnessStrengthStrong: "Strong harness", sidecar.HarnessStrengthWeak: "Weak harness"}[run.strength]
 	shown := self.desk.mustRun(ctx, "harness", "show", run.agent.Run().Id().String())
 	if !strings.HasPrefix(shown, title+"\n"+userHstrLine+"\n") {
