@@ -308,6 +308,26 @@ func roundBaselinePreparationContext(settings *Settings, job *queuedJob) (string
 	return hex.EncodeToString(digest[:]), nil
 }
 
+// A configuration selects a release only by naming its program and every one of
+// its pins exactly: a changed seal is no release, and an unqualified release has
+// no pins to name.
+func checkRoundBaselinePreparationRelease(config roundBaselinePreparationConfig) error {
+	expectedDependencies, expectedProgram, err := roundBaselinePreparationConfiguredDependencies(config)
+	if err != nil {
+		return err
+	}
+	if config.Schema != 1 || config.Kind != "sim-latency-round-baseline-preparation-config" ||
+		filepath.Base(config.Program.Path) != expectedProgram || len(config.Dependencies) != len(expectedDependencies) {
+		return errors.New("baseline preparation configuration identity is invalid")
+	}
+	for _, pin := range config.Dependencies {
+		if expectedDependencies[filepath.Base(pin.Path)] != pin.Sha256 {
+			return errors.New("baseline preparation changed a sealed v3 dependency")
+		}
+	}
+	return nil
+}
+
 // Called only by the worker CLI. All transitive host helpers are immutable root
 // files; no API deployment or caller-controlled request field enables this path.
 func ConfigureCompetitionRoundBaselinePreparation(settings *Settings, path, expected string) error {
@@ -336,18 +356,8 @@ func ConfigureCompetitionRoundBaselinePreparation(settings *Settings, path, expe
 			config.SourceGraphPolicy != settings.futureSourceGraphPolicy()) {
 		return errors.New("baseline preparation policy is neither current nor explicitly staged for a future epoch")
 	}
-	expectedDependencies, expectedProgram, err := roundBaselinePreparationConfiguredDependencies(config)
-	if err != nil {
+	if err := checkRoundBaselinePreparationRelease(config); err != nil {
 		return err
-	}
-	if config.Schema != 1 || config.Kind != "sim-latency-round-baseline-preparation-config" ||
-		filepath.Base(config.Program.Path) != expectedProgram || len(config.Dependencies) != len(expectedDependencies) {
-		return errors.New("baseline preparation configuration identity is invalid")
-	}
-	for _, pin := range config.Dependencies {
-		if expectedDependencies[filepath.Base(pin.Path)] != pin.Sha256 {
-			return errors.New("baseline preparation changed a sealed v3 dependency")
-		}
 	}
 	seen := map[string]bool{}
 	for _, pin := range append([]roundBaselinePreparationPin{config.Program}, config.Dependencies...) {
