@@ -470,15 +470,11 @@ user stack default sidecare2e TestE2eUserImp19Terminal
 user stack default sidecare2e TestE2eUserImp21
 user stack default sidecare2e TestE2eUserImp23
 user stack default sidecare2e TestE2eUserImp23Signature
-user stack default sidecare2e TestE2eUserTmpl6
+# The parts of TMPL-6 to TMPL-10 that the product does. The cases themselves skip, and a skipped test qualifies nothing.
 user stack default sidecare2e TestE2eUserTmpl6Notes
-user stack default sidecare2e TestE2eUserTmpl7
 user stack default sidecare2e TestE2eUserTmpl7Pins
-user stack default sidecare2e TestE2eUserTmpl8
 user stack default sidecare2e TestE2eUserTmpl8Attempts
-user stack default sidecare2e TestE2eUserTmpl9
 user stack default sidecare2e TestE2eUserTmpl9Marks
-user stack default sidecare2e TestE2eUserTmpl10
 user stack default sidecare2e TestE2eUserTmpl10Guardrails
 user stack default sidecare2e TestE2eUserTmpl7Refused
 user stack default sidecare2e TestE2eUserTmpl9Update
