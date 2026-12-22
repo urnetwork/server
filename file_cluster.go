@@ -297,6 +297,8 @@ type FileClusters struct {
 	// first first
 	metadataClusterIds []string
 	segmentClusterId   string
+	// every host's, whose idle connections end at Close
+	transports []http.RoundTripper
 }
 
 // Builds a client per host of every cluster, and starts the checks. settings may be nil for the
@@ -364,6 +366,7 @@ func newFileClusters(
 					transports.slots = make(chan struct{}, settings.MaxConnsPerHost)
 				}
 				keyHostTransports[key] = transports
+				self.transports = append(self.transports, transports.base, transports.paced)
 			}
 			host, err := newFileClusterHost(endpoint, config, transports.base, transports.slots, transports.paced, clock)
 			if err != nil {
@@ -410,9 +413,15 @@ func (self *FileClusters) run() {
 	}
 }
 
-// Ends the checks. Requests in flight run on under their own ctx.
+// Ends the checks and every idle connection. Requests in flight run on under their own ctx, and their connections end
+// with them.
 func (self *FileClusters) Close() {
 	self.cancel()
+	for _, transport := range self.transports {
+		if closer, ok := transport.(interface{ CloseIdleConnections() }); ok {
+			closer.CloseIdleConnections()
+		}
+	}
 }
 
 func (self *FileClusters) Cluster(clusterId string) (sidecar.BlobCluster, error) {
