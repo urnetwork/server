@@ -408,12 +408,9 @@ func (self *payEnclaves) keeperDevice(ctx context.Context, client *sidecar.Compu
 	if err != nil || written == nil || written.File == nil {
 		t.Fatalf("store the signed initial target: %v", err)
 	}
-	recorder, err := sponsor.EnclaveRecorder(store)
+	// nobody tells the device why the room stopped: the broker's view has no cause, and this observation leaves it out
+	stops, err := sponsor.EnclaveStopReader(store)
 	if err != nil {
-		t.Fatal(err)
-	}
-	reason := sidecar.EnclaveStopRecord{Cause: sidecar.EnclaveStopBalance}
-	if err := recorder.Stop(ctx, target, reason); err != nil {
 		t.Fatal(err)
 	}
 	k := &pay3Keeper{rooms: self, target: target, pinned: true}
@@ -440,8 +437,8 @@ func (self *payEnclaves) keeperDevice(ctx context.Context, client *sidecar.Compu
 		}
 		return &sidecar.EnclaveKeeperObservation{View: &protocol.EnclaveView{
 			EnclaveId: id.Bytes(), Incarnation: current.Incarnation, Role: row.Role, Provider: string(row.Provider), Shape: row.ShapeId,
-			State: row.State, BootstrapSha256: row.BootstrapSha256[:], PricePerHour: uint64(row.PricePerHourNanoUsd),
-		}, Stop: reason, PinnedHost: k.pinned, Revoked: true, BalanceReady: balance.State.CanPay() && balance.AvailableNanoUsd > 0}, nil
+			State: row.State, StateMs: row.StateTime.UnixMilli(), BootstrapSha256: row.BootstrapSha256[:], PricePerHour: uint64(row.PricePerHourNanoUsd),
+		}, PinnedHost: k.pinned, Revoked: true, BalanceReady: balance.State.CanPay() && balance.AvailableNanoUsd > 0}, nil
 	}
 	k.keeper.StartNext = func(ctx context.Context, current sidecar.EnclaveLifecycleTarget, handoff bool) error {
 		if current != target || handoff || k.next != nil {
@@ -466,6 +463,7 @@ func (self *payEnclaves) keeperDevice(ctx context.Context, client *sidecar.Compu
 		_, err = store.Write(ctx, written, file)
 		return err
 	}
+	stops.Explain(k.keeper)
 	return k
 }
 
@@ -475,7 +473,7 @@ func (self *pay3Keeper) refuseWhileSuspended(ctx context.Context) {
 	t.Helper()
 	card, err := self.keeper.Housekeep(ctx, self.target.EnclaveId)
 	if err != nil || card == nil || card.Target != self.target || card.Restart || card.Stop.Cause != sidecar.EnclaveStopBalance || self.next != nil {
-		t.Fatalf("unexpected keeper card before funding: %v", err)
+		t.Fatalf("unexpected keeper card before funding: %+v, %v", card, err)
 	}
 }
 
@@ -486,6 +484,10 @@ func (self *pay3Keeper) restartAfterFunding(ctx context.Context) *computeservice
 	card, err := self.keeper.Housekeep(ctx, self.target.EnclaveId)
 	if err != nil || card == nil || !card.AskPerson || card.Restart || self.next != nil {
 		t.Fatalf("unverified placement allowed: %v", err)
+	}
+	// the suspension is over by the device's own clock, days behind the broker's here: only the record still says it
+	if card.Stop.Cause != sidecar.EnclaveStopBalance {
+		t.Fatalf("the card lost the balance as its cause once funded: %+v", card.Stop)
 	}
 	self.pinned = true
 	card, err = self.keeper.Housekeep(ctx, self.target.EnclaveId)
