@@ -205,7 +205,9 @@ func TestE2eUserNotice3(t *testing.T) {
 			return reader
 		}
 		at30, at31, noHistory := lapsed("thirty", 30), lapsed("thirtyone", 31), lapsed("nohistory", 0)
-		noDevice, bot, noNews := lapsed("nodevice", 40), lapsed("bot", 40), lapsed("nonews", 40)
+		bot, noNews := lapsed("bot", 40), lapsed("nonews", 40)
+		// the one with no device, on which no platform is available
+		lapsed("nodevice", 40)
 		for _, reader := range []*noticeReader{at30, at31, noHistory, bot, noNews} {
 			device(reader, noticePhoneSpec)
 		}
