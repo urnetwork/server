@@ -135,8 +135,8 @@ func TestContractCloseSetDaysFollowTheirContracts(t *testing.T) {
 			}
 		}
 
-		// a close from before the triggers that a later change captures, from a
-		// day without a leaf
+		// a close from before the triggers, of a day without a leaf, as the
+		// completion copies it
 		closeAt := func(contractId Id, at time.Time) {
 			testInsertContractRows(t, ctx, contractId, false)
 			contractHotCloseFillTestExec(t, ctx, `UPDATE transfer_contract SET outcome = 'canceled', close_time = $2 WHERE contract_id = $1`, contractId, at)
@@ -144,7 +144,7 @@ func TestContractCloseSetDaysFollowTheirContracts(t *testing.T) {
 		unleafed := testContractIdAt(now.AddDate(0, 0, -30))
 		closeAt(unleafed, now.AddDate(0, 0, -30))
 		contractHotCloseFillTestExec(t, ctx, ContractHotCloseOperatorSql)
-		contractHotCloseFillTestExec(t, ctx, `UPDATE transfer_contract SET source_id = $2 WHERE contract_id = $1`, unleafed, NewId())
+		contractHotCloseFillTestExec(t, ctx, `INSERT INTO contract_close_set (`+contractCloseSetColumns+`) SELECT `+contractCloseSetColumns+` FROM transfer_contract WHERE contract_id = $1`, unleafed)
 		current := testContractIdAt(now)
 		testInsertContractRows(t, ctx, current, true)
 		kept := testContractIdAt(keptDay)
@@ -351,10 +351,25 @@ func TestCloseEvidenceWeekBlockerReadsTheOpenSet(t *testing.T) {
 	})
 }
 
+// Waits until every transaction of the server that began before now has ended,
+// so the versions an update replaced are ones the next update can prune.
+func contractHotCloseTestAwaitPrunable(t testing.TB, ctx context.Context) {
+	t.Helper()
+	transaction := testContractPartitionScalar[string](t, ctx, `SELECT pg_current_xact_id()::text`)
+	for deadline := time.Now().Add(3 * time.Minute); !testContractPartitionScalar[bool](t, ctx, `SELECT $1::text::xid8 < pg_snapshot_xmin(pg_current_snapshot())`, transaction); {
+		if deadline.Before(time.Now()) {
+			t.Fatal("an older transaction stayed open")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // Why the leaf's fillfactor is what it is: contracts with the row widths of
 // Main's, open about 182 bytes and closed about 422, inserted in creation order
 // and closed in any order, all close on their own page, and so HOT once no index
 // reads what a close writes. On a leaf without a fillfactor most of them move.
+// Each round closes one contract of every page, once the versions the round
+// before replaced can be pruned.
 func TestContractDayLeafFillfactorKeepsClosesOnTheirPage(t *testing.T) {
 	DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -365,7 +380,7 @@ func TestContractDayLeafFillfactorKeepsClosesOnTheirPage(t *testing.T) {
 		contractHotCloseFillTestExec(t, ctx, `DROP INDEX IF EXISTS transfer_contract_open_source_id`)
 		contractHotCloseFillTestExec(t, ctx, ContractHotCloseOperatorSql)
 
-		const contracts, batches = 4000, 40
+		const contracts = 4000
 		// closes that left their page, and the average widths before and after
 		run := func(day time.Time, prepare func(leaf string)) (moved int64, openWidth float64, closedWidth float64) {
 			t.Helper()
@@ -378,27 +393,35 @@ func TestContractDayLeafFillfactorKeepsClosesOnTheirPage(t *testing.T) {
 			contractHotCloseFillTestExec(t, ctx, `
 				INSERT INTO transfer_contract (
 					contract_id, source_network_id, source_id, destination_network_id, destination_id, payer_network_id,
-					transfer_byte_count, create_time, expiration_time, usage_origin_is_source
+					transfer_byte_count, create_time, expiration_time, usage_origin_is_source, companion_contract_id
 				)
 				SELECT
 					(lpad(to_hex(floor(extract(epoch FROM $1::timestamp + n * interval '1 second') * 1000)::bigint), 12, '0') || substr(md5(n::text), 1, 20))::uuid,
 					gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(),
-					134217728, $1::timestamp + n * interval '1 second', $1::timestamp + n * interval '1 second' + interval '1 hour', true
+					134217728, $1::timestamp + n * interval '1 second', $1::timestamp + n * interval '1 second' + interval '1 hour', true,
+					CASE WHEN n % 8 < 3 THEN gen_random_uuid() END
 				FROM generate_series(1, $2::int) AS n
 			`, start, contracts)
 			width := fmt.Sprintf(`SELECT avg(pg_column_size(contract))::float8 FROM %s AS contract`, leaf)
 			openWidth = testContractPartitionScalar[float64](t, ctx, width)
 			pages := leaf + "_test_pages"
-			contractHotCloseFillTestExec(t, ctx, fmt.Sprintf(`CREATE TABLE %s AS SELECT contract_id, (ctid::text::point)[0] AS page FROM %s`, pages, leaf))
-			for batch := range batches {
-				if closed := contractHotCloseFillTestExec(t, ctx, `
+			contractHotCloseFillTestExec(t, ctx, fmt.Sprintf(`
+				CREATE TABLE %s AS
+				SELECT contract_id, page, row_number() OVER (PARTITION BY page ORDER BY md5(contract_id::text)) AS round
+				FROM (SELECT contract_id, (ctid::text::point)[0] AS page FROM %s) AS contract
+			`, pages, leaf))
+			closed := int64(0)
+			for round := range testContractPartitionScalar[int64](t, ctx, `SELECT max(round) FROM `+pages) {
+				contractHotCloseTestAwaitPrunable(t, ctx)
+				closed += contractHotCloseFillTestExec(t, ctx, `
 					UPDATE transfer_contract SET outcome = 'settled', close_time = create_time + interval '1 hour', dispute = false,
 						provider_usage = jsonb_build_object('version', 1, 'byte_count', 1048576, 'providers', jsonb_build_array(jsonb_build_object(
 							'client_id', gen_random_uuid(), 'network_id', gen_random_uuid(), 'byte_count', 1048576)))
-					WHERE contract_id IN (SELECT contract_id FROM `+pages+` ORDER BY md5(contract_id::text) OFFSET $1 LIMIT $2)
-				`, batch*contracts/batches, contracts/batches); closed != contracts/batches {
-					t.Fatalf("closed %d contracts", closed)
-				}
+					WHERE contract_id IN (SELECT contract_id FROM `+pages+` WHERE round = $1)
+				`, round+1)
+			}
+			if closed != contracts {
+				t.Fatalf("closed %d contracts", closed)
 			}
 			closedWidth = testContractPartitionScalar[float64](t, ctx, width)
 			moved = testContractPartitionScalar[int64](t, ctx, fmt.Sprintf(`

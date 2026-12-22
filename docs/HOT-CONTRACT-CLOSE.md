@@ -285,7 +285,9 @@ both the triggers' lock and the fill's settle.
    `contract_close_set` grow. If contract writes fail, roll back at once.
 
 **Step B, fill:** 75 minutes or more after A. A contract lives an hour, so by then the triggers
-hold nearly every open contract and little is left to copy.
+hold nearly every open contract and little is left to copy. It moves the open side of the epoch
+reads too, so run it after the epoch close that is due next has finished (from 12-26 05:00Z),
+not days before it.
 
 1. `bringyourctl db contract-open-set-fill --dry-run`: counts what is missing, changes nothing.
 2. `bringyourctl db contract-open-set-fill`. Options: `--batch=<n>` (1000 contracts a
@@ -414,7 +416,10 @@ On the first leaf created with the fillfactor after the drop:
 - n_tup_newpage_upd should fall from about 127M a day toward zero;
 - watch the WAL rate and the heap per day.
 
-If HOT stays low, lower the fillfactor for the next leaves.
+A page has room for its closes only once the versions they replaced are pruned, which waits for
+the server's oldest running transaction. While a backup or an export holds one, closes leave
+their pages whatever the fillfactor: read these numbers outside those nights. If HOT stays low
+then, lower the fillfactor for the next leaves.
 
 ### Phase 7: the record (inert code, after phase 5)
 
@@ -432,9 +437,9 @@ If HOT stays low, lower the fillfactor for the next leaves.
 |---|---|---|---|
 | 1 | tables, function, switch, phase-1 readers, tests, monitor contract | inert code | 12-17 (built) |
 | 2 | remaining readers, fill and complete commands, close set leaves, fillfactor | inert code | 12-22 (built) |
-| 3 | triggers and state row, then the open set's fill | operator | once phase 2 is deployed |
+| 3 | triggers and state row, then the open set's fill | operator | triggers once phase 2 is deployed; fill from 12-26 05:00Z, after the epoch close |
 | 4 | close set completes; recent-window readers switch on the way | wait, one operator command | 16 days after the triggers, sooner with the older days copied |
-| 5 | drop the ten indexes | operator, check results to the owner first | after a week of checks on a complete close set, low-traffic window |
+| 5 | drop the ten indexes | operator, check results to the owner first | the seven open-side ones after a week of checks on the filled open set, the other three after a week on a complete close set; low-traffic window |
 | 6 | verify HOT on the fillfactor leaves | read only | the week after 5 |
 | 7 | record migration, cleanup, TestContractCloseIsAHotUpdate | inert code | after 6 |
 

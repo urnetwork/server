@@ -92,23 +92,18 @@ func TestContractHotClosePhase2SideStatementsReadContractsByPrimaryKey(t *testin
 				continue
 			}
 			planned[reader.side] = true
+			// the census asks of each credited contract whether it is still
+			// live, as before; over this fixture's few contracts that is a hash
+			// of every contract id
+			hashesContractIds := strings.Contains(reader.legacy, "FROM transfer_contract live WHERE live.contract_id=usage.contract_id")
 			for _, generic := range []bool{false, true} {
-				// a bare existence check that the previous statement makes too:
-				// the census hashes this fixture's few contract ids
-				previous := map[string]bool{}
-				previousNodes, _ := contractHotCloseTestPlan(t, ctx, reader.legacy, generic, reader.args...)
-				for _, node := range previousNodes {
-					if node.Filter == "" && node.IndexCondition == "" && node.RecheckCondition == "" {
-						previous[node.NodeType+" "+node.Relation+" "+node.Index] = true
-					}
-				}
 				nodes, raw := contractHotCloseTestPlan(t, ctx, reader.side, generic, reader.args...)
 				sideReads := 0
 				for _, node := range nodes {
 					table := contractHotCloseTestParent(node.Relation)
 					switch table {
 					case "transfer_contract":
-						if node.Filter == "" && node.IndexCondition == "" && previous[node.NodeType+" "+node.Relation+" "+node.Index] {
+						if hashesContractIds && node.Filter == "" && node.IndexCondition == "" && node.RecheckCondition == "" {
 							continue
 						}
 						if node.NodeType != "Index Scan" && node.NodeType != "Index Only Scan" || !primaryKeys[node.Index] || !strings.Contains(node.IndexCondition, "contract_id = ") {
@@ -147,11 +142,14 @@ func TestContractHotClosePhase2SideStatementsReadContractsByPrimaryKey(t *testin
 	})
 }
 
-// Whether node reads every contract, or walks an index of them, for the ones
-// its filter keeps.
+// Whether node reads its leaf's contracts, all or by their creation time, for
+// the few that its filter keeps: with no condition at all, or for the open ones,
+// which only a dropped index told apart.
 func contractHotCloseTestWalksContracts(node indexDietPlanNode) bool {
-	return contractHotCloseTestParent(node.Relation) == "transfer_contract" &&
-		(node.NodeType == "Seq Scan" || node.IndexCondition == "" && node.RecheckCondition == "" && node.Filter != "")
+	if contractHotCloseTestParent(node.Relation) != "transfer_contract" || strings.Contains(node.IndexCondition, "contract_id = ") {
+		return false
+	}
+	return node.IndexCondition == "" && node.RecheckCondition == "" && node.Filter != "" || strings.Contains(node.Filter, "outcome IS NULL")
 }
 
 // Between the drop of the open side's seven indexes and a close set that covers
@@ -178,8 +176,17 @@ func TestContractHotCloseEpochReadsNeedNoOpenSideIndex(t *testing.T) {
 			}
 		}, server.OptReadWrite(), server.OptNoRetry())
 
-		// a window from before the triggers
-		start, end := f.now.Add(-2*time.Hour), f.now.Add(time.Minute)
+		// an empty leaf is read by whichever index, all alike
+		filled := map[string]bool{}
+		for _, leaf := range contractHotCloseTestRows(t, ctx, `SELECT tableoid::regclass::text FROM transfer_contract GROUP BY tableoid HAVING 1000 < count(*)`) {
+			filled[leaf] = true
+		}
+		walks := func(node indexDietPlanNode) bool {
+			return filled[node.Relation] && contractHotCloseTestWalksContracts(node)
+		}
+
+		// a minute from before the triggers, a small part of the contracts
+		start, end := f.now.Add(-12*time.Minute), f.now.Add(-11*time.Minute)
 		chosen := stEpochUsageStatementsFor(ctx, start)
 		for name, statement := range map[string]struct {
 			sql  string
@@ -195,14 +202,14 @@ func TestContractHotCloseEpochReadsNeedNoOpenSideIndex(t *testing.T) {
 			for _, generic := range []bool{false, true} {
 				nodes, raw := contractHotCloseTestPlan(t, ctx, statement.sql, generic, statement.args...)
 				for _, node := range nodes {
-					if contractHotCloseTestWalksContracts(node) {
+					if walks(node) {
 						t.Fatalf("%s (generic %t) walks the contracts by %s of %q for %q:\n%s", name, generic, node.NodeType, node.Index, node.Filter, raw)
 					}
 				}
 			}
 		}
 		nodes, raw := contractHotCloseTestPlan(t, ctx, stEpochProviderOriginalUsageSql, false, start, end)
-		if !slices.ContainsFunc(nodes, contractHotCloseTestWalksContracts) {
+		if !slices.ContainsFunc(nodes, walks) {
 			t.Fatalf("the previous census walks no contracts without the open side's indexes, so this test proves nothing:\n%s", raw)
 		}
 	})
