@@ -580,7 +580,7 @@ func checkDue27Scope(ctx context.Context, t testing.TB, build *due27Build, code 
 	if held := build.urGit(ctx, t, "diff", "--name-only", "main", results[0].Branch); held != "login.py\n" {
 		t.Fatalf("the delivery changed %q", held)
 	}
-	terminal.awaitText(ctx, t, "Cut help")
+	terminal.awaitText(ctx, t, "Cut: Write the help page → later")
 	terminal.awaitText(ctx, t, "First pass ready at")
 	terminal.quit(ctx, t)
 	build.requireClean(t)
