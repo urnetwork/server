@@ -490,7 +490,8 @@ func (self *userImportRoomWorld) keepCard(item *sdk.SidecarApprovalItem) error {
 		self.asked = append(self.asked, item)
 		return self.whileAsked
 	}()
-	if whileAsked != nil {
+	// a Get that failed asks for its room's removal too, which is no approval of the import
+	if whileAsked != nil && item.Action == userImportAction {
 		return whileAsked()
 	}
 	return nil

@@ -301,7 +301,8 @@ func (self *userCache23Container) Exec(ctx context.Context, spec *sidecar.Enclav
 	if err := command.Start(); err != nil {
 		return nil, err
 	}
-	if slices.ContainsFunc(spec.Argv, func(argument string) bool { return strings.Contains(argument, "run-tests") }) {
+	// bash reads each command with -n first and runs nothing of it
+	if !slices.Contains(spec.Argv, "-n") && slices.ContainsFunc(spec.Argv, func(argument string) bool { return strings.Contains(argument, "run-tests") }) {
 		self.runs += 1
 	}
 	return &userCache23Process{command: command}, nil

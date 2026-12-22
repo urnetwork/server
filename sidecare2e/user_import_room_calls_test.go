@@ -8,6 +8,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -154,6 +156,70 @@ func (self *userImportRoomWorld) answerCard(ctx context.Context, t testing.TB, c
 	}
 	if err := self.decideOnPhone(ctx, id, verdict, nil); err != nil {
 		t.Fatalf("answer the card: %v", err)
+	}
+}
+
+// The signed request behind a card of the import's, in Dana's record as her phone reads it: it names the import, the call,
+// the import's own device and its run.
+func (self *userImportRoomWorld) recordedCall(ctx context.Context, t testing.TB, room *userImportRoom, card *sdk.SidecarApprovalItem, operation string) sidecar.Id {
+	t.Helper()
+	id, err := sidecar.ParseId(card.ApprovalId.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := self.phoneRecord.Approvals().Pending(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range pending {
+		if row.Request == nil || row.Request.ApprovalId() != id {
+			continue
+		}
+		request := row.Request.Request
+		if row.Refused != nil || !strings.HasPrefix(row.Request.Action.Action.GetSend().GetText(), computetest.FakePackStack+" • "+operation+"\n") ||
+			!bytes.Equal(request.GetRequesterSidecarId(), room.room.guest.Sidecar().Identity().SidecarId.Bytes()) || !bytes.Equal(request.GetRunId(), room.runId.Bytes()) {
+			t.Fatalf("the record's request of the import's %s: %v (%v)", operation, request, row.Refused)
+		}
+		return id
+	}
+	t.Fatalf("Dana's record has no request of the import's %s", operation)
+	return id
+}
+
+// Fails unless the call's request stands as state where the import asked, and Dana's record has the decision that made it so.
+func (self *userImportRoomWorld) requireRecorded(ctx context.Context, t testing.TB, room *userImportRoom, id sidecar.Id, state sidecar.ApprovalStatusState) {
+	t.Helper()
+	gate, err := room.room.guest.Sidecar().ApprovalGate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := gate.Inbox().Status(id)
+	if err != nil {
+		t.Fatalf("the import's request %s: %v", id, err)
+	}
+	_, err = self.phoneRecord.Approvals().Decision(ctx, id)
+	if undecided := errors.Is(err, sidecar.ErrRecordApprovalPending); err != nil && !undecided || undecided != (state == sidecar.ApprovalStatusExpired) {
+		t.Fatalf("Dana's record of the import's request %s, which should be %s: %v", id, state, err)
+	}
+	if status.State != state {
+		t.Fatalf("the import's request %s is %s, want %s", id, status.State, state)
+	}
+}
+
+// Answers a card whose limit has passed, as a phone that still shows it would.
+func (self *userImportRoomWorld) decideLate(ctx context.Context, card *sdk.SidecarApprovalItem, verdict string) error {
+	answer := make(chan error, 1)
+	self.phone.app.GetApprovals().Decide(card.ApprovalId, verdict, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
+		if err == nil && (result == nil || !result.Ok) {
+			err = fmt.Errorf("the phone's decision: %+v", result)
+		}
+		answer <- err
+	}))
+	select {
+	case err := <-answer:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

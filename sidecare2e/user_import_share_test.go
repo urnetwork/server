@@ -11,12 +11,14 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
+
+// The commit the fixture pack's link resolves to.
+const userImportShareCommit = "1f0c5a7be2d94c8836a1f0c5a7be2d94c8836a1f"
 
 // What a review of one pack reads: the forge's archive of it, and a member's policy that allows it.
 type userImportShareReader struct {
@@ -24,7 +26,7 @@ type userImportShareReader struct {
 }
 
 func (self *userImportShareReader) ResolvePublicRef(ctx context.Context, repository string, ref string) (string, error) {
-	return "", sidecar.ErrProgramImportUnavailable
+	return userImportShareCommit, nil
 }
 
 func (self *userImportShareReader) PublicArchive(ctx context.Context, repository string, commit string, limit int64) ([]byte, string, string, error) {
@@ -51,50 +53,25 @@ type userImportShareUnasked struct {
 	sidecar.ProgramImportHost
 }
 
-// A member's import backend at the review: the reader's answers and the newest signed policy.
+// A member's import backend at the review, on a device with no enclave provider.
 type userImportShareHost struct {
 	userImportShareUnasked
 	*userImportShareReader
-	gate *sidecar.ComputePolicyGate
 }
 
-func (self *userImportShareHost) FeaturedPolicyGate() *sidecar.ComputePolicyGate { return self.gate }
-
-func newUserImportShareHost(t testing.TB, files computetest.FakePackFiles) *userImportShareHost {
-	t.Helper()
-	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
-	policy, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Clock: clock})
-	if err != nil {
-		t.Fatal(err)
-	}
-	signed, err := policy.Sign(policy.NewPolicy(1), computetest.FakePolicySignerPolicy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	device, err := policy.NewDevice(&computetest.FakePolicyDeviceArgs{Release: signed})
-	if err != nil {
-		t.Fatal(err)
-	}
-	batch, err := policy.NewBatch(&computetest.FakeTicketBatchArgs{PolicyVersion: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	clock.AdvanceTo(batch.Tickets[0].NotBefore())
-	if _, err := device.Gate.OfferTicket(batch.Tickets[0].File); err != nil {
-		t.Fatal(err)
-	}
-	return &userImportShareHost{userImportShareReader: &userImportShareReader{files: files}, gate: device.Gate}
+func (self *userImportShareHost) EnclaveOffer(ctx context.Context, size string) (*protocol.CanonicalAction, error) {
+	return nil, sidecar.ErrEnclaveNoProvider
 }
 
-// Dana shares her import of a featured skill, kind 28, from her desktop's app. Its page says the import's name and the
-// skill's one line to anyone with the link, and no more; the file is a signed-in receiver's, holds the reference alone,
-// and reviews to the values Dana chose. The import is stored by the owner's own writer, since no desktop can Get one yet.
+// Dana shares her import of a link, kind 28, from her desktop's app. Its page says the import's name to anyone with the
+// link, and no more; the file is a signed-in receiver's, holds the reference alone, and reviews to the values Dana chose.
+// The import is stored by the owner's own writer, since no desktop can Get one yet. A link import has no summary for the
+// page to say, and a featured one is never shared (QD-2209).
 func TestE2eUserImp3Share(t *testing.T) {
 	pack, err := computetest.NewFakePack(computetest.FakePackDocs, &computetest.FakePackArgs{Markers: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var release *computetest.FakeFeaturedRelease
 	models := func(t testing.TB) {
 		t.Helper()
 		engine, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{computetest.ScriptedManifestModel(irevWorker)}})
@@ -102,25 +79,16 @@ func TestE2eUserImp3Share(t *testing.T) {
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, engine.Manifest())
-		if release, err = computetest.NewFakeFeaturedRelease(&computetest.FakeFeaturedArgs{Release: "0.4.2-1", ReadOn: time.Now().UTC(),
-			Skills: []*computetest.FakeFeaturedSkill{{Pack: pack}}}); err != nil {
-			t.Fatal(err)
-		}
-		restore, err := release.Install()
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(restore)
 	}
 	withProgramShareWorldOn(t, models, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
 		settings := sidecar.DefaultProgramSettings()
-		host := newUserImportShareHost(t, pack.Files)
+		host := &userImportShareHost{userImportShareReader: &userImportShareReader{files: pack.Files}}
 		settings.ImportHost = host
-		sent, err := settings.PreviewFeaturedSkill(ctx, pack.Name)
+		sent, err := settings.DetectPack(ctx, &sidecar.ProgramPackRequest{Input: pack.Repo, Options: sidecar.ProgramImportOptions{Name: "danas-docs", IdleStop: 45}})
 		if err != nil {
-			t.Fatalf("review the featured skill: %v", err)
+			t.Fatalf("review the link: %v", err)
 		}
-		fields, summary := sent.Reference.Fields, release.Reviews[0].Pin.Summary
+		fields := sent.Reference.Fields
 		core := shares.desktops[0].device.Sidecar()
 		store, err := core.ProgramStore()
 		if err != nil {
@@ -137,11 +105,9 @@ func TestE2eUserImp3Share(t *testing.T) {
 
 		dana := &tmplWorld{World: world, writer: shares.desk.writer, laptop: newUserReviewTerminal(t, ctx, userReviewRuntimeDirectory(t), "laptop", core)}
 		dana.laptop.serve(t, sidecar.ProgramShareDaemonMethods(dana.laptop.daemon))
-		shown := *program
-		shown.Description = summary
-		review := tmpl18Share(ctx, t, dana, shares, &shown)
+		review := tmpl18Share(ctx, t, dana, shares, program)
 		capture := world.T3().Net().Capture()
-		for name, value := range map[string]string{"the share id": review.ShareId, "the import's source": fields.Source, "its commit": fields.Commit, "the page's summary": summary} {
+		for name, value := range map[string]string{"the share id": review.ShareId, "the import's source": fields.Source, "its commit": fields.Commit, "its name": program.Name} {
 			capture.Forbid(name, []byte(value))
 		}
 		shares.serve(ctx, t, world, shares.desktops[0])
@@ -151,7 +117,7 @@ func TestE2eUserImp3Share(t *testing.T) {
 		if response.StatusCode != http.StatusOK {
 			t.Fatalf("the shared import's page: status %d", response.StatusCode)
 		}
-		for _, want := range []string{pack.Name, summary, "<dt>Agents</dt><dd>1</dd>", "Sign in with URnetwork"} {
+		for _, want := range []string{program.Name, "<dt>Agents</dt><dd>1</dd>", "Sign in with URnetwork"} {
 			if !strings.Contains(string(page), want) {
 				t.Fatalf("the shared import's page lacks %q:\n%s", want, page)
 			}
@@ -172,7 +138,7 @@ func TestE2eUserImp3Share(t *testing.T) {
 		if response, page = sam.open(ctx, t, shares.page+"/graph"); response.StatusCode != http.StatusOK {
 			t.Fatalf("the shared import, signed in: status %d", response.StatusCode)
 		}
-		for _, want := range []string{summary, fields.Harness, irevWorker, "Import", "Download"} {
+		for _, want := range []string{program.Name, fields.Harness, irevWorker, "Import", "Download"} {
 			if !strings.Contains(string(page), want) {
 				t.Fatalf("the shared import, signed in, lacks %q", want)
 			}
