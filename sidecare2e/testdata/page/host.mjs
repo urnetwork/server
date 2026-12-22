@@ -66,7 +66,7 @@ function serveBrowser(thread, message) {
       const queue = locks.get(message.name);
       if (message.ifAvailable && queue.length !== 0) return answer({granted: false});
       const id = ++lockCount;
-      queue.push({id, thread, granted: false, grant: () => answer({granted: true, id})});
+      queue.push({id, thread, granted: false, grant: () => answer({granted: true, lock: id})});
       return nextHolder(message.name);
     }
     case "unlock": return releaseLocks((entry) => entry.id === message.lock);
