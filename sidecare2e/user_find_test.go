@@ -528,13 +528,7 @@ func exerciseUserFindVault(ctx context.Context, t testing.TB, world *World, netw
 	writer *sidecar.EvsClient, noteCanary string, watch bool) {
 	t.Helper()
 	owner, member := network.Owner(), network.MemberId()
-	vault, err := writer.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
-		Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &member, Confirmed: true,
-	})
-	if err != nil {
-		t.Fatalf("create the member's encrypted vault: %v", err)
-	}
-	vaultId := vault.RepoId()
+	vaultId := openUserFindVault(ctx, t, owner.Sidecar(), writer, owner.Follower().Client(), member)
 	// The laptop created the vault after the phone's initial admission.
 	// Verify that configuration before checking its effect on the phone.
 	config := phone.Core().ConfigFollower().Client()
@@ -698,6 +692,70 @@ func awaitUserFindVaultPage(ctx context.Context, t testing.TB, search *sdk.Sidec
 		}
 	})
 	return result, pages, handle
+}
+
+// The member's vault, made here where none of their devices has made one. A device files it by itself once it has
+// something to write there, so two can: the earlier RepoCreate names the vault, and RecordVault deletes the other.
+func openUserFindVault(ctx context.Context, t testing.TB, core *sidecar.Sidecar, evs *sidecar.EvsClient, config *sidecar.ConfigClient, memberId sidecar.Id) sidecar.Id {
+	t.Helper()
+	// a journal beside the device's own, whose filing may be under way
+	store, err := core.LocalStore().Directory("find-vault", "record")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writerId := core.Identity().SidecarId
+	vault, err := sidecar.NewRecordVault(&sidecar.RecordVaultArgs{
+		SidecarId: writerId, Client: evs, Store: store, Authority: &userFindVaultAuthority{config: config},
+		Auth: func() sidecar.RecordAuthView { return sidecar.NewRecordAuthView(config.State()) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.CatchUp(ctx); err != nil {
+		t.Fatal(err)
+	}
+	vaultId, err := vault.Ensure(ctx)
+	if err != nil {
+		t.Fatalf("make the member's encrypted vault: %v", err)
+	}
+	var last error
+	awaitPassiveVaultT3(t, ctx, "the device's key of the member's vault", func(ctx context.Context) (bool, error) {
+		if _, err := evs.Repo(vaultId).RefIdOf(ctx, sidecar.RecordStreamRefName(writerId)); err != nil {
+			if last == nil || last.Error() != err.Error() {
+				t.Logf("the vault %s has no key here yet: %v", vaultId, err)
+			}
+			last = err
+			return false, nil
+		}
+		return true, nil
+	})
+	return vaultId
+}
+
+// Says which device may make its member's vault: one the member consented to.
+type userFindVaultAuthority struct {
+	config *sidecar.ConfigClient
+}
+
+// See sidecar.RecordVaultAuthority.
+func (self *userFindVaultAuthority) VaultCreator(sidecarId sidecar.Id, memberId sidecar.Id) bool {
+	acl, err := self.config.State().Acl()
+	return err == nil && acl.ConsentedFor(sidecarId, memberId)
+}
+
+// Longer than the pause between two calls of one round of an app's.
+const userFindStill = 2 * time.Second
+
+// Waits until count has stood for userFindStill: the app's own work, which its person asked nothing of, is at rest.
+func awaitUserFindStill(ctx context.Context, t testing.TB, count func() int) {
+	t.Helper()
+	last, since := -1, time.Time{}
+	awaitPassiveVaultT3(t, ctx, "the app's own requests to end", func(context.Context) (bool, error) {
+		if now := count(); now != last {
+			last, since = now, time.Now()
+		}
+		return userFindStill <= time.Since(since), nil
+	})
 }
 
 // Counts only a current whole-repo lease for the enrolled phone.

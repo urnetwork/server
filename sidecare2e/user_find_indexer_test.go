@@ -349,6 +349,14 @@ func (self *userFind2Journey) checkAnswered(t testing.TB, what string, found *us
 // Step 1: Dana types, and nothing leaves her phone. She taps Search older mail, and an indexer answers.
 func (self *userFind2Journey) searchOlder(ctx context.Context, t testing.TB) {
 	t.Helper()
+	// an index's round the archive's own push asked for is no part of typing
+	awaitUserFindStill(ctx, t, func() int {
+		total := 0
+		for _, count := range self.evsRequests() {
+			total += count
+		}
+		return total
+	})
 	before := self.evsRequests()
 	for length := 3; length <= len(userFindWord); length += 1 {
 		typed := searchUserFindRemote(ctx, t, self.phone.app, &sdk.SidecarSearchQuery{
@@ -425,6 +433,8 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 	settings.Name, settings.OwnerDeviceCount, settings.Tags = "acme", 1, nil
 	settings.SidecarLimits["config_bases_per_min"] = 6000
 	settings.OwnerDeviceSettings = func(_ string, settings *sidecar.SidecarSettings) { settings.Search.RemoteServe = true }
+	// with a directory Sam's note goes there, not in his vault
+	settings.LateDirectory = true
 	team, err := self.World.AddTeamNetwork(ctx, settings)
 	if err != nil {
 		t.Fatalf("open acme: %v", err)
@@ -484,17 +494,13 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 
 	// Sam's vault in acme holds a note with the word too
 	core := phone.app.Core()
-	vault, err := core.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &sam.MemberId, Confirmed: true})
-	if err != nil {
-		t.Fatalf("make Sam's vault in acme: %v", err)
-	}
-	self.awaitKey(ctx, t, core, vault.RepoId())
+	vaultRepoId := openUserFindVault(ctx, t, core, core.EvsClient(), core.ConfigFollower().Client(), sam.MemberId)
 	record := prepareUserBotFileRecord(ctx, t, core)
 	refs, err := record.Writer().Append(&sidecar.RecordDraft{
 		Kind: sidecar.RecordKindNote, Source: sidecar.RecordSourceAgent, NoSession: true,
 		Body: &protocol.CoordinationBody{Text: "Ask about the orchard lease"},
 	})
-	if err != nil || len(refs) != 1 || refs[0] == nil || refs[0].LogId != vault.RepoId() || refs[0].Spooled {
+	if err != nil || len(refs) != 1 || refs[0] == nil || refs[0].LogId != vaultRepoId || refs[0].Spooled {
 		t.Fatalf("file Sam's note in his vault: %v", err)
 	}
 	if err := record.Land(ctx, refs); err != nil {
@@ -520,7 +526,7 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	vaultId, err := sdk.IdFromBytes(vault.RepoId().Bytes())
+	vaultId, err := sdk.IdFromBytes(vaultRepoId.Bytes())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -572,7 +578,7 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 	if private := more(vaultId); private.progress.Remote == sdk.SidecarSearchRemoteStateAnswered || private.progress.RemoteBy != nil {
 		t.Fatalf("a search of Sam's vault shows %s", private)
 	}
-	if slices.Contains(self.opened.askedOf(), vault.RepoId().String()) {
+	if slices.Contains(self.opened.askedOf(), vaultRepoId.String()) {
 		t.Fatal("Sam's vault was asked of acme's indexer")
 	}
 }

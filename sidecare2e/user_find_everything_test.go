@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -32,8 +31,6 @@ const (
 	// How long a claim filed on one device may take to be found on another: the record's push and the index's round,
 	// which a hint starts within Search.HintCoalesce, a minute.
 	userFindIndexBound = 90 * time.Second
-	// longer than the pause between two calls of one round of an app's
-	userFindStill = 2 * time.Second
 )
 
 func runUserFind1(t *testing.T, run *userVariantRun) {
@@ -232,11 +229,12 @@ func (self *userFind1Journey) searchBlind(ctx context.Context, t testing.TB) {
 		}
 		return requests
 	}
+	count := func() int { return len(calls()) }
 	for {
-		self.awaitStill(ctx, t, calls)
+		awaitUserFindStill(ctx, t, count)
 		first, second := trace("harbor master"), trace("tide")
-		asked := len(calls())
-		if self.awaitStill(ctx, t, calls); len(calls()) != asked {
+		asked := count()
+		if awaitUserFindStill(ctx, t, count); count() != asked {
 			// work that went on past the pair ran beside it
 			continue
 		}
@@ -244,23 +242,6 @@ func (self *userFind1Journey) searchBlind(ctx context.Context, t testing.TB) {
 			t.Fatalf("two searches caused different requests to evs: %q and %q", first, second)
 		}
 		return
-	}
-}
-
-// Waits until the apps have asked the store nothing for userFindStill.
-func (self *userFind1Journey) awaitStill(ctx context.Context, t testing.TB, calls func() []userVariantCall) {
-	t.Helper()
-	count, since := -1, time.Now()
-	if err := s5Wait(ctx, func() error {
-		if now := len(calls()); now != count {
-			count, since = now, time.Now()
-		}
-		if time.Since(since) < userFindStill {
-			return errors.New("the apps still ask for something")
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("wait for the apps to rest: %v", err)
 	}
 }
 
