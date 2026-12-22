@@ -60,7 +60,8 @@ type userFlHarnessCall struct {
 	// "shell" is the model running Text in the harness's own shell tool,
 	// "finish" ends the turn and "end" leaves the harness. "aside" has a
 	// subagent call a tool while the harness goes on, "asked" says whether that
-	// call still waits, and "answer" waits for its answer.
+	// call still waits, and "answer" waits for its answer. BOT-6 adds its own
+	// (user_bot_harness_process_test.go).
 	Op   string         `json:"op"`
 	Text string         `json:"text,omitempty"`
 	Tool string         `json:"tool,omitempty"`
@@ -81,6 +82,8 @@ type userFlHarnessReply struct {
 	Refusal string          `json:"refusal,omitempty"`
 	// The subagent's call has no answer yet.
 	Waiting bool `json:"waiting,omitempty"`
+	// What decided a shell command's permission prompt: the hook's own answer, or the dialog in the session.
+	Decision string `json:"decision,omitempty"`
 	// What a shell command printed, and how it ended.
 	Output   string `json:"output,omitempty"`
 	ExitCode int    `json:"exit_code,omitempty"`
@@ -137,6 +140,10 @@ type userFlHarness struct {
 	stopActive bool
 	// The subagent's call, nil while it has none.
 	aside *userFlAside
+	// The shell command at its permission prompt, nil while none is.
+	guarded *userBot6Guarded
+	// What ur's server pushed through its channel, nil where the person started the session without one.
+	pushed chan string
 }
 
 // One stdio server of Claude Code's own settings.
@@ -174,7 +181,8 @@ func runUserFlHarness(ctx context.Context, binary, sessionId string, args []stri
 		relay := exec.CommandContext(ctx, command[0], command[1:]...)
 		relay.Stderr = os.Stderr
 		client := userFlHarnessClients[binary]
-		session.relay, err = mcpclient.NewClient(&client, nil).Connect(ctx, &mcpclient.CommandTransport{Command: relay},
+		options, transport := session.channel(args, &mcpclient.CommandTransport{Command: relay})
+		session.relay, err = mcpclient.NewClient(&client, options).Connect(ctx, transport,
 			&mcpclient.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
 		if err != nil {
 			return fmt.Errorf("the installed relay: %w", err)
@@ -456,7 +464,11 @@ func (self *userFlHarness) hook(ctx context.Context, event string, fields map[st
 		}
 		var complaint bytes.Buffer
 		hook.Stderr = &complaint
+		began := time.Now()
 		printed, err := hook.Output()
+		// a hook fails open, so what it says is all there is of an event ur's daemon did not take
+		fmt.Fprintf(os.Stderr, "%s the %s hook took %s, printed %d bytes and said: %s\n", began.Format("15:04:05.000"), event,
+			time.Since(began).Round(time.Millisecond), len(printed), strings.TrimSpace(complaint.String()))
 		if err != nil {
 			return "", fmt.Errorf("the installed %s hook: %w: %s", event, err, complaint.String())
 		}
@@ -545,6 +557,14 @@ func (self *userFlHarness) serve(ctx context.Context, call *userFlHarnessCall, r
 		return self.answerAside(ctx, reply)
 	case "shell":
 		return self.shell(ctx, call, reply)
+	case "guard":
+		return self.guard(ctx, call)
+	case "guarded":
+		return self.answerGuarded(ctx, call, reply)
+	case "limit":
+		return self.limit(ctx)
+	case "pushed":
+		return self.takePushed(ctx, reply)
 	case "finish":
 		printed, err := self.hook(ctx, "Stop", map[string]any{"stop_hook_active": self.stopActive})
 		if err != nil {
@@ -690,19 +710,24 @@ func (self *userFlHarness) shell(ctx context.Context, call *userFlHarnessCall, r
 	if printed, err := self.hook(ctx, "PreToolUse", fields); err != nil || printed != "" {
 		return errors.Join(err, fmt.Errorf("the PreToolUse hook held %q: %s", call.Text, printed))
 	}
-	command := exec.CommandContext(ctx, "/bin/sh", "-c", call.Text)
+	return self.runShell(ctx, callId, call.Text, fields, reply)
+}
+
+// Runs a command the session was let run, and gives the model what it printed.
+func (self *userFlHarness) runShell(ctx context.Context, callId, text string, fields map[string]any, reply *userFlHarnessReply) error {
+	command := exec.CommandContext(ctx, "/bin/sh", "-c", text)
 	command.Dir = self.project
 	output, err := command.CombinedOutput()
 	var ended *exec.ExitError
 	if err != nil && !errors.As(err, &ended) {
-		return fmt.Errorf("run %q: %w", call.Text, err)
+		return fmt.Errorf("run %q: %w", text, err)
 	}
 	reply.Output, reply.ExitCode = string(output), command.ProcessState.ExitCode()
-	text := reply.Output
+	printed := reply.Output
 	if reply.ExitCode != 0 {
-		text = fmt.Sprintf("Exit code %d\n%s", reply.ExitCode, text)
+		printed = fmt.Sprintf("Exit code %d\n%s", reply.ExitCode, printed)
 	}
-	if err := self.keep(userFlHarnessBlock{role: "user", kind: "result", callId: callId, text: text, failed: reply.ExitCode != 0}); err != nil {
+	if err := self.keep(userFlHarnessBlock{role: "user", kind: "result", callId: callId, text: printed, failed: reply.ExitCode != 0}); err != nil {
 		return err
 	}
 	if reply.ExitCode == 0 {

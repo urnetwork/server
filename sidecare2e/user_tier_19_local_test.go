@@ -10,12 +10,14 @@ import (
 	"testing"
 	"time"
 
+	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/core"
 	"github.com/urnetwork/server/model"
 )
 
@@ -24,7 +26,7 @@ import (
 // store holds nothing of his. In a fault run the NAS goes away and comes back between the write and the read.
 func TestE2eUserTier19Local(t *testing.T) {
 	requireUserSdkFixture(t)
-	closing := newTierClose(t, "TIER-19", false)
+	closing := newCaseClose(t, "TIER-19", nil)
 	qualification := readTierQualification(t, "TIER-19", "default", 1)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultUserVariantSettings(userVariantStore)
@@ -36,7 +38,22 @@ func TestE2eUserTier19Local(t *testing.T) {
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), settings.OpenTimeout)
 		defer cancel()
+		// api's environment, as its main sets it, and what its plan sheet prices from: a seller's shapes and a catalog.
+		env, err := core.NewProcessEnv("api", world.World.T3().Host())
+		if err != nil {
+			t.Fatal(err)
+		}
+		previousEnv := operator.GlobalEnv()
+		operator.SetGlobalEnv(env)
+		t.Cleanup(func() { operator.SetGlobalEnv(previousEnv) })
+		prices := &computeLedgerWorld{World: world.World, env: env}
+		prices.publishTierCatalog(ctx)
+		prices.priceTierShapes(ctx, map[string]int64{"cpu-1": tier11SellerHour, "cpu-2s": 2 * tier11SellerHour})
+
 		world.SignUp(ctx, t)
+		world.OpenDevices(ctx, t)
+
+		// Sam's devices are set up, and he takes Pro.
 		networkId, now := world.Network.NetworkId, server.NowUtc()
 		reference := "fixture-pro-" + networkId.String()
 		if granted, err := controller.ComputeTierGrantPro(ctx, nil, &controller.ComputeTierProPeriod{
@@ -49,7 +66,6 @@ func TestE2eUserTier19Local(t *testing.T) {
 		if plan := model.GetNetworkStoragePlan(ctx, networkId); plan.Tier != model.NetworkTierPro || plan.Hosted || plan.OnCredits {
 			t.Fatalf("Sam's Pro network stores as %+v", plan)
 		}
-		world.OpenDevices(ctx, t)
 
 		// 2. Sam's phone makes a repo and writes to it.
 		const path, text = "set-list.txt", "Open with the slow one, close with the loud one.\n"
@@ -68,7 +84,9 @@ func TestE2eUserTier19Local(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		written, err := world.Phone.app.Core().EvsClient().Repo(repoId).Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(text), Size: int64(len(text))})
+		phone := world.Phone.app.Core()
+		repo := phone.EvsClient().Repo(repoId)
+		written, err := repo.Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(text), Size: int64(len(text))})
 		if err != nil || written == nil {
 			t.Fatalf("write %s on the phone: %+v, %v", path, written, err)
 		}
@@ -85,7 +103,9 @@ func TestE2eUserTier19Local(t *testing.T) {
 		if got, err := exec.CommandContext(ctx, "git", "-C", exported, "show", sidecar.EvsGitRefOfName(sidecar.EvsMainRefName)+":"+path).Output(); err != nil || string(got) != text {
 			t.Fatalf("the laptop read %q from Sam's NAS: %v", got, err)
 		}
-		closing.Screens().Showed("laptop", "the exported repo", path+"\n"+text)
+		screens := closing.Screens()
+		screens.Showed("laptop", "the exported repo", path+"\n"+text)
+		screens.Says("laptop", "the exported repo", path, strings.TrimSpace(text))
 
 		// evs holds nothing hosted for him: no byte, no log.
 		nightly, err := newWorldNightlyCount(world.World)
@@ -114,10 +134,25 @@ func TestE2eUserTier19Local(t *testing.T) {
 		if !strings.HasPrefix(own, "* Pro ") || !strings.HasSuffix(own, "local islands") {
 			t.Fatalf("Sam's plan reads %q in\n%s", own, sheet)
 		}
+		screens.Showed("laptop", "plan", own)
+		screens.Says("laptop", "plan", "Pro", "local islands")
 		word, err := world.Phone.app.Compute().Tiers()
 		if app := tierDecode[sidecar.ComputeTiers](t, "the app's plan sheet", word, err); app.NetworkPlan != "network_pro" {
 			t.Fatalf("the app puts Sam's network on %q", app.NetworkPlan)
 		}
+
+		// Each device was admitted once, the write is one version, his log holds what his devices signed and no more, his
+		// balance paid for no transfer, and URnetwork's stores hold no object, log, repo or key of his.
+		closing.expect(&caseNetwork{
+			network: world.Network, client: phone.ConfigFollower().Client(), community: true,
+			deviceNames: map[sidecar.Id]string{
+				world.Nas.Binding.SidecarId: "nas", world.Laptop.Binding.SidecarId: "laptop", phone.Identity().SidecarId: "phone",
+			},
+			files: []*caseRepoFile{{repo: repo, path: path, versions: []*caseFileWrite{{"phone", len(text)}}}},
+			statements: []string{
+				"sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "repo_admin by phone",
+			},
+		})
 		closing.finish(ctx, t)
 	})
 	qualification.finish(t)

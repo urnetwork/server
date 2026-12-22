@@ -1059,7 +1059,8 @@ func TestE2eUserTier19(t *testing.T) {
 		if got := tierFineCredits(24 * hour); got != "0.19726" {
 			t.Fatalf("a day of 120 GB is %s credits, want 0.19726", got)
 		}
-		world.checkTierStorageSpend(ctx, dana.phone.app.Compute(), dana.tierCli(ctx), 24*hour, 24)
+		// Every hour cost what the store held then, which the network's own upkeep may have grown by a few bytes.
+		world.checkTierStorageSpend(ctx, dana.phone.app.Compute(), dana.tierCli(ctx), balance.chargedNanoUsd, 24)
 
 		// Dana adds 50 GB, and the next hour charges for them.
 		reels = append(reels, world.write(ctx, dana.laptop, dana.repoId, "more-reels", 2, 5)...)
@@ -1069,7 +1070,7 @@ func TestE2eUserTier19(t *testing.T) {
 			t.Fatalf("an hour of 170 GB is %s credits, want 0.01164", got)
 		}
 		dana.checkBalance(ctx, balance.nanoUsd)
-		world.checkTierStorageSpend(ctx, dana.phone.app.Compute(), dana.tierCli(ctx), 24*hour+grown, 25)
+		world.checkTierStorageSpend(ctx, dana.phone.app.Compute(), dana.tierCli(ctx), balance.chargedNanoUsd, 25)
 
 		// 3. Dana spends the rest on models. The laptop's whole daily budget is there for one call: no hour of storage
 		// drew it.
@@ -1099,10 +1100,12 @@ func TestE2eUserTier19(t *testing.T) {
 		if warning := world.appStorageWarning(dana.phone.app); warning == nil || warning.DaysLeft != 10 {
 			t.Fatalf("on day 20 the app says %+v, want 10 days", warning)
 		}
-		world.tierTopUp(ctx, networkId, "tier-19-day-20", 10*computeLedgerCredit)
+		// Enough for the 30 days set aside anew and the days after.
+		const topUp = 20 * computeLedgerCredit
+		world.tierTopUp(ctx, networkId, "tier-19-day-20", topUp)
 		runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
 		shown = world.appBalance(dana.phone.app)
-		if shown.State != sidecar.ComputeAccountStateActive || shown.BalanceNanoUsd != 10*computeLedgerCredit || shown.StorageDeleteTime != nil ||
+		if shown.State != sidecar.ComputeAccountStateActive || shown.BalanceNanoUsd != topUp || shown.StorageDeleteTime != nil ||
 			world.appStorageWarning(dana.phone.app) != nil {
 			t.Fatalf("after the top-up the app shows %+v", shown)
 		}
@@ -1217,7 +1220,7 @@ func TestE2eUserTier19Team(t *testing.T) {
 			t.Fatalf("acme's store, suspended %s, is due for deletion %v: %+v with the reserve %+v", suspendedAt, deleteTime, spent, spent.StorageReserve)
 		}
 		ana.checkReadOnly(ctx, repoId, library[0])
-		if early := tierDeliverWarnings(ctx, t, mailbox, 30); len(early) != 0 {
+		if early := tierDeliverWarnings(ctx, t, mailbox, 30, *deleteTime); len(early) != 0 {
 			t.Fatalf("the suspension itself warned %v of a deletion", early)
 		}
 
@@ -1234,7 +1237,7 @@ func TestE2eUserTier19Team(t *testing.T) {
 				break
 			}
 			left := (int64(deleteTime.Sub(now)) + int64(24*time.Hour) - 1) / int64(24*time.Hour)
-			if recipients := tierDeliverWarnings(ctx, t, mailbox, left); len(recipients) != 0 {
+			if recipients := tierDeliverWarnings(ctx, t, mailbox, left, *deleteTime); len(recipients) != 0 {
 				if !slices.Equal(recipients, billing) {
 					t.Fatalf("the warning %d days ahead went to %v, want %v", left, recipients, billing)
 				}
@@ -1607,8 +1610,19 @@ func TestE2eUserTier24(t *testing.T) {
 // TIER-25. A network that deletes data and stops paying keeps its retention paid. acme holds 200 GB with 9.86 credits
 // set aside, deletes a 50 GB repo and spends the rest of its balance. The deleted bytes stay charged for the 7 days
 // they are kept. The store goes read-only at suspension, warns at 14, 7 and 1 days and is deleted 30 days on. Every
-// hour of it comes out of the reserve, the balance never falls below zero, and what is left goes back to it.
+// hour of it comes out of the reserve, the balance never falls below zero, and with every hour charged nothing is left.
 func TestE2eUserTier25(t *testing.T) {
+	runUserTier25(t, 0)
+}
+
+// TIER-25 where the worker is down for three hours of the 30 days. An hour no run reached is not charged afterwards
+// (§48.11), so the reserve still holds those hours at the deletion, and what is left goes back to the balance.
+func TestE2eUserTier25MissedHours(t *testing.T) {
+	runUserTier25(t, 3)
+}
+
+// TIER-25 with missedHourCount hours of the last suspension that no worker charges.
+func runUserTier25(t *testing.T, missedHourCount int) {
 	requireUserSdkFixture(t)
 	binary := requireUserTierStorageCli(t)
 	qualification := readUserTierStorageQualification(t, "TIER-25")
@@ -1627,6 +1641,8 @@ func TestE2eUserTier25(t *testing.T) {
 		defer acme.phone.close(t)
 		networkId := acme.network.NetworkId
 		world.setPlan(ctx, networkId, computemodel.ComputeTierLevelMini)
+		// The worker starts on the hour, so its looks for a store to delete fall with the hourly charges.
+		world.clock.AdvanceTo(world.clock.Now().Truncate(time.Hour).Add(time.Hour))
 		jobs := newUserTierStorageJobs(ctx, t, world)
 		defer jobs.close()
 
@@ -1666,7 +1682,7 @@ func TestE2eUserTier25(t *testing.T) {
 		acme.checkReadOnly(ctx, libraryId, library[0])
 
 		// 3. Hour by hour until the store is deleted.
-		end := world.runDown(ctx, acme, jobs, mailbox, campaignId, balance.reserveNanoUsd, deletedAt)
+		end := world.runDown(ctx, acme, jobs, mailbox, balance.reserveNanoUsd, deletedAt, missedHourCount)
 		qualification.outage(t, world)
 		for _, repoId := range []sidecar.Id{libraryId, campaignId} {
 			if object := jobs.repo(ctx, networkId, repoId); object.GetState() != protocol.EvsRepoState_EVS_REPO_SHREDDED {
@@ -1679,11 +1695,22 @@ func TestE2eUserTier25(t *testing.T) {
 
 		// The next hour returns what the reserve still holds, and nothing of the storage was ever unpaid.
 		before := world.reserve(ctx, networkId).AmountNanoUsd + world.appBalance(acme.phone.app).BalanceNanoUsd
-		world.passHour(ctx, networkId)
+		if missedHourCount == 0 {
+			// the reserve was 720 hours, all of them charged
+			if before != 0 {
+				t.Fatalf("%d nano-USD were left at deletion with every hour charged", before)
+			}
+			world.clock.AdvanceTo(world.clock.Now().Truncate(time.Hour).Add(time.Hour))
+			runPay3NativeWalletJob(ctx, t, work.ComputeJobStorage)
+			world.book(ctx, sidecar.Id(networkId), 0)
+		} else {
+			world.passHour(ctx, networkId)
+		}
 		left := world.stored(ctx, networkId)
 		reserve, after := world.reserve(ctx, networkId), world.appBalance(acme.phone.app)
-		if reserve.AmountNanoUsd != world.reservePrice(left) || after.BalanceNanoUsd != before-reserve.AmountNanoUsd-world.hourPrice(left) || after.BalanceNanoUsd <= 0 {
-			t.Fatalf("at deletion %d nano-USD were left: the reserve holds %d and the balance %d", before, reserve.AmountNanoUsd, after.BalanceNanoUsd)
+		if charge := min(before, world.hourPrice(left)); reserve.AmountNanoUsd != min(before-charge, world.reservePrice(left)) ||
+			after.BalanceNanoUsd != before-charge-reserve.AmountNanoUsd || (0 < after.BalanceNanoUsd) != (0 < missedHourCount) {
+			t.Fatalf("at deletion %d nano-USD were left: the reserve holds %d and the balance %d for %d bytes", before, reserve.AmountNanoUsd, after.BalanceNanoUsd, left)
 		}
 		amount, _, absorbed := world.charged(ctx, networkId)
 		if absorbed != 0 || amount != reserve.DrawnNanoUsd+balance.firstNanoUsd {

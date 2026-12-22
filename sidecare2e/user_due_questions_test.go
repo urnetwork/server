@@ -64,10 +64,13 @@ func setDue26Afternoon(t testing.TB) string {
 	return path
 }
 
-// The two manifest rows: one the bench measured weak, one it never had to.
+// The two manifest rows: one the bench measured weak, one it never had to. Both
+// have room for a profile's whole tool set, since the small set a 32k window
+// gets holds neither evs_write nor an enclave's shell.
 func due26Models() []*sidecar.InferManifestModel {
 	strong := computetest.ScriptedManifestModel("steady")
 	weak := computetest.ScriptedManifestModel("small")
+	strong.ContextWindow, weak.ContextWindow = 256*1024, 256*1024
 	weak.Measured, weak.HarnessStrength = true, sidecar.HarnessStrengthWeak
 	return []*sidecar.InferManifestModel{strong, weak}
 }
@@ -260,6 +263,7 @@ func (self *due26Home) open(ctx context.Context, t testing.TB, name, model strin
 	}
 	agent := userBotFileAgent(t, self.laptop.Sidecar(), id)
 	t.Cleanup(func() { agent.Close() })
+	logDue26Answers(t, self.harness, name)
 	run := &due26Run{home: self, agent: agent, id: id, run: agent.Run().Id().String(), phone: &userBot5Cursor{}}
 	events, stop := watchUserBotFileEvents(ctx, self.view)
 	t.Cleanup(stop)
@@ -475,7 +479,23 @@ func due26Told(call *computetest.ScriptedCall) string {
 	return text.String()
 }
 
-// Requires exactly the scripted calls, each told what its turn answers.
+// Has a failed test log what each model call was told last, and the turn it took.
+func logDue26Calls(t testing.TB, model *computetest.ScriptedModel) {
+	t.Helper()
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		for index, call := range model.Calls() {
+			told := due26Told(call)
+			t.Logf("call %d to %s took turn %d, ended with %v and was told: %.700q", index, call.Name, call.Turn, call.Err, told[max(0, len(told)-700):])
+		}
+	})
+}
+
+// Requires exactly the scripted calls, each told what its turn answers. A mentor
+// is asked beside its worker, so a call is held to the turn it took and not to
+// its place among the others.
 func checkDue26Calls(t testing.TB, calls []*computetest.ScriptedCall, turns []due26Turn) {
 	t.Helper()
 	if len(calls) != len(turns) {
@@ -486,7 +506,7 @@ func checkDue26Calls(t testing.TB, calls []*computetest.ScriptedCall, turns []du
 			t.Fatalf("model call %d ended with %v", index, call.Err)
 		}
 		told := due26Told(call)
-		for _, want := range turns[index].holds {
+		for _, want := range turns[call.Turn-calls[0].Turn].holds {
 			if !strings.Contains(told, want) {
 				t.Fatalf("model call %d was not told %q: %.4000s", index, want, told)
 			}

@@ -424,7 +424,7 @@ func (self *World) runSmtpedge(ctx context.Context, listeners *worldBlockListene
 		return err
 	}
 	resolver := sidecar.NewSmtpMxDnsResolver(world, anchors, nil, sidecar.RealClock{})
-	mxResolver, err := newWorldSmtpMxResolver(self.dnssec, resolver)
+	mxResolver, err := newWorldSmtpMxResolver(self.dnssec.As("smtpedge"), resolver)
 	if err != nil {
 		listeners.close()
 		return err

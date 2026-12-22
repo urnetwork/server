@@ -457,16 +457,11 @@ func (self *userReviewMailbox) script(t testing.TB, release *userReviewRelease, 
 	}
 	if !scheduled {
 		// A run with no signed schedule writes down what it understood before it changes a file.
-		plan := turn(&computetest.ScriptedMatch{Model: irevWorker}, "", userReviewCall(t, irevPlanCall, sidecar.AgentToolWorkPlan, map[string]any{
-			"goal": "The release note is sent.", "done": "The recipient has the note.", "first_pass": []string{"send"}, "deadline": "none was given",
-			"steps": []map[string]string{{"id": "send", "title": "Send the release note", "state": string(sidecar.AgentWorkDoing)}}})...)
+		plan := turn(&computetest.ScriptedMatch{Model: irevWorker}, "", userReviewPlan(t, irevPlanCall, "The release note is sent.")...)
 		plan.Usage = &sidecar.InferUsage{InputTokens: 120, OutputTokens: 19}
 		if err := self.model.Script(plan); err != nil {
 			t.Fatal(err)
 		}
-		// It is told what became of its call, and says so to the agent that started it.
-		turns = append(turns, turn(&computetest.ScriptedMatch{Model: irevWorker}, "The note was never sent. Nobody answered."), turn(&computetest.ScriptedMatch{Model: irevJudge}, irevPass),
-			turn(&computetest.ScriptedMatch{Model: irevWorker}, "received"))
 	}
 	for _, turn := range turns {
 		turn.Usage = &sidecar.InferUsage{InputTokens: 120, OutputTokens: 19}
@@ -549,16 +544,21 @@ func checkUserReviewDelivery(t testing.TB, call *computetest.ScriptedCall, relea
 	}
 }
 
-// What the attempt after a failed review starts from: the task, the evidence
-// and the reviewer's reasons as marked data, and none of the first attempt.
-func checkUserReviewRetry(t testing.TB, first, retry *computetest.ScriptedCall, release *userReviewRelease) {
-	t.Helper()
-	var task string
-	for _, message := range first.Request.Messages {
+// The last message a call's request has from its user.
+func userReviewAsked(call *computetest.ScriptedCall) string {
+	asked := ""
+	for _, message := range call.Request.Messages {
 		if message.Role == sidecar.InferRoleUser {
-			task = message.Text()
+			asked = message.Text()
 		}
 	}
+	return asked
+}
+
+// What the attempt after a failed review starts from: the task, the evidence
+// and the reviewer's reasons as marked data, and none of the first attempt.
+func checkUserReviewRetry(t testing.TB, task string, retry *computetest.ScriptedCall, release *userReviewRelease) {
+	t.Helper()
 	var text strings.Builder
 	for _, message := range retry.Request.Messages {
 		if message.Role == sidecar.InferRoleAssistant || message.Role == sidecar.InferRoleTool {
@@ -566,8 +566,11 @@ func checkUserReviewRetry(t testing.TB, first, retry *computetest.ScriptedCall, 
 		}
 		text.WriteString(message.Text() + "\n")
 	}
-	if task == "" || !strings.Contains(text.String(), task) || !strings.Contains(text.String(), "Attempt 2.") || strings.Contains(text.String(), release.text(0, 0)) {
-		t.Fatal("the retry lost its task or read the first draft")
+	if task == "" || !strings.Contains(text.String(), task) || !strings.Contains(text.String(), "Attempt 2.") {
+		t.Fatalf("the retry lost its task %q:\n%s", task, text.String())
+	}
+	if strings.Contains(text.String(), release.text(0, 0)) {
+		t.Fatalf("the retry read the first draft:\n%s", text.String())
 	}
 	section := func(source string) string {
 		t.Helper()
@@ -745,7 +748,13 @@ func (self *userReviewDesk) judge(ctx context.Context, t testing.TB, release *us
 					}
 				}
 				if 1 < len(release.attempts) {
-					checkUserReviewRetry(t, calls[0], calls[3], release)
+					// A schedule's first request ends with what it was asked. One that keeps a clock of its own ends with
+					// the clock's line, so its task is the one it was launched with.
+					asked := irevProgramTask
+					if delivery.schedule != (sidecar.Id{}) {
+						asked = userReviewAsked(calls[0])
+					}
+					checkUserReviewRetry(t, asked, calls[3], release)
 				}
 				checkUserReviewRunMeter(t, delivery.meter, len(release.attempts))
 				if !release.passes() {
@@ -830,7 +839,7 @@ type userReviewLeft struct {
 // watching. Its held send keeps the whole seven days.
 func (self *userReviewDesk) unscheduled(ctx context.Context, t testing.TB, release *userReviewRelease) *userReviewLeft {
 	t.Helper()
-	tools := []string{"mail_send", "write"}
+	tools := []string{"mail_send", "write", sidecar.AgentToolWorkPlan}
 	lead, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: release.name + "-lead", Model: irevWorker, Tools: tools})
 	if err != nil {
 		t.Fatal(err)
@@ -856,45 +865,51 @@ func (self *userReviewDesk) unscheduled(ctx context.Context, t testing.TB, relea
 	self.judge(ctx, t, release, delivery, events, stall, left.start)
 	left.parked = delivery.parked
 	userProgramIdle(ctx, t, left.child)
+	if self.model.Remaining() != 0 {
+		t.Fatalf("the failed run left %d turns unread", self.model.Remaining())
+	}
 	self.decide(ctx, t, left.parked.ApprovalId, sidecar.SidecarActionDeliveryReview, left.parked.RunId, "")
 	return left
 }
 
-// Dana never answers. The call ends at the seven days, the run says so, and
-// on the eighth day there is still nothing to send.
+// Dana never answers. The call ends at the seven days and the run says so on
+// its own feed, with no model asked to say it (QD-2192). On the eighth day
+// there is still nothing to send.
 func (self *userReviewLeft) dropped(ctx context.Context, t testing.TB) {
 	t.Helper()
 	desk := self.desk
 	events, unsubscribe := desk.watch(ctx)
 	defer unsubscribe()
+	start := len(desk.model.Calls())
 	desk.calendar.expire(ctx, t, self.parked.Expires)
-	if resumed := desk.resumed(ctx, t, events, self.parked); resumed.Outcome != sidecar.HarnessParkedExpired {
-		t.Fatalf("the held send ended %s", resumed.Outcome)
-	}
-	for settled := 0; settled < 2; {
+	said := ""
+	for said == "" {
 		select {
 		case event := <-events:
-			if event.Type == sidecar.HarnessEventAgentSettled {
-				settled++
+			item := event.ParkedCall()
+			if event.Type != sidecar.HarnessEventCallResumed || item == nil || item.Id != self.parked.Id || item.RunId != self.parked.RunId || item.Outcome != sidecar.HarnessParkedExpired {
+				t.Fatalf("the held send ended with %s: %+v", event.Type, item)
 			}
+			lines, err := sidecar.HarnessEventTerminalRendering(event.Type)(event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			said = strings.Join(lines, "\n")
 		case <-ctx.Done():
 			t.Fatalf("wait for the run to say its send was dropped: %v", ctx.Err())
 		}
 	}
+	if !strings.Contains(said, "mail_send") || !strings.Contains(said, string(sidecar.HarnessParkedExpired)) {
+		t.Fatalf("the run says of its dropped send: %q", said)
+	}
 	userProgramIdle(ctx, t, self.child)
-	calls := desk.model.Calls()[self.start:]
-	calls = calls[len(calls)-3:]
-	last := func(call *computetest.ScriptedCall) string {
-		return call.Request.Messages[len(call.Request.Messages)-1].Text()
-	}
-	told, reported := last(calls[0]), last(calls[2])
-	if desk.model.Remaining() != 0 || !strings.Contains(told, "so it did not run") || !strings.Contains(told, "mail_send") || !strings.Contains(reported, "The note was never sent.") {
-		t.Fatal("the run did not say that its send was dropped")
-	}
 	through := self.parked.ParkedAt.Add(8 * 24 * time.Hour)
 	desk.calendar.advanceTo(through)
 	desk.calendar.long.AdvanceTo(through)
 	desk.delivered(ctx, t, self.release, false)
+	if len(desk.model.Calls()) != start {
+		t.Fatalf("the dropped send started a model:\n%s", userReviewCalls(desk.model.Calls()[start:]))
+	}
 }
 
 // An answer that claims a file it never wrote fails the run's own checks

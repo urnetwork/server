@@ -207,6 +207,9 @@ func (self *tierSite) open(width int, height int, reducedMotion bool) *tierPage 
 	self.browser.call(t, "", "Target.attachToTarget", map[string]any{"targetId": target.TargetId, "flatten": true}, &session)
 	page := &tierPage{site: self, targetId: target.TargetId, sessionId: session.SessionId}
 	page.call("Emulation.setDeviceMetricsOverride", map[string]any{"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false}, nil)
+	// Chrome lays a page out without its scrollbar to draw it, so a page that had one is measured at another width than
+	// it is drawn at. A phone has none, nor does a desktop until it scrolls.
+	page.call("Emulation.setScrollbarsHidden", map[string]any{"hidden": true}, nil)
 	motion := "no-preference"
 	if reducedMotion {
 		motion = "reduce"

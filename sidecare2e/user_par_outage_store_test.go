@@ -26,6 +26,8 @@ const (
 	par15StorePath = "plan.md"
 	// where the seed may restart the NAS once more
 	par15StoreCuts = 3
+	// past the 45 seconds a peer may be silent and the dial after them
+	par15StoreSilence = 90 * time.Second
 )
 
 type par15Store struct {
@@ -35,13 +37,22 @@ type par15Store struct {
 	tablet *sidecar.Sidecar
 }
 
-// The NAS goes off, and the phone learns it: only the store's holder answers a fresh read.
+// The NAS goes off, and the phone learns it: only the store's holder answers a fresh read. The first read may still go out
+// on a stream the NAS left, which the phone gives up once its peer has been silent for that long.
 func (self *par15Store) away(ctx context.Context, t testing.TB) {
 	t.Helper()
 	self.world.Nas.Stop()
 	repo := self.world.Phone.app.Core().EvsClient().Repo(sidecar.Id(self.repoId.Bytes()))
-	if _, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: par15StorePath, Fresh: true, NoWait: true}, io.Discard); !errors.Is(err, sidecar.ErrEvsHolderOffline) {
-		t.Fatalf("a fresh read with the NAS off answered %v", err)
+	offlineCtx, cancel := context.WithTimeout(ctx, par15StoreSilence)
+	defer cancel()
+	for {
+		_, err := repo.ReadHead(offlineCtx, &sidecar.EvsReadArgs{Path: par15StorePath, Fresh: true, NoWait: true}, io.Discard)
+		if errors.Is(err, sidecar.ErrEvsHolderOffline) {
+			return
+		}
+		if !errors.Is(err, sidecar.ErrSocketReset) {
+			t.Fatalf("a fresh read with the NAS off answered %v", err)
+		}
 	}
 }
 

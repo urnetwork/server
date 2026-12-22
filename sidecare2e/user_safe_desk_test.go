@@ -859,8 +859,12 @@ func (self *safeDeskAgent) close(t testing.TB) {
 }
 
 // Sends Dana's prompt for the model to answer with turns.
-func (self *safeDeskAgent) prompt(t testing.TB, text string, turns ...*computetest.ScriptedTurn) {
+func (self *safeDeskAgent) prompt(ctx context.Context, t testing.TB, text string, turns ...*computetest.ScriptedTurn) {
 	t.Helper()
+	// its last run said it settled a moment before the agent stops counting as busy, when a line would steer that run
+	awaitPassiveVaultT3(t, ctx, "the agent to be idle", func(context.Context) (bool, error) {
+		return !self.harness.Running(), nil
+	})
 	if err := self.desk.model.Script(turns...); err != nil {
 		t.Fatal(err)
 	}
@@ -961,7 +965,7 @@ func (self *safeDeskAgent) settled(ctx context.Context, t testing.TB) map[string
 // Sends Dana's prompt, waits for the agent to settle and answers what each tool call came back with.
 func (self *safeDeskAgent) work(ctx context.Context, t testing.TB, text string, turns ...*computetest.ScriptedTurn) map[string]*safeDeskResult {
 	t.Helper()
-	self.prompt(t, text, safeDeskPlanned(turns)...)
+	self.prompt(ctx, t, text, safeDeskPlanned(turns)...)
 	results := self.settled(ctx, t)
 	if remaining := self.desk.model.Remaining(); remaining != 0 {
 		t.Fatalf("the agent settled with %d turns of its model unused; its last events:\n%s", remaining, self.desk.events.tail(8))
@@ -1011,6 +1015,32 @@ func (self *safeDeskAgent) decide(ctx context.Context, t testing.TB, callId stri
 	return request
 }
 
+// Whether a phone's text shows the request a laptop's text does: the same lines, its state's also saying that the kept
+// entry is flagged, which only one reading the record can tell. A calendar write takes its approval on the calendar's
+// cards alone, which the phone draws and the laptop's line points to, so there each field of the action is compared.
+func safeSameRequest(kind string, laptop string, phone string) bool {
+	asked, shown := strings.Split(laptop, "\n"), strings.Split(phone, "\n")
+	state := slices.IndexFunc(asked, func(line string) bool { return strings.HasPrefix(line, "expires ") })
+	if state < 0 {
+		return false
+	}
+	asked[state] += "; its entry is flagged"
+	if kind != "calendar_write" {
+		return slices.Equal(asked, shown)
+	}
+	fieldCount := 0
+	for _, line := range asked[:state] {
+		if name, _, isField := strings.Cut(strings.TrimPrefix(line, "  "), ": "); !strings.HasPrefix(line, "  ") || !isField || strings.Contains(name, " ") {
+			continue
+		}
+		if !slices.Contains(shown, line) {
+			return false
+		}
+		fieldCount++
+	}
+	return 0 < fieldCount && slices.Contains(shown, asked[state]) && strings.Contains(phone, ".card: ")
+}
+
 // The request behind wait as Dana's phone reads and shows it.
 func (self *safeDesk) request(ctx context.Context, t testing.TB, wait *safeDeskWait) *sidecar.StoredApprovalRequest {
 	t.Helper()
@@ -1021,7 +1051,7 @@ func (self *safeDesk) request(ctx context.Context, t testing.TB, wait *safeDeskW
 		t.Fatal(err)
 	}
 	shown := awaitUserRecordApprovalItem(ctx, t, self.phone.app.GetApprovals(), wait.ApprovalId)
-	if wait.Kind != "" && (shown.Action != wait.Kind || shown.Text != wait.Text) {
+	if wait.Kind != "" && (shown.Action != wait.Kind || !safeSameRequest(wait.Kind, wait.Text, shown.Text)) {
 		t.Fatalf("Dana's phone shows %s %q where her laptop shows %s %q", shown.Action, shown.Text, wait.Kind, wait.Text)
 	}
 	pending, err := self.phoneRecord.Approvals().Pending(ctx)
@@ -1067,13 +1097,13 @@ func safeDeskSay(id string, text string) *computetest.ScriptedTurn {
 	return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: id}, Text: []string{text}}
 }
 
-// turns as a strong model takes them: where one of them writes, it says first what it understood, since the Harness holds
-// a new prompt's first write until it has (DESIGN-COMPUTE §33.6).
+// turns as a strong model takes them: where one of them does more than read, it says first what it understood, since the
+// Harness holds a new prompt's first write until it has (DESIGN-COMPUTE §33.6). Whether a call counts as one depends on
+// its run, so each that may is planned for.
 func safeDeskPlanned(turns []*computetest.ScriptedTurn) []*computetest.ScriptedTurn {
+	reads := []string{"read", "ls", "web_fetch", "mail_read", sidecar.AgentToolInbox, sidecar.HarnessToolAgentWait}
 	writes := slices.ContainsFunc(turns, func(turn *computetest.ScriptedTurn) bool {
-		return slices.ContainsFunc(turn.ToolCalls, func(call *computetest.ScriptedToolCall) bool {
-			return slices.Contains([]string{"calendar_add", "write", sidecar.AgentToolSend, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentPrompt}, call.Name)
-		})
+		return slices.ContainsFunc(turn.ToolCalls, func(call *computetest.ScriptedToolCall) bool { return !slices.Contains(reads, call.Name) })
 	})
 	if !writes {
 		return turns

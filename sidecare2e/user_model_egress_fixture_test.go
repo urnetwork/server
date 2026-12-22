@@ -350,12 +350,14 @@ func (self *userModel9Calls) requireRecorded(t testing.TB, ctx context.Context, 
 	})
 }
 
-// Sends text and answers what the app shows when the run fails.
+// Sends text and answers what the app says when no way out serves the run's call. It asks the person what to do, who
+// leaves the question, which ends the run.
 func (self *userPlanChat) failed(t testing.TB, ctx context.Context, text string) string {
 	t.Helper()
 	if err := self.view.Prompt(self.id, text); err != nil {
 		t.Fatal(err)
 	}
+	said := ""
 	for {
 		event, err := self.next(ctx)
 		if err != nil {
@@ -363,15 +365,25 @@ func (self *userPlanChat) failed(t testing.TB, ctx context.Context, text string)
 		}
 		switch event.Type {
 		case sidecar.HarnessEventUiRequest, sidecar.HarnessEventApprovalPending:
-			t.Fatalf("%s asked something with %s: %s", self.name, event.Type, userPlanQuestion(event))
+			question := event.UiRequest()
+			if question == nil || said != "" || question.Method != sidecar.HarnessUiSelect || !strings.Contains(question.Title, string(sidecar.InferErrorEgressUnavailable)) {
+				t.Fatalf("%s asked something else with %s: %s", self.name, event.Type, userPlanQuestion(event))
+			}
+			said = question.Message
+			if err := self.view.RespondUi(question.Id, `{"cancelled":true}`); err != nil {
+				t.Fatal(err)
+			}
 		case sidecar.HarnessEventAgentSettled:
 			reason, message := "", ""
 			event.Decode("stopReason", &reason)
 			event.Decode("errorMessage", &message)
-			if reason != sidecar.HarnessStopError {
-				t.Fatalf("%s ended %q", self.name, reason)
+			if reason != sidecar.HarnessStopError || said == "" {
+				t.Fatalf("%s ended %q (%s), having asked %q", self.name, reason, message, said)
 			}
-			return message
+			if err := self.idle(ctx); err != nil {
+				t.Fatal(err)
+			}
+			return said
 		}
 	}
 }

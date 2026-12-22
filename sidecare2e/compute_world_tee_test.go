@@ -50,6 +50,9 @@ type teeComputeWorldSettings struct {
 	// evidence, and nothing proves where a network is billed, so without the Owner's anonymous_eu every call is refused
 	// before it is sealed (QD-2143).
 	AclPolicy string
+	// The names of further models Chutes serves, each on an instance of its own at the first one's window and prices, and
+	// lists after it.
+	More []string
 	// Whether the catalog lists the model at the second TEE provider too, whose calls the broker does not take.
 	SecondListed bool
 	// Nil takes the stand-in's own.
@@ -89,6 +92,11 @@ const (
 	teeWorldAccountId = "fixture-tee-account"
 	teeWorldUnitId    = "fixture-micro-usd"
 )
+
+// Chutes' own id of the further model at index.
+func teeWorldMoreModelId(index int) string {
+	return fmt.Sprintf("77777777-2222-4333-8444-%012d", index)
+}
 
 // The world and its TEE stand-ins.
 type teeComputeWorld struct {
@@ -145,7 +153,7 @@ func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedger
 			t.Fatal(err)
 		}
 	}
-	serve := func(kind computetest.FakeInferenceProviderKind, slug string, modelId string, instances []*computetest.FakeTeeInstanceArgs, cache *computetest.FakePrefixCache) (*computetest.FakeInferenceProvider, *computetest.FakeTeeService) {
+	serve := func(kind computetest.FakeInferenceProviderKind, slug string, modelId string, instances []*computetest.FakeTeeInstanceArgs, more []string, cache *computetest.FakePrefixCache) (*computetest.FakeInferenceProvider, *computetest.FakeTeeService) {
 		provider, err := computetest.NewFakeInferenceProvider(&computetest.FakeInferenceProviderArgs{
 			Kind: kind, Seed: t.Name(), Clock: clock, Host: "api." + slug + ".example",
 		})
@@ -157,24 +165,29 @@ func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedger
 		if settings.Gamma && kind == computetest.FakeInferenceProviderChutes {
 			gammaHost = gammaOrigin.Hostname()
 		}
+		models := []*computetest.FakeTeeModel{}
+		for index, name := range append([]string{teeWorldModelPart}, more...) {
+			model := &computetest.FakeTeeModel{Instances: instances, Model: &computetest.FakeInferenceModel{
+				ModelId: modelId, CanonicalModel: name, ContextWindow: settings.ContextWindow, MaxOutput: settings.MaxOutput,
+				InputMicroUsdPerMillion: settings.InputMicroUsdPerMillion, OutputMicroUsdPerMillion: settings.OutputMicroUsdPerMillion,
+				CachedInputMicroUsdPerMillion: settings.CachedInputMicroUsdPerMillion,
+			}}
+			if 0 < index {
+				model.Instances, model.Model.ModelId = []*computetest.FakeTeeInstanceArgs{{}}, teeWorldMoreModelId(index)
+			}
+			models = append(models, model)
+		}
 		service, err := provider.ServeTee(&computetest.FakeTeeServeArgs{
 			Settings: settings.Service, Tee: world.evidence, Slug: slug, Cache: cache, GammaHost: gammaHost,
-			Models: []*computetest.FakeTeeModel{{
-				Model: &computetest.FakeInferenceModel{
-					ModelId: modelId, CanonicalModel: teeWorldModelPart, ContextWindow: settings.ContextWindow, MaxOutput: settings.MaxOutput,
-					InputMicroUsdPerMillion: settings.InputMicroUsdPerMillion, OutputMicroUsdPerMillion: settings.OutputMicroUsdPerMillion,
-					CachedInputMicroUsdPerMillion: settings.CachedInputMicroUsdPerMillion,
-				},
-				Instances: instances,
-			}},
+			Models: models,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return provider, service
 	}
-	first, chutes := serve(computetest.FakeInferenceProviderChutes, "chutes", teeWorldModelId, settings.Instances, cache)
-	other, second := serve(computetest.FakeInferenceProviderTee, "ptest", teeWorldSecondId, []*computetest.FakeTeeInstanceArgs{{}, {}}, nil)
+	first, chutes := serve(computetest.FakeInferenceProviderChutes, "chutes", teeWorldModelId, settings.Instances, settings.More, cache)
+	other, second := serve(computetest.FakeInferenceProviderTee, "ptest", teeWorldSecondId, []*computetest.FakeTeeInstanceArgs{{}, {}}, nil, nil)
 	world.cache = cache
 	world.chutes, world.second, world.seller = chutes, second, first
 	world.accountId, world.unitId = teeWorldAccountId, teeWorldUnitId
@@ -354,6 +367,11 @@ func (self *teeComputeWorld) openProvider(ctx context.Context, direct *directCom
 		self.teeSettings.CatalogModel(row)
 	}
 	models := []*protocol.InferCatalogModel{row}
+	for index, name := range self.teeSettings.More {
+		further := proto.Clone(row).(*protocol.InferCatalogModel)
+		further.Model, further.ProviderModelId = name, teeWorldMoreModelId(index+1)
+		models = append(models, further)
+	}
 	if self.teeSettings.SecondListed {
 		second := proto.Clone(row).(*protocol.InferCatalogModel)
 		second.Provider, second.ProviderModelId = self.second.Slug(), teeWorldSecondId

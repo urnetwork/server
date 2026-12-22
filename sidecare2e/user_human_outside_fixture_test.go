@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -62,28 +63,24 @@ func (self *userHumanStock) outage(ctx context.Context, t testing.TB, dana *user
 		act()
 		return
 	}
-	read := func() *sidecar.EvsError {
-		t.Helper()
+	read := func() error {
 		_, err := dana.phone.app.Core().EvsClient().Repo(dana.vaultId).ReadHead(ctx,
 			&sidecar.EvsReadArgs{Path: "human/no-such-file", Fresh: true}, io.Discard)
-		refusal, ok := sidecar.EvsErrorOf(err)
-		if !ok {
-			t.Fatalf("the phone's read of a file its vault does not hold: %v", err)
-		}
-		return refusal
+		return err
 	}
 	if err := dana.world.Stop(WorldBlockEvs); err != nil {
 		t.Fatal(err)
 	}
-	if refusal := read(); refusal.Status != http.StatusServiceUnavailable || !refusal.RefusesNothing() {
-		t.Fatalf("the phone read %d from a stopped EVS", refusal.Status)
+	away := read()
+	if refusal, ok := sidecar.EvsErrorOf(away); !ok || refusal.Status != http.StatusServiceUnavailable || !refusal.RefusesNothing() {
+		t.Fatalf("the phone's read from a stopped EVS: %v", away)
 	}
 	act()
 	if err := dana.world.Start(WorldBlockEvs); err != nil {
 		t.Fatal(err)
 	}
-	if refusal := read(); refusal.Status != http.StatusNotFound {
-		t.Fatalf("the phone read %d from the EVS that came back", refusal.Status)
+	if back := read(); !errors.Is(back, sidecar.ErrEvsPathAbsent) {
+		t.Fatalf("the phone's read of a file its vault does not hold, from the EVS that came back: %v", back)
 	}
 	self.faults += 1
 }
@@ -289,6 +286,37 @@ func (self *userHumanAgent) awaitParked(ctx context.Context, t testing.TB, callI
 		case <-self.changed:
 		case <-ctx.Done():
 			t.Fatalf("the call %s never waited under %s: %v\n%s", callId, row, ctx.Err(), strings.Join(self.events(), "\n"))
+		}
+	}
+}
+
+// Waits until a message sidecar sent the agent holds text and the agent rests, and answers the message. The run keeps it
+// whether or not its deadline leaves the model another turn.
+func (self *userHumanAgent) awaitMessage(ctx context.Context, t testing.TB, text string) string {
+	t.Helper()
+	wait, cancel := context.WithTimeout(ctx, userHumanWait)
+	defer cancel()
+	for {
+		for _, line := range self.events() {
+			event := struct {
+				Type    string `json:"type"`
+				Message struct {
+					Role    string          `json:"role"`
+					Content json.RawMessage `json:"content"`
+				} `json:"message"`
+			}{}
+			if json.Unmarshal([]byte(line), &event) == nil && event.Type == string(sidecar.HarnessEventMessageEnd) && event.Message.Role == "user" &&
+				strings.Contains(string(event.Message.Content), text) {
+				if err := self.agent.WaitForIdle(wait); err != nil {
+					t.Fatalf("the agent did not rest after its message: %v\n%s", err, strings.Join(self.events(), "\n"))
+				}
+				return string(event.Message.Content)
+			}
+		}
+		select {
+		case <-self.changed:
+		case <-wait.Done():
+			t.Fatalf("no message told the agent of %q: %v\n%s", text, wait.Err(), strings.Join(self.events(), "\n"))
 		}
 	}
 }

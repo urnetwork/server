@@ -38,6 +38,8 @@ const (
 	userCacheOutputNanoUsd = 4_000_000_000
 	// How the Harness's request for a summary begins.
 	userCacheSummaryRequest = "Summarize the conversation above for your own later use:"
+	// What the Harness opens its delivery check with, the call that grades a finished task in a conversation of its own.
+	userCacheCheckRequest = "Grade the result."
 )
 
 // The run's settings a runner gave this case, nil outside the runner.
@@ -170,6 +172,10 @@ type userCacheCall struct {
 	Usage *computetest.FakePrefixCacheUsage
 	// The Harness asks for a summary of the run in this one, beside the run's own turns.
 	Summary bool
+	// The Harness's delivery check of the run's result: a reviewer's call with its own head, and no turn of the run.
+	Check bool
+	// why the call got no answer, nil for one that did
+	Err error
 }
 
 // The seller's instance, one for every device of a case: its cache, its script and each request it read.
@@ -178,9 +184,14 @@ type userCacheSeller struct {
 	model *computetest.ScriptedModel
 	// answers the Harness's summary requests, which it may send while a turn runs
 	summaries *computetest.ScriptedModel
+	// answers its delivery checks
+	checks *computetest.ScriptedModel
 
 	stateLock sync.Mutex
 	calls     []*userCacheCall
+	// how far each of the next turns' answers moves clock, in order
+	clock       *directFixtureClock
+	answerTimes []time.Duration
 }
 
 // A seller whose cache is on the run's clock and keeps an entry for lifetime past its last read.
@@ -197,7 +208,7 @@ func newUserCacheSeller(t testing.TB, clock sidecar.Clock, edit func(*computetes
 		t.Fatal(err)
 	}
 	seller := &userCacheSeller{cache: cache}
-	for _, model := range []**computetest.ScriptedModel{&seller.model, &seller.summaries} {
+	for _, model := range []**computetest.ScriptedModel{&seller.model, &seller.summaries, &seller.checks} {
 		// attestations are read against the device's own clock
 		if *model, err = computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Clock: sidecar.RealClock{}}); err != nil {
 			t.Fatal(err)
@@ -214,6 +225,23 @@ func (self *userCacheSeller) script(t testing.TB, turns ...*computetest.Scripted
 	}
 }
 
+// Has the answers to the run's next turns take times by clock, one each, so the agent is at work meanwhile.
+func (self *userCacheSeller) answersTake(clock *directFixtureClock, times ...time.Duration) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.clock, self.answerTimes = clock, times
+}
+
+// Moves the clock as far as the answer to one of the run's turns takes.
+func (self *userCacheSeller) takeAnswerTime() {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if len(self.answerTimes) != 0 {
+		self.clock.Advance(self.answerTimes[0])
+		self.answerTimes = self.answerTimes[1:]
+	}
+}
+
 // Adds the answers to the next summary requests.
 func (self *userCacheSeller) summarize(t testing.TB, texts ...string) {
 	t.Helper()
@@ -221,6 +249,22 @@ func (self *userCacheSeller) summarize(t testing.TB, texts ...string) {
 		if err := self.summaries.Script(userCacheText(text)); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// Adds the answer to the next delivery check: every part of the task done, with quote from its files as the evidence.
+func (self *userCacheSeller) passCheck(t testing.TB, quote string) {
+	t.Helper()
+	rows := []map[string]any{}
+	for _, category := range []string{"delivery", "shape", "faithfulness", "consistency", "usability", "finish"} {
+		rows = append(rows, map[string]any{"category": category, "criterion": "The files read as Dana asked", "met": true, "evidence": quote})
+	}
+	verdict, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := self.checks.Script(userCacheText(string(verdict))); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -235,6 +279,17 @@ func (self *userCacheSeller) called(agentIds ...sidecar.Id) []*userCacheCall {
 		}
 	}
 	return calls
+}
+
+// Logs the end of each request read so far, agentId's alone, for a case whose requests are not the ones it scripted.
+func (self *userCacheSeller) trace(t testing.TB, agentId sidecar.Id) {
+	t.Helper()
+	const shown = 300
+	for i, call := range self.called(agentId) {
+		blocks := userCacheBlocksOf(t, call.Body)
+		last := string(blocks.Blocks[len(blocks.Blocks)-1])
+		t.Logf("request %d: %d blocks, summary %t, check %t, error %v, ends %q", i+1, len(blocks.Blocks), call.Summary, call.Check, call.Err, last[max(0, len(last)-shown):])
+	}
 }
 
 // The path one device reaches the seller by, with the device's own salts and the seller's registered half.
@@ -297,7 +352,8 @@ func (self *userCachePath) Infer(ctx context.Context, call *sidecar.InferCall, e
 	}
 	read := &userCacheCall{Model: call.Name, SaltLine: line, Body: body, Usage: usage}
 	if messages := call.Request.Messages; len(messages) != 0 {
-		read.Summary = strings.HasPrefix(messages[len(messages)-1].Text(), userCacheSummaryRequest)
+		asked := messages[len(messages)-1].Text()
+		read.Summary, read.Check = strings.HasPrefix(asked, userCacheSummaryRequest), strings.HasPrefix(asked, userCacheCheckRequest)
 	}
 	if call.Request.RunId != nil {
 		read.RunId = *call.Request.RunId
@@ -320,11 +376,19 @@ func (self *userCachePath) Infer(ctx context.Context, call *sidecar.InferCall, e
 		ProviderModelId: providerModelId,
 	}})
 	model := self.seller.model
-	if read.Summary {
+	switch {
+	case read.Summary:
 		model = self.seller.summaries
+	case read.Check:
+		model = self.seller.checks
+	default:
+		self.seller.takeAnswerTime()
 	}
 	answer, err := self.answer(ctx, model, call, providerModelId, usage)
 	if err != nil {
+		self.seller.stateLock.Lock()
+		read.Err = err
+		self.seller.stateLock.Unlock()
 		return err
 	}
 	end, err := self.half.ReadStream(ctx, &sidecar.InferProviderAnswer{

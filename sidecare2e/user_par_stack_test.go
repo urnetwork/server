@@ -250,11 +250,13 @@ func userParAsked(call *sidecar.InferCall) []*sidecar.InferMessage {
 	return asked
 }
 
-// The result of callId among what the call asks.
+// What callId's tool answered, among what the call asks, without the line on the
+// run's turns and waits that the Harness puts after a batch's last result.
 func userParResult(call *sidecar.InferCall, callId string) (string, bool) {
 	for _, message := range userParAsked(call) {
 		if message.Role == sidecar.InferRoleTool && message.ToolCallId == callId {
-			return message.Text(), true
+			result, _, _ := strings.Cut(message.Text(), "\n[sidecar] turn ")
+			return result, true
 		}
 	}
 	return "", false
@@ -608,8 +610,12 @@ func withUserParStack(t *testing.T, name string, run func(testing.TB, context.Co
 		clock := newUserParClock()
 		model := newUserParModel(t, clock)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		// the world gives each device it opens its own clock, whatever the device's settings say
-		world, space := newUserSdkWorld(t, func(world *WorldSettings) { world.T3.Sidecar.DeviceClock = clock })
+		// the world gives each device it opens its own clock, and the clock moves by minutes, so a device needs api's own
+		// time for its next proof (QD-757)
+		world, space := newUserSdkWorld(t, func(world *WorldSettings) {
+			world.T3.Sidecar.DeviceClock = clock
+			world.T3.Sidecar.DateAnswers = true
+		})
 		defer world.Close()
 		defer space.Close()
 		defer model.explain(t)
