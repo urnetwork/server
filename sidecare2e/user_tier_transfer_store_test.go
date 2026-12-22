@@ -37,8 +37,8 @@ func TestE2eUserTier21StoreIndexer(t *testing.T) {
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
-		world.OpenDevices(ctx, t)
 		buyUserTierPlanPro(ctx, t, world)
+		world.OpenDevices(ctx, t)
 
 		tablet := world.Phone
 		repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {

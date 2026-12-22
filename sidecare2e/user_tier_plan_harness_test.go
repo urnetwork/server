@@ -179,8 +179,8 @@ func (self *userTierPlanHarness) session(ctx context.Context, t testing.TB, sess
 	self.note = note
 }
 
-// Sam buys Pro, which keeps its storage on his own devices as Community does. He buys it once they are set up: api takes
-// the log of a network that paid before its first device for its own, finds none, and gives its devices no token.
+// Sam buys Pro, which keeps its storage on his own devices as Community does, and Community's rules with it: his first
+// device may enroll on Pro (the owner, 2026-12-22).
 func buyUserTierPlanPro(ctx context.Context, t testing.TB, network *userVariantWorld) {
 	t.Helper()
 	networkId := network.Network.NetworkId
@@ -208,8 +208,8 @@ func runUserTier22Harness(t testing.TB, closing *caseClose, executable, git stri
 	second := *home
 	second.Phone, second.Nas, second.mailbox = nil, nil, newUserStart1SignupMailbox(t)
 	second.SignUp(ctx, t)
+	buyUserTierPlanPro(ctx, t, &second)
 	pro := newUserTierPlanHarness(ctx, t, closing, &second, privacy, executable, git)
-	buyUserTierPlanPro(ctx, t, pro.userVariantWorld)
 	community.checkTier(ctx, t, model.NetworkTierFree)
 	pro.checkTier(ctx, t, model.NetworkTierPro)
 
