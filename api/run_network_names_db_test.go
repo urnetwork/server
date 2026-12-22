@@ -63,6 +63,9 @@ func TestRunServesAfterTheWaitForTheNetworkNames(t *testing.T) {
 // are answered 503 with when to try again.
 func TestRunServesAllButNameChecksWithoutTheNetworkNames(t *testing.T) {
 	t.Setenv("WARP_VERSION", "2026.9.4+1037600680")
+	// what /status reports
+	t.Setenv("WARP_SERVICE", "api")
+	t.Setenv("WARP_BLOCK", "g1")
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		originalStart := startApiBackground
