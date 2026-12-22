@@ -11,7 +11,6 @@ import (
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/controller/giftcardassets"
 	"github.com/urnetwork/server/model"
-	"github.com/urnetwork/server/onboarding"
 	"github.com/urnetwork/server/reengagement"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/task"
@@ -104,7 +103,7 @@ func initTaskSchedule(ctx context.Context) {
 		work.ScheduleMaintainNetworkSessions(clientSession, tx)
 		work.ScheduleSampleSessionLevels(clientSession, tx)
 		controller.ScheduleAppleOfferCodeTopUp(clientSession, tx, server.NowUtc().Add(1*time.Hour))
-		controller.ScheduleOnboardingResultsRollup(clientSession, tx, onboarding.NextRollupAt(server.NowUtc()))
+		controller.ScheduleOnboardingResultsStep(clientSession, tx)
 		controller.ScheduleOnboardingEmailTrackerSync(clientSession, tx, server.NowUtc())
 		// the onboarding campaign sweep: its first run repairs the rows whose E1
 		// was lost before E1 committed with the row
@@ -911,12 +910,14 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			controller.AppleOfferCodeTopUp,
 			controller.AppleOfferCodeTopUpPost,
 		),
-		// the nightly onboarding results rollup (02:00 UTC): outcome events,
-		// the trial backstop, onboarding_results_daily, guardrails
+		// the nightly onboarding results rollup, in steps: outcome events, the
+		// trial backstop, onboarding_results_daily, guardrails
 		task.NewTaskTargetWithPost(
-			controller.OnboardingResultsRollup,
-			controller.OnboardingResultsRollupPost,
+			controller.OnboardingResultsStep,
+			controller.OnboardingResultsStepPost,
 		),
+		// the task the steps replaced: ends a row an earlier release scheduled
+		task.NewTaskTarget(controller.OnboardingResultsRollup),
 		task.NewTaskTargetWithPost(
 			controller.OnboardingEmailTrackerSync,
 			controller.OnboardingEmailTrackerSyncPost,

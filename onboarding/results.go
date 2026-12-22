@@ -491,17 +491,6 @@ func DecodeResultsCursor(cursor string) (ResultsKey, error) {
 	return key, nil
 }
 
-// NextRollupAt is the next 02:00 UTC strictly after `now`: the nightly rollup's
-// schedule (late outcomes from the previous day have landed by then).
-func NextRollupAt(now time.Time) time.Time {
-	day := now.UTC().Truncate(24 * time.Hour)
-	at := day.Add(2 * time.Hour)
-	if !at.After(now) {
-		at = at.Add(24 * time.Hour)
-	}
-	return at
-}
-
 // Rate is numerator/denominator, or 0 when the denominator is 0 (for the ctl
 // output; never NaN).
 func Rate(numerator int, denominator int) float64 {
