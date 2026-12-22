@@ -102,8 +102,11 @@ func contractIdDayLastStatements() []contractIdDayStatement {
 	contract := func(fixture contractIdDayFixture) []any { return []any{fixture.contractId} }
 	return []contractIdDayStatement{
 		{"contract deadline", contractExpirationTimeSql, contract},
-		{"force close deadline and grants", forceCloseDeadlineOwnerSql, func(f contractIdDayFixture) []any {
+		{"force close deadline and grants", forceCloseRowDeadlineOwnerSql, func(f contractIdDayFixture) []any {
 			return []any{f.contractId, deadlineEscrowRowLimit + 1}
+		}},
+		{"force close owner batch", forceCloseDeadlineOwnerSql, func(f contractIdDayFixture) []any {
+			return []any{[]server.Id{f.contractId}}
 		}},
 		{"expiry header", contractExpiryHeaderSql, contract},
 		{"expiry header lock", contractExpiryHeaderLockSql, contract},
