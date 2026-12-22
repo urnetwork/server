@@ -33,6 +33,9 @@ const (
 	userBot7Docs   = "bot7-docs"
 	userBot7Day    = "2026-12-14"
 	userBot7Window = 64 * 1024
+	// A weak model of the laptop's whose window a thousand turns do not fill.
+	userBot7Loop       = "bot7-loop"
+	userBot7LoopWindow = 512 * 1024
 	// The person's credit, and the budget she gives the paid run, to the cent.
 	userBot7Funding   = 5_000_000_000
 	userBot7RunBudget = 150_000_000
@@ -60,6 +63,10 @@ type userBot7Step struct {
 type userBot7Script struct {
 	t    testing.TB
 	name string
+	// Whether its agent's harness is a strong one, whose prompts are capped at 100 turns.
+	strong bool
+	// The model's window, zero for the world's weak model's.
+	window uint64
 
 	stateLock sync.Mutex
 	steps     []*userBot7Step
@@ -191,16 +198,25 @@ type userBot7Dana struct {
 	// The weak model, as the catalog names it.
 	model string
 	clock *sidecartest.FakeClock
+	// Where the laptop keeps the signed policy.
+	policyStore *sidecar.ComputePolicyStore
+	policyGate  *sidecar.ComputePolicyGate
 	// Each write of the status of one of the desk's agents.
 	statusWrites chan error
 
 	stateLock sync.Mutex
 	scripts   map[string]*userBot7Script
-	// the paid model's requests as they left the Harness, until its machine opens each
-	sent []*sidecar.InferRequest
+	// the paid models' requests as they left the Harness, until a machine opens each
+	sent []*userBot7Sent
 	// the requests to summarize a context, and the seller's answers
 	summaryCount int
 	usages       []*sidecar.InferUsage
+}
+
+// One request to a paid model, as the catalog names it.
+type userBot7Sent struct {
+	model   string
+	request *sidecar.InferRequest
 }
 
 func (self *userBot7Dana) paid() bool { return self.tee != nil }
@@ -214,7 +230,17 @@ func (self *userBot7Dana) script(t testing.TB, model, name string) *userBot7Scri
 	return script
 }
 
-const userBot7Compacted = "Dana's first ledger lists the workshop's visitors."
+const (
+	// What the Harness asks of a model whose context it compacts, in a copy of the agent's own request, tools and all.
+	userBot7Summarize = "Summarize the conversation above for your own later use"
+	userBot7Compacted = "Dana's ledger lists the workshop's visitors."
+)
+
+func (self *userBot7Dana) summaries() int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.summaryCount
+}
 
 // Answers one call of model.
 func (self *userBot7Dana) answer(t testing.TB, model string, request *sidecar.InferRequest) (*userBot7Step, *sidecar.InferUsage) {
@@ -228,7 +254,7 @@ func (self *userBot7Dana) answer(t testing.TB, model string, request *sidecar.In
 	if strings.HasPrefix(last, "Grade the result.") {
 		return &userBot7Step{text: `[{"criterion":"the page names the new call","met":true,"evidence":"docs/orbit.md"}]`}, usage
 	}
-	if len(request.Tools) == 0 && strings.HasPrefix(last, "Summarize the conversation above") {
+	if strings.Contains(last, userBot7Summarize) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.summaryCount += 1
@@ -279,7 +305,7 @@ func (self *userBot7Front) Infer(ctx context.Context, call *sidecar.InferCall, e
 	func() {
 		self.dana.stateLock.Lock()
 		defer self.dana.stateLock.Unlock()
-		self.dana.sent = append(self.dana.sent, call.Request)
+		self.dana.sent = append(self.dana.sent, &userBot7Sent{model: call.Name, request: call.Request})
 	}()
 	return self.next.Infer(ctx, call, emit)
 }
@@ -291,21 +317,21 @@ func (self *userBot7Dana) arm(t testing.TB) error {
 		if err := self.arm(t); err != nil {
 			t.Errorf("keep the seller's next answer: %v", err)
 		}
-		request := func() *sidecar.InferRequest {
+		sent := func() *userBot7Sent {
 			self.stateLock.Lock()
 			defer self.stateLock.Unlock()
 			if len(self.sent) == 0 {
 				return nil
 			}
-			request := self.sent[0]
+			sent := self.sent[0]
 			self.sent = self.sent[1:]
-			return request
+			return sent
 		}()
-		if request == nil {
+		if sent == nil {
 			t.Error("the seller opened a call the laptop did not send")
 			return
 		}
-		step, usage := self.answer(t, self.model, request)
+		step, usage := self.answer(t, sent.model, sent.request)
 		turn.Text = step.text
 		for _, call := range step.calls {
 			turn.ToolCalls = append(turn.ToolCalls, &computetest.FakeTeeToolCall{Id: call.Id, Name: call.Name, Arguments: call.Arguments})
@@ -330,11 +356,9 @@ func (self *userBot7Dana) cost(usages []*sidecar.InferUsage) uint64 {
 	return total
 }
 
-// The TEE world whose signed policy names its model weak.
-func userBot7TeeSettings() *teeComputeWorldSettings {
-	settings := (&cacheTeeArgs{lifetime: time.Hour, policyModel: func(row *sidecar.ComputePolicyModel) {
-		row.HarnessStrength, row.Measured, row.MeasuredOn = sidecar.HarnessStrengthWeak, true, userBot7Day
-	}}).settings()
+// The TEE world whose signed policy says of its model what policyModel writes.
+func userBot7TeeSettings(policyModel func(row *sidecar.ComputePolicyModel)) *teeComputeWorldSettings {
+	settings := (&cacheTeeArgs{lifetime: time.Hour, policyModel: policyModel}).settings()
 	// the script says what each call read from the cache
 	settings.Cache = nil
 	settings.CatalogModel = func(row *protocol.InferCatalogModel) {
@@ -354,15 +378,27 @@ func userBot7TeeSettings() *teeComputeWorldSettings {
 	return settings
 }
 
-// Runs BOT-7's journey in its world.
-func runUserBot7(t *testing.T, closing *caseClose, paid bool, run func(ctx context.Context, t testing.TB, dana *userBot7Dana)) {
+// What the world is made with.
+type userBot7Args struct {
+	// The network's name.
+	name    string
+	closing *caseClose
+	// The TEE seller of the paid models, nil where the weak model is the laptop's own.
+	tee *teeComputeWorldSettings
+}
+
+// Runs a journey of Dana's in its world.
+func runUserBot7(t *testing.T, args *userBot7Args, run func(ctx context.Context, t testing.TB, dana *userBot7Dana)) {
 	t.Helper()
+	closing, paid := args.closing, args.tee != nil
 	dana := &userBot7Dana{closing: closing, model: userParDeskModelName(userBot7Weak), scripts: map[string]*userBot7Script{}, statusWrites: make(chan error, 1)}
 	weak := userParDeskModel(userBot7Weak, sidecar.HarnessStrengthWeak)
 	weak.ContextWindow = userBot7Window
-	models := []*sidecar.InferManifestModel{weak, userParDeskModel(userBot7Docs, sidecar.HarnessStrengthStrong)}
+	loop := userParDeskModel(userBot7Loop, sidecar.HarnessStrengthWeak)
+	loop.ContextWindow = userBot7LoopWindow
+	models := []*sidecar.InferManifestModel{weak, loop, userParDeskModel(userBot7Docs, sidecar.HarnessStrengthStrong)}
 	settings := defaultUserToolWorldSettings()
-	settings.Name, settings.Timeout, settings.Models = "dana-long-job", 9*time.Minute, models
+	settings.Name, settings.Timeout, settings.Models = args.name, 9*time.Minute, models
 	settings.ConfigureWorld = closing.join
 	settings.DeskMethods = func(*sidecart3.T3Device) []*sidecar.DaemonMethod {
 		return sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: t.Context()})
@@ -387,7 +423,7 @@ func runUserBot7(t *testing.T, closing *caseClose, paid bool, run func(ctx conte
 			if err := world.Start(worldBlockComputeLedger); err != nil {
 				t.Fatalf("start compute: %v", err)
 			}
-			dana.tee = newTeeComputeWorld(t, ctx, world, userBot7TeeSettings())
+			dana.tee = newTeeComputeWorld(t, ctx, world, args.tee)
 		}
 	}
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
@@ -425,6 +461,7 @@ func (self *userBot7Dana) joinPaid(ctx context.Context, t testing.TB) {
 	install := self.tee.extension.caller
 	self.tee.extension.caller = func(args *sidecar.EnrolledDirectInferTestArgs) {
 		install(args)
+		self.policyStore, self.policyGate = args.PolicyStore, args.Policy
 		args.Tee.Front = func(next sidecar.InferRemotePath) sidecar.InferRemotePath {
 			return &userBot7Front{next: next, dana: self}
 		}
@@ -524,10 +561,17 @@ func (self *userBot7Dana) prompt(ctx context.Context, t testing.TB, agent sideca
 	return self.settled(ctx, t, agent, from, stop)
 }
 
-// The one line a turn ends with: counters and nothing the agent should do.
-var userBot7MeterPattern = regexp.MustCompile(`^\[sidecar\] turn [0-9,]+ of 1,000 \| context \S+ of \S+ \| in \S+ \(cached \S+, \d+%\) out \S+` +
-	` \| (?:local, no charge|(?:<\$0\.01|\$\d+\.\d\d) \| budget left (?:<\$0\.01|\$\d+\.\d\d) \((?:run|day|month)\))` +
-	` \| [^|]+(?: \| no progress \d+ of 30)?(?: \| waits [^|]+)? \| parallel \d+\.\d$`)
+// The one line a turn of a prompt capped at turnCap ends with: counters and nothing the agent should do.
+func userBot7MeterPattern(turnCap string, stallLimit int) *regexp.Regexp {
+	return regexp.MustCompile(`^\[sidecar\] turn [0-9,]+ of ` + turnCap + ` \| context \S+ of \S+ \| in \S+ \(cached \S+, \d+%\) out \S+` +
+		` \| (?:local, no charge|(?:<\$0\.01|\$\d+\.\d\d) \| budget left (?:<\$0\.01|\$\d+\.\d\d) \((?:run|day|month)\))` +
+		fmt.Sprintf(` \| [^|]+(?: \| no progress \d+ of %d)?(?: \| waits [^|]+)? \| parallel \d+\.\d$`, stallLimit))
+}
+
+var (
+	userBot7WeakMeter   = userBot7MeterPattern("1,000", 30)
+	userBot7StrongMeter = userBot7MeterPattern("100", 10)
+)
 
 // Holds the meters the app showed to what the model read at each turn's end and to what the calls used, from the turn
 // at from on, and answers the count of meters so far. A run its budget or its cap ends has no request after its last turn.
@@ -535,8 +579,15 @@ func (self *userBot7Dana) checkMeters(t testing.TB, script *userBot7Script, even
 	t.Helper()
 	results, usages, toolTurns := script.read()
 	window := uint64(userBot7Window)
-	if self.paid() {
+	switch {
+	case script.window != 0:
+		window = script.window
+	case self.paid():
 		window = 131072
+	}
+	pattern, turnCap := userBot7WeakMeter, 1000
+	if script.strong {
+		pattern, turnCap = userBot7StrongMeter, 100
 	}
 	index := from
 	for _, event := range events {
@@ -548,7 +599,7 @@ func (self *userBot7Dana) checkMeters(t testing.TB, script *userBot7Script, even
 			t.Fatalf("%s's app showed a meter past the %d turns that called tools", script.name, len(toolTurns))
 		}
 		text, call := meter.Text(), toolTurns[index]
-		if !userBot7MeterPattern.MatchString(text) {
+		if !pattern.MatchString(text) {
 			t.Fatalf("turn %d ends with %q", index+1, text)
 		}
 		if index < len(results) && (!strings.HasSuffix(results[index], "\n"+text) || strings.Count(results[index], "[sidecar] turn ") != 1) {
@@ -559,7 +610,7 @@ func (self *userBot7Dana) checkMeters(t testing.TB, script *userBot7Script, even
 			in, cached, out = in+usage.InputTokens, cached+usage.CachedTokens, out+usage.OutputTokens
 		}
 		spent := self.cost(usages[:call+1])
-		if meter.TurnCap != 1000 || meter.ContextTokens == nil || *meter.ContextTokens != usages[call].InputTokens || meter.ContextWindow != window ||
+		if meter.TurnCap != turnCap || meter.ContextTokens == nil || *meter.ContextTokens != usages[call].InputTokens || meter.ContextWindow != window ||
 			meter.RunInputTokens != in || meter.RunCachedTokens != cached || meter.RunOutputTokens != out || meter.RunNanoUsd != spent {
 			t.Fatalf("the meter of turn %d is %+v, and its calls used %d in, %d cached and %d out for %d nano-USD", index+1, meter, in, cached, out, spent)
 		}
