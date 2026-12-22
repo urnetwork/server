@@ -84,6 +84,9 @@ func newUserTierPlanHarness(ctx context.Context, t testing.TB, network *userVari
 		key = laptop.GkmHeldKey(vaultId, 1)
 		return key != nil, nil
 	})
+	awaitPassiveVaultT3(t, ctx, "the vault in the phone's state", func(context.Context) (bool, error) {
+		return phone.ConfigFollower().State().Repo(vaultId) != nil, nil
+	})
 	userBot4AwaitVaultGeneration(ctx, t, phone, phone.Identity().SidecarId, vaultId, key)
 	writer, err := laptop.Record()
 	if err != nil {
@@ -166,6 +169,20 @@ func (self *userTierPlanHarness) session(ctx context.Context, t testing.TB, sess
 	self.note = note
 }
 
+// Sam buys Pro, which keeps its storage on his own devices as Community does. He buys it once they are set up: api takes
+// the log of a network that paid before its first device for its own, finds none, and gives its devices no token.
+func buyUserTierPlanPro(ctx context.Context, t testing.TB, network *userVariantWorld) {
+	t.Helper()
+	networkId := network.Network.NetworkId
+	if err := network.World.VerifyNetwork(ctx, &WorldNetwork{T3Network: network.Network}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	model.Testing_ExpireNetworkTierCache(ctx, networkId)
+	if plan := model.GetNetworkStoragePlan(ctx, networkId); plan.Tier != model.NetworkTierPro || plan.Hosted || plan.OnCredits {
+		t.Fatalf("Sam's Pro network stores as %+v", plan)
+	}
+}
+
 func runUserTier22Harness(t testing.TB, executable, git string, run *userTierStorageQualification) {
 	t.Helper()
 	privacy := newUserVariantPrivacy(t)
@@ -181,10 +198,8 @@ func runUserTier22Harness(t testing.TB, executable, git string, run *userTierSto
 	second := *home
 	second.Phone, second.Nas, second.mailbox = nil, nil, newUserStart1SignupMailbox(t)
 	second.SignUp(ctx, t)
-	if err := home.World.VerifyNetwork(ctx, &WorldNetwork{T3Network: second.Network}, true, nil); err != nil {
-		t.Fatal(err)
-	}
 	pro := newUserTierPlanHarness(ctx, t, &second, privacy.Capture, executable, git)
+	buyUserTierPlanPro(ctx, t, pro.userVariantWorld)
 	community.checkTier(ctx, t, model.NetworkTierFree)
 	pro.checkTier(ctx, t, model.NetworkTierPro)
 
