@@ -27,10 +27,7 @@ import (
 // The two fixtures take turns with the process-wide hooks. The owner's hosted
 // fixture closes before the public exit opens its own network.
 func TestE2eUserNet7(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("the exit fixture needs an isolated, up loopback interface: %v", err)
-	}
+	requireLoopbackOnly(t, "the exit fixture")
 	t.Run("ownedExit", net7OwnedExit)
 	t.Run("publicExit", net7PublicExit)
 }

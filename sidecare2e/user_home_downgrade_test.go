@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
-	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -237,10 +236,7 @@ func TestE2eUserHome8HostedTeamLapse(t *testing.T) {
 
 func requireUserHomeDowngradePrivateNetwork(t *testing.T) {
 	t.Helper()
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("the downgrade fixture requires a namespace with only loopback up: %v", err)
-	}
+	requireLoopbackOnly(t, "the downgrade fixture")
 }
 
 func userHomeDowngradeWorldSettings() *WorldSettings {

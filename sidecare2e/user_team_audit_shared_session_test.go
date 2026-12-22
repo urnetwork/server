@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"net/http"
 	"slices"
 	"testing"
@@ -27,10 +26,7 @@ import (
 
 func userTeam8RequirePrivateNamespace(t *testing.T) {
 	t.Helper()
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("TEAM-8 needs an isolated, up loopback interface: %v", err)
-	}
+	requireLoopbackOnly(t, "TEAM-8")
 }
 
 func userTeam8CompanionWorld(ctx context.Context, t testing.TB, name string) (*World, *WorldTeam, *WorldTeamMember) {
