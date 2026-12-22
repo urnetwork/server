@@ -33,8 +33,18 @@ func TestE2eUserPar5HolderAway(t *testing.T) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Laptop = false
+		deskSettings := defaultUserParDeskSettings()
+		settings.OpenApp = func(t testing.TB, device *userSdkPhone) *sdk.Sidecar {
+			t.Helper()
+			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, device.space, device.keyStore, nil, device.settings, deskSettings.holdSessions)
+			if err != nil {
+				t.Fatalf("open Dana's app: %v", err)
+			}
+			hearCaseApp(t, app)
+			return app
+		}
 		variant := newUserVariantWorld(t, settings)
-		desk := &userParDesk{settings: defaultUserParDeskSettings(), stock: stock, random: stock.rand(), world: variant.World, space: variant.Space, model: model}
+		desk := &userParDesk{settings: deskSettings, stock: stock, random: stock.rand(), world: variant.World, space: variant.Space, model: model}
 		ctx, cancel := variant.World.StepContext(t.Context(), desk.settings.CaseTimeout)
 		defer cancel()
 
