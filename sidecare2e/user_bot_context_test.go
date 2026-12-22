@@ -65,6 +65,10 @@ func TestE2eUserBot4(t *testing.T) {
 		runUserBot4CrashChild(t)
 		return
 	}
+	if variant := os.Getenv("SIDECAR_E2E_VARIANT"); variant == userVariantStore || variant == userVariantIsland {
+		runUserBot4Variant(t, newUserVariantRun(t, "BOT-4", userVariantStore, userVariantIsland))
+		return
+	}
 	qualification := userBot4QualificationFor(t)
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
