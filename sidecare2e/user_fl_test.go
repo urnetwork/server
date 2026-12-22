@@ -26,6 +26,7 @@ import (
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"github.com/urnetwork/sidecar/sidecartest/conformance"
 )
@@ -165,7 +166,7 @@ func TestE2eUserFl1(t *testing.T) {
 		// 1. Beside the picker.
 		phone.teeOnly(t, true)
 		vaultId, path := userFlModelsFile(t, ctx, phone.device)
-		qualification.at(t, ctx, stack.world.World, userFl1TeeOnly, phone.device, vaultId, path)
+		qualification.at(t, ctx, stack.store, userFl1TeeOnly, phone.device, vaultId, path)
 		listed := phone.picker(t, false)
 		if rows := userFlHarnessRows(listed); len(rows) != 0 {
 			t.Fatalf("TEE only left sessions in the picker: %v", rows)
@@ -245,11 +246,11 @@ func TestE2eUserFl1(t *testing.T) {
 			}
 		}
 		stack.member.checkOrigins(t, ctx)
-		requireUserDirectCalls(t, stack.world, 0)
+		requireUserFlBrokerIdle(t, stack.world)
 
 		// 4. Off again, from the terminal.
 		phone.cli.setModels(t, ctx, "--tee-only=off")
-		qualification.at(t, ctx, stack.world.World, userFl1Lifted, phone.device, vaultId, path)
+		qualification.at(t, ctx, stack.store, userFl1Lifted, phone.device, vaultId, path)
 		phone.awaitOffers(t, ctx, userFlClaudeSession, userFlCodexSession)
 		send := userFlAnswer{question: "Send a task to ", reply: "y"}
 		first := phone.runInSession(t, ctx, claude, "opus 5.5", startedTask,
@@ -262,7 +263,7 @@ func TestE2eUserFl1(t *testing.T) {
 			t.Fatal("a session holds a task it was never sent")
 		}
 		stack.member.checkOrigins(t, ctx, first.Id, second.Id)
-		requireUserDirectCalls(t, stack.world, 0)
+		requireUserFlBrokerIdle(t, stack.world)
 		checkUserFlPrivacy(t, stack.world.World, capture)
 		qualification.complete()
 	})
@@ -270,7 +271,7 @@ func TestE2eUserFl1(t *testing.T) {
 
 // Checks the agent's two calls: harness_run refused with the cause and the way
 // out, and its note to Dana sent after it.
-func checkUserFlAgentRun(t testing.TB, ctx context.Context, device *sidecart3.T3Device, ends map[string]*sidecar.HarnessEvent, note string) {
+func checkUserFlAgentRun(t testing.TB, ctx context.Context, device *userFlDevice, ends map[string]*sidecar.HarnessEvent, note string) {
 	t.Helper()
 	delegate, tell := ends["delegate"], ends["tell"]
 	if len(ends) != 2 || delegate == nil || tell == nil {
@@ -296,7 +297,11 @@ func checkUserFlAgentRun(t testing.TB, ctx context.Context, device *sidecart3.T3
 	if err != nil {
 		t.Fatal(err)
 	}
-	thread, err := userBotAgentsClient(t, device).Thread(ctx, repoId, threadId)
+	client, err := device.Sidecar().AgentsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread, err := client.Thread(ctx, repoId, threadId)
 	if err != nil || len(thread.Messages) != 1 || thread.Messages[0].Message.Body != note {
 		t.Fatalf("Dana does not have her agent's note: %v", err)
 	}
@@ -318,18 +323,17 @@ func TestE2eUserFl2(t *testing.T) {
 	executable := buildUserGatewayUr(t)
 	openUserFlHarnessPaths(t)
 	texts := userFlHarnessDisclosures(t)
-	runSafetyDisclosureWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
-		publishUserFlTeeModel(t, ctx, world)
+	runUserFlWorld(t, texts, nil, func(ctx context.Context, t testing.TB, world *teeComputeWorld) {
 		team := newUserFlTeam(t, ctx, world, executable)
 		devices := team.join(t, ctx, world, "bob", "bob-phone", "bob-laptop", "bob-old-laptop")
-		bob := setUpUserFlMember(t, ctx, world, texts, newUserFlTeePath(t), devices...)
+		bob := setUpUserFlMember(t, ctx, world, nil, devices...)
 		phone, laptop, old := newUserFlPhone(t, ctx, executable, devices[0]), newUserFlLaptop(t, ctx, executable, devices[1], nil), devices[2]
 		laptop.install(t, ctx, userFlClaude)
 		laptop.install(t, ctx, userFlCodex)
 		claude := laptop.open(t, ctx, userFlClaude, userFlClaudeSession, "claude")
 		codex := laptop.open(t, ctx, userFlCodex, userFlCodexSession, "codex")
 		phone.awaitOffers(t, ctx, userFlClaudeSession, userFlCodexSession)
-		tagged, err := team.AddTagged(ctx, team.ana, "ci", 1)
+		tagged, err := team.AddTagged(ctx, team.ana.t3, "ci", 1)
 		if err != nil {
 			t.Fatalf("add the tagged CI runner: %v", err)
 		}
@@ -385,11 +389,12 @@ func TestE2eUserFl2(t *testing.T) {
 			t.Fatalf("the phone names the sessions %v", names)
 		}
 		vaultId, path := bob.vaultId, sidecar.MemberHarnessConfigPath
+		store := &userPlanHostedStore{world: world.World}
 		phone.teeOnly(t, false)
 
 		// 1. A floor of AP.
 		team.push(t, ctx, "AP", []string{"*"}, devices...)
-		qualification.at(t, ctx, world.World, userFl2Floor, phone.device, vaultId, path)
+		qualification.at(t, ctx, store, userFl2Floor, phone.device, vaultId, path)
 		rows(map[string]string{names[userFlClaude]: userFlFloorText, names[userFlCodex]: userFlFloorText})
 		checkUserFlRunRefused(t, phone.cli.converse(ctx, nil, userFlRunArgs("opus 5.5", refusedTask)...), userFlFloorText, "Choose one of those models")
 		if cards := phone.cards(t); len(cards) != 0 {
@@ -399,7 +404,7 @@ func TestE2eUserFl2(t *testing.T) {
 
 		// 2. Claude Code is on the list and Codex is not.
 		team.push(t, ctx, "none", []string{"chutes", "harness:claude"}, devices...)
-		qualification.at(t, ctx, world.World, userFl2Providers, phone.device, vaultId, path)
+		qualification.at(t, ctx, store, userFl2Providers, phone.device, vaultId, path)
 		rows(map[string]string{names[userFlClaude]: "", names[userFlCodex]: userFlNoCodex})
 		disclosure := userFlAnswer{question: "harness:claude  v", reply: "y"}
 		send := userFlAnswer{question: "Send a task to ", reply: "y"}
@@ -430,7 +435,7 @@ func TestE2eUserFl2(t *testing.T) {
 			}
 		}
 		bob.checkOrigins(t, ctx, first.Id, second.Id, third.Id)
-		requireUserDirectCalls(t, world, 0)
+		requireUserFlBrokerIdle(t, world)
 		checkUserFlPrivacy(t, world.World, capture)
 		qualification.complete()
 	})
@@ -465,7 +470,7 @@ func TestE2eUserFl3(t *testing.T) {
 		// 2. TEE only goes on while it waits.
 		phone.teeOnly(t, true)
 		vaultId, path := userFlModelsFile(t, ctx, phone.device)
-		qualification.at(t, ctx, stack.world.World, userFl3Waiting, phone.device, vaultId, path)
+		qualification.at(t, ctx, stack.store, userFl3Waiting, phone.device, vaultId, path)
 
 		// 3. The turn ends, and the session is handed nothing.
 		if handed := claude.finish(t); handed != "" {
@@ -480,7 +485,7 @@ func TestE2eUserFl3(t *testing.T) {
 
 		// Also: off again, a new task starts and the refused one stays refused.
 		phone.teeOnly(t, false)
-		qualification.at(t, ctx, stack.world.World, userFl3Lifted, phone.device, vaultId, path)
+		qualification.at(t, ctx, stack.store, userFl3Lifted, phone.device, vaultId, path)
 		claude.prompt(t, "Look at the build output again.")
 		offer = userFlOfferOf(t, phone.awaitOffers(t, ctx, userFlClaudeSession), userFlClaudeSession)
 		started := phone.start(t, offer, startedTask)
@@ -490,7 +495,7 @@ func TestE2eUserFl3(t *testing.T) {
 			t.Fatal("the session received the refused task")
 		}
 		stack.member.checkOrigins(t, ctx, started)
-		requireUserDirectCalls(t, stack.world, 0)
+		requireUserFlBrokerIdle(t, stack.world)
 		checkUserFlPrivacy(t, stack.world.World, capture)
 		qualification.complete()
 	})
@@ -505,24 +510,24 @@ const (
 // nothing, and one started with `ur claude` everything, since only its model
 // calls go through the gateway to a model in a TEE.
 func TestE2eUserFl4(t *testing.T) {
-	skipUserFlStoreVariant(t, "FL-4")
-	qualification := readUserFlQualification(t, "FL-4", []string{"hosted"}, userFl4Refused, userFl4Gateway)
+	qualification := readUserFlQualification(t, "FL-4", []string{"hosted", "store"}, userFl4Refused, userFl4Gateway)
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
 	texts := userFlHarnessDisclosures(t)
-	runUserFlGatewayWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
-		publishUserFlTeeModel(t, ctx, world)
+	if qualification.onStore() {
+		runUserFl4Store(t, executable, texts, qualification)
+		return
+	}
+	runUserFlWorld(t, texts, configureUserFlGatewayWorld, func(ctx context.Context, t testing.TB, world *teeComputeWorld) {
 		capture := world.T3().Net().Capture()
-		fileText := "Harpsichord rehearsal in the east hall " + capture.CanaryText("a file's text")
-		mailText := "The private rehearsal room is room 614. " + capture.CanaryText("a message's text")
-		const code = "482913"
+		content := newUserFl4Content(capture)
 		network := world.addNetwork(ctx, "dana", 2, world.configureDirectDevice)
 		smoke := defaultWorldSmokeSettings()
-		smoke.Mail.Subject, smoke.Mail.Body = "Rehearsal time", mailText
+		smoke.Mail.Subject, smoke.Mail.Body = userFl4Subject, content.mail
 		if err := worldAgeNetwork(ctx, network.NetworkId, smoke.Mail.SenderNetworkAge); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := world.SaveAclPolicy(ctx, network, network.Owner(), worldAclPolicy(smoke.Mail.AclGrants...)); err != nil {
+		if _, err := world.SaveAclPolicy(ctx, network, network.Owner(), string(userFl4Policy(t, smoke.Mail.AclGrants))); err != nil {
 			t.Fatal(err)
 		}
 		mailbox := worldSmokeMailInbound(t, world.World, smoke, network)
@@ -530,96 +535,148 @@ func TestE2eUserFl4(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		message := newUserFlMail(t, rehearsal)
-		signIn := newUserFlMail(t, deliverUserFlMail(t, ctx, world.World, mailbox, "Your sign-in code", "Your sign-in code is "+code+"."))
-		tee := newUserFlTeePath(t)
-		member := setUpUserFlMember(t, ctx, world, texts, tee, network.Clients...)
-		world.ledger.allowNetwork(sidecar.Id(network.NetworkId))
-		document := newUserFlDocument(t, ctx, world.World, network, fileText)
-
-		laptop := newUserFlLaptop(t, ctx, executable, network.Owner(), member.infers[0].Router)
-		for _, tier := range []string{"opus", "sonnet", "haiku"} {
-			laptop.cli.setModels(t, ctx, userFlTierArgs(userFlClaude, tier)...)
+		code := deliverUserFlMail(t, ctx, world.World, mailbox, userFl4CodeSubject, content.codeMail)
+		place := &userFlPlace{world: world, store: &userPlanHostedStore{world: world.World}, networkId: sidecar.Id(network.NetworkId),
+			member: setUpUserFlMember(t, ctx, world, nil, userFlDevicesOf(t, network.Clients...)...),
+			share: func(t testing.TB, ctx context.Context) sidecar.Id {
+				t.Helper()
+				repoId, err := network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+				if err != nil {
+					t.Fatal(err)
+				}
+				awaitWorldRepoKeys(t, ctx, world.World, network, repoId)
+				return repoId
+			},
+			checkPrivacy: func(t testing.TB, ctx context.Context) {
+				t.Helper()
+				checkUserFlPrivacy(t, world.World, capture)
+			},
 		}
-		laptop.install(t, ctx, userFlClaude, "--gateway")
-		laptop.cli.setModels(t, ctx, "--tee-only=on")
-		vaultId, path := userFlModelsFile(t, ctx, laptop.device)
-		qualification.at(t, ctx, world.World, userFl4Refused, laptop.device, vaultId, path)
-
-		// 1. A session on her own plan.
-		own := laptop.open(t, ctx, userFlClaude, "dana-own-plan", "claude")
-		own.prompt(t, "Where is the rehearsal?")
-		refused := func() {
-			t.Helper()
-			for _, call := range []*userFlToolCall{document.read, message.read, document.search} {
-				own.toolRefused(t, call, userFlTeeOnlyText, userFlGatewayRemedy, fileText, mailText)
-			}
-		}
-		refused()
-		checkUserFlWrite(t, ctx, world.World, own, network)
-		laptop.vendor.checkBlind(t, own.asks, fileText, mailText)
-
-		// 2. ur status names it with the fix.
-		laptop.checkStatus(t, ctx, userFlClaude, userFlTeeOnlyText, userFlGatewayRemedy, 1, fileText, mailText)
-
-		// 3. The same calls from a session started with ur claude.
-		const gatewayCalls = 7
-		if err := tee.model.Script(userFlTeeTurns(gatewayCalls)...); err != nil {
-			t.Fatal(err)
-		}
-		vendorCalls := laptop.vendor.count()
-		gateway := laptop.open(t, ctx, userFlClaude, "dana-gateway", "ur", "claude")
-		if reply := gateway.prompt(t, "Where is the rehearsal?"); reply.Answer != userFlTeeAnswer {
-			t.Fatalf("the gateway session's model answered %q", reply.Answer)
-		}
-		document.check(t, gateway)
-		if text := message.text(t, gateway); text != mailText {
-			t.Fatalf("the gateway session read another message: %q", text)
-		}
-		qualification.at(t, ctx, world.World, userFl4Gateway, laptop.device, vaultId, path)
-
-		// Also: a sign-in code stays withheld until Dana allows it.
-		if text := signIn.text(t, gateway); strings.Contains(text, code) || !strings.HasPrefix(text, "a sign-in code from ") || !strings.HasSuffix(text, "(withheld)") {
-			t.Fatalf("the sign-in code was not withheld: %q", text)
-		}
-		if tee.model.Saw([]byte(code)) {
-			t.Fatal("the TEE model was given a withheld sign-in code")
-		}
-		laptop.cli.setModels(t, ctx, "--sign-in-mail=allow")
-		if text := signIn.text(t, gateway); !strings.Contains(text, code) {
-			t.Fatalf("the sign-in code is withheld after Dana allowed it: %q", text)
-		}
-		laptop.cli.setModels(t, ctx, "--sign-in-mail=withhold")
-		if text := signIn.text(t, gateway); strings.Contains(text, code) {
-			t.Fatal("the sign-in code is given after Dana withheld it again")
-		}
-		tee.checkSession(t, gateway, fileText, mailText, code)
-		if calls := laptop.vendor.count(); calls != vendorCalls {
-			t.Fatalf("the gateway session sent the vendor's API %d requests", calls-vendorCalls)
-		}
-
-		// The gateway's session lends the other one nothing.
-		laptop.checkStatus(t, ctx, userFlClaude, userFlTeeOnlyText, userFlGatewayRemedy, 1, fileText, mailText)
-		refused()
-		laptop.vendor.checkBlind(t, own.asks, fileText, mailText, code)
-
-		// Also: TEE only off gives the first session the tools at its next call.
-		laptop.cli.setModels(t, ctx, "--tee-only=off")
-		document.check(t, own)
-		if text := message.text(t, own); text != mailText {
-			t.Fatalf("the own-plan session read another message: %q", text)
-		}
-		laptop.checkStatus(t, ctx, userFlClaude, userFlTeeOnlyText, userFlGatewayRemedy, 0)
-		if laptop.vendor.count() != own.asks || !laptop.vendor.saw(0, fileText) || !laptop.vendor.saw(0, mailText) {
-			t.Fatal("the vendor's API never saw what the lifted rule gives its session")
-		}
-		own.close(t)
-		gateway.close(t)
-		member.checkSessions(t, ctx, 0, 1, gateway.asks, own, gateway)
-		requireUserDirectCalls(t, world, 0)
-		checkUserFlPrivacy(t, world.World, capture)
-		qualification.complete()
+		runUserFl4(t, ctx, executable, qualification, place, content,
+			newUserFlMail(t, rehearsal.Read.RepoId, rehearsal.Entry.Entry, mcp.McpTrustUntrusted),
+			newUserFlMail(t, code.Read.RepoId, code.Entry.Entry, mcp.McpTrustUntrusted))
 	})
+}
+
+const (
+	userFl4Subject     = "Rehearsal time"
+	userFl4CodeSubject = "Your sign-in code"
+)
+
+// What Dana keeps: her file, and the two messages in her mailbox.
+type userFl4Content struct {
+	file     string
+	mail     string
+	code     string
+	codeMail string
+}
+
+func newUserFl4Content(capture *sidecartest.PrivacyCapture) *userFl4Content {
+	const code = "482913"
+	return &userFl4Content{
+		file: "Harpsichord rehearsal in the east hall " + capture.CanaryText("a file's text"),
+		mail: "The private rehearsal room is room 614. " + capture.CanaryText("a message's text"),
+		code: code, codeMail: "Your sign-in code is " + code + ".",
+	}
+}
+
+// Dana's policy: her mail as the grants give it, and every provider, since
+// TEE only is her own setting here.
+func userFl4Policy(t testing.TB, grants []string) []byte {
+	t.Helper()
+	rows := []json.RawMessage{}
+	for _, grant := range grants {
+		rows = append(rows, json.RawMessage(grant))
+	}
+	return userFlPolicy(t, map[string]any{"providers": []string{"*"}}, map[string]any{"grants": rows})
+}
+
+func runUserFl4(t testing.TB, ctx context.Context, executable string, qualification *userFlQualification, place *userFlPlace, content *userFl4Content,
+	message, signIn *userFlMail) {
+	t.Helper()
+	world, member := place.world, place.member
+	place.fund(ctx)
+	document := place.newDocument(t, ctx, content.file)
+
+	laptop := newUserFlLaptop(t, ctx, executable, member.devices[0], member.infers[0].Router)
+	for _, tier := range []string{"opus", "sonnet", "haiku"} {
+		laptop.cli.setModels(t, ctx, userFlTierArgs(userFlClaude, tier)...)
+	}
+	laptop.install(t, ctx, userFlClaude, "--gateway")
+	laptop.cli.setModels(t, ctx, "--tee-only=on")
+	vaultId, path := userFlModelsFile(t, ctx, laptop.device)
+	qualification.at(t, ctx, place.store, userFl4Refused, laptop.device, vaultId, path)
+
+	// 1. A session on her own plan.
+	own := laptop.open(t, ctx, userFlClaude, "dana-own-plan", "claude")
+	own.prompt(t, "Where is the rehearsal?")
+	refused := func() {
+		t.Helper()
+		for _, call := range []*userFlToolCall{document.read, message.read, document.search} {
+			own.toolRefused(t, call, userFlTeeOnlyText, userFlGatewayRemedy, content.file, content.mail)
+		}
+	}
+	refused()
+	place.checkWrite(t, ctx, own)
+	laptop.vendor.checkBlind(t, own.asks, content.file, content.mail)
+
+	// 2. ur status names it with the fix.
+	laptop.checkStatus(t, ctx, userFlClaude, userFlTeeOnlyText, userFlGatewayRemedy, 1, content.file, content.mail)
+
+	// 3. The same calls from a session started with ur claude.
+	const gatewayCalls = 7
+	scriptUserFlTeeCalls(t, world, gatewayCalls)
+	vendorCalls := laptop.vendor.count()
+	gateway := laptop.open(t, ctx, userFlClaude, "dana-gateway", "ur", "claude")
+	if reply := gateway.prompt(t, "Where is the rehearsal?"); reply.Answer != userFlTeeAnswer {
+		t.Fatalf("the gateway session's model answered %q", reply.Answer)
+	}
+	document.check(t, gateway)
+	if text := message.text(t, gateway); text != content.mail {
+		t.Fatalf("the gateway session read another message: %q", text)
+	}
+	qualification.at(t, ctx, place.store, userFl4Gateway, laptop.device, vaultId, path)
+
+	// Also: a sign-in code stays withheld until Dana allows it.
+	if text := signIn.text(t, gateway); strings.Contains(text, content.code) || !strings.HasPrefix(text, "a sign-in code from ") || !strings.HasSuffix(text, "(withheld)") {
+		t.Fatalf("the sign-in code was not withheld: %q", text)
+	}
+	if userFlTeeSaw(world, content.code) {
+		t.Fatal("the TEE model was given a withheld sign-in code")
+	}
+	laptop.cli.setModels(t, ctx, "--sign-in-mail=allow")
+	if text := signIn.text(t, gateway); !strings.Contains(text, content.code) {
+		t.Fatalf("the sign-in code is withheld after Dana allowed it: %q", text)
+	}
+	laptop.cli.setModels(t, ctx, "--sign-in-mail=withhold")
+	if text := signIn.text(t, gateway); strings.Contains(text, content.code) {
+		t.Fatal("the sign-in code is given after Dana withheld it again")
+	}
+	checkUserFlTeeCalls(t, ctx, world, gateway, content.file, content.mail, content.code)
+	if calls := laptop.vendor.count(); calls != vendorCalls {
+		t.Fatalf("the gateway session sent the vendor's API %d requests", calls-vendorCalls)
+	}
+
+	// The gateway's session lends the other one nothing.
+	laptop.checkStatus(t, ctx, userFlClaude, userFlTeeOnlyText, userFlGatewayRemedy, 1, content.file, content.mail)
+	refused()
+	laptop.vendor.checkBlind(t, own.asks, content.file, content.mail, content.code)
+
+	// Also: TEE only off gives the first session the tools at its next call.
+	laptop.cli.setModels(t, ctx, "--tee-only=off")
+	document.check(t, own)
+	if text := message.text(t, own); text != content.mail {
+		t.Fatalf("the own-plan session read another message: %q", text)
+	}
+	laptop.checkStatus(t, ctx, userFlClaude, userFlTeeOnlyText, userFlGatewayRemedy, 0)
+	if laptop.vendor.count() != own.asks || !laptop.vendor.saw(0, content.file) || !laptop.vendor.saw(0, content.mail) {
+		t.Fatal("the vendor's API never saw what the lifted rule gives its session")
+	}
+	own.close(t)
+	gateway.close(t)
+	member.checkSessions(t, ctx, 0, 1, gateway.asks, own, gateway)
+	place.checkPrivacy(t, ctx)
+	qualification.complete()
 }
 
 const (
@@ -629,91 +686,109 @@ const (
 
 // Ana's floor holds the team's files back from Bob's Codex on his own ChatGPT
 // plan, whatever his own setting, and gives them to the same Codex once its
-// model calls go through the gateway.
+// model calls go through the gateway. A Community network has one member (a
+// Team tier invites another), so on the store Ana's own Codex meets her floor.
 func TestE2eUserFl5(t *testing.T) {
-	skipUserFlStoreVariant(t, "FL-5")
-	qualification := readUserFlQualification(t, "FL-5", []string{"hosted"}, userFl5Floor, userFl5Gateway)
+	qualification := readUserFlQualification(t, "FL-5", []string{"hosted", "store"}, userFl5Floor, userFl5Gateway)
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
 	texts := userFlHarnessDisclosures(t)
-	runUserFlGatewayWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
-		publishUserFlTeeModel(t, ctx, world)
+	if qualification.onStore() {
+		runUserFl5Store(t, executable, texts, qualification)
+		return
+	}
+	runUserFlWorld(t, texts, configureUserFlGatewayWorld, func(ctx context.Context, t testing.TB, world *teeComputeWorld) {
 		capture := world.T3().Net().Capture()
-		report := "The quarterly plan moves to the north office " + capture.CanaryText("a team file's text")
-		const reportPath = "reports/plan.txt"
 		team := newUserFlTeam(t, ctx, world, executable)
 		devices := team.join(t, ctx, world, "bob", "bob-laptop", "bob-phone")
-		tee := newUserFlTeePath(t)
-		bob := setUpUserFlMember(t, ctx, world, texts, tee, devices...)
-		world.ledger.allowNetwork(sidecar.Id(team.NetworkId))
-		if _, err := team.ana.EvsClient(); err != nil {
-			t.Fatal(err)
+		place := &userFlPlace{world: world, store: &userPlanHostedStore{world: world.World}, networkId: sidecar.Id(team.NetworkId),
+			member: setUpUserFlMember(t, ctx, world, nil, devices...),
+			share: func(t testing.TB, ctx context.Context) sidecar.Id {
+				t.Helper()
+				repo, err := team.CreateRepo(ctx, team.ana.t3, protocol.RepoKind_REPO_KIND_GENERAL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := team.Grant(ctx, team.ana.t3, repo.RepoId(), devices[0].MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_READER); err != nil {
+					t.Fatal(err)
+				}
+				awaitUserFlKeys(t, ctx, append([]*userFlDevice{team.ana}, devices...), repo.RepoId())
+				return repo.RepoId()
+			},
+			checkPrivacy: func(t testing.TB, ctx context.Context) {
+				t.Helper()
+				checkUserFlPrivacy(t, world.World, capture)
+			},
 		}
-		repo, err := team.CreateRepo(ctx, team.ana, protocol.RepoKind_REPO_KIND_GENERAL)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := team.Grant(ctx, team.ana, repo.RepoId(), devices[0].MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_READER); err != nil {
-			t.Fatal(err)
-		}
-		awaitUserFlKeys(t, ctx, append([]*sidecart3.T3Device{team.ana}, devices...), repo.RepoId())
-		if _, err := repo.Write(ctx, &sidecar.EvsWriteArgs{Path: reportPath, Content: strings.NewReader(report), Size: int64(len(report))}); err != nil {
-			t.Fatal(err)
-		}
-		call := &userFlToolCall{name: "evs_read", args: map[string]any{"repo": repo.RepoId().String(), "path": reportPath}}
-		read := func(session *userFlSession) {
+		runUserFl5(t, ctx, executable, qualification, place, capture, team.ana, func(floor string) {
 			t.Helper()
-			var answer struct{ Data struct{ Content string } }
-			session.toolAnswer(t, call, &answer)
-			if answer.Data.Content != report {
-				t.Fatalf("Codex read %q, want Ana's report", answer.Data.Content)
-			}
-		}
-
-		laptop := newUserFlLaptop(t, ctx, executable, devices[0], bob.infers[0].Router)
-		laptop.cli.setModels(t, ctx, userFlTierArgs(userFlCodex, "model")...)
-		laptop.cli.setModels(t, ctx, "--tee-only=off")
-		laptop.install(t, ctx, userFlCodex, "--gateway")
-		vaultId, path := bob.vaultId, sidecar.MemberHarnessConfigPath
-
-		// 1. Codex on his own plan, under Ana's floor.
-		team.push(t, ctx, "AP", []string{"*"}, devices...)
-		qualification.at(t, ctx, world.World, userFl5Floor, laptop.device, vaultId, path)
-		const remedy = "codex --profile ur"
-		own := laptop.open(t, ctx, userFlCodex, "bob-own-plan", "codex")
-		own.prompt(t, "What does the plan say?")
-		own.toolRefused(t, call, userFlFloorText, remedy, report)
-		laptop.checkStatus(t, ctx, userFlCodex, userFlFloorText, remedy, 1, report)
-		laptop.vendor.checkBlind(t, own.asks, report)
-
-		// 2. The same read through the gateway.
-		if err := tee.model.Script(userFlTeeTurns(2)...); err != nil {
-			t.Fatal(err)
-		}
-		gateway := laptop.open(t, ctx, userFlCodex, "bob-gateway", "codex", "--profile", "ur")
-		if reply := gateway.prompt(t, "What does the plan say?"); reply.Answer != userFlTeeAnswer {
-			t.Fatalf("the gateway session's model answered %q", reply.Answer)
-		}
-		read(gateway)
-		qualification.at(t, ctx, world.World, userFl5Gateway, laptop.device, vaultId, path)
-		tee.checkSession(t, gateway, report)
-		own.toolRefused(t, call, userFlFloorText, remedy, report)
-		laptop.vendor.checkBlind(t, own.asks, report)
-
-		// Also: no floor, and his own plan's session reads again.
-		team.push(t, ctx, "none", []string{"*"}, devices...)
-		read(own)
-		laptop.checkStatus(t, ctx, userFlCodex, userFlFloorText, remedy, 0)
-		if laptop.vendor.count() != own.asks || !laptop.vendor.saw(0, report) {
-			t.Fatal("the vendor's API never saw what the lifted floor gives its session")
-		}
-		own.close(t)
-		gateway.close(t)
-		bob.checkSessions(t, ctx, 0, 1, gateway.asks, own, gateway)
-		requireUserDirectCalls(t, world, 0)
-		checkUserFlPrivacy(t, world.World, capture)
-		qualification.complete()
+			team.push(t, ctx, floor, []string{"*"}, devices...)
+		})
 	})
+}
+
+// owner writes the report and push saves the network's floor.
+func runUserFl5(t testing.TB, ctx context.Context, executable string, qualification *userFlQualification, place *userFlPlace,
+	capture *sidecartest.PrivacyCapture, owner *userFlDevice, push func(floor string)) {
+	t.Helper()
+	world, member := place.world, place.member
+	report := "The quarterly plan moves to the north office " + capture.CanaryText("a team file's text")
+	const reportPath = "reports/plan.txt"
+	place.fund(ctx)
+	repoId := place.share(t, ctx)
+	if _, err := owner.Sidecar().EvsClient().Repo(repoId).Write(ctx, &sidecar.EvsWriteArgs{Path: reportPath, Content: strings.NewReader(report), Size: int64(len(report))}); err != nil {
+		t.Fatal(err)
+	}
+	call := &userFlToolCall{name: "evs_read", args: map[string]any{"repo": repoId.String(), "path": reportPath}}
+	read := func(session *userFlSession) {
+		t.Helper()
+		var answer struct{ Data struct{ Content string } }
+		session.toolAnswer(t, call, &answer)
+		if answer.Data.Content != report {
+			t.Fatalf("Codex read %q, want Ana's report", answer.Data.Content)
+		}
+	}
+
+	laptop := newUserFlLaptop(t, ctx, executable, member.devices[0], member.infers[0].Router)
+	laptop.cli.setModels(t, ctx, userFlTierArgs(userFlCodex, "model")...)
+	laptop.cli.setModels(t, ctx, "--tee-only=off")
+	laptop.install(t, ctx, userFlCodex, "--gateway")
+	vaultId, path := member.vaultId, sidecar.MemberHarnessConfigPath
+
+	// 1. Codex on the person's own plan, under Ana's floor.
+	push("AP")
+	qualification.at(t, ctx, place.store, userFl5Floor, laptop.device, vaultId, path)
+	const remedy = "codex --profile ur"
+	own := laptop.open(t, ctx, userFlCodex, "own-plan", "codex")
+	own.prompt(t, "What does the plan say?")
+	own.toolRefused(t, call, userFlFloorText, remedy, report)
+	laptop.checkStatus(t, ctx, userFlCodex, userFlFloorText, remedy, 1, report)
+	laptop.vendor.checkBlind(t, own.asks, report)
+
+	// 2. The same read through the gateway.
+	scriptUserFlTeeCalls(t, world, 2)
+	gateway := laptop.open(t, ctx, userFlCodex, "gateway", "codex", "--profile", "ur")
+	if reply := gateway.prompt(t, "What does the plan say?"); reply.Answer != userFlTeeAnswer {
+		t.Fatalf("the gateway session's model answered %q", reply.Answer)
+	}
+	read(gateway)
+	qualification.at(t, ctx, place.store, userFl5Gateway, laptop.device, vaultId, path)
+	checkUserFlTeeCalls(t, ctx, world, gateway, report)
+	own.toolRefused(t, call, userFlFloorText, remedy, report)
+	laptop.vendor.checkBlind(t, own.asks, report)
+
+	// Also: no floor, and the own plan's session reads again.
+	push("none")
+	read(own)
+	laptop.checkStatus(t, ctx, userFlCodex, userFlFloorText, remedy, 0)
+	if laptop.vendor.count() != own.asks || !laptop.vendor.saw(0, report) {
+		t.Fatal("the vendor's API never saw what the lifted floor gives its session")
+	}
+	own.close(t)
+	gateway.close(t)
+	member.checkSessions(t, ctx, 0, 1, gateway.asks, own, gateway)
+	place.checkPrivacy(t, ctx)
+	qualification.complete()
 }
 
 // Compare both paths and bytes without following any links. Harness config,
