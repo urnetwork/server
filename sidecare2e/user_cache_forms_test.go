@@ -47,6 +47,7 @@ func TestE2eUserCache22(t *testing.T) {
 			shown += charged
 			stock.at(ctx, desk, runId, uint64(i), 2)
 		}
+		plan.checkAnswered(t)
 		world.checkCharges(ctx, caller, shown)
 		checkCache21DeskPrivacy(t, world.World)
 		stock.finish(t)
@@ -61,7 +62,7 @@ func runUserCache22Route(ctx context.Context, t testing.TB, desk *cache21Desk, r
 	cached, charged := uint64(0), uint64(0)
 	for i := range userCache22Prompts {
 		path, answer := fmt.Sprintf("note-%d.txt", i+1), fmt.Sprintf("Note %d is saved.", i+1)
-		prompt := fmt.Sprintf("Save note %d in %s.", i+1, path)
+		prompt := fmt.Sprintf("Save note %d.", i+1)
 		if err := route.script(
 			&cache21DeskAnswer{part: route.part, last: prompt, calls: cache21DeskPlanned(t, fmt.Sprint(i+1), "Save the note",
 				cache21DeskCall(t, fmt.Sprintf("call-write-%d", i+1), "write", map[string]string{"path": path, "content": fmt.Sprintf("Note %d. %s", i+1, canary)}))},
@@ -174,6 +175,7 @@ func TestE2eUserCache21(t *testing.T) {
 			shown += charged
 			stock.at(ctx, desk, runId, uint64(i), uint64(len(routes)))
 		}
+		plan.checkAnswered(t)
 		world.checkCharges(ctx, caller, shown)
 		checkCache21DeskPrivacy(t, world.World)
 		stock.finish(t)
@@ -228,7 +230,8 @@ func runUserCache21Route(ctx context.Context, t testing.TB, desk *cache21Desk, r
 				cache21DeskCall(t, "call-wait", sidecar.HarnessToolAgentWait, map[string]string{"agent": name + "-helper"})}},
 			&cache21DeskAnswer{part: route.part, last: userCache21Helper, calls: []*computetest.ScriptedToolCall{
 				cache21DeskCall(t, "call-overwrite", "write", map[string]string{"path": userCache21Plan, "content": "Nothing."})}},
-			&cache21DeskAnswer{part: route.part, last: "call-overwrite", text: "Two lines."})
+			&cache21DeskAnswer{part: route.part, last: "call-overwrite", text: "Two lines."},
+			cache21DeskReview())
 		refused := 0
 		for _, event := range helped.events {
 			var failed bool
@@ -253,9 +256,12 @@ func runUserCache21Route(ctx context.Context, t testing.TB, desk *cache21Desk, r
 
 	own, helper := []*cache21DeskRequest{}, []*cache21DeskRequest{}
 	for _, request := range cache21DeskRequests(t, route.cache.Records()[first:]) {
-		if bytes.Contains(request.record.Body, []byte("Save the plan.")) {
+		switch {
+		case userCacheIsReview(request.record.Body):
+			// a call of its own, with no head of the run's
+		case bytes.Contains(request.record.Body, []byte("Save the plan.")):
 			own = append(own, request)
-		} else {
+		default:
 			helper = append(helper, request)
 		}
 	}

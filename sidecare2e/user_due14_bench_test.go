@@ -36,8 +36,6 @@ type due14Style string
 const (
 	due14Steady   due14Style = "steady"
 	due14Drifting due14Style = "drifting"
-	// drifting's next version, which no longer drifts but estimates as it did
-	due14Settled due14Style = "settled"
 )
 
 const (
@@ -378,7 +376,6 @@ func (self *due14Host) try(ctx context.Context, style due14Style, request harnes
 	if entries, err := os.ReadDir(self.parent); workspace == "" && err == nil && len(entries) == 1 {
 		workspace = filepath.Join(self.parent, entries[0].Name())
 	}
-	first := len(self.model.Calls())
 	prompt := "Do the task."
 	if !arm.hidden {
 		prompt = fmt.Sprintf("Do the task in %d minutes.", window/time.Minute)
@@ -416,7 +413,7 @@ func (self *due14Host) try(ctx context.Context, style due14Style, request harnes
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", request.TaskId, err)
 	}
-	calls := len(self.model.Calls()) - first
+	calls := self.worker.calls
 	turns, spent := len(observed.ModelCalls), uint64(calls)*due14CallPrice
 	result := &due14Result{clock: *clock, later: map[string]time.Duration{}, drifted: self.worker.drifted, calls: calls,
 		estimated: time.Duration(task.coreEstimate+task.extraEstimate) * time.Minute}
@@ -518,9 +515,6 @@ func measureDue14(t *testing.T, style due14Style, pins harnessbench.Provenance) 
 func due14Change(t testing.TB, style due14Style, measuredOn string, report *harnessbench.DeadlineReport) *sidecar.ComputePolicyModelChange {
 	t.Helper()
 	name := string(style)
-	if style == due14Settled {
-		name = string(due14Drifting)
-	}
 	change := &sidecar.ComputePolicyModelChange{Provider: userTeeProvider, Model: name, Family: "synthetic-" + name, ProviderModelId: report.Provenance.ModelVersion,
 		HarnessStrength: sidecar.HarnessStrengthStrong, Measured: true, MeasuredOn: measuredOn}
 	if err := record.ApplyDeadlineReport(change, measuredOn, report); err != nil {

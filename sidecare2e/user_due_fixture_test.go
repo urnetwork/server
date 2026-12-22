@@ -5,6 +5,7 @@
 package sidecare2e
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -90,6 +91,13 @@ func (self *dueClock) Now() time.Time {
 // clock in between would move the two apart.
 func (self *dueClock) nowWithLock() time.Time {
 	return self.base.Add(time.Since(self.base) + self.offset)
+}
+
+// The moved reading of a real time.
+func (self *dueClock) moved(at time.Time) time.Time {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return at.Add(self.offset)
 }
 
 // See sidecar.ClockAt.
@@ -275,6 +283,8 @@ type dueOptions struct {
 	Mail func(testing.TB, context.Context, *dueStack)
 	// The rest of each device's settings, before the device opens.
 	Configure func(*sidecar.SidecarSettings)
+	// How long the case waits for one step. Zero is the fixture's own time.
+	StepWait time.Duration
 }
 
 // The manifest's models: a strong worker, a strong one whose estimates run a
@@ -313,6 +323,7 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 	t.Helper()
 	requireUserSdkFixture(t)
 	settings := defaultDueSettings()
+	settings.TerminalTimeout = cmp.Or(options.StepWait, settings.TerminalTimeout)
 	qualification := readDueQualification(t)
 	t.Cleanup(func() { qualification.report(t) })
 	zone, start := dueAfternoon(time.Now(), settings.Lead)

@@ -58,6 +58,7 @@ func TestE2eUserModel3Browser(t *testing.T) {
 		if opened.Agent == "" || opened.Model != directFixtureModel || !opened.Created {
 			t.Fatalf("the bot tab's new chat: %+v", opened)
 		}
+		page.chat.agent = opened.Agent
 		prompt := func(text string) {
 			t.Helper()
 			page.ask(ctx, t, nil, sidecar.HarnessPageOpPrompt, map[string]any{"agent": opened.Agent, "text": text})
@@ -176,7 +177,7 @@ type userModelPageReply struct {
 
 func openUserModelPage(ctx context.Context, t testing.TB, running *sidecar.Sidecar) *userModelPage {
 	t.Helper()
-	page := &userModelPage{chat: &userModelPhoneChat{events: make(chan string, 512)}}
+	page := &userModelPage{chat: &userModelPhoneChat{device: running, events: make(chan string, 512)}}
 	page.post = func(message []byte) {
 		envelope := struct {
 			Kind  string          `json:"kind"`

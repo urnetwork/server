@@ -118,10 +118,7 @@ func (self *userPay1Laptop) checkWhereItWent(ctx context.Context, dana *sidecar.
 	}
 
 	for _, by := range []sidecar.ComputeSpendBy{sidecar.ComputeSpendByNone, sidecar.ComputeSpendByMember} {
-		spend, err := dana.Spend(ctx, by)
-		if err != nil {
-			t.Fatal(err)
-		}
+		spend := self.recentSpend(ctx, dana, by)
 		request, args, mcpArgs := "", []string{"spend"}, map[string]any{}
 		if by != sidecar.ComputeSpendByNone {
 			request, args, mcpArgs = `{"by":"`+string(by)+`"}`, append(args, "--by="+string(by)), map[string]any{"by": string(by)}
@@ -199,6 +196,51 @@ func (self *userPay1Laptop) checkWhereItWent(ctx context.Context, dana *sidecar.
 	self.askBot(ctx, dana)
 }
 
+// The 30 UTC days that every screen and tool shows, as Dana's device reads them. Their totals and their last week are
+// those of the week the charges were checked against.
+func (self *userPay1Laptop) recentSpend(ctx context.Context, dana *sidecar.ComputeClient, by sidecar.ComputeSpendBy) *sidecar.ComputeSpendView {
+	t := self.t
+	t.Helper()
+	const dayCount = 30
+	week, err := dana.Spend(ctx, by)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recent := &sidecar.ComputeSpendView{}
+	answer, err := dana.SpendRecentJSON(ctx, by)
+	if err != nil {
+		t.Fatalf("the 30 days Dana's device reads: %v", err)
+	}
+	if err := json.Unmarshal([]byte(answer), recent); err != nil {
+		t.Fatalf("Dana's device read %s: %v", answer, err)
+	}
+	if len(week.Days) != 7 || len(recent.Days) != dayCount {
+		t.Fatalf("Dana's device reads %d days, and %d of its week", len(recent.Days), len(week.Days))
+	}
+	last := func(figures []*sidecar.ComputeSpendFigures) []*sidecar.ComputeSpendFigures {
+		if len(figures) != dayCount {
+			t.Fatalf("%d of %d days have figures", len(figures), dayCount)
+		}
+		return figures[dayCount-len(week.Days):]
+	}
+	ending := *recent
+	ending.Days, ending.AllDays, ending.WindowStart = recent.Days[dayCount-len(week.Days):], last(recent.AllDays), week.WindowStart
+	ending.Lines = []*sidecar.ComputeSpendViewLine{}
+	for _, line := range recent.Lines {
+		cut := *line
+		cut.Days, cut.Rows = last(line.Days), []*sidecar.ComputeSpendViewRow{}
+		for _, view := range line.Rows {
+			row, figures := *view, *view.Row
+			figures.Days = last(figures.Days)
+			row.Row = &figures
+			cut.Rows = append(cut.Rows, &row)
+		}
+		ending.Lines = append(ending.Lines, &cut)
+	}
+	self.sameJson("the last week of 30 days", &ending, week)
+	return recent
+}
+
 // Dana asks the Bot where the credits went. Its model gets the view Dana's screen shows.
 func (self *userPay1Laptop) askBot(ctx context.Context, dana *sidecar.ComputeClient) {
 	t := self.t
@@ -206,10 +248,7 @@ func (self *userPay1Laptop) askBot(ctx context.Context, dana *sidecar.ComputeCli
 	bot := newUserPayBot(ctx, t, self.team.WorldNetwork, self.model)
 	agent := bot.agent(ctx, "dana-bot", "compute_spend")
 	defer agent.Close()
-	spend, err := dana.Spend(ctx, sidecar.ComputeSpendByMember)
-	if err != nil {
-		t.Fatal(err)
-	}
+	spend := self.recentSpend(ctx, dana, sidecar.ComputeSpendByMember)
 	got := bot.ask(ctx, agent, "where did my credits go?", "pay1-spend", "compute_spend", `{"by":"member"}`, "Most of it went to models.")
 	if want := sidecar.ComputeSpendViewModelText(spend); got != want {
 		t.Fatalf("the Bot's model was told:\n%s\nand Dana's screen shows:\n%s", got, want)

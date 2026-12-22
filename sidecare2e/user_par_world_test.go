@@ -196,6 +196,19 @@ func (self *parClock) advance(step time.Duration) {
 	}
 }
 
+// Gives the laptop's Harness a clock of its own, since the services refuse the proofs of a device whose clock runs ahead.
+// The case moves it in one step, as no real clock moves, so each session's claim, which the step would end, outlasts it.
+func parHarnessClock(clock *parClock) func(core *sidecar.SidecarSettings) {
+	return func(core *sidecar.SidecarSettings) {
+		if core.Harness == nil {
+			core.Harness = sidecar.DefaultHarnessSettings()
+		}
+		core.Harness.SetClockForTest(clock)
+		core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = time.Hour, time.Hour
+		core.Harness.SessionClaimRenewAfter = 30 * time.Minute
+	}
+}
+
 // The phone's view of the laptop's Harness: the app in process, over device SSH to the laptop's own endpoint, as PAR-2's
 // phone has it (userParPhone).
 type parPhoneView struct {
