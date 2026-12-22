@@ -259,6 +259,9 @@ func (self *userHumanRegistry) serveHttp(w http.ResponseWriter, r *http.Request)
 		answer["id"] = last
 	case "/v1/log/plain":
 		answer["line"] = "login ok password=" + last
+	case "/v1/log/trace":
+		// as written too, under a name no built-in rule takes for a secret's
+		answer["line"] = "login ok trace=" + last
 	case "/v1/log/base64":
 		answer["line"] = "login ok basic=" + base64.StdEncoding.EncodeToString([]byte(last))
 	case "/v1/log/reversed":

@@ -243,8 +243,9 @@ func TestE2eUserHuman2Service(t *testing.T) {
 			}
 		}
 		for id, form := range map[string]string{"login": "the login's receipt", "plain": "the log as written", "base64": "the log in base64"} {
-			if !strings.Contains(answers[id], "[REDACTED:") {
-				t.Errorf("%s reached the model without a marker: %q", form, answers[id])
+			// the marker of the run's own list, not one of a built-in rule that knows what a password looks like
+			if !strings.Contains(answers[id], "[REDACTED:redact:") {
+				t.Errorf("%s reached the model without the run's marker: %q", form, answers[id])
 			}
 		}
 		if answer := answers["reversed"]; !strings.Contains(answer, reversed) {
@@ -274,8 +275,16 @@ func TestE2eUserHuman2Service(t *testing.T) {
 			caveat.Sent.Model != userPolicyTee || caveat.Notice != userHumanProviderCaveat {
 			t.Fatalf("the caveat for the reversed echo: %+v", caveat)
 		}
-		if _, err := redactions.Redact([]byte(reversed)); err != nil {
+		result, err := redactions.Redact([]byte(reversed))
+		if err != nil {
 			t.Fatalf("redact the reversed echo: %v", err)
+		}
+		decided := &sidecar.RedactionDecided{}
+		if err := json.Unmarshal([]byte(result), decided); err != nil {
+			t.Fatal(err)
+		}
+		if len(decided.Caveats) != len(preview.Caveats) || decided.Caveats[0].Sent.Provider != userTeeProvider || decided.Caveats[0].Notice != userHumanProviderCaveat {
+			t.Errorf("the redaction's result does not say who read the echo: %s", result)
 		}
 		if listed := userHumanRedactions(t, dana); len(listed.Entries) != 1 {
 			t.Fatalf("Dana's list holds %d values after she redacted one", len(listed.Entries))
@@ -292,8 +301,8 @@ func TestE2eUserHuman2Service(t *testing.T) {
 		// The registry still prints the password. A run that was never given it has nothing to match it with, so no hash
 		// of it outlived the first run.
 		next := dana.newAgent(ctx, t, "log-reader", []string{"service_call"}, []*computetest.ScriptedTurn{
-			userHumanToolTurn(&computetest.ScriptedMatch{UserText: "Read the log again"}, "plain", "service_call", read("plain")),
-			userHumanTextTurn(&computetest.ScriptedMatch{ToolCallId: "plain"}, "I read it."),
+			userHumanToolTurn(&computetest.ScriptedMatch{UserText: "Read the log again"}, "trace", "service_call", read("trace")),
+			userHumanTextTurn(&computetest.ScriptedMatch{ToolCallId: "trace"}, "I read it."),
 		})
 		if err := next.view.Prompt(next.agentId, "Read the log again."); err != nil {
 			t.Fatal(err)
