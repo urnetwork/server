@@ -136,6 +136,7 @@ func withParStack(t *testing.T, settings *parStackSettings, run func(t testing.T
 		stack.workspace = t.TempDir()
 		stack.harness(t).SetHost(userBotFileWorkspace(stack.workspace))
 		stack.openDesktop(ctx, t, gitBinary, executable, binDir)
+		defer stack.reportRuns(t)
 		stack.turnReviewOff(ctx, t)
 		run(t, ctx, stack)
 	})
@@ -212,7 +213,6 @@ func (self *parStack) openDesktop(ctx context.Context, t testing.TB, gitBinary, 
 	t.Cleanup(func() {
 		if t.Failed() {
 			self.engine.report(t)
-			self.reportWaits(t)
 			self.events.report(t)
 		}
 	})
@@ -228,20 +228,40 @@ func (self *parStack) turnReviewOff(ctx context.Context, t testing.TB) {
 	terminal.finish(ctx, t)
 }
 
-// What each run of the laptop still waits for, where a case failed. The app shows only the agents it opened.
-func (self *parStack) reportWaits(t testing.TB) {
+// Where a case failed, what each run the laptop still has waits for and the record of it, which the app does not show for
+// an agent it did not open. The texts are synthetic.
+func (self *parStack) reportRuns(t testing.TB) {
+	if !t.Failed() {
+		return
+	}
 	t.Helper()
 	harness, err := self.laptop.Sidecar().Harness()
 	if err != nil {
 		t.Logf("the laptop's Harness: %v", err)
 		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := self.laptopRecord.Flush(ctx); err != nil {
+		t.Logf("flush the laptop's record: %v", err)
+	}
 	for _, agent := range harness.Agents() {
 		if agent.Run() == nil {
 			continue
 		}
+		t.Logf("%s, at work %t:", agent.Name(), agent.Running())
 		for _, record := range harness.RunWaits(agent.Run().Id()).Open {
-			t.Logf("%s waits: %s %s on %s, %s", agent.Name(), record.Row, record.Phase, record.On, record.Cause)
+			t.Logf("  waits: %s on %s, %s", record.Row, record.On, record.Cause)
+		}
+		view, err := self.laptopRecord.SessionReader().Open(ctx, self.vaultId, agent.Run().Id())
+		if err != nil {
+			t.Logf("  its record: %v", err)
+			continue
+		}
+		for _, node := range view.Nodes[max(0, len(view.Nodes)-8):] {
+			if node.Body != nil {
+				t.Logf("  record: %.600s", node.Body.GetItem())
+			}
 		}
 	}
 }

@@ -839,7 +839,7 @@ func (self *userPlanWorld) tokens() [][]byte {
 }
 
 // No credential of either company is in a store, a block's log or a device's log, nor in extra.
-func (self *userPlanWorld) checkTokens(t testing.TB, extra map[string][]byte) {
+func (self *userPlanWorld) checkTokens(t testing.TB, extras ...map[string][]byte) {
 	t.Helper()
 	tokens := self.tokens()
 	if len(tokens) < 2 {
@@ -857,13 +857,17 @@ func (self *userPlanWorld) checkTokens(t testing.TB, extra map[string][]byte) {
 	for _, device := range self.devices {
 		capture.Add(sidecartest.PrivacyClassLog, "the log of "+device.Name, []byte(strings.Join(self.SidecarLogLines(device.Name), "\n")))
 	}
-	for name, body := range extra {
-		capture.Add(sidecartest.PrivacyClassLog, name, body)
+	for _, extra := range extras {
+		for name, body := range extra {
+			capture.Add(sidecartest.PrivacyClassLog, name, body)
+		}
 	}
 	for _, view := range []*sidecartest.PrivacyCapture{capture, self.serviceLog} {
 		for _, finding := range view.Scan() {
-			if !userRecordApprovalMxFleetKey(finding) {
-				t.Errorf("a plan credential or secret is in %s (%s) as %s", finding.Source, finding.Class, finding.Form)
+			// the person's own record keeps a run's system text with its cache salt (DESIGN-COMPUTE 6.6)
+			salt := finding.Needle == "cache_salt" && finding.Form == "hex" && strings.HasPrefix(finding.Source, userPlanRecordSource)
+			if !salt && !userRecordApprovalMxFleetKey(finding) {
+				t.Errorf("a plan credential or secret is where it may not be: %s", finding)
 			}
 		}
 	}

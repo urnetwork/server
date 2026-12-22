@@ -52,8 +52,11 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 			}
 		}
 
-		// The day's work spends every credit. No enclave runs, so the account has no hour of grace.
-		world.settleInference(ctx, computer, userTool1Credits*computeLedgerCredit)
+		// The day's work on both computers, each inside its own $20 a day, spends every credit. No enclave runs, so the
+		// account has no hour of grace.
+		day := world.settings.DefaultDeviceDayNanoUsd
+		world.settleInference(ctx, world.network.Clients[1], day)
+		world.settleInference(ctx, computer, userTool1Credits*computeLedgerCredit-day)
 		world.reviewSuspensions(ctx)
 		requireState(sidecar.ComputeAccountStateSuspended, 0)
 		run.at(0, func() {

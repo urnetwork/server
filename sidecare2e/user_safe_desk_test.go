@@ -703,7 +703,15 @@ func (self *safeDeskEvents) since(index int) ([]*sidecar.HarnessEvent, int, <-ch
 func (self *safeDeskEvents) tail(count int) string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	return strings.Join(self.raw[max(0, len(self.raw)-count):], "\n")
+	shown := []string{}
+	for index := len(self.lines) - 1; 0 <= index && len(shown) < count; index -= 1 {
+		// a sample of the device every few seconds says nothing of what the agent waits for
+		if self.lines[index].Type != sidecar.HarnessEventHosts {
+			shown = append(shown, self.raw[index])
+		}
+	}
+	slices.Reverse(shown)
+	return strings.Join(shown, "\n")
 }
 
 // One agent of Dana's on the laptop, started and watched from the desktop app.

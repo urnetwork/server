@@ -230,7 +230,7 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 
 	chat.requireRecorded(t, ctx, place.vault)
 	plans.checkUnnamed(t)
-	plans.checkTokens(t, map[string][]byte{"Dana's record": userPlanRecord(t, ctx, laptop, place.vault)})
+	plans.checkTokens(t, userPlanRecord(t, ctx, laptop, place.vault))
 	qualification.complete()
 }
 

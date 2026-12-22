@@ -243,6 +243,9 @@ type WorldSettings struct {
 	// How long evs's block gathers usage before it reports it (sidecar.QuotaUsageBatcherSettings.WindowTimeout), for a
 	// case that reads the ledger after each of many writes. 0: production's.
 	EvsUsageWindow time.Duration
+	// Wraps the store evs's block serves from, for a case that needs its purge to delete: the private MinIO names no
+	// build that passed the settle cases, which the purge waits for (§19.6). nil leaves the world's.
+	EvsStore func(store sidecar.BlobStore) sidecar.BlobStore
 	// An opt-in bounded mxedge receiver wake hold with its native identity resolver.
 	MailWakeHold time.Duration
 	// Supplies the router's own dialer for a startup Find while the receiver is absent.
