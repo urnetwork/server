@@ -368,6 +368,34 @@ func runTeeComputeCase(t *testing.T, settings *teeComputeWorldSettings, run func
 		defer ledger.Close()
 		ctx, cancel := ledger.StepContext(t.Context(), settings.Timeout)
 		defer cancel()
-		run(ctx, newTeeComputeWorld(t, ctx, ledger, settings))
+		world := newTeeComputeWorld(t, ctx, ledger, settings)
+		defer func() {
+			if t.Failed() {
+				world.logCalls()
+			}
+		}()
+		run(ctx, world)
 	})
+}
+
+// Logs how far each call came at every stand-in, for a case that failed: ids, counts and errors, no content.
+func (self *teeComputeWorld) logCalls() {
+	asked := map[string]int{}
+	for _, name := range self.authority.Calls() {
+		asked[name]++
+	}
+	self.t.Logf("TEE world: %d instance lists, %d evidence reads, prepared %v, %d envelopes, %d calls, %d turns left, the authority asked %v",
+		len(self.chutes.ListReads()), len(self.chutes.EvidenceReads()), self.faults.PreparedCounts(), len(self.faults.Envelopes()),
+		len(self.chutes.Calls()), self.chutes.Remaining(), asked)
+	for _, refusal := range self.chutes.Refusals() {
+		self.t.Logf("TEE world: the provider refused: %+v", *refusal)
+	}
+	for _, call := range self.net.Calls() {
+		if call.Err != nil {
+			self.t.Logf("TEE world: %s was not reached: %v", call.Host, call.Err)
+		}
+	}
+	for index, call := range self.chutes.Calls() {
+		self.t.Logf("TEE world: call %d at %s: %v", index, call.InstanceId, call.Err)
+	}
 }
