@@ -461,6 +461,23 @@ func TestStarAndRatingAskFooter(t *testing.T) {
 }
 
 // The change in Pro storage must never tell a paying customer that their subscription ended.
+func TestStorageGraceWarningNamesAFailedPaymentOnlyWhenKnown(t *testing.T) {
+	for _, paymentFailed := range []bool{false, true} {
+		_, html, text, err := RenderEmailTemplate(&StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{
+			Kind: model.NetworkDowngradeGraceKindLapse, LeadDays: 7, HostedByteCount: 128,
+			DeletionTime: time.Date(2027, 2, 3, 0, 0, 0, 0, time.UTC), FromTier: "pro", PaymentFailed: paymentFailed,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, body := range []string{html, text} {
+			if !strings.Contains(body, "Your Pro plan ended") || strings.Contains(body, "because the payment didn't go through") != paymentFailed {
+				t.Errorf("a lapse whose payment failed is known %t says:\n%s", paymentFailed, body)
+			}
+		}
+	}
+}
+
 func TestStorageGraceWarningProChange(t *testing.T) {
 	warning := &StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{
 		Kind: model.NetworkDowngradeGraceKindChange, LeadDays: 7, HostedByteCount: 128,

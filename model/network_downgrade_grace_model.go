@@ -21,7 +21,9 @@ import (
 //	grace_change_time  the first pass for Pro at the plan change (QD-1933), independent of later warning delays
 //	grace_kind      change for Pro, otherwise lapse or chosen, set once, within a day, from the market's reason
 //	                (SetNetworkDowngradeGraceKindInTx, only while it is NULL); NULL reads as a lapse
-//	cleared         both NULL once paying or upgrading lifts the network, or the deletion ran
+//	grace_payment_failed  true beside a lapse whose market said that the payment did not go through, the one reason ST14
+//	                and the warnings name; NULL for every other reason and for none, which then claim no failed payment
+//	cleared         all NULL once paying or upgrading lifts the network, or the deletion ran
 //	                (ClearNetworkDowngradeGraceInTx): a payment's own transaction clears them
 //	                (endPaidNetworkDowngradeGraceInTx), the pass those it leaves
 //
@@ -90,6 +92,8 @@ type NetworkDowngradeGrace struct {
 	NetworkId server.Id
 	// lapse or chosen; "" while the market has not given the reason, read as a lapse.
 	Kind string
+	// A lapse whose market said that the payment did not go through.
+	PaymentFailed bool
 	// When the hosted copies are deleted.
 	EndTime time.Time
 	// When the tier it fell from ended (NetworkDowngradeTime); zero where it reads none, as after a renewal that the
@@ -139,11 +143,12 @@ func GetNetworkDowngradeGrace(ctx context.Context, networkId server.Id) (grace *
 func loadNetworkDowngradeGrace(ctx context.Context, networkId server.Id) (grace *NetworkDowngradeGrace, storedByteCount int64) {
 	var kind *string
 	var endTime, changeTime *time.Time
+	paymentFailed := false
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
 			`
-				SELECT stored_byte_count, grace_kind, grace_end_time, grace_change_time
+				SELECT stored_byte_count, grace_kind, grace_end_time, grace_change_time, COALESCE(grace_payment_failed, false)
 				FROM network_quota_state
 				WHERE network_id = $1
 			`,
@@ -151,7 +156,7 @@ func loadNetworkDowngradeGrace(ctx context.Context, networkId server.Id) (grace 
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
-				server.Raise(result.Scan(&storedByteCount, &kind, &endTime, &changeTime))
+				server.Raise(result.Scan(&storedByteCount, &kind, &endTime, &changeTime, &paymentFailed))
 			}
 		})
 	})
@@ -166,6 +171,7 @@ func loadNetworkDowngradeGrace(ctx context.Context, networkId server.Id) (grace 
 	if kind != nil {
 		grace.Kind = *kind
 	}
+	grace.PaymentFailed = grace.Kind == NetworkDowngradeGraceKindLapse && paymentFailed
 	if grace.Kind == NetworkDowngradeGraceKindChange && changeTime != nil {
 		grace.DowngradeTime, grace.FromTier = changeTime.UTC(), NetworkTierPro
 	} else if downgradeTime, fromTier, ok := NetworkDowngradeTime(ctx, networkId); ok {
@@ -308,7 +314,7 @@ func StartNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, network
 			INSERT INTO network_quota_state (network_id, grace_end_time)
 			VALUES ($1, $2)
 			ON CONFLICT (network_id) DO UPDATE
-			SET grace_end_time = EXCLUDED.grace_end_time, grace_change_time = NULL
+			SET grace_end_time = EXCLUDED.grace_end_time, grace_change_time = NULL, grace_payment_failed = NULL
 			WHERE network_quota_state.grace_end_time IS NULL
 		`,
 		networkId,
@@ -337,6 +343,22 @@ func SetNetworkDowngradeGraceKindInTx(ctx context.Context, tx server.PgTx, netwo
 	return tag.RowsAffected() == 1, nil
 }
 
+// Keeps beside a lapse that its market said the payment did not go through. Answers whether it wrote.
+func setNetworkDowngradeGracePaymentFailedInTx(ctx context.Context, tx server.PgTx, networkId server.Id) bool {
+	tag := server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE network_quota_state
+			SET grace_payment_failed = true
+			WHERE network_id = $1 AND grace_kind = $2 AND grace_end_time IS NOT NULL
+		`,
+		networkId,
+		NetworkDowngradeGraceKindLapse,
+	))
+	networkDowngradeGraceSnapshotLocal.forget(networkId)
+	return tag.RowsAffected() == 1
+}
+
 // Moves a grace's end from oldEndTime to newEndTime, a compare-and-set: nothing moves where the end is not oldEndTime.
 // Answers whether it moved.
 func MoveNetworkDowngradeGraceEndInTx(ctx context.Context, tx server.PgTx, networkId server.Id, oldEndTime time.Time, newEndTime time.Time) bool {
@@ -361,7 +383,7 @@ func ClearNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, network
 		ctx,
 		`
 			UPDATE network_quota_state
-			SET grace_kind = NULL, grace_end_time = NULL, grace_change_time = NULL
+			SET grace_kind = NULL, grace_end_time = NULL, grace_change_time = NULL, grace_payment_failed = NULL
 			WHERE network_id = $1 AND (grace_kind IS NOT NULL OR grace_end_time IS NOT NULL)
 		`,
 		networkId,

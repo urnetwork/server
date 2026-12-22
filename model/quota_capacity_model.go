@@ -93,6 +93,7 @@ func NetworkQuotaLimits(ctx context.Context, networkId server.Id) *sidecar.Quota
 		if grace := NetworkDowngradeGraceOf(ctx, networkId); grace != nil && (tier == NetworkTierFree ||
 			(tier == NetworkTierPro && grace.Kind == NetworkDowngradeGraceKindChange)) {
 			quotaLimits.GraceKind = grace.EffectiveKind()
+			quotaLimits.GracePaymentFailed = grace.PaymentFailed
 			endTime := grace.EndTime
 			quotaLimits.GraceEndTime = &endTime
 		}

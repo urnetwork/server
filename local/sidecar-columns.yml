@@ -121,6 +121,7 @@ tables:
       grace_change_time: api-13
       grace_end_time: api-13
       grace_kind: api-13
+      grace_payment_failed: api-13
       grace_warned_lead_days: api-13
       grace_warned_time: api-13
       network_id: api-13

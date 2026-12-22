@@ -911,13 +911,14 @@ func TestSidecarMg5TlsSignInMigrationsAreAdditive(t *testing.T) {
 	}
 }
 
-// CODESTYLE's migration rules for MG2's grace warning part (storage-grace-pass; §19.4's downgrade grace): three nullable
+// CODESTYLE's migration rules for MG2's grace warning part (storage-grace-pass; §19.4's downgrade grace): four nullable
 // columns on network_quota_state, each with its lock wait bounded, changing nothing the running release uses.
 func TestSidecarMg2GraceWarningPartIsAdditive(t *testing.T) {
 	want := []*regexp.Regexp{
 		regexp.MustCompile(`(?is)^\s*SET LOCAL lock_timeout = '2s';\s*ALTER TABLE network_quota_state ADD COLUMN grace_warned_lead_days integer NULL\s*$`),
 		regexp.MustCompile(`(?is)^\s*SET LOCAL lock_timeout = '2s';\s*ALTER TABLE network_quota_state ADD COLUMN grace_warned_time timestamp NULL\s*$`),
 		regexp.MustCompile(`(?is)^\s*SET LOCAL lock_timeout = '2s';\s*ALTER TABLE network_quota_state ADD COLUMN grace_change_time timestamp NULL\s*$`),
+		regexp.MustCompile(`(?is)^\s*SET LOCAL lock_timeout = '2s';\s*ALTER TABLE network_quota_state ADD COLUMN grace_payment_failed boolean NULL\s*$`),
 	}
 	migrations := sidecarMg2GraceWarningMigrations()
 	if len(migrations) != len(want) {
