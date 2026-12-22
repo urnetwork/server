@@ -195,7 +195,7 @@ func runUserStart2Hosted(t *testing.T, run *userVariantRun) {
 		closing.Screens().Says("phone", "new note", note)
 		files := phone.app.Core().EvsClient()
 		closing.expect(&caseNetwork{
-			network: world.Network, client: config,
+			network: world.Network, client: config, reached: true,
 			deviceNames: map[sidecar.Id]string{phoneId: "phone", laptop.Binding.SidecarId: "laptop"},
 			files: []*caseRepoFile{
 				{repo: files.Repo(sidecar.Id(repoId.Bytes())), path: userStart2SavedPath, versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(saved)}}},
@@ -244,7 +244,7 @@ func TestE2eUserStart2RefusesASwappedKey(t *testing.T) {
 		} else {
 			laptop, number = loginUserStart2Laptop(ctx, t, world, userVariantLaptop)
 		}
-		anchor, err := phone.app.Core().Anchor()
+		anchor, err := phone.app.Core().LogAnchor()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -297,7 +297,10 @@ func newUserStart2World(t testing.TB, closing *caseClose, variant string) *userV
 	settings := DefaultUserVariantSettings(variant)
 	settings.Laptop = false // she adds it in the case
 	settings.PhoneComponents = []string{sdk.SidecarComponentEvs, sdk.SidecarComponentSockets}
-	settings.Configure = append(settings.Configure, closing.join)
+	settings.Configure = append(settings.Configure, func(settings *WorldSettings) {
+		// she names her laptop and bridges a port of it within the minute, and api takes one base a minute
+		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+	}, closing.join)
 	world := newUserVariantBase(t, settings)
 	if world.binary == "" {
 		t.Skip("requires the stock ur binary via " + nativePublicTlsBinaryEnv)
