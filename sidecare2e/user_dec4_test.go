@@ -173,7 +173,7 @@ func readUserDecInboxSettings(t testing.TB, app *sdk.Sidecar, address string) *s
 }
 
 // Puts the approval gate on a phone as ur daemon does on a computer, until the answer is called. No app installs one
-// yet (DESIGN.md §5.4), and a phone without one refuses every outward action, an Unsubscribe its person tapped too.
+// yet, and a phone without one refuses every outward action (I-8), an Unsubscribe its person tapped too.
 func gateUserDecPhone(ctx context.Context, t testing.TB, core *sidecar.Sidecar) func() {
 	t.Helper()
 	follower := core.ConfigFollower()
