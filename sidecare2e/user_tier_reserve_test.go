@@ -279,9 +279,12 @@ func TestE2eUserTier27(t *testing.T) {
 		// 10 GB are stored with their retention set aside, and 2 credits are left beside it
 		folder := tierReserveRepo(t, device, folderId)
 		notesPath, draftPath := world.path("notes"), world.path("drafts")
-		notes, _, err := world.upload(ctx, folder, notesPath, 8_900_000, "")
+		notes, _, err := world.upload(ctx, folder, notesPath, 900_000, "")
 		if err != nil {
 			t.Fatalf("upload the notes: %v", err)
+		}
+		if _, _, err := world.upload(ctx, folder, world.path("photos"), 8_000_000, ""); err != nil {
+			t.Fatalf("upload the photos: %v", err)
 		}
 		if _, _, err := world.upload(ctx, folder, draftPath, 1_000_000, sidecar.EvsVersioningOff); err != nil {
 			t.Fatalf("upload the draft: %v", err)

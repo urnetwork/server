@@ -1502,7 +1502,8 @@ func (self *T3Network) Sync(ctx context.Context, version uint64) error {
 // Files one of §7.9's or §8.8's statements as device: body, whose header is set here at device's verified pin with a
 // fresh nonce and a not_after StatementLife from now, signed by device's identity key and posted to POST
 // /network/config/delta with its token, as its act runner posts one (CORE-M2-02); then synced (Sync) at the entry's
-// pin, which it answers. A refusal answers api's status and message.
+// pin, which it answers. A refusal answers api's status and message, and
+// is the *SidecarApiError a device's own act runner answers.
 func (self *T3Network) FileStatement(ctx context.Context, device *T3Device, signedType bridge.SignedType, body proto.Message) (*bridge.AuthPin, error) {
 	follower := device.Follower()
 	if follower == nil || follower.Client() == nil {
@@ -1543,7 +1544,15 @@ func (self *T3Network) FileStatement(ctx context.Context, device *T3Device, sign
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("%s's %s: POST /network/config/delta: %d %s", device.Name, signedType, status, strings.TrimSpace(string(answer)))
+		// the class a device's own act runner answers, which the acts that take a refusal read
+		refusal := &sidecar.SidecarApiError{Route: "POST /network/config/delta", Status: status}
+		var body struct {
+			Code string `json:"code"`
+		}
+		if json.Unmarshal(answer, &body) == nil {
+			refusal.Code = body.Code
+		}
+		return nil, fmt.Errorf("%s's %s: POST /network/config/delta: %d %s: %w", device.Name, signedType, status, strings.TrimSpace(string(answer)), refusal)
 	}
 	result := &controller.NetworkConfigPinResult{}
 	if err := json.Unmarshal(answer, result); err != nil || result.N == 0 {

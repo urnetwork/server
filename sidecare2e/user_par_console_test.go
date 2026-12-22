@@ -731,10 +731,11 @@ func (self *userParStack) actBeside(ctx context.Context, t testing.TB, view *sdk
 	}
 }
 
-// The turn that asks for a plan's review.
+// The turn that asks for a plan's review. One session reports several, each a
+// call of its own: a report made again under one id is answered as the first was.
 func userPar12Plan(t testing.TB, title string) *computetest.ScriptedTurn {
 	t.Helper()
-	return userParCalls("", &computetest.ScriptedToolCall{Name: sidecar.AgentToolWorkPlan, Arguments: string(userProgramJson(t, map[string]any{
+	return userParCalls("", &computetest.ScriptedToolCall{Id: "plan-" + sidecar.NewId().String(), Name: sidecar.AgentToolWorkPlan, Arguments: string(userProgramJson(t, map[string]any{
 		"goal": title, "done": "Report saved", "deadline": "in an hour", "first_pass": []string{"files"},
 		"steps": []map[string]any{{"id": "files", "title": title, "state": "doing"}},
 	}))})
