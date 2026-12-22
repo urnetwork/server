@@ -60,6 +60,14 @@ func TestE2eUserMerge7(t *testing.T) {
 			t.Fatal(err)
 		}
 		cleo, devices := joinMergeTeam(ctx, t, team, "cleo", 1, nil)
+		// an enclave reads the network's config by its sponsor's vault, which her laptop makes at its first run
+		evs, err := devices[0].EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := evs.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &cleo.MemberId, Confirmed: true}); err != nil {
+			t.Fatalf("make Cleo's vault: %v", err)
+		}
 		self := &merge7Team{WorldTeam: team, desktop: desktop, laptop: devices[0], cleo: cleo}
 		self.claim(ctx, t)
 		qualification.checkpoint(t, world)
@@ -72,7 +80,7 @@ func TestE2eUserMerge7(t *testing.T) {
 		}
 		closing.expect(&caseNetwork{network: team.T3Network, client: desktop.Follower().Client(), deviceNames: names, statements: []string{
 			"repo_create(team_directory) by Dana's desktop", "member_admit by Dana's desktop", "sidecar_admit by Dana's desktop",
-			"sidecar_admit by Cleo's laptop", "sidecar_admit by Dana's desktop",
+			"repo_create(vault) by Cleo's laptop", "sidecar_admit by Cleo's laptop", "sidecar_admit by Dana's desktop",
 			"key_register by Cleo's enclave", "key_register by the indexer", "indexer_set by Dana's desktop", "sidecar_admit by Cleo's laptop",
 		}})
 		closing.finish(ctx, t)
