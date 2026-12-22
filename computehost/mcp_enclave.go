@@ -15,9 +15,11 @@ package computehost
 //	providers  Cathedral as offered alone (the owner, 2026-12-19: "launch with cathedral"), never the reference
 //	           provider
 //
-// The broker lives in the compute block. The mcp block reaches it through a compute route the second pass has not
-// built for any enclave yet (computeservice's ENC routes answer not_built), so until that route exists server/mcp keeps
-// its closed default, and this adapter runs where the broker does. Safe for concurrent use.
+// The broker lives in the compute block, which builds it where EnclaveInstallationArgs.Mcp says what the networks'
+// accounts answer (computeservice.ComputeEngine.McpEnclaves). No shipped block gives that yet: no row says that a
+// network is agent-only, so every birth would be refused, and the mcp block has no route to the compute block for these
+// calls. Until both exist server/mcp keeps its closed default, and this adapter runs where the broker does. Safe for
+// concurrent use.
 
 import (
 	"context"
