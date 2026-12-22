@@ -255,8 +255,10 @@ type AuthNetworkClientArgs struct {
 	// strict_exp and admin_refused too, kept for life and inherited by F's
 	// children (network_client_owner_model.go's checkForwardOnlyMint).
 	ForwardOnly bool `json:"forward_only,omitempty"`
-	// A new forwarding client's ClientKey, Ed25519, 32 bytes: with no binding,
-	// what its proofs are checked against. Taken only with forward_only.
+	// The ClientKey, Ed25519, 32 bytes, of a new forwarding client or of the
+	// sidecar an app enrolls as its device client's child: with no binding, what
+	// the client's proofs are checked against, and what a repeat of a mint whose
+	// answer was lost finds the client by.
 	ClientPublicKey []byte `json:"client_public_key,omitempty"`
 
 	// what POST /network/enroll adds to the mint (EnrollNetworkClient), which no
@@ -1374,7 +1376,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 					ownerUserId:     &ownerUserId,
 					ephemeral:       authClient.Ephemeral,
 					marks:           marks,
-					clientPublicKey: forwardOnlyMintKey(authClient, parentMarks),
+					clientPublicKey: childMintKey(authClient, parentMarks),
 				}
 				// Keep the authenticated membership on marked, directly minted devices too. In a team a
 				// removed and rejoined member has a different member_id despite retaining the same user_id.
