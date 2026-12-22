@@ -117,7 +117,7 @@ func TestE2eUserPar15Enclave(t *testing.T) {
 		}
 		want := sidecar.SshExecResult{Stdout: "checked " + note + "\n", Stderr: "one case skipped\n", ExitCode: 3}
 		if err := json.Unmarshal(remote.details, result); err != nil || *result != want {
-			t.Errorf("ssh_exec in %s answered %+v (%v), wanted %+v", par15RoomName, result, err, want)
+			t.Errorf("ssh_exec in %s answered %q (%v), wanted %+v; the relay carried %s", par15RoomName, remote.text, err, want, relay.told())
 		}
 		if turn.answer != answer || len(turn.parked) != 0 {
 			t.Errorf("the run ended with %q and %d parked calls", turn.answer, len(turn.parked))
