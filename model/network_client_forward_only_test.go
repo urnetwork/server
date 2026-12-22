@@ -146,8 +146,57 @@ func TestForwardingClientMint(t *testing.T) {
 	})
 }
 
+// An app's mint of its sidecar names the ClientKey the sidecar will bind (START-1's cut enrollment): the child holds
+// it, a repeat for the same key is the same client, before its binding and after, another key is another child, and a
+// key is refused from the network's root, for another client's child, on a child with no strict_exp and at a wrong length.
+func TestSidecarChildMintRepeatsByItsKey(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newForwardOnlyFixture(t)
+		device := self.mint(t, self.root, &AuthNetworkClientArgs{Description: "phone", DeviceSpec: "test"})
+		deviceSession := self.sessionOf(t, device)
+		childArgs := func(key []byte) *AuthNetworkClientArgs {
+			return &AuthNetworkClientArgs{
+				SourceClientId: device.ClientId, Description: "sidecar", DeviceSpec: "test",
+				AdminRefused: true, StrictExp: true, DeclaresNoEgress: true, ClientPublicKey: key,
+			}
+		}
+		identity := testSidecarKey(t)
+		record := testSidecarBindingRecord(t, self.networkId, server.NewId(), identity, 1)
+		key := record.ClientPublicKey
+
+		child := self.mint(t, deviceSession, childArgs(key))
+		forwardOnly, storedKey := self.forwardRow(t, *child.ClientId)
+		if forwardOnly || !bytes.Equal(storedKey, key) || !child.StrictExp || !child.AdminRefused {
+			t.Fatalf("the child is forwarding %t, holds the key %t, and is marked %+v", forwardOnly, bytes.Equal(storedKey, key), child)
+		}
+		repeat := self.mint(t, deviceSession, childArgs(key))
+		if *repeat.ClientId != *child.ClientId || !repeat.StrictExp || !repeat.AdminRefused || !repeat.DeclaresNoEgress {
+			t.Fatalf("the repeat answered %+v, not the marked child %s", repeat, child.ClientId)
+		}
+		record.ClientId = *child.ClientId
+		if outcome, _ := BindSidecarIdentity(self.ctx, record, server.NowUtc()); outcome != SidecarBindAppended {
+			t.Fatalf("the child's binding: %s", outcome)
+		}
+		if bound := self.mint(t, deviceSession, childArgs(key)); *bound.ClientId != *child.ClientId {
+			t.Fatal("a repeat after the binding made another client")
+		}
+		if other := self.mint(t, deviceSession, childArgs(testSidecarKey(t))); *other.ClientId == *child.ClientId {
+			t.Fatal("another key answered the first child")
+		}
+
+		self.requireRefused(t, "by the network's root token", self.root, childArgs(testSidecarKey(t)), clientPublicKeyMarkMessage)
+		otherSource := childArgs(testSidecarKey(t))
+		otherSource.SourceClientId = self.sidecarClient.ClientId
+		self.requireRefused(t, "for another client's child", deviceSession, otherSource, clientPublicKeyMarkMessage)
+		unmarked := childArgs(testSidecarKey(t))
+		unmarked.StrictExp = false
+		self.requireRefused(t, "with no strict_exp", deviceSession, unmarked, clientPublicKeyMarkMessage)
+		self.requireRefused(t, "with a short key", deviceSession, childArgs(key[:16]), clientPublicKeyMarkMessage)
+	})
+}
+
 // A forwarding mint is refused unless S's own bound client asks for its own child with a 32-byte key; a key without
-// the mark is refused; a reissue cannot add the mark or change the key.
+// a mark is refused; a reissue cannot add the mark or change the key.
 func TestForwardingClientMintRefusals(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newForwardOnlyFixture(t)
