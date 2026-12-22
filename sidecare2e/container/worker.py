@@ -221,11 +221,17 @@ class Build:
             return self.compiled[name]
         source_words = [*(["-overlay", str(overlay)] if overlay else []), *(["-modfile", str(modfile)] if modfile else [])]
         command = [self.go, words[0], *source_words, *words[1:-1], "-o", str(self.folder / name), words[-1]]
-        return self.make(name, command, directory, target)
+        built = self.make(name, command, directory, target)
+        for source in json.loads(overlay.read_text())["Replace"].values() if overlay else []:
+            # Go passes over an overlay that names no file of the build.
+            if Path(source).read_bytes() not in (self.folder / name).read_bytes():
+                raise ValueError(f"{name} was built without {source}")
+        return built
 
     def make(self, name, command, directory, target):
         """Runs the command that writes a named file of the build."""
-        environment = {**os.environ, "GOWORK": "off", "GOFLAGS": self.go_flags, **target}
+        # Go takes a folder's name from PWD, and an overlay replaces nothing under a checkout's other name.
+        environment = {**os.environ, "PWD": str(directory), "GOWORK": "off", "GOFLAGS": self.go_flags, **target}
         done = subprocess.run(command, cwd=directory, env=environment, text=True, check=False,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if done.returncode:

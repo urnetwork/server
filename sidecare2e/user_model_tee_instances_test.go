@@ -320,7 +320,7 @@ func (self *userModel4Person) chat(ctx context.Context, name string) *userModelP
 	if err != nil {
 		t.Fatal(err)
 	}
-	return listenUserModelPhoneChat(ctx, t, view, name, teeWorldModel)
+	return listenUserModelPhoneChat(ctx, t, self.caller.device.Sidecar(), view, name, teeWorldModel)
 }
 
 // Scripts one turn whose usage no other turn of the case has.

@@ -40,8 +40,8 @@ func TestE2eUserImp1(t *testing.T) {
 
 // IMP-3: sharing an import shares a reference, which the receiver checks by its digest.
 func TestE2eUserImp3(t *testing.T) {
-	t.Skip("not run: TestE2eUserImp3Reference holds steps 2 and 3 and the receiver's review; TestE2eUserImp3Export holds step 4 and Sam's own Get over stand-in rooms. " +
-		userImportProviderMissing + "; and a world that has both an import and the member's share host, for step 1's page and Sam's sign-in there")
+	t.Skip("not run: TestE2eUserImp3Reference holds steps 2 and 3 and the receiver's review; TestE2eUserImp3Export holds step 4 and Sam's own Get over stand-in rooms; " +
+		"TestE2eUserImp3Share holds step 1's page and Sam's sign-in there, of a stored import. " + userImportProviderMissing + ", so no import that Dana got herself can be shared")
 }
 
 // IMP-4: setup in four phases.

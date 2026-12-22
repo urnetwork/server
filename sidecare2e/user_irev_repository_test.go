@@ -105,7 +105,7 @@ type userReviewRepository struct {
 	folder string
 	build  *userReviewTerminal
 	laptop *userReviewTerminal
-	// a synthetic access token, made for this run
+	// a synthetic API key, made for this run
 	token string
 	// text of the run that no reviewer may read, by what it is
 	private map[string]string
@@ -180,13 +180,14 @@ func withUserReviewRepository(t *testing.T, directory string, run func(testing.T
 	})
 }
 
-// A synthetic token in the form a code host issues, new on every run, so no
-// source file holds one.
+// A synthetic API key in URnetwork's own form, new on every run, so no source
+// file holds one. That form is masked with no ask. A code host's token goes to
+// a model as written until Dana answers about it (§37.5, CO-75).
 func newUserReviewToken(t testing.TB) string {
 	t.Helper()
 	const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 	token := strings.Builder{}
-	token.WriteString("ghp" + "_")
+	token.WriteString("urn" + "_")
 	for range 36 {
 		index, err := rand.Int(rand.Reader, big.NewInt(int64(len(letters))))
 		if err != nil {

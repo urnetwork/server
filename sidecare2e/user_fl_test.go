@@ -475,7 +475,7 @@ func TestE2eUserFl3(t *testing.T) {
 		// 1. The task waits on the busy session.
 		offer := userFlOfferOf(t, phone.awaitOffers(t, ctx, userFlClaudeSession), userFlClaudeSession)
 		waiting := phone.start(t, offer, waitingTask)
-		card := phone.await(t, ctx, waiting, "queued")
+		card := phone.awaitQueued(t, ctx, waiting)
 		if card.Device != laptop.device.Name || card.Project != userFlProject || card.Position != 1 ||
 			card.Reason != "starts when that session next finishes a turn" {
 			t.Fatalf("the waiting task's card reads %+v", card)
