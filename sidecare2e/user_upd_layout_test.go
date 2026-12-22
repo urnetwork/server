@@ -342,22 +342,29 @@ func TestE2eUserUpd12(t *testing.T) {
 			if now := updService(on, "", "pid"); now == "" || now == daemon {
 				return fmt.Errorf("the daemon is process %q", now)
 			}
+			if updStateOf(tb, on, "").NextCheckAt.IsZero() {
+				return errors.New("no check is drawn")
+			}
 			return nil
 		})
 		world.release = next
-		good, asked := upd12GoodAt(tb, on), len(kit.Site.Requests())
-		for day := range days {
-			before := updStateOf(tb, on, "").CheckedAt
-			var state *updState
-			updPass(ctx, tb, on, upd8Day, func() error {
+		good, asked, failed := upd12GoodAt(tb, on), len(kit.Site.Requests()), 0
+		// each check due before now, which a failed one draws again
+		for state := updStateOf(tb, on, ""); state.NextCheckAt.Before(time.Now()); failed += 1 {
+			before := state.CheckedAt
+			updPass(ctx, tb, on, max(0, state.NextCheckAt.Add(time.Second).Sub(on.Now())), func() error {
 				if state = updStateOf(tb, on, ""); !state.CheckedAt.After(before) {
 					return errors.New("no check ran")
 				}
 				return nil
 			})
 			if !strings.HasPrefix(state.Result, "cannot download latest.json: ") {
-				tb.Errorf("on day %d the check says %q", day+1, state.Result)
+				tb.Errorf("the check at %s says %q", state.CheckedAt, state.Result)
 			}
+		}
+		tb.Logf("%d checks failed in %d days", failed, days)
+		if failed < days {
+			tb.Errorf("%d checks ran in %d days, want one a day at least", failed, days)
 		}
 		if now := upd12GoodAt(tb, on); !now.Equal(good) || len(kit.Site.RequestsSince(asked)) != 0 {
 			tb.Errorf("with ur.io out of reach the last good check moved from %s to %s, and %d requests came", good, now, len(kit.Site.RequestsSince(asked)))
