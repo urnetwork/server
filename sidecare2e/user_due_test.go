@@ -1801,6 +1801,22 @@ func (self *dueCapacityQualification) dropLinks(t testing.TB, world *dueHostWorl
 	reopen()
 }
 
+// In a chaos run, refuse the next connection to host, and count the fault once
+// recovered saw host back in a report made after the refusal.
+func (self *dueCapacityQualification) refuseLink(ctx context.Context, t testing.TB, world *dueHostWorld, host *dueHostDevice, recovered func(refused time.Time)) {
+	t.Helper()
+	if !self.chaos {
+		return
+	}
+	select {
+	case <-world.links.refuse(host.id()):
+	case <-ctx.Done():
+		t.Fatalf("no link to the %s was tried again: %v", host.name, ctx.Err())
+	}
+	self.faults++
+	recovered(world.clock.Now())
+}
+
 // One step of a scripted plan the test changes as the run goes on.
 type dueCapacityStep struct {
 	Id       string   `json:"id"`
@@ -2582,19 +2598,12 @@ func TestE2eUserDue17(t *testing.T) {
 			}
 		}
 
-		if qualification.chaos {
-			// One read of the desktop fails, and the next one is back.
-			select {
-			case <-world.links.refuse(desktop.id()):
-				qualification.faults++
-			case <-ctx.Done():
-				t.Fatalf("no link to the desktop was tried again: %v", ctx.Err())
-			}
-			failed := world.clock.Now()
+		// One read of the desktop fails, and the next one is back.
+		qualification.refuseLink(ctx, t, world, desktop, func(refused time.Time) {
 			app.awaitHosts(ctx, t, run, "the desktop again after a failed read", func(host *dueHostDevice, sample *sidecar.HarnessHostSample) bool {
-				return asSet(host, sample) && sample.At.After(failed)
+				return asSet(host, sample) && sample.At.After(refused)
 			}, all...)
-		}
+		})
 
 		// Step 3: each daemon kept its host's sample at its run's start and,
 		// though it was read every five seconds since, not again before five
@@ -3322,8 +3331,8 @@ func (self *dueHostView) openSessions(ctx context.Context, t testing.TB, hosts .
 // been full for five seconds. The first pass's serial step goes to the
 // fastest cores, and nothing goes to a host asleep or out of Dana's reach.
 //
-// Commands are not placed on another enclave, and no agent in an enclave can
-// propose one more, so the case is not complete. See the skip at its end.
+// This holds the placement of the plan's own steps, not the whole case. What is
+// not built is in TestE2eUserDue19Shards and TestE2eUserDue19Proposal.
 func TestE2eUserDue19(t *testing.T) {
 	qualification := readDueCapacityQualification(t, "DUE-19")
 	settings := defaultDueHostWorldSettings("dana-due19")
@@ -3372,10 +3381,15 @@ func TestE2eUserDue19(t *testing.T) {
 		// Step 1: build1 is full. The step waits five seconds for it, then
 		// goes to build2, and its answer comes back.
 		second := app.openScouts(ctx, t, build1, "second-pages", both, dueScoutStep("three", 10))
+		run := second.agent.Run().Id()
+		qualification.refuseLink(ctx, t, world, build2, func(refused time.Time) {
+			app.awaitHosts(ctx, t, run, "build2 again after a failed read", func(_ *dueHostDevice, sample *sidecar.HarnessHostSample) bool {
+				return sample.At.After(refused)
+			}, both...)
+		})
 		load(build1, .95)
 		second.plan.release()
 		at(second, "three", build2)
-		run := second.agent.Run().Id()
 		waited := app.awaitWhere(ctx, t, "the end of the wait for build1", func(event *sidecar.HarnessEvent) bool {
 			record := event.Wait()
 			return record != nil && record.RunId == run && record.Row == "K-98" && record.Phase == sidecar.HarnessWaitPhaseEnd
@@ -3413,14 +3427,23 @@ func TestE2eUserDue19(t *testing.T) {
 			}
 		}
 		world.checkPrivacy(t, authorization)
+		qualification.completed = true
 	})
-	if !t.Failed() && !t.Skipped() {
-		_ = qualification
-		t.Skip("DUE-19 is not complete: the Harness has no way to run a bash, build or test-shard call on another enclave " +
-			"(harness_host_step.go places only read-only plan children, and a shell call's one target is its own host), " +
-			"and enclave_create is registered for the local profile only, so an agent on build1 can't propose build3 with its cost and the time it saves. " +
-			"The placement of steps, the five-second wait, the fastest cores and the sleeping host passed above.")
-	}
+}
+
+// DUE-19, steps 1 and 3 for test shards: a command of the agent's that runs on
+// build2 while build1 is full, its result back as the others' are.
+func TestE2eUserDue19Shards(t *testing.T) {
+	t.Skip("not run: the Harness runs a bash call, so a build or a test shard, on its own host alone. It places only plan steps " +
+		"whose helper has read tools and an answer schema (sidecar/harness_host_step.go, portableStep); TestE2eUserDue19 holds those")
+}
+
+// DUE-19, step 2: with both hosts full, a new enclave proposed with its cost
+// and the time it would save.
+func TestE2eUserDue19Proposal(t *testing.T) {
+	t.Skip("not run: an agent on build1 has no enclave_create, since an enclave makes no enclaves (DESIGN-COMPUTE section 7.5, " +
+		"sidecar/harness_tool_enclave.go), and nothing computes the time one more enclave would save. That an agent's create on her own " +
+		"computer waits for Dana's kind 19 is held by TestE2eUserEnc1, approved, and TestE2eUserTee6, declined")
 }
 
 // Graham's bounds of a schedule: at least the critical path and the work each
@@ -3435,8 +3458,8 @@ func dueScheduleBounds(critical, work, cores int) (int, int) {
 // built. Three hosts' schedule is shorter and fits all of it. At run time a
 // step goes to whichever host falls idle first.
 //
-// A step's width is not part of a plan, so the schedule can't tell a build that
-// fills a host from a shard on one core. See the skip at the end.
+// Every step here takes one core. TestE2eUserDue20Builds names what a build that
+// fills a host still lacks.
 func TestE2eUserDue20(t *testing.T) {
 	const cores, shardCount, shardMinutes, modelMinutes = 16, 48, 20, 30
 	qualification := readDueCapacityQualification(t, "DUE-20")
@@ -3585,6 +3608,12 @@ func TestE2eUserDue20(t *testing.T) {
 		scouts := app.openScouts(ctx, t, build1, "pull-pages", all, dueScoutStep("one", 1), dueScoutStep("two", 1))
 		// A second agent's step is ready once the first one's are at work.
 		later := app.openScouts(ctx, t, build1, "later-pages", all, dueScoutStep("three", 1))
+		run := later.agent.Run().Id()
+		qualification.refuseLink(ctx, t, world, build2, func(refused time.Time) {
+			app.awaitHosts(ctx, t, run, "build2 again after a failed read", func(_ *dueHostDevice, sample *sidecar.HarnessHostSample) bool {
+				return sample.At.After(refused)
+			}, all...)
+		})
 		load(build1, .95)
 		scouts.plan.release()
 		for _, step := range []struct {
@@ -3602,7 +3631,6 @@ func TestE2eUserDue20(t *testing.T) {
 		load(build2, .95)
 		load(build3, .95)
 		later.plan.release()
-		run := later.agent.Run().Id()
 		app.awaitWhere(ctx, t, "the third step waiting for a host", func(event *sidecar.HarnessEvent) bool {
 			return dueHostWait(event, "host "+build1.id().String()+": CPU") && event.Wait().RunId == run
 		}, 1)
@@ -3623,13 +3651,16 @@ func TestE2eUserDue20(t *testing.T) {
 		scouts.finish(ctx, t, app, build1)
 		later.finish(ctx, t, app, build1)
 		world.checkPrivacy(t, authorization)
+		qualification.completed = true
 	})
-	if !t.Failed() && !t.Skipped() {
-		_ = qualification
-		t.Skip("DUE-20 is not complete: a plan's step has no width, so the simulated schedule can't run one host's builds one after another " +
-			"and three hosts' in parallel, and test shards and builds are shell calls the Harness can't run on another enclave (see DUE-19). " +
-			"The one-host and three-host fits, the early cut, the bounds and the pull by idle hosts passed above.")
-	}
+}
+
+// DUE-20, steps 1 and 2 for builds: one after another on build1 alone, and at
+// the same time on three hosts.
+func TestE2eUserDue20Builds(t *testing.T) {
+	t.Skip("not run: a plan's step has no width (sidecar/agents_work.go, AgentWorkStep), so the simulated schedule gives a build that " +
+		"fills a host one core like any other step (sidecar/harness_host_plan.go), and a build is a shell call, " +
+		"which runs on its own host alone (TestE2eUserDue19Shards)")
 }
 
 // The login bug of DUE-1 to DUE-4, its fix and the test and note beside it.
