@@ -1135,22 +1135,25 @@ func TestE2eUserOpen6(t *testing.T) {
 		// 2: the file moves on, and she finishes the draft on the laptop
 		qualification.at(t, stack.world, open6BeforeFinish)
 		version = notes.write(ctx, t, open6Path, strings.Replace(open6Text, "on a Friday", "on a Monday", 1))
-		if _, err := stack.desk.Threads().Preview(string(userProgramJson(t, &sidecar.ThreadChoice{Verb: sidecar.ThreadFinish, Id: left.Id}))); err == nil ||
-			!strings.Contains(err.Error(), sidecar.ErrThreadNeedsOwner.Error()) {
-			t.Errorf("Finish does not lead to the draft's own editor: %v", err)
-		}
 		opened := laptop.open(t, sidecar.FileOpenArgs{Path: address, DraftId: left.Id})
 		if opened.State != sidecar.HarnessFileDraft || opened.Text != desks || opened.DraftId != left.Id {
 			t.Fatalf("the laptop opened %+v, want the phone's draft", opened)
 		}
+		finish := string(userProgramJson(t, &sidecar.ThreadChoice{Verb: sidecar.ThreadFinish, Id: left.Id}))
+		asked, err := stack.desk.Threads().Preview(finish)
+		if err != nil {
+			t.Fatalf("preview Finish on the laptop: %v", err)
+		}
+		if err := stack.desk.Threads().Finish(finish, open6Decode[sidecar.ThreadPreview](t, "the preview of Finish", asked).Digest); err == nil || !strings.Contains(err.Error(), sidecar.ErrThreadNeedsOwner.Error()) {
+			t.Errorf("Finish saved the draft under the editor that has it open: %v", err)
+		}
 		notes.want(ctx, t, "with the draft open", open6Path, version, strings.Replace(open6Text, "on a Friday", "on a Monday", 1))
+		laptop.leave(t, opened.SessionId)
 		text := strings.Replace(desks, "on a Friday", "on a Monday", 1)
-		saved := laptop.save(t, opened.SessionId, opened.Text, "")
-		if saved.State != sidecar.HarnessFileMerged || saved.Text != text || saved.VersionNumber != version+1 {
-			t.Fatalf("the draft's save answered %+v, want both changes at version %d", saved, version+1)
+		if shown := strings.Join(laptop.decide(t, sidecar.ThreadFinish, left.Id).Lines, "\n"); !strings.Contains(shown, "Save these changes as the file's new version.") {
+			t.Errorf("Finish was shown as\n%s", shown)
 		}
 		version++
-		laptop.leave(t, opened.SessionId)
 		notes.want(ctx, t, "after the draft was finished", open6Path, version, text)
 		if row := open6Row(t, laptop.awaitWork(ctx, t, stack, 0), "closed", open6Title); row == nil || row.Id != left.Id || row.State != "finished" {
 			t.Errorf("the finished draft's row reads %+v", row)
