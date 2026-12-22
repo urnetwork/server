@@ -122,6 +122,10 @@ func readSafetySettingsDisclosureFixture(t *testing.T) []*sidecar.ComputePolicyD
 	if _, err := sidecar.ParseComputeDisclosureId("plan:google", sidecar.DefaultComputeDisclosureSettings()); err == nil {
 		wantIDs = append(wantIDs, "plan:google")
 	}
+	// Importing a stored item into an enclave is a later entry of the same registry.
+	if _, err := sidecar.ParseComputeDisclosureId("import:enclave", sidecar.DefaultComputeDisclosureSettings()); err == nil {
+		wantIDs = append(wantIDs, "import:enclave")
+	}
 	if !slices.Equal(ids, wantIDs) {
 		t.Fatalf("authored non-search disclosure IDs: got %v, want %v", ids, wantIDs)
 	}

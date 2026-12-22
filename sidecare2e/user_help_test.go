@@ -492,7 +492,9 @@ func openUserHelpClient(t testing.TB, ctx context.Context, core *sidecar.Sidecar
 	sources := &userHelpSources{ctx: ctx, check: check, token: "fixture-" + name}
 	args := &sidecar.SupportClientArgs{
 		Host: core, Settings: settings, Log: log, HttpClient: httpClient,
-		Store:   func() (sidecar.SidecarStore, error) { return core.LocalStore().Directory("user-help", "user-help") },
+		// The Sidecar commits a queued message with its record change in its own support store, so
+		// a client that reads any other directory never finds the message it just queued.
+		Store:   func() (sidecar.SidecarStore, error) { return core.LocalStore().Directory("support", "support") },
 		Sources: &sidecar.SupportSources{Policy: policy, Tokens: sources, Disclosures: sources, Secrets: sources},
 	}
 	for _, setup := range configure {
