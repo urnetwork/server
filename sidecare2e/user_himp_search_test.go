@@ -91,6 +91,10 @@ func himp6Extension() *directComputeExtension {
 			model.ContextWindow, model.MaxOutput, model.Tools = himp6Window, himp6MaxOut, true
 			model.InputNanoUsdPerMillion, model.OutputNanoUsdPerMillion = price.input, price.output
 		},
+		// the bench's own machine may spend the family's cap in a day, past a person's default budgets
+		device: func(settings *sidecar.SidecarSettings) {
+			settings.Budget.DeviceDayNanoUsd, settings.Budget.DeviceMonthNanoUsd, settings.Budget.DeviceCeilingDayNanoUsd = himp6Cap, himp6Cap, himp6Cap
+		},
 	}
 }
 

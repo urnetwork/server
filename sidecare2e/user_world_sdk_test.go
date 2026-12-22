@@ -95,7 +95,13 @@ func signInUserSdkDeviceWith(ctx context.Context, t testing.TB, space *sdk.Netwo
 func newUserSdkPhone(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, root string,
 	openApp func(testing.TB, *userSdkPhone) *sdk.Sidecar, components ...string) *userSdkPhone {
 	t.Helper()
-	device := signInUserSdkDevice(ctx, t, space, root)
+	return newUserSdkPhoneOn(ctx, t, space, signInUserSdkDevice(ctx, t, space, root), openApp, components...)
+}
+
+// newUserSdkPhone on a device signed in already.
+func newUserSdkPhoneOn(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, device *sdk.DeviceLocal,
+	openApp func(testing.TB, *userSdkPhone) *sdk.Sidecar, components ...string) *userSdkPhone {
+	t.Helper()
 	settings := sdk.DefaultSidecarSettings()
 	settings.HostClass = sdk.SidecarHostClassIos
 	settings.StateDir = t.TempDir()

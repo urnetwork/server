@@ -121,7 +121,9 @@ func (self *himp9Dana) checkEvidence(ctx context.Context, t testing.TB, note sid
 		if err != nil {
 			t.Fatalf("open the note's run: %v", err)
 		}
-		if told := self.desk.recorded(ctx, t, run.id, view).told; !slices.ContainsFunc(told, func(text string) bool { return strings.Contains(text, note.Why) }) {
+		if !slices.ContainsFunc(newUserBot9Record(t, view).nodes, func(node *userBot9Node) bool {
+			return node.custom == "ur-harness-guard" && strings.Contains(node.text, note.Why)
+		}) {
 			t.Fatalf("the signed run does not hold the failure %q", note.Why)
 		}
 	}

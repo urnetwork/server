@@ -6,6 +6,10 @@ import "testing"
 
 func runUserFind1(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
 
+func runUserFind2(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
+
+func runUserFind2Lies(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
+
 func runUserFind3(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
 
 func runUserFind4(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
