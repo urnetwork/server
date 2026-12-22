@@ -141,7 +141,7 @@ func runUserTeep8(t *testing.T) {
 			t.Fatalf("the call under way ended with %q, %q", turn.answer, turn.failure)
 		}
 		agent.requireRefused(ctx, "File it now?", sidecar.InferErrorModelRefused, "the model does not resolve in the catalog")
-		dana.requireInferRefused(ctx, userTeeModel, sidecar.InferErrorModelRefused, "the model does not resolve in the catalog")
+		dana.requireInferRefused(ctx, userTeeModel, sidecar.InferErrorModelRefused, userTeepUnlistedInfer)
 		world.requireUntaken(ptest)
 		world.cutAt(ctx, 1, 3, dana)
 		world.reached("the failed recheck")

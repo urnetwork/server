@@ -177,6 +177,9 @@ func (self *World) runEvs(ctx context.Context, listeners *worldBlockListeners) e
 		settings.Usage = sidecar.DefaultQuotaUsageBatcherSettings()
 		settings.Usage.WindowTimeout = window
 	}
+	if bound := self.settings.EvsTimeBound; 0 < bound {
+		settings.Evs.PushTimeBound, settings.Evs.SealTimeBound = bound, max(bound, settings.Evs.SealTimeBound)
+	}
 	if drain := self.settings.EvsPurgeDrainTimeout; 0 < drain {
 		settings.Purger = evsservice.DefaultPurgerSettings()
 		settings.Purger.DrainTimeout = drain

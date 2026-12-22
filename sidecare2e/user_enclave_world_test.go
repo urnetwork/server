@@ -842,7 +842,11 @@ func (self *userEncPhone) check(t testing.TB) {
 	}
 	for index, call := range self.model.Calls() {
 		if call.Err != nil {
-			t.Errorf("model call %d in the enclave: %v", index+1, call.Err)
+			asked := ""
+			if messages := call.Request.Messages; len(messages) != 0 {
+				asked = messages[len(messages)-1].Text()
+			}
+			t.Errorf("model call %d in the enclave: %v, asked %.500q", index+1, call.Err, asked)
 		}
 	}
 }

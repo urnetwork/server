@@ -293,8 +293,8 @@ func (self *scrubDesk) redactInConsole(ctx context.Context, t testing.TB, audit 
 	audit.add("the console's window", []byte(console.sentWhole()))
 }
 
-// A shell of a recorded Claude Code session is refused, told why and asked nothing; no tool the MCP server offers a
-// harness redacts, nor any an agent's model is offered.
+// A shell of a recorded Claude Code session is refused and told why, even where it answers yes to what ur asks; no tool
+// the MCP server offers a harness redacts, nor any an agent's model is offered.
 func (self *scrubDesk) requireNoHarnessRedacts(ctx context.Context, t testing.TB, terminal *scrubTerminal) {
 	t.Helper()
 	runs, err := self.laptop.Sidecar().Runs()
@@ -320,12 +320,12 @@ func (self *scrubDesk) requireNoHarnessRedacts(ctx context.Context, t testing.TB
 		if err := runs.SetProcess(ctx, runId, process.Identity); err != nil {
 			t.Fatal(err)
 		}
-	}, userHumanPrompt{prompt: "ready", answer: "go"})
+	}, userHumanPrompt{prompt: "ready", answer: "go"}, userHumanPrompt{prompt: "Keep 1 value(s)? [y/N]", answer: "y"})
 	if err != nil {
 		t.Fatalf("Claude Code's shell: %v\n%s", err, shown)
 	}
 	if ended, refused := strings.Count(shown, "ur ended "), strings.Count(shown, "with no harness process among its ancestors"); ended != len(commands) ||
-		refused != ended || strings.Contains(shown, "ur ended 0") || strings.Contains(shown, "[y/N]") || strings.Contains(shown, "Found in") {
+		refused != ended || strings.Contains(shown, "ur ended 0") || strings.Count(shown, "[y/N]") != 1 || strings.Contains(shown, "Found in") {
 		t.Fatalf("%d of Claude Code's %d commands were refused:\n%s", refused, len(commands), shown)
 	}
 	for _, entry := range scrubList(t, self.desktop).Entries {

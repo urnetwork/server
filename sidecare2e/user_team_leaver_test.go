@@ -11,7 +11,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -174,12 +173,13 @@ func (self *userTeam2Leaver) connect(ctx context.Context, t testing.TB) {
 	if required := require(); !required.Ok || !required.SsoRequired || !required.Changed {
 		t.Fatalf("Ana requires the provider: %q, %s", required.Code, required.Message)
 	}
-	awaitUserDecTeam(ctx, t, self.phone, "the rule on Ana's Team screen", func(team *userDecTeam) bool { return team.Team })
-	shown, err := self.phone.Team().State()
-	if err != nil || !strings.Contains(shown, `"sso_required":true`) {
-		t.Errorf("Ana's Team screen does not show that the team requires its provider: %v", err)
-	}
+	shown := ""
+	awaitUserDecTeam(ctx, t, self.phone, "that the team requires its provider", func(*userDecTeam) bool {
+		shown, err = self.phone.Team().State()
+		return err == nil && strings.Contains(shown, `"sso_required":true`)
+	})
 	self.closing.Screens().Showed("ana's phone", "Team", shown)
+	self.closing.Screens().Says("ana's phone", "Team", `"sso_required":true`)
 
 	answer, err = self.phone.Team().SetScimToken(`{}`)
 	issued := userTeam2Act(t, "the directory's bearer", answer, err)
@@ -238,16 +238,23 @@ func (self *userTeam2Leaver) admitDee(ctx context.Context, t testing.TB) *WorldT
 	if alone := self.oidc.signIn(t, ctx, "dee-email-alone", ""); alone.Error == nil || alone.Error.Message != model.ErrNetworkSsoLinkRequired.Error() || alone.Linked || alone.ByJwt != "" {
 		t.Errorf("an email alone signed in: %v", alone.Error)
 	}
-	member, _ := self.join(ctx, t, person)
+	member, invite := self.join(ctx, t, person)
 	devices, err := self.team.EnrollMemberDevices(ctx, member, 1, "dee")
 	if err != nil {
 		t.Fatal(err)
 	}
 	laptop := devices[0]
+	// her laptop opens the invitation, which names the team's log
+	if err := laptop.Sidecar().TrustFirstUse(invite.invite.Fragment().GenesisSha256); err != nil {
+		t.Fatal(err)
+	}
 	identity := laptop.Sidecar().Identity()
 	number := userTeam3AskBen(ctx, t, self.phone, member, identity.SidecarId, identity.IdentityPublicKey)
 	if shown, err := laptop.Sidecar().SafetyNumber(); err != nil || shown != number {
 		t.Fatalf("Dee's laptop shows %q, %v, and Ana's phone %q", shown, err, number)
+	} else {
+		self.closing.Screens().Showed("dee's laptop", "its number", shown)
+		self.closing.Screens().Says("dee's laptop", "its number", number)
 	}
 	if laptop.Sidecar().Admitted() {
 		t.Fatal("Dee's laptop was in before Ana answered")
@@ -356,9 +363,12 @@ func (self *userTeam2Leaver) startEd(ctx context.Context, t testing.TB) *userTea
 		t.Fatal(err)
 	}
 	ed.repo = evs.Repo(repo.RepoId())
-	if err := ed.read(ctx); err != nil {
+	page, err := ed.read(ctx)
+	if err != nil {
 		t.Fatalf("Ed reads the handbook: %v", err)
 	}
+	self.closing.Screens().Showed("ed's laptop", "the handbook", page)
+	self.closing.Screens().Says("ed's laptop", "the handbook", userTeam2HandbookText)
 
 	installUserTeam4SocketKey(ctx, t, self.team, self.ana)
 	rules, err := json.Marshal(map[string]any{"grants": []map[string]any{
@@ -386,15 +396,12 @@ func (self *userTeam2Leaver) startEd(ctx context.Context, t testing.TB) *userTea
 	return ed
 }
 
-func (self *userTeam2Ed) read(ctx context.Context) error {
+func (self *userTeam2Ed) read(ctx context.Context) (string, error) {
 	var body bytes.Buffer
 	if _, err := self.repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: userTeam2HandbookPath, Fresh: true}, &body); err != nil {
-		return err
+		return "", err
 	}
-	if body.String() != userTeam2HandbookText {
-		return io.ErrUnexpectedEOF
-	}
-	return nil
+	return body.String(), nil
 }
 
 // The directory deletes Ed. The server refuses him from that answer on; the signature Ana's laptop makes by itself
@@ -453,7 +460,7 @@ func (self *userTeam2Leaver) deleteEd(ctx context.Context, t testing.TB, dee *Wo
 	}
 	readCtx, cancelRead := context.WithTimeout(ctx, 20*time.Second)
 	defer cancelRead()
-	if err := ed.read(readCtx); err == nil {
+	if _, err := ed.read(readCtx); err == nil {
 		t.Error("Ed's laptop reads the handbook again after his deletion")
 	}
 
