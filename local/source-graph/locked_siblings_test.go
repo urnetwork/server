@@ -123,18 +123,31 @@ func lockedGraph(ctx context.Context, server string, lock sourceLock, scratch st
 
 // Compiles packages of the module in server against its lockedGraph.
 func buildWithLockedSiblings(ctx context.Context, server string, lock sourceLock, scratch string, packages ...string) error {
-	modFile, siblingTrees, err := lockedGraph(ctx, server, lock, scratch)
-	if err != nil {
-		return err
-	}
 	binaries := filepath.Join(scratch, "bin")
 	if err := os.MkdirAll(binaries, 0o755); err != nil {
 		return err
 	}
-	arguments := append([]string{"build", "-modfile=" + modFile, "-mod=readonly", "-p", "2", "-trimpath", "-o", binaries + string(filepath.Separator)}, packages...)
+	return goWithLockedSiblings(ctx, server, lock, scratch, []string{"build", "-o", binaries + string(filepath.Separator)}, nil, packages)
+}
+
+// Compiles packages of the module in server against its lockedGraph for Linux,
+// which services run on, with their tests and without linking a program. Of
+// vet's checks only the build tag one runs: a vet finding says nothing about
+// the lock.
+func checkWithLockedSiblings(ctx context.Context, server string, lock sourceLock, scratch string, packages ...string) error {
+	return goWithLockedSiblings(ctx, server, lock, scratch, []string{"vet", "-buildtag"}, []string{"GOOS=linux"}, packages)
+}
+
+func goWithLockedSiblings(ctx context.Context, server string, lock sourceLock, scratch string, subcommand, environment, packages []string) error {
+	modFile, siblingTrees, err := lockedGraph(ctx, server, lock, scratch)
+	if err != nil {
+		return err
+	}
+	// Without paths in it, the build cache serves the next export too.
+	arguments := slices.Concat(subcommand, []string{"-modfile=" + modFile, "-mod=readonly", "-p", "2", "-trimpath"}, packages)
 	command := exec.CommandContext(ctx, "go", arguments...)
 	command.Dir = server
-	command.Env = offlineGoEnvironment()
+	command.Env = append(offlineGoEnvironment(), environment...)
 	if output, err := command.CombinedOutput(); err != nil {
 		return fmt.Errorf("server does not build with the sibling commits the source lock pins (%s): main needs a sibling API the lock does not pin, so bump local/source-graph/lock.yml to sibling commits that have it: %w\n%s", siblingTrees, err, output)
 	}
@@ -272,31 +285,14 @@ func writeTreeFile(target string, mode os.FileMode, contents io.Reader) error {
 // checkout stands past both. Only a lock that pins the field may build.
 func TestReleaseSourceGraphBuildRefusesALockBehindMainsSiblingApi(t *testing.T) {
 	root := t.TempDir()
-	connect := filepath.Join(root, "connect")
-	writeFixtureTree(t, connect, map[string]string{
-		"go.mod":               "module example.com/connect\n\ngo 1.24\n",
-		"protocol/transfer.go": "package protocol\n\ntype CreateContract struct {\n\tDestinationId string\n}\n",
-	})
-	withoutRequestId := commitFixtureTree(t, connect, "CreateContract")
-	writeFixtureTree(t, connect, map[string]string{
-		"protocol/transfer.go": "package protocol\n\ntype CreateContract struct {\n\tDestinationId string\n\tRequestId     string\n}\n",
-	})
-	withRequestId := commitFixtureTree(t, connect, "CreateContract carries a request id")
-	writeFixtureTree(t, connect, map[string]string{"README.md": "connect\n"})
-	later := commitFixtureTree(t, connect, "A later change")
-
+	withoutRequestId, withRequestId, later := commitConnectFixture(t, root)
 	server := filepath.Join(root, "server")
 	writeFixtureTree(t, server, map[string]string{
-		"go.mod":          "module example.com/server\n\ngo 1.24\n\nrequire example.com/connect v0.0.0\n\nreplace example.com/connect => ../connect\n",
+		"go.mod":          serverFixtureModule,
 		"cli/api/main.go": "package main\n\nimport \"example.com/connect/protocol\"\n\nfunc main() {\n\t_ = protocol.CreateContract{DestinationId: \"d\", RequestId: \"r\"}\n}\n",
 	})
 	buildWithLockAt := func(revision string) error {
-		var lock sourceLock
-		raw := fmt.Sprintf("go: 1.24\nsiblings:\n  - repository: urnetwork/connect\n    path: connect\n    ref: %s\n", revision)
-		if err := yaml.Unmarshal([]byte(raw), &lock); err != nil {
-			t.Fatal(err)
-		}
-		return buildWithLockedSiblings(t.Context(), server, lock, t.TempDir(), "./cli/api")
+		return buildWithLockedSiblings(t.Context(), server, connectFixtureLock(t, revision), t.TempDir(), "./cli/api")
 	}
 
 	// A build of the checkouts passes whatever the lock pins.
@@ -307,15 +303,7 @@ func TestReleaseSourceGraphBuildRefusesALockBehindMainsSiblingApi(t *testing.T) 
 		t.Fatalf("fixture main does not build against its sibling checkout: %v\n%s", err, output)
 	}
 
-	err := buildWithLockAt(withoutRequestId)
-	if err == nil {
-		t.Fatal("a lock that pins connect without CreateContract.RequestId built server main")
-	}
-	for _, want := range []string{"connect " + withoutRequestId[:10], "bump local/source-graph/lock.yml", "RequestId"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("the refusal does not say %q:\n%v", want, err)
-		}
-	}
+	requireLockRefusal(t, buildWithLockAt(withoutRequestId), withoutRequestId)
 	// the bumped lock, exported and as the clean checkout at its commit
 	for _, revision := range []string{withRequestId, later} {
 		if err := buildWithLockAt(revision); err != nil {
@@ -324,6 +312,81 @@ func TestReleaseSourceGraphBuildRefusesALockBehindMainsSiblingApi(t *testing.T) 
 	}
 	if err := buildWithLockAt(strings.Repeat("0", 40)); err == nil || !strings.Contains(err.Error(), "does not hold") {
 		t.Errorf("a lock pinning a commit connect does not hold: %v", err)
+	}
+}
+
+// Main can need an unpinned sibling API where no build of the services that
+// consume runtime capabilities looks: in another program, in a test, and in a
+// file only Linux compiles. On 2026-12-22 main's proxy and its tests needed an
+// sdk field the lock did not pin.
+func TestReleaseSourceGraphCheckRefusesALockBehindAnyPackagesSiblingApi(t *testing.T) {
+	root := t.TempDir()
+	withoutRequestId, withRequestId, _ := commitConnectFixture(t, root)
+	const useRequestId = "import \"example.com/connect/protocol\"\n\nvar contract = protocol.CreateContract{RequestId: \"r\"}\n"
+	for _, user := range []struct{ name, path, contents string }{
+		{"another program", "cli/mcp/main.go", "package main\n\n" + useRequestId + "\nfunc main() { _ = contract }\n"},
+		{"a test", "cli/api/main_test.go", "package main\n\n" + useRequestId},
+		{"a file only Linux compiles", "cli/api/serve_linux.go", "package main\n\n" + useRequestId},
+	} {
+		t.Run(user.name, func(t *testing.T) {
+			server := filepath.Join(root, "server-"+filepath.Base(user.path))
+			writeFixtureTree(t, server, map[string]string{
+				"go.mod":          serverFixtureModule,
+				"cli/api/main.go": "package main\n\nimport \"example.com/connect/protocol\"\n\nfunc main() {\n\t_ = protocol.CreateContract{DestinationId: \"d\"}\n}\n",
+				user.path:         user.contents,
+			})
+			checkWithLockAt := func(revision string) error {
+				return checkWithLockedSiblings(t.Context(), server, connectFixtureLock(t, revision), t.TempDir(), "./...")
+			}
+			requireLockRefusal(t, checkWithLockAt(withoutRequestId), withoutRequestId)
+			if err := checkWithLockAt(withRequestId); err != nil {
+				t.Errorf("a lock that pins connect at %s: %v", withRequestId, err)
+			}
+		})
+	}
+}
+
+const serverFixtureModule = "module example.com/server\n\ngo 1.24\n\nrequire example.com/connect v0.0.0\n\nreplace example.com/connect => ../connect\n"
+
+// A connect repository under root whose CreateContract gains RequestId in its
+// second commit. Its checkout stands at the third.
+func commitConnectFixture(t *testing.T, root string) (withoutRequestId, withRequestId, later string) {
+	t.Helper()
+	connect := filepath.Join(root, "connect")
+	writeFixtureTree(t, connect, map[string]string{
+		"go.mod":               "module example.com/connect\n\ngo 1.24\n",
+		"protocol/transfer.go": "package protocol\n\ntype CreateContract struct {\n\tDestinationId string\n}\n",
+	})
+	withoutRequestId = commitFixtureTree(t, connect, "CreateContract")
+	writeFixtureTree(t, connect, map[string]string{
+		"protocol/transfer.go": "package protocol\n\ntype CreateContract struct {\n\tDestinationId string\n\tRequestId     string\n}\n",
+	})
+	withRequestId = commitFixtureTree(t, connect, "CreateContract carries a request id")
+	writeFixtureTree(t, connect, map[string]string{"README.md": "connect\n"})
+	later = commitFixtureTree(t, connect, "A later change")
+	return withoutRequestId, withRequestId, later
+}
+
+func connectFixtureLock(t *testing.T, revision string) sourceLock {
+	t.Helper()
+	var lock sourceLock
+	raw := fmt.Sprintf("go: 1.24\nsiblings:\n  - repository: urnetwork/connect\n    path: connect\n    ref: %s\n", revision)
+	if err := yaml.Unmarshal([]byte(raw), &lock); err != nil {
+		t.Fatal(err)
+	}
+	return lock
+}
+
+// The refusal names the pinned commit, the missing field and the way out.
+func requireLockRefusal(t *testing.T, err error, revision string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("a lock that pins connect without CreateContract.RequestId passed")
+	}
+	for _, want := range []string{"connect " + revision[:10], "bump local/source-graph/lock.yml", "RequestId"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal does not say %q:\n%v", want, err)
+		}
 	}
 }
 
