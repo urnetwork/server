@@ -532,15 +532,25 @@ func (self *userFlSupporter) installPhonePolicy(t testing.TB, ctx context.Contex
 
 // Tells the case's close what support must hold of this person's, and what her
 // phone showed of it: stayed left no copy there.
-func (self *userFlSupporter) account(t testing.TB, closing *caseClose, who string, stayed []*userFlSupportAsk) {
+func (self *userFlSupporter) account(t testing.TB, ctx context.Context, closing *caseClose, who string, stayed []*userFlSupportAsk) {
 	t.Helper()
 	const card, conversation = "approval card", "support conversation"
 	effects, screens := closing.Effects(), closing.Screens()
 	effect, phone := "message of "+who+" at support", who+" phone"
-	shown, err := self.phone.app.Support().Conversation("")
-	if err != nil {
-		t.Fatalf("read %s conversation: %v", who, err)
-	}
+	shown := ""
+	awaitUserHelp(t, ctx, who+" phone to show each message support holds", func() bool {
+		_ = self.phone.client.Wake(ctx)
+		var err error
+		if shown, err = self.phone.app.Support().Conversation(""); err != nil {
+			t.Fatalf("read %s conversation: %v", who, err)
+		}
+		for _, text := range self.texts {
+			if !strings.Contains(shown, text) {
+				return false
+			}
+		}
+		return true
+	})
 	screens.Showed(phone, conversation, shown)
 	for ref, text := range self.texts {
 		effects.Did(effect, ref)
