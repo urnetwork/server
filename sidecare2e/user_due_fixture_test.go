@@ -149,6 +149,15 @@ func dueAfternoon(now time.Time, lead time.Duration) (*time.Location, time.Time)
 	return zone, start.In(zone)
 }
 
+// The next full hour, in the zone where Dana's day then shows this hour. A
+// schedule names its zone, so this one has a name every device knows.
+func dueHour(t testing.TB, now time.Time, lead time.Duration, hour int) (*time.Location, time.Time) {
+	t.Helper()
+	start := now.Add(lead).UTC().Truncate(time.Hour).Add(time.Hour)
+	_, zone := dueZoneAtHour(t, start, hour)
+	return zone, start.In(zone)
+}
+
 // The name of a whole-hour zone where the wall clock now shows this hour.
 func dueZoneAtHour(t testing.TB, now time.Time, hour int) (string, *time.Location) {
 	t.Helper()
@@ -214,6 +223,8 @@ type dueStack struct {
 	privacy      *duePrivacy
 	// nil where no scheduler asked for the run
 	qualification *dueQualification
+	// the laptop's approval gate, where a case installed one
+	gate *sidecar.ApprovalGate
 }
 
 // What a case changes in its stack.
@@ -226,6 +237,16 @@ type dueOptions struct {
 	Wake bool
 	// Whether Dana has an enclave, build1, with a repository in it.
 	Build bool
+	// The hour of her day the case starts at, in a whole-hour zone with a name. Zero is 3:00 pm in a zone of its own.
+	Hour int
+	// The furthest the case moves her clock from the services' own. Zero is what they allow a real device.
+	Calendar time.Duration
+	// The models her devices serve themselves. Nil is the manifest every case shares.
+	Models []*sidecar.InferManifestModel
+	// Turns her network's mail on before her laptop's agents start.
+	Mail func(testing.TB, context.Context, *dueStack)
+	// The rest of each device's settings, before the device opens.
+	Configure func(*sidecar.SidecarSettings)
 }
 
 // The manifest's models: a strong worker, a strong one whose estimates run a
@@ -267,6 +288,13 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 	qualification := readDueQualification(t)
 	t.Cleanup(func() { qualification.report(t) })
 	zone, start := dueAfternoon(time.Now(), settings.Lead)
+	if options.Hour != 0 {
+		zone, start = dueHour(t, time.Now(), settings.Lead, options.Hour)
+	}
+	models := options.Models
+	if models == nil {
+		models = dueModels()
+	}
 	previous := time.Local
 	time.Local = zone
 	if options.ProcessZone != nil {
@@ -275,14 +303,21 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 	t.Cleanup(func() { time.Local = previous })
 	zonePath := writeDueZone(t, zone)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: dueModels()})
+		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: models})
 		if err != nil {
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
+		clock := newDueClock()
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+			// a started device takes this clock over its settings' own
+			settings.T3.Sidecar.DeviceClock = clock
 			if options.Wake {
 				settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
+			}
+			settings.EvsPushTimeBound = options.Calendar
+			if options.Mail != nil {
+				settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockDns}
 			}
 		})
 		defer world.Close()
@@ -290,7 +325,6 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 		privacy := newDuePrivacy(t, world)
 		ctx, cancel := world.StepContext(t.Context(), settings.StepTimeout)
 		defer cancel()
-		clock := newDueClock()
 		adjust := func(core *sidecar.SidecarSettings) {
 			core.Attest.FetchBaseUrls = nil
 			core.Clock = clock
@@ -299,6 +333,9 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 					core.Harness = sidecar.DefaultHarnessSettings()
 				}
 				options.Harness(core.Harness)
+			}
+			if options.Configure != nil {
+				options.Configure(core)
 			}
 		}
 		network, err := world.AddNetwork(ctx, "dana-due", 1, func(_ string, core *sidecar.SidecarSettings) { adjust(core) })
@@ -431,6 +468,8 @@ type dueTurn struct {
 	// its place in the scripted model's own script
 	index int
 	stall *computetest.ScriptedStall
+	// the answer itself, whose calls a test may fill in once it has read the request
+	scripted *computetest.ScriptedTurn
 }
 
 // Whether a call took this answer.
