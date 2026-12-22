@@ -96,6 +96,8 @@ type userImportRoomWorld struct {
 	// What the room image ships and the release read of each pack (user_import_placed_test.go).
 	imageSkills map[string]string
 	switches    []sidecar.ProgramImportSwitchesForTest
+	// What the terminal of the last get showed.
+	gotOutput string
 	// Each card an import's Get, update or removal put on the phone, until takeCards.
 	asked []*sdk.SidecarApprovalItem
 	// Runs once a card is on the phone and before it is answered, nil for nothing.
@@ -464,6 +466,7 @@ func (self *userImportRoomWorld) get(ctx context.Context, t testing.TB, name str
 	if ended.err != nil || !strings.Contains(ended.output, "ready") {
 		t.Fatalf("ur import %s: %v\n%s\n%s", source, ended.err, ended.output, self.enclaves.rooms.describe())
 	}
+	self.gotOutput = ended.output
 	return self.roomNamed(t, self.installed(t, name).Reference.Enclave)
 }
 
