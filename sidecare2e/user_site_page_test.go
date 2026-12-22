@@ -57,7 +57,7 @@ type sitePageSettings struct {
 	Address string
 	// A folder with the key origin's four files to serve in place of the ones staged here, such as a promotion's.
 	KeyOrigin string
-	// The script the page's local model answers by, in the build that asks the test for it (testdata/page/build), and the
+	// The script the page's local model answers by, in the build that asks the test for it (testdata/page/testbuild), and the
 	// authorities that build trusts beyond the exits. Nil opens the page as a release builds it.
 	Model *computetest.ScriptedModel
 	Roots []byte
