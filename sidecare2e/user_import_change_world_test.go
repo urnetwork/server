@@ -147,7 +147,8 @@ func (self *userImportRoomWorld) openWay(ctx context.Context, t testing.TB, room
 		}
 		return public.Tunnel(ctx, host, addrs[:1])
 	}
-	way := &userImportRoomWay{room: room, ca: room.path("etc/way.pem")}
+	// beside the settings its install sealed, as a file more among them holds the import's next turn
+	way := &userImportRoomWay{room: room, ca: room.path("run/way.pem")}
 	if way.proxy, err = sidecartest.NewInterceptingProxy(nil, settings); err != nil {
 		t.Fatal(err)
 	}

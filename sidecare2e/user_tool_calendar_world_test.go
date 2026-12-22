@@ -398,9 +398,16 @@ func (self *userTool3) logged() string {
 }
 
 // Approves on the phone the events a calendar write left on, and returns the
-// turn the agent took once told.
+// turn the agent took once told the write ran.
 func (self *userToolWorld) decideEvents(ctx context.Context, agent sidecar.HarnessAgent, parked *sidecar.HarnessParkedCall, events []int64,
 	check func(*sdk.SidecarApprovalItem, *userToolAsked)) *userToolTurn {
+	self.t.Helper()
+	return self.decideEventsTo(ctx, agent, parked, events, sidecar.HarnessParkedRan, check)
+}
+
+// As decideEvents, for an approval that brings the write to outcome.
+func (self *userToolWorld) decideEventsTo(ctx context.Context, agent sidecar.HarnessAgent, parked *sidecar.HarnessParkedCall, events []int64,
+	outcome sidecar.HarnessParkedOutcome, check func(*sdk.SidecarApprovalItem, *userToolAsked)) *userToolTurn {
 	t, desk := self.t, self.desk
 	t.Helper()
 	item, request := desk.openOnPhone(ctx, self.phone.app, self.phoneRecord, parked.ApprovalId, parked.RunId)
@@ -408,8 +415,12 @@ func (self *userToolWorld) decideEvents(ctx context.Context, agent sidecar.Harne
 	from := desk.events.count()
 	self.approveEvents(ctx, item, request, events)
 	turn := desk.awaitTurn(ctx, agent, from)
-	if len(turn.ended) != 1 || turn.ended[0].Id != parked.Id || turn.ended[0].Outcome != sidecar.HarnessParkedRan {
-		t.Fatalf("the approved write did not run once: %+v", turn.ended)
+	if len(turn.ended) != 1 || turn.ended[0].Id != parked.Id || turn.ended[0].Outcome != outcome {
+		ended := []string{}
+		for _, call := range turn.ended {
+			ended = append(ended, call.CallId+" "+string(call.Outcome))
+		}
+		t.Fatalf("the approved write %s ended as %q, want it once and %s; the agent read %q", parked.CallId, ended, outcome, desk.lastRead())
 	}
 	return turn
 }

@@ -93,6 +93,7 @@ func userModelSmallVolume(t testing.TB, stateDirectory string) func(left int64) 
 // puts the app away halfway through an answer, and the same turn goes on when
 // it is back. The engine crashes, and the turn says so and still answers.
 func TestE2eUserModel1Interruptions(t *testing.T) {
+	reportUserCase(t, "MODEL-1", "fake-engine")
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)

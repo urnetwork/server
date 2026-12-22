@@ -128,6 +128,7 @@ func userOverrunView(t testing.TB, ctx context.Context, client *sidecar.ComputeC
 // alone. A failing usage lookup holds a call without charging it, and a call
 // nobody answers for is released in its time.
 func TestE2eUserModel3Overruns(t *testing.T) {
+	reportUserCase(t, "MODEL-3", "default")
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t

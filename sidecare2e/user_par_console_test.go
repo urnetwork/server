@@ -119,7 +119,12 @@ type userPar12Console struct {
 // that name.
 func (self *userParStack) openConsole(ctx context.Context, t testing.TB, agent string) *userPar12Console {
 	t.Helper()
-	command := self.terminal.command(ctx, self.terminal.executable, "harness", "--agent", agent, "--model", computetest.ScriptedModelDefaultName)
+	return openUserPar12Console(ctx, t, agent, self.terminal.command(ctx, self.terminal.executable, "harness", "--agent", agent, "--model", computetest.ScriptedModelDefaultName))
+}
+
+// Opens a window that runs command, which is ur harness on that agent.
+func openUserPar12Console(ctx context.Context, t testing.TB, agent string, command *exec.Cmd) *userPar12Console {
+	t.Helper()
 	command.Env = append(slices.Clone(command.Env), "TERM=xterm-256color")
 	terminal, err := pty.StartWithSize(command, &pty.Winsize{Rows: userPar12Rows, Cols: userPar12Columns})
 	if err != nil {

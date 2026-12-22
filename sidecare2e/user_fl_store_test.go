@@ -7,13 +7,16 @@ package sidecare2e
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/computehost"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -68,7 +71,15 @@ func runUserFlStore(t *testing.T, closing *caseClose, texts []*sidecar.ComputePo
 		if err := ledger.Start(worldBlockComputeLedger); err != nil {
 			t.Fatal(err)
 		}
-		home.compute = newUserFlComputeWorld(t, ctx, ledger, texts)
+		// The broker reads who calls as its block does. The compute world's own gate looks for every network's
+		// configuration at api, which holds none of a Community network (D-CACL-9).
+		callers, closeCallers, err := computehost.NewHostAuthState(home.World.T3().Context(), home.World.T3().Host(),
+			computeservice.DefaultComputeEngineSettings(), nil, &computehost.HostDeps{ServiceTokens: home.World.T3().ServiceTokens()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		home.World.T3().OnClose(closeCallers)
+		home.compute = newUserFlComputeWorld(t, ctx, ledger, texts, func(deps *computeservice.ComputeEngineDeps) { deps.AuthState = callers })
 		home.SignUp(ctx, t)
 		home.OpenNas(ctx, t)
 		device := func(name string, phone *userSdkPhone) *userFlDevice {
@@ -78,6 +89,10 @@ func runUserFlStore(t *testing.T, closing *caseClose, texts []*sidecar.ComputePo
 		hostClass = sdk.SidecarHostClassIos
 		home.OpenPhone(ctx, t)
 		home.phone = device("phone", home.Phone)
+		userRecoveryWait(ctx, t, "the broker to know her network", func() (bool, error) {
+			_, answer := callers.Features(home.NetworkId())
+			return answer == computeservice.ComputeAuthAllowed, fmt.Errorf("the broker answers %d", answer)
+		})
 		closing.keepsItsOwnStore(home.Network, []sidecar.Id{home.Nas.Binding.SidecarId, home.laptop.Sidecar().Identity().SidecarId, home.phone.Sidecar().Identity().SidecarId})
 		run(t, ctx, home)
 

@@ -428,6 +428,11 @@ func (self *par16Host) infer(ctx context.Context, request *sidecar.InferRequest,
 	if err != nil {
 		return nil, err
 	}
+	return par16Timed(ctx, events, take, func() { self.step(&par16Step{agent: agent, start: start, end: time.Now()}) }), nil
+}
+
+// The same events, with take gone by between the stream's start and its first word, and done called then.
+func par16Timed(ctx context.Context, events <-chan *sidecar.InferEvent, take time.Duration, done func()) <-chan *sidecar.InferEvent {
 	timed := make(chan *sidecar.InferEvent)
 	go func() {
 		defer close(timed)
@@ -439,7 +444,7 @@ func (self *par16Host) infer(ctx context.Context, request *sidecar.InferRequest,
 					// a call cut meanwhile gives no answer
 					event = &sidecar.InferEvent{Kind: sidecar.InferEventError, Error: &sidecar.InferError{Code: sidecar.InferErrorCanceled, Message: err.Error()}}
 				} else {
-					self.step(&par16Step{agent: agent, start: start, end: time.Now()})
+					done()
 				}
 			}
 			timed <- event
@@ -450,7 +455,7 @@ func (self *par16Host) infer(ctx context.Context, request *sidecar.InferRequest,
 		for range events {
 		}
 	}()
-	return timed, nil
+	return timed
 }
 
 func (self *par16Host) step(step *par16Step) {
@@ -758,7 +763,11 @@ func (self *par16Host) run(ctx context.Context, request harnessbench.ParallelReq
 			case sidecar.HarnessEventAgentSettled:
 				delete(busy, event.Agent)
 				idle = idle || event.Agent == agent.Id().String()
-				// a single call's helper takes its turn after the run that launched it ended
+				if request.SingleCall && idle {
+					// the one call is made: its helper is at work by now, and its answer would only open the run again
+					synctest.Wait()
+					clear(busy)
+				}
 				settled = idle && len(busy) == 0 && self.model.Remaining() == 0
 			}
 		case <-limit.C:

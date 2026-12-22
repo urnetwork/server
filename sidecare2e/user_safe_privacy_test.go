@@ -24,6 +24,13 @@ func watchSafePrivacy(t testing.TB, world *World, canaries ...string) *safePriva
 			view.Forbid("safe: "+canary, []byte(canary))
 		}
 	}
+	// the key a listener's tickets are admitted by, which the socket service keeps in that listener's lease and gives it
+	// (DESIGN D-SOCK-23)
+	for _, view := range []*sidecartest.PrivacyCapture{privacy.capture, privacy.authorization} {
+		if err := view.ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassRedis, "redis {sg_"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	captureUserRecordEvs(t, world, privacy.capture, privacy.authorization)
 	return privacy
 }

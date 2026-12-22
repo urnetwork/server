@@ -218,7 +218,16 @@ func TestE2eUserTee11(t *testing.T) {
 		// Also: the legacy evidence's unsigned flag says "on".
 		{name: "flag", gpus: 1, fault: computetest.FakeGpuFaultModeFlag, asked: true, claims: unmatched, check: gpu},
 	}
-	runUserTeeCase(t, 11, &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, SharedClock: true, GpuModel: "h100"}, func(ctx context.Context, world *userTeeWorld) {
+	nras, err := url.Parse(sidecar.DefaultAttestSettings().NrasUrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := computetest.DefaultFakeTeeEvidenceSettings()
+	// the broker's tunnel opens NVIDIA's service at its one fixed name, which this world's own network answers
+	evidence.NrasHost = nras.Hostname()
+	runUserTeeCase(t, 11, &userTeeWorldArgs{
+		Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, SharedClock: true, GpuModel: "h100", Evidence: evidence,
+	}, func(ctx context.Context, world *userTeeWorld) {
 		// the policy pins a machine of one GPU and one of eight, whose driver and VBIOS stand at its floor
 		for _, gpus := range []int{1, userTeeGpuCount} {
 			world.listGpuMachines(&userTeeGpuState{name: fmt.Sprintf("pinned-%d", gpus), gpus: gpus})
@@ -272,7 +281,8 @@ func TestE2eUserTee11(t *testing.T) {
 		agent.requireServed(ctx, "File it now.", "Filed.", userTeeRegion)
 		world.seller.clock.Advance(25 * time.Hour)
 		dana.fetchPolicy(ctx)
-		dana.requireGpuRefused(ctx, asking, &userTeeGpuState{name: "next-day", gpus: 1, asked: true, claims: []string{}, check: gpu})
+		// yesterday's runs ended with their leases
+		dana.requireGpuRefused(ctx, dana.newAgent("next-day", userTeeModel, sidecar.HarnessHedgeOff), &userTeeGpuState{name: "next-day", gpus: 1, asked: true, claims: []string{}, check: gpu})
 		intel, err := url.Parse(world.seller.evidence.AttestSettings().CollateralIntelPcsUrl)
 		if err != nil {
 			world.t.Fatal(err)
@@ -283,7 +293,7 @@ func TestE2eUserTee11(t *testing.T) {
 		world.requireNvidiaBehindBroker(route)
 		world.cutAt(ctx, 2, 3, dana)
 		sound("last")
-		agent.requireServed(ctx, "And the copy.", "Filed too.", userTeeRegion)
+		dana.newAgent("last", userTeeModel, sidecar.HarnessHedgeOff).requireServed(ctx, "And the copy.", "Filed too.", userTeeRegion)
 
 		world.requireScriptSpent(0)
 		if calls := dana.modelCalls(ctx); len(calls) != 3 {

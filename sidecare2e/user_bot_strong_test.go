@@ -39,7 +39,7 @@ const (
 	// The turn during which the long run's summary falls due.
 	userBot8SummaryTurn = 40
 	userBot8PlanWords   = "call work_plan with your goal and steps"
-	userBot8LongTask    = "Read every note, one at a time, and keep the index."
+	userBot8LongTask    = "Read every note, one at a time."
 	userBot8AfterLong   = "after the long run"
 	userBot8AfterPlan   = "after the planned run"
 	userBot8IndexEffect = "a sorted index"
@@ -308,7 +308,14 @@ type userBot8Sorted struct {
 	result userBot8PromptResult
 }
 
-// The model lists Sam's folder, reads its note and writes the index with the profile's typed tools.
+// One call that keeps a plan. A strong run makes one before its first write.
+func userBot8Plan(t testing.TB, id, goal string) *sidecar.InferToolCall {
+	t.Helper()
+	plan := userParPlan(t, id, goal)
+	return &sidecar.InferToolCall{Id: plan.Id, Name: plan.Name, Arguments: plan.Arguments}
+}
+
+// The model lists Sam's folder, reads its note, plans and writes the index with the profile's typed tools.
 func sortUserBot8Notes(ctx context.Context, t testing.TB, sam *userBot8Sam, note string) *userBot8Sorted {
 	t.Helper()
 	agent, folder := sam.agent(ctx, t, "sam-sort-notes", 0, map[string]string{"notes.txt": note})
@@ -327,15 +334,17 @@ func sortUserBot8Notes(ctx context.Context, t testing.TB, sam *userBot8Sam, note
 		case turn == 2 && callId == "list-workshop" && strings.Contains(result, "notes.txt"):
 			return userBot8Tool(t, "read-workshop", "read", map[string]any{"path": "notes.txt"}), "", nil
 		case turn == 3 && callId == "read-workshop" && strings.Contains(result, note):
+			return userBot8Plan(t, "plan-index", "Sort the notes into an index."), "", nil
+		case turn == 4 && callId == "plan-index" && strings.Contains(result, "Work plan updated."):
 			return userBot8Tool(t, "write-index", "write", map[string]any{"path": "index.txt", "content": bot8IndexText}), "", nil
-		case turn == 4 && callId == "write-index" && strings.Contains(result, "Successfully wrote to index.txt"):
+		case turn == 5 && callId == "write-index" && strings.Contains(result, "Successfully wrote to index.txt"):
 			return nil, bot8SortedAnswer, nil
 		}
 		return nil, "", fmt.Errorf("the model read %q of %q at turn %d", result, callId, turn)
 	})
 	sam.phone.SetLocalInferenceHost(engine)
-	result := userBot8Prompt(t, ctx, sam.view, agent, bot8SortPrompt, 4, sidecar.HarnessStopEnded)
-	if result.answer != bot8SortedAnswer || !slices.Equal(result.toolNames, []string{"ls", "read", "write"}) {
+	result := userBot8Prompt(t, ctx, sam.view, agent, bot8SortPrompt, 5, sidecar.HarnessStopEnded)
+	if result.answer != bot8SortedAnswer || !slices.Equal(result.toolNames, []string{"ls", "read", sidecar.AgentToolWorkPlan, "write"}) {
 		t.Errorf("the phone answered %q after %v", result.answer, result.toolNames)
 	}
 	checkUserBot8PhoneMeters(t, result, userBot8TurnCap, results)
@@ -405,12 +414,9 @@ func workUserBot8Notes(ctx context.Context, t testing.TB, sam *userBot8Sam, agen
 		if turn == userBot8SummaryTurn {
 			summary.clock.Advance(sidecar.AgentSummaryInterval(skill.SummaryMinutes, skill))
 		}
-		// each turn does something new, or the run would stop for making no progress
-		id := fmt.Sprintf("turn-%d", turn)
-		if turn%10 == 0 {
-			return userBot8Tool(t, id, "write", map[string]any{"path": "index.txt", "content": fmt.Sprintf("%d notes are in the index.\n", turn)}), "", nil
-		}
-		return userBot8Tool(t, id, "read", map[string]any{"path": userBot8Note(turn)}), "", nil
+		// Each turn reads a note it has not read, or the run would stop for making no progress. It writes nothing, which a
+		// strong run without a plan may not.
+		return userBot8Tool(t, fmt.Sprintf("turn-%d", turn), "read", map[string]any{"path": userBot8Note(turn)}), "", nil
 	})
 	sam.phone.SetLocalInferenceHost(engine)
 	first := userBot8Prompt(t, ctx, sam.view, agent, userBot8Ledger(), 1, sidecar.HarnessStopEnded)
@@ -453,8 +459,7 @@ func planUserBot8Notes(ctx context.Context, t testing.TB, sam *userBot8Sam) (sid
 			planTurns = append(planTurns, turn)
 		}
 		if turn == reminded {
-			plan := userParPlan(t, fmt.Sprintf("turn-%d", turn), "Read Sam's notes.")
-			return &sidecar.InferToolCall{Id: plan.Id, Name: plan.Name, Arguments: plan.Arguments}, "", nil
+			return userBot8Plan(t, fmt.Sprintf("turn-%d", turn), "Read Sam's notes."), "", nil
 		}
 		return userBot8Tool(t, fmt.Sprintf("turn-%d", turn), "read", map[string]any{"path": userBot8Note(turn)}), "", nil
 	})
@@ -579,7 +584,8 @@ func runUserBot8Laptop(t *testing.T, closing *caseClose, schedule *userBotSchedu
 		checkUserBot7Catalog(ctx, t, dana, listed)
 		const more = "Write the meeting place in place.txt."
 		strong.script.then(
-			&userBot7Step{reads: []string{more}, check: checkUserBot8Strong, calls: []*computetest.ScriptedToolCall{
+			&userBot7Step{reads: []string{more}, check: checkUserBot8Strong, calls: []*computetest.ScriptedToolCall{userParPlan(t, "place-plan", "Write the meeting place.")}},
+			&userBot7Step{after: "place-plan", reads: []string{"Work plan updated."}, calls: []*computetest.ScriptedToolCall{
 				userBot7Call(t, "place", "write", map[string]any{"path": "place.txt", "content": "The north door.\n"})}},
 			&userBot7Step{after: "place", reads: []string{"Successfully wrote to place.txt"}, text: "It is written."})
 		strong.prompt(ctx, t, dana, more)
