@@ -49,6 +49,8 @@ type userImportRoomWorldSettings struct {
 	// The fixture packs on the git host.
 	Packs   []string
 	Timeout time.Duration
+	// How long one import may take from its question to its ready line: past it the room's state is told.
+	GetTimeout time.Duration
 	// What the enclave provider asks for an hour of a room, and the grid its time is charged on; zero for the shared
 	// fixture's price and a release's grid.
 	ProviderHourNanoUsd int64
@@ -112,7 +114,8 @@ type userImportRoomWorld struct {
 }
 
 func defaultUserImportRoomWorldSettings() *userImportRoomWorldSettings {
-	return &userImportRoomWorldSettings{Name: "dana", Packs: []string{computetest.FakePackStack}, Timeout: 6 * time.Minute}
+	return &userImportRoomWorldSettings{Name: "dana", Packs: []string{computetest.FakePackStack}, Timeout: 6 * time.Minute,
+		GetTimeout: 3 * time.Minute}
 }
 
 // Runs a case in its world.
@@ -468,7 +471,7 @@ func (self *userImportRoomWorld) get(ctx context.Context, t testing.TB, name str
 		self.noticesRead = true
 	}
 	answers = append(answers, userFlAnswer{question: "Import " + name + " into its own enclave?", reply: "y"})
-	getting, stop := context.WithCancel(ctx)
+	getting, stop := context.WithTimeout(ctx, self.settings.GetTimeout)
 	defer stop()
 	go self.stopAtEndedRoom(getting, stop, self.enclaves.rooms.all())
 	ended := self.desk.cli.converse(getting, answers, append([]string{"import", source}, flags...)...)
