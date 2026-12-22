@@ -133,7 +133,7 @@ type safeEnclave struct {
 func (self *safeDesk) addEnclave(ctx context.Context, t testing.TB, me *sidecar.AgentMeRegistration, egress sidecar.EnclaveEgressMode) *safeEnclave {
 	t.Helper()
 	laptop := self.laptop.Sidecar()
-	devices, err := self.network.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Name: safeEnclaveName, Count: 1})
+	devices, err := self.network.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Name: safeEnclaveName, Count: 1, Settings: self.device})
 	if err != nil {
 		t.Fatalf("enroll %s's sidecar: %v", safeEnclaveName, err)
 	}

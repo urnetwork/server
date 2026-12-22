@@ -255,8 +255,10 @@ type AuthNetworkClientArgs struct {
 	// strict_exp and admin_refused too, kept for life and inherited by F's
 	// children (network_client_owner_model.go's checkForwardOnlyMint).
 	ForwardOnly bool `json:"forward_only,omitempty"`
-	// A new forwarding client's ClientKey, Ed25519, 32 bytes: with no binding,
-	// what its proofs are checked against. Taken only with forward_only.
+	// The ClientKey, Ed25519, 32 bytes, of a new forwarding client or of the
+	// sidecar an app enrolls as its device client's child: with no binding, what
+	// the client's proofs are checked against, and what a repeat of a mint whose
+	// answer was lost finds the client by.
 	ClientPublicKey []byte `json:"client_public_key,omitempty"`
 
 	// what POST /network/enroll adds to the mint (EnrollNetworkClient), which no
@@ -1044,6 +1046,18 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				}
 				marks = egressMarks
 			}
+			// a new top-level client that declares no egress is exempt from the
+			// client caps for its life, so it is a strict_exp one (QD-1699). A
+			// child takes its parent's marks, and a client made before this rule
+			// keeps its own at a re-auth
+			if authClient.SourceClientId == nil && marks.declaresNoEgress && !marks.strictExp {
+				authClientResult = &AuthNetworkClientResult{
+					Error: &AuthNetworkClientError{
+						Message: clientNoEgressStrictExpMessage,
+					},
+				}
+				return
+			}
 			if message, code := refuseClientMarks(clientSession.ByJwt.NetworkId, marks, authClient.ProxyConfig != nil); message != "" {
 				authClientResult = &AuthNetworkClientResult{
 					Error: &AuthNetworkClientError{
@@ -1374,7 +1388,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 					ownerUserId:     &ownerUserId,
 					ephemeral:       authClient.Ephemeral,
 					marks:           marks,
-					clientPublicKey: forwardOnlyMintKey(authClient, parentMarks),
+					clientPublicKey: childMintKey(authClient, parentMarks),
 				}
 				// Keep the authenticated membership on marked, directly minted devices too. In a team a
 				// removed and rejoined member has a different member_id despite retaining the same user_id.
@@ -2309,6 +2323,8 @@ func deactivatePrewalkedNetworkClientsCountedInTx(ctx context.Context, tx server
 	// the connect and proxy processes close what they hold of the clients, and
 	// the clients' counterparties close their contracts (CLIENTCLOSE.md)
 	addClientsRemovedPostCommit(ctx, tx, deactivatedClientIds)
+	// a removed sidecar gives its place among the connected sidecars back
+	addSidecarClientsRemovedPostCommit(ctx, tx, networkId, deactivatedClientIds)
 	return lockedCount, deactivatedCount, nil
 }
 

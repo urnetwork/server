@@ -24,7 +24,7 @@ import (
 
 // A separate read-only phone verifies signed checkpoints through the NAS
 // after the original guest narrowing and actual tablet removal.
-func TestE2eUserHome10(t *testing.T) {
+func TestE2eUserHome10PrivateHolderSigned(t *testing.T) {
 	runUserHome10PrivateHolderPolicy(t, true, newUserHome10StockRun(t))
 }
 

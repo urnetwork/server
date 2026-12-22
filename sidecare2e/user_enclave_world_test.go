@@ -22,6 +22,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -149,8 +150,53 @@ func runUserEncWorld(t *testing.T, settings *userImportRoomWorldSettings, run fu
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		self := &userEncWorld{userImportRoomWorld: world, source: sources[world.desk.core], sources: sources}
 		openUserEncCommands(t, world.desk)
+		defer func() {
+			if t.Failed() {
+				self.tellLogs(t)
+			}
+		}()
 		run(ctx, t, self)
 	})
+}
+
+// Prints what Dana's desk and each enclave's guest logged last of their agents and of the links between them: the
+// other end of a link hears only that it was refused.
+func (self *userEncWorld) tellLogs(t testing.TB) {
+	const kept = 40
+	devices := []string{self.desk.device.T3Sidecar.Name}
+	for _, room := range self.enclaves.rooms.all() {
+		if room.guest != nil {
+			devices = append(devices, room.guest.Name)
+		}
+	}
+	for _, device := range devices {
+		lines := []string{}
+		for _, body := range self.T3().Net().Capture().Bodies(sidecartest.PrivacyClassLog, "sidecar "+device) {
+			line := strings.TrimSpace(string(body))
+			if strings.Contains(line, "[harness]") || strings.Contains(line, "[ssh]") || strings.Contains(line, "[enclave") {
+				lines = append(lines, line)
+			}
+		}
+		t.Logf("the log of %s:\n%s", device, strings.Join(lines[max(0, len(lines)-kept):], "\n"))
+	}
+}
+
+// In a chaos run, takes the vaults' host down and brings it back on its stores, and counts that fault.
+func userEncRestartVaults(t testing.TB, world *World, run *userVariantRun) {
+	t.Helper()
+	if !run.Chaos {
+		return
+	}
+	if err := world.Restart(WorldBlockEvs); err != nil {
+		t.Fatalf("restart the vaults' host: %v", err)
+	}
+	run.AddFaults(1)
+}
+
+// Brings the ledger's clock, which stands, up to the present: a month an enclave reserves starts no later than the
+// ledger's now, and the broker asks for it by its own clock.
+func (self *userEncWorld) followLedger() {
+	self.computeLedgerWorld.clock.AdvanceTo(time.Now().Add(time.Minute))
 }
 
 type userEncNamed struct {
@@ -211,6 +257,12 @@ func userEncSettingMethods[Review any, Setting userEncSetting[Review]](plan stri
 			return struct{}{}, setting.Confirm(ctx, *params.Review, sidecar.SidecarActConfirmed)
 		}),
 	}
+}
+
+type userEncReleased struct {
+	EnclaveId sidecar.Id                  `json:"enclave_id"`
+	List      *sidecar.HarnessReleaseList `json:"list"`
+	Refs      []string                    `json:"refs"`
 }
 
 // Answers `ur enclave` and `ur ssh` at a desk.
@@ -287,6 +339,20 @@ func openUserEncCommands(t testing.TB, desk *userToolDesk) {
 				return nil, sidecar.ErrEnclaveSettingsConflict
 			}
 			return struct{}{}, lifecycle.ConfirmChange(ctx, *params.Review, sidecar.SidecarActConfirmed)
+		}),
+		userTeeOfferMethod("enclave.held", false, func(ctx context.Context, params *userEncReleased) (any, error) {
+			release, err := core.HarnessRelease()
+			if err != nil {
+				return nil, err
+			}
+			return release.Held(ctx, params.EnclaveId)
+		}),
+		userTeeOfferMethod("enclave.release", true, func(ctx context.Context, params *userEncReleased) (any, error) {
+			release, err := core.HarnessRelease()
+			if err != nil {
+				return nil, err
+			}
+			return struct{}{}, release.Release(ctx, params.List, params.Refs, sidecar.SidecarActConfirmed)
 		}),
 		// no harness of this desk runs in a process of its own, so none of its processes is a run's
 		desk.daemon.SshRunMethod(sidecar.DefaultSidecarSettings().Ingest, func(context.Context, *sidecar.Sidecar, int) (*sidecar.Id, error) { return nil, nil }),
@@ -524,20 +590,30 @@ func (self *userEncWorld) unmeasure(ctx context.Context, t testing.TB, room *use
 // Decides a call that waits in the enclave on the phone, and answers the turn its agent then takes. what is on the card.
 func (self *userEncWorld) decided(ctx context.Context, t testing.TB, phone *userEncPhone, agentId string, action string, what string, verdict string) *userToolTurn {
 	t.Helper()
+	self.answerCard(ctx, t, self.awaitAsked(ctx, t, action, what), verdict)
+	return phone.awaitTurn(ctx, t, agentId)
+}
+
+// Waits for the phone's card of a call that waits for Dana, and answers each card once. what is on the card.
+func (self *userEncWorld) awaitAsked(ctx context.Context, t testing.TB, action string, what string) *sdk.SidecarApprovalItem {
+	t.Helper()
 	step, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	card, err := self.awaitCard(step, func(item *sdk.SidecarApprovalItem) bool {
 		return item.Action == action && strings.Contains(item.Text, what) && !self.answered[item.ApprovalId.String()]
 	})
 	if err != nil {
-		t.Fatalf("the enclave's %s about %s: %v", action, what, err)
+		shown := []string{}
+		for _, item := range self.pending(t) {
+			shown = append(shown, item.Action+": "+item.Text)
+		}
+		t.Fatalf("the %s about %s: %v, and these wait: %q", action, what, err, shown)
 	}
 	if self.answered == nil {
 		self.answered = map[string]bool{}
 	}
 	self.answered[card.ApprovalId.String()] = true
-	self.answerCard(ctx, t, card, verdict)
-	return phone.awaitTurn(ctx, t, agentId)
+	return card
 }
 
 // Revokes a device on the phone as compromised since a time, from the plan the phone shows.
@@ -650,7 +726,12 @@ func (self *userEncPhone) follow(ctx context.Context, t testing.TB) {
 
 // What the enclave's model read in the prompt that holds text.
 func (self *userEncPhone) promptOf(text string) string {
-	for _, call := range self.model.Calls() {
+	return userEncPromptOf(self.model, text)
+}
+
+// What a model read in the message that holds text, empty for none.
+func userEncPromptOf(model *computetest.ScriptedModel, text string) string {
+	for _, call := range model.Calls() {
 		for _, message := range call.Request.Messages {
 			if strings.Contains(message.Text(), text) {
 				return message.Text()
