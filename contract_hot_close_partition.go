@@ -1,6 +1,6 @@
 // The daily leaves of contract_close_set by close time (docs/HOT-CONTRACT-CLOSE.md,
 // phase 2), a family of the partition registry (db_partition_registry.go), and
-// the storage settings of a contract day's leaf once the side tables serve.
+// the storage settings of a contract day's leaf once a close can be HOT.
 //
 // A close stamps the present, so its row lands in today's leaf. The DEFAULT
 // partition takes the rest: a close time further ahead than the runway, and
@@ -187,22 +187,52 @@ func contractOpenSetCompleteIn(ctx context.Context, conn PgQuerier) (complete bo
 	return
 }
 
-// The fillfactor of a new transfer_contract leaf once the side tables serve.
-// Without the ten close-column indexes a close is a HOT update where its new
-// version fits on the row's own page, so an insert leaves two fifths of each
-// page for the closes of its rows; the versions they replace are pruned as the
-// page fills.
+// The columns the statements that close a contract write, and open, which the
+// database derives from two of them. An UPDATE is HOT only where no index reads
+// a column it changed.
+var contractCloseColumns = []string{"close_time", "dispute", "expiration_time", "open", "outcome", "provider_usage", "usage_unverified"}
+
+// Whether a contract's close can be a HOT update: no index of transfer_contract
+// reads a column a close writes, as a key, in an expression or in its
+// predicate. The catalog records each such column as a dependency of the
+// index. An index of the parent is one of every leaf made after it, so the
+// parent's indexes decide for a new leaf.
+func contractCloseCanBeHotIn(ctx context.Context, conn PgQuerier) (canBeHot bool) {
+	Raise(conn.QueryRow(ctx, `
+		SELECT NOT EXISTS (
+			SELECT 1
+			FROM pg_index
+			JOIN pg_depend ON
+				pg_depend.classid = 'pg_class'::regclass AND
+				pg_depend.objid = pg_index.indexrelid AND
+				pg_depend.refclassid = 'pg_class'::regclass AND
+				pg_depend.refobjid = pg_index.indrelid
+			JOIN pg_attribute ON
+				pg_attribute.attrelid = pg_index.indrelid AND
+				pg_attribute.attnum = pg_depend.refobjsubid
+			WHERE
+				pg_index.indrelid = to_regclass('public.transfer_contract') AND
+				pg_attribute.attname = ANY($1)
+		)
+	`, contractCloseColumns).Scan(&canBeHot))
+	return
+}
+
+// The fillfactor of a new transfer_contract leaf once a close can be HOT. A
+// close is one where its new version fits on the row's own page, so an insert
+// leaves the room the closes of its page's rows need; the versions they replace
+// are pruned as the page fills.
 const contractHotCloseLeafFillfactor = 60
 
 // The storage settings of table's new day leaf: template's, the newest
-// leaf's, and for transfer_contract a fillfactor once hotClose says the open
-// set is complete, unless the template names one already, which carries
-// forward as every other setting does. Until then a new leaf keeps exactly the
-// newest one's settings: the free pages would buy nothing while the indexes
-// stand, and a day's heap would grow for it. The leaves made between the
-// fill and the index drop are those the drop makes HOT.
-func contractDayLeafReloptions(table string, template []string, hotClose bool) []string {
-	if !hotClose || table != ContractPartitionTables[0] || slices.ContainsFunc(template, func(option string) bool {
+// leaf's, and for transfer_contract a fillfactor once a close can be HOT
+// (contractCloseCanBeHotIn), unless the template names one already, which
+// carries forward as every other setting does. Until the last index that reads
+// a close column is dropped a new leaf keeps exactly the newest one's settings:
+// the free room would buy nothing. The leaves that exist at the drop, the
+// current day's and those ahead, are set with it.
+func contractDayLeafReloptions(table string, template []string, canBeHot bool) []string {
+	if !canBeHot || table != ContractPartitionTables[0] || slices.ContainsFunc(template, func(option string) bool {
 		return strings.HasPrefix(option, "fillfactor=")
 	}) {
 		return template

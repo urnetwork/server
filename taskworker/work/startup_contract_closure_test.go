@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -70,10 +71,31 @@ func evalStartupClosureTask(t testing.TB, ctx context.Context, worker *task.Task
 // not hide any legacy row. Each shape's twin with a stored deadline, past or
 // future, gets no queued close: the deadline pass closes it at that deadline.
 func TestStartupContractClosureSchedulesEveryNonterminalShape(t *testing.T) {
+	testStartupContractClosureSchedulesEveryNonterminalShape(t, false)
+}
+
+// The same pass over contract_open_set (docs/HOT-CONTRACT-CLOSE.md), which the
+// state row alone moves it to.
+func TestStartupContractClosureSchedulesEveryNonterminalShapeFromTheOpenSet(t *testing.T) {
+	testStartupContractClosureSchedulesEveryNonterminalShape(t, true)
+}
+
+func testStartupContractClosureSchedulesEveryNonterminalShape(t *testing.T, openSet bool) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		ctx := model.WithProviderWorkSessionSource(t.Context(), nil)
+		model.Testing_ForgetContractHotCloseState()
+		t.Cleanup(model.Testing_ForgetContractHotCloseState)
+		if openSet {
+			server.Db(ctx, func(conn server.PgConn) {
+				server.RaisePgResult(conn.Exec(ctx, server.ContractHotCloseOperatorSql))
+				server.RaisePgResult(conn.Exec(ctx, `UPDATE contract_hot_close_state SET open_set_complete_time = capture_time`))
+			})
+		}
+		if reads := strings.Contains(model.UnresolvedContractExpirationPageStatement(ctx), "contract_open_set"); reads != openSet {
+			t.Fatalf("the pass reads the open set: %t, want %t", reads, openSet)
+		}
 		networkId, sourceId, destinationId := newStartupClosureFreeClients(ctx)
 		owner := session.NewLocalClientSession(ctx, "", nil)
 		defer owner.Cancel()

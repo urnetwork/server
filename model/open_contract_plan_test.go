@@ -36,7 +36,10 @@ const (
 // joined by + with the floor of unexpired contract ids and the hot reads'
 // bound on a contract id column (contract_id_bound.go, the bound called with a
 // literal column), the lingering origins' closed arm
-// (contract_origin_linger.go), and the weeks' render of such an expression.
+// (contract_origin_linger.go), the origin selections' statements, which a
+// function takes from its originStatements (contract_hot_close_readers_origin.go),
+// here before the open set is complete, and the weeks' render of such an
+// expression.
 // Any other expression is not a statement this guard can bind to. The template
 // keeps the contract weeks' placeholders.
 func modelSqlExpressionTemplate(expression ast.Expr) (string, bool) {
@@ -65,6 +68,15 @@ func modelSqlExpressionTemplate(expression ast.Expr) (string, bool) {
 			return unexpiredContractIdFloorSql, true
 		case "contractOriginLingerClosedSql":
 			return contractOriginLingerClosedSql, true
+		}
+	case *ast.SelectorExpr:
+		if statements, ok := value.X.(*ast.Ident); ok && statements.Name == "originStatements" {
+			switch value.Sel.Name {
+			case "plainOrigin":
+				return companionOriginLingerStatements.plainOrigin, true
+			case "chainedOrigin":
+				return companionOriginLingerStatements.chainedOrigin, true
+			}
 		}
 	case *ast.CallExpr:
 		if len(value.Args) != 1 {
@@ -96,47 +108,6 @@ func modelSqlExpressionValue(expression ast.Expr) (string, bool) {
 		return "", false
 	}
 	return unexpiredContractDaysAt(server.NowUtc()).render(template), true
-}
-
-// The template of the one statement a model function in subscription_model.go
-// queries (see modelSqlExpressionTemplate).
-func modelFunctionStatementTemplate(t testing.TB, functionName string) string {
-	t.Helper()
-	file, err := parser.ParseFile(token.NewFileSet(), "subscription_model.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	statements := []string{}
-	for _, declaration := range file.Decls {
-		function, ok := declaration.(*ast.FuncDecl)
-		if !ok || function.Name.Name != functionName || function.Body == nil {
-			continue
-		}
-		ast.Inspect(function.Body, func(node ast.Node) bool {
-			call, ok := node.(*ast.CallExpr)
-			if !ok || len(call.Args) < 2 {
-				return true
-			}
-			if selector, ok := call.Fun.(*ast.SelectorExpr); !ok || selector.Sel.Name != "Query" {
-				return true
-			}
-			if sql, ok := modelSqlExpressionTemplate(call.Args[1]); ok {
-				statements = append(statements, sql)
-			}
-			return true
-		})
-	}
-	if len(statements) != 1 {
-		t.Fatalf("%s queries %d statements, want one", functionName, len(statements))
-	}
-	return statements[0]
-}
-
-// The one statement a model function in subscription_model.go queries, as it
-// runs: its template rendered with the unexpired contract weeks at now.
-func modelFunctionStatement(t testing.TB, functionName string) string {
-	t.Helper()
-	return unexpiredContractDaysAt(server.NowUtc()).render(modelFunctionStatementTemplate(t, functionName))
 }
 
 // Resolve the real query owner only through the call whose result the public
@@ -276,7 +247,7 @@ func TestOpenContractRuntimeQueriesUseStructuralPredicate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// These are the two executed conn.Query literals, not independent fixture
+	// These are the two executed conn.Query statements, not independent fixture
 	// strings or unreachable declarations. Each has both discovery predicates.
 	// The selection reads before the transaction, on a pooled connection.
 	queries := map[string]bool{"AS earliest_origin": false, "AS earliest_companion_origin": false}
@@ -370,6 +341,21 @@ func TestOpenContractRuntimeQueriesUseStructuralPredicate(t *testing.T) {
 				}
 				return true
 			}
+			// a statement the function takes for this read, the open set's or
+			// this one (contract_hot_close_readers_origin.go), is checked as if
+			// the function held it
+			if selector, ok := node.(*ast.SelectorExpr); ok {
+				if sql, ok := modelSqlExpressionValue(selector); ok {
+					literals = append(literals, sql)
+				}
+				return true
+			}
+			if call, ok := node.(*ast.CallExpr); ok {
+				if chosen, ok := call.Fun.(*ast.Ident); ok && chosen.Name == "openTransferEscrowsStatement" {
+					literals = append(literals, openTransferEscrowsSql)
+				}
+				return true
+			}
 			literal, ok := node.(*ast.BasicLit)
 			if !ok || literal.Kind != token.STRING {
 				return true
@@ -459,7 +445,7 @@ func TestOpenContractPlansIgnoreFalseZeroGeneratedOpenStats(t *testing.T) {
 
 			// the executed open escrow read, with its contract id bounds
 			escrowPlan := explainOpenContractPlan(t, ctx, conn,
-				modelFunctionStatement(t, "GetOpenTransferEscrowsOrderedByCreateTime"), sourceId, destinationId, ByteCount(1024))
+				unexpiredContractDaysAt(server.NowUtc()).render(openTransferEscrowsSql), sourceId, destinationId, ByteCount(1024))
 			assertPlanUsesAnyIndex(t, escrowPlan, openContractSourcePairIndex, openContractDestinationPairIndex)
 			assertPlanAvoidsIndexes(t, escrowPlan, openContractGenericIndex, openContractOutcomeNullIndex, openContractPayerIndex)
 

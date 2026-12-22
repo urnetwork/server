@@ -67,6 +67,11 @@ var stWholeWindowPlanMainCosts = []string{
 
 func stWholeWindowPlan(t testing.TB, ctx context.Context, whole bool, start, end time.Time) ([]stWholeWindowPlanNode, string) {
 	t.Helper()
+	return stWholeWindowPlanOf(t, ctx, stEpochUsageLegacyStatements, whole, start, end)
+}
+
+func stWholeWindowPlanOf(t testing.TB, ctx context.Context, statements *stEpochUsageStatements, whole bool, start, end time.Time) ([]stWholeWindowPlanNode, string) {
+	t.Helper()
 	var raw []byte
 	server.MaintenanceDb(ctx, func(conn server.PgConn) {
 		tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -75,10 +80,12 @@ func stWholeWindowPlan(t testing.TB, ctx context.Context, whole bool, start, end
 		for _, setting := range stWholeWindowPlanMainCosts {
 			server.RaisePgResult(tx.Exec(ctx, setting))
 		}
+		statement := statements.usage
 		if whole {
-			server.Raise(stEpochUsageLegacyStatements.planWholeWindowInTx(ctx, tx))
+			statement = statements.wholeUsage
+			server.Raise(statements.planWholeWindowInTx(ctx, tx))
 		}
-		server.Raise(tx.QueryRow(ctx, `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) `+stEpochProviderUsageSql, start, end).Scan(&raw))
+		server.Raise(tx.QueryRow(ctx, `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) `+statement, start, end).Scan(&raw))
 	})
 	var plan any
 	server.Raise(json.Unmarshal(raw, &plan))

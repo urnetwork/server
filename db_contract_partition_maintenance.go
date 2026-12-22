@@ -231,16 +231,16 @@ func createContractDayLeaf(ctx context.Context, table string, r PartitionRange) 
 	}
 	var parentShape *contractTableShape
 	var templateShape *contractTableShape
-	hotClose := false
+	canBeHot := false
 	MaintenanceDb(ctx, func(conn PgConn) {
 		parentShape = readContractTableShape(ctx, conn, table)
 		templateShape = readContractTableShape(ctx, conn, template)
-		hotClose = contractOpenSetCompleteIn(ctx, conn)
+		canBeHot = contractCloseCanBeHotIn(ctx, conn)
 	})
 	if parentShape == nil || templateShape == nil {
 		return fmt.Errorf("%s or %s is missing", table, template)
 	}
-	statements, err := contractDayPartitionSql(table, parentShape, table, r.Lower, contractDayLeafReloptions(table, templateShape.reloptions, hotClose), parentShape, table)
+	statements, err := contractDayPartitionSql(table, parentShape, table, r.Lower, contractDayLeafReloptions(table, templateShape.reloptions, canBeHot), parentShape, table)
 	if err != nil {
 		return err
 	}

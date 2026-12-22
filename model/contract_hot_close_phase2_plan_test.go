@@ -1,0 +1,287 @@
+package model
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/server"
+)
+
+// How the phase 2 side statements are planned once the replaced indexes are
+// gone (docs/HOT-CONTRACT-CLOSE.md): each finds its contracts by a condition on
+// a side table's index and reads them by their primary key alone, as a custom
+// and as a generic plan; and the two that read many contracts, an epoch's whole
+// window and the zero carry judge, read no more of them than before.
+
+// The indexes that are a primary key, by name.
+func contractHotCloseTestPrimaryKeys(t testing.TB, ctx context.Context) map[string]bool {
+	t.Helper()
+	primaryKeys := map[string]bool{}
+	for _, name := range contractHotCloseTestRows(t, ctx, `SELECT indexrelid::regclass::text FROM pg_index WHERE indisprimary`) {
+		primaryKeys[name] = true
+	}
+	return primaryKeys
+}
+
+// The table of relation's partition tree, without its leaf's suffix.
+func contractHotCloseTestParent(relation string) string {
+	for _, table := range []string{"transfer_contract", "contract_open_set", "contract_close_set", "contract_close_unstamped"} {
+		if relation == table || strings.HasPrefix(relation, table+"_p2") || relation == table+"_legacy" || relation == table+"_default" {
+			return table
+		}
+	}
+	return relation
+}
+
+// EXPLAIN of sql with sequential scans priced out, so a plan has one only where
+// no index can serve: the custom plan of args, or the generic one.
+func contractHotCloseTestPlan(t testing.TB, ctx context.Context, sql string, generic bool, args ...any) ([]indexDietPlanNode, string) {
+	t.Helper()
+	var raw []byte
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(ctx, `SET LOCAL enable_seqscan = off`))
+		if generic {
+			// the parameters stay unbound, which only the simple protocol
+			// sends
+			results, err := tx.Conn().PgConn().Exec(ctx, `EXPLAIN (GENERIC_PLAN, FORMAT JSON) `+sql).ReadAll()
+			server.Raise(err)
+			raw = results[0].Rows[0][0]
+		} else {
+			server.Raise(tx.QueryRow(ctx, `EXPLAIN (FORMAT JSON) `+sql, args...).Scan(&raw))
+		}
+	}, server.OptNoRetry())
+	var plans []struct {
+		Plan indexDietPlanNode `json:"Plan"`
+	}
+	server.Raise(json.Unmarshal(raw, &plans))
+	if len(plans) != 1 {
+		t.Fatalf("%d plans for one statement", len(plans))
+	}
+	return lingerPlanNodes(plans[0].Plan), string(raw)
+}
+
+// With the replaced indexes gone, no side statement scans a table, or walks
+// an index of transfer_contract other than its primary key by contract id.
+func TestContractHotClosePhase2SideStatementsReadContractsByPrimaryKey(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		contractHotCloseTestDatabase(t, ctx)
+		f := contractHotClosePhase2TestFixture(t, ctx)
+		first := f.pairs[0]
+		insertIndexDietClosedContracts(t, ctx, nil, nil, server.NewId(), f.now, 20000)
+		insertIndexDietClosedContracts(t, ctx, &first.source, nil, f.payerA, f.now, 5000)
+		insertIndexDietClosedContracts(t, ctx, nil, &first.destination, f.payerB, f.now, 5000)
+		contractHotCloseTestMirrors(t, ctx)
+		contractHotCloseTestDropReplacedIndexes(t, ctx)
+		server.MaintenanceDb(ctx, func(conn server.PgConn) {
+			for _, table := range []string{"transfer_contract", "contract_open_set", "contract_close_set", "contract_close_unstamped", "contract_origin_linger"} {
+				server.RaisePgResult(conn.Exec(ctx, `ANALYZE `+table))
+			}
+		}, server.OptReadWrite(), server.OptNoRetry())
+		primaryKeys := contractHotCloseTestPrimaryKeys(t, ctx)
+		planned := map[string]bool{}
+		for _, reader := range contractHotClosePhase2TestReaders(f) {
+			if planned[reader.side] {
+				continue
+			}
+			planned[reader.side] = true
+			for _, generic := range []bool{false, true} {
+				nodes, raw := contractHotCloseTestPlan(t, ctx, reader.side, generic, reader.args...)
+				sideReads := 0
+				for _, node := range nodes {
+					table := contractHotCloseTestParent(node.Relation)
+					switch table {
+					case "transfer_contract":
+						if node.NodeType != "Index Scan" && node.NodeType != "Index Only Scan" || !primaryKeys[node.Index] || !strings.Contains(node.IndexCondition, "contract_id = ") {
+							t.Fatalf("%s (generic %t) reads contracts by %s of %q on %q:\n%s", reader.name, generic, node.NodeType, node.Index, node.IndexCondition, raw)
+						}
+					case "contract_open_set", "contract_close_set", "contract_close_unstamped":
+						sideReads += 1
+						if node.NodeType == "Seq Scan" {
+							t.Fatalf("%s (generic %t) scans %s:\n%s", reader.name, generic, node.Relation, raw)
+						}
+					}
+				}
+				if sideReads == 0 {
+					t.Fatalf("%s (generic %t) reads no side table:\n%s", reader.name, generic, raw)
+				}
+			}
+		}
+		t.Logf("%d statements planned", len(planned))
+	})
+}
+
+// A whole window through the close set: its ids from the close set's own key
+// in one range, sorted in memory, each contract read once by its primary key,
+// and the archive hashed in one batch. Nothing materializes, spills, runs in
+// parallel or touches a close report, as in the previous plan
+// (TestStEpochUsageWholeWindowPlan).
+func TestContractHotCloseEpochUsageWholeWindowPlan(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		contractHotCloseReads.forget()
+		t.Cleanup(contractHotCloseReads.forget)
+		server.Db(ctx, func(conn server.PgConn) {
+			server.RaisePgResult(conn.Exec(ctx, server.ContractHotCloseOperatorSql))
+		})
+		base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+		const hours, perHour = 4, 36000
+		snapshot := &contractUsageSnapshot{Version: 1, ByteCount: 11, Providers: []contractProviderUsage{{ClientId: server.NewId(), NetworkId: server.NewId(), ByteCount: 11}}}
+		server.Tx(ctx, func(tx server.PgTx) {
+			// ids in creation order, as the contracts' ids are
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO transfer_contract
+					(contract_id,source_id,source_network_id,destination_id,destination_network_id,
+					 transfer_byte_count,create_time,outcome,close_time,provider_usage,usage_origin_is_source)
+				SELECT (lpad(to_hex(floor(extract(epoch FROM $1::timestamp + n * interval '100 milliseconds') * 1000)::bigint), 12, '0') || substr(md5('plan-'||n), 1, 20))::uuid,
+					md5('plan-source-'||n)::uuid,$2,md5('plan-destination-'||n)::uuid,$3,
+					1000000,$1::timestamp-interval '1 hour','settled',$1::timestamp+n*interval '100 milliseconds',$4,true
+				FROM generate_series(0,$5::int-1) n
+			`, base, server.NewId(), server.NewId(), snapshot, hours*perHour))
+		})
+		contractHotCloseTestDropReplacedIndexes(t, ctx)
+		server.Db(ctx, func(conn server.PgConn) {
+			server.RaisePgResult(conn.Exec(ctx, `VACUUM ANALYZE transfer_contract`))
+			server.RaisePgResult(conn.Exec(ctx, `VACUUM ANALYZE contract_close_set`))
+			server.RaisePgResult(conn.Exec(ctx, `ANALYZE st_provider_usage_archive`))
+		})
+		start, end := base.Add(2*time.Hour), base.Add(3*time.Hour)
+		nodes, raw := stWholeWindowPlanOf(t, ctx, stEpochUsageSideStatements, true, start, end)
+		contracts, ids, sorted := 0.0, 0.0, 0.0
+		for _, node := range nodes {
+			switch {
+			case node.Relation == "contract_close_report_evidence" || node.Relation == "contract_close_report":
+				t.Fatalf("the read touched a close report: %s", raw)
+			case node.Type == "Materialize" || node.Type == "Gather" || node.Type == "Gather Merge" || (node.Type == "CTE Scan" && node.Cte != "missing_time"):
+				t.Fatalf("the read has a %s node: %s", node.Type, raw)
+			case node.TempBlocks > 0:
+				t.Fatalf("the read spilled %v temp blocks in %s: %s", node.TempBlocks, node.Type, raw)
+			case node.Type == "Hash" && node.HashBatches != 1:
+				t.Fatalf("the archive hash ran in %v batches: %s", node.HashBatches, raw)
+			case node.Relation == "transfer_contract":
+				if node.Type != "Index Scan" || node.Index != "transfer_contract_pkey" || !strings.Contains(node.IndexCond, "contract_id = ") {
+					t.Fatalf("the read fetched contracts by %s of %q: %s", node.Type, node.Index, raw)
+				}
+				contracts += node.Rows * node.Loops
+			case contractHotCloseTestParent(node.Relation) == "contract_close_set":
+				if !strings.Contains(node.IndexCond, "close_time") {
+					t.Fatalf("the read walks %q on %q: %s", node.Index, node.IndexCond, raw)
+				}
+				ids += node.Rows * node.Loops
+			case node.Type == "Bitmap Index Scan":
+				if !strings.Contains(node.IndexCond, "close_time") {
+					t.Fatalf("the read walks %q on %q: %s", node.Index, node.IndexCond, raw)
+				}
+			case node.Type == "Sort":
+				sorted += node.Rows * node.Loops
+			}
+		}
+		if contracts != perHour || ids != perHour || sorted != perHour {
+			t.Fatalf("the read fetched %v contracts of %v ids, %v sorted, want %d of each: %s", contracts, ids, sorted, perHour, raw)
+		}
+	})
+}
+
+// The judge through the close set reads each candidate along the destination
+// index, newest close first, and stops: it reads no more closes, and no more
+// contracts, than the read limits and the older search's bound, though each
+// window holds more (TestZeroCarryEvidencePlansAreCandidateBounded).
+func TestContractHotCloseZeroCarryPlansAreCandidateBounded(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		now := server.NowUtc()
+		server.Db(ctx, func(conn server.PgConn) {
+			server.RaisePgResult(conn.Exec(ctx, server.ContractHotCloseOperatorSql))
+		})
+		const destinations, perDestination, readLimit, olderSearchLimit, candidates = 500, 60, 40, 10, 20
+		server.Tx(ctx, func(tx server.PgTx) {
+			// 60 closes of each destination over the last day, and as many
+			// again a week old
+			for _, age := range []string{"0 days", "7 days"} {
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO transfer_contract (
+						contract_id, source_network_id, source_id, destination_network_id, destination_id,
+						transfer_byte_count, create_time, close_time, outcome, provider_usage, usage_origin_is_source
+					)
+					SELECT overlay(gen_random_uuid()::text PLACING 'f' FROM 1 FOR 1)::uuid, gen_random_uuid(), gen_random_uuid(),
+						lpad(to_hex(d), 32, '0')::uuid, lpad(to_hex(d), 32, '0')::uuid,
+						1048576, closed - interval '30 seconds', closed, 'settled',
+						'{"version":1,"byte_count":0,"providers":[]}'::jsonb, true
+					FROM generate_series(1, $2::int) AS d
+					CROSS JOIN generate_series(1, $3::int) AS n
+					CROSS JOIN LATERAL (SELECT $1::timestamp - $4::text::interval - n * interval '20 minutes' - (d % 7) * interval '1 second' AS closed) AS times
+				`, now, destinations, perDestination, age))
+			}
+			server.RaisePgResult(tx.Exec(ctx, `ANALYZE transfer_contract`))
+			server.RaisePgResult(tx.Exec(ctx, `ANALYZE contract_close_set`))
+		})
+		contractHotCloseTestDropReplacedIndexes(t, ctx)
+		clientIds, froms := []string{}, []string{}
+		const layout = "2006-01-02 15:04:05.999999"
+		for i := range candidates {
+			clientIds = append(clientIds, fmt.Sprintf("'00000000-0000-0000-0000-%012x'", i+1))
+			froms = append(froms, fmt.Sprintf("'%s'", now.Add(-ProviderZeroCarryWindow).Format(layout)))
+		}
+		arguments := fmt.Sprintf("ARRAY[%s]::uuid[], ARRAY[%s]::timestamp[], '%s'::timestamp, '%s'::uuid, %d",
+			strings.Join(clientIds, ","), strings.Join(froms, ","), now.Format(layout), providerZeroCarryContractIdFloor(now.Add(-ProviderZeroCarryWindow)), readLimit)
+		for _, statement := range []struct {
+			name       string
+			query      string
+			parameters string
+			arguments  string
+			bound      float64
+		}{
+			{"evidence", providerZeroCarryEvidenceSideSql(), "uuid[], timestamp[], timestamp, uuid, int", arguments, candidates * readLimit},
+			{"confirmation", providerZeroCarryConfirmationSideSql(), "uuid[], timestamp[], timestamp, uuid, int, int", fmt.Sprintf("%s, %d", arguments, olderSearchLimit), candidates * (readLimit + olderSearchLimit)},
+		} {
+			for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+				var raw []byte
+				server.Tx(ctx, func(tx server.PgTx) {
+					server.RaisePgResult(tx.Exec(ctx, "SET LOCAL plan_cache_mode="+mode))
+					server.RaisePgResult(tx.Exec(ctx, "PREPARE hot_close_zero_carry_plan("+statement.parameters+") AS "+statement.query))
+					// EXPLAIN takes no bind parameters: the arguments are literals
+					server.Raise(tx.QueryRow(ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE hot_close_zero_carry_plan("+statement.arguments+")").Scan(&raw))
+					server.RaisePgResult(tx.Exec(ctx, "DEALLOCATE hot_close_zero_carry_plan"))
+				}, server.OptNoRetry())
+				var plans []struct{ Plan zeroCarryPlanNode }
+				server.Raise(json.Unmarshal(raw, &plans))
+				examined := map[string]float64{}
+				var inspect func(node zeroCarryPlanNode)
+				inspect = func(node zeroCarryPlanNode) {
+					table := contractHotCloseTestParent(node.Relation)
+					examined[table] += (node.Rows + node.Removed) * node.Loops
+					switch table {
+					case "transfer_contract":
+						if node.NodeType != "Index Scan" || node.IndexName != "transfer_contract_pkey" {
+							t.Errorf("%s %s: contracts read by %s of %q", statement.name, mode, node.NodeType, node.IndexName)
+						}
+					case "contract_close_set":
+						if node.NodeType != "Index Scan" && node.NodeType != "Index Only Scan" {
+							t.Errorf("%s %s: the close set read by %s", statement.name, mode, node.NodeType)
+						}
+					}
+					for _, child := range node.Plans {
+						inspect(child)
+					}
+				}
+				inspect(plans[0].Plan)
+				t.Logf("%s %s: %.0f closes and %.0f contracts examined", statement.name, mode, examined["contract_close_set"], examined["transfer_contract"])
+				for _, table := range []string{"contract_close_set", "transfer_contract"} {
+					if examined[table] == 0 || statement.bound < examined[table] {
+						t.Errorf("%s %s: examined %.0f rows of %s, want at most the candidates' bounds (%.0f): %s", statement.name, mode, examined[table], table, statement.bound, raw)
+					}
+				}
+			}
+		}
+	})
+}
