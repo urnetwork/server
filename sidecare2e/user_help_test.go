@@ -125,7 +125,7 @@ func TestE2eUserHelp1(t *testing.T) {
 			build.Body.Sender.Agent != "builder" || build.Body.Sender.Where != "this device" || build.Body.Bundle == nil || report.Manifest == nil {
 			t.Fatalf("the workspace holds the agent's report as %+v", build)
 		}
-		shipped := help1Bundle(t, "the log the workspace was sent", desk.attachment(ctx, t, buildRef, 0))
+		shipped := help1Bundle(t, "the log the workspace was sent", desk.attachment(ctx, t, buildRef, 0), "daemon.started")
 		for _, event := range before.Events {
 			if !slices.ContainsFunc(shipped.Events, func(sent *sidecar.SupportLogBundleEvent) bool {
 				return sent.T == event.T && sent.Component == event.Component && sent.Code == event.Code
@@ -204,13 +204,14 @@ func TestE2eUserHelp1(t *testing.T) {
 			}
 			released[message.agent] = sent
 		}
-		help1Bundle(t, "the enclave's log", desk.attachment(ctx, t, failed.ClientRef, 0))
+		// no ur daemon runs in the enclave: its log begins with what its sidecar took of the network's config
+		help1Bundle(t, "the enclave's log", desk.attachment(ctx, t, failed.ClientRef, 0), "config.base_applied")
 		if released[help1HarnessAgent].Entry != samEntry || support.AttemptCount(file.ClientRef) != 0 || len(support.Messages()) != held+3 {
 			t.Fatalf("the workspace holds %d messages, with %d tries of the one Sam refused", len(support.Messages()), support.AttemptCount(file.ClientRef))
 		}
 		desk.checkReport(ctx, t, run, row, released[help1HarnessAgent])
 
-		// a person answers each, by hand; the phone, the enclave's agent and a terminal hear of it without a word of it
+		// a person answers each, by hand; the phone, the agents and a terminal hear of it without a word of it
 		notified := make(chan string, 64)
 		listening, err := phone.Support().AddNotificationListener(help1Listener(func(line string) { notified <- line }))
 		if err != nil {
@@ -219,6 +220,10 @@ func TestE2eUserHelp1(t *testing.T) {
 		defer listening.Close()
 		watched := desk.watchTerminal(ctx, t)
 		buildEntry, notesEntry, enclaveEntry := build.Entry, released["reader"].Entry, released[safeEnclaveAgent].Entry
+		if err := desk.model.Script(safeUserTurn("support item "+notesEntry+": ", "r-list", "support_list", map[string]any{}),
+			safeDeskSay("r-list", "Support answered.")); err != nil {
+			t.Fatal(err)
+		}
 		seqs := map[string]uint32{}
 		for _, entry := range []string{samEntry, notesEntry, enclaveEntry} {
 			answer, err := desk.human.Reply(ctx, entry, userHelpReply)
@@ -227,6 +232,11 @@ func TestE2eUserHelp1(t *testing.T) {
 			}
 			seqs[entry] = uint32(answer.Seq)
 			desk.awaitHint(ctx, t, phone.Core().Identity().ClientId, entry, seqs[entry])
+		}
+		results = reader.settled(ctx, t)
+		reader.tookTurns(t)
+		if stubs := reader.ran(t, results, "r-list").Text; !strings.Contains(stubs, notesEntry) || strings.Contains(stubs, buildEntry) || strings.Contains(stubs, userHelpReply) {
+			t.Fatalf("the agent whose notes these were lists %q once support answered", stubs)
 		}
 		var notices []*sidecar.AgentDelivery
 		help1Await(ctx, t, "support's notice in the enclave agent's inbox", func() (bool, error) {
