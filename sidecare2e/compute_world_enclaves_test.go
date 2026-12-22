@@ -926,7 +926,10 @@ func (self *computeEnclaveWorld) addSponsor(ctx context.Context, name string) (l
 	self.brokerLock.Lock()
 	callers := self.callers
 	self.brokerLock.Unlock()
-	self.awaitProjection(ctx, "broker", callers, network.Clients[len(network.Clients)-1])
+	if callers != nil {
+		// a world attached to another compute world's broker waits for its callers itself
+		self.awaitProjection(ctx, "broker", callers, network.Clients[len(network.Clients)-1])
+	}
 	approval := newComputeBudgetApproval(ctx, self.computeLedgerWorld, network)
 	phoneGate, err := self.InstallApprovalGate(ctx, approval.approver)
 	if err != nil {
