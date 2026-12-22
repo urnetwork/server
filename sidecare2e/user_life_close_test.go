@@ -121,7 +121,7 @@ func runUserLife4HostedDeauthorization(t *testing.T, withSignedExport bool, qual
 		const teamContent = "The team's handoff stays with its current members.\n"
 		originalTeam := writeUserLife4File(ctx, t, teamRepo, teamPath, teamContent, withSignedExport)
 		readUserLife4File(ctx, t, teamClient.Repo(teamRepo.RepoId()), teamPath, teamContent)
-		lifePlant(world, "Sam's Team device", "Team's file", strings.TrimSpace(teamContent))
+		lifePlant(world, "Sam's Team device", "Team's file", teamContent)
 		requireUserLife4Identity(ctx, t, api, teamSamId, teamSamBearer, true)
 		if withSignedExport {
 			reader, verified := readUserLife4TeamVersions(ctx, t, api, team, teamRepo.RepoId(), teamPath, teamReaderGrant, nil,
@@ -210,7 +210,7 @@ func runUserLife4HostedDeauthorization(t *testing.T, withSignedExport bool, qual
 		if data, err := os.ReadFile(export); err != nil || string(data) != personalContent {
 			t.Fatalf("Sam's export differs from the saved file: %v", err)
 		} else {
-			lifeSays(world, "Sam's second device", "exported file", string(data))
+			lifePlant(world, "Sam's second device", "exported file", string(data))
 		}
 		offlineId := offline.Sidecar().Identity()
 		offlineBearer := offline.Bearer()
@@ -300,7 +300,7 @@ func runUserLife4HostedDeauthorization(t *testing.T, withSignedExport bool, qual
 			t.Fatalf("cleanup after the retention window did not reap Sam's clients: %+v", last)
 		}
 		readUserLife4File(ctx, t, teamRepo, teamPath, nextTeamContent)
-		lifeSays(world, "Ana's device", "Team's file", nextTeamContent)
+		lifePlant(world, "Ana's device", "Team's file", nextTeamContent)
 		requireSameUserLife4TeamFootprint(ctx, t, team.NetworkId, seatTime, "Sam's personal deletion and cleanup", beforeClose)
 		if model.GetNetworkUser(ctx, team.Owner.UserId) == nil {
 			t.Fatal("Sam's personal deletion removed Ana's account")

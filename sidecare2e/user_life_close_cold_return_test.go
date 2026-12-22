@@ -176,7 +176,7 @@ func TestE2eUserLife4HostedColdReturnAfterDelete(t *testing.T) {
 		if err != nil || string(saved) != content {
 			t.Fatalf("reopen the signed source's separate exported copy after the account closes: %v", err)
 		}
-		lifeSays(world, "Sam's phone", "exported file", string(saved))
+		lifePlant(world, "Sam's phone", "exported file", string(saved))
 		t.Log("the same profile returned and its hosted refresh was refused while its inactive client row was retained. The separately exported copy remained readable")
 		closing.finish(ctx, t)
 	})

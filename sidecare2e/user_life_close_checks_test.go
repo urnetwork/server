@@ -68,40 +68,29 @@ func lifePlantStaff(world *World, bearers ...string) {
 	}
 }
 
-// What the person must still have in front of them at the end: text, whole, on device.
-func lifeSays(world *World, device string, kind string, text string) {
-	lifePlant(world, device, kind, strings.TrimSpace(text))
-	if closing := world.settings.CaseClose; closing != nil {
-		closing.Screens().Says(device, kind, strings.TrimSpace(text))
-	}
-}
-
 // Dana's page, which every visitor reads and no server may hold.
 func life1PlantPage(world *World) {
-	closing := world.settings.CaseClose
-	if closing == nil {
-		return
-	}
-	page := strings.TrimSpace(lifeReportPage)
-	closing.Screens().Showed("a visitor", "the page", page)
-	closing.Plant(closing.currentCapture(), "published page", page)
+	lifePlant(world, "a visitor", "published page", lifeReportPage)
 }
 
-// What somebody wrote or read on a device of their own, in a world that has a close.
+// What somebody wrote on a device of their own, for a close that leaves the screens to its case. One that reads them
+// shows what its devices showed itself.
 func lifeShowed(world *World, device string, what string, parts ...string) {
-	if closing := world.settings.CaseClose; closing != nil {
+	if closing := world.settings.CaseClose; closing != nil && closing.LeftOut(sidecartest.CaseCheckScreen) {
 		closing.Screens().Showed(device, what, strings.Join(parts, "\n"))
 	}
 }
 
-// A text of kind that device showed and no server may hold. The scan looks for its start, so that a part of a long one
-// is found as well.
+// A text of kind that device read whole, which no server may hold. The scan looks for its start, so that a part of a
+// long one is found as well.
 func lifePlant(world *World, device string, kind string, text string) {
 	closing := world.settings.CaseClose
 	if closing == nil {
 		return
 	}
+	text = strings.TrimSpace(text)
 	closing.Screens().Showed(device, kind, text)
+	closing.Screens().Says(device, kind, text)
 	closing.Plant(closing.currentCapture(), kind, text[:min(len(text), 64)])
 }
 
