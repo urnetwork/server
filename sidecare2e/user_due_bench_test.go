@@ -32,7 +32,7 @@ const (
 	// The serving release every model of the bench is pinned to.
 	due29Provider     = "scripted"
 	due29ModelVersion = "scripted-1"
-	due29Later      = "Work on just this agreed later item"
+	due29Later        = "Work on just this agreed later item"
 
 	// What every model call uses, and the list price of a token each way.
 	due29InputTokens  = uint64(1000)
