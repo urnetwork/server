@@ -779,7 +779,7 @@ func (self *tierMonth) settle(ctx context.Context) {
 // The agents' completed model calls of amount in all.
 func (self *tierMonth) spend(ctx context.Context, amount int64) {
 	self.world.t.Helper()
-	self.world.settleInference(ctx, self.device, amount)
+	self.world.spendCall(ctx, self.device, amount)
 	self.book(ctx)
 }
 
