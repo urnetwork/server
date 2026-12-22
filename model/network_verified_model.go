@@ -29,8 +29,8 @@ package model
 //
 // UpdateNetworkVerified refreshes both tiers from Postgres after a writer commits. It runs wherever
 // UpdateProNetwork runs (updateNetworkEntitlementInConn), which every payment path calls after its commit and
-// IsProFresh calls at each sign-in, a verification's included, so a balance landing or a login verifying
-// reaches the cache at once in this process and within LocalCacheTtl in the others.
+// IsProFresh calls at each sign-in, and AuthVerify runs it once the code it took has committed, so a balance landing
+// or a login verifying reaches the cache at once in this process and within LocalCacheTtl in the others.
 //
 // Nothing here is read on an inline packet or frame path: a gate reads network_verified from NewAbuseGate's
 // memory (abuse_gate.go), which loads it off the path (I-12).
