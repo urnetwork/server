@@ -31,8 +31,9 @@ type directFixtureLedger struct {
 	stateLock   sync.Mutex
 	networks    map[sidecar.Id]bool
 	budgetLines map[sidecar.Id][]*computemodel.ComputeBudgetLine
-	linesOf     func(subjects *computeledger.ComputeBudgetSubjects) []*computemodel.ComputeBudgetLine
-	holds       map[sidecar.Id]computeservice.ComputeDirectHoldRequest
+	// Every network's lines by who a call is for, nil for the defaults.
+	linesOf func(subjects *computeledger.ComputeBudgetSubjects) []*computemodel.ComputeBudgetLine
+	holds   map[sidecar.Id]computeservice.ComputeDirectHoldRequest
 }
 
 func newDirectFixtureLedger(world *computeLedgerWorld) *directFixtureLedger {
