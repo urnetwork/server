@@ -4,7 +4,7 @@
 import {parentPort, workerData} from "node:worker_threads";
 import {browserFetch, browserWebSocket} from "./browser.mjs";
 
-const {keyOrigin, address, connect, workerScript, indexedDbScript, test} = workerData;
+const {keyOrigin, address, connect, storageBlocked, workerScript, indexedDbScript, test} = workerData;
 const refused = (what) => parentPort.postMessage({host: "refused", what});
 globalThis.fetch = browserFetch({origin: keyOrigin, address, connect, refused});
 globalThis.WebSocket = browserWebSocket({origin: keyOrigin, connect, refused});
@@ -45,12 +45,12 @@ if (test) {
 // The host grants a lock and hears when its holder is done with it, or is told by this thread's end.
 const locks = {
   async request(name, options, callback) {
-    const {granted, id} = await ask("lock", {name, ifAvailable: options.ifAvailable === true});
+    const {granted, lock} = await ask("lock", {name, ifAvailable: options.ifAvailable === true});
     if (!granted) return callback(null);
     try {
       return await callback({name, mode: "exclusive"});
     } finally {
-      parentPort.postMessage({host: "unlock", lock: id});
+      parentPort.postMessage({host: "unlock", lock});
     }
   },
 };
@@ -115,6 +115,11 @@ globalThis.indexedDB = {
     return request;
   },
 };
+
+// Where the person's setting blocks a site's storage, the call itself throws.
+if (storageBlocked) {
+  globalThis.indexedDB = {open() { throw new DOMException("The operation is insecure.", "SecurityError"); }};
+}
 
 const listeners = [];
 parentPort.on("message", (message) => {

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
 const (
@@ -31,6 +32,26 @@ const (
 	// What one run of the worker costs, and one drafting session.
 	himp7RunNanoUsd, himp7SessionNanoUsd = 10_000_000, 50_000_000
 )
+
+// Gives Dana's phone the signed policy that every device holds, whose disclosures its approvals show.
+func himp7Policy(t testing.TB, phone *sidecar.Sidecar) {
+	t.Helper()
+	release, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Clock: sidecar.RealClock{}, Seed: t.Name()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := release.Sign(release.NewPolicy(1), computetest.FakePolicySignerPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, err := release.NewDevice(&computetest.FakePolicyDeviceArgs{Clock: sidecar.RealClock{}, Release: signed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sidecar.InstallComputePolicyForTest(phone, device.Store, device.Gate); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // Dana with an eval suite on acme/web.
 type himp7Dana struct {
@@ -274,6 +295,7 @@ func TestE2eUserHimp7Report(t *testing.T) {
 			dana.tasks = append(dana.tasks, example.Task)
 		}
 		world.host.quote = dana.quote
+		himp7Policy(t, world.phone.core)
 		installed, _ := world.install(ctx, t, "evals", himp7Repository)
 		dana.program = installed.Program
 		qualification.checkpoint(t, world.World)

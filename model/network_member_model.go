@@ -224,6 +224,30 @@ func AddNetworkMemberInTx(ctx context.Context, tx server.PgTx, args *AddNetworkM
 	return member, nil
 }
 
+// Admits, in the caller's transaction, the membership a first IdP sign-in left
+// pending (§7.6): the invite an admin device issued to the IdP-verified email is
+// what it waited for. The membership keeps its member_id and its
+// reauth_deadline, and email is the invite's. Nil when the user holds no pending
+// membership of the network.
+func admitPendingNetworkMemberInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userId server.Id, email string) (member *NetworkMember) {
+	result, err := tx.Query(
+		ctx,
+		`
+			UPDATE network_member SET pending = false, email = $3
+			WHERE network_id = $1 AND user_id = $2 AND pending
+			RETURNING `+networkMemberColumns,
+		networkId,
+		userId,
+		email,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			member = scanNetworkMember(result)
+		}
+	})
+	return
+}
+
 const networkMemberColumns = `
 	member_id,
 	network_id,

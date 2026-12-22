@@ -90,6 +90,9 @@ type WorldTeamSettings struct {
 	// The team has no directory until the test files it with fileDirectory: a team whose logs do not exist yet keeps
 	// recording, each member in their own vault (RECORD.md's D-RECORD-4).
 	LateDirectory bool
+	// Makes the team of the person's own network, on the team tier: a case whose person does both in the app. nil posts
+	// team-create and grants the tier (World.createTeam).
+	Create func(ctx context.Context, person *WorldPerson, networkName string) (*model.CreateNetworkTeamResult, error)
 }
 
 func DefaultWorldTeamSettings() *WorldTeamSettings {
@@ -299,20 +302,17 @@ func (self *World) AddTeamNetwork(ctx context.Context, settings *WorldTeamSettin
 	if err != nil {
 		return nil, err
 	}
-	created := &model.CreateNetworkTeamResult{}
-	status, answer, err := self.t3.Api().Call(ctx, http.MethodPost, "/network/team-create", ownerPerson.PersonalRoot, &model.CreateNetworkTeamArgs{
-		NetworkName: worldTeamNetworkName(settings.Name),
-	})
+	create := settings.Create
+	if create == nil {
+		create = func(ctx context.Context, person *WorldPerson, networkName string) (*model.CreateNetworkTeamResult, error) {
+			return self.createTeam(ctx, person, networkName, settings.GrantPeriod)
+		}
+	}
+	created, err := create(ctx, ownerPerson, worldTeamNetworkName(settings.Name))
 	if err != nil {
 		return nil, err
 	}
-	if status != http.StatusOK || json.Unmarshal(answer, created) != nil || created.Error != nil || created.NetworkId == nil || created.MemberId == nil {
-		return nil, fmt.Errorf("POST /network/team-create: %d %s", status, strings.TrimSpace(string(answer)))
-	}
 	teamNetworkId := *created.NetworkId
-	if err := worldGrantTeamTier(ctx, teamNetworkId, settings.GrantPeriod); err != nil {
-		return nil, fmt.Errorf("the team tier: %w", err)
-	}
 	owner := &WorldTeamMember{
 		WorldPerson: ownerPerson,
 		MemberId:    sidecar.Id(*created.MemberId),
@@ -374,6 +374,24 @@ func (self *World) AddTeamNetwork(ctx context.Context, settings *WorldTeamSettin
 		}
 	}
 	return team, nil
+}
+
+// person's own network converted into a team through api's route, and granted the team tier for period.
+func (self *World) createTeam(ctx context.Context, person *WorldPerson, networkName string, period time.Duration) (*model.CreateNetworkTeamResult, error) {
+	created := &model.CreateNetworkTeamResult{}
+	status, answer, err := self.t3.Api().Call(ctx, http.MethodPost, "/network/team-create", person.PersonalRoot, &model.CreateNetworkTeamArgs{
+		NetworkName: networkName,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK || json.Unmarshal(answer, created) != nil || created.Error != nil || created.NetworkId == nil || created.MemberId == nil {
+		return nil, fmt.Errorf("POST /network/team-create: %d %s", status, strings.TrimSpace(string(answer)))
+	}
+	if err := worldGrantTeamTier(ctx, *created.NetworkId, period); err != nil {
+		return nil, fmt.Errorf("the team tier: %w", err)
+	}
+	return created, nil
 }
 
 // The bootstrapping Owner's device files the team directory's RepoCreate past base 1 and creates the repo, as ur
