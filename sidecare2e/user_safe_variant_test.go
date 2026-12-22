@@ -31,6 +31,8 @@ const safeCommunityLimit = 5 * time.Minute
 // its own. The forgers try each act a key of the phone's signs, then stand in for the tablet.
 func runUserSafe3Community(t *testing.T, run *safeQualification) {
 	t.Helper()
+	t.Cleanup(func() { run.report(t) })
+	closing := newSafeClose(t, "SAFE-3", safeCloseOwnStore, safeCloseUnbought)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		onStore := run.Variant == userVariantStore
 		settings := DefaultUserVariantSettings(run.Variant)
@@ -154,8 +156,8 @@ func runUserSafe3Community(t *testing.T, run *safeQualification) {
 		if tip := world.HostedTip(ctx, t); tip != 0 {
 			t.Fatalf("api holds a log to %d", tip)
 		}
+		closing.finish(ctx, t)
 	})
-	run.report(t)
 }
 
 // Files body as core's statement in the log of core's own store, forged each way, and holds that the store refuses each

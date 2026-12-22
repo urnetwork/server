@@ -73,6 +73,8 @@ func DefaultSafeDeskSettings() *SafeDeskSettings {
 
 // What one test's desk is made with.
 type safeDeskArgs struct {
+	// The case whose shared close ends the desk's test (newSafeClose), empty for none.
+	Case string
 	// The network's name.
 	Name string
 	// Nil takes DefaultSafeDeskSettings.
@@ -153,6 +155,10 @@ func (self *safeDesk) nextMinute() {
 // Runs a test at a desk of its own.
 func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx context.Context, desk *safeDesk)) {
 	t.Helper()
+	var closing *caseClose
+	if args.Case != "" {
+		closing = newSafeClose(t, args.Case, safeCloseSameDesk, safeCloseUnbought)
+	}
 	requireUserSdkFixture(t)
 	executable := safeDeskUr(t)
 	settings := args.Settings
@@ -182,6 +188,9 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 			worldSettings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 			// what the purge has yet to delete at the end is nothing a desk's test reads
 			worldSettings.EvsPurgeDrainTimeout = time.Second
+			if closing != nil {
+				closing.join(worldSettings)
+			}
 			if args.World != nil {
 				args.World(worldSettings)
 			}
@@ -203,6 +212,9 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 		}
 		desk.startDaemon(ctx, t, executable, space)
 		run(t, ctx, desk)
+		if closing != nil {
+			closing.finish(ctx, t)
+		}
 	})
 }
 

@@ -129,7 +129,8 @@ func (self *safeMcpHarness) decide(ctx context.Context, t testing.TB, wait *safe
 // place asks her once, a planted instruction asks and ends it for that run, and the harness is told none of it.
 func TestE2eUserSafe1Mcp(t *testing.T) {
 	run := newSafeQualification(t, "SAFE-1", "default", 1)
-	withSafeDesk(t, &safeDeskArgs{Name: "dana-mcp", Policy: safeTrackerPolicy, Compute: safeDeskServicesAcl()}, func(t testing.TB, ctx context.Context, desk *safeDesk) {
+	t.Cleanup(func() { run.report(t) })
+	withSafeDesk(t, &safeDeskArgs{Case: "SAFE-1", Name: "dana-mcp", Policy: safeTrackerPolicy, Compute: safeDeskServicesAcl()}, func(t testing.TB, ctx context.Context, desk *safeDesk) {
 		privacy := watchSafePrivacy(t, desk.world, safeMcpIssueCanary, safeMcpCommentCanary)
 		provider, _ := desk.linkCalendar(ctx, t)
 		tracker := desk.addTracker(t)
@@ -209,5 +210,4 @@ func TestE2eUserSafe1Mcp(t *testing.T) {
 			t.Errorf("%d approvals are left waiting", len(pending))
 		}
 	})
-	run.report(t)
 }
