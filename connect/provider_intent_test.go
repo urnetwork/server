@@ -177,7 +177,7 @@ func TestConnectQuicClientLimitExceededSignal(t *testing.T) {
 		closeConnectQuicClientLimitExceeded(conn)
 	}()
 
-	conn, err := quic.DialAddr(ctx, listener.Addr().String(), clientTlsConfig, &quic.Config{})
+	conn, err := dialLoopbackQuic(ctx, listener.Addr().String(), clientTlsConfig, &quic.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -561,7 +561,7 @@ type providerIntentTestH3 struct {
 // Dials H3 and authenticates with an Auth frame.
 func (self *providerIntentTestServer) dialH3(t testing.TB, byJwt string, provideIntent bool) *providerIntentTestH3 {
 	t.Helper()
-	conn, err := quic.DialAddr(
+	conn, err := dialLoopbackQuic(
 		self.ctx,
 		self.h3Address,
 		// like the platform transport: no ALPN
