@@ -57,6 +57,8 @@ Usage:
     bringyourctl db drop-escrow-balance-index [--dry-run] [--lock-wait=<duration>] [--attempts=<n>] [--retry-interval=<duration>]
     bringyourctl db prepare-sweep-payment-index [--dry-run] [--max-leaves=<n>] [--partition=<partition>] [--restore-full] [--lock-wait=<duration>] [--attempts=<n>] [--retry-interval=<duration>]
     bringyourctl db drop-sweep-payment-index [--dry-run] [--lock-wait=<duration>] [--attempts=<n>] [--retry-interval=<duration>]
+    bringyourctl db contract-open-set-fill [--dry-run] [--batch=<n>] [--max-rows-per-second=<n>] [--settle-timeout=<duration>]
+    bringyourctl db contract-close-set-complete [--dry-run] [--max-copy=<n>] [--batch=<n>] [--max-rows-per-second=<n>] [--settle-timeout=<duration>]
     bringyourctl db contract-legacy-compact [--dry-run] [--table=<table>] [--max-rows=<n>] [--count-timeout=<duration>] [--compact-timeout=<duration>]
     bringyourctl db contract-legacy-export <export_step> [--from-week=<date>] [--inputs=<path>] [--dry-run] [--horizon=<duration>] [--drop-within-horizon] [--min-close-age=<duration>] [--sn-amended-from-epoch=<n>] [--sn-margin=<duration>] [--max-keep=<n>] [--max-rows-per-second=<n>] [--export-batch-rows=<n>] [--max-duration=<duration>] [--cancel-routine-vacuums] [--swap-lock-timeout=<duration>] [--swap-work-timeout=<duration>] [--max-locked-check=<duration>] [--free-bytes=<n>] [--gates-at=<time>] [--deploy-lock=<owner>] [--validator-idle=<duration>] [--table=<table>] [--owner-go=<go>] [--confirm-table=<table>] [--confirm-rows=<n>]
     bringyourctl db contract-legacy-settle [--min-close-age=<duration>] [--max-contract-id=<contract_id>] [--max-contracts-per-second=<n>] [--max-contracts=<n>] [--charge-live-grants] [(--apply --expect=<digest>)]
@@ -326,7 +328,16 @@ Options:
                    the deletes. With db contract-origin-unlink, the contracts
                    read a second, at most 5000; 0 is off.
                    With db contract-legacy-export capture, the rows staged a
-                   second (default 30000).
+                   second (default 30000). With db contract-open-set-fill and
+                   db contract-close-set-complete, the side rows copied a
+                   second (default 20000); 0 does not pace them.
+    --settle-timeout=<duration>  With db contract-open-set-fill and db
+                   contract-close-set-complete, how long one wait for the
+                   transactions that began before the copy lasts before the run
+                   stops with nothing switched (Go duration; default 30m).
+    --max-copy=<n>  With db contract-close-set-complete, copy the missing
+                   closes when there are at most this many, else refuse
+                   (default 100000; 0 copies none).
     --remove       With db close-evidence-retention, delete the brake, so the
                    code's default rate (1000 a second) applies. With db
                    usage-archive-export, delete the export control, so no
@@ -493,7 +504,7 @@ Options:
     --until=<until>  With payments goodwill, the time (RFC 3339) before which the window is never ended; for a Google Play purchase, at most the end of its open window.
     --after=<event_id>  With db scrub-network-create-secrets, scrub only the audit rows after this event id: a stopped --apply prints the last one it committed. With network reindex-names, index only the networks after this network id: a stopped or --max_networks --commit prints the last one it committed.
     --through=<event_id>  With db scrub-network-create-secrets, the newest audit event id in scope; the dry run defaults to the newest row and prints it, and --apply needs the one the dry run printed. With network reindex-names, the newest network id in scope; the dry run defaults to the newest network created 10 minutes or longer ago and prints it, and --commit needs the one the dry run printed.
-    --batch=<n>  With db scrub-network-create-secrets, the audit rows each statement reads and each transaction rewrites, at most 5000 (the default). With network reindex-names --commit, the networks each transaction indexes, at most 200 (default 10).
+    --batch=<n>  With db scrub-network-create-secrets, the audit rows each statement reads and each transaction rewrites, at most 5000 (the default). With network reindex-names --commit, the networks each transaction indexes, at most 200 (default 10). With db contract-open-set-fill and db contract-close-set-complete, the contracts each copy statement reads (default 1000).
     --batch-pause=<duration>  With db scrub-network-create-secrets, the wait after each batch (Go duration; default 2s). With network reindex-names --commit, the wait after each batch (default 2s).
     --min-close-age=<duration>  With db contract-legacy-settle, settle only contracts that closed at least this long ago (Go duration; default 48h). With db contract-legacy-export, never drop a contract that closed less than this long ago (default 192h, at least 168h).
     --from-week=<date>  With db contract-legacy-export, the first archive week whose contracts are captured (a Monday, YYYY-MM-DD). Every contract of the legacy minted before it is kept. A run in progress carries its own.
@@ -603,6 +614,10 @@ func main() {
 			dbPrepareSweepPaymentIndex(opts)
 		} else if dropSweepPaymentIndex, _ := opts.Bool("drop-sweep-payment-index"); dropSweepPaymentIndex {
 			dbDropSweepPaymentIndex(opts)
+		} else if contractOpenSetFill, _ := opts.Bool("contract-open-set-fill"); contractOpenSetFill {
+			dbContractHotCloseFill(opts, server.FillContractOpenSet)
+		} else if contractCloseSetComplete, _ := opts.Bool("contract-close-set-complete"); contractCloseSetComplete {
+			dbContractHotCloseFill(opts, server.CompleteContractCloseSet)
 		} else if contractLegacyCompact, _ := opts.Bool("contract-legacy-compact"); contractLegacyCompact {
 			dbContractLegacyCompact(opts)
 		} else if contractLegacyExport, _ := opts.Bool("contract-legacy-export"); contractLegacyExport {
