@@ -141,8 +141,19 @@ func parSellerOptions(clock *parClock) *directComputeOptions {
 	}
 }
 
-// Runs the case with Dana's laptop, its daemon and her two surfaces over the three sellers.
-func withParSellers(t *testing.T, timeout time.Duration, run func(t testing.TB, ctx context.Context, sellers *parSellers)) {
+// What one case's remote models come from.
+type parRemote struct {
+	compute *directComputeWorld
+	caller  *directComputeCaller
+	// what Dana's network paid in before the case
+	fundingNanoUsd int64
+	stack          *parStack
+	clock          *parClock
+}
+
+// Runs a case with Dana's laptop, its daemon and her two surfaces over the compute world open makes.
+func withParRemote(t *testing.T, timeout time.Duration, open func(ctx context.Context, ledger *computeLedgerWorld, clock *parClock) *parRemote,
+	run func(t testing.TB, ctx context.Context, remote *parRemote)) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	gitBinary, err := exec.LookPath("git")
@@ -156,21 +167,34 @@ func withParSellers(t *testing.T, timeout time.Duration, run func(t testing.TB, 
 		ctx, cancel := world.StepContext(t.Context(), timeout)
 		defer cancel()
 		clock := newParClock()
-		compute := newDirectComputeWorldWithOptions(t, ctx, world, &directFixtureClock{}, parSellerOptions(clock))
-		caller := compute.addCallersWithFunding(ctx, "dana-sellers", 1, parSellerFunding)[0]
-		if err := caller.InstallOnDevice(); err != nil {
+		remote := open(ctx, world, clock)
+		remote.clock = clock
+		if err := remote.caller.InstallOnDevice(); err != nil {
 			t.Fatal(err)
 		}
-		stack := &parStack{world: world.World, laptop: caller.device, engine: newParEngine(t, []*sidecar.InferManifestModel{parModel("par", 200*1024)}),
+		stack := &parStack{world: world.World, laptop: remote.caller.device, engine: newParEngine(t, []*sidecar.InferManifestModel{parModel("par", 200*1024)}),
 			gate: &parEvsGate{}, privacy: world.T3().Net().Capture(), authorization: sidecartest.NewPrivacyCapture()}
-		captureGatedUserRecordEvs(t, world.World, stack.privacy, stack.authorization, stack.gate.pass)
+		remote.stack = stack
+		captureUserRecordEvs(t, world.World, stack.privacy, stack.authorization, stack.gate.wrap)
 		stack.laptopRecord = prepareUserBotFileRecord(ctx, t, stack.laptop.Sidecar())
+		stack.vaultId = remote.caller.vaultId
 		stack.workspace = t.TempDir()
 		stack.harness(t).SetHost(userBotFileWorkspace(stack.workspace))
 		stack.methods = append(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.DaemonComputeDisclosureMethods(nil)...)
 		stack.openDesktop(ctx, t, gitBinary, executable, binDir)
-		run(t, ctx, &parSellers{parStack: stack, compute: compute, caller: caller, clock: clock,
-			engy: compute.provider, saygm: compute.sellers[0].provider, third: compute.sellers[1].provider})
+		run(t, ctx, remote)
+	})
+}
+
+// Runs the case over the three sellers.
+func withParSellers(t *testing.T, timeout time.Duration, run func(t testing.TB, ctx context.Context, sellers *parSellers)) {
+	t.Helper()
+	withParRemote(t, timeout, func(ctx context.Context, ledger *computeLedgerWorld, clock *parClock) *parRemote {
+		compute := newDirectComputeWorldWithOptions(ledger.t, ctx, ledger, &directFixtureClock{}, parSellerOptions(clock))
+		return &parRemote{compute: compute, caller: compute.addCallersWithFunding(ctx, "dana-sellers", 1, parSellerFunding)[0], fundingNanoUsd: parSellerFunding}
+	}, func(t testing.TB, ctx context.Context, remote *parRemote) {
+		run(t, ctx, &parSellers{parStack: remote.stack, compute: remote.compute, caller: remote.caller, clock: remote.clock,
+			engy: remote.compute.provider, saygm: remote.compute.sellers[0].provider, third: remote.compute.sellers[1].provider})
 	})
 }
 
@@ -778,16 +802,8 @@ func parSellerLedger(ctx context.Context, t testing.TB, sellers *parSellers) {
 func parSellerRecord(ctx context.Context, t testing.TB, sellers *parSellers, agent sidecar.HarnessAgent, want []string) {
 	t.Helper()
 	userBot4Flush(ctx, t, sellers.laptopRecord)
-	store, err := sellers.laptop.Sidecar().MemberHarnessConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	config, err := store.Read(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
 	reader := sellers.laptopRecord.SessionReader()
-	view, err := reader.Open(ctx, config.VaultId, agent.Run().Id())
+	view, err := reader.Open(ctx, sellers.vaultId, agent.Run().Id())
 	if err != nil {
 		t.Fatalf("open the signed run: %v", err)
 	}
@@ -800,7 +816,7 @@ func parSellerRecord(ctx context.Context, t testing.TB, sellers *parSellers, age
 		exits[call.Body.GetExit()] = true
 		rebuilt, err := sidecar.SessionRebuild(ctx, &sidecar.SessionRebuildArgs{Run: view, Call: call,
 			OtherRun: func(ctx context.Context, runId sidecar.Id) (*sidecar.SessionRunView, error) {
-				return reader.Open(ctx, config.VaultId, runId)
+				return reader.Open(ctx, sellers.vaultId, runId)
 			}})
 		if err != nil {
 			t.Fatalf("rebuild call %d: %v", i+1, err)

@@ -7,14 +7,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -195,48 +196,93 @@ func (self *parClock) advance(step time.Duration) {
 	}
 }
 
-// The phone's view of the laptop's Harness. The stack has no device-to-device transport, so the attachment is
-// BOT-5's: the shipped origin check admits the phone's own signed identity against the laptop's signed log, and the
-// laptop's daemon, never this view, decides what each call means.
+// The phone's view of the laptop's Harness: the app in process, over device SSH to the laptop's own endpoint, as PAR-2's
+// phone has it (userParPhone).
 type parPhoneView struct {
-	client  *sidecar.DaemonClient
-	network string
+	view   *sdk.SidecarHarness
+	laptop string
 }
 
 func openParPhoneView(ctx context.Context, t testing.TB, stack *parStack) *parPhoneView {
 	t.Helper()
-	header, err := userBot5AttachHeader(&userBot5Daemon{desktop: stack.laptop}, stack.phone.app.Core())
-	if err != nil || header.SidecarId != stack.phone.app.Core().Identity().SidecarId {
-		t.Fatalf("the laptop did not admit Dana's phone to its Harness: %v", err)
+	desk, phone := stack.laptop.Sidecar(), stack.phone.app.Core()
+	view, err := stack.phone.app.NewHarness(`{}`)
+	if err != nil {
+		t.Fatalf("open the Harness on the phone: %v", err)
 	}
-	client, err := sidecar.DialDaemon(ctx, filepath.Join(filepath.Dir(stack.git.cloneDir), "ur", "store.sock"), &sidecar.DaemonHello{
-		Version: sidecar.Version, Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()),
+	result := &parPhoneView{view: view, laptop: "device:" + desk.Identity().SidecarId.String()}
+	cores := []*sidecar.Sidecar{desk, phone}
+	registerUserParKey(ctx, t, stack.view, desk, cores)
+	registerUserParKey(ctx, t, view, phone, cores)
+	phoneId, networkId := phone.Identity().SidecarId, desk.Identity().NetworkId
+	endpoint, err := desk.NewSshDeviceEndpoint(func(ctx context.Context, _ net.Conn) (sidecar.Id, sidecar.AclSubject, error) {
+		return networkId, sidecar.AclSidecarSubject(phoneId), ctx.Err()
 	})
 	if err != nil {
+		t.Fatalf("serve the laptop's Harness to the phone: %v", err)
+	}
+	remove, err := phone.InstallDeviceSshRoster(func(_ context.Context, _, deviceId sidecar.Id) (net.Conn, error) {
+		if "device:"+deviceId.String() != result.laptop {
+			return nil, sidecar.ErrRemoteHarnessUnavailable
+		}
+		caller, host := net.Pipe()
+		go endpoint.Serve(ctx, host)
+		return caller, nil
+	}, nil)
+	if err != nil {
+		t.Fatalf("list the laptop on the phone: %v", err)
+	}
+	t.Cleanup(remove)
+	if err := view.Manage(result.laptop); err != nil {
 		t.Fatalf("open the laptop's Harness from the phone: %v", err)
 	}
-	t.Cleanup(func() { client.Close() })
-	return &parPhoneView{client: client, network: stack.laptop.Sidecar().Identity().NetworkId.String()}
+	if err := view.Watch(result.laptop, `{"level":"all"}`); err != nil {
+		t.Fatalf("watch the laptop from the phone: %v", err)
+	}
+	return result
 }
 
-// The questions that wait on an agent, as the phone's card shows them.
-func (self *parPhoneView) questions(ctx context.Context, t testing.TB, agentId sidecar.Id) []*sidecar.HarnessQuestionRequest {
+// Leaves the laptop's Harness, so Dana no longer attends its runs from the phone.
+func (self *parPhoneView) leave() {
+	self.view.Unmanage(self.laptop)
+}
+
+// The questions that wait on an agent's run, as the phone's card shows them.
+func (self *parPhoneView) questions(t testing.TB, agent sidecar.HarnessAgent) []*sidecar.HarnessQuestionRequest {
 	t.Helper()
-	reply := &sidecar.HarnessEventsReply{}
-	if err := self.client.Call(ctx, sidecar.HarnessDaemonMethodEvents,
-		&sidecar.HarnessEventsParams{Network: self.network, Agent: agentId.String()}, true, reply); err != nil {
-		t.Fatalf("read the questions waiting on the laptop: %v", err)
+	encoded, err := self.view.PendingQuestions(agent.Id().String(), agent.Run().Id().String())
+	if err != nil {
+		t.Fatalf("read the questions on the phone: %v", err)
 	}
-	return reply.Questions
+	questions := []*sidecar.HarnessQuestionRequest{}
+	if err := json.Unmarshal([]byte(encoded), &questions); err != nil {
+		t.Fatal(err)
+	}
+	return questions
+}
+
+// Waits for the one question of an agent's run to show on the phone.
+func (self *parPhoneView) asked(ctx context.Context, t testing.TB, agent sidecar.HarnessAgent) *sidecar.HarnessQuestionRequest {
+	t.Helper()
+	var questions []*sidecar.HarnessQuestionRequest
+	awaitPassiveVaultT3(t, ctx, agent.Name()+"'s question on the phone", func(context.Context) (bool, error) {
+		questions = self.questions(t, agent)
+		return len(questions) != 0, nil
+	})
+	if len(questions) != 1 {
+		t.Fatalf("Dana's phone shows %d questions from %s", len(questions), agent.Name())
+	}
+	return questions[0]
 }
 
 // Dana's choice on her phone.
-func (self *parPhoneView) answer(ctx context.Context, t testing.TB, question *sidecar.HarnessQuestionRequest, choice int) {
+func (self *parPhoneView) answer(t testing.TB, question *sidecar.HarnessQuestionRequest, choice int) {
 	t.Helper()
-	if err := self.client.Call(ctx, sidecar.HarnessDaemonMethodRespondQuestion, &sidecar.HarnessRespondQuestionParams{
-		Network: self.network, Agent: question.AgentId.String(), Run: question.RunId,
-		Response: &sidecar.HarnessQuestionResponse{Id: question.Id, Answers: []sidecar.HarnessQuestionAnswer{{Question: 0, Choices: []int{choice}}}},
-	}, true, new(json.RawMessage)); err != nil {
+	encoded, err := json.Marshal(&sidecar.HarnessQuestionResponse{Id: question.Id, Answers: []sidecar.HarnessQuestionAnswer{{Question: 0, Choices: []int{choice}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := self.view.RespondQuestion(question.AgentId.String(), question.RunId.String(), string(encoded)); err != nil {
 		t.Fatalf("answer the child's question on the phone: %v", err)
 	}
 }

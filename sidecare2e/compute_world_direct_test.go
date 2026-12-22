@@ -216,11 +216,11 @@ func newDirectComputeWorldWithOptions(t testing.TB, ctx context.Context, world *
 	for _, seller := range sellers {
 		policy.Direct.Providers = append(policy.Direct.Providers, seller.policyDirect())
 	}
-	if options.Policy != nil {
-		options.Policy(policy)
-	}
 	if extension.policy != nil {
 		extension.policy(policy)
+	}
+	if options.Policy != nil {
+		options.Policy(policy)
 	}
 	signed, err := fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy)
 	if err != nil {

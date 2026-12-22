@@ -428,12 +428,6 @@ func (stock *userRecordStockRun) checkEvsAvailability(ctx context.Context, t tes
 // scan opens every other field, including any appearance of that bearer in a body.
 func captureUserRecordEvs(t testing.TB, world *World, privacy, authorization *sidecartest.PrivacyCapture, wraps ...func(http.Handler) http.Handler) {
 	t.Helper()
-	captureGatedUserRecordEvs(t, world, privacy, authorization, func(*http.Request) {})
-}
-
-// The same capture, with gate called before each request reaches the service.
-func captureGatedUserRecordEvs(t testing.TB, world *World, privacy, authorization *sidecartest.PrivacyCapture, gate func(*http.Request)) {
-	t.Helper()
 	block := world.Block(WorldBlockEvs)
 	api := world.T3().Api()
 	origin, err := url.Parse(api.ServiceOrigin(block.service))
@@ -466,7 +460,6 @@ func captureGatedUserRecordEvs(t testing.TB, world *World, privacy, authorizatio
 		t.Fatal(err)
 	}
 	if err := api.ServeService(block.service, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gate(r)
 		observed.ServeHTTP(w, r.Clone(r.Context()))
 	})); err != nil {
 		t.Fatal(err)

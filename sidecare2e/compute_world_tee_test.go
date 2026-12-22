@@ -42,6 +42,10 @@ type teeComputeWorldSettings struct {
 	AccountMicroUsd int64
 	// Each network's paid balance.
 	FundingNanoUsd int64
+	// Whether the catalog says the model calls tools.
+	Tools bool
+	// What the case changes of the direct world beside the TEE provider.
+	Direct directComputeOptions
 	// Nil takes the stand-in's own.
 	Service *computetest.FakeTeeServiceSettings
 	Timeout time.Duration
@@ -130,7 +134,8 @@ func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedger
 	}); err != nil {
 		t.Fatal(err)
 	}
-	world.directComputeWorld = newExtendedDirectComputeWorld(t, ctx, ledger, clock, &directComputeExtension{
+	options := settings.Direct
+	options.Extension = &directComputeExtension{
 		settings: world.configureBroker,
 		policy: func(policy *sidecar.ComputePolicy) {
 			world.evidence.ApplyPolicy(policy)
@@ -148,7 +153,8 @@ func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedger
 			args.BrokerHttp = world.front.HttpClient()
 			args.Tee = &sidecar.EnrolledTeeInferTestArgs{EvidenceRoots: world.net.RootCAs(), Settings: world.evidence.AttestSettings()}
 		},
-	})
+	}
+	world.directComputeWorld = newDirectComputeWorldWithOptions(t, ctx, ledger, clock, &options)
 	origin, err := url.Parse(ledger.origin)
 	if err != nil {
 		t.Fatal(err)
@@ -213,6 +219,7 @@ func (self *teeComputeWorld) openProvider(ctx context.Context, direct *directCom
 		InputNanoUsdPerMillion:       1000 * self.teeSettings.InputMicroUsdPerMillion,
 		OutputNanoUsdPerMillion:      1000 * self.teeSettings.OutputMicroUsdPerMillion,
 		CachedInputNanoUsdPerMillion: 1000 * self.teeSettings.CachedInputMicroUsdPerMillion,
+		Tools:                        self.teeSettings.Tools,
 	}}
 }
 

@@ -139,18 +139,19 @@ func parChildrenAnswer(ctx context.Context, t testing.TB, stack *parStack, run *
 	apiHeld.Release()
 	awaitParStall(ctx, t, apiReadHeld, "api-docs' work beside its question")
 	phone := openParPhoneView(ctx, t, stack)
-	asked := phone.questions(ctx, t, apiId)
-	if len(asked) != 1 || asked[0].AgentId != apiId || asked[0].RunId != stack.child(t, "api-docs").Run().Id() || asked[0].Tainted ||
-		len(asked[0].Questions) != 1 || asked[0].Questions[0].Question != question {
-		t.Fatalf("Dana's phone read %d questions from api-docs", len(asked))
+	defer phone.leave()
+	asked := phone.asked(ctx, t, stack.child(t, "api-docs"))
+	if asked.AgentId != apiId || asked.RunId != stack.child(t, "api-docs").Run().Id() || asked.Tainted ||
+		len(asked.Questions) != 1 || asked.Questions[0].Question != question {
+		t.Fatal("Dana's phone does not show api-docs' own question")
 	}
-	if waiting := phone.questions(ctx, t, leadId); len(waiting) != 0 {
+	if waiting := phone.questions(t, agent); len(waiting) != 0 {
 		t.Fatal("the child's question waited on the lead")
 	}
-	if entry := stack.phoneAgent(ctx, t, "api-docs", nil); entry.Run != asked[0].RunId.String() || entry.Parent != "release" {
+	if entry := stack.phoneAgent(ctx, t, "api-docs", nil); entry.Run != asked.RunId.String() || entry.Parent != "release" {
 		t.Fatalf("the phone does not name the asking run: %+v", entry)
 	}
-	phone.answer(ctx, t, asked[0], 0)
+	phone.answer(t, asked, 0)
 
 	changelogHeld.Release()
 	stack.events.await(ctx, t, "the lead's answer to the changelog", leadId, 1, parSaid("The changelog is in."))

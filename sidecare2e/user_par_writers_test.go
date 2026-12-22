@@ -678,6 +678,14 @@ func (self *parEvsGate) release() {
 	}
 }
 
+// The service behind the gate.
+func (self *parEvsGate) wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		self.pass(request)
+		next.ServeHTTP(writer, request)
+	})
+}
+
 // Waits where the request's repo is held.
 func (self *parEvsGate) pass(request *http.Request) {
 	self.stateLock.Lock()

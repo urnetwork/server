@@ -124,7 +124,7 @@ func withParStack(t *testing.T, settings *parStackSettings, run func(t testing.T
 		awaitWorldRepoKeys(t, ctx, world, network, vaultId)
 		stack := &parStack{world: world, network: network, laptop: laptop, phone: phone, vaultId: vaultId, engine: engine, gate: &parEvsGate{},
 			privacy: world.T3().Net().Capture(), authorization: sidecartest.NewPrivacyCapture()}
-		captureGatedUserRecordEvs(t, world, stack.privacy, stack.authorization, stack.gate.pass)
+		captureUserRecordEvs(t, world, stack.privacy, stack.authorization, stack.gate.wrap)
 		if _, err := phone.app.Core().ConfigFollower().Client().WaitFor(ctx, laptop.Follower().Client().Pin().GetVersion()); err != nil {
 			t.Fatalf("follow the signed member vault on the phone: %v", err)
 		}
