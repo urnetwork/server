@@ -493,7 +493,7 @@ func runPar16Ship(t *testing.T, stock *parDeskStock, first map[par16Style]*par16
 			}
 			return rows
 		})
-		prices := map[string]uint64{par16Fresh: 1_000_000_000}
+		prices := map[string]int64{par16Fresh: 1_000_000_000}
 		for style := range first {
 			prices[string(style)] = 1_000_000_000
 		}

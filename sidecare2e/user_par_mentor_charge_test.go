@@ -69,7 +69,7 @@ func parSignTeePolicy(t testing.TB, world *directComputeWorld, version uint64, c
 }
 
 // Lists the signed policy's added models in the broker's catalog at price nano-USD a million tokens, each way.
-func parPublishTeeModels(t testing.TB, ctx context.Context, world *directComputeWorld, prices map[string]uint64) {
+func parPublishTeeModels(t testing.TB, ctx context.Context, world *directComputeWorld, prices map[string]int64) {
 	t.Helper()
 	db, err := world.env.Db()
 	if err != nil {
@@ -145,7 +145,7 @@ func runPar17Charges(t *testing.T) {
 			first.HarnessSettings = &sidecar.HarnessModelSettings{MeasuredOn: "2026-11-20", StepReviews: sidecar.HarnessSwitchOn}
 			return []*sidecar.ComputePolicyModel{{Model: "mentor", Family: "synthetic-mentor", ProviderModelId: sidecar.NewId().String()}}
 		})
-		parPublishTeeModels(t, ctx, world, map[string]uint64{"testmodel": 1_000_000_000, "mentor": 5_000_000_000})
+		parPublishTeeModels(t, ctx, world, map[string]int64{"testmodel": 1_000_000_000, "mentor": 5_000_000_000})
 		const prompt, answer = "Plan the week.", "The week is planned."
 		paid := func(turn *computetest.ScriptedTurn, charge uint64) *computetest.ScriptedTurn {
 			turn.Usage.ChargeNanoUsd = charge
