@@ -65,10 +65,7 @@ func TestE2eUserNet1(t *testing.T) {
 				strconv.FormatUint(seed, 10), chaosMode == "1", faults)
 		})
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("the hosted private-name fixture needs an isolated, up loopback interface: %v", err)
-	}
+	requireLoopbackOnly(t, "the hosted private-name fixture")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const zone = "private.net1.test"
 		clock := sidecartest.NewFakeClock(time.Now())

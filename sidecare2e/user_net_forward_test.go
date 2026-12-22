@@ -40,10 +40,7 @@ func TestE2eUserNet3(t *testing.T) {
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("the hosted forward fixture needs an isolated, up loopback interface: %v", err)
-	}
+	requireLoopbackOnly(t, "the hosted forward fixture")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const databasePort = 5432
 		const mapsPort = 8080
