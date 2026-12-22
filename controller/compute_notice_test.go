@@ -117,6 +117,30 @@ func TestComputeNoticeRendersEachKind(t *testing.T) {
 	}
 }
 
+// The mail of a month reserve says which enclave it is for as far as the server knows: the network's one mail indexer,
+// or an enclave (TIER-10).
+func TestComputeNoticeMonthReserveSaysTheMailIndexer(t *testing.T) {
+	for _, indexer := range []bool{false, true} {
+		template := computeNoticeTemplateOf(&sidecarcontroller.ComputeNotice{
+			NetworkId: server.NewId(), Kind: sidecarcontroller.ComputeNoticeMonthReserveDue, Key: "k", AmountNanoUsd: 4_320_000_000, Indexer: indexer,
+		}, "")
+		template.nameNetwork("synthetic")
+		_, bodyHtml, bodyText, err := RenderEmailTemplate(template)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, not := "An enclave on your URnetwork network synthetic needs $4.32", "mail indexer"
+		if indexer {
+			want, not = "The mail indexer enclave of your URnetwork network synthetic needs $4.32", "An enclave on"
+		}
+		for _, part := range []string{bodyHtml, strings.Join(strings.Fields(bodyText), " ")} {
+			if !strings.Contains(part, want) || strings.Contains(part, not) {
+				t.Errorf("a month of an indexer (%t) lacks %q or says %q:\n%s", indexer, want, not, part)
+			}
+		}
+	}
+}
+
 // The outbox rows of a notice's key.
 func testComputeNoticeRows(ctx context.Context, networkId server.Id) int {
 	count := 0
