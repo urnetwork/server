@@ -544,7 +544,6 @@ var (
 	_ sidecar.GkmClient       = (*t3WorldKeysGkm)(nil)
 	_ sidecar.GkmGroupDrafter = (*t3WorldKeysGkm)(nil)
 	_ sidecar.GkmConfigJoiner = (*t3WorldKeysGkm)(nil)
-	_ sidecar.GkmReaderSealer = (*t3WorldKeysGkm)(nil)
 )
 
 // This host forms and follows groups through their signed generation and KeyDelivery wraps.
@@ -660,14 +659,6 @@ func (self *t3WorldKeysGkm) EnsureWritable(ctx context.Context, repoId sidecar.I
 		return nil, err
 	}
 	return group.EnsureWritable(ctx, repoId)
-}
-
-func (self *t3WorldKeysGkm) EnsureSealable(ctx context.Context, repoId sidecar.Id) (*sidecar.EvsRepoKey, error) {
-	group, err := self.group()
-	if err != nil {
-		return nil, err
-	}
-	return group.EnsureSealable(ctx, repoId)
 }
 
 func (self *t3WorldKeysGkm) DropKey(ctx context.Context, repoId sidecar.Id) (*sidecar.GkmDropKey, error) {
