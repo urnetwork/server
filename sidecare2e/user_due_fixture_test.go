@@ -92,6 +92,13 @@ func (self *dueClock) nowWithLock() time.Time {
 	return self.base.Add(time.Since(self.base) + self.offset)
 }
 
+// The moved reading of a real time.
+func (self *dueClock) moved(at time.Time) time.Time {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return at.Add(self.offset)
+}
+
 // See sidecar.ClockAt.
 func (self *dueClock) AfterAt(at time.Time) <-chan time.Time {
 	fired := make(chan time.Time, 1)

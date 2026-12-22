@@ -760,7 +760,7 @@ func (self *ItBridgeWorld) Reconcile(ctx context.Context, t testing.TB) {
 	contracts := make([][]*ItBridgeRelayedContract, len(networks))
 	stayedOpenCounts := make([]int, len(networks))
 	for index, network := range networks {
-		contracts[index], stayedOpenCounts[index] = network.closedContracts(ledgerCtx, t)
+		contracts[index], stayedOpenCounts[index] = network.closedContracts(ctx, ledgerCtx, t)
 	}
 	shares := self.settledShareContracts(ctx, ledgerCtx, t, networks)
 	ledgers, err := self.world.ReadLedgers(ctx, time.Time{})
@@ -823,17 +823,17 @@ func (self *ItBridgeWorld) settledShareContracts(ctx context.Context, ledgerCtx 
 	}
 }
 
-// The network's relayed contracts once every one closed, or past the bound the ones that stayed open reported and left
-// out, with how many did: the ledgers still reconcile the closed ones, since an open contract's reservation debits
-// nothing until it settles.
-func (self *ItBridgeWorld) closedContracts(ledgerCtx context.Context, t testing.TB) ([]*ItBridgeRelayedContract, int) {
+// The network's relayed contracts once every one closed, or past ledgerCtx's bound the ones that stayed open reported
+// and left out, with how many did: the ledgers still reconcile the closed ones, since an open contract's reservation
+// debits nothing until it settles. ctx bounds the reads, so the bound never ends one before it can name what is open.
+func (self *ItBridgeWorld) closedContracts(ctx context.Context, ledgerCtx context.Context, t testing.TB) ([]*ItBridgeRelayedContract, int) {
 	t.Helper()
 	networkId := self.network.NetworkId
 	var contracts []*ItBridgeRelayedContract
 	stayedOpenCount := 0
 	for {
 		var err error
-		contracts, err = itBridgeRelayedContracts(ledgerCtx, networkId)
+		contracts, err = itBridgeRelayedContracts(ctx, networkId)
 		if err != nil {
 			t.Fatalf("%s's relayed contracts: %v", self.settings.NetworkName, err)
 		}

@@ -148,7 +148,13 @@ type harnessRunDesk struct {
 
 func withHarnessRunDesk(t *testing.T, name string, turns []*computetest.ScriptedTurn, run func(context.Context, testing.TB, *harnessRunDesk, *computetest.ScriptedModel)) {
 	t.Helper()
-	model := newUserBotFileModel(t, turns)
+	// room for the whole tool set, harness_run among it, which a model of a small window does without (§7.4)
+	entry := computetest.ScriptedManifestModel(computetest.ScriptedModelDefault)
+	entry.ContextWindow = 256 * 1024
+	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{entry}, Turns: turns})
+	if err != nil {
+		t.Fatal(err)
+	}
 	sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 	withUserPar12Desk(t, name, func(ctx context.Context, t testing.TB, desk *userPar12Desk) {
 		laptop := desk.device
@@ -304,6 +310,21 @@ func TestE2eHarnessRunToolsReachBothHarnesses(t *testing.T) {
 	})
 }
 
+// What the tools answered the run's model, in its last call.
+func harnessRunToolAnswers(model *computetest.ScriptedModel) []string {
+	answers := []string{}
+	calls := model.Calls()
+	if len(calls) == 0 {
+		return answers
+	}
+	for _, message := range calls[len(calls)-1].Request.Messages {
+		if message.ToolCallId != "" {
+			answers = append(answers, message.Text())
+		}
+	}
+	return answers
+}
+
 // AGENT-28's three steps on the shipped approval path: Codex hands sidecar's own Harness a task whose own step hands a
 // question to the session Sam has open in Claude. The step waits for Sam's phone though the run's turn is over, and
 // Codex reads where; a steer meanwhile reaches the run; the step happens once, only as Sam approved it, and the run
@@ -342,7 +363,7 @@ func TestE2eHarnessRunWaitsForItsOwnApproval(t *testing.T) {
 					return answer
 				}
 				if answer.Data.State != "working" && answer.Data.State != "waiting" || ctx.Err() != nil {
-					t.Fatalf("the run reads %+v, never %s", answer.Data, state)
+					t.Fatalf("the run reads %+v, prompt %+v, never %s, its model's tools having answered %q", answer.Data, answer.Data.Prompt, state, harnessRunToolAnswers(model))
 				}
 			}
 		}

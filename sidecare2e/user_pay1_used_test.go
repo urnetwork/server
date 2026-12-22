@@ -54,6 +54,8 @@ func TestE2eUserPay1Used(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		// Each device's app opens its record and its approvals.
+		userPayBudgetApprovals(ctx, ledger, laptop.device, phone.device)
 		harness, err := laptop.device.Sidecar().Harness()
 		if err != nil {
 			t.Fatal(err)
@@ -70,12 +72,12 @@ func TestE2eUserPay1Used(t *testing.T) {
 		defer unsubscribe()
 
 		const prompt, answer = "When are the harbor lanterns lit?", "At dusk, by the keeper."
-		asks := userPay4AgentTurn("I will look it up.")
+		asks, answers := directFixtureTurn(), directFixtureTurn()
+		asks.Deltas, answers.Deltas = []string{"I will look it up."}, []string{answer}
 		asks.ToolCalls = []*computetest.ScriptedToolCall{userToolScriptedCall(t, "lanterns", sidecar.WebSearchToolName,
 			map[string]any{"objective": userTool1Objective, "queries": []string{userTool1Query}})}
 		asks.Stall = computetest.NewScriptedStall(1)
 		defer asks.Stall.Release()
-		answers := userPay4AgentTurn(answer)
 		answers.Match = userTool1Excerpt
 		world.provider.Script(asks, answers)
 		payer.parallel.Script(userTool1Results())
@@ -115,7 +117,7 @@ func TestE2eUserPay1Used(t *testing.T) {
 		member := laptop.device.MemberId
 		want, counts, months := map[sidecar.Id]userPayCharge{}, map[sidecar.ComputeChargeKind]int{}, map[string]bool{}
 		for _, view := range page.Charges {
-			charge := userPayCharge{sidecar.ComputeChargeKindInference, member, userPay4AgentReserve, sidecar.ComputeUnits{InputTokens: 70, OutputTokens: 20}}
+			charge := userPayCharge{sidecar.ComputeChargeKindInference, member, userPay4AgentCharge, sidecar.ComputeUnits{InputTokens: 70, OutputTokens: 20}}
 			if view.Charge.Kind == sidecar.ComputeChargeKindWebSearch {
 				charge = userPayCharge{sidecar.ComputeChargeKindWebSearch, member, userPay7SearchPrice, sidecar.ComputeUnits{Searches: 1}}
 			}
@@ -126,7 +128,7 @@ func TestE2eUserPay1Used(t *testing.T) {
 		if served := len(world.provider.Calls()); served != 2 || counts[sidecar.ComputeChargeKindInference] != served || counts[sidecar.ComputeChargeKindWebSearch] != 1 {
 			t.Fatalf("Dana reads %v charges for %d model calls and one search", counts, served)
 		}
-		const total = 2*userPay4AgentReserve + userPay7SearchPrice
+		const total = 2*userPay4AgentCharge + userPay7SearchPrice
 		for _, caller := range callers {
 			readUserPaySpend(ctx, t, world.client(caller.device), want)
 			balance, err := world.client(caller.device).Balance(ctx)
