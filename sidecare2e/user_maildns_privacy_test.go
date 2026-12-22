@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -55,8 +56,10 @@ func defaultMaildnsPrivateSettings() *maildnsPrivateSettings {
 // Sam's network: his laptop, which receives, sends and watches the zone, and his phone.
 type maildnsPrivate struct {
 	*maildnsManaged
-	settings   *maildnsPrivateSettings
-	network    *WorldNetwork
+	settings *maildnsPrivateSettings
+	// its id and name alone
+	network *WorldNetwork
+	// its name alone on store, where the laptop is an app and no device of the world's
 	laptop     *sidecart3.T3Device
 	laptopMail *sidecar.MailClient
 	phone      *maildnsManagedPerson
@@ -75,7 +78,12 @@ type maildnsPrivate struct {
 // Nothing that checks, repairs, signals or fixes mail records reads mail, and no burner's name leaves for a third party.
 func TestE2eUserMaildns18(t *testing.T) {
 	requireUserSdkFixture(t)
-	run := newSafeQualification(t, "MAILDNS-18", "hosted", 1)
+	variant := os.Getenv("SIDECAR_E2E_VARIANT")
+	if variant != userVariantStore {
+		// a run that names another is refused by its qualification
+		variant = userVariantHosted
+	}
+	run := newSafeQualification(t, "MAILDNS-18", variant, 1)
 	t.Cleanup(func() { run.report(t) })
 	closing := newCaseClose(t, "MAILDNS-18", nil)
 	closing.leaveOut("the case counts each message, apply and record where it reads them", sidecartest.CaseCheckOnce)
@@ -84,19 +92,17 @@ func TestE2eUserMaildns18(t *testing.T) {
 	closing.leaveOut("the case holds the phone's mail records to the states it names", sidecartest.CaseCheckScreen)
 	settings := defaultMaildnsPrivateSettings()
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, space := newUserSdkWorld(t, closing.join, settings.configureWorld, func(settings *WorldSettings) {
-			settings.Blocks = append(settings.Blocks, WorldBlockSmtpedge)
-		})
-		defer world.Close()
-		defer space.Close()
-		ctx, cancel := world.StepContext(t.Context(), settings.CaseTimeout)
-		defer cancel()
 		sam := &maildnsPrivate{
-			maildnsManaged: &maildnsManaged{settings: settings.maildnsManagedSettings, run: run, world: world, domainOwners: map[string]string{}},
-			settings:       settings, closing: closing, capture: closing.currentCapture(),
+			maildnsManaged: &maildnsManaged{settings: settings.maildnsManagedSettings, run: run, domainOwners: map[string]string{}},
+			settings:       settings, closing: closing,
+		}
+		var ctx context.Context
+		if variant == userVariantStore {
+			ctx = sam.openStore(t)
+		} else {
+			ctx = sam.openHosted(t)
 		}
 		defer sam.maildnsManaged.close(t)
-		sam.open(ctx, t)
 		sam.openDomain(ctx, t)
 
 		// 1. A day of mail and replies, with every check and signal.
@@ -116,8 +122,100 @@ func TestE2eUserMaildns18(t *testing.T) {
 	})
 }
 
-// Sam's laptop with mail on, receiving, sending and watching its zone, and his phone beside it.
-func (self *maildnsPrivate) open(ctx context.Context, t testing.TB) {
+// Adds what mail needs beside the managed cases' world.
+func (self *maildnsPrivateSettings) configureMailWorld(settings *WorldSettings) {
+	self.configureWorld(settings)
+	settings.Blocks = append(settings.Blocks, WorldBlockSmtpedge)
+}
+
+// The laptop's own settings: a stand-in for its prover's hardware, and an outbox read each second.
+func (self *maildnsPrivateSettings) configureLaptop(device *sidecar.SidecarSettings) {
+	prover := self.Mail.Prover
+	proverSettings := sidecartest.SmtpSendWorldProver(prover.DataProofByteCount)
+	proverSettings.Measure = &sidecar.SmtpProverMeasure{
+		DataProofBytes: prover.DataProofByteCount, DataBytesPerSecond: prover.DataBytesPerSecond,
+		MeasureTime: time.Now(), UnitTime: prover.UnitTime, HeadByteCount: prover.HeadByteCount,
+		HeaderRecordByteCount: prover.HeaderRecordByteCount, EnvelopeGroupCount: prover.EnvelopeGroupCount,
+	}
+	device.Connect.SmtpProver = sidecartest.NewFakeSmtpProver(proverSettings)
+	device.Connect.SmtpSender.OutboxPollInterval = time.Second
+}
+
+// Stands the DNS hosts around the world, before any device asks for a name.
+func (self *maildnsPrivate) openWorld(t testing.TB, world *World) {
+	t.Helper()
+	self.world, self.capture = world, self.closing.currentCapture()
+	var err error
+	if self.hosts, err = world.StartDnsHosts(nil); err != nil {
+		t.Fatal(err)
+	}
+	// This resolver serves the zone watch too, which passes far more often here than once in six hours.
+	self.hosts.Internet().Resolver(worldDnsPublicResolver).Adjust(func(settings *sidecartest.FakeValidatingResolverSettings) {
+		settings.KeepNothing = true
+	})
+}
+
+// The zone watch of the laptop, over the two public resolvers.
+func (self *maildnsPrivate) watchSettings() *sidecar.DnsWatchComponentSettings {
+	settings := sidecar.DefaultDnsWatchComponentSettings()
+	settings.Watch.Interval, settings.Watch.Jitter = self.settings.WatchPassInterval, 0
+	settings.Doh.ForwarderFactory = func() (*sidecar.DnsWatchForwarders, error) {
+		internet := self.hosts.Internet()
+		return &sidecar.DnsWatchForwarders{Forwarders: []sidecar.DnsWatchForwarder{
+			internet.Resolver(worldDnsDeviceResolver).Forwarder(maildnsPrivateWatch), internet.Resolver(worldDnsPublicResolver).Forwarder(maildnsPrivateWatch),
+		}}, nil
+	}
+	return settings
+}
+
+// Sam's network with its store at URnetwork: the laptop, a device of the world's, founds it.
+func (self *maildnsPrivate) openHosted(t testing.TB) context.Context {
+	t.Helper()
+	world, space := newUserSdkWorld(t, self.closing.join, self.settings.configureMailWorld)
+	userVariantCleanup(t, world.Close)
+	userVariantCleanup(t, space.Close)
+	ctx, cancel := world.StepContext(t.Context(), self.settings.CaseTimeout)
+	userVariantCleanup(t, cancel)
+	self.openWorld(t, world)
+	var err error
+	self.network, err = world.AddNetwork(ctx, "sam", 1, func(_ string, device *sidecar.SidecarSettings) { self.settings.configureLaptop(device) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.networkId, self.laptop = self.network.NetworkId, self.network.Owner()
+	if _, err := world.SaveAclPolicy(ctx, self.network, self.laptop, worldAclPolicy(self.settings.Mail.AclGrants...)); err != nil {
+		t.Fatal(err)
+	}
+	root, signIn, err := model.MintNetworkSignIn(ctx, self.network.OwnerUserId, self.networkId, "password", false)
+	if err != nil || signIn == nil || root == "" {
+		t.Fatalf("Sam did not sign in: %v", err)
+	}
+	self.root = "Bearer " + root
+	core := self.laptop.Sidecar()
+	if _, err := core.AddComponent(core.NewDnsWatchComponent(self.watchSettings())); err != nil {
+		t.Fatal(err)
+	}
+	self.openLaptop(ctx, t, core, func(settings *sidecar.MailSettings) (*sidecar.MailClient, error) {
+		// before StartMail, which keeps the settings the first call gave
+		if _, err := core.MailWith(settings); err != nil {
+			return nil, err
+		}
+		client, err := world.StartMail(ctx, self.laptop, true, self.settings.Mail.Mail)
+		if err != nil {
+			return nil, err
+		}
+		return client, world.AwaitSockets(ctx, self.laptop, nil)
+	})
+	self.phone = self.openPerson(ctx, t, "sam", self.root, self.laptop)
+	// closed with the rest of the world's people
+	self.ana = self.phone
+	self.openOutside(ctx, t)
+	return ctx
+}
+
+// Turns mail on at the laptop, whose core start gives it on the settings it is called with, and waits until it
+// receives and sends. Sam says yes there to his address and to each reply.
+func (self *maildnsPrivate) openLaptop(ctx context.Context, t testing.TB, core *sidecar.Sidecar, start func(settings *sidecar.MailSettings) (*sidecar.MailClient, error)) {
 	t.Helper()
 	check := func(err error) {
 		t.Helper()
@@ -126,72 +224,28 @@ func (self *maildnsPrivate) open(ctx context.Context, t testing.TB) {
 		}
 	}
 	world, mail := self.world, self.settings.Mail
-	var err error
-	self.hosts, err = world.StartDnsHosts(nil)
-	check(err)
-	internet := self.hosts.Internet()
-	// This resolver serves the zone watch too, which passes far more often here than once in six hours.
-	internet.Resolver(worldDnsPublicResolver).Adjust(func(settings *sidecartest.FakeValidatingResolverSettings) { settings.KeepNothing = true })
-	self.network, err = world.AddNetwork(ctx, "sam", 1, func(_ string, device *sidecar.SidecarSettings) {
-		proverSettings := sidecartest.SmtpSendWorldProver(mail.Prover.DataProofByteCount)
-		proverSettings.Measure = &sidecar.SmtpProverMeasure{
-			DataProofBytes: mail.Prover.DataProofByteCount, DataBytesPerSecond: mail.Prover.DataBytesPerSecond,
-			MeasureTime: time.Now(), UnitTime: mail.Prover.UnitTime, HeadByteCount: mail.Prover.HeadByteCount,
-			HeaderRecordByteCount: mail.Prover.HeaderRecordByteCount, EnvelopeGroupCount: mail.Prover.EnvelopeGroupCount,
-		}
-		device.Connect.SmtpProver = sidecartest.NewFakeSmtpProver(proverSettings)
-		device.Connect.SmtpSender.OutboxPollInterval = time.Second
-	})
-	check(err)
-	self.networkId, self.laptop = self.network.NetworkId, self.network.Owner()
 	check(worldAgeNetwork(ctx, self.networkId, mail.SenderNetworkAge))
 	check(world.VerifyNetwork(ctx, self.network, false, nil))
-	_, err = world.SaveAclPolicy(ctx, self.network, self.laptop, worldAclPolicy(mail.AclGrants...))
-	check(err)
-	// Sam says yes on the laptop to his address and to each reply.
-	_, err = world.InstallDeviceGate(ctx, self.laptop, sidecar.SidecarActionAliasCreate, sidecar.SidecarActionMail)
-	check(err)
-	root, signIn, err := model.MintNetworkSignIn(ctx, self.network.OwnerUserId, self.networkId, "password", false)
-	check(err)
-	if signIn == nil || root == "" {
-		t.Fatal("Sam did not sign in")
-	}
-	self.root = "Bearer " + root
-
-	core := self.laptop.Sidecar()
-	watch := sidecar.DefaultDnsWatchComponentSettings()
-	watch.Watch.Interval, watch.Watch.Jitter = self.settings.WatchPassInterval, 0
-	watch.Doh.ForwarderFactory = func() (*sidecar.DnsWatchForwarders, error) {
-		return &sidecar.DnsWatchForwarders{Forwarders: []sidecar.DnsWatchForwarder{
-			internet.Resolver(worldDnsDeviceResolver).Forwarder(maildnsPrivateWatch), internet.Resolver(worldDnsPublicResolver).Forwarder(maildnsPrivateWatch),
-		}}, nil
-	}
-	remove := core.AddEventCallback(func(event sidecar.SidecarEvent) {
+	self.approve(ctx, t, core, sidecar.SidecarActionAliasCreate, sidecar.SidecarActionMail)
+	userVariantCleanup(t, core.AddEventCallback(func(event sidecar.SidecarEvent) {
 		if event.Kind == sidecar.SidecarEventDnsAlarm {
 			self.alarmCount.Add(1)
 		}
-	})
-	t.Cleanup(remove)
-	_, err = core.AddComponent(core.NewDnsWatchComponent(watch))
-	check(err)
+	}))
 
-	mailSettings, err := world.deviceMailSettings(maildnsPrivateLaptop, true, mail.Mail)
+	settings, err := world.deviceMailSettings(maildnsPrivateLaptop, true, mail.Mail)
 	check(err)
 	anchors, err := world.dnssec.Anchors()
 	check(err)
 	party := world.dnssec.As(maildnsPrivateLaptop)
-	mailSettings.Send.ResolverFactory = func() (*sidecar.MailSenderResolver, error) {
+	settings.Send.ResolverFactory = func() (*sidecar.MailSenderResolver, error) {
 		return &sidecar.MailSenderResolver{Doh: party, Anchors: anchors, DialAuthority: party.DialAuthority}, nil
 	}
-	// before StartMail, which keeps the settings the first call gave
-	_, err = core.MailWith(mailSettings)
-	check(err)
-	self.laptopMail, err = world.StartMail(ctx, self.laptop, true, mail.Mail)
+	self.laptopMail, err = start(settings)
 	check(err)
 	_, err = world.EnableMail(ctx, self.laptop, self.laptopMail, mail.Mail)
 	check(err)
 	check(worldAgeMailEnable(ctx, self.networkId, mail.SenderMailAge))
-	check(world.AwaitSockets(ctx, self.laptop, nil))
 	alias, err := self.laptopMail.CreateAlias(ctx, &sidecar.MailAliasCreateArgs{LocalPart: "sam"})
 	check(err)
 	if alias == nil || !alias.Known {
@@ -201,14 +255,53 @@ func (self *maildnsPrivate) open(ctx context.Context, t testing.TB) {
 	_, err = world.AwaitMailReceiver(ctx, self.laptop, self.laptopMail, mail.Mail)
 	check(err)
 	awaitBurnerSender(ctx, t, self.laptopMail, mail.Mail)
-	self.spkiSha256, err = worldTlsKeySpkiSha256(self.laptop)
+	key, err := core.TlsDeviceKey()
 	check(err)
-	self.zone, err = worldDeviceZone(ctx, self.laptop)
+	spkiSha256 := key.SpkiSha256()
+	self.spkiSha256 = spkiSha256[:]
+	names, err := core.Dns()
 	check(err)
-	self.phone = self.openPerson(ctx, t, "sam", self.root, self.laptop)
-	// closed with the rest of the world's people
-	self.ana = self.phone
-	self.openOutside(ctx, t)
+	self.zone, err = names.Zone(ctx)
+	check(err)
+	if self.zone.Apex() == "" {
+		t.Fatalf("Sam's network has no name: %+v", self.zone)
+	}
+}
+
+// Puts the stock approval gate on core, and in front of it Sam's own yes to an action of kinds it holds for a person
+// (World.InstallDeviceGate, for a device that is not the world's).
+func (self *maildnsPrivate) approve(ctx context.Context, t testing.TB, core *sidecar.Sidecar, kinds ...sidecar.SidecarActionKind) {
+	t.Helper()
+	follower := core.ConfigFollower()
+	client := follower.Client()
+	gate, remove, err := core.InstallApprovalGate(&sidecar.ApprovalGateSources{
+		Grants: follower.AclEngine(),
+		States: func() (sidecar.ApprovalStates, error) {
+			if follower.Client() != client || client.Fork() != nil {
+				return nil, sidecar.ErrApprovalNoState
+			}
+			return sidecar.NewConfigApprovalStates(client.State(), false, follower.AclLocal())
+		},
+	})
+	if err != nil {
+		t.Fatalf("the laptop's approval gate: %v", err)
+	}
+	if _, err := gate.Reconcile(ctx); err != nil {
+		t.Fatalf("the laptop's approval gate: %v", err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		gate.Inbox().Run(runCtx)
+	}()
+	removeYes := core.InstallGate(&worldDeviceGate{next: gate, approved: kinds})
+	userVariantCleanup(t, func() {
+		cancel()
+		<-ended
+		removeYes()
+		remove()
+	})
 }
 
 // The network's own mail domain, <label>.<root> without a final dot.
