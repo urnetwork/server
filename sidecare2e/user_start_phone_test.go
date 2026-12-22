@@ -429,7 +429,9 @@ func serveUserStart1Genesis(t testing.TB, world *userVariantWorld, signedGenesis
 // Dana writes one note on her enrolled phone, and the case ends with it: its shared close.
 func closeUserStart1Note(ctx context.Context, t testing.TB, closing *caseClose, world *userVariantWorld, phone *userSdkPhone) {
 	t.Helper()
-	note := closing.canaryText("note")
+	capture := world.World.T3().Net().Capture()
+	note := capture.CanaryText("Dana's note")
+	closing.Plant(capture, "note", note)
 	repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
 		phone.app.GetEvs().CreateRepo("general", "notes", false, callback)
 	}))
