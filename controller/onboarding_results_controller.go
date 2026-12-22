@@ -28,9 +28,10 @@ import (
 //   - the server-written outcome events (trial.converted, trial.cancelled,
 //     refund, retention.d7, retention.d30), written by the store notification
 //     handlers and the nightly rollup, idempotent per network and name
-//   - the nightly OnboardingResultsRollup task (02:00 UTC): retention events,
-//     the trial outcome backstop, the onboarding_results_daily recompute over
-//     the last `results.rollup_days` cohort days, the guardrail check with
+//   - the nightly OnboardingResultsRollup task (02:00 UTC): the trial outcome
+//     backstop, the onboarding_results_daily recompute over the last
+//     `results.rollup_days` cohort days one day at a time with the retention
+//     events each day's networks are due, the guardrail check with
 //     auto-pause, and the event retention prune
 //   - the admin endpoints GET /admin/onboarding/results,
 //     GET /admin/onboarding/email-tracker, and
@@ -202,11 +203,68 @@ type OnboardingResultsRollupResult struct {
 	ReplacedMailLanguages int64   `json:"replaced_mail_languages"`
 	DurationSeconds       float64 `json:"duration_seconds"`
 	ExperimentsFound      int     `json:"experiments_found"`
+	// the cohort days recomputed, each in a transaction of its own
+	Days int `json:"days"`
+	// the retention events due that this run left to a later one
+	// (OnboardingResultsRollupSettings.RetentionEventsPerRun)
+	DeferredRetentionEvents int `json:"deferred_retention_events"`
+}
+
+// OnboardingResultsRollupSettings tune one run of the rollup.
+//
+// The rollup used to load the whole window's cohort and facts at once, in a
+// task with the framework's default limit of 2 minutes (task.DefaultMaxTime).
+// The API sign-up waves grew the 60-day window from 70,000 networks in
+// mid-October to 1.8 million for the 2026-12-12 run (403,000 on 12-11 alone)
+// and 2.6 million the next night (736,000 on 12-12), and from 2026-12-13
+// every run hit the limit before it wrote a row, so onboarding_results_daily
+// and the guardrails that read it stopped at the 2026-12-12 run.
+type OnboardingResultsRollupSettings struct {
+	// how long one run of the task may take before the task framework cancels
+	// it (task.MaxTime). A run recomputes the whole window (3 million networks
+	// on 2026-12-21), writes up to RetentionEventsPerRun events and coarsens
+	// up to 10 minutes of connect.day events, so an hour leaves it room.
+	MaxTime time.Duration
+	// the most networks one facts load names (model.LoadOnboardingCohortFacts):
+	// a cohort day's networks are loaded in batches of this many, so no
+	// statement names a day's whole wave.
+	// Non-positive: a day's networks in one load.
+	FactsBatchSize int
+	// the most retention events one run writes. The networks past it are
+	// written by a later run, which writes every event a network lacks; the
+	// results rows never read the events, so the rows and the guardrails do
+	// not wait on them. The waves left 1.4 million due on 2026-12-21, more
+	// than one run should write; a quiet night is under 160,000.
+	// Non-positive: no limit.
+	RetentionEventsPerRun int
+	// the most events past their retention one run deletes
+	// (model.PruneOnboardingEvents). Non-positive: none.
+	PrunedEventsPerRun int
+	// the most connect.day events one run coarsens to their day
+	// (model.CoarsenConnectDayEvents), in transactions of CoarsenChunk, for
+	// at most CoarsenBudget. Non-positive: none.
+	CoarsenedConnectDaysPerRun int
+	CoarsenChunk               int
+	CoarsenBudget              time.Duration
+}
+
+func DefaultOnboardingResultsRollupSettings() *OnboardingResultsRollupSettings {
+	return &OnboardingResultsRollupSettings{
+		MaxTime:                    1 * time.Hour,
+		FactsBatchSize:             50000,
+		RetentionEventsPerRun:      200000,
+		PrunedEventsPerRun:         100000,
+		CoarsenedConnectDaysPerRun: 2000000,
+		CoarsenChunk:               10000,
+		CoarsenBudget:              10 * time.Minute,
+	}
 }
 
 const onboardingResultsRollupTaskKey = "onboarding_results_rollup"
 
-// ScheduleOnboardingResultsRollup schedules the nightly task once.
+// ScheduleOnboardingResultsRollup schedules the nightly task once. A pending
+// task under the key keeps the earlier run time and takes the longer limit,
+// so the taskworker's start raises a task scheduled before the limit existed.
 func ScheduleOnboardingResultsRollup(clientSession *session.ClientSession, tx server.PgTx, at time.Time) {
 	task.ScheduleTaskInTx(
 		tx,
@@ -215,6 +273,7 @@ func ScheduleOnboardingResultsRollup(clientSession *session.ClientSession, tx se
 		clientSession,
 		task.RunOnce(onboardingResultsRollupTaskKey),
 		task.RunAt(at),
+		task.MaxTime(DefaultOnboardingResultsRollupSettings().MaxTime),
 	)
 }
 
@@ -248,6 +307,16 @@ func OnboardingResultsRollupPost(
 // (zero bounds mean the configured window ending yesterday). Shared by the task
 // and `bringyourctl onboarding rollup`.
 func RunOnboardingResultsRollup(ctx context.Context, from time.Time, to time.Time) (result *OnboardingResultsRollupResult, returnErr error) {
+	return runOnboardingResultsRollup(ctx, from, to, DefaultOnboardingResultsRollupSettings())
+}
+
+// The rollup with its settings. Each cohort day is recomputed on its own,
+// newest first: its networks, their facts in batches, the day's rows in one
+// transaction, then the retention events its networks are due. Memory and
+// every statement are bounded by one day, and a run cut short keeps the days
+// it recomputed, the newest, for a later run to redo with the rest (every
+// step is idempotent).
+func runOnboardingResultsRollup(ctx context.Context, from time.Time, to time.Time, settings *OnboardingResultsRollupSettings) (result *OnboardingResultsRollupResult, returnErr error) {
 	start := server.NowUtc()
 	defer func() {
 		if r := recover(); r != nil {
@@ -269,7 +338,7 @@ func RunOnboardingResultsRollup(ctx context.Context, from time.Time, to time.Tim
 	if to.Before(from) {
 		return nil, fmt.Errorf("rollup window is empty: from %s after to %s", from.Format("2006-01-02"), to.Format("2006-01-02"))
 	}
-	result = &OnboardingResultsRollupResult{From: from, To: to}
+	result = &OnboardingResultsRollupResult{From: from, To: to, ExperimentsFound: len(config.Experiments)}
 
 	// 0. the countries and zones the mail programs kept before they kept the
 	// policy's outcomes, and what a release before this one wrote since, are
@@ -290,39 +359,66 @@ func RunOnboardingResultsRollup(ctx context.Context, from time.Time, to time.Tim
 	// cohort reads the rows' locales
 	result.ReplacedMailLanguages = ReplaceKeptMailLanguages(ctx)
 
-	// 1. the cohort and its facts
-	cohort := model.ListNetworkOnboardingCohort(ctx, from, to.Add(24*time.Hour))
-	facts := model.LoadOnboardingCohortFacts(ctx, cohort)
-	result.CohortNetworks = len(cohort)
-	onboardingResultsCohortNetworks.Set(float64(len(cohort)))
-
-	// 2. retention events for the networks whose windows closed
-	result.RetentionEvents = writeRetentionEvents(ctx, cohort, facts, now)
-
-	// 3. the trial outcome backstop
+	// 1. the trial outcome backstop, before the facts load, so tonight's rows
+	// read what it decides
 	result.TrialBackstops = runTrialBackstop(ctx, now)
 
-	// 4. the aggregate
-	rows := buildOnboardingResultsRows(config, cohort, facts, now)
-	if err := model.ReplaceOnboardingResults(ctx, from, to, rows, now); err != nil {
-		return result, err
+	// 2. each cohort day, newest first
+	loadFacts := func(cohort []*model.NetworkOnboarding) map[server.Id]*onboarding.NetworkFacts {
+		if settings.FactsBatchSize <= 0 || len(cohort) <= settings.FactsBatchSize {
+			return model.LoadOnboardingCohortFacts(ctx, cohort)
+		}
+		facts := make(map[server.Id]*onboarding.NetworkFacts, len(cohort))
+		for i := 0; i < len(cohort); i += settings.FactsBatchSize {
+			for networkId, f := range model.LoadOnboardingCohortFacts(ctx, cohort[i:min(i+settings.FactsBatchSize, len(cohort))]) {
+				facts[networkId] = f
+			}
+		}
+		return facts
 	}
-	result.Rows = len(rows)
-	result.ExperimentsFound = len(config.Experiments)
-	onboardingResultsRows.Set(float64(len(rows)))
+	// the retention events this run may still write; negative: no limit
+	retentionLeft := -1
+	if 0 < settings.RetentionEventsPerRun {
+		retentionLeft = settings.RetentionEventsPerRun
+	}
+	for day := to; !day.Before(from); day = day.Add(-24 * time.Hour) {
+		cohort := model.ListNetworkOnboardingCohort(ctx, day, day.Add(24*time.Hour))
+		facts := loadFacts(cohort)
+		rows := buildOnboardingResultsRows(config, cohort, facts, now)
+		if err := model.ReplaceOnboardingResults(ctx, day, day, rows, now); err != nil {
+			return result, err
+		}
+		result.CohortNetworks += len(cohort)
+		result.Rows += len(rows)
+		result.Days += 1
 
-	// 5. guardrails
+		// the retention events of the networks whose windows closed
+		written, queued, deferred := writeRetentionEvents(ctx, cohort, facts, now, retentionLeft)
+		result.RetentionEvents += written
+		result.DeferredRetentionEvents += deferred
+		if 0 <= retentionLeft {
+			// a queued event whose batch failed is spent too: a run tries at
+			// most the limit
+			retentionLeft -= queued
+		}
+	}
+	onboardingResultsCohortNetworks.Set(float64(result.CohortNetworks))
+	onboardingResultsRows.Set(float64(result.Rows))
+
+	// 3. guardrails
 	result.GuardrailPauses = checkOnboardingGuardrails(ctx, config, now)
 
-	// 6. event retention
-	result.PrunedEvents = model.PruneOnboardingEvents(ctx, now, 100000)
+	// 4. event retention
+	if 0 < settings.PrunedEventsPerRun {
+		result.PrunedEvents = model.PruneOnboardingEvents(ctx, now, settings.PrunedEventsPerRun)
+	}
 	// connect.day events written before they kept the day alone
-	result.CoarsenedConnectDays = model.CoarsenConnectDayEvents(ctx, now, 2000000, 10000, 10*time.Minute)
+	result.CoarsenedConnectDays = model.CoarsenConnectDayEvents(ctx, now, settings.CoarsenedConnectDaysPerRun, settings.CoarsenChunk, settings.CoarsenBudget)
 
 	result.DurationSeconds = server.NowUtc().Sub(start).Seconds()
-	glog.Infof("[onboarding]results rollup %s..%s: %d networks, %d rows, %d retention events, %d trial backstops, %d guardrail pauses, %d pruned events, %d coarsened connect days in %.1fs\n",
+	glog.Infof("[onboarding]results rollup %s..%s: %d days, %d networks, %d rows, %d retention events (%d deferred), %d trial backstops, %d guardrail pauses, %d pruned events, %d coarsened connect days in %.1fs\n",
 		from.Format("2006-01-02"), to.Format("2006-01-02"),
-		result.CohortNetworks, result.Rows, result.RetentionEvents, result.TrialBackstops, result.GuardrailPauses, result.PrunedEvents, result.CoarsenedConnectDays, result.DurationSeconds)
+		result.Days, result.CohortNetworks, result.Rows, result.RetentionEvents, result.DeferredRetentionEvents, result.TrialBackstops, result.GuardrailPauses, result.PrunedEvents, result.CoarsenedConnectDays, result.DurationSeconds)
 	return result, nil
 }
 
@@ -346,9 +442,11 @@ func connectDaysWithin(f *onboarding.NetworkFacts, days int) int {
 // 8 days without one, and retention.d30 for every network older than 31 days
 // without one. `connect_days` is the distinct connection days in the first 7
 // (30) days. Written in batches; a network that already has the event is
-// skipped from the loaded facts, so this costs nothing on a quiet night.
-func writeRetentionEvents(ctx context.Context, cohort []*model.NetworkOnboarding, facts map[server.Id]*onboarding.NetworkFacts, now time.Time) int {
-	written := 0
+// skipped from the loaded facts, so this costs nothing on a quiet night. It
+// queues at most `limit` events (negative: no limit) and counts the rest due
+// as deferred: a later run, which finds them missing, writes them. Returns the
+// events written, queued and deferred.
+func writeRetentionEvents(ctx context.Context, cohort []*model.NetworkOnboarding, facts map[server.Id]*onboarding.NetworkFacts, now time.Time, limit int) (written int, queued int, deferred int) {
 	batch := []*model.OnboardingEvent{}
 	flush := func() {
 		if len(batch) == 0 {
@@ -362,6 +460,10 @@ func writeRetentionEvents(ctx context.Context, cohort []*model.NetworkOnboarding
 		batch = batch[:0]
 	}
 	add := func(row *model.NetworkOnboarding, name string, connectDays int) {
+		if 0 <= limit && limit <= queued {
+			deferred += 1
+			return
+		}
 		validated, err := model.ValidateServerEvent(name, map[string]any{"connect_days": connectDays})
 		if err != nil {
 			glog.Errorf("[onboarding]refusing %s: %s\n", name, err)
@@ -379,6 +481,7 @@ func writeRetentionEvents(ctx context.Context, cohort []*model.NetworkOnboarding
 			Path:       row.Path,
 			Props:      validated,
 		})
+		queued += 1
 		onboardingOutcomeEventsTotal.WithLabelValues(name, "server").Inc()
 		if 500 <= len(batch) {
 			flush()
@@ -398,7 +501,7 @@ func writeRetentionEvents(ctx context.Context, cohort []*model.NetworkOnboarding
 		}
 	}
 	flush()
-	return written
+	return
 }
 
 // runTrialBackstop decides the trials the store notifications never resolved:
@@ -512,9 +615,10 @@ func onboardingRowCohorts(cohort []*model.NetworkOnboarding, facts map[server.Id
 // buildOnboardingResultsRows aggregates the cohort into result rows. The
 // exposure of a network to an experiment is its registry assignment (so
 // holdout rows exist without any stamped event); for the email sequence it is
-// the variant the campaign row was actually served, and only networks with an
-// email address count as exposed to an email experiment, and to the
-// program-wide holdout (surface program). The offer email experiment (surface
+// the variant the campaign row was actually served, none when it was enrolled
+// while every arm was paused, and only networks with an email address count
+// as exposed to an email experiment, and to the program-wide holdout
+// (surface program). The offer email experiment (surface
 // offer.email) counts only the networks it reached: an offer email in the
 // card branch, its exposure event, whenever the network signed up. The
 // never-connected offer test (surface offer.never_connected) likewise counts
@@ -592,6 +696,14 @@ func buildOnboardingResultsRows(config *model.OnboardingConfig, cohort []*model.
 			// reach, as an email experiment does
 			emailSurface := strings.HasPrefix(e.Surface, "email.") || e.Surface == model.ExperimentSurfaceProgram
 			if emailSurface && !row.Email {
+				continue
+			}
+			if emailSurface && row.ExperimentId == e.Id && row.EmailVariant == "" {
+				// enrolled while every arm was paused, so served no arm
+				// (onboarding.AssignmentStopped): in neither. Counted by
+				// their hash, email_sequence_2's armless sign-ups from
+				// 2026-12-04 went to both arms, the holdout's with networks
+				// mailed with no arm from 12-05 to 12-09
 				continue
 			}
 			variant := e.Assign(row.NetworkId)
