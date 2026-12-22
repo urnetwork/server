@@ -84,6 +84,8 @@ type directComputeWorld struct {
 	engine         *computeservice.ComputeEngine
 	serviceLog     *sidecartest.PrivacyCapture
 	authorizeCount atomic.Int64
+	// What a case adds to the broker from its next start on, such as the enclave routes it serves.
+	edits []func(host *sidecarhost.ServiceHost, deps *computeservice.ComputeEngineDeps, test *computeservice.ComputeEngineTestDeps)
 }
 
 // Starts a fixture broker in the same world and with the same real API mounts
@@ -236,9 +238,12 @@ func (self *directComputeWorld) runDirectCompute(ctx context.Context, listeners 
 			}
 		},
 	}
-	if err := computeservice.SetComputeEngineTestDeps(deps, &computeservice.ComputeEngineTestDeps{
-		// The production broker asks the real ledger about the request's provider.
-	}); err != nil {
+	// The production broker asks the real ledger about the request's provider.
+	test := &computeservice.ComputeEngineTestDeps{}
+	for _, edit := range self.edits {
+		edit(host, deps, test)
+	}
+	if err := computeservice.SetComputeEngineTestDeps(deps, test); err != nil {
 		return err
 	}
 	engine, err := computeservice.NewComputeEngine(ctx, host, self.settings, deps)
