@@ -14,13 +14,13 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -110,7 +110,7 @@ func TestE2eUserModel2(t *testing.T) {
 		world.paidLot(ctx, identity.NetworkId, directFixtureFunding)
 		world.ledger.allowNetwork(identity.NetworkId)
 		account := world.client(owner)
-		// Read from the ledger, so the first broker credential her device asks for is the one the end of the case needs.
+		// Read from the ledger, so the device itself asks the broker for nothing before the end of the case.
 		before, err := computeledger.ComputeBalanceOf(world.env, ctx, world.computeLedgerWorld.settings, identity.NetworkId)
 		if err != nil || before.BalanceNanoUsd != directFixtureFunding || before.HeldNanoUsd != 0 {
 			t.Fatalf("Dana's funded starting account: %+v, %v", before, err)
@@ -128,8 +128,8 @@ func TestE2eUserModel2(t *testing.T) {
 		t.Log("the native CLI retrieved and checked the model's index, chunks and desktop library")
 
 		pid := inferUserModelTerminal(t, ctx, terminal, "Answer at the local terminal.")
-		if traffic.brokerCredentials.Load() != 0 {
-			t.Fatal("ur infer requested broker credentials for an explicit local model")
+		if asked := traffic.brokerRequests(); len(asked) != 0 {
+			t.Fatalf("ur infer asked the compute broker for %v for an explicit local model", asked)
 		}
 		harness, appEvents, app, closeReadView, toolAgent := openUserModelTerminalHarness(t, ctx, terminal, running, userModelTerminalAgent)
 		if output := harness(userModelTerminalRead); !strings.Contains(output, userModelTerminalAnswer) || !strings.Contains(output, userModelTerminalNote) {
@@ -155,9 +155,9 @@ func TestE2eUserModel2(t *testing.T) {
 		runUserModelTerminalGateway(t, ctx, daemon, running, owner.Settings, replacementPid)
 		checkUserModelEngineReach(t, ctx, terminal, replacementPid, mirror.index.FileSha256(), engineDirectory)
 		shareUserModelTerminalMemory(t, ctx, terminal)
-		if traffic.brokerCredentials.Load() != 0 || mirror.inferenceRequests.Load() != 0 ||
+		if asked := traffic.brokerRequests(); len(asked) != 0 || mirror.inferenceRequests.Load() != 0 ||
 			world.authorizeCount.Load() != 0 || world.signer.sign.Load() != 0 || len(world.provider.Calls()) != 0 {
-			t.Fatal("local terminal, Harness or gateway inference contacted the compute broker or provider")
+			t.Fatalf("local terminal, Harness or gateway inference contacted the compute broker or provider: %v", asked)
 		}
 
 		library := filepath.Join(engineDirectory, userModelTerminalLibrary)
@@ -169,8 +169,8 @@ func TestE2eUserModel2(t *testing.T) {
 		if err == nil || !bytes.Contains(output, []byte("engine_failed")) || !bytes.Contains(output, []byte("is not the file its SHA-256 names")) || bytes.Contains(output, []byte("echo:")) {
 			t.Fatalf("the desktop helper did not reject the changed library before generating: %v\n%s", err, output)
 		}
-		if traffic.brokerCredentials.Load() != 0 || traffic.chunks.Load() != int64(mirror.index.ChunkCount()) || mirror.inferenceRequests.Load() != 0 {
-			t.Fatal("the changed helper's library triggered remote inference or another model download")
+		if asked := traffic.brokerRequests(); len(asked) != 0 || traffic.chunks.Load() != int64(mirror.index.ChunkCount()) || mirror.inferenceRequests.Load() != 0 {
+			t.Fatalf("the changed helper's library triggered remote inference or another model download: %v", asked)
 		}
 		checkUserModelTerminalAccount(t, ctx, account, before)
 		t.Log("the gateway answered on the replacement engine, the changed library was refused, and the ledger remained untouched")
@@ -202,8 +202,8 @@ func TestE2eUserModel2(t *testing.T) {
 		if err != nil || json.Unmarshal([]byte(raw), models) != nil || models.Recommended != entry.Name {
 			t.Fatalf("the same downloaded model in the desktop SDK: %v", err)
 		}
-		if _, err := running.ServiceToken(ctx, world.origin, nil); err != nil || traffic.brokerCredentials.Load() == 0 {
-			t.Fatalf("the fixture did not observe the later explicit broker credential request: %v", err)
+		if len(traffic.brokerRequests()) == 0 {
+			t.Fatal("the fixture did not observe the charge history and spend view Dana read")
 		}
 		if qualification != nil {
 			qualification.finish(t, world.World)
@@ -414,9 +414,30 @@ func (self *userModel2VaultRead) readSignedAnswer(ctx context.Context, t testing
 
 // Counts network observations independently of the provider, ledger and CLI.
 type userModelTerminalTraffic struct {
-	chunks            atomic.Int64
-	libraries         atomic.Int64
-	brokerCredentials atomic.Int64
+	chunks    atomic.Int64
+	libraries atomic.Int64
+	stateLock sync.Mutex
+	broker    []string
+}
+
+// What the device asked the compute broker for, but for model files, counted
+// apart, and its own balance, which an enrolled device reads whenever it
+// connects, whatever model it uses.
+func (self *userModelTerminalTraffic) brokerRequests() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.broker)
+}
+
+func (self *userModelTerminalTraffic) observeBroker(request *http.Request) {
+	path := request.URL.Path
+	if !strings.HasPrefix(path, "/v1/") && !strings.HasPrefix(path, "/compute/") ||
+		strings.HasPrefix(path, "/compute/models/") || path == "/compute/balance" {
+		return
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.broker = append(self.broker, request.Method+" "+path)
 }
 
 // The stock API supplies model weights. The synthetic engine file is served
@@ -450,27 +471,14 @@ func newUserModelTerminalMirror(ctx context.Context, t testing.TB, world *direct
 		if strings.HasPrefix(request.URL.Path, mirror.path+"/chunks/") {
 			traffic.chunks.Add(1)
 		}
-		switch request.URL.Path {
-		case libraryPath:
+		traffic.observeBroker(request)
+		if request.URL.Path == libraryPath {
 			traffic.libraries.Add(1)
 			if request.Header.Get("Authorization") != "" || request.Header.Get("Cookie") != "" {
 				mirror.credentials.Add(1)
 			}
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{},
 				ContentLength: int64(len(userModelTerminalBytes)), Body: io.NopCloser(strings.NewReader(userModelTerminalBytes))}, nil
-		case "/oauth/token":
-			body, err := io.ReadAll(request.Body)
-			if err != nil {
-				return nil, err
-			}
-			form, err := url.ParseQuery(string(body))
-			if err != nil {
-				return nil, err
-			}
-			if form.Get("resource") == world.origin {
-				traffic.brokerCredentials.Add(1)
-			}
-			request.Body = io.NopCloser(bytes.NewReader(body))
 		}
 		return mirror.observe(request, serve)
 	})
