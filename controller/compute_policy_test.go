@@ -63,23 +63,23 @@ func (self *testPolicyWorld) publish(t *testing.T, version uint64) {
 func TestInstallComputePolicyFollowsTheServingPath(t *testing.T) {
 	world := newTestPolicyWorld(t)
 	world.publish(t, 1)
-	if err := computePolicyKnown(); !errors.Is(err, sidecar.ErrComputePolicyUnconfirmed) || installedComputePolicy() != nil {
+	if err := computePolicyKnown(); !errors.Is(err, sidecar.ErrComputePolicyUnconfirmed) || InstalledComputePolicy() != nil {
 		t.Fatalf("with nothing installed: %v", err)
 	}
 	remove := InstallComputePolicy(t.Context(), world.args)
-	waitTestPolicy(t, func() bool { return installedComputePolicy() != nil })
-	if policy := installedComputePolicy(); policy.Version != 1 || computePolicyKnown() != nil {
+	waitTestPolicy(t, func() bool { return InstalledComputePolicy() != nil })
+	if policy := InstalledComputePolicy(); policy.Version != 1 || computePolicyKnown() != nil {
 		t.Fatalf("followed version %d, %v", policy.Version, computePolicyKnown())
 	}
 	// no TEE provider's gate passes until a deployment installs one
-	policy := installedComputePolicy()
+	policy := InstalledComputePolicy()
 	if until := installedComputeTeeEligibility(t.Context(), policy, policy.Providers[0]); !until.IsZero() {
 		t.Fatalf("a TEE provider passes until %v with no gate installed", until)
 	}
 	// the policy's end is known, so a writer takes its models out
 	world.clock.AdvanceTo(policy.NotAfter())
-	if installedComputePolicy() != nil || computePolicyKnown() != nil {
-		t.Fatalf("past not_after: %v, %v", installedComputePolicy(), computePolicyKnown())
+	if InstalledComputePolicy() != nil || computePolicyKnown() != nil {
+		t.Fatalf("past not_after: %v, %v", InstalledComputePolicy(), computePolicyKnown())
 	}
 	remove()
 	if err := computePolicyKnown(); !errors.Is(err, sidecar.ErrComputePolicyUnconfirmed) {

@@ -152,7 +152,7 @@ func NewComputeProviderPricesRun(args *ComputeProviderPricesArgs) (work.ComputeP
 	registryArgs := &computeservice.ComputeProviderRegistryArgs{
 		Settings: computeTierProviderSettings(),
 		Db:       env.Db,
-		Policy:   installedComputePolicy,
+		Policy:   InstalledComputePolicy,
 		Clock:    args.Clock,
 		Log:      log,
 	}
@@ -173,7 +173,7 @@ func NewComputeProviderPricesRun(args *ComputeProviderPricesArgs) (work.ComputeP
 	job, err := computeservice.NewComputeProviderPricesJob(&computeservice.ComputeProviderPricesJobArgs{
 		Registry:         registry,
 		Db:               db,
-		Policy:           installedComputePolicy,
+		Policy:           InstalledComputePolicy,
 		TeeEligibility:   installedComputeTeeEligibility,
 		Metrics:          metrics,
 		Clock:            args.Clock,

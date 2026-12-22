@@ -47,8 +47,9 @@ func InstallComputeTierPolicy(policy *ComputeTierPolicy) func() {
 	}
 }
 
-// The newest policy installed here, nil for none.
-func installedComputePolicy() *sidecar.ComputePolicy {
+// The newest policy installed here, nil for none and while no current ticket confirms it. Taskworker's jobs read their
+// provider hosts from it.
+func InstalledComputePolicy() *sidecar.ComputePolicy {
 	installed := computeTierPolicy.Load()
 	if installed == nil || installed.Policy == nil {
 		return nil
