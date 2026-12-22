@@ -80,6 +80,7 @@ const (
 // The name of the TXT records that hold the key Domain Connect requests are signed with.
 const worldDnsConnectKeyName = "_dck1.bringyour.com."
 
+// The internet around the world, who runs its hosts, and what production's check, template and pager use there.
 type WorldDnsHostsSettings struct {
 	// nil is real time
 	Clock sidecartest.Clock
@@ -115,6 +116,7 @@ type WorldDnsHostsSettings struct {
 	PagerClearAfterChecks int
 }
 
+// One host with Domain Connect and one without, and a rota that calls its second person when the first is silent.
 func DefaultWorldDnsHostsSettings() *WorldDnsHostsSettings {
 	return &WorldDnsHostsSettings{
 		Internet:           sidecartest.DefaultFakeDnsInternetSettings(),
@@ -188,6 +190,8 @@ func (self *World) StartDnsHosts(settings *WorldDnsHostsSettings) (*WorldDnsHost
 	return hosts, nil
 }
 
+// Starts the internet, then points production's reader, routes and verifier and the world's devices at it. Each undoes
+// itself when the world closes.
 func (self *WorldDnsHosts) start() error {
 	internetSettings, err := self.internetSettings()
 	if err != nil {
@@ -690,20 +694,25 @@ type worldDnsLogSource struct {
 	hosts *WorldDnsHosts
 }
 
+// The monitor asked for something other than the taskworker's log.
 var errWorldDnsLogSource = errors.New("the DNS hosts' monitor reads the taskworker's log alone")
 
+// Unscripted: the log check reads no table.
 func (*worldDnsLogSource) PostgreSQL(ctx context.Context, query string) ([]monitor.Row, error) {
 	return nil, errWorldDnsLogSource
 }
 
+// Unscripted: the log check reads no Redis.
 func (*worldDnsLogSource) Redis(ctx context.Context, host monitor.HostSettings, port int, args ...string) (string, error) {
 	return "", errWorldDnsLogSource
 }
 
+// Unscripted: the log check runs nothing on a host.
 func (*worldDnsLogSource) Host(ctx context.Context, host monitor.HostSettings, command string) (string, error) {
 	return "", errWorldDnsLogSource
 }
 
+// The alarms raised since the last call, as warpctl prints the taskworker's log lines.
 func (self *worldDnsLogSource) Local(ctx context.Context, name string, args ...string) (string, error) {
 	if len(args) == 0 || args[0] != "logs" {
 		return "", errWorldDnsLogSource

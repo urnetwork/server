@@ -7,6 +7,7 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/handler"
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -126,8 +128,33 @@ func (self *userFlStoreHome) place(t testing.TB, ctx context.Context) *userFlPla
 			awaitUserFlKeys(t, ctx, []*userFlDevice{self.phone, self.laptop}, shared)
 			return shared
 		},
+		charges: self.charges,
 		closing: self.closing,
 	}
+}
+
+// What each of the network's charges came to, as Dana's own sign-in reads them.
+// api holds no roles of a Community network, so it shows its charges to no
+// device, and to its one member as she signs in (D-CACL-9).
+func (self *userFlStoreHome) charges(t testing.TB, ctx context.Context) []int64 {
+	t.Helper()
+	api := self.Space.GetApi()
+	previous := api.GetByJwt()
+	api.SetByJwt(self.Credential)
+	answer, err := api.ComputeChargesSyncWithContext(ctx, "")
+	api.SetByJwt(previous)
+	if err != nil {
+		t.Fatalf("Dana reads her network's charges: %v", err)
+	}
+	var page handler.ComputeChargesAnswer
+	if err := json.Unmarshal([]byte(answer.Json), &page); err != nil || page.NextCursor != "" {
+		t.Fatalf("Dana's charges do not read: %v\n%s", err, answer.Json)
+	}
+	amounts := []int64{}
+	for _, charge := range page.Charges {
+		amounts = append(amounts, charge.AmountNanoUsd)
+	}
+	return amounts
 }
 
 // Sends one message from Dana's phone to her own address and answers it as her

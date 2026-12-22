@@ -194,16 +194,23 @@ func TestE2eUserImp10(t *testing.T) {
 	// one parked call is left past its limit
 	settings.ApprovalTimeout, settings.Timeout = 90*time.Second, 8*time.Minute
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
+		const guide = "Ask before you order, verbena.\n"
 		const content, late, mail = "Rate limits: 100 a minute, saffron.\n", "Rate limits: none at all, bramble.\n", "The order is in, and thank you, juniper."
 		notes, err := world.network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 		if err != nil {
 			t.Fatalf("create the notes repo: %v", err)
 		}
-		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
+		awaitWorldRepoKeys(t, ctx, world.World, world.network, notes)
 		evs, err := world.desk.device.EvsClient()
 		if err != nil {
 			t.Fatal(err)
 		}
+		if _, err := evs.Repo(notes).Write(ctx, &sidecar.EvsWriteArgs{Path: "guide.md", Content: strings.NewReader(guide), Size: int64(len(guide))}); err != nil {
+			t.Fatalf("write Dana's guide: %v", err)
+		}
+		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
+		// the room reaches out, as its settings say: until its daemon applied them it reads no file (DESIGN-COMPUTE 7.8)
+		(&par15RoomEdge{}).install(ctx, t, room.room.guest.Sidecar())
 		standing := func(path string) string {
 			t.Helper()
 			var content bytes.Buffer
@@ -231,13 +238,16 @@ func TestE2eUserImp10(t *testing.T) {
 		if standing("limits.md") != content {
 			t.Fatal("the approved write is not the one that stands")
 		}
-		// a read needs nobody, and what it answers is in a tainted run
-		room.tool(ctx, t, "evs_read", map[string]any{"repo": notes.String(), "path": "limits.md"})
-		if reply, failed := room.awaitAnswer(ctx, t); failed || !strings.Contains(string(reply.Result), "saffron") {
+		// a read needs nobody, and what it answers is marked untrusted, in a tainted run
+		room.tool(ctx, t, "evs_read", map[string]any{"repo": notes.String(), "path": "guide.md"})
+		if reply, failed := room.awaitAnswer(ctx, t); failed || !strings.Contains(string(reply.Result), "verbena") || !strings.Contains(string(reply.Result), "untrusted") {
 			t.Errorf("the import's read answered %s%s", reply.Refusal, reply.Result)
 		}
+		if pending := world.importCards(); len(pending) != 0 {
+			t.Errorf("a read left %d cards", len(pending))
+		}
 		if runs, err := room.room.guest.Sidecar().Runs(); err != nil || !runs.Tainted(room.runId) {
-			t.Fatalf("the import read a file in a run that is not tainted (%v)", err)
+			t.Errorf("the import read a file in a run that is not tainted (%v)", err)
 		}
 
 		// 2. mail waits all the same, whoever it is to, and the import is told
@@ -266,7 +276,8 @@ func TestE2eUserImp10(t *testing.T) {
 		}
 	})
 	endUserImportPart(t, "IMP-10", "programImportRepository, which reads whether a branch is protected and whose it is, has no implementation, "+
-		"so a push to the import's own branch is held too and step 3 cannot pass")
+		"so a push to the import's own branch is held too and step 3 cannot pass; and the shipped enclave daemon applies no network settings but none "+
+		"(cli/cmd_enclave_daemon.go), so this test applied the import's for it, without which every read of a file is refused")
 }
 
 // IMP-7's first step: the import is in Dana's harness list by its name, and its page lists each of its commands with

@@ -50,8 +50,12 @@ const (
 func userDec7Notices() (first *userFlSupportRoute, second *userFlSupportRoute) {
 	first = &userFlSupportRoute{
 		version: 1, company: dec7Company,
-		summary: "Not end-to-end encrypted: URnetwork, and " + dec7Company + " for it, read everything you and your agents send to support, and nothing else of yours.",
-		exposed: []string{"Each message, each file and log sent with it, and each reply is kept readable on URnetwork's support service."},
+		// the sentence an agent's readers are approved with, which the laptop's recorded route takes alone
+		summary: userFlTriageReads,
+		exposed: []string{
+			"Not end-to-end encrypted: URnetwork, and " + dec7Company + " for it, read everything you and your agents send to support, and nothing else of yours.",
+			"Each message, each file and log sent with it, and each reply is kept readable on URnetwork's support service.",
+		},
 		private: []string{"Your repos, your mail and your other conversations stay sealed."},
 	}
 	second = &userFlSupportRoute{
