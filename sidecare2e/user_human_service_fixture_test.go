@@ -384,7 +384,7 @@ type userHumanWorld struct {
 	harness   *sdk.SidecarHarness
 	agents    []*userHumanAgent
 	workspace string
-	scanned   bool
+	closed    bool
 	// how often the phone asked for Dana's presence while she set it up
 	enrolledAsks int
 }
@@ -446,7 +446,7 @@ func runUserHumanWorld(t *testing.T, provider bool, adjust func(*sidecar.Sidecar
 			}
 			return app
 		}, sdk.SidecarComponentEvs)
-		defer dana.phone.close(t)
+		defer dana.closePhone(t)
 		userFindAdmitPhone(ctx, t, dana.owner, dana.phone.app)
 		dana.vaultId, err = createWorldMemberVault(ctx, dana.network)
 		if err != nil {
@@ -460,9 +460,7 @@ func runUserHumanWorld(t *testing.T, provider bool, adjust func(*sidecar.Sidecar
 		dana.connectRegistry(ctx, t)
 		dana.enrolledAsks = dana.person.askedCount()
 		run(ctx, t, dana)
-		if !dana.scanned {
-			dana.checkPrivate(ctx, t)
-		}
+		dana.checkPrivate(ctx, t)
 	})
 }
 
@@ -965,12 +963,21 @@ func userHumanLastMessage(t testing.TB, call *computetest.ScriptedCall) string {
 	return string(encoded)
 }
 
-// Holds every value typed out of what URnetwork stores, serves, logs, sends to a model or shows. A case calls it itself
-// only where a later step shows a value on purpose.
+// Closes Dana's app and her phone, once.
+func (self *userHumanWorld) closePhone(t testing.TB) {
+	t.Helper()
+	if !self.closed {
+		self.closed = true
+		self.phone.close(t)
+	}
+}
+
+// Holds every value typed out of what URnetwork stores, serves, logs, sends to a model or shows. The phone closes first,
+// so its folder is read whole and at rest.
 func (self *userHumanWorld) checkPrivate(ctx context.Context, t testing.TB) {
 	t.Helper()
-	self.scanned = true
 	userBot4Flush(ctx, t, self.record)
+	self.closePhone(t)
 	self.privacy.Add(sidecartest.PrivacyClassLog, "laptop log", []byte(strings.Join(self.world.SidecarLogLines(self.owner.Name), "\n")))
 	self.privacy.AddDirectory(sidecartest.PrivacyClassStore, self.phone.settings.StateDir)
 	if self.privacy.ItemCount(sidecartest.PrivacyClassHandler) == 0 {
