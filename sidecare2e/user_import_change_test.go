@@ -24,6 +24,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// The actions the cards of a Get and of a removal name.
 const (
 	userImportCreateCard = "enclave_create"
 	userImportDeleteCard = "enclave_delete"
@@ -622,6 +623,7 @@ type userImportCall struct {
 	err     error
 }
 
+// What a failed step prints of the call.
 func (self *userImportCall) String() string {
 	return fmt.Sprintf("refused %t, error %v: %s", self.refused, self.err, self.text)
 }

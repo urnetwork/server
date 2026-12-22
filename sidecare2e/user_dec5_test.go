@@ -513,7 +513,7 @@ func TestE2eUserDec5(t *testing.T) {
 			},
 			files: []*caseRepoFile{{repo: repo, path: notesPath, versions: []*caseFileWrite{{"laptop", len(notes)}}}},
 			statements: []string{
-				"repo_create(team_directory) by laptop", "repo_create by laptop",
+				"repo_create(directory) by laptop", "repo_create by laptop",
 				"member_admit by laptop", "sidecar_admit by laptop", "member_admit by laptop", "sidecar_admit by laptop",
 				"admin_set by laptop", "sidecar_admit by laptop", "sidecar_admit by Ben's laptop", "admin_set by laptop",
 			},

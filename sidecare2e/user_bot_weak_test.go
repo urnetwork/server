@@ -611,9 +611,19 @@ func userBot7Protected(t testing.TB, entries []*userBot7Entry) []string {
 			}
 			continue
 		}
+		// a system message keeps its prompt in named sections and has no text of its own
+		sections := map[string]string{}
+		if raw := message.Field("sections"); raw != nil {
+			if err := json.Unmarshal(raw, &sections); err != nil {
+				t.Fatalf("read the system prompt's sections: %v", err)
+			}
+		}
+		for _, section := range sections {
+			if strings.Contains(section, userBot7WeakLead) {
+				ids["system"] = each.entry.Id()
+			}
+		}
 		switch text := message.Text(); {
-		case strings.Contains(text, userBot7WeakLead):
-			ids["system"] = each.entry.Id()
 		case message.Role() == sidecar.HarnessPiRoleUser && strings.Contains(text, userBot7JobPrompt):
 			ids["prompt"] = each.entry.Id()
 		case strings.Contains(text, "Your call upgrade"):
@@ -754,6 +764,7 @@ func checkUserBot7DayBudget(ctx context.Context, t testing.TB, dana *userBot7Dan
 	agent, _ := dana.open(t, map[string]any{"name": "dana-quick", "model": dana.model, "hedge": sidecar.HarnessHedgeOff})
 	const prompt = "Write one line in note.md."
 	script := dana.script(t, dana.model, "dana-quick")
+	script.unbudgeted = true
 	script.then(
 		&userBot7Step{reads: []string{prompt}, calls: []*computetest.ScriptedToolCall{userBot7Call(t, "note", "write", map[string]any{"path": "note.md", "content": "One line.\n"})}},
 		&userBot7Step{after: "note", reads: []string{" (day) | "}, text: "The line is written."})

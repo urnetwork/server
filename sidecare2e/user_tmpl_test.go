@@ -650,9 +650,8 @@ func TestE2eUserTmpl17(t *testing.T) {
 		if _, err := world.room.device.Follower().Client().WaitFor(ctx, world.network.Owner().Follower().Client().Pin().GetVersion()); err != nil {
 			t.Fatal(err)
 		}
-		reported := world.watchRoom(t)
 		world.expireDue(ctx, t, api.Schedule, tmpl17Trigger)
-		reported(ctx, t)
+		world.awaitRefused(ctx, t, api.Schedule)
 		world.awaitSchedule(ctx, t, api.Program, "the schedule still to wait past its due time", held)
 		if versions := world.host.scheduled("acme/api", "golangci-lint"); !slices.Equal(versions, []string{before}) || len(world.host.delivered("acme/api")) != 1 {
 			t.Fatalf("a run started before the update's approval: golangci-lint ran at %v", versions)
