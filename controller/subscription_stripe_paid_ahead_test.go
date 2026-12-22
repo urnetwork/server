@@ -44,6 +44,32 @@ func TestDaysPaidAheadAreNoFreeTrial(t *testing.T) {
 	}
 }
 
+// The plan's details say that its days were paid ahead while they are, so a client
+// can say what a change to yearly costs before it asks for the amount. Once Stripe
+// has charged again, the month is an ordinary one, though the old date and its
+// stamp stay on the subscription.
+func TestDetailsSayDaysArePaidAhead(t *testing.T) {
+	trialEnd := server.NowUtc().Add(3 * 24 * time.Hour).Truncate(time.Second)
+	mine := map[string]string{stripeMetadataPaidAhead: stripePaidAheadValue(trialEnd.Unix(), "in_paid")}
+	for _, entry := range []struct {
+		name     string
+		status   string
+		metadata map[string]string
+		want     bool
+	}{
+		{"days paid ahead", "trialing", mine, true},
+		{"charged again since", "active", mine, false},
+		{"a free trial", "trialing", nil, false},
+	} {
+		sub := &stripeCustomerSubscription{Id: "sub_a", Status: entry.status, TrialEnd: trialEnd.Unix(), CurrentPeriodEnd: trialEnd.Unix(), Metadata: entry.metadata}
+		detail := &SubscriptionDetail{Store: "stripe"}
+		applySubscriptionStoreState(detail, stripeSubscriptionState(sub))
+		if detail.PaidAhead != entry.want {
+			t.Errorf("%s: paid_ahead is %t, want %t", entry.name, detail.PaidAhead, entry.want)
+		}
+	}
+}
+
 // Which subscriptions get another date for their next charge. Stripe takes no date
 // more than two years ahead, so a later one is set in steps.
 func TestStripeMoveNextCharge(t *testing.T) {
