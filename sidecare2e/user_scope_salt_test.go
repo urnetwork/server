@@ -173,7 +173,8 @@ func (self *scope8Desk) start(ctx context.Context) {
 	server := mcp.NewMcpServer(mcp.DaemonOf(daemon), mcp.NewMcpServerSettings(settings, sidecar.Version))
 	gateway.SetRunBinder(server.Binder().GatewayRunBinder())
 	for _, method := range slices.Concat(gateway.DaemonMethods(), fronts.DaemonMethods(), gateway.RunnerDaemonMethods(), daemon.HarnessMethods(),
-		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.DaemonComputeDisclosureMethods(nil), sidecar.DaemonComputeMethods(nil)) {
+		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.DaemonComputeDisclosureMethods(nil), sidecar.DaemonComputeMethods(nil),
+		safeDeskContinueMethods(running)) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
