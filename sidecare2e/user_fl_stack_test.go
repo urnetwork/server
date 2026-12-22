@@ -28,6 +28,7 @@ import (
 
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -212,18 +213,19 @@ func runUserFlWorld(t *testing.T, closing *caseClose, texts []*sidecar.ComputePo
 		}
 		ctx, cancel := ledger.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
-		run(ctx, t, newUserFlComputeWorld(t, ctx, ledger, texts))
+		run(ctx, t, newUserFlComputeWorld(t, ctx, ledger, texts, nil))
 	})
 }
 
 // The broker, the direct seller and Chutes' machines beside a running ledger.
-func newUserFlComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedgerWorld, texts []*sidecar.ComputePolicyDisclosure) *teeComputeWorld {
+func newUserFlComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedgerWorld, texts []*sidecar.ComputePolicyDisclosure,
+	deps func(*computeservice.ComputeEngineDeps)) *teeComputeWorld {
 	t.Helper()
 	settings := defaultTeeComputeWorldSettings()
 	// a coding harness's tier takes only a model that calls tools
 	settings.CatalogModel = func(row *protocol.InferCatalogModel) { row.Tools = true }
 	settings.ContextWindow, settings.MaxOutput = 200_000, 8192
-	settings.Direct = &directComputeExtension{policy: func(policy *sidecar.ComputePolicy) {
+	settings.Direct = &directComputeExtension{deps: deps, policy: func(policy *sidecar.ComputePolicy) {
 		policy.Disclosures = append(policy.Disclosures, texts...)
 	}}
 	world := newTeeComputeWorld(t, ctx, ledger, settings)
