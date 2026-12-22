@@ -4,6 +4,7 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -202,9 +203,28 @@ func userAttach8Prompts(ctx context.Context, t testing.TB, desk *userAttachDesk,
 // with its session, which a task was still running in.
 func userAttach8Told(ctx context.Context, t testing.TB, desk *userAttachDesk, claude *userFlSession) {
 	t.Helper()
+	// a task is sent to the offer the phone shows, so the phone has to know of the waiter first
+	awaitPath := func(path string) {
+		t.Helper()
+		awaitUserHelp(t, ctx, "the phone's offer of the session by "+path, func() bool {
+			raw, err := desk.phone.app.HarnessRuns().Offers()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var offers []struct {
+				Session string `json:"session"`
+				Path    string `json:"path"`
+			}
+			if err := json.Unmarshal([]byte(raw), &offers); err != nil {
+				t.Fatal(err)
+			}
+			return len(offers) == 1 && offers[0].Session == userFlClaudeSession && offers[0].Path == path
+		})
+	}
 	tell := func(form, task string) string {
 		t.Helper()
 		claude.call(t, &userFlHarnessCall{Op: "watch", Text: form})
+		awaitPath("mod")
 		run := desk.choose(t, userFlClaudeSession, task, sidecar.HarnessWhenBusyQueue)
 		claude.asks++
 		if told := claude.call(t, &userFlHarnessCall{Op: "watched"}); !strings.HasSuffix(told.Task, task) {
@@ -218,6 +238,7 @@ func userAttach8Told(ctx context.Context, t testing.TB, desk *userAttachDesk, cl
 	}
 	counted := tell("", "Count the answers.")
 	desk.result(t, ctx, claude, counted)
+	awaitPath("hook")
 	cut := tell(userAttachFollow, "List the answers.")
 	// leaving the harness fails where its waiter stays behind (endWatch)
 	claude.close(t)
