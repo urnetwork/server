@@ -385,9 +385,8 @@ func TestE2eUserNet1Tun(t *testing.T) {
 			t.Fatalf("a program on the laptop opens the server's page: %v\n%s", err, laptop.recentLogs())
 		}
 		holdNet1Names(ctx, t, dial, net1Zone(ctx, t, world.Phone), address)
-		word := world.World.T3().Net().Capture().CanaryText("net1 tun login")
-		if printed, err := served.login(ctx, net.JoinHostPort(address.String(), "22"), "echo", word); err != nil || strings.TrimSpace(printed) != word {
-			t.Fatalf("log in to the server: %v %q", err, printed)
+		if err := served.awaitLogin(ctx, net.JoinHostPort(address.String(), "22"), world.World.T3().Net().Capture().CanaryText("net1 tun login")); err != nil {
+			t.Fatalf("log in to the server: %v\n%s", err, laptop.recentLogs())
 		}
 		if route := ip("route", "get", "100.127.255.7"); !strings.Contains(route, other) {
 			t.Errorf("the other VPN lost its own range: %q", route)
