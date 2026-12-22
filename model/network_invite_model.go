@@ -19,7 +19,8 @@ package model
 //	         network credential, never a client's, an API key or an admin
 //	         token: one of the person's verified emails is the invite's, the
 //	         invite is unexpired, and the person holds no membership of the
-//	         team. The membership starts as member: roles are signed in the
+//	         team but one a first IdP sign-in left pending (§7.6), which the
+//	         invite admits. The membership starts as member: roles are signed in the
 //	         config repo and mirrored from it, never set from a request
 //	         (TEAM-M6-03), so the invite's role is answered for the device that
 //	         admits the person's first device, which signs it. The invite is
@@ -432,8 +433,13 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 			Role:      NetworkMemberRoleMember,
 		})
 		if errors.Is(err, ErrNetworkMemberExists) {
-			answer = &AcceptNetworkMemberInviteResult{Error: &AcceptNetworkMemberInviteError{Message: networkInviteAlreadyMemberMessage}}
-			return
+			// a first IdP sign-in left the person pending, and this invite is
+			// the admission it waits for (§7.6)
+			member, err = admitPendingNetworkMemberInTx(ctx, tx, invite.networkId, byJwt.UserId, email), nil
+			if member == nil {
+				answer = &AcceptNetworkMemberInviteResult{Error: &AcceptNetworkMemberInviteError{Message: networkInviteAlreadyMemberMessage}}
+				return
+			}
 		}
 		server.Raise(err)
 		// spent: one membership per invite
