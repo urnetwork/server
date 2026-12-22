@@ -43,8 +43,6 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 )
 
-const nativePublicTlsBinaryEnv = "UR_S5_NATIVE_BINARY"
-
 // S5's HTTP public audience after the native bridge's first use. A separate consented device approves through the
 // member vault. A visitor verifies the issued leaf through tlsedge and reaches the native publish's private origin.
 func TestE2eNativeCliPublicTlsWarmBridge(t *testing.T) {

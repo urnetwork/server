@@ -25,6 +25,9 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
+// How often a read or a request is tried after a Postgres restart: past the connections of the test's pool, 16.
+const postgresRestartTryCount = 32
+
 // What a request is marked with, so the commit hook acts on its commit alone.
 type disruptionRequestKey struct{}
 
@@ -58,12 +61,27 @@ func TestT3PostgresRestartMidRequest(t *testing.T) {
 			}
 			return commit()
 		})
+		// The pool learns that the restart ended a connection at its next use, which fails, unless the connection sat idle
+		// long enough to be asked first; so a read, as a request, is tried again past every connection the pool can hold.
 		keyCount := func() int {
-			count := 0
-			server.Db(ctx, func(conn server.PgConn) {
-				server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM network_auth_key WHERE network_id = $1`, networkId).Scan(&count))
-			})
-			return count
+			t.Helper()
+			var readErr error
+			for range postgresRestartTryCount {
+				count := 0
+				readErr = nil
+				server.HandleError(func() {
+					server.Db(ctx, func(conn server.PgConn) {
+						server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM network_auth_key WHERE network_id = $1`, networkId).Scan(&count))
+					})
+				}, func(err error) {
+					readErr = err
+				})
+				if readErr == nil {
+					return count
+				}
+			}
+			t.Fatalf("counting the keys: %v", readErr)
+			return 0
 		}
 		before := keyCount()
 		args := &model.CreateAuthKeyArgs{DurationSeconds: 600, MaxUses: 1}
@@ -109,7 +127,13 @@ func TestT3PostgresRestartMidRequest(t *testing.T) {
 		if after := keyCount(); after != before {
 			t.Errorf("the cut request left %d keys, from %d", after, before)
 		}
-		status, answer, err = api.Call(ctx, http.MethodPost, "/network/auth-keys", root, args)
+		for range postgresRestartTryCount {
+			status, answer, err = api.Call(ctx, http.MethodPost, "/network/auth-keys", root, args)
+			if err != nil || status != http.StatusServiceUnavailable {
+				break
+			}
+			// another connection the restart ended: the same retryable answer, sent again
+		}
 		if err != nil || status != http.StatusOK {
 			t.Fatalf("the request after the restart: %d %s %v", status, answer, err)
 		}

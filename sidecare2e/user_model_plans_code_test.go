@@ -35,7 +35,7 @@ func TestE2eUserModel8(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "MODEL-8", 3, "default")
 	executable := buildUserGatewayUr(t)
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
 		sam := plans.enrollAlone(t, ctx, "sam-plan", 2, nil)
@@ -196,7 +196,7 @@ func TestE2eUserModel8(t *testing.T) {
 func TestE2eUserModel8Accounts(t *testing.T) {
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
 		sam := plans.enrollAlone(t, ctx, "sam-accounts", 2, nil)
