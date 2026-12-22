@@ -97,7 +97,7 @@ func (self *userHome5Journey) status(ctx context.Context, t testing.TB) *sdk.Sid
 		err    error
 	}
 	answers := make(chan answer, 1)
-	self.world.Phone.app.GetStorage().Status(userHome5StatusCallback(func(status *sdk.SidecarStorageStatus, err error) {
+	self.world.Phone.app.Storage().Status(userHome5StatusCallback(func(status *sdk.SidecarStorageStatus, err error) {
 		answers <- answer{status: status, err: err}
 	}))
 	select {
@@ -369,8 +369,8 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 				t.Fatalf("%s answers %q", what, kept)
 			}
 		}
-		keep("keep the travel repo offline", func(callback sdk.SidecarResultCallback) { app.GetStorage().SetKeepOffline(travel, true, callback) })
-		keep("ask whether the travel repo is kept", func(callback sdk.SidecarResultCallback) { app.GetStorage().KeepsOffline(travel, callback) })
+		keep("keep the travel repo offline", func(callback sdk.SidecarResultCallback) { app.Storage().SetKeepOffline(travel, true, callback) })
+		keep("ask whether the travel repo is kept", func(callback sdk.SidecarResultCallback) { app.Storage().KeepsOffline(travel, callback) })
 		for _, used := range []struct {
 			repoId *sdk.Id
 			name   string
@@ -391,7 +391,7 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 		}
 		userVariantResult(ctx, t, "cap the phone's cache", func(callback sdk.SidecarResultCallback) {
 			// room for the map, the waiting photo and the two photos used last
-			app.GetStorage().SetCacheCap(4*userHome5FileByteCount+userHome5FileByteCount*3/5, callback)
+			app.Storage().SetCacheCap(4*userHome5FileByteCount+userHome5FileByteCount*3/5, callback)
 		})
 		requireUserHome5Cached(ctx, t, journey, travel, "map.bin", true)
 		requireUserHome5Cached(ctx, t, journey, travel, "itinerary.txt", true)
@@ -399,7 +399,7 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 		requireUserHome5Cached(ctx, t, journey, photos, "last.bin", true)
 		requireUserHome5Cached(ctx, t, journey, photos, "old.bin", false)
 		userVariantResult(ctx, t, "cap the phone's cache at next to nothing", func(callback sdk.SidecarResultCallback) {
-			app.GetStorage().SetCacheCap(1, callback)
+			app.Storage().SetCacheCap(1, callback)
 		})
 		requireUserHome5Cached(ctx, t, journey, travel, "map.bin", true)
 		requireUserHome5Cached(ctx, t, journey, photos, "kept.bin", false)
@@ -432,7 +432,7 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 		capUserHome5Nas(ctx, t, nas, "none", "cap lifted")
 		store.delivered(ctx, t)
 		journey.awaitFull(ctx, t, false, "nas")
-		userVariantResult(ctx, t, "the phone's default cache", func(callback sdk.SidecarResultCallback) { app.GetStorage().SetCacheCap(-1, callback) })
+		userVariantResult(ctx, t, "the phone's default cache", func(callback sdk.SidecarResultCallback) { app.Storage().SetCacheCap(-1, callback) })
 		if status := journey.status(ctx, t); status.CacheCapByteCount != 2<<30 || status.CapByteCount != 0 {
 			t.Fatalf("with both caps lifted the phone shows %+v", status)
 		}
@@ -543,14 +543,14 @@ func runUserHome5Island(t *testing.T, run *userVariantRun) {
 		}
 		// its island holds everything, so there is no cache to keep a repo in
 		if result := userDecAnswer(ctx, t, "keep a repo offline on an island", func(callback sdk.SidecarResultCallback) {
-			app.GetStorage().SetKeepOffline(journey.repoId, true, callback)
+			app.Storage().SetKeepOffline(journey.repoId, true, callback)
 		}); result.Ok || result.Code != sidecar.StorageRefusalRefused {
 			t.Fatalf("an island keeps a repo offline: %+v", result)
 		}
 
 		setCap := func(byteCount int64) {
 			t.Helper()
-			userVariantResult(ctx, t, "cap the phone's store", func(callback sdk.SidecarResultCallback) { app.GetStorage().SetCap(byteCount, callback) })
+			userVariantResult(ctx, t, "cap the phone's store", func(callback sdk.SidecarResultCallback) { app.Storage().SetCap(byteCount, callback) })
 		}
 		setCap(before.StoreByteCount + userHome5RoomByteCount)
 		if run.Chaos {

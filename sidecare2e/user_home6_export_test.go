@@ -100,7 +100,7 @@ func (self *userHome6Holder) export(ctx context.Context, t testing.TB, dir strin
 		words, err := nas.run(ctx, "storage", "export", dir)
 		return words, err == nil
 	}
-	storage := self.world.Phone.app.GetStorage()
+	storage := self.world.Phone.app.Storage()
 	result := userDecAnswer(ctx, t, "export the phone's store", func(callback sdk.SidecarResultCallback) { storage.Export(dir, callback) })
 	state := &struct {
 		Export *struct {
@@ -159,7 +159,7 @@ func (self *userHome6Holder) check(ctx context.Context, t testing.TB, dir string
 // The same in an app, whichever device it runs on.
 func checkUserHome6InApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, dir string) (string, bool) {
 	t.Helper()
-	result := userDecAnswer(ctx, t, "import an export", func(callback sdk.SidecarResultCallback) { app.GetStorage().Import(dir, callback) })
+	result := userDecAnswer(ctx, t, "import an export", func(callback sdk.SidecarResultCallback) { app.Storage().Import(dir, callback) })
 	whole := result.Code == sidecar.StorageRefusalRefused && strings.Contains(result.Message, "checked whole")
 	if !whole && result.Code != sidecar.StorageRefusalExportInvalid {
 		t.Fatalf("the app neither checked the export whole nor refused it: %+v", result)
@@ -247,7 +247,7 @@ func TestE2eUserHome6(t *testing.T) {
 		phone := world.Phone
 		if run.Variant == userVariantStore {
 			// the phone holds no store, so it writes none
-			result := userDecAnswer(ctx, t, "export from the phone", func(callback sdk.SidecarResultCallback) { phone.app.GetStorage().Export(disk.dir, callback) })
+			result := userDecAnswer(ctx, t, "export from the phone", func(callback sdk.SidecarResultCallback) { phone.app.Storage().Export(disk.dir, callback) })
 			if files := userDecFiles(t, disk.dir); result.Ok || result.Code != sidecar.StorageRefusalNotDriver || len(files) != 0 {
 				t.Fatalf("a phone that holds no store exported %+v with %d files", result, len(files))
 			}
