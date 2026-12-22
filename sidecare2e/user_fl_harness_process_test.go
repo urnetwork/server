@@ -58,8 +58,7 @@ var userFlOwnModels = map[string]string{userFlClaude: "claude-opus-5-5", userFlC
 type userFlHarnessCall struct {
 	// "prompt" types a turn, "tool" is the model calling one of ur's tools,
 	// "shell" is the model running Text in the harness's own shell tool,
-	// "skills" lists the skills the harness has, "skill" types the one Text
-	// names, "finish" ends the turn and "end" leaves the harness. "aside" has a
+	// "finish" ends the turn and "end" leaves the harness. "aside" has a
 	// subagent call a tool while the harness goes on, "asked" says whether that
 	// call still waits, and "answer" waits for its answer.
 	Op   string         `json:"op"`
@@ -73,13 +72,13 @@ type userFlHarnessReply struct {
 	Error string `json:"error,omitempty"`
 	// The text a hook put before the model.
 	Context string `json:"context,omitempty"`
+	// The names of the skills the harness has, sorted (user_import_private_test.go).
+	Skills []string `json:"skills,omitempty"`
 	// The task ur's Stop hook handed the session, which starts its next turn.
 	Task string `json:"task,omitempty"`
 	// An MCP tool's whole result, or the server's refusal of the call.
 	Result  json.RawMessage `json:"result,omitempty"`
 	Refusal string          `json:"refusal,omitempty"`
-	// The names of the skills the harness has, sorted.
-	Skills []string `json:"skills,omitempty"`
 	// The subagent's call has no answer yet.
 	Waiting bool `json:"waiting,omitempty"`
 	// What a shell command printed, and how it ended.
@@ -534,26 +533,6 @@ func (self *userFlHarness) serve(ctx context.Context, call *userFlHarnessCall, r
 		return self.ask(ctx, reply)
 	case "tool":
 		return self.tool(ctx, call, reply)
-	case "skills":
-		files, err := filepath.Glob(filepath.Join(self.skills(), "*", "SKILL.md"))
-		for _, file := range files {
-			reply.Skills = append(reply.Skills, filepath.Base(filepath.Dir(file)))
-		}
-		return err
-	case "skill":
-		// the harness puts the skill's text in the turn, as a person's /<name> does
-		text, err := os.ReadFile(filepath.Join(self.skills(), call.Text, "SKILL.md"))
-		if err != nil {
-			return err
-		}
-		self.stopActive = false
-		if err := self.keep(userFlHarnessBlock{role: "user", kind: "message", text: string(text)}); err != nil {
-			return err
-		}
-		if reply.Context, err = self.hook(ctx, "UserPromptSubmit", map[string]any{"prompt": "/" + call.Text}); err != nil {
-			return err
-		}
-		return self.ask(ctx, reply)
 	case "aside":
 		return self.startAside(ctx, call)
 	case "asked":
@@ -598,15 +577,7 @@ func (self *userFlHarness) serve(ctx context.Context, call *userFlHarnessCall, r
 		}
 		return err
 	}
-	return fmt.Errorf("no call %q", call.Op)
-}
-
-// The folder the vendor reads a person's skills from.
-func (self *userFlHarness) skills() string {
-	if self.binary == userFlCodex {
-		return filepath.Join(self.home, ".agents", "skills")
-	}
-	return filepath.Join(self.home, ".claude", "skills")
+	return self.serveSkills(ctx, call, reply)
 }
 
 // A subagent's call of one of ur's tools, which the main session does not wait

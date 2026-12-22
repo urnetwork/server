@@ -107,6 +107,41 @@ func attachUserImportHarnesses(ctx context.Context, t testing.TB, world *userImp
 	return &userFlLaptop{device: userFlDevicesOf(t, desk.device)[0], cli: &cli, server: server, runs: runs, vendor: vendor, project: project}
 }
 
+// The folder the vendor reads a person's skills from.
+func (self *userFlHarness) skills() string {
+	if self.binary == userFlCodex {
+		return filepath.Join(self.home, ".agents", "skills")
+	}
+	return filepath.Join(self.home, ".claude", "skills")
+}
+
+// The recorded harness's calls about its skills: "skills" lists them, and "skill" types the one Text names.
+func (self *userFlHarness) serveSkills(ctx context.Context, call *userFlHarnessCall, reply *userFlHarnessReply) error {
+	switch call.Op {
+	case "skills":
+		files, err := filepath.Glob(filepath.Join(self.skills(), "*", "SKILL.md"))
+		for _, file := range files {
+			reply.Skills = append(reply.Skills, filepath.Base(filepath.Dir(file)))
+		}
+		return err
+	case "skill":
+		// the harness puts the skill's text in the turn, as a person's /<name> does
+		text, err := os.ReadFile(filepath.Join(self.skills(), call.Text, "SKILL.md"))
+		if err != nil {
+			return err
+		}
+		self.stopActive = false
+		if err := self.keep(userFlHarnessBlock{role: "user", kind: "message", text: string(text)}); err != nil {
+			return err
+		}
+		if reply.Context, err = self.hook(ctx, "UserPromptSubmit", map[string]any{"prompt": "/" + call.Text}); err != nil {
+			return err
+		}
+		return self.ask(ctx, reply)
+	}
+	return fmt.Errorf("no call %q", call.Op)
+}
+
 // Every file of a home by its path, but the transcripts its harnesses keep.
 func readUserImportHome(t testing.TB, home string) map[string]string {
 	t.Helper()
