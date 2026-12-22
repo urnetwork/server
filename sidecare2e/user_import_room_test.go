@@ -13,6 +13,7 @@ package sidecare2e
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -444,6 +445,8 @@ type userImportRoomModel struct {
 
 	stateLock sync.Mutex
 	calls     []*sidecar.InferCall
+	// What it answers, "Read." where empty.
+	text string
 }
 
 func newUserImportRoomModel() (*userImportRoomModel, error) {
@@ -462,9 +465,22 @@ func (self *userImportRoomModel) Generate(ctx context.Context, call *sidecar.Inf
 		self.calls = append(self.calls, call)
 	}()
 	emit(&sidecar.InferEvent{Kind: sidecar.InferEventStart})
-	emit(&sidecar.InferEvent{Kind: sidecar.InferEventText, Text: "Read."})
+	emit(&sidecar.InferEvent{Kind: sidecar.InferEventText, Text: self.answer()})
 	emit(&sidecar.InferEvent{Kind: sidecar.InferEventUsage, Usage: &sidecar.InferUsage{InputTokens: 10, OutputTokens: 2}})
 	return ctx.Err()
+}
+
+// Has the model answer text from the next call on.
+func (self *userImportRoomModel) says(text string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.text = text
+}
+
+func (self *userImportRoomModel) answer() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return cmp.Or(self.text, "Read.")
 }
 
 // How many calls the room's model answered.
