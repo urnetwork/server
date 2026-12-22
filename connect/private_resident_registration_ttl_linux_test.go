@@ -427,8 +427,8 @@ func TestPrivateResidentRegistrationForwardReplacementDeliversPendingFIFO(t *tes
 		if err := destination.CloseAndWait(cleanupCtx); err != nil {
 			t.Error(err)
 		}
-		returnReadyPooledMessages(send)
-		returnReadyPooledMessages(receive)
+		returnQueuedPooledMessages(send)
+		returnQueuedPooledMessages(receive)
 	}()
 	var bodies, witnesses [][]byte
 	for _, marker := range []string{"first-pending", "second-queued"} {
@@ -448,22 +448,19 @@ func TestPrivateResidentRegistrationForwardReplacementDeliversPendingFIFO(t *tes
 	privateNominate(t, r, &replacement, &n.ResidentId, time.Second)
 	model.RemoveResidentForClient(ctx, n.ClientId, n.ResidentId)
 	for _, body := range bodies {
-		select {
-		case got := <-send:
-			equal := bytes.Equal(got, body)
-			clientconnect.MessagePoolReturn(got)
-			if !equal {
-				t.Fatal("replacement delivery changed FIFO/payload")
-			}
-		case <-time.After(2 * time.Second):
+		got, result := send.receiveWithinForTest(2 * time.Second)
+		if result != messageQueueReceived {
 			t.Fatal("replacement failed to deliver queued payload")
 		}
+		equal := bytes.Equal(got, body)
+		clientconnect.MessagePoolReturn(got)
+		if !equal {
+			t.Fatal("replacement delivery changed FIFO/payload")
+		}
 	}
-	select {
-	case got := <-send:
+	if got, result := send.receiveWithinForTest(100 * time.Millisecond); result == messageQueueReceived {
 		clientconnect.MessagePoolReturn(got)
 		t.Fatal("replacement duplicated a payload")
-	case <-time.After(100 * time.Millisecond):
 	}
 	requireResidentPoolOwnersReturned(t, witnesses, "replacement-delivered pending FIFO")
 	if got := model.GetResidentForClient(ctx, n.ClientId, 0); got == nil || got.ResidentId != replacement.ResidentId {
