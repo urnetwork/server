@@ -52850,6 +52850,12 @@ Classes:
   Keep the blocked repairs on hold until the rota finds the fault. Then
   `sidecarctl mail-records release <record> <networks>` lets the next pass
   repair that record, for no more networks than the sample counted.
+- `mail-dns-repair-failing` **WARN** from M9. One network's records could
+  not be written twice in a row, and the pass waits there. Read the
+  taskworker's error beside the line and repair what refuses the write.
+- `mail-dns-edge-unserved` **WARN** from M9. A name server did not serve a
+  record whose row stands in its zone. The records job writes nothing;
+  compare the edges' serials and answers, and reload the one that differs.
 - `dns-canary-signature` **PAGE**, sustained 2 minutes: an NS's canary does
   not validate against the KSK (bogus or insecure), or, once the DS is out, a
   public resolver refuses it as bogus. §19.8's rota at any hour from M5 (owner

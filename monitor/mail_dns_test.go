@@ -410,3 +410,41 @@ func TestMailDnsRepairBreakerPage(t *testing.T) {
 		reject("taskworker", text)
 	}
 }
+
+// The job's warnings each raise their own warning, with no name in it, and page no one.
+func TestMailDnsJobWarnings(t *testing.T) {
+	signal := NewLogErrorsSignal()
+	harness := newPagerHarness()
+	notifier := NewPagerAlertNotifier(harness.settings())
+	defer closePager(t, notifier)
+	for reason, class := range map[string]string{"network_repair_failed": "mail-dns-repair-failing", "edge_disagreement": "mail-dns-edge-unserved"} {
+		if kind, found := alertClassKinds[class]; !found || kind != incidentAlertClass {
+			t.Errorf("%s is classified %v, %t", class, kind, found)
+		}
+		for _, line := range []string{
+			"W1219 13:30:32.451126    8440 mail_dns_job_model.go:43] [maildns] " + reason,
+			"[synthetic-private.example][taskworker][g2][cid:abcdef123456][W][2026-12-19T19:30:32.451126Z][mail_dns_job_model.go:43][maildns] " + reason,
+		} {
+			source := &syntheticSource{localFn: func(_ string, args ...string) (string, error) {
+				if len(args) > 1 && args[0] == "ls" {
+					return "repo names synthetic-taskworker", nil
+				}
+				return line + "\n", nil
+			}}
+			alerts, err := signal.Run(t.Context(), syntheticSettings(source))
+			if err != nil {
+				t.Fatal(err)
+			}
+			alert := requireAlertClass(t, alerts, class)
+			if len(alerts) != 1 || alert.Severity != SeverityWarn || !strings.HasSuffix(alert.Evidence, "sample: [maildns] "+reason) {
+				t.Errorf("%q raised %+v", line, alerts)
+			}
+			requireAlertOmits(t, alert, "synthetic-private.example", "abcdef123456")
+			notifier.Handle(signal, SignalExecution{Alerts: alerts})
+			flushPager(t, notifier)
+		}
+	}
+	if len(harness.sink.Attempts()) != 0 {
+		t.Error("a warning paged the rota")
+	}
+}

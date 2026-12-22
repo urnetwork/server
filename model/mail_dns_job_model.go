@@ -150,9 +150,22 @@ func (self *MailDnsJob) approvals(ctx context.Context, root string, pass *MailDn
 }
 
 // The scanner and repair writer use separate transactions. The latter
-// rebuilds the source set under the lock, so a concurrent disable wins.
+// rebuilds the source set under the lock, so a concurrent disable wins. A
+// write the database fails is this network's failed repair, as a refused one
+// is, so the pass keeps its place and counts it.
 func (self *MailDnsJob) write(ctx context.Context, networkId server.Id, root string, pass *MailDnsPass, backfill bool, now time.Time) error {
-	err := dnsCatchRefusal(func() {
+	var err error
+	server.HandleError(func() {
+		err = self.writeNetwork(ctx, networkId, root, pass, backfill, now)
+	}, func(raised error) {
+		err = raised
+	})
+	return err
+}
+
+// One network's write and its bookkeeping, in one transaction.
+func (self *MailDnsJob) writeNetwork(ctx context.Context, networkId server.Id, root string, pass *MailDnsPass, backfill bool, now time.Time) error {
+	return dnsCatchRefusal(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
 			snapshot, err := mailDnsSnapshotInTx(ctx, tx, networkId, root)
 			if err != nil {
@@ -183,7 +196,6 @@ func (self *MailDnsJob) write(ctx context.Context, networkId server.Id, root str
 			}
 		}, server.TxReadCommitted)
 	})
-	return err
 }
 
 // A departure is complete only when every source confirms absence or
@@ -564,7 +576,8 @@ func (self *MailDnsJob) Run(ctx context.Context, root string, pass *MailDnsPass,
 			err = self.check(ctx, networkId, root, pass, now)
 		}
 		if err != nil {
-			if (backfill || pass.Repair) && pass.failedRepair(networkId) {
+			// a worker that is stopping has failed no repair
+			if (backfill || pass.Repair) && ctx.Err() == nil && pass.failedRepair(networkId) {
 				self.Alarm("network_repair_failed", false)
 			}
 			return pass, err
