@@ -2161,9 +2161,10 @@ func (self *paymentReconcileRun) reconcileStripeRenewal(renewal *model.Reconcile
 // window the invoice's credit wrote on this network: the invoice's own ledger
 // network, the subscription's network metadata, and a subscription line whose
 // period starts the window and either ends the period the credit recorded
-// (paid_end_time), or ends the window with a grace a credit wrote. paidWindow
-// false otherwise. Reuse the caller's PostgreSQL session; nil selects the outer
-// acquisition boundary.
+// (paid_end_time), or ends the window with a grace a credit wrote. A period that
+// waited for Pro paid for before it starts later, with the line's length, and
+// ends where the credit recorded. paidWindow false otherwise. Reuse the caller's
+// PostgreSQL session; nil selects the outer acquisition boundary.
 func stripeRenewalPaidPeriodEndInConn(connOwner server.PgConn,
 	ctx context.Context,
 	renewal *model.ReconcileSubscriptionRenewal,
@@ -2196,8 +2197,13 @@ func stripeRenewalPaidPeriodEndInConn(connOwner server.PgConn,
 		if line.Subscription != nil && *line.Subscription != invoice.Subscription.Id {
 			continue
 		}
+		periodStart := time.Unix(line.Period.Start, 0)
 		periodEnd := time.Unix(line.Period.End, 0)
-		if !renewal.StartTime.Equal(time.Unix(line.Period.Start, 0)) {
+		if periodStart.Before(renewal.StartTime) && renewal.PaidEndTime != nil &&
+			renewal.PaidEndTime.Sub(renewal.StartTime) == periodEnd.Sub(periodStart) {
+			return *renewal.PaidEndTime, true
+		}
+		if !renewal.StartTime.Equal(periodStart) {
 			continue
 		}
 		// The recorded period matches whatever grace the window runs

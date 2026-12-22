@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -401,10 +400,10 @@ func StripePaymentSheet(
 		return stripePaymentSheetError(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage), nil
 	}
 
-	// never start a second subscription while one is active: a sheet that looked
-	// like it failed would otherwise charge the customer again
+	// never start a second card subscription while one is active: a sheet that
+	// looked like it failed would otherwise charge the customer again
 	if refusal := stripeNewSubscriptionRefusal(clientSession, customerId); refusal != "" {
-		glog.Infof("[stripe]payment sheet: network %s already has an active subscription\n", networkId)
+		glog.Infof("[stripe]payment sheet: network %s already has a card subscription\n", networkId)
 		return stripePaymentSheetError(PurchaseErrorCodeAlreadySubscribed, refusal), nil
 	}
 
@@ -582,46 +581,8 @@ func stripeCustomerIdForSession(clientSession *session.ClientSession) (string, e
 	return created.ID, nil
 }
 
-// shown when a network that already pays for Pro starts another purchase
+// shown when a network that already has a card plan starts another
 const stripeAlreadySubscribedMessage = "You already have an active Pro subscription, so no new payment was made. Manage your subscription from your account."
-
-// shown when the only thing in the way is the network's plan paid with Gamma,
-// which renews from its deposit: a card subscription beside it would charge
-// the customer twice
-const stripeGammaRenewsMessage = "Your Pro plan paid with Gamma renews from your Gamma deposit, so no new payment was made. To pay by card instead, turn its renewal off with POST /pay/gamma/settings and auto_renew false (see " + gammaManageUrl + "), then try again."
-
-// subscriptionMarketsBlockNewPurchase reports whether the network's active
-// supporter subscription markets mean it is already paying for Pro. Manual
-// grants, x402 agent payments and the one-time crypto payments (USDC and SOL
-// on Solana, Monero, Zcash, TAO, Bitcoin, ETH) are not a store subscription
-// the customer would be charged for twice: a crypto year never renews. A USDC
-// year used to block card checkout through its 30-day grace, so the renewal
-// notices (service_reminders pro_ending) sent its buyers to a card checkout
-// that refused them (mmm/ONBOARDING-RETENTION.md P17). A redeemed gift year
-// (mmm/GIFTOFPRIVACY.md) never renews either, like a crypto year, so it blocks
-// nothing (the owner, 2026-11-13).
-//
-// A plan paid with Gamma renews from the account's deposit while its
-// automatic renewal is on (gammaRenews), so it blocks then. With renewal off
-// (POST /pay/gamma/settings auto_renew false) it ends with its term like a
-// crypto year and blocks nothing (the owner, 2026-11-11).
-func subscriptionMarketsBlockNewPurchase(markets []model.SubscriptionMarket, gammaRenews bool) bool {
-	for _, market := range markets {
-		switch market {
-		case model.SubscriptionMarketManual, model.SubscriptionMarketX402,
-			model.SubscriptionMarketSolana, model.SubscriptionMarketMonero, model.SubscriptionMarketZcash,
-			model.SubscriptionMarketBittensor, model.SubscriptionMarketBitcoin, model.SubscriptionMarketEthereum,
-			model.SubscriptionMarketGift:
-			continue
-		case model.SubscriptionMarketGamma:
-			if !gammaRenews {
-				continue
-			}
-		}
-		return true
-	}
-	return false
-}
 
 // stripeSubscriptionBlocksNewPurchase reports whether a Stripe subscription is
 // a live one that a new purchase would duplicate. A payment sheet the customer
@@ -646,14 +607,17 @@ func stripeSubscriptionBlocksNewPurchase(sub *stripe.Subscription) bool {
 }
 
 // stripeNewSubscriptionRefusal is the message a new card subscription is
-// refused with, or "" when the network may start one. It checks the network's
-// recorded subscription renewals (any store), the subscription behind its last
-// Stripe window, and, when it has a Stripe customer, the customer's live Stripe
-// subscriptions, which cover a payment made before its webhook landed. A
-// Stripe error does not block the purchase. stripe.Key must be set.
+// refused with, or "" when the network may start one. Only a card plan of its
+// own that still bills refuses, so that a second tap charges nothing twice: the
+// subscription behind its last Stripe window, or a live one of its Stripe
+// customer, which covers a payment made before its webhook landed. While Stripe
+// can't say, an open window, running or waiting, refuses; with none, a Stripe
+// error does not block the purchase. stripe.Key must be set.
 //
-// A plan paid with Gamma refuses only while it renews (gammaAccountRenews),
-// and then says so, unless a store subscription refuses anyway.
+// Any other plan is no refusal (the owner, 2026-12-22): the card is charged, the
+// days it pays for start after the ones already paid for, and the other plan's
+// renewal is turned off (subscription_stripe_paid_ahead.go). A card plan that was
+// canceled is one of those, with days left or in its grace.
 //
 // The last window is for a renewal Stripe is still retrying after that window
 // ended. A network that bought through web checkout has no stripe_customer row,
@@ -663,32 +627,19 @@ func stripeSubscriptionBlocksNewPurchase(sub *stripe.Subscription) bool {
 func stripeNewSubscriptionRefusal(clientSession *session.ClientSession, customerId string) string {
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
-	markets := model.GetActiveSubscriptionRenewalMarkets(ctx, networkId, model.SubscriptionTypeSupporter)
-	gammaRenews := slices.Contains(markets, model.SubscriptionMarketGamma) &&
-		gammaAccountRenews(model.GetGammaAccount(ctx, networkId))
-	if subscriptionMarketsBlockNewPurchase(markets, gammaRenews) {
-		if gammaRenews && !subscriptionMarketsBlockNewPurchase(markets, false) {
-			// the renewing plan paid with gamma is all that is in the way
-			return stripeGammaRenewsMessage
-		}
-		return stripeAlreadySubscribedMessage
+	bills, known := stripeLastWindowSubscriptionBills(ctx, networkId)
+	if !known {
+		bills = model.NetworkHasOpenSubscriptionRenewal(ctx, networkId, model.SubscriptionMarketStripe, server.NowUtc())
 	}
-	if stripeNetworkSubscriptionBills(ctx, networkId, customerId) {
+	if bills || stripeCustomerSubscriptionBills(customerId) {
 		return stripeAlreadySubscribedMessage
 	}
 	return ""
 }
 
-// stripeNetworkSubscriptionBills reports whether Stripe still bills, or is
-// about to bill, a subscription of the network that its recorded windows may
-// not show: the subscription behind its last Stripe window, or a live
-// subscription of its customer (customerId "" for none), which covers a
-// payment made before its webhook landed. A Stripe error counts as not
-// billing. stripe.Key must be set.
-func stripeNetworkSubscriptionBills(ctx context.Context, networkId server.Id, customerId string) bool {
-	if stripeLastWindowSubscriptionBilling(ctx, networkId) {
-		return true
-	}
+// Whether a subscription of the customer ("" for none) is live. A Stripe error
+// counts as none. stripe.Key must be set.
+func stripeCustomerSubscriptionBills(customerId string) bool {
 	if customerId == "" {
 		return false
 	}
@@ -708,21 +659,21 @@ func stripeNetworkSubscriptionBills(ctx context.Context, networkId server.Id, cu
 }
 
 // Whether Stripe still bills the subscription behind the network's last Stripe
-// window, within the store lookup budget. False when it never had one, or when
-// Stripe can't say.
-func stripeLastWindowSubscriptionBilling(ctx context.Context, networkId server.Id) bool {
+// window, within the store lookup budget. Not known when it never had one, or
+// when Stripe can't say.
+func stripeLastWindowSubscriptionBills(ctx context.Context, networkId server.Id) (bills bool, known bool) {
 	renewal := model.GetLastSubscriptionRenewal(ctx, networkId, model.SubscriptionTypeSupporter, model.SubscriptionMarketStripe)
 	if renewal == nil || renewal.TransactionId == "" {
-		return false
+		return false, false
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, subscriptionStoreLookupTimeout)
 	defer cancel()
 	sub, err := stripeSubscriptionFromInvoice(lookupCtx, renewal.TransactionId)
 	if err != nil {
 		glog.Infof("[stripe]could not read the last window's subscription for network %s: %s\n", networkId, err)
-		return false
+		return false, false
 	}
-	return stripeSubscriptionBilling(sub.Status)
+	return stripeSubscriptionBilling(sub.Status), true
 }
 
 // Cancels the customer's subscriptions still waiting for a payment sheet to
@@ -922,7 +873,7 @@ func stripePlanForSubscription(sub *stripe.Subscription) string {
 // subscription that had a trial is charged a non-zero invoice: the trial's
 // first paid period (mmm/onboarding/PLAN.md "MEASUREMENT", S3).
 func stripeRecordTrialOutcomeForInvoice(ctx context.Context, sub *stripe.Subscription, invoice *StripeEventInvoiceObject) {
-	if sub == nil || invoice == nil || invoice.Total <= 0 || sub.TrialEnd <= 0 {
+	if sub == nil || invoice == nil || invoice.Total <= 0 || sub.TrialEnd <= 0 || stripePaidAheadInvoice(sub.Metadata, sub.TrialEnd) != "" {
 		return
 	}
 	networkId, err := server.ParseId(sub.Metadata[stripeMetadataNetworkId])
@@ -989,7 +940,7 @@ func stripeHandleSubscriptionDeleted(object json.RawMessage, clientSession *sess
 		glog.Warningf("[onboarding]could not parse deleted subscription: %s\n", err)
 		return &StripeWebhookResult{}, nil
 	}
-	if sub.TrialEnd <= 0 {
+	if sub.TrialEnd <= 0 || stripePaidAheadInvoice(sub.Metadata, sub.TrialEnd) != "" {
 		return &StripeWebhookResult{}, nil
 	}
 	networkId, err := server.ParseId(sub.Metadata[stripeMetadataNetworkId])
@@ -1339,7 +1290,7 @@ func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, custome
 		plan := sub.Metadata[stripeMetadataPlan]
 		currentTier := sub.Metadata[stripeMetadataPriceTier]
 		pending := sub.Metadata[stripeMetadataPaymentSheet] == stripePaymentSheetPending
-		inTrial := sub.Status == stripe.SubscriptionStatusTrialing && 0 < sub.TrialEnd && now.Before(time.Unix(sub.TrialEnd, 0))
+		inTrial := stripeSubscriptionInTrial(sub, now)
 
 		metadata := map[string]string{}
 		// the sheet's card, once it passed the card check

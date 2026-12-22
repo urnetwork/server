@@ -494,10 +494,15 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			controller.TurnOffOtherRenewals,
 			controller.TurnOffOtherRenewalsPost,
 		),
-		// after the credit of a plan paid with gamma: the same
+		// after the credit of a plan paid with gamma or by card: the same
 		task.NewTaskTargetWithPost(
 			controller.TurnOffRenewalsBesidePlan,
 			controller.TurnOffRenewalsBesidePlanPost,
+		),
+		// after the credit of a card plan that starts later: its next charge
+		task.NewTaskTargetWithPost(
+			controller.MoveStripeRenewal,
+			controller.MoveStripeRenewalPost,
 		),
 		task.NewTaskTargetWithPost(
 			controller.SweepStripeDunning,

@@ -158,6 +158,16 @@ type stripeVerifySubscription struct {
 	Metadata             map[string]string `json:"metadata"`
 	DefaultPaymentMethod json.RawMessage   `json:"default_payment_method"`
 	LatestInvoice        json.RawMessage   `json:"latest_invoice"`
+	TrialEnd             int64             `json:"trial_end"`
+}
+
+// The invoice of the purchase, "" for none: the latest, or the paid one when the
+// latest only moved the next charge (subscription_stripe_paid_ahead.go).
+func (self *stripeVerifySubscription) purchaseInvoiceId() string {
+	if invoiceId := stripePaidAheadInvoice(self.Metadata, self.TrialEnd); invoiceId != "" {
+		return invoiceId
+	}
+	return stripeIdFromRaw(self.LatestInvoice)
 }
 
 // An invoice as GET /v1/invoices/{id} answers it: what invoice.paid delivers,
@@ -341,7 +351,7 @@ func verifyStripeCheckoutSession(
 			if !found {
 				return NewVerifyStorePurchaseInvalid(), nil
 			}
-			invoiceId = stripeIdFromRaw(subscription.LatestInvoice)
+			invoiceId = subscription.purchaseInvoiceId()
 			if invoiceId == "" {
 				return verifyStatusResult(VerifyPurchaseStatusPending), nil
 			}
@@ -417,7 +427,7 @@ func verifyStripePaymentSheetSubscription(
 		return verifyStatusResult(VerifyPurchaseStatusWrongNetwork), nil
 	}
 
-	invoiceId := stripeIdFromRaw(subscription.LatestInvoice)
+	invoiceId := subscription.purchaseInvoiceId()
 	result, err := verifyStripePaymentSheetInvoice(subscription, invoiceId, clientSession)
 	return stripeVerifyNamingInvoice(result, invoiceId), err
 }

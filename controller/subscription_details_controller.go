@@ -1234,7 +1234,7 @@ func stripeSetSubscriptionCancelAtPeriodEnd(
 			SubjectId: canceled.Id,
 		})
 		clearSubscriptionDetailsCached(ctx, networkId)
-		cryptoOtherPlanRenewalChanged(ctx, networkId, model.SubscriptionMarketStripe, false)
+		otherPlanRenewalChanged(ctx, networkId, model.SubscriptionMarketStripe, false)
 		now := server.NowUtc()
 		glog.Infof("[sub]stripe subscription %s for %s: past due, cancelled now (%s)\n", canceled.Id, networkId, canceled.Status)
 		return &SubscriptionCancelResult{
@@ -1264,7 +1264,7 @@ func stripeSetSubscriptionCancelAtPeriodEnd(
 		})
 	}
 	clearSubscriptionDetailsCached(ctx, networkId)
-	cryptoOtherPlanRenewalChanged(ctx, networkId, model.SubscriptionMarketStripe, !sub.CancelAtPeriodEnd)
+	otherPlanRenewalChanged(ctx, networkId, model.SubscriptionMarketStripe, !sub.CancelAtPeriodEnd)
 
 	state := stripeSubscriptionState(sub)
 	glog.Infof("[sub]stripe subscription %s for %s: cancel_at_period_end=%t\n", sub.Id, networkId, sub.CancelAtPeriodEnd)

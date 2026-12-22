@@ -3,25 +3,23 @@ package model
 // The Pro a network has paid for already, read by a credit that adds more of
 // it, so that no day is paid for twice.
 //
-//   - A term paid with a coin or with gamma starts where the network's paid
-//     Pro ends (PaidProCoverEndInTx), not at its payment. Before, a coin year
+//   - A term paid with a coin or with gamma, and a card plan's first paid
+//     period, start where the network's paid Pro ends (PaidProCoverEndInTx),
+//     not at their payment. Before, a coin year
 //     paid while a card plan ran started at once, and the days the two shared
 //     were paid for twice. When the cover ends early, the hourly
 //     RebaseQueuedGiftYears moves the waiting term up, as it does a gift year.
 //   - A card subscription that starts while another one bills the network is
 //     credited, and its credit records it for an operator
-//     (OtherBillingProMarketInTx).
+//     (OtherSubscriptionRunsInTx).
 //
 // Both read under the network's cycle grant lock, which every credit takes
 // (GrantProCycleInTx): of two credits at once, the second reads the first's.
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/urnetwork/server"
 )
@@ -36,12 +34,29 @@ import (
 //
 // The caller's transaction is ReadCommitted; in any other it is `now`.
 func PaidProCoverEndInTx(tx server.PgTx, ctx context.Context, networkId server.Id, now time.Time) time.Time {
-	end := now
 	if !isReadCommittedInTx(tx, ctx) {
-		return end
+		return now
 	}
 	lockProGrantCycleInTx(tx, ctx, networkId)
-	for _, row := range readProRenewalRowsInTx(tx, ctx, networkId, now) {
+	return paidProCoverEnd(readProRenewalRowsInTx(tx, ctx, networkId, now), now)
+}
+
+// GetPaidProCoverEnd is PaidProCoverEndInTx for a reader that credits nothing,
+// without the lock. nil when nothing paid for runs past `now`.
+func GetPaidProCoverEnd(ctx context.Context, networkId server.Id, now time.Time) *time.Time {
+	end := now
+	server.Tx(ctx, func(tx server.PgTx) {
+		end = paidProCoverEnd(readProRenewalRowsInTx(tx, ctx, networkId, now), now)
+	}, server.TxReadCommitted)
+	if !now.Before(end) {
+		return nil
+	}
+	return &end
+}
+
+func paidProCoverEnd(rows []proRenewalRow, now time.Time) time.Time {
+	end := now
+	for _, row := range rows {
 		if row.netRevenue <= 0 && row.market != SubscriptionMarketGift {
 			continue
 		}
@@ -52,75 +67,89 @@ func PaidProCoverEndInTx(tx server.PgTx, ctx context.Context, networkId server.I
 	return end
 }
 
-// The markets that bill a network again by themselves.
-var recurringProMarkets = []SubscriptionMarket{
-	SubscriptionMarketApple,
-	SubscriptionMarketGamma,
-	SubscriptionMarketGoogle,
-	SubscriptionMarketStripe,
-}
-
-// OtherBillingProMarketInTx is the market of a recurring subscription, other
-// than the one whose credit is `transactionId` in `market`, that covers the
-// network at `now`, "" when none does. A window counts to its paid end, a
-// trial's included, and a billing hold to its end; a plan paid with Gamma
-// counts while it renews. Terms paid once, gift years and manual grants bill
-// nobody, and don't count. The credit's own market comes first.
+// OtherSubscriptionRunsInTx is whether a subscription of `market`, other than the
+// one whose credit is `transactionId`, covers the network at `now`. A window
+// counts to its paid end, a trial's included, and a billing hold to its end.
 //
-// The caller's transaction is ReadCommitted; in any other it is "".
-func OtherBillingProMarketInTx(
+// The caller's transaction is ReadCommitted; in any other it is false.
+func OtherSubscriptionRunsInTx(
 	tx server.PgTx,
 	ctx context.Context,
 	networkId server.Id,
 	market SubscriptionMarket,
 	transactionId string,
 	now time.Time,
-) (otherMarket SubscriptionMarket) {
+) (runs bool) {
 	if !isReadCommittedInTx(tx, ctx) {
-		return ""
+		return false
 	}
 	lockProGrantCycleInTx(tx, ctx, networkId)
-	err := tx.QueryRow(
+	server.Raise(tx.QueryRow(
 		ctx,
 		`
-			SELECT renewal.market
-			FROM subscription_renewal renewal
-			WHERE
-				renewal.network_id = $1 AND
-				renewal.subscription_type = $2 AND
-				renewal.market = ANY($3) AND
-				NOT (renewal.market = $4 AND COALESCE(renewal.transaction_id, '') = $5) AND
-				renewal.start_time <= $6 AND
-				$6 < `+proRenewalOpenEndSql("renewal")+` AND
-				(
-					renewal.market <> $7 OR
-					EXISTS (
-						SELECT 1
-						FROM gamma_account
-						WHERE
-							gamma_account.network_id = renewal.network_id AND
-							gamma_account.auto_renew AND
-							COALESCE(gamma_account.renew_plan, '') <> ''
-					)
-				)
-			ORDER BY renewal.market = $4 DESC, renewal.market
-			LIMIT 1
+			SELECT EXISTS (
+				SELECT 1
+				FROM subscription_renewal renewal
+				WHERE
+					renewal.network_id = $1 AND
+					renewal.subscription_type = $2 AND
+					renewal.market = $3 AND
+					COALESCE(renewal.transaction_id, '') <> $4 AND
+					renewal.start_time <= $5 AND
+					$5 < `+proRenewalOpenEndSql("renewal")+`
+			)
 		`,
 		networkId,
 		SubscriptionTypeSupporter,
-		recurringProMarkets,
 		market,
 		transactionId,
 		now,
-		SubscriptionMarketGamma,
-	).Scan(&otherMarket)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ""
-	}
-	server.Raise(err)
-	return otherMarket
+	).Scan(&runs))
+	return
+}
+
+// ProTerm is the window one payment was credited with.
+type ProTerm struct {
+	StartTime time.Time
+	// where the days paid for end
+	PaidEndTime time.Time
+	// with the grace
+	EndTime time.Time
+}
+
+// GetProTerm is the window the payment `transactionId` of `market` was credited
+// with, as it is now: a waiting one can have moved up, and one whose payment went
+// back ends where it was ended. nil for none.
+func GetProTerm(ctx context.Context, networkId server.Id, market SubscriptionMarket, transactionId string) (term *ProTerm) {
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT start_time, COALESCE(paid_end_time, end_time), end_time
+				FROM subscription_renewal
+				WHERE
+					network_id = $1 AND
+					subscription_type = $2 AND
+					market = $3 AND
+					transaction_id = $4
+				ORDER BY end_time DESC
+				LIMIT 1
+			`,
+			networkId,
+			SubscriptionTypeSupporter,
+			market,
+			transactionId,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				term = &ProTerm{}
+				server.Raise(result.Scan(&term.StartTime, &term.PaidEndTime, &term.EndTime))
+			}
+		})
+	})
+	return
 }
 
 // The markets whose terms can wait for the network's paid Pro to end: gift
-// years, and terms paid with a coin or with gamma.
-var queuedProMarkets = slices.Concat([]string{SubscriptionMarketGift, SubscriptionMarketGamma}, SubscriptionOneTimeCryptoMarkets)
+// years, terms paid with a coin or with gamma, and card plans.
+var queuedProMarkets = slices.Concat([]string{SubscriptionMarketGift, SubscriptionMarketGamma, SubscriptionMarketStripe}, SubscriptionOneTimeCryptoMarkets)

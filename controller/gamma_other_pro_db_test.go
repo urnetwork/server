@@ -216,11 +216,17 @@ func TestGammaPlanIsSoldBesideAnotherPlan(t *testing.T) {
 			if term.count != 1 || !term.startTime.Equal(entry.wantStart) || term.endTime.Sub(term.startTime) != 30*runningPlanTestDay+manualPaymentGracePeriod {
 				t.Fatalf("beside %s the Gamma month is %+v, want one from %s", entry.name, term, entry.wantStart)
 			}
-			connect.AssertEqual(t, otherPlanTestBalance(clientSession), (*CryptoOtherPlan)(nil))
+			connect.AssertEqual(t, otherPlanTestFullBalance(clientSession).GammaOtherPlan, (*CryptoOtherPlan)(nil))
 
 			result := besidePlanTestRun(t, ctx, networkId, model.SubscriptionMarketGamma)
 			connect.AssertEqual(t, gammaAccountRenews(model.GetGammaAccount(ctx, networkId)), true)
-			said := otherPlanTestBalance(clientSession)
+			balance := otherPlanTestFullBalance(clientSession)
+			said := balance.GammaOtherPlan
+			// the apps say "your crypto payment arrived" for this one
+			connect.AssertEqual(t, balance.CryptoOtherPlan, (*CryptoOtherPlan)(nil))
+			if balance.PaidTimeEnd == nil || !balance.PaidTimeEnd.Equal(term.endTime.Add(-manualPaymentGracePeriod)) {
+				t.Fatalf("beside %s the next plan would start at %v, want the end of the Gamma month", entry.name, balance.PaidTimeEnd)
+			}
 			switch entry.market {
 			case model.SubscriptionMarketBittensor:
 				connect.AssertEqual(t, len(result.Plans), 0)

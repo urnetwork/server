@@ -19,6 +19,7 @@ func TestTurnOffOtherRenewalsRegisteredInProduction(t *testing.T) {
 	for _, name := range []string{
 		task.NewTaskTargetWithPost(controller.TurnOffOtherRenewals, controller.TurnOffOtherRenewalsPost).TargetFunctionName(),
 		task.NewTaskTargetWithPost(controller.TurnOffRenewalsBesidePlan, controller.TurnOffRenewalsBesidePlanPost).TargetFunctionName(),
+		task.NewTaskTargetWithPost(controller.MoveStripeRenewal, controller.MoveStripeRenewalPost).TargetFunctionName(),
 	} {
 		if !worker.HasTarget(name) {
 			t.Fatalf("the production worker does not register %s", name)

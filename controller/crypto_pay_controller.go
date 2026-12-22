@@ -743,9 +743,10 @@ func cryptoTermForNetwork(ctx context.Context, networkId server.Id, now time.Tim
 // decorateCryptoPay fills the balance result's crypto fields: the coins that
 // can be paid with now (the available list of GET /pay/crypto/assets; every
 // app offers each coin it names, so the unavailable ones are not sent) and
-// the network's one-time crypto term, and the other plan that renewed when that
-// term, or a plan paid with gamma, was paid (crypto_other_plan.go). Never fails
-// the balance: a failed read leaves them out.
+// the network's one-time crypto term, the other plan that renewed when that
+// term, a plan paid with gamma, or a card plan was paid (crypto_other_plan.go),
+// and when the Pro already paid for ends (model.GetPaidProCoverEnd).
+// Never fails the balance: a failed read leaves them out.
 func decorateCryptoPay(result *SubscriptionBalanceResult, clientSession *session.ClientSession) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -763,9 +764,11 @@ func decorateCryptoPay(result *SubscriptionBalanceResult, clientSession *session
 		networkId := clientSession.ByJwt.NetworkId
 		now := server.NowUtc()
 		result.CryptoTerm = cryptoTermForNetwork(clientSession.Ctx, networkId, now)
-		otherPlan := getCryptoOtherPlan(clientSession.Ctx, networkId)
-		if otherPlan != nil && (result.CryptoTerm != nil || boughtPlanRuns(clientSession.Ctx, networkId, model.SubscriptionMarketGamma, now)) {
-			result.CryptoOtherPlan = otherPlan
+		result.CryptoOtherPlan = shownOtherPlan(clientSession.Ctx, networkId, "", now)
+		result.CardOtherPlan = shownOtherPlan(clientSession.Ctx, networkId, model.SubscriptionMarketStripe, now)
+		result.GammaOtherPlan = shownOtherPlan(clientSession.Ctx, networkId, model.SubscriptionMarketGamma, now)
+		if 0 < len(result.Subscriptions) {
+			result.PaidTimeEnd = model.GetPaidProCoverEnd(clientSession.Ctx, networkId, now)
 		}
 	}
 }

@@ -261,9 +261,6 @@ func TestCryptoCreditRenewalBalanceRevenueAndOffer(t *testing.T) {
 		connect.AssertEqual(t, term.Market, model.SubscriptionMarketZcash)
 		connect.AssertEqual(t, term.GraceEndTime.Equal(renewal.endTime), true)
 		connect.AssertEqual(t, term.GraceEndTime.Sub(term.TermEndTime), manualPaymentGracePeriod)
-
-		// a crypto year blocks no new card purchase
-		connect.AssertEqual(t, subscriptionMarketsBlockNewPurchase(model.GetActiveSubscriptionRenewalMarkets(ctx, networkId, model.SubscriptionTypeSupporter), false), false)
 	})
 }
 

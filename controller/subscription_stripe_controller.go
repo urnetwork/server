@@ -590,7 +590,7 @@ func StripeWebhook(
 	} else if stripeWebhook.Type == "customer.subscription.updated" && stripeWebhook.Data != nil {
 
 		// the customer canceled or resumed a card plan in Stripe's billing portal
-		cryptoOtherPlanStripeUpdated(stripeWebhook.Data.Object, clientSession)
+		otherPlanStripeUpdated(stripeWebhook.Data.Object, clientSession)
 		return &StripeWebhookResult{}, nil
 
 	}
@@ -895,12 +895,16 @@ type StripeInvoiceExpanded struct {
 	Status string `json:"status"`
 	// in the currency's minor unit; 0 for a trial or a fully discounted invoice
 	// (stripeInvoiceTookPayment)
-	AmountPaid   int64                   `json:"amount_paid"`
-	Customer     *StripeCustomerExpanded `json:"customer"`
-	Lines        *StripeLineItems        `json:"lines"`
-	Subscription *struct {
+	AmountPaid    int64                   `json:"amount_paid"`
+	Total         int64                   `json:"total"`
+	BillingReason string                  `json:"billing_reason"`
+	Customer      *StripeCustomerExpanded `json:"customer"`
+	Lines         *StripeLineItems        `json:"lines"`
+	Subscription  *struct {
 		ID       string            `json:"id"`
 		Metadata map[string]string `json:"metadata"`
+		// unix seconds; 0 for none
+		TrialEnd int64 `json:"trial_end"`
 	} `json:"subscription"`
 }
 
@@ -952,13 +956,24 @@ type stripeInvoiceCredit struct {
 	// the window's end: paidEndTime plus the grace of the invoice's payment
 	// (stripeGraceSettings)
 	endTime time.Time
+	// the subscription's trial_end, unix seconds; 0 for none
+	trialEnd int64
+}
+
+// Whether the invoice's period starts a card plan: its first invoice, or the
+// first after days it charged nothing for, a free trial or days paid ahead.
+func (self *stripeInvoiceCredit) startsPlan(billingReason string) bool {
+	return billingReason == stripeInvoiceBillingReasonSubscriptionCreate ||
+		0 < self.trialEnd && self.trialEnd == self.startTime.Unix()
 }
 
 // Resolves the network from the subscription's network_id metadata, then the
 // checkout session's client_reference_id. Nothing else names a network: the
 // legacy customer-email fallback is removed (UPGRADE.md S11), because a Stripe
 // customer email that matches a different account credited that account.
-// A nil result means a non-subscription invoice, not an unresolved destination.
+// A nil result means an invoice with nothing to credit: a non-subscription one,
+// or the $0 one Stripe makes when the server moves the next charge
+// (subscription_stripe_paid_ahead.go). It is not an unresolved destination.
 func stripeResolveInvoiceCredit(
 	invoiceId string,
 	clientSession *session.ClientSession,
@@ -1022,6 +1037,12 @@ func stripeResolveInvoiceCredit(
 
 	if subscriptionId == "" {
 		glog.Infof("Invoice does not have a subscription in its line items")
+		return nil, nil
+	}
+
+	if fullInvoice.Total == 0 && fullInvoice.BillingReason == "subscription_update" &&
+		fullInvoice.Subscription != nil && fullInvoice.Subscription.Metadata[stripeMetadataPaidAhead] != "" {
+		glog.Infof("Invoice %s only moves the next charge of subscription %s", invoiceId, subscriptionId)
 		return nil, nil
 	}
 
@@ -1093,6 +1114,9 @@ func stripeResolveInvoiceCredit(
 		startTime:      time.Unix(periodStart, 0).UTC(),
 		paidEndTime:    paidEndTime,
 		endTime:        paidEndTime.Add(grace),
+	}
+	if fullInvoice.Subscription != nil {
+		credit.trialEnd = fullInvoice.Subscription.TrialEnd
 	}
 	return credit, nil
 }
@@ -1314,6 +1338,11 @@ const stripeCreditWithheldReasonPaymentReversed = "payment_reversed"
 // already in the ledger. A partial refund credits: what the charge bought
 // stays paid for. A refund processed after the credit commits reads the
 // credit in its own transaction and ends it (stripeHandleRefundInConn).
+//
+// The first payment of a card plan made while the network has Pro it already
+// paid for buys the days after them, so no day is paid for twice: the period
+// keeps its length and waits, Stripe's next charge moves with it, and the other
+// plans' renewals are turned off (subscription_stripe_paid_ahead.go).
 func stripeCreditInvoicePaidInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -1322,8 +1351,6 @@ func stripeCreditInvoicePaidInTx(
 	netRevenue model.NanoCents,
 ) (credited bool, returnErr error) {
 	networkId := credit.networkId
-	startTime := credit.startTime
-	endTime := credit.endTime
 	if err := model.LockPaymentNetworkInTx(tx, ctx, networkId); err != nil {
 		return false, err
 	}
@@ -1371,7 +1398,14 @@ func stripeCreditInvoicePaidInTx(
 
 	// the invoice's billing period; endTime runs the grace of its payment past
 	// it (stripeResolveInvoiceCredit)
-	paidEndTime := credit.paidEndTime
+	startTime := credit.startTime
+	startsPaidPlan := 0 < netRevenue && credit.startsPlan(invoice.BillingReason)
+	if startsPaidPlan {
+		startTime = model.PaidProCoverEndInTx(tx, ctx, networkId, credit.startTime)
+	}
+	wait := startTime.Sub(credit.startTime)
+	paidEndTime := credit.paidEndTime.Add(wait)
+	endTime := credit.endTime.Add(wait)
 	subscriptionRenewal := model.SubscriptionRenewal{
 		NetworkId:          networkId,
 		SubscriptionType:   model.SubscriptionTypeSupporter,
@@ -1408,7 +1442,15 @@ func stripeCreditInvoicePaidInTx(
 	)
 	// the period's data: the full Pro grant for the cycle it starts
 	model.GrantProCycleInTx(tx, ctx, networkId)
-	stripeRecordSecondSubscriptionInTx(tx, ctx, credit, invoice, server.NowUtc())
+	now := server.NowUtc()
+	stripeRecordSecondSubscriptionInTx(tx, ctx, credit, invoice, now)
+	if startsPaidPlan {
+		taskSession := session.NewLocalClientSession(ctx, "0.0.0.0:0", nil)
+		if 0 < wait {
+			scheduleMoveStripeRenewalInTx(tx, taskSession, credit, invoiceId, now)
+		}
+		scheduleTurnOffRenewalsBesidePlanInTx(tx, taskSession, networkId, model.SubscriptionMarketStripe, now)
+	}
 
 	// the ledger row is new: this invoice is a new payment, posted once the
 	// transaction commits
@@ -1420,14 +1462,15 @@ func stripeCreditInvoicePaidInTx(
 }
 
 // stripeRecordSecondSubscriptionInTx records for an operator, once per invoice,
-// a new subscription that starts while another one bills the network: the
-// customer pays for the same days twice. stripeNewSubscriptionRefusal refuses
-// that when a checkout is made, so two checkouts opened before either was paid
-// can both be paid, and only the credit sees the second. It runs after the
-// credit's own rows and under the network's cycle lock
-// (model.OtherBillingProMarketInTx), so of two credits at once the later one
-// finds the earlier. The credit stands: nothing is refunded or canceled here. A
-// renewal, a plan switch and a window that is already over record nothing.
+// a new card subscription that starts while another one bills the network: the
+// customer pays twice. stripeNewSubscriptionRefusal refuses that when a checkout
+// is made, so two checkouts opened before either was paid can both be paid, and
+// only the credit sees the second. It runs after the credit's own rows and under
+// the network's cycle lock (model.OtherSubscriptionRunsInTx), so of two credits at
+// once the later one finds the earlier. The credit stands: nothing is refunded or
+// canceled here, since only the customer knows which one to keep. A renewal, a
+// plan switch and a window that is already over record nothing, and neither does
+// another store's plan, whose renewal is turned off (crypto_other_plan.go).
 func stripeRecordSecondSubscriptionInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -1442,8 +1485,7 @@ func stripeRecordSecondSubscriptionInTx(
 		return
 	}
 	networkId := credit.networkId
-	otherMarket := model.OtherBillingProMarketInTx(tx, ctx, networkId, model.SubscriptionMarketStripe, invoice.Id, now)
-	if otherMarket == "" {
+	if !model.OtherSubscriptionRunsInTx(tx, ctx, networkId, model.SubscriptionMarketStripe, invoice.Id, now) {
 		return
 	}
 	model.AddPaymentReconciliationEventOnceInTx(tx, ctx, &model.PaymentReconciliationEvent{
@@ -1454,10 +1496,10 @@ func stripeRecordSecondSubscriptionInTx(
 		Evidence:  invoice.Id,
 		Details: map[string]any{
 			"subscription": credit.subscriptionId,
-			"other_market": otherMarket,
+			"other_market": model.SubscriptionMarketStripe,
 		},
 	})
-	glog.Warningf("[sub]invoice %s starts a second subscription beside a %s one; credited, and recorded for an operator\n", invoice.Id, otherMarket)
+	glog.Warningf("[sub]invoice %s starts a second card subscription; credited, and recorded for an operator\n", invoice.Id)
 }
 
 // ----- refunds / disputes (UPGRADE.md §2 S7) -----
@@ -3060,13 +3102,13 @@ func StripeCreateCheckoutSession(
 	switch args.ItemId {
 
 	case StripeItemProMonthly, StripeItemProYearly:
-		// never start a second subscription while one is active (see StripePaymentSheet)
+		// never start a second card subscription while one is active (see StripePaymentSheet)
 		customerId := ""
 		if existing, _ := model.GetStripeCustomer(clientSession); existing != nil {
 			customerId = *existing
 		}
 		if refusal := stripeNewSubscriptionRefusal(clientSession, customerId); refusal != "" {
-			glog.Infof("[stripe]checkout: network %s already has an active subscription\n", networkId)
+			glog.Infof("[stripe]checkout: network %s already has a card subscription\n", networkId)
 			return stripeCheckoutError(PurchaseErrorCodeAlreadySubscribed, refusal), nil
 		}
 

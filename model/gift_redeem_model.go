@@ -550,9 +550,10 @@ func NetworkLastGiftWindowEnd(ctx context.Context, networkId server.Id) (end tim
 const rebaseQueuedGiftYearsBatchSize = 1000
 
 // RebaseQueuedGiftYears is the hourly reconciliation of the queue of Pro terms
-// that wait: gift years, and terms paid with a coin or gamma (queuedProMarkets). A
+// that wait: gift years, terms paid with a coin or gamma, and card periods
+// (queuedProMarkets). A
 // gift year redeemed while the network had paid Pro is queued after that cover
-// (giftProCoverEndInTx), and so is a coin term (PaidProCoverEndInTx). When the
+// (giftProCoverEndInTx), and so are the others (PaidProCoverEndInTx). When the
 // cover then ends early (a store refund or revocation, a card period cut, a
 // refunded gift year ahead of it), the queued terms would leave the network
 // without Pro until their start. So for every network with a term queued after
@@ -586,8 +587,8 @@ func RebaseQueuedGiftYears(ctx context.Context, now time.Time) (rebased map[serv
 	return
 }
 
-// The networks with a gift year, a coin term or a gamma term queued after now
-// and no paid cover at now.
+// The networks with a term of queuedProMarkets queued after now and no paid cover
+// at now.
 func rebaseQueuedGiftYearCandidates(ctx context.Context, now time.Time) (networkIds []server.Id) {
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(

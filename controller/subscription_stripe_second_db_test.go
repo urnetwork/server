@@ -117,9 +117,9 @@ func TestSecondCardSubscriptionCreditedAtOnceIsRecordedOnce(t *testing.T) {
 	})
 }
 
-// What a new card subscription stands beside: another store's plan is recorded,
-// a trial's first invoice of nothing included; a plan that bills nobody again,
-// a period that is over, and a window credited after its own end are not.
+// Only another card plan is recorded: any other plan's renewal is turned off
+// (crypto_other_plan.go), or it never renews. A card period that is over, and a
+// first invoice credited after its own period, record nothing.
 func TestSecondCardSubscriptionBesideOtherPlans(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -127,52 +127,37 @@ func TestSecondCardSubscriptionBesideOtherPlans(t *testing.T) {
 		day := 24 * time.Hour
 		paid := model.UsdToNanoCents(5)
 		start, paidEnd := now.Add(-time.Minute), now.Add(30*day)
-		gamma := func(networkId server.Id, autoRenew bool) {
-			server.Tx(ctx, func(tx server.PgTx) {
-				model.RecordGammaAccountPaymentInTx(tx, ctx, networkId, gammaTestColdkey, model.SolanaPlanYearly, model.PriceTierStandard, now)
-			})
-			cryptoDbExec(ctx, `UPDATE gamma_account SET auto_renew = $2 WHERE network_id = $1`, networkId, autoRenew)
-		}
 
 		for _, entry := range []struct {
 			name string
 			// the plan the new subscription stands beside
 			market       string
 			otherPaidEnd time.Time
-			prepare      func(networkId server.Id)
 			// the new subscription's first invoice
 			start   time.Time
 			paidEnd time.Time
 			revenue model.NanoCents
-			// the market recorded, "" for no record
-			want string
+			want    bool
 		}{
-			{"an App Store plan", model.SubscriptionMarketApple, now.Add(20 * day), nil, start, paidEnd, paid, model.SubscriptionMarketApple},
-			{"a Google Play plan, by a trial", model.SubscriptionMarketGoogle, now.Add(20 * day), nil, start, paidEnd, 0, model.SubscriptionMarketGoogle},
-			{"a renewing Gamma plan", model.SubscriptionMarketGamma, now.Add(20 * day), func(networkId server.Id) { gamma(networkId, true) }, start, paidEnd, paid, model.SubscriptionMarketGamma},
-			{"a Gamma plan, its renewal off", model.SubscriptionMarketGamma, now.Add(20 * day), func(networkId server.Id) { gamma(networkId, false) }, start, paidEnd, paid, ""},
-			{"a coin year", model.SubscriptionMarketMonero, now.Add(20 * day), nil, start, paidEnd, paid, ""},
-			{"a gift year", model.SubscriptionMarketGift, now.Add(20 * day), nil, start, paidEnd, paid, ""},
-			{"a manual grant", model.SubscriptionMarketManual, now.Add(20 * day), nil, start, paidEnd, paid, ""},
-			{"a card period that is over, in its grace", model.SubscriptionMarketStripe, now.Add(-day), nil, start, paidEnd, paid, ""},
-			{"an App Store plan, credited after its own end", model.SubscriptionMarketApple, now.Add(20 * day), nil, now.Add(-32 * day), now.Add(-2 * day), paid, ""},
+			{"a card plan", model.SubscriptionMarketStripe, now.Add(20 * day), start, paidEnd, paid, true},
+			{"a card plan, by a trial", model.SubscriptionMarketStripe, now.Add(20 * day), start, paidEnd, 0, true},
+			{"an App Store plan", model.SubscriptionMarketApple, now.Add(20 * day), start, paidEnd, paid, false},
+			{"a Google Play plan, by a trial", model.SubscriptionMarketGoogle, now.Add(20 * day), start, paidEnd, 0, false},
+			{"a Gamma plan", model.SubscriptionMarketGamma, now.Add(20 * day), start, paidEnd, paid, false},
+			{"a coin year", model.SubscriptionMarketMonero, now.Add(20 * day), start, paidEnd, paid, false},
+			{"a card period that is over, in its grace", model.SubscriptionMarketStripe, now.Add(-day), start, paidEnd, paid, false},
+			{"a card plan, credited after its own end", model.SubscriptionMarketStripe, now.Add(20 * day), now.Add(-32 * day), now.Add(-2 * day), paid, false},
 		} {
 			networkId := secondSubscriptionTestNetwork(t, ctx)
 			runningPlanWindow(t, ctx, networkId, entry.market, now.Add(-40*day), entry.otherPaidEnd, manualPaymentGracePeriod, paid)
-			if entry.prepare != nil {
-				entry.prepare(networkId)
-			}
 			invoiceId := "in_beside_" + networkId.String()
 			credited, err := secondSubscriptionTestCredit(ctx, networkId, invoiceId, stripeInvoiceBillingReasonSubscriptionCreate, entry.start, entry.paidEnd, entry.revenue)
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, credited, true)
 
-			details := paymentEventDetailsForEvidence(t, ctx, model.SubscriptionMarketStripe, model.PaymentReconcileActionSecondSubscription, invoiceId)
-			switch {
-			case entry.want == "" && len(details) != 0:
-				t.Fatalf("a card subscription beside %s was recorded: %v", entry.name, details)
-			case entry.want != "" && (len(details) != 1 || details[0]["other_market"] != entry.want):
-				t.Fatalf("a card subscription beside %s recorded %v, want %s once", entry.name, details, entry.want)
+			count := countPaymentReconciliationEventRows(t, ctx, model.SubscriptionMarketStripe, model.PaymentReconcileActionSecondSubscription, invoiceId)
+			if want := map[bool]int{true: 1}[entry.want]; count != want {
+				t.Fatalf("a card subscription beside %s is recorded %d times, want %d", entry.name, count, want)
 			}
 		}
 	})

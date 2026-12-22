@@ -200,13 +200,14 @@ func stripeCardCheckFlow(sub *stripe.Subscription) string {
 	return stripeCardCheckFlowCheckout
 }
 
-// stripeSubscriptionInTrial reports whether the subscription is in its trial,
-// so its card has not been charged yet.
+// stripeSubscriptionInTrial reports whether the subscription is in its free
+// trial, so its card has not been charged yet.
 func stripeSubscriptionInTrial(sub *stripe.Subscription, now time.Time) bool {
 	return sub != nil &&
 		sub.Status == stripe.SubscriptionStatusTrialing &&
 		0 < sub.TrialEnd &&
-		now.Before(time.Unix(sub.TrialEnd, 0))
+		now.Before(time.Unix(sub.TrialEnd, 0)) &&
+		stripePaidAheadInvoice(sub.Metadata, sub.TrialEnd) == ""
 }
 
 // The HTTP status of a Stripe api error; 0 for any other error.

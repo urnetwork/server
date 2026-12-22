@@ -8,9 +8,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -33,9 +37,12 @@ type otherPlanStripe struct {
 	customers map[string][]string
 	// invoice id -> the subscription id it billed, "" for none
 	invoices map[string]string
+	// invoice id -> what the invoice says besides its subscription
+	invoiceFields map[string]map[string]any
 	// every change is refused
 	refuse bool
-	// "<subscription id> period end" and "<subscription id> now", in order
+	// "<subscription id> period end", "<subscription id> now" and "<subscription
+	// id> charge at <unix seconds>", in order
 	turnedOff []string
 }
 
@@ -46,6 +53,35 @@ func (self *otherPlanStripe) set(invoiceId string, sub map[string]any) string {
 	self.subs[id] = sub
 	self.invoices[invoiceId] = id
 	return id
+}
+
+// The paid invoice of a period of the subscription, as Stripe answers it.
+func (self *otherPlanStripe) bill(invoiceId string, subscriptionId string, billingReason string, total int, start time.Time, end time.Time) *StripeEventInvoiceObject {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.invoices[invoiceId] = subscriptionId
+	self.invoiceFields[invoiceId] = map[string]any{
+		"status":         "paid",
+		"total":          total,
+		"amount_paid":    total,
+		"billing_reason": billingReason,
+		"customer":       map[string]any{"id": "cus_synthetic"},
+		"lines": map[string]any{"data": []map[string]any{{
+			"type":         "subscription",
+			"subscription": subscriptionId,
+			"period":       map[string]any{"start": start.Unix(), "end": end.Unix()},
+		}}},
+	}
+	return &StripeEventInvoiceObject{Id: invoiceId, BillingReason: billingReason, Total: total}
+}
+
+func (self *otherPlanStripe) sub(id string) (sub *stripeCustomerSubscription) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	subJson, err := json.Marshal(self.subs[id])
+	server.Raise(err)
+	server.Raise(json.Unmarshal(subJson, &sub))
+	return
 }
 
 func (self *otherPlanStripe) setRefuse(refuse bool) {
@@ -68,9 +104,10 @@ func (self *otherPlanStripe) changes() []string {
 
 func installOtherPlanStripe(t testing.TB) *otherPlanStripe {
 	fake := &otherPlanStripe{
-		subs:      map[string]map[string]any{},
-		customers: map[string][]string{},
-		invoices:  map[string]string{},
+		subs:          map[string]map[string]any{},
+		customers:     map[string][]string{},
+		invoices:      map[string]string{},
+		invoiceFields: map[string]map[string]any{},
 	}
 	answer := func(w http.ResponseWriter, status int, body any) {
 		w.Header().Set("Content-Type", "application/json")
@@ -107,10 +144,41 @@ func installOtherPlanStripe(t testing.TB) *otherPlanStripe {
 			answer(w, http.StatusNotFound, map[string]any{})
 			return
 		}
-		answer(w, http.StatusOK, map[string]any{"id": r.PathValue("id"), "object": "invoice", "customer": "cus_synthetic", "subscription": fake.subs[id]})
+		invoice := map[string]any{"id": r.PathValue("id"), "object": "invoice", "customer": "cus_synthetic", "subscription": fake.subs[id]}
+		maps.Copy(invoice, fake.invoiceFields[r.PathValue("id")])
+		answer(w, http.StatusOK, invoice)
+	})
+	mux.HandleFunc("GET /v1/subscriptions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		fake.stateLock.Lock()
+		defer fake.stateLock.Unlock()
+		sub, ok := fake.subs[r.PathValue("id")]
+		if !ok {
+			answer(w, http.StatusNotFound, map[string]any{})
+			return
+		}
+		answer(w, http.StatusOK, sub)
 	})
 	mux.HandleFunc("POST /v1/subscriptions/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err != nil || r.PostForm.Get("cancel_at_period_end") != "true" || len(r.PostForm) != 1 {
+		err := r.ParseForm()
+		if chargeAt, parseErr := strconv.ParseInt(r.PostForm.Get("trial_end"), 10, 64); err == nil && parseErr == nil {
+			// as Stripe: the period runs to that date, and nothing is charged now
+			if r.PostForm.Get("proration_behavior") != "none" || chargeAt <= time.Now().Unix() {
+				t.Errorf("the next charge of subscription %s moves with %v", r.PathValue("id"), r.PostForm)
+			}
+			change(w, r.PathValue("id"), fmt.Sprintf("charge at %d", chargeAt), func(sub map[string]any) {
+				sub["status"] = "trialing"
+				sub["trial_end"] = chargeAt
+				sub["cancel_at_period_end"] = r.PostForm.Get("cancel_at_period_end") == "true"
+				sub["items"].(map[string]any)["data"].([]map[string]any)[0]["current_period_end"] = chargeAt
+				for name, values := range r.PostForm {
+					if key, ok := strings.CutPrefix(name, "metadata["); ok {
+						sub["metadata"].(map[string]any)[strings.TrimSuffix(key, "]")] = values[0]
+					}
+				}
+			})
+			return
+		}
+		if err != nil || r.PostForm.Get("cancel_at_period_end") != "true" || len(r.PostForm) != 1 {
 			t.Errorf("an update of subscription %s sends %v", r.PathValue("id"), r.PostForm)
 		}
 		change(w, r.PathValue("id"), "period end", func(sub map[string]any) { sub["cancel_at_period_end"] = true })
@@ -254,11 +322,16 @@ func otherRenewalsTestDropInTx(tx server.PgTx, ctx context.Context, name string,
 	))
 }
 
-// What the balance says about the other plan.
+// What the balance says about the other plan after a coin plan.
 func otherPlanTestBalance(clientSession *session.ClientSession) *CryptoOtherPlan {
-	result := &SubscriptionBalanceResult{}
+	return otherPlanTestFullBalance(clientSession).CryptoOtherPlan
+}
+
+func otherPlanTestFullBalance(clientSession *session.ClientSession) *SubscriptionBalanceResult {
+	result, err := SubscriptionBalance(clientSession)
+	server.Raise(err)
 	decorateCryptoPay(result, clientSession)
-	return result.CryptoOtherPlan
+	return result
 }
 
 // A coin year is credited beside each plan the server can turn off: the credit
@@ -406,9 +479,9 @@ func TestCoinCreditAsksToCancelAnAppStorePlan(t *testing.T) {
 			// the customer cancels it
 			states[handle] = &subscriptionStoreState{Active: true, AutoRenew: &no, CancelAtPeriodEnd: true, EndTime: &paidEnd}
 			if entry.byNotification {
-				cryptoOtherPlanRenewalChanged(ctx, networkId, model.SubscriptionMarketApple, true)
+				otherPlanRenewalChanged(ctx, networkId, model.SubscriptionMarketApple, true)
 				connect.AssertEqual(t, otherPlanTestBalance(clientSession) != nil, true)
-				cryptoOtherPlanRenewalChanged(ctx, networkId, model.SubscriptionMarketApple, false)
+				otherPlanRenewalChanged(ctx, networkId, model.SubscriptionMarketApple, false)
 				connect.AssertEqual(t, otherPlanTestBalance(clientSession), (*CryptoOtherPlan)(nil))
 			}
 			result = otherRenewalsTestRun(t, ctx, networkId)

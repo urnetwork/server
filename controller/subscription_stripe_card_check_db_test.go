@@ -251,7 +251,7 @@ func TestStripeTrialCardCheckPaymentSheet(t *testing.T) {
 		addStripeCardCheckTrial(fake, retry, "retrybad", true, "fail")
 		deliverStripeCardCheckEvent(t, ctx, "setup_intent.succeeded", stripeCardCheckSetupIntent(retry.customerId, "pm_retrybad"))
 		connect.AssertEqual(t, fake.metadata("sub_retrybad")["card_check"], "cvc_failed")
-		connect.AssertEqual(t, stripeNetworkSubscriptionBills(ctx, retry.networkId, retry.customerId), false)
+		connect.AssertEqual(t, stripeCustomerSubscriptionBills(retry.customerId), false)
 		connect.AssertEqual(t, stripeNewSubscriptionRefusal(retry.clientSession, retry.customerId), "")
 		// StripePaymentSheet replaces the abandoned sheet before it makes the new one
 		stripeCancelPendingPaymentSheetSubscriptions(retry.customerId, retry.networkId, "")

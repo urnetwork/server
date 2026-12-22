@@ -252,6 +252,15 @@ type SubscriptionBalanceResult struct {
 	// (crypto_other_plan.go). Omitted when there is nothing to say, and never
 	// there before the credit.
 	CryptoOtherPlan *CryptoOtherPlan `json:"crypto_other_plan,omitempty"`
+	// CardOtherPlan is the same for a card plan: another plan that renewed when
+	// its first payment was credited.
+	CardOtherPlan *CryptoOtherPlan `json:"card_other_plan,omitempty"`
+	// GammaOtherPlan is the same for a plan paid with gamma.
+	GammaOtherPlan *CryptoOtherPlan `json:"gamma_other_plan,omitempty"`
+	// PaidTimeEnd is when a plan bought now by card, with a coin or with gamma
+	// starts, while Pro already paid for pushes it back; absent otherwise. A free
+	// trial, a free grant and a grace push nothing back.
+	PaidTimeEnd *time.Time `json:"paid_time_end,omitempty"`
 
 	// ----- failed renewals (subscription_stripe_dunning.go) -----
 	// PaymentPastDue is set while a store retries a payment that did not go
@@ -1323,7 +1332,7 @@ func playWebhook(
 				}
 				networkId = boundNetworkId
 			}
-			cryptoOtherPlanRenewalChanged(clientSession.Ctx, networkId, model.SubscriptionMarketGoogle, playSubscriptionRenews(sub))
+			otherPlanRenewalChanged(clientSession.Ctx, networkId, model.SubscriptionMarketGoogle, playSubscriptionRenews(sub))
 
 			minExpiryTime := sub.LineItems[0].RequireExpiryTime()
 			for _, item := range sub.LineItems[1:] {

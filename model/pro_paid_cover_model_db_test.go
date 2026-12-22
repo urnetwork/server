@@ -120,6 +120,11 @@ func TestPaidProCoverEnd(t *testing.T) {
 			if end := coverEnd(server.TxReadCommitted); !end.Equal(want) {
 				t.Fatalf("%s: the paid Pro ends %s, want %s", name, end, want)
 			}
+			// what the balance says: nothing when a plan would start now
+			end := GetPaidProCoverEnd(ctx, networkId, now)
+			if (end == nil) != want.Equal(now) || end != nil && !end.Equal(want) {
+				t.Fatalf("%s: a plan bought now is said to start %v, want %s", name, end, want)
+			}
 		}
 
 		requireEnd("no plan", now)
