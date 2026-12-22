@@ -7,6 +7,8 @@ nightly stack - sidecare2e TestE2eWorldGitHost
 nightly stack - sidecare2e TestE2eOutsidePartiesTeam TestE2eOutsidePartiesSupport
 nightly stack - sidecare2e TestE2eWorldGitHost TestE2eWorldGitHostConnection
 nightly stack - sidecare2e TestE2eControlPlaneConcurrencyQuota
+nightly stack - sidecare2e TestE2eCaseCloseFindsEachPlantedFault TestE2eCaseDeviceSleepsWakesAndMoves TestE2eCaseComputerSleepsAndWakes
+nightly stack - sidecare2e TestE2eCasePersonDecidesOnTheirPhone TestE2eCasePersonAnswersAtATerminal TestE2eCaseClockRunsTheDevices TestE2eCaseClockSendsTheGraceNoticesOnTheirDays
 
 # Package coverage for the API, controllers, worker, and block hosts.
 nightly stack - controller TestTlsCertsInstallFollowsSidecarYmlAndTheConfigMount TestSidecarSyncVersionsAndCore TestComputePlayReportAndNotificationCreditOnce
