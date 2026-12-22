@@ -76,12 +76,7 @@ type merge6World struct {
 // Runs body once both Teams stand.
 func runMerge6(t *testing.T, name string, checkpointCount int, body func(ctx context.Context, t testing.TB, world *merge6World, qualification *userReviewQualification)) {
 	qualification := qualifyUserReview(t, name, checkpointCount)
-	closeSettings := defaultCaseCloseSettings("MERGE-6")
-	closeSettings.Close.Leftovers.SharedGoroutines = append(closeSettings.Close.Leftovers.SharedGoroutines, &sidecartest.CaseSharedGoroutine{
-		Frame: "pebble/v2/va.VAImpl.processTasks", Rest: "chan receive",
-		Reason: "the validation loop of the local ACME server, which its library gives no way to end",
-	})
-	closing := newCaseClose(t, "MERGE-6", closeSettings)
+	closing := newCaseClose(t, "MERGE-6", defaultPebbleCaseCloseSettings("MERGE-6"))
 	closing.leaveOut("the case counts each copied, removed and kept row by its table", sidecartest.CaseCheckOnce)
 	closing.leaveOut("the case moves the ledger's clock and reads the closed account's own totals", sidecartest.CaseCheckMoney)
 	closing.leaveOut("a deleted Team's signed log goes with it", sidecartest.CaseCheckRecord)
