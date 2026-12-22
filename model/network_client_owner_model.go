@@ -287,6 +287,9 @@ const (
 	// QD-1421: an egress window is a sidecar's child with no no-egress claim,
 	// never a forwarding, ephemeral or proxy client
 	clientEgressWindowMessage = "An egress window is a child of a sidecar's own client, with no other mark."
+	// QD-1699: a new top-level client's no-egress claim lasts its life, which
+	// only a strict_exp client's tokens are held to
+	clientNoEgressStrictExpMessage = "Only a sidecar client that keeps strict_exp can declare no egress."
 	// an auth key that does not admit: unknown, expired or spent, said alike
 	networkEnrollAuthKeyInvalidMessage = "The auth key is not valid."
 	// D-TRUST-3: until stage 2 is live, a strict_exp client exists only in a

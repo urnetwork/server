@@ -1044,6 +1044,18 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				}
 				marks = egressMarks
 			}
+			// a new top-level client that declares no egress is exempt from the
+			// client caps for its life, so it is a strict_exp one (QD-1699). A
+			// child takes its parent's marks, and a client made before this rule
+			// keeps its own at a re-auth
+			if authClient.SourceClientId == nil && marks.declaresNoEgress && !marks.strictExp {
+				authClientResult = &AuthNetworkClientResult{
+					Error: &AuthNetworkClientError{
+						Message: clientNoEgressStrictExpMessage,
+					},
+				}
+				return
+			}
 			if message, code := refuseClientMarks(clientSession.ByJwt.NetworkId, marks, authClient.ProxyConfig != nil); message != "" {
 				authClientResult = &AuthNetworkClientResult{
 					Error: &AuthNetworkClientError{

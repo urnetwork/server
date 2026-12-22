@@ -316,7 +316,7 @@ func (self *merge5Network) apiKey(ctx context.Context, t testing.TB) string {
 func (self *merge5Network) apiKeyClient(ctx context.Context, t testing.TB, apiKey string, name string, noEgress bool) (client *merge5Client, refusal string) {
 	t.Helper()
 	status, body, err := self.world.T3().Api().Call(ctx, http.MethodPost, "/network/auth-client", "Bearer "+apiKey,
-		&model.AuthNetworkClientArgs{Description: name, DeviceSpec: "synthetic", DeclaresNoEgress: noEgress})
+		&model.AuthNetworkClientArgs{Description: name, DeviceSpec: "synthetic", DeclaresNoEgress: noEgress, StrictExp: noEgress})
 	if err != nil {
 		t.Fatalf("make %s with the API key: %v", name, err)
 	}
