@@ -581,7 +581,7 @@ func TestE2eUserTmpl17(t *testing.T) {
 		if !slices.Equal(versions, []string{"1.1"}) {
 			t.Fatalf("the gallery shows Guardrails %v", versions)
 		}
-		world.expireDue(ctx, t, tmpl17Trigger)
+		world.expireDue(ctx, t, api.Schedule, tmpl17Trigger)
 		world.awaitRuns(ctx, t, "acme/api", 1)
 		if runs, ran := world.host.ran("acme/api", "golangci-lint"); len(runs) != 1 || !slices.Equal(ran, []string{before}) || runs[0].RunnerId != world.room.device.Sidecar().Identity().SidecarId {
 			t.Fatalf("Monday's run of Guardrails 1.0 ran golangci-lint %v in %+v", ran, runs)
@@ -647,7 +647,7 @@ func TestE2eUserTmpl17(t *testing.T) {
 			t.Fatal(err)
 		}
 		reported := world.watchRoom(t)
-		world.expireDue(ctx, t, tmpl17Trigger)
+		world.expireDue(ctx, t, api.Schedule, tmpl17Trigger)
 		reported(ctx, t)
 		world.awaitSchedule(ctx, t, api.Program, "the schedule still to wait past its due time", held)
 		if runs, _ := world.host.ran("acme/api", ""); len(runs) != 1 || len(world.host.delivered("acme/api")) != 1 {
