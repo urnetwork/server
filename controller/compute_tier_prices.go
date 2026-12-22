@@ -10,6 +10,15 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// The providers this deployment enables, a new copy each call. A pending test puts its own in place.
+var computeTierProviderSettings = func() *computeservice.ComputeProviderSettings {
+	settings := computeservice.DefaultComputeProviderSettings()
+	if name, err := server.Env(); err == nil {
+		settings.Environment = name
+	}
+	return settings
+}
+
 // The API and renewal workers share the broker's gated seller registry.
 // Prices are read from the ledger host. No provider request is made.
 func ComputeTierPriceListSource(env operator.Env) (*computeservice.ComputePriceListSource, error) {
@@ -17,11 +26,7 @@ func ComputeTierPriceListSource(env operator.Env) (*computeservice.ComputePriceL
 	if err != nil {
 		return nil, err
 	}
-	settings := computeservice.DefaultComputeProviderSettings()
-	if name, err := server.Env(); err == nil {
-		settings.Environment = name
-	}
-	registry, err := computeservice.NewComputeProviderRegistry(&computeservice.ComputeProviderRegistryArgs{Settings: settings, Db: env.Db})
+	registry, err := computeservice.NewComputeProviderRegistry(&computeservice.ComputeProviderRegistryArgs{Settings: computeTierProviderSettings(), Db: env.Db})
 	if err != nil {
 		return nil, err
 	}
