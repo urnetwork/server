@@ -54,6 +54,9 @@ type dueHostWorldSettings struct {
 	Agents bool
 	// Adjusts one host's Sidecar before it starts.
 	Configure func(host string, settings *sidecar.SidecarSettings)
+	// The shared close the case ends with (newDueCaseClose, finish), nil for
+	// one that looks through its world itself.
+	Closing *caseClose
 }
 
 // The laptop alone, with the spec's five minutes for one leg.
@@ -114,7 +117,11 @@ func runDueHostWorld(t *testing.T, settings *dueHostWorldSettings, run func(test
 			models[host.Name] = model
 		}
 		sidecar.UseInferReleaseManifestForTest(t, models[settings.Hosts[0].Name].Manifest())
-		world, space := newUserSdkWorld(t)
+		var configure []func(*WorldSettings)
+		if settings.Closing != nil {
+			configure = append(configure, settings.Closing.join)
+		}
+		world, space := newUserSdkWorld(t, configure...)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), settings.Timeout)
@@ -182,6 +189,51 @@ func runDueHostWorld(t *testing.T, settings *dueHostWorldSettings, run func(test
 		}
 		run(t, ctx, self)
 	})
+}
+
+// The close of INTEGRATION.md 10.3 for a case whose agents work on Dana's own
+// models, made before anything else of the case. It leaves out what checkRecord
+// reads.
+func newDueCaseClose(t *testing.T, caseId string) *caseClose {
+	t.Helper()
+	closing := newCaseClose(t, caseId, nil)
+	closing.leaveOut("the case holds each call its models took to one call of its run, and each turn it scripted was asked for once (checkRecord)", sidecartest.CaseCheckOnce)
+	closing.leaveOut("the hosts' own models cost nothing: each signed call is held to a charge of zero (checkRecord)", sidecartest.CaseCheckMoney)
+	closing.leaveOut("another of Dana's devices rebuilds each run from its signed record, call by call (checkRecord)", sidecartest.CaseCheckRecord)
+	return closing
+}
+
+// Words of Dana's that only her own devices may hold, and one of them must show.
+func (self *dueHostWorld) private(name string) string { return self.privacy.CanaryText(name) }
+
+// The case's last step, while Dana's devices are still open.
+func (self *dueHostWorld) finish(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.settings.Closing.finish(ctx, t)
+}
+
+// Hand the close all this surface showed of Dana's agents, which must say each
+// of words.
+func (self *dueHostView) says(t testing.TB, closing *caseClose, words ...string) {
+	t.Helper()
+	const shown = "agents"
+	self.stateLock.Lock()
+	events := slices.Clone(self.events)
+	self.stateLock.Unlock()
+	text := &strings.Builder{}
+	encoder := json.NewEncoder(text)
+	encoder.SetEscapeHTML(false)
+	for _, event := range events {
+		// A message's parts come again in the whole one.
+		if event.Type == sidecar.HarnessEventMessageUpdate {
+			continue
+		}
+		if err := encoder.Encode(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	closing.Screens().Showed(self.name, shown, text.String())
+	closing.Screens().Says(self.name, shown, words...)
 }
 
 // Keep the Harness's clock moving at the real pace between the test's jumps,

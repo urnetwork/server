@@ -815,7 +815,7 @@ func TestE2eUserScope14(t *testing.T) {
 			t.Fatal(err)
 		}
 		screens.Showed("Cleo's phone", "the message not sent", unsent)
-		screens.Says("Cleo's phone", "the message not sent", userScope14Later, "not_sent")
+		screens.Says("Cleo's phone", "the message not sent", "not_sent", later.Result.ClientRef)
 		requireKept := func(when string, want bool) {
 			t.Helper()
 			for _, key := range []string{counterKey, "{fbsalt}"} {
@@ -837,6 +837,15 @@ func TestE2eUserScope14(t *testing.T) {
 			listed, _ := service.list(ctx, t)
 			return len(listed) == 2
 		})
+		sent := ""
+		awaitUserHelp(t, ctx, "the later message on Cleo's phone", func() bool {
+			_ = phone.client.Wake(ctx)
+			var err error
+			sent, err = phone.app.Support().Conversation("")
+			return err == nil && strings.Contains(sent, userScope14Later)
+		})
+		screens.Showed("Cleo's phone", "the message sent again", sent)
+		screens.Says("Cleo's phone", "the message sent again", userScope14Later)
 		if nextKey, nextSalt := service.requireCounter(t, userScope14PhoneSource, "1"); nextKey == counterKey || bytes.Equal(nextSalt, salt) {
 			t.Error("the next day's counter can be joined to the last day's")
 		}
