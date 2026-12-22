@@ -195,6 +195,13 @@ func (self *userFlTeePath) Infer(ctx context.Context, call *sidecar.InferCall, e
 // machines. The signed policy carries the harness disclosures, as a release's.
 func runUserFlWorld(t *testing.T, closing *caseClose, texts []*sidecar.ComputePolicyDisclosure, configure func(*WorldSettings), run func(context.Context, testing.TB, *teeComputeWorld)) {
 	t.Helper()
+	runUserFlWorldWith(t, closing, texts, configure, nil, run)
+}
+
+// The same with its direct seller edited by direct, where that is not nil.
+func runUserFlWorldWith(t *testing.T, closing *caseClose, texts []*sidecar.ComputePolicyDisclosure, configure func(*WorldSettings),
+	direct func(*directComputeExtension), run func(context.Context, testing.TB, *teeComputeWorld)) {
+	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
@@ -214,13 +221,20 @@ func runUserFlWorld(t *testing.T, closing *caseClose, texts []*sidecar.ComputePo
 		}
 		ctx, cancel := ledger.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
-		run(ctx, t, newUserFlComputeWorld(t, ctx, ledger, texts, nil))
+		run(ctx, t, newUserFlComputeWorldWith(t, ctx, ledger, texts, nil, direct))
 	})
 }
 
 // The broker, the direct seller and Chutes' machines beside a running ledger.
 func newUserFlComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedgerWorld, texts []*sidecar.ComputePolicyDisclosure,
 	deps func(*computeservice.ComputeEngineDeps)) *teeComputeWorld {
+	t.Helper()
+	return newUserFlComputeWorldWith(t, ctx, ledger, texts, deps, nil)
+}
+
+// The same with its direct seller edited by direct, where that is not nil.
+func newUserFlComputeWorldWith(t testing.TB, ctx context.Context, ledger *computeLedgerWorld, texts []*sidecar.ComputePolicyDisclosure,
+	deps func(*computeservice.ComputeEngineDeps), direct func(*directComputeExtension)) *teeComputeWorld {
 	t.Helper()
 	settings := defaultTeeComputeWorldSettings()
 	// a coding harness's tier takes only a model that calls tools
@@ -229,6 +243,9 @@ func newUserFlComputeWorld(t testing.TB, ctx context.Context, ledger *computeLed
 	settings.Direct = &directComputeExtension{deps: deps, policy: func(policy *sidecar.ComputePolicy) {
 		policy.Disclosures = append(policy.Disclosures, texts...)
 	}}
+	if direct != nil {
+		direct(settings.Direct)
+	}
 	world := newTeeComputeWorld(t, ctx, ledger, settings)
 	t.Cleanup(func() {
 		if t.Failed() {

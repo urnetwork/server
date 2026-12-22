@@ -40,6 +40,7 @@ import (
 
 	"github.com/urnetwork/connect"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -75,6 +76,7 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 	closing.leaveOut("the case reads who signed each rule change in the network's own log", sidecartest.CaseCheckRecord)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		narrow := newUserTeam4Narrow(t, closing)
+		defer installSite1DeviceGrant(t)()
 		ctx, cancel := narrow.world.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
 		narrow.open(ctx, t)
@@ -82,9 +84,12 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 		qualification.checkpoint(t, narrow.world)
 
 		// Ben asks whether contractors reach build1's port 22, on his own terminal, over the rules in force.
-		allowed := narrow.ask(ctx, t, true, userTeam4ShellPort)
+		allowed := narrow.ask(ctx, t, true, narrow.portCheck(userTeam4ShellPort))
 		narrow.closing.Screens().Showed("ben's laptop", "ur acl test", allowed)
 		narrow.closing.Screens().Says("ben's laptop", "ur acl test", "1 tests, 1 checks passed")
+		for _, name := range []string{userTeam4ShellSocket, userTeam4NotesSocket} {
+			narrow.ask(ctx, t, true, "sock:"+name+"#dial")
+		}
 		narrow.checkRuleNamed(ctx, t)
 		narrow.checkMatrix(ctx, t, true)
 
@@ -103,11 +108,11 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 		}
 		pushing.Answer("yes")
 		words, err := pushing.End()
-		if err == nil || !strings.Contains(words, "moved since the preview") {
+		if err == nil || !strings.Contains(words, "the config ref or its policy changed") {
 			t.Fatalf("Ben's save over Ana's: %v\n%s", err, words)
 		}
 		narrow.closing.Screens().Showed("ben's laptop", "ur acl push over a newer head", words)
-		narrow.closing.Screens().Says("ben's laptop", "ur acl push over a newer head", "moved since the preview", "Run the ACL preview again")
+		narrow.closing.Screens().Says("ben's laptop", "ur acl push over a newer head", "the config ref or its policy changed", "Run the ACL preview again")
 		if now := narrow.ana.Follower().Client().Pin().GetVersion(); now != anaPin.GetVersion() {
 			t.Fatalf("the refused save moved the log from %d to %d", anaPin.GetVersion(), now)
 		}
@@ -211,19 +216,23 @@ func (self *userTeam4Narrow) open(ctx context.Context, t testing.TB) {
 	self.fay, self.fayPhone = enrollUserTeam4Member(ctx, t, self.world, team, self.ana, "fay", bridge.MemberRole_MEMBER_ROLE_ADMIN)
 	self.gus, self.gusPhone = enrollUserTeam4Member(ctx, t, self.world, team, self.ana, "gus", bridge.MemberRole_MEMBER_ROLE_ADMIN)
 	self.cleo, self.cleoLaptop = enrollUserTeam4Member(ctx, t, self.world, team, self.ana, "cleo", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+
+	// Ben's laptop is a stock ur. Ana admits it before he is an Admin, whose new devices take two signatures.
+	handles := *self.base
+	handles.Network, handles.Credential = team.T3Network, strings.TrimPrefix(self.ben.Root, "Bearer ")
+	self.benLaptop = handles.openNative(ctx, t, "ben-laptop")
+	// ur's own sign-in is an OAuth client, which trusts Go's system roots alone
+	self.benLaptop.profile.env = append(slices.Clone(self.benLaptop.profile.env), "SSL_CERT_FILE="+self.base.Ingress.RootPath)
+	self.benLaptop.env = self.benLaptop.profile.env
+	approveUserStartSelectionDevice(ctx, t, self.ana, self.benLaptop.Binding, self.ben.MemberId)
+	self.benLaptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+
 	if _, err := team.FileStatement(ctx, self.ana, bridge.SignedType_SIGNED_ADMIN_SET, self.adminSet(self.ben, self.fay, self.gus)); err != nil {
 		self.world.FailProgress(t, "make Ben, Fay and Gus admins", err, nil)
 	}
 	if k, n := self.ana.Follower().Client().State().Threshold(); k != 2 || n != 4 {
 		t.Fatalf("the team's authority is %d of %d, want 2 of 4", k, n)
 	}
-
-	// Ben's laptop is a stock ur, admitted by his phone.
-	handles := *self.base
-	handles.Network, handles.Credential = team.T3Network, strings.TrimPrefix(self.ben.Root, "Bearer ")
-	self.benLaptop = handles.openNative(ctx, t, "ben-laptop")
-	approveUserStartSelectionDevice(ctx, t, self.benPhone, self.benLaptop.Binding, self.ben.MemberId)
-	self.benLaptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 
 	installUserTeam4SocketKey(ctx, t, team, self.ana)
 	self.openHost(ctx, t)
@@ -434,13 +443,18 @@ func (self *userTeam4Narrow) reachesSocket(rules *userTeam4Rules, subject string
 	return subject == userTeam4Contractors && (rules.open || name == userTeam4NotesSocket)
 }
 
+// The members the rules name by email.
+func (self *userTeam4Narrow) subjects() *sidecar.AclWriterSubjects {
+	return &sidecar.AclWriterSubjects{Members: map[string]sidecar.Id{
+		strings.ToLower(self.cleo.Email): self.cleo.MemberId, strings.ToLower(self.fay.Email): self.fay.MemberId,
+	}}
+}
+
 // An admin saves rules on a phone or laptop of the app: the preview, then exactly it.
 func (self *userTeam4Narrow) saveAs(ctx context.Context, t testing.TB, admin *sidecart3.T3Device, rules *userTeam4Rules) *bridge.AuthPin {
 	t.Helper()
 	source := []byte(self.document(t, rules))
-	subjects := &sidecar.AclWriterSubjects{Members: map[string]sidecar.Id{
-		strings.ToLower(self.cleo.Email): self.cleo.MemberId, strings.ToLower(self.fay.Email): self.fay.MemberId,
-	}}
+	subjects := self.subjects()
 	plan, err := admin.Sidecar().PlanAclPolicyWithSubjects(ctx, source, subjects)
 	if err != nil {
 		t.Fatalf("%s previews the rules: %v", admin.Name, err)
@@ -462,10 +476,23 @@ func (self *userTeam4Narrow) saveAs(ctx context.Context, t testing.TB, admin *si
 	return pin
 }
 
-// `ur acl push` of source on Ben's laptop, up to its first question.
+// The page and the code `ur` shows for the one command it wants to run.
+var userTeam4CommandPrompt = regexp.MustCompile(`open:\r\n\r\n  (\S+)\r\n\r\nApprove only if the page shows this code:\r\n\r\n  (\S+)\r\n`)
+
+// `ur acl push` of source on Ben's laptop. The rules name people by email, so ur first asks to read the team's members,
+// which he approves at the page it names, signed in there as himself, once the page shows his terminal's code.
 func (self *userTeam4Narrow) push(ctx context.Context, t testing.TB, name string, source string) *userVariantTerminal {
 	t.Helper()
-	return self.benLaptop.Terminal(ctx, t, "acl", "push", self.file(t, name, source))
+	pushing := self.benLaptop.Terminal(ctx, t, "acl", "push", self.file(t, name, source))
+	prompt := userTeam4CommandPrompt.FindStringSubmatch(pushing.Await("Approve only if the page shows this code:\r\n\r\n") + pushing.Await("\r\n\r\n"))
+	if prompt == nil {
+		t.Fatalf("ur acl push shows no page and code: %q", pushing.screen())
+	}
+	signIn := strings.TrimPrefix(worldTeamCredential(self.team.NetworkId, self.team.networkName, self.ben.UserId, server.Id(self.ben.MemberId)), "Bearer ")
+	if code := answerUserCommandConsent(ctx, t, self.base, "ben's laptop", prompt[1], signIn, "/network/members", true); code != prompt[2] {
+		t.Fatalf("the page shows the code %s and Ben's terminal %s", code, prompt[2])
+	}
+	return pushing
 }
 
 func (self *userTeam4Narrow) file(t testing.TB, name string, source string) string {
@@ -496,16 +523,16 @@ func userTeam4SavedAt(t testing.TB, words string) uint64 {
 	return version
 }
 
-// Whether contractors reach port on build1, as Ben asks `ur acl test` on his terminal: his question as the only test of
-// the rules in force. What it says, which names what he asked.
-func (self *userTeam4Narrow) ask(ctx context.Context, t testing.TB, open bool, port uint16) string {
+// Whether contractors hold what check names, as Ben asks `ur acl test` on his terminal: his question as the only test of
+// the rules in force. What it says.
+func (self *userTeam4Narrow) ask(ctx context.Context, t testing.TB, open bool, check string) string {
 	t.Helper()
 	question := func(list string) string {
 		document := map[string]any{}
 		if err := json.Unmarshal([]byte(self.document(t, &userTeam4Rules{open: open, desktop: !open})), &document); err != nil {
 			t.Fatal(err)
 		}
-		document["tests"] = []map[string]any{{"src": "group:" + userTeam4Contractors, list: []string{self.portCheck(port)}}}
+		document["tests"] = []map[string]any{{"src": "group:" + userTeam4Contractors, list: []string{check}}}
 		encoded, err := json.Marshal(document)
 		if err != nil {
 			t.Fatal(err)
@@ -1164,12 +1191,15 @@ func (self *userTeam4Narrow) checkLeftSignature(ctx context.Context, t testing.T
 
 	source := []byte(self.document(t, &userTeam4Rules{open: true, desktop: true}))
 	before := self.ana.Follower().Client().Pin().GetVersion()
-	plan, err := self.fayPhone.Sidecar().PlanAclPolicy(ctx, source)
-	if err == nil {
-		_, err = self.fayPhone.Sidecar().SaveAclPolicy(ctx, source, plan.Digest, sidecar.SidecarActConfirmed)
+	if _, err := self.fayPhone.Follower().Client().WaitFor(ctx, before); err != nil {
+		t.Fatal(err)
 	}
+	plan, err := self.fayPhone.Sidecar().PlanAclPolicyWithSubjects(ctx, source, self.subjects())
 	if err == nil {
-		t.Fatal("Fay's phone saved rules after she left the admins")
+		_, err = self.fayPhone.Sidecar().SaveAclPolicyWithSubjects(ctx, source, plan.Digest, sidecar.SidecarActConfirmed, self.subjects())
+	}
+	if !errors.Is(err, sidecar.ErrConfigWriterNotWriter) {
+		t.Fatalf("Fay's phone saves rules after she left the admins: %v", err)
 	}
 	if err := self.ana.Follower().Client().CatchUp(ctx); err != nil {
 		t.Fatal(err)
@@ -1211,7 +1241,7 @@ func (self *userTeam4Narrow) checkAudit(ctx context.Context, t testing.TB, anaVe
 	})
 }
 
-// The team's scopes and versioning rules on Ben's laptop, and a scope he binds for Cleo at his terminal.
+// The team's scopes, versioning rules and directory on Ben's laptop, and what he changes of them at his terminal.
 func (self *userTeam4Narrow) checkTeamViews(ctx context.Context, t testing.TB) {
 	t.Helper()
 	if words := self.benLaptop.Terminal(ctx, t, "admin", "scopes").Finish(); !strings.Contains(words, "no Team scope") {
@@ -1226,13 +1256,46 @@ func (self *userTeam4Narrow) checkTeamViews(ctx context.Context, t testing.TB) {
 	if words := binding.Finish(); !strings.Contains(words, "filed north member "+self.cleo.MemberId.String()) {
 		t.Errorf("ur admin scopes add: %q", words)
 	}
-	if err := self.ana.Follower().Client().CatchUp(ctx); err != nil {
-		t.Fatal(err)
-	}
-	tip := self.ana.Follower().Client().Pin().GetVersion()
-	self.saved(tip, "ben binds a scope")
-	self.benLaptop.AwaitConfig(ctx, t, tip)
+	self.savedByBen(ctx, t, "ben binds a scope")
 	if words := self.benLaptop.Terminal(ctx, t, "admin", "scopes").Finish(); !strings.Contains(words, "north member "+self.cleo.MemberId.String()) {
 		t.Errorf("ur admin scopes after the binding: %q", words)
 	}
+
+	if words := self.benLaptop.Terminal(ctx, t, "admin", "directory").Finish(); !strings.Contains(words, "directory settings: runs auto, workers on") {
+		t.Errorf("ur admin directory of a team that changed nothing: %q", words)
+	}
+	asking := self.benLaptop.Terminal(ctx, t, "admin", "directory", "--runs=prompt")
+	asking.Await("[y/N] ")
+	asking.Answer("yes")
+	if words := asking.Finish(); !strings.Contains(words, "ServiceSettings.directory filed: runs prompt, workers on") {
+		t.Errorf("ur admin directory --runs=prompt: %q", words)
+	}
+	self.savedByBen(ctx, t, "ben has runs ask first")
+	if words := self.benLaptop.Terminal(ctx, t, "admin", "directory").Finish(); !strings.Contains(words, "directory settings: runs prompt, workers on") {
+		t.Errorf("ur admin directory after the change: %q", words)
+	}
+}
+
+// Waits for the head Ben's laptop just signed to be in force in the network's log, and on the laptop.
+func (self *userTeam4Narrow) savedByBen(ctx context.Context, t testing.TB, what string) {
+	t.Helper()
+	userRecoveryWait(ctx, t, what, func() (bool, error) {
+		if err := self.ana.Follower().Client().CatchUp(ctx); err != nil {
+			return false, err
+		}
+		entries, err := self.ana.Sidecar().AclLog()
+		if err != nil || len(entries) == 0 {
+			return false, err
+		}
+		last := entries[len(entries)-1]
+		if _, known := self.saves[last.N]; known || last.N <= self.marker {
+			return false, nil
+		}
+		if last.SignerSidecarId != self.benLaptop.Binding.SidecarId {
+			return false, fmt.Errorf("the head at %d is signed by %s", last.N, last.SignerSidecarId)
+		}
+		self.saved(last.N, what)
+		self.benLaptop.AwaitConfig(ctx, t, last.N)
+		return true, nil
+	})
 }

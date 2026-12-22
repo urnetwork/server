@@ -43,6 +43,11 @@ func defaultUserNetSettings() *userNetSettings {
 	return &userNetSettings{StepTimeout: 90 * time.Second, DialTimeout: 15 * time.Second}
 }
 
+// Lets a network save its configuration as often as a case's people act, which in life is minutes apart.
+func allowUserNetSaves(settings *WorldSettings) {
+	settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+}
+
 // A Team on a hosted world. Its Owner's desk signed its genesis, admits its people's devices and names them.
 type userNetTeam struct {
 	team     *WorldTeam

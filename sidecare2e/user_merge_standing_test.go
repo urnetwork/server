@@ -367,25 +367,24 @@ func (self *merge15Desk) checkSigners(ctx context.Context, t testing.TB, digest 
 	}
 }
 
-// One write of a DNS record through api under a decision, as the desktop sends it.
-func (self *merge15Desk) writeRecord(ctx context.Context, t testing.TB, action *sidecar.StoredCanonicalAction, approvalId sidecar.Id, decision []byte) (int, string) {
+// One call of the hosted DNS service's records routes, as the desktop makes it on its own token.
+func (self *merge15Desk) callDns(ctx context.Context, t testing.TB, method string, path string, body []byte, effectKey []byte) (int, string) {
 	t.Helper()
-	fields, api := action.Action, self.world.T3().Api()
-	encoded, err := json.Marshal(&sidecar.DnsRecordsRequest{
-		Upserts:  []sidecar.DnsRecordUpsert{{Name: fields.GetDnsName(), Type: fields.GetDnsType(), Ttl: fields.GetDnsTtl(), Values: []string{fields.GetDnsValue()}}},
-		Approval: &sidecar.DnsRecordsApproval{Decisions: [][]byte{decision}, Action: action.Bytes},
-	})
+	api := self.world.T3().Api()
+	origin := api.ServiceOrigin("dns")
+	token, err := self.core.ServiceToken(ctx, origin, nil)
+	if err != nil {
+		t.Fatalf("the desktop's token for the DNS service: %v", err)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, origin+path, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, api.Settings().ApiOrigin+sidecar.DnsRecordsPath, bytes.NewReader(encoded))
-	if err != nil {
-		t.Fatal(err)
+	request.Header.Set("Authorization", "Bearer "+token)
+	if 0 < len(effectKey) {
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set(sidecar.DnsIdempotencyKeyHeader, base64.RawURLEncoding.EncodeToString(effectKey))
 	}
-	effectKey := sidecar.ApprovalEffectKey(approvalId, action.ActionId(approvalId))
-	request.Header.Set("Authorization", self.mailbox.Reader.Bearer())
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set(sidecar.DnsIdempotencyKeyHeader, base64.RawURLEncoding.EncodeToString(effectKey[:]))
 	response, err := api.Transport().RoundTrip(request)
 	if err != nil {
 		t.Fatal(err)
@@ -398,18 +397,33 @@ func (self *merge15Desk) writeRecord(ctx context.Context, t testing.TB, action *
 	return response.StatusCode, string(answer)
 }
 
-// The version of the Team's zone, as api answers the desktop.
+// One write of a DNS record under a decision, as the desktop sends it.
+func (self *merge15Desk) writeRecord(ctx context.Context, t testing.TB, action *sidecar.StoredCanonicalAction, approvalId sidecar.Id, decision []byte) (int, string) {
+	t.Helper()
+	fields := action.Action
+	encoded, err := json.Marshal(&sidecar.DnsRecordsRequest{
+		Upserts:  []sidecar.DnsRecordUpsert{{Name: fields.GetDnsName(), Type: fields.GetDnsType(), Ttl: fields.GetDnsTtl(), Values: []string{fields.GetDnsValue()}}},
+		Approval: &sidecar.DnsRecordsApproval{Decisions: [][]byte{decision}, Action: action.Bytes},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	effectKey := sidecar.ApprovalEffectKey(approvalId, action.ActionId(approvalId))
+	return self.callDns(ctx, t, http.MethodPost, sidecar.DnsRecordsPath, encoded, effectKey[:])
+}
+
+// The version of the Team's zone, as the DNS service answers the desktop.
 func (self *merge15Desk) zone(ctx context.Context, t testing.TB) *sidecar.DnsZone {
 	t.Helper()
-	status, answer, err := self.world.T3().Api().Call(ctx, http.MethodGet, sidecar.DnsZonePath, self.mailbox.Reader.Bearer(), nil)
+	status, answer := self.callDns(ctx, t, http.MethodGet, sidecar.DnsZonePath, nil, nil)
 	zone := &sidecar.DnsZone{}
-	if err != nil || status != http.StatusOK || json.Unmarshal(answer, zone) != nil || zone.Apex() == "" {
-		t.Fatalf("read the Team's zone: %d %s, %v", status, answer, err)
+	if status != http.StatusOK || json.Unmarshal([]byte(answer), zone) != nil || zone.Label == "" {
+		t.Fatalf("read the Team's zone: %d %s", status, answer)
 	}
 	return zone
 }
 
-// api's own gate takes no standing approval, even one the runner signed for Dana on her real schedule. The same record
+// The hosted gate takes no standing approval, even one the runner signed for Dana on her real schedule. The same record
 // goes in on her phone's yes.
 func (self *merge15Desk) checkServerGate(ctx context.Context, t testing.TB, digest *merge15Digest) {
 	t.Helper()
@@ -426,13 +440,13 @@ func (self *merge15Desk) checkServerGate(ctx context.Context, t testing.TB, dige
 		return self.writeRecord(ctx, t, action, approvalId, self.forge(t, digest, action, request, sha256.Sum256(action.Bytes), channel, signer, dana))
 	}
 	if status, answer := write(sidecar.ApprovalChannelStanding, self.core); status != http.StatusForbidden || !strings.Contains(answer, "a schedule decision is local to its runner") {
-		t.Fatalf("api answered a standing approval with %d %s", status, answer)
+		t.Fatalf("the DNS service answered a standing approval with %d %s", status, answer)
 	}
 	if after := self.zone(ctx, t); after.Version != before.Version {
 		t.Fatalf("a refused write moved the zone from version %d to %d", before.Version, after.Version)
 	}
 	if status, answer := write(protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE, self.app.Core()); status != http.StatusOK {
-		t.Fatalf("api refused Dana's own yes with %d %s", status, answer)
+		t.Fatalf("the DNS service refused Dana's own yes with %d %s", status, answer)
 	}
 	if after := self.zone(ctx, t); after.Version <= before.Version {
 		t.Fatalf("Dana's yes left the zone at version %d", after.Version)
@@ -574,8 +588,8 @@ func TestE2eUserMerge15(t *testing.T) {
 		desk.awaitDelivered(ctx, t, approved, inside.subject())
 		desk.checkBasis(ctx, t, inside)
 
-		// 2. Every other signer, member, scope, budget, schedule, manifest and evidence pauses the send, and api never
-		// takes the standing approval.
+		// 2. Every other signer, member, scope, budget, schedule, manifest and evidence pauses the send, and the DNS
+		// service never takes the standing approval.
 		qualification.checkpoint(t, world.world)
 		desk.checkSigners(ctx, t, inside, parked)
 		desk.checkServerGate(ctx, t, inside)

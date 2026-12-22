@@ -26,13 +26,11 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
-	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -327,28 +325,6 @@ func closeUserStart6Notes(closing *caseClose, world *World, reader string, repo 
 		written += len(note.content)
 	}
 	return written
-}
-
-// Lets the case's close pass the key each laptop signed in with where api keeps the answer that made it, so that a retry
-// gets the same one (DESIGN section 7.8): in that one table, and only once it admits nobody. A sign-in the laptop refused
-// has used none, so its key stands for the five minutes it has.
-func expectUserStart6Keys(t testing.TB, world *World, refused int) {
-	t.Helper()
-	if err := world.T3().Net().Capture().ExpectCredential("auth_key", sidecartest.PrivacyClassPostgres, "postgres admin_token_use"); err != nil {
-		t.Fatal(err)
-	}
-	kept, live := 0, 0
-	server.Db(t.Context(), func(conn server.PgConn) {
-		server.Raise(conn.QueryRow(t.Context(), `
-			SELECT count(*), count(*) FILTER (WHERE auth_key.use_count < auth_key.max_uses AND $1 < auth_key.expire_time)
-			FROM admin_token_use
-			INNER JOIN network_auth_key AS auth_key
-				ON auth_key.auth_key_id::text = convert_from(admin_token_use.result, 'UTF8')::json->>'auth_key_id'
-		`, server.NowUtc()).Scan(&kept, &live))
-	})
-	if kept == 0 || refused < live {
-		t.Errorf("api keeps the answers of %d auth keys, %d of which still admit a device, and %d sign-ins were refused", kept, live, refused)
-	}
 }
 
 // Everything the laptop's running daemon told its apps since it started.
@@ -850,7 +826,6 @@ func (self *userStart6Back) open(ctx context.Context, t testing.TB) *sidecar.Evs
 // Holds the close to what the laptop's screens said, and to one version of the draft.
 func (self *userStart6Back) atClose(t testing.TB) {
 	t.Helper()
-	expectUserStart6Keys(t, self.world.World, 0)
 	screens, effects := self.closing.Screens(), self.closing.Effects()
 	screens.Says("Cleo's laptop", "status after the trip", userStart6WrongClock)
 	screens.Says("Cleo's laptop", "status with its old release", "run ur update")

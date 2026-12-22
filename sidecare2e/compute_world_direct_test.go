@@ -700,6 +700,8 @@ type directFixtureSigner struct {
 	key     *computetest.FakeBtauthSigner
 	sellers map[computeservice.ComputeProviderId]*computetest.FakeBtauthSigner
 	sign    atomic.Int64
+	// the signatures of the broker's own usage lookups, which sign counts too
+	lookup atomic.Int64
 }
 
 // The hotkey of provider's calls, nil for a provider this world does not have.
@@ -744,6 +746,10 @@ func (self *directFixtureSigner) SignBtauth(_ context.Context, provider computes
 		return nil, err
 	}
 	self.sign.Add(1)
+	// btauth/1's third line is the method, and the one GET the broker sends is its lookup
+	if lines := strings.SplitN(string(message), "\n", 4); len(lines) == 4 && lines[2] == http.MethodGet {
+		self.lookup.Add(1)
+	}
 	return self.keyOf(provider).SignMessage(message)
 }
 

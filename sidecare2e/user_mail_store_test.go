@@ -8,8 +8,10 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"os/exec"
+	"runtime/pprof"
 	"strings"
 	"testing"
 	"time"
@@ -137,10 +139,33 @@ func (self *userMailStore) openHome(ctx context.Context, t testing.TB) {
 	if _, err := self.World.InstallDeviceGate(ctx, home.laptop, self.setting.home.passes()...); err != nil {
 		t.Fatal(err)
 	}
+	defer func() {
+		if t.Failed() {
+			t.Logf("while Sam's NAS did not take his mail, its mail waited in:\n%s", userMailStacks())
+		}
+	}()
 	if _, err := self.World.EnableMail(ctx, home.laptop, home.mail, home.settings); err != nil {
 		t.Fatal(err)
 	}
 	home.makeAddress(ctx, t, self.setting.home)
+}
+
+// Where the mail and the store calls of this process wait, equal stacks counted once, for a failed case's log.
+func userMailStacks() string {
+	var profile bytes.Buffer
+	if err := pprof.Lookup("goroutine").WriteTo(&profile, 1); err != nil {
+		return err.Error()
+	}
+	stacks := []string{}
+	for _, stack := range strings.Split(profile.String(), "\n\n") {
+		for _, part := range []string{"sidecar.(*MailClient)", "sidecar.(*EvsRepo)", "sidecar.(*listenersPublisher)", "sidecar.(*Sidecar).storageJoin"} {
+			if strings.Contains(stack, part) {
+				stacks = append(stacks, stack)
+				break
+			}
+		}
+	}
+	return strings.Join(stacks, "\n\n")
 }
 
 // Makes a member's vault on the first device of a network, which core is, and waits until it can write there.
