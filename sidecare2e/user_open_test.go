@@ -6,6 +6,7 @@ package sidecare2e
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -422,6 +423,145 @@ func TestE2eUserOpen11(t *testing.T) {
 		agent.Close()
 
 		checkUserParPrivacy(t, stack.privacy, []string{"Three desks for the new studio.", "Nine to five", "Late Opening hours", "Early Closing hours", "Plan 123 of the studio."})
+		qualification.report(t)
+	})
+}
+
+const (
+	open8Strong = "build-helper"
+	open8Weak   = "plan-helper"
+	open8Other  = "mail-helper"
+	open8Model  = "open-plain"
+	open8Text   = "# Budget\nThree desks for the new studio.\n# Rooms\nTwo rooms on the north side.\n"
+
+	// Where a chaos run of OPEN-8 loses EVS.
+	open8BeforeSave  = "before the first save"
+	open8BeforeTwice = "before the two saves"
+	open8BeforeToken = "before the save with a token"
+)
+
+// OPEN-8: Dana's save is hers in the record, and the agents that read the file are told of it once before their next
+// request, the strong and the weak alike. The agent that never read it hears nothing, and none is woken.
+func TestE2eUserOpen8(t *testing.T) {
+	qualification := userParQualificationFor(t, "OPEN-8", []string{"default"}, open8BeforeSave, open8BeforeTwice, open8BeforeToken)
+	models := []*sidecar.InferManifestModel{userParDeskModel(open8Model, sidecar.HarnessStrengthWeak)}
+	withUserParStackModels(t, "dana-open-8", models, func(t testing.TB, ctx context.Context, stack *userParStack) {
+		notes := newOpen6Notes(ctx, t, stack)
+		version := notes.write(ctx, t, open6Path, open8Text)
+		laptop := &open6Files{device: "laptop", app: stack.desk}
+		strong := stack.agent(ctx, t, open8Strong, sidecar.HarnessToolEvsRead)
+		other := stack.agent(ctx, t, open8Other, sidecar.HarnessToolEvsRead)
+		weak, err := stack.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: open8Weak, Model: userParDeskModelName(open8Model), Tools: []string{sidecar.HarnessToolEvsRead}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stack.readNotes(ctx, t, notes, strong, "Read the notes before the build.", "Three desks")
+		stack.readNotes(ctx, t, notes, weak, "Read the notes before the plan.", "Three desks")
+		if told := stack.nextTold(ctx, t, other, "Say when the mail is quiet."); len(told) != 0 {
+			t.Errorf("the mail agent heard of a save before any: %q", told)
+		}
+		asked := func() []int {
+			counts := []int{}
+			for _, agent := range []sidecar.HarnessAgent{strong, weak, other} {
+				counts = append(counts, len(stack.model.requestsOf(agent.Id().String())))
+			}
+			return counts
+		}
+
+		// 1: she saves from the strong agent's session
+		qualification.at(t, stack.world, open8BeforeSave)
+		opened := laptop.open(t, sidecar.FileOpenArgs{Path: notes.address(open6Path), AgentId: strong.Id().String()})
+		if opened.State != sidecar.HarnessFileOpened || opened.Text != open8Text {
+			t.Fatalf("the laptop opened %+v", opened)
+		}
+		quiet := asked()
+		text := strings.Replace(open8Text, "Three desks for the new studio.\n", "Four desks for the new studio.\nTwo lamps.\nOne plant.\n", 1)
+		const diff = "-Three desks for the new studio.\n+Four desks for the new studio.\n+Two lamps.\n+One plant.\n"
+		saved := laptop.save(t, opened.SessionId, text, "")
+		version++
+		if saved.State != sidecar.HarnessFileSaved || saved.VersionNumber != version || !slices.Equal(saved.Told, []string{open8Strong, open8Weak}) {
+			t.Fatalf("the save answered %+v, want version %d told to both readers", saved, version)
+		}
+		notes.want(ctx, t, "after the save", open6Path, version, text)
+		stack.personChanges(ctx, t, open6Path, 1)[0].check(t, open8Text, text, false)
+		if edit := stack.sessionEdits(ctx, t, strong.Run().Id(), 1)[0]; !strings.Contains(edit, "The person saved notes/123.md at ") ||
+			!strings.Contains(edit, "(version "+strconv.FormatUint(version, 10)+", from "+strconv.FormatUint(version-1, 10)+"): +3 −1 lines") || !strings.Contains(edit, "+Two lamps.") {
+			t.Errorf("the session holds the save as %s", edit)
+		}
+		if now := asked(); !slices.Equal(now, quiet) || strong.Running() || weak.Running() || other.Running() {
+			t.Errorf("the save woke an agent: %v requests, then %v", quiet, now)
+		}
+
+		// 2: both readers are told before their next request, and the third agent is not
+		for _, agent := range []sidecar.HarnessAgent{strong, weak} {
+			if told := stack.nextTold(ctx, t, agent, "Go on with the plan."); len(told) != 1 || !open8Notice(open6Path, version, "+3 −1", diff).MatchString(told[0]) {
+				t.Errorf("%s was told %q of version %d", agent.Name(), told, version)
+			}
+			// what it was told stands in its context, and is not said again
+			if told := stack.nextTold(ctx, t, agent, "And then the next step."); len(told) != 1 {
+				t.Errorf("%s was told of one save as %q", agent.Name(), told)
+			}
+		}
+		if told := stack.nextTold(ctx, t, other, "Say when the mail is quiet again."); len(told) != 0 {
+			t.Errorf("the mail agent was told of a file it never read: %q", told)
+		}
+
+		// 3: two saves before the strong agent's next request are one note, from the version it last read
+		stack.readNotes(ctx, t, notes, strong, "Read the notes once more.", "Two lamps.")
+		qualification.at(t, stack.world, open8BeforeTwice)
+		between := strings.Replace(text, "Two lamps.", "Five lamps.", 1)
+		if saved := laptop.save(t, opened.SessionId, between, ""); saved.State != sidecar.HarnessFileSaved || saved.VersionNumber != version+1 {
+			t.Fatalf("the second save answered %+v", saved)
+		}
+		read := text
+		text = strings.Replace(between, "One plant.", "Nine plants.", 1)
+		if saved := laptop.save(t, opened.SessionId, text, ""); saved.State != sidecar.HarnessFileSaved || saved.VersionNumber != version+2 {
+			t.Fatalf("the third save answered %+v", saved)
+		}
+		version += 2
+		told := stack.nextTold(ctx, t, strong, "Is the plan still right?")
+		if last := len(told) - 1; last != 1 || !open8Notice(open6Path, version, "+2 −2", "-Two lamps.\n-One plant.\n+Five lamps.\n+Nine plants.\n").MatchString(told[last]) {
+			t.Errorf("after two saves %s was told %q, want one more note", open8Strong, told)
+		}
+		changes := stack.personChanges(ctx, t, open6Path, 3)
+		changes[1].check(t, read, between, false)
+		changes[2].check(t, between, text, false)
+
+		// a token she writes is in the file as she wrote it, and nowhere else
+		qualification.at(t, stack.world, open8BeforeToken)
+		stack.readNotes(ctx, t, notes, strong, "Read the notes a last time.", "Nine plants.")
+		token := "ghp_" + strings.Join([]string{"Rm2Xv7Kc9Lp4", "Hd6Bq1Tz8Wn3", "Jf5Gs0Ya7Ue2"}, "")
+		stack.privacy.AddSecret("the token Dana wrote", []byte(token))
+		laptop.save(t, opened.SessionId, text+"The studio's key is "+token+" for now.\n", "")
+		version++
+		notes.want(ctx, t, "after the save with a token", open6Path, version, text+"The studio's key is "+token+" for now.\n")
+		change := stack.personChanges(ctx, t, open6Path, 4)[3]
+		if held := string(change.blob.GetContent()); !change.blob.GetRedacted() || strings.Contains(held, token) || !strings.HasPrefix(held, text+"The studio's key is ") {
+			t.Errorf("the record holds the token's save as %q", held)
+		} else {
+			change.check(t, text, held, true)
+		}
+		told = stack.nextTold(ctx, t, strong, "Say what changed last.")
+		if last := strings.Join(told[min(2, len(told)):], ""); len(told) != 3 || strings.Contains(last, token) || !strings.Contains(last, "+The studio's key is ") || !strings.Contains(last, " for now.\n") {
+			t.Errorf("%s was told of the token's save as %q", open8Strong, told)
+		}
+		for _, edit := range stack.sessionEdits(ctx, t, strong.Run().Id(), 7) {
+			if strings.Contains(edit, token) {
+				t.Errorf("the session holds the token: %s", edit)
+			}
+		}
+		for _, call := range stack.model.answered() {
+			for _, message := range call.Request.Messages {
+				if message != nil && strings.Contains(message.Text(), token) {
+					t.Error("a model was sent the token Dana wrote")
+				}
+			}
+		}
+		laptop.leave(t, opened.SessionId)
+		laptop.awaitWork(ctx, t, stack, 0)
+		stack.closeAgents()
+
+		checkUserParPrivacy(t, stack.privacy, []string{"Three desks for the new studio.", "Four desks for the new studio.", "Two rooms on the north side."})
 		qualification.report(t)
 	})
 }
