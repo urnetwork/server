@@ -357,10 +357,9 @@ func parPlanRuns(ctx context.Context, t testing.TB, stack *parStack, run *parSto
 	stack.engine.script(t, docs.task, append([]*computetest.ScriptedTurn{first}, claims[1:]...)...)
 	summary := "Done: the changelog and the announcement. Blocked: the tag, since docs-version failed its check."
 	stack.engine.script(t, ask, parSays("Cutting 2.4 again."), parSays("The new changelog is in."), parSays("The new announcement is drafted."), parSays(summary))
-	starting := stack.openTerminal(ctx, t, "program", "run", programId)
-	starting.await(ctx, t, "Run program")
-	starting.send(t, "y")
-	started := parStartedAgent.FindStringSubmatch(starting.finish(ctx, t))
+	stack.turnProgramReviewOff(ctx, t, programId)
+	// her own shell is the yes: ur asks again only where an agent runs it
+	started := parStartedAgent.FindStringSubmatch(stack.openTerminal(ctx, t, "program", "run", programId).finish(ctx, t))
 	if started == nil {
 		t.Fatal("ur program run named no agent")
 	}

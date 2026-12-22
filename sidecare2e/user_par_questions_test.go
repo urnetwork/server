@@ -234,6 +234,7 @@ func (self *userParNotes) testWorkingOn(t testing.TB) {
 		self.after("ask-headings", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{changelog.call(t, "ask-fourth")}}),
 		self.after("ask-fourth", &computetest.ScriptedTurn{Text: []string{"The links work and 2.4 is rewritten. I wait on your answer about the headings."}}),
 	)
+	self.desk.leaves(t, self.userParAgent, ".", "notes")
 	stalls[2].Release()
 	self.awaitStall(self.ctx, t, stalls[3])
 	if withdrawn := awaitUserParAnswer(t, self.phoneFeed, taken); withdrawn.Source != sidecar.HarnessQuestionWithdrawn || withdrawn.Why != why {
@@ -316,9 +317,7 @@ func (self *userParNotes) testBothDevices(t testing.TB) {
 // record holds each question once with how it ended.
 func (self *userParNotes) checkKept(t testing.TB) {
 	t.Helper()
-	git := self.desk.laptop.git
-	git.run("-C", self.workspace, "-c", "user.name=Dana", "-c", "user.email=dana@people.example", "commit", "--quiet", "--all", "--message=Tidy the release notes")
-	git.run("-C", self.workspace, "push", "--quiet", "origin", "HEAD")
+	self.desk.laptop.keep(t, self.workspace, "Dana", "Tidy the release notes")
 	for path, text := range self.pathTexts {
 		want := strings.ReplaceAll(text, "(old/install.md)", "(docs/install.md)")
 		if path == "notes/2.4.md" {

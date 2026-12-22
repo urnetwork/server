@@ -69,7 +69,8 @@ const userPublicNetSeed = "user public net"
 var errUserPublicNetUnserved = errors.New("the public net serves nothing at that address")
 
 type userPublicNetSettings struct {
-	// How many volunteers provide an exit.
+	// How many volunteers provide an exit. A search leaves by another exit than
+	// the one before it, and waits for one where a single exit is on offer.
 	ExitCount int
 	// How long the discovery pages naming the exits stand.
 	DiscoveryTtl time.Duration
@@ -77,14 +78,18 @@ type userPublicNetSettings struct {
 	ExitTimeout time.Duration
 	// What a DoH answer may be kept for, in seconds.
 	AnswerTtl uint32
+	// The receive window the platform's probe observed of each exit.
+	ReceiveWindowByteCount model.ByteCount
 }
 
 func defaultUserPublicNetSettings() *userPublicNetSettings {
 	return &userPublicNetSettings{
-		ExitCount:    1,
+		ExitCount:    3,
 		DiscoveryTtl: time.Hour,
 		ExitTimeout:  60 * time.Second,
 		AnswerTtl:    1,
+
+		ReceiveWindowByteCount: 4 * 1024 * 1024,
 	}
 }
 
@@ -186,6 +191,17 @@ func (self *userPublicNet) start(ctx context.Context, world *World) {
 		clientIds = append(clientIds, exit.clientId)
 	}
 	model.Testing_PublishBestAvailableExits(ctx, self.exits[0].networkId, clientIds, self.settings.DiscoveryTtl)
+	// A device that comes back to an exit it kept asks for it by name, and the
+	// platform names a provider modern only by what its quality probe observed.
+	// No probe runs here, so its record is written as the probe writes it.
+	for _, clientId := range clientIds {
+		if err := model.RecordProviderModernEvidence(ctx, clientId, model.ProviderModernEvidence{
+			E2eNegotiated: true, KeyExchange: tls.X25519MLKEM768.String(), PostQuantum: true,
+			WindowAdvertised: true, MaxReceiveWindowByteCount: self.settings.ReceiveWindowByteCount, ObservedAt: server.NowUtc(),
+		}); err != nil {
+			self.t.Fatalf("record what the probe observed of an exit: %v", err)
+		}
+	}
 }
 
 // Waits until a device has read its network's policy, before which it fetches
@@ -347,6 +363,13 @@ func (self *userPublicNet) setAnswer(name string, addrs ...netip.Addr) {
 func (self *userPublicNet) addSite(name string, addr netip.Addr, pages map[string]*computetest.FakeWebPage) {
 	self.web.AddSite(&computetest.FakeWebSite{Name: name, Answers: [][]netip.Addr{{addr}}, Pages: pages})
 	self.setAnswer(name, addr)
+}
+
+// Whether clientId is one of the exits.
+func (self *userPublicNet) isExit(clientId sidecar.Id) bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.ContainsFunc(self.exits, func(exit *userPublicNetExit) bool { return sidecar.Id(exit.clientId) == clientId })
 }
 
 // Every dial the exits made, in order.
@@ -569,6 +592,9 @@ func useUserPublicNetRoots(t testing.TB) {
 			t.Fatal(err)
 		}
 		roots = append(roots, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: resolver.root.Raw})...)
+		// the world's own ingress too, which a device's broker client dials
+		ingress, _ := userSdkWorldAuthority(t)
+		roots = append(roots, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ingress.Raw})...)
 		// kept past this test, for the process's one read
 		dir, err := os.MkdirTemp("", "user-public-net-")
 		if err != nil {

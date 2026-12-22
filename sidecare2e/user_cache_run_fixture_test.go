@@ -537,13 +537,18 @@ func newUserCacheNetwork(t testing.TB, ctx context.Context, world *directCompute
 	if err := world.VerifyNetwork(ctx, &WorldNetwork{T3Network: account}, true, nil); err != nil {
 		t.Fatal(err)
 	}
-	made := 0
 	network, err := world.addNetworkDevices(ctx, account, count, func(deviceName string, settings *sidecar.SidecarSettings) {
 		world.configureDirectDevice(deviceName, settings)
-		if configure != nil {
-			configure(made, settings)
+		if configure == nil {
+			return
 		}
-		made += 1
+		// the devices enroll at once, in no order, each named after its index
+		index, err := strconv.Atoi(deviceName[strings.LastIndex(deviceName, "-")+1:])
+		if err != nil {
+			t.Errorf("the device %q names no index: %v", deviceName, err)
+			return
+		}
+		configure(index, settings)
 	})
 	if err != nil {
 		t.Fatal(err)

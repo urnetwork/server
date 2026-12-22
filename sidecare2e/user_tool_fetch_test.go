@@ -143,10 +143,17 @@ func runUserTool2(t *testing.T, qualification *userToolQualification) {
 			cards[id] = shown.details
 			messages := calls[index+1].Request.Messages
 			last := messages[len(messages)-1]
-			if last.Role != sidecar.InferRoleTool || last.ToolCallId != id ||
-				!strings.HasPrefix(last.Text(), sidecar.HarnessUntrustedBegin+" (from the web page at "+userTool2Host+")\n") ||
-				!strings.HasSuffix(last.Text(), "\n"+sidecar.HarnessUntrustedEnd) {
-				t.Fatalf("the model did not read %s between the untrusted markers", id)
+			if last.Role != sidecar.InferRoleTool || last.ToolCallId != id || len(last.Parts) == 0 {
+				t.Fatalf("the model read %+v after %s", last, id)
+			}
+			// the page is one part between the markers; what follows is the Harness's own, such as the turn's meter
+			page := last.Parts[0].Text
+			own := strings.TrimPrefix(last.Text(), page)
+			if !strings.HasPrefix(page, sidecar.HarnessUntrustedBegin+" (from tool "+sidecar.WebFetchToolName+")\n") ||
+				!strings.HasSuffix(page, "\n"+sidecar.HarnessUntrustedEnd) || strings.Count(page, sidecar.HarnessUntrustedEnd) != 1 ||
+				!strings.Contains(page, " (from the web page at "+userTool2Host+")\n") ||
+				strings.Contains(own, "observatory") || strings.Contains(own, userTool2Origin) {
+				t.Fatalf("the model did not read %s between the untrusted markers:\n%s\nthen %q", id, page, own)
 			}
 		}
 		if !agent.Run().Tainted() {
@@ -280,13 +287,9 @@ func checkUserTool2Requests(t testing.TB, public *userPublicNet) {
 			}
 		}
 	}
-	exits := map[sidecar.Id]bool{}
-	for _, exit := range public.exits {
-		exits[sidecar.Id(exit.clientId)] = true
-	}
 	served := 0
 	for _, dial := range public.siteDials() {
-		if !exits[dial.ExitClientId] {
+		if !public.isExit(dial.ExitClientId) {
 			t.Fatalf("a site was dialed from no exit: %+v", dial)
 		}
 		if dial.Served {
@@ -656,8 +659,11 @@ func TestE2eUserTool2HostilePages(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("the page with no end was still being read after its fetch ended")
 		}
-		if _, errorOutput, err := desk.run(ctx, "fetch", "https://"+host+"/stalled"); err == nil || !strings.Contains(errorOutput, sidecar.FetchCodeTimeout) {
-			t.Fatalf("the page that stopped halfway came to %v, %q", err, errorOutput)
+		// §22.4's caps: past its 20 seconds a page is cut where it stood and says so
+		output = desk.mustRun(ctx, "fetch", "https://"+host+"/stalled", "--json")
+		halted := &sidecar.FetchedPage{}
+		if err := json.Unmarshal([]byte(output), halted); err != nil || !halted.Truncated || strings.Contains(halted.Text, "opens at noon") {
+			t.Fatalf("the page that stopped halfway came to truncated %t, %q, %v", halted.Truncated, halted.Text, err)
 		}
 		if output := desk.mustRun(ctx, "fetch", "https://"+host+"/after"); !strings.Contains(output, "opens at noon") {
 			t.Fatalf("the device read no page after the hostile ones:\n%s", output)

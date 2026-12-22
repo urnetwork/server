@@ -14,18 +14,19 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/mcp"
@@ -94,6 +95,11 @@ func TestE2eUserModel2(t *testing.T) {
 			t.Fatal(err)
 		}
 		awaitWorldRepoKeys(t, ctx, world.World, network, vaultId)
+		// a chat opens only under a claim in the vault its device records to, and seals its entries there
+		record, _ := bindUserModel2Record(t, owner)
+		if err := record.PrepareDirectWrites(ctx); err != nil {
+			t.Fatalf("prepare the terminal's signed vault stream: %v", err)
+		}
 		var vaultRead *userModel2VaultRead
 		if devices == 2 {
 			vaultRead = newUserModel2VaultRead(ctx, t, network, vaultId)
@@ -110,7 +116,7 @@ func TestE2eUserModel2(t *testing.T) {
 		world.paidLot(ctx, identity.NetworkId, directFixtureFunding)
 		world.ledger.allowNetwork(identity.NetworkId)
 		account := world.client(owner)
-		// Read from the ledger, so the first broker credential her device asks for is the one the end of the case needs.
+		// Read from the ledger, so the device itself asks the broker for nothing before the end of the case.
 		before, err := computeledger.ComputeBalanceOf(world.env, ctx, world.computeLedgerWorld.settings, identity.NetworkId)
 		if err != nil || before.BalanceNanoUsd != directFixtureFunding || before.HeldNanoUsd != 0 {
 			t.Fatalf("Dana's funded starting account: %+v, %v", before, err)
@@ -128,8 +134,8 @@ func TestE2eUserModel2(t *testing.T) {
 		t.Log("the native CLI retrieved and checked the model's index, chunks and desktop library")
 
 		pid := inferUserModelTerminal(t, ctx, terminal, "Answer at the local terminal.")
-		if traffic.brokerCredentials.Load() != 0 {
-			t.Fatal("ur infer requested broker credentials for an explicit local model")
+		if asked := traffic.brokerRequests(); len(asked) != 0 {
+			t.Fatalf("ur infer asked the compute broker for %v for an explicit local model", asked)
 		}
 		harness, appEvents, app, closeReadView, toolAgent := openUserModelTerminalHarness(t, ctx, terminal, running, userModelTerminalAgent)
 		if output := harness(userModelTerminalRead); !strings.Contains(output, userModelTerminalAnswer) || !strings.Contains(output, userModelTerminalNote) {
@@ -155,9 +161,9 @@ func TestE2eUserModel2(t *testing.T) {
 		runUserModelTerminalGateway(t, ctx, daemon, running, owner.Settings, replacementPid)
 		checkUserModelEngineReach(t, ctx, terminal, replacementPid, mirror.index.FileSha256(), engineDirectory)
 		shareUserModelTerminalMemory(t, ctx, terminal)
-		if traffic.brokerCredentials.Load() != 0 || mirror.inferenceRequests.Load() != 0 ||
+		if asked := traffic.brokerRequests(); len(asked) != 0 || mirror.inferenceRequests.Load() != 0 ||
 			world.authorizeCount.Load() != 0 || world.signer.sign.Load() != 0 || len(world.provider.Calls()) != 0 {
-			t.Fatal("local terminal, Harness or gateway inference contacted the compute broker or provider")
+			t.Fatalf("local terminal, Harness or gateway inference contacted the compute broker or provider: %v", asked)
 		}
 
 		library := filepath.Join(engineDirectory, userModelTerminalLibrary)
@@ -169,8 +175,8 @@ func TestE2eUserModel2(t *testing.T) {
 		if err == nil || !bytes.Contains(output, []byte("engine_failed")) || !bytes.Contains(output, []byte("is not the file its SHA-256 names")) || bytes.Contains(output, []byte("echo:")) {
 			t.Fatalf("the desktop helper did not reject the changed library before generating: %v\n%s", err, output)
 		}
-		if traffic.brokerCredentials.Load() != 0 || traffic.chunks.Load() != int64(mirror.index.ChunkCount()) || mirror.inferenceRequests.Load() != 0 {
-			t.Fatal("the changed helper's library triggered remote inference or another model download")
+		if asked := traffic.brokerRequests(); len(asked) != 0 || traffic.chunks.Load() != int64(mirror.index.ChunkCount()) || mirror.inferenceRequests.Load() != 0 {
+			t.Fatalf("the changed helper's library triggered remote inference or another model download: %v", asked)
 		}
 		checkUserModelTerminalAccount(t, ctx, account, before)
 		t.Log("the gateway answered on the replacement engine, the changed library was refused, and the ledger remained untouched")
@@ -202,8 +208,8 @@ func TestE2eUserModel2(t *testing.T) {
 		if err != nil || json.Unmarshal([]byte(raw), models) != nil || models.Recommended != entry.Name {
 			t.Fatalf("the same downloaded model in the desktop SDK: %v", err)
 		}
-		if _, err := running.ServiceToken(ctx, world.origin, nil); err != nil || traffic.brokerCredentials.Load() == 0 {
-			t.Fatalf("the fixture did not observe the later explicit broker credential request: %v", err)
+		if len(traffic.brokerRequests()) == 0 {
+			t.Fatal("the fixture did not observe the charge history and spend view Dana read")
 		}
 		if qualification != nil {
 			qualification.finish(t, world.World)
@@ -281,29 +287,29 @@ func newUserModel2VaultRead(ctx context.Context, t testing.TB, network *WorldNet
 	if writerId == readerId || !admitted || memberId != owner.MemberId || !auth.Reads(vaultId, readerId) {
 		t.Fatal("the separate device did not have its own signed access to Dana's vault")
 	}
-	records := make([]*sidecar.SidecarRecord, 0, len(network.Clients))
-	var repo *sidecar.EvsRepo
-	for _, device := range network.Clients {
-		evs, err := device.EvsClient()
-		if err != nil {
-			t.Fatal(err)
-		}
-		record, err := device.Sidecar().Record()
-		if err == nil {
-			err = record.BindMemberReplica(device.Follower().Client(), evs)
-		}
-		if err != nil {
-			t.Fatalf("bind the MODEL-2 vault on %s: %v", device.Name, err)
-		}
-		if device == peer {
-			repo = evs.Repo(vaultId)
-		}
-		records = append(records, record)
+	writer, err := owner.Sidecar().Record()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := records[0].PrepareDirectWrites(ctx); err != nil {
-		t.Fatalf("prepare the terminal's signed vault stream: %v", err)
+	reader, evs := bindUserModel2Record(t, peer)
+	return &userModel2VaultRead{vaultId: vaultId, writerId: writerId, writer: writer, reader: reader, repo: evs.Repo(vaultId)}
+}
+
+// Opens the device's record on its member's vault, as its daemon does.
+func bindUserModel2Record(t testing.TB, device *sidecart3.T3Device) (*sidecar.SidecarRecord, *sidecar.EvsClient) {
+	t.Helper()
+	evs, err := device.EvsClient()
+	if err != nil {
+		t.Fatal(err)
 	}
-	return &userModel2VaultRead{vaultId: vaultId, writerId: writerId, writer: records[0], reader: records[1], repo: repo}
+	record, err := device.Sidecar().Record()
+	if err == nil {
+		err = record.BindMemberReplica(device.Follower().Client(), evs)
+	}
+	if err != nil {
+		t.Fatalf("bind the MODEL-2 vault on %s: %v", device.Name, err)
+	}
+	return record, evs
 }
 
 // The separately enrolled device identifies the signed answer and its exact
@@ -414,9 +420,31 @@ func (self *userModel2VaultRead) readSignedAnswer(ctx context.Context, t testing
 
 // Counts network observations independently of the provider, ledger and CLI.
 type userModelTerminalTraffic struct {
-	chunks            atomic.Int64
-	libraries         atomic.Int64
-	brokerCredentials atomic.Int64
+	chunks    atomic.Int64
+	libraries atomic.Int64
+	stateLock sync.Mutex
+	broker    []string
+}
+
+// What the device asked the compute broker for, but for model files, counted
+// apart, and the balance and the overruns, which an enrolled device reads
+// together whenever it connects, whatever model it uses.
+func (self *userModelTerminalTraffic) brokerRequests() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.broker)
+}
+
+func (self *userModelTerminalTraffic) observeBroker(request *http.Request) {
+	path := request.URL.Path
+	if !strings.HasPrefix(path, "/v1/") && !strings.HasPrefix(path, "/compute/") ||
+		strings.HasPrefix(path, "/compute/models/") ||
+		request.Method == http.MethodGet && (path == "/compute/balance" || path == "/compute/overruns") {
+		return
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.broker = append(self.broker, request.Method+" "+path)
 }
 
 // The stock API supplies model weights. The synthetic engine file is served
@@ -450,27 +478,14 @@ func newUserModelTerminalMirror(ctx context.Context, t testing.TB, world *direct
 		if strings.HasPrefix(request.URL.Path, mirror.path+"/chunks/") {
 			traffic.chunks.Add(1)
 		}
-		switch request.URL.Path {
-		case libraryPath:
+		traffic.observeBroker(request)
+		if request.URL.Path == libraryPath {
 			traffic.libraries.Add(1)
 			if request.Header.Get("Authorization") != "" || request.Header.Get("Cookie") != "" {
 				mirror.credentials.Add(1)
 			}
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{},
 				ContentLength: int64(len(userModelTerminalBytes)), Body: io.NopCloser(strings.NewReader(userModelTerminalBytes))}, nil
-		case "/oauth/token":
-			body, err := io.ReadAll(request.Body)
-			if err != nil {
-				return nil, err
-			}
-			form, err := url.ParseQuery(string(body))
-			if err != nil {
-				return nil, err
-			}
-			if form.Get("resource") == world.origin {
-				traffic.brokerCredentials.Add(1)
-			}
-			request.Body = io.NopCloser(bytes.NewReader(body))
 		}
 		return mirror.observe(request, serve)
 	})
@@ -532,7 +547,7 @@ func newUserModelTerminal(t testing.TB, ctx context.Context, world *directComput
 	if err := daemon.AddSidecar(running.Identity().NetworkId, running); err != nil {
 		t.Fatal(err)
 	}
-	methods := append(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx, Pull: pull}), sidecar.HarnessDaemonMethods()...)
+	methods := append(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx, Pull: pull}), daemon.HarnessMethods()...)
 	for _, method := range methods {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)

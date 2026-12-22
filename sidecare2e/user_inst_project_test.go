@@ -14,8 +14,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/urnetwork/sidecar"
 )
 
 // Runs git in one of Dana's repositories, with none of the machine's own settings.
@@ -32,11 +30,11 @@ func inst12Git(ctx context.Context, t testing.TB, folder string, arguments ...st
 }
 
 // A repository of Dana's with its network's name and the team's own Claude Code settings committed.
-func inst12Repository(ctx context.Context, t testing.TB, laptop *inst7Laptop, networkId sidecar.Id, name string) string {
+func inst12Repository(ctx context.Context, t testing.TB, laptop *inst7Laptop, label, name string) string {
 	t.Helper()
 	folder := laptop.project(t, name)
 	for path, content := range map[string]string{
-		".ur":                   "network = \"" + networkId.String() + "\"\n",
+		".ur":                   "network = \"" + label + "\"\n",
 		".mcp.json":             "{\n  \"mcpServers\": {\n    \"tickets\": {\"command\": \"tickets-mcp\", \"args\": [\"" + name + "\"]}\n  }\n}\n",
 		".claude/settings.json": "{\n    \"permissions\": { \"allow\": [\"Bash(make test)\"] }\n}\n",
 		"README.md":             "# " + name + "\n",
@@ -70,9 +68,11 @@ func TestE2eUserInst12(t *testing.T) {
 		laptop := newInst7Laptop(t, world.userVariantWorld, "laptop", inst7Claude())
 		laptop.login(ctx, t)
 		laptop.install(ctx, t, "claude")
+		// .ur names a network by its label or alias, never by its id
+		label := inst7Label(ctx, t, world.userVariantWorld)
 		folders := map[string]string{}
 		for _, name := range []string{"billing-api", "site", "old-shop"} {
-			folders[name] = inst12Repository(ctx, t, laptop, world.NetworkId(), name)
+			folders[name] = inst12Repository(ctx, t, laptop, label, name)
 			laptop.in(folders[name]).install(ctx, t, "claude", "--project")
 			if changed := inst12Git(ctx, t, folders[name], "status", "--porcelain"); !strings.Contains(changed, " M .mcp.json") || !strings.Contains(changed, " M .claude/settings.json") || strings.Contains(changed, ".ur") {
 				t.Fatalf("installing in %s left git status:\n%s", name, changed)

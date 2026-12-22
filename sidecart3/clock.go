@@ -11,7 +11,8 @@ package sidecart3
 //     schedule's clock (server.WithFileClusterStoreTime).
 //   - LastModified, with the store clock on: the Blobs wrapper records each write on the schedule's clock by the
 //     ETag the store answers, and every Head, Get, GetRange and List returns that time as LastModified, so a 25 h
-//     age reads right for an object written before an Advance and for one written after it. A write whose answer
+//     age reads right for an object written before an Advance and for one written after it. A write is recorded
+//     before it is sent, since another device can read its object before its answer is back. A write whose answer
 //     was lost is recorded with no ETag, and the first read of its key showing an ETag no write recorded takes it.
 //     A DELETE naming a LastModified (sidecar.WithBlobUnmodified) is judged by the schedule's times and sent so the
 //     store judges alike: a time no store comparison can pass when a recorded write is a second or more newer than
@@ -89,8 +90,10 @@ type storeClockKey struct {
 type storeClockWrite struct {
 	// the schedule's time when it was sent
 	scheduleTime time.Time
-	// what the store answered; empty for a write whose answer was lost, until a read shows its ETag
+	// what the store answered; empty before it has, and for a write whose answer was lost until a read shows its ETag
 	etag string
+	// the store has yet to answer, so an object no other write made may be this one's
+	unanswered bool
 }
 
 // One T3 Net's store clock, LastModified and Redis ttls on the schedule's clock, or a world's, LastModified alone
@@ -226,36 +229,66 @@ func storeClockRefused(err error) bool {
 		errors.Is(err, sidecar.ErrBlobChecksum) || errors.Is(err, sidecar.ErrBlobPutOptions)
 }
 
-// Records a PUT sent at scheduleTime: answered with etag, or with err, a lost answer recorded with no ETag and a
-// refusal not at all.
-func (self *StoreClock) put(clusterId string, key string, scheduleTime time.Time, etag string, err error) {
-	if err != nil && storeClockRefused(err) {
-		return
-	}
-	write := &storeClockWrite{scheduleTime: scheduleTime}
-	if err == nil {
-		write.etag = etag
-	}
+// Records a PUT about to be sent, on the schedule's clock, and returns what records its answer: the store's etag, or
+// err, a lost answer keeping the write with no ETag and a refusal forgetting it.
+func (self *StoreClock) put(clusterId string, key string) func(etag string, err error) {
+	write := &storeClockWrite{scheduleTime: self.schedule.Now(), unanswered: true}
+	objectKey := storeClockKey{clusterId: clusterId, key: key}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	objectKey := storeClockKey{clusterId: clusterId, key: key}
 	self.keyWrites[objectKey] = append(self.keyWrites[objectKey], write)
+	return func(etag string, err error) {
+		if err != nil && storeClockRefused(err) {
+			self.forget(objectKey, []*storeClockWrite{write})
+			return
+		}
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		write.unanswered = false
+		if err == nil {
+			write.etag = etag
+		}
+	}
 }
 
-// Forgets a key a DELETE removed: its writes name no object any more.
-func (self *StoreClock) deleted(clusterId string, key string, err error) {
-	if err != nil {
-		// a refusal deleted nothing, and an unknown outcome may have
-		return
-	}
+// Records a DELETE about to be sent and returns what records its answer: it removed the object of the writes answered
+// by now, which name none any more. One sent or answered since may have made the key again.
+func (self *StoreClock) deleting(clusterId string, key string) func(err error) {
+	objectKey := storeClockKey{clusterId: clusterId, key: key}
+	answered := []*storeClockWrite{}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	delete(self.keyWrites, storeClockKey{clusterId: clusterId, key: key})
+	for _, write := range self.keyWrites[objectKey] {
+		if !write.unanswered {
+			answered = append(answered, write)
+		}
+	}
+	return func(err error) {
+		if err != nil {
+			// a refusal deleted nothing, and an unknown outcome may have
+			return
+		}
+		self.forget(objectKey, answered)
+	}
+}
+
+// Drops writes from what is recorded of a key.
+func (self *StoreClock) forget(objectKey storeClockKey, writes []*storeClockWrite) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	kept := slices.DeleteFunc(self.keyWrites[objectKey], func(write *storeClockWrite) bool {
+		return slices.Contains(writes, write)
+	})
+	if len(kept) == 0 {
+		delete(self.keyWrites, objectKey)
+		return
+	}
+	self.keyWrites[objectKey] = kept
 }
 
 // Gives info, as the store answered it, LastModified on the schedule's clock: the time of the write whose ETag it
-// holds, or the newest write still awaiting one, which then takes it. One no write recorded keeps its age on the
-// store's clock and is listed as untranslated.
+// holds, or the newest write whose answer was lost, which then takes it, or the newest the store has yet to answer,
+// whose answer names its own. One no write recorded keeps its age on the store's clock and is listed as untranslated.
 func (self *StoreClock) translate(clusterId string, info *sidecar.BlobInfo) {
 	if info == nil {
 		return
@@ -270,8 +303,13 @@ func (self *StoreClock) translate(clusterId string, info *sidecar.BlobInfo) {
 			}
 		}
 		for index := len(writes) - 1; 0 <= index; index -= 1 {
-			if writes[index].etag == "" {
+			if writes[index].etag == "" && !writes[index].unanswered {
 				writes[index].etag = info.Etag
+				return writes[index].scheduleTime, true
+			}
+		}
+		for index := len(writes) - 1; 0 <= index; index -= 1 {
+			if writes[index].unanswered {
 				return writes[index].scheduleTime, true
 			}
 		}
@@ -308,7 +346,7 @@ func (self *StoreClock) unmodified(ctx context.Context, clusterId string, key st
 		writes := self.keyWrites[storeClockKey{clusterId: clusterId, key: key}]
 		refuses := false
 		for _, write := range writes {
-			// a write whose answer was lost may stand at the store, so it counts too
+			// a write whose answer was lost, or is not back yet, may stand at the store, so it counts too
 			refuses = refuses || sidecar.BlobUnmodifiedRefuses(named, write.scheduleTime)
 		}
 		return refuses, 0 < len(writes)
@@ -546,28 +584,24 @@ func (self *storeClockCluster) SettlePassed() bool {
 	return self.cluster.SettlePassed()
 }
 
-func (self *storeClockCluster) now() time.Time {
-	return self.clock.schedule.Now()
-}
-
 func (self *storeClockCluster) PutIfNoneMatch(ctx context.Context, key string, body []byte, options *sidecar.BlobPutOptions) (string, error) {
-	sent := self.now()
+	answered := self.clock.put(self.ClusterId(), key)
 	newEtag, err := self.cluster.PutIfNoneMatch(ctx, key, body, options)
-	self.clock.put(self.ClusterId(), key, sent, newEtag, err)
+	answered(newEtag, err)
 	return newEtag, err
 }
 
 func (self *storeClockCluster) PutIfMatch(ctx context.Context, key string, etag string, body []byte, options *sidecar.BlobPutOptions) (string, error) {
-	sent := self.now()
+	answered := self.clock.put(self.ClusterId(), key)
 	newEtag, err := self.cluster.PutIfMatch(ctx, key, etag, body, options)
-	self.clock.put(self.ClusterId(), key, sent, newEtag, err)
+	answered(newEtag, err)
 	return newEtag, err
 }
 
 func (self *storeClockCluster) PutStream(ctx context.Context, key string, body io.Reader, byteCount int64, checksumSha256 []byte) (string, error) {
-	sent := self.now()
+	answered := self.clock.put(self.ClusterId(), key)
 	newEtag, err := self.cluster.PutStream(ctx, key, body, byteCount, checksumSha256)
-	self.clock.put(self.ClusterId(), key, sent, newEtag, err)
+	answered(newEtag, err)
 	return newEtag, err
 }
 
@@ -606,7 +640,8 @@ func (self *storeClockCluster) List(ctx context.Context, keyPrefix string, start
 }
 
 func (self *storeClockCluster) Delete(ctx context.Context, key string) error {
+	answered := self.clock.deleting(self.ClusterId(), key)
 	err := self.cluster.Delete(self.clock.unmodified(ctx, self.ClusterId(), key), key)
-	self.clock.deleted(self.ClusterId(), key, err)
+	answered(err)
 	return err
 }

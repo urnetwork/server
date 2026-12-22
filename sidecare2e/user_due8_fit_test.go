@@ -130,7 +130,8 @@ func due8AsksDana(ctx context.Context, t testing.TB, desk *due6Desk, prompt stri
 			}
 			desk.phone.answer(t, run, 0)
 		}, calls: due6Calls(due6Write(t, "photos", "photos.json", `{"photos":["stage"]}`))},
-		&due6Turn{at: 18 * time.Minute, clock: "17 of 45 min · first pass 2 of 4 · about 5 min for it", sees: []string{"[sidecar] The person answered: ", "Yes, 4:05"},
+		// the line counts toward 4:05, and the first pass is still 4 minutes behind its own estimate
+		&due6Turn{at: 18 * time.Minute, clock: "17 of 45 min · first pass 2 of 4 · about 5 min for it · 4 min behind", sees: []string{"[sidecar] The person answered: ", "Yes, 4:05"},
 			calls: due6Calls(cut.call(t, "three", "photos=done", "links=doing"))},
 		&due6Turn{at: 19 * time.Minute, calls: due6Calls(due6Write(t, "links", "links.json", `{"links":"checked"}`))},
 		&due6Turn{at: 20 * time.Minute, calls: due6Calls(cut.call(t, "four", "links=done"))},

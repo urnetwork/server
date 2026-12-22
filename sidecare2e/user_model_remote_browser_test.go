@@ -141,7 +141,7 @@ func TestE2eUserModel3Browser(t *testing.T) {
 
 		// The connection drops partway through the next one.
 		dropped := directFixtureTurn()
-		dropped.Deltas = []string{"This part is dropped."}
+		dropped.Deltas = []string{"This part arrives, ", "and this one is dropped."}
 		dropped.CutAfterDeltas = 1
 		world.provider.Script(dropped, directFixtureTurn())
 		prompt("Say the fixture observatory's hours once more.")

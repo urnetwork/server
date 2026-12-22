@@ -22,6 +22,16 @@ func TestE2eUserPar15Image(t *testing.T) {
 		repoId := desk.build.source(ctx, t, map[string]string{"README.md": notes + "\n"})
 		desk.build.clone(ctx, t, repoId, container.root)
 		agent := desk.build.open(ctx, t, "dana-builder", userParDeskModelName(model))
+		// an app shows the agents it opened itself, and the enclave's Harness opened this one: its run is read there
+		defer desk.build.harness.UiBroker().AttachPerson(agent.Run().Id())()
+		defer desk.build.harness.Subscribe(func(event *sidecar.HarnessEvent) {
+			line, err := event.Json()
+			if err != nil {
+				t.Errorf("an event of dana-builder's run does not write: %v", err)
+				return
+			}
+			agent.feed.OnEvent(string(line))
+		})()
 		prompt, answer := desk.canary("Plan the rollout and read the notes."), desk.canary("There is no plan: build1 has no terraform.")
 		script := desk.planned(t, agent.prompted(prompt, userParBash("rollout", command, ""), userParEvsRead("stored", repoId, "README.md"), userParBash("cloned", "cat README.md", "")),
 			agent.after("cloned", &computetest.ScriptedTurn{Text: []string{answer}}))
