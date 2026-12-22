@@ -40,6 +40,7 @@ func TestE2eUserLife4HostedDeauthorization(t *testing.T) {
 func runUserLife4HostedDeauthorization(t *testing.T, withSignedExport bool, qualification *userLife4Qualification) {
 	t.Helper()
 	requireLoopbackOnly(t, "the account deletion fixture")
+	closing := newLife4Close(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		worldSettings := DefaultWorldSettings()
 		worldSettings.NetworkCount = 0
@@ -50,6 +51,7 @@ func runUserLife4HostedDeauthorization(t *testing.T, withSignedExport bool, qual
 			worldSettings.KeyResyncInterval = time.Second
 			worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		}
+		closing.join(worldSettings)
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
@@ -119,6 +121,7 @@ func runUserLife4HostedDeauthorization(t *testing.T, withSignedExport bool, qual
 		const teamContent = "The team's handoff stays with its current members.\n"
 		originalTeam := writeUserLife4File(ctx, t, teamRepo, teamPath, teamContent, withSignedExport)
 		readUserLife4File(ctx, t, teamClient.Repo(teamRepo.RepoId()), teamPath, teamContent)
+		lifePlant(world, "Sam's Team device", "Team's file", teamContent)
 		requireUserLife4Identity(ctx, t, api, teamSamId, teamSamBearer, true)
 		if withSignedExport {
 			reader, verified := readUserLife4TeamVersions(ctx, t, api, team, teamRepo.RepoId(), teamPath, teamReaderGrant, nil,
@@ -186,6 +189,7 @@ func runUserLife4HostedDeauthorization(t *testing.T, withSignedExport bool, qual
 		if withSignedExport {
 			saved = exportUserLife4SignedHistory(ctx, t, personal, owner, offline, personalRepo.RepoId())
 			defer clear(saved.words)
+			lifePlantWords(world, saved.words)
 			personalPath, personalContent = userHomeBackupSignedPath, saved.contents[1]
 		} else {
 			writeUserLife4File(ctx, t, personalRepo, personalPath, personalContent, false)
@@ -205,6 +209,8 @@ func runUserLife4HostedDeauthorization(t *testing.T, withSignedExport bool, qual
 		}
 		if data, err := os.ReadFile(export); err != nil || string(data) != personalContent {
 			t.Fatalf("Sam's export differs from the saved file: %v", err)
+		} else {
+			lifePlant(world, "Sam's second device", "exported file", string(data))
 		}
 		offlineId := offline.Sidecar().Identity()
 		offlineBearer := offline.Bearer()
@@ -294,6 +300,7 @@ func runUserLife4HostedDeauthorization(t *testing.T, withSignedExport bool, qual
 			t.Fatalf("cleanup after the retention window did not reap Sam's clients: %+v", last)
 		}
 		readUserLife4File(ctx, t, teamRepo, teamPath, nextTeamContent)
+		lifePlant(world, "Ana's device", "Team's file", nextTeamContent)
 		requireSameUserLife4TeamFootprint(ctx, t, team.NetworkId, seatTime, "Sam's personal deletion and cleanup", beforeClose)
 		if model.GetNetworkUser(ctx, team.Owner.UserId) == nil {
 			t.Fatal("Sam's personal deletion removed Ana's account")
@@ -312,6 +319,7 @@ func runUserLife4HostedDeauthorization(t *testing.T, withSignedExport bool, qual
 			}
 			saved.restore(ctx, t)
 		}
+		closing.finish(ctx, t)
 		t.Log("last-Owner refusal preserved the team, Sam's former devices lost hosted access, and the cleanup reaped the inactive clients at their retention deadline")
 	})
 }

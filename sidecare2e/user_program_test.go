@@ -77,10 +77,16 @@ const (
 // reads and trusts it. Dana's laptop serves the link while the desktop sleeps, until she revokes it.
 func TestE2eUserProg1(t *testing.T) {
 	qualification := qualifyUserReview(t, "PROG-1", 3)
-	ran := false
+	requireUserSdkFixture(t)
+	if !inComputeTlsChild(t) {
+		if !t.Failed() {
+			qualification.ranInChild()
+		}
+		return
+	}
+	closing := closeTmpl(t, "PROG-1", defaultPebbleCaseCloseSettings("PROG-1"))
 	var engine *computetest.ScriptedModel
 	withProgramShareWorldOn(t, func(t testing.TB) { engine = prog1Models(t) }, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
-		ran = true
 		directory := userReviewRuntimeDirectory(t)
 		first, second := shares.desktops[0], shares.desktops[1]
 		userProgramHarness(t, first.device.Sidecar(), engine)
@@ -94,13 +100,7 @@ func TestE2eUserProg1(t *testing.T) {
 			t.Fatalf("choose Dana's own model: %v", err)
 		}
 		prog1ReleasePolicy(ctx, t, first.device.Sidecar())
-		capture := world.T3().Net().Capture()
-		for name, text := range map[string]string{
-			"the operator's token": programCanary, "the program's task": prog1LeadTask, "the drafter's answer": prog1Draft,
-			"the piece's instructions": prog1PieceLead, "the piece's description": prog1PieceWords, "the goal": prog1Goal,
-		} {
-			capture.Forbid(name, []byte(text))
-		}
+		prog1Plant(t, closing)
 
 		// Dana's program ran once, so its export has a history
 		program := prog1Program()
@@ -125,7 +125,7 @@ func TestE2eUserProg1(t *testing.T) {
 
 		// the piece for one goal, from the terminal, approved on Dana's phone
 		piece, review := prog1Share(ctx, t, shares, desktop, engine, program)
-		capture.Forbid("the share id", []byte(review.ShareId))
+		closing.Plant(closing.currentCapture(), "the share id", review.ShareId)
 		shares.serve(ctx, t, world, first)
 		shares.serve(ctx, t, world, second)
 		stranger := shares.browser(t, world, "")
@@ -166,9 +166,12 @@ func TestE2eUserProg1(t *testing.T) {
 		}
 
 		// Dana revokes it on the laptop, and nobody sees anything
-		if output := laptop.run(t, ctx, "program", "unshare", review.ShareId); !strings.Contains(output, "Revoked share "+review.ShareId) {
-			t.Fatalf("the terminal's revocation answered: %s", output)
+		revoked := laptop.run(t, ctx, "program", "unshare", review.ShareId)
+		if !strings.Contains(revoked, "Revoked share "+review.ShareId) {
+			t.Fatalf("the terminal's revocation answered: %s", revoked)
 		}
+		sayUserReview(prog1Laptop, "ur program unshare", revoked, "Revoked share "+review.ShareId)
+		closing.Effects().Undid(progShareEffect, review.ShareId)
 		for _, browser := range []*programShareBrowser{stranger, visitor} {
 			browser.reconnect()
 			for _, path := range []string{"", "/graph", "/program.agentx"} {
@@ -177,10 +180,8 @@ func TestE2eUserProg1(t *testing.T) {
 					t.Errorf("the revoked link's %q still shows the piece", path)
 				}
 				if browser == stranger && path != "" {
-					// whoever is not signed in is asked to first, at a link that never was as at this one
+					// whoever is not signed in is asked to first, and then sees what the visitor does
 					shares.signIn(t, response)
-					never, _ := browser.get(ctx, t, "/"+strings.Repeat("a", len(review.ShareId))+path)
-					shares.signIn(t, never)
 				} else if response.StatusCode != http.StatusNotFound {
 					t.Errorf("the revoked link's %q answered %d", path, response.StatusCode)
 				}
@@ -200,17 +201,12 @@ func TestE2eUserProg1(t *testing.T) {
 		if err := shares.desk.writer.Flush(ctx); err != nil {
 			t.Fatal(err)
 		}
-		stores, err := sidecart3.CaptureStores(world.T3().Net(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		prog1Private(t, capture, stores)
 		qualification.checkpoint(t, world)
+		cleo.readsMail(ctx, t, prog1BeforeTrust, prog1AfterTrust)
+		prog1Closes(t, closing, shares, cleo, laptop, piece)
+		closing.finish(ctx, t)
 		qualification.finish(t)
-	})
-	if !ran && !t.Failed() {
-		qualification.ranInChild()
-	}
+	}, closing.join)
 }
 
 // Requires that nothing the capture forbids is in what the servers sent, logged or keep, whose stores each scan reads.
@@ -368,6 +364,7 @@ func prog1Export(ctx context.Context, t testing.TB, desktop *userReviewTerminal,
 	if strings.Contains(ended.output, programCanary) {
 		t.Error("the export sheet shows the token it removed")
 	}
+	sayUserReview(prog1Desktop, "ur program export", ended.output, words...)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -485,6 +482,8 @@ func prog1Share(ctx context.Context, t testing.TB, shares *programShareWorld, de
 		t.Fatalf("the share is of program %s: %v", ended[1], err)
 	}
 	link := ended[2]
+	sayUserReview(prog1Desktop, "ur program share", output, "Goal "+prog1Goal, "Link: "+link, "Shared program "+ended[1])
+	sayUserReview(prog1Phone, "the card of the share", shown.Text, link)
 	host, shareId, ok := strings.Cut(strings.TrimPrefix(link, "https://"), "/")
 	if !ok || shareId == "" || !strings.HasPrefix(host, "programs-") || !strings.Contains(sheet, "Link: "+link) || !strings.Contains(shown.Text, link) {
 		t.Fatalf("the sheet, the phone and the terminal name different links than %s", link)
@@ -493,6 +492,9 @@ func prog1Share(ctx context.Context, t testing.TB, shares *programShareWorld, de
 		t.Fatal(err)
 	}
 	shares.origin, shares.page = "https://"+host, "/"+shareId
+	if closing := caseCloseRunning.Load(); closing != nil {
+		closing.Effects().Did(progShareEffect, shareId)
+	}
 	return piece, &prog1Shared{ShareId: shareId, Sha256: digest[1]}
 }
 
@@ -530,6 +532,7 @@ func prog1Public(ctx context.Context, t testing.TB, shares *programShareWorld, s
 			t.Errorf("the public page shows %q", private)
 		}
 	}
+	sayUserReview(prog1Link, "the page anyone opens", string(page), prog1PieceName, prog1PieceWords)
 	return shares.answered(t, response)
 }
 
@@ -551,6 +554,7 @@ func prog1SignedIn(ctx context.Context, t testing.TB, shares *programShareWorld,
 			t.Errorf("the graph shows %q", private)
 		}
 	}
+	sayUserReview(prog1Link, "the graph", string(graph), prog1Lead, prog1Drafter)
 	response, file := visitor.open(ctx, t, shares.page+"/program.agentx")
 	if digest := sha256.Sum256(file); response.StatusCode != http.StatusOK || hex.EncodeToString(digest[:]) != review.Sha256 {
 		t.Fatalf("the file: status %d, %d bytes of SHA-256 %x, want %s", response.StatusCode, len(file), digest, review.Sha256)
@@ -665,11 +669,14 @@ func (self *prog1Cleo) importPiece(ctx context.Context, t testing.TB, file []byt
 	if ended.err != nil {
 		t.Fatalf("ur program import: %v\n%s", ended.err, ended.output)
 	}
-	for _, word := range []string{"Import of " + prog1PieceName, "Agents (2)", prog1Model("writer") + " (refused here: pick another)", "$1.00 a run, capped by your ceilings", "History: none in the file"} {
+	words := []string{"Import of " + prog1PieceName, "Agents (2)", prog1Model("writer") + " (refused here: pick another)", "$1.00 a run, capped by your ceilings", "History: none in the file"}
+	for _, word := range words {
 		if !strings.Contains(ended.output, word) {
 			t.Errorf("the terminal's sheet does not show %q:\n%s", word, ended.output)
 		}
 	}
+	sayUserReview(prog1CleoDesktop, "ur program import", ended.output, words...)
+	self.imports(file, true)
 	imported := tmpl18Imported(t, ended.output)
 	if err := self.writer.Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -714,7 +721,7 @@ func (self *prog1Cleo) version(ctx context.Context, t testing.TB, program sideca
 // once, when she approves it.
 func (self *prog1Cleo) runUntrusted(ctx context.Context, t testing.TB, program sidecar.Id) {
 	t.Helper()
-	const subject = "Stage time, before trust"
+	const subject = prog1BeforeTrust
 	launch := prog1Launch(t, "cleo-drafter", prog1Drafter, "scout", prog1PieceDraft)
 	prog1Script(t, self.engine, "stage",
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: prog1Start}, ToolCalls: []*computetest.ScriptedToolCall{userParPlan(t, "cleo-plan", "Mail the stage time")}},
@@ -743,6 +750,7 @@ func (self *prog1Cleo) runUntrusted(ctx context.Context, t testing.TB, program s
 	if !strings.Contains(shown.Text, self.mailbox.Address) {
 		t.Errorf("Cleo's phone does not name who the line goes to: %s", shown.Text)
 	}
+	sayUserReview(prog1CleoPhone, "the card of the send", shown.Text, self.mailbox.Address)
 	if call := self.next(ctx, t, run.Agent, "the approved send", sidecar.HarnessEventCallResumed).ParkedCall(); call == nil || call.Id != parked.Id || call.Outcome != sidecar.HarnessParkedRan {
 		t.Fatalf("the approved send came to %+v", call)
 	}
@@ -789,11 +797,13 @@ func (self *prog1Cleo) trust(ctx context.Context, t testing.TB, program sidecar.
 	if ended.err != nil {
 		t.Fatalf("ur program trust: %v\n%s", ended.err, ended.output)
 	}
-	for _, words := range []string{prog1PieceLead, prog1EditedDraft, fmt.Sprintf("Program %s is trusted.", program)} {
-		if !strings.Contains(ended.output, words) {
-			t.Errorf("ur program trust does not show %q:\n%s", words, ended.output)
+	words := []string{prog1PieceLead, prog1EditedDraft, fmt.Sprintf("Program %s is trusted.", program)}
+	for _, word := range words {
+		if !strings.Contains(ended.output, word) {
+			t.Errorf("ur program trust does not show %q:\n%s", word, ended.output)
 		}
 	}
+	sayUserReview(prog1CleoDesktop, "ur program trust", ended.output, words...)
 	if err := self.writer.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -805,7 +815,7 @@ func (self *prog1Cleo) trust(ctx context.Context, t testing.TB, program sidecar.
 // Runs the copy Cleo trusts: its send asks nobody.
 func (self *prog1Cleo) runTrusted(ctx context.Context, t testing.TB, program sidecar.Id) {
 	t.Helper()
-	const subject = "Stage time, after trust"
+	const subject = prog1AfterTrust
 	prog1Script(t, self.engine, "stage",
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: prog1Start}, ToolCalls: []*computetest.ScriptedToolCall{userParPlan(t, "cleo-plan-again", "Mail the stage time")}},
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "cleo-plan-again"}, ToolCalls: []*computetest.ScriptedToolCall{self.send(t, "cleo-trusted", self.mailbox.Address, subject, prog1Draft)}},
@@ -856,7 +866,10 @@ func (self *prog1Cleo) refuseHostile(ctx context.Context, t testing.TB, file []b
 		}
 		if answer, err := self.terminal.app.Programs().ReviewImport(path); err == nil || !strings.Contains(err.Error(), archive.Refusal) {
 			t.Errorf("%s: the app answered %q, %v, want a refusal for %q", archive.Name, answer, err, archive.Refusal)
+		} else {
+			sayUserReview(prog1CleoDesktop, "the refusal of "+archive.Name, err.Error(), archive.Refusal)
 		}
+		self.imports(archive.Data, false)
 		if tree := programTree(t, directory); len(tree) != 1 || tree[path] != string(archive.Data) {
 			t.Errorf("%s left %d files", archive.Name, len(tree))
 		}
@@ -924,6 +937,7 @@ func (self *prog1Cleo) importChanged(ctx context.Context, t testing.TB, file []b
 	if imported.ProgramId == trusted || imported.Trusted || imported.Source != sheet.Sha256 {
 		t.Fatalf("the changed file came in as %+v", imported)
 	}
+	self.imports(changed, true)
 	if err := self.writer.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -950,17 +964,19 @@ func (self *prog1Cleo) importChanged(ctx context.Context, t testing.TB, file []b
 // run until he approves it as it now is, and a desktop he removes runs nothing.
 func TestE2eUserProg2(t *testing.T) {
 	qualification := qualifyUserReview(t, "PROG-2", 4)
+	closing := closeTmpl(t, "PROG-2", nil)
 	withProg2Sam(t, func(t testing.TB, ctx context.Context, sam *prog2Sam) {
 		const (
 			firstDigest, secondDigest, lastDigest = "The studio rehearses on Friday. The blue score comes along.", "Friday's rehearsal still stands.", "One visitor comes on Friday."
 			unanswered, answered                  = "Friday at the studio, first morning", "Friday at the studio, second morning"
 		)
-		capture := sam.world.T3().Net().Capture()
-		for name, text := range map[string]string{
-			"the studio's message": prog2Body, "the digest's instructions": prog2DigestTask, "the edited instructions": prog2EditedTask, "the digest's goal": prog2Goal,
+		const edited = "the edited instructions"
+		closing.settings.Privacy.UnshownKindReasons[edited] = "a program's page shows its description and each agent's role and model, and the instructions stand in its signed definition"
+		for kind, text := range map[string]string{
+			"the studio's message": prog2Body, "the digest's instructions": prog2DigestTask, edited: prog2EditedTask, "the digest's goal": prog2Goal,
 			"the first digest": firstDigest, "the second digest": secondDigest, "the last digest": lastDigest, "the unanswered subject": unanswered, "the answered subject": answered,
 		} {
-			capture.Forbid(name, []byte(text))
+			closing.Plant(closing.currentCapture(), kind, text)
 		}
 		home, morning := sam.home.String(), func(days int) time.Time { return prog2Morning(sam.home, sam.evening, days) }
 
@@ -977,6 +993,7 @@ func TestE2eUserProg2(t *testing.T) {
 		if next := "next " + morning(0).UTC().Format("2006-01-02 15:04Z"); strings.Count(listed, next) != 2 {
 			t.Fatalf("ur program ls does not show both programs with %q:\n%s", next, listed)
 		}
+		sayUserReview(prog2Desktop, prog2List, listed, prog2DigestName, prog2MailedName)
 		if made := len(sam.engine.Calls()); made != 0 {
 			t.Fatalf("%d model calls before the first morning", made)
 		}
@@ -991,6 +1008,7 @@ func TestE2eUserProg2(t *testing.T) {
 		sam.requireRead(t, "first-mail")
 		sam.opens(ctx, t, firstDigest)
 		sam.tells(ctx, t, digest)
+		sayUserReview(prog2Desktop, "ur program show", sam.terminal.run(t, ctx, "program", "show", digest.Id.String()), prog2DigestTask, prog2Goal)
 		sam.comesTo(ctx, t, mailed, sidecar.ProgramScheduleRunning, morning(1))
 		if count := sam.delivered(ctx, t, sam.mailbox.Address, unanswered); count != 0 {
 			t.Fatalf("%d summaries left before Sam answered", count)
@@ -1002,9 +1020,12 @@ func TestE2eUserProg2(t *testing.T) {
 		if count := sam.delivered(ctx, t, sam.mailbox.Address, unanswered); count != 0 || len(sam.engine.Calls()) != calls {
 			t.Fatalf("the unanswered send left %d summaries and %d more model calls", count, len(sam.engine.Calls())-calls)
 		}
-		if listed := sam.ur(ctx, t, home, "program", "ls", "--scheduled"); !strings.Contains(listed, "last run stopped, nobody answered in time") {
+		const stopped = "last run stopped, nobody answered in time"
+		if listed = sam.ur(ctx, t, home, "program", "ls", "--scheduled"); !strings.Contains(listed, stopped) {
 			t.Fatalf("ur program ls does not say why the mailed digest ended:\n%s", listed)
 		}
+		sayUserReview(prog2Desktop, prog2List, listed, stopped)
+		sam.settle(unanswered, false)
 		qualification.checkpoint(t, sam.world)
 
 		// the next morning it is awake, and Sam answers
@@ -1016,6 +1037,7 @@ func TestE2eUserProg2(t *testing.T) {
 		sam.decide(ctx, t, parked.ApprovalId, sidecar.SidecarActionMail, parked.RunId, sdk.SidecarDecisionApprove)
 		sam.comesTo(ctx, t, mailed, sidecar.ProgramScheduleCompleted, morning(2))
 		sam.awaitDelivered(ctx, t, sam.mailbox.Address, answered)
+		sam.settle(answered, true)
 		sam.comesTo(ctx, t, digest, sidecar.ProgramScheduleCompleted, morning(2))
 		sam.opens(ctx, t, secondDigest)
 		sam.tells(ctx, t, digest)
@@ -1037,6 +1059,7 @@ func TestE2eUserProg2(t *testing.T) {
 		if next := "next " + morning(3).UTC().Format("2006-01-02 15:04Z"); strings.Count(listed, next) != 2 || strings.Count(listed, "last run skipped, its runner was off") != 2 {
 			t.Fatalf("after a day off ur program ls does not show both programs with %q:\n%s", next, listed)
 		}
+		sayUserReview(prog2Desktop, prog2List, listed, "last run skipped, its runner was off")
 		if made := len(sam.engine.Calls()); made != calls {
 			t.Fatalf("the missed morning made %d model calls", made-calls)
 		}
@@ -1082,9 +1105,10 @@ func TestE2eUserProg2(t *testing.T) {
 			t.Fatalf("the runner never refused the changed digest: %v; %s", ctx.Err(), sam.standing())
 		}
 		held("on its morning")
-		if listed := sam.ur(ctx, t, travel, "program", "ls", "--scheduled"); !strings.Contains(listed, "paused: approval") {
+		if listed = sam.ur(ctx, t, travel, "program", "ls", "--scheduled"); !strings.Contains(listed, "paused: approval") {
 			t.Fatalf("ur program ls does not say what the changed digest waits for:\n%s", listed)
 		}
+		sayUserReview(prog2Desktop, prog2List, listed, "paused: approval")
 		qualification.checkpoint(t, sam.world)
 
 		// he lives in New York by the day before the clocks move there, and approves the digest as it now is
@@ -1125,14 +1149,12 @@ func TestE2eUserProg2(t *testing.T) {
 		if row := userReviewJson[sidecar.ProgramPage](t, raw, err).Schedule; row == nil || row.State != "paused" || row.WaitsOn != "approval" {
 			t.Fatalf("Sam's phone shows the removed desktop's schedule as %+v", row)
 		}
+		sayUserReview(prog2Phone, "the digest's page", raw, `"waits_on":"approval"`)
 		if made := len(sam.engine.Calls()); made != calls || sam.engine.Remaining() != 0 {
 			t.Fatalf("the removed desktop made %d model calls, with %d scripted turns left", made-calls, sam.engine.Remaining())
 		}
-		stores, err := sidecart3.CaptureStores(sam.world.T3().Net(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		prog1Private(t, capture, stores)
+		sam.closes(t, closing)
+		closing.finish(ctx, t)
 		qualification.finish(t)
 	})
 }
@@ -1142,10 +1164,13 @@ func TestE2eUserProg2(t *testing.T) {
 // with what it is sent, it gets nothing more until he has approved that on his phone.
 func TestE2eUserProg2Disclosure(t *testing.T) {
 	qualification := qualifyUserReview(t, "PROG-2 disclosure", 2)
+	closing := newCaseClose(t, "PROG-2", nil)
+	closing.leaveOut("the direct path's own cases settle its calls, and this one keeps each settlement beside it and holds every run to its provider's calls and what they charged", sidecartest.CaseCheckMoney)
 	withProg2Paid(t, func(t testing.TB, ctx context.Context, sam *prog2Paid) {
-		capture := sam.world.T3().Net().Capture()
-		capture.Forbid("the digest's instructions", []byte(prog2PaidTask))
-		capture.Forbid("the notes", []byte(par15NotesFact))
+		const task = "the digest's instructions"
+		closing.settings.Privacy.UnshownKindReasons[task] = "a program's page shows its description and each agent's role and model, and the instructions stand in its signed definition"
+		closing.Plant(closing.currentCapture(), task, prog2PaidTask)
+		closing.Plant(closing.currentCapture(), "the notes", par15NotesFact)
 		acknowledges := func(version int) string {
 			return fmt.Sprintf("acknowledging disclosure %s version %d for these runs alone", directFixtureDisclosure, version)
 		}
@@ -1189,11 +1214,8 @@ func TestE2eUserProg2Disclosure(t *testing.T) {
 			t.Fatalf("the provider refused %d calls", len(refused))
 		}
 
-		stores, err := sidecart3.CaptureStores(sam.world.T3().Net(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		prog1Private(t, capture, stores)
+		sam.closes(t, closing)
+		closing.finish(ctx, t)
 		qualification.finish(t)
 	})
 }

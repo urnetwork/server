@@ -158,6 +158,7 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 		}
 		note := privacy.Capture.CanaryText("Dana's laptop note")
 		journey.repoId = journey.makeRepo(ctx, t, laptop, privacy.Capture.CanaryText("laptop repo name"))
+		journey.awaitRepo(ctx, t, laptop)
 		clone := journey.clone(ctx, t, laptop)
 		clone.commit(ctx, t, userStart2NewPath, note, privacy.Capture.CanaryText("commit message"))
 		clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")

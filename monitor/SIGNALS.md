@@ -52655,6 +52655,8 @@ The metrics:
   `urnetwork_compute_canary_gap_ratio{provider}`,
   `urnetwork_compute_margin_ratio{provider}` and
   `urnetwork_compute_direct_worst_case_nano_usd{provider}`.
+- `urnetwork_compute_models_unavailable{provider}`: the provider's listed
+  models that take no new work, too few instances serving them.
 - `urnetwork_compute_cache_day_page{model}` is 1 for a model whose closed UTC day triggered a fleet cache alarm, otherwise 0.
 - `urnetwork_compute_alarms_total{kind}`: `rollup_day`, `rollup_total`,
   `compute_chain_stopped`, `compute_chain_watch_unreadable`, `compute_chain_stop_delivery`,
@@ -52707,6 +52709,12 @@ Classes:
   under 5% for a week.
 - `compute-direct-worst-case-rise` **PAGE**: a direct provider's costliest
   worst case above its value an hour before.
+- `compute-model-instances-low` **PAGE** while a listed TEE model runs on fewer
+  than 2 of its provider's instances (DESIGN-COMPUTE §4.3's E7).
+  `compute_provider_prices`' log names the model. It stays listed, unavailable
+  with that reason, and takes no new work; the provider's other models do. Ask
+  the provider for more instances: the first hourly read that counts 2 lists it
+  again and closes the page.
 - `compute-providers-unobservable` (visibility).
 
 ### 33.3 Compute policy

@@ -48,10 +48,11 @@ func TestE2eUserScope10Island(t *testing.T) {
 		home := newUserVariantBase(t, settings)
 		ctx, cancel := home.World.StepContext(t.Context(), scope10IslandTimeout)
 		defer cancel()
-		away := &userVariantWorld{World: home.World, Space: home.Space, Settings: DefaultUserVariantSettings(userVariantIsland), Ingress: home.Ingress,
-			Now: home.Now, binary: home.binary, mailbox: newUserStart1SignupMailbox(t)}
 		dana := openScope10Phone(ctx, t, home, scope10DanaPhone, engine)
 		home.AllowPhoneApprovals(ctx, t)
+		// api hands its mail to the mailbox made last, so Cleo's waits until Dana has signed up
+		away := &userVariantWorld{World: home.World, Space: home.Space, Settings: DefaultUserVariantSettings(userVariantIsland), Ingress: home.Ingress,
+			Now: home.Now, binary: home.binary, mailbox: newUserStart1SignupMailbox(t)}
 		cleo := openScope10Phone(ctx, t, away, scope10CleoPhone, engine)
 
 		id := dana.prompt(ctx, t)

@@ -24,11 +24,27 @@ type upd13Fault struct {
 	kind computetest.FakeFileFaultKind
 	// The file's name.
 	name string
-	// The most ur may write of it: its cap, or an archive's listed size. install.sh reads one byte more to know.
+	// The most that may be written of it: its cap, or an archive's listed size.
 	most int64
+	// How many bytes a padded file has past its end, and whether its answer names no length.
+	padding int64
+	unnamed bool
 	// What each says; install.sh reads no ML-DSA-87 signature and no key statement.
 	update  string
 	install string
+}
+
+// The file and what is wrong with it.
+func (self *upd13Fault) String() string {
+	if self.kind != computetest.FakeFilePadded {
+		return self.name + " " + string(self.kind)
+	}
+	return fmt.Sprintf("%s with %d bytes more, its length named %t", self.name, self.padding, !self.unnamed)
+}
+
+// Whether ur opens a file for it: an answer that names a length past the listed size is refused before the first byte.
+func (self *upd13Fault) begins(archive string) bool {
+	return self.name == archive && (self.kind != computetest.FakeFilePadded || self.unnamed)
 }
 
 // A command that may write no file past most bytes: the kernel refuses the byte after them, and the command fails otherwise
@@ -65,7 +81,8 @@ func TestE2eUserUpd13(t *testing.T) {
 	}
 	exceeds := fmt.Sprintf("%s exceeds its limit of %d bytes", archive, listed)
 	archives := []*upd13Fault{
-		{kind: computetest.FakeFilePadded, name: archive, most: listed, update: archive + " passed its listed size, ", install: exceeds},
+		{kind: computetest.FakeFilePadded, name: archive, most: listed, padding: 4096, update: archive + " passed its listed size, ", install: exceeds},
+		{kind: computetest.FakeFilePadded, name: archive, most: listed, padding: 1, unnamed: true, update: archive + " passed its listed size, ", install: exceeds},
 		{kind: computetest.FakeFileEndless, name: archive, most: listed, update: archive + " passed its listed size, ", install: exceeds},
 		{kind: computetest.FakeFileShort, name: archive, most: listed, update: archive + " does not match its signed sum", install: archive + " does not match ur " + updRelease3 + "'s signed SHA256SUMS"},
 	}
@@ -89,7 +106,7 @@ func TestE2eUserUpd13(t *testing.T) {
 			made := &computetest.FakeFileFault{Kind: test.kind, Address: kit.Site.Address(test.name)}
 			switch test.kind {
 			case computetest.FakeFilePadded:
-				made.ByteCount = 4096
+				made.ByteCount, made.Unnamed = test.padding, test.unnamed
 			case computetest.FakeFileShort:
 				made.At = listed - 1
 			}
@@ -105,7 +122,7 @@ func TestE2eUserUpd13(t *testing.T) {
 		installed := releaseKitInstalled(t, on.FakeReleaseComputer)
 		refused := func(test *upd13Fault, argv ...string) {
 			tb.Helper()
-			what := fmt.Sprintf("ur %s with %s %s", strings.Join(argv[1:], " "), test.name, test.kind)
+			what := fmt.Sprintf("ur %s with %s", strings.Join(argv[1:], " "), test)
 			made := fault(test)
 			execs, writes := len(on.Execs()), len(on.Writes())
 			screen := on.At(ctx, tb, 1, upd13Bounded(test.most, argv...))
@@ -124,7 +141,7 @@ func TestE2eUserUpd13(t *testing.T) {
 			for name := range releaseKitCached(t, on.FakeReleaseComputer) {
 				tb.Errorf("%s: %s is kept", what, name)
 			}
-			// an archive that was begun was there to remove; a longer length is refused before the first byte
+			// an archive that was begun was there to remove
 			opened, removed := false, false
 			for _, write := range on.Writes()[writes:] {
 				if path.Base(write.Path) == archive {
@@ -132,7 +149,7 @@ func TestE2eUserUpd13(t *testing.T) {
 					removed = opened && write.Kind == "unlink"
 				}
 			}
-			if begins := test.name == archive && test.kind != computetest.FakeFilePadded; opened != begins || removed != begins {
+			if begins := test.begins(archive); opened != begins || removed != begins {
 				tb.Errorf("%s: the archive was begun %t and removed %t, want %t", what, opened, removed, begins)
 			}
 			kit.Site.ClearFaults()
@@ -198,9 +215,9 @@ func TestE2eUserUpd13(t *testing.T) {
 			if test.install == "" {
 				continue
 			}
-			what := fmt.Sprintf("install.sh with %s %s", test.name, test.kind)
+			what := fmt.Sprintf("install.sh with %s", test)
 			made, execs := fault(test), len(fresh.Execs())
-			words := fresh.Do(ctx, tb, 1, upd13Bounded(test.most+1, script...)...)
+			words := fresh.Do(ctx, tb, 1, upd13Bounded(test.most, script...)...)
 			tb.Logf("%s:\n%s", what, words)
 			updSays(tb, what, words, "install.sh: refused: "+test.install+"\n", "install.sh: nothing was installed\n")
 			if acted := made.Acted(); acted != 1 {

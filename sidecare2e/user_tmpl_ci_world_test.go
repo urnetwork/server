@@ -86,6 +86,7 @@ func runTmplCi(t *testing.T, name string, private map[string]string, body func(c
 		world := newTmplCiWorld(ctx, enclaves, directory)
 		qualification.checkpoint(enclaves.t, enclaves.World)
 		body(ctx, enclaves.t, world)
+		requireCaseAuthKeys(ctx, enclaves.t, enclaves.World.T3().Net().Capture())
 		checkUserReviewPrivate(enclaves.t, enclaves.World, private)
 		qualification.finish(enclaves.t)
 	})

@@ -32,6 +32,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -392,7 +393,7 @@ func (self *userEnc4Phone) grant(t testing.TB, target sidecar.EnclaveLifecycleTa
 }
 
 // Waits until the phone's inbox lists a letter, and reads it there.
-func (self *userEnc4Phone) reads(ctx context.Context, t testing.TB, letter *userEnc4Letter) {
+func (self *userEnc4Phone) reads(ctx context.Context, t testing.TB, letter *userEnc4Letter) string {
 	t.Helper()
 	var id string
 	awaitPassiveVaultWithinT3(t, ctx, time.Minute, "the letter "+letter.subject+" on the phone", func(step context.Context) (bool, error) {
@@ -410,6 +411,7 @@ func (self *userEnc4Phone) reads(ctx context.Context, t testing.TB, letter *user
 	if err != nil || !strings.Contains(opened, letter.body) {
 		t.Errorf("Cleo's phone opened %q as %s: %v", letter.subject, opened, err)
 	}
+	return opened
 }
 
 // Whose shares of a mailbox the phone reads in the log.
@@ -485,8 +487,11 @@ func searchUserEnc4(ctx context.Context, client *sidecar.MailClient, word string
 func TestE2eUserEnc4(t *testing.T) {
 	qualification := readUserToolQualification(t, "ENC-4")
 	settings := newUserEncSettings("studio")
+	closing, reporter := newUserImportPartClose(t, "ENC-4", settings)
+	closing.leaveOut(userEncLetterMoney, sidecartest.CaseCheckMoney)
 	settings.Timeout, settings.Shape = 9*time.Minute, "cpu-1"
 	settings.ConfigureWorld = func(world *WorldSettings) {
+		closing.join(world)
 		world.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
 		world.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 	}
@@ -514,10 +519,15 @@ func TestE2eUserEnc4(t *testing.T) {
 		desk, rooms, cleo, ben := world.desk, world.enclaves.rooms, studio.cleo, studio.ben
 		archived := &userEnc4Letter{subject: "The marjoram booking", body: "The marjoram canary: the blue rehearsal folder is on the second shelf."}
 		private := &userEnc4Letter{subject: "The workshop ledger", body: "The lovage canary: the workshop ledger is for Ben alone."}
+		world.public.expectImportWindows(closing)
 		studio.openMail(ctx, t, map[*userEnc4Member]*userEnc4Letter{cleo: archived, ben: private})
 		phone := openUserEnc4Phone(ctx, t, world, studio)
 		defer phone.leave(t)
-		phone.reads(ctx, t, archived)
+		cleoReads := func(letter *userEnc4Letter, canary string) {
+			t.Helper()
+			userEncShowed(closing, "Cleo's phone", letter.subject, phone.reads(ctx, t, letter), map[string]string{"letter " + letter.subject: canary})
+		}
+		cleoReads(archived, "marjoram canary")
 
 		// 1. Ana's app offers the one room for the studio's mail with what it costs, and asks her to read who runs it.
 		app := desk.app.Enclaves()
@@ -558,6 +568,7 @@ func TestE2eUserEnc4(t *testing.T) {
 		if warning := "Cathedral and anyone with URnetwork's account key can read this mail, including password reset messages."; !strings.Contains(card.Text, warning) {
 			t.Errorf("Ana's phone does not say who can read the mail:\n%s", card.Text)
 		}
+		made := []*userImportRoom{}
 		indexer := func(incarnation uint64) (sidecar.EnclaveLifecycleTarget, *enclaveRoom) {
 			t.Helper()
 			target := world.sponsor.requireRunningAs(ctx, world.file(ctx, t, name).EnclaveId, incarnation, true)
@@ -565,18 +576,21 @@ func TestE2eUserEnc4(t *testing.T) {
 			if room == nil {
 				t.Fatalf("incarnation %d of the indexer has no room\n%s", incarnation, rooms.describe())
 			}
+			own := world.madeRoom(room, target)
+			made = append(made, own)
+			world.expectRoomEnds(closing, own)
 			return target, room
 		}
 		target, room := indexer(1)
 		guest := room.guest.Sidecar()
 
 		// A network has one, no login reaches it, and every member is told a day before it receives.
-		made := len(rooms.all())
+		count := len(rooms.all())
 		if shown, err := app.IndexerShape(); err == nil {
 			t.Errorf("Ana's app offers a second indexer of %s", shown)
 		}
-		if refused := desk.cli.converse(ctx, nil, "enclave", "create", "second-mail", "--role=indexer", "--shape="+shape, "--provider="+sidecar.EnclaveProviderCathedral); refused.err == nil || strings.Contains(refused.output, "Request approval") || len(rooms.all()) != made {
-			t.Errorf("a second indexer: %v and %d rooms\n%s", refused.err, len(rooms.all())-made, refused.output)
+		if refused := desk.cli.converse(ctx, nil, "enclave", "create", "second-mail", "--role=indexer", "--shape="+shape, "--provider="+sidecar.EnclaveProviderCathedral); refused.err == nil || strings.Contains(refused.output, "Request approval") || len(rooms.all()) != count {
+			t.Errorf("a second indexer: %v and %d rooms\n%s", refused.err, len(rooms.all())-count, refused.output)
 		}
 		for _, login := range []string{"agent", "root"} {
 			if refused := desk.cli.converse(ctx, nil, "ssh", "--user="+login, name, "id"); refused.err == nil || strings.Contains(refused.output, "Connect as") {
@@ -611,7 +625,7 @@ func TestE2eUserEnc4(t *testing.T) {
 			t.Errorf("the indexer took mail before it might: %+v", designation)
 		}
 		studio.send(ctx, t, guest, ben, &userEnc4Letter{subject: "The workshop key", body: "The lovage canary, again: the key is with the porter."})
-		phone.reads(ctx, t, arrived)
+		cleoReads(arrived, "chervil canary")
 
 		// It reads no mailbox it was not given. Cleo's phone checks it and gives it hers, and it finds her old letter.
 		cleosMail, bensMail := cleo.alias.MailboxRepoId, ben.alias.MailboxRepoId
@@ -661,7 +675,7 @@ func TestE2eUserEnc4(t *testing.T) {
 		}
 		later := &userEnc4Letter{subject: "The second rehearsal", body: "The savory canary: bring the green folder."}
 		studio.send(ctx, t, guest, cleo, later)
-		phone.reads(ctx, t, later)
+		cleoReads(later, "savory canary")
 		phone.finds(ctx, t, guest, cleosMail, "marjoram", archived)
 
 		// At another provider her agreement no longer stands, and she is asked again after reading of that one.
@@ -694,7 +708,7 @@ func TestE2eUserEnc4(t *testing.T) {
 		}
 		withdrawn := &userEnc4Letter{subject: "The last rehearsal", body: "The sorrel canary: nobody but Cleo reads this."}
 		studio.send(ctx, t, guest, cleo, withdrawn)
-		phone.reads(ctx, t, withdrawn)
+		cleoReads(withdrawn, "sorrel canary")
 		client, err := phone.core.Mail()
 		if err != nil {
 			t.Fatal(err)
@@ -706,8 +720,11 @@ func TestE2eUserEnc4(t *testing.T) {
 		withdrawn.stored = requireUserEnc4StoredMail(ctx, t, phone.core.EvsClient(), cleosMail, found, withdrawn.body)
 		refuseUserEnc4Mail(ctx, t, guest.EvsClient(), cleosMail, withdrawn.stored, true)
 
-		world.requirePrivate(t, map[string]string{"Cleo's archive": "marjoram canary", "Ben's mail": "lovage canary", "Cleo's new mail": "chervil canary",
-			"Cleo's later mail": "savory canary", "Cleo's withdrawn mail": "sorrel canary", "the indexer's name": name})
+		userEncShowed(closing, "Ana's laptop", "ur enclave ls", desk.mustRun(ctx, "enclave", "ls"), map[string]string{"indexer's name": name})
+		// Ben's laptop, which read his letter as it came, is off
+		closing.currentCapture().Forbid("Ben's letters", []byte("lovage canary"))
+		world.finishClose(ctx, t, closing, made...)
+		reporter.checked = true
 		qualification.hold()
 	})
 	endUserImportPart(t, "ENC-4", "no build quotes an indexer, verifies one on a member's device, shows members its notice or seats a verified replacement by itself, "+
