@@ -404,11 +404,11 @@ func runUserReviewFamilies(t *testing.T, closing *caseClose, directory string, q
 		program.Agents[0].Spec.Reviewer = nil
 
 		desk := newUserReviewTerminal(t, ctx, directory, "families", core)
-		const name, held = "april-inventory", "Up to $0.15 a check. The run holds $0.30 at its start."
+		const name, held = "april-inventory", irevTeeCost
 		if _, err := desk.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q,"mentor":%q,"mentor_label_acknowledged":true}`, name, userPolicyTee, mentor)); err != nil {
 			t.Fatalf("open Dana's agent with its mentor: %v", err)
 		}
-		everything := []string{mentor, "chatgpt-judge-off", userPolicyTee, "chutes-gemma-off", "chutes-kimi-off", "chutes-glm-off"}
+		everything := append([]string{mentor, "chatgpt-judge-off", userPolicyTee}, irevTeeOthers...)
 		desk.models(t, ctx, everything, nil)
 		qualification.checkpoint(t, world.World)
 		sheets := desk.reviewer(t, ctx, name, "auto", best, "", held, "n")

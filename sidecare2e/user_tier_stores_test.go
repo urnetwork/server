@@ -655,6 +655,7 @@ func TestE2eUserTier7(t *testing.T) {
 		if sheet := readSheet("Lena's laptop", desk.compute.Tiers); sheet.NetworkPlan != "community" || sheet.Period != nil {
 			t.Fatalf("products no release lists gave Lena %q, %+v", sheet.NetworkPlan, sheet.Period)
 		}
+		checkUserPayPrivacy(t, world.World, nil)
 	})
 }
 

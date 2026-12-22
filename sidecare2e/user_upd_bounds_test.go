@@ -57,17 +57,17 @@ func TestE2eUserUpd13(t *testing.T) {
 	listed := int64(len(next.Files[archive]))
 	const kept = "before it was verified, and ur stopped reading there"
 	documents := []*upd13Fault{
-		{computetest.FakeFileEndless, "latest.json", 64 * 1024, "latest.json passed its limit of 64 KiB " + kept, "latest.json exceeds its limit of 65536 bytes"},
-		{computetest.FakeFileEndless, "SHA256SUMS", 1024 * 1024, "SHA256SUMS passed its limit of 1 MiB " + kept, "SHA256SUMS exceeds its limit of 1048576 bytes"},
-		{computetest.FakeFileEndless, "SHA256SUMS.sig", 16 * 1024, "SHA256SUMS.sig passed its limit of 16 KiB " + kept, "SHA256SUMS.sig exceeds its limit of 16384 bytes"},
-		{computetest.FakeFileEndless, "SHA256SUMS.mldsa", 16 * 1024, "SHA256SUMS.mldsa passed its limit of 16 KiB " + kept, ""},
-		{computetest.FakeFileEndless, "release-keys-2.json", 64 * 1024, "release-keys-2.json passed its limit of 64 KiB " + kept, ""},
+		{kind: computetest.FakeFileEndless, name: "latest.json", most: 64 * 1024, update: "latest.json passed its limit of 64 KiB " + kept, install: "latest.json exceeds its limit of 65536 bytes"},
+		{kind: computetest.FakeFileEndless, name: "SHA256SUMS", most: 1024 * 1024, update: "SHA256SUMS passed its limit of 1 MiB " + kept, install: "SHA256SUMS exceeds its limit of 1048576 bytes"},
+		{kind: computetest.FakeFileEndless, name: "SHA256SUMS.sig", most: 16 * 1024, update: "SHA256SUMS.sig passed its limit of 16 KiB " + kept, install: "SHA256SUMS.sig exceeds its limit of 16384 bytes"},
+		{kind: computetest.FakeFileEndless, name: "SHA256SUMS.mldsa", most: 16 * 1024, update: "SHA256SUMS.mldsa passed its limit of 16 KiB " + kept, install: ""},
+		{kind: computetest.FakeFileEndless, name: "release-keys-2.json", most: 64 * 1024, update: "release-keys-2.json passed its limit of 64 KiB " + kept, install: ""},
 	}
 	exceeds := fmt.Sprintf("%s exceeds its limit of %d bytes", archive, listed)
 	archives := []*upd13Fault{
-		{computetest.FakeFilePadded, archive, listed, "" + archive + " passed its listed size, ", exceeds},
-		{computetest.FakeFileEndless, archive, listed, "" + archive + " passed its listed size, ", exceeds},
-		{computetest.FakeFileShort, archive, listed, "" + archive + " does not match its signed sum", archive + " does not match ur " + updRelease3 + "'s signed SHA256SUMS"},
+		{kind: computetest.FakeFilePadded, name: archive, most: listed, update: archive + " passed its listed size, ", install: exceeds},
+		{kind: computetest.FakeFileEndless, name: archive, most: listed, update: archive + " passed its listed size, ", install: exceeds},
+		{kind: computetest.FakeFileShort, name: archive, most: listed, update: archive + " does not match its signed sum", install: archive + " does not match ur " + updRelease3 + "'s signed SHA256SUMS"},
 	}
 	settings := DefaultUserVariantSettings(userVariantHosted)
 	settings.Ingress.CertificateLifetime = 2 * upd8DayCount * upd8Day
