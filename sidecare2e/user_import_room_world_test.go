@@ -88,6 +88,8 @@ type userImportRoomWorldSettings struct {
 	Guest func(*sidecar.SidecarSettings)
 	// Starts the network's indexer in a room launched as one.
 	StartIndexer func(ctx context.Context, room *enclaveRoom, joined *sidecar.EnclaveGuestJoined, address netip.Addr) (*sidecar.EnclaveDaemonIndexer, error)
+	// Answers what the desk fetches its policy and tickets from in place of the world's host. Nil for that host.
+	DeskPolicySource func(sidecar.ComputePolicySource) sidecar.ComputePolicySource
 }
 
 type userImportRoomWorld struct {
@@ -495,8 +497,12 @@ func (self *userImportRoomWorld) chooseModels(ctx context.Context, t testing.TB)
 	self.compute.awaitCaller(ctx, self.desk.device)
 	phone := self.phone.app.Core()
 	for _, core := range []*sidecar.Sidecar{self.desk.core, phone} {
+		source := sidecar.ComputePolicySource(self.compute.tickets)
+		if core == self.desk.core && self.settings.DeskPolicySource != nil {
+			source = self.settings.DeskPolicySource(source)
+		}
 		policy, err := self.compute.fakePolicy.NewDevice(&computetest.FakePolicyDeviceArgs{
-			Release: self.compute.policy, Sources: []sidecar.ComputePolicySource{self.compute.tickets},
+			Release: self.compute.policy, Sources: []sidecar.ComputePolicySource{source},
 		})
 		if err != nil {
 			t.Fatal(err)

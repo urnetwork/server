@@ -707,6 +707,7 @@ user stack default sidecare2e TestE2eUserOvr1 TestE2eUserOvr1Midnight
 user stack default sidecare2e TestE2eUserScope1
 user stack default sidecare2e TestE2eUserScope2 TestE2eUserScope2EveryModel
 user stack default sidecare2e TestE2eUserScope3
+user stack default sidecare2e TestE2eUserScope4 TestE2eUserScope4OwnCloud
 user stack default sidecare2e TestE2eUserHimp1
 user stack default sidecare2e TestE2eUserHimp2
 user stack default sidecare2e TestE2eUserHimp3
