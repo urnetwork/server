@@ -157,16 +157,8 @@ func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedul
 		if err != nil {
 			t.Fatal(err)
 		}
-		childBadges := make(chan *sidecar.HarnessEvent, 1)
-		unsubscribe := lead.Subscribe(func(event *sidecar.HarnessEvent) {
-			if event.Type == sidecar.HarnessEventAttestation {
-				select {
-				case childBadges <- event:
-				default:
-				}
-			}
-		})
-		defer unsubscribe()
+		badges := &botHiringBadges{}
+		defer lead.Subscribe(badges.observe)()
 		budgetIdentity := running.Identity()
 		setFloor := func(floor sidecar.ComputeLabel) {
 			t.Helper()
@@ -294,15 +286,10 @@ func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedul
 				lead.Run().Tainted(), tee.Run().Tainted(), teePath.invokes.Load())
 		}
 		trace.requireDispatched(t, tee, userPolicyTee, budgetId, botHiringTeeInstructions, true)
-		select {
-		case badge := <-childBadges:
-			var model string
-			if badge.Agent != tee.Id().String() || !badge.Decode("model", &model) || model != userPolicyTee {
-				t.Fatalf("the lead's listener received the TEE badge under the wrong child: %v", badge)
-			}
-		case <-ctx.Done():
-			t.Fatalf("wait for the TEE child's nested badge in the lead's listener: %v", ctx.Err())
-		}
+		badges.check(ctx, t, tee, map[string]string{
+			lead.Id().String(): computetest.ScriptedModelDefaultName, reader.Id().String(): computetest.ScriptedModelDefaultName,
+			direct.Id().String(): directFixtureModel, tee.Id().String(): userPolicyTee,
+		})
 		trace.requireAnswer(t, lead, botHiringCombinedAnswer)
 		checkBotHiringGraph(t, ctx, phoneAgents, billingAgentId)
 		schedule.at(ctx, t, world.World, botHiringAfterCombined, phoneReads)
@@ -701,6 +688,43 @@ func (self *botHiringWebTool) Execute(ctx context.Context, _ string, _ []byte, _
 		return nil, err
 	}
 	return &sidecar.HarnessToolResult{Text: string(body), Trust: sidecar.HarnessToolUntrusted}, nil
+}
+
+// The badges the lead's listener shows, its own and its children's.
+type botHiringBadges struct {
+	stateLock sync.Mutex
+	events    []*sidecar.HarnessEvent
+}
+
+func (self *botHiringBadges) observe(event *sidecar.HarnessEvent) {
+	if event.Type != sidecar.HarnessEventAttestation {
+		return
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.events = append(self.events, event)
+}
+
+// Every badge names its own agent's model. The TEE child's carries its verified evidence, and any other its label
+// alone (DESIGN-COMPUTE §7.6).
+func (self *botHiringBadges) check(ctx context.Context, t testing.TB, tee sidecar.HarnessAgent, models map[string]string) {
+	t.Helper()
+	snapshot := func() []*sidecar.HarnessEvent {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return slices.Clone(self.events)
+	}
+	awaitPassiveVaultT3(t, ctx, "the TEE child's badge in the lead's listener", func(context.Context) (bool, error) {
+		return slices.ContainsFunc(snapshot(), func(event *sidecar.HarnessEvent) bool { return event.Agent == tee.Id().String() }), nil
+	})
+	for _, event := range snapshot() {
+		var model, label string
+		if !event.Decode("model", &model) || !event.Decode("label", &label) || label == "" || model != models[event.Agent] ||
+			(event.Agent == tee.Id().String()) != (event.Field("result") != nil) {
+			t.Errorf("the lead's listener shows agent %s, whose model is %q, a badge of model %q, label %q, evidence %s",
+				event.Agent, models[event.Agent], model, label, event.Field("result"))
+		}
+	}
 }
 
 type botHiringTrace struct {

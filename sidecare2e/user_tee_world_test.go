@@ -197,6 +197,8 @@ type userTeeWorldArgs struct {
 	Mentor []*computetest.FakeTeeInstanceArgs
 	// Changes each person's Harness settings; nil for the shipped ones.
 	Harness func(*sidecar.HarnessSettings)
+	// Changes each person's model call settings; nil for the world's.
+	Infer func(*sidecar.InferSettings)
 	// Changes the cloud wizard's settings on each person's devices; nil for the shipped ones.
 	Cloud func(*sidecar.CloudSettings)
 	// Whether the seller routes on a client's prompt_cache_key.
@@ -1125,6 +1127,9 @@ func (self *userTeeWorld) configureTeeDevice(name string, settings *sidecar.Side
 	}
 	if self.args.Harness != nil {
 		self.args.Harness(settings.Harness)
+	}
+	if self.args.Infer != nil {
+		self.args.Infer(settings.Infer)
 	}
 	if self.args.Cloud != nil {
 		self.args.Cloud(settings.Cloud)
