@@ -21,7 +21,8 @@ import (
 // TMPL-13's Also and the budget in its Holds: the template takes the repository's own property library in each language,
 // Kotest's in Kotlin and never jqwik, runs each inside a time the check names, and commits none of what a run leaves.
 func TestE2eUserTmpl13Install(t *testing.T) {
-	runTmplCi(t, "TMPL-13 install", func(ctx context.Context, t testing.TB, world *tmplCiWorld) {
+	private := map[string]string{"source": "from pipeline.encode import decode", "repository": "acme/schedule", "test": "def test_comma():"}
+	runTmplCi(t, "TMPL-13 install", private, func(ctx context.Context, t testing.TB, world *tmplCiWorld) {
 		for _, row := range []struct {
 			name     string
 			tool     string
