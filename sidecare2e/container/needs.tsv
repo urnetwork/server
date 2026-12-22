@@ -31,7 +31,6 @@ TestE2eUserWeb1HostedAudienceChange	host-table	web1-browser
 TestE2eUserWeb1Chromium	host-table	web1-browser
 TestE2eUserWeb2	host-table	web1-browser
 TestE2eUserWeb3Machines	host-table	store5
-TestE2eUserStart6	host-table	web1-browser
 TestE2eUserStart5Thief	host-table	store5
 TestE2eUserStart6	release-ur	store5
 TestE2eUserStart6	host-table	store5
