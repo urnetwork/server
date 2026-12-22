@@ -365,6 +365,7 @@ func checkUserTeeOtherRuns(ctx context.Context, world *userTeeWorld, dana *userT
 	if err != nil {
 		world.t.Fatal(err)
 	}
+	dana.turnReviewsOff()
 	base := len(service.Calls())
 	world.scriptPlan("The lines are checked")
 	world.scriptTool(sidecar.HarnessToolAgentLaunch, map[string]any{"name": "line-check", "model": userTeeModel, "instructions": "Check the lines again.", "hedge": "off"})
@@ -391,8 +392,11 @@ func checkUserTeeOtherRuns(ctx context.Context, world *userTeeWorld, dana *userT
 	if len(children) != 1 {
 		world.t.Fatalf("the agent launched %d children, wanted one; its tools answered %q", len(children), launched.toolAnswers())
 	}
-	if err := children[0].WaitForIdle(ctx); err != nil {
-		world.t.Fatal(err)
+	child := &userTeeAgent{person: dana, id: children[0].Id().String(), runId: children[0].Run().Id(), agent: children[0]}
+	checked := child.await(ctx, 0)
+	requireUserTeeServedBy(world.t, checked, kept.First.InstanceId)
+	if checked.answer != "Checked." {
+		world.t.Fatalf("the child answered %q", checked.answer)
 	}
 	woken := agent.await(ctx, after+len(launched.events))
 	requireUserTeeServedBy(world.t, woken, kept.First.InstanceId)
@@ -400,7 +404,7 @@ func checkUserTeeOtherRuns(ctx context.Context, world *userTeeWorld, dana *userT
 	if len(calls) != 5 || userTeeCallCounts(calls)[kept.First.InstanceId] != 5 || woken.answer != "The lines are right." {
 		world.t.Fatalf("the parent's and its child's calls went to %v, wanted 5 on %s; the answer was %q", userTeeCallCounts(calls), kept.First.InstanceId, woken.answer)
 	}
-	if _, ok := dana.pair(children[0].Run().Id()); ok {
+	if _, ok := dana.pair(child.runId); ok {
 		world.t.Fatal("the child holds a pair of its own")
 	}
 }
