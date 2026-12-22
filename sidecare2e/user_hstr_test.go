@@ -1097,20 +1097,6 @@ func TestE2eUserHstr4(t *testing.T) {
 			runs = append(runs, run)
 		}
 
-		// No request of any run asks for more thinking in words.
-		sent := dana.requests(t)
-		if len(sent) != 2*len(runs) {
-			t.Errorf("the sellers took %d requests, want %d", len(sent), 2*len(runs))
-		}
-		for _, request := range sent {
-			body := strings.ToLower(request.body)
-			for _, ask := range userHstr4Asks {
-				if place := strings.Index(body, ask); place != -1 {
-					t.Errorf("a request to %s asks its model to %q: ...%s...", request.modelId, ask, body[max(0, place-120):min(len(body), place+120)])
-				}
-			}
-		}
-
 		// The record keeps each call's effort, and ur harness show prints it.
 		for _, run := range runs {
 			source, measuredOn := "default", ""
@@ -1121,6 +1107,27 @@ func TestE2eUserHstr4(t *testing.T) {
 			dana.checkEfforts(ctx, t, run)
 		}
 		schedule.at(ctx, t, dana.World, userHstr4AfterRuns, dana.reread(runs[1]))
+
+		// The call that grades an answer against the file its task names carries the run's effort too.
+		for index, request := range dana.graded(ctx, t, runs[1]) {
+			if !request.hasEffort || request.effort != "high" {
+				t.Errorf("request %d of %s's graded answer carries effort %q (%t), want high", index+1, runs[1].name, request.effort, request.hasEffort)
+			}
+		}
+
+		// No request of any run asks for more thinking in words.
+		sent := dana.requests(t)
+		if len(sent) != 2*len(runs)+3 {
+			t.Errorf("the sellers took %d requests, want %d", len(sent), 2*len(runs)+3)
+		}
+		for _, request := range sent {
+			body := strings.ToLower(request.body)
+			for _, ask := range userHstr4Asks {
+				if place := strings.Index(body, ask); place != -1 {
+					t.Errorf("a request to %s asks its model to %q: ...%s...", request.modelId, ask, body[max(0, place-120):min(len(body), place+120)])
+				}
+			}
+		}
 
 		checkUserBot7Money(ctx, t, dana.userBot7Dana, opening, account)
 		closing.Screens().Showed("laptop", "the app's view of the runs", dana.desk.events.shown())
