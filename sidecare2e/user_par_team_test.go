@@ -49,7 +49,7 @@ func (self *userParDesk) enrollTeam(ctx context.Context, t testing.TB, args *use
 	}
 	side := &userParTeam{team: team}
 	var benDevices, devices []*sidecart3.T3Device
-	side.ben, benDevices = self.join(ctx, t, team, "ben", bridge.MemberRole_MEMBER_ROLE_ADMIN, 1, nil)
+	side.ben, benDevices = userTeamJoin(ctx, t, self.world, team, "ben", bridge.MemberRole_MEMBER_ROLE_ADMIN, 1, nil)
 	if _, err := team.SetAdmins(ctx, owner, []*WorldTeamMember{side.ben}); err != nil {
 		t.Fatalf("make Ben an Admin: %v", err)
 	}
@@ -57,7 +57,7 @@ func (self *userParDesk) enrollTeam(ctx context.Context, t testing.TB, args *use
 		t.Fatalf("have the server know Ben as an Admin: %v", err)
 	}
 	side.admin = benDevices[0]
-	side.person, devices = self.join(ctx, t, team, args.Who, bridge.MemberRole_MEMBER_ROLE_MEMBER, 2, func(name string, settings *sidecar.SidecarSettings) {
+	side.person, devices = userTeamJoin(ctx, t, self.world, team, args.Who, bridge.MemberRole_MEMBER_ROLE_MEMBER, 2, func(name string, settings *sidecar.SidecarSettings) {
 		self.policy(args, settings, name)
 	})
 	self.network, self.witness, self.team = team.WorldNetwork, devices[1], side
@@ -84,10 +84,10 @@ func (self *userParDesk) enrollTeam(ctx context.Context, t testing.TB, args *use
 }
 
 // Adds a person to the Team by an invitation, with their devices.
-func (self *userParDesk) join(ctx context.Context, t testing.TB, team *WorldTeam, name string, role bridge.MemberRole, count int,
+func userTeamJoin(ctx context.Context, t testing.TB, world *World, team *WorldTeam, name string, role bridge.MemberRole, count int,
 	settings func(string, *sidecar.SidecarSettings)) (*WorldTeamMember, []*sidecart3.T3Device) {
 	t.Helper()
-	person, err := self.world.NewPerson(ctx, name)
+	person, err := world.NewPerson(ctx, name)
 	if err != nil {
 		t.Fatalf("sign %s up: %v", name, err)
 	}

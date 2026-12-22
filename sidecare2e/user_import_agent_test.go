@@ -345,7 +345,8 @@ func TestE2eUserImp7(t *testing.T) {
 		if ended.err != nil || !strings.Contains(ended.output, "tansy-42") {
 			t.Fatalf("ur enclave ssh %s: %v, relayed %s\n%s", computetest.FakePackStack, ended.err, relay.told(), ended.output)
 		}
-		if text, err := os.ReadFile(room.path("work/tansy")); err != nil || strings.TrimSpace(string(text)) != "tansy-42" {
+		// a session starts at the container's root
+		if text, err := os.ReadFile(room.path("tansy")); err != nil || strings.TrimSpace(string(text)) != "tansy-42" {
 			t.Errorf("Dana's terminal worked outside the import's container: %q, %v", text, err)
 		}
 	})

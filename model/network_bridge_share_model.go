@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
@@ -60,11 +61,17 @@ type NetworkBridgeShareSettings struct {
 	// The largest sealed table either side stores: §17.9's targets and aliases,
 	// each padded to a multiple of 256 B, with room for a share of many hosts.
 	TableMaxByteCount int
+	// How long an invite or an accept waits for X's standing while it is still
+	// being read, and how often it asks again.
+	StandingWaitTimeout  time.Duration
+	StandingPollInterval time.Duration
 }
 
 func DefaultNetworkBridgeShareSettings() *NetworkBridgeShareSettings {
 	return &NetworkBridgeShareSettings{
-		TableMaxByteCount: 256 * 1024,
+		TableMaxByteCount:    256 * 1024,
+		StandingWaitTimeout:  5 * time.Second,
+		StandingPollInterval: 50 * time.Millisecond,
 	}
 }
 
@@ -120,10 +127,33 @@ func checkNetworkBridgeShareOutbound(ctx context.Context, networkId server.Id) e
 		return ErrNetworkBridgeShareOutboundRefused
 	}
 	allowed, err := check(ctx, networkId)
-	if err != nil || !allowed {
+	switch {
+	case errors.Is(err, ErrAbuseStandingUnknown):
+		return errors.Join(ErrNetworkBridgeShareOutboundRefused, err)
+	case err != nil || !allowed:
 		return ErrNetworkBridgeShareOutboundRefused
 	}
 	return nil
+}
+
+// checkNetworkBridgeShareOutbound ahead of a filing's transaction. The standing
+// is answered from memory, and a network's first filing at an api process finds
+// it still being read: that filing waits for it, so a network in good standing
+// is never told that it may not share. One still unknown at the end is refused.
+func awaitNetworkBridgeShareOutbound(ctx context.Context, networkId server.Id, settings *NetworkBridgeShareSettings) error {
+	waitCtx, cancel := context.WithTimeout(ctx, settings.StandingWaitTimeout)
+	defer cancel()
+	for {
+		err := checkNetworkBridgeShareOutbound(ctx, networkId)
+		if !errors.Is(err, ErrAbuseStandingUnknown) {
+			return err
+		}
+		select {
+		case <-waitCtx.Done():
+			return err
+		case <-time.After(settings.StandingPollInterval):
+		}
+	}
 }
 
 // One share's row.
@@ -458,7 +488,7 @@ func networkBridgeShareHttpError(err error) error {
 	case errors.Is(err, ErrNetworkBridgeShareInvalid):
 		return fmt.Errorf("%d %s", http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrNetworkBridgeShareOutboundRefused):
-		return fmt.Errorf("%d %s", http.StatusForbidden, err.Error())
+		return fmt.Errorf("%d %s", http.StatusForbidden, ErrNetworkBridgeShareOutboundRefused.Error())
 	default:
 		return err
 	}

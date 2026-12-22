@@ -10,19 +10,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"io/fs"
 	"maps"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -295,6 +289,10 @@ func checkUserHstrAgentList(t testing.TB, where, result string, view *sidecar.In
 	}
 	found := []string{}
 	for _, model := range list.Models {
+		// the company wrote a plan model's name, so the agent reads it between marks
+		if name, marked := strings.CutPrefix(model.Name, sidecar.ComputeUntrustedBegin+"\n"); marked {
+			model.Name, _, _ = strings.Cut(name, "\n")
+		}
 		row := view.Entry(model.Name)
 		if model.Session != "" || row == nil || row.Worker == nil {
 			continue
@@ -442,21 +440,25 @@ func TestE2eUserHstr2(t *testing.T) {
 				t.Errorf("ur models show %s prints no %q with its line:\n%s", id, want.line(), shown)
 			}
 			closing.Screens().Showed(laptop.name, "ur models show "+id, shown)
+			checkUserHstrWords(t, "ur models show "+id, shown)
 			closing.Screens().Says(laptop.name, "ur models show "+id, "harness: "+string(want.strength), userHstrLine)
 		}
 		output := cli.planRun(t, ctx, "models", "--json")
 		listed := struct {
-			Rows []struct {
-				Id     string        `json:"id"`
-				Worker *userHstrSaid `json:"worker"`
-			} `json:"rows"`
+			Picker struct {
+				Rows []struct {
+					Id     string        `json:"id"`
+					Worker *userHstrSaid `json:"worker"`
+				} `json:"rows"`
+			} `json:"picker"`
 		}{}
 		if err := json.Unmarshal([]byte(output), &listed); err != nil {
 			t.Fatalf("ur models --json: %v\n%s", err, output)
 		}
+		checkUserHstrWords(t, "ur models --json", output)
 		for id, want := range strengths {
 			said := false
-			for _, row := range listed.Rows {
+			for _, row := range listed.Picker.Rows {
 				if row.Id == id && row.Worker != nil {
 					said = row.Worker.Strength == want && row.Worker.Measured != nil && !*row.Worker.Measured
 				}
@@ -504,11 +506,20 @@ func TestE2eUserHstr2(t *testing.T) {
 			if run == "" {
 				t.Fatalf("the app has no card of %s: %+v", chat.name, states)
 			}
+			// the terminal reads the run from Dana's record
+			record, err := laptop.device.Sidecar().Record()
+			if err == nil {
+				err = record.Flush(ctx)
+			}
+			if err != nil {
+				t.Fatalf("send the laptop's record: %v", err)
+			}
 			shown := cli.planRun(t, ctx, "harness", "show", run)
 			if !strings.HasPrefix(shown, want+"\n"+userHstrLine+"\n") {
 				t.Errorf("ur harness show opens %s's run with %.200q, want %q and the line under it", chat.name, shown, want)
 			}
 			closing.Screens().Showed(laptop.name, "ur harness show "+chat.name, shown)
+			checkUserHstrWords(t, "ur harness show "+chat.name, shown)
 			closing.Screens().Says(laptop.name, "ur harness show "+chat.name, want, userHstrLine)
 		}
 		qualification.at(t, ctx, world.userPlanWorld, userHstr2AfterRuns, laptop.device)
@@ -581,7 +592,8 @@ func TestE2eUserHstr2(t *testing.T) {
 	})
 }
 
-// A strength's former names, which no shipped text uses for one any more.
+// A strength's former names, which no shipped text uses for one any more. TestHarnessStrengthHasNoFormerName of
+// sidecar/check reads every text the release holds; the case reads what its own screens and requests say.
 var userHstrFormerNames = regexp.MustCompile(`(?i)\b(guided|lean)\b`)
 
 func checkUserHstrWords(t testing.TB, where, text string) {
@@ -591,106 +603,11 @@ func checkUserHstrWords(t testing.TB, where, text string) {
 	}
 }
 
-// Reads every text sidecar's own packages can show a person or a model, their string literals and the files they embed,
-// and answers how many it read. The one other use of either word is the guided review of a DMARC policy. A reader of
-// records and policies from before the rename knows each former name as the whole value of a member.
-func checkUserHstrSources(t testing.TB, root string) int {
-	t.Helper()
-	count := 0
-	fold := func(where, text string) {
-		count++
-		if value := strings.Trim(text, `"`); value != "guided" && value != "lean" && !strings.Contains(text, "policy") && !strings.Contains(text, "DMARC") {
-			checkUserHstrWords(t, where, text)
-		}
-	}
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		label, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			if name := entry.Name(); name == "testdata" || label == "sidecartest" || label == "design" || strings.HasPrefix(name, ".") && label != "." {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if filepath.Ext(path) != ".go" || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		source, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ParseComments|parser.SkipObjectResolution)
-		if err != nil {
-			return err
-		}
-		ast.Inspect(source, func(node ast.Node) bool {
-			switch node := node.(type) {
-			case *ast.ImportSpec:
-				return false
-			case *ast.Field:
-				// a member's tag names no text
-				if node.Tag != nil {
-					node.Tag = nil
-				}
-			case *ast.BasicLit:
-				if text, err := strconv.Unquote(node.Value); node.Kind == token.STRING && err == nil {
-					fold(label, text)
-				}
-			}
-			return true
-		})
-		for _, group := range source.Comments {
-			for _, comment := range group.List {
-				patterns, ok := strings.CutPrefix(comment.Text, "//go:embed ")
-				if !ok {
-					continue
-				}
-				for _, pattern := range strings.Fields(patterns) {
-					files, err := filepath.Glob(filepath.Join(filepath.Dir(path), strings.TrimPrefix(strings.Trim(pattern, "\"`"), "all:")))
-					if err != nil {
-						return err
-					}
-					for _, file := range files {
-						if extension := filepath.Ext(file); extension != ".md" && extension != ".txt" && extension != ".html" {
-							continue
-						}
-						text, err := os.ReadFile(file)
-						if err != nil {
-							return err
-						}
-						fold(filepath.Base(file), string(text))
-					}
-				}
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return count
-}
-
 // The keys of the apps' strings that name a strength, by its English words, and the ones that explain the two.
 var userHstrKeys = map[string][]string{
 	"Strong harness": {"bot_harness_strong", "picker_strong"},
 	"Weak harness":   {"bot_harness_weak", "picker_weak"},
 	userHstrLine:     {"bot_harness_strength_explanation", "picker_harness_note"},
-}
-
-// See INTEGRATION.md, HSTR-2's Holds. The release's own texts, the console's, the terminal's help and every one a model
-// reads among them, name a strength only as a strong or a weak harness.
-func TestE2eUserHstr2Texts(t *testing.T) {
-	module := exec.CommandContext(t.Context(), "go", "list", "-mod=readonly", "-m", "-f", "{{.Dir}}", "github.com/urnetwork/sidecar")
-	module.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off")
-	dir, err := module.Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if count := checkUserHstrSources(t, strings.TrimSpace(string(dir))); count < 10_000 {
-		t.Errorf("read %d texts of the release's, too few to be all of them", count)
-	}
 }
 
 // See INTEGRATION.md, HSTR-2's Holds. The apps say each strength, and the line that explains the two, in one way on
@@ -1181,20 +1098,6 @@ func TestE2eUserHstr4(t *testing.T) {
 			runs = append(runs, run)
 		}
 
-		// No request of any run asks for more thinking in words.
-		sent := dana.requests(t)
-		if len(sent) != 2*len(runs) {
-			t.Errorf("the sellers took %d requests, want %d", len(sent), 2*len(runs))
-		}
-		for _, request := range sent {
-			body := strings.ToLower(request.body)
-			for _, ask := range userHstr4Asks {
-				if place := strings.Index(body, ask); place != -1 {
-					t.Errorf("a request to %s asks its model to %q: ...%s...", request.modelId, ask, body[max(0, place-120):min(len(body), place+120)])
-				}
-			}
-		}
-
 		// The record keeps each call's effort, and ur harness show prints it.
 		for _, run := range runs {
 			source, measuredOn := "default", ""
@@ -1205,6 +1108,27 @@ func TestE2eUserHstr4(t *testing.T) {
 			dana.checkEfforts(ctx, t, run)
 		}
 		schedule.at(ctx, t, dana.World, userHstr4AfterRuns, dana.reread(runs[1]))
+
+		// The call that grades an answer against the file its task names carries the run's effort too.
+		for index, request := range dana.graded(ctx, t, runs[1]) {
+			if !request.hasEffort || request.effort != "high" {
+				t.Errorf("request %d of %s's graded answer carries effort %q (%t), want high", index+1, runs[1].name, request.effort, request.hasEffort)
+			}
+		}
+
+		// No request of any run asks for more thinking in words.
+		sent := dana.requests(t)
+		if len(sent) != 2*len(runs)+3 {
+			t.Errorf("the sellers took %d requests, want %d", len(sent), 2*len(runs)+3)
+		}
+		for _, request := range sent {
+			body := strings.ToLower(request.body)
+			for _, ask := range userHstr4Asks {
+				if place := strings.Index(body, ask); place != -1 {
+					t.Errorf("a request to %s asks its model to %q: ...%s...", request.modelId, ask, body[max(0, place-120):min(len(body), place+120)])
+				}
+			}
+		}
 
 		checkUserBot7Money(ctx, t, dana.userBot7Dana, opening, account)
 		closing.Screens().Showed("laptop", "the app's view of the runs", dana.desk.events.shown())
@@ -1260,7 +1184,7 @@ const (
 
 	userHstr5Cost     = 40_000_000
 	userHstr5Useful   = 20_000_000
-	userHstr5Pack     = `{"workflow":"Read the file before you answer."}`
+	userHstr5Pack     = `{"effort":"low","workflow":"Read the file before you answer.","examples":["Read the file.","Say what it holds."]}`
 	userHstr5Shipped  = "after the bench's settings"
 	userHstr5Settings = "settings measured " + userHstrDay + ": "
 )
@@ -1397,6 +1321,9 @@ func TestE2eUserHstr5(t *testing.T) {
 	// 2. The pack solves one more run of the held-out tasks, a point, and costs a fifth more on each: it is not admitted.
 	work := &userHstr5Work{passes: userHstr5All, percent: 100}
 	taught := bench.calibrate(t, userHstr5Taught, levels, map[string]*userHstr5Work{"low": work, "medium": {passes: userHstr5All, percent: 140}, "high": {passes: userHstr5All, percent: 180}})
+	if taught.Effort != "low" {
+		t.Fatalf("the third model keeps %s: %+v", taught.Effort, taught.Efforts)
+	}
 	missed := func(round int) *userHstr5Work {
 		return &userHstr5Work{passes: func(task int) bool { return round != 1 || task != 1 }, percent: 100}
 	}
@@ -1419,7 +1346,7 @@ func TestE2eUserHstr5(t *testing.T) {
 		t.Fatalf("the pack that gains %.1f points: %q, %+v", gain, pack.Content, pack.Decision)
 	}
 
-	// 3. Parse gates solve a third more of the second model's held-out tasks for the same cost.
+	// 3. Parse gates solve twice as many of the second model's held-out tasks for the same cost.
 	half := func(int) *userHstr5Work {
 		return &userHstr5Work{passes: func(task int) bool { return task%2 == 0 }, percent: 100}
 	}
@@ -1619,7 +1546,7 @@ func TestE2eUserHstr8(t *testing.T) {
 		world.links.join(t, laptop.device.Sidecar())
 		world.links.join(t, build1.device.Sidecar())
 		app.manage(t, build1)
-		userHstr8Rows(t, desk, build1)
+		userHstr8Rows(ctx, t, openUserHstr8App(ctx, t, world, laptop, desk), laptop, build1)
 		// ur harness deadline knows the agents of its own daemon
 		cores := &userHstr8Desk{world: world, build1: build1, app: app, terminal: build1.openDesk(ctx, t, "hstr8-build1"), shell: shell, private: private}
 
@@ -1670,6 +1597,8 @@ func TestE2eUserHstr10(t *testing.T) {
 			}
 			// the schedule alone moves
 			settings.Program.SetScheduleClockForTest(clock)
+			// a night's run ends within a second, and its end is on the program's page with its next status
+			settings.Skill.StatusMinInterval = time.Second
 		}}, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		testUserHstr10Nights(ctx, t, desk, container, clock)
 	})

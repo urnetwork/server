@@ -33,6 +33,8 @@ type parStackSettings struct {
 	Models []*sidecar.InferManifestModel
 	// Changes the laptop's core settings before it enrolls.
 	Laptop func(settings *sidecar.SidecarSettings)
+	// Changes the world's settings, as a case's shared close does to join it.
+	ConfigureWorld []func(*WorldSettings)
 }
 
 // The time a case takes here is that of enrollment and signed writes, so four minutes stays well inside 10.3's ten.
@@ -95,7 +97,7 @@ func withParStack(t *testing.T, settings *parStackSettings, run func(t testing.T
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		engine := newParEngine(t, settings.Models)
 		sidecar.UseInferReleaseManifestForTest(t, engine.device.Manifest())
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, settings.ConfigureWorld...)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), settings.Timeout)

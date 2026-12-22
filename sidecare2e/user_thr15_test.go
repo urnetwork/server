@@ -288,7 +288,9 @@ func TestE2eUserThr15(t *testing.T) {
 	}
 	evening := served[4]
 	evening.HarnessStrength, evening.Measured, evening.MeasuredOn = sidecar.HarnessStrengthWeak, true, "2026-12-14"
-	withDueDesk(t, &dueOptions{Hour: 1, Models: served, StepWait: 90 * time.Second}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	// her git remote names her network by its label
+	labels := func(settings *sidecar.SidecarSettings) { settings.UserRoot = userStoreLabelRoot }
+	withDueDesk(t, &dueOptions{Hour: 1, Models: served, StepWait: 90 * time.Second, Configure: labels}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		var err error
 		if desk.gate, err = desk.world.InstallApprovalGate(ctx, desk.laptop); err != nil {
 			t.Fatal(err)
