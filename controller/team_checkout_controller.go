@@ -456,12 +456,20 @@ func TeamCheckout(
 		return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
 	}
 	checkouts := stripecheckout.Client{B: stripe.GetBackend(stripe.APIBackend), Key: key}
+	// who was first given a checkout is in the network's admin log (§7.11), one whose answer was lost included
+	answer := func(checkoutSession *stripe.CheckoutSession) (*TeamCheckoutResult, error) {
+		result, err := teamCheckoutFromSession(stripeCtx, checkouts, checkoutSession, uiMode, redirectNever)
+		if err == nil && result.Error == nil {
+			model.AddBillingCheckoutEvent(clientSession, checkoutSession.ID)
+		}
+		return result, err
+	}
 	current, previousId, err := stripeTeamCheckoutHistory(stripeCtx, checkouts, customerId, networkId)
 	if err != nil {
 		return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
 	}
 	if current != nil {
-		return teamCheckoutFromSession(stripeCtx, checkouts, current, uiMode, redirectNever)
+		return answer(current)
 	}
 	if previousId == "" {
 		// Early checkouts without an existing customer let Stripe assign one at
@@ -474,7 +482,7 @@ func TeamCheckout(
 			return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
 		}
 		if pending != nil {
-			return teamCheckoutFromSession(stripeCtx, checkouts, pending, uiMode, redirectNever)
+			return answer(pending)
 		}
 		// An older completed checkout may also be missing its first paid webhook.
 		legacy, err := stripeSearchNetworkSubscriptions(stripeCtx, networkId)
@@ -535,7 +543,7 @@ func TeamCheckout(
 	if err != nil {
 		// A concurrent request can have the same predecessor but different parameters.
 		if pending, _, lookupErr := stripeTeamCheckoutHistory(stripeCtx, checkouts, customerId, networkId); lookupErr == nil && pending != nil {
-			return teamCheckoutFromSession(stripeCtx, checkouts, pending, uiMode, redirectNever)
+			return answer(pending)
 		}
 		glog.Errorf("[stripe][team]could not create a checkout session for network %s: %s\n", networkId, err)
 		return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again.")
@@ -544,8 +552,7 @@ func TeamCheckout(
 		"[stripe][team]checkout session %s created for network %s (%s), anchored at %s\n",
 		checkoutSession.ID, networkId, uiMode, anchorTime.Format(time.RFC3339),
 	)
-
-	return teamCheckoutFromSession(stripeCtx, checkouts, checkoutSession, uiMode, redirectNever)
+	return answer(checkoutSession)
 }
 
 // A subscription checkout remains pending until Stripe closes it. For a completed

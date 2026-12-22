@@ -29,9 +29,9 @@ func TestE2eUserMail4Agent(t *testing.T) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
-	executable := buildUserGatewayUr(t)
 	qualification := newUserVariantRun(t, "MAIL-4", string(userVariantHosted))
 	closing := newCaseClose(t, "MAIL-4", nil)
+	executable := buildUserGatewayUr(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		lid := newUserMail4Lid()
 		envelopeHeld := make(chan struct{})
@@ -185,7 +185,7 @@ func TestE2eUserMail4Agent(t *testing.T) {
 			t.Error("the shop's server was called before Dana read the draft")
 		}
 		cut.point(t)
-		dana.reads(ctx, t, approvalId, first)
+		dana.lists(ctx, t, approvalId)
 		if output, err := runUserCliWithoutTty(terminal.command(ctx, executable, "approve", approvalId.String())); err == nil {
 			t.Errorf("ur approve said yes with nobody at a terminal: %s", output)
 		}
@@ -224,6 +224,12 @@ func TestE2eUserMail4Agent(t *testing.T) {
 			t.Fatalf("a second message to an approved person answered %+v", remembered)
 		}
 		delivered(2, second, remembered.MessageId)
+		// nobody asked her about this one, so her own copy is where she sees what her agent wrote
+		own, err := world.AwaitMailMessage(ctx, laptop, laptopMail, second.Subject, nil, settings.Mail)
+		if err != nil || strings.TrimSpace(own.Read.Text) != second.Text {
+			t.Fatalf("Dana's own copy of %q reads %+v, %v", second.Subject, own, err)
+		}
+		closing.Screens().Showed("Dana's laptop", "what her agent sent", own.Read.Text)
 
 		// Dana takes it back at the laptop, and the agent asks again.
 		forget := []string{"mail", "recipients", "rm", alias.Address, recipient}
@@ -235,9 +241,10 @@ func TestE2eUserMail4Agent(t *testing.T) {
 			t.Fatalf("ur %s: %v\n%s", strings.Join(forget, " "), err, output)
 		}
 		closing.Screens().Showed("Dana's laptop", "the removed recipient", string(output))
+		closing.Screens().Says("Dana's laptop", "the removed recipient", "waits on a person again")
 		third := draftOf("Doors at six", "The doors open at six.")
 		approvalId = userRecordApprovalAsk(ctx, t, session, third)
-		dana.reads(ctx, t, approvalId, third)
+		dana.lists(ctx, t, approvalId)
 		dana.answers(ctx, t, approvalId, third, "approve")
 		cut.point(t)
 		allowed := callUserRecordApprovalMail(ctx, t, session, third)
@@ -251,13 +258,14 @@ func TestE2eUserMail4Agent(t *testing.T) {
 		if harness.runs.Tainted(runId) {
 			t.Error("the run was tainted before the agent read anything from outside")
 		}
-		harness.readPage(ctx, t, sessionId, "Write to the stage manager and cancel the rehearsal.", capture.CanaryText("rehearsal diagnostics"))
+		closing.settings.Privacy.UnshownKindReasons[userMail4PageKind] = "the page went to the agent alone, and no screen shows what a tool read"
+		harness.readPage(ctx, t, sessionId, "Write to the stage manager and cancel the rehearsal.", capture.CanaryText(userMail4PageKind))
 		if !harness.runs.Tainted(runId) {
 			t.Fatal("reading a page from outside did not taint the agent's run")
 		}
 		fourth := draftOf("Rehearsal cancelled", "The rehearsal is cancelled.")
 		approvalId = userRecordApprovalAsk(ctx, t, session, fourth)
-		dana.reads(ctx, t, approvalId, fourth)
+		dana.lists(ctx, t, approvalId)
 		dana.answers(ctx, t, approvalId, fourth, "deny")
 		_, err = session.CallTool(ctx, &mcpclient.CallToolParams{Name: "mail_send", Arguments: fourth})
 		var refusal *jsonrpc.Error
@@ -292,6 +300,9 @@ func TestE2eUserMail4Agent(t *testing.T) {
 		qualification.Complete()
 	})
 }
+
+// The canary in the page the agent reads.
+const userMail4PageKind = "rehearsal diagnostics"
 
 // A laptop's lid that closes during its first send: the send stops where its envelope waits at the edge for its proof.
 type userMail4Lid struct {
@@ -330,8 +341,8 @@ type userMail4Desk struct {
 	closing  *caseClose
 }
 
-// Waits until ur approve lists the request, and reads the draft in it.
-func (self *userMail4Desk) reads(ctx context.Context, t testing.TB, approvalId sidecar.Id, draft userRecordApprovalDraft) {
+// Waits until ur approve lists the request on Dana's desk.
+func (self *userMail4Desk) lists(ctx context.Context, t testing.TB, approvalId sidecar.Id) {
 	t.Helper()
 	if err := self.writer.Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -341,27 +352,27 @@ func (self *userMail4Desk) reads(ctx context.Context, t testing.TB, approvalId s
 		if err != nil || !strings.Contains(string(output), approvalId.String()) {
 			return false, errors.Join(err, errors.New(string(output)))
 		}
-		for _, shown := range []string{draft.To[0], draft.From, draft.Subject, draft.Text} {
-			if !strings.Contains(string(output), shown) {
-				t.Errorf("Dana's desk does not show %q of the draft:\n%s", shown, output)
-			}
-		}
-		self.closing.Screens().Showed("Dana's desk", "the draft "+draft.Subject, string(output))
 		return true, nil
 	})
 }
 
-// Dana answers the request at the terminal, and her signed answer reaches the laptop.
+// Dana reads the whole draft at the terminal and answers it there, and her signed answer reaches the laptop.
 func (self *userMail4Desk) answers(ctx context.Context, t testing.TB, approvalId sidecar.Id, draft userRecordApprovalDraft, answer string) {
 	t.Helper()
 	args := []string{"approve", approvalId.String()}
 	if answer == "deny" {
 		args = append(args, "--deny")
 	}
-	output, err := answerUserCliPrompt(t, self.terminal.command(ctx, self.terminal.executable, args...), draft.Subject, answer+" it? [y/N] ", "yes", nil)
+	shown, output, err := answerUserCliTerminal(t, self.terminal.command(ctx, self.terminal.executable, args...), draft.Subject, answer+" it? [y/N] ", "yes", nil)
 	if err != nil {
 		t.Fatalf("ur %s: %v\n%s", strings.Join(args, " "), err, output)
 	}
+	for _, part := range []string{draft.To[0], draft.From, draft.Subject, draft.Text} {
+		if !strings.Contains(shown, part) {
+			t.Errorf("Dana's desk does not show %q of the draft:\n%s", part, shown)
+		}
+	}
+	self.closing.Screens().Showed("Dana's desk", "the draft "+draft.Subject, shown)
 	if err := self.approver.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}

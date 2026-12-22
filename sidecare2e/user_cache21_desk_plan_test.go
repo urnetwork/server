@@ -127,7 +127,7 @@ func (self *cache21DeskPlan) connect(ctx context.Context, t testing.TB, caller *
 // The plan as a route a run takes.
 func (self *cache21DeskPlan) route() *cache21DeskRoute {
 	return &cache21DeskRoute{personal: true, api: sidecar.InferApiResponses, part: cache21DeskPlanModel, low: cache21DeskPlanLow, high: cache21DeskPlanHigh,
-		cache: self.cache, remaining: self.api.Remaining, script: func(answers ...*cache21DeskAnswer) error {
+		recorded: sidecar.RecordModelCallRoutePlan, cache: self.cache, remaining: self.api.Remaining, script: func(answers ...*cache21DeskAnswer) error {
 			turns := []computetest.FakePlanTurn{}
 			for _, answer := range answers {
 				turn := computetest.FakePlanTurn{Model: answer.part, LastItem: answer.last, Usage: computetest.FakeInferenceUsage{OutputTokens: 40}}

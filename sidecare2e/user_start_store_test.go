@@ -23,7 +23,6 @@ import (
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
-	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
@@ -32,75 +31,59 @@ const (
 	userStart2NewPath   = "welcome.txt"
 )
 
-// START-2 on Community: Dana's network keeps its store on her NAS. She signs in on a new laptop through her browser,
-// compares the number it shows with the one on her phone, and approves it there. A second machine on the same login and
-// a request whose key a server swapped both end with nothing. With chaos the NAS goes away while the phone reads.
+// START-2 on Community: Dana's network keeps its store on her NAS. She signs in on a new laptop through her browser, and
+// the request with its number comes up on her phone by itself; she compares it with the one `ur storage join` shows and
+// approves. A second machine on the same login waits as its own device and is refused. With chaos the NAS goes away while
+// the phone reads.
 func runUserStart2Store(t *testing.T, run *userVariantRun) {
 	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("requires stock git")
+	}
 	closing := newCaseClose(t, "START-2", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
-		settings := DefaultUserVariantSettings(userVariantStore)
-		settings.Laptop = false // she adds it below
-		settings.Configure = append(settings.Configure, closing.join)
-		world := newUserVariantBase(t, settings)
+		world := newUserStart2World(t, closing, userVariantStore)
 		defer installSite1DeviceGrant(t)()
 		ctx, cancel := world.World.StepContext(t.Context(), 7*time.Minute)
 		defer cancel()
-		world.SignUp(ctx, t)
-		world.OpenDevices(ctx, t)
+		saved := privacy.Capture.CanaryText("Dana's saved note")
+		repoId := openUserStart2Phone(ctx, t, world, saved, privacy.Capture.CanaryText("repo name"))
 		phone, memberId := world.Phone, world.Network.MemberId()
 		phoneId := phone.app.Core().Identity().SidecarId
-
-		// a note from before the laptop, in a repo every device of Dana's may write
-		saved := privacy.Capture.CanaryText("Dana's saved note")
-		repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
-			phone.app.GetEvs().CreateRepo("general", privacy.Capture.CanaryText("repo name"), false, callback)
-		}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		world.Grant(ctx, t, repoId, memberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
-		userVariantResult(ctx, t, "write a note", func(callback sdk.SidecarResultCallback) {
-			phone.app.GetEvs().Write(repoId, userStart2SavedPath, []byte(saved), "", callback)
-		})
+		dana := newCasePerson(closing, "dana", nil)
 
 		// what a login keeps to itself, looked for apart from Dana's notes, which her own machines may hold
 		logins := sidecartest.NewPrivacyCapture()
 		tokens := keepUserStart2Tokens(t, world, logins)
-		laptop := world.NewNative(ctx, t, userVariantLaptop)
-		if words := world.LoginNative(ctx, t, laptop); !strings.Contains(words, "enrolled: generation 1") {
-			t.Fatalf("the login does not say the laptop is enrolled: %q", words)
-		}
-		second := world.NewNative(ctx, t, "second laptop")
-		world.LoginNative(ctx, t, second)
-		if second.Binding.SidecarId == laptop.Binding.SidecarId || second.Binding.ClientId == laptop.Binding.ClientId {
-			t.Fatal("two machines on one login share a device")
+		laptop, joining, number := joinUserStart2Laptop(ctx, t, world, userVariantLaptop)
+		second, secondJoining, secondNumber := joinUserStart2Laptop(ctx, t, world, "second laptop")
+		if second.Binding.SidecarId == laptop.Binding.SidecarId || second.Binding.ClientId == laptop.Binding.ClientId || secondNumber == number {
+			t.Fatal("two machines on one login share a device or its number")
 		}
 		if held := tokens(); held != 4 {
 			t.Fatalf("two logins used %d tokens and keys, not 4", held)
 		}
 
-		joining := laptop.Terminal(ctx, t, "storage", "join")
-		number := userVariantNumber(t, joining.Await("[y/N] "))
+		// before anyone approved: no config, no repo, and no stream reaches the laptop, whatever its own island lets it serve
+		echo := startUserStart2Echo(t)
 		requireUserStart2Nothing(ctx, t, world, laptop, repoId)
-
-		// what a server that swapped the laptop's key would deliver: the number is another one, and Dana refuses it
-		swapped := openUserStart2Request(t, world, laptop.Binding.SidecarId, second.Binding.IdentityPublicKey)
-		if swapped.SafetyNumber == number || swapped.SafetyNumber == "" {
-			t.Fatal("a swapped key shows the laptop's own number")
+		requireUserStart2Nothing(ctx, t, world, second, repoId)
+		if _, err := listenUserStart2(ctx, laptop, echo); err == nil {
+			if output, err := laptop.run(ctx, "socket", "drain", userStart2SocketName); err != nil {
+				t.Fatalf("ur socket drain on the laptop's own island: %v\n%s", err, output)
+			}
 		}
-		decideUserStart2(ctx, t, world, swapped, sdk.SidecarDecisionDeny)
-		requireUserStart2Nothing(ctx, t, world, laptop, repoId)
-
-		// the second machine waits as its own device, with its own number, and is refused on both sides
-		secondJoining := second.Terminal(ctx, t, "storage", "join")
-		secondNumber := userVariantNumber(t, secondJoining.Await("[y/N] "))
-		stranger := openUserStart2Request(t, world, second.Binding.SidecarId, second.Binding.IdentityPublicKey)
-		if secondNumber == number || stranger.SafetyNumber != secondNumber {
-			t.Fatalf("the second machine shows %s, the phone %s and the laptop %s", secondNumber, stranger.SafetyNumber, number)
+		if err := dialUserStart2(ctx, t, phone.app, "before approval"); err == nil {
+			t.Fatal("a stream reached a laptop nobody approved")
 		}
-		decideUserStart2(ctx, t, world, stranger, sdk.SidecarDecisionDeny)
+
+		// both requests came up on the phone, each with its own number, and the second machine is refused on both sides
+		awaitUserStart2Cards(ctx, t, phone.app, 2)
+		dana.decline(ctx, t, "phone", phone.app, &casePersonCard{
+			Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{secondNumber, second.Binding.SidecarId.String()},
+		})
 		secondJoining.Answer("no")
 		words := secondJoining.Finish()
 		if !strings.Contains(words, "declined") {
@@ -110,13 +93,9 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 		closing.Screens().Showed("second laptop", "join", words)
 		closing.Screens().Says("second laptop", "join", "declined")
 
-		request := openUserStart2Request(t, world, laptop.Binding.SidecarId, laptop.Binding.IdentityPublicKey)
-		if request.SafetyNumber != number {
-			t.Fatalf("the phone shows %s and the laptop %s", request.SafetyNumber, number)
-		}
-		closing.Screens().Showed("phone", "request", request.SafetyNumber)
-		closing.Screens().Says("phone", "request", number)
-		decideUserStart2(ctx, t, world, request, sdk.SidecarDecisionApprove)
+		dana.approve(ctx, t, "phone", phone.app, &casePersonCard{
+			Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number, laptop.Binding.SidecarId.String()},
+		})
 		joining.Answer("yes")
 		joining.Finish()
 		laptop.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
@@ -128,19 +107,34 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 			len(row.GetAdmissionSigners()) != 1 || !bytes.Equal(row.GetAdmissionSigners()[0], phoneId.Bytes()) {
 			t.Fatal("the laptop is not admitted by the phone's one signature")
 		}
-		if userStart2Device(phone.app, laptop.Binding.SidecarId) == nil {
-			t.Error("the phone does not list the laptop as a live device")
+		dana.sees(ctx, t, "phone", "devices", casePersonDevices(phone.app),
+			casePersonDeviceLine(world.Nas.Binding.SidecarId.String(), sdk.SidecarDeviceLive, false),
+			casePersonDeviceLine(laptop.Binding.SidecarId.String(), sdk.SidecarDeviceLive, false),
+			casePersonDeviceLine(phoneId.String(), sdk.SidecarDeviceLive, true))
+		if output, err := laptop.run(ctx, "devices"); err != nil || !strings.Contains(output, phoneId.String()) || !strings.Contains(output, laptop.Binding.SidecarId.String()) {
+			t.Errorf("ur devices on the laptop: %v\n%s", err, output)
 		}
 		if output, err := laptop.run(ctx, "status"); err != nil || !strings.Contains(output, "online") {
 			t.Errorf("ur status on the laptop: %v\n%s", err, output)
 		}
+
+		// the same dial now carries a stream
+		userRecoveryWait(ctx, t, "the approved laptop's listener", func() (bool, error) {
+			_, err := listenUserStart2(ctx, laptop, echo)
+			return err == nil, err
+		})
+		userRecoveryWait(ctx, t, "a stream from the phone to the approved laptop", func() (bool, error) {
+			err := dialUserStart2(ctx, t, phone.app, "after approval")
+			return err == nil, err
+		})
+
 		userStart2SshKey(ctx, t, laptop)
+		requireUserStart2NoAuthenticator(ctx, t, closing, laptop)
 		if output, err := laptop.run(ctx, "keys", "rotate", repoId.String()); err != nil || !strings.Contains(output, "generation") {
 			t.Errorf("ur keys rotate on the laptop: %v\n%s", err, output)
 		}
 
-		// the laptop reads what was there and writes what the phone then reads
-		note := privacy.Capture.CanaryText("Dana's laptop note")
+		// the laptop reads what Dana's member held before it came
 		userRecoveryWait(ctx, t, "the saved note on the laptop", func() (bool, error) {
 			var read struct {
 				Content  string `json:"content"`
@@ -156,22 +150,28 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 			closing.Screens().Showed("laptop", "saved note", read.Content)
 			return true, nil
 		})
-		var wrote struct {
-			Status  string `json:"status"`
-			Version int64  `json:"version"`
+
+		// she makes a repo in a folder of the laptop and pushes a file, and the phone has both, over the NAS
+		journey := &userStore1Journey{
+			world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), author: privacy.Capture.CanaryText("commit author"),
+			fileName: userStart2NewPath, holder: world.Nas, desktop: laptop,
 		}
-		// a path's first version is its push's base and one (§11.7), and the repo's head holds the saved note at 1
-		const firstVersion = 2
-		if refusal, err := callUserStart2Mcp(ctx, logins, laptop, "evs_write", map[string]any{
-			"repo": repoId.String(), "path": userStart2NewPath, "content": note, "base_version": 0,
-		}, &wrote); err != nil || refusal != nil || wrote.Status != "written" || wrote.Version != firstVersion {
-			t.Fatalf("write the laptop's note: %v %+v %+v", err, refusal, wrote)
-		}
+		note := privacy.Capture.CanaryText("Dana's laptop note")
+		journey.repoId = journey.makeRepo(ctx, t, laptop, privacy.Capture.CanaryText("laptop repo name"))
+		clone := journey.clone(ctx, t, laptop)
+		clone.commit(ctx, t, userStart2NewPath, note, privacy.Capture.CanaryText("commit message"))
+		clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+		requireUserStart2Repo(ctx, t, phone.app, journey.repoId, laptop.Binding.SidecarId)
+		userRecoveryWait(ctx, t, "the laptop's note on the phone", func() (bool, error) {
+			// the repo's key reaches the phone a moment after the repo
+			_, err := readUserStartHead(ctx, phone.app, journey.repoId, userStart2NewPath)
+			return err == nil, err
+		})
 		if run.Chaos {
-			run.AddFaults(loseUserStart2Store(ctx, t, world, repoId))
+			run.AddFaults(loseUserStart2Store(ctx, t, world, journey.repoId, userStart2NewPath))
 		}
-		file := userFindRead(ctx, t, phone.app.GetEvs(), repoId, userStart2NewPath, 0)
-		if string(file.Data) != note || file.Version != firstVersion || file.SignerSidecarId == nil || file.SignerSidecarId.String() != laptop.Binding.SidecarId.String() {
+		file := userFindRead(ctx, t, phone.app.GetEvs(), journey.repoId, userStart2NewPath, 0)
+		if string(file.Data) != note || file.SignerSidecarId == nil || file.SignerSidecarId.String() != laptop.Binding.SidecarId.String() {
 			t.Fatal("the phone does not read the note the laptop signed")
 		}
 
@@ -202,16 +202,16 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 		closing.Screens().Says("laptop", "saved note", saved)
 		closing.Screens().Showed("phone", "new note", string(file.Data))
 		closing.Screens().Says("phone", "new note", note)
-		notes := phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes()))
+		files := phone.app.Core().EvsClient()
 		closing.expect(&caseNetwork{
 			network: world.Network, client: phone.app.Core().ConfigFollower().Client(), community: true,
 			deviceNames: map[sidecar.Id]string{world.Nas.Binding.SidecarId: "nas", phoneId: "phone", laptop.Binding.SidecarId: "laptop"},
 			files: []*caseRepoFile{
-				{repo: notes, path: userStart2SavedPath, versions: []*caseFileWrite{{"phone", len(saved)}}},
-				{repo: notes, path: userStart2NewPath, versions: []*caseFileWrite{{"laptop", len(note)}}},
+				{repo: files.Repo(sidecar.Id(repoId.Bytes())), path: userStart2SavedPath, versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(saved)}}},
+				{repo: files.Repo(sidecar.Id(journey.repoId.Bytes())), path: userStart2NewPath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(note)}}},
 			},
-			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "sidecar_admit by phone",
-				"key_register by laptop", "key_revoke by laptop"},
+			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "repo_create by phone", "sidecar_admit by phone",
+				"key_register by laptop", "key_revoke by laptop", "repo_create by laptop"},
 		})
 		closing.finish(ctx, t)
 		run.Complete()
@@ -271,8 +271,34 @@ func keepUserStart2Tokens(t testing.TB, world *userVariantWorld, capture *sideca
 	}
 }
 
-// The request of a device that waits, as the phone's approvals list shows it. Nothing in the product carries the
-// request to the phone yet, so it is put there with the ids and the key a device's own binding names.
+// A new machine on Dana's login up to its `ur storage join`'s question, with the number it shows there.
+func joinUserStart2Laptop(ctx context.Context, t testing.TB, world *userVariantWorld, name string) (*userVariantNative, *userVariantTerminal, string) {
+	t.Helper()
+	native := world.NewNative(ctx, t, name)
+	if words := world.LoginNative(ctx, t, native); !strings.Contains(words, "enrolled: generation 1") {
+		t.Fatalf("the %s's login does not say it is enrolled: %q", name, words)
+	}
+	joining := native.Terminal(ctx, t, "storage", "join")
+	return native, joining, userVariantNumber(t, joining.Await("[y/N] "))
+}
+
+// Waits until the phone lists count devices that wait, so a person sees them side by side.
+func awaitUserStart2Cards(ctx context.Context, t testing.TB, app *sdk.Sidecar, count int) {
+	t.Helper()
+	userRecoveryWait(ctx, t, "the waiting devices on the phone", func() (bool, error) {
+		pending := app.GetApprovals().GetPending()
+		waiting := 0
+		for i := range pending.Len() {
+			if pending.Get(i).Kind == sdk.SidecarApprovalKindAdmission {
+				waiting += 1
+			}
+		}
+		return waiting == count, fmt.Errorf("it shows %d of %d", waiting, count)
+	})
+}
+
+// The request of a device that waits, as the phone's approvals list shows it: put there with the ids and the key the
+// device's own binding names, for a case that is not about how the phone learns of it (identity_waiting_devices.go).
 func openUserStart2Request(t testing.TB, world *userVariantWorld, sidecarId sidecar.Id, identityPublicKey []byte) *sdk.SidecarApprovalItem {
 	t.Helper()
 	app := world.Phone.app
@@ -390,20 +416,20 @@ func callUserStart2Mcp(ctx context.Context, capture *sidecartest.PrivacyCapture,
 }
 
 // The NAS goes away while the phone reads and comes back with everything it held.
-func loseUserStart2Store(ctx context.Context, t testing.TB, world *userVariantWorld, repoId *sdk.Id) int {
+func loseUserStart2Store(ctx context.Context, t testing.TB, world *userVariantWorld, repoId *sdk.Id, path string) int {
 	t.Helper()
 	world.Nas.Stop()
 	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var received bytes.Buffer
-	if file, err := world.Phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())).ReadHead(readCtx, &sidecar.EvsReadArgs{Path: userStart2NewPath, Fresh: true}, &received); err == nil {
+	if file, err := world.Phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())).ReadHead(readCtx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &received); err == nil {
 		t.Fatalf("the phone read version %d from a NAS that is off", file.Version)
 	}
 	world.Nas.Start(ctx, t)
 	world.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 	userRecoveryWait(ctx, t, "the store after the NAS came back", func() (bool, error) {
 		received.Reset()
-		_, err := world.Phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())).ReadHead(ctx, &sidecar.EvsReadArgs{Path: userStart2NewPath, Fresh: true}, &received)
+		_, err := world.Phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())).ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &received)
 		return err == nil, nil
 	})
 	return 1

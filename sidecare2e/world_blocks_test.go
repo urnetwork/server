@@ -598,6 +598,10 @@ func (self *World) runMxedgeRouter(ctx context.Context, listeners *worldBlockLis
 		SmtpListener:   listeners.direct[worldSmtpPort],
 		LanListener:    listeners.direct[worldMxLanPort],
 	}
+	if self.settings.DirectMxDial != nil {
+		deps.DirectMxStore = model.NewMxDirectMxStore(mxEdge.RouteRootDomainName, source)
+		deps.DirectMxDial, deps.DirectMx = self.settings.DirectMxDial, self.settings.DirectMx
+	}
 	if self.settings.MailWakeHold > 0 {
 		resolver, err := server.NewSidecarIdentityClientsResolver(&server.SidecarIdentityClientsResolverArgs{
 			ApiUrl: self.apiOrigin(), Bearer: self.bearer(server.InternalGateCallerMxedge), HttpClient: self.apiClient(),

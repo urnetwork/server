@@ -964,19 +964,23 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, c
 	dana.acknowledge(t, ctx, userFlTriageReads)
 	dana.requireRefused(t, ctx, dana.laptop, "with evidence of the earlier notice", "")
 	// Her Claude Code session is told why, and the way that is left.
-	const cause, nextStep = "support is not available in this release", "reach support through the app's form"
+	const cause, nextStep = "support cannot be reached from this network now", "reach support through the app's form"
 	told := refuseUserHelpMcp(t, ctx, openUserHelpMcp(t, ctx, laptop, dana.laptop.client, t.TempDir()), userFlRefusedText, nextStep)
 	closing.Screens().Showed("Dana's laptop", "refused support_send", told)
 	closing.Screens().SaysError("Dana's laptop", "refused support_send", cause, nextStep)
 	dana.compose(t, ctx, composed)
 	dana.requireDelivered(t, "under the new notice")
 	dana.requireRecorded(t, ctx, went, stayed)
-	dana.account(t, closing, "Dana's", stayed)
+	dana.account(t, ctx, closing, "Dana's", stayed)
 	return &caseNetwork{
 		network: network.T3Network, client: laptop.Follower().Client(),
 		deviceNames: map[sidecar.Id]string{laptop.Sidecar().Identity().SidecarId: "Dana's laptop", phone.Sidecar().Identity().SidecarId: "Dana's phone"},
 		draws:       map[string]int64{sidecar.QuotaMeterEvs: 1},
-		statements:  []string{"sidecar_admit by Dana's laptop", "repo_create(vault) by Dana's laptop"},
+		statements: []string{
+			"sidecar_admit by Dana's laptop", "repo_create(vault) by Dana's laptop",
+			// the Harness run on her laptop
+			"repo_create(agents) by Dana's laptop", "repo_create(agent) by Dana's laptop",
+		},
 	}
 }
 
@@ -1062,8 +1066,8 @@ func checkUserFlTeamFloor(t testing.TB, ctx context.Context, world *World, closi
 	declined := dana.answer(t, ctx, "The progress bar is back.", sdk.SidecarDecisionDeny, dana.inRun())
 	dana.requireRecorded(t, ctx, asks[:1], []*userFlSupportAsk{declined})
 	omar.requireRecorded(t, ctx, []*userFlSupportAsk{next}, asks[1:])
-	dana.account(t, closing, "the Owner's", []*userFlSupportAsk{declined})
-	omar.account(t, closing, "Omar's", asks[1:])
+	dana.account(t, ctx, closing, "the Owner's", []*userFlSupportAsk{declined})
+	omar.account(t, ctx, closing, "Omar's", asks[1:])
 	names := map[sidecar.Id]string{}
 	for i, device := range []*sidecart3.T3Device{owner[0], owner[1], devices[0], devices[1]} {
 		names[device.Sidecar().Identity().SidecarId] = []string{"the Owner's laptop", "the Owner's phone", "Omar's laptop", "Omar's phone"}[i]
@@ -1071,8 +1075,8 @@ func checkUserFlTeamFloor(t testing.TB, ctx context.Context, world *World, closi
 	return &caseNetwork{
 		network: team.T3Network, client: owner[0].Follower().Client(), deviceNames: names, draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
 		statements: []string{
-			"sidecar_admit by the Owner's laptop", "repo_create(team_directory) by the Owner's laptop", "member_admit by the Owner's laptop",
-			"sidecar_admit by the Owner's laptop", "sidecar_admit by the Owner's laptop", "repo_create(vault) by the Owner's laptop",
+			"sidecar_admit by the Owner's laptop", "repo_create(directory) by the Owner's laptop", "member_admit by the Owner's laptop",
+			"sidecar_admit by the Owner's laptop", "sidecar_admit by Omar's laptop", "repo_create(vault) by the Owner's laptop",
 			"repo_create(vault) by Omar's laptop",
 		},
 	}
