@@ -318,27 +318,6 @@ func checkPay3NativeNoEnclaveWallet(ctx context.Context, world *computeLedgerStr
 	}
 }
 
-// Exercise every page of the registered wallet job in the private fixture.
-func runPay3NativeWalletJob(ctx context.Context, t testing.TB, name string) {
-	t.Helper()
-	job := work.RegisteredJob(name)
-	if job == nil {
-		t.Fatalf("missing production worker %s", name)
-	}
-	var args []byte
-	for page := 0; page < 32; page++ {
-		next, err := job.Run(ctx, args)
-		if err != nil {
-			t.Fatalf("run registered job %s: %v", name, err)
-		}
-		if len(next) == 0 {
-			return
-		}
-		args = next
-	}
-	t.Fatalf("private registered job %s did not finish its small fixture", name)
-}
-
 // Complete the owner's attended purchase on a card requiring authentication.
 func purchasePay3NativeCard(ctx context.Context, world *computeLedgerStripeFixture, buyer *sidecar.ComputeClient, credits int64) string {
 	t := world.t

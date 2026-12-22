@@ -860,14 +860,16 @@ func (self *T3World) gateNetworksWithLock() {
 		networkIds = append(networkIds, strconv.Quote(network.NetworkId.String()))
 		connectIds = append(connectIds, connect.Id(network.NetworkId))
 	}
-	if self.popConfig != nil {
-		self.popConfig()
-	}
 	sidecarYaml := self.settings.SidecarYaml
 	if sidecarYaml == nil {
 		sidecarYaml = T3WorldPreviewSidecarYaml
 	}
+	// the new file stands before the old one goes, so no service reads a world with no networks between them
+	popConfig := self.popConfig
 	self.popConfig = server.Testing_PushSidecarConfig(sidecarYaml(networkIds))
+	if popConfig != nil {
+		popConfig()
+	}
 	for _, service := range self.settings.GatedServices {
 		self.net.Fakes().Gates.OpenService(service, connectIds...)
 	}
