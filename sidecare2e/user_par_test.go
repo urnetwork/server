@@ -24,6 +24,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"github.com/urnetwork/sidecar/sidecartest/harnesswaits"
 )
 
@@ -535,6 +536,75 @@ func TestE2eUserPar13NoWaits(t *testing.T) {
 		}
 		stack.closeAgents()
 		stack.waits.check(t)
+	})
+}
+
+// PAR-13's busy session, which no agent of the shared stack has: an agent sends
+// a run to a harness whose turn goes on and waits for it. The wait is a row of
+// the register, shows on the run's card while it lasts, ends with the session's
+// answer and is counted by cause.
+func TestE2eUserPar13BusySession(t *testing.T) {
+	requireUserSdkFixture(t)
+	register := readUserParRegister(t)
+	model := newUserParModel(t, sidecar.RealClock{})
+	sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
+	withUserPar12Desk(t, "dana-par-13-session", func(ctx context.Context, t testing.TB, desk *userPar12Desk) {
+		copilot, closeCopilot := desk.open(ctx, t, 74, userPar12Copilot)
+		defer closeCopilot()
+		userProgramWriter(ctx, t, desk.device)
+		if err := desk.laptop.SetInferLocalEngine(model); err != nil {
+			t.Fatal(err)
+		}
+		harness, err := desk.laptop.Harness()
+		if err != nil {
+			t.Fatal(err)
+		}
+		waits := newUserParWaits()
+		defer harness.Subscribe(waits.take)()
+		stack := &userParStack{core: desk.laptop, harness: harness, model: model, waits: waits}
+		agent := stack.agent(ctx, t, "par-session", "harness_run", "harness_run_wait")
+		const prompt = "Have the atlas session count its pages."
+		const task = "Count the atlas's pages."
+		const answer = "Forty pages."
+		sent := make(chan string, 1)
+		model.onText(prompt, userParCalls("", &computetest.ScriptedToolCall{Id: "send-run", Name: "harness_run",
+			Arguments: string(userProgramJson(t, map[string]any{"model": copilot.model, "task": task, "read_only": true}))}))
+		model.onResult("send-run", func(result string) *computetest.ScriptedTurn {
+			run, ok := strings.CutPrefix(strings.TrimSpace(result), "run ")
+			if !ok {
+				return userParText("The run was not sent: " + result)
+			}
+			sent <- run
+			return userParCalls("", &computetest.ScriptedToolCall{Id: "await-run", Name: "harness_run_wait", Arguments: fmt.Sprintf(`{"run":%q,"timeout":45}`, run)})
+		})
+		model.onResult("await-run", func(string) *computetest.ScriptedTurn { return userParText("The atlas is counted.") })
+		stack.prompt(ctx, t, agent, prompt)
+		wait := waits.start(ctx, t, "K-40", "await-run")
+		if wait.Cause != sidecar.HarnessWaitSession || wait.Holds != sidecar.HarnessWaitHoldsAgent || wait.Deadline.IsZero() || wait.RunId != agent.Run().Id() {
+			t.Fatalf("the wait on the busy session reads %+v", wait)
+		}
+		copilot.look(ctx, t)
+		stack.checkCard(t, agent, map[*sidecar.HarnessWaitRecord]time.Duration{wait: 0})
+		copilot.work(ctx, t, <-sent, task, answer)
+		if end := waits.end(ctx, t, wait); end.Ended != sidecar.HarnessWaitDone {
+			t.Fatalf("the session's answer ended its wait as %s", end.Ended)
+		}
+		userProgramIdle(ctx, t, agent)
+		requests := model.answered()
+		if last := requests[len(requests)-1].Request.Messages; !strings.Contains(last[len(last)-1].Text(), answer) {
+			t.Fatalf("the session's answer did not reach the agent: %q", last[len(last)-1].Text())
+		}
+		meter, err := harness.ParallelMeter(agent.Id(), agent.Run().Id())
+		if err != nil {
+			t.Fatal(err)
+		}
+		waited, _ := waits.byCause(agent.Run().Id())
+		if short := meter.Waits[sidecar.HarnessWaitSession] - waited[sidecar.HarnessWaitSession]; waited[sidecar.HarnessWaitSession] == 0 || short < 0 || 1 < short {
+			t.Fatalf("the meter counts %d ms waiting on a session and its wait event %d ms", meter.Waits[sidecar.HarnessWaitSession], waited[sidecar.HarnessWaitSession])
+		}
+		stack.closeAgents()
+		waits.check(t)
+		register.checkRecords(t, waits.all())
 	})
 }
 

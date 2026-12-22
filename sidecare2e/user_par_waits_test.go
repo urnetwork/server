@@ -27,7 +27,8 @@ const (
 )
 
 // The causes the laptop's and the phone's own agents meet here (§34.5). A busy
-// session is the attached harness's, and a host's room is the enclave's.
+// session is the attached harness's (TestE2eUserPar13BusySession), and a host's
+// room is the enclave's.
 var userParReachableCauses = []sidecar.HarnessWaitCause{
 	sidecar.HarnessWaitPerson, sidecar.HarnessWaitApproval, sidecar.HarnessWaitJob, sidecar.HarnessWaitAgent,
 	sidecar.HarnessWaitProvider, sidecar.HarnessWaitStore, sidecar.HarnessWaitDevice, sidecar.HarnessWaitKey,

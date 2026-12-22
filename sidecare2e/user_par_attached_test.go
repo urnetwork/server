@@ -16,6 +16,7 @@ import (
 
 	"github.com/creack/pty"
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -283,11 +284,27 @@ func (self *userPar12Command) wait(ctx context.Context, t testing.TB) {
 // that sends runs, and the laptop the sessions are open on.
 type userPar12Desk struct {
 	host    *sidecar.AttachedHarnessHost
+	device  *sidecart3.T3Device
 	laptop  *sidecar.Sidecar
 	phone   *userPar12Runs
 	app     *sdk.Sidecar
 	cli     *userGatewayCli
 	vaultId sidecar.Id
+}
+
+// The harness that documents no way to start another session (section 7.12), in
+// its read-only mode.
+var userPar12Copilot = &userPar12Harness{binary: "copilot", client: "copilot-cli", version: "1.0.118", project: "atlas", readOnly: true}
+
+// Opens a recorded session on the laptop, and answers what closes it.
+func (self *userPar12Desk) open(ctx context.Context, t testing.TB, pid int, harness *userPar12Harness) (*userPar12Session, func()) {
+	t.Helper()
+	session := openUserPar12Session(ctx, t, self.host, self.laptop, pid, harness)
+	return session, func() {
+		if err := self.host.CloseRelay(ctx, session.relay); err != nil {
+			t.Errorf("close the recorded %s session: %v", harness.binary, err)
+		}
+	}
 }
 
 func withUserPar12Desk(t *testing.T, name string, run func(context.Context, testing.TB, *userPar12Desk)) {
@@ -352,7 +369,7 @@ func withUserPar12Desk(t *testing.T, name string, run func(context.Context, test
 		if err := host.BindQueue(sidecar.NewHarnessSessionQueue(nil)); err != nil {
 			t.Fatal(err)
 		}
-		run(ctx, t, &userPar12Desk{host: host, laptop: laptop.Sidecar(), phone: &userPar12Runs{runs: app.HarnessRuns()}, app: app, vaultId: vaultId,
+		run(ctx, t, &userPar12Desk{host: host, device: laptop, laptop: laptop.Sidecar(), phone: &userPar12Runs{runs: app.HarnessRuns()}, app: app, vaultId: vaultId,
 			cli: newUserModelPolicyCli(t, ctx, executable, laptop.Sidecar(), userFlRunMethods()...)})
 	})
 }
@@ -364,15 +381,10 @@ func withUserPar12Desk(t *testing.T, name string, run func(context.Context, test
 // never handed a run, and the idle session takes each once, in order.
 func TestE2eUserPar12BusySession(t *testing.T) {
 	withUserPar12Desk(t, "sam-par-12-busy", func(ctx context.Context, t testing.TB, desk *userPar12Desk) {
-		claude := openUserPar12Session(ctx, t, desk.host, desk.laptop, 73, &userPar12Harness{binary: "claude", client: "claude-code", version: "2.1.334", project: "notes"})
-		copilot := openUserPar12Session(ctx, t, desk.host, desk.laptop, 74, &userPar12Harness{binary: "copilot", client: "copilot-cli", version: "1.0.118", project: "atlas", readOnly: true})
-		defer func() {
-			for _, session := range []*userPar12Session{claude, copilot} {
-				if err := desk.host.CloseRelay(ctx, session.relay); err != nil {
-					t.Errorf("close the recorded session: %v", err)
-				}
-			}
-		}()
+		claude, closeClaude := desk.open(ctx, t, 73, &userPar12Harness{binary: "claude", client: "claude-code", version: "2.1.334", project: "notes"})
+		defer closeClaude()
+		copilot, closeCopilot := desk.open(ctx, t, 74, userPar12Copilot)
+		defer closeCopilot()
 
 		// queued by choice, with one tap to start it instead
 		const tidy = "Tidy the notes' index."
