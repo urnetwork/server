@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench"
@@ -553,8 +554,8 @@ func TestE2eUserPick4(t *testing.T) {
 	closing := newCaseClose(t, "PICK-4", nil)
 	closing.leaveOut(userPickUnspent, sidecartest.CaseCheckMoney)
 	closing.leaveOut(userPickRecorded, sidecartest.CaseCheckRecord)
-	runUserPick(t, closing, func(ctx context.Context, t testing.TB, world *userPickWorld) {
-		sam := world.enrollAlone(t, ctx, "sam-pick", 2, nil)
+	runUserPickOn(t, sidecart3.T3WorldStoreLocal, closing, func(ctx context.Context, t testing.TB, world *userPickWorld) {
+		sam := world.enrollCommunity(t, ctx, "sam-pick", 2)
 		laptop := world.seat(t, ctx, closing, "sam's laptop", sam.devices[0], userPickLaptop)
 		phone := world.seat(t, ctx, closing, "sam's phone", sam.devices[1], userPickPhone)
 		unspent := world.watchBalance(t, ctx, laptop.device)
