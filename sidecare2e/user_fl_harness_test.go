@@ -128,7 +128,7 @@ func (self *userFlVendorApi) saw(from int, text string) bool {
 // The laptop as `ur daemon` runs it for one network, in the test's process,
 // with the person's home, terminal and harness binaries beside it.
 type userFlLaptop struct {
-	device  *sidecart3.T3Device
+	device  *userFlDevice
 	cli     *userGatewayCli
 	server  *mcp.McpServer
 	gateway *sidecar.GatewayServer
@@ -168,7 +168,7 @@ func userFlPersonMethods() []*sidecar.DaemonMethod {
 
 // Starts the laptop's daemon with the wiring cli/cmd_daemon.go gives it. The
 // daemon itself runs here because its enrollment is the world's.
-func newUserFlLaptop(t testing.TB, ctx context.Context, executable string, device *sidecart3.T3Device, router sidecar.InferRouter) *userFlLaptop {
+func newUserFlLaptop(t testing.TB, ctx context.Context, executable string, device *userFlDevice, router sidecar.InferRouter) *userFlLaptop {
 	t.Helper()
 	directory, err := os.MkdirTemp("", "ur-fl-laptop-")
 	if err != nil {
@@ -205,7 +205,7 @@ func newUserFlLaptop(t testing.TB, ctx context.Context, executable string, devic
 	}}
 	daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{
 		Instance: userFlInstance, Home: home, StateDirectory: state, Version: sidecar.Version,
-		SocketPath: filepath.Join(directory, "ur", userFlInstance+".sock"), Local: device.Settings.LocalSettings,
+		SocketPath: filepath.Join(directory, "ur", userFlInstance+".sock"), Local: device.settings.LocalSettings,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -222,7 +222,7 @@ func newUserFlLaptop(t testing.TB, ctx context.Context, executable string, devic
 	if err := daemon.AddSidecar(running.Identity().NetworkId, running); err != nil {
 		t.Fatal(err)
 	}
-	settings := mcp.NewMcpServerSettings(device.Settings, sidecar.Version)
+	settings := mcp.NewMcpServerSettings(device.settings, sidecar.Version)
 	server := mcp.NewMcpServer(mcp.DaemonOf(daemon), settings)
 	if err := daemon.RegisterMode(sidecar.DaemonModeMcp, server.Serve); err != nil {
 		t.Fatal(err)
@@ -231,7 +231,7 @@ func newUserFlLaptop(t testing.TB, ctx context.Context, executable string, devic
 	if err != nil {
 		t.Fatal(err)
 	}
-	ingest := mcp.NewIngest(&mcp.IngestArgs{Server: server, Home: home, Record: device.Settings.Record,
+	ingest := mcp.NewIngest(&mcp.IngestArgs{Server: server, Home: home, Record: device.settings.Record,
 		Restore: mcp.NewRestorePoints(&mcp.RestorePointsArgs{Clock: settings.Clock, Ingest: settings.Ingest, Git: git})})
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -502,12 +502,12 @@ func (self *userFlSession) transcript(t testing.TB) string {
 // The phone: one enrolled device, whose app and terminal share its daemon's
 // methods and so its one verified view of the runs.
 type userFlPhone struct {
-	device *sidecart3.T3Device
+	device *userFlDevice
 	app    *sdk.Sidecar
 	cli    *userGatewayCli
 }
 
-func newUserFlPhone(t testing.TB, ctx context.Context, executable string, device *sidecart3.T3Device) *userFlPhone {
+func newUserFlPhone(t testing.TB, ctx context.Context, executable string, device *userFlDevice) *userFlPhone {
 	t.Helper()
 	running := device.Sidecar()
 	return &userFlPhone{device: device,
@@ -630,40 +630,39 @@ func userFlHarnessDisclosures(t *testing.T) []*sidecar.ComputePolicyDisclosure {
 	return texts
 }
 
-// Publishes a policy that carries the harness disclosures, and gives each
-// device the verified policy, the paid route to the private broker and its
-// router with a TEE path, as an enrolled release has them.
-func attachUserFlPolicy(t testing.TB, ctx context.Context, world *directComputeWorld, texts []*sidecar.ComputePolicyDisclosure, tee sidecar.InferRemotePath, devices ...*sidecart3.T3Device) []*sidecar.EnrolledDirectInferTest {
+// Gives each device the verified policy in its own store, its transport to the
+// private broker, and its router with the path to Chutes' attested machines,
+// or with recorded in that path's place.
+func attachUserFlPolicy(t testing.TB, ctx context.Context, world *teeComputeWorld, recorded *userFlTeePath, devices ...*userFlDevice) []*sidecar.EnrolledDirectInferTest {
 	t.Helper()
-	policy := world.fakePolicy.NewPolicy(2)
-	policy.Direct.Providers = []*sidecar.ComputePolicyDirect{world.provider.PolicyDirect()}
-	policy.Disclosures = append(policy.Disclosures, texts...)
-	signed, err := world.fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fetchers := []*computetest.FakePolicyDevice{}
-	for _, device := range devices {
-		store, err := device.Sidecar().LocalStore().Directory("attest", "attest")
-		if err != nil {
-			t.Fatal(err)
-		}
-		fetcher, err := world.fakePolicy.NewDevice(&computetest.FakePolicyDeviceArgs{Store: store, Sources: []sidecar.ComputePolicySource{world.tickets}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		fetchers = append(fetchers, fetcher)
-	}
-	publishSafetyRoutePolicy(ctx, t, world, signed, fetchers...)
 	infers := []*sidecar.EnrolledDirectInferTest{}
-	for i, device := range devices {
-		world.awaitCaller(ctx, device)
+	for _, device := range devices {
 		running := device.Sidecar()
-		infer, err := sidecar.NewEnrolledDirectInferForTest(&sidecar.EnrolledDirectInferTestArgs{
-			Device: running, Policy: fetchers[i].Gate, PolicyStore: fetchers[i].Store, BrokerHttp: world.apiClient(),
+		store, err := running.LocalStore().Directory("attest", "attest")
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy, err := world.fakePolicy.NewDevice(&computetest.FakePolicyDeviceArgs{Store: store, Sources: []sidecar.ComputePolicySource{world.tickets}})
+		if err == nil {
+			err = policy.Fetcher.Fetch(ctx)
+		}
+		if err != nil {
+			t.Fatalf("give %s the signed policy: %v", device.Name, err)
+		}
+		if device.t3 != nil {
+			// the broker holds no copy of a Community network's configuration (D-CACL-9)
+			world.awaitCallerAt(ctx, running.Identity().NetworkId, device.configVersion())
+		}
+		args := &sidecar.EnrolledDirectInferTestArgs{
+			Device: running, Policy: policy.Gate, PolicyStore: policy.Store, BrokerHttp: world.apiClient(),
 			Egress: &directFixtureEgress{provider: world.provider, exitId: sidecar.NewId()}, ProviderRoots: world.provider.RootCAs(),
-			Marks: directFixtureMarks{device: running}, TeePath: tee,
-		})
+			Marks: directFixtureMarks{device: running},
+		}
+		world.extension.caller(args)
+		if recorded != nil {
+			args.Tee, args.TeePath = nil, recorded
+		}
+		infer, err := sidecar.NewEnrolledDirectInferForTest(args)
 		if err == nil {
 			err = infer.InstallOnDevice()
 		}
@@ -677,12 +676,12 @@ func attachUserFlPolicy(t testing.TB, ctx context.Context, world *directComputeW
 
 // Binds a device's record to the member's vault, which a session's claim and
 // every sealed entry need.
-func bindUserFlRecord(t testing.TB, device *sidecart3.T3Device) *sidecar.SidecarRecord {
+func bindUserFlRecord(t testing.TB, device *userFlDevice) *sidecar.SidecarRecord {
 	t.Helper()
 	running := device.Sidecar()
 	record, err := running.Record()
-	if err == nil {
-		err = record.BindMemberReplica(device.Follower().Client(), running.EvsClient())
+	if err == nil && device.t3 != nil {
+		err = record.BindMemberReplica(device.t3.Follower().Client(), running.EvsClient())
 	}
 	if err != nil {
 		t.Fatalf("bind %s's record: %v", device.Name, err)

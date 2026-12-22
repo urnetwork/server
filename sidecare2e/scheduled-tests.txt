@@ -230,7 +230,9 @@ user stack hosted sidecare2e TestE2eUserFl1
 user stack hosted sidecare2e TestE2eUserFl2
 user stack hosted sidecare2e TestE2eUserFl3
 user stack hosted sidecare2e TestE2eUserFl4
+user stack store sidecare2e TestE2eUserFl4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserFl5
+user stack store sidecare2e TestE2eUserFl5 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserIrev1
 user stack default sidecare2e TestE2eUserIrev2
 user stack default sidecare2e TestE2eUserIrev3
