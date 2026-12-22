@@ -56,3 +56,26 @@ TestE2eUserTier19Local	host-table	store5
 TestE2eUserBot4Terminal	host-table	web1-browser
 TestE2eUserBot5Terminal	host-table	web1-browser
 TestE2eUserModel9	host-table	store5
+TestE2eUserInst8	host-table	store5
+TestE2eUserInst9	host-table	store5
+TestE2eUserInst10	host-table	store5
+TestE2eUserInst12	host-table	store5
+TestE2eUserInst13	host-table	store5
+TestE2eUserInst8Download	release-ur	store5
+TestE2eUserImp23Signature	release-ur	store5
+TestE2eUserModel7Island	host-table	store5
+TestE2eUserCache2	module-test	sidecar	sidecar_testhooks
+TestE2eReleaseKitChecksRootsCopyAgain	release-ur	store5
+TestE2eReleaseKitGoesBack	release-ur	store5
+TestE2eReleaseKitBoundsEveryDownload	release-ur	store5
+TestE2eReleaseKitAsksAtATerminal	release-ur	store5
+TestE2eReleaseKitLeavesOthersAlone	release-ur	store5
+TestE2eReleaseKitGoesThroughAProxy	release-ur	store5
+TestE2eReleaseKitInstallsAndUpdatesByEveryMethod	release-ur	store5
+TestE2eReleaseKitRefusesABrokenRelease	release-ur	store5
+TestE2eReleaseKitSurvivesACutUpdate	release-ur	store5
+TestE2eReleaseKitChangesItsKeys	release-ur	store5
+TestE2eReleaseKitReplaysExpiresAndSendsWithoutEnd	release-ur	store5
+TestE2eReleaseKitServesARegistryToNpm	release-ur	store5
+TestE2eReleaseKitFindsAHomesHarnesses	release-ur	store5
+TestE2eReleaseKitUninstallsWhatItInstalled	release-ur	store5
