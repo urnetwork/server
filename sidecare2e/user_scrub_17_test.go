@@ -205,18 +205,14 @@ func (self *userScrub17Bench) checkCoverage(ctx context.Context, t testing.TB, r
 	userBot4Flush(ctx, t, desk.laptop.writer)
 	redactions := 0
 	awaitPassiveVaultT3(t, ctx, "the run's coverage on the second device", func(ctx context.Context) (bool, error) {
-		if err := desk.reader.Reader().Sync(ctx, desk.vaultId); err != nil {
-			return false, err
-		}
-		entries, _ := desk.reader.Reader().EntriesOfKinds(desk.vaultId, 0, sidecar.RecordKindCoverage)
 		redactions = 0
-		for _, entry := range entries {
+		for _, entry := range userScrubEntries(ctx, t, desk.reader.Reader(), desk.vaultId, sidecar.RecordKindCoverage) {
 			coverage := &protocol.Coverage{}
-			if err := proto.Unmarshal(entry.Body, coverage); err != nil {
+			if err := proto.Unmarshal(entry.Opened, coverage); err != nil {
 				return false, fmt.Errorf("read a run's coverage: %w", err)
 			}
 			for _, secret := range []string{self.token, self.marker, "github-pat"} {
-				if bytes.Contains(entry.Body, []byte(secret)) {
+				if bytes.Contains(entry.Opened, []byte(secret)) {
 					t.Errorf("a run's coverage holds %q", secret)
 				}
 			}

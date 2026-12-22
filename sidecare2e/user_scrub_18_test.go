@@ -141,15 +141,8 @@ func (self *userScrub18Audit) check(ctx context.Context, t testing.TB, desk *use
 		t.Fatalf("Ben takes Dana's entries in: %v", err)
 	}
 	userBot4Flush(ctx, t, self.record)
-	reader := self.record.Reader()
-	if err := reader.Sync(ctx, self.logId); err != nil {
-		t.Fatalf("Ben reads the Team's record: %v", err)
-	}
-	if _, err := reader.FetchBodies(ctx, self.logId, nil); err != nil {
-		t.Fatalf("Ben opens the Team's record: %v", err)
-	}
 	laptopId, calls := desk.laptop.core.Identity().SidecarId, 0
-	for _, entry := range reader.Entries(self.logId) {
+	for _, entry := range userScrubEntries(ctx, t, self.record.Reader(), self.logId) {
 		kind := entry.Kind()
 		if kind == sidecar.RecordKindModelCall && bytes.Equal(entry.Header.Header.GetWriterSidecarId(), laptopId[:]) {
 			calls++
@@ -158,7 +151,7 @@ func (self *userScrub18Audit) check(ctx context.Context, t testing.TB, desk *use
 			t.Errorf("Ben's audit lists an entry of the reserved kind %d", kind)
 		}
 		for label, value := range secrets {
-			if bytes.Contains(entry.Body, value) || bytes.Contains(entry.SignedBytes, value) {
+			if bytes.Contains(entry.Opened, value) || bytes.Contains(entry.SignedBytes, value) {
 				t.Errorf("a %s entry of the Team's record holds %s", kind, label)
 			}
 		}
@@ -215,11 +208,8 @@ func TestE2eUserScrub18(t *testing.T) {
 		userBot4Flush(ctx, t, desk.laptop.writer)
 		entry := userScrub18Asked(t, desk.laptop, token)
 		secrets := forbidUserScrub18Entry(desk, t, token, entry)
-		if err := desk.reader.Reader().Sync(ctx, desk.vaultId); err != nil {
-			t.Fatal(err)
-		}
 		before := map[sidecar.Id]bool{}
-		for _, held := range desk.reader.Reader().Entries(desk.vaultId) {
+		for _, held := range userScrubEntries(ctx, t, desk.reader.Reader(), desk.vaultId) {
 			before[held.EntryId] = true
 		}
 
@@ -228,7 +218,7 @@ func TestE2eUserScrub18(t *testing.T) {
 		userBot4Flush(ctx, t, desk.laptop.writer)
 		checkUserScrubReserved(ctx, t, desk)
 		// what the answer itself wrote: the end of the thread that asked, which names no value
-		for _, held := range desk.reader.Reader().Entries(desk.vaultId) {
+		for _, held := range userScrubEntries(ctx, t, desk.reader.Reader(), desk.vaultId) {
 			if before[held.EntryId] {
 				continue
 			}
@@ -236,7 +226,7 @@ func TestE2eUserScrub18(t *testing.T) {
 				t.Errorf("the answer Redact left a %s entry in the vault", held.Kind())
 			}
 			for label, value := range secrets {
-				if bytes.Contains(held.Body, value) {
+				if bytes.Contains(held.Opened, value) {
 					t.Errorf("the entry the answer left holds %s", label)
 				}
 			}
@@ -320,9 +310,9 @@ func TestE2eUserScrub18Enclave(t *testing.T) {
 		}
 		checkUserScrubReserved(ctx, t, desk)
 		// neither key nor anything made with it is in the vault, sealed or not
-		for _, held := range desk.reader.Reader().Entries(desk.vaultId) {
+		for _, held := range userScrubEntries(ctx, t, desk.reader.Reader(), desk.vaultId) {
 			for _, label := range []string{"the token", "the token's hash", "the token's keyed hash", "the laptop's name of the token's keyed hash"} {
-				if value := secrets[label]; len(value) != 0 && bytes.Contains(held.Body, value) {
+				if value := secrets[label]; len(value) != 0 && bytes.Contains(held.Opened, value) {
 					t.Errorf("a %s entry of the vault holds %s", held.Kind(), label)
 				}
 			}

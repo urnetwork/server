@@ -111,6 +111,37 @@ func checkUserScrubReserved(ctx context.Context, t testing.TB, desk *userParDesk
 	}
 }
 
+// One entry of a log with its whole body, opened.
+type userScrubEntry struct {
+	*sidecar.RecordReadEntry
+	Opened []byte
+}
+
+// Every entry of kinds logId holds, or every entry without kinds, each with its body: a reader leaves large bodies and
+// those of other devices for later, and looking for a value in a body it never opened would prove nothing. An entry whose
+// body is gone for good has none.
+func userScrubEntries(ctx context.Context, t testing.TB, reader *sidecar.RecordReader, logId sidecar.Id, kinds ...sidecar.RecordKind) []*userScrubEntry {
+	t.Helper()
+	if err := reader.Sync(ctx, logId); err != nil {
+		t.Fatalf("read the log %s: %v", logId, err)
+	}
+	if _, err := reader.FetchBodies(ctx, logId, nil); err != nil {
+		t.Fatalf("open the bodies of the log %s: %v", logId, err)
+	}
+	entries := []*userScrubEntry{}
+	for _, entry := range reader.Entries(logId) {
+		if len(kinds) != 0 && !slices.Contains(kinds, entry.Kind()) {
+			continue
+		}
+		opened := entry.BodyBytes()
+		if len(opened) == 0 && !entry.State.KeyGone() {
+			t.Fatalf("the %s entry %s of the log %s is %s and shows no body", entry.Kind(), entry.EntryId, logId, entry.State)
+		}
+		entries = append(entries, &userScrubEntry{RecordReadEntry: entry, Opened: opened})
+	}
+	return entries
+}
+
 const (
 	// RECORD.md section 6.3's numbers for a list entry and a replacement body, reserved with no writer
 	userScrubListKind sidecar.RecordKind = 62

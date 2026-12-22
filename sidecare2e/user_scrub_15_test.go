@@ -95,14 +95,10 @@ func (self *userScrub15World) export(ctx context.Context, t testing.TB, question
 // The disclosures Dana's vault holds, oldest first, as her desk reads them.
 func (self *userScrub15World) disclosures(ctx context.Context, t testing.TB) map[sidecar.Id]*protocol.DisclosureBody {
 	t.Helper()
-	if err := self.record.Reader().Sync(ctx, self.vault); err != nil {
-		t.Fatalf("read the vault on the desk: %v", err)
-	}
-	entries, _ := self.record.Reader().EntriesOfKinds(self.vault, 0, sidecar.RecordKindDisclosure)
 	bodies := map[sidecar.Id]*protocol.DisclosureBody{}
-	for _, entry := range entries {
+	for _, entry := range userScrubEntries(ctx, t, self.record.Reader(), self.vault, sidecar.RecordKindDisclosure) {
 		body := &protocol.DisclosureBody{}
-		if err := proto.Unmarshal(entry.Body, body); err != nil {
+		if err := proto.Unmarshal(entry.Opened, body); err != nil {
 			t.Fatalf("the disclosure %s does not open: %v", entry.EntryId, err)
 		}
 		bodies[entry.EntryId] = body

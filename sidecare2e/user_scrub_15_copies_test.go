@@ -240,14 +240,10 @@ func TestE2eUserScrub15Program(t *testing.T) {
 		shareUserScrub15(ctx, t, core, shares, program.Id)
 
 		// the share's own disclosure of the run
-		if err := writer.Reader().Sync(ctx, vaultId); err != nil {
-			t.Fatal(err)
-		}
-		entries, _ := writer.Reader().EntriesOfKinds(vaultId, 0, sidecar.RecordKindDisclosure)
 		disclosed := []sidecar.Id{}
-		for _, entry := range entries {
+		for _, entry := range userScrubEntries(ctx, t, writer.Reader(), vaultId, sidecar.RecordKindDisclosure) {
 			body := &protocol.DisclosureBody{}
-			if err := proto.Unmarshal(entry.Body, body); err != nil {
+			if err := proto.Unmarshal(entry.Opened, body); err != nil {
 				t.Fatal(err)
 			}
 			if body.GetAct() == sidecar.RecordDisclosureActExport && body.GetBodies() && string(body.GetRunId()) == string(runId[:]) {
