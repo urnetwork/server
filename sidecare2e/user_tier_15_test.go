@@ -48,10 +48,6 @@ func (self *tier15Engine) Generate(handle int64, request string, listener sdk.Si
 	return nil
 }
 
-type tier15BurnerCallback func(*sdk.SidecarBurner, error)
-
-func (self tier15BurnerCallback) Result(burner *sdk.SidecarBurner, err error) { self(burner, err) }
-
 // What the first screens show for what Sam did so far: the cards, in order, and the answer as the app got it.
 func tier15Suggestions(t testing.TB, app *tierApp, done string) ([]string, string, string) {
 	t.Helper()
@@ -161,18 +157,8 @@ func TestE2eUserTier15(t *testing.T) {
 			t.Fatalf("the first suggestions are %s, want Burner then Bot", word)
 		}
 		run.checkpointBroker(ctx, world, 0, 2, mailbox.Reader)
-		burners := make(chan *sdk.SidecarBurner, 1)
-		app.GetMail().CreateBurner("https://choir-shop.example/signup", tier15BurnerCallback(func(burner *sdk.SidecarBurner, err error) {
-			burners <- burner
-		}))
-		select {
-		case burner := <-burners:
-			if burner == nil || !burner.Ok || !strings.Contains(burner.Address, "@") {
-				t.Fatalf("Sam's phone set up no Burner address: %+v", burner)
-			}
-		case <-ctx.Done():
-			t.Fatalf("wait for Sam's Burner address: %v", ctx.Err())
-		}
+		// Burner's first run: his address, on his device, which he approves on it
+		makeUserStart1Address(ctx, t, phone.app, "sam-choir")
 
 		// the third takes their place, and opens the plan sheet with Compute Mini chosen
 		world.endFixturePlan(ctx, networkId)
