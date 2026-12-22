@@ -339,8 +339,8 @@ func openUserTierDeviceApp(ctx context.Context, t testing.TB, core *sidecar.Side
 			// the app is the person's own process, not one an agent started
 			Personal: func(context.Context, *sidecar.DaemonCall) bool { return true },
 		}),
-		sidecar.DaemonInferMethods(nil), daemon.HarnessMethods(), userTierEnclaveMethods(core),
-		[]*sidecar.DaemonMethod{sidecar.DaemonEventsMethod(daemon.Events()), {
+		sidecar.DaemonInferMethods(nil), daemon.HarnessMethods(), userTierEnclaveMethods(core), sidecar.DaemonApprovalsAppMethods(),
+		[]*sidecar.DaemonMethod{sidecar.DaemonEventsMethod(daemon.Events()), sidecar.DaemonApprovalListMethod(core.PendingApprovals), {
 			Name: "status",
 			Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
 				status := core.Status()

@@ -16,6 +16,7 @@ import (
 
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -55,10 +56,6 @@ func runUserTierNeeded(t *testing.T) {
 		if err := mac.core.SetInferLocalEngine(local); err != nil {
 			t.Fatal(err)
 		}
-		approvals, err := iphone.core.ApprovalApprover()
-		if err != nil {
-			t.Fatal(err)
-		}
 		gate, err := world.InstallApprovalGate(ctx, mac.device)
 		if err != nil {
 			t.Fatal(err)
@@ -78,25 +75,14 @@ func runUserTierNeeded(t *testing.T) {
 			t.Fatalf("at its daily budget the run offered %v: %q", choice.Options, choice.Message)
 		}
 		agent.answer(ctx, t, choice, sidecar.HarnessFailureRaiseBudget)
-		// the raise waits for Dana on her phone, as kind 21; she declines it and the run stops where it was
+		// the raise waits for Dana in her phone's app, as kind 21; she declines it there and the run stops where it was
 		agent.next(ctx, t, sidecar.HarnessEventApprovalPending)
 		mac.flushRecord(ctx, t)
-		var raise *sidecar.SidecarRequestItem
-		userRecoveryWait(ctx, t, "the budget raise on Dana's phone", func() (bool, error) {
-			items, err := approvals.Pending(ctx)
-			if err != nil || len(items) != 1 || items[0].Render == nil {
-				return false, err
-			}
-			raise = items[0]
-			return true, nil
+		raise := newCasePerson(world.closing, "dana", nil).decline(ctx, t, iphone.name, iphone.app, &casePersonCard{
+			Kind: sdk.SidecarApprovalKindRequest, Action: "compute_budget_raise", Reads: []string{"Raise agent ", "to $10.00 a day, from $5.00"},
 		})
-		text := raise.Render.Text()
-		if raise.Render.Kind != sidecar.SidecarActionComputeBudgetRaise || !slices.Contains(raise.Decisions, sidecar.SidecarDecisionApprove) ||
-			strings.Contains(text, "Compute Pro") {
-			t.Fatalf("Dana's phone shows kind %d with %v: %s", raise.Render.Kind, raise.Decisions, text)
-		}
-		if err := approvals.Decide(ctx, raise.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionDeny}, sidecar.SidecarActConfirmed, nil); err != nil {
-			t.Fatalf("Dana declines the raise: %v", err)
+		if !raise.Decisions.Contains(sdk.SidecarDecisionApprove) || strings.Contains(raise.Text, "Compute Pro") {
+			t.Fatalf("Dana's phone shows the raise %+v", raise)
 		}
 		iphone.flushRecord(ctx, t)
 		if err := gate.Inbox().Poll(ctx); err != nil {
