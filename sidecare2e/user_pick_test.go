@@ -1331,8 +1331,8 @@ func TestE2eUserPick7(t *testing.T) {
 	})
 }
 
-// Runs the command in a shell that is a run's harness, on a terminal somebody would answer at, which must refuse it
-// without a question. No tool ur offers a harness changes a pick either.
+// Runs the command in a shell that is a run's harness, whose terminal answers yes to what it asks, and is refused all the
+// same. No tool ur offers a harness changes a pick either.
 func (self *userPickSeat) checkHarnessCannotPick(t testing.TB, ctx context.Context, cli *userGatewayCli, args []string) {
 	t.Helper()
 	runs, err := self.device.Sidecar().Runs()
@@ -1350,8 +1350,8 @@ func (self *userPickSeat) checkHarnessCannotPick(t testing.TB, ctx context.Conte
 		if err := runs.SetProcess(ctx, runId, process.Identity); err != nil {
 			t.Fatal(err)
 		}
-	}, userHumanPrompt{prompt: "ready", answer: "go"})
-	if err != nil || !strings.Contains(shown, "ur ended ") || strings.Contains(shown, "ur ended 0") || strings.Contains(shown, userPickAsks) {
+	}, userHumanPrompt{prompt: "ready", answer: "go"}, userHumanPrompt{prompt: userPickAsks + "Chat? [y/N] ", answer: "y"})
+	if err != nil || !strings.Contains(shown, "ur ended ") || strings.Contains(shown, "ur ended 0") || !strings.Contains(shown, "never under a harness process") {
 		t.Errorf("under a harness ur %v: %v\n%s", args, err, shown)
 	}
 	session, _, _, closeMcp := userCalendarMcp(ctx, t, self.device.T3Device)
