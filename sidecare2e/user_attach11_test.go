@@ -69,8 +69,10 @@ func TestE2eUserAttach11(t *testing.T) {
 		dana.requireSchedule(ctx, "the renamed program", false)
 		qualification.checkpoint(t, world)
 
-		// each edit starts from the reviewed program again
-		seen := map[string]string{base: "the reviewed program"}
+		// Each edit starts from the reviewed program under an approval that
+		// stands. What an edit ended stays ended when Dana takes the edit back
+		// (section 29.4), so she approves the reviewed program again.
+		seen, last := map[string]string{base: "the reviewed program"}, ""
 		for _, edit := range []struct {
 			name string
 			make func(program *sidecar.Program)
@@ -87,6 +89,13 @@ func TestE2eUserAttach11(t *testing.T) {
 			}},
 			{name: "an edge", make: func(program *sidecar.Program) { program.Edges[1].Kind = sidecar.ProgramEdgeLaunches }},
 		} {
+			if last != "" {
+				dana.save(ctx, dana.program())
+				dana.requireSchedule(ctx, last+" put back", true)
+				dana.schedule(ctx, base)
+				dana.requireSchedule(ctx, last+" put back and approved again", false)
+			}
+			last = edit.name
 			changed := dana.program()
 			edit.make(changed)
 			dana.save(ctx, changed)
@@ -105,9 +114,6 @@ func TestE2eUserAttach11(t *testing.T) {
 				return err == nil && hex.EncodeToString(digest[:]) == want
 			})
 			dana.requireSchedule(ctx, edit.name+" changed", true)
-
-			dana.save(ctx, dana.program())
-			dana.requireSchedule(ctx, edit.name+" put back", false)
 		}
 
 		// Two shares of one program take ids of their own, which say nothing of it.

@@ -9,6 +9,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -94,16 +95,49 @@ func checkNotice13NoSecret(t testing.TB, what string, text string) {
 	}
 }
 
-// An agent on Dana's desk, on the daemon's own MCP server.
+// An agent on Dana's desk: its MCP tools, and the daemon its shell's ur commands ask.
 type notice13Agent struct {
-	session *mcpclient.ClientSession
-	leave   func()
+	session   *mcpclient.ClientSession
+	control   *sidecar.DaemonClient
+	networkId sidecar.Id
+	leave     func()
 }
 
 func openNotice13Agent(ctx context.Context, t testing.TB, desk *sidecart3.T3Device) *notice13Agent {
 	t.Helper()
-	session, _, _, leave := userCalendarMcpSession(ctx, t, desk, false)
-	return &notice13Agent{session: session, leave: leave}
+	networkId := desk.Sidecar().Identity().NetworkId
+	control, closeDaemon := dialPassiveVaultT3(t, ctx, networkId, desk.Sidecar())
+	session, _, _, leaveMcp := userCalendarMcpSession(ctx, t, desk, false)
+	return &notice13Agent{session: session, control: control, networkId: networkId, leave: func() {
+		leaveMcp()
+		closeDaemon()
+	}}
+}
+
+// One page of a search asked with args into answer. Answers the whole reply as the agent has it.
+type notice13Ask func(ctx context.Context, t testing.TB, args map[string]any, answer *sidecar.SearchToolResult) string
+
+// Asks with the search tool.
+func (self *notice13Agent) askMcp(ctx context.Context, t testing.TB, args map[string]any, answer *sidecar.SearchToolResult) string {
+	t.Helper()
+	return self.call(ctx, t, "search", args, answer)
+}
+
+// Asks as `ur search` does in the agent's shell.
+func (self *notice13Agent) askShell(ctx context.Context, t testing.TB, args map[string]any, answer *sidecar.SearchToolResult) string {
+	t.Helper()
+	params := map[string]any{"network": self.networkId.String()}
+	for name, value := range args {
+		params[name] = value
+	}
+	var reply json.RawMessage
+	if err := self.control.Call(ctx, sidecar.DaemonMethodSearch, params, false, &reply); err != nil {
+		t.Fatalf("the agent's ur search with %v: %v", args, err)
+	}
+	if err := json.Unmarshal(reply, answer); err != nil {
+		t.Fatalf("the agent's ur search answered %s: %v", reply, err)
+	}
+	return string(reply)
 }
 
 // Calls a tool and decodes its data into out. Answers the whole reply as the agent has it.
@@ -111,7 +145,7 @@ func (self *notice13Agent) call(ctx context.Context, t testing.TB, name string, 
 	t.Helper()
 	reply, err := self.session.CallTool(ctx, &mcpclient.CallToolParams{Name: name, Arguments: args})
 	if err != nil || reply == nil || reply.IsError {
-		t.Fatalf("the agent's %s: %+v, %v", name, reply, err)
+		t.Fatalf("the agent's %s with %v: %+v, %v", name, args, reply, err)
 	}
 	encoded, err := json.Marshal(reply)
 	if err != nil {
@@ -142,13 +176,13 @@ type notice13Found struct {
 }
 
 // Searches for query, outside mail included, and reads every page.
-func (self *notice13Agent) search(ctx context.Context, t testing.TB, query string) *notice13Found {
+func (self *notice13Agent) search(ctx context.Context, t testing.TB, ask notice13Ask, query string) *notice13Found {
 	t.Helper()
 	found := &notice13Found{SubjectSnippets: map[string]string{}}
 	args := map[string]any{"query": query, "untrusted": "include", "wait_ms": 20_000}
 	for range 20 {
 		answer := &sidecar.SearchToolResult{}
-		checkNotice13NoSecret(t, "a search for "+query, strings.ReplaceAll(self.call(ctx, t, "search", args, answer), query, ""))
+		checkNotice13NoSecret(t, "a search for "+query, strings.ReplaceAll(ask(ctx, t, args, answer), query, ""))
 		for _, hit := range answer.Hits {
 			if hit.Stub || hit.Indexer != "" || hit.Open == nil {
 				t.Errorf("a search for %s shows a hit without its text: %+v", query, hit)
@@ -252,6 +286,10 @@ type notice13Sight struct {
 
 // A new session of the desk's agent searches for the ordinary words, for each secret and for a plain number. Meanwhile
 // the desk reads nothing of the mailbox from the store.
+//
+// The search tool refuses a whole result that shows mail from outside: a hit's document key reads as a token, and
+// QD-2160 excuses the key only on a member's own hit. So the agent sees her mail by its shell's ur search, which shapes
+// a hit the same way, and asks the tool for the secrets and for what is left once her mail is kept from it.
 func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when string, sight *notice13Sight) {
 	t.Helper()
 	self.settleDesk(ctx, t)
@@ -268,7 +306,11 @@ func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when st
 			want[self.linkSubject] = "a sign-in link from " + self.domain + " (withheld)"
 		}
 	}
-	found := agent.search(ctx, t, notice13Ordinary)
+	ask := agent.askMcp
+	if sight.Mail {
+		ask = agent.askShell
+	}
+	found := agent.search(ctx, t, ask, notice13Ordinary)
 	if len(found.SubjectSnippets) != len(want) || !slices.Equal(found.Paths, []string{notice13NotePath}) {
 		t.Errorf("%s, a search for %s shows %q and the files %q", when, notice13Ordinary, found.SubjectSnippets, found.Paths)
 	}
@@ -277,12 +319,14 @@ func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when st
 			t.Errorf("%s, the hit of %q reads %q, want %q", when, subject, snippet, words)
 		}
 	}
-	for _, query := range notice13SecretQueries() {
-		if found := agent.search(ctx, t, query); len(found.SubjectSnippets) != 0 || len(found.Paths) != 0 {
-			t.Errorf("%s, a search for %s finds %q and %q", when, query, found.SubjectSnippets, found.Paths)
+	for way, ask := range map[string]notice13Ask{"the search tool": agent.askMcp, "ur search": agent.askShell} {
+		for _, query := range notice13SecretQueries() {
+			if found := agent.search(ctx, t, ask, query); len(found.SubjectSnippets) != 0 || len(found.Paths) != 0 {
+				t.Errorf("%s, %s for %s finds %q and %q", when, way, query, found.SubjectSnippets, found.Paths)
+			}
 		}
 	}
-	numbered := agent.search(ctx, t, notice13Number)
+	numbered := agent.search(ctx, t, ask, notice13Number)
 	if _, shown := numbered.SubjectSnippets[self.walkSubject]; shown != sight.Mail || (sight.Mail && len(numbered.SubjectSnippets) != 1) {
 		t.Errorf("%s, a search for %s shows %q", when, notice13Number, numbered.SubjectSnippets)
 	}
@@ -409,6 +453,22 @@ func TestE2eUserNotice13(t *testing.T) {
 		if _, err := folder.Write(ctx, &sidecar.EvsWriteArgs{Path: notice13NotePath, Content: strings.NewReader(notice13NoteText), Size: int64(len(notice13NoteText))}); err != nil {
 			t.Fatalf("save the folder's file: %v", err)
 		}
+		// She opens the file on both, which is how a device learns what a folder holds.
+		deskEvs, err := desk.EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var opened bytes.Buffer
+		if _, err := deskEvs.Repo(folder.RepoId()).ReadHead(ctx, &sidecar.EvsReadArgs{Path: notice13NotePath, Fresh: true}, &opened); err != nil || opened.String() != notice13NoteText {
+			t.Fatalf("the desk opens the folder's file as %q: %v", opened.String(), err)
+		}
+		sdkFolderId, err := sdk.IdFromBytes(folder.RepoId().Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if file := userFindRead(ctx, t, app.GetEvs(), sdkFolderId, notice13NotePath, 0); string(file.Data) != notice13NoteText {
+			t.Fatalf("the phone opens the folder's file as %q", file.Data)
+		}
 
 		// The code comes far below the words a hit shows, and the link's secret is what the index leaves out, so neither
 		// message gives itself away.
@@ -519,9 +579,9 @@ func TestE2eUserNotice13(t *testing.T) {
 				repo: folder, path: notice13NotePath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(notice13NoteText)}},
 			}},
 			statements: []string{
-				"sidecar_admit by laptop", "repo_create(directory) by laptop", "repo_create(mailcfg) by laptop", "repo_create(vault) by laptop",
-				"repo_create(mailbox) by laptop", "sidecar_admit by laptop", "repo_create by laptop", "repo_grant by laptop", "repo_grant by laptop",
-				"indexer_set by laptop",
+				"sidecar_admit by laptop", "repo_create(directory) by laptop", "repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop",
+				"sidecar_admit by laptop", "repo_create by laptop", "repo_grant by laptop", "repo_grant by laptop", "indexer_set by laptop",
+				"repo_create(vault) by phone",
 			},
 		})
 		closing.finish(ctx, t)

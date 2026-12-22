@@ -35,14 +35,30 @@ func (self *thrWorkAgent) end(ctx context.Context, t testing.TB) (*sidecar.Harne
 	return event, left
 }
 
+// The tool a weak agent runs git with, as it runs every tool its small first set leaves out.
+const thr13Ur = "ur"
+
 // The calls that change one file of a repository on a branch of its own and commit it there.
 func thr13Change(t testing.TB, prefix, repository, branch, path, text string) []*computetest.ScriptedToolCall {
 	t.Helper()
-	git := func(id string, args ...string) *computetest.ScriptedToolCall {
-		return dueCall(t, prefix+"-"+id, sidecar.HarnessToolGit, map[string]any{"args": append([]string{"-C", repository}, args...)})
-	}
-	return []*computetest.ScriptedToolCall{git("switch", "switch", "-c", branch), dueWrite(t, prefix+"-write", repository+"/"+path, text),
-		git("add", "add", path), git("commit", "commit", "-m", "Change "+path)}
+	return thr13ChangeBy(t, func(id string, args ...string) *computetest.ScriptedToolCall {
+		return dueCall(t, id, sidecar.HarnessToolGit, map[string]any{"args": args})
+	}, prefix, repository, branch, path, text)
+}
+
+// The same as a weak agent makes them, its git by its ur tool.
+func thr13WeakChange(t testing.TB, prefix, repository, branch, path, text string) []*computetest.ScriptedToolCall {
+	t.Helper()
+	return thr13ChangeBy(t, func(id string, args ...string) *computetest.ScriptedToolCall {
+		return dueCall(t, id, thr13Ur, map[string]any{"command": "git '" + strings.Join(args, "' '") + "'"})
+	}, prefix, repository, branch, path, text)
+}
+
+// The change with git as the agent has it.
+func thr13ChangeBy(t testing.TB, git func(id string, args ...string) *computetest.ScriptedToolCall, prefix, repository, branch, path, text string) []*computetest.ScriptedToolCall {
+	t.Helper()
+	return []*computetest.ScriptedToolCall{git(prefix+"-switch", "-C", repository, "switch", "-c", branch), dueWrite(t, prefix+"-write", repository+"/"+path, text),
+		git(prefix+"-add", "-C", repository, "add", path), git(prefix+"-commit", "-C", repository, "commit", "-m", "Change "+path)}
 }
 
 // The plan a strong agent writes down before it changes anything.
@@ -164,13 +180,13 @@ func thr13Strong(ctx context.Context, t testing.TB, desk *dueDesk, model string)
 // Step 3: a weak agent hears nothing of it, and the Harness files both.
 func thr13Weak(ctx context.Context, t testing.TB, desk *dueDesk, model string) {
 	t.Helper()
-	run := openThrWorkAgent(t, desk, "cache-weak", model, thr13Tools())
+	run := openThrWorkAgent(t, desk, "cache-weak", model, thr13Tools(thr13Ur))
 	repo := newThrWorkRepo(t, filepath.Join(run.folder, "app"), map[string]string{"lookup.md": "Look the key up on every call.\n"})
 	base := repo.git(t, "rev-parse", "main")
 	question := "Should I also raise the limit?"
 
 	terminal := openDue26Terminal(ctx, t, desk.terminal, "cache-weak")
-	work := run.role.turn(t, "", thr13Change(t, "weak", "app", "fix-cache", "lookup.md", "Look the key up once and keep it.\n")...)
+	work := run.role.turn(t, "", thr13WeakChange(t, "weak", "app", "fix-cache", "lookup.md", "Look the key up once and keep it.\n")...)
 	terminal.enter(t, "Fix the cache on a branch of its own.")
 	first := run.role.request(ctx, t, work)
 	if strings.Contains(dueText(first), "Before you finish, account for what you leave.") {
@@ -250,11 +266,11 @@ func thr13Child(ctx context.Context, t testing.TB, desk *dueDesk, strong, weak s
 	}
 	lead.role.request(ctx, t, plan)
 	launch := lead.role.turn(t, "", dueCall(t, "launch", sidecar.HarnessToolAgentLaunch, &dueLaunch{Name: "timeouts", Model: weak, Workspace: "shared", Paths: []string{"client"},
-		Instructions: "Set a timeout on a branch of its own.", Tools: []string{"read", "write", sidecar.HarnessToolGit}}))
+		Instructions: "Set a timeout on a branch of its own.", Tools: []string{"read", "write", sidecar.HarnessToolGit, thr13Ur}}))
 	plan.stall.Release()
 	lead.role.request(ctx, t, launch)
 	child := desk.role(weak)
-	work := child.turn(t, "", thr13Change(t, "child", "client", "client-timeout", "timeout.md", "Wait ten seconds.\n")...)
+	work := child.turn(t, "", thr13WeakChange(t, "child", "client", "client-timeout", "timeout.md", "Wait ten seconds.\n")...)
 	wait := lead.role.turn(t, "", dueCall(t, "wait", sidecar.HarnessToolAgentWait, map[string]any{"agent": "timeouts"}))
 	launch.stall.Release()
 	child.request(ctx, t, work)

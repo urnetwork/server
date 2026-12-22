@@ -1,10 +1,10 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // CACHE-11: Claude Code through the gateway to a provider that takes markers, to one that takes explicit breakpoints and
-// to a model inside verified hardware that caches by itself. ur installs the gateway for Claude Code and starts it; a stand-in executable named claude reads the
-// settings ur hands it and asks their helper for its key, so the gateway binds a living Claude Code process; and the
-// pinned release's recorded request, its conversation grown by eight turns, goes out on that key. What the provider
-// received is compared byte for byte, and Dana's second device reads the record.
+// to a model inside verified hardware that caches by itself. ur installs the gateway for Claude Code and starts it; a
+// stand-in executable named claude reads the settings ur hands it and asks their helper for its key, so the gateway
+// binds a living Claude Code process; and the pinned release's recorded request, its conversation grown by eight turns,
+// goes out on that key. What the provider received is compared byte for byte, and Dana's second device reads the record.
 package sidecare2e
 
 import (

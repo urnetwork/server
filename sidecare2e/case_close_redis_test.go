@@ -27,6 +27,7 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	covered("api-11", "Redis enrollment attempt histories",
 		`network_enroll\.\{(enroll_key_`+caseRedisId+`\}\.(global|address\.`+caseRedisHash+`)|address_`+caseRedisHash+`\}\.address)`)
 	covered("api-11", "{dpop_<client_id>} (proof jti)", `\{dpop_`+caseRedisId+`\}[A-Za-z0-9_-]+`)
+	covered("api-14", "report attempts per caller address hash", `abuse_report\.\{address_`+caseRedisHash+`\}\.address`)
 	covered("connect-1", "the Redis contract-hole projection (existing)",
 		`contract-hole:v2:\{(`+caseRedisId+`:`+caseRedisId+`\}:(count|members|closed|publication|oversized)|refresh\}:ready)`)
 	covered("connect-1", "the Redis contract_create_request record for retries", `contract_create_request:\{`+caseRedisId+`\}:`+caseRedisId)
@@ -55,6 +56,8 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 		"those that can do each thing a search asks for",
 		`\{provider_(hard_exclusions(:[0-9]+:[0-9]+)?|capability_(dualstack|tcp)|post_quantum_positive|modern)\}`)
 	earlier("model/search_provider_stats_model.go: how often each provider came up in an hour's searches", `search_provider_match(\.[0-9]+|_periods)`)
+	earlier("model/egress_index.go: the providers whose latest checks keep them out of every search, whole and by shard",
+		`\{provider_hard_exclusions(:[0-9]+:[0-9]+)?\}`)
 	earlier("model/network_client_resident_model.go: a client's resident", `ncr_`+caseRedisId)
 	earlier("model/subscription_model.go: a network's plan and balances",
 		`pro_versioned:`+caseRedisId+`|\{account_balance_`+caseRedisId+`\}(np|npbc)`)
@@ -63,7 +66,7 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	earlier("model/peer_model.go and model/provider_intent_model.go: a network's connected peers",
 		`\{np_`+caseRedisId+`\}(connected|connected_provider|connected_proxy|disconnected|eid|meta|(mr|mv|p):.*|pi|pi_exempt|pi_expire|pi_present)`)
 	earlier("session: a network's sessions, each one's row, last use and revocation, and when the next of them is due",
-		`\{ns_`+caseRedisId+`\}([a-z_]+|(s|u|r|op):`+caseRedisId+`)|\{nsi_[0-9]{2}\}(z|r:`+caseRedisId+`)?|\{ca_`+caseRedisId+`\}[hz]|\{rv_`+caseRedisId+`_[0-9]+\}|jwt_network_id_[cu]_`+caseRedisId)
+		`\{ns_`+caseRedisId+`\}((s|u|r|op):`+caseRedisId+`|[a-z_]+)|\{nsi_[0-9]{2}\}(z|r:`+caseRedisId+`)?|\{ca_`+caseRedisId+`\}[hz]|\{rv_`+caseRedisId+`_[0-9]+\}|jwt_network_id_[cu]_`+caseRedisId)
 	earlier("model/client_close_model.go: a client removed, or asked to close its contracts", `\{`+caseRedisId+`\}c_(removed|close)`)
 	earlier("model/provider_liveness_lease.go: when each provider was last heard, and the processes that write it",
 		`\{provider_live(:[0-9]{2}|_writers:2)\}`)
@@ -71,8 +74,9 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	earlier("model/clock_model.go: the bytes the whole platform has carried", `clock\.transfer_byte_count\.block_[0-9]+`)
 	earlier("model/network_create_source_limit.go: networks created from a source network, by its keyed hash, and from an ASN",
 		`\{ncsrc_(`+caseRedisHash+`|asn_[0-9]+)\}w[0-9]+_[0-9]+`)
-	earlier("model/auth_model_attempt.go: the sign-in attempts of an address and an account",
-		`auth_attempt\.\{[a-z]+_`+caseRedisHash+`\}\.[a-z]+`)
+	earlier("model/auth_model_attempt.go and model/auth_address_lookup.go: the sign-in attempts of an address and an account, of "+
+		"each address on an account, and the lookups an account made",
+		`auth_attempt\.\{[a-z]+_(`+caseRedisHash+`|`+caseRedisId+`)\}\.[a-z]+(\.`+caseRedisHash+`)?`)
 	earlier("model/network_client_data_cap_model.go: the bytes each paying client's contracts settled in one half minute, until they "+
 		"are added to its month in Postgres", `client_data_usage\.[0-9]+\.[0-9]+`)
 	earlier("model/onboarding_event_model.go: a day's onboarding counts", `\{ocd_[^}]+\}[0-9]+`)

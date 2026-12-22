@@ -45,7 +45,7 @@ func TestE2eUserStart3HostedTaggedRunner(t *testing.T) {
 
 // A second runner uses the Team's OAuth client and leaves a signed output.
 // Its hosted lease expires through the ordinary unattended-worker reap.
-func TestE2eUserStart3(t *testing.T) {
+func TestE2eUserStart3ReapsASilentRunner(t *testing.T) {
 	qualification := readUserStart3Qualification(t)
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
@@ -419,6 +419,124 @@ func (self *userStart3Qualification) report(t testing.TB) {
 		self.seed, self.chaos, self.faults)
 }
 
+// A key for tag:ci holds only as long as the Admin who made it is one: the same key enrolls a job before Ana loses the
+// role and none after.
+func TestE2eUserStart3RefusesAKeyWhoseMakerLostTheRole(t *testing.T) {
+	reportUserCase(t, "START-3", userVariantHosted)
+	requireUserSdkFixture(t)
+	binary := os.Getenv("UR_START3_CLI")
+	if binary == "" {
+		t.Skip("requires a local ur binary in UR_START3_CLI")
+	}
+	closing := newCaseClose(t, "START-3", nil)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		worldSettings := DefaultWorldSettings()
+		worldSettings.NetworkCount = 0
+		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		closing.join(worldSettings)
+		world := NewWorld(t, worldSettings)
+		defer world.Close()
+		ctx, cancel := world.StepContext(t.Context(), 3*time.Minute)
+		defer cancel()
+		settings := DefaultWorldTeamSettings()
+		settings.Name, settings.OwnerDeviceCount, settings.Tags = "acme", 1, []string{"ci"}
+		settings.SidecarLimits["config_bases_per_min"] = 6000
+		team, err := world.AddTeamNetwork(ctx, settings)
+		if err != nil {
+			world.FailProgress(t, "create the team", err, nil)
+		}
+		owner := team.Owner.Devices()[0]
+		tagId, ok := team.TagId("ci")
+		if !ok {
+			t.Fatal("the team policy does not hold tag:ci")
+		}
+		ana := userTeam4Enroll(ctx, t, world, team, owner, "ana", bridge.MemberRole_MEMBER_ROLE_ADMIN, false).member
+		if _, err := team.SetAdmins(ctx, owner, []*WorldTeamMember{ana}); err != nil {
+			t.Fatalf("make Ana an Admin: %v", err)
+		}
+		if err := team.AwaitServerRole(ctx, ana, model.NetworkMemberRoleAdmin); err != nil {
+			t.Fatal(err)
+		}
+		api := world.T3().Api()
+		status, answer, err := api.Call(ctx, http.MethodPost, "/network/auth-keys", ana.Root, &model.CreateAuthKeyArgs{
+			Tags: []string{hex.EncodeToString(tagId.Bytes())}, DurationSeconds: int64(time.Hour / time.Second), MaxUses: 2, Ephemeral: true,
+		})
+		var key model.CreateAuthKeyResult
+		if err != nil || status != http.StatusOK || json.Unmarshal(answer, &key) != nil || key.AuthKey == "" || key.Error != nil {
+			t.Fatalf("Ana's key for the job: HTTP %d, %v", status, err)
+		}
+		used := func() int {
+			t.Helper()
+			held, err := model.PeekAuthKey(ctx, key.AuthKey)
+			if err != nil || held == nil {
+				t.Fatalf("read Ana's key: %v", err)
+			}
+			return int(held.UseCount)
+		}
+
+		transport, _ := startUserCiProxy(t, owner.Settings, api.Transport())
+		anchor, err := owner.Sidecar().Anchor()
+		if err != nil {
+			t.Fatal(err)
+		}
+		enrollAnchor := &sidecar.SidecarEnrollAnchor{GenesisSha256: anchor.GenesisSha256}
+		first := startUserCiRunner(ctx, t, binary, owner.Settings, transport, enrollAnchor)
+		defer first.close(t)
+		if output, err := first.connect(ctx, first.writeKey(t, key.AuthKey)); err != nil || !strings.Contains(output, "enrolled: generation 1") || used() != 1 {
+			t.Fatalf("Ana's key did not enroll the first job: %v, %s", err, sidecar.RedactAuthKey(output))
+		}
+		clients, err := worldNetworkActiveClientIds(ctx, team.NetworkId)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := team.SetAdmins(ctx, owner, nil); err != nil {
+			t.Fatalf("take the role from Ana: %v", err)
+		}
+		if err := team.AwaitServerRole(ctx, ana, model.NetworkMemberRoleMember); err != nil {
+			t.Fatal(err)
+		}
+		second := startUserCiRunner(ctx, t, binary, owner.Settings, transport, enrollAnchor)
+		defer second.close(t)
+		path := second.writeKey(t, key.AuthKey)
+		output, err := second.connect(ctx, path)
+		if err == nil || strings.Contains(output, "enrolled") || strings.Contains(output, key.AuthKey) || second.core.Identity() != nil {
+			t.Errorf("a key whose maker lost the role enrolled a job: %v, %s", err, sidecar.RedactAuthKey(output))
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the refused job keeps its key's file: %v", err)
+		}
+		after, err := worldNetworkActiveClientIds(ctx, team.NetworkId)
+		if err != nil || !maps.Equal(after, clients) || used() != 1 {
+			t.Errorf("the refused key was spent %d times or made a client: %v", used(), err)
+		}
+
+		closing.Screens().Showed("second runner", "connect", sidecar.RedactAuthKey(output))
+		closing.Screens().Says("second runner", "connect", "auth key")
+		closing.Effects().Refused("lease", "second runner")
+		closing.Effects().Read("lease", func(ctx context.Context) ([]string, error) {
+			active, err := worldNetworkActiveClientIds(ctx, team.NetworkId)
+			made := []string{}
+			for id := range active {
+				if !clients[id] {
+					made = append(made, id.String())
+				}
+			}
+			return made, err
+		})
+		names := map[sidecar.Id]string{owner.Sidecar().Identity().SidecarId: "Olga's laptop"}
+		for i, device := range ana.Devices() {
+			names[device.Sidecar().Identity().SidecarId] = "Ana's device " + strconv.Itoa(i+1)
+		}
+		closing.expect(&caseNetwork{
+			network: team.T3Network, client: owner.Follower().Client(), deviceNames: names,
+			statements: []string{"repo_create(directory) by Olga's laptop", "member_admit by Olga's laptop", "sidecar_admit by Olga's laptop",
+				"admin_set by Olga's laptop", "admin_set by Olga's laptop"},
+		})
+		closing.finish(ctx, t)
+	})
+}
+
 // The Team Owner configures an OAuth client. It can mint one-hour ephemeral keys for the approved tag.
 func mintUserCiOauthKey(ctx context.Context, t testing.TB, team *WorldTeam, authOrigin string, transport *http.Transport, tagId sidecar.Id) string {
 	t.Helper()
@@ -432,14 +550,31 @@ func mintUserCiOauthKey(ctx context.Context, t testing.TB, team *WorldTeam, auth
 		!slices.Equal(client.Scopes, []string{model.ApiKeyScopeAuthKeys}) {
 		t.Fatalf("create the Team OAuth client: HTTP %d", status)
 	}
+	made := &userCiOauthClient{Id: *client.OauthClientId, ClientId: client.ClientId, ClientSecret: client.ClientSecret,
+		NetworkId: team.NetworkId, MemberId: server.Id(team.Owner.MemberId), UserId: team.Owner.UserId}
+	return made.mintKey(ctx, t, api, authOrigin, transport, tagId)
+}
 
+// An OAuth client that may make auth keys, and whose it is.
+type userCiOauthClient struct {
+	Id           server.Id
+	ClientId     string
+	ClientSecret string
+	NetworkId    server.Id
+	MemberId     server.Id
+	UserId       server.Id
+}
+
+// The client's own token at /oauth/token, and an hour's one-use key for tagId by it. A longer key is refused.
+func (self *userCiOauthClient) mintKey(ctx context.Context, t testing.TB, api *sidecart3.T3Api, authOrigin string, transport *http.Transport, tagId sidecar.Id) string {
+	t.Helper()
 	defer installUserCiOauthSigner(t)()
 	form := url.Values{"grant_type": {"client_credentials"}, "scope": {model.ApiKeyScopeAuthKeys}}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(authOrigin, "/")+"/oauth/token", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal("build the Team OAuth exchange request")
 	}
-	request.SetBasicAuth(client.ClientId, client.ClientSecret)
+	request.SetBasicAuth(self.ClientId, self.ClientSecret)
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	response, err := transport.RoundTrip(request)
 	if err != nil {
@@ -453,8 +588,8 @@ func mintUserCiOauthKey(ctx context.Context, t testing.TB, team *WorldTeam, auth
 		t.Fatalf("the Team OAuth grant did not issue the scoped one-hour token: HTTP %d", response.StatusCode)
 	}
 	claims, err := oauth.VerifyOauthClientToken(token.AccessToken)
-	if err != nil || claims == nil || claims.NetworkId != team.NetworkId || claims.MemberId != server.Id(team.Owner.MemberId) ||
-		claims.OauthClientId != *client.OauthClientId || claims.Scope != model.ApiKeyScopeAuthKeys ||
+	if err != nil || claims == nil || claims.NetworkId != self.NetworkId || claims.MemberId != self.MemberId ||
+		claims.OauthClientId != self.Id || claims.Scope != model.ApiKeyScopeAuthKeys ||
 		claims.ExpiresAt.Sub(claims.IssuedAt.Time) != time.Hour {
 		t.Fatal("the OAuth token did not bind the Team, its Owner, and its scoped client")
 	}
@@ -466,7 +601,7 @@ func mintUserCiOauthKey(ctx context.Context, t testing.TB, team *WorldTeam, auth
 		MaxUses:         1,
 		Ephemeral:       true,
 	}
-	status, body, err = api.Call(ctx, http.MethodPost, "/network/auth-keys", "Bearer "+token.AccessToken, args)
+	status, body, err := api.Call(ctx, http.MethodPost, "/network/auth-keys", "Bearer "+token.AccessToken, args)
 	var refused model.CreateAuthKeyResult
 	if err != nil || status != http.StatusOK || json.Unmarshal(body, &refused) != nil ||
 		refused.AuthKey != "" || refused.AuthKeyId != nil || refused.Error == nil ||
@@ -481,8 +616,8 @@ func mintUserCiOauthKey(ctx context.Context, t testing.TB, team *WorldTeam, auth
 		t.Fatalf("the OAuth client did not mint the one-hour tagged key: HTTP %d", status)
 	}
 	key, err := model.PeekAuthKey(ctx, minted.AuthKey)
-	if err != nil || key == nil || key.AuthKeyId != *minted.AuthKeyId || key.NetworkId != team.NetworkId ||
-		key.CreatorUserId != team.Owner.UserId || !key.Ephemeral || key.MaxUses != 1 || key.UseCount != 0 ||
+	if err != nil || key == nil || key.AuthKeyId != *minted.AuthKeyId || key.NetworkId != self.NetworkId ||
+		key.CreatorUserId != self.UserId || !key.Ephemeral || key.MaxUses != 1 || key.UseCount != 0 ||
 		key.ExpireTime.Sub(key.CreateTime) != time.Hour || len(key.TagIds) != 1 ||
 		!bytes.Equal(key.TagIds[0], tagId.Bytes()) {
 		t.Fatal("the hosted store did not hold the scoped one-hour ephemeral key")
