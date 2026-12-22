@@ -202,6 +202,12 @@ func newInst1World(ctx context.Context, t testing.TB, run *userVariantRun, closi
 		t.Fatalf("make Dana's vault: %v", err)
 	}
 	self.VaultId = vault.RepoId()
+	// ur install files the member's vault where the laptop knows of none, so it has to know this one first
+	config := self.Owner.Follower().Client()
+	if err := config.CatchUp(openCtx); err != nil {
+		t.Fatal(err)
+	}
+	self.Laptop.AwaitConfig(openCtx, t, config.Pin().GetVersion())
 	return self
 }
 
