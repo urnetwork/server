@@ -39,21 +39,15 @@ check_pins() {
 }
 
 build_stock() {
-    local leg=$1 root artifact work revision exit_receipt
+    local leg=$1 root artifact revision exit_receipt
     root=$(realpath -e -- "$2")
     artifact=$(realpath -m -- "$3")
-    work=off
-    if [[ "$leg" == newer ]]; then
-        work="$root/life6.go.work"
-        cmp -- "$fixture/newer.go.work" "$work"
-        cmp -- "$fixture/newer.go.work.sum" "$work.sum"
-    fi
     mkdir -- "$artifact"
     printf -v exit_receipt 'printf "%%s\\n" "$?" > %q' "$artifact/build.exit"
     trap "$exit_receipt" EXIT
     check_pins "$leg" "$root" > "$artifact/source.before.tsv"
     revision=$(awk -F '\t' '$1 == "server" { print $2 }' "$artifact/source.before.tsv")
-    local -a stock_go=(env CGO_ENABLED=0 GOENV=off GOFLAGS= GOTOOLCHAIN=local GOWORK="$work"
+    local -a stock_go=(env CGO_ENABLED=0 GOENV=off GOFLAGS= GOTOOLCHAIN=local GOWORK=off
         GOPROXY=off GONOPROXY=none GOSUMDB=off GOVCS='*:off' go)
     (
         cd -- "$root/server"
@@ -69,11 +63,6 @@ build_stock() {
     ' "$artifact/build-info.txt"
     check_pins "$leg" "$root" > "$artifact/source.after.tsv"
     cmp -- "$artifact/source.before.tsv" "$artifact/source.after.tsv"
-    if [[ "$work" != off ]]; then
-        cmp -- "$fixture/newer.go.work" "$work"
-        cmp -- "$fixture/newer.go.work.sum" "$work.sum"
-        (cd -- "$fixture" && sha256sum -- newer.go.work newer.go.work.sum) > "$artifact/workspace.sha256"
-    fi
     (cd -- "$artifact" && sha256sum -- evs > binary.sha256)
 }
 
@@ -85,9 +74,6 @@ stock_digest() (
     [[ -n "$source_pins" ]] || return 1
     cmp -- source.before.tsv <(printf '%s\n' "$source_pins") || return 1
     cmp -- source.after.tsv source.before.tsv || return 1
-    if [[ "$leg" == newer ]]; then
-        cmp -- workspace.sha256 <(cd -- "$fixture" && sha256sum -- newer.go.work newer.go.work.sum) || return 1
-    fi
     read -r digest name < binary.sha256 || return 1
     [[ "$digest" =~ ^[a-f0-9]{64}$ && "$name" == evs && $(wc -l < binary.sha256) == 1 ]] || return 1
     sha256sum --quiet -c binary.sha256 || return 1

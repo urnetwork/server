@@ -897,7 +897,7 @@ func (self *userTeeWorld) runBroker(ctx context.Context, listeners *worldBlockLi
 		Env:       self.env, RegionLookup: directFixtureRegion{address: self.region},
 		Policy: self.verified.Load,
 		ProviderHttpClient: &http.Client{Transport: userTeeRoundTripper(func(request *http.Request) (*http.Response, error) {
-			if request.URL.Host == self.seller.service.ApiHost() {
+			if host := request.URL.Host; host == self.seller.service.ApiHost() || host == self.seller.service.GammaHost() {
 				return sellerClient.Transport.RoundTrip(request)
 			}
 			return directClient.Transport.RoundTrip(request)
