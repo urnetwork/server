@@ -825,10 +825,12 @@ func TestE2eUserNotice12(t *testing.T) {
 		closing.Plant(capture, "subject", programme.Subject)
 		closing.Plant(capture, "changed message", "The keys are with the neighbor.")
 		closing.Plant(capture, "unsent message", unsent.Body)
+		// each message goes out once and leaves its copy in Sent
+		sentByteCount := int64(len(plans.Body) + len(invite.Body) + len(programme.Body))
 		closing.expect(&caseNetwork{
 			network: home.team.T3Network, client: home.laptop.Follower().Client(),
 			deviceNames: map[sidecar.Id]string{laptopId: "laptop", phoneId: "phone", tabletId: "tablet"},
-			draws:       map[string]int64{sidecar.QuotaMeterSmtp: int64(len(plans.Body) + len(invite.Body) + len(programme.Body))},
+			draws:       map[string]int64{sidecar.QuotaMeterSmtp: sentByteCount, sidecar.QuotaMeterEvs: sentByteCount},
 			statements: []string{
 				"repo_create(directory) by laptop", "repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop",
 				"sidecar_admit by laptop", "sidecar_admit by laptop", "repo_create(vault) by phone",
