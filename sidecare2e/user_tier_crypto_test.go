@@ -617,7 +617,8 @@ func TestE2eUserTier6(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if sender := rail.bitcoin.Sender(bitcoinPaid); sender == "" || strings.Contains(rows, sender) || strings.Contains(string(statement), sender) {
+		sender := rail.bitcoin.Sender(bitcoinPaid)
+		if sender == "" || strings.Contains(rows, sender) || strings.Contains(string(statement), sender) {
 			t.Fatalf("Ivo's payment names the address it came from: %s", rows)
 		}
 		rail.bitcoin.Mine(5)
@@ -642,6 +643,7 @@ func TestE2eUserTier6(t *testing.T) {
 		if held := balance(sam); held.BalanceNanoUsd != 1_625*computeLedgerCredit {
 			t.Fatalf("Ivo's orphan moved Sam's balance: %+v", held)
 		}
+		checkUserPayPrivacy(t, world.World, nil, sender)
 	})
 }
 
