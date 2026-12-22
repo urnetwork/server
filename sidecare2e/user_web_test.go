@@ -1,5 +1,8 @@
-//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_native_s5
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// WEB-1 (INTEGRATION.md section 7): TestE2eUserWeb1 is the case, in user_web1_world_test.go's world. The older two are
+// its hosted audience changes on the web1-browser host table, which the browser fixture still runs, as follows.
+//
 // WEB-1's hosted HTTPS audience changes through the native daemon and the world's certificate and socket services.
 // The Server test and UR_S5_NATIVE_BINARY use the same version-1 .example host table through Go's -overlay. The
 // worker resolves the issuer to 127.0.0.1 and lets the fixture bind port 443 inside its loopback-only namespace.
@@ -36,29 +39,38 @@ import (
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
-// The real edge presents the publisher's attested certificate. Cleo uses a
-// signed-in account, then her enrolled device, as Dana changes the audience.
+// Dana publishes the app on her laptop at a name of her own, on her Team's hosted store and on a store of her own: to
+// her people, to their devices, by a signed link and to everyone, each with her yes on her phone. The certificate's key
+// stays on the laptop, every audience admits who it says and nobody else, a raw service goes out behind a client
+// certificate, and an ended publish answers nobody and leaves who visited in her record.
 func TestE2eUserWeb1(t *testing.T) {
-	qualification := newUserWeb1Qualification(t)
-	if qualification != nil {
-		t.Cleanup(func() { qualification.report(t) })
-	}
-	runUserWeb1HostedVisitor(t, true, nil, qualification)
+	runUserWeb1(t, func(ctx context.Context, t testing.TB, world *userWeb1World) {
+		app := newUserWeb1App(t, "Dana's laptop", world.privacy.Canary("app-page"), world.run.Seed, world.settings.DownloadByteCount)
+		member := world.checkMembers(ctx, t, app)
+		world.checkMembersDevice(ctx, t, app, member)
+		world.checkGuestLink(ctx, t, app, member)
+		world.checkPublic(ctx, t, app)
+		app.checkCookies(t)
+		world.checkClientCertificate(ctx, t)
+		world.checkRefusedPublishes(ctx, t)
+		world.checkAgentPublish(ctx, t, app)
+		world.checkReceipts(ctx, t)
+	})
 }
 
 // A protected publish admits its signed-in member and keeps anonymous and unrelated visitors outside. A fresh
 // approval makes the same app public, and ending the publish closes the listener.
 func TestE2eUserWeb1HostedAudienceChange(t *testing.T) {
-	runUserWeb1HostedVisitor(t, false, nil, nil)
+	runUserWeb1HostedVisitor(t, false, nil)
 }
 
 // Chromium adds a real signed-in authorization page and browser transport
 // witness to the existing member, enrolled-device and public audience case.
 func TestE2eUserWeb1Chromium(t *testing.T) {
-	runUserWeb1HostedVisitor(t, true, requireUserWebChromium(t), nil)
+	runUserWeb1HostedVisitor(t, true, requireUserWebChromium(t))
 }
 
-func runUserWeb1HostedVisitor(t *testing.T, deviceAudience bool, chromium *userWebChromium, qualification *userWeb1Qualification) {
+func runUserWeb1HostedVisitor(t *testing.T, deviceAudience bool, chromium *userWebChromium) {
 	t.Helper()
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
 	if binary == "" {
@@ -245,9 +257,6 @@ func runUserWeb1HostedVisitor(t *testing.T, deviceAudience bool, chromium *userW
 		const websocketPath = "/announcements"
 		const announcement = "Dana's guide is ready"
 		guide := bytes.Repeat([]byte("Dana's example guide\n"), 8192)
-		if qualification != nil {
-			copy(guide, fmt.Sprintf("Dana's example guide for fixture seed %d\n", qualification.seed))
-		}
 		var downloads atomic.Int64
 		var streams atomic.Int64
 		var originSawSession atomic.Bool
@@ -526,40 +535,9 @@ func runUserWeb1HostedVisitor(t *testing.T, deviceAudience bool, chromium *userW
 			wantDownloads++
 		}
 
-		publicTarget := originTarget
-		publicReads := 1
-		var proxy *httptest.Server
-		if qualification != nil && qualification.chaos {
-			proxy = startUserWeb1Proxy(t, "127.0.0.1:0", userWeb1ProxyHandler(t, origin.URL))
-			defer proxy.Close()
-			publicTarget = proxy.Listener.Addr().String()
-			publicReads += int(qualification.seed % 3)
-		}
-		publish(publicTarget, sidecar.TlsPublishAudiencePublic, protocol.AclAudience_ACL_AUDIENCE_PUBLIC)
-		for range publicReads {
-			visit(newBrowser(), checkDownload)
-		}
-		wantDownloads += int64(publicReads - 1)
-		t.Logf("Fresh public visitors downloaded the complete guide %d time(s).", publicReads)
-		if proxy != nil {
-			checkUserWeb1ProxyOutage(t, ctx, settings.Tls.VisitTimeout, transport, serverName, path, proxy)
-			if downloads.Load() != wantDownloads {
-				t.Fatal("the guide reached the origin while the public target proxy was stopped")
-			}
-			restarted := startUserWeb1Proxy(t, publicTarget, proxy.Config.Handler)
-			defer restarted.Close()
-			recoveryClient := newBrowser()
-			recoveryTransport := transport.Clone()
-			defer recoveryTransport.CloseIdleConnections()
-			recoveryClient.Transport = recoveryTransport
-			visit(recoveryClient, checkDownload)
-			wantDownloads++
-			if downloads.Load() != wantDownloads {
-				t.Fatal("the restarted public target proxy did not serve exactly one fresh origin download")
-			}
-			qualification.faults++
-			t.Log("A separate HTTPS visitor recovered the complete guide after the proxy restarted.")
-		}
+		publish(originTarget, sidecar.TlsPublishAudiencePublic, protocol.AclAudience_ACL_AUDIENCE_PUBLIC)
+		visit(newBrowser(), checkDownload)
+		t.Log("A fresh public visitor downloaded the complete guide.")
 		if downloads.Load() != wantDownloads || streams.Load() != memberStreams || originSawSession.Load() {
 			t.Fatalf("the origin served %d downloads (want %d), %d streams (want %d) and saw an edge session cookie: %t",
 				downloads.Load(), wantDownloads, streams.Load(), memberStreams, originSawSession.Load())
@@ -579,8 +557,5 @@ func runUserWeb1HostedVisitor(t *testing.T, deviceAudience bool, chromium *userW
 			t.Fatalf("a fresh visitor did not receive the edge's refusal after unpublish: %v", err)
 		}
 		t.Log("A fresh TLS visitor received the edge's refusal for the owned name after unpublish.")
-		if qualification != nil {
-			qualification.completed = true
-		}
 	})
 }

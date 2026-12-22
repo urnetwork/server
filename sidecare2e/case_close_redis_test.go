@@ -44,8 +44,17 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	earlier := func(writer string, pattern string) {
 		families = append(families, &sidecartest.CaseRedisFamily{Pattern: regexp.MustCompile(`^` + pattern + `$`), Earlier: writer})
 	}
-	earlier("model/network_client_model.go: a client's own key, its post-quantum key's hash and its connections",
-		`(ckey|ckeypq)_`+caseRedisId+`|\{(ce|cen)_`+caseRedisId+`\}(count|message_[A-Za-z]+)|\{pcc_`+caseRedisId+`\}`)
+	earlier("model/network_client_model.go: a client's own key, its post-quantum key's hash, its connections, and how often "+
+		"each error ended one, by the error's words without its addresses",
+		`(ckey|ckeypq)_`+caseRedisId+`|\{(ce|cen)_`+caseRedisId+`\}(count|message_.+)|\{pcc_`+caseRedisId+`\}`)
+	earlier("model/network_client_reliability_model.go: each client's connections and transfers in a block of time, by shard",
+		`client_reliability_stats\.[0-9]+\.[0-9]+`)
+	earlier("model/network_client_location_model.go: the places providers are in, and the scored providers of each",
+		`location_directory_v2|\{cs_[01]_[a-z]_`+caseRedisId+`_`+caseRedisId+`\}[acfms]_[lg](_[0-9a-z]+)*`)
+	earlier("model/egress_index.go and model/network_client_score_capability.go: the providers a search leaves out, by shard, and "+
+		"those that can do each thing a search asks for",
+		`\{provider_(hard_exclusions(:[0-9]+:[0-9]+)?|capability_(dualstack|tcp)|post_quantum_positive|modern)\}`)
+	earlier("model/search_provider_stats_model.go: how often each provider came up in an hour's searches", `search_provider_match(\.[0-9]+|_periods)`)
 	earlier("model/network_client_resident_model.go: a client's resident", `ncr_`+caseRedisId)
 	earlier("model/subscription_model.go: a network's plan and balances",
 		`pro_versioned:`+caseRedisId+`|\{account_balance_`+caseRedisId+`\}(np|npbc)`)
@@ -58,11 +67,14 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	earlier("model/client_close_model.go: a client removed, or asked to close its contracts", `\{`+caseRedisId+`\}c_(removed|close)`)
 	earlier("model/provider_liveness_lease.go: when each provider was last heard, and the processes that write it",
 		`\{provider_live(:[0-9]{2}|_writers:2)\}`)
+	earlier("model/egress_index.go: the providers no search may answer, whole and by shard", `\{provider_hard_exclusions(:[0-9]+:[0-9]+)?\}(:generation)?`)
 	earlier("model/clock_model.go: the bytes the whole platform has carried", `clock\.transfer_byte_count\.block_[0-9]+`)
 	earlier("model/network_create_source_limit.go: networks created from a source network, by its keyed hash, and from an ASN",
 		`\{ncsrc_(`+caseRedisHash+`|asn_[0-9]+)\}w[0-9]+_[0-9]+`)
 	earlier("model/auth_model_attempt.go: the sign-in attempts of an address and an account",
 		`auth_attempt\.\{[a-z]+_`+caseRedisHash+`\}\.[a-z]+`)
+	earlier("model/network_client_data_cap_model.go: the bytes each paying client's contracts settled in one half minute, until they "+
+		"are added to its month in Postgres", `client_data_usage\.[0-9]+\.[0-9]+`)
 	earlier("model/onboarding_event_model.go: a day's onboarding counts", `\{ocd_[^}]+\}[0-9]+`)
 	earlier("model/onboarding_rate_limit.go: the calls to an onboarding or checkout route, from an address, by its hash, and in all",
 		`onboarding\.[a-z_]+\.\{[a-z_]+\}\.(address\.`+caseRedisHash+`|global)`)
