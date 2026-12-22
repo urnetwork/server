@@ -284,14 +284,13 @@ func TestE2eUserStart2SelfAdmitOffNeedsAnAdmin(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := config.Pin().GetVersion()
-		// Ben sees the right number on his own device and approves, which the network does not take
-		preview, err := ben.Sidecar().PreviewDeviceAdmission(ctx, identity.SidecarId)
-		if err != nil || preview.SafetyNumber != number {
-			t.Fatalf("Ben's first device looks at his laptop: %+v, %v", preview, err)
+		// Ben's own device offers him no approval, and says whose the laptop needs
+		_, err = ben.Sidecar().PreviewDeviceAdmission(ctx, identity.SidecarId)
+		if !errors.Is(err, sidecar.ErrSidecarAdmissionAdmin) {
+			t.Fatalf("Ben's own device answers for his laptop with %v", err)
 		}
-		if err := ben.Sidecar().ConfirmDeviceAdmission(ctx, identity.SidecarId, *preview, nil); !errors.Is(err, sidecar.ErrSidecarApprovalAuthority) {
-			t.Fatalf("Ben's own device answers his approval with %v", err)
-		}
+		closing.Screens().Showed("ben's phone", "the laptop's approval", err.Error())
+		closing.Screens().SaysError("ben's phone", "the laptop's approval", "only with an Owner's or an Admin's approval", "ask one of them to approve it")
 		// and a log that is asked anyway refuses the statement
 		if _, err := team.FileStatement(ctx, ben, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
 			NetworkId: sidecar.Id(team.NetworkId).Bytes(), SidecarId: identity.SidecarId.Bytes(), IdentityPublicKey: identity.IdentityPublicKey,

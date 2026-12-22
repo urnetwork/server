@@ -59,6 +59,7 @@ func TestE2eUserFile8(t *testing.T) {
 	}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
 		reach.useModels(t, models)
 		desk, closing := reach.desk, reach.closing
+		reach.keepHistory(t)
 		closing.Plant(closing.currentCapture(), "a prompt", userFile8NotesPrompt)
 
 		// the other computer of Dana's writes the repo, so the laptop has read none of its files

@@ -9,6 +9,7 @@ package model
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,6 +41,31 @@ func countNetworkAuthKeys(t testing.TB, ctx context.Context, networkId server.Id
 		server.Raise(conn.QueryRow(ctx, `SELECT COUNT(*) FROM network_auth_key WHERE network_id = $1`, networkId).Scan(&count))
 	})
 	return count
+}
+
+// An admin token makes no pre-approved key, tagged or not and whatever its
+// scopes, and spends nothing trying (QD-2030): the same token's plain key is
+// still its first use.
+func TestAdminTokenMakesNoPreApprovedKey(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		networkId := server.NewId()
+		userId := server.NewId()
+		Testing_CreateNetwork(ctx, networkId, "admin-token-pre-approved", userId)
+		clientSession := newTestAdminCommandSession(t, ctx, networkId, userId, []string{"auth_keys", "all"})
+		for _, tags := range [][]string{nil, {strings.Repeat("ab", 16)}} {
+			result, err := CreateAuthKey(&CreateAuthKeyArgs{DurationSeconds: 300, MaxUses: 1, PreApproved: true, Tags: tags}, clientSession)
+			if err == nil || result != nil || !strings.HasPrefix(err.Error(), "403 ") {
+				t.Errorf("a pre-approved key with tags %v: %v %+v", tags, err, result)
+			}
+		}
+		if count := countNetworkAuthKeys(t, ctx, networkId); count != 0 {
+			t.Fatalf("%d keys", count)
+		}
+		if plain, err := CreateAuthKey(&CreateAuthKeyArgs{DurationSeconds: 300, MaxUses: 1}, clientSession); err != nil || plain.Error != nil {
+			t.Fatalf("the plain key: %v %+v", err, plain)
+		}
+	})
 }
 
 // The command runs once; a retry of the same token after a lost response gets

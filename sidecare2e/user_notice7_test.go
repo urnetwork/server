@@ -7,7 +7,6 @@
 package sidecare2e
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -18,7 +17,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
@@ -40,8 +38,6 @@ const (
 	notice7AnaScreen = "Ana's laptop"
 	notice7NotePath  = "rota.txt"
 	notice7Note      = "Ben opens the shop on Monday, Ana on Tuesday."
-	// how long a removed device may take to be refused the note
-	notice7RefusedRead = 10 * time.Second
 )
 
 // The name of a network a removal gives a person left with none.
@@ -664,14 +660,8 @@ func TestE2eUserNotice7(t *testing.T) {
 				t.Errorf("%s left Ana's membership in place", removal.how)
 			}
 			world.requireSessions(ctx, t, "after "+removal.how, false, leaving)
-			func() {
-				reading, cancel := context.WithTimeout(ctx, notice7RefusedRead)
-				defer cancel()
-				var opened bytes.Buffer
-				if _, err := notes.ReadHead(reading, &sidecar.EvsReadArgs{Path: notice7NotePath, Fresh: true}, &opened); err == nil || opened.Len() != 0 {
-					t.Errorf("after %s Ana's laptop still opens the Team's note: %d bytes, %v", removal.how, opened.Len(), err)
-				}
-			}()
+			// a read token lives 15 minutes (§7.8), and she is given no other
+			requireUserLife4ReadRefused(ctx, t, world.api, old.anaDevice, notes, notice7NotePath)
 			requireUserLife4Identity(ctx, t, world.api, anaId, old.anaDevice.Bearer(), false)
 			world.requireGivenNetwork(ctx, t, removal.how, old, anaId)
 			if after := notice7Networks(ctx, old.ben.UserId); len(after) != 1 || !maps.Equal(after, benNetworks) {
