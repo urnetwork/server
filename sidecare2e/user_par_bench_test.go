@@ -181,6 +181,8 @@ type par16Host struct {
 	person  *par16Person
 	parent  string
 	events  chan *sidecar.HarnessEvent
+	// answers in place of the timed router where a bench brings its own worker
+	worker sidecar.InferRouter
 
 	vaultId, writerId sidecar.Id
 	writer, reader    *sidecar.SidecarRecord
@@ -407,6 +409,9 @@ type par16Router struct {
 }
 
 func (self *par16Router) Infer(ctx context.Context, request *sidecar.InferRequest) (<-chan *sidecar.InferEvent, error) {
+	if self.host.worker != nil {
+		return self.host.worker.Infer(ctx, request)
+	}
 	start := time.Now()
 	take := self.host.style.turnTime()
 	agent := ""
