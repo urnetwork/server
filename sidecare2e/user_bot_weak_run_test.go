@@ -456,6 +456,8 @@ func runUserBot7(t *testing.T, args *userBot7Args, run func(ctx context.Context,
 	}
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		dana.userToolWorld = world
+		// each page a run opens takes a window or two
+		world.public.expectWindowEnds(closing, 8)
 		desk := world.desk
 		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: models})
 		if err != nil {
@@ -763,4 +765,21 @@ func userBot7Strengths(entries []*userBot7Entry) []string {
 		strengths = append(strengths, strength)
 	}
 	return strengths
+}
+
+// What a device of the person's that reads a run's signed session shows of it: the strength it started at, each message
+// and the line each turn ended with.
+func userBot7Transcript(entries []*userBot7Entry) string {
+	lines := []string{"harness: " + strings.Join(userBot7Strengths(entries), ", ")}
+	for _, each := range entries {
+		message := each.entry.Message()
+		if message == nil {
+			continue
+		}
+		lines = append(lines, message.Text())
+		if meter := message.TurnMeter(); meter != nil {
+			lines = append(lines, meter.Text())
+		}
+	}
+	return strings.Join(lines, "\n")
 }
