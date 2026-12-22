@@ -285,13 +285,11 @@ func readHstr16Kept(ctx context.Context, t testing.TB, world *userToolWorld, roo
 			continue
 		}
 		message := each.entry.Message()
-		if message == nil || message.Role() != sidecar.HarnessPiRoleSystem || message.Field("tools") == nil {
+		if message == nil || message.Role() != sidecar.HarnessPiRoleSystem || message.Field("toolsAdded") == nil {
 			continue
 		}
-		var tools []struct {
-			Name string `json:"name"`
-		}
-		if err := json.Unmarshal(message.Field("tools"), &tools); err != nil {
+		var tools []*sidecar.HarnessPiTool
+		if err := json.Unmarshal(message.Field("toolsAdded"), &tools); err != nil {
 			t.Fatal(errors.Join(errors.New("a signed system message holds no list of tools"), err))
 		}
 		for _, tool := range tools {

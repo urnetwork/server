@@ -202,7 +202,7 @@ func TestE2eUserScope6(t *testing.T) {
 			text := laptop.Read(t, skill)
 			edited := text + "\nAsk me before the big ones. " + world.Secret("a skill of "+harness) + "\n"
 			laptop.Write(t, skill, edited)
-			if words := self.skills(ctx, t, harness); !strings.Contains(words, "changed ("+sidecar.SkillName+")") {
+			if words := self.skills(ctx, t, harness); !strings.Contains(words, "differs from this release ("+sidecar.SkillName+")") {
 				t.Errorf("%s: ur status does not name the edited skill: %s", harness, words)
 			}
 			self.check(ctx, t, harness, "an edited skill", false)
@@ -213,13 +213,13 @@ func TestE2eUserScope6(t *testing.T) {
 
 			shown := self.update(ctx, t, harness)
 			changed := []string{}
-			for _, line := range inst1SkillLine.FindAllStringSubmatch(shown, -1) {
-				if line[3] != "unchanged" {
-					changed = append(changed, line[1]+" "+line[3])
+			for line := range strings.Lines(shown) {
+				if name, header := strings.CutPrefix(line, "+++ b"); header {
+					changed = append(changed, strings.TrimSpace(name))
 				}
 			}
-			if !slices.Equal(changed, []string{laptop.Path(skill) + " changed"}) {
-				t.Errorf("%s: the update's preview changes the skills %v, not the edited one alone:\n%s", harness, changed, shown)
+			if !slices.Equal(changed, []string{laptop.Path(skill)}) || !strings.Contains(shown, "\n-Ask me before the big ones. ") {
+				t.Errorf("%s: the update's preview changes %v, not the edited skill alone:\n%s", harness, changed, shown)
 			}
 			if held := laptop.Read(t, skill); held != text {
 				t.Errorf("%s: the update did not restore the shipped skill:\n%s", harness, held)

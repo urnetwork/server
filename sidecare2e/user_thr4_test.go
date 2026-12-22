@@ -54,6 +54,8 @@ type thr4Work struct {
 	try    string
 	source string
 	claude *userRecordHarness
+	// Dana's session, a process of its own: the app beside it is hers, and no harness's
+	session *thrFolderSession
 	// what a program of the repository's config writes once it runs
 	marker string
 	want   []*thr4Thread
@@ -156,7 +158,6 @@ func openThr4Work(ctx context.Context, t testing.TB, desk *thrDesk, loginRemote 
 	}
 
 	self.claude = newUserRecordHarness(ctx, t, desk.desk.cli.executable, self.app, thr4Git(t), desk.desk.device)
-	self.claude.startAllowance = 20 * time.Second
 	self.claude.install(ctx, t)
 	self.plant(ctx, t, "core.fsmonitor", "core.hooksPath")
 	return self
@@ -204,11 +205,25 @@ func (self *thr4Work) ranNothing(t testing.TB, when string) {
 	}
 }
 
+// Dana opens Claude Code in the repository.
+func (self *thr4Work) start(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.session = openThrFolderSession(ctx, t, self.claude, thr4Session, self.app)
+	self.session.hook(ctx, t, "SessionStart", map[string]any{"source": "startup", "model": "recorded-model"})
+}
+
+// Dana leaves Claude Code, whose process ends.
+func (self *thr4Work) end(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.session.hook(ctx, t, "SessionEnd", map[string]any{"reason": "exit"})
+	self.session.close(t)
+}
+
 // Dana works in the session once: her prompt, and the model's answer to it.
 func (self *thr4Work) turn(ctx context.Context, t testing.TB, prompt string) {
 	t.Helper()
-	self.claude.hook(ctx, t, thr4Session, "UserPromptSubmit", map[string]any{"prompt": prompt})
-	self.claude.hook(ctx, t, thr4Session, "Stop", map[string]any{"stop_hook_active": false})
+	self.session.hook(ctx, t, "UserPromptSubmit", map[string]any{"prompt": prompt})
+	self.session.hook(ctx, t, "Stop", map[string]any{"stop_hook_active": false})
 }
 
 // Waits until the laptop's review holds each thread of want once and nothing else, and checks what each says.
@@ -332,9 +347,9 @@ func TestE2eUserThr4(t *testing.T) {
 			t.Fatalf("before the session's end the review counts %s", before)
 		}
 
-		work.claude.hook(ctx, t, thr4Session, "SessionStart", map[string]any{"source": "startup", "model": "recorded-model"})
+		work.start(ctx, t)
 		work.turn(ctx, t, "Tidy the shop.")
-		work.claude.hook(ctx, t, thr4Session, "SessionEnd", map[string]any{"reason": "exit"})
+		work.end(ctx, t)
 		if run := work.claude.run(ctx, t, thr4Session); run.Harness != "claude" {
 			t.Errorf("the session is recorded as %q", run.Harness)
 		}
@@ -381,7 +396,7 @@ func TestE2eUserThr4Unconnected(t *testing.T) {
 		agent := work.openAgent(ctx)
 		asked := len(desk.host.Requests())
 
-		work.claude.hook(ctx, t, thr4Session, "SessionStart", map[string]any{"source": "startup", "model": "recorded-model"})
+		work.start(ctx, t)
 		work.turn(ctx, t, "Tidy the shop.")
 		review := work.check(ctx, t, "the first turn's end", thr4Fetched)
 		work.sameElsewhere(ctx, t, review, "remote refs read 3d ago")
@@ -393,7 +408,7 @@ func TestE2eUserThr4Unconnected(t *testing.T) {
 		desk.host.connect(ctx, desk.desk, "dana")
 		work.want[len(work.want)-1] = &thr4Thread{what: "pull request", title: fmt.Sprintf("#%d: %s", thr4Pulls+1, thr4Pull), next: "merge the pull request", branch: "feature/search", remote: true}
 		work.turn(ctx, t, "Go on.")
-		work.claude.hook(ctx, t, thr4Session, "SessionEnd", map[string]any{"reason": "exit"})
+		work.end(ctx, t)
 		review = work.check(ctx, t, "the session's end", 0)
 		if pull, _ := thrTitleRow(t, review, work.want[len(work.want)-1].title); pull.Id != branch.Id {
 			t.Errorf("the pull request is the thread %s beside its branch's %s", pull.Id, branch.Id)

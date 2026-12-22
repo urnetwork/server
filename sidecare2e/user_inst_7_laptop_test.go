@@ -31,11 +31,13 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -63,6 +65,8 @@ type inst7World struct {
 	notes string
 	// the bytes of the prompts her runs hold, the least evs drew for them
 	recordedByteCount int64
+	// the computers a person signed in with `ur`, each by an auth key of its own
+	signInCount int
 	// what the case did on another network than hers
 	others []*caseNetwork
 }
@@ -114,7 +118,30 @@ func (self *inst7World) newLaptop(t testing.TB, harnesses ...*computetest.FakeHo
 		}
 	}
 	self.laptop = laptop
+	self.signInCount += 1
 	return laptop
+}
+
+// Lets the auth key each of signInCount sign-ins enrolled by stand in one more place than api's own traffic: the answer
+// api keeps of the one-command admin token's use, so that a retry gets the same one (DESIGN §7.8). None of them may
+// still admit a device, and no other key may be kept.
+func expectInst7KeptAuthKeys(ctx context.Context, t testing.TB, closing *caseClose, signInCount int) {
+	t.Helper()
+	if err := closing.currentCapture().ExpectCredential("auth_key", sidecartest.PrivacyClassPostgres, "postgres admin_token_use"); err != nil {
+		t.Fatal(err)
+	}
+	kept, live := 0, 0
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `
+			SELECT count(*), count(*) FILTER (WHERE auth_key.use_count < auth_key.max_uses AND $1 < auth_key.expire_time)
+			FROM admin_token_use
+			INNER JOIN network_auth_key AS auth_key
+				ON auth_key.auth_key_id::text = convert_from(admin_token_use.result, 'UTF8')::json->>'auth_key_id'
+		`, server.NowUtc()).Scan(&kept, &live))
+	})
+	if kept != signInCount || live != 0 {
+		t.Fatalf("api keeps the answers of %d auth keys for %d sign-ins, and %d of them still admit a device", kept, signInCount, live)
+	}
 }
 
 // Tells the shared close what the case did, and runs it: the devices admitted and by whom, each session once in Dana's
@@ -138,11 +165,11 @@ func (self *inst7World) finish(ctx context.Context, t testing.TB) {
 		deviceNames: map[sidecar.Id]string{self.Owner.Sidecar().Identity().SidecarId: "first device", self.Phone.app.Core().Identity().SidecarId: "phone",
 			self.laptop.Binding.SidecarId: "laptop"},
 		statements: []string{"sidecar_admit by first device", "repo_create(vault) by first device", "sidecar_admit by phone"},
-	}
-	if 0 < self.recordedByteCount {
-		dana.draws = map[string]int64{sidecar.QuotaMeterEvs: self.recordedByteCount}
+		// a network's own repos draw a little where the case records nothing
+		draws: map[string]int64{sidecar.QuotaMeterEvs: max(1, self.recordedByteCount)},
 	}
 	self.closing.expect(append([]*caseNetwork{dana}, self.others...)...)
+	expectInst7KeptAuthKeys(ctx, t, self.closing, self.signInCount)
 	self.closing.finish(ctx, t)
 }
 

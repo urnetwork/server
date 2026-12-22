@@ -413,6 +413,7 @@ func userTeam8ReadSessionReceipts(ctx context.Context, t testing.TB, config *sid
 // Auditor-to-Member change. An Owner can still see the same next event.
 func TestE2eUserTeam8HostedAuditCursorRoleRevocation(t *testing.T) {
 	userTeam8RequirePrivateNamespace(t)
+	qualification := qualifyUserTeam(t, "TEAM-8", 1, "")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
@@ -443,6 +444,7 @@ func TestE2eUserTeam8HostedAuditCursorRoleRevocation(t *testing.T) {
 			model.VerifyNetworkAdminEventResults(team.NetworkId, append(slices.Clone(first.Events), exported.Events...)) != nil {
 			t.Fatal("Gil's two export pages did not join along the verified chain")
 		}
+		qualification.checkpoint(t, world)
 		pin, err := team.FileStatement(ctx, ana, bridge.SignedType_SIGNED_MEMBER_ADMIT, &protocol.MemberAdmit{
 			MemberId: gil.MemberId.Bytes(), Role: bridge.MemberRole_MEMBER_ROLE_MEMBER,
 		})
@@ -466,5 +468,6 @@ func TestE2eUserTeam8HostedAuditCursorRoleRevocation(t *testing.T) {
 			t.Fatal("the authorized Owner's same cursor did not retain the original audit event")
 		}
 		t.Log("Gil's still-held session and export cursor returned HTTP 403 after the signed role downgrade; Ana verified the original continuation")
+		qualification.finish(t)
 	})
 }

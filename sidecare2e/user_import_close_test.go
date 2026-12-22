@@ -8,6 +8,7 @@ package sidecare2e
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -138,7 +139,13 @@ func (self *userImportRoomWorld) getWithFault(ctx context.Context, t testing.TB,
 				return false, step.Err()
 			}
 			rows := *decodeUserImport[[]*sidecar.ProgramImportProgress](t, "the page of "+name, raw, nil)
-			return len(rows) == 1 && rows[0].Phase == "ready", nil
+			if len(rows) != 1 || rows[0].Phase != "ready" {
+				return false, nil
+			}
+			// the Get's last step, after which a terminal would say ready: the room is bound to run the import's turns
+			return slices.ContainsFunc(self.everyRoom(), func(room *userImportRoom) bool {
+				return room.holds(func() bool { return room.claim.EnclaveId.String() == rows[0].Reference.Enclave && room.runtime != nil })
+			}), nil
 		})
 		if err := terminal.command.Wait(); err == nil {
 			t.Fatalf("the terminal outlived the fault:\n%s", terminal.screen())
