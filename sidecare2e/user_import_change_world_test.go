@@ -114,8 +114,8 @@ func (self *userImportRoomGuest) openProxy(ctx context.Context, network *sidecar
 
 // An import's way to the internet while it runs, which an enclave has beside sidecar's tools: a proxy that opens TLS and
 // keeps what passes, over the exits of the room's own device. It takes the mode the enclave's sponsor holds for it, and
-// with none a connection meets nobody. No deployment's enclave opens its default egress yet (cli/cmd_enclave_daemon.go
-// applies none), so what this proxy lets out is no evidence of one that does.
+// with none a connection meets nobody. An enclave's own daemon opens its default egress as a tun (cli/enclave_egress_tun.go),
+// which no room of this world runs, so what this proxy lets out is no evidence of that.
 type userImportRoomWay struct {
 	room    *userImportRoom
 	proxy   *sidecartest.InterceptingProxy
