@@ -1,0 +1,194 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+package sidecare2e
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	computeledger "github.com/urnetwork/sidecar/controller"
+	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+	"github.com/urnetwork/sidecar/work"
+
+	"github.com/urnetwork/server/controller"
+)
+
+// PAY-3 on Dana's laptop: pay as you go adds $5 at each fall below $5 until its $15 cap, its invoice fails, the credit
+// runs out and Dana tops up. The desktop app hears each change once, ur and MCP say the same, and Dana's Bot goes on
+// answering on the local model.
+func TestE2eUserPay3Laptop(t *testing.T) {
+	run := readUserPayRun(t, "PAY-3", 3)
+	binary, clientSettings, domain := userPayNativeHosts(t, "PAY-3's laptop")
+	processor := sidecartest.NewFakeClock(time.Now().UTC().Truncate(time.Second))
+	var model *computetest.ScriptedModel
+	newWorld := newUserPayDoorsWorld(clientSettings, domain)
+	childOutput, ranChild := runComputeLedgerStripeWithClock(t, nil, func(t testing.TB) *computeLedgerWorld {
+		model = newUserPayBotModel(t)
+		return newWorld(t)
+	}, processor, func(ctx context.Context, world *computeLedgerStripeFixture) {
+		t := world.t
+		settings := DefaultWorldTeamSettings()
+		settings.Name = "pay3-laptop"
+		settings.OwnerDeviceCount = 1
+		settings.OwnerDeviceSettings = world.configureStripeBuyer
+		settings.Tags = nil
+		settings.SidecarLimits["config_bases_per_min"] = 6000
+		team, err := world.AddTeamNetwork(ctx, settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		device := team.Owner.Devices()[0]
+		networkId := sidecar.Id(team.NetworkId)
+		computeledger.RegisterComputeSpendableService(settings.Name, computeLedgerStripeBuyer{networkId: networkId})
+		controller.InstallComputeAutoRenew()
+		processor.AdvanceTo(world.clock.Now())
+		doors := newUserPayDoors(ctx, world, binary, clientSettings, team, team.Owner)
+		defer doors.close()
+		laptop := &userPay3Laptop{userPayDoors: doors, world: world, dana: world.client(device), heard: make(chan struct{}, 1)}
+		listener := doors.app.AddEventListener(userSdkEventListener(laptop.hear))
+		defer listener.Close()
+		restartBroker := func() { world.restartBlock(worldBlockComputeLedger) }
+
+		world.purchase(ctx, laptop.dana, &sidecar.ComputeCheckoutArgs{Credits: 10})
+		enablePay3Meter(ctx, world, team.WorldNetwork, laptop.dana)
+		laptop.shows(ctx, sidecar.ComputeAccountStateActive, "on", 0)
+		bot := newUserPayBot(ctx, t, team.WorldNetwork, model)
+		agent := bot.agent(ctx, "dana-bot", "compute_balance")
+		defer agent.Close()
+
+		run.at(0, restartBroker)
+		const low = 3 * computeLedgerCredit
+		balance := int64(10 * computeLedgerCredit)
+		spendTo := func(goal int64) {
+			world.settleInference(ctx, device, balance-goal)
+			world.book(ctx, networkId, 1)
+			balance = goal
+			runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
+		}
+		for block := 1; block <= 3; block++ {
+			spendTo(low)
+			laptop.shows(ctx, sidecar.ComputeAccountStateLow, "on", block-1)
+			runPayMockTopupWorker(ctx, world, "charged")
+			balance += pay3Block
+			laptop.shows(ctx, sidecar.ComputeAccountStateActive, "on", block)
+		}
+		spendTo(low)
+		runPayMockTopupWorker(ctx, world, "limited")
+		laptop.shows(ctx, sidecar.ComputeAccountStateLow, "on", 3)
+
+		run.at(1, restartBroker)
+		processor.AdvanceTo(world.clock.Now().Add(time.Second))
+		if err := world.stripe.InvoicePaygo("in_pay3_laptop", "invoice.payment_failed", 3); err != nil {
+			t.Fatal(err)
+		}
+		deliverComputeStripeEvent(t, ctx, world.stripe, "invoice.payment_failed")
+		laptop.shows(ctx, sidecar.ComputeAccountStateLow, "suspended", 3)
+
+		// No enclave runs, so nothing earns a grace: the account goes from low to suspended.
+		spendTo(0)
+		laptop.shows(ctx, sidecar.ComputeAccountStateSuspended, "suspended", 3)
+		told := bot.ask(ctx, agent, "Can we still use paid models?", "pay3-suspended", "compute_balance", `{}`, "Not until you add credits.")
+		if !strings.Contains(told, "suspended") {
+			t.Fatalf("Dana's Bot was not told that compute is suspended:\n%s", told)
+		}
+
+		run.at(2, restartBroker)
+		processor.AdvanceTo(world.clock.Now().Add(time.Second))
+		world.purchase(ctx, laptop.dana, &sidecar.ComputeCheckoutArgs{Credits: 25})
+		laptop.shows(ctx, sidecar.ComputeAccountStateActive, "suspended", 3)
+	})
+	run.qualify(t, childOutput, ranChild)
+}
+
+type userPay3Laptop struct {
+	*userPayDoors
+	world *computeLedgerStripeFixture
+	dana  *sidecar.ComputeClient
+
+	// the state last shown, and each change from it
+	state sidecar.ComputeAccountState
+	want  []string
+
+	stateLock sync.Mutex
+	states    []string
+	heard     chan struct{}
+}
+
+func (self *userPay3Laptop) hear(event *sdk.SidecarEvent) {
+	if event.Kind != string(sidecar.SidecarEventComputeLow) {
+		return
+	}
+	self.stateLock.Lock()
+	self.states = append(self.states, event.Outcome)
+	self.stateLock.Unlock()
+	select {
+	case self.heard <- struct{}{}:
+	default:
+	}
+}
+
+// Dana's own device, the desktop app, ur and MCP show one state and one meter, and the app has heard each change of
+// state once. A client that starts on an active account hears nothing of it.
+func (self *userPay3Laptop) shows(ctx context.Context, state sidecar.ComputeAccountState, meter string, blocks int) {
+	t := self.t
+	t.Helper()
+	requirePay3Meter(ctx, self.world, self.dana, meter, blocks)
+	balance, err := self.dana.Balance(ctx)
+	if err != nil || balance.State != state {
+		t.Fatalf("Dana's device reads %+v, want %s: %v", balance, state, err)
+	}
+	shown, app := &sidecar.ComputeBalance{}, &sidecar.ComputeBalance{}
+	self.computeJson(ctx, shown, "status")
+	answer, err := self.app.Compute().Balance()
+	self.appAnswer(answer, err, app)
+	for door, got := range map[string]*sidecar.ComputeBalance{"ur compute status": shown, "the desktop app": app} {
+		if got.State != state || got.BalanceNanoUsd != balance.BalanceNanoUsd || got.Version != balance.Version {
+			t.Fatalf("%s shows %+v, and Dana's device reads %+v", door, got, balance)
+		}
+	}
+	if printed := self.compute(ctx, "status"); !strings.Contains(printed, "state      "+string(state)) {
+		t.Fatalf("ur compute status does not print %s:\n%s", state, printed)
+	}
+	printed := self.compute(ctx, "paygo")
+	month := fmt.Sprintf("This month  %d blocks of $5.00, %s of $15.00", blocks, sidecar.ComputeMoneyText(int64(blocks)*pay3Block))
+	if !strings.Contains(printed, "Pay as you go  "+meter) || !strings.Contains(printed, month) {
+		t.Fatalf("ur compute paygo does not print the %s meter and %q:\n%s", meter, month, printed)
+	}
+	told := map[string]json.RawMessage{}
+	self.mcp(ctx, "compute_balance", map[string]any{}, &told)
+	figures := &sidecar.ComputeBalanceToolAnswer{}
+	if err := json.Unmarshal(told["balance"], figures); err != nil || figures.State != state || figures.CanPay != state.CanPay() {
+		t.Fatalf("MCP compute_balance answered %s, want %s: %v", told["balance"], state, err)
+	}
+
+	if self.state != "" && self.state != state {
+		self.want = append(self.want, string(state))
+	}
+	self.state = state
+	for {
+		self.stateLock.Lock()
+		states := slices.Clone(self.states)
+		self.stateLock.Unlock()
+		if slices.Equal(states, self.want) {
+			return
+		}
+		if len(self.want) <= len(states) {
+			t.Fatalf("the desktop app heard %v, want each change once: %v", states, self.want)
+		}
+		select {
+		case <-self.heard:
+		case <-ctx.Done():
+			t.Fatal(errors.Join(fmt.Errorf("the desktop app heard %v, want %v", states, self.want), ctx.Err()))
+		}
+	}
+}
