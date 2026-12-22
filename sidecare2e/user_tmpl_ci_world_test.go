@@ -36,8 +36,9 @@ import (
 var tmplCiScript []byte
 
 const (
-	tmplCiModel    = "local-qwen-off"
-	tmplCiRunner   = "build"
+	tmplCiModel  = "local-qwen-off"
+	tmplCiRunner = "build"
+	// What the terminal asks under the preview.
 	tmplCiQuestion = "File this template, its schedule and first run for approval?"
 )
 
@@ -154,7 +155,7 @@ func (self *tmplCiWorld) install(ctx context.Context, template, repository strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	output := self.desk.confirm(t, ctx, repository, "y", command...)
+	output := self.desk.confirm(t, ctx, tmplCiQuestion, "y", command...)
 	waiting := regexp.MustCompile(`Waiting for approval ([0-9a-f-]{36})`).FindStringSubmatch(output)
 	if waiting == nil {
 		t.Fatalf("the install of %s did not wait for approval:\n%s", template, output)
@@ -167,7 +168,7 @@ func (self *tmplCiWorld) install(ctx context.Context, template, repository strin
 		t.Fatal(err)
 	}
 	self.approve(ctx, id, repository)
-	output = self.desk.confirm(t, ctx, repository, "y", command...)
+	output = self.desk.confirm(t, ctx, tmplCiQuestion, "y", command...)
 	installed := regexp.MustCompile(`Program ([0-9a-f-]{36}), branch (\S+)`).FindStringSubmatch(output)
 	if installed == nil {
 		t.Fatalf("the approved install of %s did not finish:\n%s", template, output)
