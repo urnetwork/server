@@ -104,7 +104,7 @@ func attachUserImportHarnesses(ctx context.Context, t testing.TB, world *userImp
 			t.Fatalf("answer %s at the desk: %v", method.Name, err)
 		}
 	}
-	return &userFlLaptop{device: desk.device, cli: &cli, server: server, runs: runs, vendor: vendor, project: project}
+	return &userFlLaptop{device: userFlDevicesOf(t, desk.device)[0], cli: &cli, server: server, runs: runs, vendor: vendor, project: project}
 }
 
 // Every file of a home by its path, but the transcripts its harnesses keep.

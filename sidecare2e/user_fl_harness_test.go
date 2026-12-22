@@ -29,7 +29,6 @@ import (
 	"github.com/creack/pty"
 
 	"github.com/urnetwork/sdk"
-	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
