@@ -32,26 +32,12 @@ import (
 
 // Sam's old phone reads the burner and the NAS file before losing its profile.
 // A fresh signed-in SDK phone recovers with the same words that open Sam's
-// encrypted export and verifies the old profile's signed retirement.
+// encrypted export and verifies the old profile's signed retirement. Sam's network is from before entry 23's move, so
+// the hosted store still holds what its free plan made there: TestE2eUserDay3 is the month of one made since, whose
+// store is Sam's own NAS.
 func TestE2eUserDay3PrivateMailAndNasRecovery(t *testing.T) {
-	runUserDay3Privacy(t, false)
-}
-
-// Runs the same private journey, with a month of locally reviewed mail.
-func TestE2eUserDay3(t *testing.T) {
-	runUserDay3Privacy(t, true)
-}
-
-func runUserDay3Privacy(t *testing.T, scheduledReviews bool) {
-	t.Helper()
 	requireUserSdkFixture(t)
-	var stock *userDay3StockQualification
-	if scheduledReviews {
-		stock = userDay3StockQualificationFor(t)
-	}
-	var verifiedExtraFaults int
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		verifiedExtraFaults = 0
 		// The MX router uses wall time. The recovery clock below only moves
 		// the hosted config sequencer and the recovering device.
 		mxStartedAt := time.Now()
@@ -60,9 +46,8 @@ func runUserDay3Privacy(t *testing.T, scheduledReviews bool) {
 			settings.Blocks = append(settings.Blocks, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge)
 			settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 			settings.Dnssec.Sender = defaultWorldInternetSenderSettings()
-			if scheduledReviews {
-				settings.mailWakeDialReady = mxDialer
-			}
+			settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
+			settings.mailWakeDialReady = mxDialer
 		})
 		defer world.Close()
 		defer space.Close()
@@ -80,7 +65,7 @@ func runUserDay3Privacy(t *testing.T, scheduledReviews bool) {
 			capture.Forbid(name, []byte(value))
 			return value
 		}
-		network, err := world.AddNetwork(ctx, "sam-private-month", 3, nil)
+		network, err := world.AddNetworkBeforeMove(ctx, "sam-private-month", 3, nil)
 		if err != nil {
 			world.FailProgress(t, "enroll Sam's NAS and first phone", err, nil)
 		}
@@ -100,12 +85,8 @@ func runUserDay3Privacy(t *testing.T, scheduledReviews bool) {
 			smoke.Mail.AclGrants[0],
 			fmt.Sprintf(`{"src":["sidecar:%s"],"dst":["sock:smtp/25/mx","sock:%s"],"allow":["listen"]}`, nasId, userHomeStoreSocket),
 			fmt.Sprintf(`{"src":["sidecar:%s","sidecar:%s"],"dst":["sock:%s"],"allow":["dial"]}`, laptopId, lost.SidecarId, userHomeStoreSocket),
-		}
-		if scheduledReviews {
-			grants = append(grants,
-				fmt.Sprintf(`{"src":["sidecar:%s"],"dst":["sock:share/*"],"allow":["listen"]}`, lost.SidecarId),
-				fmt.Sprintf(`{"src":["sidecar:%s"],"dst":["sock:share/*"],"allow":["dial"]}`, laptopId),
-			)
+			fmt.Sprintf(`{"src":["sidecar:%s"],"dst":["sock:share/*"],"allow":["listen"]}`, lost.SidecarId),
+			fmt.Sprintf(`{"src":["sidecar:%s"],"dst":["sock:share/*"],"allow":["dial"]}`, laptopId),
 		}
 		if _, err := world.SaveAclPolicy(ctx, network, laptop, worldAclPolicy(grants...)); err != nil {
 			t.Fatal(err)
@@ -263,26 +244,23 @@ func runUserDay3Privacy(t *testing.T, scheduledReviews bool) {
 		}
 		spamRead := userDayPrivacyMailRead(t, spam)
 		t.Log("Sam's original phone verified a burner signup, kept a private reply and classified spam from the receiver's sealed evidence")
-		var schedule *userDay3MailSchedule
-		if scheduledReviews {
-			// The synthetic sender changes one exact line after signing this sample.
-			spamText := spamBody + "\n" + sender.settings.ChangedBodyLine
-			if spam.Read.RepoId != mailbox.MailboxId || spam.Read.Entry.GetAddress() != keeper.Address ||
-				spam.Read.Trust != sidecar.MailTrustUntrusted || strings.TrimSuffix(spam.Read.Text, "\n") != spamText {
-				t.Fatal("the original phone did not read the exact two-line spam sample at the live burner")
-			}
-			third, _ := burner("https://paper-shelf.example/" + private("third private signup name"))
-			requireUserDay3BurnerQuota(ctx, t, mailbox.Mail, retiring, keeper, third)
-			schedule = newUserDay3MailSchedule(ctx, t, world, network, mailbox.MailboxId, laptop, oldPhone, []*userDay3Review{
-				{day: 1, message: spamRead, body: spamText, spam: true,
-					decision: "The solicitation stays in Spam.", canary: private("first local review"), query: private("first review query")},
-				{day: 8, body: "The seed shelf will send the next mailing soon. " + private("resumed burner message"),
-					decision: "Flag the mailing update for follow-up.", canary: private("resumed local review"), query: private("resumed review query")},
-				{day: 30, message: userDayPrivacyMailRead(t, oldReceipt), body: oldReceiptBody,
-					decision: "Keep the receipt from the retired burner.", canary: private("last local review"), query: private("last review query")},
-			})
-			schedule.start(ctx, t)
+		// The synthetic sender changes one exact line after signing this sample.
+		spamText := spamBody + "\n" + sender.settings.ChangedBodyLine
+		if spam.Read.RepoId != mailbox.MailboxId || spam.Read.Entry.GetAddress() != keeper.Address ||
+			spam.Read.Trust != sidecar.MailTrustUntrusted || strings.TrimSuffix(spam.Read.Text, "\n") != spamText {
+			t.Fatal("the original phone did not read the exact two-line spam sample at the live burner")
 		}
+		third, _ := burner("https://paper-shelf.example/" + private("third private signup name"))
+		requireUserDay3BurnerQuota(ctx, t, mailbox.Mail, retiring, keeper, third)
+		schedule := newUserDay3MailSchedule(ctx, t, world, network, mailbox.MailboxId, laptop, oldPhone, []*userDay3Review{
+			{day: 1, message: spamRead, body: spamText, spam: true,
+				decision: "The solicitation stays in Spam.", canary: private("first local review"), query: private("first review query")},
+			{day: 8, body: "The seed shelf will send the next mailing soon. " + private("resumed burner message"),
+				decision: "Flag the mailing update for follow-up.", canary: private("resumed local review"), query: private("resumed review query")},
+			{day: 30, message: userDayPrivacyMailRead(t, oldReceipt), body: oldReceiptBody,
+				decision: "Keep the receipt from the retired burner.", canary: private("last local review"), query: private("last review query")},
+		})
+		schedule.start(ctx, t)
 
 		fileText := strings.Repeat("Sam's shared notebook "+private("file body")+"\n", 1400)
 		lateText := strings.Repeat("Sam's saved follow-up "+private("second file body")+"\n", 1400)
@@ -314,66 +292,40 @@ func runUserDay3Privacy(t *testing.T, scheduledReviews bool) {
 		capped.close(t)
 		requireUserHomeStoreOffline(ctx, t, phoneSocket, second)
 		requireUserHomeStoreContent(t, data.phoneKey, first, cached, fileText)
-		var mailRetry *userDay3MailRetry
-		if schedule != nil {
-			subject := "The seed shelf's next mailing " + private("resumed burner subject")
-			mailRetry = deferUserDay3Mail(ctx, t, world, mailbox, nas, oldMail, nasMail, keeperRoute, mxDialer,
-				keeper.Address, subject, schedule.reviews[1].body, mailSettings)
-			schedule.away(ctx, t)
-			requireUserHomeStoreOffline(ctx, t, phoneSocket, second)
-			mailRetry.restartReceiver(ctx, t, world, mailbox, nas, keeper.Info)
-			laptopSocket.CloseIdleConnections()
-			phoneSocket.CloseIdleConnections()
-		}
+		mailingSubject := "The seed shelf's next mailing " + private("resumed burner subject")
+		mailRetry := deferUserDay3Mail(ctx, t, world, mailbox, nas, oldMail, nasMail, keeperRoute, mxDialer,
+			keeper.Address, mailingSubject, schedule.reviews[1].body, mailSettings)
+		schedule.away(ctx, t)
+		requireUserHomeStoreOffline(ctx, t, phoneSocket, second)
+		mailRetry.restartReceiver(ctx, t, world, mailbox, nas, keeper.Info)
+		laptopSocket.CloseIdleConnections()
+		phoneSocket.CloseIdleConnections()
 		reopened := startUserHomeStoreHolder(ctx, t, world, nas, laptop, oldPhone, tickets, data.repoId, nasRoot)
 		defer reopened.close(t)
 		requireUserHomeStorePut(ctx, t, laptopSocket, second, http.StatusCreated)
 		returned := requireUserHomeStoreGet(ctx, t, phoneSocket, second)
 		requireUserHomeStoreContent(t, data.phoneKey, second, returned, lateText)
 		requireUserHomeStoreDisk(ctx, t, reopened.store, first, second)
-		if schedule != nil {
-			schedule.reviews[1].message = mailRetry.deliver(ctx, t, world, oldPhone, oldMail)
-			schedule.resume(ctx, t, oldMail, mailbox.Mail)
-			selected, err := openUserHomeUpgradePayload(data.phoneKey, second, returned)
-			if err != nil {
-				t.Fatalf("materialize the notebook Sam selected from the NAS: %v", err)
-			}
-			defer clear(selected)
-			shareUserDay3File(ctx, t, world, oldPhone, laptop, private("shared notebook name")+".txt", selected)
-			schedule.finish(ctx, t)
+		schedule.reviews[1].message = mailRetry.deliver(ctx, t, world, oldPhone, oldMail)
+		schedule.resume(ctx, t, oldMail, mailbox.Mail)
+		selected, err := openUserHomeUpgradePayload(data.phoneKey, second, returned)
+		if err != nil {
+			t.Fatalf("materialize the notebook Sam selected from the NAS: %v", err)
 		}
-		var stockHolder *userHomeStoreHolder
-		defer func() {
-			if stockHolder != nil {
-				stockHolder.close(t)
-			}
-		}()
-		checkStockCut := func(afterExport bool) {
-			if stock == nil || !stock.Chaos || stock.afterExport != afterExport {
-				return
-			}
-			readers := [2]*sidecart3.T3Device{oldPhone, laptop}
-			keys := [2]*sidecar.EvsRepoKey{data.phoneKey, data.laptopKey}
-			objects := [2]*userHomeStoreObject{first, second}
-			contents := [2]string{fileText, lateText}
-			probe := userDay3StockFile{reader: readers[stock.reader].Sidecar(), key: keys[stock.reader],
-				object: objects[stock.object], content: contents[stock.object]}
-			stockHolder = checkUserDay3StockFileCut(ctx, t, nas, oldPhone, oldMail, mailRetry, reopened, func() *userHomeStoreHolder {
-				return startUserHomeStoreHolder(ctx, t, world, nas, laptop, oldPhone, tickets, data.repoId, nasRoot)
-			}, probe)
-			reopened = stockHolder
-			requireUserHomeStoreDisk(ctx, t, stockHolder.store, first, second)
-			verifiedExtraFaults++
-			t.Logf("DAY-3 extra file listener cut recovered seed %s, after export %t, reader %d, file %d. The same MX listener and signed mailbox file stayed readable.",
-				stock.Seed, afterExport, stock.reader, stock.object)
-		}
-		checkStockCut(false)
+		defer clear(selected)
+		shareUserDay3File(ctx, t, world, oldPhone, laptop, private("shared notebook name")+".txt", selected)
+		schedule.finish(ctx, t)
 		media := t.TempDir()
 		words := exportUserDayPrivacyMedia(ctx, t, network, laptop, phoneSocket, media, data.laptopKey, first, second)
 		defer clear(words)
 		capture.Forbid("recovery words", []byte(strings.Join(words, " ")))
-		checkStockCut(true)
-		reopened.close(t)
+		// the file listener alone goes away once more, and comes back with the same files beside the mail it never cut
+		restored := checkUserDay3FileCut(ctx, t, nas, oldPhone, oldMail, mailRetry, reopened, func() *userHomeStoreHolder {
+			return startUserHomeStoreHolder(ctx, t, world, nas, laptop, oldPhone, tickets, data.repoId, nasRoot)
+		}, userDay3CutFile{reader: laptop.Sidecar(), key: data.laptopKey, object: second, content: lateText})
+		defer restored.close(t)
+		requireUserHomeStoreDisk(ctx, t, restored.store, first, second)
+		restored.close(t)
 		t.Log("the same phone kept its cached file through the NAS socket outage and saved both sealed objects after the disk cap was lifted")
 
 		// The lost test profile remains separate until it demonstrates the
@@ -385,8 +337,16 @@ func runUserDay3Privacy(t *testing.T, scheduledReviews bool) {
 		if err != nil || claims.ClientId == nil || *claims.ClientId != server.Id(lost.ClientId) || claims.IssuedAt == nil {
 			t.Fatalf("the old profile lacks its own client credential: %v", err)
 		}
+		// a device enrolled after the move founds an island of its own, whose words are TestE2eUserDay3's: this one signs
+		// in as the network's others did, while its store is still named
+		if err := worldNameHostedStore(ctx, network.NetworkId, true); err != nil {
+			t.Fatal(err)
+		}
 		replacement := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
 		defer replacement.close(t)
+		if err := worldNameHostedStore(ctx, network.NetworkId, false); err != nil {
+			t.Fatal(err)
+		}
 		fresh := replacement.app.Core()
 		if fresh.Identity().SidecarId == lost.SidecarId || fresh.GkmHeldKey(data.repoId, data.laptopKey.Generation()) != nil {
 			t.Fatal("the replacement app reused the lost profile or its file key")
@@ -472,10 +432,8 @@ func runUserDay3Privacy(t *testing.T, scheduledReviews bool) {
 				entry.GetPassword() == password && entry.GetTitle() == label &&
 				burned.GetState() == protocol.VaultEntryState_VAULT_ENTRY_BURNED, nil
 		})
-		if schedule != nil {
-			schedule.verifyRecovered(ctx, t, fresh, freshMail)
-			mailRetry.verifyRecovered(ctx, t, fresh, freshMail)
-		}
+		schedule.verifyRecovered(ctx, t, fresh, freshMail)
+		mailRetry.verifyRecovered(ctx, t, fresh, freshMail)
 
 		plan, err := fresh.PreviewDeviceRevoke(ctx, lost.SidecarId, "lost", time.Time{}, 0)
 		if err != nil {
@@ -553,7 +511,6 @@ func runUserDay3Privacy(t *testing.T, scheduledReviews bool) {
 		}
 		t.Log("one free account recovered its original mailbox and private export, and its revoked phone could not read newly delivered mail")
 	})
-	stock.report(t, verifiedExtraFaults)
 }
 
 // DESIGN §2.8 mx-1 keeps the raw fleet HMAC key in a daily Redis row.

@@ -221,9 +221,7 @@ func (self *userMail5Team) openTeam(ctx context.Context, t testing.TB, receiverC
 	self.Laptop = side.AddNative(ctx, t, "laptop")
 	self.named(self.Laptop.Binding.SidecarId, "Ana's laptop")
 	self.signed("Ana's computer", "sidecar_admit")
-	if words, err := self.Laptop.run(ctx, "mail", "enable"); err != nil {
-		t.Fatalf("ur mail enable on Ana's laptop: %v\n%s", err, words)
-	}
+	enableUserMailOnLaptop(ctx, t, self.Laptop)
 	self.signed("Ana's laptop", "repo_create(mailcfg)", "repo_create(vault)", "repo_create(mailbox)")
 
 	// her phone comes once her vault stands, where the laptop's requests to her are kept

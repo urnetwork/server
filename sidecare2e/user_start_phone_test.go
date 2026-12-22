@@ -229,8 +229,8 @@ func runUserStart1(t *testing.T, run *userVariantRun) {
 			t.Fatal("the app shows an identity whose key it lost")
 		}
 		// it offers her the recovery code, and the 12 words she kept bring back the same device and all it holds
-		if result := submitUserStart1RecoveryWords(ctx, t, phone.app, []byte("not the words Dana wrote down")); result.Ok {
-			t.Fatal("other words opened the phone")
+		if result := submitUserStart1RecoveryWords(ctx, t, phone.app, []byte("not the words Dana wrote down")); result.Ok || result.Code != sdk.SidecarCodeRecoveryWords {
+			t.Fatalf("the phone answers other words with %+v", result)
 		}
 		if result := submitUserStart1RecoveryWords(ctx, t, phone.app, words); !result.Ok {
 			t.Fatalf("Dana's recovery code did not open her phone: %s (%s)", result.Message, result.Code)
@@ -259,7 +259,17 @@ func newUserStart1Base(t testing.TB, closing *caseClose, variant string) *userVa
 	settings.Configure = append(settings.Configure, func(settings *WorldSettings) {
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
 	}, closing.join)
-	return newUserVariantBase(t, settings)
+	world := newUserVariantBase(t, settings)
+	// an app keeps each network it is in apart, under that network's own instance, and takes a recovery code for no other
+	settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+		networkId, err := sdk.IdFromBytes(world.NetworkId().Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		phone.settings.Instance = sdk.SidecarInstanceForNetwork(networkId)
+		return openUserSdkApp(t, phone)
+	}
+	return world
 }
 
 // The enrollment cut after each of its requests: the first answer of every one the phone makes, from the mint to the
@@ -328,6 +338,10 @@ func TestE2eUserStart1RefusesAnotherGenesis(t *testing.T) {
 
 		if err := closing.Surprises().Expect("the api serves another genesis, which the phone must raise on each page that carries it",
 			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+"\\b", 1, 1000); err != nil {
+			t.Fatal(err)
+		}
+		if err := closing.Surprises().Expect("the phone refuses the log the api serves on the other genesis, and says so in its log",
+			sidecartest.CaseSurpriseError, `the network's log is refused, and nothing on it is judged: .* api serves another genesis than the anchored one$`, 1, 1000); err != nil {
 			t.Fatal(err)
 		}
 		another := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, world.NetworkId(), world.Network.MemberId(), sidecar.NewId())

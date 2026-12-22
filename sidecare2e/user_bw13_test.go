@@ -129,18 +129,14 @@ func (self *userBw13Inbox) deliver(ctx context.Context, t testing.TB, month int,
 		grouped := newBw13Issue(self.group, self.groupAddress, fmt.Sprintf("Family recipes %d of month %d", index+1, month))
 		deliveries = append(deliveries, grouped)
 	}
-	if err := deliverBwMail(ctx, self.bw.World, self.bw.Dns, self.bw.settings.Sender, deliveries...); err != nil {
-		t.Fatal(err)
-	}
+	self.bw.mail13(ctx, t, self.bw.Dns, deliveries...)
 
 	// the category's list has the category's own domain to write to
 	deliveries = nil
 	for index := range userBw13CardCount {
 		deliveries = append(deliveries, newBw13Issue(self.category, self.categoryAddress, fmt.Sprintf("Reader weekly %d of month %d", index+1, month)))
 	}
-	if err := deliverBwMail(ctx, self.bw.World, self.categoryDns, self.bw.settings.Sender, deliveries...); err != nil {
-		t.Fatal(err)
-	}
+	self.bw.mail13(ctx, t, self.categoryDns, deliveries...)
 	return spam, own
 }
 
@@ -340,6 +336,7 @@ func TestE2eUserBw13(t *testing.T) {
 		bw.await(ctx, t, "Robin's server to have her answer", func() error {
 			for _, transaction := range bw.World.dnssec.sender.Mx().Transactions() {
 				if slices.Contains(transaction.Recipients, "<"+robin+">") {
+					bw.draws[sidecar.QuotaMeterSmtp] = int64(len(transaction.Message))
 					return nil
 				}
 			}

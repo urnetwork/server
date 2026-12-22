@@ -95,6 +95,10 @@ func newThrSessions(ctx context.Context, t testing.TB, desk *thrDesk) *thrSessio
 			t.Fatal(err)
 		}
 	}
+	// the app takes her yes only to a text it has shown her
+	if notice := safetyRouteView(t, desk.phone.app, thrSessionTerms); !notice.Asks || notice.Summary == "" {
+		t.Fatalf("the phone's notice for Claude Code: %+v", notice)
+	}
 	if err := desk.phone.app.AckDisclosure(thrSessionTerms); err != nil {
 		t.Fatalf("accept what Claude Code reads on the phone: %v", err)
 	}

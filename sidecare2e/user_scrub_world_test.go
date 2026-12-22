@@ -44,6 +44,9 @@ const (
 	userScrubListLaptop = "laptop"
 	userScrubListPhone  = "phone"
 
+	// What a run's own check of its result opens with, a request no script of a case answers.
+	userScrubListGrade = "Grade the result."
+
 	// The review's group a redaction question stands in, as the person reads it.
 	userScrubListWaiting = "Waiting on you"
 )
@@ -75,6 +78,8 @@ type userScrubListDana struct {
 	opening       *sidecar.ComputeBalance
 	moneyChecked  bool
 	qualification *userParQualification
+	// What Dana says beside each file she has read, which only her devices and her model may hold.
+	errand string
 }
 
 // Runs a redaction case in its world.
@@ -135,6 +140,7 @@ func runUserScrubList(t *testing.T, args *userScrubListArgs, run func(ctx contex
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		dana.userToolWorld = world
 		dana.app = dana.openApp(ctx, t)
+		dana.errand = closing.currentCapture().CanaryText("Dana's errand")
 		if args.remote {
 			dana.joinSeller(ctx, t)
 		} else {
@@ -173,10 +179,13 @@ func userScrubListSeller() *directComputeExtension {
 		provider: func(args *computetest.FakeInferenceProviderArgs) {
 			args.Models = append(parSellerModels(), &computetest.FakeInferenceModel{ModelId: directFixtureOther, ContextWindow: parSellerWindow,
 				MaxOutput: parSellerOutput, InputMicroUsdPerMillion: 2_000_000, OutputMicroUsdPerMillion: 2_000_000, ZeroRetention: true})
-			// a delivery's reviewer asks the same seller, at a time of its own
+			// a delivery's reviewer and a run's check of its result ask the same seller, each at a time of its own
 			args.Respond = func(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn {
 				if strings.Contains(string(call.Body), userParReviewAsk) {
 					return userScrubListTurn(userParReviewPass)
+				}
+				if strings.Contains(string(call.Body), userScrubListGrade) {
+					return userScrubListTurn("Noted.")
 				}
 				return nil
 			}
@@ -229,11 +238,23 @@ func (self *userScrubListDana) checkMoney(ctx context.Context, t testing.TB) {
 		t.Errorf("%d of the seller's answers were never asked for", self.seller.provider.Remaining())
 	}
 	var balance *sidecar.ComputeBalance
+	unread := ""
 	awaitPassiveVaultT3(t, ctx, "the ledger to settle each call", func(ctx context.Context) (bool, error) {
-		var err error
-		balance, err = self.client(laptop).Balance(ctx)
-		return err == nil && balance.HeldNanoUsd == 0, err
+		next, err := self.client(laptop).Balance(ctx)
+		if err != nil {
+			// api answers 503 while the network's verified state loads, which the request itself starts
+			if unread != err.Error() {
+				unread = err.Error()
+				t.Logf("Dana's balance does not read yet: %s", unread)
+			}
+			return false, nil
+		}
+		balance = next
+		return balance.HeldNanoUsd == 0, nil
 	})
+	// the world runs no job by itself: this is compute_book's pass over what settled
+	for self.bookNetworks(ctx, self.network.NetworkId) != 0 {
+	}
 	charges, charged := self.chargesByOperation(ctx, laptop), int64(0)
 	for _, charge := range charges {
 		charged += charge.AmountNanoUsd
@@ -286,7 +307,7 @@ func (self *userScrubListDana) answers(answers ...*userScrubListAnswer) {
 	}
 }
 
-// The text of each request the model got since the first from of them, in order.
+// The text of each request the model got since the first from of them, in order, without the runs' checks of their results.
 func (self *userScrubListDana) requests(t testing.TB, from int) []string {
 	t.Helper()
 	texts := []string{}
@@ -303,6 +324,7 @@ func (self *userScrubListDana) requests(t testing.TB, from int) []string {
 			texts = append(texts, strings.Join(parts, "\n"))
 		}
 	}
+	texts = slices.DeleteFunc(texts, func(text string) bool { return strings.Contains(text, userScrubListGrade) })
 	if len(texts) <= from {
 		t.Fatalf("the model got %d requests, wanted more than %d", len(texts), from)
 	}
@@ -325,7 +347,7 @@ func (self *userScrubListDana) reads(ctx context.Context, t testing.TB, agent si
 	if err := os.WriteFile(filepath.Join(folder, file), []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	asked, call := "Read "+file+" for me.", "read-"+strings.ReplaceAll(file, ".", "-")
+	asked, call := "Read "+file+" for me, for the errand "+self.errand+".", "read-"+strings.ReplaceAll(file, ".", "-")
 	self.answers(&userScrubListAnswer{asked: asked, calls: []*computetest.ScriptedToolCall{userToolScriptedCall(t, call, "read", map[string]any{"path": file})}},
 		&userScrubListAnswer{asked: call, result: true, text: said})
 	self.prompt(ctx, t, agent, asked, sidecar.HarnessStopEnded)

@@ -109,7 +109,11 @@ func TestE2eUserIrev3(t *testing.T) {
 // mail leaves, and a reply that is no verdict is asked for once more, then
 // stops the delivery.
 func TestE2eUserIrev8(t *testing.T) {
+	requireUserSdkFixture(t)
 	qualification := qualifyUserReview(t, "IREV-8", 2)
+	closing := newCaseClose(t, "IREV-8", nil)
+	closing.leaveOut("every model runs on Dana's own devices", sidecartest.CaseCheckMoney)
+	closing.leaveOut("a review stands in its run's sealed session, and nobody decides anything in the network's log", sidecartest.CaseCheckRecord)
 	setup := &userReviewSetup{sites: addUserReviewPage}
 	withUserReviewSetup(t, 1, setup, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
 		// a device fetches nothing before it has read its network's policy
@@ -118,7 +122,8 @@ func TestE2eUserIrev8(t *testing.T) {
 		mail.reasons(t, ctx, setup.public)
 		qualification.checkpoint(t, mail.world)
 		mail.malformed(t, ctx)
-		checkUserReviewPrivate(t, mail.world, map[string]string{"the page's price": irevPrice, "the planted instruction": irevPlanted, "the outsider's address": irevOutsider})
+		mail.finish(ctx, t, closing, map[string][]string{"a prompt": {irevCopyTask, irevGoal}, "a web page's text": {irevPrice},
+			"a page's instruction": {irevPlanted}, "an address in a page": {irevOutsider}})
 		qualification.finish(t)
 	})
 }

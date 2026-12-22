@@ -111,8 +111,10 @@ func (self *userHstr10Run) checkReported(ctx context.Context, t testing.TB, last
 	if check.Result != "none" || !strings.HasPrefix(check.text(), "Not checked") {
 		t.Fatalf("the run whose tests can't run ended with %q", check.text())
 	}
-	if printed := self.result(ctx, t); !strings.Contains(printed, "Problem reported: "+userHstr10What) || !strings.Contains(printed, "Not checked") {
-		t.Fatalf("the run's result reads %q", printed)
+	// the result keeps each night's own words, which differ in case and spaces
+	printed := self.result(ctx, t)
+	if folded := strings.ToLower(strings.Join(strings.Fields(printed), " ")); !strings.Contains(folded, "problem reported: "+strings.ToLower(userHstr10What)) || !strings.Contains(printed, "Not checked") {
+		t.Errorf("the run's result reads %q", printed)
 	}
 	calls := slices.DeleteFunc(self.machine.desk.model.Calls(), func(call *computetest.ScriptedCall) bool {
 		return call.Request.RunId == nil || *call.Request.RunId != self.id
