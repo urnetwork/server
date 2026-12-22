@@ -316,19 +316,38 @@ func (self *ledgerV2CheckpointLoss) stored(store server.BlobStore) []string {
 	return keys
 }
 
+func (self *ledgerV2CheckpointLoss) copyObject(from server.BlobStore, to server.BlobStore, key string) {
+	self.t.Helper()
+	object, err := from.Get(self.ctx, key)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	defer object.Close()
+	data, err := io.ReadAll(object)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	path := filepath.Join(self.t.TempDir(), "object")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		self.t.Fatal(err)
+	}
+	if err := to.Put(self.ctx, key, path, "application/octet-stream"); err != nil {
+		self.t.Fatal(err)
+	}
+}
+
 // Checkpoints that cannot be got while the store answers are passed over like
 // damaged ones: the build resumes from the newest it can get, to the build in
 // one snapshot, and only with none left does it read the epoch from its start.
 func TestStLedgerV2UnreadableCheckpointsDoNotStopTheBuild(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newLedgerV2CheckpointLoss(t)
-		saved := t.TempDir()
-		store := server.NewLocalBlobStore(saved, "test")
-		SetStLedgerV2ObjectStore(store)
+		saved := server.NewLocalBlobStore(t.TempDir(), "test")
+		SetStLedgerV2ObjectStore(saved)
 		f.precompute(240)
 		f.precompute(275)
 		f.minutes()
-		stored := f.stored(store)
+		stored := f.stored(saved)
 		if len(stored) != 7 {
 			t.Fatalf("%d checkpoints stored, want one for each slice", len(stored))
 		}
@@ -342,11 +361,10 @@ func TestStLedgerV2UnreadableCheckpointsDoNotStopTheBuild(t *testing.T) {
 		} {
 			f.epochAlerts()
 			// a copy for each case: the build saves the rest too
-			copied := t.TempDir()
-			if err := os.CopyFS(copied, os.DirFS(saved)); err != nil {
-				t.Fatal(err)
+			store := server.NewLocalBlobStore(t.TempDir(), "test")
+			for _, key := range stored {
+				f.copyObject(saved, store, key)
 			}
-			store := server.NewLocalBlobStore(copied, "test")
 			away := &ledgerV2CheckpointOutage{BlobStore: store, bad: map[string]bool{}}
 			for _, key := range c.bad {
 				away.bad[key] = true
