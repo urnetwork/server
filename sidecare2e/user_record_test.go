@@ -426,8 +426,7 @@ func (stock *userRecordStockRun) checkEvsAvailability(ctx context.Context, t tes
 
 // Keeps the actual EVS Authorization header in the canary scan. The secret-key
 // scan opens every other field, including any appearance of that bearer in a body.
-// Each of through stands in front of the capture, as a slow store does.
-func captureUserRecordEvs(t testing.TB, world *World, privacy, authorization *sidecartest.PrivacyCapture, through ...func(http.Handler) http.Handler) {
+func captureUserRecordEvs(t testing.TB, world *World, privacy, authorization *sidecartest.PrivacyCapture, wraps ...func(http.Handler) http.Handler) {
 	t.Helper()
 	block := world.Block(WorldBlockEvs)
 	api := world.T3().Api()
@@ -435,7 +434,11 @@ func captureUserRecordEvs(t testing.TB, world *World, privacy, authorization *si
 	if err != nil || origin.Scheme != "https" || origin.Host == "" {
 		t.Fatalf("read the hosted EVS origin: %v", err)
 	}
-	lb := &worldLb{block: block}
+	var lb http.Handler = &worldLb{block: block}
+	// a wrap stands between what the capture reads and the service
+	for _, wrap := range wraps {
+		lb = wrap(lb)
+	}
 	observed := privacy.WrapHandler("evs", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var verifiedBearer string
 		values := r.Header.Values("Authorization")
@@ -455,9 +458,6 @@ func captureUserRecordEvs(t testing.TB, world *World, privacy, authorization *si
 	}))
 	if err := api.ServeService(block.service, nil); err != nil {
 		t.Fatal(err)
-	}
-	for _, wrap := range through {
-		observed = wrap(observed)
 	}
 	if err := api.ServeService(block.service, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		observed.ServeHTTP(w, r.Clone(r.Context()))
