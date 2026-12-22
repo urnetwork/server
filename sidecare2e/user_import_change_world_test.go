@@ -123,6 +123,7 @@ type userImportRoomWay struct {
 	ca      string
 }
 
+// Opens the way out of a running room.
 func (self *userImportRoomWorld) openWay(ctx context.Context, t testing.TB, room *userImportRoom) *userImportRoomWay {
 	t.Helper()
 	public, err := sidecar.NewProgramImportPublicForTest(ctx, room.room.guest.Sidecar())
@@ -317,6 +318,7 @@ func (self *userImportRoomWorld) root() *userImportRoomWorld {
 	return self
 }
 
+// Every person's rooms, ended ones among them.
 func (self *userImportRoomWorld) everyRoom() []*userImportRoom {
 	self = self.root()
 	self.stateLock.Lock()
@@ -324,6 +326,7 @@ func (self *userImportRoomWorld) everyRoom() []*userImportRoom {
 	return slices.Collect(maps.Values(self.rooms))
 }
 
+// Answers check under the room's lock.
 func (self *userImportRoom) holds(check func() bool) bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -559,6 +562,7 @@ func (self *userImportRoomWorld) installed(t testing.TB, name string) *sidecar.P
 	return rows[0]
 }
 
+// What an accessor answered as JSON, which the named read must have given.
 func decodeUserImport[V any](t testing.TB, what string, raw string, err error) *V {
 	t.Helper()
 	value := new(V)
@@ -602,6 +606,7 @@ func (self *userImportRoomWorld) push(ctx context.Context, t testing.TB, name st
 	return commits
 }
 
+// A pack of the world's by its name.
 func (self *userImportRoomWorld) pack(t testing.TB, name string) *computetest.FakePack {
 	t.Helper()
 	pack, err := computetest.NewFakePack(name, &computetest.FakePackArgs{Markers: self.markers})
@@ -611,6 +616,7 @@ func (self *userImportRoomWorld) pack(t testing.TB, name string) *computetest.Fa
 	return pack
 }
 
+// The commit a repository's default branch is at.
 func (self *userImportRoomWorld) head(ctx context.Context, t testing.TB, repository string) string {
 	t.Helper()
 	commit, err := self.git.Head(ctx, repository, "")
