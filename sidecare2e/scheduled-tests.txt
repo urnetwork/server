@@ -262,7 +262,12 @@ user stack default sidecare2e TestE2eUserEnc3Held
 user stack default sidecare2e TestE2eUserEnc3Mailbox
 user stack default sidecare2e TestE2eUserEnc4
 user stack default sidecare2e TestE2eUserEnc4IncarnationMail
-user stack hosted sidecare2e TestE2eUserStart4
+user stack hosted sidecare2e TestE2eUserStart4 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserStart4 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserStart4ClosesWhatThePhoneHadOpen tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart4RemovesTheGeneration
+user stack hosted sidecare2e TestE2eUserStart4ReplacesWhatThePhoneHeld
+user stack hosted sidecare2e TestE2eUserStart4AdminsPhoneNeedsSigners
 user stack hosted sidecare2e TestE2eUserStart5 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5ForkedLog tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5Team tags=sidecar_native_s5
