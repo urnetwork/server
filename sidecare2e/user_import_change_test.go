@@ -176,7 +176,7 @@ func TestE2eUserImp14(t *testing.T) {
 		world.requireHistory(ctx, t, runId, asked)
 	})
 	endUserImportPart(t, "IMP-14", "programImportRepository, which reads an import's branch and opens its pull request, has no implementation, so the import has neither "+
-		"for Left open to keep in step 3 (sidecar/program_import_threads_test.go checks that a removal leaves both)")
+		"for Left open to list in step 3")
 }
 
 // The change an update of name shows on its page.
