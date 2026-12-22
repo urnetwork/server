@@ -47,14 +47,16 @@ const (
 	userBot8Frontier = "frontier-model"
 	userBot8Day      = "2026-12-21"
 	// What one run on the laptop may spend, below the day's budget, in nano-USD.
-	userBot8RunBudget  = 1_000_000_000
-	userBot8PageHost   = "workshop.notes.example"
-	userBot8NextHost   = "next.notes.example"
-	userBot8PageUrl    = "https://" + userBot8PageHost + "/today"
-	userBot8PageText   = "The workshop meets by the north door."
-	userBot8AfterFirst = "after the unmeasured models"
-	userBot8AfterBench = "after the bench's policy"
-	userBot8PageEffect = "an opened page"
+	userBot8RunBudget = 1_000_000_000
+	// The design's own meter line with every part it may show, DESIGN-COMPUTE §7.4: no turn ends with a longer one.
+	userBot8MeterByteCount = 264
+	userBot8PageHost       = "workshop.notes.example"
+	userBot8NextHost       = "next.notes.example"
+	userBot8PageUrl        = "https://" + userBot8PageHost + "/today"
+	userBot8PageText       = "The workshop meets by the north door."
+	userBot8AfterFirst     = "after the unmeasured models"
+	userBot8AfterBench     = "after the bench's policy"
+	userBot8PageEffect     = "an opened page"
 )
 
 // The members a person's or an agent's request might name a strength by. None is one.
@@ -169,7 +171,7 @@ func checkUserBot8PhoneMeters(t testing.TB, result userBot8PromptResult, turnCap
 	for index, meter := range result.meters {
 		text := meter.Text()
 		if !strings.HasPrefix(text, fmt.Sprintf("[sidecar] turn %d of %d | ", index+1, turnCap)) || !strings.Contains(text, " | local, no charge | ") || strings.Contains(text, "budget left") ||
-			strings.Contains(text, "\n") || 200 < len(text) {
+			strings.Contains(text, "\n") || userBot8MeterByteCount < len(text) {
 			t.Fatalf("turn %d ends with %q", index+1, text)
 		}
 		if index < len(results) && (!strings.HasSuffix(results[index], "\n"+text) || strings.Count(results[index], "[sidecar] turn ") != 1) {
@@ -772,7 +774,7 @@ func (self *userBot8Run) prompt(ctx context.Context, t testing.TB, dana *userBot
 	self.metered = dana.checkMeters(t, self.script, shown, self.metered, userBot8RunBudget)
 	for _, event := range shown {
 		if meter := event.TurnMeter(); meter != nil {
-			if meter.BudgetLeft == nil || meter.BudgetLeft.Period != "run" || 200 < len(meter.Text()) {
+			if meter.BudgetLeft == nil || meter.BudgetLeft.Period != "run" || userBot8MeterByteCount < len(meter.Text()) {
 				t.Errorf("%s's turn ends with %q", self.agent.Name(), meter.Text())
 			}
 			self.meters = append(self.meters, meter)

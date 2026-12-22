@@ -644,13 +644,17 @@ func userBot7Protected(t testing.TB, entries []*userBot7Entry) []string {
 	return protected
 }
 
-// Every message the model read as a person's is one Dana sent or the outcome of a call she decided: the Harness
-// reminded it of nothing.
+// Every message the model read as a person's is one Dana sent, what stood as she sent it, or the outcome of a call she
+// decided: the Harness reminded it of nothing.
 func checkUserBot7NoReminders(t testing.TB, script *userBot7Script) {
 	t.Helper()
 	_, last := script.requests()
 	said := []string{userBot7JobPrompt, userBot7PagePrompt, userBot7MorePrompt, userBot7RestPrompt, "Your call upgrade", "Your call removed", userBot7EditSummary}
 	for _, message := range last.Messages {
+		// the note that opens every prompt at both strengths, its time and folder, asks for nothing (DESIGN-COMPUTE §33.8)
+		if strings.HasPrefix(message.Text(), "Situation\nLocal time ") {
+			continue
+		}
 		if message.Role == sidecar.InferRoleUser && !slices.ContainsFunc(said, func(text string) bool { return strings.Contains(message.Text(), text) }) {
 			t.Errorf("the weak agent was told %q", message.Text())
 		}
