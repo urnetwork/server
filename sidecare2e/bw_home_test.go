@@ -254,7 +254,9 @@ func (self *bwApp) becomeStore(ctx context.Context, t testing.TB) {
 		if mode := core.StorageMode(); mode != sidecar.StorageModeNetwork {
 			return fmt.Errorf("its storage is %s", mode)
 		}
-		return nil
+		// the config follows the store in a moment, and until then no act of Dana's has a state to stand on
+		_, err := core.AclLog()
+		return err
 	})
 }
 
@@ -709,7 +711,12 @@ type bwRepoCreate struct {
 // The repos the network's log makes, in its order.
 func (self *bwApp) repoCreates(t testing.TB) []*bwRepoCreate {
 	t.Helper()
-	client := self.app.Core().ConfigFollower().Client()
+	return bwRepoCreates(t, self.app.Core().ConfigFollower().Client())
+}
+
+// The repos the log client follows makes, in its order.
+func bwRepoCreates(t testing.TB, client *sidecar.ConfigClient) []*bwRepoCreate {
+	t.Helper()
 	creates := []*bwRepoCreate{}
 	for _, read := range client.BridgeEntries(1, client.Pin().GetVersion()) {
 		entry, signed, create := &bridge.AuthEntry{}, &bridge.Signed{}, &protocol.RepoCreate{}

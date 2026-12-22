@@ -533,6 +533,9 @@ func TestE2eUserBw1TwoDevices(t *testing.T) {
 		if err := deliverBwMail(ctx, bw.World, bw.Dns, bw.settings.Sender, deliveries...); err != nil {
 			t.Fatal(err)
 		}
+		for _, delivery := range deliveries {
+			bw.draws[sidecar.QuotaMeterMx] += int64(len(delivery.Message.Body))
+		}
 		devices := []*bwApp{bw.Handset, bw.Receiver}
 		for _, device := range devices {
 			device.AwaitMessages(ctx, t, len(deliveries), 0)
@@ -669,6 +672,9 @@ func userBw2Block(ctx context.Context, t testing.TB, bw *bwCase) {
 	if err := deliverBwMail(ctx, bw.World, bw.Dns, bw.settings.Sender, deliveries...); err != nil {
 		t.Fatal(err)
 	}
+	for _, delivery := range deliveries {
+		bw.draws[sidecar.QuotaMeterMx] += int64(len(delivery.Message.Body))
+	}
 	laptop.AwaitMessages(ctx, t, len(deliveries), 0)
 	laptop.Mark(ctx, t, map[string]any{"verdict": "spam"}, slices.DeleteFunc(laptop.Messages(ctx, t, "inbox"), func(message *sidecar.MailInboxMessage) bool {
 		return !slices.Contains(offerSubjects, message.Subject)
@@ -679,6 +685,7 @@ func userBw2Block(ctx context.Context, t testing.TB, bw *bwCase) {
 		t.Fatalf("the wizard shows %+v, not the spam domain alone", cards)
 	}
 	bw.closing.Screens().Showed("laptop", "cleanup", userBw1CardText(cards[0]))
+	bw.closing.Screens().Says("laptop", "cleanup", offers.Name, "Blocks only")
 	laptop.Decide(ctx, t, cards[0].Key, "block")
 	laptop.Done(ctx, t)
 	if key := laptop.BlockSenderOf(ctx, t, shopSubject, "block"); key != "address:"+shop.Address("deals") {
