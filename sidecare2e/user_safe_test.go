@@ -1470,8 +1470,14 @@ func TestE2eUserSafe3(t *testing.T) {
 		// forger's: the device that was lied to stops with its alarm, ana takes it out, and the next key reaches
 		// everyone but the forger
 		victims := []*sidecart3.T3Device{cleoTablet, benTablet}
+		var headAlarmCount atomic.Int64
 		for i, forger := range forgers.forgers {
 			victim := victims[i]
+			victim.Sidecar().AddEventCallback(func(event sidecar.SidecarEvent) {
+				if event.Kind == sidecar.SidecarEventHeadAlarm {
+					headAlarmCount.Add(1)
+				}
+			})
 			intruder := forger.admission(team.Owner.MemberId)
 			wire := forger.statement(t, anaPhone, bridge.SignedType_SIGNED_SIDECAR_ADMIT, intruder, sidecartest.ForgeHalfFromAnotherBody)
 			intruderId, err := sidecar.IdFromBytes(intruder.SidecarId)
@@ -1523,6 +1529,13 @@ func TestE2eUserSafe3(t *testing.T) {
 			if state := ana.Follower().Client().State(); state.SidecarRow(intruderId) != nil {
 				t.Fatalf("%s's device is in acme", forger.name)
 			}
+			victim.T3Sidecar.Close()
+		}
+		// theirs are every head alarm of the case: a device nobody lied to raises none
+		headAlarms := int(headAlarmCount.Load())
+		if err := closing.Surprises().Expect("two devices are each served a second entry at one position of acme's log, and say so at every read of it until they are taken out and switched off",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+"\\b", headAlarms, headAlarms); err != nil {
+			t.Fatal(err)
 		}
 
 		run.pass(t, world, 2)

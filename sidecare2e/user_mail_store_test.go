@@ -238,8 +238,11 @@ func (self *userMailStore) startKeeper(ctx context.Context, t testing.TB) {
 	s12SdkResult(ctx, t, "unlock the NAS", func(callback sdk.SidecarResultCallback) { self.keeper.app.Unlock("", callback) })
 	awaitUserSdkState(ctx, t, self.keeper.app, sidecar.SidecarStateOnline, "")
 	awaitUserMailStorage(ctx, t, self.keeper.app, self.mode())
-	awaitUserMailReceiver(ctx, t, self.keeper.app)
 	self.wrapKeeper(t)
+	if _, err := self.World.InstallDeviceGate(ctx, self.home.laptop, self.setting.home.passes()...); err != nil {
+		t.Fatal(err)
+	}
+	awaitUserMailReceiver(ctx, t, self.keeper.app)
 }
 
 // MAIL-1 on Community. Every kind of sender's message lands on the NAS and is read on the phone. With the NAS off no
