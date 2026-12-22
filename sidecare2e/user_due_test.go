@@ -2134,13 +2134,25 @@ func TestE2eUserDue16(t *testing.T) {
 		}
 
 		// Step 2: as each step ends, what is left for the rest is measured again.
+		// Dana's screen shows it at once. The agent reads it with its next turn,
+		// since a report counts only once its own answer is on the record.
+		readings := app.eventsOf(sidecar.HarnessEventDeadline)
+		for turn, minutes := range map[int]int{firstReport: 275, formReport: 155, sessionReport: 48} {
+			minute := turns[turn].minute
+			if !slices.ContainsFunc(readings, func(event *sidecar.HarnessEvent) bool {
+				var reading sidecar.HarnessDeadline
+				var observed time.Time
+				return event.Decode("deadline", &reading) && event.Decode("observed", &observed) && reading.RemainingMinutes == minutes &&
+					int(observed.Sub(clock.Requested)/time.Minute) == minute
+			}) {
+				t.Errorf("at minute %d Dana's screen did not show %d min left for the first pass", minute, minutes)
+			}
+		}
 		for turn, meter := range map[int]string{
-			firstReport:    "30 of 600 min · first pass 1 of 6 · about 275 min for it",
-			formReport:     "130 of 600 min · first pass 2 of 5 · about 155 min for it",
+			overrun:        "121 of 600 min · first pass 1 of 6 · about 275 min for it",
 			quarter:        "150 of 600 min · first pass 2 of 5 · about 155 min for it",
 			sessionOverrun: "222 of 600 min · first pass 2 of 5 · about 155 min for it",
-			sessionReport:  "310 of 600 min · first pass 3 of 4 · about 48 min for it",
-			threeQuarters:  "450 of 600 min",
+			threeQuarters:  "450 of 600 min · first pass 3 of 4 · about 48 min for it",
 			extension:      "460 of 720 min",
 			movedQuarter:   "540 of 720 min",
 		} {
@@ -2577,7 +2589,10 @@ func TestE2eUserDue17(t *testing.T) {
 				t.Errorf("the %s was not read again after its first status", host.name)
 			}
 		}
-		world.clock.Advance(sidecar.DefaultHarnessSettings().Hosts.WriteInterval)
+		// Go to the last of the next writes and no further. A write has one
+		// sample interval, which a jump past it would take away.
+		nextWrite := slices.MaxFunc(slices.Collect(maps.Values(kept)), time.Time.Compare).Add(sidecar.DefaultHarnessSettings().Hosts.WriteInterval)
+		world.clock.AdvanceTo(nextWrite)
 		for _, host := range all {
 			status := world.awaitHostStatus(ctx, t, laptop, host, kept[host].Add(time.Nanosecond))
 			if since := status.At.Sub(kept[host]); since < sidecar.DefaultHarnessSettings().Hosts.WriteInterval || status.Load != loads[host] {
@@ -2723,7 +2738,8 @@ func dueJobIds(t testing.TB, model *computetest.ScriptedModel, count int) []stri
 			Job    string `json:"job"`
 			Status string `json:"status"`
 		}
-		if err := json.Unmarshal([]byte(messages[i].Text()), &view); err != nil || view.Job == "" || view.Status != "queued" && view.Status != "running" {
+		// The last result carries the turn's meter after its own answer.
+		if err := json.NewDecoder(strings.NewReader(messages[i].Text())).Decode(&view); err != nil || view.Job == "" || view.Status != "queued" && view.Status != "running" {
 			t.Fatalf("a background command answered %s, %v", messages[i].Text(), err)
 		}
 		ids = append(ids, view.Job)
