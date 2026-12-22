@@ -106,7 +106,7 @@ func TestE2eUserEnc3(t *testing.T) {
 		)...)
 		turn := phone.ask(ctx, t, secretary, book)
 		if read := turn.call(t, "week"); read.failed || !strings.Contains(read.text, "hyssop canary") || !private(secretary) || !phone.run(t, secretary).Tainted() {
-			t.Fatalf("the enclave's agent read %s, private %t", read.text, private(secretary))
+			t.Fatalf("the enclave's agent read %s, private %t, tainted by %v", read.text, private(secretary), phone.run(t, secretary).TaintReasons())
 		}
 		if events := calendar.events(); events[visit] != nil {
 			t.Error("the event stood before Dana approved it")

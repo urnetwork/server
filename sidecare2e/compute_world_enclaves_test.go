@@ -4,10 +4,10 @@
 // through RunHost behind HTTPS, and in each room the broker creates the stock enclave guest with a Sidecar of its own,
 // which enrolls, joins and answers over the overlay like any other.
 //
-// The stand-ins are the parties outside URnetwork and the parts no deployment has filled yet: Cathedral's API, which
-// boots a room's guest in this process, and the broker's authority, offer and deployment check, for which the product
-// has interfaces and no implementation. A room runs no container here, so its Harness is a service that only stays up,
-// and its SSH server proves the host key and admits nobody.
+// The stand-ins are the parties outside URnetwork, Cathedral's API, which boots a room's guest in this process, and,
+// unless a case installs the deployment's own (install), the broker's authority, offer and deployment check. A room runs
+// no container here, so its Harness is a service that only stays up, and its SSH server proves the host key and admits
+// nobody.
 
 package sidecare2e
 
@@ -155,6 +155,8 @@ type computeEnclaveWorld struct {
 	verified atomic.Pointer[sidecar.ComputePolicy]
 	// What a case's rooms and sponsors do otherwise. Nil changes nothing.
 	extension *enclaveWorldExtension
+	// The broker's installation, read at each run of its block. Nil is the stand-in authority's.
+	install func() *computeservice.ComputeEnclaveInstallation
 
 	brokerLock sync.Mutex
 	// The current broker's copy of every network's configuration.
@@ -364,6 +366,9 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 
 // What the broker's host installs for its enclave routes.
 func (self *computeEnclaveWorld) installation() *computeservice.ComputeEnclaveInstallation {
+	if self.install != nil {
+		return self.install()
+	}
 	return &computeservice.ComputeEnclaveInstallation{
 		Authority: self.authority, Attribution: self.authority.attribution, Cathedral: self.cathedral,
 		AuthorizeDeployment: self.authority.deployment, Settings: self.broker,
@@ -394,8 +399,8 @@ func (self *computeEnclaveWorld) record(ctx context.Context, networkId sidecar.I
 	return row
 }
 
-// The broker's independent authorities, which no deployment supplies yet: the offer it sells, the approval or the
-// person's start behind each launch, and the machine the rooms run on.
+// The broker's independent authorities as a stand-in for the deployment's own (computehost.NewEnclaveInstallation): the
+// offer it sells, the approval or the person's start behind each launch, and the machine the rooms run on.
 type enclaveWorldAuthority struct {
 	world     *computeEnclaveWorld
 	stateLock sync.Mutex
