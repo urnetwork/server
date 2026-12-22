@@ -47,6 +47,9 @@ func readDueQualification(t *testing.T) *dueQualification {
 		return nil
 	}
 	name := dueTestName.FindStringSubmatch(t.Name())
+	if name == nil {
+		name = userHstrTestName.FindStringSubmatch(t.Name())
+	}
 	seedText := os.Getenv(worldBurstSeedEnv)
 	seed, err := strconv.ParseUint(seedText, 10, 64)
 	if name == nil || leg != "stack" || variant != "default" || (chaos != "0" && chaos != "1") ||

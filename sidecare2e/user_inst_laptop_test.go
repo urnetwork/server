@@ -13,6 +13,7 @@ package sidecare2e
 import (
 	"cmp"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,6 +72,8 @@ type inst1World struct {
 	Settings *inst1Settings
 
 	sessions []*inst1Run
+	// What the laptop's sessions had signed beside its admission: each statement's kind and its signer.
+	statements [][2]string
 }
 
 // Runs one case on Dana's network, whose laptop is laid out as home says and runs binary as its `ur`.
@@ -284,6 +287,9 @@ func (self *inst1World) Finish(ctx context.Context, t testing.TB) {
 	record.Holds("sidecar_admit", "by first device")
 	record.Holds("sidecar_admit", "by first device")
 	record.Holds("repo_create(vault)", "by first device")
+	for _, statement := range self.statements {
+		record.Holds(statement[0], statement[1])
+	}
 	self.Closing.finish(ctx, t)
 }
 
@@ -573,6 +579,8 @@ type inst1Run struct {
 	Covered []string
 	Sources []string
 	Gaps    []string
+	// The hashes of the installed entries its context entries name, in hex.
+	Configs []string
 }
 
 // What names a run: its session where a hook told it, or the run itself.
@@ -628,6 +636,7 @@ func (self *inst1World) runs(ctx context.Context) ([]*inst1Run, error) {
 			add(&run.Harness, body.GetHarness())
 			add(&run.SessionIds, body.GetSessionIds()...)
 			run.Prompts = append(run.Prompts, body.GetPrompts()...)
+			add(&run.Configs, hex.EncodeToString(body.GetConfigSha256()))
 		case sidecar.RecordKindToolCall:
 			body := &protocol.ToolCallBody{}
 			if err := proto.Unmarshal(entry.Body, body); err != nil {

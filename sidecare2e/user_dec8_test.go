@@ -74,8 +74,9 @@ type userDec8Harness struct {
 	// the turn's end, and the session's where the harness names one
 	stop string
 	end  *userDec8Event
-	// a tool of the harness's own, which the reading cannot name
+	// a tool of the harness's own, which the reading cannot name, and the one it searches the web with
 	ownTool string
+	webTool string
 }
 
 func userDec8Harnesses() []*userDec8Harness {
@@ -97,7 +98,7 @@ func userDec8Harnesses() []*userDec8Harness {
 			after: func(tool string, input, output any) userDec8Event {
 				return userDec8Event{"AfterTool", map[string]any{"tool_name": tool, "tool_input": input, "tool_response": output}}
 			},
-			stop: "AfterAgent", end: &userDec8Event{"SessionEnd", map[string]any{"reason": "exit"}}, ownTool: "write_file",
+			stop: "AfterAgent", end: &userDec8Event{"SessionEnd", map[string]any{"reason": "exit"}}, ownTool: "write_file", webTool: "google_web_search",
 		},
 		{
 			harness: "agy", label: "Antigravity", hooks: ".gemini/config/hooks.json", relay: ".gemini/config/mcp_config.json",
@@ -116,7 +117,7 @@ func userDec8Harnesses() []*userDec8Harness {
 			after: func(tool string, input, output any) userDec8Event {
 				return userDec8Event{"PostToolUse", map[string]any{"toolName": tool, "toolInput": input, "toolResponse": output}}
 			},
-			stop: "Stop", ownTool: "write_to_file",
+			stop: "Stop", ownTool: "write_to_file", webTool: "search_web",
 		},
 	}
 }
@@ -681,7 +682,7 @@ func TestE2eUserDec8(t *testing.T) {
 		}
 		qualification.checkpoint(t, world)
 
-		// 3. A field the reading does not name, a tool it cannot name, and another's hook over ur's tools.
+		// 3. A field the reading does not name, a web tool, a tool it cannot name, and another's hook over ur's tools.
 		for _, install := range installs {
 			extra := install.open(ctx, t, "extra")
 			event := install.before("mcp__ur__dns_set", map[string]any{"name": dec8Record, "type": "TXT", "value": `"berth eight"`})
@@ -691,6 +692,13 @@ func TestE2eUserDec8(t *testing.T) {
 			}
 			extra.requireTaint(ctx, t, "a field the reading does not name", sidecar.RunTaintCoverageLapse, sidecar.RecordCoverageGapHookFailure)
 			extra.close()
+
+			web := install.open(ctx, t, "web-tool")
+			search := map[string]any{"query": dec8Asked}
+			web.silent(ctx, t, install.before(install.webTool, search))
+			web.silent(ctx, t, install.after(install.webTool, search, map[string]any{"content": []any{map[string]any{"type": "text", "text": dec8Found}}}))
+			web.requireTaint(ctx, t, "a web search", sidecar.RunTaintWebTool, "")
+			web.close()
 
 			edit := install.open(ctx, t, "own-tool")
 			path := filepath.Join(install.project, "berths.txt")
