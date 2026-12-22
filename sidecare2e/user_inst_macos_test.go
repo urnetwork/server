@@ -219,7 +219,7 @@ func TestE2eUserInst15(t *testing.T) {
 			_, gone, _ := strings.Cut(rest, "\nRemoved:\n")
 			gone, kept, _ := strings.Cut(gone, "\nKept:\n")
 			for _, words := range test.gone {
-				if !strings.Contains(gone, "\n  "+words+"\n") && !strings.HasPrefix(gone, "  "+words+"\n") {
+				if !slices.Contains(strings.Split(gone, "\n"), "  "+words) {
 					tb.Errorf("%s: the summary does not say %q went:\n%s", on.Name, words, rest)
 				}
 			}

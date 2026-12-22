@@ -180,9 +180,12 @@ func TestE2eUserCache9(t *testing.T) {
 			if run == userCache9Parent {
 				world.answer(&computetest.FakeTeeTurn{ToolCalls: []*computetest.FakeTeeToolCall{
 					{Id: "launch-1", Name: sidecar.HarnessToolAgentLaunch, Arguments: fmt.Sprintf(`{"name":"left-grader","model":%q,"instructions":%q}`, userTeeModel, userCache9Brief)},
+				}})
+				// the child and the run that waits for it call at once, and only the run's request holds its launch
+				world.answer(&computetest.FakeTeeTurn{Match: "launch-1", ToolCalls: []*computetest.FakeTeeToolCall{
 					{Id: "wait-1", Name: sidecar.HarnessToolAgentWait, Arguments: `{"agent":"left-grader"}`},
 				}})
-				say("3")
+				world.answer(&computetest.FakeTeeTurn{Match: userCache9Brief, Text: "3"})
 			}
 			if run == userCache9Runs-1 {
 				// the kept machine turns slow in the suite's last call, so a new draw takes the other
@@ -207,8 +210,8 @@ func TestE2eUserCache9(t *testing.T) {
 			}
 		}
 		calls := world.seller.service.Calls()[earlier:]
-		// two in the first run, three with the child's in the third
-		if len(calls) != userCache9Runs+3 || world.seller.service.Remaining() != 0 {
+		// two in the first run, four with the child's in the third
+		if len(calls) != userCache9Runs+4 || world.seller.service.Remaining() != 0 {
 			t.Fatalf("the suite made %d calls and left %d answers", len(calls), world.seller.service.Remaining())
 		}
 		first := readUserCache7Request(t, calls[0].Body)

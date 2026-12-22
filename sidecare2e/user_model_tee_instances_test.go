@@ -36,12 +36,15 @@ const (
 	userModel4Swapped = "Private canary cedar: a swapped answer."
 	userModel4Runs    = 10
 	userModel4Turns   = 2
+
+	// A sealed model the current signed policy does not cover is left out of the device's list.
+	userModel4Unlisted = "no such model in the catalog"
 )
 
 // Dana turns TEE only on, picks the model and chats. Four of the seller's ten
 // machines fail a check, and no call goes to one. Then the relay swaps keys,
 // every machine fails, an answer comes back under another key, the policy's
-// ticket lapses and the seller is withdrawn: each time her app says why, and
+// ticket lapses and the seller is withdrawn: each time her app refuses, and
 // nothing more leaves, by this path or another.
 func TestE2eUserModel4(t *testing.T) {
 	qualification := readUserModel4Qualification(t)
@@ -160,10 +163,10 @@ func TestE2eUserModel4(t *testing.T) {
 		// The policy's freshness ticket lapses with no newer one, then a new
 		// policy no longer names the seller, though the catalog still does.
 		world.clock.Advance(15 * 24 * time.Hour)
-		dana.refused(ctx, chat, sent, "the policy's ticket lapsed", "freshness ticket lapsed")
+		dana.refused(ctx, chat, sent, "the policy's ticket lapsed", userModel4Unlisted)
 		withdrawUserModelTeePolicy(t, world.directComputeWorld, dana.caller.policyDevice, world.clock)
-		dana.refused(ctx, chat, sent, "the seller is withdrawn", "lists no TEE provider")
-		dana.refusedInTerminal(ctx, sent, "lists no TEE provider")
+		dana.refused(ctx, chat, sent, "the seller is withdrawn", userModel4Unlisted)
+		dana.refusedInTerminal(ctx, sent, userModel4Unlisted)
 		dana.checkListing(ctx, false)
 
 		if world.chutes.Remaining() != 0 || world.signer.sign.Load() != 0 {
@@ -294,7 +297,7 @@ func runUserModel4Case(t *testing.T, settings *teeComputeWorldSettings, run func
 			world.serviceLog.Forbid(name, []byte(text))
 		}
 		running := dana.caller.device.Sidecar()
-		dana.cli = newUserModelPolicyCli(t, ctx, executable, running, sidecar.HarnessDaemonMethods()...)
+		dana.cli = newUserModelPolicyCli(t, ctx, executable, running, userCacheRunHarnessMethods(running)...)
 		native, err := running.Harness()
 		if err != nil {
 			t.Fatal(err)

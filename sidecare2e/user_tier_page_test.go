@@ -47,8 +47,8 @@ type tierSite struct {
 	browser *siteBrowser
 
 	stateLock sync.Mutex
-	// How many of the coming reads of the plans are dropped, and what was.
-	drops   int
+	// Whether reads of the plans are dropped, and how many were.
+	down    bool
 	dropped int
 	reads   int
 	missing []string
@@ -152,20 +152,20 @@ func (self *tierSite) ServeHTTP(response http.ResponseWriter, request *http.Requ
 func (self *tierSite) drop() bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if self.drops == 0 {
+	if !self.down {
 		self.reads += 1
 		return false
 	}
-	self.drops -= 1
 	self.dropped += 1
 	return true
 }
 
-// Drops the next page's read of the plans.
-func (self *tierSite) dropNext() {
+// Drops every read of the plans while down. One dropped read is no fault to a
+// page: the browser asks again by itself where the connection was in use before.
+func (self *tierSite) setDown(down bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	self.drops += 1
+	self.down = down
 }
 
 // How many reads of the plans were answered, and how many were dropped.

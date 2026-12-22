@@ -732,7 +732,35 @@ func (self *userVariantTerminal) End() (string, error) {
 func newUserVariantMailWorld(t testing.TB, settings *userVariantSettings) *userVariantWorld {
 	t.Helper()
 	settings.Blocks = userMailWorldBlocks()
-	return newUserVariantWorld(t, settings)
+	world := newUserVariantWorld(t, settings)
+	ctx, cancel := world.World.StepContext(t.Context(), settings.OpenTimeout)
+	defer cancel()
+	world.AllowMail(ctx, t)
+	return world
+}
+
+// Dana's written policy: what a network without one allows, and that her devices take and send mail at any address. A
+// network's own policy has to say the second, whatever its plan, before a device may make an address (D-ACL-12).
+func (self *userVariantWorld) AllowMail(ctx context.Context, t testing.TB) {
+	t.Helper()
+	const grants = `{ "grants": [`
+	implicit := string(sidecar.AclImplicitPolicySource())
+	if strings.Count(implicit, grants) != 1 {
+		t.Fatal("the starting policy has another shape")
+	}
+	policy := []byte(strings.Replace(implicit, grants, grants+strings.Join(defaultWorldSmokeMailSettings().AclGrants, ", ")+",", 1))
+	core := self.Phone.app.Core()
+	plan, err := core.PlanAclPolicy(ctx, policy)
+	if err != nil {
+		t.Fatalf("preview Dana's policy: %v", err)
+	}
+	pin, err := core.SaveAclPolicy(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed)
+	if err != nil {
+		t.Fatalf("save Dana's policy: %v", err)
+	}
+	if _, err := core.ConfigFollower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+		t.Fatalf("follow Dana's policy: %v", err)
+	}
 }
 
 // The recovery world of a variant: every device open, and newUserRecoveryWorld's movable calendar under api's log. An
