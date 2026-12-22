@@ -287,6 +287,7 @@ user stack store sidecare2e TestE2eUserWeb5 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserWeb5 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb5Devices tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart7 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart7Revoked tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail7 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail7 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail7WrongPasswords tags=sidecar_native_s5
