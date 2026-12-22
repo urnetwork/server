@@ -21,6 +21,7 @@ import (
 	computeledger "github.com/urnetwork/sidecar/controller"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -152,6 +153,9 @@ func (self *userTierSheets) publishPolicy(edit func(policy *sidecar.ComputePolic
 type userTierPerson struct {
 	network *WorldNetwork
 	devices []*userTierDevice
+	// what the close holds the network's record to, and whether the member's agents repo is among it
+	record *sidecartest.CaseRecord
+	agents bool
 }
 
 // The network's ledger account.
@@ -163,6 +167,7 @@ func (self *userTierPerson) networkId() sidecar.Id {
 // raise, in order.
 type userTierDevice struct {
 	world  *userTierSheets
+	person *userTierPerson
 	name   string
 	device *sidecart3.T3Device
 	core   *sidecar.Sidecar
@@ -231,7 +236,7 @@ func (self *userTierSheets) open(ctx context.Context, name string, deviceNames .
 			t.Fatal(err)
 		}
 		opened := &userTierDevice{
-			world: self, name: deviceNames[index], device: device, core: core, caller: caller, clock: clocks[index], needed: make(chan string, 64),
+			world: self, person: person, name: deviceNames[index], device: device, core: core, caller: caller, clock: clocks[index], needed: make(chan string, 64),
 		}
 		opened.app = openUserTierDeviceApp(ctx, t, core)
 		subscription := opened.app.AddEventListener(userSdkEventListener(func(event *sdk.SidecarEvent) {
@@ -405,6 +410,7 @@ func (self *userTierDevice) openBot(ctx context.Context, t testing.TB, name, mod
 		t.Fatalf("open Bot on %s: %v", self.name, err)
 	}
 	t.Cleanup(func() { agent.Close() })
+	self.person.holdAgent(self)
 	view, err := self.app.NewHarness("{}")
 	if err != nil {
 		t.Fatal(err)

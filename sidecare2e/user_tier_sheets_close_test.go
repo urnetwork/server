@@ -77,6 +77,18 @@ func (self *userTierSheets) holdRecord(name string, person *userTierPerson) {
 		record.Holds("sidecar_admit", first)
 	}
 	record.Holds("repo_create(vault)", first)
+	person.record = record
+}
+
+// Declares what opening an agent on device writes to the network's record: the agent's own repo, and with the member's
+// first agent the one repo that lists them (DESIGN-COMPUTE §20.4).
+func (self *userTierPerson) holdAgent(device *userTierDevice) {
+	by := "by " + device.name
+	if !self.agents {
+		self.agents = true
+		self.record.Holds("repo_create(agents)", by)
+	}
+	self.record.Holds("repo_create(agent)", by)
 }
 
 // The case's last step, while its devices are open.
