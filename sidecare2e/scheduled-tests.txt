@@ -286,3 +286,4 @@ user stack default sidecare2e TestE2eUserTmpl14Weekly
 user stack default sidecare2e TestE2eUserTmpl15
 user stack default sidecare2e TestE2eUserInst7
 user stack default sidecare2e TestE2eUserInst11
+user stack default sidecare2e TestE2eUserInst8Download
