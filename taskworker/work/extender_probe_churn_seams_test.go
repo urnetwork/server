@@ -44,6 +44,16 @@ func (self *testChurnAddress) lastWorkTime() time.Time {
 	return self.activateTime
 }
 
+// No client of the churn tests is removed.
+func (self *testChurnStore) revokeRemovedClients(
+	ctx context.Context,
+	revokeTime time.Time,
+	limit int,
+	signRevocation model.NetworkExtenderRevocationSigner,
+) int {
+	return 0
+}
+
 // The model's selection (model.GetNetworkExtenderRecoveryProbeTargets).
 func (self *testChurnStore) recoveryTargets(
 	ctx context.Context,

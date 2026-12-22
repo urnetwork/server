@@ -81,6 +81,7 @@ func getActiveNetworkExtendersWithAddresses(ctx context.Context, directoryTier i
 				derived_country.location_id = derived_location.country_location_id
 			WHERE network_extender.active AND network_extender.directory_tier = $1
 				AND (network_extender.canary_channel IS NULL OR network_extender.canary_channel = 'gated')
+				AND `+networkExtenderClientNotRemovedSql+`
 			ORDER BY network_extender.extender_id, network_extender_address.ip_version
 			`,
 			directoryTier,

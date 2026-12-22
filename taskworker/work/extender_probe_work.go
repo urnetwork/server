@@ -54,6 +54,10 @@ import (
 // extender recovers from does not wait on the extender's own next activation
 // (extender_probe_recovery.go).
 //
+// An extender whose client was removed is withdrawn at the start of a pass,
+// whether it answers or not, and is not probed for its return
+// (model.RevokeNetworkExtendersOfRemovedClients).
+//
 // The probe is also the operator's half of the per-country blocked state (R4,
 // connect/EXTENDER-UPDATE2.md §1.3): a record is blocked only while every
 // active address answers it, and a failed probe sets aside the block reports
@@ -95,6 +99,12 @@ const (
 	// pass's verdict: no probe starts later than this before the pass's max
 	// time. An address left unprobed is the oldest probed of the next pass.
 	ExtenderProbeRecordReserve = 2 * time.Minute
+
+	// The extenders of removed clients one transaction withdraws, and the most
+	// transactions of a pass: a removal of thousands is withdrawn over a few
+	// passes, each batch's locks held well under a second.
+	ExtenderRemovedClientBatchCount    = 100
+	ExtenderRemovedClientMaxBatchCount = 20
 
 	// How long the tcp challenge of an address that lists both required paths
 	// has before tcp is judged failed and webrtc is probed in its place
@@ -347,6 +357,14 @@ var probeExtenderWebRtcAddress = func(
 // this is the seam a test runs the pass's decisions through with no database
 // at all. Production never replaces it.
 type extenderProbeStore interface {
+	// withdraws up to limit extenders whose client was removed, and returns how
+	// many (model.RevokeNetworkExtendersOfRemovedClients)
+	revokeRemovedClients(
+		ctx context.Context,
+		revokeTime time.Time,
+		limit int,
+		signRevocation model.NetworkExtenderRevocationSigner,
+	) int
 	// every active address, oldest probe first
 	activeTargets(ctx context.Context) []*model.NetworkExtenderProbeTarget
 	// applies one address's result (model.RecordNetworkExtenderProbeResult)
@@ -397,6 +415,15 @@ var extenderProbeNow = server.NowUtc
 
 // The production store: the model's reads and writes.
 type modelExtenderProbeStore struct{}
+
+func (modelExtenderProbeStore) revokeRemovedClients(
+	ctx context.Context,
+	revokeTime time.Time,
+	limit int,
+	signRevocation model.NetworkExtenderRevocationSigner,
+) int {
+	return model.RevokeNetworkExtendersOfRemovedClients(ctx, revokeTime, limit, signRevocation)
+}
 
 func (modelExtenderProbeStore) activeTargets(ctx context.Context) []*model.NetworkExtenderProbeTarget {
 	return model.GetActiveNetworkExtenderProbeTargets(ctx)
@@ -476,6 +503,9 @@ type ExtenderProbeResult struct {
 	Failed      int `json:"failed"`
 	Deactivated int `json:"deactivated"`
 	Revoked     int `json:"revoked"`
+	// extenders withdrawn because their client was removed, which Revoked,
+	// the extenders whose last address stopped answering, does not count
+	RemovedClientRevoked int `json:"removed_client_revoked,omitempty"`
 	// block reports a failed probe set aside, since they describe an outage
 	// rather than a block (connect/EXTENDER-UPDATE2.md §1.3)
 	DiscountedBlockReports int `json:"discounted_block_reports,omitempty"`
@@ -586,6 +616,8 @@ type extenderProbePass struct {
 }
 
 func (self *extenderProbePass) run() {
+	self.revokeRemovedClients()
+
 	passTime := extenderProbeNow()
 	lastWorkedSince := passTime.Add(-self.settings.RecoveryWindow)
 	targets := self.store.activeTargets(self.ctx)
@@ -677,6 +709,28 @@ func (self *extenderProbePass) run() {
 		self.result.WebRtcOnlyProbed,
 		self.result.WebRtcConcurrency,
 	)
+}
+
+// Withdraws the extenders whose client was removed, a bounded number of them.
+// A failure costs the pass nothing else: the next pass finds what is left.
+func (self *extenderProbePass) revokeRemovedClients() {
+	server.HandleError(func() {
+		for range ExtenderRemovedClientMaxBatchCount {
+			revokedCount := self.store.revokeRemovedClients(
+				self.ctx,
+				extenderProbeNow(),
+				ExtenderRemovedClientBatchCount,
+				self.signRevocation,
+			)
+			self.result.RemovedClientRevoked += revokedCount
+			if revokedCount < ExtenderRemovedClientBatchCount {
+				return
+			}
+		}
+	})
+	if 0 < self.result.RemovedClientRevoked {
+		glog.Infof("[extenderprobe]revoked %d extenders whose client was removed\n", self.result.RemovedClientRevoked)
+	}
 }
 
 // Checks the prober's control target over each family, and counts what it
