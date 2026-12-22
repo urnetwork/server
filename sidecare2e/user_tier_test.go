@@ -1313,9 +1313,10 @@ func TestE2eUserTier19Wizard(t *testing.T) {
 // after his approval and for the device his policy names alone, and the Pro network's route outlives its plan.
 func TestE2eUserTier22Routes(t *testing.T) {
 	requireLoopbackOnly(t, "the hosted route fixture")
+	closing := newTierClose(t, "TIER-22", false)
 	run := readUserTierStorageQualification(t, "TIER-22")
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		runUserTier22Routes(t, run)
+		runUserTier22Routes(t, closing, run)
 	})
 	run.report(t)
 }
@@ -1326,15 +1327,19 @@ func TestE2eUserTier22Routes(t *testing.T) {
 func TestE2eUserTier23(t *testing.T) {
 	requireUserSdkFixture(t)
 	binary := requireUserTierStorageCli(t)
+	closing := newTierClose(t, "TIER-23", false)
 	qualification := readUserTierStorageQualification(t, "TIER-23")
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world := newUserTierStorageWorld(t, defaultUserTierStorageSettings())
+		settings := defaultUserTierStorageSettings()
+		settings.Configure = closing.join
+		world := newUserTierStorageWorld(t, settings)
 		defer world.close()
 		ctx, cancel := world.StepContext(t.Context(), world.storage.CaseTimeout)
 		defer cancel()
 		dana := newUserTierStorageOwner(ctx, t, world, binary)
 		defer dana.phone.close(t)
 		networkId := dana.network.NetworkId
+		closing.tierNote(ctx, t, dana.network)
 
 		dana.repoId = dana.createRepo(ctx, "Studio archive")
 		world.write(ctx, dana.laptop, dana.repoId, "sessions", 1, 8)
@@ -1404,6 +1409,7 @@ func TestE2eUserTier23(t *testing.T) {
 
 		checkUserTier23Pro(ctx, t, world, binary)
 		checkUserTier23Community(ctx, t, world)
+		closing.finish(ctx, t)
 	})
 	qualification.report(t)
 }
@@ -1412,6 +1418,11 @@ func TestE2eUserTier23(t *testing.T) {
 // reserve: 0.99 credits.
 func checkUserTier23Pro(ctx context.Context, t testing.TB, world *userTierStorageWorld, binary string) {
 	t.Helper()
+	// Ben holds few enough credits that a device's budget of calls for a day spends them all.
+	storage, bens := *world.storage, *world
+	storage.GrantNanoUsd, storage.PurchaseNanoUsd = 5*computemodel.ComputeCreditNanoUsd, 10*computemodel.ComputeCreditNanoUsd
+	bens.storage = &storage
+	world = &bens
 	ben := newUserTierStorageOwner(ctx, t, world, binary)
 	defer ben.phone.close(t)
 	networkId := ben.network.NetworkId
@@ -1428,7 +1439,24 @@ func checkUserTier23Pro(ctx context.Context, t testing.TB, world *userTierStorag
 	}
 	world.hour(ctx, networkId)
 	ben.checkReserve(ctx, held, reserve, 0)
-	ben.checkBalance(ctx, ben.credits-hour-reserve)
+	left := ben.credits - hour - reserve
+	ben.checkBalance(ctx, left)
+
+	// What is set aside pays for storage alone. A call the balance and the reserve together would cover is refused, and
+	// once the balance is spent the network is suspended with the 0.99 credits still beside it.
+	refused, err := world.holdInference(ctx, ben.laptop, left+1)
+	if err != nil || refused == nil || refused.Admitted || refused.Refusal == nil || refused.Refusal.Reason != computeledger.ComputeRefusalBalance {
+		t.Fatalf("a call for one nano-USD more than the balance, which the reserve would have paid: %+v, %v", refused, err)
+	}
+	ben.call(ctx, left)
+	world.book(ctx, sidecar.Id(networkId), 1)
+	runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
+	spent := world.appBalance(ben.phone.app)
+	if spent.State != sidecar.ComputeAccountStateSuspended || spent.BalanceNanoUsd != 0 || spent.AvailableNanoUsd != 0 ||
+		spent.StorageReserve == nil || spent.StorageReserve.AmountNanoUsd != reserve {
+		t.Fatalf("with the balance spent beside the reserve the app shows %+v and the reserve %+v", spent, spent.StorageReserve)
+	}
+	ben.checkReserve(ctx, held, reserve, 0)
 }
 
 // A Community network keeps its files on its own island: the hosted store charges it nothing and sets nothing aside,
@@ -1488,10 +1516,12 @@ func checkUserTier23Community(ctx context.Context, t testing.TB, world *userTier
 func TestE2eUserTier24(t *testing.T) {
 	requireUserSdkFixture(t)
 	binary := requireUserTierStorageCli(t)
+	closing := newTierClose(t, "TIER-24", false)
 	qualification := readUserTierStorageQualification(t, "TIER-24")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := defaultUserTierStorageSettings()
 		settings.Configure = func(worldSettings *WorldSettings) {
+			closing.join(worldSettings)
 			worldSettings.SidecarYamlLines = slices.DeleteFunc(worldSettings.SidecarYamlLines, func(line string) bool {
 				return strings.HasPrefix(line, "  format2:")
 			})
@@ -1505,6 +1535,7 @@ func TestE2eUserTier24(t *testing.T) {
 		dana := newUserTierStorageOwner(ctx, t, world, binary)
 		defer dana.phone.close(t)
 		networkId := dana.network.NetworkId
+		closing.tierNote(ctx, t, dana.network)
 		retention := newUserTierStorageRetention(ctx, t, world)
 		defer retention.close()
 
@@ -1622,6 +1653,7 @@ func TestE2eUserTier24(t *testing.T) {
 		if err := hold.release(ctx); err != nil {
 			t.Fatal(err)
 		}
+		closing.finish(ctx, t)
 	})
 	qualification.report(t)
 }
@@ -1644,6 +1676,7 @@ func TestE2eUserTier25MissedHours(t *testing.T) {
 func runUserTier25(t *testing.T, missedHourCount int) {
 	requireUserSdkFixture(t)
 	binary := requireUserTierStorageCli(t)
+	closing := newTierClose(t, "TIER-25", false)
 	qualification := readUserTierStorageQualification(t, "TIER-25")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		mailbox := &pay3BillingMailbox{}
@@ -1652,6 +1685,7 @@ func runUserTier25(t *testing.T, missedHourCount int) {
 		defer controller.SetMessageSender(sender)
 		settings := defaultUserTierStorageSettings()
 		settings.GrantNanoUsd, settings.PurchaseNanoUsd = 5*computemodel.ComputeCreditNanoUsd, 10*computemodel.ComputeCreditNanoUsd
+		settings.Configure = closing.join
 		world := newUserTierStorageWorld(t, settings)
 		defer world.close()
 		ctx, cancel := world.StepContext(t.Context(), world.storage.CaseTimeout)
@@ -1659,6 +1693,7 @@ func runUserTier25(t *testing.T, missedHourCount int) {
 		acme := newUserTierStorageOwner(ctx, t, world, binary)
 		defer acme.phone.close(t)
 		networkId := acme.network.NetworkId
+		closing.tierNote(ctx, t, acme.network)
 		world.setPlan(ctx, networkId, computemodel.ComputeTierLevelMini)
 		// The worker starts on the hour, so its looks for a store to delete fall with the hourly charges.
 		world.clock.AdvanceTo(world.clock.Now().Truncate(time.Hour).Add(time.Hour))
@@ -1737,6 +1772,7 @@ func runUserTier25(t *testing.T, missedHourCount int) {
 		}
 		t.Logf("the store was suspended for %s in all, paid %d nano-USD from the reserve, and gave %d back",
 			end.deletedAt.Sub(end.suspendedAt), reserve.DrawnNanoUsd, after.BalanceNanoUsd)
+		closing.finish(ctx, t)
 	})
 	qualification.report(t)
 }
@@ -1751,6 +1787,7 @@ func TestE2eUserTier21(t *testing.T) {
 	if err != nil {
 		t.Skip("requires stock Git")
 	}
+	closing := newTierClose(t, "TIER-21", false)
 	binDir := t.TempDir()
 	installLifeGitHelper(t, binDir, binary)
 	qualification := readUserTierStorageQualification(t, "TIER-21")
@@ -1759,7 +1796,10 @@ func TestE2eUserTier21(t *testing.T) {
 		meter := newUserTierTransferMeter()
 		settings := defaultUserTierStorageSettings()
 		settings.FileByteCount = fileByteCount
-		settings.Configure = func(settings *WorldSettings) { settings.EvsUsage = meter.EvsUsageRecorder }
+		settings.Configure = func(settings *WorldSettings) {
+			closing.join(settings)
+			settings.EvsUsage = meter.EvsUsageRecorder
+		}
 		world := newUserTierStorageWorld(t, settings)
 		defer world.close()
 		ctx, cancel := world.StepContext(t.Context(), world.storage.CaseTimeout)
@@ -1770,6 +1810,7 @@ func TestE2eUserTier21(t *testing.T) {
 		dana := newUserTierStorageOwner(ctx, t, world, binary)
 		defer dana.phone.close(t)
 		danaId := dana.network.NetworkId
+		closing.tierNote(ctx, t, dana.network)
 		world.setPlan(ctx, danaId, computemodel.ComputeTierLevelMini)
 		repoId := dana.createRepo(ctx, "Photo library")
 
@@ -1797,6 +1838,7 @@ func TestE2eUserTier21(t *testing.T) {
 		laptop.git("commit", "--quiet", "-m", "Add the photo library")
 		storedBefore := world.count(ctx, danaId)
 		beforePush := front.settled(ctx, meter, danaId)
+		unreadBefore := front.unreadOf(danaId)
 		const cutAfter = 1 << 20
 		front.cutNextUpload(cutAfter)
 		if output, err := laptop.command("-C", laptop.cloneDir, "push", "origin", "HEAD:refs/heads/main").CombinedOutput(); err != nil {
@@ -1811,6 +1853,11 @@ func TestE2eUserTier21(t *testing.T) {
 		segments := front.segmentByteCount()
 		if segments < fileCount*fileByteCount || pushed.requestBody <= segments || pushed.requestHead == 0 || pushed.responseHead == 0 || pushed.responseBody == 0 {
 			t.Fatalf("the push crossed as %+v for %d bytes of segments", pushed, segments)
+		}
+		// The upload that was cut counts for what evs read of it, and again in full when it was sent once more.
+		first := front.cut() - (front.unreadOf(danaId) - unreadBefore)
+		if first <= 0 || pushed.requestBody < segments+first {
+			t.Fatalf("evs read %d bytes of the upload that was cut, and metered %d bytes for that and %d bytes of segments", first, pushed.requestBody, segments)
 		}
 		// the laptop replays its own push from evs, once, and no segment twice for the files it holds
 		if segments*11/10 < pushed.responseBody {
@@ -1844,16 +1891,16 @@ func TestE2eUserTier21(t *testing.T) {
 			t.Fatal(err)
 		}
 		acmeId := acme.NetworkId
-		file := newUserTierTeamFile(ctx, t, world.World, acme, 1<<20)
+		file := newUserTierTeamFile(ctx, t, world, acme, 1<<20)
+		defer file.phone.close(t)
 		beforeDownload := front.settled(ctx, meter, acmeId)
 		danaCount, _ := meter.of(danaId)
-		client, err := file.member.EvsClient()
+		sharedId, err := sdk.ParseId(file.repoId.String())
 		if err != nil {
 			t.Fatal(err)
 		}
-		var body bytes.Buffer
-		if _, err := client.Repo(file.repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: file.path, Fresh: true}, &body); err != nil || !bytes.Equal(body.Bytes(), file.body) {
-			t.Fatalf("the member downloaded %d bytes: %v", body.Len(), err)
+		if read := userFindRead(ctx, t, file.phone.app.GetEvs(), sharedId, file.path, 0); !bytes.Equal(read.Data, file.body) {
+			t.Fatalf("the member's phone downloaded %d other bytes", len(read.Data))
 		}
 		downloaded := front.settled(ctx, meter, acmeId).minus(beforeDownload)
 		if downloaded.responseBody < int64(len(file.body)) {
@@ -1876,6 +1923,7 @@ func TestE2eUserTier21(t *testing.T) {
 		world.checkStorageSpend(ctx, dana, world.hourPrice(balance.heldByteCount))
 		t.Logf("dana's transfer balance paid %d bytes for a push of %+v and a fetch of %+v, with %+v left before their end",
 			danaPaid, pushed, fetched, front.leftOf(danaId))
+		closing.finish(ctx, t)
 	})
 	qualification.report(t)
 }
@@ -1915,9 +1963,10 @@ func TestE2eUserTier5(t *testing.T) {
 func TestE2eUserTier22(t *testing.T) {
 	requireUserSdkFixture(t)
 	binary := requireUserTierStorageCli(t)
+	closing := newTierClose(t, "TIER-22", false)
 	run := readUserTierStorageQualification(t, "TIER-22")
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		runUserTier22Domain(t, binary, run)
+		runUserTier22Domain(t, closing, binary, run)
 	})
 	run.report(t)
 }
@@ -1926,9 +1975,10 @@ func TestE2eUserTier22(t *testing.T) {
 // past it is held back.
 func TestE2eUserTier22Downgrade(t *testing.T) {
 	requireUserSdkFixture(t)
+	closing := newTierClose(t, "TIER-22", false)
 	run := readUserTierStorageQualification(t, "TIER-22")
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		runUserTier22Downgrade(t, run)
+		runUserTier22Downgrade(t, closing, run)
 	})
 	run.report(t)
 }
@@ -1938,9 +1988,10 @@ func TestE2eUserTier22Downgrade(t *testing.T) {
 // verification.
 func TestE2eUserTier22Mail(t *testing.T) {
 	requireUserSdkFixture(t)
+	closing := newTierClose(t, "TIER-22", false)
 	run := readUserTierStorageQualification(t, "TIER-22")
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		runUserTier22Mail(t, run)
+		runUserTier22Mail(t, closing, run)
 	})
 	run.report(t)
 }

@@ -1,6 +1,6 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// The shared close (INTEGRATION.md 10.3) of TIER-16 to TIER-20. A tier case reads each charge, lot, invoice, plan and
+// The shared close (INTEGRATION.md 10.3) of TIER-16 to TIER-25. A tier case reads each charge, lot, invoice, plan and
 // screen in the step that moves it, so that a wrong one names its step. The close judges what no step looks at: a
 // private note and the network's keys in all that the services take, keep and log, the rows of metadata_list.yml, the
 // alarms and errors nobody caused, what the case leaves behind, its bound and its replay.
