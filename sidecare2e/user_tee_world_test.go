@@ -77,6 +77,12 @@ const (
 	userTeeMentorPart = "mentormodel"
 	userTeeMentor     = "chutes-" + userTeeMentorPart + "-off"
 	userTeeMentorId   = "5f0f4a52-7d5c-4a53-9a5b-6d1f0c9e2a12"
+	// What the shared close calls a person's devices, and what her app is given of her runs.
+	userTeeLaptop = "laptop"
+	userTeePhone  = "phone"
+	userTeeView   = "the app's view of the runs"
+	// Where a case with runs reads the record.
+	userTeeRecorded = "the person's other device reads each run's signed model calls, with the seller of each (modelCalls)"
 )
 
 // The clock a device's TEE path, the seller and the vendor share: real time and what a test added. Advance fires every timer it
@@ -211,10 +217,19 @@ type userTeeWorldArgs struct {
 	GateTime time.Time
 	// Changes the broker's settings before it starts with the seller; nil for the world's.
 	Broker func(*computeservice.ComputeEngineSettings)
+	// Changes what a deployment gives the broker, at each of its starts; nil for the world's.
+	Deps func(*userTeeWorld, *computeservice.ComputeEngineDeps)
+	// Whether the seller waits for its gate: no result is recorded and nothing lists it.
+	Ungated bool
+	// Where the seller's gamma service answers; empty for a seller with none.
+	GammaHost string
 	// What the CPU vendor signs; nil for the fake's defaults.
 	Evidence *computetest.FakeTeeEvidenceSettings
 	// The model of the GPUs its machines name; empty for the fake's own.
 	GpuModel string
+	// Ends the case in the shared close (INTEGRATION.md 10.3) too: says which of its checks the case reads itself, and
+	// where. Nil for a case without one.
+	Close func(*caseClose)
 }
 
 // Count plain machines in the region the seller claims, each on a chip of its own.
@@ -291,7 +306,7 @@ func newUserTeeSeller(t testing.TB, args *userTeeWorldArgs) *userTeeSeller {
 		self.mentor = &mentor
 		served = append(served, &computetest.FakeTeeModel{Model: self.mentor, Instances: args.Mentor})
 	}
-	if self.service, err = self.provider.ServeTee(&computetest.FakeTeeServeArgs{Tee: self.evidence, Cache: self.cache, Models: served, GpuModel: args.GpuModel}); err != nil {
+	if self.service, err = self.provider.ServeTee(&computetest.FakeTeeServeArgs{Tee: self.evidence, Cache: self.cache, Models: served, GpuModel: args.GpuModel, GammaHost: args.GammaHost}); err != nil {
 		t.Fatal(err)
 	}
 	self.net = computetest.NewFakeEvidenceNet(self.evidence, self.provider)
@@ -359,9 +374,12 @@ type userTeeIngress struct {
 	// what the broker was sent, which no prompt is in
 	capture   *sidecartest.PrivacyCapture
 	stateLock sync.Mutex
-	narrow    func(*protocol.InferPrepareAnswer)
-	relist    func(*protocol.InferCatalogAnswer)
-	lose      func() bool
+	// The model each prepare named, in order.
+	prepared []string
+	narrow   func(*protocol.InferPrepareAnswer)
+	relist   func(*protocol.InferCatalogAnswer)
+	lose     func() bool
+	front    func(http.Handler) http.Handler
 }
 
 func newUserTeeIngress(t testing.TB, seller *userTeeSeller) *userTeeIngress {
@@ -390,6 +408,13 @@ func (self *userTeeIngress) count(method string, path string) int64 {
 	return count.(*atomic.Int64).Load()
 }
 
+// The model each prepare has named so far, in order: a model's name starts with its seller's.
+func (self *userTeeIngress) preparedModels() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.prepared)
+}
+
 // Edits every prepare's answer from here on; nil passes them unread.
 func (self *userTeeIngress) setNarrow(narrow func(*protocol.InferPrepareAnswer)) {
 	self.stateLock.Lock()
@@ -412,6 +437,13 @@ func (self *userTeeIngress) setLose(lose func() bool) {
 	self.lose = lose
 }
 
+// Puts front before the broker from here on, as a broker that lies about a call; nil takes it away.
+func (self *userTeeIngress) setFront(front func(http.Handler) http.Handler) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.front = front
+}
+
 // See http.Handler.
 func (self *userTeeIngress) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	if request.Host != "compute."+self.domain {
@@ -430,12 +462,20 @@ func (self *userTeeIngress) ServeHTTP(writer http.ResponseWriter, request *http.
 			return
 		}
 		self.capture.Add(sidecartest.PrivacyClassHandler, request.URL.Path, body)
+		if prepare := (&protocol.InferPrepareRequest{}); request.URL.Path == "/v1/infer/prepare" && proto.Unmarshal(body, prepare) == nil {
+			self.stateLock.Lock()
+			self.prepared = append(self.prepared, prepare.GetModel())
+			self.stateLock.Unlock()
+		}
 		forwarded.Body = io.NopCloser(bytes.NewReader(body))
 	}
-	lb := &worldLb{block: self.block}
+	var lb http.Handler = &worldLb{block: self.block}
 	self.stateLock.Lock()
-	narrow, relist, lose := self.narrow, self.relist, self.lose
+	narrow, relist, lose, front := self.narrow, self.relist, self.lose, self.front
 	self.stateLock.Unlock()
+	if front != nil {
+		lb = front(lb)
+	}
 	if lose != nil && request.URL.Path == "/v1/infer" {
 		recorder := httptest.NewRecorder()
 		lb.ServeHTTP(recorder, forwarded)
@@ -592,6 +632,9 @@ type userTeeWorld struct {
 	local *computetest.ScriptedModel
 	// The policy the broker holds: the newest published, verified as a deployment verifies it.
 	verified atomic.Pointer[sidecar.ComputePolicy]
+	// Until when a pinned seller's gate passes for the hour's prices (installPrices); nil where the operator's word stands
+	// for each one the policy pins.
+	gateUntil computeservice.ComputeCatalogTeeEligibility
 	// How many times the broker was cut and came back (cut).
 	faults int
 	// When the case began, its world's start included.
@@ -609,6 +652,13 @@ func runUserTeeCaseOf(t *testing.T, caseId string, args *userTeeWorldArgs, run f
 	t.Helper()
 	requireUserSdkFixture(t)
 	qualification := readUserTeeQualification(t, caseId)
+	// last of the cleanups, so that what the shared close finds withholds it
+	t.Cleanup(func() { qualification.report(t) })
+	var closing *caseClose
+	if args.Close != nil {
+		closing = newCaseClose(t, caseId, nil)
+		args.Close(closing)
+	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		started := time.Now()
 		seller := newUserTeeSeller(t, args)
@@ -621,7 +671,7 @@ func runUserTeeCaseOf(t *testing.T, caseId string, args *userTeeWorldArgs, run f
 			sidecar.UseInferReleaseManifestForTest(t, local.Manifest())
 		}
 		ingress := newUserTeeIngress(t, seller)
-		ledger := newUserTeeLedger(t, ingress.domain, args.Mail)
+		ledger := newUserTeeLedger(t, ingress.domain, args.Mail, closing)
 		defer ledger.Close()
 		ingress.start(ledger)
 		defer ingress.server.Close()
@@ -630,17 +680,29 @@ func runUserTeeCaseOf(t *testing.T, caseId string, args *userTeeWorldArgs, run f
 		world := newUserTeeWorld(ctx, t, ledger, seller, ingress, args)
 		world.local, world.started = local, started
 		run(ctx, world)
+		if closing != nil {
+			closing.finish(ctx, t)
+		}
 		qualification.finish(t, world)
 	})
-	qualification.report(t)
 }
 
-// The api, vaults and ledger on domain, with the blocks an inbox needs where the case has mail. The broker's block
-// stays stopped until the world gives it the seller. An Owner here saves her policy more often than the once a minute
-// a network may.
-func newUserTeeLedger(t testing.TB, domain string, mail bool) *computeLedgerWorld {
+// Leaves out of the shared close what a TEE case reads itself: record says where it reads its people's record.
+func leaveUserTeeChecks(closing *caseClose, record string) {
+	closing.leaveOut("the case holds the calls the seller's machines took to its script and to its runs, one for one (requireScriptSpent, sentCounts)", sidecartest.CaseCheckOnce)
+	closing.leaveOut("the case holds what each person paid to the seller's own records, to the nano-USD, with nothing left held (requireLedger)", sidecartest.CaseCheckMoney)
+	closing.leaveOut(record, sidecartest.CaseCheckRecord)
+}
+
+// The api, vaults and ledger on domain, with the blocks an inbox needs where the case has mail, and closing's sources
+// where it has one. The broker's block stays stopped until the world gives it the seller. An Owner here saves her policy
+// more often than the once a minute a network may.
+func newUserTeeLedger(t testing.TB, domain string, mail bool, closing *caseClose) *computeLedgerWorld {
 	t.Helper()
 	settings := DefaultWorldSettings()
+	if closing != nil {
+		closing.join(settings)
+	}
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 	if mail {
 		settings.Blocks = append(settings.Blocks, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge)
@@ -658,7 +720,9 @@ func newUserTeeWorld(ctx context.Context, t testing.TB, ledger *computeLedgerWor
 		authority: &userTeeAuthority{service: seller.service, models: seller.models(), until: time.Now().UTC().Add(24 * time.Hour).Truncate(time.Millisecond)},
 	}
 	self.publishPolicy(nil)
-	self.listSeller(ctx)
+	if !args.Ungated {
+		self.listSeller(ctx)
+	}
 	account := computemodel.ComputeUsdcAccountRef{Provider: int16(computeservice.ComputeProviderCodeChutes), AccountId: userTeeAccount, UnitId: userTeeUnit}
 	if err := computemodel.ComputeUsdcObserveBalance(self.env, ctx, account, computemodel.ComputeUsdcBalance{Units: 1_000_000_000_000, ReadTime: time.Now().UTC()}, nil); err != nil {
 		t.Fatal(err)
@@ -831,12 +895,12 @@ func (self *userTeeWorld) runBroker(ctx context.Context, listeners *worldBlockLi
 	host := sidecarhost.NewServiceHost(ctx, &sidecarhost.ServiceHostOptions{
 		Blobs: self.clusters(), Clock: self.clock, ServiceTokens: self.t3.ServiceTokens(), Abuse: self.ledger,
 	})
-	engine, err := computeservice.NewComputeEngine(ctx, host, self.settings, &computeservice.ComputeEngineDeps{
+	deps := &computeservice.ComputeEngineDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
 		Env:       self.env, RegionLookup: directFixtureRegion{address: self.region},
 		Policy: self.verified.Load,
 		ProviderHttpClient: &http.Client{Transport: userTeeRoundTripper(func(request *http.Request) (*http.Response, error) {
-			if request.URL.Host == self.seller.service.ApiHost() {
+			if host := request.URL.Host; host == self.seller.service.ApiHost() || host == self.seller.service.GammaHost() {
 				return sellerClient.Transport.RoundTrip(request)
 			}
 			return directClient.Transport.RoundTrip(request)
@@ -854,7 +918,11 @@ func (self *userTeeWorld) runBroker(ctx context.Context, listeners *worldBlockLi
 			}
 			return nil, fmt.Errorf("the TEE world has no %s file", name)
 		},
-	})
+	}
+	if self.args.Deps != nil {
+		self.args.Deps(self, deps)
+	}
+	engine, err := computeservice.NewComputeEngine(ctx, host, self.settings, deps)
 	if err != nil {
 		return err
 	}
@@ -1219,6 +1287,7 @@ func (self *userTeePerson) open(ctx context.Context) {
 		world.t.Fatal(err)
 	}
 	world.t.Cleanup(self.app.Close)
+	hearCaseApp(world.t, self.app)
 	if self.view, err = self.app.NewHarness("{}"); err != nil {
 		world.t.Fatal(err)
 	}
@@ -1473,9 +1542,19 @@ func (self *userTeeAgent) awaitRefusal(ctx context.Context, after int, code side
 	return turn
 }
 
+// Plants what a person will write or read as a canary of the running close, if there is one: no service may hold it, and
+// her app must have shown it. Plant it before it is sent: the close may scan the frames between devices as they pass. A
+// text under 16 bytes can stand in ciphertext by chance, so it is not planted.
+func plantUserTee(kind string, text string) {
+	if closing := caseCloseRunning.Load(); closing != nil && 16 <= len(text) {
+		closing.Plant(closing.currentCapture(), kind, text)
+	}
+}
+
 // Sends text from the app: the answer is where its events begin.
 func (self *userTeeAgent) send(text string) int {
 	self.person.world.t.Helper()
+	plantUserTee("prompt", text)
 	after := self.person.events.count(self.id)
 	if err := self.person.view.Prompt(self.id, text); err != nil {
 		self.person.world.t.Fatalf("%s prompts %s: %v", self.person.name, self.agent.Name(), err)
@@ -1520,14 +1599,16 @@ func (self *userTeeAgent) await(ctx context.Context, after int) *userTeeTurn {
 
 // The app's listener: every event it was given, by agent.
 type userTeeEvents struct {
-	t         testing.TB
+	t testing.TB
+	// Which of the person's devices shows them.
+	device    string
 	stateLock sync.Mutex
 	agents    map[string][]*sidecar.HarnessEvent
 	changed   chan struct{}
 }
 
 func newUserTeeEvents(t testing.TB) *userTeeEvents {
-	return &userTeeEvents{t: t, agents: map[string][]*sidecar.HarnessEvent{}, changed: make(chan struct{})}
+	return &userTeeEvents{t: t, device: userTeeLaptop, agents: map[string][]*sidecar.HarnessEvent{}, changed: make(chan struct{})}
 }
 
 // See sdk.SidecarHarnessListener.
@@ -1536,6 +1617,13 @@ func (self *userTeeEvents) OnEvent(line string) {
 	if err := json.Unmarshal([]byte(line), event); err != nil {
 		self.t.Errorf("the app was given an event that does not decode: %v", err)
 		return
+	}
+	if closing := caseCloseRunning.Load(); closing != nil {
+		closing.Screens().Showed(self.device, userTeeView, line)
+		// a message is shown as its text, not as the event's JSON has it
+		if message := event.Message(); message != nil {
+			closing.Screens().Showed(self.device, userTeeView, message.Text())
+		}
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

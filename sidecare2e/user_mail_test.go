@@ -19,7 +19,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,7 +28,6 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 
-	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 )
@@ -389,27 +387,57 @@ func verifyUserMailShopCodes(t testing.TB, ctx context.Context, client *sidecar.
 	}
 }
 
-// Exercises the daemon's loopback listeners and a second enrolled mailbox reader across a desktop restart.
-func TestE2eMailAppMailboxAfterRestart(t *testing.T) {
-	runMailAppMailboxAfterRestart(t, false, nil)
+// MAIL-5: a shared inbox for a few people, on every variant. The journey is runUserMail5, which needs the devices' own apps
+// and the stock `ur` a Linux build with tags=sidecar_testhooks,sidecar_native_s5 has.
+func TestE2eUserMail5(t *testing.T) {
+	runUserMail5(t)
 }
 
-// Exercises MAIL-7 with a second device's TLS IMAP session and live edits from both devices.
+// What MAIL-5 asks of admin@ beyond its being nobody's to take: DESIGN.md §15.8 gives a Team's to an autogroup:admin group
+// repo and a person's own network's to its owner's mailbox, and postmaster@ and abuse@ with it.
+func TestE2eUserMail5Admin(t *testing.T) {
+	t.Skip("no network has an admin@ inbox yet: nothing calls MailConfig.CreateAddress for an admin record or creates a repo whose inbox is admin, so admin@, postmaster@ and abuse@ are refused as unknown on every network")
+}
+
+// MAIL-6: mail that tidies itself, on every variant. The journey is runUserMail6, which needs the devices' own apps in a
+// Linux build with tags=sidecar_testhooks,sidecar_native_s5.
+func TestE2eUserMail6(t *testing.T) {
+	runUserMail6(t)
+}
+
+// What MAIL-6 asks beyond the rule: the model Sam picks for spam, on its device or in an enclave, with each verdict
+// naming it and how sure it was, and a report of a spam message with its switch and its opt-in for the sender's
+// provider. DESIGN.md keeps both decided ahead of their code.
+func TestE2eUserMail6ModelAndReport(t *testing.T) {
+	t.Skip("no spam model or report can be chosen yet: the sdk's inbox names no model for a verdict (sidecar_mail_inbox.go, B20), nothing hands a message to a model for one, and api takes no report of a member's mail")
+}
+
+// MAIL-7: an ordinary mail client beside the phone, on every variant. The journey is runUserMail7, which needs the stock
+// `ur` a Linux build with tags=sidecar_testhooks,sidecar_native_s5 has.
 func TestE2eUserMail7(t *testing.T) {
-	run := readUserMail7Qualification(t)
-	if run != nil {
-		t.Cleanup(func() { run.report(t) })
-	}
-	runMailAppMailboxAfterRestart(t, true, run)
+	runUserMail7(t)
 }
 
-// Runs the loopback mailbox and restart fixture, optionally adding the full MAIL-7 workflow.
-func runMailAppMailboxAfterRestart(t *testing.T, fullJourney bool, run *userMail7Qualification) {
-	t.Helper()
+// MAIL-7's Also case: a wrong password tried a thousand times.
+func TestE2eUserMail7WrongPasswords(t *testing.T) {
+	runUserMail7WrongPasswords(t)
+}
+
+// MAIL-7's Also case: the client downloads a 50,000-message mailbox.
+func TestE2eUserMail7LargeMailbox(t *testing.T) {
+	runUserMail7LargeMailbox(t)
+}
+
+// MAIL-7's client on another machine of Dana's own network, which is served TLS alone.
+func TestE2eUserMail7Lan(t *testing.T) {
+	runUserMail7Lan(t)
+}
+
+// Exercises the daemon's loopback listeners and a second enrolled mailbox reader across a desktop restart, with two
+// networks on one daemon, each credential opening its own mail alone, and the phone's IMAP over TLS.
+func TestE2eMailAppMailboxAfterRestart(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		if fullJourney {
-			checkMailAppLocalTlsPolicy(t)
-		}
+		checkMailAppLocalTlsPolicy(t)
 		world := newUserMailWorld(t)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
@@ -478,12 +506,8 @@ func runMailAppMailboxAfterRestart(t *testing.T, fullJourney bool, run *userMail
 		if err := desktop.Login(sidecar.MailLocalCredentialUser, secret).Wait(); err != nil {
 			t.Fatal(err)
 		}
-		var phoneImap *imapclient.Client
-		if fullJourney {
-			var stopPhoneImap func()
-			phoneImap, stopPhoneImap = openMailAppPhoneImap(t, ctx, phone.Sidecar(), phoneMail)
-			defer stopPhoneImap()
-		}
+		phoneImap, stopPhoneImap := openMailAppPhoneImap(t, ctx, phone.Sidecar(), phoneMail)
+		defer stopPhoneImap()
 		other := dialMailAppImap(t, ctx, imapAddress)
 		if err := other.Login(sidecar.MailLocalCredentialUser, otherSecret).Wait(); err != nil {
 			t.Fatal(err)
@@ -521,16 +545,12 @@ func runMailAppMailboxAfterRestart(t *testing.T, fullJourney bool, run *userMail
 		}
 		mailAppMailboxStatus(t, desktop, "INBOX", 1, 0)
 		original := awaitMailAppPage(t, ctx, phoneMail, mailSettings, sidecar.MailFolderInbox, subject, true, false)
-		if fullJourney {
-			flagMailAppMessage(t, ctx, mailSettings, desktop, phoneImap, primary.Mail, uid, subject, body)
-			awaitMailAppPage(t, ctx, phoneMail, mailSettings, sidecar.MailFolderInbox, subject, true, false)
-		}
+		flagMailAppMessage(t, ctx, mailSettings, desktop, phoneImap, primary.Mail, uid, subject, body)
+		awaitMailAppPage(t, ctx, phoneMail, mailSettings, sidecar.MailFolderInbox, subject, true, false)
 		trashMailAppMessage(t, desktop, uid)
 		awaitMailAppPage(t, ctx, phoneMail, mailSettings, sidecar.MailFolderTrash, subject, true, true)
-		if fullJourney {
-			restoreMailAppMessage(t, ctx, mailSettings, desktop, phoneImap, primary.Mail, original)
-			checkMailAppSubmissionScope(t, ctx, submissionAddress, other, otherSecret, primary.Address, secondary.Address)
-		}
+		restoreMailAppMessage(t, ctx, mailSettings, desktop, phoneImap, primary.Mail, original)
+		checkMailAppSubmissionScope(t, ctx, submissionAddress, other, otherSecret, primary.Address, secondary.Address)
 
 		const sentSubject = "Rehearsal confirmed"
 		const sentBody = "The studio booking is on my calendar."
@@ -558,28 +578,18 @@ func runMailAppMailboxAfterRestart(t *testing.T, fullJourney bool, run *userMail
 		}
 		mailAppMailboxStatus(t, desktop, "Sent", 1, 1)
 		mailAppMailboxStatus(t, other, "INBOX", 1, 1)
-		checkStockRecovery := func(checkpoint string) {
-			if run != nil && run.chaos && run.checkpoint == checkpoint {
-				run.checkRecovery(t, ctx, world, phone, primary.MailboxId, inboxEntry, delivered, message)
-			}
+		phoneDelivery := &WorldMailMessage{Read: delivered}
+		if phoneDelivery.Header("Message-ID") != "<"+sentMessageId+">" {
+			t.Fatal("the phone did not receive the submitted Message-ID")
 		}
-		var sentValidity uint32
-		var sentUid imap.UID
-		if fullJourney {
-			phoneDelivery := &WorldMailMessage{Read: delivered}
-			if phoneDelivery.Header("Message-ID") != "<"+sentMessageId+">" {
-				t.Fatal("the phone did not receive the submitted Message-ID")
-			}
-			awaitMailAppPage(t, ctx, primary.Mail, mailSettings, sidecar.MailFolderSent, sentSubject, false, false)
-			sent, err := desktop.Select("Sent", nil).Wait()
-			if err != nil || sent.NumMessages != 1 || sent.UIDValidity == 0 {
-				t.Fatalf("desktop's Sent before restart: %+v, %v", sent, err)
-			}
-			sentValidity = sent.UIDValidity
-			sentUid = mailAppSearchSubject(t, desktop, sentSubject, 1)[0]
-			mailAppMailboxStatus(t, other, "Sent", 0, 0)
-			checkStockRecovery(userMail7AfterDelivery)
+		awaitMailAppPage(t, ctx, primary.Mail, mailSettings, sidecar.MailFolderSent, sentSubject, false, false)
+		sent, err := desktop.Select("Sent", nil).Wait()
+		if err != nil || sent.NumMessages != 1 || sent.UIDValidity == 0 {
+			t.Fatalf("desktop's Sent before restart: %+v, %v", sent, err)
 		}
+		sentValidity := sent.UIDValidity
+		sentUid := mailAppSearchSubject(t, desktop, sentSubject, 1)[0]
+		mailAppMailboxStatus(t, other, "Sent", 0, 0)
 
 		// The CLI's verifier replacement revokes the old credential for fresh connections.
 		replacement := installMailAppCredential(t, primary.Mail)
@@ -594,15 +604,20 @@ func runMailAppMailboxAfterRestart(t *testing.T, fullJourney bool, run *userMail
 		if err := oldSubmission.Auth(auth); !errors.As(err, &smtpReply) || smtpReply.Code != 535 {
 			t.Fatalf("submission auth with the replaced credential: %v", err)
 		}
+		if err := desktop.Noop().Wait(); err == nil {
+			t.Fatal("the desktop's open session outlived its credential")
+		}
+		mailAppMailboxStatus(t, other, "INBOX", 1, 1)
+		desktop = dialMailAppImap(t, ctx, imapAddress)
+		if err := desktop.Login(sidecar.MailLocalCredentialUser, replacement).Wait(); err != nil {
+			t.Fatalf("the desktop signs in with the replacement credential: %v", err)
+		}
 		trash, err := desktop.Select("Trash", nil).Wait()
 		if err != nil || trash.NumMessages != 1 || trash.UIDValidity == 0 {
 			t.Fatalf("desktop's Trash before restart: %+v, %v", trash, err)
 		}
 		trashUid := mailAppSearchSubject(t, desktop, subject, 1)[0]
-		if fullJourney {
-			checkMailAppReplacement(t, ctx, imapAddress, submissionAddress, replacement, subject, secondarySubject)
-			checkStockRecovery(userMail7AfterReplacement)
-		}
+		checkMailAppReplacement(t, ctx, imapAddress, submissionAddress, replacement, subject, secondarySubject)
 		desktop.Close()
 		other.Close()
 		refused.Close()
@@ -641,167 +656,30 @@ func runMailAppMailboxAfterRestart(t *testing.T, fullJourney bool, run *userMail
 		mailAppMailboxStatus(t, desktop, "INBOX", 1, 1)
 		mailAppMailboxStatus(t, desktop, "Sent", 1, 1)
 		phoneInbox := awaitMailAppPage(t, ctx, phoneMail, mailSettings, sidecar.MailFolderInbox, sentSubject, false, false)
-		if fullJourney {
-			trashMessages, err := desktop.Fetch(imap.UIDSetNum(trashUid), &imap.FetchOptions{Flags: true}).Collect()
-			if err != nil || len(trashMessages) != 1 || !slices.Contains(trashMessages[0].Flags, imap.FlagSeen) ||
-				!slices.Contains(trashMessages[0].Flags, imap.FlagFlagged) {
-				t.Fatalf("desktop's saved Trash flags: messages=%d, err=%v", len(trashMessages), err)
-			}
-			reopenedSent, err := desktop.Select("Sent", nil).Wait()
-			if err != nil || reopenedSent.UIDValidity != sentValidity || reopenedSent.NumMessages != 1 {
-				t.Fatalf("desktop's Sent after restart: %+v, %v", reopenedSent, err)
-			}
-			if reopenedUid := mailAppSearchSubject(t, desktop, sentSubject, 1)[0]; reopenedUid != sentUid {
-				t.Fatalf("sent message UID changed after restart: %d -> %d", sentUid, reopenedUid)
-			}
-			mailAppMailboxStatus(t, phoneImap, "INBOX", 1, 1)
-			mailAppMailboxStatus(t, phoneImap, "Trash", 1, 0)
-			if !bytes.Equal(phoneInbox.Entry.GetId(), inboxEntry.Entry.GetId()) {
-				t.Fatal("the phone's SMTP delivery identity changed after the desktop restart")
-			}
-			other = dialMailAppImap(t, ctx, imapAddress)
-			if err := other.Login(sidecar.MailLocalCredentialUser, otherSecret).Wait(); err != nil {
-				t.Fatalf("restored second account login: %v", err)
-			}
-			mailAppMailboxStatus(t, other, "INBOX", 1, 1)
-			mailAppMailboxStatus(t, other, "Sent", 0, 0)
-			checkStockRecovery(userMail7AfterRestart)
+		trashMessages, err := desktop.Fetch(imap.UIDSetNum(trashUid), &imap.FetchOptions{Flags: true}).Collect()
+		if err != nil || len(trashMessages) != 1 || !slices.Contains(trashMessages[0].Flags, imap.FlagSeen) ||
+			!slices.Contains(trashMessages[0].Flags, imap.FlagFlagged) {
+			t.Fatalf("desktop's saved Trash flags: messages=%d, err=%v", len(trashMessages), err)
 		}
-		if run != nil {
-			run.finish(t, world)
+		reopenedSent, err := desktop.Select("Sent", nil).Wait()
+		if err != nil || reopenedSent.UIDValidity != sentValidity || reopenedSent.NumMessages != 1 {
+			t.Fatalf("desktop's Sent after restart: %+v, %v", reopenedSent, err)
 		}
+		if reopenedUid := mailAppSearchSubject(t, desktop, sentSubject, 1)[0]; reopenedUid != sentUid {
+			t.Fatalf("sent message UID changed after restart: %d -> %d", sentUid, reopenedUid)
+		}
+		mailAppMailboxStatus(t, phoneImap, "INBOX", 1, 1)
+		mailAppMailboxStatus(t, phoneImap, "Trash", 1, 0)
+		if !bytes.Equal(phoneInbox.Entry.GetId(), inboxEntry.Entry.GetId()) {
+			t.Fatal("the phone's SMTP delivery identity changed after the desktop restart")
+		}
+		other = dialMailAppImap(t, ctx, imapAddress)
+		if err := other.Login(sidecar.MailLocalCredentialUser, otherSecret).Wait(); err != nil {
+			t.Fatalf("restored second account login: %v", err)
+		}
+		mailAppMailboxStatus(t, other, "INBOX", 1, 1)
+		mailAppMailboxStatus(t, other, "Sent", 0, 0)
 	})
-}
-
-const (
-	userMail7AfterDelivery    = "after the phone verified the SMTP delivery"
-	userMail7AfterReplacement = "after the desktop credential was replaced"
-	userMail7AfterRestart     = "after the desktop mailbox restarted"
-)
-
-type userMail7Qualification struct {
-	seed       string
-	chaos      bool
-	checkpoint string
-	faults     int
-	completed  bool
-}
-
-func readUserMail7Qualification(t *testing.T) *userMail7Qualification {
-	t.Helper()
-	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
-	chaos, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
-	if !legSet && !chaosSet {
-		return nil
-	}
-	seedText := os.Getenv(worldBurstSeedEnv)
-	seed, err := strconv.ParseUint(seedText, 10, 64)
-	if leg != "stack" || os.Getenv("SIDECAR_E2E_VARIANT") != "hosted" ||
-		(chaos != "0" && chaos != "1") || err != nil || strconv.FormatUint(seed, 10) != seedText {
-		t.Fatal("MAIL-7 scheduling requires the hosted stack variant, an explicit chaos mode, and a canonical decimal seed")
-	}
-	checkpoints := [...]string{userMail7AfterDelivery, userMail7AfterReplacement, userMail7AfterRestart}
-	return &userMail7Qualification{seed: seedText, chaos: chaos == "1", checkpoint: checkpoints[seed%uint64(len(checkpoints))]}
-}
-
-// Uses the same admitted phone to read the submitted message's signed mailbox file through an EVS outage.
-func (run *userMail7Qualification) checkRecovery(t testing.TB, ctx context.Context, world *World, phone *sidecart3.T3Device,
-	mailboxId sidecar.Id, inbox *sidecar.MailViewEntry, delivered *sidecar.MailReadResult, payload []byte) {
-	t.Helper()
-	block := world.Block(WorldBlockEvs)
-	if run.faults != 0 || block.RunCount() != 1 {
-		t.Fatal("MAIL-7 expected an EVS fixture with no prior outages")
-	}
-	id, err := sidecar.IdFromBytes(inbox.Entry.GetId())
-	if err != nil || id == (sidecar.Id{}) || mailboxId == (sidecar.Id{}) || inbox.RepoId != mailboxId || delivered.RepoId != mailboxId ||
-		!bytes.Equal(delivered.Entry.GetId(), id.Bytes()) || delivered.Entry.GetTime() != inbox.Entry.GetTime() {
-		t.Fatalf("the signed read must address the original phone INBOX delivery: %v", err)
-	}
-	reader := phone.Sidecar()
-	identity, evs := reader.Identity(), reader.EvsClient()
-	if identity == nil || evs == nil {
-		t.Fatal("the phone had no enrolled EVS client")
-	}
-	checkReader := func() {
-		t.Helper()
-		current := phone.Sidecar().Identity()
-		if phone.Sidecar() != reader || current == nil || current.SidecarId != identity.SidecarId ||
-			!reader.Admitted() || reader.EvsClient() != evs || !worldEvsAccess(phone, mailboxId).Rights.Has(sidecar.AclEvsRead) {
-			t.Fatal("the same admitted phone must retain access to the private mailbox")
-		}
-	}
-	checkReader()
-	path := sidecar.MailMessagePath(sidecar.MailYearMonthOf(inbox.Entry.GetTime()), id)
-	repo := evs.Repo(mailboxId)
-	const maxMailBytes = 128 << 10
-	var before bytes.Buffer
-	openCtx, stopOpen := context.WithTimeout(ctx, 20*time.Second)
-	signed, err := repo.ReadHead(openCtx, &sidecar.EvsReadArgs{Path: path, Fresh: true, MaxByteCount: maxMailBytes}, &before)
-	stopOpen()
-	if err != nil || signed == nil || signed.Path != path || signed.RefId == (sidecar.Id{}) || signed.PushId == (sidecar.Id{}) ||
-		signed.SignerSidecarId == (sidecar.Id{}) || signed.Version == 0 || signed.CommitVersion == 0 || !bytes.HasSuffix(before.Bytes(), payload) {
-		t.Fatalf("the phone did not read the signed file for the original SMTP payload %s: %v", run.checkpoint, err)
-	}
-	read := func() (*sidecar.EvsFileInfo, []byte, error) {
-		checkReader()
-		readCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		defer cancel()
-		var wire bytes.Buffer
-		file, err := repo.ReadVersion(readCtx, &sidecar.EvsReadArgs{
-			RefId: &signed.RefId, Path: path, Version: signed.Version, Fresh: true, MaxByteCount: maxMailBytes,
-		}, &wire)
-		return file, wire.Bytes(), err
-	}
-	if err := world.Stop(WorldBlockEvs); err != nil {
-		t.Fatalf("stop the private EVS block: %v", err)
-	}
-	file, wire, err := read()
-	refusal, ok := sidecar.EvsErrorOf(err)
-	if file != nil || len(wire) != 0 || !ok || refusal.Status != http.StatusServiceUnavailable || !refusal.RefusesNothing() {
-		t.Fatalf("the phone did not see a retryable EVS 503 with zero mail bytes %s: %v", run.checkpoint, err)
-	}
-	if _, available := block.Status(); available || block.RunCount() != 1 {
-		t.Fatal("EVS did not stay stopped through the phone's failed read")
-	}
-	t.Logf("MAIL-7 seed %s saw a retryable EVS 503 with zero mail bytes %s", run.seed, run.checkpoint)
-	if err := world.Start(WorldBlockEvs); err != nil {
-		t.Fatalf("restart the private EVS block on the same stores: %v", err)
-	}
-	if block.RunCount() != 2 {
-		t.Fatal("the private EVS block did not start exactly one replacement")
-	}
-	file, wire, err = read()
-	if err != nil || file == nil || file.Path != path || file.RefId != signed.RefId || file.PushId != signed.PushId ||
-		file.Version != signed.Version || file.CommitVersion != signed.CommitVersion || file.SignerSidecarId != signed.SignerSidecarId ||
-		!bytes.Equal(wire, before.Bytes()) {
-		t.Fatalf("the phone did not recover the same signed SMTP delivery %s: %v", run.checkpoint, err)
-	}
-	run.faults++
-	t.Logf("MAIL-7 seed %s recovered the same signed SMTP delivery on the admitted phone %s", run.seed, run.checkpoint)
-}
-
-func (run *userMail7Qualification) finish(t testing.TB, world *World) {
-	t.Helper()
-	want := 0
-	if run.chaos {
-		want = 1
-	}
-	if run.faults != want || world.Block(WorldBlockEvs).RunCount() != 1+want {
-		t.Fatalf("MAIL-7 verified %d EVS outages, want %d", run.faults, want)
-	}
-	run.completed = true
-}
-
-func (run *userMail7Qualification) report(t *testing.T) {
-	t.Helper()
-	if t.Failed() || t.Skipped() {
-		return
-	}
-	if !run.completed {
-		t.Fatal("MAIL-7 did not complete its stock qualification")
-	}
-	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":"MAIL-7","leg":"stack","variant":"hosted","seed":%q,"chaos":%t,"faults":%d}`,
-		run.seed, run.chaos, run.faults)
 }
 
 // The phone stars the read message and marks it unread before the desktop opens it again.
@@ -1139,16 +1017,4 @@ func awaitMailAppPage(t testing.TB, ctx context.Context, client *sidecar.MailCli
 		case <-time.After(settings.RetryInterval):
 		}
 	}
-}
-
-// MAIL-5 covers the hosted shared inbox with separately enrolled Team members.
-func TestE2eUserMail5(t *testing.T) {
-	if variant := os.Getenv("SIDECAR_E2E_VARIANT"); variant != "" && variant != "hosted" {
-		t.Skipf("the MAIL-5 %s fixture is pending", variant)
-	}
-	qualification := readUserMail5Qualification(t)
-	if qualification != nil {
-		t.Cleanup(func() { qualification.report(t) })
-	}
-	runUserMailGroup(t, true, qualification)
 }

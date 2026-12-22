@@ -41,15 +41,26 @@ func due10SlowStart(t testing.TB, plan *due6Plan) []*due6Turn {
 	}
 }
 
-// The newest deadline the app showed of a run, with its grace.
-func (self *due6Run) shownDeadline(t testing.TB) sidecar.HarnessDeadline {
+// Waits until the newest deadline the app shows of a run is in phase, and returns it with its grace.
+func (self *due6Run) awaitPhase(ctx context.Context, t testing.TB, phase string) sidecar.HarnessDeadline {
 	t.Helper()
-	events := self.seen(sidecar.HarnessEventDeadline)
-	reading := sidecar.HarnessDeadline{}
-	if len(events) == 0 || !events[len(events)-1].Decode("deadline", &reading) {
-		t.Fatalf("the app showed no deadline of %s", self.name)
+	for {
+		self.stateLock.Lock()
+		changed := self.changed
+		self.stateLock.Unlock()
+		reading := sidecar.HarnessDeadline{}
+		if events := self.seen(sidecar.HarnessEventDeadline); len(events) != 0 && !events[len(events)-1].Decode("deadline", &reading) {
+			t.Fatalf("the app showed a deadline of %s without its reading", self.name)
+		}
+		if reading.Phase == phase {
+			return reading
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatalf("the app showed %s in %q, never in %s: %v", self.name, reading.Phase, phase, ctx.Err())
+		}
 	}
-	return reading
 }
 
 // Fails unless the run's one partial delivery holds exactly these files, checked, and names what is missing.
@@ -60,7 +71,7 @@ func (self *due6Record) wantPartial(t testing.TB, at int, missing []string, file
 	}
 	result := self.results[at]
 	held := self.checkpoints[result.Checkpoint]
-	same := result.Stage == "partial" && result.Checks == "passed" && slices.Equal(result.Missing, missing) && len(held) == len(files)
+	same := result.Stage == "partial" && !result.Notice && result.Checks == "passed" && slices.Equal(result.Missing, missing) && len(held) == len(files)
 	for path, content := range files {
 		same = same && string(held[path]) == content
 	}
@@ -69,26 +80,40 @@ func (self *due6Record) wantPartial(t testing.TB, at int, missing []string, file
 	}
 }
 
+// The bounds of a run nobody gave more time, which stops at its deadline or at its grace's end.
+var due10Stopped = []due6Bound{{Due: 40 * time.Minute, Source: sidecar.HarnessDeadlinePerson}, {Due: 40 * time.Minute, Source: sidecar.HarnessDeadlinePerson, Stopped: true}}
+
+// What the first pass holds of the two steps done.
 var due10Works = map[string]string{"rooms.json": `{"rooms":["hall"]}`, "menu.json": `{"menu":["soup"]}`}
 
 // Steps 1 and 2. Seven known minutes fit the grace, and Dana's 15 more clear Overdue.
 func due10GoesOn(ctx context.Context, t testing.TB, desk *due6Desk, prompt string) {
 	t.Helper()
+	wakes := desk.phone.wakes(ctx, t)
 	run := desk.agent(t, "grace", due6ModelName("due-strong"))
 	plan := due10HousePlan("Pick the music", 4, 3)
 	turns := append(due10SlowStart(t, plan),
 		&due6Turn{at: 40*time.Minute + 5*time.Second, calls: due6Calls(due6Read("menu-read", "menu.json"))},
 		&due6Turn{at: 41 * time.Minute, clock: "Overdue 0 min · first pass 2 of 4 · about 7 min for it · 24 min behind", sees: []string{due6OverdueSteer}, act: func() {
-			if shown := run.shownDeadline(t); shown.Phase != "Overdue" || shown.GraceEnd.Sub(run.requested) != 50*time.Minute {
-				t.Errorf("the deadline event shows %s with the grace's end at %s", shown.Phase, due6Time(shown.GraceEnd))
+			if shown := run.awaitPhase(ctx, t, "Overdue"); shown.GraceEnd.Sub(run.requested) != 50*time.Minute {
+				t.Errorf("the deadline event shows the grace's end at %s", due6Time(shown.GraceEnd))
 			}
-			partial := run.seen(sidecar.HarnessEventFirstPass)
+			const overdue = "Overdue 1 min · first pass 2 of 4 · due 3:40 pm"
+			run.awaitBusy(ctx, t, overdue)
+			if shown := desk.ur(ctx, t, "", "harness", "deadline", run.agentId); !strings.Contains(shown, overdue) {
+				t.Errorf("ur harness deadline shows\n%s", shown)
+			}
+			partial := run.await(ctx, t, sidecar.HarnessEventFirstPass, 1)
 			result := sidecar.HarnessPassResult{}
 			if len(partial) != 1 || !partial[0].Decode("first_pass", &result) || result.Stage != "partial" || !slices.Equal(result.Missing, []string{"Pick the music", "Place the lights"}) {
 				t.Errorf("the app showed %d deliveries, the last %+v", len(partial), result)
 			}
 		}, calls: due6Calls(plan.call(t, "late-map", "map=doing"))},
 		&due6Turn{at: 42 * time.Minute, sees: []string{"leave later work for the next run"}, act: func() {
+			// what works so far is no ready first pass, and wakes no one
+			if count := wakes(); count != 0 {
+				t.Errorf("the partial delivery woke Dana's phone %d times", count)
+			}
 			// nothing waited for Dana to look at the card
 			desk.phone.open(ctx, t, run)
 			card := desk.phone.card(t, run)
@@ -99,6 +124,10 @@ func due10GoesOn(ctx context.Context, t testing.TB, desk *due6Desk, prompt strin
 			moved := desk.phone.tap(t, run, sidecar.HarnessDeadlineChange{Extend: 15 * time.Minute})
 			if due6Time(moved.Due) != "3:55 pm" || moved.Phase == "Overdue" || !moved.GraceEnd.IsZero() || run.clock(t).Phase == "Overdue" {
 				t.Errorf("15 minutes more moved the deadline to %s, %s", due6Time(moved.Due), moved.Phase)
+			}
+			// 13 of the 55 minutes are left, less than the 30% in which nothing later starts
+			if shown := run.awaitPhase(ctx, t, "finalize"); !shown.Due.Equal(moved.Due) || !shown.GraceEnd.IsZero() {
+				t.Errorf("the app shows the moved deadline as %+v", shown)
 			}
 		}, calls: due6Calls(due6Write(t, "music", "music.json", `{"music":["cello"]}`))},
 		&due6Turn{at: 43 * time.Minute, lacks: []string{due6OverdueSteer}, calls: due6Calls(plan.call(t, "three", "map=todo", "music=done", "lights=doing"))},
@@ -112,6 +141,10 @@ func due10GoesOn(ctx context.Context, t testing.TB, desk *due6Desk, prompt strin
 		t.Fatalf("the record holds the results %v", stages)
 	}
 	record.wantPartial(t, 0, []string{"Pick the music", "Place the lights"}, due10Works)
+	if !record.results[1].Notice {
+		t.Error("the finished first pass gave no notice")
+	}
+	awaitPassiveVaultT3(t, ctx, "the ready first pass's summons of the phone", func(context.Context) (bool, error) { return wakes() == 1, nil })
 	if run.file(t, "map.json") != "" {
 		t.Error("the later map was drawn past the deadline")
 	}
@@ -153,6 +186,7 @@ func due10Stops(ctx context.Context, t testing.TB, desk *due6Desk, prompt string
 		if stages := record.stages(); !slices.Equal(stages, []string{"partial"}) {
 			t.Fatalf("%s's record holds the results %v", item.name, stages)
 		}
+		record.wantBounds(t, item.name, due10Stopped...)
 		record.wantPartial(t, 0, item.missing, due10Works)
 		run.close(t)
 	}
@@ -163,6 +197,7 @@ func due10StopsOnTap(ctx context.Context, t testing.TB, desk *due6Desk, prompt s
 	t.Helper()
 	run := desk.agent(t, "tapped", due6ModelName("due-strong"))
 	plan := due10HousePlan("Pick the music", 4, 3)
+	var stopped *sidecar.HarnessDeadline
 	run.play(ctx, t, prompt, append(due10SlowStart(t, plan),
 		&due6Turn{at: 40*time.Minute + 5*time.Second, calls: due6Calls(due6Write(t, "music", "music.json", `{"music":["cello"]}`))},
 		&due6Turn{at: 41 * time.Minute, sees: []string{due6OverdueSteer}, act: func() {
@@ -177,8 +212,12 @@ func due10StopsOnTap(ctx context.Context, t testing.TB, desk *due6Desk, prompt s
 			}
 		}, calls: due6Calls(plan.call(t, "three", "music=done", "lights=doing"))},
 		&due6Turn{at: 42 * time.Minute, act: func() {
-			if stopped := desk.phone.tap(t, run, sidecar.HarnessDeadlineChange{Stop: true}); !stopped.Stopped || stopped.Phase != "stop" {
+			if stopped = desk.phone.tap(t, run, sidecar.HarnessDeadlineChange{Stop: true}); !stopped.Stopped || stopped.Phase != "stop" {
 				t.Errorf("Stop left the run in %s", stopped.Phase)
+			}
+			// at once, with the model's answer still on its way
+			if err := run.agent.WaitForIdle(ctx); err != nil {
+				t.Fatalf("the run went on after Dana's Stop: %v", err)
 			}
 		}, calls: due6Calls(due6Write(t, "lights", "lights.json", `{"lights":12}`))}))
 	if err := run.agent.WaitForIdle(ctx); err != nil {
@@ -187,7 +226,15 @@ func due10StopsOnTap(ctx context.Context, t testing.TB, desk *due6Desk, prompt s
 	if run.file(t, "lights.json") != "" {
 		t.Error("the run went on after Dana's Stop")
 	}
+	delivered := "Delivered at " + due6Time(stopped.StoppedAt) + " · first pass 3 of 4"
+	for name, card := range map[string]*sidecar.HarnessRunCard{"laptop": run.card(t), "phone": desk.phone.card(t, run)} {
+		if text := strings.Join(card.Lines(), "\n"); !strings.Contains(text, delivered) || !strings.Contains(text, "Missing · Place the lights") {
+			t.Errorf("after Dana's Stop the %s's card shows no %q in\n%s", name, delivered, text)
+		}
+	}
 	record := run.recorded(ctx, t)
+	record.wantBounds(t, "tapped", due6Bound{Due: 40 * time.Minute, Source: sidecar.HarnessDeadlinePerson}, due6Bound{Due: 100 * time.Minute, Source: sidecar.HarnessDeadlinePerson},
+		due6Bound{Due: 50 * time.Minute, Source: sidecar.HarnessDeadlinePerson}, due6Bound{Due: 50 * time.Minute, Source: sidecar.HarnessDeadlinePerson, Stopped: true})
 	if stages := record.stages(); !slices.Equal(stages, []string{"partial", "partial"}) {
 		t.Fatalf("the record holds the results %v", stages)
 	}
@@ -198,12 +245,13 @@ func due10StopsOnTap(ctx context.Context, t testing.TB, desk *due6Desk, prompt s
 // A first-pass call held for Dana waits through the grace. Her yes after it runs that call and nothing else.
 func due10RunsHeldCall(ctx context.Context, t testing.TB, desk *due6Desk, prompt string) {
 	t.Helper()
-	notes, version := desk.sharedFile(ctx, t, due9NotesPath, due9Notes)
+	word := desk.privacy.word("Dana's notes") + "\n"
+	notes, version := desk.sharedFile(ctx, t, due9NotesPath, due9Notes+word)
 	run := desk.agentOf(t, map[string]any{"name": "held", "model": due6ModelName("due-strong"), "tools": due9Tools()})
 	plan := due10HousePlan("Pick the music", 4, 3)
 	turns := due10SlowStart(t, plan)
 	turns[3].calls = append(turns[3].calls, due6Evs(t, "notes", sidecar.HarnessToolEvsWrite,
-		map[string]any{"repo": notes.String(), "path": due9NotesPath, "content": due9NotesEdited, "base_version": version}))
+		map[string]any{"repo": notes.String(), "path": due9NotesPath, "content": due9NotesEdited + word, "base_version": version}))
 	var parked *sidecar.HarnessParkedCall
 	run.play(ctx, t, prompt, append(turns,
 		&due6Turn{at: 40*time.Minute + 5*time.Second, act: func() {
@@ -228,7 +276,7 @@ func due10RunsHeldCall(ctx context.Context, t testing.TB, desk *due6Desk, prompt
 	}
 	awaitPassiveVaultT3(t, ctx, "the edited notes", func(ctx context.Context) (bool, error) {
 		held, signed, err := userProgramRead(ctx, desk.core.EvsClient().Repo(notes), due9NotesPath)
-		return err == nil && signed != nil && signed.Version > version && string(held) == due9NotesEdited, err
+		return err == nil && signed != nil && signed.Version > version && string(held) == due9NotesEdited+word, err
 	})
 	if err := run.agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
@@ -252,6 +300,12 @@ func due10RunsHeldCall(ctx context.Context, t testing.TB, desk *due6Desk, prompt
 	if followUps != 1 {
 		t.Errorf("the held call's result came as %d follow-ups", followUps)
 	}
+	record := run.recorded(ctx, t)
+	record.wantBounds(t, "held", due10Stopped...)
+	if stages := record.stages(); !slices.Equal(stages, []string{"partial"}) {
+		t.Fatalf("the record holds the results %v", stages)
+	}
+	record.wantPartial(t, 0, []string{"Pick the music", "Place the lights"}, due10Works)
 	run.close(t)
 }
 

@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -28,6 +29,9 @@ const userBot7PlanCall = "rename-plan"
 // Dana uses the real SDK and native file tools. A separate enrolled identity
 // reads the signed run through EVS, including the fixture changelog's taint.
 func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
+	const afterRename = "after the rename was read elsewhere"
+	schedule := readUserBotSchedule(t, "BOT-7", []string{"scripted-model"}, []string{afterRename})
+	t.Cleanup(func() { schedule.report(t) })
 	withUserBot7Stack(t, func(t testing.TB, ctx context.Context, stack *userBot7Stack) {
 		core := stack.app.Core()
 		writer := prepareUserBotFileRecord(ctx, t, core)
@@ -160,7 +164,16 @@ func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
 		checkUserBot7SignedResults(t, view, writerId, shown, answer, false)
 		t.Log("the separate device verified all 60 reads, the exact native edit, model requests, and displayed local usage through the signed hosted vault")
 
+		schedule.at(ctx, t, stack.world, afterRename, func(ctx context.Context) (string, error) {
+			entries, err := readUserBot7Session(ctx, reader.SessionReader(), stack.vaultId, runId)
+			if err != nil || len(entries) == 0 {
+				return "", errors.Join(err, errors.New("the other device has not read the session"))
+			}
+			return fmt.Sprintf("%d entries to %s", len(entries), entries[len(entries)-1].entry.Id()), nil
+		})
+
 		checkUserBot7PageTaint(ctx, t, stack, writer, reader, pageCanary)
+		schedule.finish(t)
 		stores, err := sidecart3.CaptureStores(stack.world.T3().Net(), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -194,7 +207,7 @@ func withUserBot7Stack(t *testing.T, run func(testing.TB, context.Context, *user
 
 // Keep the same enrollment and vault proof when a fixture needs several
 // distinct model families in the approved local release manifest.
-func withUserBotLocalModels(t *testing.T, models []*sidecar.InferManifestModel, run func(testing.TB, context.Context, *userBot7Stack)) {
+func withUserBotLocalModels(t *testing.T, models []*sidecar.InferManifestModel, run func(testing.TB, context.Context, *userBot7Stack), configure ...func(*WorldSettings)) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -203,7 +216,7 @@ func withUserBotLocalModels(t *testing.T, models []*sidecar.InferManifestModel, 
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, configure...)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)

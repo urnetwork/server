@@ -10,7 +10,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime/pprof"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,21 +23,20 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// The checkpoints of a scheduled run, one of which chaos cuts EVS at.
-const parCheckpointCount = 2
-
 // One scheduled run of a PAR case, which reports its qualification once the case and its fixture have ended.
 type parStockRun struct {
-	caseName  string
-	seed      uint64
-	chaos     bool
-	reached   int
-	cuts      int
-	completed bool
+	caseName string
+	seed     uint64
+	chaos    bool
+	// the case's checkpoints, one of which chaos cuts EVS at
+	checkpoints int
+	reached     int
+	cuts        int
+	completed   bool
 }
 
 // The schedule the runner asked for, nil where the case runs alone.
-func parStockRunFor(t *testing.T, caseName string) *parStockRun {
+func parStockRunFor(t *testing.T, caseName string, checkpoints int) *parStockRun {
 	t.Helper()
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
 	chaos, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
@@ -48,7 +49,7 @@ func parStockRunFor(t *testing.T, caseName string) *parStockRun {
 		(chaos != "0" && chaos != "1") || err != nil || strconv.FormatUint(seed, 10) != seedText {
 		t.Fatalf("the %s schedule requires the default stack variant, a canonical decimal seed and an explicit chaos mode", caseName)
 	}
-	run := &parStockRun{caseName: caseName, seed: seed, chaos: chaos == "1"}
+	run := &parStockRun{caseName: caseName, seed: seed, chaos: chaos == "1", checkpoints: checkpoints}
 	t.Cleanup(func() { run.report(t) })
 	return run
 }
@@ -63,26 +64,28 @@ func (self *parStockRun) report(t testing.TB) {
 	if self.chaos {
 		wantCuts = 1
 	}
-	if !self.completed || self.reached != parCheckpointCount || self.cuts != wantCuts {
+	if !self.completed || self.reached != self.checkpoints || self.cuts != wantCuts {
 		t.Fatalf("%s completed=%t, reached %d checkpoints and verified %d EVS cuts, want %d and %d",
-			self.caseName, self.completed, self.reached, self.cuts, parCheckpointCount, wantCuts)
+			self.caseName, self.completed, self.reached, self.cuts, self.checkpoints, wantCuts)
 	}
 	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`,
 		self.caseName, strconv.FormatUint(self.seed, 10), self.chaos, self.cuts)
 }
 
 // Passes one checkpoint of the case. On the checkpoint the seed picks under chaos, EVS stops, a device of hers sees
-// its retryable refusal, during runs, and EVS starts again before the case goes on.
-func (self *parStockRun) checkpoint(ctx context.Context, t testing.TB, stack *parStack, during func()) {
+// its retryable refusal, during runs, and EVS starts again before the case goes on. An agent's opening and a child's
+// launch first claim the session in the store, so during holds what an open run does by itself: its model calls, its
+// tools and its end. Answers whether EVS was stopped.
+func (self *parStockRun) checkpoint(ctx context.Context, t testing.TB, stack *parStack, during func()) bool {
 	t.Helper()
 	index := 0
 	if self != nil {
 		index = self.reached
 		self.reached++
 	}
-	if self == nil || !self.chaos || self.seed%parCheckpointCount != uint64(index) {
+	if self == nil || !self.chaos || self.seed%uint64(self.checkpoints) != uint64(index) {
 		during()
-		return
+		return false
 	}
 	block := stack.world.Block(WorldBlockEvs)
 	runs := block.RunCount()
@@ -101,6 +104,13 @@ func (self *parStockRun) checkpoint(ctx context.Context, t testing.TB, stack *pa
 	if !ok || refusal.Status != http.StatusServiceUnavailable || !refusal.RefusesNothing() || body.Len() != 0 {
 		t.Fatalf("Dana's device did not see EVS's retryable refusal at checkpoint %d: %v", index, err)
 	}
+	began := time.Now()
+	defer func() {
+		// before the case's own cleanup releases what its agents wait for
+		if t.Failed() {
+			t.Logf("with EVS stopped %s after the stretch began, the device waited in:\n%s", time.Since(began).Round(time.Millisecond), parHarnessStacks())
+		}
+	}()
 	during()
 	if _, available := block.Status(); available || block.RunCount() != runs {
 		t.Fatal("the EVS block did not stay stopped through the checkpoint")
@@ -112,6 +122,22 @@ func (self *parStockRun) checkpoint(ctx context.Context, t testing.TB, stack *pa
 		t.Fatal("the EVS block did not start exactly once")
 	}
 	self.cuts++
+	return true
+}
+
+// Where the Harness's goroutines wait, equal stacks counted once, for a failed case's log.
+func parHarnessStacks() string {
+	var profile bytes.Buffer
+	if err := pprof.Lookup("goroutine").WriteTo(&profile, 1); err != nil {
+		return err.Error()
+	}
+	stacks := []string{}
+	for _, stack := range strings.Split(profile.String(), "\n\n") {
+		if strings.Contains(stack, "sidecar.(*harness") || strings.Contains(stack, "sidecar.(*Harness") {
+			stacks = append(stacks, stack)
+		}
+	}
+	return strings.Join(stacks, "\n\n")
 }
 
 // The laptop's clock: real time, plus what the case has advanced it by, so ten minutes of waiting pass in a step

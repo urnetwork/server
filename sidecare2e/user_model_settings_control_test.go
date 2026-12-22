@@ -16,6 +16,7 @@ import (
 // A person's SDK change reaches the stock daemon and is verified from the same vault by a second device.
 func TestE2eUserModel9SettingsControl(t *testing.T) {
 	requireUserSdkFixture(t)
+	qualification := readUserPlanQualification(t, "MODEL-9", 1, "hosted")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
@@ -88,5 +89,10 @@ func TestE2eUserModel9SettingsControl(t *testing.T) {
 			stored.VaultId != vaultId || stored.Version == 0 || stored.WriterSidecarId != writerId {
 			t.Fatalf("the member's second device did not verify the writer's signed settings version: %v", err)
 		}
+		qualification.at(t, ctx, &userPlanWorld{store: &userPlanHostedStore{world: world}}, 0, &userPlanDevice{T3Device: reader, Name: reader.Name, core: reader.Sidecar()})
+		if saved := readSettings(readerModels); saved.Default != defaultModel || !slices.Equal(saved.Allow, allow) {
+			t.Fatalf("the settings the second device reads at the end: %q, %v", saved.Default, saved.Allow)
+		}
+		qualification.complete()
 	})
 }

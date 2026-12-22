@@ -335,7 +335,9 @@ type s5NativeUr struct {
 	dir    string
 	env    []string
 	// where the daemon's output is kept, "" for nowhere
-	log     string
+	log string
+	// the addresses the daemon's local services listen on, none for 127.0.0.1
+	listen  []string
 	process *os.Process
 	done    chan struct{}
 	stop    context.CancelFunc
