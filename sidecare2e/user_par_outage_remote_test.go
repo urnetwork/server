@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// The desktop, and what Dana and its agent say to each other.
 const (
 	par15Desktop       = "dana-desktop"
 	par15RemotePrompt  = "Check the crate count and answer in the thread."
@@ -28,6 +29,7 @@ const (
 	par15RemoteFinal   = "Yes, the count is final."
 )
 
+// What a dial answers while the desktop is away.
 var errPar15LinkAway = errors.New("the desktop does not answer")
 
 // The overlay's way from Dana's laptop to the desktop's SSH endpoint, which the test takes away and brings back.
