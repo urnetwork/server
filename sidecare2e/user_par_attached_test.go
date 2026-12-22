@@ -28,7 +28,7 @@ const (
 
 	// what a queued run's card says when its sender chose to queue it, and when
 	// nothing its sender picks could have started it beside the busy turn
-	userPar12Waits   = "waiting for the session to finish its turn"
+	userPar12Waits   = "starts when that session next finishes a turn"
 	userPar12NoStart = "queued: this harness can't start another session"
 )
 
