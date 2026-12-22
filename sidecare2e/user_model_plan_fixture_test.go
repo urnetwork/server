@@ -298,10 +298,13 @@ func (self *userPlanWorld) newExit(name, country string) *userPlanExit {
 		source: netip.AddrFrom4([4]byte{127, 0, 71, byte(self.exits)})}
 }
 
-// Every device of these cases runs a build whose host turned plan sign-in on (QD-1772 leaves it off by default).
+// Every device of these cases runs a build whose host turned plan sign-in on (QD-1772 leaves it off by default). A
+// device asks for its copy of a new login at one sync, and a device that holds it answers at one of its own: five
+// minutes apart by default, seconds here.
 func (self *userPlanWorld) configure(name string, settings *sidecar.SidecarSettings) {
 	self.configureDirectDevice(name, settings)
 	settings.Plan.SignInOn = true
+	settings.Oauth.Seal.SyncInterval = 2 * time.Second
 }
 
 // One enrolled device with its own address and its own verified policy.
@@ -659,6 +662,15 @@ func userPlanShown(t testing.TB, pattern *regexp.Regexp, shown string) string {
 		t.Fatalf("the terminal did not print %s:\n%s", pattern, shown)
 	}
 	return match[1]
+}
+
+// A person's plans as a failure prints them.
+func userPlanText(views []*sidecar.PlanView) string {
+	encoded, err := json.Marshal(views)
+	if err != nil {
+		return err.Error()
+	}
+	return string(encoded)
 }
 
 // The person's logins as ur plan ls lists them.

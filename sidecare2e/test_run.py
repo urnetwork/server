@@ -100,13 +100,13 @@ class UserQualificationTest(unittest.TestCase):
 
     def test_tagged_user_qualifier_affects_only_its_variant(self):
         users = user_inventory(USER_TESTS)
-        baseline = "sidecar_pending,sidecar_e2e,sidecar_localstack,sidecar_testhooks"
+        baseline = "sidecar_pending,sidecar_e2e,sidecar_localstack,sidecar_testhooks,sidecar_native_s5"
         with tempfile.TemporaryDirectory() as directory:
             schedule = Path(directory) / "scheduled-tests.txt"
             schedule.write_text(
                 "nightly stack - sidecare2e TestE2eWorldSmoke\n"
                 "nightly stack - controller TestSidecarSyncVersionsAndCore\n"
-                "user stack hosted sidecare2e TestE2eUserWeb1 tags=sidecar_native_s5\n"
+                "user stack hosted sidecare2e TestE2eUserWeb1 tags=sidecar_native_s5,sidecar_page_console\n"
                 "user stack hosted sidecare2e TestE2eUserFind1\n", encoding="utf-8")
             with patch("run.SCHEDULED_TESTS", schedule):
                 for mode, seeds in (("smoke", ("42",)), ("nightly", ("42",)), ("full", ("42", "43", "44"))):
@@ -117,7 +117,7 @@ class UserQualificationTest(unittest.TestCase):
                         self.assertEqual(list(seeds), [phase["seed"] for phase in phases])
                         for phase in phases:
                             self.assertEqual(["TestE2eUserWeb1"], phase["required"])
-                            self.assertEqual(baseline + ",sidecar_native_s5", phase["command"][7])
+                            self.assertEqual(baseline + ",sidecar_page_console", phase["command"][7])
                         options.test = "FIND-1"
                         control = user_plan(options, "go", "example.test", users, qualified, 42)
                         self.assertTrue(control)
@@ -237,6 +237,9 @@ class UserQualificationTest(unittest.TestCase):
                 once = select_tests("full", users)
                 schedule.write_text(f"{user}\n{package}\n{user}  # again\n{package}\n", encoding="utf-8")
                 self.assertEqual(once, select_tests("full", users))
+                schedule.write_text(f"{user}\n{package}\n{package} TestHostRunsAsItsBlockConfigsFormat\n", encoding="utf-8")
+                self.assertEqual(["TestHostReadyWithEverySeam", "TestHostRunsAsItsBlockConfigsFormat"],
+                                 select_tests("nightly", users)[0]["evshost"])
                 for row in (f"{user.splitlines()[1]} tags=sidecar_native_s5", package.replace("nightly", "full")):
                     schedule.write_text(f"{user}\n{package}\n{row}\n", encoding="utf-8")
                     with self.subTest(row=row), self.assertRaises(ValueError):

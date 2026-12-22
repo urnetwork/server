@@ -135,6 +135,10 @@ func newUserGateDesk(t testing.TB, ctx context.Context, world *directComputeWorl
 			t.Fatal(err)
 		}
 		if index == 0 {
+			// the daemon's record loop reads its stream's head at its start, before any call
+			if err := record.PrepareDirectWrites(ctx); err != nil {
+				t.Fatal(err)
+			}
 			desk.writer = record
 		} else {
 			desk.reader = record.Reader()
@@ -261,6 +265,13 @@ func (self *userGateDesk) startDaemon() {
 		StateDirectory: self.stateDirectory, Executable: func() (string, error) { return self.cli.executable, nil }, Ingest: self.settings.Ingest,
 	}).Check))
 	gateway.SetRunBinder(server.Binder().GatewayRunBinder())
+	catalog := mcp.NewDaemonMcpCatalog(server, nil)
+	catalog.Install(server)
+	mcp.InstallMcpCatalogPlaceholders(catalog, server)
+	// what the installed MCP configuration's ur mcp relays to
+	if err := daemon.RegisterMode(sidecar.DaemonModeMcp, server.Serve); err != nil {
+		self.t.Fatal(err)
+	}
 	methods := slices.Concat(gateway.DaemonMethods(), fronts.DaemonMethods(), gateway.RunnerDaemonMethods(), server.DaemonMethods(),
 		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: self.ctx}), sidecar.DaemonComputeDisclosureMethods(nil),
 		sidecar.DaemonComputeMethods(nil), sidecar.DaemonComputeTermsMethods(nil), sidecar.DaemonPlanMethods(), sidecar.DaemonWebSearchMethods(nil))
@@ -275,6 +286,12 @@ func (self *userGateDesk) startDaemon() {
 	done := make(chan error, 1)
 	go func() { done <- daemon.Run() }()
 	self.daemon, self.gateway, self.daemonDone = daemon, gateway, done
+	if self.app != nil {
+		// the app's session ended with the daemon before: a read on it may find that out, and the next one dials anew
+		if _, err := self.app.Compute().Balance(); err != nil {
+			self.balance()
+		}
+	}
 }
 
 // Stops the daemon as a planned restart does: the gateway's calls in flight end first, new ones refused meanwhile.
@@ -343,6 +360,25 @@ func (self *userGateDesk) grant(harness string) *sidecar.GatewayGrantView {
 		self.t.Fatalf("%s has no grant: %+v", harness, status.Grants)
 	}
 	return found
+}
+
+// Dana's view of the disclosure id, which she has acknowledged.
+func (self *userGateDesk) disclosure(id string) *sidecar.ComputeDisclosureView {
+	self.t.Helper()
+	list, err := self.laptop.device.Sidecar().ComputeDisclosures(self.ctx, "en")
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	for _, view := range list.Disclosures {
+		if view.Id == id {
+			if view.Acknowledged != view.Version || !view.Covered {
+				self.t.Fatalf("the acknowledged disclosure reads %+v", view)
+			}
+			return view
+		}
+	}
+	self.t.Fatalf("no disclosure %s", id)
+	return nil
 }
 
 // One question a command asks at the terminal and what Dana types.

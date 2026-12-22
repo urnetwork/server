@@ -33,6 +33,8 @@ const (
 	userParChecklistPath   = "AGENTS.md"
 	userParChecklistBefore = "# Release\n"
 	userParChecklistAfter  = "# Release\nRun the staging checklist first.\n"
+	// how long the laptop holds a run it has claimed, past any jump of its clock
+	userParClaim = time.Hour
 )
 
 // userParClock is the laptop's clock: the machine's own time plus what the case
@@ -173,6 +175,8 @@ type userParModel struct {
 	stateLock sync.Mutex
 	rules     []*userParRule
 	calls     []*computetest.ScriptedCall
+	// the last message of each call as it came, for a case that fails
+	asked []string
 }
 
 func newUserParModel(t testing.TB, clock sidecar.Clock) *userParModel {
@@ -210,6 +214,16 @@ func (self *userParModel) onResult(callId string, turn func(result string) *comp
 	})
 }
 
+// Says what a failed case's model was asked: a tool's refusal reaches only it.
+func (self *userParModel) explain(t testing.TB) {
+	if !t.Failed() {
+		return
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	t.Logf("the model was asked %d times:\n%s", len(self.asked), strings.Join(self.asked, "\n"))
+}
+
 // The call's last message.
 func userParLast(call *sidecar.InferCall) *sidecar.InferMessage {
 	for i := len(call.Request.Messages) - 1; 0 <= i; i-- {
@@ -243,6 +257,9 @@ func (self *userParModel) Generate(ctx context.Context, call *sidecar.InferCall,
 	turn := func() *computetest.ScriptedTurn {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
+		if last := userParLast(call); last != nil {
+			self.asked = append(self.asked, fmt.Sprintf("%s %s: %.600q", last.Role, last.ToolCallId, last.Text()))
+		}
 		for _, rule := range self.rules {
 			if rule.count != 0 && rule.match(call) {
 				rule.count--
@@ -554,9 +571,11 @@ func withUserParStack(t *testing.T, name string, run func(testing.TB, context.Co
 		clock := newUserParClock()
 		model := newUserParModel(t, clock)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t)
+		// the world gives each device it opens its own clock, whatever the device's settings say
+		world, space := newUserSdkWorld(t, func(world *WorldSettings) { world.T3.Sidecar.DeviceClock = clock })
 		defer world.Close()
 		defer space.Close()
+		defer model.explain(t)
 		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
 
@@ -566,7 +585,11 @@ func withUserParStack(t *testing.T, name string, run func(testing.TB, context.Co
 		settings.Tags = nil
 		settings.SidecarLimits["config_bases_per_min"] = 6000
 		settings.OwnerDeviceSettings = func(_ string, settings *sidecar.SidecarSettings) {
-			settings.Clock = clock
+			if settings.Harness == nil {
+				settings.Harness = sidecar.DefaultHarnessSettings()
+			}
+			// an awake laptop renews its claim on a run every half minute, which a jump of its clock leaves no time for
+			settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = userParClaim, userParClaim
 			skill := *settings.Skill
 			skill.StatusMinInterval = time.Second
 			settings.Skill = &skill
@@ -680,7 +703,7 @@ func (self *userParStack) openTerminal(ctx context.Context, t testing.TB) {
 	if err := daemon.AddSidecar(self.core.Identity().NetworkId, self.core); err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range append(sidecar.HarnessDaemonMethods(), sidecar.ProgramDaemonMethods(daemon)...) {
+	for _, method := range append(daemon.HarnessMethods(), sidecar.ProgramDaemonMethods(daemon)...) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
