@@ -15,16 +15,6 @@ import (
 	"github.com/urnetwork/server/task"
 )
 
-// agentKeyEndWorker runs the task that ends a key's clients, as the task
-// worker does.
-func agentKeyEndWorker(t testing.TB, ctx context.Context) *task.TaskWorker {
-	t.Helper()
-	taskWorker := task.NewTaskWorkerWithDefaults(ctx)
-	t.Cleanup(taskWorker.Close)
-	taskWorker.AddTargets(task.NewTaskTargetWithPost(model.RemoveEndedAgentKeyClients, model.RemoveEndedAgentKeyClientsPost))
-	return taskWorker
-}
-
 // The root cause: a key's deletion and its expiry ended the key and left its
 // clients, so their tokens kept signing in for as long as they live, and a
 // deleted key's token could open more proxies. Only the revoke removed them.
@@ -73,7 +63,8 @@ func TestDeletedAgentKeysClientTokensStop(t *testing.T) {
 				t.Errorf("%s: the ended key's client opened a proxy: %+v", c.name, refused)
 			}
 
-			taskWorker := agentKeyEndWorker(t, ctx)
+			taskWorker := task.NewTaskWorkerWithDefaults(ctx)
+			taskWorker.AddTargets(task.NewTaskTargetWithPost(model.RemoveEndedAgentKeyClients, model.RemoveEndedAgentKeyClientsPost))
 			for range 40 {
 				if _, _, _, err := taskWorker.EvalTasks(10); err != nil {
 					t.Fatal(err)
@@ -83,6 +74,7 @@ func TestDeletedAgentKeysClientTokensStop(t *testing.T) {
 				}
 				time.Sleep(100 * time.Millisecond)
 			}
+			taskWorker.Close()
 			for _, ended := range []struct {
 				name     string
 				clientId server.Id
