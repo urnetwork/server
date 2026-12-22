@@ -568,7 +568,7 @@ func requireUserPlanSpend(t testing.TB, ctx context.Context, terminal *userGatew
 	}
 	for _, one := range append(others, device) {
 		if !writers[string(one.Sidecar().Identity().SidecarId.Bytes())] {
-			t.Fatalf("%s reads no model call of %s", device.Name, one.Name)
+			t.Fatalf("%s reads no model call of %s. %s", device.Name, one.Name, device.recorded(vault, append(others, device)...))
 		}
 	}
 	want := sidecar.PlanUsageCount{}
@@ -627,7 +627,7 @@ func userPlanRecord(t testing.TB, ctx context.Context, device *userPlanDevice, v
 	}
 	bodies := map[string][]byte{}
 	for _, entry := range record.Reader().Entries(vault) {
-		name := fmt.Sprintf("%s%d", userPlanRecordSource, entry.Kind)
+		name := fmt.Sprintf("%s%d", userPlanRecordSource, entry.Kind())
 		bodies[name] = append(append(bodies[name], entry.Body...), '\n')
 	}
 	if len(bodies) == 0 {
@@ -703,7 +703,36 @@ func (self *userPlanChat) settled(ctx context.Context, answer string) error {
 			if reason != sidecar.HarnessStopEnded || shown != answer {
 				return fmt.Errorf("%s ended %q (%s) with %q, want %q", self.name, reason, message, shown, answer)
 			}
-			return nil
+			return self.idle(ctx)
+		}
+	}
+}
+
+// Waits until the app shows the agent at rest. It takes no new prompt before that, though it has said that it settled.
+func (self *userPlanChat) idle(ctx context.Context) error {
+	poll := time.NewTicker(20 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		raw, err := self.view.Agents()
+		if err != nil {
+			return fmt.Errorf("%s: %w", self.name, err)
+		}
+		agents := []struct {
+			Agent   string `json:"agent"`
+			Running bool   `json:"running"`
+		}{}
+		if err := json.Unmarshal([]byte(raw), &agents); err != nil {
+			return fmt.Errorf("%s: the app's agents: %w: %s", self.name, err, raw)
+		}
+		for _, agent := range agents {
+			if agent.Agent == self.id && !agent.Running {
+				return nil
+			}
+		}
+		select {
+		case <-poll.C:
+		case <-ctx.Done():
+			return fmt.Errorf("%s is not at rest: %w: %s", self.name, ctx.Err(), raw)
 		}
 	}
 }

@@ -369,8 +369,13 @@ func (self *tmplWeeklyWorker) formatted() bool {
 	return true
 }
 
-// Whether any file of the finished work names word.
+// Whether the code of the finished work names word. The template's own record of what it found is no use of it.
 func (self *tmplWeeklyWorker) names(word string) bool {
 	pattern := regexp.MustCompile(`\b` + regexp.QuoteMeta(word) + `\b`)
-	return slices.ContainsFunc(slices.Collect(maps.Values(self.candidate)), pattern.MatchString)
+	for name, text := range self.candidate {
+		if !strings.HasPrefix(name, ".ur/") && pattern.MatchString(text) {
+			return true
+		}
+	}
+	return false
 }

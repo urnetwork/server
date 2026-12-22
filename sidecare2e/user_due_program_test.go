@@ -131,7 +131,10 @@ func (self *dueStack) openMail(ctx context.Context, t testing.TB) (mail *sidecar
 		t.Fatal("the laptop has no approval gate of its own")
 	}
 	self.gate = gate
-	if mail, err = self.world.StartMail(ctx, self.laptop, false, settings.Mail); err != nil {
+	// a mail comes at the time its program's run reads
+	received := *settings.Mail
+	received.PushTime = self.clock.moved
+	if mail, err = self.world.StartMail(ctx, self.laptop, false, &received); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := self.world.EnableMail(ctx, self.laptop, mail, settings.Mail); err != nil {
@@ -205,10 +208,11 @@ func due12WantDue(t testing.TB, what string, clock sidecar.HarnessDeadline, due 
 	}
 }
 
-// The digest's plan. It would take an hour, which its schedule doesn't give it.
+// The digest's plan. It would take an hour, which its schedule doesn't give it. It offers the weather, which a run with
+// time left would start by itself had the plan promised it.
 func due12Plan() duePlan {
 	return duePlan{Goal: "Write the morning digest", Ask: "Write this morning's digest.", Done: "The digest is written.",
-		FirstPass: []string{"notes", "digest"}, Deadline: "8:00 am", Estimate: 20, Later: []dueLater{{Text: "Add the weather", Why: "The news comes first.", Kind: "do"}},
+		FirstPass: []string{"notes", "digest"}, Deadline: "8:00 am", Estimate: 20, Later: []dueLater{{Text: "Add the weather", Why: "The news comes first.", Kind: "offer"}},
 		Steps: []dueStep{{Id: "notes", Title: "Gather the notes", State: "doing", Pass: 1, Estimate: 10, Makes: []string{due12Notes}},
 			{Id: "digest", Title: "Write the digest", State: "todo", Pass: 1, Estimate: 10, After: []string{"notes"}, Makes: []string{due12Page}},
 			{Id: "weather", Title: "Add the weather", State: "todo", Pass: "later", Estimate: 1, Makes: []string{"weather.md"}}}}
@@ -488,8 +492,8 @@ func (self *dueRole) listedMail(ctx context.Context, t testing.TB, turn *dueTurn
 	return ""
 }
 
-// Lets a held answer go with these calls after its words, for calls whose
-// arguments only the request it answers could tell.
+// Lets a held answer go with these calls after its words, which it must have, for calls whose arguments only the
+// request it answers could tell.
 func (self *dueTurn) release(calls ...*computetest.ScriptedToolCall) {
 	self.scripted.ToolCalls = calls
 	self.stall.Release()

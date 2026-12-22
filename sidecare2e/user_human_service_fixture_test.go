@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -401,6 +402,20 @@ func runUserHumanWith(t *testing.T, adjust func(*sidecar.SidecarSettings), run f
 	runUserHumanWorld(t, false, adjust, run)
 }
 
+// Holds an open session's claim past the outage a chaos run adds. A claim is renewed at the store every 30 s, and one
+// that finds it away ends the session with all it waits for (QD-2094); EVS alone takes that long to drain. What the
+// outage judges is the private dialog, so every other run keeps the claim a device ships with.
+func holdUserHumanClaims(settings *sidecar.SidecarSettings) {
+	if os.Getenv("SIDECAR_E2E_CHAOS") != "1" {
+		return
+	}
+	if settings.Harness == nil {
+		settings.Harness = sidecar.DefaultHarnessSettings()
+	}
+	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = time.Hour, time.Hour
+	settings.Harness.SessionClaimRenewAfter = 30 * time.Minute
+}
+
 // Runs one case whose agents use a model a provider runs, which Dana's network lists through its compute service.
 func runUserHumanProvider(t *testing.T, run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
 	t.Helper()
@@ -439,6 +454,7 @@ func runUserHumanWorld(t *testing.T, provider bool, adjust func(*sidecar.Sidecar
 				if dana.compute != nil {
 					dana.compute.configureDirectDevice("dana's phone", settings)
 				}
+				holdUserHumanClaims(settings)
 				adjust(settings)
 			})
 			if err != nil {

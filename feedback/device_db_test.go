@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 
@@ -59,17 +60,67 @@ func testDeviceTransport(t testing.TB, service *FeedbackService) *http.Client {
 	return &http.Client{Transport: transport}
 }
 
+// An enrolled device that follows its network's signed config. An agent's message reads the network's compute policy
+// before it leaves (QD-2108), and a device that has read no head refuses every one.
+func testSupportDevice(t testing.TB, name string) *sidecar.Sidecar {
+	t.Helper()
+	net := sidecartest.NewNet(t.Context(), nil)
+	t.Cleanup(net.Close)
+	tier, err := net.AdmissionTier()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tier.AclCompile = sidecartest.AclAdmissionCompile
+	network := sidecartest.NewAdmissionNet(t, tier)
+	t.Cleanup(network.Close)
+	// The log lives at api. Set its hosted tier before the follower chooses a store (QD-1895).
+	net.Fakes().Quota.SetLimits(connect.Id(network.NetworkId()), &sidecar.QuotaLimits{Tier: "pro", Limits: map[string]int64{}})
+	instance, err := net.StartInstance(name, &sidecartest.TestInstanceArgs{Start: func(running *sidecar.Sidecar) error {
+		settings := sidecar.DefaultSidecarConfigFollowerSettings()
+		settings.TrustFirstUse = true
+		_, err := running.FollowConfig(&sidecar.SidecarConfigFollowerArgs{Heads: network.Heads(), Settings: settings})
+		return err
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(instance.Close)
+	core, err := instance.AddSidecarIn(network.NetworkId(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	network.AdmitSidecar(network.Owner(), core.Identity(), network.Owner().MemberId, 0)
+
+	client, err := core.ConfigFollower().WaitStanding(t.Context())
+	if err != nil {
+		t.Fatalf("the device's config follower: %v", err)
+	}
+	if _, err := client.WaitFor(t.Context(), network.Tip().GetVersion()); err != nil {
+		t.Fatalf("the device's config follower at %d: %v", network.Tip().GetVersion(), err)
+	}
+	// The policy is installed after the state it was compiled for. Take the channel first, so no install is missed.
+	for {
+		_, changed := core.ConfigFollower().AclFollower().Local()
+		_, err := core.ComputePolicy()
+		if err == nil {
+			return core
+		}
+		if !errors.Is(err, sidecar.ErrComputePolicyUnread) {
+			t.Fatal(err)
+		}
+		select {
+		case <-changed:
+		case <-t.Context().Done():
+			t.Fatalf("the device installed no compute policy: %v", err)
+		}
+	}
+}
+
 // Post a clean agent message, commit a support note, and read it through the device's taint gate.
 func TestFeedbackDevicePostsAndReadsANote(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		world := newTestFeedbackWorld(t, nil, true)
-		net := sidecartest.NewNet(t.Context(), nil)
-		t.Cleanup(net.Close)
-		device, err := net.AddSidecar("support-device", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		core := device.Sidecar()
+		core := testSupportDevice(t, "support-device")
 		sender := world.device(server.Id(*core.NetworkId()), server.NewId())
 		sources := &testDeviceSources{token: sender.Token}
 		settings := sidecar.DefaultSupportSettings()
