@@ -31,8 +31,9 @@ type Testing_QualityPoolFixture struct {
 }
 
 // Publishes a new fixture, its pages for five minutes, under subscriber policy
-// two as the Quality guard reads it. The returned function restores the
-// provider configuration.
+// two as the Quality guard reads it and with the guard's budget for tests, so
+// a slow database cannot turn a member away. The returned function restores
+// the provider configuration and the budget.
 func Testing_PublishQualityPoolFixture(ctx context.Context) (*Testing_QualityPoolFixture, func()) {
 	config := map[string]any{}
 	if resource, err := server.Config.SimpleResource(providerConfigResourceName); err == nil && resource != nil {
@@ -43,7 +44,12 @@ func Testing_PublishQualityPoolFixture(ctx context.Context) (*Testing_QualityPoo
 	config["subscriber_quality_policy_version"] = 2
 	encodedConfig, err := yaml.Marshal(config)
 	server.Raise(err)
-	restore := server.Config.PushSimpleResource(providerConfigResourceName, encodedConfig)
+	restoreConfig := server.Config.PushSimpleResource(providerConfigResourceName, encodedConfig)
+	restoreTimeout := Testing_SetProviderQualityValidationTimeout(testingProviderQualityValidationTimeout)
+	restore := func() {
+		restoreTimeout()
+		restoreConfig()
+	}
 
 	score := func(quality bool, speed bool, reliabilityWeight float64) *ClientScore {
 		validUntil := server.NowUtc().Add(time.Hour)
