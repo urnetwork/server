@@ -273,7 +273,7 @@ func TestE2eUserTier30(t *testing.T) {
 		defer world.mail.Cancel()
 		apple, appStore := market.markets.AppStore, computetest.DefaultFakeStoresSettings().AppStore
 		productId := sidecar.ComputeStoreProductId(sidecar.ComputeTierMini)
-		defer handlers.Testing_InstallAppleComputeVerifier(apple.RootCertificate(), appStore.BundleId, appStore.AppAppleId, appStore.Environment, productId)()
+		defer handlers.Testing_InstallAppleComputeVerifierAt(marketClock.Now, apple.RootCertificate(), appStore.BundleId, appStore.AppAppleId, appStore.Environment, productId)()
 		apple.Notifications().SetEndpoint(world.apiOrigin()+"/apple/notification", world.apiClient())
 
 		// Sam, Dana and Lee, and acme with its Owner Ana, its Billing admin Fin and its member Ben
