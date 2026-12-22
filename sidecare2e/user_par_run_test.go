@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -105,6 +106,7 @@ func withParStack(t *testing.T, settings *parStackSettings, run func(t testing.T
 		network, err := world.AddNetwork(ctx, "dana", 1, func(_ string, core *sidecar.SidecarSettings) {
 			core.UserRoot = userStoreLabelRoot
 			core.Attest.FetchBaseUrls = nil
+			parHoldRuns(core)
 			if settings.Laptop != nil {
 				settings.Laptop(core)
 			}
@@ -116,7 +118,8 @@ func withParStack(t *testing.T, settings *parStackSettings, run func(t testing.T
 			t.Fatalf("prepare Dana's hosted plan: %v", err)
 		}
 		laptop := network.Owner()
-		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
+		root := session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()
+		phone := openUserSdkPhoneWithApp(ctx, t, space, root, openParPhoneApp, sdk.SidecarComponentEvs)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, laptop, phone.app)
 		vaultId, err := createWorldMemberVault(ctx, network)

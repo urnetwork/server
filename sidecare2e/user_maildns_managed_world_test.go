@@ -56,7 +56,8 @@ type maildnsManagedSettings struct {
 	// The most a daily check, and an hourly one, comes after its time: a twentieth of the wait.
 	DailyJitter time.Duration
 	RetryJitter time.Duration
-	// the reports sent at a time
+	// The reports sent at a time: half the 8 sessions the mail edge takes from one sender's network, since a session that
+	// ended can still count as the next one opens.
 	DeliveryCount int
 	// how often a watched domain's policy is read
 	WatchInterval time.Duration
@@ -73,7 +74,7 @@ func defaultMaildnsManagedSettings() *maildnsManagedSettings {
 		CheckNowInterval: time.Minute,
 		DailyJitter:      72 * time.Minute,
 		RetryJitter:      3 * time.Minute,
-		DeliveryCount:    8,
+		DeliveryCount:    4,
 		WatchInterval:    50 * time.Millisecond,
 		ReporterDomains:  []string{"mailbox-two.example", "mailbox-three.example"},
 	}
@@ -151,6 +152,8 @@ func (self *maildnsManagedSettings) configureWorld(settings *WorldSettings) {
 	settings.NetworkCount = 0
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockMxedgePlatform, WorldBlockDns, WorldBlockDnsedge}
 	settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+	// the check reads each mx host's A and AAAA
+	settings.LbIpv6Router = true
 	hosts := *settings.Hosts
 	hosts.CaseTimeout = self.CaseTimeout
 	hosts.MxReportHost, hosts.SmtpReportHost = maildnsManagedReportHost, maildnsManagedReportHost
@@ -394,6 +397,14 @@ func (self *maildnsManagedCard) actions() []string {
 	return slices.DeleteFunc(self.lines(), func(action string) bool { return strings.HasPrefix(action, "check.") })
 }
 
+// The newest action of the domain's history, or "" where the card shows none.
+func (self *maildnsManagedCard) newest() string {
+	if actions := self.actions(); 0 < len(actions) {
+		return actions[0]
+	}
+	return ""
+}
+
 // Every line of the domain's history, newest first.
 func (self *maildnsManagedCard) lines() []string {
 	lines := []string{}
@@ -421,10 +432,7 @@ func (self *maildnsManagedCard) want(t testing.TB, what string, management strin
 	if row != nil {
 		got = row.Type + " " + row.State + " " + row.Reason
 	}
-	newest := ""
-	if actions := self.actions(); 0 < len(actions) {
-		newest = actions[0]
-	}
+	newest := self.newest()
 	if self.Management != management || self.Stage != stage || self.Hold != hold || strings.TrimSpace(got) != record || newest != action {
 		t.Fatalf("%s: want management %q, stage %q, hold %q, _dmarc %q and history %q first: %s", what, management, stage, hold, record, action, self)
 	}
@@ -760,19 +768,20 @@ func (self *maildnsManaged) policyWriteCount(ctx context.Context, t testing.TB) 
 }
 
 // Reads domain's policy again and again as a receiver of its mail that keeps no answer. stop ends it, and holds that
-// the domain always had a record, at least as strict as floor.
+// the domain always had a record, at least as strict as floor. The read underway at stop is finished first, so even the
+// shortest watch holds one.
 func (self *maildnsManaged) watchPolicy(ctx context.Context, t testing.TB, domain string, floor string) (stop func()) {
 	t.Helper()
-	watchCtx, cancel := context.WithCancel(ctx)
+	stopping := make(chan struct{})
 	ended := make(chan struct{})
 	readCount := 0
 	faults := []string{}
 	go func() {
 		defer close(ended)
 		for {
-			found, err := self.receiver.Discover(watchCtx, domain)
+			found, err := self.receiver.Discover(ctx, domain)
 			switch {
-			case watchCtx.Err() != nil:
+			case ctx.Err() != nil:
 				return
 			case err != nil:
 				faults = append(faults, err.Error())
@@ -781,7 +790,9 @@ func (self *maildnsManaged) watchPolicy(ctx context.Context, t testing.TB, domai
 			}
 			readCount++
 			select {
-			case <-watchCtx.Done():
+			case <-ctx.Done():
+				return
+			case <-stopping:
 				return
 			case <-time.After(self.settings.WatchInterval):
 			}
@@ -789,7 +800,7 @@ func (self *maildnsManaged) watchPolicy(ctx context.Context, t testing.TB, domai
 	}()
 	return func() {
 		t.Helper()
-		cancel()
+		close(stopping)
 		<-ended
 		if readCount == 0 || len(faults) != 0 {
 			t.Fatalf("%s was not always at %s or stricter: %d of %d reads: %v", domain, floor, len(faults), readCount, faults)

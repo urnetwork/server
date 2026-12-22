@@ -74,6 +74,13 @@ func newUserTierPlanStack(t testing.TB, closing *caseClose) (*dnsCertsStack, *sd
 		hosts.CaseTimeout = settings.CaseTimeout
 		world.Hosts = &hosts
 	})
+	// each key in the head of a request to the server that checks it: a device's order at api's certs routes carries its
+	// service token, and the edge and the certs worker each their own key at the dns API
+	for kind, source := range map[string]string{"service_token": "api request head", "dns_internal_credential": WorldBlockDns + " request head"} {
+		if err := world.T3().Net().Capture().ExpectCredential(kind, sidecartest.PrivacyClassHandler, source); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return startDnsCertsOnWorld(t, settings, world), space
 }
 

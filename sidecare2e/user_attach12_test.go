@@ -167,7 +167,9 @@ func (self *userAttach12Dates) keepTwo(ctx context.Context) {
 	t.Helper()
 	ask := "Offer me the four " + self.name + " dates."
 	desk.script(userToolPlanned(t,
-		userTool3Turn(&computetest.ScriptedMatch{UserText: ask}, sam.add(callId, self.label, self.day, self.titles...)),
+		// others write to a calendar too, so once it has read one its additions wait for Sam
+		userTool3Turn(&computetest.ScriptedMatch{UserText: ask}, sam.list(callId+"-list", self.label)),
+		userTool3Turn(&computetest.ScriptedMatch{ToolCallId: callId + "-list", ToolResultText: `"kind":"calendar_list"`}, sam.add(callId, self.label, self.day, self.titles...)),
 		userTool4Answered(callId, "This hasn't happened yet", "I asked about the "+self.name+" dates."),
 		userTool3Told(callId, "I don't know yet whether they were added."),
 	)...)

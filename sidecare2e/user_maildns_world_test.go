@@ -870,8 +870,7 @@ func (self *maildnsSet) on(apex string, reports string, scope bool) maildnsSetRe
 		apex + " MX": mx, "*." + apex + " MX": mx, "b." + apex + " MX": mx,
 		apex + " TXT": maildnsSetTxt("v=spf1 -all"), "*." + apex + " TXT": maildnsSetTxt("v=spf1 -all"),
 		"mx." + apex + " TXT": maildnsSetTxt("v=spf1 -all"),
-		// the lb has no IPv6 address here
-		"mx." + apex + " A": {self.world.settings.LbAddress.String()}, "mx." + apex + " AAAA": {},
+		"mx." + apex + " A":   {self.world.settings.LbAddress.String()}, "mx." + apex + " AAAA": {self.world.settings.LbIpv6Address.String()},
 		"b." + apex + " TXT":          maildnsSetTxt("v=spf1 include:_spf." + self.rootDomain() + " ~all"),
 		"_dmarc." + apex + " TXT":     maildnsSetTxt(maildnsSetPolicy(reports, scope)),
 		"_smtp._tls." + apex + " TXT": maildnsSetTxt("v=TLSRPTv1; rua=mailto:" + reports),

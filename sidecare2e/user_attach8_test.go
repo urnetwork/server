@@ -185,8 +185,7 @@ func userAttach8Prompts(ctx context.Context, t testing.TB, desk *userAttachDesk,
 	if err := desk.answer(t, run, second.Prompt.Id, true); err == nil {
 		t.Error("the phone answered past the relay's time")
 	}
-	desk.closing.Screens().Showed("phone", "a prompt left to the laptop",
-		desk.command(t, ctx, nil, []string{"It waits for your answer at " + desk.laptop.device.Name}, "show", run))
+	desk.show(ctx, t, "a prompt left to the laptop", run, "It waits for your answer at "+desk.laptop.device.Name)
 	written("past the relay's time", "yes")
 	if denied := claude.call(t, &userFlHarnessCall{Op: "guarded", Text: "deny"}); denied.Decision != "deny" {
 		t.Errorf("the prompt Dana declined at the laptop ended %+v", denied)
