@@ -635,3 +635,9 @@ func TestE2eUserTier21(t *testing.T) {
 	})
 	qualification.report(t)
 }
+
+// TIER-21's move: Dana takes a repo from the hosted store to a local island with the migration wizard. The copy is one
+// crossing of evs on her transfer balance, and the next hour's storage charge falls by the bytes that left.
+func TestE2eUserTier21Migration(t *testing.T) {
+	t.Skip("the wizard moves no repo off the hosted store: Sidecar.StorageMigrations gives its engine neither Groups, which a move within one Genesis needs, nor MergeAccess, which a move into an island of its own Genesis needs, so each ends with ErrStorageMigrationIncomplete")
+}
