@@ -161,6 +161,8 @@ type due6Settings struct {
 	Minute int
 	// How long the fixture has to open before that time.
 	Lead time.Duration
+	// The longest the laptop's clock moves in a case.
+	Calendar time.Duration
 	// The time a whole case has.
 	StepTimeout time.Duration
 	// Whether the person's phone is enrolled beside the laptop and reaches it.
@@ -170,7 +172,7 @@ type due6Settings struct {
 }
 
 func defaultDue6Settings(models ...*sidecar.InferManifestModel) *due6Settings {
-	return &due6Settings{Models: models, Hour: 15, Lead: 5 * time.Minute, StepTimeout: 8 * time.Minute}
+	return &due6Settings{Models: models, Hour: 15, Lead: 10 * time.Minute, Calendar: 24 * time.Hour, StepTimeout: 8 * time.Minute}
 }
 
 // Puts the person in a zone where it is about to be the case's hour, so each
@@ -234,6 +236,11 @@ func withDue6Desk(t *testing.T, settings *due6Settings, run func(testing.TB, con
 		adjust := func(core *sidecar.SidecarSettings) {
 			core.Attest.FetchBaseUrls = nil
 			core.Clock = clock
+			if core.Harness == nil {
+				core.Harness = sidecar.DefaultHarnessSettings()
+			}
+			// an awake laptop renews its claim on a run every half minute, which a jump of its clock leaves no time for
+			core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = settings.Calendar, settings.Calendar
 		}
 		network, err := world.AddNetwork(ctx, "dana-deadline", 1, func(_ string, core *sidecar.SidecarSettings) { adjust(core) })
 		if err != nil {

@@ -414,6 +414,16 @@ func parCalls(calls ...*computetest.ScriptedToolCall) *computetest.ScriptedTurn 
 	return &computetest.ScriptedTurn{ToolCalls: calls}
 }
 
+// The turn that writes down what a prompt asks for. In a strong harness it comes before a prompt's first change,
+// whichever tools a lead leaves its child (§33.6, QD-2024).
+func parPlans(t testing.TB, goal string) *computetest.ScriptedTurn {
+	t.Helper()
+	id := "plan-" + strings.ToLower(strings.ReplaceAll(goal, " ", "-"))
+	steps := []any{map[string]any{"id": "work", "title": goal, "state": "doing"}}
+	return parCalls(parCall(t, id, sidecar.AgentToolWorkPlan, map[string]any{"goal": goal, "done": "The task is done.",
+		"first_pass": []string{"work"}, "deadline": "in an hour", "steps": steps}))
+}
+
 // A turn that answers with text.
 func parSays(text string) *computetest.ScriptedTurn {
 	return &computetest.ScriptedTurn{Text: []string{text}}

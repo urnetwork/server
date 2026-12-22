@@ -52,6 +52,9 @@ const (
 	userHumanOrigin       = "https://ur.io"
 )
 
+// How long a case waits for one thing the phone or the agent does next.
+const userHumanWait = 60 * time.Second
+
 // The phone's platform authenticator: one synthetic ES256 passkey for ur.io, asked for a fresh assertion each time.
 type userHumanAuthenticator struct {
 	key   *ecdsa.PrivateKey
@@ -345,6 +348,7 @@ type userHumanWorld struct {
 	reader    *sidecar.SidecarRecord
 	model     *computetest.ScriptedModel
 	harness   *sdk.SidecarHarness
+	agents    []*userHumanAgent
 	workspace string
 	scanned   bool
 	// how often the phone asked for Dana's presence while she set it up
@@ -577,6 +581,7 @@ func (self *userHumanWorld) connectRegistry(ctx context.Context, t testing.TB) {
 
 // One private dialog as the phone shows it, and the person's hands on it.
 type userHumanDialog struct {
+	world   *userHumanWorld
 	view    *sdk.SidecarHumanInputViewController
 	changed chan struct{}
 }
@@ -593,7 +598,7 @@ func (self *userHumanWorld) openDialog(t testing.TB) *userHumanDialog {
 	if view == nil {
 		t.Fatal("the phone has no private input dialog")
 	}
-	dialog := &userHumanDialog{view: view, changed: make(chan struct{}, 1)}
+	dialog := &userHumanDialog{world: self, view: view, changed: make(chan struct{}, 1)}
 	subscription := view.AddListener(userHumanDialogListener(func() {
 		select {
 		case dialog.changed <- struct{}{}:
@@ -611,29 +616,27 @@ func (self *userHumanWorld) openDialog(t testing.TB) *userHumanDialog {
 // The next waiting prompt, once the dialog shows one.
 func (self *userHumanDialog) await(ctx context.Context, t testing.TB) *sdk.SidecarHumanInputSnapshot {
 	t.Helper()
-	for {
-		if shown := self.view.GetSnapshot(); 0 < shown.PendingCount {
-			return shown
-		}
-		select {
-		case <-self.changed:
-		case <-ctx.Done():
-			t.Fatalf("no private dialog opened: %v", ctx.Err())
-		}
-	}
+	return self.awaitCount(ctx, t, 1)
 }
 
 // The dialog once count prompts wait behind it.
 func (self *userHumanDialog) awaitCount(ctx context.Context, t testing.TB, count int) *sdk.SidecarHumanInputSnapshot {
 	t.Helper()
+	wait, cancel := context.WithTimeout(ctx, userHumanWait)
+	defer cancel()
 	for {
-		if shown := self.view.GetSnapshot(); count <= shown.PendingCount {
+		shown := self.view.GetSnapshot()
+		if count <= shown.PendingCount {
 			return shown
 		}
 		select {
 		case <-self.changed:
-		case <-ctx.Done():
-			t.Fatalf("%d private dialogs never waited together: %v", count, ctx.Err())
+		case <-wait.Done():
+			told := []string{}
+			for _, agent := range self.world.agents {
+				told = append(told, agent.events()...)
+			}
+			t.Fatalf("%d private dialogs wait on the phone, want %d: %v\n%s", shown.PendingCount, count, wait.Err(), strings.Join(told, "\n"))
 		}
 	}
 }
@@ -707,17 +710,27 @@ func (self *userHumanWorld) openHarness(t testing.TB) {
 	self.model, self.harness = model, view
 }
 
-// Opens an agent, a run of its own, that plays turns and may use tools.
+// Opens an agent, a run of its own, that plays turns and may use tools. As every agent does, it first writes what it
+// understood, its goal the words it is asked by, and only then plays the first turn.
 func (self *userHumanWorld) newAgent(ctx context.Context, t testing.TB, name string, tools []string, turns []*computetest.ScriptedTurn) *userHumanAgent {
 	t.Helper()
 	if self.harness == nil {
 		self.openHarness(t)
 	}
 	opened := &userHumanAgent{model: self.model, before: len(self.model.Calls()), view: self.harness, changed: make(chan struct{}, 1)}
-	if err := self.model.Script(turns...); err != nil {
+	goal, planId := turns[0].Match.UserText, fmt.Sprintf("plan-%d", len(self.agents))
+	arguments, err := json.Marshal(map[string]any{
+		"goal": goal, "done": "Dana has her answer", "first_pass": []string{goal}, "deadline": "during this run",
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	names, err := json.Marshal(tools)
+	plan := userHumanToolTurn(turns[0].Match, planId, sidecar.AgentToolWorkPlan, string(arguments))
+	turns[0].Match = &computetest.ScriptedMatch{ToolCallId: planId, ToolResultText: "Work plan updated."}
+	if err := self.model.Script(append([]*computetest.ScriptedTurn{plan}, turns...)...); err != nil {
+		t.Fatal(err)
+	}
+	names, err := json.Marshal(append([]string{sidecar.AgentToolWorkPlan}, tools...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -738,12 +751,14 @@ func (self *userHumanWorld) newAgent(ctx context.Context, t testing.TB, name str
 		}
 	}))
 	t.Cleanup(subscription.Close)
+	self.agents = append(self.agents, opened)
 	return opened
 }
 
-// The calls this agent's model took, in order.
+// The calls this agent's model took once it had written its plan, in order.
 func (self *userHumanAgent) calls() []*computetest.ScriptedCall {
-	return self.model.Calls()[self.before:]
+	calls := self.model.Calls()[self.before:]
+	return calls[min(1, len(calls)):]
 }
 
 // Every event the app received, in order.
@@ -775,6 +790,8 @@ func (self *userHumanAgent) parked(t testing.TB, callId string) []*userHumanPark
 // Waits for the parked call callId to end, and answers how.
 func (self *userHumanAgent) awaitResumed(ctx context.Context, t testing.TB, callId string) sidecar.HarnessParkedOutcome {
 	t.Helper()
+	wait, cancel := context.WithTimeout(ctx, userHumanWait)
+	defer cancel()
 	for {
 		for _, event := range self.parked(t, callId) {
 			if event.Type == string(sidecar.HarnessEventCallResumed) {
@@ -783,8 +800,8 @@ func (self *userHumanAgent) awaitResumed(ctx context.Context, t testing.TB, call
 		}
 		select {
 		case <-self.changed:
-		case <-ctx.Done():
-			t.Fatalf("the call %s never resumed: %v\n%s", callId, ctx.Err(), strings.Join(self.events(), "\n"))
+		case <-wait.Done():
+			t.Fatalf("the call %s never resumed: %v\n%s", callId, wait.Err(), strings.Join(self.events(), "\n"))
 		}
 	}
 }
@@ -792,15 +809,17 @@ func (self *userHumanAgent) awaitResumed(ctx context.Context, t testing.TB, call
 // Waits until the model has answered count calls and the agent rests.
 func (self *userHumanAgent) awaitCalls(ctx context.Context, t testing.TB, count int) []*computetest.ScriptedCall {
 	t.Helper()
+	wait, cancel := context.WithTimeout(ctx, userHumanWait)
+	defer cancel()
 	for len(self.calls()) < count {
 		select {
 		case <-self.changed:
-		case <-ctx.Done():
-			t.Fatalf("the model answered %d of %d calls: %v\n%s", len(self.calls()), count, ctx.Err(), strings.Join(self.events(), "\n"))
+		case <-wait.Done():
+			t.Fatalf("the model answered %d of %d calls: %v\n%s", len(self.calls()), count, wait.Err(), strings.Join(self.events(), "\n"))
 		}
 	}
-	if err := self.agent.WaitForIdle(ctx); err != nil {
-		t.Fatal(err)
+	if err := self.agent.WaitForIdle(wait); err != nil {
+		t.Fatalf("the agent did not rest after %d calls: %v\n%s", count, err, strings.Join(self.events(), "\n"))
 	}
 	return self.calls()
 }
@@ -866,7 +885,7 @@ func (self *userHumanWorld) savedSecrets(t testing.TB) []*sidecar.HumanSecret {
 // Adds what agent's model was asked and what its app showed to the scan.
 func (self *userHumanWorld) captureAgent(t testing.TB, agent *userHumanAgent) {
 	t.Helper()
-	for index, call := range agent.calls() {
+	for index, call := range agent.model.Calls()[agent.before:] {
 		encoded, err := json.Marshal(call.Request)
 		if err != nil {
 			t.Fatal(err)
