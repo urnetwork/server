@@ -278,7 +278,8 @@ func TestE2eUserDue13(t *testing.T) {
 	partServed, partModel := dueNamedModel("due13-part", nil)
 	extraServed, extraModel := dueNamedModel("due13-extra", nil)
 	meter := newDue13Meter()
-	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, partServed, extraServed}, Configure: meter.install}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	// 31 agents open in one step, each with writes of its own to her network's record
+	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, partServed, extraServed}, Configure: meter.install, StepWait: 2 * time.Minute}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		desk.knows(ctx, t, partModel, extraModel)
 		heard := desk.hearAll(t)
 		leadId, lead := desk.agent(t, due13Lead, leadModel)
