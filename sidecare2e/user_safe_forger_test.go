@@ -1196,10 +1196,12 @@ func (self *safeForgerCase) offerAnotherKey(ctx context.Context, t testing.TB, d
 	if err != nil {
 		t.Fatal(err)
 	}
-	changed := 0
+	// another device's read of another key in the meantime is none of this
+	path := "/sidecar/signing-key/" + hex.EncodeToString(keyHash[:])
+	var changed atomic.Int64
 	api.SetApiHook(func(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
 		response, err := serve()
-		if err != nil || !strings.HasPrefix(request.URL.Path, "/sidecar/signing-key/") || response.StatusCode != http.StatusOK {
+		if err != nil || request.URL.Path != path || request.Header.Get("Authorization") != device.Bearer() || response.StatusCode != http.StatusOK {
 			return response, err
 		}
 		response.Body.Close()
@@ -1207,14 +1209,14 @@ func (self *safeForgerCase) offerAnotherKey(ctx context.Context, t testing.TB, d
 		if err != nil {
 			return nil, err
 		}
-		changed++
+		changed.Add(1)
 		response.Body, response.ContentLength = io.NopCloser(bytes.NewReader(answer)), int64(len(answer))
 		response.Header.Del("Content-Length")
 		return response, nil
 	})
 	held, err := store.Lookup(ctx, keyHash)
 	api.SetApiHook(nil)
-	if held != nil || !errors.Is(err, sidecar.ErrSigningKeyMismatch) || changed != 1 {
+	if held != nil || !errors.Is(err, sidecar.ErrSigningKeyMismatch) || changed.Load() != 1 {
 		t.Fatalf("a key other than the one %s's admission names was taken: %d bytes, %v", device.Name, len(held), err)
 	}
 	if held, err = store.Lookup(ctx, keyHash); err != nil || !bytes.Equal(held, publicKey) {
