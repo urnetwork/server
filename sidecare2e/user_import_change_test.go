@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -56,8 +57,24 @@ func (self *userImportRoomWorld) requireHistory(ctx context.Context, t testing.T
 	})
 }
 
+// What the broker holds for the person's enclaves that still run: one interval of each.
+func (self *userImportRoomWorld) runningHold(ctx context.Context) int64 {
+	held := int64(0)
+	for _, room := range self.everyRoom() {
+		target := room.at()
+		if target.EnclaveId == (sidecar.Id{}) {
+			continue
+		}
+		record := self.enclaves.record(ctx, self.desk.core.Identity().NetworkId, target)
+		if record != nil && record.State == protocol.EnclaveState_ENCLAVE_STATE_RUNNING {
+			held += record.PricePerHourNanoUsd * int64(self.computeLedgerWorld.settings.EnclaveInterval) / int64(time.Hour)
+		}
+	}
+	return held
+}
+
 // Fails unless nothing of the room is left to run or to pay for: no VM at its host, a removed row at the broker, no
-// settings of it with its sponsor and nothing held.
+// settings of it with its sponsor, and nothing held but for the person's other rooms.
 func (self *userImportRoomWorld) requireGone(ctx context.Context, t testing.TB, room *userImportRoom) {
 	t.Helper()
 	target := func() sidecar.EnclaveLifecycleTarget {
@@ -80,7 +97,7 @@ func (self *userImportRoomWorld) requireGone(ctx context.Context, t testing.TB, 
 	}
 	awaitPassiveVaultT3(t, ctx, "the removed import's hold to end", func(step context.Context) (bool, error) {
 		balance, err := self.client(self.desk.device).Balance(step)
-		return err == nil && balance.HeldNanoUsd == 0, err
+		return err == nil && balance.HeldNanoUsd == self.runningHold(step), err
 	})
 }
 
