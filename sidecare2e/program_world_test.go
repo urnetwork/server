@@ -145,7 +145,13 @@ func (self *programWorld) turns(t testing.TB, turns ...*computetest.ScriptedTurn
 // A mail_send of one of the member's own aliases to another.
 func (self *programWorld) send(t testing.TB, id, to, subject, text string) *computetest.ScriptedToolCall {
 	t.Helper()
-	args, err := json.Marshal(map[string]any{"from_alias": self.sender, "to": []string{to}, "subject": subject, "text": text})
+	return self.sendTo(t, id, []string{to}, subject, text)
+}
+
+// A mail_send of one of the member's own aliases to each of to.
+func (self *programWorld) sendTo(t testing.TB, id string, to []string, subject, text string) *computetest.ScriptedToolCall {
+	t.Helper()
+	args, err := json.Marshal(map[string]any{"from_alias": self.sender, "to": to, "subject": subject, "text": text})
 	if err != nil {
 		t.Fatal(err)
 	}
