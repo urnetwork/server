@@ -293,8 +293,8 @@ func (self *scrubDesk) redactInConsole(ctx context.Context, t testing.TB, audit 
 	audit.add("the console's window", []byte(console.sentWhole()))
 }
 
-// A shell of a recorded Claude Code session is refused, told why and asked nothing; no tool the MCP server offers a
-// harness redacts, nor any an agent's model is offered.
+// A shell of a recorded Claude Code session is refused and told why, even where it answers yes to what ur asks; no tool
+// the MCP server offers a harness redacts, nor any an agent's model is offered.
 func (self *scrubDesk) requireNoHarnessRedacts(ctx context.Context, t testing.TB, terminal *scrubTerminal) {
 	t.Helper()
 	runs, err := self.laptop.Sidecar().Runs()
