@@ -28,6 +28,7 @@ type userParSite struct {
 	desk      *userParDesk
 	repoId    sidecar.Id
 	pathTexts map[string]string
+	versions  map[string]uint64
 	// Every decision of Cleo's with how the call that waited on it came out, in order.
 	decided []*sidecar.HarnessParkedCall
 }
@@ -53,12 +54,19 @@ func (self *userParAgent) awaitParked(t testing.TB, from int, eventType sidecar.
 	return events[index].ParkedCall(), index
 }
 
-// The path stands at version with text, as the second device reads it.
-func (self *userParSite) checkFile(t testing.TB, path string, version uint64, text string) {
+// The path stands with text at the version the case last saw it land at, as the second device reads it.
+func (self *userParSite) checkFile(t testing.TB, path string, text string) {
 	t.Helper()
-	if file := self.desk.read(self.ctx, t, self.repoId, path); file.info == nil || file.info.Version != version || file.body != text {
-		t.Fatalf("%s does not stand at version %d", path, version)
+	if file := self.desk.read(self.ctx, t, self.repoId, path); file.info == nil || file.info.Version != self.versions[path] || file.body != text {
+		t.Fatalf("%s does not stand at version %d: %+v", path, self.versions[path], file.info)
 	}
+}
+
+// The path took one more write, whose text stands.
+func (self *userParSite) checkLanded(t testing.TB, path string, text string) {
+	t.Helper()
+	self.versions[path]++
+	self.checkFile(t, path, text)
 }
 
 // Checks what the model got for a write that parked, and that its approval came first.
@@ -95,10 +103,10 @@ func (self *userParSite) testApproved(t testing.TB) {
 	defer second.Release()
 	script := self.desk.script(t,
 		self.prompted(prompt, userParEvsRead("read-setup", self.repoId, "docs/setup.md"), userParEvsList("list", self.repoId, "docs"),
-			userParEvsWrite("rule", self.repoId, "AGENTS.md", rule, 1)),
+			userParEvsWrite("rule", self.repoId, "AGENTS.md", rule, self.versions["AGENTS.md"])),
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: self.model, ToolCallId: "rule", ToolResultText: "This hasn't happened yet."}, Stall: first,
-			ToolCalls: []*computetest.ScriptedToolCall{userParEvsWrite("tidy-setup", self.repoId, "docs/setup.md", setup, 1),
-				userParEvsWrite("tidy-faq", self.repoId, "docs/faq.md", faq, 1), userParEvsRead("reread", self.repoId, "AGENTS.md")}},
+			ToolCalls: []*computetest.ScriptedToolCall{userParEvsWrite("tidy-setup", self.repoId, "docs/setup.md", setup, self.versions["docs/setup.md"]),
+				userParEvsWrite("tidy-faq", self.repoId, "docs/faq.md", faq, self.versions["docs/faq.md"]), userParEvsRead("reread", self.repoId, "AGENTS.md")}},
 		self.after("reread", &computetest.ScriptedTurn{Stall: second,
 			ToolCalls: []*computetest.ScriptedToolCall{userParEvsRead("check-faq", self.repoId, "docs/faq.md")}}),
 	)
@@ -110,7 +118,7 @@ func (self *userParSite) testApproved(t testing.TB) {
 	if !strings.Contains(results[0].Text(), strings.TrimSpace(self.pathTexts["docs/setup.md"])) || !strings.Contains(results[1].Text(), "faq.md") {
 		t.Fatal("the reads beside the parked write did not end with their results")
 	}
-	self.checkFile(t, "AGENTS.md", 1, self.pathTexts["AGENTS.md"])
+	self.checkFile(t, "AGENTS.md", self.pathTexts["AGENTS.md"])
 	first.Release()
 	self.awaitStall(self.ctx, t, second)
 	results = userParResults(t, script.request(t, 2), "tidy-setup", "tidy-faq", "reread")
@@ -118,7 +126,7 @@ func (self *userParSite) testApproved(t testing.TB) {
 		t.Fatal("the later read of AGENTS.md did not give the version that stands")
 	}
 	for _, path := range []string{"docs/setup.md", "docs/faq.md"} {
-		self.checkFile(t, path, 2, map[string]string{"docs/setup.md": setup, "docs/faq.md": faq}[path])
+		self.checkLanded(t, path, map[string]string{"docs/setup.md": setup, "docs/faq.md": faq}[path])
 	}
 	// nothing was ordered behind the parked call
 	for _, wait := range userParWaitsOf(self.feed.shown(), from) {
@@ -133,7 +141,7 @@ func (self *userParSite) testApproved(t testing.TB) {
 	item, request := self.desk.team.shows(self.ctx, t, self.desk, parked)
 	digest := sha256.Sum256([]byte(rule))
 	action := request.Action.Action
-	if !strings.Contains(item.Text, "AGENTS.md") || action.GetPath() != "AGENTS.md" || action.GetBaseVersion() != 1 || !bytes.Equal(action.GetContentSha256(), digest[:]) {
+	if !strings.Contains(item.Text, "AGENTS.md") || action.GetPath() != "AGENTS.md" || action.GetBaseVersion() != self.versions["AGENTS.md"] || !bytes.Equal(action.GetContentSha256(), digest[:]) {
 		t.Fatalf("the phone shows %q", item.Text)
 	}
 
@@ -147,11 +155,11 @@ func (self *userParSite) testApproved(t testing.TB) {
 	if at := userParIndex(self.feed.shown(), from, sidecar.HarnessEventApprovalResolved, ""); at < 0 || index < at {
 		t.Fatal("the write ran before the app showed its approval resolved")
 	}
-	self.checkFile(t, "AGENTS.md", 2, rule)
+	self.checkLanded(t, "AGENTS.md", rule)
 	self.pathTexts["AGENTS.md"] = rule
 	// step 4's write is the answer to the request that carries the result
 	told := self.desk.script(t, self.told("it was approved and ran", &computetest.ScriptedTurn{Text: []string{waiting},
-		ToolCalls: []*computetest.ScriptedToolCall{userParEvsWrite("servers", self.repoId, ".mcp.json", self.servers(), 1)}}),
+		ToolCalls: []*computetest.ScriptedToolCall{userParEvsWrite("servers", self.repoId, ".mcp.json", self.servers(), self.versions[".mcp.json"])}}),
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: self.model, ToolCallId: "servers"}, Text: []string{answer + " I'm waiting on your approval of .mcp.json."}})
 	if len(userParHeard(script.request(t, 2), "[sidecar] Your call rule ")) != 0 {
 		t.Fatal("the agent heard of the write before it was approved")
@@ -188,7 +196,7 @@ func (self *userParSite) testDenied(t testing.TB) {
 	if heard := userParHeard(script.request(t, 0), "[sidecar] Your call servers "); len(heard) != 1 || !strings.Contains(userParShown(events), answer) {
 		t.Fatalf("the follow-up told the agent of the denial as %v", heard)
 	}
-	self.checkFile(t, ".mcp.json", 1, self.pathTexts[".mcp.json"])
+	self.checkFile(t, ".mcp.json", self.pathTexts[".mcp.json"])
 }
 
 // Step 5. Ben changes the file first, so Cleo's approval of the old change runs nothing, and she decides again.
@@ -197,14 +205,15 @@ func (self *userParSite) testChanged(t testing.TB) {
 	const prompt, answer = "Add a rule on image text to AGENTS.md too.", "The rule on image text is in."
 	mine := self.pathTexts["AGENTS.md"] + self.desk.canary("Describe every image") + "\n"
 	bens := self.pathTexts["AGENTS.md"] + self.desk.canary("Link the style guide") + "\n"
-	script := self.desk.script(t, self.prompted(prompt, userParEvsWrite("images", self.repoId, "AGENTS.md", mine, 2)),
+	before := self.versions["AGENTS.md"]
+	script := self.desk.script(t, self.prompted(prompt, userParEvsWrite("images", self.repoId, "AGENTS.md", mine, before)),
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: self.model, ToolCallId: "images"}, Text: []string{"It waits on your approval."}},
 		self.told("changed what it would do", &computetest.ScriptedTurn{Text: []string{"Ben changed the file, so it waits on you again."}}),
 		self.told("it was approved and ran", &computetest.ScriptedTurn{Text: []string{answer}}))
 	from := self.prompt(t, prompt)
 	parked := self.checkParked(t, from, "images")
 	self.settled(t, from)
-	self.desk.team.write(self.ctx, t, self.repoId, "AGENTS.md", bens, 2)
+	self.desk.team.write(self.ctx, t, self.repoId, "AGENTS.md", bens, before)
 	from = len(self.feed.shown())
 	self.desk.team.decide(self.ctx, t, self.desk, parked, sdk.SidecarDecisionApprove)
 	changed, _ := self.awaitParked(t, from, sidecar.HarnessEventCallResumed, "images")
@@ -214,9 +223,9 @@ func (self *userParSite) testChanged(t testing.TB) {
 	}
 	self.decided = append(self.decided, changed)
 	self.settled(t, from)
-	self.checkFile(t, "AGENTS.md", 3, bens)
+	self.checkLanded(t, "AGENTS.md", bens)
 	item, request := self.desk.team.shows(self.ctx, t, self.desk, changed)
-	if request.Action.Action.GetBaseVersion() != 3 || !strings.Contains(item.Text, "The target changed from version 2 to 3") {
+	if request.Action.Action.GetBaseVersion() != before+1 || !strings.Contains(item.Text, fmt.Sprintf("The target changed from version %d to %d", before, before+1)) {
 		t.Fatalf("the phone shows the changed write as %q", item.Text)
 	}
 	from = len(self.feed.shown())
@@ -227,7 +236,7 @@ func (self *userParSite) testChanged(t testing.TB) {
 	}
 	self.decided = append(self.decided, resumed)
 	self.settled(t, from)
-	self.checkFile(t, "AGENTS.md", 4, mine)
+	self.checkLanded(t, "AGENTS.md", mine)
 	if heard := userParHeard(script.request(t, 3), "[sidecar] Your call images "); len(heard) != 2 {
 		t.Fatalf("the agent heard of its write %d times", len(heard))
 	}
@@ -312,14 +321,14 @@ func (self *userParSite) checkRecord(t testing.TB) {
 func (self *userParSite) testExpired(t testing.TB) {
 	t.Helper()
 	const prompt, answer = "Add a rule on page titles to AGENTS.md.", "Nobody answered, so AGENTS.md has no rule on titles."
-	base := self.desk.read(self.ctx, t, self.repoId, "AGENTS.md")
-	self.desk.script(t, self.prompted(prompt, userParEvsWrite("titles", self.repoId, "AGENTS.md", base.body+self.desk.canary("Title every page")+"\n", base.info.Version)),
+	standing := self.desk.read(self.ctx, t, self.repoId, "AGENTS.md").body
+	self.desk.script(t, self.prompted(prompt, userParEvsWrite("titles", self.repoId, "AGENTS.md", standing+self.desk.canary("Title every page")+"\n", self.versions["AGENTS.md"])),
 		self.after("titles", &computetest.ScriptedTurn{Text: []string{"It waits on your approval."}}))
 	from := self.prompt(t, prompt)
 	parked := self.checkParked(t, from, "titles")
 	self.settled(t, from)
 	self.expireParked(self.ctx, t, parked, "so it did not run", "Does AGENTS.md have the rule on titles?", answer)
-	self.checkFile(t, "AGENTS.md", base.info.Version, base.body)
+	self.checkFile(t, "AGENTS.md", standing)
 }
 
 // Nobody decides parked before it expires. The run's own limit is long past then, so the expiry arrives as a message

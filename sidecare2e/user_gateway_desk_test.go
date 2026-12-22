@@ -320,11 +320,9 @@ func (self *userGateDesk) drainDaemon(harness *userGateHarness) <-chan struct{} 
 // Sets each harness's tiers to model, by the command Dana types.
 func (self *userGateDesk) setModels(harness, model string, tiers ...string) {
 	self.t.Helper()
-	args := []string{"models", "set", "--harness=" + harness}
 	for _, tier := range tiers {
-		args = append(args, "--tier="+tier, model)
+		self.cli.confirm(self.t, self.ctx, "set the models key?", "models", "set", "--harness="+harness, "--tier="+tier, model)
 	}
-	self.cli.confirm(self.t, self.ctx, "set the models key?", args...)
 }
 
 // The one grant of harness.
