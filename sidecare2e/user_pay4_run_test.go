@@ -461,7 +461,7 @@ func TestE2eUserPay4Parallel(t *testing.T) {
 			}
 			return lines
 		}
-		devices.ledger.setBudgetLines(func(subjects *computeledger.ComputeBudgetSubjects) []*computemodel.ComputeBudgetLine {
+		devices.ledger.setLines(func(subjects *computeledger.ComputeBudgetSubjects) []*computemodel.ComputeBudgetLine {
 			return lines(subjects.AgentId)
 		})
 		for index := range agentIds {

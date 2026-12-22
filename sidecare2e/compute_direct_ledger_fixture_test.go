@@ -32,8 +32,8 @@ type directFixtureLedger struct {
 	networks    map[sidecar.Id]bool
 	budgetLines map[sidecar.Id][]*computemodel.ComputeBudgetLine
 	// Every network's lines by who a call is for, nil for the defaults.
-	linesOf func(subjects *computeledger.ComputeBudgetSubjects) []*computemodel.ComputeBudgetLine
-	holds   map[sidecar.Id]computeservice.ComputeDirectHoldRequest
+	resolveLines func(subjects *computeledger.ComputeBudgetSubjects) []*computemodel.ComputeBudgetLine
+	holds        map[sidecar.Id]computeservice.ComputeDirectHoldRequest
 }
 
 func newDirectFixtureLedger(world *computeLedgerWorld) *directFixtureLedger {
@@ -73,19 +73,19 @@ func (self *directFixtureLedger) setBudget(networkId sidecar.Id, line *computemo
 	self.budgetLines[networkId] = []*computemodel.ComputeBudgetLine{line}
 }
 
-// Gives every caller the lines linesOf names for it.
-func (self *directFixtureLedger) setBudgetLines(linesOf func(subjects *computeledger.ComputeBudgetSubjects) []*computemodel.ComputeBudgetLine) {
+// Gives each call the lines that bind its own agent, device and member.
+func (self *directFixtureLedger) setLines(resolve func(subjects *computeledger.ComputeBudgetSubjects) []*computemodel.ComputeBudgetLine) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	self.linesOf = linesOf
+	self.resolveLines = resolve
 }
 
 func (self *directFixtureLedger) budgets(ctx context.Context, subjects *computeledger.ComputeBudgetSubjects) ([]*computemodel.ComputeBudgetLine, error) {
 	lines := func() []*computemodel.ComputeBudgetLine {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		if self.linesOf != nil {
-			return self.linesOf(subjects)
+		if self.resolveLines != nil {
+			return self.resolveLines(subjects)
 		}
 		return self.budgetLines[subjects.NetworkId]
 	}()

@@ -190,7 +190,7 @@ func TestComputeBudgetsAsCapsUnderParallelCalls(t *testing.T) {
 			agentNanoUsd: agentReserves * directFixtureReserve, deviceNanoUsd: deviceReserves * directFixtureReserve,
 			memberNanoUsd: memberReserves * directFixtureReserve,
 		}
-		world.ledger.setBudgetLines(caps.lines)
+		world.ledger.setLines(caps.lines)
 		callers := world.addSettledCallers(ctx, "direct-caps", 2)
 		memberId, networkId := callers[0].device.MemberId, callers[0].networkId()
 		if callers[1].device.MemberId != memberId {
