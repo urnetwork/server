@@ -311,9 +311,14 @@ type notice14Answer struct {
 
 // Starts a search of the network and its other devices.
 func (self *notice14Tablet) search(ctx context.Context) <-chan *notice14Opened {
+	return self.searchOn(ctx, self.device, "")
+}
+
+// Starts a search of the network on device, which asks no other device where remote is off.
+func (self *notice14Tablet) searchOn(ctx context.Context, device *sidecart3.T3Device, remote string) <-chan *notice14Opened {
 	opened := make(chan *notice14Opened, 1)
 	go func() {
-		stream, err := self.device.Sidecar().Search(ctx, &sidecar.SearchRequest{Text: self.query, Scope: sidecar.SearchAll})
+		stream, err := device.Sidecar().Search(ctx, &sidecar.SearchRequest{Text: self.query, Scope: sidecar.SearchAll, Remote: remote})
 		opened <- &notice14Opened{stream: stream, err: err}
 	}()
 	return opened
@@ -386,6 +391,20 @@ func (self *notice14Tablet) checkWhole(t testing.TB, when string, answer *notice
 	}
 }
 
+// What keeps an answer from holding all of the directory, "" for nothing.
+func (self *notice14Tablet) directoryGap(answer *notice14Answer) string {
+	if answer.err != nil {
+		return "the search failed: " + answer.err.Error()
+	}
+	progress := answer.progress
+	if !slices.ContainsFunc(progress.Coverage, func(row sidecar.SearchRepoCoverage) bool {
+		return row.RepoId == self.directoryId && row.State == "searched"
+	}) || slices.ContainsFunc(progress.Excluded, func(row sidecar.SearchExclusion) bool { return row.RepoId == self.directoryId }) {
+		return fmt.Sprintf("the directory was not searched whole: coverage %+v, excluded %+v", progress.Coverage, progress.Excluded)
+	}
+	return ""
+}
+
 // What keeps an answer from being whole, "" for nothing.
 func (self *notice14Tablet) gap(answer *notice14Answer, runCount int) string {
 	if answer.err != nil {
@@ -401,10 +420,8 @@ func (self *notice14Tablet) gap(answer *notice14Answer, runCount int) string {
 	if counts[self.vaultId] != runCount || counts[self.directoryId] != 1 || len(answer.hits) != runCount+1 {
 		return fmt.Sprintf("%d runs and %d cards of %s", counts[self.vaultId], counts[self.directoryId], described)
 	}
-	if !slices.ContainsFunc(progress.Coverage, func(row sidecar.SearchRepoCoverage) bool {
-		return row.RepoId == self.directoryId && row.State == "searched"
-	}) || slices.ContainsFunc(progress.Excluded, func(row sidecar.SearchExclusion) bool { return row.RepoId == self.directoryId }) {
-		return "the directory was not searched whole: " + described
+	if problem := self.directoryGap(answer); problem != "" {
+		return problem
 	}
 	// the laptop has no index of the vault to answer from, so its answer is for the directory alone
 	if progress.Remote != sidecar.SearchRemoteStatePartial || progress.RemoteBy == nil || *progress.RemoteBy != self.laptopId {
@@ -511,6 +528,30 @@ func (self *notice14Tablet) exceedTheWait(ctx context.Context, t testing.TB, run
 	self.checkWhole(t, "once the sync had ended", awaitNotice14(ctx, t, "the answer once the sync had ended", self.read(ctx, after.stream)), runCount)
 }
 
+// Enrolls a second device of Dana's with settings, and admits it from the laptop once it follows her network by itself.
+func joinNotice14Tablet(ctx context.Context, t testing.TB, team *WorldTeam, laptop *sidecart3.T3Device,
+	settings func(name string, settings *sidecar.SidecarSettings)) (*sidecart3.T3Device, *sidecar.MemberReplica) {
+	t.Helper()
+	devices, err := team.WorldNetwork.AddSidecars(ctx, 1, settings)
+	if err != nil {
+		t.Fatalf("enroll the tablet: %v", err)
+	}
+	anchor, err := laptop.Sidecar().Anchor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	joining := devices[0].Sidecar()
+	if err := joining.TrustFirstUse(anchor.GenesisSha256); err != nil {
+		t.Fatal(err)
+	}
+	replica, err := joining.OpenMemberReplica(ctx)
+	if err != nil {
+		t.Fatalf("open the tablet's replica: %v", err)
+	}
+	userAdmitCore(ctx, t, laptop, joining)
+	return devices[0], replica
+}
+
 // Search waits once and preserves a cursor across unchanged sync.
 func TestE2eUserNotice14(t *testing.T) {
 	run := newUserVariantRun(t, "NOTICE-14", "default")
@@ -523,33 +564,29 @@ func TestE2eUserNotice14(t *testing.T) {
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
 
-		// Dana's laptop writes and serves searches, her tablet runs on the case's clock, and her phone is an app.
+		// Dana's laptop writes and serves searches. Her tablet runs on the case's clock and joins as an app's device does,
+		// by a replica of its own, which is what asks other devices. Her phone is an app.
 		const query = "marshland"
 		clock := newNotice14Clock(t)
 		teamSettings := DefaultWorldTeamSettings()
-		teamSettings.Name, teamSettings.OwnerDeviceCount, teamSettings.Tags = "dana-search", 2, nil
+		teamSettings.Name, teamSettings.OwnerDeviceCount, teamSettings.Tags = "dana-search", 1, nil
 		teamSettings.SidecarLimits["config_bases_per_min"] = 6000
-		budget := time.Duration(0)
-		teamSettings.OwnerDeviceSettings = func(name string, settings *sidecar.SidecarSettings) {
-			switch name {
-			case teamSettings.Name + "-0":
-				settings.Search.RemoteServe = true
-			case teamSettings.Name + "-1":
-				settings.Clock = clock
-				settings.Search.RemoteAsk = true
-				budget = settings.Search.RecordSyncWaitTimeout
-			default:
-				t.Errorf("a third device, %s", name)
-			}
-		}
+		teamSettings.OwnerDeviceSettings = func(_ string, settings *sidecar.SidecarSettings) { settings.Search.RemoteServe = true }
 		team, err := world.AddTeamNetwork(ctx, teamSettings)
 		if err != nil {
 			t.Fatalf("open Dana's network: %v", err)
 		}
+		laptop := team.Owner.Devices()[0]
+		budget := time.Duration(0)
+		tablet, replica := joinNotice14Tablet(ctx, t, team, laptop, func(_ string, settings *sidecar.SidecarSettings) {
+			settings.Clock = clock
+			settings.Search.RemoteAsk = true
+			budget = settings.Search.RecordSyncWaitTimeout
+		})
+		defer replica.Close()
 		if budget <= 0 {
 			t.Fatal("a search on the tablet waits for no sync")
 		}
-		laptop, tablet := team.Owner.Devices()[0], team.Owner.Devices()[1]
 		laptopId, tabletId := laptop.Sidecar().Identity().SidecarId, tablet.Sidecar().Identity().SidecarId
 		phone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "), sdk.SidecarComponentEvs)
 		defer phone.close(t)
@@ -704,9 +741,15 @@ func TestE2eUserNotice14(t *testing.T) {
 		// 2. The laptop answers the tablet's searches, and the tablet holds what it needs to answer them itself.
 		stopIndexer := hostTierIndexer(ctx, t, team.WorldNetwork, laptop)
 		defer stopIndexer()
-		tabletRecord, _ := userDayTeamRecord(ctx, t, tablet)
-		reader, running := tabletRecord.Reader(), tablet.Sidecar()
-		running.BindMemberSearch(ctx, tablet.EvsClient)
+		running := tablet.Sidecar()
+		tabletRecord, err := running.Record()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tabletRecord.BindMemberReplica(replica.Config(), replica.Evs()); err != nil {
+			t.Fatal(err)
+		}
+		reader, tabletDirectory := tabletRecord.Reader(), bindUserTeam1Directory(t, running, replica.Evs(), replica.Config())
 		running.SetSearchConditions(true, true, false)
 		running.SetSearchForeground(true)
 		if err := running.SetSearchRemote(sidecar.SearchRemoteOwn); err != nil {
@@ -716,34 +759,52 @@ func TestE2eUserNotice14(t *testing.T) {
 			world: world, device: tablet, reader: reader, clock: clock, query: query, budget: budget,
 			vaultId: vaultId, directoryId: team.DirectoryId(), laptopId: laptopId,
 		}
-		problem := "no search yet"
+		problems := []string{}
 		defer func() {
 			if t.Failed() {
-				t.Logf("the tablet's last search before the delays: %s", problem)
+				t.Logf("the tablet's searches before the delays, each problem as it came up: %q", problems)
 			}
 		}()
+		not := func(problem string) (bool, error) {
+			if len(problems) == 0 || problems[len(problems)-1] != problem {
+				problems = append(problems, problem)
+			}
+			return false, nil
+		}
 		awaitPassiveVaultWithinT3(t, ctx, time.Minute, "a whole search on the tablet", func(ctx context.Context) (bool, error) {
 			for _, logId := range []sidecar.Id{asker.vaultId, asker.directoryId} {
 				if err := reader.Sync(ctx, logId); err != nil {
-					if ctx.Err() == nil {
-						problem = "sync the tablet's record: " + err.Error()
-					}
-					return false, nil
+					return not("sync the tablet's record: " + err.Error())
 				}
 			}
+			if err := tabletDirectory.Sync(ctx); err != nil {
+				return not("sync the tablet's directory: " + err.Error())
+			}
+			// a repo the laptop refuses once is not asked of it again for minutes, so each shows that it holds the directory
+			// before the tablet asks
 			for _, device := range []*sidecart3.T3Device{laptop, tablet} {
 				if err := device.Sidecar().RunSearchBackgroundSync(ctx); err != nil {
-					problem = fmt.Sprintf("sync %s's index: %v", device.Name, err)
-					return false, nil
+					return not(fmt.Sprintf("sync %s's index: %v", device.Name, err))
 				}
+				opened := awaitNotice14(ctx, t, "a search of "+device.Name+" alone", asker.searchOn(ctx, device, sidecar.SearchRemoteOff))
+				if opened.err != nil {
+					return not(fmt.Sprintf("search %s alone: %v", device.Name, opened.err))
+				}
+				if problem := asker.directoryGap(awaitNotice14(ctx, t, "the answer of "+device.Name+" alone", asker.read(ctx, opened.stream))); problem != "" {
+					return not(device.Name + " alone: " + problem)
+				}
+			}
+			if indexers := running.GetSearchIndexers(); len(indexers) != 1 || indexers[0].SidecarId != laptopId {
+				return not(fmt.Sprintf("the tablet lists %d indexers", len(indexers)))
 			}
 			opened := awaitNotice14(ctx, t, "a search with no delay", asker.search(ctx))
 			if opened.err != nil {
-				problem = opened.err.Error()
-				return false, nil
+				return not(opened.err.Error())
 			}
-			problem = asker.gap(awaitNotice14(ctx, t, "an answer with no delay", asker.read(ctx, opened.stream)), len(left))
-			return problem == "", nil
+			if problem := asker.gap(awaitNotice14(ctx, t, "an answer with no delay", asker.read(ctx, opened.stream)), len(left)); problem != "" {
+				return not(problem)
+			}
+			return true, nil
 		})
 		clock.hold()
 		asker.finishWithinTheWait(ctx, t, len(left))
@@ -762,7 +823,7 @@ func TestE2eUserNotice14(t *testing.T) {
 				repo: folder, path: folderPath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(folderText)}},
 			}},
 			statements: []string{
-				"sidecar_admit by laptop", "repo_create(directory) by laptop", "sidecar_admit by laptop", "repo_create(vault) by laptop",
+				"repo_create(directory) by laptop", "sidecar_admit by laptop", "sidecar_admit by laptop", "repo_create(vault) by laptop",
 				"repo_create by laptop", "repo_grant by laptop", "repo_revoke by laptop", "indexer_set by laptop",
 			},
 		})
