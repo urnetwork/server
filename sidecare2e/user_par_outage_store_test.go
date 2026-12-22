@@ -137,7 +137,8 @@ func par15QueuedOf(t testing.TB, events []*sidecar.HarnessEvent, from int, callI
 // While the store's holder is away the run reads from the phone's cache, its writes queue, and it goes on to its end.
 // Each write and the run's record land once when the holder is back.
 func TestE2eUserPar15StoreAway(t *testing.T) {
-	run := newUserVariantRun(t, "PAR-15", userVariantStore)
+	// the plan has one variant for PAR-15, and this Also of it takes a world of its own
+	run := newUserVariantRun(t, "PAR-15", "default", userVariantStore)
 	const name = "keeper"
 	modelName := userParDeskModelName(name)
 	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)}})
@@ -148,7 +149,7 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 	sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
-		settings := DefaultUserVariantSettings(run.Variant)
+		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Laptop = false
 		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
