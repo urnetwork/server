@@ -159,3 +159,7 @@ TestE2eUserBw9	host-table	store5
 TestE2eUserBw10	host-table	store5
 TestE2eUserBw11	host-table	store5
 TestE2eUserBw12	host-table	store5
+TestE2eUserHome1	host-table	store5
+TestE2eUserHome1EachDeviceItsOwnIsland	host-table	store5
+TestE2eUserHome2	host-table	store5
+TestE2eUserHome2NothingAdmitted	host-table	store5

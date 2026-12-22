@@ -94,7 +94,7 @@ user stack default sidecare2e TestE2eUserDay4
 user stack default sidecare2e TestE2eUserDay2
 user stack default sidecare2e TestE2eUserDay3
 user stack hosted sidecare2e TestE2eUserFind2
-user stack store sidecare2e TestE2eUserHome3
+user stack store sidecare2e TestE2eUserHome3SignedDiskHolder
 user stack hosted sidecare2e TestE2eUserTeam4
 user stack hosted sidecare2e TestE2eUserFind1
 user stack hosted sidecare2e TestE2eUserNet1
@@ -227,8 +227,12 @@ user stack hosted sidecare2e TestE2eUserStart4
 user stack hosted sidecare2e TestE2eUserWeb3
 user stack hosted sidecare2e TestE2eUserMail3
 user stack fake-engine sidecare2e TestE2eUserModel2
-user stack hosted sidecare2e TestE2eUserHome4
-user stack island sidecare2e TestE2eUserHome1
+user stack hosted sidecare2e TestE2eUserHome4SignedHistoryMove
+user stack island sidecare2e TestE2eUserHome1OfflineDisk
+user stack island sidecare2e TestE2eUserHome1 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome1EachDeviceItsOwnIsland tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome2 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome2NothingAdmitted tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserModel3
 user stack default sidecare2e TestE2eUserModel3Browser
 user stack default sidecare2e TestE2eUserModel3Overruns
