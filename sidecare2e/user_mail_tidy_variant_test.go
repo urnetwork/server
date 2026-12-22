@@ -447,14 +447,15 @@ func (self *userMail6Home) leaveCategoryAlone(ctx context.Context, t testing.TB)
 	if message.BurnerLabel != made.Label || message.Spam {
 		t.Errorf("the category's mail stands at %q as spam %t", message.BurnerLabel, message.Spam)
 	}
-	// what the phone asks Sam, beside its own notices of the devices he added
+	// what the phone asks Sam. The addresses he made stand there still: his tap for those is this world's
+	// (bwOwnActs), which files no decision
 	asked := func() []string {
 		items, pending := []string{}, self.Handset.app.GetApprovals().GetPending()
 		for i := 0; pending != nil && i < pending.Len(); i++ {
 			item := pending.Get(i)
 			items = append(items, item.Kind+" "+item.ApprovalId.String())
-			if item.Kind == sdk.SidecarApprovalKindRequest {
-				t.Errorf("a request waits for Sam: %s %s", item.Action, item.Text)
+			if item.Action == "mail_unsubscribe" {
+				t.Errorf("a request to leave a list waits for Sam: %s", item.Text)
 			}
 		}
 		slices.Sort(items)
