@@ -211,19 +211,20 @@ func (self *userTeam4Narrow) open(ctx context.Context, t testing.TB) {
 	self.fay, self.fayPhone = enrollUserTeam4Member(ctx, t, self.world, team, self.ana, "fay", bridge.MemberRole_MEMBER_ROLE_ADMIN)
 	self.gus, self.gusPhone = enrollUserTeam4Member(ctx, t, self.world, team, self.ana, "gus", bridge.MemberRole_MEMBER_ROLE_ADMIN)
 	self.cleo, self.cleoLaptop = enrollUserTeam4Member(ctx, t, self.world, team, self.ana, "cleo", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+
+	// Ben's laptop is a stock ur. Ana admits it before he is an Admin, whose new devices take two signatures.
+	handles := *self.base
+	handles.Network, handles.Credential = team.T3Network, strings.TrimPrefix(self.ben.Root, "Bearer ")
+	self.benLaptop = handles.openNative(ctx, t, "ben-laptop")
+	approveUserStartSelectionDevice(ctx, t, self.ana, self.benLaptop.Binding, self.ben.MemberId)
+	self.benLaptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+
 	if _, err := team.FileStatement(ctx, self.ana, bridge.SignedType_SIGNED_ADMIN_SET, self.adminSet(self.ben, self.fay, self.gus)); err != nil {
 		self.world.FailProgress(t, "make Ben, Fay and Gus admins", err, nil)
 	}
 	if k, n := self.ana.Follower().Client().State().Threshold(); k != 2 || n != 4 {
 		t.Fatalf("the team's authority is %d of %d, want 2 of 4", k, n)
 	}
-
-	// Ben's laptop is a stock ur, admitted by his phone.
-	handles := *self.base
-	handles.Network, handles.Credential = team.T3Network, strings.TrimPrefix(self.ben.Root, "Bearer ")
-	self.benLaptop = handles.openNative(ctx, t, "ben-laptop")
-	approveUserStartSelectionDevice(ctx, t, self.benPhone, self.benLaptop.Binding, self.ben.MemberId)
-	self.benLaptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 
 	installUserTeam4SocketKey(ctx, t, team, self.ana)
 	self.openHost(ctx, t)
