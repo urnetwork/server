@@ -1049,6 +1049,11 @@ user stack default sidecare2e TestE2eUserHstr7 TestE2eUserHstr7Later
 user stack default sidecare2e TestE2eUserHstr8
 user stack default sidecare2e TestE2eUserHstr9
 user stack default sidecare2e TestE2eUserHstr10 TestE2eUserHstr10Limits
+user stack default sidecare2e TestE2eUserThr1 TestE2eUserThr1Enclave
+user stack default sidecare2e TestE2eUserThr2
+user stack default sidecare2e TestE2eUserThr3
+user stack default sidecare2e TestE2eUserThr4 TestE2eUserThr4Unconnected
+user stack default sidecare2e TestE2eUserThr5
 user stack default sidecare2e TestE2eUserThr6
 user stack default sidecare2e TestE2eUserThr7
 user stack default sidecare2e TestE2eUserThr8
