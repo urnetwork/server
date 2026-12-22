@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -381,6 +382,7 @@ func TestRotateProxyExitResentWithKeyRotatesOnce(t *testing.T) {
 // A device's exit rotation resent with its key moves the exit once, and the
 // resend is answered with the new exit, as for a proxy.
 func TestRotateClientExitResentWithKeyRotatesOnce(t *testing.T) {
+	server.UseIpDbFileForTest(t, filepath.Join("..", "local", "testdata", "config", "local", "mmdb", "geolite2.mmdb"))
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
