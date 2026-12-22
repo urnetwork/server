@@ -53,7 +53,7 @@ func parPlanAlone(ctx context.Context, plans *userPlanWorld, executable string) 
 	for _, pair := range [][2]string{{userPlanChatGptModel, parPlanModelAtEngy}, {parPlanModelAtEngy, userPlanChatGptModel}} {
 		shown, err := terminal.planConverse(t, ctx, []userPlanStep{{prompt: "set the models key?", answer: "y"}},
 			"models", "set", "--alternate="+pair[0]+"="+pair[1])
-		if err == nil || !strings.Contains(shown, "must be another provider of "+pair[0]) {
+		if err == nil || !strings.Contains(shown, userPlanChatGptModel+" is a subscription's model, which has one provider and takes no alternates") {
 			t.Fatalf("naming %s as an alternate of %s ended %v:\n%s", pair[1], pair[0], err, shown)
 		}
 	}
