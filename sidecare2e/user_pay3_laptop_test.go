@@ -106,6 +106,7 @@ func TestE2eUserPay3Laptop(t *testing.T) {
 		processor.AdvanceTo(world.clock.Now().Add(time.Second))
 		world.purchase(ctx, laptop.dana, &sidecar.ComputeCheckoutArgs{Credits: 25})
 		laptop.shows(ctx, sidecar.ComputeAccountStateActive, "suspended", 3)
+		checkUserPayPrivacy(t, world.World, nil, "Can we still use paid models?", "Not until you add credits.")
 	})
 	run.qualify(t, childOutput, ranChild)
 }

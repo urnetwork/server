@@ -408,6 +408,7 @@ func TestE2eUserPay4Run(t *testing.T) {
 		if err != nil || balance.HeldNanoUsd != 0 || balance.BalanceNanoUsd != 200*computeLedgerCredit-spent {
 			t.Fatalf("the balance after the run: %+v, %v", balance, err)
 		}
+		checkUserPayPrivacy(t, devices.World, devices.serviceLog, "Count the first shelf.", firstAnswer, "Count the second shelf.", secondAnswer)
 	})
 }
 
@@ -633,6 +634,7 @@ func TestE2eUserPay4Midnight(t *testing.T) {
 		devices.computeLedgerWorld.clock.AdvanceTo(midnight.AddDate(0, 0, 1))
 		devices.requireRefusedBy(ctx, agentId, 6*computeLedgerCredit, computemodel.ComputeBudgetAgent)
 		devices.spend(ctx, agentId, 5*computeLedgerCredit)
+		checkUserPayPrivacy(t, devices.World, nil, "Finish tonight")
 	})
 }
 
@@ -766,6 +768,8 @@ func TestE2eUserPay4Bot(t *testing.T) {
 		if err != nil || balance.HeldNanoUsd != 0 || balance.BalanceNanoUsd != 200*computeLedgerCredit-userPay4AgentReserve {
 			t.Fatalf("the balance after the child's one call: %+v, %v", balance, err)
 		}
+		checkUserPayPrivacy(t, devices.World, devices.serviceLog, "How much may you spend?", "Finish the inventory", "Hire a counter.",
+			"Count the first shelf.", "Nine boxes.")
 	})
 }
 

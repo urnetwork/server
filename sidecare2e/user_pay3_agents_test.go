@@ -217,6 +217,8 @@ func TestE2eUserPay3Agents(t *testing.T) {
 		if calls := len(devices.provider.Calls()); calls != 4 || devices.provider.Remaining() != 0 {
 			t.Fatalf("the provider served %d paid calls, want 4", calls)
 		}
+		checkUserPayPrivacy(t, devices.World, devices.serviceLog, "Count the first shelf.", firstAnswer, "Read the notes", editorAnswer,
+			secondShelf, localAnswer, localNotes, localGatewayAnswer, nightlyAnswer)
 	})
 }
 

@@ -187,6 +187,7 @@ func (self *userPay1Laptop) askBot(ctx context.Context, dana *sidecar.ComputeCli
 	if want := sidecar.ComputeSpendViewModelText(spend); got != want {
 		t.Fatalf("the Bot's model was told:\n%s\nand Dana's screen shows:\n%s", got, want)
 	}
+	checkUserPayPrivacy(t, self.world.World, nil, "where did my credits go?", "Most of it went to models.")
 }
 
 // Fails unless got and want are one JSON value.
