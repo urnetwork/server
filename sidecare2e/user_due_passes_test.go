@@ -568,6 +568,7 @@ func checkDue29Release(t testing.TB, stock *due26StockRun, zone, hastyClock, ste
 	if err != nil {
 		t.Fatal(err)
 	}
+	logDue26Calls(t, model)
 	sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 	world, space := newUserSdkWorld(t)
 	defer world.Close()
@@ -636,10 +637,11 @@ func checkDue29Clock(ctx context.Context, t testing.TB, desk *due26Desk, engine 
 	finished := step
 	finished.state = "done"
 	call := func(name string) string { return modelName + "-" + name }
+	// The plan's own result is timed before the plan is taken, so its count of the first pass shows from the next one.
 	turns := []due26Turn{
 		{holds: []string{secret}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, call("plan"), sidecar.AgentToolWorkPlan, due27Plan("note.json parses", 5, "in 20 minutes", step))}},
-		{holds: []string{call("plan") + ":", "first pass 0 of 1"}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, call("write"), "write", map[string]any{"path": "note.json", "content": "{\"ready\": true}\n"})}},
-		{holds: []string{call("write") + ":"}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, call("finish"), sidecar.AgentToolWorkPlan, due27Plan("note.json parses", 5, "in 20 minutes", finished))}},
+		{holds: []string{call("plan") + ":"}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, call("write"), "write", map[string]any{"path": "note.json", "content": "{\"ready\": true}\n"})}},
+		{holds: []string{call("write") + ":", "first pass 0 of 1"}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, call("finish"), sidecar.AgentToolWorkPlan, due27Plan("note.json parses", 5, "in 20 minutes", finished))}},
 		{holds: []string{call("finish") + ":"}, turn: &computetest.ScriptedTurn{Text: []string{"The note is ready."}}},
 	}
 	first := len(engine.Calls())
@@ -661,7 +663,7 @@ func checkDue29Clock(ctx context.Context, t testing.TB, desk *due26Desk, engine 
 	checkDue26Calls(t, calls, turns)
 	for index, made := range calls {
 		if told := due29Countdown.MatchString(due26Told(made)); told != (countdown && index > 0) {
-			t.Fatalf("%s was told a countdown at call %d: %t, wanted %t", modelName, index, told, countdown && index > 0)
+			t.Errorf("%s was told a countdown at call %d: %t, wanted %t", modelName, index, told, countdown && index > 0)
 		}
 	}
 }
