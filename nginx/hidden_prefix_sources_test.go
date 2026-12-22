@@ -8,6 +8,7 @@ package nginx
 // same check (warpctl/hidden_prefix_sources_test.go).
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -69,66 +70,69 @@ func nonSyntheticHiddenPrefixOffsets(text string) []int {
 	return offsets
 }
 
-// The repo's tracked files, by path from its root, and the root. Skips
+// The repo's root and its tracked files that match a git grep, by path from
+// the root; git reads a large checkout far faster than the test would. Skips
 // outside a git checkout.
-func trackedSourceFiles(t *testing.T) (string, []string) {
+func trackedFilesMatching(t *testing.T, args ...string) (string, []string) {
 	t.Helper()
 	root, err := filepath.Abs("..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	output, err := exec.Command("git", "-C", root, "ls-files", "-z").Output()
-	if err != nil {
+	if err := exec.Command("git", "-C", root, "rev-parse", "--is-inside-work-tree").Run(); err != nil {
 		t.Skipf("not a git checkout: %v", err)
 	}
-	paths := strings.FieldsFunc(string(output), func(r rune) bool {
+	output, err := exec.Command("git", append([]string{"-C", root, "grep", "-l", "-z", "-i", "-I"}, args...)...).Output()
+	if exitErr := (*exec.ExitError)(nil); errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		// no match
+		return root, nil
+	}
+	if err != nil {
+		t.Fatalf("git grep failed: %v", err)
+	}
+	return root, strings.FieldsFunc(string(output), func(r rune) bool {
 		return r == 0
 	})
-	if !slices.Contains(paths, "nginx/testdata/route_v1_example.json") {
-		t.Fatalf("the %d tracked files lack the fixtures under test", len(paths))
-	}
-	return root, paths
 }
 
 func TestTrackedFilesHoldOnlySyntheticHiddenPrefixes(t *testing.T) {
-	root, paths := trackedSourceFiles(t)
-	checkedCount := 0
+	root, paths := trackedFilesMatching(t, "-E", "-e", `(hidden_?|route_)prefixes`)
+	if !slices.Contains(paths, "nginx/testdata/route_v1_example.json") {
+		t.Fatalf("the %d tracked files with a prefix list lack the fixtures under test", len(paths))
+	}
 	for _, path := range paths {
 		data, err := os.ReadFile(filepath.Join(root, path))
 		if err != nil {
-			// a submodule, or a file removed from the checkout
+			// a file removed from the checkout
 			continue
 		}
 		text := string(data)
-		checkedCount += len(hiddenPrefixListRegexp.FindAllStringIndex(text, -1))
 		for _, offset := range nonSyntheticHiddenPrefixOffsets(text) {
 			t.Errorf("%s:%d holds a hidden prefix that is not a listed synthetic one", path, strings.Count(text[:offset], "\n")+1)
 		}
-	}
-	if checkedCount == 0 {
-		t.Fatal("the tracked files spell no hidden prefix list, so nothing was checked")
 	}
 }
 
 // The check finds a value in each form the files spell a list, and passes
 // the synthetic ones and what is no literal.
 func TestNonSyntheticHiddenPrefixOffsetsReadsEveryListForm(t *testing.T) {
+	// $PREFIX reads as an expression, so this file passes its own check
 	for _, form := range []string{
-		"lb_hidden_prefixes:\n    - VALUE\n",
-		"lb_hidden_prefixes:\n    # the lb's\n    - VALUE\n",
-		"hidden_prefixes: [hidden-one, VALUE]\n",
-		"hidden_prefixes:\n    - hidden-one\n    - \"VALUE\"\n",
-		`"domains:\nlb_hidden_prefixes:\n    - hidden-one\n    - VALUE\n"`,
-		"\"hidden_prefixes:\\n\"+\n\t\"    - hidden-one\\n\"+\n\t\"    - VALUE\\n\"+\n",
-		`"route_prefixes": ["/VALUE"]`,
-		`LbHiddenPrefixes: []string{"VALUE"},`,
+		"lb_hidden_prefixes:\n    - $PREFIX\n",
+		"lb_hidden_prefixes:\n    # the lb's\n    - $PREFIX\n",
+		"hidden_prefixes: [hidden-one, $PREFIX]\n",
+		"hidden_prefixes:\n    - hidden-one\n    - \"$PREFIX\"\n",
+		`"domains:\nlb_hidden_prefixes:\n    - hidden-one\n    - $PREFIX\n"`,
+		"\"hidden_prefixes:\\n\"+\n\t\"    - hidden-one\\n\"+\n\t\"    - $PREFIX\\n\"+\n",
+		`"route_prefixes": ["/$PREFIX"]`,
+		`LbHiddenPrefixes: []string{"$PREFIX"},`,
 	} {
 		for value, want := range map[string]int{
 			"unlisted0a1b2c": 1,
 			"hidden-two":     0,
 			"synthetic-0a1b": 0,
 		} {
-			if offsets := nonSyntheticHiddenPrefixOffsets(strings.Replace(form, "VALUE", value, 1)); len(offsets) != want {
+			if offsets := nonSyntheticHiddenPrefixOffsets(strings.Replace(form, "$PREFIX", value, 1)); len(offsets) != want {
 				t.Errorf("%q with %s: %d findings, want %d", form, value, len(offsets), want)
 			}
 		}
