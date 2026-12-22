@@ -262,7 +262,8 @@ func (self *userTierStorageOwner) tierErasePaper(ctx context.Context, papers *ti
 	}
 }
 
-// The app may add nothing either, and is told why: the balance ran out, which it opens the credits' sheet on.
+// The app may add nothing either, and is told that a payment lifts it: a suspended store refuses as storage the person can
+// pay to write to again (server's networkStorageSuspendedRefusal), and the app's own warning names the balance.
 func (self *userTierStorageOwner) tierAppRefused(ctx context.Context, repoId sidecar.Id) {
 	self.t.Helper()
 	appId, err := sdk.ParseId(repoId.String())
@@ -278,7 +279,7 @@ func (self *userTierStorageOwner) tierAppRefused(ctx context.Context, repoId sid
 		s12SdkCallback(func(result *sdk.SidecarResult, err error) { answers <- &answer{result: result, err: err} }))
 	select {
 	case got := <-answers:
-		if got.err != nil || got.result == nil || got.result.Ok || got.result.Code != "EVS_QUOTA_PAYMENT" || !strings.Contains(got.result.Message, "insufficient_quota") {
+		if got.err != nil || got.result == nil || got.result.Ok || got.result.Code != "EVS_QUOTA_PAYMENT" {
 			self.t.Fatalf("the read-only store answered the app's new file with %+v, %v", got.result, got.err)
 		}
 	case <-ctx.Done():
