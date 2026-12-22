@@ -32,6 +32,7 @@ const (
 // fixed local fixture suite, and reports through the native Harness and EVS.
 func TestE2eUserEnc2HostedReport(t *testing.T) {
 	requireUserSdkFixture(t)
+	qualification := newUserVariantRun(t, "ENC-2", "default")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t)
 		defer world.Close()
@@ -149,6 +150,7 @@ func TestE2eUserEnc2HostedReport(t *testing.T) {
 			t.Fatalf("the reviewer inbox pass returned %d deliveries and %d wake refusals", len(other), len(refused))
 		}
 
+		userEncRestartVaults(t, world, qualification)
 		desktopReport := awaitUserEnc2Report(ctx, t, "desktop", opened, func(step context.Context) (*sidecar.AgentPersonInbox, error) {
 			return person.PersonInbox(step, &sidecar.AgentPersonInboxArgs{Thread: opened.Thread})
 		})
@@ -178,6 +180,7 @@ func TestE2eUserEnc2HostedReport(t *testing.T) {
 		}
 		userBot4CallContains(t, calls[0], []string{enc2Prompt}, nil)
 		userBot4CallContains(t, calls[1], []string{enc2Report}, nil)
+		qualification.Complete()
 		t.Log("Dana's desktop and phone verified the same signed build report, and the desktop rebuilt the worker's original context")
 	})
 }

@@ -895,13 +895,18 @@ func newUserVariantMailWorld(t testing.TB, settings *userVariantSettings) *userV
 // case's own passes phone.presence to sdk.NewSidecarLocal for this, as openUserSdkApp does.
 func (self *userVariantWorld) AllowPhoneApprovals(ctx context.Context, t testing.TB) {
 	t.Helper()
-	phone := self.Phone
+	allowUserSdkPresence(ctx, t, self.Phone, self.Network.MemberId())
+}
+
+// AllowPhoneApprovals for any member's phone.
+func allowUserSdkPresence(ctx context.Context, t testing.TB, phone *userSdkPhone, presenceMemberId sidecar.Id) {
+	t.Helper()
 	person, ok := phone.presence.(*userHumanAuthenticator)
 	if !ok {
-		t.Fatal("Dana's phone has no passkey")
+		t.Fatal("the phone has no passkey")
 	}
 	identity := phone.app.Core().Identity()
-	networkId, memberId := identity.NetworkId.String(), self.Network.MemberId().String()
+	networkId, memberId := identity.NetworkId.String(), presenceMemberId.String()
 	want := base64.StdEncoding.EncodeToString(person.keyId)
 	registered := func() (bool, error) {
 		keyIds, err := phone.app.RegisteredPresenceKeyIds(networkId, memberId, identity.Generation)
