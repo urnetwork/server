@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -136,8 +137,9 @@ type directComputeExtension struct {
 	models func(context.Context, *directComputeWorld) []*protocol.InferCatalogModel
 	// The broker's adapters in place of the registered ones.
 	adapters func(*computetest.FakeInferenceProvider) (map[computeservice.ComputeProviderId]computeservice.ComputeProviderConstructor, error)
-	// Edits each enrolled device's settings before it starts.
+	// Edits each enrolled device's settings before it starts. laptop then edits those of a network's first device alone.
 	device func(*sidecar.SidecarSettings)
+	laptop func(*sidecar.SidecarSettings)
 	// Edits the dependencies of each broker run, and each caller's fixture.
 	deps   func(*computeservice.ComputeEngineDeps)
 	caller func(*sidecar.EnrolledDirectInferTestArgs)
@@ -629,6 +631,10 @@ func (self *directComputeWorld) configureDirectDevice(name string, settings *sid
 	if self.extension != nil && self.extension.device != nil {
 		self.extension.device(settings)
 	}
+	// a network numbers its devices from 0
+	if self.extension != nil && self.extension.laptop != nil && strings.HasSuffix(name, "-0") {
+		self.extension.laptop(settings)
+	}
 }
 
 // Uses the existing enrolled device, vault and verified policy with the private provider transport.
@@ -694,6 +700,8 @@ type directFixtureSigner struct {
 	key     *computetest.FakeBtauthSigner
 	sellers map[computeservice.ComputeProviderId]*computetest.FakeBtauthSigner
 	sign    atomic.Int64
+	// the signatures of the broker's own usage lookups, which sign counts too
+	lookup atomic.Int64
 }
 
 // The hotkey of provider's calls, nil for a provider this world does not have.
@@ -738,6 +746,10 @@ func (self *directFixtureSigner) SignBtauth(_ context.Context, provider computes
 		return nil, err
 	}
 	self.sign.Add(1)
+	// btauth/1's third line is the method, and the one GET the broker sends is its lookup
+	if lines := strings.SplitN(string(message), "\n", 4); len(lines) == 4 && lines[2] == http.MethodGet {
+		self.lookup.Add(1)
+	}
 	return self.keyOf(provider).SignMessage(message)
 }
 

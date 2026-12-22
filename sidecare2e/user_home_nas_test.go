@@ -27,7 +27,6 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/pushservice"
-	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -325,7 +324,7 @@ func (self *home3Store) wakePhone(ctx context.Context, t testing.TB, closing *ca
 	phone := &userLifeWakePhone{
 		userRecordApprovalWake: &userRecordApprovalWake{
 			redis: host.Redis, clientId: connect.Id(identity.ClientId), settled: make(chan *pushservice.WakeSettled, 64),
-			vendor: sidecartest.NewFakeWakeVendor(sdk.SidecarPushPlatformApns, host.ClockOrReal()),
+			vendor: newCaseWakeVendor(world.World, sdk.SidecarPushPlatformApns),
 		},
 		phone: world.Phone, platform: sdk.SidecarPushPlatformApns, sidecarId: identity.SidecarId,
 	}

@@ -79,7 +79,9 @@ type site6SearchHit struct {
 
 // What a search of the page has found so far.
 type site6Search struct {
-	Hits []*site6SearchHit `json:"hits"`
+	SearchId string            `json:"search_id"`
+	Hits     []*site6SearchHit `json:"hits"`
+	Done     bool              `json:"done"`
 }
 
 // What the page's search keeps and may fetch.
@@ -546,12 +548,22 @@ func (self *site6Sam) requireLetter(ctx context.Context, t testing.TB, tab strin
 func (self *site6Sam) requireSearch(ctx context.Context, t testing.TB, tab string, subject string) {
 	t.Helper()
 	var last *sitePageReply
+	// a search goes on until its last page, and one that ends without the letter is asked again
+	searchId := ""
 	if err := self.page.await(ctx, func() bool {
-		last = self.page.Call(ctx, t, tab, "search", map[string]any{"query": subject})
+		if searchId == "" {
+			last = self.page.Call(ctx, t, tab, "search", map[string]any{"query": subject})
+		} else {
+			last = self.page.Call(ctx, t, tab, "searchMore", searchId)
+		}
+		searchId = ""
 		view := struct{ Search *site6Search }{}
 		last.into(t, &view)
 		if !last.Ok || view.Search == nil {
 			return false
+		}
+		if !view.Search.Done {
+			searchId = view.Search.SearchId
 		}
 		for _, hit := range view.Search.Hits {
 			if hit.RepoId != self.mailbox.String() {

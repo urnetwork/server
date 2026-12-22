@@ -671,6 +671,21 @@ func userTeamDomainHandoff(t testing.TB, ctx context.Context, stack *dnsCertsSta
 	t.Log("The successor's fresh signed-in claim now serves its own app and certificate at the same private hostname")
 }
 
+// Moves the claim's verification and its last check in time, so that check was at checkedAt.
+func ageUserTeamDomainClaim(t testing.TB, ctx context.Context, claim *userTeamDomainClaim, checkedAt time.Time) {
+	t.Helper()
+	server.Tx(ctx, func(tx server.PgTx) {
+		tag := server.RaisePgResult(tx.Exec(ctx, `
+			UPDATE network_domain SET verify_time = verify_time + ($4::timestamp - check_time), check_time = $4
+			WHERE network_id = $1 AND domain = $2 AND check_time = $3 AND verify_time IS NOT NULL AND fail_time IS NULL
+		`, claim.team.NetworkId, claim.domain, claim.checkedAt, checkedAt))
+		if tag.RowsAffected() != 1 {
+			t.Fatalf("%s has no healthy check at %s to move", claim.domain, claim.checkedAt)
+		}
+	})
+	claim.checkedAt = checkedAt
+}
+
 // Ana removes the record: the daily check fails for seven days, and the domain goes with the next. failing runs on the
 // last of those days, with the instant the run began.
 func userTeamDomainLapse(t testing.TB, ctx context.Context, world *World, proof *userTeamDomainProof, claim *userTeamDomainClaim, failing func(since time.Time)) {
@@ -681,6 +696,9 @@ func userTeamDomainLapse(t testing.TB, ctx context.Context, world *World, proof 
 	if settings.RecheckInterval != day || settings.DropAfter != failingDays*day {
 		t.Fatal("the domain's published daily and seven-day windows changed")
 	}
+	// the last check drops the domain now, so whatever reads that departure by the server's own clock finds it past
+	const lapseDays = 1 + 1 + failingDays
+	ageUserTeamDomainClaim(t, ctx, claim, server.NowUtc().Add(-lapseDays*day))
 	check := func(at time.Time, checked, failed, dropped int) {
 		t.Helper()
 		// The scheduled task calls this same pass with server.NowUtc. Supply

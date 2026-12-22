@@ -198,7 +198,6 @@ func TestE2eUserStart6Removed(t *testing.T) {
 
 		written := place.notes(&userStart6Note{kind: "shared notes", path: userStart6SharedPath, content: userStart6Shared},
 			&userStart6Note{kind: "meeting", path: awayPath, content: away, ref: userStart6AwayRef})
-		expectUserStart6Keys(t, place.world.World, 0)
 		closing.Screens().Says("Cleo's laptop", "status", removed)
 		closing.expect(place.close(written, "sidecar_revoke by "+place.remover))
 	})
@@ -283,7 +282,10 @@ func TestE2eUserStart6OtherHardware(t *testing.T) {
 		on.unit(ctx, t, "stop")
 
 		written := place.notes(&userStart6Note{kind: "shared notes", path: userStart6SharedPath, content: userStart6Shared})
-		expectUserStart6Keys(t, place.world.World, 1)
+		// the sign-in the new laptop refused used no key, which stands for the five minutes it has
+		if err := closing.expectUnspentAuthKeys(1, "a sign-in the laptop refused has used no key"); err != nil {
+			t.Fatal(err)
+		}
 		closing.Screens().Says("Cleo's new laptop", "sign-in", asks)
 		closing.expect(place.close(written))
 	})

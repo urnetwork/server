@@ -62,8 +62,6 @@ TestE2eUserStart1EnrollmentResumesAfterEachCut	host-table	store5
 TestE2eUserStart1RefusesAnotherGenesis	host-table	store5
 TestE2eUserStart2	host-table	store5
 TestE2eUserStart2RefusesASwappedKey	host-table	store5
-TestE2eUserStart2RefusesForgedKeys	host-table	store5
-TestE2eUserStart2SelfAdmitOffNeedsAnAdmin	host-table	store5
 TestE2eUserStart3	host-table	store5
 TestE2eUserStart4	host-table	store5
 TestE2eUserStart4ClosesWhatThePhoneHadOpen	host-table	store5
@@ -239,6 +237,13 @@ TestE2eUserRec6TwoVersions	host-table	store5
 TestE2eUserRec6TwoVersions	release-ur	store5
 TestE2eUserRec6UntrustedFolder	host-table	store5
 TestE2eUserRec6UntrustedFolder	release-ur	store5
+TestE2eUserBw1	host-table	store5
+TestE2eUserBw1TwoDevices	host-table	store5
+TestE2eUserBw2	host-table	store5
+TestE2eUserBw2ReceiverRestart	host-table	store5
+TestE2eUserBw2FiveThousand	host-table	store5
+TestE2eUserBw3	host-table	store5
+TestE2eUserBw4	host-table	store5
 TestE2eUserAttach17	js-program	UR_ATTACH17_VERIFIER=sidecar/sidecartest/cmd/attestverify	sidecar_page
 TestE2eUserRec7	host-table	store5
 TestE2eUserNotice9	host-table	store5
@@ -254,6 +259,7 @@ TestE2eUserBw14	host-table	store5
 TestE2eUserBw15	host-table	store5
 TestE2eUserBw16	host-table	store5
 TestE2eUserFind1	host-table	store5
+TestE2eUserFind1Team	host-table	store5
 TestE2eUserFind2	host-table	store5
 TestE2eUserFind2Lies	host-table	store5
 TestE2eUserBw9	host-table	store5
