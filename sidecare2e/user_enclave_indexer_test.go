@@ -371,6 +371,9 @@ func (self *userEnc4Phone) grant(t testing.TB, target sidecar.EnclaveLifecycleTa
 		if err := self.app.Enclaves().GrantMailbox(true); err == nil {
 			t.Error("Cleo's grant stood before she read who runs the indexer")
 		}
+		if shown, err := self.app.Disclosures(); err != nil || !strings.Contains(shown, userEnc4Notice) {
+			t.Fatalf("Cleo's app shows no %s: %s, %v", userEnc4Notice, shown, err)
+		}
 		if err := self.app.AckDisclosure(userEnc4Notice); err != nil {
 			t.Fatalf("Continue on %s: %v", userEnc4Notice, err)
 		}

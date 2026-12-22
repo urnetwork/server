@@ -492,9 +492,7 @@ func (self *userEncWorld) reach(ctx context.Context, t testing.TB, room *userImp
 func (self *userEncWorld) measure(ctx context.Context, t testing.TB, room *userImportRoom) {
 	t.Helper()
 	self.settings.Measured.measure(ctx, t, self.userImportRoomWorld, room)
-	if err := self.desk.app.AckDisclosure(par15RoomDisclosure); err != nil {
-		t.Fatalf("Continue on %s: %v", par15RoomDisclosure, err)
-	}
+	self.readsNotice(t, par15RoomDisclosure)
 }
 
 // Gives the enclave back to the provider its broker started it at.
