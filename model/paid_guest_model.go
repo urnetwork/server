@@ -40,7 +40,8 @@ func usableAuthUserIds(ctx context.Context, query server.PgCanQuery, userIds []s
 	return usable
 }
 
-// The networks among networkIds with a plan or paid data that has not ended.
+// The networks among networkIds with a plan or paid data that has not ended. The
+// data of a Play data plan has only a subsidy revenue, and no renewal beside it.
 func paidNetworkIdsInTx(ctx context.Context, tx server.PgTx, networkIds []server.Id, now time.Time) map[server.Id]bool {
 	paid := map[server.Id]bool{}
 	result, err := tx.Query(
@@ -52,7 +53,7 @@ func paidNetworkIdsInTx(ctx context.Context, tx server.PgTx, networkIds []server
 			UNION
 			SELECT network_id
 			FROM transfer_balance
-			WHERE network_id = ANY($1) AND active AND $2 < end_time AND 0 < net_revenue_nano_cents
+			WHERE network_id = ANY($1) AND active AND $2 < end_time AND paid AND (NOT pro OR 0 < net_revenue_nano_cents)
 		`,
 		networkIds,
 		now.UTC(),
