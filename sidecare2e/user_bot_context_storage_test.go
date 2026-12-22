@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -140,10 +141,11 @@ func userBot4ShareOmitted(ctx context.Context, t testing.TB, record *sidecar.Sid
 func TestE2eUserBot4Storage(t *testing.T) {
 	reportUserCase(t, "BOT-4", "hosted")
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "BOT-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model := newUserBot4WindowModel(t, true, userBot4ShareWindow)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t, func(settings *WorldSettings) { settings.EvsUsageWindow = userBot4ShareUsageWindow })
+		world, space := newUserSdkWorld(t, closing.join, func(settings *WorldSettings) { settings.EvsUsageWindow = userBot4ShareUsageWindow })
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
@@ -346,5 +348,35 @@ func TestE2eUserBot4Storage(t *testing.T) {
 		if plan := userBot4Decode[sidecar.SessionContinuePlan](t, func() (string, error) { return view.ContinuePlan(spec) }); plan.RunId != heldId || plan.Cut || plan.Live {
 			t.Fatalf("the run after the vault's return: %+v", plan)
 		}
+		const erased = "erased conversation"
+		closing.Effects().Did(erased, largestId.String())
+		closing.Effects().Read(erased, func(context.Context) ([]string, error) {
+			answer, err := view.Runs("{}")
+			if err != nil {
+				return nil, err
+			}
+			left := &sidecar.SessionSizes{}
+			if err := json.Unmarshal([]byte(answer), left); err != nil {
+				return nil, err
+			}
+			ids := []string{}
+			for _, run := range left.Runs {
+				if 0 < run.ErasedCount {
+					ids = append(ids, run.RunId.String())
+				}
+			}
+			return ids, nil
+		})
+		showUserBotOutput(closing, "phone", "the warning past the share", userBot4Json(t, full), full.Warning)
+		showUserBotOutput(closing, "laptop", "the phone's note", note.String(), strings.TrimSpace(userBot4ShareNote))
+		plantUserBotWords(closing, map[string][]string{"a file's text": {strings.TrimSpace(userBot4ShareNote)}})
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: laptop.Follower().Client(),
+			deviceNames: map[sidecar.Id]string{laptop.Sidecar().Identity().SidecarId: "laptop", core.Identity().SidecarId: "phone"},
+			files: []*caseRepoFile{{repo: laptop.Sidecar().EvsClient().Repo(repoId), path: "note.txt",
+				versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(userBot4ShareNote)}}}},
+			statements: []string{"sidecar_admit by laptop", "repo_create by phone", "repo_grant by laptop", "repo_create(vault) by phone"},
+		})
+		closing.finish(ctx, t)
 	})
 }

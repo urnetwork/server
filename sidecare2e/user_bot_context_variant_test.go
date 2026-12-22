@@ -154,6 +154,7 @@ func (self *userBot4VariantJourney) check(ctx context.Context, t testing.TB, at 
 func runUserBot4Variant(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "BOT-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		onStore := run.Variant == userVariantStore
@@ -199,6 +200,7 @@ func runUserBot4Variant(t *testing.T, run *userVariantRun) {
 		if desk != phone {
 			phone.open(ctx, t, journey.vaultId)
 		}
+		closing.Screens().Reads("phone", "Dana's conversations", func(context.Context) (string, error) { return phone.view.Runs("{}") })
 
 		agentText, err := desk.view.NewAgent(userBot4Json(t, map[string]string{"name": "dana-starts", "model": desk.modelName}))
 		if err != nil {
@@ -263,6 +265,20 @@ func runUserBot4Variant(t *testing.T, run *userVariantRun) {
 			t.Fatalf("api holds a log to %d", tip)
 		}
 		privacy.Check(ctx, t)
+		closing.Screens().Says("phone", "Dana's conversations", continuedRunId.String(), forkRunId.String())
+		showUserBotOutput(closing, "phone", "the end of the conversation", userBot4Json(t, calls[len(calls)-1].Request.Messages), bot4ContinuePrompt, bot4ManualSummary)
+		plantUserBotWords(closing, map[string][]string{"a prompt": {bot4ContinuePrompt}, "a summary": {bot4ManualSummary}})
+		phoneCore := phone.phone.app.Core()
+		deviceNames := map[sidecar.Id]string{phoneCore.Identity().SidecarId: "phone"}
+		statements := []string{"repo_create(vault) by phone"}
+		if onStore {
+			deviceNames[world.Nas.Binding.SidecarId], deviceNames[world.Laptop.Binding.SidecarId], deviceNames[desk.id()] = "nas", "laptop", "desk"
+			statements = []string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create(vault) by desk"}
+		}
+		closing.expect(&caseNetwork{
+			network: world.Network, client: phoneCore.ConfigFollower().Client(), community: true, deviceNames: deviceNames, statements: statements,
+		})
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }

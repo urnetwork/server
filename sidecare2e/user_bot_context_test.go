@@ -78,6 +78,7 @@ func TestE2eUserBot4(t *testing.T) {
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
+	closing := newCaseClose(t, "BOT-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		longPrompt := strings.Repeat("Rehearsal participants checked the stage plan. ", 2200)
 		desktopModel := newUserBot4Model(t, false,
@@ -89,7 +90,7 @@ func TestE2eUserBot4(t *testing.T) {
 			userBot4Turn(bot4DeskModel, bot4LongTail, bot4LongTailReply),
 		)
 		sidecar.UseInferReleaseManifestForTest(t, desktopModel.Manifest())
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
@@ -181,6 +182,7 @@ func TestE2eUserBot4(t *testing.T) {
 		}
 		phoneHarness := userBot4Harness(t, phoneCore, mobileModel)
 		phoneView := userBot4PhoneView(t, phone.app)
+		showUserBotView(t, closing, "phone", "the bot's run", phoneView, bot4ContinueReply, bot4ManualSummary, "The room remains reserved.")
 		otherAgentText, err := phoneView.NewAgent(userBot4Json(t, map[string]string{"name": "dana-train-notes", "model": bot4PhoneModel}))
 		if err != nil {
 			t.Fatal(err)
@@ -398,6 +400,30 @@ func TestE2eUserBot4(t *testing.T) {
 		phoneAgent.Close()
 		other.Close()
 		userBot4Crash(ctx, t, phone, phoneId, witnessRecord, vaultId)
+		showUserBotOutput(closing, "phone", "the sessions", userBot4Json(t, sizes), sourceRunId.String(), continuedRunId.String())
+		plantUserBotWords(closing, map[string][]string{
+			"a prompt": {bot4FirstPrompt, bot4ContinuePrompt, bot4ForkPrompt}, "an answer": {bot4SecondAnswer, bot4ContinueReply, bot4ForkReply},
+			"a summary": {bot4ManualSummary, bot4AutoSummary},
+		})
+		const written = "answer in the signed runs"
+		effects := closing.Effects()
+		for _, run := range []sidecar.Id{sourceRunId, sourceRunId, continuedRunId, continuedRunId, fork.NewRunId} {
+			effects.Did(written, run.String())
+		}
+		effects.Read(written, func(ctx context.Context) ([]string, error) {
+			runs := []string{}
+			for _, run := range []sidecar.Id{sourceRunId, continuedRunId, fork.NewRunId} {
+				view, err := witnessRecord.SessionReader().Open(ctx, vaultId, run)
+				if err != nil {
+					return nil, err
+				}
+				runs = append(runs, slices.Repeat([]string{run.String()}, len(view.Calls))...)
+			}
+			return runs, nil
+		})
+		expectUserBotNetwork(closing, network, map[sidecar.Id]string{desktopId: "desktop", witnessId: "witness", phoneId: "phone"},
+			"sidecar_admit by desktop", "repo_create(vault) by desktop", "sidecar_admit by desktop")
+		closing.finish(ctx, t)
 		qualification.finish(t, world)
 	})
 }

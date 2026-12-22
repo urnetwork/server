@@ -45,6 +45,7 @@ func newUserBot4CliWorld(t testing.TB) (*World, *sidecar.SidecarSettings) {
 		t.Fatalf("the test and ur need one synthetic .example host table: %v", err)
 	}
 	settings := DefaultWorldSettings()
+	settings.CaseClose = caseCloseRunning.Load()
 	settings.Hosts.DnsRoot = client.UserRoot + "."
 	settings.T3 = sidecart3.DefaultT3WorldSettings()
 	settings.T3.Domain = strings.TrimPrefix(origin.Host, "api.")
@@ -61,6 +62,14 @@ func newUserBot4CliWorld(t testing.TB) (*World, *sidecar.SidecarSettings) {
 // Dana's laptop: stock ur's own daemon, unlocked at its terminal, enrolled with a one-use key and approved from her desk.
 func enrollUserBot4Laptop(ctx context.Context, t testing.TB, world *World, client *sidecar.SidecarSettings, network *WorldNetwork, binary string) *s5NativeUr {
 	t.Helper()
+	laptop, _ := bindUserBot4Laptop(ctx, t, world, client, network, binary)
+	return laptop
+}
+
+// The same, with the identity the laptop enrolled as.
+func bindUserBot4Laptop(ctx context.Context, t testing.TB, world *World, client *sidecar.SidecarSettings, network *WorldNetwork,
+	binary string) (*s5NativeUr, *sidecar.SidecarIdentityBinding) {
+	t.Helper()
 	laptop := startUserStartSelectionDaemon(ctx, t, newUserStartSelectionProfile(t, binary, world, client, t.TempDir()))
 	t.Cleanup(laptop.close)
 	if err := laptop.waitReady(ctx); err != nil {
@@ -75,7 +84,7 @@ func enrollUserBot4Laptop(ctx context.Context, t testing.TB, world *World, clien
 	binding := enrollUserStartSelectionNetwork(ctx, t, laptop, world, network, bearer)
 	approveUserStartSelectionDevice(ctx, t, network.Owner(), binding, network.MemberId())
 	awaitUserStartSelectionNetworks(ctx, t, laptop, binding)
-	return laptop
+	return laptop, binding
 }
 
 // Runs ur on the laptop's terminal and answers its one question. shown is what the command must print before it asks;
@@ -112,6 +121,7 @@ func TestE2eUserBot4Terminal(t *testing.T) {
 		t.Fatal(nativePublicTlsBinaryEnv + " must be an absolute path")
 	}
 	requireLoopbackOnly(t, "BOT-4's terminal")
+	closing := newCaseClose(t, "BOT-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		scripted := newUserBot4Model(t, false,
 			userBot4Turn(bot4DeskModel, bot4CliPrompt, bot4CliAnswer), userBot4Turn(bot4DeskModel, bot4SecondPrompt, bot4SecondAnswer))
@@ -151,13 +161,37 @@ func TestE2eUserBot4Terminal(t *testing.T) {
 		userBot4Flush(ctx, t, record)
 		runId := agent.Run().Id()
 
-		laptop := enrollUserBot4Laptop(ctx, t, world, client, network, binary)
+		laptop, binding := bindUserBot4Laptop(ctx, t, world, client, network, binary)
 		// ur prints the refusal and fails: the desk has the conversation open, and the refusal names it
 		awaitUserBot4CliRefusal(ctx, t, laptop, "run "+runId.String()+" is live: device:"+desk.Identity().SidecarId.String()+" holds it",
 			"harness", "continue", runId.String())
 		agent.Close()
 		userBot4CliActs(ctx, t, laptop, record, vaultId, runId, &userBot4CliRun{model: bot4DeskModel,
 			prompts: []string{bot4CliPrompt, bot4SecondPrompt}, kept: []string{bot4Phrase, bot4CliAnswer, bot4SecondAnswer}, hidden: []string{bot4CliAddress}})
+		const listed = "conversation in the laptop's list"
+		closing.Effects().Did(listed, runId.String())
+		closing.Effects().Read(listed, func(ctx context.Context) ([]string, error) {
+			output, err := laptop.run(ctx, "harness", "runs")
+			if err != nil {
+				return nil, err
+			}
+			runs := []string{}
+			for _, line := range strings.Split(output, "\n") {
+				if id, _, found := strings.Cut(line, "  "); found {
+					if _, err := sidecar.ParseId(id); err == nil {
+						runs = append(runs, id)
+					}
+				}
+			}
+			return runs, nil
+		})
+		closing.Screens().Reads("laptop", "ur harness runs", func(ctx context.Context) (string, error) { return laptop.run(ctx, "harness", "runs") })
+		closing.Screens().Says("laptop", "ur harness runs", runId.String())
+		showUserBotAgents(closing, "desk", "the conversation", []string{bot4CliAnswer, bot4SecondAnswer}, bot4CliAnswer)
+		plantUserBotWords(closing, map[string][]string{"an answer": {bot4CliAnswer, bot4SecondAnswer}})
+		expectUserBotNetwork(closing, network, map[sidecar.Id]string{desk.Identity().SidecarId: "desk", binding.SidecarId: "laptop"},
+			"repo_create(vault) by desk", "sidecar_admit by desk")
+		closing.finish(ctx, t)
 	})
 }
 
