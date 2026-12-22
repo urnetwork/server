@@ -77,6 +77,8 @@ func DefaultSafeDeskSettings() *SafeDeskSettings {
 type safeDeskArgs struct {
 	// The case whose shared close ends the desk's test (newSafeClose), empty for none.
 	Case string
+	// Why that close leaves its privacy check out, empty for safeCloseSameDesk.
+	Privacy string
 	// The network's name.
 	Name string
 	// Runs once every device has its policy, nil for nothing.
@@ -186,7 +188,7 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 	t.Helper()
 	var closing *caseClose
 	if args.Case != "" {
-		closing = newSafeClose(t, args.Case, safeCloseSameDesk, safeCloseUnbought)
+		closing = newSafeClose(t, args.Case, cmp.Or(args.Privacy, safeCloseSameDesk), safeCloseUnbought)
 	}
 	requireUserSdkFixture(t)
 	executable := safeDeskUr(t)
