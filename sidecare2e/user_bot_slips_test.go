@@ -835,15 +835,10 @@ func TestE2eUserBot9CutAnswers(t *testing.T) {
 		const split = "Shorten or split the tool call and try again."
 		first, second := desk.canary("the first half of the parser's story")+"\n", desk.canary("the second half of the parser's story")+"\n"
 		const prompt, answer = "Write the parser's story in two parts.", "Both parts are written."
-		// the plan names both files, so neither write is outside its first pass
-		plan := agent.prompted(prompt, userBot9Call(t, "plan-story", sidecar.AgentToolWorkPlan, map[string]any{
-			"goal": "The parser's story", "done": "Both files hold their half", "first_pass": []string{"write"}, "deadline": "in an hour",
-			"steps": []map[string]any{{"id": "write", "title": "Write the story", "makes": []string{"story.md", "more.md"}, "state": string(sidecar.AgentWorkDoing)}},
-		}))
-		cut := agent.after("plan-story", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{
-			userBot9Call(t, "cut-first", "write", map[string]any{"path": "story.md", "content": first}),
-			{Id: "cut-second", Name: "write", Arguments: `{"path":"more.md","content":"the second half beg`}}, Usage: full})
-		desk.script(t, plan, cut,
+		cut := agent.prompted(prompt, userBot9Call(t, "cut-first", "write", map[string]any{"path": "story.md", "content": first}),
+			&computetest.ScriptedToolCall{Id: "cut-second", Name: "write", Arguments: `{"path":"more.md","content":"the second half beg`})
+		cut.Usage = full
+		desk.plannedMakes(t, []string{"story.md", "more.md"}, cut,
 			agent.after("cut-second", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{
 				userBot9Call(t, "first-half", "write", map[string]any{"path": "story.md", "content": first})}}),
 			agent.after("first-half", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{
