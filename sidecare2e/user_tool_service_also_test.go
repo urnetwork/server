@@ -68,6 +68,8 @@ func TestE2eUserTool4PartialGrant(t *testing.T) {
 		world.requirePrivate(t, services.secrets())
 		closing := world.closing
 		closing.plant(map[string]string{"what she asked": colour, "a service's note": "Green for the shutters."})
+		closing.sealed(userToolPhone)
+		closing.registered(userToolLaptop)
 		closing.connections(world.phone.app, "google")
 		closing.costsNothing(0, sidecar.ServiceToolCall)
 		closing.asksThePerson(t)
@@ -185,6 +187,8 @@ func TestE2eUserTool4RotationAnswerLost(t *testing.T) {
 		phone.model.check(t)
 		closing := world.closing
 		closing.plant(map[string]string{"a note's text": userTool4NoteText, "a service's note": "Seating, music, rain."})
+		closing.sealed(userToolLaptop, userToolLaptop)
+		closing.registered(userToolPhone, userToolLaptop)
 		closing.connections(phone.app, userTool4Studio, "microsoft")
 		closing.shows(userToolPhone, "the phone's own agent", phone.events.shown(), string(sidecar.ServiceCodeConnectionRejected))
 		closing.costsNothing(0, sidecar.ServiceToolCall)

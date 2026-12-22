@@ -697,8 +697,10 @@ user stack default sidecare2e TestE2eUserTee12
 user stack default sidecare2e TestE2eUserTee13
 user stack default sidecare2e TestE2eUserTee14
 user stack default sidecare2e TestE2eUserTeep1
+user stack default sidecare2e TestE2eUserTeep2
 user stack default sidecare2e TestE2eUserTeep3
 user stack default sidecare2e TestE2eUserTeep4
+user stack default sidecare2e TestE2eUserTeep5
 user stack default sidecare2e TestE2eUserImp18
 user stack default sidecare2e TestE2eUserImp19
 user stack default sidecare2e TestE2eUserImp19Terminal

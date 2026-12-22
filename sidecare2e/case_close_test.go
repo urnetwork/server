@@ -68,6 +68,8 @@ type caseCloseSettings struct {
 	// through it wherever no direct path stands, and relayed bytes of one network draw on its balance (owner decision
 	// 10). A bound on a loop that sends for ever, far above what a case's files come to.
 	RelayMostByteCount int64
+	// the most one network's contracts with volunteers' exits may draw
+	CarriedMostByteCount int64
 }
 
 // A lease family whose key is a sorted set of holders, each scored by its lease's end in ms.
@@ -154,6 +156,8 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 		RedisFamilies:      defaultCaseRedisFamilies(),
 		Leases:             defaultCaseLeases(),
 		RelayMostByteCount: 256 << 20,
+		// every page and search answer of a case together is far below it
+		CarriedMostByteCount: 256 << 20,
 	}
 }
 
@@ -864,12 +868,18 @@ func (self *caseClose) transferLedger(networks ...*sidecart3.T3Network) *sidecar
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.closedReads = append(self.closedReads, func(ctx context.Context) {
-			readState, readErr := caseTransferLedger(ctx, networks)
 			carriedNetworks, world := func() ([]*sidecart3.T3Network, *World) {
 				self.stateLock.Lock()
 				defer self.stateLock.Unlock()
 				return slices.Clone(self.carriedNetworks), self.world
 			}()
+			var flushErr error
+			if 0 < len(carriedNetworks) {
+				// a settled contract's payment reaches the balance through a journal of its own
+				flushErr = itBridgeFlushTransferDebits(ctx, caseFlushBalanceCount)
+			}
+			readState, readErr := caseTransferLedger(ctx, networks)
+			readErr = errors.Join(flushErr, readErr)
 			if readErr == nil {
 				// evs tells what crossed it for each network as each request ends, beside the batches it bills by
 				if readErr = world.evsUsage.Complete(); readErr == nil {
@@ -952,25 +962,31 @@ func caseTransferLedger(ctx context.Context, networks []*sidecart3.T3Network) (*
 	return state, returnErr
 }
 
+// The balances one page of the transfer debits' flush takes.
+const caseFlushBalanceCount = 64
+
 // What the contracts of each network's own traffic through volunteers' exits drew on its balances, one line a network:
-// what a settled contract paid, and what one that never settled still reserves.
+// what each settled contract paid. One still open holds a reservation beside the balance and draws nothing. A network
+// with no contract at all is an error, since its traffic went to no exit.
 func caseCarriedLines(ctx context.Context, networks []*sidecart3.T3Network) (lines []*sidecartest.CaseLedgerLine, returnErr error) {
 	server.HandleError(func() {
 		server.Db(ctx, func(conn server.PgConn) {
 			for _, network := range networks {
-				var drawn int64
+				var contractCount, drawn int64
 				result, err := conn.Query(ctx, `
-						SELECT COALESCE(SUM(CASE WHEN transfer_escrow.settled
-							THEN COALESCE(transfer_escrow.payout_byte_count, 0) ELSE transfer_escrow.balance_byte_count END), 0)::bigint
+						SELECT COUNT(*), COALESCE(SUM(transfer_escrow.payout_byte_count) FILTER (WHERE transfer_escrow.settled), 0)::bigint
 						FROM transfer_escrow
 						INNER JOIN transfer_balance ON transfer_balance.balance_id = transfer_escrow.balance_id
 						WHERE transfer_balance.network_id = $1
 				`, network.NetworkId)
 				server.WithPgResult(result, err, func() {
 					if result.Next() {
-						server.Raise(result.Scan(&drawn))
+						server.Raise(result.Scan(&contractCount, &drawn))
 					}
 				})
+				if contractCount == 0 {
+					server.Raise(fmt.Errorf("no contract carried %s's traffic to an exit", network.Name))
+				}
 				if drawn != 0 {
 					cause := "exits " + network.Name
 					lines = append(lines, &sidecartest.CaseLedgerLine{Id: cause, Cause: cause, Account: network.Name, Amount: -drawn})
@@ -1160,8 +1176,8 @@ type caseNetwork struct {
 	community bool
 	// a device alone on its island was reached from another island's, which a relay may carry
 	reached bool
-	// its devices went out through volunteers' exits, whose contracts draw on its balance and stand on no meter: each
-	// network's are one line, "exits <network>"
+	// its devices went out through volunteers' exits, whose contracts draw on its balance as they settle and stand on no
+	// meter: each network's are one line, "exits <network>"
 	carried bool
 	// every signed statement of its log, as "<type> by <device>", in the log's order, a repo of a kind of its own as
 	// "repo_create(vault) by <device>"
@@ -1290,7 +1306,8 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 					defer self.stateLock.Unlock()
 					self.carriedNetworks = append(self.carriedNetworks, each.network)
 				}()
-				ledger.DrawsAtLeast("exits "+account, account, 1)
+				// a case may end before any of its contracts settles
+				ledger.DrawsAtMost("exits "+account, account, self.settings.CarriedMostByteCount)
 			}
 		}
 		record := self.authorityRecord(name, each.client, each.deviceNames)
