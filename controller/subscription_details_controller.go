@@ -96,6 +96,10 @@ type SubscriptionDetail struct {
 	// the store charges then (subscription_trial_status.go); nil otherwise, and
 	// when the store did not say
 	Trial *SubscriptionTrial `json:"trial,omitempty"`
+	// a card plan bought beside other paid Pro, until the end of the days it
+	// bought: they start after that Pro (subscription_stripe_paid_ahead.go). A
+	// change to yearly takes nothing off its price and starts after them
+	PaidAhead bool `json:"paid_ahead,omitempty"`
 }
 
 type SubscriptionDetailsResult struct {
@@ -126,6 +130,8 @@ type subscriptionStoreState struct {
 	BillingRetry bool
 	// the store's free trial, while the subscription is in it
 	Trial *SubscriptionTrial
+	// SubscriptionDetail.PaidAhead
+	PaidAhead bool
 	// the store's product for the subscription, while it has not expired:
 	// Google Play's management page for exactly it names the product
 	// (playSubscriptionManageUrl)
@@ -453,6 +459,7 @@ func applySubscriptionStoreState(detail *SubscriptionDetail, state *subscription
 		detail.CancelAtPeriodEnd = state.CancelAtPeriodEnd
 		detail.PastDue = state.PastDue
 		detail.Trial = state.Trial
+		detail.PaidAhead = state.PaidAhead
 		if state.EndTime != nil && !state.EndTime.IsZero() {
 			detail.EndTime = *state.EndTime
 		}
@@ -609,6 +616,7 @@ func stripeSubscriptionState(sub *stripeCustomerSubscription) *subscriptionStore
 		Active:              active,
 		PastDue:             stripeSubscriptionRetrying(sub.Status),
 		Trial:               stripeSubscriptionTrial(sub, server.NowUtc()),
+		PaidAhead:           sub.Status == "trialing" && stripePaidAheadInvoice(sub.Metadata, sub.TrialEnd) != "",
 	}
 }
 
