@@ -125,7 +125,7 @@ func (self *userToolServices) shareSealed(ctx context.Context, desk *userToolDes
 // and asks her to replace nothing, where losing a tablet does.
 func TestE2eUserTool4Enclave(t *testing.T) {
 	settings := userTool4Settings("dana-enclave")
-	settings.Case = "TOOL-4"
+	settings.Case, settings.Close = "TOOL-4", "TOOL-4"
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		services := openUserTool4(ctx, t, world)
 		notes, desk, app := services.googleNotes, world.desk, world.phone.app
@@ -140,6 +140,7 @@ func TestE2eUserTool4Enclave(t *testing.T) {
 		// for its token, which Dana's own devices seal to it.
 		room := openUserTool4Enclave(ctx, t, world, services)
 		roomId := room.core.Identity().SidecarId
+		world.closing.admitted(room.core, "enclave")
 		checkUserTool4View(t, services.awaitConnection(ctx, room.core, "google", nil), "google", map[string]bool{"notes": true})
 		services.shareSealed(ctx, desk, room.core, repoId)
 
@@ -242,6 +243,7 @@ func TestE2eUserTool4Enclave(t *testing.T) {
 		userFindAdmitPhone(ctx, t, desk.device, tablet.app)
 		services.install(ctx, tablet.app.Core())
 		tabletId := tablet.app.Core().Identity().SidecarId
+		world.closing.admitted(tablet.app.Core(), "tablet")
 		services.awaitConnection(ctx, tablet.app.Core(), "google", nil)
 		services.shareSealed(ctx, desk, tablet.app.Core(), repoId)
 		world.network.Retire(room.device)
@@ -288,5 +290,15 @@ func TestE2eUserTool4Enclave(t *testing.T) {
 		services.requireNoSecret(desk.events.shown(), room.events.shown())
 		world.requirePrivate(t, services.secrets())
 		room.model.check(t)
+
+		closing := world.closing
+		closing.plant(map[string]string{
+			"a service's note": "Green for the shutters.", "a note's title": userTool4NoteTitle, "a note's text": userTool4NoteText,
+		})
+		closing.connections(app, "google")
+		closing.once("note written", func() []string { return userTool4Written(notes) }, "/v1/notes 1")
+		closing.shows("enclave", userToolAppShown, room.events.shown(), "Noted.", "private_container")
+		closing.costsNothing(0, sidecar.ServiceToolCall)
+		closing.asksThePerson(t)
 	})
 }
