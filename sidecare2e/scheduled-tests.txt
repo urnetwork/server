@@ -83,6 +83,8 @@ full stack - sidecare2e TestProgramScheduledActionOutsideItsApprovalPauses TestP
 full stack - sidecare2e TestE2eMailAppMailboxAfterRestart TestE2eMailBurnerReceptionVerdictAfterReaderRestart TestE2eMailBurnerReplyAndReplacement TestE2eMailGroupHistoryAndRemoval TestE2eMailOfflineWakeAndBurnerReadAfterRestart TestE2eMailShopVerifiesWithBurnerCode
 full stack - sidecare2e TestE2eItBridgeDiscoveryWatch
 full stack - sidecare2e TestE2eMailShopVerifiesWithBurnerCodeSdk TestE2eLife7DelayedBackgroundGrant TestE2eDueHostMetrics TestE2eNativeCliPublicTlsWarmBridge tags=sidecar_testhooks
+full stack - sidecare2e TestE2eUserLife1RepeatOffence TestE2eUserLife1RoleMailbox TestE2eUserLife1RegistrarNotice tags=sidecar_testhooks
+full stack - sidecare2e TestE2eUserLife2ForgedReport TestE2eUserLife2BurnerReported TestE2eUserLife3PendingDrop tags=sidecar_testhooks
 full stack - sidecare2e TestE2eEvsFileModeAcknowledgedWritesAcrossWriterRestart TestE2eEvsFileModeCheckpointAfterReaderRemoval TestE2eEvsFileModeHintLatency tags=sidecar_testhooks
 
 # The release kit: installing, updating and removing ur by every method.
@@ -181,6 +183,7 @@ user stack default sidecare2e TestE2eUserBot10Laptop
 user stack hosted sidecare2e TestE2eUserBot11
 user stack hosted sidecare2e TestE2eUserBot11Limits
 user stack hosted sidecare2e TestE2eUserLife4
+user stack store sidecare2e TestE2eUserLife4 tags=sidecar_native_s5
 user stack fake-provider sidecare2e TestE2eUserEnc1
 user stack fake-clouds sidecare2e TestE2eUserEnc5
 user stack fake-clouds sidecare2e TestE2eUserEnc5Resume
@@ -225,6 +228,7 @@ user stack hosted sidecare2e TestE2eUserStart6 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail8
 user stack hosted sidecare2e TestE2eUserLife1
 user stack hosted sidecare2e TestE2eUserLife3
+user stack store sidecare2e TestE2eUserLife3 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite2
 user stack hosted sidecare2e TestE2eUserNet2
 user stack hosted sidecare2e TestE2eUserStore2

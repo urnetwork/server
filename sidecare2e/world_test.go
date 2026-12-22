@@ -303,6 +303,9 @@ type WorldSettings struct {
 	SmtpFixtureMx *sidecartest.MxWorld
 	// Whether the world's private Internet MX also sends verified feedback-loop reports.
 	mailFeedbackLoop bool
+	// Whether the platform listener asks api of each role mail if it is a notice, as mxedge's does where its host holds the
+	// platform listener's bearer.
+	roleMailNotices bool
 	// How the world signs the DNS path above its root (world_mail_dns_test.go).
 	Dnssec *worldDnssecSettings
 	// Changes the world's dns.yml, which the dns blocks start with and World.StartDnsHosts gives api: a report host,
