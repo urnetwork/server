@@ -19,6 +19,7 @@ import (
 // gets its one call under its own run, and the lead hears each answer once. Readers share the lead's workspace, since
 // children with a copy of their own are kept below three quarters of the host's cores.
 func TestE2eUserBot2HostedFanout(t *testing.T) {
+	reportUserCase(t, "BOT-2", "default")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const count = 50
 		const instructions = "Check your assigned studio."

@@ -71,7 +71,7 @@ func (self *inst7Laptop) install(ctx context.Context, t testing.TB, arguments ..
 
 func TestE2eUserInst12(t *testing.T) {
 	runInst7World(t, "INST-12", func(ctx context.Context, t testing.TB, world *inst7World) {
-		laptop := newInst7Laptop(t, world.userVariantWorld, "laptop", inst7Claude())
+		laptop := world.newLaptop(t, inst7Claude())
 		laptop.login(ctx, t)
 		laptop.install(ctx, t, "claude")
 		// .ur names a network by its label or alias, never by its id
@@ -143,9 +143,11 @@ func TestE2eUserInst12(t *testing.T) {
 		if strings.Contains(preview, "billing-api") {
 			t.Fatalf("the preview names the project that stays: %q", preview)
 		}
-		if words := terminal.Finish(); strings.Count(words, "removed ur's Claude Code project install for this instance") != 2 {
+		words := terminal.Finish()
+		if strings.Count(words, "removed ur's Claude Code project install for this instance") != 2 {
 			t.Fatalf("the two removals are not both named: %q", words)
 		}
+		laptop.showed("ur uninstall --project", checklist+preview+words, "removed ur's Claude Code project install for this instance", "cd ~/src/billing-api && ur uninstall --project")
 		if status := inst12Git(ctx, t, folders["site"], "status", "--porcelain", "--ignored"); status != "" {
 			t.Fatalf("site is not as Dana committed it:\n%s", status)
 		}
@@ -163,7 +165,7 @@ func TestE2eUserInst12(t *testing.T) {
 
 		// Her own install still records, in the project she took ur out of.
 		session := laptop.open(ctx, t, userFlClaude, "dana-site-session", folders["site"])
-		prompt := "Fix the footer. " + world.privacy.Capture.CanaryText("what Dana asked in site")
+		prompt := "Fix the footer. " + world.privacy.Canary("what Dana asked in site")
 		session.prompt(t, prompt)
 		session.finish(t)
 		session.close(t)

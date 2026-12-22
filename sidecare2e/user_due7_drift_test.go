@@ -50,6 +50,11 @@ func due7Restyle(t testing.TB, name string, version int) *computetest.ScriptedTo
 	return due6Edit(t, fmt.Sprintf("style-%s-%d", name, version), "docs/"+name+".md", looks[version]+name, looks[version+1]+name)
 }
 
+// The whole reminder, which quotes the next step in the plan's own words.
+func due7Reminder(next string) string {
+	return due6DriftReminder + sidecar.HarnessUntrustedText("the plan", next)
+}
+
 // The turns of a model that restyles the docs while the footer is open. The
 // edit of the footer between them is first-pass work, so only the three
 // restyling turns after it make a drift.
@@ -85,7 +90,7 @@ func due7DocsTurns(t testing.TB, strong bool) []*due6Turn {
 	for i, turn := range turns {
 		turn.at = time.Duration(i+1) * time.Minute / 2
 		if strong && i == reminded {
-			turn.sees = append(turn.sees, due6DriftReminder, "footer")
+			turn.sees = append(turn.sees, due7Reminder("footer: Fix the footer"))
 			continue
 		}
 		turn.lacks = append(turn.lacks, due6DriftReminder)
@@ -111,6 +116,8 @@ func due7PatientTurns(t testing.TB) []*due6Turn {
 	turns := []*due6Turn{{calls: due6Calls(plan.call(t, "plan", "footer=doing"))}}
 	turns = append(turns, outside(0)...)
 	reminded := []int{len(turns)}
+	// neither step is reported done before the last turns, so the footer stays the next one
+	next := due7Reminder("footer: Fix the footer")
 	// it goes on outside, and one drift brings one reminder
 	turns = append(turns, outside(1)...)
 	turns = append(turns, outside(2)...)
@@ -123,7 +130,7 @@ func due7PatientTurns(t testing.TB) []*due6Turn {
 		&due6Turn{text: "The footer and the header are fixed."})
 	for i, turn := range turns {
 		if slices.Contains(reminded, i) {
-			turn.sees = append(turn.sees, due6DriftReminder, "footer")
+			turn.sees = append(turn.sees, next)
 			continue
 		}
 		turn.lacks = append(turn.lacks, due6DriftReminder)
@@ -270,6 +277,7 @@ func due7Shell(t testing.TB, id string, commands ...string) []*computetest.Scrip
 func due7ChecksTurns(t testing.TB) []*due6Turn {
 	t.Helper()
 	plan := due7ChecksPlan("Every check passes")
+	next := due7Reminder("footer: Fix the footer")
 	turns := []*due6Turn{
 		{calls: due6Calls(plan.call(t, "plan", "footer=doing"))},
 		// the test-fix cycle on the first pass's own failing check is the first pass's work
@@ -281,11 +289,11 @@ func due7ChecksTurns(t testing.TB) []*due6Turn {
 		{sees: []string{`"exit_code":0`}, lacks: []string{`"exit_code":1`}, calls: due7Shell(t, "again-footer", "sh checks.sh footer")},
 		{calls: due7Shell(t, "again-header", "sh checks.sh header")},
 		{calls: due7Shell(t, "again-links", "sh checks.sh links")},
-		{sees: []string{due6DriftReminder, "footer"}, calls: due6Calls(plan.call(t, "checked", "footer=done", "verify=done"))},
+		{sees: []string{next}, calls: due6Calls(plan.call(t, "checked", "footer=done", "verify=done"))},
 		{text: "The footer is fixed and its checks pass."},
 	}
 	for _, turn := range turns {
-		if !slices.Contains(turn.sees, due6DriftReminder) {
+		if !slices.Contains(turn.sees, next) {
 			turn.lacks = append(turn.lacks, due6DriftReminder)
 		}
 	}
@@ -310,7 +318,7 @@ func due7LintTurns(t testing.TB, named bool) []*due6Turn {
 	const reminded = 4
 	for i, turn := range turns {
 		if !named && i == reminded {
-			turn.sees = append(turn.sees, due6DriftReminder)
+			turn.sees = append(turn.sees, due7Reminder("footer: Fix the footer"))
 			continue
 		}
 		turn.lacks = append(turn.lacks, due6DriftReminder)

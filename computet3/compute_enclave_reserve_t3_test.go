@@ -484,7 +484,7 @@ func testComputeEnclaveMonthTopUp(t *testing.T, cancel bool) {
 		}
 		notice := notices[0]
 		if notice.RetryTime == nil || !notice.RetryTime.Equal(*first.PeriodEnd) || notice.AmountNanoUsd != 3*month ||
-			notice.BalanceNanoUsd >= notice.AmountNanoUsd || len(notice.AtRiskEnclaveIds) != 1 || notice.AtRiskEnclaveIds[0] != enclaveId {
+			notice.BalanceNanoUsd >= notice.AmountNanoUsd || len(notice.AtRiskEnclaveIds) != 1 || notice.AtRiskEnclaveIds[0] != enclaveId || notice.Indexer {
 			t3.t.Fatalf("incorrect renewal details: %+v", notice)
 		}
 		clocked.clock.AdvanceTo(*first.PeriodEnd)

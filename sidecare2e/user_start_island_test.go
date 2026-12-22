@@ -45,10 +45,9 @@ func TestE2eUserStart1IslandEnrollmentResumesAfterTheBind(t *testing.T) {
 	runUserStart1IslandPhone(t, nil, []string{userStart1BindPath})
 }
 
-// The same after the mint, whose lost answer leaves a client no one holds.
+// The same after the mint: its lost answer leaves a client the phone knows only by the key it named, and Dana's next tap
+// names the key again and is answered that client.
 func TestE2eUserStart1IslandEnrollmentResumesAfterTheMint(t *testing.T) {
-	t.Skip("not run: a repeated POST /network/auth-client makes a second client, since api takes a child's client_public_key, " +
-		"which would name the first one, only with forward_only")
 	runUserStart1IslandPhone(t, nil, []string{userStart1MintPath})
 }
 
