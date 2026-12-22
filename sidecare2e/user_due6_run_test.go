@@ -175,6 +175,9 @@ type due6Settings struct {
 	Approvals bool
 	// Whether Api may wake the person's phone.
 	Wake bool
+	// The case's shared close (INTEGRATION.md 10.3), which hears the world from its start and ends the case once run
+	// and the desk's own checks are done. Nil for a case that makes none.
+	Close *caseClose
 }
 
 func defaultDue6Settings(models ...*sidecar.InferManifestModel) *due6Settings {
@@ -236,6 +239,9 @@ func withDue6Desk(t *testing.T, settings *due6Settings, run func(testing.TB, con
 		world, space := newUserSdkWorld(t, func(options *WorldSettings) {
 			if settings.Wake {
 				options.SidecarYamlLines = append(options.SidecarYamlLines, "  wake: {enabled: true}")
+			}
+			if settings.Close != nil {
+				settings.Close.join(options)
 			}
 		})
 		defer world.Close()
@@ -302,6 +308,9 @@ func withDue6Desk(t *testing.T, settings *due6Settings, run func(testing.TB, con
 			t.Errorf("the case left %d of its scripted answers unused", left)
 		}
 		privacy.check(t, world)
+		if settings.Close != nil {
+			settings.Close.finish(ctx, t)
+		}
 	})
 }
 

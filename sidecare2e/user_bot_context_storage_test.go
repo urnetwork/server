@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -118,6 +119,19 @@ func userBot4ShareOmitted(ctx context.Context, t testing.TB, record *sidecar.Sid
 	if len(run.Blobs) != 0 || !slices.Equal(omitted, []uint64{uint64(promptByteCount)}) {
 		t.Errorf("the long run has %d blobs and omits texts of %d bytes, wanted its prompt of %d alone", len(run.Blobs), omitted, promptByteCount)
 	}
+	// its call is signed all the same, over a context that says what it cannot show (DESIGN-COMPUTE §24.10)
+	if len(run.Calls) != 1 {
+		t.Fatalf("the long run has %d signed model calls, wanted its one", len(run.Calls))
+	}
+	rebuilt, err := sidecar.SessionRebuild(ctx, &sidecar.SessionRebuildArgs{Run: run, Call: run.Calls[0]})
+	if err != nil {
+		t.Fatalf("rebuild the long run's call: %v", err)
+	}
+	if rebuilt.Check != sidecar.SessionCheckInexact || rebuilt.Exact || rebuilt.Fault != "" || rebuilt.Omitted != 1 || rebuilt.Request == nil ||
+		!bytes.Equal(rebuilt.RequestSha256[:], rebuilt.CallSha256) {
+		t.Fatalf("the long run's call rebuilt as %s, exact=%t, fault=%q, with %d omitted parts: %s", rebuilt.Check, rebuilt.Exact, rebuilt.Fault, rebuilt.Omitted, rebuilt.Why)
+	}
+	userBot4CallContains(t, rebuilt, []string{fmt.Sprintf("[omitted: %d, sha256 ", promptByteCount)}, nil)
 	gaps := []string{}
 	entries, _ := record.Reader().EntriesOfKinds(vaultId, 0, sidecar.RecordKindCoverage)
 	for _, entry := range entries {
@@ -132,6 +146,9 @@ func userBot4ShareOmitted(ctx context.Context, t testing.TB, record *sidecar.Sid
 	if !slices.Contains(gaps, sidecar.RecordCoverageGapOversize) {
 		t.Errorf("the long run's coverage does not say that its prompt was left out: %q", gaps)
 	}
+	if slices.ContainsFunc(gaps, func(gap string) bool { return strings.HasPrefix(gap, sidecar.RecordCoverageGapMissedEvent) }) {
+		t.Errorf("the long run's coverage counts its signed call as missed: %q", gaps)
+	}
 }
 
 // Dana's history fills its share. The app warns and names the largest run, then history stops leaving the phone while
@@ -140,10 +157,11 @@ func userBot4ShareOmitted(ctx context.Context, t testing.TB, record *sidecar.Sid
 func TestE2eUserBot4Storage(t *testing.T) {
 	reportUserCase(t, "BOT-4", "hosted")
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "BOT-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model := newUserBot4WindowModel(t, true, userBot4ShareWindow)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t, func(settings *WorldSettings) { settings.EvsUsageWindow = userBot4ShareUsageWindow })
+		world, space := newUserSdkWorld(t, closing.join, func(settings *WorldSettings) { settings.EvsUsageWindow = userBot4ShareUsageWindow })
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
@@ -222,10 +240,9 @@ func TestE2eUserBot4Storage(t *testing.T) {
 		if sizes.Caps.Warning == "" || len(sizes.Largest) == 0 || sizes.Largest[0].RunId != largestId {
 			t.Fatalf("after %d runs the app does not warn and name the largest: %+v, largest %+v", index, sizes.Caps, sizes.Largest)
 		}
-		// an expiry brings history under 70% of the cap (DESIGN-COMPUTE §24.10), so it is offered while history holds more
-		target := int64(sidecar.DefaultSessionSettings().ExpiryTargetFraction * float64(sizes.Caps.StorageLimit))
-		if (target < sizes.VaultByteCount) != (0 < sizes.Caps.ExpiryNeed) {
-			t.Errorf("the app offers to expire %d bytes of a vault of %d, for a target of %d", sizes.Caps.ExpiryNeed, sizes.VaultByteCount, target)
+		// a hosted network counts erased bytes, so the app offers no expiry as the way to free room (DESIGN-COMPUTE §24.10)
+		if sizes.Caps.Warning != sidecar.SessionCapNetwork || sizes.Caps.ExpiryNeed != 0 {
+			t.Errorf("the app warns at the %s cap and offers to free %d bytes that the network would still count", sizes.Caps.Warning, sizes.Caps.ExpiryNeed)
 		}
 		for sizes = userBot4AwaitStored(ctx, t, network.NetworkId, runs); !sizes.Caps.Capped() && index < userBot4ShareRunCount; index += 1 {
 			userBot4ShareRun(ctx, t, harness, view, model, random, index, 1, userBot4SharePromptByteCount)
@@ -346,5 +363,37 @@ func TestE2eUserBot4Storage(t *testing.T) {
 		if plan := userBot4Decode[sidecar.SessionContinuePlan](t, func() (string, error) { return view.ContinuePlan(spec) }); plan.RunId != heldId || plan.Cut || plan.Live {
 			t.Fatalf("the run after the vault's return: %+v", plan)
 		}
+		const erased = "erased conversation"
+		closing.Effects().Did(erased, largestId.String())
+		closing.Effects().Read(erased, func(context.Context) ([]string, error) {
+			answer, err := view.Runs("{}")
+			if err != nil {
+				return nil, err
+			}
+			left := &sidecar.SessionSizes{}
+			if err := json.Unmarshal([]byte(answer), left); err != nil {
+				return nil, err
+			}
+			ids := []string{}
+			for _, run := range left.Runs {
+				if 0 < run.ErasedCount {
+					ids = append(ids, run.RunId.String())
+				}
+			}
+			return ids, nil
+		})
+		showUserBotOutput(closing, "phone", "the warning past the share", userBot4Json(t, full), full.Warning)
+		showUserBotOutput(closing, "laptop", "the phone's note", note.String(), strings.TrimSpace(userBot4ShareNote))
+		plantUserBotWords(closing, map[string][]string{"a file's text": {strings.TrimSpace(userBot4ShareNote)}})
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: laptop.Follower().Client(),
+			deviceNames: map[sidecar.Id]string{laptop.Sidecar().Identity().SidecarId: "laptop", core.Identity().SidecarId: "phone"},
+			files: []*caseRepoFile{{repo: laptop.Sidecar().EvsClient().Repo(repoId), path: "note.txt",
+				versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(userBot4ShareNote)}}}},
+			// an agent for each log, each with a name of its own
+			statements: slices.Concat([]string{"sidecar_admit by laptop", "repo_create by phone", "repo_grant by laptop", "repo_create(vault) by phone",
+				"repo_create(agents) by phone"}, slices.Repeat([]string{"repo_create(agent) by phone"}, index)),
+		})
+		closing.finish(ctx, t)
 	})
 }
