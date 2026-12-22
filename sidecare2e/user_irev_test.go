@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -538,8 +539,18 @@ func (self *userReviewMailbox) attended(t testing.TB, ctx context.Context, name,
 // The hosted world retains its normal service and TLS clocks. Only
 // the isolated runner's long approval waits can be advanced here.
 type userReviewCalendar struct {
-	userRecoveryClock
-	long *sidecartest.FakeClock
+	sidecar.RealClock
+	offset atomic.Int64
+	long   *sidecartest.FakeClock
+}
+
+// The shifted calendar still follows real elapsed time between advances.
+func (self *userReviewCalendar) Now() time.Time {
+	return time.Now().Add(time.Duration(self.offset.Load()))
+}
+
+func (self *userReviewCalendar) advanceTo(at time.Time) {
+	self.offset.Store(int64(time.Until(at)))
 }
 
 // Ordinary short timers still follow elapsed time on the local host.

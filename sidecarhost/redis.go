@@ -43,6 +43,8 @@ var (
 	errRedisCrossSlot = errors.New("CROSSSLOT keys of one call share no hash tag (§22.4)")
 	// A second script under one name with another source.
 	errRedisScriptName = errors.New("sidecarhost redis: a script name with two sources")
+	// Key events asked of an instance beside the platform's, which has no subscription.
+	errRedisNoKeyEvents = errors.New("sidecarhost redis: this instance serves no key events")
 )
 
 var (
@@ -153,6 +155,37 @@ type Redis struct {
 // the defaults.
 func NewRedis(settings *RedisSettings) *Redis {
 	return newRedis(settings, &redisBoundary{retrying: redisRetrying, once: redisOnce}, processRedisKeyEvents())
+}
+
+// An adapter on instance's own pools, with settings, nil being the defaults. It serves no key events: the process's
+// one subscription is the platform's.
+func NewRedisOn(instance *server.RedisInstance, settings *RedisSettings) *Redis {
+	return newRedis(settings, &redisBoundary{
+		retrying: func(ctx context.Context, callback func(client server.RedisClient) error) (returnErr error) {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					returnErr = recoveredError(recovered)
+				}
+			}()
+			instance.Redis(ctx, func(client server.RedisClient) {
+				if err := callback(client); err != nil {
+					panic(err)
+				}
+			})
+			return nil
+		},
+		once: func(ctx context.Context, callback func(client server.RedisClient) error) (returnErr error) {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					returnErr = recoveredError(recovered)
+				}
+			}()
+			instance.RedisDoOnce(ctx, func(client server.RedisClient) {
+				returnErr = callback(client)
+			})
+			return
+		},
+	}, nil)
 }
 
 func newRedis(settings *RedisSettings, boundary *redisBoundary, keyEvents *redisKeyEvents) *Redis {
@@ -531,5 +564,8 @@ func (self *Redis) RunScript(ctx context.Context, script *sidecar.RedisScript, k
 
 // See sidecar.Redis: on the process's one shared subscription, never one per client.
 func (self *Redis) AddKeyEventCallback(keyPattern string, callback sidecar.RedisKeyEventFunction) (remove func(), err error) {
+	if self.keyEvents == nil {
+		return nil, errRedisNoKeyEvents
+	}
 	return self.keyEvents.AddCallback(keyPattern, callback)
 }

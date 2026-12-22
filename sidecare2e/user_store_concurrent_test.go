@@ -29,6 +29,7 @@ import (
 // Push eight separate branches concurrently. The phone observes every signed
 // update, and the export recovers each acknowledged Git object from the store.
 func TestE2eUserStore1ConcurrentClones(t *testing.T) {
+	closing := newCaseClose(t, "STORE-1", nil)
 	requireUserSdkFixture(t)
 	urBinary := os.Getenv("UR_S5_NATIVE_BINARY")
 	if urBinary == "" {
@@ -63,7 +64,7 @@ func TestE2eUserStore1ConcurrentClones(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 		defer cancel()
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		storage := newUserStoreEvsOrigin(t, world)
@@ -204,6 +205,38 @@ func TestE2eUserStore1ConcurrentClones(t *testing.T) {
 			}
 		}
 		seed.run("-C", exportDir, "fsck", "--strict")
+
+		capture := world.T3().Net().Capture()
+		closing.Plant(capture, "shared notes", seedBody)
+		effects := closing.Effects()
+		effects.Did("ref", "refs/heads/main at "+seedTip)
+		written := len(seedBody)
+		for _, draft := range drafts {
+			effects.Did("ref", draft.gitRef+" at "+draft.tip)
+			written += len(draft.body)
+			closing.Plant(capture, "draft", draft.body)
+			closing.Screens().Showed("fresh export", draft.path, seed.run("-C", exportDir, "show", draft.gitRef+":"+draft.path))
+			closing.Screens().Says("fresh export", draft.path, strings.TrimSpace(draft.body))
+		}
+		effects.Read("ref", func(ctx context.Context) ([]string, error) {
+			return caseGitRefs(seed.command("ls-remote", "--refs", remote))
+		})
+		phoneFiles := phone.app.Core().EvsClient().Repo(repoId)
+		closing.Screens().Showed("phone", "shared notes", string(userFindRead(ctx, t, evs, sdkRepoId, seedPath, 0).Data))
+		closing.Screens().Says("phone", "shared notes", seedBody)
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: network.Owner().Follower().Client(),
+			deviceNames: map[sidecar.Id]string{
+				network.Clients[0].Sidecar().Identity().SidecarId: "first writer", network.Clients[1].Sidecar().Identity().SidecarId: "second writer",
+				network.Clients[2].Sidecar().Identity().SidecarId: "reader", phone.app.Core().Identity().SidecarId: "phone",
+			},
+			files: []*caseRepoFile{{repo: phoneFiles, path: seedPath, versions: []*caseFileWrite{{"first writer", written}}}},
+			statements: []string{
+				"sidecar_admit by first writer", "sidecar_admit by first writer", "sidecar_admit by first writer",
+				"repo_create by phone", "repo_grant by first writer",
+			},
+		})
+		closing.finish(ctx, t)
 	})
 }
 
