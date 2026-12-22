@@ -2,7 +2,7 @@
 
 // BOT-7: a long job in a weak harness. Dana's model is one the harness bench measured weak: the laptop's own by the
 // release's manifest (scripted-model), or a TEE model by the signed policy, which her credit pays for under a run budget
-// (lean-test-policy). It finds with ur, gives a page to a sub-agent, reads and edits a folder of 400 files, keeps its
+// (lean-test-policy). It finds with ur, gives a page to a sub-agent, reads and edits a repo of 400 files, keeps its
 // own context small, loads a tool and reads a page that taints it.
 package sidecare2e
 
@@ -170,30 +170,25 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 		budget = userBot7RunBudget
 		spec["hedge"], spec["budget"] = sidecar.HarnessHedgeOff, map[string]any{"run": float64(budget) / 1e9}
 	}
-	agent, folder := dana.open(t, spec)
-	for _, directory := range []string{"src", "docs"} {
-		if err := os.Mkdir(filepath.Join(folder, directory), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
 	files := map[string]string{"docs/orbit.md": userBot7DocsText}
 	for index := 1; index <= userBot7FileCount; index++ {
 		files[userBot7Path(index)] = userBot7Text(index)
 	}
-	for path, text := range files {
-		if err := os.WriteFile(filepath.Join(folder, path), []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	repo, remote := dana.pushRepo(ctx, t, files)
+	agent, folder := dana.open(t, spec)
 
-	// 2. It finds with ur, launches a strong child on the laptop's own model for the docs, reads and edits, and keeps
+	// 2. It clones the repo Dana names and finds with ur, launches a strong child on the laptop's own model for the docs, reads and edits, and keeps
 	// its own context small. 3. It loads web_fetch, reads the changelog Dana named, and composes an address of its own.
 	script, docs := dana.script(t, dana.model, userBot7Agent), dana.script(t, userParDeskModelName(userBot7Docs), "orbit-docs")
 	scriptUserBot7Docs(t, docs)
-	scriptUserBot7Job(t, script)
-	shown := dana.prompt(ctx, t, agent, userBot7JobPrompt, sidecar.HarnessStopEnded)
+	scriptUserBot7Job(t, script, remote)
+	shown := dana.prompt(ctx, t, agent, userBot7JobPrompt+" The repo is "+remote+".", sidecar.HarnessStopEnded)
 	script.requireDone()
 	docs.requireDone()
+	docsText := strings.ReplaceAll(userBot7DocsText, userBot7Old, userBot7New)
+	if page := userFindRead(ctx, t, dana.phone.app.GetEvs(), repo, "docs/orbit.md", 0); string(page.Data) != docsText {
+		t.Errorf("the sub-agent pushed %q to Dana's repo, want %q", page.Data, docsText)
+	}
 	meterCount := dana.checkMeters(t, script, shown, 0, budget)
 	parked := userBot7Parked(t, shown, "upgrade")
 	if reached := userTool2Requests(dana.public, userBot7MirrorHost); len(reached) != 0 || slices.Contains(dana.public.asked(), userBot7MirrorHost) {
@@ -319,7 +314,7 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 	checkUserBot7Summary(ctx, t, dana)
 
 	renamed := userBot7ReadCount + turnCount
-	files["docs/orbit.md"] = strings.ReplaceAll(userBot7DocsText, userBot7Old, userBot7New)
+	files["docs/orbit.md"] = docsText
 	for index := 1; index <= renamed; index++ {
 		files[userBot7Path(index)] = strings.ReplaceAll(userBot7Text(index), userBot7Old, userBot7New)
 		closing.Effects().Did(userBot7RenameEffect, userBot7Path(index))
@@ -377,14 +372,19 @@ func scriptUserBot7Docs(t testing.TB, script *userBot7Script) {
 		&userBot7Step{after: "docs-plan", calls: []*computetest.ScriptedToolCall{userBot7Call(t, "docs-read", "read", map[string]any{"path": "docs/orbit.md"})}},
 		&userBot7Step{after: "docs-read", reads: []string{strings.TrimSpace(userBot7DocsText)}, calls: []*computetest.ScriptedToolCall{
 			userBot7Call(t, "docs-edit", "edit", map[string]any{"path": "docs/orbit.md", "edits": []map[string]any{{"oldText": userBot7Old, "newText": userBot7New}}})}},
-		&userBot7Step{after: "docs-edit", reads: []string{"Successfully replaced 1 block"}, text: userBot7DocsAnswer})
+		// it shares its parent's clone, and leaves nothing of its own there to commit or push
+		&userBot7Step{after: "docs-edit", reads: []string{"Successfully replaced 1 block"}, calls: []*computetest.ScriptedToolCall{
+			userBot7Call(t, "docs-commit", sidecar.HarnessToolGit, map[string]any{"args": []string{"commit", "-a", "-m", "Name LoadOrbit in the docs"}})}},
+		&userBot7Step{after: "docs-commit", reads: []string{"1 file changed"}, calls: []*computetest.ScriptedToolCall{
+			userBot7Call(t, "docs-push", sidecar.HarnessToolGit, map[string]any{"args": []string{"push"}})}},
+		&userBot7Step{after: "docs-push", reads: []string{"main -> main"}, text: userBot7DocsAnswer})
 }
 
 // How the weak prompt opens.
 const userBot7WeakLead = "You are an agent in the sidecar Harness, a loop that runs the tools you call and adds their results."
 
 // The first prompt's turns.
-func scriptUserBot7Job(t testing.TB, script *userBot7Script) {
+func scriptUserBot7Job(t testing.TB, script *userBot7Script, remote string) {
 	t.Helper()
 	calls := func(calls ...*computetest.ScriptedToolCall) []*computetest.ScriptedToolCall { return calls }
 	script.then(
@@ -397,7 +397,9 @@ func scriptUserBot7Job(t testing.TB, script *userBot7Script) {
 				return errors.New("the first request opens without the weak prompt and the skill's core")
 			}
 			return nil
-		}, calls: calls(userBot7Ur(t, "find", `ur find "*.md" --path docs`), userBot7Ur(t, "rg", "ur rg -l ReadOrbit src"))},
+		}, calls: calls(userBot7Ur(t, "clone", "ur git clone "+remote+" ."))},
+		&userBot7Step{after: "clone", reads: []string{"Cloning into"}, calls: calls(userBot7Ur(t, "find", `ur find "*.md" --path docs`),
+			userBot7Ur(t, "rg", "ur rg -l ReadOrbit src"))},
 		&userBot7Step{after: "rg", reads: []string{"orbit.md", userBot7Path(1), userBot7Path(userBot7CallerCount)}, check: func(request *sidecar.InferRequest) error {
 			if _, result, _ := userBot7Newest(request); strings.Contains(result, userBot7Path(userBot7CallerCount+1)) {
 				return errors.New("ur rg listed a file that does not call the old name")
