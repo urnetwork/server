@@ -1,0 +1,1371 @@
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// CTEST-M14-03's managed enclaves, whole: a sponsor device's own launcher, provisioner and lifecycle, the stock broker
+// through RunHost behind HTTPS, and in each room the broker creates the stock enclave guest with a Sidecar of its own,
+// which enrolls, joins and answers over the overlay like any other.
+//
+// The stand-ins are the parties outside URnetwork and the parts no deployment has filled yet: Cathedral's API, which
+// boots a room's guest in this process, and the broker's authority, offer and deployment check, for which the product
+// has interfaces and no implementation. A room runs no container here, so its Harness is a service that only stays up,
+// and its SSH server proves the host key and admits nobody.
+
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
+	computeledger "github.com/urnetwork/sidecar/controller"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+	"golang.org/x/crypto/ssh"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/computehost"
+	"github.com/urnetwork/server/oauth"
+	"github.com/urnetwork/server/router"
+	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/sidecart3"
+)
+
+const (
+	enclaveWorldEnvironment = "e2e"
+	enclaveWorldShape       = "cpu-2"
+	enclaveWorldImage       = "room-fixture-1"
+	enclaveWorldHotel       = "hotel-fixture"
+	enclaveWorldChip        = "chip-fixture"
+	enclaveWorldApiHost     = "cathedral.example"
+	enclaveWorldApiKey      = "synthetic-cathedral-key"
+	enclaveWorldDisclosure  = "enclave:cathedral"
+	// The shape's 0.02 dollars an hour with the price list's 1.20 markup.
+	enclaveWorldHourNanoUsd = int64(24_000_000)
+	enclaveWorldTun         = "ur0"
+)
+
+// Runs the calling test again in a process of its own, whose TLS roots and resolver know only this fixture's broker,
+// and answers whether this is that process. The device's compute client owns its transport, so nothing narrower than a
+// process can point it at a local broker.
+func inComputeTlsChild(t *testing.T) bool {
+	t.Helper()
+	if os.Getenv(computeBudgetChildEnv) == strconv.Itoa(os.Getppid()) {
+		return true
+	}
+	timeout := defaultE2eHostsSettings().CaseTimeout
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
+	defer cancel()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.CommandContext(ctx, executable, "-test.run=^"+t.Name()+"$", "-test.timeout="+timeout.String())
+	command.Env = append(os.Environ(), computeBudgetChildEnv+"="+strconv.Itoa(os.Getpid()),
+		"BY_LOG_LOGTOSTDERR=false", "BY_LOG_STDERRTHRESHOLD=FATAL")
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("the test's own process: %v\n%s", err, output)
+	}
+	return false
+}
+
+// Runs body over an enclave world in a process of its own. configure, or nil, changes the broker's enclave settings.
+func runComputeEnclaveTest(t *testing.T, configure func(*computeservice.EnclaveOrchestratorSettings), body func(context.Context, *computeEnclaveWorld)) {
+	t.Helper()
+	if !inComputeTlsChild(t) {
+		return
+	}
+	tlsConfig := computeBudgetTLS(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		listener, port := listenForComputeBudget(t)
+		defer listener.Close()
+		settings := computeservice.DefaultEnclaveOrchestratorSettings()
+		// the loops run on real time here, so each looks again every second
+		settings.ReviewInterval = time.Second
+		if configure != nil {
+			configure(settings)
+		}
+		world := newComputeEnclaveWorld(t, port, settings)
+		defer world.Close()
+		https := startComputeBudgetTLS(listener, tlsConfig, &worldLb{block: world.Block(worldBlockComputeLedger)})
+		defer https.Close()
+		ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)
+		defer cancel()
+		body(ctx, world)
+	})
+}
+
+type computeEnclaveWorld struct {
+	*computeLedgerWorld
+	apiOrigin string
+	broker    *computeservice.EnclaveOrchestratorSettings
+	providers *computeservice.ComputeProviderSettings
+	cathedral *computeservice.CathedralEnclaveProviderSettings
+	rooms     *enclaveRooms
+	authority *enclaveWorldAuthority
+	policy    *computetest.FakeComputePolicy
+	signed    *computetest.FakeSignedPolicy
+	tickets   sidecar.ComputePolicySource
+	image     sidecar.EnclaveRoomImage
+}
+
+func newComputeEnclaveWorld(t testing.TB, port string, broker *computeservice.EnclaveOrchestratorSettings) *computeEnclaveWorld {
+	t.Helper()
+	settings := DefaultWorldSettings()
+	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+	domain := net.JoinHostPort(computeBudgetDomain, port)
+	configureComputeLedgerWorld(settings, domain)
+	self := &computeEnclaveWorld{
+		computeLedgerWorld: attachComputeLedgerWorld(t, NewWorld(t, settings)),
+		apiOrigin:          "https://api." + domain,
+		broker:             broker,
+	}
+	ready := false
+	defer func() {
+		if !ready {
+			self.Close()
+		}
+	}()
+	self.providers = computeservice.DefaultComputeProviderSettings()
+	self.providers.Environment = enclaveWorldEnvironment
+	self.providers.EnvironmentKinds = map[string]computeservice.ComputeDeploymentKind{enclaveWorldEnvironment: computeservice.ComputeDeploymentCi}
+	self.providers.ProviderEnvironments = map[computeservice.ComputeProviderId][]string{
+		computeservice.ComputeProviderIdCathedral: {enclaveWorldEnvironment},
+	}
+	self.cathedral = computeservice.DefaultCathedralEnclaveProviderSettings()
+	self.cathedral.ApiBaseUrl = "https://" + enclaveWorldApiHost
+	self.cathedral.DedicatedHotel, self.cathedral.ChipId = enclaveWorldHotel, enclaveWorldChip
+	self.cathedral.RoomImages[enclaveWorldImage] = "registry.example/ur-enclave@sha256:" + strings.Repeat("4a", 32)
+	self.image = sidecar.EnclaveRoomImage{Version: enclaveWorldImage, ProfileExpiresMs: time.Now().Add(30 * 24 * time.Hour).UnixMilli()}
+	rand.Read(self.image.PayloadRootSha256[:])
+
+	self.rooms = &enclaveRooms{world: self, rooms: map[string]*enclaveRoom{}}
+	self.closes = append(self.closes, self.rooms.close)
+	self.authority = &enclaveWorldAuthority{world: self, starts: map[[32]byte]bool{}, members: map[sidecar.Id]sidecar.Id{}}
+	self.signPolicy()
+	self.admitProvider()
+	self.Block(worldBlockComputeLedger).run = self.runBroker
+	if err := self.Start(worldBlockComputeLedger); err != nil {
+		t.Fatalf("start the enclave broker: %v", err)
+	}
+	ready = true
+	return self
+}
+
+// Signs a policy with Cathedral's as-offered disclosure in effect and seats its tickets.
+func (self *computeEnclaveWorld) signPolicy() {
+	self.t.Helper()
+	release, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Clock: sidecar.RealClock{}, Seed: self.t.Name()})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	policy := release.NewPolicy(1)
+	policy.Disclosures = slices.DeleteFunc(policy.Disclosures, func(line *sidecar.ComputePolicyDisclosure) bool { return line.Id == enclaveWorldDisclosure })
+	policy.Disclosures = append(policy.Disclosures, release.Disclosure(enclaveWorldDisclosure, 2, time.Now()))
+	signed, err := release.Sign(policy, computetest.FakePolicySignerPolicy)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	batch, err := release.NewBatch(&computetest.FakeTicketBatchArgs{PolicyVersion: signed.Version, Revocation: true})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	tickets := release.NewTicketHost()
+	tickets.Publish(signed)
+	tickets.Sit(batch)
+	self.policy, self.signed, self.tickets = release, signed, tickets
+}
+
+// Records Cathedral's gate and this hour's price of each of its shapes, as the operator and the hourly job do.
+func (self *computeEnclaveWorld) admitProvider() {
+	self.t.Helper()
+	ctx, cancel := self.StepContext(self.t.Context(), self.HostsSettings().CaseTimeout)
+	defer cancel()
+	db, err := self.env.Db()
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	store := computeservice.NewComputeProviderStore(db, self.providers)
+	gate, ok := computeservice.ComputeProviderGateOf(computeservice.ComputeProviderIdCathedral)
+	if !ok {
+		self.t.Fatal("the registry does not know Cathedral")
+	}
+	now := time.Now()
+	if _, err := store.RecordGate(ctx, computeservice.ComputeProviderIdCathedral, &computeservice.ComputeProviderGateResult{
+		Gate: gate, Passed: true, By: "enclave-world",
+	}, now); err != nil {
+		self.t.Fatalf("record Cathedral's gate: %v", err)
+	}
+	var reads []*computeservice.ComputeProviderPriceRead
+	for _, template := range self.cathedral.Templates {
+		reads = append(reads, &computeservice.ComputeProviderPriceRead{
+			Provider: computeservice.ComputeProviderIdCathedral, Item: computeservice.ComputeProviderPriceItemShape,
+			ItemId: template.ShapeId, ReadTime: now, GammaNanoUsd: 1_000_000_000, HourNanoGamma: template.HourNanoUsd,
+		})
+	}
+	if err := store.WritePriceReads(ctx, reads); err != nil {
+		self.t.Fatalf("write Cathedral's hourly prices: %v", err)
+	}
+}
+
+// One run of the compute block with its enclave routes installed.
+func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *worldBlockListeners) error {
+	defer listeners.close()
+	cache, closeCache, err := self.t3.AddGate(worldBlockComputeLedger)
+	if err != nil {
+		return err
+	}
+	defer closeCache()
+	settings := computehost.DefaultHostSettings()
+	settings.Compute.Providers = self.providers
+	return computehost.RunHost(ctx, settings, &computehost.HostDeps{
+		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
+		Clusters:  self.clusters(), Env: self.env,
+		SecretFile: func(name string) ([]byte, error) {
+			if name != "compute-providers.yml" {
+				return nil, fmt.Errorf("the enclave world did not supply %s", name)
+			}
+			return []byte("cathedral:\n  api_key: " + enclaveWorldApiKey + "\n"), nil
+		},
+		ProviderHttpClient: &http.Client{Transport: self.rooms},
+		Enclaves: &computeservice.ComputeEnclaveInstallation{
+			Authority: self.authority, Attribution: self.authority.attribution, Cathedral: self.cathedral,
+			AuthorizeDeployment: self.authority.deployment, Settings: self.broker,
+		},
+		ServiceTokens: self.t3.ServiceTokens(), StatusListener: listeners.status, WarpStatus: &router.WarpStatusState{},
+	}, 0)
+}
+
+// Points a device or a guest at the broker, polling a launch often enough for a test.
+func (self *computeEnclaveWorld) configureEnclaveDevice(name string, settings *sidecar.SidecarSettings) {
+	self.configureDevice(name, settings)
+	settings.Enclave.ReadinessPollInterval = 200 * time.Millisecond
+}
+
+// The broker's own record of an incarnation.
+func (self *computeEnclaveWorld) record(ctx context.Context, networkId sidecar.Id, target sidecar.EnclaveLifecycleTarget) *computeservice.EnclaveRecord {
+	self.t.Helper()
+	row, err := computeservice.NewEnclaveStore(self.env).Read(ctx, computeservice.EnclaveIncarnation{
+		NetworkId: networkId, EnclaveId: target.EnclaveId, Incarnation: target.Incarnation,
+	})
+	if err != nil {
+		self.t.Fatalf("read incarnation %d at the broker: %v", target.Incarnation, err)
+	}
+	return row
+}
+
+// The broker's independent authorities, which no deployment supplies yet: the offer it sells, the approval or the
+// person's start behind each launch, and the machine the rooms run on.
+type enclaveWorldAuthority struct {
+	world     *computeEnclaveWorld
+	stateLock sync.Mutex
+	starts    map[[32]byte]bool
+	// The enrolled member of each sponsor device, whose account its rooms are charged to.
+	members  map[sidecar.Id]sidecar.Id
+	refusals []string
+}
+
+// Records the member a sponsor device is enrolled under.
+func (self *enclaveWorldAuthority) enroll(device *sidecart3.T3Device) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.members[device.Sidecar().Identity().SidecarId] = device.MemberId
+}
+
+// Records a start its sponsor device confirmed for exactly this effect key.
+func (self *enclaveWorldAuthority) confirmStart(key [32]byte) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.starts[key] = true
+}
+
+func (self *enclaveWorldAuthority) refuse(reason string) error {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.refusals = append(self.refusals, reason)
+	return errors.New(reason)
+}
+
+// See computeservice.EnclaveBrokerAuthority: a launch needs the kind 19 action with one device's decision on it, or a
+// start its device confirmed. Every other route rests on the broker's own rules.
+func (self *enclaveWorldAuthority) AuthorizeEnclave(ctx context.Context, caller *computeservice.ComputeCaller, check computeservice.EnclaveBrokerCheck) error {
+	launch := check.Launch
+	if launch == nil {
+		return ctx.Err()
+	}
+	if mode := launch.GetStartAuthority(); mode != 0 {
+		key, err := sidecar.EnclaveStartEffectKey(mode, launch.GetBootstrap())
+		self.stateLock.Lock()
+		confirmed := self.starts[key]
+		self.stateLock.Unlock()
+		if err != nil || key != check.EffectKey || !confirmed {
+			return self.refuse("no device confirmed this start")
+		}
+		return ctx.Err()
+	}
+	action, err := sidecar.ParseStoredCanonicalAction(launch.GetAction())
+	if err != nil || action.Action.GetKind() != uint32(sidecar.SidecarActionEnclaveCreate) || len(launch.GetDecisions()) != 1 {
+		return self.refuse("a launch without its approved action")
+	}
+	signed := &bridge.Signed{}
+	if err := proto.Unmarshal(launch.GetDecisions()[0], signed); err != nil {
+		return self.refuse("an unreadable decision")
+	}
+	decision, err := sidecar.ParseSignedApprovalDecision(signed)
+	payload := action.PayloadSha256()
+	if err != nil || !bytes.Equal(decision.Decision.GetPayloadSha256(), payload[:]) {
+		return self.refuse("a decision on another action")
+	}
+	signer, err := sidecar.IdFromBytes(signed.GetSignerId())
+	if err != nil || !caller.Snapshot.Acl.ConfigSigner(signer, caller.MemberId) {
+		return self.refuse("a decision by no approving device of the sponsor")
+	}
+	return ctx.Err()
+}
+
+func (self *enclaveWorldAuthority) EnclaveOffer(ctx context.Context, caller *computeservice.ComputeCaller, check computeservice.EnclaveBrokerCheck) (*computeservice.EnclaveBrokerOffer, error) {
+	template := self.world.cathedral.Templates[0]
+	return &computeservice.EnclaveBrokerOffer{
+		Shape: &computeservice.ComputeProviderShape{
+			ShapeId: template.ShapeId, Label: sidecar.ComputeLabelNone, VcpuCount: template.VcpuCount, MemoryByteCount: template.MemoryByteCount,
+			DiskByteCount: template.DiskGib * 1024 * 1024 * 1024, HourNanoGamma: template.HourNanoUsd,
+		},
+		PricePerHourNanoUsd: enclaveWorldHourNanoUsd, Tier: "pro", Egress: sidecar.EnclaveEgressAuto,
+	}, ctx.Err()
+}
+
+// The device that provisions a room is the only one whose refusal of its evidence ends it as failed.
+func (self *enclaveWorldAuthority) RefusedEnclaveEvidence(ctx context.Context, caller *computeservice.ComputeCaller, row *computeservice.EnclaveRecord) bool {
+	return row.SponsorSidecarId == caller.SidecarId && row.State == protocol.EnclaveState_ENCLAVE_STATE_ATTESTING
+}
+
+// The deployment's own machine, as the policy pins it.
+func (self *enclaveWorldAuthority) deployment(ctx context.Context, caller *computeservice.ComputeCaller, check computeservice.EnclaveBrokerCheck, settings *computeservice.CathedralEnclaveProviderSettings) error {
+	if settings.DedicatedHotel != enclaveWorldHotel || settings.ChipId != enclaveWorldChip || settings.RoomImages[enclaveWorldImage] == "" {
+		return self.refuse("another machine or image than the policy's")
+	}
+	return ctx.Err()
+}
+
+// The charge source of an incarnation: the sponsor its row names.
+func (self *enclaveWorldAuthority) attribution(ctx context.Context, ref computeservice.EnclaveIncarnation, at time.Time) (computeledger.ComputeEnclaveChargeSource, error) {
+	row, err := computeservice.NewEnclaveStore(self.world.env).Read(ctx, ref)
+	if err != nil || row == nil {
+		return computeledger.ComputeEnclaveChargeSource{}, errors.Join(computeservice.ErrEnclaveConflict, err)
+	}
+	self.stateLock.Lock()
+	member, enrolled := self.members[row.SponsorSidecarId]
+	self.stateLock.Unlock()
+	if !enrolled {
+		return computeledger.ComputeEnclaveChargeSource{}, computeservice.ErrEnclaveConflict
+	}
+	version, priceRead := int64(1), int64(1)
+	return computeledger.ComputeEnclaveChargeSource{
+		NetworkId: ref.NetworkId, EnclaveId: ref.EnclaveId, Incarnation: int64(ref.Incarnation), SidecarId: row.SponsorSidecarId, MemberId: &member,
+		CatalogId: enclaveWorldShape, CatalogVersion: &version, PriceRead: &priceRead, Provider: int16(computeservice.ComputeProviderCodeCathedral),
+	}, ctx.Err()
+}
+
+// Cathedral's rooms: its sandboxes API, and in each room it makes the stock guest on a Sidecar of its own.
+type enclaveRooms struct {
+	world     *computeEnclaveWorld
+	stateLock sync.Mutex
+	rooms     map[string]*enclaveRoom
+	// The idempotency key each room was made under.
+	created []*enclaveRoom
+	// The next rooms to be made whose guests answer with another room's identity.
+	impostors int
+}
+
+type enclaveRoom struct {
+	id, key string
+	// The create's body as the provider read it.
+	body      []byte
+	enclaveId string
+	impostor  bool
+	guest     *sidecart3.T3Sidecar
+	cancel    context.CancelFunc
+	// Closed when the guest's boot returned, with its error.
+	done    chan struct{}
+	bootErr error
+
+	stateLock sync.Mutex
+	status    string
+	deletes   int
+	// Whether the guest had ended before the provider was first asked to delete its room.
+	endedFirst bool
+	// The loopback address of the room's SSH server, empty while none serves.
+	sshAddress string
+}
+
+// See http.RoundTripper: the broker's adapter reaches the API through its own client's transport.
+func (self *enclaveRooms) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.URL.Host != enclaveWorldApiHost || request.Header.Get("Authorization") != "Bearer "+enclaveWorldApiKey {
+		return nil, fmt.Errorf("a call to %s that is not the account's", request.URL.Host)
+	}
+	recorded := httptest.NewRecorder()
+	self.serve(recorded, request)
+	return recorded.Result(), nil
+}
+
+func (self *enclaveRooms) serve(writer http.ResponseWriter, request *http.Request) {
+	id, named := strings.CutPrefix(request.URL.Path, "/v1/sandboxes/")
+	switch {
+	case request.Method == http.MethodPost && request.URL.Path == "/v1/sandboxes":
+		room, err := self.create(request)
+		if err != nil {
+			http.Error(writer, `{"error":"the room could not be made"}`, http.StatusInternalServerError)
+			self.world.t.Errorf("make a room: %v", err)
+			return
+		}
+		writer.WriteHeader(http.StatusCreated)
+		json.NewEncoder(writer).Encode(map[string]string{"id": room.id, "status": room.state()})
+	case request.Method == http.MethodGet && request.URL.Path == "/v1/sandboxes":
+		listed := []map[string]string{}
+		for _, room := range self.all() {
+			listed = append(listed, map[string]string{"id": room.id, "status": room.state()})
+		}
+		json.NewEncoder(writer).Encode(map[string]any{"data": listed})
+	case named && self.room(id) != nil && request.Method == http.MethodGet:
+		json.NewEncoder(writer).Encode(map[string]string{"id": id, "status": self.room(id).state()})
+	case named && self.room(id) != nil && request.Method == http.MethodDelete:
+		self.room(id).delete()
+		writer.WriteHeader(http.StatusNoContent)
+	default:
+		http.Error(writer, `{"error":"not_found"}`, http.StatusNotFound)
+	}
+}
+
+func (self *enclaveRooms) room(id string) *enclaveRoom {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.rooms[id]
+}
+
+// Every room made, in order.
+func (self *enclaveRooms) all() []*enclaveRoom {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.created)
+}
+
+// The room whose guest enrolled as sidecarId.
+func (self *enclaveRooms) of(sidecarId sidecar.Id) *enclaveRoom {
+	for _, room := range self.all() {
+		if identity := room.guest.Sidecar().Identity(); identity != nil && identity.SidecarId == sidecarId {
+			return room
+		}
+	}
+	return nil
+}
+
+// Makes the next count rooms answer with another room's identity key.
+func (self *enclaveRooms) impersonate(count int) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.impostors = count
+}
+
+// Makes one room under its idempotency key and boots its guest from the environment the broker gave it.
+func (self *enclaveRooms) create(request *http.Request) (*enclaveRoom, error) {
+	body, err := io.ReadAll(request.Body)
+	if err != nil {
+		return nil, err
+	}
+	asked := &struct {
+		Image            string            `json:"image"`
+		Tenancy          string            `json:"tenancy"`
+		DedicatedHotel   string            `json:"dedicated_hotel"`
+		RequireChipId    string            `json:"require_chip_id"`
+		RequiredHardware string            `json:"required_hardware"`
+		EnvVars          map[string]string `json:"env_vars"`
+	}{}
+	if err := json.Unmarshal(body, asked); err != nil {
+		return nil, err
+	}
+	if asked.Image != self.world.cathedral.RoomImages[enclaveWorldImage] || asked.Tenancy != "dedicated" ||
+		asked.DedicatedHotel != enclaveWorldHotel || asked.RequireChipId != enclaveWorldChip || asked.RequiredHardware != "amd_sev_snp" {
+		return nil, fmt.Errorf("a room of %q on another machine", asked.Image)
+	}
+	key := request.Header.Get("Idempotency-Key")
+	if key == "" {
+		return nil, errors.New("a create with no idempotency key")
+	}
+	room, made := func() (*enclaveRoom, bool) {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		if index := slices.IndexFunc(self.created, func(room *enclaveRoom) bool { return room.key == key }); 0 <= index {
+			return self.created[index], false
+		}
+		room := &enclaveRoom{
+			id: fmt.Sprintf("room-%d", len(self.created)+1), key: key, body: body, status: "running",
+			enclaveId: asked.EnvVars[sidecar.EnclaveLaunchEnclaveIdVariable], impostor: 0 < self.impostors, done: make(chan struct{}),
+		}
+		self.impostors = max(self.impostors-1, 0)
+		return room, true
+	}()
+	if !made {
+		return room, nil
+	}
+	t3 := self.world.T3()
+	settings := sidecar.DefaultSidecarSettings()
+	self.world.configureEnclaveDevice(room.id, settings)
+	if room.guest, err = sidecart3.StartT3Sidecar(t3.Context(), t3.Net(), room.id, t3.Api(), t3.Exchange(), settings); err != nil {
+		return nil, err
+	}
+	var environ []string
+	for name, value := range asked.EnvVars {
+		environ = append(environ, name+"="+value)
+	}
+	ctx, cancel := context.WithCancel(t3.Context())
+	room.cancel = cancel
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.rooms[room.id] = room
+		self.created = append(self.created, room)
+	}()
+	go func() {
+		defer close(room.done)
+		room.bootErr = room.boot(ctx, environ)
+	}()
+	return room, nil
+}
+
+// Ends every room's guest, for the world's close.
+func (self *enclaveRooms) close() {
+	for _, room := range self.all() {
+		room.cancel()
+		<-room.done
+		room.guest.Close()
+	}
+}
+
+func (self *enclaveRoom) state() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.status
+}
+
+// The provider's delete: whatever still runs in the room ends with it.
+func (self *enclaveRoom) delete() {
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.deletes += 1
+		if self.deletes == 1 {
+			select {
+			case <-self.done:
+				self.endedFirst = true
+			default:
+			}
+		}
+		self.status = "deleted"
+	}()
+	self.cancel()
+}
+
+// Boots the stock guest: it takes B from the broker, makes its keys, answers the device's nonces, opens the bundle
+// sealed to it, enrolls and runs the enclave's daemon until its stop.
+func (self *enclaveRoom) boot(ctx context.Context, environ []string) error {
+	settings := sidecar.DefaultEnclaveGuestSettings()
+	settings.PollRetryInterval = 200 * time.Millisecond
+	transport := &http.Transport{ForceAttemptHTTP2: true}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
+	var guest *sidecar.EnclaveGuest
+	guest, err := sidecar.NewEnclaveGuest(&sidecar.EnclaveGuestArgs{
+		Settings: settings,
+		Launch:   &sidecar.EnclaveLaunchEnvironment{Environ: environ, Settings: settings},
+		Quoter:   sidecar.EnclaveGuestUnattested{},
+		Broker: func(target *sidecar.EnclaveGuestBrokerTarget, vmToken []byte) (sidecar.EnclaveGuestBroker, error) {
+			broker, err := sidecar.NewEnclaveGuestBrokerHttp(target, vmToken, client, settings)
+			if err != nil {
+				return nil, err
+			}
+			if self.impostor {
+				return &enclaveImpostorBroker{EnclaveGuestBroker: broker}, nil
+			}
+			return broker, nil
+		},
+		Firewall:     sidecar.NewEnclaveHostFirewall(&sidecar.EnclaveHostFirewallArgs{System: &enclaveRoomFirewall{}}),
+		TunInterface: enclaveWorldTun,
+		Enroll:       self.guest.EnrollOnline,
+		Join: func(ctx context.Context, joined *sidecar.EnclaveGuestJoined) error {
+			return self.join(ctx, guest, client, joined)
+		},
+	})
+	if err != nil {
+		return err
+	}
+	return guest.Boot(ctx)
+}
+
+// The daemon the image's `ur` runs after enrollment (sidecar/cli/cmd_enclave_daemon.go), without the parts that need
+// the image: its tun, its agents' container and the socket its host key is signed through.
+func (self *enclaveRoom) join(ctx context.Context, guest *sidecar.EnclaveGuest, client *http.Client, joined *sidecar.EnclaveGuestJoined) error {
+	running := self.guest.Sidecar()
+	enclaveId, err := sidecar.IdFromBytes(joined.Bootstrap.GetEnclaveId())
+	if err != nil {
+		return err
+	}
+	lifecycle, err := running.EnclaveIncarnationLifecycle(joined.Bootstrap, client)
+	if err != nil {
+		return err
+	}
+	binding, err := running.NewEnclaveSshBinding(ctx, guest, joined)
+	if err != nil {
+		return err
+	}
+	defer binding.Close()
+	readSettings, err := running.EnclaveDaemonSponsorReader(enclaveId, joined.SidecarId)
+	if err != nil {
+		return err
+	}
+	settings := sidecar.DefaultEnclaveDaemonSettings()
+	settings.LivenessInterval = time.Second
+	settings.ReadinessPollInterval = 200 * time.Millisecond
+	hostKey := ed25519.PrivateKey(bytes.Clone(joined.SshHostKey))
+	daemon, err := sidecar.NewEnclaveDaemon(&sidecar.EnclaveDaemonArgs{
+		Joined: joined, Formats: sidecar.DefaultEnclaveFormatSettings(), Settings: settings, Lifecycle: lifecycle,
+		JoinNetwork: func(ctx context.Context) (netip.Addr, error) {
+			follower := running.ConfigFollower()
+			client, err := follower.WaitStanding(ctx)
+			if err != nil {
+				return netip.Addr{}, err
+			}
+			filer, err := sidecar.NewBridgeFiler(&sidecar.BridgeFilerArgs{
+				Sidecar: running, Config: client, Heads: follower.Heads(), AclLocal: follower.AclLocal,
+			})
+			if err != nil {
+				return netip.Addr{}, err
+			}
+			filing, err := filer.ClaimAddress(ctx, &sidecar.BridgeFileOrigin{Act: sidecar.SidecarActUnconfirmed}, netip.Addr{})
+			if err != nil {
+				return netip.Addr{}, err
+			}
+			return filing.Address, nil
+		},
+		Quote: guest.Evidence, AuthorizeEvidence: running.EnclaveEvidencePeer, Logout: running.Logout,
+		AttachEvidence: func(evidence *sidecar.EnclaveEvidenceServer) (func(), error) { return running.AddComponent(evidence) },
+		Agents: &sidecar.EnclaveDaemonAgents{
+			ReadSettings: readSettings,
+			RegisterHostKey: func(ctx context.Context, public ed25519.PublicKey) error {
+				return running.RegisterEnclaveHostKey(ctx, enclaveId, joined.SidecarId, public)
+			},
+			StartSSH: func(ctx context.Context, address netip.Addr, signer *sidecar.EnclaveHostKeySigner) (*sidecar.EnclaveDaemonService, error) {
+				service, err := binding.Start(ctx, hostKey)
+				if err != nil {
+					return nil, err
+				}
+				closeSsh, err := self.serveSsh(hostKey)
+				if err != nil {
+					service.Close()
+					return nil, err
+				}
+				return &sidecar.EnclaveDaemonService{Done: service.Done, Close: func() {
+					closeSsh()
+					service.Close()
+				}}, nil
+			},
+			StartHarness: func(ctx context.Context, address netip.Addr, read func(context.Context) (*sidecar.EnclaveDaemonSponsorSettings, error)) (*sidecar.EnclaveDaemonService, error) {
+				done := make(chan struct{})
+				return &sidecar.EnclaveDaemonService{Done: done, Close: sync.OnceFunc(func() { close(done) })}, nil
+			},
+			// no earlier incarnation left a card
+			TakeOverCards: func(ctx context.Context) error { return ctx.Err() },
+		},
+	})
+	if err != nil {
+		return err
+	}
+	return daemon.Run(ctx)
+}
+
+// An SSH server on loopback that proves the incarnation's host key and lets nobody in.
+func (self *enclaveRoom) serveSsh(hostKey ed25519.PrivateKey) (func(), error) {
+	signer, err := ssh.NewSignerFromSigner(hostKey)
+	if err != nil {
+		return nil, err
+	}
+	config := &ssh.ServerConfig{PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) {
+		return nil, errors.New("nobody signs in here")
+	}}
+	config.AddHostKey(signer)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	var serving sync.WaitGroup
+	serving.Go(func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			serving.Go(func() {
+				defer conn.Close()
+				ssh.NewServerConn(conn, config)
+			})
+		}
+	})
+	setAddress := func(address string) {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.sshAddress = address
+	}
+	setAddress(listener.Addr().String())
+	return func() {
+		setAddress("")
+		listener.Close()
+		serving.Wait()
+	}, nil
+}
+
+// The host key the room's SSH server proves it holds.
+func (self *enclaveRoom) hostKey(ctx context.Context) ([]byte, error) {
+	self.stateLock.Lock()
+	address := self.sshAddress
+	self.stateLock.Unlock()
+	if address == "" {
+		return nil, errors.New("the room serves no ssh")
+	}
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	var proven ed25519.PublicKey
+	_, _, _, err = ssh.NewClientConn(conn, address, &ssh.ClientConfig{HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+		if public, ok := key.(ssh.CryptoPublicKey); ok {
+			proven, _ = public.CryptoPublicKey().(ed25519.PublicKey)
+		}
+		return nil
+	}})
+	if proven == nil {
+		return nil, fmt.Errorf("the room proved no host key: %w", err)
+	}
+	return proven, nil
+}
+
+// A room whose answers name another identity key than the one its keys bind, as one that relays another room would.
+type enclaveImpostorBroker struct {
+	sidecar.EnclaveGuestBroker
+}
+
+func (self *enclaveImpostorBroker) Exchange(ctx context.Context, post *protocol.EnclaveVmEvidencePost) (*protocol.EnclaveVmEvidencePoll, error) {
+	if 0 < len(post.GetAnswer()) {
+		answer := &protocol.EnclaveEvidenceAnswer{}
+		if err := proto.Unmarshal(post.GetAnswer(), answer); err != nil {
+			return nil, err
+		}
+		answer.IdentityPublicKey = bytes.Clone(answer.IdentityPublicKey)
+		answer.IdentityPublicKey[len(answer.IdentityPublicKey)-1] ^= 1
+		changed, err := proto.MarshalOptions{Deterministic: true}.Marshal(answer)
+		if err != nil {
+			return nil, err
+		}
+		post = &protocol.EnclaveVmEvidencePost{Nonce: post.GetNonce(), Answer: changed}
+	}
+	return self.EnclaveGuestBroker.Exchange(ctx, post)
+}
+
+// The room's nftables, kept as text: the script's table, past its create and delete lines.
+type enclaveRoomFirewall struct {
+	stateLock sync.Mutex
+	listing   string
+}
+
+func (self *enclaveRoomFirewall) Apply(ctx context.Context, script string) error {
+	lines := strings.SplitN(script, "\n", 3)
+	if len(lines) != 3 {
+		return errors.New("a firewall script with no table")
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.listing = lines[2]
+	return nil
+}
+
+func (self *enclaveRoomFirewall) List(ctx context.Context, family string, table string) (string, error) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.listing == "" {
+		return "", sidecar.ErrEnclaveFirewallAbsent
+	}
+	return self.listing, nil
+}
+
+// One of a sponsor's two devices with the stock provisioner installed. What it supplies is the device's half no
+// deployment fills yet; each launch it asks for is decided on the sponsor's other device.
+type enclaveSponsor struct {
+	world            *computeEnclaveWorld
+	device, approver *sidecart3.T3Device
+	record, approves *sidecar.SidecarRecord
+	gate             *sidecar.ApprovalGate
+	policy           *computetest.FakePolicyDevice
+	lines            enclaveFixtureDisclosureLines
+	link             *sidecar.Subprotocol
+	lifecycle        *sidecar.EnclaveLifecycle
+	// The deployment's half of the program templates, or nil (world_template_sponsor_test.go).
+	templates enclaveTemplates
+
+	stateLock sync.Mutex
+	// Runs between a launch's admission and its bundle, or nil.
+	beforeBundle func(context.Context) error
+	retired      []sidecar.EnclaveLifecycleTarget
+}
+
+// Adds a funded network of one member's two devices, each able to launch with the other's approval.
+func (self *computeEnclaveWorld) addSponsor(ctx context.Context, name string) (laptop, phone *enclaveSponsor) {
+	self.t.Helper()
+	network := self.addNetwork(ctx, name, 2, self.configureEnclaveDevice)
+	self.paidLot(ctx, sidecar.Id(network.NetworkId), 20*computeLedgerCredit)
+	approval := newComputeBudgetApproval(ctx, self.computeLedgerWorld, network)
+	phoneGate, err := self.InstallApprovalGate(ctx, approval.approver)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	laptop = self.newSponsor(ctx, approval.requester, approval.approver, approval.records[0], approval.records[1], approval.gate)
+	phone = self.newSponsor(ctx, approval.approver, approval.requester, approval.records[1], approval.records[0], phoneGate)
+	return laptop, phone
+}
+
+func (self *computeEnclaveWorld) newSponsor(ctx context.Context, device, approver *sidecart3.T3Device, record, approves *sidecar.SidecarRecord, gate *sidecar.ApprovalGate) *enclaveSponsor {
+	self.t.Helper()
+	policy, err := self.policy.NewDevice(&computetest.FakePolicyDeviceArgs{Release: self.signed, Sources: []sidecar.ComputePolicySource{self.tickets}})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	if err := policy.Fetcher.Fetch(ctx); err != nil {
+		self.t.Fatal(err)
+	}
+	core := device.Sidecar()
+	self.authority.enroll(device)
+	if err := sidecar.InstallComputePolicyForTest(core, policy.Store, policy.Gate); err != nil {
+		self.t.Fatal(err)
+	}
+	registry, err := sidecar.NewComputeDisclosureRegistry(&sidecar.ComputeDisclosureRegistryArgs{Source: policy.Store})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	result := &enclaveSponsor{
+		world: self, device: device, approver: approver, record: record, approves: approves, gate: gate, policy: policy,
+		lines: enclaveFixtureDisclosureLines{registry: registry},
+	}
+	rpc := &net6Rpc{dispatcher: make(chan *sidecar.Subprotocol, 1)}
+	remove, err := core.AddComponent(rpc)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	self.t.Cleanup(remove)
+	select {
+	case result.link = <-rpc.dispatcher:
+	case <-ctx.Done():
+		self.t.Fatal(ctx.Err())
+	}
+	store, err := core.EnclaveSettingsStore()
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	uninstall, err := core.InstallEnclaveProvisioner(result, &sidecar.EnclaveLifecycle{
+		Sidecar: core, Store: store,
+		Keeper:        &sidecar.EnclaveKeeper{Store: store, Clock: sidecar.RealClock{}, Observe: result.observe},
+		DecideRemoval: result.Decide, Status: result.status, Revoke: result.revoke, Retire: result.retire,
+	})
+	if err != nil {
+		self.t.Fatalf("install the enclave provisioner: %v", err)
+	}
+	self.t.Cleanup(uninstall)
+	if result.lifecycle, err = core.EnclaveLifecycle(); err != nil {
+		self.t.Fatal(err)
+	}
+	return result
+}
+
+func (self *enclaveSponsor) networkId() sidecar.Id {
+	return self.device.Sidecar().Identity().NetworkId
+}
+
+// Shows this device's person the provider's disclosure and confirms it.
+func (self *enclaveSponsor) acknowledge(ctx context.Context) {
+	t := self.world.t
+	t.Helper()
+	list, err := self.device.Sidecar().ComputeDisclosures(ctx, "en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, shown := range list.Disclosures {
+		if shown.Id == enclaveWorldDisclosure {
+			if err := self.device.Sidecar().AckComputeDisclosureShown(ctx, sidecar.ComputeDisclosureShown{
+				Id: shown.Id, Version: shown.Version, Revision: shown.Revision, Locale: shown.Locale,
+			}, sidecar.SidecarActConfirmed); err != nil {
+				t.Fatalf("confirm the provider's disclosure: %v", err)
+			}
+			return
+		}
+	}
+	t.Fatalf("the verified policy shows no %s", enclaveWorldDisclosure)
+}
+
+// Reviews and launches spec, answering the review with the launch's error.
+func (self *enclaveSponsor) launch(ctx context.Context, spec sidecar.EnclaveLaunchSpec) (*sidecar.EnclaveLaunchReview, error) {
+	launcher, err := self.device.Sidecar().EnclaveLauncher()
+	if err != nil {
+		return nil, err
+	}
+	review, err := launcher.Plan(ctx, spec)
+	if err != nil {
+		return nil, fmt.Errorf("plan: %w", err)
+	}
+	return review, launcher.Launch(ctx, spec, *review, sidecar.SidecarActConfirmed)
+}
+
+// A new agents' enclave on the sealed 4x8 shape.
+func (self *enclaveSponsor) newSpec(name string) sidecar.EnclaveLaunchSpec {
+	return sidecar.EnclaveLaunchSpec{Name: name, Provider: sidecar.EnclaveProviderCathedral, Shape: enclaveWorldShape, Role: "agents"}
+}
+
+// Launches spec and answers the incarnation that reached running.
+func (self *enclaveSponsor) mustLaunch(ctx context.Context, spec sidecar.EnclaveLaunchSpec) sidecar.EnclaveLifecycleTarget {
+	t := self.world.t
+	t.Helper()
+	review, err := self.launch(ctx, spec)
+	if err != nil {
+		t.Fatalf("launch %s: %v\n%s", spec.Name, err, self.world.rooms.describe())
+	}
+	return self.requireRunning(ctx, review.EnclaveId, review.Incarnation)
+}
+
+// What each room's guest came to, for a failure.
+func (self *enclaveRooms) describe() string {
+	var lines []string
+	for _, room := range self.all() {
+		line := room.id + " " + room.state()
+		select {
+		case <-room.done:
+			line += fmt.Sprintf(", its guest ended: %v", room.bootErr)
+		default:
+			line += ", its guest runs"
+		}
+		lines = append(lines, line)
+	}
+	self.world.authority.stateLock.Lock()
+	defer self.world.authority.stateLock.Unlock()
+	return strings.Join(append(lines, self.world.authority.refusals...), "\n")
+}
+
+// Checks one incarnation in the sponsor's file, the config log and the broker's row, and answers its target.
+func (self *enclaveSponsor) requireRunning(ctx context.Context, enclaveId sidecar.Id, incarnation uint64) sidecar.EnclaveLifecycleTarget {
+	t := self.world.t
+	t.Helper()
+	state := self.saved(ctx, enclaveId, incarnation)
+	if state == nil || state.Step != sidecar.EnclaveStepRunning || state.SidecarId == nil {
+		t.Fatalf("incarnation %d in the sponsor's settings: %+v", incarnation, state)
+	}
+	target := sidecar.EnclaveLifecycleTarget{EnclaveId: enclaveId, Incarnation: incarnation, SidecarId: *state.SidecarId}
+	row := self.row(ctx, target.SidecarId)
+	admission, ok := sidecar.ConfigRowEnclaveAdmission(row)
+	if !ok || !admission.Agents || admission.MemberId != self.device.MemberId || admission.EnclaveTagId != sidecar.EnclaveIdTagAtom(enclaveId) || row.GetRevokedAt() != 0 {
+		t.Fatalf("the admission of incarnation %d: %+v", incarnation, row)
+	}
+	record := self.world.record(ctx, self.networkId(), target)
+	if record == nil || record.State != protocol.EnclaveState_ENCLAVE_STATE_RUNNING || record.SponsorSidecarId != self.device.Sidecar().Identity().SidecarId ||
+		record.PricePerHourNanoUsd != enclaveWorldHourNanoUsd || record.VmGone {
+		t.Fatalf("incarnation %d at the broker: %+v", incarnation, record)
+	}
+	if room := self.world.rooms.of(target.SidecarId); room == nil || room.id != record.VmId {
+		t.Fatalf("incarnation %d runs in another room than the broker's %s", incarnation, record.VmId)
+	}
+	return target
+}
+
+// The incarnation as the sponsor's vault holds it, or nil.
+func (self *enclaveSponsor) saved(ctx context.Context, enclaveId sidecar.Id, incarnation uint64) *sidecar.EnclaveProvisionState {
+	self.world.t.Helper()
+	store, err := self.device.Sidecar().EnclaveSettingsStore()
+	if err != nil {
+		self.world.t.Fatal(err)
+	}
+	read, err := store.Read(ctx, enclaveId)
+	if err != nil {
+		self.world.t.Fatalf("read the enclave's settings: %v", err)
+	}
+	if read.File == nil {
+		return nil
+	}
+	return read.File.Incarnation(incarnation)
+}
+
+// The sidecar's row in this device's newest verified config, or nil.
+func (self *enclaveSponsor) row(ctx context.Context, sidecarId sidecar.Id) *bridge.SidecarRow {
+	self.world.t.Helper()
+	row, err := self.readRow(ctx, sidecarId)
+	if err != nil {
+		self.world.t.Fatal(err)
+	}
+	return row
+}
+
+func (self *enclaveSponsor) readRow(ctx context.Context, sidecarId sidecar.Id) (*bridge.SidecarRow, error) {
+	client := self.device.Follower().Client()
+	if err := client.CatchUp(ctx); err != nil {
+		return nil, err
+	}
+	return client.State().SidecarRow(sidecarId), nil
+}
+
+// The broker's view, or nil once it holds none.
+func (self *enclaveSponsor) view(ctx context.Context, enclaveId sidecar.Id) (*protocol.EnclaveView, error) {
+	client, err := self.device.Sidecar().EnclaveClient()
+	if err != nil {
+		return nil, err
+	}
+	view, err := client.Get(ctx, enclaveId)
+	var refused *sidecar.ComputeServiceError
+	if errors.As(err, &refused) && refused.Status == http.StatusNotFound {
+		return nil, nil
+	}
+	return view, err
+}
+
+// Waits until the broker shows the enclave in state.
+func (self *enclaveSponsor) awaitState(ctx context.Context, enclaveId sidecar.Id, state protocol.EnclaveState) {
+	t := self.world.t
+	t.Helper()
+	var last *protocol.EnclaveView
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		view, err := self.view(ctx, enclaveId)
+		if err != nil {
+			t.Fatalf("read the enclave at the broker: %v", err)
+		}
+		if view.GetState() == state {
+			return
+		}
+		last = view
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			t.Fatalf("the enclave is %v, not %v: %v\n%s", last.GetState(), state, ctx.Err(), self.world.rooms.describe())
+		}
+	}
+}
+
+// See sidecar.EnclaveShapeSource.
+func (self *enclaveSponsor) EnclaveShapes(ctx context.Context) ([]*sidecar.EnclaveShape, error) {
+	return []*sidecar.EnclaveShape{{Provider: sidecar.EnclaveProviderCathedral, ShapeId: enclaveWorldShape, HourNanoUsd: enclaveWorldHourNanoUsd}}, ctx.Err()
+}
+
+// See sidecar.EnclaveIndexerQuoteHost: these tests launch agents' enclaves alone.
+func (self *enclaveSponsor) QuoteIndexer(ctx context.Context, networkId sidecar.Id, reserveMonth bool) (sidecar.EnclaveIndexerQuote, error) {
+	return sidecar.EnclaveIndexerQuote{}, sidecar.ErrEnclaveIndexerUnavailable
+}
+
+func (self *enclaveSponsor) Quote(ctx context.Context, review sidecar.EnclaveLaunchReview) (sidecar.EnclaveLaunchQuote, error) {
+	return sidecar.EnclaveLaunchQuote{
+		Provider: sidecar.EnclaveProviderCathedral, HourNanoUsd: enclaveWorldHourNanoUsd, StoppedIncarnation: review.Incarnation - 1, Store: review.Store,
+	}, ctx.Err()
+}
+
+func (self *enclaveSponsor) RoomImage(ctx context.Context, review sidecar.EnclaveLaunchReview) (sidecar.EnclaveRoomImage, error) {
+	return self.world.image, ctx.Err()
+}
+
+// Files canonical on the sponsor's approval router and has the other device decide it.
+func (self *enclaveSponsor) Decide(ctx context.Context, canonical []byte) (*bridge.Signed, error) {
+	stored, err := sidecar.ParseStoredCanonicalAction(canonical)
+	if err != nil {
+		return nil, err
+	}
+	action, err := sidecar.NewSidecarAction(stored, sidecar.SidecarRiskHigh, sidecar.SidecarRiskNormal, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	action.Effect = enclaveUnapprovedEffect{}
+	var pending *sidecar.ApprovalPendingError
+	if err := self.device.Sidecar().Authorize(ctx, action, nil); !errors.As(err, &pending) {
+		return nil, fmt.Errorf("the request did not wait for the other device: %w", err)
+	}
+	if err := self.record.Flush(ctx); err != nil {
+		return nil, err
+	}
+	approvals, err := self.approver.Sidecar().ApprovalApprover()
+	if err != nil {
+		return nil, err
+	}
+	approvals = approvals.WithDisclosureLines(self.lines)
+	items, err := approvals.Pending(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(items, func(item *sidecar.SidecarRequestItem) bool {
+		return item.ApprovalId == pending.ApprovalId && item.Render != nil && slices.Contains(item.Decisions, sidecar.SidecarDecisionApprove)
+	}) {
+		return nil, errors.New("the other device cannot approve the request")
+	}
+	if err := approvals.Decide(ctx, pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, sidecar.SidecarActConfirmed, nil); err != nil {
+		return nil, fmt.Errorf("approve on the other device: %w", err)
+	}
+	if err := self.approves.Flush(ctx); err != nil {
+		return nil, err
+	}
+	if err := self.gate.Inbox().Poll(ctx); err != nil {
+		return nil, err
+	}
+	decision, err := self.record.Approvals().Decision(ctx, pending.ApprovalId)
+	if err != nil {
+		return nil, err
+	}
+	if decision == nil {
+		return nil, errors.New("the other device's decision did not arrive")
+	}
+	return decision.Signed, nil
+}
+
+// The effect of a request that is only filed: nothing may run it before its decision.
+type enclaveUnapprovedEffect struct{}
+
+func (enclaveUnapprovedEffect) Run(ctx context.Context, effectKey []byte) ([]byte, error) {
+	return nil, sidecar.ErrSidecarEffectNotDone
+}
+
+// The device's link to the incarnation over the overlay. PeerIdentity answers only while a Hello stands, which the
+// first call makes.
+func (self *enclaveSponsor) RoomPeer(ctx context.Context, target sidecar.EnclaveLifecycleTarget) (*sidecar.Subprotocol, sidecar.Id, error) {
+	room := self.world.rooms.of(target.SidecarId)
+	if room == nil {
+		return nil, sidecar.Id{}, nil
+	}
+	clientId := room.guest.Sidecar().Identity().ClientId
+	if _, ok := self.link.PeerIdentity(clientId); !ok {
+		nonce := make([]byte, 32)
+		rand.Read(nonce)
+		body, err := proto.MarshalOptions{Deterministic: true}.Marshal(&protocol.EnclaveEvidenceRequest{Nonce: nonce})
+		if err != nil {
+			return nil, sidecar.Id{}, err
+		}
+		// a room still joining refuses it, and the provisioner asks again
+		self.link.Call(ctx, clientId, protocol.MessageType_EVIDENCE, body, nil)
+	}
+	return self.link, clientId, nil
+}
+
+func (self *enclaveSponsor) RoomHostKey(ctx context.Context, target sidecar.EnclaveLifecycleTarget) ([]byte, error) {
+	room := self.world.rooms.of(target.SidecarId)
+	if room == nil {
+		return nil, errors.New("no such room")
+	}
+	return room.hostKey(ctx)
+}
+
+func (self *enclaveSponsor) RoomHarnessConfig(ctx context.Context, review sidecar.EnclaveLaunchReview) ([]byte, error) {
+	self.stateLock.Lock()
+	beforeBundle := self.beforeBundle
+	self.stateLock.Unlock()
+	if beforeBundle != nil {
+		if err := beforeBundle(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return []byte(`{"version":1}`), ctx.Err()
+}
+
+// See sidecar.EnclaveStartAuthority: this person's confirmed start, told to the broker's authority.
+func (self *enclaveSponsor) AuthorizeEnclaveStart(ctx context.Context, target sidecar.EnclaveLifecycleTarget, review sidecar.EnclaveLaunchReview, mode uint32, key [32]byte) error {
+	if mode != sidecar.EnclaveStartPerson || review.EnclaveId != target.EnclaveId || review.Incarnation != target.Incarnation+1 {
+		return sidecar.ErrSidecarGateDenied
+	}
+	self.world.authority.confirmStart(key)
+	return ctx.Err()
+}
+
+// One admin command of the network's owner, under a token minted for it alone as ur-cli's code grant gives one.
+func (self *enclaveSponsor) RunAdminCommand(ctx context.Context, command *sidecar.AdminCommand) ([]byte, error) {
+	digest, err := sidecar.AdminCommandDigest(command.Method, command.Path, command.Body)
+	if err != nil {
+		return nil, err
+	}
+	origin, err := session.DpopApiOrigin()
+	if err != nil {
+		return nil, err
+	}
+	key, err := sidecar.NewAdminDpopKey(rand.Reader, time.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer key.Erase()
+	token, _, err := oauth.MintAdminToken(&oauth.MintAdminTokenArgs{
+		NetworkId: server.Id(self.networkId()), MemberId: server.Id(self.device.MemberId), Scopes: []string{oauth.UrcliScopeAuthKeys},
+		Jkt: key.Thumbprint, Cmd: digest, Duration: 5 * time.Minute,
+	})
+	if err != nil {
+		return nil, err
+	}
+	proof, err := key.Sign(command.Method, origin+command.Path, token)
+	if err != nil {
+		return nil, err
+	}
+	request, err := http.NewRequestWithContext(ctx, command.Method, self.world.apiOrigin+command.Path, bytes.NewReader(command.Body))
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Authorization", "DPoP "+token)
+	request.Header.Set(session.DpopHeader, proof)
+	request.Header.Set("Content-Type", "application/json")
+	response, err := self.world.T3().Api().Transport().RoundTrip(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%s %s as an admin command: %d", command.Method, command.Path, response.StatusCode)
+	}
+	return answer, nil
+}
+
+// What the device can verify of the incarnation: the broker's row and its admission in the config log. The room's
+// machine is the one the policy pins.
+func (self *enclaveSponsor) observe(ctx context.Context, target sidecar.EnclaveLifecycleTarget) (*sidecar.EnclaveKeeperObservation, error) {
+	view, err := self.view(ctx, target.EnclaveId)
+	if err != nil {
+		return nil, err
+	}
+	if view == nil {
+		return nil, sidecar.ErrEnclaveSettingsUnavailable
+	}
+	row, err := self.readRow(ctx, target.SidecarId)
+	if err != nil {
+		return nil, err
+	}
+	return &sidecar.EnclaveKeeperObservation{
+		View: view, Revoked: row.GetRevokedAt() != 0, PinnedHost: true, Administrator: true, Expires: time.UnixMilli(self.world.image.ProfileExpiresMs),
+	}, nil
+}
+
+func (self *enclaveSponsor) status(ctx context.Context, target sidecar.EnclaveLifecycleTarget) (sidecar.EnclaveRemovalStatus, error) {
+	row, err := self.readRow(ctx, target.SidecarId)
+	if err != nil {
+		return sidecar.EnclaveRemovalStatus{}, err
+	}
+	view, err := self.view(ctx, target.EnclaveId)
+	if err != nil {
+		return sidecar.EnclaveRemovalStatus{}, err
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return sidecar.EnclaveRemovalStatus{
+		Known: row != nil, Revoked: row.GetRevokedAt() != 0,
+		VmGone:       view == nil || view.GetState() == protocol.EnclaveState_ENCLAVE_STATE_DELETED || view.GetState() == protocol.EnclaveState_ENCLAVE_STATE_STOPPED,
+		CardsRetired: slices.Contains(self.retired, target),
+	}, nil
+}
+
+// Revokes the incarnation's sidecar as this device's own act.
+func (self *enclaveSponsor) revoke(ctx context.Context, target sidecar.EnclaveLifecycleTarget, effectKey []byte) error {
+	core := self.device.Sidecar()
+	plan, err := core.PreviewDeviceRevoke(ctx, target.SidecarId, "lost", time.Time{}, 0)
+	if err != nil {
+		return err
+	}
+	result, err := core.RevokeDevicePlan(ctx, plan.PlanId, nil, sidecar.SidecarActConfirmed, nil)
+	if err != nil {
+		return err
+	}
+	_, err = self.device.Follower().Client().WaitFor(ctx, result.Entry.GetVersion())
+	return err
+}
+
+// No agent ran on the enclave, so its cards are the settings entry alone.
+func (self *enclaveSponsor) retire(ctx context.Context, target sidecar.EnclaveLifecycleTarget, effectKey []byte) error {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.retired = append(self.retired, target)
+	return ctx.Err()
+}
+
+// Confirms the reviewed stop or removal of target, as its card's button does.
+func (self *enclaveSponsor) change(ctx context.Context, target sidecar.EnclaveLifecycleTarget, remove bool) {
+	t := self.world.t
+	t.Helper()
+	review, err := self.lifecycle.ReviewChange(ctx, target.EnclaveId, remove)
+	if err != nil || review.Target != target {
+		t.Fatalf("review the change of incarnation %d: %+v, %v", target.Incarnation, review, err)
+	}
+	if err := self.lifecycle.ConfirmChange(ctx, *review, sidecar.SidecarActConfirmed); err != nil {
+		t.Fatalf("confirm the change of incarnation %d (remove %t): %v\n%s", target.Incarnation, remove, err, self.world.rooms.describe())
+	}
+}
+
+// Sends the broker one request of this device outside its clients, which build no such request.
+func (self *enclaveSponsor) send(ctx context.Context, method, path string, message proto.Message) (int, []byte) {
+	t := self.world.t
+	t.Helper()
+	body, err := proto.MarshalOptions{Deterministic: true}.Marshal(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, self.world.origin+path, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := self.device.Sidecar().ServiceToken(ctx, self.world.origin, nil)
+	if err != nil {
+		t.Fatalf("mint the broker's service token: %v", err)
+	}
+	signer, err := self.device.Sidecar().DpopSigner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenDigest := sha256.Sum256([]byte(token))
+	proof, err := signer(method, self.world.origin+path, base64.RawURLEncoding.EncodeToString(tokenDigest[:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("DPoP", proof)
+	request.Header.Set("Content-Type", "application/x-protobuf")
+	response, err := self.world.apiClient().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response.StatusCode, answer
+}
+
+// The enclave's path at the broker.
+func enclaveWorldPath(enclaveId sidecar.Id) string {
+	return "/v1/enclaves/" + sidecar.EvsKeyId(enclaveId)
+}

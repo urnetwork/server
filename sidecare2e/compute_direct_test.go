@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -44,6 +45,15 @@ type directFixtureResult struct {
 	text  string
 	usage *sidecar.InferUsage
 	err   error
+}
+
+// Prints the usage and the refusal a failed check has to show, not their addresses.
+func (self directFixtureResult) String() string {
+	usage := "none"
+	if self.usage != nil {
+		usage = fmt.Sprintf("%+v", *self.usage)
+	}
+	return fmt.Sprintf("{text %q, usage %s, error %v}", self.text, usage, self.err)
 }
 
 func readDirectAnswer(ctx context.Context, events <-chan *sidecar.InferEvent, err error) directFixtureResult {

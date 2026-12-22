@@ -14,9 +14,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -88,27 +90,23 @@ func newResettingStore(t *testing.T, next http.Handler) *resettingStore {
 	return self
 }
 
-// A loopback listener at a port the local stack's address check takes. The system's ephemeral ports mostly are above
-// its floor, and a port below is held open while the next is tried, so each try gets another.
+// A loopback listener at a port the local stack's address check takes, which the port is chosen for: the system may
+// hand out none above the floor, as Linux does, whose first choices are the lower half of its ephemeral ports.
 func listenAboveStackFloor(t *testing.T) net.Listener {
 	t.Helper()
-	heldListeners := []net.Listener{}
-	defer func() {
-		for _, listener := range heldListeners {
-			listener.Close()
-		}
-	}()
+	var listenErr error
 	for range 64 {
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
+		address := net.JoinHostPort("127.0.0.1", strconv.Itoa(1<<15+rand.IntN(1<<15)))
+		if localstack.CheckStackAddress(address) != nil {
+			continue
 		}
-		if localstack.CheckStackAddress(listener.Addr().String()) == nil {
+		listener, err := net.Listen("tcp", address)
+		if err == nil {
 			return listener
 		}
-		heldListeners = append(heldListeners, listener)
+		listenErr = err
 	}
-	t.Fatal("no loopback port above the local stack's floor")
+	t.Fatalf("no loopback port above the local stack's floor: %v", listenErr)
 	return nil
 }
 

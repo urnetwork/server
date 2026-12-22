@@ -84,7 +84,7 @@ func testE2eNativeCliPublicTls(t *testing.T, initializeBridge bool) {
 		worldSettings.T3.Sidecar.ApiOrigin = clientSettings.ApiUrl
 		worldSettings.T3.Sidecar.AuthOrigin = clientSettings.AuthUrl
 		worldSettings.T3.Sidecar.ServiceOriginFormat = "https://%s." + worldSettings.T3.Domain
-		// Keep the blocks needed for a paid Community network's DNS-01 certificates, approval vault and TLS socket.
+		// Keep the blocks needed for a verified network's DNS-01 certificates, approval vault and TLS socket.
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockTlsedge}
 		// Base 1 includes the devices' implemented features. The world's generated config admits MXedge too.
 		features := strings.Join(sidecar.AuthFeaturesImplemented().Names(), ", ")
@@ -113,8 +113,10 @@ func testE2eNativeCliPublicTls(t *testing.T, initializeBridge bool) {
 		if err := world.VerifyNetwork(ctx, network, false, settings.Tls); err != nil {
 			t.Fatal(err)
 		}
-		if tier := model.NetworkTierOf(ctx, network.NetworkId); tier != model.NetworkTierFree {
-			t.Fatalf("wanted verified Community, got %s", tier)
+		// The approval vault reads the network's log from the platform, which keeps the log of a network on a compute plan
+		// and never sees a Community network's (§48.11). The plan includes Pro.
+		if tier := model.NetworkTierOf(ctx, network.NetworkId); tier != model.NetworkTierPro {
+			t.Fatalf("wanted the Pro of the world's compute plan, got %s", tier)
 		}
 		owner := network.Owner()
 		const host = "web"
@@ -634,7 +636,12 @@ func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidec
 		}
 		ingressPort = strconv.Itoa(address.Port)
 	}
-	for _, origin := range []string{settings.ApiUrl, settings.AuthUrl, settings.PlatformUrl, settings.EvsUrl, settings.GkmUrl, settings.DnsUrl, settings.SocketsUrl} {
+	services := []string{settings.ApiUrl, settings.AuthUrl, settings.PlatformUrl, settings.EvsUrl, settings.GkmUrl, settings.DnsUrl, settings.SocketsUrl}
+	// compute's broker, where the fixture serves it
+	if settings.Infer != nil && settings.Infer.ComputeServiceUrl != "" {
+		services = append(services, settings.Infer.ComputeServiceUrl)
+	}
+	for _, origin := range services {
 		parsed, err := url.Parse(origin)
 		if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "https" && parsed.Scheme != "wss") {
 			t.Fatalf("invalid native service TLS origin %q", origin)

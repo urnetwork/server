@@ -18,8 +18,9 @@ import (
 // TestE2eUserPay3WalletMailContinuity receives new mail on the network whose
 // compute wallet the registered suspension job takes through grace and suspension.
 func TestE2eUserPay3WalletMailContinuity(t *testing.T) {
+	run := readUserPayRun(t, "PAY-3", 1)
 	requireUserHomeDowngradePrivateNetwork(t)
-	runComputeLedgerStripeTestWithWorld(t, nil, newPay3WalletMailWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newPay3WalletMailWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		network := world.addNetwork(ctx, "pay3-mail-continuity", 2, world.configureStripeBuyer)
 		owner, receiver := network.Owner(), network.Clients[1]
@@ -71,6 +72,7 @@ func TestE2eUserPay3WalletMailContinuity(t *testing.T) {
 		}
 
 		world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: initialCredits})
+		run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 		active := readWallet(sidecar.ComputeAccountStateActive, initial)
 		smoke := defaultWorldSmokeSettings()
 		smoke.Mail.Alias = "inbox"
@@ -170,6 +172,7 @@ func TestE2eUserPay3WalletMailContinuity(t *testing.T) {
 			t.Fatalf("read the same acknowledged pre-grace message after suspension: %v", err)
 		}
 	})
+	run.qualify(t, childOutput, ranChild)
 }
 
 func newPay3WalletMailWorld(t testing.TB) *computeLedgerWorld {
