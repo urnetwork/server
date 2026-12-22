@@ -86,12 +86,12 @@ type StLedgerV2EpochReadSettings struct {
 	PrecomputeSlowSlice time.Duration
 	// The same for a slice that ended more than two batches and the lag ago,
 	// which only a read that is behind still has to read. Its pages have left
-	// the database's memory, so it takes longer on a healthy Main too:
-	// extrapolated to 50 to 90 s from 12 minutes of closes read in 18 to 27 s
-	// (Main, 2026-12-22, during a base backup). A read from the epoch's start
-	// that paused after each such slice would take days. That read runs for
-	// hours, so it also pauses after any old slice that finds the database
-	// saturated (server.DbSaturation). Zero uses PrecomputeSlowSlice alone.
+	// the database's memory, so it takes longer: on Main, on 2026-12-22 during
+	// a base backup, an hour slice seven hours old took 100 s against a usual
+	// 42. A read from the epoch's start that paused after each such slice would
+	// take days. That read runs for hours, so it also pauses after any old slice
+	// that finds the database saturated (server.DbSaturation). Zero uses
+	// PrecomputeSlowSlice alone.
 	PrecomputeSlowOldSlice time.Duration
 	// How long a paused precompute chain waits before it reads again.
 	PrecomputeSlowDelay time.Duration
@@ -208,9 +208,10 @@ const StLedgerV2AlertUsageFromStart = "v2_usage_read_from_start"
 
 // Counts the problems epoch usage reads have with their stored checkpoints
 // (stLedgerV2UsageCheckpointProblems), and raises an alert for an epoch read
-// from its start: extrapolated to 2.4 to 4.2 hours in a commit window of 4 from
-// 12 minutes of closes read in 18 to 27 s (Main, 2026-12-22, during a base
-// backup). The first read of an epoch finds none, so a
+// from its start: that can take longer than a commit window of 4 hours. On
+// Main, on 2026-12-22 during a base backup, 12 minutes of closes were read in 18
+// to 27 s and one whole hour in 100 s; 169 such hours are 2.4 to 4.7 hours. The
+// first read of an epoch finds none, so a
 // missing checkpoint counts only once the epoch is two batches past the time
 // its first one was due, and never for a read that starts there on purpose.
 func stLedgerV2UsageCheckpointReport(cfg *StConfig, settings *StLedgerV2EpochReadSettings, onPurpose bool) func(problem *model.StEpochUsageCheckpointProblem) {
