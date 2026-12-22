@@ -124,8 +124,10 @@ type HostDeps struct {
 	AuthState computeservice.ComputeAuthState
 	// The process's Env. nil: operator's global one, which the block's main sets before it serves.
 	Env operator.Env
-	// The {cmpa} instance. nil: none, as the package header says.
-	AdmissionsRedis sidecar.Redis
+	// The {cmpa} instance, and what it keeps. nil: RunHost's from the block's vault (openAdmissionsRedis), and none from
+	// NewHost.
+	AdmissionsRedis       sidecar.Redis
+	AdmissionsPersistence func(ctx context.Context) (*computeservice.ComputeRedisPersistence, error)
 	// The block's vault files by name, for the areas. nil: the block's own vault, refusing any name but the areas'.
 	SecretFile func(name string) ([]byte, error)
 	// Whether this binary links a group. nil: server's SidecarMgC1Linked to SidecarMgC3Linked.
@@ -249,12 +251,14 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 		AuthState:           deps.AuthState,
 		Env:                 deps.Env,
 		AdmissionsRedis:     deps.AdmissionsRedis,
-		GroupLinked:         groupLinked,
-		SecretFile:          secretFile,
-		RegionLookup:        regionLookup,
-		ServiceLog:          serviceLog,
-		Log:                 hostLogger{},
-		DirectUsd:           deps.DirectUsd,
+
+		AdmissionsPersistence: deps.AdmissionsPersistence,
+		GroupLinked:           groupLinked,
+		SecretFile:            secretFile,
+		RegionLookup:          regionLookup,
+		ServiceLog:            serviceLog,
+		Log:                   hostLogger{},
+		DirectUsd:             deps.DirectUsd,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("compute host: %w", err)
