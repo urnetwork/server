@@ -278,6 +278,62 @@ func TestMailDnsPlatformAgreement(t *testing.T) {
 	}
 }
 
+// The job's error for a record of a network's own zone that does not validate
+// pages the rota at once, whether read from glog or in the source envelope.
+func TestMailDnsHostedBogusPage(t *testing.T) {
+	const name = "mail-dns-hosted-bogus"
+	row, ok := pageClassOf(name)
+	if !ok || alertClassKinds[name] != pageAlertClass || row.firstMilestone != "M9" || row.hours != pageHoursAny || row.bothAtOnce {
+		t.Fatalf("a bogus record in a URnetwork zone pages by the row %+v", row)
+	}
+	const message = "[maildns] hosted_dnssec"
+	const direct = "E1219 13:30:32.451126    8440 mail_dns_job_model.go:48] " + message
+	const wrapped = "[synthetic-private.example][taskworker][g2][cid:abcdef123456][E][2026-12-19T19:30:32.451126Z][mail_dns_job_model.go:48]" + message
+	signal := NewLogErrorsSignal()
+	run := func(service, text string) Alerts {
+		t.Helper()
+		source := &syntheticSource{localFn: func(_ string, args ...string) (string, error) {
+			if len(args) > 1 && args[0] == "ls" {
+				return "repo names synthetic-" + service, nil
+			}
+			return text + "\n", nil
+		}}
+		alerts, err := signal.Run(t.Context(), syntheticSettings(source))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return alerts
+	}
+	harness := newPagerHarness()
+	notifier := NewPagerAlertNotifier(harness.settings())
+	defer closePager(t, notifier)
+	for _, text := range []string{direct, wrapped, wrapped + "\n" + wrapped} {
+		alerts := run("taskworker", text)
+		alert := requireAlertClass(t, alerts, name)
+		if len(alerts) != 1 || alert.Severity != SeverityPage || alert.Sustain != 1 || !strings.HasSuffix(alert.Evidence, "sample: "+message) {
+			t.Fatalf("%q raised %+v", text, alerts)
+		}
+		requireAlertOmits(t, alert, "synthetic-private.example", "abcdef123456")
+		notifier.Handle(signal, SignalExecution{Alerts: alerts})
+		flushPager(t, notifier)
+		requirePagedPeople(t, harness.sink, pager.FakeFirstPerson)
+	}
+	for _, c := range []struct{ service, text string }{
+		{service: "api", text: direct},
+		{service: "taskworker", text: message},
+		{service: "taskworker", text: "W" + direct[1:]},
+		{service: "taskworker", text: wrapped + " sender.example"},
+		{service: "taskworker", text: strings.Replace(wrapped, "[E]", "[W]", 1)},
+		{service: "taskworker", text: strings.Replace(wrapped, "mail_dns_job_model.go", "worker.go", 1)},
+	} {
+		for _, alert := range run(c.service, c.text) {
+			if alert.Class == name {
+				t.Fatalf("%s's %q entered the class", c.service, c.text)
+			}
+		}
+	}
+}
+
 // Feed the taskworker's glog diagnostic through both the bounded service
 // signal and the rota notifier. Nothing leaves the synthetic pager.
 func TestMailDnsRepairBreakerPage(t *testing.T) {
