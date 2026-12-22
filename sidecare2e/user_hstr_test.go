@@ -295,6 +295,10 @@ func checkUserHstrAgentList(t testing.TB, where, result string, view *sidecar.In
 	}
 	found := []string{}
 	for _, model := range list.Models {
+		// the company wrote a plan model's name, so the agent reads it between marks
+		if name, marked := strings.CutPrefix(model.Name, sidecar.ComputeUntrustedBegin+"\n"); marked {
+			model.Name, _, _ = strings.Cut(name, "\n")
+		}
 		row := view.Entry(model.Name)
 		if model.Session != "" || row == nil || row.Worker == nil {
 			continue
@@ -446,17 +450,19 @@ func TestE2eUserHstr2(t *testing.T) {
 		}
 		output := cli.planRun(t, ctx, "models", "--json")
 		listed := struct {
-			Rows []struct {
-				Id     string        `json:"id"`
-				Worker *userHstrSaid `json:"worker"`
-			} `json:"rows"`
+			Picker struct {
+				Rows []struct {
+					Id     string        `json:"id"`
+					Worker *userHstrSaid `json:"worker"`
+				} `json:"rows"`
+			} `json:"picker"`
 		}{}
 		if err := json.Unmarshal([]byte(output), &listed); err != nil {
 			t.Fatalf("ur models --json: %v\n%s", err, output)
 		}
 		for id, want := range strengths {
 			said := false
-			for _, row := range listed.Rows {
+			for _, row := range listed.Picker.Rows {
 				if row.Id == id && row.Worker != nil {
 					said = row.Worker.Strength == want && row.Worker.Measured != nil && !*row.Worker.Measured
 				}
@@ -503,6 +509,14 @@ func TestE2eUserHstr2(t *testing.T) {
 			}
 			if run == "" {
 				t.Fatalf("the app has no card of %s: %+v", chat.name, states)
+			}
+			// the terminal reads the run from Dana's record
+			record, err := laptop.device.Sidecar().Record()
+			if err == nil {
+				err = record.Flush(ctx)
+			}
+			if err != nil {
+				t.Fatalf("send the laptop's record: %v", err)
 			}
 			shown := cli.planRun(t, ctx, "harness", "show", run)
 			if !strings.HasPrefix(shown, want+"\n"+userHstrLine+"\n") {
@@ -1421,7 +1435,7 @@ func TestE2eUserHstr5(t *testing.T) {
 		t.Fatalf("the pack that gains %.1f points: %q, %+v", gain, pack.Content, pack.Decision)
 	}
 
-	// 3. Parse gates solve a third more of the second model's held-out tasks for the same cost.
+	// 3. Parse gates solve twice as many of the second model's held-out tasks for the same cost.
 	half := func(int) *userHstr5Work {
 		return &userHstr5Work{passes: func(task int) bool { return task%2 == 0 }, percent: 100}
 	}
@@ -1621,7 +1635,7 @@ func TestE2eUserHstr8(t *testing.T) {
 		world.links.join(t, laptop.device.Sidecar())
 		world.links.join(t, build1.device.Sidecar())
 		app.manage(t, build1)
-		userHstr8Rows(ctx, t, desk, laptop, build1)
+		userHstr8Rows(ctx, t, openUserHstr8App(ctx, t, world, laptop, desk), laptop, build1)
 		// ur harness deadline knows the agents of its own daemon
 		cores := &userHstr8Desk{world: world, build1: build1, app: app, terminal: build1.openDesk(ctx, t, "hstr8-build1"), shell: shell, private: private}
 

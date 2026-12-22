@@ -566,15 +566,7 @@ func (self *userMail6Home) takeBack(ctx context.Context, t testing.TB) {
 func (self *userMail6Home) finish(ctx context.Context, t testing.TB, letter string) {
 	t.Helper()
 	if self.run.Variant != userVariantHosted {
-		if calls := append(self.Ingress.Calls("", "evs", ""), self.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
-			t.Errorf("a Community network's mail went to the hosted services: %+v", calls)
-		}
-		if tip := self.HostedTip(ctx, t); tip != 0 {
-			t.Errorf("api holds a log to %d", tip)
-		}
-		if tier := model.NetworkTierOfFresh(ctx, self.Network.NetworkId); tier != model.NetworkTierFree {
-			t.Errorf("Sam's network is on %s, not Community", tier)
-		}
+		requireUserMailCommunity(ctx, t, self.bwCase)
 	} else {
 		self.draws[sidecar.QuotaMeterMx] = int64(len(letter))
 		self.draws[sidecar.QuotaMeterEvs] = int64(len(letter))
@@ -584,4 +576,18 @@ func (self *userMail6Home) finish(ctx context.Context, t testing.TB, letter stri
 		t.Errorf("the phone's storage is %s", self.Handset.app.Core().StorageMode())
 	}
 	self.statements = append(self.statements, "repo_create(secret) by phone")
+}
+
+// Holds a case's network to Community: its mail asked nothing of the hosted stores, and api holds no log of it.
+func requireUserMailCommunity(ctx context.Context, t testing.TB, bw *bwCase) {
+	t.Helper()
+	if calls := append(bw.Ingress.Calls("", "evs", ""), bw.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
+		t.Errorf("a Community network's mail went to the hosted services: %+v", calls)
+	}
+	if tip := bw.HostedTip(ctx, t); tip != 0 {
+		t.Errorf("api holds a log to %d", tip)
+	}
+	if tier := model.NetworkTierOfFresh(ctx, bw.Network.NetworkId); tier != model.NetworkTierFree {
+		t.Errorf("the network is on %s, not Community", tier)
+	}
 }
