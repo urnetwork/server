@@ -31,7 +31,7 @@ func TestE2eUserCache7Messages(t *testing.T) {
 	)
 	model := &userCacheFormsModel{id: "fixture-messages", family: "synthetic-m", api: sidecar.InferApiMessages,
 		cache: userCacheFormsMarked(map[time.Duration]int64{5 * time.Minute: 125, time.Hour: 200})}
-	parentTools := []string{"read", "ls", "grep", "find", "write", "edit", sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait}
+	parentTools := []string{"read", "ls", "grep", "find", "write", sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait}
 	childTools := []string{"find", "grep", "ls", "read"}
 	held, err := json.Marshal(childTools)
 	if err != nil {
@@ -49,9 +49,12 @@ func TestE2eUserCache7Messages(t *testing.T) {
 		}
 		switch {
 		case isParent && step == 1:
+			// a run writes what it understood before it launches anyone
+			answer.ToolCalls = []*computetest.ScriptedToolCall{{Id: "plan-1", Name: sidecar.AgentToolWorkPlan, Arguments: userCache7Plan}}
+		case isParent && step == 2:
 			answer.ToolCalls = []*computetest.ScriptedToolCall{{Id: "launch-1", Name: sidecar.HarnessToolAgentLaunch,
 				Arguments: fmt.Sprintf(`{"name":"helper","model":%q,"instructions":%q,"tools":%s}`, model.name(), brief, held)}}
-		case isParent && step == 2:
+		case isParent && step == 3:
 			answer.ToolCalls = []*computetest.ScriptedToolCall{{Id: "wait-1", Name: sidecar.HarnessToolAgentWait, Arguments: `{"agent":"helper"}`}}
 		case !isParent && step == 1:
 			answer.ToolCalls = []*computetest.ScriptedToolCall{{Id: "write-1", Name: "write", Arguments: `{"path":"outside.txt","content":"not the helper's to write"}`}}
@@ -68,7 +71,7 @@ func TestE2eUserCache7Messages(t *testing.T) {
 			t.Fatalf("the run ended as %q", reason)
 		}
 		calls := world.provider.Calls()
-		if len(calls) != 5 || len(world.provider.Refusals()) != 0 {
+		if len(calls) != 6 || len(world.provider.Refusals()) != 0 {
 			t.Fatalf("%d calls reached the seller and it refused %d, the last call\n%s", len(calls), len(world.provider.Refusals()), calls[len(calls)-1].Body)
 		}
 		requests, helper := make([]*userCacheFormsRequest, len(calls)), []int{}
@@ -86,12 +89,12 @@ func TestE2eUserCache7Messages(t *testing.T) {
 			t.Fatalf("the parent lists %v, %v", listed, err)
 		}
 
-		// the parent launches, waits and answers, and its child asks twice meanwhile
+		// the parent plans, launches, waits and answers, and its child asks twice meanwhile
 		if len(helper) != 2 || helper[0] == 0 {
 			t.Fatalf("the child made the calls %v of %d", helper, len(calls))
 		}
 		parent, child, refused := requests[0], requests[helper[0]], requests[helper[1]]
-		if child.head != parent.head || !slices.Equal(child.blocks[:child.head+1], parent.blocks[:parent.head+1]) || !strings.Contains(child.blocks[child.head+1], brief) {
+		if child.head != parent.head || !slices.Equal(child.blocks[:child.head+1], parent.blocks[:parent.head+1]) || !strings.Contains(child.blocks[len(child.blocks)-1], brief) {
 			t.Fatal("the child's request is not its parent's head and its own brief")
 		}
 		shared := len(parent.members["tools"])
