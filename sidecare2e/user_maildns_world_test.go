@@ -129,8 +129,8 @@ func runMaildnsSet(t *testing.T, caseId string, settings *maildnsSetSettings, se
 	})
 }
 
-// The settings' blocks and the variant's store, and dns.yml with the lb's address sending under a HELO name of the
-// operators' own domain, its PTR in a reverse zone of URnetwork's.
+// The settings' blocks and the variant's store, and dns.yml with the mail edge's address sending under a HELO name of
+// the operators' own domain, its PTR in a reverse zone of URnetwork's.
 func (self *maildnsSet) configureWorld(settings *WorldSettings) {
 	settings.Blocks = append(settings.Blocks, self.settings.Blocks...)
 	if self.settings.Certs {
@@ -140,7 +140,7 @@ func (self *maildnsSet) configureWorld(settings *WorldSettings) {
 	if self.store() {
 		settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
 	}
-	adjust, address := settings.AdjustDns, settings.LbAddress
+	adjust, address := settings.AdjustDns, settings.Hosts.SmtpAddress
 	settings.AdjustDns = func(dnsSettings *dnsservice.DnsSettings) {
 		adjust(dnsSettings)
 		dnsSettings.SendingAddresses = []dnsservice.DnsSendingAddress{{Address: address, Name: maildnsSetHelo}}
@@ -1121,4 +1121,80 @@ func (self *maildnsSetNetwork) inbox(ctx context.Context, t testing.TB) []string
 		subjects = append(subjects, entry.Entry.GetSubject())
 	}
 	return subjects
+}
+
+// A receiver that judges DMARC by standard, for which the name above the root is a public suffix, as "network" is.
+func (self *maildnsSet) receiver(standard sidecartest.DmarcStandard) *sidecartest.DmarcReceiver {
+	_, suffix, _ := strings.Cut(self.rootDomain(), ".")
+	return self.hosts.NewReceiver(standard, func(settings *sidecartest.DmarcReceiverSettings) { settings.PublicSuffixes = []string{suffix} })
+}
+
+// owner's values as the dns edge serves them now.
+func (self *maildnsSet) served(ctx context.Context, t testing.TB, owner string, rrtype uint16) []string {
+	t.Helper()
+	answer, err := self.world.DnsQuery(ctx, owner, rrtype, nil)
+	if err != nil {
+		t.Fatalf("ask the dns edge for %s %s: %v", owner, dns.TypeToString[rrtype], err)
+	}
+	return maildnsSetValues(answer, owner, rrtype)
+}
+
+// How many rows of each of the server's tables hold text, the tables with none left out.
+func (self *maildnsSet) rowsNaming(ctx context.Context, t testing.TB, text string) map[string]int {
+	t.Helper()
+	counts := map[string]int{}
+	maildnsManagedTx(ctx, t, "search the server's rows", func(tx server.PgTx) {
+		clear(counts)
+		tables := []string{}
+		result, err := tx.Query(ctx, `
+			SELECT quote_ident(table_name) FROM information_schema.tables
+			WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' ORDER BY table_name
+		`)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var table string
+				server.Raise(result.Scan(&table))
+				tables = append(tables, table)
+			}
+		})
+		if len(tables) == 0 {
+			t.Fatal("the server's database lists no tables")
+		}
+		for _, table := range tables {
+			var count int
+			server.Raise(tx.QueryRow(ctx, `SELECT count(*) FROM `+table+` held WHERE strpos(held::text, $1) > 0`, text).Scan(&count))
+			if count != 0 {
+				counts[table] = count
+			}
+		}
+	})
+	return counts
+}
+
+// Who asked a resolver for a name that holds text, but for the parties whose questions the case makes itself.
+func (self *maildnsSet) askedFor(text string) []string {
+	asked := []string{}
+	for _, name := range []string{worldDnsSiteResolver, worldDnsOutsideResolver, worldDnsPublicResolver} {
+		for _, query := range self.hosts.Internet().Resolver(name).Queries() {
+			if query.From != maildnsSetInProcess && strings.Contains(query.Name, text) {
+				asked = append(asked, query.From+" asks the "+name+" resolver for "+query.Name+" "+query.Type)
+			}
+		}
+	}
+	return asked
+}
+
+// how the resolvers log the case's own questions, and those of the receivers it stands up
+const maildnsSetInProcess = "in process"
+
+// A burner of the network's for site, once the laptop takes its mail, and its mail domain.
+func (self *maildnsSetNetwork) burner(ctx context.Context, t testing.TB, site string) (created *sidecar.MailBurnerCreated, domain string) {
+	t.Helper()
+	created, err := self.mail.CreateBurner(ctx, &sidecar.MailBurnerCreateArgs{Site: site})
+	if err != nil || created == nil || created.Info == nil || !created.Info.Granted {
+		t.Fatalf("a burner for %s: %+v, %v", site, created, err)
+	}
+	awaitBurnerRecipient(ctx, t, self.mail, created.Info, self.set.settings.Mail.Mail)
+	_, domain, _ = strings.Cut(created.Address, "@")
+	return created, domain
 }
