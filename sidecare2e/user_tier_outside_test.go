@@ -387,16 +387,6 @@ func (self *userTierEnclaves) Decide(ctx context.Context, canonical []byte) (*br
 	if err := self.mac.core.Authorize(ctx, action, nil); !errors.As(err, &pending) {
 		return nil, fmt.Errorf("the start asked for no approval: %w", err)
 	}
-	flush := func(device *userTierDevice) error {
-		record, err := device.core.Record()
-		if err != nil {
-			return err
-		}
-		return record.Flush(ctx)
-	}
-	if err := flush(self.mac); err != nil {
-		return nil, err
-	}
 	card, err := self.dana.decide(ctx, self.iphone.name, self.iphone.app, &casePersonCard{
 		Kind: sdk.SidecarApprovalKindRequest, Action: "enclave_create", Reads: []string{self.name, "$0.006 an hour", "reserves $4.32 for 30 days"},
 	}, sdk.SidecarDecisionApprove)
@@ -405,9 +395,6 @@ func (self *userTierEnclaves) Decide(ctx context.Context, canonical []byte) (*br
 	}
 	if card.ApprovalId.String() != pending.ApprovalId.String() {
 		return nil, fmt.Errorf("the phone showed the request %s and not the start's %s", card.ApprovalId, pending.ApprovalId)
-	}
-	if err := flush(self.iphone); err != nil {
-		return nil, err
 	}
 	if err := self.gate.Inbox().Poll(ctx); err != nil {
 		return nil, err
