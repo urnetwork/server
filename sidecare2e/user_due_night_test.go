@@ -7,9 +7,11 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -76,7 +78,8 @@ func (self *dueStack) openNight(ctx context.Context, t testing.TB) (*dueNight, f
 }
 
 // Files a program with no deadline of its own, to run once a little later tonight, and approves its schedule on the phone.
-func (self *dueNight) schedule(ctx context.Context, t testing.TB, name, model string) (*sidecar.Program, sidecar.Id, time.Time) {
+// Answers the model that checks its result too, the reviewer every program has unless its person turns it off (§49.10).
+func (self *dueNight) schedule(ctx context.Context, t testing.TB, name, model string) (*sidecar.Program, sidecar.Id, time.Time, string) {
 	t.Helper()
 	core := self.stack.laptop.Sidecar()
 	tools := []string{"work_plan", "write"}
@@ -105,6 +108,9 @@ func (self *dueNight) schedule(ctx context.Context, t testing.TB, name, model st
 	if err != nil || preview == nil || preview.Approval == nil {
 		t.Fatalf("review the schedule of %s: %v", name, err)
 	}
+	if agents := preview.Approval.Agents; len(agents) != 1 || agents[0].Reviewer.Model == "" || agents[0].Reviewer.Model == model {
+		t.Fatalf("the schedule of %s names no reviewer of another model: %v", name, preview.Approval.Lines())
+	}
 	pending, err := sheet.Schedule(ctx, preview.ReviewId)
 	if err != nil || pending.State != sidecar.ProgramPageStatePending || pending.ApprovalId == nil {
 		t.Fatalf("the schedule of %s asked for no approval: %v", name, err)
@@ -117,7 +123,7 @@ func (self *dueNight) schedule(ctx context.Context, t testing.TB, name, model st
 	if err := self.desk.writer.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return program, *filed.ScheduleId, at
+	return program, *filed.ScheduleId, at, preview.Approval.Agents[0].Reviewer.Model
 }
 
 // Waits until the occurrence's first request reaches the model, or fails with the scheduler's word on why it never ran.
@@ -140,6 +146,10 @@ func (self *dueNight) started(ctx context.Context, t testing.TB, schedule sideca
 		default:
 		}
 		rows, err := sheet.List(ctx)
+		if errors.Is(err, sidecar.ErrProgramStandingHistoryUnproved) {
+			// a list read while the vault syncs proves nothing yet, and the person's next look reads it again
+			return false, nil
+		}
 		if err != nil {
 			return false, err
 		}
@@ -156,6 +166,31 @@ func (self *dueNight) started(ctx context.Context, t testing.TB, schedule sideca
 	})
 }
 
+// Follows how the agent's prompts end, and says it where the test fails: the schedule itself only says "stopped".
+func (self *dueNight) reason(t testing.TB, agent sidecar.HarnessAgent) func() {
+	var stateLock sync.Mutex
+	ends := []string{}
+	remove := agent.Subscribe(func(event *sidecar.HarnessEvent) {
+		if event.Type != sidecar.HarnessEventAgentSettled {
+			return
+		}
+		reason, message := "", ""
+		event.Decode("stopReason", &reason)
+		event.Decode("errorMessage", &message)
+		stateLock.Lock()
+		defer stateLock.Unlock()
+		ends = append(ends, fmt.Sprintf("%q %s", reason, message))
+	})
+	return func() {
+		remove()
+		stateLock.Lock()
+		defer stateLock.Unlock()
+		if t.Failed() {
+			t.Logf("the scheduled agent's prompts ended %q", ends)
+		}
+	}
+}
+
 // Waits for the scheduler's own word on how the occurrence ended.
 func (self *dueNight) ended(ctx context.Context, t testing.TB, schedule sidecar.Id, want string) {
 	t.Helper()
@@ -165,6 +200,10 @@ func (self *dueNight) ended(ctx context.Context, t testing.TB, schedule sidecar.
 	}
 	awaitPassiveVaultT3(t, ctx, "the end of the scheduled run", func(ctx context.Context) (bool, error) {
 		rows, err := sheet.List(ctx)
+		if errors.Is(err, sidecar.ErrProgramStandingHistoryUnproved) {
+			// a list read while the vault syncs proves nothing yet, and the person's next look reads it again
+			return false, nil
+		}
 		if err != nil {
 			return false, err
 		}
@@ -184,13 +223,15 @@ func (self *dueNight) ended(ctx context.Context, t testing.TB, schedule sidecar.
 // Runs a new program on its schedule. Its run gets window from the agent's own estimate of these minutes.
 func (self *dueNight) run(ctx context.Context, t testing.TB, name, model string, estimate int, window time.Duration) {
 	t.Helper()
-	program, schedule, at := self.schedule(ctx, t, name, model)
+	program, schedule, at, reviewer := self.schedule(ctx, t, name, model)
 	script := self.stack.script(model)
 	plan := dueNotesPlan(estimate)
 	first := script.turn(t, "", dueCall(t, name+"-plan", "work_plan", plan))
 	write := script.turn(t, "", dueWrite(t, name+"-write", dueIndexPath, dueIndexText),
 		dueCall(t, name+"-done", "work_plan", plan.with(map[string]string{"sort": "done"})))
 	last := script.turn(t, "The notes are sorted.")
+	review := self.stack.script(reviewer)
+	verdict := review.turn(t, irevPass)
 	self.stack.clock.advanceTo(t, at)
 	self.started(ctx, t, schedule, first)
 	var agent sidecar.HarnessAgent
@@ -202,6 +243,7 @@ func (self *dueNight) run(ctx context.Context, t testing.TB, name, model string,
 	if agent == nil {
 		t.Fatalf("the schedule opened no agent for %s", name)
 	}
+	defer self.reason(t, agent)()
 	first.stall.Release()
 	script.request(ctx, t, write)
 	reading, err := self.harness.Deadline(agent.Id(), agent.Run().Id())
@@ -214,6 +256,8 @@ func (self *dueNight) run(ctx context.Context, t testing.TB, name, model string,
 	write.stall.Release()
 	script.request(ctx, t, last)
 	last.stall.Release()
+	review.request(ctx, t, verdict)
+	verdict.stall.Release()
 	self.ended(ctx, t, schedule, sidecar.ProgramScheduleCompleted)
 
 	// the phone's program list shows the run that no one watched

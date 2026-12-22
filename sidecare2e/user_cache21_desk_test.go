@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -92,6 +93,28 @@ func (self *cache21Desk) agent(spec *sidecar.HarnessAgentSpec) sidecar.HarnessAg
 	return userBotFileAgent(self.t, self.device.Sidecar(), agentId)
 }
 
+// Starts Dana's agent on a Harness that runs commands in the agents' container, and opens it in the app by its name: the
+// daemon's own start serves agents on her machine alone.
+func (self *cache21Desk) enclaveAgent(ctx context.Context, spec *sidecar.HarnessAgentSpec) sidecar.HarnessAgent {
+	self.t.Helper()
+	harness, err := self.device.Sidecar().Harness()
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	agent, err := harness.NewAgent(ctx, spec)
+	if err != nil {
+		self.t.Fatalf("start %s: %v", spec.Name, err)
+	}
+	encoded, err := json.Marshal(map[string]string{"name": spec.Name})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	if agentId, err := self.view.NewAgent(string(encoded)); err != nil || agentId != agent.Id().String() {
+		self.t.Fatalf("the app did not open %s: %q, %v", spec.Name, agentId, err)
+	}
+	return agent
+}
+
 // What the app showed of one prompt, to the agent's settling: its own events, and its children's among them.
 type cache21DeskTurn struct {
 	events []*sidecar.HarnessEvent
@@ -146,6 +169,23 @@ func (self *cache21DeskTurn) types() string {
 		types = append(types, string(event.Type))
 	}
 	return strings.Join(types, " ")
+}
+
+// What each tool of the turn answered, the children's too, cut short: a failed case says from it which step went wrong.
+func (self *cache21DeskTurn) results() string {
+	const shown = 400
+	results := []string{}
+	for _, event := range self.events {
+		var name string
+		var failed bool
+		var result json.RawMessage
+		if event.Type != sidecar.HarnessEventToolExecutionEnd || !event.Decode("toolName", &name) || !event.Decode("result", &result) {
+			continue
+		}
+		event.Decode("isError", &failed)
+		results = append(results, fmt.Sprintf("%s (failed %t): %s", name, failed, result[:min(len(result), shown)]))
+	}
+	return strings.Join(results, "\n")
 }
 
 // The turn's events of one type from agent.

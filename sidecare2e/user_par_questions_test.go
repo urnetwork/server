@@ -234,6 +234,7 @@ func (self *userParNotes) testWorkingOn(t testing.TB) {
 		self.after("ask-headings", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{changelog.call(t, "ask-fourth")}}),
 		self.after("ask-fourth", &computetest.ScriptedTurn{Text: []string{"The links work and 2.4 is rewritten. I wait on your answer about the headings."}}),
 	)
+	self.desk.leaves(t, self.userParAgent, ".", "notes")
 	stalls[2].Release()
 	self.awaitStall(self.ctx, t, stalls[3])
 	if withdrawn := awaitUserParAnswer(t, self.phoneFeed, taken); withdrawn.Source != sidecar.HarnessQuestionWithdrawn || withdrawn.Why != why {

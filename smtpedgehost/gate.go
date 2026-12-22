@@ -7,7 +7,8 @@ package smtpedgehost
 //
 //	facts       model.GetSmtpGateFacts on the block's Postgres pool with Quota.Limits beside it, loaded on a miss
 //	            and refreshed each FactsRefreshInterval while a preamble asked within FactsKeepInterval; past
-//	            FactsMaxCount networks a new one is not loaded
+//	            FactsMaxCount networks a new one is not loaded. A preamble about to be refused for the rest of
+//	            the day waits for a load instead (Reread), so a plan bought since the last refresh counts
 //	community   Community's tier limits from pro.yml, refreshed with the facts
 //	mail_send   the subject's grant and Team scope labels from the same watched projection
 //	breaker     §21.5's level and listed sending addresses from model.GetMailBreakerState (ABUSE-M9-02), read
@@ -15,7 +16,7 @@ package smtpedgehost
 //	            none loaded, TRY_LATER: a state last read a refresh ago is not kept, since the level it lacks could
 //	            be a pause
 //
-// Safe for concurrent use. A preamble reads only in-memory decisions.
+// Safe for concurrent use. A preamble reads only in-memory decisions, but for Reread.
 
 import (
 	"context"
@@ -137,6 +138,8 @@ var (
 // One network's loaded facts.
 type hostGateEntry struct {
 	facts *smtpedgeservice.SmtpGateFacts
+	// when the load that read them began
+	loadTime time.Time
 	// when a preamble last asked
 	askTime time.Time
 }
@@ -152,8 +155,9 @@ type hostGate struct {
 
 	stateLock      sync.Mutex
 	networkIdFacts map[sidecar.Id]*hostGateEntry
-	loading        map[sidecar.Id]bool
-	community      *sidecar.QuotaLimits
+	// the loads preambles asked for, each closed when its load ends
+	loading   map[sidecar.Id]chan struct{}
+	community *sidecar.QuotaLimits
 	// nil until a refresh read it, and again after one that could not
 	breaker *smtpedgeservice.SmtpBreakerState
 }
@@ -167,7 +171,7 @@ func newHostGate(ctx context.Context, source HostGateSource, clock sidecar.Clock
 		clock:          clock,
 		settings:       settings,
 		networkIdFacts: map[sidecar.Id]*hostGateEntry{},
-		loading:        map[sidecar.Id]bool{},
+		loading:        map[sidecar.Id]chan struct{}{},
 	}
 	self.group.Add(1)
 	go self.run()
@@ -182,7 +186,6 @@ func (self *hostGate) wait() {
 // The network's database facts. A miss starts their background load.
 func (self *hostGate) Facts(networkId sidecar.Id) (*smtpedgeservice.SmtpGateFacts, bool) {
 	now := self.clock.Now()
-	load := false
 	facts, ok := func() (*smtpedgeservice.SmtpGateFacts, bool) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -190,19 +193,11 @@ func (self *hostGate) Facts(networkId sidecar.Id) (*smtpedgeservice.SmtpGateFact
 			entry.askTime = now
 			return entry.facts, true
 		}
-		if !self.loading[networkId] && len(self.networkIdFacts)+len(self.loading) < self.settings.FactsMaxCount {
-			self.loading[networkId] = true
-			load = true
+		if len(self.networkIdFacts)+len(self.loading) < self.settings.FactsMaxCount {
+			self.startLoadWithLock(networkId, now)
 		}
 		return nil, false
 	}()
-	if load {
-		self.group.Add(1)
-		go func() {
-			defer self.group.Done()
-			self.load(networkId, now)
-		}()
-	}
 	if !ok {
 		return nil, false
 	}
@@ -211,8 +206,51 @@ func (self *hostGate) Facts(networkId sidecar.Id) (*smtpedgeservice.SmtpGateFact
 	return &kept, true
 }
 
+// Starts a load of the network's facts off the caller's path, unless one that a preamble asked for is running. The
+// channel closes when it ends.
+func (self *hostGate) startLoadWithLock(networkId sidecar.Id, askTime time.Time) <-chan struct{} {
+	if done, ok := self.loading[networkId]; ok {
+		return done
+	}
+	done := make(chan struct{})
+	self.loading[networkId] = done
+	self.group.Add(1)
+	go func() {
+		defer self.group.Done()
+		self.load(networkId, askTime)
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		delete(self.loading, networkId)
+		close(done)
+	}()
+	return done
+}
+
+// See smtpedgeservice.SmtpGate. LoadTimeout bounds the wait.
+func (self *hostGate) Reread(ctx context.Context, networkId sidecar.Id, maxAge time.Duration) bool {
+	now := self.clock.Now()
+	done := func() <-chan struct{} {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		if entry, ok := self.networkIdFacts[networkId]; ok && now.Sub(entry.loadTime) <= maxAge {
+			return nil
+		}
+		return self.startLoadWithLock(networkId, now)
+	}()
+	if done == nil {
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
 // Loads one network's facts, keeping them on success.
 func (self *hostGate) load(networkId sidecar.Id, askTime time.Time) {
+	loadTime := self.clock.Now()
 	ctx, cancel := context.WithCancel(self.ctx)
 	stop := self.clock.AfterFunc(self.settings.LoadTimeout, cancel)
 	defer func() {
@@ -222,12 +260,11 @@ func (self *hostGate) load(networkId sidecar.Id, askTime time.Time) {
 	facts, err := self.source.Facts(ctx, networkId)
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	delete(self.loading, networkId)
 	if err != nil || facts == nil {
 		delete(self.networkIdFacts, networkId)
 		return
 	}
-	self.networkIdFacts[networkId] = &hostGateEntry{facts: facts, askTime: askTime}
+	self.networkIdFacts[networkId] = &hostGateEntry{facts: facts, loadTime: loadTime, askTime: askTime}
 }
 
 // Each preamble takes its subject's grant and scopes from one watched projection. Database facts

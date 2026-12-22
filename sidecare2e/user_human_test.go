@@ -209,7 +209,7 @@ func TestE2eUserHuman2(t *testing.T) {
 // The same case with a careless registry: what it prints back as written or in base64 reaches the model as a marker,
 // what it prints reversed reaches it whole, a later redact says which model read that, and the run's end keeps nothing.
 func TestE2eUserHuman2Service(t *testing.T) {
-	runUserHuman(t, func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
+	runUserHumanProvider(t, func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
 		password := dana.privacy.CanaryText("registry password")
 		reversed := userHumanReversed(password)
 		read := func(form string) string { return userHumanCall(t, "GET", "/v1/log/"+form, nil) }
@@ -257,7 +257,8 @@ func TestE2eUserHuman2Service(t *testing.T) {
 			return json.Unmarshal([]byte(shown), preview) == nil && 0 < len(preview.Caveats), nil
 		})
 		caveat := preview.Caveats[0]
-		if caveat.Sent.Kind != "model" || caveat.Sent.Model != computetest.ScriptedModelDefaultName || caveat.Sent.Label == "" || caveat.Notice == "" {
+		if caveat.Sent.Kind != "model" || caveat.Sent.Provider != userTeeProvider || caveat.Sent.Label != string(sidecar.ComputeLabelAp) ||
+			caveat.Sent.Model != userPolicyTee || caveat.Notice != userHumanProviderCaveat {
 			t.Fatalf("the caveat for the reversed echo: %+v", caveat)
 		}
 		if _, err := redactions.Redact([]byte(reversed)); err != nil {
@@ -1064,9 +1065,10 @@ func TestE2eUserHuman9Unattended(t *testing.T) {
 			if waiting.NeedsYou != 1 || waiting.Oldest == nil || waiting.Oldest.Kind != sidecar.AgentWorkAttentionApproval {
 				t.Fatalf("Needs you on the %s night: %+v", night.name, waiting)
 			}
-			if started := agent.waits(t, id, sidecar.HarnessWaitPhaseStart); len(started) != 1 || started[0].Row != "K-100" ||
-				started[0].Cause != sidecar.HarnessWaitPerson || !started[0].Deadline.Equal(parked.Expires) || started[0].Default != "" {
-				t.Fatalf("the %s night's wait: %+v", night.name, started)
+			if started := agent.waits(t, id, sidecar.HarnessWaitPhaseStart); len(started) != 1 ||
+				started[0].Cause != sidecar.HarnessWaitPerson || !started[0].Deadline.Equal(parked.Expires) ||
+				started[0].Default != "the call fails `declined`, as a message; nothing is filled" {
+				t.Fatalf("the %s night's waits: %s", night.name, strings.Join(agent.events(), "\n"))
 			}
 			shown := dialog.await(ctx, t)
 			if field := shown.Fields.Get(0); shown.Fields.Len() != 1 || field.Label != "registry" || field.Saved == night.typed ||
@@ -1115,7 +1117,7 @@ func TestE2eUserHuman9Unattended(t *testing.T) {
 				late.Close()
 			}
 			if finished := agent.waits(t, id, sidecar.HarnessWaitPhaseEnd); len(finished) != 1 || finished[0].Ended != ended {
-				t.Fatalf("the %s night's wait ended %+v, want %q", night.name, finished, ended)
+				t.Fatalf("the %s night's wait did not end %q: %s", night.name, ended, strings.Join(agent.events(), "\n"))
 			}
 			if after := userHumanActivity(t, agent); after.NeedsYou != 0 {
 				t.Fatalf("Needs you still counts the %s night's call: %+v", night.name, after)
@@ -1145,7 +1147,7 @@ func userHumanActivity(t testing.TB, agent *userHumanAgent) *sidecar.AgentWorkAc
 	return state.Activity
 }
 
-// The wait events of the call callId in phase, in order.
+// The K-100 wait events of the call callId in phase, in order. The tool's own run has its wait beside them, K-21.
 func (self *userHumanAgent) waits(t testing.TB, callId, phase string) []*sidecar.HarnessWaitRecord {
 	t.Helper()
 	waits := []*sidecar.HarnessWaitRecord{}
@@ -1153,7 +1155,7 @@ func (self *userHumanAgent) waits(t testing.TB, callId, phase string) []*sidecar
 		event := struct {
 			Wait *sidecar.HarnessWaitRecord `json:"wait"`
 		}{}
-		if json.Unmarshal([]byte(line), &event) == nil && event.Wait != nil && event.Wait.CallId == callId && event.Wait.Phase == phase {
+		if json.Unmarshal([]byte(line), &event) == nil && event.Wait != nil && event.Wait.Row == "K-100" && event.Wait.CallId == callId && event.Wait.Phase == phase {
 			waits = append(waits, event.Wait)
 		}
 	}
@@ -1260,27 +1262,31 @@ func TestE2eUserHuman10Service(t *testing.T) {
 			}
 		}
 
+		// the push Dana declines comes before the run reads anything from outside, which would ask her approval of it first
 		turns := []*computetest.ScriptedTurn{
-			userHumanToolTurn(&computetest.ScriptedMatch{UserText: "Release the image"}, "release", "service_call", userHumanCall(t, "POST", "/v1/login", map[string]string{
+			userHumanToolTurn(&computetest.ScriptedMatch{UserText: "Release the image"}, "early", "service_call",
+				userHumanCall(t, "POST", "/v1/push", map[string]string{"password": "⟦ask:token:Push token⟧"})),
+			userHumanTextTurn(&computetest.ScriptedMatch{ToolCallId: "early"}, "I wait for Dana."),
+			userHumanToolTurn(&computetest.ScriptedMatch{UserText: "Your call early"}, "release", "service_call", userHumanCall(t, "POST", "/v1/login", map[string]string{
 				"password": "⟦ask:password:Registry⟧", "token": "⟦ask:token:Push token⟧",
 				"code": "⟦ask:code:One-time code⟧", "note": "⟦ask:text:Release name⟧",
 			})),
-			userHumanTextTurn(&computetest.ScriptedMatch{ToolCallId: "release"}, "I wait for Dana."),
+			userHumanTextTurn(&computetest.ScriptedMatch{ToolCallId: "release"}, "I wait for Dana again."),
 		}
 		match := &computetest.ScriptedMatch{UserText: "Your call release"}
 		for _, form := range userHumanLogForms {
 			turns = append(turns, userHumanToolTurn(match, form.name, "service_call", userHumanCall(t, "GET", "/v1/log/"+form.name, nil)))
 			match = &computetest.ScriptedMatch{ToolCallId: form.name}
 		}
-		turns = append(turns,
-			userHumanToolTurn(match, "again", "service_call", userHumanCall(t, "POST", "/v1/push", map[string]string{"password": "⟦ask:token:Push token⟧"})),
-			userHumanTextTurn(&computetest.ScriptedMatch{ToolCallId: "again"}, "I asked for one more push."),
-			userHumanTextTurn(&computetest.ScriptedMatch{UserText: "Your call again"}, "Dana declined the second push."),
-		)
+		turns = append(turns, userHumanTextTurn(match, "The release is out, and Dana declined the early push."))
 		agent := dana.newAgent(ctx, t, "release-helper", []string{"service_call"}, turns)
 		workspaces := []string{dana.workspace}
 		if err := agent.view.Prompt(agent.agentId, "Release the image."); err != nil {
 			t.Fatal(err)
+		}
+		dialog.cancel(t, dialog.await(ctx, t))
+		if outcome := agent.awaitResumed(ctx, t, "early"); outcome != sidecar.HarnessParkedDenied {
+			t.Fatalf("the declined push ended %q", outcome)
 		}
 		shown := dialog.await(ctx, t)
 		labels := []string{}
@@ -1299,14 +1305,10 @@ func TestE2eUserHuman10Service(t *testing.T) {
 			"note": typed["Release name"]}; len(taken) != 1 || !maps.Equal(taken[0].Body, want) {
 			t.Fatalf("the registry took %d releases, and not each value in its own field", len(taken))
 		}
-		dialog.cancel(t, dialog.await(ctx, t))
-		if outcome := agent.awaitResumed(ctx, t, "again"); outcome != sidecar.HarnessParkedDenied {
-			t.Fatalf("the declined push ended %q", outcome)
-		}
 		calls := agent.awaitCalls(ctx, t, len(turns))
 		for index, form := range userHumanLogForms {
 			// the log's answer opens the call after the one that asked for it
-			if answer := userHumanLastMessage(t, calls[index+3]); strings.Count(answer, "[REDACTED:") != len(typed) {
+			if answer := userHumanLastMessage(t, calls[index+5]); strings.Count(answer, "[REDACTED:") != len(typed) {
 				t.Errorf("the registry's log in %s reached the model as %s", form.name, answer)
 			}
 		}
@@ -1349,8 +1351,10 @@ func TestE2eUserHuman10Service(t *testing.T) {
 		if err := laptopReader.Sync(ctx, dana.vaultId); err != nil {
 			t.Fatalf("sync the runs to the laptop: %v", err)
 		}
+		// each run's model calls, the one that wrote its plan among them
+		modelCalls := []int{len(calls) + 1, len(next.calls()) + 1}
 		for index, run := range []*userHumanAgent{agent, next} {
-			view, rebuilt := userBot4Rebuild(ctx, t, dana.reader, dana.vaultId, userHumanRunId(run), phoneId, computetest.ScriptedModelDefaultName, len(run.calls()))
+			view, rebuilt := userBot4Rebuild(ctx, t, dana.reader, dana.vaultId, userHumanRunId(run), phoneId, computetest.ScriptedModelDefaultName, modelCalls[index])
 			transcript := strings.Builder{}
 			for _, call := range rebuilt {
 				for _, message := range call.Request.Messages {

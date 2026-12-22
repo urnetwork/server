@@ -181,6 +181,7 @@ func withParRemote(t *testing.T, timeout time.Duration, open func(ctx context.Co
 		stack.harness(t).SetHost(userBotFileWorkspace(stack.workspace))
 		stack.methods = append(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.DaemonComputeDisclosureMethods(nil)...)
 		stack.openDesktop(ctx, t, gitBinary, executable, binDir)
+		stack.turnReviewOff(ctx, t)
 		run(t, ctx, remote)
 	})
 }
@@ -704,10 +705,7 @@ func parSellerAlone(ctx context.Context, t testing.TB, sellers *parSellers, besi
 		if hedge == sidecar.HarnessHedgeOn {
 			sellers.saygm.Script(parSellerTurn(answer, 200))
 		}
-		starting := sellers.openTerminal(ctx, t, "program", "run", program.Id.String())
-		starting.await(ctx, t, "Run program")
-		starting.send(t, "y")
-		started := parStartedAgent.FindStringSubmatch(starting.finish(ctx, t))
+		started := parStartedAgent.FindStringSubmatch(sellers.openTerminal(ctx, t, "program", "run", program.Id.String()).finish(ctx, t))
 		if started == nil {
 			t.Fatal("ur program run named no agent")
 		}

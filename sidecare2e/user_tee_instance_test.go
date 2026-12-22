@@ -366,6 +366,7 @@ func checkUserTeeOtherRuns(ctx context.Context, world *userTeeWorld, dana *userT
 		world.t.Fatal(err)
 	}
 	base := len(service.Calls())
+	world.scriptPlan("The lines are checked")
 	world.scriptTool(sidecar.HarnessToolAgentLaunch, map[string]any{"name": "line-check", "model": userTeeModel, "instructions": "Check the lines again.", "hedge": "off"})
 	// The parent's next call and the child's first open in either order. The child's answer is held until its parent
 	// settled, so it always wakes the parent for one call more.
