@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,8 +33,9 @@ type dueQualification struct {
 	completed bool
 }
 
-// A case's own tests carry its number: TestE2eUserDue1 and TestE2eUserDue1LocalTime are both DUE-1.
-var dueTestName = regexp.MustCompile(`^TestE2eUserDue([1-9][0-9]*)`)
+// A case's own tests carry its number: TestE2eUserDue1 and TestE2eUserDue1LocalTime are both DUE-1. The THR cases that
+// run at the same desk are named alike: TestE2eUserThr13 is THR-13.
+var dueTestName = regexp.MustCompile(`^TestE2eUser(Due|Thr)([1-9][0-9]*)`)
 
 // Reads the scheduler's settings, nil where a developer runs the test by hand.
 func readDueQualification(t *testing.T) *dueQualification {
@@ -51,7 +53,7 @@ func readDueQualification(t *testing.T) *dueQualification {
 		err != nil || strconv.FormatUint(seed, 10) != seedText {
 		t.Fatal("the DUE cases need the default stack variant, an explicit chaos mode and a canonical decimal seed")
 	}
-	return &dueQualification{name: "DUE-" + name[1], variant: variant, seed: seed, chaos: chaos == "1"}
+	return &dueQualification{name: strings.ToUpper(name[1]) + "-" + name[2], variant: variant, seed: seed, chaos: chaos == "1"}
 }
 
 // Prints the run's receipt after everything of the test has passed.
