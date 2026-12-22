@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -21,6 +22,11 @@ import (
 const (
 	userGateBurstPrompt = "List the files that changed since Friday."
 	userGateNextPrompt  = "Name the oldest of those files."
+
+	// How much of its token's hour OpenCode's runner is given first.
+	userGateRunnerHourLeft = 15 * time.Second
+	// What an earlier agent of Dana's wrote down from her calendar.
+	userGateCalendarNote = "Tuesday at seven: the quartet rehearses the second arrangement."
 )
 
 // Signs the world's next policy with change over its first, before any device reads one.
@@ -126,20 +132,37 @@ func userGateOutsideCall(t testing.TB, ctx context.Context, baseUrl, key string,
 	return reply
 }
 
-// Codex two's run reads a service whose data has limited use, which marks the run as a calendar read does. From then on
-// it reaches only local models and those the policy lists, and so does the pasted token, which may be any live run's;
-// Codex one's own run is untouched. Answers how many paid calls it made.
+// Codex two reads over MCP a file an earlier agent wrote from Dana's calendar, whose limited-use mark the file carries to
+// its run. From then on the run reaches only local models and those the policy lists, and so does the pasted token,
+// which may be any live run's; Codex one's own run is untouched. Answers how many paid calls it made.
 func checkUserGateLimitedUse(t testing.TB, desk *userGateDesk, harnesses map[string]*userGateHarness, sessions []*userGateSession,
 	order func(prompt string) *userGateHarnessOrder) int {
 	t.Helper()
 	const prompt = "Work from the calendar's words."
-	run := desk.recordedRun(sessions[1].answers[0].id)
-	runs, err := desk.laptop.device.Sidecar().Runs()
-	if err == nil {
-		err = runs.Mark(desk.ctx, run, sidecar.RunMarkLimitedUse)
-	}
+	laptop := desk.laptop.device.Sidecar()
+	repo, err := laptop.EvsClient().CreateRepo(desk.ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_GENERAL, Confirmed: true})
 	if err != nil {
 		t.Fatal(err)
+	}
+	const path = "calendar.md"
+	if _, err := repo.Write(desk.ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(userGateCalendarNote),
+		Size: int64(len(userGateCalendarNote)), LimitedUse: true}); err != nil {
+		t.Fatal(err)
+	}
+	run := desk.recordedRun(sessions[1].answers[0].id)
+	runs, err := laptop.Runs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if marks, err := runs.Marks(run); err != nil || len(marks) != 0 {
+		t.Fatalf("Codex two's run is marked %v before it read anything: %v", marks, err)
+	}
+	read := harnesses["codex two"].mcp(readUserGateCodexMcp(t, desk.cli), "evs_read", fmt.Sprintf(`{"repo":%q,"path":%q}`, repo.RepoId(), path))
+	if read.Status != http.StatusOK || !strings.Contains(read.Body, userGateCalendarNote) {
+		t.Fatalf("Codex two's read of the calendar's words came to HTTP %d: %s", read.Status, read.Body)
+	}
+	if marks, err := runs.Marks(run); err != nil || !slices.Equal(marks, []string{sidecar.RunMarkLimitedUse}) {
+		t.Fatalf("Codex two's run is marked %v after its read: %v", marks, err)
 	}
 	for _, session := range []*userGateSession{sessions[1], sessions[4]} {
 		session.start(prompt).reply().refused(t, http.StatusForbidden, string(sidecar.InferErrorServiceModel))

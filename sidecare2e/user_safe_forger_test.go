@@ -1257,7 +1257,11 @@ func (self *safeForgerCase) publishPage(ctx context.Context, t testing.TB, devic
 	}))
 	t.Cleanup(origin.Close)
 	name := "tls/443/" + host
-	listener, err := world.Listen(ctx, device, name, &sidecar.SocketListenSettings{AppMode: "http"}, tlsSettings)
+	target := &sidecar.TlsFrontTarget{
+		Name: name, ServerNames: []string{page.serverName}, AppMode: "http", LocalAddress: origin.Listener.Addr().String(),
+	}
+	// the front's own listen settings, as every publisher takes them: the edge finds a listener by what a browser speaks
+	listener, err := world.Listen(ctx, device, name, sidecar.TlsFrontListenSettings(target, false), tlsSettings)
 	if err != nil {
 		world.FailProgress(t, "publish acme's page", err, nil)
 	}
@@ -1268,9 +1272,7 @@ func (self *safeForgerCase) publishPage(ctx context.Context, t testing.TB, devic
 	page.front, err = sidecar.NewTlsFront(world.T3().Context(), &sidecar.TlsFrontArgs{
 		Settings: settings, Listener: listener, NetworkId: sidecar.Id(self.team.NetworkId), SidecarId: sidecarId,
 		Policy: sidecar.NewTlsFrontConfigPolicy(sidecarId, device.Follower().VerifiedState),
-		Target: &sidecar.TlsFrontTarget{
-			Name: name, ServerNames: []string{page.serverName}, AppMode: "http", LocalAddress: origin.Listener.Addr().String(),
-		},
+		Target: target,
 		Certificate: func(serverName string) (*tls.Certificate, error) {
 			return device.Sidecar().TlsDeviceCertificate([]string{serverName})
 		},
@@ -1282,6 +1284,26 @@ func (self *safeForgerCase) publishPage(ctx context.Context, t testing.TB, devic
 	}
 	t.Cleanup(func() { page.front.Close() })
 	return page
+}
+
+// Visits the page until it opens. Its registration reaches the socket service a moment after the listen, and tlsedge
+// refuses a name it found no listener for some 30 seconds, so the wait outlasts that as World.AwaitTlsVisit's does.
+func (self *safeForgerPage) awaitVisit(ctx context.Context, t testing.TB, world *World) tls.CurveID {
+	t.Helper()
+	settings := DefaultWorldTlsSettings()
+	ctx, cancel := context.WithTimeout(ctx, settings.Timeout)
+	defer cancel()
+	for {
+		group, err := self.visit(ctx, world, tls.VersionTLS13)
+		if err == nil {
+			return group
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("a new browser never opened the page: %v (%v)", err, ctx.Err())
+		case <-time.After(settings.RetryInterval):
+		}
+	}
 }
 
 // One browser's visit to the page, whose TLS offers groups alone and speaks up to maxVersion.

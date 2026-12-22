@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,32 +20,11 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// What ur's own daemon answers a console with: the type last chosen here. The command registers this method in its own
-// package (sidecar/cli/harness_console_session.go), over the same two calls of the device's, beside the drafts and the
-// prompt history no case here reads.
-func userPickConsoleMethod() *sidecar.DaemonMethod {
-	type session struct {
-		Task sidecar.PickerTask `json:"task,omitempty"`
-	}
-	return &sidecar.DaemonMethod{Name: "harness.console_session", Network: true, Confirm: true, Handler: func(_ context.Context, call *sidecar.DaemonCall) (any, error) {
-		asked := &struct {
-			Save *session `json:"save"`
-		}{}
-		if err := json.Unmarshal(call.Params, asked); err != nil {
-			return nil, err
-		}
-		if asked.Save != nil {
-			return nil, call.Sidecar.SaveHarnessConsoleTask(asked.Save.Task)
-		}
-		return &session{Task: call.Sidecar.HarnessConsoleTask()}, nil
-	}}
-}
-
-// The desktop's terminal, whose daemon also serves the console's memory and the person's programs.
+// The desktop's terminal, whose daemon also serves the person's programs.
 func (self *userPickSeat) consoleTerminal(t testing.TB, ctx context.Context) *userGatewayCli {
 	t.Helper()
 	cli := self.terminal(t, ctx)
-	for _, method := range slices.Concat([]*sidecar.DaemonMethod{userPickConsoleMethod()}, sidecar.ProgramDaemonMethods(cli.daemon), sidecar.ProgramScheduleDaemonMethods(cli.daemon)) {
+	for _, method := range append(sidecar.ProgramDaemonMethods(cli.daemon), sidecar.ProgramScheduleDaemonMethods(cli.daemon)...) {
 		if err := cli.daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
@@ -87,6 +67,35 @@ func (self *userPickSeat) awaitFor(t testing.TB, ctx context.Context, window *us
 	})
 	self.closing.Screens().Showed(self.name, window.agent+"'s For row", screen.String())
 	return chosen
+}
+
+// Goes down the window's open picker to its last row, and answers the screen with Show all chosen as on says it is.
+func (self *userPickSeat) awaitShowAll(t testing.TB, ctx context.Context, window *userPar12Console, task sidecar.PickerTask, on bool) *userPar12Screen {
+	t.Helper()
+	const row = "› Show all · "
+	self.awaitFor(t, ctx, window, task)
+	screen := window.await(ctx, t, "a chosen row", func(screen *userPar12Screen) bool { return strings.HasPrefix(screen.prompt(), "› ") })
+	for !strings.HasPrefix(screen.prompt(), row) {
+		chosen := screen.prompt()
+		window.press(t, userPar12Down)
+		screen = window.await(ctx, t, "the row after "+chosen, func(screen *userPar12Screen) bool {
+			return strings.HasPrefix(screen.prompt(), "› ") && screen.prompt() != chosen
+		})
+	}
+	if screen.prompt() != row+strconv.FormatBool(on) {
+		t.Errorf("%s's picker ends in %q, want Show all %t", window.agent, screen.prompt(), on)
+	}
+	self.closing.Screens().Showed(self.name, window.agent+"'s Show all", screen.String())
+	return screen
+}
+
+// Takes the window's Show all row, and waits for the list it asks for.
+func (self *userPickSeat) turnShowAll(t testing.TB, ctx context.Context, window *userPar12Console) {
+	t.Helper()
+	window.press(t, userPar12Enter)
+	window.await(ctx, t, "the other list", func(screen *userPar12Screen) bool {
+		return strings.HasPrefix(screen.prompt(), "› ") && !strings.HasPrefix(screen.prompt(), "› Show all")
+	})
 }
 
 // The type and the model of the device's open agent of that name, as its Harness runs it.

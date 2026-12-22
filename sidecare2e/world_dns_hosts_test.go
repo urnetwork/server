@@ -80,6 +80,7 @@ const (
 // The name of the TXT records that hold the key Domain Connect requests are signed with.
 const worldDnsConnectKeyName = "_dck1.bringyour.com."
 
+// The internet around the world, who runs its hosts, and what production's check, template and pager use there.
 type WorldDnsHostsSettings struct {
 	// nil is real time
 	Clock sidecartest.Clock
@@ -102,7 +103,8 @@ type WorldDnsHostsSettings struct {
 	// where the check's connections to a mail host come from, as the lb's PROXY header names it
 	CheckSource netip.AddrPort
 	// What the check, and the MTAs of NewMta, trust for a mail or policy host's certificate; nil trusts none, so
-	// a policy host's own check reads broken. A case whose receivers order at Pebble gives Pebble's roots.
+	// an MTA-STS row reads broken while a TLSA row, judged by its key alone, can read ok. A case whose receivers
+	// order at Pebble gives Pebble's roots.
 	CheckRoots *x509.CertPool
 	// the most steps of one pass
 	CheckStepMaxCount int
@@ -114,6 +116,7 @@ type WorldDnsHostsSettings struct {
 	PagerClearAfterChecks int
 }
 
+// One host with Domain Connect and one without, and a rota that calls its second person when the first is silent.
 func DefaultWorldDnsHostsSettings() *WorldDnsHostsSettings {
 	return &WorldDnsHostsSettings{
 		Internet:           sidecartest.DefaultFakeDnsInternetSettings(),
@@ -187,6 +190,8 @@ func (self *World) StartDnsHosts(settings *WorldDnsHostsSettings) (*WorldDnsHost
 	return hosts, nil
 }
 
+// Starts the internet, then points production's reader, routes and verifier and the world's devices at it. Each undoes
+// itself when the world closes.
 func (self *WorldDnsHosts) start() error {
 	internetSettings, err := self.internetSettings()
 	if err != nil {
@@ -363,8 +368,9 @@ func (self *WorldDnsHosts) delegateSender() error {
 	if !delegated {
 		return nil
 	}
+	// the server's address, for the zones whose delegation carries no glue; one under example. has written it already
 	address := self.settings.SenderServer.Address
-	if err := self.internet.Registry().AddRecord("example.", self.settings.SenderServer.Name, "A", address.String()); err != nil {
+	if err := self.internet.Registry().ReplaceRecord("example.", self.settings.SenderServer.Name, "A", address.String()); err != nil {
 		return err
 	}
 	self.internet.Network().Add(netip.AddrPortFrom(address, worldDnsPort), "", sidecartest.FakeDnsAuthorityFunc(
@@ -402,8 +408,14 @@ func (self *WorldDnsHosts) addPlatformNames(rootServers []sidecartest.FakeDnsInt
 	if reportMx := self.dnsSettings.RootRecords[root].ReportMx; reportMx != "" {
 		errs = append(errs, add("*._report._dmarc."+reportMx, "TXT", "v=DMARC1"))
 	}
+	names := map[string]bool{}
 	for _, sender := range self.dnsSettings.SendingAddresses {
-		errs = append(errs, add(sender.Name, "A", sender.Address.String()), add(sender.Name, "TXT", "v=spf1 a -all"))
+		errs = append(errs, add(sender.Name, "A", sender.Address.String()))
+		if !names[sender.Name] {
+			// several addresses may share a name, whose SPF is one record
+			names[sender.Name] = true
+			errs = append(errs, add(sender.Name, "TXT", "v=spf1 a -all"))
+		}
 	}
 	servers := []sidecartest.FakeDnsHostServer{}
 	for _, server := range rootServers {
@@ -689,20 +701,25 @@ type worldDnsLogSource struct {
 	hosts *WorldDnsHosts
 }
 
+// The monitor asked for something other than the taskworker's log.
 var errWorldDnsLogSource = errors.New("the DNS hosts' monitor reads the taskworker's log alone")
 
+// Unscripted: the log check reads no table.
 func (*worldDnsLogSource) PostgreSQL(ctx context.Context, query string) ([]monitor.Row, error) {
 	return nil, errWorldDnsLogSource
 }
 
+// Unscripted: the log check reads no Redis.
 func (*worldDnsLogSource) Redis(ctx context.Context, host monitor.HostSettings, port int, args ...string) (string, error) {
 	return "", errWorldDnsLogSource
 }
 
+// Unscripted: the log check runs nothing on a host.
 func (*worldDnsLogSource) Host(ctx context.Context, host monitor.HostSettings, command string) (string, error) {
 	return "", errWorldDnsLogSource
 }
 
+// The alarms raised since the last call, as warpctl prints the taskworker's log lines.
 func (self *worldDnsLogSource) Local(ctx context.Context, name string, args ...string) (string, error) {
 	if len(args) == 0 || args[0] != "logs" {
 		return "", errWorldDnsLogSource

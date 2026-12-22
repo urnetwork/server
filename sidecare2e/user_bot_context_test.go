@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -320,7 +321,7 @@ func TestE2eUserBot4(t *testing.T) {
 		mobileCalls := userBot4ModelCalls(t, "manual compaction", mobileModel, 4)
 		userBot4Flush(ctx, t, phoneRecord)
 		manualRun, manualCalls := userBot4Rebuild(ctx, t, witnessRecord, vaultId, continuedRunId, phoneId, bot4PhoneModel, 2)
-		userBot4Compaction(t, manualRun, bot4ManualSummary)
+		userBot4Compaction(t, manualRun, false, bot4ManualSummary)
 		// the summary takes the place of the model's turns and keeps the person's words (DESIGN-COMPUTE §33.9, Q-INTENT-6)
 		userBot4CallContains(t, manualCalls[len(manualCalls)-1], []string{bot4ManualSummary, bot4ContinuePrompt, bot4ManualPrompt},
 			[]string{bot4FirstAnswer, bot4SecondAnswer, bot4ContinueReply})
@@ -371,7 +372,7 @@ func TestE2eUserBot4(t *testing.T) {
 		userBot4Flush(ctx, t, desktopRecord)
 		longRunId := longRun.Run().Id()
 		longView, longCalls := userBot4Rebuild(ctx, t, witnessRecord, vaultId, longRunId, desktopId, bot4DeskModel, 2)
-		userBot4Compaction(t, longView, bot4AutoSummary)
+		userBot4Compaction(t, longView, true, bot4AutoSummary)
 		userBot4CallContains(t, longCalls[0], []string{longPrompt}, nil)
 		userBot4CallContains(t, longCalls[len(longCalls)-1], []string{bot4AutoSummary, bot4LongTail, bot4LongNext},
 			[]string{longPrompt[:2*sidecar.DefaultHarnessSettings().PersonExcerptCharCount]})
@@ -990,15 +991,30 @@ func userBot4Parent(t testing.TB, view *sidecar.SessionRunView, parentRunId, par
 	}
 }
 
-// A signed compaction node retains the summary while the older nodes remain readable.
-func userBot4Compaction(t testing.TB, view *sidecar.SessionRunView, summary string) {
+// The signed node that keeps a compaction's summary, the older nodes staying readable. A run's own compaction appends
+// it as a message on a branch of the record, and one on a context taken over from another run writes Pi's compaction
+// entry, since no branch hangs from another run's nodes.
+func userBot4Compaction(t testing.TB, view *sidecar.SessionRunView, branched bool, summary string) {
 	t.Helper()
-	if !slices.ContainsFunc(view.Nodes, func(node *sidecar.SessionReadNode) bool {
-		return node.Invalid == nil && node.State == sidecar.RecordEntryLive && node.Body.GetType() == uint32(sidecar.SessionNodeCompaction) &&
-			bytes.Contains(node.Body.GetItem(), []byte(summary))
-	}) {
-		t.Fatal("the verified record has no signed compaction node with the model's summary")
+	nodeType, mark := sidecar.SessionNodeCompaction, `"type":"compaction"`
+	if branched {
+		nodeType, mark = sidecar.SessionNodeCustomMessage, `"customType":"ur-harness-compaction-summary"`
 	}
+	kept := []string{}
+	for _, node := range view.Nodes {
+		if node.Invalid != nil || node.State != sidecar.RecordEntryLive {
+			continue
+		}
+		item := node.Body.GetItem()
+		if !bytes.Contains(item, []byte(summary)) {
+			continue
+		}
+		if node.Body.GetType() == uint32(nodeType) && bytes.Contains(item, []byte(mark)) {
+			return
+		}
+		kept = append(kept, fmt.Sprintf("type %d: %.300s", node.Body.GetType(), item))
+	}
+	t.Fatalf("the verified record has no signed %s node with the model's summary, which these hold: %q", mark, kept)
 }
 
 // Translates an ordinary SDK request to its JSON form.
@@ -1097,7 +1113,9 @@ func userBot4Crash(ctx context.Context, t testing.TB, phone *userSdkPhone, phone
 	engine := newUserBot4Model(t, true, userBot4Turn(bot4PhoneModel, bot4ReopenPrompt, "It opens before lunch."))
 	harness := userBot4Harness(t, reopenedCore, engine)
 	view := userBot4PhoneView(t, phone.app)
-	wait, stop := context.WithTimeout(ctx, 35*time.Second)
+	// the killed app could not release its session, so its claim stands for the rest of its term before the app that
+	// follows takes the run up
+	wait, stop := context.WithTimeout(ctx, sidecar.DefaultHarnessSettings().SessionClaimDuration+35*time.Second)
 	defer stop()
 	poll := time.NewTicker(50 * time.Millisecond)
 	defer poll.Stop()
@@ -1208,8 +1226,15 @@ func runUserBot4CrashChild(t *testing.T) {
 // The app must be online with its existing identity before using its native Harness.
 func userBot4AwaitReopened(ctx context.Context, t testing.TB, app *sdk.Sidecar, phoneId sidecar.Id) {
 	t.Helper()
+	userBot4AwaitReopenedAs(ctx, t, app, phoneId, sidecar.SidecarStateOnline)
+}
+
+// The app is up with its existing identity and signed authority, in the state
+// its network lets it reach.
+func userBot4AwaitReopenedAs(ctx context.Context, t testing.TB, app *sdk.Sidecar, phoneId sidecar.Id, state sidecar.SidecarState) {
+	t.Helper()
 	s12SdkResult(ctx, t, "unlock the reopened phone", func(callback sdk.SidecarResultCallback) { app.Unlock("", callback) })
-	awaitUserSdkState(ctx, t, app, sidecar.SidecarStateOnline, "")
+	awaitUserSdkState(ctx, t, app, state, "")
 	core := app.Core()
 	if identity := core.Identity(); identity == nil || identity.SidecarId != phoneId {
 		t.Fatal("the restarted app did not retain the enrolled phone identity")

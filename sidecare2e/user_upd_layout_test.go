@@ -39,6 +39,7 @@ func upd11LaidOut(t testing.TB, on *userOffComputer, version string) {
 	}
 }
 
+// A checked row of the checklist, by its harness.
 var upd11Checked = regexp.MustCompile(`\[x\] (\w+)`)
 
 // Dana's ur setup at her terminal: she signs in through her browser, leaves the checklist as it is with the return key
@@ -190,7 +191,7 @@ func TestE2eUserUpd11(t *testing.T) {
 
 		for i, release := range releases[1:] {
 			kit.promote(t, release)
-			screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{updQuestion(releases[i].Version, release.Version), "y"})
+			screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(releases[i].Version, release.Version), Typed: "y"})
 			updSays(tb, "ur update", screen, "ur is "+release.Version+" now. "+releases[i].Version+" is kept")
 			updRuns(ctx, tb, on, release.Version)
 			updKeeps(tb, on, releases[i].Version, release.Version)
@@ -309,7 +310,7 @@ func TestE2eUserUpd12(t *testing.T) {
 		updInstall(ctx, tb, on, computer.SudoFree)
 		on.Do(ctx, tb, 0, "ur", "install-daemon")
 		kit.promote(t, next)
-		updSays(tb, "ur update", on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{updQuestion(updRelease2, updRelease3), "y"}), "ur is "+updRelease3+" now.")
+		updSays(tb, "ur update", on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "y"}), "ur is "+updRelease3+" now.")
 		// a ur started by its folder, after the link has moved on, knows no other path of its own
 		former := updFolder + updRelease2 + "/ur"
 		on.Do(ctx, tb, 0, former, "install", "--yes", "codex")
@@ -341,22 +342,29 @@ func TestE2eUserUpd12(t *testing.T) {
 			if now := updService(on, "", "pid"); now == "" || now == daemon {
 				return fmt.Errorf("the daemon is process %q", now)
 			}
+			if updStateOf(tb, on, "").NextCheckAt.IsZero() {
+				return errors.New("no check is drawn")
+			}
 			return nil
 		})
 		world.release = next
-		good, asked := upd12GoodAt(tb, on), len(kit.Site.Requests())
-		for day := range days {
-			before := updStateOf(tb, on, "").CheckedAt
-			var state *updState
-			updPass(ctx, tb, on, upd8Day, func() error {
+		good, asked, failed := upd12GoodAt(tb, on), len(kit.Site.Requests()), 0
+		// each check due before now, which a failed one draws again
+		for state := updStateOf(tb, on, ""); state.NextCheckAt.Before(time.Now()); failed += 1 {
+			before := state.CheckedAt
+			updPass(ctx, tb, on, max(0, state.NextCheckAt.Add(time.Second).Sub(on.Now())), func() error {
 				if state = updStateOf(tb, on, ""); !state.CheckedAt.After(before) {
 					return errors.New("no check ran")
 				}
 				return nil
 			})
 			if !strings.HasPrefix(state.Result, "cannot download latest.json: ") {
-				tb.Errorf("on day %d the check says %q", day+1, state.Result)
+				tb.Errorf("the check at %s says %q", state.CheckedAt, state.Result)
 			}
+		}
+		tb.Logf("%d checks failed in %d days", failed, days)
+		if failed < days {
+			tb.Errorf("%d checks ran in %d days, want one a day at least", failed, days)
 		}
 		if now := upd12GoodAt(tb, on); !now.Equal(good) || len(kit.Site.RequestsSince(asked)) != 0 {
 			tb.Errorf("with ur.io out of reach the last good check moved from %s to %s, and %d requests came", good, now, len(kit.Site.RequestsSince(asked)))
@@ -371,7 +379,7 @@ func TestE2eUserUpd12(t *testing.T) {
 		left := "sudo rm -rf '" + updIncoming(updRelease4) + "'"
 		moved := "codex: ur's hooks name " + former + ", not " + updLink
 		execs, before := len(on.Execs()), userOffFiles(tb, on, "/usr/local", nil)
-		screen := on.Doctor(ctx, tb, 1, userOffAnswer{"Apply this fix? [y/N] ", "y"})
+		screen := on.Doctor(ctx, tb, 1, userOffAnswer{Asked: "Apply this fix? [y/N] ", Typed: "y"})
 		requireUserDocFails(tb, on, screen,
 			fmt.Sprintf("Updates: the last good check was %d days ago. Run ur update --check.", days),
 			"The release statement expired. Run ur update --check.",
@@ -411,7 +419,7 @@ func TestE2eUserUpd12(t *testing.T) {
 
 		// 3. and with her y does it, and nothing it did not say
 		steps := len(on.RootSteps())
-		screen = on.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall}, userOffAnswer{userOffRemoveQuestion, "y"}, userOffAnswer{userOffDataQuestion, ""})
+		screen = on.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall}, userOffAnswer{Asked: userOffRemoveQuestion, Typed: "y"}, userOffAnswer{Asked: userOffDataQuestion, Typed: ""})
 		tb.Logf("uninstall.sh:\n%s\nas root: %q", screen, on.RootSteps()[steps:])
 		if said := userOffPlan(tb, screen); userOffSize.ReplaceAllString(said, "") != userOffSize.ReplaceAllString(plan, "") {
 			tb.Errorf("the dry run's plan was\n%s\nand the real run's\n%s", plan, said)

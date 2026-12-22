@@ -48,6 +48,8 @@ const (
 	cache13Silence = 40 * time.Second
 	// What a call takes on the wire, its admission included.
 	cache13Slack = 8 * time.Second
+	// The longest one step may take. A step that stands still is told while the world around it still runs.
+	cache13StepTimeout = 100 * time.Second
 )
 
 // The agents' container over one folder of this machine, which is its /workspace: the test's user can mount nothing, so
@@ -367,7 +369,9 @@ type cache13Screen struct {
 	stateLock sync.Mutex
 	waits     []*sidecar.HarnessWaitRecord
 	settled   map[string]int
-	changed   *sidecar.MonitorValue[int]
+	// Each event but a piece of an answer or a host's sample, for a failure's log.
+	shown   []string
+	changed *sidecar.MonitorValue[int]
 }
 
 // See sdk.SidecarHarnessListener.
@@ -379,6 +383,9 @@ func (self *cache13Screen) OnEvent(line string) {
 	func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
+		if event.Type != sidecar.HarnessEventMessageUpdate && event.Type != sidecar.HarnessEventHosts {
+			self.shown = append(self.shown, fmt.Sprintf("%.500s", line))
+		}
 		switch event.Type {
 		case sidecar.HarnessEventWait:
 			record := &sidecar.HarnessWaitRecord{}
@@ -461,24 +468,25 @@ func runUserCache13(t *testing.T) {
 	container := &cache13Container{directory: workspace, home: t.TempDir()}
 	settings := cache13WorldSettings(t, base, clock, container)
 	runTeeComputeCase(t, settings, func(ctx context.Context, world *teeComputeWorld) {
+		fixture := newCache13Case(ctx, world, clock, executable, workspace)
 		defer func() {
 			if world.t.Failed() {
 				container.log(world.t)
+				fixture.log()
 			}
 		}()
-		fixture := newCache13Case(ctx, world, clock, executable, workspace)
 		fixture.standing(ctx, cache13LongTokens)
-		fixture.checkAttempts(ctx)
+		fixture.step(ctx, fixture.checkAttempts)
 		if stock.chaos {
 			cutCacheBroker(ctx, world.directComputeWorld, func() int { return len(world.chutes.Calls()) }, fixture.caller, "the children's calls")
 			stock.faults++
 		}
 		fixture.standing(ctx, 0)
-		fixture.checkShortHead(ctx)
+		fixture.step(ctx, fixture.checkShortHead)
 		fixture.standing(ctx, cache13MiddleTokens)
-		fixture.checkSlowInstance(ctx, "stage", cache13MiddleP95)
+		fixture.step(ctx, func(ctx context.Context) { fixture.checkSlowInstance(ctx, "stage", cache13MiddleP95) })
 		fixture.standing(ctx, cache13LongTokens)
-		fixture.checkSlowInstance(ctx, "foyer", cache13WaitMax)
+		fixture.step(ctx, func(ctx context.Context) { fixture.checkSlowInstance(ctx, "foyer", cache13WaitMax) })
 		fixture.checkNothingLeft(ctx)
 		stock.completed = true
 	})
@@ -549,6 +557,33 @@ func newCache13Case(ctx context.Context, world *teeComputeWorld, clock *cacheSta
 	t.Cleanup(listener.Close)
 	fixture.turnOffReviews()
 	return fixture
+}
+
+// Runs one step under a bound of its own, so that one that stands still names what it waited for.
+func (self *cache13Case) step(ctx context.Context, check func(ctx context.Context)) {
+	self.t.Helper()
+	bounded, cancel := context.WithTimeout(ctx, cache13StepTimeout)
+	defer cancel()
+	check(bounded)
+}
+
+// Writes to a failed test's log what the model was asked and what Dana's app showed last.
+func (self *cache13Case) log() {
+	func() {
+		self.model.stateLock.Lock()
+		defer self.model.stateLock.Unlock()
+		for _, opened := range self.model.opened {
+			said, _ := opened.request.since()
+			self.t.Logf("%s asked: %s, since the answer before %.900q", opened.at.Format(time.TimeOnly), opened.kind, said[max(0, len(said)-900):])
+		}
+	}()
+	func() {
+		self.screen.stateLock.Lock()
+		defer self.screen.stateLock.Unlock()
+		for _, line := range self.screen.shown[max(0, len(self.screen.shown)-80):] {
+			self.t.Logf("Dana's app: %s", line)
+		}
+	}()
 }
 
 // Dana turns off independent review of the agents nobody watches, an attempt among them (§49.10): a reviewer's calls

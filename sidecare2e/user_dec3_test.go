@@ -195,7 +195,6 @@ func TestE2eUserDec3(t *testing.T) {
 func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeClock *directFixtureClock, closing *caseClose, qualification *userTierSheetQualification) {
 	t := world.t
 	t.Helper()
-	defer model.Testing_SetEscrowDrawOrder(true)()
 	defer model.Testing_SetTeamPrices(model.Testing_TeamPrices{
 		BaseUsd: userPay6MonthlyCents / 100, SeatUsd: userPay6MonthlyCents / 100, IncludedSeats: userPay6IncludedSeats,
 	})()
@@ -320,7 +319,11 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 	model.UpdateProNetwork(ctx, team.NetworkId)
 	model.Testing_ExpireNetworkTierCache(ctx, team.NetworkId)
 	requireUserHomeDowngradeTier(ctx, t, team.NetworkId, model.NetworkTierFree)
-	payUserPay6TeamInvoice(ctx, world, team.NetworkId, team.Owner.Root)
+	func() {
+		// the first invoice writes a team credit, which api sells only once every draw site orders it last
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		payUserPay6TeamInvoice(ctx, world, team.NetworkId, team.Owner.Root)
+	}()
 	requireUserHomeDowngradeTier(ctx, t, team.NetworkId, model.NetworkTierTeam)
 	subscription := model.GetLiveTeamSubscription(ctx, team.NetworkId)
 	account, err := world.stripe.OpenPaygoAccount(&computetest.FakeStripePaygoArgs{
@@ -398,6 +401,7 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 		&caseNetwork{
 			network: samNetwork.T3Network, client: samNetwork.Owner().Follower().Client(),
 			deviceNames: map[sidecar.Id]string{samNetwork.Owner().Sidecar().Identity().SidecarId: "desktop", idOf(sam.app): "phone"},
+			draws:       map[string]int64{sidecar.QuotaMeterEvs: 1},
 			statements:  []string{"sidecar_admit by desktop"},
 		},
 		&caseNetwork{
@@ -406,8 +410,9 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 				desktop.Sidecar().Identity().SidecarId: "Ana's desktop", idOf(ana.app): "Ana's phone", idOf(benPhone.app): "Ben's phone",
 				cleo.Devices()[0].Sidecar().Identity().SidecarId: "Cleo's laptop", dee.Devices()[0].Sidecar().Identity().SidecarId: "Dee's laptop",
 			},
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
 			statements: []string{
-				"repo_create(team_directory) by Ana's desktop", "sidecar_admit by Ana's desktop",
+				"repo_create(directory) by Ana's desktop", "sidecar_admit by Ana's desktop",
 				"member_admit by Ana's desktop", "admin_set by Ana's desktop", "sidecar_admit by Ana's desktop",
 				"member_admit by Ana's desktop", "sidecar_admit by Ana's desktop",
 				"member_admit by Ana's desktop", "sidecar_admit by Ana's desktop",

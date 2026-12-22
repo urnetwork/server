@@ -36,7 +36,8 @@ import (
 
 // Ana designates one network indexer. Cleo grants its exact identity access
 // to her retained mail, while Ben continues to read his own private mailbox.
-func TestE2eUserEnc4(t *testing.T) {
+func TestE2eUserEnc4IncarnationMail(t *testing.T) {
+	reportUserCase(t, "ENC-4", "default")
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
@@ -324,14 +325,19 @@ func awaitUserEnc4ReceiverAliases(ctx context.Context, t testing.TB, receiver *s
 // the hosted sequencer. A tagged subject cannot sign this designation itself.
 func designateUserEnc4Indexer(ctx context.Context, t testing.TB, world *World, team *WorldTeam, admin *sidecart3.T3Device, indexerId sidecar.Id) *bridge.AuthPin {
 	t.Helper()
-	follower := admin.Follower()
-	if err := follower.Client().CatchUp(ctx); err != nil {
+	if err := admin.Follower().Client().CatchUp(ctx); err != nil {
 		t.Fatal(err)
 	}
-	state := follower.VerifiedState()
-	if len(state.Indexers()) != 0 {
+	if len(admin.Follower().VerifiedState().Indexers()) != 0 {
 		t.Fatal("the fixture already has a network indexer")
 	}
+	return designateUserMailIndexer(ctx, t, world, team, admin, indexerId)
+}
+
+// Files admin's network-scoped IndexerSet of indexerId for mail and search, beside any the team has.
+func designateUserMailIndexer(ctx context.Context, t testing.TB, world *World, team *WorldTeam, admin *sidecart3.T3Device, indexerId sidecar.Id) *bridge.AuthPin {
+	t.Helper()
+	follower := admin.Follower()
 	key, err := follower.CurrentConfigKey(ctx)
 	if err != nil {
 		t.Fatal(err)

@@ -13,6 +13,7 @@ package sidecare2e
 import (
 	"cmp"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,6 +42,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// The bounds of a case and the size of Dana's terminal.
 type inst1Settings struct {
 	// The whole case, and opening its world.
 	CaseTimeout time.Duration
@@ -54,11 +56,13 @@ type inst1Settings struct {
 	Columns uint16
 }
 
+// Bounds that a loaded worker meets, and a terminal wide enough for a row of the checklist.
 func DefaultInst1Settings() *inst1Settings {
 	return &inst1Settings{CaseTimeout: 5 * time.Minute, OpenTimeout: 3 * time.Minute, CommandTimeout: 60 * time.Second, SessionTimeout: 60 * time.Second,
 		ArriveTimeout: 90 * time.Second, Rows: 48, Columns: 160}
 }
 
+// Dana's network with her phone and the laptop under test, and the sessions the case held to its record.
 type inst1World struct {
 	*userVariantWorld
 	Laptop   *inst1Laptop
@@ -68,6 +72,8 @@ type inst1World struct {
 	Settings *inst1Settings
 
 	sessions []*inst1Run
+	// What the laptop's sessions had signed beside its admission: each statement's kind and its signer.
+	statements [][2]string
 }
 
 // Runs one case on Dana's network, whose laptop is laid out as home says and runs binary as its `ur`.
@@ -228,7 +234,8 @@ func (self *inst1World) Finish(ctx context.Context, t testing.TB) {
 	}
 	for _, session := range self.sessions {
 		if at := slices.IndexFunc(runs, func(run *inst1Run) bool { return run.RunId == session.RunId }); at < 0 ||
-			!slices.Equal(runs[at].Prompts, session.Prompts) || !slices.Equal(runs[at].Tools, session.Tools) || !slices.Equal(runs[at].Harness, session.Harness) {
+			!slices.Equal(runs[at].Prompts, session.Prompts) || !slices.Equal(runs[at].Notes, session.Notes) || !slices.Equal(runs[at].Tools, session.Tools) ||
+			!slices.Equal(runs[at].Observed, session.Observed) || !slices.Equal(runs[at].Harness, session.Harness) {
 			t.Errorf("the run %+v did not stay as it arrived", session)
 		}
 	}
@@ -253,7 +260,7 @@ func (self *inst1World) Finish(ctx context.Context, t testing.TB) {
 	byteCount := 0
 	for _, session := range self.sessions {
 		effects.Did("recorded run", session.key())
-		screens.Says("phone", "recorded runs", append(slices.Clone(session.Prompts), session.key()+" "+strings.Join(session.Harness, ","))...)
+		screens.Says("phone", "recorded runs", append(slices.Concat(session.Prompts, session.Notes), session.key()+" "+strings.Join(session.Harness, ","))...)
 		for _, prompt := range session.Prompts {
 			byteCount += len(prompt)
 		}
@@ -270,7 +277,7 @@ func (self *inst1World) Finish(ctx context.Context, t testing.TB) {
 		runs, err := self.runs(ctx)
 		var shown strings.Builder
 		for _, run := range runs {
-			fmt.Fprintf(&shown, "%s %s\n%s\n", run.key(), strings.Join(run.Harness, ","), strings.Join(run.Prompts, "\n"))
+			fmt.Fprintf(&shown, "%s %s\n%s\n", run.key(), strings.Join(run.Harness, ","), strings.Join(slices.Concat(run.Prompts, run.Notes), "\n"))
 		}
 		return shown.String(), err
 	})
@@ -280,9 +287,13 @@ func (self *inst1World) Finish(ctx context.Context, t testing.TB) {
 	record.Holds("sidecar_admit", "by first device")
 	record.Holds("sidecar_admit", "by first device")
 	record.Holds("repo_create(vault)", "by first device")
+	for _, statement := range self.statements {
+		record.Holds(statement[0], statement[1])
+	}
 	self.Closing.finish(ctx, t)
 }
 
+// The laptop: its home, its `ur` and the recorded harnesses.
 type inst1Laptop struct {
 	*userVariantNative
 	Home *computetest.FakeHome
@@ -534,6 +545,15 @@ func (self *inst1World) NewScript(name string) *inst1Script {
 	return &inst1Script{SessionId: server.NewId().String(), Prompt: "Split the parser " + self.Canary("prompt "+name), Tool: "evs_repos"}
 }
 
+// NewScript with a call that writes: a note on the session's own run, which ur's server records itself, in the run its
+// MCP session is bound to.
+func (self *inst1World) NewNoteScript(name string) *inst1Script {
+	script := self.NewScript(name)
+	script.Tool, script.note = "record_append", "The parser splits at a token's end "+self.Canary("note "+name)
+	script.Args = map[string]any{"kind": "note", "text": script.note}
+	return script
+}
+
 // NewScript for a session whose hooks do not run, so nobody tells ur its prompt.
 func (self *inst1World) NewSilentScript(name string) *inst1Script {
 	script := self.NewScript("silent " + name)
@@ -550,11 +570,17 @@ type inst1Run struct {
 	Harness    []string
 	SessionIds []string
 	Prompts    []string
-	Tools      []string
+	Notes      []string
+	// The hook events but those that end a call, the calls the hooks told, and the calls ur's server saw.
+	Events   []string
+	Tools    []string
+	Observed []string
 	// The harnesses, sources and gaps of its coverage entries.
 	Covered []string
 	Sources []string
 	Gaps    []string
+	// The hashes of the installed entries its context entries name, in hex.
+	Configs []string
 }
 
 // What names a run: its session where a hook told it, or the run itself.
@@ -610,12 +636,29 @@ func (self *inst1World) runs(ctx context.Context) ([]*inst1Run, error) {
 			add(&run.Harness, body.GetHarness())
 			add(&run.SessionIds, body.GetSessionIds()...)
 			run.Prompts = append(run.Prompts, body.GetPrompts()...)
+			add(&run.Configs, hex.EncodeToString(body.GetConfigSha256()))
 		case sidecar.RecordKindToolCall:
 			body := &protocol.ToolCallBody{}
 			if err := proto.Unmarshal(entry.Body, body); err != nil {
 				return nil, err
 			}
-			run.Tools = append(run.Tools, body.GetToolName())
+			if sidecar.RecordSource(header.GetSource()) == sidecar.RecordSourceObserved {
+				run.Observed = append(run.Observed, body.GetToolName())
+			} else {
+				run.Tools = append(run.Tools, body.GetToolName())
+			}
+		case sidecar.RecordKindHookEvent:
+			body := &protocol.HookEventBody{}
+			if err := proto.Unmarshal(entry.Body, body); err != nil {
+				return nil, err
+			}
+			run.Events = append(run.Events, body.GetEvent())
+		case sidecar.RecordKindNote:
+			body := &protocol.CoordinationBody{}
+			if err := proto.Unmarshal(entry.Body, body); err != nil {
+				return nil, err
+			}
+			run.Notes = append(run.Notes, body.GetText())
 		case sidecar.RecordKindCoverage:
 			body := &protocol.Coverage{}
 			if err := proto.Unmarshal(entry.Body, body); err != nil {
@@ -635,12 +678,17 @@ func (self *inst1World) runs(ctx context.Context) ([]*inst1Run, error) {
 	return runs, nil
 }
 
-// The one run of a session once the phone reads it whole: its harness, its prompt and its call, each once. The call only
-// reads, so the hook alone tells of it: ur's server records by itself a call that writes (RECORD.md section 6.3).
+// The one run of a session once the phone reads it whole: its harness, its prompt, its call and its hook events, each
+// once. A call has one entry, the hook's, or ur's server's where the call writes (RECORD.md section 6.3), so that one's
+// run shows which run the MCP session is bound to.
 func (self *inst1World) AwaitRun(ctx context.Context, t testing.TB, harness string, script *inst1Script) *inst1Run {
 	t.Helper()
 	waitCtx, cancel := context.WithTimeout(ctx, self.Settings.ArriveTimeout)
 	defer cancel()
+	notes, told, observed := []string{}, []string{"ur/" + script.Tool}, []string{}
+	if script.note != "" {
+		notes, told, observed = []string{script.note}, observed, told
+	}
 	var found *inst1Run
 	var last error
 	if err := s5Wait(waitCtx, func() (err error) {
@@ -660,11 +708,13 @@ func (self *inst1World) AwaitRun(ctx context.Context, t testing.TB, harness stri
 			return fmt.Errorf("the session has %d runs", len(runs))
 		}
 		found = runs[0]
-		if !slices.Equal(found.Harness, []string{harness}) || !slices.Equal(found.Prompts, []string{script.Prompt}) || !slices.Equal(found.Tools, []string{"ur/" + script.Tool}) {
+		if !slices.Equal(found.Tools, told) || !slices.Equal(found.Harness, []string{harness}) || !slices.Equal(found.Prompts, []string{script.Prompt}) ||
+			!slices.Equal(found.Notes, notes) || !slices.Equal(found.Observed, observed) || script.events != nil && !slices.Equal(found.Events, script.events) {
 			return fmt.Errorf("the phone reads %+v", found)
 		}
 		// Grok Build tells no hook its session ended, so its coverage waits for the run to fall idle
-		if harness != inst1Grok && (!slices.Equal(found.Covered, []string{harness}) || !slices.Contains(found.Sources, sidecar.RecordCoverageSourceHooks)) {
+		covered := slices.Equal(found.Covered, []string{harness}) && slices.Contains(found.Sources, sidecar.RecordCoverageSourceHooks)
+		if !covered && (harness != inst1Grok || len(found.Covered) != 0) {
 			return fmt.Errorf("the phone reads the coverage of %+v", found)
 		}
 		return nil
@@ -693,11 +743,13 @@ type inst1Row struct {
 	Checked bool
 }
 
+// A row of a checklist, as either of its forms draws it.
 var inst1RowLine = regexp.MustCompile(`(?m)^(> |  |\d+ )\[(x| )\] (\S+) +(.*)$`)
 
 // A preview's line for a skill file: its path, its size and what the install does to it.
 var inst1SkillLine = regexp.MustCompile(`(?m)^(/\S+) · (\d+) bytes · (\w+)$`)
 
+// The rows a checklist's frame draws.
 func inst1Rows(screen string) []inst1Row {
 	rows := []inst1Row{}
 	for _, line := range inst1RowLine.FindAllStringSubmatch(screen, -1) {
@@ -706,6 +758,7 @@ func inst1Rows(screen string) []inst1Row {
 	return rows
 }
 
+// The names of the rows that are checked.
 func inst1CheckedRows(rows []inst1Row) []string {
 	names := []string{}
 	for _, row := range rows {
@@ -740,7 +793,7 @@ func (self *inst1Laptop) Terminal(ctx context.Context, t testing.TB, arguments .
 		cancel()
 		<-terminal.done
 	})
-	return &inst1Terminal{terminal, func(shown string) { self.screens.Showed("laptop", "ur "+arguments[0], shown) }}
+	return &inst1Terminal{userVariantTerminal: terminal, ended: func(shown string) { self.screens.Showed("laptop", "ur "+arguments[0], shown) }}
 }
 
 // Sends keys as they are.

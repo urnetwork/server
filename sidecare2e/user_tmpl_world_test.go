@@ -457,6 +457,10 @@ func (self *tmplWorld) roomOffUntil(ctx context.Context, t testing.TB, at time.T
 	if err := self.room.device.Restart(ctx); err != nil {
 		t.Fatalf("start the enclave again: %v", err)
 	}
+	// a restarted device makes its evs client at the first call, and its record binds to that one
+	if _, err := self.room.device.EvsClient(); err != nil {
+		t.Fatalf("reach evs from the enclave again: %v", err)
+	}
 	if _, err := worldKeysAwaitGeneration(ctx, self.room.device, self.vault, 1, defaultWorldKeysSettings()); err != nil {
 		t.Fatalf("read the sponsor's vault again: %v", err)
 	}
@@ -490,26 +494,20 @@ func (self *tmplWorld) nothingLocal(ctx context.Context, t testing.TB) {
 	}
 }
 
-// Watches what the enclave reports of its schedules. The answer waits for the next report.
-func (self *tmplWorld) watchRoom(t testing.TB) func(ctx context.Context, t testing.TB) {
+// Waits until the enclave refused a start of schedule, which it tells its daemon and no view shows.
+func (self *tmplWorld) awaitRefused(ctx context.Context, t testing.TB, schedule sidecar.Id) {
 	t.Helper()
-	changed := make(chan struct{}, 1)
-	stop, err := self.room.device.Sidecar().WatchProgramStatus(func() {
-		select {
-		case changed <- struct{}{}:
-		default:
+	ctx, cancel := self.StepContext(ctx, 2*time.Minute)
+	defer cancel()
+	for {
+		words, refused := self.room.reported(schedule)
+		if refused {
+			return
 		}
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(stop)
-	return func(ctx context.Context, t testing.TB) {
-		t.Helper()
 		select {
-		case <-changed:
+		case <-self.room.noticed:
 		case <-ctx.Done():
-			t.Fatalf("the enclave reported nothing: %v", ctx.Err())
+			t.Fatalf("%s refused no start of %s: %v\n%s\n%s", tmplRoom, schedule, ctx.Err(), words, self.room.describe(ctx))
 		}
 	}
 }

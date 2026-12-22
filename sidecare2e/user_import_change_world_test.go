@@ -123,6 +123,7 @@ type userImportRoomWay struct {
 	ca      string
 }
 
+// Opens the way out of a running room.
 func (self *userImportRoomWorld) openWay(ctx context.Context, t testing.TB, room *userImportRoom) *userImportRoomWay {
 	t.Helper()
 	public, err := sidecar.NewProgramImportPublicForTest(ctx, room.room.guest.Sidecar())
@@ -202,6 +203,17 @@ func (self *userImportRoomWorld) egressOf(ctx context.Context, room *userImportR
 	return read.File.Egress, nil
 }
 
+// Applies to a room the egress mode its sponsor holds for it, as its daemon does before it serves: until then the
+// product answers no file to an enclave's harness, since it can't say what the file could reach (DESIGN-COMPUTE 7.8).
+func (self *userImportRoomWorld) applyEgress(ctx context.Context, t testing.TB, room *userImportRoom) {
+	t.Helper()
+	mode, err := self.egressOf(ctx, room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	(&par15RoomEdge{}).installMode(ctx, t, room.room.guest.Sidecar(), sidecar.EnclaveEgressMode(mode))
+}
+
 // Has the import fetch a page as its harness's shell does.
 func (self *userImportRoomWay) fetch(ctx context.Context, target string) (string, error) {
 	return self.room.exec(ctx, map[string]string{"HTTPS_PROXY": self.address, "https_proxy": self.address, "CURL_CA_BUNDLE": self.ca},
@@ -272,6 +284,8 @@ func (self *userImportRoomWorld) RestoreImport(ctx context.Context, target sidec
 		next.claim, next.target = prior.claim, target
 		next.install, next.trust, next.pack = prior.install, prior.trust, prior.pack
 		next.archive, next.snapshot, next.seal = prior.archive, prior.snapshot, prior.seal
+		// what is observed of it from here on, a start the owner undoes included
+		next.revision = sidecar.NewId()
 	}()
 	// the owner compares what is there with what Dana's import was installed with, and nothing of another starts
 	if found := sidecar.ProgramSha256(sha256.Sum256(next.archive)); found != snapshot {
@@ -317,6 +331,7 @@ func (self *userImportRoomWorld) root() *userImportRoomWorld {
 	return self
 }
 
+// Every person's rooms, ended ones among them.
 func (self *userImportRoomWorld) everyRoom() []*userImportRoom {
 	self = self.root()
 	self.stateLock.Lock()
@@ -324,6 +339,7 @@ func (self *userImportRoomWorld) everyRoom() []*userImportRoom {
 	return slices.Collect(maps.Values(self.rooms))
 }
 
+// Answers check under the room's lock.
 func (self *userImportRoom) holds(check func() bool) bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -559,6 +575,7 @@ func (self *userImportRoomWorld) installed(t testing.TB, name string) *sidecar.P
 	return rows[0]
 }
 
+// What an accessor answered as JSON, which the named read must have given.
 func decodeUserImport[V any](t testing.TB, what string, raw string, err error) *V {
 	t.Helper()
 	value := new(V)
@@ -602,6 +619,7 @@ func (self *userImportRoomWorld) push(ctx context.Context, t testing.TB, name st
 	return commits
 }
 
+// A pack of the world's by its name.
 func (self *userImportRoomWorld) pack(t testing.TB, name string) *computetest.FakePack {
 	t.Helper()
 	pack, err := computetest.NewFakePack(name, &computetest.FakePackArgs{Markers: self.markers})
@@ -611,6 +629,7 @@ func (self *userImportRoomWorld) pack(t testing.TB, name string) *computetest.Fa
 	return pack
 }
 
+// The commit a repository's default branch is at.
 func (self *userImportRoomWorld) head(ctx context.Context, t testing.TB, repository string) string {
 	t.Helper()
 	commit, err := self.git.Head(ctx, repository, "")

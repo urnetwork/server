@@ -56,6 +56,8 @@ type tmplChecksCommand struct {
 	Sha256 sidecar.ProgramSha256
 	Env    map[string]string
 	Exit   int
+	// What it printed, or the report it wrote instead.
+	Output string
 	// How many tools its checkout had fetched by then.
 	Fetched int
 }
@@ -71,6 +73,9 @@ type tmplChecksRun struct {
 type tmplChecksPlace struct {
 	Place, Message string
 }
+
+// An agent's work on one attempt: the tree it leaves of the one it is given.
+type tmplChecksFix func(ctx context.Context, request sidecar.ProgramTemplateFixRequest, tree map[string]string) (map[string]string, error)
 
 // See the file header. Safe for concurrent use.
 type tmplChecksHost struct {
@@ -89,6 +94,8 @@ type tmplChecksHost struct {
 	registry  map[string][]byte
 	// Commands the enclave's image lacks.
 	missing map[string]bool
+	// Files the checks of a repository's install leave in its checkout, beside those prepared there.
+	leaves map[string]map[string]string
 	// Reads of one commit, by repository and commit.
 	trees    map[string]map[string]string
 	receipts map[sidecar.Id]*sidecar.ProgramTemplateResult
@@ -101,17 +108,24 @@ type tmplChecksHost struct {
 	// Closed and replaced whenever a run ends.
 	wake chan struct{}
 	// The agent's work on one attempt, given what the run hands it and the tree it starts from.
-	fix      func(ctx context.Context, request sidecar.ProgramTemplateFixRequest, tree map[string]string) (map[string]string, error)
+	fix tmplChecksFix
+	// The agents of single programs, each in place of fix, by the program's repository and template.
+	fixers   map[[2]string]tmplChecksFix
 	requests []sidecar.ProgramTemplateFixRequest
 	// What the worker measures of a finished attempt, and the tests of it that fail on the base. Nil measures nothing.
 	finish  func(ctx context.Context, run *tmplChecksChecker, base, candidate map[string]string) (sidecar.ProgramTemplateFinishEvidence, error)
 	witness func(ctx context.Context, run *tmplChecksChecker, base, candidate map[string]string) (map[string]bool, error)
+	// The enclave's last evaluation of a rule. Nil is none.
+	report func(sidecar.ProgramTemplateReadScope) *sidecar.ProgramTemplateReportEvidence
+
+	// How the model is served, for a release that measured it so, under stateLock. The zero value is no measured way.
+	cell sidecar.ProgramTemplateCell
 }
 
 func newTmplChecksHost(t testing.TB, git *computetest.FakeGitHost, person *computetest.FakeGitClient) *tmplChecksHost {
 	t.Helper()
 	self := &tmplChecksHost{t: t, git: git, person: person, dir: t.TempDir(), model: tmplChecksModel,
-		pins: map[string]sidecar.ProgramSha256{}, registry: map[string][]byte{}, missing: map[string]bool{}, trees: map[string]map[string]string{},
+		pins: map[string]sidecar.ProgramSha256{}, registry: map[string][]byte{}, missing: map[string]bool{}, leaves: map[string]map[string]string{}, fixers: map[[2]string]tmplChecksFix{}, trees: map[string]map[string]string{},
 		receipts: map[sidecar.Id]*sidecar.ProgramTemplateResult{}, wake: make(chan struct{})}
 	return self
 }
@@ -165,7 +179,7 @@ func (self *tmplChecksHost) offer(ctx context.Context, owner sidecar.ProgramTemp
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	offer := &sidecar.ProgramTemplateOffer{Owner: owner, Repository: repository, Task: task, RunnerId: self.runner, Runner: tmplChecksRunner,
-		Base: head, Files: files, Model: self.model, Zone: "UTC", CreatePriceNanoUsd: 24_000_000, Hosted: true, Actions: true,
+		Base: head, Files: files, Model: self.model, Cell: self.cell, Zone: "UTC", CreatePriceNanoUsd: 24_000_000, Hosted: true, Actions: true,
 		ToolPins: maps.Clone(self.pins)}
 	raw, err := json.Marshal(offer)
 	if err != nil {
@@ -174,6 +188,13 @@ func (self *tmplChecksHost) offer(ctx context.Context, owner sidecar.ProgramTemp
 	digest := sha256.Sum256(raw)
 	offer.Revision, err = sidecar.IdFromBytes(digest[:16])
 	return offer, err
+}
+
+// Serves the model as cell says from now on.
+func (self *tmplChecksHost) serveModel(cell sidecar.ProgramTemplateCell) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.cell = cell
 }
 
 // Every command run so far in a phase, or in both for "".
@@ -332,6 +353,14 @@ func (self *tmplChecksProvider) ReadTemplateChecks(ctx context.Context, scope si
 	return evidence, ctx.Err()
 }
 
+// See sidecar.ProgramTemplateReportReader.
+func (self *tmplChecksProvider) ReadTemplateReport(ctx context.Context, scope sidecar.ProgramTemplateReadScope) (*sidecar.ProgramTemplateReportEvidence, error) {
+	if self.host.report == nil {
+		return nil, sidecar.ErrProgramTemplateUnavailable
+	}
+	return self.host.report(scope), ctx.Err()
+}
+
 // One checkout in the enclave, and the tools it fetched. The product uses it serially.
 type tmplChecksGuest struct {
 	host   *tmplChecksHost
@@ -459,15 +488,16 @@ func (self *tmplChecksGuest) run(ctx context.Context, tree map[string]string, ch
 		// the tools print there only when they are wrong themselves
 		return nil, 0, fmt.Errorf("the fixture's %s: %s", check.Tool, stderr.Bytes())
 	}
-	code := command.ProcessState.ExitCode()
-	self.host.stateLock.Lock()
-	self.host.commands = append(self.host.commands, &tmplChecksCommand{Repository: self.target.Scope.Repository, Phase: self.phase, Check: check, Sha256: pin, Env: maps.Clone(env), Exit: code, Fetched: len(self.tools)})
-	self.host.stateLock.Unlock()
+	code, output := command.ProcessState.ExitCode(), stdout.Bytes()
+	var unreported error
 	if report := tmplChecksReport(check); report != "" {
-		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(report)))
-		return data, code, err
+		output, unreported = os.ReadFile(filepath.Join(root, filepath.FromSlash(report)))
 	}
-	return stdout.Bytes(), code, nil
+	self.host.stateLock.Lock()
+	defer self.host.stateLock.Unlock()
+	self.host.commands = append(self.host.commands, &tmplChecksCommand{Repository: self.target.Scope.Repository, Phase: self.phase, Check: check, Sha256: pin, Env: maps.Clone(env),
+		Exit: code, Output: string(output), Fetched: len(self.tools)})
+	return output, code, unreported
 }
 
 // One approved installation. See sidecar.ProgramTemplateInstaller.
@@ -497,9 +527,13 @@ func (self *tmplChecksInstaller) Check(ctx context.Context, check sidecar.Progra
 	return self.run(ctx, tree, check, pin, env)
 }
 
-// Each check has a copy of its own, so the checkout holds what was prepared.
+// Each check has a copy of its own, so the checkout holds what was prepared, and what the case says the checks left.
 func (self *tmplChecksInstaller) Changes(ctx context.Context) (map[string]string, error) {
-	return maps.Clone(self.planned), ctx.Err()
+	changed := maps.Clone(self.planned)
+	self.host.stateLock.Lock()
+	defer self.host.stateLock.Unlock()
+	maps.Copy(changed, self.host.leaves[self.target.Scope.Repository])
+	return changed, ctx.Err()
 }
 
 // Pushes the reviewed branch and opens its draft pull request, or keeps a parked delivery here, and records the
@@ -539,7 +573,7 @@ func (self *tmplChecksHost) push(ctx context.Context, repository, base string, d
 	if _, err := self.person.Git(ctx, clone, "push", "--quiet", "origin", "HEAD:refs/heads/"+delivery.Branch); err != nil {
 		return err
 	}
-	pull, err := self.git.OpenPull(ctx, &computetest.FakeGitPullArgs{Repository: repository, Author: tmplChecksDana, Title: delivery.Title, Head: delivery.Branch, Draft: delivery.Draft})
+	pull, err := self.git.OpenPull(ctx, &computetest.FakeGitPullArgs{Repository: repository, Author: tmplChecksDana, Title: delivery.Title, Body: delivery.Body, Head: delivery.Branch, Draft: delivery.Draft})
 	if err != nil {
 		return err
 	}
@@ -566,8 +600,11 @@ type tmplChecksChecker struct {
 }
 
 func (self *tmplChecksChecker) Base(ctx context.Context) (*sidecar.ProgramTemplateRunBase, error) {
-	return &sidecar.ProgramTemplateRunBase{Scope: self.target.Scope, Files: maps.Clone(self.base),
-		Cell: sidecar.ProgramTemplateCell{Template: self.target.Template, Manifest: self.target.ReleaseSha256, Model: self.target.Scope.Model}}, ctx.Err()
+	self.host.stateLock.Lock()
+	cell := self.host.cell
+	self.host.stateLock.Unlock()
+	cell.Template, cell.Manifest, cell.Model = self.target.Template, self.target.ReleaseSha256, self.target.Scope.Model
+	return &sidecar.ProgramTemplateRunBase{Scope: self.target.Scope, Files: maps.Clone(self.base), Cell: cell}, ctx.Err()
 }
 
 func (self *tmplChecksChecker) Meter(ctx context.Context) (uint64, int, error) {
@@ -660,6 +697,9 @@ func (self *tmplChecksChecker) note(check sidecar.ProgramTemplateCheck, data []b
 func (self *tmplChecksChecker) Fix(ctx context.Context, request sidecar.ProgramTemplateFixRequest) (map[string]string, error) {
 	self.host.stateLock.Lock()
 	fix := self.host.fix
+	if own := self.host.fixers[[2]string{self.target.Scope.Repository, self.target.Template}]; own != nil {
+		fix = own
+	}
 	self.host.requests = append(self.host.requests, request)
 	self.host.stateLock.Unlock()
 	if fix == nil {

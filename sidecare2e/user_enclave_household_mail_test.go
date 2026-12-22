@@ -2,8 +2,8 @@
 
 // ENC-3 exercises the authorized household path and separate read and build
 // runs over hosted Server. Dana admits an ordinary device after delivery; that
-// device independently opens the original signed mailbox commit. The pending
-// enclave crossing retains the existing fixture's approval-only boundary.
+// device independently opens the original signed mailbox commit. The enclave
+// crossing is a synthetic request, which her one approval lets through once.
 package sidecare2e
 
 import (
@@ -23,7 +23,7 @@ import (
 
 // Dana's new device follows the actual household admission, reads existing
 // mail with its own native client and keeps the resulting MCP run's taint.
-func TestE2eUserEnc3(t *testing.T) {
+func TestE2eUserEnc3HouseholdMail(t *testing.T) {
 	requireLoopbackOnly(t, "ENC-3")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserMailWorld(t)
@@ -72,7 +72,7 @@ func TestE2eUserEnc3(t *testing.T) {
 		}
 		checkUserEnc3CrossingConsent(ctx, t, world, dana, danaRunId, privateMarker)
 		checkUserEnc3Mailbox(ctx, t, leeMcp, lee.MailboxId, buildSubject, buildBody, privateMarker)
-		t.Log("Lee's builder verified its own signed report, and Dana's signed crossing approval remained unspent.")
+		t.Log("Lee's builder verified its own signed report, and Dana's signed approval let one crossing through.")
 	})
 }
 

@@ -5,7 +5,7 @@
 // admitted on the laptop, its tools leave by the network's own exits, and once it is revoked it does nothing more. A run
 // whose page closes under it is there again when Sam comes back. On Community the page keeps an island of its own.
 //
-// The page is the release's code with a local model the case scripts (testdata/page/build), as every other device of a
+// The page is the release's code with a local model the case scripts (testdata/page/testbuild), as every other device of a
 // stack world has one: the browser's own engine is SITE-2's.
 
 package sidecare2e
@@ -196,7 +196,7 @@ func TestSitePageModelManifest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	encoded, err := os.ReadFile("testdata/page/build/infer_manifest.json")
+	encoded, err := os.ReadFile("testdata/page/testbuild/infer_manifest.json")
 	if err != nil {
 		t.Fatal(err)
 	}

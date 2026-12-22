@@ -3,7 +3,9 @@ package model
 
 import (
 	"context"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -113,9 +115,11 @@ func (self *MailDnsJob) candidates(ctx context.Context, root string, pass *MailD
 	return ids, backfill
 }
 
-// Count distinct affected networks by repair kind before allowing a batch of writes.
+// Count distinct affected networks by repair kind before allowing a batch of writes. A blocked kind pages with its
+// record and count, unless an operator released it.
 func (self *MailDnsJob) approvals(ctx context.Context, root string, pass *MailDnsPass) {
 	pass.Allowed = map[string]bool{}
+	blocked := map[string]int{}
 	server.Db(ctx, func(conn server.PgConn) {
 		var networks int
 		server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM network_dns_zone WHERE root = $1 AND mail`, root).Scan(&networks))
@@ -129,13 +133,19 @@ func (self *MailDnsJob) approvals(ctx context.Context, root string, pass *MailDn
 				var count int
 				server.Raise(result.Scan(&kind, &count))
 				pass.Allowed[kind] = !mailDnsRepairBlocked(self.Settings, count, networks)
+				if !pass.Allowed[kind] {
+					blocked[kind] = count
+				}
 			}
 		})
 	})
-	for _, allowed := range pass.Allowed {
-		if !allowed {
-			self.Alarm("repair_breaker", true)
+	for _, kind := range slices.Sorted(maps.Keys(blocked)) {
+		if takeMailDnsRelease(ctx, root, kind, blocked[kind]) {
+			pass.Allowed[kind] = true
+			continue
 		}
+		// the record and the count alone, never a network
+		self.Alarm("repair_breaker "+kind+" "+strconv.Itoa(blocked[kind]), true)
 	}
 }
 
@@ -278,6 +288,12 @@ func (self *mailDnsCheck) recordFinding(settings *MailDnsSettings, now time.Time
 // A single differing validator still cannot establish a new fault.
 func (self *mailDnsCheck) checkEvidence(settings *MailDnsSettings, now time.Time, evidence MailDnsEvidence) MailDnsObservation {
 	if self.firstFail != nil {
+		// With no receiver online, a mail host or policy that failed before
+		// was not tried again, so its failure stands.
+		if len(evidence.Authorities) > 0 && evidence.Authorities[0].Reason == mailDnsNoReceiver && self.State == "wrong" &&
+			(strings.HasPrefix(self.Reason, "mx_") || strings.HasPrefix(self.Reason, "policy_")) {
+			return MailDnsObservation{State: "unreachable", Reason: "transport"}
+		}
 		for _, set := range [][]MailDnsObservation{evidence.Authorities, evidence.Validators[:]} {
 			for _, observation := range set {
 				if observation.State == "" || observation.State == "unreachable" {

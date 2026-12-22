@@ -40,6 +40,10 @@ type userToolWorldSettings struct {
 	ConfigureWorld func(*WorldSettings)
 	// Adjusts each computer before it enrolls, after the ledger's own.
 	ConfigureComputer func(name string, settings *sidecar.SidecarSettings)
+	// Opens the person where they are a member of a team: the network as their own
+	// computers follow it, and the credential their phone signs in with. Nil makes
+	// them the owner of a network of their own.
+	Person func(ctx context.Context, t testing.TB, world *computeLedgerWorld, configure func(string, *sidecar.SidecarSettings)) (*WorldNetwork, string)
 	// Starts the compute block. Nil starts the ledger's own.
 	StartCompute func(ctx context.Context, t testing.TB, world *computeLedgerWorld, public *userPublicNet)
 	// The components the phone's app runs.
@@ -115,18 +119,28 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 			t.Fatal(err)
 		}
 
-		self.network = self.addNetwork(ctx, settings.Name, computerCount, func(name string, device *sidecar.SidecarSettings) {
+		configureComputer := func(name string, device *sidecar.SidecarSettings) {
 			self.configureDevice(name, device)
 			device.Attest.FetchBaseUrls = nil
 			if settings.ConfigureComputer != nil {
 				settings.ConfigureComputer(name, device)
 			}
-		})
+		}
+		root := ""
+		if settings.Person != nil {
+			self.network, root = settings.Person(ctx, t, self.computeLedgerWorld, configureComputer)
+		} else {
+			self.network = self.addNetwork(ctx, settings.Name, computerCount, configureComputer)
+		}
 		computer := self.network.Owner()
 		if settings.Mail {
 			self.mail = openUserToolMail(ctx, t, self.computeLedgerWorld, self.network)
 		}
-		self.phone = openUserSdkPhone(ctx, t, space, self.network.NetworkId, self.network.OwnerUserId, phoneComponents...)
+		if root != "" {
+			self.phone = openUserSdkPhoneWithRoot(ctx, t, space, root, phoneComponents...)
+		} else {
+			self.phone = openUserSdkPhone(ctx, t, space, self.network.NetworkId, self.network.OwnerUserId, phoneComponents...)
+		}
 		defer self.phone.close(t)
 		userFindAdmitPhone(ctx, t, computer, self.phone.app)
 		if self.vaultId, err = createWorldMemberVault(ctx, self.network); err != nil {

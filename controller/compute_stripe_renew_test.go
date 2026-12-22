@@ -50,13 +50,15 @@ type testComputeRenewFake struct {
 	// whole subscriptions where a test sets one: what a retrieve and a search answer
 	staleSubscriptions  []any
 	subscriptionObjects map[string]map[string]any
-	updates             map[string][]url.Values
-	cancelled           []string
-	cancelForms         []url.Values
-	detached            []string
-	invoiceIntent       map[string]string
-	refunds             []url.Values
-	server              *httptest.Server
+	// run once, before the next retrieve answers with the subscription as it was: a change on Stripe meanwhile
+	duringRetrieve func()
+	updates        map[string][]url.Values
+	cancelled      []string
+	cancelForms    []url.Values
+	detached       []string
+	invoiceIntent  map[string]string
+	refunds        []url.Values
+	server         *httptest.Server
 }
 
 func newTestComputeRenewFake(t testing.TB) *testComputeRenewFake {
@@ -180,6 +182,12 @@ func newTestComputeRenewFake(t testing.TB) *testComputeRenewFake {
 		fake.stateLock.Lock()
 		defer fake.stateLock.Unlock()
 		if object, ok := fake.subscriptionObjects[r.PathValue("subscriptionId")]; ok {
+			if during := fake.duringRetrieve; during != nil {
+				fake.duringRetrieve = nil
+				fake.stateLock.Unlock()
+				during()
+				fake.stateLock.Lock()
+			}
 			writeJson(w, http.StatusOK, object)
 			return
 		}
@@ -626,11 +634,85 @@ func TestComputeTierUpdateRecordsWhetherItRenews(t *testing.T) {
 				tb.Fatalf("%s: the tier %+v, %v, want %s", step.name, tier, err, step.want)
 			}
 		}
+		// one update reads the subscription, which is cancelled and recorded as ending before that update records it
+		fake.stateLock.Lock()
+		fake.subscriptionObjects[subscriptionId] = subscription("active", false, 0)
+		fake.duringRetrieve = func() {
+			fake.stateLock.Lock()
+			fake.subscriptionObjects[subscriptionId] = subscription("active", true, 0)
+			fake.stateLock.Unlock()
+			handled, _, err := instance.Webhook(ctx, testComputeRenewEvent("customer.subscription.updated", subscription("active", true, 0)))
+			if err != nil || !handled {
+				tb.Errorf("the cancellation meanwhile: handled %t, %v", handled, err)
+			}
+		}
+		fake.stateLock.Unlock()
+		if handled, _, err := instance.Webhook(ctx, testComputeRenewEvent("customer.subscription.updated", subscription("active", false, 0))); err != nil || !handled {
+			tb.Fatalf("the update a cancellation overtakes: handled %t, %v", handled, err)
+		}
+		if tier, err := model.ComputeTierGet(env, ctx, networkId); err != nil || tier == nil || tier.State != ending {
+			tb.Fatalf("the tier %+v, %v after a cancellation overtook an update, want it ending", tier, err)
+		}
 		handled, _, err := instance.Webhook(ctx, testComputeRenewEvent("customer.subscription.updated", map[string]any{
 			"id": "sub_synthetic_pro", "object": "subscription", "status": "active", "metadata": map[string]any{"network_id": networkId.String()},
 		}))
 		if handled || err != nil {
 			tb.Fatalf("Pro's subscription: handled %t, %v", handled, err)
+		}
+	})
+}
+
+// A tier cancelled before its rows were written, as where its paid invoice or its checkout's completion is delivered
+// again later, is ending too, whichever of the three events comes last (TIER-11; §9.12, §48.13).
+func TestComputeTierCancelledBeforeItIsRecordedIsEnding(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		instance, fake, env := newTestComputeRenew(tb)
+		ctx := context.Background()
+		periodStart := server.NowUtc().Add(-time.Hour).Truncate(time.Second)
+		periodEnd := periodStart.AddDate(0, 1, 0)
+		const updated, paid, completed = "customer.subscription.updated", "invoice.paid", "checkout.session.completed"
+		for index, order := range [][]string{{updated, paid, completed}, {updated, completed, paid}, {paid, updated, completed}, {completed, updated, paid}} {
+			networkId, payerId := server.NewId(), server.NewId()
+			servermodel.Testing_CreateNetwork(ctx, networkId, fmt.Sprintf("compute-stripe-early-%d", index), payerId)
+			subscriptionId, invoiceId, intentId := fmt.Sprintf("sub_synthetic_early_%d", index), fmt.Sprintf("in_synthetic_early_%d", index), fmt.Sprintf("pi_synthetic_early_%d", index)
+			metadata := map[string]any{
+				"urnetwork_compute": "1", "compute_renewal": "tier", "compute_tier": "mini",
+				"compute_network_id": networkId.String(), "compute_member_id": payerId.String(),
+			}
+			subscription := map[string]any{
+				"id": subscriptionId, "object": "subscription", "status": "active", "metadata": metadata, "cancel_at_period_end": true,
+			}
+			fake.stateLock.Lock()
+			fake.subscriptionObjects[subscriptionId] = subscription
+			fake.intents[intentId] = map[string]any{
+				"id": intentId, "object": "payment_intent", "status": "succeeded", "amount": 1499, "currency": "usd",
+				"payment_method": map[string]any{"id": "pm_synthetic_renew", "object": "payment_method", "card": map[string]any{"fingerprint": "fp_synthetic_renew"}},
+			}
+			fake.invoiceIntent[invoiceId] = intentId
+			fake.stateLock.Unlock()
+			objects := map[string]map[string]any{
+				updated: subscription,
+				paid: {
+					"id": invoiceId, "object": "invoice", "subtotal": 1499, "currency": "usd", "billing_reason": "subscription_create",
+					"lines": map[string]any{"object": "list", "data": []any{map[string]any{
+						"amount": 1499, "period": map[string]any{"start": periodStart.Unix(), "end": periodEnd.Unix()},
+					}}},
+					"parent": map[string]any{"type": "subscription_details", "subscription_details": map[string]any{"metadata": metadata, "subscription": subscriptionId}},
+				},
+				completed: {
+					"id": fmt.Sprintf("cs_synthetic_early_%d", index), "object": "checkout.session", "mode": "subscription", "metadata": metadata,
+					"subscription": subscriptionId, "customer": "cus_synthetic_renew",
+				},
+			}
+			for _, kind := range order {
+				if handled, _, err := instance.Webhook(ctx, testComputeRenewEvent(kind, objects[kind])); err != nil || !handled {
+					tb.Fatalf("%v: %s: handled %t, %v", order, kind, handled, err)
+				}
+			}
+			tier, err := model.ComputeTierGet(env, ctx, networkId)
+			if err != nil || tier == nil || tier.MarketRef != subscriptionId || tier.State != model.ComputeTierStateEnding || !tier.PeriodEnd.Equal(periodEnd) {
+				tb.Fatalf("%v: the tier %+v, %v, want it ending", order, tier, err)
+			}
 		}
 	})
 }

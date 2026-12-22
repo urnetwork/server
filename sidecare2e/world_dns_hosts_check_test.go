@@ -288,7 +288,8 @@ func TestE2eWorldDnsHosts(t *testing.T) {
 }
 
 // The retrying MTA's own check: mail to an address whose network runs no receiver stays in the MTA's queue, and once a
-// receiver serves, the MTA's next attempt on its schedule delivers it under DANE, once.
+// receiver serves, the MTA's next attempt on its schedule delivers it under DANE, once. Production's mail records check
+// reads the same receiver's TLSA right while it serves, and as coverage once it stops.
 func TestE2eWorldRetryingMta(t *testing.T) {
 	mailSettings := defaultWorldSmokeMailSettings()
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -384,6 +385,45 @@ func TestE2eWorldRetryingMta(t *testing.T) {
 		if listed != 1 {
 			t.Fatalf("the inbox lists %d messages of one: %v", listed, err)
 		}
+
+		// production's check makes a sender's handshake with the same receiver, whose TLSA names the key it serves:
+		// all DANE asks of a certificate the receiver made itself
+		reader := model.MailDnsReaderFor(world.dnssec.root, hosts.DnsSettings())
+		tlsa := model.MailDnsQuestion{Domain: domain, Kind: "label", Owner: "_25._tcp.mx." + domain + ".", Type: "TLSA", Want: fmt.Sprintf("3 1 1 %X", spkiSha256[:])}
+		handshake := func() model.MailDnsObservation {
+			t.Helper()
+			evidence := reader.ReadMailRecord(ctx, tlsa)
+			if len(evidence.Authorities) == 0 {
+				t.Fatalf("no name server answered %s", tlsa.Owner)
+			}
+			return evidence.Authorities[0]
+		}
+		if found := handshake(); found.State != "ok" || found.Reason != "" {
+			t.Fatalf("the check read the awake receiver's TLSA as %+v", found)
+		}
+		// the receiver stops, the router closes the handshake, and Check now reads coverage rather than a fault
+		receiverMail.Close()
+		for found := handshake(); found.State != "ok" || found.Reason != "no_receiver"; found = handshake() {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("the check still read the stopped receiver's TLSA as %+v", found)
+			case <-time.After(DefaultWorldMailSettings().RetryInterval):
+			}
+		}
+		userTeamDomainCall[model.MailRecords](t, ctx, world, http.MethodPost, "/mail/records/check", owner.Bearer(), nil)
+		check(hosts.RunCheck(ctx, time.Now()))
+		records := userTeamDomainCall[model.MailRecords](t, ctx, world, http.MethodGet, "/mail/records", owner.Bearer(), nil)
+		read := ""
+		for _, listed := range records.Domains {
+			for _, record := range listed.Records {
+				if record.Type == tlsa.Type && record.Owner == tlsa.Owner {
+					read = record.State + " " + record.Reason
+				}
+			}
+		}
+		if read != "by_design no_receiver" {
+			t.Fatalf("with the receiver stopped Check now read the TLSA as %q", read)
+		}
 	})
 }
 
@@ -413,7 +453,7 @@ func TestWorldDnsAlarmsPage(t *testing.T) {
 	if count := run(WorldDnsAlarm{At: now, Reason: "network_repair_failed"}); count != 0 {
 		t.Fatalf("a warning paged %d times", count)
 	}
-	breaker := WorldDnsAlarm{At: now, Reason: "repair_breaker", Page: true}
+	breaker := WorldDnsAlarm{At: now, Reason: "repair_breaker _smtp._tls.TXT 60", Page: true}
 	if count := run(breaker, breaker); count != 1 {
 		t.Fatalf("the breaker paged %d times", count)
 	}
@@ -432,7 +472,7 @@ func TestWorldDnsAlarmsPage(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	hosts.alarms = append(hosts.alarms, WorldDnsAlarm{At: clock.Now(), Reason: "repair_breaker", Page: true})
+	hosts.alarms = append(hosts.alarms, WorldDnsAlarm{At: clock.Now(), Reason: "repair_breaker _smtp._tls.TXT 60", Page: true})
 	if err := clock.Advance(t.Context(), 29*24*time.Hour); err != nil {
 		t.Fatal(err)
 	}

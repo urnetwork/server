@@ -158,35 +158,31 @@ func TestE2eUserUpd1(t *testing.T) {
 			tb.Errorf("the update touched what names ur: %q", changes)
 		}
 
-		// also: sam's status says when his daemon takes it
+		// 4, second half. the session goes on through the old daemon
 		waits := "daemon:     the daemon runs " + updRelease2 + "; ur is " + updRelease3 + ": it restarts when idle\n"
-		updSays(tb, "sam's ur status", updAs(ctx, tb, on, "sam", 0, "ur", "status"), waits)
 		updSays(tb, "dana's ur status", on.Do(ctx, tb, 0, "ur", "status"), waits)
-
-		// 4, second half. the session goes on through the old daemon, which sees the new release and waits for it to end
 		updSays(tb, "evs_repos after the switch", session.Call(ctx, tb, "evs_repos"), vault.RepoId().String())
-		if err := s5Wait(ctx, func() error {
+
+		// also: sam's status says when his daemon takes it, and it does at its own idle minute, while Dana's sees the new
+		// release too and waits for her session to end
+		quiet := on.Now()
+		updSays(tb, "sam's ur status", updAs(ctx, tb, on, "sam", 0, "ur", "status"), waits)
+		updIdleRestart(ctx, tb, on, "sam", daemons["sam"], quiet)
+		updPass(ctx, tb, on, 0, func() error {
 			if !strings.Contains(updService(on, "", "log"), "another release of ur is at "+updLink+": this daemon restarts on it at its next idle minute") {
-				return errors.New("the daemon has not looked at the link")
+				return errors.New("Dana's daemon has not looked at the link")
 			}
 			return nil
-		}); err != nil {
-			tb.Fatal(err)
-		}
+		})
 		if now := updService(on, "", "pid"); now != daemons[""] {
 			tb.Errorf("the daemon restarted under an open session: %s, then %s", daemons[""], now)
 		}
-		closed := time.Now()
+		quiet = on.Now()
 		session.Close(ctx, tb)
-		updAwaitRestart(ctx, tb, on, "", daemons[""])
-		if idle := time.Since(closed); idle < time.Minute {
-			tb.Errorf("the daemon restarted %s after its last session, before its idle minute was over", idle)
-		}
-		updAwaitRestart(ctx, tb, on, "sam", daemons["sam"])
-		for person := range daemons {
-			if !strings.Contains(updService(on, person, "log"), "restarting through the unit: another release of ur is at "+updLink+", and this daemon had its idle minute") {
-				tb.Errorf("the daemon of %q gives another reason for its restart", person)
-			}
+		updIdleRestart(ctx, tb, on, "", daemons[""], quiet)
+		// her services judge a request by its date
+		if err := on.SetClockOffset(0); err != nil {
+			tb.Fatal(err)
 		}
 		world.release = next
 		updUnlock(ctx, tb, on)
@@ -341,18 +337,19 @@ func TestE2eUserUpd3(t *testing.T) {
 	pair := kit.pair(t, 1)
 	const day = 24 * time.Hour
 	now := time.Now().UTC().Truncate(time.Second)
-	// the computer's clock starts two days back, when 0.4.5's statement still holds; the statements the case only serves
-	// have no archive of their own
+	// the computer's clock starts a day before 0.4.5's statement expires, which was signed more than 90 days ago, so a
+	// clock 90 days back is behind and not yet before the signing; the statements the case only serves have no archive
+	// of their own
 	signed := func(at time.Duration, until time.Duration) func(args *computetest.FakeReleaseArgs) {
 		return func(args *computetest.FakeReleaseArgs) { args.Signed, args.Expires = now.Add(at), now.Add(until) }
 	}
 	served := func(version string) *computetest.FakeReleaseProgram {
 		return computetest.FakeReleaseStub(&computetest.FakeReleaseStubArgs{Version: version})
 	}
-	first := kit.promote(t, updMake(t, kit, pair, updRelease3, nil, signed(-63*day, -3*time.Hour)))
-	oldest := updMake(t, kit, pair, updRelease2, served(updRelease2), signed(-64*day, day))
-	older := updMake(t, kit, pair, updRelease4, served(updRelease4), signed(-62*day, -day-time.Hour))
-	newest := updMake(t, kit, pair, updRelease5, nil, signed(-61*day, -day))
+	first := kit.promote(t, updMake(t, kit, pair, updRelease3, nil, signed(-103*day, -40*day-3*time.Hour)))
+	oldest := updMake(t, kit, pair, updRelease2, served(updRelease2), signed(-104*day, -39*day))
+	older := updMake(t, kit, pair, updRelease4, served(updRelease4), signed(-102*day, -41*day-time.Hour))
+	newest := updMake(t, kit, pair, updRelease5, nil, signed(-101*day, -41*day))
 	e2eTestEnv().Run(t, func(tb testing.TB) {
 		privacy := newUserVariantPrivacy(tb)
 		world := newUserOffWorld(t, tb, kit, first, DefaultUserVariantSettings(userVariantHosted))
@@ -361,7 +358,7 @@ func TestE2eUserUpd3(t *testing.T) {
 		world.SignUp(ctx, tb)
 		world.OpenDevices(ctx, tb)
 		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
-		on := world.LayOut(tb, "debian", computetest.FakeInstallByScript, &computer.Args{Others: []string{"sam"}, ClockOffset: -2 * day, ClockMoves: true})
+		on := world.LayOut(tb, "debian", computetest.FakeInstallByScript, &computer.Args{Others: []string{"sam"}, ClockOffset: -42 * day, ClockMoves: true})
 		updInstall(ctx, tb, on, computer.SudoFree)
 		on.Do(ctx, tb, 0, "ur", "install-daemon")
 		clock := func(offset time.Duration) {

@@ -89,6 +89,7 @@ func (self *userVariantFaultRun) Stop() int {
 	return self.acted
 }
 
+// How a front serves.
 type userVariantIngressSettings struct {
 	// The most calls kept, the oldest dropped first and counted.
 	CallMaxCount int
@@ -101,6 +102,7 @@ type userVariantIngressSettings struct {
 	CorsOrigins []string
 }
 
+// The settings of a world whose devices share the machine's clock.
 func DefaultUserVariantIngressSettings() *userVariantIngressSettings {
 	return &userVariantIngressSettings{CallMaxCount: 20000, CertificateLifetime: time.Hour, CorsOrigins: []string{"https://ur.io", "https://sidecar.ur.io"}}
 }

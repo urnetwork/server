@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -28,6 +29,9 @@ const userBot7PlanCall = "rename-plan"
 // Dana uses the real SDK and native file tools. A separate enrolled identity
 // reads the signed run through EVS, including the fixture changelog's taint.
 func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
+	const afterRename = "after the rename was read elsewhere"
+	schedule := readUserBotSchedule(t, "BOT-7", []string{"scripted-model"}, []string{afterRename})
+	t.Cleanup(func() { schedule.report(t) })
 	withUserBot7Stack(t, func(t testing.TB, ctx context.Context, stack *userBot7Stack) {
 		core := stack.app.Core()
 		writer := prepareUserBotFileRecord(ctx, t, core)
@@ -77,8 +81,19 @@ func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
 			}
 		}
 
-		turns := []*computetest.ScriptedTurn{}
-		match := &computetest.ScriptedMatch{UserText: prompt}
+		// the laptop's own model is a strong one, which says what it understood before its first write. It does so at
+		// once: five turns without a plan bring it a reminder. The plan names a note of each turn's reads, as three turns
+		// outside a plan's files bring it another.
+		plan := userBot1PlanStep(userBot7PlanCall, "Rename the old API in the notes")
+		notes := []string{}
+		for offset := 0; offset < readCount; offset += batchSize {
+			notes = append(notes, fmt.Sprintf("note-%03d.txt", offset+1))
+		}
+		plan.args["steps"] = []map[string]any{{"id": "change", "title": "Rename the API in the notes", "state": "doing", "estimate": 5, "makes": notes}}
+		expected[plan.id] = plan.result
+		turns := []*computetest.ScriptedTurn{{Match: &computetest.ScriptedMatch{UserText: prompt},
+			ToolCalls: []*computetest.ScriptedToolCall{userBot7Call(t, plan.id, plan.name, plan.args)}}}
+		match := &computetest.ScriptedMatch{ToolCallId: plan.id, ToolResultText: plan.result}
 		for offset := 0; offset < readCount; offset += batchSize {
 			calls := []*computetest.ScriptedToolCall{}
 			for index := offset + 1; index <= offset+batchSize; index++ {
@@ -91,11 +106,6 @@ func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
 			lastId := calls[len(calls)-1].Id
 			match = &computetest.ScriptedMatch{ToolCallId: lastId, ToolResultText: expected[lastId]}
 		}
-		// the laptop's own model is a strong one, which says what it understood before its first write
-		plan := userBot1PlanStep(userBot7PlanCall, "Rename the old API in the notes")
-		expected[plan.id] = plan.result
-		turns = append(turns, &computetest.ScriptedTurn{Match: match, ToolCalls: []*computetest.ScriptedToolCall{userBot7Call(t, plan.id, plan.name, plan.args)}})
-		match = &computetest.ScriptedMatch{ToolCallId: plan.id, ToolResultText: plan.result}
 		const editId, editResult = "rename-note", "Successfully replaced 1 block(s) in note-001.txt."
 		expected[editId] = editResult
 		turns = append(turns, &computetest.ScriptedTurn{Match: match, ToolCalls: []*computetest.ScriptedToolCall{{
@@ -154,7 +164,16 @@ func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
 		checkUserBot7SignedResults(t, view, writerId, shown, answer, false)
 		t.Log("the separate device verified all 60 reads, the exact native edit, model requests, and displayed local usage through the signed hosted vault")
 
+		schedule.at(ctx, t, stack.world, afterRename, func(ctx context.Context) (string, error) {
+			entries, err := readUserBot7Session(ctx, reader.SessionReader(), stack.vaultId, runId)
+			if err != nil || len(entries) == 0 {
+				return "", errors.Join(err, errors.New("the other device has not read the session"))
+			}
+			return fmt.Sprintf("%d entries to %s", len(entries), entries[len(entries)-1].entry.Id()), nil
+		})
+
 		checkUserBot7PageTaint(ctx, t, stack, writer, reader, pageCanary)
+		schedule.finish(t)
 		stores, err := sidecart3.CaptureStores(stack.world.T3().Net(), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -188,7 +207,7 @@ func withUserBot7Stack(t *testing.T, run func(testing.TB, context.Context, *user
 
 // Keep the same enrollment and vault proof when a fixture needs several
 // distinct model families in the approved local release manifest.
-func withUserBotLocalModels(t *testing.T, models []*sidecar.InferManifestModel, run func(testing.TB, context.Context, *userBot7Stack)) {
+func withUserBotLocalModels(t *testing.T, models []*sidecar.InferManifestModel, run func(testing.TB, context.Context, *userBot7Stack), configure ...func(*WorldSettings)) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -197,7 +216,7 @@ func withUserBotLocalModels(t *testing.T, models []*sidecar.InferManifestModel, 
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, configure...)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
@@ -279,6 +298,8 @@ func checkUserBot7WorkspaceEvents(ctx context.Context, t testing.TB, events <-ch
 					t.Fatalf("the SDK did not receive scripted local usage for call %d", usageCount+1)
 				}
 				usageCount++
+			case sidecar.HarnessEventAutoRetryStart, sidecar.HarnessEventUiRequest:
+				t.Fatalf("the workspace run tried a call again or asked the person after %d usage events: %s", usageCount, line)
 			case sidecar.HarnessEventMessageEnd:
 				message := event.Message()
 				answered = answered || message != nil && message.Role() == sidecar.HarnessPiRoleAssistant && message.Text() == answer
@@ -440,9 +461,13 @@ func checkUserBot7PageTaint(ctx context.Context, t testing.TB, stack *userBot7St
 		t.Fatal("the scripted model's second request was empty")
 	}
 	result := messages[len(messages)-1]
-	if result.Role != sidecar.InferRoleTool || result.ToolCallId != fetchId ||
-		result.Text() != sidecar.HarnessUntrustedText("tool "+tool2Name, pageText) {
+	if result.Role != sidecar.InferRoleTool || result.ToolCallId != fetchId || len(result.Parts) != 2 ||
+		result.Parts[0].Text != sidecar.HarnessUntrustedText("tool "+tool2Name, pageText) {
 		t.Fatal("the model did not receive the exact fixture page inside the untrusted fence")
+	}
+	// the Harness's own line on the turn stands outside the fence, and nothing else does
+	if meter := result.Parts[1].Text; !strings.HasPrefix(meter, "\n[sidecar] turn 1 of ") || strings.Count(meter, "\n") != 1 {
+		t.Fatalf("the fenced page is followed by %q", meter)
 	}
 	requests := web.Requests()
 	if len(requests) != 1 || requests[0].Host != host || requests[0].Path != path ||

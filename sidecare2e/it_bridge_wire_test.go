@@ -278,7 +278,7 @@ func newItBridgeWire(owner *itBridgeDevice) (returnWire *itBridgeWire, returnErr
 		RepoKeyAt:    follower.RepoKeyAt,
 		AclLocal:     follower.AclLocal,
 		ServedRoutes: installRoutes,
-		NameZones:    self.settings.NameZones,
+		NameZones:    func() []string { return self.settings.NameZones },
 		OnAttach:     self.links.attach,
 		Emit:         owner.world.noteAlarm(owner),
 		Log:          owner.t3.Settings.Log,

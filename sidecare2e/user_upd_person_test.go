@@ -16,6 +16,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 )
 
+// What ur update answers the ones who may not run it.
 const (
 	upd10Harness    = "ur update installs only at the person's own act, never under a harness process (an agent's shell); ur update --check and --dry-run change nothing and run anywhere"
 	upd10Root       = "Run ur update as yourself. It asks sudo for the steps that need root."
@@ -71,7 +72,7 @@ func TestE2eUserUpd10(t *testing.T) {
 		for _, test := range []struct {
 			name string
 			sudo computer.SudoPolicy
-		}{{"debian", computer.SudoPassword}, {"debian without a password", computer.SudoFree}} {
+		}{{name: "debian", sudo: computer.SudoPassword}, {name: "debian without a password", sudo: computer.SudoFree}} {
 			asks := test.sudo == computer.SudoPassword
 			world.release = kit.promote(t, old)
 			on := updSetUp(ctx, tb, world, test.name, &computer.Args{Sudo: test.sudo, Password: updPassword}, "claude")
@@ -102,9 +103,8 @@ func TestE2eUserUpd10(t *testing.T) {
 				return count, others
 			}
 
-			// 1. the agent, with --yes, without, and typing the answer itself at a terminal it made
-			asked := len(kit.Site.Requests())
-			for _, line := range []string{"ur update --yes", "ur update", "printf 'y\\n' | script -qec 'ur update' /dev/null", "printf 'y\\n' | script -qec 'ur update --yes' /dev/null"} {
+			refused := func(line string) {
+				tb.Helper()
 				ended := session.Shell(ctx, tb, line)
 				tb.Logf("%s: the agent's %s: exit %d\n%s", on.Name, line, ended.Exit, ended.Text)
 				if ended.Exit != 1 {
@@ -114,6 +114,16 @@ func TestE2eUserUpd10(t *testing.T) {
 				updSaysNot(tb, "the agent's "+line, ended.Text, userOffNoQuestion)
 				unchanged("the agent's " + line)
 			}
+
+			// 1. the agent, with --yes, without, and typing the answer itself at a terminal it made
+			asked := len(kit.Site.Requests())
+			for _, line := range []string{"ur update --yes", "ur update", "printf 'y\\n' | script -qec 'ur update' /dev/null", "printf 'y\\n' | script -qec 'ur update --yes' /dev/null"} {
+				refused(line)
+			}
+			// and with the keychain locked, which idle minutes do and an agent may: the daemon cannot read whose runs are open
+			// then, and Claude Code's process is known by its name
+			refused("ur lock && ur update --yes")
+			updUnlock(ctx, tb, on)
 			if count, others := statements(asked); count != 0 || len(others) != 0 {
 				tb.Errorf("%s: the refused agent had ur.io asked %d times, and for %q", on.Name, count, others)
 			}
@@ -131,7 +141,7 @@ func TestE2eUserUpd10(t *testing.T) {
 			answers := []userOffAnswer{}
 			if asks {
 				on.Do(ctx, tb, 0, "sudo", "-k")
-				answers = append(answers, userOffAnswer{updPasswordPrompt, updPassword})
+				answers = append(answers, userOffAnswer{Asked: updPasswordPrompt, Typed: updPassword})
 			}
 			asked = len(kit.Site.Requests())
 			updSays(tb, "sudo ur update", on.At(ctx, tb, 1, []string{"sudo", "ur", "update"}, answers...), upd10Root)
@@ -163,7 +173,7 @@ func TestE2eUserUpd10(t *testing.T) {
 			if asks {
 				updSays(tb, "cron's ur update --yes", upd10Cron(ctx, tb, on, 1, updLink+" update --yes"), upd10Password)
 				unchanged("cron's ur update --yes")
-				screen = on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{updQuestion(updRelease2, updRelease3), "y"}, answers[0])
+				screen = on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "y"}, answers[0])
 			} else {
 				screen = upd10Cron(ctx, tb, on, 0, updLink+" update --yes")
 				// whether sudo needs a password
