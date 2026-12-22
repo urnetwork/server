@@ -29,6 +29,7 @@ func TestE2eUserPublicNetCarriesAPage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		public.awaitPolicy(ctx, network.Owner().Sidecar())
 		page, err := network.Owner().Sidecar().FetchPage(ctx, "https://site.example/corpus/docs.html")
 		if err != nil {
 			t.Fatalf("fetch through the exit: %v (exits dialed %+v)", err, public.exitDials())
