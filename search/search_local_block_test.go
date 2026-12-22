@@ -65,7 +65,8 @@ func sameResults(a map[server.Id]*SearchResult, b map[server.Id]*SearchResult) b
 //   - for each, a result that the old search could return, and the only one
 //     when there is only one
 //   - the result and the count of compared aliases that the old search gives
-//     when its maps are read in order
+//     when its maps are read in order. A search by text (localNearIndex)
+//     compares at most as many
 //
 // Returns how many results there are, and how many of them have equally close
 // aliases to choose from.
@@ -103,7 +104,12 @@ func assertMatchesLegacy(t testing.TB, searchLocal *SearchLocal, legacy *legacyS
 	if len(possibleResults) != len(legacyResults) || len(sortedResults) != len(legacyResults) {
 		t.Fatalf("query %q distance %d: the test knows %d and %d old results of %d", query, distance, len(possibleResults), len(sortedResults), len(legacyResults))
 	}
-	if stats.CandidateCount != sortedCandidateCount {
+	if _, ok := searchLocal.nearBlocks(query, distance); ok {
+		// only the blocks that can have a result were scanned
+		if stats.CandidateCount < len(results) || sortedCandidateCount < stats.CandidateCount {
+			t.Fatalf("query %q distance %d: compared %d aliases for %d results, the old index %d", query, distance, stats.CandidateCount, len(results), sortedCandidateCount)
+		}
+	} else if stats.CandidateCount != sortedCandidateCount {
 		t.Fatalf("query %q distance %d: compared %d aliases, the old index %d", query, distance, stats.CandidateCount, sortedCandidateCount)
 	}
 
@@ -553,7 +559,7 @@ func TestLocalBlockArraysHoldNoPointers(t *testing.T) {
 	for i := range blockType.NumField() {
 		field := blockType.Field(i)
 		switch field.Type.Kind() {
-		case reflect.String:
+		case reflect.String, reflect.Uint32:
 		case reflect.Slice:
 			if holdsPointer(field.Type.Elem()) {
 				t.Errorf("the elements of %s hold pointers", field.Name)
