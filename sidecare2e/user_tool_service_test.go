@@ -162,16 +162,20 @@ func userTool4Refreshes(issuer *computetest.FakeOauthIssuer) []*computetest.Fake
 }
 
 func runUserTool4(t *testing.T, qualification *userToolQualification) {
-	runUserToolWorld(t, userTool4Settings("dana-services"), func(ctx context.Context, t testing.TB, world *userToolWorld) {
+	settings := userTool4Settings("dana-services")
+	settings.Close = "TOOL-4"
+	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		services := openUserTool4(ctx, t, world)
 		if err := services.google.AddUser(&computetest.FakeOauthUserArgs{Name: "dana-studio"}); err != nil {
 			t.Fatal(err)
 		}
 		desk, app := world.desk, world.phone.app
 		phone := openUserToolHandheld(t, app)
-		tablet := openUserSdkPhone(ctx, t, world.space, world.network.NetworkId, world.network.OwnerUserId, sdk.SidecarComponentEvs)
+		tablet := openUserToolTablet(ctx, t, world)
 		defer tablet.close(t)
 		userFindAdmitPhone(ctx, t, desk.device, tablet.app)
+		closing := world.closing
+		closing.admitted(tablet.app.Core(), "tablet")
 		services.install(ctx, tablet.app.Core())
 		slate := openUserToolHandheld(t, tablet.app)
 
@@ -237,7 +241,7 @@ func runUserTool4(t *testing.T, qualification *userToolQualification) {
 
 		agent := useUserTool4AtDesk(ctx, t, world, services)
 		rotateUserTool4OnTwo(ctx, t, world, services, agent, slate)
-		replaceUserTool4Lost(ctx, t, world, services, tablet, views)
+		replaceUserTool4Lost(ctx, t, world, services, browser, tablet, views)
 		disconnectUserTool4(ctx, t, world, services, agent, views)
 
 		checkUserTool4SignIns(t, services, refused)
@@ -255,8 +259,43 @@ func runUserTool4(t *testing.T, qualification *userToolQualification) {
 		world.requirePrivate(t, private)
 		phone.model.check(t)
 		slate.model.check(t)
+
+		closing.plant(map[string]string{
+			"a note's title": userTool4NoteTitle, "a note's text": userTool4NoteText, "her account": "dana@oauth.example",
+			"a service's note": "Seating, music, rain.", "a connection's name": "google-studio",
+		})
+		closing.connections(phone.app, "google-studio", "microsoft")
+		for _, label := range []string{"google", "outlook", userTool4Studio} {
+			closing.disconnected(label)
+		}
+		closing.once("note written", func() []string { return userTool4Written(services.employerNotes) }, "/v1/notes 1", "/v1/notes 2")
+		closing.shows(userToolPhone, "the phone's own agent", phone.events.shown(), "You noted green.")
+		closing.shows("tablet", "the tablet's own agent", slate.events.shown(), "Read on the tablet.")
+		closing.costsNothing(0, sidecar.ServiceToolCall)
+		closing.terminalSays("label       google\n", "account     dana@oauth.example\n")
+		closing.asksThePerson(t)
 		qualification.hold()
 	})
+}
+
+// Each write a service's API took, by its path and which one it was.
+func userTool4Written(notes *userToolServiceApi) []string {
+	written, counts := []string{}, map[string]int{}
+	for _, call := range notes.takenBy(http.MethodPost) {
+		counts[call.Path] += 1
+		written = append(written, fmt.Sprintf("%s %d", call.Path, counts[call.Path]))
+	}
+	return written
+}
+
+// Dana's tablet: an install of its own beside her phone, so its space and API
+// are its own too. On the phone's space, the token the phone's device refreshes
+// while the tablet starts would refuse the tablet's start.
+func openUserToolTablet(ctx context.Context, t testing.TB, world *userToolWorld) *userSdkPhone {
+	t.Helper()
+	space := newUserStart5EntryPhoneSpace(t, world.World)
+	t.Cleanup(space.Close)
+	return openUserSdkPhone(ctx, t, space, world.network.NetworkId, world.network.OwnerUserId, sdk.SidecarComponentEvs)
 }
 
 // The agent's request on the phone, answered by a sign-in there. A first
@@ -445,7 +484,7 @@ func rotateUserTool4OnTwo(ctx context.Context, t testing.TB, world *userToolWorl
 	if early := lapsed(); early != 0 {
 		t.Fatalf("%d calls carried a lapsed token before any lapsed", early)
 	}
-	services.clock.Advance(2 * time.Hour)
+	services.employerClock.Advance(2 * time.Hour)
 	stop := employer.StopAfterApplying(&computetest.FakeOauthStopMatch{GrantType: "refresh_token"})
 	desk.script(
 		userTool4Call(t, &computetest.ScriptedMatch{UserText: both}, "desk-again", userTool4Studio, http.MethodGet, "/v1/notes/note-1", nil),
@@ -481,8 +520,10 @@ func rotateUserTool4OnTwo(ctx context.Context, t testing.TB, world *userToolWorl
 }
 
 // Dana loses the tablet and removes it on her phone. Each connection it could
-// read is offered to replace on the devices she keeps.
-func replaceUserTool4Lost(ctx context.Context, t testing.TB, world *userToolWorld, services *userToolServices, tablet *userSdkPhone, views map[string]*sidecar.ConnectionView) {
+// read is offered to replace on the devices she keeps. She replaces Google on
+// her phone, which ends what the tablet held, and leaves one as it is.
+func replaceUserTool4Lost(ctx context.Context, t testing.TB, world *userToolWorld, services *userToolServices, browser *userToolBrowser, tablet *userSdkPhone,
+	views map[string]*sidecar.ConnectionView) {
 	t.Helper()
 	heard := make(chan string, 4*len(views))
 	subscription := world.phone.app.AddEventListener(userSdkEventListener(func(event *sdk.SidecarEvent) {
@@ -509,13 +550,27 @@ func replaceUserTool4Lost(ctx context.Context, t testing.TB, world *userToolWorl
 			t.Fatalf("the phone never offered %d connections to replace: %v", len(want), ctx.Err())
 		}
 	}
-	for name, core := range map[string]*sidecar.Sidecar{"phone": world.phone.app.Core(), "desk": world.desk.core} {
+	connections := world.phone.app.Connections()
+	// what the phone's screen lists, and what the desk keeps for its own
+	inApp := func(context.Context) ([]*sidecar.ConnectionReplaceOffer, error) {
+		text, err := connections.ToReplace()
+		if err != nil {
+			return nil, err
+		}
+		services.show(text)
+		offers := []*sidecar.ConnectionReplaceOffer{}
+		return offers, json.Unmarshal([]byte(text), &offers)
+	}
+	atDesk := func(step context.Context) ([]*sidecar.ConnectionReplaceOffer, error) {
+		replace, err := world.desk.core.ConnectionReplace()
+		if err != nil {
+			return nil, err
+		}
+		return replace.Offers(step)
+	}
+	for name, list := range map[string]func(context.Context) ([]*sidecar.ConnectionReplaceOffer, error){"phone": inApp, "desk": atDesk} {
 		awaitPassiveVaultT3(t, ctx, "the "+name+" to list what the tablet held", func(step context.Context) (bool, error) {
-			replace, err := core.ConnectionReplace()
-			if err != nil {
-				return false, err
-			}
-			offers, err := replace.Offers(step)
+			offers, err := list(step)
 			if err != nil || len(offers) != len(views) {
 				return false, err
 			}
@@ -528,6 +583,45 @@ func replaceUserTool4Lost(ctx context.Context, t testing.TB, world *userToolWorl
 			return true, nil
 		})
 	}
+
+	replaced := services.signInApp(ctx, world.phone.app, browser, func(connections *sdk.SidecarConnections, listener sdk.SidecarConnectListener) error {
+		return connections.Replace("google", listener)
+	})
+	if replaced.Refusal != nil || replaced.Connection == nil || replaced.Connection.RepoId != views["google"].RepoId || replaced.Connection.Account != views["google"].Account {
+		t.Fatalf("replacing Google in the app ended as %+v", replaced)
+	}
+	if revoked, standing := userTool4Grants(services.google, "dana"); revoked != 1 || standing != 1 {
+		t.Fatalf("replacing Google revoked %d of Dana's grants and left %d", revoked, standing)
+	}
+	if err := connections.DismissReplace("microsoft"); err != nil {
+		t.Fatalf("leave Microsoft as it is: %v", err)
+	}
+	awaitPassiveVaultT3(t, ctx, "the phone to list what is left to replace", func(step context.Context) (bool, error) {
+		offers, err := inApp(step)
+		if err != nil {
+			return false, err
+		}
+		left := []string{}
+		for _, offer := range offers {
+			left = append(left, offer.Label)
+		}
+		slices.Sort(left)
+		return slices.Equal(left, []string{"google-studio", "outlook", userTool4Studio}), nil
+	})
+}
+
+// How many of user's grants at issuer were revoked, and how many stand.
+func userTool4Grants(issuer *computetest.FakeOauthIssuer, user string) (revoked int, standing int) {
+	for _, grant := range issuer.Grants() {
+		switch {
+		case grant.User != user:
+		case grant.Ended && grant.EndReason == computetest.FakeOauthGrantRevoked:
+			revoked += 1
+		default:
+			standing += 1
+		}
+	}
+	return revoked, standing
 }
 
 // Dana disconnects the studio at the terminal and Google in the app. Each ends
@@ -547,30 +641,18 @@ func disconnectUserTool4(ctx context.Context, t testing.TB, world *userToolWorld
 		}
 		return screen
 	}
-	ended := func(issuer *computetest.FakeOauthIssuer, user string) (int, int) {
-		revoked, standing := 0, 0
-		for _, grant := range issuer.Grants() {
-			switch {
-			case grant.User != user:
-			case grant.Ended && grant.EndReason == computetest.FakeOauthGrantRevoked:
-				revoked += 1
-			default:
-				standing += 1
-			}
-		}
-		return revoked, standing
-	}
 	disconnect(userTool4Studio)
-	if revoked, standing := ended(services.employer, "dana"); revoked != 1 || standing != 0 {
+	if revoked, standing := userTool4Grants(services.employer, "dana"); revoked != 1 || standing != 0 {
 		t.Fatalf("the studio still holds %d grants after %d were revoked", standing, revoked)
 	}
 	if err := world.phone.app.Connections().Disconnect("google"); err != nil {
 		t.Fatalf("disconnect Google in the app: %v", err)
 	}
-	if revoked, standing := ended(services.google, "dana"); revoked != 1 || standing != 0 {
+	// the grant the tablet held ended when Dana replaced it
+	if revoked, standing := userTool4Grants(services.google, "dana"); revoked != 2 || standing != 0 {
 		t.Fatalf("Google still holds %d of Dana's grants after %d were revoked", standing, revoked)
 	}
-	if revoked, standing := ended(services.google, "dana-studio"); revoked != 0 || standing != 1 {
+	if revoked, standing := userTool4Grants(services.google, "dana-studio"); revoked != 0 || standing != 1 {
 		t.Fatalf("disconnecting one Google account ended the other: %d standing, %d revoked", standing, revoked)
 	}
 	// Microsoft ends no single token, so Dana is sent to its page.

@@ -36,6 +36,9 @@ const (
 	userImportRoomUrName = "ur-room"
 )
 
+// Set, the image's `ur gateway token` prints when the token it was given ends, in place of the token.
+const userImportRoomExpiryEnv = "UR_IMPORT_ROOM_TOKEN_EXPIRY"
+
 // The image's ur: the release's own, but for the two commands only the image's build has.
 const userImportRoomUr = `#!/bin/sh
 case "$1" in
@@ -110,6 +113,10 @@ func runUserImportRoomUr(ctx context.Context, args []string) error {
 		}
 		if !strings.HasPrefix(token.Token, sidecar.GatewayTokenPrefix) {
 			return sidecar.ErrEnclaveContainerNoGrant
+		}
+		if os.Getenv(userImportRoomExpiryEnv) != "" {
+			_, err := fmt.Println(token.ExpiresMillis)
+			return err
 		}
 		_, err := fmt.Println(token.Token)
 		return err
@@ -283,7 +290,7 @@ func userImportRoomPeer(conn net.Conn) (sidecar.EnclaveContainerPeer, error) {
 
 // Makes the container's directories and programs.
 func (self *userImportRoom) prepare(executable string) error {
-	root, err := os.MkdirTemp("", "ur-room-")
+	root, err := self.world.newDirectory("ur-room-")
 	if err != nil {
 		return err
 	}
@@ -361,7 +368,7 @@ func (self *userImportRoom) serve(ctx context.Context, binding *sidecar.EnclaveS
 	read func(context.Context) (*sidecar.EnclaveDaemonSponsorSettings, error)) (_ *sidecar.EnclaveDaemonService, returnErr error) {
 	core, settings := self.room.guest.Sidecar(), self.room.guest.Settings
 	networkId := core.Identity().NetworkId
-	guest, err := os.MkdirTemp("", "ur-guest-")
+	guest, err := self.world.newDirectory("ur-guest-")
 	if err != nil {
 		return nil, err
 	}
@@ -481,6 +488,10 @@ func (self *userImportRoom) serve(ctx context.Context, binding *sidecar.EnclaveS
 		return nil, fmt.Errorf("start the room's Harness: %w", err)
 	}
 	closes = append(closes, service.Close)
+	// as the shipped daemon does, so its Harness reads its sponsor's mail (cli/cmd_enclave_daemon.go)
+	if _, err := core.StartMail(); err != nil {
+		return nil, fmt.Errorf("start the room's mail: %w", err)
+	}
 	if err := gateway.Start(); err != nil {
 		return nil, fmt.Errorf("start the room's gateway: %w", err)
 	}

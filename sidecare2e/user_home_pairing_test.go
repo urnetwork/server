@@ -40,7 +40,7 @@ import (
 
 // The Owner verifies the daemon's signed binding history and private socket reach
 // across credential replacement and a cold restart of the same Personal profile.
-func TestE2eUserHome2(t *testing.T) {
+func TestE2eUserHome2DaemonBinding(t *testing.T) {
 	runUserHome2RemoteAppPairAndReconnect(t, true)
 }
 

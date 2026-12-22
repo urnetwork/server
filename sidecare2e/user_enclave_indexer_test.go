@@ -326,10 +326,15 @@ func (self *userEnc4Phone) verify(ctx context.Context, enclaveId sidecar.Id, sid
 	if err := errors.Join(proto.Unmarshal(answered, result), proto.Unmarshal(result.GetBootstrap(), bootstrap)); err != nil {
 		return refused(err)
 	}
-	if !self.core.ConfigFollower().Client().State().IdentityKeyMatches(sidecarId, result.GetAnswer().GetIdentityPublicKey()) ||
-		!bytes.Equal(bootstrap.GetEnclaveId(), enclaveId.Bytes()) || bootstrap.GetRole() != protocol.EnclaveRole_ENCLAVE_ROLE_INDEXER ||
+	// an enclave's evidence names its identity key by the hash its admission holds
+	row, identity := self.core.ConfigFollower().Client().State().SidecarRow(sidecarId), result.GetAnswer().GetKeys().GetIdentityPublicKey()
+	if row == nil || len(identity) == 0 || !bytes.Equal(row.GetIdentityKeySha256(), identity) {
+		return refused(fmt.Errorf("%s answers with another identity than the log admitted", sidecarId))
+	}
+	if !bytes.Equal(bootstrap.GetEnclaveId(), enclaveId.Bytes()) || bootstrap.GetRole() != protocol.EnclaveRole_ENCLAVE_ROLE_INDEXER ||
 		!result.GetMailReceiverUp() || !result.GetSearchUp() {
-		return refused(fmt.Errorf("%s is not the admitted indexer: %+v", sidecarId, result))
+		return refused(fmt.Errorf("%s is no running indexer of enclave %s: it answers for %x as %s, mail %t, search %t", sidecarId, enclaveId,
+			bootstrap.GetEnclaveId(), bootstrap.GetRole(), result.GetMailReceiverUp(), result.GetSearchUp()))
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -544,6 +549,7 @@ func TestE2eUserEnc4(t *testing.T) {
 		}
 		world.readsNotice(t, userEnc4Notice)
 		reviewed, _ := plan()
+		world.followLedger()
 		world.makeOwn(func() { _, err = app.Create(reviewed) })
 		if err != nil {
 			t.Fatalf("Ana creates the indexer: %v\n%s", err, rooms.describe())
@@ -588,8 +594,11 @@ func TestE2eUserEnc4(t *testing.T) {
 			state := device.Follower().VerifiedState()
 			notice, err := state.IndexerNotice(time.Now(), sidecar.DefaultEnclaveSettings(), sidecar.ConfigIndexerServicesOpener(userEnc4ConfigKeys(ctx, device)), disclosed)
 			if err != nil || notice == nil || notice.EnclaveId != target.EnclaveId || notice.SignerId != desk.core.Identity().SidecarId ||
-				notice.ReadAt.Sub(notice.Designated) != 24*time.Hour || !strings.Contains(notice.MailAccess, "every member's new mail") || len(state.Indexers()) != 1 {
+				notice.ReadAt.Sub(notice.Designated) != 24*time.Hour || !strings.Contains(notice.MailAccess, "every member's new mail") {
 				t.Errorf("%s device tells of the indexer %+v, %v", whose, notice, err)
+			}
+			if devices := state.Indexers(); len(devices) != 0 {
+				t.Errorf("%s device counts %d devices as indexers beside the enclave", whose, len(devices))
 			}
 		}
 
@@ -625,6 +634,7 @@ func TestE2eUserEnc4(t *testing.T) {
 		world.sponsor.awaitState(ctx, target.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
 		<-room.done
 		var started *userFlTerminal
+		world.followLedger()
 		world.makeOwn(func() {
 			started = desk.cli.converse(ctx, []userFlAnswer{{question: "Request approval for this launch?", reply: "y"}}, "enclave", "start", name)
 		})

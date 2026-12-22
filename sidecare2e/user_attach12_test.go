@@ -1,0 +1,428 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// ATTACH-12: Sam keeps two dates of four an agent offers, first on a CalDAV
+// calendar and then on Google's. The provider takes the first and its answer is
+// lost, and it can't be read back until later. The same use then ends each event
+// under the id Sam approved. Last, a shop's sign-in code is searched for on the
+// desk and through Sam's own indexer (QD-1500, QD-1617). TOOL-3's world holds
+// the providers and the mail.
+
+package sidecare2e
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+const (
+	userAttach12Code   = "771904"
+	userAttach12Domain = "seed-shelf.example"
+	// a word of the sign-in letter alone
+	userAttach12Word = "tarragon"
+)
+
+func TestE2eUserAttach12(t *testing.T) {
+	qualification := readUserToolQualification(t, "ATTACH-12")
+	settings := userTool3Settings("sam-retry")
+	settings.Mail = true
+	configure := settings.ConfigureComputer
+	settings.ConfigureComputer = func(name string, device *sidecar.SidecarSettings) {
+		configure(name, device)
+		// either computer may answer Sam's other devices' searches
+		device.Search.RemoteServe = true
+	}
+	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
+		sam := openUserTool3(ctx, t, world)
+		desk := world.desk
+		for _, device := range world.network.Clients {
+			writer, err := device.EvsClient()
+			if err != nil {
+				t.Fatal(err)
+			}
+			awaitPassiveVaultT3(t, ctx, "a mail writer's format-2 admission", func(context.Context) (bool, error) {
+				return writer.Format2Admitted(), nil
+			})
+			// mail that arrives from here on is indexed as it is stored
+			if err := device.Sidecar().BindSearchWrites(writer); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sam.saveOnPhone(userTool3Label, userCalendarPassword, "Personal")
+		sam.awaitLink(ctx, desk.core, userTool3Label)
+		workId := sam.openWork()
+		sam.connectWork(ctx)
+		agent := desk.newAgent(ctx, "secretary", slices.Concat(userTool3Writes, []string{sidecar.HarnessToolSearch})...)
+
+		dates := []*userAttach12Dates{
+			{
+				sam: sam, agent: agent, name: "home", label: userTool3Label, protocol: computetest.FakeCalendarCaldav, method: http.MethodPut, day: 1,
+				titles: []string{"Pottery taster", "Lantern walk", "Kite repair", "Harbor supper"},
+				held: func(title string, digits string) bool {
+					event := sam.events()[title]
+					return event != nil && event.Uid == digits+"@ur.io"
+				},
+			},
+			{
+				sam: sam, agent: agent, name: "work", label: userTool3Work, protocol: computetest.FakeCalendarGoogle, method: http.MethodPost, day: 8,
+				titles: []string{"Paint delivery", "Costume parade", "Prop count", "Stage rehearsal"},
+				held: func(title string, digits string) bool {
+					held, ok := sam.services.calendar.GoogleEvent(userTool3WorkAccount, workId, digits)
+					var event struct {
+						Summary string `json:"summary"`
+					}
+					return ok && json.Unmarshal(held, &event) == nil && event.Summary == title
+				},
+			},
+		}
+		for _, each := range dates {
+			each.keepTwo(ctx)
+			each.offerAgain(ctx)
+		}
+		if taken := len(sam.services.calendar.Writes()); taken != 4 || len(sam.services.calendar.Notices()) != 0 {
+			t.Errorf("the two calendars took %s and mailed %d people, want one write for each date Sam kept",
+				userTool3WritesNamed(sam.services.calendar.Writes()), len(sam.services.calendar.Notices()))
+		}
+
+		last := searchUserAttach12Mail(ctx, t, sam, agent)
+
+		if err := desk.record.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		reader := world.phoneRecord.SessionReader()
+		qualification.interruptRead(ctx, t, world.World, reader, world.vaultId, agent.Run().Id())
+		session := sam.session(ctx, reader, agent.Run().Id(), last)
+		if strings.Contains(session, userAttach12Code) || !strings.Contains(session, "Harbor supper") {
+			t.Error("the signed session on Sam's phone holds the sign-in code, or misses a date the agent offered")
+		}
+		sam.services.requireNoSecret(desk.events.shown(), session, sam.logged())
+		sam.requireNoCredential(desk.events.shown(), session, sam.logged())
+		private := sam.services.secrets()
+		private["the app password"], private["the sign-in code"] = userCalendarPassword, "code "+userAttach12Code
+		private["a kept date"], private["a declined date"], private["a searched word"] = "Lantern walk", "Pottery taster", "Tarragon Seeds"
+		world.requirePrivate(t, private)
+		qualification.hold()
+	})
+}
+
+// One provider's calendar and the four dates the agent offers for it, a day
+// apart. Sam keeps the second and the fourth.
+type userAttach12Dates struct {
+	sam      *userTool3
+	agent    sidecar.HarnessAgent
+	name     string
+	label    string
+	protocol computetest.FakeCalendarProtocol
+	method   string
+	day      int
+	titles   []string
+	// Whether the provider keeps an event of this title under these digits.
+	held func(title string, digits string) bool
+}
+
+// The digits of the id an addition takes, from the call's action id and the
+// event's place in the call as made (DESIGN-COMPUTE §23.8, QD-1500), worked out
+// here from the format alone.
+func (self *userAttach12Dates) digits(callId string, index int) string {
+	self.sam.t.Helper()
+	actionId, err := sidecar.RecordToolActionId(self.agent.Run().Id(), callId)
+	if err != nil {
+		self.sam.t.Fatal(err)
+	}
+	fields := []byte("urnetwork-compute-v1/calendar-uid")
+	fields = append(binary.BigEndian.AppendUint16(fields, uint16(len(actionId))), actionId[:]...)
+	fields = binary.BigEndian.AppendUint16(binary.BigEndian.AppendUint16(fields, 2), uint16(index))
+	sum := sha256.Sum256(fields)
+	return hex.EncodeToString(sum[:16])
+}
+
+// The writes this provider took from sidecar.
+func (self *userAttach12Dates) writes() []*computetest.FakeCalendarWrite {
+	return slices.DeleteFunc(self.sam.services.calendar.Writes(), func(write *computetest.FakeCalendarWrite) bool {
+		return write.Protocol != self.protocol
+	})
+}
+
+// Sam leaves the first and the third date off. The provider applies the first
+// kept one and its answer is lost, and so is the read that would settle it. A
+// later pass of the same use, as a restarted desk makes, settles that one from
+// the id on the stored action and sends the other.
+func (self *userAttach12Dates) keepTwo(ctx context.Context) {
+	sam, world, desk, callId := self.sam, self.sam.world, self.sam.world.desk, self.name+"-dates"
+	t := sam.t
+	t.Helper()
+	ask := "Offer me the four " + self.name + " dates."
+	desk.script(userToolPlanned(t,
+		// others write to a calendar too, so once it has read one its additions wait for Sam
+		userTool3Turn(&computetest.ScriptedMatch{UserText: ask}, sam.list(callId+"-list", self.label)),
+		userTool3Turn(&computetest.ScriptedMatch{ToolCallId: callId + "-list", ToolResultText: `"kind":"calendar_list"`}, sam.add(callId, self.label, self.day, self.titles...)),
+		userTool4Answered(callId, "This hasn't happened yet", "I asked about the "+self.name+" dates."),
+		userTool3Told(callId, "I don't know yet whether they were added."),
+	)...)
+	parked := sam.parked(desk.prompt(ctx, self.agent, ask), callId)
+	calendar := sam.services.calendar
+	lost := sam.loseAnswer(ctx, &computetest.FakeCalendarStopMatch{Protocol: self.protocol, Method: self.method}, func() error {
+		calendar.FailNext(&computetest.FakeCalendarFailure{Protocol: self.protocol, Status: http.StatusServiceUnavailable})
+		return nil
+	})
+	world.decideEvents(ctx, self.agent, parked, []int64{1, 3}, func(item *sdk.SidecarApprovalItem, asked *userToolAsked) {
+		cards, _ := sam.card(item, asked)
+		if len(cards) != len(self.titles) {
+			t.Fatalf("the phone showed %d dates of %d", len(cards), len(self.titles))
+		}
+		for index, card := range cards {
+			if card.Title != self.titles[index] || card.Uid != self.digits(callId, index)+"@ur.io" {
+				t.Fatalf("the phone's date %d reads %+v", index, card)
+			}
+		}
+	})
+	lost()
+	sam.requireStates(sam.told(), "declined:declined", "uncertain", "declined:declined", "pending")
+	if writes := self.writes(); len(writes) != 1 || !writes[0].Applied || writes[0].Status != 0 {
+		t.Fatalf("%s took %s before the retry, want the one whose answer was lost", self.protocol, userTool3WritesNamed(writes))
+	}
+
+	if settled, err := desk.gate.Reconcile(ctx); err != nil || settled != 1 {
+		t.Fatalf("the desk's later pass settled %d uses: %v", settled, err)
+	}
+	ledger, err := desk.core.ApprovalLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := ledger.State(parked.ApprovalId)
+	if err != nil || len(state.Reserves) != 1 || len(state.Outcomes) == 0 {
+		t.Fatalf("the desk's ledger holds %+v for one approval: %v", state, err)
+	}
+	outcome, answers := state.Outcomes[len(state.Outcomes)-1], &sidecar.CalendarWriteAnswers{}
+	if err := json.Unmarshal(outcome.EffectRef, answers); err != nil || outcome.State != sidecar.ApprovalOutcomeDone || len(answers.Events) != len(self.titles) {
+		t.Fatalf("the use ended %s with %s: %v", outcome.State, outcome.EffectRef, err)
+	}
+	writes := self.writes()
+	if len(writes) != 2 {
+		t.Fatalf("%s took %s, want one write for each date Sam kept", self.protocol, userTool3WritesNamed(writes))
+	}
+	for index, title := range self.titles {
+		digits, kept := self.digits(callId, index), index%2 == 1
+		answer, state := answers.Events[index], "declined"
+		if kept {
+			state = string(sidecar.CalendarReceiptDone)
+			write := writes[index/2]
+			switch self.protocol {
+			case computetest.FakeCalendarGoogle:
+				if !write.Applied || write.Resource != digits {
+					t.Errorf("Google took %s for %q, want the id %s", write.Resource, title, digits)
+				}
+			default:
+				if !write.Applied || write.Uid != digits+"@ur.io" || write.IfNoneMatch != "*" {
+					t.Errorf("the calendar took %s for %q, want the id %s where it stands nowhere", userTool3WritesNamed(writes[index/2:index/2+1]), title, digits)
+				}
+			}
+		}
+		if answer.Uid != digits+"@ur.io" || answer.State != state {
+			t.Errorf("the settled use says %s of %s, want %q %s", answer.State, answer.Uid, title, state)
+		}
+		if self.held(title, digits) != kept {
+			t.Errorf("the calendar holds %q under its own id: %t, want %t", title, !kept, kept)
+		}
+	}
+	// Sam reads each kept date once in the terminal
+	printed, agenda := desk.mustRun(ctx, "calendar", "--from="+sam.days.first.Format(time.DateOnly),
+		"--to="+sam.days.at(21, 0, 0).Format(time.DateOnly), "--json"), &sidecar.CalendarListResult{}
+	if err := json.Unmarshal([]byte(printed), agenda); err != nil {
+		t.Fatalf("ur calendar printed %s: %v", printed, err)
+	}
+	sam.services.show(printed)
+	for index, title := range self.titles {
+		count := 0
+		for _, event := range agenda.Events {
+			if event.Title == title {
+				count += 1
+			}
+		}
+		if count != index%2 {
+			t.Errorf("ur calendar shows %q %d times, want %d", title, count, index%2)
+		}
+	}
+}
+
+// The agent adds the two kept dates once more. It is a new call with ids of its
+// own, which finds both standing and writes nothing.
+func (self *userAttach12Dates) offerAgain(ctx context.Context) {
+	sam, desk, callId := self.sam, self.sam.world.desk, self.name+"-again"
+	t := sam.t
+	t.Helper()
+	ask := "Add the two " + self.name + " dates I kept."
+	events := []any{}
+	for _, index := range []int{1, 3} {
+		events = append(events, map[string]any{"title": self.titles[index], "start": sam.days.text(self.day+index, 10, 0)})
+	}
+	desk.script(userToolPlanned(t,
+		userTool3Turn(&computetest.ScriptedMatch{UserText: ask},
+			userToolScriptedCall(t, callId, sidecar.CalendarToolAdd, map[string]any{"calendar": self.label, "events": events})),
+		userTool4Answered(callId, sidecar.CalendarStateExists, "Both "+self.name+" dates are there already."),
+	)...)
+	before := len(self.writes())
+	turn := desk.prompt(ctx, self.agent, ask)
+	result := sam.written(turn.call(t, callId).text)
+	sam.requireStates(result, sidecar.CalendarStateExists, sidecar.CalendarStateExists)
+	if len(turn.parked) != 0 || result.ApprovalId != "" || len(self.writes()) != before {
+		t.Errorf("the repeated dates asked Sam %d times and sent %d writes", len(turn.parked), len(self.writes())-before)
+	}
+	for index, event := range result.Events {
+		digits := self.digits(callId, index)
+		if event.Uid != digits+"@ur.io" || self.held(self.titles[2*index+1], digits) {
+			t.Errorf("the new call names %s, want the id %s, which the calendar keeps nowhere", event.Uid, digits)
+		}
+	}
+}
+
+// Sam's agents search the mailbox for a shop's sign-in letter, on the desk and
+// then through Sam's other computer, from the desk's own Harness and over MCP.
+// It answers what the Harness's agent said last.
+func searchUserAttach12Mail(ctx context.Context, t testing.TB, sam *userTool3, agent sidecar.HarnessAgent) string {
+	t.Helper()
+	world, desk := sam.world, sam.world.desk
+	indexer := world.network.Clients[len(world.network.Clients)-1]
+	desk.core.BindMemberSearch(ctx, desk.device.EvsClient)
+	desk.core.SetSearchConditions(true, true, false)
+	desk.core.SetSearchForeground(true)
+	defer hostTierIndexer(ctx, t, world.network, indexer)()
+	choices := desk.core.GetSearchIndexers()
+	if len(choices) != 1 || choices[0].SidecarId != indexer.Sidecar().Identity().SidecarId || choices[0].Name == "" {
+		t.Fatalf("the desk reads %d indexers of Sam's", len(choices))
+	}
+
+	// the sender repeats the code in every field a search shows
+	letter := &userToolLetter{
+		From: "accounts@" + userAttach12Domain, FromName: "Tarragon Seeds " + userAttach12Code, ToName: "Sam " + userAttach12Code,
+		Subject: "Tarragon Seeds code " + userAttach12Code,
+		Body:    "Your Tarragon Seeds verification code is " + userAttach12Code + ". Use 771 904 or 771-904 within ten minutes.",
+	}
+	world.mail.deliver(ctx, t, letter)
+	client, err := desk.core.Mail()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	session, _, _, closeMcp := userCalendarMcp(ctx, t, desk.device)
+	defer closeMcp()
+	last := ""
+	for _, route := range []struct {
+		name string
+		mode string
+		by   string
+	}{
+		{name: "local", mode: sidecar.SearchRemoteOff},
+		{name: "served", mode: sidecar.SearchRemoteOwn, by: choices[0].Name},
+	} {
+		if err := desk.core.SetSearchRemote(route.mode); err != nil {
+			t.Fatalf("set the desk's remote search to %s: %v", route.mode, err)
+		}
+		served := route.by != ""
+		found := ""
+		awaitPassiveVaultWithinT3(t, ctx, 2*time.Minute, "the letter in a "+route.name+" search", func(step context.Context) (bool, error) {
+			window, cancel := context.WithTimeout(step, 20*time.Second)
+			defer cancel()
+			synced := desk.core.RunSearchBackgroundSync(window)
+			if served {
+				synced = indexer.Sidecar().RunSearchBackgroundSync(window)
+			}
+			hits, progress, err := searchUserAttach12(window, client, served)
+			found = fmt.Sprintf("%d hits, %+v, %v, synced %v", len(hits), progress, err, synced)
+			return slices.ContainsFunc(hits, func(hit sidecar.SearchHit) bool {
+				return hit.By == route.by && tierSearchSubject(hit) == letter.Subject
+			}), nil
+		})
+		t.Logf("ATTACH-12's %s search is ready: %s", route.name, found)
+
+		args := map[string]any{"query": userAttach12Word, "untrusted": "include", "more": served, "wait_ms": 20000}
+		ask, callId := "Look for tarragon in my mail, "+route.name+".", route.name+"-search"
+		last = "The " + route.name + " search found a withheld code."
+		desk.script(
+			userTool3Turn(&computetest.ScriptedMatch{UserText: ask}, userToolScriptedCall(t, callId, sidecar.HarnessToolSearch, args)),
+			userTool4Answered(callId, "(withheld)", last),
+		)
+		call := desk.prompt(ctx, agent, ask).call(t, callId)
+		native := &sidecar.SearchToolResult{}
+		if err := json.Unmarshal(call.details, native); call.failed || err != nil {
+			t.Fatalf("the Harness's %s search answered %s: %v", route.name, call.text, err)
+		}
+		requireUserAttach12Hit(t, "the Harness's "+route.name+" search", native, call.text+string(call.details), route.by)
+
+		reply, err := session.CallTool(ctx, &mcpclient.CallToolParams{Name: sidecar.HarnessToolSearch, Arguments: args})
+		if err != nil || reply == nil || reply.IsError {
+			t.Fatalf("the MCP %s search answered %+v: %v", route.name, reply, err)
+		}
+		shown, err := json.Marshal(reply)
+		if err != nil {
+			t.Fatal(err)
+		}
+		over := &sidecar.SearchToolResult{}
+		userTool1Structured(t, reply, over)
+		requireUserAttach12Hit(t, "the MCP "+route.name+" search", over, string(shown), route.by)
+	}
+	for _, spelled := range []string{userAttach12Code, "771 904", "771-904"} {
+		if desk.model.Saw([]byte(spelled)) || strings.Contains(desk.events.shown(), spelled) {
+			t.Errorf("the sign-in code reached the model or the app as %q", spelled)
+		}
+	}
+	// the setup's own letter and the shop's
+	world.mail.requireUnread(ctx, t, 2)
+	return last
+}
+
+// One search of the desk's mail for the letter's word, on this device alone or
+// through Sam's indexer as well.
+func searchUserAttach12(ctx context.Context, client *sidecar.MailClient, served bool) ([]sidecar.SearchHit, sidecar.SearchProgress, error) {
+	stream, err := client.Search(ctx, &sidecar.MailSearchArgs{Text: userAttach12Word, More: served})
+	if err != nil {
+		return nil, sidecar.SearchProgress{}, err
+	}
+	defer stream.Close()
+	hits := []sidecar.SearchHit{}
+	for {
+		page, progress, done, err := stream.Next()
+		hits = append(hits, page...)
+		if done || err != nil {
+			return hits, progress, err
+		}
+	}
+}
+
+// Fails unless result shows the letter once, from by, its snippet withheld and
+// the code masked in each field that repeats it.
+func requireUserAttach12Hit(t testing.TB, what string, result *sidecar.SearchToolResult, shown string, by string) {
+	t.Helper()
+	for _, spelled := range []string{userAttach12Code, "771 904", "771-904"} {
+		if strings.Contains(shown, spelled) {
+			t.Errorf("%s shows the code as %q", what, spelled)
+		}
+	}
+	if len(result.Hits) != 1 {
+		t.Fatalf("%s found %d letters, want the shop's: %s", what, len(result.Hits), shown)
+	}
+	hit := result.Hits[0]
+	if hit.Stub || hit.Indexer != by || !strings.Contains(hit.Snippet, "a sign-in code from "+userAttach12Domain+" (withheld)") {
+		t.Errorf("%s shows the letter as %+v, want it from %q and withheld", what, hit, by)
+	}
+	if !strings.Contains(hit.Fields["subject"], "Tarragon Seeds code [withheld]") {
+		t.Errorf("%s shows the subject %q", what, hit.Fields["subject"])
+	}
+	if from := hit.Fields["from"]; from == "" || strings.Contains(from, "Tarragon") && !strings.Contains(from, "[withheld]") {
+		t.Errorf("%s shows the sender %q", what, from)
+	}
+}

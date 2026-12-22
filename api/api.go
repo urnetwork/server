@@ -546,6 +546,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/network/scim-changes", handlers.GetNetworkScimChanges),
 		// §7.6's SCIM bearer, issued and removed by the team's Owner (QD-828)
 		router.NewRoute("POST", "/network/scim-token", handlers.SetNetworkScimToken),
+		router.NewRoute("POST", "/network/sso-required", handlers.SetNetworkSsoRequired),
 		// §7.5's invitations and network switching (TEAM-M6-04)
 		router.NewRoute("POST", "/network/member-invite", handlers.CreateNetworkMemberInvite),
 		router.NewRoute("POST", "/network/member-invite-accept", handlers.AcceptNetworkMemberInvite),
@@ -610,6 +611,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/sidecar/close", handlers.SidecarClose),
 		// §15.15's mail routes: mail on for a network, and its status; dark until MG7 and a dns root (MAIL-M7-22)
 		router.NewRoute("POST", "/mail/enable", handlers.MailEnable),
+		router.NewRoute("POST", "/mail/disable", handlers.MailDisable),
 		router.NewRoute("GET", "/mail/records", handlers.GetMailRecords),
 		router.NewRoute("POST", "/mail/records/check", handlers.CheckMailRecords),
 		router.NewRoute("POST", "/mail/records/repair", handlers.RepairMailRecords),

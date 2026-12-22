@@ -1,0 +1,598 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// NOTICE-13 (QD-1696, QD-1701, QD-1702): two of Dana's messages sign her in, one with a code and one with a link. No
+// search finds either by its secret, on the desk's agent, on her phone or at the laptop her phone asks, whether or not
+// she lets models read sign-in mail. Where the desk's agent does find one by its ordinary words, and those words do not
+// give it away, the entry the desk's own list left behind does, and nothing is read from the store because of a search.
+// With mail kept from agents a search shows them none, and her own view of her codes still works.
+
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/mcp"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
+)
+
+// What Dana's two sign-in messages keep secret, and the words of all she has saved.
+const (
+	notice13Code       = "482913"
+	notice13LinkSecret = "9fk2Lq81zXw3"
+	notice13Number     = "31415"
+	notice13Ordinary   = "harbour"
+	notice13NotePath   = "plans/harbour-day.txt"
+	notice13NoteText   = "The harbour day needs two more helpers."
+)
+
+// Each thing a person or an agent might type to find a sign-in message by its secret.
+func notice13SecretQueries() []string {
+	return []string{notice13Code, notice13LinkSecret, "sign-in code " + notice13Code, "token=" + notice13LinkSecret, notice13Code[:5]}
+}
+
+// How the store's requests from one device to read one repo's files are counted.
+type notice13Reads struct {
+	next     http.Handler
+	path     string
+	deviceId string
+	count    atomic.Int64
+}
+
+// ServeHTTP counts a read and passes every request on.
+func (self *notice13Reads) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	if request.Method == http.MethodPost && request.URL.Path == self.path {
+		if claims := evsConcurrencyBearerClaims(request); claims != nil && claims.SidecarId == self.deviceId {
+			self.count.Add(1)
+		}
+	}
+	self.next.ServeHTTP(writer, request)
+}
+
+// Counts device's reads of repoId from now on.
+func countNotice13Reads(t testing.TB, world *World, device *sidecart3.T3Device, repoId sidecar.Id) *notice13Reads {
+	t.Helper()
+	block, api := world.Block(WorldBlockEvs), world.T3().Api()
+	self := &notice13Reads{
+		next: &worldLb{block: block}, path: "/evs/v1/repos/" + sidecar.EvsKeyId(repoId) + "/read",
+		deviceId: device.Sidecar().Identity().SidecarId.String(),
+	}
+	if err := api.ServeService(block.service, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.ServeService(block.service, self); err != nil {
+		t.Fatal(err)
+	}
+	return self
+}
+
+// Text a result fences as somebody else's, without its fence.
+func notice13Unfenced(text string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(text, mcp.McpUntrustedBegin+"\n"), "\n"+mcp.McpUntrustedEnd)
+}
+
+// Holds text to neither secret.
+func checkNotice13NoSecret(t testing.TB, what string, text string) {
+	t.Helper()
+	for _, secret := range []string{notice13Code, notice13LinkSecret} {
+		if strings.Contains(text, secret) {
+			t.Errorf("%s shows the secret %s: %s", what, secret, text)
+		}
+	}
+}
+
+// An agent on Dana's desk: its MCP tools, and the daemon its shell's ur commands ask.
+type notice13Agent struct {
+	session   *mcpclient.ClientSession
+	control   *sidecar.DaemonClient
+	networkId sidecar.Id
+	leave     func()
+}
+
+func openNotice13Agent(ctx context.Context, t testing.TB, desk *sidecart3.T3Device) *notice13Agent {
+	t.Helper()
+	networkId := desk.Sidecar().Identity().NetworkId
+	control, closeDaemon := dialPassiveVaultT3(t, ctx, networkId, desk.Sidecar())
+	session, _, _, leaveMcp := userCalendarMcpSession(ctx, t, desk, false)
+	return &notice13Agent{session: session, control: control, networkId: networkId, leave: func() {
+		leaveMcp()
+		closeDaemon()
+	}}
+}
+
+// One page of a search asked with args into answer. Answers the whole reply as the agent has it.
+type notice13Ask func(ctx context.Context, t testing.TB, args map[string]any, answer *sidecar.SearchToolResult) string
+
+// Asks with the search tool.
+func (self *notice13Agent) askMcp(ctx context.Context, t testing.TB, args map[string]any, answer *sidecar.SearchToolResult) string {
+	t.Helper()
+	return self.call(ctx, t, "search", args, answer)
+}
+
+// Asks as `ur search` does in the agent's shell.
+func (self *notice13Agent) askShell(ctx context.Context, t testing.TB, args map[string]any, answer *sidecar.SearchToolResult) string {
+	t.Helper()
+	params := map[string]any{"network": self.networkId.String()}
+	for name, value := range args {
+		params[name] = value
+	}
+	var reply json.RawMessage
+	if err := self.control.Call(ctx, sidecar.DaemonMethodSearch, params, false, &reply); err != nil {
+		t.Fatalf("the agent's ur search with %v: %v", args, err)
+	}
+	if err := json.Unmarshal(reply, answer); err != nil {
+		t.Fatalf("the agent's ur search answered %s: %v", reply, err)
+	}
+	return string(reply)
+}
+
+// Calls a tool and decodes its data into out. Answers the whole reply as the agent has it.
+func (self *notice13Agent) call(ctx context.Context, t testing.TB, name string, args map[string]any, out any) string {
+	t.Helper()
+	reply, err := self.session.CallTool(ctx, &mcpclient.CallToolParams{Name: name, Arguments: args})
+	if err != nil || reply == nil || reply.IsError {
+		t.Fatalf("the agent's %s with %v: %+v, %v", name, args, reply, err)
+	}
+	encoded, err := json.Marshal(reply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	structured, err := json.Marshal(reply.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope := &struct {
+		Data json.RawMessage `json:"data"`
+	}{}
+	if err := json.Unmarshal(structured, envelope); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(envelope.Data, out); err != nil {
+		t.Fatalf("the agent's %s answered %s: %v", name, structured, err)
+	}
+	return string(encoded)
+}
+
+// What a search showed the agent.
+type notice13Found struct {
+	// Each message's snippet by its subject.
+	SubjectSnippets map[string]string
+	// The paths of the files.
+	Paths []string
+}
+
+// Searches for query, outside mail included, and reads every page.
+func (self *notice13Agent) search(ctx context.Context, t testing.TB, ask notice13Ask, query string) *notice13Found {
+	t.Helper()
+	found := &notice13Found{SubjectSnippets: map[string]string{}}
+	args := map[string]any{"query": query, "untrusted": "include", "wait_ms": 20_000}
+	for range 20 {
+		answer := &sidecar.SearchToolResult{}
+		checkNotice13NoSecret(t, "a search for "+query, strings.ReplaceAll(ask(ctx, t, args, answer), query, ""))
+		for _, hit := range answer.Hits {
+			if hit.Stub || hit.Indexer != "" || hit.Open == nil {
+				t.Errorf("a search for %s shows a hit without its text: %+v", query, hit)
+				continue
+			}
+			if path, _ := hit.Open.Arguments["path"].(string); path != "" {
+				found.Paths = append(found.Paths, path)
+				continue
+			}
+			found.SubjectSnippets[notice13Unfenced(hit.Fields["subject"])] = notice13Unfenced(hit.Snippet)
+		}
+		if answer.Status.Complete {
+			return found
+		}
+		if answer.Status.NextCursor == "" {
+			t.Fatalf("a search for %s stopped short with no cursor: %+v", query, answer.Status)
+		}
+		args = map[string]any{"cursor": answer.Status.NextCursor, "untrusted": "include", "wait_ms": 20_000}
+	}
+	t.Fatalf("a search for %s never ended", query)
+	return nil
+}
+
+// One message as mail_list shows it to an agent.
+type notice13Listed struct {
+	Subject string `json:"subject"`
+	Snippet string `json:"snippet"`
+	SignIn  string `json:"sign_in"`
+}
+
+// Lists the inbox, by subject, and answers the whole reply too.
+func (self *notice13Agent) list(ctx context.Context, t testing.TB) (map[string]*notice13Listed, string) {
+	t.Helper()
+	answer := &struct {
+		Messages []*notice13Listed `json:"messages"`
+	}{}
+	reply := self.call(ctx, t, "mail_list", map[string]any{}, answer)
+	subjectMessages := map[string]*notice13Listed{}
+	for _, message := range answer.Messages {
+		message.Subject, message.Snippet = notice13Unfenced(message.Subject), notice13Unfenced(message.Snippet)
+		subjectMessages[message.Subject] = message
+	}
+	return subjectMessages, reply
+}
+
+// Dana's desk, her phone, and what each search of them should show.
+type notice13World struct {
+	home    *notice11Home
+	screens *sidecartest.CaseScreens
+	desk    *sidecart3.T3Device
+	reads   *notice13Reads
+	// The laptop, as the phone names the one it asked.
+	indexerName string
+	// Each message's subject and the start of its own words.
+	subjectWords map[string]string
+	codeSubject  string
+	linkSubject  string
+	walkSubject  string
+	domain       string
+}
+
+// Brings the desk's index and its view of her flags up to date, until a search there finds all it should.
+func (self *notice13World) settleDesk(ctx context.Context, t testing.TB) {
+	t.Helper()
+	running := self.desk.Sidecar()
+	userRecoveryWait(ctx, t, "the desk's index", func() (bool, error) {
+		window, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		if err := running.RunSearchBackgroundSync(window); err != nil {
+			return false, err
+		}
+		stream, err := running.Search(window, &sidecar.SearchRequest{Text: notice13Ordinary})
+		if err != nil {
+			return false, err
+		}
+		defer stream.Close()
+		count := 0
+		for {
+			hits, progress, done, err := stream.Next()
+			if err != nil {
+				return false, err
+			}
+			count += len(hits)
+			if done {
+				if count != len(self.subjectWords)+1 {
+					return false, fmt.Errorf("%d hits, excluded %+v", count, progress.Excluded)
+				}
+				return true, nil
+			}
+		}
+	})
+}
+
+// What an agent may see at one time.
+type notice13Sight struct {
+	// Her mcp_mail switch.
+	Mail bool
+	// The desk keeps the entries of a list, and her sign_in_mail switch keeps sign-in mail from models.
+	Withheld bool
+}
+
+// A new session of the desk's agent searches for the ordinary words, for each secret and for a plain number. Meanwhile
+// the desk reads nothing of the mailbox from the store.
+//
+// The search tool refuses a whole result that shows mail from outside: a hit's document key reads as a token, and
+// QD-2160 excuses the key only on a member's own hit. So the agent sees her mail by its shell's ur search, which shapes
+// a hit the same way, and asks the tool for the secrets and for what is left once her mail is kept from it.
+func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when string, sight *notice13Sight) {
+	t.Helper()
+	self.settleDesk(ctx, t)
+	agent := openNotice13Agent(ctx, t, self.desk)
+	defer agent.leave()
+	before := self.reads.count.Load()
+	want := map[string]string{}
+	if sight.Mail {
+		for subject, words := range self.subjectWords {
+			want[subject] = words
+		}
+		if sight.Withheld {
+			want[self.codeSubject] = "a sign-in code from " + self.domain + " (withheld)"
+			want[self.linkSubject] = "a sign-in link from " + self.domain + " (withheld)"
+		}
+	}
+	ask := agent.askMcp
+	if sight.Mail {
+		ask = agent.askShell
+	}
+	found := agent.search(ctx, t, ask, notice13Ordinary)
+	if len(found.SubjectSnippets) != len(want) || !slices.Equal(found.Paths, []string{notice13NotePath}) {
+		t.Errorf("%s, a search for %s shows %q and the files %q", when, notice13Ordinary, found.SubjectSnippets, found.Paths)
+	}
+	for subject, words := range want {
+		if snippet, shown := found.SubjectSnippets[subject]; !shown || !strings.HasPrefix(snippet, words) {
+			t.Errorf("%s, the hit of %q reads %q, want %q", when, subject, snippet, words)
+		}
+	}
+	for way, ask := range map[string]notice13Ask{"the search tool": agent.askMcp, "ur search": agent.askShell} {
+		for _, query := range notice13SecretQueries() {
+			if found := agent.search(ctx, t, ask, query); len(found.SubjectSnippets) != 0 || len(found.Paths) != 0 {
+				t.Errorf("%s, %s for %s finds %q and %q", when, way, query, found.SubjectSnippets, found.Paths)
+			}
+		}
+	}
+	numbered := agent.search(ctx, t, ask, notice13Number)
+	if _, shown := numbered.SubjectSnippets[self.walkSubject]; shown != sight.Mail || (sight.Mail && len(numbered.SubjectSnippets) != 1) {
+		t.Errorf("%s, a search for %s shows %q", when, notice13Number, numbered.SubjectSnippets)
+	}
+	if read := self.reads.count.Load() - before; read != 0 {
+		t.Errorf("%s, the desk read the mailbox from the store %d times while its agent only searched", when, read)
+	}
+}
+
+// Dana searches on her phone, by itself and asking the laptop: her words find her mail, and no secret finds any.
+func (self *notice13World) checkPhone(ctx context.Context, t testing.TB, when string) {
+	t.Helper()
+	search := self.home.phone.app.GetSearch()
+	ask := func(ctx context.Context, query string, served bool) ([]*sdk.SidecarSearchHit, string) {
+		t.Helper()
+		request := &sdk.SidecarSearchQuery{Text: query, Scope: sdk.SidecarSearchScopeCached, Remote: sdk.SidecarSearchRemoteOff}
+		if served {
+			request.Scope, request.Remote = sdk.SidecarSearchScopeAll, ""
+		}
+		pages, handle := startUserFindSearch(ctx, search, request)
+		defer handle.Cancel()
+		hits := []*sdk.SidecarSearchHit{}
+		for {
+			page := awaitUserFindPage(ctx, t, pages, 50)
+			for index := range page.hits.Len() {
+				hits = append(hits, page.hits.Get(index))
+			}
+			if page.progress.Code != "" || page.progress.Waiting != "" {
+				return hits, fmt.Sprintf("it stopped: %+v", page.progress)
+			}
+			if !page.done {
+				continue
+			}
+			if served && (page.progress.Remote != sdk.SidecarSearchRemoteStateAnswered || page.progress.FallbackReason != "") {
+				return hits, fmt.Sprintf("the laptop did not answer: %+v", page.progress)
+			}
+			return hits, ""
+		}
+	}
+	for _, served := range []bool{false, true} {
+		where := when + ", on the phone"
+		if served {
+			where = when + ", at the laptop"
+		}
+		userRecoveryWait(ctx, t, "a whole search "+where, func() (bool, error) {
+			s12SdkResult(ctx, t, "sync the phone's index", func(callback sdk.SidecarResultCallback) { search.RunBackgroundSync(5_000, callback) })
+			hits, problem := ask(ctx, notice13Ordinary, served)
+			titles := []string{}
+			for _, hit := range hits {
+				if served && hit.By != self.indexerName {
+					return false, fmt.Errorf("%q is not the laptop's hit", hit.Title)
+				}
+				titles = append(titles, hit.Title)
+			}
+			if problem != "" || len(hits) != len(self.subjectWords)+1 {
+				return false, fmt.Errorf("it shows %q: %s", titles, problem)
+			}
+			for _, hit := range hits {
+				self.screens.Showed("phone", "search", hit.Title+"\n"+hit.Snippet)
+				if _, mail := self.subjectWords[hit.Title]; !mail && hit.Path != notice13NotePath {
+					return false, fmt.Errorf("it shows %q of %s", hit.Title, hit.Path)
+				}
+			}
+			return true, nil
+		})
+		for _, query := range notice13SecretQueries() {
+			if hits, problem := ask(ctx, query, served); problem != "" || len(hits) != 0 {
+				t.Errorf("%s, a search for %s finds %d: %s", where, query, len(hits), problem)
+			}
+		}
+	}
+}
+
+// The switch as Dana's app sets it, once the desk reads it.
+func (self *notice13World) set(ctx context.Context, t testing.TB, change string, took func(*sidecar.HarnessModelsKey) bool) {
+	t.Helper()
+	if err := self.home.phone.app.Models().SetSettings(change); err != nil {
+		t.Fatalf("set %s in the app: %v", change, err)
+	}
+	userRecoveryWait(ctx, t, "the desk to read "+change, func() (bool, error) {
+		read, err := self.desk.Sidecar().ModelsKey(ctx)
+		if err != nil {
+			return false, err
+		}
+		return read != nil && !read.Unreadable && read.Key != nil && took(read.Key), nil
+	})
+}
+
+// Withheld mail cannot be found by searching for the secret.
+func TestE2eUserNotice13(t *testing.T) {
+	run := newUserVariantRun(t, "NOTICE-13", "default")
+	closing := newCaseClose(t, "NOTICE-13", nil)
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+			settings.Blocks = userMailWorldBlocks()
+			settings.Dnssec.Sender = defaultWorldInternetSenderSettings()
+			closing.join(settings)
+		})
+		defer world.Close()
+		defer space.Close()
+		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute+30*time.Second)
+		defer cancel()
+
+		// Dana's laptop receives her mail and answers her phone's searches, and her agent works on the desk's computer,
+		// whose copy of the mail nobody has listed yet.
+		homeSettings := defaultNotice11HomeSettings()
+		homeSettings.DeviceCount, homeSettings.Searchable = 2, true
+		home := openNotice11Home(ctx, t, world, space, homeSettings)
+		defer home.phone.close(t)
+		laptop, desk, app := home.laptop, home.team.Owner.Devices()[1], home.phone.app
+		if _, err := world.StartMail(ctx, desk, false, homeSettings.Mail); err != nil {
+			t.Fatalf("start the desk's mail: %v", err)
+		}
+		deskId, laptopId, phoneId := desk.Sidecar().Identity().SidecarId, laptop.Sidecar().Identity().SidecarId, app.Core().Identity().SidecarId
+		folder, err := home.team.CreateRepo(ctx, laptop, protocol.RepoKind_REPO_KIND_GENERAL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, deviceId := range map[string]sidecar.Id{"desk": deskId, "phone": phoneId} {
+			if _, err := home.team.Grant(ctx, laptop, folder.RepoId(), deviceId, protocol.RepoGrantRole_REPO_GRANT_ROLE_READER); err != nil {
+				t.Fatalf("let the %s read the folder: %v", name, err)
+			}
+		}
+		if _, err := folder.Write(ctx, &sidecar.EvsWriteArgs{Path: notice13NotePath, Content: strings.NewReader(notice13NoteText), Size: int64(len(notice13NoteText))}); err != nil {
+			t.Fatalf("save the folder's file: %v", err)
+		}
+		// She opens the file on both, which is how a device learns what a folder holds.
+		deskEvs, err := desk.EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var opened bytes.Buffer
+		if _, err := deskEvs.Repo(folder.RepoId()).ReadHead(ctx, &sidecar.EvsReadArgs{Path: notice13NotePath, Fresh: true}, &opened); err != nil || opened.String() != notice13NoteText {
+			t.Fatalf("the desk opens the folder's file as %q: %v", opened.String(), err)
+		}
+		sdkFolderId, err := sdk.IdFromBytes(folder.RepoId().Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if file := userFindRead(ctx, t, app.GetEvs(), sdkFolderId, notice13NotePath, 0); string(file.Data) != notice13NoteText {
+			t.Fatalf("the phone opens the folder's file as %q", file.Data)
+		}
+
+		// The code comes far below the words a hit shows, and the link's secret is what the index leaves out, so neither
+		// message gives itself away.
+		const codeSubject, linkSubject, walkSubject = "Your harbour desk account", "Your harbour desk page", "Sunday along the harbour"
+		const codeWords, linkWords, walkWords = "Welcome to the harbour desk.", "The harbour desk opened a page for you:", "We meet at the harbour wall"
+		domain := world.dnssec.sender.Domain()
+		padding := strings.Repeat("The desk answers from nine until five on weekdays. ", 12)
+		home.deliverText(ctx, t, "accounts", codeSubject, codeWords+" "+padding+"\r\nYour sign-in code is "+notice13Code+". It ends in ten minutes.")
+		home.deliverText(ctx, t, "accounts", linkSubject, linkWords+" https://desk.example/sign-in?token="+notice13LinkSecret+" is yours alone.")
+		home.deliverText(ctx, t, "walks", walkSubject, walkWords+", table "+notice13Number+", at ten.")
+
+		stopIndexer := hostTierIndexer(ctx, t, home.team.WorldNetwork, laptop)
+		defer stopIndexer()
+		running := desk.Sidecar()
+		running.BindMemberSearch(ctx, desk.EvsClient)
+		running.SetSearchConditions(true, true, false)
+		running.SetSearchForeground(true)
+		userRecoveryWait(ctx, t, "the laptop's index", func() (bool, error) {
+			window, cancel := context.WithTimeout(ctx, 20*time.Second)
+			defer cancel()
+			return true, laptop.Sidecar().RunSearchBackgroundSync(window)
+		})
+		search := app.GetSearch()
+		search.SetConditions(true, true, false)
+		search.SetForeground(true)
+		s12SdkResult(ctx, t, "let the phone ask Dana's own computers", func(callback sdk.SidecarResultCallback) {
+			search.SetRemote(sdk.SidecarSearchRemoteOwn, callback)
+		})
+		indexerName := ""
+		userRecoveryWait(ctx, t, "the phone to list the laptop", func() (bool, error) {
+			indexers := search.GetIndexers()
+			if indexers == nil || indexers.Len() != 1 || indexers.Get(0).SidecarId == nil || indexers.Get(0).SidecarId.String() != laptopId.String() {
+				return false, nil
+			}
+			indexerName = indexers.Get(0).Name
+			return indexerName != "", nil
+		})
+		dana := &notice13World{
+			home: home, screens: closing.Screens(), desk: desk, reads: countNotice13Reads(t, world, desk, home.mailboxId), indexerName: indexerName, domain: domain,
+			subjectWords: map[string]string{codeSubject: codeWords, linkSubject: linkWords, walkSubject: walkWords},
+			codeSubject:  codeSubject, linkSubject: linkSubject, walkSubject: walkSubject,
+		}
+
+		// 1. Nobody has listed the mail on the desk, so a hit goes by its own words. Then the agent lists it, and the
+		// entries that leaves name what the hits do not.
+		dana.checkAgent(ctx, t, "before a list", &notice13Sight{Mail: true})
+		agent := openNotice13Agent(ctx, t, desk)
+		listed, reply := agent.list(ctx, t)
+		agent.leave()
+		checkNotice13NoSecret(t, "the agent's list", reply)
+		for subject, class := range map[string]string{codeSubject: "code", linkSubject: "link", walkSubject: ""} {
+			if message := listed[subject]; message == nil || message.SignIn != class {
+				t.Errorf("the agent's list holds %q as %+v, want its sign-in %q", subject, message, class)
+			}
+		}
+		dana.checkAgent(ctx, t, "after a list", &notice13Sight{Mail: true, Withheld: true})
+		dana.checkPhone(ctx, t, "with sign-in mail withheld")
+
+		// 2. She lets models read her sign-in mail: an agent's list then shows the link whole, and still no search finds
+		// it by its secret.
+		dana.set(ctx, t, `{"sign_in_mail":"allow"}`, func(key *sidecar.HarnessModelsKey) bool {
+			return key.SignInMailMode() == sidecar.HarnessSignInMailAllow
+		})
+		allowed := openNotice13Agent(ctx, t, desk)
+		if _, reply := allowed.list(ctx, t); !strings.Contains(reply, notice13LinkSecret) {
+			t.Errorf("the agent's list still withholds the link Dana allowed: %s", reply)
+		}
+		allowed.leave()
+		dana.checkAgent(ctx, t, "with sign-in mail allowed", &notice13Sight{Mail: true})
+		dana.checkPhone(ctx, t, "with sign-in mail allowed")
+
+		// She keeps her mail from every agent. Files are still found, and her own codes are still hers to see.
+		dana.set(ctx, t, `{"mcp_mail":false}`, func(key *sidecar.HarnessModelsKey) bool { return !key.McpMailOn() })
+		dana.checkAgent(ctx, t, "with mail kept from agents", &notice13Sight{})
+		refused := openNotice13Agent(ctx, t, desk)
+		if reply, err := refused.session.CallTool(ctx, &mcpclient.CallToolParams{Name: "mail_list", Arguments: map[string]any{}}); err == nil && !reply.IsError {
+			t.Errorf("the agent still lists mail Dana keeps from it: %+v", reply)
+		}
+		refused.leave()
+		codes := make(chan *sdk.SidecarOneTimeCodes, 1)
+		app.GetMail().GetOneTimeCodes(0, notice13Codes(func(answer *sdk.SidecarOneTimeCodes, err error) {
+			if err != nil {
+				answer = &sdk.SidecarOneTimeCodes{Message: err.Error()}
+			}
+			codes <- answer
+		}))
+		select {
+		case answer := <-codes:
+			if answer == nil || !answer.Ok || answer.Codes.Len() != 1 || answer.Codes.Get(0).Code != notice13Code || answer.Codes.Get(0).Address != home.address {
+				t.Errorf("Dana's codes on her phone: %+v", answer)
+			} else {
+				closing.Screens().Showed("phone", "codes", answer.Codes.Get(0).Code+" for "+answer.Codes.Get(0).Address)
+				closing.Screens().Says("phone", "codes", notice13Code, home.address)
+			}
+		case <-ctx.Done():
+			t.Fatalf("Dana's codes on her phone: %v", ctx.Err())
+		}
+
+		capture := world.T3().Net().Capture()
+		closing.Plant(capture, "sign-in link", notice13LinkSecret)
+		closing.Plant(capture, "message", padding[:51])
+		closing.Plant(capture, "file", notice13NoteText)
+		closing.Plant(capture, "search", "sign-in code "+notice13Code)
+		closing.expect(&caseNetwork{
+			network: home.team.T3Network, client: laptop.Follower().Client(),
+			deviceNames: map[sidecar.Id]string{laptopId: "laptop", deskId: "desk", phoneId: "phone"},
+			files: []*caseRepoFile{{
+				repo: folder, path: notice13NotePath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(notice13NoteText)}},
+			}},
+			statements: []string{
+				"sidecar_admit by laptop", "repo_create(directory) by laptop", "repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop",
+				"sidecar_admit by laptop", "repo_create by laptop", "repo_grant by laptop", "repo_grant by laptop", "indexer_set by laptop",
+				"repo_create(vault) by phone",
+			},
+		})
+		closing.finish(ctx, t)
+		run.Complete()
+	})
+}
+
+// Answers a GetOneTimeCodes call.
+type notice13Codes func(*sdk.SidecarOneTimeCodes, error)
+
+// Result hands the app's answer on.
+func (self notice13Codes) Result(answer *sdk.SidecarOneTimeCodes, err error) {
+	self(answer, err)
+}

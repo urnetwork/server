@@ -38,7 +38,15 @@ const (
 	upd8Room = 10 * time.Minute
 	// Of thirty minutes drawn from a day's 1440 this many differ, but once in a hundred thousand runs.
 	upd8MinuteCount = 25
+	// The day the newer release comes out, and the one she updates on. Her sign-in lasts seven days and the services' own
+	// clocks stand, so the update is within them and her daemon is on the network until past it.
+	upd8OutDay    = 3
+	upd8UpdateDay = 5
 )
+
+// Whom a signed-in daemon asks beside URnetwork's services, ur.io and GitHub: the logs of certificates it watches for its
+// network's names (DESIGN.md §13.8, §18.9's list of hosts).
+var upd8Watched = []string{"api.certspotter.com:443", "crt.sh:443"}
 
 // One of the computer's people, and their daemons.
 type upd8Person struct {
@@ -245,12 +253,12 @@ func TestE2eUserUpd8(t *testing.T) {
 			}
 		}
 
-		// 1. ten days with nothing new, and two in which each learns of 0.4.3
+		// 1. three days with nothing new, and two in which each learns of 0.4.3
 		start, began := on.Now(), len(kit.Site.Requests())
 		daemons := [][]int{dana.daemons(tb, on), sam.daemons(tb, on)}
-		upd8Through(ctx, tb, on, clock, people, start.Add(10*upd8Day))
+		upd8Through(ctx, tb, on, clock, people, start.Add(upd8OutDay*upd8Day))
 		kit.promote(t, next)
-		upd8Through(ctx, tb, on, clock, people, start.Add(12*upd8Day))
+		upd8Through(ctx, tb, on, clock, people, start.Add(upd8UpdateDay*upd8Day))
 		if now := [][]int{dana.daemons(tb, on), sam.daemons(tb, on)}; !slices.EqualFunc(now, daemons, slices.Equal[[]int]) {
 			tb.Errorf("the daemons were the processes %d, and are %d", daemons, now)
 		}
@@ -261,7 +269,9 @@ func TestE2eUserUpd8(t *testing.T) {
 		// what only a check could have told the computer
 		sent.require(tb, "before the update", updRelease3, computetest.FakeReleaseBinaryVersion(updRelease3))
 
-		// 2. she updates once
+		// 2. she updates once, at a computer left alone, whose keychain is locked as ten idle minutes lock it: ur knows her
+		// for the person still
+		on.Do(ctx, tb, 0, "ur", "lock")
 		updating, archive := len(kit.Site.Requests()), releaseKitArchive(updRelease3)
 		screen = on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "y"})
 		updSays(tb, "ur update", screen, "ur is "+updRelease3+" now.")
@@ -289,6 +299,12 @@ func TestE2eUserUpd8(t *testing.T) {
 		clock.moved(on)
 		world.release = next
 		updUnlock(ctx, tb, on)
+		func() {
+			ctx, cancel := userOffStep(ctx)
+			defer cancel()
+			on.AwaitListed(ctx, tb, true)
+		}()
+		on.RequireLive(tb)
 
 		// 1. the rest of the thirty days, whose first may have had its check before the case looked
 		upd8Through(ctx, tb, on, clock, people, start.Add((upd8DayCount+1)*upd8Day))
@@ -367,7 +383,8 @@ func TestE2eUserUpd8(t *testing.T) {
 			}
 		}
 
-		// URnetwork's services heard of no check, no statement and no download, by the requests they got and in what they keep
+		// URnetwork's services heard of no check, no statement and no download, by the requests they got and in what they
+		// keep, and nobody else was asked anything
 		digest := sha256.Sum256(next.Statement)
 		traces := map[string]string{"the statement's name": "latest.json", "a key statement's name": "release-keys-", "the sums' name": "SHA256SUMS", "the update's archive": archive,
 			"the first archive": releaseKitArchive(updRelease2), "the statement's digest": hex.EncodeToString(digest[:]), "the statement's digest as it is": string(digest[:])}
@@ -376,17 +393,11 @@ func TestE2eUserUpd8(t *testing.T) {
 			privacy.Capture.Forbid(kind, []byte(trace))
 		}
 		for _, call := range world.Ingress.Calls("debian", "", "") {
-			if call.Service == "" {
-				tb.Errorf("the services' proxy was asked for another host: %+v", call)
+			if call.Service == "" && !slices.Contains(upd8Watched, call.Origin) {
+				tb.Errorf("her daemon asked for another host: %+v", call)
 			}
 		}
-		// her clock right again, the computer is still hers
-		if err := on.SetClockOffset(0); err != nil {
-			tb.Fatal(err)
-		}
 		updSays(tb, "ur status at the end", on.Do(ctx, tb, 0, "ur", "status"), "version:    "+updRelease3+"\n")
-		on.AwaitListed(ctx, tb, true)
-		on.RequireLive(tb)
 		if err := on.CheckRoot(on.RootSteps()...); err != nil {
 			tb.Error(err)
 		}

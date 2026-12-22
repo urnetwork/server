@@ -3,13 +3,16 @@
 // A sponsor's laptop that starts, keeps, stops and removes enclaves for TIER-9
 // and TIER-10. The stock launcher, lifecycle and keeper decide everything, the
 // sponsor's phone approves each start and removal, and the stock broker's
-// orchestrator holds the month. Only the machine and its guest are synthetic:
-// no guest answers a provisioning call, so the host here places a room where
-// the product's provisioner would install one.
+// orchestrator holds the month. A keeper's restart, which nobody approves, is
+// asked of the broker's own route. Only the machine and its guest are
+// synthetic: no guest answers a provisioning call, so the host here places a
+// room where the product's provisioner would install one.
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,6 +59,11 @@ type tierMonthHost struct {
 	rooms     *payEnclaves
 	store     *sidecar.EnclaveSettingsStore
 	lifecycle *sidecar.EnclaveLifecycle
+	// The laptop's own client of the broker, which the keeper asks.
+	broker *sidecar.ComputeServiceClient
+
+	// How many mailboxes the network wants indexed. Set while no command runs.
+	mailboxCount int
 
 	stateLock sync.Mutex
 	// What the phone showed for each request it approved, in order.
@@ -82,7 +90,7 @@ func (self *tierMonthHost) ref(target sidecar.EnclaveLifecycleTarget) computeser
 
 // See sidecar.EnclaveLaunchHost. The seller offers one shape at one price.
 func (self *tierMonthHost) Quote(ctx context.Context, review sidecar.EnclaveLaunchReview) (sidecar.EnclaveLaunchQuote, error) {
-	if review.Shape != tierMonthShape || review.Provider != sidecar.EnclaveProviderCathedral {
+	if review.Shape != self.rooms.shape || review.Provider != sidecar.EnclaveProviderCathedral {
 		return sidecar.EnclaveLaunchQuote{}, sidecar.ErrEnclaveShapeUnoffered
 	}
 	if 1 < review.Incarnation {
@@ -101,19 +109,26 @@ func (self *tierMonthHost) Quote(ctx context.Context, review sidecar.EnclaveLaun
 	}, nil
 }
 
-// See sidecar.EnclaveIndexerQuoteHost. A network with no mailbox to index yet
-// fits the smallest room.
+// See sidecar.EnclaveShapeSource.
+func (self *tierMonthHost) EnclaveShapes(ctx context.Context) ([]*sidecar.EnclaveShape, error) {
+	return []*sidecar.EnclaveShape{{
+		Provider: sidecar.EnclaveProviderCathedral, ShapeId: self.rooms.shape, HourNanoUsd: self.rooms.hourly,
+	}}, ctx.Err()
+}
+
+// See sidecar.EnclaveIndexerQuoteHost. The seller quotes the one room it has,
+// and the launcher decides whether that room is the one for these mailboxes.
 func (self *tierMonthHost) QuoteIndexer(_ context.Context, networkId sidecar.Id, reserveMonth bool) (sidecar.EnclaveIndexerQuote, error) {
 	if networkId != self.sponsor.networkId {
 		return sidecar.EnclaveIndexerQuote{}, sidecar.ErrEnclaveIndexerUnavailable
 	}
 	quote := sidecar.EnclaveIndexerQuote{
-		Tier: "pro", Provider: sidecar.EnclaveProviderCathedral, Shape: tierMonthShape,
+		Tier: "pro", Provider: sidecar.EnclaveProviderCathedral, Shape: self.rooms.shape, MailboxCount: self.mailboxCount,
 		MonthlyNanoUsd: uint64(730 * self.rooms.hourly), HourNanoUsd: self.rooms.hourly,
 		ReserveOptOut: !reserveMonth, PinnedHost: true, Disclosure: tierMonthDisclosure,
 	}
 	if reserveMonth {
-		quote.ReserveNanoUsd, quote.ReserveFunded = uint64(tierMonthNanoUsd), true
+		quote.ReserveNanoUsd, quote.ReserveFunded = uint64(720*self.rooms.hourly), true
 	}
 	return quote, nil
 }
@@ -384,18 +399,54 @@ func (self *tierMonthHost) startNext(ctx context.Context, target sidecar.Enclave
 		return err
 	}
 	next := sidecar.EnclaveLifecycleTarget{EnclaveId: target.EnclaveId, Incarnation: target.Incarnation + 1, SidecarId: sidecar.NewId()}
-	request, err := self.rooms.request(self.ref(next), role, false)
+	room, err := self.rooms.request(self.ref(next), role, false)
 	if err != nil {
 		return err
 	}
 	// Nobody signs a keeper's start, and the broker refuses one that carries an
 	// approval, so it says nothing of the month: the person's choice stands.
-	request.Kept = true
-	request.Authorization, request.ApprovedAction, request.ReserveMonth = nil, nil, nil
-	if _, err := self.rooms.rooms.Start(ctx, request); err != nil {
+	key, err := sidecar.EnclaveStartEffectKey(sidecar.EnclaveStartKeeper, room.Spec.Bootstrap)
+	if err != nil {
 		return err
 	}
-	return self.save(ctx, &sidecar.EnclaveLaunchReview{}, next, request.Spec.Bootstrap)
+	view := &protocol.EnclaveView{}
+	if err := self.broker.PostIdempotent(ctx, "/v1/enclaves/"+sidecar.EvsKeyId(target.EnclaveId)+"/start", base64.RawURLEncoding.EncodeToString(key[:]), &protocol.EnclaveCreateRequest{
+		StartAuthority: sidecar.EnclaveStartKeeper, Role: role, Shape: room.Spec.ShapeId, ProviderPreference: []string{read.File.Provider},
+		Bootstrap: room.Spec.Bootstrap, BootstrapSha256: room.Spec.BootstrapSha256,
+	}, view, 1<<20); err != nil {
+		return err
+	}
+	if !bytes.Equal(view.EnclaveId, target.EnclaveId.Bytes()) || view.Incarnation != next.Incarnation {
+		return fmt.Errorf("the broker started %x's incarnation %d, want %d", view.EnclaveId, view.Incarnation, next.Incarnation)
+	}
+	return self.save(ctx, &sidecar.EnclaveLaunchReview{}, next, room.Spec.Bootstrap)
+}
+
+// Whether the person's settings name the caller's device as the keeper of the
+// enclave in current.
+func (self *tierMonthHost) keeps(ctx context.Context, caller *computeservice.ComputeCaller, current *computeservice.EnclaveRecord) bool {
+	if current == nil || caller.NetworkId != self.sponsor.networkId {
+		return false
+	}
+	read, err := self.store.Read(ctx, current.Ref.EnclaveId)
+	return err == nil && read.File != nil && read.File.Keeper != nil && *read.File.Keeper == caller.SidecarId
+}
+
+// See computeservice.EnclaveBrokerAuthority, which no deployment supplies yet.
+// This broker is asked for one thing, a restart by the enclave's own keeper.
+func (self *tierMonthHost) AuthorizeEnclave(ctx context.Context, caller *computeservice.ComputeCaller, check computeservice.EnclaveBrokerCheck) error {
+	if check.Launch == nil || check.Launch.StartAuthority != sidecar.EnclaveStartKeeper || !self.keeps(ctx, caller, check.Current) {
+		return computeservice.ErrEnclaveInvalid
+	}
+	return ctx.Err()
+}
+
+func (self *tierMonthHost) EnclaveOffer(ctx context.Context, caller *computeservice.ComputeCaller, check computeservice.EnclaveBrokerCheck) (*computeservice.EnclaveBrokerOffer, error) {
+	kept := self.keeps(ctx, caller, check.Current)
+	return &computeservice.EnclaveBrokerOffer{
+		Shape:               &computeservice.ComputeProviderShape{ShapeId: tierMonthShape, Label: sidecar.ComputeLabelNone},
+		PricePerHourNanoUsd: self.rooms.hourly, Tier: "pro", Egress: sidecar.EnclaveEgressAuto, Kept: kept, KeeperMachineAllowed: kept,
+	}, ctx.Err()
 }
 
 // One person with two devices, her network's enclaves and her agents' model
@@ -473,6 +524,21 @@ func openTierMonth(ctx context.Context, world *tierDesk, name string) *tierMonth
 			return nil
 		},
 	}
+	enclaves, err := computeservice.NewEnclaveBroker(host.rooms.rooms, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct.edits = append(direct.edits, func(_ *sidecar.ServiceHost, deps *computeservice.ComputeEngineDeps, test *computeservice.ComputeEngineTestDeps) {
+		test.Enclaves, deps.GroupLinked = enclaves, userTierGroupLinked
+	})
+	if err := world.Restart(worldBlockComputeLedger); err != nil {
+		t.Fatal(err)
+	}
+	direct.awaitBroker(ctx)
+	// Her network's standing is good. The broker refuses one it has not read.
+	direct.ledger.allowNetwork(self.networkId)
+	self.caller = direct.attachDirectCaller(ctx, self.device)
+	host.broker = self.caller.Broker
 	remove, err := self.device.Sidecar().InstallEnclaveLaunchHost(host)
 	if err != nil {
 		t.Fatalf("install the laptop's enclave host: %v", err)
@@ -581,6 +647,24 @@ func tierMonthMethods(device *sidecar.Sidecar) []*sidecar.DaemonMethod {
 		Locale string `json:"locale"`
 	}
 	return []*sidecar.DaemonMethod{
+		tierMonthMethod("enclave.machines", false, func(ctx context.Context, _ *card) (any, error) {
+			launcher, err := device.EnclaveLauncher()
+			if err != nil {
+				return nil, err
+			}
+			return launcher.Machines(ctx)
+		}),
+		tierMonthMethod("enclave.indexer_shape", false, func(ctx context.Context, _ *card) (any, error) {
+			launcher, err := device.EnclaveLauncher()
+			if err != nil {
+				return nil, err
+			}
+			shape, err := launcher.IndexerShape(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"indexer_shape": shape}, nil
+		}),
 		tierMonthMethod("enclave.launch_plan", false, func(ctx context.Context, params *launch) (any, error) {
 			launcher, err := device.EnclaveLauncher()
 			if err != nil {

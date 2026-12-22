@@ -26,10 +26,96 @@ import (
 const (
 	userModel7LocalAnswer = "The local model finished the count."
 	userModel7Note        = "The cellar holds forty-two boxes."
+	userModel7Answer      = "Forty-two."
 )
 
-// Dana signs in once, every device of hers uses the plan, one renewal serves them all, the limit waits for her choice,
-// and Replace ends the login for the phone she lost.
+// One of Dana's devices and how she asks there.
+type userModel7Asker struct {
+	name string
+	ask  func(question string) error
+	// The address its calls leave by. Nil where URnetwork picks it at the first call, one of exits, and then keeps it.
+	exit  *userPlanExit
+	exits []*userPlanExit
+}
+
+// Asks on device as an app's chat does.
+func askUserModel7On(ctx context.Context, device *userPlanDevice) func(string) error {
+	return func(question string) error {
+		answer, err := device.ask(ctx, userPlanChatGptModel, question)
+		if err == nil && answer != userModel7Answer {
+			err = fmt.Errorf("an unexpected answer: %q", answer)
+		}
+		return err
+	}
+}
+
+// Asks with ur infer.
+func askUserModel7AtTerminal(ctx context.Context, terminal *userGatewayCli) func(string) error {
+	return func(question string) error {
+		output, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "infer", "--model="+userPlanChatGptModel, question))
+		if err != nil || strings.TrimSpace(string(output)) != userModel7Answer {
+			return fmt.Errorf("ur infer: %v: %s", err, output)
+		}
+		return nil
+	}
+}
+
+// Dana asks on every device at once and each is answered. The company saw each device's question count times, always
+// from that device's one address.
+func askUserModel7Together(t testing.TB, chat *computetest.FakePlanApi, when string, count int, askers ...*userModel7Asker) {
+	t.Helper()
+	question := func(one *userModel7Asker) string {
+		return fmt.Sprintf("How many boxes %s, asked from %s?", when, one.name)
+	}
+	for range askers {
+		if err := chat.Script(computetest.FakePlanTurn{Model: "judge", TextDeltas: []string{"Forty", "-two."},
+			Usage: computetest.FakeInferenceUsage{InputTokens: 100, OutputTokens: 10}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	skip := len(userPlanCalls(t, chat))
+	answers := make(chan error, len(askers))
+	for _, one := range askers {
+		go func() {
+			err := one.ask(question(one))
+			if err != nil {
+				err = fmt.Errorf("%s: %w", one.name, err)
+			}
+			answers <- err
+		}()
+	}
+	failures := []error{}
+	for range askers {
+		failures = append(failures, <-answers)
+	}
+	if err := errors.Join(failures...); err != nil {
+		t.Fatalf("asking %s: %v", when, err)
+	}
+	calls := userPlanCalls(t, chat)[skip:]
+	if len(calls) != count*len(askers) {
+		t.Fatalf("%d devices made %d calls %s, want %d each", len(askers), len(calls), when, count)
+	}
+	for _, one := range askers {
+		seen := 0
+		for _, call := range calls {
+			if !bytes.Contains(call.Body, []byte(question(one))) {
+				continue
+			}
+			seen++
+			if one.exit == nil {
+				one.exit = requireUserModel9Source(t, one.name+"'s call "+when, call.Peer.Addr(), one.exits)
+			}
+			requireUserModel9Source(t, one.name+"'s call "+when, call.Peer.Addr(), []*userPlanExit{one.exit})
+		}
+		if seen != count {
+			t.Fatalf("the company saw %s's question %d times %s, want %d", one.name, seen, when, count)
+		}
+	}
+}
+
+// Dana signs in once and every device of hers uses the plan: her phones, ur.io and her enclave beside the laptop. One
+// renewal serves them all, the limit waits for her choice, and Replace ends the login for the phone she lost. A native
+// device stands in for ur.io's Worker (sidecar.PlanPageHostForTest).
 func TestE2eUserModel7(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "MODEL-7", 3, "default")
@@ -48,7 +134,10 @@ func TestE2eUserModel7(t *testing.T) {
 		team := plans.newTeam(t, ctx, "cellar-team")
 		dana := plans.enroll(t, ctx, team, "dana-plan", 4, local)
 		cleo := plans.enroll(t, ctx, team, "cleo-plan", 1, nil)
-		laptop, phone, lost, desk, colleague := dana.devices[0], dana.devices[1], dana.devices[2], dana.devices[3], cleo.devices[0]
+		laptop, phone, lost, browser, colleague := dana.devices[0], dana.devices[1], dana.devices[2], dana.devices[3], cleo.devices[0]
+		room := plans.addEnclave(t, ctx, team, dana, "dana-room")
+		page := &userDec10Page{host: browser.Sidecar().PlanPageHostForTest(ctx)}
+		defer page.host.Close()
 		world.paidLot(ctx, sidecar.Id(team.NetworkId), directFixtureFunding)
 		funded, err := world.client(laptop.T3Device).Balance(ctx)
 		if err != nil {
@@ -67,7 +156,7 @@ func TestE2eUserModel7(t *testing.T) {
 			listed[0].Exit != sidecar.ModelEgressDevice || !strings.Contains(listed[0].Account, plans.companies.name) {
 			t.Fatalf("ur plan ls after signing in: %s", userPlanText(listed))
 		}
-		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop, phone, lost, desk)
+		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop, phone, lost, browser, room)
 		login := userPlanLogin(t, ctx, laptop, sidecar.PlanIdChatGpt)
 		qualification.at(t, ctx, plans, 0, laptop)
 
@@ -81,7 +170,15 @@ func TestE2eUserModel7(t *testing.T) {
 		}
 		requireUserPlanUnread(t, ctx, colleague, login)
 
-		// Each device uses the plan's models with nothing more to accept, and leaves by its own address.
+		// ur.io shows the login that was made on the laptop, and that its calls leave by URnetwork.
+		onPage, _ := page.list(t, ctx)
+		if plan := onPage[sidecar.PlanIdChatGpt]; len(onPage) != 1 || plan == nil || plan["state"] != string(sidecar.ConnectionStateActive) ||
+			plan["exit"] != string(sidecar.ModelEgressAuto) || plan["waiting"] != false {
+			t.Fatalf("ur.io's plans: %v", onPage)
+		}
+
+		// Each device uses the plan's models with nothing more to accept. It leaves by its own address, and ur.io, which has
+		// none, by one exit of URnetwork's.
 		phoneApp, lostApp := phone.app(t, ctx), lost.app(t, ctx)
 		if views := userPlanViews(t, phoneApp); len(views) != 1 || views[0].Account != listed[0].Account {
 			t.Fatalf("the phone's plans: %s", userPlanText(views))
@@ -92,65 +189,31 @@ func TestE2eUserModel7(t *testing.T) {
 		}
 		phoneChat := newUserPlanChat(t, ctx, phoneApp, phone, "phone-chat", userPlanChatGptModel)
 		lostChat := newUserPlanChat(t, ctx, lostApp, lost, "old-phone-chat", userPlanChatGptModel)
-		answer := func(count int) {
-			t.Helper()
-			for range count {
-				if err := chat.Script(computetest.FakePlanTurn{Model: "judge", TextDeltas: []string{"Forty", "-two."},
-					Usage: computetest.FakeInferenceUsage{InputTokens: 100, OutputTokens: 10}}); err != nil {
-					t.Fatal(err)
-				}
-			}
+		inApp := func(chat *userPlanChat) func(string) error {
+			return func(question string) error { return chat.exchange(ctx, question, userModel7Answer) }
 		}
-		askAll := func() error {
-			failures := make(chan error, 4)
-			go func() {
-				output, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "infer", "--model="+userPlanChatGptModel, "How many boxes, from the laptop?"))
-				if err == nil && strings.TrimSpace(string(output)) != "Forty-two." {
-					err = errors.New("an unexpected answer")
-				}
-				if err != nil {
-					err = fmt.Errorf("the laptop's ur infer: %w: %s", err, output)
-				}
-				failures <- err
-			}()
-			for _, chat := range []*userPlanChat{phoneChat, lostChat} {
-				go func() { failures <- chat.exchange(ctx, "How many boxes, from "+chat.name+"?", "Forty-two.") }()
-			}
-			go func() {
-				answer, err := desk.ask(ctx, userPlanChatGptModel, "How many boxes, from the desk?")
-				if err == nil && answer != "Forty-two." {
-					err = fmt.Errorf("an unexpected answer: %q", answer)
-				}
-				if err != nil {
-					err = fmt.Errorf("the desk computer: %w", err)
-				}
-				failures <- err
-			}()
-			return errors.Join(<-failures, <-failures, <-failures, <-failures)
-		}
-		answer(4)
-		if err := askAll(); err != nil {
-			t.Fatal(err)
-		}
+		atLaptop := &userModel7Asker{name: "the laptop", exit: laptop.leaf.device, ask: askUserModel7AtTerminal(ctx, terminal)}
+		onPhone := &userModel7Asker{name: "the phone", exit: phone.leaf.device, ask: inApp(phoneChat)}
+		onLost := &userModel7Asker{name: "the old phone", exit: lost.leaf.device, ask: inApp(lostChat)}
+		inRoom := &userModel7Asker{name: "the enclave", exit: room.leaf.device, ask: askUserModel7On(ctx, room)}
+		onUrIo := &userModel7Asker{name: "ur.io", exits: plans.providers, ask: askUserModel7On(ctx, browser)}
+		askUserModel7Together(t, chat, "in the morning", 1, atLaptop, onPhone, onLost, inRoom, onUrIo)
 
-		// The token lapses and all four call at once: each is refused before any of them can renew. One does.
-		called, renewed := len(userPlanCalls(t, chat)), userPlanRenewals(issuer)
-		answer(4)
+		// The token lapses and all five call at once: each is refused before any of them can renew. One does, and each asks
+		// again with the new token.
+		renewed := userPlanRenewals(issuer)
 		plans.lapsed(func() {
-			if err := chat.RefuseTogether(4); err != nil {
+			if err := chat.RefuseTogether(5); err != nil {
 				t.Fatal(err)
 			}
-			if err := askAll(); err != nil {
-				t.Fatalf("a device did not take the shared renewal: %v", err)
-			}
+			askUserModel7Together(t, chat, "at night", 2, atLaptop, onPhone, onLost, inRoom, onUrIo)
 		})
-		if count := len(userPlanCalls(t, chat)) - called; count != 8 {
-			t.Fatalf("four devices made %d calls as the token lapsed, not one refused and one answered each", count)
-		}
 		if count := userPlanRenewals(issuer) - renewed; count != 1 || len(issuer.Oauth().RepeatedPresentations()) != 0 {
-			t.Fatalf("%d renewals served the four devices, with %d tokens spent twice", count, len(issuer.Oauth().RepeatedPresentations()))
+			t.Fatalf("%d renewals served the five devices, with %d tokens spent twice", count, len(issuer.Oauth().RepeatedPresentations()))
 		}
-		requireUserPlanSources(t, chat, called, laptop.leaf.device, phone.leaf.device, lost.leaf.device, desk.leaf.device)
+		if grants := issuer.Oauth().Grants(); len(grants) != 1 {
+			t.Fatalf("the company made %d logins for one sign-in", len(grants))
+		}
 		qualification.at(t, ctx, plans, 1, phone)
 
 		// The limit comes in the middle of a run on the phone. Nothing is called or charged until Dana answers.
@@ -194,19 +257,14 @@ func TestE2eUserModel7(t *testing.T) {
 		if len(before) != 1 || len(after) != 2 || !after[0].Ended || after[0].EndReason != computetest.FakeOauthGrantRevoked || after[1].Ended {
 			t.Fatalf("the company's logins after Replace: %+v", after)
 		}
-		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop, phone, desk)
-		called = len(userPlanCalls(t, chat))
-		answer(2)
-		if output := terminal.planRun(t, ctx, "infer", "--model="+userPlanChatGptModel, "And after the old phone went?"); strings.TrimSpace(output) != "Forty-two." {
-			t.Fatalf("the laptop after Replace: %s", output)
+		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop, phone, browser, room)
+		// A new login has an exit of its own to keep.
+		onUrIo.exit = nil
+		askUserModel7Together(t, chat, "after the old phone went", 1, atLaptop, inRoom, onUrIo)
+		called := len(userPlanCalls(t, chat))
+		if _, err := lost.ask(ctx, userPlanChatGptModel, "Is the old login still here?"); err == nil || len(userPlanCalls(t, chat)) != called {
+			t.Fatalf("the lost phone still uses the plan: %v", err)
 		}
-		if _, err := lost.ask(ctx, userPlanChatGptModel, "Is the old login still here?"); err == nil {
-			t.Fatal("the lost phone still uses the plan")
-		}
-		if answer, err := desk.ask(ctx, userPlanChatGptModel, "And at the desk?"); err != nil || answer != "Forty-two." {
-			t.Fatalf("the desk computer after Replace: %q, %v", answer, err)
-		}
-		requireUserPlanSources(t, chat, called, laptop.leaf.device, desk.leaf.device)
 		qualification.at(t, ctx, plans, 2, laptop)
 
 		// The spend screen counts calls and tokens with no amount, and no balance moved.
@@ -221,55 +279,18 @@ func TestE2eUserModel7(t *testing.T) {
 		if len(issuer.Oauth().RepeatedPresentations()) != 0 {
 			t.Fatal("a renewal token was spent twice")
 		}
-		plans.checkUnnamed(t)
-		plans.checkTokens(t, userPlanRecord(t, ctx, laptop, dana.vault))
-		qualification.complete()
-	})
-}
 
-// Dana's own enclave uses the login she made on her laptop, with nothing more to sign in to, by its own address, and holds
-// it no more once the enclave ends.
-func TestE2eUserModel7Enclave(t *testing.T) {
-	requireUserSdkFixture(t)
-	executable := buildUserGatewayUr(t)
-	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
-		t := world.t
-		plans := newUserPlanWorld(t, ctx, world)
-		team := plans.newTeam(t, ctx, "room-team")
-		dana := plans.enroll(t, ctx, team, "dana-room", 1, nil)
-		laptop, room := dana.devices[0], plans.addEnclave(t, ctx, team, dana, "dana-room")
-		connectUserPlanChatGpt(t, ctx, plans, laptop.terminal(t, ctx, executable), plans.companies.name, "connect")
-		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop)
-		login := userPlanLogin(t, ctx, laptop, sidecar.PlanIdChatGpt)
-		if !worldEvsAccess(room.T3Device, login).Rights.Has(sidecar.AclEvsRead) {
-			t.Skip("not run: an agents' enclave may not open its sponsor's secret repos, where a plan's login is kept: DESIGN-COMPUTE 11.4 and 16.6 (evs_member) give it that, " +
-				"and the authorization grants it the sponsor's vault alone, which TestAgentsEnclaveSponsorVaultScope pins for QD-1987")
-		}
-		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, room)
-		chat, issuer := plans.companies.chat, plans.companies.browser
-		script := func() {
-			t.Helper()
-			if err := chat.Script(computetest.FakePlanTurn{Model: "judge", TextDeltas: []string{"Forty", "-two."},
-				Usage: computetest.FakeInferenceUsage{InputTokens: 100, OutputTokens: 10}}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		script()
-		if answer, err := room.ask(ctx, userPlanChatGptModel, "How many boxes, from the enclave?"); err != nil || answer != "Forty-two." {
-			t.Fatalf("the enclave: %q, %v", answer, err)
-		}
-		requireUserPlanSources(t, chat, 0, room.leaf.device)
-		if grants := issuer.Oauth().Grants(); len(grants) != 1 {
-			t.Fatalf("the enclave made %d logins of its own", len(grants)-1)
-		}
-
+		// Her enclave ends, and holds the login no more.
 		if _, err := team.RevokeDevice(ctx, laptop.T3Device, room.T3Device, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST); err != nil {
 			t.Fatal(err)
 		}
-		called := len(userPlanCalls(t, chat))
-		if _, err := room.ask(ctx, userPlanChatGptModel, "Still there?"); err == nil || len(userPlanCalls(t, chat)) != called {
+		called = len(userPlanCalls(t, chat))
+		if _, err := room.ask(ctx, userPlanChatGptModel, "Is the enclave still there?"); err == nil || len(userPlanCalls(t, chat)) != called {
 			t.Fatalf("an enclave that ended used the login: %v", err)
 		}
+		plans.checkUnnamed(t)
+		plans.checkTokens(t, userPlanRecord(t, ctx, laptop, dana.vault), map[string][]byte{"what ur.io was told": page.told.Bytes()})
+		qualification.complete()
 	})
 }
 
@@ -571,33 +592,53 @@ func requireUserPlanSpend(t testing.TB, ctx context.Context, terminal *userGatew
 			t.Fatalf("%s reads no model call of %s. %s", device.Name, one.Name, device.recorded(vault, append(others, device)...))
 		}
 	}
-	want := sidecar.PlanUsageCount{}
+	// a row for each model of the plan, in the order of their names
+	want := []*sidecar.PlanUsage{}
 	for _, call := range calls {
-		if call.Route == sidecar.RecordModelCallRoutePlan {
-			want.Calls++
-			want.Tokens += call.InputTokens + call.OutputTokens
-			if call.ReportedMicroUsd != 0 || call.Provider != sidecar.PlanIdChatGpt || call.Exit != string(sidecar.ModelEgressDevice) {
-				t.Fatalf("a plan's recorded call: %+v", call)
-			}
+		if call.Route != sidecar.RecordModelCallRoutePlan {
+			continue
+		}
+		if call.ReportedMicroUsd != 0 || call.Provider != sidecar.PlanIdChatGpt || call.Exit != string(sidecar.ModelEgressDevice) {
+			t.Fatalf("a plan's recorded call: %+v", call)
+		}
+		index, listed := slices.BinarySearchFunc(want, call.Model, func(usage *sidecar.PlanUsage, model string) int { return strings.Compare(usage.Model, model) })
+		if !listed {
+			want = slices.Insert(want, index, &sidecar.PlanUsage{Plan: sidecar.PlanIdChatGpt, Model: call.Model})
+		}
+		want[index].AllTime.Calls++
+		want[index].AllTime.Tokens += call.InputTokens + call.OutputTokens
+		want[index].SevenDays = want[index].AllTime
+	}
+	told := []string{}
+	for _, usage := range want {
+		told = append(told, fmt.Sprintf("%+v", *usage))
+		if usage.AllTime.Tokens == 0 {
+			t.Fatalf("the record holds %+v of the plan", *usage)
 		}
 	}
-	if want.Calls == 0 || want.Tokens == 0 {
-		t.Fatalf("the record holds %+v of the plan", want)
+	if len(want) == 0 {
+		t.Fatal("the record holds no call of the plan")
 	}
 	view := &sidecar.ComputeSpendView{}
 	raw := terminal.planRun(t, ctx, "compute", "spend", "--json")
 	if err := json.Unmarshal([]byte(raw), view); err != nil {
 		t.Fatalf("ur compute spend: %v\n%s", err, raw)
 	}
-	if len(view.Plans) != 1 || view.Plans[0].Plan != sidecar.PlanIdChatGpt || view.Plans[0].AllTime != want || view.Plans[0].SevenDays != want ||
+	if !slices.EqualFunc(view.Plans, want, func(shown, want *sidecar.PlanUsage) bool { return shown != nil && *shown == *want }) ||
 		view.AllTotal.AmountNanoUsd != 0 || view.AllTotal.Count != 0 || view.HeldNanoUsd != 0 {
-		t.Fatalf("the spend view, want %+v of the plan and no charge:\n%s", want, raw)
+		t.Fatalf("the spend view, want %v of the plan and no charge:\n%s", told, raw)
 	}
 	screen := terminal.planRun(t, ctx, "compute", "spend")
 	_, personal, found := strings.Cut(screen, "Personal plans, included in your subscription\n")
-	line, _, _ := strings.Cut(personal, "\n")
-	if !found || strings.Contains(line, "$") || !strings.Contains(line, fmt.Sprintf("%d calls, %d tokens", want.Calls, want.Tokens)) {
+	if !found {
 		t.Fatalf("the spend screen:\n%s", screen)
+	}
+	for _, usage := range want {
+		var line string
+		line, personal, _ = strings.Cut(personal, "\n")
+		if strings.Contains(line, "$") || !strings.Contains(line, usage.Model) || !strings.Contains(line, fmt.Sprintf("%d calls, %d tokens", usage.AllTime.Calls, usage.AllTime.Tokens)) {
+			t.Fatalf("the spend screen says %q of %+v:\n%s", line, *usage, screen)
+		}
 	}
 }
 

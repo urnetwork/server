@@ -921,8 +921,14 @@ func userBot4Search(ctx context.Context, t testing.TB, view *sdk.SidecarHarness,
 	t.Helper()
 	search := func() *sidecar.SessionSearchIncomplete {
 		t.Helper()
-		found := userBot4Decode[sidecar.SessionSearchResult](t, func() (string, error) {
-			return view.SearchRunsForMember(networkId.String(), memberId.String(), userBot4Json(t, map[string]string{"query": phrase}))
+		var found *sidecar.SessionSearchResult
+		// a search during a sync answers at once that the history is unavailable, and the phone may still be taking in what
+		// the desktop just wrote
+		awaitPassiveVaultT3(t, ctx, "the phone to finish reading the vault", func(context.Context) (bool, error) {
+			found = userBot4Decode[sidecar.SessionSearchResult](t, func() (string, error) {
+				return view.SearchRunsForMember(networkId.String(), memberId.String(), userBot4Json(t, map[string]string{"query": phrase}))
+			})
+			return found.Incomplete == nil || !found.Incomplete.HistoryUnavailable || found.Incomplete.StoppedEarly, nil
 		})
 		runIds := []sidecar.Id{}
 		for _, run := range found.Runs {
@@ -1113,7 +1119,9 @@ func userBot4Crash(ctx context.Context, t testing.TB, phone *userSdkPhone, phone
 	engine := newUserBot4Model(t, true, userBot4Turn(bot4PhoneModel, bot4ReopenPrompt, "It opens before lunch."))
 	harness := userBot4Harness(t, reopenedCore, engine)
 	view := userBot4PhoneView(t, phone.app)
-	wait, stop := context.WithTimeout(ctx, 35*time.Second)
+	// the killed app could not release its session, so its claim stands for the rest of its term before the app that
+	// follows takes the run up
+	wait, stop := context.WithTimeout(ctx, sidecar.DefaultHarnessSettings().SessionClaimDuration+35*time.Second)
 	defer stop()
 	poll := time.NewTicker(50 * time.Millisecond)
 	defer poll.Stop()

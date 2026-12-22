@@ -519,6 +519,8 @@ func TestE2eUserTier6(t *testing.T) {
 			}
 		}
 
+		// The wallets Helius names to the API with each payment of USDC.
+		wallets := []string{}
 		// Buys count steps on ur.io in asset, pays them and requires the page to
 		// say so.
 		buy := func(network *WorldNetwork, asset string, count int64) *tierRailInvoice {
@@ -529,8 +531,14 @@ func TestE2eUserTier6(t *testing.T) {
 			if invoice.Error != nil || invoice.ItemId != controller.CryptoItemComputeCredits || invoice.Quantity != count {
 				t.Fatalf("%d steps in %s: %+v %+v", count, asset, invoice, invoice.Error)
 			}
-			rail.pay(ctx, world, asset, invoice.Address, invoice.Memo, invoice.Amount)
-			if asset != tierRailUsdc {
+			transaction := rail.pay(ctx, world, asset, invoice.Address, invoice.Memo, invoice.Amount)
+			if asset == tierRailUsdc {
+				sender := rail.usdc.Sender(transaction)
+				if _, rows := rail.audit(ctx, invoice.IntentId); sender == "" || strings.Contains(rows, sender) {
+					t.Fatalf("the USDC payment names the wallet it came from: %s", rows)
+				}
+				wallets = append(wallets, sender)
+			} else {
 				rail.requireScan(ctx, asset)
 			}
 			if status := rail.webStatus(ctx, world, invoice); status != "paid" {
@@ -617,7 +625,8 @@ func TestE2eUserTier6(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if sender := rail.bitcoin.Sender(bitcoinPaid); sender == "" || strings.Contains(rows, sender) || strings.Contains(string(statement), sender) {
+		sender := rail.bitcoin.Sender(bitcoinPaid)
+		if sender == "" || strings.Contains(rows, sender) || strings.Contains(string(statement), sender) {
 			t.Fatalf("Ivo's payment names the address it came from: %s", rows)
 		}
 		rail.bitcoin.Mine(5)
@@ -642,6 +651,7 @@ func TestE2eUserTier6(t *testing.T) {
 		if held := balance(sam); held.BalanceNanoUsd != 1_625*computeLedgerCredit {
 			t.Fatalf("Ivo's orphan moved Sam's balance: %+v", held)
 		}
+		world.requireWalletsUnkept(wallets, sender)
 	})
 }
 

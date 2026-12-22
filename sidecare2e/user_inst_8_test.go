@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -35,6 +36,17 @@ const (
 // install.sh said.
 func (self *userOffWorld) newInst8Computer(ctx context.Context, t testing.TB, name string) (*userOffComputer, string) {
 	t.Helper()
+	on := self.layOutInst8Computer(t, name)
+	result, err := on.Install(ctx, self.release)
+	if err != nil {
+		t.Fatalf("install ur on the %s: %v\n%+v", name, err, result)
+	}
+	return on, result.Stdout
+}
+
+// The same computer before anything of ur's is on it.
+func (self *userOffWorld) layOutInst8Computer(t testing.TB, name string) *userOffComputer {
+	t.Helper()
 	recorded, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -56,11 +68,7 @@ func (self *userOffWorld) newInst8Computer(ctx context.Context, t testing.TB, na
 	if err != nil {
 		t.Fatalf("put the recorded Claude Code on the %s: %v", name, err)
 	}
-	result, err := on.Install(ctx, self.release)
-	if err != nil {
-		t.Fatalf("install ur on the %s: %v\n%+v", name, err, result)
-	}
-	return on, result.Stdout
+	return on
 }
 
 // Dana answers the page the command at terminal opened in her browser, where it shows the terminal's code, and then her
@@ -163,10 +171,39 @@ func (self *userOffComputer) typed() []string {
 	return commands
 }
 
+// Dana's hosted network with her phone, and a release on ur.io, up to the shared close.
+func runInst8(t *testing.T, act func(ctx context.Context, t testing.TB, world *userOffWorld, privacy *userVariantPrivacy, closing *caseClose)) {
+	t.Helper()
+	// the close's findings withhold the qualification
+	qualification := newUserVariantRun(t, "INST-8", "default")
+	closing := newCaseClose(t, "INST-8", nil)
+	kit := newReleaseKit(t, 45)
+	release := kit.promote(t, userDocRelease(t, kit, releaseKitFirst, nil))
+	e2eTestEnv().Run(t, func(outer testing.TB) {
+		// the world closes before the stores go, since the close reads the ledger then
+		scope := &inst1Scope{TB: outer}
+		defer scope.close()
+		privacy := newUserVariantPrivacy(scope)
+		world := newUserOffWorld(t, scope, kit, release, DefaultUserVariantSettings(userVariantHosted))
+		ctx, cancel := world.World.StepContext(t.Context(), 4*time.Minute)
+		defer cancel()
+		world.SignUp(ctx, scope)
+		world.OpenDevices(ctx, scope)
+		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
+		act(ctx, scope, world, privacy, closing)
+		if scope.Failed() {
+			scope.FailNow()
+		}
+		privacy.Check(ctx, scope)
+		closing.finish(ctx, scope)
+	})
+	qualification.Complete()
+}
+
 // Two commands take a computer from no ur on it to its first recorded run, and ur setup does nothing the two commands
 // it names don't: a second computer set up by those two ends the same.
 func TestE2eUserInst8(t *testing.T) {
-	runUserDoc(t, &userDocCase{Name: "INST-8", Host: 45, Variants: []string{"default"}, Act: func(ctx context.Context, t testing.TB, world *userOffWorld, privacy *userVariantPrivacy) {
+	runInst8(t, func(ctx context.Context, t testing.TB, world *userOffWorld, privacy *userVariantPrivacy, closing *caseClose) {
 		// 1. install.sh leaves Dana with the command that goes on from it. The one line after it is §45.13's, on the
 		// daily check for updates.
 		laptop, said := world.newInst8Computer(ctx, t, "laptop")
@@ -252,5 +289,35 @@ func TestE2eUserInst8(t *testing.T) {
 		if help := laptop.Do(ctx, t, 0, "ur", "setup", "--help"); !strings.Contains(help, inst8Help) {
 			t.Errorf("ur setup --help says\n%s", help)
 		}
-	}})
+
+		// What the shared close holds the case to: two laptops admitted by the phone, and one session in Dana's vault.
+		screens := closing.Screens()
+		screens.Showed("laptop", "ur setup", rest)
+		screens.Says("laptop", "ur setup", "claude set up, sealed ", "start a new claude session to use ur")
+		closing.Effects().Did(inst7RunEffect, script.SessionId)
+		closing.Effects().Read(inst7RunEffect, func(ctx context.Context) ([]string, error) {
+			runs, err := record.runs(ctx)
+			keys := []string{}
+			for _, run := range runs {
+				keys = append(keys, run.key())
+			}
+			return keys, err
+		})
+		screens.Reads("phone", inst7RunView, func(ctx context.Context) (string, error) {
+			runs, err := record.runs(ctx)
+			var shown strings.Builder
+			for _, run := range runs {
+				shown.WriteString(run.key() + "\n" + strings.Join(run.Prompts, "\n") + "\n")
+			}
+			return shown.String(), err
+		})
+		screens.Says("phone", inst7RunView, script.SessionId, script.Prompt)
+		closing.expect(&caseNetwork{
+			network: world.Network, client: world.Owner.Follower().Client(),
+			deviceNames: map[sidecar.Id]string{world.Owner.Sidecar().Identity().SidecarId: "first device", world.Phone.app.Core().Identity().SidecarId: "phone",
+				laptop.Binding.SidecarId: laptop.Name, second.Binding.SidecarId: second.Name},
+			draws:      map[string]int64{sidecar.QuotaMeterEvs: int64(len(script.Prompt))},
+			statements: []string{"sidecar_admit by first device", "sidecar_admit by phone", "repo_create(vault) by first device", "sidecar_admit by phone"},
+		})
+	})
 }

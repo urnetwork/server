@@ -148,15 +148,26 @@ func (self *userImportRoomWorld) gotUsage(t testing.TB) (reached map[string]uint
 	return reached, refused
 }
 
-// As userToolWorld's, for a person with enclaves. api keeps the answer of each one-command admin token's use, so that a
-// retry gets the same one (DESIGN §7.8), and the auth key an incarnation enrolls by is such an answer: it may stand in
-// that table and nowhere else, and only once it admits nobody, its use spent or its time over.
+// As userToolWorld's, for a person with enclaves.
 func (self *userImportRoomWorld) requirePrivate(t testing.TB, values map[string]string) {
 	t.Helper()
-	for _, kind := range []string{"auth_key", "enclave_auth_key"} {
-		if err := self.T3().Net().Capture().ExpectCredential(kind, sidecartest.PrivacyClassPostgres, "postgres admin_token_use"); err != nil {
-			t.Fatal(err)
-		}
+	self.expectKeptAuthKeys(t)
+	self.userToolWorld.requirePrivate(t, values)
+}
+
+// Where the auth key an incarnation enrolls by may stand: in api's answer that mints it and the enrollment that spends
+// it, and, as the answer of a one-command admin token's use, which api keeps so that a retry gets the same one (DESIGN
+// §7.8), in that one table, where it must admit nobody by now, its use spent or its time over.
+func (self *userImportRoomWorld) expectKeptAuthKeys(t testing.TB) {
+	t.Helper()
+	capture := self.T3().Net().Capture()
+	if err := errors.Join(
+		capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassHandler, "api response body"),
+		capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassHandler, "api request body"),
+		capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassPostgres, "postgres admin_token_use"),
+		capture.ExpectCredential("auth_key", sidecartest.PrivacyClassPostgres, "postgres admin_token_use"),
+	); err != nil {
+		t.Fatal(err)
 	}
 	kept, live := 0, 0
 	server.Db(t.Context(), func(conn server.PgConn) {
@@ -167,10 +178,9 @@ func (self *userImportRoomWorld) requirePrivate(t testing.TB, values map[string]
 				ON auth_key.auth_key_id::text = convert_from(admin_token_use.result, 'UTF8')::json->>'auth_key_id'
 		`, server.NowUtc()).Scan(&kept, &live))
 	})
-	if kept == 0 || live != 0 {
+	if (kept == 0) != self.settings.EnrollsNone || live != 0 {
 		t.Errorf("api keeps the answers of %d auth keys, %d of which still admit a device", kept, live)
 	}
-	self.userToolWorld.requirePrivate(t, values)
 }
 
 // Runs check once an import's own card is on the phone, before Dana answers it. Nil ends it.

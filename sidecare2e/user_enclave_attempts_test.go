@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -201,6 +203,8 @@ type userEnc7Race struct {
 	from    int
 	tries   []*userEnc7Try
 	stalls  []*computetest.ScriptedStall
+	// where each attempt is held again, its change made
+	changed []*computetest.ScriptedStall
 }
 
 // Starts a run whose attempts make changes, and answers once every one of them has asked its model and is held there.
@@ -221,7 +225,9 @@ func (self *userEnc7Desk) race(ctx context.Context, t testing.TB, prompt string,
 				}),
 				userBot9Call(t, callId(index), "bash", map[string]any{"command": fmt.Sprintf("sed -i 's|%s|%s|' sum.go", userEnc7Broken, change.line)}),
 			}})
-		rest = append(rest, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: userBot11Worker, AfterToolCallId: callId(index)}, Text: []string{"The change is in."}})
+		changed := computetest.NewScriptedStall(0)
+		race.changed = append(race.changed, changed)
+		rest = append(rest, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: userBot11Worker, AfterToolCallId: callId(index)}, Stall: changed, Text: []string{"The change is in."}})
 		if !change.pass {
 			// the failed check goes back once in each of the run's own three goes at it
 			for range userBot10Answers - 1 {
@@ -272,9 +278,32 @@ func (self *userEnc7Desk) race(ctx context.Context, t testing.TB, prompt string,
 	return race
 }
 
-// Lets every attempt go on.
-func (self *userEnc7Race) release() {
-	for _, stall := range self.stalls {
+// Lets the attempts make their changes, and then go on. The changes come one after the other: the enclave runs a kind of
+// command it has not measured yet alone, and hands the next one back as a queued job (K-97). Once all are made, each is
+// in its own copy and none in the workspace.
+func (self *userEnc7Desk) release(ctx context.Context, t testing.TB, race *userEnc7Race) {
+	t.Helper()
+	for index, stall := range race.stalls {
+		stall.Release()
+		select {
+		case <-race.changed[index].Reached():
+		case <-ctx.Done():
+			t.Fatalf("%d of %d attempts made their changes: %v\n%s", index, len(race.stalls), ctx.Err(), userParShown(self.feed.shown()[race.from:]))
+		}
+	}
+	made, want := []string{}, []string{}
+	for _, dir := range self.copyDirs(t) {
+		made = append(made, self.sum(t, dir))
+	}
+	for _, try := range race.tries {
+		want = append(want, try.line)
+	}
+	slices.Sort(made)
+	slices.Sort(want)
+	if line := self.sum(t, self.workspace); line != userEnc7Broken || !slices.Equal(made, want) {
+		t.Errorf("before a check, the workspace holds %q and the copies %q, want %q", line, made, want)
+	}
+	for _, stall := range race.changed {
 		stall.Release()
 	}
 }
@@ -447,7 +476,7 @@ func (self *userEnc7Desk) testOnePasses(ctx context.Context, t testing.TB, agent
 		return agent.id
 	})
 	self.turns(t, userEnc7Reports(), userBot11Advice(userBot11Mentor, "PASS", nil))
-	race.release()
+	self.release(ctx, t, race)
 	own := self.ended(t, agent.id, race.from)
 	self.checkKept(ctx, t, race, own, race.made("return a + b"))
 	// with one passing, nobody is asked to choose
@@ -479,10 +508,18 @@ func (self *userEnc7Desk) testMentorPicks(ctx context.Context, t testing.TB, age
 		t.Fatal(err)
 	}
 	before := len(self.consults(t, agent, userBot11Mentor))
+	// what the terminal prints of this request: it first shows the run so far, then the request as Sam typed it and as
+	// the run took it
+	since := func(output string) string {
+		if parts := strings.SplitN(output, prompt, 3); len(parts) == 3 {
+			return parts[2]
+		}
+		return ""
+	}
 	race := self.race(ctx, t, prompt, changes, func() string {
 		go func() {
 			output, err := userBotFileTerminalUntil(ctx, self.desk.build.cli, agent.Name(), prompt, func(output string) bool {
-				_, rest, found := strings.Cut(output, "Attempt 3 · ")
+				_, rest, found := strings.Cut(since(output), "Attempt 3 · ")
 				return found && strings.Contains(rest, "Checked: ")
 			})
 			terminal <- printed{output: output, err: err}
@@ -493,8 +530,9 @@ func (self *userEnc7Desk) testMentorPicks(ctx context.Context, t testing.TB, age
 	// not the first that passed, which is what the run would keep unasked
 	winner := passing[1]
 	judge := computetest.NewScriptedStall(0)
-	self.turns(t, userBot11Advice(userBot11Mentor, fmt.Sprint(winner.index), judge), userEnc7Reports(), userBot11Advice(userBot11Mentor, "PASS", nil))
-	race.release()
+	// the mentor had its one last look at this agent's work in step 1
+	self.turns(t, userBot11Advice(userBot11Mentor, fmt.Sprint(winner.index), judge), userEnc7Reports())
+	self.release(ctx, t, race)
 	agent.awaitStall(ctx, t, judge)
 	asked := self.consults(t, agent, userBot11Mentor)[before:]
 	if len(asked) != 1 || !userBot9Holds(asked[0], userEnc7Judge) || !userBot9Holds(asked[0], prompt) {
@@ -531,8 +569,9 @@ func (self *userEnc7Desk) testMentorPicks(ctx context.Context, t testing.TB, age
 		case try.pass:
 			status, cost = "passed", "$0.01"
 		}
-		if line := fmt.Sprintf("Attempt %d · %s · %s", try.index, status, cost); strings.Count(shown.output, line) != 1 {
-			t.Errorf("ur harness does not print %q once\n%.4000q", line, shown.output)
+		output := since(shown.output)
+		if line := fmt.Sprintf("Attempt %d · %s · %s", try.index, status, cost); strings.Count(output, line) != 1 {
+			t.Errorf("ur harness does not print %q once\n%q", line, output[max(0, len(output)-4000):])
 		}
 	}
 }
@@ -582,7 +621,8 @@ func (self *userEnc7Desk) testCard(ctx context.Context, t testing.TB) {
 	}
 	program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: name, Description: "Mends what the day broke", Entry: name, Trusted: true,
 		Agents: []sidecar.ProgramAgent{{Role: "Mender", Spec: sidecar.HarnessAgentSpec{Name: name, Profile: sidecar.HarnessProfileEnclave, Model: userBot11Worker,
-			Mentor: userBot11Mentor, Instructions: "Do what Sam asks.", Tools: []string{"bash", "edit", sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentLaunch},
+			// Sam reads what the program did, so she takes no independent reviewer for it
+			Mentor: userBot11Mentor, Reviewer: &sidecar.HarnessReviewer{Model: "auto", On: false}, Instructions: "Do what Sam asks.", Tools: []string{"bash", "edit", sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentLaunch},
 			Budget: &sidecar.HarnessBudget{Id: sidecar.NewId(), RunNanoUsd: userEnc7Budget}}}},
 		Inputs: []sidecar.ProgramInput{{Name: "work", Kind: sidecar.ProgramInputText, Prompt: "What to mend"}},
 	}
@@ -631,12 +671,12 @@ func (self *userEnc7Desk) testCard(ctx context.Context, t testing.TB) {
 		return started.Agent.String()
 	})
 	self.turns(t, userEnc7Reports(), userBot11Advice(userBot11Mentor, "PASS", nil))
-	race.release()
+	self.release(ctx, t, race)
 	self.checkKept(ctx, t, race, self.ended(t, race.agentId, race.from), race.made("return a + b"))
 	leave(started)
 
 	pick := card(desk.laptop, false)
-	programs := desk.laptop.app.Programs()
+	programs := self.signedInApp(ctx, t).Programs()
 	if err := programs.SetSingleAttempt(program.Id.String(), pick.Version.String(), true, false); err == nil {
 		t.Error("the card changed without Sam's yes")
 	}
@@ -656,6 +696,43 @@ func (self *userEnc7Desk) testCard(ctx context.Context, t testing.TB) {
 	started = start(prompt)
 	self.checkMended(t, self.checkSingle(t, started.Agent.String(), started.Run, userBot11Worker, from, len(turns)))
 	leave(started)
+}
+
+// Sam's app on her laptop, signed in as she is and opened at the laptop's daemon on her network, which a change on a
+// program's card needs.
+func (self *userEnc7Desk) signedInApp(ctx context.Context, t testing.TB) *sdk.Sidecar {
+	t.Helper()
+	desk := self.desk
+	// what the app asks a daemon as it opens: whose device it runs, how that device enrolled and what happens on it
+	daemon := desk.laptop.git.daemon
+	for _, method := range []*sidecar.DaemonMethod{safeDeskStatusMethod(desk.laptop.core), sidecar.DaemonSidecarEnrollmentMethod(), sidecar.DaemonEventsMethod(daemon.Events())} {
+		if err := daemon.RegisterMethod(method); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// the installed app looks for the daemon of the default instance
+	home := desk.laptop.cli.home
+	instance := sdk.DefaultSidecarSettings().Instance
+	if err := os.Symlink(desk.laptop.cli.instance+".sock", filepath.Join(home, "ur", instance+".sock")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", home)
+	api := desk.space.GetApi()
+	previous := api.GetByJwt()
+	defer api.SetByJwt(previous)
+	api.SetByJwt(session.NewByJwt(desk.network.NetworkId, desk.network.OwnerUserId, "sam", false, false).Testing_Sign())
+	signedIn, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "Sam's laptop", DeviceSpec: "synthetic laptop"})
+	if err != nil || signedIn == nil || signedIn.Error != nil || signedIn.ByClientJwt == "" {
+		t.Fatalf("sign the laptop's app in: %+v, %v", signedIn, err)
+	}
+	api.SetByJwt(signedIn.ByClientJwt)
+	app := api.OpenDesktopSidecar(nil)
+	if app == nil {
+		t.Fatalf("the signed-in app does not open the laptop's daemon, whose device is %+v and enrolled as %+v",
+			desk.laptop.core.Status(), desk.laptop.core.Enrollment())
+	}
+	t.Cleanup(app.Close)
+	return app
 }
 
 // Sam asks for a fix in her enclave: three attempts, the passing one kept, the mentor's choice where two pass, one where
@@ -689,7 +766,7 @@ func TestE2eUserEnc7Alone(t *testing.T) {
 		})
 		passing := slices.DeleteFunc(slices.Clone(race.tries), func(try *userEnc7Try) bool { return !try.pass })
 		first := sam.turns(t, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: userBot11Worker, UserText: userEnc7Judge}, Text: []string{fmt.Sprint(passing[1].index)}}, userEnc7Reports())
-		race.release()
+		sam.release(ctx, t, race)
 		sam.checkKept(ctx, t, race, sam.ended(t, agent.id, race.from), passing[1])
 		judged := slices.DeleteFunc(sam.model.Calls(), func(call *computetest.ScriptedCall) bool { return call.Turn != first })
 		if len(judged) != 1 || len(judged[0].Request.Tools) != 0 || *judged[0].Request.RunId != agent.Run().Id() {
