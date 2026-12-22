@@ -106,7 +106,10 @@ func TestComputeSearchEndToEnd(t *testing.T) {
 		world.publishClause()
 
 		// The disclosure comes before a byte leaves, the clause before anything is held.
-		device.requireRefused(ctx, "an observatory before the disclosure", sidecar.WebSearchCodeDisclosureRequired)
+		var disclosure *sidecar.DisclosureRequiredError
+		if answer, err := device.search(ctx, "an observatory before the disclosure"); !errors.As(err, &disclosure) || disclosure.Id != "search:parallel" || disclosure.Version != 1 {
+			t.Fatalf("a search before the disclosure answered %+v, %v", answer, err)
+		}
 		if requests := world.parallel.Requests(); len(requests) != 0 {
 			t.Fatalf("%d requests reached the gateway before the disclosure", len(requests))
 		}
@@ -379,8 +382,9 @@ func TestComputeSearchRetryGetsTheSameAuthorization(t *testing.T) {
 			t.Fatalf("the gateway settled %d payments", len(settlements))
 		}
 
+		// Its ticket went with the signer's answer, and the ledger takes no second hold under a finished operation's key.
 		world.finishSearches(ctx, 1, device.networkId())
-		requireSearchBrokerRefusal(t, "a retry past its charge", again(device, searchFixtureAmount), string(computeservice.ComputeRefusalCapacity), computeservice.ComputeSearchCapacityReasonInFlight)
+		requireSearchBrokerRefusal(t, "a retry past its charge", again(device, searchFixtureAmount), string(computeservice.ComputeRefusalCapacity), computeservice.ComputeSearchCapacityReasonLedger)
 		device.requireBalance(ctx, "after settlement", searchFixturePrice, 0)
 		world.requireSignerDay(ctx, minute, 1, 1, 1, 0)
 	})

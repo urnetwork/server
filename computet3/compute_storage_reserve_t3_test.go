@@ -206,12 +206,13 @@ func TestComputeStorageReserveUnfundedJoinsTheOverLimitList(t *testing.T) {
 
 		dana.storageHour(hours[1], 60*computeT3Gb)
 		reserve := dana.storageReserve()
-		held := settings.StorageRetentionTargetNanoUsd(30*computeT3Gb) - controller.ComputeStorageHourNanoUsd(settings, 60*computeT3Gb)
+		// the reserve keeps what it has: the balance pays the hour, and nothing toward the growth
+		held, hour := settings.StorageRetentionTargetNanoUsd(30*computeT3Gb), controller.ComputeStorageHourNanoUsd(settings, 60*computeT3Gb)
 		if reserve.AmountNanoUsd != held || *reserve.TargetNanoUsd != settings.StorageRetentionTargetNanoUsd(60*computeT3Gb) {
 			t.Fatalf("the unfunded reserve: %+v, want %d held", reserve, held)
 		}
 		balance := dana.balance()
-		if balance.StorageReserve == nil || balance.StorageReserve.Funded || balance.BalanceNanoUsd != computeT3Usd(0.40) {
+		if balance.StorageReserve == nil || balance.StorageReserve.Funded || balance.BalanceNanoUsd != computeT3Usd(0.40)-hour {
 			t.Errorf("the balance route: %+v, %+v", balance, balance.StorageReserve)
 		}
 		limitKey, limit, used, upgrade, found := dana.storageRefusal()

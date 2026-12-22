@@ -192,6 +192,7 @@ func computeApiRoutes() []*router.Route {
 	controller.InstallComputeAutoRenew()
 	controller.InstallComputeNotices()
 	installComputeTierPrices()
+	controller.InstallComputeCreditTerms()
 	controller.InstallComputeRefunds()
 	mount := &computeApiMount{settings: DefaultComputeApiMountSettings()}
 	return []*router.Route{

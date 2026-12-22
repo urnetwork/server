@@ -231,7 +231,7 @@ func TestE2eUserStart5HostedSDKRecoveryEntry(t *testing.T) {
 		}
 		for _, finding := range capture.Scan() {
 			if finding.Needle == userStart5EntryCaptureLabel || strings.HasPrefix(finding.Needle, "recovery_") {
-				t.Fatal("the fixture captured private recovery material outside the input or core")
+				t.Fatalf("the fixture captured private recovery material outside the input or core: %s", finding)
 			}
 		}
 
@@ -244,7 +244,7 @@ func TestE2eUserStart5HostedSDKRecoveryEntry(t *testing.T) {
 			files: []*caseRepoFile{{repo: core.EvsClient().Repo(existing.repoId), path: userRecoveryPath,
 				versions: []*caseFileWrite{{"laptop", len(userRecoveryFile)}}}},
 			statements: append(slices.Clone(userRecoveryDataStatements), "sidecar_admit by laptop", "recovery_bind by donor phone",
-				"sidecar_admit by "+caseRecoverySigner),
+				"authority_proposal by "+caseRecoverySigner),
 		}, &caseNetwork{
 			network: unrelated.T3Network, client: unrelated.Owner().Follower().Client(),
 			deviceNames: map[sidecar.Id]string{unrelated.Owner().Sidecar().Identity().SidecarId: "another person's laptop"},

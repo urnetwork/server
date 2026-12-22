@@ -312,9 +312,8 @@ type tmplCiEnclave struct {
 	// The command lines run for each template, in order, and those run with no deadline.
 	ran     map[string][]string
 	endless []string
-	// What the enclave holds of the last run and the last evaluation, for the device that reads them.
+	// What the enclave holds of the last run, for the device that reads it.
 	checks func(sidecar.ProgramTemplateReadScope) *sidecar.ProgramTemplateCheckEvidence
-	report func(sidecar.ProgramTemplateReadScope) *sidecar.ProgramTemplateReportEvidence
 }
 
 // The bytes of a tool the inventory holds: the script that answers for it, under its name and version.
@@ -427,12 +426,9 @@ func (self *tmplCiEnclave) ReadTemplateChecks(ctx context.Context, scope sidecar
 	return self.checks(scope), ctx.Err()
 }
 
-// See sidecar.ProgramTemplateReportReader.
+// See sidecar.ProgramTemplateReportReader. Nothing in the product evaluates a rule (TestE2eUserTmpl15).
 func (self *tmplCiEnclave) ReadTemplateReport(ctx context.Context, scope sidecar.ProgramTemplateReadScope) (*sidecar.ProgramTemplateReportEvidence, error) {
-	if self.report == nil {
-		return nil, sidecar.ErrProgramTemplateUnavailable
-	}
-	return self.report(scope), ctx.Err()
+	return nil, sidecar.ErrProgramTemplateUnavailable
 }
 
 // One install's checkout in the enclave.
