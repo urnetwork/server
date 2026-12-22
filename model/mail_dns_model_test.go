@@ -107,6 +107,19 @@ func TestMailDnsSetupPollKeepsRetries(t *testing.T) {
 	}
 }
 
+// While a fix propagates, a device's or a person's shows as checking, and the server's own repair prompts no one.
+func TestMailDnsFixPrompt(t *testing.T) {
+	settings := DefaultMailDnsSettings()
+	for by, prompt := range map[string]string{"": "hidden", "server": "hidden", "device": "checking", "person": "checking"} {
+		check := mailDnsCheck{MailRecord: MailRecord{State: "propagating", Reason: "waiting_for_dns", FixedBy: by}, kind: "label"}
+		for _, admin := range []bool{true, false} {
+			if got := check.prompt(settings, admin); got != prompt {
+				t.Errorf("a fix by %q prompts %s, admin %t", by, got, admin)
+			}
+		}
+	}
+}
+
 // Exercise both bounds of the per-kind repair limit, including equality.
 func TestMailDnsRepairBreaker(t *testing.T) {
 	for _, test := range []struct {

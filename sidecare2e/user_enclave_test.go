@@ -111,6 +111,7 @@ func (self *userEnc5Sam) requireNothingBeforeCreate(ctx context.Context, t testi
 	t.Helper()
 	pickers := map[*userEnc5Device]*userEnc5Picker{}
 	for _, device := range devices {
+		google, aws, opened := len(self.gcp.Calls()), len(self.aws.Calls()), device.browser.count()
 		answer, err := userEnc5Answer(ctx, t, device, "list the clouds", func(callback connect.ApiCallback[*sdk.SidecarBytes]) {
 			device.app.CloudSetup().Clouds(callback)
 		})
@@ -119,8 +120,8 @@ func (self *userEnc5Sam) requireNothingBeforeCreate(ctx context.Context, t testi
 			offers[0].Cloud != sidecar.CloudAws || offers[1].Cloud != sidecar.CloudGcp {
 			t.Fatalf("Sam's %s offers other clouds: %+v, %v", device.name, answer, err)
 		}
-		if len(self.gcp.Calls()) != 0 || len(self.aws.Calls()) != 0 || device.browser.count() != 0 {
-			t.Fatal("listing the clouds reached one, or opened the browser")
+		if len(self.gcp.Calls()) != google || len(self.aws.Calls()) != aws || device.browser.count() != opened {
+			t.Errorf("listing the clouds on Sam's %s reached one, or opened the browser", device.name)
 		}
 		picker := device.projects(ctx, t)
 		if !*picker.Projects[0].BillingEnabled {
@@ -131,12 +132,12 @@ func (self *userEnc5Sam) requireNothingBeforeCreate(ctx context.Context, t testi
 		})
 		pickers[device] = picker
 
-		aws := device.plan(ctx, t, userEnc5Spec(sidecar.CloudAws))
+		plan := device.plan(ctx, t, userEnc5Spec(sidecar.CloudAws))
 		monthlyVm := int64(userEnc5AwsSmallNanoUsd) * 730 / 1000
-		monthlyDisk := int64(userEnc5AwsDiskNanoUsd) * (aws.Spec.DiskByteCount >> 30) * 730 / 1000
-		if aws.MachineType != "m6a.large" || aws.Currency != "USD" || aws.ShapeMicros != monthlyVm || aws.DiskMicros != monthlyDisk ||
-			aws.MonthlyMicros != monthlyVm+monthlyDisk || monthlyDisk == 0 {
-			t.Errorf("AWS's price on Sam's %s: %+v, want %d and %d micro-USD a month", device.name, aws, monthlyVm, monthlyDisk)
+		monthlyDisk := int64(userEnc5AwsDiskNanoUsd) * (plan.Spec.DiskByteCount >> 30) * 730 / 1000
+		if plan.MachineType != "m6a.large" || plan.Currency != "USD" || plan.ShapeMicros != monthlyVm || plan.DiskMicros != monthlyDisk ||
+			plan.MonthlyMicros != monthlyVm+monthlyDisk || monthlyDisk == 0 {
+			t.Errorf("AWS's price on Sam's %s: %+v, want %d and %d micro-USD a month", device.name, plan, monthlyVm, monthlyDisk)
 		}
 	}
 	// a sign-in's ten minutes pass before he picks
@@ -202,7 +203,7 @@ func (self *userEnc5Sam) begin(ctx context.Context, t testing.TB, device *userEn
 // A create refused before it names a stack.
 func (self *userEnc5Device) refuseCreate(ctx context.Context, t testing.TB, planId *sdk.Id, code string) {
 	t.Helper()
-	create := &userEnc5Create{device: self, heard: make(chan *sdk.SidecarCloudResource, 16)}
+	create := newUserEnc5Create(self, nil)
 	self.app.CloudSetup().Create(planId, create)
 	if resource := create.failed(ctx, t, code); resource.ResourceId != nil {
 		t.Fatalf("a refused plan named a machine: %+v", resource)

@@ -239,6 +239,10 @@ func runUserPar11Laptop(t *testing.T) {
 	settings.HostClass = sdk.SidecarHostClassDesktop
 	settings.StateDir = input.StateDir
 	settings.Components.Add(sdk.SidecarComponentEvs)
+	if input.StoreAtHome {
+		// the store of another device is reached over the network's sockets
+		settings.Components.Add(sdk.SidecarComponentSockets)
+	}
 	keys, err := openUserPar11Keys(input.KeyPath)
 	if err != nil {
 		t.Fatal(err)
@@ -588,6 +592,9 @@ type userPar11Rig struct {
 	phone    *userSdkPhone
 	record   *sidecar.SidecarRecord
 	link     userPar11Cut
+	// how long what waits on the laptop may take to land once it reaches the store
+	// again
+	landing time.Duration
 	// looks for texts of the run wherever a service could read them
 	checkPrivate func(t testing.TB, private []string)
 }
@@ -597,7 +604,7 @@ type userPar11Rig struct {
 func newUserPar11Rig(ctx context.Context, t testing.TB, world *World, laptop, phone *userSdkPhone, vaultId sidecar.Id) *userPar11Rig {
 	t.Helper()
 	rig := &userPar11Rig{world: world, vaultId: vaultId, laptopId: laptop.app.Core().Identity().SidecarId, phone: phone,
-		record: userBot4Record(t, phone.app.Core())}
+		record: userBot4Record(t, phone.app.Core()), landing: 30 * time.Second}
 	if err := rig.record.PrepareDirectWrites(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -862,7 +869,7 @@ func awaitUserPar11Run(ctx context.Context, t testing.TB, rig *userPar11Rig, run
 	t.Helper()
 	callIds := task.callIds()
 	var reading *userPar11Reading
-	awaitPassiveVaultT3(t, ctx, "the whole run on the phone", func(ctx context.Context) (bool, error) {
+	awaitPassiveVaultWithinT3(t, ctx, rig.landing, "the whole run on the phone", func(ctx context.Context) (bool, error) {
 		reading = readUserPar11Run(ctx, t, rig, runId)
 		reading.checkPrefix(t, task)
 		return len(reading.callIds) == len(callIds) && len(reading.view.Calls) == len(callIds)+1, nil

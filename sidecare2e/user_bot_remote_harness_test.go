@@ -917,6 +917,7 @@ func refuseUserBot5Stream(ctx context.Context, t testing.TB, link *userBot5Link,
 // In a Team another member tries: Ben's device lists none of Dana's harnesses and opens none, by her desktop's id or
 // its run's. Dana's own phone, in the same Team, drives the desktop as at home.
 func TestE2eUserBot5OtherMember(t *testing.T) {
+	reportUserCase(t, "BOT-5", "node")
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model := newUserBotFileModel(t, nil)

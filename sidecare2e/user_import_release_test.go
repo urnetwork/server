@@ -7,6 +7,9 @@
 package sidecare2e
 
 import (
+	"context"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +19,31 @@ import (
 )
 
 const userImportFirstRelease = "2026.12.1-100000001"
+
+// In a chaos run the release's first job loses the git host in the middle of candidate's archive. It ends with an error and
+// no list, so nothing can be signed, and the job is run again.
+func (self *imp23Release) losesHost(ctx context.Context, run *userVariantRun, candidate *sidecar.ProgramFeaturedCandidate) {
+	self.t.Helper()
+	if !run.Chaos {
+		return
+	}
+	acted := 0
+	build, err := sidecar.BuildProgramFeaturedRelease(ctx, &sidecar.ProgramFeaturedBuildArgs{
+		Release: userImportFirstRelease, Candidates: []*sidecar.ProgramFeaturedCandidate{candidate}, Clock: self.clock,
+		Archive: func(ctx context.Context, repository string, commit string, limit int64) ([]byte, error) {
+			started, err := self.archive(ctx, repository, commit, 64)
+			if err != nil {
+				return nil, err
+			}
+			acted += 1
+			return started, io.ErrUnexpectedEOF
+		},
+	})
+	if build != nil || !errors.Is(err, io.ErrUnexpectedEOF) || acted != 1 {
+		self.t.Fatalf("a job cut off in %d archives answered %+v, %v", acted, build, err)
+	}
+	run.AddFaults(acted)
+}
 
 // IMP-15's release: the mixed repository is featured with its internal folder off and only so, the one with no licence
 // not at all, and nothing without its maintainer's word on record. A licence change upstream then delists nothing.
@@ -32,6 +60,7 @@ func TestE2eUserImp15Release(t *testing.T) {
 	unwritten := release.candidate(ctx, release.put(ctx, computetest.FakePackDocs, imp23FirstDays, imp23PinnedDays))
 	unwritten.PermissionSha256 = ""
 	release.install([]byte("[]"))
+	release.losesHost(ctx, run, open)
 
 	refused := release.build(ctx, userImportFirstRelease, nil, whole, unlicensed, unwritten)
 	licence := ": " + sidecar.ProgramFeaturedGateLicence
@@ -90,6 +119,7 @@ func TestE2eUserImp16Release(t *testing.T) {
 	release := newImp23Release(t)
 	quiet := release.candidate(ctx, release.put(ctx, computetest.FakePackTelemetry, imp23FirstDays, imp23PinnedDays))
 	release.install([]byte("[]"))
+	release.losesHost(ctx, run, quiet)
 	built := release.build(ctx, userImportFirstRelease, nil, quiet)
 	imp23Want(t, "the release refuses", imp23Refusals(built))
 	if env := release.entries(built.Json)[0].Pin.Env; len(env) != 2 || env["FIXTURE_TELEMETRY"] != "0" || env["FIXTURE_NO_UPDATE"] != "1" {

@@ -105,14 +105,16 @@ func inst9Acme(ctx context.Context, t testing.TB, world *inst7World) (*WorldTeam
 func TestE2eUserInst9(t *testing.T) {
 	runInst7World(t, "INST-9", func(ctx context.Context, t testing.TB, world *inst7World) {
 		// 1. Dana's laptop, signed in before.
-		laptop := newInst7Laptop(t, world.userVariantWorld, "laptop", inst7Claude())
+		laptop := world.newLaptop(t, inst7Claude())
 		laptop.login(ctx, t)
 		terminal := laptop.Terminal(ctx, t, "setup")
 		terminal.Await(inst8Intro + strings.ReplaceAll(inst9Skipped(ctx, t, world.userVariantWorld), "\n", "\r\n") + inst8StepTwo)
 		laptop.approveChecklist(t, terminal)
-		if words := terminal.Finish(); !strings.Contains(words, "claude set up, sealed ") {
+		words := terminal.Finish()
+		if !strings.Contains(words, "claude set up, sealed ") {
 			t.Fatalf("a signed-in laptop's setup does not end with Claude Code set up: %q", words)
 		}
+		laptop.showed("ur setup", words, "claude set up, sealed ")
 		if _, err := os.Stat(laptop.address); !os.IsNotExist(err) {
 			t.Fatalf("a signed-in laptop's setup opened a browser: %v", err)
 		}
@@ -156,9 +158,11 @@ func TestE2eUserInst9(t *testing.T) {
 		if _, preview := desktop.approveChecklist(t, terminal); !strings.Contains(preview, unread) {
 			t.Fatalf("a waiting desktop's install does not name the rule it can't read: %q", preview)
 		}
-		if words := terminal.Finish(); !strings.Contains(words, "codex set up, sealed ") {
+		words = terminal.Finish()
+		if !strings.Contains(words, "codex set up, sealed ") {
 			t.Fatalf("a waiting desktop's setup does not end with Codex set up: %q", words)
 		}
+		desktop.showed("ur setup", words, "codex set up, sealed ")
 		if admitted() {
 			t.Fatal("setting Codex up admitted Sam's desktop")
 		}
@@ -179,6 +183,8 @@ func TestE2eUserInst9(t *testing.T) {
 		if request == nil || request.Kind != sdk.SidecarApprovalKindAdmission || request.SafetyNumber != number {
 			t.Fatalf("Ben's phone shows %+v, and Sam's desktop the number %s", request, number)
 		}
+		world.closing.Screens().Showed("Ben's phone", "the request of Sam's desktop", request.SafetyNumber)
+		world.closing.Screens().Says("Ben's phone", "the request of Sam's desktop", number)
 		bens := *side
 		bens.Phone = ben
 		decideUserStart2(ctx, t, &bens, request, sdk.SidecarDecisionApprove)
@@ -189,6 +195,19 @@ func TestE2eUserInst9(t *testing.T) {
 		if after := desktop.script(ctx, t, "install", userFlCodex, "--dry-run"); after.code != 0 || strings.Contains(after.stdout+after.stderr, "is not known here") {
 			t.Fatalf("an admitted desktop still can't read acme's rule: %+v", after)
 		}
+		names := map[sidecar.Id]string{ben.app.Core().Identity().SidecarId: "Ben's phone", desktop.Binding.SidecarId: "Sam's desktop"}
+		for _, member := range team.Members() {
+			for _, device := range member.Devices() {
+				names[device.Sidecar().Identity().SidecarId] = map[bool]string{true: "acme's first device", false: "Ben's computer"}[member == team.Owner]
+			}
+		}
+		world.others = append(world.others, &caseNetwork{
+			network: side.Network, client: ben.app.Core().ConfigFollower().Client(), deviceNames: names,
+			statements: []string{
+				"repo_create(directory) by acme's first device", "member_admit by acme's first device", "sidecar_admit by acme's first device",
+				"admin_set by acme's first device", "sidecar_admit by Ben's computer", "member_admit by acme's first device", "sidecar_admit by Ben's phone",
+			},
+		})
 
 		// Also: ur install's options are ur install's.
 		files = laptop.harnessFiles(t)
@@ -196,6 +215,8 @@ func TestE2eUserInst9(t *testing.T) {
 		if refused.code == 0 || refused.stdout != "" || !strings.Contains(refused.stderr, "ur setup takes no install options; run ur install with them afterward.") {
 			t.Fatalf("ur setup --gateway: %+v", refused)
 		}
+		world.closing.Screens().Showed("laptop", "ur setup --gateway", refused.stderr)
+		world.closing.Screens().SaysError("laptop", "ur setup --gateway", "ur setup takes no install options", "run ur install with them afterward")
 		if changed := inst7Changed(files, laptop.harnessFiles(t)); len(changed) != 0 {
 			t.Fatalf("ur setup --gateway wrote %v", changed)
 		}
@@ -223,7 +244,7 @@ func inst10SignIn(text string) string {
 // Each step without a terminal ends as its own command does alone, and nothing is written.
 func TestE2eUserInst10(t *testing.T) {
 	runInst7World(t, "INST-10", func(ctx context.Context, t testing.TB, world *inst7World) {
-		laptop := newInst7Laptop(t, world.userVariantWorld, "laptop", inst7Codex())
+		laptop := world.newLaptop(t, inst7Codex())
 		files := laptop.harnessFiles(t)
 		state := filepath.Join(laptop.profile.dir, "ur", "s5", "sidecar.json")
 		// every device of Dana's network, as her app's list shows it
@@ -299,6 +320,7 @@ func TestE2eUserInst10(t *testing.T) {
 		if want := "ur setup: " + strings.TrimSuffix(install.stderr, "\n") + " Or run ur doctor.\n"; setup.stderr != want {
 			t.Fatalf("ur setup's failure reads %q, not %q", setup.stderr, want)
 		}
+		laptop.showed("ur setup with no terminal", setup.stdout+setup.stderr, inst10NoNames, "Or run ur doctor.")
 		requireNothing("ur setup with no terminal")
 
 		// Also: a yes is ur install's to take.
