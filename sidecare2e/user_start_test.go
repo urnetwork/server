@@ -38,6 +38,10 @@ func TestE2eUserStart1HostedEnrollment(t *testing.T) {
 // Dana signs up and anchors her first device. Her SDK app follows the signed
 // admission and retains its identity and private file across an app restart.
 func TestE2eUserStart1(t *testing.T) {
+	if os.Getenv("SIDECAR_E2E_VARIANT") == userVariantIsland {
+		runUserStart1Island(t, newUserVariantRun(t, "START-1", userVariantIsland))
+		return
+	}
 	qualification := readUserStart1Qualification(t)
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })

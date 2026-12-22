@@ -36,6 +36,10 @@ import (
 // STORE-1's hosted Git path. The SDK creates the repo and observes the signed
 // update. Stock Git uses the shipped helper and hooks on two daemon sockets.
 func TestE2eUserStore1(t *testing.T) {
+	if variant := os.Getenv("SIDECAR_E2E_VARIANT"); variant == userVariantStore || variant == userVariantIsland {
+		runUserStore1Native(t, newUserVariantRun(t, "STORE-1", userVariantStore, userVariantIsland))
+		return
+	}
 	requireUserSdkFixture(t)
 	stock := userStore1StockRunFor(t)
 	if stock != nil {
