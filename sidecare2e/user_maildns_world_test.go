@@ -613,6 +613,15 @@ func (self *maildnsSetNetwork) startLaptop(ctx context.Context, t testing.TB, re
 	mailSettings.Send.ResolverFactory = func() (*sidecar.MailSenderResolver, error) {
 		return &sidecar.MailSenderResolver{Doh: party, Anchors: anchors, DialAuthority: party.DialAuthority}, nil
 	}
+	// its receiver looks for its own record at the world's name servers, as often as somebody reads the mail records
+	receiverDoh := mailSettings.Receive.ResolverFactory
+	mailSettings.Receive.ResolverFactory = func() (*sidecar.MailReceiverResolver, error) {
+		receiver, err := receiverDoh()
+		if err == nil {
+			receiver.DialAuthority = party.DialAuthority
+		}
+		return receiver, err
+	}
 	_, err = self.laptop.Sidecar().MailWith(mailSettings)
 	check(err)
 	self.mail, err = world.StartMail(ctx, self.laptop, receive, mail)

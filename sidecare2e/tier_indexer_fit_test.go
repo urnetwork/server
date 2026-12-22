@@ -790,6 +790,33 @@ func tierArchiveStatus(receiver *sidecart3.T3Device, excluded []sidecar.SearchEx
 	return strings.Join(holding, "; ")
 }
 
+// When the phone sent each request of its search and when the indexer had each page, from now on: a phone that gives up
+// on its indexer does not say whether the page was late or the way to it. The caller removes the hooks.
+func watchTierRemote() func() string {
+	started := time.Now()
+	stateLock := sync.Mutex{}
+	steps := []string{}
+	sidecar.SetTestHooks(&sidecar.TestHooks{Barrier: func(name string, key string) {
+		step := ""
+		switch name {
+		case "search.remote.asked":
+			step = "asked"
+		case "search.remote.reply":
+			step = "page ready"
+		default:
+			return
+		}
+		stateLock.Lock()
+		defer stateLock.Unlock()
+		steps = append(steps, fmt.Sprintf("%s at %v", step, time.Since(started).Round(time.Millisecond)))
+	}})
+	return func() string {
+		stateLock.Lock()
+		defer stateLock.Unlock()
+		return strings.Join(steps, ", ")
+	}
+}
+
 // The requesting device must receive its result from the signed indexer.
 func requireTierRemote(ctx context.Context, t testing.TB, phone *sidecar.Sidecar, receiver *sidecart3.T3Device, message *tierIndexerMessage) {
 	t.Helper()
@@ -803,6 +830,8 @@ func requireTierRemote(ctx context.Context, t testing.TB, phone *sidecar.Sidecar
 	if err != nil {
 		t.Fatal(err)
 	}
+	steps := watchTierRemote()
+	defer sidecar.SetTestHooks(nil)
 	asked := time.Now()
 	stream, err := client.Search(window, &sidecar.MailSearchArgs{Text: strings.Fields(message.subject)[0], More: true})
 	if err != nil {
@@ -813,14 +842,14 @@ func requireTierRemote(ctx context.Context, t testing.TB, phone *sidecar.Sidecar
 	for {
 		page, progress, done, err := stream.Next()
 		if err != nil || progress.TooBroad || progress.FallbackReason != "" {
-			t.Fatalf("search more failed after %v: %v, %+v, the indexer holding %s", time.Since(asked), err, progress, tierArchiveStatus(receiver, progress.Excluded))
+			t.Fatalf("search more failed after %v (%s): %v, %+v, the indexer holding %s", time.Since(asked), steps(), err, progress, tierArchiveStatus(receiver, progress.Excluded))
 		}
 		hits = append(hits, page...)
 		if done {
 			if progress.Remote != sidecar.SearchRemoteStateAnswered || progress.RemoteBy == nil || *progress.RemoteBy != choices[0].SidecarId {
 				t.Fatalf("unexpected search more source: %+v", progress)
 			}
-			t.Logf("the named indexer returned %d mail hits in %v", len(hits), time.Since(asked))
+			t.Logf("the named indexer returned %d mail hits in %v (%s)", len(hits), time.Since(asked), steps())
 			break
 		}
 	}
