@@ -46,6 +46,8 @@ func newUserSdkWorld(t testing.TB, configure ...func(*WorldSettings)) (*World, *
 	allowed := map[string]bool{
 		"api." + host: true, "auth." + host: true, "evs." + host: true,
 		"gkm." + host: true, "sockets." + host: true, "dns." + host: true,
+		// A world that serves no compute answers here as its API does.
+		"compute." + host: true,
 	}
 
 	var api http.RoundTripper
