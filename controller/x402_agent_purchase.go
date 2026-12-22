@@ -498,6 +498,15 @@ func x402AgentPurchaseStep(networkId server.Id, step string, do func()) (failed 
 	return
 }
 
+// What the buyer of a network does next. The key it is given is an agent key,
+// which administers nothing (router.AllowAgentKeys), so the answer says so and
+// names what does: a buyer that kept only the key would have a network nobody
+// can manage or recover.
+const x402AgentNextStep = "Keep the api_key and the seedphrase: neither is shown again. " +
+	"Sign in with the key as Authorization: Bearer <api_key>, or exchange it at /oauth/token (grant_type client_credentials, client_id urn_agent_<api_key_id>) for the hosted MCP. " +
+	"The key opens clients and proxies, buys, and reads its own usage. It cannot administer the network: those routes answer it 403. " +
+	"To administer the network, make another key or recover it, sign in with the seedphrase: POST /auth/login with {\"seedphrase\": \"...\"} answers the network's token in network.by_jwt."
+
 // Answers an agent's purchase with no account whose payment settled, or was
 // broadcast (settleResponse): the network it made, its seedphrase and a key
 // minted for it, once. A key that cannot be minted leaves the seedphrase to
@@ -535,7 +544,7 @@ func x402AnswerAgentPurchase(
 			AgentOnly:   true,
 		},
 		Seedphrase: network.Seedphrase,
-		NextStep:   "Keep the api_key and the seedphrase: neither is shown again. Sign in with the key as Authorization: Bearer <api_key>, or exchange it at /oauth/token (grant_type client_credentials, client_id urn_agent_<api_key_id>) for the hosted MCP.",
+		NextStep:   x402AgentNextStep,
 	}
 	if settleResponse.pending() {
 		answer.Pending = true
@@ -553,7 +562,7 @@ func x402AnswerAgentPurchase(
 		minted = true
 	})
 	if !minted {
-		answer.NextStep = "The network was made and its key was not: sign in with the seedphrase and mint a key at POST /account/api-key. Keep the seedphrase: it is not shown again."
+		answer.NextStep = "The network was made and its key was not: sign in with the seedphrase (POST /auth/login) and mint a key at POST /account/api-key. Keep the seedphrase: it is not shown again."
 	}
 	// the day's free data, as every new network gets it
 	x402AgentPurchaseStep(networkId, "the day's free data", func() {
@@ -588,7 +597,7 @@ func X402WellKnownHandler(w http.ResponseWriter, r *http.Request) {
 		Resources: []string{},
 		Instructions: strings.Join([]string{
 			"URnetwork sells agents a Team month, data packs and compute credit over x402, chain-neutral.",
-			"POST a resource with no account to be quoted its terms (402); pay them, and the answer makes an agent-only network and gives its agent key once.",
+			"POST a resource with no account to be quoted its terms (402); pay them, and the answer makes an agent-only network and gives its agent key and its seedphrase once. The key uses the network and buys for it; only the seedphrase administers it.",
 			"Signed in (Authorization: Bearer <agent key>), the same routes buy for that network. GET /x402/skus lists every sku and price.",
 		}, " "),
 	}

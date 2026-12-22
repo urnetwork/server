@@ -20,7 +20,8 @@ package model
 // What its revoke ends, within a minute: every api request at once (the key's
 // row is read on each one), every MCP token minted for it at the MCP's next
 // check (ApiKeyUsable's cache holds a verdict 30 s), and every client and proxy
-// it opened (account_api_key_client), removed in the revoke itself.
+// it opened (account_api_key_client), removed in the revoke itself. Its deletion
+// and its expiry end the same, the clients by a task (agent_key_end.go).
 //
 // No key locks to a caller's address: that stays the existing per-proxy option
 // the Owner turns on. Nothing here keeps an address.
@@ -289,6 +290,9 @@ func setAgentKeyPolicyInTx(ctx context.Context, tx server.PgTx, policy *AgentKey
 		policy.PaymentCapNanoUsd,
 		policy.UpdateTime,
 	))
+	if policy.ExpireTime != nil {
+		scheduleAgentKeyEndInTx(ctx, tx, policy.NetworkId, policy.ApiKeyId, *policy.ExpireTime)
+	}
 }
 
 // The key's policy, or nil when it has none.
@@ -514,6 +518,7 @@ func RevokeApiKey(args *RevokeApiKeyArgs, clientSession *session.ClientSession) 
 			now,
 		).Scan(&revokeTime))
 		clientIds = apiKeyClientIdsInTx(clientSession.Ctx, tx, networkId, args.ApiKeyId)
+		scheduleAgentKeyEndInTx(clientSession.Ctx, tx, networkId, args.ApiKeyId, now.Add(agentKeyRevokeTaskDelay))
 	})
 	if !found {
 		return &RevokeApiKeyResult{Error: &AgentKeyPolicyError{Message: "No such key."}}, nil
@@ -589,8 +594,17 @@ func apiKeyOpenedClientInTx(ctx context.Context, tx server.PgTx, apiKeyId server
 // Records that the key opened the client, in the transaction that creates it,
 // so no client of the key exists unrecorded: its revoke removes the client,
 // the usage drain counts its bytes to the key, and its token is held to the
-// key's limits (agentKeyOfClient).
+// key's limits (agentKeyOfClient). A key that ended since its admission is
+// refused here, which rolls the client back (agent_key_end.go).
 func recordApiKeyClientInTx(ctx context.Context, tx server.PgTx, apiKeyId server.Id, networkId server.Id, clientId server.Id) {
+	if ended, _ := lockAgentKeyEndInTx(ctx, tx, apiKeyId, false); ended {
+		server.Raise(&proxyClientLimitRefusalError{
+			refusal: &AuthNetworkClientError{
+				AgentKeyRefused: AgentKeyRefusalRevoked,
+				Message:         AgentKeyRefusalMessage(ctx, apiKeyId, AgentKeyRefusalRevoked),
+			},
+		})
+	}
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`
