@@ -106,8 +106,6 @@ func caseBound(caseId string) time.Duration {
 
 func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 	closeSettings := sidecartest.DefaultCaseCloseSettings()
-	// what the close looks for since 2026-12-22 is read off every case's receipt before it fails one
-	closeSettings.TrialNotes = true
 	closeSettings.Bound = caseBound(caseId)
 	closeSettings.Leftovers.RootDirectories = []string{os.TempDir()}
 	// a test container runs nothing else as this user, and a device test's daemon may have left its parent
@@ -564,10 +562,8 @@ func (self *caseClose) hearDaemon(path string) (logPath string, read func(), ret
 			item.Open = func() (io.ReadCloser, error) { return nil, err }
 		}
 		item.Body = body
-		if !self.settings.Close.TrialNotes {
-			for _, line := range caseDaemonErrorLines(body) {
-				self.Surprises().Error(item.Name, line)
-			}
+		for _, line := range caseDaemonErrorLines(body) {
+			self.Surprises().Error(item.Name, line)
 		}
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -736,7 +732,7 @@ func (self *caseClose) turnOnWorld(t testing.TB) {
 			reading.Looked("Redis keys", redisKeyCount)
 			reading.Looked("table rows", rowCount)
 			if tables := storesReport.TablesNotRead(); 0 < len(tables) {
-				reading.Note("on trial, tables the scan did not find", strings.Join(tables, ", "))
+				reading.Findf("the scan found no table for %s", strings.Join(tables, ", "))
 			}
 			return reading, nil
 		})
@@ -787,24 +783,11 @@ func (self *caseClose) readDaemonLogs(ctx context.Context) (*sidecartest.CaseRea
 	}()
 	reading := sidecartest.NewCaseReading()
 	reading.Looked("daemons", daemonCount)
-	reading.Note("on trial, logs read", fmt.Sprint(len(items)))
-	empty, errorLines := 0, []string{}
-	for _, item := range items {
-		if len(item.Body) == 0 {
-			empty += 1
-		}
-		for _, line := range caseDaemonErrorLines(item.Body) {
-			errorLines = append(errorLines, item.Name+": "+line)
-		}
+	if len(items) < daemonCount {
+		reading.Findf("%d native daemons ran, and the logs of %d were read once they had ended", daemonCount, len(items))
 	}
-	reading.Note("on trial, empty logs", fmt.Sprint(empty))
-	reading.Note("on trial, error lines", strings.Join(errorLines[:min(len(errorLines), 40)], "\n"))
-	for index, finding := range self.currentCapture().FindIn(items) {
-		if !self.settings.Close.TrialNotes {
-			reading.Findf("%s", finding)
-			continue
-		}
-		reading.Note(fmt.Sprintf("on trial, finding %d", index), finding.String())
+	for _, finding := range self.currentCapture().FindIn(items) {
+		reading.Findf("%s", finding)
 	}
 	return reading, nil
 }
@@ -1415,7 +1398,6 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 	settings.Close.SettleTimeout = 5 * time.Second
 	// every finding prints, so that none of the planted hides behind another
 	settings.Close.FindingLimit = 1000
-	settings.Close.TrialNotes = false
 	closing := newCaseCloseFor(t, recorder, "HARNESS-4", settings)
 	plantedLeaseKey := "{sg_" + server.NewId().String() + "_0123456789abcdef}ix"
 	release := make(chan struct{})
