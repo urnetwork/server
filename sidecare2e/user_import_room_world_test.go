@@ -72,6 +72,8 @@ type userImportRoomWorldSettings struct {
 	Measured *userTeeEnclaves
 	// Lets the person's own devices run commands in the rooms over SSH.
 	Commands bool
+	// The egress of a room the person launches for their own agents, empty for the launch's default.
+	Egress string
 }
 
 type userImportRoomWorld struct {
@@ -529,7 +531,9 @@ func (self *userImportRoomWorld) launchAgents(ctx context.Context, t testing.TB,
 	}
 	set(true)
 	defer set(false)
-	target := self.sponsor.mustLaunch(ctx, self.sponsor.newSpec(name))
+	spec := self.sponsor.newSpec(name)
+	spec.Egress = self.settings.Egress
+	target := self.sponsor.mustLaunch(ctx, spec)
 	room := self.roomAt(target)
 	if room == nil {
 		t.Fatalf("%s has no room", name)

@@ -11,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -26,14 +28,13 @@ const (
 type par15RoomEdge struct {
 	stateLock sync.Mutex
 	listing   string
-	routed    bool
 }
 
-// See sidecar.EnclaveEgressTun.
+// See sidecar.EnclaveEgressTun: as the shipped daemon's, it opens no way out.
 func (self *par15RoomEdge) SetDefaultEgress(_ context.Context, on bool) error {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	self.routed = on
+	if on {
+		return sidecar.ErrEnclaveEgressNotApplied
+	}
 	return nil
 }
 
@@ -55,8 +56,8 @@ func (self *par15RoomEdge) List(context.Context, string, string) (string, error)
 	return self.listing, nil
 }
 
-// Applies the network settings Dana launched the room with, as its daemon does before it serves: the room takes no
-// command while it can't say what a command could reach.
+// Applies the one mode the shipped daemon applies before it serves, none (cli/cmd_enclave_daemon.go), which Dana launched
+// the room with: the room takes no run's command while what it applied is not what its settings say.
 func (self *par15RoomEdge) install(ctx context.Context, t testing.TB, core *sidecar.Sidecar) {
 	t.Helper()
 	firewall := sidecar.NewEnclaveHostFirewall(&sidecar.EnclaveHostFirewallArgs{System: self})
@@ -67,7 +68,7 @@ func (self *par15RoomEdge) install(ctx context.Context, t testing.TB, core *side
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := plan.Apply(ctx, &sidecar.EnclaveEgressState{Mode: sidecar.EnclaveEgressAuto}); err != nil {
+	if err := plan.Apply(ctx, &sidecar.EnclaveEgressState{Mode: sidecar.EnclaveEgressNone}); err != nil {
 		t.Fatal(err)
 	}
 	remove, err := core.InstallWebFetchEnclaveEgress(plan)
@@ -77,12 +78,26 @@ func (self *par15RoomEdge) install(ctx context.Context, t testing.TB, core *side
 	t.Cleanup(remove)
 }
 
+// What each of the two logged of the sessions between them, which no run prints.
+func par15SshLogs(world *userImportRoomWorld, ends ...*sidecart3.T3Sidecar) string {
+	lines := []string{}
+	for _, end := range ends {
+		for _, body := range world.T3().Net().Capture().Bodies(sidecartest.PrivacyClassLog, "sidecar "+end.Name) {
+			if line := strings.TrimSpace(string(body)); strings.Contains(line, "[ssh]") {
+				lines = append(lines, end.Name+" "+line)
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 // PAR-15 step 4's ssh_exec. Dana's laptop holds no ssh, and its agent runs a command in her enclave all the same: the
 // Harness's own client reaches it, checks its evidence and its registered key, and brings the command's output back.
 func TestE2eUserPar15Enclave(t *testing.T) {
 	qualification := readUserToolQualification(t, "PAR-15")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Commands, settings.Measured = "dana-par15", true, newUserTeeEnclaves(t)
+	settings.Egress = string(sidecar.EnclaveEgressNone)
 	settings.Disclosures = []*sidecar.ComputePolicyDisclosure{{Id: par15RoomDisclosure, Version: 1, GraceDays: 14, SinceMs: time.Now().Add(-time.Hour).UnixMilli(),
 		Locales: []*sidecar.ComputePolicyDisclosureText{{Locale: "en", Summary: "Synthetic text of the enclave's provider.",
 			Exposed: []string{"What the enclave's provider could see."}, Private: []string{"What the enclave's provider can't see."}}}}}
@@ -114,7 +129,8 @@ func TestE2eUserPar15Enclave(t *testing.T) {
 		turn := world.desk.prompt(ctx, agent, prompt)
 		remote, result := turn.call(t, "remote"), &sidecar.SshExecResult{}
 		if remote.failed {
-			t.Fatalf("ssh_exec in %s answered %q, the relay carried %s", par15RoomName, remote.text, relay.told())
+			t.Fatalf("ssh_exec in %s answered %q, the relay carried %s\n%s", par15RoomName, remote.text, relay.told(),
+				par15SshLogs(world, world.desk.device.T3Sidecar, room.room.guest))
 		}
 		want := sidecar.SshExecResult{Stdout: "checked " + note + "\n", Stderr: "one case skipped\n", ExitCode: 3}
 		if err := json.Unmarshal(remote.details, result); err != nil || *result != want {
