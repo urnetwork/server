@@ -2360,6 +2360,8 @@ func TestE2eUserDue17(t *testing.T) {
 	qualification := readDueCapacityQualification(t, "DUE-17")
 	settings := defaultDueHostWorldSettings("dana-due17")
 	settings.Agents = true
+	// Every tool fits the model, those that launch and await helpers among them.
+	settings.ContextWindow = 1 << 20
 	desktop, build := defaultDueHostSettings("desktop"), defaultDueHostSettings("build1")
 	desktop.Physical, desktop.Logical = 8, 8
 	desktop.Memory, desktop.Available = 64*gib, 40*gib
