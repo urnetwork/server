@@ -62,6 +62,18 @@ func TestE2eUserTier5(t *testing.T) {
 	runUserTierCredits(t)
 }
 
+// TIER-22. Sam's Community network verifies sam.example and serves blog.sam.example on the TLS edge, its CAA set naming
+// his own ACME account as a Team's does, and the check of mail records covers the domain in his app and in ur.
+func TestE2eUserTier22(t *testing.T) {
+	requireUserSdkFixture(t)
+	binary := requireUserTierStorageCli(t)
+	run := readUserTierStorageQualification(t, "TIER-22")
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		runUserTier22Domain(t, binary, run)
+	})
+	run.report(t)
+}
+
 // TIER-22's routing: Sam's home server routes his LAN on his Community network exactly as on his Pro one, each route
 // after his approval and for the device his policy names alone, and the Pro network's route outlives its plan.
 func TestE2eUserTier22Routes(t *testing.T) {
@@ -69,6 +81,29 @@ func TestE2eUserTier22Routes(t *testing.T) {
 	run := readUserTierStorageQualification(t, "TIER-22")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		runUserTier22Routes(t, run)
+	})
+	run.report(t)
+}
+
+// TIER-22's step down: Sam's Pro network serves two hosts of his domain. On Community, which includes one, only the one
+// past it is held back.
+func TestE2eUserTier22Downgrade(t *testing.T) {
+	requireUserSdkFixture(t)
+	run := readUserTierStorageQualification(t, "TIER-22")
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		runUserTier22Downgrade(t, run)
+	})
+	run.report(t)
+}
+
+// TIER-22's mail: Sam sends from hi@sam.example on Community, and his sixth message of the day waits for the next one
+// at the plan's five connections a day. A new network's first message from its own domain waits for its account's
+// verification.
+func TestE2eUserTier22Mail(t *testing.T) {
+	requireUserSdkFixture(t)
+	run := readUserTierStorageQualification(t, "TIER-22")
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		runUserTier22Mail(t, run)
 	})
 	run.report(t)
 }

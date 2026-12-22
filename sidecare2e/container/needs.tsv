@@ -22,3 +22,4 @@ TestE2eUserPay4Laptop	host-table	store5
 TestE2eUserStart1	host-table	store5
 TestE2eUserStart2	host-table	store5
 TestE2eUserStore1	host-table	store5
+TestE2eUserTier22Harness	host-table	store5
