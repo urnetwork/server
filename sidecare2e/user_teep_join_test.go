@@ -830,9 +830,10 @@ func TestE2eUserTeep11Beacon(t *testing.T) {
 }
 
 // TEEP-11's first Also without Chutes' written confirmation: a spend it never credits leaves its calls refused for
-// capacity once the balance runs out, and no USDC moves. DESIGN-COMPUTE 10.9 takes the provider out of the catalog where
-// that stands unresolved for 48 hours: the rota's act, which reads the recorded payments and records the gate failed. Its
-// models return once a spend is credited and the gate passes again.
+// capacity once the balance runs out, and no USDC moves. DESIGN-COMPUTE 10.9 has the provider leave the catalog where that
+// stands unresolved for 48 hours and names nobody to do it. No job counts the 48 hours and nothing pages at their end, so
+// this test records the failed gate itself, as an operator may: it shows what that record does, not that the leave comes
+// by itself. The models return once a spend is credited and the gate passes again.
 func TestE2eUserTeep11Unpaid(t *testing.T) {
 	const prompt, answer = "Juniper canary: when does the harbor open?", "Maple canary: at seven."
 	const unresolved = 48 * time.Hour
@@ -887,7 +888,8 @@ func TestE2eUserTeep11Unpaid(t *testing.T) {
 		world.reached("the empty account")
 		world.cutAt(ctx, 0, 1, dana)
 
-		// The rota finds the spend first among the recorded payments, uncredited for 48 hours, and fails the gate.
+		// The recorded payments show the spend uncredited for 48 hours. Nothing in the product acts on it: the test fails the
+		// gate in an operator's place.
 		payments, err := computemodel.ComputePaymentsSince(world.env, ctx, time.Unix(0, 0), 100)
 		if err != nil || len(payments) != 2 || payments[0].PaymentId != lost.PaymentId || payments[0].Credited() || !payments[1].Credited() ||
 			world.clock.Now().Sub(payments[0].PaidTime) < unresolved {
