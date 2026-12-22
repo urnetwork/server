@@ -46,6 +46,13 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	}
 	earlier("model/network_client_model.go: a client's own key, its post-quantum key's hash and its connections",
 		`(ckey|ckeypq)_`+caseRedisId+`|\{(ce|cen)_`+caseRedisId+`\}(count|message_[A-Za-z]+)|\{pcc_`+caseRedisId+`\}`)
+	earlier("model/network_client_model.go: how often a client's or a network's connections ended with an error, whose addresses are "+
+		"taken out of it", `\{(ce|cen)_`+caseRedisId+`\}message_[a-z]+ (tcp|udp)[46]? ipv[46]:port(->ipv[46]:port)?(: [a-z ]+)+`)
+	earlier("model/network_client_location_model.go: the locations there are, and the providers of one with their scores as another "+
+		"location sees them", `location_directory_v2|\{cs_[01]_[a-z]_`+caseRedisId+`_`+caseRedisId+`\}[acfms]_[lg](_[a-z0-9]+)*`)
+	earlier("model/search_provider_stats_model.go: how often each provider was found in an hour", `search_provider_match(_periods|\.[0-9]+)`)
+	earlier("model/network_client_reliability_model.go: what each provider's address, by its hash, did in a minute",
+		`client_reliability_stats(_blocks|\.[0-9]+(\.[0-9]+)?)`)
 	earlier("model/network_client_resident_model.go: a client's resident", `ncr_`+caseRedisId)
 	earlier("model/subscription_model.go: a network's plan and balances",
 		`pro_versioned:`+caseRedisId+`|\{account_balance_`+caseRedisId+`\}(np|npbc)`)

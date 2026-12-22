@@ -644,7 +644,8 @@ func (self *userImportRoomWorld) ownRoom(ctx context.Context, t testing.TB, name
 }
 
 // Accounts, in the close of the case that is running, for what the end of an enclave leaves in the logs of the devices
-// that knew it: one that was still opening a session with it gives that session up. Call it while rooms run.
+// that knew it: one that was still opening a session with it gives that session up, and one that still had something to
+// send it gets no contract for it. Call it while rooms run.
 func (self *userImportRoomWorld) expectRoomEnds(closing *caseClose, rooms ...*userImportRoom) {
 	self.t.Helper()
 	ids := []string{}
@@ -655,10 +656,17 @@ func (self *userImportRoomWorld) expectRoomEnds(closing *caseClose, rooms ...*us
 		}
 		ids = append(ids, identity.ClientId.String())
 	}
-	// at most one session from each device of each person's
-	if err := closing.Surprises().Expect("a device was still opening a session with an enclave that stopped or was removed", sidecartest.CaseSurpriseError,
-		`^\[tls\]`+caseRedisId+` client c=false (`+strings.Join(ids, "|")+`) completeHandshake failed: context canceled$`, 0, 2*len(rooms)*(1+len(self.people))); err != nil {
-		self.t.Fatal(err)
+	// at most one from each device of each person's
+	gone, mostCount := "("+strings.Join(ids, "|")+")", 2*len(rooms)*(1+len(self.people))
+	for _, end := range [][2]string{
+		{"a device was still opening a session with an enclave that stopped or was removed",
+			`^\[tls\]` + caseRedisId + ` client c=false ` + gone + ` completeHandshake failed: context canceled$`},
+		{"a device still had something to send an enclave that stopped or was removed",
+			`^\[s\]` + caseRedisId + `->\[\]\.\.\.` + gone + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
+	} {
+		if err := closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, mostCount); err != nil {
+			self.t.Fatal(err)
+		}
 	}
 }
 
