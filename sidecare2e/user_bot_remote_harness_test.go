@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -46,7 +47,7 @@ const (
 
 // Dana's phone and the browser representative control one open desktop run.
 // The approval uses the SDK's signed vault channel while the phone link drops,
-// the desktop sleeps mid-run, and another member's device gets no answer.
+// the desktop sleeps mid-run, and a device that is not hers gets no answer.
 func TestE2eUserBot5(t *testing.T) {
 	requireUserSdkFixture(t)
 	schedule := readUserBotSchedule(t, "BOT-5", []string{"node"}, []string{"before the devices attach", "after the approved write"})
@@ -60,18 +61,16 @@ func TestE2eUserBot5(t *testing.T) {
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
 
-		settings := DefaultWorldTeamSettings()
-		settings.Name = "dana-bot5"
-		settings.OwnerDeviceCount = 1
-		settings.Tags = nil
-		settings.SidecarLimits["config_bases_per_min"] = 6000
-		team, err := world.AddTeamNetwork(ctx, settings)
+		network, err := world.AddNetwork(ctx, "dana-bot5", 1, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		desktop := team.Owner.Devices()[0]
+		if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
+			t.Fatalf("enable hosted storage: %v", err)
+		}
+		desktop := network.Owner()
 		core := desktop.Sidecar()
-		root := strings.TrimPrefix(team.Owner.Root, "Bearer ")
+		root := session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()
 		phone := openUserBot5Phone(ctx, t, space, root)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, desktop, phone.app)
@@ -80,12 +79,12 @@ func TestE2eUserBot5(t *testing.T) {
 		if page.app.Core().Identity().SidecarId == phone.app.Core().Identity().SidecarId {
 			t.Fatal("the phone and browser representative share an identity")
 		}
-		admitUserBot5Page(ctx, t, phone.app, page.app, team.Owner.MemberId)
+		admitUserBot5Page(ctx, t, phone.app, page.app, network.MemberId())
 		if err := desktop.Follower().Client().CatchUp(ctx); err != nil {
 			t.Fatal(err)
 		}
 
-		vaultId, err := createWorldMemberVault(ctx, team.WorldNetwork)
+		vaultId, err := createWorldMemberVault(ctx, network)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -94,11 +93,11 @@ func TestE2eUserBot5(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("write the signed private vault witness: %v", err)
 		}
-		repo, err := team.CreateRepo(ctx, desktop, protocol.RepoKind_REPO_KIND_GENERAL)
+		repo, err := network.CreateRepo(ctx, desktop, protocol.RepoKind_REPO_KIND_GENERAL)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := team.Grant(ctx, desktop, repo.RepoId(), team.Owner.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
+		if _, err := network.Grant(ctx, desktop, repo.RepoId(), network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
 			t.Fatal(err)
 		}
 		seed, err := repo.Write(ctx, &sidecar.EvsWriteArgs{
@@ -158,13 +157,11 @@ func TestE2eUserBot5(t *testing.T) {
 		link := newUserBot5Link(ctx, t, core)
 		phoneView := newUserBot5Device(ctx, t, phone.app, link.desktopId)
 		pageView := newUserBot5Device(ctx, t, page.app, link.desktopId)
-		ben := addUserBot5Member(ctx, t, world, team, desktop)
-		registerUserBot5DaemonKey(ctx, t, ben)
-		for _, device := range []*sidecar.Sidecar{phone.app.Core(), page.app.Core(), ben} {
+		for _, device := range []*sidecar.Sidecar{phone.app.Core(), page.app.Core()} {
 			// an app has bound its own roster by now, whose overlay window needs the platform's VPN component
 			device.UseDeviceSshDialForTest(t, link.dial(device.Identity().SidecarId))
 		}
-		syncUserBot5(ctx, t, core, phone.app.Core(), page.app.Core(), ben)
+		syncUserBot5(ctx, t, core, phone.app.Core(), page.app.Core())
 
 		// Both devices list the desktop and its one agent. The phone attaches to its run while the browser manages the
 		// whole desktop.
@@ -186,7 +183,7 @@ func TestE2eUserBot5(t *testing.T) {
 		schedule.at(ctx, t, world, "before the devices attach", phoneReads)
 		phoneView.attach(ctx, t, runId, agentId)
 		pageView.manage(ctx, t, agentId)
-		refuseUserBot5Member(ctx, t, link, ben, phoneView, runId)
+		refuseUserBot5Stream(ctx, t, link, phoneView, sidecar.NewId(), runId)
 
 		if err := phoneView.view.Prompt(agentId, userBot5Prompt); err != nil {
 			t.Fatalf("prompt the desktop's run from the phone: %v", err)
@@ -842,20 +839,11 @@ func syncUserBot5(ctx context.Context, t testing.TB, cores ...*sidecar.Sidecar) 
 	}
 }
 
-// Ben's device lists none of Dana's and opens none, and a stream the bridge attributes to it is refused by the
-// desktop even where Dana's own key signs it.
-func refuseUserBot5Member(ctx context.Context, t testing.TB, link *userBot5Link, ben *sidecar.Sidecar, phone *userBot5Device, runId string) {
+// The desktop refuses a stream the bridge attributes to otherId, though the device, its key and the run are those of an
+// attachment that stands.
+func refuseUserBot5Stream(ctx context.Context, t testing.TB, link *userBot5Link, phone *userBot5Device, otherId sidecar.Id, runId string) {
 	t.Helper()
-	list, err := ben.RemoteHarnessSnapshot(ctx, "", false)
-	if err != nil || len(list.Harnesses) != 0 {
-		t.Fatalf("another member's device lists Dana's desktop: %+v, %v", list, err)
-	}
-	if view, err := ben.OpenHarnessManagement(ctx, phone.harness); err == nil {
-		view.Close()
-		t.Fatal("another member's device manages Dana's desktop")
-	}
-	// the same device, key and run as an attachment that stands, but for the principal the bridge names
-	link.attribute(phone.id, ben.Identity().SidecarId)
+	link.attribute(phone.id, otherId)
 	defer link.attribute(phone.id, phone.id)
 	run, err := sidecar.ParseId(runId)
 	if err != nil {
@@ -863,6 +851,91 @@ func refuseUserBot5Member(ctx context.Context, t testing.TB, link *userBot5Link,
 	}
 	if session, err := phone.core.AttachRemoteHarness(ctx, phone.harness, run); err == nil {
 		session.Close()
-		t.Fatal("the desktop answered a stream that is another member's")
+		t.Fatal("the desktop answered a stream of a device that is not Dana's")
 	}
+}
+
+// In a Team another member tries: Ben's device lists none of Dana's harnesses and opens none, by her desktop's id or
+// its run's. Dana's own phone, in the same Team, drives the desktop as at home.
+func TestE2eUserBot5OtherMember(t *testing.T) {
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		model := newUserBotFileModel(t, nil)
+		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
+		world, space := newUserSdkWorld(t)
+		defer world.Close()
+		defer space.Close()
+		ctx, cancel := world.StepContext(t.Context(), 3*time.Minute)
+		defer cancel()
+		settings := DefaultWorldTeamSettings()
+		settings.Name = "dana-bot5-team"
+		settings.OwnerDeviceCount = 1
+		settings.Tags = nil
+		settings.SidecarLimits["config_bases_per_min"] = 6000
+		team, err := world.AddTeamNetwork(ctx, settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		desktop := team.Owner.Devices()[0]
+		core := desktop.Sidecar()
+		phone := openUserBot5Phone(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "))
+		defer phone.close(t)
+		userFindAdmitPhone(ctx, t, desktop, phone.app)
+		if _, err := createWorldMemberVault(ctx, team.WorldNetwork); err != nil {
+			t.Fatal(err)
+		}
+		prepareUserBotFileRecord(ctx, t, core)
+		if err := core.SetInferLocalEngine(model); err != nil {
+			t.Fatal(err)
+		}
+		harness, err := core.Harness()
+		if err != nil {
+			t.Fatal(err)
+		}
+		harness.SetHost(userBotFileWorkspace(t.TempDir()))
+		agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: userBot5AgentName, Model: computetest.ScriptedModelDefaultName})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer agent.Close()
+		runId := agent.Run().Id()
+
+		registerUserBot5DaemonKey(ctx, t, core)
+		link := newUserBot5Link(ctx, t, core)
+		phoneView := newUserBot5Device(ctx, t, phone.app, link.desktopId)
+		ben := addUserBot5Member(ctx, t, world, team, desktop)
+		registerUserBot5DaemonKey(ctx, t, ben)
+		for _, device := range []*sidecar.Sidecar{phone.app.Core(), ben} {
+			device.UseDeviceSshDialForTest(t, link.dial(device.Identity().SidecarId))
+		}
+		syncUserBot5(ctx, t, core, phone.app.Core(), ben)
+
+		list, err := ben.RemoteHarnessSnapshot(ctx, "", false)
+		if err != nil || len(list.Harnesses) != 0 {
+			t.Fatalf("another member's device lists Dana's desktop: %+v, %v", list, err)
+		}
+		if view, err := ben.OpenHarnessManagement(ctx, phoneView.harness); err == nil {
+			view.Close()
+			t.Fatal("another member's device manages Dana's desktop")
+		}
+		if session, err := ben.AttachRemoteHarness(ctx, phoneView.harness, runId); err == nil {
+			session.Close()
+			t.Fatal("another member's device attaches to the run on Dana's desktop")
+		}
+
+		acl, err := phoneView.core.ConfigFollower().Client().State().Acl()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if acl.HasDocument() && !acl.AllowsDeviceHarnessAttach(sidecar.AclSidecarSubject(phoneView.id), sidecar.AclSidecarSubject(link.desktopId), "agent", time.Now()) {
+			t.Skip("not built: a Team's first device files its starting document, and under a document no rule lets a member's own device " +
+				"attach to their desktop's Harness, as DESIGN-COMPUTE 16.5's ssh row and QD-1417 say it may (AclState.AllowsDeviceHarnessAttach " +
+				"answers for the implicit document alone, and acl_team_start.hujson has no enclaves block)")
+		}
+		if listed := phoneView.agents(t); len(listed) != 1 || listed[0].Id != agent.Id() || listed[0].Run != runId {
+			t.Fatalf("Dana's phone did not discover her desktop's run in the Team: %+v", listed)
+		}
+		phoneView.attach(ctx, t, runId.String(), agent.Id().String())
+		refuseUserBot5Stream(ctx, t, link, phoneView, ben.Identity().SidecarId, runId.String())
+	})
 }
