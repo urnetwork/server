@@ -1,0 +1,529 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// IREV-1's machine and what its delivery reviewer was sent. The agent works
+// in a real Git repository with a real test, through the bash its enclave
+// profile gives it, in this test's own folder in place of the container an
+// enclave boots.
+package sidecare2e
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/big"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+const (
+	irevQwen  = "local-qwen-off"
+	irevGrok  = "local-grok-off"
+	irevGemma = "local-gemma-off"
+	// What a check costs where every model runs on the device.
+	irevFree = "Up to $0.00 a check. The run holds $0.00 at its start."
+)
+
+// A secret as the reviewer reads it: the rule that found it and a short tag,
+// never any of the value.
+var irevMarker = regexp.MustCompile(`\[REDACTED:[a-z0-9-]+:[0-9a-f]{8}\]`)
+
+// The agents' container over one folder: its commands run with bash as this
+// test's user.
+type userReviewContainer struct {
+	directory string
+}
+
+// Marks the folder as a repository's, which an enclave's own container is.
+func (self *userReviewContainer) Plan() *sidecar.EnclaveContainerPlan { return nil }
+
+// Starts one command in its own process group.
+func (self *userReviewContainer) Exec(ctx context.Context, spec *sidecar.EnclaveContainerExec) (sidecar.EnclaveContainerProcess, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	command := exec.Command(spec.Argv[0], spec.Argv[1:]...)
+	command.Dir, command.Stdin, command.Stdout, command.Stderr = self.directory, spec.Stdin, spec.Stdout, spec.Stderr
+	command.Env = append([]string{"PATH=/usr/local/bin:/usr/bin:/bin"}, spec.Env...)
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := command.Start(); err != nil {
+		return nil, err
+	}
+	return &userReviewProcess{command: command}, nil
+}
+
+// One started command.
+type userReviewProcess struct {
+	command *exec.Cmd
+}
+
+// Its pid here.
+func (self *userReviewProcess) Pid() int { return self.command.Process.Pid }
+
+// Its exit code, once its output is written in full.
+func (self *userReviewProcess) Wait() (int, error) {
+	err := self.command.Wait()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		return 0, err
+	}
+	return self.command.ProcessState.ExitCode(), nil
+}
+
+// Signals the command and what it started.
+func (self *userReviewProcess) Signal(signal os.Signal) error {
+	number, ok := signal.(syscall.Signal)
+	if !ok {
+		return errors.New("the container takes only a kernel signal")
+	}
+	return syscall.Kill(-self.Pid(), number)
+}
+
+// Asks the command to end.
+func (self *userReviewProcess) Terminate() error { return self.Signal(syscall.SIGTERM) }
+
+// Ends the command and what it started.
+func (self *userReviewProcess) Kill() error { return self.Signal(syscall.SIGKILL) }
+
+// Dana's build machine, whose agents run commands in the repository, and her
+// laptop, whose agents use the local file tools and her preferences.
+type userReviewRepository struct {
+	world  *World
+	model  *computetest.ScriptedModel
+	folder string
+	build  *userReviewTerminal
+	laptop *userReviewTerminal
+	// a synthetic access token, made for this run
+	token string
+	// text of the run that no reviewer may read, by what it is
+	private map[string]string
+}
+
+// Enrolls both devices on one local engine that serves the worker, the
+// mentor and the reviewer, each of another family.
+func withUserReviewRepository(t *testing.T, directory string, run func(testing.TB, context.Context, *userReviewRepository)) {
+	t.Helper()
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		models := []*sidecar.InferManifestModel{}
+		for _, family := range []string{"qwen", "grok", "gemma"} {
+			model := computetest.ScriptedManifestModel(family)
+			model.Family = family
+			models = append(models, model)
+		}
+		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: models})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
+		world := NewWorld(t, DefaultWorldSettings())
+		defer world.Close()
+		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
+		defer cancel()
+		self := &userReviewRepository{world: world, model: model, token: newUserReviewToken(t), private: map[string]string{}}
+		capture := world.T3().Net().Capture()
+		for _, name := range []string{"reasoning", "plan", "first question", "first advice", "second question", "second advice", "command", "failed test", "preference"} {
+			self.private[name] = capture.CanaryText("IREV-1 " + name)
+		}
+		capture.Forbid("IREV-1 access token", []byte(self.token))
+		if self.folder, err = filepath.EvalSymlinks(t.TempDir()); err != nil {
+			t.Fatal(err)
+		}
+		network, err := world.AddNetwork(ctx, "dana-repair", 2, func(name string, settings *sidecar.SidecarSettings) {
+			settings.Attest.FetchBaseUrls = nil
+			if strings.HasSuffix(name, "-1") {
+				if err := settings.Harness.SetContainerForTest(&userReviewContainer{directory: self.folder}); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+		if err != nil {
+			t.Fatalf("enroll Dana's laptop and her build machine: %v", err)
+		}
+		vault, err := createWorldMemberVault(ctx, network)
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitWorldRepoKeys(t, ctx, world, network, vault)
+		laptop, build := network.Owner().Sidecar(), network.Clients[1].Sidecar()
+		if _, err := build.ConfigFollower().Client().WaitFor(ctx, network.Owner().Follower().Client().Pin().GetVersion()); err != nil {
+			t.Fatal(err)
+		}
+		for _, core := range []*sidecar.Sidecar{laptop, build} {
+			if err := core.SetInferLocalEngine(model); err != nil {
+				t.Fatal(err)
+			}
+		}
+		harness, err := laptop.Harness()
+		if err != nil {
+			t.Fatal(err)
+		}
+		harness.SetHost(userBotFileWorkspace(t.TempDir()))
+		self.laptop = newUserReviewTerminal(t, ctx, directory, "laptop", laptop)
+		self.build = newUserReviewTerminal(t, ctx, directory, "build", build)
+		self.commit(t)
+		run(t, ctx, self)
+	})
+}
+
+// A synthetic token in the form a code host issues, new on every run, so no
+// source file holds one.
+func newUserReviewToken(t testing.TB) string {
+	t.Helper()
+	const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	token := strings.Builder{}
+	token.WriteString("ghp" + "_")
+	for range 36 {
+		index, err := rand.Int(rand.Reader, big.NewInt(int64(len(letters))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		token.WriteByte(letters[index.Int64()])
+	}
+	return token.String()
+}
+
+// The repository as Dana left it: one commit, and a test that fails because
+// the settings count one row where the sheet has two.
+func (self *userReviewRepository) commit(t testing.TB) {
+	t.Helper()
+	for name, text := range map[string]string{
+		"Makefile":     "test:\n\t@bash check.sh\n",
+		"rows.txt":     "20\n22\n",
+		"settings.env": "# The April sheet.\nROWS=1\nACCESS=" + self.token + "\n",
+		"check.sh": `. ./settings.env
+found=$(wc -l < rows.txt)
+if ((found != ROWS)); then
+	echo "not ok: settings.env counts $ROWS rows of $found, ` + self.private["failed test"] + `"
+	exit 1
+fi
+echo "ok: $found rows"
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(self.folder, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	command := exec.Command("/bin/bash", "-ec", "git init -q . && git add . && git commit -qm 'Count the April rows'")
+	command.Dir = self.folder
+	command.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_AUTHOR_NAME=Dana Fixture", "GIT_AUTHOR_EMAIL=dana@repair.example",
+		"GIT_COMMITTER_NAME=Dana Fixture", "GIT_COMMITTER_EMAIL=dana@repair.example")
+	if out, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("commit the fixture repository: %v\n%s", err, out)
+	}
+}
+
+// One worker call to a tool.
+func userReviewCall(t testing.TB, id, name string, args map[string]any) []*computetest.ScriptedToolCall {
+	t.Helper()
+	raw, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []*computetest.ScriptedToolCall{{Id: id, Name: name, Arguments: string(raw)}}
+}
+
+// Starts an agent with only the tools the case needs, as its program would
+// name them, and finds it by name in Dana's app.
+func (self *userReviewRepository) open(t testing.TB, ctx context.Context, desk *userReviewTerminal, spec *sidecar.HarnessAgentSpec) sidecar.HarnessAgent {
+	t.Helper()
+	harness, err := desk.core.Harness()
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := harness.NewAgent(ctx, spec)
+	if err != nil {
+		t.Fatalf("start %s: %v", spec.Name, err)
+	}
+	if shown, err := desk.view.NewAgent(fmt.Sprintf(`{"name":%q}`, spec.Name)); err != nil || shown != agent.Id().String() {
+		t.Fatalf("the app did not open %s: %v", spec.Name, err)
+	}
+	return agent
+}
+
+// Scripts turns, each with a fixed usage so that no call can hide, prompts
+// the agent from the app, and answers the turn it showed and the calls.
+func (self *userReviewRepository) run(t testing.TB, ctx context.Context, desk *userReviewTerminal, agent sidecar.HarnessAgent, prompt string,
+	turns []*computetest.ScriptedTurn) (*userReviewTurn, []*computetest.ScriptedCall) {
+	t.Helper()
+	for _, turn := range turns {
+		turn.Usage = &sidecar.InferUsage{InputTokens: 80, OutputTokens: 20}
+	}
+	start := len(self.model.Calls())
+	if err := self.model.Script(turns...); err != nil {
+		t.Fatal(err)
+	}
+	if err := desk.view.Prompt(agent.Id().String(), prompt); err != nil {
+		t.Fatal(err)
+	}
+	turn := desk.turn(t, ctx, agent)
+	calls := self.model.Calls()[start:]
+	for i, call := range calls {
+		if call.Err != nil || call.Request == nil || i < len(turns) && call.Name != turns[i].Match.Model {
+			t.Fatalf("call %d of %s went to %s: %v", i+1, agent.Name(), call.Name, call.Err)
+		}
+	}
+	if turn.reason != sidecar.HarnessStopEnded || len(calls) != len(turns) || self.model.Remaining() != 0 {
+		t.Fatalf("%s ended %q %q after %d calls, want %d", agent.Name(), turn.reason, turn.message, len(calls), len(turns))
+	}
+	return turn, calls
+}
+
+// Dana's agent repairs the test on the build machine with two mentor
+// consults on the way. Its reviewer reads the request, the change and what
+// the test printed.
+func (self *userReviewRepository) repair(t testing.TB, ctx context.Context) {
+	t.Helper()
+	const (
+		name      = "repair"
+		prompt    = "The row check fails. Fix it."
+		answer    = "settings.env now counts both rows."
+		criterion = "Does settings.env count both April rows?"
+	)
+	self.build.reviewer(t, ctx, name, irevGemma, "", "", irevFree, "n")
+	if _, chosen := self.build.reviewers(t).Agents[name]; chosen {
+		t.Fatal("a declined sheet changed the reviewer")
+	}
+	self.build.reviewer(t, ctx, name, irevGemma, "", "", irevFree, "y")
+	agent := self.open(t, ctx, self.build, &sidecar.HarnessAgentSpec{Name: name, Model: irevQwen, Mentor: irevGrok, Profile: sidecar.HarnessProfileEnclave,
+		Tools: []string{"bash", sidecar.AgentToolWorkPlan}})
+	defer agent.Close()
+	worker := func(after string, calls []*computetest.ScriptedToolCall) *computetest.ScriptedTurn {
+		return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevQwen, ToolCallId: after}, Reasoning: []string{self.private["reasoning"]}, ToolCalls: calls}
+	}
+	mentor := func(advice string) *computetest.ScriptedTurn {
+		return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevGrok}, Text: []string{self.private[advice]}}
+	}
+	first := worker("", userReviewCall(t, "plan", sidecar.AgentToolWorkPlan, map[string]any{"goal": "Repair the check, " + self.private["plan"],
+		"steps": []map[string]string{{"id": "repair", "title": "Repair", "state": "doing"}}}))
+	first.Match.UserText = prompt
+	done := worker("after", nil)
+	done.Text = []string{answer}
+	verdict := fmt.Sprintf(`{"pass":true,"severity":"none","reasons":[],"criteria":[%q]}`, criterion)
+	turn, calls := self.run(t, ctx, self.build, agent, prompt, []*computetest.ScriptedTurn{
+		first,
+		worker("plan", userReviewCall(t, "before", "bash", map[string]any{"command": "make test"})),
+		worker("before", userReviewCall(t, "ask-first", "mentor_ask", map[string]any{"question": "Which file is wrong? " + self.private["first question"]})),
+		mentor("first advice"),
+		worker("ask-first", userReviewCall(t, "ask-second", "mentor_ask", map[string]any{"question": "How will you judge it? " + self.private["second question"]})),
+		mentor("second advice"),
+		worker("ask-second", userReviewCall(t, "fix", "bash", map[string]any{"command": "sed -i 's/^ROWS=1$/ROWS=2/' settings.env # " + self.private["command"]})),
+		worker("fix", userReviewCall(t, "after", "bash", map[string]any{"command": "make test"})),
+		done,
+		{Match: &computetest.ScriptedMatch{Model: irevGemma}, Text: []string{verdict}},
+	})
+
+	// the run held everything the reviewer must not read
+	last := calls[len(calls)-2].Request
+	held := strings.Builder{}
+	for _, message := range last.Messages {
+		raw, err := json.Marshal(message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held.Write(raw)
+	}
+	for _, name := range []string{"plan", "first question", "first advice", "second question", "second advice", "command", "failed test"} {
+		if !strings.Contains(held.String(), self.private[name]) {
+			t.Fatalf("the run's own conversation lost its %s", name)
+		}
+	}
+	if len(last.Tools) == 0 {
+		t.Fatal("the worker had no tools")
+	}
+
+	review := self.reviewed(t, calls[len(calls)-1].Request)
+	if review.Task.Request != prompt || review.Task.Goal != "" || review.Task.Schedule != "" || review.Result.Answer != answer {
+		t.Fatalf("the reviewer's task or answer differs: %+v %q", review.Task, review.Result.Answer)
+	}
+	if files := review.Result.Files; len(files) != 1 || files[0].Name != "settings.env" ||
+		irevMarker.ReplaceAllString(files[0].Content, "<marker>") != "# The April sheet.\nROWS=2\nACCESS=<marker>\n" {
+		t.Fatalf("the reviewer's files are not the one changed file, whole, with its secret marked: %+v", files)
+	}
+	diff := irevMarker.ReplaceAllString(review.Evidence.Diff, "<marker>")
+	if !strings.HasPrefix(diff, "diff --git a/settings.env b/settings.env\n") || strings.Count(diff, "diff --git ") != 1 ||
+		!strings.HasSuffix(diff, " # The April sheet.\n-ROWS=1\n+ROWS=2\n ACCESS=<marker>\n") {
+		t.Fatalf("the reviewer's diff is not the repair: %q", diff)
+	}
+	if checks := review.Evidence.Checks; len(checks) != 1 || checks[0].Command != "make test" || checks[0].Output != "ok: 2 rows\nexit code 0" || checks[0].Source != "" {
+		t.Fatalf("the reviewer's evidence is not the test and what it printed: %+v", checks)
+	}
+	if len(review.Evidence.Previews) != 0 || review.Evidence.Build != "" || review.Evidence.Cut != "" {
+		t.Fatalf("the reviewer read more than the change and its test: %+v", review.Evidence)
+	}
+	if turn.checks != 1 {
+		t.Fatalf("the repair was reviewed %d times", turn.checks)
+	}
+	var own sidecar.HarnessReviewVerdict
+	var model string
+	if !turn.reviews[0].Decode("verdict", &own) || !turn.reviews[0].Decode("model", &model) || model != irevGemma || !own.Pass ||
+		!slices.Equal(own.Criteria, []string{criterion}) {
+		t.Fatalf("the card does not show the reviewer's own criteria: %s %+v", model, own)
+	}
+	if fixed, err := os.ReadFile(filepath.Join(self.folder, "settings.env")); err != nil || string(fixed) != "# The April sheet.\nROWS=2\nACCESS="+self.token+"\n" {
+		t.Fatalf("the repair or its review changed the file otherwise: %v", err)
+	}
+}
+
+// On the laptop the agent keeps a preference of Dana's and reads it again on
+// her next request. The reviewer of that request reads the changed file and
+// its diff, and not the preference.
+func (self *userReviewRepository) remembers(t testing.TB, ctx context.Context) {
+	t.Helper()
+	const (
+		name   = "totals"
+		first  = "Keep every total in whole euros. Save the April sheet as april.json."
+		next   = "The second April row is 22. Correct april.json."
+		answer = "april.json has the corrected row and total."
+		before = "{\n  \"month\": \"April\",\n  \"rows\": [\n    20,\n    21\n  ],\n  \"unit\": \"euro\",\n  \"currency\": \"EUR\",\n  \"source\": \"fixture\",\n  \"note\": \"synthetic\",\n  \"total\": 41\n}\n"
+	)
+	after := strings.NewReplacer("21\n", "22\n", "41\n", "42\n").Replace(before)
+	self.laptop.reviewer(t, ctx, name, irevGemma, "", "", irevFree, "y")
+	agent := self.open(t, ctx, self.laptop, &sidecar.HarnessAgentSpec{Name: name, Model: irevQwen, Profile: sidecar.HarnessProfileLocal,
+		Tools: []string{"read", "write", "edit", sidecar.HarnessToolMemoryNote}})
+	defer agent.Close()
+	worker := func(after string, calls []*computetest.ScriptedToolCall) *computetest.ScriptedTurn {
+		return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevQwen, ToolCallId: after}, Reasoning: []string{self.private["reasoning"]}, ToolCalls: calls}
+	}
+	pass := func() *computetest.ScriptedTurn {
+		return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevGemma}, Text: []string{irevPass}}
+	}
+	remember := worker("", userReviewCall(t, "remember", sidecar.HarnessToolMemoryNote, map[string]any{"text": "Keep every total in whole euros",
+		"why": "The ledger is " + self.private["preference"], "how": "Round before saving", "source": "latest"}))
+	remember.Match.UserText = first
+	saved := worker("save", nil)
+	saved.Text = []string{"The April sheet is saved."}
+	self.run(t, ctx, self.laptop, agent, first, []*computetest.ScriptedTurn{
+		remember, worker("remember", userReviewCall(t, "save", "write", map[string]any{"path": "april.json", "content": before})), saved, pass(),
+	})
+
+	look := worker("", userReviewCall(t, "look", "read", map[string]any{"path": "april.json"}))
+	look.Match.UserText = next
+	done := worker("correct", nil)
+	done.Text = []string{answer}
+	turn, calls := self.run(t, ctx, self.laptop, agent, next, []*computetest.ScriptedTurn{
+		look,
+		worker("look", userReviewCall(t, "correct", "edit", map[string]any{"path": "april.json", "edits": []map[string]string{
+			{"oldText": "21\n", "newText": "22\n"}, {"oldText": "41\n", "newText": "42\n"}}})),
+		done, pass(),
+	})
+	recalled := false
+	for _, message := range calls[0].Request.Messages {
+		recalled = recalled || strings.Contains(message.Text(), self.private["preference"]) && strings.Contains(message.Text(), "the person's preferences")
+	}
+	if !recalled {
+		t.Fatal("the agent did not read Dana's preference on her next request")
+	}
+	review := self.reviewed(t, calls[len(calls)-1].Request)
+	if review.Task.Request != next || review.Result.Answer != answer {
+		t.Fatalf("the reviewer's task or answer differs: %q %q", review.Task.Request, review.Result.Answer)
+	}
+	if files := review.Result.Files; len(files) != 1 || files[0].Name != "april.json" || files[0].Content != after {
+		t.Fatalf("the reviewer did not read the changed file whole: %+v", files)
+	}
+	diff := review.Evidence.Diff
+	for _, part := range []string{"--- a/april.json\n+++ b/april.json\n", "-    21\n+    22\n", "-  \"total\": 41\n+  \"total\": 42\n"} {
+		if !strings.Contains(diff, part) {
+			t.Fatalf("the reviewer's diff lacks %q: %q", part, diff)
+		}
+	}
+	if checks := review.Evidence.Checks; strings.Count(diff, "+++ ") != 1 || len(checks) != 1 || checks[0].Command != "" || !strings.Contains(checks[0].Output, "files parse") ||
+		review.Evidence.Cut != "" || turn.checks != 1 {
+		t.Fatalf("the reviewer's evidence differs: %+v", review.Evidence)
+	}
+}
+
+// The one message a delivery's reviewer reads, with every field the design
+// gives it (§49.5).
+type userReviewRequest struct {
+	Task struct {
+		Request  string
+		Goal     string
+		Schedule string
+	}
+	Result struct {
+		Answer string
+		Files  []struct {
+			Name    string
+			Content string
+		}
+	}
+	Evidence struct {
+		Previews []string
+		Diff     string
+		Build    string
+		Checks   []struct {
+			Command string
+			Source  string
+			Output  string
+		}
+		Cut string
+	}
+}
+
+// Reads a reviewer's call. It has no tool and no conversation, and a field
+// the design does not name fails here.
+func readUserReviewRequest(t testing.TB, request *sidecar.InferRequest) *userReviewRequest {
+	t.Helper()
+	if request == nil || len(request.Tools) != 0 || request.ToolChoice != "none" || len(request.Messages) != 2 ||
+		request.Messages[0].Role != sidecar.InferRoleSystem || request.Messages[1].Role != sidecar.InferRoleUser {
+		t.Fatal("the reviewer was given a tool or a conversation")
+	}
+	review := &userReviewRequest{}
+	decoder := json.NewDecoder(strings.NewReader(request.Messages[1].Text()))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(review); err != nil || decoder.More() {
+		t.Fatalf("the reviewer was sent a field the design does not name: %v", err)
+	}
+	return review
+}
+
+// Reads a reviewer's call that holds nothing private of the run's.
+func (self *userReviewRepository) reviewed(t testing.TB, request *sidecar.InferRequest) *userReviewRequest {
+	t.Helper()
+	review := readUserReviewRequest(t, request)
+	for _, message := range request.Messages {
+		text := message.Text()
+		for name, canary := range self.private {
+			if strings.Contains(text, canary) {
+				t.Fatalf("the reviewer read the run's %s", name)
+			}
+		}
+		if strings.Contains(text, self.token) {
+			t.Fatal("the reviewer read the secret")
+		}
+		if strings.Contains(text, "mentor") || strings.Contains(text, sidecar.AgentToolWorkPlan) {
+			t.Fatal("the reviewer read how the run worked")
+		}
+	}
+	return review
+}
+
+// Nothing either run said, and no secret of the repository's, is readable in
+// what the services hold.
+func (self *userReviewRepository) sealed(t testing.TB) {
+	t.Helper()
+	stores, err := sidecart3.CaptureStores(self.world.T3().Net(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, finding := range self.world.T3().Net().Capture().Scan() {
+		t.Errorf("%s was readable in %s as %s", finding.Needle, finding.Class, finding.Form)
+	}
+	objects, keys, rows := stores.Counts()
+	if objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
+		t.Fatalf("the privacy scan read %d objects, %d Redis keys and %d rows: %v", objects, keys, rows, stores.Errors())
+	}
+}
