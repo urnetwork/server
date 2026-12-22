@@ -37,6 +37,7 @@ func TestE2eUserMail1(t *testing.T) {
 		return
 	}
 	qualification := userMail1QualificationFor(t)
+	closing := newCaseClose(t, "MAIL-1", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
@@ -48,6 +49,7 @@ func TestE2eUserMail1(t *testing.T) {
 		settings.MailWakeHold = 4 * time.Second
 		settings.mailWakeDialReady = make(chan *sidecar.SocketEdgeDialer, 1)
 		settings.Dnssec.Sender = defaultWorldInternetSenderSettings()
+		joinUserMailWorld(closing, settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
@@ -161,7 +163,8 @@ func TestE2eUserMail1(t *testing.T) {
 		laptopMail.Close()
 
 		const subject = "A message waiting at the sender"
-		const body = "This message was sent again when Sam’s phone could receive it."
+		body := "This message was sent again when Sam’s phone could receive it. " +
+			world.T3().Net().Capture().CanaryText("a message that waited at its sender")
 		from := sender.Address("correspondent")
 		messageId := "sam-retry@" + sender.Domain()
 		message, err := sender.Message(ctx, worldSenderAligned, from, recipient, subject, messageId, body)
@@ -209,6 +212,7 @@ func TestE2eUserMail1(t *testing.T) {
 			t.Fatalf("the sender's single SMTP 250 left %d deposits in Sam's mailbox", count)
 		}
 		t.Log("the sender's retry used the phone's TLSA key and received one SMTP 250 for a signed deposit")
+		closing.Effects().Did(userMail1ListEffect, messageId)
 
 		phoneMail.Close()
 		if err := world.Restart(WorldBlockEvs); err != nil {
@@ -263,6 +267,11 @@ func TestE2eUserMail1(t *testing.T) {
 		}
 		requireOfflineMailCount(t, ctx, laptopMail, 1)
 		t.Log("the laptop read the single original acceptance after EVS restarted and sender DNS changed")
+		closing.Effects().Read(userMail1ListEffect, userMailListed(laptopMail, sidecar.MailFolderAll, ""))
+		closing.Screens().Showed("Sam's laptop", "the message", got.Read.Text+"\n"+got.Read.LabelStatement)
+		closing.Screens().Says("Sam's laptop", "the message", "when Sam’s phone could receive it", got.Read.LabelStatement)
+		leaveOutUserMailReads(closing)
+		closing.finish(ctx, t)
 		if qualification != nil {
 			qualification.completed = true
 		}

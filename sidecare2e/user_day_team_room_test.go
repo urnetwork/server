@@ -65,7 +65,7 @@ func writeUserDayTeamCanary(ctx context.Context, t testing.TB, closing *caseClos
 
 // Ed starts an enclave, and its agent checks his last commit there: it takes the work in the directory, opens the
 // project as his device and writes what it found.
-func startUserDayTeamRoom(ctx context.Context, t testing.TB, world *computeLedgerStripeFixture, team *WorldTeam, ed *WorldTeamMember, edDevice *sidecart3.T3Device,
+func startUserDayTeamRoom(ctx context.Context, t testing.TB, world *computeLedgerStripeFixture, team *WorldTeam, ed *WorldTeamMember, edDevice *sidecart3.T3Device, edVault sidecar.Id,
 	project *sidecar.EvsRepo, reader *sidecar.DirectoryClient, git, bundlePath, commit string) *userDayTeamRoom {
 	t.Helper()
 	grid := world.settings.EnclaveInterval
@@ -75,8 +75,11 @@ func startUserDayTeamRoom(ctx context.Context, t testing.TB, world *computeLedge
 	builder := &merge7Team{WorldTeam: team}
 	room.machine = builder.enroll(ctx, t, "ed-enclave", ed)
 	builder.admit(ctx, t, edDevice, room.machine, merge7Admission(room.machine, ed, room.running.Ref.EnclaveId))
-	if _, err := worldKeysAwaitGeneration(ctx, room.machine, project.RepoId(), 1, defaultWorldKeysSettings()); err != nil {
-		t.Fatalf("Ed's enclave did not receive the project's key: %v", err)
+	// the project, and the two logs its record writer reads before it signs: the directory's and its sponsor's
+	for name, repoId := range map[string]sidecar.Id{"the project": project.RepoId(), "the directory": team.DirectoryId(), "Ed's vault": edVault} {
+		if _, err := worldKeysAwaitGeneration(ctx, room.machine, repoId, 1, defaultWorldKeysSettings()); err != nil {
+			t.Fatalf("Ed's enclave did not receive the key of %s: %v", name, err)
+		}
 	}
 	evs, err := room.machine.EvsClient()
 	if err != nil {

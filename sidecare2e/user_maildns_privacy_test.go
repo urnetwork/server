@@ -61,10 +61,8 @@ func defaultMaildnsPrivateSettings() *maildnsPrivateSettings {
 // Sam's network: his laptop, which receives, sends and watches the zone, and his phone.
 type maildnsPrivate struct {
 	*maildnsManaged
-	settings *maildnsPrivateSettings
-	// its id and name alone
-	network *WorldNetwork
-	// its name alone on store, where the laptop is an app and no device of the world's
+	settings   *maildnsPrivateSettings
+	network    *WorldNetwork
 	laptop     *sidecart3.T3Device
 	laptopMail *sidecar.MailClient
 	phone      *maildnsManagedPerson

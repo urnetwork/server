@@ -195,6 +195,23 @@ func configGenesisOwner(clientSession *session.ClientSession, genesis *bridge.Ge
 		bytes.Equal(genesis.GetOwnerMemberId(), sidecar.Id(*network.AdminUserId).Bytes())
 }
 
+// Whether an unadmitted client may post the statement (§8.9): one a recovery key
+// signed, or its own admission, which its pre-approved key's Delegation signed
+// (model.ClientFilesOwnAdmission).
+func configUnadmittedFiles(clientSession *session.ClientSession, signedBytes []byte) (bool, error) {
+	signed := &bridge.Signed{}
+	if proto.Unmarshal(signedBytes, signed) != nil || len(signed.GetKeyId()) != sha256.Size {
+		return false, nil
+	}
+	if len(signed.GetSignerId()) == len(sidecar.Id{}) {
+		return true, nil
+	}
+	if clientSession.ByJwt.ClientId == nil {
+		return false, nil
+	}
+	return model.ClientFilesOwnAdmission(clientSession.Ctx, clientSession.ByJwt.NetworkId, *clientSession.ByJwt.ClientId, signedBytes)
+}
+
 // POST /network/config/delta: verifies the statement at the tip and appends
 // it, answering {n, A_n}; a retry of the same bytes answers its entry.
 func NetworkConfigDelta(args *NetworkConfigDeltaArgs, clientSession *session.ClientSession) (*NetworkConfigPinResult, error) {
@@ -214,9 +231,12 @@ func NetworkConfigDelta(args *NetworkConfigDeltaArgs, clientSession *session.Cli
 		return nil, &model.ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
 	}
 	if !admitted {
-		signed := &bridge.Signed{}
-		if proto.Unmarshal(args.Signed, signed) != nil || len(signed.GetSignerId()) != len(sidecar.Id{}) || len(signed.GetKeyId()) != sha256.Size {
-			return nil, configUnadmitted("an unadmitted client posts a recovery-signed statement only")
+		files, err := configUnadmittedFiles(clientSession, args.Signed)
+		if err != nil {
+			return nil, &model.ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
+		}
+		if !files {
+			return nil, configUnadmitted("an unadmitted client posts a recovery-signed statement or its own pre-approved admission only")
 		}
 	}
 	// what the log's rule cannot judge: a forwarding Delegation's host client, against api's own client rows
