@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -392,11 +393,20 @@ func (self *life5Device) newToken(ctx context.Context, site *life5Site, audience
 	return life5NewToken(ctx, self.Sidecar(), site, audience, scopes...)
 }
 
+// The exchange answers a token with fewer scopes than it was asked for, so one it left out is an error here.
 func life5NewToken(ctx context.Context, core *sidecar.Sidecar, site *life5Site, audience string, scopes ...string) error {
 	resource := site.world.T3().Api().ServiceOrigin(audience)
 	core.ForgetServiceToken(resource, scopes)
-	_, err := core.ServiceToken(ctx, resource, scopes)
-	return err
+	_, granted, err := core.GrantedServiceToken(ctx, resource, scopes)
+	if err != nil {
+		return err
+	}
+	for _, scope := range scopes {
+		if !slices.Contains(granted, scope) {
+			return fmt.Errorf("the exchange left out %s", scope)
+		}
+	}
+	return nil
 }
 
 // Whether err is the exchange's own word that the network waits for its restore.
@@ -752,6 +762,8 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 		if err := closetDevice.newToken(ctx, site, "evs", closetScope); err == nil {
 			t.Error("the restored rows gave the closed account's laptop its store again")
 		}
+		// The restored rows still list it as its network's admin, and no step learns of a closed account.
+		t.Logf("the closed account's laptop asks to re-seed: %v", closetDevice.newToken(ctx, site, "evs", "repo:"+closetRepoId.String()+":admin"))
 		checkGrace := func(when string) {
 			t.Helper()
 			if now := passLife5Grace(ctx, t, attic); !now.EndTime.Equal(grace.EndTime) || now.EffectiveKind() != grace.EffectiveKind() {
