@@ -574,6 +574,12 @@ func (self *tmplChecksWorld) runDue(ctx context.Context, t testing.TB, trigger s
 func (self *tmplChecksWorld) awaitOutcome(ctx context.Context, t testing.TB, program sidecar.Id, outcome string) {
 	t.Helper()
 	last := ""
+	defer func() {
+		if t.Failed() {
+			words, _ := self.reports.words()
+			t.Logf("the last run shows as %q, and %s reported:\n%s", last, tmplChecksRunner, words)
+		}
+	}()
 	awaitPassiveVaultT3(t, ctx, "the run to show as "+outcome, func(context.Context) (bool, error) {
 		raw, err := self.laptop.app.Programs().Show(program.String())
 		if err != nil {

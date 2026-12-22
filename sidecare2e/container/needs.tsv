@@ -43,6 +43,7 @@ TestE2eUserInst16	release-ur	store5
 TestE2eUserInst17	release-ur	store5
 TestE2eUserInst18	release-ur	store5
 TestE2eUserInst20	release-ur	store5
+TestE2eUserImp18	release-ur	store5
 TestE2eUserInst14	host-table	store5
 TestE2eUserInst16	host-table	store5
 TestE2eUserInst18	host-table	store5
