@@ -84,8 +84,13 @@ type merge6World struct {
 
 // Runs body once both Teams stand.
 func runMerge6(t *testing.T, name string, checkpointCount int, body func(ctx context.Context, t testing.TB, world *merge6World, qualification *userReviewQualification)) {
-	qualification := qualifyUserReview(t, name, checkpointCount)
-	closing := newCaseClose(t, "MERGE-6", defaultPebbleCaseCloseSettings("MERGE-6"))
+	runMerge6For(t, qualifyUserReview(t, name, checkpointCount), body)
+}
+
+// The same world for the case qualification names, which its close is then for.
+func runMerge6For(t *testing.T, qualification *userReviewQualification, body func(ctx context.Context, t testing.TB, world *merge6World, qualification *userReviewQualification)) {
+	caseName, _, _ := strings.Cut(qualification.name, " ")
+	closing := newCaseClose(t, caseName, defaultPebbleCaseCloseSettings(caseName))
 	closing.leaveOut("the case counts each copied, removed and kept row by its table", sidecartest.CaseCheckOnce)
 	closing.leaveOut("the case moves the ledger's clock and reads the closed account's own totals", sidecartest.CaseCheckMoney)
 	closing.leaveOut("a deleted Team's signed log goes with it", sidecartest.CaseCheckRecord)
@@ -291,6 +296,12 @@ func (self *merge6World) holdOneRepo(ctx context.Context, t testing.TB, team *me
 // The Owner's confirmed deletion of her Team, as her app asks for it.
 func (self *merge6World) deleteTeam(ctx context.Context, t testing.TB, team *merge6Team) (int, *controller.NetworkRemoveResult) {
 	t.Helper()
+	return self.deleteTeamBy(ctx, t, team, team.Owner, team.networkName)
+}
+
+// The deletion of team as member confirms it, by the name member confirms.
+func (self *merge6World) deleteTeamBy(ctx context.Context, t testing.TB, team *merge6Team, member *WorldTeamMember, confirmedName string) (int, *controller.NetworkRemoveResult) {
+	t.Helper()
 	// no Team of this case ever had a subscription, which is what the private Stripe answers
 	stripe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodGet || request.URL.Path != "/v1/subscriptions/search" ||
@@ -309,8 +320,8 @@ func (self *merge6World) deleteTeam(ctx context.Context, t testing.TB, team *mer
 		t.Fatal(err)
 	}
 	defer restoreOrigin()
-	status, body, err := self.T3().Api().Call(ctx, http.MethodPost, "/network/team-delete", team.Owner.Root, &model.DeleteNetworkTeamArgs{
-		NetworkId: team.NetworkId, NetworkName: team.networkName, MemberId: server.Id(team.Owner.MemberId),
+	status, body, err := self.T3().Api().Call(ctx, http.MethodPost, "/network/team-delete", member.Root, &model.DeleteNetworkTeamArgs{
+		NetworkId: team.NetworkId, NetworkName: confirmedName, MemberId: server.Id(member.MemberId),
 	})
 	if err != nil {
 		t.Fatalf("the Owner's deletion did not answer: %v", err)

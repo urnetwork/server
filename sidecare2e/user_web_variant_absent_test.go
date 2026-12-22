@@ -1,0 +1,11 @@
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && !(linux && sidecar_native_s5)
+
+// WEB-4's and WEB-5's stock `ur` devices, which this build lacks (user_variant_absent_test.go).
+
+package sidecare2e
+
+import "testing"
+
+func runUserWeb4Native(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
+
+func runUserWeb5Native(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }

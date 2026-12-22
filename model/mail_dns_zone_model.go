@@ -24,12 +24,17 @@ type mailDnsTarget struct {
 	stored        *dnsservice.DnsRecordSet
 	repairKind    string
 	managedPolicy *MailDnsQuestion
+	// Why the set leaves the record out while mail is on, which reads by design with nothing asked of DNS.
+	absent string
 }
 
 // Identify the stored observation for this target by its domain, owner and type.
 func (self *mailDnsTarget) id() mailDnsKey {
 	return mailDnsKey{domain: self.Domain, owner: self.Owner, rrtype: self.Type}
 }
+
+// An unverified network's zone publishes no policy (§15.5, owner decision 630), so B21 can offer Verify beside it.
+const mailDnsUnverified = "network_unverified"
 
 // Render the expected record set in the same form as the reader's answers.
 func mailDnsValues(set *dnsservice.DnsRecordSet) string {
@@ -140,6 +145,9 @@ func mailDnsSnapshotInTx(ctx context.Context, tx server.PgTx, networkId server.I
 			kind = "alias"
 		}
 		snapshot.addHosted(kind, apex, sets)
+		if state.Mail && (state.MailPolicy == nil || state.MailPolicy.MtaSts == nil) {
+			snapshot.addTarget(kind, apex, dnsMtaStsLabel+"."+apex, "TXT", "").absent = mailDnsUnverified
+		}
 	}
 	for _, scope := range dnsZoneWrittenScopes(state.Apex, stored) {
 		scopeState := &DnsScopeState{Root: root, Apex: state.Apex, Scope: scope, MailPolicy: state.MailPolicy}

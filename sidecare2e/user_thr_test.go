@@ -6,7 +6,11 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,6 +18,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench"
 )
@@ -108,7 +113,6 @@ func thr1StaysOpen(ctx context.Context, t testing.TB, desk *due6Desk, question s
 	laptop, phone := desk.reviewer(), desk.phone.reviewer()
 	run := desk.agent(t, "release", due6ModelName("thr-strong"))
 	run.seed(t, "BUILD.md", "The release build takes ten minutes.\n")
-	desk.phone.open(ctx, t, run)
 	console := openUserPar12Console(ctx, t, run.name, desk.terminal.command(ctx, desk.terminal.executable, "harness", "--agent", run.name, "--model", run.model))
 	asks := desk.script(t, run.model, &due6Turn{calls: due6Calls(thr1Ask(t, "ask", question))})
 	reads := desk.script(t, run.model, &due6Turn{calls: due6Calls(due6Read("read", "BUILD.md"))})
@@ -117,6 +121,8 @@ func thr1StaysOpen(ctx context.Context, t testing.TB, desk *due6Desk, question s
 		defer answer.stall.Release()
 	}
 	console.paste(ctx, t, "Fix the release build. Ask me which branch.")
+	asks.reached(ctx, t, "the agent Dana asked")
+	desk.phone.open(ctx, t, run)
 	asks.stall.Release()
 	reads.reached(ctx, t, "the agent that asked")
 	if news := reads.news(t); !strings.Contains(news, userParGoOn) {
@@ -245,12 +251,15 @@ func thr1Dropped(ctx context.Context, t testing.TB, desk *due6Desk, question str
 	t.Helper()
 	phone := desk.phone.reviewer()
 	run := desk.agent(t, "notes", due6ModelName("thr-strong"))
-	desk.phone.open(ctx, t, run)
-	desk.script(t, run.model, &due6Turn{calls: due6Calls(thr1Ask(t, "ask-notes", question))}).stall.Release()
+	asks := desk.script(t, run.model, &due6Turn{calls: due6Calls(thr1Ask(t, "ask-notes", question))})
+	defer asks.stall.Release()
 	desk.script(t, run.model, &due6Turn{text: "I wrote the notes for release-2.4 until you say otherwise."}).stall.Release()
 	if err := run.prompt("Write the release notes. Ask me which branch."); err != nil {
 		t.Fatal(err)
 	}
+	asks.reached(ctx, t, "the agent that writes the notes")
+	desk.phone.open(ctx, t, run)
+	asks.stall.Release()
 	// this run ends on its own, with its card still open
 	if left := run.leftOpen(ctx, t, 1); len(left) != 1 || left[0].Title != question || left[0].Default != thr1Newer {
 		t.Fatalf("the run lists %d open threads: %+v", len(left), left)
@@ -656,6 +665,8 @@ func thr3Checked(ctx context.Context, t testing.TB, desk *due6Desk, dana *thrRev
 	const answer = "Yes. Each retry repeats a read and writes nothing."
 	goesOn := desk.script(t, run.model, &due6Turn{text: answer})
 	defer goesOn.stall.Release()
+	// the rename is still not committed, which this end's check asks about too
+	desk.script(t, run.model, &due6Turn{text: answer}).stall.Release()
 	choice, since := &sidecar.ThreadChoice{Verb: sidecar.ThreadFinish, Id: row.Id}, desk.clock.Now()
 	shown := dana.preview(t, choice)
 	if shown.Need != "" || !slices.Contains(shown.Lines, thr3Retry) {
@@ -768,4 +779,340 @@ func thr3Weak(ctx context.Context, t testing.TB, desk *due6Desk, dana *thrReview
 		t.Errorf("the measured weak harness told its agent\n%s", news)
 	}
 	thr3Drop(ctx, t, desk, dana, gains)
+}
+
+const (
+	thr5Prompt = "Fix the shop's opening hours in 30 minutes."
+	thr5Clone  = "app"
+	thr5Readme = "# Shop\n\nOpen at nine.\n"
+	thr5Edited = "# Shop\n\nOpen at ten.\n"
+	thr5Hours  = "# Hours\n\nTen to six.\n"
+	thr5Job    = "Unread job result"
+	thr5Parked = "Action waiting for your decision"
+	thr5Built  = "The build passed."
+)
+
+// The tools of an agent that works in a repository, asks others and hands work on.
+func thr5Tools() []string {
+	return append(due9Tools(), sidecar.HarnessToolGit, sidecar.HarnessToolJobRead, sidecar.HarnessToolThreadFile)
+}
+
+// Dana's repository in EVS, with her own stock git clone of it, and the address her agent clones it by.
+func thr5Repository(ctx context.Context, t testing.TB, desk *due6Desk) (*userStoreGitDevice, string) {
+	t.Helper()
+	gitBinary, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("requires stock git")
+	}
+	binDir := t.TempDir()
+	for _, name := range []string{"ur", "git-remote-ur"} {
+		if err := os.Symlink(desk.terminal.executable, filepath.Join(binDir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// a Unix socket's path is short, so the daemon's state cannot live under the test's own directory
+	state, err := os.MkdirTemp("", "ur-thr-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(state) })
+	repoId, err := desk.network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+	if err != nil {
+		t.Fatalf("share Dana's repository: %v", err)
+	}
+	awaitWorldRepoKeys(t, ctx, desk.world, desk.network, repoId)
+	kinds := map[sidecar.Id]protocol.RepoKind{repoId: protocol.RepoKind_REPO_KIND_GENERAL}
+	remote := desk.core.EvsRepoRemotes(desk.core.EvsClient(), kinds)[repoId].Url
+	if remote == "" {
+		t.Fatal("Dana's repository has no address")
+	}
+	git := openUserStoreGitDeviceNamed(ctx, t, desk.owner, gitBinary, binDir, state, "")
+	git.run("clone", "--quiet", remote, git.cloneDir)
+	git.mount(repoId, "Dana")
+	git.commit("README.md", thr5Readme, "Start the shop")
+	git.git("push", "origin", "HEAD:refs/heads/main")
+	return git, remote
+}
+
+// A file of a branch as Dana's own git fetches it from EVS.
+func thr5Fetched(git *userStoreGitDevice, branch, path string) string {
+	git.git("fetch", "--quiet", "origin", "refs/heads/"+branch)
+	return git.git("show", "FETCH_HEAD:"+path) + "\n"
+}
+
+// The open row of a leftover, which stands in the group of its repository or of its run.
+func thr5Row(review *sidecar.ThreadReview, title string) *sidecar.ThreadReviewRow {
+	for _, group := range review.Groups {
+		if group.Kind == "closed" || group.Kind == "dropped" {
+			continue
+		}
+		for _, row := range group.Rows {
+			if row.Title == title {
+				return row
+			}
+		}
+	}
+	return nil
+}
+
+// The leftover of one kind among what a run's end lists, which is one thread.
+func thr5One(t testing.TB, left []*sidecar.HarnessThreadView, what string) *sidecar.HarnessThreadView {
+	t.Helper()
+	found := slices.DeleteFunc(slices.Clone(left), func(view *sidecar.HarnessThreadView) bool { return view.What != what })
+	if len(found) != 1 {
+		listed := []string{}
+		for _, view := range left {
+			listed = append(listed, view.What+": "+view.Title)
+		}
+		t.Fatalf("the run left %d threads of a %s among %q", len(found), what, listed)
+	}
+	return found[0]
+}
+
+// THR-5. A run stops at its deadline with a later list, a parked push, a long job, a writer child and unsaved edits.
+// Each is one open thread that Dana can go on with, and closing one closes no other.
+func TestE2eUserThr5(t *testing.T) {
+	qualification := readDue6Qualification(t, "THR-5")
+	settings := defaultDue6Settings(due6Model("thr-strong", sidecar.HarnessStrengthStrong, nil), due6Model("thr-child", sidecar.HarnessStrengthWeak, nil))
+	settings.Phone, settings.Approvals = true, true
+	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
+		desk.clock.moveTo(desk.start)
+		thr5Leftovers(ctx, t, desk)
+		thr5Withdrawn(ctx, t, desk)
+		thr5Nothing(ctx, t, desk)
+	})
+	qualification.report(t)
+}
+
+// Steps 1 to 4: what the stop files, the job that ends after it, the approval from the review, and the workspace that
+// goes last.
+func thr5Leftovers(ctx context.Context, t testing.TB, desk *due6Desk) {
+	t.Helper()
+	word := desk.privacy.word("Dana's notes")
+	git, remote := thr5Repository(ctx, t, desk)
+	notes, notesVersion := desk.sharedFile(ctx, t, due9NotesPath, due9Notes+word+"\n")
+	buildRepo, _ := desk.sharedFile(ctx, t, "build.md", thr5Built+"\n")
+	build := desk.hold.repo(buildRepo)
+	laptop, phone := desk.reviewer(), desk.phone.reviewer()
+	run := desk.agentOf(t, map[string]any{"name": "shop", "model": due6ModelName("thr-strong"), "tools": thr5Tools()})
+	runId := run.agent.Run().Id()
+	runHex := hex.EncodeToString(runId[:])
+
+	plan := &due6Plan{Goal: "Fix the shop's hours", Done: "Every part parses", Deadline: "30 minutes"}
+	plan.first("note", "Write the note", 5)
+	for _, item := range [][]string{{"map", "Draw the map"}, {"signs", "Place the signs"}, {"songs", "Pick the songs"}} {
+		plan.later(item[0], item[1], 5)
+	}
+	childModel := due6ModelName("thr-child")
+	desk.script(t, childModel, &due6Turn{calls: due6Calls(due6Write(t, "hours", thr5Clone+"/docs/hours.md", thr5Hours))}).stall.Release()
+	childAnswer := desk.script(t, childModel, &due6Turn{text: "The hours are written."})
+	defer childAnswer.stall.Release()
+
+	var child *due6Run
+	var parked *sidecar.HarnessParkedCall
+	run.play(ctx, t, thr5Prompt, []*due6Turn{
+		{at: 10 * time.Second, calls: due6Calls(plan.call(t, "plan", "note=doing"))},
+		{at: time.Minute, calls: due6Calls(due6Evs(t, "clone", sidecar.HarnessToolGit, map[string]any{"args": []string{"clone", remote, thr5Clone}}))},
+		{at: 2 * time.Minute, calls: due6Calls(
+			due6Evs(t, "launch", sidecar.HarnessToolAgentLaunch, map[string]any{"name": "hours", "model": childModel, "instructions": "Write the hours to docs/hours.md.",
+				"paths": []string{"docs"}, "tools": []string{"read", "write", "edit", sidecar.HarnessToolGit}}),
+			due6Evs(t, "build", sidecar.HarnessToolEvsRead, map[string]any{"repo": buildRepo.String(), "path": "build.md", "background": true}),
+			due6Evs(t, "notes", sidecar.HarnessToolEvsWrite, map[string]any{"repo": notes.String(), "path": due9NotesPath, "content": due9NotesEdited + word + "\n", "base_version": notesVersion}))},
+		{at: 3 * time.Minute, act: func() {
+			build.awaitAsked(ctx, t)
+			parked = run.await(ctx, t, sidecar.HarnessEventCallParked, 1)[0].ParkedCall()
+			if parked == nil || parked.Later || parked.ToolName != sidecar.HarnessToolEvsWrite {
+				t.Fatalf("the app shows the held push %+v", parked)
+			}
+			child = run.child(ctx, t, "hours")
+			childAnswer.reached(ctx, t, "the child that writes the hours")
+			childAnswer.stall.Release()
+			if err := child.agent.WaitForIdle(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}, calls: due6Calls(
+			due6Write(t, "note", "note.json", `{"open":"ten"}`),
+			due6Edit(t, "readme", thr5Clone+"/README.md", "Open at nine.", "Open at ten."))},
+		{at: 12 * time.Minute, sees: []string{"The hours are written."}, calls: due6Calls(plan.call(t, "done", "note=done"))},
+		{at: 14 * time.Minute, sees: []string{due6LaterSteer}, text: "The note is ready."},
+		{at: 16 * time.Minute, sees: []string{"Draw the map"}, calls: due6Calls(due6Write(t, "map", "map.json", `{"map":"square"}`))},
+		{at: 30*time.Minute + 5*time.Second, calls: due6Calls(due6Write(t, "too-late", "late.json", `{"late":true}`))},
+	})
+	if err := run.agent.WaitForIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	left := run.leftOpen(ctx, t, 1)
+	later, push, branch, unsaved := thr5One(t, left, "later list"), thr5One(t, left, "parked call"), thr5One(t, left, "child branch"), thr5One(t, left, "uncommitted")
+	if len(left) != 4 {
+		t.Errorf("the stop filed %d threads, not 4", len(left))
+	}
+	if later.Title != "3 left for later" || !strings.Contains(later.Next, "Draw the map; Place the signs; Pick the songs") || strings.ReplaceAll(later.Branch, "-", "") != "ur/"+runHex+"/tried/1" {
+		t.Errorf("the later list is filed as %+v", later)
+	}
+	results := run.card(t).Results
+	tried := results[len(results)-1]
+	if tried.Stage != "tried, not kept" || tried.Branch != later.Branch || string(run.recorded(ctx, t).checkpoints[tried.Checkpoint]["map.json"]) != `{"map":"square"}` {
+		t.Errorf("the item in hand was kept aside as %+v", tried)
+	}
+	if run.file(t, "map.json") != "" || run.file(t, "late.json") != "" || run.file(t, "note.json") != `{"open":"ten"}` {
+		t.Error("the delivery is not the first pass alone")
+	}
+	childId := child.agent.Run().Id()
+	if want := "ur/" + runHex + "/" + hex.EncodeToString(childId[:]); branch.Branch != want || branch.Repository != remote {
+		t.Errorf("the child's branch is filed as %q of %q, not %q", branch.Branch, branch.Repository, want)
+	} else if held := thr5Fetched(git, branch.Branch, "docs/hours.md"); held != thr5Hours {
+		t.Errorf("the child's branch holds %q", held)
+	}
+	open := map[string]string{later.What: later.Title, push.What: push.Title, branch.What: branch.Title, unsaved.What: unsaved.Title}
+	if push.Title != thr5Parked {
+		t.Errorf("the parked push is filed as %q", push.Title)
+	}
+	// holds that the review of both devices shows exactly the open leftovers
+	shows := func(what string) (*sidecar.ThreadReview, *sidecar.ThreadReview) {
+		t.Helper()
+		holds := func(review *sidecar.ThreadReview) bool {
+			for _, title := range open {
+				if thr5Row(review, title) == nil {
+					return false
+				}
+			}
+			return review.Questions == 0 && review.Work == len(open)
+		}
+		return laptop.await(ctx, t, desk, what, holds), phone.await(ctx, t, desk, what, holds)
+	}
+	shows("what the stop left")
+	shown := desk.ur(ctx, t, "", "threads")
+	for _, title := range open {
+		if !strings.Contains(shown, title) {
+			t.Errorf("ur threads lists no %q in\n%s", title, shown)
+		}
+	}
+
+	// step 2: the job ends after the run, whose model is asked nothing more
+	calls := len(desk.model.Calls())
+	build.release()
+	job := thr5One(t, run.leftOpen(ctx, t, 2), "job result")
+	run.await(ctx, t, sidecar.HarnessEventAgentSettled, 2)
+	if made := len(desk.model.Calls()); made != calls {
+		t.Fatalf("the job's end took the stopped run on for %d model calls", made-calls)
+	}
+	open[job.What] = job.Title
+	review, _ := shows("the job nobody read")
+	row := thr5Row(review, thr5Job)
+	since := desk.clock.Now()
+	reads := desk.script(t, run.model, &due6Turn{text: "The build passed. The new hours can go out."})
+	reads.stall.Release()
+	desk.script(t, run.model, &due6Turn{calls: due6Calls(due6Evs(t, "file", sidecar.HarnessToolThreadFile, map[string]any{"threads": []map[string]any{
+		{"kind": "work", "title": "Commit the new hours", "why": "Dana reads them first", "next": "Look them over and commit them",
+			"where": map[string]any{"repository": thr5Clone, "paths": []string{"README.md"}}}}}))}).stall.Release()
+	desk.script(t, run.model, &due6Turn{text: "The new hours wait for you in the README."}).stall.Release()
+	finish := &sidecar.ThreadChoice{Verb: sidecar.ThreadFinish, Id: row.Id}
+	laptop.confirm(t, finish, laptop.preview(t, finish))
+	run.await(ctx, t, sidecar.HarnessEventAgentSettled, 3)
+	if news := reads.news(t); !strings.Contains(news, thr5Built) || !strings.Contains(news, "The job's result came after the run ended") {
+		t.Errorf("the run went on with\n%s", news)
+	}
+	delete(open, job.What)
+	open[unsaved.What] = "Commit the new hours"
+	shows("the leftovers without the job")
+	thrReviewClosed(t, desk.recordedThread(ctx, t, row.Id), sidecar.ThreadStateFinished, sidecar.ThreadCloserPerson, sidecar.ThreadEvidenceSettled, "the run went on with the result", since)
+
+	// step 4: the approval, from the review on her phone, is what finishes the parked push
+	_, review = shows("the parked push")
+	row, since = thr5Row(review, thr5Parked), desk.clock.Now()
+	card := phone.preview(t, &sidecar.ThreadChoice{Verb: sidecar.ThreadFinish, Id: row.Id})
+	if card.Need != "approval" || card.Digest != "" || card.Approval != parked.ApprovalId.String() {
+		t.Fatalf("Finish of the parked push shows %+v", card)
+	}
+	desk.script(t, run.model, &due6Turn{text: "The notes are in."}).stall.Release()
+	desk.phone.approve(ctx, t, parked.ApprovalId)
+	ran := run.await(ctx, t, sidecar.HarnessEventCallResumed, 1)[0].ParkedCall()
+	if ran == nil || ran.Id != parked.Id || ran.Outcome != sidecar.HarnessParkedRan {
+		t.Fatalf("the approved push came to %+v", ran)
+	}
+	run.await(ctx, t, sidecar.HarnessEventAgentSettled, 4)
+	if held, _, err := userProgramRead(ctx, desk.core.EvsClient().Repo(notes), due9NotesPath); err != nil || string(held) != due9NotesEdited+word+"\n" {
+		t.Errorf("the approved push left the notes %q, %v", held, err)
+	}
+	delete(open, push.What)
+	shows("the leftovers without the push")
+	thrReviewClosed(t, desk.recordedThread(ctx, t, row.Id), sidecar.ThreadStateFinished, sidecar.ThreadCloserEvidence, sidecar.ThreadEvidenceSettled, "approved, and the action ran", since)
+
+	// step 3: the workspace goes once its unsaved work is in EVS
+	run.close(t)
+	saved := "ur/" + runHex + "/open"
+	delete(open, unsaved.What)
+	open["workspace"] = "Work saved on " + saved
+	shows("the saved workspace")
+	if _, err := os.Stat(run.workspace); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the closed run's workspace is still there: %v", err)
+	}
+	if held := thr5Fetched(git, saved, "README.md"); held != thr5Edited {
+		t.Errorf("the saved branch holds %q", held)
+	}
+	if held := thr5Fetched(git, "main", "README.md"); held != thr5Readme {
+		t.Errorf("main moved to %q", held)
+	}
+}
+
+// Drop of a parked push is its withdrawal: a yes that comes later runs nothing.
+func thr5Withdrawn(ctx context.Context, t testing.TB, desk *due6Desk) {
+	t.Helper()
+	phone := desk.phone.reviewer()
+	notes, notesVersion := desk.sharedFile(ctx, t, due9NotesPath, due9Notes)
+	run := desk.agentOf(t, map[string]any{"name": "notes", "model": due6ModelName("thr-strong"), "tools": thr5Tools()})
+	plan := &due6Plan{Goal: "Write the note", Done: "The note parses", Deadline: "30 minutes"}
+	plan.first("note", "Write the note", 5)
+	run.play(ctx, t, "Write the note in 30 minutes.", []*due6Turn{
+		{at: 10 * time.Second, calls: due6Calls(plan.call(t, "plan", "note=doing"))},
+		{calls: due6Calls(
+			due6Evs(t, "notes", sidecar.HarnessToolEvsWrite, map[string]any{"repo": notes.String(), "path": due9NotesPath, "content": due9NotesEdited, "base_version": notesVersion}),
+			due6Write(t, "note", "note.json", `{"open":"ten"}`))},
+		{calls: due6Calls(plan.call(t, "done", "note=done"))},
+		{text: "The note is ready."},
+	})
+	parked := run.await(ctx, t, sidecar.HarnessEventCallParked, 1)[0].ParkedCall()
+	thr5One(t, run.leftOpen(ctx, t, 1), "parked call")
+	row := thr5Row(phone.await(ctx, t, desk, "the push that waits", func(review *sidecar.ThreadReview) bool { return thr5Row(review, thr5Parked) != nil }), thr5Parked)
+	choice := &sidecar.ThreadChoice{Verb: sidecar.ThreadDrop, Id: row.Id}
+	phone.confirm(t, choice, phone.preview(t, choice))
+	gone := run.await(ctx, t, sidecar.HarnessEventCallResumed, 1)[0].ParkedCall()
+	if gone == nil || gone.Id != parked.Id || gone.Outcome != sidecar.HarnessParkedWithdrawn {
+		t.Fatalf("the dropped push came to %+v", gone)
+	}
+	desk.phone.approve(ctx, t, parked.ApprovalId)
+	if err := run.agent.WaitForIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if held, _, err := userProgramRead(ctx, desk.core.EvsClient().Repo(notes), due9NotesPath); err != nil || string(held) != due9Notes {
+		t.Errorf("a late yes ran the dropped push: %q, %v", held, err)
+	}
+	run.close(t)
+}
+
+// The Also: a run that leaves nothing files nothing, and its terminal says nothing of it.
+func thr5Nothing(ctx context.Context, t testing.TB, desk *due6Desk) {
+	t.Helper()
+	before, err := desk.reviewer().read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := desk.agent(t, "tidy", due6ModelName("thr-strong"))
+	console := openUserPar12Console(ctx, t, run.name, desk.terminal.command(ctx, desk.terminal.executable, "harness", "--agent", run.name, "--model", run.model))
+	desk.script(t, run.model, &due6Turn{text: "The shop opens at ten."}).stall.Release()
+	console.paste(ctx, t, "When does the shop open?")
+	if left := run.leftOpen(ctx, t, 1); len(left) != 0 {
+		t.Errorf("the run that left nothing lists %+v", left[0])
+	}
+	run.await(ctx, t, sidecar.HarnessEventAgentSettled, 1)
+	screen := console.await(ctx, t, "the answer", func(screen *userPar12Screen) bool { return screen.holds("The shop opens at ten.") })
+	if screen.holds("Left open") {
+		t.Errorf("the terminal says something was left:\n%s", screen)
+	}
+	if after, err := desk.reviewer().read(); err != nil || thrReviewCounts(after) != thrReviewCounts(before) {
+		t.Errorf("the run that left nothing changed the review: %v\n%s", err, thrReviewText(after))
+	}
+	console.leave(ctx, t)
+	run.close(t)
 }

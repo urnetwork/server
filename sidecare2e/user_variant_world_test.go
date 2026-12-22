@@ -63,6 +63,8 @@ type userVariantSettings struct {
 	// The components of the phone's app, sockets always among them on Community, and how it opens, nil for openUserSdkApp.
 	PhoneComponents []string
 	OpenApp         func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar
+	// The settings of the device each app opened from now on runs on, nil for the defaults.
+	PhoneDevice func(t testing.TB) *sdk.DeviceLocalSettings
 	// The world's blocks and further changes to its settings, the origins and the network's store aside.
 	Blocks    []string
 	Configure []func(settings *WorldSettings)
@@ -79,6 +81,9 @@ type userVariantSettings struct {
 	Pass string
 	// How long a statement the phone files may take to land.
 	StatementLife time.Duration
+	// The folder a `ur` device's own lies in, by the device's name, for a case that fills one device's disk. A device
+	// it does not name has the temp folder.
+	NativeParents map[string]string
 }
 
 func DefaultUserVariantSettings(variant string) *userVariantSettings {
@@ -397,7 +402,12 @@ func (self *userVariantWorld) newApp(ctx context.Context, t testing.TB) *userSdk
 		// the shipped app always runs sockets, through which it finds and reaches a store on another device
 		components = append(components, sdk.SidecarComponentSockets)
 	}
-	phone := newUserSdkPhone(ctx, t, self.Space, self.Credential, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+	deviceSettings := sdk.DefaultDeviceLocalSettings()
+	if self.Settings.PhoneDevice != nil {
+		deviceSettings = self.Settings.PhoneDevice(t)
+	}
+	device := signInUserSdkDeviceWith(ctx, t, self.Space, self.Credential, deviceSettings)
+	phone := newUserSdkPhoneOn(ctx, t, self.Space, device, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 		phone.presence = newUserHumanAuthenticator(t)
 		return openApp(t, phone)
 	}, components...)
@@ -517,7 +527,7 @@ func (self *userVariantWorld) openNative(ctx context.Context, t testing.TB, name
 // terminal. LoginNative or OpenLaptop's own key enrolls it. The front's log and faults know it by name.
 func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name string) *userVariantNative {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "ur-variant-")
+	dir, err := os.MkdirTemp(self.Settings.NativeParents[name], "ur-variant-")
 	if err != nil {
 		t.Fatal(err)
 	}
