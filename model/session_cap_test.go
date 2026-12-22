@@ -1,12 +1,12 @@
 package model
 
 import (
-	"path/filepath"
 	"testing"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )
 
@@ -15,11 +15,10 @@ import (
 // 2026-12-03, when the owner turned the product limits on (config 66239cd),
 // to 2026-12-08, and is count-only again while sessions start: the owner's
 // plan counts the would-be refusals first and enforces after reviewing them
-// ("Turning it on should be one config change"). Runs against
-// URNETWORK_CONFIG_ROOT (a config worktree), or the checkout next to the
-// server's.
+// ("Turning it on should be one config change"). Read from the config checkout
+// (server.Testing_ConfigCheckoutFile).
 func TestProSessionCapConfigFile(t *testing.T) {
-	data := configRepoFile(t, filepath.Join("all", "pro.yml"))
+	data := server.Testing_ConfigCheckoutFile(t, "all/pro.yml")
 	var y proConfigYaml
 	connect.AssertEqual(t, nil, yaml.Unmarshal(data, &y))
 	connect.AssertEqual(t, 5000, y.MaxSessions)
