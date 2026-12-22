@@ -200,8 +200,8 @@ func runUserPar11(ctx context.Context, t testing.TB, rig *userPar11Rig, qualific
 		t.Fatal(err)
 	}
 	checkUserPar11Turns(t, &userPar11SecondTask, running.finished(ctx, t, secondAgentId))
-	if longest := running.pace(t, secondAgentId); userPar11StoreDelay <= longest {
-		t.Errorf("a turn stood still for %v, as long as one answer of the slowed store", longest)
+	if longest := running.pace(t, secondAgentId); userPar11StoreDelay/2 <= longest {
+		t.Errorf("the task stood still for %v while each answer of the store took %v", longest, userPar11StoreDelay)
 	}
 	early := readUserPar11Run(ctx, t, rig, secondRunId)
 	early.checkPrefix(t, &userPar11SecondTask)

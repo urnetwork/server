@@ -445,6 +445,17 @@ func (self *userBot10Night) testNight(ctx context.Context, t testing.TB) {
 // phone, whose card names the model and the one it falls back on.
 func (self *userBot10Night) schedule(ctx context.Context, t testing.TB, description string, spec sidecar.HarnessAgentSpec) sidecar.Id {
 	t.Helper()
+	return self.scheduleWhen(ctx, t, description, spec, func() (string, time.Time) {
+		target := time.Now().UTC().Add(userBot10StartLimit).Truncate(time.Minute)
+		return "once " + target.Format("2006-01-02 15:04"), target
+	}, time.Now)
+}
+
+// The same on the trigger when answers as the schedule is reviewed. It must be filed before the time when gives, by the
+// schedules' clock.
+func (self *userBot10Night) scheduleWhen(ctx context.Context, t testing.TB, description string, spec sidecar.HarnessAgentSpec,
+	when func() (string, time.Time), now func() time.Time) sidecar.Id {
+	t.Helper()
 	desk := self.desk
 	core := desk.build.core
 	gate, err := desk.world.InstallApprovalGate(ctx, desk.build.device)
@@ -477,9 +488,9 @@ func (self *userBot10Night) schedule(ctx context.Context, t testing.TB, descript
 		t.Fatalf("open the enclave's schedules: %v", err)
 	}
 	pause := uint32(userParPauseLimit / time.Minute)
-	target := time.Now().UTC().Add(userBot10StartLimit).Truncate(time.Minute)
+	trigger, target := when()
 	review, err := sheet.Review(ctx, program.Id, &sidecar.ProgramPageScheduleRequest{
-		Trigger: "once " + target.Format("2006-01-02 15:04"), Zone: "UTC", Runner: core.Identity().SidecarId.String(), RunnerName: "Dana's enclave",
+		Trigger: trigger, Zone: "UTC", Runner: core.Identity().SidecarId.String(), RunnerName: "Dana's enclave",
 		Scope: &sidecar.ProgramStandingScope{}, Tools: spec.Tools, RunBudgetNanoUsd: 1_000_000, MonthBudgetNanoUsd: 10_000_000, PauseLimitMinutes: &pause,
 	})
 	if err != nil {
@@ -507,7 +518,7 @@ func (self *userBot10Night) schedule(ctx context.Context, t testing.TB, descript
 		t.Fatal(err)
 	}
 	filed, err := sheet.Schedule(ctx, review.ReviewId)
-	if err != nil || filed.State != sidecar.ProgramPageStateFiled || filed.ScheduleId == nil || !time.Now().Before(target) {
+	if err != nil || filed.State != sidecar.ProgramPageStateFiled || filed.ScheduleId == nil || !now().Before(target) {
 		t.Fatalf("file the approved schedule before %s: %+v, %v", target, filed, err)
 	}
 	if err := desk.build.writer.Flush(ctx); err != nil {
