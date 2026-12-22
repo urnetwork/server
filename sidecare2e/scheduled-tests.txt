@@ -390,6 +390,8 @@ user stack default sidecare2e TestE2eUserInst6 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst14 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst15 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst16 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserInst17 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserInst17 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst18 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserInst20
 user stack headless sidecare2e TestE2eUserInst20
