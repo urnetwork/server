@@ -144,6 +144,8 @@ type thr17Worker struct {
 	model *computetest.ScriptedModel
 	// an enclave's worker has a shell in place of the file tools
 	shell bool
+	// a weak harness asks for no first pass and no deadline in a plan, and this worker's plans have none
+	weak bool
 
 	stateLock    sync.Mutex
 	turns, after []thr17Turn
@@ -180,6 +182,9 @@ func (self *thr17Worker) plan(id string, asks []string, marked int, done bool) *
 	}
 	plan := &thr17Plan{duePlan: duePlan{Goal: "Do the task", Ask: "Do the task.", Done: "Every request is done or filed.", FirstPass: []string{"work"},
 		Deadline: "in an hour", Estimate: 5, Steps: []dueStep{{Id: "work", Title: "Do the task", State: state, Pass: 1, Estimate: 5}}}}
+	if self.weak {
+		plan.FirstPass, plan.Deadline, plan.Estimate, plan.Steps[0].Pass = nil, "", 0, nil
+	}
 	for i, ask := range asks {
 		answer := sidecar.AgentWorkAsk{Text: ask}
 		if i < marked {
@@ -349,7 +354,7 @@ func (self *thr17Bench) host(ctx context.Context, arm thr17Arm) *thr17Host {
 	if arm.profile == harnessbench.ProfileEnclave {
 		host.shared = held.Workspace()
 	}
-	host.worker = &thr17Worker{t: self.t, model: host.model, shell: host.shared != ""}
+	host.worker = &thr17Worker{t: self.t, model: host.model, shell: host.shared != "", weak: arm.strength == harnessbench.StrengthWeak}
 	host.par16Host.worker = host.worker.infer
 	self.hosts[arm] = host
 	return host

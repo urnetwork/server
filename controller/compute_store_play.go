@@ -564,7 +564,9 @@ func (self *ComputePlayStore) VerifyPurchase(args *VerifyPlayPurchaseArgs, clien
 	if err != nil {
 		return nil, err
 	}
-	return verifyStatusResult(outcome.status), nil
+	result := verifyStatusResult(outcome.status)
+	computeStoreReported(clientSession, &self.deps, result, sidecarmodel.ComputeMarketGooglePlay, args.PurchaseToken)
+	return result, nil
 }
 
 // A compute RTDN, PlayWebhook's: handled is false for a message of none of compute's products, which goes on to

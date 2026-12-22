@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -681,6 +682,10 @@ func runUserTeep6(t *testing.T) {
 
 		// Step 5: the chain stop pauses this provider's calls as every paid model's, and the operator's transfers with
 		// them, until two operators clear it.
+		// the app shows her what the other seller sees before it takes her word
+		if shown, err := dana.app.Disclosures(); err != nil || !strings.Contains(shown, strconv.Quote(directFixtureDisclosure)) {
+			t.Fatalf("the app's disclosures do not hold %s: %v", directFixtureDisclosure, err)
+		}
 		if err := dana.app.AckDisclosure(directFixtureDisclosure); err != nil {
 			t.Fatal(err)
 		}
