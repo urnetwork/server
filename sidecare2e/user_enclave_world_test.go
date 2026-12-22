@@ -445,6 +445,29 @@ func (self *userEncWorld) file(ctx context.Context, t testing.TB, name string) *
 	return read.File
 }
 
+// Why a case whose few letters draw on the mail meter alone leaves the money check out of its close.
+const userEncLetterMoney = "a few letters of a few hundred bytes are all the case moves; TIER-3 and MAIL-4 hold mail's draw to its ledger"
+
+// Keeps what one of Dana's devices showed as what, for the close. Each of private, by its kind, stands there and is for
+// her devices alone.
+func userEncShowed(closing *caseClose, device, what, shown string, private map[string]string) {
+	capture := closing.currentCapture()
+	closing.Screens().Showed(device, what, shown)
+	for kind, text := range private {
+		closing.Plant(capture, kind, text)
+		closing.Screens().Says(device, what, text)
+	}
+}
+
+// The room of an incarnation that served no agent, under the target it was made for.
+func (self *userEncWorld) madeRoom(made *enclaveRoom, target sidecar.EnclaveLifecycleTarget) *userImportRoom {
+	room := self.roomOf(made)
+	room.stateLock.Lock()
+	defer room.stateLock.Unlock()
+	room.target = target
+	return room
+}
+
 // The person's own cards of their enclaves, as their app lists them.
 func userEncCards(t testing.TB, app *sdk.Sidecar) map[string]*sidecar.EnclaveSummary {
 	t.Helper()

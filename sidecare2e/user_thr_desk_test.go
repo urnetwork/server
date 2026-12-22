@@ -51,15 +51,23 @@ type thrDesk struct {
 // Runs a case at login's desk, with the git host's other people beside them.
 func runThrDesk(t *testing.T, caseId string, login string, others []string, run func(ctx context.Context, t testing.TB, desk *thrDesk)) {
 	t.Helper()
-	runThrDeskClosing(t, caseId, "", login, others, run)
+	settings := defaultUserToolWorldSettings()
+	settings.Case = caseId
+	runThrDeskWith(t, settings, login, others, run)
 }
 
-// As runThrDesk, for a case that ends with the shared close (INTEGRATION.md 10.3) of closeId. Empty makes none.
-func runThrDeskClosing(t *testing.T, caseId string, closeId string, login string, others []string, run func(ctx context.Context, t testing.TB, desk *thrDesk)) {
+// As runThrDesk, for a case that ends with the shared close of INTEGRATION.md 10.3, which closes readies.
+func runThrCase(t *testing.T, caseId string, login string, others []string, run func(ctx context.Context, t testing.TB, desk *thrDesk)) {
+	t.Helper()
+	settings := defaultUserToolWorldSettings()
+	settings.Case, settings.Close = caseId, caseId
+	runThrDeskWith(t, settings, login, others, run)
+}
+
+func runThrDeskWith(t *testing.T, settings *userToolWorldSettings, login string, others []string, run func(ctx context.Context, t testing.TB, desk *thrDesk)) {
 	t.Helper()
 	clock := newDueClock()
-	settings := defaultUserToolWorldSettings()
-	settings.Name, settings.Case, settings.Close, settings.Timeout = login+"-left-open", caseId, closeId, 9*time.Minute
+	settings.Name, settings.Timeout = login+"-left-open", 9*time.Minute
 	settings.DeskMethods = func(*sidecart3.T3Device) []*sidecar.DaemonMethod { return sidecar.DaemonConnectionMethods() }
 	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) {
 		device.Harness.SetClockForTest(clock)
@@ -103,6 +111,44 @@ func installThrPolicy(t testing.TB, cores ...*sidecar.Sidecar) {
 			t.Fatalf("give a device the signed policy: %v", err)
 		}
 	}
+}
+
+// Readies the shared close: what the person wrote, by what it is, which one of their devices showed; the host's own
+// tokens, which none may show; each thread once on both devices; and nothing charged or approved for them. The laptop
+// signed the repo of its connection to the host first, and one for each of its agents.
+func (self *thrDesk) closes(ctx context.Context, t testing.TB, agentCount int, written map[string]string) {
+	t.Helper()
+	closing := self.closing
+	rows := func(review *sidecar.ThreadReview) []string {
+		rows := []string{}
+		for _, group := range review.Groups {
+			for _, row := range group.Rows {
+				rows = append(rows, row.Id+" "+row.State+" "+row.Title)
+			}
+		}
+		slices.Sort(rows)
+		return rows
+	}
+	kept := rows(thrLeftOf(t, self.desk.app))
+	awaitThrLeft(ctx, t, self.phone.app, "what the laptop lists", func(review *sidecar.ThreadReview) bool { return slices.Equal(rows(review), kept) })
+	closing.once("thread", func() []string { return rows(thrLeftOf(t, self.phone.app)) }, kept...)
+	for device, app := range map[string]*sdk.Sidecar{userToolLaptop: self.desk.app, userToolPhone: self.phone.app} {
+		listed, err := app.Threads().List()
+		if err != nil {
+			t.Fatalf("read the open threads on the %s: %v", device, err)
+		}
+		closing.shows(device, "open threads", listed)
+	}
+	closing.plant(written)
+	for kind, value := range self.host.secrets() {
+		closing.plantUnshown(kind, value, "ur keeps the host's tokens and shows them to nobody")
+	}
+	closing.sealed(userToolLaptop)
+	for range agentCount {
+		closing.registered(userToolLaptop)
+	}
+	closing.costsNothing(0, "the agent's own model")
+	closing.asksThePerson(t)
 }
 
 // The person names their laptop and their phone, in the config both follow.
