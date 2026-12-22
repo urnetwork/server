@@ -128,6 +128,10 @@ type computeEnclaveWorld struct {
 	signed    *computetest.FakeSignedPolicy
 	tickets   sidecar.ComputePolicySource
 	image     sidecar.EnclaveRoomImage
+
+	brokerLock sync.Mutex
+	// The current broker's copy of every network's configuration.
+	callers *sidecar.AclGateCache
 }
 
 func newComputeEnclaveWorld(t testing.TB, port string, broker *computeservice.EnclaveOrchestratorSettings) *computeEnclaveWorld {
@@ -237,6 +241,11 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 		return err
 	}
 	defer closeCache()
+	func() {
+		self.brokerLock.Lock()
+		defer self.brokerLock.Unlock()
+		self.callers = cache
+	}()
 	settings := computehost.DefaultHostSettings()
 	settings.Compute.Providers = self.providers
 	return computehost.RunHost(ctx, settings, &computehost.HostDeps{
@@ -844,6 +853,10 @@ func (self *computeEnclaveWorld) addSponsor(ctx context.Context, name string) (l
 	self.t.Helper()
 	network := self.addNetwork(ctx, name, 2, self.configureEnclaveDevice)
 	self.paidLot(ctx, sidecar.Id(network.NetworkId), 20*computeLedgerCredit)
+	self.brokerLock.Lock()
+	callers := self.callers
+	self.brokerLock.Unlock()
+	self.awaitProjection(ctx, "broker", callers, network.Clients[len(network.Clients)-1])
 	approval := newComputeBudgetApproval(ctx, self.computeLedgerWorld, network)
 	phoneGate, err := self.InstallApprovalGate(ctx, approval.approver)
 	if err != nil {
