@@ -78,8 +78,6 @@ func newUserPickEngine(t testing.TB, device sidecar.InferDeviceCapabilities) *co
 	}{{"gemma-4-26b-a4b", 48}, {"gemma-4-e4b", 16}, {"gemma-4-e2b", 6}} {
 		model := computetest.ScriptedManifestModel(row.model)
 		model.MinMemoryByteCount = row.gib * userPickGib
-		// as the projections name it: a model of no known family is nobody's independent reviewer (§49.9)
-		model.Family = "gemma"
 		models = append(models, model)
 	}
 	engine, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: models, Device: &device})
