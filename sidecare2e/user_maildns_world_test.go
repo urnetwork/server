@@ -489,6 +489,8 @@ type maildnsSetNetwork struct {
 	cli    *userGatewayCli
 	// the network paid, so its zone publishes a policy once its mail is on
 	verified bool
+	// what it is on without a compute plan
+	tier model.NetworkTier
 	// <label>.<root>, as a mail domain, and the label's DNS name
 	domain string
 	apex   string
@@ -533,6 +535,9 @@ func (self *maildnsSet) addNetwork(ctx context.Context, t testing.TB, name strin
 	})
 	check(err)
 	opened := self.newNetwork(name, network, args.Verified || args.Pro)
+	if args.Pro {
+		opened.tier = model.NetworkTierPro
+	}
 	check(worldAgeNetwork(ctx, network.NetworkId, mail.SenderNetworkAge))
 	if args.Verified || args.Pro {
 		check(world.VerifyNetwork(ctx, network, args.Pro, nil))
@@ -562,7 +567,7 @@ func (self *maildnsSet) newNetwork(name string, network *WorldNetwork, verified 
 			settings: self.settings.maildnsManagedSettings, world: self.world, hosts: self.hosts, networkId: network.NetworkId,
 			domainOwners: map[string]string{}, today: maildnsManagedUtcDay(), keepsPolicyId: true,
 		},
-		set: self, name: name, network: network, laptop: network.Owner(), verified: verified,
+		set: self, name: name, network: network, laptop: network.Owner(), verified: verified, tier: model.NetworkTierFree,
 	}
 }
 
@@ -701,15 +706,17 @@ func (self *maildnsSetNetwork) openApps(ctx context.Context, t testing.TB) {
 	// a person's phone joins the hosted store that the network's content is still in
 	joins := self.set.store() && self.team == nil
 	if joins {
-		if err := worldNameHostedStore(ctx, self.networkId, true); err != nil {
+		if err := worldNameHostedStoreOver(ctx, self.networkId, true, self.tier); err != nil {
 			t.Fatal(err)
 		}
+		// api may have read where the network stores for its laptop a moment ago, and would tell the phone the same
+		model.Testing_ExpireNetworkStorageHosting(self.networkId)
 	}
 	self.phone = self.openPerson(ctx, t, self.name, self.root, self.laptop)
 	// closed with the managed world's people
 	self.ana = self.phone
 	if joins {
-		if err := worldNameHostedStore(ctx, self.networkId, false); err != nil {
+		if err := worldNameHostedStoreOver(ctx, self.networkId, false, self.tier); err != nil {
 			t.Fatal(err)
 		}
 	}
