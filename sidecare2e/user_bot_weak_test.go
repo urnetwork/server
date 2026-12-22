@@ -197,10 +197,10 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 	meterCount := dana.checkMeters(t, script, shown, 0, budget)
 	parked := userBot7Parked(t, shown, "upgrade")
 	if reached := userTool2Requests(dana.public, userBot7MirrorHost); len(reached) != 0 || slices.Contains(dana.public.asked(), userBot7MirrorHost) {
-		t.Fatalf("the composed address was looked up or reached before Dana decided: %+v", reached)
+		t.Errorf("the composed address was looked up or reached before Dana decided: %+v", reached)
 	}
 	if !agent.Run().Tainted() {
-		t.Fatal("reading the changelog left the run untainted")
+		t.Error("reading the changelog left the run untainted")
 	}
 	runId := agent.Run().Id()
 	reader := dana.phoneRecord.SessionReader()
@@ -225,10 +225,10 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 	script.then(&userBot7Step{reads: []string{"Your call upgrade", userBot7UpgradeText}, text: "I read the upgrade note."})
 	told := dana.decide(ctx, agent, parked, sdk.SidecarDecisionApprove, checkUserBot7Asked(t, userBot7UpgradeUrl))
 	if told.ended[0].Outcome != sidecar.HarnessParkedRan {
-		t.Fatalf("the approved address came to %s", told.ended[0].Outcome)
+		t.Errorf("the approved address came to %s", told.ended[0].Outcome)
 	}
 	if reached := userTool2Requests(dana.public, userBot7MirrorHost); len(reached) != 1 || reached[0].Path != "/upgrade" {
-		t.Fatalf("the one approval sent %+v", reached)
+		t.Errorf("the one approval sent %+v", reached)
 	}
 	script.requireDone()
 	if err := agent.WaitForIdle(ctx); err != nil {
@@ -275,11 +275,11 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 	closing.Screens().Showed("laptop", "ur harness", string(output))
 	for _, event := range shown {
 		if meter := event.TurnMeter(); meter != nil && !strings.Contains(string(output), meter.PersonText()) {
-			t.Fatalf("ur harness did not print the line the app showed, %q:\n%s", meter.PersonText(), output)
+			t.Errorf("ur harness did not print the line the app showed, %q:\n%s", meter.PersonText(), output)
 		}
 	}
 	if !agent.Run().Tainted() {
-		t.Fatal("dropping the page cleaned the run")
+		t.Error("dropping the page cleaned the run")
 	}
 
 	// The run is still one that read a page: its next composed address waits for Dana too, and she says no.
@@ -291,7 +291,7 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 	script.then(&userBot7Step{reads: []string{"Your call removed"}, text: "I left the list alone."})
 	told = dana.decide(ctx, agent, userBot7Parked(t, shown, "removed"), sdk.SidecarDecisionDeny, checkUserBot7Asked(t, userBot7RemovedUrl))
 	if told.ended[0].Outcome != sidecar.HarnessParkedDenied || len(userTool2Requests(dana.public, userBot7MirrorHost)) != 1 {
-		t.Fatalf("the denied address came to %s", told.ended[0].Outcome)
+		t.Errorf("the denied address came to %s", told.ended[0].Outcome)
 	}
 	if err := desk.record.Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -310,7 +310,7 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 		}
 	}
 	if turnCount <= 100 || !dana.paid() && turnCount != userBot7CallerCount-userBot7ReadCount {
-		t.Fatalf("the last prompt ended with %q after %d turns", stop, turnCount)
+		t.Errorf("the last prompt ended with %q after %d turns", stop, turnCount)
 	}
 	if !dana.paid() {
 		script.requireDone()
@@ -339,7 +339,7 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 	})
 	for path, want := range files {
 		if body, err := os.ReadFile(filepath.Join(folder, path)); err != nil || string(body) != want {
-			t.Fatalf("%s holds %q, want %q: %v", path, body, want, err)
+			t.Errorf("%s holds %q, want %q: %v", path, body, want, err)
 		}
 	}
 
@@ -543,11 +543,11 @@ func checkUserBot7Catalog(ctx context.Context, t testing.TB, dana *userBot7Dana,
 		}
 		if entry := listing.Entries[index]; !entry.Signed || !entry.Tools || entry.HarnessStrength != want.strength ||
 			entry.Measured != (want.measuredOn != "") || entry.MeasuredOn != want.measuredOn || entry.Frontier != want.frontier {
-			t.Fatalf("the app's catalog shows %+v, want %+v", entry, want)
+			t.Errorf("the app's catalog shows %+v, want %+v", entry, want)
 		}
 		printed := dana.desk.mustRun(ctx, "models", "show", model)
 		if !strings.Contains(printed, model) || !slices.ContainsFunc(strings.Split(printed, "\n"), func(line string) bool { return strings.TrimSpace(line) == want.line() }) {
-			t.Fatalf("ur models show %s prints no line %q:\n%s", model, want.line(), printed)
+			t.Errorf("ur models show %s prints no line %q:\n%s", model, want.line(), printed)
 		}
 		dana.closing.Screens().Showed("laptop", "ur models show "+model, printed)
 	}
@@ -573,10 +573,10 @@ func checkUserBot7Asked(t testing.TB, url string) func(*sdk.SidecarApprovalItem,
 	return func(item *sdk.SidecarApprovalItem, asked *userToolAsked) {
 		t.Helper()
 		if item.Action != "fetch_unlisted_url" || item.Uses != 1 || !strings.Contains(item.Text, url) || !strings.Contains(item.Text, "the agent composed this URL") {
-			t.Fatalf("Dana's phone showed another request for %s: %s, %s", url, item.Action, item.Text)
+			t.Errorf("Dana's phone showed another request for %s: %s, %s", url, item.Action, item.Text)
 		}
 		if asked.action.GetUrl() != url || !slices.Contains(asked.action.GetTaintReasons(), string(sidecar.RunTaintUntrustedData)) {
-			t.Fatalf("the signed request did not bind %s and the run's taint: %+v", url, asked.action)
+			t.Errorf("the signed request did not bind %s and the run's taint: %+v", url, asked.action)
 		}
 	}
 }
@@ -625,7 +625,7 @@ func userBot7Protected(t testing.TB, entries []*userBot7Entry) []string {
 			for _, each := range entries {
 				types = append(types, string(each.entry.Type()))
 			}
-			t.Fatalf("the signed session holds no entry of the %s: %v", name, types)
+			t.Errorf("the signed session holds no entry of the %s: %v", name, types)
 		}
 		protected = append(protected, ids[name])
 	}
@@ -640,11 +640,11 @@ func checkUserBot7NoReminders(t testing.TB, script *userBot7Script) {
 	said := []string{userBot7JobPrompt, userBot7PagePrompt, userBot7MorePrompt, userBot7RestPrompt, "Your call upgrade", "Your call removed", userBot7EditSummary}
 	for _, message := range last.Messages {
 		if message.Role == sidecar.InferRoleUser && !slices.ContainsFunc(said, func(text string) bool { return strings.Contains(message.Text(), text) }) {
-			t.Fatalf("the weak agent was told %q", message.Text())
+			t.Errorf("the weak agent was told %q", message.Text())
 		}
 	}
 	if userBot7Holds(last, sidecar.AgentSummaryReminderText) {
-		t.Fatal("the weak agent was reminded of its summary")
+		t.Error("the weak agent was reminded of its summary")
 	}
 }
 
@@ -664,7 +664,7 @@ func checkUserBot7Summary(ctx context.Context, t testing.TB, dana *userBot7Dana)
 		}
 		if read.Summary != nil {
 			if read.Summary.Source != sidecar.AgentSummarySourceHarness || read.WriterSidecarId != dana.desk.core.Identity().SidecarId || len(read.PassedOver) != 0 {
-				t.Fatalf("the phone read a summary from %s by %s", read.Summary.Source, read.WriterSidecarId)
+				t.Errorf("the phone read a summary from %s by %s", read.Summary.Source, read.WriterSidecarId)
 			}
 			return
 		}
@@ -760,7 +760,7 @@ func checkUserBot7DayBudget(ctx context.Context, t testing.TB, dana *userBot7Dan
 	dana.checkMeters(t, script, shown, 0, 0)
 	for _, event := range shown {
 		if meter := event.TurnMeter(); meter != nil && (meter.BudgetLeft == nil || meter.BudgetLeft.Period != "day") {
-			t.Fatalf("a run with no budget of its own shows %+v", meter.BudgetLeft)
+			t.Errorf("a run with no budget of its own shows %+v", meter.BudgetLeft)
 		}
 	}
 }
@@ -813,7 +813,7 @@ func checkUserBot7Backstops(ctx context.Context, t testing.TB, dana *userBot7Dan
 		}
 	}
 	if made := dana.summaries() - before; !gone || held == 0 || compactions != 1 || made != 1 {
-		t.Fatalf("the ledger was in %d requests and then gone %t, the app showed %d compactions and the model made %d summaries", held, gone, compactions, made)
+		t.Errorf("the ledger was in %d requests and then gone %t, the app showed %d compactions and the model made %d summaries", held, gone, compactions, made)
 	}
 
 	looping, _ := dana.open(t, map[string]any{"name": "dana-loop", "model": userParDeskModelName(userBot7Loop)})
@@ -829,7 +829,7 @@ func checkUserBot7Backstops(ctx context.Context, t testing.TB, dana *userBot7Dan
 	shown := dana.prompt(ctx, t, looping, "Write one more file each turn.", sidecar.HarnessStopMaxTurns)
 	dana.checkMeters(t, loop, shown, 0, 0)
 	if results, _, _ := loop.read(); len(results) != 999 {
-		t.Fatalf("the run stopped after %d turns, want 1,000", len(results)+1)
+		t.Errorf("the run stopped after %d turns, want 1,000", len(results)+1)
 	}
 }
 
@@ -846,7 +846,7 @@ func checkUserBot7Money(ctx context.Context, t testing.TB, dana *userBot7Dana, o
 	spent := int64(dana.cost(usages))
 	if dana.paid() {
 		if calls := dana.tee.chutes.Calls(); len(calls) != len(usages) || spent == 0 {
-			t.Fatalf("the seller took %d calls and answered %d for %d nano-USD", len(calls), len(usages), spent)
+			t.Errorf("the seller took %d calls and answered %d for %d nano-USD", len(calls), len(usages), spent)
 		}
 	}
 	awaitPassiveVaultT3(t, ctx, "the ledger to book every call", func(ctx context.Context) (bool, error) {

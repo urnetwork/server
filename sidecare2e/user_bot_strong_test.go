@@ -162,7 +162,7 @@ func userBot8Tool(t testing.TB, id, name string, args map[string]any) *sidecar.I
 func checkUserBot8PhoneMeters(t testing.TB, result userBot8PromptResult, turnCap int, results []string) {
 	t.Helper()
 	if len(result.meters) != len(result.toolNames) {
-		t.Fatalf("the app showed %d meters for %d turns with a tool", len(result.meters), len(result.toolNames))
+		t.Errorf("the app showed %d meters for %d turns with a tool", len(result.meters), len(result.toolNames))
 	}
 	for index, meter := range result.meters {
 		text := meter.Text()
@@ -218,7 +218,7 @@ func runUserBot8Phone(t *testing.T, closing *caseClose, schedule *userBotSchedul
 		vaultId, phoneRecord, desktopRecord := openUserBot8CompactionVault(t, ctx, world, network, sam.phone.Core())
 		for _, member := range userBot8StrengthMembers {
 			if id, err := sam.view.NewAgent(fmt.Sprintf(`{"name":"sam-weak","model":%q,%q:"weak"}`, userLocalModel, member)); err == nil || id != "" {
-				t.Fatalf("the app let Sam set a strength as %s", member)
+				t.Errorf("the app let Sam set a strength as %s", member)
 			}
 		}
 		note := userBot8NoteText(1) + " " + capture.CanaryText("a note's text")
@@ -259,7 +259,7 @@ func runUserBot8Phone(t *testing.T, closing *caseClose, schedule *userBotSchedul
 				strength: sidecar.HarnessStrengthStrong, meters: result.meters})
 		}
 		if mirror.inferenceRequests.Load() != 0 {
-			t.Fatal("the phone sent a local call to a remote route")
+			t.Error("the phone sent a local call to a remote route")
 		}
 		closing.finish(ctx, t)
 		schedule.finish(t)
@@ -290,7 +290,7 @@ func pullUserBot8Model(ctx context.Context, t testing.TB, sam *userBot8Sam) {
 		return entry.Name == userLocalModel && entry.Kind == sidecar.InferCatalogKindLocal && entry.Tools && entry.Unavailable == "" &&
 			entry.HarnessStrength == sidecar.HarnessStrengthStrong && !entry.Measured && !entry.Frontier
 	}) {
-		t.Fatalf("the phone's catalog does not offer its model in a strong harness, not measured: %s", raw)
+		t.Errorf("the phone's catalog does not offer its model in a strong harness, not measured: %s", raw)
 	}
 }
 
@@ -336,7 +336,7 @@ func sortUserBot8Notes(ctx context.Context, t testing.TB, sam *userBot8Sam, note
 	sam.phone.SetLocalInferenceHost(engine)
 	result := userBot8Prompt(t, ctx, sam.view, agent, bot8SortPrompt, 4, sidecar.HarnessStopEnded)
 	if result.answer != bot8SortedAnswer || !slices.Equal(result.toolNames, []string{"ls", "read", "write"}) {
-		t.Fatalf("the phone answered %q after %v", result.answer, result.toolNames)
+		t.Errorf("the phone answered %q after %v", result.answer, result.toolNames)
 	}
 	checkUserBot8PhoneMeters(t, result, userBot8TurnCap, results)
 	sam.closing.Effects().Did(userBot8IndexEffect, strings.TrimSpace(bot8IndexText))
@@ -363,7 +363,7 @@ func refuseUserBot8WithoutVault(t testing.TB, sam *userBot8Sam, network *WorldNe
 	}
 	id, err := sam.view.NewAgent(fmt.Sprintf(`{"name":"sam-early","model":%q,"instructions":%q}`, userLocalModel, bot8Instructions))
 	if err == nil || id != "" || !strings.Contains(err.Error(), sidecar.ErrSessionClaimUnavailable.Error()) {
-		t.Fatalf("an agent opened as %q before Sam had a vault: %v", id, err)
+		t.Errorf("an agent opened as %q before Sam had a vault: %v", id, err)
 	}
 }
 
@@ -416,22 +416,22 @@ func workUserBot8Notes(ctx context.Context, t testing.TB, sam *userBot8Sam, agen
 	first := userBot8Prompt(t, ctx, sam.view, agent, userBot8Ledger(), 1, sidecar.HarnessStopEnded)
 	result := userBot8Prompt(t, ctx, sam.view, agent, userBot8LongTask, userBot8TurnCap, sidecar.HarnessStopMaxTurns)
 	if first.compactions != 0 || result.compactions != 1 || engine.compactions.Load() != 1 {
-		t.Fatalf("the app showed %d and then %d compactions, and the model made %d summaries", first.compactions, result.compactions, engine.compactions.Load())
+		t.Errorf("the app showed %d and then %d compactions, and the model made %d summaries", first.compactions, result.compactions, engine.compactions.Load())
 	}
 	// the ledger is whole in each request until the summary takes its place, and in none after that
 	if last := len(ledgerTurns); last == 0 || userBot8TurnCap <= last || ledgerTurns[last-1] != last {
-		t.Fatalf("the model read the whole ledger at the turns %v", ledgerTurns)
+		t.Errorf("the model read the whole ledger at the turns %v", ledgerTurns)
 	}
 	if int(engine.calls.Load()) != 1+userBot8TurnCap || len(result.toolNames) != userBot8TurnCap {
-		t.Fatalf("the run stopped after %d calls and %d tools", engine.calls.Load(), len(result.toolNames))
+		t.Errorf("the run stopped after %d calls and %d tools", engine.calls.Load(), len(result.toolNames))
 	}
 	checkUserBot8PhoneMeters(t, result, userBot8TurnCap, results)
 	// the ledger's own turn is the first of the five
 	if five := skill.WorkPlanReminderTurnCount; skill.WorkPlanReminderMaxCount != 2 || !slices.Equal(planTurns, []int{five, five + 1}) {
-		t.Fatalf("the model was reminded of a plan at the turns %v", planTurns)
+		t.Errorf("the model was reminded of a plan at the turns %v", planTurns)
 	}
 	if skill.SummaryReminderCount != 2 || !slices.Equal(summaryTurns, []int{userBot8SummaryTurn + 1, userBot8SummaryTurn + 2}) {
-		t.Fatalf("the model was reminded of its summary at the turns %v", summaryTurns)
+		t.Errorf("the model was reminded of its summary at the turns %v", summaryTurns)
 	}
 	sam.closing.Screens().Showed("phone", "the long run", strings.Join(slices.Concat(first.lines, result.lines), "\n"))
 	return result
@@ -462,7 +462,7 @@ func planUserBot8Notes(ctx context.Context, t testing.TB, sam *userBot8Sam) (sid
 	result := userBot8Prompt(t, ctx, sam.view, agent, userBot8LongTask, userBot8ShorterCap, sidecar.HarnessStopMaxTurns)
 	checkUserBot8PhoneMeters(t, result, userBot8ShorterCap, results)
 	if !slices.Equal(planTurns, []int{reminded}) || result.toolNames[reminded-1] != sidecar.AgentToolWorkPlan {
-		t.Fatalf("the agent that kept a plan was reminded of one at the turns %v", planTurns)
+		t.Errorf("the agent that kept a plan was reminded of one at the turns %v", planTurns)
 	}
 	return agent, result
 }
@@ -512,7 +512,7 @@ func checkUserBot8Record(ctx context.Context, t testing.TB, want *userBot8Record
 		return true, nil
 	})
 	if strengths := userBot7Strengths(entries); len(strengths) == 0 || slices.ContainsFunc(strengths, func(strength string) bool { return strength != string(want.strength) }) {
-		t.Fatalf("the record says the run was %v, want %s", strengths, want.strength)
+		t.Errorf("the record says the run was %v, want %s", strengths, want.strength)
 	}
 	return entries
 }
@@ -601,7 +601,7 @@ func runUserBot8Laptop(t *testing.T, closing *caseClose, schedule *userBotSchedu
 			return opened, nil
 		})
 		if reached := userTool2Requests(dana.public, userBot8NextHost); len(reached) != 0 || slices.Contains(dana.public.asked(), userBot8NextHost) {
-			t.Fatalf("an address Dana refused was looked up or reached: %+v", reached)
+			t.Errorf("an address Dana refused was looked up or reached: %+v", reached)
 		}
 		checkUserBot7Money(ctx, t, dana, opening, account)
 		closing.Screens().Showed("laptop", "the app's view of the runs", dana.desk.events.shown())
@@ -623,7 +623,7 @@ func measureUserBot8(t testing.TB, model string) sidecar.HarnessStrength {
 	}
 	strength, measured := compared.Selection(false)
 	if !measured || strength != harnessbench.StrengthWeak {
-		t.Fatalf("the bench decided %s, measured %t", strength, measured)
+		t.Errorf("the bench decided %s, measured %t", strength, measured)
 	}
 	return sidecar.HarnessStrength(strength)
 }
@@ -688,11 +688,11 @@ func refuseUserBot8Strengths(ctx context.Context, t testing.TB, dana *userBot7Da
 			t.Fatal(err)
 		}
 		if id, err := dana.desk.view.NewAgent(string(spec)); err == nil || id != "" {
-			t.Fatalf("the app let Dana set a strength as %s", member)
+			t.Errorf("the app let Dana set a strength as %s", member)
 		}
 		command := dana.desk.cli.command(ctx, dana.desk.cli.executable, "harness", "--model="+model, "--"+strings.ReplaceAll(member, "_", "-")+"=weak")
 		if output, err := runUserCliWithoutTty(command); err == nil {
-			t.Fatalf("ur harness took --%s:\n%s", member, output)
+			t.Errorf("ur harness took --%s:\n%s", member, output)
 		}
 	}
 }
@@ -765,7 +765,7 @@ func (self *userBot8Run) prompt(ctx context.Context, t testing.TB, dana *userBot
 	for _, event := range shown {
 		if meter := event.TurnMeter(); meter != nil {
 			if meter.BudgetLeft == nil || meter.BudgetLeft.Period != "day" || 200 < len(meter.Text()) {
-				t.Fatalf("%s's turn ends with %q", self.agent.Name(), meter.Text())
+				t.Errorf("%s's turn ends with %q", self.agent.Name(), meter.Text())
 			}
 			self.meters = append(self.meters, meter)
 		}
@@ -809,14 +809,14 @@ func openUserBot8Page(ctx context.Context, t testing.TB, dana *userBot7Dana, nam
 	run.script.then(&userBot7Step{reads: []string{"Your call " + name + "-next"}, text: "I left tomorrow's page alone."})
 	told := dana.decide(ctx, agent, userBot7Parked(t, shown, name+"-next"), sdk.SidecarDecisionDeny, checkUserBot7Asked(t, next))
 	if told.ended[0].Outcome != sidecar.HarnessParkedDenied {
-		t.Fatalf("%s's denied address came to %s", name, told.ended[0].Outcome)
+		t.Errorf("%s's denied address came to %s", name, told.ended[0].Outcome)
 	}
 	if err := agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
 	run.script.requireDone()
 	if !agent.Run().Tainted() {
-		t.Fatalf("%s read a page and is not tainted", name)
+		t.Errorf("%s read a page and is not tainted", name)
 	}
 	return run
 }
@@ -834,6 +834,6 @@ func checkUserBot8Page(ctx context.Context, t testing.TB, dana *userBot7Dana, ru
 		return message != nil && message.Role() == sidecar.HarnessPiRoleToolResult && strings.Contains(message.Text(), userBot8PageText)
 	})
 	if index == -1 || !entries[index].node.Untrusted || !entries[index].node.Flagged || !entries[len(entries)-1].node.Flagged {
-		t.Fatalf("%s's record does not mark what it read as another's", run.agent.Name())
+		t.Errorf("%s's record does not mark what it read as another's", run.agent.Name())
 	}
 }
