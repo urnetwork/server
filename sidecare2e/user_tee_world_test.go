@@ -835,22 +835,26 @@ func (self *userTeeWorld) sentCounts() (int, int64) {
 	return len(self.seller.service.Calls()), self.ingress.count(http.MethodPost, "/v1/infer")
 }
 
-// The next two answers call tool: a model the catalog does not call strong starts with a small tool set, so it loads the
-// tool and calls it at its next turn.
+// Scripts a turn that calls tool with arguments.
 func (self *userTeeWorld) scriptTool(tool string, arguments any) {
 	self.t.Helper()
-	for _, call := range []struct {
-		name      string
-		arguments any
-	}{{name: "tools_load", arguments: map[string][]string{"names": {tool}}}, {name: tool, arguments: arguments}} {
-		data, err := json.Marshal(call.arguments)
-		if err != nil {
-			self.t.Fatal(err)
-		}
-		self.scriptTurn(&computetest.FakeTeeTurn{ToolCalls: []*computetest.FakeTeeToolCall{{Id: "call-" + call.name, Name: call.name, Arguments: string(data)}}})
+	data, err := json.Marshal(arguments)
+	if err != nil {
+		self.t.Fatal(err)
 	}
+	self.scriptTurn(&computetest.FakeTeeTurn{ToolCalls: []*computetest.FakeTeeToolCall{{Id: "call-" + tool, Name: tool, Arguments: string(data)}}})
 }
 
+// Scripts the turn in which a run writes what it understood, which comes before its first call that changes anything.
+func (self *userTeeWorld) scriptPlan(goal string) {
+	self.t.Helper()
+	self.scriptTool(sidecar.AgentToolWorkPlan, map[string]any{
+		"goal": goal, "done": goal + ", and the person was told", "first_pass": []string{"first"}, "deadline": "in an hour",
+		"steps": []map[string]string{{"id": "first", "title": goal, "state": "doing"}},
+	})
+}
+
+// Scripts turn, with the seller's usual usage where it names none and does not fail.
 func (self *userTeeWorld) scriptTurn(turn *computetest.FakeTeeTurn) {
 	self.t.Helper()
 	if turn.Usage == nil && turn.ErrorStatus == 0 {
