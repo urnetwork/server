@@ -35,6 +35,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computeledger "github.com/urnetwork/sidecar/controller"
@@ -46,6 +47,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/computehost"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
@@ -132,8 +134,9 @@ type computeEnclaveWorld struct {
 	extension *enclaveWorldExtension
 
 	brokerLock sync.Mutex
-	// The current broker's copy of every network's configuration.
+	// The current broker's copy of every network's configuration, and of its standing.
 	callers *sidecar.AclGateCache
+	abuse   *model.NetworkAbuseGate
 }
 
 // What a case changes of its rooms and its sponsors. A nil member changes nothing.
@@ -268,10 +271,12 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 		return err
 	}
 	defer closeCache()
+	abuse := model.NewAbuseGate(ctx, nil, nil)
+	defer abuse.Close()
 	func() {
 		self.brokerLock.Lock()
 		defer self.brokerLock.Unlock()
-		self.callers = cache
+		self.callers, self.abuse = cache, abuse
 	}()
 	settings := computehost.DefaultHostSettings()
 	settings.Compute.Providers = self.providers
@@ -287,6 +292,7 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 		ProviderHttpClient: &http.Client{Transport: self.rooms},
 		Enclaves:           self.installation(),
 		RegionLookup:       self.callerRegion(),
+		Abuse:              abuse,
 		ServiceTokens:      self.t3.ServiceTokens(), StatusListener: listeners.status, WarpStatus: &router.WarpStatusState{},
 	}, 0)
 }
@@ -918,18 +924,40 @@ type enclaveSponsor struct {
 	retired      []sidecar.EnclaveLifecycleTarget
 }
 
+// Waits for the broker's current run to know the network's devices and its standing. It answers a network's first launch
+// unavailable while it reads them. A world attached to another compute world's broker waits for its callers itself.
+func (self *computeEnclaveWorld) awaitCallers(ctx context.Context, network *WorldNetwork) {
+	self.t.Helper()
+	callers, abuse := func() (*sidecar.AclGateCache, *model.NetworkAbuseGate) {
+		self.brokerLock.Lock()
+		defer self.brokerLock.Unlock()
+		return self.callers, self.abuse
+	}()
+	if callers == nil {
+		return
+	}
+	self.awaitProjection(ctx, "broker", callers, network.Clients[len(network.Clients)-1])
+	interval := time.NewTicker(100 * time.Millisecond)
+	defer interval.Stop()
+	for {
+		standing, loaded := abuse.Standing(connect.Id(network.NetworkId))
+		if loaded && standing.Known() && standing != sidecar.AbuseStandingSuspended {
+			return
+		}
+		select {
+		case <-interval.C:
+		case <-ctx.Done():
+			self.t.Fatalf("the broker never read %s's standing: %q, %v", network.NetworkId, standing, ctx.Err())
+		}
+	}
+}
+
 // Adds a funded network of one member's two devices, each able to launch with the other's approval.
 func (self *computeEnclaveWorld) addSponsor(ctx context.Context, name string) (laptop, phone *enclaveSponsor) {
 	self.t.Helper()
 	network := self.addNetwork(ctx, name, 2, self.configureEnclaveDevice)
 	self.paidLot(ctx, sidecar.Id(network.NetworkId), 20*computeLedgerCredit)
-	self.brokerLock.Lock()
-	callers := self.callers
-	self.brokerLock.Unlock()
-	if callers != nil {
-		// a world attached to another compute world's broker waits for its callers itself
-		self.awaitProjection(ctx, "broker", callers, network.Clients[len(network.Clients)-1])
-	}
+	self.awaitCallers(ctx, network)
 	approval := newComputeBudgetApproval(ctx, self.computeLedgerWorld, network)
 	phoneGate, err := self.InstallApprovalGate(ctx, approval.approver)
 	if err != nil {
