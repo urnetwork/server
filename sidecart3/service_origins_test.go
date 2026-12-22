@@ -222,8 +222,8 @@ func TestT3ApiFailsAServiceThatPanicsBeforeItsAnswer(t *testing.T) {
 // A world that asks for it reads api's time off each answer, as a device does whose clock moved (QD-757), and one that
 // does not finds no Date to take for the clock its log runs on.
 func TestT3ApiDatesItsAnswersWhenAsked(t *testing.T) {
+	t3Api := newServiceOriginsTestApi(t)
 	for _, dated := range []bool{true, false} {
-		t3Api := newServiceOriginsTestApi(t)
 		t3Api.Settings().DateAnswers = dated
 		before := time.Now().Truncate(time.Second)
 		response, err := roundTripServiceOrigin(t, t.Context(), t3Api, http.MethodGet, t3Api.Settings().ApiOrigin+"/no/such/route", "")
