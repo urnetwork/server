@@ -399,8 +399,7 @@ func checkUserPar14Planted(t testing.TB, register *userParRegister) {
 	open := start + strings.Index(source[start:], "{\n") + len("{\n")
 	line := 1 + strings.Count(source[:open], "\n")
 	for _, planted := range []string{"<-ctx.Done()", "time.Sleep(time.Second)", "sync.NewCond(&sync.Mutex{}).Wait()"} {
-		sources := maps.Clone(register.sources)
-		sources[path] = []byte(source[:open] + "\t" + planted + "\n" + source[open:])
+		sources := map[string][]byte{path: []byte(source[:open] + "\t" + planted + "\n" + source[open:])}
 		want := fmt.Sprintf("%s:%d: %s in harnessEvsReadCall must use Harness.Wait", path, line, planted)
 		if findings := register.blocking(t, sources); !slices.Equal(findings, []string{want}) {
 			t.Errorf("a planted %s is found as %q, want %q", planted, findings, want)
