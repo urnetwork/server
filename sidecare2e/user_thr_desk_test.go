@@ -51,9 +51,15 @@ type thrDesk struct {
 // Runs a case at login's desk, with the git host's other people beside them.
 func runThrDesk(t *testing.T, caseId string, login string, others []string, run func(ctx context.Context, t testing.TB, desk *thrDesk)) {
 	t.Helper()
+	runThrDeskClosing(t, caseId, "", login, others, run)
+}
+
+// As runThrDesk, for a case that ends with the shared close (INTEGRATION.md 10.3) of closeId. Empty makes none.
+func runThrDeskClosing(t *testing.T, caseId string, closeId string, login string, others []string, run func(ctx context.Context, t testing.TB, desk *thrDesk)) {
+	t.Helper()
 	clock := newDueClock()
 	settings := defaultUserToolWorldSettings()
-	settings.Name, settings.Case, settings.Timeout = login+"-left-open", caseId, 9*time.Minute
+	settings.Name, settings.Case, settings.Close, settings.Timeout = login+"-left-open", caseId, closeId, 9*time.Minute
 	settings.DeskMethods = func(*sidecart3.T3Device) []*sidecar.DaemonMethod { return sidecar.DaemonConnectionMethods() }
 	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) {
 		device.Harness.SetClockForTest(clock)

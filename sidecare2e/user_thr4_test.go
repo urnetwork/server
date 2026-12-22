@@ -375,9 +375,34 @@ func (self *thr4Work) private() map[string]string {
 	return private
 }
 
+// What the case tells its shared close: each thread stands once in what her phone reads, both devices show them all, and
+// nothing she kept in the repository is in what a service holds.
+func (self *thr4Work) close(ctx context.Context, t testing.TB) {
+	t.Helper()
+	closing, titles := self.closing, []string{}
+	for _, want := range self.want {
+		titles = append(titles, want.title)
+	}
+	closing.shows(userToolLaptop, thrCloseReview, thrLeftText(thrLeftOf(t, self.desk.app)), titles...)
+	closing.shows(userToolPhone, thrCloseReview, thrLeftText(thrLeftOf(t, self.phone.app)), titles...)
+	self.desk.mustRun(ctx, "threads")
+	closing.terminalSays(titles...)
+	closing.plant(map[string]string{"a stash's message": thr4Stash, "a pull request's title": thr4Pull, "a worktree": thr4Try})
+	closing.once(thrCloseStands, func() []string {
+		standing := []string{}
+		for _, row := range thrReviewRows(thrLeftOf(t, self.phone.app), "repository") {
+			standing = append(standing, row.Title)
+		}
+		return standing
+	}, titles...)
+	closing.connections(self.desk.app, thrHostLabel)
+	closing.costsNothing(0, sidecar.HarnessToolThreadsList)
+	closing.asksThePerson(t)
+}
+
 // The session ends in a repository that holds each kind of unmerged work, and her connection reads the host.
 func TestE2eUserThr4(t *testing.T) {
-	runThrDesk(t, "THR-4", "dana", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
+	runThrDeskClosing(t, "THR-4", "THR-4", "dana", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
 		desk.host.connect(ctx, desk.desk, "dana")
 		work := openThr4Work(ctx, t, desk, desk.host.CloneUrl("dana/app"))
 		if refs := desk.run(ctx, work.app, "for-each-ref", "refs/remotes/origin/feature/login"); refs != "" {
@@ -423,13 +448,17 @@ func TestE2eUserThr4(t *testing.T) {
 			t.Errorf("the planted programs mark nothing when git runs them: %v", err)
 		}
 		desk.requirePrivate(t, work.private())
+		// she connected the host, then opened her agent
+		desk.closing.sealed(userToolLaptop)
+		desk.closing.registered(userToolLaptop)
+		work.close(ctx, t)
 	})
 }
 
 // Also: with no connection the remote-tracking refs judge, each thread says how old they are, and #12 is no thread, its
 // branch judged by main alone. Once Dana connects the host, the branch's thread is the pull request's.
 func TestE2eUserThr4Unconnected(t *testing.T) {
-	runThrDesk(t, "THR-4", "dana", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
+	runThrDeskClosing(t, "THR-4", "THR-4", "dana", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
 		work := openThr4Work(ctx, t, desk, "origin")
 		work.want = append(work.want, &thr4Thread{what: "unmerged", title: "feature/search: 1 commit not in main", next: "merge feature/search into main", branch: "feature/search", remote: true})
 		fetched := desk.clock.Now().Add(-thr4Fetched)
@@ -460,5 +489,9 @@ func TestE2eUserThr4Unconnected(t *testing.T) {
 		work.ranNothing(t, "the session")
 		work.ask(ctx, t, agent)
 		desk.requirePrivate(t, work.private())
+		// her agent was open before she connected the host
+		desk.closing.registered(userToolLaptop)
+		desk.closing.sealed(userToolLaptop)
+		work.close(ctx, t)
 	})
 }

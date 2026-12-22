@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -58,8 +59,10 @@ func thr1NoThread(t testing.TB, desk *due6Desk, name, question string) {
 // the agent said it would.
 func TestE2eUserThr1(t *testing.T) {
 	qualification := readDue6Qualification(t, "THR-1")
+	// after the close, whose findings fail the case
+	t.Cleanup(func() { qualification.report(t) })
 	settings := defaultDue6Settings(due6Model("thr-strong", sidecar.HarnessStrengthStrong, nil))
-	settings.Phone, settings.Calendar = true, 7*24*time.Hour
+	settings.Phone, settings.Calendar, settings.Close = true, 7*24*time.Hour, newThrClose(t, "THR-1")
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
 		desk.clock.moveTo(desk.start)
 		product := desk.privacy.word("the name of the product")
@@ -68,8 +71,9 @@ func TestE2eUserThr1(t *testing.T) {
 		thr1StaysOpen(ctx, t, desk, "Which release branch of "+product+" should I fix?")
 		thr1Withdrawn(ctx, t, desk, "Which branch of "+product+" is still open?")
 		thr1Dropped(ctx, t, desk, "Which branch of "+product+" gets the notes?")
+		answered, dropped := "Which release branch of "+product+" should I fix?", "Which branch of "+product+" gets the notes?"
+		desk.endThr(ctx, t, map[string][]string{thrCloseLaptop: {"1 questions · 0 unmerged", answered}, thrClosePhone: {answered, thr1Newer, dropped}})
 	})
-	qualification.report(t)
 }
 
 // The Also: a run no one attends takes the recommended choice and says so, and leaves no thread.
@@ -104,7 +108,7 @@ func thr1Unattended(ctx context.Context, t testing.TB, desk *due6Desk, question 
 	}
 	run.await(ctx, t, sidecar.HarnessEventAgentSettled, 1)
 	thr1NoThread(t, desk, "the unattended run", question)
-	run.close(t)
+	run.closeThr(t)
 }
 
 // Steps 1 and 2: the stopped run's question waits, on both devices, until Dana's answer closes it.
@@ -153,7 +157,7 @@ func thr1StaysOpen(ctx context.Context, t testing.TB, desk *due6Desk, question s
 	}
 	laptop.await(ctx, t, desk, "the open question", waits)
 	phone.await(ctx, t, desk, "the open question", waits)
-	if shown := desk.ur(ctx, t, "", "threads"); !strings.Contains(shown, question) {
+	if shown := desk.thrUr(ctx, t, "", "threads"); !strings.Contains(shown, question) {
 		t.Errorf("ur threads lists no %q in\n%s", question, shown)
 	}
 
@@ -206,7 +210,7 @@ func thr1StaysOpen(ctx context.Context, t testing.TB, desk *due6Desk, question s
 	thrReviewClosed(t, desk.recordedThread(ctx, t, row.Id), sidecar.ThreadStateFinished, sidecar.ThreadCloserPerson, sidecar.ThreadEvidenceAnswer, thr1Newer, later)
 	console.await(ctx, t, "nothing left", func(screen *userPar12Screen) bool { return screen.holds("Nothing left behind") })
 	console.leave(ctx, t)
-	run.close(t)
+	run.closeThr(t, question)
 }
 
 // Step 3, the second run: the agent finds the answer in the repository and takes its question back.
@@ -245,7 +249,7 @@ func thr1Withdrawn(ctx context.Context, t testing.TB, desk *due6Desk, question s
 		t.Error("a question the agent took back filed a thread")
 	}
 	thr1NoThread(t, desk, "the run that took its question back", question)
-	run.close(t)
+	run.closeThr(t)
 }
 
 // Step 3, the third run: Dana drops the question on her phone. What the agent chose meanwhile stands, and the run is
@@ -292,7 +296,7 @@ func thr1Dropped(ctx context.Context, t testing.TB, desk *due6Desk, question str
 	if made := len(desk.model.Calls()); made != calls || len(run.seen(sidecar.HarnessEventAgentSettled)) != 1 || len(desk.phone.questions(t, run)) != 0 {
 		t.Errorf("the drop took the run on: %d model calls, not %d, and %d questions", made, calls, len(desk.phone.questions(t, run)))
 	}
-	run.close(t)
+	run.closeThr(t, question)
 }
 
 // The question a run leaves in its last message.
@@ -310,9 +314,13 @@ func thr2Open(title string) func(*sidecar.ThreadReview) bool {
 // question he drops as that.
 func TestE2eUserThr2(t *testing.T) {
 	qualification := readDue6Qualification(t, "THR-2")
-	withDue6Desk(t, defaultDue6Settings(
+	// after the close, whose findings fail the case
+	t.Cleanup(func() { qualification.report(t) })
+	settings := defaultDue6Settings(
 		due6Model("thr-strong", sidecar.HarnessStrengthStrong, nil),
-		due6Model("thr-weak", sidecar.HarnessStrengthWeak, nil)), func(t testing.TB, ctx context.Context, desk *due6Desk) {
+		due6Model("thr-weak", sidecar.HarnessStrengthWeak, nil))
+	settings.Close = newThrClose(t, "THR-2")
+	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
 		desk.clock.moveTo(desk.start)
 		sam := desk.reviewer()
 		fixed := "The cache of " + desk.privacy.word("Sam's repository") + " no longer drops an entry."
@@ -321,8 +329,8 @@ func TestE2eUserThr2(t *testing.T) {
 		thr2NotPutToSam(ctx, t, desk, sam)
 		thr2LaterItem(ctx, t, desk, sam)
 		thr2FalseFiling(ctx, t, desk, sam)
+		desk.endThr(ctx, t, map[string][]string{thrCloseLaptop: {thr2Offer, "Shall we say that is a good day's work?"}})
 	})
-	qualification.report(t)
 }
 
 // The question as the review shows it, found by the check.
@@ -372,7 +380,7 @@ func thr2Strong(ctx context.Context, t testing.TB, desk *due6Desk, sam *thrRevie
 		return review.Questions == 0 && thrReviewRow(review, "closed", thr2Offer) != nil
 	})
 	thrReviewClosed(t, desk.recordedThread(ctx, t, row.Id), sidecar.ThreadStateFinished, sidecar.ThreadCloserPerson, sidecar.ThreadEvidenceNextMessage, answer, since)
-	run.close(t)
+	run.closeThr(t, thr2Offer)
 }
 
 // The card of a last message's question: Yes, No and the person's own words, none of them recommended or sent.
@@ -430,7 +438,7 @@ func thr2Weak(ctx context.Context, t testing.TB, desk *due6Desk, sam *thrReviewe
 	sam.await(ctx, t, desk, "the question he answered No", func(review *sidecar.ThreadReview) bool { return review.Questions == 0 })
 	thrReviewClosed(t, desk.recordedThread(ctx, t, row.Id), sidecar.ThreadStateFinished, sidecar.ThreadCloserPerson, sidecar.ThreadEvidenceAnswer, "No", since)
 	console.leave(ctx, t)
-	run.close(t)
+	run.closeThr(t, thr2Offer)
 }
 
 // Step 4 and the check's bounds: a question someone else put, and one of an earlier paragraph, file nothing at either
@@ -460,7 +468,7 @@ func thr2NotPutToSam(ctx context.Context, t testing.TB, desk *due6Desk, sam *thr
 		if review, err := sam.read(); err != nil || review.Questions != 0 {
 			t.Errorf("%s left a question: %v\n%s", run.name, err, thrReviewText(review))
 		}
-		run.close(t)
+		run.closeThr(t)
 	}
 }
 
@@ -489,7 +497,7 @@ func thr2LaterItem(ctx context.Context, t testing.TB, desk *due6Desk, sam *thrRe
 	if err != nil || review.Questions != 0 {
 		t.Errorf("the offer is a question too: %v\n%s", err, thrReviewText(review))
 	}
-	run.close(t)
+	run.closeThr(t)
 }
 
 // Step 4's false filing: the check takes a flourish for a question, Sam drops it in one step at his terminal as no
@@ -505,7 +513,7 @@ func thr2FalseFiling(ctx context.Context, t testing.TB, desk *due6Desk, sam *thr
 	row := thr2Row(ctx, t, desk, sam, run, 1, flourish)
 	run.await(ctx, t, sidecar.HarnessEventAgentSettled, 1)
 	calls, since := len(desk.model.Calls()), desk.clock.Now()
-	if shown := desk.ur(ctx, t, "yes", "threads", "drop", row.Id, "--not-a-question"); !strings.Contains(shown, "not a question") {
+	if shown := desk.thrUr(ctx, t, "yes", "threads", "drop", row.Id, "--not-a-question"); !strings.Contains(shown, "not a question") {
 		t.Errorf("ur threads drop shows\n%s", shown)
 	}
 	sam.await(ctx, t, desk, "the false question dropped", func(review *sidecar.ThreadReview) bool {
@@ -520,7 +528,7 @@ func thr2FalseFiling(ctx context.Context, t testing.TB, desk *due6Desk, sam *thr
 	if len(report.FalseFilings) != 1 || report.FalseFilings[harnessbench.ThreadProse] != 1 || report.Found != 3 || report.Declared != 0 {
 		t.Errorf("the bench counts the false filings %v among %d found and %d declared", report.FalseFilings, report.Found, report.Declared)
 	}
-	run.close(t)
+	run.closeThr(t, flourish)
 }
 
 // The bench's report on the case's last messages, from what the record keeps of each thread: a filing is false where
@@ -583,19 +591,23 @@ func thr3Works(t testing.TB, desk *due6Desk, run *due6Run) {
 // it against the result, and what no one answered stays open until its answer comes.
 func TestE2eUserThr3(t *testing.T) {
 	qualification := readDue6Qualification(t, "THR-3")
-	withDue6Desk(t, defaultDue6Settings(
+	// after the close, whose findings fail the case
+	t.Cleanup(func() { qualification.report(t) })
+	settings := defaultDue6Settings(
 		due6Model("thr-strong", sidecar.HarnessStrengthStrong, nil),
 		due6Model("thr-mentor", sidecar.HarnessStrengthStrong, nil),
 		due6Model("thr-weak", sidecar.HarnessStrengthWeak, nil),
-		due6Model("thr-gains", sidecar.HarnessStrengthWeak, &sidecar.HarnessModelSettings{RequireAsks: sidecar.HarnessSwitchOn})), func(t testing.TB, ctx context.Context, desk *due6Desk) {
+		due6Model("thr-gains", sidecar.HarnessStrengthWeak, &sidecar.HarnessModelSettings{RequireAsks: sidecar.HarnessSwitchOn}))
+	settings.Close = newThrClose(t, "THR-3")
+	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
 		desk.clock.moveTo(desk.start)
 		dana := desk.reviewer()
 		flake := "The two writers of " + desk.privacy.word("Dana's repository") + " race on the first read."
 		thr3Checked(ctx, t, desk, dana, flake)
 		thr3Alone(ctx, t, desk, dana, flake)
 		thr3Weak(ctx, t, desk, dana, flake)
+		desk.endThr(ctx, t, map[string][]string{thrCloseLaptop: {"1 questions", thr3Retry}})
 	})
-	qualification.report(t)
 }
 
 // The run's asks as its result marks them.
@@ -619,7 +631,7 @@ func (self *due6Run) thr3Left(ctx context.Context, t testing.TB, turn int) []*si
 func thr3Checked(ctx context.Context, t testing.TB, desk *due6Desk, dana *thrReviewer, flake string) {
 	t.Helper()
 	mentor := due6ModelName("thr-mentor")
-	if shown := desk.ur(ctx, t, "y", "harness", "mentor", mentor, "--agent=flake"); !strings.Contains(shown, "Send the run transcript to") {
+	if shown := desk.thrUr(ctx, t, "y", "harness", "mentor", mentor, "--agent=flake"); !strings.Contains(shown, "Send the run transcript to") {
 		t.Fatalf("ur harness mentor shows\n%s", shown)
 	}
 	run := desk.agent(t, "flake", due6ModelName("thr-strong"))
@@ -690,7 +702,7 @@ func thr3Checked(ctx context.Context, t testing.TB, desk *due6Desk, dana *thrRev
 	})
 	thrReviewClosed(t, desk.recordedThread(ctx, t, row.Id), sidecar.ThreadStateFinished, sidecar.ThreadCloserPerson, sidecar.ThreadEvidenceAnswer, answer, since)
 	console.leave(ctx, t)
-	run.close(t)
+	run.closeThr(t, thr3Retry)
 }
 
 // The run an agent with no mentor makes of the prompt, whose last plan leaves the second ask without a mark.
@@ -724,7 +736,7 @@ func thr3Drop(ctx context.Context, t testing.TB, desk *due6Desk, dana *thrReview
 	choice := &sidecar.ThreadChoice{Verb: sidecar.ThreadDrop, Id: row.Id}
 	dana.confirm(t, choice, dana.preview(t, choice))
 	dana.await(ctx, t, desk, "nothing of "+run.name, func(review *sidecar.ThreadReview) bool { return review.Questions == 0 })
-	run.close(t)
+	run.closeThr(t, thr3Retry)
 }
 
 // Step 4: with no mentor the strong harness asks once about the ask left unmarked, and the agent files it with why. The
@@ -876,13 +888,15 @@ func thr5One(t testing.TB, left []*sidecar.HarnessThreadView, what string) *side
 // Each is one open thread that Dana can go on with, and closing one closes no other.
 func TestE2eUserThr5(t *testing.T) {
 	qualification := readDue6Qualification(t, "THR-5")
+	// after the close, whose findings fail the case
+	t.Cleanup(func() { qualification.report(t) })
 	settings := defaultDue6Settings(due6Model("thr-strong", sidecar.HarnessStrengthStrong, nil), due6Model("thr-child", sidecar.HarnessStrengthWeak, nil))
-	settings.Phone, settings.Approvals = true, true
+	settings.Phone, settings.Approvals, settings.Close = true, true, newThrClose(t, "THR-5")
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
 		desk.clock.moveTo(desk.start)
 		// the independent reviewer a launched agent has unless its person says otherwise is IREV's to test, and its call
 		// would take the answer scripted for the agent that launched it
-		if shown := desk.ur(ctx, t, "y", "harness", "reviewer", "none"); !strings.Contains(shown, "Turn off independent review for unattended runs?") {
+		if shown := desk.thrUr(ctx, t, "y", "harness", "reviewer", "none"); !strings.Contains(shown, "Turn off independent review for unattended runs?") {
 			t.Fatalf("ur harness reviewer none asked\n%s", shown)
 		}
 		if chosen, err := desk.core.HarnessReviewers(ctx); err != nil || chosen.Default.On {
@@ -891,8 +905,9 @@ func TestE2eUserThr5(t *testing.T) {
 		thr5Leftovers(ctx, t, desk)
 		thr5Withdrawn(ctx, t, desk)
 		thr5Nothing(ctx, t, desk)
+		desk.endThr(ctx, t, map[string][]string{thrCloseLaptop: {thr5Parked, thr5Job, "Commit the new hours", "Work saved on ur/"},
+			thrClosePhone: {thr5Parked, thr5Job, "Commit the new hours", "Work saved on ur/"}})
 	})
-	qualification.report(t)
 }
 
 // Steps 1 to 4: what the stop files, the job that ends after it, the approval from the review, and the workspace that
@@ -993,7 +1008,7 @@ func thr5Leftovers(ctx context.Context, t testing.TB, desk *due6Desk) {
 		return laptop.await(ctx, t, desk, what, holds), phone.await(ctx, t, desk, what, holds)
 	}
 	shows("what the stop left")
-	shown := desk.ur(ctx, t, "", "threads")
+	shown := desk.thrUr(ctx, t, "", "threads")
 	for _, title := range open {
 		if !strings.Contains(shown, title) {
 			t.Errorf("ur threads lists no %q in\n%s", title, shown)
@@ -1051,7 +1066,7 @@ func thr5Leftovers(ctx context.Context, t testing.TB, desk *due6Desk) {
 	thrReviewClosed(t, desk.recordedThread(ctx, t, row.Id), sidecar.ThreadStateFinished, sidecar.ThreadCloserEvidence, sidecar.ThreadEvidenceSettled, "approved, and the action ran", since)
 
 	// step 3: the workspace goes once its unsaved work is in EVS
-	run.close(t)
+	run.closeThr(t)
 	saved := "ur/" + runHex + "/open"
 	delete(open, unsaved.What)
 	open["workspace"] = "Work saved on " + saved
@@ -1065,6 +1080,35 @@ func thr5Leftovers(ctx context.Context, t testing.TB, desk *due6Desk) {
 	if held := thr5Fetched(git, "main", "README.md"); held != thr5Readme {
 		t.Errorf("main moved to %q", held)
 	}
+	thr5Close(ctx, t, desk, []sidecar.Id{runId, childId}, slices.Collect(maps.Values(open)), notes, 2)
+}
+
+// What stands of the runs at the case's end, and the versions its shared notes came to: the approved push landed once,
+// and a dropped one never.
+func thr5Close(ctx context.Context, t testing.TB, desk *due6Desk, runIds []sidecar.Id, titles []string, notes sidecar.Id, versionCount uint64) {
+	t.Helper()
+	effects := desk.settings.Close.Effects()
+	if 0 < len(titles) {
+		for _, title := range titles {
+			effects.Did(thrCloseStands, title)
+		}
+		effects.Read(thrCloseStands, func(ctx context.Context) ([]string, error) {
+			standing := []string{}
+			for _, version := range desk.recordedThreads(ctx, t) {
+				if thread := version.Thread; thread.Close == nil && thread.Source.RunId != nil && slices.Contains(runIds, *thread.Source.RunId) {
+					standing = append(standing, thread.Title)
+				}
+			}
+			return standing, nil
+		})
+	}
+	kind, laptop := "version of the notes in "+notes.String(), map[sidecar.Id]string{desk.core.Identity().SidecarId: thrCloseLaptop}
+	for version := range versionCount {
+		effects.Did(kind, caseFileVersion(due9NotesPath, version+1, thrCloseLaptop))
+	}
+	effects.Read(kind, func(ctx context.Context) ([]string, error) {
+		return caseFileVersions(ctx, desk.core.EvsClient().Repo(notes), laptop, due9NotesPath)
+	})
 }
 
 // Drop of a parked push is its withdrawal: a yes that comes later runs nothing.
@@ -1099,7 +1143,8 @@ func thr5Withdrawn(ctx context.Context, t testing.TB, desk *due6Desk) {
 	if held, _, err := userProgramRead(ctx, desk.core.EvsClient().Repo(notes), due9NotesPath); err != nil || string(held) != due9Notes {
 		t.Errorf("a late yes ran the dropped push: %q, %v", held, err)
 	}
-	run.close(t)
+	thr5Close(ctx, t, desk, nil, nil, notes, 1)
+	run.closeThr(t)
 }
 
 // The Also: a run that leaves nothing files nothing, and its terminal says nothing of it.
@@ -1125,5 +1170,5 @@ func thr5Nothing(ctx context.Context, t testing.TB, desk *due6Desk) {
 		t.Errorf("the run that left nothing changed the review: %v\n%s", err, thrReviewText(after))
 	}
 	console.leave(ctx, t)
-	run.close(t)
+	run.closeThr(t)
 }
