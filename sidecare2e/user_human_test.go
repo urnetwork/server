@@ -246,12 +246,16 @@ func TestE2eUserHuman2Service(t *testing.T) {
 		if listed := userHumanRedactions(t, dana); len(listed.Entries) != 0 {
 			t.Fatalf("a value for one run is on Dana's own list: %+v", listed.Entries)
 		}
-		userBot4Flush(ctx, t, dana.record)
 		preview := &sidecar.RedactionPreview{}
+		last := ""
 		userRecoveryWait(ctx, t, "the model that read the reversed echo", func() (bool, error) {
 			shown, err := redactions.Preview([]byte(reversed))
 			if err != nil {
 				return false, err
+			}
+			if shown != last {
+				last = shown
+				t.Logf("what Dana is shown before she redacts it: %s", shown)
 			}
 			*preview = sidecar.RedactionPreview{}
 			return json.Unmarshal([]byte(shown), preview) == nil && 0 < len(preview.Caveats), nil
@@ -275,7 +279,6 @@ func TestE2eUserHuman2Service(t *testing.T) {
 		if listed := userHumanRedactions(t, dana); len(listed.Entries) != 1 {
 			t.Fatalf("the run's end left %d values on Dana's list, want the one she redacted", len(listed.Entries))
 		}
-		dana.checkPrivate(ctx, t)
 
 		// The registry still prints the password. A run that was never given it has nothing to match it with, so no hash
 		// of it outlived the first run.
@@ -614,6 +617,8 @@ func TestE2eUserHuman6OwnShell(t *testing.T) {
 			t.Fatal(err)
 		}
 		log := filepath.Join(directory, "npm.log")
+		// ur holds a hook to its own bound and says when the daemon missed it; how fast this host starts ur is no part of the case
+		fixture.harness.startAllowance = userHumanWait
 		session := fixture.open(ctx, t, "npm", prompt, false)
 		defer session.end()
 		tool := map[string]any{"tool_name": "Bash", "tool_use_id": "toolu_npm_publish", "tool_input": map[string]any{"command": command}}

@@ -308,9 +308,10 @@ func (self *userFlDevice) awaitKey(t testing.TB, ctx context.Context, repoId sid
 	defer cancel()
 	ref := sidecar.RecordStreamRefName(self.core.Identity().SidecarId)
 	awaitUserHelp(t, ctx, self.Name+"'s key to "+repoId.String(), func() bool {
-		// the name of a ref in the repo is sealed, so deriving it opens the key's delivery
+		// the name of a ref in the repo is sealed, so deriving it opens the key's delivery. The repo itself is
+		// new to this device until it has read the log to the entry another device made it with.
 		_, err := self.core.EvsClient().Repo(repoId).RefIdOf(ctx, ref)
-		if err != nil && !errors.Is(err, sidecar.ErrGkmUnavailable) && !errors.Is(err, sidecar.ErrGkmKeyMissing) {
+		if err != nil && !errors.Is(err, sidecar.ErrGkmUnavailable) && !errors.Is(err, sidecar.ErrGkmKeyMissing) && !errors.Is(err, sidecar.ErrGkmNoRepo) {
 			t.Fatalf("open %s's key to %s: %v", self.Name, repoId, err)
 		}
 		return err == nil && self.core.GkmHeldKey(repoId, 1) != nil
@@ -456,6 +457,8 @@ type userFlTeam struct {
 	compute *teeComputeWorld
 	ana     *userFlDevice
 	anaCli  *userGatewayCli
+	// What a case changes in a joining member's device, by its name, nil for nothing.
+	configure func(name string, settings *sidecar.SidecarSettings)
 }
 
 func newUserFlTeam(t testing.TB, ctx context.Context, world *teeComputeWorld, executable string) *userFlTeam {
@@ -492,10 +495,16 @@ func (self *userFlTeam) join(t testing.TB, ctx context.Context, world *teeComput
 	if _, err := self.AdmitMember(ctx, self.ana.t3, member); err != nil {
 		t.Fatal(err)
 	}
+	configure := func(name string, settings *sidecar.SidecarSettings) {
+		world.configureDirectDevice(name, settings)
+		if self.configure != nil {
+			self.configure(name, settings)
+		}
+	}
 	devices := []*sidecart3.T3Device{}
 	for _, deviceName := range deviceNames {
 		enrolled, err := self.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Name: deviceName, Count: 1, Root: member.Root, MemberId: member.MemberId,
-			Settings: world.configureDirectDevice})
+			Settings: configure})
 		if err != nil {
 			t.Fatalf("enroll %s: %v", deviceName, err)
 		}

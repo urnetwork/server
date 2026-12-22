@@ -129,6 +129,12 @@ func withTmplInstallDesk(t *testing.T, computerCount int, repositories map[strin
 			t.Fatal(err)
 		}
 		defer remove()
+		// The daemon's record component sends what the desktop signs as it goes. A world's device has no such component.
+		pushing, stop := context.WithCancel(ctx)
+		var pushes sync.WaitGroup
+		pushes.Go(func() { desk.writer.Run(pushing) })
+		defer pushes.Wait()
+		defer stop()
 		run(t, ctx, desk)
 		checkUserReviewPrivate(t, mail.world, map[string]string{"a line of the person's source": tmplInstallCanary, "the person's repository": tmplInstallApi})
 	})

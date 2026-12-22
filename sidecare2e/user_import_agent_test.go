@@ -108,8 +108,12 @@ func TestE2eUserImp6(t *testing.T) {
 
 // IMP-8: an import asks Dana before a word of it reaches another agent, and what does reach one says where it is from.
 func TestE2eUserImp8(t *testing.T) {
-	runUserImportRoomWorld(t, defaultUserImportRoomWorldSettings(), func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
+	settings := defaultUserImportRoomWorldSettings()
+	// her network allows automatic approvals; she turns them on herself, last
+	settings.Auto = true
+	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		const declined, broadcast, question, sent = "Take the rate-limit notes from me, dawdler.", "Everyone: the build is green, larkspur.", "Which limits does it need, sorrel?", "The rate limits are in the notes, marigold."
+		const automatic = "The tests pass on the branch, columbine."
 		laptop := world.registerAgents(ctx, t, "planner", "checker")
 		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
 
@@ -159,6 +163,23 @@ func TestE2eUserImp8(t *testing.T) {
 		if pending := world.importCards(); len(pending) != 0 {
 			t.Fatalf("%d cards still wait", len(pending))
 		}
+
+		// Also: with automatic approvals on, an import's message is hers to decide all the same, and no classifier reads it
+		classifier := &safeDesk{settings: DefaultSafeDeskSettings(), laptop: world.desk.device}
+		classifier.installCheck(ctx, t)
+		if err := world.desk.app.AckDisclosure(safeDeskAutoNotice); err != nil {
+			t.Fatalf("turn on automatic approvals: %v", err)
+		}
+		room.tool(ctx, t, "agent_send", map[string]any{"to": "checker", "subject": "Tests", "body": automatic})
+		card = world.importCard(ctx, t, "agent_send", "checker", automatic)
+		room.requireWaits(ctx, t)
+		requireNoMessages(ctx, t, laptop, "checker")
+		if made := classifier.check.callCount(); made != 0 {
+			t.Fatalf("the classifier scored an import's message %d times", made)
+		}
+		world.answerCard(ctx, t, card, sdk.SidecarDecisionDeny)
+		room.requireRefused(ctx, t)
+		requireNoMessages(ctx, t, laptop, "checker")
 	})
 	endUserImportPart(t, "IMP-8", "the enclave's Harness has no driver for an import's Claude Code or Codex (DESIGN-COMPUTE 43.11), so nothing starts "+
 		"the import on the laptop agent's question or carries its answer back (step 3), and agent_launch, a tool of the Harness alone, is not among an import's tools (step 2)")

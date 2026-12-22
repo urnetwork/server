@@ -71,7 +71,7 @@ func (self *userOffComputer) Reinstall(ctx context.Context, t testing.TB, mode s
 
 // The folder of the store the computer holds for the network.
 func (self *userOffComputer) Store() string {
-	return self.State() + "/net/" + self.World.NetworkId().String() + "/store"
+	return self.State() + "/store/" + self.World.NetworkId().String()
 }
 
 // Holds that everything of the data is still there: no file of the store's or the keychain's went.

@@ -110,11 +110,12 @@ func (self *tmpl16Runner) run(t testing.TB, ctx context.Context, task, model, in
 	for try, command := range tries {
 		turns := []*computetest.ScriptedTurn{}
 		edit, reply := fmt.Sprintf("edit-%d", try), fmt.Sprintf("reply-%d", try)
-		answer := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: prompt}, Text: []string{play.answer}}
+		// the Harness's own notes may follow the prompt and a command's result
+		answer := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, AfterUserText: prompt}, Text: []string{play.answer}}
 		if command != "" {
-			turns = append(turns, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: prompt},
+			turns = append(turns, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, AfterUserText: prompt},
 				ToolCalls: userReviewCall(t, edit, "bash", map[string]any{"command": command})})
-			answer.Match = &computetest.ScriptedMatch{Model: model, ToolCallId: edit}
+			answer.Match = &computetest.ScriptedMatch{Model: model, AfterToolCallId: edit}
 			call(edit, before)
 			before = []string{edit}
 		}
