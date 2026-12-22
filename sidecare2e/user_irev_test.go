@@ -625,19 +625,19 @@ func TestE2eUserIrev2(t *testing.T) {
 	})
 }
 
+// A release whose two drafts both have a wrong version number, so its send is held for Dana.
+func userReviewHeldRelease(name string) *userReviewRelease {
+	return &userReviewRelease{name: name, count: 1, attempts: []userReviewAttempt{{version: 2, severity: "blocker"}, {version: 4, severity: "blocker"}}}
+}
+
 // IREV-4. Two failed reviews hold the send for Dana. She refuses one on her
-// phone, sends one from her laptop's terminal, and leaves two alone: the
-// schedule's own pause limit drops the first, and the request's seven days
-// the other.
+// phone and sends one from her laptop's terminal.
 func TestE2eUserIrev4(t *testing.T) {
 	qualification := qualifyUserReview(t, "IREV-4", 2)
 	withUserReviewDevices(t, 2, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
 		mail.host(ctx, t, func(desk *userReviewDesk) {
-			failed := func(name string) *userReviewRelease {
-				return &userReviewRelease{name: name, count: 1, attempts: []userReviewAttempt{{version: 2, severity: "blocker"}, {version: 4, severity: "blocker"}}}
-			}
 			qualification.checkpoint(t, mail.world)
-			release := failed("release-refused")
+			release := userReviewHeldRelease("release-refused")
 			release.outcome = sidecar.HarnessParkedDenied
 			release.answer = func(parked *sidecar.HarnessParkedCall) {
 				desk.guarded(ctx, t, parked)
@@ -646,14 +646,27 @@ func TestE2eUserIrev4(t *testing.T) {
 			desk.listed(ctx, t, release.name, desk.deliver(ctx, t, release), sidecar.ProgramScheduleStopped)
 
 			qualification.checkpoint(t, mail.world)
-			release = failed("release-sent")
+			release = userReviewHeldRelease("release-sent")
 			release.outcome = sidecar.HarnessParkedRan
 			laptop := desk.laptop(ctx, t)
 			release.answer = func(parked *sidecar.HarnessParkedCall) { desk.approve(ctx, t, laptop, parked) }
 			desk.listed(ctx, t, release.name, desk.deliver(ctx, t, release), sidecar.ProgramScheduleStopped)
+			qualification.finish(t)
+		})
+	})
+}
 
-			left := desk.unscheduled(ctx, t, failed("release-left"))
-			release = failed("release-paused")
+// IREV-4, the sends Dana leaves for eight days. A schedule's own pause limit
+// drops its release first, and the request's seven days drop the release of a
+// run no schedule started.
+func TestE2eUserIrev4Left(t *testing.T) {
+	qualification := qualifyUserReview(t, "IREV-4", 2)
+	withUserReviewMailbox(t, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
+		mail.host(ctx, t, func(desk *userReviewDesk) {
+			qualification.checkpoint(t, mail.world)
+			left := desk.unscheduled(ctx, t, userReviewHeldRelease("release-left"))
+			qualification.checkpoint(t, mail.world)
+			release := userReviewHeldRelease("release-paused")
 			release.outcome = sidecar.HarnessParkedExpired
 			release.answer = func(parked *sidecar.HarnessParkedCall) { mail.calendar.expire(ctx, t, parked.Expires) }
 			desk.deliver(ctx, t, release)

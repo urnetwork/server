@@ -194,6 +194,14 @@ func (self *userReviewDesk) decided(ctx context.Context, t testing.TB, request *
 	}
 }
 
+// Dana's vault still holds the request open: the answer named by after decided nothing.
+func (self *userReviewDesk) undecided(ctx context.Context, t testing.TB, id sidecar.Id, after string) {
+	t.Helper()
+	if saved, err := self.writer.Approvals().Decision(ctx, id); saved != nil || !errors.Is(err, sidecar.ErrRecordApprovalPending) {
+		t.Fatalf("%s left the decision %+v: %v", after, saved, err)
+	}
+}
+
 // The held send belongs to Dana alone. Her phone is told of it by an id with
 // nothing of the message, and neither an agent, nor the computer that asked,
 // nor a command nobody typed can answer it.
@@ -220,9 +228,7 @@ func (self *userReviewDesk) guarded(ctx context.Context, t testing.TB, parked *s
 	if output, err := runUserCliWithoutTty(command); err == nil {
 		t.Fatalf("a command with no person at a terminal released the send: %s", output)
 	}
-	if saved, err := self.writer.Approvals().Decision(ctx, parked.ApprovalId); err != nil || saved != nil {
-		t.Fatalf("a refused answer left a decision: %v", err)
-	}
+	self.undecided(ctx, t, parked.ApprovalId, "a refused answer")
 	self.request(ctx, t, parked.ApprovalId)
 }
 
@@ -249,9 +255,7 @@ func (self *userReviewDesk) approve(ctx context.Context, t testing.TB, laptop *u
 	if output := laptop.confirm(t, ctx, irevFinding, "", "approve", id); !strings.Contains(output, "nothing changed") {
 		t.Fatalf("ur approve answered a person who only pressed return: %s", output)
 	}
-	if saved, err := self.writer.Approvals().Decision(ctx, parked.ApprovalId); err != nil || saved != nil {
-		t.Fatalf("an empty answer left a decision: %v", err)
-	}
+	self.undecided(ctx, t, parked.ApprovalId, "an empty answer")
 	laptop.confirm(t, ctx, self.mailbox.Address, "y", "approve", id)
 	record, err := laptop.core.Record()
 	if err != nil {
