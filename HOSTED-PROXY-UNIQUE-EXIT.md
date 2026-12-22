@@ -563,9 +563,9 @@ Every unique exit draws through this one function, so the rule covers every path
 
 ## 18. Creates without supply spend the rate, and held exits come back (2026-12-22)
 
-**What went wrong.** On Main, on 2026-12-21, about nine in ten unique-exit creates were refused for supply, about 5,500 an hour.
+**What went wrong.** On Main, on 2026-12-21, more than a third of the unique-exit creates were refused for supply, about 5,500 of 14,700 an hour. The counter did not say for which country. In countries with few providers, most of them had no free slot.
 - The supply check came before the rate counter, so a refused create spent nothing. A caller asking again and again for locations without supply was held to no limit, at up to three searches a request.
-- An `auto` proxy whose exit failed, with no other exit to take, was held until a search found one. Every search leaves out the failed exit's provider for 24 hours, and the proxy's device did not check a held exit. So nothing noticed the old provider coming back, although the device was still pinned to it. In a sample of held proxies in use, about half had been held for over five hours, and many had their old provider connected again.
+- An `auto` proxy whose exit failed, with no other exit to take, was held until a search found one. Every search leaves out the failed exit's provider for 24 hours, and the proxy's device did not check a held exit. So nothing noticed the old provider coming back, although the device was still pinned to it. About 170 proxies in use were held for supply, at least half of them for over five hours, and about half had their old provider connected again.
 
 **The create rate.** A create is counted once, right before its first search of the provider pool, so one refused for supply counts like one that is created. Over the rate it is refused with no search: `client_limit_exceeded`, the existing message, and `retry_after_seconds` (1 to 60, to the next minute).
 - `exit_class` without `unique_exit` searches too, and follows the same rule (`no_residential_supply`).
@@ -583,5 +583,7 @@ It comes back only if the sweep would not hold it again (`heldProxyExitFailure`:
 - `manual` holds still end only with a rotate, and parked proxies are left alone while idle. `strict` is unchanged.
 
 **No shared address.** A return writes under the locks every allocation takes (the provider's, then the network and address's), in a read-committed transaction, so it sees what the last holder committed. Of a return and another proxy's allocation of the same address, one is made, with the partial unique index as the backstop. A replacement search that ends after its proxy got the exit back changes nothing.
+
+**What it does not change.** There are no more exits than before. A location with no free provider still refuses, and a provider still takes at most `PinsPerProvider` (3) unique exits. An exit whose provider stays away stays held.
 
 **Counting.** `…_allocations_total` has a `returned` result. `no_supply` has a `country` label: the two-letter code of a country we list, or `other` for several countries, a group, or anything else. Best available counts as `us`, where it draws.
