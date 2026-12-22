@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -35,7 +36,8 @@ import (
 // for an absolute time ends when either reaches it, so a job's cutoff fires at
 // the run's deadline without the test waiting for it.
 type due6Clock struct {
-	userRecoveryClock
+	sidecar.RealClock
+	offset    atomic.Int64
 	stateLock sync.Mutex
 	waits     map[*due6Wait]time.Time
 }
@@ -47,6 +49,11 @@ type due6Wait struct {
 
 func newDue6Clock() *due6Clock {
 	return &due6Clock{waits: map[*due6Wait]time.Time{}}
+}
+
+// See sidecar.Clock.
+func (self *due6Clock) Now() time.Time {
+	return time.Now().Add(time.Duration(self.offset.Load()))
 }
 
 // See sidecar.ClockAt.
@@ -87,7 +94,7 @@ func (self *due6Clock) take(wait *due6Wait) bool {
 
 // Moves the calendar forward, ending each wait it passes in time order.
 func (self *due6Clock) moveTo(at time.Time) {
-	self.advanceTo(at)
+	self.offset.Store(int64(time.Until(at)))
 	self.stateLock.Lock()
 	due := []*due6Wait{}
 	for wait, limit := range self.waits {
