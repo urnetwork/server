@@ -317,6 +317,7 @@ func TestE2eUserDue22(t *testing.T) {
 		desk := self.laptop.openDesk(ctx, t, "due22")
 		self.app = newDueHostView(t, "laptop", desk.app)
 		self.app.registerKey(t)
+		self.app.skipReview(t)
 
 		started := due22Children(t)
 		self.checkConsole(ctx, t, desk, engine, private)

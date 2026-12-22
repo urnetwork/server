@@ -81,12 +81,18 @@ func userDocScript(privacy *userVariantPrivacy, kind string) *inst1Script {
 	return &inst1Script{SessionId: server.NewId().String(), Prompt: "Split the parser " + privacy.Canary(kind), Tool: "evs_repos"}
 }
 
-// Puts ur in the harnesses from an install at /opt/ur alone, and then takes that ur away, as somebody does who moves ur.
-func (self *userOffComputer) InstallFromOld(ctx context.Context, t testing.TB, harnesses ...string) {
+// Puts ur in the harnesses from an install at /opt/ur alone, as they are where ur was there first.
+func (self *userOffComputer) InstallOld(ctx context.Context, t testing.TB, harnesses ...string) {
 	t.Helper()
 	self.Do(ctx, t, 0, "sudo", "install", "-D", "-m", "0755", userDocUr, userDocOldUr)
 	self.Do(ctx, t, 0, append([]string{"ur", "uninstall", "--yes"}, harnesses...)...)
 	self.Do(ctx, t, 0, append([]string{userDocOldUr, "install", "--yes"}, harnesses...)...)
+}
+
+// The same, and then takes that ur away, as somebody does who moves ur.
+func (self *userOffComputer) InstallFromOld(ctx context.Context, t testing.TB, harnesses ...string) {
+	t.Helper()
+	self.InstallOld(ctx, t, harnesses...)
 	self.Do(ctx, t, 0, "sudo", "rm", "-r", "/opt/ur")
 }
 
@@ -170,7 +176,7 @@ const userDocRule = "mcp__ur__evs_repos"
 func requireUserDocWrote(t testing.TB, on *userOffComputer, daemons map[int]bool, from int) {
 	t.Helper()
 	for _, write := range on.Writes()[from:] {
-		if daemons[write.Pid] || strings.HasSuffix(write.Path, ".lock") && strings.HasPrefix(write.Path, "/run/user/1000/units/") || slices.ContainsFunc([]string{on.Home() + "/.claude", on.Home() + "/.codex", on.Home() + "/.agents", on.State() + "/harness"}, func(folder string) bool {
+		if daemons[write.Pid] || userOffUnitAsked(&write) || slices.ContainsFunc([]string{on.Home() + "/.claude", on.Home() + "/.codex", on.Home() + "/.agents", on.State() + "/harness"}, func(folder string) bool {
 			return strings.HasPrefix(write.Path, folder)
 		}) {
 			continue

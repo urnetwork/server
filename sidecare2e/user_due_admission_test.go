@@ -344,6 +344,7 @@ func TestE2eUserDue23(t *testing.T) {
 		desk := self.laptop.openDesk(ctx, t, "due23")
 		self.app = newDueHostView(t, "laptop", desk.app)
 		self.app.registerKey(t)
+		self.app.skipReview(t)
 		world.links.join(t, self.laptop.device.Sidecar())
 		for _, host := range []*dueHostDevice{self.build1, self.depot} {
 			world.links.join(t, host.device.Sidecar())

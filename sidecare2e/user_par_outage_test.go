@@ -34,6 +34,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// The services, the files, the agents and the words of the case.
 const (
 	par15Seed           = "par-15"
 	par15Search         = "search:parallel"
@@ -217,32 +218,40 @@ func (self *par15Outside) dialed() []string {
 // The route of connected services and calendar links.
 type par15ServiceRoute struct{ outside *par15Outside }
 
+// See sidecar.ServiceEgressDialer: every session takes the one route.
 func (self par15ServiceRoute) Session(_ context.Context, _ *sidecar.ServiceEgressDialArgs) (sidecar.ServiceEgressDialSession, error) {
 	return self, nil
 }
 
+// The exit the route leaves by.
 func (self par15ServiceRoute) Exit() (sidecar.Id, string) { return self.outside.exit, "" }
 
+// A steady documentation address for each host.
 func (self par15ServiceRoute) Resolve(_ context.Context, host string) ([]netip.Addr, error) {
 	digest := sha256.Sum256([]byte(host))
 	return []netip.Addr{netip.AddrFrom4([4]byte{198, 51, 100, 1 + digest[0]%254})}, nil
 }
 
+// Dials the host itself, whatever its address.
 func (self par15ServiceRoute) DialPinned(ctx context.Context, host string, _ uint16, _ []netip.Addr) (net.Conn, error) {
 	return self.outside.dial(ctx, host)
 }
 
+// Nothing is held between calls.
 func (self par15ServiceRoute) Close() error { return nil }
 
 // The route of web searches.
 type par15SearchRoute struct{ outside *par15Outside }
 
+// See sidecar.WebSearchDialer: every search takes the one route.
 func (self par15SearchRoute) Session(_ context.Context, _ *sidecar.WebSearchSessionArgs) (sidecar.WebSearchSession, error) {
 	return self, nil
 }
 
+// The exit the route leaves by.
 func (self par15SearchRoute) Exit() string { return self.outside.exit.String() }
 
+// Dials the search's gateway.
 func (self par15SearchRoute) DialContext(ctx context.Context, _ string, address string) (net.Conn, error) {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
@@ -251,26 +260,32 @@ func (self par15SearchRoute) DialContext(ctx context.Context, _ string, address 
 	return self.outside.dial(ctx, host)
 }
 
+// Nothing is held between searches.
 func (self par15SearchRoute) Close() error { return nil }
 
 // The search's price, and a payment no search here reaches: the gateway is asked unpaid first.
 type par15SearchBroker struct{ payments atomic.Int64 }
 
+// The broker's own line, which no one asks for here.
 func (*par15SearchBroker) Line(context.Context) (*sidecar.WebSearchPolicyLine, error) {
 	return nil, errors.New("the laptop reads the line from its own policy")
 }
 
+// A cent for each search.
 func (*par15SearchBroker) Price(context.Context, string, string) (*sidecar.WebSearchPrice, error) {
 	return &sidecar.WebSearchPrice{CatalogVersion: 1, NanoUsdPerSearch: 10_000_000}, nil
 }
 
+// The price above never changes.
 func (*par15SearchBroker) RefreshCatalog(context.Context) error { return nil }
 
+// Counts and refuses a payment.
 func (self *par15SearchBroker) Authorize(context.Context, *protocol.ComputeSearchAuthorizeRequest) (*protocol.ComputeSearchAuthorizeResponse, error) {
 	self.payments.Add(1)
 	return nil, errors.New("no search is paid for in this case")
 }
 
+// No search ends paid, so there is no outcome to keep.
 func (*par15SearchBroker) ReportOutcomes(context.Context, *protocol.ComputeSearchOutcomesRequest) error {
 	return nil
 }
@@ -960,6 +975,7 @@ func (self *par15Names) see(harness *sidecar.Harness, id string) {
 	}
 }
 
+// The name of the agent with id, empty while it is unknown.
 func (self *par15Names) of(id string) string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

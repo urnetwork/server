@@ -231,7 +231,7 @@ func runUserBot4Variant(t *testing.T, run *userVariantRun) {
 		continued.Close()
 		continuedView, calls := journey.check(ctx, t, 1, desk, phone, continuedRunId, 2)
 		userBot4Parent(t, continuedView, sourceRunId, tipId)
-		userBot4Compaction(t, continuedView, bot4ManualSummary)
+		userBot4Compaction(t, continuedView, false, bot4ManualSummary)
 		userBot4CallContains(t, calls[0], []string{first, bot4SecondAnswer, bot4ContinuePrompt}, nil)
 		// the summary takes the place of the model's turns and keeps the person's words (DESIGN-COMPUTE §33.9, Q-INTENT-6)
 		userBot4CallContains(t, calls[len(calls)-1], []string{bot4ManualSummary, bot4ContinuePrompt, bot4ManualPrompt},

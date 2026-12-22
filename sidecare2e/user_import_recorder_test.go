@@ -215,6 +215,7 @@ func TestE2eUserImp20(t *testing.T) {
 		dana.takeCards(t, userImportDeleteCard)
 		dana.requireGone(ctx, t, updated)
 		dana.sponsor.change(ctx, other.at(), true)
+		dana.takeCards(t, userImportDeleteCard)
 		// the update stopped the import's first room, so a second enclave of Dana's own is stopped too
 		another := dana.launchAgents(ctx, t, stopped)
 		dana.takeCards(t, userImportCreateCard)

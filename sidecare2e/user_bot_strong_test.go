@@ -44,8 +44,10 @@ const (
 	userBot8AfterPlan   = "after the planned run"
 	userBot8IndexEffect = "a sorted index"
 
-	userBot8Frontier   = "frontier-model"
-	userBot8Day        = "2026-12-21"
+	userBot8Frontier = "frontier-model"
+	userBot8Day      = "2026-12-21"
+	// What one run on the laptop may spend, below the day's budget, in nano-USD.
+	userBot8RunBudget  = 1_000_000_000
 	userBot8PageHost   = "workshop.notes.example"
 	userBot8NextHost   = "next.notes.example"
 	userBot8PageUrl    = "https://" + userBot8PageHost + "/today"
@@ -767,10 +769,10 @@ func (self *userBot8Run) prompt(ctx context.Context, t testing.TB, dana *userBot
 	t.Helper()
 	shown := dana.prompt(ctx, t, self.agent, text, sidecar.HarnessStopEnded)
 	self.script.requireDone()
-	self.metered = dana.checkMeters(t, self.script, shown, self.metered, 0)
+	self.metered = dana.checkMeters(t, self.script, shown, self.metered, userBot8RunBudget)
 	for _, event := range shown {
 		if meter := event.TurnMeter(); meter != nil {
-			if meter.BudgetLeft == nil || meter.BudgetLeft.Period != "day" || 200 < len(meter.Text()) {
+			if meter.BudgetLeft == nil || meter.BudgetLeft.Period != "run" || 200 < len(meter.Text()) {
 				t.Errorf("%s's turn ends with %q", self.agent.Name(), meter.Text())
 			}
 			self.meters = append(self.meters, meter)
@@ -783,7 +785,9 @@ func (self *userBot8Run) prompt(ctx context.Context, t testing.TB, dana *userBot
 // address of the next. Both strengths wait for her there with the same words on her phone, and she says no.
 func openUserBot8Page(ctx context.Context, t testing.TB, dana *userBot7Dana, name, model string, strength sidecar.HarnessStrength) *userBot8Run {
 	t.Helper()
-	agent, _ := dana.open(t, map[string]any{"name": name, "model": model, "hedge": sidecar.HarnessHedgeOff})
+	// both strengths take the same budget, under which a weak run's cap is 1,000 turns (Q-HARN-32)
+	agent, _ := dana.open(t, map[string]any{"name": name, "model": model, "hedge": sidecar.HarnessHedgeOff,
+		"budget": map[string]any{"run": float64(userBot8RunBudget) / 1e9}})
 	run := &userBot8Run{agent: agent, script: dana.script(t, model, name)}
 	run.script.strong = strength == sidecar.HarnessStrengthStrong
 	prompt, next, page, launch := userBot8PagePrompt(name), userBot8NextUrl(name), name+"-page", name+"-launch"
