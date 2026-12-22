@@ -158,11 +158,14 @@ func (self *userStore2Folder) mountOnBoth(ctx context.Context, t testing.TB, nam
 	if err != nil {
 		t.Fatal(err)
 	}
+	self.awaitRepo(ctx, t, self.desktop)
 	self.gitIn(self.desktop, parent).run(ctx, t, "clone", "--quiet", self.url(), name)
 	self.onDesktop = &userStore1Clone{journey: self.userStore1Journey, native: self.desktop, userStartReturnGit: self.gitIn(self.desktop, filepath.Join(parent, name))}
-	if output, err := self.desktop.run(ctx, "mount", "add", self.onDesktop.dir, "--repo="+self.repoId.String()); err != nil {
-		t.Fatalf("ur mount add on the desktop: %v\n%s", err, output)
+	mounted, err := self.desktop.run(ctx, "mount", "add", self.onDesktop.dir, "--repo="+self.repoId.String())
+	if err != nil {
+		t.Fatalf("ur mount add on the desktop: %v\n%s", err, mounted)
 	}
+	self.disk.keepHooksOff(ctx, t, self.gitIn(self.desktop, userStartReturnBareDir(t, mounted)))
 	self.onDesktop.run(ctx, t, "config", "user.name", self.author)
 	self.onDesktop.run(ctx, t, "config", "user.email", "dana@people.example")
 	if content := self.onDesktop.run(ctx, t, "show", "HEAD:"+self.fileName); content+"\n" != self.outlines[0].path {
@@ -671,6 +674,25 @@ func newUserStoreSmallDisk(t testing.TB) *userStoreSmallDisk {
 	}
 	userVariantCleanup(t, func() { os.RemoveAll(dir) })
 	return &userStoreSmallDisk{dir: dir}
+}
+
+// Moves the hooks git runs for a bare repository on the disk to the temp folder: the container's small volume runs no
+// program, where a person's disk does.
+func (self *userStoreSmallDisk) keepHooksOff(ctx context.Context, t testing.TB, bare *userStartReturnGit) {
+	t.Helper()
+	hooks, elsewhere := bare.run(ctx, t, "config", "core.hooksPath"), t.TempDir()
+	if !strings.HasPrefix(hooks, self.dir) {
+		t.Fatalf("the desktop's hooks are at %s, not on its disk %s", hooks, self.dir)
+	}
+	if err := os.CopyFS(elsewhere, os.DirFS(hooks)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(hooks); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, hooks); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Another program takes every byte left, until free.

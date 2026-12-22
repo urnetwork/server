@@ -355,7 +355,7 @@ func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root str
 		}
 		check := snapshot.checks[target.id()]
 		if check == nil || check.departTime != nil {
-			check = &mailDnsCheck{domain: target.Domain, kind: target.Kind}
+			check = snapshot.firstCheck(self.Settings, target, now)
 		} else if check.kind == "custom" && target.Type == "TXT" && strings.HasPrefix(target.Owner, "_dmarc.") && check.Want != "" {
 			target.Want = check.Want
 		}
