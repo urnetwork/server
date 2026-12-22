@@ -347,7 +347,7 @@ func userOvrComputeMethods() []*sidecar.DaemonMethod {
 		handler := method.Handler
 		guarded.Handler = func(ctx context.Context, call *sidecar.DaemonCall) (any, error) {
 			if !personal(ctx, call) {
-				return nil, sidecar.ErrComputeProviderChoice
+				return nil, sidecar.ErrComputeProviderUnderHarness
 			}
 			return handler(ctx, call)
 		}

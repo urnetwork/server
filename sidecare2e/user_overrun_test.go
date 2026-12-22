@@ -1,6 +1,6 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// OVR-1 to OVR-5: a provider charges a direct call past the budget it was made under. The network pays the whole
+// OVR-1 to OVR-10: a provider charges a direct call past the budget it was made under. The network pays the whole
 // charge, the part past the budget is booked and shown on the call, open calls can pass a network's budgets by $5 at
 // most, and its admins decide whether to keep using the provider.
 package sidecare2e
@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,8 +22,11 @@ import (
 	"github.com/urnetwork/sidecar/computeservice"
 	computeledger "github.com/urnetwork/sidecar/controller"
 	computemodel "github.com/urnetwork/sidecar/model"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 
+	"github.com/urnetwork/server/monitor"
+	"github.com/urnetwork/server/monitort3"
 	"github.com/urnetwork/server/sidecart3"
 )
 
@@ -1136,5 +1140,639 @@ func TestE2eUserOvr5Window(t *testing.T) {
 		if served := userOvrMismatches(ctx, world, acme.networkId); served != 5 {
 			t.Errorf("%d calls were counted as served by another model, want 5", served)
 		}
+	})
+}
+
+// Ana keeps SayGM. Three more overruns of Cleo's agents that afternoon wake and notify each of Ana's devices once, ask
+// nothing and pause nothing, and the provider's line counts them. The next day's brings one more notice, whose Stop using
+// stops SayGM for the network. In Model providers Ana changes her answer with no question open.
+func TestE2eUserOvr6(t *testing.T) {
+	runUserOvr(t, "OVR-6", defaultUserOvrSettings(), func(ctx context.Context, world *userOvrWorld) {
+		t := world.t
+		acme := world.openTeam(ctx, "acme-kept", &userOvrTeamSettings{})
+		ana, cleo := acme.ana, acme.cleo
+		notices := userOvrNotices(t, ana.devices()...)
+		member := userOvrNotices(t, cleo.devices()...)
+		noticed := func(label string, count int64) {
+			t.Helper()
+			for index, device := range ana.devices() {
+				if got := notices[index].Load(); got != count {
+					t.Errorf("%s: %s raised %d notices, want %d", label, device.Name, got, count)
+				}
+			}
+			if got := member[0].Load(); count < got {
+				t.Errorf("%s: Cleo's laptop raised %d notices, more than the %d of those who answer", label, got, count)
+			}
+		}
+		hears := func() {
+			t.Helper()
+			for _, screen := range ana.screens() {
+				screen.hears(ctx, "saygm")
+			}
+		}
+		names := []string{}
+		runsPast := func(name string) {
+			t.Helper()
+			agent, _ := cleo.runPast(ctx, name, userOvrSaygmFlash, world.saygm, userOvrPast(userOvrPastAnswer))
+			names = append(names, name)
+			if texts := cleo.charged(agent); !slices.Equal(texts, []string{userOvrPastNote(name + "'s")}) {
+				t.Errorf("%s's call says %q", name, texts)
+			}
+		}
+
+		// 1. Ana keeps SayGM in the morning, and three calls run past in the afternoon.
+		morning := userOvrTomorrow()
+		acme.advanceDay(ctx, morning)
+		runsPast("build-helper")
+		hears()
+		acme.checkQuestion(ctx, "in the morning", "saygm", "in_use", true, 1, userOvrPastBudget)
+		ana.answer(ctx, "saygm", "keep")
+		acme.checkQuestion(ctx, "after Ana's answer", "saygm", "kept", false, 1, userOvrPastBudget)
+		noticed("after Ana's answer", 1)
+		wakes := userOvrWakes(ctx, t, ana.devices()...)
+		world.advanceTo(morning.Add(5 * time.Hour))
+		for index, name := range []string{"test-runner", "doc-writer", "lint-fixer"} {
+			runsPast(name)
+			if index == 0 {
+				hears()
+			}
+			count := int64(index) + 1
+			acme.checkQuestion(ctx, "after "+name, "saygm", "kept", false, count+1, (count+1)*userOvrPastBudget)
+			acme.checkSince(ctx, count)
+			noticed("after "+name, 2)
+		}
+		for _, watch := range wakes {
+			watch.requireHints(ctx, t, 1)
+		}
+		ana.checkPrints(ctx, []string{"SayGM (saygm)  kept  4 overruns in 30 days, $7.80 past budget", "answered by ", ", 3 overruns since"}, "compute", "providers")
+		if shown := ana.checkPrints(ctx, nil, "status"); strings.Contains(shown, "SayGM") {
+			t.Errorf("ur status asks Ana what she has answered:\n%s", shown)
+		}
+		if err := ana.phone.compute.AnswerOverrun("saygm", "keep"); err == nil {
+			t.Error("Ana's phone took another Keep using with nothing asked")
+		}
+		if question := acme.question(ctx, 4, false); question.Paused || question.Answer != "keep" || question.SinceAnswer != 3 {
+			t.Errorf("the question is kept as %+v, want kept with three since", question)
+		}
+
+		// 2. The next day's overrun brings one more.
+		acme.advanceDay(ctx, morning.AddDate(0, 0, 1))
+		runsPast("release-notes")
+		hears()
+		acme.checkQuestion(ctx, "the next day", "saygm", "kept", false, 5, 5*userOvrPastBudget)
+		acme.checkSince(ctx, 4)
+		noticed("the next day", 3)
+		for _, watch := range wakes {
+			watch.requireHints(ctx, t, 2)
+		}
+
+		// 3. Ana's phone offers Stop using on it, and SayGM stops for the network.
+		notes := cleo.open("harbor-notes", userOvrSaygmFlash)
+		if _, saygm := ana.phone.overruns(ctx, "saygm"); !saygm.StopPreview.Complete("saygm") {
+			t.Errorf("Ana's phone can't offer Stop using: %+v", saygm.StopPreview)
+		}
+		ana.phone.answer(ctx, "saygm", "stop")
+		acme.follow(ctx, ana.phone.caller)
+		acme.checkQuestion(ctx, "after Stop using", "saygm", "stopped", false, 5, 5*userOvrPastBudget)
+		cleo.refused(ctx, notes, userOvrSaygmFlash, userOvrPastPrompt, "your network stopped using SayGM")
+		cleo.runServed(ctx, cleo.open("harbor-watch", userOvrEngyFlash), userOvrEngyFlash, world.provider, userOvrAnswer("The build is green."))
+		noticed("after Stop using", 3)
+
+		// Also, she changes her answers in Model providers with no question open.
+		ana.answer(ctx, "saygm", "resume")
+		acme.follow(ctx, ana.caller)
+		acme.checkQuestion(ctx, "in use again", "saygm", "in_use", false, 5, 5*userOvrPastBudget)
+		runsPast("index-builder")
+		hears()
+		acme.checkQuestion(ctx, "after the next overrun", "saygm", "in_use", true, 6, 6*userOvrPastBudget)
+		ana.phone.answer(ctx, "saygm", "keep")
+		acme.checkQuestion(ctx, "kept again", "saygm", "kept", false, 6, 6*userOvrPastBudget)
+		ana.answer(ctx, "saygm", "stop")
+		acme.follow(ctx, ana.caller)
+		acme.checkQuestion(ctx, "stopped with nothing asked", "saygm", "stopped", false, 6, 6*userOvrPastBudget)
+		cleo.refused(ctx, notes, userOvrSaygmFlash, userOvrPastPrompt, "your network stopped using SayGM")
+		if question := acme.question(ctx, 6, false); question.Answer != "stop" || question.SidecarId == nil || *question.SidecarId != ana.core().Identity().SidecarId {
+			t.Errorf("the question holds %+v, want the stop from Ana's laptop", question)
+		}
+		noticed("at the end", 4)
+
+		// Each of Cleo's calls keeps its line, whatever Ana answered.
+		world.bookNetworks(ctx, acme.networkId)
+		lines, seen := []string{}, []string{}
+		for _, name := range names {
+			lines = append(lines, userOvrPastNote(name+"'s"))
+			seen = append(seen, userOvrPastNote("agent of "+cleo.member.Email+"'s"))
+		}
+		cleo.checkPrints(ctx, lines, "compute", "charges")
+		if shown := ana.checkPrints(ctx, seen[:1], "compute", "charges"); strings.Count(shown, seen[0]) != len(seen) {
+			t.Errorf("Ana's ur compute charges has %d of %d overruns:\n%s", strings.Count(shown, seen[0]), len(seen), shown)
+		}
+		checkUserPayPrivacy(t, world.World, world.serviceLog, userOvrPastPrompt, userOvrPastAnswer, "The build is green.")
+	})
+}
+
+// Dana's, Sam's and Acme's calls at the two sellers over a recorded two and a half hours: honest ones, an alias, a
+// mismatch inside its reservation, overruns, and one of a model outside the catalog. Dana keeps SayGM, Ana stops it and
+// uses it again, and engy pauses for Sam. The five counters say what the rows do, by provider and model alone, and so do
+// the dashboard's nine panels, across a restart of the broker.
+func TestE2eUserOvr7(t *testing.T) {
+	settings := defaultUserOvrSettings()
+	// three networks enroll, one of them a team
+	settings.Timeout = 8 * time.Minute
+	runUserOvr(t, "OVR-7", settings, func(ctx context.Context, world *userOvrWorld) {
+		t := world.t
+		dana, sam := world.openAlone(ctx, "dana-counted"), world.openAlone(ctx, "sam-counted")
+		acme := world.openTeam(ctx, "acme-counted", &userOvrTeamSettings{})
+		ana, cleo := acme.ana, acme.cleo
+		networks := []sidecar.Id{dana.networkId(), sam.networkId(), acme.networkId}
+		start := userOvrTomorrow()
+		at := func(minute int) { world.advanceTo(start.Add(time.Duration(minute) * time.Minute)) }
+
+		// 1. An honest call long before the hour, and the hour's calls and answers.
+		world.advanceDay(ctx, start, dana.caller, sam.caller, ana.caller, ana.phone.caller, cleo.caller)
+		world.readPrices(ctx)
+		started := world.scrape()
+		const answer = "The tide is low."
+		harbor := dana.open("harbor", userOvrSaygmFlash)
+		dana.runServed(ctx, harbor, userOvrSaygmFlash, world.saygm, userOvrAnswer(answer))
+		long := world.scrape().Since(started)
+		at(70)
+		dana.runServed(ctx, harbor, userOvrSaygmFlash, world.saygm, userOvrAnswer(answer))
+		lantern := dana.open("lantern", userOvrEngyFlash)
+		dana.runServed(ctx, lantern, userOvrEngyFlash, world.provider, userOvrServed(answer, userOvrFlashAlias, 1_000, 250))
+		sam.runEnded(ctx, sam.open("meadow", userOvrEngyFlash), userOvrEngyFlash, world.provider, userOvrServed(answer, userOvrR2, 1_000, 250))
+		dana.runPast(ctx, "orchard", userOvrSaygmFlash, world.saygm, userOvrPast(answer))
+		cleo.runPast(ctx, "quarry", userOvrSaygmFlash, world.saygm, userOvrPast(answer))
+		sam.runPast(ctx, "thicket", userOvrEngyFlash, world.provider, userOvrUnlistedPast(answer))
+		called := world.scrape()
+		dana.hears(ctx, "saygm")
+		dana.answer(ctx, "saygm", "keep")
+		ana.hears(ctx, "saygm")
+		ana.answer(ctx, "saygm", "stop")
+		acme.follow(ctx, ana.caller)
+		answered := world.scrape()
+
+		// Also, the broker restarts, and what it counts starts again. Sam's second overrun pauses engy.
+		at(119)
+		world.restartBroker(ctx)
+		for _, person := range []*userOvrPerson{dana, sam, ana, cleo} {
+			for _, device := range person.devices() {
+				world.awaitCaller(ctx, device)
+			}
+		}
+		ana.answer(ctx, "saygm", "resume")
+		acme.follow(ctx, ana.caller)
+		resumed := world.scrape()
+		sam.runPast(ctx, "willow", userOvrEngyFlash, world.provider, userOvrPast(answer))
+		dana.runServed(ctx, lantern, userOvrEngyFlash, world.provider, userOvrAnswer(answer))
+		cleo.runServed(ctx, cleo.open("reed", userOvrSaygmFlash), userOvrSaygmFlash, world.saygm, userOvrAnswer(answer))
+		ended := world.scrape()
+
+		// 2. The counters rose by what the rows hold, and carry no more than they may.
+		rows := world.directRows(ctx, networks...)
+		slices.SortStableFunc(rows, func(a, b *userOvrRow) int { return a.settleTime.Compare(b.settleTime) })
+		if len(rows) != 10 {
+			t.Fatalf("the three networks have %d direct charges, want 10", len(rows))
+		}
+		tallies := userOvrTallies(t, rows)
+		if want := map[userOvrModel]*userOvrTally{
+			{provider: "saygm", model: "saygm-" + userOvrFlash}: {settled: 3},
+			{provider: "saygm", model: "saygm-" + userOvrR2}:    {settled: 2, mismatches: 2, overruns: 2, past: 2 * userOvrPastBudget},
+			{provider: "engy", model: "engy-" + userOvrFlash}:   {settled: 2},
+			{provider: "engy", model: "engy-" + userOvrR2}:      {settled: 2, mismatches: 2, overruns: 1, past: userOvrPastBudget},
+			// the receipt's own charge with the markup
+			{provider: "engy", model: "other"}: {settled: 1, mismatches: 1, overruns: 1, past: 126*userOvrCent - userOvrLeft},
+		}; !reflect.DeepEqual(tallies, want) {
+			for model, tally := range tallies {
+				t.Errorf("the rows hold %+v of %+v, want %+v", tally, model, want[model])
+			}
+		}
+		counters := userOvrCounters(tallies)
+		for labels, count := range map[string]float64{`{answer="keep",provider="saygm"}`: 1, `{answer="stop",provider="saygm"}`: 1,
+			`{answer="resume",provider="saygm"}`: 1, `{answer="pause",provider="engy"}`: 1} {
+			counters[userOvrMetrics+"overrun_answers_total"+labels] = count
+		}
+		if rises := ended.Rise(started, userOvrMetrics); !reflect.DeepEqual(rises, counters) {
+			t.Errorf("the counters rose by %v, and the rows hold %v", rises, counters)
+		}
+		labels := map[string][]string{userOvrMetrics + "overrun_answers_total": {"provider", "answer"}}
+		for _, family := range []string{"settled_total", "mismatches_total", "overruns_total", "overrun_nano_usd_total"} {
+			labels[userOvrMetrics+family] = []string{"provider", "model"}
+		}
+		if err := ended.CheckLabels(userOvrMetrics, labels); err != nil {
+			t.Error(err)
+		}
+		for _, want := range []struct {
+			person   *userOvrPerson
+			provider int16
+			answer   string
+			count    int64
+			past     int64
+			paused   bool
+		}{
+			{person: dana, provider: 3, answer: "keep", count: 1, past: userOvrPastBudget},
+			{person: ana, provider: 3, answer: "resume", count: 1, past: userOvrPastBudget},
+			{person: sam, provider: 2, count: 2, past: 126*userOvrCent - userOvrLeft + userOvrPastBudget, paused: true},
+		} {
+			questions := world.questionsOf(ctx, want.person.networkId())
+			if len(questions) != 1 || questions[0].Provider != want.provider || questions[0].Answer != want.answer || questions[0].OverrunCount != want.count ||
+				questions[0].OverrunNanoUsd != want.past || questions[0].Paused != want.paused {
+				t.Errorf("%s's network keeps the questions %+v, want %+v", want.person.name, questions, want)
+			}
+		}
+		for _, person := range []*userOvrPerson{dana, sam, ana} {
+			person.checkCharges(ctx, rows)
+		}
+		forbidden := append(userOvrIdForms(rows, dana, sam, ana, cleo), userOvrUnlisted, cleo.member.Email, ana.member.Email, "dana-counted", "sam-counted", "acme-counted")
+		if err := ended.CheckNone(forbidden...); err != nil {
+			t.Error(err)
+		}
+
+		// 3. The panels, as the hour of the restart ends and half an hour after it. The api's process counts the answers
+		// and the broker's all else. Each broker is an instance of its own, and the first is last read a minute before the
+		// second is first read.
+		broker, api := sidecartest.NewMetricsHistory(), sidecartest.NewMetricsHistory()
+		const minutes = 150
+		first, second := called.Since(started), ended.Since(resumed)
+		for minute := range minutes + 1 {
+			when := start.Add(time.Duration(minute) * time.Minute)
+			switch {
+			case minute < 70:
+				broker.Add(when, "broker-1", long)
+			case minute < 119:
+				broker.Add(when, "broker-1", first)
+				api.Add(when, "api-1", answered.Since(called))
+			default:
+				broker.Add(when, "broker-2", second)
+				api.Add(when, "api-1", resumed.Since(called))
+			}
+		}
+		series := append(broker.PromtoolSeries(userOvrMetrics, map[string]string{"env": "synthetic", "service": "compute"}, start, time.Minute, minutes+1),
+			api.PromtoolSeries(userOvrMetrics, map[string]string{"env": "synthetic", "service": "api"}, start, time.Minute, minutes+1)...)
+		hour := func(minute int) (inside, before []*userOvrRow) {
+			end := start.Add(time.Duration(minute) * time.Minute)
+			for _, row := range rows {
+				if row.settleTime.After(end.Add(-time.Hour)) {
+					inside = append(inside, row)
+				} else {
+					before = append(before, row)
+				}
+			}
+			return inside, before
+		}
+		early, earlier := hour(120)
+		late, older := hour(minutes)
+		if len(early) != 9 || len(late) != 3 {
+			t.Fatalf("the hours hold %d and %d direct charges, want 9 and 3", len(early), len(late))
+		}
+		keep, stop, resume, pause := [2]string{"saygm", "keep"}, [2]string{"saygm", "stop"}, [2]string{"saygm", "resume"}, [2]string{"engy", "pause"}
+		if !world.checkPanels(ctx, series, []*userOvrReading{
+			// harbor's second call is on a series older than the hour, sampled for 57 minutes of it: one to the hour's start
+			// and half a sample past the last are added
+			{at: 2 * time.Hour, rows: early, older: earlier, settled: 8 + 58.5/57, answers: map[[2]string]float64{keep: 1, stop: 1, resume: 1, pause: 1}},
+			{at: minutes * time.Minute, rows: late, older: older, settled: 3, answers: map[[2]string]float64{keep: 0, stop: 0, resume: 1, pause: 1}},
+		}, forbidden) && !t.Failed() {
+			checkUserPayPrivacy(t, world.World, world.serviceLog, userOvrPastPrompt, answer)
+			t.Skip("not run: step 3 alone, the nine panels evaluated by promtool. " + monitort3.T3PromtoolVariable +
+				" names no pinned promtool 3.5.0 for Linux in the test image. The files it would check are in this log.")
+		}
+		checkUserPayPrivacy(t, world.World, world.serviceLog, userOvrPastPrompt, answer)
+	})
+}
+
+// The monitor reads the last hour's charges as a role that only reads. It says nothing before the ledger's migration,
+// warns of SayGM's four overruns from two networks, pages at a third network's, and warns of engy's $49 but pages at $51
+// from one network. An hour without an overrun clears a provider's own alerts. When it cannot read, or reads what no
+// ledger holds, it says that it cannot observe. Nothing it says names a network.
+func TestE2eUserOvr8(t *testing.T) {
+	if monitort3.DefaultT3MonitorSourceSettings().AdminUrl == "" {
+		t.Skip("not run: " + monitort3.T3MonitorAdminUrlVariable + " names no administrator of this Postgres, who alone may make the monitor's read-only role")
+	}
+	settings := defaultUserOvrSettings()
+	// four people enroll
+	settings.Timeout = 8 * time.Minute
+	runUserOvr(t, "OVR-8", settings, func(ctx context.Context, world *userOvrWorld) {
+		t := world.t
+		dana, sam, lee, ida := world.openAlone(ctx, "dana-watched"), world.openAlone(ctx, "sam-watched"), world.openAlone(ctx, "lee-watched"), world.openAlone(ctx, "ida-watched")
+		networks := []sidecar.Id{dana.networkId(), sam.networkId(), lee.networkId(), ida.networkId()}
+		const raised, paged, cleared = "[WARN] raised (synthetic): ", "[PAGE] raised (synthetic): ", "[CLEARED] "
+		const uncounted = "Networks were counted without naming them."
+		served := func(model string, inputTokens, outputTokens uint64) *computetest.FakeInferenceTurn {
+			return userOvrServed(userOvrPastAnswer, model, inputTokens, outputTokens)
+		}
+
+		// 1. Four SayGM overruns of two networks, $3.10 in all, are booked before the monitor knows the ledger's schema.
+		watch, unmigrated := world.openWatch(ctx)
+		defer watch.close(ctx)
+		for _, person := range []*userOvrPerson{dana, sam} {
+			person.runPast(ctx, "harbor", userOvrSaygmFlash, world.saygm, served(userOvrR2, 40_500, 1_000))
+			person.runPast(ctx, "lantern", userOvrSaygmFlash, world.saygm, served(userOvrEarlier, 81_000, 3_100))
+		}
+		world.bookNetworks(ctx, networks...)
+		watch.passes(ctx, 4)
+		if messages := watch.slack.Messages(); len(messages) != 0 {
+			t.Fatalf("before the ledger's migration the monitor said %q", messages[0].Text)
+		}
+		if asked := watch.asked("/* monitor-signal-2.33-inference-overruns */"); asked != 0 {
+			t.Errorf("before the ledger's migration the monitor read the charges %d times", asked)
+		}
+		unmigrated.Clear()
+		saygm := &monitor.Alert{Class: "inference-overrun", Target: "inference/saygm", Severity: monitor.SeverityWarn,
+			Symptom:  "SayGM charged 4 direct calls past their budget reservations in the last hour, $3.10 in all",
+			Evidence: uncounted + "\nsaygm-" + userOvrR2 + ", 2 calls, $1.60 over budget\nsaygm-" + userOvrEarlier + ", 2 calls, $1.50 over budget"}
+		watch.says(ctx, 0, raised+saygm.Symptom, userOvrAlert("inference-overrun", "saygm"))
+		watch.check(ctx, "after four overruns", saygm)
+		watch.passes(ctx, 3)
+		if surges := watch.slack.Matching("inference-overrun-surge"); len(surges) != 0 {
+			t.Errorf("two networks' overruns raised %q", surges[0].Text)
+		}
+
+		// 2. A third network's pages. Engy's $49 of two networks warns alone.
+		lee.runPast(ctx, "harbor", userOvrSaygmFlash, world.saygm, userOvrPast(userOvrPastAnswer))
+		world.bookNetworks(ctx, networks...)
+		watch.says(ctx, 0, paged+"SayGM charged past budgets in 3 networks in the last hour, $5.05 in all", userOvrAlert("inference-overrun-surge", "saygm"))
+		for _, person := range []*userOvrPerson{dana, sam} {
+			person.runPast(ctx, "meadow", userOvrEngyFlash, world.provider, served(userOvrR2, 1_225_500, 1_000))
+		}
+		world.bookNetworks(ctx, networks...)
+		saygm.Symptom = "SayGM charged 5 direct calls past their budget reservations in the last hour, $5.05 in all"
+		saygm.Evidence = uncounted + "\nsaygm-" + userOvrR2 + ", 3 calls, $3.55 over budget\nsaygm-" + userOvrEarlier + ", 2 calls, $1.50 over budget"
+		surge := &monitor.Alert{Class: "inference-overrun-surge", Target: saygm.Target, Severity: monitor.SeverityPage,
+			Symptom: "SayGM charged past budgets in 3 networks in the last hour, $5.05 in all", Evidence: saygm.Evidence}
+		engy := &monitor.Alert{Class: "inference-overrun", Target: "inference/engy", Severity: monitor.SeverityWarn,
+			Symptom:  "engy charged 2 direct calls past their budget reservations in the last hour, $49.00 in all",
+			Evidence: uncounted + "\nengy-" + userOvrR2 + ", 2 calls, $49.00 over budget"}
+		// the first of engy's two may be told alone
+		watch.says(ctx, 0, raised+"engy charged ", userOvrAlert("inference-overrun", "engy"))
+		watch.check(ctx, "with engy's $49", saygm, surge, engy)
+		watch.passes(ctx, 3)
+		if surges := watch.slack.Matching(userOvrAlert("inference-overrun-surge", "engy")); len(surges) != 0 {
+			t.Errorf("$49 of two networks raised %q", surges[0].Text)
+		}
+
+		// 3. An hour with no SayGM overrun clears SayGM's alerts, and engy's stay.
+		rows := world.directRows(ctx, networks...)
+		world.hourPasses(ctx, 3)
+		for _, class := range []string{"inference-overrun", "inference-overrun-surge"} {
+			watch.says(ctx, 0, cleared, userOvrAlert(class, "saygm"))
+		}
+		watch.check(ctx, "an hour after SayGM's last", engy)
+		if ended := watch.slack.Matching(cleared, "inference/engy"); len(ended) != 0 {
+			t.Errorf("SayGM's quiet hour ended %q", ended[0].Text)
+		}
+		// Engy's own hour passes, and then $51 of one network pages.
+		world.hourPasses(ctx, 2)
+		watch.says(ctx, 0, cleared, userOvrAlert("inference-overrun", "engy"))
+		ida.runPast(ctx, "harbor", userOvrEngyFlash, world.provider, served(userOvrR2, 2_550_500, 1_000))
+		world.bookNetworks(ctx, networks...)
+		rows = append(rows, world.directRows(ctx, ida.networkId())...)
+		engy.Symptom = "engy charged 1 direct calls past their budget reservations in the last hour, $51.00 in all"
+		engy.Evidence = uncounted + "\nengy-" + userOvrR2 + ", 1 calls, $51.00 over budget"
+		surge = &monitor.Alert{Class: "inference-overrun-surge", Target: engy.Target, Severity: monitor.SeverityPage,
+			Symptom: "engy charged past budgets in 1 networks in the last hour, $51.00 in all", Evidence: engy.Evidence}
+		watch.says(ctx, 0, paged+surge.Symptom, userOvrAlert("inference-overrun-surge", "engy"))
+		alerts := watch.check(ctx, "with engy's $51", engy, surge)
+
+		// 4. The monitor may not read the charges for a while. Also, it reads a total below its one model's. It says each
+		// time that it cannot observe, and neither ends engy's alerts nor raises any of SayGM.
+		unseen := []string{"[WARN] raised (synthetic): ", "cannot-observe", "pg/inference-overruns"}
+		seen := []string{cleared, "cannot-observe", "pg/inference-overruns"}
+		told := len(watch.slack.Matching("inference/saygm"))
+		if err := watch.source.SetReadable(ctx, "compute_charge", false); err != nil {
+			t.Fatal(err)
+		}
+		watch.says(ctx, 0, unseen...)
+		watch.passes(ctx, 4)
+		if err := watch.source.SetReadable(ctx, "compute_charge", true); err != nil {
+			t.Fatal(err)
+		}
+		watch.says(ctx, 0, seen...)
+		malformed := watch.source.AddFault(monitort3.T3MonitorFaultArgs{Part: "monitor-signal-2.33-inference-overruns */", Change: func([]monitor.Row) []monitor.Row {
+			return []monitor.Row{{"3", "saygm-" + userOvrR2, "4", "60000000000", "4", "0"}, {"3", "", "3", "60000000000", "3", "1"}}
+		}})
+		watch.says(ctx, 1, unseen...)
+		watch.passes(ctx, 4)
+		malformed.Clear()
+		watch.says(ctx, 1, seen...)
+		if more := watch.slack.Matching("inference/saygm"); len(more) != told {
+			t.Errorf("what no ledger holds raised %q", more[len(more)-1].Text)
+		}
+		if ended := watch.slack.Matching(cleared, userOvrAlert("inference-overrun-surge", "engy")); len(ended) != 0 {
+			t.Errorf("a monitor that could not observe ended %q", ended[0].Text)
+		}
+		watch.stop(ctx)
+		if err := watch.slack.Party().Check(); err != nil {
+			t.Error(err)
+		}
+		forbidden := append(userOvrIdForms(rows, dana, sam, lee, ida), "dana-watched", "sam-watched", "lee-watched", "ida-watched")
+		watch.checkNames(ctx, alerts, forbidden)
+		checkUserPayPrivacy(t, world.World, world.serviceLog, userOvrPastPrompt, userOvrPastAnswer)
+	})
+}
+
+// With a question open, Ana's terminal, her laptop's app and her phone show one state of her network's providers and
+// write one answer: she stops SayGM on /dev/tty, reading what moves and what stops, and her phone uses it again. A script,
+// a process under Claude Code and Cleo change nothing.
+func TestE2eUserOvr9(t *testing.T) {
+	runUserOvr(t, "OVR-9", defaultUserOvrSettings(), func(ctx context.Context, world *userOvrWorld) {
+		t := world.t
+		acme := world.openTeam(ctx, "acme-terminal", &userOvrTeamSettings{})
+		ana, cleo := acme.ana, acme.cleo
+		// SayGM's quick model has another to go to, and its costlier one has none
+		ana.terminal.setModels(t, ctx, "--alternate="+userOvrSaygmFlash+"="+userOvrEngyFlash)
+		ana.runPast(ctx, "build-helper", userOvrSaygmFlash, world.saygm, userOvrPast(userOvrPastAnswer))
+		for _, screen := range ana.screens() {
+			screen.hears(ctx, "saygm")
+		}
+
+		// 1. The question in ur status, and the providers with their last 30 days.
+		const asks = "SayGM charged past a budget: ur compute providers"
+		ana.checkPrints(ctx, []string{asks}, "status")
+		shown := ana.checkPrints(ctx, []string{
+			"SayGM (saygm)  in use  1 overruns in 30 days, $1.95 past budget",
+			"$2.00 charged for build-helper, $1.95 past the reservation",
+			"served saygm-" + userOvrR2 + ", declared saygm-" + userOvrFlash,
+			"Keep using SayGM? Choose keep or stop.",
+			"Engy (engy)  in use  0 overruns in 30 days, $0.00 past budget",
+		}, "compute", "providers")
+		if strings.Index(shown, "Engy (engy)") < strings.Index(shown, "SayGM (saygm)") {
+			t.Errorf("ur lists Engy before SayGM:\n%s", shown)
+		}
+		ana.checkOneState(ctx, "with the question open")
+
+		// Cleo's terminal lists the states alone, and refuses her stop.
+		states := cleo.checkPrints(ctx, []string{"SayGM (saygm)  in use  0 overruns in 30 days, $0.00 past budget",
+			"Your network's admins were asked whether to keep using SayGM.", "Engy (engy)  in use  0 overruns in 30 days, $0.00 past budget"}, "compute", "providers")
+		for _, words := range []string{"$2.00", "$1.95", "build-helper", "agent of", "deepseek", "Choose keep or stop"} {
+			if strings.Contains(states, words) {
+				t.Errorf("Cleo's ur compute providers tells her %q:\n%s", words, states)
+			}
+		}
+		if shown := cleo.checkPrints(ctx, nil, "status"); strings.Contains(shown, "SayGM") {
+			t.Errorf("ur status asks Cleo for an answer:\n%s", shown)
+		}
+		cleo.refusedAtTerminal(ctx, "on an untagged administrator device", "compute", "providers", "stop", "saygm")
+
+		// 3. Nor does a script stop it, or anything under Claude Code. A provider there isn't is told those there are.
+		if output, err := ana.ur(ctx, "compute", "providers", "stop", "saygm"); err == nil || !strings.Contains(output, "this needs a terminal") {
+			t.Errorf("with no terminal ur compute providers stop saygm printed %q, %v", output, err)
+		}
+		ana.refusedUnderClaudeCode(ctx, "compute", "providers", "stop", "saygm")
+		ana.refusedAtTerminal(ctx, "choose a direct provider, engy or saygm", "compute", "providers", "stop", "saygym")
+		if question := acme.question(ctx, 1, true); question.Revision != 1 || question.Paused {
+			t.Errorf("a refused answer changed the question: %+v", question)
+		}
+
+		// 2. Ana's stop says what moves and what stops, and takes her answer from the terminal: first a no, then a yes.
+		const stops = "Stop using SayGM for direct calls on this network?"
+		readsImpact := func(shown string) {
+			for _, line := range []string{userOvrSaygmFlash + " moves to engy", userOvrSaygmR2 + " stops"} {
+				if !strings.Contains(shown, line) {
+					t.Errorf("before it asks, ur compute providers stop saygm lacks %q:\n%s", line, shown)
+				}
+			}
+			if moves := strings.Count(shown, " moves to "); moves != 1 {
+				t.Errorf("ur compute providers stop saygm names %d moves, and Ana set one:\n%s", moves, shown)
+			}
+		}
+		if _, err := ana.terminal.planConverse(t, ctx, userOvrConfirm(stops, "no", readsImpact), "compute", "providers", "stop", "saygm"); err == nil {
+			t.Error("ur compute providers stop saygm took a no as done")
+		}
+		if _, saygm := ana.overruns(ctx, "saygm"); saygm.State != "in_use" || !saygm.Open || saygm.Revision != 1 {
+			t.Errorf("after a no Ana's app shows %+v, want SayGM in use and the question open", saygm)
+		}
+		if output, err := ana.terminal.planConverse(t, ctx, userOvrConfirm(stops, "yes", readsImpact), "compute", "providers", "stop", "saygm"); err != nil {
+			t.Fatalf("Ana stops SayGM at her terminal: %v: %s", err, output)
+		}
+		acme.follow(ctx, ana.caller)
+		ana.checkOneState(ctx, "stopped at the terminal")
+		if shown := ana.checkPrints(ctx, nil, "status"); strings.Contains(shown, "SayGM") {
+			t.Errorf("ur status still asks Ana:\n%s", shown)
+		}
+		cleo.checkPrints(ctx, []string{"SayGM (saygm)  stopped"}, "compute", "providers")
+
+		// 4. Her phone says who stopped it and when, and uses it again.
+		answer, err := ana.phone.compute.Providers()
+		providers := userOvrDecode[sidecar.ComputeOverrunsView](t, "Ana's phone's providers", answer, err).Providers
+		index := slices.IndexFunc(providers, func(status *sidecar.ComputeProviderStatus) bool { return status.Provider == "saygm" })
+		if index < 0 {
+			t.Fatalf("Ana's phone lists no SayGM: %s", answer)
+		}
+		saygm := providers[index]
+		laptop := ana.core().Identity().SidecarId
+		at := time.UnixMilli(saygm.AnswerTimeMs).UTC()
+		if since := at.Sub(world.computeLedgerWorld.clock.Now()).Abs(); saygm.State != "stopped" || saygm.AnsweredBy == nil || *saygm.AnsweredBy != laptop || time.Hour < since {
+			t.Errorf("Ana's phone shows %+v, want stopped on her laptop %s just now", saygm, laptop)
+		}
+		if saygm.AnsweredByName == nil || saygm.AnsweredByName.Text == "" {
+			t.Errorf("Ana's phone names nobody who stopped SayGM: %+v", saygm.AnsweredByName)
+		} else {
+			ana.checkPrints(ctx, []string{"SayGM (saygm)  stopped", "answered by " + saygm.AnsweredByName.Text + " at " + at.Format(time.RFC3339) + ", 0 overruns since"}, "compute", "providers")
+		}
+		cleo.runServed(ctx, cleo.open("harbor-watch", userOvrEngyFlash), userOvrEngyFlash, world.provider, userOvrAnswer("The build is green."))
+		if err := ana.phone.compute.AnswerOverrun("saygm", "resume"); err != nil {
+			t.Fatalf("Ana uses SayGM again on her phone: %v", err)
+		}
+		acme.follow(ctx, ana.phone.caller)
+		ana.checkOneState(ctx, "in use again")
+		ana.checkPrints(ctx, []string{"SayGM (saygm)  in use  1 overruns in 30 days, $1.95 past budget"}, "compute", "providers")
+		cleo.runServed(ctx, cleo.open("harbor-notes", userOvrSaygmFlash), userOvrSaygmFlash, world.saygm, userOvrAnswer("The notes are sorted."))
+
+		// 5. The overrun stays on its charge.
+		world.bookNetworks(ctx, acme.networkId)
+		ana.checkPrints(ctx, []string{userOvrPastNote("build-helper's")}, "compute", "charges")
+		if shown := cleo.checkPrints(ctx, nil, "compute", "charges"); strings.Contains(shown, "SayGM charged") || strings.Contains(shown, "build-helper") {
+			t.Errorf("Cleo's ur compute charges lists Ana's:\n%s", shown)
+		}
+		checkUserPayPrivacy(t, world.World, world.serviceLog, userOvrPastPrompt, userOvrPastAnswer, "The build is green.", "The notes are sorted.")
+	})
+}
+
+// Build-helper's call at SayGM is charged $1.95 past its day. Ana, Ben, Fay, Gil, Ivy and Noa read whose it was, the
+// budget, the amounts and both models on their own devices. Cleo reads the same of her own call, and Dee the question's
+// state alone. A second overrun pauses SayGM, whose next request is never made. Cleo's agent reads what it spent, and
+// never the question. SayGM is sent no more than before, and the broker's rows hold what §2.8 lists.
+func TestE2eUserOvr10(t *testing.T) {
+	settings := defaultUserOvrSettings()
+	// eight people enroll, each with a laptop, a vault and an app
+	settings.Timeout = 9 * time.Minute
+	runUserOvr(t, "OVR-10", settings, func(ctx context.Context, world *userOvrWorld) {
+		t := world.t
+		acme := world.openTeam(ctx, "acme-roles", &userOvrTeamSettings{})
+		cleo := acme.cleo
+		roles := acme.openRoles(ctx)
+		helper, helperId := cleo.openWithLeft(ctx, "build-helper", userOvrSaygmFlash, userOvrLeft)
+		before := len(world.saygm.Calls())
+		cleo.runEnded(ctx, helper, userOvrSaygmFlash, world.saygm, userOvrPast(userOvrPastAnswer))
+		for _, person := range roles {
+			if person.answers {
+				person.hears(ctx, "saygm")
+			}
+		}
+
+		// 1. Everyone reads the overrun and the charge on their own device.
+		charged := world.directRows(ctx, acme.networkId)
+		if len(charged) != 1 {
+			t.Fatalf("acme has %d charges at its sellers, want build-helper's one", len(charged))
+		}
+		row := charged[0]
+		if row.agentId == nil || *row.agentId != helperId || row.memberId == nil || *row.memberId != cleo.member.MemberId || row.sidecarId != cleo.core().Identity().SidecarId ||
+			row.provider != 3 || row.catalogId != "saygm-"+userOvrR2 || row.declaredId != "saygm-"+userOvrFlash || row.bindingBudget != "agent_day" ||
+			row.amount != userOvrPastCharge || row.overrun != userOvrPastBudget {
+			t.Errorf("the broker keeps the charge as %+v", row)
+		}
+		past := &sidecar.ComputeOverrunItem{AgentId: &helperId, MemberId: &cleo.member.MemberId, Provider: 3, ProviderSlug: "saygm",
+			CatalogId: row.catalogId, DeclaredId: row.declaredId, BindingBudget: row.bindingBudget, AmountNanoUsd: row.amount, OverrunNanoUsd: row.overrun}
+		cleo.checkOverrun(ctx, past, "build-helper")
+		cleo.checkPrints(ctx, []string{userOvrPastNote("build-helper's")}, "compute", "charges")
+		acme.checkRoles(ctx, roles, past, "in_use", 1)
+
+		// 2. A second overrun pauses SayGM, and build-helper's next call to it goes nowhere.
+		doc := cleo.open("doc-writer", userOvrSaygmFlash)
+		cleo.runPast(ctx, "test-runner", userOvrSaygmFlash, world.saygm, userOvrPast(userOvrPastAnswer))
+		acme.checkStates(ctx, roles, "paused", 2)
+		cleo.refused(ctx, doc, userOvrSaygmFlash, userOvrPastPrompt, "SayGM is paused for your network")
+		request := directFixtureRequest()
+		request.Model = userOvrSaygmFlash
+		requireDirectInferError(t, callDirect(ctx, cleo.caller, request).err, sidecar.InferErrorModelRefused, "provider_paused")
+		world.checkBrokerRefuses(ctx, cleo.caller, computeservice.ComputeDirectRefusedPaused)
+		if calls := len(world.saygm.Calls()) - before; calls != 2 {
+			t.Errorf("SayGM was sent %d calls, want the two that ran past", calls)
+		}
+
+		// Cleo's agent asks what it has spent, in its run and over MCP, and hears nothing of the question.
+		keeper := cleo.open("book-keeper", userOvrEngyFlash, sidecar.HarnessToolComputeBalance, sidecar.AgentToolWorkPlan)
+		if done := cleo.earlier(ctx, cleo.billed(ctx, keeper), userOvrEngyEarlier, world.provider, userOvrServed("Balanced.", "", 100_000, 5_000)); done.err != nil {
+			t.Fatalf("book-keeper's earlier work: %v", done.err)
+		}
+		const ask, said = "How much may you still spend today?", "Four dollars and a cent."
+		told := cleo.askTool(ctx, keeper, world.provider, ask, "balance", sidecar.HarnessToolComputeBalance, `{}`, said)
+		cleo.answered(ctx, keeper, said, userOvrEngyFlash)
+		cleo.settled(ctx)
+		if !strings.Contains(told, "Your budget for the day: $5.00, $4.01 left.") {
+			t.Errorf("compute_balance tells book-keeper %s", told)
+		}
+		for reader, told := range map[string]string{"book-keeper": told, "an agent over MCP": userOvrMcpBalance(ctx, t, cleo.openMcp(ctx))} {
+			for _, words := range []string{"SayGM", "saygm", "overrun", "paused"} {
+				if strings.Contains(told, words) {
+					t.Errorf("compute_balance tells %s %q: %s", reader, words, told)
+				}
+			}
+		}
+
+		// Ben keeps SayGM. The question's row holds the provider, its counts and sums, his answer and his device's id.
+		ben := roles[1]
+		ben.answer(ctx, "saygm", "keep")
+		question := acme.question(ctx, 2, false)
+		if question.OverrunNanoUsd != 2*userOvrPastBudget || question.Answer != "keep" || question.AnswerTime == nil || question.SidecarId == nil ||
+			*question.SidecarId != ben.core().Identity().SidecarId {
+			t.Errorf("the broker keeps the question as %+v, want Ben's Keep using", question)
+		}
+		acme.checkStates(ctx, roles, "kept", 2)
+
+		// SayGM's requests say the same as before its overrun, and name no one.
+		cleo.runServed(ctx, cleo.open("harbor-notes", userOvrSaygmFlash), userOvrSaygmFlash, world.saygm, userOvrAnswer("The notes are sorted."))
+		acme.checkRequests(ctx, before, roles)
+		checkUserPayPrivacy(t, world.World, world.serviceLog, userOvrPastPrompt, userOvrPastAnswer, ask, said, "The notes are sorted.")
 	})
 }
