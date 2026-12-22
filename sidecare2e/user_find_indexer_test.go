@@ -71,6 +71,15 @@ func runUserFind2(t *testing.T, run *userVariantRun) {
 		journey.designateIndexers(ctx, t)
 		journey.searchOlder(ctx, t)
 		journey.loseIndexers(ctx, t)
+		world.loseStore(ctx, t, journey.farm, func() {
+			// the phone's own index answers with the store away
+			typed := searchUserFindRemote(ctx, t, world.phone.app, &sdk.SidecarSearchQuery{
+				Text: userFindWord, RepoIds: journey.repoIds(t), Scope: sdk.SidecarSearchScopeLatest,
+			})
+			if !slices.Equal(typed.names, []string{userFindSpringPath}) {
+				t.Fatalf("with its store away the phone shows %s", typed)
+			}
+		})
 		journey.searchAcme(ctx, t)
 		if run.Variant == userVariantStore {
 			// acme is hosted; Dana's own network asks the hosted services nothing
@@ -617,6 +626,11 @@ func runUserFind2Lies(t *testing.T, run *userVariantRun) {
 			alone.hits[userFindGatePath].State != sdk.SidecarSearchHitConfirmed {
 			t.Fatalf("the phone's own index shows %s: %+v", alone, alone.hits[userFindDecoyPath])
 		}
+		world.loseStore(ctx, t, farm, func() {
+			if away := look(sdk.SidecarSearchScopeLatest, userFindWord); !slices.Equal(away.names, alone.names) {
+				t.Fatalf("with its store away the phone shows %s", away)
+			}
+		})
 
 		// honest: the match is verified by the device that holds its text, and the false one goes
 		var found *userFindRemote
