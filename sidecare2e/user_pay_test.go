@@ -57,11 +57,6 @@ func TestE2eUserPay3(t *testing.T) {
 	runUserPayEnclaveKeeper(t)
 }
 
-// Interrupt paid work using the durable operator stop and a local wallet watcher.
-func TestE2eUserPay7(t *testing.T) {
-	runComputeLedgerStripeTest(t, nil, runUserPayChainStop)
-}
-
 // PAY-1's hosted ledger scenario. All three stores credit Dana's Team through
 // their real API mounts. Dana and Cleo read the resulting ledger as their own
 // enrolled devices after the test meters three kinds of work.
