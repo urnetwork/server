@@ -122,25 +122,12 @@ func (self *inst7World) newLaptop(t testing.TB, harnesses ...*computetest.FakeHo
 	return laptop
 }
 
-// Lets the auth key each of signInCount sign-ins enrolled by stand in one more place than api's own traffic: the answer
-// api keeps of the one-command admin token's use, so that a retry gets the same one (DESIGN §7.8). None of them may
-// still admit a device, and no other key may be kept.
-func expectInst7KeptAuthKeys(ctx context.Context, t testing.TB, closing *caseClose, signInCount int) {
+// Holds api to one kept auth key for each of signInCount sign-ins and to no other. Every case's close holds each of them
+// to one that admits nobody by now (case_close_auth_key_test.go).
+func expectInst7KeptAuthKeys(ctx context.Context, t testing.TB, signInCount int) {
 	t.Helper()
-	if err := closing.currentCapture().ExpectCredential("auth_key", sidecartest.PrivacyClassPostgres, "postgres admin_token_use"); err != nil {
-		t.Fatal(err)
-	}
-	kept, live := 0, 0
-	server.Db(ctx, func(conn server.PgConn) {
-		server.Raise(conn.QueryRow(ctx, `
-			SELECT count(*), count(*) FILTER (WHERE auth_key.use_count < auth_key.max_uses AND $1 < auth_key.expire_time)
-			FROM admin_token_use
-			INNER JOIN network_auth_key AS auth_key
-				ON auth_key.auth_key_id::text = convert_from(admin_token_use.result, 'UTF8')::json->>'auth_key_id'
-		`, server.NowUtc()).Scan(&kept, &live))
-	})
-	if kept != signInCount || live != 0 {
-		t.Fatalf("api keeps the answers of %d auth keys for %d sign-ins, and %d of them still admit a device", kept, signInCount, live)
+	if kept, err := caseKeptAuthKeyCount(ctx); err != nil || kept != signInCount {
+		t.Fatalf("api keeps the answers of %d auth keys for %d sign-ins: %v", kept, signInCount, err)
 	}
 }
 
@@ -169,7 +156,7 @@ func (self *inst7World) finish(ctx context.Context, t testing.TB) {
 		draws: map[string]int64{sidecar.QuotaMeterEvs: max(1, self.recordedByteCount)},
 	}
 	self.closing.expect(append([]*caseNetwork{dana}, self.others...)...)
-	expectInst7KeptAuthKeys(ctx, t, self.closing, self.signInCount)
+	expectInst7KeptAuthKeys(ctx, t, self.signInCount)
 	self.closing.finish(ctx, t)
 }
 
