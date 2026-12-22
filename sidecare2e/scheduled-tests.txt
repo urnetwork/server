@@ -123,3 +123,8 @@ user stack fixture sidecare2e TestE2eUserNet5
 user stack default sidecare2e TestE2eUserModel6
 user stack hosted sidecare2e TestE2eUserTeam6
 user stack default sidecare2e TestE2eUserCache6
+user stack default sidecare2e TestE2eUserCache7Messages
+user stack default sidecare2e TestE2eUserCache8Direct
+user stack default sidecare2e TestE2eUserCache9Direct
+user stack default sidecare2e TestE2eUserCache10
+user stack default sidecare2e TestE2eUserCache10Gemini

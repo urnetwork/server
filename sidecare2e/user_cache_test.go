@@ -31,9 +31,9 @@ func TestE2eUserCache6(t *testing.T) {
 	stock.report(t)
 }
 
-// The direct burst inherits its salt and key until the strict cap. A TEE
-// burst needs a measured hit before it can continue on a new run.
-func TestE2eUserCache9(t *testing.T) {
+// The windows CACHE-9's journeys rest on, without a world. The direct burst inherits its salt and key until the strict
+// cap. A TEE burst needs a measured hit before it can continue on a new run.
+func TestCacheProgramBurstWindows(t *testing.T) {
 	for _, kind := range []sidecar.InferCatalogKind{sidecar.InferCatalogKindDirect, sidecar.InferCatalogKindTee} {
 		clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
 		fixture, err := sidecar.NewInferCacheTestFixture(clock)
