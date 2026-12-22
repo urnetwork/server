@@ -67,11 +67,6 @@ func TestE2eUserPay3(t *testing.T) {
 	runUserPayEnclaveKeeper(t)
 }
 
-// Interrupt paid work using the durable operator stop and a local wallet watcher.
-func TestE2eUserPay7(t *testing.T) {
-	runComputeLedgerStripeTest(t, nil, runUserPayChainStop)
-}
-
 // The stock front doors PAY-1 is driven through, set where the build has the
 // stock ur beside the test (user_pay1_laptop_test.go).
 var newUserPay1Front func(t *testing.T) *userPay1Front

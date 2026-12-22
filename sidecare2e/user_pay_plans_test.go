@@ -2,14 +2,16 @@
 
 // PAY-6 follows the personal App Store plan and the shipped monthly Team
 // Stripe plan. The Team meter counts active people with signed membership.
-// The standing-name grace and renewal exercise stays in
-// TestE2eQuotaDowngradeAndRenewal, which owns the DNS and TLS stack.
+// Records, publishes and sends, and a downgrade's 14 days, are in
+// user_pay_limits_test.go, on the DNS, TLS and SMTP stacks they need.
 
 package sidecare2e
 
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,11 +21,15 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stripe/stripe-go/v85"
+	"google.golang.org/protobuf/proto"
 
+	"github.com/urnetwork/connect"
+	connectprotocol "github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/api/handlers"
 	"github.com/urnetwork/server/controller"
@@ -44,29 +50,70 @@ const (
 	userPay6FirstInvoice  = "in_fixture_team_first"
 	userPay6IncludedSeats = 3
 	userPay6MonthlyCents  = 1000
-	userPay6FreeStorage   = 1024 * 1024
-	userPay6ProStorage    = 2 * userPay6FreeStorage
-	userPay6FreeDevices   = 2
-	userPay6ProDevices    = 3
+	// What the limits route reports: no hosted quota on Community and Pro, and no plan limit where the hosted store is
+	// the network's own.
+	userPay6NoHostedStorage = 0
+	userPay6HostedStorage   = -1
+	userPay6StoredBytes     = 1024 * 1024
+	userPay6FreeDevices     = 2
+	userPay6ProDevices      = 3
 )
 
-// Sam crosses the live device and EVS limits after a signed purchase, then
-// loses the paid allowances on refund. Ana buys the configured Team price
-// and grows from three to five metered members before removing one.
+// Sam crosses the live device and transfer limits after a signed Pro purchase
+// and the hosted storage limit after a compute plan's, and loses each
+// allowance on its refund. A second market's Pro
+// outlives the first's refund. Ana buys the configured Team price and grows
+// from three to five metered members before removing one.
 func TestE2eUserPay6(t *testing.T) {
+	stock := readUserPay6StockRun(t)
 	requireUserHomeDowngradePrivateNetwork(t)
-	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
-		runUserPay6Plans(ctx, world, nil)
+	child, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newUserPay6World, func(ctx context.Context, world *computeLedgerStripeFixture) {
+		runUserPay6Plans(ctx, world, stock)
+		if stock != nil {
+			stock.evidence.EvsTotal = world.Block(WorldBlockEvs).RunCount()
+		}
 	})
+	stock.report(t, child, ranChild)
+	if stock != nil && ranChild {
+		faults := 0
+		if stock.chaos {
+			faults = 1
+		}
+		t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":"PAY-6","leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`,
+			stock.seed, stock.chaos, faults)
+	}
+}
+
+// The compute world whose networks start on Community, with a free transfer
+// allowance a few contracts spend.
+func newUserPay6World(t testing.TB) *computeLedgerWorld {
+	t.Helper()
+	settings := DefaultWorldSettings()
+	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+	configureComputeLedgerWorld(settings, "")
+	settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
+	settings.T3.NetworkBalanceByteCount = int64(userPay6FreeTransfer())
+	world := attachComputeLedgerWorld(t, NewWorld(t, settings))
+	if err := world.Start(worldBlockComputeLedger); err != nil {
+		world.Close()
+		t.Fatalf("start compute: %v", err)
+	}
+	return world
+}
+
+// Two whole contracts and a short third.
+func userPay6FreeTransfer() model.ByteCount {
+	return 2*controller.MaxContractTransferByteCount + controller.MaxContractTransferByteCount/2
 }
 
 func runUserPay6Plans(ctx context.Context, world *computeLedgerStripeFixture, companion *userPay6Companion) {
 	defer model.Testing_SetSidecarLimits(model.NetworkTierFree, map[string]int64{
-		"sidecar_clients": userPay6FreeDevices, "storage": userPay6FreeStorage, "config_bases_per_min": 6000,
+		"sidecar_clients": userPay6FreeDevices, "config_bases_per_min": 6000,
 	})()
 	defer model.Testing_SetSidecarLimits(model.NetworkTierPro, map[string]int64{
-		"sidecar_clients": userPay6ProDevices, "storage": userPay6ProStorage, "config_bases_per_min": 6000,
+		"sidecar_clients": userPay6ProDevices, "config_bases_per_min": 6000,
 	})()
+	defer worldInstallTeamData(int64(4 * controller.MaxContractTransferByteCount))()
 	teamSettings := DefaultWorldTeamSettings()
 	teamSettings.Name = "ana-plan"
 	teamSettings.SidecarLimits["config_bases_per_min"] = 6000
@@ -74,8 +121,10 @@ func runUserPay6Plans(ctx context.Context, world *computeLedgerStripeFixture, co
 	defer model.Testing_SetTeamPrices(model.Testing_TeamPrices{
 		BaseUsd: userPay6MonthlyCents / 100, SeatUsd: userPay6MonthlyCents / 100, IncludedSeats: userPay6IncludedSeats,
 	})()
-	world.t.Log("PAY-6 Sam reaches the Community caps and buys Pro through the signed App Store route")
+	world.t.Log("PAY-6 Sam reaches each plan's limits and buys Pro, then a compute plan, through the signed App Store route")
 	checkUserPay6PersonalTier(ctx, world, companion)
+	world.t.Log("PAY-6 the App Store and Stripe both bill one person")
+	checkUserPay6TwoMarkets(ctx, world)
 	world.t.Log("PAY-6 Ana buys the monthly Team plan through the private Stripe Checkout")
 	team := buyUserPay6Team(ctx, world, teamSettings)
 	companion.stage("stripe invoice replay")
@@ -84,8 +133,9 @@ func runUserPay6Plans(ctx context.Context, world *computeLedgerStripeFixture, co
 	companion.stage("UTC meter 3/5/4, then zero recent seats")
 }
 
-// Sam's two existing devices share access. The next enrollment and EVS write
-// cross actual tier gates before the purchase, after it, and after the refund.
+// Community and Pro keep their content on Sam's own devices, so Pro lifts his
+// device and transfer limits and still refuses a hosted write, which a compute
+// plan then takes. Each refund brings the limits it lifted back.
 func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFixture, companion *userPay6Companion) {
 	t := world.t
 	t.Helper()
@@ -93,15 +143,58 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 	defer cancel()
 	signingStore := world.markets.AppStore
 	appSettings := computetest.DefaultFakeStoresSettings().AppStore
-	const productId = "supporter_monthly_26"
-	defer handlers.Testing_InstallAppleComputeVerifier(signingStore.RootCertificate(), appSettings.BundleId,
-		appSettings.AppAppleId, appSettings.Environment, productId)()
+	const planId = "supporter_monthly_26"
+	computePlanId := sidecar.ComputeStoreProductId(sidecar.ComputeTierMini)
 	sam, err := world.AddNetwork(ctx, "sam-plan", userPay6FreeDevices, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	laptop, phone := sam.Clients[0], sam.Clients[1]
-	requireUserPay6Limits(ctx, t, world.World, laptop, model.NetworkTierFree, userPay6FreeDevices, userPay6FreeStorage)
+	root := "Bearer " + session.NewByJwt(sam.NetworkId, sam.OwnerUserId, "sam-plan", false, false).Testing_Sign()
+	subscribe := func(productId string, price int64) *computetest.FakeAppleTransaction {
+		t.Helper()
+		purchase, err := signingStore.Subscribe(&computetest.FakeApplePurchase{
+			ProductId: productId, SubscriptionGroupId: "fixture-pro", AppAccountToken: sam.NetworkId.String(),
+			Payer: "Sam fixture buyer", Price: price,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		signed, err := signingStore.SignedTransaction(purchase.TransactionId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for attempt, want := range []string{controller.VerifyPurchaseStatusCredited, controller.VerifyPurchaseStatusAlreadyCredited} {
+			if companion != nil && attempt == 0 {
+				requireUserPay6SdkCredit(ctx, world, root, signed, want)
+				continue
+			}
+			status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/subscription/verify-apple-transaction", root,
+				&controller.VerifyAppleTransactionArgs{SignedTransaction: signed})
+			report := &controller.VerifyStorePurchaseResult{}
+			if err != nil || status != http.StatusOK || json.Unmarshal(body, report) != nil || report.Status != want {
+				t.Fatalf("report Sam's %s purchase (HTTP %d, status %q, want %q, %v)", productId, status, report.Status, want, err)
+			}
+		}
+		return purchase
+	}
+	refund := func(purchase *computetest.FakeAppleTransaction) {
+		t.Helper()
+		if err := signingStore.Refund(purchase.TransactionId); err != nil {
+			t.Fatal(err)
+		}
+		notice := signingStore.Notifications().Last("REFUND")
+		for range 2 {
+			postUserHomeDowngradeAppleEvent(ctx, t, world.World, notice)
+			requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierFree, userPay6FreeDevices, userPay6NoHostedStorage)
+		}
+		requireUserHomeDowngradeExit(ctx, t, sam.NetworkId, model.NetworkTierPro)
+		if byteCount := requestUserPay6Contract(ctx, t, world.World, laptop, phone); byteCount != 0 {
+			t.Fatalf("the refunded plan still granted a contract of %d bytes", byteCount)
+		}
+	}
+
+	requireUserPay6Limits(ctx, t, world.World, laptop, model.NetworkTierFree, userPay6FreeDevices, userPay6NoHostedStorage)
 	repoId, err := sam.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 	if err != nil {
 		t.Fatal(err)
@@ -109,40 +202,28 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 	writer := userHomeDowngradeRepo(t, laptop, repoId)
 	reader := userHomeDowngradeRepo(t, phone, repoId)
 	requireUserPay6DeviceRefusal(ctx, t, sam, userPay6FreeDevices)
-	// Feed the real quota writer the exact hosted-byte watermark so the
-	// fixture can cross a tier without materializing a whole storage plan.
-	fullStorage := &sidecar.QuotaRefusal{LimitKey: "storage", Limit: userPay6FreeStorage, Used: userPay6FreeStorage, Upgrade: true}
-	refreshUserPay6Storage(ctx, t, world.World, sam.NetworkId, fullStorage)
-	const path, contents = "paid-plan.txt", "Sam's shared synthetic plan notebook."
-	requireUserPay6StorageRefusal(ctx, t, writer, reader, path, fullStorage)
-	t.Log("PAY-6 Community refused another device and an EVS write with upgrade terms")
-	companion.stage("community device and storage refusal")
+	provideUserPay6(ctx, t, world.World, phone)
+	spent := model.ByteCount(0)
+	for {
+		byteCount := requestUserPay6Contract(ctx, t, world.World, laptop, phone)
+		if byteCount == 0 {
+			break
+		}
+		if spent += byteCount; userPay6FreeTransfer() < spent {
+			t.Fatalf("Community's contracts hold %d bytes of its %d", spent, userPay6FreeTransfer())
+		}
+	}
+	if spent != userPay6FreeTransfer() {
+		t.Fatalf("Community refused a transfer at %d bytes, want %d", spent, userPay6FreeTransfer())
+	}
+	t.Log("PAY-6 Community refused another device and a transfer")
+	companion.stage(userPay6CommunityRefusal)
 
-	purchase, err := signingStore.Subscribe(&computetest.FakeApplePurchase{
-		ProductId: productId, SubscriptionGroupId: "fixture-pro", AppAccountToken: sam.NetworkId.String(),
-		Payer: "Sam fixture buyer", Price: 9990,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	signed, err := signingStore.SignedTransaction(purchase.TransactionId)
-	if err != nil {
-		t.Fatal(err)
-	}
-	root := "Bearer " + session.NewByJwt(sam.NetworkId, sam.OwnerUserId, "sam-plan", false, false).Testing_Sign()
-	for attempt, want := range []string{controller.VerifyPurchaseStatusCredited, controller.VerifyPurchaseStatusAlreadyCredited} {
-		if companion != nil && attempt == 0 {
-			requireUserPay6SdkCredit(ctx, world, root, signed, want)
-			continue
-		}
-		status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/subscription/verify-apple-transaction", root,
-			&controller.VerifyAppleTransactionArgs{SignedTransaction: signed})
-		report := &controller.VerifyStorePurchaseResult{}
-		if err != nil || status != http.StatusOK || json.Unmarshal(body, report) != nil || report.Status != want {
-			t.Fatalf("report Sam's Pro purchase (HTTP %d, status %q, want %q, %v)", status, report.Status, want, err)
-		}
-	}
-	requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierPro, userPay6ProDevices, userPay6ProStorage)
+	restoreVerifier := handlers.Testing_InstallAppleComputeVerifier(signingStore.RootCertificate(), appSettings.BundleId,
+		appSettings.AppAppleId, appSettings.Environment, planId)
+	defer func() { restoreVerifier() }()
+	plan := subscribe(planId, 9990)
+	requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierPro, userPay6ProDevices, userPay6NoHostedStorage)
 	devices, err := sam.AddSidecars(ctx, 1, nil)
 	if err != nil || len(devices) != 1 {
 		t.Fatalf("Pro did not admit a third device (%v)", err)
@@ -151,37 +232,202 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 		t.Fatal(err)
 	}
 	requireUserPay6DeviceRefusal(ctx, t, sam, userPay6ProDevices)
+	if byteCount := requestUserPay6Contract(ctx, t, world.World, laptop, phone); byteCount != controller.MaxContractTransferByteCount {
+		t.Fatalf("Pro granted a contract of %d bytes, want %d", byteCount, controller.MaxContractTransferByteCount)
+	}
+	// Feed the real quota writer an exact hosted-byte count, so the fixture meets the limit without storing it.
+	const path, contents = "paid-plan.txt", "Sam's shared synthetic plan notebook."
+	noHosted := &sidecar.QuotaRefusal{LimitKey: "storage", Limit: userPay6NoHostedStorage, Used: userPay6StoredBytes, Upgrade: true}
+	refreshUserPay6Storage(ctx, t, world.World, sam.NetworkId, noHosted)
+	requireUserPay6StorageRefusal(ctx, t, writer, reader, path, noHosted)
+	refund(plan)
+	t.Log("PAY-6 Pro lifted Sam's device and transfer limits, kept hosted storage refused, and its refund took them back")
+	companion.stage(userPay6ProRefund)
+
+	restoreVerifier()
+	restoreVerifier = handlers.Testing_InstallAppleComputeVerifier(signingStore.RootCertificate(), appSettings.BundleId,
+		appSettings.AppAppleId, appSettings.Environment, computePlanId)
+	computePlan := subscribe(computePlanId, 14_990)
+	postUserHomeDowngradeAppleEvent(ctx, t, world.World, signingStore.Notifications().Last("SUBSCRIBED/INITIAL_BUY"))
+	requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierPro, userPay6ProDevices, userPay6HostedStorage)
 	refreshUserPay6Storage(ctx, t, world.World, sam.NetworkId, nil)
 	written := requireUserHomeDowngradeWrite(ctx, t, writer, path, contents)
 	requireUserHomeDowngradeRead(ctx, t, reader, path, contents, written, laptop.Sidecar().Identity().SidecarId)
-	t.Log("PAY-6 the signed Pro purchase lifted both Community limits")
+	t.Log("PAY-6 a compute plan lifted Sam's hosted storage")
 	companion.stage(userPay6PaidWrite)
 	companion.checkpointAt(ctx, world, userPay6PaidWrite, phone, laptop, reader, path, contents, written, model.NetworkTierPro)
 
-	if err := signingStore.Downgrade(purchase.OriginalTransactionId, "community-fixture"); err != nil {
+	if err := signingStore.Downgrade(computePlan.OriginalTransactionId, "community-fixture"); err != nil {
 		t.Fatal(err)
 	}
 	postUserHomeDowngradeAppleEvent(ctx, t, world.World, signingStore.Notifications().Last("DID_CHANGE_RENEWAL_PREF/DOWNGRADE"))
 	requireUserHomeDowngradeTier(ctx, t, sam.NetworkId, model.NetworkTierPro)
 	companion.stage(userPay6PendingDowngrade)
 	companion.checkpointAt(ctx, world, userPay6PendingDowngrade, phone, laptop, reader, path, contents, written, model.NetworkTierPro)
-	if err := signingStore.Refund(purchase.TransactionId); err != nil {
-		t.Fatal(err)
-	}
-	refund := signingStore.Notifications().Last("REFUND")
-	for range 2 {
-		postUserHomeDowngradeAppleEvent(ctx, t, world.World, refund)
-		requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierFree, userPay6FreeDevices, userPay6FreeStorage)
-	}
-	requireUserHomeDowngradeExit(ctx, t, sam.NetworkId, model.NetworkTierPro)
-	refreshUserPay6Storage(ctx, t, world.World, sam.NetworkId, fullStorage)
-	requireUserPay6StorageRefusal(ctx, t, writer, reader, "after-refund.txt", fullStorage)
+	refund(computePlan)
 	requireUserHomeDowngradeRead(ctx, t, reader, path, contents, written, laptop.Sidecar().Identity().SidecarId)
 	if model.NetworkHasOpenAbuseCase(ctx, sam.NetworkId) {
-		t.Fatal("normal quota exhaustion or the signed refund opened an abuse case")
+		t.Fatal("normal quota exhaustion or a signed refund opened an abuse case")
 	}
 	companion.stage(userPay6RefundRead)
 	companion.checkpointAt(ctx, world, userPay6RefundRead, phone, laptop, reader, path, contents, written, model.NetworkTierFree)
+}
+
+// Omar pays the App Store, and a Stripe subscription he had started bills too.
+// A new web checkout is refused. Each market's period is credited once with
+// one allowance of data between them, and the App Store's refund leaves him the
+// Pro that Stripe still bills.
+func checkUserPay6TwoMarkets(ctx context.Context, world *computeLedgerStripeFixture) {
+	t := world.t
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	const name, subscriptionId, invoiceId = "omar-two-markets", "sub_fixture_pro", "in_fixture_pro_first"
+	const cents = 999
+	omar, err := world.AddNetwork(ctx, name, 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	networkId := omar.NetworkId
+	store := openUserPay6AppStore(t, world.World, omar, name)
+	purchase := store.subscribe(ctx)
+
+	started := server.NowUtc().Truncate(time.Second)
+	ends := started.AddDate(0, 1, 0)
+	stripeSubscription := map[string]any{
+		"id": subscriptionId, "object": "subscription", "status": "active", "customer": "cus_fixture_pro",
+		"metadata": map[string]string{"network_id": networkId.String()},
+	}
+	mux := http.NewServeMux()
+	answer := func(route string, value any) {
+		mux.HandleFunc(route, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(value)
+		})
+	}
+	answer("GET /v1/subscriptions/"+subscriptionId, stripeSubscription)
+	answer("GET /v1/invoices/"+invoiceId, map[string]any{
+		"id": invoiceId, "object": "invoice", "status": "paid", "billing_reason": "subscription_create", "paid": true, "currency": "usd",
+		"amount_paid": cents, "total": cents, "created": started.Unix(), "customer": map[string]any{"id": "cus_fixture_pro", "object": "customer"},
+		"subscription": stripeSubscription,
+		"lines": map[string]any{"object": "list", "data": []map[string]any{{
+			"id": "il_fixture_pro", "type": "subscription", "subscription": subscriptionId, "amount": cents, "currency": "usd",
+			"price": map[string]string{"id": "price_fixture_pro"}, "period": map[string]int64{"start": started.Unix(), "end": ends.Unix()},
+		}}},
+	})
+	opened := atomic.Int64{}
+	mux.HandleFunc("POST /v1/checkout/sessions", func(w http.ResponseWriter, _ *http.Request) {
+		opened.Add(1)
+		http.Error(w, "the person already pays for Pro", http.StatusConflict)
+	})
+	private := httptest.NewServer(mux)
+	defer private.Close()
+	defer installUserPay6Stripe(t, private)()
+
+	requireCheckoutRefused := func() {
+		t.Helper()
+		status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/stripe/create-checkout-session", store.root,
+			&controller.StripeCreateCheckoutSessionArgs{ItemId: controller.StripeItemProMonthly, StorefrontCountry: "US", UiMode: controller.StripeUiModeHosted})
+		result := &controller.StripeCreateCheckoutSessionResult{}
+		if err != nil || status != http.StatusOK || json.Unmarshal(body, result) != nil || result.Error == nil ||
+			result.Error.Code != controller.PurchaseErrorCodeAlreadySubscribed || opened.Load() != 0 {
+			t.Fatalf("a second Pro checkout answered HTTP %d, %+v, with %d sessions opened (%v)", status, result.Error, opened.Load(), err)
+		}
+	}
+	requireCheckoutRefused()
+	for range 2 {
+		deliverUserPay6Invoice(ctx, world, "evt_fixture_pro_first", controller.StripeEventInvoiceObject{
+			Id: invoiceId, Total: cents, Customer: "cus_fixture_pro", Currency: "usd", BillingReason: "subscription_create",
+		}, started)
+		allowances := 0
+		for _, balance := range model.GetActiveTransferBalances(ctx, networkId) {
+			if balance.GrantKind == model.GrantKindPro && balance.StartBalanceByteCount == model.Pro().TierFor(model.NetworkTierPro).Data {
+				allowances++
+			}
+		}
+		apple := model.GetLastSubscriptionRenewal(ctx, networkId, model.SubscriptionTypeSupporter, model.SubscriptionMarketApple)
+		card := model.GetLastSubscriptionRenewal(ctx, networkId, model.SubscriptionTypeSupporter, model.SubscriptionMarketStripe)
+		if allowances != 1 || apple == nil || card == nil || card.TransactionId != invoiceId || !card.StartTime.Equal(started) {
+			t.Fatalf("two markets billing one month left %d allowances, the App Store's period %+v and Stripe's %+v", allowances, apple, card)
+		}
+	}
+	if err := store.store.Refund(purchase.TransactionId); err != nil {
+		t.Fatal(err)
+	}
+	postUserHomeDowngradeAppleEvent(ctx, t, world.World, store.store.Notifications().Last("REFUND"))
+	requireUserHomeDowngradeTier(ctx, t, networkId, model.NetworkTierPro)
+	if at, _, ended := model.NetworkDowngradeTime(ctx, networkId); ended {
+		t.Fatalf("the App Store's refund started a downgrade at %s while Stripe bills Pro", at)
+	}
+	requireCheckoutRefused()
+}
+
+// The phone offers its own network's devices a route, as its client does when
+// it connects, through the public control route.
+func provideUserPay6(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device) {
+	t.Helper()
+	secret := sha256.Sum256(device.Sidecar().Identity().SidecarId.Bytes())
+	callUserPay6Control(ctx, t, world, device, &connectprotocol.Provide{Keys: []*connectprotocol.ProvideKey{{
+		Mode: connectprotocol.ProvideMode_Network, ProvideSecretKey: secret[:],
+	}}})
+}
+
+// Asks for the largest contract from one of Sam's devices to another. Answers
+// its bytes, zero for a refusal, which must be the balance's.
+func requestUserPay6Contract(ctx context.Context, t testing.TB, world *World, from, to *sidecart3.T3Device) model.ByteCount {
+	t.Helper()
+	frames := callUserPay6Control(ctx, t, world, from, &connectprotocol.CreateContract{
+		DestinationId: to.Sidecar().Identity().ClientId.Bytes(), TransferByteCount: uint64(controller.MaxContractTransferByteCount),
+	})
+	if len(frames) != 1 {
+		t.Fatalf("the contract request was answered with %d frames", len(frames))
+	}
+	message, err := connect.FromFrame(frames[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, ok := message.(*connectprotocol.CreateContractResult)
+	if !ok || (result.Contract == nil) == (result.Error == nil) {
+		t.Fatalf("the contract request was answered %T %v", message, message)
+	}
+	if result.Error != nil {
+		if *result.Error != connectprotocol.ContractError_InsufficientBalance {
+			t.Fatalf("the transfer was refused for %s, not its balance", *result.Error)
+		}
+		return 0
+	}
+	stored := &connectprotocol.StoredContract{}
+	if err := proto.Unmarshal(result.Contract.StoredContractBytes, stored); err != nil || stored.TransferByteCount == 0 {
+		t.Fatalf("read the granted contract: %+v, %v", stored, err)
+	}
+	return model.ByteCount(stored.TransferByteCount)
+}
+
+func callUserPay6Control(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, message proto.Message) []*connectprotocol.Frame {
+	t.Helper()
+	frame, err := connect.ToFrame(message, connect.DefaultProtocolVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pack, err := proto.Marshal(&connectprotocol.Pack{Frames: []*connectprotocol.Frame{frame}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/connect/control", device.Bearer(),
+		&controller.ConnectControlArgs{Pack: base64.StdEncoding.EncodeToString(pack)})
+	result := &controller.ConnectControlResult{}
+	if err != nil || status != http.StatusOK || json.Unmarshal(body, result) != nil || result.Error != nil {
+		t.Fatalf("%s's control request (HTTP %d, %+v, %v)", device.Name, status, result.Error, err)
+	}
+	encoded, err := base64.StdEncoding.DecodeString(result.Pack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answered := &connectprotocol.Pack{}
+	if err := proto.Unmarshal(encoded, answered); err != nil {
+		t.Fatal(err)
+	}
+	return answered.Frames
 }
 
 // Drains stored-byte deltas before setting the fixture count, then starts
@@ -191,7 +437,7 @@ func refreshUserPay6Storage(ctx context.Context, t testing.TB, world *World, net
 	if err := world.Stop(WorldBlockEvs); err != nil {
 		t.Fatal(err)
 	}
-	if err := model.SetNetworkStoredByteCount(ctx, networkId, userPay6FreeStorage); err != nil {
+	if err := model.SetNetworkStoredByteCount(ctx, networkId, userPay6StoredBytes); err != nil {
 		t.Fatal(err)
 	}
 	refusal, err := worldStorageOverLimit(ctx, networkId)
@@ -211,7 +457,7 @@ func requireUserPay6StorageRefusal(ctx context.Context, t testing.TB, writer, re
 	refused, ok := sidecar.EvsErrorOf(err)
 	if written != nil || !ok || refused.Status != http.StatusPaymentRequired || refused.Code != protocol.EvsRefusalCode_EVS_REFUSAL_QUOTA_PAYMENT ||
 		refused.Quota == nil {
-		t.Fatalf("the Community write did not return a typed upgradeable storage refusal (acknowledged %t, %v)", written != nil, err)
+		t.Fatalf("the hosted write did not return a typed upgradeable storage refusal (acknowledged %t, %v)", written != nil, err)
 	}
 	quota := refused.Quota
 	details := sidecar.QuotaRefusal{
@@ -297,7 +543,7 @@ func buyUserPay6Team(ctx context.Context, world *computeLedgerStripeFixture, set
 		Owner: owner, networkName: created.NetworkName, members: []*WorldTeamMember{owner},
 	}
 	requireUserPay6Limits(ctx, t, world.World, team.Owner.Devices()[0], model.NetworkTierTeam,
-		settings.SidecarLimits["sidecar_clients"], settings.SidecarLimits["storage"])
+		settings.SidecarLimits["sidecar_clients"], userPay6HostedStorage)
 	return team
 }
 
@@ -491,31 +737,11 @@ func payUserPay6TeamInvoice(ctx context.Context, world *computeLedgerStripeFixtu
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
-	defer server.Config.PushSimpleResource("stripe.yml", fmt.Appendf(nil, `compute:
-  product_id: prod_integration
-  success_url: https://billing.example/complete
-  cancel_url: https://billing.example/cancel
-checkout:
-  success_url: https://billing.example/complete
-  cancel_url: https://billing.example/cancel
-team_prices:
-  base: %s
-  seats: %s
-`, userPay6BasePrice, userPay6SeatPrice))()
 	checkout := make(chan url.Values, 1)
 	invoices := make(chan map[string]any, 1)
 	private := startUserPay6TeamStripe(world, networkId, checkout, invoices)
 	defer private.Close()
-	previousBackend := stripe.GetBackend(stripe.APIBackend)
-	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
-		URL: stripe.String(private.URL), HTTPClient: private.Client(), MaxNetworkRetries: stripe.Int64(0),
-	}))
-	defer stripe.SetBackend(stripe.APIBackend, previousBackend)
-	restoreOrigin, err := controller.Testing_UseLoopbackStripeOrigin(private.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer restoreOrigin()
+	defer installUserPay6Stripe(t, private)()
 	started := server.NowUtc().Truncate(time.Second)
 	status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/network/team-checkout", root, &controller.TeamCheckoutArgs{})
 	result := &controller.TeamCheckoutResult{}
@@ -547,32 +773,11 @@ team_prices:
 	// An ordinary renewal can later include the graduated seat usage.
 	firstCents := max(1, int(userPay6MonthlyCents*anchor.Sub(started)/anchor.AddDate(0, 1, 0).Sub(anchor)))
 	invoices <- userPay6Invoice(networkId, customerId, started, anchor, firstCents)
-	event := map[string]any{
-		"id": "evt_fixture_team_first", "object": "event", "type": "invoice.paid", "created": started.Unix(),
-		"data": map[string]any{"object": controller.StripeEventInvoiceObject{
-			Id: userPay6FirstInvoice, Total: firstCents, Customer: customerId, Currency: "usd", BillingReason: "subscription_create",
-		}},
-	}
-	encoded, err := json.Marshal(event)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var firstGrantId server.Id
 	for attempt := range 2 {
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, world.apiOrigin()+"/pay/stripe", bytes.NewReader(encoded))
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("Stripe-Signature", computetest.FakeStripeSignature(server.NowUtc(), encoded, world.stripe.WebhookSecret()))
-		response, err := world.apiClient().Do(request)
-		if err != nil {
-			t.Fatalf("deliver the signed Team invoice, attempt %d (%v)", attempt+1, err)
-		}
-		response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			t.Fatalf("deliver the signed Team invoice, attempt %d (HTTP %d)", attempt+1, response.StatusCode)
-		}
+		deliverUserPay6Invoice(ctx, world, "evt_fixture_team_first", controller.StripeEventInvoiceObject{
+			Id: userPay6FirstInvoice, Total: firstCents, Customer: customerId, Currency: "usd", BillingReason: "subscription_create",
+		}, started)
 		grantId := requireUserPay6TeamInvoiceCredit(ctx, t, networkId, customerId, started, anchor, firstCents)
 		if attempt == 0 {
 			firstGrantId = grantId
@@ -580,6 +785,64 @@ team_prices:
 			t.Fatal("replaying the signed invoice replaced the active Team grant")
 		}
 		t.Logf("PAY-6 Team invoice delivery %d left one renewal and one active grant for %d gross cents", attempt+1, firstCents)
+	}
+}
+
+// Points the API's Stripe calls at one private server, with the prices and
+// return addresses its checkouts need. The answer restores them.
+func installUserPay6Stripe(t testing.TB, private *httptest.Server) func() {
+	t.Helper()
+	popConfig := server.Config.PushSimpleResource("stripe.yml", fmt.Appendf(nil, `compute:
+  product_id: prod_integration
+  success_url: https://billing.example/complete
+  cancel_url: https://billing.example/cancel
+checkout:
+  success_url: https://billing.example/complete
+  cancel_url: https://billing.example/cancel
+team_prices:
+  base: %s
+  seats: %s
+`, userPay6BasePrice, userPay6SeatPrice))
+	previousBackend := stripe.GetBackend(stripe.APIBackend)
+	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
+		URL: stripe.String(private.URL), HTTPClient: private.Client(), MaxNetworkRetries: stripe.Int64(0),
+	}))
+	restoreOrigin, err := controller.Testing_UseLoopbackStripeOrigin(private.URL)
+	if err != nil {
+		stripe.SetBackend(stripe.APIBackend, previousBackend)
+		popConfig()
+		t.Fatal(err)
+	}
+	return func() {
+		restoreOrigin()
+		stripe.SetBackend(stripe.APIBackend, previousBackend)
+		popConfig()
+	}
+}
+
+// Posts Stripe's signed invoice.paid to the public webhook route.
+func deliverUserPay6Invoice(ctx context.Context, world *computeLedgerStripeFixture, eventId string, invoice controller.StripeEventInvoiceObject, created time.Time) {
+	t := world.t
+	t.Helper()
+	encoded, err := json.Marshal(map[string]any{
+		"id": eventId, "object": "event", "type": "invoice.paid", "created": created.Unix(), "data": map[string]any{"object": invoice},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, world.apiOrigin()+"/pay/stripe", bytes.NewReader(encoded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Stripe-Signature", computetest.FakeStripeSignature(server.NowUtc(), encoded, world.stripe.WebhookSecret()))
+	response, err := world.apiClient().Do(request)
+	if err != nil {
+		t.Fatalf("deliver the signed invoice %s: %v", invoice.Id, err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("deliver the signed invoice %s: HTTP %d", invoice.Id, response.StatusCode)
 	}
 }
 
