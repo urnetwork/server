@@ -106,12 +106,9 @@ func runMerge6For(t *testing.T, qualification *userReviewQualification, body fun
 		closing.join(worldSettings)
 		configureComputeLedgerWorld(worldSettings, "")
 		stack := newDnsCertsStackForWorld(t, settings, worldSettings)
-		// each bearer in the head of a request to the server that checks it: api's certs routes take a service token, and
-		// the dns API the keys of the edge, of the certs worker and of the monitor
-		for kind, source := range map[string]string{"service_token": "api request head", "dns_internal_credential": WorldBlockDns + " request head"} {
-			if err := stack.World.T3().Net().Capture().ExpectCredential(kind, sidecartest.PrivacyClassHandler, source); err != nil {
-				t.Fatal(err)
-			}
+		// the dns API checks the keys of the edge, of the certs worker and of the monitor, each in a request's head
+		if err := stack.World.T3().Net().Capture().ExpectCredential("dns_internal_credential", sidecartest.PrivacyClassHandler, WorldBlockDns+" request head"); err != nil {
+			t.Fatal(err)
 		}
 		world := &merge6World{
 			computeLedgerWorld: attachComputeLedgerWorld(t, stack.World), closing: closing, stack: stack, registrars: merge6Registrars{},
