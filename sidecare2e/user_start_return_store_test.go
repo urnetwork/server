@@ -5,6 +5,7 @@ package sidecare2e
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +18,148 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// Cleo's own network, which a store on her NAS holds, with her phone and her laptop in it and a repo of notes.
+type userStart6Store struct {
+	world  *userOffWorld
+	phone  *sidecar.Sidecar
+	config *sidecar.ConfigClient
+	repo   *sidecar.EvsRepo
+	on     *userStart6Laptop
+	// what the store held at the last mark
+	marked string
+}
+
+// Opens the world of a Community account on release: a NAS that holds the network, a phone, and a laptop with a clone.
+func openUserStart6Store(ctx context.Context, t testing.TB, world *userOffWorld, args *computer.Args) *userStart6Store {
+	t.Helper()
+	world.SignUp(ctx, t)
+	world.OpenDevices(ctx, t)
+	phone := world.Phone.app
+	self := &userStart6Store{world: world, phone: phone.Core(), config: phone.Core().ConfigFollower().Client()}
+	self.on = &userStart6Laptop{userOffComputer: world.LayOut(t, userVariantLaptop, computetest.FakeInstallByScript, args)}
+	updInstall(ctx, t, self.on.userOffComputer, computer.SudoFree)
+	self.on.SignIn(ctx, t)
+	self.on.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
+	self.on.joinNas(ctx, t)
+	made, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
+		phone.GetEvs().CreateRepo("general", "notes", false, callback)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	granted := world.Grant(ctx, t, made, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+	self.repo = self.phone.EvsClient().Repo(sidecar.Id(made.Bytes()))
+	self.on.awaitPosition(ctx, t, granted)
+	self.on.startNotes(ctx, t, self.repo.RepoId())
+	return self
+}
+
+// The settings of a Community world whose computers keep one pass.
+func userStart6StoreSettings() *userVariantSettings {
+	settings := DefaultUserVariantSettings(userVariantStore)
+	settings.Pass, settings.Ingress.CertificateLifetime = userStart6OldPass, 3*24*time.Hour
+	return settings
+}
+
+// What the store holds as the phone sees it: where the log stands, and the notes' refs with their versions.
+func (self *userStart6Store) holds(ctx context.Context, t testing.TB) (uint64, []string) {
+	t.Helper()
+	var listing *sidecar.EvsRefsListing
+	awaitPassiveVaultWithinT3(t, ctx, userHome5RedialLimit, "the phone to reach the store", func(ctx context.Context) (bool, error) {
+		listed, err := self.repo.ListRefs(ctx, nil)
+		listing = listed
+		return err == nil, nil
+	})
+	refs := []string{}
+	for _, ref := range listing.Refs {
+		refs = append(refs, fmt.Sprintf("%x at %d", ref.GetRefId(), ref.GetVersion()))
+	}
+	slices.Sort(refs)
+	if err := self.config.CatchUp(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return self.config.Pin().GetVersion(), refs
+}
+
+// Remembers what the store holds, for quiet. What the laptop sends it is sealed on the way, so its sends show only here.
+func (self *userStart6Store) mark(ctx context.Context, t testing.TB) {
+	t.Helper()
+	position, refs := self.holds(ctx, t)
+	self.marked = fmt.Sprint(position, refs)
+}
+
+// Holds that nothing has reached the store since the mark.
+func (self *userStart6Store) quiet(ctx context.Context, t testing.TB, when string) {
+	t.Helper()
+	position, refs := self.holds(ctx, t)
+	if now := fmt.Sprint(position, refs); now != self.marked {
+		t.Errorf("%s the store holds %s, and held %s", when, now, self.marked)
+	}
+}
+
+// Rotates the notes' key on the NAS and has the phone write a file sealed with the new one. Answers the key's generation.
+func (self *userStart6Store) rotateAndWrite(ctx context.Context, t testing.TB, path string, content string) uint64 {
+	t.Helper()
+	output, err := self.world.Nas.run(ctx, "keys", "rotate", self.repo.RepoId().String())
+	var generation uint64
+	_, after, found := strings.Cut(output, "generation ")
+	if _, scanErr := fmt.Sscanf(after, "%d", &generation); err != nil || !found || scanErr != nil {
+		t.Fatalf("ur keys rotate on the NAS: %v, %v\n%s", err, scanErr, output)
+	}
+	userRecoveryWait(ctx, t, "the notes' new key on the phone", func() (bool, error) {
+		return self.phone.GkmHeldKey(self.repo.RepoId(), generation) != nil, nil
+	})
+	if _, err := self.repo.Write(ctx, &sidecar.EvsWriteArgs{
+		RefName: []byte(userStart6AwayRef), Path: path, Content: strings.NewReader(content), Size: int64(len(content)),
+	}); err != nil {
+		t.Fatalf("write %s on the phone: %v", path, err)
+	}
+	return generation
+}
+
+// Takes a device out of the network, in a terminal on the NAS.
+func (self *userStart6Store) revoke(ctx context.Context, t testing.TB, sidecarId sidecar.Id) {
+	t.Helper()
+	revoking := self.world.Nas.Terminal(ctx, t, "devices", "revoke", sidecarId.String())
+	revoking.Await("Revoke it?")
+	revoking.Answer("yes")
+	revoking.Finish()
+}
+
+// Switches the NAS off and on, on a chaos run.
+func (self *userStart6Store) cut(ctx context.Context, t testing.TB, run *userVariantRun) {
+	t.Helper()
+	if !run.Chaos {
+		return
+	}
+	self.world.Nas.Stop()
+	self.world.startNas(ctx, t)
+	run.AddFaults(1)
+}
+
+// The network of the case at its close, with the devices named beside the three it opened with. Its log holds what set it
+// up and then the statements named.
+func (self *userStart6Store) atClose(ctx context.Context, t testing.TB, written int, others map[sidecar.Id]string, statements ...string) *caseNetwork {
+	t.Helper()
+	if tip := self.world.HostedTip(ctx, t); tip != 0 {
+		t.Errorf("api holds a log of Cleo's network to %d", tip)
+	}
+	if calls := slices.Concat(self.world.Ingress.Calls("", "evs", ""), self.world.Ingress.Calls("", "gkm", "")); len(calls) != 0 {
+		t.Errorf("a Community network's content went to the hosted services: %+v", calls)
+	}
+	names := map[sidecar.Id]string{
+		self.world.Nas.Binding.SidecarId: "Cleo's NAS", self.phone.Identity().SidecarId: "Cleo's phone", self.on.Binding.SidecarId: "Cleo's laptop",
+	}
+	maps.Copy(names, others)
+	return &caseNetwork{
+		network: self.world.Network, client: self.config, community: true, deviceNames: names,
+		files: []*caseRepoFile{{repo: self.repo, path: userStart6SharedPath, versions: []*caseFileWrite{{deviceName: "Cleo's laptop", byteCount: written}}}},
+		statements: append([]string{
+			"indexer_set by Cleo's NAS", "sidecar_admit by Cleo's NAS", "sidecar_admit by Cleo's NAS", "repo_create by Cleo's phone", "repo_grant by Cleo's phone",
+		}, statements...),
+	}
+}
+
 // START-6 on Community: the network is Cleo's own and her NAS holds it. Nobody else can be in such a network, so the
 // ones that join and leave it while the laptop is closed are devices of hers. The NAS gives the log its time, and a NAS
 // whose clock ran a month ahead would itself be held, so what passes here is everything but the month.
@@ -25,155 +168,64 @@ func runUserStart6Store(t *testing.T, run *userVariantRun, kit *releaseKit, old 
 	e2eTestEnv().Run(t, func(outer testing.TB) {
 		tb := &inst1Scope{TB: outer}
 		defer tb.close()
-		settings := DefaultUserVariantSettings(userVariantStore)
-		settings.Pass, settings.Ingress.CertificateLifetime = userStart6OldPass, 3*24*time.Hour
-		world := newUserOffWorld(t, tb, kit, old, settings)
+		world := newUserOffWorld(t, tb, kit, old, userStart6StoreSettings())
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
-		world.SignUp(ctx, tb)
-		world.OpenDevices(ctx, tb)
-		phone := world.Phone.app
-		core, config, networkId := phone.Core(), phone.Core().ConfigFollower().Client(), world.NetworkId()
+		home := openUserStart6Store(ctx, tb, world, &computer.Args{ClockMoves: true})
+		on := home.on
 
 		// the laptop before the trip: one note the NAS holds, and one edit made while the NAS was off
-		on := &userStart6Laptop{userOffComputer: world.LayOut(tb, userVariantLaptop, computetest.FakeInstallByScript, &computer.Args{ClockMoves: true})}
-		updInstall(ctx, tb, on.userOffComputer, computer.SudoFree)
-		on.SignIn(ctx, tb)
-		on.AwaitStorage(ctx, tb, sidecar.StorageModeIsland)
-		on.joinNas(ctx, tb)
-		made, err := sdk.ParseId(userVariantResult(ctx, tb, "create a repo", func(callback sdk.SidecarResultCallback) {
-			phone.GetEvs().CreateRepo("general", "notes", false, callback)
-		}))
-		if err != nil {
-			tb.Fatal(err)
-		}
-		granted := world.Grant(ctx, tb, made, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
-		repo := core.EvsClient().Repo(sidecar.Id(made.Bytes()))
-		on.awaitPosition(ctx, tb, granted)
-		on.startNotes(ctx, tb, repo.RepoId())
 		const draftPath, draft = "draft.txt", "Cleo's draft from the train\n"
 		draftRef := sidecar.EvsOwnedRefName(on.Binding.SidecarId, "draft")
+		home.mark(ctx, tb)
 		world.Nas.Stop()
 		on.commit(ctx, tb, draftPath, draft, "Keep the draft")
 		on.git(ctx, tb, 0, "push", "--quiet", "origin", "HEAD:refs/heads/"+string(draftRef))
 		on.unit(ctx, tb, "stop")
 		world.startNas(ctx, tb)
-		requireRefs := func(when string, count int) {
-			tb.Helper()
-			var listing *sidecar.EvsRefsListing
-			awaitPassiveVaultWithinT3(tb, ctx, userHome5RedialLimit, "the phone to reach the store "+when, func(ctx context.Context) (bool, error) {
-				listed, err := repo.ListRefs(ctx, nil)
-				listing = listed
-				return err == nil, nil
-			})
-			if len(listing.Refs) != count {
-				tb.Errorf("%s the store holds %d refs, not %d: %+v", when, len(listing.Refs), count, listing)
-			}
-		}
-		requireRefs("before the laptop's draft reached it", 1)
+		home.quiet(ctx, tb, "after the laptop closed")
 
 		// 1. while it is closed a tablet joins and leaves, the notes' key turns twice, the policy changes, a new feature is on
-		rotateAndWrite := func(path string, content string) uint64 {
-			tb.Helper()
-			output, err := world.Nas.run(ctx, "keys", "rotate", repo.RepoId().String())
-			var generation uint64
-			_, after, found := strings.Cut(output, "generation ")
-			if _, scanErr := fmt.Sscanf(after, "%d", &generation); err != nil || !found || scanErr != nil {
-				tb.Fatalf("ur keys rotate on the NAS: %v, %v\n%s", err, scanErr, output)
-			}
-			userRecoveryWait(ctx, tb, "the notes' new key on the phone", func() (bool, error) {
-				return core.GkmHeldKey(repo.RepoId(), generation) != nil, nil
-			})
-			if _, err := repo.Write(ctx, &sidecar.EvsWriteArgs{
-				RefName: []byte(userStart6AwayRef), Path: path, Content: strings.NewReader(content), Size: int64(len(content)),
-			}); err != nil {
-				tb.Fatalf("write %s on the phone: %v", path, err)
-			}
-			return generation
-		}
-		oldTablet := world.AddPhone(ctx, tb)
-		oldTabletId := oldTablet.app.Core().Identity().SidecarId
+		oldTabletId := world.AddPhone(ctx, tb).app.Core().Identity().SidecarId
 		away := map[string]string{"meeting-1.txt": "Notes of the first meeting Cleo missed\n", "meeting-2.txt": "Notes of the second meeting Cleo missed\n"}
-		first := rotateAndWrite("meeting-1.txt", away["meeting-1.txt"])
-		revoking := world.Nas.Terminal(ctx, tb, "devices", "revoke", oldTabletId.String())
-		revoking.Await("Revoke it?")
-		revoking.Answer("yes")
-		revoking.Finish()
+		first := home.rotateAndWrite(ctx, tb, "meeting-1.txt", away["meeting-1.txt"])
+		home.revoke(ctx, tb, oldTabletId)
 		world.savePolicy(ctx, tb, []byte(userVariantCommunityPolicy(tb, userStart7Policy(tb))))
-		if last := rotateAndWrite("meeting-2.txt", away["meeting-2.txt"]); last <= first {
+		if last := home.rotateAndWrite(ctx, tb, "meeting-2.txt", away["meeting-2.txt"]); last <= first {
 			tb.Fatalf("the notes' key went from generation %d to %d", first, last)
 		}
-		if err := config.CatchUp(ctx); err != nil {
-			tb.Fatal(err)
-		}
-		before := config.Pin().GetVersion()
-		turnOnUserStart6Feature(ctx, tb, core, networkId)
+		before, _ := home.holds(ctx, tb)
+		turnOnUserStart6Feature(ctx, tb, home.phone, world.NetworkId())
 		tablet := world.newApp(ctx, tb)
 		enrollUserSdkPhone(ctx, tb, tablet)
 		tabletId := tablet.app.Core().Identity().SidecarId
 		kit.promote(t, next)
 
-		admitted := func() bool {
-			tb.Helper()
-			if err := config.CatchUp(ctx); err != nil {
-				tb.Fatal(err)
-			}
-			return config.VerifiedState().SidecarRow(tabletId) != nil
-		}
+		home.mark(ctx, tb)
 		back := &userStart6Back{
 			world: world, on: on, closing: closing, next: next, backups: backups, mode: sidecar.StorageModeNetwork,
-			repo: repo, draftRef: draftRef, draftPath: draftPath, draft: draft, away: away, before: before, tabletId: tabletId, admitted: admitted,
-			// what it signs goes to the NAS sealed; the close holds the log to its statements one by one
-			quiet: func(when string) {
-				requireRefs(when, 2)
-				if admitted() {
-					tb.Errorf("%s the laptop admitted Cleo's tablet", when)
-				}
+			repo: home.repo, draftRef: draftRef, draftPath: draftPath, draft: draft, away: away, before: before, tabletId: tabletId,
+			admitted: func() bool {
+				home.holds(ctx, tb)
+				return home.config.VerifiedState().SidecarRow(tabletId) != nil
 			},
-			cut: func() {
-				if !run.Chaos {
-					return
-				}
-				world.Nas.Stop()
-				// the NAS kept the pass it had
-				pass := world.Settings.Pass
-				world.Settings.Pass = userStart6OldPass
-				world.startNas(ctx, tb)
-				world.Settings.Pass = pass
-				run.AddFaults(1)
-			},
+			quiet: func(when string) { home.quiet(ctx, tb, when) },
+			cut:   func() { home.cut(ctx, tb, run) },
 		}
 		back.open(ctx, tb)
 		releaseKitDiscard(t, on.FakeReleaseComputer)
 
-		if state := config.VerifiedState(); state.SidecarRow(oldTabletId) == nil || state.SidecarRow(oldTabletId).GetRevokedAt() == 0 {
-			tb.Error("the tablet that left still stands")
+		if row := home.config.VerifiedState().SidecarRow(oldTabletId); row == nil || row.GetRevokedAt() == 0 {
+			tb.Errorf("the tablet that left still stands: %+v", row)
 		}
-		if tip := world.HostedTip(ctx, tb); tip != 0 {
-			tb.Errorf("api holds a log of Cleo's network to %d", tip)
-		}
-		if calls := slices.Concat(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")); len(calls) != 0 {
-			tb.Errorf("a Community network's content went to the hosted services: %+v", calls)
-		}
-		written := closeUserStart6Notes(closing, world.World, "Cleo's phone", repo,
+		written := closeUserStart6Notes(closing, world.World, "Cleo's phone", home.repo,
 			&userStart6Note{kind: "shared notes", path: userStart6SharedPath, content: userStart6Shared},
 			&userStart6Note{kind: "draft", path: draftPath, content: draft, ref: string(draftRef)},
 			&userStart6Note{kind: "first meeting", path: "meeting-1.txt", content: away["meeting-1.txt"], ref: userStart6AwayRef},
 			&userStart6Note{kind: "second meeting", path: "meeting-2.txt", content: away["meeting-2.txt"], ref: userStart6AwayRef},
 		)
-		closing.expect(&caseNetwork{
-			network: world.Network, client: config, community: true,
-			deviceNames: map[sidecar.Id]string{
-				world.Nas.Binding.SidecarId: "Cleo's NAS", core.Identity().SidecarId: "Cleo's phone", on.Binding.SidecarId: "Cleo's laptop",
-				oldTabletId: "Cleo's old tablet", tabletId: "Cleo's tablet",
-			},
-			files: []*caseRepoFile{{repo: repo, path: userStart6SharedPath, versions: []*caseFileWrite{{deviceName: "Cleo's laptop", byteCount: written}}}},
-			statements: []string{
-				"indexer_set by Cleo's NAS", "sidecar_admit by Cleo's NAS", "sidecar_admit by Cleo's NAS",
-				"repo_create by Cleo's phone", "repo_grant by Cleo's phone",
-				"sidecar_admit by Cleo's NAS", "sidecar_revoke by Cleo's NAS", "sidecar_admit by Cleo's laptop",
-			},
-		})
+		closing.expect(home.atClose(ctx, tb, written, map[sidecar.Id]string{oldTabletId: "Cleo's old tablet", tabletId: "Cleo's tablet"},
+			"sidecar_admit by Cleo's NAS", "sidecar_revoke by Cleo's NAS", "sidecar_admit by Cleo's laptop"))
 		closing.finish(ctx, tb)
 	})
 	run.Complete()
@@ -200,9 +252,12 @@ func (self *userOffComputer) joinNas(ctx context.Context, t testing.TB) {
 	self.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 }
 
-// Switches the NAS on again, with the pass its keychain has.
+// Switches the NAS on again, whose keychain keeps the pass it had whatever the laptop's became.
 func (self *userOffWorld) startNas(ctx context.Context, t testing.TB) {
 	t.Helper()
+	pass := self.Settings.Pass
+	self.Settings.Pass = userStart6OldPass
+	defer func() { self.Settings.Pass = pass }()
 	self.Nas.EndSpawned(ctx, t)
 	self.Nas.Start(ctx, t)
 	self.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
