@@ -120,6 +120,8 @@ func runTier11(ctx context.Context, world *computeLedgerStripeFixture, run *tier
 	defer controller.Testing_UseComputeTierProviders(t, computeservice.ComputeProviderIdCathedral)()
 	world.publishTierCatalog(ctx)
 	world.priceTierShapes(ctx, map[string]int64{"cpu-1": tier11SellerHour, "cpu-2s": 2 * tier11SellerHour})
+	// the months pass on the ledger's clock, and Redis stamps each call's hold by it
+	world.redis.followsClock.Store(true)
 	advance := func(at time.Time) {
 		world.clock.AdvanceTo(at)
 		stripeClock.AdvanceTo(at)
@@ -171,6 +173,9 @@ func runTier11(ctx context.Context, world *computeLedgerStripeFixture, run *tier
 			}
 		}
 	}
+	// Until the first booking after an interval opens, admission counts that interval beside the month that pays for it and
+	// holds back its price from a call for the whole balance, so the meter runs once first.
+	runEnclave(world.clock.Now().Add(tier11MeterStep))
 	sam.spend(ctx, sam.balance().AvailableNanoUsd)
 
 	// (1) the plan renews: the enclave's month takes the plan's own 31 days, first

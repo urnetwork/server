@@ -84,6 +84,10 @@ func TestE2eUserImp18(t *testing.T) {
 			t.Fatal(err)
 		}
 		cards := desk.featuredCards(ctx, t)
+		// by category, in the order of every panel (DESIGN-COMPUTE §43.14), which the fixtures are named in
+		slices.SortFunc(cards, func(a, b sidecar.ProgramImportCard) int {
+			return slices.Index(userImportFeatured, a.Skill.Name) - slices.Index(userImportFeatured, b.Skill.Name)
+		})
 		labels := userImportLabels(cards)
 		const question = "Write these changes to 2 harnesses' files and import 2 featured skills? [y/N] "
 		// the picks: the two harnesses she runs, and the first two of the featured three

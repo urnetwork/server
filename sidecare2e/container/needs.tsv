@@ -37,6 +37,11 @@ TestE2eUserInst5	host-table	store5
 TestE2eUserInst6	host-table	store5
 TestE2eUserInst1	release-ur	store5
 TestE2eUserInst4	release-ur	store5
+TestE2eUserInst14	release-ur	store5
+TestE2eUserInst15	release-ur	store5
+TestE2eUserInst16	release-ur	store5
+TestE2eUserInst17	release-ur	store5
+TestE2eUserInst18	release-ur	store5
 TestE2eUserInst14	host-table	store5
 TestE2eUserInst16	host-table	store5
 TestE2eUserInst18	host-table	store5

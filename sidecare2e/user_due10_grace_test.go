@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -264,9 +265,11 @@ func due10RunsUnattended(ctx context.Context, t testing.TB, desk *due6Desk) {
 	}
 	defer remove()
 	tools := []string{"read", "write", sidecar.AgentToolWorkPlan}
+	// Dana turned the program's reviewer off, so only its own checks decide what is delivered
 	program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: "party", Description: "Plan the house party", Entry: "party",
 		Agents: []sidecar.ProgramAgent{{Role: "Planner", Spec: sidecar.HarnessAgentSpec{Name: "party", Profile: sidecar.HarnessProfileLocal,
-			Model: due6ModelName("due-strong"), Instructions: "Plan the house party.", Tools: tools, SingleAttempt: true}}}, Trusted: true, Favorite: true}
+			Model: due6ModelName("due-strong"), Instructions: "Plan the house party.", Tools: tools, SingleAttempt: true,
+			Reviewer: &sidecar.HarnessReviewer{Model: "auto", On: false}}}}, Trusted: true, Favorite: true}
 	target, scheduleId := desk.schedule(ctx, t, program, tools, 40*time.Minute)
 
 	run := &due6Run{desk: desk, name: "party", model: due6ModelName("due-strong"), changed: make(chan struct{})}
@@ -376,6 +379,10 @@ func (self *due6Desk) scheduleEnded(ctx context.Context, t testing.TB, scheduleI
 	}
 	awaitPassiveVaultT3(t, ctx, "the scheduled run's outcome", func(ctx context.Context) (bool, error) {
 		rows, err := sheet.List(ctx)
+		if errors.Is(err, sidecar.ErrProgramStandingHistoryUnproved) {
+			// a list read while the vault syncs proves nothing yet, and the next look reads it again
+			return false, nil
+		}
 		if err != nil {
 			return false, err
 		}

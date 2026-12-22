@@ -32,6 +32,9 @@ import (
 // What the person runs, as ur.io's page shows it.
 const userOffUninstall = "curl -fsSL " + computetest.FakeReleaseScriptUrl + "/uninstall.sh | sh"
 
+// The question ur login ends with on an island's first device.
+const userOffRecoveryQuestion = "bind your existing recovery code? [y/N] "
+
 // uninstall.sh's two questions.
 const (
 	userOffRemoveQuestion = "Remove ur from this computer? [y/N] "
@@ -167,13 +170,17 @@ func (self *userOffComputer) Type(t testing.TB, terminal *computer.Terminal, tex
 	}
 }
 
+// The codes a program moves a terminal's cursor and sets its colours with, pacman and dnf among them.
+var userOffTerminalCode = regexp.MustCompile("\x1b(?:\\[[0-9;?]*[A-Za-z]|\\(B)")
+
+// Waits for the terminal's command to end and answers its screen as the person reads it.
 func (self *userOffComputer) Finish(ctx context.Context, t testing.TB, terminal *computer.Terminal, exit int) string {
 	t.Helper()
 	result, err := terminal.Wait(ctx)
 	if err != nil || result.Exit != exit {
 		t.Fatalf("%s: %v and exit %d, want %d\n%s", self.Name, err, result.Exit, exit, result.Stdout)
 	}
-	return result.Stdout
+	return userOffTerminalCode.ReplaceAllString(result.Stdout, "")
 }
 
 // A session with the computer's daemon, as its own ur has one.
@@ -258,7 +265,20 @@ func (self *userOffComputer) SignIn(ctx context.Context, t testing.TB) {
 		t.Fatalf("the %s's login shows no page and codes: %q", self.Name, terminal.Screen())
 	}
 	self.World.ConsentLogin(ctx, t, self.Name, prompt[2], prompt[3])
+	// Where the computer keeps an island of its own whose log already stands, ur offers to bind a recovery code the
+	// person has; they have none, and press the return key.
+	offered := make(chan error, 1)
+	go func() {
+		if terminal.Expect(ctx, userOffRecoveryQuestion) != nil {
+			offered <- nil // ur ended without the question
+			return
+		}
+		offered <- terminal.Type("\n")
+	}()
 	self.Finish(ctx, t, terminal, 0)
+	if err := <-offered; err != nil {
+		t.Fatalf("the %s's login: %v", self.Name, err)
+	}
 	self.Binding = awaitUserStartSelectionBinding(ctx, t, self.networks, self.World.Network.NetworkId, self.Name)
 }
 

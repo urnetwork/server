@@ -374,7 +374,8 @@ func parLeanTrims(ctx context.Context, t testing.TB, stack *parStack) {
 	}
 	task := &parLongTask{ask: stack.canary("PAR-10 lean prompt"), summary: stack.canary("PAR-10 lean summary"), view: stack.view,
 		events: stack.events, record: stack.laptopRecord, agent: agent}
-	task.writePages(t, stack, stack.workspace, prefix, count, parPageByteCount)
+	// the laptop's one agent now, in a workspace of its own
+	task.writePages(t, stack, checkUserBotFileWorkspace(t, stack.workspace, true), prefix, count, parPageByteCount)
 	ids := []string{}
 	for i := 1; i <= trimmed+1; i++ {
 		task.model = stack.engine.script(t, task.ask, parReads(t, prefix, i))

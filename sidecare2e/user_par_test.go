@@ -98,6 +98,9 @@ func TestE2eUserPar3(t *testing.T) {
 	container := newUserParContainer(t)
 	args := &userParDeskArgs{Who: "dana", Build: container, Models: []*sidecar.InferManifestModel{
 		userParDeskModel(model, sidecar.HarnessStrengthStrong),
+	}, Device: func(settings *sidecar.SidecarSettings) {
+		// the release's switch for the support skill, whose tool names no keys
+		settings.Support.ServiceEnabled = true
 	}}
 	withUserParDesk(t, "PAR-3", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		testUserParKeysStore(ctx, t, desk, userParDeskModelName(model))
@@ -124,8 +127,9 @@ func TestE2eUserPar4(t *testing.T) {
 		for index := 1; index <= 5; index++ {
 			pathTexts[fmt.Sprintf("list-%d.md", index)] = desk.canary(fmt.Sprintf("list %d of the garden", index)) + "\n"
 		}
-		repoId := desk.laptop.source(ctx, t, pathTexts)
 		for _, strength := range []sidecar.HarnessStrength{sidecar.HarnessStrengthStrong, sidecar.HarnessStrengthWeak} {
+			// each agent starts from the notes as Sam wrote them
+			repoId := desk.laptop.source(ctx, t, pathTexts)
 			testUserParEarlyReads(ctx, t, desk, repoId, pathTexts, strength, userParDeskModelName(strengthNames[strength]))
 			desk.outage(ctx, t, repoId, "a.md")
 		}
@@ -785,7 +789,9 @@ func TestE2eUserPar13BusySession(t *testing.T) {
 		model.onWork(t, "plan-run", prompt, userParCalls("", &computetest.ScriptedToolCall{Id: "send-run", Name: "harness_run",
 			Arguments: string(userProgramJson(t, map[string]any{"model": copilot.model, "task": task, "read_only": true}))}))
 		model.onResult("send-run", func(result string) *computetest.ScriptedTurn {
-			run, ok := strings.CutPrefix(strings.TrimSpace(result), "run ")
+			// the turn's meter line follows the id
+			first, _, _ := strings.Cut(result, "\n")
+			run, ok := strings.CutPrefix(first, "run ")
 			if !ok {
 				return userParText("The run was not sent: " + result)
 			}

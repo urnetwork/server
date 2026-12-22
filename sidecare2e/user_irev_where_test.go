@@ -391,7 +391,8 @@ func runUserReviewSwitches(t testing.TB, ctx context.Context, stack *userBot7Sta
 	run := func(program sidecar.Id, reviewed bool) {
 		t.Helper()
 		start := script(reviewed)
-		raw := desk.confirm(t, ctx, "Run program "+program.String(), "y", "program", "run", program.String(), "--json")
+		// typing the command is the person's act, so nothing asks her again
+		raw := desk.run(t, ctx, "program", "run", program.String(), "--json")
 		result := userReviewJson[sidecar.ProgramRunResult](t, raw, nil)
 		agent, ok := harness.Agent(result.Agent)
 		if !ok || result.Program != program {
