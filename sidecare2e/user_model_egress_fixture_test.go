@@ -1,0 +1,317 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// MODEL-9's calls: one by each path from each device, where each came from, and the choices as a person sets them.
+package sidecare2e
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// The networks' names for these devices, as the Owner saves them: exit:<name> resolves through this table.
+func (self *userPlanWorld) nameDevices(t testing.TB, ctx context.Context, team *WorldTeam, owner *sidecart3.T3Device, devices map[string]*userPlanDevice) {
+	t.Helper()
+	table := &protocol.ConfigNameTable{}
+	for _, name := range slices.Sorted(maps.Keys(devices)) {
+		table.Names = append(table.Names, &protocol.ConfigName{SidecarId: devices[name].Sidecar().Identity().SidecarId.Bytes(), Name: name})
+	}
+	encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin, err := owner.Follower().Client().ConfirmedWriter().SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
+		return head.WithFile(sidecar.ConfigHeadNamesPath, encoded)
+	})
+	if err != nil {
+		t.Fatalf("save the team's device names: %v", err)
+	}
+	if err := team.Sync(ctx, pin.GetVersion()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Ana's saved policy: users may leave through exit, and egress is what the team lets its model calls take.
+func (self *userPlanWorld) saveExitPolicy(t testing.TB, ctx context.Context, team *WorldTeam, owner *sidecart3.T3Device, egress sidecar.AclComputeModelEgress, exit *userPlanDevice, users ...*userPlanDevice) {
+	t.Helper()
+	selector := func(device *userPlanDevice) string {
+		return "sidecar:" + device.Sidecar().Identity().SidecarId.String()
+	}
+	sources := []string{}
+	for _, user := range users {
+		sources = append(sources, selector(user))
+		user.leaf.stateLock.Lock()
+		user.leaf.exits[selector(exit)] = exit.leaf.device
+		user.leaf.stateLock.Unlock()
+	}
+	source, err := json.Marshal(map[string]any{
+		"grants":  []any{map[string]any{"src": sources, "dst": []string{"autogroup:internet"}, "via": []string{selector(exit)}, "allow": []string{"route"}, "ip": []string{"tcp:443"}}},
+		"compute": map[string]any{"egress": egress},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := team.SaveAclPolicy(ctx, owner, string(source)); err != nil {
+		t.Fatalf("Ana's saved policy: %v", err)
+	}
+}
+
+// URnetwork's providers in one country.
+func (self *userPlanWorld) providersIn(country string) []*userPlanExit {
+	return slices.DeleteFunc(slices.Clone(self.providers), func(exit *userPlanExit) bool { return exit.country != country })
+}
+
+// Dana reads what the paid provider receives and accepts it at her terminal.
+func acknowledgeUserModel9(t testing.TB, ctx context.Context, terminal *userGatewayCli) {
+	t.Helper()
+	transcript, err := terminal.planConverse(t, ctx, []userPlanStep{{
+		prompt: fmt.Sprintf("type %q to acknowledge it", sidecar.HarnessDisclosureAcknowledgment), answer: sidecar.HarnessDisclosureAcknowledgment,
+	}}, "disclosures", "ack", directFixtureDisclosure)
+	if err != nil {
+		t.Fatalf("ur disclosures ack: %v\n%s", err, transcript)
+	}
+}
+
+// Sets one choice in the app.
+func setUserModel9OnPhone(t testing.TB, app *sdk.Sidecar, provider string, choice sidecar.ModelEgress) {
+	t.Helper()
+	change, err := json.Marshal(map[string]any{"egress": map[string]string{"provider": provider, "choice": string(choice)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Models().SetSettings(string(change)); err != nil {
+		t.Fatalf("set %s to %s on the phone: %v", provider, choice, err)
+	}
+}
+
+// Sets one choice with ur models set, which shows the change before it asks.
+func setUserModel9AtTerminal(t testing.TB, ctx context.Context, terminal *userGatewayCli, provider, from string, choice sidecar.ModelEgress, extra ...string) {
+	t.Helper()
+	args := []string{"models", "set", "--egress=" + string(choice)}
+	if provider != userModel9Default {
+		args = append(args, "--provider="+provider)
+	}
+	preview := fmt.Sprintf("egress %s: %s -> %s", provider, from, choice)
+	transcript, err := terminal.planConverse(t, ctx, []userPlanStep{{prompt: "set the models key?", answer: "y", act: func(shown string) {
+		if !strings.Contains(shown, preview) {
+			t.Errorf("the terminal asked without showing %q:\n%s", preview, shown)
+		}
+	}}}, append(args, extra...)...)
+	if err != nil {
+		t.Fatalf("ur %v: %v\n%s", args, err, transcript)
+	}
+}
+
+// Dana's saved choices as each device reads them.
+func requireUserModel9(t testing.TB, ctx context.Context, want map[string]sidecar.ModelEgress, devices ...*userPlanDevice) {
+	t.Helper()
+	for _, device := range devices {
+		if read, err := device.Sidecar().ModelsKey(ctx); err != nil || read.Unreadable || !maps.Equal(read.Key.Egress, want) {
+			t.Fatalf("%s's choices: %+v, %v, want %v", device.Name, read, err, want)
+		}
+	}
+}
+
+// Waits until each device reads Dana's saved choices.
+func awaitUserModel9(t testing.TB, ctx context.Context, want map[string]sidecar.ModelEgress, devices ...*userPlanDevice) {
+	t.Helper()
+	for _, device := range devices {
+		userRecoveryWait(ctx, t, device.Name+"'s choices", func() (bool, error) {
+			read, err := device.Sidecar().ModelsKey(ctx)
+			if err != nil {
+				return false, err
+			}
+			return !read.Unreadable && maps.Equal(read.Key.Egress, want), fmt.Errorf("they read %v, want %v", read.Key.Egress, want)
+		})
+	}
+}
+
+// One paid answer, and the address its call came from once it was served.
+func userModel9Turn() (func() netip.Addr, *computetest.FakeInferenceTurn) {
+	var stateLock sync.Mutex
+	var source netip.Addr
+	turn := directFixtureTurn()
+	turn.OnAccept = func(peer string, _ []byte) {
+		stateLock.Lock()
+		defer stateLock.Unlock()
+		if parsed, err := netip.ParseAddrPort(peer); err == nil {
+			source = parsed.Addr()
+		}
+	}
+	return func() netip.Addr {
+		stateLock.Lock()
+		defer stateLock.Unlock()
+		return source
+	}, turn
+}
+
+// A call came from one of exits, which is answered.
+func requireUserModel9Source(t testing.TB, call string, source netip.Addr, exits []*userPlanExit) *userPlanExit {
+	t.Helper()
+	index := slices.IndexFunc(exits, func(exit *userPlanExit) bool { return exit.source == source })
+	if index < 0 {
+		names := []string{}
+		for _, exit := range exits {
+			names = append(names, fmt.Sprintf("%s (%s)", exit.name, exit.source))
+		}
+		t.Fatalf("%s came from %s, want one of %v", call, source, names)
+	}
+	return exits[index]
+}
+
+// Dana's calls on both of her devices, by her plan and by the paid provider.
+type userModel9Calls struct {
+	plans    *userPlanWorld
+	terminal *userGatewayCli
+	laptop   *userPlanDevice
+	phone    *userPlanDevice
+	app      *sdk.Sidecar
+	plan     *userPlanChat
+	// How many paid chats the phone has opened: each is new, since the fixture's small window would soon compact one.
+	paid int
+	// The answered calls the record must hold, by provider and choice.
+	recorded map[string]int
+}
+
+// How many requests have reached the company and the provider in all.
+func (self *userModel9Calls) sent(t testing.TB) int {
+	t.Helper()
+	companies := self.plans.companies
+	return len(companies.browser.Requests()) + len(companies.chat.Requests()) + len(self.plans.provider.Calls()) + len(self.plans.provider.Refusals())
+}
+
+// Asks the plan and the paid provider once from each device. Each call leaves by its route and by nothing else, and a
+// plan keeps one exit under auto.
+func (self *userModel9Calls) ask(t testing.TB, ctx context.Context, when string, plan, direct userModel9Route) {
+	t.Helper()
+	const planAnswer = "Forty-two."
+	chat := self.plans.companies.chat
+	kept := map[*userPlanExit]bool{}
+	for _, device := range []*userPlanDevice{self.laptop, self.phone} {
+		for _, paid := range []bool{false, true} {
+			model, answer, route, provider := userPlanChatGptModel, planAnswer, plan, sidecar.PlanIdChatGpt
+			var paidSource func() netip.Addr
+			if paid {
+				model, answer, route, provider = directFixtureModel, directFixtureAnswer, direct, "engy"
+				source, turn := userModel9Turn()
+				paidSource = source
+				self.plans.provider.Script(turn)
+			} else if err := chat.Script(computetest.FakePlanTurn{Model: "judge", TextDeltas: []string{"Forty", "-two."},
+				Usage: computetest.FakeInferenceUsage{InputTokens: 100, OutputTokens: 10}}); err != nil {
+				t.Fatal(err)
+			}
+			name := fmt.Sprintf("%s's %s call %s", device.Name, provider, when)
+			planCalls, paidCalls := len(userPlanCalls(t, chat)), len(self.plans.provider.Calls())
+			if device == self.laptop {
+				output, err := runUserCliWithoutTty(self.terminal.command(ctx, self.terminal.executable, "infer", "--model="+model, "Which way did this go?"))
+				if err != nil || strings.TrimSpace(string(output)) != answer {
+					t.Fatalf("%s: %v\n%s", name, err, output)
+				}
+			} else {
+				view := self.plan
+				if paid {
+					self.paid++
+					view = newUserPlanChat(t, ctx, self.app, self.phone, fmt.Sprintf("phone-paid-chat-%d", self.paid), model)
+				}
+				if err := view.exchange(ctx, "Which way did this go?", answer); err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+			}
+			calls := userPlanCalls(t, chat)[planCalls:]
+			if paidCount := len(self.plans.provider.Calls()) - paidCalls; (paid && (paidCount != 1 || len(calls) != 0)) || (!paid && (paidCount != 0 || len(calls) != 1)) {
+				t.Fatalf("%s made %d plan requests and %d paid ones", name, len(calls), paidCount)
+			}
+			if paid {
+				requireUserModel9Source(t, name, paidSource(), route.exits(device))
+			} else {
+				exit := requireUserModel9Source(t, name, calls[0].Peer.Addr(), route.exits(device))
+				if strings.HasPrefix(string(route.choice), string(sidecar.ModelEgressAuto)) {
+					kept[exit] = true
+				}
+			}
+			self.recorded[provider+" "+string(route.choice)]++
+		}
+	}
+	if len(kept) > 1 {
+		t.Fatalf("the plan left by %d exits %s", len(kept), when)
+	}
+}
+
+// Dana's record holds every answered call with the choice it left by, and none for a model on her own device.
+func (self *userModel9Calls) requireRecorded(t testing.TB, ctx context.Context, vault sidecar.Id) {
+	t.Helper()
+	// The laptop's reader sees the phone's entries once they reach the shared record.
+	self.phone.modelCalls(t, ctx, vault)
+	userRecoveryWait(ctx, t, "both devices' calls in Dana's record", func() (bool, error) {
+		held, local := map[string]int{}, 0
+		for _, call := range self.laptop.modelCalls(t, ctx, vault) {
+			if call.Provider != sidecar.PlanIdChatGpt && call.Provider != "engy" {
+				local++
+				if call.Exit != "" {
+					return false, fmt.Errorf("a local call's exit is %q", call.Exit)
+				}
+				continue
+			}
+			if call.Exit == "" {
+				return false, errors.New("a call names no exit")
+			}
+			if 0 < call.OutputTokens {
+				held[call.Provider+" "+call.Exit]++
+			}
+		}
+		return local == 1 && maps.Equal(held, self.recorded), fmt.Errorf("it holds %v and %d local calls, want %v and 1", held, local, self.recorded)
+	})
+}
+
+// Sends text and answers what the app shows when the run fails.
+func (self *userPlanChat) failed(t testing.TB, ctx context.Context, text string) string {
+	t.Helper()
+	if err := self.view.Prompt(self.id, text); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		event, err := self.next(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch event.Type {
+		case sidecar.HarnessEventUiRequest, sidecar.HarnessEventApprovalPending:
+			t.Fatalf("%s asked something with %s", self.name, event.Type)
+		case sidecar.HarnessEventAgentSettled:
+			reason, message := "", ""
+			event.Decode("stopReason", &reason)
+			event.Decode("errorMessage", &message)
+			if reason != sidecar.HarnessStopError {
+				t.Fatalf("%s ended %q", self.name, reason)
+			}
+			return message
+		}
+	}
+}
+
+// One terminal over a daemon that holds every one of these devices, each in its own network.
+func newUserModel9Terminal(t testing.TB, ctx context.Context, executable string, devices ...*userPlanDevice) *userGatewayCli {
+	t.Helper()
+	terminal, daemon := newUserModelPolicyDaemon(t, ctx, executable, devices[0].Sidecar(), userPlanMethods(ctx)...)
+	for _, device := range devices[1:] {
+		if err := daemon.AddSidecar(device.Sidecar().Identity().NetworkId, device.Sidecar()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return terminal
+}

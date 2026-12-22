@@ -1,289 +1,389 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// GATE-2 replays positive, synthetic Claude Messages against a loopback
-// gateway and checks the signed hosted record on a second enrolled device.
+// GATE-2. Dana runs Claude Code on the gateway's models through ur claude. The
+// outside harness of user_gateway_harness_test.go sends Claude Code's Messages,
+// runs its installed hook and its installed MCP server, and the search it makes
+// there is paid by the signer of user_gateway_search_test.go.
 package sidecare2e
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"net"
+	"maps"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
-	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
-	"github.com/urnetwork/sidecar/protocol"
-	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
-	"github.com/urnetwork/sidecar/sidecartest/conformance"
-	"google.golang.org/protobuf/proto"
 )
 
-// GATE-2's recorded leg reuses the pinned Claude wire through a fixture
-// Messages adapter. The stock listener, grants, and record writer use two
-// enrolled devices and a locally scripted model.
-func TestE2eUserGate2(t *testing.T) {
-	requireUserSdkFixture(t)
-	transcript := userGate2Transcript(t)
-	e2eTestEnv().Run(t, func(t testing.TB) {
-		settings := DefaultWorldSettings()
-		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-		world := NewWorld(t, settings)
-		defer world.Close()
-		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
-		defer cancel()
-		network, err := world.AddNetwork(ctx, "dana-claude-gateway", 2, nil)
-		if err != nil {
-			world.FailProgress(t, "enroll Dana's two gateway devices", err, nil)
-		}
-		vaultId, writer, reader := gatewaySessionRecords(t, ctx, world, network)
-		owner := network.Owner()
-		stall := computetest.NewScriptedStall(1)
-		turns := []*computetest.ScriptedTurn{}
-		expected := map[string]*conformance.TranscriptModelTurn{}
-		for _, session := range transcript.Sessions {
-			for _, request := range session.Requests {
-				if request.Model == nil {
-					continue
-				}
-				turn := conformance.ScriptedTurnOf(request.Model)
-				if request.Expect.Ping {
-					turn.Stall = stall
-				}
-				turns = append(turns, turn)
-				expected[request.Name] = request.Model
-			}
-		}
-		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Turns: turns})
-		if err != nil {
-			t.Fatal(err)
-		}
-		router, err := model.Router(nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		hosts := &gatewaySessionNetwork{Sidecar: owner.Sidecar(), router: router}
-		processes := sidecartest.NewFakeProcessTable(sidecar.RealClock{})
-		gatewaySettings := sidecar.DefaultGatewaySettings()
-		gatewaySettings.PortFirst, gatewaySettings.PortLast = 51000, 59000
-		gatewaySettings.KeepaliveInterval = 50 * time.Millisecond
-		gateway := sidecar.NewGatewayServer(&sidecar.GatewayServerArgs{
-			StateDirectory: t.TempDir(), Settings: gatewaySettings, Processes: processes,
-		})
-		defer gateway.Close()
-		gateway.SetHosts(hosts)
-		mcpSettings := mcp.NewMcpServerSettings(owner.Settings, sidecar.Version)
-		mcpSettings.Processes = processes
-		gateway.SetRunBinder(mcp.NewMcpServer(nil, mcpSettings).Binder().GatewayRunBinder())
-		fronts := gateway.MountFronts(&sidecar.GatewayFrontsArgs{
-			Recorder: sidecar.NewGatewayCallRecorder(&sidecar.GatewayCallRecorderArgs{Hosts: hosts}),
-		})
-		defer fronts.Close()
-		defer stall.Release()
-		grant, token := mintUserGate2Session(ctx, t, gateway, processes)
-		port := strconv.Itoa(gateway.Status().Port)
-		address := net.JoinHostPort("127.0.0.1", port)
-		transport := &http.Transport{DialContext: func(ctx context.Context, network, target string) (net.Conn, error) {
-			if target != address {
-				return nil, errors.New("the replay is confined to the loopback gateway")
-			}
-			return (&net.Dialer{}).DialContext(ctx, network, address)
-		}}
-		defer transport.CloseIdleConnections()
-		client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		}}
-		baseUrl := "http://" + address
-		var textFlushed, pingFlushed atomic.Bool
-		if fronts.MountMessagesConformanceFixture(func(frame []byte) {
-			if bytes.HasPrefix(frame, []byte("event: content_block_delta\n")) {
-				textFlushed.Store(true)
-			}
-			if textFlushed.Load() && bytes.HasPrefix(frame, []byte("event: ping\n")) {
-				select {
-				case <-stall.Reached():
-					pingFlushed.Store(true)
-					stall.Release()
-				default:
-				}
-			}
-		}) {
-			t.Log("the replay uses the test Messages adapter and token-count estimate")
-		}
+const (
+	userGateClaudeSession   = "5d0f6a52-6a35-4a07-9a3a-2f4f0c1b7e11"
+	userGateClaudePrompt    = "Compare the poster with the running order, then have it checked."
+	userGateClaudeOverture  = "Check the overture's line in the running order."
+	userGateClaudeQuartet   = "Check the quartet's line in the running order."
+	userGateSearchObjective = "Find when string quartets play their encores."
+	userGateSearchQuery     = "string quartet encore customs"
+	// Silence after which the gateway tells Claude Code its stream still lives.
+	userGateKeepalive = 50 * time.Millisecond
+)
 
-		replayCtx, cancelReplay := context.WithTimeout(ctx, 30*time.Second)
-		defer cancelReplay()
-		report, err := conformance.Run(replayCtx, transcript, &conformance.Target{
-			BaseUrl: baseUrl, Client: client,
-			Token: func(context.Context, *conformance.TranscriptSession) (string, error) { return token.Token, nil },
-		})
-		if err != nil {
-			t.Fatalf("replay the pinned Claude Messages fixture: %v", err)
-		}
-		if !report.Passed() || len(report.Requests) != 3 || !pingFlushed.Load() {
-			t.Fatalf("the Claude replay did not complete both turns and count_tokens with a flushed keepalive: %v", report.Failures())
-		}
-
-		calls := model.Calls()
-		if len(calls) != len(expected) || len(calls) != 2 || model.Remaining() != 0 {
-			t.Fatal("the renderer did not dispatch exactly its two modeled turns")
-		}
-		var runId sidecar.Id
-		for _, call := range calls {
-			request := call.Request
-			if call.Err != nil || request == nil || request.RunId == nil || request.AgentId == nil || *request.AgentId != grant.AgentId ||
-				request.Binding == nil || request.Binding.Handle == "" || request.Binding.GrantId != grant.GrantId ||
-				request.Model != computetest.ScriptedModelDefaultName || request.MaxOutput != 1024 ||
-				len(request.Tools) != 1 || request.Tools[0] == nil || request.Tools[0].Name != "FixtureRead" {
-				t.Fatal("a Claude turn lost its grant, agent, model, output limit or local tool")
-			}
-			if runId != (sidecar.Id{}) && runId != *request.RunId {
-				t.Fatal("one Claude session split its modeled turns between runs")
-			}
-			runId = *request.RunId
-			encoded, err := json.Marshal(request)
-			if err != nil || bytes.Contains(encoded, []byte("fixture-attribution")) {
-				t.Fatal("the gateway did not provide a readable model request without the attribution block")
-			}
-			if !slices.ContainsFunc(request.Messages, func(message *sidecar.InferMessage) bool {
-				return message.Role == sidecar.InferRoleSystem && message.Text() == "Use the fixture tool to read the result."
-			}) {
-				t.Fatal("the gateway dropped the ordinary system prompt")
-			}
-		}
-		if !slices.ContainsFunc(calls[1].Request.Messages, func(message *sidecar.InferMessage) bool {
-			return message != nil && message.Role == sidecar.InferRoleTool && message.ToolCallId == "toolu_fixture_read" &&
-				strings.Contains(message.Text(), "synthetic observation")
-		}) {
-			t.Fatal("the next model turn did not receive the previous tool result")
-		}
-		if runId == (sidecar.Id{}) {
-			t.Fatal("the recorded Claude turns have no bound run")
-		}
-		runs, err := owner.Sidecar().Runs()
-		if err != nil {
-			t.Fatal(err)
-		}
-		run, err := runs.Get(runId)
-		if err != nil || run == nil || run.Harness != sidecartest.FakeHarnessClaudeCode ||
-			!slices.Contains(run.SessionIds, transcript.Sessions[0].Id) {
-			t.Fatal("the grant's run did not retain the modeled Claude session")
-		}
-		checkUserGate2Records(ctx, t, vaultId, writer, reader, owner.Sidecar().Identity().SidecarId, runId, grant.AgentId, expected, report)
-		t.Log("Claude's pinned recorded wire reached the loopback gateway through the test Messages front. Dana's second device verified both signed local model records.")
-	})
-}
-
-// Loads the reviewed successful two-turn session and its count_tokens call.
-func userGate2Transcript(t *testing.T) *conformance.Transcript {
+// The gateway's settings stand in a file of their own: Claude Code's search denied there and nowhere else, Dana's own
+// files as they were.
+func checkUserGateClaudeSettings(t testing.TB, desk *userGateDesk, personal map[string]string) {
 	t.Helper()
-	locate := exec.CommandContext(t.Context(), "go", "list", "-m", "-f", "{{.Dir}}", "github.com/urnetwork/sidecar")
-	locate.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off")
-	directory, err := locate.Output()
-	if err != nil {
-		t.Fatalf("locate the paired Sidecar's pinned Claude wire: %v", err)
-	}
-	path := filepath.Join(strings.TrimSpace(string(directory)), "sidecartest", "conformance", "testdata")
-	transcripts, err := conformance.LoadTranscripts(path, conformance.HarnessClaudeCode)
+	path := mcp.ClaudeGatewaySettingsPath(desk.cli.home)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	transcript := conformance.TranscriptOfRole(transcripts, conformance.TranscriptRoleCurrent)
-	if transcript == nil || transcript.Manifest.Version != "2.1.330" {
-		t.Fatal("the pinned 2.1.330 Claude wire fixture did not load")
+	var overlay struct {
+		Env         map[string]string   `json:"env"`
+		Permissions map[string][]string `json:"permissions"`
 	}
-	for _, session := range transcript.Sessions {
-		if session.File != "01-read-and-count.json" {
-			continue
-		}
-		names := []string{"read-fixture", "summarize-fixture", "count-tokens"}
-		if len(session.Requests) != len(names) {
-			t.Fatal("the pinned Claude session has a different request count")
-		}
-		for i, request := range session.Requests {
-			if request.Name != names[i] || request.Expect.Status != http.StatusOK || request.Model != nil && request.Model.FailCode != "" {
-				t.Fatal("the pinned Claude session has a different successful wire sequence")
-			}
-		}
-		replay := *transcript
-		replay.Sessions = []*conformance.TranscriptSession{session}
-		return &replay
+	if err := json.Unmarshal(data, &overlay); err != nil {
+		t.Fatal(err)
 	}
-	t.Fatal("the pinned Claude tool and token-count session is missing")
-	return nil
+	if want := "http://" + desk.gatewayAddress(); overlay.Env["ANTHROPIC_BASE_URL"] != want || overlay.Env["ANTHROPIC_DEFAULT_SONNET_MODEL"] != directFixtureModel ||
+		overlay.Env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] != userGateLocalModel || !slices.Equal(overlay.Permissions["deny"], []string{"WebSearch"}) {
+		t.Fatalf("Claude Code's gateway settings are %s, want %s", data, want)
+	}
+	after := readUserGateFiles(t, desk.cli.home)
+	delete(after, path)
+	if !maps.Equal(after, personal) {
+		t.Fatalf("the gateway's install changed Dana's own files %v", slices.Sorted(maps.Keys(after)))
+	}
 }
 
-// Mints the gateway's actual grant and session token for a local fixture tree.
-func mintUserGate2Session(ctx context.Context, t testing.TB, gateway *sidecar.GatewayServer, processes *sidecartest.FakeProcessTable) (*sidecar.GatewayGrant, *sidecar.GatewayTokenReply) {
-	t.Helper()
-	const agent = "claude-rehearsal"
-	const harness = sidecartest.FakeHarnessClaudeCode
-	hello := &sidecar.DaemonHello{Mode: sidecar.DaemonModeControl}
-	reply, err := gateway.MakeGrant(ctx, hello, &sidecar.GatewayGrantsParams{Harness: harness, Agent: agent})
-	if err != nil || reply == nil || len(reply.Grants) != 1 || reply.Grants[0].Grant == nil || !gateway.Status().Serving {
-		t.Fatalf("the stock Claude grant did not activate its private listener: %v", err)
-	}
-	grant := reply.Grants[0].Grant
-	process := processes.Spawn(1, "claude")
-	command := processes.Spawn(process.Identity.Pid, "ur")
-	hello.PeerPid = int64(command.Identity.Pid)
-	token, err := gateway.MintToken(ctx, hello, &sidecar.GatewayTokenParams{Harness: harness, Agent: agent})
-	if err != nil || token == nil || !token.Bound || token.GrantId != grant.GrantId || grant.AgentId == (sidecar.Id{}) {
-		t.Fatalf("the stock grant did not mint a token bound to the fixture Claude process and agent: %v", err)
-	}
-	return grant, token
+// One day's Claude Code work: each answered paid call and what its record must hold.
+type userGateClaudeDay struct {
+	desk   *userGateDesk
+	claude *userGateHarness
+	search *userGateSearch
+
+	answered []*userGateAnswered
+	// Requests that listed the hosted search beside other tools.
+	hostedCount int
 }
 
-// Verifies that the enrolled reader obtained two signed calls and exact usage.
-func checkUserGate2Records(ctx context.Context, t testing.TB, vaultId sidecar.Id, writer *sidecar.SidecarRecord, reader *sidecar.RecordReader,
-	writerId, runId, agentId sidecar.Id, expected map[string]*conformance.TranscriptModelTurn, report *conformance.Report) {
+// A request of the one session on the paid model.
+func (self *userGateClaudeDay) message(prompt string) *userGateMessage {
+	return &userGateMessage{model: directFixtureModel, prompt: prompt, session: userGateClaudeSession}
+}
+
+// Reads a paid call's answer and keeps what its record must hold.
+func (self *userGateClaudeDay) answer(t testing.TB, reply *userGateHarnessReply, contains ...string) *userGateMessageAnswer {
 	t.Helper()
-	byRequestId := map[string]*conformance.TranscriptModelTurn{}
-	for _, request := range report.Requests {
-		if turn := expected[request.Name]; turn != nil {
-			if request.ResponseId == "" || byRequestId[request.ResponseId] != nil {
-				t.Fatal("the recorded turns did not receive distinct response IDs")
+	answer := reply.message(t)
+	if answer.outputTokens != userGateTurnOutput || !strings.HasPrefix(answer.id, "msg_") {
+		t.Fatalf("Claude Code read the message %+v", answer)
+	}
+	self.answered = append(self.answered, &userGateAnswered{id: answer.id, contains: contains})
+	self.desk.awaitProviderCalls(len(self.answered))
+	return answer
+}
+
+// Claude Code reports its session's start through the hook ur installed, so its run begins untainted.
+func (self *userGateClaudeDay) startSession(t testing.TB) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(self.desk.cli.home, ".claude", "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings userRecordHarnessHookConfig
+	if err := json.Unmarshal(data, &settings); err != nil || len(settings.Hooks["SessionStart"]) != 1 || len(settings.Hooks["SessionStart"][0].Hooks) != 1 {
+		t.Fatalf("ur install claude wrote no session start hook: %v: %s", err, data)
+	}
+	event, err := json.Marshal(map[string]any{"session_id": userGateClaudeSession, "hook_event_name": "SessionStart", "source": "startup",
+		"cwd": self.desk.cli.home, "transcript_path": filepath.Join(self.desk.cli.home, ".claude", "projects", "desk", userGateClaudeSession+".jsonl")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply := self.claude.call(&userGateHarnessOrder{Op: "run", Argv: []string{"/bin/sh", "-c", settings.Hooks["SessionStart"][0].Hooks[0].Command},
+		Body: string(event)}); reply.Status != 0 {
+		t.Fatalf("the session start hook ended with %d: %s", reply.Status, reply.Body)
+	}
+}
+
+// Claude Code sends an image, runs a tool, then two subagents at once in the same session, one of them silent for
+// several keepalives, and finishes from what they found.
+func (self *userGateClaudeDay) work(ctx context.Context, t testing.TB) {
+	t.Helper()
+	provider := self.desk.world.provider
+	first := userGateDirectTurn(userGateClaudePrompt, "I will read the file.")
+	first.ToolCalls = []*computetest.ScriptedToolCall{{Id: "toolu_read_1", Name: "Bash", Arguments: `{"command":"cat running-order.txt"}`}}
+	second := userGateDirectTurn(userGateToolOutput, "Two agents will check it.")
+	second.ToolCalls = []*computetest.ScriptedToolCall{
+		{Id: "toolu_agent_1", Name: "Agent", Arguments: `{"prompt":"` + userGateClaudeOverture + `"}`},
+		{Id: "toolu_agent_2", Name: "Agent", Arguments: `{"prompt":"` + userGateClaudeQuartet + `"}`},
+	}
+	provider.Script(first, second)
+	request := self.message(userGateClaudePrompt)
+	request.image, request.tools, request.hosted = userGateImage(t), []string{"Bash", "Agent"}, true
+	counting := *request
+	counting.count = true
+	var count struct {
+		InputTokens int64 `json:"input_tokens"`
+		Estimate    bool  `json:"ur_estimate"`
+	}
+	if reply := self.claude.call(counting.order(t)); reply.Status != http.StatusOK || json.Unmarshal([]byte(reply.Body), &count) != nil ||
+		count.InputTokens <= 0 || !count.Estimate {
+		t.Fatalf("Claude Code's token count: HTTP %d %s", reply.Status, reply.Body)
+	}
+	asked := self.answer(t, self.claude.call(request.order(t)), userGateClaudePrompt)
+	if asked.stopReason != "tool_use" || len(asked.calls) != 1 || asked.calls[0].name != "Bash" || asked.calls[0].input != `{"command":"cat running-order.txt"}` {
+		t.Fatalf("the model's tool call reached Claude Code as %+v", asked)
+	}
+	request.turns = append(request.turns, asked.turns(userGateToolOutput)...)
+	spread := self.answer(t, self.claude.call(request.order(t)), userGateClaudePrompt, userGateToolOutput)
+	if len(spread.calls) != 2 || spread.calls[0].name != "Agent" || spread.calls[1].name != "Agent" {
+		t.Fatalf("the model's two subagents reached Claude Code as %+v", spread)
+	}
+
+	prompts := []string{userGateClaudeOverture, userGateClaudeQuartet}
+	stalls, waits := []*computetest.ScriptedStall{}, []*userGateHarnessWait{}
+	for _, prompt := range prompts {
+		stall := computetest.NewScriptedStall(1)
+		defer stall.Release()
+		turn := userGateDirectTurn(prompt, "It is ", "in its place.")
+		turn.Stall = stall
+		provider.Script(turn)
+		agent := self.message(prompt)
+		agent.tools = []string{"Bash"}
+		stalls, waits = append(stalls, stall), append(waits, self.claude.start(agent.order(t)))
+	}
+	for _, stall := range stalls {
+		awaitUserGateStall(t, ctx, stall)
+	}
+	waits[0].awaitPings(3)
+	results := []string{}
+	for index, prompt := range prompts {
+		stalls[index].Release()
+		found := waits[index].reply().message(t)
+		if found.text != "It is in its place." || found.stopReason != "end_turn" || index == 0 && found.pingCount < 3 {
+			t.Fatalf("subagent %d answered %+v", index+1, found)
+		}
+		self.answered = append(self.answered, &userGateAnswered{id: found.id, contains: []string{prompt}})
+		results = append(results, found.text+" Agent "+found.id)
+	}
+	provider.Script(userGateDirectTurn(results[1], "The order stands."))
+	request.turns = append(request.turns, spread.turns(results...)...)
+	if done := self.answer(t, self.claude.call(request.order(t)), userGateClaudePrompt, results[0], results[1]); done.text != "The order stands." || done.stopReason != "end_turn" {
+		t.Fatalf("Claude Code finished with %+v", done)
+	}
+	self.hostedCount += 3
+
+	calls := self.desk.awaitProviderCalls(len(self.answered))
+	if body := string(calls[1].Body); !strings.Contains(body, "data:image/png;base64,") {
+		t.Fatal("the image did not reach the provider")
+	}
+}
+
+// Claude Code's own name for a model the gateway lacks is refused in words it reads, and reaches no one.
+func (self *userGateClaudeDay) unknownNames(t testing.TB) {
+	t.Helper()
+	request := self.message("On your own model, please.")
+	request.model = "claude-opus-5-5"
+	self.claude.call(request.order(t)).refused(t, http.StatusForbidden, "permission_error")
+	self.desk.awaitProviderCalls(len(self.answered))
+}
+
+// Claude Code's own search is answered as unavailable without a call. Its MCP server searches once Dana accepted the
+// clause, the results taint the run, and the model reads them.
+func (self *userGateClaudeDay) searchWeb(ctx context.Context, t testing.TB) {
+	t.Helper()
+	side := self.message(userGateSearchObjective)
+	side.hosted = true
+	reply := self.claude.call(side.order(t))
+	reply.message(t)
+	for _, want := range []string{`"web_search_tool_result"`, `"web_search_tool_result_error"`, `"unavailable"`} {
+		if !strings.Contains(reply.Body, want) {
+			t.Fatalf("Claude Code's own search was answered without %s: %s", want, reply.Body)
+		}
+	}
+	self.desk.awaitProviderCalls(len(self.answered))
+
+	server := readUserGateClaudeMcp(t, self.desk.cli)
+	if tools := strings.Split(self.claude.mcp(server, "", "").Body, "\n"); !slices.Contains(tools, "web_search") {
+		t.Fatalf("Claude Code's MCP server offers %v", tools)
+	}
+	arguments, err := json.Marshal(map[string]any{"objective": userGateSearchObjective, "queries": []string{userGateSearchQuery}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refused := self.claude.mcp(server, "web_search", string(arguments)); refused.Status == http.StatusOK || !strings.Contains(refused.Body, "search_off") || len(self.search.parallel.Requests()) != 0 {
+		t.Fatalf("a search ran before Dana accepted its clause: %s", refused.Body)
+	}
+	if shown := self.desk.converse([]userGateAnswer{{prompt: "[y/N]", answer: "y"}}, "compute", "terms", "accept"); !strings.Contains(shown, strings.Split(userGateSearchTerms, "\n")[0]) {
+		t.Fatalf("Dana accepted a clause she was not shown: %s", shown)
+	}
+	runs, err := self.desk.laptop.device.Sidecar().Runs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runId := self.desk.recordedRun(self.answered[0].id)
+	if run, err := runs.Get(runId); err != nil || run.Tainted {
+		t.Fatalf("the session's run before its search is %+v: %v", run, err)
+	}
+	found := self.claude.mcp(server, "web_search", string(arguments))
+	var envelope struct {
+		Trust mcp.McpTrust `json:"trust"`
+		Data  struct {
+			Text         string `json:"text"`
+			Results      int    `json:"results"`
+			PriceNanoUsd int64  `json:"price_nano_usd"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(found.Body), &envelope); err != nil || found.Status != http.StatusOK || envelope.Trust != mcp.McpTrustUntrusted ||
+		!strings.HasPrefix(envelope.Data.Text, mcp.McpUntrustedBegin) || envelope.Data.Results == 0 || envelope.Data.PriceNanoUsd != userGateSearchPrice {
+		t.Fatalf("the MCP search answered %s: %v", found.Body, err)
+	}
+	if run, err := runs.Get(runId); err != nil || !run.Tainted || !slices.Contains(run.TaintReasons, sidecar.RunTaintWebTool) {
+		t.Fatalf("the session's run after its search is %+v: %v", run, err)
+	}
+	for _, request := range self.search.parallel.Requests() {
+		if request.Objective != userGateSearchObjective || !slices.Equal(request.SearchQueries, []string{userGateSearchQuery}) || len(request.UnknownFields) != 0 {
+			t.Fatalf("Parallel was asked %+v", request)
+		}
+	}
+	self.desk.world.provider.Script(userGateDirectTurn(mcp.McpUntrustedBegin, "They play them last."))
+	request := self.message("Use what you found.")
+	request.tools = []string{"mcp__ur__web_search"}
+	request.turns = (&userGateMessageAnswer{calls: []*userGateMessageCall{{id: "toolu_search_1", name: "mcp__ur__web_search", input: string(arguments)}}}).turns(found.Body)
+	self.answer(t, self.claude.call(request.order(t)), "Use what you found.")
+}
+
+// The MCP server ur put into Claude Code's own settings.
+func readUserGateClaudeMcp(t testing.TB, cli *userGatewayCli) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(cli.home, ".claude.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings struct {
+		McpServers map[string]struct {
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(data, &settings); err != nil || settings.McpServers["ur"].Command == "" {
+		t.Fatalf("ur install claude wrote no MCP server: %v: %s", err, data)
+	}
+	return append([]string{settings.McpServers["ur"].Command}, settings.McpServers["ur"].Args...)
+}
+
+// The haiku tier's local model refuses a request for a tool it does not take. Claude Code reads why, asks again
+// without it and is answered.
+func (self *userGateClaudeDay) refuseTool(t testing.TB) {
+	t.Helper()
+	const prompt, reason = "Tidy the notebook.", "the model takes no tool named NotebookEdit"
+	if err := self.desk.local.Script(
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: prompt}, Fail: &sidecar.InferError{Code: sidecar.InferErrorModelRefused, Message: reason}},
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: prompt}, Text: []string{"Here is the text to paste."}, Usage: &sidecar.InferUsage{InputTokens: 9, OutputTokens: 6}},
+	); err != nil {
+		t.Fatal(err)
+	}
+	request := self.message(prompt)
+	request.model, request.tools = userGateLocalModel, []string{"NotebookEdit"}
+	if refusal := self.claude.call(request.order(t)).refused(t, 0, "permission_error"); !strings.Contains(refusal.Message, reason) {
+		t.Fatalf("Claude Code was told %+v", refusal)
+	}
+	request.tools = nil
+	if answer := self.claude.call(request.order(t)).message(t); answer.text != "Here is the text to paste." {
+		t.Fatalf("the model answered %+v without the tool", answer)
+	}
+	for _, call := range self.desk.local.Calls() {
+		data, err := json.Marshal(call.Request)
+		if err != nil || strings.Contains(string(data), "cc_version") {
+			t.Fatalf("Claude Code's attribution block reached the local model: %v", err)
+		}
+	}
+}
+
+// A session past the model's window is refused in the words Claude Code compacts on, and its compacted form answered.
+func (self *userGateClaudeDay) overflow(t testing.TB) {
+	t.Helper()
+	const prompt = "Compacted: the season's notes name nine encores."
+	long := self.message(strings.Repeat("Season note: the quartet played an encore. ", 18_000))
+	refusal := self.claude.call(long.order(t)).refused(t, http.StatusBadRequest, "invalid_request_error")
+	if !regexp.MustCompile(`^prompt is too long: \d+ tokens > 200000 maximum$`).MatchString(refusal.Message) {
+		t.Fatalf("Claude Code was told %q", refusal.Message)
+	}
+	self.desk.world.provider.Script(userGateDirectTurn(prompt, "Nine, then."))
+	self.answer(t, self.claude.call(self.message(prompt).order(t)), prompt)
+}
+
+// ur gateway status names the harness that still sent its hosted search, and how often.
+func (self *userGateClaudeDay) checkStatus(t testing.TB) {
+	t.Helper()
+	status, err := self.desk.ur("gateway", "status")
+	if err != nil || !strings.Contains(status, "claude sent hosted web search") ||
+		!strings.Contains(status, "3 requests had it dropped and 1 were answered unavailable") || self.hostedCount != 3 {
+		t.Fatalf("ur gateway status: %v: %s", err, status)
+	}
+}
+
+// Every paid answer is one charge and one record entry in the session's one run, the search one more charge of the same
+// agent, and nothing of Claude Code's own identity reached the provider or the record.
+func (self *userGateClaudeDay) checkRecord(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.search.settle(ctx, 1)
+	count := len(self.answered)
+	spent := int64(count)*userGateTurnCharge + userGateSearchPrice
+	agentId := self.desk.grant("claude").Grant.AgentId
+	searches := 0
+	for _, charge := range self.desk.checkLedger(count+1, spent) {
+		want := int64(userGateTurnCharge)
+		if charge.Kind == sidecar.ComputeChargeKindWebSearch {
+			searches++
+			want = userGateSearchPrice
+		}
+		if charge.AgentId == nil || *charge.AgentId != agentId || charge.AmountNanoUsd != want {
+			t.Fatalf("a charge is not the session's agent's own: %+v", charge)
+		}
+	}
+	if spend := self.desk.spendByAgent(); searches != 1 || len(spend) != 1 || spend[agentId] == nil || spend[agentId].AmountNanoUsd != spent || spend[agentId].Count != int64(count+1) {
+		t.Fatalf("the spend screen shows %+v by agent, with %d searches", spend, searches)
+	}
+	private := []string{"cc_version", "web_search_2025", "fixture-user"}
+	for index, call := range self.desk.awaitProviderCalls(count) {
+		for _, text := range private {
+			if strings.Contains(string(call.Body), text) {
+				t.Fatalf("the provider's request %d holds %q", index+1, text)
 			}
-			byRequestId[request.ResponseId] = turn
 		}
 	}
-	if err := writer.Flush(ctx); err != nil {
-		t.Fatalf("flush Dana's Claude gateway record to EVS: %v", err)
-	}
-	if err := reader.Sync(ctx, vaultId); err != nil {
-		t.Fatalf("sync Dana's Claude record on the second device: %v", err)
-	}
-	if _, err := reader.FetchBodies(ctx, vaultId, nil); err != nil {
-		t.Fatalf("verify the Claude record bodies on the second device: %v", err)
-	}
-	entries, _ := reader.EntriesOfKinds(vaultId, 0, sidecar.RecordKindModelCall)
-	if len(entries) != len(byRequestId) || len(entries) != 2 {
-		t.Fatalf("Dana's second device saw %d model calls, want two", len(entries))
-	}
-	for _, entry := range entries {
-		body := &protocol.ModelCallBody{}
-		if entry.Header == nil || entry.BodyInvalid || len(entry.SignedBytes) == 0 || entry.PushTimeMillis <= 0 || proto.Unmarshal(entry.Body, body) != nil {
-			t.Fatal("the second device did not open a gateway ModelCall record")
+	paid := 0
+	for _, call := range self.desk.recordedCalls() {
+		if call.body.GetRoute() == "direct" {
+			paid++
 		}
-		turn := byRequestId[body.GetRequestId()]
-		header := entry.Header.Header
-		if turn == nil || turn.Usage == nil || !bytes.Equal(header.GetWriterSidecarId(), writerId.Bytes()) ||
-			!bytes.Equal(header.GetRunId(), runId.Bytes()) || !bytes.Equal(header.GetAgentId(), agentId.Bytes()) ||
-			body.GetModel() != computetest.ScriptedModelDefaultName || body.GetRoute() != "local" || body.GetReportedMicroUsd() != 0 ||
-			body.GetInputTokens() != turn.Usage.InputTokens || body.GetOutputTokens() != turn.Usage.OutputTokens {
-			t.Fatal("the signed records did not match the two response IDs, one agent run and the exact local usage")
+	}
+	runId := self.desk.recordedRun(self.answered[0].id)
+	for _, answer := range self.answered {
+		call := self.desk.recordedCall(answer.id)
+		if call.body.GetRoute() != "direct" || call.body.GetModel() != directFixtureModel || int64(call.body.GetReportedMicroUsd())*1000 != userGateTurnCharge ||
+			!call.body.GetContext().GetExact() || self.desk.recordedRun(answer.id) != runId {
+			t.Fatalf("Claude Code's call is recorded as %v", call.body)
 		}
-		delete(byRequestId, body.GetRequestId())
+		text := self.desk.recordedContext(call)
+		if strings.Contains(text, "cc_version") {
+			t.Fatal("the record holds Claude Code's attribution block")
+		}
+		for _, part := range answer.contains {
+			if !strings.Contains(text, part) {
+				t.Fatalf("the recorded context of %q lacks %q", answer.contains[0], part)
+			}
+		}
+	}
+	if paid != count {
+		t.Fatalf("the phone reads %d paid calls, want %d", paid, count)
 	}
 }
