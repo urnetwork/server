@@ -147,7 +147,8 @@ func TestE2eUserTmpl6Notes(t *testing.T) {
 		}
 		pull = weak("Default a count", "atLeast")
 		jobs = world.pullJobs(ctx, t, pull)
-		if notes := tmplChecksNotes(jobs["ur-mutation"]); jobs["ur-mutation"].Conclusion != computetest.FakeGitCiSuccess || len(notes) != 1 || !strings.HasPrefix(notes[0], "notice ") || !strings.Contains(notes[0], "StrykerJS") {
+		if notes := tmplChecksNotes(jobs["ur-mutation"]); jobs["ur-mutation"].Conclusion != computetest.FakeGitCiSuccess || !slices.Equal(notes, []string{
+			"notice src/cart.ts:12 StrykerJS: No test sees this change: LogicalOperator", "notice :0 StrykerJS: It found something. It holds nothing until you set it to."}) {
 			t.Fatalf("a surviving mutant on Cleo's change: %s with %q", jobs["ur-mutation"].Conclusion, notes)
 		}
 		world.merge(ctx, t, repository, pull.Number, tmplChecksCleo)

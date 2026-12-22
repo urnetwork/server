@@ -60,7 +60,8 @@ func runUserTierUpgrade(t *testing.T) {
 		world.spendTo(ctx, iphone, 0)
 
 		// a remote call is refused on both phones, with the next plan and what it adds
-		bots := []*userTierBot{}
+		bots, choices := []*userTierBot{}, []*sidecar.HarnessUiRequest{}
+		builds := [][]*userTierBuild{{userTierUsIphone, userTierGermanIphone}, {userTierPlayPhone, userTierGithubPhone}}
 		for index, device := range dana.devices {
 			bot := device.openBot(ctx, t, "dana-bot-"+strconv.Itoa(index+1), directFixtureModel, nil)
 			bot.prompt(ctx, t, message)
@@ -69,16 +70,16 @@ func runUserTierUpgrade(t *testing.T) {
 				t.Fatalf("%s's refusal says %q", device.name, choice.Message)
 			}
 			device.requireNeeded(ctx, t, sidecar.ComputeActionModel)
-			bot.dismiss(ctx, t, choice)
 			// on neither phone does the build change the answer: it is the next plan, never credits
-			for _, buyCredits := range []bool{true, false} {
-				sheet := openUserTierSheet(t, device.app, sidecar.ComputeActionModel, buyCredits, buyCredits)
+			for _, build := range builds[index] {
+				sheet := openUserTierSheet(t, device.app, sidecar.ComputeActionModel, build)
 				if sheet.Sheet != "upgrade" || sheet.Plan != "pro" {
-					t.Fatalf("%s shows %+v, want the move to Compute Pro", device.name, sheet)
+					t.Fatalf("%s from %s shows %+v, want the move to Compute Pro", device.name, build.name, sheet)
 				}
 			}
-			bots = append(bots, bot)
+			bots, choices = append(bots, bot), append(choices, choice)
 		}
+		bots[1].dismiss(ctx, t, choices[1])
 		if plans.Plans[2].ComputeCredits != 5 || plans.Plans[3].ComputeCredits != 15 {
 			t.Fatalf("the sheet compares %+v with %+v", plans.Plans[2], plans.Plans[3])
 		}
@@ -111,9 +112,9 @@ func runUserTierUpgrade(t *testing.T) {
 		}
 		world.requireGrants(ctx, iphone, sidecar.ComputeMarketAppStore, miniGrant, upgraded)
 		world.requirePlanPro(ctx, t, dana)
-		// and the call goes on
+		// and the call goes on, the one the iPhone's Bot still asks about
 		world.broker.provider.Script(directFixtureTurn())
-		bots[0].answered(ctx, t, message)
+		bots[0].goesOn(ctx, t, choices[0])
 		call := world.broker.keptDirectCall(iphone.caller, 1)
 		world.broker.settleReceipt(ctx, call)
 		world.book(ctx, dana.networkId(), 1)
@@ -134,7 +135,7 @@ func runUserTierUpgrade(t *testing.T) {
 		}
 		store.notify(ctx, userTierStoreFailed)
 		world.requireStorePeriod(phone, sidecar.ComputeTierMini, "retry", old)
-		if sheet := openUserTierSheet(t, phone.app, sidecar.ComputeActionModel, true, true); sheet.Sheet != "upgrade" || sheet.Plan != "pro" {
+		if sheet := openUserTierSheet(t, phone.app, sidecar.ComputeActionModel, userTierUsIphone); sheet.Sheet != "upgrade" || sheet.Plan != "pro" {
 			t.Fatalf("during the billing retry Ivo's phone shows %+v", sheet)
 		}
 		moved := store.upgrade(old, sidecar.ComputeTierPro)
@@ -162,7 +163,7 @@ func runUserTierUpgrade(t *testing.T) {
 		samBot := laptop.openBot(ctx, t, "sam-bot", localName, nil, sidecar.WebSearchToolName)
 		samBot.answered(ctx, t, question)
 		laptop.requireNeeded(ctx, t, sidecar.ComputeActionSearch)
-		if sheet := openUserTierSheet(t, laptop.app, sidecar.ComputeActionSearch, true, true); sheet.Sheet != "upgrade" || sheet.Plan != "ultra" {
+		if sheet := openUserTierSheet(t, laptop.app, sidecar.ComputeActionSearch, userTierLinux); sheet.Sheet != "upgrade" || sheet.Plan != "ultra" {
 			t.Fatalf("after the search Sam's laptop shows %+v, want the move to Compute Ultra", sheet)
 		}
 		search.requireUnpaid()
