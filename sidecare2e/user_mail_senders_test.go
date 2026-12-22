@@ -31,7 +31,6 @@ import (
 
 const (
 	userMail1Pixel        = "pixel.sender.example"
-	userMail1ListEffect   = "a message in Sam's mailbox"
 	userMail1BannerSource = "203.0.113.66:40066"
 )
 
@@ -166,7 +165,7 @@ func TestE2eUserMail1Senders(t *testing.T) {
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
 		settings.MailListingDirectory = listings
 		settings.Dnssec.Sender = defaultWorldInternetSenderSettings()
-		settings.CaseClose = closing
+		joinUserMailWorld(closing, settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
@@ -381,18 +380,7 @@ func runUserMail1Senders(ctx context.Context, t testing.TB, closing *caseClose, 
 	closing.Screens().Showed("Sam's phone", tampered.name, got.Read.Text+"\n"+got.Read.LabelStatement)
 
 	// Every message is in Sam's mailbox once, and the refused sender left nothing.
-	listed := func(ctx context.Context) ([]string, error) {
-		page, err := phoneMail.List(ctx, &sidecar.MailListArgs{Folder: sidecar.MailFolderAll, Limit: mailSettings.ListEntryCount})
-		if err != nil {
-			return nil, err
-		}
-		messageIds := []string{}
-		for _, entry := range page.Entries {
-			messageIds = append(messageIds, entry.Entry.GetMessageId())
-		}
-		return messageIds, nil
-	}
-	effects.Read(userMail1ListEffect, listed)
+	effects.Read(userMail1ListEffect, userMailListed(phoneMail, sidecar.MailFolderAll, ""))
 	closing.leaveOut("the case checks each message's signed deposit, and its log holds the set-up alone", sidecartest.CaseCheckRecord)
 	closing.leaveOut("the messages are a few kilobytes; TIER-3 and MAIL-4 hold mail's draw to its ledger", sidecartest.CaseCheckMoney)
 }

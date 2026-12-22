@@ -41,6 +41,7 @@ func (self *userVariantWorld) LoginNative(ctx context.Context, t testing.TB, nat
 	self.ConsentLogin(ctx, t, native.Name, prompt[2], prompt[3])
 	words := terminal.FinishDeclining(userOffLoginOffers...)
 	native.Binding = readUserStartSelectionBinding(ctx, t, native.s5NativeUr, self.Network.NetworkId, native.Name)
+	requireCaseAuthKeys(ctx, t, self.World.T3().Net().Capture())
 	return words
 }
 

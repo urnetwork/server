@@ -234,6 +234,7 @@ func TestComputeEnclaveResumedByAnotherDevice(t *testing.T) {
 		}
 
 		phone.awaitState(ctx, review.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_FAILED)
+		phone.awaitDestroyed(ctx, target)
 		room := world.rooms.all()[0]
 		if room.state() != "deleted" || room.guest.Sidecar().Identity() != nil {
 			t.Fatalf("the abandoned room is %s", room.state())

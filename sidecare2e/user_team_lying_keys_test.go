@@ -235,7 +235,9 @@ func TestE2eUserTeam5LyingKeyServer(t *testing.T) {
 			}
 		}
 		const path = "ledger/entries.txt"
-		content := strings.Repeat("Entry of the team's fixture ledger.\n", 512)
+		const entry = "Entry of the team's fixture ledger."
+		closing.Plant(world.T3().Net().Capture(), "a ledger entry", entry)
+		content := strings.Repeat(entry+"\n", 512)
 		first := writeUserTeam5Version(ctx, t, repo, path, content)
 		anaId, cleoId, benId := ana.Sidecar().Identity().SidecarId, cleo.Sidecar().Identity().SidecarId, ben.Sidecar().Identity().SidecarId
 		repos := map[sidecar.Id]*sidecar.EvsRepo{anaId: repo}
@@ -299,6 +301,7 @@ func TestE2eUserTeam5LyingKeyServer(t *testing.T) {
 			t.Fatalf("the tablet's key did not come once the service showed it: %v", err)
 		}
 		readUserTeam5Version(ctx, t, tabletEvs.Repo(repoId), userTeam5Version{path: path, ack: first, content: content, signer: anaId})
+		closing.Screens().Showed("cleo's tablet", "the ledger", content)
 		t.Log("the tablet opened nothing while its delivery was withheld, and read the ledger once it was shown")
 		qualification.checkpoint(t, world)
 
@@ -442,11 +445,17 @@ func userTeam5ReaderKeySha256(ctx context.Context, t testing.TB, device *sidecar
 	if err != nil {
 		t.Fatal(err)
 	}
-	signed, err := gkm.ReaderKey(ctx, sidecarId)
+	state := device.Follower().VerifiedState()
+	configRepoId, err := sidecar.IdFromBytes(state.Genesis().GetConfigRepoId())
 	if err != nil {
 		t.Fatal(err)
 	}
-	readerKey, err := sidecar.GkmAdmittedReaderKey(device.Follower().VerifiedState(), signed, sidecarId, time.Now().UnixMilli())
+	gkm.SetRepoScopes([]sidecar.GkmRepoScope{{RepoId: configRepoId, Role: sidecar.GkmScopeRoleRead}})
+	signed, err := gkm.ReaderKey(ctx, sidecarId)
+	if err != nil {
+		t.Fatalf("fetch %s's own ReaderKey: %v", device.Name, err)
+	}
+	readerKey, err := sidecar.GkmAdmittedReaderKey(state, signed, sidecarId, time.Now().UnixMilli())
 	if err != nil {
 		t.Fatalf("read %s's own ReaderKey: %v", device.Name, err)
 	}
