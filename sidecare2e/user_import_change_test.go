@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -57,20 +59,26 @@ func (self *userImportRoomWorld) requireHistory(ctx context.Context, t testing.T
 	})
 }
 
-// What the broker holds for the person's enclaves that still run: one interval of each.
-func (self *userImportRoomWorld) runningHold(ctx context.Context) int64 {
+// What the broker holds for the person's enclaves that still run: one interval of each. Another person's rooms stand
+// under a network of their own.
+func (self *userImportRoomWorld) runningHold(ctx context.Context) (int64, error) {
 	held := int64(0)
 	for _, room := range self.everyRoom() {
 		target := room.at()
-		if target.EnclaveId == (sidecar.Id{}) {
+		record, err := computeservice.NewEnclaveStore(self.enclaves.env).Read(ctx, computeservice.EnclaveIncarnation{
+			NetworkId: self.desk.core.Identity().NetworkId, EnclaveId: target.EnclaveId, Incarnation: target.Incarnation,
+		})
+		if errors.Is(err, computeservice.ErrEnclaveNotFound) {
 			continue
 		}
-		record := self.enclaves.record(ctx, self.desk.core.Identity().NetworkId, target)
-		if record != nil && record.State == protocol.EnclaveState_ENCLAVE_STATE_RUNNING {
+		if err != nil {
+			return 0, err
+		}
+		if record.State == protocol.EnclaveState_ENCLAVE_STATE_RUNNING {
 			held += record.PricePerHourNanoUsd * int64(self.computeLedgerWorld.settings.EnclaveInterval) / int64(time.Hour)
 		}
 	}
-	return held
+	return held, nil
 }
 
 // Fails unless nothing of the room is left to run or to pay for: no VM at its host, a removed row at the broker, no
@@ -97,7 +105,11 @@ func (self *userImportRoomWorld) requireGone(ctx context.Context, t testing.TB, 
 	}
 	awaitPassiveVaultT3(t, ctx, "the removed import's hold to end", func(step context.Context) (bool, error) {
 		balance, err := self.client(self.desk.device).Balance(step)
-		return err == nil && balance.HeldNanoUsd == self.runningHold(step), err
+		if err != nil {
+			return false, err
+		}
+		running, err := self.runningHold(step)
+		return balance.HeldNanoUsd == running, err
 	})
 }
 
@@ -633,6 +645,7 @@ func TestE2eUserImp11(t *testing.T) {
 		const reachesNothing = "Runs in its own enclave, with no internet. In this version it can read your files, mail, calendar and history through sidecar, like your other enclaves, " +
 			"and asks before it writes or sends."
 		world.public.addSite(site, netip.MustParseAddr("203.0.113.141"), map[string]*computetest.FakeWebPage{"/guide": {Body: []byte(page)}})
+		world.saveMailPolicy(ctx, t)
 		classifier := &safeDesk{settings: DefaultSafeDeskSettings(), laptop: world.desk.device, desktop: world.desk.app}
 		classifier.installCheck(ctx, t)
 		classifier.acknowledge(ctx, t, safeDeskAutoNotice)

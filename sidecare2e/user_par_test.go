@@ -525,13 +525,12 @@ func TestE2eUserPar12Sdk(t *testing.T) {
 // never handed a run, and the idle session takes each once, in order.
 func TestE2eUserPar12BusySession(t *testing.T) {
 	withUserPar12Desk(t, "sam-par-12-busy", func(ctx context.Context, t testing.TB, desk *userPar12Desk) {
-		qualification := userParQualificationFor(t, "PAR-12", []string{"default"}, userPar12BeforeQueue, userPar12BeforeIdle)
+		qualification := userParQualificationFor(t, "PAR-12", []string{"default"}, userPar12BeforeSessions)
+		qualification.at(t, desk.world, userPar12BeforeSessions)
 		claude, closeClaude := desk.open(ctx, t, 73, &userPar12Harness{binary: "claude", client: "claude-code", version: "2.1.334", project: "notes"})
 		defer closeClaude()
 		copilot, closeCopilot := desk.open(ctx, t, 74, userPar12Copilot)
 		defer closeCopilot()
-
-		qualification.at(t, desk.world, userPar12BeforeQueue)
 
 		// queued by choice, with one tap to start it instead
 		const tidy = "Tidy the notes' index."
@@ -591,7 +590,6 @@ func TestE2eUserPar12BusySession(t *testing.T) {
 		if runs := append(claude.started(), copilot.started()...); len(runs) != 0 {
 			t.Fatalf("a busy session started %v", runs)
 		}
-		qualification.at(t, desk.world, userPar12BeforeIdle)
 		claude.work(ctx, t, chosen, tidy, "The index is tidy.")
 		copilot.work(ctx, t, picked, count, "Forty pages.")
 		copilot.work(ctx, t, queued, outline, "Three parts.")

@@ -249,8 +249,9 @@ func (self *userParStack) meetChild(ctx context.Context, t testing.TB, agent sid
 	userProgramIdle(ctx, t, agent)
 }
 
-// Dana puts her phone away while its own agent answers, and takes it out again:
-// K-13, on the phone's Harness, whose waits the answer holds.
+// Dana puts her phone away while its own agent answers, its system cuts the
+// answer, and she takes it out again: K-13, on the phone's Harness, which asks
+// for the answer again once she is back (§6.5).
 func (self *userParStack) meetPhoneAway(ctx context.Context, t testing.TB) *userParWaits {
 	t.Helper()
 	const prompt = "Draft the short announcement."
@@ -258,6 +259,7 @@ func (self *userParStack) meetPhoneAway(ctx context.Context, t testing.TB) *user
 	defer stall.Release()
 	held := userParText("Ready.")
 	held.Stall = stall
+	held.Fail = &sidecar.InferError{Code: sidecar.InferErrorEngineFailed, Message: "the phone's system stopped the engine"}
 	self.model.onText(prompt, held)
 	self.model.onText(prompt, userParText("The release is out."))
 	if err := self.phone.app.Core().SetInferLocalEngine(self.model); err != nil {
@@ -294,6 +296,7 @@ func (self *userParStack) meetPhoneAway(ctx context.Context, t testing.TB) *user
 	}
 	waitUserBot5Stall(ctx, t, stall, "the phone's answer")
 	view.SetForeground(false)
+	stall.Release()
 	away := waits.start(ctx, t, "K-13", "")
 	if away.Cause != sidecar.HarnessWaitDevice || away.Holds != sidecar.HarnessWaitHoldsRun {
 		t.Fatalf("the phone's wait names %+v", away)

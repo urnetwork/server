@@ -226,7 +226,6 @@ func runUserTierNeeded(t *testing.T) {
 
 		// the next day's first refusal is raised again
 		mac.clock.advanceTo(time.Now().Add(24*time.Hour + time.Minute))
-		world.broker.clock.Advance(24*time.Hour + time.Minute)
 		if err := remote.agent.SetModel(directFixtureModel); err != nil {
 			t.Fatal(err)
 		}
