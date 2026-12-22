@@ -15,6 +15,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -60,11 +61,15 @@ type userImportRoom struct {
 	turns    int
 }
 
-// Edits the room's Sidecar before it starts: an import's dedicated guest, with nothing bound to it yet.
+// Edits the room's Sidecar before it starts: an import's dedicated guest, with nothing bound to it yet, unless the
+// person launches an agents' enclave of their own.
 func (self *userImportRoom) configure(settings *sidecar.SidecarSettings) error {
 	settings.Attest.FetchBaseUrls = nil
 	if err := settings.Harness.ReserveEnclaveProfile(); err != nil {
 		return err
+	}
+	if self.world.ownRooms() {
+		return nil
 	}
 	sidecar.SetProgramImportGuestForTest(self.world.t, settings, func() *sidecar.ProgramSettings {
 		self.stateLock.Lock()
@@ -148,7 +153,7 @@ func (self *userImportRoomGuest) Install(ctx context.Context, request *sidecar.P
 		}
 	}
 	for _, item := range request.Items {
-		if err := self.room.place(item); err != nil {
+		if err := self.room.place(item, request.Items); err != nil {
 			return err
 		}
 	}
@@ -161,8 +166,8 @@ func (self *userImportRoomGuest) Install(ctx context.Context, request *sidecar.P
 	return ctx.Err()
 }
 
-// Puts one enabled item where its harness finds it.
-func (self *userImportRoom) place(item sidecar.ProgramImportItem) error {
+// Puts one enabled item of items where its harness finds it.
+func (self *userImportRoom) place(item sidecar.ProgramImportItem, items []sidecar.ProgramImportItem) error {
 	const claude = "home/.claude/"
 	switch item.Kind {
 	case "skill":
@@ -178,8 +183,55 @@ func (self *userImportRoom) place(item sidecar.ProgramImportItem) error {
 	case "hooks":
 		// its entries are in the managed settings the trust carries
 		return nil
+	case "server":
+		return self.placeServer(item)
+	}
+	// a plugin that is on brings the rest of what it holds with it
+	if slices.ContainsFunc(items, func(other sidecar.ProgramImportItem) bool {
+		return other.Kind == "plugin" && other.Folder == item.Folder
+	}) {
+		return nil
 	}
 	return fmt.Errorf("the room places no %s of %s", item.Kind, item.Path)
+}
+
+// Adds a server that is on to Claude Code's own list, started from the pack in the container.
+func (self *userImportRoom) placeServer(item sidecar.ProgramImportItem) error {
+	data, err := os.ReadFile(self.path("work/pack/" + strings.TrimSuffix(item.Path, ":"+item.Name)))
+	if err != nil {
+		return err
+	}
+	var pack struct {
+		Servers map[string]json.RawMessage `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(data, &pack); err != nil {
+		return err
+	}
+	definition, ok := pack.Servers[item.Name]
+	if !ok {
+		return fmt.Errorf("the pack has no server %s", item.Path)
+	}
+	name := self.path("home/.claude.json")
+	if data, err = os.ReadFile(name); err != nil {
+		return err
+	}
+	settings, servers := map[string]json.RawMessage{}, map[string]json.RawMessage{}
+	if err := json.Unmarshal(data, &settings); err != nil {
+		return err
+	}
+	if listed := settings["mcpServers"]; listed != nil {
+		if err := json.Unmarshal(listed, &servers); err != nil {
+			return err
+		}
+	}
+	servers[item.Name] = bytes.ReplaceAll(definition, []byte("${CLAUDE_PLUGIN_ROOT}"), []byte(self.path("work/pack/"+item.Folder)))
+	if settings["mcpServers"], err = json.Marshal(servers); err != nil {
+		return err
+	}
+	if data, err = json.Marshal(settings); err != nil {
+		return err
+	}
+	return writeUserImportRoomFile(name, data, 0o600)
 }
 
 // Every settings and trust file as it stands, but the harness's own transcripts.

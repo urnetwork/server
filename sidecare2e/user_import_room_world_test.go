@@ -67,6 +67,8 @@ type userImportRoomWorld struct {
 	rooms     map[*enclaveRoom]*userImportRoom
 	// What the phone answers a Get's approval, approve where empty.
 	getVerdict string
+	// Whether the rooms made now are the person's own agents' enclaves and no import's.
+	own bool
 	// The name the Get under way was given, and each import's by its enclave.
 	importing string
 	names     map[sidecar.Id]string
@@ -335,6 +337,33 @@ func (self *userImportRoomWorld) get(ctx context.Context, t testing.TB, name str
 		t.Fatalf("%s has no room", name)
 	}
 	return room
+}
+
+// Launches an agents' enclave of the person's own from the desk, approved on the phone, and answers its running room.
+func (self *userImportRoomWorld) launchAgents(ctx context.Context, t testing.TB, name string) *userImportRoom {
+	t.Helper()
+	set := func(own bool) {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.own = own
+	}
+	set(true)
+	defer set(false)
+	target := self.sponsor.mustLaunch(ctx, self.sponsor.newSpec(name))
+	room := self.roomAt(target)
+	if room == nil {
+		t.Fatalf("%s has no room", name)
+	}
+	if err := room.await(ctx); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return room
+}
+
+func (self *userImportRoomWorld) ownRooms() bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.own
 }
 
 func (self *userImportRoomWorld) roomOf(room *enclaveRoom) *userImportRoom {
