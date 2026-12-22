@@ -512,6 +512,7 @@ func TestStEpochUsageWholeWindowFirstRefusalInIdOrderFromTheCloseSet(t *testing.
 			server.RaisePgResult(conn.Exec(ctx, server.ContractHotCloseOperatorSql))
 		})
 		contractHotCloseTestComplete(t, ctx)
+		contractHotCloseTestDropReplacedIndexes(t, ctx)
 		requireStWholeWindowTestFirstRefusal(t, ctx, "contract_id")
 	})
 }

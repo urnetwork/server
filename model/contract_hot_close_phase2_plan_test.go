@@ -3,11 +3,14 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/urnetwork/server"
 )
@@ -152,6 +155,165 @@ func contractHotCloseTestWalksContracts(node indexDietPlanNode) bool {
 	return node.IndexCondition == "" && node.RecheckCondition == "" && node.Filter != "" || strings.Contains(node.Filter, "outcome IS NULL")
 }
 
+// The leaves with enough contracts to tell a walk: an empty leaf is read by
+// whichever index, all alike.
+func contractHotCloseTestWalkOf(t testing.TB, ctx context.Context) func(node indexDietPlanNode) bool {
+	t.Helper()
+	server.MaintenanceDb(ctx, func(conn server.PgConn) {
+		for _, table := range []string{"transfer_contract", "contract_open_set", "contract_close_set", "contract_close_unstamped"} {
+			server.RaisePgResult(conn.Exec(ctx, `ANALYZE `+table))
+		}
+	}, server.OptReadWrite(), server.OptNoRetry())
+	filled := map[string]bool{}
+	for _, leaf := range contractHotCloseTestRows(t, ctx, `SELECT tableoid::regclass::text FROM transfer_contract GROUP BY tableoid HAVING 1000 < count(*)`) {
+		filled[leaf] = true
+	}
+	return func(node indexDietPlanNode) bool {
+		return filled[node.Relation] && contractHotCloseTestWalksContracts(node)
+	}
+}
+
+// No statement the epoch reads choose for the window walks the contracts.
+func requireContractHotCloseEpochReadsWalkNothing(t testing.TB, ctx context.Context, stage string, chosen *stEpochUsageStatements, start time.Time, end time.Time, walks func(node indexDietPlanNode) bool) {
+	t.Helper()
+	for name, statement := range map[string]struct {
+		sql  string
+		args []any
+	}{
+		"usage":               {chosen.usage, []any{start, end}},
+		"whole usage":         {chosen.wholeUsage, []any{start, end}},
+		"bound":               {chosen.bound, []any{start, end, 1 << 20}},
+		"census":              {chosen.originalUsage, []any{start, end}},
+		"amended usage":       {chosen.amendedUsage, []any{start, end}},
+		"whole amended usage": {chosen.wholeAmendedUsage, []any{start, end}},
+	} {
+		for _, generic := range []bool{false, true} {
+			nodes, raw := contractHotCloseTestPlan(t, ctx, statement.sql, generic, statement.args...)
+			for _, node := range nodes {
+				if walks(node) {
+					t.Fatalf("%s, %s (generic %t) walks the contracts by %s of %q for %q:\n%s", stage, name, generic, node.NodeType, node.Index, node.Filter, raw)
+				}
+			}
+		}
+	}
+}
+
+// An epoch's window is read through transfer_contract_closed_usage for as long
+// as that index is there, however complete the side tables are: from the close
+// set each contract costs a lookup, several times the time of a slice, and an
+// epoch read again from its start has to fit its commit window. Once the index
+// is gone, or invalid as while an undone drop is built again, the window takes
+// the close set if it covers it. With neither, the read is refused before it
+// reads a contract. In no state does a statement it chooses walk the contracts,
+// which the previous one would.
+func TestContractHotCloseEpochWindowKeepsItsIndexWhileItIsThere(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		contractHotCloseTestDatabase(t, ctx)
+		f := contractHotClosePhase2TestFixture(t, ctx)
+		insertIndexDietClosedContracts(t, ctx, nil, nil, server.NewId(), f.now, 20000)
+		walks := contractHotCloseTestWalkOf(t, ctx)
+		start, end := f.now.Add(-12*time.Minute), f.now.Add(-11*time.Minute)
+
+		exec := func(statements ...string) {
+			t.Helper()
+			server.Db(ctx, func(conn server.PgConn) {
+				for _, statement := range statements {
+					server.RaisePgResult(conn.Exec(ctx, statement))
+				}
+			})
+			contractHotCloseReads.forget()
+		}
+		closeReads := func(path string) float64 {
+			return testutil.ToFloat64(contractHotCloseReadsCounter.WithLabelValues(contractHotCloseSideClose, path))
+		}
+		requireChosen := func(stage string, want *stEpochUsageStatements, path string) {
+			t.Helper()
+			counted := closeReads(path)
+			chosen, err := stEpochUsageStatementsFor(ctx, start)
+			if err != nil {
+				t.Fatalf("%s: %v", stage, err)
+			}
+			if chosen != want {
+				t.Fatalf("%s: the epoch reads chose\n%s", stage, chosen.usage)
+			}
+			if got := closeReads(path) - counted; got != 1 {
+				t.Fatalf("%s: counted %.0f %s reads of the close set, want 1", stage, got, path)
+			}
+			// the previous statements walk the open contracts' own small index,
+			// as they always have
+			if chosen != stEpochUsageLegacyStatements {
+				requireContractHotCloseEpochReadsWalkNothing(t, ctx, stage, chosen, start, end, walks)
+			}
+		}
+		// a refused read runs nothing on the contracts, and is tried again as a
+		// failed one is: it is no refused row, which would fail an epoch at once
+		requireRefused := func(stage string) {
+			t.Helper()
+			observed, statements, closeScope := observePgStatements(t, ctx)
+			defer closeScope()
+			_, sliceErr := readStEpochAmendedUsageWindow(observed, newStEpochPlainUsage(17), start, end, false)
+			_, wholeErr := GetStEpochProviderUsageAtEpoch(observed, 17, start, end)
+			for name, err := range map[string]error{"slice": sliceErr, "whole": wholeErr} {
+				var refusedRow *stEpochUsageRefusal
+				if err == nil || !strings.Contains(err.Error(), "it would read every contract") || errors.As(err, &refusedRow) {
+					t.Fatalf("%s: the %s read ends with %v, want a refusal that is tried again", stage, name, err)
+				}
+			}
+			for _, statement := range statements.take() {
+				if strings.Contains(statement, "FROM transfer_contract") {
+					t.Fatalf("%s: the refused read ran %s", stage, statement)
+				}
+			}
+		}
+		const closeSetPartial = `UPDATE contract_hot_close_state SET close_set_from = now() AT TIME ZONE 'UTC', close_set_complete_time = NULL WHERE singleton`
+
+		requireChosen("before the fill", stEpochUsageLegacyStatements, contractHotCloseReadLegacy)
+		contractHotCloseTestComplete(t, ctx)
+		requireChosen("with both sets complete", stEpochUsageOpenSideStatements, contractHotCloseReadIndex)
+		contractHotCloseTestDropOpenSideIndexes(t, ctx)
+		requireChosen("without the open side's indexes", stEpochUsageOpenSideStatements, contractHotCloseReadIndex)
+		exec(closeSetPartial)
+		requireChosen("without the open side's indexes, before the close set is complete", stEpochUsageOpenSideStatements, contractHotCloseReadLegacy)
+
+		// from here on the state row's removal is no rollback any more
+		exec(server.ContractHotCloseRollbackStateSql)
+		requireRefused("without the open side's indexes and the state row")
+		nodes, raw := contractHotCloseTestPlan(t, ctx, stEpochProviderOriginalUsageSql, false, start, end)
+		if !slices.ContainsFunc(nodes, walks) {
+			t.Fatalf("the previous census walks no contracts without the open side's indexes, so the refusal proves nothing:\n%s", raw)
+		}
+
+		exec(`INSERT INTO contract_hot_close_state (capture_time, close_set_from) VALUES (now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC')`)
+		contractHotCloseTestComplete(t, ctx)
+		for _, index := range []struct {
+			name  string
+			build []string
+		}{
+			// the last three go together, and any of them could serve the window
+			{name: "dropped", build: []string{
+				`DROP INDEX transfer_contract_closed_usage`,
+				`DROP INDEX transfer_contract_destination_id_close_time`,
+				`DROP INDEX transfer_contract_audit_closed_null_day`,
+			}},
+			// the first step of building it again: the leaves have no part yet
+			{name: "invalid", build: []string{`CREATE INDEX transfer_contract_closed_usage ON ONLY transfer_contract (close_time, contract_id) WHERE outcome IS NOT NULL`}},
+		} {
+			exec(index.build...)
+			contractHotCloseTestComplete(t, ctx)
+			requireChosen("with the window's index "+index.name, stEpochUsageSideStatements, contractHotCloseReadSideTable)
+			exec(closeSetPartial)
+			requireRefused("with the window's index " + index.name + " and a partial close set")
+			nodes, raw := contractHotCloseTestPlan(t, ctx, stEpochProviderUsageOpenSideSql, false, start, end)
+			if !slices.ContainsFunc(nodes, walks) {
+				t.Fatalf("the window walks no contracts with its index %s, so the refusal proves nothing:\n%s", index.name, raw)
+			}
+		}
+	})
+}
+
 // Between the drop of the open side's seven indexes and a close set that covers
 // the window, no epoch read walks the contracts: their undated probe and open
 // arm have moved, and the window still has transfer_contract_closed_usage. The
@@ -170,44 +332,13 @@ func TestContractHotCloseEpochReadsNeedNoOpenSideIndex(t *testing.T) {
 			server.RaisePgResult(conn.Exec(ctx, `UPDATE contract_hot_close_state SET open_set_complete_time = now() AT TIME ZONE 'UTC' - interval '1 second' WHERE singleton`))
 		})
 		contractHotCloseReads.forget()
-		server.MaintenanceDb(ctx, func(conn server.PgConn) {
-			for _, table := range []string{"transfer_contract", "contract_open_set", "contract_close_set", "contract_close_unstamped"} {
-				server.RaisePgResult(conn.Exec(ctx, `ANALYZE `+table))
-			}
-		}, server.OptReadWrite(), server.OptNoRetry())
-
-		// an empty leaf is read by whichever index, all alike
-		filled := map[string]bool{}
-		for _, leaf := range contractHotCloseTestRows(t, ctx, `SELECT tableoid::regclass::text FROM transfer_contract GROUP BY tableoid HAVING 1000 < count(*)`) {
-			filled[leaf] = true
-		}
-		walks := func(node indexDietPlanNode) bool {
-			return filled[node.Relation] && contractHotCloseTestWalksContracts(node)
-		}
+		walks := contractHotCloseTestWalkOf(t, ctx)
 
 		// a minute from before the triggers, a small part of the contracts
 		start, end := f.now.Add(-12*time.Minute), f.now.Add(-11*time.Minute)
-		chosen := stEpochUsageStatementsFor(ctx, start)
-		for name, statement := range map[string]struct {
-			sql  string
-			args []any
-		}{
-			"usage":               {chosen.usage, []any{start, end}},
-			"whole usage":         {chosen.wholeUsage, []any{start, end}},
-			"bound":               {chosen.bound, []any{start, end, 1 << 20}},
-			"census":              {chosen.originalUsage, []any{start, end}},
-			"amended usage":       {chosen.amendedUsage, []any{start, end}},
-			"whole amended usage": {chosen.wholeAmendedUsage, []any{start, end}},
-		} {
-			for _, generic := range []bool{false, true} {
-				nodes, raw := contractHotCloseTestPlan(t, ctx, statement.sql, generic, statement.args...)
-				for _, node := range nodes {
-					if walks(node) {
-						t.Fatalf("%s (generic %t) walks the contracts by %s of %q for %q:\n%s", name, generic, node.NodeType, node.Index, node.Filter, raw)
-					}
-				}
-			}
-		}
+		chosen, err := stEpochUsageStatementsFor(ctx, start)
+		server.Raise(err)
+		requireContractHotCloseEpochReadsWalkNothing(t, ctx, "between the drops", chosen, start, end, walks)
 		nodes, raw := contractHotCloseTestPlan(t, ctx, stEpochProviderOriginalUsageSql, false, start, end)
 		if !slices.ContainsFunc(nodes, walks) {
 			t.Fatalf("the previous census walks no contracts without the open side's indexes, so this test proves nothing:\n%s", raw)

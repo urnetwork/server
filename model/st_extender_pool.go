@@ -342,7 +342,10 @@ func readStEpochAmendedUsageWindow(
 	}
 	// The close-time indexes or the side tables, decided before the read
 	// acquires its connection (contract_hot_close_readers_epoch.go).
-	statements := stEpochUsageStatementsFor(ctx, windowStart)
+	statements, err := stEpochUsageStatementsFor(ctx, windowStart)
+	if err != nil {
+		return 0, err
+	}
 	query, wholeQuery, scan := statements.amendedUsage, statements.wholeAmendedUsage, scanStEpochAmendedUsageRow
 	if reader.plain {
 		query, wholeQuery, scan = statements.usage, statements.wholeUsage, scanStEpochPlainUsageRow

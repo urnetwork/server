@@ -18,11 +18,24 @@
 //
 // The arms move in two steps. The probe, the unassigned canceled arm and the
 // open arm take their side tables as soon as the fill has completed the open and
-// unstamped sets; the window's arms wait until the close set covers the window
-// as well. In between an epoch read needs transfer_contract_closed_usage and
-// none of the open contracts' indexes, so those can be dropped weeks before the
-// close set is complete. Without that step, a probe that normally finds nothing
-// would walk every contract once its index is gone.
+// unstamped sets. From then on an epoch read needs
+// transfer_contract_closed_usage and none of the open contracts' indexes, so
+// those can be dropped weeks before the close set is complete. Without that
+// step, a probe that normally finds nothing would walk every contract once its
+// index is gone.
+//
+// The window's arms keep transfer_contract_closed_usage for as long as it is
+// there, however much the close set holds. A contract's usage is in the contract
+// alone, so the close set costs a primary key lookup for each one: on Main four
+// minutes of fresh closes took 5 s that way, and four minutes of closes days old
+// did not finish in 30 s, where the index's bitmap reads twelve in 12 to 27 s
+// (December 2026). They move when the index is gone, which is not dropped before
+// another read is as fast, timed on Main (docs/HOT-CONTRACT-CLOSE.md, section 3
+// and phase 5).
+//
+// Each choice looks at the indexes themselves, valid ones only. With neither
+// the index nor a complete side table a read is refused, and tried again as any
+// failed read is, because the statement would read every contract there is.
 //
 // A whole window. The previous statement reads its contracts in one
 // block-ordered bitmap pass, since their pages are scattered in close-time
@@ -31,8 +44,8 @@
 // window's ids first: a contract id leads with its creation millisecond, and a
 // day's leaf is written in creation order, so reading the contracts in id order
 // reads their pages nearly in block order, each once while it is cached. A
-// slice of an hour sorts its ids in memory (about 2.4M on Main); a whole epoch
-// in one snapshot, which only the v1 census still reads, sorts them on disk.
+// whole epoch in one snapshot, which only the v1 census still reads, sorts its
+// ids on disk.
 package model
 
 import (
@@ -201,20 +214,54 @@ var (
 	}
 )
 
+// Whether the valid indexes of transfer_contract include the window's, and both
+// of the open side's. A partitioned index is valid once every leaf has its part,
+// so one under construction, as after an undone drop, does not count.
+const stEpochUsageIndexesSql = `
+	SELECT
+		count(*) FILTER (WHERE pg_class.relname = 'transfer_contract_closed_usage') = 1,
+		count(*) FILTER (WHERE pg_class.relname IN ('transfer_contract_usage_missing_time', 'transfer_contract_outcome_null')) = 2
+	FROM pg_index
+	INNER JOIN pg_class ON pg_class.oid = pg_index.indexrelid
+	WHERE pg_index.indrelid = to_regclass('public.transfer_contract') AND pg_index.indisvalid
+`
+
 // The statements for a window from windowStart. Call it before acquiring the
-// connection the read runs on. Both decisions count, so a legacy read of either
-// side shows.
-func stEpochUsageStatementsFor(ctx context.Context, windowStart time.Time) *stEpochUsageStatements {
-	closeSetCovers := contractHotCloseReads.closeSetCovers(ctx, windowStart)
-	openSetReady := contractHotCloseReads.openSetReady(ctx)
-	switch {
-	case openSetReady && closeSetCovers:
-		return stEpochUsageSideStatements
-	case openSetReady:
-		return stEpochUsageOpenSideStatements
-	default:
-		return stEpochUsageLegacyStatements
+// connection the read runs on. It reads the catalog each time, once for a slice
+// of minutes of reading, so the slice after a drop has the right statements. A
+// drop cannot pass a running slice, which holds transfer_contract's lock, and
+// one that commits between this choice and the slice's start costs that slice
+// its transaction_timeout and another attempt.
+// Both decisions count, so a legacy read of either side shows.
+func stEpochUsageStatementsFor(ctx context.Context, windowStart time.Time) (*stEpochUsageStatements, error) {
+	var windowIndexed, openSideIndexed bool
+	if err := contractHotCloseRecover(func() {
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(ctx, stEpochUsageIndexesSql).Scan(&windowIndexed, &openSideIndexed))
+		})
+	}); err != nil {
+		return nil, fmt.Errorf("read the contract indexes of an epoch's usage: %w", err)
 	}
+	closeSetHolds := contractHotCloseReads.closeSetHolds(ctx, windowStart)
+	openSetReady := contractHotCloseReads.openSetReady(ctx)
+	path := contractHotCloseReadLegacy
+	if closeSetHolds {
+		path = contractHotCloseReadIndex
+	}
+	var statements *stEpochUsageStatements
+	switch {
+	case windowIndexed && openSetReady:
+		statements = stEpochUsageOpenSideStatements
+	case windowIndexed && openSideIndexed:
+		statements = stEpochUsageLegacyStatements
+	case !windowIndexed && openSetReady && closeSetHolds:
+		statements, path = stEpochUsageSideStatements, contractHotCloseReadSideTable
+	default:
+		return nil, fmt.Errorf("epoch usage from %s refused, it would read every contract: transfer_contract_closed_usage valid %t, the open side's indexes valid %t, open set complete %t, close set complete for the window %t",
+			windowStart.UTC().Format(time.RFC3339), windowIndexed, openSideIndexed, openSetReady, closeSetHolds)
+	}
+	contractHotCloseReadsCounter.WithLabelValues(contractHotCloseSideClose, path).Inc()
+	return statements, nil
 }
 
 // Plans the rest of tx's statements as whole-window reads.

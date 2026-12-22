@@ -67,11 +67,15 @@ const (
 	contractHotCloseReadSideTable = "side_table"
 	// the previous statement, through the index the close blocks HOT on
 	contractHotCloseReadLegacy = "legacy"
+	// the previous statement although the close set covers the read, because
+	// its reader keeps to the index for as long as that is there: an epoch's
+	// usage (contract_hot_close_readers_epoch.go)
+	contractHotCloseReadIndex = "index"
 )
 
 var contractHotCloseReadsCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "urnetwork_contract_hot_close_reads_total",
-	Help: "Reads of open or closed contracts that the side tables of a HOT close serve, by side (open_set or close_set) and the statements they used: side_table (the side table's contract ids, then each contract by its primary key) or legacy (the transfer_contract index the close blocks HOT on, before the state row says the side table is complete for the read). Legacy stays at zero in every process before the close-column indexes are dropped",
+	Help: "Reads of open or closed contracts that the side tables of a HOT close serve, by side (open_set or close_set) and the statements they used: side_table (the side table's contract ids, then each contract by its primary key), legacy (the transfer_contract index the close blocks HOT on, before the state row says the side table is complete for the read) or index (that index by the reader's own choice while it is there, the side table being complete: an epoch's usage reads). Legacy stays at zero in every process before the close-column indexes are dropped; index ends by itself with the drop",
 }, []string{"side", "path"})
 
 func init() {
@@ -80,6 +84,7 @@ func init() {
 			contractHotCloseReadsCounter.WithLabelValues(side, path)
 		}
 	}
+	contractHotCloseReadsCounter.WithLabelValues(contractHotCloseSideClose, contractHotCloseReadIndex)
 	prometheus.MustRegister(contractHotCloseReadsCounter)
 }
 
@@ -170,11 +175,17 @@ func (self *contractHotCloseCompletion) openSetReady(ctx context.Context) bool {
 // Whether a read of closes from closeFrom on uses the close set now. Call it
 // before acquiring the connection the read runs on. Counts the decision.
 func (self *contractHotCloseCompletion) closeSetCovers(ctx context.Context, closeFrom time.Time) bool {
-	state, ok := self.current(ctx)
-	ready := ok && state != nil && (!closeFrom.Before(state.closeSetFrom) ||
-		state.closeSetCompleteTime != nil && !server.NowUtc().Before(*state.closeSetCompleteTime))
+	ready := self.closeSetHolds(ctx, closeFrom)
 	contractHotCloseCount(contractHotCloseSideClose, ready)
 	return ready
+}
+
+// Whether the close set holds every close from closeFrom on, for a reader that
+// decides on more than that and counts its decision itself.
+func (self *contractHotCloseCompletion) closeSetHolds(ctx context.Context, closeFrom time.Time) bool {
+	state, ok := self.current(ctx)
+	return ok && state != nil && (!closeFrom.Before(state.closeSetFrom) ||
+		state.closeSetCompleteTime != nil && !server.NowUtc().Before(*state.closeSetCompleteTime))
 }
 
 func contractHotCloseCount(side string, sideTable bool) {

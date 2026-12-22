@@ -136,7 +136,8 @@ so no test binary starts. A reader picks the statement before it acquires its co
 A process reads the state row at most every 30 s, on its own connection, and never guesses
 complete. Reads on a replica check the row in their own snapshot.
 `urnetwork_contract_hot_close_reads_total{side,path}` counts the decisions, and the taskworker
-dashboard shows them.
+dashboard shows them. `path="index"` is the epoch's window, which keeps its index on purpose; it
+is not `legacy`.
 
 ## 3. The readers
 
@@ -169,22 +170,85 @@ served by transfer_contract_pkey once the indexes go and needs no change.
 | payer due (CLI) | summarize, digest | open set payer | 2 |
 | closure scans | the startup closure page and the synchronous closure page, which walked outcome_null | open set primary key, then pkey | 2 |
 | retention | close evidence week blocker (`db_contract_close_evidence_partition.go`) | open set primary key | 2 |
-| epoch close | SN usage live arm and bound, amended usage, census arms (`st_provider_usage.go`, `st_extender_pool.go`, `st_provider_close_originals.go`) | close set, then pkey, once it covers the window; open arm open set, missing-time and unassigned arms unstamped set, as soon as the fill is complete | 2 |
+| epoch close | SN usage live arm and bound, amended usage, census arms (`st_provider_usage.go`, `st_extender_pool.go`, `st_provider_close_originals.go`) | open arm open set, missing-time and unassigned arms unstamped set, as soon as the fill is complete; the window stays on closed_usage while that index is there, then close set and pkey ("The epoch's window" below) | 2 |
 | zero carry | evidence and confirming reads | close set destination index, then pkey. The plan of 12-17 left them on destination_id_create_time. That index has no close time, so after the drop the reads could not take a candidate's newest closes and stop at their limit | 2 |
 | legacy export (operator CLI) | keep rules on the legacy leaf | none: Main has no legacy partition; retire with the record | 7 |
 | no caller | `CountOpenContracts`, `GetExpiredOpenContractIds`, pair hole and resumable lease, `GetOpenContractIds*` | not moved: only tests call them; delete with the record | 7 |
 
-An epoch's whole window was read in one block-ordered bitmap pass over the contracts. The close
+An epoch's whole window is read in one block-ordered bitmap pass over the contracts. The close
 set gives no bitmap of their pages, so its statement sorts the window's ids first: an id leads
 with its creation time and a day's leaf is written in creation order, so the contracts are read
-nearly in block order, one primary key lookup each. An hour's slice sorts in memory. A whole
-7-day window, which only the v1 census still reads, sorts on disk.
+nearly in block order, one primary key lookup each. A whole 7-day window, which only the v1
+census still reads, sorts on disk.
 
 The close set must be complete for most of these reads, not just recent. The provider stats
 read `close_time >= now - window` with windows of 24 h to 366 days, so in practice every
 retained closed contract. An SN epoch's usage reads a 7-day window during and after the epoch.
 The clock tail is unbounded when an audit rollup day is missing, and the audit rollup reaches
 back 12 days. No close-time reader depends on close_time − create_time being bounded.
+
+### The epoch's window
+
+An epoch's usage is read in hours of close time, 169 an epoch of about 7.4M contracts each,
+through closed_usage. The usage itself is only in the contract, so from the close set every
+contract costs a primary key lookup.
+
+Today's read takes an hour's pages in block order, by a bitmap over closed_usage (since
+2026-10-30, `stEpochProviderUsageWholeWindowSettings`).
+
+**Measured** on Main on 2026-12-22 with a base backup running. The close set was still empty, so
+the ids of the lookups came from closed_usage, which holds the same pairs:
+
+| read | closes just past | closes 3 to 8 days old, from disk |
+|---|---|---|
+| today: the taskworker's statement and settings, 12 minutes of closes (1.5M) | 18.9 s | 18.2 to 26.9 s |
+| the close set's ids in id order, then one lookup each, as the code would; no query compilation | 4 minutes (504,000) in 5.0 s, 10 µs a contract | 1 minute (136,000) in 22.8 and 12.3 s; 4 minutes cut at the 30 s limit |
+| the window's id range through the primary key in page order, 12 minutes of closes | not tried | cut at the 30 s limit |
+
+Query compilation is a fixed part of each of today's reads: one minute of closes took 10.6 s with
+it and 2.0 to 2.6 s without. A lookup reads five or six pages a contract.
+
+**Extrapolated** from those reads to an hour and an epoch. Only the first figure under "today" was
+measured, in the taskworker's log; no whole old hour and no whole epoch was timed:
+
+| | today | from the close set |
+|---|---|---|
+| an hour, read ahead as the epoch runs | 42 s (log, 12-15 to 12-22; the slowest 105 s) | about 1.2 minutes |
+| an hour days old | 50 to 90 s | not known: over 7 minutes if every minute is as slow as the four that were cut, less where an hour shares pages |
+| the close itself, 4 to 7 hours that are left | 3 to 5 minutes | about 5 to 9 minutes |
+| an epoch read again from its start | about 2.4 to 4.2 hours | not known; too long at 7 minutes an hour (20 hours) |
+
+**An epoch is read again from its start** when a rebuild is asked for or its checkpoints are lost.
+The commit window of a root is 4 hours unless the coordinator's policy says otherwise, so by that
+extrapolation the read takes most of the window or more than it, whatever this plan does. The logs,
+which reach back to 2026-12-15, show none. The checkpoints must not be lost, and no rebuild is
+asked for inside a window.
+
+**What the limits do.** Over 60 s an hour's read still counts and is saved; the read ahead then
+pauses for 15 minutes, and the close itself never pauses. An hour that runs into the
+transaction's 15 minutes is tried 3 times. After that the attempt fails, and the next one starts
+a minute later from the last checkpoint. An attempt has 80 minutes.
+
+So the epoch's window does not move to the close set yet:
+
+- it stays on closed_usage for as long as that index is there and valid, however complete the
+  side tables are. The code looks at the index before each hour's read, so it needs no switch
+  and no deploy;
+- with neither the index nor a complete close set the read is refused before it reads a contract,
+  and tried again like any failed one. It never walks the contracts;
+- closed_usage goes only once another read has been timed on Main to be as fast.
+
+After the triggers and after the fill the read-ahead's hours are compared with the 42 s above.
+Over 60 s on average for a day, no further step runs.
+
+**Open: that other read.** It needs an index that finds an hour's pages, as closed_usage does for
+today's bitmap. The first candidate is a BRIN index on close_time. Since PostgreSQL 16
+an index of that kind does not keep an update from being HOT. 99.9% of the contracts close within
+30 minutes of their creation, so an hour is about an hour and a half of pages, read in page
+order as today. It is neither built nor tested.
+
+`TestContractHotCloseEpochWindowKeepsItsIndexWhileItIsThere` checks the choice and the plans with
+the index there, dropped and invalid.
 
 ## 4. Phases
 
@@ -331,6 +395,16 @@ not days before it.
 
 The fill alone rolls back by setting `open_set_complete_time` to NULL.
 
+Neither needs a deploy. Both hold only until the first drop of phase 5: after it the previous
+statements have no index left, so the state row stays.
+
+**The epoch that closes on 12-25 at 18:39Z.** The epoch's own reads change with
+`open_set_complete_time` alone, and only the fill writes it. As long as the fill has not run, that
+close reads exactly as today, with or without the triggers. If anything is unclear on 12-24, wait
+with the triggers as well: without the state row every reader in every process keeps its previous
+statement, and there is nothing to switch off. If the row is there, deleting it does the same
+within 30 s, without a deploy.
+
 ### Phase 4: wait for the close set to be complete (no Main change; about 16 days after the triggers)
 
 The close set holds every close from `close_set_from` on. Readers of recent windows switch at
@@ -339,8 +413,9 @@ once:
 - the provider transfer rollup after about a day;
 - the degradation count after an hour;
 - the zero carry judge after its window;
-- the audit rollup after 12 days;
-- epoch usage for epochs that start after the triggers.
+- the audit rollup after 12 days.
+
+An epoch's window does not: it stays on closed_usage (§3).
 
 The provider stats and the clock tail need every retained close. That is true once the oldest
 retained contract was created after the triggers, which is the reaper's horizon of 16 days past
@@ -359,26 +434,35 @@ finds them in place and only proves them.
 **Gate:** `path="legacy"` stays at zero for every side in every process for 7 days, including an
 epoch close, and the mirror check passes again.
 
-### Phase 5: drop the ten indexes (operator; once phase 4 has completed and its week of checks is shown to the owner)
+### Phase 5: drop the ten indexes in two groups (operator; each after its week of checks is shown to the owner)
 
 **What:** drop the ten partitioned indexes with the escrow drop tool's admission (500 ms lock
 bound, retries, never queued behind a vacuum), in a low-traffic window, in two transactions.
 The monitor accepts each group as published or wholly gone, and reports a part of one as drift:
 
-1. the seven that the open and unstamped sets replace: outcome_null, open_partial_create_time,
-   dispute_partial_create_time, unresolved_source_pair_create_time,
-   unresolved_destination_pair_create_time, unresolved_payer_transfer_byte_count,
-   usage_missing_time;
-2. the three that the close set replaces: closed_usage, destination_id_close_time,
-   audit_closed_null_day.
+| index | drop | nothing reads it once |
+|---|---|---|
+| open_partial_create_time | first | the open set is filled |
+| dispute_partial_create_time | first | the open set is filled |
+| unresolved_source_pair_create_time | first | the open set is filled |
+| unresolved_destination_pair_create_time | first | the open set is filled |
+| unresolved_payer_transfer_byte_count | first | the open set is filled |
+| outcome_null | first | the open set is filled; the epoch census leaves it then too |
+| usage_missing_time | first | the open set is filled; the epoch's undated probe leaves it then too |
+| closed_usage | second | the close set is complete, and an epoch's window has another way to be read that is as fast (§3) |
+| destination_id_close_time | second | the close set is complete |
+| audit_closed_null_day | second | the close set is complete |
+
+The epoch reads use three of the ten: outcome_null and usage_missing_time until the fill, and
+closed_usage until it is dropped. The last three go together: one index left on a column that a
+close writes keeps every close from being HOT.
 
 The first group can go earlier than the second: a week of clean checks after the open set's
 fill, without waiting for the close set. Every reader of the seven moves with
-`open_set_complete_time` alone. The epoch reads are in between until the close set covers their
-window: their undated probe and open arm read the side tables, their window still reads
-closed_usage (`stEpochUsageOpenSideStatements`). The drop of the seven makes
-no close HOT by itself, since the other three still read the close columns, but a creation then
-writes five index entries fewer.
+`open_set_complete_time` alone. The epoch reads are in between from then on: their undated probe
+and open arm read the side tables, their window still reads closed_usage
+(`stEpochUsageOpenSideStatements`). This drop makes no close HOT by itself, since the other three
+still read the close columns, but a creation then writes five index entries fewer.
 
 Run the last mirror check before the first drop. After it `contract-open-set-fill` refuses to
 compare: without outcome_null it would walk every contract.
@@ -393,7 +477,7 @@ compare: without outcome_null it would walk every contract.
   new-page versions also stop adding entries to the pkey and destination_id_create_time (382 GB
   together), which then shrink over a retention cycle.
 
-**With the drop:** the leaves that exist by then, today's and those ahead, take the fillfactor
+**With the second drop:** the leaves that exist by then, today's and those ahead, take the fillfactor
 by hand: `ALTER TABLE <leaf> SET (fillfactor = <the constant of
 contract_hot_close_partition.go>)`. Later leaves take it when they are created.
 
@@ -401,12 +485,32 @@ contract_hot_close_partition.go>)`. Later leaves take it when they are created.
 missing indexes again: do not run it. The weekly REINDEX skips a dropped name of
 `priorityReindexIndexes` by itself.
 
-**Gate:** the phase-4 gate, and the monitor's own uses of the ten indexes moved first: the open
-set probe of `monitor/postgres_checks.go`, and the pinned indexes of
-`monitor/signal_migrations.go`, `monitor/migrations_usage_time.go` and the statistics checks.
+**Gate of the first group (seven indexes, 107 GB):**
+- api, connect, proxy and taskworker all run phase 2 with the epoch reads' two steps. A process
+  without them would walk every contract once usage_missing_time and outcome_null are gone.
+- The read-ahead's hours took 60 s or less on average over the last day (§3).
+- A process that cannot read the state row at its start no longer falls back to the previous
+  statements (open). Today it does for 30 s, which happened 7 times in the api roll of
+  2026-12-22. Without the indexes those statements would walk every contract. The epoch reads
+  refuse already; the other open readers need a change, to be deployed between the fill and
+  this drop.
+- The phase-3 gate held for 7 days, `path="legacy"` stayed at zero for the open readers in every
+  process, and the seven indexes had no scan for 24 hours.
+- The monitor's own uses of the seven moved: the open set probe of `monitor/postgres_checks.go`,
+  and the pins of `monitor/signal_migrations.go`, `monitor/migrations_usage_time.go` and the
+  statistics checks.
+
+**Gate of the second group (three indexes, 326 GB):**
+- The phase-4 gate, and the monitor's pins of the three moved.
+- **The epoch's window has a read without closed_usage that is as fast, measured on Main** (§3,
+  open). Both reads are timed for the same hours: just past and days old, and one of each during
+  a base backup. No hour may be slower than through closed_usage, and an epoch read from its
+  start must fit three quarters of the commit window. Without these times the drop does not run.
 
 **Rollback:** expensive. A dropped partitioned index is rebuilt leaf by leaf with CREATE INDEX
-CONCURRENTLY and attached, hours per large index. The gate is long for that reason.
+CONCURRENTLY and attached, hours per large index. The gate is long for that reason. From the
+first drop on, the state row must stay: without it the readers return to previous statements
+whose indexes are gone.
 
 ### Phase 6: verify HOT (no Main change)
 
@@ -460,11 +564,9 @@ then, lower the fillfactor for the next leaves.
 - **The load gets heavier before it gets lighter.** From the triggers to the drop, a close
   writes the ten indexes and the side tables. The state row's rollback takes 30 s, the
   triggers' a 500 ms lock.
-- **An epoch's window becomes one primary key lookup per contract.** Locally, 300,000 closes
-  with warm caches took 2.0 s from the side tables and 0.6 s before, about 5 µs more a
-  contract. An hour of Main, about 2.4M closes in 15 to 20 s, should then take 25 to 30 s; the
-  precompute pauses past 60 s. The first slices on the side path are compared with the previous
-  statement's time before the second drop, while that statement can still run.
+- **An epoch close must not get slower at any step.** Until closed_usage is dropped, its window is
+  read by today's statement and index. The triggers' load could still slow it: the mean hour is
+  watched after each step (§3).
 - **Dropping a day of the close set needs ACCESS EXCLUSIVE on its parent**, since a DEFAULT
   partition rules out a concurrent detach, and every close queues behind the request. The drop
   refuses while an old transaction holds a lock there and waits no longer than the contract

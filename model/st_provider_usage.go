@@ -396,7 +396,10 @@ func getStEpochProviderUsageWithCensus(ctx context.Context, epoch uint64, startT
 	}
 	// The close-time indexes or the side tables, decided before the read
 	// acquires its connection (contract_hot_close_readers_epoch.go).
-	statements := stEpochUsageStatementsFor(ctx, queryStart)
+	statements, err := stEpochUsageStatementsFor(ctx, queryStart)
+	if err != nil {
+		return nil, err
+	}
 	// originals: the census statement, with its report and window columns
 	read := func(conn server.PgCanQuery, query string, originals bool) {
 		rows, err := conn.Query(ctx, query, queryStart, queryEnd)

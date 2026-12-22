@@ -528,12 +528,20 @@ func TestContractHotClosePhase2ReadersMatchTheirPreviousStatements(t *testing.T)
 	})
 }
 
+// What the epoch readers' chooser gives when it refuses a read.
+const contractHotClosePhase2TestRefused = "refused"
+
 // Whichever statements the choosers give the phase 2 readers now, by reader.
 func contractHotClosePhase2TestChosen(ctx context.Context, windowStart time.Time) map[string]string {
 	origins := companionOriginStatementsFor(ctx)
 	shard := proberShardContractStatementsFor(ctx)
 	summary, digest := payerDueContractSetStatements(ctx)
-	epoch := stEpochUsageStatementsFor(ctx, windowStart)
+	epoch, err := stEpochUsageStatementsFor(ctx, windowStart)
+	if err != nil {
+		refused := contractHotClosePhase2TestRefused
+		epoch = &stEpochUsageStatements{bound: refused, usage: refused, wholeUsage: refused, originalUsage: refused,
+			amendedUsage: refused, wholeAmendedUsage: refused, wholeWindowSettings: []string{refused}}
+	}
 	zeroCarry := providerZeroCarryStatementsFor(ctx, windowStart)
 	return map[string]string{
 		"companion origin exists":    origins.exists,
@@ -564,9 +572,10 @@ func contractHotClosePhase2TestChosen(ctx context.Context, windowStart time.Time
 // The state row alone moves each phase 2 reader, and only as far as it says:
 // nothing before the operator's step; with that step alone, only the zero carry
 // judge over a window that starts after close_set_from; the open readers and
-// the epoch reads' open side with the open set's complete time; the rest of the
-// epoch reads with a window the close set covers as well; and everything back
-// once the row is gone.
+// the epoch reads' open side with the open set's complete time; and everything
+// back once the row is gone. An epoch's window stays on
+// transfer_contract_closed_usage whatever the row says, and takes the close set
+// once that index is gone.
 func TestContractHotCloseStateRowAloneMovesThePhase2Readers(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -675,11 +684,11 @@ func TestContractHotCloseStateRowAloneMovesThePhase2Readers(t *testing.T) {
 		requireChosen("with an open set complete in an hour", before)
 		state(`UPDATE contract_hot_close_state SET open_set_complete_time = now() AT TIME ZONE 'UTC' - interval '1 second' WHERE singleton`)
 		requireChosen("with the open set, a window before the triggers", before, openSide, epochOpenSide)
-		requireChosen("with the open set, a window after the triggers", after, openSide, zeroCarrySide, epochSide)
+		requireChosen("with the open set, a window after the triggers", after, openSide, zeroCarrySide, epochOpenSide)
 		state(`UPDATE contract_hot_close_state SET open_set_complete_time = NULL, close_set_complete_time = now() AT TIME ZONE 'UTC' - interval '1 second' WHERE singleton`)
 		requireChosen("with the close set alone", before, zeroCarrySide)
 		contractHotCloseTestComplete(t, ctx)
-		requireChosen("with both sets", before, openSide, zeroCarrySide, epochSide)
+		requireChosen("with both sets", before, openSide, zeroCarrySide, epochOpenSide)
 
 		// an origin read needs its lingering set too
 		server.Db(ctx, func(conn server.PgConn) {
@@ -696,6 +705,15 @@ func TestContractHotCloseStateRowAloneMovesThePhase2Readers(t *testing.T) {
 
 		state(server.ContractHotCloseRollbackStateSql)
 		requireChosen("after the rollback", after)
+
+		// the indexes' part, without a change of the state row
+		server.Db(ctx, func(conn server.PgConn) {
+			server.RaisePgResult(conn.Exec(ctx, `INSERT INTO contract_hot_close_state (capture_time, close_set_from) VALUES (now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC')`))
+		})
+		contractHotCloseTestComplete(t, ctx)
+		requireChosen("with both sets again", before, openSide, zeroCarrySide, epochOpenSide)
+		contractHotCloseTestDropReplacedIndexes(t, ctx)
+		requireChosen("with both sets and no replaced index", before, openSide, zeroCarrySide, epochSide)
 	})
 }
 
@@ -850,8 +868,9 @@ func TestContractHotCloseCompanionsTakeTheirOriginsFromTheOpenSet(t *testing.T) 
 
 // An epoch's usage and census through the side tables are the original read's,
 // which keeps the previous statements: above and below the size of a whole
-// window, with and without the replaced indexes, and the refusal of an identity
-// that is both live and archived. The sums are the oracle's.
+// window, with the replaced indexes, when only the open side has moved, and
+// without them, and the refusal of an identity that is both live and archived.
+// The sums are the oracle's.
 func TestContractHotCloseEpochUsageMatchesTheOriginalRead(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -891,8 +910,10 @@ func TestContractHotCloseEpochUsageMatchesTheOriginalRead(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", label, err)
 				}
-				if !slices.ContainsFunc(reads, func(statement string) bool { return strings.Contains(statement, "FROM contract_close_set") }) {
-					t.Fatalf("%s: the epoch read does not use the close set: %q", label, reads)
+				for table, want := range map[string]bool{"contract_close_unstamped": true, "contract_close_set": stage == "without the indexes"} {
+					if slices.ContainsFunc(reads, func(statement string) bool { return strings.Contains(statement, "FROM "+table) }) != want {
+						t.Fatalf("%s: the epoch read uses %s: %t, want %t: %q", label, table, !want, want, reads)
+					}
 				}
 				read := requireStWholeWindowTestEqual(t, ctx, label, 17, start, window.end)
 				requireStWholeWindowTestOracle(t, ctx, label, start, window.end, read)
