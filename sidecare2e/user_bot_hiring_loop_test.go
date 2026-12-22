@@ -6,6 +6,7 @@ package sidecare2e
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -37,10 +38,13 @@ func (self *userBot2Pair) Generate(ctx context.Context, call *sidecar.InferCall,
 // child's next message waits in the lead's inbox, both are idle, and the lead's status says why.
 func TestE2eUserBot2ChildLoop(t *testing.T) {
 	reportUserCase(t, "BOT-2", "default")
+	closing := newCaseClose(t, "BOT-2", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model := newUserBotFileModel(t, nil)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world := NewWorld(t, DefaultWorldSettings())
+		worldSettings := DefaultWorldSettings()
+		worldSettings.CaseClose = closing
+		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
@@ -110,5 +114,22 @@ func TestE2eUserBot2ChildLoop(t *testing.T) {
 		if lead.Run().Tainted() || child.Run().Tainted() || len(harness.Agents()) != 2 {
 			t.Fatal("the loop tainted a run or launched another agent")
 		}
+		const sent = "message of the loop"
+		effects := closing.Effects()
+		for range userBot3TalkWakes {
+			effects.Did(sent, userBot2LoopLead)
+		}
+		for range userBot3TalkWakes + 1 {
+			effects.Did(sent, userBot2LoopChild)
+		}
+		effects.Read(sent, func(context.Context) ([]string, error) {
+			return slices.Concat(slices.Repeat([]string{userBot2LoopLead}, pair.lead.sentCount()),
+				slices.Repeat([]string{userBot2LoopChild}, pair.child.sentCount())), nil
+		})
+		showUserBotAgents(closing, "desktop", "what the lead heard", pair.lead.texts(), userBot2LoopChild)
+		plantUserBotWords(closing, map[string][]string{"an agent's name": {userBot2LoopChild}})
+		expectUserBotNetwork(closing, network, map[sidecar.Id]string{core.Identity().SidecarId: "desktop"},
+			"repo_create(agents) by desktop", "repo_create(agent) by desktop", "repo_create(vault) by desktop")
+		closing.finish(ctx, t)
 	})
 }
