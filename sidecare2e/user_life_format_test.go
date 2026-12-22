@@ -278,8 +278,9 @@ func TestE2eUserLife6FormatTurnOn(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("the tablet's app was never told that it needs an update")
 		}
-		if status := tablet.app.Core().ConfigFollower().Status(); status.UpgradeRequired != sidecar.AuthFeatureEnclaves || onAt <= status.Pin.GetVersion() {
-			t.Errorf("the tablet's app stands at %d of %d and says it lacks %q", status.Pin.GetVersion(), onAt, status.UpgradeRequired)
+		tabletLog := tablet.app.Core().ConfigFollower().Client()
+		if hold := tabletLog.Fork(); !hold.Held() || hold.UpgradeRequired != sidecar.AuthFeatureEnclaves || onAt <= tabletLog.Pin().GetVersion() {
+			t.Errorf("the tablet's app stands at %d of %d, held by %v", tabletLog.Pin().GetVersion(), onAt, hold)
 		}
 
 		// 4. The laptop signs for nobody on a network it can't read, and says why.
@@ -307,7 +308,7 @@ func TestE2eUserLife6FormatTurnOn(t *testing.T) {
 		laptop.profile.binary = current
 		laptop.Start(ctx, t)
 		laptop.AwaitConfig(ctx, t, onAt)
-		if status, err := laptop.run(ctx, "status"); err != nil || strings.Contains(status, "which this ur lacks") {
+		if status, err := laptop.run(ctx, "status"); err != nil || strings.Contains(status, "which this ur does not know") {
 			t.Errorf("the updated laptop's status: %v\n%s", err, status)
 		}
 		after := writeLife6Note(ctx, laptop, made, "updated.txt")
