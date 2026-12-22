@@ -64,27 +64,29 @@ func contractHotCloseFillTestDatabase(t testing.TB, ctx context.Context, count i
 	return contracts
 }
 
-// Requires both sets of the open side to hold exactly their contracts, with
-// every column the contract's; and with closeSet the close set too.
-func requireContractHotCloseFillExact(t testing.TB, ctx context.Context, closeSet bool) {
+// Requires each named side table to hold exactly its contracts, with every
+// column the contract's.
+func requireContractHotCloseFillExact(t testing.TB, ctx context.Context, tables ...string) {
 	t.Helper()
-	mirrors := [][3]string{
-		{"contract_open_set", contractOpenSetColumns, "outcome IS NULL"},
-		{"contract_close_unstamped", "contract_id, outcome", "outcome IS NOT NULL AND close_time IS NULL"},
+	mirrors := map[string][2]string{
+		"contract_open_set":        {contractOpenSetColumns, "outcome IS NULL"},
+		"contract_close_unstamped": {"contract_id, outcome", "outcome IS NOT NULL AND close_time IS NULL"},
+		"contract_close_set":       {contractCloseSetColumns, "close_time IS NOT NULL"},
 	}
-	if closeSet {
-		mirrors = append(mirrors, [3]string{"contract_close_set", contractCloseSetColumns, "close_time IS NOT NULL"})
-	}
-	for _, mirror := range mirrors {
+	for _, table := range tables {
+		mirror, ok := mirrors[table]
+		if !ok {
+			t.Fatalf("%s is no side table", table)
+		}
 		differences := testContractPartitionScalar[int64](t, ctx, fmt.Sprintf(`
 			SELECT count(*) FROM (
 				(SELECT %[2]s FROM %[1]s EXCEPT ALL SELECT %[2]s FROM transfer_contract WHERE %[3]s)
 				UNION ALL
 				(SELECT %[2]s FROM transfer_contract WHERE %[3]s EXCEPT ALL SELECT %[2]s FROM %[1]s)
 			) AS differences
-		`, mirror[0], mirror[1], mirror[2]))
+		`, table, mirror[0], mirror[1]))
 		if differences != 0 {
-			t.Fatalf("%s differs from its contracts in %d row(s)", mirror[0], differences)
+			t.Fatalf("%s differs from its contracts in %d row(s)", table, differences)
 		}
 	}
 }
@@ -194,7 +196,7 @@ func TestContractOpenSetFillRepairsACloseFromAnOlderSnapshot(t *testing.T) {
 		if complete := contractHotCloseFillTestCompleteTime(t, ctx, "open_set_complete_time"); complete == nil || report.CompleteTime == nil || !complete.Equal(*report.CompleteTime) {
 			t.Fatalf("the state row says %v, the report %v", complete, report.CompleteTime)
 		}
-		requireContractHotCloseFillExact(t, ctx, false)
+		requireContractHotCloseFillExact(t, ctx, "contract_open_set", "contract_close_unstamped")
 	})
 }
 
@@ -244,7 +246,7 @@ func TestContractOpenSetFillRepairsEveryKindOfDifference(t *testing.T) {
 		if repaired := report.Sides[0].Repaired; repaired.Missing != 1 || repaired.Stale != 1 || repaired.Different != 1 || report.Sides[1].Repaired.Different != 1 || report.Rounds != 2 {
 			t.Fatalf("repaired %+v and %+v in %d rounds", repaired, report.Sides[1].Repaired, report.Rounds)
 		}
-		requireContractHotCloseFillExact(t, ctx, false)
+		requireContractHotCloseFillExact(t, ctx, "contract_open_set", "contract_close_unstamped")
 
 		// a repeat does nothing, whatever it would find
 		contractHotCloseFillTestExec(t, ctx, `DELETE FROM contract_open_set WHERE contract_id = $1`, contracts.open[1])
@@ -286,7 +288,7 @@ func TestContractOpenSetFillWaitsForOlderTransactions(t *testing.T) {
 		if err != nil || report.CompleteTime == nil || report.Sides[0].Copied != 0 {
 			t.Fatalf("the next run = %+v, %v", report, err)
 		}
-		requireContractHotCloseFillExact(t, ctx, false)
+		requireContractHotCloseFillExact(t, ctx, "contract_open_set", "contract_close_unstamped")
 	})
 }
 
@@ -320,7 +322,7 @@ func TestContractHotCloseFillRefusesWithoutTheCapture(t *testing.T) {
 		if report, err := FillContractOpenSet(ctx, false, contractHotCloseFillTestSettings(), testContractPartitionLogf(t)); err != nil || report.Sides[0].Copied != 1 {
 			t.Fatalf("the fill with every trigger = %+v, %v", report, err)
 		}
-		requireContractHotCloseFillExact(t, ctx, false)
+		requireContractHotCloseFillExact(t, ctx, "contract_open_set", "contract_close_unstamped")
 
 		// a capture that started again since the run began is not completed
 		contractHotCloseFillTestExec(t, ctx, `UPDATE contract_hot_close_state SET open_set_complete_time = NULL`)
@@ -394,7 +396,7 @@ func TestContractCloseSetCompletes(t *testing.T) {
 		if complete := contractHotCloseFillTestCompleteTime(t, ctx, "open_set_complete_time"); complete != nil {
 			t.Fatal("the completion of the close set completed the open set")
 		}
-		requireContractHotCloseFillExact(t, ctx, true)
+		requireContractHotCloseFillExact(t, ctx, "contract_close_set")
 		repeat, err := CompleteContractCloseSet(ctx, false, contractHotCloseFillTestSettings(), testContractPartitionLogf(t))
 		if err != nil || !repeat.AlreadyComplete {
 			t.Fatalf("the repeat = %+v, %v", repeat, err)

@@ -137,16 +137,18 @@ func TestContractCloseSetDaysFollowTheirContracts(t *testing.T) {
 
 		// a close from before the triggers that a later change captures, from a
 		// day without a leaf
+		closeAt := func(contractId Id, at time.Time) {
+			testInsertContractRows(t, ctx, contractId, false)
+			contractHotCloseFillTestExec(t, ctx, `UPDATE transfer_contract SET outcome = 'canceled', close_time = $2 WHERE contract_id = $1`, contractId, at)
+		}
 		unleafed := testContractIdAt(now.AddDate(0, 0, -30))
-		testInsertContractRows(t, ctx, unleafed, true)
-		contractHotCloseFillTestExec(t, ctx, `UPDATE transfer_contract SET close_time = $2 WHERE contract_id = $1`, unleafed, now.AddDate(0, 0, -30))
+		closeAt(unleafed, now.AddDate(0, 0, -30))
 		contractHotCloseFillTestExec(t, ctx, ContractHotCloseOperatorSql)
 		contractHotCloseFillTestExec(t, ctx, `UPDATE transfer_contract SET source_id = $2 WHERE contract_id = $1`, unleafed, NewId())
 		current := testContractIdAt(now)
 		testInsertContractRows(t, ctx, current, true)
 		kept := testContractIdAt(keptDay)
-		testInsertContractRows(t, ctx, kept, true)
-		contractHotCloseFillTestExec(t, ctx, `UPDATE transfer_contract SET close_time = $2 WHERE contract_id = $1`, kept, keptDay)
+		closeAt(kept, keptDay)
 		for contractId, want := range map[Id]string{
 			unleafed: PartitionDefaultLeafName(contractCloseSetTable),
 			current:  contractCloseSetTestLeaf(now),
@@ -203,10 +205,11 @@ func TestContractCloseSetLocksOfACreateAndADrop(t *testing.T) {
 			t.Fatal(err)
 		}
 		contractHotCloseFillTestExec(t, ctx, ContractHotCloseOperatorSql)
-		contractId := testContractIdAt(now)
+		contractId, laterContractId := testContractIdAt(now), testContractIdAt(now)
 		testInsertContractRows(t, ctx, contractId, false)
+		testInsertContractRows(t, ctx, laterContractId, false)
 		var dropErr error
-		contractHotCloseTx := func(tx PgTx) {
+		Tx(ctx, func(tx PgTx) {
 			RaisePgResult(tx.Exec(ctx, `SET LOCAL lock_timeout = '2s'`))
 			RaisePgResult(tx.Exec(ctx, `UPDATE transfer_contract SET outcome = 'canceled', close_time = $2 WHERE contract_id = $1`, contractId, now))
 			later := family.RangeAt(now.AddDate(0, 0, 5))
@@ -214,11 +217,9 @@ func TestContractCloseSetLocksOfACreateAndADrop(t *testing.T) {
 				t.Fatalf("a create waits for a close under way: %v", err)
 			}
 			_, dropErr = family.DropRange(ctx, oldDay)
-			// the close goes on after both
-			RaisePgResult(tx.Exec(ctx, `UPDATE transfer_contract SET outcome = NULL, close_time = NULL WHERE contract_id = $1`, contractId))
-			RaisePgResult(tx.Exec(ctx, `UPDATE transfer_contract SET outcome = 'canceled', close_time = $2 WHERE contract_id = $1`, contractId, now))
-		}
-		Tx(ctx, contractHotCloseTx, TxReadCommitted, OptNoRetry())
+			// the transaction goes on closing after both
+			RaisePgResult(tx.Exec(ctx, `UPDATE transfer_contract SET outcome = 'canceled', close_time = $2 WHERE contract_id = $1`, laterContractId, now))
+		}, TxReadCommitted, OptNoRetry())
 		if dropErr == nil || !contractPartitionLockBusy(dropErr) {
 			t.Fatalf("a drop under a close ended with %v, want a lock timeout", dropErr)
 		}
@@ -229,8 +230,10 @@ func TestContractCloseSetLocksOfACreateAndADrop(t *testing.T) {
 		if dropped, err := family.DropRange(ctx, oldDay); err != nil || !slices.Equal(dropped, []string{leaf}) {
 			t.Fatalf("the next drop took %v: %v", dropped, err)
 		}
-		if got := contractCloseSetTestLeafOf(t, ctx, contractId); got != contractCloseSetTestLeaf(now) {
-			t.Fatalf("the close is in %q", got)
+		for _, closed := range []Id{contractId, laterContractId} {
+			if got := contractCloseSetTestLeafOf(t, ctx, closed); got != contractCloseSetTestLeaf(now) {
+				t.Fatalf("a close is in %q", got)
+			}
 		}
 	})
 }
@@ -345,5 +348,80 @@ func TestCloseEvidenceWeekBlockerReadsTheOpenSet(t *testing.T) {
 		requireBlocker("the side row is back", closeEvidenceBlockerUnresolved)
 		contractHotCloseFillTestExec(t, ctx, `UPDATE transfer_contract SET outcome = 'canceled', close_time = $2 WHERE contract_id = $1`, unresolved, now)
 		requireBlocker("the contract is resolved", "")
+	})
+}
+
+// Why the leaf's fillfactor is what it is: contracts with the row widths of
+// Main's, open about 182 bytes and closed about 422, inserted in creation order
+// and closed in any order, all close on their own page, and so HOT once no index
+// reads what a close writes. On a leaf without a fillfactor most of them move.
+func TestContractDayLeafFillfactorKeepsClosesOnTheirPage(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		Testing_PartitionContracts(ctx)
+		for _, index := range contractHotCloseTestReplacedIndexes {
+			contractHotCloseFillTestExec(t, ctx, `DROP INDEX `+index)
+		}
+		contractHotCloseFillTestExec(t, ctx, `DROP INDEX IF EXISTS transfer_contract_open_source_id`)
+		contractHotCloseFillTestExec(t, ctx, ContractHotCloseOperatorSql)
+
+		const contracts, batches = 4000, 40
+		// closes that left their page, and the average widths before and after
+		run := func(day time.Time, prepare func(leaf string)) (moved int64, openWidth float64, closedWidth float64) {
+			t.Helper()
+			if created, err := contractPartitionFamily.EnsureRangeFor(ctx, day); err != nil || len(created) == 0 {
+				t.Fatalf("created %v: %v", created, err)
+			}
+			leaf := contractPartitionFamily.LeafName("transfer_contract", contractPartitionFamily.RangeAt(day))
+			prepare(leaf)
+			start := contractPartitionFamily.RangeAt(day).Lower
+			contractHotCloseFillTestExec(t, ctx, `
+				INSERT INTO transfer_contract (
+					contract_id, source_network_id, source_id, destination_network_id, destination_id, payer_network_id,
+					transfer_byte_count, create_time, expiration_time, usage_origin_is_source
+				)
+				SELECT
+					(lpad(to_hex(floor(extract(epoch FROM $1::timestamp + n * interval '1 second') * 1000)::bigint), 12, '0') || substr(md5(n::text), 1, 20))::uuid,
+					gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(),
+					134217728, $1::timestamp + n * interval '1 second', $1::timestamp + n * interval '1 second' + interval '1 hour', true
+				FROM generate_series(1, $2::int) AS n
+			`, start, contracts)
+			width := fmt.Sprintf(`SELECT avg(pg_column_size(contract))::float8 FROM %s AS contract`, leaf)
+			openWidth = testContractPartitionScalar[float64](t, ctx, width)
+			pages := leaf + "_test_pages"
+			contractHotCloseFillTestExec(t, ctx, fmt.Sprintf(`CREATE TABLE %s AS SELECT contract_id, (ctid::text::point)[0] AS page FROM %s`, pages, leaf))
+			for batch := range batches {
+				if closed := contractHotCloseFillTestExec(t, ctx, `
+					UPDATE transfer_contract SET outcome = 'settled', close_time = create_time + interval '1 hour', dispute = false,
+						provider_usage = jsonb_build_object('version', 1, 'byte_count', 1048576, 'providers', jsonb_build_array(jsonb_build_object(
+							'client_id', gen_random_uuid(), 'network_id', gen_random_uuid(), 'byte_count', 1048576)))
+					WHERE contract_id IN (SELECT contract_id FROM `+pages+` ORDER BY md5(contract_id::text) OFFSET $1 LIMIT $2)
+				`, batch*contracts/batches, contracts/batches); closed != contracts/batches {
+					t.Fatalf("closed %d contracts", closed)
+				}
+			}
+			closedWidth = testContractPartitionScalar[float64](t, ctx, width)
+			moved = testContractPartitionScalar[int64](t, ctx, fmt.Sprintf(`
+				SELECT count(*) FROM %s AS contract JOIN %s AS before ON before.contract_id = contract.contract_id
+				WHERE (contract.ctid::text::point)[0] <> before.page
+			`, leaf, pages))
+			return
+		}
+		day := NowUtc().AddDate(0, 0, ContractPartitionAheadDays+1)
+		moved, openWidth, closedWidth := run(day, func(string) {})
+		if openWidth < 160 || 205 < openWidth || closedWidth < 370 || 470 < closedWidth {
+			t.Fatalf("an open row has %.0f bytes and a closed one %.0f, want about 182 and 422, as Main's", openWidth, closedWidth)
+		}
+		t.Logf("fillfactor %d: %d of %d closes moved, rows of %.0f and %.0f bytes", contractHotCloseLeafFillfactor, moved, contracts, openWidth, closedWidth)
+		if contracts/100 < moved {
+			t.Errorf("at fillfactor %d, %d of %d closes left their page", contractHotCloseLeafFillfactor, moved, contracts)
+		}
+		moved, _, _ = run(day.AddDate(0, 0, 1), func(leaf string) {
+			contractHotCloseFillTestExec(t, ctx, fmt.Sprintf(`ALTER TABLE %s SET (fillfactor = 100)`, leaf))
+		})
+		t.Logf("fillfactor 100: %d of %d closes moved", moved, contracts)
+		if moved < contracts/2 {
+			t.Errorf("without a fillfactor only %d of %d closes left their page, so the test proves nothing", moved, contracts)
+		}
 	})
 }

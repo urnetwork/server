@@ -221,8 +221,11 @@ func contractCloseCanBeHotIn(ctx context.Context, conn PgQuerier) (canBeHot bool
 // The fillfactor of a new transfer_contract leaf once a close can be HOT. A
 // close is one where its new version fits on the row's own page, so an insert
 // leaves the room the closes of its page's rows need; the versions they replace
-// are pruned as the page fills.
-const contractHotCloseLeafFillfactor = 60
+// are pruned as the page fills. An open row takes about 188 bytes with its line
+// pointer and a closed one about 432, so a page holds the closes of 18 rows,
+// the last one's old version beside its new one, and 18 open rows fill 42% of
+// it. A closed leaf is no larger for it: 18 or 19 closed rows are a full page.
+const contractHotCloseLeafFillfactor = 42
 
 // The storage settings of table's new day leaf: template's, the newest
 // leaf's, and for transfer_contract a fillfactor once a close can be HOT

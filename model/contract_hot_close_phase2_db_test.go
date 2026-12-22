@@ -833,7 +833,12 @@ func TestContractHotCloseEpochUsageMatchesTheOriginalRead(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		contractHotCloseTestDatabase(t, ctx)
+		// unpartitioned: the seeded ids are digests, of no contract day
+		contractHotCloseReads.forget()
+		t.Cleanup(contractHotCloseReads.forget)
+		server.Db(ctx, func(conn server.PgConn) {
+			server.RaisePgResult(conn.Exec(ctx, server.ContractHotCloseOperatorSql))
+		})
 		contractHotCloseTestComplete(t, ctx)
 		start := server.NowUtc().Truncate(time.Hour).Add(-3 * time.Hour)
 		providers := newStWholeWindowTestProviders()

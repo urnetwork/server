@@ -92,12 +92,24 @@ func TestContractHotClosePhase2SideStatementsReadContractsByPrimaryKey(t *testin
 			}
 			planned[reader.side] = true
 			for _, generic := range []bool{false, true} {
+				// a bare existence check that the previous statement makes too:
+				// the census hashes this fixture's few contract ids
+				previous := map[string]bool{}
+				previousNodes, _ := contractHotCloseTestPlan(t, ctx, reader.legacy, generic, reader.args...)
+				for _, node := range previousNodes {
+					if node.Filter == "" && node.IndexCondition == "" && node.RecheckCondition == "" {
+						previous[node.NodeType+" "+node.Relation+" "+node.Index] = true
+					}
+				}
 				nodes, raw := contractHotCloseTestPlan(t, ctx, reader.side, generic, reader.args...)
 				sideReads := 0
 				for _, node := range nodes {
 					table := contractHotCloseTestParent(node.Relation)
 					switch table {
 					case "transfer_contract":
+						if node.Filter == "" && node.IndexCondition == "" && previous[node.NodeType+" "+node.Relation+" "+node.Index] {
+							continue
+						}
 						if node.NodeType != "Index Scan" && node.NodeType != "Index Only Scan" || !primaryKeys[node.Index] || !strings.Contains(node.IndexCondition, "contract_id = ") {
 							t.Fatalf("%s (generic %t) reads contracts by %s of %q on %q:\n%s", reader.name, generic, node.NodeType, node.Index, node.IndexCondition, raw)
 						}
@@ -114,6 +126,23 @@ func TestContractHotClosePhase2SideStatementsReadContractsByPrimaryKey(t *testin
 			}
 		}
 		t.Logf("%d statements planned", len(planned))
+
+		// each lookup of an epoch's contract reads one day's leaf, not one
+		// lookup in every leaf
+		nodes, raw := stWholeWindowPlanOf(t, ctx, stEpochUsageSideStatements, true, f.now.Add(-2*time.Hour), f.now.Add(time.Minute))
+		ids, lookups, leaves := 0.0, 0.0, 0
+		for _, node := range nodes {
+			switch contractHotCloseTestParent(node.Relation) {
+			case "transfer_contract":
+				lookups += node.Loops
+				leaves += 1
+			case "contract_close_set":
+				ids += node.Rows * node.Loops
+			}
+		}
+		if ids < 10 || lookups != ids || leaves < 2 {
+			t.Fatalf("%.0f contracts took %.0f lookups over %d leaves:\n%s", ids, lookups, leaves, raw)
+		}
 	})
 }
 
