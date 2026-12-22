@@ -201,9 +201,12 @@ func TestE2eUserModel3Phone(t *testing.T) {
 			t.Fatal(err)
 		}
 		var tool struct {
-			Data sidecar.ComputeBalanceToolAnswer `json:"data"`
+			Data struct {
+				Balance sidecar.ComputeBalanceToolAnswer `json:"balance"`
+			} `json:"data"`
 		}
-		if err := json.Unmarshal(structured, &tool); err != nil || tool.Data.State != sidecar.ComputeAccountStateActive || !tool.Data.CanPay ||
+		// The fixture's credit is under the amount an account counts as low.
+		if err := json.Unmarshal(structured, &tool); err != nil || tool.Data.Balance.State != sidecar.ComputeAccountStateLow || !tool.Data.Balance.CanPay ||
 			bytes.Contains(encoded, []byte(strconv.FormatInt(directFixtureFunding-spent, 10))) {
 			t.Fatalf("the agent's view of the balance: %s, %v", encoded, err)
 		}

@@ -294,7 +294,7 @@ func runUserModel4Case(t *testing.T, settings *teeComputeWorldSettings, run func
 			world.serviceLog.Forbid(name, []byte(text))
 		}
 		running := dana.caller.device.Sidecar()
-		dana.cli = newUserModelPolicyCli(t, ctx, executable, running, sidecar.HarnessDaemonMethods()...)
+		dana.cli = newUserModelPolicyCli(t, ctx, executable, running, userCacheRunHarnessMethods(running)...)
 		native, err := running.Harness()
 		if err != nil {
 			t.Fatal(err)

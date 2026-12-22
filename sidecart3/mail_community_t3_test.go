@@ -72,13 +72,14 @@ func runMailT3Cases(t *testing.T, cases ...func(t testing.TB, net *sidecartest.N
 }
 
 // An FS-137 case on a T3 Net: the Net's clock and Redis, and a label of the case's own, so its {mxr_<label>} meets no
-// other run's on the private Redis.
+// other run's on the private Redis, with the mailbox's address under it.
 func mailT3Fs137(run func(t testing.TB, settings *mailworld.MailCommunityWorldSettings)) func(t testing.TB, net *sidecartest.Net) {
 	return func(t testing.TB, net *sidecartest.Net) {
 		t.Helper()
 		id := strings.ReplaceAll(server.NewId().String(), "-", "")
 		mail := mailworld.DefaultMailWorldSettings()
 		mail.Label = "fs137" + id[len(id)-12:]
+		mail.Addresses = []string{"ann@" + mail.Label + "." + mail.Root}
 		run(t, &mailworld.MailCommunityWorldSettings{Mail: mail, Clock: net.Clock(), Redis: net.Host().Redis})
 	}
 }

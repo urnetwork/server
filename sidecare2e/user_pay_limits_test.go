@@ -32,6 +32,7 @@ import (
 // against his network.
 func TestE2eUserPay6Names(t *testing.T) {
 	requireLoopbackOnly(t, "the PAY-6 names")
+	qualification := readTierQualification(t, "PAY-6", "default", 1)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		// Team's limits are what a full Pro plan is offered
 		defer worldInstallTeamLimits(DefaultWorldTeamSidecarLimits())()
@@ -73,6 +74,7 @@ func TestE2eUserPay6Names(t *testing.T) {
 		requireRecordRefused(quotaDowngradeOverHost, 1)
 		requirePublishRefused(quotaDowngradeOverHost, 1)
 
+		restartPayEvs(t, world, qualification)
 		purchase := store.subscribe(ctx)
 		if err := names.setRecord(quotaDowngradeOverHost); err != nil {
 			t.Fatalf("Sam's second record on Pro: %v", err)
@@ -92,15 +94,19 @@ func TestE2eUserPay6Names(t *testing.T) {
 			t.Fatal("reaching his limits, or his plan's end, opened a case against Sam")
 		}
 	})
+	qualification.finish(t)
 }
 
 // Community sends to one recipient a day. Sam's second message waits for the next UTC day, and one he writes after he
 // buys Pro goes out at once.
 func TestE2eUserPay6Sends(t *testing.T) {
 	requireLoopbackOnly(t, "the PAY-6 sends")
+	qualification := readTierQualification(t, "PAY-6", "default", 1)
 	runUserMailDailyQuota(t, func(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, name string) {
+		restartPayEvs(t, world, qualification)
 		openUserPay6AppStore(t, world, network, name).subscribe(ctx)
 	})
+	qualification.finish(t)
 }
 
 // Asks for a public publish of host for lasting from Sam's laptop as `ur bridge public-tls` asks it, approves it on his
