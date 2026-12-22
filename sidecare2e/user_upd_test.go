@@ -65,6 +65,10 @@ func TestE2eUserUpd1(t *testing.T) {
 		updRestart(ctx, tb, on)
 		var checked *updState
 		if err := s5Wait(ctx, func() error {
+			// the count is read first, so a request of the minute itself never reads as early
+			if early := len(kit.Site.RequestsSince(asked)); early != 0 && time.Now().Add(offset).Before(due) {
+				tb.Fatalf("the daemon sent %d requests before its minute, %s", early, due)
+			}
 			if checked = updStateOf(tb, on, ""); checked.CheckedAt.Before(due) {
 				return fmt.Errorf("the last check was at %s, and the next is due at %s", checked.CheckedAt, checked.NextCheckAt)
 			}
@@ -78,12 +82,10 @@ func TestE2eUserUpd1(t *testing.T) {
 		read := []string{}
 		for _, request := range kit.Site.RequestsSince(asked) {
 			read = append(read, path.Base(request.Path))
-			if at := request.At.Add(offset); at.Before(due) {
-				tb.Errorf("the daemon read %s at %s, before its minute, %s", request.Path, at, due)
-			}
 		}
 		slices.Sort(read)
-		if want := []string{"SHA256SUMS", "SHA256SUMS.mldsa", "SHA256SUMS.sig", "latest.json"}; !slices.Equal(read, want) {
+		// the last asks whether another pair of release keys follows the one ur has, and none does (§45.7)
+		if want := []string{"SHA256SUMS", "SHA256SUMS.mldsa", "SHA256SUMS.sig", "latest.json", "release-keys-2.json"}; !slices.Equal(read, want) {
 			tb.Errorf("the daily check read %q, want %q", read, want)
 		}
 		if err := kit.Site.CheckAnonymous(asked, "dana", on.Binding.SidecarId.String()); err != nil {
