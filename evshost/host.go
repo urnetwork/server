@@ -153,6 +153,8 @@ type HostDeps struct {
 	ReceiptKeys *evsservice.ReceiptKeys
 	// evs-7's service log. nil: through glog, one line a request.
 	ServiceLog evsservice.EvsServiceLog
+	// Told each request's transfer counts by part once it ends (evsservice.TransferMeterRecorder). nil: none.
+	TransferRecorder evsservice.TransferMeterRecorder
 	// Whether the clusters are ready, beside the engine's own probe of the first. nil: the engine's probe alone,
 	// as for a store that keeps no sentinel. RunHost gives HostClusters.Ready.
 	ClustersReady func() bool
@@ -346,6 +348,8 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 		GateViews:  deps.GateViews,
 		Purge:      purgeSink,
 		Holds:      holds,
+
+		TransferRecorder: deps.TransferRecorder,
 	})
 	if err != nil {
 		return fail(err)
