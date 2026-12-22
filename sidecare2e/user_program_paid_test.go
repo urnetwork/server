@@ -118,8 +118,14 @@ func (self *prog2Paid) save(ctx context.Context, t testing.TB) {
 func (self *prog2Paid) schedule(ctx context.Context, t testing.TB, runNanoUsd uint64, says ...string) {
 	t.Helper()
 	programs := self.app.Programs()
-	raw, err := programs.ReviewSchedule(self.program.Id.String(), string(userProgramJson(t, &sidecar.ProgramPageScheduleRequest{
-		Trigger: prog2Trigger, Zone: self.home.String(), Runner: self.core.Identity().SidecarId.String(), RunnerName: "Sam's laptop",
+	// new terms are for the schedule the program's page shows, when it has one
+	raw, err := programs.Show(self.program.Id.String())
+	scheduleId := ""
+	if current := userReviewJson[sidecar.ProgramPage](t, raw, err).Schedule; current != nil && current.ScheduleId != nil {
+		scheduleId = current.ScheduleId.String()
+	}
+	raw, err = programs.ReviewSchedule(self.program.Id.String(), string(userProgramJson(t, &sidecar.ProgramPageScheduleRequest{
+		ScheduleId: scheduleId, Trigger: prog2Trigger, Zone: self.home.String(), Runner: self.core.Identity().SidecarId.String(), RunnerName: "Sam's laptop",
 		Tools: self.program.Agents[0].Spec.Tools, Scope: &sidecar.ProgramStandingScope{}, RunBudgetNanoUsd: runNanoUsd, MonthBudgetNanoUsd: prog2PaidMonthNanoUsd,
 	})))
 	review := userReviewJson[sidecar.ProgramPageScheduleReview](t, raw, err)
