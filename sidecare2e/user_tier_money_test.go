@@ -63,7 +63,12 @@ func runTierMoney(t *testing.T, caseId string, configure func(*WorldSettings), r
 	qualification := readTierQualification(t, caseId, "default", 1)
 	var space *sdk.NetworkSpace
 	clock := sidecartest.NewFakeClock(time.Now().UTC().Truncate(time.Second))
-	child, parent := runComputeLedgerStripeWithClock(t, nil, func(t testing.TB) *computeLedgerWorld {
+	stores := computetest.DefaultFakeStoresSettings()
+	// The Team's own prices, as the private checkout in user_pay_plans_test.go sells them.
+	stores.Stripe.Paygo.TeamBasePriceId, stores.Stripe.Paygo.TeamBaseUnitAmount = userPay6BasePrice, userPay6MonthlyCents
+	stores.Stripe.Paygo.TeamSeatPriceId, stores.Stripe.Paygo.TeamSeatUnitAmount = userPay6SeatPrice, userPay6MonthlyCents
+	stores.Stripe.Paygo.TeamIncludedSeats = userPay6IncludedSeats
+	child, parent := runComputeLedgerStripeWithStores(t, nil, func(t testing.TB) *computeLedgerWorld {
 		world, opened := newUserSdkWorld(t, func(settings *WorldSettings) {
 			configureComputeLedgerWorld(settings, "")
 			if configure != nil {
@@ -77,7 +82,7 @@ func runTierMoney(t *testing.T, caseId string, configure func(*WorldSettings), r
 			t.Fatalf("start the compute block behind the SDK's ingress: %v", err)
 		}
 		return ledger
-	}, clock, func(ctx context.Context, fixture *computeLedgerStripeFixture) {
+	}, clock, stores, func(ctx context.Context, fixture *computeLedgerStripeFixture) {
 		world := &tierMoneyWorld{computeLedgerStripeFixture: fixture, space: space, stripeClock: clock, qualification: qualification}
 		world.advance(0)
 		world.seedSeller(ctx, map[string]int64{"cpu-1": tierCpu1ProviderHourNanoUsd})

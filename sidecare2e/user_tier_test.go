@@ -84,6 +84,9 @@ func TestE2eUserTier16(t *testing.T) {
 		}
 		world.payPlan(ctx, checkoutUrl, "dana-card")
 
+		// The processor's account of her metered blocks, from her setup on.
+		var customer string
+		meter := func() *computetest.FakeStripePaygo { return world.stripe.Paygo(customer) }
 		readPaygo := func(state string, limit int64, blocks int64, firstPaid bool) {
 			t.Helper()
 			for label, read := range map[string]func() (string, error){
@@ -98,7 +101,7 @@ func TestE2eUserTier16(t *testing.T) {
 					t.Fatalf("%s reads %+v, want %s with %d blocks of a cap of %d", label, row, state, blocks, limit)
 				}
 			}
-			if _, _, _, count := world.stripe.PaygoUsage(); int64(count) != blocks {
+			if _, _, count, _ := meter().Usage(); count != blocks {
 				t.Fatalf("the processor holds %d metered blocks, want %d", count, blocks)
 			}
 		}
@@ -161,18 +164,19 @@ func TestE2eUserTier16(t *testing.T) {
 		if !ok || rail == nil {
 			t.Fatal("the API installed no pay as you go processor")
 		}
-		customer, err := rail.ComputeStripeCustomer(ctx, dana.NetworkId, dana.OwnerUserId)
+		customer, err = rail.ComputeStripeCustomer(ctx, dana.NetworkId, dana.OwnerUserId)
 		if err != nil {
 			t.Fatal(err)
 		}
-		world.stripe.OpenPaygo(customer, "", 0)
+		// Her card is good for the setup, and declines its first invoice.
+		world.stripe.EnablePaygo(&computetest.FakeStripeCard{Label: "dana-meter-card", Behavior: computetest.FakeStripeCardDeclines})
 		setLimits := func(change map[string]any) {
 			t.Helper()
 			status, page := world.webPaygo(ctx, web, tierWebOrigin(), change)
 			if status != http.StatusOK || page.CheckoutUrl == "" {
 				t.Fatalf("ur.io's form with %v answered HTTP %d, %+v", change, status, page)
 			}
-			if err := world.stripe.CompletePaygo(); err != nil {
+			if err := meter().CompleteSetup(); err != nil {
 				t.Fatal(err)
 			}
 			deliverComputeStripeEvent(t, ctx, world.stripe, "checkout.session.completed")
@@ -231,7 +235,7 @@ func TestE2eUserTier16(t *testing.T) {
 					t.Fatal("a dropped meter event read as sent")
 				}
 				world.route.beforeForward.Store(nil)
-				if _, _, _, count := world.stripe.PaygoUsage(); count != 0 {
+				if _, _, count, _ := meter().Usage(); count != 0 {
 					t.Fatalf("the dropped event left %d metered blocks", count)
 				}
 				world.qualification.faults++
@@ -246,10 +250,13 @@ func TestE2eUserTier16(t *testing.T) {
 			}
 		}
 
-		// At $50 the processor invoices early. Until that first invoice is paid
-		// no block follows, so work that would pass $60 is refused.
-		if _, _, billAt, _ := world.stripe.PaygoUsage(); billAt != 10 {
-			t.Fatalf("the processor invoices at %d blocks, want 10", billAt)
+		// At $50 the processor invoices early, and her card declines. Until that
+		// first invoice is paid no block follows, so work that would pass $60 is
+		// refused, before the processor's word of the failure as after it.
+		early := meter().Invoices()
+		if _, billAt, _, uninvoiced := meter().Usage(); billAt != 10 || uninvoiced != 0 || len(early) != 1 || early[0].Reason != "subscription_threshold" ||
+			early[0].Blocks != 10 || early[0].Amount != 5000 || early[0].Status != "open" {
+			t.Fatalf("the processor invoices at %d blocks and left %d uninvoiced: %+v", billAt, uninvoiced, early)
 		}
 		spend(tierBlock)
 		sweep("limited")
@@ -278,19 +285,19 @@ func TestE2eUserTier16(t *testing.T) {
 			t.Fatalf("the sheet where the store allows no link: %+v", sheet)
 		}
 
-		// The first invoice fails. Its retries run with pay as you go suspended,
-		// and nothing is reversed until the failure is final.
+		// The first invoice's failure arrives. Its retries run with pay as you go
+		// suspended, and nothing is reversed until the failure is final.
 		world.advance(time.Second)
-		if err := world.stripe.InvoicePaygo("in_tier16_first", "invoice.payment_failed", 10); err != nil {
-			t.Fatal(err)
-		}
 		deliverComputeStripeEvent(t, ctx, world.stripe, "invoice.payment_failed")
 		readPaygo("suspended", 40*computeLedgerCredit, 10, false)
 		requireSpent(10)
 		if status, page := world.webPaygo(ctx, web, tierWebOrigin(), on); status == http.StatusOK || page.CheckoutUrl != "" {
 			t.Fatalf("a suspended payer opened a new setup: HTTP %d, %+v", status, page)
 		}
-		if err := world.stripe.InvoicePaygo("in_tier16_first", "invoice.marked_uncollectible", 10); err != nil {
+		if paid, err := meter().Retry(early[0].Id); err != nil || paid {
+			t.Fatalf("the retry of a declined invoice: paid %t, %v", paid, err)
+		}
+		if err := meter().Uncollectible(early[0].Id); err != nil {
 			t.Fatal(err)
 		}
 		deliverComputeStripeEvent(t, ctx, world.stripe, "invoice.marked_uncollectible")
@@ -377,11 +384,13 @@ func TestE2eUserTier17(t *testing.T) {
 		if subscription == nil {
 			t.Fatal("acme's paid Team left no subscription")
 		}
-		world.stripe.OpenTeamPaygo(&computetest.FakeStripeTeam{
-			SubscriptionId: subscription.SubscriptionId, CustomerId: subscription.CustomerId, NetworkId: team.NetworkId.String(), Anchor: subscription.AnchorTime,
-			BasePriceId: userPay6BasePrice, SeatPriceId: userPay6SeatPrice, BaseCents: userPay6MonthlyCents, SeatCents: userPay6MonthlyCents,
-			IncludedSeats: userPay6IncludedSeats, Seats: userPay6IncludedSeats,
+		meter, err := world.stripe.OpenPaygoAccount(&computetest.FakeStripePaygoArgs{
+			CustomerId: subscription.CustomerId, TeamNetworkId: team.NetworkId.String(), Seats: userPay6IncludedSeats,
+			TeamSubscriptionId: subscription.SubscriptionId, TeamPeriodEnd: subscription.AnchorTime,
 		})
+		if err != nil {
+			t.Fatal(err)
+		}
 		door := world.openStripeDoor()
 		// The month's first block follows the payment that opened the month.
 		world.advance(max(0, now.Sub(world.clock.Now())))
@@ -441,13 +450,13 @@ func TestE2eUserTier17(t *testing.T) {
 		if status != http.StatusOK || page.CheckoutUrl == "" {
 			t.Fatalf("Dee's form answered HTTP %d, %+v", status, page)
 		}
-		if err := world.stripe.CompletePaygo(); err != nil {
+		if err := meter.CompleteSetup(); err != nil {
 			t.Fatal(err)
 		}
 		deliverComputeStripeEvent(t, ctx, world.stripe, "checkout.session.completed")
 		readPaygo("on", teamCap, 0, false)
-		if id, seats, billAt, _ := world.stripe.PaygoUsage(); id != subscription.SubscriptionId || seats != userPay6IncludedSeats || billAt != 10 {
-			t.Fatalf("the compute item is on %s with %d seats, billed at %d blocks, want the Team's own %s", id, seats, billAt, subscription.SubscriptionId)
+		if seats, billAt, _, _ := meter.Usage(); meter.Subscription() != subscription.SubscriptionId || seats != userPay6IncludedSeats || billAt != 10 {
+			t.Fatalf("the compute item is on %s with %d seats, billed at %d blocks, want the Team's own %s", meter.Subscription(), seats, billAt, subscription.SubscriptionId)
 		}
 
 		booked := 0
@@ -528,19 +537,19 @@ func TestE2eUserTier17(t *testing.T) {
 
 		// The period ends: one invoice carries the seats and the nine blocks. The
 		// Team's renewal books its own lines, and the blocks count as paid.
-		settle := func(invoiceId string, start time.Time, blocks int64, fault bool) time.Time {
+		settle := func(months int, blocks int64, fault bool) {
 			t.Helper()
-			end := subscription.AnchorTime
-			if !start.Before(end) {
-				end = start.AddDate(0, 1, 0)
-			}
+			end := meter.PeriodEnd()
 			world.advance(end.Sub(world.clock.Now()))
-			bill, err := world.stripe.InvoiceTeam(invoiceId, start, end)
+			invoiceId, err := meter.Renew()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if bill.Seats != userPay6IncludedSeats || bill.Blocks != blocks || bill.BlockCents != blocks*500 || bill.TotalCents != userPay6MonthlyCents+blocks*500 {
-				t.Fatalf("the Team's invoice bills %+v, want its %d seats and %d blocks", bill, int64(userPay6IncludedSeats), blocks)
+			bills := meter.Invoices()
+			bill := bills[len(bills)-1]
+			if len(bills) != months || bill.Id != invoiceId || bill.Reason != "subscription_cycle" || bill.Status != "paid" ||
+				bill.Seats != userPay6IncludedSeats || bill.Blocks != blocks || bill.BlocksAmount != blocks*500 || bill.Amount != userPay6MonthlyCents+blocks*500 {
+				t.Fatalf("after %d months the Team has %d invoices, the last %+v, want its %d seats and %d blocks on it", months, len(bills), bill, int64(userPay6IncludedSeats), blocks)
 			}
 			if fault {
 				// The processor drops the API's read of the invoice after its blocks
@@ -575,9 +584,8 @@ func TestE2eUserTier17(t *testing.T) {
 			if renewals != 1 || revenue != userPay6MonthlyCents*7_000_000 {
 				t.Fatalf("the invoice booked %d renewals and %d of Team revenue", renewals, revenue)
 			}
-			return end
 		}
-		monthEnd := settle("in_tier17_first", subscription.StartTime, 9, world.qualification.chaos)
+		settle(1, 9, world.qualification.chaos)
 		readPaygo("on", teamCap, 0, true)
 		readBalance(tierProGrant)
 
@@ -613,7 +621,7 @@ func TestE2eUserTier17(t *testing.T) {
 		readPaygo("on", teamCap, 3, true)
 
 		// The next invoice carries the seats again and $15 of blocks.
-		settle("in_tier17_second", monthEnd, 3, false)
+		settle(2, 3, false)
 		readPaygo("on", teamCap, 0, true)
 		readBalance(tierProGrant + 3*tierBlock - 25*computeLedgerCredit)
 	})
