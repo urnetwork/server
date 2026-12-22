@@ -852,11 +852,22 @@ func TestE2eUserIrev7(t *testing.T) {
 	qualification.finish(t)
 }
 
-// IREV-10. The reviewer is on for every program and every unattended run,
-// each setup saying so, and off for an attended agent until its switch. Only
-// Dana's own switches move it, and each one moves only what it names.
+// IREV-10 whole. Its sending template and the runs of an installed template
+// need parts the product does not have.
 func TestE2eUserIrev10(t *testing.T) {
-	qualification := qualifyUserReview(t, "IREV-10", 3)
+	t.Skip("not run: TestE2eUserIrev10Switches holds the setups and their approvals, the saved program on its schedule, the launched and attended agents, the chat, Dana's switches and an agent's tries at them. " +
+		"Missing in the product: a release template whose step sends a digest, since the release ships guardrails, ci-gate, dead-code, evals, mutation and properties; " +
+		"an implementation of sidecar.ProgramTemplateProvider, so no shipped build installs or runs a template; " +
+		"and a reviewer in an installed template's own scheduled run, which keeps its result and delivers nothing")
+}
+
+// IREV-10 but for its templates' own runs. The reviewer is on for every
+// program and every unattended run, each setup saying so, and off for an
+// attended agent until its switch. Only Dana's own switches move it, and
+// each one moves only what it names.
+func TestE2eUserIrev10Switches(t *testing.T) {
+	requireUserSdkFixture(t)
+	qualification := qualifyUserReview(t, "IREV-10 switches", 3)
 	host := newUserReviewTemplateHost()
 	withUserReviewSetup(t, 1, &userReviewSetup{device: host.configure}, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
 		runUserReviewSetups(t, ctx, mail, host, qualification)
@@ -875,57 +886,4 @@ func TestE2eUserIrev10(t *testing.T) {
 		runUserReviewSwitches(t, ctx, stack, directory, qualification)
 		qualification.finish(t)
 	})
-}
-
-// Match every invocation in order, including the parent's automatic
-// follow-up. A script with no reviewer turn must finish with no extra call.
-func checkUserReviewLaunch(t testing.TB, ctx context.Context, stack *userBot7Stack, name string, reviewed bool) {
-	t.Helper()
-	harness, err := stack.app.Core().Harness()
-	if err != nil {
-		t.Fatal(err)
-	}
-	parent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "parent-" + name, Model: irevWorker, Tools: []string{"read"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer parent.Close()
-	start := len(stack.model.Calls())
-	turn := func(model, answer string) *computetest.ScriptedTurn {
-		return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model}, Text: []string{answer},
-			Usage: &sidecar.InferUsage{InputTokens: 80, OutputTokens: 20}}
-	}
-	turns := []*computetest.ScriptedTurn{turn(irevWorker, "ready"), turn(irevWorker, "total 42")}
-	if reviewed {
-		turns = append(turns, turn(irevJudge, irevPass))
-	}
-	turns = append(turns, turn(irevWorker, "received"))
-	if err := stack.model.Script(turns...); err != nil {
-		t.Fatal(err)
-	}
-	if err := parent.Prompt(ctx, "Check the inventory.", nil); err != nil {
-		t.Fatal(err)
-	}
-	userProgramIdle(ctx, t, parent)
-	if len(stack.model.Calls()) != start+1 {
-		t.Fatal("an attended parent ran an unsolicited review")
-	}
-	child, err := harness.Launch(ctx, parent.Id(), &sidecar.HarnessLaunchSpec{
-		Name: "child-" + name, Model: irevWorker, Instructions: irevGoal, Tools: []string{"read"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer child.Close()
-	userProgramIdle(ctx, t, child)
-	userProgramIdle(ctx, t, parent)
-	calls := stack.model.Calls()[start:]
-	if len(calls) != len(turns) || stack.model.Remaining() != 0 {
-		t.Fatalf("expected %d calls across both runs, got %d", len(turns), len(calls))
-	}
-	for i, call := range calls {
-		if call.Err != nil || call.Name != turns[i].Match.Model || call.Request == nil {
-			t.Fatalf("wrong destination on call %d: %v", i+1, call.Err)
-		}
-	}
 }
