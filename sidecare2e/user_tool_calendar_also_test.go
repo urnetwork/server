@@ -50,7 +50,9 @@ func userTool3Told(callId string, answer string) *computetest.ScriptedTurn {
 // nothing is filed.
 func TestE2eUserTool3ReadOnlyCalendar(t *testing.T) {
 	const holidays, ask = "holidays", "Add the crew's call and the parade to my calendars."
-	runUserToolWorld(t, userTool3Settings("sam-read-only"), func(ctx context.Context, t testing.TB, world *userToolWorld) {
+	settings := userTool3Settings("sam-read-only")
+	settings.Case = "TOOL-3"
+	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		sam := openUserTool3(ctx, t, world)
 		desk, days := world.desk, sam.days
 		load := &userTool3Event{Uid: "load@studio.example", Title: "Load-in", Start: days.at(1, 9, 0), End: days.at(1, 10, 0)}
@@ -133,7 +135,9 @@ func TestE2eUserTool3ReadOnlyCalendar(t *testing.T) {
 // written twice.
 func TestE2eUserTool3ChangedPassword(t *testing.T) {
 	const lunch, dinner = "Lunch with Ada", "Dinner with Ada"
-	runUserToolWorld(t, userTool3Settings("sam-new-password"), func(ctx context.Context, t testing.TB, world *userToolWorld) {
+	settings := userTool3Settings("sam-new-password")
+	settings.Case = "TOOL-3"
+	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		sam := openUserTool3(ctx, t, world)
 		sam.kept["the new app password"] = userCalendarNewPassword
 		desk := world.desk
@@ -222,7 +226,7 @@ func (self *userTool3) linkVersion(ctx context.Context, label string) uint64 {
 // device, and each of its events is written once.
 func TestE2eUserTool3TwoDevicesApprove(t *testing.T) {
 	settings := userTool3Settings("sam-two-devices")
-	settings.ComputerCount = 2
+	settings.Case, settings.ComputerCount = "TOOL-3", 2
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		sam := openUserTool3(ctx, t, world)
 		desk, app := world.desk, world.phone.app

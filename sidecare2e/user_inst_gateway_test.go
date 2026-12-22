@@ -522,8 +522,21 @@ func TestE2eUserInst11(t *testing.T) {
 		}
 		world.converse(t, ctx, []userFlAnswer{{question: "write these changes to claude's files and record its config seal?", reply: "y"}},
 			"install", userFlClaude, "--gateway", "--default")
-		if len(laptop.cli.status(t, ctx).Grants.Grants) != 1 {
-			t.Fatal("installing again made no grant")
+		again := laptop.cli.status(t, ctx)
+		if !again.Listener.Serving || len(again.Grants.Grants) != 1 {
+			t.Fatalf("installing again made no grant that is served: %+v", again)
+		}
+		grantId := again.Grants.Grants[0].Grant.GrantId
+		renewed, err := laptop.cli.command(ctx, laptop.cli.executable, "gateway", "token", "--harness", userFlClaude).Output()
+		if err != nil {
+			t.Fatalf("read a token of the second grant: %v", err)
+		}
+		if status, err := inst7GatewayModels(ctx, again.Listener.Port, string(renewed)); err != nil || status != http.StatusOK {
+			t.Fatalf("the second grant's token is not taken: %d, %v", status, err)
+		}
+		// the same gateway serves again and still refuses the first grant's token
+		if status, err := inst7GatewayModels(ctx, again.Listener.Port, string(token)); err != nil || status != http.StatusUnauthorized {
+			t.Fatalf("the revoked grant's token is answered %d, %v by the gateway that serves again", status, err)
 		}
 		laptop.cli.daemon.Close()
 		output = world.converse(t, ctx, []userFlAnswer{
@@ -537,7 +550,51 @@ func TestE2eUserInst11(t *testing.T) {
 		if left := world.seals(t); len(left) != 0 {
 			t.Fatalf("ur uninstall with no daemon left %v sealed", left)
 		}
+		// once the daemon runs, the grant still stands, and the command the uninstall named revokes it
+		world.startAgain(ctx, t)
+		if standing := laptop.cli.status(t, ctx).Grants.Grants; len(standing) != 1 || standing[0].Grant.GrantId != grantId {
+			t.Fatalf("with no daemon the uninstall left the grants %+v, not %s", standing, grantId)
+		}
+		world.converse(t, ctx, nil, "gateway", "grants", "revoke", grantId.String())
+		if standing := laptop.cli.status(t, ctx).Grants.Grants; len(standing) != 0 {
+			t.Fatalf("the command the uninstall named left the grants %+v", standing)
+		}
 	})
+}
+
+// Dana's daemon again after it ended, with the gateway's commands, which are all her terminal asks of it then.
+func (self *inst7Gateway) startAgain(ctx context.Context, t testing.TB) {
+	t.Helper()
+	directory, running := filepath.Dir(self.laptop.project), self.laptop.device.Sidecar()
+	var daemon *sidecar.Daemon
+	// the one that ended lets go of the instance's lock as its last act
+	awaitUserHelp(t, ctx, "start Dana's daemon again", func() bool {
+		var err error
+		daemon, err = sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{Instance: userFlInstance, Home: self.laptop.cli.home, Version: sidecar.Version,
+			StateDirectory: filepath.Join(directory, "state", "ur", userFlInstance), SocketPath: filepath.Join(directory, "ur", userFlInstance+".sock"),
+			Local: self.laptop.device.settings.LocalSettings})
+		if err != nil && !errors.Is(err, sidecar.ErrDaemonRunning) {
+			t.Fatalf("start Dana's daemon again: %v", err)
+		}
+		return err == nil
+	})
+	done := make(chan error, 1)
+	go func() { done <- daemon.Run() }()
+	t.Cleanup(func() {
+		daemon.Close()
+		if err := <-done; err != nil {
+			t.Errorf("close Dana's second daemon: %v", err)
+		}
+	})
+	if err := daemon.AddSidecar(running.Identity().NetworkId, running); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range self.laptop.gateway.DaemonMethods() {
+		if err := daemon.RegisterMethod(method); err != nil {
+			t.Fatal(err)
+		}
+	}
+	self.laptop.cli.daemon = daemon
 }
 
 // Each of the laptop's runs with whether it is tainted, and why.

@@ -102,7 +102,8 @@ type WorldDnsHostsSettings struct {
 	// where the check's connections to a mail host come from, as the lb's PROXY header names it
 	CheckSource netip.AddrPort
 	// What the check, and the MTAs of NewMta, trust for a mail or policy host's certificate; nil trusts none, so
-	// a policy host's own check reads broken. A case whose receivers order at Pebble gives Pebble's roots.
+	// an MTA-STS row reads broken while a TLSA row, judged by its key alone, can read ok. A case whose receivers
+	// order at Pebble gives Pebble's roots.
 	CheckRoots *x509.CertPool
 	// the most steps of one pass
 	CheckStepMaxCount int

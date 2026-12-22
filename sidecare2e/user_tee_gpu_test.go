@@ -281,7 +281,8 @@ func TestE2eUserTee11(t *testing.T) {
 		agent.requireServed(ctx, "File it now.", "Filed.", userTeeRegion)
 		world.seller.clock.Advance(25 * time.Hour)
 		dana.fetchPolicy(ctx)
-		dana.requireGpuRefused(ctx, asking, &userTeeGpuState{name: "next-day", gpus: 1, asked: true, claims: []string{}, check: gpu})
+		// yesterday's runs ended with their leases
+		dana.requireGpuRefused(ctx, dana.newAgent("next-day", userTeeModel, sidecar.HarnessHedgeOff), &userTeeGpuState{name: "next-day", gpus: 1, asked: true, claims: []string{}, check: gpu})
 		intel, err := url.Parse(world.seller.evidence.AttestSettings().CollateralIntelPcsUrl)
 		if err != nil {
 			world.t.Fatal(err)
@@ -292,7 +293,7 @@ func TestE2eUserTee11(t *testing.T) {
 		world.requireNvidiaBehindBroker(route)
 		world.cutAt(ctx, 2, 3, dana)
 		sound("last")
-		agent.requireServed(ctx, "And the copy.", "Filed too.", userTeeRegion)
+		dana.newAgent("last", userTeeModel, sidecar.HarnessHedgeOff).requireServed(ctx, "And the copy.", "Filed too.", userTeeRegion)
 
 		world.requireScriptSpent(0)
 		if calls := dana.modelCalls(ctx); len(calls) != 3 {

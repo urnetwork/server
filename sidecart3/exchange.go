@@ -485,6 +485,17 @@ func (self *exchangePlatform) peerClientPublicKeyFetcher(peerId connect.Id) func
 	}
 }
 
+// settings with the reader of a peer's key every client of the platform has, a sidecar's included, unless they name
+// their own.
+func (self *exchangePlatform) readingPeerKeys(settings *connect.EncryptionSettings) *connect.EncryptionSettings {
+	if settings == nil || settings.NewPeerClientPublicKeyFetcher != nil {
+		return settings
+	}
+	reading := *settings
+	reading.NewPeerClientPublicKeyFetcher = self.peerClientPublicKeyFetcher
+	return &reading
+}
+
 // Opens a Required client as clientId, whose by-client jwt is byClientJwt, until clientCtx ends: the controller as its
 // out-of-band control and an h1 platform transport to the handler, answering once the controller has taken its provide
 // modes and server holds its key, so a peer's contract to it can be signed and carries that key. ctx bounds only the
@@ -508,11 +519,7 @@ func (self *exchangePlatform) openClientAs(clientCtx context.Context, ctx contex
 	webRtcSettings.IceServerPoolUrls = nil
 	webRtcSettings.UseLoopbackOnlyIceInterfaces = true
 	clientSettings.WebRtcSettings = &webRtcSettings
-	if settings.EncryptionSettings != nil && settings.EncryptionSettings.NewPeerClientPublicKeyFetcher == nil {
-		encryptionSettings := *settings.EncryptionSettings
-		encryptionSettings.NewPeerClientPublicKeyFetcher = self.peerClientPublicKeyFetcher
-		clientSettings.EncryptionSettings = &encryptionSettings
-	}
+	clientSettings.EncryptionSettings = self.readingPeerKeys(settings.EncryptionSettings)
 
 	client := connect.NewClient(
 		clientCtx,

@@ -67,7 +67,9 @@ func TestE2eUserInst13(t *testing.T) {
 					t.Fatalf("an agent's %q does not report %q (exit %d): %s", report.command, says, reply.ExitCode, reply.Output)
 				}
 			}
-			if report.command != "ur doctor --dry-run" && reply.ExitCode != 0 {
+			// ur doctor's status says whether anything on the computer still needs attention, which is no refusal
+			attention := report.command == "ur doctor --dry-run" && strings.Contains(reply.Output, "some checks still need attention")
+			if reply.ExitCode != 0 && !attention {
 				t.Fatalf("an agent's %q exits %d: %s", report.command, reply.ExitCode, reply.Output)
 			}
 			requireSame("an agent's " + report.command)

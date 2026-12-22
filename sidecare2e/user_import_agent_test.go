@@ -114,7 +114,7 @@ func TestE2eUserImp8(t *testing.T) {
 	// her network allows automatic approvals; she turns them on herself, last
 	settings.Auto = true
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
-		const declined, broadcast, question, sent = "Take the rate-limit notes from me, dawdler.", "Everyone: the build is green, larkspur.", "Which limits does it need, sorrel?", "The rate limits are in the notes, marigold."
+		const declined, broadcast, sent = "Take the rate-limit notes from me, dawdler.", "Everyone: the build is green, larkspur.", "The rate limits are in the notes, marigold."
 		const automatic = "The tests pass on the branch, columbine."
 		laptop := world.registerAgents(ctx, t, "planner")
 		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
@@ -142,16 +142,10 @@ func TestE2eUserImp8(t *testing.T) {
 		room.requireRefused(ctx, t)
 		requireNoMessages(ctx, t, laptop, "planner", checker)
 
-		// 3, as far as its question: what another of her agents asks the import reaches it with nothing to approve
-		// an agent has its card from its first call of the agents' tools
-		room.tool(ctx, t, "agent_inbox", map[string]any{})
+		// an agent has its card, and so the name it writes under, from its first call of the agents' tools
+		room.tool(ctx, t, "agent_inbox", map[string]any{"unread_only": true})
 		room.requireAnswered(ctx, t)
 		importAgent := world.importAgent(ctx, t, laptop, room)
-		world.sendFromDesk(ctx, t, laptop, "planner", importAgent, question)
-		room.tool(ctx, t, "agent_inbox", map[string]any{})
-		if reply := room.requireAnswered(ctx, t); !strings.Contains(string(reply.Result), question) {
-			t.Fatalf("the import's inbox answered %s", reply.Result)
-		}
 		if pending := world.importCards(); len(pending) != 0 {
 			t.Fatalf("reading its inbox left %d cards", len(pending))
 		}
@@ -177,19 +171,20 @@ func TestE2eUserImp8(t *testing.T) {
 		if err := world.desk.app.AckDisclosure(safeDeskAutoNotice); err != nil {
 			t.Fatalf("turn on automatic approvals: %v", err)
 		}
-		room.tool(ctx, t, "agent_send", map[string]any{"to": checker, "subject": "Tests", "body": automatic})
-		card = world.importCard(ctx, t, "agent_send", checker, automatic)
+		room.tool(ctx, t, "agent_send", map[string]any{"to": "planner", "subject": "Tests", "body": automatic})
+		card = world.importCard(ctx, t, "agent_send", "planner", automatic)
 		room.requireWaits(ctx, t)
-		requireNoMessages(ctx, t, laptop, checker)
+		requireNotDelivered(ctx, t, laptop, "planner", automatic)
 		if made := classifier.check.callCount(); made != 0 {
 			t.Fatalf("the classifier scored an import's message %d times", made)
 		}
 		world.answerCard(ctx, t, card, sdk.SidecarDecisionDeny)
 		room.requireRefused(ctx, t)
-		requireNoMessages(ctx, t, laptop, checker)
+		requireNotDelivered(ctx, t, laptop, "planner", automatic)
 	})
-	endUserImportPart(t, "IMP-8", "the enclave's Harness has no driver for an import's Claude Code or Codex (DESIGN-COMPUTE 43.11), so nothing starts "+
-		"the import on the laptop agent's question or carries its answer back (step 3), and agent_launch, a tool of the Harness alone, is not among an import's tools (step 2)")
+	endUserImportPart(t, "IMP-8", "an agent in an enclave has no inbox, since the network's log refuses its agent repo until evs_member is built "+
+		"(AclState.checkRepoCreate, CACL-M14-01), and the enclave's Harness has no driver for an import's Claude Code or Codex (DESIGN-COMPUTE 43.11), "+
+		"so the laptop agent's question cannot reach the import nor its answer come back (step 3), and agent_launch, a tool of the Harness alone, is not among an import's tools (step 2)")
 }
 
 // IMP-10: outside its own branch an import writes nothing Dana did not approve on the exact card, however she writes
@@ -238,8 +233,8 @@ func TestE2eUserImp10(t *testing.T) {
 		}
 		// a read needs nobody, and what it answers is in a tainted run
 		room.tool(ctx, t, "evs_read", map[string]any{"repo": notes.String(), "path": "limits.md"})
-		if reply := room.requireAnswered(ctx, t); !strings.Contains(string(reply.Result), "saffron") {
-			t.Fatalf("the import's read answered %s", reply.Result)
+		if reply, failed := room.awaitAnswer(ctx, t); failed || !strings.Contains(string(reply.Result), "saffron") {
+			t.Errorf("the import's read answered %s%s", reply.Refusal, reply.Result)
 		}
 		if runs, err := room.room.guest.Sidecar().Runs(); err != nil || !runs.Tainted(room.runId) {
 			t.Fatalf("the import read a file in a run that is not tainted (%v)", err)

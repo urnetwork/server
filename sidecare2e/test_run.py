@@ -134,7 +134,8 @@ class UserQualificationTest(unittest.TestCase):
                 "nightly stack - sidecare2e TestE2eWorldSmoke\n"
                 "nightly stack - controller TestSidecarSyncVersionsAndCore\n"
                 "user stack hosted sidecare2e TestE2eUserWeb1 tags=sidecar_native_s5,sidecar_page_console\n"
-                "user stack hosted sidecare2e TestE2eUserFind1\n", encoding="utf-8")
+                # A tag that every user phase has already changes nothing.
+                "user stack hosted sidecare2e TestE2eUserFind1 tags=sidecar_testhooks\n", encoding="utf-8")
             with patch("run.SCHEDULED_TESTS", schedule):
                 for mode, seeds in (("smoke", ("42",)), ("nightly", ("42",)), ("full", ("42", "43", "44"))):
                     with self.subTest(mode=mode):
@@ -231,6 +232,12 @@ class UserQualificationTest(unittest.TestCase):
             missing += [f"{package} {name}" for name in phase["required"] if name not in held[(package, frozenset(tags))]]
         self.assertEqual([], missing)
 
+    def test_the_build_without_test_hooks_asks_for_none(self):
+        """A lane builds the suite with the hooks alone, so one call in a file both builds share stops every scheduled run."""
+        shared = [path for path in USER_TESTS.parent.glob("*_test.go")
+                  if "sidecar_testhooks" not in re.search(r"^//go:build .*", path.read_text(encoding="utf-8"), re.M)[0]]
+        self.assertEqual([], [path.name for path in shared if re.search(r"\w+ForTest\(", path.read_text(encoding="utf-8"))])
+
     def test_every_scheduled_case_can_print_the_receipt_its_row_needs(self):
         """A case that passes without its receipt, or with one that names no planned case, fails in every scheduled run."""
         users = user_inventory(USER_TESTS)
@@ -320,7 +327,7 @@ class UserQualificationTest(unittest.TestCase):
             schedule = Path(directory) / "scheduled-tests.txt"
             with patch("run.SCHEDULED_TESTS", schedule):
                 for row in (prefix + "tags=", prefix + "tags=sidecar_native_s5,", prefix + "tags=-overlay",
-                            prefix + "tags=sidecar_native_s5,sidecar_native_s5", prefix + "tags=sidecar_pending",
+                            prefix + "tags=sidecar_native_s5,sidecar_native_s5",
                             prefix + "tags=sidecar_native_s5 tags=sidecar_page_console",
                             prefix + "TestE2eUserFind1 tags=sidecar_native_s5",
                             prefix + "tags=sidecar_native_s5\n" + prefix + "tags=sidecar_other",

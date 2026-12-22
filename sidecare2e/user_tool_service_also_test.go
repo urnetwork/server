@@ -16,7 +16,9 @@ import (
 // every device, a call that needs it sends nothing, and adding it later at the
 // desk turns it on.
 func TestE2eUserTool4PartialGrant(t *testing.T) {
-	runUserToolWorld(t, userTool4Settings("dana-partial"), func(ctx context.Context, t testing.TB, world *userToolWorld) {
+	settings := userTool4Settings("dana-partial")
+	settings.Case = "TOOL-4"
+	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		services := openUserTool4(ctx, t, world)
 		services.googleNotes.keep("Paint", "Green for the shutters.")
 		desk := world.desk
@@ -71,7 +73,9 @@ func TestE2eUserTool4PartialGrant(t *testing.T) {
 // spent token again. The connection reads rejected on each of them, and Dana
 // connects it again as the same account.
 func TestE2eUserTool4RotationAnswerLost(t *testing.T) {
-	runUserToolWorld(t, userTool4Settings("dana-lost-answer"), func(ctx context.Context, t testing.TB, world *userToolWorld) {
+	settings := userTool4Settings("dana-lost-answer")
+	settings.Case = "TOOL-4"
+	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		services := openUserTool4(ctx, t, world)
 		if err := services.employer.AddUser(&computetest.FakeOauthUserArgs{Name: "someone-else"}); err != nil {
 			t.Fatal(err)

@@ -532,6 +532,31 @@ func (self *dueHostView) registerKey(t testing.TB) {
 	}
 }
 
+// Turn off the independent review of launched agents' answers, as their person
+// does from the shown preview. It is on unless she says otherwise, IREV's cases
+// cover it (§49.10), and its calls would take the answers scripted for the agents.
+func (self *dueHostView) skipReview(t testing.TB) {
+	t.Helper()
+	text, err := self.view.ReviewerPreview("", "", "none")
+	if err != nil {
+		t.Fatalf("preview no review on the %s: %v", self.name, err)
+	}
+	var preview sidecar.HarnessReviewerPreview
+	if err := json.Unmarshal([]byte(text), &preview); err != nil {
+		t.Fatal(err)
+	}
+	if err := self.view.SetReviewer("", "", "none", preview.Quote, true); err != nil {
+		t.Fatalf("turn the review off on the %s: %v", self.name, err)
+	}
+	if text, err = self.view.Reviewers(); err != nil {
+		t.Fatalf("read the reviewers on the %s: %v", self.name, err)
+	}
+	var chosen sidecar.HarnessReviewers
+	if err := json.Unmarshal([]byte(text), &chosen); err != nil || chosen.Default.On {
+		t.Fatalf("the review stayed on: %s, %v", text, err)
+	}
+}
+
 // The person's private links between her devices. One address per device,
 // reached only by a dial that names its own caller, as the bridge's flow does.
 type dueHostLinks struct {

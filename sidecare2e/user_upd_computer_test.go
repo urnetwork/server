@@ -42,6 +42,7 @@ const (
 	updRelease5 = "0.4.5-1"
 )
 
+// Where install.sh puts ur, the unit of the daemon it starts, and Dana's password as sudo asks for it.
 const (
 	updLink   = "/usr/local/bin/ur"
 	updFolder = "/usr/local/lib/ur/"
@@ -51,6 +52,7 @@ const (
 	updPasswordPrompt = "[sudo] password for dana: "
 )
 
+// The one question of ur update.
 func updQuestion(from string, to string) string {
 	return "Update ur " + from + " to " + to + "?"
 }
@@ -136,7 +138,7 @@ func updInstall(ctx context.Context, t testing.TB, on *userOffComputer, sudo com
 	t.Helper()
 	command := []string{"/bin/sh", "-c", "curl -fsSL " + computetest.FakeReleaseScriptUrl + "/install.sh | sh"}
 	if sudo == computer.SudoPassword {
-		on.At(ctx, t, 0, command, userOffAnswer{updPasswordPrompt, updPassword})
+		on.At(ctx, t, 0, command, userOffAnswer{Asked: updPasswordPrompt, Typed: updPassword})
 	} else {
 		on.Do(ctx, t, 0, command...)
 	}
@@ -163,6 +165,7 @@ func updService(on *userOffComputer, person string, kind string) string {
 	return string(data)
 }
 
+// Signs Dana's ur in with a code, which her other device approves, and waits for the network's storage.
 func updSignIn(ctx context.Context, t testing.TB, on *userOffComputer) {
 	t.Helper()
 	on.SignIn(ctx, t)
@@ -191,7 +194,7 @@ func updAs(ctx context.Context, t testing.TB, on *userOffComputer, person string
 	return result.Stdout + result.Stderr
 }
 
-// Holds that words are, or are not, in what the person reads.
+// Holds that each of words is in what the person reads.
 func updSays(t testing.TB, what string, screen string, words ...string) {
 	t.Helper()
 	for _, each := range words {
@@ -201,6 +204,7 @@ func updSays(t testing.TB, what string, screen string, words ...string) {
 	}
 }
 
+// Holds that none of words is in what the person reads.
 func updSaysNot(t testing.TB, what string, screen string, words ...string) {
 	t.Helper()
 	for _, each := range words {
@@ -220,6 +224,7 @@ type updState struct {
 	Result      string    `json:"result"`
 }
 
+// The state a person's daemon keeps, empty before its first.
 func updStateOf(t testing.TB, on *userOffComputer, person string) *updState {
 	t.Helper()
 	state := &updState{}
@@ -271,7 +276,7 @@ func updUnlock(ctx context.Context, t testing.TB, on *userOffComputer) {
 	}); err != nil {
 		t.Fatalf("%s: the daemon does not answer ur %s: %v", on.Name, on.World.release.Version, err)
 	}
-	on.At(ctx, t, 0, []string{"ur", "unlock"}, userOffAnswer{"pass: ", on.World.Settings.Pass})
+	on.At(ctx, t, 0, []string{"ur", "unlock"}, userOffAnswer{Asked: "pass: ", Typed: on.World.Settings.Pass})
 	on.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 }
 
@@ -320,6 +325,7 @@ type updPreview struct {
 	Notes string
 }
 
+// Reads the preview of an update out of what ur printed.
 func updPreviewOf(t testing.TB, screen string, from string, to string) *updPreview {
 	t.Helper()
 	start := strings.Index(screen, "Update ur "+from+" to "+to+"\n")
@@ -339,7 +345,7 @@ func updPreviewOf(t testing.TB, screen string, from string, to string) *updPrevi
 	for _, each := range []struct {
 		text  string
 		named *[]string
-	}{{steps, &self.Steps}, {fails, &self.Fails}} {
+	}{{text: steps, named: &self.Steps}, {text: fails, named: &self.Fails}} {
 		for _, line := range strings.Split(each.text, "\n") {
 			if step, is := strings.CutPrefix(line, "    sudo "); is {
 				*each.named = append(*each.named, step)
@@ -364,6 +370,7 @@ type updWatch struct {
 	problems []string
 }
 
+// A watch that knows the files of releases, not started.
 func newUpdWatch(t testing.TB, on *userOffComputer, releases ...*computetest.FakeRelease) *updWatch {
 	t.Helper()
 	self := &updWatch{on: on, releases: map[string]map[string][sha256.Size]byte{}, whole: map[string]bool{}}
@@ -410,6 +417,7 @@ func (self *updWatch) Start() {
 	})
 }
 
+// Reads the link and the folder it names, before a program starts.
 func (self *updWatch) look(before string) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -528,6 +536,7 @@ func updPlaceClaude(t testing.TB, on *userOffComputer) string {
 	return on.Home() + "/.local/bin/claude"
 }
 
+// Starts Claude Code, whose session has started ur's server and read its tools when this answers.
 func openUpdSession(ctx context.Context, t testing.TB, on *userOffComputer) *updSession {
 	t.Helper()
 	input, person := io.Pipe()
@@ -549,6 +558,7 @@ func openUpdSession(ctx context.Context, t testing.TB, on *userOffComputer) *upd
 	return self
 }
 
+// What the session said so far, a line each.
 func (self *updSession) lines(t testing.TB) []*updSessionLine {
 	t.Helper()
 	output, _ := self.process.Output()
@@ -566,6 +576,7 @@ func (self *updSession) lines(t testing.TB) []*updSessionLine {
 	return lines
 }
 
+// Waits for the line find picks out, and fails when the session ends without it.
 func (self *updSession) await(ctx context.Context, t testing.TB, what string, find func(lines []*updSessionLine) *updSessionLine) *updSessionLine {
 	t.Helper()
 	ctx, cancel := userOffStep(ctx)
@@ -590,6 +601,7 @@ func (self *updSession) await(ctx context.Context, t testing.TB, what string, fi
 	return found
 }
 
+// All the session printed, its errors after it.
 func (self *updSession) said() string {
 	stdout, stderr := self.process.Output()
 	return stdout + stderr
