@@ -7,6 +7,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net"
@@ -461,6 +462,35 @@ var (
 	net4GrantLine   = regexp.MustCompile(`activated  share ([0-9a-f-]{36}) for network ([0-9a-f-]{36}), under grant ([0-9a-f]+)`)
 )
 
+// Waits until the Team's signed configuration holds the share's signer of a later generation than after.
+func (self *userNetTeam) shareSigner(ctx context.Context, t testing.TB, shareId string, after uint64) *sidecar.BridgeShareSignerFile {
+	t.Helper()
+	id, err := sidecar.ParseId(shareId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	follower := self.desk().Follower()
+	var signer *sidecar.BridgeShareSignerFile
+	if err := s5Wait(ctx, func() error {
+		base := follower.VerifiedState().Base()
+		head, err := follower.Heads().ReadConfigHead(ctx, base.GetConfigVersion(), base.GetConfigHeadSha256())
+		if err != nil {
+			return err
+		}
+		signer, err = sidecar.ReadBridgeShareSigner(head, id)
+		if err != nil {
+			return err
+		}
+		if signer == nil || signer.Generation <= after {
+			return fmt.Errorf("the configuration at version %d holds no signer past generation %d: %v", base.GetConfigVersion(), after, signer)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return signer
+}
+
 // Answers one yes on a terminal of the device and gives what the command printed.
 func net4Yes(ctx context.Context, t testing.TB, native *userVariantNative, question string, arguments ...string) (string, error) {
 	t.Helper()
@@ -484,7 +514,7 @@ func TestE2eUserNet4(t *testing.T) {
 		acme, globex, initech := newUserNetTeam(ctx, t, world, closing, "acme"), newUserNetTeam(ctx, t, world, closing, "globex"), newUserNetTeam(ctx, t, world, closing, "initech")
 		ana, hal, peter := acme.owner(ctx, t, "ana"), globex.owner(ctx, t, "hal"), initech.owner(ctx, t, "peter")
 		laptop, build := ana.computer(ctx, t, "ana-laptop"), ana.computer(ctx, t, "build")
-		hals, peters := hal.computer(ctx, t, "hal-laptop"), peter.computer(ctx, t, "peter-laptop")
+		hals, lost, peters := hal.computer(ctx, t, "hal-laptop"), hal.computer(ctx, t, "lost-laptop"), peter.computer(ctx, t, "peter-laptop")
 		acme.nameDevices(ctx, t, laptop, build)
 		globex.nameDevices(ctx, t, hals)
 		initech.nameDevices(ctx, t, peters)
@@ -572,7 +602,16 @@ func TestE2eUserNet4(t *testing.T) {
 			t.Fatalf("Hal's second accept: %v %q", err, words)
 		}
 
-		// 2. Ana ends the share: its grant is revoked. Hal gives up the alias, which frees its place, and then neither
+		// 2. Hal loses his other laptop and removes it on his phone. The next save of Globex's configuration takes a new
+		// key, and his laptop certifies a fresh signer of the share under it, so the lost one's copy ends with the key.
+		first := globex.shareSigner(ctx, t, shareId, 0)
+		revokeUserNetDevice(ctx, t, hal, lost.Binding.SidecarId)
+		globex.nameDevices(ctx, t, hals)
+		if renewed := globex.shareSigner(ctx, t, shareId, first.Generation); bytes.Equal(renewed.CertSigned, first.CertSigned) {
+			t.Error("the share kept the signer that the lost laptop holds")
+		}
+
+		// Ana ends the share: its grant is revoked. Hal gives up the alias, which frees its place, and then neither
 		// side has a share to end.
 		const ends = "End share "
 		words, err = net4Yes(ctx, t, laptop, ends, "bridge", "close", shareId)
@@ -597,7 +636,7 @@ func TestE2eUserNet4(t *testing.T) {
 			run.AddFaults(acted)
 		}
 		closing.expect(acme.expected("bridge_address by build", "bridge_map by build", "grant_activate by ana-laptop", "grant_revoke by ana-laptop"),
-			globex.expected("bridge_alias by hal-laptop", "bridge_alias by hal-laptop"), initech.expected())
+			globex.expected("bridge_alias by hal-laptop", "sidecar_revoke by hal's phone", "bridge_alias by hal-laptop"), initech.expected())
 		closing.finish(ctx, t)
 	})
 	run.Complete()
