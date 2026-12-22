@@ -18,10 +18,13 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -92,6 +95,33 @@ func installThrPolicy(t testing.TB, cores ...*sidecar.Sidecar) {
 		}
 		if err := sidecar.InstallComputePolicyForTest(core, device.Store, device.Gate); err != nil {
 			t.Fatalf("give a device the signed policy: %v", err)
+		}
+	}
+}
+
+// The person names their laptop and their phone, in the config both follow.
+func (self *thrDesk) nameDevices(ctx context.Context, laptop string, phone string) {
+	self.t.Helper()
+	device, app := self.desk.device, self.phone.app.Core()
+	encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(&protocol.ConfigNameTable{Names: []*protocol.ConfigName{
+		{SidecarId: device.Sidecar().Identity().SidecarId.Bytes(), Name: laptop},
+		{SidecarId: app.Identity().SidecarId.Bytes(), Name: phone},
+	}})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	// opening the world saved the config too, and a network's saves are a minute apart
+	pin, err := saveWorldBase(ctx, self.World.settings.RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+		return device.Follower().Client().ConfirmedWriter().SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
+			return head.WithFile(sidecar.ConfigHeadNamesPath, encoded)
+		})
+	})
+	if err != nil {
+		self.t.Fatalf("name the devices: %v", err)
+	}
+	for _, follower := range []*sidecar.SidecarConfigFollower{device.Follower(), app.ConfigFollower()} {
+		if _, err := follower.Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+			self.t.Fatalf("follow the devices' names: %v", err)
 		}
 	}
 }

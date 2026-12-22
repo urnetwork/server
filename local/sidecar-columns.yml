@@ -1450,6 +1450,29 @@ tables:
       state: compute-4
       state_sequence: compute-4
       state_time: compute-4
+  # a network's one MCP enclave, and how many were ever made over all networks (DESIGN-MCP.md §51.7, §51.27), in
+  # the same part of MG-C3
+  compute_mcp_enclave:
+    group: MG-C3
+    columns:
+      agent_only: compute-4
+      birth_key: compute-4
+      create_time: compute-4
+      enclave_id: compute-4
+      idle_stopped: compute-4
+      incarnation: compute-4
+      last_session_time: compute-4
+      network_id: compute-4
+      predecessor_enclave_id: compute-4
+      predecessor_incarnation: compute-4
+      sidecar_id: compute-4
+      successor_enclave_id: compute-4
+      successor_sidecar_id: compute-4
+  compute_mcp_enclave_count:
+    group: MG-C3
+    columns:
+      count_id: compute-4
+      created_count: compute-4
   # QD-1690's MG-F1, the feedback service's own group (SUP-M13-07; db_migrations_feedback_pending.go): support-1's
   # store, FB's entries, their events, each member's conversation's place and the attachments' rows
   feedback_entry:

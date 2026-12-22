@@ -513,6 +513,16 @@ func (self *userImportRoomWorld) keepCard(item *sdk.SidecarApprovalItem) error {
 		self.asked = append(self.asked, item)
 		return self.whileAsked
 	}()
+	if item.Action == userImportDeleteCard {
+		// a failed setup's room is gone once this card is answered, and the case learns of it only then
+		for _, room := range self.everyRoom() {
+			select {
+			case <-room.served:
+				room.noteClient()
+			default:
+			}
+		}
+	}
 	// a Get that failed asks for its room's removal too, which is no approval of the import
 	if whileAsked != nil && item.Action == userImportAction {
 		return whileAsked()
@@ -640,16 +650,22 @@ func (self *userImportRoomWorld) head(ctx context.Context, t testing.TB, reposit
 	return commit
 }
 
-// Saves the policy of a person whose mail is on: the rules a network starts with, which the ones that opened the mail
-// replaced, beside those. Without them no enclave may be created (DESIGN-COMPUTE §16.5).
-func (self *userImportRoomWorld) saveMailPolicy(ctx context.Context, t testing.TB) {
-	t.Helper()
-	grants := append(slices.Clone(defaultWorldSmokeSettings().Mail.AclGrants),
+// What a policy grants a person beside their mail, so that they import and their devices share repos.
+func userImportPersonGrants() []string {
+	return []string{
 		`{"src": ["autogroup:member", "autogroup:untagged"], "dst": ["*"], "allow": ["*"]}`,
 		`{"src": ["autogroup:member"], "dst": ["evs:*"], "allow": ["write", "admin"]}`,
 		`{"src": ["autogroup:member"], "dst": ["model:*"], "allow": ["infer"]}`,
 		`{"src": ["autogroup:member"], "dst": ["compute:search"], "allow": ["query"]}`,
-		`{"src": ["autogroup:member"], "dst": ["compute:enclave"], "allow": ["create"]}`)
+		`{"src": ["autogroup:member"], "dst": ["compute:enclave"], "allow": ["create"]}`,
+	}
+}
+
+// Saves the policy of a person whose mail is on: the rules a network starts with, which the ones that opened the mail
+// replaced, beside those. Without them no enclave may be created (DESIGN-COMPUTE §16.5).
+func (self *userImportRoomWorld) saveMailPolicy(ctx context.Context, t testing.TB) {
+	t.Helper()
+	grants := append(slices.Clone(defaultWorldSmokeSettings().Mail.AclGrants), userImportPersonGrants()...)
 	pin, err := self.SaveAclPolicy(ctx, self.network, self.desk.device, worldAclPolicy(grants...))
 	if err != nil {
 		t.Fatalf("save the network's policy: %v", err)
@@ -675,6 +691,27 @@ func (self *userImportRoomWorld) release(t testing.TB, version string, skills ..
 		t.Fatalf("release %s: %v", version, err)
 	}
 	t.Cleanup(restore)
+}
+
+// Keeps the client of the room's enclave, which a stopped guest no longer has, and answers it.
+func (self *userImportRoom) noteClient() sidecar.Id {
+	identity := self.room.guest.Sidecar().Identity()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if identity != nil {
+		self.clientId = identity.ClientId
+	}
+	return self.clientId
+}
+
+// The one room made beside those the case knows, which a failed setup leaves no page to find.
+func (self *userImportRoomWorld) roomBeside(t testing.TB, known ...*userImportRoom) *userImportRoom {
+	t.Helper()
+	others := slices.DeleteFunc(self.everyRoom(), func(room *userImportRoom) bool { return slices.Contains(known, room) })
+	if len(others) != 1 {
+		t.Fatalf("%d rooms were made beside the case's %d", len(others), len(known))
+	}
+	return others[0]
 }
 
 // Whether a snapshot's file still stands.

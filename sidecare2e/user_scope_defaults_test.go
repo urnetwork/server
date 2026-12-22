@@ -129,7 +129,9 @@ func TestE2eUserScope12(t *testing.T) {
 		requireUserScope12Asks(ctx, t, screens, desktop, phone, notes, plan, sam.MemberId)
 		requireUserScope12Notices(ctx, t, screens, team, benComputer)
 
-		// 3. The later format was in no first head. Ben turns it on from his phone, which names who will pause.
+		// 3. The later format was in no first head. Ben turns it on from his phone, which names who will pause. api lists
+		// them to a device as it comes online and then hourly, and Sam's desktop is newer than what Ben's phone last read.
+		reopenUserScope12App(ctx, t, ben.app)
 		offered := awaitUserScope12Format(ctx, t, ben.app, func(feature *sdk.SidecarAuthFeature) bool {
 			return feature.MayTurnOn && feature.PausingKnown && 0 < feature.PausingSidecarIds.Len()
 		})
@@ -256,6 +258,15 @@ func requireUserScope12App(ctx context.Context, t testing.TB, screens *sidecarte
 	}
 	screens.Showed(name, "the network's formats", strings.Join(words, "\n"))
 	screens.Says(name, "the network's formats", "agent_repos on true", userScope12Format+" on false")
+}
+
+// The person puts the app away, which ends its connection, and opens it again.
+func reopenUserScope12App(ctx context.Context, t testing.TB, app *sdk.Sidecar) {
+	t.Helper()
+	app.SetForeground(false)
+	awaitUserSdkState(ctx, t, app, sidecar.SidecarStateOffline, "")
+	app.SetForeground(true)
+	awaitUserSdkState(ctx, t, app, sidecar.SidecarStateOnline, "")
 }
 
 // The later format as app shows it, once ready holds: api's answer reaches a device a moment after it stands.
