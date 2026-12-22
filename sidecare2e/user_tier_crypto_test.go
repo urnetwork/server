@@ -393,6 +393,7 @@ func TestE2eUserTier6(t *testing.T) {
 		world.awaitApiProjection(ctx, sam.Owner())
 		android := phone.app.Compute()
 		laptop := world.openLaptop(ctx, ivo.Owner())
+		note := world.closing.tierNote(ctx, t, ivo)
 		world.leaveFixturePlan(ctx, sam, ivo)
 
 		// Every coin is offered, on the chain its wallet pays on.
@@ -537,7 +538,9 @@ func TestE2eUserTier6(t *testing.T) {
 				if _, rows := rail.audit(ctx, invoice.IntentId); sender == "" || strings.Contains(rows, sender) {
 					t.Fatalf("the USDC payment names the wallet it came from: %s", rows)
 				}
-				wallets = append(wallets, sender)
+				if !slices.Contains(wallets, sender) {
+					wallets = append(wallets, sender)
+				}
 			} else {
 				rail.requireScan(ctx, asset)
 			}
@@ -608,6 +611,7 @@ func TestE2eUserTier6(t *testing.T) {
 		if err != nil || send == nil || send[2] != tierRailBitcoin {
 			t.Fatalf("ur compute buy 25 with Bitcoin printed %q, %v", text, err)
 		}
+		world.showed("laptop", "ur compute buy", text, "Send "+send[1]+" btc on ", " to "+send[3])
 		bitcoinPaid := rail.pay(ctx, world, tierRailBitcoin, send[3], "", send[1])
 		rail.requireScan(ctx, tierRailBitcoin)
 		ivoLots := world.lots(ctx, ivo.Owner(), began)
@@ -651,7 +655,8 @@ func TestE2eUserTier6(t *testing.T) {
 		if held := balance(sam); held.BalanceNanoUsd != 1_625*computeLedgerCredit {
 			t.Fatalf("Ivo's orphan moved Sam's balance: %+v", held)
 		}
-		world.requireWalletsUnkept(wallets, sender)
+		world.requireWalletsUnkept(wallets, 0, sender)
+		world.closing.expect(tierDeskPhoneBuyer(sam, phone), tierSoloNetwork(ivo, note))
 	})
 }
 

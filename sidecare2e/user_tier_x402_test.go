@@ -14,8 +14,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -187,6 +189,72 @@ func (self *tierFacilitator) ServeHTTP(writer http.ResponseWriter, request *http
 	}
 }
 
+// The transactions that settled, sorted.
+func (self *tierFacilitator) settled() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Sorted(maps.Values(self.transactions))
+}
+
+// Stripe's side of a settled step: the API books each transfer there by its
+// transaction, for Stripe to look up on the chain.
+type tierStripeBook struct {
+	server  *httptest.Server
+	restore func()
+
+	stateLock    sync.Mutex
+	transactions []string
+	// what was asked that is no booking of one $5 step in USDC on Base
+	refused []string
+}
+
+func openTierStripeBook(t testing.TB) *tierStripeBook {
+	t.Helper()
+	self := &tierStripeBook{}
+	self.server = httptest.NewServer(self)
+	restore, err := controller.Testing_UseLoopbackStripeOrigin(self.server.URL)
+	if err != nil {
+		self.server.Close()
+		t.Fatal(err)
+	}
+	self.restore = restore
+	return self
+}
+
+func (self *tierStripeBook) close() {
+	self.restore()
+	self.server.Close()
+}
+
+func (self *tierStripeBook) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	const verification = "payment_method_options[crypto][transaction_verification_options]"
+	err := request.ParseForm()
+	transaction := request.PostForm.Get(verification + "[transaction_hash]")
+	if err != nil || request.Method+" "+request.URL.Path != "POST /v1/payment_intents" || transaction == "" ||
+		request.PostForm.Get("amount") != "500" || request.PostForm.Get("currency") != "usd" ||
+		request.PostForm.Get("payment_method_options[crypto][mode]") != "transaction_verification" ||
+		request.PostForm.Get(verification+"[network]") != "base" || request.Header.Get("Idempotency-Key") != "x402-record-"+transaction {
+		self.refused = append(self.refused, request.Method+" "+request.URL.Path+" "+request.PostForm.Encode())
+		http.Error(writer, `{"error":{"type":"invalid_request_error"}}`, http.StatusBadRequest)
+		return
+	}
+	self.transactions = append(self.transactions, transaction)
+	writer.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(writer).Encode(map[string]any{"id": "pi_" + strconv.Itoa(len(self.transactions)), "status": "succeeded", "amount": 500})
+}
+
+// Requires that Stripe's book holds each of settled once and nothing else.
+func (self *tierStripeBook) requireBooked(t testing.TB, settled []string) {
+	t.Helper()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if booked := slices.Sorted(slices.Values(self.transactions)); len(self.refused) != 0 || !slices.Equal(booked, settled) {
+		t.Fatalf("Stripe booked %v, want %v, and refused %v", booked, settled, self.refused)
+	}
+}
+
 // A fresh 32-byte word, as a chain writes its hashes and a wallet its nonces.
 func tierX402Word() string {
 	word := make([]byte, 32)
@@ -264,6 +332,8 @@ func TestE2eUserTier6X402(t *testing.T) {
 		t := world.t
 		facilitator := openTierFacilitator(t)
 		defer facilitator.close()
+		book := openTierStripeBook(t)
+		defer book.close()
 		began := world.clock.Now()
 		network := world.addNetwork(ctx, "sam-agents", 1, func(name string, settings *sidecar.SidecarSettings) {
 			world.configureDevice(name, settings)
@@ -280,6 +350,7 @@ func TestE2eUserTier6X402(t *testing.T) {
 			t.Fatal(err)
 		}
 		world.awaitApiProjection(ctx, owner)
+		note := world.closing.tierNote(ctx, t, network)
 		world.publishCatalog(ctx, 1)
 		if status, _ := world.catalog(ctx, owner, worldBlockComputeLedger); status != http.StatusOK {
 			t.Fatalf("the broker answers Sam's device HTTP %d", status)
@@ -335,6 +406,7 @@ func TestE2eUserTier6X402(t *testing.T) {
 				t.Fatalf("a payment nobody could check answered HTTP %d %s", status, body)
 			}
 			requireCredits("a payment nobody could check", 0)
+			world.causes("the facilitator is down for one payment", sidecartest.CaseSurpriseError, `\[x402\](verify failed |purchase failed: x402 verify failed)`, 2, 2)
 			world.qualification.faults++
 		}
 
@@ -360,6 +432,7 @@ func TestE2eUserTier6X402(t *testing.T) {
 		if status, _, body := agent.topUp(ctx, 1, payment); status == http.StatusOK {
 			t.Fatalf("a payment already made was taken again: %s", body)
 		}
+		world.causes("the agent presents a payment it already made", sidecartest.CaseSurpriseError, `\[x402\]purchase failed: A matching unused budget approval is required`, 1, 1)
 		requireCredits("the same payment again", 5)
 
 		// A second step the same day is past the agent's budget. Its broker
@@ -374,6 +447,7 @@ func TestE2eUserTier6X402(t *testing.T) {
 		if status != http.StatusPaymentRequired || json.Unmarshal(body, &refusal) != nil || refusal.Code != "budget" || refusal.Line != "agent_day" {
 			t.Fatalf("a second step the same day: HTTP %d %s, want the agent's day refused", status, body)
 		}
+		world.showed("the agent", "a second step the same day", string(body), "agent_day")
 		if again, still := facilitator.counts("/verify"); again != verified || still != settled || settled != 1 {
 			t.Fatalf("the refused step reached the facilitator: %d checks from %d, %d settled", again, verified, still)
 		}
@@ -385,9 +459,12 @@ func TestE2eUserTier6X402(t *testing.T) {
 			t.Fatalf("another agent's first step: HTTP %d %s", status, body)
 		}
 		requireCredits("another agent's first step", 10)
+		book.requireBooked(t, facilitator.settled())
 
-		// The payment itself carries the wallet through the API. No store and no
-		// log keeps it, or what Sam calls his agents.
-		world.requireWalletsUnkept([]string{tierX402Payer}, "night-indexer", "day-indexer")
+		// The payment itself carries the wallet into the API, and the receipt of
+		// each settled one names it back to the agent that paid, as x402 has it.
+		// Nothing else holds it, or what Sam calls his agents.
+		world.requireWalletsUnkept([]string{tierX402Payer}, len(facilitator.settled()), "night-indexer", "day-indexer")
+		world.closing.expect(tierSoloNetwork(network, note))
 	})
 }

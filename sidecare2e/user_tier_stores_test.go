@@ -377,6 +377,7 @@ func TestE2eUserTier7(t *testing.T) {
 		userFindAdmitPhone(ctx, t, sam.Owner(), phone.app)
 		world.awaitApiProjection(ctx, sam.Owner())
 		laptop, tablet := world.openLaptop(ctx, dana.Owner()), world.openLaptop(ctx, ivo.Owner())
+		note := world.closing.tierNote(ctx, t, dana)
 		// From here a plan is only what a store sold.
 		world.leaveFixturePlan(ctx, dana, sam, ivo)
 
@@ -403,12 +404,16 @@ func TestE2eUserTier7(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		prices := []string{}
 		for _, plan := range plans {
 			price := fmt.Sprintf("$%d.%02d a month", plan.cents/100, plan.cents%100)
+			prices = append(prices, plan.name, price)
 			if row := tierStoresRow(text, plan.name); !strings.Contains(row, price) || strings.Contains(row, "a year") {
 				t.Fatalf("ur compute plan prints %q for %s, want %s alone", row, plan.name, price)
 			}
 		}
+
+		world.showed("laptop", "ur compute plan", text, prices...)
 
 		// What each sheet asks its store for is what the plan rows name: three
 		// ids in both stores, none of them Pro's or Team's.
@@ -673,6 +678,7 @@ func TestE2eUserTier7(t *testing.T) {
 			t.Fatalf("products no release lists gave Lena %q, %+v", sheet.NetworkPlan, sheet.Period)
 		}
 		checkUserPayPrivacy(t, world.World, nil)
+		world.closing.expect(tierSoloNetwork(dana, note), tierDeskPhoneBuyer(sam, phone), tierDeskBuyer(ivo), tierDeskBuyer(lena))
 	})
 }
 
