@@ -473,15 +473,15 @@ func TestE2eUserImp5Wake(t *testing.T) {
 		first.stateLock.Lock()
 		first.archive = nil
 		first.stateLock.Unlock()
-		if err := second.wakeByPerson(ctx); err == nil {
-			t.Fatal("the import started from another snapshot")
+		if err := second.wakeByPerson(ctx); !errors.Is(err, sidecar.ErrProgramImportChanged) {
+			t.Fatalf("a start from another snapshot: %v", err)
 		}
 		world.sponsor.awaitState(ctx, second.at().EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
 		third := world.newestRoom(t, installed.Reference.Enclave)
-		if third != second && third.room.state() != "deleted" {
-			t.Errorf("the refused start left its machine %s", third.room.state())
+		if third == second || third.room.state() != "deleted" {
+			t.Errorf("the refused start left its machine %s, a new one %t", third.room.state(), third != second)
 		}
-		if third.current() != nil && third != second {
+		if third != second && third.current() != nil {
 			t.Error("a harness started from another snapshot")
 		}
 	})
