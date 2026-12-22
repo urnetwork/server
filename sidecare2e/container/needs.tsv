@@ -10,3 +10,6 @@ TestE2eUserWeb1	host-table	web1-browser
 TestE2eUserWeb2	host-table	web1-browser
 TestE2eUserStart6	host-table	web1-browser
 TestE2eUserStart7	host-table	web1-browser
+TestE2eUserStart1	host-table	store5
+TestE2eUserStart2	host-table	store5
+TestE2eUserStore1	host-table	store5
