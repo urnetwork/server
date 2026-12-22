@@ -1603,6 +1603,9 @@ func SetGammaSettings(args *GammaSettingsArgs, clientSession *session.ClientSess
 	// what was already being charged, read under the account's row lock: a
 	// spend batch made after this sees the switch off
 	inFlight := model.SetGammaAccountSettings(clientSession.Ctx, clientSession.ByJwt.NetworkId, settings, gammaNow())
+	if settings.AutoRenew != nil {
+		cryptoOtherPlanRenewalChanged(clientSession.Ctx, clientSession.ByJwt.NetworkId, model.SubscriptionMarketGamma, *settings.AutoRenew)
+	}
 	return gammaSettingsResult(clientSession, inFlight), nil
 }
 

@@ -478,7 +478,7 @@ func TestStLedgerV2ShadowStoresWriteNothing(t *testing.T) {
 	if !ok {
 		t.Fatalf("a shadow's build reads through %T", stLedgerV2BuildCheckpointStore(ctx))
 	}
-	if err := checkpoints.Put(ctx, "1/key", time.Unix(1, 0), []byte("totals")); err != nil || shadow.skippedSaves != 1 {
+	if err := checkpoints.Put(ctx, "1/key", time.Unix(1, 0), []byte("totals"), false); err != nil || shadow.skippedSaves != 1 {
 		t.Fatalf("a shadow checkpoint save: %v, %d skipped", err, shadow.skippedSaves)
 	}
 	if _, plain := stLedgerV2BuildCheckpointStore(context.Background()).(stLedgerV2CheckpointStore); !plain {
