@@ -51,10 +51,12 @@ func stripeClient() *stripeclient.API {
 }
 
 // A Stripe API client for apiToken. It is cheap enough to make for each call:
-// nil backends are the ones stripe-go shares across the process (its HTTP
-// client, retries and timeouts, or what stripe.SetBackend put there).
+// its backends are the ones stripe-go shares across the process (its HTTP
+// client, retries and timeouts, or what stripe.SetBackend put there). Its errors
+// say nothing of a card (subscription_stripe_error_text.go), so every client is
+// made here.
 func stripeClientForToken(apiToken string) *stripeclient.API {
-	return stripeclient.New(apiToken, nil)
+	return stripeclient.New(apiToken, stripeQuietBackends())
 }
 
 var stripePublishableKey = sync.OnceValue(func() string {
