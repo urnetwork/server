@@ -99,6 +99,8 @@ type userFindWorld struct {
 	privacy *userVariantPrivacy
 	opened  *userFindOpened
 	git     string
+	// the release of the ripgrep that every rg call is held to
+	oracle  string
 	vaultId sidecar.Id
 	// the agent in the laptop's app, which holds the text of what it pushes
 	desk *userFindAgent
@@ -182,7 +184,8 @@ func newUserFindWorld(t testing.TB, run *userVariantRun, settings *userFindSetti
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("the oracle is %s", strings.SplitN(string(version), "\n", 2)[0])
+	self.oracle, _, _ = strings.Cut(string(version), "\n")
+	t.Logf("the oracle is %s", self.oracle)
 
 	deskPhone := self.AddPhone(ctx, t)
 	memberId := self.Network.MemberId()
@@ -294,6 +297,30 @@ func openUserFindAgent(ctx context.Context, t testing.TB, name string, app *sdk.
 	t.Cleanup(subscription.Close)
 	self.agent = self.openAgent("dana-find-"+name, userFindTools()...)
 	return self
+}
+
+// Runs a ur command that asks the person one question at the terminal, and answers yes.
+func answerUserFind(ctx context.Context, t testing.TB, native *userVariantNative, args ...string) *userVariantTerminal {
+	t.Helper()
+	terminal := native.Terminal(ctx, t, args...)
+	terminal.Await("[y/N] ")
+	terminal.Answer("yes")
+	return terminal
+}
+
+// Turns mail on at a computer's terminal. One that just joined says it has nothing to work on until it has read the
+// network's settings and keys, so its person types the command again.
+func enableUserFindMail(ctx context.Context, t testing.TB, native *userVariantNative) {
+	t.Helper()
+	if err := s5Wait(ctx, func() error {
+		words, err := answerUserFind(ctx, t, native, "mail", "enable").End()
+		if err != nil && !strings.Contains(words, "nothing to work on yet") {
+			t.Fatalf("ur mail enable on the %s: %v\n%s", native.Name, err, words)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("ur mail enable on the %s: %v", native.Name, err)
+	}
 }
 
 // Waits until core's device can open repoId.

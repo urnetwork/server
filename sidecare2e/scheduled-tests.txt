@@ -722,6 +722,7 @@ user stack default sidecare2e TestE2eUserDec2OnlyCopy tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserDec3
 user stack default sidecare2e TestE2eUserDec4
 user stack default sidecare2e TestE2eUserDec5
+user stack default sidecare2e TestE2eUserDec5Review tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserDec6
 user stack default sidecare2e TestE2eUserDec7
 user stack default sidecare2e TestE2eUserDec8
@@ -812,6 +813,7 @@ user stack default sidecare2e TestE2eUserPar9Instance
 user stack default sidecare2e TestE2eUserPar9Plan
 user stack default sidecare2e TestE2eUserPar10
 user stack hosted sidecare2e TestE2eUserPar11
+user stack store sidecare2e TestE2eUserPar11 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserPar11StoreRead
 user stack default sidecare2e TestE2eUserPick11 tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserPick12 tags=sidecar_testhooks
@@ -860,6 +862,8 @@ user stack default sidecare2e TestE2eUserInst9 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst10 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserPick1 tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserPick2 tags=sidecar_testhooks
+# It needs UR_SITE1_FRONTEND_ROOT, a site checkout with the localizations checkout beside it, as TEE-14 does.
+user stack hosted sidecare2e TestE2eUserPick2Strings tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserPick3 tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserPick4 tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserPick5 tags=sidecar_testhooks

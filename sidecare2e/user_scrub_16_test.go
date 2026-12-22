@@ -109,6 +109,29 @@ func (self *userScrub16Dana) sync(ctx context.Context, t testing.TB) {
 	}
 }
 
+// Dana opens each run her vault lists on the laptop, which reads its bodies there: the search of her own history covers
+// what a device has read, and a run's words are filed apart until it is opened.
+func (self *userScrub16Dana) openRuns(ctx context.Context, t testing.TB) {
+	t.Helper()
+	record, opened := self.desk.laptop.writer, map[sidecar.Id]bool{}
+	if err := record.Reader().Sync(ctx, self.desk.vaultId); err != nil {
+		t.Fatalf("read the vault on the laptop: %v", err)
+	}
+	for _, entry := range record.Reader().Entries(self.desk.vaultId) {
+		runId, err := sidecar.IdFromBytes(entry.Header.Header.GetRunId())
+		if err != nil || entry.Kind() != sidecar.RecordKindSessionEntry || opened[runId] {
+			continue
+		}
+		opened[runId] = true
+		if _, err := record.SessionReader().Open(ctx, self.desk.vaultId, runId); err != nil {
+			t.Fatalf("open the run %s on the laptop: %v", runId, err)
+		}
+	}
+	if len(opened) == 0 {
+		t.Fatal("the vault lists no run of Dana's")
+	}
+}
+
 // Serves a person's redaction list, and more, over the machine's daemon, and opens her app there: every caller here is
 // the person's own app or terminal.
 func serveUserScrub(ctx context.Context, t testing.TB, machine *userParMachine, more ...*sidecar.DaemonMethod) *sdk.Sidecar {
@@ -265,22 +288,30 @@ func (self *userScrub16Dana) look(ctx context.Context, t testing.TB) *userScrub1
 	const prompt = "Look for the words I gave you in my history and my files."
 	laptop := self.desk.laptop
 	userBot4Flush(ctx, t, laptop.writer)
-	if err := laptop.writer.Reader().Sync(ctx, self.desk.vaultId); err != nil {
-		t.Fatalf("read the vault on the laptop: %v", err)
-	}
+	self.openRuns(ctx, t)
 	self.sync(ctx, t)
 	stream := string(sidecar.RecordStreamRefName(laptop.core.Identity().SidecarId))
 	// no redaction hides this word, so the look starts once the laptop's own search finds it
-	awaitPassiveVaultWithinT3(t, ctx, time.Minute, "Dana's history in the laptop's search", func(ctx context.Context) (bool, error) {
+	window, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if err := s5Wait(window, func() error {
 		tools, err := laptop.core.SearchTools()
 		if err != nil {
-			return false, err
+			return err
 		}
-		found, err := tools.Search(ctx, &sidecar.SearchToolEnv{Session: sidecar.NewId()}, &sidecar.SearchToolArgs{
+		found, err := tools.Search(window, &sidecar.SearchToolEnv{Session: sidecar.NewId()}, &sidecar.SearchToolArgs{
 			Query: userScrub16Beside, Repos: []string{self.desk.vaultId.String()}, Ref: stream,
 		})
-		return err == nil && found.Status.Complete && 0 < len(found.Hits), err
-	})
+		if err != nil {
+			return err
+		}
+		if !found.Status.Complete || len(found.Hits) == 0 {
+			return fmt.Errorf("it shows %d hits, %+v over %s", len(found.Hits), found.Status, userFlCoverage(found))
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("find Dana's history in the laptop's search: %v", err)
+	}
 	self.lookCount++
 	name := fmt.Sprintf("dana-looks-%d", self.lookCount)
 	agent := laptop.open(ctx, t, name, userParDeskModelName(userBot12Cheap))
