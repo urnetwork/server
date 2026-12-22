@@ -393,9 +393,7 @@ func TestE2eUserBw16(t *testing.T) {
 			deliveries = append(deliveries, &bwDelivery{From: harbor.Bounce, To: []string{bw.Address},
 				Message: harbor.Message(bw.Address, subject, "High water at noon. To stop these, unsubscribe below.")})
 		}
-		if err := deliverBwMail(ctx, bw.World, bw.Dns, bw.settings.Sender, deliveries...); err != nil {
-			t.Fatal(err)
-		}
+		bw.mail13(ctx, t, bw.Dns, deliveries...)
 		awaitBw13Subjects(ctx, t, phone, "inbox", issues...)
 		injected := awaitBw13Subjects(ctx, t, phone, "inbox", injectedTopic)[0]
 

@@ -18,6 +18,8 @@ import (
 
 // On a laptop whose owner has no enclave, the stock ur and its own daemon refuse ur bash by name and run nothing.
 func TestE2eUserHuman5NoEnclave(t *testing.T) {
+	stock := readUserHumanStock(t, "HUMAN-5")
+	t.Cleanup(func() { stock.report(t) })
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
 	if binary == "" {
 		t.Skip("HUMAN-5's laptop leg requires the native ur in " + nativePublicTlsBinaryEnv)
@@ -49,20 +51,27 @@ func TestE2eUserHuman5NoEnclave(t *testing.T) {
 		binding := enrollUserStartSelectionNetwork(ctx, t, native, world, network, bearer)
 		approveUserStartSelectionDevice(ctx, t, network.Owner(), binding, network.MemberId())
 		awaitUserStartSelectionNetworks(ctx, t, native, binding)
+		vaultId, err := createWorldMemberVault(ctx, network)
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitWorldRepoKeys(t, ctx, world, network, vaultId)
 
 		marker := filepath.Join(t.TempDir(), "ran")
-		for _, command := range []string{
-			"echo hi > " + marker,
-			"echo hi > " + marker + " && login --password-stdin < ⟦ask:password:Registry⟧",
-		} {
-			output, err := native.run(ctx, "bash", command)
-			if err == nil || !strings.Contains(err.Error(), "ur bash runs only in your enclaves") ||
-				!strings.Contains(err.Error(), "tart one in Harness › Enclaves") {
-				t.Fatalf("ur bash with no enclave: %v\n%s", err, output)
+		stock.outageOf(ctx, t, world, network.Owner().Sidecar(), vaultId, func() {
+			for _, command := range []string{
+				"echo hi > " + marker,
+				"echo hi > " + marker + " && login --password-stdin < ⟦ask:password:Registry⟧",
+			} {
+				output, err := native.run(ctx, "bash", command)
+				if err == nil || !strings.Contains(err.Error(), "ur bash runs only in your enclaves; start one in Harness › Enclaves") {
+					t.Fatalf("ur bash with no enclave: %v\n%s", err, output)
+				}
+				if _, err := os.Stat(marker); !os.IsNotExist(err) {
+					t.Fatalf("ur bash ran the command on Dana's laptop: %v", err)
+				}
 			}
-			if _, err := os.Stat(marker); !os.IsNotExist(err) {
-				t.Fatalf("ur bash ran the command on Dana's laptop: %v", err)
-			}
-		}
+		})
+		stock.pass()
 	})
 }

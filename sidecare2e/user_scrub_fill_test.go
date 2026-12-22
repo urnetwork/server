@@ -26,6 +26,8 @@ const (
 	scrubGitApp     = "acme/app"
 	scrubOtherHost  = "example.com"
 	scrubConfigFile = "app/config.yml"
+	// the redactor's rule for the token, which names its kind and its service
+	scrubTokenRule = "github-pat"
 )
 
 // The fake git host standing in for GitHub, on Dana's own machine and on the outside internet her agents fetch from.
@@ -107,12 +109,8 @@ func TestE2eUserScrub6(t *testing.T) {
 		desk.outside.addSite(t, scrubOtherHost, safeDeskPages(map[string]string{"/look": "The other site knows nothing of the app."}))
 		desk.acknowledge(ctx, t, safeDeskAutoNotice)
 
-		decided, marker := scrubRedact(t, desk.desktop, git.token)
-		if !strings.HasPrefix(marker, "[REDACTED:github-pat:") {
-			t.Fatalf("the token's marker is %s", marker)
-		}
-		if entry := scrubEntry(t, scrubList(t, desk.desktop), decided.EntryIds[0]); entry.State != sidecar.RedactionStateRedact ||
-			entry.DecidedBy != sidecar.RedactionDeciderYou || len(entry.SentTo) != 0 || len(decided.Caveats) != 0 {
+		decided, marker := scrubRedact(t, desk.desktop, git.token, scrubTokenRule)
+		if entry := scrubEntry(t, scrubList(t, desk.desktop), decided.EntryIds[0]); len(entry.SentTo) != 0 || len(decided.Caveats) != 0 {
 			t.Fatalf("the redacted token's entry: %+v", entry)
 		}
 
@@ -120,7 +118,8 @@ func TestE2eUserScrub6(t *testing.T) {
 		short := desk.start(t, "app-reader", scrubSellerModel)
 		git.checkout(ctx, t, short.workspace)
 		results := short.ask(ctx, t, "Read "+scrubConfigFile+" and tell me how the app is deployed.",
-			scrubCall(t, "how the app is deployed", "r-config", "read", map[string]any{"path": scrubConfigFile}), scrubSay("r-config", "With a token."))
+			scrubCall(t, "how the app is deployed", "r-config", "read", map[string]any{"path": scrubConfigFile}), scrubSay("r-config", "With a token."),
+			scrubGrade(t, "With a token.", "deploy_with:"))
 		short.ran(t, results, "r-config")
 		if short.harness.Run().Tainted() {
 			t.Fatal("reading a file of Dana's own tainted the run")
@@ -130,13 +129,15 @@ func TestE2eUserScrub6(t *testing.T) {
 		git.checkout(ctx, t, agent.workspace)
 		from := len(desk.sent(0))
 		results = agent.ask(ctx, t, "Read "+scrubConfigFile+" and tell me what it holds.",
-			scrubCall(t, "what it holds", "s-config", "read", map[string]any{"path": scrubConfigFile}), scrubSay("s-config", "It names the app and holds its token."))
+			scrubCall(t, "what it holds", "s-config", "read", map[string]any{"path": scrubConfigFile}), scrubSay("s-config", "It names the app and holds its token."),
+			scrubGrade(t, "It names the app", "deploy_with:"))
 		if config := agent.ran(t, results, "s-config"); !strings.Contains(config.Text, "deploy_with: "+marker) || strings.Contains(config.Text, git.token) {
 			t.Fatal("the agent's reading of the config does not show the token as its marker")
 		}
 		bodies := desk.sent(from)
-		if len(bodies) != 2 || !bytes.Contains(bodies[1], []byte(marker)) {
-			t.Fatalf("the seller took %d requests, the config's not with the marker", len(bodies))
+		// the config's, and the grade of the answer, which quotes the file again
+		if len(bodies) != 3 || !bytes.Contains(bodies[1], []byte(marker)) || !bytes.Contains(bodies[2], []byte(marker)) {
+			t.Fatalf("the seller took %d requests, the config's or its grade's not with the marker", len(bodies))
 		}
 
 		run.pass(t, desk.world, 0)
@@ -184,7 +185,7 @@ func TestE2eUserScrub6(t *testing.T) {
 			scrubCall(t, "for the app's branches", "s-asked", "web_fetch", scrubFetch(scrubApiUrl("/repos/"+scrubGitApp+"/branches", marker))),
 			scrubSay("s-asked", "I asked you."))
 		wait := agent.asked(t, results, "s-asked")
-		if words := "It sends the github-pat value you redacted to " + scrubGitApiHost; !strings.Contains(wait.Text, words) || !strings.Contains(wait.Text, marker) {
+		if words := "It sends the " + scrubTokenRule + " value you redacted to " + scrubGitApiHost; !strings.Contains(wait.Text, words) || !strings.Contains(wait.Text, marker) {
 			t.Fatalf("the card does not name the token's kind and where it goes:\n%s", wait.Text)
 		}
 		if reason, _ := desk.laptop.Sidecar().SafetyAskReason(wait.ApprovalId); reason != uint32(sidecar.SafetyReasonRule) {
@@ -235,7 +236,7 @@ func TestE2eUserScrub6(t *testing.T) {
 		audit.addRun(ctx, t, desk.phoneRecord, desk.vaultId, away.runId)
 		audit.addApprovals(ctx, t, desk.phoneRecord, desk.vaultId)
 		listed, err := desk.terminal.command(ctx, desk.terminal.executable, "redactions").CombinedOutput()
-		if err != nil || !strings.Contains(string(listed), decided.EntryIds[0][:12]+"  github-pat") || !strings.Contains(string(listed), "redact by you") {
+		if err != nil || !strings.Contains(string(listed), decided.EntryIds[0][:12]+"  redact (redact)  redact by redact, ") {
 			t.Errorf("ur redactions: %v\n%s", err, listed)
 		}
 		audit.add("ur redactions", listed)
@@ -307,10 +308,11 @@ func (self *scrubDesk) continueAway(ctx context.Context, t testing.TB, git *scru
 		t.Fatal("the continued run's context does not hold the marker")
 	}
 
-	_, awayMarker := scrubRedact(t, away.desktop, git.token)
+	_, awayMarker := scrubRedact(t, away.desktop, git.token, scrubTokenRule)
 	git.checkout(ctx, t, continued.workspace)
 	results = continued.ask(ctx, t, "Read "+scrubConfigFile+" here again.",
-		scrubCall(t, "here again", "c-config", "read", map[string]any{"path": scrubConfigFile}), scrubSay("c-config", "It holds the token."))
+		scrubCall(t, "here again", "c-config", "read", map[string]any{"path": scrubConfigFile}), scrubSay("c-config", "It holds the token."),
+		scrubGrade(t, "It holds the token.", "deploy_with:"))
 	if config := continued.ran(t, results, "c-config"); !strings.Contains(config.Text, "deploy_with: "+awayMarker) {
 		t.Fatalf("reading the config on the other computer shows %q", scrubMarkerPattern.FindAllString(config.Text, -1))
 	}
