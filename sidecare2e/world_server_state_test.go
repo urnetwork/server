@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/tlsedgeservice"
 
 	"github.com/urnetwork/server"
@@ -59,6 +60,33 @@ func worldVerifyNetwork(ctx context.Context, networkId server.Id, pro bool, byte
 		returnErr = fmt.Errorf("the paid balance: %w", err)
 	})
 	return returnErr
+}
+
+// Puts a Community network's compute plan in place, or takes it back: the row alone, which makes the hosted store the
+// network's current one and grants no Pro. Taken back, the network is on Community and was never on credits.
+func worldNameHostedStore(ctx context.Context, networkId server.Id, named bool) (returnErr error) {
+	server.HandleError(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			if !named {
+				server.RaisePgResult(tx.Exec(ctx, `DELETE FROM compute_tier WHERE network_id = $1`, networkId))
+				return
+			}
+			now := server.NowUtc()
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO compute_tier (network_id, tier, market, market_ref, period_start, period_end, state, update_time)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $5)
+			`, networkId, int16(sidecarmodel.ComputeTierLevelPro), int16(sidecarmodel.ComputeMarketStripe), "fixture-join-"+networkId.String(),
+				now, now.Add(24*time.Hour), int16(sidecarmodel.ComputeTierStateActive)))
+		})
+		model.Testing_ExpireNetworkTierCache(ctx, networkId)
+		plan := model.GetNetworkStoragePlan(ctx, networkId)
+		if !plan.PlanRules || plan.Tier != model.NetworkTierFree || plan.Hosted != named || plan.OnCredits != named {
+			returnErr = fmt.Errorf("network %s's storage plan is %+v, want hosted %t on Community", networkId, plan, named)
+		}
+	}, func(err error) {
+		returnErr = fmt.Errorf("naming the hosted store: %w", err)
+	})
+	return
 }
 
 // Moves the isolated world's one Pro balance out of its window while
