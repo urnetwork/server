@@ -222,6 +222,15 @@ func userCacheFormsHarnessMethods(running *sidecar.Sidecar) []*sidecar.DaemonMet
 	})
 }
 
+// How many of their first bytes two texts share.
+func userCacheAlike(a []byte, b []byte) int {
+	count := 0
+	for count < min(len(a), len(b)) && a[count] == b[count] {
+		count++
+	}
+	return count
+}
+
 // What an independent review's instruction says. A launched child's delivery always gets one, in a request of its own that
 // repeats the child's brief.
 const userCacheReviewText = "Independently judge the delivery."

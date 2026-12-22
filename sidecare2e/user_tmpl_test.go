@@ -42,6 +42,8 @@ const (
 	tmpl16Confused = "local-gemma-off"
 	tmpl16Line     = "Run `make lint` before you finish"
 	tmpl16Fixture  = "tmpl-16-stand-ins"
+	// The Harness the bench ran. A source build has no version of its own to name.
+	tmpl16Harness = "bench-1"
 	// What each scripted call takes, on the bench's own clock.
 	tmpl16CallMs = 1000
 	tmpl16Rounds = 3
@@ -110,11 +112,12 @@ func (self *tmpl16Runner) run(t testing.TB, ctx context.Context, task, model, in
 	for try, command := range tries {
 		turns := []*computetest.ScriptedTurn{}
 		edit, reply := fmt.Sprintf("edit-%d", try), fmt.Sprintf("reply-%d", try)
-		answer := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: prompt}, Text: []string{play.answer}}
+		// the Harness's own notes may follow the prompt and a command's result
+		answer := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, AfterUserText: prompt}, Text: []string{play.answer}}
 		if command != "" {
-			turns = append(turns, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: prompt},
+			turns = append(turns, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, AfterUserText: prompt},
 				ToolCalls: userReviewCall(t, edit, "bash", map[string]any{"command": command})})
-			answer.Match = &computetest.ScriptedMatch{Model: model, ToolCallId: edit}
+			answer.Match = &computetest.ScriptedMatch{Model: model, AfterToolCallId: edit}
 			call(edit, before)
 			before = []string{edit}
 		}
@@ -265,16 +268,19 @@ func (self *tmpl16Runner) measure(t testing.TB, ctx context.Context, row sidecar
 // The exact setup the bench measured model in.
 func tmpl16Cell(row sidecar.ProgramTemplateRow, model string) sidecar.ProgramTemplateCell {
 	return sidecar.ProgramTemplateCell{Template: row.Id, Manifest: row.Sha256, Model: model, ModelVersion: "1", Strength: string(harnessbench.StrengthWeak),
-		HarnessVersion: sidecar.Version, Serving: "local"}
+		HarnessVersion: tmpl16Harness, Serving: "local"}
 }
 
-// The local engine of these cases, with one model of each of three makers.
-func tmplModels(t testing.TB) *computetest.ScriptedModel {
+// The local engine of these cases, with one model of each of three makers, each measured for strength where one is given.
+func tmplModels(t testing.TB, strength sidecar.HarnessStrength) *computetest.ScriptedModel {
 	t.Helper()
 	models := []*sidecar.InferManifestModel{}
 	for _, family := range []string{"qwen", "grok", "gemma"} {
 		model := computetest.ScriptedManifestModel(family)
 		model.Family = family
+		if strength != "" {
+			model.HarnessStrength, model.Measured, model.MeasuredOn = strength, true, "2026-12-14"
+		}
 		models = append(models, model)
 	}
 	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: models})
@@ -292,7 +298,8 @@ func TestE2eUserTmpl16(t *testing.T) {
 	requireUserSdkFixture(t)
 	directory := userReviewRuntimeDirectory(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		model := tmplModels(t)
+		// the bench's cells name the weak harness, so its agents run in it, and need no plan before their first command
+		model := tmplModels(t, sidecar.HarnessStrengthWeak)
 		world := NewWorld(t, DefaultWorldSettings())
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
@@ -575,7 +582,7 @@ func TestE2eUserTmpl17(t *testing.T) {
 			t.Fatalf("the gallery shows Guardrails %v", versions)
 		}
 		world.expireDue(ctx, t, tmpl17Trigger)
-		world.host.awaitRuns(ctx, t, "acme/api", 1)
+		world.awaitRuns(ctx, t, "acme/api", 1)
 		if runs, ran := world.host.ran("acme/api", "golangci-lint"); len(runs) != 1 || !slices.Equal(ran, []string{before}) || runs[0].RunnerId != world.room.device.Sidecar().Identity().SidecarId {
 			t.Fatalf("Monday's run of Guardrails 1.0 ran golangci-lint %v in %+v", ran, runs)
 		}
@@ -698,6 +705,7 @@ func TestE2eUserTmpl19(t *testing.T) {
 		if answer, err := world.laptop.app.Programs().Install(tmplRequest(t, request)); err == nil {
 			t.Fatalf("Guardrails was installed with no enclave: %s", answer)
 		}
+		world.pushed(ctx, t)
 		if programs := tmplPrograms(ctx, t, world.laptop.core); len(programs) != 0 || len(world.waiting(ctx, t)) != 0 || len(world.host.delivered("acme/shop")) != 0 {
 			t.Fatalf("Sam's refused install left %d programs", len(programs))
 		}
@@ -732,7 +740,7 @@ func TestE2eUserTmpl19(t *testing.T) {
 		}
 		monday, _ := trigger.Next(world.calendar.Now())
 		world.roomOffUntil(ctx, t, monday.Add(2*time.Hour))
-		world.host.awaitRuns(ctx, t, "acme/api", 1)
+		world.awaitRuns(ctx, t, "acme/api", 1)
 		world.awaitSchedule(ctx, t, installed.Program, "Monday's run after build1's return", func(row *sidecar.ProgramListSchedule) bool {
 			return row.LastOutcome == sidecar.ProgramScheduleCompleted
 		})

@@ -242,18 +242,22 @@ func (self *parStack) phoneProgram(ctx context.Context, t testing.TB, prompt str
 // Waits until ur program show prints every line wanted.
 func (self *parStack) awaitProgramShows(ctx context.Context, t testing.TB, programId string, want ...string) string {
 	t.Helper()
-	shown, missing := "", ""
+	shown, missing, reads := "", "a page", 0
 	defer func() {
 		if missing != "" {
-			t.Logf("ur program show never printed %q:\n%s", missing, shown)
+			t.Logf("ur program show printed %d pages, none with %q, the last:\n%s", reads, missing, shown)
 		}
 	}()
 	awaitPassiveVaultT3(t, ctx, "the program's page in the terminal", func(ctx context.Context) (bool, error) {
 		data, err := self.terminal.command(ctx, self.terminal.executable, "program", "show", programId).CombinedOutput()
-		if shown = string(data); err != nil {
-			missing = "a page"
+		if err != nil {
+			// one cut at the wait's end keeps what the page before it showed
+			if ctx.Err() == nil {
+				shown, missing = string(data), "a page"
+			}
 			return false, nil
 		}
+		shown, reads = string(data), reads+1
 		for _, line := range want {
 			if missing = line; !strings.Contains(shown, line+"\n") {
 				return false, nil

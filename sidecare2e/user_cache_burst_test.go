@@ -97,7 +97,8 @@ func saveUserCache9Program(ctx context.Context, t testing.TB, running *sidecar.S
 		Agents: []sidecar.ProgramAgent{{Role: "Grader", Spec: sidecar.HarnessAgentSpec{
 			Name: name, Profile: sidecar.HarnessProfileLocal, Model: model, Instructions: userCache9Case,
 			Tools: []string{"read", "ls", sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait},
-			// each run's calls are the program's alone
+			// each run's calls are the program's alone, on the one machine it drew
+			Hedge:    sidecar.HarnessHedgeOff,
 			Reviewer: &sidecar.HarnessReviewer{Model: "auto", On: false},
 		}}}, Trusted: true}
 	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
@@ -174,7 +175,7 @@ func TestE2eUserCache9Direct(t *testing.T) {
 			return answer
 		}
 		launch := &computetest.ScriptedToolCall{Id: "launch-1", Name: sidecar.HarnessToolAgentLaunch,
-			Arguments: fmt.Sprintf(`{"name":"left-grader","model":%q,"instructions":%q}`, model.name(), userCache9Brief)}
+			Arguments: fmt.Sprintf(`{"name":"left-grader","model":%q,"instructions":%q,"tools":["read","ls"]}`, model.name(), userCache9Brief)}
 		if launching.Add(-1) == 0 {
 			launch = &computetest.ScriptedToolCall{Id: "wait-1", Name: sidecar.HarnessToolAgentWait, Arguments: `{"agent":"left-grader"}`}
 		}
@@ -187,14 +188,14 @@ func TestE2eUserCache9Direct(t *testing.T) {
 		family(policy)
 		policy.Cache = &sidecar.ComputePolicyCache{BurstSeconds: uint32(userCache9Cap / time.Second)}
 	}
-	// the device's clock is the provider's, so an hour on one is an hour on the other
+	// her runs' clock is the provider's, so an hour on one is an hour on the other
 	var clock sidecar.Clock
 	provider := options.provider
 	options.provider = func(args *computetest.FakeInferenceProviderArgs) {
 		clock = args.Clock
 		provider(args)
 	}
-	options.device = func(settings *sidecar.SidecarSettings) { settings.Clock = clock }
+	options.device = func(settings *sidecar.SidecarSettings) { settings.Harness.SetClockForTest(clock) }
 	runUserCacheFormsCase(t, options, time.Time{}, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		dana := newUserCacheFormsDevice(t, ctx, world, "dana-cache-direct-suite")
@@ -247,17 +248,17 @@ func TestE2eUserCache9Direct(t *testing.T) {
 		for index, call := range calls[1:] {
 			own, request := read(call)
 			if own != link {
-				t.Fatalf("call %d has a salt or routing key of its own", index+2)
+				t.Errorf("call %d has a salt or routing key of its own", index+2)
 			}
 			shared := len(first.members["tools"])
 			for _, block := range first.blocks[:first.head+1] {
 				shared += len(block)
 			}
 			if !slices.Equal(request.blocks[:first.head+1], first.blocks[:first.head+1]) {
-				t.Fatalf("call %d has another head than the first run's", index+2)
+				t.Errorf("call %d has another head than the first run's", index+2)
 			}
 			if want := uint64(shared / userCacheFormsTokenBytes); call.Usage.CachedInputTokens < want*95/100 || want < 1024 {
-				t.Fatalf("call %d read %d tokens of the %d in the burst's head", index+2, call.Usage.CachedInputTokens, want)
+				t.Errorf("call %d read %d tokens of the %d in the burst's head", index+2, call.Usage.CachedInputTokens, want)
 			}
 		}
 

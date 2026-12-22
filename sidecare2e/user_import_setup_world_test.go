@@ -22,7 +22,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -126,7 +128,52 @@ func (self *userImportRoom) packages(t testing.TB) []string {
 	return names
 }
 
-// Runs check once the next card is on the phone, before Dana answers it. Nil ends it.
+// What the setup of the last get used of its network, from the answer its terminal printed with --json: the import's page
+// doesn't keep it.
+func (self *userImportRoomWorld) gotUsage(t testing.TB) (reached map[string]uint64, refused map[string]bool) {
+	t.Helper()
+	at := strings.LastIndex(self.gotOutput, "\n{")
+	if at < 0 {
+		t.Fatalf("ur import --json printed no answer:\n%s", self.gotOutput)
+	}
+	answer, _, _ := strings.Cut(self.gotOutput[at+1:], "\n")
+	reached, refused = map[string]uint64{}, map[string]bool{}
+	for _, use := range decodeUserImport[sidecar.ProgramImportProgress](t, "Get's answer", answer, nil).Usage {
+		if use.Denied {
+			refused[use.Host] = true
+		} else {
+			reached[use.Host] += use.Bytes
+		}
+	}
+	return reached, refused
+}
+
+// As userToolWorld's, for a person with enclaves. api keeps the answer of each one-command admin token's use, so that a
+// retry gets the same one (DESIGN §7.8), and the auth key an incarnation enrolls by is such an answer: it may stand in
+// that table and nowhere else, and only once it admits nobody, its use spent or its time over.
+func (self *userImportRoomWorld) requirePrivate(t testing.TB, values map[string]string) {
+	t.Helper()
+	for _, kind := range []string{"auth_key", "enclave_auth_key"} {
+		if err := self.T3().Net().Capture().ExpectCredential(kind, sidecartest.PrivacyClassPostgres, "postgres admin_token_use"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept, live := 0, 0
+	server.Db(t.Context(), func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(t.Context(), `
+			SELECT count(*), count(*) FILTER (WHERE auth_key.use_count < auth_key.max_uses AND $1 < auth_key.expire_time)
+			FROM admin_token_use
+			INNER JOIN network_auth_key AS auth_key
+				ON auth_key.auth_key_id::text = convert_from(admin_token_use.result, 'UTF8')::json->>'auth_key_id'
+		`, server.NowUtc()).Scan(&kept, &live))
+	})
+	if kept == 0 || live != 0 {
+		t.Errorf("api keeps the answers of %d auth keys, %d of which still admit a device", kept, live)
+	}
+	self.userToolWorld.requirePrivate(t, values)
+}
+
+// Runs check once an import's own card is on the phone, before Dana answers it. Nil ends it.
 func (self *userImportRoomWorld) whileCardWaits(check func() error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

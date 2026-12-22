@@ -119,13 +119,9 @@ func runUserStore1Native(t *testing.T, run *userVariantRun) {
 
 		// a branch and a tag come and go
 		second.run(ctx, t, "push", "origin", "HEAD:refs/heads/draft", "HEAD:refs/tags/snapshot")
-		if refs := first.run(ctx, t, "ls-remote", "origin", "refs/heads/draft", "refs/tags/snapshot"); refs != merged+"\trefs/heads/draft\n"+merged+"\trefs/tags/snapshot" {
-			t.Fatalf("the other clone does not see the pushed branch and tag: %s", refs)
-		}
+		first.awaitRefs(ctx, t, "the pushed branch and tag", merged+"\trefs/heads/draft\n"+merged+"\trefs/tags/snapshot", "refs/heads/draft", "refs/tags/snapshot")
 		second.run(ctx, t, "push", "origin", ":refs/heads/draft", ":refs/tags/snapshot")
-		if refs := first.run(ctx, t, "ls-remote", "origin", "refs/heads/draft", "refs/tags/snapshot"); refs != "" {
-			t.Fatalf("the other clone still sees the deleted branch and tag: %s", refs)
-		}
+		first.awaitRefs(ctx, t, "the branch and tag gone", "", "refs/heads/draft", "refs/tags/snapshot")
 
 		// history by another committer goes in by import alone
 		second.run(ctx, t, "switch", "--quiet", "-c", "unregistered")
@@ -173,10 +169,10 @@ func runUserStore1Native(t *testing.T, run *userVariantRun) {
 		}
 
 		if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
-			t.Fatalf("a Community network's repo went to the hosted services: %+v", calls)
+			t.Errorf("a Community network's repo went to the hosted services: %+v", calls)
 		}
 		if tip := world.HostedTip(ctx, t); tip != 0 {
-			t.Fatalf("api holds a log to %d", tip)
+			t.Errorf("api holds a log to %d", tip)
 		}
 		privacy.Check(ctx, t)
 		journey.arrangeClose(ctx, t, closing, fresh, second.head(ctx, t), body, message)
@@ -263,7 +259,7 @@ func (self *userStore1Journey) arrangeClose(ctx context.Context, t testing.TB, c
 		},
 		files: files,
 		statements: []string{
-			"sidecar_admit by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "repo_admin by phone",
+			"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "repo_admin by phone",
 		},
 	})
 }
@@ -367,6 +363,16 @@ func (self *userStore1Clone) try(ctx context.Context, args ...string) (string, e
 	return string(output), err
 }
 
+// Waits until the remote shows this clone want for refs. The device's daemon asks the store for its branches as git
+// opens its session, so what another device pushed shows with no wait for the hourly look.
+func (self *userStore1Clone) awaitRefs(ctx context.Context, t testing.TB, what string, want string, refs ...string) {
+	t.Helper()
+	userRecoveryWait(ctx, t, what+" on the other clone's remote", func() (bool, error) {
+		shown := self.run(ctx, t, append([]string{"ls-remote", "origin"}, refs...)...)
+		return shown == want, fmt.Errorf("it shows %q", shown)
+	})
+}
+
 // On store, the notice of a push in the phone's app, within the limit of pushed where it is given.
 func (self *userStore1Journey) awaitNotice(ctx context.Context, t testing.TB, changes userStoreRepoChanges, pushed *time.Time) {
 	t.Helper()
@@ -400,19 +406,28 @@ func (self *userStore1Journey) stopHolder(ctx context.Context, t testing.TB) fun
 	t.Helper()
 	self.holder.Stop()
 	return func() {
+		self.holder.EndSpawned(ctx, t)
 		self.holder.Start(ctx, t)
 		self.holder.AwaitStorage(ctx, t, self.world.mode())
 	}
 }
 
-// A push while the device that holds the store is off: git says it did not land, or that its outcome is pending, and
-// once the store is back the same push lands.
+// A push while the daemon of the device that holds the store is stopped. From another device git says it did not land,
+// or that its outcome is pending, and once the store is back the same push lands. On an island the push is made on the
+// store's own device, whose `ur` starts the daemon again by itself (§5.9), so it lands at once.
 func (self *userStore1Journey) pushAcrossRestart(ctx context.Context, t testing.TB, clone *userStore1Clone) {
 	t.Helper()
 	clone.commit(ctx, t, "restart.txt", "saved across a restart\n", "Save across a restart")
 	restore := self.stopHolder(ctx, t)
 	output, err := clone.try(ctx, "push", "origin", "HEAD:refs/heads/main")
-	if err == nil && !strings.Contains(output, "pending") {
+	if self.world.Phone == nil {
+		if err != nil {
+			t.Fatalf("git did not land a push whose device holds the store: %v\n%s", err, output)
+		}
+		if !self.holder.EndSpawned(ctx, t) {
+			t.Fatal("a push landed with no daemon on the device")
+		}
+	} else if err == nil && !strings.Contains(output, "pending") {
 		t.Fatalf("git took a push with no store to land in:\n%s", output)
 	}
 	restore()
@@ -527,7 +542,13 @@ func (self *userStore1Journey) checkpoint(ctx context.Context, t testing.TB, at 
 		t.Fatalf("the repo does not read before its store goes away: %v", err)
 	}
 	restore := self.stopHolder(ctx, t)
-	if read() == nil {
+	// an island's own `ur` starts its daemon again for the read (§5.9)
+	if self.world.Phone == nil {
+		userRecoveryWait(ctx, t, "the repo from the daemon its reader started", func() (bool, error) {
+			err := read()
+			return err == nil, err
+		})
+	} else if read() == nil {
 		t.Fatal("the repo reads while the device that holds its store is off")
 	}
 	restore()

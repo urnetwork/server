@@ -211,6 +211,8 @@ func (self *tierDesk) openLaptop(ctx context.Context, device *sidecart3.T3Device
 	if err := daemon.AddSidecar(running.Identity().NetworkId, running); err != nil {
 		t.Fatal(err)
 	}
+	// As ur daemon does, so what the device raises reaches the desktop app.
+	t.Cleanup(daemon.Events().Attach(running))
 	methods := append(sidecar.DaemonComputeMethods(&sidecar.DaemonComputeBackends{
 		// No harness runs here, so a caller that names no agent is a person.
 		Personal: func(_ context.Context, call *sidecar.DaemonCall) bool { return call.Agent == nil },

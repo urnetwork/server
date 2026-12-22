@@ -288,6 +288,8 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		world, space := newUserSdkWorld(t, append(setup.world(t), func(settings *WorldSettings) {
 			settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockDns}
+			// the calendar moves by hours, so a device needs api's own time for its next proof (QD-757)
+			settings.T3.Sidecar.DateAnswers = true
 		})...)
 		defer world.Close()
 		defer space.Close()
@@ -562,6 +564,9 @@ type userReviewCalendar struct {
 	long   *sidecartest.FakeClock
 }
 
+// How long a test looks for a timer the product should already have set, or is about to.
+const userReviewTimerLimit = 2 * time.Minute
+
 // The shifted calendar still follows real elapsed time between advances.
 func (self *userReviewCalendar) Now() time.Time {
 	return time.Now().Add(time.Duration(self.offset.Load()))
@@ -589,6 +594,8 @@ func (self *userReviewCalendar) AfterFuncAt(at time.Time, call func()) func() bo
 // long timer must never release the test.
 func (self *userReviewCalendar) expire(ctx context.Context, t testing.TB, at time.Time) {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, userReviewTimerLimit)
+	defer cancel()
 	for {
 		pending, added := self.long.WatchTimers()
 		for _, deadline := range pending {
@@ -601,7 +608,7 @@ func (self *userReviewCalendar) expire(ctx context.Context, t testing.TB, at tim
 		select {
 		case <-added:
 		case <-ctx.Done():
-			t.Fatal(ctx.Err())
+			t.Fatalf("no timer waits for %s, only for %v: %v", at.Format(time.RFC3339Nano), pending, ctx.Err())
 		}
 	}
 }

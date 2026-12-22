@@ -38,6 +38,9 @@ package api
 //     choice authorized by the device's signed policy (§44.7). The owner's sign-in carries the Community mark, by which the frame lets it
 //     read the spend view when it is the personal owner's sign-in. The personal owner's id is also the member id
 //     used for billing;
+//     - on Pro with its log on the network's own devices (§48.11, D-TIER-11; model.NetworkLogLocal), no state ever loads:
+//     a bound client JWT is again the network's client with no member, role or consent, and reads the balance, the
+//     plans and the pay as you go state alone (ComputeApiCaller.LocalLog);
 //     - any other credential, an API key scoped short of billing or an unsigned identity, as an agent's, which no
 //     right reaches (§9.10).
 //  4. The body, read to the frame's bound and one byte more, so a longer one is refused whole.
@@ -170,6 +173,13 @@ var computeApiNetworkCommunity = func(ctx context.Context, networkId server.Id) 
 		return false
 	}
 	return model.ReadNetworkTier(ctx, networkId, nil) == model.NetworkTierFree
+}
+
+// Whether a network's log is in a local store and api holds no entry of it, on Pro as on Community (D-TIER-11,
+// D-TEAM-38). A read that fails says no, so the caller waits for the state as before. Tests replace it.
+var computeApiNetworkLogLocal = func(ctx context.Context, networkId server.Id) bool {
+	local, inGrace, err := model.NetworkLogLocal(ctx, networkId)
+	return err == nil && local && !inGrace
 }
 
 // Whether the network has no Pro, plan or Team, whether or not Community keeps its log locally yet
@@ -370,6 +380,10 @@ func (self *computeApiMount) callerOf(clientSession *session.ClientSession) (*ha
 		return &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialSidecar, NetworkId: networkId, SidecarId: &sidecarId, Community: true}, nil
 	}
 	state, loaded := computeApiVerifiedState(networkId)
+	if !loaded && computeApiNetworkLogLocal(ctx, networkId) {
+		// no state will ever load: the network's own devices hold its log, though it is on Pro
+		return &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialSidecar, NetworkId: networkId, SidecarId: &sidecarId, LocalLog: true}, nil
+	}
 	if !loaded {
 		return nil, &computeApiMountRefusal{status: http.StatusServiceUnavailable, code: computeApiRefusalUnavailable, retryAfter: self.settings.UnavailableRetryAfter}
 	}

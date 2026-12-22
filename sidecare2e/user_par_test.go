@@ -250,7 +250,7 @@ func TestE2eUserPar6(t *testing.T) {
 	run := parStockRunFor(t, "PAR-6")
 	settings := defaultParStackSettings()
 	clock := newParClock()
-	settings.Laptop = func(core *sidecar.SidecarSettings) { core.Clock = clock }
+	settings.Clock = clock
 	withParStack(t, settings, func(t testing.TB, ctx context.Context, stack *parStack) {
 		parChildrenAnswer(ctx, t, stack, run)
 		run.checkpoint(ctx, t, stack, func() { parBackstop(ctx, t, stack) })
@@ -525,13 +525,12 @@ func TestE2eUserPar12Sdk(t *testing.T) {
 // never handed a run, and the idle session takes each once, in order.
 func TestE2eUserPar12BusySession(t *testing.T) {
 	withUserPar12Desk(t, "sam-par-12-busy", func(ctx context.Context, t testing.TB, desk *userPar12Desk) {
-		qualification := userParQualificationFor(t, "PAR-12", []string{"default"}, userPar12BeforeQueue, userPar12BeforeIdle)
+		qualification := userParQualificationFor(t, "PAR-12", []string{"default"}, userPar12BeforeSessions)
+		qualification.at(t, desk.world, userPar12BeforeSessions)
 		claude, closeClaude := desk.open(ctx, t, 73, &userPar12Harness{binary: "claude", client: "claude-code", version: "2.1.334", project: "notes"})
 		defer closeClaude()
 		copilot, closeCopilot := desk.open(ctx, t, 74, userPar12Copilot)
 		defer closeCopilot()
-
-		qualification.at(t, desk.world, userPar12BeforeQueue)
 
 		// queued by choice, with one tap to start it instead
 		const tidy = "Tidy the notes' index."
@@ -591,7 +590,6 @@ func TestE2eUserPar12BusySession(t *testing.T) {
 		if runs := append(claude.started(), copilot.started()...); len(runs) != 0 {
 			t.Fatalf("a busy session started %v", runs)
 		}
-		qualification.at(t, desk.world, userPar12BeforeIdle)
 		claude.work(ctx, t, chosen, tidy, "The index is tidy.")
 		copilot.work(ctx, t, picked, count, "Forty pages.")
 		copilot.work(ctx, t, queued, outline, "Three parts.")
@@ -632,8 +630,8 @@ func TestE2eUserPar13(t *testing.T) {
 		qualification := userParQualificationFor(t, "PAR-13", []string{"default"}, userParBeforeDecision, userParAfterDecision, userParAfterStore)
 		runs := &userParRunLog{}
 		defer stack.harness.Subscribe(runs.take)()
-		lead := stack.lead(ctx, t)
-		leadRunId := lead.Run().Id()
+		var lead sidecar.HarnessAgent
+		var leadRunId sidecar.Id
 		meter := func() *sidecar.HarnessParallelMeter {
 			t.Helper()
 			meter, err := stack.harness.ParallelMeter(lead.Id(), leadRunId)
@@ -643,7 +641,8 @@ func TestE2eUserPar13(t *testing.T) {
 			return meter
 		}
 
-		person := stack.meetPerson(ctx, t, lead, func(wait *userParPersonWait) {
+		person := stack.meetPerson(ctx, t, func(wait *userParPersonWait) {
+			lead, leadRunId = wait.lead, wait.lead.Run().Id()
 			// one agent waits on Dana and the other works
 			program := stack.awaitDot(ctx, t, leadRunId, sidecar.AgentStateWorking, 1)
 			line := stack.programLine(ctx, t, program)
@@ -859,10 +858,9 @@ func TestE2eUserPar14(t *testing.T) {
 
 	withUserParStack(t, "dana-par-14", func(t testing.TB, ctx context.Context, stack *userParStack) {
 		qualification := userParQualificationFor(t, "PAR-14", []string{"default"}, userParBeforeDecision, userParAfterDecision, userParAfterStore)
-		lead := stack.lead(ctx, t)
-		stack.meetPerson(ctx, t, lead, func(*userParPersonWait) {}, func(*userParPersonWait) {
+		lead := stack.meetPerson(ctx, t, func(*userParPersonWait) {}, func(*userParPersonWait) {
 			qualification.at(t, stack.world, userParBeforeDecision)
-		})
+		}).lead
 		qualification.at(t, stack.world, userParAfterDecision)
 		stack.meetProviderRefusals(ctx, t, lead)
 		stack.meetKeys(ctx, t, lead)

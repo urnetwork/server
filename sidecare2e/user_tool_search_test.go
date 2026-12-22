@@ -220,10 +220,7 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 		prompt := "When are the harbor lanterns lit?"
 		desk.script(append(userTool1Turns(t, "first", prompt, "This hasn't happened yet", "I asked to search."),
 			userTool3Told("first", "Search is not on for this network yet."))...)
-		from := desk.events.count()
-		if err := desk.view.Prompt(agent.Id().String(), prompt); err != nil {
-			t.Fatal(err)
-		}
+		from := desk.send(ctx, agent, prompt)
 		next := from
 		asked := desk.events.await(ctx, t, "the app to show the disclosure", &next, func(event *sidecar.HarnessEvent) bool {
 			return event.Type == sidecar.HarnessEventUiRequest
@@ -382,7 +379,7 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 		}
 		reader := world.phoneRecord.SessionReader()
 		qualification.interruptRead(ctx, t, world.World, reader, world.vaultId, runId)
-		checkUserTool1Session(ctx, t, reader, world.vaultId, runId, []string{"agent", "retried", "reasked"})
+		checkUserTool1Session(ctx, t, desk, reader, world.vaultId, runId, []string{"agent", "retried", "reasked"})
 		if check, err := desk.core.WebSearchChargeCheck(); err != nil {
 			t.Fatal(err)
 		} else if result, err := check.Check(ctx); err != nil || len(result.Disputed) != 0 || result.Failed != 0 || result.Truncated {
@@ -456,12 +453,21 @@ func userTool1Settled(ctx context.Context, t testing.TB, world *userToolWorld, s
 	if len(rows) != len(paid) {
 		t.Fatalf("the app shows %d charges for %d paid searches", len(rows), len(paid))
 	}
-	// each card's search, a failed one's too, has its charge
+	// each card's search, a failed one's too, has its charge, which names the
+	// agent as Dana's network registered it
+	registered := []sidecar.Id{}
+	for _, agent := range agents {
+		card, err := userBotAgentsClient(t, desk.device).Card(ctx, sidecar.AgentName(agent.Name()))
+		if err != nil {
+			t.Fatalf("read the card of %s: %v", agent.Name(), err)
+		}
+		registered = append(registered, card.Card.AgentId)
+	}
 	charged := 0
 	for id, payments := range userTool1Payments(t, desk) {
 		last := payments[len(payments)-1]
 		row := rows[last.RequestId]
-		if row == nil || row.AgentId == nil || !slices.ContainsFunc(agents, func(agent sidecar.HarnessAgent) bool { return agent.Id() == *row.AgentId }) ||
+		if row == nil || row.AgentId == nil || !slices.Contains(registered, *row.AgentId) ||
 			row.StartTime.Unix() != last.MinuteS {
 			t.Fatalf("the card of %s names no charge: %+v, %+v", id, last, row)
 		}
@@ -492,10 +498,11 @@ func userTool1Settled(ctx context.Context, t testing.TB, world *userToolWorld, s
 	}
 }
 
-// The session as the phone reads it: a stub that names each payment in a
-// result's place, and none of the results.
-func checkUserTool1Session(ctx context.Context, t testing.TB, reader *sidecar.SessionReader, vaultId, runId sidecar.Id, callIds []string) {
+// The session as the phone reads it: in a result's place a stub that names the
+// payments its card named, and none of the results.
+func checkUserTool1Session(ctx context.Context, t testing.TB, desk *userToolDesk, reader *sidecar.SessionReader, vaultId, runId sidecar.Id, callIds []string) {
 	t.Helper()
+	paid := userTool1Payments(t, desk)
 	awaitPassiveVaultT3(t, ctx, "Dana's phone to read the signed searches", func(step context.Context) (bool, error) {
 		entries, err := readUserToolSession(step, reader, vaultId, runId)
 		if entries == nil {
@@ -507,9 +514,21 @@ func checkUserTool1Session(ctx context.Context, t testing.TB, reader *sidecar.Se
 				if entry.message.Role() != sidecar.HarnessPiRoleToolResult || !slices.Contains(callIds, entry.message.ToolCallId()) {
 					continue
 				}
-				if !entry.node.Flagged || !entry.node.Untrusted || !strings.Contains(entry.message.Text(), sidecar.WebSearchToolName) ||
-					!strings.Contains(entry.message.Text(), `"payments"`) || !strings.Contains(entry.message.Text(), userTool1Query) {
-					return false, fmt.Errorf("the session's copy of %s is no stub: %s", entry.message.ToolCallId(), entry.message.Text())
+				var kept struct {
+					Stub struct {
+						Search *sidecar.WebSearchStub `json:"search"`
+					} `json:"stub"`
+				}
+				if err := json.Unmarshal(entry.message.Details(), &kept); err != nil || kept.Stub.Search == nil {
+					return false, fmt.Errorf("the session's copy of %s holds no stub: %s, %v", entry.message.ToolCallId(), entry.message.Details(), err)
+				}
+				stub := kept.Stub.Search
+				if !entry.node.Flagged || !entry.node.Untrusted || entry.message.Text() != "["+sidecar.WebSearchToolName+" result not kept]" ||
+					stub.Call == nil || !slices.Contains(stub.Call.Queries, userTool1Query) || stub.Results != 2 ||
+					!slices.EqualFunc(stub.Payments, paid[entry.message.ToolCallId()], func(kept *sidecar.WebSearchStubPayment, shown *userTool1Payment) bool {
+						return kept.RequestId == shown.RequestId && kept.Attempt == shown.Attempt && kept.Nonce == shown.Nonce && kept.MinuteS == shown.MinuteS
+					}) {
+					return false, fmt.Errorf("the session keeps %s as %q and %s", entry.message.ToolCallId(), entry.message.Text(), entry.message.Details())
 				}
 				stubbed[entry.message.ToolCallId()] = true
 				continue

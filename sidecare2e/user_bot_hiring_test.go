@@ -43,6 +43,14 @@ const (
 	botHiringHeardAnswer     = "The field reader found Thursday."
 	botHiringAfterCharge     = "after the direct child's charge"
 	botHiringAfterCombined   = "after the combined answer"
+	// the direct reviewer's window, whose quarter holds a child's one tool and the skill, and whose whole costs less
+	// than the reserve
+	botHiringDirectWindow = 2000
+	// the lead's day and run budgets, which its children's calls spend too: more than the worst case of the TEE reviewer's
+	// call, the dearest, after what the direct reviewer's cost
+	botHiringBudgetNanoUsd = 4 * directFixtureReserve
+	// one local model call of a child, the host's queue before it included
+	botHiringTurnTimeout = time.Minute
 )
 
 // The lead and three children complete the private assignment. Dana's phone
@@ -67,8 +75,25 @@ func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedul
 	defer childRepeat.Release()
 	script := newBotHiringScript(t, childRead, childRepeat)
 	sidecar.UseInferReleaseManifestForTest(t, script.Manifest())
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
-		t := world.t
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ledgerWorld := newComputeLedgerWorld(t)
+		defer ledgerWorld.Close()
+		ctx, cancel := ledgerWorld.StepContext(t.Context(), 5*time.Minute)
+		defer cancel()
+		world := newExtendedDirectComputeWorld(t, ctx, ledgerWorld, &directFixtureClock{}, &directComputeExtension{
+			provider: func(args *computetest.FakeInferenceProviderArgs) {
+				for _, model := range args.Models {
+					if model.ModelId == directFixtureModelPart {
+						model.ContextWindow = botHiringDirectWindow
+					}
+				}
+			},
+			catalog: func(model *protocol.InferCatalogModel) {
+				if model.Model == directFixtureModelPart {
+					model.ContextWindow = botHiringDirectWindow
+				}
+			},
+		})
 		teePath := installBotHiringTee(t, ctx, world)
 		callers := world.addCallers(ctx, "dana-bot-hiring", 2)
 		laptop, phone := callers[0], callers[1]
@@ -127,7 +152,7 @@ func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedul
 		lead, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
 			Name: botHiringLead, Model: computetest.ScriptedModelDefaultName,
 			Tools:  []string{botHiringModelsList, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentPrompt, sidecar.HarnessToolAgentWait, sidecar.HarnessToolAgentStop},
-			Budget: &sidecar.HarnessBudget{Id: budgetId, DayNanoUsd: directFixtureReserve, RunNanoUsd: directFixtureReserve},
+			Budget: &sidecar.HarnessBudget{Id: budgetId, DayNanoUsd: botHiringBudgetNanoUsd, RunNanoUsd: botHiringBudgetNanoUsd},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -231,11 +256,7 @@ func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedul
 		idle()
 		trace.requireTool(t, "direct-wait", false, directFixtureAnswer)
 		reader := trace.child(t, harness, lead, botHiringReader)
-		select {
-		case <-childRead.Reached():
-		case <-ctx.Done():
-			t.Fatalf("wait for the reader's first turn: %v", ctx.Err())
-		}
+		awaitBotHiringTurn(ctx, t, childRead, script, trace, "the reader's first turn")
 		if reader.Run().Tainted() || lead.Run().Tainted() || len(web.Requests()) != 0 {
 			t.Fatal("a run was tainted before the reader opened the page")
 		}
@@ -268,10 +289,11 @@ func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedul
 		trace.requireTool(t, "reader-wait", false, botHiringReaderAnswer)
 		trace.requireTool(t, "tee-wait", false, userTeeAnswer)
 		tee := trace.child(t, harness, lead, botHiringTee)
-		if !lead.Run().Tainted() || !tee.Run().Tainted() || teePath.invokes.Load() != 1 ||
-			!trace.dispatched(tee, userPolicyTee, budgetId, botHiringTeeInstructions, true) {
-			t.Fatal("the reader's answer did not taint the lead and the new TEE child's first dispatched instructions")
+		if !lead.Run().Tainted() || !tee.Run().Tainted() || teePath.invokes.Load() != 1 {
+			t.Fatalf("the reader's answer tainted the lead %t and the new TEE child %t, which made %d calls",
+				lead.Run().Tainted(), tee.Run().Tainted(), teePath.invokes.Load())
 		}
+		trace.requireDispatched(t, tee, userPolicyTee, budgetId, botHiringTeeInstructions, true)
 		select {
 		case badge := <-childBadges:
 			var model string
@@ -288,11 +310,7 @@ func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedul
 		prompt("Stop the TEE reviewer and recheck the note.")
 		idle()
 		trace.requireTool(t, "tee-stop", false, "stopped")
-		select {
-		case <-childRepeat.Reached():
-		case <-ctx.Done():
-			t.Fatalf("wait for the reader's second prompt: %v", ctx.Err())
-		}
+		awaitBotHiringTurn(ctx, t, childRepeat, script, trace, "the reader's second turn")
 		lead.Close()
 		if _, ok := harness.Agent(lead.Id()); ok || !reader.Running() {
 			t.Fatal("closing the lead should leave the reader's active prompt running")
@@ -407,8 +425,15 @@ func checkBotHiringSignedOutcome(ctx context.Context, t testing.TB, writer *side
 		if call == nil || call.Err != nil || call.Request == nil || call.Request.RunId == nil || *call.Request.RunId != leadView.RunId || len(call.Request.Messages) == 0 {
 			continue
 		}
-		last := call.Request.Messages[len(call.Request.Messages)-1]
-		if last == nil || last.Role != sidecar.InferRoleTool || last.ToolCallId != "tee-wait" {
+		// what the budgeted lead has left may follow the result
+		answered := false
+		for _, message := range slices.Backward(call.Request.Messages) {
+			if message == nil || message.Role == sidecar.InferRoleAssistant {
+				break
+			}
+			answered = answered || message.Role == sidecar.InferRoleTool && message.ToolCallId == "tee-wait"
+		}
+		if !answered {
 			continue
 		}
 		digest, err := sidecar.SessionRequestSha256Of(call.Request)
@@ -513,8 +538,11 @@ func checkBotHiringSignedWait(t testing.TB, record *sidecar.SidecarRecord, view 
 func newBotHiringScript(t testing.TB, read, repeat *computetest.ScriptedStall) *computetest.ScriptedModel {
 	t.Helper()
 	turns := []*computetest.ScriptedTurn{}
-	query := func(text string) *computetest.ScriptedMatch { return &computetest.ScriptedMatch{UserText: text} }
-	after := func(callId string) *computetest.ScriptedMatch { return &computetest.ScriptedMatch{ToolCallId: callId} }
+	// the Harness's own notes may follow a prompt or a result, such as what a budgeted run has left
+	query := func(text string) *computetest.ScriptedMatch { return &computetest.ScriptedMatch{AfterUserText: text} }
+	after := func(callId string) *computetest.ScriptedMatch {
+		return &computetest.ScriptedMatch{AfterToolCallId: callId}
+	}
 	call := func(match *computetest.ScriptedMatch, id, tool, arguments string) {
 		turns = append(turns, &computetest.ScriptedTurn{Match: match,
 			ToolCalls: []*computetest.ScriptedToolCall{{Id: id, Name: tool, Arguments: arguments}}})
@@ -630,6 +658,7 @@ func newBotHiringHarness(t testing.TB, running *sidecar.Sidecar, infer *sidecar.
 			Client: running.AgentsClient, Harness: "bot-two-fixture",
 		})},
 		Acks: infer.Acks, Tools: tools, Network: running.HarnessNetworkForTest(),
+		RunBudgets: running.HarnessRunBudgetsForTest(),
 		Observer: func(agentId sidecar.Id, event *sidecar.HarnessEvent) {
 			sources.Observer(agentId, event)
 			trace.observe(event)
@@ -691,8 +720,9 @@ type botHiringDispatch struct {
 func (self *botHiringTrace) Infer(ctx context.Context, request *sidecar.InferRequest) (<-chan *sidecar.InferEvent, error) {
 	if request.AgentId != nil && request.RunId != nil && request.Budget != nil {
 		call := botHiringDispatch{model: request.Model, agentId: *request.AgentId, runId: *request.RunId, budgetId: request.Budget.Id}
-		if len(request.Messages) != 0 {
-			call.prompt = request.Messages[len(request.Messages)-1].Text()
+		// all the model reads since it last spoke, but the run's own instructions: the Harness's notes may follow a prompt
+		for i := len(request.Messages) - 1; 0 < i && request.Messages[i].Role != sidecar.InferRoleAssistant; i -= 1 {
+			call.prompt = request.Messages[i].Text() + "\n" + call.prompt
 		}
 		self.stateLock.Lock()
 		self.dispatches = append(self.dispatches, call)
@@ -708,7 +738,8 @@ func (self *botHiringTrace) observe(event *sidecar.HarnessEvent) {
 		case self.uiEvents <- event:
 		default:
 		}
-	case sidecar.HarnessEventToolExecutionEnd, sidecar.HarnessEventAgentSpawned, sidecar.HarnessEventMessageEnd, sidecar.HarnessEventCallResumed:
+	case sidecar.HarnessEventToolExecutionEnd, sidecar.HarnessEventAgentSpawned, sidecar.HarnessEventMessageEnd, sidecar.HarnessEventCallResumed,
+		sidecar.HarnessEventAgentSettled:
 		self.stateLock.Lock()
 		self.events = append(self.events, event)
 		self.stateLock.Unlock()
@@ -735,12 +766,53 @@ func (self *botHiringTrace) requireTool(t testing.TB, id string, failed bool, te
 		}
 		for _, value := range text {
 			if !strings.Contains(result, value) {
-				t.Fatalf("tool %s produced %s, want %q", id, result, value)
+				t.Fatalf("tool %s produced %s, want %q; the runs' errors: %q", id, result, value, self.failures())
 			}
 		}
 		return
 	}
 	t.Fatalf("the Harness emitted no completed tool call %q", id)
+}
+
+// What each failed model turn and each run that ended in an error said, by agent.
+func (self *botHiringTrace) failures() []string {
+	failures := []string{}
+	for _, event := range self.snapshot() {
+		var said string
+		switch event.Type {
+		case sidecar.HarnessEventMessageEnd:
+			if message := event.Message(); message != nil {
+				said = string(message.Field("errorMessage"))
+			}
+		case sidecar.HarnessEventAgentSettled:
+			said = string(event.Field("errorMessage"))
+		}
+		if said != "" {
+			failures = append(failures, event.Agent+": "+said)
+		}
+	}
+	return failures
+}
+
+// Waits until a child's model call reaches stall, and otherwise names each run's error and the last thing said in each
+// call the script had no turn for.
+func awaitBotHiringTurn(ctx context.Context, t testing.TB, stall *computetest.ScriptedStall, script *computetest.ScriptedModel,
+	trace *botHiringTrace, label string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, botHiringTurnTimeout)
+	defer cancel()
+	select {
+	case <-stall.Reached():
+	case <-ctx.Done():
+		refused := []string{}
+		for _, call := range script.Calls() {
+			if call.Err != nil && call.Request != nil && len(call.Request.Messages) != 0 {
+				last := call.Request.Messages[len(call.Request.Messages)-1]
+				refused = append(refused, fmt.Sprintf("%v after %s %.300q", call.Err, last.Role, last.Text()))
+			}
+		}
+		t.Fatalf("wait for %s: %v; the runs' errors: %q; the calls refused: %q", label, ctx.Err(), trace.failures(), refused)
+	}
 }
 
 func (self *botHiringTrace) child(t testing.TB, harness *sidecar.Harness, lead sidecar.HarnessAgent, name string) sidecar.HarnessAgent {
@@ -809,21 +881,30 @@ func (self *botHiringTrace) resumed(id string) []*sidecar.HarnessParkedCall {
 	return ended
 }
 
-func (self *botHiringTrace) dispatched(child sidecar.HarnessAgent, model string, budgetId sidecar.Id, prompt string, tainted bool) bool {
+// One call of child's went out under its own run and the lead's budget, its prompt fenced where the lead was tainted.
+func (self *botHiringTrace) requireDispatched(t testing.TB, child sidecar.HarnessAgent, model string, budgetId sidecar.Id, prompt string, tainted bool) {
+	t.Helper()
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	return slices.ContainsFunc(self.dispatches, func(call botHiringDispatch) bool {
-		return call.agentId == child.Id() && call.runId == child.Run().Id() && call.model == model && call.budgetId == budgetId &&
-			strings.Contains(call.prompt, prompt) && strings.Contains(call.prompt, sidecar.HarnessUntrustedBegin) == tainted
-	})
+	calls := []string{}
+	for _, call := range self.dispatches {
+		if call.agentId != child.Id() {
+			continue
+		}
+		if call.runId == child.Run().Id() && call.model == model && call.budgetId == budgetId &&
+			strings.Contains(call.prompt, prompt) && strings.Contains(call.prompt, sidecar.HarnessUntrustedBegin) == tainted {
+			return
+		}
+		calls = append(calls, fmt.Sprintf("model %s, its own run %t, the lead's budget %t, after %.600q", call.model,
+			call.runId == child.Run().Id(), call.budgetId == budgetId, call.prompt))
+	}
+	t.Fatalf("no call of %s carried its own run, %s, the lead's budget and %q, fenced %t: %q", child.Name(), model, prompt, tainted, calls)
 }
 
 func checkBotHiringCharge(t testing.TB, ctx context.Context, world *directComputeWorld, laptop, phone *directComputeCaller,
 	child sidecar.HarnessAgent, trace *botHiringTrace, budgetId sidecar.Id, billingAgentId sidecar.Id) {
 	t.Helper()
-	if !trace.dispatched(child, directFixtureModel, budgetId, "Check the studio's opening day.", false) {
-		t.Fatal("the direct child's dispatch did not carry its own identity and the lead's budget reference")
-	}
+	trace.requireDispatched(t, child, directFixtureModel, budgetId, "Check the studio's opening day.", false)
 	call := world.keptDirectCall(laptop, 1)
 	hold, ok := world.ledger.hold(call.OpKey)
 	if !ok || hold.AgentId == nil || *hold.AgentId != billingAgentId || hold.HoldNanoUsd <= 0 || hold.HoldNanoUsd > directFixtureReserve {

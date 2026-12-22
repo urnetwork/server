@@ -3,6 +3,8 @@
 package sidecare2e
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -12,13 +14,23 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// Each device's own store. URnetwork's storage has no part in it, so an island reads on while that is away.
+type userPlanIslandStore struct{ userPlanHostedStore }
+
+// See userPlanStore.
+func (self *userPlanIslandStore) readsOn() bool {
+	return true
+}
+
 // MODEL-7 on Community with no shared store, where each device is an island. Dana signs in on her laptop, her phone is
 // offered nothing of that login and signs in for itself, each renews its own, and ending one leaves the other.
 func TestE2eUserModel7Island(t *testing.T) {
 	requireUserSdkFixture(t)
+	qualification := readUserPlanQualification(t, "MODEL-7", 1, "default")
 	executable := buildUserGatewayUr(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		var plans *userPlanWorld
+		names, opened := []string{"dana-laptop", "dana-phone"}, 0
 		settings := DefaultUserVariantSettings(userVariantIsland)
 		settings.Configure = append(settings.Configure, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
 		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
@@ -26,6 +38,8 @@ func TestE2eUserModel7Island(t *testing.T) {
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings,
 				func(settings *sidecar.SidecarSettings) {
 					plans.configure("", settings)
+					plans.watchApp(names[opened], phone.settings.StateDir, settings)
+					opened++
 					// An island takes a login's record once its owner turned format 2 on, as the hosted worlds' file does.
 					settings.Storage.Format2 = true
 				})
@@ -42,14 +56,26 @@ func TestE2eUserModel7Island(t *testing.T) {
 			t.Fatal(err)
 		}
 		plans = newUserPlanWorld(t, ctx, newDirectComputeWorld(t, ctx, compute))
+		plans.store = &userPlanIslandStore{userPlanHostedStore{world: home.World}}
 		home.SignUp(ctx, t)
 		apps, islands := []*sdk.Sidecar{}, []*userPlanDevice{}
-		for _, name := range []string{"dana-laptop", "dana-phone"} {
+		for _, name := range names {
 			app := home.AddPhone(ctx, t).app
 			if mode := app.Core().StorageMode(); mode != sidecar.StorageModeIsland {
 				t.Fatalf("%s keeps its content on %s", name, mode)
 			}
 			apps, islands = append(apps, app), append(islands, plans.installCore(t, ctx, name, app.Core(), nil))
+		}
+		// An island a moment old does not know yet that it takes format 2.
+		for _, island := range islands {
+			userRecoveryWait(ctx, t, island.Name+" to stand on its own store", func() (bool, error) {
+				client := island.Sidecar().EvsClient()
+				if client == nil {
+					return false, errors.New("it has no store client yet")
+				}
+				admitted, known := client.Format2Gate()
+				return admitted, fmt.Errorf("it takes format 2: %t, known: %t", admitted, known)
+			})
 		}
 		laptop, phone := islands[0], islands[1]
 		chat, issuer := plans.companies.chat, plans.companies.browser
@@ -109,6 +135,7 @@ func TestE2eUserModel7Island(t *testing.T) {
 			t.Fatalf("the company's logins for two islands: %+v", grants)
 		}
 		answer("with a login each", laptop, phone)
+		qualification.at(t, ctx, plans, 0, laptop)
 
 		// Each renews its own, and neither presents the other's token.
 		renewed := userPlanRenewals(issuer)
@@ -133,6 +160,7 @@ func TestE2eUserModel7Island(t *testing.T) {
 			t.Fatal("a plan's call reached the broker")
 		}
 		plans.checkUnnamed(t)
-		plans.checkTokens(t, map[string][]byte{})
+		plans.checkTokens(t)
+		qualification.complete()
 	})
 }

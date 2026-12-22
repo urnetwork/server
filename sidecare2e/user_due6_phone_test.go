@@ -97,17 +97,18 @@ func (self *due6Desk) reachFrom(ctx context.Context, t testing.TB, phone *userSd
 // Opens the laptop's runs on the phone, this one among them.
 func (self *due6Phone) open(ctx context.Context, t testing.TB, run *due6Run) {
 	t.Helper()
-	refused, opened, listed := 0, false, ""
+	refused, opened, listed := []error{}, false, ""
 	defer func() {
 		if !opened {
-			t.Logf("the phone's list was refused %d times with %q, and last read %s", refused, sidecar.ErrMemberTeamScopeRefused, listed)
+			t.Logf("the phone's list was refused with %v, and last read %s", refused, listed)
 		}
 	}()
 	awaitPassiveVaultT3(t, ctx, "the laptop's Harness on the phone", func(context.Context) (bool, error) {
 		raw, err := self.view.Harnesses(`{"live":true}`)
 		if errors.Is(err, sidecar.ErrMemberTeamScopeRefused) {
-			// a list read while the signed configuration moves is discarded, and the person refreshes it
-			refused++
+			// a list read while the phone cannot confirm its own configuration is discarded, and the person refreshes it;
+			// a refusal of the laptop's is not this error and fails the test
+			refused = append(refused, err)
 			return false, nil
 		}
 		if err != nil {

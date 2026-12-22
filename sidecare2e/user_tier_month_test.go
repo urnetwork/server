@@ -462,6 +462,9 @@ func (self *tierMonth) requireNeeds(ctx context.Context, enclaveId sidecar.Id, w
 			read, err := store.Read(ctx, enclaveId)
 			t.Errorf("%s is told that %d months are due, and reads the enclave's settings as %+v, %v", label, len(balance.MonthsDue), read, err)
 		}
+		for _, other := range watches {
+			t.Errorf("%s said it %d times", other.label, other.count.Load())
+		}
 		t.Fatalf("%s never said that the next month needs credit", watch.label)
 	}
 }
@@ -688,22 +691,26 @@ func TestE2eUserTier10(t *testing.T) {
 			home.requireRunning(ctx, fmt.Sprintf("%s after the last credit", at), room)
 		}
 		home.host.rooms.requirePaidRefusal(ctx)
-		owed := home.balance().BalanceNanoUsd
+		owed := -home.balance().BalanceNanoUsd
+		if owed <= 0 || tierMonthPrice(72*time.Hour, world.settings.EnclaveInterval) < owed {
+			t.Fatalf("70 hours of grace left %d owed, want no more than 72 hours of the enclave's price", owed)
+		}
 
-		// $10 reserves the month again, with no new machine.
+		// $10 pays what the grace came to and reserves the month again, with
+		// no new machine.
 		if world.qualification.chaos {
 			world.dropStripeCall(ctx, "POST /v1/checkout/sessions", func() error {
 				_, err := world.client(home.device).Checkout(ctx, &sidecar.ComputeCheckoutArgs{Credits: 10})
 				return err
 			})
 		}
-		home.buy(ctx, 10)
+		world.purchaseOwing(ctx, world.client(home.device), &sidecar.ComputeCheckoutArgs{Credits: 10}, owed)
 		home.job(ctx, work.ComputeJobAutoRenew)
 		renewed := home.month(enclaveId)
 		if renewed == nil || renewed.ReserveId == month.ReserveId || renewed.AmountNanoUsd != tierMonthNanoUsd || !renewed.Renew {
 			t.Fatalf("the top-up reserved %+v, want the enclave's next month", renewed)
 		}
-		if balance := home.balance(); balance.BalanceNanoUsd != owed+10*computeLedgerCredit-tierMonthNanoUsd || !balance.State.CanPay() {
+		if balance := home.balance(); balance.BalanceNanoUsd != 10*computeLedgerCredit-owed-tierMonthNanoUsd || !balance.State.CanPay() {
 			t.Fatalf("the top-up left %+v, want $10 less the month and what was owed", balance)
 		}
 		home.requireRunning(ctx, "after the top-up", room)

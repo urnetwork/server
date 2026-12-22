@@ -21,19 +21,27 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )
 
 const (
 	// the storage of Dana's network, a few dozen runs' worth: a limit of its own, since a compute plan's hosted store has
-	// none. The tenth of it that history leaves free holds what the network keeps besides
-	userBot4ShareByteCount = 2 * 1024 * 1024
+	// none. The tenth of it that history leaves free holds the run that passed the cap, the headers of the one after it
+	// and what the network keeps besides
+	userBot4ShareByteCount = 8 * 1024 * 1024
+	// how long the store gathers what it took before it reports it, so the count the app reads follows each run
+	userBot4ShareUsageWindow = time.Second
 	// the most runs the journey takes to fill it
 	userBot4ShareRunCount = 64
-	// each prompt's bytes, and the prompts of the run Dana later erases, which frees more than one run fills
-	userBot4SharePromptByteCount = 16 * 1024
-	userBot4ShareLargestCount    = 3
-	userBot4ShareNote            = "The rehearsal key is with the stage manager.\n"
+	// each prompt's bytes
+	userBot4SharePromptByteCount = 64 * 1024
+	// the prompts of the run Dana later erases, and each one's bytes, more than any other run's
+	userBot4ShareLargestCount           = 4
+	userBot4ShareLargestPromptByteCount = 96 * 1024
+	// a window that holds the largest run whole, so none of it is compacted
+	userBot4ShareWindow = 256 * 1024
+	userBot4ShareNote   = "The rehearsal key is with the stage manager.\n"
 )
 
 // One run's prompt: seeded words no compression shortens much, few enough to fit the phone's model.
@@ -45,9 +53,9 @@ func userBot4SharePrompt(random *rand.Rand, index int, byteCount int) string {
 	return fmt.Sprintf("Keep rehearsal log %d: %s", index, hex.EncodeToString(data))
 }
 
-// One finished run of promptCount prompts on the phone, closed.
+// One finished run of promptCount prompts of promptByteCount bytes each on the phone, closed.
 func userBot4ShareRun(ctx context.Context, t testing.TB, harness *sidecar.Harness, view *sdk.SidecarHarness, model *computetest.ScriptedModel,
-	random *rand.Rand, index int, promptCount int) sidecar.Id {
+	random *rand.Rand, index int, promptCount int, promptByteCount int) sidecar.Id {
 	t.Helper()
 	agentId, err := view.NewAgent(userBot4Json(t, map[string]string{"name": fmt.Sprintf("dana-log-%d", index), "model": bot4PhoneModel}))
 	if err != nil {
@@ -59,7 +67,7 @@ func userBot4ShareRun(ctx context.Context, t testing.TB, harness *sidecar.Harnes
 		if err := model.Script(userBot4Turn(bot4PhoneModel, fmt.Sprintf("Keep rehearsal log %d:", index), fmt.Sprintf("Log %d is kept.", index))); err != nil {
 			t.Fatal(err)
 		}
-		if err := view.Prompt(agentId, userBot4SharePrompt(random, index, userBot4SharePromptByteCount)); err != nil {
+		if err := view.Prompt(agentId, userBot4SharePrompt(random, index, promptByteCount)); err != nil {
 			t.Fatal(err)
 		}
 		userBot4Idle(ctx, t, agent)
@@ -70,14 +78,29 @@ func userBot4ShareRun(ctx context.Context, t testing.TB, harness *sidecar.Harnes
 	return agent.Run().Id()
 }
 
+// Waits until the app shows the network's stored bytes as its store counts them: no less than the vault holds, and
+// behind by less than a run, since other writes go on.
+func userBot4AwaitStored(ctx context.Context, t testing.TB, networkId server.Id, runs func() *sidecar.SessionSizes) *sidecar.SessionSizes {
+	t.Helper()
+	var sizes *sidecar.SessionSizes
+	awaitPassiveVaultT3(t, ctx, "the network's count of its storage in the app", func(ctx context.Context) (bool, error) {
+		sizes = runs()
+		stored, err := worldNetworkStoredByteCount(ctx, networkId)
+		behind := stored - sizes.Caps.NetworkUsed
+		return err == nil && !sizes.Caps.NetworkUsedEstimated && 0 <= behind && behind < userBot4SharePromptByteCount, err
+	})
+	return sizes
+}
+
 // Dana's history fills its share. The app warns and names the largest run, then history stops leaving the phone while
-// the run still answers and other writes land. She erases that run, and what was held back leaves.
+// the run still answers and other writes land. She erases that run. A hosted store counts erased bytes until it compacts
+// (owner decision 247), so what was held back leaves once her storage grows.
 func TestE2eUserBot4Storage(t *testing.T) {
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		model := newUserBot4Model(t, true)
+		model := newUserBot4WindowModel(t, true, userBot4ShareWindow)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, func(settings *WorldSettings) { settings.EvsUsageWindow = userBot4ShareUsageWindow })
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
@@ -94,6 +117,8 @@ func TestE2eUserBot4Storage(t *testing.T) {
 			t.Helper()
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings, func(settings *sidecar.SidecarSettings) {
 				settings.Session.CapCheckInterval = time.Second
+				// so the phone sees her storage grow
+				settings.Session.LimitReadInterval = time.Second
 				settings.Harness.RetryCount = 1
 			})
 			if err != nil {
@@ -135,7 +160,7 @@ func TestE2eUserBot4Storage(t *testing.T) {
 
 		// Dana works until the app warns. The first run is the largest
 		random := rand.New(rand.NewPCG(4, 4))
-		largestId := userBot4ShareRun(ctx, t, harness, view, model, random, 0, userBot4ShareLargestCount)
+		largestId := userBot4ShareRun(ctx, t, harness, view, model, random, 0, userBot4ShareLargestCount, userBot4ShareLargestPromptByteCount)
 		index := 1
 		sizes := runs()
 		defer func() {
@@ -147,24 +172,24 @@ func TestE2eUserBot4Storage(t *testing.T) {
 			t.Fatalf("one run already fills the history's share: %+v", sizes.Caps)
 		}
 		for ; sizes.Caps.Warning == "" && index < userBot4ShareRunCount; index += 1 {
-			userBot4ShareRun(ctx, t, harness, view, model, random, index, 1)
+			userBot4ShareRun(ctx, t, harness, view, model, random, index, 1, userBot4SharePromptByteCount)
 			userBot4Flush(ctx, t, record)
 			sizes = runs()
 		}
 		if sizes.Caps.Warning == "" || len(sizes.Largest) == 0 || sizes.Largest[0].RunId != largestId || sizes.Caps.ExpiryNeed <= 0 {
 			t.Fatalf("after %d runs the app does not warn and name the largest: %+v", index, sizes.Caps)
 		}
-		for ; !sizes.Caps.Capped() && index < userBot4ShareRunCount; index += 1 {
-			userBot4ShareRun(ctx, t, harness, view, model, random, index, 1)
+		for sizes = userBot4AwaitStored(ctx, t, network.NetworkId, runs); !sizes.Caps.Capped() && index < userBot4ShareRunCount; index += 1 {
+			userBot4ShareRun(ctx, t, harness, view, model, random, index, 1, userBot4SharePromptByteCount)
 			userBot4Flush(ctx, t, record)
-			sizes = runs()
+			sizes = userBot4AwaitStored(ctx, t, network.NetworkId, runs)
 		}
 		if !sizes.Caps.Capped() {
 			t.Fatalf("%d runs did not fill the history's share: %+v", index, sizes.Caps)
 		}
 
 		// history stops here: the run answers, its bodies wait on the phone, and every other write lands
-		heldId := userBot4ShareRun(ctx, t, harness, view, model, random, index, 1)
+		heldId := userBot4ShareRun(ctx, t, harness, view, model, random, index, 1, userBot4SharePromptByteCount)
 		userBot4Flush(ctx, t, record)
 		sizes = runs()
 		if sizes.Caps.HeldBodyCount == 0 || sizes.Caps.HeldByteCount == 0 {
@@ -189,6 +214,15 @@ func TestE2eUserBot4Storage(t *testing.T) {
 		}
 
 		// Dana erases the run the warning names, exactly as the app listed it
+		if len(sizes.Largest) == 0 || sizes.Largest[0].RunId != largestId {
+			t.Fatalf("past the share the app does not name the largest run: %+v", sizes.Largest)
+		}
+		full, largest := *sizes.Caps, *sizes.Largest[0]
+		defer func() {
+			if t.Failed() {
+				t.Logf("the largest run was %+v, and before its erasure the caps were %+v", largest, full)
+			}
+		}()
 		plan := userBot4Decode[sidecar.SessionPrunePlan](t, func() (string, error) {
 			return view.PrunePlan(userBot4Json(t, &sidecar.SessionPruneSpec{RunId: &largestId}))
 		})
@@ -206,6 +240,13 @@ func TestE2eUserBot4Storage(t *testing.T) {
 		slices.SortFunc(pruned.Erased, func(a, b sidecar.Id) int { return a.Cmp(b) })
 		if !slices.Equal(pruned.Erased, entryIds) || len(pruned.ErasureIds) == 0 {
 			t.Fatalf("the erasure took %d entries of the %d listed", len(pruned.Erased), len(entryIds))
+		}
+		if sizes = runs(); !sizes.Caps.Capped() || sizes.Caps.HeldBodyCount == 0 {
+			t.Fatalf("held history left for a store that still counts the erased bytes: %+v", sizes.Caps)
+		}
+		// Dana takes more storage
+		if _, err := worldSetNetworkLimit(ctx, network.NetworkId, "storage", 2*userBot4ShareByteCount); err != nil {
+			t.Fatal(err)
 		}
 		awaitPassiveVaultT3(t, ctx, "the held history to leave the phone", func(ctx context.Context) (bool, error) {
 			sizes = runs()

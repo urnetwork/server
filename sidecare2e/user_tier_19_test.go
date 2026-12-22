@@ -169,13 +169,20 @@ func (self *userTierStorageOwner) tierCli(ctx context.Context) func(...string) s
 }
 
 // Lets one hour of a suspended store pass as taskworker runs it: the deletions due, the hour's charge from the reserve
-// with its warnings, and the state's review.
-func (self *userTierStorageWorld) tierSuspendedHour(ctx context.Context, networkId server.Id, jobs *userTierStorageJobs) {
+// with its warnings, and the state's review. Returns whether the hour was paid: a store whose reserve is spent, or that
+// the hour deleted, books nothing (sidecar's controller/compute_storage.go).
+func (self *userTierStorageWorld) tierSuspendedHour(ctx context.Context, networkId server.Id, jobs *userTierStorageJobs) (paid bool) {
 	self.t.Helper()
 	self.clock.AdvanceTo(self.clock.Now().Truncate(time.Hour).Add(time.Hour))
 	jobs.run(ctx)
-	self.bookHour(ctx, networkId)
+	reserve, booked := self.reserve(ctx, networkId), 0
+	if self.storageDeletedAt(ctx, networkId) == nil && reserve != nil && 0 < reserve.AmountNanoUsd {
+		booked = 1
+	}
+	runPay3NativeWalletJob(ctx, self.t, work.ComputeJobStorage)
+	self.book(ctx, sidecar.Id(networkId), booked)
 	runPay3NativeWalletJob(ctx, self.t, work.ComputeJobSuspend)
+	return booked == 1
 }
 
 // A small repo of papers whose every version has a key of its own, so one paper can be erased.
@@ -350,7 +357,7 @@ func (self *tierStorageMember) checkCliWarning(ctx context.Context, t testing.TB
 }
 
 // Delivers the account mail and returns who got a deletion warning of days, checking what each says.
-func tierDeliverWarnings(ctx context.Context, t testing.TB, mailbox *pay3BillingMailbox, days int64) []string {
+func tierDeliverWarnings(ctx context.Context, t testing.TB, mailbox *pay3BillingMailbox, days int64, deleteTime time.Time) []string {
 	t.Helper()
 	mailSession := session.Testing_CreateClientSession(ctx, nil)
 	defer mailSession.Cancel()
@@ -358,16 +365,17 @@ func tierDeliverWarnings(ctx context.Context, t testing.TB, mailbox *pay3Billing
 	if _, err := controller.DeliverAccountMessages(&controller.DeliverAccountMessagesArgs{}, mailSession); err != nil {
 		t.Fatalf("deliver the account mail: %v", err)
 	}
-	recipients, unit := []string{}, " days"
+	recipients, lead := []string{}, fmt.Sprintf("in %d days", days)
 	if days == 1 {
-		unit = " day"
+		lead = "tomorrow"
 	}
+	when := fmt.Sprintf("deleted %s, on %s", lead, deleteTime.UTC().Format("January 2, 2006"))
 	for _, message := range mailbox.messages[sent:] {
 		if message.kind != computeledger.ComputeNoticeStorageDelete {
 			continue
 		}
-		if !strings.Contains(message.body, "read-only") || !strings.Contains(message.body, "migration wizard") || !strings.Contains(message.body, strconv.FormatInt(days, 10)+unit) {
-			t.Fatalf("the warning %d days ahead reads %q", days, message.body)
+		if !strings.Contains(message.body, "read-only") || !strings.Contains(message.body, "migration wizard") || !strings.Contains(message.body, when) {
+			t.Fatalf("the warning %d days ahead does not say %q: %q", days, when, message.body)
 		}
 		recipients = append(recipients, message.recipient)
 	}

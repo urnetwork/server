@@ -49,6 +49,8 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	earlier("model/network_client_resident_model.go: a client's resident", `ncr_`+caseRedisId)
 	earlier("model/subscription_model.go: a network's plan and balances",
 		`pro_versioned:`+caseRedisId+`|\{account_balance_`+caseRedisId+`\}(np|npbc)`)
+	earlier("controller/subscription_details_controller.go: a network's subscriptions as the stores last said, and how often a "+
+		"change dropped them", `subscription_details(_generation)?:`+caseRedisId)
 	earlier("model/peer_model.go and model/provider_intent_model.go: a network's connected peers",
 		`\{np_`+caseRedisId+`\}(connected|connected_provider|connected_proxy|disconnected|eid|meta|(mr|mv|p):.*|pi|pi_exempt|pi_expire|pi_present)`)
 	earlier("session: a network's sessions and their revocations",
@@ -62,6 +64,8 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	earlier("model/auth_model_attempt.go: the sign-in attempts of an address and an account",
 		`auth_attempt\.\{[a-z]+_`+caseRedisHash+`\}\.[a-z]+`)
 	earlier("model/onboarding_event_model.go: a day's onboarding counts", `\{ocd_[^}]+\}[0-9]+`)
+	earlier("model/onboarding_rate_limit.go: the calls to an onboarding or checkout route, from an address, by its hash, and in all",
+		`onboarding\.[a-z_]+\.\{[a-z_]+\}\.(address\.`+caseRedisHash+`|global)`)
 	earlier("model/network_client_model.go and model/provider_appearance_model.go: a provider's modes, keys and appearances",
 		`\{pm_`+caseRedisId+`\}(hold|pms|rp|sk_[0-9]+)|\{pa_`+caseRedisId+`\}m`)
 	earlier("ip_ratelimit.go and model/connect_control_limit.go: connections from an address",

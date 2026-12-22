@@ -40,14 +40,14 @@ func TestE2eUserImp1(t *testing.T) {
 
 // IMP-3: sharing an import shares a reference, which the receiver checks by its digest.
 func TestE2eUserImp3(t *testing.T) {
-	t.Skip("not run: TestE2eUserImp3Reference holds steps 2 and 3 and the receiver's review; TestE2eUserImp3Export holds step 4 and Sam's own Get over stand-in rooms. " +
-		userImportProviderMissing + "; and a world that has both an import and the member's share host, for step 1's page and Sam's sign-in there")
+	t.Skip("not run: TestE2eUserImp3Reference holds steps 2 and 3 and the receiver's review; TestE2eUserImp3Export holds step 4 and Sam's own Get over stand-in rooms; " +
+		"TestE2eUserImp3Share holds step 1's page and Sam's sign-in there, of a stored import. " + userImportProviderMissing + ", so no import that Dana got herself can be shared; and a link import has no summary, so its share's page shows none")
 }
 
 // IMP-4: setup in four phases.
 func TestE2eUserImp4(t *testing.T) {
 	t.Skip("not run: TestE2eUserImp4Phases holds what the owner's device does of steps 1 to 6 over stand-in rooms. " + userImportProviderMissing +
-		": the setup's container with no socket and its network of the setup hosts alone, the container's own egress after Install, the snapshot at imports/<id>/snapshot.tar.zst in the vault and the log of each phase")
+		": the setup's container with no socket and its network of the setup hosts alone, the container's own egress after Install, the snapshot at imports/<id>/snapshot.tar.zst in the vault, and the log of each phase on the import's page, which keeps not even the hosts that Get's own answer names")
 }
 
 // IMP-5: an import stops when idle, costs nothing stopped, and wakes on the person's message.
@@ -170,7 +170,7 @@ func TestE2eUserImp4Phases(t *testing.T) {
 		if !slices.Contains(review.Reference.Fields.SetupHosts, "registry.npmjs.org") || slices.Contains(review.Reference.Fields.SetupHosts, computetest.FakePackUnnamedHost) {
 			t.Fatalf("the review names the setup hosts %q", review.Reference.Fields.SetupHosts)
 		}
-		room := world.get(ctx, t, probe.Name, probe.Repo, "--harness", "claude", "--on", "setup")
+		room := world.get(ctx, t, probe.Name, probe.Repo, "--harness", "claude", "--on", "setup", "--json")
 		world.takeCards(t, userImportAction)
 		if ran := world.ran(t, probe.Name, "setup"); ran != 1 {
 			t.Fatalf("the approved setup ran %d times", ran)
@@ -182,14 +182,7 @@ func TestE2eUserImp4Phases(t *testing.T) {
 		// its line on the container's socket is not read: a stand-in room has its socket from the start
 		requireUserImportLines(t, string(log), "registry reached", "unnamed host refused", "no token")
 		page := world.installed(t, probe.Name)
-		reached, refused := map[string]uint64{}, map[string]bool{}
-		for _, use := range page.Usage {
-			if use.Denied {
-				refused[use.Host] = true
-			} else {
-				reached[use.Host] += use.Bytes
-			}
-		}
+		reached, refused := world.gotUsage(t)
 		if reached["registry.npmjs.org"] == 0 || len(reached) != 1 || !maps.Equal(refused, map[string]bool{computetest.FakePackUnnamedHost: true}) {
 			t.Fatalf("the setup's log says it reached %v and was refused %v", reached, refused)
 		}

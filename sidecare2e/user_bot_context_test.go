@@ -50,11 +50,15 @@ const (
 	bot4ManualPrompt   = "Answer with the remaining rehearsal decision."
 	bot4LongTail       = "What decision follows from the long log?"
 	bot4LongTailReply  = "Keep the stage booking."
-	bot4CrashPrompt    = "Keep the rehearsal time in this conversation."
-	bot4CrashAnswer    = "The room opens before lunch."
-	bot4ReopenPrompt   = "Remind me when the room opens."
-	bot4CrashChildEnv  = "UR_SIDECAR_BOT4_CRASH_CHILD_PID"
-	bot4CrashExitCode  = 86
+	bot4LongNext       = "Does the lighting plan change with it?"
+	bot4LongNextReply  = "The lighting plan stays as it was."
+	// the most prompts Dana sends before the prepared summary takes the older turns' place
+	bot4LongNextCount = 8
+	bot4CrashPrompt   = "Keep the rehearsal time in this conversation."
+	bot4CrashAnswer   = "The room opens before lunch."
+	bot4ReopenPrompt  = "Remind me when the room opens."
+	bot4CrashChildEnv = "UR_SIDECAR_BOT4_CRASH_CHILD_PID"
+	bot4CrashExitCode = 86
 )
 
 // Uses two actual Harnesses and three independent signing identities. The
@@ -304,18 +308,7 @@ func TestE2eUserBot4(t *testing.T) {
 		userBot4CallContains(t, forkCalls[0], []string{bot4FirstAnswer, bot4ForkPrompt}, []string{bot4SecondPrompt, bot4SecondAnswer})
 		qualification.checkVaultAt(ctx, t, world, bot4AfterFork, phoneView, phoneRecord, forkRun, forkCalls, bot4ForkReply)
 
-		// the app's session search, over what this device holds, answers the conversation the phrase was said in alone
-		found := userBot4Decode[sidecar.SessionSearchResult](t, func() (string, error) {
-			return secondView.SearchRunsForMember(phoneCore.Identity().NetworkId.String(), desktop.MemberId.String(),
-				userBot4Json(t, map[string]string{"query": bot4Phrase}))
-		})
-		var phraseRunIds []sidecar.Id
-		for _, run := range found.Runs {
-			phraseRunIds = append(phraseRunIds, run.RunId)
-		}
-		if found.Incomplete != nil || !slices.Equal(phraseRunIds, []sidecar.Id{sourceRunId}) {
-			t.Fatalf("the phrase found runs %v, wanted the original conversation %s: %+v", phraseRunIds, sourceRunId, found.Incomplete)
-		}
+		userBot4Search(ctx, t, secondView, phoneRecord, phoneCore.Identity().NetworkId, desktop.MemberId, vaultId, sourceRunId, bot4Phrase)
 
 		if err := secondView.Compact(continuedAgentText, "Keep Dana's rehearsal decision."); err != nil {
 			t.Fatalf("compact the phone run from the SDK: %v", err)
@@ -328,7 +321,9 @@ func TestE2eUserBot4(t *testing.T) {
 		userBot4Flush(ctx, t, phoneRecord)
 		manualRun, manualCalls := userBot4Rebuild(ctx, t, witnessRecord, vaultId, continuedRunId, phoneId, bot4PhoneModel, 2)
 		userBot4Compaction(t, manualRun, bot4ManualSummary)
-		userBot4CallContains(t, manualCalls[len(manualCalls)-1], []string{bot4ManualSummary, bot4ManualPrompt}, []string{bot4FirstPrompt, bot4ContinuePrompt})
+		// the summary takes the place of the model's turns and keeps the person's words (DESIGN-COMPUTE §33.9, Q-INTENT-6)
+		userBot4CallContains(t, manualCalls[len(manualCalls)-1], []string{bot4ManualSummary, bot4ContinuePrompt, bot4ManualPrompt},
+			[]string{bot4FirstAnswer, bot4SecondAnswer, bot4ContinueReply})
 		if mobileModel.Remaining() != 0 || !strings.Contains(userBot4LastModelMessage(mobileCalls[2]).Text(), "Keep Dana's rehearsal decision.") {
 			t.Fatal("manual compaction did not take its own local model call with the person's instruction")
 		}
@@ -338,7 +333,6 @@ func TestE2eUserBot4(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer longRun.Close()
-		userBot4Prompt(ctx, t, longRun, longPrompt)
 		compacted := make(chan *sidecar.HarnessEvent, 1)
 		remove := longRun.Subscribe(func(event *sidecar.HarnessEvent) {
 			if event.Type == sidecar.HarnessEventCompactionEnd {
@@ -349,30 +343,54 @@ func TestE2eUserBot4(t *testing.T) {
 			}
 		})
 		defer remove()
+		userBot4Prompt(ctx, t, longRun, longPrompt)
 		userBot4Prompt(ctx, t, longRun, bot4LongTail)
-		desktopCalls := userBot4ModelCalls(t, "threshold compaction", desktopModel, 6)
-		compactionWait, stopCompactionWait := context.WithTimeout(ctx, 20*time.Second)
-		defer stopCompactionWait()
-		select {
-		case event := <-compacted:
-			var reason string
-			if !event.Decode("reason", &reason) || reason != sidecar.HarnessCompactionThreshold {
-				t.Fatalf("the long run compacted for %q, wanted the context window threshold", reason)
+		// The summary is prepared beside a turn and takes the older turns' place at the first turn that starts once it is
+		// ready (DESIGN-COMPUTE §34.10). A turn that starts before then keeps its whole context, so Dana goes on asking.
+		var event *sidecar.HarnessEvent
+		nextCount := 0
+		for event == nil && nextCount < bot4LongNextCount {
+			nextCount += 1
+			if err := desktopModel.Script(userBot4Turn(bot4DeskModel, bot4LongNext, bot4LongNextReply)); err != nil {
+				t.Fatal(err)
 			}
-		case <-compactionWait.Done():
-			t.Fatalf("wait for native threshold compaction: %v", compactionWait.Err())
+			userBot4Prompt(ctx, t, longRun, bot4LongNext)
+			select {
+			case event = <-compacted:
+			default:
+			}
 		}
-		stopCompactionWait()
+		if event == nil {
+			t.Fatalf("the long run did not compact by itself in %d prompts past its window's threshold", nextCount)
+		}
+		var reason string
+		if !event.Decode("reason", &reason) || reason != sidecar.HarnessCompactionThreshold || event.Field("result") == nil {
+			t.Fatalf("the long run compacted for %q with %s, wanted the context window threshold and a summary: %s", reason,
+				event.Field("result"), event.Field("errorMessage"))
+		}
 		userBot4Flush(ctx, t, desktopRecord)
 		longRunId := longRun.Run().Id()
 		longView, longCalls := userBot4Rebuild(ctx, t, witnessRecord, vaultId, longRunId, desktopId, bot4DeskModel, 2)
 		userBot4Compaction(t, longView, bot4AutoSummary)
 		userBot4CallContains(t, longCalls[0], []string{longPrompt}, nil)
-		userBot4CallContains(t, longCalls[len(longCalls)-1], []string{bot4AutoSummary, bot4LongTail}, []string{longPrompt[:200]})
-		if desktopModel.Remaining() != 0 || !strings.Contains(userBot4LastModelMessage(desktopCalls[4]).Text(), bot4Summarize) {
-			t.Fatal("threshold compaction did not take its own local model call")
+		userBot4CallContains(t, longCalls[len(longCalls)-1], []string{bot4AutoSummary, bot4LongTail, bot4LongNext},
+			[]string{longPrompt[:2*sidecar.DefaultHarnessSettings().PersonExcerptCharCount]})
+		// the long log, the tail beside its summary in either order, and what Dana asked until the summary took its place
+		summaryCount, desktopCalls := 0, desktopModel.Calls()
+		for i, call := range desktopCalls {
+			last := userBot4LastModelMessage(call)
+			if call.Err != nil || last == nil {
+				t.Fatalf("the desktop's model attempt %d failed: %v", i+1, call.Err)
+			}
+			if strings.Contains(last.Text(), bot4Summarize) {
+				summaryCount += 1
+			}
 		}
-		qualification.checkVaultAt(ctx, t, world, bot4BeforeExport, phoneView, phoneRecord, longView, longCalls, bot4LongTailReply)
+		if desktopModel.Remaining() != 0 || summaryCount != 1 || len(desktopCalls) != 6+nextCount {
+			t.Fatalf("threshold compaction did not take its own local model call: %d summaries in %d calls, %d prompts after the tail, %d turns left",
+				summaryCount, len(desktopCalls), nextCount, desktopModel.Remaining())
+		}
+		qualification.checkVaultAt(ctx, t, world, bot4BeforeExport, phoneView, phoneRecord, longView, longCalls, bot4LongNextReply)
 		userBot4Export(ctx, t, witnessRecord, desktopRecord.Reader(), desktopId, witnessId, longView, longPrompt)
 		t.Log("an independent device verified the old and compacted request hashes and exported the full history")
 
@@ -585,9 +603,18 @@ func userBot4AwaitVaultGeneration(ctx context.Context, t testing.TB, phone *side
 // Supplies an available desktop model and a smaller model which also fits the phone.
 func newUserBot4Model(t testing.TB, mobile bool, turns ...*computetest.ScriptedTurn) *computetest.ScriptedModel {
 	t.Helper()
-	desktop := computetest.ScriptedManifestModel(bot4DeskPart)
+	return newUserBot4WindowModel(t, mobile, 0, turns...)
+}
+
+// The same with the phone's model holding window tokens; 0 keeps the scripted model's own.
+func newUserBot4WindowModel(t testing.TB, mobile bool, window int64, turns ...*computetest.ScriptedTurn) *computetest.ScriptedModel {
+	t.Helper()
+	desktop, phone := computetest.ScriptedManifestModel(bot4DeskPart), computetest.ScriptedManifestModel(bot4PhonePart)
 	desktop.MinMemoryByteCount = 8 * 1024 * 1024 * 1024
-	args := &computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{desktop, computetest.ScriptedManifestModel(bot4PhonePart)}, Turns: turns}
+	if 0 < window {
+		phone.ContextWindow = window
+	}
+	args := &computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{desktop, phone}, Turns: turns}
 	if mobile {
 		args.Device = &sidecar.InferDeviceCapabilities{
 			Platform: "ios/arm64", Class: sidecar.InferDeviceClassPhone, MemoryByteCount: 4 * 1024 * 1024 * 1024,
@@ -848,7 +875,14 @@ func userBot4Rebuild(ctx context.Context, t testing.TB, record *sidecar.SidecarR
 		}
 		if rebuilt.Check != sidecar.SessionCheckVerified || !rebuilt.Exact || rebuilt.Request == nil ||
 			!bytes.Equal(rebuilt.RequestSha256[:], rebuilt.CallSha256) {
-			t.Fatalf("call %d rebuilt as %s, exact=%t, fault=%q", i+1, rebuilt.Check, rebuilt.Exact, rebuilt.Fault)
+			why := []string{rebuilt.Why}
+			for _, node := range rebuilt.Path {
+				if node.Check != sidecar.SessionCheckVerified {
+					why = append(why, node.NodeId.String()+": "+node.Why)
+				}
+			}
+			t.Fatalf("call %d by %s rebuilt as %s, exact=%t, fault=%q, over %d nodes: %q", i+1, rebuilt.Renderer, rebuilt.Check, rebuilt.Exact,
+				rebuilt.Fault, len(rebuilt.Path), why)
 		}
 		rebuiltCalls = append(rebuiltCalls, rebuilt)
 	}
@@ -865,13 +899,51 @@ func userBot4CallContains(t testing.TB, call *sidecar.SessionRebuilt, wanted, om
 	}
 	for _, message := range wanted {
 		if !strings.Contains(text.String(), message) {
-			t.Fatal("the signed request lost expected conversation content")
+			t.Fatalf("the signed request lost %.200q", message)
 		}
 	}
 	for _, message := range omitted {
 		if strings.Contains(text.String(), message) {
-			t.Fatal("the signed request included content outside the selected conversation context")
+			t.Fatalf("the signed request included %.200q, which is outside the selected conversation context", message)
 		}
+	}
+}
+
+// The app's session search finds the one conversation phrase was said in, and names each run whose text this device has
+// not read. Once it reads them the search covers them too.
+func userBot4Search(ctx context.Context, t testing.TB, view *sdk.SidecarHarness, record *sidecar.SidecarRecord,
+	networkId, memberId, vaultId, wantId sidecar.Id, phrase string) {
+	t.Helper()
+	search := func() *sidecar.SessionSearchIncomplete {
+		t.Helper()
+		found := userBot4Decode[sidecar.SessionSearchResult](t, func() (string, error) {
+			return view.SearchRunsForMember(networkId.String(), memberId.String(), userBot4Json(t, map[string]string{"query": phrase}))
+		})
+		runIds := []sidecar.Id{}
+		for _, run := range found.Runs {
+			runIds = append(runIds, run.RunId)
+		}
+		missed := found.Incomplete
+		if missed == nil {
+			missed = &sidecar.SessionSearchIncomplete{}
+		}
+		if !slices.Equal(runIds, []sidecar.Id{wantId}) || missed.StoppedEarly || missed.HistoryUnavailable ||
+			slices.Contains(missed.NotSearched, wantId) {
+			t.Fatalf("the phrase found runs %v, wanted the one conversation %s: %+v", runIds, wantId, missed)
+		}
+		return missed
+	}
+	unreadIds := search().NotSearched
+	if len(unreadIds) == 0 {
+		return
+	}
+	for _, unreadId := range unreadIds {
+		if _, err := record.SessionReader().Open(ctx, vaultId, unreadId); err != nil {
+			t.Fatalf("read the run %s the search named: %v", unreadId, err)
+		}
+	}
+	if missed := search(); len(missed.NotSearched) != 0 {
+		t.Fatalf("the search still leaves out runs the device has read: %+v", missed)
 	}
 }
 

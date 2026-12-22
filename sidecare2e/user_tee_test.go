@@ -3,8 +3,10 @@
 package sidecare2e
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -12,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -30,6 +33,12 @@ const teeVerifiedSellers = "Verified sellers compete for your work, so you can p
 //
 //go:embed testdata/tee/placement.json
 var teePlacementPhrases []byte
+
+// Longer phrases that hold a prohibited one and say something else: a news
+// post on the EU's AI Act calls its ban the first "anywhere in the democratic
+// world". In English no prohibited phrase is part of that, as in Arabic and
+// Chinese one is.
+var teeOtherPhrases = []string{"في أي مكان في العالم الديمقراطي", "民主世界任何地方"}
 
 // Ignore punctuation, case, format characters and line wraps when looking
 // for a prohibited promise. Check the approved sentence before normalizing.
@@ -99,6 +108,9 @@ func teePlacementTerm(text, phrase string) bool {
 // occurrence in the same text must still fail.
 func teeCheckWords(phrases []string, text string) error {
 	text = teeComparable(strings.ReplaceAll(text, teeVerifiedSellers, ""))
+	for _, other := range teeOtherPhrases {
+		text = strings.ReplaceAll(text, teeComparable(other), " ")
+	}
 	for _, phrase := range phrases {
 		if teePlacementTerm(text, phrase) {
 			return fmt.Errorf("unverified placement claim %q", phrase)
@@ -174,77 +186,75 @@ func teeLocaleForms(label string, value any, check func(string, string)) error {
 	return nil
 }
 
-// A private release fixture uses the built site's frontend root and the
-// matching locale checkout alongside it. The signed policy source comes
-// from the Sidecar module paired with this server.
-func TestE2eUserTee14(t *testing.T) {
-	frontend := os.Getenv("UR_SITE1_FRONTEND_ROOT")
-	if !filepath.IsAbs(frontend) {
-		t.Fatal("TEE-14 requires the absolute UR_SITE1_FRONTEND_ROOT for the built release")
-	}
+// One release's texts a person can read, and how many of each kind were checked.
+type teeRelease struct {
+	locales map[string][]string
+	phrases []string
+
+	claims      []string
+	languages   map[string]int
+	disclosures int
+	pages       int
+}
+
+func newTeeRelease(t *testing.T) *teeRelease {
+	t.Helper()
 	locales, phrases := teePhrases(t)
-	languages := map[string]int{}
-	check := func(label string, text string) {
-		if err := teeCheckWords(phrases, text); err != nil {
-			t.Errorf("%s: %v", label, err)
-		}
+	return &teeRelease{locales: locales, phrases: phrases, languages: map[string]int{}}
+}
+
+func (self *teeRelease) check(label string, text string) {
+	if err := teeCheckWords(self.phrases, text); err != nil {
+		self.claims = append(self.claims, fmt.Sprintf("%s: %v", label, err))
 	}
-	keys := filepath.Join(filepath.Dir(frontend), "localizations", "keys")
-	files, err := os.ReadDir(keys)
+}
+
+// Checks every string of the folder's key files, in every locale it is written in.
+func (self *teeRelease) checkKeys(folder string) error {
+	files, err := os.ReadDir(folder)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	for _, file := range files {
 		if filepath.Ext(file.Name()) != ".yaml" {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(keys, file.Name()))
+		data, err := os.ReadFile(filepath.Join(folder, file.Name()))
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
 		var key struct {
 			Source        string
 			Localizations map[string]any
 		}
 		if err := yaml.Unmarshal(data, &key); err != nil {
-			t.Fatalf("%s: %v", file.Name(), err)
+			return fmt.Errorf("%s: %w", file.Name(), err)
 		}
-		check(file.Name(), key.Source)
+		self.check(file.Name(), key.Source)
 		for locale, text := range key.Localizations {
-			if len(locales[locale]) == 0 {
-				t.Fatalf("no placement terms for %s", locale)
+			if len(self.locales[locale]) == 0 {
+				return fmt.Errorf("no placement terms for %s", locale)
 			}
-			if err := teeLocaleForms(file.Name()+"/"+locale, text, check); err != nil {
-				t.Fatal(err)
+			if err := teeLocaleForms(file.Name()+"/"+locale, text, self.check); err != nil {
+				return err
 			}
-			languages[locale]++
+			self.languages[locale]++
 		}
 	}
-	for locale := range locales {
-		if languages[locale] == 0 {
-			t.Fatalf("no release strings in %s", locale)
-		}
-	}
+	return nil
+}
 
-	module := exec.CommandContext(t.Context(), "go", "list", "-mod=readonly", "-m", "-f", "{{.Dir}}", "github.com/urnetwork/sidecar")
-	module.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off")
-	dir, err := module.Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	disclosures, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(dir)), "testdata", "disclosure", "disclosures.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+// Checks every text of the disclosures the next policy signs.
+func (self *teeRelease) checkDisclosures(data []byte) error {
 	var entries []map[string]any
-	if err := json.Unmarshal(disclosures, &entries); err != nil {
-		t.Fatal(err)
+	if err := json.Unmarshal(data, &entries); err != nil {
+		return err
 	}
 	var inspect func(any)
 	inspect = func(value any) {
 		switch field := value.(type) {
 		case string:
-			check("policy disclosure", field)
+			self.check("policy disclosure", field)
 		case []any:
 			for _, child := range field {
 				inspect(child)
@@ -258,45 +268,136 @@ func TestE2eUserTee14(t *testing.T) {
 	for _, entry := range entries {
 		inspect(entry)
 	}
-	if len(entries) == 0 {
-		t.Fatal("empty disclosure fixture")
-	}
+	self.disclosures += len(entries)
+	return nil
+}
 
-	pages := 0
-	root := filepath.Join(frontend, "ur.io", "astro", "dist")
-	if _, err := os.Stat(filepath.Join(root, "index.html")); err != nil {
-		t.Fatal(err)
-	}
-	err = filepath.WalkDir(root, func(path string, file fs.DirEntry, err error) error {
+// Checks every built page, with the text and markdown twins the site serves beside them.
+func (self *teeRelease) checkPages(root string) error {
+	return filepath.WalkDir(root, func(path string, file fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if file.IsDir() || filepath.Ext(path) != ".html" {
+		kind := filepath.Ext(path)
+		if file.IsDir() || kind != ".html" && kind != ".md" && kind != ".txt" {
 			return nil
 		}
 		if !file.Type().IsRegular() {
 			return fmt.Errorf("expected a regular page at %s", path)
 		}
-		data, err := os.Open(path)
+		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		defer data.Close()
-		text, err := teePageWords(data)
+		text := string(data)
+		if kind == ".html" {
+			if text, err = teePageWords(bytes.NewReader(data)); err != nil {
+				return err
+			}
+		}
+		label, err := filepath.Rel(root, path)
 		if err != nil {
 			return err
 		}
-		check(path, text)
-		pages++
+		self.check(label, text)
+		self.pages++
 		return nil
 	})
+}
+
+// See INTEGRATION.md, TEE-14. The site's checkout, with its built pages, is UR_SITE1_FRONTEND_ROOT and the strings of every
+// app are in the localizations checkout beside it; the disclosures come with the Sidecar module paired with this server.
+func TestE2eUserTee14(t *testing.T) {
+	leg, seed, chaos := os.Getenv("SIDECAR_E2E_LEG"), os.Getenv("SIDECAR_E2E_SEED"), os.Getenv("SIDECAR_E2E_CHAOS")
+	if chaos == "1" {
+		t.Skip("TEE-14 reads the release's texts and calls no service, so a chaos run has nothing to cut: not run")
+	}
+	release := newTeeRelease(t)
+	module := exec.CommandContext(t.Context(), "go", "list", "-mod=readonly", "-m", "-f", "{{.Dir}}", "github.com/urnetwork/sidecar")
+	module.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off")
+	dir, err := module.Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pages == 0 {
-		t.Fatal("empty site build")
+	disclosures, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(dir)), "testdata", "disclosure", "disclosures.json"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Logf("%d locales, %d disclosures and %d built pages checked", len(languages), len(entries), pages)
+	if err := release.checkDisclosures(disclosures); err != nil || release.disclosures == 0 {
+		t.Fatalf("read %d policy disclosures: %v", release.disclosures, err)
+	}
+
+	// Also: a string added later with one of the phrases fails the check, in whichever locale and on whichever surface.
+	late := t.TempDir()
+	want := []string{}
+	for locale, words := range release.locales {
+		for index, word := range words {
+			name := fmt.Sprintf("late_%s_%d", locale, index)
+			data, err := yaml.Marshal(map[string]any{"source": "Added later.", "localizations": map[string]any{locale: "Added later: " + word + "."}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for path, data := range map[string][]byte{
+				name + ".yaml": data,
+				name + ".html": []byte("<p>Added later: <b>" + html.EscapeString(word) + "</b>.</p>"),
+			} {
+				if err := os.WriteFile(filepath.Join(late, path), data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want = append(want, name+".html", name+".yaml/"+locale)
+		}
+	}
+	added := newTeeRelease(t)
+	if err := errors.Join(added.checkKeys(late), added.checkPages(late)); err != nil {
+		t.Fatal(err)
+	}
+	flagged := []string{}
+	for _, claim := range added.claims {
+		label, _, _ := strings.Cut(claim, ": ")
+		flagged = append(flagged, label)
+	}
+	slices.Sort(want)
+	slices.Sort(flagged)
+	if !slices.Equal(flagged, want) {
+		t.Fatalf("of %d texts added later the check failed %d", len(want), len(flagged))
+	}
+
+	frontend := os.Getenv("UR_SITE1_FRONTEND_ROOT")
+	if frontend == "" {
+		for _, claim := range release.claims {
+			t.Error(claim)
+		}
+		t.Skip("the release's strings and the site's built pages need UR_SITE1_FRONTEND_ROOT, a site checkout with ur.io/astro/dist built and the localizations checkout beside it: not run")
+	}
+	if !filepath.IsAbs(frontend) {
+		t.Fatal("UR_SITE1_FRONTEND_ROOT must be an absolute path")
+	}
+	if err := release.checkKeys(filepath.Join(filepath.Dir(frontend), "localizations", "keys")); err != nil {
+		t.Fatal(err)
+	}
+	for locale := range release.locales {
+		if release.languages[locale] == 0 {
+			t.Fatalf("no release strings in %s", locale)
+		}
+	}
+	root := filepath.Join(frontend, "ur.io", "astro", "dist")
+	if _, err := os.Stat(filepath.Join(root, "index.html")); err != nil {
+		t.Fatal(err)
+	}
+	if err := release.checkPages(root); err != nil {
+		t.Fatal(err)
+	}
+	for _, claim := range release.claims {
+		t.Error(claim)
+	}
+	t.Logf("%d locales, %d disclosures and %d built pages checked", len(release.languages), release.disclosures, release.pages)
+	if leg != "" && !t.Failed() {
+		if parsed, err := strconv.ParseUint(seed, 10, 64); leg != "stack" || err != nil || strconv.FormatUint(parsed, 10) != seed {
+			t.Fatal("TEE-14's schedule takes the stack leg and a canonical decimal seed")
+		}
+		t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":"TEE-14","leg":"stack","variant":"default","seed":%q,"chaos":false,"faults":0}`, seed)
+	}
 }
 
 // A single disallowed line among valid sibling forms fails the release.
@@ -329,12 +430,12 @@ func TestTeeLatePlacementClaims(t *testing.T) {
 			}
 		}
 	}
-	for _, text := range []string{teeVerifiedSellers, "Any verified seller", "Egal womit du zahlst"} {
+	for _, text := range append([]string{teeVerifiedSellers, "Any verified seller", "Egal womit du zahlst"}, teeOtherPhrases...) {
 		if err := teeCheckWords(phrases, text); err != nil {
 			t.Error(err)
 		}
 	}
-	for _, text := range []string{"Egal wo", "Egal womit du zahlst, egal wo.", "世界任何地方运行", strings.TrimSuffix(teeVerifiedSellers, "."), teeVerifiedSellers + " Verified sellers compete.", "It DOESN’T\u200b matter\n where."} {
+	for _, text := range []string{"Egal wo", "Egal womit du zahlst, egal wo.", "世界任何地方运行", teeOtherPhrases[0] + "، في أي مكان في العالم.", teeOtherPhrases[1] + "，世界任何地方运行", strings.TrimSuffix(teeVerifiedSellers, "."), teeVerifiedSellers + " Verified sellers compete.", "It DOESN’T\u200b matter\n where."} {
 		if err := teeCheckWords(phrases, text); err == nil {
 			t.Errorf("accepted %q", text)
 		}

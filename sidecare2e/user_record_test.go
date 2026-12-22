@@ -476,6 +476,8 @@ type userRecordHarness struct {
 	telemetry      *httptest.Server
 	telemetryToken string
 	config         userRecordInstalledConfig
+	// How long this host may take to start ur, on top of the hook's own bound; a case that times no hook sets it.
+	startAllowance time.Duration
 }
 
 // Starts the released IPC hook, MCP catalog, change scanner and OTLP handler on the laptop.
@@ -580,7 +582,7 @@ func (self *userRecordHarness) install(ctx context.Context, t testing.TB) {
 			t.Fatal(err)
 		}
 	}
-	cmd := self.cli.command(ctx, self.cli.executable, "install-harness", userRecordHarnessName, "--agent=rehearsal")
+	cmd := self.cli.command(ctx, self.cli.executable, "install", userRecordHarnessName, "--agent=rehearsal")
 	terminal, err := pty.Start(cmd)
 	if err != nil {
 		t.Fatal(err)
@@ -649,7 +651,7 @@ func (self *userRecordHarness) install(ctx context.Context, t testing.TB) {
 	}
 	relay := config.McpServers["ur"]
 	if settings.Model != "personal-model" || config.NumStartups != 7 || relay.Command != self.cli.executable ||
-		!slices.Equal(relay.Args, []string{"mcp", "--agent", "rehearsal", "--instance", self.cli.instance}) {
+		!slices.Equal(relay.Args, []string{"mcp", "--harness", userRecordHarnessName, "--agent", "rehearsal", "--instance", self.cli.instance}) {
 		t.Fatalf("the installer lost the personal settings or wrote the wrong relay argv: %v", relay.Args)
 	}
 	self.config = userRecordInstalledConfig{relay: relay.Command, relayArgs: relay.Args, hookCommands: map[string]string{}}
@@ -680,7 +682,7 @@ func (self *userRecordHarness) hook(ctx context.Context, t testing.TB, sessionId
 	if event == "PreToolUse" {
 		bound = sidecar.DefaultSidecarSettings().Ingest.HookPathTimeout
 	}
-	hookCtx, cancel := context.WithTimeout(ctx, bound)
+	hookCtx, cancel := context.WithTimeout(ctx, bound+self.startAllowance)
 	defer cancel()
 	cmd := self.cli.command(hookCtx, words[0], words[1:]...)
 	cmd.Dir, cmd.Stdin = self.project, bytes.NewReader(data)

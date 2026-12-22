@@ -24,6 +24,7 @@ const (
 	userParGuidePath    = "guides/style.md"
 	userParGuideText    = "Write short sentences.\n"
 	userParQuestionText = "Which channel gets the release first?"
+	userParLeadName     = "par-lead"
 	userParHelperName   = "par-checklist"
 )
 
@@ -45,11 +46,63 @@ func (self *userParStack) agent(ctx context.Context, t testing.TB, name string, 
 	return agent
 }
 
-// The agent that meets each of the laptop's waits.
-func (self *userParStack) lead(ctx context.Context, t testing.TB) sidecar.HarnessAgent {
+// Starts Dana's program of two agents from her desk on what it is to prepare, and answers its entry, the agent that
+// meets each of the laptop's waits.
+func (self *userParStack) lead(ctx context.Context, t testing.TB, work string) sidecar.HarnessAgent {
 	t.Helper()
-	return self.agent(ctx, t, "par-lead", sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait,
-		sidecar.HarnessToolAskPerson, sidecar.HarnessToolEvsRead, sidecar.HarnessToolEvsWrite, sidecar.HarnessToolJobWait)
+	store, err := self.core.ProgramStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := func(name, role, instructions string, tools ...string) sidecar.ProgramAgent {
+		return sidecar.ProgramAgent{Role: role, Spec: sidecar.HarnessAgentSpec{Name: name, Profile: sidecar.HarnessProfileLocal,
+			Model: computetest.ScriptedModelDefaultName, Instructions: instructions, Tools: tools, SingleAttempt: true}}
+	}
+	program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: "release", Description: "Prepares a release",
+		Entry: userParLeadName, Trusted: true,
+		Agents: []sidecar.ProgramAgent{
+			agent(userParLeadName, "Writes the notes", "Prepare what Dana asks for.", sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentLaunch,
+				sidecar.HarnessToolAgentWait, sidecar.HarnessToolAskPerson, sidecar.HarnessToolEvsRead, sidecar.HarnessToolEvsWrite, sidecar.HarnessToolJobWait),
+			agent(userParHelperName, "Keeps the checklist", "Keep the shared checklist.", sidecar.AgentToolWorkPlan, sidecar.HarnessToolEvsWrite),
+		},
+		Edges:  []sidecar.ProgramEdge{{From: userParLeadName, To: userParHelperName, Kind: sidecar.ProgramEdgeLaunches}},
+		Inputs: []sidecar.ProgramInput{{Name: "work", Kind: sidecar.ProgramInputText, Prompt: "What to prepare"}},
+	}
+	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
+		t.Fatalf("save Dana's program: %v", err)
+	}
+	if err := self.writer.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	started := userBot4Decode[sidecar.ProgramRunResult](t, func() (string, error) {
+		return self.desk.Programs().Run(program.Id.String(), string(userProgramJson(t, map[string]string{"work": work})))
+	})
+	lead, ok := self.harness.Agent(started.Agent)
+	if !ok || started.Program != program.Id || lead.Run().Id() != started.Run || lead.Name() != userParLeadName || started.Tainted {
+		t.Fatalf("Dana's program started as %+v", started)
+	}
+	return lead
+}
+
+// Opens the agent's run on Dana's desk, which may then ask her, until the answer closes it.
+func (self *userParStack) watch(ctx context.Context, t testing.TB, agent sidecar.HarnessAgent) (view *sdk.SidecarHarness, leave func()) {
+	t.Helper()
+	view, err := self.desk.NewHarness(`{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener := view.AddListener(userModelHarnessListener(func(string) {}))
+	opened, err := view.NewAgent(string(userProgramJson(t, map[string]string{"name": agent.Name()})))
+	if err != nil || opened != agent.Id().String() {
+		listener.Close()
+		t.Fatalf("Dana's desk opened %q for %s: %v", opened, agent.Id(), err)
+	}
+	broker, runId := self.harness.UiBroker(), agent.Run().Id()
+	awaitPassiveVaultT3(t, ctx, "Dana's desk to show the run", func(context.Context) (bool, error) { return broker.Attached(runId), nil })
+	return view, sync.OnceFunc(func() {
+		listener.Close()
+		awaitPassiveVaultT3(t, ctx, "Dana's desk to leave the run", func(context.Context) (bool, error) { return !broker.Attached(runId), nil })
+	})
 }
 
 // Prompts an agent as Dana does.
@@ -196,8 +249,9 @@ func (self *userParStack) meetChild(ctx context.Context, t testing.TB, agent sid
 	userProgramIdle(ctx, t, agent)
 }
 
-// Dana puts her phone away while its own agent answers, and takes it out again:
-// K-13, on the phone's Harness, whose waits the answer holds.
+// Dana puts her phone away while its own agent answers, its system cuts the
+// answer, and she takes it out again: K-13, on the phone's Harness, which asks
+// for the answer again once she is back (§6.5).
 func (self *userParStack) meetPhoneAway(ctx context.Context, t testing.TB) *userParWaits {
 	t.Helper()
 	const prompt = "Draft the short announcement."
@@ -205,6 +259,7 @@ func (self *userParStack) meetPhoneAway(ctx context.Context, t testing.TB) *user
 	defer stall.Release()
 	held := userParText("Ready.")
 	held.Stall = stall
+	held.Fail = &sidecar.InferError{Code: sidecar.InferErrorEngineFailed, Message: "the phone's system stopped the engine"}
 	self.model.onText(prompt, held)
 	self.model.onText(prompt, userParText("The release is out."))
 	if err := self.phone.app.Core().SetInferLocalEngine(self.model); err != nil {
@@ -241,6 +296,7 @@ func (self *userParStack) meetPhoneAway(ctx context.Context, t testing.TB) *user
 	}
 	waitUserBot5Stall(ctx, t, stall, "the phone's answer")
 	view.SetForeground(false)
+	stall.Release()
 	away := waits.start(ctx, t, "K-13", "")
 	if away.Cause != sidecar.HarnessWaitDevice || away.Holds != sidecar.HarnessWaitHoldsRun {
 		t.Fatalf("the phone's wait names %+v", away)
@@ -279,11 +335,12 @@ type userParPersonWait struct {
 	approvalEnd, questionEnd *sidecar.HarnessWaitRecord
 }
 
-// The lead launches a helper whose edit of the shared checklist waits for Dana's
-// approval, and works on; then it asks Dana something too. oneWaits runs while
+// Dana starts her program. Its lead launches a helper whose edit of the shared
+// checklist waits for her approval, and works on; then it asks her something
+// too, since her desk shows the run. oneWaits runs while
 // the lead's answer still streams, bothWait once nothing but Dana holds the run;
 // then she approves on her phone and answers at her desk.
-func (self *userParStack) meetPerson(ctx context.Context, t testing.TB, lead sidecar.HarnessAgent, oneWaits, bothWait func(*userParPersonWait)) *userParPersonWait {
+func (self *userParStack) meetPerson(ctx context.Context, t testing.TB, oneWaits, bothWait func(*userParPersonWait)) *userParPersonWait {
 	t.Helper()
 	const prompt = "Prepare the release notes with a helper."
 	const task = "Add the staging step to the shared checklist."
@@ -307,9 +364,11 @@ func (self *userParStack) meetPerson(ctx context.Context, t testing.TB, lead sid
 	self.model.onResult("ask-channel", func(string) *computetest.ScriptedTurn { return userParText("The notes are ready but for the channel.") })
 	self.model.onText(answered, userParText("Beta first, then."))
 
-	self.prompt(ctx, t, lead, prompt)
+	lead := self.lead(ctx, t, prompt)
 	wait := &userParPersonWait{lead: lead}
 	waitUserBot5Stall(ctx, t, stall, "the lead's draft")
+	view, leave := self.watch(ctx, t, lead)
+	defer leave()
 	wait.approval = self.waits.start(ctx, t, "K-29", "save-checklist")
 	for _, agent := range self.harness.Agents() {
 		if agent.Name() == userParHelperName {
@@ -332,10 +391,6 @@ func (self *userParStack) meetPerson(ctx context.Context, t testing.TB, lead sid
 	self.decide(ctx, t, wait.parked.ApprovalId, sdk.SidecarDecisionApprove)
 	if wait.approvalEnd = self.waits.end(ctx, t, wait.approval); wait.approvalEnd.Ended != sidecar.HarnessWaitDone {
 		t.Fatalf("Dana's approval ended its wait as %s", wait.approvalEnd.Ended)
-	}
-	view, err := self.desk.NewHarness(`{}`)
-	if err != nil {
-		t.Fatal(err)
 	}
 	leadId, runId := lead.Id().String(), lead.Run().Id().String()
 	pending := userBot4Decode[[]*sidecar.HarnessQuestionRequest](t, func() (string, error) { return view.PendingQuestions(leadId, runId) })

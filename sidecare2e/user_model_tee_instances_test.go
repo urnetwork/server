@@ -36,8 +36,10 @@ const (
 	userModel4Runs    = 10
 	userModel4Turns   = 2
 
-	// A sealed model the current signed policy does not cover is left out of the device's list.
-	userModel4Unlisted = "no such model in the catalog"
+	// A sealed model the current signed policy does not cover is left out of the device's list. An open chat and the
+	// terminal each say so.
+	userModel4ChatUnlisted = "the model does not resolve in the catalog"
+	userModel4Unlisted     = "no such model in the catalog"
 )
 
 // Dana turns TEE only on, picks the model and chats. Four of the seller's ten
@@ -123,12 +125,15 @@ func TestE2eUserModel4(t *testing.T) {
 		world.requireNothingSent(ctx, dana.caller, sent, "the answered chats")
 		dana.checkRecord(ctx, sent, faulty)
 
-		// The relay swaps the machines' keys in the middle of a chat.
-		if err := world.faults.Set(computetest.FakeBrokerFaultSwapKeys); err != nil {
+		// In the middle of a chat the relay gives each machine's key as one it holds itself, so no draw meets an honest
+		// one. The chat's next call was admitted ahead, as its last answer ended, on a key no relay can change any more
+		// (D-CACHE-21), so Dana comes back once that admission's one-use nonces have expired.
+		world.clock.Advance(world.chutes.Settings().NonceLifetime)
+		if err := world.faults.Set(computetest.FakeBrokerFaultForgeKeys); err != nil {
 			t.Fatal(err)
 		}
 		dana.refused(ctx, chat, sent, "the relay swapped the keys", string(sidecar.InferErrorTeeUnverified))
-		if world.faults.Count(computetest.FakeBrokerFaultSwapKeys) == 0 {
+		if world.faults.Count(computetest.FakeBrokerFaultForgeKeys) == 0 {
 			t.Fatal("the relay never swapped a key")
 		}
 		if err := world.faults.Set(); err != nil {
@@ -162,9 +167,9 @@ func TestE2eUserModel4(t *testing.T) {
 		// The policy's freshness ticket lapses with no newer one, then a new
 		// policy no longer names the seller, though the catalog still does.
 		world.clock.Advance(15 * 24 * time.Hour)
-		dana.refused(ctx, chat, sent, "the policy's ticket lapsed", userModel4Unlisted)
+		dana.refused(ctx, chat, sent, "the policy's ticket lapsed", "freshness ticket lapsed")
 		withdrawUserModelTeePolicy(t, world.directComputeWorld, dana.caller.policyDevice, world.clock)
-		dana.refused(ctx, chat, sent, "the seller is withdrawn", userModel4Unlisted)
+		dana.refused(ctx, chat, sent, "the seller is withdrawn", userModel4ChatUnlisted)
 		dana.refusedInTerminal(ctx, sent, userModel4Unlisted)
 		dana.checkListing(ctx, false)
 
@@ -286,10 +291,6 @@ func runUserModel4Case(t *testing.T, settings *teeComputeWorldSettings, run func
 		callers := world.addTeeCallers(ctx, "dana-verified-model", 2)
 		dana := &userModel4Person{world: world, caller: callers[0], usages: map[uint64]*computetest.FakeInferenceUsage{}}
 		dana.record, dana.reader = world.bindRecords(callers)
-		// as the daemon's record loop does at its start: a call records only beside a sealed answer, not a spooled one
-		if err := dana.record.PrepareDirectWrites(ctx); err != nil {
-			t.Fatalf("prepare Dana's signed vault stream: %v", err)
-		}
 		if err := dana.caller.InstallOnDevice(); err != nil {
 			t.Fatal(err)
 		}
@@ -321,7 +322,7 @@ func (self *userModel4Person) chat(ctx context.Context, name string) *userModelP
 	if err != nil {
 		t.Fatal(err)
 	}
-	return listenUserModelPhoneChat(ctx, t, view, name, teeWorldModel)
+	return listenUserModelPhoneChat(ctx, t, self.caller.device.Sidecar(), view, name, teeWorldModel)
 }
 
 // Scripts one turn whose usage no other turn of the case has.
