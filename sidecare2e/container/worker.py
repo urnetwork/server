@@ -63,6 +63,9 @@ FIXTURE_ENVIRONMENT = {
     "PATH": "/work/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/postgresql/18/bin",
 }
 STOP_SECONDS = 60
+# What a site's index.html and its pages load. Its videos, documents and other languages would only fill the worker's memory.
+SITE_PARTS = ("index.html", "favicon.svg", "assets", "fonts", "images")
+SITE_BUNDLE, SITE_ENVIRONMENT = "site.tar", "UR_SITE_BUNDLE"
 
 
 class Settings(argparse.Namespace):
@@ -100,6 +103,7 @@ NEED_VALUES = {
     "module-test": r"[a-z][a-z0-9_/-]*",
     "test-binary": r"[A-Z][A-Z0-9_]*=[a-z][a-z0-9_/-]*",
     "source": r"[a-z][a-z0-9_/.-]*",
+    "site": r"[a-z][a-z0-9_/.-]*",
     "variable": r"[A-Z][A-Z0-9_]*=.+",
 }
 
@@ -115,6 +119,26 @@ def read_needs(path=CONTAINER / "needs.tsv"):
             raise ValueError(f"invalid need at row {number}")
         needs.setdefault(name, []).append((need, value, tags))
     return needs
+
+
+def build_site(folder, site):
+    """The web site in the checkout folder site, built as it ships, in one tar of what its pages load. None where this
+    host has no such checkout or its packages are not installed: its cases then report that they did not run."""
+    if not (site / "node_modules").is_dir():
+        say(f"{site} has no node_modules: the cases that open it will not run")
+        return None
+    built = folder / "site"
+    done = subprocess.run(["npx", "--no-install", "vite", "build", "--outDir", str(built), "--emptyOutDir"], cwd=site,
+                          text=True, check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if done.returncode:
+        raise ValueError(f"the site's build failed in {site}\n{done.stdout[-6000:]}")
+    with tarfile.open(folder / SITE_BUNDLE, "w") as archive:
+        for name in SITE_PARTS:
+            if (built / name).exists():
+                archive.add(built / name, name)
+    shutil.rmtree(built)
+    say(f"built {SITE_BUNDLE}")
+    return folder / SITE_BUNDLE
 
 
 def read_inputs(path):
@@ -177,6 +201,7 @@ class Build:
         self.phase_files = {}  # phase key: the served names its shard needs
         self.sources = set()  # the Go files that the cases read, as <repository>/<path>
         self.compiled = {}
+        self.site = None  # the web site the cases open, once built or found missing
         (folder / "go.mod.json").write_text(json.dumps(module, indent=2) + "\n")
         self.files["go.mod.json"] = folder / "go.mod.json"
         self.compile("test2json", SERVER, "build", "cmd/test2json")
@@ -257,6 +282,18 @@ class Build:
             self.files["goroot/lib/wasm"] = Path(output([self.go, "env", "GOROOT"]).strip()) / "lib/wasm"
         return {"page.go.txt", "page.wasm", "goroot/lib/wasm"}
 
+    def site_bundle(self, value):
+        """The web site in the folder value beside the server checkout, built on its first use. The suite has one.
+        None where this host cannot build it."""
+        if self.site is None:
+            path = build_site(self.folder, (SERVER.parent / value).resolve())
+            self.site = (value, {"file": SITE_BUNDLE, "sha256": sha256(path)} if path else None)
+            if path:
+                self.files[SITE_BUNDLE] = path
+        if self.site[0] != value:
+            raise ValueError(f"the worker serves one web site, {self.site[0]}, not {value} too")
+        return self.site[1]
+
     def answer(self, package, import_path, directory, tags, built, table="", ur=None):
         """The manifest's entry for one `go test` command, made on its first use."""
         for entry in self.manifest["tests"]:
@@ -284,6 +321,12 @@ class Build:
                 names |= self.give(name, variable, value)
         for name, need, value, need_tags in wanted:
             if need == "host-table":
+                continue
+            if need == "site":
+                bundle = self.site_bundle(value)
+                if bundle:
+                    names.add(bundle["file"])
+                    self.manifest["inputs"].setdefault(name, {})[SITE_ENVIRONMENT] = bundle
                 continue
             if need == "variable":
                 variable, _, text = value.partition("=")
