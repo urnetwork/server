@@ -511,8 +511,19 @@ func (self *World) runMxedgeRouter(ctx context.Context, listeners *worldBlockLis
 		return err
 	}
 	defer endQuota()
+	var listings mxedgeservice.MxListingSource
+	if directory := self.settings.MailListingDirectory; directory != "" {
+		mirrorSettings := mxedgehost.DefaultFeedMirrorSettings()
+		mirrorSettings.Directory = directory
+		listings, err = mxedgehost.NewFeedMirrorSource(mirrorSettings)
+		if err != nil {
+			listeners.close()
+			return err
+		}
+	}
 	deps := &mxedgehost.RouterDeps{
 		Quota:       quota,
+		Listings:    listings,
 		Source:      source,
 		Store:       model.NewMxEdgeStore(nil),
 		StoreGroups: mxedgehost.RouterStoreGroups(),

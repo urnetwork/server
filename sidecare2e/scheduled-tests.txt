@@ -647,3 +647,8 @@ user stack hosted sidecare2e TestE2eUserSafe3
 user stack default sidecare2e TestE2eUserSafe1
 user stack default sidecare2e TestE2eUserSafe4
 user stack default sidecare2e TestE2eUserOvr1 TestE2eUserOvr1Midnight
+user stack hosted sidecare2e TestE2eUserMail1Senders tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMail1Phone tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMail2Category tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMail3Rotation tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMail4Agent tags=sidecar_testhooks
