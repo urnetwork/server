@@ -3142,7 +3142,7 @@ func checkDue18Shells(ctx context.Context, t testing.TB, laptop, build1 *dueHost
 // A step the agent hands to a helper. It reads and answers yes or no, so the
 // Harness may start it on any of Dana's hosts she has a session with.
 func dueScoutStep(id string, estimate int) dueCapacityStep {
-	return dueCapacityStep{Id: id, Title: "Read page " + id, State: "todo", Estimate: estimate, Agent: &sidecar.AgentWorkLaunch{
+	return dueCapacityStep{Id: id, Title: "Read page " + id, State: "todo", Estimate: estimate, Makes: []string{}, Agent: &sidecar.AgentWorkLaunch{
 		Model: computetest.ScriptedModelDefaultName, Instructions: dueScoutPrompt(id), Tools: []string{"read"},
 		AnswerSchema: json.RawMessage(`{"type":"boolean"}`)}}
 }
