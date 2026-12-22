@@ -80,7 +80,7 @@ func runUserPayCampaign(ctx context.Context, run *userPayRun, world *computeLedg
 		}
 	}
 	world.checkPromoCredit(ctx, owner, nil, 0)
-	results := redeemComputePromoTogether(ctx, code.Code, [2]*sidecar.ComputeClient{owner, reader})
+	results := redeemComputePromoTogether(ctx, [2]string{code.Code, code.Code}, [2]*sidecar.ComputeClient{owner, reader})
 	for _, result := range results {
 		if result.err != nil || result.redemption == nil || !result.redemption.ExpireTime.Equal(world.clock.Now().Add(30*24*time.Hour)) {
 			t.Fatalf("expected one thirty-day promotion: %+v, %v", result.redemption, result.err)

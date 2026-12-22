@@ -22,6 +22,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -35,6 +36,8 @@ type userEncSource struct {
 	exits map[string]sidecar.Id
 	// Whether an enclave's daemon reports untrusted input taken with its internet off.
 	tookTainted bool
+	// How many mailboxes the network's indexer is quoted for, zero while none is offered.
+	mailboxCount int
 }
 
 var _ sidecar.EnclaveEgressHost = (*userEncSource)(nil)
@@ -86,6 +89,34 @@ func (self *userEncSource) reportTainted(took bool) {
 	self.tookTainted = took
 }
 
+func (self *userEncSource) offerIndexer(mailboxCount int) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.mailboxCount = mailboxCount
+}
+
+// See sidecar.EnclaveIndexerQuoteHost: the month and its reserve at the shape's price, which the balance covers.
+func (self *userEncSource) QuoteIndexer(ctx context.Context, _ sidecar.Id, reserveMonth bool) (sidecar.EnclaveIndexerQuote, error) {
+	self.stateLock.Lock()
+	mailboxCount := self.mailboxCount
+	self.stateLock.Unlock()
+	if mailboxCount == 0 {
+		return sidecar.EnclaveIndexerQuote{}, sidecar.ErrEnclaveIndexerUnavailable
+	}
+	hour := self.enclaveSponsor.world.hourNanoUsd()
+	quote := sidecar.EnclaveIndexerQuote{Tier: "team", Provider: sidecar.EnclaveProviderCathedral, Shape: self.enclaveSponsor.world.cathedral.Templates[0].ShapeId,
+		MailboxCount: mailboxCount, MonthlyNanoUsd: 730 * uint64(hour), HourNanoUsd: hour, ReserveOptOut: !reserveMonth, ReserveFunded: true, PinnedHost: true,
+		Disclosure: enclaveWorldDisclosure}
+	if reserveMonth {
+		month, err := sidecar.DefaultComputeEnclaveMonthSettings().Quote(hour)
+		if err != nil {
+			return sidecar.EnclaveIndexerQuote{}, err
+		}
+		quote.ReserveNanoUsd = uint64(month)
+	}
+	return quote, ctx.Err()
+}
+
 type userEncWorld struct {
 	*userImportRoomWorld
 	source *userEncSource
@@ -119,8 +150,41 @@ func runUserEncWorld(t *testing.T, settings *userImportRoomWorldSettings, run fu
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		self := &userEncWorld{userImportRoomWorld: world, source: sources[world.desk.core], sources: sources}
 		openUserEncCommands(t, world.desk)
+		defer func() {
+			if t.Failed() {
+				self.tellLogs(t)
+			}
+		}()
 		run(ctx, t, self)
 	})
+}
+
+// Prints what Dana's desk and each enclave's guest logged last of their agents and of the links between them: the
+// other end of a link hears only that it was refused.
+func (self *userEncWorld) tellLogs(t testing.TB) {
+	const kept = 40
+	devices := []string{self.desk.device.T3Sidecar.Name}
+	for _, room := range self.enclaves.rooms.all() {
+		if room.guest != nil {
+			devices = append(devices, room.guest.Name)
+		}
+	}
+	for _, device := range devices {
+		lines := []string{}
+		for _, body := range self.T3().Net().Capture().Bodies(sidecartest.PrivacyClassLog, "sidecar "+device) {
+			line := strings.TrimSpace(string(body))
+			if strings.Contains(line, "[harness]") || strings.Contains(line, "[ssh]") || strings.Contains(line, "[enclave") {
+				lines = append(lines, line)
+			}
+		}
+		t.Logf("the log of %s:\n%s", device, strings.Join(lines[max(0, len(lines)-kept):], "\n"))
+	}
+}
+
+// Brings the ledger's clock, which stands, up to the present: a month an enclave reserves starts no later than the
+// ledger's now, and the broker asks for it by its own clock.
+func (self *userEncWorld) followLedger() {
+	self.computeLedgerWorld.clock.AdvanceTo(time.Now().Add(time.Minute))
 }
 
 type userEncNamed struct {
@@ -181,6 +245,12 @@ func userEncSettingMethods[Review any, Setting userEncSetting[Review]](plan stri
 			return struct{}{}, setting.Confirm(ctx, *params.Review, sidecar.SidecarActConfirmed)
 		}),
 	}
+}
+
+type userEncReleased struct {
+	EnclaveId sidecar.Id                  `json:"enclave_id"`
+	List      *sidecar.HarnessReleaseList `json:"list"`
+	Refs      []string                    `json:"refs"`
 }
 
 // Answers `ur enclave` and `ur ssh` at a desk.
@@ -257,6 +327,20 @@ func openUserEncCommands(t testing.TB, desk *userToolDesk) {
 				return nil, sidecar.ErrEnclaveSettingsConflict
 			}
 			return struct{}{}, lifecycle.ConfirmChange(ctx, *params.Review, sidecar.SidecarActConfirmed)
+		}),
+		userTeeOfferMethod("enclave.held", false, func(ctx context.Context, params *userEncReleased) (any, error) {
+			release, err := core.HarnessRelease()
+			if err != nil {
+				return nil, err
+			}
+			return release.Held(ctx, params.EnclaveId)
+		}),
+		userTeeOfferMethod("enclave.release", true, func(ctx context.Context, params *userEncReleased) (any, error) {
+			release, err := core.HarnessRelease()
+			if err != nil {
+				return nil, err
+			}
+			return struct{}{}, release.Release(ctx, params.List, params.Refs, sidecar.SidecarActConfirmed)
 		}),
 		// no harness of this desk runs in a process of its own, so none of its processes is a run's
 		desk.daemon.SshRunMethod(sidecar.DefaultSidecarSettings().Ingest, func(context.Context, *sidecar.Sidecar, int) (*sidecar.Id, error) { return nil, nil }),
@@ -462,9 +546,7 @@ func (self *userEncWorld) reach(ctx context.Context, t testing.TB, room *userImp
 func (self *userEncWorld) measure(ctx context.Context, t testing.TB, room *userImportRoom) {
 	t.Helper()
 	self.settings.Measured.measure(ctx, t, self.userImportRoomWorld, room)
-	if err := self.desk.app.AckDisclosure(par15RoomDisclosure); err != nil {
-		t.Fatalf("Continue on %s: %v", par15RoomDisclosure, err)
-	}
+	self.readsNotice(t, par15RoomDisclosure)
 }
 
 // Gives the enclave back to the provider its broker started it at.

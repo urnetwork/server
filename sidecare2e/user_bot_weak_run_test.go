@@ -30,16 +30,20 @@ import (
 )
 
 const (
-	userBot7Weak   = "bot7-weak"
-	userBot7Docs   = "bot7-docs"
-	userBot7Day    = "2026-12-14"
-	userBot7Window = 64 * 1024
+	userBot7Weak = "bot7-weak"
+	userBot7Docs = "bot7-docs"
+	userBot7Day  = "2026-12-14"
+	// The job's 230 calls stay under it, on the laptop's own model as on the paid one.
+	userBot7Window = 128 * 1024
 	// A weak model of the laptop's whose window a thousand turns do not fill.
 	userBot7Loop       = "bot7-loop"
 	userBot7LoopWindow = 512 * 1024
+	// A weak model of the laptop's whose window one long message fills.
+	userBot7Ledger       = "bot7-ledger"
+	userBot7LedgerWindow = 64 * 1024
 	// The person's credit, and the budget she gives the paid run, to the cent.
 	userBot7Funding   = 5_000_000_000
-	userBot7RunBudget = 150_000_000
+	userBot7RunBudget = 200_000_000
 	// Every call's input after the first, but its last tokens, is read from the seller's cache.
 	userBot7CachedTokens = 5888
 	userBot7InputTokens  = 6000
@@ -400,7 +404,9 @@ func runUserBot7(t *testing.T, args *userBot7Args, run func(ctx context.Context,
 	weak.ContextWindow = userBot7Window
 	loop := userParDeskModel(userBot7Loop, sidecar.HarnessStrengthWeak)
 	loop.ContextWindow = userBot7LoopWindow
-	models := []*sidecar.InferManifestModel{weak, loop, userParDeskModel(userBot7Docs, sidecar.HarnessStrengthStrong)}
+	ledger := userParDeskModel(userBot7Ledger, sidecar.HarnessStrengthWeak)
+	ledger.ContextWindow = userBot7LedgerWindow
+	models := []*sidecar.InferManifestModel{weak, loop, ledger, userParDeskModel(userBot7Docs, sidecar.HarnessStrengthStrong)}
 	settings := defaultUserToolWorldSettings()
 	settings.Name, settings.Timeout, settings.Models = args.name, 9*time.Minute, models
 	settings.ConfigureWorld = closing.join
@@ -432,6 +438,8 @@ func runUserBot7(t *testing.T, args *userBot7Args, run func(ctx context.Context,
 	}
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		dana.userToolWorld = world
+		// each page a run opens takes a window or two
+		world.public.expectWindowEnds(closing, 8)
 		desk := world.desk
 		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: models})
 		if err != nil {
@@ -558,7 +566,8 @@ func (self *userBot7Dana) open(t testing.TB, spec map[string]any) (sidecar.Harne
 // leaves the question of what to do next.
 func (self *userBot7Dana) settled(ctx context.Context, t testing.TB, agent sidecar.HarnessAgent, from int, stop string) []*sidecar.HarnessEvent {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	// the longest prompt takes a thousand turns
+	ctx, cancel := context.WithTimeout(ctx, 7*time.Minute)
 	defer cancel()
 	id, shown, asked := agent.Id().String(), []*sidecar.HarnessEvent{}, ""
 	for {
@@ -625,11 +634,8 @@ func (self *userBot7Dana) checkMeters(t testing.TB, script *userBot7Script, even
 	t.Helper()
 	results, usages, toolTurns := script.read()
 	window := uint64(userBot7Window)
-	switch {
-	case script.window != 0:
+	if script.window != 0 {
 		window = script.window
-	case self.paid():
-		window = 131072
 	}
 	pattern, turnCap := userBot7WeakMeter, 1000
 	switch {
@@ -732,4 +738,21 @@ func userBot7Strengths(entries []*userBot7Entry) []string {
 		strengths = append(strengths, strength)
 	}
 	return strengths
+}
+
+// What a device of the person's that reads a run's signed session shows of it: the strength it started at, each message
+// and the line each turn ended with.
+func userBot7Transcript(entries []*userBot7Entry) string {
+	lines := []string{"harness: " + strings.Join(userBot7Strengths(entries), ", ")}
+	for _, each := range entries {
+		message := each.entry.Message()
+		if message == nil {
+			continue
+		}
+		lines = append(lines, message.Text())
+		if meter := message.TurnMeter(); meter != nil {
+			lines = append(lines, meter.Text())
+		}
+	}
+	return strings.Join(lines, "\n")
 }

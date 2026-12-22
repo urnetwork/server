@@ -234,6 +234,32 @@ func TestSourceGraphSidecarReleaseIsCutFromThisTreeAndUnqualified(t *testing.T) 
 	}
 }
 
+// The worker's configuration selects a historical release by every seal of it,
+// and a replaced producer's seal selects nothing: neither that release, nor the
+// twelve's, which waits for its qualification.
+func TestSourceGraphReplacedProducerSealSelectsNoRelease(t *testing.T) {
+	config := roundBaselinePreparationConfig{Schema: 1, Kind: "sim-latency-round-baseline-preparation-config",
+		Program: roundBaselinePreparationPin{Path: "/opt/release.example/prepare-round-baseline.sh"}}
+	for name, digest := range roundBaselinePreparationDependencyDigests() {
+		config.Dependencies = append(config.Dependencies, roundBaselinePreparationPin{Path: "/opt/release.example/" + name, Sha256: digest})
+	}
+	if err := checkRoundBaselinePreparationRelease(config); err != nil {
+		t.Fatal("the historical release was refused", err)
+	}
+	for index := range config.Dependencies {
+		if filepath.Base(config.Dependencies[index].Path) == "evaluator.sh" {
+			config.Dependencies[index].Sha256 = strings.Repeat("cd", 32)
+		}
+	}
+	if err := checkRoundBaselinePreparationRelease(config); err == nil {
+		t.Fatal("a replaced producer's seal selected the historical release")
+	}
+	config.SourceGraphPolicy = model.CompetitionSourceGraphPolicySidecar
+	if err := checkRoundBaselinePreparationRelease(config); err == nil || !strings.Contains(err.Error(), "not qualified") {
+		t.Fatal("a replaced historical seal answered for the unqualified release", err)
+	}
+}
+
 // A policy of the ten keeps its frozen bytes, an explicit graph is frozen with
 // the round, and a frozen round never takes the graph of the process settings.
 func TestSourceGraphPolicyIsFrozenWithTheRound(t *testing.T) {

@@ -172,6 +172,8 @@ type enclaveWorldExtension struct {
 	startHarness func(ctx context.Context, room *enclaveRoom, binding *sidecar.EnclaveSshBinding, address netip.Addr,
 		read func(context.Context) (*sidecar.EnclaveDaemonSponsorSettings, error)) (*sidecar.EnclaveDaemonService, error)
 	takeOverCards func(ctx context.Context, room *enclaveRoom, binding *sidecar.EnclaveSshBinding) error
+	// Starts the network's indexer in a room launched as one. A nil one's room ends without a role.
+	startIndexer func(ctx context.Context, room *enclaveRoom, joined *sidecar.EnclaveGuestJoined, address netip.Addr) (*sidecar.EnclaveDaemonIndexer, error)
 	// The provision source a sponsor's device installs, over the world's own.
 	source func(sponsor *enclaveSponsor) sidecar.EnclaveProvisionSource
 	// The sponsors' devices hold the world's policy already, with their models' own gate over it.
@@ -469,7 +471,7 @@ func (self *enclaveWorldAuthority) attribution(ctx context.Context, ref computes
 	version, priceRead := int64(1), int64(1)
 	return computeledger.ComputeEnclaveChargeSource{
 		NetworkId: ref.NetworkId, EnclaveId: ref.EnclaveId, Incarnation: int64(ref.Incarnation), SidecarId: row.SponsorSidecarId, MemberId: &member,
-		CatalogId: enclaveWorldShape, CatalogVersion: &version, PriceRead: &priceRead, Provider: int16(computeservice.ComputeProviderCodeCathedral),
+		CatalogId: self.world.cathedral.Templates[0].ShapeId, CatalogVersion: &version, PriceRead: &priceRead, Provider: int16(computeservice.ComputeProviderCodeCathedral),
 	}, ctx.Err()
 }
 
@@ -806,20 +808,10 @@ func (self *enclaveRoom) join(ctx context.Context, guest *sidecar.EnclaveGuest, 
 	if err != nil {
 		return err
 	}
-	binding, err := running.NewEnclaveSshBinding(ctx, guest, joined)
-	if err != nil {
-		return err
-	}
-	defer binding.Close()
-	readSettings, err := running.EnclaveDaemonSponsorReader(enclaveId, joined.SidecarId)
-	if err != nil {
-		return err
-	}
 	settings := sidecar.DefaultEnclaveDaemonSettings()
 	settings.LivenessInterval = time.Second
 	settings.ReadinessPollInterval = 200 * time.Millisecond
-	hostKey := ed25519.PrivateKey(bytes.Clone(joined.SshHostKey))
-	daemon, err := sidecar.NewEnclaveDaemon(&sidecar.EnclaveDaemonArgs{
+	args := &sidecar.EnclaveDaemonArgs{
 		Joined: joined, Formats: sidecar.DefaultEnclaveFormatSettings(), Settings: settings, Lifecycle: lifecycle,
 		JoinNetwork: func(ctx context.Context) (netip.Addr, error) {
 			follower := running.ConfigFollower()
@@ -841,46 +833,74 @@ func (self *enclaveRoom) join(ctx context.Context, guest *sidecar.EnclaveGuest, 
 		},
 		Quote: guest.Evidence, AuthorizeEvidence: running.EnclaveEvidencePeer, Logout: running.Logout,
 		AttachEvidence: func(evidence *sidecar.EnclaveEvidenceServer) (func(), error) { return running.AddComponent(evidence) },
-		Agents: &sidecar.EnclaveDaemonAgents{
-			ReadSettings: readSettings,
-			RegisterHostKey: func(ctx context.Context, public ed25519.PublicKey) error {
-				return running.RegisterEnclaveHostKey(ctx, enclaveId, joined.SidecarId, public)
-			},
-			StartSSH: func(ctx context.Context, address netip.Addr, signer *sidecar.EnclaveHostKeySigner) (*sidecar.EnclaveDaemonService, error) {
-				service, err := binding.Start(ctx, hostKey)
-				if err != nil {
-					return nil, err
-				}
-				closeSsh, err := self.serveSsh(hostKey)
-				if err != nil {
-					service.Close()
-					return nil, err
-				}
-				return &sidecar.EnclaveDaemonService{Done: service.Done, Close: func() {
-					closeSsh()
-					service.Close()
-				}}, nil
-			},
-			StartHarness: func(ctx context.Context, address netip.Addr, read func(context.Context) (*sidecar.EnclaveDaemonSponsorSettings, error)) (*sidecar.EnclaveDaemonService, error) {
-				if self.extension != nil && self.extension.startHarness != nil {
-					return self.extension.startHarness(ctx, self, binding, address, read)
-				}
-				done := make(chan struct{})
-				return &sidecar.EnclaveDaemonService{Done: done, Close: sync.OnceFunc(func() { close(done) })}, nil
-			},
-			TakeOverCards: func(ctx context.Context) error {
-				if self.extension != nil && self.extension.takeOverCards != nil {
-					return self.extension.takeOverCards(ctx, self, binding)
-				}
-				// no earlier incarnation left a card
-				return ctx.Err()
-			},
-		},
-	})
+	}
+	if joined.Bootstrap.GetRole() == protocol.EnclaveRole_ENCLAVE_ROLE_INDEXER {
+		// it has no agents, no harness and no SSH (sidecar/cli/cmd_enclave_indexer_service.go)
+		if self.extension != nil && self.extension.startIndexer != nil {
+			args.StartIndexer = func(ctx context.Context, address netip.Addr) (*sidecar.EnclaveDaemonIndexer, error) {
+				return self.extension.startIndexer(ctx, self, joined, address)
+			}
+		}
+	} else {
+		binding, err := running.NewEnclaveSshBinding(ctx, guest, joined)
+		if err != nil {
+			return err
+		}
+		defer binding.Close()
+		if args.Agents, err = self.agents(joined, enclaveId, binding); err != nil {
+			return err
+		}
+	}
+	daemon, err := sidecar.NewEnclaveDaemon(args)
 	if err != nil {
 		return err
 	}
 	return daemon.Run(ctx)
+}
+
+// The agents' role of the room's daemon: its host key, SSH and harness.
+func (self *enclaveRoom) agents(joined *sidecar.EnclaveGuestJoined, enclaveId sidecar.Id, binding *sidecar.EnclaveSshBinding) (*sidecar.EnclaveDaemonAgents, error) {
+	running := self.guest.Sidecar()
+	readSettings, err := running.EnclaveDaemonSponsorReader(enclaveId, joined.SidecarId)
+	if err != nil {
+		return nil, err
+	}
+	hostKey := ed25519.PrivateKey(bytes.Clone(joined.SshHostKey))
+	return &sidecar.EnclaveDaemonAgents{
+		ReadSettings: readSettings,
+		RegisterHostKey: func(ctx context.Context, public ed25519.PublicKey) error {
+			return running.RegisterEnclaveHostKey(ctx, enclaveId, joined.SidecarId, public)
+		},
+		StartSSH: func(ctx context.Context, address netip.Addr, signer *sidecar.EnclaveHostKeySigner) (*sidecar.EnclaveDaemonService, error) {
+			service, err := binding.Start(ctx, hostKey)
+			if err != nil {
+				return nil, err
+			}
+			closeSsh, err := self.serveSsh(hostKey)
+			if err != nil {
+				service.Close()
+				return nil, err
+			}
+			return &sidecar.EnclaveDaemonService{Done: service.Done, Close: func() {
+				closeSsh()
+				service.Close()
+			}}, nil
+		},
+		StartHarness: func(ctx context.Context, address netip.Addr, read func(context.Context) (*sidecar.EnclaveDaemonSponsorSettings, error)) (*sidecar.EnclaveDaemonService, error) {
+			if self.extension != nil && self.extension.startHarness != nil {
+				return self.extension.startHarness(ctx, self, binding, address, read)
+			}
+			done := make(chan struct{})
+			return &sidecar.EnclaveDaemonService{Done: done, Close: sync.OnceFunc(func() { close(done) })}, nil
+		},
+		TakeOverCards: func(ctx context.Context) error {
+			if self.extension != nil && self.extension.takeOverCards != nil {
+				return self.extension.takeOverCards(ctx, self, binding)
+			}
+			// no earlier incarnation left a card
+			return ctx.Err()
+		},
+	}, nil
 }
 
 // An SSH server on loopback that proves the incarnation's host key and lets nobody in.
@@ -1228,6 +1248,12 @@ func (self *enclaveRooms) describe() string {
 
 // Checks one incarnation in the sponsor's file, the config log and the broker's row, and answers its target.
 func (self *enclaveSponsor) requireRunning(ctx context.Context, enclaveId sidecar.Id, incarnation uint64) sidecar.EnclaveLifecycleTarget {
+	self.world.t.Helper()
+	return self.requireRunningAs(ctx, enclaveId, incarnation, false)
+}
+
+// See requireRunning: the network's indexer where indexer is true, an agents' enclave where it is not.
+func (self *enclaveSponsor) requireRunningAs(ctx context.Context, enclaveId sidecar.Id, incarnation uint64, indexer bool) sidecar.EnclaveLifecycleTarget {
 	t := self.world.t
 	t.Helper()
 	state := self.saved(ctx, enclaveId, incarnation)
@@ -1235,9 +1261,14 @@ func (self *enclaveSponsor) requireRunning(ctx context.Context, enclaveId sideca
 		t.Fatalf("incarnation %d in the sponsor's settings: %+v", incarnation, state)
 	}
 	target := sidecar.EnclaveLifecycleTarget{EnclaveId: enclaveId, Incarnation: incarnation, SidecarId: *state.SidecarId}
+	// an agents' enclave is its sponsor's device, and the indexer the network's
+	member := self.device.MemberId
+	if indexer {
+		member = sidecar.Id{}
+	}
 	row := self.row(ctx, target.SidecarId)
 	admission, ok := sidecar.ConfigRowEnclaveAdmission(row)
-	if !ok || !admission.Agents || admission.MemberId != self.device.MemberId || admission.EnclaveTagId != sidecar.EnclaveIdTagAtom(enclaveId) || row.GetRevokedAt() != 0 {
+	if !ok || admission.Agents == indexer || admission.MemberId != member || admission.EnclaveTagId != sidecar.EnclaveIdTagAtom(enclaveId) || row.GetRevokedAt() != 0 {
 		t.Fatalf("the admission of incarnation %d: %+v", incarnation, row)
 	}
 	record := self.world.record(ctx, self.networkId(), target)
@@ -1266,6 +1297,25 @@ func (self *enclaveSponsor) saved(ctx context.Context, enclaveId sidecar.Id, inc
 		return nil
 	}
 	return read.File.Incarnation(incarnation)
+}
+
+// The incarnation as another device of the sponsor saved it at step, once this device reads that: the store's read may
+// answer from evs's cache, which the save has not reached yet.
+func (self *enclaveSponsor) awaitSaved(ctx context.Context, enclaveId sidecar.Id, incarnation uint64, step int) *sidecar.EnclaveProvisionState {
+	self.world.t.Helper()
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		state := self.saved(ctx, enclaveId, incarnation)
+		if state != nil && state.Step == step {
+			return state
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			self.world.t.Fatalf("incarnation %d never reached the sponsor's other device at step %d, last %+v: %v", incarnation, step, state, ctx.Err())
+		}
+	}
 }
 
 // The sidecar's row in this device's newest verified config, or nil.
@@ -1326,7 +1376,7 @@ func (self *enclaveSponsor) awaitState(ctx context.Context, enclaveId sidecar.Id
 
 // See sidecar.EnclaveShapeSource.
 func (self *enclaveSponsor) EnclaveShapes(ctx context.Context) ([]*sidecar.EnclaveShape, error) {
-	return []*sidecar.EnclaveShape{{Provider: sidecar.EnclaveProviderCathedral, ShapeId: enclaveWorldShape, HourNanoUsd: self.world.hourNanoUsd()}}, ctx.Err()
+	return []*sidecar.EnclaveShape{{Provider: sidecar.EnclaveProviderCathedral, ShapeId: self.world.cathedral.Templates[0].ShapeId, HourNanoUsd: self.world.hourNanoUsd()}}, ctx.Err()
 }
 
 // See sidecar.EnclaveIndexerQuoteHost: these tests launch agents' enclaves alone.

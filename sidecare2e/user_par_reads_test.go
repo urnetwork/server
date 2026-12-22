@@ -40,6 +40,7 @@ func testUserParEarlyReads(ctx context.Context, t testing.TB, desk *userParDesk,
 
 	// Step 1. The read runs while the response is still coming, the write only once it ended.
 	const planPrompt, planAnswer = "Copy my plan into a new note.", "The new note holds your plan."
+	desk.private(planPrompt, planAnswer)
 	copied := "The plan, copied: " + pathTexts["a.md"]
 	early := read("read-a", "notes/a.md")
 	for _, delta := range desk.pieces(strings.Repeat("I'm reading the plan before I write the note. ", 46)) {
@@ -84,6 +85,7 @@ func testUserParEarlyReads(ctx context.Context, t testing.TB, desk *userParDesk,
 
 	// Step 2, at Sam's terminal. No read behind a write starts early, and the one of the same note returns what was written.
 	const seedPrompt, seedAnswer = "Update the seeds and read them back.", "The seeds are updated."
+	desk.private(seedPrompt, seedAnswer)
 	seeds := desk.canary("the seeds as "+string(strength)+" listed them again") + "\n"
 	behind := script(t,
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: seedPrompt},
@@ -108,6 +110,7 @@ func testUserParEarlyReads(ctx context.Context, t testing.TB, desk *userParDesk,
 
 	// Step 3. A response cut at the output limit runs nothing, and the model learns nothing from the read that had run.
 	const cutPrompt, cutAnswer = "Write the long summary of my plan.", "I'll write the summary in two parts."
+	desk.private(cutPrompt, cutAnswer)
 	const cutNote = "output token limit"
 	cut := desk.script(t,
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: cutPrompt},
@@ -134,6 +137,7 @@ func testUserParEarlyReads(ctx context.Context, t testing.TB, desk *userParDesk,
 
 	// Also. Each of five reads starts as its own arguments complete.
 	const listPrompt, listAnswer = "Read all five lists.", "I read the five lists."
+	desk.private(listPrompt, listAnswer)
 	lists := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: listPrompt}}
 	listIds := []string{}
 	for index := 1; index <= 5; index++ {
@@ -168,6 +172,7 @@ func testUserParEarlyReads(ctx context.Context, t testing.TB, desk *userParDesk,
 
 	// Holds. A call to a tool the agent lacks never runs, and no call after it starts early.
 	const lackPrompt, lackAnswer = "Print my plan.", "I have no way to print it."
+	desk.private(lackPrompt, lackAnswer)
 	lacked := desk.script(t,
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: lackPrompt},
 			ToolCalls: []*computetest.ScriptedToolCall{{Id: "lacked", Name: "notes_print", Arguments: `{"path":"notes/a.md"}`}, read("read-after", "notes/d.md")}},

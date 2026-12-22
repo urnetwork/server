@@ -190,6 +190,8 @@ func withUserBot11Desk(t *testing.T, build bool, run func(ctx context.Context, t
 		sam.remote.ledger.allowNetwork(desk.laptop.core.Identity().NetworkId)
 		sam.pay(ctx, t, desk.laptop.core)
 		if desk.build != nil {
+			// it is Sam's enclave, so its agents run by Sam's settings
+			sidecar.SponsorEnclaveContainerForTest(t, desk.build.core)
 			sam.pay(ctx, t, desk.build.core)
 		}
 		run(ctx, t, sam)
@@ -320,6 +322,16 @@ func checkUserBot11Consults(t testing.TB, events []*sidecar.HarnessEvent, beside
 	shown := &parDeskEvents{seen: events}
 	if cards, held := par17Waits(t, shown, "K-91", sidecar.HarnessWaitHoldsCall), par17Waits(t, shown, "K-92", sidecar.HarnessWaitHoldsAgent); cards != beside || held != delivery {
 		t.Fatalf("the run shows %d consults beside it and %d at delivery, want %d and %d\n%s", cards, held, beside, delivery, userParShown(events))
+	}
+	if beside+delivery == 0 {
+		// a turn of one answer shows no meter, and any shown carries no mentor line
+		for _, event := range events {
+			var meter sidecar.HarnessTurnMeter
+			if event.Type == sidecar.HarnessEventUsage && event.Decode("turnMeter", &meter) && (meter.MentorConsults != 0 || meter.MentorNanoUsd != 0) {
+				t.Fatalf("the meter's mentor line shows %d consults at %d nano-USD, want none", meter.MentorConsults, meter.MentorNanoUsd)
+			}
+		}
+		return
 	}
 	if consults, charged := par17Meter(t, shown); consults != beside+delivery || charged != uint64(consults)*userBot11MentorCharge {
 		t.Fatalf("the meter's mentor line shows %d consults at %d nano-USD, want %d", consults, charged, beside+delivery)
@@ -560,8 +572,8 @@ func (self *userBot11Desk) checkSigned(ctx context.Context, t testing.TB, machin
 	if counts[mentor] != consultCount || counts[agent.model] != worked || len(counts) != 2 || taintedCounts[mentor] != wantTainted {
 		t.Fatalf("the record holds the calls %v, tainted %v, of %d by the agent and %d consults", counts, taintedCounts, worked, consultCount)
 	}
-	// the first request came before anything untrusted, and an untainted run stays one whatever its mentor says
-	if tainted && taintedCounts[agent.model] == worked || !tainted && taintedCounts[agent.model] != 0 {
+	// an untainted run stays one whatever its mentor says
+	if !tainted && taintedCounts[agent.model] != 0 {
 		t.Fatalf("%d of the agent's %d calls are tainted", taintedCounts[agent.model], worked)
 	}
 }

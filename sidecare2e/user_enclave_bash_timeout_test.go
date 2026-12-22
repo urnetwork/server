@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// The enclave Bash hold and its private timing fixture from CO-57. The
-// fixture drives a native Harness with scripted calls to two in-process jobs.
+// The private timing fixture of CO-57 behind ENC-2, whose own test runs the
+// enclave's Bash. The fixture drives a native Harness with scripted calls to two in-process jobs.
 package sidecare2e
 
 import (
@@ -19,12 +19,6 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
-
-// The original signed-report selector can run while the enclave profile and
-// its Bash runner are still being built.
-func TestE2eUserEnc2BashTimeoutHold(t *testing.T) {
-	t.Skip("ENC-2 Bash timeout hold is pending the production enclave Harness profile and Bash tool")
-}
 
 const (
 	userEnc2TimingToolName = "fixture_enc2_command"
@@ -191,8 +185,11 @@ func TestE2eUserEnc2BashTimeoutFixture(t *testing.T) {
 	if err := agent.WaitForIdle(ctx); err != nil {
 		t.Fatalf("finish the native Harness fixture: %v", err)
 	}
-	if model.Remaining() != 0 || len(model.Calls()) != len(tests)+1 || !agent.Run().Tainted() {
-		t.Fatal("the scripted model did not read the fixture results in order with the run tainted by command output")
+	if calls := len(model.Calls()); model.Remaining() != 0 || calls != len(tests)+1 {
+		t.Fatalf("the scripted model did not read the fixture results in order: %d calls, want %d, and %d turns left", calls, len(tests)+1, model.Remaining())
+	}
+	if !agent.Run().Tainted() {
+		t.Fatal("the commands' output did not taint the run")
 	}
 	if runner.starts.Load() != wantStarts || len(clock.PendingTimers()) != 0 || runner.suite.calls.Load() != 1 {
 		t.Fatal("a refused timeout started a job, the suite ran more than once, or a job left an active timer")

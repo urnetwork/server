@@ -1113,7 +1113,9 @@ func userBot4Crash(ctx context.Context, t testing.TB, phone *userSdkPhone, phone
 	engine := newUserBot4Model(t, true, userBot4Turn(bot4PhoneModel, bot4ReopenPrompt, "It opens before lunch."))
 	harness := userBot4Harness(t, reopenedCore, engine)
 	view := userBot4PhoneView(t, phone.app)
-	wait, stop := context.WithTimeout(ctx, 35*time.Second)
+	// the killed app could not release its session, so its claim stands for the rest of its term before the app that
+	// follows takes the run up
+	wait, stop := context.WithTimeout(ctx, sidecar.DefaultHarnessSettings().SessionClaimDuration+35*time.Second)
 	defer stop()
 	poll := time.NewTicker(50 * time.Millisecond)
 	defer poll.Stop()
@@ -1224,8 +1226,15 @@ func runUserBot4CrashChild(t *testing.T) {
 // The app must be online with its existing identity before using its native Harness.
 func userBot4AwaitReopened(ctx context.Context, t testing.TB, app *sdk.Sidecar, phoneId sidecar.Id) {
 	t.Helper()
+	userBot4AwaitReopenedAs(ctx, t, app, phoneId, sidecar.SidecarStateOnline)
+}
+
+// The app is up with its existing identity and signed authority, in the state
+// its network lets it reach.
+func userBot4AwaitReopenedAs(ctx context.Context, t testing.TB, app *sdk.Sidecar, phoneId sidecar.Id, state sidecar.SidecarState) {
+	t.Helper()
 	s12SdkResult(ctx, t, "unlock the reopened phone", func(callback sdk.SidecarResultCallback) { app.Unlock("", callback) })
-	awaitUserSdkState(ctx, t, app, sidecar.SidecarStateOnline, "")
+	awaitUserSdkState(ctx, t, app, state, "")
 	core := app.Core()
 	if identity := core.Identity(); identity == nil || identity.SidecarId != phoneId {
 		t.Fatal("the restarted app did not retain the enrolled phone identity")

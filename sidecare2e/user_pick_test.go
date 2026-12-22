@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench"
@@ -296,7 +297,23 @@ func TestE2eUserPick2(t *testing.T) {
 			}
 		}
 
-		// Step 3: what stands behind a tag, at her terminal.
+		// Step 3: what stands behind a tag, which How tags are made tells: the app has it with every tag, for each type, and
+		// so does her terminal.
+		for _, task := range sidecar.PickerTasks() {
+			tagged := 0
+			for _, row := range desktop.picker(t, task, false).Rows {
+				if row.Tag.Display == "" {
+					continue
+				}
+				tagged++
+				if row.Tag.Baseline != userPickBaselineName || row.Tag.Source != userPickSource || row.Tag.PriceDate != userPickPriceDate {
+					t.Errorf("%s's tag for %s compares with %q, from %q at the prices of %q", row.Id, task.Label(), row.Tag.Baseline, row.Tag.Source, row.Tag.PriceDate)
+				}
+			}
+			if tagged == 0 {
+				t.Errorf("no setup has a tag for %s", task.Label())
+			}
+		}
 		cli := desktop.terminal(t, ctx)
 		listed := cli.planRun(t, ctx, "models", "--task="+string(sidecar.PickerFiles))
 		tagged := 0
@@ -537,8 +554,8 @@ func TestE2eUserPick4(t *testing.T) {
 	closing := newCaseClose(t, "PICK-4", nil)
 	closing.leaveOut(userPickUnspent, sidecartest.CaseCheckMoney)
 	closing.leaveOut(userPickRecorded, sidecartest.CaseCheckRecord)
-	runUserPick(t, closing, func(ctx context.Context, t testing.TB, world *userPickWorld) {
-		sam := world.enrollAlone(t, ctx, "sam-pick", 2, nil)
+	runUserPickOn(t, sidecart3.T3WorldStoreLocal, closing, func(ctx context.Context, t testing.TB, world *userPickWorld) {
+		sam := world.enrollCommunity(t, ctx, "sam-pick", 2)
 		laptop := world.seat(t, ctx, closing, "sam's laptop", sam.devices[0], userPickLaptop)
 		phone := world.seat(t, ctx, closing, "sam's phone", sam.devices[1], userPickPhone)
 		unspent := world.watchBalance(t, ctx, laptop.device)
@@ -663,6 +680,8 @@ func TestE2eUserPick5(t *testing.T) {
 		noGrok  = "Your team doesn't allow Grok"
 		noEngy  = "Your team doesn't allow engy"
 		noSpace = "Needs 48 GiB of memory; this phone has 8"
+		// the same of her laptop
+		noLaptop = "Needs 48 GiB of memory; this laptop has 16"
 	)
 	qualification := readUserPlanQualification(t, "PICK-5", 2, "hosted")
 	closing := newCaseClose(t, "PICK-5", nil)
@@ -704,7 +723,7 @@ func TestE2eUserPick5(t *testing.T) {
 		}
 		phone.show(t, "Files and data under Show all", all)
 		closing.Screens().Says(phone.name, "Files and data under Show all", signIn, noGrok, noEngy, noSpace)
-		if row := laptop.picker(t, sidecar.PickerFiles, true).Entry(userPickGemma26b); row == nil || row.Disabled != "Needs 48 GiB of memory; this laptop has 16" {
+		if row := laptop.picker(t, sidecar.PickerFiles, true).Entry(userPickGemma26b); row == nil || row.Disabled != noLaptop {
 			t.Errorf("Show all has the desktop's model on the laptop as %+v", row)
 		}
 
@@ -748,8 +767,31 @@ func TestE2eUserPick5(t *testing.T) {
 			userPickCard{userPickQwen, "9.4×" + userPickProjected, userPickBestWhy},
 			userPickCard{userPickLuna, "6.1×" + userPickProjected, "On your plans · On your ChatGPT plan"})
 
-		// Step 4: Show all was for that one look.
+		// Step 4: Show all was for that one look. The terminal keeps it as a switch, which the next open finds off.
 		reachable("the phone's next Files and data", files, userTeeProvider, sidecar.PlanIdChatGpt)
+		laptop.workspace(t)
+		window := laptop.window(t, ctx, laptop.terminal(t, ctx), "laptop-look")
+		window.open(ctx, t, "Model")
+		for _, on := range []bool{false, true} {
+			screen := laptop.awaitShowAll(t, ctx, window, sidecar.PickerChat, on)
+			for _, reason := range []string{noGrok, noLaptop} {
+				if screen.holds(reason) != on {
+					t.Errorf("the terminal's list with Show all %t: %q shown is %t\n%s", on, reason, !on, screen)
+				}
+			}
+			laptop.turnShowAll(t, ctx, window)
+		}
+		closing.Screens().Says(laptop.name, window.agent+"'s Show all", noGrok, noLaptop)
+		laptop.awaitShowAll(t, ctx, window, sidecar.PickerChat, false)
+		window.press(t, userPar12Escape)
+		window.await(ctx, t, "the prompt again", func(screen *userPar12Screen) bool { return screen.prompt() == "> " })
+		window.open(ctx, t, "Model")
+		if screen := laptop.awaitShowAll(t, ctx, window, sidecar.PickerChat, false); screen.holds(noGrok) {
+			t.Errorf("the terminal's next open lists what Cleo can't run:\n%s", screen)
+		}
+		window.press(t, userPar12Escape)
+		window.await(ctx, t, "the prompt again", func(screen *userPar12Screen) bool { return screen.prompt() == "> " })
+		window.leave(ctx, t)
 
 		// Cleo picks Luna and uses it. Then OpenAI ends the login: at the next open its rows are gone but the one she
 		// picked, which says why, and a run of that type asks instead of moving elsewhere.
@@ -1114,6 +1156,12 @@ func (self *userPickSeat) declinePick(t testing.TB, ctx context.Context, cli *us
 	terminal.end(t)
 }
 
+// Whether err is the app's word that a run needs a pick first. The app's Harness is the daemon's, so it comes as the text
+// the person reads and as no error of this process.
+func userPickAsksFirst(err error) bool {
+	return err != nil && strings.HasPrefix(err.Error(), sidecar.ErrInferPickRequired.Error())
+}
+
 // The device's open agents.
 func (self *userPickSeat) agents(t testing.TB) []string {
 	t.Helper()
@@ -1237,7 +1285,7 @@ func TestE2eUserPick7(t *testing.T) {
 		first.checkRunning(t, "first-chat", sidecar.PickerChat, userPickGemmaE2b)
 		first.flush(t, ctx)
 		small.awaitRows(t, ctx, userPickQwen, userPickQwenBig)
-		if _, err := small.newAgent(t, ctx, "small-chat", "", ""); !errors.Is(err, sidecar.ErrInferPickRequired) {
+		if _, err := small.newAgent(t, ctx, "small-chat", "", ""); !userPickAsksFirst(err) {
 			t.Errorf("a phone that fits no model opened a chat: %v", err)
 		}
 		small.declinePick(t, ctx, small.consoleTerminal(t, ctx), []string{userPickQwen})
@@ -1278,7 +1326,7 @@ func TestE2eUserPick7(t *testing.T) {
 				row := seat.picker(t, sidecar.PickerHardBug, false).Entry(backed)
 				return row != nil && row.Disabled == userPickSignInGrok && row.Connect == sidecar.PlanIdGrok
 			})
-			if _, err := seat.newAgent(t, ctx, "after-grok", sidecar.PickerHardBug, ""); !errors.Is(err, sidecar.ErrInferPickRequired) {
+			if _, err := seat.newAgent(t, ctx, "after-grok", sidecar.PickerHardBug, ""); !userPickAsksFirst(err) {
 				t.Errorf("%s ran Hard bugs without what Dana picked: %v", seat.name, err)
 			}
 		}
@@ -1463,7 +1511,8 @@ func TestE2eUserPick8(t *testing.T) {
 		listed := cli.planRun(t, ctx, "models", "--task="+string(sidecar.PickerFiles))
 		shown := false
 		for line := range strings.SplitSeq(listed, "\n") {
-			if strings.Contains(line, userPickQwen+" ·") && strings.Contains(line, "17×") {
+			// the row of the model alone, not one it mentors
+			if strings.HasPrefix(strings.TrimSpace(line), userPickQwen+" ·") && strings.Contains(line, "17×") {
 				shown = true
 				if strings.Contains(line, "projected") {
 					t.Errorf("ur models calls a measured tag projected: %q", line)
@@ -1517,8 +1566,11 @@ func TestE2eUserPick8(t *testing.T) {
 
 		world.checkCalls(t, ctx, closing, desktop.device, dana.vault, userPickQwen+" tee")
 		unspent()
-		world.checkUnnamed(t)
-		world.checkTokens(t)
+		// Dana signs in to no plan, so no company has heard of her, and the scan for secrets is for the world's own
+		if asked := len(world.companies.browser.Requests()) + len(world.companies.chat.Requests()) + userPlanGrokRequests(world.userPlanWorld); asked != 0 {
+			t.Errorf("companies whose plans nobody signed in to took %d requests", asked)
+		}
+		world.checkSecrets(t, nil)
 		closing.finish(ctx, t)
 		qualification.complete()
 	})

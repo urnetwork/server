@@ -174,7 +174,7 @@ func readUserDecInboxSettings(t testing.TB, app *sdk.Sidecar, address string) *s
 
 // Puts the approval gate on a phone as ur daemon does on a computer, until the answer is called. No app installs one
 // yet, and a phone without one refuses every outward action (I-8), an Unsubscribe its person tapped too.
-func gateUserDecPhone(ctx context.Context, t testing.TB, core *sidecar.Sidecar) func() {
+func gateUserDecPhone(ctx context.Context, t testing.TB, core *sidecar.Sidecar) (*sidecar.ApprovalGate, func()) {
 	t.Helper()
 	follower := core.ConfigFollower()
 	if follower == nil || follower.Client() == nil || follower.AclEngine() == nil {
@@ -195,7 +195,7 @@ func gateUserDecPhone(ctx context.Context, t testing.TB, core *sidecar.Sidecar) 
 	runCtx, cancel := context.WithCancel(ctx)
 	var running sync.WaitGroup
 	running.Go(func() { gate.Inbox().Run(runCtx) })
-	return func() {
+	return gate, func() {
 		cancel()
 		running.Wait()
 		remove()
@@ -296,11 +296,18 @@ func TestE2eUserDec4(t *testing.T) {
 		}
 		benLaptop := ben.Devices()[0]
 		enableMail(benLaptop, false)
-		phone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "), sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
+		// the phone answers its own request, so it asks for her face or fingerprint
+		face := newUserHumanAuthenticator(t)
+		phone := openUserSdkPhoneWithApp(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "), func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+			phone.presence = face
+			return openUserSdkApp(t, phone)
+		}, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, laptop, phone.app)
 		awaitUserMailShopSdkMail(t, ctx, phone.app.Core())
-		defer gateUserDecPhone(ctx, t, phone.app.Core())()
+		gate, ungate := gateUserDecPhone(ctx, t, phone.app.Core())
+		defer ungate()
+		(&userHumanWorld{phone: phone, owner: laptop, person: face}).registerPresence(ctx, t)
 		ana := newCasePerson(closing, "ana", nil)
 
 		// 1. She names her inbox and quiets it on the phone, and the laptop has it. The laptop's change comes back.
@@ -417,11 +424,22 @@ func TestE2eUserDec4(t *testing.T) {
 		if sessions, dials, requests := exit.used(); sessions != 0 || dials != 0 || len(requests) != 0 {
 			t.Fatalf("before Ana approved anything the phone took %d exits, %d connections and %d requests", sessions, dials, len(requests))
 		}
+		enrolledAsks := face.askedCount()
 		card := ana.approve(ctx, t, "phone", phone.app, &casePersonCard{
 			Kind: sdk.SidecarApprovalKindRequest, Action: "mail_unsubscribe", Reads: []string{listHost + "/news/latest"},
 		})
 		if card.ApprovalId.String() != waiting.Unsubscribe.ApprovalId {
 			t.Errorf("Ana approved %s, not the request %s her tap made", card.ApprovalId, waiting.Unsubscribe.ApprovalId)
+		}
+		if face.askedCount() <= enrolledAsks {
+			t.Error("the Unsubscribe was approved without asking for Ana's face or fingerprint")
+		}
+		if sessions, dials, requests := exit.used(); sessions != 0 || dials != 0 || len(requests) != 0 {
+			t.Fatalf("the approval alone took %d exits, %d connections and %d requests", sessions, dials, len(requests))
+		}
+		// The gate reads her decision at its next look at the approval log. Then the same tap spends it.
+		if err := gate.Inbox().Poll(ctx); err != nil {
+			t.Fatalf("read Ana's decision on the phone: %v", err)
 		}
 		answer, err = phone.app.GetMail().Inbox().Unsubscribe(latestNews.Id)
 		if sent := readUserDecInbox(t, "the approved Unsubscribe", answer, err); !sent.Ok || sent.Unsubscribe == nil || sent.Unsubscribe.State != "sent" || sent.Unsubscribe.Status != http.StatusOK {
@@ -440,6 +458,14 @@ func TestE2eUserDec4(t *testing.T) {
 			if slices.Contains([]string{"Cookie", "Authorization", "Referer", "Origin", "From"}, name) || strings.Contains(strings.Join(values, " "), address) {
 				t.Errorf("the list was told more than the fixed value: its %s field", name)
 			}
+		}
+		// one approval sends one request: the same tap again answers what that request was told
+		answer, err = phone.app.GetMail().Inbox().Unsubscribe(latestNews.Id)
+		if again := readUserDecInbox(t, "the spent Unsubscribe", answer, err); !again.Ok || again.Unsubscribe == nil || again.Unsubscribe.State != "sent" || again.Unsubscribe.Status != http.StatusOK {
+			t.Errorf("the same tap after the request answered %s", answer)
+		}
+		if _, dials, requests := exit.used(); dials != 1 || len(requests) != 1 {
+			t.Errorf("one approval made %d connections and %d requests", dials, len(requests))
 		}
 		qualification.checkpoint(t, world)
 
@@ -471,20 +497,31 @@ func TestE2eUserDec4(t *testing.T) {
 		if after := len(sender.Mx().Transactions()); after != received {
 			t.Errorf("the spam mark sent the sender's domain %d messages", after-received)
 		}
-		// what a model may do with mail names neither tap: both are a person's
+		// A model has the mail tools of DESIGN 16.5 and no other: her inboxes' settings, both taps and the spam mark
+		// stay a person's until the mail tools' own design. An agent_ tool is about agents' messages to each other.
+		designed := []string{"mail_list", "mail_read", "mail_send", "mail_aliases", "mail_alias_create", "mail_alias_delete"}
 		harness, err := phone.app.Core().Harness()
 		if err != nil {
 			t.Fatalf("open the phone's own model tools: %v", err)
 		}
 		for _, name := range harness.Tools().Names(sidecar.HarnessProfileLocal) {
-			if strings.Contains(name, "spam") || strings.Contains(name, "unsubscribe") || strings.Contains(name, "inbox") {
-				t.Errorf("a model has the tool %s", name)
+			if slices.Contains(designed, name) || strings.HasPrefix(name, "agent_") {
+				continue
+			}
+			for _, word := range []string{"mail", "inbox", "spam", "unsubscribe"} {
+				if strings.Contains(name, word) {
+					t.Errorf("a model has the tool %s", name)
+				}
 			}
 		}
 
 		capture := world.T3().Net().Capture()
 		closing.Plant(capture, "inbox name", inboxName)
 		closing.Plant(capture, "newsletter", newsBody)
+		closing.Screens().Reads("phone", "newsletter", func(ctx context.Context) (string, error) {
+			return phone.app.GetMail().Inbox().Read(latestNews.Id)
+		})
+		closing.Screens().Says("phone", "newsletter", newsBody)
 		closing.Plant(capture, "unsubscribe address", "/news/latest")
 		core := phone.app.Core()
 		closing.expect(&caseNetwork{
@@ -496,11 +533,15 @@ func TestE2eUserDec4(t *testing.T) {
 				repo: core.EvsClient().Repo(mailboxId), path: sidecar.MailInboxPreferencesPath,
 				versions: []*caseFileWrite{{"Ana's phone", 1}, {"Ana's laptop", 1}},
 			}},
+			draws: map[string]int64{sidecar.QuotaMeterMx: int64(6 * len(newsBody)), sidecar.QuotaMeterEvs: int64(6 * len(newsBody))},
+			// The first device with an entry to write files its member's vault: Ana's phone, with the request her
+			// Unsubscribe waits on. Ben writes none, so he has none.
 			statements: []string{
 				"repo_create(directory) by Ana's laptop",
-				"repo_create(mailcfg) by Ana's laptop", "repo_create(vault) by Ana's laptop", "repo_create(mailbox) by Ana's laptop",
+				"repo_create(mailcfg) by Ana's laptop", "repo_create(mailbox) by Ana's laptop",
 				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
-				"repo_create(vault) by Ben's laptop", "repo_create(mailbox) by Ben's laptop", "sidecar_admit by Ana's laptop",
+				"repo_create(mailbox) by Ben's laptop", "sidecar_admit by Ana's laptop",
+				"key_register by Ana's phone", "repo_create(vault) by Ana's phone",
 			},
 		})
 		closing.finish(ctx, t)
