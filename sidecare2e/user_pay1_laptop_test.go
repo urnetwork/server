@@ -208,7 +208,12 @@ func (self *userPay1Laptop) recentSpend(ctx context.Context, dana *sidecar.Compu
 	}
 	recent := &sidecar.ComputeSpendView{}
 	answer, err := dana.SpendRecentJSON(ctx, by)
-	self.appAnswer(answer, err, recent)
+	if err != nil {
+		t.Fatalf("the 30 days Dana's device reads: %v", err)
+	}
+	if err := json.Unmarshal([]byte(answer), recent); err != nil {
+		t.Fatalf("Dana's device read %s: %v", answer, err)
+	}
 	if len(week.Days) != 7 || len(recent.Days) != dayCount {
 		t.Fatalf("Dana's device reads %d days, and %d of its week", len(recent.Days), len(week.Days))
 	}
