@@ -436,9 +436,13 @@ func (self *userTierBot) refusal(ctx context.Context, t testing.TB) *sidecar.Har
 	t.Helper()
 	event := self.next(ctx, t, sidecar.HarnessEventUiRequest, sidecar.HarnessEventAgentSettled)
 	request := event.UiRequest()
-	if event.Type != sidecar.HarnessEventUiRequest || request == nil || request.Method != sidecar.HarnessUiSelect ||
-		!strings.Contains(request.Title, string(sidecar.InferErrorInsufficientQuota)) {
-		t.Fatalf("Bot answered the refusal with %s %+v", event.Type, request)
+	if event.Type == sidecar.HarnessEventAgentSettled {
+		message := ""
+		event.Decode("errorMessage", &message)
+		t.Fatalf("Bot on %s ended its run and offered nothing: %s", self.device.name, message)
+	}
+	if request == nil || request.Method != sidecar.HarnessUiSelect || !strings.Contains(request.Title, string(sidecar.InferErrorInsufficientQuota)) {
+		t.Fatalf("Bot on %s asks %+v for a refused call", self.device.name, request)
 	}
 	return request
 }

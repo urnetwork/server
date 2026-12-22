@@ -471,8 +471,12 @@ func (self *directComputeWorld) awaitBroker(ctx context.Context) {
 // Waits for the real broker's authorization projection on this generation.
 func (self *directComputeWorld) awaitCaller(ctx context.Context, device *sidecart3.T3Device) {
 	self.t.Helper()
-	networkId := device.Sidecar().Identity().NetworkId
-	version := device.Follower().Client().Pin().GetVersion()
+	self.awaitCallerAt(ctx, device.Sidecar().Identity().NetworkId, device.Follower().Client().Pin().GetVersion())
+}
+
+// Waits until the broker's own copy of the network's configuration is at version or past it.
+func (self *directComputeWorld) awaitCallerAt(ctx context.Context, networkId sidecar.Id, version uint64) {
+	self.t.Helper()
 	installed := make(chan struct{}, 1)
 	remove := self.cache.AddInstallCallback(func(id sidecar.Id, snapshot *sidecar.AclGateSnapshot) {
 		if id == networkId && version <= snapshot.Pin.GetVersion() {
