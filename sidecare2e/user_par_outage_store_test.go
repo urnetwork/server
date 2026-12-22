@@ -251,6 +251,8 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 		store.landed(ctx, t, 3, wednesday)
 		store.cut(ctx, t, 2)
 		runId := agent.Run().Id()
+		// a phone that first asked the NAS for its store's size while it was off keeps the run's texts until it asks again
+		userBot4PublishHistory(ctx, t, core, phone.writer)
 		record := desk.recorded(ctx, t, runId, phone.record(ctx, t, runId, modelName))
 		record.checkCalls(t, "plan", "cached", "move", "moved", "again")
 		agent.finish(t)
