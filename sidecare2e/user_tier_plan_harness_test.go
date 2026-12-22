@@ -84,9 +84,10 @@ func newUserTierPlanHarness(ctx context.Context, t testing.TB, network *userVari
 		key = laptop.GkmHeldKey(vaultId, 1)
 		return key != nil, nil
 	})
-	awaitPassiveVaultT3(t, ctx, "the vault in the phone's state", func(context.Context) (bool, error) {
-		return phone.ConfigFollower().State().Repo(vaultId) != nil, nil
-	})
+	// the laptop made the vault after the phone was admitted
+	if err := phone.ConfigFollower().Client().CatchUp(ctx); err != nil {
+		t.Fatalf("the phone did not learn of Sam's vault: %v", err)
+	}
 	userBot4AwaitVaultGeneration(ctx, t, phone, phone.Identity().SidecarId, vaultId, key)
 	writer, err := laptop.Record()
 	if err != nil {
