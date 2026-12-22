@@ -26,7 +26,7 @@ import (
 // store holds nothing of his. In a fault run the NAS goes away and comes back between the write and the read.
 func TestE2eUserTier19Local(t *testing.T) {
 	requireUserSdkFixture(t)
-	closing := newTierClose(t, "TIER-19", false)
+	closing := newCaseClose(t, "TIER-19", nil)
 	qualification := readTierQualification(t, "TIER-19", "default", 1)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultUserVariantSettings(userVariantStore)
@@ -84,7 +84,9 @@ func TestE2eUserTier19Local(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		written, err := world.Phone.app.Core().EvsClient().Repo(repoId).Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(text), Size: int64(len(text))})
+		phone := world.Phone.app.Core()
+		repo := phone.EvsClient().Repo(repoId)
+		written, err := repo.Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(text), Size: int64(len(text))})
 		if err != nil || written == nil {
 			t.Fatalf("write %s on the phone: %+v, %v", path, written, err)
 		}
@@ -101,7 +103,9 @@ func TestE2eUserTier19Local(t *testing.T) {
 		if got, err := exec.CommandContext(ctx, "git", "-C", exported, "show", sidecar.EvsGitRefOfName(sidecar.EvsMainRefName)+":"+path).Output(); err != nil || string(got) != text {
 			t.Fatalf("the laptop read %q from Sam's NAS: %v", got, err)
 		}
-		closing.Screens().Showed("laptop", "the exported repo", path+"\n"+text)
+		screens := closing.Screens()
+		screens.Showed("laptop", "the exported repo", path+"\n"+text)
+		screens.Says("laptop", "the exported repo", path, strings.TrimSpace(text))
 
 		// evs holds nothing hosted for him: no byte, no log.
 		nightly, err := newWorldNightlyCount(world.World)
@@ -130,10 +134,25 @@ func TestE2eUserTier19Local(t *testing.T) {
 		if !strings.HasPrefix(own, "* Pro ") || !strings.HasSuffix(own, "local islands") {
 			t.Fatalf("Sam's plan reads %q in\n%s", own, sheet)
 		}
+		screens.Showed("laptop", "plan", own)
+		screens.Says("laptop", "plan", "Pro", "local islands")
 		word, err := world.Phone.app.Compute().Tiers()
 		if app := tierDecode[sidecar.ComputeTiers](t, "the app's plan sheet", word, err); app.NetworkPlan != "network_pro" {
 			t.Fatalf("the app puts Sam's network on %q", app.NetworkPlan)
 		}
+
+		// Each device was admitted once, the write is one version, his log holds what his devices signed and no more, his
+		// balance paid for no transfer, and URnetwork's stores hold no object, log, repo or key of his.
+		closing.expect(&caseNetwork{
+			network: world.Network, client: phone.ConfigFollower().Client(), community: true,
+			deviceNames: map[sidecar.Id]string{
+				world.Nas.Binding.SidecarId: "nas", world.Laptop.Binding.SidecarId: "laptop", phone.Identity().SidecarId: "phone",
+			},
+			files: []*caseRepoFile{{repo: repo, path: path, versions: []*caseFileWrite{{"phone", len(text)}}}},
+			statements: []string{
+				"sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "repo_admin by phone",
+			},
+		})
 		closing.finish(ctx, t)
 	})
 	qualification.finish(t)

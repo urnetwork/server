@@ -55,7 +55,7 @@ func TestE2eUserBot6EveryHarness(t *testing.T) {
 		}
 		for _, harness := range userBot6Harnesses {
 			offer := offers[harness.binary]
-			if offer.Harness != harness.binary || offer.Project != harness.project || offer.Model != sessions[harness.binary].model || !offer.Disclosure.Acknowledged {
+			if offer.Harness != userBot6HarnessNames[harness.binary] || offer.Project != harness.project || offer.Name != sessions[harness.binary].model || !offer.Disclosure.Acknowledged {
 				t.Fatalf("%s's session is offered as %+v", harness.binary, offer)
 			}
 			if !slices.ContainsFunc(strings.Split(listed.output, "\n"), func(line string) bool {
@@ -101,7 +101,7 @@ func TestE2eUserBot6EveryHarness(t *testing.T) {
 				request["model"] = strings.ReplaceAll(harness.model, "-", " ")
 			}
 			runs[binary] = desk.phone.start(ctx, t, request)
-			if card := desk.phone.awaitQueued(ctx, t, sessions[binary], runs[binary], 1, userPar12Waits); card.Harness != binary || card.Project != harness.project {
+			if card := desk.phone.awaitQueued(ctx, t, sessions[binary], runs[binary], 1, userPar12Waits); card.Harness != userBot6HarnessNames[binary] || card.Project != harness.project {
 				t.Fatalf("the task for %s waits as %+v", binary, card)
 			}
 		}
