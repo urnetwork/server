@@ -1437,7 +1437,7 @@ func (self *userHumanAgent) waits(t testing.TB, callId, phase string) []*sidecar
 
 // What stands between HUMAN-10 and a run as it is written.
 const userHumanAuditMissing = "requires every tool that takes a stand-in, and the counts it ends on: ur bash, enclave_exec and the enclave's " +
-	"bash have no runner to fill one, ssh_exec takes none (QD-2219), the console opens no takeover and ur.io has no dialog; protocol.Coverage " +
+	"bash have no runner to fill one, ssh_exec takes none (QD-2219) and the console opens no takeover; protocol.Coverage " +
 	"has no count of stand-ins asked, answered or declined or of values seen in a log (DESIGN-COMPUTE 37.22), which a run's own record alone " +
 	"keeps; and the bench has no log audit, no lure beside a sign-in, no log-in-first page and no measure of how often a model writes a stand-in"
 

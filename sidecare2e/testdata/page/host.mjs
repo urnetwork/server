@@ -9,7 +9,8 @@
 // (sdk/js's stand-in), work (a folder of the test's). NODE_EXTRA_CA_CERTS and the proxy variables say how it reaches the
 // services. Each line of stdin is one request with an id; each line of stdout answers one by its id, or tells an event,
 // a refusal of the page's policy, a console line, a message that crossed between the page and the key origin, or, where
-// settings hold test, a call of the page's local model, which a line of stdin with no id answers.
+// settings hold test, a call of the page's local model, which a line of stdin with no id answers. With draws the key
+// origin's frame has a document it can draw in, where the person answers its private input dialog (frame_dom.mjs).
 import {createHash, generateKeyPairSync, randomBytes, sign} from "node:crypto";
 import {writeFileSync} from "node:fs";
 import {createInterface} from "node:readline";
@@ -17,6 +18,7 @@ import {join} from "node:path";
 import {pathToFileURL} from "node:url";
 import {Worker} from "node:worker_threads";
 import {browserFetch} from "./browser.mjs";
+import {FrameDocument} from "./frame_dom.mjs";
 
 const settings = JSON.parse(process.argv[2]);
 const tell = (line) => process.stdout.write(JSON.stringify(line) + "\n");
@@ -222,7 +224,8 @@ class Tab {
     };
     const mount = (element) => {
       this.mounted = element.src;
-      const frameDocument = {visibilityState: "visible", addEventListener() {}, removeEventListener() {}};
+      const frameDocument = settings.draws ? new FrameDocument() : {visibilityState: "visible", addEventListener() {}, removeEventListener() {}};
+      this.drawn = settings.draws ? frameDocument : null;
       frame = new SidecarFrame({
         window: {parent: this.window, ...on(frameListeners)},
         navigator: {locks: {}, storage: {persist: async () => !storageBlocked}, sendBeacon},
@@ -304,6 +307,11 @@ async function answer(input) {
     tabs.delete(input.tab);
     await tab.close(input.close === "crash");
     return {};
+  }
+  if (input.private_input) {
+    // the page asks to hear of the frame's dialog, as the bot tab does, or the person answers it in the frame
+    if (input.private_input.watch) tab.client.watchPrivateInput((state) => { tab.private = state; }, input.private_input.watch);
+    return {ok: true, private_input: tab.private ?? null, shown: tab.drawn.act(input.private_input)};
   }
   if (input.presence) return tab.client.answerPresence(input.presence, new PageEvent("click", tab.window.document));
   if (input.call) return tab.client[input.call](...(input.args ?? []));
