@@ -129,7 +129,9 @@ func TestProgramExportedRunOpensInPi(t *testing.T) {
 				return entry.Type == "custom_message" && entry.CustomType == "program_history" && match(entry.Text)
 			})
 		}
-		asked := at(func(words string) bool { return strings.HasPrefix(words, question) && strings.Contains(words, "[removed]") })
+		asked := at(func(words string) bool {
+			return strings.HasPrefix(words, question) && strings.Contains(words, "[removed]")
+		})
 		answered := at(func(words string) bool { return words == answer })
 		if asked < 0 || answered < asked {
 			read := []string{}
