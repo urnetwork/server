@@ -66,6 +66,14 @@ func newUserSdkWorld(t testing.TB, configure ...func(*WorldSettings)) (*World, *
 		}
 		request := r.Clone(r.Context())
 		request.RequestURI = ""
+		if 0 < r.ContentLength {
+			// The server closes the body as the reply starts, and the lb's transport reads once past the length it knows:
+			// that read would fail and cut the reply short. Past its length the body only ends.
+			request.Body = struct {
+				io.Reader
+				io.Closer
+			}{io.LimitReader(r.Body, r.ContentLength), r.Body}
+		}
 		request.URL.Scheme, request.URL.Host = "https", r.Host
 		reply, err := api.RoundTrip(request)
 		if err != nil {
