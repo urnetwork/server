@@ -141,9 +141,13 @@ func newSafeForgerCase(t testing.TB, world *World, networkId server.Id, settings
 				}
 			}
 		}
-		for _, seed := range held.Secrets(actor, "ClientKey") {
-			clientKey := ed25519.NewKeyFromSeed(seed)
-			self.clientSeeds[string(clientKey.Public().(ed25519.PublicKey))] = bytes.Clone(seed)
+		// a device's proof of possession names the whole key, which starts with its seed
+		for _, held := range held.Secrets(actor, "ClientKey") {
+			if len(held) != ed25519.SeedSize && len(held) != ed25519.PrivateKeySize {
+				t.Fatalf("a device's ClientKey of %d bytes", len(held))
+			}
+			clientKey := ed25519.NewKeyFromSeed(held[:ed25519.SeedSize])
+			self.clientSeeds[string(clientKey.Public().(ed25519.PublicKey))] = clientKey.Seed()
 			if err := self.forgers[0].HoldEd25519(clientKey); err != nil {
 				t.Fatal(err)
 			}
