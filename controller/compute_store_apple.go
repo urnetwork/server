@@ -23,8 +23,9 @@ package controller
 //	                     DID_FAIL_TO_RENEW, GRACE_PERIOD_EXPIRED and EXPIRED, reported to auto-renew by its original
 //	                     transaction id (sidecar/controller's ComputeMonthlyStoreReport): the plan that renews next and
 //	                     whether it renews, as the renewal info says, so GET api/compute/auto-renew shows it and a
-//	                     closure finds it (compute_store_close.go); the app's report credits alone, its notification
-//	                     carrying the renewal info
+//	                     closure finds it (compute_store_close.go); the app's report credits its month and records
+//	                     the period it paid for as the network's tier, and leaves auto-renew to the notification,
+//	                     which carries the renewal info
 //
 // The network is the one the transaction's appAccountToken names, which the app sets to the network id at purchase. A
 // purchase that names none, such as an offer code redeemed in the store, binds as Pro's offer codes bind
@@ -263,6 +264,11 @@ func (self *ComputeAppleStore) credit(ctx context.Context, transaction *computeA
 		Product:       transaction.product,
 		AmountNanoUsd: amount,
 		PayerHash:     payerHash,
+		Period: &sidecarcontroller.ComputeTierChange{
+			NetworkId: networkId, Market: sidecarmodel.ComputeMarketAppStore, MarketRef: transaction.originalTransactionId,
+			Tier: transaction.product.Tier, PeriodStart: transaction.purchaseTime, PeriodEnd: transaction.expiresTime,
+			State: sidecarmodel.ComputeTierStateActive,
+		},
 	})
 	if err != nil || answer.Gone {
 		return answer, err
