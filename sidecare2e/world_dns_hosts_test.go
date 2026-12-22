@@ -106,6 +106,9 @@ type WorldDnsHostsSettings struct {
 	// an MTA-STS row reads broken while a TLSA row, judged by its key alone, can read ok. A case whose receivers
 	// order at Pebble gives Pebble's roots.
 	CheckRoots *x509.CertPool
+	// The routers' IPv6 address beside the lb's IPv4, as the check reads the platform's own addresses: a strict-mode MX
+	// host's records name both, and none are known while either is. The zero value has no IPv6.
+	RouterIpv6 netip.Addr
 	// the most steps of one pass
 	CheckStepMaxCount int
 	// how long the first person has before the second is paged
@@ -631,7 +634,7 @@ func (self *WorldDnsHosts) RunCheck(ctx context.Context, now time.Time) error {
 	root := self.world.dnssec.root
 	job := model.NewMailDnsJob(model.NewMailDnsReader(root))
 	job.Interfaces = func(int) []server.ServicesMailInterface {
-		return []server.ServicesMailInterface{{Interface: self.world.settings.LbName, Ipv4: self.world.settings.LbAddress, Router: true}}
+		return []server.ServicesMailInterface{{Interface: self.world.settings.LbName, Ipv4: self.world.settings.LbAddress, Ipv6: self.settings.RouterIpv6, Router: true}}
 	}
 	log := job.Alarm
 	job.Alarm = func(reason string, page bool) {
