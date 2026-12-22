@@ -1238,7 +1238,10 @@ func (self *controlPlaneCase) limits() {
 	}
 	admitted := worldConfigAdmissionCount(b.Owner().Follower().VerifiedState(), time.Now())
 	limit := admitted + int64(settings.AdmissionHeadroom)
-	pop := worldSetFreeLimit("config_admissions", limit)
+	pop, err := worldSetNetworkLimit(ctx, b.NetworkId, "config_admissions", limit)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer pop()
 	devices, err := b.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Count: settings.AdmissionHeadroom + settings.AdmissionOverflow, Tags: []string{controlPlaneTagHex(self.tagId)}, Name: b.Name + "-cap"})
 	if err != nil {

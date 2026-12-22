@@ -69,12 +69,17 @@ def planned_test(users, name):
 def test_selection(mode, users):
     selection = {}
     qualified = {}
+    rows = set()
     for line_number, line in enumerate(SCHEDULED_TESTS.read_text(encoding="utf-8").splitlines(), 1):
         fields = line.partition("#")[0].split()
         if not fields:
             continue
         if len(fields) < 5:
             raise ValueError(f"incomplete test inventory row {line_number}")
+        # A merge that keeps both sides' rows can keep one twice. An exact repeat says nothing new, and any other is an error.
+        if tuple(fields) in rows:
+            continue
+        rows.add(tuple(fields))
         cadence, leg, variant, package, *tests = fields
         extra_tags = ()
         if cadence == "user" and tests[-1].startswith("tags="):
@@ -188,7 +193,7 @@ def verify_events(log, package, required, qualification=None):
         counts[name] = Counter()
     problems = []
     qualifications = []
-    last_words = {}
+    last_words, errors, world_errors = {}, {}, {}
     with log.open(encoding="utf-8") as stream:
         for line_number, line in enumerate(stream, 1):
             try:
@@ -201,9 +206,15 @@ def verify_events(log, package, required, qualification=None):
                 continue
             action = event["Action"]
             if action == "output":
-                words = re.match(r"(?:\s+[^\s:]+\.go:\d+: |(?=panic: ))(.*)", str(event.get("Output", "")))
+                words = re.match(r"(?:\s+([^\s:]+\.go):\d+: |(?=panic: ))(.*)", str(event.get("Output", "")))
                 if words:
-                    last_words[event.get("Test")] = words[1]
+                    name = event.get("Test")
+                    last_words[name] = words[2]
+                    # A test inside TestEnv.Run logs each error from that wrapper's file, which Go does not mark as one.
+                    if words[1] == "test_util.go":
+                        world_errors.setdefault(name, words[2])
+                    elif words[1] is None or event.get("OutputType") == "error":
+                        errors.setdefault(name, words[2])
             if action == "output" and qualification is not None:
                 output = event.get("Output", "")
                 marker = (re.fullmatch(r"\s*(?:[^\s:]+\.go:\d+:\s+)?SIDECAR_E2E_QUALIFICATION(?:[ \t]+(.*))?\s*", output)
@@ -250,8 +261,10 @@ def verify_events(log, package, required, qualification=None):
             if not ordered:
                 problems.append(f"{label} {action} out of order at line {line_number}")
             counts[name][action] += 1
-            if action in {"fail", "skip"} and name in last_words:
-                problems.append(f"{name} {'failed' if action == 'fail' else 'skipped'}: {last_words[name]}")
+            if action == "fail" and name in last_words:
+                problems.append(f"{name} failed: {world_errors.get(name) or errors.get(name) or last_words[name]}")
+            if action == "skip" and name in last_words:
+                problems.append(f"{name} skipped: {last_words[name]}")
 
     expected_parent = set(required)
     for name, outcomes in counts.items():
