@@ -88,6 +88,7 @@ user stack default sidecare2e TestE2eUserPay3MockDailyTopupLimit
 user stack default sidecare2e TestE2eUserPay3MockInvoiceSuspension
 user stack default sidecare2e TestE2eUserPay3MockTopup
 user stack default sidecare2e TestE2eUserPay3NativeWallet tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserPay3PastZero
 user stack default sidecare2e TestE2eUserPay3TeamNotices
 user stack default sidecare2e TestE2eUserPay3WalletAcrossBrokerProcesses
 user stack default sidecare2e TestE2eUserPay3WalletEnclaveListenerFixture
