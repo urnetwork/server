@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ import (
 // windows ask (ipv4 and dualproto), through the authority's discovery and its
 // local API post alike.
 func TestHostedDiscoveryQualityPoolFollowsTheProxysNetworkPlan(t *testing.T) {
+	server.UseIpDbFileForTest(t, filepath.Join("..", "local", "testdata", "config", "local", "mmdb", "geolite2.mmdb"))
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
