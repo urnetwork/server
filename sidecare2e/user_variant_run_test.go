@@ -1,0 +1,78 @@
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+package sidecare2e
+
+import (
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// The variants, as SIDECAR_E2E_VARIANT and scheduled-tests.txt name them.
+const (
+	userVariantHosted = "hosted"
+	userVariantStore  = "store"
+	userVariantIsland = "island"
+)
+
+// One scheduled run of a case on a variant, for the line the stock runner takes as its proof. It is reported once the
+// journey ended well, with the faults the run added on its seed: none on a plain run, at least one with chaos.
+type userVariantRun struct {
+	Case    string
+	Variant string
+	Seed    uint64
+	Chaos   bool
+
+	faults    int
+	completed bool
+}
+
+// The run the environment names, or a plain one of served's first variant where it names none. Call it on the case's
+// own *testing.T: its report waits for every cleanup of the world.
+func newUserVariantRun(t *testing.T, name string, served ...string) *userVariantRun {
+	t.Helper()
+	self := &userVariantRun{Case: name, Variant: os.Getenv("SIDECAR_E2E_VARIANT")}
+	if self.Variant == "" {
+		self.Variant = served[0]
+	}
+	if !slices.Contains(served, self.Variant) {
+		t.Fatalf("%s runs on %s, not on %q", name, strings.Join(served, ", "), self.Variant)
+	}
+	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
+	chaos, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
+	if !legSet && !chaosSet {
+		return self
+	}
+	seedText := os.Getenv(worldBurstSeedEnv)
+	seed, err := strconv.ParseUint(seedText, 10, 64)
+	if leg != "stack" || (chaos != "0" && chaos != "1") || err != nil || strconv.FormatUint(seed, 10) != seedText {
+		t.Fatalf("a scheduled %s needs the stack leg, an explicit chaos mode and a canonical decimal seed", name)
+	}
+	self.Seed, self.Chaos = seed, chaos == "1"
+	t.Cleanup(func() { self.report(t) })
+	return self
+}
+
+// Counts faults this run added and saw act.
+func (self *userVariantRun) AddFaults(acted int) {
+	self.faults += acted
+}
+
+// The journey reached its end.
+func (self *userVariantRun) Complete() {
+	self.completed = true
+}
+
+func (self *userVariantRun) report(t *testing.T) {
+	t.Helper()
+	if t.Failed() || t.Skipped() {
+		return
+	}
+	if !self.completed || (0 < self.faults) != self.Chaos {
+		t.Fatalf("%s on %s ended with completed %t and %d faults, chaos %t", self.Case, self.Variant, self.completed, self.faults, self.Chaos)
+	}
+	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":%q,"seed":%q,"chaos":%t,"faults":%d}`,
+		self.Case, self.Variant, strconv.FormatUint(self.Seed, 10), self.Chaos, self.faults)
+}

@@ -147,6 +147,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/dnsservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
@@ -189,6 +190,8 @@ func WorldBlockNames() []string {
 
 // What a world runs with (QD-702): every count, bound and name it uses.
 type WorldSettings struct {
+	// The case's shared close (case_close_test.go), which listens to the world from its start: nil runs none.
+	CaseClose *caseClose
 	// The T3World the stores, api, oauth, exchange and clients are. nil: its defaults, with every service's gate
 	// opened on sidecar.yml (NewWorld sets SidecarYaml, FakeGkm and KeyResyncInterval whatever this holds).
 	T3 *sidecart3.T3WorldSettings
@@ -207,9 +210,10 @@ type WorldSettings struct {
 	// The storage format evs's block runs as, which evs.yml names (QD-854): format 2, production's from M10's release;
 	// format 1 runs a rollback's block, its guard refusing format-2 pushes.
 	EvsInstanceFormat uint32
-	// Records what evs's block tells its operator: each request's transfer, each usage batch and each over-limit list it
-	// reads (sidecart3.NewEvsUsageRecorder), and fails those calls where a test arms it. nil: nothing recorded.
-	EvsUsage *sidecart3.EvsUsageRecorder
+	// How far a push's time may stand from evs's clock (evsservice.EvsSettings.PushTimeBound and SealTimeBound). 0
+	// keeps evs's own. A scenario that moves its devices' calendar by hours, while the services stay on real time,
+	// gives the longest it moves.
+	EvsPushTimeBound time.Duration
 	// sidecar.yml's acl_contract_gate switch (ACL-M4-01): on, connect's CreateContract consults §8.10's contract gate,
 	// which the T3World installs over api's gate cache as api's process does when the switch is on at its start. false,
 	// as production ships the switch.
@@ -234,6 +238,9 @@ type WorldSettings struct {
 	// production's block does (server.SidecarIdentityClientsResolver), so a hint by sidecar id reaches its sidecar's
 	// client: true. false gives the block no resolver, so it loses every hint by sidecar id.
 	GkmHintResolver bool
+	// Records what evs's block tells its operator: each request's transfer, each usage batch and each over-limit list it
+	// reads (sidecart3.NewEvsUsageRecorder), and fails those calls where a test arms it. nil: nothing recorded.
+	EvsUsage *sidecart3.EvsUsageRecorder
 	// An opt-in bounded mxedge receiver wake hold with its native identity resolver.
 	MailWakeHold time.Duration
 	// Supplies the router's own dialer for a startup Find while the receiver is absent.
@@ -290,6 +297,9 @@ type WorldSettings struct {
 	mailFeedbackLoop bool
 	// How the world signs the DNS path above its root (world_mail_dns_test.go).
 	Dnssec *worldDnssecSettings
+	// Changes the world's dns.yml, which the dns blocks start with and World.StartDnsHosts gives api: a report host,
+	// sending addresses, a reverse zone. nil leaves the harness's.
+	AdjustDns func(settings *dnsservice.DnsSettings)
 	// Extra lines indented under sidecar in sidecar.yml. Defaults declare the authorization features of the shared
 	// build. A scenario can replace these lines to model a different feature declaration.
 	SidecarYamlLines []string
@@ -516,12 +526,18 @@ func NewWorld(t testing.TB, settings *WorldSettings) *World {
 		sidecarSettings = &copied
 	}
 	sidecarSettings.LogTee = self.keepSidecarLogLine
+	if settings.CaseClose != nil {
+		settings.CaseClose.listen(sidecarSettings)
+	}
 	t3Settings.Sidecar = sidecarSettings
 	t3, err := sidecart3.NewT3World(t, t3Settings)
 	if err != nil {
 		t.Fatalf("the T3 world: %v", err)
 	}
 	self.t3 = t3
+	if settings.CaseClose != nil {
+		settings.CaseClose.watch(t, self)
+	}
 	self.credentials = newE2eCredentials(t, hostsSettings, time.Now())
 
 	// what every block shares process-wide
@@ -1037,6 +1053,14 @@ type worldLb struct {
 }
 
 func (self *worldLb) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if caseClose := self.block.world.settings.CaseClose; caseClose != nil {
+		caseClose.wrap(self.block.name, http.HandlerFunc(self.serve)).ServeHTTP(w, r)
+		return
+	}
+	self.serve(w, r)
+}
+
+func (self *worldLb) serve(w http.ResponseWriter, r *http.Request) {
 	run := self.block.currentRun()
 	if run == nil {
 		http.Error(w, "no upstream", http.StatusServiceUnavailable)

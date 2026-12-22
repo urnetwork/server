@@ -18,6 +18,19 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// Two release builds on the bench, the second handing the model its tools in another order as a run goes on, and a week
+// of the fleet's charges. The second build's release is held, its alarm naming the tools; and the on-call is paged for
+// the model that fell twelve points under its week and for the one under 80%, from the models' sums alone.
+func TestE2eUserCache6(t *testing.T) {
+	stock := readUserCacheStockRun(t, "CACHE-6")
+	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+		checkUserCacheReleases(world.t, ctx, world, stock)
+		checkUserCacheFleet(world.t, ctx, world)
+		stock.finish()
+	})
+	stock.report(t)
+}
+
 // The direct burst inherits its salt and key until the strict cap. A TEE
 // burst needs a measured hit before it can continue on a new run.
 func TestE2eUserCache9(t *testing.T) {
