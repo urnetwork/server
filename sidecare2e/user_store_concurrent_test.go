@@ -214,12 +214,17 @@ func TestE2eUserStore1ConcurrentClones(t *testing.T) {
 		for _, draft := range drafts {
 			effects.Did("ref", draft.gitRef+" at "+draft.tip)
 			written += len(draft.body)
-			closing.Plant(capture, "draft", draft.body)
+			closing.Plant(capture, "draft", strings.TrimSpace(draft.body))
 			closing.Screens().Showed("fresh export", draft.path, seed.run("-C", exportDir, "show", draft.gitRef+":"+draft.path))
 			closing.Screens().Says("fresh export", draft.path, strings.TrimSpace(draft.body))
 		}
+		// a writer's own remote lists the refs it pushed or was hinted of, so the third device reads them all
 		effects.Read("ref", func(ctx context.Context) ([]string, error) {
-			return caseGitRefs(seed.command("ls-remote", "--refs", remote))
+			closeDir := filepath.Join(t.TempDir(), "close.git")
+			if _, err := reader.Repo(repoId).Export(ctx, &sidecar.EvsExportArgs{Dir: closeDir, RefNames: refNames}); err != nil {
+				return nil, err
+			}
+			return caseGitRefs(seed.command("-C", closeDir, "for-each-ref", "--format=%(objectname)%09%(refname)"))
 		})
 		phoneFiles := phone.app.Core().EvsClient().Repo(repoId)
 		closing.Screens().Showed("phone", "shared notes", string(userFindRead(ctx, t, evs, sdkRepoId, seedPath, 0).Data))

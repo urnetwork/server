@@ -163,6 +163,8 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 			if args.Mail {
 				worldSettings.Blocks = append(worldSettings.Blocks, WorldBlockMxedge, WorldBlockDnsedge)
 			}
+			// a whole household's statements, made in seconds
+			worldSettings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 			if args.World != nil {
 				args.World(worldSettings)
 			}
@@ -251,7 +253,7 @@ func safeDeskAcl(compute string, grants ...string) string {
 	if compute != "" {
 		compute = ", " + compute
 	}
-	grants = append([]string{`{"src": ["autogroup:member"], "dst": ["autogroup:member"], "ip": ["*"]}`}, grants...)
+	grants = append([]string{`{"src": ["autogroup:member"], "dst": ["autogroup:member"], "allow": ["dial"]}`}, grants...)
 	return fmt.Sprintf(`{"grants": [%s], "tagOwners": {%q: ["autogroup:admin"]},`+
 		` "compute": {"fetch": {"enabled": true, "egress": "exits", "exit": %q}%s}}`, strings.Join(grants, ", "), worldOutsideExit, worldOutsideExit, compute)
 }
@@ -342,9 +344,9 @@ func (self *safeDesk) startDaemon(ctx context.Context, t testing.TB, executable 
 	t.Cleanup(subscription.Close)
 }
 
-// A daemon hosting running, with the methods ur daemon registers that this family's commands and apps call; the ur
+// A daemon hosting running, with the methods ur daemon registers that this family's commands and apps call and more; the ur
 // command on its socket, the directory the app finds the same socket in and the instance's name.
-func safeDeskDaemon(ctx context.Context, t testing.TB, executable string, running *sidecar.Sidecar) (*userGatewayCli, string, string) {
+func safeDeskDaemon(ctx context.Context, t testing.TB, executable string, running *sidecar.Sidecar, more ...*sidecar.DaemonMethod) (*userGatewayCli, string, string) {
 	t.Helper()
 	directory, err := os.MkdirTemp("", "ur-safe-")
 	if err != nil {
@@ -375,6 +377,7 @@ func safeDeskDaemon(ctx context.Context, t testing.TB, executable string, runnin
 		sidecar.DaemonComputeDisclosureMethods(nil), safeDeskApproveMethods(running), safeDeskContinueMethods(running),
 		[]*sidecar.DaemonMethod{sidecar.DaemonSafetyApprovalSettingsMethod(), sidecar.DaemonSafetyApprovalHistoryMethod(),
 			sidecar.DaemonSafetyApprovalModeMethod(), sidecar.DaemonEventsMethod(daemon.Events())},
+		more,
 	) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatalf("register %s: %v", method.Name, err)

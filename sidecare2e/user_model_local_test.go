@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,7 +30,10 @@ import (
 )
 
 // Downloads a recommended local model, interrupts it twice, and runs the
-// downloaded model through the SDK Harness with no network or remote charge.
+// downloaded model through the SDK Harness with no remote request or charge, in
+// grace, in suspension and past every budget. A run starts only under a vault
+// claim (QD-1759, QD-2094), so the member's vault exists before the chat, and
+// TestE2eUserModel1ExistingVaultOffline holds what the phone does offline.
 func TestE2eUserModel1(t *testing.T) {
 	qualification := readUserModel1Qualification(t)
 	if qualification != nil {
@@ -72,7 +74,6 @@ func TestE2eUserModel1(t *testing.T) {
 		privacy := sidecartest.NewPrivacyCapture()
 		mirror := newUserModelMirror(ctx, t, world)
 		gateUserModelStorage(t, world, mirror, privacy)
-		defer mirror.offline.Store(false)
 
 		network, err := world.AddNetwork(ctx, "sam-local-model", 1, nil)
 		if err != nil {
@@ -96,9 +97,9 @@ func TestE2eUserModel1(t *testing.T) {
 
 		host := &userLocalModelHost{
 			index: mirror.index, memory: 8 * 1024 * 1024 * 1024,
-			prompt: "Read my workspace note " + privacy.CanaryText("offline local prompt"),
-			note:   "Private workspace notes " + privacy.CanaryText("offline local tool result"),
-			second: "Can you answer this offline? " + privacy.CanaryText("offline suspended prompt"),
+			prompt: "Read my workspace note " + privacy.CanaryText("local prompt"),
+			note:   "Private workspace notes " + privacy.CanaryText("local tool result"),
+			second: "Can you still answer this? " + privacy.CanaryText("suspended prompt"),
 		}
 		phone.SetLocalInferenceHost(host)
 		userModelRecommendation(t, phone, sidecar.InferPullFileAbsent, mirror.index.ByteCount())
@@ -132,12 +133,20 @@ func TestE2eUserModel1(t *testing.T) {
 		userModelRecommendation(t, phone, sidecar.InferPullFileWhole, mirror.index.ByteCount())
 		t.Log("the SDK kept its verified 16 MiB chunks across two link cuts and retrieved the altered chunk again")
 
+		vaultId, err := createWorldMemberVault(ctx, network)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := phone.Core().ConfigFollower().Client().CatchUp(ctx); err != nil {
+			t.Fatal(err)
+		}
+
 		workspace := t.TempDir()
 		harness, err := phone.NewHarness(fmt.Sprintf(`{"workspace_directory":%q,"mobile":true}`, workspace))
 		if err != nil {
 			t.Fatal(err)
 		}
-		agentId, err := harness.NewAgent(fmt.Sprintf(`{"name":"sam-offline","model":%q,"tools":["read"],"budget":{"day":0.000000001,"month":0.000000001,"run":0.000000001}}`, userLocalModel))
+		agentId, err := harness.NewAgent(fmt.Sprintf(`{"name":"sam-local","model":%q,"tools":["read"],"budget":{"day":0.000000001,"month":0.000000001,"run":0.000000001}}`, userLocalModel))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -182,31 +191,24 @@ func TestE2eUserModel1(t *testing.T) {
 			tool         bool
 		}{
 			{computemodel.ComputeAccountStateGrace, sidecar.ComputeAccountStateGrace, host.prompt, "I read the workspace note.", true},
-			{computemodel.ComputeAccountStateSuspended, sidecar.ComputeAccountStateSuspended, host.second, "I can still answer offline.", false},
+			{computemodel.ComputeAccountStateSuspended, sidecar.ComputeAccountStateSuspended, host.second, "I can still answer.", false},
 		} {
 			setUserModelBalance(ctx, t, env, network.NetworkId, turn.state)
 			proveUserModelBalance(t, phone, turn.label)
-			func() {
-				mirror.offline.Store(true)
-				defer mirror.offline.Store(false)
-				if _, _, err := world.T3().Api().Call(ctx, http.MethodGet, "/status", "", nil); err == nil {
-					t.Fatal("the offline API probe got through")
-				}
-				if err := harness.Prompt(agentId, turn.prompt); err != nil {
-					t.Fatal(err)
-				}
-				turnCtx, stop := context.WithTimeout(ctx, 30*time.Second)
-				defer stop()
-				awaitUserModelTurn(turnCtx, t, events, turn.text, host, turn.tool)
-				t.Logf("the phone completed its local turn offline in compute %s", turn.label)
-			}()
+			if err := harness.Prompt(agentId, turn.prompt); err != nil {
+				t.Fatal(err)
+			}
+			turnCtx, stop := context.WithTimeout(ctx, 30*time.Second)
+			awaitUserModelTurn(turnCtx, t, events, turn.text, host, turn.tool)
+			stop()
+			t.Logf("the phone completed its local turn in compute %s", turn.label)
 			// The app reports the answer before the run flushes its durable journal.
 			if err := agent.WaitForIdle(ctx); err != nil {
 				t.Fatal(err)
 			}
 		}
 		if host.loads.Load() != 1 || host.calls.Load() != 3 || mirror.inferenceRequests.Load() != 0 {
-			t.Fatalf("offline device used %d model loads, %d local calls and %d remote requests", host.loads.Load(), host.calls.Load(), mirror.inferenceRequests.Load())
+			t.Fatalf("the local chat used %d model loads, %d local calls and %d remote requests", host.loads.Load(), host.calls.Load(), mirror.inferenceRequests.Load())
 		}
 		checkUserModelSpend(t, phone)
 		runs, err := phone.Core().Runs()
@@ -217,32 +219,15 @@ func TestE2eUserModel1(t *testing.T) {
 		if err != nil || saved == nil || saved.RunId != runId {
 			t.Fatalf("the local run did not persist: %+v, %v", saved, err)
 		}
-		for _, gap := range saved.Gaps {
-			if kind, _, _ := strings.Cut(gap, ":"); kind != sidecar.RecordCoverageGapNoVault {
-				t.Fatalf("the sealed local spool reported a lost capture: %s", gap)
-			}
-		}
-
-		// The fresh enrollment keeps the capture in its sealed spool until its first vault exists.
-		vaultId, err := createWorldMemberVault(ctx, network)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := phone.Core().ConfigFollower().Client().CatchUp(ctx); err != nil {
-			t.Fatal(err)
+		if len(saved.Gaps) != 0 {
+			t.Fatalf("the local run's record has gaps: %v", saved.Gaps)
 		}
 		record, err := phone.Core().Record()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := record.DrainSpool(ctx); err != nil {
-			t.Fatalf("drain the sealed offline capture into the new member vault: %v", err)
-		}
 		if err := record.Flush(ctx); err != nil {
-			t.Fatalf("land the offline run after the phone reconnects: %v", err)
-		}
-		if mirror.offline.Load() {
-			t.Fatal("the private storage gate is still closed after the phone reconnected")
+			t.Fatalf("land the local run in the member's vault: %v", err)
 		}
 		verifyUserModelVault(ctx, t, world, network, vaultId, runId, phone.Core().Identity().SidecarId, host, qualification)
 		t.Log("the independent vault reader verified the full contexts and zero-cost local calls")
@@ -491,19 +476,19 @@ func awaitUserModelTurn(ctx context.Context, t testing.TB, events <-chan string,
 				t.Fatalf("the local turn requested recovery after %d loads and %d calls: %s", host.loads.Load(), host.calls.Load(), line)
 			case sidecar.HarnessEventToolExecutionEnd:
 				if event.ToolName != "read" || event.IsError || !strings.Contains(line, host.note) {
-					t.Fatal("the workspace tool did not read the expected offline file")
+					t.Fatal("the workspace tool did not read the expected file")
 				}
 				read = true
 			case sidecar.HarnessEventMessageEnd:
 				answer = answer || strings.Contains(line, text)
 			case sidecar.HarnessEventAgentSettled:
 				if event.Aborted || !answer || read != tool {
-					t.Fatalf("offline turn settled without its answer or tool result: answer=%t read=%t aborted=%t", answer, read, event.Aborted)
+					t.Fatalf("the local turn settled without its answer or tool result: answer=%t read=%t aborted=%t", answer, read, event.Aborted)
 				}
 				return
 			}
 		case <-ctx.Done():
-			t.Fatalf("wait for the offline Harness turn: %v", ctx.Err())
+			t.Fatalf("wait for the local Harness turn: %v", ctx.Err())
 		}
 	}
 }
@@ -521,7 +506,7 @@ func checkUserModelSpend(t testing.TB, phone *sdk.Sidecar) {
 			continue
 		}
 		if line.Total.Count != 0 || line.Total.AmountNanoUsd != 0 || len(line.Rows) != 0 {
-			t.Fatalf("the offline model appeared in the spend ledger: %+v", line)
+			t.Fatalf("the local model appeared in the spend ledger: %+v", line)
 		}
 	}
 }

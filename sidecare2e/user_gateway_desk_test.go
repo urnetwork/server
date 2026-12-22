@@ -320,11 +320,9 @@ func (self *userGateDesk) drainDaemon(harness *userGateHarness) <-chan struct{} 
 // Sets each harness's tiers to model, by the command Dana types.
 func (self *userGateDesk) setModels(harness, model string, tiers ...string) {
 	self.t.Helper()
-	args := []string{"models", "set", "--harness=" + harness}
 	for _, tier := range tiers {
-		args = append(args, "--tier="+tier, model)
+		self.cli.confirm(self.t, self.ctx, "set the models key?", "models", "set", "--harness="+harness, "--tier="+tier, model)
 	}
-	self.cli.confirm(self.t, self.ctx, "set the models key?", args...)
 }
 
 // The one grant of harness.
@@ -348,27 +346,60 @@ func (self *userGateDesk) grant(harness string) *sidecar.GatewayGrantView {
 }
 
 // One question a command asks at the terminal and what Dana types.
-type userGateAnswer struct{ prompt, answer string }
+type userGateAnswer struct {
+	prompt, answer string
+	// asked any number of times, none too, before the next question
+	repeated bool
+}
+
+// How long one ur command may take at the terminal, its questions included.
+const userGateCommandTimeout = time.Minute
+
+// Installs harness on the gateway, acknowledging each disclosure as it is asked, and answers all the command showed.
+func (self *userGateDesk) installGateway(harness string) string {
+	self.t.Helper()
+	return self.converse([]userGateAnswer{
+		{prompt: `type "I understand"`, answer: sidecar.HarnessDisclosureAcknowledgment, repeated: true},
+		{prompt: "write these changes", answer: "y"},
+	}, "install", harness, "--gateway")
+}
 
 // Runs one ur command at Dana's terminal, answering its questions in the order it asks them, and answers all it showed.
 func (self *userGateDesk) converse(answers []userGateAnswer, args ...string) string {
 	self.t.Helper()
-	command := self.cli.command(self.ctx, self.cli.executable, args...)
+	ctx, cancel := context.WithTimeout(self.ctx, userGateCommandTimeout)
+	defer cancel()
+	command := self.cli.command(ctx, self.cli.executable, args...)
 	terminal, err := pty.StartWithSize(command, &pty.Winsize{Rows: 60, Cols: 400})
 	if err != nil {
 		self.t.Fatalf("open a terminal for ur %v: %v", args, err)
 	}
 	defer terminal.Close()
 	shown, read, buffer := "", 0, make([]byte, 4096)
+	// where the text not yet answered asks question, or -1
+	asked := func(question int) int {
+		if len(answers) <= question {
+			return -1
+		}
+		return strings.Index(shown[read:], answers[question].prompt)
+	}
 	for {
 		n, readErr := terminal.Read(buffer)
 		shown += strings.ReplaceAll(string(buffer[:n]), "\r", "")
-		if 0 < len(answers) {
-			if at := strings.Index(shown[read:], answers[0].prompt); 0 <= at {
-				read += at + len(answers[0].prompt)
-				if _, err := terminal.WriteString(answers[0].answer + "\n"); err != nil {
-					self.t.Fatalf("answer ur %v: %v", args, err)
-				}
+		for 0 < len(answers) {
+			at := asked(0)
+			if next := asked(1); answers[0].repeated && 0 <= next && (at < 0 || next < at) {
+				answers = answers[1:]
+				continue
+			}
+			if at < 0 {
+				break
+			}
+			read += at + len(answers[0].prompt)
+			if _, err := terminal.WriteString(answers[0].answer + "\n"); err != nil {
+				self.t.Fatalf("answer ur %v: %v", args, err)
+			}
+			if !answers[0].repeated {
 				answers = answers[1:]
 			}
 		}
@@ -376,8 +407,9 @@ func (self *userGateDesk) converse(answers []userGateAnswer, args ...string) str
 			break
 		}
 	}
-	if err := command.Wait(); err != nil || len(answers) != 0 {
-		self.t.Fatalf("ur %v ended with %d questions unasked: %v\n%s", args, len(answers), err, shown)
+	unasked := slices.ContainsFunc(answers, func(answer userGateAnswer) bool { return !answer.repeated })
+	if err := command.Wait(); err != nil || unasked {
+		self.t.Fatalf("ur %v ended with questions %+v unasked: %v\n%s", args, answers, err, shown)
 	}
 	return shown
 }

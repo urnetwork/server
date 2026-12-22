@@ -1,0 +1,633 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// DUE-13: short of capacity, the first pass runs first (DESIGN-COMPUTE.md §35.13, §34.6, §34.8).
+package sidecare2e
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// The atlas's children, ready at once, and how many agents one run has at work.
+const (
+	due13PartCount  = 36
+	due13ExtraCount = 10
+	due13Backstop   = 32
+
+	due13Lead   = "atlas-lead"
+	due13Check  = "atlas-check"
+	due13Needle = "needle-meridian"
+	// A search that reads every line to its end, so it keeps a core busy.
+	due13Pattern = "(?:x+x+x+x+x+)+y|needle-[a-z]+"
+	due13Brief   = "Each part names its map, its scale and its legend.\n"
+)
+
+// The laptop's counters as a case sets them. It is cool and has room, and its
+// eight cores are as busy as the case says.
+type due13Meter struct {
+	stateLock sync.Mutex
+	load      float64
+	// closed at the next sample of this load
+	sampled chan struct{}
+}
+
+func newDue13Meter() *due13Meter { return &due13Meter{sampled: make(chan struct{})} }
+
+// See sidecar.HarnessHostMeterForTest.
+func (self *due13Meter) Measure(ctx context.Context, sample *sidecar.HarnessHostSample) error {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	sample.Model, sample.Physical, sample.Logical = "due13", 8, 8
+	sample.Total, sample.Available = 64<<30, 48<<30
+	sample.Volumes = []sidecar.HarnessHostVolume{{Name: "workspace", Total: 1 << 40, Free: 900 << 30, BytesPerSecond: 1 << 30}}
+	sample.Battery, sample.Thermal, sample.Load = 1, "nominal", self.load
+	close(self.sampled)
+	self.sampled = make(chan struct{})
+	return nil
+}
+
+// It never warns of memory.
+func (self *due13Meter) WatchPressure(notify func()) func() { return func() {} }
+
+// Sets how busy the cores are, and returns what closes at the next sample of it.
+func (self *due13Meter) set(load float64) <-chan struct{} {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.load = load
+	return self.sampled
+}
+
+// Puts the meter in place of the platform's counters.
+func (self *due13Meter) install(core *sidecar.SidecarSettings) {
+	if core.Harness == nil {
+		core.Harness = sidecar.DefaultHarnessSettings()
+	}
+	core.Harness.SetHostMeterForTest(self)
+}
+
+// Every event of the laptop's Harness, each child's too, which the app hears only for the agents it has opened.
+func (self *dueDesk) hearAll(t testing.TB) *dueDeskEvents {
+	t.Helper()
+	heard := newDueDeskEvents(self.settings.TerminalTimeout)
+	t.Cleanup(self.harness.Subscribe(func(event *sidecar.HarnessEvent) {
+		line, err := event.Json()
+		if err != nil {
+			t.Errorf("read an event of the laptop's Harness: %v", err)
+			return
+		}
+		heard.OnEvent(string(line))
+	}))
+	return heard
+}
+
+// Waits until the state the events tell of satisfies ready.
+func (self *dueDeskEvents) until(ctx context.Context, t testing.TB, what string, ready func() bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, self.timeout)
+	defer cancel()
+	for {
+		events, changed := self.read(t)
+		if ready() {
+			return
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatalf("wait for %s: %v, after %s", what, ctx.Err(), dueEventTail(events))
+		}
+	}
+}
+
+// One wait as its two events tell it: which event opened it and which closed it, or -1.
+type dueHeardWait struct {
+	sidecar.HarnessWaitRecord
+	agent       string
+	opened, end int
+}
+
+// Every wait heard so far on this row of Appendix K, oldest first.
+func (self *dueDeskEvents) waits(t testing.TB, row string) []*dueHeardWait {
+	t.Helper()
+	events, _ := self.read(t)
+	waits, open := []*dueHeardWait{}, map[uint64]*dueHeardWait{}
+	for i := range events {
+		record := events[i].Wait()
+		if record == nil || record.Row != row {
+			continue
+		}
+		if wait := open[record.Id]; wait != nil {
+			wait.end = i
+			continue
+		}
+		wait := &dueHeardWait{HarnessWaitRecord: *record, agent: events[i].Agent, opened: i, end: -1}
+		open[record.Id] = wait
+		waits = append(waits, wait)
+	}
+	return waits
+}
+
+// Waits until the call of this id runs, which is once its foreground time counts, and returns its agent.
+func (self *dueDeskEvents) awaitRunning(ctx context.Context, t testing.TB, what, callId string) string {
+	t.Helper()
+	var agent string
+	self.until(ctx, t, what+" to run", func() bool {
+		for _, wait := range self.waits(t, "K-21") {
+			if wait.CallId == callId {
+				agent = wait.agent
+			}
+		}
+		return agent != ""
+	})
+	return agent
+}
+
+// The laptop's agents by name.
+func (self *dueDesk) named(prefix string) map[string]sidecar.HarnessAgent {
+	agents := map[string]sidecar.HarnessAgent{}
+	for _, agent := range self.harness.Agents() {
+		if strings.HasPrefix(agent.Name(), prefix) {
+			agents[agent.Name()] = agent
+		}
+	}
+	return agents
+}
+
+// The agents of this prefix whose run now waits on this row, and for which cause.
+func (self *dueDesk) waitingOn(prefix, row string) map[string]sidecar.HarnessWaitCause {
+	causes := map[string]sidecar.HarnessWaitCause{}
+	for name, agent := range self.named(prefix) {
+		for _, wait := range self.harness.RunWaits(agent.Run().Id()).Open {
+			if wait.Row == row {
+				causes[name] = wait.Cause
+			}
+		}
+	}
+	return causes
+}
+
+// Waits until Dana's phone shows this many of the lead's children in each state.
+func (self *dueDesk) phoneCounts(ctx context.Context, t testing.TB, parent string, want map[string]int) {
+	t.Helper()
+	awaitPassiveVaultT3(t, ctx, "the queued children on Dana's phone", func(context.Context) (bool, error) {
+		listed := readUserBotAgentsJson[sidecar.AgentList](t, self.phone.Agents().List)
+		states := map[string]int{}
+		for _, entry := range listed.Agents {
+			if entry != nil && entry.Parent == parent && entry.State != "" {
+				states[entry.State]++
+			}
+		}
+		for state, count := range want {
+			if states[state] != count {
+				return false, nil
+			}
+		}
+		return true, nil
+	})
+}
+
+// One child of the atlas: a pass-1 part or a later extra.
+func due13Child(kind string, number int) string { return fmt.Sprintf("%s-%02d", kind, number) }
+
+// The names of these children in order.
+func due13Children(kind string, from, through int) []string {
+	names := []string{}
+	for number := from; number <= through; number++ {
+		names = append(names, due13Child(kind, number))
+	}
+	return names
+}
+
+// The lead's plan: 36 parts and their check in the first pass, 10 extras later.
+func due13Plan() duePlan {
+	plan := duePlan{Goal: "Write the atlas", Ask: "Write the atlas's parts and check them.", Done: "Every part is written and checked.",
+		FirstPass: []string{"parts", "check"}, Deadline: "5:00 pm", Estimate: 10}
+	for _, name := range due13Children("part", 1, due13PartCount) {
+		plan.Steps = append(plan.Steps, dueStep{Id: name, Title: "Write " + name, State: "todo", Pass: 1, Estimate: 5, Makes: []string{"parts/" + name + ".md"}})
+	}
+	plan.Steps = append(plan.Steps, dueStep{Id: "check", Title: "Check the parts", State: "todo", Pass: 1, Estimate: 5, Makes: []string{"checks/parts.md"}})
+	for _, name := range due13Children("extra", 1, due13ExtraCount) {
+		plan.Steps = append(plan.Steps, dueStep{Id: name, Title: "Write " + name, State: "todo", Pass: "later", Estimate: 5, Makes: []string{"extras/" + name + ".md"}})
+	}
+	return plan
+}
+
+// The launches of these children, each to write one file of the plan.
+func due13Launches(t testing.TB, model, folder string, names []string) []*computetest.ScriptedToolCall {
+	t.Helper()
+	calls := []*computetest.ScriptedToolCall{}
+	for _, name := range names {
+		path := folder + "/" + name + ".md"
+		if name == due13Check {
+			path = "checks/parts.md"
+		}
+		calls = append(calls, dueCall(t, "launch-"+name, "agent_launch", &dueLaunch{Name: name, Model: model, Instructions: "Write " + path + ".",
+			Tools: []string{"read", "grep", "write"}, Paths: []string{path}, Workspace: "shared"}))
+	}
+	return calls
+}
+
+// Fills a folder of the workspace with this many files that take a search a while to read, the needle in the last.
+func due13Tree(t testing.TB, workspace, folder string, fileCount int) {
+	t.Helper()
+	dir := filepath.Join(workspace, folder)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	line := strings.Repeat("x", 8*1024-1) + "\n"
+	text := strings.Repeat(line, 128)
+	for i := range fileCount {
+		if i == fileCount-1 {
+			text += due13Needle + "\n"
+		}
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%03d.txt", i)), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Waits for this many requests to a model and returns them.
+func (self *dueDesk) awaitCalls(ctx context.Context, t testing.TB, heard *dueDeskEvents, role *dueRole, turns []*dueTurn, count int) []*sidecar.InferRequest {
+	t.Helper()
+	for _, turn := range turns[:count] {
+		role.request(ctx, t, turn)
+	}
+	return self.calls(role.model)
+}
+
+// DUE-13. The lead of an atlas launches 46 children under a backstop of 32
+// agents at work: the 36 of its first pass run before any of the 10 later ones,
+// and take a busy core back from them.
+func TestE2eUserDue13(t *testing.T) {
+	leadServed, leadModel := dueNamedModel("due13-lead", nil)
+	partServed, partModel := dueNamedModel("due13-part", nil)
+	extraServed, extraModel := dueNamedModel("due13-extra", nil)
+	meter := newDue13Meter()
+	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, partServed, extraServed}, Configure: meter.install}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+		heard := desk.hearAll(t)
+		due13Tree(t, desk.workspace, "survey", 16)
+		due13Tree(t, desk.workspace, "archive", 48)
+		if err := os.WriteFile(filepath.Join(desk.workspace, "brief.md"), []byte(due13Brief), 0600); err != nil {
+			t.Fatal(err)
+		}
+		leadId, lead := desk.agent(t, due13Lead, leadModel)
+		role, parts, extras := desk.role(leadModel), desk.role(partModel), desk.role(extraModel)
+		partNames, extraNames := due13Children("part", 1, due13PartCount), due13Children("extra", 1, due13ExtraCount)
+
+		// the lead plans, and its own search shows the laptop what a search takes: every core
+		planned := role.turn(t, "", dueCall(t, "plan", "work_plan", due13Plan()))
+		searched := role.turn(t, "", dueCall(t, "survey", "grep", map[string]any{"pattern": due13Pattern, "path": "survey"}))
+		first := role.turn(t, "", due13Launches(t, partModel, "parts", partNames[:due13Backstop-1])...)
+		if err := desk.view.Prompt(leadId, "Write the atlas's 36 parts and check them, then the 10 extras, in 2 hours. It is for "+desk.privacy.word("DUE-13 reader")); err != nil {
+			t.Fatal(err)
+		}
+		role.request(ctx, t, planned)
+		planned.stall.Release()
+		role.request(ctx, t, searched)
+		searched.stall.Release()
+		heard.awaitRunning(ctx, t, "the lead's search", "survey")
+		busy := meter.set(1)
+		desk.clock.advanceTo(t, desk.clock.Now().Add(sidecar.DefaultHarnessSettings().Hosts.SampleInterval))
+		select {
+		case <-busy:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		if request := role.request(ctx, t, first); !strings.Contains(dueText(request), due13Needle) {
+			t.Fatalf("the lead's search found\n%s", dueTail(request))
+		}
+		meter.set(0)
+
+		// 31 parts take the places beside the lead's own; the 10 extras ask next, and the last 5 parts after them
+		partTurns := []*dueTurn{}
+		for range due13PartCount {
+			partTurns = append(partTurns, parts.turn(t, "This part is written."))
+		}
+		extraTurns := []*dueTurn{extras.turn(t, "", dueCall(t, "archive", "grep", map[string]any{"pattern": due13Pattern, "path": "archive"}))}
+		for range due13ExtraCount - 1 {
+			extraTurns = append(extraTurns, extras.turn(t, "This extra is written."))
+		}
+		rest := role.turn(t, "", append(due13Launches(t, extraModel, "extras", extraNames), due13Launches(t, partModel, "parts", partNames[due13Backstop-1:])...)...)
+		waited := role.turn(t, "", dueCall(t, "wait-parts", "agent_wait", map[string]any{"agents": partNames, "mode": "all"}))
+		first.stall.Release()
+		heard.until(ctx, t, "31 parts at work", func() bool { return len(heard.started(t, desk.named("part-"))) == due13Backstop-1 })
+		role.request(ctx, t, rest)
+		rest.stall.Release()
+		if answer := dueText(role.request(ctx, t, waited)); strings.Count(answer, `"launched"`) != due13PartCount+due13ExtraCount {
+			t.Fatalf("the lead launched %d children:\n%s", strings.Count(answer, `"launched"`), dueTail(desk.calls(leadModel)[waited.index]))
+		}
+		heard.until(ctx, t, "15 children waiting for a place", func() bool { return len(desk.waitingOn("", "K-33")) == 15 })
+
+		// 1: a part takes the lead's place while it waits; the other 4 and all 10 extras wait, cause agent
+		waited.stall.Release()
+		desk.awaitCalls(ctx, t, heard, parts, partTurns, due13Backstop)
+		queued := desk.waitingOn("", "K-33")
+		for name, cause := range queued {
+			if cause != sidecar.HarnessWaitAgent {
+				t.Fatalf("%s waits for a place with cause %q", name, cause)
+			}
+		}
+		if waitingParts, waitingExtras := desk.waitingOn("part-", "K-33"), desk.waitingOn("extra-", "K-33"); len(waitingParts) != due13PartCount-due13Backstop ||
+			len(waitingExtras) != due13ExtraCount || len(queued) != len(waitingParts)+len(waitingExtras) {
+			t.Fatalf("%v wait for a place", queued)
+		}
+		desk.phoneCounts(ctx, t, due13Lead, map[string]int{string(sidecar.AgentStateWorking): due13Backstop, string(sidecar.AgentStateWaiting): len(queued)})
+		desk.interruptStore(t)
+
+		// 2: as parts end, the waiting parts start and no extra does
+		for _, turn := range partTurns[:4] {
+			turn.stall.Release()
+		}
+		desk.awaitCalls(ctx, t, heard, parts, partTurns, due13PartCount)
+		if waiting := desk.waitingOn("extra-", "K-33"); len(waiting) != due13ExtraCount || len(desk.calls(extraModel)) != 0 {
+			t.Fatalf("with every part at work, %d extras wait and %d have asked their model", len(waiting), len(desk.calls(extraModel)))
+		}
+		// no part waits any more, so the extras start as places come free
+		again := role.turn(t, "", dueCall(t, "wait-extras", "agent_wait", map[string]any{"agents": extraNames, "mode": "any"}))
+		for _, turn := range partTurns[4:] {
+			turn.stall.Release()
+		}
+		if answer := dueText(role.request(ctx, t, again)); strings.Count(answer, "This part is written.") < due13PartCount {
+			t.Fatalf("the lead heard of %d parts", strings.Count(answer, "This part is written."))
+		}
+		again.stall.Release()
+		desk.awaitCalls(ctx, t, heard, extras, extraTurns, due13ExtraCount)
+		heard.wantOrder(t, desk.named("part-"), desk.named("extra-"))
+
+		// 3: one extra's search takes the idle cores while eight others hold long calls of their own
+		archived := extras.turn(t, "The archive names the meridian.")
+		launched := role.turn(t, "", due13Launches(t, partModel, "checks", []string{due13Check})...)
+		extraTurns[0].stall.Release()
+		searching := heard.awaitRunning(ctx, t, "an extra's search", "archive")
+		extraTurns[1].stall.Release()
+		role.request(ctx, t, launched)
+
+		// 4: the first pass's check needs a core: the search stops and waits, and the check runs through at once
+		read := parts.turn(t, "", dueCall(t, "check-read", "read", map[string]string{"path": "brief.md"}))
+		checked := parts.turn(t, "The parts are checked.")
+		done := role.turn(t, "", dueCall(t, "wait-check", "agent_wait", map[string]any{"agent": due13Check}))
+		finished := role.turn(t, "The atlas is written.")
+		launched.stall.Release()
+		parts.request(ctx, t, read)
+		heard.until(ctx, t, "the extra's search to stop for the check", func() bool { return heard.searchWaits(t, searching, "archive") })
+		if len(heard.matching(t, due13Tool(sidecar.HarnessEventToolExecutionEnd, "archive"))) != 0 {
+			t.Fatal("the extra's search ended before the check needed its core, so nothing was preempted")
+		}
+		read.stall.Release()
+		if answer := dueText(parts.request(ctx, t, checked)); !strings.Contains(answer, strings.TrimSpace(due13Brief)) {
+			t.Fatalf("the check read\n%s", answer)
+		}
+		role.request(ctx, t, done)
+		done.stall.Release()
+		checked.stall.Release()
+		role.request(ctx, t, finished)
+		if len(heard.matching(t, due13Tool(sidecar.HarnessEventToolExecutionEnd, "archive"))) != 0 {
+			t.Fatal("the check ended after the later search it was to run before")
+		}
+		for _, row := range []string{"K-23", "K-33"} {
+			for _, wait := range heard.waits(t, row) {
+				if wait.agent == desk.named(due13Check)[due13Check].Id().String() {
+					t.Fatalf("the check waited on %s with cause %s", wait.On, wait.Cause)
+				}
+			}
+		}
+
+		// the cores are idle again: the same search runs whole, asked for once
+		finished.stall.Release()
+		if answer := dueText(extras.request(ctx, t, archived)); !strings.Contains(answer, due13Needle) {
+			t.Fatalf("the search that ran again found\n%s", answer)
+		}
+		if started := heard.matching(t, due13Tool(sidecar.HarnessEventToolExecutionStart, "archive")); len(started) != 1 {
+			t.Fatalf("the extra asked for its search %d times", len(started))
+		}
+		archived.stall.Release()
+		for _, turn := range extraTurns[2:] {
+			turn.stall.Release()
+		}
+		for name, agent := range desk.named("") {
+			if err := agent.WaitForIdle(ctx); err != nil {
+				t.Fatalf("wait for %s: %v", name, err)
+			}
+		}
+		if open := desk.harness.RunWaits(lead.Run().Id()).Open; len(open) != 0 {
+			t.Fatalf("the lead's run still waits on %+v", open)
+		}
+	})
+}
+
+// Finds an event of the tool call of this id.
+func due13Tool(kind sidecar.HarnessEventType, callId string) func(*sidecar.HarnessEvent) bool {
+	return func(event *sidecar.HarnessEvent) bool {
+		var id string
+		return event.Type == kind && event.Decode("toolCallId", &id) && id == callId
+	}
+}
+
+// Where each event that satisfies found stands.
+func (self *dueDeskEvents) matching(t testing.TB, found func(*sidecar.HarnessEvent) bool) []int {
+	t.Helper()
+	events, _ := self.read(t)
+	at := []int{}
+	for i := range events {
+		if found(&events[i]) {
+			at = append(at, i)
+		}
+	}
+	return at
+}
+
+// Where each of these agents' first work began, which is after it got its place.
+func (self *dueDeskEvents) started(t testing.TB, agents map[string]sidecar.HarnessAgent) map[string]int {
+	t.Helper()
+	events, _ := self.read(t)
+	ids := map[string]string{}
+	for name, agent := range agents {
+		ids[agent.Id().String()] = name
+	}
+	started := map[string]int{}
+	for i := range events {
+		if name := ids[events[i].Agent]; events[i].Type == sidecar.HarnessEventAgentStart && name != "" {
+			if _, known := started[name]; !known {
+				started[name] = i
+			}
+		}
+	}
+	return started
+}
+
+// Fails unless every first-pass child got its place before any later one did.
+func (self *dueDeskEvents) wantOrder(t testing.TB, first, later map[string]sidecar.HarnessAgent) {
+	t.Helper()
+	firstStarted, laterStarted := self.started(t, first), self.started(t, later)
+	if len(firstStarted) != due13PartCount || len(laterStarted) != due13ExtraCount {
+		t.Fatalf("%d parts and %d extras started", len(firstStarted), len(laterStarted))
+	}
+	last := 0
+	for _, at := range firstStarted {
+		last = max(last, at)
+	}
+	for name, at := range laterStarted {
+		if at < last {
+			t.Fatalf("%s started while a part still waited for a place", name)
+		}
+	}
+	ids := map[string]bool{}
+	for _, agent := range later {
+		ids[agent.Id().String()] = true
+	}
+	waited := slices.DeleteFunc(self.waits(t, "K-33"), func(wait *dueHeardWait) bool { return !ids[wait.agent] })
+	if len(waited) < due13ExtraCount {
+		t.Fatalf("%d of the extras' waits for a place were shown", len(waited))
+	}
+	for _, wait := range waited {
+		if wait.Cause != sidecar.HarnessWaitAgent || wait.end < 0 {
+			t.Fatalf("an extra's wait for a place reads %+v", wait.HarnessWaitRecord)
+		}
+	}
+}
+
+// Whether an agent's call is now stopped and waits for its host, having run before.
+func (self *dueDeskEvents) searchWaits(t testing.TB, agent, callId string) bool {
+	t.Helper()
+	started := self.matching(t, due13Tool(sidecar.HarnessEventToolExecutionStart, callId))
+	for _, wait := range self.waits(t, "K-97") {
+		if wait.agent == agent && wait.CallId == callId && wait.end < 0 && len(started) == 1 && wait.opened > started[0] {
+			if wait.Cause != sidecar.HarnessWaitHost {
+				t.Fatalf("the stopped search waits with cause %q", wait.Cause)
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// A job as its call's answer names it.
+type due13Job struct {
+	Job    string `json:"job"`
+	Status string `json:"status"`
+}
+
+// What the call of this id answered: the job it became.
+func due13JobOf(t testing.TB, request *sidecar.InferRequest, callId string) due13Job {
+	t.Helper()
+	for _, message := range request.Messages {
+		if message.Role != sidecar.InferRoleTool || message.ToolCallId != callId {
+			continue
+		}
+		var job due13Job
+		if err := json.Unmarshal([]byte(message.Text()), &job); err != nil || job.Job == "" {
+			t.Fatalf("%s became no job: %v\n%s", callId, err, dueTail(request))
+		}
+		return job
+	}
+	t.Fatalf("the request holds no answer to %s:\n%s", callId, dueTail(request))
+	return due13Job{}
+}
+
+// DUE-13, Also. An agent with every job place taken starts its queued
+// first-pass job before the later one it queued first.
+func TestE2eUserDue13Jobs(t *testing.T) {
+	const summary, appendix = "summary.md", "appendix.md"
+	// a weak model may have a later step in hand beside the first pass (§35.8)
+	served, model := dueNamedModel("due13-jobs", nil)
+	served.HarnessStrength, served.Measured, served.MeasuredOn = sidecar.HarnessStrengthWeak, true, "2026-12-14"
+	meter := newDue13Meter()
+	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{served}, Configure: meter.install}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+		heard := desk.hearAll(t)
+		due13Tree(t, desk.workspace, "archive", 48)
+		id, agent := desk.agent(t, "summary-writer", model)
+		role := desk.role(model)
+		plan := duePlan{Goal: "Write the summary", Ask: "Write the summary, then its appendix.", Done: "The summary is written.",
+			FirstPass: []string{"summary"}, Deadline: "5:00 pm", Estimate: 10,
+			Steps: []dueStep{{Id: "summary", Title: "Write the summary", State: "doing", Pass: 1, Estimate: 10, Makes: []string{summary}},
+				{Id: "appendix", Title: "Write the appendix", State: "doing", Pass: "later", Estimate: 5, Makes: []string{appendix}}}}
+
+		// as many searches as the agent has places for, each of them long
+		count := sidecar.DefaultHarnessSettings().JobConcurrentCount
+		searches, names := []*computetest.ScriptedToolCall{}, []string{}
+		for i := range count {
+			names = append(names, fmt.Sprintf("search-%d", i))
+			searches = append(searches, dueCall(t, names[i], "grep", map[string]any{"pattern": fmt.Sprintf("%s|atlas-%d", due13Pattern, i), "path": "archive", "background": true}))
+		}
+		planned := role.turn(t, "", dueCall(t, "plan", "work_plan", plan))
+		searched := role.turn(t, "", searches...)
+		later := role.turn(t, "", dueWrite(t, "write-appendix", appendix, "# Appendix\n"))
+		first := role.turn(t, "", dueWrite(t, "write-summary", summary, "# Summary\n"))
+		if err := desk.view.Prompt(id, "Write the summary, then its appendix, in 2 hours. It is for "+desk.privacy.word("DUE-13 summary reader")); err != nil {
+			t.Fatal(err)
+		}
+		for _, turn := range []*dueTurn{planned, searched, later} {
+			role.request(ctx, t, turn)
+			turn.stall.Release()
+		}
+
+		// both writes ask for a place while the searches hold them all, the appendix first
+		request := role.request(ctx, t, first)
+		if job := due13JobOf(t, request, "write-appendix"); job.Status != "queued" {
+			t.Fatalf("the appendix is %s with %d searches at work", job.Status, count)
+		}
+		stopFirst := role.turn(t, "", dueCall(t, "stop-first", "job_stop", map[string]string{"id": due13JobOf(t, request, names[0]).Job}))
+		first.stall.Release()
+		request = role.request(ctx, t, stopFirst)
+		if job := due13JobOf(t, request, "write-summary"); job.Status != "queued" {
+			t.Fatalf("the summary is %s with %d searches at work", job.Status, count)
+		}
+		open := heard.waits(t, "K-23")
+		if len(open) != 2 {
+			t.Fatalf("%d jobs wait for a place", len(open))
+		}
+		for _, wait := range open {
+			if wait.Cause != sidecar.HarnessWaitJob || wait.end >= 0 {
+				t.Fatalf("a queued write's wait reads %+v", wait.HarnessWaitRecord)
+			}
+		}
+
+		// one place comes free: the summary takes it, then the appendix
+		rest, stops := []string{}, []*computetest.ScriptedToolCall{}
+		for _, name := range names[1:] {
+			job := due13JobOf(t, request, name).Job
+			rest = append(rest, job)
+			stops = append(stops, dueCall(t, "stop-"+name, "job_stop", map[string]string{"id": job}))
+		}
+		writes := []string{due13JobOf(t, request, "write-appendix").Job, due13JobOf(t, request, "write-summary").Job}
+		for _, turn := range []*dueTurn{stopFirst,
+			role.turn(t, "", dueCall(t, "wait-writes", "job_wait", map[string]any{"ids": writes, "mode": "all"})),
+			role.turn(t, "", stops...),
+			role.turn(t, "", dueCall(t, "wait-rest", "job_wait", map[string]any{"ids": rest, "mode": "all"})),
+			role.turn(t, "", dueCall(t, "done", "work_plan", plan.with(map[string]string{"summary": "done", "appendix": "done"}))),
+			role.turn(t, "The summary and its appendix are written.")} {
+			turn.stall.Release()
+		}
+		if err := agent.WaitForIdle(ctx); err != nil {
+			t.Fatal(err)
+		}
+		ends := map[string]int{}
+		events, _ := heard.read(t)
+		for i := range events {
+			var call string
+			if events[i].Type == sidecar.HarnessEventJobEnd && events[i].Decode("call", &call) {
+				ends[call] = i
+			}
+		}
+		waits := map[string]*dueHeardWait{}
+		for _, wait := range heard.waits(t, "K-23") {
+			waits[wait.CallId] = wait
+		}
+		laterWait, firstWait := waits["write-appendix"], waits["write-summary"]
+		if laterWait == nil || firstWait == nil || laterWait.opened > firstWait.opened || firstWait.end < 0 || laterWait.end < firstWait.end ||
+			ends["write-summary"] == 0 || ends["write-appendix"] < ends["write-summary"] {
+			t.Fatalf("the appendix queued %+v and the summary %+v, and they ended at %v", laterWait, firstWait, ends)
+		}
+		desk.workspaceHolds(t, summary, "# Summary\n")
+		desk.workspaceHolds(t, appendix, "# Appendix\n")
+	})
+}
