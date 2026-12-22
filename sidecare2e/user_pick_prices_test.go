@@ -5,7 +5,6 @@ package sidecare2e
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
