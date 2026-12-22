@@ -30,6 +30,7 @@ TestE2eUserStart6Removed	release-ur	store5
 TestE2eUserStart6Removed	host-table	store5
 TestE2eUserStart6QueuedEdit	host-table	web1-browser
 TestE2eUserStart7	host-table	web1-browser
+TestE2eUserStart7Revoked	host-table	web1-browser
 TestE2eUserPay1	host-table	web1-browser
 TestE2eUserPay2MockCampaignSdkCli	host-table	web1-browser
 TestE2eUserPay2NativeRefundTerms	host-table	web1-browser
