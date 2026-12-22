@@ -339,8 +339,14 @@ func (self *userRecoveryClock) advanceTo(at time.Time) {
 // cluster and real write budget, with the test calendar on its private host copy.
 func newUserRecoveryWorld(t testing.TB, configure ...func(*WorldSettings)) (*World, *sdk.NetworkSpace, *userRecoveryClock) {
 	t.Helper()
-	clock := &userRecoveryClock{}
 	world, space := newUserSdkWorld(t, configure...)
+	return world, space, installUserRecoveryClock(t, world)
+}
+
+// Puts api's log of world on a calendar the test moves.
+func installUserRecoveryClock(t testing.TB, world *World) *userRecoveryClock {
+	t.Helper()
+	clock := &userRecoveryClock{}
 	host := *world.T3().Host()
 	host.Clock = clock
 	if budget := world.T3().ApiWriteBudget(); budget != nil {
@@ -354,7 +360,7 @@ func newUserRecoveryWorld(t testing.TB, configure ...func(*WorldSettings)) (*Wor
 	sequencer := controller.NewHostedConfigLogSequencer(&host, cluster, settings)
 	model.SetConfigLogSequencer(sequencer)
 	world.T3().OnClose(model.InstallWorkerConfigLogSequencer(sequencer))
-	return world, space, clock
+	return clock
 }
 
 // Enrolls Dana's only initial sidecar in this test network.

@@ -39,6 +39,29 @@ func openUserSdkPhoneWithRoot(ctx context.Context, t testing.TB, space *sdk.Netw
 func openUserSdkPhoneWithApp(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, root string,
 	openApp func(testing.TB, *userSdkPhone) *sdk.Sidecar, components ...string) *userSdkPhone {
 	t.Helper()
+	phone := newUserSdkPhone(ctx, t, space, root, openApp, components...)
+	enrolled := false
+	defer func() {
+		if !enrolled {
+			phone.close(t)
+		}
+	}()
+	enrollUserSdkPhone(ctx, t, phone)
+	enrolled = true
+	return phone
+}
+
+// Enrolls a phone newUserSdkPhone opened, as its person's one tap does.
+func enrollUserSdkPhone(ctx context.Context, t testing.TB, phone *userSdkPhone) {
+	t.Helper()
+	s12SdkResult(ctx, t, "enroll", func(callback sdk.SidecarResultCallback) { phone.app.EnrollWithDevice(phone.device, callback) })
+	awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
+}
+
+// A phone signed in to root's network with its app open and unlocked, before its person enrolls it.
+func newUserSdkPhone(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, root string,
+	openApp func(testing.TB, *userSdkPhone) *sdk.Sidecar, components ...string) *userSdkPhone {
+	t.Helper()
 	phoneApi := space.GetApi()
 	previous := phoneApi.GetByJwt()
 	phoneApi.SetByJwt(root)
@@ -81,8 +104,6 @@ func openUserSdkPhoneWithApp(ctx context.Context, t testing.TB, space *sdk.Netwo
 	if phone.app.GetSidecarId() != nil {
 		t.Fatal("the new phone already exposes a sidecar ID")
 	}
-	s12SdkResult(ctx, t, "enroll", func(callback sdk.SidecarResultCallback) { phone.app.EnrollWithDevice(device, callback) })
-	awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
 	opened = true
 	return phone
 }

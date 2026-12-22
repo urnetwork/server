@@ -768,29 +768,35 @@ func enrollUserStartSelectionNetwork(ctx context.Context, t testing.TB, native *
 	if enrollmentErr != nil {
 		t.Fatalf("enroll Cleo's laptop in %s: %v", network.Name, enrollmentErr)
 	}
+	return readUserStartSelectionBinding(enrollCtx, t, native, network.NetworkId, network.Name)
+}
+
+// The signed binding the API holds for the device a native `ur` says it is in the network.
+func readUserStartSelectionBinding(ctx context.Context, t testing.TB, native *s5NativeUr, networkId server.Id, name string) *sidecar.SidecarIdentityBinding {
+	t.Helper()
 	var deviceId sidecar.Id
-	if err := s5Wait(enrollCtx, func() error {
-		status, err := readUserStartSelectionNetworks(enrollCtx, native)
+	if err := s5Wait(ctx, func() error {
+		status, err := readUserStartSelectionNetworks(ctx, native)
 		if err != nil {
 			return err
 		}
 		for _, entry := range status {
-			if entry.NetworkId == sidecar.Id(network.NetworkId) && entry.SidecarId != nil {
+			if entry.NetworkId == sidecar.Id(networkId) && entry.SidecarId != nil {
 				deviceId = *entry.SidecarId
 				return nil
 			}
 		}
-		return fmt.Errorf("native status has no device for %s", network.Name)
+		return fmt.Errorf("native status has no device for %s", name)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	bound := model.GetSidecarIdentity(ctx, network.NetworkId, server.Id(deviceId), 0)
+	bound := model.GetSidecarIdentity(ctx, networkId, server.Id(deviceId), 0)
 	if bound == nil {
-		t.Fatalf("the API holds no durable binding for Cleo's native %s device", network.Name)
+		t.Fatalf("the API holds no durable binding for the native %s device", name)
 	}
 	binding, err := sidecar.VerifySidecarIdentityBinding(bound.Binding)
-	if err != nil || binding == nil || binding.SidecarId != deviceId || binding.NetworkId != sidecar.Id(network.NetworkId) {
-		t.Fatalf("Cleo's native %s binding did not verify: %v", network.Name, err)
+	if err != nil || binding == nil || binding.SidecarId != deviceId || binding.NetworkId != sidecar.Id(networkId) {
+		t.Fatalf("the native %s binding did not verify: %v", name, err)
 	}
 	return binding
 }
