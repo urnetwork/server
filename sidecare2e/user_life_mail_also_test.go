@@ -55,12 +55,12 @@ func life2AdjustWorld(settings *mailReportSealSettings) func(*WorldSettings) {
 	}
 }
 
-func newLife2ReportWorld(t testing.TB) *life2ReportWorld {
+func newLife2ReportWorld(t testing.TB, closing *caseClose) *life2ReportWorld {
 	t.Helper()
 	settings := defaultMailReportSealSettings()
 	settings.Mail.Aliases = []string{"inbox"}
 	settings.ReporterLocalPart = "fbl"
-	world, space := newUserSdkWorld(t, life2AdjustWorld(settings))
+	world, space := newUserSdkWorld(t, life2AdjustWorld(settings), closing.join)
 	userVariantCleanup(t, world.Close)
 	hosts := world.HostsSettings()
 	userVariantCleanup(t, server.Testing_PushAbuseConfig(fmt.Sprintf(
@@ -126,8 +126,9 @@ func (self *life2ReportWorld) requireUntouched(t testing.TB, index int, what str
 // other network's mail, stops that network at once and leaves the innocent one sending.
 func TestE2eUserLife2ForgedReport(t *testing.T) {
 	run := newUserVariantRun(t, "LIFE-2", userVariantHosted)
+	closing := newLife2Close(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		mail := newLife2ReportWorld(t)
+		mail := newLife2ReportWorld(t, closing)
 		ctx, world := mail.ctx, mail.world
 		sender, innocent := mail.networks[0], mail.networks[1]
 		capture := world.T3().Net().Capture()
@@ -217,6 +218,7 @@ func TestE2eUserLife2ForgedReport(t *testing.T) {
 		}
 		mail.requireUntouched(t, 1, "the other network's halt")
 		life2Send(ctx, t, world, mail.settings.Mail, innocent, "another-letter", capture.CanaryText("another letter"))
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
@@ -302,10 +304,11 @@ func life2AwaitShown(ctx context.Context, t testing.TB, mail *sdk.SidecarMail, s
 func life2QueueReply(ctx context.Context, t testing.TB, world *World, settings *mailConcurrencySettings, network *mailNetwork, burner *sidecar.MailBurnerCreated, name string) (*sidecar.MailSendResult, string) {
 	t.Helper()
 	capture := world.T3().Net().Capture()
-	token := "life2-" + name + "-" + capture.CanaryText(name+" subject")
+	token, text := "life2-"+name+"-"+capture.CanaryText(name+" subject"), capture.CanaryText(name)
+	lifeShowed(world, network.Name, "the reply she writes", token, text)
 	queued, err := network.ReaderMail.Reply(ctx, &sidecar.MailReplyArgs{
 		From: burner.Address, To: []string{world.dnssec.sender.Address(settings.InternetTo)},
-		Subject: mailSubjectPrefix + token, Text: capture.CanaryText(name),
+		Subject: mailSubjectPrefix + token, Text: text,
 	})
 	if err != nil || queued == nil || !queued.SentCopy {
 		t.Fatalf("queue the burner's %s: %v", name, err)
@@ -320,8 +323,9 @@ func life2QueueReply(ctx context.Context, t testing.TB, world *World, settings *
 func TestE2eUserLife2BurnerReported(t *testing.T) {
 	requireUserSdkFixture(t)
 	run := newUserVariantRun(t, "LIFE-2", userVariantHosted)
+	closing := newLife2Close(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		mail := newLife2ReportWorld(t)
+		mail := newLife2ReportWorld(t, closing)
 		ctx, world, settings := mail.ctx, mail.world, mail.settings.Mail
 		sender, neighbor, route := mail.networks[0], mail.networks[1], mail.routes[0]
 		capture := world.T3().Net().Capture()
@@ -398,6 +402,7 @@ func TestE2eUserLife2BurnerReported(t *testing.T) {
 		queued, token = life2QueueReply(ctx, t, world, settings, sender, burner, "reply-again")
 		again := life2AwaitSent(ctx, t, world, settings, sender, "reply-again", queued, token)
 		life2AwaitShown(ctx, t, phoneMail, settings.Mail, again.sendId, isSent)
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
