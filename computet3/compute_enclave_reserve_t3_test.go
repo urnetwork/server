@@ -300,6 +300,33 @@ func TestComputeEnclaveMonthOnTheSponsorRoutes(t *testing.T) {
 		if len(final.Reserves) != 1 || final.Reserves[0].Open || final.Reserves[0].ReturnedNanoUsd != off.ReturnedNanoUsd {
 			t3.t.Fatalf("released month: %+v", final)
 		}
+		// the statement lists the month reserved and what came back; a Member's lists neither
+		statementOf := func(role bridge.MemberRole) *handler.ComputeStatementAnswer {
+			t3.t.Helper()
+			reader := *caller
+			reader.Role = role
+			for _, route := range handler.ComputeApiRoutes(nil) {
+				if route.Method != http.MethodGet || route.Path != "/compute/statement" {
+					continue
+				}
+				month := time.UnixMilli(final.Reserves[0].PeriodStartMs).UTC().Format("2006-01")
+				served := route.Serve(t3.ctx, &reader, url.Values{"month": {month}}, nil)
+				statement := &handler.ComputeStatementAnswer{}
+				if err := json.Unmarshal(served.Body, statement); err != nil || served.Status != http.StatusOK {
+					t3.t.Fatalf("statement status %d, %v: %s", served.Status, err, served.Body)
+				}
+				return statement
+			}
+			t3.t.Fatal("missing GET /compute/statement")
+			return nil
+		}
+		statement := statementOf(bridge.MemberRole_MEMBER_ROLE_OWNER)
+		if len(statement.Reserves) != 1 || *statement.Reserves[0] != *final.Reserves[0] {
+			t3.t.Fatalf("the statement's reserved months: %+v, want %+v", statement.Reserves, final.Reserves[0])
+		}
+		if mine := statementOf(bridge.MemberRole_MEMBER_ROLE_MEMBER); len(mine.Reserves) != 0 {
+			t3.t.Fatalf("a Member's statement lists the network's reserved months: %+v", mine.Reserves)
+		}
 	})
 }
 
