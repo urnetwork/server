@@ -216,7 +216,9 @@ user stack default sidecare2e TestE2eUserIrev4
 user stack default sidecare2e TestE2eUserIrev5
 user stack default sidecare2e TestE2eUserIrev6
 user stack default sidecare2e TestE2eUserIrev7
+user stack default sidecare2e TestE2eUserIrev8
 user stack default sidecare2e TestE2eUserIrev9
+user stack default sidecare2e TestE2eUserIrev10
 user stack default sidecare2e TestE2eUserIrev11
 user stack default sidecare2e TestE2eUserIrev12
 user stack default sidecare2e TestE2eUserCache6
