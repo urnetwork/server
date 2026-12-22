@@ -274,10 +274,11 @@ func newUserFlLaptop(t testing.TB, ctx context.Context, executable string, devic
 	return laptop
 }
 
-// One yes-or-no question a command asks on its terminal, and what the person
-// types.
+// One question a command asks on its terminal, and what the person types. The
+// person answers at the prompt's end, which is a yes-or-no's unless until says.
 type userFlAnswer struct {
 	question string
+	until    string
 	reply    string
 }
 
@@ -306,11 +307,18 @@ func (self *userGatewayCli) converse(ctx context.Context, answers []userFlAnswer
 		n, readErr := terminal.Read(buffer)
 		output.Write(buffer[:n])
 		for {
-			asked, _, prompted := bytes.Cut(output.Bytes()[read:], []byte(yesOrNo))
+			prompt := yesOrNo
+			asked, _, prompted := bytes.Cut(output.Bytes()[read:], []byte(prompt))
+			if 0 < len(answers) && answers[0].until != "" {
+				// a yes-or-no that comes before the prompt waited for is one nobody expected
+				if earlier, _, found := bytes.Cut(output.Bytes()[read:], []byte(answers[0].until)); found && (!prompted || len(earlier) < len(asked)) {
+					prompt, asked, prompted = answers[0].until, earlier, true
+				}
+			}
 			if !prompted {
 				break
 			}
-			read += len(asked) + len(yesOrNo)
+			read += len(asked) + len(prompt)
 			reply := "n"
 			if 0 < len(answers) && bytes.Contains(asked, []byte(answers[0].question)) {
 				reply, answers = answers[0].reply, answers[1:]
