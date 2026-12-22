@@ -1033,7 +1033,9 @@ func TestE2eUserDue18(t *testing.T) {
 	settings.ContextWindow = 1 << 20
 	settings.Configure = func(host string, settings *sidecar.SidecarSettings) {
 		if host == build.Name {
-			settings.Harness.SetContainerForTest(shell)
+			if err := settings.Harness.SetContainerForTest(shell); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
