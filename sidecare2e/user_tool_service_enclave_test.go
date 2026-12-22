@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
