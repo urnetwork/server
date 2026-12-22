@@ -111,6 +111,7 @@ user stack hosted sidecare2e TestE2eUserStore1OtherHead tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStore1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserStore1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBot1
+user stack hosted sidecare2e TestE2eUserBot1HostedFiles
 user stack store sidecare2e TestE2eUserBot1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserBot1 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserBot2
@@ -199,6 +200,7 @@ user stack hosted sidecare2e TestE2eUserBot4Storage
 user stack store sidecare2e TestE2eUserBot4 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserBot4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBot3
+user stack hosted sidecare2e TestE2eUserBot3Asked
 user stack hosted sidecare2e TestE2eUserBot3Conversation
 user stack hosted sidecare2e TestE2eUserBot3Team
 user stack node sidecare2e TestE2eUserBot5
