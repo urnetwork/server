@@ -610,6 +610,7 @@ user stack default sidecare2e TestE2eUserSafe1
 user stack default sidecare2e TestE2eUserSafe4
 user stack default sidecare2e TestE2eUserOvr1 TestE2eUserOvr1Midnight
 user stack default sidecare2e TestE2eUserAttach7
+user stack default sidecare2e TestE2eUserAttach8 TestE2eUserAttach8Waits
 user stack default sidecare2e TestE2eUserAttach10
 user stack default sidecare2e TestE2eUserAttach11
 user stack default sidecare2e TestE2eUserAttach12
