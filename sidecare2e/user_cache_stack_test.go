@@ -1,16 +1,17 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// The world of CACHE-11, 12 and 15 (INTEGRATION.md's CACHE family): the direct fixture's broker, ledger and enrolled
+// The world of CACHE-11 to 15 (INTEGRATION.md's CACHE family): the direct fixture's broker, ledger and enrolled
 // devices, with a provider whose models speak Messages and Responses, keep a prompt cache and charge for its writes.
-// No seller this build registers speaks either API: they come with DESIGN-SECOND-PASS.md entry 20's frontier routes.
-// So the provider's two halves are stand-ins (infer_provider_form_testhooks.go and computeservice's
-// provider_form_testhooks.go), and the gateway, router, salts, request writers, authorization, settlement, ledger and
-// record around them are the release's.
+// No seller this build registers speaks either API: all three take Chat Completions. So the provider's two halves are
+// stand-ins (infer_provider_form_testhooks.go and computeservice's provider_form_testhooks.go), and the gateway, router,
+// salts, request writers, authorization, settlement, ledger and record around them are the release's.
 package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strconv"
@@ -418,6 +419,67 @@ func openCacheStackApp(t testing.TB, ctx context.Context, cli *userGatewayCli, r
 		t.Fatal(err)
 	}
 	return app
+}
+
+// Dana's app on running's own Harness, over the daemon her terminal uses. The app is this process, and only it may read
+// or write her standing instructions.
+func openCacheStackHarness(t testing.TB, ctx context.Context, executable string, running *sidecar.Sidecar, router sidecar.InferRouter) *sdk.SidecarHarness {
+	t.Helper()
+	cli := newUserGatewayCli(t, ctx, executable, running, router)
+	instructions := sidecar.HarnessInstructionsDaemonMethods(func(_ context.Context, call *sidecar.DaemonCall) bool {
+		return int(call.Hello.PeerPid) != os.Getpid()
+	})
+	for _, method := range append(cli.daemon.HarnessMethods(), instructions...) {
+		if err := cli.daemon.RegisterMethod(method); err != nil {
+			t.Fatal(err)
+		}
+	}
+	view, err := openCacheStackApp(t, ctx, cli, running).NewHarness("{}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return view
+}
+
+// Dana turns off independent review of the agents nobody watches (§49.10), whose calls would come on top of the ones a
+// case counts.
+func turnOffCacheReviews(t testing.TB, view *sdk.SidecarHarness) {
+	t.Helper()
+	preview := &sidecar.HarnessReviewerPreview{}
+	if read, err := view.ReviewerPreview("", "", "none"); err != nil || json.Unmarshal([]byte(read), preview) != nil || preview.Choice.On ||
+		preview.Summary != "Turn off independent review for unattended runs?" {
+		t.Fatalf("the app shows another review switch: %s, %v", read, err)
+	}
+	if err := view.SetReviewer("", "", "none", preview.Quote, true); err != nil {
+		t.Fatalf("turn off independent review in the app: %v", err)
+	}
+	chosen := &sidecar.HarnessReviewers{}
+	if read, err := view.Reviewers(); err != nil || json.Unmarshal([]byte(read), chosen) != nil || chosen.Default.On {
+		t.Fatalf("the review switch stayed on: %s, %v", read, err)
+	}
+}
+
+// Dana's standing instructions of about tokens, which every agent of hers carries in its head, written in her app; none
+// for 0.
+func writeCacheStanding(t testing.TB, view *sdk.SidecarHarness, tokens int) {
+	t.Helper()
+	held := &sidecar.HarnessInstructions{}
+	if read, err := view.Instructions(); err != nil || json.Unmarshal([]byte(read), held) != nil {
+		t.Fatalf("read the standing instructions in the app: %s, %v", read, err)
+	}
+	text := strings.Builder{}
+	for line := 1; text.Len() < 4*tokens; line++ {
+		fmt.Fprintf(&text, "Rule %d of Dana's rehearsal handbook: name the scene, the hall and the hour.\n", line)
+	}
+	if held.Text == text.String() {
+		return
+	}
+	if err := view.SetInstructions(held.VaultId.String(), held.Text, text.String(), true); err != nil {
+		t.Fatalf("write the standing instructions in the app: %v", err)
+	}
+	if read, err := view.Instructions(); err != nil || json.Unmarshal([]byte(read), held) != nil || held.Text != text.String() {
+		t.Fatalf("the app shows other standing instructions than Dana wrote: %v", err)
+	}
 }
 
 // One scheduled run of a CACHE case (10.9): its seed, whether it cuts a service, and the cuts it verified.
