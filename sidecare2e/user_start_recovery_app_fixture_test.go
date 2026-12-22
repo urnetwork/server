@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,9 +25,11 @@ import (
 // The replacement is normally admitted. There is deliberately no recovery UI,
 // code handling on that device, clock advance, CLI, or coverage for START-5 here.
 func TestE2eUserStart5HostedAppFixture(t *testing.T) {
+	closing := newCaseClose(t, "START-5", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space, _ := newUserRecoveryWorld(t, func(settings *WorldSettings) {
+			closing.join(settings)
 			settings.NetworkCount = 0
 			settings.Blocks = append(settings.Blocks, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge)
 		})
@@ -137,11 +140,30 @@ func TestE2eUserStart5HostedAppFixture(t *testing.T) {
 				return false, err
 			}
 			message, err := mail.Read(ctx, mailRead)
+			if err == nil && message != nil {
+				closing.Screens().Showed("recovered phone", "message", message.Entry.GetSubject()+"\n"+message.Text)
+			}
 			return err == nil && message != nil && message.RepoId == mailbox.MailboxId &&
 				bytes.Equal(message.Entry.GetId(), mailId.Bytes()) && message.Entry.GetMessageId() == entry.Entry.GetMessageId() &&
 				message.Entry.GetSubject() == subject && strings.TrimSpace(message.Text) == body, err
 		})
 		t.Log("the independent, normally admitted profile reopened the original signed file, vault note, and mailbox delivery")
+
+		assertUserRecoveryData(ctx, t, closing, phone.app, data)
+		capture := world.T3().Net().Capture()
+		closing.Plant(capture, "message subject", subject)
+		closing.Plant(capture, "message body", body)
+		closing.Screens().Says("recovered phone", "message", subject, body)
+		closing.inboxMessages(core.Mail, subject)
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: core.ConfigFollower().Client(),
+			deviceNames: map[sidecar.Id]string{ownerId: "laptop", mailReceiverId: "mail receiver", core.Identity().SidecarId: "recovered phone"},
+			files: []*caseRepoFile{{repo: core.EvsClient().Repo(data.repoId), path: userRecoveryPath,
+				versions: []*caseFileWrite{{"laptop", len(userRecoveryFile)}}}},
+			statements: slices.Concat(userRecoveryMailStatements, userRecoveryDataStatements,
+				[]string{"sidecar_admit by laptop", "recovery_bind by recovered phone"}),
+		})
+		closing.finish(ctx, t)
 	})
 }
 

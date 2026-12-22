@@ -46,6 +46,7 @@ const pay3BrokerProcessParent = "SIDECAR_E2E_PAY3_BROKER_PROCESS_PARENT"
 // The wallet worker, Stripe and ledger fixture exercise the account edges in
 // the parent. Metered inference uses the existing synthetic ledger report.
 func TestE2eUserPay3WalletAcrossBrokerProcesses(t *testing.T) {
+	run := readUserPayRun(t, "PAY-3", 1)
 	requireLoopbackOnly(t, "the broker process fixture")
 	if parent := os.Getenv(pay3BrokerProcessParent); parent != "" {
 		if parent != strconv.Itoa(os.Getppid()) {
@@ -72,7 +73,7 @@ func TestE2eUserPay3WalletAcrossBrokerProcesses(t *testing.T) {
 		}
 		return world
 	}
-	runComputeLedgerStripeTestWithWorld(t, nil, newWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		network := world.addNetwork(ctx, "pay3-broker-processes", 1, func(name string, settings *sidecar.SidecarSettings) {
 			world.configureStripeBuyer(name, settings)
@@ -186,6 +187,7 @@ func TestE2eUserPay3WalletAcrossBrokerProcesses(t *testing.T) {
 		}
 
 		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: initialCredits})
+		run.at(0, func() { world.restartBlock(WorldBlockEvs) })
 		world.settleInference(ctx, device, firstSpend)
 		world.book(ctx, networkId, 1)
 		review()
@@ -250,6 +252,7 @@ func TestE2eUserPay3WalletAcrossBrokerProcesses(t *testing.T) {
 			t.Fatalf("drain and reap the final broker: %v", err)
 		}
 	})
+	run.qualify(t, childOutput, ranChild)
 }
 
 type pay3BrokerProcessConfig struct {

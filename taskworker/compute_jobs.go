@@ -26,7 +26,8 @@ package taskworker
 //
 // What the jobs run on that sidecar/work cannot reach is installed for them (work.InstallComputeJobDeps): the
 // settings, the model mirror's store over the process's blob store, where vault configures one, compute_storage's
-// sample of the hosted store (compute_storage_sample.go), where this binary links MG2 and MG-C1, and a log.
+// sample of the hosted store (compute_storage_sample.go), where this binary links MG2 and MG-C1, and a log. Web
+// search's three runs are installed beside them (compute_search.go).
 
 import (
 	"context"
@@ -112,6 +113,7 @@ func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) 
 	deps := &work.ComputeJobDeps{Settings: runtime.settings, Log: evsBudgetLogger{}}
 	installComputeDirectTopUpRun(deps)
 	installComputeChainStopWatchRun(deps, runtime.linked)
+	installComputeReconcileRun(deps, runtime.linked)
 	if store, ok := server.LoadBlobStore(); ok && store != nil {
 		deps.ModelMirrorStore = server.NewComputeModelBlobStore(nil)
 	}
@@ -120,6 +122,10 @@ func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) 
 	deps.StorageSampler = newComputeStorageSampler()
 	installComputeTeeRecoveryRun(deps, runtime.linked)
 	removeDeps := work.InstallComputeJobDeps(deps)
+	removeSearch, err := installComputeSearchRuns(&computeSearchJobArgs{}, runtime.linked)
+	if err != nil {
+		glog.Errorf("[computejobs]web search's jobs are not installed, so their runs wait: %v\n", err)
+	}
 	// compute_auto_renew's Stripe and payer check, and the billing notices compute_auto_renew and compute_suspend owe
 	// (BAL-M12-11, BAL-M12-12)
 	controller.InstallComputeAutoRenew()
@@ -130,6 +136,7 @@ func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) 
 	lifetime.Go(func() {
 		<-ctx.Done()
 		removeDeps()
+		removeSearch()
 	})
 	registerComputeJobsOnce.Do(runtime.register)
 	runtime.start(ctx, lifetime)

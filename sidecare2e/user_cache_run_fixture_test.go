@@ -1,0 +1,714 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// What CACHE-1, CACHE-3, CACHE-4 and CACHE-5 share: a TEE model whose seller keeps repeated prefixes, on the hosted
+// test network. The policy, catalog, router, Harness, salts and the seller's own device half are the shipped ones. The
+// seller past that half is synthetic: it proves nothing about its hardware, answers from a script, and reads the very
+// bytes the half wrote into a cache that reports what it served.
+package sidecare2e
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+const (
+	// The sealed seller's instance every call of these cases lands on, which alone holds its cache.
+	userCacheInstance = "cache-instance"
+	// The seller's prices per million tokens in nano-USD: input at $1.00, input served from the cache at $0.10 and
+	// output at $4.00.
+	userCacheInputNanoUsd  = 1_000_000_000
+	userCacheCachedNanoUsd = 100_000_000
+	userCacheOutputNanoUsd = 4_000_000_000
+	// How the Harness's request for a summary begins.
+	userCacheSummaryRequest = "Summarize the conversation above for your own later use:"
+)
+
+// The run's settings a runner gave this case, nil outside the runner.
+type userCacheQualification struct {
+	name    string
+	variant string
+	seed    string
+	chaos   bool
+	faults  int
+	done    bool
+}
+
+// Reads what the runner asked for. These cases have one stack variant and no planned outage.
+func readUserCacheQualification(t testing.TB, name string) *userCacheQualification {
+	t.Helper()
+	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
+	variant, variantSet := os.LookupEnv("SIDECAR_E2E_VARIANT")
+	chaos, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
+	if !legSet && !variantSet && !chaosSet {
+		return nil
+	}
+	seedText := os.Getenv(worldBurstSeedEnv)
+	seed, err := strconv.ParseUint(seedText, 10, 64)
+	if leg != "stack" || variant != "default" || (chaos != "0" && chaos != "1") || err != nil || strconv.FormatUint(seed, 10) != seedText {
+		t.Fatalf("%s scheduling requires the default stack variant, an explicit chaos mode and a canonical decimal seed", name)
+	}
+	return &userCacheQualification{name: name, variant: variant, seed: seedText, chaos: chaos == "1"}
+}
+
+// Marks the whole journey done, so a case that returned early reports nothing.
+func (self *userCacheQualification) finish() {
+	if self != nil {
+		self.done = true
+	}
+}
+
+// Prints the line the runner reads.
+func (self *userCacheQualification) report(t testing.TB) {
+	t.Helper()
+	if self == nil || t.Failed() || t.Skipped() {
+		return
+	}
+	if !self.done {
+		t.Fatalf("%s did not complete the scheduled journey", self.name)
+	}
+	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":%q,"seed":%q,"chaos":%t,"faults":%d}`,
+		self.name, self.variant, self.seed, self.chaos, self.faults)
+}
+
+// Signs the world's policy again with edit applied, before the broker and the devices read it.
+func signUserCachePolicy(t testing.TB, world *directComputeWorld, edit func(*sidecar.ComputePolicy)) {
+	t.Helper()
+	policy := world.fakePolicy.NewPolicy(1)
+	policy.Direct.Providers = []*sidecar.ComputePolicyDirect{world.provider.PolicyDirect()}
+	edit(policy)
+	signed, err := world.fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	world.policy = signed
+	world.tickets.Publish(signed)
+}
+
+// Publishes the policy's TEE model as one that calls tools, reads images and serves repeated prefixes in steps of 128
+// tokens at a tenth of its input price, with edit applied to the whole list after.
+func publishUserCacheListing(t testing.TB, ctx context.Context, world *directComputeWorld, edit func(*protocol.InferCatalogAnswer)) {
+	t.Helper()
+	installBotHiringTee(t, ctx, world)
+	db, err := world.env.Db()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := computeservice.NewComputeCatalogStore(db, world.settings.Broker)
+	versions, err := store.Newest(ctx, 1)
+	if err != nil || len(versions) != 1 {
+		t.Fatalf("read the fixture broker catalog: %v", err)
+	}
+	version := versions[0]
+	changed := 0
+	for _, model := range version.Answer.Models {
+		if model.Provider != userTeeProvider {
+			continue
+		}
+		model.ContextWindow, model.MaxOutput = 200_000, 8192
+		model.Tools = true
+		model.Modalities = []string{"text", "image"}
+		model.InputNanoUsdPerMillion, model.CachedInputNanoUsdPerMillion = userCacheInputNanoUsd, userCacheCachedNanoUsd
+		model.OutputNanoUsdPerMillion = userCacheOutputNanoUsd
+		model.Cache = &protocol.InferCatalogCache{
+			Mode: protocol.InferCatalogCacheMode_INFER_CATALOG_CACHE_MODE_AUTOMATIC, MinPrefixTokens: 1024, StepTokens: 128,
+			ReadRenews: true, HonorsSalt: true, ReportsCached: true, BillsCached: true,
+			Affinity: protocol.InferCatalogCacheAffinity_INFER_CATALOG_CACHE_AFFINITY_CLIENT_PINNING,
+		}
+		changed += 1
+	}
+	if changed == 0 {
+		t.Fatal("the fixture catalog lists no TEE model")
+	}
+	if edit != nil {
+		edit(version.Answer)
+	}
+	version.Version += 1
+	version.PublishedTime = world.clock.Now()
+	version.Answer.Version = version.Version
+	version.Answer.PublishedMs = version.PublishedTime.UnixMilli()
+	if err := store.Publish(ctx, version); err != nil {
+		t.Fatal(err)
+	}
+	if err := world.Restart(worldBlockComputeLedger); err != nil {
+		t.Fatal(err)
+	}
+	world.awaitBroker(ctx)
+}
+
+// One request as the seller's instance read it, and what it answered with.
+type userCacheCall struct {
+	RunId, AgentId sidecar.Id
+	Model          string
+	SaltLine       string
+	// The body as the half wrote it, which the envelope would seal.
+	Body  []byte
+	Usage *computetest.FakePrefixCacheUsage
+	// The Harness asks for a summary of the run in this one, beside the run's own turns.
+	Summary bool
+}
+
+// The seller's instance, one for every device of a case: its cache, its script and each request it read.
+type userCacheSeller struct {
+	cache *computetest.FakePrefixCache
+	model *computetest.ScriptedModel
+	// answers the Harness's summary requests, which it may send while a turn runs
+	summaries *computetest.ScriptedModel
+
+	stateLock sync.Mutex
+	calls     []*userCacheCall
+}
+
+// A seller whose cache is on the run's clock and keeps an entry for lifetime past its last read.
+func newUserCacheSeller(t testing.TB, clock sidecar.Clock, edit func(*computetest.FakePrefixCacheSettings)) *userCacheSeller {
+	t.Helper()
+	settings := computetest.DefaultFakePrefixCacheSettings(computetest.FakePrefixCacheChatCompletions)
+	settings.Scope = computetest.FakePrefixCacheScopeInstance
+	settings.ReadRenews = true
+	if edit != nil {
+		edit(settings)
+	}
+	cache, err := computetest.NewFakePrefixCache(settings, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seller := &userCacheSeller{cache: cache}
+	for _, model := range []**computetest.ScriptedModel{&seller.model, &seller.summaries} {
+		// attestations are read against the device's own clock
+		if *model, err = computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Clock: sidecar.RealClock{}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return seller
+}
+
+// Adds turns to the script.
+func (self *userCacheSeller) script(t testing.TB, turns ...*computetest.ScriptedTurn) {
+	t.Helper()
+	if err := self.model.Script(turns...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Adds the answers to the next summary requests.
+func (self *userCacheSeller) summarize(t testing.TB, texts ...string) {
+	t.Helper()
+	for _, text := range texts {
+		if err := self.summaries.Script(userCacheText(text)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The requests read so far, in order; agentId's alone where one is given.
+func (self *userCacheSeller) called(agentIds ...sidecar.Id) []*userCacheCall {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	calls := []*userCacheCall{}
+	for _, call := range self.calls {
+		if len(agentIds) == 0 || call.AgentId == agentIds[0] {
+			calls = append(calls, call)
+		}
+	}
+	return calls
+}
+
+// The path one device reaches the seller by, with the device's own salts and the seller's registered half.
+type userCachePath struct {
+	seller *userCacheSeller
+	core   *sidecar.Sidecar
+	half   sidecar.InferProviderHalf
+}
+
+// The path from core to the seller, through the half the shipped TEE path takes for it.
+func (self *userCacheSeller) path(t testing.TB, core *sidecar.Sidecar) *userCachePath {
+	t.Helper()
+	half, err := sidecar.InferRegisteredProviderHalfForTest(userTeeProvider, sidecar.DefaultInferSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &userCachePath{seller: self, core: core, half: half}
+}
+
+// The body of request for the seller's instance, as the shipped path writes it: the run's salt line apart, first.
+func (self *userCachePath) body(call *sidecar.InferCall) (string, []byte, error) {
+	provider := call.Policy.Provider(call.Entry.Provider)
+	if provider == nil {
+		return "", nil, errors.New("the call's signed policy does not name the seller")
+	}
+	salts, err := self.core.InferRunSalts()
+	if err != nil {
+		return "", nil, err
+	}
+	line, salted, err := salts.SaltRequest(call.Request)
+	if err != nil {
+		return "", nil, err
+	}
+	saltedCall := *call
+	saltedCall.Request = salted
+	request, err := self.half.BuildRequest(&sidecar.InferProviderRequestArgs{
+		Call: &saltedCall, ProviderModelId: provider.ProviderModelId(call.Entry.Model),
+		EffortParameter: self.half.Efforts()[call.Effort], CacheSaltLine: line,
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	return line, request.Body, nil
+}
+
+// See InferRemotePath: the shipped router has admitted the call under the signed policy.
+func (self *userCachePath) Infer(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
+	provider := call.Policy.Provider(call.Entry.Provider)
+	if provider == nil || len(provider.Profiles) == 0 || call.Policy.ProfileRevoked(provider.Profiles[0].Id) {
+		return &sidecar.InferError{Code: sidecar.InferErrorTeeUnverified, Model: call.Name, Message: "the signed policy pins no profile for the fixture instance"}
+	}
+	line, body, err := self.body(call)
+	if err != nil {
+		return err
+	}
+	sidecar.InferObserveCacheBodyForTest(ctx, body)
+	usage, err := self.seller.cache.Observe(computetest.FakePrefixCacheKey{Instance: userCacheInstance}, body)
+	if err != nil {
+		return err
+	}
+	read := &userCacheCall{Model: call.Name, SaltLine: line, Body: body, Usage: usage}
+	if messages := call.Request.Messages; len(messages) != 0 {
+		read.Summary = strings.HasPrefix(messages[len(messages)-1].Text(), userCacheSummaryRequest)
+	}
+	if call.Request.RunId != nil {
+		read.RunId = *call.Request.RunId
+	}
+	if call.Request.AgentId != nil {
+		read.AgentId = *call.Request.AgentId
+	}
+	self.seller.stateLock.Lock()
+	self.seller.calls = append(self.seller.calls, read)
+	self.seller.stateLock.Unlock()
+
+	profile := provider.Profiles[0]
+	providerModelId := provider.ProviderModelId(call.Entry.Model)
+	evidence, key := sha256.Sum256([]byte(userTeeEvidence)), sha256.Sum256([]byte(userTeeKeyLabel))
+	emit(&sidecar.InferEvent{Kind: sidecar.InferEventStart})
+	emit(&sidecar.InferEvent{Kind: sidecar.InferEventAttestation, Attest: &protocol.AttestationResult{
+		Provider: provider.Id, Label: string(provider.Label), Scheme: userTeeScheme, Cpu: profile.Cpu, ProfileId: profile.Id,
+		ProfileReview: profile.Review, PolicyVersion: call.Policy.Version, EvidenceSha256: evidence[:], KeySha256: key[:],
+		InstanceId: userCacheInstance, VerifiedMillis: self.seller.model.Clock().Now().UnixMilli(), Verifier: "fixture",
+		ProviderModelId: providerModelId,
+	}})
+	model := self.seller.model
+	if read.Summary {
+		model = self.seller.summaries
+	}
+	answer, err := self.answer(ctx, model, call, providerModelId, usage)
+	if err != nil {
+		return err
+	}
+	end, err := self.half.ReadStream(ctx, &sidecar.InferProviderAnswer{
+		StatusCode: http.StatusOK, Header: http.Header{}, Body: strings.NewReader(string(answer)), ProviderModelId: providerModelId,
+	}, emit)
+	if err != nil {
+		return err
+	}
+	if end.Usage == nil || !end.Complete {
+		return errors.New("the seller's half read no usage from a whole answer")
+	}
+	counted := *end.Usage
+	counted.ChargeNanoUsd = userCacheCharge(call.Entry.Remote, &counted)
+	emit(&sidecar.InferEvent{Kind: sidecar.InferEventUsage, Usage: &counted})
+	return nil
+}
+
+// The scripted turn for call as the seller's own API answers it, with what the cache served in its usage.
+func (self *userCachePath) answer(ctx context.Context, model *computetest.ScriptedModel, call *sidecar.InferCall, providerModelId string, usage *computetest.FakePrefixCacheUsage) ([]byte, error) {
+	text, reasoning := strings.Builder{}, strings.Builder{}
+	toolCalls := []map[string]any{}
+	outputTokens, reasoningTokens := int64(0), int64(0)
+	if err := model.Generate(ctx, call, func(event *sidecar.InferEvent) {
+		switch event.Kind {
+		case sidecar.InferEventText:
+			text.WriteString(event.Text)
+		case sidecar.InferEventReasoning:
+			reasoning.WriteString(event.Text)
+		case sidecar.InferEventToolCallEnd:
+			toolCalls = append(toolCalls, map[string]any{"id": event.ToolCall.Id, "type": "function",
+				"function": map[string]any{"name": event.ToolCall.Name, "arguments": event.ToolCall.Arguments}})
+		case sidecar.InferEventUsage:
+			outputTokens, reasoningTokens = int64(event.Usage.OutputTokens), int64(event.Usage.ReasoningTokens)
+		}
+	}); err != nil {
+		return nil, err
+	}
+	counted, err := computetest.FakePrefixCacheUsageJson(computetest.FakePrefixCacheChatCompletions, usage, outputTokens, reasoningTokens)
+	if err != nil {
+		return nil, err
+	}
+	message, finish := map[string]any{"role": "assistant", "content": text.String()}, "stop"
+	if reasoning.Len() != 0 {
+		message["reasoning_content"] = reasoning.String()
+	}
+	if len(toolCalls) != 0 {
+		message["tool_calls"], finish = toolCalls, "tool_calls"
+	}
+	return json.Marshal(map[string]any{
+		"id": "cache-fixture", "object": "chat.completion", "model": providerModelId,
+		"choices": []any{map[string]any{"index": 0, "message": message, "finish_reason": finish}},
+		"usage":   json.RawMessage(counted),
+	})
+}
+
+// What usage costs at the catalog's prices, rounded up to a nano-USD.
+func userCacheCharge(model *sidecar.InferRemoteModel, usage *sidecar.InferUsage) uint64 {
+	shortWrite, longWrite := model.Cache.WritePrices()
+	total := usage.FreshInputTokens()*uint64(model.InputNanoUsdPerMillion) + usage.CachedTokens*uint64(model.CachedInputNanoUsdPerMillion) +
+		(usage.CacheWriteTokens-usage.CacheWriteLongTokens)*uint64(shortWrite) + usage.CacheWriteLongTokens*uint64(longWrite) +
+		usage.OutputTokens*uint64(model.OutputNanoUsdPerMillion)
+	return (total + 999_999) / 1_000_000
+}
+
+// Installs core's ordinary router over the signed fixture catalog, its TEE calls going to the seller, with edit applied.
+func (self *userCacheSeller) install(t testing.TB, ctx context.Context, world *directComputeWorld, caller *directComputeCaller, edit func(*sidecar.EnrolledDirectInferTestArgs)) *userCachePath {
+	t.Helper()
+	core := caller.device.Sidecar()
+	path := self.path(t, core)
+	args := &sidecar.EnrolledDirectInferTestArgs{
+		Device: core, Policy: caller.policyDevice.Gate, PolicyStore: caller.policyDevice.Store, BrokerHttp: world.apiClient(),
+		Egress: caller.egress, ProviderRoots: world.provider.RootCAs(), Marks: directFixtureMarks{device: core}, TeePath: path,
+	}
+	if edit != nil {
+		edit(args)
+	}
+	infer, err := sidecar.NewEnrolledDirectInferForTest(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := infer.InstallOnDevice(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// A turn that answers with text.
+func userCacheText(text string) *computetest.ScriptedTurn {
+	return &computetest.ScriptedTurn{Text: []string{text}, Usage: &sidecar.InferUsage{InputTokens: 1, OutputTokens: uint64(len(text)/4 + 1)}}
+}
+
+// A turn that makes one tool call with arguments as JSON.
+func userCacheTool(t testing.TB, id string, name string, arguments any) *computetest.ScriptedTurn {
+	t.Helper()
+	encoded, err := json.Marshal(arguments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{{Id: id, Name: name, Arguments: string(encoded)}},
+		Usage: &sidecar.InferUsage{InputTokens: 1, OutputTokens: uint64(len(encoded)/4 + 1)}}
+}
+
+// A request's prefix as the seller's cache reads it, block by block and each block's bytes as sent: the system message,
+// the tools, then every other message; and how many of the blocks are the head's.
+type userCacheBlocks struct {
+	Blocks [][]byte
+	Head   int
+	Tools  int
+}
+
+// The blocks of a Chat Completions body.
+func userCacheBlocksOf(t testing.TB, body []byte) *userCacheBlocks {
+	t.Helper()
+	sent := &struct {
+		Messages []json.RawMessage `json:"messages"`
+		Tools    []json.RawMessage `json:"tools"`
+	}{}
+	if err := json.Unmarshal(body, sent); err != nil || len(sent.Messages) < 2 {
+		t.Fatalf("the seller's request does not read back as its API's body: %v", err)
+	}
+	blocks := &userCacheBlocks{Blocks: [][]byte{sent.Messages[0]}, Tools: len(sent.Tools)}
+	for _, tool := range sent.Tools {
+		blocks.Blocks = append(blocks.Blocks, tool)
+	}
+	blocks.Head = len(blocks.Blocks)
+	for _, message := range sent.Messages[1:] {
+		blocks.Blocks = append(blocks.Blocks, message)
+	}
+	return blocks
+}
+
+// The head's bytes.
+func (self *userCacheBlocks) head() []byte {
+	head := []byte{}
+	for _, block := range self.Blocks[:self.Head] {
+		head = append(head, block...)
+	}
+	return head
+}
+
+// How many of earlier's blocks this request starts with, byte for byte.
+func (self *userCacheBlocks) shared(earlier *userCacheBlocks) int {
+	count := 0
+	for count < len(earlier.Blocks) && count < len(self.Blocks) && string(earlier.Blocks[count]) == string(self.Blocks[count]) {
+		count += 1
+	}
+	return count
+}
+
+// The first block holding text, -1 for none.
+func (self *userCacheBlocks) index(text string) int {
+	for i, block := range self.Blocks {
+		if strings.Contains(string(block), text) {
+			return i
+		}
+	}
+	return -1
+}
+
+// Requires this request to start with every block of earlier, naming the first that moved.
+func (self *userCacheBlocks) requireStarts(t testing.TB, name string, earlier *userCacheBlocks) {
+	t.Helper()
+	if shared := self.shared(earlier); shared != len(earlier.Blocks) {
+		now := "(none)"
+		if shared < len(self.Blocks) {
+			now = string(self.Blocks[shared])
+		}
+		t.Fatalf("%s: block %d of %d moved:\n was %s\n now %s", name, shared, len(earlier.Blocks), userCacheClip(string(earlier.Blocks[shared])), userCacheClip(now))
+	}
+}
+
+// text short enough for a failure's line.
+func userCacheClip(text string) string {
+	const limit = 2000
+	if len(text) <= limit {
+		return text
+	}
+	return fmt.Sprintf("%s... (%d bytes)", text[:limit], len(text))
+}
+
+// Dana's network for one of these cases: her devices on the private broker and the signed fixture policy, and her vault.
+type userCacheNetwork struct {
+	*WorldNetwork
+	world   *directComputeWorld
+	vaultId sidecar.Id
+	callers []*directComputeCaller
+	records []*sidecar.SidecarRecord
+}
+
+// Enrolls count devices with their settings edited before each starts, binds each one's record to Dana's vault and
+// points each at the signed fixture policy.
+func newUserCacheNetwork(t testing.TB, ctx context.Context, world *directComputeWorld, name string, count int, configure func(int, *sidecar.SidecarSettings)) *userCacheNetwork {
+	t.Helper()
+	account, err := world.T3().AddNetwork(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := world.VerifyNetwork(ctx, &WorldNetwork{T3Network: account}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	made := 0
+	network, err := world.addNetworkDevices(ctx, account, count, func(deviceName string, settings *sidecar.SidecarSettings) {
+		world.configureDirectDevice(deviceName, settings)
+		if configure != nil {
+			configure(made, settings)
+		}
+		made += 1
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	world.awaitApiProjection(ctx, network.Clients[len(network.Clients)-1])
+	for _, device := range network.Clients {
+		if _, err := device.EvsClient(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	vaultId, err := createWorldMemberVault(ctx, network)
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitWorldRepoKeys(t, ctx, world.World, network, vaultId)
+	identity := network.Owner().Sidecar().Identity()
+	world.paidLot(ctx, identity.NetworkId, directFixtureFunding)
+	world.ledger.allowNetwork(identity.NetworkId)
+	dana := &userCacheNetwork{WorldNetwork: network, world: world, vaultId: vaultId}
+	for _, device := range network.Clients {
+		dana.callers = append(dana.callers, world.attachDirectCaller(ctx, device))
+		dana.records = append(dana.records, bindUserMailApprovalRecord(ctx, t, device, vaultId))
+	}
+	return dana
+}
+
+// A device's Harness on clock, with the fewest retries the settings allow. The seller keeps every request it reads, so a
+// repeated one fails a case's count.
+func userCacheHarnessSettings(settings *sidecar.SidecarSettings, clock sidecar.Clock) {
+	if settings.Harness == nil {
+		settings.Harness = sidecar.DefaultHarnessSettings()
+	}
+	settings.Harness.RetryCount = 1
+	settings.Harness.SetClockForTest(clock)
+}
+
+// The run's events from the Harness, as a person's view of the agent receives them.
+type userCacheEvents struct {
+	events chan *sidecar.HarnessEvent
+}
+
+// Listens to agent until the case ends.
+func newUserCacheEvents(t testing.TB, agent sidecar.HarnessAgent) *userCacheEvents {
+	t.Helper()
+	listening := &userCacheEvents{events: make(chan *sidecar.HarnessEvent, 4096)}
+	t.Cleanup(agent.Subscribe(func(event *sidecar.HarnessEvent) {
+		select {
+		case listening.events <- event:
+		default:
+			t.Errorf("the case's listener fell behind at event %s", event.Type)
+		}
+	}))
+	return listening
+}
+
+// The events up to and including the next of kind.
+func (self *userCacheEvents) until(t testing.TB, ctx context.Context, kind sidecar.HarnessEventType) []*sidecar.HarnessEvent {
+	t.Helper()
+	seen := []*sidecar.HarnessEvent{}
+	for {
+		select {
+		case event := <-self.events:
+			seen = append(seen, event)
+			if event.Type == kind {
+				return seen
+			}
+		case <-ctx.Done():
+			last := []string{}
+			for _, event := range seen[max(0, len(seen)-8):] {
+				last = append(last, userCacheEventText(event))
+			}
+			t.Fatalf("wait for the Harness's %s: %v; it last sent %s", kind, ctx.Err(), strings.Join(last, "\n"))
+		}
+	}
+}
+
+// An event's JSON, short enough for a failure's line.
+func userCacheEventText(event *sidecar.HarnessEvent) string {
+	encoded, err := event.Json()
+	if err != nil {
+		return string(event.Type) + ": " + err.Error()
+	}
+	return userCacheClip(string(encoded))
+}
+
+// Requires the last of events to be a run that ended as asked, not on an error or a limit.
+func userCacheRequireSettled(t testing.TB, name string, events []*sidecar.HarnessEvent) {
+	t.Helper()
+	stop := ""
+	if last := events[len(events)-1]; !last.Decode("stopReason", &stop) || stop != sidecar.HarnessStopEnded {
+		t.Fatalf("%s settled as %q: %s", name, stop, userCacheEventText(last))
+	}
+}
+
+// Starts an agent from Dana's app and answers the Harness's own view of it.
+func newUserCacheAgent(t testing.TB, view *sdk.SidecarHarness, harness *sidecar.Harness, specJson string) sidecar.HarnessAgent {
+	t.Helper()
+	idText, err := view.NewAgent(specJson)
+	if err != nil {
+		t.Fatalf("start the agent from the app: %v", err)
+	}
+	id, err := sidecar.ParseId(idText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, ok := harness.Agent(id)
+	if !ok {
+		t.Fatal("the app's agent is not the Harness's")
+	}
+	return agent
+}
+
+// Sends Dana's prompt from the app and waits until the agent has answered it, with the events in between.
+func userCachePrompt(t testing.TB, ctx context.Context, view *sdk.SidecarHarness, agent sidecar.HarnessAgent, events *userCacheEvents, text string) []*sidecar.HarnessEvent {
+	t.Helper()
+	if err := view.Prompt(agent.Id().String(), text); err != nil {
+		t.Fatalf("prompt %s from the app: %v", agent.Name(), err)
+	}
+	seen := events.until(t, ctx, sidecar.HarnessEventAgentSettled)
+	userCacheRequireSettled(t, agent.Name(), seen)
+	return seen
+}
+
+// Requires everything of two bodies but their messages and tools to be the same: the settings a provider's cache counts.
+func userCacheRequireSettings(t testing.TB, name string, earlier []byte, later []byte) {
+	t.Helper()
+	members := func(body []byte) map[string]json.RawMessage {
+		object := map[string]json.RawMessage{}
+		if err := json.Unmarshal(body, &object); err != nil {
+			t.Fatal(err)
+		}
+		delete(object, "messages")
+		delete(object, "tools")
+		return object
+	}
+	before, after := members(earlier), members(later)
+	if len(before) != len(after) {
+		t.Fatalf("%s has %d settings, the one before %d", name, len(after), len(before))
+	}
+	for member, value := range before {
+		if string(after[member]) != string(value) {
+			t.Fatalf("%s sends %s as %s, the one before %s", name, member, after[member], value)
+		}
+	}
+}
+
+// The cache miss label of the one call among events, empty for none.
+func userCacheMissOf(t testing.TB, events []*sidecar.HarnessEvent) string {
+	t.Helper()
+	labels := userCacheMissesOf(events)
+	if len(labels) != 1 {
+		t.Fatalf("%d calls reported usage, want one", len(labels))
+	}
+	return labels[0]
+}
+
+// Each call's cache miss label among events, in order, empty for a call with none.
+func userCacheMissesOf(events []*sidecar.HarnessEvent) []string {
+	labels := []string{}
+	for _, event := range events {
+		if event.Type != sidecar.HarnessEventUsage {
+			continue
+		}
+		label := ""
+		if miss := event.CacheMiss(); miss != nil {
+			label = miss.Text()
+		}
+		labels = append(labels, label)
+	}
+	return labels
+}
+
+// The share of a call's input the seller's cache served.
+func userCacheShareOf(usage *computetest.FakePrefixCacheUsage) float64 {
+	if usage.InputTokenCount == 0 {
+		return 0
+	}
+	return float64(usage.ReadTokenCount) / float64(usage.InputTokenCount)
+}
+
+// The folder the Harness made under workspaces for its one agent.
+func userCacheWorkspaceOf(t testing.TB, workspaces string) string {
+	t.Helper()
+	entries, err := os.ReadDir(workspaces)
+	if err != nil || len(entries) != 1 || !entries[0].IsDir() {
+		t.Fatalf("find the agent's workspace: %d entries, %v", len(entries), err)
+	}
+	return filepath.Join(workspaces, entries[0].Name())
+}

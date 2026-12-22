@@ -31,7 +31,9 @@ type directFixtureLedger struct {
 	stateLock   sync.Mutex
 	networks    map[sidecar.Id]bool
 	budgetLines map[sidecar.Id][]*computemodel.ComputeBudgetLine
-	holds       map[sidecar.Id]computeservice.ComputeDirectHoldRequest
+	// Every network's lines by who a call is for, nil for the defaults.
+	resolveLines func(subjects *computeledger.ComputeBudgetSubjects) []*computemodel.ComputeBudgetLine
+	holds        map[sidecar.Id]computeservice.ComputeDirectHoldRequest
 }
 
 func newDirectFixtureLedger(world *computeLedgerWorld) *directFixtureLedger {
@@ -71,10 +73,20 @@ func (self *directFixtureLedger) setBudget(networkId sidecar.Id, line *computemo
 	self.budgetLines[networkId] = []*computemodel.ComputeBudgetLine{line}
 }
 
+// Gives each call the lines that bind its own agent, device and member.
+func (self *directFixtureLedger) setLines(resolve func(subjects *computeledger.ComputeBudgetSubjects) []*computemodel.ComputeBudgetLine) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.resolveLines = resolve
+}
+
 func (self *directFixtureLedger) budgets(ctx context.Context, subjects *computeledger.ComputeBudgetSubjects) ([]*computemodel.ComputeBudgetLine, error) {
 	lines := func() []*computemodel.ComputeBudgetLine {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
+		if self.resolveLines != nil {
+			return self.resolveLines(subjects)
+		}
 		return self.budgetLines[subjects.NetworkId]
 	}()
 	if lines != nil {
@@ -111,6 +123,7 @@ func (self *directFixtureLedger) Hold(ctx context.Context, request *computeservi
 		refusal := computeledger.ComputeRefusalAnswer(answer.Refusal)
 		result.Refusal = &computeservice.ComputeRefusal{
 			Code: computeservice.ComputeRefusalCode(refusal.Code), Reason: refusal.Reason, RetryAfter: refusal.RetryAfter,
+			Budget: refusal.Budget, Period: refusal.Period,
 		}
 	}
 	if answer.Admitted {
@@ -148,14 +161,26 @@ type directFixtureEvents struct {
 	stateLock sync.Mutex
 	calls     []*sidecar.InferDirectCall
 	reports   []*sidecar.InferDirectReceiptReport
+	handOff   func(ctx context.Context, call *sidecar.InferDirectCall)
 }
 
 // The test delivers the captured call later, so there is no synchronous charge.
-func (self *directFixtureEvents) Keep(_ context.Context, call *sidecar.InferDirectCall) *sidecar.InferDirectCharge {
+func (self *directFixtureEvents) Keep(ctx context.Context, call *sidecar.InferDirectCall) *sidecar.InferDirectCharge {
+	self.stateLock.Lock()
+	self.calls = append(self.calls, call)
+	handOff := self.handOff
+	self.stateLock.Unlock()
+	if handOff != nil {
+		handOff(ctx, call)
+	}
+	return nil
+}
+
+// Runs handOff on each later call before the answer's end reaches its caller.
+func (self *directFixtureEvents) onKeep(handOff func(ctx context.Context, call *sidecar.InferDirectCall)) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	self.calls = append(self.calls, call)
-	return nil
+	self.handOff = handOff
 }
 
 func (self *directFixtureEvents) ReportReceipt(_ context.Context, report *sidecar.InferDirectReceiptReport) {
