@@ -53,6 +53,7 @@ func TestE2eUserTmpl7Refused(t *testing.T) {
 		if raw, err := world.laptop.app.Programs().Preview(request); err != nil {
 			t.Fatalf("the true release's Guardrails: %s %v", raw, err)
 		}
+		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplChecksCanary, "repository": "acme/web", "finding": "noExplicitAny"})
 		qualification.checkpoint(t, world.World)
 		qualification.finish(t)
 	})
@@ -118,6 +119,7 @@ func TestE2eUserTmpl9Update(t *testing.T) {
 		if counts := marks(); len(counts) != 1 || counts["staticcheck"] != 1 {
 			t.Fatalf("the marks after golangci-lint changed: %v", counts)
 		}
+		checkUserReviewPrivate(t, world.World, map[string]string{"source": "sleeping for 10 nanoseconds", "repository": repository, "finding": "boolExprSimplify", "mark": "not_useful"})
 		qualification.checkpoint(t, world.World)
 		qualification.finish(t)
 	})
