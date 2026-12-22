@@ -38,22 +38,26 @@ const (
 	botHiringRepeatedAnswer  = "The note still says Thursday."
 	botHiringTeeInstructions = "Verify the studio date against the fixture."
 	botHiringCombinedAnswer  = "The reviewers agree that Thursday is available."
+	botHiringAfterCharge     = "after the direct child's charge"
+	botHiringAfterCombined   = "after the combined answer"
 )
 
 // The lead and three children complete the private assignment. Dana's phone
 // independently opens the signed results and the model's combined answer.
 func TestE2eUserBot2(t *testing.T) {
-	testUserBotHiring(t, true)
+	schedule := readUserBotSchedule(t, "BOT-2", []string{"default"}, []string{botHiringAfterCharge, botHiringAfterCombined})
+	t.Cleanup(func() { schedule.report(t) })
+	testUserBotHiring(t, true, schedule)
 }
 
 // The native lead and its children use the real tool loop, vault, model policy
 // and paid balance. The web tool, TEE path and direct settlement bridge are
 // private fixtures at the corresponding unshipped boundaries.
 func TestE2eUserBot2HostedHiring(t *testing.T) {
-	testUserBotHiring(t, false)
+	testUserBotHiring(t, false, nil)
 }
 
-func testUserBotHiring(t *testing.T, verifyRecord bool) {
+func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedule) {
 	t.Helper()
 	childRepeat := computetest.NewScriptedStall(0)
 	defer childRepeat.Release()
@@ -221,6 +225,18 @@ func testUserBotHiring(t *testing.T, verifyRecord bool) {
 			t.Fatal("the private web response should taint its reader before the lead consumes the answer")
 		}
 		checkBotHiringCharge(t, ctx, world, laptop, phone, direct, trace, budgetId, billingAgentId)
+		// the phone reads the direct child's signed card afresh
+		phoneReads := func(ctx context.Context) (string, error) {
+			card, err := phoneAgents.Card(ctx, sidecar.AgentName(botHiringDirect))
+			if err != nil {
+				return "", err
+			}
+			if _, err := phone.device.Sidecar().EvsClient().Repo(person.AgentsRepoId).List(ctx, &sidecar.EvsReadArgs{Fresh: true}); err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("%s %s", card.Card.AgentId, card.WriterSidecarId), nil
+		}
+		schedule.at(ctx, t, world.World, botHiringAfterCharge, phoneReads)
 
 		prompt("Combine the field note with a TEE review.")
 		idle()
@@ -242,6 +258,7 @@ func testUserBotHiring(t *testing.T, verifyRecord bool) {
 		}
 		trace.requireAnswer(t, lead, botHiringCombinedAnswer)
 		checkBotHiringGraph(t, ctx, phoneAgents, billingAgentId)
+		schedule.at(ctx, t, world.World, botHiringAfterCombined, phoneReads)
 
 		prompt("Stop the TEE reviewer and recheck the note.")
 		idle()
@@ -266,6 +283,7 @@ func testUserBotHiring(t *testing.T, verifyRecord bool) {
 		if verifyRecord {
 			checkBotHiringSignedOutcome(ctx, t, record, phone.device.Sidecar(), budgetIdentity.SidecarId, script, lead, direct, reader, tee)
 		}
+		schedule.finish(t)
 	})
 }
 

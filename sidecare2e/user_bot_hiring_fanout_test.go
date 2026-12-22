@@ -5,6 +5,7 @@ package sidecare2e
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -99,6 +100,9 @@ func TestE2eUserBot2HostedFanout(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		ended := make(chan string, 1)
+		unsubscribe := harness.Subscribe(botHiringEndings(ended))
+		defer unsubscribe()
 		children := make([]sidecar.HarnessAgent, 0, count)
 		for index := range count {
 			child, err := harness.Launch(ctx, lead.Id(), &sidecar.HarnessLaunchSpec{
@@ -115,6 +119,8 @@ func TestE2eUserBot2HostedFanout(t *testing.T) {
 			select {
 			case id := <-engine.entered:
 				initialIds[id] = true
+			case shown := <-ended:
+				t.Fatalf("a child ended before its first model call: %s", shown)
 			case <-ctx.Done():
 				t.Fatalf("wait for the first %d work slots: %v", limit, ctx.Err())
 			}
@@ -145,6 +151,29 @@ func TestE2eUserBot2HostedFanout(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Sends ended the first settled run's last events, as the app shows them.
+func botHiringEndings(ended chan<- string) func(event *sidecar.HarnessEvent) {
+	var stateLock sync.Mutex
+	agentShown := map[string][]string{}
+	return func(event *sidecar.HarnessEvent) {
+		text, err := event.Json()
+		if err != nil {
+			text = []byte(err.Error())
+		}
+		stateLock.Lock()
+		defer stateLock.Unlock()
+		shown := agentShown[event.Agent]
+		shown = append(shown[max(0, len(shown)-userBotFileShownEvents+1):], string(text))
+		agentShown[event.Agent] = shown
+		if event.Type == sidecar.HarnessEventAgentSettled {
+			select {
+			case ended <- strings.Join(shown, "\n"):
+			default:
+			}
+		}
+	}
 }
 
 type botHiringFanoutEngine struct {
