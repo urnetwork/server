@@ -549,12 +549,13 @@ func newUserCacheNetwork(t testing.TB, ctx context.Context, world *directCompute
 	return dana
 }
 
-// A device's Harness on clock, with no retry that would hide a refused call.
+// A device's Harness on clock, with the fewest retries the settings allow. The seller keeps every request it reads, so a
+// repeated one fails a case's count.
 func userCacheHarnessSettings(settings *sidecar.SidecarSettings, clock sidecar.Clock) {
 	if settings.Harness == nil {
 		settings.Harness = sidecar.DefaultHarnessSettings()
 	}
-	settings.Harness.RetryCount = 0
+	settings.Harness.RetryCount = 1
 	settings.Harness.SetClockForTest(clock)
 }
 

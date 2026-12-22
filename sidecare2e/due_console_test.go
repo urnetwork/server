@@ -92,11 +92,15 @@ func (self *dueConsole) read() {
 	}
 }
 
-// What the console shows, without its control sequences.
+// What the console shows, without its control sequences. A screen ends by
+// placing the cursor. Until then the one before it is still shown.
 func (self *dueConsole) shown() (string, bool, <-chan struct{}) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	drawn := self.output
+	if last := strings.LastIndex(string(drawn), dueConsoleClear); last > 0 && drawn[len(drawn)-1] == 'H' {
+		drawn = drawn[last:]
+	}
 	var text strings.Builder
 	for i := 0; i < len(drawn); i++ {
 		if drawn[i] != '\x1b' || i+1 >= len(drawn) || drawn[i+1] != '[' {
@@ -142,15 +146,15 @@ func (self *dueConsole) press(t testing.TB, keys string) {
 	}
 }
 
-// Type text after what the line already holds, one key at a time, and answer
-// how long each took to show.
-func (self *dueConsole) echo(ctx context.Context, t testing.TB, line, text string) []time.Duration {
+// Type text on the empty prompt, one key at a time, and answer how long each
+// took to show.
+func (self *dueConsole) echo(ctx context.Context, t testing.TB, text string) []time.Duration {
 	t.Helper()
 	var took []time.Duration
 	for i := range len(text) {
 		begun := time.Now()
 		self.press(t, text[i:i+1])
-		want := line + text[:i+1]
+		want := "> " + text[:i+1]
 		self.await(ctx, t, "the keys "+want, func(shown string) bool { return strings.Contains(shown, want) })
 		took = append(took, time.Since(begun))
 	}

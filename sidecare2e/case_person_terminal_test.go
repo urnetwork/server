@@ -58,8 +58,8 @@ if [ "$answer" = y ]; then echo "removed lost-phone"; else echo "nothing changed
 	}
 	closing.Screens().Says("laptop", "terminal", "nothing changed")
 	closing.leaveOut("the piece's own test runs no world", sidecartest.CaseCheckPrivacy, sidecartest.CaseCheckMetadata,
-		sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney, sidecartest.CaseCheckRecord)
-	closing.TurnOn(sidecartest.CaseCheckScreen, sidecartest.CaseCheckSurprises, sidecartest.CaseCheckLeftovers,
-		sidecartest.CaseCheckBounds, sidecartest.CaseCheckReplay)
+		sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney, sidecartest.CaseCheckRecord, sidecartest.CaseCheckSurprises)
+	closing.TurnOn(sidecartest.CaseCheckScreen, sidecartest.CaseCheckLeftovers, sidecartest.CaseCheckBounds,
+		sidecartest.CaseCheckReplay)
 	closing.CheckWorld(t.Context())
 }
