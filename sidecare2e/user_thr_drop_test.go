@@ -20,6 +20,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
 const (
@@ -89,8 +90,11 @@ func thr12NameDevices(ctx context.Context, t testing.TB, desk *dueDesk) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pin, err := desk.laptop.Follower().Client().ConfirmedWriter().SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
-		return head.WithFile(sidecar.ConfigHeadNamesPath, encoded)
+	// opening the desk saved a base too, and the network takes one a minute
+	pin, err := saveWorldBase(ctx, desk.world.settings.RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+		return desk.laptop.Follower().Client().ConfirmedWriter().SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
+			return head.WithFile(sidecar.ConfigHeadNamesPath, encoded)
+		})
 	})
 	if err != nil {
 		t.Fatalf("name Sam's devices: %v", err)
