@@ -46,8 +46,8 @@ func (self *userPlanWorld) nameDevices(t testing.TB, ctx context.Context, team *
 	}
 }
 
-// Ana's saved policy: users may leave through exit, and egress is what the team lets its model calls take.
-func (self *userPlanWorld) saveExitPolicy(t testing.TB, ctx context.Context, team *WorldTeam, owner *sidecart3.T3Device, egress sidecar.AclComputeModelEgress, exit *userPlanDevice, users ...*userPlanDevice) {
+// A policy: users may leave through exit, and egress is what the network lets its model calls take.
+func (self *userPlanWorld) exitPolicy(t testing.TB, egress sidecar.AclComputeModelEgress, exit *userPlanDevice, users ...*userPlanDevice) string {
 	t.Helper()
 	selector := func(device *userPlanDevice) string {
 		return "sidecar:" + device.Sidecar().Identity().SidecarId.String()
@@ -66,9 +66,7 @@ func (self *userPlanWorld) saveExitPolicy(t testing.TB, ctx context.Context, tea
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := team.SaveAclPolicy(ctx, owner, string(source)); err != nil {
-		t.Fatalf("Ana's saved policy: %v", err)
-	}
+	return string(source)
 }
 
 // URnetwork's providers in one country.

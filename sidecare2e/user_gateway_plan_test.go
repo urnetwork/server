@@ -59,7 +59,7 @@ func checkUserGatePlanPhone(t testing.TB, desk *userGateDesk) {
 	}
 	for _, entry := range catalog.Entries() {
 		if entry.Kind == sidecar.InferCatalogKindPlan && entry.Unavailable == "" {
-			t.Fatalf("the phone is offered %s", entry.Name)
+			t.Fatalf("the phone is offered %s", entry.Name(entry.DefaultEffort))
 		}
 	}
 	request := &sidecar.InferRequest{Model: userGatePlanModel, Messages: []*sidecar.InferMessage{{

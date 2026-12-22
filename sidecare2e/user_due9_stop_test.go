@@ -51,6 +51,10 @@ func (self *due6Desk) sharedFile(ctx context.Context, t testing.TB, path, conten
 		t.Fatalf("share the repo of %s: %v", path, err)
 	}
 	awaitWorldRepoKeys(t, ctx, self.world, self.network, repoId)
+	// the phone writes only to a repo its own config names
+	if _, err := self.phone.core.ConfigFollower().Client().WaitFor(ctx, self.owner.Follower().Client().Pin().GetVersion()); err != nil {
+		t.Fatalf("follow the repo of %s on the phone: %v", path, err)
+	}
 	version := uint64(0)
 	awaitPassiveVaultT3(t, ctx, path+" from the phone", func(ctx context.Context) (bool, error) {
 		written, err := self.phone.core.EvsClient().Repo(repoId).Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(content), Size: int64(len(content))})

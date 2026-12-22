@@ -33,6 +33,10 @@ import (
 // exact run and records its findings. Dana independently reopens both runs.
 func TestE2eUserBot3(t *testing.T) {
 	requireUserSdkFixture(t)
+	if os.Getenv("SIDECAR_E2E_VARIANT") == userVariantStore {
+		runUserBot3Variant(t, newUserVariantRun(t, "BOT-3", userVariantStore))
+		return
+	}
 	run := readUserBot3Qualification(t)
 	if run != nil {
 		t.Cleanup(func() { run.report(t) })
@@ -301,6 +305,13 @@ func testUserBotAgents(t *testing.T, executable string, reviewRecords bool, run 
 		t.Log("verified exact signed routing, duplicate name ownership, bounded wakes and one durable offline delivery")
 		if reviewRecords {
 			checkUserBot3Review(ctx, t, desktop.Sidecar(), reviewerHost.Sidecar(), second.Name, vaultId, parserRun, report)
+			// Dana opens the parser's runs on her phone
+			runs := userBot4Decode[sidecar.SessionSizes](t, func() (string, error) {
+				return userBot4PhoneView(t, phone.app).Runs(fmt.Sprintf(`{"agent":%q}`, parserRun.agentId.String()))
+			})
+			if len(runs.Runs) != 1 || runs.Runs[0].RunId != parserRun.runId || runs.Runs[0].WriterSidecarId != parserRun.writerId || runs.Runs[0].Open {
+				t.Fatalf("Dana's phone does not list the parser's one run: %+v", runs.Runs)
+			}
 		}
 		if run != nil {
 			run.finish(t)
@@ -512,6 +523,7 @@ func runUserBot3RecordedTurn(ctx context.Context, t testing.TB, core *sidecar.Si
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	record := prepareUserBotFileRecord(ctx, t, core)
+	steps = append([]userBotFileStep{userBot1PlanStep("plan", prompt)}, steps...)
 	model := newUserBotFileModel(t, userBotFileTurns(t, prompt, answer, steps))
 	if err := core.SetInferLocalEngine(model); err != nil {
 		t.Fatal(err)
@@ -599,7 +611,7 @@ func checkUserBot3Review(ctx context.Context, t testing.TB, desktop, reviewer *s
 			} `json:"rows"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal([]byte(userBot3ToolResult(t, reviewRun.calls[1], "review-result")), &queried); err != nil || len(queried.Data.Rows) != 1 {
+	if err := json.Unmarshal([]byte(userBot3ToolResult(t, reviewRun.calls[2], "review-result")), &queried); err != nil || len(queried.Data.Rows) != 1 {
 		t.Fatalf("the reviewer did not receive exactly the parser's result: %v", err)
 	}
 	row := queried.Data.Rows[0]
@@ -683,8 +695,9 @@ func checkUserBotAgentsList(t testing.TB, list *sidecar.AgentList, primary, dupl
 	}
 }
 
-// Opens the daemon's actual agents methods over the CLI's Unix control socket.
-func newUserBotAgentsCli(ctx context.Context, t testing.TB, executable string, running *sidecar.Sidecar, local *sidecar.SidecarLocalSettings) *userGatewayCli {
+// Opens the daemon's actual agents methods, and more of its own, over the CLI's Unix control socket.
+func newUserBotAgentsCli(ctx context.Context, t testing.TB, executable string, running *sidecar.Sidecar, local *sidecar.SidecarLocalSettings,
+	more ...*sidecar.DaemonMethod) *userGatewayCli {
 	t.Helper()
 	directory, err := os.MkdirTemp("", "ur-bot-agents-")
 	if err != nil {
@@ -717,11 +730,11 @@ func newUserBotAgentsCli(ctx context.Context, t testing.TB, executable string, r
 	if err := daemon.AddSidecar(running.Identity().NetworkId, running); err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range sidecar.DaemonAgentsMethods(&sidecar.DaemonAgentsBackends{
+	for _, method := range append(sidecar.DaemonAgentsMethods(&sidecar.DaemonAgentsBackends{
 		UnderHarness: func(ctx context.Context, call *sidecar.DaemonCall) bool {
 			return call.Hello == nil || call.Hello.PeerPid <= 0 || call.Sidecar == nil || call.Sidecar.HarnessAncestor(ctx, int(call.Hello.PeerPid))
 		},
-	}) {
+	}), more...) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}

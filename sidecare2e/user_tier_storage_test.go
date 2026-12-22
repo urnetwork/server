@@ -31,6 +31,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
 	computemodel "github.com/urnetwork/sidecar/model"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/work"
 
 	"github.com/urnetwork/server"
@@ -434,7 +435,9 @@ func newUserTierStorageOwner(ctx context.Context, t testing.TB, world *userTierS
 	world.credit(ctx, network.NetworkId, computemodel.ComputeLotKindPurchase, world.storage.PurchaseNanoUsd)
 	return &userTierStorageOwner{
 		t: t, world: world, network: network, laptop: laptop, phone: phone,
-		cli:     newUserPay2Cli(t, ctx, binary, laptop.Sidecar()),
+		cli: newUserPay2CliOf(t, ctx, binary, laptop.Sidecar(), &sidecar.DaemonComputeBackends{
+			Personal: func(context.Context, *sidecar.DaemonCall) bool { return true },
+		}),
 		credits: world.storage.GrantNanoUsd + world.storage.PurchaseNanoUsd,
 	}
 }
@@ -446,6 +449,16 @@ func (self *userTierStorageOwner) createRepo(ctx context.Context, name string) s
 	userStoreCatchUp(ctx, self.t, self.phone)
 	awaitWorldRepoKeys(self.t, ctx, self.world.World, self.network, repoId)
 	return repoId
+}
+
+// Creates a repo at the laptop, which alone may delete it: a repo's admin is the device that made it.
+func (self *userTierStorageOwner) createLaptopRepo(ctx context.Context) sidecar.Id {
+	self.t.Helper()
+	repo, err := self.network.CreateRepo(ctx, self.laptop, protocol.RepoKind_REPO_KIND_GENERAL)
+	if err != nil {
+		self.t.Fatalf("create a repo at the laptop: %v", err)
+	}
+	return repo.RepoId()
 }
 
 // The network holds one storage reserve: amount set aside for held bytes, of which the hours have drawn so far.
@@ -477,10 +490,21 @@ func (self *userTierStorageOwner) checkBalance(ctx context.Context, want int64) 
 	return self.world.cliStatus(ctx, self.cli, balance)
 }
 
-// A model call the ledger held and settled for amount.
+// A model call the ledger held and settled for amount. Redis stamps the hold by the wall clock, which the ledger's
+// clock has left hours behind, so the call ends and settles by the ledger's.
 func (self *userTierStorageOwner) call(ctx context.Context, amount int64) {
 	self.t.Helper()
-	self.world.settleInference(ctx, self.laptop, amount)
+	world := self.world
+	settlement, err := world.prepareInference(ctx, self.laptop, amount)
+	if err != nil {
+		self.t.Fatalf("hold the model call: %v", err)
+	}
+	world.clock.AdvanceTo(settlement.Outcome.EndTime)
+	settlement.Outcome.EndTime = world.clock.Now().UTC()
+	settlement.Outcome.SettleTime = settlement.Outcome.EndTime
+	if err := world.reportInference(ctx, settlement, true); err != nil {
+		self.t.Fatal(err)
+	}
 }
 
 // A web search the ledger held and settled for amount.
