@@ -676,7 +676,7 @@ func programShareOutsider(ctx context.Context, t testing.TB, world *World, membe
 // Anyone with the link reads the description, from either of the member's desktops; the graph and the file ask a
 // sign-in, and an account of another network, with one, sees them and downloads exactly the bytes the person approved,
 // from either desktop while the other is off; and a share revoked on the desktop that did not make it answers 404 on
-// both at the next request, after which neither serves the host.
+// both at the next request, after which neither serves the host. A second share opens on the desktop that made it at once.
 func TestProgramShareServedFromEitherOfTwoDesktops(t *testing.T) {
 	withProgramShareWorld(t, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
 		first, second := shares.desktops[0], shares.desktops[1]
@@ -756,6 +756,25 @@ func TestProgramShareServedFromEitherOfTwoDesktops(t *testing.T) {
 			}
 		}
 		shares.awaitWithdrawn(ctx, t)
+
+		// A share made while its desktop serves opens on the pass the share itself asks for: the next interval's is an
+		// hour away, and the other desktop learns of it there alone.
+		_, again := shares.share(ctx, t)
+		capture.Forbid("the second share's id", []byte(again.ShareId))
+		waitCtx, stopWait := context.WithTimeout(ctx, shares.stack.settings.Tls.Timeout)
+		defer stopWait()
+		if err := dnsCertsRetry(waitCtx, shares.stack.settings.Tls.RetryInterval, func() error {
+			if hosts := first.server.Hosts(); !slices.Equal(hosts, []string{shares.host()}) {
+				return fmt.Errorf("%d hosts after the second share", len(hosts))
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		anonymous.reconnect()
+		if desktop := shares.checkPublic(ctx, t, anonymous); desktop != first {
+			t.Fatalf("%s answered for a share it has not read", desktop.device.Name)
+		}
 
 		// The servers carried every visit, so their requests, answers and stores are what the scan reads.
 		stores, err := sidecart3.CaptureStores(world.T3().Net(), nil)
