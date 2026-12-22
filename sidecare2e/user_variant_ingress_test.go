@@ -368,8 +368,12 @@ func (self *userVariantIngress) ServeHTTP(writer http.ResponseWriter, request *h
 		platform.ServeHTTP(writer, request)
 		return
 	}
-	forwarded := request.Clone(request.Context())
-	forwarded.RequestURI = ""
+	forwarded, err := caseIngressRequest(writer, request)
+	if err != nil {
+		call.Status = http.StatusInternalServerError
+		http.Error(writer, "the front cannot answer while it reads the request", call.Status)
+		return
+	}
 	forwarded.URL.Scheme, forwarded.URL.Host = "https", strings.TrimSuffix(request.Host, ":443")
 	reply, err := api.RoundTrip(forwarded)
 	if err != nil {

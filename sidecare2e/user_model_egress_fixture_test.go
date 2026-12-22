@@ -307,7 +307,11 @@ func (self *userModel9Calls) ask(t testing.TB, ctx context.Context, when string,
 	chat, provider := self.plans.companies.chat, self.plans.provider
 	planned, paid, served := []userModel9Call{}, []userModel9Call{}, []func() userModel9Request{}
 	for _, device := range []*userPlanDevice{self.laptop, self.phone} {
-		question := "Which way did this go from " + device.Name + "?"
+		// told apart with no word of the device's name, which a company never learns
+		question := "Which way did this go from my phone?"
+		if device == self.laptop {
+			question = "Which way did this go from my laptop?"
+		}
 		if self.plan != nil {
 			if err := chat.Script(computetest.FakePlanTurn{Model: "judge", TextDeltas: []string{"Forty", "-two."},
 				Usage: computetest.FakeInferenceUsage{InputTokens: 100, OutputTokens: 10}}); err != nil {

@@ -266,13 +266,13 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	chat.ask(t, ctx, "once the team's limit is gone", home, device)
 
 	chat.requireRecorded(t, ctx, place.vault)
-	plans.checkUnnamed(t)
 	if place.withoutPlan {
 		plans.checkSecrets(t, nil, userPlanRecord(t, ctx, laptop, place.vault))
 		t.Skip("not run: the plan's steps, on a store a device holds. A plan's login takes format 2, which a held store " +
 			"refuses until its host's SidecarStorageSettings.Format2 is on; it is off by default and ur daemon offers no way to " +
 			"turn it on. The paid and the local model's steps held")
 	}
+	plans.checkUnnamed(t)
 	plans.checkTokens(t, userPlanRecord(t, ctx, laptop, place.vault))
 	qualification.complete()
 }
