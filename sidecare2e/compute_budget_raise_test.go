@@ -319,6 +319,14 @@ func (self *computeBudgetApproval) answer(ctx context.Context, approvalId sideca
 	if err := self.approvals.Decide(ctx, approvalId, &sidecar.SidecarRequestDecision{Decision: decision}, sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("second device %s budget raise: %v", decision, err)
 	}
+	self.deliver(ctx)
+	return stored.Action
+}
+
+// Carries what the person signed on the second device to the requester's gate.
+func (self *computeBudgetApproval) deliver(ctx context.Context) {
+	t := self.world.t
+	t.Helper()
 	if err := self.records[1].Flush(ctx); err != nil {
 		t.Fatalf("publish the second device's decision: %v", err)
 	}
@@ -326,7 +334,6 @@ func (self *computeBudgetApproval) answer(ctx context.Context, approvalId sideca
 		t.Fatal(err)
 	}
 	self.world.clock.AdvanceTo(time.Now().UTC().Truncate(time.Millisecond))
-	return stored.Action
 }
 
 func (self *computeBudgetApproval) run(ctx context.Context, stored *sidecar.StoredCanonicalAction) (*sidecar.SidecarOutcome, error) {

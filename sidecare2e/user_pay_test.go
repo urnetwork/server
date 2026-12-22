@@ -45,6 +45,9 @@ const userPayPackCredits = 25
 // What Dana buys by card in PAY-1, in the $5 steps credits are sold in.
 const userPay1CardCredits = 10
 
+// What Dana buys with an invoice in Monero in PAY-1.
+const userPay1CoinCredits = 5
+
 // The store legs buy Compute Mini (DESIGN-SECOND-PASS entry 23, §48.5; PAY-1 as the entry changes it, whose whole new
 // text is the integration test developer's): each period is a subscription lot of its 5 compute credits on this
 // stack, whose catalog prices no cpu-1, so the mail enclave's month fails closed to none.
@@ -81,6 +84,8 @@ type userPay1Front struct {
 type userPay1Doors interface {
 	// Buys credits by card in the desktop app and pays the page it opens.
 	payByCard(ctx context.Context, credits int64) (intentId string, err error)
+	// Asks the desktop app, then ur, for an invoice in Monero: the one both show.
+	coinInvoice(ctx context.Context, credits int64) *sidecar.ComputeInvoice
 	// Reads the balance, the spend, the charges and the months' statements in the
 	// app, ur, MCP and the Bot, against dana's own device.
 	checkWhereItWent(ctx context.Context, dana *sidecar.ComputeClient, months []string)
@@ -88,8 +93,8 @@ type userPay1Doors interface {
 }
 
 // PAY-1's hosted ledger scenario. All three stores credit Dana's Team through
-// their real API mounts. Dana and Cleo read the resulting ledger as their own
-// enrolled devices after the test meters three kinds of work, and Dana reads it
+// their real API mounts, and an invoice in Monero does. Dana and Cleo read the
+// resulting ledger as their own enrolled devices after the test meters three kinds of work, and Dana reads it
 // again on the laptop's app, terminal, MCP client and Bot.
 func TestE2eUserPay1(t *testing.T) {
 	qualification := readUserPay1Qualification(t)
@@ -102,6 +107,13 @@ func TestE2eUserPay1(t *testing.T) {
 		newWorld, stores = front.newWorld, front.stores
 	} else if qualification != nil {
 		t.Fatal("PAY-1's schedule row needs the stock ur beside the test: build it with sidecar_native_s5")
+	}
+	var payByCoin func(context.Context, *computeLedgerStripeFixture, *sidecar.ComputeClient, *sidecar.ComputeClient, func() *sidecar.ComputeInvoice)
+	var coinAmount int64
+	if newUserPay1Coin != nil {
+		payByCoin, coinAmount = newUserPay1Coin(t), userPay1CoinCredits*computeLedgerCredit
+	} else if qualification != nil {
+		t.Fatal("PAY-1's schedule row pays an invoice in Monero: build it with sidecar_testhooks")
 	}
 	childOutput, ranChild := runComputeLedgerStripeWithStores(t, nil, newWorld, sidecar.RealClock{}, stores, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		if qualification != nil {
@@ -225,14 +237,26 @@ func TestE2eUserPay1(t *testing.T) {
 		}
 		intentId, stripeLot := world.purchaseThrough(ctx, dana, userPay1CardCredits, pay)
 		world.checkCharge(intentId, packAmount, 0)
+		if payByCoin != nil {
+			payByCoin(ctx, world, dana, cleoClient, func() *sidecar.ComputeInvoice {
+				if laptop != nil {
+					return laptop.coinInvoice(ctx, userPay1CoinCredits)
+				}
+				invoice, err := dana.Invoice(ctx, userPay1CoinCredits, "xmr")
+				if err != nil {
+					t.Fatalf("Dana's invoice in Monero: %v", err)
+				}
+				return invoice
+			})
+		}
 		buyUserPayStorePacks(ctx, world, team, cleo, productId)
 		afterCleoCompute, err := computemodel.ComputeAccountGet(world.env, ctx, cleo.PersonalNetworkId)
 		if err != nil || !reflect.DeepEqual(beforeCleoCompute, afterCleoCompute) {
 			t.Fatalf("purchases changed the separate network's compute account: before %+v, after %+v, %v", beforeCleoCompute, afterCleoCompute, err)
 		}
 		balance, err := dana.Balance(ctx)
-		if err != nil || balance == nil || balance.AvailableNanoUsd != packAmount+2*storeAmount || balance.HeldNanoUsd != 0 {
-			t.Fatalf("balance after three purchases: %+v, %v", balance, err)
+		if err != nil || balance == nil || balance.AvailableNanoUsd != packAmount+coinAmount+2*storeAmount || balance.HeldNanoUsd != 0 {
+			t.Fatalf("balance after the purchases: %+v, %v", balance, err)
 		}
 		checkStatementNames(userPay1AfterPurchases)
 
@@ -250,7 +274,7 @@ func TestE2eUserPay1(t *testing.T) {
 
 		const total = danaInference + cleoInference + cleoSearch + danaEgress + userPay1RoomDebit
 		balance, err = dana.Balance(ctx)
-		if err != nil || balance == nil || balance.BalanceNanoUsd != packAmount+2*storeAmount-total ||
+		if err != nil || balance == nil || balance.BalanceNanoUsd != packAmount+coinAmount+2*storeAmount-total ||
 			balance.AvailableNanoUsd != balance.BalanceNanoUsd || balance.HeldNanoUsd != 0 || balance.PromoNanoUsd != 0 {
 			t.Fatalf("balance after the five charges: %+v, %v", balance, err)
 		}
@@ -266,7 +290,7 @@ func TestE2eUserPay1(t *testing.T) {
 		readUserPaySpend(ctx, t, cleoClient, map[sidecar.Id]userPayCharge{
 			cleoCall.OpKey: want[cleoCall.OpKey], searchId: want[searchId],
 		})
-		checkUserPayStatements(ctx, world, dana, charges, deviceNames, stripeLot.CreateTime, packAmount, storeAmount, balance.BalanceNanoUsd)
+		checkUserPayStatements(ctx, world, dana, charges, deviceNames, stripeLot.CreateTime, packAmount, coinAmount, storeAmount, balance.BalanceNanoUsd)
 		checkUserPayMemberStatement(ctx, world, cleoClient, cleoDevice.MemberId, 2)
 		if laptop != nil {
 			months := []string{stripeLot.CreateTime.UTC().Format("2006-01")}
@@ -764,7 +788,7 @@ func checkUserPayMemberStatement(ctx context.Context, world *computeLedgerStripe
 }
 
 func checkUserPayStatements(ctx context.Context, world *computeLedgerStripeFixture, client *sidecar.ComputeClient, charges []*sidecar.ComputeChargeViewRow,
-	deviceNames map[sidecar.Id]string, purchaseTime time.Time, packAmount int64, storeAmount int64, balance int64) {
+	deviceNames map[sidecar.Id]string, purchaseTime time.Time, packAmount, coinAmount, storeAmount, balance int64) {
 	world.t.Helper()
 	months := map[string]bool{purchaseTime.UTC().Format("2006-01"): true}
 	type lineKey struct {
@@ -787,10 +811,13 @@ func checkUserPayStatements(ctx context.Context, world *computeLedgerStripeFixtu
 			world.t.Fatalf("statement for %s: %+v, %v", month, statement, err)
 		}
 		for _, lot := range statement.Lots {
-			// Stripe's pack a purchase lot; each store's Compute Mini period a subscription grant
-			wantKind, wantAmount := sidecar.ComputeLotKindPurchase, packAmount
-			if lot.Market != sidecar.ComputeMarketStripe {
-				wantKind, wantAmount = sidecar.ComputeLotKindSubscription, storeAmount
+			// Stripe's pack and the invoice are purchase lots; each store's Compute Mini period is a subscription grant
+			wantKind, wantAmount := sidecar.ComputeLotKindSubscription, storeAmount
+			switch lot.Market {
+			case sidecar.ComputeMarketStripe:
+				wantKind, wantAmount = sidecar.ComputeLotKindPurchase, packAmount
+			case sidecar.ComputeMarketCrypto:
+				wantKind, wantAmount = sidecar.ComputeLotKindPurchase, coinAmount
 			}
 			if seenMarkets[lot.Market] || lot.Kind != wantKind ||
 				lot.AmountNanoUsd != wantAmount || lot.RemainingNanoUsd < 0 || lot.RemainingNanoUsd > wantAmount || lot.ReversedTime != nil {
@@ -836,7 +863,11 @@ func checkUserPayStatements(ctx context.Context, world *computeLedgerStripeFixtu
 		reserved[0].ReturnedNanoUsd != userPay1RoomMonth-userPay1RoomDebit || reserved[0].LeftNanoUsd != 0 {
 		world.t.Fatalf("the statements' reserved months: %+v", reserved)
 	}
-	if len(seenMarkets) != 3 || !seenMarkets[sidecar.ComputeMarketStripe] || !seenMarkets[sidecar.ComputeMarketAppStore] ||
+	wantMarkets := 3
+	if 0 < coinAmount {
+		wantMarkets = 4
+	}
+	if len(seenMarkets) != wantMarkets || seenMarkets[sidecar.ComputeMarketCrypto] != (0 < coinAmount) || !seenMarkets[sidecar.ComputeMarketStripe] || !seenMarkets[sidecar.ComputeMarketAppStore] ||
 		!seenMarkets[sidecar.ComputeMarketGooglePlay] || len(want) != 0 || credited-spent != remaining || remaining != balance {
 		world.t.Fatalf("statements did not reconcile: markets %v, unwritten charges %d, credited %d, spent %d, remaining %d, balance %d",
 			seenMarkets, len(want), credited, spent, remaining, balance)
