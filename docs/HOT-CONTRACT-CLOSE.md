@@ -9,6 +9,14 @@ daily 17:30–19:30Z, the export nights, and any epoch close window.
 
 Main keeps contracts for 16 days (the reaper's horizon, 18 until 2026-12-20).
 
+**On hold since 2026-12-22.** On Main the page waits of the closes come in bursts, two seconds
+long, on a ten-second clock. Every tenth second many clients call at once, and the contract table
+is where their transactions queue. A fix for that burst is being made. Once it is live, Main is
+measured for a day, and then it is decided with the owner whether the rest of this plan is still
+needed. That the burst is the main cause of the waits is inferred so far; the fix proves it or
+not. §4 says what phase 2 still needs before it can be deployed. Nothing of it is live: no trigger
+is attached, the side tables are empty, and there is no state row.
+
 ## 1. Why a close is never HOT
 
 A contract's close sets `outcome`, `close_time` and `provider_usage`, and with them the stored
@@ -196,8 +204,8 @@ contract costs a primary key lookup.
 Today's read takes an hour's pages in block order, by a bitmap over closed_usage (since
 2026-10-30, `stEpochProviderUsageWholeWindowSettings`).
 
-**Measured** on Main on 2026-12-22 with a base backup running. The close set was still empty, so
-the ids of the lookups came from closed_usage, which holds the same pairs:
+**Measured** on Main on 2026-12-22, these with a base backup running. The close set was still
+empty, so the ids of the lookups came from closed_usage, which holds the same pairs:
 
 | read | closes just past | closes 3 to 8 days old, from disk |
 |---|---|---|
@@ -206,17 +214,18 @@ the ids of the lookups came from closed_usage, which holds the same pairs:
 | the window's id range through the primary key in page order, 12 minutes of closes | not tried | cut at the 30 s limit |
 
 Query compilation is a fixed part of each of today's reads: one minute of closes took 10.6 s with
-it and 2.0 to 2.6 s without. A lookup reads five or six pages a contract.
+it and 2.0 to 2.6 s without. A lookup reads five or six pages a contract. One whole hour, seven
+hours old, was read by the taskworker in 100 s after the backup had ended (6.9M closes).
 
-**Extrapolated** from those reads to an hour and an epoch. Only the first figure under "today" was
-measured, in the taskworker's log; no whole old hour and no whole epoch was timed:
+**Extrapolated** from those reads to an hour and an epoch. Under "today" the hour read ahead was
+measured, in the taskworker's log; no hour older than seven hours and no whole epoch was timed:
 
 | | today | from the close set |
 |---|---|---|
 | an hour, read ahead as the epoch runs | 42 s (log, 12-15 to 12-22; the slowest 105 s) | about 1.2 minutes |
-| an hour days old | 50 to 90 s | not known: over 7 minutes if every minute is as slow as the four that were cut, less where an hour shares pages |
+| an hour days old | 50 to 100 s | not known: over 7 minutes if every minute is as slow as the four that were cut, less where an hour shares pages |
 | the close itself, 4 to 7 hours that are left | 3 to 5 minutes | about 5 to 9 minutes |
-| an epoch read again from its start | about 2.4 to 4.2 hours | not known; too long at 7 minutes an hour (20 hours) |
+| an epoch read again from its start | about 2.4 to 4.7 hours | not known; too long at 7 minutes an hour (20 hours) |
 
 **An epoch is read again from its start** when a rebuild is asked for or its checkpoints are lost.
 The commit window of a root is 4 hours unless the coordinator's policy says otherwise, so by that
@@ -225,7 +234,8 @@ which reach back to 2026-12-15, show none. The checkpoints must not be lost, and
 asked for inside a window.
 
 **What the limits do.** Over 60 s an hour's read still counts and is saved; the read ahead then
-pauses for 15 minutes, and the close itself never pauses. An hour that runs into the
+pauses for 15 minutes, and the close itself never pauses. An hour that ended more than 13 hours ago
+pauses it only past 3 minutes, or while the database is saturated. An hour that runs into the
 transaction's 15 minutes is tried 3 times. After that the attempt fails, and the next one starts
 a minute later from the last checkpoint. An attempt has 80 minutes.
 
@@ -321,6 +331,22 @@ them.
 - the close set's days are created without waiting for a close, and drop only when empty.
 
 **Main cost:** none beyond the registry creating empty leaves of the empty close set.
+
+**State on 2026-12-22** (branch `feat/hot-close-phase2-1222`, on hold):
+- 523 database tests pass on the code merged with the epoch read's checkpoint fix, none fail: the
+  new ones, the readers', the fill's, the partitions', the epoch closes' and those that must see
+  no change.
+- Before that merge, the tests of the readers ran once more with every reader forced onto the
+  side tables: 362 of the 367 that ran pass, two did not run. Of the five others two pass when run
+  alone, one more looks like
+  them and was not run alone, one checks that a read is on the old path, and one expects heap order
+  where the new read has id order.
+- Not done, and due before phase 2 is deployed: the merge of the current main and of the
+  checkpoint follow-ups, then `go build`, `go vet` and the Linux vet of the whole repo, the
+  monitor package's compile, the dashboard tests, and the tests above once more on the merged
+  code.
+- Not proven: what the ten indexes cost on Main, and so what the drop gains; and a second read of
+  the epoch's window that is as fast (§3, open).
 
 **Gate:**
 - Phase-2 code is deployed in api, connect, proxy and taskworker. A process without it keeps
