@@ -100,7 +100,7 @@ func runUserMailDailyQuota(t *testing.T, upgrade func(ctx context.Context, t tes
 		mailSettings.UnboundCheckInterval = settings.Mail.UnboundCheckInterval
 		mailSettings.Receive.Enabled = false
 		mailSettings.Send.ResolverFactory = func() (*sidecar.MailSenderResolver, error) {
-			return &sidecar.MailSenderResolver{Doh: world.dnssec, Anchors: anchors}, nil
+			return &sidecar.MailSenderResolver{Doh: world.dnssec, Anchors: anchors, DialAuthority: world.dnssec.DialAuthority}, nil
 		}
 		if _, err := owner.Sidecar().MailWith(mailSettings); err != nil {
 			t.Fatal(err)

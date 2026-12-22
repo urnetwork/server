@@ -189,6 +189,8 @@ func TestE2eUserHuman4SecretsAdd(t *testing.T) {
 			saved := dana.savedSecrets(t)
 			return len(saved) == 1 && saved[0].Name == name && saved[0].Destination.Origin == origin, nil
 		})
+		// the registry's connection, and the secret she saved
+		dana.shareSealed(ctx, t, 2)
 
 		dialog := dana.openDialog(t)
 		agent := dana.newAgent(ctx, t, "build-helper", []string{"service_call"}, []*computetest.ScriptedTurn{

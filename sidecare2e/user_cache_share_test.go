@@ -97,7 +97,7 @@ func TestE2eUserCache4(t *testing.T) {
 			seller.cache.EvictAll()
 			turns := []*computetest.ScriptedTurn{}
 			for turn := range 3 {
-				turns = append(turns, userCacheTool(t, fmt.Sprintf("look-%d-%d", part, turn), "ls", map[string]any{"path": "."}))
+				turns = append(turns, userCacheTool(t, fmt.Sprintf("look-%d-%d", part, turn), "ls", map[string]any{"path": ".", "limit": 10 + turn}))
 			}
 			seller.script(t, append(turns, userCacheText(fmt.Sprintf("Part %d is empty.", part)))...)
 			tee.prompt(t, ctx, fmt.Sprintf("List part %d of the folder.", part))
@@ -117,8 +117,9 @@ func TestE2eUserCache4(t *testing.T) {
 
 		// 8 calls on the Messages model, each past the short lifetime of the last one's entries
 		turns := []*computetest.ScriptedTurn{}
+		// each asks for a little more, since the Harness steps in when an agent repeats one call
 		for turn := range 7 {
-			turns = append(turns, userCacheTool(t, fmt.Sprintf("check-%d", turn), "ls", map[string]any{"path": "."}))
+			turns = append(turns, userCacheTool(t, fmt.Sprintf("check-%d", turn), "ls", map[string]any{"path": ".", "limit": 10 + turn}))
 		}
 		if err := messages.model.Script(append(turns, userCacheText("The folder stayed empty."))...); err != nil {
 			t.Fatal(err)

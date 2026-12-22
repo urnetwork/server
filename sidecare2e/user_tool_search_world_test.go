@@ -351,7 +351,8 @@ func (self *userToolSearch) startSigner(ctx context.Context, keys []byte) {
 			SchemaReady:    func(context.Context) (bool, string, error) { return true, "", nil },
 			SigningEnabled: func() bool { return true },
 			StatusListener: statusListener, SignerListener: signerListener,
-		}, 0, 0)
+			// the block names its own mTLS port even where the listener is bound already
+		}, 0, signerListener.Addr().(*net.TCPAddr).Port)
 	}()
 	self.world.closes = append(self.world.closes, func() {
 		cancel()

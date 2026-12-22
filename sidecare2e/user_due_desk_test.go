@@ -116,14 +116,13 @@ type dueDesk struct {
 	workspace    string
 }
 
-// Runs a case at Dana's laptop. Its clock may stand days from the services' own.
+// Runs a case at Dana's laptop.
 func withDueDesk(t *testing.T, options *dueOptions, run func(testing.TB, context.Context, *dueDesk)) {
 	t.Helper()
 	executable := os.Getenv("UR_START3_CLI")
 	if executable == "" {
 		t.Skip("requires the real ur in UR_START3_CLI")
 	}
-	options.Calendar = 48 * time.Hour
 	// her phone shows a change of an agent's state within a second or two
 	configure := options.Configure
 	options.Configure = func(core *sidecar.SidecarSettings) {
@@ -131,8 +130,8 @@ func withDueDesk(t *testing.T, options *dueOptions, run func(testing.TB, context
 		if core.Harness == nil {
 			core.Harness = sidecar.DefaultHarnessSettings()
 		}
-		// a laptop that is awake renews its claim on a run every half minute, which a jump of its clock leaves no time for
-		core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = options.Calendar, options.Calendar
+		// a laptop that is awake renews its claim on a run every half minute, which a jump of the runs' clock leaves no time for
+		core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = 48*time.Hour, 48*time.Hour
 		if configure != nil {
 			configure(core)
 		}
@@ -416,7 +415,10 @@ func dueNamedModel(name string, settings *sidecar.HarnessModelSettings) (*sideca
 	if settings != nil {
 		model.HarnessStrength, model.Measured = sidecar.HarnessStrengthStrong, true
 		model.MeasuredOn = settings.MeasuredOn
-		model.HarnessSettings = settings
+		// a manifest refuses a row that decides nothing beside its date
+		if *settings != (sidecar.HarnessModelSettings{MeasuredOn: settings.MeasuredOn}) {
+			model.HarnessSettings = settings
+		}
 	}
 	return model, fmt.Sprintf("local-%s-off", name)
 }
