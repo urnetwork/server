@@ -59,15 +59,33 @@ type maildnsFix struct {
 	smoke   *worldSmokeMailSettings
 	// the time of the newest check
 	lastCheck time.Time
+	// What an opened network's laptop needs before its mail starts, and a change to that mail's settings; nil for neither.
+	prepare func(ctx context.Context, t testing.TB, opened *maildnsFixNetwork)
+	mail    func(settings *sidecar.MailSettings)
 }
 
 // Opens run's variant of the world with blocks beside evs, gkm, sockets, dns and dnsedge. hostsSettings nil takes the
 // DNS hosts' defaults.
 func newMaildnsFix(t testing.TB, run *userVariantRun, closing *caseClose, hostsSettings *WorldDnsHostsSettings, blocks ...string) *maildnsFix {
 	t.Helper()
-	world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+	world, space := newMaildnsFixWorld(t, run, closing, nil, append([]string{WorldBlockDns, WorldBlockDnsedge}, blocks...)...)
+	opened := false
+	defer func() {
+		if !opened {
+			world.Close()
+		}
+	}()
+	fix := newMaildnsFixOn(t, run, closing, world, space, hostsSettings)
+	opened = true
+	return fix
+}
+
+// The world alone, with blocks beside evs, gkm and sockets. adjust, where not nil, changes its settings.
+func newMaildnsFixWorld(t testing.TB, run *userVariantRun, closing *caseClose, adjust func(settings *WorldSettings), blocks ...string) (*World, *sdk.NetworkSpace) {
+	t.Helper()
+	return newUserSdkWorld(t, func(settings *WorldSettings) {
 		settings.NetworkCount = 0
-		settings.Blocks = append([]string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockDns, WorldBlockDnsedge}, blocks...)
+		settings.Blocks = append([]string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets}, blocks...)
 		if run.Variant == "store" {
 			settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
 		}
@@ -95,10 +113,17 @@ func newMaildnsFix(t testing.TB, run *userVariantRun, closing *caseClose, hostsS
 		device := *cmp.Or(settings.T3.Sidecar, sidecart3.DefaultT3SidecarSettings())
 		device.MaxLogLevel = 2
 		settings.T3.Sidecar = &device
+		if adjust != nil {
+			adjust(settings)
+		}
 	}, closing.join)
+}
+
+// Stands the DNS hosts around world, whose dns blocks run.
+func newMaildnsFixOn(t testing.TB, run *userVariantRun, closing *caseClose, world *World, space *sdk.NetworkSpace, hostsSettings *WorldDnsHostsSettings) *maildnsFix {
+	t.Helper()
 	hosts, err := world.StartDnsHosts(hostsSettings)
 	if err != nil {
-		world.Close()
 		t.Fatal(err)
 	}
 	return &maildnsFix{
@@ -259,6 +284,9 @@ func (self *maildnsFix) open(ctx context.Context, t testing.TB, name string, rec
 	opened.root = "Bearer " + root
 	_, err = world.SaveAclPolicy(ctx, network, opened.laptop, worldAclPolicy(self.smoke.AclGrants...))
 	check(err)
+	if self.prepare != nil {
+		self.prepare(ctx, t, opened)
+	}
 	self.startLaptop(ctx, t, opened, receive)
 	_, err = world.EnableMail(ctx, opened.laptop, opened.client, self.smoke.Mail)
 	check(err)
@@ -314,6 +342,9 @@ func (self *maildnsFix) startLaptop(ctx context.Context, t testing.TB, opened *m
 	resolver := world.dnssec.As(laptop.Name)
 	settings.Send.ResolverFactory = func() (*sidecar.MailSenderResolver, error) {
 		return &sidecar.MailSenderResolver{Doh: resolver, Anchors: anchors, DialAuthority: resolver.DialAuthority}, nil
+	}
+	if self.mail != nil {
+		self.mail(settings)
 	}
 	if _, err := laptop.Sidecar().MailWith(settings); err != nil {
 		t.Fatalf("%s's mail settings: %v", laptop.Name, err)

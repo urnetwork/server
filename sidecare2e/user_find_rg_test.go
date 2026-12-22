@@ -65,7 +65,8 @@ type userFind3Journey struct {
 	*userFindWorld
 	// acme/core
 	core *userFindRepo
-	// the files as stock ripgrep and GNU grep read them, in a git work tree
+	// The files as stock ripgrep and GNU grep read them. The folder is no git work tree, as a repo whose pushes git
+	// never made is none, so .gitignore hides nothing in either.
 	dir string
 }
 
@@ -157,8 +158,6 @@ func (self *userFind3Journey) seed(ctx context.Context, t testing.TB) {
 	for path, content := range files {
 		writeUserFindFile(t, self.dir, path, content)
 	}
-	// ripgrep reads .gitignore in a git work tree alone, which a folder with a .git is; an empty one adds no file
-	writeUserFindFile(t, self.dir, ".git/keep", "")
 	for _, agent := range []*userFindAgent{self.desk, self.phone} {
 		self.core.awaitWord(ctx, t, agent, "survey")
 	}
@@ -167,7 +166,7 @@ func (self *userFind3Journey) seed(ctx context.Context, t testing.TB) {
 // The oracle's answer over this journey's work tree.
 func (self *userFind3Journey) ripgrep(ctx context.Context, t testing.TB, args ...string) string {
 	t.Helper()
-	return userFindRipgrep(ctx, t, self.dir, self.core.url, append([]string{"--glob", "!.git"}, args...)...)
+	return userFindRipgrep(ctx, t, self.dir, self.core.url, args...)
 }
 
 // The searches of the case, each flag of `ur rg` in one at least.
@@ -184,6 +183,8 @@ func userFindRgSearches() [][]string {
 		{"-v", "-n", "-g", "docs/mixed.md", "parse_table"}, {"-m", "1", "-n", "parse_logged"}, {"-e", "parse_owner", "-e", "parse_wide", "-n"},
 		{"-n", "parse_wide"}, {"-n", "parse_binary"}, {"-n", "parse_crlf"}, {"-n", "without an end$"}, {"--files", "-g", "docs/**"}, {"--files", "-t", "rust", "-g", "src/rs/0*/**"},
 		{"-n", "no such word anywhere"},
+		{"--json", "-g", "docs/**", "parse_"}, {"--json", "-C", "1", "-n", "parse_quiet"}, {"--json", "-U", `fn\s+parse_spread`}, {"--json", "-N", "-o", "解析"},
+		{"--json", "-m", "1", "parse_logged"}, {"--json", "-v", "-g", "docs/mixed.md", "parse_table"}, {"--json", "no such word anywhere"},
 	}
 }
 
@@ -258,7 +259,7 @@ func (self *userFind3Journey) searchGrep(ctx context.Context, t testing.TB) {
 	}
 	t.Logf("the oracle is %s", strings.SplitN(string(version), "\n", 2)[0])
 	want := func(args []string) string {
-		listed := []string{"--no-config", "--files", "--hidden", "--sort", "path", "--glob", "!.git"}
+		listed := []string{"--no-config", "--files", "--hidden", "--sort", "path"}
 		flags := []string{}
 		for _, arg := range args {
 			if glob, ok := strings.CutPrefix(arg, "--include="); ok {
@@ -372,7 +373,7 @@ func (self *userFind3Journey) searchOutside(ctx context.Context, t testing.TB) {
 	t.Helper()
 	session, end := openUserBot3LaptopMcp(ctx, t, self.Laptop.s5NativeUr)
 	defer end()
-	for _, args := range [][]string{{"-n", userFindFnPattern}, {"-l", "parse_"}, {"-C", "2", "-n", "parse_quiet"}, {"-n", "no such word anywhere"}} {
+	for _, args := range [][]string{{"-n", userFindFnPattern}, {"-l", "parse_"}, {"-C", "2", "-n", "parse_quiet"}, {"--json", "parse_quiet"}, {"-n", "no such word anywhere"}} {
 		want := self.ripgrep(ctx, t, args...)
 		output, err := self.Laptop.command(ctx, slices.Concat([]string{"rg"}, args, []string{self.core.url})...).Output()
 		status := 0
@@ -382,18 +383,18 @@ func (self *userFind3Journey) searchOutside(ctx context.Context, t testing.TB) {
 		} else if err != nil {
 			t.Fatal(err)
 		}
-		if printed, found := strings.CutSuffix(want, userFindNoMatch); string(output) != printed || (status == 1) != found || 1 < status {
+		if printed, found := strings.CutSuffix(want, userFindNoMatch); userFindUntimedText(string(output)) != printed || (status == 1) != found || 1 < status {
 			t.Fatalf("ur rg %q printed\n%.2000s\nand ended with %d, wanted\n%.2000s", args, output, status, want)
 		}
 		var answered sidecar.RgResult
 		readUserRecordMcp(ctx, t, session, "evs_rg", map[string]any{"args": append(slices.Clone(args), self.core.url)}, &answered)
-		if printed, found := strings.CutSuffix(want, userFindNoMatch); answered.Text != printed || (answered.ExitCode == 1) != found {
+		if printed, found := strings.CutSuffix(want, userFindNoMatch); userFindUntimedText(answered.Text) != printed || (answered.ExitCode == 1) != found {
 			t.Fatalf("evs_rg %q answered %d and\n%.2000s\nwanted\n%.2000s", args, answered.ExitCode, answered.Text, want)
 		}
 	}
 }
 
-// A search with no path is over the agent's workspace.
+// A search with no path is over the agent's workspace. In a git work tree there, .gitignore holds.
 func (self *userFind3Journey) searchWorkspace(ctx context.Context, t testing.TB) {
 	t.Helper()
 	body := "fn parse_local() {}\n"
@@ -409,6 +410,21 @@ func (self *userFind3Journey) searchWorkspace(ctx context.Context, t testing.TB)
 	}
 	if text, _ := userFindRgText(shown[1]); text != string(output) {
 		t.Fatalf("rg with no path printed %q, wanted %q", text, output)
+	}
+
+	tree := t.TempDir()
+	if output, err := exec.CommandContext(ctx, self.git, "init", "--quiet", tree).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v (%s)", err, output)
+	}
+	calls := []*userFindCall{userFindGit("init", self.core.remote)}
+	for _, file := range [][2]string{{".gitignore", "skipped.rs\n"}, {"skipped.rs", body}, {"kept.rs", body}} {
+		writeUserFindFile(t, tree, file[0], file[1])
+		calls = append(calls, &userFindCall{name: "write", writes: true, args: map[string]any{"path": userBot1CloneDir + "/" + file[0], "content": file[1]}})
+	}
+	calls = append(calls, userFindRg("-n", userFindFnPattern, userBot1CloneDir))
+	shown = self.desk.ask(ctx, t, calls...)
+	if text, _ := userFindRgText(shown[len(shown)-1]); text != userFindRipgrep(ctx, t, tree, userBot1CloneDir, "-n", userFindFnPattern) || strings.Contains(text, "skipped") {
+		t.Fatalf("rg over a work tree printed %q", text)
 	}
 }
 
@@ -448,7 +464,10 @@ func (self *userFind3Journey) withholdTainted(ctx context.Context, t testing.TB)
 	if marks, err := deskRun.Marks(); err != nil || marks&sidecar.HarnessMarkPrivate == 0 {
 		t.Fatalf("a search of the vault left the run's marks at %v: %v", marks, err)
 	}
-	secret, err := self.Phone.app.Core().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_SECRET, Confirmed: true})
+	memberId := self.Network.MemberId()
+	secret, err := self.Phone.app.Core().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
+		Kind: protocol.RepoKind_REPO_KIND_SECRET, OwnerMemberId: &memberId, Confirmed: true,
+	})
 	if err != nil {
 		t.Fatalf("make a secret repo: %v", err)
 	}

@@ -9,12 +9,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench"
@@ -500,9 +504,39 @@ func userHstr8Shell(t *testing.T) *dueHostShell {
 	return shell
 }
 
-// Waits until the harnesses Dana's app can reach hold host's, live. An app lists them once her daemon told it the device is
-// online.
-func userHstr8Rows(ctx context.Context, t testing.TB, desk *dueHostDesk, laptop, host *dueHostDevice) {
+// Opens Dana's signed-in app over the laptop's daemon, as the installed one finds it. The harnesses she can reach are her
+// network's, so an app that is not signed in lists none.
+func openUserHstr8App(ctx context.Context, t testing.TB, world *dueHostWorld, laptop *dueHostDevice, desk *dueHostDesk) *sdk.Sidecar {
+	t.Helper()
+	core := laptop.device.Sidecar()
+	for _, method := range []*sidecar.DaemonMethod{safeDeskStatusMethod(core), sidecar.DaemonSidecarEnrollmentMethod(), sidecar.DaemonEventsMethod(desk.daemon.Events())} {
+		if err := desk.daemon.RegisterMethod(method); err != nil {
+			t.Fatalf("serve %s: %v", method.Name, err)
+		}
+	}
+	// the installed app looks for the daemon of the default instance
+	if err := os.Symlink(desk.cli.instance+".sock", filepath.Join(desk.cli.home, "ur", sdk.DefaultSidecarSettings().Instance+".sock")); err != nil {
+		t.Fatal(err)
+	}
+	api := world.space.GetApi()
+	previous := api.GetByJwt()
+	defer api.SetByJwt(previous)
+	api.SetByJwt(session.NewByJwt(world.network.NetworkId, world.network.OwnerUserId, "dana", false, false).Testing_Sign())
+	signedIn, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "Dana's laptop", DeviceSpec: "synthetic laptop"})
+	if err != nil || signedIn == nil || signedIn.Error != nil || signedIn.ByClientJwt == "" {
+		t.Fatalf("sign Dana's app in: %+v, %v", signedIn, err)
+	}
+	api.SetByJwt(signedIn.ByClientJwt)
+	app := api.OpenDesktopSidecar(nil)
+	if app == nil {
+		t.Fatalf("Dana's signed-in app does not open the laptop's daemon, whose device is %+v and enrolled as %+v", core.Status(), core.Enrollment())
+	}
+	t.Cleanup(app.Close)
+	return app
+}
+
+// Fails unless the harnesses Dana's signed-in app can reach come to hold host's, live.
+func userHstr8Rows(ctx context.Context, t testing.TB, app *sdk.Sidecar, laptop, host *dueHostDevice) {
 	t.Helper()
 	shown := ""
 	defer func() {
@@ -512,7 +546,7 @@ func userHstr8Rows(ctx context.Context, t testing.TB, desk *dueHostDesk, laptop,
 		}
 	}()
 	awaitPassiveVaultT3(t, ctx, "build1 in the harnesses Dana's app lists", func(context.Context) (bool, error) {
-		text, err := desk.app.RemoteHarnesses().List()
+		text, err := app.RemoteHarnesses().List()
 		if err != nil {
 			shown = err.Error()
 			return false, nil

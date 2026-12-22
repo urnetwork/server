@@ -22,6 +22,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -1953,10 +1954,18 @@ func (self *dueCapacityTurn) await(ctx context.Context, t testing.TB, what strin
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, dueStartBound)
 	defer cancel()
-	select {
-	case <-self.stall.Reached():
-	case <-ctx.Done():
-		t.Fatalf("the agent never came to %s: %v", what, ctx.Err())
+	// The world is still whole then, and shows what the agent waits for.
+	quiet := time.NewTimer(dueStartBound / 2)
+	defer quiet.Stop()
+	for {
+		select {
+		case <-self.stall.Reached():
+			return
+		case <-quiet.C:
+			t.Logf("the agent has not come to %s in %s. The Harness's goroutines:\n%s", what, dueStartBound/2, dueHarnessStacks())
+		case <-ctx.Done():
+			t.Fatalf("the agent never came to %s: %v", what, ctx.Err())
+		}
 	}
 }
 
@@ -2369,10 +2378,23 @@ func dueHostSample(samples []sidecar.HarnessHostSample, host *dueHostDevice) *si
 func (self *dueHostWorld) awaitHostStatus(ctx context.Context, t testing.TB, reader, host *dueHostDevice, since time.Time) *sidecar.HarnessHostSample {
 	t.Helper()
 	var status *sidecar.HarnessHostSample
+	last := "nothing"
+	defer func() {
+		if status == nil {
+			t.Logf("the last read of the %s's status answered %s, want one from %s on", host.name, last, since)
+		}
+	}()
 	awaitPassiveVaultT3(t, ctx, "the "+host.name+"'s status in the vault", func(ctx context.Context) (bool, error) {
 		read, err := reader.device.Sidecar().HarnessHostStatus(ctx, host.id())
-		if err != nil || read.At.Before(since) {
+		if err != nil {
 			// Not written yet, or not yet here.
+			if ctx.Err() == nil {
+				last = err.Error()
+			}
+			return false, nil
+		}
+		if read.At.Before(since) {
+			last = "one from " + read.At.String()
 			return false, nil
 		}
 		status = read
@@ -2821,6 +2843,27 @@ func (self *dueCapacityTurn) split() []*dueCapacityTurn {
 	return turns
 }
 
+// Runs the loops that allot evs its writes, as taskworker does in production.
+// Without them the fold that makes room in a repo is never paid for, and the
+// repo takes 255 pushes and then none: half of what 500 helpers make.
+func (self *dueHostWorld) fundWrites(ctx context.Context, t testing.TB) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
+	var loops sync.WaitGroup
+	t.Cleanup(func() {
+		cancel()
+		loops.Wait()
+	})
+	host := self.world.T3().Host()
+	for _, clusterId := range host.Blobs.MetadataClusterIds() {
+		loop, err := evsservice.NewBudgetLoop(host, clusterId, dueDrive{}, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		loops.Go(func() { loop.Run(ctx) })
+	}
+}
+
 // DUE-18. Dana gives an agent on build1, her 32-core enclave, 200 test shards,
 // a build and 500 helpers. The host's own load, memory and storage decide what
 // starts, each wait says what it is for, and the fixed counts only cap it.
@@ -2844,6 +2887,7 @@ func TestE2eUserDue18(t *testing.T) {
 		}
 	}
 	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
+		world.fundWrites(ctx, t)
 		authorization := sidecartest.NewPrivacyCapture()
 		captureUserRecordEvs(t, world.world, world.privacy, authorization)
 		private := func(name string) string {
