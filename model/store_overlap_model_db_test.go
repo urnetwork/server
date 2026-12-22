@@ -156,6 +156,19 @@ func TestStoreOverlapFollowsRefunds(t *testing.T) {
 			requireStoreOverlapRows(t, ctx, "a past period refunded", networkId, [2]time.Time{at(265), at(295)}, [2]time.Time{at(295), at(325)})
 		}
 
+		// the running month is upgraded to a year on its 10th day: the year gives
+		// back only the days after the month's, up to the end of the days given back
+		// before it, which run beside the year too
+		networkId, _, _ = network()
+		giftTestPeriod(t, ctx, networkId, SubscriptionMarketApple, at(10), at(375), day, UsdToNanoCents(40))
+		for i, added := range []time.Duration{325 * day, 0} {
+			if got := storeOverlapTestGive(ctx, networkId, SubscriptionMarketApple, at(10), at(375), at(10)); got != added {
+				t.Fatalf("the upgrade, call %d gave back %s, want %s", i+1, got, added)
+			}
+			requireStoreOverlapRows(t, ctx, "upgraded to a year", networkId, [2]time.Time{at(265), at(295)}, [2]time.Time{at(295), at(325)},
+				[2]time.Time{at(325), at(355)}, [2]time.Time{at(375), at(700)})
+		}
+
 		// the coin year is taken back: the store periods overlapped it until now,
 		// and what is left of that starts where the store's period ends
 		networkId, coinId, _ := network()

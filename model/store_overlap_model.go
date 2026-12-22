@@ -13,7 +13,9 @@ package model
 // supporter renewal with no revenue, after the network's latest paid end, that
 // slides up when a window before it ends early. Its transaction id names the
 // store's period, so a period is given back once however often the store reports
-// it, and the end of any window finds the days that no longer stand.
+// it, and the end of any window finds the days that no longer stand. An upgrade
+// at the store starts the new period inside the old one: the days that the old
+// one gave back are not given back again.
 //
 // Only days somebody paid for count, on both sides (proRenewalRow.paidFor): a free
 // trial, a free grant, a grace period and a billing hold give nothing and take
@@ -78,13 +80,21 @@ func GiveBackStoreOverlapInTx(
 		return 0
 	}
 	lockProGrantCycleInTx(tx, ctx, networkId)
-	transactionId := storeOverlapTransactionId(market, startTime, paidEndTime)
 	rows := readProRenewalRowsInTx(tx, ctx, networkId, startTime)
 	for _, row := range rows {
-		if row.transactionId == transactionId {
+		givenMarket, givenStartTime, givenPaidEndTime, given := parseStoreOverlapTransactionId(row.transactionId)
+		if !given || givenMarket != market {
+			continue
+		}
+		if givenPaidEndTime.Unix() == paidEndTime.Unix() {
 			return 0
 		}
+		if !startTime.Before(givenStartTime) && startTime.Before(givenPaidEndTime) {
+			// upgraded within that period
+			startTime = givenPaidEndTime
+		}
 	}
+	transactionId := storeOverlapTransactionId(market, startTime, paidEndTime)
 	overlap := paidOverlap(rows, market, transactionId, startTime, paidEndTime)
 	if overlap < storeOverlapMin {
 		return 0
@@ -112,9 +122,9 @@ func GiveBackStoreOverlapInTx(
 // overlap now. The end calls it, under the network's locks, before it slides the
 // make-goods up. The earliest start of a window it changed; nil for none.
 //
-// returned are periods whose payment went back though they were over, so that no
-// end cut them (RevokeAppleOverlapInTx): their transaction ids of days given back.
-func trimStoreOverlapsInTx(tx server.PgTx, ctx context.Context, networkId server.Id, now time.Time, returned ...string) (changedFrom *time.Time) {
+// returned are the paid ends of App Store periods whose payment went back though
+// they were over, so that no end cut them (RevokeAppleOverlapInTx).
+func trimStoreOverlapsInTx(tx server.PgTx, ctx context.Context, networkId server.Id, now time.Time, returned ...time.Time) (changedFrom *time.Time) {
 	after := now
 	given := false
 	for _, row := range readProRenewalRowsInTx(tx, ctx, networkId, now) {
@@ -134,7 +144,10 @@ func trimStoreOverlapsInTx(tx server.PgTx, ctx context.Context, networkId server
 			continue
 		}
 		overlap := time.Duration(0)
-		if !slices.Contains(returned, row.transactionId) && storePeriodStands(rows, market, paidEndTime) {
+		wentBack := market == SubscriptionMarketApple && slices.ContainsFunc(returned, func(returnedEndTime time.Time) bool {
+			return returnedEndTime.Unix() == paidEndTime.Unix()
+		})
+		if !wentBack && storePeriodStands(rows, market, paidEndTime) {
 			overlap = paidOverlap(rows, market, row.transactionId, startTime, paidEndTime)
 		}
 		if row.endTime.Sub(row.startTime) < overlap+storeOverlapMin {
@@ -273,7 +286,7 @@ func paidOverlap(rows []proRenewalRow, market SubscriptionMarket, transactionId 
 // too: the end has nothing left to cut then (endReconciledEntitlementInTx does
 // this for the periods it cuts). Days that already run stay.
 func RevokeAppleOverlapInTx(tx server.PgTx, ctx context.Context, transactionId string, now time.Time) {
-	for networkId, returned := range appleOverlapTransactionIdsInTx(tx, ctx, transactionId) {
+	for networkId, returned := range applePaidEndTimesInTx(tx, ctx, transactionId) {
 		if err := LockPaymentNetworkInTx(tx, ctx, networkId); err != nil {
 			// the network was removed
 			continue
@@ -285,14 +298,13 @@ func RevokeAppleOverlapInTx(tx server.PgTx, ctx context.Context, transactionId s
 	}
 }
 
-// The ids that days given back for the transaction's paid periods have, by
-// network.
-func appleOverlapTransactionIdsInTx(tx server.PgTx, ctx context.Context, transactionId string) (returned map[server.Id][]string) {
-	returned = map[server.Id][]string{}
+// The ends of the transaction's paid periods, by network.
+func applePaidEndTimesInTx(tx server.PgTx, ctx context.Context, transactionId string) (paidEndTimes map[server.Id][]time.Time) {
+	paidEndTimes = map[server.Id][]time.Time{}
 	result, err := tx.Query(
 		ctx,
 		`
-			SELECT network_id, start_time, paid_end_time
+			SELECT network_id, paid_end_time
 			FROM subscription_renewal
 			WHERE
 				subscription_type = $1 AND
@@ -307,9 +319,9 @@ func appleOverlapTransactionIdsInTx(tx server.PgTx, ctx context.Context, transac
 	server.WithPgResult(result, err, func() {
 		for result.Next() {
 			var networkId server.Id
-			var startTime, paidEndTime time.Time
-			server.Raise(result.Scan(&networkId, &startTime, &paidEndTime))
-			returned[networkId] = append(returned[networkId], storeOverlapTransactionId(SubscriptionMarketApple, startTime, paidEndTime))
+			var paidEndTime time.Time
+			server.Raise(result.Scan(&networkId, &paidEndTime))
+			paidEndTimes[networkId] = append(paidEndTimes[networkId], paidEndTime)
 		}
 	})
 	return
