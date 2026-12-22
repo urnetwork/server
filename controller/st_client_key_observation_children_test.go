@@ -231,3 +231,22 @@ func TestStClientKeyObservationsRefuseAnotherClientsChild(t *testing.T) {
 		}
 	})
 }
+
+// A window client may observe its own history: it names only its own network.
+func TestStClientKeyObservationServesAChildItself(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		fixture, _, _ := newStClientKeyHistoryControllerFixture(tb)
+		other := newStClientKeyObservationOtherNetwork(tb)
+		reader, err := validator.NewHTTPClientKeyHistoryReader(stClientKeyObservationTestEndpoint(tb).URL, func() string { return other.childJwt.Testing_Sign() })
+		if err != nil {
+			tb.Fatal(err)
+		}
+		encoded, err := reader.Read(tb.Context(), stClientKeyObservationTestRequest(other.child, fixture.boundary, 4), protocol.MaxClientKeyHistoryResponseBytes)
+		if err != nil {
+			tb.Fatalf("a child client could not observe itself: %v", err)
+		}
+		if response, err := protocol.DecodeClientKeyHistoryResponse(encoded, protocol.MaxClientKeyHistoryResponseBytes); err != nil || len(response.History) != 1 {
+			tb.Fatalf("the child's own history differs: %v", err)
+		}
+	})
+}
