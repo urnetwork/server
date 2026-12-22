@@ -587,6 +587,12 @@ func StripeWebhook(
 
 		return stripeHandleSubscriptionTrialWillEnd(stripeWebhook.Data.Object, clientSession)
 
+	} else if stripeWebhook.Type == "customer.subscription.updated" && stripeWebhook.Data != nil {
+
+		// the customer canceled or resumed a card plan in Stripe's billing portal
+		cryptoOtherPlanStripeUpdated(stripeWebhook.Data.Object, clientSession)
+		return &StripeWebhookResult{}, nil
+
 	}
 	// else IGNORE the event and answer 200. This is load-bearing: the endpoint
 	// subscribes to the full event catalog, and a non-2xx on an unhandled type
@@ -1402,6 +1408,7 @@ func stripeCreditInvoicePaidInTx(
 	)
 	// the period's data: the full Pro grant for the cycle it starts
 	model.GrantProCycleInTx(tx, ctx, networkId)
+	stripeRecordSecondSubscriptionInTx(tx, ctx, credit, invoice, server.NowUtc())
 
 	// the ledger row is new: this invoice is a new payment, posted once the
 	// transaction commits
@@ -1410,6 +1417,47 @@ func stripeCreditInvoicePaidInTx(
 	})
 
 	return true, nil
+}
+
+// stripeRecordSecondSubscriptionInTx records for an operator, once per invoice,
+// a new subscription that starts while another one bills the network: the
+// customer pays for the same days twice. stripeNewSubscriptionRefusal refuses
+// that when a checkout is made, so two checkouts opened before either was paid
+// can both be paid, and only the credit sees the second. It runs after the
+// credit's own rows and under the network's cycle lock
+// (model.OtherBillingProMarketInTx), so of two credits at once the later one
+// finds the earlier. The credit stands: nothing is refunded or canceled here. A
+// renewal, a plan switch and a window that is already over record nothing.
+func stripeRecordSecondSubscriptionInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	credit *stripeInvoiceCredit,
+	invoice *StripeEventInvoiceObject,
+	now time.Time,
+) {
+	if invoice.BillingReason != stripeInvoiceBillingReasonSubscriptionCreate {
+		return
+	}
+	if !now.Before(credit.paidEndTime) {
+		return
+	}
+	networkId := credit.networkId
+	otherMarket := model.OtherBillingProMarketInTx(tx, ctx, networkId, model.SubscriptionMarketStripe, invoice.Id, now)
+	if otherMarket == "" {
+		return
+	}
+	model.AddPaymentReconciliationEventOnceInTx(tx, ctx, &model.PaymentReconciliationEvent{
+		RunId:     server.NewId(),
+		Store:     model.SubscriptionMarketStripe,
+		NetworkId: &networkId,
+		Action:    model.PaymentReconcileActionSecondSubscription,
+		Evidence:  invoice.Id,
+		Details: map[string]any{
+			"subscription": credit.subscriptionId,
+			"other_market": otherMarket,
+		},
+	})
+	glog.Warningf("[sub]invoice %s starts a second subscription beside a %s one; credited, and recorded for an operator\n", invoice.Id, otherMarket)
 }
 
 // ----- refunds / disputes (UPGRADE.md §2 S7) -----

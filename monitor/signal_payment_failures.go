@@ -112,6 +112,10 @@ WITH active_supporter AS (
            extract(epoch FROM now() - max(event.event_time))::bigint AS newest_age
     FROM payment_reconciliation_event event
     WHERE (event.action = 'refund_unmatched'
+           -- a card subscription credited beside another one that bills
+           OR event.action = 'second_subscription'
+           -- a renewal the server could not turn off after a coin plan's credit
+           OR (event.action = 'other_renewal_left_on' AND event.store IN ('stripe', 'google', 'gamma', 'apple'))
            OR (event.action = 'credit_unfulfillable' AND event.store IN ('apple', 'google', 'stripe'))
            -- a gift order's Checkout payment that did not match its order's
            -- total in usd; no other gift record
@@ -394,6 +398,32 @@ func paymentFailureFinding(kind, target string, count, oldestAge, newestAge int6
 		common.mechanism = "The processor withdrew or disputed funds, but the webhook could not find the idempotency ledger or purchase record that names what entitlement/data should be clawed back. Guessing would affect the wrong account."
 		common.action = "Correlate the processor object with the immutable Stripe invoice/data-pack ledger using privileged tooling, repair the missing identity link, and apply the normal idempotent clawback. Do not guess from email or manually edit balances."
 		common.verify = "Each unmatched event has an authorized resolution, future refunds resolve through immutable IDs, and the 24-hour aggregate returns to zero without duplicate clawback."
+	case "second_subscription":
+		if target != "stripe" {
+			return finding{}, fmt.Errorf("payment failures returned an unknown second-subscription store")
+		}
+		common.tier = tierWarn
+		common.class = "payment-second-subscription"
+		common.symptom = fmt.Sprintf("%d new card subscription(s) were credited beside another one that bills the same account, in 24 hours", count)
+		common.mechanism = "The customer pays for the same days twice. A checkout is refused while another subscription bills the account, but only when it is made, so two checkouts opened before either was paid can both be paid. The credit of the second one's first invoice finds the first (controller stripeRecordSecondSubscriptionInTx), credits the payment and records this."
+		common.context = "The durable event (payment_reconciliation_event, store=stripe, action=second_subscription, evidence=the new subscription's first invoice) carries the new subscription and the market of the other one. Written once per invoice; a renewal or a plan switch writes none. The count is distinct invoices."
+		common.baseline = "An account is billed by one recurring subscription at a time."
+		common.action = "Bring each one to the owner, who decides with the customer which subscription stays: the other is canceled where it was bought, and its unused payment is refunded only on the owner's go. Nothing is refunded or canceled by itself. If they come in number, check that the checkout's refusal (stripeNewSubscriptionRefusal) still runs."
+		common.verify = "Each account has one subscription that renews, with the second payment refunded or kept by a documented decision. The 24-hour count can remain until its window expires; aging out does not prove disposition."
+	case "other_renewal_left_on":
+		switch target {
+		case "stripe", "google", "gamma", "apple":
+		default:
+			return finding{}, fmt.Errorf("payment failures returned an unknown other-renewal store")
+		}
+		common.tier = tierWarn
+		common.class = "payment-other-renewal-left-on"
+		common.symptom = fmt.Sprintf("%d plan(s) at %s could not be read or turned off for an hour after a crypto plan was credited beside them, in 24 hours", count, target)
+		common.mechanism = "A crypto plan is credited beside a plan that renews, and a task then turns that renewal off (controller TurnOffOtherRenewals). The store refused or did not answer every attempt of the first hour, so it may charge the customer again."
+		common.context = "The durable event (payment_reconciliation_event, action=other_renewal_left_on, evidence=the network and the credit's day) is written once per day and store. The task goes on, at least hourly. urnetwork_crypto_pay_other_renewals_total counts the attempts by store and outcome. A plan in the App Store that only the customer can cancel records nothing."
+		common.baseline = "Every plan the server can turn off is off within minutes of the crypto payment."
+		common.action = "Read the task's log lines ([cryptopay]could not turn off, could not read) for the store's answer: a revoked key, a missing permission or an outage. Repair that; the next attempt turns the renewal off. If the store has charged the customer meanwhile, bring it to the owner. Nothing is refunded by itself."
+		common.verify = "The task's next run logs that it turned the renewal off, and the count of new events stops. The 24-hour count can remain until its window expires."
 	case "credit_unfulfillable":
 		if target == "gift" {
 			// the gift store's only credit_unfulfillable record: a gift order's

@@ -444,6 +444,16 @@ func TestAppleSubscriptionState(t *testing.T) {
 		t.Fatal("expired = over")
 	}
 
+	// a failed renewal the App Store tries again may still charge
+	statuses.Data[0].LastTransactions[0].Status = appleStatusBillingRetry
+	for _, autoRenewStatus := range []float64{1, 0} {
+		statuses.Data[0].LastTransactions[0].SignedRenewalInfo = appleTestJws(t, map[string]any{"autoRenewStatus": autoRenewStatus})
+		state = appleSubscriptionState(statuses)
+		if state.Active || *state.AutoRenew || state.BillingRetry != (autoRenewStatus == 1) {
+			t.Fatalf("in billing retry with the switch at %v: %+v", autoRenewStatus, state)
+		}
+	}
+
 	if appleSubscriptionState(&appleSubscriptionStatusesResponse{}) != nil {
 		t.Fatal("no transactions = nothing to say")
 	}

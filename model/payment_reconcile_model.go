@@ -145,6 +145,21 @@ const (
 	// dispute. Written once per invoice by the credit path, for the webhook and
 	// the reconciler alike (controller stripeCreditInvoicePaidInTx), for support.
 	PaymentReconcileActionCreditWithheld = "credit_withheld"
+	// A new Stripe subscription was credited while another subscription covered
+	// the network, so the customer pays for the same days twice. The checkout
+	// refuses that when it is made, but two checkouts opened before either was
+	// paid can both be paid. Evidence is the new subscription's first invoice;
+	// network_id is the network; details name the new subscription and the
+	// market of the other one. Written once per invoice by the credit
+	// (controller stripeCreditInvoicePaidInTx). Nothing is refunded or canceled:
+	// an operator settles it with the customer.
+	PaymentReconcileActionSecondSubscription = "second_subscription"
+	// PaymentReconcileActionOtherRenewalLeftOn: a coin plan was credited while a
+	// Stripe, Google Play or Gamma plan of the network renewed, and the server
+	// could not turn that renewal off for an hour, so the customer may be charged
+	// again. Evidence is the network and the day of the credit; written once per
+	// day and store (controller TurnOffOtherRenewals), which goes on trying.
+	PaymentReconcileActionOtherRenewalLeftOn = "other_renewal_left_on"
 )
 
 // PaymentReconcileStoreAll is the store label for run-level rows (heartbeat).
