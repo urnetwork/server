@@ -45,7 +45,7 @@ func testComputeGammaAccount(b byte) string {
 // An account this release's adapter reads installs the run. No listed account, a listed one whose adapter the release
 // does not enable here, and a binary without either group each install none, so the chain never starts.
 func TestComputeProviderBalanceInstallsOnlyForAnAccount(t *testing.T) {
-	engy := "providers:\n  engy:\n    method: gamma\n    netuid: 53\n    service_hotkey: " + testComputeGammaAccount(2) +
+	engy := "mint_coldkey: " + testComputeGammaAccount(1) + "\nproviders:\n  engy:\n    method: gamma\n    netuid: 53\n    service_hotkey: " + testComputeGammaAccount(2) +
 		"\n    api_key_hotkey: " + testComputeGammaAccount(3) + "\n    floor_usd: 1\n"
 	installed := func(linked func(string) bool, args *ComputeProviderBalanceArgs) bool {
 		deps := &work.ComputeJobDeps{}
@@ -75,7 +75,7 @@ func TestComputeProviderBalanceInstallsOnlyForAnAccount(t *testing.T) {
 
 // Chutes' account paid in gamma is read under K_P on the compute hosts, so a worker with no other account starts none.
 func TestComputeProviderBalanceLeavesTheComputeHostsAccount(t *testing.T) {
-	chutes := "providers:\n  chutes:\n    method: gamma\n    netuid: 64\n    service_hotkey: " + testComputeGammaAccount(2) +
+	chutes := "mint_coldkey: " + testComputeGammaAccount(1) + "\nproviders:\n  chutes:\n    method: gamma\n    netuid: 64\n    service_hotkey: " + testComputeGammaAccount(2) +
 		"\n    api_key_hotkey: " + testComputeGammaAccount(3) + "\n    floor_usd: 1\n"
 	args := testComputeProviderBalanceArgs(t, chutes, computeservice.ComputeProviderIdChutes)
 	config, _ := args.Config()
