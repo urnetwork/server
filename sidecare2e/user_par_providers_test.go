@@ -108,7 +108,6 @@ func parSellerOptions(clock *parClock) *directComputeOptions {
 						Off: sidecar.InferFirstTokenTimes{Under8K: parCatalogDelay.Milliseconds()}}}
 				}
 			}
-			policy.Provider("chutes").Models = []*sidecar.ComputePolicyModel{{Model: directFixtureModelPart, ProviderModelId: parTeeModelId}}
 			third := *policy.Disclosure(directFixtureDisclosure)
 			third.Id = "inference:" + parThirdSeller
 			policy.Disclosures = append(policy.Disclosures, &third)
@@ -116,12 +115,6 @@ func parSellerOptions(clock *parClock) *directComputeOptions {
 		Catalog: func(model *protocol.InferCatalogModel) {
 			model.ContextWindow, model.MaxOutput, model.Tools = parSellerWindow, parSellerOutput, true
 		},
-		Rows: []*protocol.InferCatalogModel{{
-			Provider: "chutes", Model: directFixtureModelPart, ProviderModelId: parTeeModelId,
-			Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE, Label: string(sidecar.ComputeLabelAp),
-			Efforts: []string{"off"}, DefaultEffort: "off", ContextWindow: parSellerWindow, MaxOutput: parSellerOutput,
-			InputNanoUsdPerMillion: 1_000_000_000, OutputNanoUsdPerMillion: 1_000_000_000, Modalities: []string{"text"}, Tools: true,
-		}},
 		Caller: func(world *directComputeWorld, args *sidecar.EnrolledDirectInferTestArgs) {
 			args.Halves = map[string]sidecar.InferProviderHalf{}
 			for _, seller := range world.sellers {
@@ -145,10 +138,14 @@ func parSellerOptions(clock *parClock) *directComputeOptions {
 type parRemote struct {
 	compute *directComputeWorld
 	caller  *directComputeCaller
-	// what Dana's network paid in before the case
-	fundingNanoUsd int64
-	stack          *parStack
-	clock          *parClock
+	stack   *parStack
+	clock   *parClock
+}
+
+// The remote models as the sellers' steps use them.
+func (self *parRemote) sellers() *parSellers {
+	return &parSellers{parStack: self.stack, compute: self.compute, caller: self.caller, clock: self.clock,
+		engy: self.compute.provider, saygm: self.compute.sellers[0].provider, third: self.compute.sellers[1].provider}
 }
 
 // Runs a case with Dana's laptop, its daemon and her two surfaces over the compute world open makes.
@@ -190,12 +187,22 @@ func withParRemote(t *testing.T, timeout time.Duration, open func(ctx context.Co
 func withParSellers(t *testing.T, timeout time.Duration, run func(t testing.TB, ctx context.Context, sellers *parSellers)) {
 	t.Helper()
 	withParRemote(t, timeout, func(ctx context.Context, ledger *computeLedgerWorld, clock *parClock) *parRemote {
-		compute := newDirectComputeWorldWithOptions(ledger.t, ctx, ledger, &directFixtureClock{}, parSellerOptions(clock))
-		return &parRemote{compute: compute, caller: compute.addCallersWithFunding(ctx, "dana-sellers", 1, parSellerFunding)[0], fundingNanoUsd: parSellerFunding}
-	}, func(t testing.TB, ctx context.Context, remote *parRemote) {
-		run(t, ctx, &parSellers{parStack: remote.stack, compute: remote.compute, caller: remote.caller, clock: remote.clock,
-			engy: remote.compute.provider, saygm: remote.compute.sellers[0].provider, third: remote.compute.sellers[1].provider})
-	})
+		options := parSellerOptions(clock)
+		// the same model is listed in a TEE too, under another label, and no case here may call it
+		sellers := options.Policy
+		options.Policy = func(policy *sidecar.ComputePolicy) {
+			sellers(policy)
+			policy.Provider("chutes").Models = []*sidecar.ComputePolicyModel{{Model: directFixtureModelPart, ProviderModelId: parTeeModelId}}
+		}
+		options.Rows = []*protocol.InferCatalogModel{{
+			Provider: "chutes", Model: directFixtureModelPart, ProviderModelId: parTeeModelId,
+			Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE, Label: string(sidecar.ComputeLabelAp),
+			Efforts: []string{"off"}, DefaultEffort: "off", ContextWindow: parSellerWindow, MaxOutput: parSellerOutput,
+			InputNanoUsdPerMillion: 1_000_000_000, OutputNanoUsdPerMillion: 1_000_000_000, Modalities: []string{"text"}, Tools: true,
+		}}
+		compute := newDirectComputeWorldWithOptions(ledger.t, ctx, ledger, &directFixtureClock{}, options)
+		return &parRemote{compute: compute, caller: compute.addCallersWithFunding(ctx, "dana-sellers", 1, parSellerFunding)[0]}
+	}, func(t testing.TB, ctx context.Context, remote *parRemote) { run(t, ctx, remote.sellers()) })
 }
 
 // A private text the broker's log may not hold either.
@@ -203,6 +210,16 @@ func (self *parSellers) canary(label string) string {
 	text := self.parStack.canary(label)
 	self.compute.serviceLog.Forbid(label, []byte(text))
 	return text
+}
+
+// No private text of the case reached the services' stores, what they carried or the broker's log.
+func (self *parSellers) checkServices(t testing.TB) {
+	t.Helper()
+	self.engine.check(t)
+	for _, finding := range self.compute.serviceLog.Scan() {
+		t.Errorf("the broker's log holds %s", finding.Needle)
+	}
+	self.checkPrivacy(t)
 }
 
 // One answer, whose output tokens are what it costs.
@@ -225,7 +242,13 @@ func parSellerHeld(turn *computetest.FakeInferenceTurn) (*computetest.FakeInfere
 // Opens an agent on engy's model from the desktop app.
 func (self *parSellers) open(t testing.TB, name, more string) sidecar.HarnessAgent {
 	t.Helper()
-	agentId, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q%s}`, name, parEngyModel, more))
+	return self.openOn(t, name, parEngyModel, more)
+}
+
+// Opens an agent on any model from the desktop app.
+func (self *parSellers) openOn(t testing.TB, name, model, more string) sidecar.HarnessAgent {
+	t.Helper()
+	agentId, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q%s}`, name, model, more))
 	if err != nil {
 		t.Fatalf("open %s in the desktop app: %v", name, err)
 	}
@@ -742,10 +765,15 @@ func parSellerMeasured(ctx context.Context, t testing.TB, sellers *parSellers, a
 	sellers.checkCalls(t, "the measured hedge", before, 1, 1)
 }
 
-// Each seller's finished calls are charged once, at the usage it signed, and nothing else is.
-func parSellerLedger(ctx context.Context, t testing.TB, sellers *parSellers) {
+// Each seller's finished calls are charged once, at the usage it signed, and nothing else is but what the case names
+// beside them, in nano-USD.
+func parSellerLedger(ctx context.Context, t testing.TB, sellers *parSellers, beside ...int64) {
 	t.Helper()
 	charges, total := map[string]int64{}, int64(0)
+	for i, amount := range beside {
+		charges[fmt.Sprintf("beside %d", i)] = amount
+		total += amount
+	}
 	for _, call := range slices.Concat(sellers.engy.Calls(), sellers.saygm.Calls()) {
 		switch call.State {
 		case computetest.FakeInferenceCallFinished:

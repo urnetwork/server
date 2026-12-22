@@ -300,6 +300,26 @@ func (self *parStack) closeAgent(t testing.TB, name string) {
 	}
 }
 
+// The answers and the children still at work that one agent_wait call returned, as a request holds its result.
+func parWaitResult(t testing.TB, request *sidecar.InferRequest, callId string) (settled []*parAnswer, working []string) {
+	t.Helper()
+	for _, message := range request.Messages {
+		if message == nil || message.Role != sidecar.InferRoleTool || message.ToolCallId != callId {
+			continue
+		}
+		out := struct {
+			Settled []*parAnswer `json:"settled"`
+			Working []string     `json:"working"`
+		}{}
+		if err := json.Unmarshal([]byte(message.Text()), &out); err != nil {
+			t.Fatalf("read %s's result: %v", callId, err)
+		}
+		return out.Settled, out.Working
+	}
+	t.Fatalf("the lead's context has no result of %s", callId)
+	return nil, nil
+}
+
 // Step 5: a lead with nothing else to do waits for the first of three, then for all of them until the wait's ten
 // minutes, and the last answer comes on its own.
 func parWaitSets(ctx context.Context, t testing.TB, stack *parStack, clock *parClock) {
@@ -350,23 +370,9 @@ func parWaitSets(ctx context.Context, t testing.TB, stack *parStack, clock *parC
 	}
 	clock.advance(10 * time.Minute)
 	stack.events.await(ctx, t, "the lead's answer at the wait's end", agent.Id(), 1, parSaid("Two of three are in."))
-	result := func(callId string) (settled []*parAnswer, working []string) {
+	result := func(callId string) ([]*parAnswer, []string) {
 		t.Helper()
-		for _, message := range parLastRequest(t, lead).Messages {
-			if message == nil || message.Role != sidecar.InferRoleTool || message.ToolCallId != callId {
-				continue
-			}
-			out := struct {
-				Settled []*parAnswer `json:"settled"`
-				Working []string     `json:"working"`
-			}{}
-			if err := json.Unmarshal([]byte(message.Text()), &out); err != nil {
-				t.Fatalf("read %s's result: %v", callId, err)
-			}
-			return out.Settled, out.Working
-		}
-		t.Fatalf("the lead's context has no result of %s", callId)
-		return nil, nil
+		return parWaitResult(t, parLastRequest(t, lead), callId)
 	}
 	third := stack.child(t, names[2]).Id().String()
 	if settled, working := result("wait-any"); len(settled) != 1 || settled[0].Message != answers[0] || len(working) != 2 {

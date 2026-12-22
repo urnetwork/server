@@ -44,6 +44,8 @@ type teeComputeWorldSettings struct {
 	FundingNanoUsd int64
 	// Whether the catalog says the model calls tools.
 	Tools bool
+	// Whether the catalog lists the model at the second TEE provider too, whose calls the broker does not take.
+	SecondListed bool
 	// What the case changes of the direct world beside the TEE provider.
 	Direct directComputeOptions
 	// Nil takes the stand-in's own.
@@ -145,7 +147,11 @@ func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedger
 		},
 		models: func(ctx context.Context, direct *directComputeWorld) []*protocol.InferCatalogModel {
 			// the direct provider's hosts are known only now, before the first broker that reaches providers starts
-			world.net = computetest.NewFakeEvidenceNet(world.evidence, direct.provider, first, other)
+			servers := []computetest.FakeHostServer{world.evidence, direct.provider, first, other}
+			for _, seller := range direct.sellers {
+				servers = append(servers, seller.provider)
+			}
+			world.net = computetest.NewFakeEvidenceNet(servers...)
 			return world.openProvider(ctx, direct)
 		},
 		deps: world.addBrokerDeps,
@@ -210,17 +216,25 @@ func (self *teeComputeWorld) openProvider(ctx context.Context, direct *directCom
 		t.Fatal(err)
 	}
 	self.readAccount(ctx, direct, self.teeSettings.AccountMicroUsd)
-	line := verified.Provider(self.chutes.Slug())
-	return []*protocol.InferCatalogModel{{
-		Provider: self.chutes.Slug(), Model: teeWorldModelPart, ProviderModelId: teeWorldModelId,
-		Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE, Label: string(line.Label), ServingCodeUnmeasured: true,
+	models := []*protocol.InferCatalogModel{self.catalogModel(verified, self.chutes.Slug(), teeWorldModelId)}
+	if self.teeSettings.SecondListed {
+		models = append(models, self.catalogModel(verified, self.second.Slug(), teeWorldSecondId))
+	}
+	return models
+}
+
+// The catalog's row of the world's model at one of its TEE providers.
+func (self *teeComputeWorld) catalogModel(policy *sidecar.ComputePolicy, provider, modelId string) *protocol.InferCatalogModel {
+	return &protocol.InferCatalogModel{
+		Provider: provider, Model: teeWorldModelPart, ProviderModelId: modelId,
+		Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE, Label: string(policy.Provider(provider).Label), ServingCodeUnmeasured: true,
 		Efforts: []string{"off"}, DefaultEffort: "off", Modalities: []string{"text"},
 		ContextWindow: self.teeSettings.ContextWindow, MaxOutput: self.teeSettings.MaxOutput,
 		InputNanoUsdPerMillion:       1000 * self.teeSettings.InputMicroUsdPerMillion,
 		OutputNanoUsdPerMillion:      1000 * self.teeSettings.OutputMicroUsdPerMillion,
 		CachedInputNanoUsdPerMillion: 1000 * self.teeSettings.CachedInputMicroUsdPerMillion,
 		Tools:                        self.teeSettings.Tools,
-	}}
+	}
 }
 
 // Records a read of URnetwork's balance at the provider, as the hourly job does.
