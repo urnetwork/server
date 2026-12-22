@@ -543,7 +543,7 @@ func buyUserPay6Team(ctx context.Context, world *computeLedgerStripeFixture, set
 		Owner: owner, networkName: created.NetworkName, members: []*WorldTeamMember{owner},
 	}
 	requireUserPay6Limits(ctx, t, world.World, team.Owner.Devices()[0], model.NetworkTierTeam,
-		settings.SidecarLimits["sidecar_clients"], settings.SidecarLimits["storage"])
+		settings.SidecarLimits["sidecar_clients"], userPay6HostedStorage)
 	return team
 }
 
