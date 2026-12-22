@@ -21,12 +21,12 @@ import (
 	"time"
 
 	"github.com/creack/pty"
-	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 )
@@ -34,6 +34,7 @@ import (
 // The hosted single-member recovery through the stock CLI and daemon.
 // This does not stand in for the app recovery, team, or Island journeys.
 func TestE2eUserStart5HostedNativeTerminalRecovery(t *testing.T) {
+	closing := newCaseClose(t, "START-5", nil)
 	requireUserSdkFixture(t)
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
 	if binary == "" {
@@ -66,6 +67,7 @@ func TestE2eUserStart5HostedNativeTerminalRecovery(t *testing.T) {
 
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
+		closing.join(settings)
 		settings.NetworkCount = 0
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		settings.Hosts.DnsRoot = client.UserRoot + "."
@@ -122,6 +124,7 @@ func TestE2eUserStart5HostedNativeTerminalRecovery(t *testing.T) {
 		}
 		words, key := rotateUserStart5Native(t, ctx, donor)
 		defer clear(words)
+		closing.plantRecoveryCode([]string{string(words)})
 		awaitUserStart5NativeWraps(t, ctx, network, key)
 		original, err := sequencer.Read(ctx, network.NetworkId, 0)
 		if err != nil || len(original.SignedGenesis) == 0 {
@@ -250,9 +253,15 @@ func TestE2eUserStart5HostedNativeTerminalRecovery(t *testing.T) {
 		}
 		read := exec.CommandContext(ctx, git, "--git-dir="+destination, "show", "--no-textconv", "refs/heads/main:"+path)
 		read.Env = []string{"PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
-		if data, err := read.Output(); err != nil || !bytes.Equal(data, []byte(content)) {
+		data, err := read.Output()
+		if err != nil || !bytes.Equal(data, []byte(content)) {
 			t.Fatalf("the exported signed file did not match its original bytes: %v", err)
 		}
+		closing.Plant(world.T3().Net().Capture(), "file", content)
+		closing.Screens().Showed("recovered laptop", "file", string(data))
+		closing.Screens().Says("recovered laptop", "file", content)
+		closing.Screens().Showed("recovered laptop", "recovery", string(pending))
+		closing.Screens().Says("recovered laptop", "recovery", "recovery filed as proposal "+hex.EncodeToString(proposal))
 
 		for _, id := range []sidecar.Id{lost.SidecarId, originalID} {
 			stdio, tty, err := runUserStart5NativeTerminal(ctx, t, fresh,
@@ -264,28 +273,34 @@ func TestE2eUserStart5HostedNativeTerminalRecovery(t *testing.T) {
 				t.Fatalf("signed standing survived the old device's revocation: %v", err)
 			}
 		}
+		effects := closing.Effects()
+		for _, id := range []sidecar.Id{originalID, lost.SidecarId, replacement.SidecarId} {
+			effects.Did("enrollment", id.String())
+		}
+		effects.Read("enrollment", func(ctx context.Context) ([]string, error) { return caseEnrolledSidecars(ctx, network.NetworkId) })
+		historyLine := fmt.Sprintf("version %d at ref version %d by sidecar %s", written.PathVersion, written.Version, originalID)
+		effects.Did("file version", historyLine)
+		effects.Read("file version", func(ctx context.Context) ([]string, error) {
+			history, err := fresh.run(ctx, "evs", "log", repoID.String(), path)
+			return userStart5NativeVersion.FindAllString(history, -1), err
+		})
+		closing.transferLedger(network.T3Network).DrawsAtLeast(sidecar.QuotaMeterEvs+" "+network.Name, network.Name, int64(len(content)))
+		closing.leaveOut("no client of this process outlives the loss: the daemon verified the log itself, and TestE2eUserStart5HostedSDKRecoveryEntry reads the record",
+			sidecartest.CaseCheckRecord)
+		closing.finish(ctx, t)
 		t.Log("stock ur checked the checksum, waited 72 hours, verified the original genesis, reopened the signed file, and revoked both lost identities")
 	})
 }
 
+// Each version a file's history lists, up to its signer.
+var userStart5NativeVersion = regexp.MustCompile(`version \d+ at ref version \d+ by sidecar [0-9a-f-]{36}`)
+
 var userStart5NativeWindow = regexp.MustCompile(`(?m)^recovery filed as proposal ([0-9a-f]{64}): [^\n]+; it can activate from (\S+)`)
 
-func installUserStart5NativeClock(t testing.TB, world *World) (*userRecoveryClock, *model.ConfigLogSequencer) {
+func installUserStart5NativeClock(t testing.TB, world *World) (*caseWorldClock, *model.ConfigLogSequencer) {
 	t.Helper()
-	clock := &userRecoveryClock{}
-	host := *world.T3().Host()
-	host.Clock = clock
-	if budget := world.T3().ApiWriteBudget(); budget != nil {
-		host.Budget = budget
-	}
-	cluster, err := host.Blobs.FirstCluster()
-	if err != nil {
-		t.Fatal(err)
-	}
-	sequencer := controller.NewHostedConfigLogSequencer(&host, cluster, model.NewApiConfigLogSettings())
-	model.SetConfigLogSequencer(sequencer)
-	world.T3().OnClose(model.InstallWorkerConfigLogSequencer(sequencer))
-	return clock, sequencer
+	clock := newCaseWorldClock(t, world.settings.CaseClose)
+	return clock, clock.runSequencer(world)
 }
 
 func awaitUserStart5NativeWraps(t testing.TB, ctx context.Context, network *WorldNetwork, key []byte) {
