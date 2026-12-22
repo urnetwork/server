@@ -55,6 +55,8 @@ type userToolServices struct {
 	// the employer's issuer's clock, which a case steps past an access token's life; the others keep real time, so a
 	// device still takes the ID token of a sign-in there
 	employerClock *directFixtureClock
+	// Google's and Microsoft's clock, real time until a case steps it past what an unused sign-in lives
+	providerClock *directFixtureClock
 	google        *computetest.FakeOauthIssuer
 	microsoft     *computetest.FakeOauthIssuer
 	employer      *computetest.FakeOauthIssuer
@@ -82,9 +84,9 @@ func userToolServiceIssuers() []string {
 
 func startUserToolServices(t testing.TB, public *userPublicNet) *userToolServices {
 	t.Helper()
-	self := &userToolServices{t: t, public: public, employerClock: &directFixtureClock{}}
-	self.google = self.startIssuer(&computetest.FakeOauthIssuerArgs{Mode: computetest.FakeOauthIssuerGoogle, Clock: sidecar.RealClock{}}, "203.0.113.80")
-	self.microsoft = self.startIssuer(&computetest.FakeOauthIssuerArgs{Mode: computetest.FakeOauthIssuerMicrosoft, Clock: sidecar.RealClock{}}, "203.0.113.90")
+	self := &userToolServices{t: t, public: public, employerClock: &directFixtureClock{}, providerClock: &directFixtureClock{}}
+	self.google = self.startIssuer(&computetest.FakeOauthIssuerArgs{Mode: computetest.FakeOauthIssuerGoogle, Clock: self.providerClock}, "203.0.113.80")
+	self.microsoft = self.startIssuer(&computetest.FakeOauthIssuerArgs{Mode: computetest.FakeOauthIssuerMicrosoft, Clock: self.providerClock}, "203.0.113.90")
 	self.employer = self.startIssuer(&computetest.FakeOauthIssuerArgs{
 		Mode: computetest.FakeOauthIssuerStrict, Host: userToolEmployerHost, Realm: userToolEmployerRealm, Clock: self.employerClock,
 	}, "203.0.113.100")
@@ -490,7 +492,7 @@ func (self *userToolBrowser) Authorize(requestJson string) (string, error) {
 	}
 	encoded, err := json.Marshal(map[string]any{
 		"access_token": answer.AccessToken, "scopes": answer.Scopes,
-		"expires_in_seconds": int64(answer.ExpiresAt.Sub(self.services.clock.Now()) / time.Second),
+		"expires_in_seconds": int64(answer.ExpiresAt.Sub(self.services.providerClock.Now()) / time.Second),
 	})
 	return string(encoded), err
 }

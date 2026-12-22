@@ -24,11 +24,11 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
-	"github.com/urnetwork/server/bridge"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -538,12 +538,12 @@ func (self *userScope1) removeFresh(ctx context.Context) {
 		}
 	}
 	unheard("at her removal")
-	services.clock.Advance(90 * day)
+	services.providerClock.Advance(90 * day)
 	unheard("in the 90 days after it")
 	if refused := presentUserScope1(ctx, t, services.microsoft, grants[services.microsoft]); refused != computetest.FakeOauthInvalidGrant {
 		t.Errorf("Microsoft answered a sign-in unused for 90 days with %q", refused)
 	}
-	services.clock.Advance(90 * day)
+	services.providerClock.Advance(90 * day)
 	if refused := presentUserScope1(ctx, t, services.google, grants[services.google]); refused != computetest.FakeOauthInvalidGrant {
 		t.Errorf("Google answered a sign-in unused for six months with %q", refused)
 	}
