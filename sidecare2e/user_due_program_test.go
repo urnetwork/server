@@ -288,7 +288,7 @@ func TestE2eUserDue12(t *testing.T) {
 		due12WantWindow(t, "the 7:00 digest", desk.clockOf(t, agent), clockTime(0, 7, 0), 30)
 		planned.stall.Release()
 		dueWantWindowMeter(t, role.request(ctx, t, gathered), "0 of 30 min")
-		desk.clock.advanceTo(t, clockTime(0, 7, 15))
+		desk.clock.advanceTo(t, desk.clockOf(t, agent).Requested.Add(15*time.Minute))
 		gathered.stall.Release()
 		dueWantWindowMeter(t, role.request(ctx, t, more), "15 of 30 min")
 		// the time it asked for in its plan moved nothing
@@ -374,19 +374,19 @@ func TestE2eUserDue12(t *testing.T) {
 		desk.clock.advanceTo(t, clockTime(0, 10, 30))
 		both.stall.Release()
 		helper.request(ctx, t, answered)
-		answered.stall.Release()
 		over := helper.turn(t, "", dueWrite(t, "answer-2", due12Answers, "The spare key is at the desk of "+desk.privacy.word("DUE-12 answer")+".\n"))
+		answered.stall.Release()
 		helper.request(ctx, t, over)
 		desk.clock.advanceTo(t, clockTime(0, 11, 44).Add(30*time.Second))
 		desk.wantItems(t, supportId, map[string]string{firstId: "Delivered 10:30 am · due 11:00 am", secondId: "Overdue 5 min · due 11:40 am"})
 		desk.clock.advanceTo(t, clockTime(0, 11, 45).Add(30*time.Second))
-		over.stall.Release()
 		late := helper.turn(t, "", items("item-4", firstId, "done", secondId, "done"))
+		over.stall.Release()
 		if meter := dueMeter(t, helper.request(ctx, t, late)); !strings.Contains(meter, "Overdue 5 min · first pass 0 of 1") {
 			t.Fatalf("the support agent reads %q past the item's deadline", meter)
 		}
-		late.stall.Release()
 		closing := helper.turn(t, "Both mails are answered.")
+		late.stall.Release()
 		helper.request(ctx, t, closing)
 		desk.wantItems(t, supportId, map[string]string{firstId: "Delivered 10:30 am · due 11:00 am", secondId: "Delivered 11:45 am · due 11:40 am"})
 		if clock := desk.clockOf(t, worker); !clock.Due.IsZero() {
