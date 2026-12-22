@@ -847,7 +847,7 @@ This list joins the four parts. An item found by two parts counts once. The rank
 | 15 | taskworker GOGC 400 under an 8 GiB limit | 0.57 (0.58) | 0.09 | modelled | low; S | `cli/taskworker/main.go` | **do now** |
 | 16 | Score-page cache 64 → 256 MiB, edge proxies and api | 0.3–0.6 | 0.06–0.1 | cache full, measured | low; S | `model/network_client_score_page_cache.go` | **do now** |
 | 17 | The probes' DoH: offer no P-384, share tickets within a pass (round 2 item 21) | 0.35–0.55 | 0.05 | round 2's shares | low; S–M | the probe tunnels' DoH client | **do now** |
-| 18 | Redis socket check window 1 s → 5 s on retrying pools | 0.2–0.4 | 0.05 | round 2's share | low; S | `redis.go` | **do now** |
+| 18 | Redis socket check window 1 s → 5 s on retrying pools | about 0.05, at most 0.2 (12-22) | – | measured by pool | low; S | `redis.go` | dropped 12-22 |
 | 19 | Shared session-ticket keys (`SessionTicketSecrets`, built, off by D6c) before any P-384 web certificate | 0.02–0.2 now; avoids 0.15–1.8 of P-384's +0.3–2.3 | under 0.05 now | resumption measured; P-384 cost measured on arm64 only | D6c's risk; S (a vault secret) | `nginx/tls_ticket.go`, `nginx/tls_settings.go`; warp's certificate key type | **owner** |
 | 20 | Client-key record cache 32 → 128 MiB | 0.06–0.1 | 0.01 | cache full, measured | low; S | `model/st_client_key_record_cache.go` | **do now** |
 
@@ -1094,6 +1094,22 @@ edge-8 would take it further.
   - `rate(urnetwork_client_key_record_cache_lookups_total{result="miss"}[10m])` and the evictions beside it;
   - `decodeRecord` in an api process's loopback pprof: 1.4-2.1% before.
 - **Back:** if the taskworker's misses don't move, take its line out of `cli/taskworker/main.go`.
+
+### Do now 6, dropped 12-22: Redis's socket check at 5 s (item 18)
+
+The saving is not there. The 0.2-0.4 cores were the whole remaining check, but nearly all of it is in the pools that
+do **not** retry, and those must keep checking: a closed connection there would fail its caller.
+- **connect,** four 30 s CPU profiles (12-17 and 12-21): the check is 0.40-0.47% of the process. `RedisWithDeadline`
+  makes 59-73% of it, `RedisAuth` 18-33% and `RedisDoOnce` 4-7%. The pool that retries makes 0-2%, under 0.02 cores
+  fleet-wide.
+- **api, proxies and taskworker,** ten recordings (12-17): the check is 0.2-0.8%. Of the samples whose stack
+  names the pool, the retrying pool has none in the api and the taskworker and 4 of 30 in the proxies. A pipeline's
+  goroutine doesn't name its pool; if all of those were the retrying pool's, the ceiling would be about 0.2 cores
+  fleet-wide. The likely figure is about 0.05, and a longer window takes only a part of it.
+- **Why (inferred).** go-redis hands out the connection put back last, so in a busy pool it was put back well under a
+  second ago. The 1 s window already covers nearly every checkout.
+- The window stays 1 s. What is left, about 0.6 cores in connect, needs another design: a pool without retries that can
+  tell a connection closed before its command from one closed during it.
 
 ## What round 3 did not check
 
