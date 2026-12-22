@@ -402,8 +402,13 @@ func TestE2eUserTmpl2Install(t *testing.T) {
 			t.Fatalf("the baseline of %d tools records %d findings of golangci-lint in %d files", len(recorded), len(recorded["golangci-lint"]), len(places))
 		}
 
+		// the new job itself ran on the pull request, and the 214 it recorded hold nothing
+		opened := world.host.opened()[0]
+		if job := world.pullJobs(ctx, t, opened)["ur-guardrails"]; job == nil || job.Conclusion != computetest.FakeGitCiSuccess {
+			t.Fatalf("the install's own job ended %+v", job)
+		}
 		// what the description says is what makes the check hold a merge, and no program did it before her
-		body := world.host.opened()[0].Body
+		body := opened.Body
 		requireTmplInstallSays(t, "the pull request", body, "Guardrails 1.0, SHA-256 "+preview.Sha256+"\n", "214 findings in 31 files here already, recorded in `"+tmplInstallBaseline+"` so they hold nothing.",
 			"add `ur-guardrails` to the required status checks in your own branch protection. This program never changes it.")
 		if protection, err := world.git.Protection(tmplInstallApi, "main"); err != nil || protection != nil {
@@ -415,8 +420,8 @@ func TestE2eUserTmpl2Install(t *testing.T) {
 		pull := world.propose(ctx, t, tmplInstallApi, "Forget faster", map[string]string{"api/fast.go": "package api\n\nimport \"os\"\n\n" + tmplInstallDrops("forgetFast", 1)})
 		merge := &computetest.FakeGitMergeArgs{Repository: tmplInstallApi, Number: pull.Number, Login: tmplChecksCleo}
 		job := world.pullJobs(ctx, t, pull)["ur-guardrails"]
-		if _, err := world.git.MergePull(ctx, merge); err == nil || job.Conclusion != computetest.FakeGitCiFailure {
-			t.Fatalf("a change with an error nobody checks merged past the required check, which said %s: %v", job.Conclusion, err)
+		if _, err := world.git.MergePull(ctx, merge); err == nil || job == nil || job.Conclusion != computetest.FakeGitCiFailure {
+			t.Fatalf("a change with an error nobody checks met the required check %+v, and its merge: %v", job, err)
 		}
 		mended := map[string]string{"api/fast.go": "package api\n\nimport \"os\"\n\n" + tmplInstallDrops("forgetFast", 1)}
 		tmplInstallRepair(mended, 1)
