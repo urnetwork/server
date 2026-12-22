@@ -34,6 +34,9 @@ const userShareDaemonInstance = "share"
 
 // The stock terminal shares and receives the report. A cut transfer resumes on the original reservation after restart.
 func TestE2eUserWeb5(t *testing.T) {
+	if runUserWeb5Variant(t) {
+		return
+	}
 	binary := os.Getenv(userWeb5CliEnv)
 	if binary == "" {
 		binary = os.Getenv("UR_START3_CLI")
@@ -421,7 +424,7 @@ func runUserWeb5HostedShare(t *testing.T, binary string, qualification *userWeb5
 				getId = part.GetId()
 				stream := client.Stream()
 				limited := &io.LimitedReader{R: stream, N: int64(answerBytes + prefixBytes)}
-				if err := part.Get(&userShareReadStream{DaemonSessionStream: stream, reader: limited}, resuming); !errors.Is(err, sidecar.ErrShareRefused) || limited.N != 0 {
+				if err := part.Get(&userShareReadStream{DaemonSessionStream: stream, reader: limited}, resuming); !errors.Is(err, sidecar.ErrShareStopped) || limited.N != 0 {
 					t.Fatalf("the interrupted transfer did not stop after the intended report prefix: %v", err)
 				}
 			}()

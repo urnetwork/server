@@ -141,6 +141,16 @@ func TestE2eUserPick17(t *testing.T) {
 	closing.leaveOut(userPickRecorded, sidecartest.CaseCheckRecord)
 	openUserFlHarnessPaths(t)
 	runUserPick(t, closing, func(ctx context.Context, t testing.TB, world *userPickWorld) {
+		// her build's own models say whose they are, as its projections do: a model of no known family is no independent
+		// reviewer (§49.9)
+		manifest, err := sidecar.InferReleaseManifest(sidecar.DefaultInferSettings())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, model := range manifest.Models {
+			model.Family = "gemma"
+		}
+		sidecar.UseInferReleaseManifestForTest(t, manifest)
 		world.adjust = func(name string, settings *sidecar.SidecarSettings) {
 			// the third device is the page Worker of her tab
 			if strings.HasSuffix(name, "-2") {

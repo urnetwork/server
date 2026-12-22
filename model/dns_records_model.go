@@ -599,7 +599,7 @@ func applyDnsRecordsInTx(
 		case !ok:
 			addCount += 1
 		case row.set.Kind != dnsservice.DnsRecordKindUser:
-			return nil, dnsRecordsInvalid("%s %s is the system's", set.Owner, dns.TypeToString[set.Type])
+			return nil, dnsSystemRecordRefusal(apex, row.set, set)
 		}
 	}
 	for _, key := range parsed.deletes {
@@ -728,6 +728,16 @@ func applyDnsRecordsInTx(
 	if _, err := EnsureNetworkZoneInTx(ctx, tx, networkId, root, ttl); err != nil {
 		return nil, err
 	}
+	if len(held) == 0 {
+		// the zone's set came to be just now, after step 6 judged a zone with none
+		for _, row := range getDnsZoneRowsInTx(ctx, tx, root, networkId) {
+			for _, set := range parsed.upserts {
+				if row.set.Key() == set.Key() && row.set.Kind != dnsservice.DnsRecordKindUser {
+					return nil, dnsSystemRecordRefusal(apex, row.set, set)
+				}
+			}
+		}
+	}
 	version, err = getDnsZoneVersionOrZeroInTx(ctx, tx, root, networkId)
 	if err != nil {
 		return nil, err
@@ -768,6 +778,18 @@ func applyDnsRecordsInTx(
 		return nil, err
 	}
 	return json.Marshal(&sidecar.DnsRecordsAnswer{Version: result.Serial})
+}
+
+// Why set may not take the system's held row's place. A TXT at the apex past its cap says so, since the system's record
+// and the caller's would be one set there (§12.7's lint).
+func dnsSystemRecordRefusal(apex string, held dnsservice.DnsRecordSet, set dnsservice.DnsRecordSet) error {
+	if set.Owner == apex && set.Type == dns.TypeTXT {
+		byteCount, err := dnsservice.DnsTxtByteCount(held, set)
+		if limit := dnsZoneSettings().UserRecords.ApexTxtMaxByteCount; err == nil && limit < byteCount {
+			return dnsRecordsInvalid("%s TXT would hold %d bytes, more than %d", set.Owner, byteCount, limit)
+		}
+	}
+	return dnsRecordsInvalid("%s %s is the system's", set.Owner, dns.TypeToString[set.Type])
 }
 
 // The zone's version, zero before its row.
