@@ -44,7 +44,7 @@ var (
 	}, []string{"epoch_state"})
 	stLedgerV2PrecomputePauses = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "urnetwork", Subsystem: "st_ledger_v2", Name: "usage_precompute_pauses_total",
-		Help: "Usage precompute reads stopped after a slice slower than PrecomputeSlowSlice (Main struggling), by epoch_state (running, ended, recovery_source); each chain then waits PrecomputeSlowDelay, its totals saved.",
+		Help: "Usage precompute reads stopped after a slice slower than its limit (PrecomputeSlowSlice, PrecomputeSlowOldSlice) or an old one that found the database saturated, by epoch_state (running, ended, recovery_source); each chain then waits PrecomputeSlowDelay, its totals saved.",
 	}, []string{"epoch_state"})
 	stLedgerV2UsageCheckpointProblems = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "urnetwork", Subsystem: "st_ledger_v2", Name: "usage_checkpoint_problems_total",

@@ -84,6 +84,15 @@ type StLedgerV2EpochReadSettings struct {
 	// PrecomputeSlowDelay before it reads again. Zero never pauses. A root's
 	// build never pauses.
 	PrecomputeSlowSlice time.Duration
+	// The same for a slice that ended more than two batches and the lag ago,
+	// which only a read that is behind still has to read. Its pages have left
+	// the database's memory, so it takes longer on a healthy Main too:
+	// extrapolated to 50 to 90 s from 12 minutes of closes read in 18 to 27 s
+	// (Main, 2026-12-22, during a base backup). A read from the epoch's start
+	// that paused after each such slice would take days. That read runs for
+	// hours, so it also pauses after any old slice that finds the database
+	// saturated (server.DbSaturation). Zero uses PrecomputeSlowSlice alone.
+	PrecomputeSlowOldSlice time.Duration
 	// How long a paused precompute chain waits before it reads again.
 	PrecomputeSlowDelay time.Duration
 }
@@ -92,7 +101,8 @@ type StLedgerV2EpochReadSettings struct {
 // 10 minutes of reading; slices precomputed an hour after they end, 6 hours
 // at a time, 40 minutes per attempt, for the running epoch and the two
 // before it; a chain with nothing to read looks again hourly; a slice over a
-// minute, three times a healthy one, pauses the precompute for 15 minutes.
+// minute, three times a healthy one, pauses the precompute for 15 minutes, an
+// old slice only over three minutes or while the database is saturated.
 func DefaultStLedgerV2EpochReadSettings() *StLedgerV2EpochReadSettings {
 	return &StLedgerV2EpochReadSettings{
 		ReadSliceSpan:         1 * time.Hour,
@@ -106,25 +116,56 @@ func DefaultStLedgerV2EpochReadSettings() *StLedgerV2EpochReadSettings {
 		PrecomputeIdleDelay:   1 * time.Hour,
 		PrecomputeSlowSlice:   1 * time.Minute,
 		PrecomputeSlowDelay:   15 * time.Minute,
+
+		PrecomputeSlowOldSlice: 3 * time.Minute,
 	}
 }
 
 // errStLedgerV2PrecomputeSlow stops a precompute read after a slice that took
-// longer than PrecomputeSlowSlice.
+// longer than its limit, or that found the database saturated.
 var errStLedgerV2PrecomputeSlow = errors.New("st ledger v2: a precompute slice read slowly")
 
 // How long after its start an epoch's first two batches are due: its reads have
-// saved checkpoints by then.
+// saved checkpoints by then, and a slice that ended longer ago is an old one.
 func (self *StLedgerV2EpochReadSettings) behindAge() time.Duration {
 	return self.PrecomputeLag + 2*self.PrecomputeBatch
 }
 
+// Why the database should get no more optional load now, or "": a seam the
+// tests replace.
+var stLedgerV2DbSaturation = server.DbSaturation
+
 // The precompute's pace (model.StEpochUsageSlices.Pace): it stops after a
-// slice slower than the settings' PrecomputeSlowSlice.
-func stLedgerV2PrecomputePace(epoch uint64, settings *StLedgerV2EpochReadSettings) func(time.Time, time.Duration, int) error {
+// slice slower than the settings' PrecomputeSlowSlice. After an old one it
+// stops when that was slower than their PrecomputeSlowOldSlice, or when the
+// database is saturated or cannot say.
+func stLedgerV2PrecomputePace(ctx context.Context, epoch uint64, settings *StLedgerV2EpochReadSettings) func(time.Time, time.Duration, int) error {
 	return func(sliceStart time.Time, elapsed time.Duration, rows int) error {
-		if 0 < settings.PrecomputeSlowSlice && settings.PrecomputeSlowSlice < elapsed {
-			return fmt.Errorf("%w: epoch %d's slice from %s (%d rows) took %s, over %s", errStLedgerV2PrecomputeSlow, epoch, sliceStart.UTC().Format(time.RFC3339), rows, elapsed.Round(time.Millisecond), settings.PrecomputeSlowSlice)
+		limit := settings.PrecomputeSlowSlice
+		if limit <= 0 {
+			return nil
+		}
+		old := limit < settings.PrecomputeSlowOldSlice && settings.behindAge() < stLedgerV2EpochReadNow().Sub(sliceStart.Add(settings.ReadSliceSpan))
+		if old {
+			limit = settings.PrecomputeSlowOldSlice
+		}
+		slice := fmt.Sprintf("epoch %d's slice from %s (%d rows) took %s", epoch, sliceStart.UTC().Format(time.RFC3339), rows, elapsed.Round(time.Millisecond))
+		if limit < elapsed {
+			return fmt.Errorf("%w: %s, over %s", errStLedgerV2PrecomputeSlow, slice, limit)
+		}
+		if !old {
+			return nil
+		}
+		saturation, err := stLedgerV2DbSaturation(ctx)
+		if ctx.Err() != nil {
+			// the read ends by its own bound, which is no pause
+			return nil
+		}
+		if err != nil {
+			saturation = fmt.Sprintf("its load could not be read: %s", err)
+		}
+		if saturation != "" {
+			return fmt.Errorf("%w: %s, and the database is loaded: %s", errStLedgerV2PrecomputeSlow, slice, saturation)
 		}
 		return nil
 	}
@@ -587,7 +628,7 @@ func stLedgerV2RunPrecompute(ctx context.Context, cfg *StConfig, client StClient
 			stLedgerV2UsageCheckpointMetrics(epochState, max(0, target.Sub(through)), now)
 		}
 		// the precompute yields to a struggling Main; a root's build never does
-		slicing.Pace = stLedgerV2PrecomputePace(epoch, settings)
+		slicing.Pace = stLedgerV2PrecomputePace(runCtx, epoch, settings)
 		through, done, err = model.AdvanceStEpochUsageCheckpoint(runCtx, plan.spec, plan.endTime, plan.until, slicing)
 		cancel()
 		if errors.Is(err, errStLedgerV2PrecomputeSlow) {
