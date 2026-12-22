@@ -44,7 +44,8 @@ func userFile1Receipt(number int) string {
 
 func userFile1ReceiptPath(number int) string { return fmt.Sprintf("scans/receipt-%04d.pdf", number) }
 
-// Fills repo with settings.NotesFileCount files, its receipts among them, a push at a time.
+// Fills repo with settings.NotesFileCount files, its receipts among them, a push at a time. The daily notes are saved as
+// `ur evs versioning off` has them, without a key object each: thousands of those in one push outlast what evs gives it.
 func fillUserFile1Notes(ctx context.Context, t testing.TB, repo *userFileRepo, settings *userFileSettings) {
 	t.Helper()
 	writes := []*sidecar.EvsPathWrite{}
@@ -53,17 +54,20 @@ func fillUserFile1Notes(ctx context.Context, t testing.TB, repo *userFileRepo, s
 		if len(writes) == 0 {
 			return
 		}
+		started := time.Now()
 		if _, err := repo.repo.WritePaths(ctx, &sidecar.EvsWritePathsArgs{Writes: writes}); err != nil {
 			t.Fatalf("save %d of the notes: %v", len(writes), err)
 		}
+		t.Logf("pushed %d notes in %v", len(writes), time.Since(started).Round(time.Millisecond))
 		writes = nil
 	}
-	for index := range settings.NotesFileCount {
-		path, content := fmt.Sprintf("daily/%03d/note-%06d.md", index/1000, index), fmt.Sprintf("Note %d.\n", index)
-		if index < settings.ReceiptCount {
-			path, content = userFile1ReceiptPath(index+1), userFile1Receipt(index+1)
-		}
-		writes = append(writes, &sidecar.EvsPathWrite{Path: path, Content: strings.NewReader(content)})
+	for index := range settings.ReceiptCount {
+		writes = append(writes, &sidecar.EvsPathWrite{Path: userFile1ReceiptPath(index + 1), Content: strings.NewReader(userFile1Receipt(index + 1))})
+	}
+	push()
+	for index := range settings.NotesFileCount - settings.ReceiptCount {
+		writes = append(writes, &sidecar.EvsPathWrite{Path: fmt.Sprintf("daily/%03d/note-%06d.md", index/1000, index),
+			Content: strings.NewReader(fmt.Sprintf("Note %d.\n", index)), Options: &sidecar.EvsWriteOptions{Versioning: sidecar.EvsVersioningOff}})
 		if len(writes) == settings.PushFileCount {
 			push()
 		}

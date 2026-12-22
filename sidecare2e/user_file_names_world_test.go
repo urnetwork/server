@@ -41,7 +41,7 @@ type userFileSettings struct {
 
 func defaultUserFileSettings() *userFileSettings {
 	return &userFileSettings{
-		NotesFileCount: 120_000, ReceiptCount: 300, PushFileCount: 8_192,
+		NotesFileCount: 120_000, ReceiptCount: 300, PushFileCount: 4_096,
 		PathCount: 1_000_000, IgnoredCount: 40_000, FindCount: 200,
 		ScanFileCount: 20_000,
 	}
