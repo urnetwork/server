@@ -41,7 +41,7 @@ type dueHostWorldSettings struct {
 	Hosts   []*dueHostSettings
 	Timeout time.Duration
 	// Each host's scripted model's window in tokens, zero for its default.
-	ContextWindow int
+	ContextWindow int64
 	// Whether the network keeps its agents repo, which an agent launched on
 	// another host is checked against.
 	Agents bool

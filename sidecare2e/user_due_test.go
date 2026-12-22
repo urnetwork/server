@@ -2078,7 +2078,7 @@ func checkDue16OffCriticalPath(ctx context.Context, t testing.TB, world *dueHost
 	plan := &dueCapacityPlan{Goal: "Ship the export", Done: "The export parses", Deadline: "10 hours", FirstPass: []string{"notes", "export", "import"},
 		Steps: []dueCapacityStep{
 			{Id: "notes", Title: "Release notes", State: "doing", Estimate: 20, Makes: []string{"notes.json"}},
-			{Id: "export", Title: "Export", State: "todo", Skeleton: true, Estimate: 90, Makes: []string{"export.json"}},
+			{Id: "export", Title: "Export", State: "doing", Skeleton: true, Estimate: 90, Makes: []string{"export.json"}},
 			{Id: "import", Title: "Import", State: "todo", Estimate: 90, After: []string{"export"}, Makes: []string{"import.json"}},
 		}}
 	turns := []*dueCapacityTurn{
