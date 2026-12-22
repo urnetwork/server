@@ -336,6 +336,9 @@ func (self *World) runTlsedge(ctx context.Context, listeners *worldBlockListener
 func (self *World) runTlsedgeAtSlot(ctx context.Context, listeners *worldBlockListeners, slot int) error {
 	hostsSettings := self.HostsSettings()
 	tlsEdge := worldTlsEdgeSettings(hostsSettings)
+	if drain := self.settings.TlsEdgeDrainTimeout; 0 < drain {
+		tlsEdge.DrainTimeout = drain
+	}
 	charge := self.settings.TlsEdgeCharge
 	if charge != nil {
 		tlsEdge.ChargeKeysReloadInterval = charge.ReloadInterval

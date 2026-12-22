@@ -67,6 +67,8 @@ type userWeb1Settings struct {
 	DownloadByteCount int
 	// How long a publish or a command of Dana's may take, her answer on the phone included.
 	TerminalTimeout time.Duration
+	// How long the edge host, as it restarts, lets a visitor's open stream go on.
+	EdgeDrainTimeout time.Duration
 	// The certificate side.
 	Certs *dnsCertsSettings
 	// store alone: Dana never proved the address she signed up with.
@@ -88,6 +90,7 @@ func defaultUserWeb1Settings() *userWeb1Settings {
 		VisitTimeout:      30 * time.Second,
 		DownloadByteCount: 4 * 1024 * 1024,
 		TerminalTimeout:   2 * time.Minute,
+		EdgeDrainTimeout:  2 * time.Second,
 		Certs:             certs,
 	}
 }
@@ -173,6 +176,7 @@ func newUserWeb1World(t testing.TB, run *userVariantRun, settings *userWeb1Setti
 		world.Hosts = &hosts
 		world.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		world.TlsEdgeStream = self.edge.wrap
+		world.TlsEdgeDrainTimeout = settings.EdgeDrainTimeout
 		if self.issuing != nil {
 			world.TlsEdgeCharge = &worldTlsEdgeCharge{Keys: self.issuing.mount.load, ReloadInterval: mergeTlsKeysReload, Clients: self.issuing.mount.serve}
 		}

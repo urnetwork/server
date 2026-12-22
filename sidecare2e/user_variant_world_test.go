@@ -588,7 +588,7 @@ func (self *userVariantNative) Start(ctx context.Context, t testing.TB) {
 	t.Helper()
 	self.s5NativeUr = startUserStartSelectionDaemon(context.WithoutCancel(ctx), t, self.profile)
 	if err := self.waitReady(ctx); err != nil {
-		t.Fatalf("the %s's daemon did not start: %v", self.Name, err)
+		t.Fatalf("the %s's daemon did not start: %v\n%s", self.Name, err, self.recentLog())
 	}
 	runUserStartSelectionTerminal(ctx, t, self.s5NativeUr, self.dir, "unlock", "pass: ", self.world.Settings.Pass)
 }

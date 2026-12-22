@@ -310,6 +310,10 @@ type WorldSettings struct {
 	roleMailNotices bool
 	// Wraps each stream tlsedge opens to a listener, for a scenario that reads what the edge passes on. nil leaves it.
 	TlsEdgeStream worldTlsEdgeStream
+	// How long tlsedge's block, as it stops, lets open streams go on before it resets them
+	// (tlsedgeservice.TlsEdgeSettings.DrainTimeout), for a case that restarts it under a stream nobody closes. 0:
+	// production's 600 s, past what a Stop or a Restart waits for.
+	TlsEdgeDrainTimeout time.Duration
 	// How the world signs the DNS path above its root (world_mail_dns_test.go).
 	Dnssec *worldDnssecSettings
 	// Changes the world's dns.yml, which the dns blocks start with and World.StartDnsHosts gives api: a report host,
