@@ -31,6 +31,7 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/monitor"
 	"github.com/urnetwork/server/monitort3"
+	"github.com/urnetwork/server/sidecarhost"
 	"github.com/urnetwork/server/sidecart3"
 )
 
@@ -131,7 +132,8 @@ type worldSupport struct {
 	hintErrs         []error
 }
 
-func openWorldSupport(ctx context.Context, t testing.TB, world *World, host string) *worldSupport {
+// The world's push as a support workspace wakes devices through it, by sidecar id.
+func newWorldSupportPush(t testing.TB, world *World) *pushservice.HintWriter {
 	t.Helper()
 	resolver, err := server.NewSidecarIdentityClientsResolver(&server.SidecarIdentityClientsResolverArgs{
 		ApiUrl: world.apiOrigin(), Bearer: world.bearer(server.InternalGateCallerGkm), HttpClient: world.apiClient(),
@@ -143,12 +145,20 @@ func openWorldSupport(ctx context.Context, t testing.TB, world *World, host stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	self := &worldSupport{push: push, memberSidecarIds: map[sidecar.Id][]connect.Id{}}
+	return push
+}
+
+func openWorldSupport(ctx context.Context, t testing.TB, world *World, host string) *worldSupport {
+	t.Helper()
+	self := &worldSupport{push: newWorldSupportPush(t, world), memberSidecarIds: map[sidecar.Id][]connect.Id{}}
 	settings := sidecartest.DefaultFakeSupportSettings()
 	settings.Host = host
+	var err error
 	self.FakeSupport, err = sidecartest.NewFakeSupport(&sidecartest.FakeSupportArgs{
-		Hint:     func(hint *sidecartest.FakeSupportHint) { self.hint(ctx, hint) },
-		Settings: settings,
+		// the feedback tokens the world's api signs, as the feedback block verifies them, beside those a test admits
+		Authenticator: sidecarhost.NewAuthenticatorWithVerifier(world.T3().ServiceTokens()),
+		Hint:          func(hint *sidecartest.FakeSupportHint) { self.hint(ctx, hint) },
+		Settings:      settings,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -161,9 +171,14 @@ func openWorldSupport(ctx context.Context, t testing.TB, world *World, host stri
 func (self *worldSupport) admitDevice(device *sidecart3.T3Device, token string) {
 	identity := device.Sidecar().Identity()
 	self.Admit(token, sidecartest.FakeSupportDevice(identity.NetworkId, device.MemberId, identity.SidecarId, time.Now().Add(time.Hour)))
+	self.wakeSidecar(device.MemberId, identity.SidecarId)
+}
+
+// Wakes sidecarId with memberId's other devices from now on: what the feedback block reads from its member's rows.
+func (self *worldSupport) wakeSidecar(memberId sidecar.Id, sidecarId sidecar.Id) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	self.memberSidecarIds[device.MemberId] = append(self.memberSidecarIds[device.MemberId], connect.Id(identity.SidecarId))
+	self.memberSidecarIds[memberId] = append(self.memberSidecarIds[memberId], connect.Id(sidecarId))
 }
 
 func (self *worldSupport) hint(ctx context.Context, hint *sidecartest.FakeSupportHint) {
@@ -178,6 +193,10 @@ func (self *worldSupport) hint(ctx context.Context, hint *sidecartest.FakeSuppor
 		self.stateLock.Lock()
 		sidecarIds := slices.Clone(self.memberSidecarIds[*hint.MemberId])
 		self.stateLock.Unlock()
+		if sender := connect.Id(hint.SenderSidecarId); hint.IsSenderTagged && !slices.Contains(sidecarIds, sender) {
+			// a tagged sender hears of its own items, as the feedback block wakes it
+			sidecarIds = append(sidecarIds, sender)
+		}
 		return self.push.HintSidecars(ctx, sidecarIds, clientHint)
 	}()
 	if err != nil {
@@ -197,8 +216,14 @@ func (self *worldSupport) wakes() (uint64, []error) {
 // What device's push holds of the support topic, oldest first: all that a wake says.
 func (self *worldSupport) deviceHints(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device) []*protocol.PushHint {
 	t.Helper()
+	return worldSupportHints(ctx, t, world, device.Sidecar().Identity().ClientId)
+}
+
+// What the push of the client clientId holds of the support topic, oldest first.
+func worldSupportHints(ctx context.Context, t testing.TB, world *World, clientId sidecar.Id) []*protocol.PushHint {
+	t.Helper()
 	redis := world.T3().Host().Redis
-	entries, err := redis.StreamRange(ctx, pushservice.HintStreamKey(connect.Id(device.Sidecar().Identity().ClientId)), "", pushservice.DefaultHintWriterSettings().StreamMaxLength)
+	entries, err := redis.StreamRange(ctx, pushservice.HintStreamKey(connect.Id(clientId)), "", pushservice.DefaultHintWriterSettings().StreamMaxLength)
 	if err != nil {
 		t.Fatal(err)
 	}
