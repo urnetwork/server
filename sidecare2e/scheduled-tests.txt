@@ -159,3 +159,7 @@ user stack node sidecare2e TestE2eUserTier18
 user stack default sidecare2e TestE2eUserTier20Page
 user stack default sidecare2e TestE2eUserTier19
 user stack default sidecare2e TestE2eUserTier19Team
+user stack default sidecare2e TestE2eUserCache11
+user stack default sidecare2e TestE2eUserCache12
+user stack default sidecare2e TestE2eUserCache14
+user stack default sidecare2e TestE2eUserCache15
