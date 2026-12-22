@@ -62,6 +62,7 @@ func TestE2eUserModel5(t *testing.T) {
 		t := world.t
 		publishUserPolicyTeeListing(t, ctx, world)
 		team, ana, cleo := newUserModelPolicyTeam(t, ctx, world, userPolicyCi)
+		installUserTeam4SocketKey(ctx, t, team, ana)
 		world.ledger.allowNetwork(sidecar.Id(team.NetworkId))
 		running := cleo.Sidecar()
 		device := installUserModelPolicyRouter(t, ctx, world, cleo, local)
@@ -73,6 +74,7 @@ func TestE2eUserModel5(t *testing.T) {
 		harness, agent := newUserDirectHarness(t, ctx, running, device.Router, record.Writer())
 		defer harness.Close()
 		surfaces := openUserPolicySurfaces(t, ctx, world, executable, team, ana, cleo, cli, device)
+		defer surfaces.close()
 		listed := userPolicyAvailable(t, ctx, cli, userPolicyLocal, directFixtureModel, userPolicyOtherDirect, userPolicyTee)
 		surfaces.checkListed(t, ctx, listed)
 		surfaces.checkRunner(t, ctx, directFixtureModel, userPolicyOtherDirect, userPolicyTee)
