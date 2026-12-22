@@ -298,7 +298,9 @@ func userAttach11Sha256(t testing.TB, program *sidecar.Program) string {
 			"budget": map[string]any{"Id": spec.Budget.Id.String(), "DayNanoUsd": spec.Budget.DayNanoUsd, "MonthNanoUsd": spec.Budget.MonthNanoUsd, "RunNanoUsd": spec.Budget.RunNanoUsd},
 		})
 	}
-	slices.SortFunc(agents, func(a map[string]any, b map[string]any) int { return strings.Compare(a["name"].(string), b["name"].(string)) })
+	slices.SortFunc(agents, func(a map[string]any, b map[string]any) int {
+		return strings.Compare(a["name"].(string), b["name"].(string))
+	})
 	edges := slices.Clone(program.Edges)
 	slices.SortFunc(edges, func(a sidecar.ProgramEdge, b sidecar.ProgramEdge) int {
 		return strings.Compare(a.From+"\x00"+a.To+"\x00"+a.Kind, b.From+"\x00"+b.To+"\x00"+b.Kind)
