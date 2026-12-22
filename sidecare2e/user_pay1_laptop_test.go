@@ -123,6 +123,14 @@ func (self *userPay1Laptop) checkWhereItWent(ctx context.Context, dana *sidecar.
 		}
 	}
 
+	// Dana's plan renews in a phone's store, so the desktop app sends the change there.
+	compute := self.app.Compute()
+	answer, err = compute.Tiers()
+	self.appAnswer(answer, err, &sidecar.ComputeTiers{})
+	if url, err := compute.Subscribe("mini"); err == nil || err.Error() != "compute refused: manage_in_store" {
+		t.Fatalf("the desktop app opened a second subscription: %q, %v", url, err)
+	}
+
 	charges, err := dana.Charges(ctx, "")
 	if err != nil {
 		t.Fatal(err)

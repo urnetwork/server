@@ -585,45 +585,7 @@ func waitForUserPayCreditRace(ctx context.Context, world *computeLedgerStripeFix
 		return err
 	}
 	return db.Tx(ctx, func(tx operator.DbTx) error {
-		if err := computemodel.ComputeFenceInTx(world.env, ctx, tx, networkId); err != nil {
-			return err
-		}
-		launch()
-		tick := time.NewTicker(10 * time.Millisecond)
-		defer tick.Stop()
-		for {
-			rows, err := tx.Query(ctx, `
-				SELECT count(DISTINCT waiter.pid)
-				FROM pg_locks AS holder
-				JOIN pg_locks AS waiter
-				  ON (waiter.locktype, waiter.database, waiter.classid, waiter.objid, waiter.objsubid)
-				   = (holder.locktype, holder.database, holder.classid, holder.objid, holder.objsubid)
-				WHERE holder.pid = pg_backend_pid() AND holder.locktype = 'advisory'
-				  AND holder.granted AND NOT waiter.granted
-			`)
-			if err != nil {
-				return err
-			}
-			var waiting int
-			if rows.Next() {
-				err = rows.Scan(&waiting)
-			}
-			rows.Close()
-			if err != nil {
-				return err
-			}
-			if err := rows.Err(); err != nil {
-				return err
-			}
-			if waiting == 2 {
-				return nil
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-tick.C:
-			}
-		}
+		return holdUserPayFence(ctx, tx, world.env, networkId, 2, launch)
 	}, operator.DbIsolationReadCommitted, operator.DbRetryNone)
 }
 
@@ -668,7 +630,7 @@ func settleUserPayMidnightEgress(ctx context.Context, world *computeLedgerStripe
 		world.t.Fatal(err)
 	}
 	world.clock.AdvanceTo(midnight.Add(time.Second))
-	answer, err := computeledger.ComputeWriteSettled(world.env, ctx, world.settings, &computeledger.ComputeSettledWrite{
+	report := &computeledger.ComputeSettledWrite{
 		NetworkId: identity.NetworkId, OpKey: opKey, Kind: computemodel.ComputeChargeKindEnclaveHostEgress,
 		SubjectRef: enclaveId, SidecarId: identity.SidecarId, MemberId: &device.MemberId, EnclaveId: &enclaveId,
 		Provider: int16(computeservice.ComputeProviderCodeReference), StartTime: start,
@@ -676,10 +638,17 @@ func settleUserPayMidnightEgress(ctx context.Context, world *computeLedgerStripe
 			AmountNanoUsd: amount, CostNanoUsd: amount / 2, Units: computemodel.ComputeUnits{EgressBytes: userPayEgressBytes},
 			EndTime: midnight, SettleTime: world.clock.Now(),
 		},
-	})
-	if err != nil || answer == nil || !answer.Written {
-		world.t.Fatalf("host-egress report across UTC midnight: %+v, %v", answer, err)
 	}
+	writeUserPayAcrossFailover(ctx, world, identity.NetworkId, func(ctx context.Context) (bool, error) {
+		answer, err := computeledger.ComputeWriteSettled(world.env, ctx, world.settings, report)
+		if err != nil {
+			return false, err
+		}
+		if !answer.StartTime.Equal(start) || answer.Outcome == nil || answer.Outcome.AmountNanoUsd != amount {
+			return false, fmt.Errorf("the charge that stands is another: %+v", answer)
+		}
+		return answer.Written, nil
+	})
 	return opKey
 }
 
