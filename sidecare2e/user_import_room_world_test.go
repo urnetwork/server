@@ -86,6 +86,8 @@ type userImportRoomWorldSettings struct {
 	Shape string
 	// Adjusts a room's guest before it boots, after the world's own.
 	Guest func(*sidecar.SidecarSettings)
+	// No room of the case enrolls, so api mints none of them an auth key.
+	EnrollsNone bool
 	// Starts the network's indexer in a room launched as one.
 	StartIndexer func(ctx context.Context, room *enclaveRoom, joined *sidecar.EnclaveGuestJoined, address netip.Addr) (*sidecar.EnclaveDaemonIndexer, error)
 }

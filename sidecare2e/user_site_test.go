@@ -383,20 +383,28 @@ type siteEngineStart struct {
 	Engine string
 }
 
-// The SITE-2 runner selects the Node or headless cases. Direct headless
-// invocations can select the storage and sharing cases individually.
+// What a model in the browser still needs of the product, for the reports of a run that cannot reach SITE-2's case.
+const site2Missing = "not run: ur.io's page runs no model of its own. The product has no engine Worker, no WebGPU probe and no ur-models bucket " +
+	"(DESIGN-COMPUTE.md 6.5, CO-47, CO-49): sidecar/infer_host_state_js.go gives the page no place for a model, sidecar.ur.io serves no /v1/engine/, " +
+	"and the release's infer_manifest.json names no browser model"
+
+// SITE-2's parts that the product has: a model's index, chunks, resume and check, by the native downloader that a page's
+// fixture asks. The headless parts drive a browser through pages of the test's own (testdata/pagecompute), which prove
+// what the browser does and nothing of ur.io's, so each has its own test and none counts for the case.
 func TestE2eUserSite2(t *testing.T) {
 	switch os.Getenv("SIDECAR_E2E_VARIANT") {
-	case "node":
+	case "", "node":
 		checkSite2Node(t)
 	case "headless":
-		checkSiteEnginePolicy(t)
-		checkSiteEngineSharing(t)
-		checkSiteModelEviction(t)
-		checkSiteEngineRecovery(t)
 	default:
-		checkSiteEnginePolicy(t)
+		t.Fatal("SITE-2 runs on node and headless")
 	}
+	t.Skip(site2Missing)
+}
+
+// The policy the fixture's engine page is held to in a real browser.
+func TestE2eUserSite2EnginePolicy(t *testing.T) {
+	checkSiteEnginePolicy(t)
 }
 
 // The page Harness under Node beside SITE-3's journey (user_site_harness_test.go), with the page's fixture adapter

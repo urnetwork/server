@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,9 +66,22 @@ func TestE2eUserMerge7(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := evs.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &cleo.MemberId, Confirmed: true}); err != nil {
+		vault, err := evs.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &cleo.MemberId, Confirmed: true})
+		if err != nil {
 			t.Fatalf("make Cleo's vault: %v", err)
 		}
+		// what she keeps there about her enclave is for her devices alone
+		const purpose = "enclave-purpose.txt"
+		words := "The enclave drafts " + world.T3().Net().Capture().CanaryText("a note in Cleo's vault")
+		if _, err := vault.Write(ctx, &sidecar.EvsWriteArgs{Path: purpose, Content: strings.NewReader(words), Size: int64(len(words))}); err != nil {
+			t.Fatalf("write in Cleo's vault: %v", err)
+		}
+		closing.Screens().Reads("Cleo's laptop", "her note", func(ctx context.Context) (string, error) {
+			var read strings.Builder
+			_, err := vault.ReadHead(ctx, &sidecar.EvsReadArgs{Path: purpose, Fresh: true}, &read)
+			return read.String(), err
+		})
+		closing.Screens().Says("Cleo's laptop", "her note", words)
 		self := &merge7Team{WorldTeam: team, desktop: desktop, laptop: devices[0], cleo: cleo}
 		self.claim(ctx, t)
 		qualification.checkpoint(t, world)
@@ -78,8 +92,9 @@ func TestE2eUserMerge7(t *testing.T) {
 		for name, device := range map[string]*sidecart3.T3Device{"Dana's desktop": desktop, "Cleo's laptop": self.laptop, "Cleo's phone": self.phone, "Cleo's enclave": self.room, "the indexer": self.indexer} {
 			names[device.Sidecar().Identity().SidecarId] = name
 		}
-		closing.expect(&caseNetwork{network: team.T3Network, client: desktop.Follower().Client(), deviceNames: names, statements: []string{
-			"repo_create(team_directory) by Dana's desktop", "member_admit by Dana's desktop", "sidecar_admit by Dana's desktop",
+		files := []*caseRepoFile{{repo: vault, path: purpose, versions: []*caseFileWrite{{deviceName: "Cleo's laptop", byteCount: len(words)}}}}
+		closing.expect(&caseNetwork{network: team.T3Network, client: desktop.Follower().Client(), deviceNames: names, files: files, statements: []string{
+			"repo_create(directory) by Dana's desktop", "member_admit by Dana's desktop", "sidecar_admit by Dana's desktop",
 			"repo_create(vault) by Cleo's laptop", "sidecar_admit by Cleo's laptop", "sidecar_admit by Dana's desktop",
 			"key_register by Cleo's enclave", "key_register by the indexer", "indexer_set by Dana's desktop", "sidecar_admit by Cleo's laptop",
 		}})

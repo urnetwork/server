@@ -334,6 +334,16 @@ var abuseStaffDeps = struct {
 	},
 }
 
+// Replaces the clock the staff kinds read until the returned restore: when a legal request came in, and from when a
+// repeat offence and a review count. Set it before a request is on its way.
+func Testing_SetAbuseStaffNow(now func() time.Time) (restore func()) {
+	previous := abuseStaffDeps.now
+	abuseStaffDeps.now = now
+	return func() {
+		abuseStaffDeps.now = previous
+	}
+}
+
 // Refuses reasons a review row cannot hold.
 func validateAbuseStaffReason(reason string, settings *model.AbuseSettings) error {
 	switch {

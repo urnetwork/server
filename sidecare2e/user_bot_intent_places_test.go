@@ -335,7 +335,7 @@ func TestE2eUserBot14Enclave(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := phone.view.Prompt(agentId, prompt); err != nil {
-			t.Fatal(err)
+			t.Fatalf("prompt the enclave's agent from his phone: %v\nthe enclave's own log:\n%s", err, userTeeHarnessLog(world, room))
 		}
 		var request *sidecar.HarnessQuestionRequest
 		phone.await(ctx, t, "the enclave's question", func(events []*sidecar.HarnessEvent, _ []string) bool {
