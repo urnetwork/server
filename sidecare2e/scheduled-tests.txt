@@ -326,6 +326,7 @@ user stack default sidecare2e TestE2eUserCache20
 user stack default sidecare2e TestE2eUserImp2
 user stack default sidecare2e TestE2eUserImp15Review
 user stack default sidecare2e TestE2eUserImp15Release
+user stack default sidecare2e TestE2eUserImp16
 user stack default sidecare2e TestE2eUserImp16Review
 user stack default sidecare2e TestE2eUserImp16Release
 user stack default sidecare2e TestE2eUserImp17Review
@@ -335,6 +336,7 @@ user stack default sidecare2e TestE2eUserTee12
 user stack default sidecare2e TestE2eUserTee13
 user stack default sidecare2e TestE2eUserTee14
 user stack default sidecare2e TestE2eUserImp18
+user stack default sidecare2e TestE2eUserImp19
 user stack default sidecare2e TestE2eUserImp19Terminal
 user stack default sidecare2e TestE2eUserImp21
 user stack default sidecare2e TestE2eUserImp23
