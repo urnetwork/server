@@ -7,6 +7,7 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,7 +15,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/urnetwork/sidecar/mcp"
 )
+
+// How a test names the seal of the install in Dana's own home.
+const inst12Own = "Dana's own"
 
 // Runs git in one of Dana's repositories, with none of the machine's own settings.
 func inst12Git(ctx context.Context, t testing.TB, folder string, arguments ...string) string {
@@ -65,7 +71,7 @@ func (self *inst7Laptop) install(ctx context.Context, t testing.TB, arguments ..
 
 func TestE2eUserInst12(t *testing.T) {
 	runInst7World(t, "INST-12", func(ctx context.Context, t testing.TB, world *inst7World) {
-		laptop := newInst7Laptop(t, world.userVariantWorld, "laptop", inst7Claude())
+		laptop := world.newLaptop(t, inst7Claude())
 		laptop.login(ctx, t)
 		laptop.install(ctx, t, "claude")
 		// .ur names a network by its label or alias, never by its id
@@ -86,18 +92,29 @@ func TestE2eUserInst12(t *testing.T) {
 			return strings.Contains(path, "/src/site/")
 		}
 		before := laptop.harnessFiles(t)
+		// whose install each seal holds: Dana's own, or a project's by its name
 		seals := func(files map[string]string) []string {
+			t.Helper()
 			found := []string{}
-			for path := range files {
-				if filepath.Dir(path) == filepath.Join("ur", "s5", "harness") && strings.HasSuffix(path, ".json") {
-					found = append(found, path)
+			for path, content := range files {
+				if filepath.Dir(path) != filepath.Join("ur", "s5", "harness") || !strings.HasSuffix(path, ".json") {
+					continue
+				}
+				seal := &mcp.HarnessSeal{}
+				if err := json.Unmarshal([]byte(content), seal); err != nil {
+					t.Fatalf("read the seal %s: %v", path, err)
+				}
+				if seal.ProjectDirectory == "" {
+					found = append(found, inst12Own)
+				} else {
+					found = append(found, filepath.Base(seal.ProjectDirectory))
 				}
 			}
 			slices.Sort(found)
 			return found
 		}
-		if held := seals(before); len(held) != 4 {
-			t.Fatalf("four installs left the seals %v", held)
+		if held := seals(before); !slices.Equal(held, []string{inst12Own, "billing-api", "old-shop", "site"}) {
+			t.Fatalf("four installs left the seals of %q", held)
 		}
 
 		// 1. The checklist: this project and the one that is gone, with the other project's command under it.
@@ -126,9 +143,11 @@ func TestE2eUserInst12(t *testing.T) {
 		if strings.Contains(preview, "billing-api") {
 			t.Fatalf("the preview names the project that stays: %q", preview)
 		}
-		if words := terminal.Finish(); strings.Count(words, "removed ur's Claude Code project install for this instance") != 2 {
+		words := terminal.Finish()
+		if strings.Count(words, "removed ur's Claude Code project install for this instance") != 2 {
 			t.Fatalf("the two removals are not both named: %q", words)
 		}
+		laptop.showed("ur uninstall --project", checklist+preview+words, "removed ur's Claude Code project install for this instance", "cd ~/src/billing-api && ur uninstall --project")
 		if status := inst12Git(ctx, t, folders["site"], "status", "--porcelain", "--ignored"); status != "" {
 			t.Fatalf("site is not as Dana committed it:\n%s", status)
 		}
@@ -140,14 +159,13 @@ func TestE2eUserInst12(t *testing.T) {
 				t.Errorf("ur uninstall --project changed %s", path)
 			}
 		}
-		left := seals(after)
-		if len(left) != 2 || !slices.Contains(left, filepath.Join("ur", "s5", "harness", "claude.json")) {
-			t.Fatalf("the seals left are %v, not Dana's own install and billing-api's", left)
+		if left := seals(after); !slices.Equal(left, []string{inst12Own, "billing-api"}) {
+			t.Fatalf("the seals left are of %q, not of Dana's own install and billing-api's", left)
 		}
 
 		// Her own install still records, in the project she took ur out of.
 		session := laptop.open(ctx, t, userFlClaude, "dana-site-session", folders["site"])
-		prompt := "Fix the footer. " + world.privacy.Capture.CanaryText("what Dana asked in site")
+		prompt := "Fix the footer. " + world.privacy.Canary("what Dana asked in site")
 		session.prompt(t, prompt)
 		session.finish(t)
 		session.close(t)
@@ -176,8 +194,8 @@ func TestE2eUserInst12(t *testing.T) {
 				t.Errorf("ur uninstall changed %s of a project", path)
 			}
 		}
-		if left := seals(after); len(left) != 2 || slices.Contains(left, filepath.Join("ur", "s5", "harness", "claude.json")) {
-			t.Fatalf("the seals left are %v, not the two projects'", left)
+		if left := seals(after); !slices.Equal(left, []string{"billing-api", "site"}) {
+			t.Fatalf("the seals left are of %q, not of the two projects", left)
 		}
 	})
 }

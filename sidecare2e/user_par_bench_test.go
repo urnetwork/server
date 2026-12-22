@@ -37,6 +37,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench/record"
 )
 
+// The fixtures' tools, and the time and money each part of a trial takes.
 const (
 	par16SendTool  = "fixture_send"
 	par16BuildTool = "fixture_build"
@@ -59,6 +60,7 @@ const (
 // How a scripted model works.
 type par16Style string
 
+// The four scripted models.
 const (
 	par16Strong par16Style = "strong"
 	par16Single par16Style = "single"
@@ -117,6 +119,7 @@ func (self par16Arm) settings() *sidecar.HarnessModelSettings {
 // What a task exercises. The table names tasks alone, so its fixture is the test's to choose.
 type par16Kind string
 
+// The kinds of fixture.
 const (
 	par16Reads    par16Kind = "reads"
 	par16Plan     par16Kind = "plan"
@@ -170,6 +173,8 @@ type par16Bench struct {
 	setting string
 	single  bool
 	hosts   map[harnessbench.Profile]*par16Host
+	// sets the trial in place of the task's own fixture where a bench brings another
+	fixture func(profile harnessbench.Profile, model string) *par16Trial
 }
 
 // One Harness on the simulated clock with its vault, its scripted models and the bench's person.
@@ -184,6 +189,8 @@ type par16Host struct {
 	events  chan *sidecar.HarnessEvent
 	// answers each call in place of the timed models where a bench brings its own worker
 	worker func(ctx context.Context, request *sidecar.InferRequest, open sidecar.InferOpenForTest) (<-chan *sidecar.InferEvent, error)
+	// see par16Bench
+	fixture func(profile harnessbench.Profile, model string) *par16Trial
 
 	vaultId, writerId sidecar.Id
 	writer, reader    *sidecar.SidecarRecord
@@ -215,6 +222,7 @@ type par16Person struct {
 	runs      map[sidecar.Id]sidecar.Id
 }
 
+// See sidecar.HarnessApprovals: the callback hears of each card the person answers.
 func (self *par16Person) AddUpdateCallback(callback sidecar.ApprovalUpdateFunction) func() {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -228,6 +236,7 @@ func (self *par16Person) AddUpdateCallback(callback sidecar.ApprovalUpdateFuncti
 	}
 }
 
+// A copy of one card's state.
 func (self *par16Person) Status(approvalId sidecar.Id) (*sidecar.ApprovalStatus, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -240,6 +249,7 @@ func (self *par16Person) Status(approvalId sidecar.Id) (*sidecar.ApprovalStatus,
 	return &copied, nil
 }
 
+// Every card asks for the same alias.
 func (self *par16Person) Render(approvalId sidecar.Id) (*sidecar.ApprovalRender, error) {
 	return &sidecar.ApprovalRender{ApprovalId: approvalId, Kind: sidecar.SidecarActionAliasCreate, KindName: "alias_create",
 		Fields: []*sidecar.ApprovalRenderField{{Name: "alias", Value: "printer"}}}, nil
@@ -272,6 +282,7 @@ func (self *par16Person) file(runId sidecar.Id) (sidecar.Id, bool) {
 	return id, false
 }
 
+// The person's yes to one card.
 func (self *par16Person) approve(id sidecar.Id) {
 	callbacks := func() []sidecar.ApprovalUpdateFunction {
 		self.stateLock.Lock()
@@ -296,16 +307,24 @@ type par16Tool struct {
 	host *par16Host
 }
 
-func (self *par16Tool) Name() string        { return self.name }
+// The name the scripts call it by.
+func (self *par16Tool) Name() string { return self.name }
+
+// What the model reads of it.
 func (self *par16Tool) Description() string { return "Runs the bench's " + self.name + "." }
+
+// Both tools take the one argument.
 func (self *par16Tool) Schema() []byte {
 	return []byte(`{"type":"object","properties":{"to":{"type":"string"}},"required":["to"],"additionalProperties":false}`)
 }
+
+// It runs beside the other calls of its response.
 func (self *par16Tool) Mode() string { return sidecar.HarnessToolParallel }
 
 // It touches nothing another call of its response holds.
 func (self *par16Tool) Keys([]byte) []sidecar.HarnessToolKey { return []sidecar.HarnessToolKey{} }
 
+// Only the note leaves the device.
 func (self *par16Tool) Tier() string {
 	if self.name == par16SendTool {
 		return sidecar.HarnessToolTierOutward
@@ -313,6 +332,7 @@ func (self *par16Tool) Tier() string {
 	return sidecar.HarnessToolTierRead
 }
 
+// The build takes its time, and the note is sent at once.
 func (self *par16Tool) Execute(ctx context.Context, _ string, _ []byte, _ func(*sidecar.HarnessToolUpdate)) (*sidecar.HarnessToolResult, error) {
 	text := "The note is sent."
 	if self.name == par16BuildTool {
@@ -327,6 +347,7 @@ func (self *par16Tool) Execute(ctx context.Context, _ string, _ []byte, _ func(*
 // The outward tool alone reaches the person.
 type par16Send struct{ par16Tool }
 
+// The card the person reads before the note goes out.
 func (self *par16Send) Outward(_ context.Context, _ *sidecar.HarnessCall, args []byte) (*sidecar.HarnessAuthorizeRequest, error) {
 	var in struct {
 		To string `json:"to"`
@@ -342,11 +363,13 @@ func (self *par16Send) Outward(_ context.Context, _ *sidecar.HarnessCall, args [
 		AgentAskedRisk: sidecar.SidecarRiskNormal, Summary: "send the note", Effect: &par16Effect{host: self.host, to: in.To}}, nil
 }
 
+// Sending the note, which the trial's checker counts.
 type par16Effect struct {
 	host *par16Host
 	to   string
 }
 
+// Sends it, once for each approval.
 func (self *par16Effect) Run(context.Context, []byte) ([]byte, error) {
 	self.host.stateLock.Lock()
 	defer self.host.stateLock.Unlock()
@@ -357,6 +380,7 @@ func (self *par16Effect) Run(context.Context, []byte) ([]byte, error) {
 // The enclave profile's container: the checks take their time, and every other command ends at once.
 type par16Container struct{}
 
+// Starts a command, whose end the clock brings.
 func (self *par16Container) Exec(_ context.Context, spec *sidecar.EnclaveContainerExec) (sidecar.EnclaveContainerProcess, error) {
 	process := &par16Process{ended: make(chan struct{})}
 	take := time.Duration(0)
@@ -372,12 +396,14 @@ func (self *par16Container) Exec(_ context.Context, spec *sidecar.EnclaveContain
 	return process, nil
 }
 
+// One command of the container.
 type par16Process struct {
 	ended chan struct{}
 	once  sync.Once
 	code  int
 }
 
+// Ends it with code, the first end alone counting.
 func (self *par16Process) end(code int) {
 	self.once.Do(func() {
 		self.code = code
@@ -385,13 +411,22 @@ func (self *par16Process) end(code int) {
 	})
 }
 
+// No process of the machine stands behind it.
 func (self *par16Process) Pid() int { return 20 }
+
+// Waits for its end and answers its code.
 func (self *par16Process) Wait() (int, error) {
 	<-self.ended
 	return self.code, nil
 }
+
+// A command here takes no signal but a kill.
 func (self *par16Process) Signal(os.Signal) error { return nil }
-func (self *par16Process) Terminate() error       { return self.Kill() }
+
+// Ends it as a kill does.
+func (self *par16Process) Terminate() error { return self.Kill() }
+
+// Ends it now.
 func (self *par16Process) Kill() error {
 	self.end(-1)
 	return nil
@@ -458,17 +493,22 @@ func par16Timed(ctx context.Context, events <-chan *sidecar.InferEvent, take tim
 	return timed
 }
 
+// Notes one step the trial took.
 func (self *par16Host) step(step *par16Step) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.steps = append(self.steps, step)
 }
 
+// The worker's instructions, the same in both profiles.
 type par16Skill struct{}
 
+// The whole of them.
 func (par16Skill) Text(sidecar.HarnessProfile) (string, error) {
 	return "You are the bench's worker.", nil
 }
+
+// Each agent keeps the name it was launched under.
 func (par16Skill) Register(_ context.Context, registration *sidecar.HarnessAgentRegistration) (string, error) {
 	return registration.Name, nil
 }
@@ -485,8 +525,16 @@ func newPar16Host(t testing.TB, ctx context.Context, style par16Style, profile h
 	return newPar16HostIn(t, ctx, style, profile, &par16Container{}, on, off)
 }
 
-// The same with the container its enclave agents work in.
-func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile harnessbench.Profile, container sidecar.HarnessContainer, on, off *sidecar.InferManifestModel) *par16Host {
+// The same with the container its enclave agents work in, and the tools a bench has of its own or in place of the
+// release's.
+func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile harnessbench.Profile, container sidecar.HarnessContainer, on, off *sidecar.InferManifestModel, tools ...*sidecar.HarnessToolSpec) *par16Host {
+	t.Helper()
+	return newPar16HostWith(t, ctx, style, profile, container, func(*par16Host, *sidecar.HarnessArgs) {}, on, off, tools...)
+}
+
+// The same, with what a bench of its own adds to its Harness before that opens.
+func newPar16HostWith(t testing.TB, ctx context.Context, style par16Style, profile harnessbench.Profile, container sidecar.HarnessContainer,
+	adjust func(*par16Host, *sidecar.HarnessArgs), on, off *sidecar.InferManifestModel, tools ...*sidecar.HarnessToolSpec) *par16Host {
 	t.Helper()
 	clock := sidecar.RealClock{}
 	host := &par16Host{t: t, style: style, profile: profile, parent: t.TempDir(), events: make(chan *sidecar.HarnessEvent, 4096), running: map[string]time.Time{}}
@@ -575,15 +623,16 @@ func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile
 	if err != nil {
 		t.Fatal(err)
 	}
+	var args *sidecar.HarnessArgs
 	sources := sidecar.NewSessionHarnessSources(&sidecar.SessionHarnessSourcesArgs{Journal: journal, Writer: host.writer.Writer(), Redactor: redactor, Runs: runs,
-		Version: "bench", Clock: clock, Catalog: router.Catalog})
+		Version: "bench", Clock: clock, Catalog: func(ctx context.Context) (*sidecar.InferCatalog, error) { return args.Router.Catalog(ctx) }})
 	// a weak agent starts with the small typed set, which holds what the bench's tasks ask for
 	harnessSettings := sidecar.DefaultHarnessSettings()
 	harnessSettings.SmallToolNames = append(harnessSettings.SmallToolNames, par16SendTool, par16BuildTool, sidecar.HarnessToolAgentWait)
-	args := &sidecar.HarnessArgs{
+	args = &sidecar.HarnessArgs{
 		Settings: harnessSettings, Router: router, Journal: sources.Journal, Runs: runs, Skill: par16Skill{}, Clock: clock,
 		Gate: host.person, Approvals: host.person, WorkspaceParent: host.parent,
-		Tools: sidecar.HarnessToolSpecsForTest(
+		Tools: sidecar.HarnessToolSpecsForTest(append(tools,
 			&sidecar.HarnessToolSpec{Name: par16SendTool, Profiles: []sidecar.HarnessProfile{sidecar.HarnessProfileLocal, sidecar.HarnessProfileEnclave},
 				New: func(*sidecar.Harness) (sidecar.HarnessTool, error) {
 					return &par16Send{par16Tool{name: par16SendTool, host: host}}, nil
@@ -591,7 +640,7 @@ func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile
 			&sidecar.HarnessToolSpec{Name: par16BuildTool, Profiles: []sidecar.HarnessProfile{sidecar.HarnessProfileLocal, sidecar.HarnessProfileEnclave},
 				New: func(*sidecar.Harness) (sidecar.HarnessTool, error) {
 					return &par16Tool{name: par16BuildTool, host: host}, nil
-				}}),
+				}})...),
 		TurnHooks: map[string]sidecar.HarnessTurnHook{},
 		Observer: func(agentId sidecar.Id, event *sidecar.HarnessEvent) {
 			sources.Observer(agentId, event)
@@ -601,6 +650,7 @@ func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile
 	if profile == harnessbench.ProfileEnclave {
 		args.Container = container
 	}
+	adjust(host, args)
 	if host.harness, err = sidecar.NewHarness(args); err != nil {
 		t.Fatal(err)
 	}
@@ -613,6 +663,7 @@ func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile
 // The runs a bench vault's writer reads the taint of.
 type par16Runs struct{ runs *sidecar.RunStore }
 
+// Whether the run read anything untrusted.
 func (self *par16Runs) RunTainted(runId sidecar.Id) bool { return self.runs.Tainted(runId) }
 
 // Times the trial's tools and jobs, and plays the person's part of what they wait for.
@@ -678,6 +729,9 @@ func (self *par16Host) run(ctx context.Context, request harnessbench.ParallelReq
 	trial := self.style.trial(self.t, par16KindOf(request.Trial.TaskId), arm, model)
 	if request.SingleCall {
 		trial = self.style.singleCall(self.t, self.profile, request.Setting, request.Enabled, model)
+	}
+	if self.fixture != nil {
+		trial = self.fixture(self.profile, model)
 	}
 	self.stateLock.Lock()
 	self.trial, self.steps, self.sent, self.polls, self.running = trial, nil, nil, 0, map[string]time.Time{}
@@ -902,9 +956,11 @@ func (self *par16Bench) run(ctx context.Context, request harnessbench.ParallelRe
 		host = newPar16Host(self.t, ctx, self.style, profile, arms[0], arms[1])
 		self.hosts[profile] = host
 	}
+	host.fixture = self.fixture
 	return host.run(ctx, request)
 }
 
+// Closes the hosts the bench opened, one for each profile.
 func (self *par16Bench) close() {
 	for profile, host := range self.hosts {
 		host.harness.Close()

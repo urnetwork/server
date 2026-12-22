@@ -26,7 +26,9 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// How UPD-8 lets its thirty days pass.
 const (
+	// A day of the computer's.
 	upd8Day = 24 * time.Hour
 	// The whole days a person's checks are counted over.
 	upd8DayCount = 30
@@ -52,6 +54,7 @@ type upd8Person struct {
 	made map[int]int
 }
 
+// The person's name.
 func (self *upd8Person) String() string {
 	if self.name == "" {
 		return "dana"
@@ -85,11 +88,13 @@ type upd8Clock struct {
 	offsets []time.Duration
 }
 
+// Notes that time has passed on the computer.
 func (self *upd8Clock) moved(on *userOffComputer) {
 	now := time.Now()
 	self.from, self.offsets = append(self.from, now), append(self.offsets, on.Now().Sub(now))
 }
 
+// What the computer's clock showed at a moment of the machine's.
 func (self *upd8Clock) at(machine time.Time) time.Time {
 	offset := time.Duration(0)
 	for i, from := range self.from {
@@ -107,6 +112,7 @@ type upd8Sent struct {
 	count     int
 }
 
+// Keeps a request of the computer's; the phone's are not its.
 func (self *upd8Sent) add(device string, head []byte, body []byte) {
 	if device == userVariantPhone {
 		return
@@ -215,7 +221,7 @@ func TestE2eUserUpd8(t *testing.T) {
 		updSignIn(ctx, tb, on)
 		on.Do(ctx, tb, 0, "ur", "--instance=work", "install-daemon")
 		// also: her model calls leave by her network's exit home, and by nothing else
-		screen := on.At(ctx, tb, 0, []string{"ur", "models", "set", "--egress=exit:home"}, userOffAnswer{"set the models key?", "y"})
+		screen := on.At(ctx, tb, 0, []string{"ur", "models", "set", "--egress=exit:home"}, userOffAnswer{Asked: "set the models key?", Typed: "y"})
 		updSays(tb, "ur models set", screen, "egress default: unset -> exit:home")
 		// also: HTTPS_PROXY is set for sam, whose daemon is signed in to nothing
 		proxy, err := kit.Site.Proxy("127.0.0.1:0")
@@ -255,9 +261,9 @@ func TestE2eUserUpd8(t *testing.T) {
 		// what only a check could have told the computer
 		sent.require(tb, "before the update", updRelease3, computetest.FakeReleaseBinaryVersion(updRelease3))
 
-		// 2. she updates once
+		// 2. she updates once, at a computer left alone for days, whose keychain is locked: ur knows her for the person still
 		updating, archive := len(kit.Site.Requests()), releaseKitArchive(updRelease3)
-		screen = on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{updQuestion(updRelease2, updRelease3), "y"})
+		screen = on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "y"})
 		updSays(tb, "ur update", screen, "ur is "+updRelease3+" now.")
 		updated := len(kit.Site.Requests())
 		downloads := []string{}
@@ -374,10 +380,11 @@ func TestE2eUserUpd8(t *testing.T) {
 				tb.Errorf("the services' proxy was asked for another host: %+v", call)
 			}
 		}
-		// her clock right again, the computer is still hers
+		// her clock right again, the computer is still hers once she opens its keychain, which locks when left alone
 		if err := on.SetClockOffset(0); err != nil {
 			tb.Fatal(err)
 		}
+		updUnlock(ctx, tb, on)
 		updSays(tb, "ur status at the end", on.Do(ctx, tb, 0, "ur", "status"), "version:    "+updRelease3+"\n")
 		on.AwaitListed(ctx, tb, true)
 		on.RequireLive(tb)

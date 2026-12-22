@@ -1,6 +1,6 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
-// Dana's computers as INST-8 to INST-13 find them: a fixture home (computetest.FakeHome) with the harnesses a case
+// Dana's computers as INST-9, INST-10, INST-12 and INST-13 find them: a fixture home (computetest.FakeHome) with the harnesses a case
 // names, the stock `ur` on its PATH and no daemon, so the commands she types start their own, as on a computer fresh
 // out of its box. Her browser is a stand-in for xdg-open that keeps the address `ur` gave it, and the case answers the
 // consent page there as she would. claude and codex are recorded harnesses (user_fl_harness_process_test.go).
@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -41,24 +42,47 @@ import (
 const (
 	inst7ConsentPrompt = "Approve only if the page shows this code:\r\n\r\n"
 	inst7YesOrNo       = "[y/N] "
+	// What the shared close counts of the laptop's sessions, and what Dana reads of them on her phone.
+	inst7RunEffect = "recorded run"
+	inst7RunView   = "recorded runs"
+	inst7NotesKind = "what Dana told her harnesses"
 )
+
+// Where a harness reads what a person tells it for every project, under her home.
+var inst7Notes = map[string]string{userFlClaude: ".claude/CLAUDE.md", userFlCodex: ".codex/AGENTS.md"}
 
 // Dana's world: her hosted network with her phone in it, and her vault, which every recorded run lands in.
 type inst7World struct {
 	*userVariantWorld
 	privacy *userVariantPrivacy
+	closing *caseClose
 	vaultId sidecar.Id
+	// her laptop, once the case has it
+	laptop *inst7Laptop
+	// what she told her harnesses, in files of her own that no server may hold
+	notes string
+	// the bytes of the prompts her runs hold, the least evs drew for them
+	recordedByteCount int64
+	// what the case did on another network than hers
+	others []*caseNetwork
 }
 
-// Runs one case over Dana's phone. The case adds the laptops.
+// Runs one case over Dana's phone, up to the shared close. The case adds the laptops.
 func runInst7World(t *testing.T, name string, run func(ctx context.Context, t testing.TB, world *inst7World)) {
 	t.Helper()
+	// the close's findings withhold the qualification
 	qualification := newUserVariantRun(t, name, "default")
-	e2eTestEnv().Run(t, func(t testing.TB) {
+	closing := newCaseClose(t, name, nil)
+	e2eTestEnv().Run(t, func(outer testing.TB) {
+		// the world closes before the stores go, since the close reads the ledger then
+		t := &inst1Scope{TB: outer}
+		defer t.close()
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantHosted)
 		settings.Laptop = false
-		world := &inst7World{userVariantWorld: newUserVariantBase(t, settings), privacy: privacy}
+		world := &inst7World{userVariantWorld: newUserVariantBase(t, settings), privacy: privacy, closing: closing}
+		closing.settings.Privacy.UnshownKindReasons[inst7NotesKind] = "it stays in Dana's own files on her laptop, which no view shows"
+		world.notes = privacy.Canary(inst7NotesKind)
 		defer installSite1DeviceGrant(t)()
 		ctx, cancel := world.World.StepContext(t.Context(), 6*time.Minute)
 		defer cancel()
@@ -71,8 +95,55 @@ func runInst7World(t *testing.T, name string, run func(ctx context.Context, t te
 		world.vaultId = vaultId
 		run(ctx, t, world)
 		privacy.Check(ctx, t)
+		world.finish(ctx, t)
 	})
 	qualification.Complete()
+}
+
+// Dana's own laptop, the one device of her network the case adds. Its harnesses hold what she told them.
+func (self *inst7World) newLaptop(t testing.TB, harnesses ...*computetest.FakeHomeHarness) *inst7Laptop {
+	t.Helper()
+	laptop := newInst7Laptop(t, self.userVariantWorld, "laptop", harnesses...)
+	for _, harness := range harnesses {
+		path := filepath.Join(laptop.home.Home, inst7Notes[harness.Name])
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("Answer me in short sentences. "+self.notes+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	self.laptop = laptop
+	return laptop
+}
+
+// Tells the shared close what the case did, and runs it: the devices admitted and by whom, each session once in Dana's
+// vault as her phone reads it, and what evs drew for them.
+func (self *inst7World) finish(ctx context.Context, t testing.TB) {
+	t.Helper()
+	runs, err := self.runs(ctx, t, self.laptop)
+	if err != nil {
+		t.Fatalf("read Dana's vault on her phone: %v", err)
+	}
+	var shown strings.Builder
+	for _, sessionId := range slices.Sorted(maps.Keys(runs)) {
+		fmt.Fprintf(&shown, "%s\n%s\n", sessionId, strings.Join(runs[sessionId].prompts, "\n"))
+	}
+	if 0 < len(runs) {
+		self.closing.Effects().Read(inst7RunEffect, func(ctx context.Context) ([]string, error) { return slices.Collect(maps.Keys(runs)), nil })
+		self.closing.Screens().Showed("phone", inst7RunView, shown.String())
+	}
+	dana := &caseNetwork{
+		network: self.Network, client: self.Owner.Follower().Client(),
+		deviceNames: map[sidecar.Id]string{self.Owner.Sidecar().Identity().SidecarId: "first device", self.Phone.app.Core().Identity().SidecarId: "phone",
+			self.laptop.Binding.SidecarId: "laptop"},
+		statements: []string{"sidecar_admit by first device", "repo_create(vault) by first device", "sidecar_admit by phone"},
+	}
+	if 0 < self.recordedByteCount {
+		dana.draws = map[string]int64{sidecar.QuotaMeterEvs: self.recordedByteCount}
+	}
+	self.closing.expect(append([]*caseNetwork{dana}, self.others...)...)
+	self.closing.finish(ctx, t)
 }
 
 // One computer of Dana's.
@@ -182,6 +253,13 @@ func (self *inst7Laptop) stopDaemons(t testing.TB) {
 		}
 		t.Errorf("stop the %s's daemon: %v", self.Name, err)
 	}
+}
+
+// Keeps what a command showed Dana for the shared close, which wants says in it.
+func (self *inst7Laptop) showed(command, text string, says ...string) {
+	screens := caseCloseRunning.Load().Screens()
+	screens.Showed(self.Name, command, text)
+	screens.Says(self.Name, command, says...)
 }
 
 // The same computer with a shell standing in folder.
@@ -530,6 +608,11 @@ func (self *inst7World) awaitRun(ctx context.Context, t testing.TB, laptop *inst
 		return holds(found)
 	}); err != nil {
 		t.Fatalf("Dana's phone does not read the run of %s: %v\n%s", sessionId, err, self.recentCalls(laptop.Name))
+	}
+	self.closing.Effects().Did(inst7RunEffect, sessionId)
+	self.closing.Screens().Says("phone", inst7RunView, append([]string{sessionId}, found.prompts...)...)
+	for _, prompt := range found.prompts {
+		self.recordedByteCount += int64(len(prompt))
 	}
 	return found
 }

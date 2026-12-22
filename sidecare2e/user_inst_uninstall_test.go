@@ -323,15 +323,19 @@ func requireUserOffIdle(t testing.TB, on *userOffComputer, what string, act func
 	for _, write := range on.Writes()[writes:] {
 		// rpm asks whose a file is through SQLite, which tries for its two files in the package database and is refused
 		rpm := write.Kind == "open" && write.Refused && (write.Path == "/var/lib/rpm/rpmdb.sqlite-wal" || write.Path == "/var/lib/rpm/rpmdb.sqlite-shm")
-		// systemctl, asked whether a unit is active, takes its lock, as it asks systemd over its socket
-		asked := write.Kind == "open" && strings.HasPrefix(write.Path, "/run/user/1000/units/") && strings.HasSuffix(write.Path, ".lock")
-		if !daemons[write.Pid] && !rpm && !asked {
+		if !daemons[write.Pid] && !rpm && !userOffUnitAsked(&write) {
 			t.Errorf("%s: %s asked for %s %s", on.Name, what, write.Kind, write.Path)
 		}
 	}
 	if changes := userOffChanges(tree, userOffTree(t, on)); len(changes) != 0 {
 		t.Errorf("%s: %s changed the computer: %q", on.Name, what, changes)
 	}
+}
+
+// Whether a write is systemctl's, asked whether a unit is active: it takes the unit's lock, as systemd's own asks
+// systemd over its socket.
+func userOffUnitAsked(write *computer.Write) bool {
+	return write.Kind == "open" && strings.HasPrefix(write.Path, "/run/user/1000/units/") && strings.HasSuffix(write.Path, ".lock")
 }
 
 // The programs of the units that run, by process id.

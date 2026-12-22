@@ -3,6 +3,7 @@
 package sidecare2e
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -22,6 +23,60 @@ func (self *userPlanIslandStore) readsOn() bool {
 	return true
 }
 
+// Community's home with no shared store and Dana's devices in it, an island for each name, with the companies they use.
+// The caller ends the context it answers when its case is done.
+func newUserPlanIslands(t testing.TB, names ...string) (context.Context, context.CancelFunc, *userPlanWorld, []*sdk.Sidecar, []*userPlanDevice) {
+	t.Helper()
+	var plans *userPlanWorld
+	opened := 0
+	settings := DefaultUserVariantSettings(userVariantIsland)
+	settings.Configure = append(settings.Configure, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
+	settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+		t.Helper()
+		app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings,
+			func(settings *sidecar.SidecarSettings) {
+				plans.configure("", settings)
+				plans.watchApp(names[opened], phone.settings.StateDir, settings)
+				opened++
+				// An island takes a login's record once its owner turned format 2 on, as the hosted worlds' file does.
+				settings.Storage.Format2 = true
+			})
+		if err != nil {
+			t.Fatalf("open the SDK app: %v", err)
+		}
+		return app
+	}
+	home := newUserVariantBase(t, settings)
+	ctx, cancel := home.World.StepContext(t.Context(), 5*time.Minute)
+	compute := attachComputeLedgerWorld(t, home.World)
+	if err := compute.Start(worldBlockComputeLedger); err != nil {
+		t.Fatal(err)
+	}
+	plans = newUserPlanWorld(t, ctx, newDirectComputeWorld(t, ctx, compute))
+	plans.store = &userPlanIslandStore{userPlanHostedStore{world: home.World}}
+	home.SignUp(ctx, t)
+	apps, islands := []*sdk.Sidecar{}, []*userPlanDevice{}
+	for _, name := range names {
+		app := home.AddPhone(ctx, t).app
+		if mode := app.Core().StorageMode(); mode != sidecar.StorageModeIsland {
+			t.Fatalf("%s keeps its content on %s", name, mode)
+		}
+		apps, islands = append(apps, app), append(islands, plans.installCore(t, ctx, name, app.Core(), nil))
+	}
+	// An island a moment old does not know yet that it takes format 2.
+	for _, island := range islands {
+		userRecoveryWait(ctx, t, island.Name+" to stand on its own store", func() (bool, error) {
+			client := island.Sidecar().EvsClient()
+			if client == nil {
+				return false, errors.New("it has no store client yet")
+			}
+			admitted, known := client.Format2Gate()
+			return admitted, fmt.Errorf("it takes format 2: %t, known: %t", admitted, known)
+		})
+	}
+	return ctx, cancel, plans, apps, islands
+}
+
 // MODEL-7 on Community with no shared store, where each device is an island. Dana signs in on her laptop, her phone is
 // offered nothing of that login and signs in for itself, each renews its own, and ending one leaves the other.
 func TestE2eUserModel7Island(t *testing.T) {
@@ -29,54 +84,8 @@ func TestE2eUserModel7Island(t *testing.T) {
 	qualification := readUserPlanQualification(t, "MODEL-7", 1, "default")
 	executable := buildUserGatewayUr(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		var plans *userPlanWorld
-		names, opened := []string{"dana-laptop", "dana-phone"}, 0
-		settings := DefaultUserVariantSettings(userVariantIsland)
-		settings.Configure = append(settings.Configure, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
-		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
-			t.Helper()
-			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings,
-				func(settings *sidecar.SidecarSettings) {
-					plans.configure("", settings)
-					plans.watchApp(names[opened], phone.settings.StateDir, settings)
-					opened++
-					// An island takes a login's record once its owner turned format 2 on, as the hosted worlds' file does.
-					settings.Storage.Format2 = true
-				})
-			if err != nil {
-				t.Fatalf("open the SDK app: %v", err)
-			}
-			return app
-		}
-		home := newUserVariantBase(t, settings)
-		ctx, cancel := home.World.StepContext(t.Context(), 5*time.Minute)
+		ctx, cancel, plans, apps, islands := newUserPlanIslands(t, "dana-laptop", "dana-phone")
 		defer cancel()
-		compute := attachComputeLedgerWorld(t, home.World)
-		if err := compute.Start(worldBlockComputeLedger); err != nil {
-			t.Fatal(err)
-		}
-		plans = newUserPlanWorld(t, ctx, newDirectComputeWorld(t, ctx, compute))
-		plans.store = &userPlanIslandStore{userPlanHostedStore{world: home.World}}
-		home.SignUp(ctx, t)
-		apps, islands := []*sdk.Sidecar{}, []*userPlanDevice{}
-		for _, name := range names {
-			app := home.AddPhone(ctx, t).app
-			if mode := app.Core().StorageMode(); mode != sidecar.StorageModeIsland {
-				t.Fatalf("%s keeps its content on %s", name, mode)
-			}
-			apps, islands = append(apps, app), append(islands, plans.installCore(t, ctx, name, app.Core(), nil))
-		}
-		// An island a moment old does not know yet that it takes format 2.
-		for _, island := range islands {
-			userRecoveryWait(ctx, t, island.Name+" to stand on its own store", func() (bool, error) {
-				client := island.Sidecar().EvsClient()
-				if client == nil {
-					return false, errors.New("it has no store client yet")
-				}
-				admitted, known := client.Format2Gate()
-				return admitted, fmt.Errorf("it takes format 2: %t, known: %t", admitted, known)
-			})
-		}
 		laptop, phone := islands[0], islands[1]
 		chat, issuer := plans.companies.chat, plans.companies.browser
 		answer := func(when string, devices ...*userPlanDevice) {
@@ -144,9 +153,10 @@ func TestE2eUserModel7Island(t *testing.T) {
 			t.Fatalf("%d renewals for two logins, with %d tokens spent twice", count, len(issuer.Oauth().RepeatedPresentations()))
 		}
 
-		// Ending the laptop's login leaves the phone's.
-		if err := apps[0].Plans().Disconnect(sidecar.PlanIdChatGpt); err != nil {
-			t.Fatalf("end the laptop's login: %v", err)
+		// Ending the laptop's login, at its terminal, leaves the phone's.
+		if shown, err := laptopTerminal.planConverse(t, ctx, []userPlanStep{{prompt: "Disconnect chatgpt on all your devices?", answer: "y"}},
+			"plan", "disconnect", "chatgpt"); err != nil || !strings.Contains(shown, "Disconnected chatgpt.") {
+			t.Fatalf("ur plan disconnect chatgpt: %v\n%s", err, shown)
 		}
 		grants := issuer.Oauth().Grants()
 		if len(grants) != 2 || !grants[0].Ended || grants[0].EndReason != computetest.FakeOauthGrantRevoked || grants[1].Ended {
@@ -156,6 +166,13 @@ func TestE2eUserModel7Island(t *testing.T) {
 			t.Fatal("the laptop used a login it ended")
 		}
 		answer("after the laptop's login ended", phone)
+		// The phone's ends in its app.
+		if err := apps[1].Plans().Disconnect(sidecar.PlanIdChatGpt); err != nil {
+			t.Fatalf("end the phone's login: %v", err)
+		}
+		if grants := issuer.Oauth().Grants(); len(grants) != 2 || !grants[1].Ended || grants[1].EndReason != computetest.FakeOauthGrantRevoked {
+			t.Fatalf("the company's logins after the phone's ended: %+v", grants)
+		}
 		if plans.authorizeCount.Load() != 0 || len(plans.provider.Calls()) != 0 {
 			t.Fatal("a plan's call reached the broker")
 		}

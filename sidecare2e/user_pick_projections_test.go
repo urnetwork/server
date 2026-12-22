@@ -17,6 +17,7 @@ const (
 	userPickBaseline     = "anthropic-opus-5.5-high"
 	userPickBaselineName = "Opus 5.5"
 	userPickPriceDate    = "2026-12-08"
+	userPickPrices       = "Prices of Dec 8"
 	userPickAnalysis     = "goodput analysis, definition v3"
 	// Where the release's projections are published. An app opens a tag's source as a link only on ur.io.
 	userPickSource = "https://ur.io/docs/bench/pick-fixture"

@@ -66,12 +66,15 @@ func TestE2eUserDue24(t *testing.T) {
 		for _, host := range world.hosts {
 			world.links.join(t, host.device.Sidecar())
 		}
-		dana := newDueHostView(t, "laptop", laptop.openDesk(ctx, t, "due24-laptop").app)
+		desk := laptop.openDesk(ctx, t, "due24-laptop")
+		desk.skipReview(ctx, t)
+		dana := newDueHostView(t, "laptop", desk.app)
 		dana.registerKey(t)
 		dana.manage(t, build1)
 		app := newDueHostView(t, "build1", build1.openDesk(ctx, t, "due24").app)
 		app.registerKey(t)
 		app.openSessions(ctx, t, build2)
+		app.forgetTasks(t)
 		both := []*dueHostDevice{build1, build2}
 		load := func(host *dueHostDevice, load float64) {
 			t.Helper()
@@ -81,13 +84,16 @@ func TestE2eUserDue24(t *testing.T) {
 		at := func(scouts *dueScouts, step string, want *dueHostDevice) {
 			t.Helper()
 			if host := scouts.host(ctx, t, step); host != want {
-				t.Fatalf("step %s went to %s, want %s", step, host.name, want.name)
+				t.Errorf("step %s went to %s, want %s", step, host.name, want.name)
 			}
 		}
 		full := func(record *sidecar.HarnessWaitRecord) {
 			t.Helper()
-			if record.Cause != sidecar.HarnessWaitHost || record.On != "host "+build1.id().String()+": CPU" || !record.Deadline.Equal(record.Started.Add(hosts.LocalityWait)) {
-				t.Fatalf("the step waited for %+v", record)
+			// The five seconds count from the step being ready, just before its
+			// wait is shown.
+			wait := record.Deadline.Sub(record.Started)
+			if record.Cause != sidecar.HarnessWaitHost || record.On != "host "+build1.id().String()+": CPU" || wait > hosts.LocalityWait || wait < hosts.LocalityWait-time.Second {
+				t.Errorf("the step waited for %+v", record)
 			}
 		}
 
@@ -95,6 +101,9 @@ func TestE2eUserDue24(t *testing.T) {
 		// ready, and frees a place within three seconds. The step starts there.
 		// Half an interval after a report, the next one falls inside the wait.
 		first := app.openScouts(ctx, t, build1, "first-build", both, dueScoutStep("one", long))
+		// What an agent's call takes is measured on a quiet build1 first. Else
+		// all of the load that follows would count as the call's own.
+		world.sample(ctx, t, build1)
 		load(build1, hosts.CpuTarget)
 		world.clock.Advance(hosts.SampleInterval / 2)
 		first.plan.release()
@@ -105,8 +114,8 @@ func TestE2eUserDue24(t *testing.T) {
 		world.clock.AdvanceTo(started.Started.Add(3 * time.Second))
 		at(first, "one", build1)
 		if ended := due24AwaitWait(ctx, t, dana, run, sidecar.HarnessWaitPhaseEnd); ended.Ended != sidecar.HarnessWaitDone ||
-			ended.DurationMs >= hosts.LocalityWait.Milliseconds() {
-			t.Fatalf("the wait for build1 ended %+v", ended)
+			ended.DurationMs >= ended.Deadline.Sub(ended.Started).Milliseconds() {
+			t.Errorf("the wait for build1 ended %+v", ended)
 		}
 		first.finish(ctx, t, app, build1)
 
@@ -122,14 +131,14 @@ func TestE2eUserDue24(t *testing.T) {
 		full(due24AwaitWait(ctx, t, dana, run, sidecar.HarnessWaitPhaseStart))
 		at(second, "two", build2)
 		if ended := due24AwaitWait(ctx, t, dana, run, sidecar.HarnessWaitPhaseEnd); ended.Ended != sidecar.HarnessWaitDeadline ||
-			ended.DurationMs < hosts.LocalityWait.Milliseconds() {
-			t.Fatalf("the wait for build1 ended %+v", ended)
+			ended.DurationMs < ended.Deadline.Sub(ended.Started).Milliseconds() {
+			t.Errorf("the wait for build1 ended %+v", ended)
 		}
 		load(build1, .1)
 		second.finish(ctx, t, app, build1)
 
 		// Step 3: a short check waits for nobody's data.
-		third := app.openScouts(ctx, t, build1, "short-check", both, dueScoutStep("three", short))
+		third := app.openScoutsWithin(ctx, t, build1, "short-check", "2 hours", both, dueScoutStep("three", short))
 		load(build1, hosts.CpuTarget)
 		third.plan.release()
 		at(third, "three", build2)
@@ -138,7 +147,7 @@ func TestE2eUserDue24(t *testing.T) {
 
 		// Also: with room on both, a short check goes to the emptier host and a
 		// long one stays with its data.
-		fourth := app.openScouts(ctx, t, build1, "short-and-long", both, dueScoutStep("four", short), dueScoutStep("five", long))
+		fourth := app.openScoutsWithin(ctx, t, build1, "short-and-long", "2 hours", both, dueScoutStep("four", short), dueScoutStep("five", long))
 		load(build1, .5)
 		load(build2, .1)
 		fourth.plan.release()

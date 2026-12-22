@@ -141,6 +141,7 @@ func (self *cache21Desk) settled(ctx context.Context, agent sidecar.HarnessAgent
 				self.t.Fatalf("an event the app could not read: %v", err)
 			}
 			turn.events = append(turn.events, event)
+			self.showed(line)
 			if event.Type == sidecar.HarnessEventUiRequest {
 				self.t.Fatalf("a run asked its person something the case does not answer: %s, after\n%s", line, turn.results())
 			}
@@ -162,6 +163,13 @@ func (self *cache21Desk) settled(ctx context.Context, agent sidecar.HarnessAgent
 		case <-ctx.Done():
 			self.t.Fatalf("wait for %s: %v, %s", agent.Name(), ctx.Err(), turn.types())
 		}
+	}
+}
+
+// Gives a line the app showed to the case's close.
+func (self *cache21Desk) showed(line string) {
+	if closing := caseCloseRunning.Load(); closing != nil {
+		closing.Screens().Showed(cache21DeskLaptop, cache21DeskView, line)
 	}
 }
 
@@ -232,6 +240,49 @@ func (self *cache21DeskTurn) answer(agent sidecar.HarnessAgent) string {
 	return text
 }
 
+// The run as Dana's other device reads it from the signed record: its count calls by route and no others, each verified
+// and rebuilt to the request it was made with.
+func (self *cache21Desk) recordedRun(ctx context.Context, runId sidecar.Id, route string, count int) *sidecar.SessionRunView {
+	self.t.Helper()
+	userBot4Flush(ctx, self.t, self.record)
+	run, err := self.witness.SessionReader().Open(ctx, self.vaultId, runId)
+	if err != nil {
+		self.t.Fatalf("read the signed run: %v", err)
+	}
+	if len(run.Calls) != count {
+		self.t.Fatalf("the signed run holds %d calls, it made %d", len(run.Calls), count)
+	}
+	for i, call := range run.Calls {
+		if call.Body == nil || call.Body.GetRoute() != route || call.WriterSidecarId != self.device.Sidecar().Identity().SidecarId {
+			self.t.Fatalf("recorded call %d is not the device's own by the %s route", i+1, route)
+		}
+		rebuilt, err := sidecar.SessionRebuild(ctx, &sidecar.SessionRebuildArgs{Run: run, Call: call})
+		if err != nil {
+			self.t.Fatalf("rebuild call %d: %v", i+1, err)
+		}
+		if rebuilt.Check != sidecar.SessionCheckVerified || !rebuilt.Exact || rebuilt.Request == nil || !bytes.Equal(rebuilt.RequestSha256[:], rebuilt.CallSha256) {
+			self.t.Fatalf("call %d rebuilt as %s, exact %t: %s", i+1, rebuilt.Check, rebuilt.Exact, rebuilt.Why)
+		}
+	}
+	return run
+}
+
+// The runs of the helpers still open beside agent, which its turns launched.
+func (self *cache21Desk) helperRuns(agent sidecar.HarnessAgent) []sidecar.Id {
+	self.t.Helper()
+	harness, err := self.device.Sidecar().Harness()
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	runIds := []sidecar.Id{}
+	for _, open := range harness.Agents() {
+		if open.Id() != agent.Id() {
+			runIds = append(runIds, open.Run().Id())
+		}
+	}
+	return runIds
+}
+
 // The whole item of a tool result as the run's signed record holds it on the other device, its parts put back.
 func (self *cache21Desk) recordedResult(run *sidecar.SessionRunView, toolCallId string) string {
 	self.t.Helper()
@@ -279,37 +330,22 @@ func (self *cache21Desk) close(agent sidecar.HarnessAgent) {
 	checkUserBotFileWorkspace(self.t, self.workspaces, false)
 }
 
-// Keeps what the hosted EVS is asked and answers from here on, for the privacy check at the end. No device has a store yet.
-func watchCache21DeskPrivacy(t testing.TB, world *World) {
+// The shared close of a CACHE case (INTEGRATION.md 10.3), made after its scheduled leg is read and before everything
+// else. The checks it leaves out are the case's own, each with where the case makes it.
+func newCache21DeskClose(t *testing.T, caseName, money string) *caseClose {
 	t.Helper()
-	captureUserRecordEvs(t, world, world.T3().Net().Capture(), sidecartest.NewPrivacyCapture())
+	closing := newCaseClose(t, caseName, nil)
+	closing.leaveOut("the case holds the calls the model took to the script's and to the run's, one for one", sidecartest.CaseCheckOnce)
+	closing.leaveOut(money, sidecartest.CaseCheckMoney)
+	closing.leaveOut("Dana's other device holds every signed call of each run and rebuilds its request (recordedRun, checkCache25Record)", sidecartest.CaseCheckRecord)
+	return closing
 }
 
-// Scans what the hosted services held for the canaries the case planted.
-func checkCache21DeskPrivacy(t testing.TB, world *World) {
-	t.Helper()
-	capture := world.T3().Net().Capture()
-	// a service's own key, in the one Redis key its design gives it: a listener's lease key (D-SOCK-23) and the edges'
-	// daily keys (mx-1, tls-2)
-	for _, kept := range [][2]string{
-		{"socket_ticket_lease_key", "redis {sg_"}, {"K_mxc_day", "redis {vhk}mx:"}, {"tls_visitor_fleet_daily", "redis {vhk}tls:"},
-	} {
-		if err := capture.ExpectCredential(kept[0], sidecartest.PrivacyClassRedis, kept[1]); err != nil {
-			t.Fatal(err)
-		}
-	}
-	stores, err := sidecart3.CaptureStores(world.T3().Net(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, finding := range capture.Scan() {
-		t.Errorf("the privacy scan found %s in %s as %s: %s", finding.Needle, finding.Class, finding.Form, finding.Source)
-	}
-	objects, keys, rows := stores.Counts()
-	if objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 || capture.ItemCount(sidecartest.PrivacyClassHandler) == 0 {
-		t.Fatalf("the hosted capture held %d objects, %d Redis keys, %d rows, errors %v", objects, keys, rows, stores.Errors())
-	}
-}
+const (
+	cache21DeskLaptop      = "laptop"
+	cache21DeskView        = "the app's view of the runs"
+	cache21DeskSellerMoney = "the case holds the app's charges, the seller's prices and the ledger to the nano-USD (checkCharges)"
+)
 
 // One scheduled leg of a CACHE case (INTEGRATION.md 10.9): under chaos the hosted EVS block stops once, at the
 // checkpoint its seed picks, while Dana's other device reads the run's signed record.

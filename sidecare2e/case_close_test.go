@@ -32,9 +32,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/urnetwork/connect"
+	connectprotocol "github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/sidecar"
@@ -42,6 +45,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 
 	"google.golang.org/protobuf/proto"
@@ -128,6 +132,10 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 			Frame: "connect.poolStats", Rest: "chan receive",
 			Reason: "the loop the message pools start when a process first uses them",
 		},
+		&sidecartest.CaseSharedGoroutine{
+			Frame: "connect.(*AddrGenerator).run", Rest: "select",
+			Reason: "the two pools of local addresses a process opens at its first tunnel, one a family, which every later one draws from",
+		},
 	)
 	return &caseCloseSettings{
 		Close:   closeSettings,
@@ -140,6 +148,16 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 		Leases:             defaultCaseLeases(),
 		RelayMostByteCount: 256 << 20,
 	}
+}
+
+// The settings of a case whose certificates come from the local ACME server.
+func defaultPebbleCaseCloseSettings(caseId string) *caseCloseSettings {
+	settings := defaultCaseCloseSettings(caseId)
+	settings.Close.Leftovers.SharedGoroutines = append(settings.Close.Leftovers.SharedGoroutines, &sidecartest.CaseSharedGoroutine{
+		Frame: "pebble/v2/va.VAImpl.processTasks", Rest: "chan receive",
+		Reason: "the validation loop of the local ACME server, which its library gives no way to end",
+	})
+	return settings
 }
 
 // One case's close, its world and what it hears of it.
@@ -163,6 +181,10 @@ type caseClose struct {
 	closedReads []func(ctx context.Context)
 	// the networks that keep their store on a device of their own
 	communities []*sidecartest.SchemaGuardCommunityNetwork
+	// takes each device's own store once the device has stopped, from the case's last step on
+	heldStores *sidecartest.CaseHeldStores
+	// whether a device has reached the exchange, whose frames the scan must then hold
+	exchangeReached bool
 }
 
 // The close of the case that is running, nil where it makes none. A process runs one case at a time: its log and its
@@ -230,17 +252,24 @@ func newCaseCloseFor(t testing.TB, reporter sidecartest.CaseReporter, caseId str
 	}
 	self := &caseClose{settings: settings}
 	self.captureServiceLog(t, reporter)
-	for _, root := range settings.Close.Leftovers.RootDirectories {
-		if relative, err := filepath.Rel(root, self.logDir); err == nil {
-			settings.Close.Leftovers.SharedPathReasons[relative] = "the close's own copy of the services' log, which it removes last"
-		}
-	}
+	self.sharePath(self.logDir, "the close's own copy of the services' log, which it removes last")
 	self.CaseClose = sidecartest.NewCaseClose(reporter, caseId, settings.Close)
 	self.listenServices(t)
 	self.recordRun()
 	previous := caseCloseRunning.Swap(self)
 	reporter.Cleanup(func() { caseCloseRunning.Store(previous) })
 	return self
+}
+
+// Keeps path out of what the case left behind, for the reason given: something of the process's own, made during the case.
+// Call it before the case ends.
+func (self *caseClose) sharePath(path string, reason string) {
+	leftovers := self.settings.Close.Leftovers
+	for _, root := range leftovers.RootDirectories {
+		if relative, err := filepath.Rel(root, path); err == nil {
+			leftovers.SharedPathReasons[relative] = reason
+		}
+	}
 }
 
 // Copies every line the services write to files of the close's own, beside stderr, until the test's last cleanup. The
@@ -411,22 +440,44 @@ func (self *caseClose) currentCapture() *sidecartest.PrivacyCapture {
 	return self.capture
 }
 
-// Keeps what a block's server is asked and answers (CC1). An upgraded connection carries frames the exchange and the
-// sockets service seal, and is the head alone here.
+// Keeps what a block's server is asked and answers (CC1), and each message of a connection it upgrades.
 func (self *caseClose) wrap(name string, handler http.Handler) http.Handler {
-	capture := self.currentCapture()
-	kept := capture.WrapHandler(name, handler)
+	return self.currentCapture().WrapHandler(name, handler)
+}
+
+// The exchange's own name in the capture.
+const caseExchangeName = "exchange"
+
+// Keeps each frame that server's exchange carries (CC2) and what it is asked (CC1). The exchange stands before the
+// world's capture is known, and no device dials it before.
+func (self *caseClose) wrapExchange(handler http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Upgrade") == "" {
-			kept.ServeHTTP(w, r)
+		capture := self.currentCapture()
+		if capture == nil {
+			http.Error(w, "the case's capture does not stand yet", http.StatusServiceUnavailable)
 			return
 		}
-		head := &bytes.Buffer{}
-		fmt.Fprintf(head, "%s %s\n", r.Method, r.URL.RequestURI())
-		r.Header.Write(head)
-		capture.Add(sidecartest.PrivacyClassHandler, name+" request head", head.Bytes())
-		handler.ServeHTTP(w, r)
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.exchangeReached = true
+		}()
+		capture.WrapExchange(caseExchangeName, handler).ServeHTTP(w, r)
 	})
+}
+
+// Looks through the stores in a device's folder for the case's canaries and keys (CC5): a Community network's device
+// holds one itself. Call it once the device has stopped and before the folder goes. Before the case's last step, as in
+// a case that failed, there is nothing to report to.
+func (self *caseClose) readHeldStores(deviceName string, folder string) {
+	held := func() *sidecartest.CaseHeldStores {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return self.heldStores
+	}()
+	if held != nil {
+		held.Read(deviceName, folder)
+	}
 }
 
 // Takes the world's capture and stores as the close's sources, before its blocks start (NewWorld).
@@ -449,6 +500,11 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 	}
 	for _, name := range append(WorldBlockNames(), worldBlockComputeLedger) {
 		expected = append(expected, [2]string{"a bearer sent to ", name + " request head"}, [2]string{"service_token", name + " request head"})
+	}
+	// a client signs in to the exchange with the token api minted for it, in the head or in its first message, which the
+	// exchange sends back to say it is in
+	for _, source := range []string{" request head", " request message", " response message"} {
+		expected = append(expected, [2]string{"a bearer sent to ", caseExchangeName + source}, [2]string{"by_client_jwt", caseExchangeName + source})
 	}
 	for _, key := range world.T3().Api().Settings().SecretAnswerKeys {
 		expected = append(expected, [2]string{key, "api "})
@@ -516,7 +572,29 @@ func (self *caseClose) turnOnWorld(t testing.TB) {
 		t.Fatal("the close has no world: give it to NewWorld in WorldSettings.CaseClose")
 	}
 	if !self.LeftOut(sidecartest.CaseCheckPrivacy) {
-		self.ScanPrivacy("world", self.currentCapture(), self.settings.Privacy)
+		privacy := *self.settings.Privacy
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			if self.exchangeReached {
+				privacy.Classes = append(slices.Clone(privacy.Classes), sidecartest.PrivacyClassFrame)
+			}
+		}()
+		self.ScanPrivacy("world", self.currentCapture(), &privacy)
+		noneReason := func() string {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			if 0 < len(self.communities) {
+				return ""
+			}
+			return "every network of the case keeps the hosted store, which the world's own scan reads"
+		}()
+		held := self.ScanHeldStores("held stores", self.currentCapture(), noneReason)
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.heldStores = held
+		}()
 		self.ScanPrivacyAfter("services' log", self.currentCapture(), func(ctx context.Context) ([]*sidecartest.PrivacyItem, error) {
 			log, err := self.readServiceLog()
 			if err != nil {
@@ -629,6 +707,10 @@ func (self *caseClose) transferLedger(networks ...*sidecart3.T3Network) *sidecar
 	})
 }
 
+// The rows a Team's day close writes beside its services' own: people at work, and sums of what other lines drew. None
+// of them draws on a balance (model/team_usage_model.go).
+var caseTeamDayMeters = append([]string{model.TeamMeterCreditWindow, model.TeamMeterCreditRunning}, model.TeamStripeMeters...)
+
 func caseTransferLedger(ctx context.Context, networks []*sidecart3.T3Network) (*sidecartest.CaseLedgerState, error) {
 	if err := worldFlushServiceDebits(ctx); err != nil {
 		return nil, err
@@ -650,8 +732,8 @@ func caseTransferLedger(ctx context.Context, networks []*sidecart3.T3Network) (*
 						FROM transfer_balance GROUP BY network_id
 					UNION ALL
 					SELECT network_id, 'usage', meter, SUM(quantity)::bigint
-						FROM network_service_usage GROUP BY network_id, meter
-			`)
+						FROM network_service_usage WHERE meter != ALL($1) GROUP BY network_id, meter
+			`, caseTeamDayMeters)
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
 					var networkId server.Id
@@ -791,6 +873,8 @@ func caseStatementPurpose(signed *bridge.Signed) (string, error) {
 		return bridge.SignedPurposeAuthority, nil
 	case signed.GetType()>>8 == 0x11:
 		return bridge.SignedPurposeAcl, nil
+	case signed.GetType()>>8 == 0x19:
+		return bridge.SignedPurposeBridge, nil
 	}
 	return "", fmt.Errorf("the authorization log takes no %s", signedType)
 }
@@ -851,6 +935,8 @@ type caseNetwork struct {
 	draws map[string]int64
 	// a Community network: its files and its log are on a device of its own
 	community bool
+	// a device alone on its island was reached from another island's, which a relay may carry
+	reached bool
 	// every signed statement of its log, as "<type> by <device>", in the log's order, a repo of a kind of its own as
 	// "repo_create(vault) by <device>"
 	statements []string
@@ -946,7 +1032,7 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 			self.keepsItsOwnStore(each.network, slices.Collect(maps.Keys(each.deviceNames)), repoIds...)
 			ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+name, name)
 			// a device alone on its island has nobody to reach, so a relay carries nothing for it
-			if 1 < len(each.deviceNames) {
+			if 1 < len(each.deviceNames) || each.reached {
 				ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+name, name, self.settings.RelayMostByteCount)
 			}
 		} else {
@@ -1051,6 +1137,8 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 	recorder := &caseCloseRecorder{}
 	settings := defaultCaseCloseSettings("HARNESS-4")
 	settings.Close.SettleTimeout = 5 * time.Second
+	// every finding prints, so that none of the planted hides behind another
+	settings.Close.FindingLimit = 1000
 	closing := newCaseCloseFor(t, recorder, "HARNESS-4", settings)
 	plantedLeaseKey := "{sg_" + server.NewId().String() + "_0123456789abcdef}ix"
 	release := make(chan struct{})
@@ -1104,7 +1192,30 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 		})
 		closing.Screens().Says("laptop", "note", body)
 
-		// 1, privacy: the note in hexadecimal, in a store. 2, metadata: under a key family nobody has listed.
+		// 1, privacy: the note in a frame its sender did not seal, which the exchange got from a client that never signed in
+		exchangeConn, _, err := websocket.DefaultDialer.DialContext(ctx, world.T3().Exchange().PlatformUrl(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer exchangeConn.Close()
+		unsealed, err := proto.Marshal(&connectprotocol.TransferFrame{
+			TransferPath: &connectprotocol.TransferPath{DestinationId: connect.NewId().Bytes()},
+			Pack:         &connectprotocol.Pack{Frames: []*connectprotocol.Frame{{MessageType: connectprotocol.MessageType_IpIpPacketToProvider, MessageBytes: []byte(body)}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := exchangeConn.WriteMessage(websocket.BinaryMessage, unsealed); err != nil {
+			t.Fatal(err)
+		}
+		if err := exchangeConn.SetReadDeadline(time.Now().Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		// until the exchange, which has read it by then, turns the client away
+		if _, _, err := exchangeConn.ReadMessage(); err == nil {
+			t.Fatal("the exchange answered a client that never signed in")
+		}
+		// and in hexadecimal, in a store. 2, metadata: under a key family nobody has listed.
 		server.Redis(ctx, func(client server.RedisClient) {
 			server.Raise(client.Set(ctx, "case_planted:note", hex.EncodeToString([]byte(body)), time.Hour).Err())
 		})
@@ -1149,6 +1260,20 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 		closing.settings.Close.Bound = time.Second
 		closing.Replay("seed", "")
 		closing.finish(ctx, t)
+		// 1 again: in the store a device of a Community network held, which is read once the device has stopped
+		held, err := os.MkdirTemp("", "case-held-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(held)
+		store := filepath.Join(held, "ur", "store", network.NetworkId.String())
+		if err := os.MkdirAll(store, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(store, "log"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		closing.readHeldStores("the nas", held)
 	})
 	findings := recorder.end()
 	close(release)
@@ -1162,7 +1287,10 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 		check sidecartest.CaseCheck
 		says  string
 	}{
-		{sidecartest.CaseCheckPrivacy, "note"},
+		{sidecartest.CaseCheckPrivacy, "note in CC3/redis"},
+		{sidecartest.CaseCheckPrivacy, "note in CC2/frame"},
+		{sidecartest.CaseCheckPrivacy, "a plaintext pack holding a IpIpPacketToProvider frame"},
+		{sidecartest.CaseCheckPrivacy, "note in CC5/store the nas's store log"},
 		{sidecartest.CaseCheckMetadata, "case_planted"},
 		{sidecartest.CaseCheckOnce, "note.txt v2 by laptop"},
 		{sidecartest.CaseCheckMoney, "bytes on the transfer ledger, and its lines come to"},

@@ -37,6 +37,7 @@ const (
 // pays for writing the context there the run keeps its model, and at one over it changes.
 func TestE2eUserCache24(t *testing.T) {
 	stock := readCache21DeskStock(t, "CACHE-24")
+	closing := newCache21DeskClose(t, "CACHE-24", cache21DeskSellerMoney)
 	requireUserSdkFixture(t)
 	executable := cache21DeskUr(t)
 	costly := &cache21DeskModel{part: "cache-costly", api: sidecar.InferApiChatCompletions, efforts: []string{"off"},
@@ -45,7 +46,7 @@ func TestE2eUserCache24(t *testing.T) {
 		inputPrice: 1_000_000, readPrice: 100_000, outputPrice: 3_000_000}
 	quick := &cache21DeskModel{part: "cache-quick", api: sidecar.InferApiChatCompletions, efforts: []string{"off"},
 		inputPrice: 200_000, readPrice: 20_000, outputPrice: 600_000}
-	runCache21DeskSellerCase(t, []*cache21DeskModel{costly, cheaper, quick}, func(ctx context.Context, world *cache21DeskSeller) {
+	runCache21DeskSellerCase(t, []*cache21DeskModel{costly, cheaper, quick}, nil, func(ctx context.Context, world *cache21DeskSeller) {
 		t := world.t
 		desk, caller := world.desk(ctx, executable, "dana-switch")
 		canary := world.T3().Net().Capture().CanaryText("CACHE-24 notes")
@@ -113,7 +114,11 @@ func TestE2eUserCache24(t *testing.T) {
 		prompt(cheaper, "How many notes are there?", "Nine.", []string{})
 		stock.at(ctx, desk, agent.Run().Id(), 0, 2)
 
-		// Dana changes it back herself: her terminal shows the cost and waits for her to say it again.
+		// Dana changes it back herself, to a model her app's picker offers: her terminal shows the cost and waits for her
+		// to say it again.
+		if row := desk.picker().Entry(costly.name("off")); row == nil || row.Worker == nil || row.Disabled != "" {
+			t.Fatalf("the picker does not offer %s: %+v", costly.name("off"), row)
+		}
 		price := desk.switchCost(agent, costly.name("off"))
 		if price.From != cheaper.name("off") || price.To != costly.name("off") || price.ContextTokens < userCache24Context ||
 			price.WriteNanoUsd != uint64(price.ContextTokens)*uint64(costly.inputPrice)/1000 || price.WriteNanoUsd <= price.ReadNanoUsd {
@@ -159,10 +164,26 @@ func TestE2eUserCache24(t *testing.T) {
 			t.Fatalf("the quick model was asked %d times", asked)
 		}
 
+		// Her other device holds the run's calls on both models and the helper's one, each as it was sent. The review's
+		// call is in neither.
+		own := 0
+		for _, call := range world.provider.Calls() {
+			if call.DeclaredModel != quick.part && !userCacheIsReview(call.Body) {
+				own += 1
+			}
+		}
+		desk.recordedRun(ctx, agent.Run().Id(), sidecar.RecordModelCallRouteDirect, own)
+		helpers := desk.helperRuns(agent)
+		if len(helpers) != 1 {
+			t.Fatalf("the run launched %d helpers", len(helpers))
+		}
+		desk.recordedRun(ctx, helpers[0], sidecar.RecordModelCallRouteDirect, asked)
+
 		world.checkCharges(ctx, caller, shown)
 		stock.at(ctx, desk, agent.Run().Id(), 1, 2)
 		desk.close(agent)
-		checkCache21DeskPrivacy(t, world.World)
+		closing.Screens().Says(cache21DeskLaptop, cache21DeskView, "I have read the notes.", "Nine.", "It is a Monday.")
+		closing.finish(ctx, t)
 		stock.finish(t)
 	})
 }
@@ -207,6 +228,20 @@ func (self *cache21Desk) switchCost(agent sidecar.HarnessAgent, model string) *s
 		self.t.Fatal(err)
 	}
 	return cost
+}
+
+// The models the app's picker shows for a chat.
+func (self *cache21Desk) picker() *sidecar.InferPicker {
+	self.t.Helper()
+	encoded, err := self.app.Models().Picker(string(sidecar.PickerChat), true)
+	if err != nil {
+		self.t.Fatalf("the app's picker: %v", err)
+	}
+	picker := &sidecar.InferPicker{}
+	if err := json.Unmarshal([]byte(encoded), picker); err != nil {
+		self.t.Fatal(err)
+	}
+	return picker
 }
 
 // The model the agent's next call takes.

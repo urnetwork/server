@@ -112,12 +112,21 @@ type userTool3 struct {
 // the crew's, which only the studio writes.
 func openUserTool3(ctx context.Context, t testing.TB, world *userToolWorld) *userTool3 {
 	t.Helper()
+	services := startUserToolServices(t, world.public)
+	for _, core := range []*sidecar.Sidecar{world.desk.core, world.phone.app.Core()} {
+		services.install(ctx, core)
+	}
+	return keepUserTool3(ctx, t, world, services)
+}
+
+// As openUserTool3 over services that stand, leaving each device the policy it has.
+func keepUserTool3(ctx context.Context, t testing.TB, world *userToolWorld, services *userToolServices) *userTool3 {
+	t.Helper()
 	self := &userTool3{
-		t: t, world: world, services: startUserToolServices(t, world.public), days: newUserTool3Days(t),
+		t: t, world: world, services: services, days: newUserTool3Days(t),
 		kept: map[string]string{"the app password": userCalendarPassword, "the calendar's address": userTool3Path},
 	}
 	for _, core := range []*sidecar.Sidecar{world.desk.core, world.phone.app.Core()} {
-		self.services.install(ctx, core)
 		// a calendar link is a versionless record, which both devices must read
 		awaitPassiveVaultT3(t, ctx, "a device's format-2 admission", func(context.Context) (bool, error) {
 			return core.EvsClient().Format2Admitted(), nil
@@ -172,6 +181,47 @@ func (self *userTool3) saveOnPhone(label string, password string, name string) {
 	request["calendar"] = check.Calendars[index].Url
 	if err := calendars.SetLink(encode()); err != nil {
 		self.t.Fatalf("save the calendar's link on the phone: %v", err)
+	}
+}
+
+// Opens Sam's work calendar, which Google keeps, and answers its id there.
+func (self *userTool3) openWork() string {
+	self.t.Helper()
+	services := self.services
+	if err := services.google.AddUser(&computetest.FakeOauthUserArgs{Name: userTool3WorkAccount}); err != nil {
+		self.t.Fatal(err)
+	}
+	if err := services.calendar.AddAccount(&computetest.FakeCalendarAccountArgs{Protocol: computetest.FakeCalendarGoogle, Name: userTool3WorkAccount}); err != nil {
+		self.t.Fatal(err)
+	}
+	calendarId, err := services.calendar.AddCalendar(userTool3WorkAccount, &computetest.FakeCalendarArgs{Name: "Work", TimeZone: userCalendarZone, Default: true})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	return calendarId
+}
+
+// Signs in to Google at the desk and links the work calendar there, which the
+// phone follows.
+func (self *userTool3) connectWork(ctx context.Context) {
+	self.t.Helper()
+	services, desk, phone := self.services, self.world.desk, self.world.phone.app.Core()
+	browser := services.browser(&computetest.FakeOauthConsent{User: userTool3WorkAccount})
+	if screen, err := services.signInAtDesk(ctx, desk, browser, "connect", "google", "--feature=calendar", "--label="+userTool3Work); err != nil ||
+		!strings.Contains(screen, "connected   "+userTool3Work+": ") {
+		self.t.Fatalf("connect Google at the desk: %v\n%s", err, screen)
+	}
+	terminal := startUserToolTerminal(self.t, desk.cli.command(ctx, desk.cli.executable, "calendar", "link", "set", userTool3Work, "--google", "--connection="+userTool3Work))
+	terminal.expect("Save this link? [y/N] ")
+	terminal.answer("y")
+	screen, err := terminal.wait()
+	services.show(screen)
+	if err != nil || !strings.Contains(screen, "saved       "+userTool3Work+": Work") {
+		self.t.Fatalf("ur calendar link set: %v\n%s", err, screen)
+	}
+	services.awaitConnection(ctx, phone, userTool3Work, nil)
+	if link := self.awaitLink(ctx, phone, userTool3Work); link.Form != sidecar.CalendarLinkFormGoogle || !link.Writable || link.Default {
+		self.t.Fatalf("the phone reads the work calendar as %+v", link)
 	}
 }
 
@@ -486,11 +536,20 @@ type userToolLetter struct {
 	Subject    string
 	Body       string
 	Invitation string
+	// The names beside the two addresses; none where empty.
+	FromName string
+	ToName   string
 }
 
 func (self *userToolLetter) message(to string, id string) []byte {
+	named := func(name string, address string) string {
+		if name == "" {
+			return address
+		}
+		return fmt.Sprintf("%q <%s>", name, address)
+	}
 	lines := []string{
-		"From: " + self.From, "To: " + to, "Subject: " + self.Subject, "Date: " + time.Now().UTC().Format(time.RFC1123Z),
+		"From: " + named(self.FromName, self.From), "To: " + named(self.ToName, to), "Subject: " + self.Subject, "Date: " + time.Now().UTC().Format(time.RFC1123Z),
 		"Message-ID: <" + id + ">", "MIME-Version: 1.0",
 	}
 	if self.Invitation == "" {

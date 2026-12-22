@@ -82,6 +82,7 @@ func newComputeLedgerWorldOnDomain(t testing.TB, domain string) *computeLedgerWo
 	t.Helper()
 	settings := DefaultWorldSettings()
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+	settings.CaseClose = caseCloseRunning.Load()
 	configureComputeLedgerWorld(settings, domain)
 	world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 	if err := world.Start(worldBlockComputeLedger); err != nil {

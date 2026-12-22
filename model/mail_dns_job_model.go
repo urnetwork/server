@@ -3,7 +3,9 @@ package model
 
 import (
 	"context"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -113,9 +115,11 @@ func (self *MailDnsJob) candidates(ctx context.Context, root string, pass *MailD
 	return ids, backfill
 }
 
-// Count distinct affected networks by repair kind before allowing a batch of writes.
+// Count distinct affected networks by repair kind before allowing a batch of writes. A blocked kind pages with its
+// record and count, unless an operator released it.
 func (self *MailDnsJob) approvals(ctx context.Context, root string, pass *MailDnsPass) {
 	pass.Allowed = map[string]bool{}
+	blocked := map[string]int{}
 	server.Db(ctx, func(conn server.PgConn) {
 		var networks int
 		server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM network_dns_zone WHERE root = $1 AND mail`, root).Scan(&networks))
@@ -129,20 +133,39 @@ func (self *MailDnsJob) approvals(ctx context.Context, root string, pass *MailDn
 				var count int
 				server.Raise(result.Scan(&kind, &count))
 				pass.Allowed[kind] = !mailDnsRepairBlocked(self.Settings, count, networks)
+				if !pass.Allowed[kind] {
+					blocked[kind] = count
+				}
 			}
 		})
 	})
-	for _, allowed := range pass.Allowed {
-		if !allowed {
-			self.Alarm("repair_breaker", true)
+	for _, kind := range slices.Sorted(maps.Keys(blocked)) {
+		if takeMailDnsRelease(ctx, root, kind, blocked[kind]) {
+			pass.Allowed[kind] = true
+			continue
 		}
+		// the record and the count alone, never a network
+		self.Alarm("repair_breaker "+kind+" "+strconv.Itoa(blocked[kind]), true)
 	}
 }
 
 // The scanner and repair writer use separate transactions. The latter
-// rebuilds the source set under the lock, so a concurrent disable wins.
+// rebuilds the source set under the lock, so a concurrent disable wins. A
+// write the database fails is this network's failed repair, as a refused one
+// is, so the pass keeps its place and counts it.
 func (self *MailDnsJob) write(ctx context.Context, networkId server.Id, root string, pass *MailDnsPass, backfill bool, now time.Time) error {
-	err := dnsCatchRefusal(func() {
+	var err error
+	server.HandleError(func() {
+		err = self.writeNetwork(ctx, networkId, root, pass, backfill, now)
+	}, func(raised error) {
+		err = raised
+	})
+	return err
+}
+
+// One network's write and its bookkeeping, in one transaction.
+func (self *MailDnsJob) writeNetwork(ctx context.Context, networkId server.Id, root string, pass *MailDnsPass, backfill bool, now time.Time) error {
+	return dnsCatchRefusal(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
 			snapshot, err := mailDnsSnapshotInTx(ctx, tx, networkId, root)
 			if err != nil {
@@ -173,7 +196,6 @@ func (self *MailDnsJob) write(ctx context.Context, networkId server.Id, root str
 			}
 		}, server.TxReadCommitted)
 	})
-	return err
 }
 
 // A departure is complete only when every source confirms absence or
@@ -278,6 +300,12 @@ func (self *mailDnsCheck) recordFinding(settings *MailDnsSettings, now time.Time
 // A single differing validator still cannot establish a new fault.
 func (self *mailDnsCheck) checkEvidence(settings *MailDnsSettings, now time.Time, evidence MailDnsEvidence) MailDnsObservation {
 	if self.firstFail != nil {
+		// With no receiver online, a mail host or policy that failed before
+		// was not tried again, so its failure stands.
+		if len(evidence.Authorities) > 0 && evidence.Authorities[0].Reason == mailDnsNoReceiver && self.State == "wrong" &&
+			(strings.HasPrefix(self.Reason, "mx_") || strings.HasPrefix(self.Reason, "policy_")) {
+			return MailDnsObservation{State: "unreachable", Reason: "transport"}
+		}
 		for _, set := range [][]MailDnsObservation{evidence.Authorities, evidence.Validators[:]} {
 			for _, observation := range set {
 				if observation.State == "" || observation.State == "unreachable" {
@@ -341,6 +369,8 @@ func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root str
 			if target.stored == nil {
 				finding.State = "missing"
 			}
+		case target.absent != "":
+			finding = MailDnsObservation{State: "by_design", Reason: target.absent}
 		case target.Type == "TLSA" && target.Want == "":
 			finding = MailDnsObservation{State: "by_design", Reason: "no_receiver"}
 		case target.Kind == "custom" && target.Type == "TXT" && target.Want == "":
@@ -548,7 +578,8 @@ func (self *MailDnsJob) Run(ctx context.Context, root string, pass *MailDnsPass,
 			err = self.check(ctx, networkId, root, pass, now)
 		}
 		if err != nil {
-			if (backfill || pass.Repair) && pass.failedRepair(networkId) {
+			// a worker that is stopping has failed no repair
+			if (backfill || pass.Repair) && ctx.Err() == nil && pass.failedRepair(networkId) {
 				self.Alarm("network_repair_failed", false)
 			}
 			return pass, err

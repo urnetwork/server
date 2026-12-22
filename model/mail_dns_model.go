@@ -69,12 +69,16 @@ type MailDnsSettings struct {
 	// Worker and monitor schedules. The worker's own DNS queries use a shorter deadline.
 	WorkerTimeout   time.Duration
 	MonitorInterval time.Duration
-	ResolverTimeout time.Duration
+	// How long a monitor's report of a shared fault stands with no other: a few of its hourly checks.
+	SharedFaultTimeout time.Duration
+	ResolverTimeout    time.Duration
 	// Uniform domain jitter is one bucket times the retry interval divided by the scale.
 	JitterBuckets uint32
 	JitterScale   int64
 	// The circuit breaker also permits up to this reciprocal fraction of the networks.
 	RepairDenominator int
+	// How long an operator's release of a blocked repair kind waits for its pass.
+	RepairReleaseTimeout time.Duration
 	// DNS transport and RR wire limits. Altering these changes the format contract.
 	DnsUdpMaxBytes  int
 	DnsEdnsMaxBytes uint16
@@ -108,7 +112,8 @@ func DefaultMailDnsSettings() *MailDnsSettings {
 		Daily: 24 * time.Hour, RepairMinimum: 50,
 		HistoryDays: history.HistoryDays, ObservationLimit: history.ObservationLimit, DepartureDays: 90,
 		WorkerTimeout: 15 * time.Minute, MonitorInterval: time.Hour, ResolverTimeout: 2 * time.Second,
-		JitterBuckets: 1000, JitterScale: 20000, RepairDenominator: 100,
+		SharedFaultTimeout: 3 * time.Hour,
+		JitterBuckets:      1000, JitterScale: 20000, RepairDenominator: 100, RepairReleaseTimeout: 24 * time.Hour,
 		DnsUdpMaxBytes: 512, DnsEdnsMaxBytes: 1232, SpfMaxBytes: 450, DmarcMaxBytes: 255,
 		PolicyMaxBytes: 64 * 1024, RootPolicyAge: 14 * 24 * time.Hour, CustomPolicyAge: 24 * time.Hour,
 		PolicyObservation: 24 * time.Hour, PolicyStepDays: 30, ReportWindowDays: 30,
@@ -218,9 +223,14 @@ func (self *mailDnsCheck) operatorFault() bool {
 	return self.Reason == mailDnsSpfTarget || self.Reason == mailDnsManagedTarget
 }
 
-// Require repeated failures separated by the retry interval appropriate to the finding.
+// A person's own fault that lasts. An operators' fault never counts as one, however long it stands.
 func (self *mailDnsCheck) persistent(settings *MailDnsSettings) bool {
-	if self.operatorFault() || self.firstFail == nil || self.failCount < 2 {
+	return !self.operatorFault() && self.standing(settings)
+}
+
+// Require repeated failures separated by the retry interval appropriate to the finding.
+func (self *mailDnsCheck) standing(settings *MailDnsSettings) bool {
+	if self.firstFail == nil || self.failCount < 2 {
 		return false
 	}
 	minimum := settings.FirstRetry
@@ -240,13 +250,19 @@ func (self *mailDnsCheck) prompt(settings *MailDnsSettings, admin bool) string {
 	if self.State == "bogus" && self.kind != "custom" && !self.operatorFault() {
 		return "ours"
 	}
-	if self.State == "propagating" && self.FixedBy != "" {
+	// A person's fix shows until the name servers agree, and a device's own where the fault had lasted long enough to
+	// prompt someone: a key put back before that prompted no one. The server's own repair asks no one for anything
+	// (CO-87), and stands in the history alone.
+	if self.State == "propagating" && (self.FixedBy == "person" || self.FixedBy == "device" && self.standing(settings)) {
 		return "checking"
 	}
-	if !self.persistent(settings) {
+	if self.State == "propagating" {
 		return "hidden"
 	}
-	if self.kind != "custom" && !self.key() {
+	if !self.standing(settings) {
+		return "hidden"
+	}
+	if self.operatorFault() || self.kind != "custom" && !self.key() {
 		return "ours"
 	}
 	if !admin {
@@ -271,6 +287,11 @@ func (self *mailDnsCheck) observe(settings *MailDnsSettings, now time.Time, find
 	case "propagating":
 		self.firstFail, self.failCount = nil, 0
 	default:
+		if self.pending(now) {
+			// Both of a prompt's two failures come past the window, so one inside it, a stored row that the server is
+			// about to write again above all, counts for neither.
+			return
+		}
 		if self.firstFail == nil || (previous == "unreachable") != (self.State == "unreachable") {
 			self.firstFail, self.failCount = &now, 0
 		}
@@ -325,6 +346,9 @@ func (self *mailDnsCheck) finding(now time.Time, evidence MailDnsEvidence) MailD
 		if result.State != "bogus" || self.kind == "custom" {
 			result.State, result.Reason = "propagating", "waiting_for_dns"
 		}
+	}
+	if result.State == "ok" && result.Reason == mailDnsNoReceiver {
+		result.State = "by_design"
 	}
 	return result
 }

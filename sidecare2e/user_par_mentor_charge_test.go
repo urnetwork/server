@@ -19,6 +19,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// The priced leg's mentor, and what one call of the worker and of the mentor costs, in nano-USD.
 const (
 	par17PaidMentor       = "chutes-mentor-off"
 	par17WorkerCharge     = 3_000_000

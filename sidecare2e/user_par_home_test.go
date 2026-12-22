@@ -60,8 +60,10 @@ func runUserPar11Home(t *testing.T, qualification *userParQualification) {
 		userBot4AwaitVaultGeneration(ctx, t, core, core.Identity().SidecarId, vaultId, key)
 
 		rig := newUserPar11Rig(ctx, t, home.World, laptop, home.Phone, vaultId)
+		// a device looks for a holder it did not find again after half a minute and then a minute (§9.9)
+		rig.landing = par15StoreRedial
 		relay := newUserPar11Relay(t, home.Ingress.address)
-		rig.link, rig.input.Hosts = relay, map[string]string{}
+		rig.link, rig.input.Hosts, rig.input.StoreAtHome = relay, map[string]string{}, true
 		for host, service := range home.Ingress.services {
 			// signing in and the network's policy are no part of the store
 			rig.input.Hosts[host] = userPar11HomeAddress

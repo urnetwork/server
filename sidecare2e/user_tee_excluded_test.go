@@ -57,11 +57,17 @@ func (self *userTeeWorld) listOffers(ctx context.Context, offers []*userTeeOffer
 	self.relistOffers(ctx, offers)
 }
 
+// Lists offers as a build does, each with its interactive tier.
 func (self *userTeeWorld) relistOffers(ctx context.Context, offers []*userTeeOffer) {
 	self.t.Helper()
 	self.editCatalog(ctx, func(answer *protocol.InferCatalogAnswer) {
 		for _, offer := range offers {
-			answer.Models = append(answer.Models, self.listedModel(offer.model, offer.region))
+			row := self.listedModel(offer.model, offer.region)
+			row.Tiers = []*protocol.InferCatalogTier{{
+				Name: "interactive", InputNanoUsdPerMillion: row.InputNanoUsdPerMillion, OutputNanoUsdPerMillion: row.OutputNanoUsdPerMillion,
+				CachedInputNanoUsdPerMillion: row.CachedInputNanoUsdPerMillion,
+			}}
+			answer.Models = append(answer.Models, row)
 		}
 	})
 }
@@ -166,7 +172,10 @@ func (self *userTeeWorld) installPrices(clock sidecar.Clock, regions map[string]
 	}
 	job, err := computeservice.NewComputeProviderPricesJob(&computeservice.ComputeProviderPricesJobArgs{
 		Registry: registry, Db: db, Policy: self.verified.Load, Clock: clock, Log: self.serviceLog.Logger("compute_provider_prices"),
-		TeeEligibility: func(_ context.Context, policy *sidecar.ComputePolicy, _ *sidecar.ComputePolicyProvider) time.Time {
+		TeeEligibility: func(ctx context.Context, policy *sidecar.ComputePolicy, provider *sidecar.ComputePolicyProvider) time.Time {
+			if self.gateUntil != nil {
+				return self.gateUntil(ctx, policy, provider)
+			}
 			return policy.NotAfter()
 		},
 	})

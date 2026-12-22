@@ -30,6 +30,8 @@ const (
 	userBot10Test = "go test ./..."
 	// two answers an attempt, one before its repair and one after, and three attempts
 	userBot10Answers = 6
+	// the most between scheduling the night's program and its start, whose time is a whole minute
+	userBot10StartLimit = 90 * time.Second
 )
 
 // The enclave's go: the runner has no toolchain, so it says what go test would of the repo's three functions.
@@ -257,7 +259,7 @@ func (self *userBot10Night) testClaims(ctx context.Context, t testing.TB) {
 	phoneFeed := newUserParFeed(ctx, desk.settings, agent.id)
 	defer self.phone.view.AddListener(phoneFeed).Close()
 
-	script := desk.planned(t, self.failing(t, agent, func(call *computetest.ScriptedToolCall) *computetest.ScriptedTurn {
+	script := desk.plannedFiles(t, []string{"sum.go", "area.go"}, self.failing(t, agent, func(call *computetest.ScriptedToolCall) *computetest.ScriptedTurn {
 		return agent.prompted(prompt, call)
 	}, "sum", "sum.go", "return a - b")...)
 	from := agent.prompt(t, prompt)
@@ -380,7 +382,9 @@ func (self *userBot10Night) testNight(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 	ran := self.tests()
-	night := &userParAgent{machine: desk.build, model: cheap, feed: newUserParFeed(ctx, desk.settings, "")}
+	late := *desk.settings
+	late.ShownTimeout += userBot10StartLimit
+	night := &userParAgent{machine: desk.build, model: cheap, feed: newUserParFeed(ctx, &late, "")}
 	defer desk.build.harness.Subscribe(func(event *sidecar.HarnessEvent) {
 		if encoded, err := event.Json(); err == nil {
 			night.feed.OnEvent(string(encoded))
@@ -396,7 +400,8 @@ func (self *userBot10Night) testNight(ctx context.Context, t testing.TB) {
 		fallen.told(switched, &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{
 			self.edit(t, "fix-round", "round.go", fmt.Sprintf("return -%d", userBot10Answers/2), "return 5 * ((n + 2) / 5)")}}),
 		fallen.after("fix-round", &computetest.ScriptedTurn{Text: []string{"Round goes to the nearest five. All tests pass."}}))...)
-	programId := self.schedule(ctx, t, name, cheap, careful)
+	programId := self.schedule(ctx, t, "Mends what the day broke", sidecar.HarnessAgentSpec{Name: name, Model: cheap, Fallback: careful,
+		Instructions: "Make the tests pass.", Tools: []string{"bash", "edit", "read", "write"}})
 
 	started := night.feed.await(t, "the night's run to start", func(events []*sidecar.HarnessEvent) bool { return 0 < len(events) })
 	night.id = started[0].Agent
@@ -436,9 +441,20 @@ func (self *userBot10Night) testNight(ctx context.Context, t testing.TB) {
 	})
 }
 
-// Has Dana keep a program that tends the tests at night, with the model it falls back on, schedule it on her enclave,
-// and approve that on her phone, whose card names both models.
-func (self *userBot10Night) schedule(ctx context.Context, t testing.TB, name, model, fallback string) sidecar.Id {
+// Has Dana keep a program whose one agent runs at night as spec says, schedule it on her enclave, and approve that on her
+// phone, whose card names the model and the one it falls back on.
+func (self *userBot10Night) schedule(ctx context.Context, t testing.TB, description string, spec sidecar.HarnessAgentSpec) sidecar.Id {
+	t.Helper()
+	return self.scheduleWhen(ctx, t, description, spec, func() (string, time.Time) {
+		target := time.Now().UTC().Add(userBot10StartLimit).Truncate(time.Minute)
+		return "once " + target.Format("2006-01-02 15:04"), target
+	}, time.Now)
+}
+
+// The same on the trigger when answers as the schedule is reviewed. It must be filed before the time when gives, by the
+// schedules' clock.
+func (self *userBot10Night) scheduleWhen(ctx context.Context, t testing.TB, description string, spec sidecar.HarnessAgentSpec,
+	when func() (string, time.Time), now func() time.Time) sidecar.Id {
 	t.Helper()
 	desk := self.desk
 	core := desk.build.core
@@ -454,12 +470,9 @@ func (self *userBot10Night) schedule(ctx context.Context, t testing.TB, name, mo
 	}
 	t.Cleanup(remove)
 
-	tools := []string{"bash", "edit", "read", "write"}
-	program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: name, Description: "Mends what the day broke",
-		Entry: name, Trusted: true, Favorite: true, Agents: []sidecar.ProgramAgent{{Role: "Mender", Spec: sidecar.HarnessAgentSpec{
-			Name: name, Profile: sidecar.HarnessProfileEnclave, Model: model, Fallback: fallback, Instructions: "Make the tests pass.", Tools: tools,
-			Reviewer: &sidecar.HarnessReviewer{Model: "auto"}, SingleAttempt: true,
-		}}}}
+	spec.Profile, spec.Reviewer, spec.SingleAttempt = sidecar.HarnessProfileEnclave, &sidecar.HarnessReviewer{Model: "auto"}, true
+	program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: spec.Name, Description: description,
+		Entry: spec.Name, Trusted: true, Favorite: true, Agents: []sidecar.ProgramAgent{{Role: "Tender", Spec: spec}}}
 	store, err := core.ProgramStore()
 	if err != nil {
 		t.Fatalf("open the enclave's programs: %v", err)
@@ -475,10 +488,10 @@ func (self *userBot10Night) schedule(ctx context.Context, t testing.TB, name, mo
 		t.Fatalf("open the enclave's schedules: %v", err)
 	}
 	pause := uint32(userParPauseLimit / time.Minute)
-	target := time.Now().UTC().Add(90 * time.Second).Truncate(time.Minute)
+	trigger, target := when()
 	review, err := sheet.Review(ctx, program.Id, &sidecar.ProgramPageScheduleRequest{
-		Trigger: "once " + target.Format("2006-01-02 15:04"), Zone: "UTC", Runner: core.Identity().SidecarId.String(), RunnerName: "Dana's enclave",
-		Scope: &sidecar.ProgramStandingScope{}, Tools: tools, RunBudgetNanoUsd: 1_000_000, MonthBudgetNanoUsd: 10_000_000, PauseLimitMinutes: &pause,
+		Trigger: trigger, Zone: "UTC", Runner: core.Identity().SidecarId.String(), RunnerName: "Dana's enclave",
+		Scope: &sidecar.ProgramStandingScope{}, Tools: spec.Tools, RunBudgetNanoUsd: 1_000_000, MonthBudgetNanoUsd: 10_000_000, PauseLimitMinutes: &pause,
 	})
 	if err != nil {
 		t.Fatalf("review the schedule: %v", err)
@@ -492,7 +505,7 @@ func (self *userBot10Night) schedule(ctx context.Context, t testing.TB, name, mo
 	}
 	approvals := self.phone.app.GetApprovals()
 	item := awaitUserRecordApprovalItem(ctx, t, approvals, *pending.ApprovalId)
-	if !strings.Contains(item.Text, model) || !strings.Contains(item.Text, "moves to model "+fallback) {
+	if !strings.Contains(item.Text, spec.Model) || spec.Fallback != "" && !strings.Contains(item.Text, "moves to model "+spec.Fallback) {
 		t.Fatalf("the phone's card does not name the model and its fallback: %s", item.Text)
 	}
 	s12SdkResult(ctx, t, "approve the schedule on Dana's phone", func(callback sdk.SidecarResultCallback) {
@@ -505,7 +518,7 @@ func (self *userBot10Night) schedule(ctx context.Context, t testing.TB, name, mo
 		t.Fatal(err)
 	}
 	filed, err := sheet.Schedule(ctx, review.ReviewId)
-	if err != nil || filed.State != sidecar.ProgramPageStateFiled || filed.ScheduleId == nil || !time.Now().Before(target) {
+	if err != nil || filed.State != sidecar.ProgramPageStateFiled || filed.ScheduleId == nil || !now().Before(target) {
 		t.Fatalf("file the approved schedule before %s: %+v, %v", target, filed, err)
 	}
 	if err := desk.build.writer.Flush(ctx); err != nil {
@@ -537,6 +550,11 @@ func TestE2eUserBot10(t *testing.T) {
 		desk.build.clone(ctx, t, night.repoId, container.root)
 		night.phone = desk.openPhoneTo(ctx, t, desk.build)
 		defer night.phone.close(t)
+		for _, method := range sidecar.ProgramDaemonMethods(desk.laptop.git.daemon) {
+			if err := desk.laptop.git.daemon.RegisterMethod(method); err != nil {
+				t.Fatal(err)
+			}
+		}
 		night.testClaims(ctx, t)
 		desk.outage(ctx, t, night.repoId, "sum.go")
 		night.testNight(ctx, t)

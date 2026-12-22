@@ -21,6 +21,7 @@ import (
 	"github.com/urnetwork/sidecar/dnsservice"
 	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/gkmservice"
+	"github.com/urnetwork/sidecar/mxedgeservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/smtpedgeservice"
 	"github.com/urnetwork/sidecar/tlsedgeservice"
@@ -48,6 +49,10 @@ const worldSmtpPort = 25
 // The port mxedge's router takes smtpedge's LAN splices on, mxedge.yml's lan_port (D-SMTP-13): a key of the block's
 // direct listeners, which binds the world's fixed loopback address for it.
 const worldMxLanPort = 2525
+
+// WorldSettings.TlsEdgeStream: what the edge's engine reads and writes in place of stream, which request opened. Its
+// embedded stream keeps the ticket and the client a charge reads.
+type worldTlsEdgeStream func(request *sidecar.SocketEdgeDialRequest, stream *sidecar.SocketEdgeStream) tlsedgeservice.TlsEdgeStream
 
 // The world's clusters as a block holds them: the T3World's Net's file clusters on the local stack's MinIO, which
 // every block shares as production's share the site's. Ready reads true, since the Net read each cluster's admin
@@ -271,6 +276,16 @@ func worldTlsEdgeSettings(hostsSettings *e2eHostsSettings) *tlsedgeservice.TlsEd
 	return tlsEdge
 }
 
+// How a world's tlsedge binds the visitors who pay for their own connections (§13.7).
+type worldTlsEdgeCharge struct {
+	// The public chg- keys the block's mounted file holds, read as the block starts and each ReloadInterval after.
+	Keys           func() (*sidecar.TlsChargeGrantKeys, error)
+	ReloadInterval time.Duration
+	// Told the block's clients each time it made them, for a case that answers a bind in the block's place. nil tells
+	// no one.
+	Clients func(clients []*sidecar.SocketEdgeClient)
+}
+
 // One run of an edge block's platform client source, as its main builds it on the edge bearer: api's edge client
 // route through T3Api for clientCount clients of block on the world's edge host at slot 0, each client's jwt and
 // sockets token minted in urnetwork-edge. It runs until the returned end, which the run calls once its Run has
@@ -321,6 +336,10 @@ func (self *World) runTlsedge(ctx context.Context, listeners *worldBlockListener
 func (self *World) runTlsedgeAtSlot(ctx context.Context, listeners *worldBlockListeners, slot int) error {
 	hostsSettings := self.HostsSettings()
 	tlsEdge := worldTlsEdgeSettings(hostsSettings)
+	charge := self.settings.TlsEdgeCharge
+	if charge != nil {
+		tlsEdge.ChargeKeysReloadInterval = charge.ReloadInterval
+	}
 	settings := tlsedgehost.DefaultHostSettings(tlsEdge)
 	settings.Run = hostsSettings.Run
 	source, endSource, err := self.edgeClientSourceAtSlot("tlsedge", tlsEdge.Clients, slot)
@@ -340,7 +359,7 @@ func (self *World) runTlsedgeAtSlot(ctx context.Context, listeners *worldBlockLi
 		Source: source,
 		Store:  model.NewTlsEdgeStore(nil),
 		NewClients: func(ctx context.Context) (tlsedgehost.HostClients, error) {
-			pool, err := sidecar.NewEdgeClientPool(ctx, &sidecar.EdgeClientPoolArgs{
+			pool, err := tlsedgehost.NewEdgeClients(ctx, sidecar.EdgeClientPoolArgs{
 				Source:   source,
 				Platform: self.t3.Platform(),
 				Settings: settings.Clients,
@@ -348,6 +367,9 @@ func (self *World) runTlsedgeAtSlot(ctx context.Context, listeners *worldBlockLi
 			})
 			if err != nil {
 				return nil, err
+			}
+			if charge != nil && charge.Clients != nil {
+				charge.Clients(pool.Clients())
 			}
 			return pool, nil
 		},
@@ -370,9 +392,15 @@ func (self *World) runTlsedgeAtSlot(ctx context.Context, listeners *worldBlockLi
 					// never a typed nil as the engine's stream
 					return nil, err
 				}
+				if wrap := self.settings.TlsEdgeStream; wrap != nil {
+					return wrap(request, stream), nil
+				}
 				return stream, nil
 			}, nil
 		},
+	}
+	if charge != nil {
+		deps.ChargeKeys = charge.Keys
 	}
 	return tlsedgehost.Run(ctx, &tlsedgehost.RunOptions{StatusListener: listeners.status, Listeners: listeners.direct, Settings: settings, Deps: deps})
 }
@@ -511,8 +539,19 @@ func (self *World) runMxedgeRouter(ctx context.Context, listeners *worldBlockLis
 		return err
 	}
 	defer endQuota()
+	var listings mxedgeservice.MxListingSource
+	if directory := self.settings.MailListingDirectory; directory != "" {
+		mirrorSettings := mxedgehost.DefaultFeedMirrorSettings()
+		mirrorSettings.Directory = directory
+		listings, err = mxedgehost.NewFeedMirrorSource(mirrorSettings)
+		if err != nil {
+			listeners.close()
+			return err
+		}
+	}
 	deps := &mxedgehost.RouterDeps{
 		Quota:       quota,
+		Listings:    listings,
 		Source:      source,
 		Store:       model.NewMxEdgeStore(nil),
 		StoreGroups: mxedgehost.RouterStoreGroups(),
@@ -558,6 +597,10 @@ func (self *World) runMxedgeRouter(ctx context.Context, listeners *worldBlockLis
 		StatusListener: listeners.status,
 		SmtpListener:   listeners.direct[worldSmtpPort],
 		LanListener:    listeners.direct[worldMxLanPort],
+	}
+	if self.settings.DirectMxDial != nil {
+		deps.DirectMxStore = model.NewMxDirectMxStore(mxEdge.RouteRootDomainName, source)
+		deps.DirectMxDial, deps.DirectMx = self.settings.DirectMxDial, self.settings.DirectMx
 	}
 	if self.settings.MailWakeHold > 0 {
 		resolver, err := server.NewSidecarIdentityClientsResolver(&server.SidecarIdentityClientsResolverArgs{

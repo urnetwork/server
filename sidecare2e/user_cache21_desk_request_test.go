@@ -4,8 +4,11 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"maps"
+	"reflect"
 	"testing"
 
 	"github.com/urnetwork/sidecar"
@@ -19,9 +22,13 @@ type cache21DeskRoute struct {
 	api       sidecar.InferApiForm
 	part      string
 	low, high string
-	cache     *computetest.FakePrefixCache
-	script    func(answers ...*cache21DeskAnswer) error
-	remaining func() int
+	// What its record names the route its calls take.
+	recorded string
+	// Micro-USD per million tokens of input; none on a plan.
+	inputPrice int64
+	cache      *computetest.FakePrefixCache
+	script     func(answers ...*cache21DeskAnswer) error
+	remaining  func() int
 }
 
 // What a conversation's message or item says of a change of effort in it, where it is one.
@@ -113,6 +120,35 @@ func (self *cache21DeskRequest) head(t testing.TB) (string, string) {
 	return head.Role, text
 }
 
+// The tokens of the part of the request every agent of its run shares, as cache counts them and without a marker's
+// bytes: the system text, and the tools where they come before it.
+func (self *cache21DeskRequest) headTokens(cache *computetest.FakePrefixCache) int64 {
+	settings, head := cache.Settings(), 0
+	if settings.Form == computetest.FakePrefixCacheChatCompletions {
+		head = len(self.input[0])
+	} else {
+		var tools []json.RawMessage
+		if json.Unmarshal(self.members["tools"], &tools) == nil {
+			for _, tool := range tools {
+				head += len(tool)
+			}
+		}
+		if settings.Form == computetest.FakePrefixCacheResponses {
+			head += len(self.input[0])
+		} else {
+			var system []struct {
+				Text string `json:"text"`
+			}
+			if json.Unmarshal(self.members["system"], &system) == nil {
+				for _, block := range system {
+					head += len(block.Text)
+				}
+			}
+		}
+	}
+	return int64(head / settings.TokenByteCount)
+}
+
 // The input map of each tool call in the conversation, by the call's id, as sent.
 func (self *cache21DeskRequest) arguments(t testing.TB) map[string]string {
 	t.Helper()
@@ -154,4 +190,47 @@ func (self *cache21DeskRequest) arguments(t testing.TB) map[string]string {
 		}
 	}
 	return arguments
+}
+
+// The text of the result of callId in a Chat Completions request.
+func cache21DeskToolResult(body []byte, callId string) (string, error) {
+	var request struct {
+		Messages []struct {
+			Role       string `json:"role"`
+			ToolCallId string `json:"tool_call_id"`
+			Content    string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &request); err != nil {
+		return "", err
+	}
+	for _, message := range request.Messages {
+		if message.Role == "tool" && message.ToolCallId == callId {
+			return message.Content, nil
+		}
+	}
+	return "", fmt.Errorf("the request holds no result of %s", callId)
+}
+
+// Holds a request to the one before it: every byte of that one leads it, read from the provider's cache, its settings
+// and tools are the same, and it holds added more messages. Answers how many tokens it grew by.
+func checkCache21DeskAppended(t testing.TB, cache *computetest.FakePrefixCache, before, after *cache21DeskRequest, added int) int64 {
+	t.Helper()
+	if len(after.input) != len(before.input)+added {
+		t.Fatalf("a request of %d messages followed one of %d", len(after.input), len(before.input))
+	}
+	for i, message := range before.input {
+		if !bytes.Equal(message, after.input[i]) {
+			t.Fatalf("message %d changed after it was sent", i+1)
+		}
+	}
+	if !reflect.DeepEqual(before.fixed(), after.fixed()) {
+		t.Fatal("the run's settings or tools changed after they were sent")
+	}
+	settings := cache.Settings()
+	whole := int64(len(before.record.Prefix)) / int64(settings.TokenByteCount)
+	if !bytes.HasPrefix(after.record.Prefix, before.record.Prefix) || after.record.Usage.ReadTokenCount < whole-whole%settings.StepTokenCount {
+		t.Fatalf("a request read %d tokens of the %d before it", after.record.Usage.ReadTokenCount, whole)
+	}
+	return after.record.Usage.InputTokenCount - before.record.Usage.InputTokenCount
 }

@@ -26,7 +26,7 @@ import (
 // Cleo's agent parks what needs her, goes on with the rest, and hears of each decision once.
 func TestE2eUserPar1(t *testing.T) {
 	const model = "parking"
-	args := &userParDeskArgs{Who: "cleo", Team: true, Calendar: true, Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)}}
+	args := &userParDeskArgs{Who: "cleo", Roomy: true, Team: true, Calendar: true, Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)}}
 	withUserParDesk(t, "PAR-1", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		site := &userParSite{ctx: ctx, desk: desk, pathTexts: map[string]string{
 			"docs/setup.md": desk.canary("Setup: install the tools") + "\n",
@@ -52,7 +52,7 @@ func TestE2eUserPar2(t *testing.T) {
 	// the setting the bench would give a model that needs its answer in the call
 	waits := userParDeskModel(patient, sidecar.HarnessStrengthStrong)
 	waits.HarnessSettings = &sidecar.HarnessModelSettings{AskAndContinue: sidecar.HarnessSwitchOff, MeasuredOn: "2026-12-14"}
-	args := &userParDeskArgs{Who: "dana", Calendar: true, Models: []*sidecar.InferManifestModel{
+	args := &userParDeskArgs{Who: "dana", Roomy: true, Calendar: true, Models: []*sidecar.InferManifestModel{
 		userParDeskModel(strong, sidecar.HarnessStrengthStrong), waits, userParDeskModel(weak, sidecar.HarnessStrengthWeak),
 	}}
 	withUserParDesk(t, "PAR-2", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
@@ -81,10 +81,10 @@ func TestE2eUserPar2(t *testing.T) {
 	})
 }
 
-// Dana's program gives a question 45 minutes, and then the recommended choice stands.
+// Dana's laptop gives a question 45 minutes, and then the recommended choice stands.
 func TestE2eUserPar2Timeout(t *testing.T) {
 	const model = "asking"
-	args := &userParDeskArgs{Who: "dana", Calendar: true, Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)},
+	args := &userParDeskArgs{Who: "dana", Roomy: true, Calendar: true, Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)},
 		Device: func(settings *sidecar.SidecarSettings) { settings.Harness.QuestionTimeout = userParQuestionTimeout }}
 	withUserParDesk(t, "PAR-2", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		testUserParQuestionTimeout(ctx, t, desk, userParDeskModelName(model))
@@ -96,7 +96,7 @@ func TestE2eUserPar2Timeout(t *testing.T) {
 func TestE2eUserPar3(t *testing.T) {
 	const model = "keys"
 	container := newUserParContainer(t)
-	args := &userParDeskArgs{Who: "dana", Build: container, Models: []*sidecar.InferManifestModel{
+	args := &userParDeskArgs{Who: "dana", Roomy: true, Build: container, Models: []*sidecar.InferManifestModel{
 		userParDeskModel(model, sidecar.HarnessStrengthStrong),
 	}, Device: func(settings *sidecar.SidecarSettings) {
 		// the release's switch for the support skill, whose tool names no keys
@@ -114,7 +114,7 @@ func TestE2eUserPar4(t *testing.T) {
 		sidecar.HarnessStrengthStrong: "notes-strong",
 		sidecar.HarnessStrengthWeak:   "notes-weak",
 	}
-	args := &userParDeskArgs{Who: "sam", Models: []*sidecar.InferManifestModel{
+	args := &userParDeskArgs{Who: "sam", Roomy: true, Models: []*sidecar.InferManifestModel{
 		userParDeskModel(strengthNames[sidecar.HarnessStrengthStrong], sidecar.HarnessStrengthStrong),
 		userParDeskModel(strengthNames[sidecar.HarnessStrengthWeak], sidecar.HarnessStrengthWeak),
 	}}
@@ -140,7 +140,7 @@ func TestE2eUserPar4(t *testing.T) {
 func TestE2eUserPar5(t *testing.T) {
 	const model = "jobs"
 	container := newUserParContainer(t)
-	args := &userParDeskArgs{Who: "dana", Build: container,
+	args := &userParDeskArgs{Who: "dana", Roomy: true, Build: container,
 		Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)},
 		Device: func(settings *sidecar.SidecarSettings) {
 			settings.Harness.JobForegroundLimit = userParForegroundLimit
@@ -167,6 +167,7 @@ func TestE2eUserPar5(t *testing.T) {
 		if !agent.Run().Tainted() {
 			t.Fatal("the commands' output did not taint the run")
 		}
+		builder.checkMeter(t)
 		agent.finish(t)
 		builder.checkRecord(t, desk.build.record(ctx, t, runId, builder.model))
 	})
@@ -220,14 +221,17 @@ func userParEvsCall(id, tool string, repoId sidecar.Id, path string, more string
 	return &computetest.ScriptedToolCall{Id: id, Name: tool, Arguments: fmt.Sprintf(`{"repo":%q,"path":%q%s}`, repoId.String(), path, more)}
 }
 
+// Reads a file of a repo.
 func userParEvsRead(id string, repoId sidecar.Id, path string) *computetest.ScriptedToolCall {
 	return userParEvsCall(id, sidecar.HarnessToolEvsRead, repoId, path, "")
 }
 
+// Writes text over the version of a repo's file the agent read.
 func userParEvsWrite(id string, repoId sidecar.Id, path, text string, base uint64) *computetest.ScriptedToolCall {
 	return userParEvsCall(id, sidecar.HarnessToolEvsWrite, repoId, path, fmt.Sprintf(`,"content":%q,"base_version":%d`, text, base))
 }
 
+// Lists a directory of a repo.
 func userParEvsList(id string, repoId sidecar.Id, path string) *computetest.ScriptedToolCall {
 	return userParEvsCall(id, sidecar.HarnessToolEvsList, repoId, path, "")
 }
@@ -240,15 +244,15 @@ func userParBash(id, command, more string) *computetest.ScriptedToolCall {
 // PAR-6: Dana's release agent launches children and goes on; their answers, questions and notes each reach the one
 // they are for, and a launch past the run's backstop waits for a free place.
 func TestE2eUserPar6(t *testing.T) {
-	run := parStockRunFor(t, "PAR-6")
+	run := parStockRunFor(t, "PAR-6", 2)
 	settings := defaultParStackSettings()
-	// forty children beside four other runs
-	settings.Timeout = 8 * time.Minute
+	// forty children beside four other runs, which a busy host takes over seven minutes for, inside 10.3's ten
+	settings.Timeout = 9*time.Minute + 30*time.Second
 	clock := newParClock()
 	settings.Laptop = parHarnessClock(clock)
 	withParStack(t, settings, func(t testing.TB, ctx context.Context, stack *parStack) {
 		parChildrenAnswer(ctx, t, stack, run)
-		run.checkpoint(ctx, t, stack, func() { parBackstop(ctx, t, stack) })
+		parBackstop(ctx, t, stack, run)
 		parChildrenDepth(ctx, t, stack)
 		parChildrenTrust(ctx, t, stack)
 		// the ten minutes come last: past them the Harness's clock runs ahead of the laptop's
@@ -263,17 +267,20 @@ func TestE2eUserPar6(t *testing.T) {
 
 // PAR-6 on remote models: children launched together spread over their model's machines and the alternate Dana named.
 func TestE2eUserPar6Spread(t *testing.T) {
-	reportUserCase(t, "PAR-6", "default")
+	run := parStockRunFor(t, "PAR-6", 1)
 	withParInstances(t, 5*time.Minute, func(t testing.TB, ctx context.Context, instances *parInstances) {
-		parChildrenSpread(ctx, t, instances)
+		parChildrenSpread(ctx, t, instances, run)
 		instances.checkServices(t)
+		if run != nil {
+			run.completed = true
+		}
 	})
 }
 
 // PAR-7: Dana's release lead has writers work beside each other on branches of their own, and merges what they did
 // with every merge checked.
 func TestE2eUserPar7(t *testing.T) {
-	schedule := parStockRunFor(t, "PAR-7")
+	schedule := parStockRunFor(t, "PAR-7", 2)
 	settings := defaultParStackSettings()
 	settings.Timeout = 8 * time.Minute
 	settings.Laptop = func(core *sidecar.SidecarSettings) {
@@ -300,12 +307,12 @@ func TestE2eUserPar7(t *testing.T) {
 
 // PAR-8: a release's plan runs as a graph once Dana chooses Go, and its program keeps the graph for the next run.
 func TestE2eUserPar8(t *testing.T) {
-	run := parStockRunFor(t, "PAR-8")
+	run := parStockRunFor(t, "PAR-8", 2)
 	settings := defaultParStackSettings()
 	settings.Timeout = 6 * time.Minute
 	withParStack(t, settings, func(t testing.TB, ctx context.Context, stack *parStack) {
 		parPlanRuns(ctx, t, stack, run)
-		run.checkpoint(ctx, t, stack, func() { parPlanWide(ctx, t, stack) })
+		parPlanWide(ctx, t, stack)
 		parPlanChain(ctx, t, stack)
 		stack.engine.check(t)
 		stack.checkPrivacy(t)
@@ -318,14 +325,15 @@ func TestE2eUserPar8(t *testing.T) {
 // PAR-9: a refused call moves only to the provider Dana named, and a slow one in a run she attends is sent there once
 // more; the figures it waits by, the charges and the record are each provider's own.
 func TestE2eUserPar9(t *testing.T) {
-	run := parStockRunFor(t, "PAR-9")
+	run := parStockRunFor(t, "PAR-9", 2)
 	withParSellers(t, 9*time.Minute, func(t testing.TB, ctx context.Context, sellers *parSellers) {
 		parSellerNames(ctx, t, sellers)
 		agent := sellers.open(t, "observatory", `,"tools":["read"]`)
 		run.checkpoint(ctx, t, sellers.parStack, func() { parSellerMoves(ctx, t, sellers, agent) })
 		parSellerRemoved(ctx, t, sellers, agent)
 		parSellerHedges(ctx, t, sellers, agent)
-		run.checkpoint(ctx, t, sellers.parStack, func() { parSellerLongPrompt(ctx, t, sellers) })
+		archive := sellers.open(t, "archive", "")
+		run.checkpoint(ctx, t, sellers.parStack, func() { parSellerLongPrompt(ctx, t, sellers, archive) })
 		unhedged := sellers.open(t, "readings", `,"tools":["read"],"hedge":"off"`)
 		parSellerAlone(ctx, t, sellers, unhedged)
 		parSellerMeasured(ctx, t, sellers, agent, unhedged)
@@ -340,24 +348,27 @@ func TestE2eUserPar9(t *testing.T) {
 
 // PAR-9 on a model with several machines: a refused call moves to another of them before any alternate.
 func TestE2eUserPar9Instance(t *testing.T) {
-	reportUserCase(t, "PAR-9", "default")
+	run := parStockRunFor(t, "PAR-9", 1)
 	withParInstances(t, 5*time.Minute, func(t testing.TB, ctx context.Context, instances *parInstances) {
-		parInstanceFirst(ctx, t, instances)
+		parInstanceFirst(ctx, t, instances, run)
 		instances.checkServices(t)
+		if run != nil {
+			run.completed = true
+		}
 	})
 }
 
 // PAR-9 on a subscription, whose models have one provider and take no alternate.
 func TestE2eUserPar9Plan(t *testing.T) {
-	reportUserCase(t, "PAR-9", "default")
+	qualification := readUserPlanQualification(t, "PAR-9", 2, "default")
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
-	withParSubscriptions(t, func(ctx context.Context, plans *userPlanWorld) { parPlanAlone(ctx, plans, executable) })
+	withParSubscriptions(t, func(ctx context.Context, plans *userPlanWorld) { parPlanAlone(ctx, plans, executable, qualification) })
 }
 
 // PAR-10: a long task's summary is ready before its context needs it, on Sam's phone and in a weak harness.
 func TestE2eUserPar10(t *testing.T) {
-	run := parStockRunFor(t, "PAR-10")
+	run := parStockRunFor(t, "PAR-10", 2)
 	settings := defaultParStackSettings()
 	settings.Timeout = 8 * time.Minute
 	settings.Models = parWindowModels()
@@ -373,14 +384,15 @@ func TestE2eUserPar10(t *testing.T) {
 		events := watchParEvents(t, view)
 		long := func(name string, body func(ctx context.Context, t testing.TB, stack *parStack, task *parLongTask, directory string)) {
 			task := parPhoneTask(t, stack, view, events, name)
+			task.schedule = run
 			body(ctx, t, stack, task, checkUserBotFileWorkspace(t, parent, true))
 			if err := view.Close(task.agent.Id().String()); err != nil {
 				t.Fatal(err)
 			}
 			checkUserBotFileWorkspace(t, parent, false)
 		}
-		run.checkpoint(ctx, t, stack, func() { long("ahead", parSummaryAhead) })
-		run.checkpoint(ctx, t, stack, func() { long("held", parSummaryHeld) })
+		long("ahead", parSummaryAhead)
+		long("held", parSummaryHeld)
 		long("clear", parClearsAlone)
 		parLeanTrims(ctx, t, stack)
 		stack.engine.check(t)
