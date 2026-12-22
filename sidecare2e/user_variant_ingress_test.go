@@ -42,8 +42,10 @@ type userVariantCall struct {
 	Device string
 	// api, auth, evs, gkm, sockets, dns or platform, "" for an origin the front does not serve
 	Service string
-	Method  string
-	Path    string
+	// the host and port an origin the front does not serve was asked for, "" for a service's
+	Origin string
+	Method string
+	Path   string
 	// 0 for a call that got no answer
 	Status int
 	// how the front itself ended it: "origin", "offline", "status" or "lost"
@@ -123,11 +125,37 @@ type userVariantIngressSettings struct {
 	// Given the head and body of each request a service gets from a device, but for the platform's sockets; nil for none.
 	// They hold the device's credentials, so a case keeps nothing of them past its end.
 	Tee func(device string, head []byte, body []byte)
+	// The browser origins that may call a service, as the load balancer's cors_origins name them.
+	CorsOrigins []string
 }
 
 // The settings of a world whose devices share the machine's clock.
 func DefaultUserVariantIngressSettings() *userVariantIngressSettings {
-	return &userVariantIngressSettings{CallMaxCount: 20000, CertificateLifetime: time.Hour}
+	return &userVariantIngressSettings{CallMaxCount: 20000, CertificateLifetime: time.Hour, CorsOrigins: []string{"https://ur.io", "https://sidecar.ur.io"}}
+}
+
+// The load balancer's lists for a browser origin it serves (warp's addCorsHeaders).
+var userVariantCorsHeaders = map[string]string{
+	"Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+	"Access-Control-Allow-Headers": "DNT,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range,X-Client-Version,X-UR-ClientInfo," +
+		"X-UR-Intended-Network-Id,Authorization,Accept,Mcp-Session-Id,MCP-Protocol-Version,Last-Event-ID,DPoP,If-Match,If-None-Match,X-UR-X402," +
+		"PAYMENT-SIGNATURE,X-PAYMENT,Idempotency-Key,X-UR-Idempotency-Key",
+	"Access-Control-Expose-Headers": "Content-Length,Content-Range,Accept,Mcp-Session-Id,MCP-Protocol-Version,Last-Event-ID,ETag,Retry-After,Date," +
+		"Sidecar-Tls-Group,PAYMENT-REQUIRED,PAYMENT-RESPONSE,X-PAYMENT-RESPONSE,Idempotent-Replayed",
+}
+
+// What the load balancer adds to every answer: the TLS group of the connection it ended, which a page cannot see, and
+// for a browser origin it serves, what that origin may send and read.
+func (self *userVariantIngress) addBalancerHeaders(writer http.ResponseWriter, request *http.Request) {
+	if request.TLS != nil {
+		writer.Header().Set("Sidecar-Tls-Group", request.TLS.CurveID.String())
+	}
+	if origin := request.Header.Get("Origin"); slices.Contains(self.settings.CorsOrigins, origin) {
+		writer.Header().Set("Access-Control-Allow-Origin", origin)
+		for name, value := range userVariantCorsHeaders {
+			writer.Header().Set(name, value)
+		}
+	}
 }
 
 type userVariantIngress struct {
@@ -183,7 +211,8 @@ func newUserVariantIngress(t testing.TB, client *sidecar.SidecarSettings, settin
 		t.Fatalf("bind the variant world's private TLS port: %v", err)
 	}
 	self.address = listener.Addr().String()
-	root, rootKey, err := newS12SdkAuthority(pkix.Name{}, settings.CertificateLifetime)
+	// named, since OpenSSL takes a certificate whose issuer and subject are both empty for one that signed itself
+	root, rootKey, err := newS12SdkAuthority(pkix.Name{CommonName: "variant world ingress root"}, settings.CertificateLifetime)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,13 +406,14 @@ func (self *userVariantIngress) ServeHTTP(writer http.ResponseWriter, request *h
 	}
 	call := &userVariantCall{Service: self.services[host], Method: request.Method, Path: request.URL.Path}
 	defer self.keep(call)
+	self.addBalancerHeaders(writer, request)
 	api, platform, fault := func() (http.RoundTripper, http.Handler, *userVariantFault) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		call.Device = self.deviceWithLock(request.RemoteAddr)
 		switch {
 		case call.Service == "":
-			call.Fault = "origin"
+			call.Fault, call.Origin = "origin", request.Host
 		case self.offline[call.Device]:
 			call.Fault = "offline"
 		default:
@@ -452,6 +482,7 @@ func (self *userVariantIngress) ServeHTTP(writer http.ResponseWriter, request *h
 	for name, values := range reply.Header {
 		writer.Header()[name] = values
 	}
+	self.addBalancerHeaders(writer, request)
 	writer.WriteHeader(reply.StatusCode)
 	_, _ = io.Copy(writer, reply.Body)
 }
@@ -464,7 +495,7 @@ func (self *userVariantIngress) proxyFor(t testing.TB, device string) string {
 		offline, reached := self.offline[device], self.authorities[request.Host]
 		self.stateLock.Unlock()
 		if request.Method != http.MethodConnect || !reached {
-			self.keep(&userVariantCall{Device: device, Method: request.Method, Path: request.URL.Path, Status: http.StatusForbidden, Fault: "origin"})
+			self.keep(&userVariantCall{Device: device, Origin: request.Host, Method: request.Method, Path: request.URL.Path, Status: http.StatusForbidden, Fault: "origin"})
 			http.Error(writer, errUserVariantOrigin.Error(), http.StatusForbidden)
 			return
 		}

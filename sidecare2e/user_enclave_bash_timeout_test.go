@@ -86,11 +86,11 @@ func TestE2eUserEnc2BashTimeoutFixture(t *testing.T) {
 		},
 		{
 			callId: "too-short", arguments: `{"command":"fixture-hung-check","timeout_s":0}`,
-			modelResult: "timeout_s must be an integer from 1 through 86400",
+			modelResult: `Arguments member "timeout_s" must be at least 1.`,
 		},
 		{
 			callId: "too-long", arguments: `{"command":"fixture-hung-check","timeout_s":86401}`,
-			modelResult: "timeout_s must be an integer from 1 through 86400",
+			modelResult: `Arguments member "timeout_s" must be at most 86400.`,
 		},
 	}
 	turns := make([]*computetest.ScriptedTurn, 0, len(tests)+1)

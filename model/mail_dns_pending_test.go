@@ -9,7 +9,9 @@ import (
 	"crypto/rsa"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -93,6 +95,132 @@ func TestMailDnsJobRepairsOnlyItsRows(t *testing.T) {
 			t.Fatalf("operator alarms %v", alarms)
 		}
 	})
+}
+
+// The database fails one network's repair. The pass stays there, warns once at the second failure in a row, asks no one
+// for anything until two checks an hour apart both found the record gone, and repairs it once the write goes through.
+func TestMailDnsRepairWriteFails(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		root := testDnsRoot(t, ctx)
+		networkId, apex := testDnsNetwork(t, ctx, root)
+		job := NewMailDnsJob(&fakeMailDnsHost{values: map[string]string{}})
+		var alarms []string
+		job.Alarm = func(reason string, page bool) { alarms = append(alarms, fmt.Sprintf("%s %t", reason, page)) }
+		run := func(pass *MailDnsPass, now time.Time) (*MailDnsPass, error) {
+			t.Helper()
+			for range 8 {
+				next, err := job.Run(ctx, root, pass, now)
+				if err != nil || next == nil {
+					return next, err
+				}
+				pass = next
+			}
+			t.Fatal("bounded pass did not finish")
+			return nil, nil
+		}
+		sql := func(statement string, args ...any) {
+			t.Helper()
+			server.Tx(ctx, func(tx server.PgTx) { server.RaisePgResult(tx.Exec(ctx, statement, args...)) })
+		}
+		now := server.NowUtc().Truncate(time.Microsecond)
+		if _, err := run(nil, now); err != nil {
+			t.Fatal(err)
+		}
+		sql(`DELETE FROM network_dns_record WHERE network_id=$1 AND owner=$2 AND rrtype=$3`, networkId, "*."+apex, dns.TypeTXT)
+		sql(`CREATE FUNCTION test_refuse_dns_record() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''synthetic write failure''; END'`)
+		sql(`CREATE TRIGGER test_refuse_dns_record BEFORE INSERT ON network_dns_record FOR EACH ROW EXECUTE FUNCTION test_refuse_dns_record()`)
+		prompt := func() string {
+			t.Helper()
+			rows := mailDnsRowsOf(ctx, networkId)
+			for _, domain := range mailDnsDisplay(rows, true, job.Settings).Domains {
+				if domain.Domain == strings.TrimSuffix(apex, ".") {
+					return domain.Prompt
+				}
+			}
+			return ""
+		}
+		for index, want := range []string{"hidden", "ours"} {
+			now = now.Add(2 * time.Hour)
+			sql(`UPDATE network_dns_zone SET mail_records_due=$2 WHERE network_id=$1`, networkId, now)
+			alarms = nil
+			pass, err := run(nil, now)
+			for range 3 {
+				if err == nil || pass == nil || !pass.Repair {
+					t.Fatalf("a failed write gave pass %+v, %v", pass, err)
+				}
+				pass, err = run(pass, now)
+			}
+			if !slices.Equal(alarms, []string{"network_repair_failed false"}) || prompt() != want {
+				t.Fatalf("after check %d the alarms are %v and the prompt %q", index+1, alarms, prompt())
+			}
+		}
+		sql(`DROP TRIGGER test_refuse_dns_record ON network_dns_record`)
+		now = now.Add(time.Minute)
+		sql(`UPDATE network_dns_zone SET mail_records_due=$2 WHERE network_id=$1`, networkId, now)
+		if pass, err := run(nil, now); err != nil || pass != nil || prompt() != "hidden" {
+			t.Fatalf("after the fault: pass %+v, %v, prompt %q", pass, err, prompt())
+		}
+		if _, found := testDnsSnapshotRows(t, ctx, root)[dnsservice.DnsRecordKey{Owner: "*." + apex, Type: dns.TypeTXT}]; !found {
+			t.Fatal("the record was not written again")
+		}
+	})
+}
+
+// MAILDNS-6. A record that no check has read may still be denied out of a cache for the zone's negative TTL after its
+// first write, so an answer without it reads as propagating until then, counts for no failure, and is asked for again at
+// that window's end. Past it the absence is a fault, and two checks an hour apart make it the operators'.
+func TestMailDnsNewRecordWaitsOutItsNegativeTtl(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		root := testDnsRoot(t, ctx)
+		networkId, apex := testDnsNetwork(t, ctx, root)
+		var created time.Time
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(ctx, `
+				SELECT create_time FROM network_dns_record WHERE network_id=$1 AND owner=$2 AND rrtype=$3
+			`, networkId, apex, dns.TypeMX).Scan(&created))
+		})
+		job := NewMailDnsJob(&fakeMailDnsHost{values: map[string]string{apex + " MX": ""}})
+		job.Alarm = func(reason string, page bool) {}
+		ttl := dnsZoneTtl()
+		window := time.Duration(min(ttl.SoaMinimum, ttl.Ns)) * time.Second
+		for _, step := range []struct {
+			after     time.Duration
+			state     string
+			failCount int
+			prompt    string
+			// when the network is checked again, after created; 0 where the retries' jitter moves it
+			due time.Duration
+		}{
+			{after: time.Second, state: "propagating", prompt: "hidden", due: window},
+			{after: window, state: "missing", failCount: 1, prompt: "hidden"},
+			{after: window + job.Settings.FirstRetry, state: "missing", failCount: 2, prompt: "ours"},
+		} {
+			now := created.Add(step.after)
+			if err := job.check(ctx, networkId, root, &MailDnsPass{Before: now}, now); err != nil {
+				t.Fatal(err)
+			}
+			rows := mailDnsRowsOf(ctx, networkId)
+			index := slices.IndexFunc(rows, func(row *mailDnsCheck) bool { return row.Owner == apex && row.Type == "MX" })
+			if index < 0 || rows[index].State != step.state || rows[index].failCount != step.failCount || rows[index].prompt(job.Settings, true) != step.prompt {
+				t.Fatalf("%v after its first write the record reads %+v", step.after, rows)
+			}
+			var due time.Time
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(ctx, `SELECT mail_records_due FROM network_dns_zone WHERE network_id=$1 AND root=$2`, networkId, root).Scan(&due))
+			})
+			if step.due != 0 && !due.Equal(created.Add(step.due)) {
+				t.Fatalf("%v after its first write the next check is %v after it, not %v", step.after, due.Sub(created), step.due)
+			}
+		}
+	})
+}
+
+// A network's check rows, in a read of their own.
+func mailDnsRowsOf(ctx context.Context, networkId server.Id) (rows []*mailDnsCheck) {
+	server.Tx(ctx, func(tx server.PgTx) { rows = mailDnsRows(ctx, tx, networkId) })
+	return rows
 }
 
 // Exercise verified team consent without making one network's source evidence visible to another.

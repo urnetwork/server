@@ -141,6 +141,16 @@ func TestE2eUserPick17(t *testing.T) {
 	closing.leaveOut(userPickRecorded, sidecartest.CaseCheckRecord)
 	openUserFlHarnessPaths(t)
 	runUserPick(t, closing, func(ctx context.Context, t testing.TB, world *userPickWorld) {
+		// her build's own models say whose they are, as its projections do: a model of no known family is no independent
+		// reviewer (§49.9)
+		manifest, err := sidecar.InferReleaseManifest(sidecar.DefaultInferSettings())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, model := range manifest.Models {
+			model.Family = "gemma"
+		}
+		sidecar.UseInferReleaseManifestForTest(t, manifest)
 		world.adjust = func(name string, settings *sidecar.SidecarSettings) {
 			// the third device is the page Worker of her tab
 			if strings.HasSuffix(name, "-2") {
@@ -457,14 +467,8 @@ func TestE2eUserPick17Enclave(t *testing.T) {
 			"name": "counter", "model": picker(sidecar.PickerFiles, false).Rows[0].Id, "instructions": "Count what you are asked to.",
 		}))
 		if err != nil {
-			// the phone hears only that it was refused, so a failed test has the enclave's own Harness say why
-			var why error
-			if harness, harnessErr := core.Harness(); harnessErr != nil {
-				why = harnessErr
-			} else {
-				_, why = harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "counter", Model: userPickGemma26b, Instructions: "Count what you are asked to."})
-			}
-			t.Fatalf("start an agent in %s from the phone: %v, there: %v, relayed %s", name, err, why, relay.told())
+			// the phone hears only that it was refused, and the enclave's own log says why
+			t.Fatalf("start an agent in %s from the phone: %v, link states %v, relayed %s\nthe enclave logged:\n%s", name, err, phone.shown(), relay.told(), userTeeHarnessLog(world, room))
 		}
 		phone.watch(ctx, t, agentId)
 		if err := phone.view.Prompt(agentId, prompt); err != nil {

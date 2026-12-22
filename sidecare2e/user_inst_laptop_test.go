@@ -76,6 +76,8 @@ type inst1World struct {
 	statements [][2]string
 	// The devices the case admitted beside the first, the phone and the laptop, by what the case calls each.
 	devices map[sidecar.Id]string
+	// Those of them whose runs in the vault the case reads beside the laptop's.
+	writers map[sidecar.Id]bool
 	// The entries Dana erased, which no longer say anything of their run.
 	erased map[sidecar.Id]bool
 }
@@ -207,10 +209,16 @@ func (self *inst1World) Secret(kind string) string {
 // counts the fault once the runs arrived.
 func (self *inst1World) Disturb(t testing.TB) func() {
 	t.Helper()
+	return self.DisturbDevice(t, userVariantLaptop)
+}
+
+// Disturb for the calls of the device the front's log names so.
+func (self *inst1World) DisturbDevice(t testing.TB, device string) func() {
+	t.Helper()
 	if !self.Run.Chaos {
 		return func() {}
 	}
-	fault := userVariantFault{Device: userVariantLaptop, Service: "evs", Count: 1}
+	fault := userVariantFault{Device: device, Service: "evs", Count: 1}
 	if self.Run.Seed%2 == 1 {
 		fault.Status = 503
 	}
@@ -219,7 +227,7 @@ func (self *inst1World) Disturb(t testing.TB) func() {
 		t.Helper()
 		acted := acting.Stop()
 		if acted == 0 {
-			t.Fatal("no call of the laptop's met the fault")
+			t.Fatalf("no call of the %s's met the fault", device)
 		}
 		self.Run.AddFaults(acted)
 	}
@@ -597,7 +605,7 @@ func (self *inst1Run) key() string {
 	return self.RunId.String()
 }
 
-// Every run of the vault, each entry verified on the phone and signed by the laptop.
+// Every run of the vault, each entry verified on the phone and signed by the laptop or by one of the case's writers.
 func (self *inst1World) runs(ctx context.Context) ([]*inst1Run, error) {
 	record, err := self.Phone.app.Core().Record()
 	if err != nil {
@@ -618,11 +626,11 @@ func (self *inst1World) runs(ctx context.Context) ([]*inst1Run, error) {
 			return nil, err
 		}
 		writerId, err := sidecar.IdFromBytes(header.GetWriterSidecarId())
-		if err == nil && self.devices[writerId] != "" || self.erased[entry.EntryId] && entry.State == sidecar.RecordEntryErased {
+		if err == nil && self.devices[writerId] != "" && !self.writers[writerId] || self.erased[entry.EntryId] && entry.State == sidecar.RecordEntryErased {
 			// another device's run, or one of the laptop's entries as Dana left it
 			continue
 		}
-		if err != nil || writerId != self.Laptop.Binding.SidecarId || entry.State != sidecar.RecordEntryLive || entry.BodyInvalid || len(entry.SignedBytes) == 0 {
+		if err != nil || writerId != self.Laptop.Binding.SidecarId && !self.writers[writerId] || entry.State != sidecar.RecordEntryLive || entry.BodyInvalid || len(entry.SignedBytes) == 0 {
 			return nil, fmt.Errorf("a %s of run %s is not a live entry of the laptop's: writer %s, state %s, invalid %t, %v", entry.Kind(), runId, writerId, entry.State, entry.BodyInvalid, err)
 		}
 		at := slices.IndexFunc(runs, func(run *inst1Run) bool { return run.RunId == runId })
