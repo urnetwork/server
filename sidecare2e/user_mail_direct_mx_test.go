@@ -10,7 +10,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/mail"
 	"net/netip"
@@ -31,10 +30,7 @@ import (
 
 // Exercises direct delivery, failover and sender retry, then customer-signed strict reception.
 func TestE2eUserMail8(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("MAIL-8 requires an isolated network namespace with loopback up: %v", err)
-	}
+	requireLoopbackOnly(t, "MAIL-8")
 	run := readUserMail8Qualification(t)
 	if run != nil {
 		t.Cleanup(func() { run.report(t) })

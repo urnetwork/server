@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"slices"
 	"testing"
@@ -32,10 +31,7 @@ import (
 
 // The Auditor verifies a signed record checkpoint and continues the admin audit across pages.
 func TestE2eUserTeam8(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("the hosted audit fixture needs an isolated, up loopback interface: %v", err)
-	}
+	requireLoopbackOnly(t, "the hosted audit fixture")
 	userTeam8HostedAudit(t, true)
 }
 

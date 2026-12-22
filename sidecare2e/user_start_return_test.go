@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -63,10 +62,7 @@ func runUserStartReturn(t *testing.T, verifyPeerEdits bool, stock *userStart6Qua
 	if !filepath.IsAbs(binary) {
 		t.Fatal(nativePublicTlsBinaryEnv + " must be an absolute path")
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&(net.FlagLoopback|net.FlagUp) != net.FlagLoopback|net.FlagUp {
-		t.Fatal("the native fixture requires a namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "the native fixture")
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("requires stock git")
