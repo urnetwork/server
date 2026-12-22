@@ -443,6 +443,8 @@ func (self *parWriterRun) merge(ctx context.Context, t testing.TB, schedule *par
 	self.stack.engine.script(t, self.ask, append([]*computetest.ScriptedTurn{parPlans(t, "Merge the branches"), parCalls(self.fetchCall(t))}, turns...)...)
 	// a check that ends after the lead's last turn wakes it, and one that ends before shares a request
 	self.stack.engine.spare(t, self.ask, checks)
+	// Dana prompts a lead at rest: its last words come before its turn ends, and one at work takes no prompt
+	userBot4Idle(ctx, t, self.lead)
 	if err := self.stack.view.Prompt(self.lead.Id().String(), "Merge what they did."); err != nil {
 		t.Fatal(err)
 	}
@@ -606,6 +608,13 @@ func parWritersBreak(ctx context.Context, t testing.TB, stack *parStack, repo *p
 	}
 	if check := callChecks["merge-server"]; !strings.Contains(check, "Merge check failed") || !strings.Contains(check, "app/config.yaml") || !strings.Contains(check, "retries") {
 		t.Fatalf("the check of a config with one key twice answered %q", check)
+	}
+	stockDir, _ := run.stockMerge(t, false, client, server)
+	if merged, stock := run.stock(run.main, "rev-parse", "HEAD^{tree}"), repo.git.run("-C", stockDir, "rev-parse", "HEAD^{tree}"); merged != stock {
+		t.Fatalf("the lead merged the tree %s, stock git %s", merged, stock)
+	}
+	if config := run.stock(run.main, "show", "HEAD:config.yaml"); strings.Count(config, "retries: ") != 2 {
+		t.Fatalf("the clean merge does not hold the key twice:\n%s", config)
 	}
 	run.close(t)
 }
