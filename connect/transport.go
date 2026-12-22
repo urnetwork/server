@@ -100,6 +100,22 @@ var connectQuicUnvalidatedHandshakesGauge = prometheus.NewGauge(
 	},
 )
 
+// The packets of the process's QUIC connections that the system had no room to
+// send at that moment. Each is lost to its connection, which goes on
+// (quic-go's SendNoRoomCount). Linux drops such a packet without an error, so
+// this moves on macOS, the BSDs and Windows.
+var connectQuicSendNoRoomCounter = prometheus.NewCounterFunc(
+	prometheus.CounterOpts{
+		Namespace: "urnetwork",
+		Subsystem: "connect",
+		Name:      "quic_send_no_room_packets_total",
+		Help:      "QUIC packets lost because the system had no room to send them at that moment",
+	},
+	func() float64 {
+		return float64(quic.SendNoRoomCount())
+	},
+)
+
 var defaultConnectH3DatagramStats = &connect.H3DatagramStats{}
 
 // connectH3DatagramCollector exports the shared candidate-carrier counters
@@ -488,6 +504,7 @@ func init() {
 	prometheus.MustRegister(h3ListenerRestartsCounter)
 	prometheus.MustRegister(h3ListenerFailuresCounter)
 	prometheus.MustRegister(connectQuicUnvalidatedHandshakesGauge)
+	prometheus.MustRegister(connectQuicSendNoRoomCounter)
 	prometheus.MustRegister(newConnectH3DatagramCollector(defaultConnectH3DatagramStats))
 }
 
