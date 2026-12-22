@@ -181,6 +181,8 @@ type par16Host struct {
 	person  *par16Person
 	parent  string
 	events  chan *sidecar.HarnessEvent
+	// answers in place of the timed router where a bench brings its own worker
+	worker sidecar.InferRouter
 
 	vaultId, writerId sidecar.Id
 	writer, reader    *sidecar.SidecarRecord
@@ -407,6 +409,9 @@ type par16Router struct {
 }
 
 func (self *par16Router) Infer(ctx context.Context, request *sidecar.InferRequest) (<-chan *sidecar.InferEvent, error) {
+	if self.host.worker != nil {
+		return self.host.worker.Infer(ctx, request)
+	}
 	start := time.Now()
 	take := self.host.style.turnTime()
 	agent := ""
@@ -448,6 +453,12 @@ type par16Member struct {
 
 // Opens a Harness for profile over a fresh vault. on and off are the two arms' models.
 func newPar16Host(t testing.TB, ctx context.Context, style par16Style, profile harnessbench.Profile, on, off *sidecar.InferManifestModel) *par16Host {
+	t.Helper()
+	return newPar16HostIn(t, ctx, style, profile, &par16Container{}, on, off)
+}
+
+// The same with the container its enclave agents work in.
+func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile harnessbench.Profile, container sidecar.HarnessContainer, on, off *sidecar.InferManifestModel) *par16Host {
 	t.Helper()
 	clock := sidecar.RealClock{}
 	host := &par16Host{t: t, style: style, profile: profile, parent: t.TempDir(), events: make(chan *sidecar.HarnessEvent, 4096), running: map[string]time.Time{}}
@@ -553,7 +564,7 @@ func newPar16Host(t testing.TB, ctx context.Context, style par16Style, profile h
 		},
 	}
 	if profile == harnessbench.ProfileEnclave {
-		args.Container = &par16Container{}
+		args.Container = container
 	}
 	if host.harness, err = sidecar.NewHarness(args); err != nil {
 		t.Fatal(err)
