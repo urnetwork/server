@@ -247,6 +247,7 @@ func newUserFlLaptop(t testing.TB, ctx context.Context, executable string, devic
 	if err != nil {
 		t.Fatal(err)
 	}
+	cli.daemon = daemon
 	laptop := &userFlLaptop{device: device, cli: cli, server: server, runs: runs, vendor: vendor, project: project}
 	networkId := running.Identity().NetworkId
 	methods := append(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), userFlPersonMethods()...)
@@ -396,8 +397,14 @@ func (self *userFlLaptop) open(t testing.TB, ctx context.Context, binary, sessio
 	if command[0] == "ur" {
 		path = self.cli.executable
 	}
+	return self.openAt(t, ctx, path, binary, sessionId, command[1:]...)
+}
+
+// Starts the harness whose program is at path.
+func (self *userFlLaptop) openAt(t testing.TB, ctx context.Context, path, binary, sessionId string, arguments ...string) *userFlSession {
+	t.Helper()
 	session := &userFlSession{laptop: self, binary: binary, sessionId: sessionId}
-	session.cmd = self.cli.command(ctx, path, command[1:]...)
+	session.cmd = self.cli.command(ctx, path, arguments...)
 	session.cmd.Dir = self.project
 	session.cmd.Env = append(slices.Clone(session.cmd.Env), userFlHarnessEnv+"="+sessionId)
 	session.cmd.Stderr = &session.complaint
@@ -410,7 +417,7 @@ func (self *userFlLaptop) open(t testing.TB, ctx context.Context, binary, sessio
 		t.Fatal(err)
 	}
 	if err := session.cmd.Start(); err != nil {
-		t.Fatalf("start %v: %v", command, err)
+		t.Fatalf("start %s %v: %v", path, arguments, err)
 	}
 	session.input, session.encoder, session.decoder = input, json.NewEncoder(input), json.NewDecoder(output)
 	t.Cleanup(func() { session.close(t) })
@@ -454,6 +461,13 @@ func (self *userFlSession) tool(t testing.TB, name string, args map[string]any) 
 	self.asks++
 	self.tools = append(self.tools, name)
 	return self.call(t, &userFlHarnessCall{Op: "tool", Tool: name, Args: args})
+}
+
+// The recorded model runs a command in the harness's own shell.
+func (self *userFlSession) shell(t testing.TB, command string) *userFlHarnessReply {
+	t.Helper()
+	self.asks++
+	return self.call(t, &userFlHarnessCall{Op: "shell", Text: command})
 }
 
 // The turn ends. A task ur hands over opens the session's next turn.
