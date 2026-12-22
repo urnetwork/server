@@ -138,7 +138,7 @@ func (self *userParStack) sessionEdits(ctx context.Context, t testing.TB, runId 
 // Has the agent read the notes in a turn of its own, and waits until it has nothing more to do.
 func (self *userParStack) readNotes(ctx context.Context, t testing.TB, notes *open6Notes, agent sidecar.HarnessAgent, prompt, holds string) {
 	t.Helper()
-	callId, read := open8Read(t, self, notes, agent)
+	callId, read := open8ReadTurn(t, self, notes, agent)
 	self.model.onText(prompt, read)
 	self.readsNotes(ctx, t, agent, prompt, callId, holds)
 }
@@ -146,7 +146,7 @@ func (self *userParStack) readNotes(ctx context.Context, t testing.TB, notes *op
 // The same for an agent on a weak model, which first loads the tool its small first set leaves out.
 func (self *userParStack) loadsAndReadsNotes(ctx context.Context, t testing.TB, notes *open6Notes, agent sidecar.HarnessAgent, prompt, holds string) {
 	t.Helper()
-	callId, read := open8Read(t, self, notes, agent)
+	callId, read := open8ReadTurn(t, self, notes, agent)
 	self.model.onText(prompt, userParCalls("", &computetest.ScriptedToolCall{Id: "load-" + callId, Name: "tools_load",
 		Arguments: string(userProgramJson(t, map[string]any{"names": []string{sidecar.HarnessToolEvsRead}}))}))
 	self.model.onResult("load-"+callId, func(string) *computetest.ScriptedTurn { return read })
@@ -154,7 +154,7 @@ func (self *userParStack) loadsAndReadsNotes(ctx context.Context, t testing.TB, 
 }
 
 // One call of the agent's for the notes, and its id.
-func open8Read(t testing.TB, stack *userParStack, notes *open6Notes, agent sidecar.HarnessAgent) (string, *computetest.ScriptedTurn) {
+func open8ReadTurn(t testing.TB, stack *userParStack, notes *open6Notes, agent sidecar.HarnessAgent) (string, *computetest.ScriptedTurn) {
 	t.Helper()
 	callId := "read-" + strconv.Itoa(len(stack.model.answered())) + "-" + agent.Name()
 	return callId, userParCalls("", &computetest.ScriptedToolCall{Id: callId, Name: sidecar.HarnessToolEvsRead,
