@@ -4,18 +4,19 @@ package sidecare2e
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
+	"maps"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 
 	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sidecar"
@@ -28,19 +29,25 @@ import (
 	"github.com/urnetwork/server/sidecarhost"
 )
 
-const computeRedisRestartDirEnv = "SIDECAR_LEDGER_REDIS_RESTART_DIR"
+// The ledger's own Redis, which this test starts, stops and starts again. The authorization services and the harness's
+// coordinator keep theirs, at computeRedisCoordinatorAuthority.
 const computeRedisRestartAuthority = "127.0.0.1:56401"
 const computeRedisCoordinatorAuthority = "127.0.0.1:56379"
 
-// The host supervisor stops and starts the ledger's own Redis only after the
-// test has witnessed both outstanding states in PostgreSQL. The broker and
-// the test harness's coordinator Redis stay live. The API purchases and reads
-// use enrolled devices. Inference outcomes enter through the ledger controller.
+// The command that runs redis-server, its words split at spaces, where it is neither on the PATH nor the end-to-end
+// image's.
+const computeRedisServerEnv = "SIDECAR_LEDGER_REDIS_SERVER"
+
+// The test stops and starts the ledger's own Redis process only after it has seen both outstanding states in
+// PostgreSQL. The broker and the harness's coordinator Redis stay live. The API purchases and reads use enrolled
+// devices. Inference outcomes enter through the ledger controller.
 func TestE2eComputeLedgerAfterRedisProcessRestart(t *testing.T) {
-	dir, namespace := computeRedisRestartRendezvous(t)
+	requireLoopbackOnly(t, "the Redis restart fixture")
+	server := computeRedisServerCommand(t)
 	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		const credits, fee, reserve = 25 * computeLedgerCredit, 2 * computeLedgerCredit, 3 * computeLedgerCredit
+		cache := newComputeRestartRedis(ctx, world, server)
 		installComputeRestartRedis(ctx, world)
 		block := world.Block(worldBlockComputeLedger)
 		broker := block.currentRun()
@@ -98,7 +105,7 @@ func TestE2eComputeLedgerAfterRedisProcessRestart(t *testing.T) {
 				}
 				config := userPayGammaConfig(t)
 				requireUserPayStopped(ctx, t, stop, config, incident)
-				restartComputeRedis(ctx, t, dir, namespace)
+				cache.Restart(ctx)
 				checkRows()
 				for _, id := range []sidecar.Id{networkId, controlId} {
 					projection, err := computemodel.ComputeProjectionRead(world.env, ctx, id)
@@ -158,13 +165,7 @@ func TestE2eComputeLedgerAfterRedisProcessRestart(t *testing.T) {
 				controlId = networkId
 			}
 		}
-		writeComputeRedisRestartSignal(t, dir, "verified",
-			fmt.Sprintf("%s two charges %d balance version %s held-and-balance", namespace, credits-fee-reserve, control.Version))
 	})
-	verified, err := readComputeRedisRestartSignal(dir, "verified")
-	if err != nil || !strings.HasPrefix(string(verified), namespace+" two charges ") {
-		t.Fatalf("the selected child did not complete the restart and ledger checks: %v", err)
-	}
 }
 
 func requireComputeRedisRestartRefusal(ctx context.Context, world *computeLedgerStripeFixture, network *WorldNetwork, amount int64, reason computeledger.ComputeRefusalReason, retry time.Duration) {
@@ -263,126 +264,191 @@ func requireComputeRedisRestartProjection(ctx context.Context, world *computeLed
 	return projection
 }
 
-func computeRedisRestartRendezvous(t testing.TB) (string, string) {
+// redis-server's command: the environment's, the PATH's, or the end-to-end image's own beside its loader.
+func computeRedisServerCommand(t testing.TB) []string {
 	t.Helper()
-	dir := os.Getenv(computeRedisRestartDirEnv)
-	resolved, pathErr := filepath.EvalSymlinks(dir)
-	privateDirectory := func(path string) bool {
-		info, err := os.Lstat(path)
-		return err == nil && info.IsDir() && info.Mode().Perm() == 0700 && info.Sys().(*syscall.Stat_t).Uid == uint32(os.Getuid())
+	if words := strings.Fields(os.Getenv(computeRedisServerEnv)); 0 < len(words) {
+		return words
 	}
-	if pathErr != nil || !filepath.IsAbs(dir) || dir != resolved || filepath.Base(dir) != "redis-restart" ||
-		!privateDirectory(dir) || !privateDirectory(filepath.Dir(dir)) {
-		t.Fatal("run this selector with the host supervisor's private Redis rendezvous directory")
+	if path, err := exec.LookPath("redis-server"); err == nil {
+		return []string{path}
 	}
-	if os.Getenv("WARP_TEST_ENV_PORTABLE_REDIS_AUTHORITY") != computeRedisCoordinatorAuthority ||
-		os.Getenv("WARP_TEST_ENV_FAIL_FAST") != "1" {
-		t.Fatal("run this selector on the guarded private store fixture with fail-fast enabled")
+	const imageDir = "/opt/redis"
+	if _, err := os.Stat(filepath.Join(imageDir, "redis-server")); err == nil {
+		return []string{filepath.Join(imageDir, "ld.so"), "--library-path", filepath.Join(imageDir, "lib"), filepath.Join(imageDir, "redis-server")}
 	}
-	requireLoopbackOnly(t, "the Redis restart fixture")
-	namespace, err := os.Readlink("/proc/self/ns/net")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ready, err := readComputeRedisRestartSignal(dir, "supervisor-ready")
-	if err != nil || strings.TrimSpace(string(ready)) != namespace {
-		t.Fatalf("the host supervisor did not qualify this namespace: %v", err)
-	}
-	return dir, namespace
+	t.Skipf("not run: no redis-server on the PATH, and %s names none", computeRedisServerEnv)
+	return nil
 }
 
-func readComputeRedisRestartSignal(dir string, name string) ([]byte, error) {
-	const maxSignalBytes = 256
-	file, err := os.OpenFile(filepath.Join(dir, name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Getuid()) ||
-		info.Size() < 1 || info.Size() > maxSignalBytes {
-		return nil, fmt.Errorf("invalid private Redis supervisor signal %s", name)
-	}
-	return io.ReadAll(io.LimitReader(file, maxSignalBytes+1))
+// The ledger's Redis: a process of this test's on loopback, one node with every slot, which keeps nothing on disk but
+// its slots.
+type computeRestartRedis struct {
+	t       testing.TB
+	server  []string
+	dir     string
+	process *exec.Cmd
+	// closed when process has ended
+	ended chan struct{}
+	// what the running process says of itself
+	identity map[string]string
 }
 
-func writeComputeRedisRestartSignal(t testing.TB, dir string, name string, value string) {
-	t.Helper()
-	file, err := os.CreateTemp(dir, ".signal-*")
-	if err != nil {
-		t.Fatal(err)
+// Starts it and gives it every slot. It ends with world.
+func newComputeRestartRedis(ctx context.Context, world *computeLedgerStripeFixture, server []string) *computeRestartRedis {
+	world.t.Helper()
+	self := &computeRestartRedis{t: world.t, server: server, dir: world.t.TempDir()}
+	world.closes = append(world.closes, self.stop)
+	self.start()
+	client := computeRedisClient(computeRedisRestartAuthority)
+	defer client.Close()
+	self.await(ctx, "answer", func() error { return client.Ping(ctx).Err() })
+	if err := client.ClusterAddSlotsRange(ctx, 0, 16383).Err(); err != nil {
+		self.t.Fatalf("give the ledger's Redis its slots: %v", err)
 	}
-	defer os.Remove(file.Name())
-	_, writeErr := fmt.Fprintln(file, value)
-	if err := errors.Join(writeErr, file.Close()); err != nil {
-		t.Fatal(err)
-	}
-	// Link publishes a complete signal without replacing any earlier one.
-	if err := os.Link(file.Name(), filepath.Join(dir, name)); err != nil {
-		t.Fatal(err)
-	}
+	self.identity = self.ready(ctx)
+	return self
 }
 
-func waitComputeRedisRestartSignal(ctx context.Context, t testing.TB, dir string, name string) string {
-	t.Helper()
+func (self *computeRestartRedis) start() {
+	self.t.Helper()
+	host, port, err := net.SplitHostPort(computeRedisRestartAuthority)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	log, err := os.OpenFile(filepath.Join(self.dir, "redis.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	defer log.Close()
+	process := exec.Command(self.server[0], append(self.server[1:len(self.server):len(self.server)],
+		"--port", port, "--bind", host, "--protected-mode", "yes", "--dir", self.dir, "--save", "", "--appendonly", "no",
+		"--cluster-enabled", "yes", "--cluster-port", "56411", "--cluster-config-file", "nodes.conf", "--cluster-announce-ip", host)...)
+	process.Stdout, process.Stderr = log, log
+	if err := process.Start(); err != nil {
+		self.t.Fatalf("start the ledger's Redis: %v", err)
+	}
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		process.Wait()
+	}()
+	self.process, self.ended = process, ended
+}
+
+func (self *computeRestartRedis) stop() {
+	if self.process == nil {
+		return
+	}
+	self.process.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-self.ended:
+	case <-time.After(5 * time.Second):
+		self.process.Process.Kill()
+		<-self.ended
+	}
+	self.process = nil
+}
+
+// Waits until ask answers no error. The process ending, or ten seconds, fails the test with the process's own log.
+func (self *computeRestartRedis) await(ctx context.Context, what string, ask func() error) {
+	self.t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	tick := time.NewTicker(25 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		value, err := readComputeRedisRestartSignal(dir, name)
+		err := ask()
 		if err == nil {
-			return strings.TrimSpace(string(value))
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			t.Fatal(err)
+			return
 		}
 		select {
-		case <-ctx.Done():
-			t.Fatalf("waiting for Redis supervisor signal %s: %v", name, ctx.Err())
 		case <-tick.C:
+			continue
+		case <-self.ended:
+		case <-ctx.Done():
 		}
+		log, _ := os.ReadFile(filepath.Join(self.dir, "redis.log"))
+		self.t.Fatalf("the ledger's Redis did not %s: %v; its log:\n%s", what, err, log)
 	}
 }
 
-func restartComputeRedis(ctx context.Context, t testing.TB, dir string, namespace string) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	writeComputeRedisRestartSignal(t, dir, "armed", namespace)
-	stopped := waitComputeRedisRestartSignal(ctx, t, dir, "stopped")
+// What the running process says of itself once its slots are served, held to be the process this test started, and to
+// keep nothing.
+func (self *computeRestartRedis) ready(ctx context.Context) map[string]string {
+	self.t.Helper()
+	client := computeRedisClient(computeRedisRestartAuthority)
+	defer client.Close()
+	self.await(ctx, "serve its slots", func() error {
+		info, err := client.ClusterInfo(ctx).Result()
+		if err == nil && !strings.HasPrefix(info, "cluster_state:ok") {
+			err = errors.New(strings.SplitN(info, "\r\n", 2)[0])
+		}
+		return err
+	})
+	for name, want := range map[string]string{"save": "", "appendonly": "no"} {
+		if kept, err := client.ConfigGet(ctx, name).Result(); err != nil || kept[name] != want {
+			self.t.Fatalf("the ledger's Redis has %s %q, %v, want %q", name, kept[name], err, want)
+		}
+	}
+	identity := computeRedisIdentity(ctx, self.t, computeRedisRestartAuthority)
+	if identity["process_id"] != fmt.Sprint(self.process.Process.Pid) {
+		self.t.Fatalf("process %s answers at the ledger's Redis, not %d", identity["process_id"], self.process.Process.Pid)
+	}
+	return identity
+}
+
+// Restart ends the process, sees that nothing answers where it was while the coordinator still does, and starts another
+// that holds nothing.
+func (self *computeRestartRedis) Restart(ctx context.Context) {
+	self.t.Helper()
+	coordinator := computeRedisIdentity(ctx, self.t, computeRedisCoordinatorAuthority)
+	self.stop()
 	dial := net.Dialer{Timeout: time.Second}
 	conn, err := dial.DialContext(ctx, "tcp", computeRedisRestartAuthority)
 	if conn != nil {
 		conn.Close()
 	}
 	if !errors.Is(err, syscall.ECONNREFUSED) {
-		t.Fatalf("Redis did not refuse a fresh TCP connection while stopped: %v", err)
+		self.t.Fatalf("Redis did not refuse a fresh TCP connection while stopped: %v", err)
 	}
-	coordinator, err := dial.DialContext(ctx, "tcp", computeRedisCoordinatorAuthority)
+	self.start()
+	before := self.identity
+	self.identity = self.ready(ctx)
+	if self.identity["process_id"] == before["process_id"] || self.identity["run_id"] == before["run_id"] {
+		self.t.Fatalf("Redis was %v and is %v: the process and its run id must both change", before, self.identity)
+	}
+	client := computeRedisClient(computeRedisRestartAuthority)
+	defer client.Close()
+	if count, err := client.DBSize(ctx).Result(); err != nil || count != 0 {
+		self.t.Fatalf("the restarted Redis holds %d keys, %v, want none", count, err)
+	}
+	if now := computeRedisIdentity(ctx, self.t, computeRedisCoordinatorAuthority); !maps.Equal(coordinator, now) {
+		self.t.Fatalf("the harness's separate Redis was %v and is %v", coordinator, now)
+	}
+}
+
+func computeRedisClient(authority string) *redis.Client {
+	return redis.NewClient(&redis.Options{Addr: authority, MaxRetries: -1, DialTimeout: time.Second, DialerRetries: 1})
+}
+
+// The process and run ids of the Redis at authority.
+func computeRedisIdentity(ctx context.Context, t testing.TB, authority string) map[string]string {
+	t.Helper()
+	client := computeRedisClient(authority)
+	defer client.Close()
+	info, err := client.Info(ctx, "server").Result()
 	if err != nil {
-		t.Fatalf("the harness's separate Redis did not stay available: %v", err)
+		t.Fatalf("read the identity of the Redis at %s: %v", authority, err)
 	}
-	coordinator.Close()
-	writeComputeRedisRestartSignal(t, dir, "observed-down", namespace)
-	ready := waitComputeRedisRestartSignal(ctx, t, dir, "ready")
-	check := func(value string) (string, string) {
-		t.Helper()
-		fields := strings.Fields(value)
-		if len(fields) != 3 || fields[0] != namespace {
-			t.Fatalf("invalid Redis identity signal %q", value)
+	identity := map[string]string{}
+	for line := range strings.Lines(info) {
+		if name, value, ok := strings.Cut(strings.TrimSpace(line), ":"); ok && (name == "process_id" || name == "run_id") {
+			identity[name] = value
 		}
-		pid, pidErr := strconv.Atoi(fields[1])
-		id, idErr := hex.DecodeString(fields[2])
-		if pidErr != nil || pid < 1 || idErr != nil || len(id) != 20 {
-			t.Fatalf("invalid Redis process identity %q", value)
-		}
-		return fields[1], fields[2]
 	}
-	oldPid, oldRun := check(stopped)
-	newPid, newRun := check(ready)
-	if oldPid == newPid || oldRun == newRun {
-		t.Fatal("the Redis process and its server run id must both change")
+	if len(identity) != 2 {
+		t.Fatalf("the Redis at %s gave no identity: %q", authority, info)
 	}
+	return identity
 }
