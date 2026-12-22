@@ -132,7 +132,7 @@ func TestE2eUserTier26(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("EVS never deleted the version Sam overwrote: %v", err)
 		}
-		world.awaitStored(ctx, network.NetworkId)
+		world.awaitStoredBeside(ctx, network.NetworkId, tierReserveByteCount(lost.segments))
 
 		hours := []tierReserveHour{hour}
 		storageCharges := world.settings.StorageNanoUsd(hour.heldBytes, world.settings.StorageChargeInterval)

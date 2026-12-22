@@ -148,6 +148,16 @@ func TestE2eUserCache9(t *testing.T) {
 			policy.Cache = &sidecar.ComputePolicyCache{BurstSeconds: uint32(userCache9Cap / time.Second)}
 		})
 		dana := world.addPerson(ctx, "dana-cache-suite")
+		// a program's versions and its schedule's approval are written straight to the record
+		for _, device := range dana.network.Clients {
+			record, err := device.Sidecar().Record()
+			if err == nil {
+				err = record.PrepareDirectWrites(ctx)
+			}
+			if err != nil {
+				t.Fatalf("prepare %s's record: %v", device.Name, err)
+			}
+		}
 		dana.cli.registerUserCache9(t, slices.Concat(sidecar.ProgramDaemonMethods(dana.cli.daemon), sidecar.ProgramScheduleDaemonMethods(dana.cli.daemon))...)
 		say := func(text string) { world.answer(&computetest.FakeTeeTurn{Text: text}) }
 		save := func(name string) *userCache9Program {
