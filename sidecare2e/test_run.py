@@ -1,12 +1,14 @@
 import json
 import re
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from run import SEED_LIMIT, USER_TESTS, WALL_MINUTES, package_plan, phase_minutes, shard_plan, source_revisions
+from run import SEED_LIMIT, USER_TESTS, WALL_MINUTES, package_plan, phase_minutes, run_package, shard_plan
+from run import source_revisions, source_tips
 from run import test_selection as select_tests
 from run import user_inventory, user_plan, verify_events
 
@@ -213,6 +215,16 @@ class UserQualificationTest(unittest.TestCase):
                 receipts = {Path(path).name: receipt for path, receipt in source_revisions(checkouts).items()}
         pin = {"revision": revision, "source": "archive pin"}
         self.assertEqual({"connect": {**pin, "modified": False}, "sdk": {**pin, "modified": True}, "sidecar": pin}, receipts)
+
+    def test_gives_each_test_the_repo_tips_it_replays_from(self):
+        tips = source_tips({"/work/server": {"revision": "a" * 40, "source": "git", "modified": True},
+                            "/work/sidecar": {"revision": "b" * 40, "source": "archive pin"}, "/work/connect": {}})
+        self.assertEqual("connect@unknown server@{}+modified sidecar@{}".format("a" * 40, "b" * 40), tips)
+        phase = {"log_prefix": "tips", "package": self.package, "required": [], "environment": {"SIDECAR_E2E_SEED": "42"},
+                 "command": [sys.executable, "-c", "import os; print(os.environ['SIDECAR_E2E_TIPS'], os.environ['SIDECAR_E2E_SEED'])"]}
+        with tempfile.TemporaryDirectory() as directory:
+            run_package(Path(directory), phase, tips)
+            self.assertEqual(tips + " 42\n", (Path(directory) / "tips.jsonl").read_text(encoding="utf-8"))
 
     def test_rejects_malformed_user_tag_qualifiers(self):
         users = user_inventory(USER_TESTS)

@@ -53,8 +53,9 @@ func mailDnsTestApply(link string, key *rsa.PublicKey, team *mailDnsCustom) (url
 		return nil, ErrMailDnsRefused
 	}
 	signed, suffix, ok := strings.Cut(raw, "&sig=")
+	suffix, keyed := strings.CutSuffix(suffix, "&key=_dck1")
 	encoded, err := url.QueryUnescape(suffix)
-	if !ok || err != nil {
+	if !ok || !keyed || err != nil {
 		return nil, ErrMailDnsRefused
 	}
 	signature, err := base64.StdEncoding.DecodeString(encoded)
@@ -66,7 +67,7 @@ func mailDnsTestApply(link string, key *rsa.PublicKey, team *mailDnsCustom) (url
 		return nil, err
 	}
 	expected := url.Values{
-		"domain": {team.domain}, "groupId": {"delegate"}, "key": {"_dck1"},
+		"domain": {team.domain}, "groupId": {"delegate"},
 		"net": {strings.TrimSuffix(team.apex, "."+team.root)}, "acme": {team.token}, "tok": {team.policy.ReportToken},
 	}
 	if signed != expected.Encode() {

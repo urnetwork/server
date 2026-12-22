@@ -196,6 +196,7 @@ func TestProvidersList(t *testing.T) {
 	// address.
 	server.UseIpDbFileForTest(t, filepath.Join("..", "local", "testdata", "config", "local", "mmdb", "geolite2.mmdb"))
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer installMcpTestIssuer(t)()
 		serverURL, cleanup := startTestServer(t)
 		defer cleanup()
 
@@ -441,6 +442,7 @@ func TestProvidersList(t *testing.T) {
 
 func TestStatelessTransport(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer installMcpTestIssuer(t)()
 		serverURL, cleanup := startTestServer(t)
 		defer cleanup()
 
@@ -486,6 +488,7 @@ func TestStatelessTransport(t *testing.T) {
 // exactly the "other token" the mcp spec says must not be accepted here.
 func TestRejectsNonOauthCredentials(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer installMcpTestIssuer(t)()
 		serverURL, cleanup := startTestServer(t)
 		defer cleanup()
 
@@ -525,6 +528,7 @@ func TestRejectsNonOauthCredentials(t *testing.T) {
 // rfc 8707 audience binding.
 func TestRejectsTokenForAnotherResource(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer installMcpTestIssuer(t)()
 		serverURL, cleanup := startTestServer(t)
 		defer cleanup()
 
@@ -552,6 +556,7 @@ func TestRejectsTokenForAnotherResource(t *testing.T) {
 // must be reachable without a token.
 func TestProtectedResourceMetadataIsPublic(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer installMcpTestIssuer(t)()
 		serverURL, cleanup := startTestServer(t)
 		defer cleanup()
 
@@ -573,6 +578,7 @@ func TestProtectedResourceMetadataIsPublic(t *testing.T) {
 // the scope to request, rather than a blanket failure.
 func TestToolScopeIsEnforced(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer installMcpTestIssuer(t)()
 		serverURL, cleanup := startTestServer(t)
 		defer cleanup()
 
@@ -672,6 +678,23 @@ func listedToolNames(t testing.TB, ctx context.Context, clientSession *mcpsdk.Cl
 	return toolNames
 }
 
+// names, and the MCP enclave's control tools, which the server lists whatever
+// fetch's setting: each says what it needs until its gate opens (sidecar
+// DESIGN-MCP.md §51.4, §51.7).
+func withEnclaveToolNames(names ...string) map[string]bool {
+	toolNames := map[string]bool{
+		"enclave_status": true,
+		"enclave_create": true,
+		"enclave_stop":   true,
+		"disclosure_ack": true,
+		"ur":             true,
+	}
+	for _, name := range names {
+		toolNames[name] = true
+	}
+	return toolNames
+}
+
 // Fetch is on until the Bot launch, and a server follows the scope settings
 // its process installed, the issuer's, so the two never disagree.
 func TestMcpServerSettingsFollowTheProcessScopeSettings(t *testing.T) {
@@ -704,17 +727,14 @@ func TestLiveFetchToolAndScopeAreUnchanged(t *testing.T) {
 		clientSession := connectTestClientWithToken(t, ctx, serverUrl, accessToken)
 		defer clientSession.Close()
 
-		connect.AssertEqual(t, listedToolNames(t, ctx, clientSession), map[string]bool{
-			"providerLocations": true,
-			"fetch":             true,
-		})
+		connect.AssertEqual(t, listedToolNames(t, ctx, clientSession), withEnclaveToolNames("providerLocations", "fetch"))
 		connect.AssertEqual(t, clientSession.InitializeResult().Instructions, McpInstructions)
 
 		tokenInfo, err := verifyAccessToken(ctx, accessToken, nil, settings)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, tokenInfo.Scopes, []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch})
 
-		connect.AssertEqual(t, protectedResourceMetadataScopes(t, settings), []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch})
+		connect.AssertEqual(t, protectedResourceMetadataScopes(t, settings), []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch, oauth.ScopeMcpEnclave})
 	})
 }
 
@@ -730,9 +750,7 @@ func TestRetiredFetchIsNotListed(t *testing.T) {
 		clientSession := connectAuthedTestClient(t, ctx, serverUrl, []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch})
 		defer clientSession.Close()
 
-		connect.AssertEqual(t, listedToolNames(t, ctx, clientSession), map[string]bool{
-			"providerLocations": true,
-		})
+		connect.AssertEqual(t, listedToolNames(t, ctx, clientSession), withEnclaveToolNames("providerLocations"))
 		instructions := clientSession.InitializeResult().Instructions
 		connect.AssertEqual(t, instructions, McpInstructionsWithoutFetch)
 		connect.AssertEqual(t, strings.Contains(instructions, oauth.ScopeMcpFetch), false)
@@ -754,7 +772,7 @@ func TestRetiredFetchScopeIsReadAsAbsent(t *testing.T) {
 		connect.AssertEqual(t, tokenInfo.Scopes, []string{oauth.ScopeMcpRead})
 		connect.AssertEqual(t, oauth.HasScope(tokenInfo.Scopes, oauth.ScopeMcpFetch), false)
 
-		connect.AssertEqual(t, protectedResourceMetadataScopes(t, settings), []string{oauth.ScopeMcpRead})
+		connect.AssertEqual(t, protectedResourceMetadataScopes(t, settings), []string{oauth.ScopeMcpRead, oauth.ScopeMcpEnclave})
 	})
 }
 
