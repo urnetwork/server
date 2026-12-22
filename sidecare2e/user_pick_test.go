@@ -312,14 +312,14 @@ func TestE2eUserPick2(t *testing.T) {
 			t.Errorf("ur models lists %d tags and no baseline:\n%s", tagged, listed)
 		}
 		detail := cli.planRun(t, ctx, "models", "show", userPickGemma26b, "--task="+string(sidecar.PickerFiles))
-		for _, want := range []string{"Free: no charge, electricity only", "Projected · ", "Source " + userPickSource + " · prices " + userPickPriceDate,
+		for _, want := range []string{"Free: no charge, electricity only", "Projected · ", userPickPrices + " · Source " + userPickSource,
 			"Finishes 72% of files and data, against 91% for " + userPickBaselineName + " alone"} {
 			if !strings.Contains(detail, want) {
 				t.Errorf("ur models show does not say %q:\n%s", want, detail)
 			}
 		}
 		closing.Screens().Showed(desktop.name, "ur models", listed+detail)
-		closing.Screens().Says(desktop.name, "ur models", "projected", userPickSource, userPickPriceDate)
+		closing.Screens().Says(desktop.name, "ur models", "projected", userPickSource, userPickPrices)
 
 		// Step 4: one tap on Most private's row, and the next run of that type starts there.
 		qwen := phone.picker(t, sidecar.PickerFiles, false).Entry(userPickQwen)

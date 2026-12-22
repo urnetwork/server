@@ -186,7 +186,7 @@ func TestE2eUserPick11(t *testing.T) {
 			closing.Screens().Showed(seat.name, "ur models show", shown)
 			closing.Screens().Says(seat.name, "ur models show", wants...)
 		}
-		show(cli, desktop, sidecar.PickerFiles, "20×"+userPickProjected, raised, "prices "+userPickPriceDate)
+		show(cli, desktop, sidecar.PickerFiles, "20×"+userPickProjected, raised, userPickPrices)
 
 		// Step 2: the phone takes the next release. Only what runs on Qwen moves there, and the added model has its tag.
 		next := userPick11Release(true)
@@ -225,8 +225,8 @@ func TestE2eUserPick11(t *testing.T) {
 		world.publishBench(t, ctx, results, seats...)
 		checkTag("With the bench", phone, sidecar.PickerOps, "27×", userPick11NextPriceDate, userPickTeeMeasuredDate)
 		checkTag("With the bench", desktop, sidecar.PickerOps, "36×", userPickPriceDate, userPickTeeMeasuredDate)
-		show(phone.terminal(t, ctx), phone, sidecar.PickerOps, "27×", "Measured ", "8 tasks, 3 rounds each", "prices "+userPick11NextPriceDate)
-		show(cli, desktop, sidecar.PickerOps, "36×", "Measured ", "prices "+userPickPriceDate)
+		show(phone.terminal(t, ctx), phone, sidecar.PickerOps, "27×", "Measured ", "8 tasks, 3 rounds each", "Prices of Jan 12")
+		show(cli, desktop, sidecar.PickerOps, "36×", "Measured ", userPickPrices)
 		if *runs != asked || asked != 48 {
 			t.Errorf("the bench ran %d times, %d of them for the pickers", *runs, *runs-asked)
 		}
