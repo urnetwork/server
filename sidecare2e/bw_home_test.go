@@ -50,14 +50,18 @@ type bwHomeSettings struct {
 	Sender *bwMailSettings
 	// Changes to a device's own mail settings, by its name.
 	AdjustMail func(name string, settings *sidecar.MailSettings)
+	// Changes to a device's other settings, by its name, as the prover hardware a computer sends mail with.
+	AdjustCore func(name string, settings *sidecar.SidecarSettings)
 	// The address Dana makes, less its domain.
 	LocalPart string
+	// How long the case has from its world's start to its close.
+	Timeout time.Duration
 }
 
 func defaultBwHomeSettings(variant string, domains ...string) *bwHomeSettings {
 	return &bwHomeSettings{
 		Variant: variant, Domains: domains, Blocks: userMailWorldBlocks(), Mail: DefaultWorldMailSettings(),
-		Sender: defaultBwMailSettings(), LocalPart: "dana",
+		Sender: defaultBwMailSettings(), LocalPart: "dana", Timeout: 5 * time.Minute,
 	}
 }
 
@@ -194,10 +198,14 @@ func (self *bwApp) openCore(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 	app, err := sdk.NewSidecarLocalWithMailSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, self.adjustCore,
 		func() (*sidecar.MailSettings, error) {
 			settings, err := self.home.World.deviceMailSettings(self.Name, self.receives, self.home.settings.Mail)
-			if err == nil && self.home.settings.AdjustMail != nil {
+			if err != nil {
+				return nil, err
+			}
+			settings.Send.ResolverFactory = self.home.senderResolver
+			if self.home.settings.AdjustMail != nil {
 				self.home.settings.AdjustMail(self.Name, settings)
 			}
-			return settings, err
+			return settings, nil
 		})
 	if err != nil {
 		t.Fatalf("open the %s's app: %v", self.Name, err)
@@ -206,11 +214,23 @@ func (self *bwApp) openCore(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 	return app
 }
 
-// Keeps the network's store on a disk the case can hold up.
+// Keeps the network's store on a disk the case can hold up, and makes the case's own changes.
 func (self *bwApp) adjustCore(settings *sidecar.SidecarSettings) {
 	if self.disk != nil {
 		settings.Connect.StorageFs = self.disk
 	}
+	if self.home.settings.AdjustCore != nil {
+		self.home.settings.AdjustCore(self.Name, settings)
+	}
+}
+
+// A device's lookups as a sender of mail, on the world's own DNS.
+func (self *bwHome) senderResolver() (*sidecar.MailSenderResolver, error) {
+	anchors, err := self.World.dnssec.Anchors()
+	if err != nil {
+		return nil, err
+	}
+	return &sidecar.MailSenderResolver{Doh: self.World.dnssec, Anchors: anchors, DialAuthority: self.World.dnssec.DialAuthority}, nil
 }
 
 // Makes the device the store of Dana's Community network, once its own island stands.
@@ -816,7 +836,7 @@ func (self *bwCase) inHome(t *testing.T, adjust func(settings *bwHomeSettings), 
 		}
 		settings.Configure = append(settings.Configure, self.closing.join)
 		world := newBwWorld(t, settings)
-		ctx, cancel := world.World.StepContext(t.Context(), 5*time.Minute)
+		ctx, cancel := world.World.StepContext(t.Context(), settings.Timeout)
 		defer cancel()
 		self.bwHome = openBwHome(ctx, t, world, settings)
 		steps(ctx, t, self)
