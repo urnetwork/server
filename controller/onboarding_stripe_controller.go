@@ -253,8 +253,9 @@ type StripePricesResult struct {
 	MonthlyUsd     float64 `json:"monthly_usd"`
 	PublishableKey string  `json:"publishable_key"`
 	// the free trial the yearly plan's subscription starts with, in days
-	// (stripePlanTrialDays), what the plan card promises before the purchase
-	// starts; 0 is no trial. The monthly plan has none.
+	// (stripePurchaseTrialDays), what the plan card promises before the purchase
+	// starts; 0 is no trial: the purchase is charged at once. The monthly plan
+	// has none, and nor has a network with paid days left.
 	YearlyTrialDays int `json:"yearly_trial_days"`
 	// the welcome-offer coupon, when the caller's offer is redeemable
 	OnboardingCouponId string           `json:"onboarding_coupon_id,omitempty"`
@@ -295,6 +296,7 @@ func StripePrices(storefrontCountry string, clientSession *session.ClientSession
 		return &StripePricesResult{Error: &OnboardingError{Message: "Prices are not configured."}}, nil
 	}
 	result := stripePricesResult(tier.Tier, yearly, monthly, stripePublishableKey())
+	result.YearlyTrialDays = stripePurchaseTrialDays(clientSession.Ctx, clientSession.ByJwt.NetworkId, model.PlanYearly)
 	if couponId, offer := stripeOnboardingDiscount(clientSession, model.PlanYearly); offer != nil {
 		result.OnboardingCouponId = couponId
 		result.OfferEligible = couponId != ""
@@ -362,11 +364,13 @@ func StripePaymentSheet(
 		return stripePaymentSheetError(PurchaseErrorCodeInvalidRequest, "Unknown plan."), nil
 	}
 	networkId := clientSession.ByJwt.NetworkId
+	// the yearly plan's trial, the number the prices answer promised
+	trialDays := stripePurchaseTrialDays(clientSession.Ctx, networkId, plan)
 	// each sheet is a new card check: a network or address that a burst of
 	// declined cards held starts none, and it spends the purchase start's
-	// budgets with the Checkout sessions, the yearly plan's a free trial's
+	// budgets with the Checkout sessions, one with a free trial the trial's
 	// too (subscription_stripe_purchase_limit.go)
-	purchaseStart := newStripePurchaseStart(clientSession, stripePurchaseEntryPaymentSheet, &networkId, plan == model.PlanYearly)
+	purchaseStart := newStripePurchaseStart(clientSession, stripePurchaseEntryPaymentSheet, &networkId, 0 < trialDays)
 	if refusal := purchaseStart.holdRefusal(clientSession.Ctx); refusal != nil {
 		return stripePaymentSheetError(refusal.Code, refusal.Message), nil
 	}
@@ -446,8 +450,6 @@ func StripePaymentSheet(
 			stripe.String("latest_invoice.confirmation_secret"),
 		},
 	}
-	// the yearly plan's trial, the number the prices answer promised
-	trialDays := stripePlanTrialDays(plan)
 	if 0 < trialDays {
 		// the trial collects its card through the subscription's
 		// pending_setup_intent, usage off_session (checked below), with

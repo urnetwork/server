@@ -3002,13 +3002,25 @@ const StripeSubscriptionTrialDays = 14
 // stripePlanTrialDays is the free trial a Stripe Pro subscription of the plan
 // starts with, in days: StripeSubscriptionTrialDays for the yearly plan, and
 // 0 (no trial) for the monthly plan or anything else. Checkout, the payment
-// sheet and the prices answer all read it, so the trial the apps promise is
-// the trial the purchase gives.
+// sheet and the prices answer all read it through stripePurchaseTrialDays, so
+// the trial the apps promise is the trial the purchase gives.
 func stripePlanTrialDays(plan string) int {
 	if plan == model.PlanYearly {
 		return StripeSubscriptionTrialDays
 	}
 	return 0
+}
+
+// stripePurchaseTrialDays is the trial a network's purchase of the plan starts
+// with: the plan's, and none while Pro it already paid for runs. A trial would
+// run beside the paid days and give nothing: the customer pays today, and the
+// plan starts where the paid days end (subscription_stripe_paid_ahead.go).
+func stripePurchaseTrialDays(ctx context.Context, networkId server.Id, plan string) int {
+	trialDays := stripePlanTrialDays(plan)
+	if 0 < trialDays && model.GetPaidProCoverEnd(ctx, networkId, server.NowUtc()) != nil {
+		return 0
+	}
+	return trialDays
 }
 
 // StripeCreateCheckoutSession creates a real Stripe Checkout Session, either hosted
@@ -3070,7 +3082,11 @@ func StripeCreateCheckoutSession(
 	// sheet spends, then the purchase start's budgets (the yearly plan starts
 	// the free trial), before anything of Stripe's
 	// (subscription_stripe_purchase_limit.go)
-	purchaseStart := newStripePurchaseStart(clientSession, stripePurchaseEntryCheckout, &networkId, args.ItemId == StripeItemProYearly)
+	trialDays := 0
+	if args.ItemId == StripeItemProYearly {
+		trialDays = stripePurchaseTrialDays(clientSession.Ctx, networkId, model.PlanYearly)
+	}
+	purchaseStart := newStripePurchaseStart(clientSession, stripePurchaseEntryCheckout, &networkId, 0 < trialDays)
 	if refusal := purchaseStart.holdRefusal(clientSession.Ctx); refusal != nil {
 		return stripeCheckoutError(refusal.Code, refusal.Message), nil
 	}
@@ -3137,13 +3153,10 @@ func StripeCreateCheckoutSession(
 		for key, value := range onboardingMetadata {
 			params.SubscriptionData.Metadata[key] = value
 		}
-		// only the yearly plan starts with the free trial (the web app, windows
-		// and linux sell Pro through these sessions)
-		plan := model.PlanMonthly
-		if args.ItemId == StripeItemProYearly {
-			plan = model.PlanYearly
-		}
-		if trialDays := stripePlanTrialDays(plan); 0 < trialDays {
+		// only the yearly plan starts with the free trial, for a network with no
+		// paid days left (the web app, windows and linux sell Pro through these
+		// sessions)
+		if 0 < trialDays {
 			params.SubscriptionData.TrialPeriodDays = stripe.Int64(int64(trialDays))
 		}
 

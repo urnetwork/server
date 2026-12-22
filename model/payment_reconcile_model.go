@@ -905,6 +905,63 @@ func GetReconcileSubscriptionRenewalsInConn(connOwner server.PgConn,
 	return renewals
 }
 
+// renewalCreditTimeSql is when the payment of the aliased supporter renewal was
+// credited. A term bought while paid days are still running starts after them
+// (PaidProCoverEndInTx), so its start can be long after its payment. The term's
+// Pro balance is inserted with the renewal, and a balance id leads with the
+// millisecond it was made (server.ContractIdTime). A renewal without the
+// balance of its window has its start.
+func renewalCreditTimeSql(renewal string) string {
+	return fmt.Sprintf(`LEAST(%[1]s.start_time, (
+		SELECT min(to_timestamp(
+			('x' || substr(replace(credit_balance.balance_id::text, '-', ''), 1, 12))::bit(48)::bigint / 1000.0
+		) AT TIME ZONE 'UTC')
+		FROM transfer_balance credit_balance
+		WHERE credit_balance.network_id = %[1]s.network_id
+		  AND credit_balance.pro
+		  AND credit_balance.start_time = %[1]s.start_time
+		  AND credit_balance.end_time = %[1]s.end_time
+	))`, renewal)
+}
+
+// GetRenewalCreditTimeInConn is when the renewal's payment was credited, at
+// most its start (renewalCreditTimeSql).
+func GetRenewalCreditTimeInConn(
+	connOwner server.PgConn,
+	ctx context.Context,
+	market SubscriptionMarket,
+	renewal *ReconcileSubscriptionRenewal,
+) time.Time {
+	creditTime := renewal.StartTime
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+			SELECT `+renewalCreditTimeSql("renewal")+`
+			FROM subscription_renewal renewal
+			WHERE renewal.network_id = $1
+			  AND renewal.subscription_type = $2
+			  AND renewal.market = $3
+			  AND renewal.transaction_id = $4
+			  AND renewal.start_time = $5
+			  AND renewal.end_time = $6
+			`,
+			renewal.NetworkId,
+			SubscriptionTypeSupporter,
+			market,
+			renewal.TransactionId,
+			renewal.StartTime,
+			renewal.EndTime,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&creditTime))
+			}
+		})
+	})
+	return creditTime
+}
+
 // GetOpenReconcileSubscriptionRenewalsForNetworkInConn is the network's
 // supporter renewals of the market still open at now, latest end first: the
 // rows an end of one of its transactions' windows chooses from.
