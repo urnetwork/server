@@ -245,14 +245,17 @@ type userToolModel struct {
 
 // See sidecar.InferLocalEngine.
 func (self *userToolModel) Generate(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
-	if early := self.readsEarly(call); early != "" {
-		func() {
-			self.stateLock.Lock()
-			defer self.stateLock.Unlock()
-			self.untainted = append(self.untainted, early)
-		}()
-	}
+	self.noteEarly(call)
 	return self.ScriptedModel.Generate(ctx, call, emit)
+}
+
+// Keeps for check what call reads that its run's file does not say.
+func (self *userToolModel) noteEarly(call *sidecar.InferCall) {
+	if early := self.readsEarly(call); early != "" {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.untainted = append(self.untainted, early)
+	}
 }
 
 // What call reads that its run's file does not say, empty for nothing.

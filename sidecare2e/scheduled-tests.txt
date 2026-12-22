@@ -498,6 +498,7 @@ user stack default sidecare2e TestE2eUserTool3AnotherHarness
 user stack default sidecare2e TestE2eUserTool3CalendarAccessAndUndo
 user stack default sidecare2e TestE2eUserTool3ChangedPassword
 user stack default sidecare2e TestE2eUserTool3GoogleRevision
+user stack default sidecare2e TestE2eUserTool3ModelOfEachKind
 user stack default sidecare2e TestE2eUserTool3ReadOnlyCalendar
 user stack default sidecare2e TestE2eUserTool3SdkCalendarLinks
 user stack default sidecare2e TestE2eUserTool3TwoDevicesApprove
