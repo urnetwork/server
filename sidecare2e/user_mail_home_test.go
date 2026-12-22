@@ -216,6 +216,12 @@ func (self *userMailHome) route(ctx context.Context, t testing.TB, core *sidecar
 // Sends one message to address as the shop's own server does, and tries again as that server would.
 func (self *userMailHome) deliver(ctx context.Context, t testing.TB, route *WorldMailDns, local, address, subject, messageId, body string) {
 	t.Helper()
+	self.deliverDuring(ctx, t, route, local, address, subject, messageId, body, nil)
+}
+
+// As deliver, with what happens once the receiver has taken the envelope and before it has the message. Nil is nothing.
+func (self *userMailHome) deliverDuring(ctx context.Context, t testing.TB, route *WorldMailDns, local, address, subject, messageId, body string, during func() error) {
+	t.Helper()
 	sender := self.world.dnssec.sender
 	from := sender.Address(local)
 	message, err := sender.Message(ctx, worldSenderAligned, from, address, subject, messageId, body)
@@ -224,7 +230,7 @@ func (self *userMailHome) deliver(ctx context.Context, t testing.TB, route *Worl
 	}
 	source := *self.settings
 	source.SenderAddress, source.SenderHelo = sender.Source(worldSenderAligned), sender.settings.MtaHost
-	deliverOfflineMailBeforeDataRetries(t, ctx, self.world, &WorldMailDelivery{Dns: route, From: from, To: []string{address}, Message: message}, &source)
+	deliverOfflineMailBeforeDataRetries(t, ctx, self.world, &WorldMailDelivery{Dns: route, From: from, To: []string{address}, Message: message, AfterRcpt: during}, &source)
 }
 
 // A new phone of Sam's, admitted from his laptop, on which he turned on approvals by his face. The answer ends the
