@@ -84,7 +84,7 @@ func TestE2eUserMaildns1(t *testing.T) {
 			old = append(old, account)
 		}
 		sam := old[0]
-		if tier := model.NetworkTierOfFresh(ctx, sam.networkId); set.store() && tier != model.NetworkTierCommunity {
+		if tier := model.NetworkTierOfFresh(ctx, sam.networkId); set.store() && tier != model.NetworkTierFree {
 			t.Errorf("Sam's network is on %s", tier)
 		}
 		set.wantServed(ctx, t, "a zone from before", maildnsSetRecords{
