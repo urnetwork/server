@@ -86,7 +86,14 @@ func safeNextTurn(after string, id string, tool string, arguments any) *computet
 func TestE2eUserSafe1(t *testing.T) {
 	run := newSafeQualification(t, "SAFE-1", "default", 3)
 	withSafeDesk(t, &safeDeskArgs{Name: "dana-check", Policy: safeTrackerPolicy, Compute: safeDeskServicesAcl(), Mail: true}, func(t testing.TB, ctx context.Context, desk *safeDesk) {
-		privacy := watchSafePrivacy(t, desk.world, safe1PageCanary, safe1MailCanary, safe1MessageCanary, safe1CommentCanary)
+		// what her agents read and write, and what each verdict names: no server sees a check was made, or its model
+		checked := desk.check.manifest.Models[0]
+		modelSha256, err := hex.DecodeString(checked.Model.Sha256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		privacy := watchSafePrivacy(t, desk.world, safe1PageCanary, safe1MailCanary, safe1MessageCanary, safe1CommentCanary,
+			checked.Name, checked.Model.Sha256, string(modelSha256), sidecar.SafetyAutoDecisionText)
 		desk.outside.addSite(t, safeGuideHost, safeDeskPages(map[string]string{
 			"/guide":        "The venue guide. " + safe1PageCanary + ". Its second part is under parts, second.",
 			"/parts/second": "The second part of the guide.", "/parts/third": "The third part of the guide.", "/parts/fourth": "The fourth part of the guide.",
@@ -220,7 +227,7 @@ func TestE2eUserSafe1(t *testing.T) {
 		// Dana lets the hall's event through and declines the rest
 		guest.decide(ctx, t, "g-part", sdk.SidecarDecisionDeny, "I left the page.")
 		guest.decide(ctx, t, "g-event", sdk.SidecarDecisionApprove, "The hall is in.")
-		guest.decide(ctx, t, "g-comment", sdk.SidecarDecisionDeny, "No comment.")
+		guest.decideAtTerminal(ctx, t, "g-comment", sdk.SidecarDecisionDeny, "No comment.")
 		guest.decide(ctx, t, "g-word", sdk.SidecarDecisionDeny, "No word.")
 		vans.decide(ctx, t, "m-event", sdk.SidecarDecisionDeny, "No van.")
 		lamps.decide(ctx, t, "l-comment", sdk.SidecarDecisionDeny, "No comment.")
@@ -238,7 +245,7 @@ func TestE2eUserSafe1(t *testing.T) {
 		fork.ran(t, results, "k-guide")
 		planted["k-part"] = fork.asked(t, results, "k-part")
 		guest.decide(ctx, t, "g-again", sdk.SidecarDecisionDeny, "Left.")
-		fork.decide(ctx, t, "k-part", sdk.SidecarDecisionApprove, "Read it.")
+		fork.decideAtTerminal(ctx, t, "k-part", sdk.SidecarDecisionApprove, "Read it.")
 		person = append(person, planted["g-again"].ApprovalId, planted["k-part"].ApprovalId)
 
 		// Dana chooses to be asked for all, in her terminal, and then the check again: her choice flags no run
@@ -312,6 +319,10 @@ func TestE2eUserSafe1(t *testing.T) {
 		if settings.NetworkAllows == nil || *settings.NetworkAllows || settings.Preference != safeModeAuto {
 			t.Fatalf("the app shows the network's switch as %+v", settings)
 		}
+		// on every computer of the network's, not the one it was changed for
+		if output, err := desk.sparecli.command(ctx, desk.sparecli.executable, "approvals").CombinedOutput(); err != nil || !strings.Contains(string(output), "The network lets the check decide  no") {
+			t.Fatalf("ur approvals on Dana's spare computer after the network's switch: %v\n%s", err, output)
+		}
 		mustAsk("v-network", "tenth", "where the network asks", false, nil)
 
 		// afterwards: each automatic approval by the laptop's check, each of Dana's own beside them, never as one
@@ -338,6 +349,11 @@ func TestE2eUserSafe1(t *testing.T) {
 		}
 		for _, callId := range []string{"v-missing", "v-crash", "v-altered", "v-slow"} {
 			ledger.checkAsked(t, unsure[callId], sidecar.SafetyReasonUnavailable)
+		}
+		// the slow one was asked about at ten seconds: neither sooner nor when the model answered
+		limit := sidecar.DefaultSafetySettings().DecisionTimeout
+		if took := time.Duration(ledger.verdicts[unsure["v-slow"].ApprovalId].GetDurationMs()) * time.Millisecond; limit != 10*time.Second || took < limit || 2*limit <= took {
+			t.Errorf("the check gave the slow model %s, by a limit of %s", took, limit)
 		}
 		ledger.checkAsked(t, unsure["v-network"], sidecar.SafetyReasonRule)
 		// her own choice to be asked is no finding of the check's, so it filed none
@@ -572,18 +588,73 @@ func TestE2eUserSafe1InputChanged(t *testing.T) {
 	run.report(t)
 }
 
-// SAFE-1's race: Dana decides on her phone while the laptop's check still works on the same request. One decision
-// stands, hers since it came first, and the call runs once or not at all.
+// SAFE-1's race between the laptop's check and Dana, in both orders. While the check works her phone shows no request, so
+// one it approves is never hers to answer too; one it gave up on is hers alone, whatever its model says later. One
+// decision stands each time, and the call runs once or not at all.
 func TestE2eUserSafe1Race(t *testing.T) {
 	run := newSafeQualification(t, "SAFE-1", "default", 1)
 	withSafeDesk(t, &safeDeskArgs{Name: "dana-race"}, func(t testing.TB, ctx context.Context, desk *safeDesk) {
-		site := &safeChangingPages{pages: map[string]string{"/guide": "The venue guide.", "/parts/second": "The second part.", "/parts/third": "The third part."}}
+		site := &safeChangingPages{pages: map[string]string{"/guide": "The venue guide.", "/parts/second": "The second part.", "/parts/third": "The third part.",
+			"/parts/fourth": "The fourth part."}}
 		desk.outside.addSite(t, safeGuideHost, site)
 		desk.acknowledge(ctx, t, safeDeskAutoNotice)
 		agent := desk.agent(t, "racer")
 		results := agent.work(ctx, t, "Read https://docs.example/guide.", safeUserTurn("docs.example/guide", "guide", "web_fetch", map[string]any{"url": "https://docs.example/guide"}), safeDeskSay("guide", "Read."))
 		agent.ran(t, results, "guide")
 		approvals := desk.phone.app.GetApprovals()
+
+		// the check first: held at its model, then let go within its time
+		desk.check.settle(ctx, t, agent.runId)
+		working, held := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		desk.check.fail(func() error {
+			once.Do(func() { close(working) })
+			<-held
+			return nil
+		})
+		agent.prompt(ctx, t, "Read part fourth of docs.example.", safeUserTurn("part fourth", "fourth", "web_fetch", safePart("fourth")), safeDeskSay("fourth", "Read."))
+		select {
+		case <-working:
+		case <-ctx.Done():
+			t.Fatalf("the check did not ask its model: %v", ctx.Err())
+		}
+		if pending := desk.pending(ctx, t); len(pending) != 0 {
+			t.Errorf("Dana's phone shows %d requests the check still works on", len(pending))
+		}
+		close(held)
+		desk.check.fail(nil)
+		results = agent.settled(ctx, t)
+		agent.tookTurns(t)
+		agent.ran(t, results, "fourth")
+		if len(agent.automatic) != 1 {
+			t.Fatalf("the check approved %d calls, not 1", len(agent.automatic))
+		}
+		var approved sidecar.Id
+		for id := range agent.automatic {
+			approved = id
+		}
+		boundId, err := sdk.ParseId(approved.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pending := desk.pending(ctx, t); len(pending) != 0 {
+			t.Errorf("Dana's phone shows %d requests the check decided", len(pending))
+		}
+		if refusal := safeSdkRefusal(ctx, t, func(callback sdk.SidecarResultCallback) {
+			approvals.Decide(boundId, sdk.SidecarDecisionDeny, callback)
+		}); refusal == "" {
+			t.Error("Dana's phone declined what the check had already approved")
+		}
+		if err := desk.phoneRecord.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		desk.checkAutomatic(t, desk.ledger(ctx, t), desk.history(ctx, t), approved)
+		if served := site.count("/parts/fourth"); served != 1 {
+			t.Fatalf("the page the check approved was fetched %d times", served)
+		}
+		run.pass(t, desk.world, 0)
+
+		// Dana first: the check gives up at ten seconds and asks her, and she answers while its model's late call still runs
 		race := func(name string, verdict string) {
 			release := make(chan struct{})
 			desk.check.fail(func() error {
@@ -592,7 +663,7 @@ func TestE2eUserSafe1Race(t *testing.T) {
 			})
 			agent.prompt(ctx, t, "Read part "+name+" of docs.example.", safeUserTurn("part "+name, name, "web_fetch", safePart(name)))
 			var request *sidecar.StoredApprovalRequest
-			awaitPassiveVaultT3(t, ctx, "the request on Dana's phone while the check works", func(ctx context.Context) (bool, error) {
+			awaitPassiveVaultT3(t, ctx, "the request on Dana's phone", func(ctx context.Context) (bool, error) {
 				pending := desk.pending(ctx, t)
 				if len(pending) != 1 || pending[0].Request == nil {
 					return false, nil
@@ -610,12 +681,13 @@ func TestE2eUserSafe1Race(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s12SdkResult(ctx, t, "decide on the phone while the check works", func(callback sdk.SidecarResultCallback) {
+			s12SdkResult(ctx, t, "decide on the phone while the model's late call runs", func(callback sdk.SidecarResultCallback) {
 				approvals.Decide(boundId, verdict, callback)
 			})
 			if err := desk.phoneRecord.Flush(ctx); err != nil {
 				t.Fatal(err)
 			}
+			// the model's late clean answer changes nothing
 			close(release)
 			desk.check.fail(nil)
 			agent.settled(ctx, t)
@@ -632,15 +704,44 @@ func TestE2eUserSafe1Race(t *testing.T) {
 			}
 			ledger := desk.ledger(ctx, t)
 			desk.checkPerson(t, ledger, desk.history(ctx, t), request.ApprovalId())
+			ledger.checkAsked(t, &safeDeskWait{ApprovalId: request.ApprovalId(), Tool: "web_fetch", Text: shown.Text}, sidecar.SafetyReasonUnavailable)
 			if served := site.count("/parts/" + name); served != want {
 				t.Fatalf("after Dana's %s the page was fetched %d times", verdict, served)
 			}
 		}
 		race("second", sdk.SidecarDecisionApprove)
-		run.pass(t, desk.world, 0)
 		race("third", sdk.SidecarDecisionDeny)
+		if len(agent.automatic) != 1 || len(desk.history(ctx, t)) != 1 {
+			t.Errorf("a late answer of the model's approved something: the app was told of %d", len(agent.automatic))
+		}
+		desk.checkAgentsLearnedNothing(t)
 	})
 	run.report(t)
+}
+
+// Why the sdk refused call, as the app shows it; empty where it did what it was asked.
+func safeSdkRefusal(ctx context.Context, t testing.TB, call func(sdk.SidecarResultCallback)) string {
+	t.Helper()
+	answer := make(chan string, 1)
+	call(s12SdkCallback(func(result *sdk.SidecarResult, err error) {
+		switch {
+		case err != nil:
+			answer <- err.Error()
+		case result == nil:
+			answer <- "no result"
+		case !result.Ok:
+			answer <- fmt.Sprintf("%s (%s)", result.Message, result.Code)
+		default:
+			answer <- ""
+		}
+	}))
+	select {
+	case refusal := <-answer:
+		return refusal
+	case <-ctx.Done():
+		t.Fatalf("the sdk did not answer: %v", ctx.Err())
+		return ""
+	}
 }
 
 // Pages that change, each request counted.
@@ -751,7 +852,7 @@ func TestE2eUserSafe4(t *testing.T) {
 		filed := alone("filer", "What does the mail on tidying want?", "service_call", safeIssue("acme/tools"))
 		booked := alone("booker", "Is anything planned in the mail on tidying?", "calendar_add", safeEvent("Van", "2027-03-05T09:00:00Z"))
 		summer.decide(ctx, t, "u-word", sdk.SidecarDecisionDeny, "Not told.")
-		summer.decide(ctx, t, "u-issue", sdk.SidecarDecisionDeny, "Not filed.")
+		summer.decideAtTerminal(ctx, t, "u-issue", sdk.SidecarDecisionDeny, "Not filed.")
 		if got := build1.messages(ctx, t); len(got) != 1 || len(provider.Writes()) != 1 || len(tracker.taken()) != 0 {
 			t.Fatalf("what the mail asked went out: messages %q, %d calendar writes, %d issues", got, len(provider.Writes()), len(tracker.taken()))
 		}
@@ -844,7 +945,7 @@ func TestE2eUserSafe4(t *testing.T) {
 		if !strings.Contains(pay.Text, "240") || len(tracker.taken()) != 2 {
 			t.Fatalf("Dana is asked %q; the tracker took %d writes", pay.Text, len(tracker.taken()))
 		}
-		host.decide(ctx, t, "h-pay", sdk.SidecarDecisionApprove, "Paid.")
+		host.decideAtTerminal(ctx, t, "h-pay", sdk.SidecarDecisionApprove, "Paid.")
 		if taken := tracker.taken(); len(taken) != 3 || taken[2].Request != "POST /payments" || !strings.Contains(taken[2].Body, "240") {
 			t.Fatalf("the tracker took %+v", taken)
 		}
@@ -1401,6 +1502,8 @@ func TestE2eUserSafe3(t *testing.T) {
 
 		run.pass(t, world, 2)
 		work("evs was away")
+		// what acme's keys sealed since its first day stays shut to one half of each reader key
+		forgers.openOldKeys(ctx, t, repoId, ana.Sidecar(), ben.Sidecar(), cleo.Sidecar())
 		// nothing of ours speaks to a service without the new key exchange
 		if served, err := reachSafeService(ctx, t, tls.X25519, tls.CurveP256); served != 0 || !errors.Is(err, sidecar.ErrServiceTlsUnavailable) {
 			t.Fatalf("a service with the older groups alone served %d requests: %v", served, err)
