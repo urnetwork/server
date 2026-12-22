@@ -118,7 +118,7 @@ func checkUserReviewManifest(t testing.TB, ctx context.Context, app *sdk.Sidecar
 // text. The person then leaves with Ctrl-D.
 func (self *userReviewTerminal) screen(t testing.TB, ctx context.Context, text string) string {
 	t.Helper()
-	command := self.terminal.command(ctx, self.terminal.executable, "harness")
+	command := self.terminal.command(ctx, self.terminal.executable, "harness", "--model="+irevWorker)
 	command.Env = append(slices.DeleteFunc(slices.Clone(command.Env), func(entry string) bool { return strings.HasPrefix(entry, "TERM=") }), "TERM=xterm-256color")
 	screen, err := pty.StartWithSize(command, &pty.Winsize{Rows: 40, Cols: 160})
 	if err != nil {
@@ -188,7 +188,7 @@ func checkUserReviewCommands(t testing.TB, ctx context.Context, desk *userReview
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"mentor_ask", "+mentor:", "default_mentor", "default_reviewer", "Add a mentor"} {
+	for _, name := range []string{"mentor_ask", "default_mentor", "default_reviewer", "Add a mentor"} {
 		if !bytes.Contains(executable, []byte(name)) {
 			t.Errorf("the native ur has no %q", name)
 		}

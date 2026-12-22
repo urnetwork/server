@@ -260,7 +260,7 @@ func (self *dueHostDevice) openDesk(ctx context.Context, t testing.TB, instance 
 	if err := daemon.AddSidecar(core.Identity().NetworkId, core); err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range sidecar.HarnessDaemonMethods() {
+	for _, method := range daemon.HarnessMethods() {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}

@@ -84,7 +84,7 @@ func TestE2eUserCache4(t *testing.T) {
 			t.Fatal(err)
 		}
 		harness.SetHost(userBotFileWorkspace(t.TempDir()))
-		methods := append(userCacheHarnessMethods(core), sidecar.DaemonComputeMethods(nil)...)
+		methods := append(userCacheRunHarnessMethods(core), sidecar.DaemonComputeMethods(nil)...)
 		app := net6SdkApp(t, ctx, core, methods)
 		view, err := app.NewHarness("{}")
 		if err != nil {
