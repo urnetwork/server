@@ -1130,7 +1130,7 @@ func TestE2eUserOpen6(t *testing.T) {
 	withUserParStack(t, "dana-open-6", func(t testing.TB, ctx context.Context, stack *userParStack) {
 		notes := newOpen6Notes(ctx, t, stack)
 		version := notes.write(ctx, t, open6Path, open6Text)
-		notes.awaitReader(ctx, t, "phone", stack.phone.app.Core())
+		notes.awaitReader(ctx, t, stack, "phone", stack.phone.app.Core())
 		address := notes.address(open6Path)
 		laptop, phone := &open6Files{device: "laptop", app: stack.desk}, &open6Files{device: "phone", app: stack.phone.app}
 
@@ -1225,7 +1225,7 @@ func TestE2eUserOpen6(t *testing.T) {
 		defer third.close(t)
 		userFindAdmitPhone(ctx, t, stack.laptop, third.app)
 		thirdRecord := userBot5ApprovalReplica(ctx, t, third.app, stack.laptop, stack.vaultId)
-		notes.awaitReader(ctx, t, "tablet", third.app.Core())
+		notes.awaitReader(ctx, t, stack, "tablet", third.app.Core())
 		tablet := openOpen6Screen(t, "tablet", third, nil)
 		if cards, err := (&open6Files{device: "tablet", app: third.app}).cards(t, sidecar.FileOpenArgs{Path: address}); err != nil || len(cards.Cards) != 1 ||
 			!slices.Equal(cards.Cards[0].DraftIds, []string{second.Id}) {
@@ -2008,7 +2008,7 @@ func TestE2eUserOpen10(t *testing.T) {
 		notes := newOpen6Notes(ctx, t, stack)
 		version := notes.write(ctx, t, open6Path, open10Text)
 		phoneCore := stack.phone.app.Core()
-		notes.awaitReader(ctx, t, "phone", phoneCore)
+		notes.awaitReader(ctx, t, stack, "phone", phoneCore)
 		address := notes.address(open6Path)
 		record := &open10Record{stack: stack, notes: notes, seen: map[sidecar.Id]bool{}}
 		lines := &open10Lines{lines: map[string][]string{}}
