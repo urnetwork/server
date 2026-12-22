@@ -77,11 +77,9 @@ func (self *userHomeForwardKeys) DeleteSecret(name string) int32 {
 }
 
 // The device of a phone whose VPN component forwards, for userVariantSettings.PhoneDevice.
-func userHomeForwardDevice(t testing.TB, settings *sdk.DeviceLocalSettings) {
+func userHomeForwardDevice(t testing.TB) *sdk.DeviceLocalSettings {
 	t.Helper()
-	settings.ForwardStateDir = t.TempDir()
-	settings.SetForwardKeyStore(&userHomeForwardKeys{values: map[string]string{}})
-	sdk.EnableForwardingForTest(t, settings)
+	return sdk.NewForwardingDeviceSettingsForTest(t, t.TempDir(), &userHomeForwardKeys{values: map[string]string{}})
 }
 
 // What the phone's VPN component enforces for its own network, nil before it has a role there.
