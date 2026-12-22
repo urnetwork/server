@@ -172,6 +172,10 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 		if _, err := phoneCore.ConfigFollower().Client().WaitFor(ctx, computer.Follower().Client().Pin().GetVersion()); err != nil {
 			t.Fatalf("follow the vault on the phone: %v", err)
 		}
+		// a team member's phone is sealed the vault's key by their computer, some time after it follows the vault
+		awaitPassiveVaultT3(t, ctx, "the phone to hold the vault's key", func(context.Context) (bool, error) {
+			return phoneCore.GkmRepoKeyHeld(self.vaultId), nil
+		})
 		self.phoneRecord = prepareUserBotFileRecord(ctx, t, phoneCore)
 		if self.mail != nil {
 			self.mail.phone = self.phone.app
