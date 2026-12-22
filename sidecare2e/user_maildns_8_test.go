@@ -65,6 +65,10 @@ func TestE2eUserMaildns8(t *testing.T) {
 		acme := openMaildns8Acme(ctx, t, fix)
 		samId, acmeId := sam.network.NetworkId, acme.team.NetworkId
 		fix.begin(ctx, t, samId, acmeId)
+		// a record that a first look misses may still be on its way
+		if prompts := maildnsFixDeskPrompts(acme.read(ctx, t, "ana")); len(prompts) != 0 {
+			t.Errorf("after her domain's first checks Ana is prompted with %v", prompts)
+		}
 
 		// what Sam's phone shows, held to one action at most and to what its prompt may say
 		onPhone := func(want string) *sdk.SidecarMailDomain {
@@ -162,9 +166,6 @@ func TestE2eUserMaildns8(t *testing.T) {
 		onLaptop("hidden")
 
 		// 5. A record is missing at acme's own DNS host: Ana and Ben can fix it, and Cleo sees that they can.
-		if prompts := maildnsFixDeskPrompts(acme.read(ctx, t, "ana")); len(prompts) != 0 {
-			t.Errorf("after one check Ana is prompted with %v", prompts)
-		}
 		fix.checkAfter(ctx, t, maildnsFixRetry, acmeId)
 		ana := acme.read(ctx, t, "ana")
 		section5 := maildnsFixDeskDomain(t, ana, maildns8Domain)
