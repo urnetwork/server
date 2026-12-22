@@ -240,7 +240,7 @@ func newUserFlLaptop(t testing.TB, ctx context.Context, executable string, devic
 	if err != nil {
 		t.Fatal(err)
 	}
-	ingest := mcp.NewIngest(&mcp.IngestArgs{Server: server, Home: home, Record: device.settings.Record,
+	ingest := mcp.NewIngest(&mcp.IngestArgs{Server: server, Home: home, Record: device.settings.Record, FileWatch: device.watch,
 		Restore: mcp.NewRestorePoints(&mcp.RestorePointsArgs{Clock: settings.Clock, Ingest: settings.Ingest, Git: git})})
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -301,9 +301,14 @@ type userFlTerminal struct {
 // question that never came is an error. One that was not expected is declined
 // and is an error too, since the person here agrees to nothing unread.
 func (self *userGatewayCli) converse(ctx context.Context, answers []userFlAnswer, args ...string) *userFlTerminal {
+	return self.converseSized(ctx, nil, answers, args...)
+}
+
+// As converse, on a terminal that has a size, as a person's window has and a shell of another device's needs.
+func (self *userGatewayCli) converseSized(ctx context.Context, size *pty.Winsize, answers []userFlAnswer, args ...string) *userFlTerminal {
 	const yesOrNo = "[y/N] "
 	cmd := self.command(ctx, self.executable, args...)
-	terminal, err := pty.Start(cmd)
+	terminal, err := pty.StartWithSize(cmd, size)
 	if err != nil {
 		return &userFlTerminal{err: fmt.Errorf("open a terminal for ur %v: %w", args, err)}
 	}
@@ -704,6 +709,28 @@ func (self *userFlPhone) awaitBusy(t testing.TB, ctx context.Context, sessionId 
 	return found
 }
 
+// Signs the policy in force again as its next version, with change made to it,
+// publishes it and has each device fetch it.
+func republishUserFlPolicy(t testing.TB, ctx context.Context, world *teeComputeWorld, change func(*sidecar.ComputePolicy), devices ...*userFlDevice) {
+	t.Helper()
+	policy := &sidecar.ComputePolicy{}
+	if err := json.Unmarshal(world.policy.Document, policy); err != nil {
+		t.Fatal(err)
+	}
+	policy.Version = world.policy.Version + 1
+	change(policy)
+	signed, err := world.fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holders := []*computetest.FakePolicyDevice{}
+	for _, device := range devices {
+		holders = append(holders, device.policy)
+	}
+	publishSafetyRoutePolicy(ctx, t, world.directComputeWorld, signed, holders...)
+	world.policy = signed
+}
+
 // The authored texts of the two harness disclosures, as the policy carries them.
 func userFlHarnessDisclosures(t *testing.T) []*sidecar.ComputePolicyDisclosure {
 	t.Helper()
@@ -746,6 +773,7 @@ func attachUserFlPolicy(t testing.TB, ctx context.Context, world *teeComputeWorl
 		if err != nil {
 			t.Fatalf("give %s the signed policy: %v", device.Name, err)
 		}
+		device.policy = policy
 		if device.t3 != nil {
 			// the broker holds no copy of a Community network's configuration (D-CACL-9)
 			world.awaitCallerAt(ctx, running.Identity().NetworkId, device.configVersion())

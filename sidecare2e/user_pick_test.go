@@ -680,6 +680,8 @@ func TestE2eUserPick5(t *testing.T) {
 		noGrok  = "Your team doesn't allow Grok"
 		noEngy  = "Your team doesn't allow engy"
 		noSpace = "Needs 48 GiB of memory; this phone has 8"
+		// the same of her laptop
+		noLaptop = "Needs 48 GiB of memory; this laptop has 16"
 	)
 	qualification := readUserPlanQualification(t, "PICK-5", 2, "hosted")
 	closing := newCaseClose(t, "PICK-5", nil)
@@ -721,7 +723,7 @@ func TestE2eUserPick5(t *testing.T) {
 		}
 		phone.show(t, "Files and data under Show all", all)
 		closing.Screens().Says(phone.name, "Files and data under Show all", signIn, noGrok, noEngy, noSpace)
-		if row := laptop.picker(t, sidecar.PickerFiles, true).Entry(userPickGemma26b); row == nil || row.Disabled != "Needs 48 GiB of memory; this laptop has 16" {
+		if row := laptop.picker(t, sidecar.PickerFiles, true).Entry(userPickGemma26b); row == nil || row.Disabled != noLaptop {
 			t.Errorf("Show all has the desktop's model on the laptop as %+v", row)
 		}
 
@@ -772,13 +774,14 @@ func TestE2eUserPick5(t *testing.T) {
 		window.open(ctx, t, "Model")
 		for _, on := range []bool{false, true} {
 			screen := laptop.awaitShowAll(t, ctx, window, sidecar.PickerChat, on)
-			for _, reason := range []string{noGrok, "Needs 48 GiB of memory; this laptop has 16"} {
+			for _, reason := range []string{noGrok, noLaptop} {
 				if screen.holds(reason) != on {
 					t.Errorf("the terminal's list with Show all %t: %q shown is %t\n%s", on, reason, !on, screen)
 				}
 			}
 			laptop.turnShowAll(t, ctx, window)
 		}
+		closing.Screens().Says(laptop.name, window.agent+"'s Show all", noGrok, noLaptop)
 		laptop.awaitShowAll(t, ctx, window, sidecar.PickerChat, false)
 		window.press(t, userPar12Escape)
 		window.await(ctx, t, "the prompt again", func(screen *userPar12Screen) bool { return screen.prompt() == "> " })
@@ -1153,6 +1156,12 @@ func (self *userPickSeat) declinePick(t testing.TB, ctx context.Context, cli *us
 	terminal.end(t)
 }
 
+// Whether err is the app's word that a run needs a pick first. The app's Harness is the daemon's, so it comes as the text
+// the person reads and as no error of this process.
+func userPickAsksFirst(err error) bool {
+	return err != nil && strings.HasPrefix(err.Error(), sidecar.ErrInferPickRequired.Error())
+}
+
 // The device's open agents.
 func (self *userPickSeat) agents(t testing.TB) []string {
 	t.Helper()
@@ -1276,7 +1285,7 @@ func TestE2eUserPick7(t *testing.T) {
 		first.checkRunning(t, "first-chat", sidecar.PickerChat, userPickGemmaE2b)
 		first.flush(t, ctx)
 		small.awaitRows(t, ctx, userPickQwen, userPickQwenBig)
-		if _, err := small.newAgent(t, ctx, "small-chat", "", ""); !errors.Is(err, sidecar.ErrInferPickRequired) {
+		if _, err := small.newAgent(t, ctx, "small-chat", "", ""); !userPickAsksFirst(err) {
 			t.Errorf("a phone that fits no model opened a chat: %v", err)
 		}
 		small.declinePick(t, ctx, small.consoleTerminal(t, ctx), []string{userPickQwen})
@@ -1317,7 +1326,7 @@ func TestE2eUserPick7(t *testing.T) {
 				row := seat.picker(t, sidecar.PickerHardBug, false).Entry(backed)
 				return row != nil && row.Disabled == userPickSignInGrok && row.Connect == sidecar.PlanIdGrok
 			})
-			if _, err := seat.newAgent(t, ctx, "after-grok", sidecar.PickerHardBug, ""); !errors.Is(err, sidecar.ErrInferPickRequired) {
+			if _, err := seat.newAgent(t, ctx, "after-grok", sidecar.PickerHardBug, ""); !userPickAsksFirst(err) {
 				t.Errorf("%s ran Hard bugs without what Dana picked: %v", seat.name, err)
 			}
 		}
@@ -1557,7 +1566,11 @@ func TestE2eUserPick8(t *testing.T) {
 
 		world.checkCalls(t, ctx, closing, desktop.device, dana.vault, userPickQwen+" tee")
 		unspent()
-		world.checkUnnamed(t)
+		// Dana signs in to no plan, so no company has heard of her, and the scan for secrets is for the world's own
+		if asked := len(world.companies.browser.Requests()) + len(world.companies.chat.Requests()) + userPlanGrokRequests(world.userPlanWorld); asked != 0 {
+			t.Errorf("companies whose plans nobody signed in to took %d requests", asked)
+		}
+		world.checkSecrets(t, nil)
 		closing.finish(ctx, t)
 		qualification.complete()
 	})
