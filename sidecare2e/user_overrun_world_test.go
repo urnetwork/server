@@ -24,6 +24,8 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
+	computeledger "github.com/urnetwork/sidecar/controller"
+	"github.com/urnetwork/sidecar/handler"
 	"github.com/urnetwork/sidecar/mcp"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
@@ -63,6 +65,10 @@ type userOvrSettings struct {
 	FundingNanoUsd int64
 	// Changes the world before it starts.
 	World func(settings *WorldSettings)
+	// Serves a TEE model too, at Chutes, and lets every network use it and search.
+	Tee bool
+	// Puts web search in the world, with a payer of its own.
+	Search bool
 }
 
 // 10.3's five minutes, and a balance no case of one agent empties.
@@ -73,9 +79,13 @@ func defaultUserOvrSettings() *userOvrSettings {
 // The two sellers over the ledger's own schedule.
 type userOvrWorld struct {
 	*directComputeWorld
-	saygm    *computetest.FakeInferenceProvider
-	engine   *parEngine
+	saygm *computetest.FakeInferenceProvider
+	// the local model of every laptop
+	local    *parEngine
 	settings *userOvrSettings
+	// nil in a world without them
+	tee   *teeComputeWorld
+	payer *userPay7Payer
 	// the ur command under test
 	executable string
 }
@@ -161,9 +171,58 @@ func runUserOvr(t *testing.T, name string, settings *userOvrSettings, run func(c
 		defer cancel()
 		engine := newParEngine(t, []*sidecar.InferManifestModel{parModel("par", 200*1024)})
 		clock := &directFixtureClock{schedule: ledger.clock, scheduleStart: ledger.clock.Now()}
-		direct := newExtendedDirectComputeWorld(t, ctx, ledger, clock, userOvrExtension(t, clock, engine))
-		run(ctx, &userOvrWorld{directComputeWorld: direct, saygm: direct.sellers[0].provider, engine: engine, settings: settings, executable: executable})
+		world := &userOvrWorld{local: engine, settings: settings, executable: executable}
+		if extension := userOvrExtension(t, clock, engine); settings.Tee {
+			world.tee = newTeeComputeWorld(t, ctx, ledger, userOvrTeeSettings(clock, extension, settings))
+			world.directComputeWorld = world.tee.directComputeWorld
+			defer func() {
+				if t.Failed() {
+					world.tee.logCalls()
+				}
+			}()
+		} else {
+			world.directComputeWorld = newExtendedDirectComputeWorld(t, ctx, ledger, clock, extension)
+		}
+		world.saygm = world.sellers[0].provider
+		if settings.Search {
+			world.payer = newUserPay7Payer(ctx, world.directComputeWorld)
+			world.takePolicy(ctx)
+		}
+		run(ctx, world)
 	})
+}
+
+// The rules a network of these cases starts with: its members search, and a TEE model may run where nothing proves the
+// network is billed outside the EU.
+const userOvrAclPolicy = `{"grants":[{"src":["autogroup:member"],"dst":["compute:search"],"allow":["query"]}],` +
+	`"evidenceDefault":["device"],"compute":{"providers":["*"],"anonymous_eu":true}}`
+
+// A TEE model with an agent's window beside the two sellers, on the case's schedule.
+func userOvrTeeSettings(clock *directFixtureClock, extension *directComputeExtension, settings *userOvrSettings) *teeComputeWorldSettings {
+	tee := defaultTeeComputeWorldSettings()
+	tee.Clock, tee.Direct, tee.Timeout = clock, extension, settings.Timeout
+	tee.ContextWindow, tee.MaxOutput = 65_536, 4_096
+	tee.FundingNanoUsd, tee.AclPolicy = settings.FundingNanoUsd, userOvrAclPolicy
+	return tee
+}
+
+// Gives a TEE world's broker the policy the payer signed, and starts the broker on it.
+func (self *userOvrWorld) takePolicy(ctx context.Context) {
+	t := self.t
+	t.Helper()
+	if self.tee == nil {
+		return
+	}
+	verifier, err := self.fakePolicy.Verifier(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified, err := verifier.Verify(self.policy.Document, self.policy.Signature, self.clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.tee.verified.Store(verified)
+	self.restartBroker(ctx)
 }
 
 // Moves the broker, the ledger and the sellers to at.
@@ -252,6 +311,8 @@ type userOvrDesk struct {
 	app      *sdk.Sidecar
 	view     *sdk.SidecarHarness
 	events   *parEvents
+	// holds the folder of each of its agents
+	folders string
 	// the provider of each compute_overrun the app heard
 	heard chan string
 	// the questions of its runs answered so far, by agent
@@ -306,13 +367,22 @@ func (self *userOvrWorld) openDesk(ctx context.Context, name string, caller *dir
 		t.Fatalf("install %s's broker client: %v", name, err)
 	}
 	desk := &userOvrDesk{world: self, name: name, caller: caller, keeper: caller.settleOnDevice(t, ctx, self.directComputeWorld),
-		heard: make(chan string, 64), asked: map[sidecar.Id]int{}}
+		folders: t.TempDir(), heard: make(chan string, 64), asked: map[sidecar.Id]int{}}
 	running := caller.device.Sidecar()
 	harness, err := running.Harness()
 	if err != nil {
 		t.Fatal(err)
 	}
-	harness.SetHost(userBotFileWorkspace(t.TempDir()))
+	harness.SetHost(userBotFileWorkspace(desk.folders))
+	if self.payer != nil {
+		if err := running.InstallWebSearchDeploymentForTest(&sidecar.WebSearchDeploymentTestArgs{
+			PolicyStore: caller.policyDevice.Store, PolicyGate: caller.policyDevice.Gate, Pricing: &userPay1Pricing{client: caller.Broker},
+			Broker: userPay7SearchBroker{client: caller.Broker}, Egress: userPay7Egress{parallel: self.payer.parallel},
+			RootCAs: self.payer.parallel.RootCAs(), Clock: self.clock,
+		}); err != nil {
+			t.Fatalf("install %s's web search: %v", name, err)
+		}
+	}
 	directory := ""
 	desk.terminal, directory = safeDeskDaemon(ctx, t, self.executable, running,
 		append(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), userOvrComputeMethods()...)...)
@@ -347,11 +417,18 @@ func (self *userOvrWorld) openDesk(ctx context.Context, name string, caller *dir
 // The laptop's device.
 func (self *userOvrDesk) core() *sidecar.Sidecar { return self.caller.device.Sidecar() }
 
-// Records the person's yes to both sellers' disclosures.
+// Records the person's yes to the disclosure of every provider in the world.
 func (self *userOvrDesk) acknowledge(ctx context.Context) {
 	t := self.world.t
 	t.Helper()
-	for _, id := range []string{directFixtureDisclosure, "inference:saygm"} {
+	ids := []string{directFixtureDisclosure, "inference:saygm"}
+	if self.world.tee != nil {
+		ids = append(ids, "inference:chutes")
+	}
+	if self.world.payer != nil {
+		ids = append(ids, userToolSearchDisclosure)
+	}
+	for _, id := range ids {
 		disclosure, err := self.caller.Disclosures.Disclosure(id)
 		if err != nil {
 			t.Fatalf("read the disclosure %s: %v", id, err)
@@ -602,7 +679,16 @@ type userOvrDana struct {
 func (self *userOvrWorld) openDana(ctx context.Context, name string) *userOvrDana {
 	t := self.t
 	t.Helper()
-	callers := self.addCallersWithFunding(ctx, name, 2, self.settings.FundingNanoUsd)
+	enroll := func(ctx context.Context, name string, count int) []*directComputeCaller {
+		return self.addCallersWithFunding(ctx, name, count, self.settings.FundingNanoUsd)
+	}
+	if self.tee != nil {
+		enroll = self.tee.addTeeCallers
+	}
+	callers := enroll(ctx, name, 2)
+	if self.payer != nil {
+		self.acceptSearchTerms(ctx, callers[0])
+	}
 	devices := &userPay4Devices{directComputeWorld: self.directComputeWorld, laptop: callers[0], phone: callers[1],
 		networkId: callers[0].device.Sidecar().Identity().NetworkId}
 	devices.approval = userPayBudgetApprovals(ctx, self.computeLedgerWorld, devices.laptop.device, devices.phone.device)
@@ -612,6 +698,58 @@ func (self *userOvrWorld) openDana(ctx context.Context, name string) *userOvrDan
 	dana := &userOvrDana{userPay4Devices: devices, desk: self.openDesk(ctx, "Dana", devices.laptop)}
 	dana.desk.acknowledge(ctx)
 	return dana
+}
+
+// Accepts the network's web search clause, as its person does before the first search.
+func (self *userOvrWorld) acceptSearchTerms(ctx context.Context, caller *directComputeCaller) {
+	t := self.t
+	t.Helper()
+	settings := self.computeLedgerWorld.settings
+	clause := computemodel.ComputeTermsClauseText{Clause: computemodel.ComputeTermsClauseWebSearch, Version: 1, Text: "Synthetic web search clause."}
+	t.Cleanup(handler.InstallComputeTermsPublicationForTest(settings, clause))
+	if _, err := computeledger.ComputeRebuild(self.env, ctx, settings, caller.device.Sidecar().Identity().NetworkId, self.inferenceBudgets); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := self.client(caller.device).AcceptTerms(ctx, clause.Version); err != nil {
+		t.Fatalf("accept the web search clause: %v", err)
+	}
+}
+
+// Waits for an agent's latest run to end by itself, with nothing asked, naming words.
+func (self *userOvrDesk) ended(ctx context.Context, agent sidecar.HarnessAgent, count int, words string) {
+	t := self.world.t
+	t.Helper()
+	event := self.events.await(ctx, t, fmt.Sprintf("run %d of %s to end", count, agent.Name()), agent.Id(), count, func(event *sidecar.HarnessEvent) bool {
+		return event.Type == sidecar.HarnessEventAgentSettled
+	})[count-1]
+	stop, message := "", ""
+	event.Decode("stopReason", &stop)
+	event.Decode("errorMessage", &message)
+	if stop != string(sidecar.HarnessStopError) || !strings.Contains(message, words) {
+		t.Fatalf("%s's run ended with %s, %q, want an error naming %q", agent.Name(), stop, message, words)
+	}
+}
+
+// The person's answer to a provider's question in the desktop app.
+func (self *userOvrDesk) answer(ctx context.Context, provider, answer string) {
+	t := self.world.t
+	t.Helper()
+	// the app shows the question before it takes a choice on it
+	self.overruns(ctx, provider)
+	if err := self.app.Compute().AnswerOverrun(provider, answer); err != nil {
+		t.Fatalf("%s answers %s about %s in the app: %v", self.name, answer, provider, err)
+	}
+}
+
+// What the tool call callId told an agent's model.
+func (self *userOvrDesk) told(ctx context.Context, agent sidecar.HarnessAgent, callId string) string {
+	t := self.world.t
+	t.Helper()
+	event := self.events.await(ctx, t, "the answer to "+callId, agent.Id(), 1, func(event *sidecar.HarnessEvent) bool {
+		id := ""
+		return event.Type == sidecar.HarnessEventToolExecutionEnd && event.Decode("toolCallId", &id) && id == callId
+	})[0]
+	return string(event.Field("result"))
 }
 
 // The approval a run waits for, once its app says so.
@@ -642,11 +780,7 @@ func (self *userOvrDesk) askTool(ctx context.Context, agent sidecar.HarnessAgent
 	call.ToolCalls = []*computetest.ScriptedToolCall{{Id: callId, Name: tool, Arguments: arguments}}
 	seller.Script(plan, call, userOvrAnswer(answer))
 	self.prompt(agent, prompt)
-	event := self.events.await(ctx, t, "the answer of "+tool, agent.Id(), 1, func(event *sidecar.HarnessEvent) bool {
-		id := ""
-		return event.Type == sidecar.HarnessEventToolExecutionEnd && event.Decode("toolCallId", &id) && id == callId
-	})[0]
-	return string(event.Field("result"))
+	return self.told(ctx, agent, callId)
 }
 
 // Reads an answer of the app or the command, refusing a coded refusal in its place.
