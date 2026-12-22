@@ -646,6 +646,19 @@ func parClerkApproved(ctx context.Context, t testing.TB, stack *parStack, gate *
 	}
 	userBot4Flush(ctx, t, stack.laptopRecord)
 	approvals := stack.phone.app.GetApprovals()
+	// after the backstop the phone still reads the record of forty launches, which comes before the request's
+	var asked *sidecar.RecordPendingApproval
+	awaitPassiveVaultWithinT3(t, ctx, 90*time.Second, "the clerk's request in the phone's record", func(ctx context.Context) (bool, error) {
+		items, err := stack.phoneRecord.Approvals().Pending(ctx)
+		index := slices.IndexFunc(items, func(item *sidecar.RecordPendingApproval) bool {
+			return item.Request != nil && item.Request.ApprovalId() == approvalId
+		})
+		if err != nil || index < 0 {
+			return false, err
+		}
+		asked = items[index]
+		return true, nil
+	})
 	shown := awaitUserRecordApprovalItem(ctx, t, approvals, approvalId)
 	if shown.Channel != "device" || !strings.Contains(shown.Text, parGuidePath) ||
 		!strings.Contains(shown.Text, fmt.Sprintf("run %s, agent %s", clerk.Run().Id(), clerk.Id())) ||
@@ -655,26 +668,16 @@ func parClerkApproved(ctx context.Context, t testing.TB, stack *parStack, gate *
 	if entry := stack.phoneAgent(ctx, t, "clerk", nil); entry.Run != parIdHex(clerk.Run().Id()) || entry.Parent != lead.Name() {
 		t.Fatalf("the phone does not name the requesting run: %+v", entry)
 	}
-	if asked := stack.events.of(lead.Id(), func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventApprovalPending }); len(asked) != 0 {
+	if others := stack.events.of(lead.Id(), func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventApprovalPending }); len(others) != 0 {
 		t.Fatal("the clerk's request was also shown as its lead's")
 	}
-	items, err := stack.phoneRecord.Approvals().Pending(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	index := slices.IndexFunc(items, func(item *sidecar.RecordPendingApproval) bool {
-		return item.Request != nil && item.Request.ApprovalId() == approvalId
-	})
-	if index < 0 {
-		t.Fatal("the phone's record does not hold the clerk's request")
-	}
-	action := items[index].Request.Action.Action
-	if items[index].Request.Request.GetTainted() || action.GetKind() != uint32(sidecar.SidecarActionAgentConfigWrite) ||
-		!slices.Equal(action.GetRepoId(), repoId.Bytes()) || !slices.Equal(items[index].Request.Request.GetAgentId(), clerk.Id().Bytes()) {
+	action := asked.Request.Action.Action
+	if asked.Request.Request.GetTainted() || action.GetKind() != uint32(sidecar.SidecarActionAgentConfigWrite) ||
+		!slices.Equal(action.GetRepoId(), repoId.Bytes()) || !slices.Equal(asked.Request.Request.GetAgentId(), clerk.Id().Bytes()) {
 		t.Fatal("the signed request is not the clerk's own change")
 	}
 	approveUserRecordAction(ctx, t, approvals, stack.phoneRecord, stack.laptopRecord, gate, approvalId, sdk.SidecarDecisionApprove,
-		stack.phone.app.Core().Identity().SidecarId, items[index].Request)
+		stack.phone.app.Core().Identity().SidecarId, asked.Request)
 	// the change's result is queued for the clerk before its held turn goes on, so one run holds both
 	stack.events.await(ctx, t, "the clerk's result", clerk.Id(), 1, func(event *sidecar.HarnessEvent) bool {
 		steering := []string{}
