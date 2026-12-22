@@ -30,6 +30,7 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/server/task"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -223,7 +224,12 @@ func (self *userTeam8People) open(ctx context.Context, t testing.TB, base *userV
 		native.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 		*each.native = native
 	}
-	// what joining owed goes out by itself, and what follows is counted from here
+	// what joining owed goes out by itself, and what follows is counted from here: the events of the statements so far
+	// follow them by the log's one task, which is pending from before a statement lands until it has run
+	effects := task.RunOnce("config_log_effects", team.NetworkId).String()
+	userRecoveryWait(ctx, t, "the admin events of the team's making", func() (bool, error) {
+		return !task.PendingRunOnceKeys(ctx, []string{effects})[effects], nil
+	})
 	self.mailbox.deliver(ctx, t, team.NetworkId)
 	events := self.events(ctx, t, team.Owner.Root, 0)
 	self.after = events[len(events)-1].Seq

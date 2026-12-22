@@ -19,6 +19,10 @@ package model
 //	           at the tip under the cap, before the mint, so a mint that fails
 //	           leaves an admission its retry finds again by its id. Whether the
 //	           Delegation may admit it is the log's rule alone (the scoped row)
+//	delta      a device that read the log its key's bundle names before it
+//	           signed, as a sidecar does (§5.6), files that admission itself:
+//	           ClientFilesOwnAdmission is what POST /network/config/delta takes
+//	           of a client not admitted yet beside a recovery-signed statement
 //
 // A count is the verifier's, never a request's: what the log holds at the tip
 // api appends at, so two api instances racing an append each count the other's
@@ -31,6 +35,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"google.golang.org/protobuf/proto"
 
@@ -228,6 +233,49 @@ func (self *networkEnrollAdmission) fits(key *networkEnrollKey) error {
 		return errors.New("an admission whose ephemeral flag is not its key's")
 	}
 	return nil
+}
+
+// Whether signedBytes is the admission clientId, not admitted yet, may file for
+// itself in networkId (§5.6, §7.9's local-store caller row; §8.9): a SidecarAdmit
+// a Delegation signed, naming the sidecar the client bound and its identity key,
+// with exactly the tags and the ephemeral mark of the pre-approved key that
+// minted the client, while that key stands and its creator still holds it, its
+// role read now (QD-1199). A revoked key, a removed or demoted creator, a client
+// no pre-approved key minted and any other statement are false; whether the
+// Delegation may admit it is the log's rule alone. The error is a log that could
+// not be read for a creator's owned tags.
+func ClientFilesOwnAdmission(ctx context.Context, networkId server.Id, clientId server.Id, signedBytes []byte) (bool, error) {
+	admission, err := parseNetworkEnrollAdmission(signedBytes)
+	if err != nil {
+		return false, nil
+	}
+	view := GetSidecarIdentityByClient(ctx, networkId, clientId)
+	if view == nil || view.NetworkId != networkId ||
+		!bytes.Equal(admission.admit.GetSidecarId(), sidecar.Id(view.SidecarId).Bytes()) ||
+		!bytes.Equal(admission.admit.GetIdentityPublicKey(), view.IdentityPublicKey) {
+		return false, nil
+	}
+	key := readNetworkEnrollKeyOfClient(ctx, networkId, clientId)
+	if key == nil || admission.fits(key) != nil || !slices.EqualFunc(admission.sortedTagIds(), sortedTagIds(key.tagIds), bytes.Equal) {
+		return false, nil
+	}
+	signIn, _, err := networkEnrollKeyCreator(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	return signIn != nil, nil
+}
+
+// The admission's tag ids in order.
+func (self *networkEnrollAdmission) sortedTagIds() [][]byte {
+	return sortedTagIds(self.admit.GetTagIds())
+}
+
+// A copy of tagIds in order, to compare two sets of them.
+func sortedTagIds(tagIds [][]byte) [][]byte {
+	sorted := slices.Clone(tagIds)
+	slices.SortFunc(sorted, bytes.Compare)
+	return sorted
 }
 
 // Appends an enrollment's admission to the network's log through this

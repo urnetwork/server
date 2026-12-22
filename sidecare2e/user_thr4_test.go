@@ -19,11 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"google.golang.org/protobuf/proto"
-
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
-	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -75,7 +71,7 @@ type thr4Work struct {
 func openThr4Work(ctx context.Context, t testing.TB, desk *thrDesk, loginRemote string) *thr4Work {
 	t.Helper()
 	self := &thr4Work{thrDesk: desk, source: "Claude Code on " + thr4Laptop}
-	thr4NameDevices(ctx, t, desk)
+	desk.nameDevices(ctx, thr4Laptop, thr4Phone)
 	fullName := desk.host.addRepository(ctx, "dana", "app", "marc")
 	for index := range thr4Pulls {
 		if _, err := desk.host.AddMergedPull(ctx, &computetest.FakeGitMergedPullArgs{Repository: fullName, Author: "marc", Title: fmt.Sprintf("Stock shelf %d", index+1),
@@ -172,34 +168,6 @@ func openThr4Work(ctx context.Context, t testing.TB, desk *thrDesk, loginRemote 
 	self.claude.install(ctx, t)
 	self.plant(ctx, t, "core.fsmonitor", "core.hooksPath")
 	return self
-}
-
-// Dana names her devices, in the config that both of them follow.
-func thr4NameDevices(ctx context.Context, t testing.TB, desk *thrDesk) {
-	t.Helper()
-	laptop, phone := desk.desk.device, desk.phone.app.Core()
-	table := &protocol.ConfigNameTable{Names: []*protocol.ConfigName{
-		{SidecarId: laptop.Sidecar().Identity().SidecarId.Bytes(), Name: thr4Laptop},
-		{SidecarId: phone.Identity().SidecarId.Bytes(), Name: thr4Phone},
-	}}
-	encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(table)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// opening the world saved a base too, and the network takes one a minute
-	pin, err := saveWorldBase(ctx, desk.World.settings.RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
-		return laptop.Follower().Client().ConfirmedWriter().SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
-			return head.WithFile(sidecar.ConfigHeadNamesPath, encoded)
-		})
-	})
-	if err != nil {
-		t.Fatalf("name Dana's devices: %v", err)
-	}
-	for _, follower := range []*sidecar.SidecarConfigFollower{laptop.Follower(), phone.ConfigFollower()} {
-		if _, err := follower.Client().WaitFor(ctx, pin.GetVersion()); err != nil {
-			t.Fatalf("follow the devices' names: %v", err)
-		}
-	}
 }
 
 // The laptop's stock git.
@@ -368,16 +336,25 @@ func (self *thr4Work) openAgent(ctx context.Context) sidecar.HarnessAgent {
 	return self.desk.startAgent(ctx, &sidecar.HarnessAgentSpec{Name: "shop", Model: computetest.ScriptedModelDefaultName, Tools: []string{sidecar.HarnessToolThreadsList}, Folder: self.app})
 }
 
-// What no service may hold of the repository, by what it is.
-func (self *thr4Work) private() map[string]string {
-	private := self.host.secrets()
-	private["a stash's message"], private["a pull request's title"], private["a worktree"] = thr4Stash, thr4Pull, thr4Try
-	return private
+// Readies the shared close: what thrDesk.closes says of every THR case, and that her terminal and both devices show each
+// thread that stands.
+func (self *thr4Work) close(ctx context.Context, t testing.TB) {
+	t.Helper()
+	titles := []string{}
+	for _, want := range self.want {
+		titles = append(titles, want.title)
+	}
+	self.desk.mustRun(ctx, "threads")
+	self.closing.terminalSays(titles...)
+	self.closes(ctx, t, 1, map[string]string{"a stash's message": thr4Stash, "a pull request's title": thr4Pull, "a worktree": thr4Try, "a repository's folder": self.app})
+	for _, device := range []string{userToolLaptop, userToolPhone} {
+		self.closing.Screens().Says(device, "open threads", titles...)
+	}
 }
 
 // The session ends in a repository that holds each kind of unmerged work, and her connection reads the host.
 func TestE2eUserThr4(t *testing.T) {
-	runThrDesk(t, "THR-4", "dana", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
+	runThrCase(t, "THR-4", "dana", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
 		desk.host.connect(ctx, desk.desk, "dana")
 		work := openThr4Work(ctx, t, desk, desk.host.CloneUrl("dana/app"))
 		if refs := desk.run(ctx, work.app, "for-each-ref", "refs/remotes/origin/feature/login"); refs != "" {
@@ -422,21 +399,20 @@ func TestE2eUserThr4(t *testing.T) {
 		if ran, err := os.ReadFile(work.marker); err != nil || len(ran) == 0 {
 			t.Errorf("the planted programs mark nothing when git runs them: %v", err)
 		}
-		desk.requirePrivate(t, work.private())
+		work.close(ctx, t)
 	})
 }
 
 // Also: with no connection the remote-tracking refs judge, each thread says how old they are, and #12 is no thread, its
 // branch judged by main alone. Once Dana connects the host, the branch's thread is the pull request's.
 func TestE2eUserThr4Unconnected(t *testing.T) {
-	runThrDesk(t, "THR-4", "dana", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
+	runThrCase(t, "THR-4", "dana", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
 		work := openThr4Work(ctx, t, desk, "origin")
 		work.want = append(work.want, &thr4Thread{what: "unmerged", title: "feature/search: 1 commit not in main", next: "merge feature/search into main", branch: "feature/search", remote: true})
 		fetched := desk.clock.Now().Add(-thr4Fetched)
 		if err := os.Chtimes(filepath.Join(work.app, ".git", "FETCH_HEAD"), fetched, fetched); err != nil {
 			t.Fatal(err)
 		}
-		agent := work.openAgent(ctx)
 		asked := len(desk.host.Requests())
 
 		work.start(ctx, t)
@@ -458,7 +434,7 @@ func TestE2eUserThr4Unconnected(t *testing.T) {
 		}
 		desk.host.checkOnlyReads("dana")
 		work.ranNothing(t, "the session")
-		work.ask(ctx, t, agent)
-		desk.requirePrivate(t, work.private())
+		work.ask(ctx, t, work.openAgent(ctx))
+		work.close(ctx, t)
 	})
 }

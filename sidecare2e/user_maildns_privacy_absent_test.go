@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// The store variant's NAS is a stock `ur` device, which only a build with sidecar_native_s5 has. A row that names the
+// The store variant runs on the helpers of the MAIL cases' store, which only a build with sidecar_native_s5 has. A row that names the
 // variant without the tag is a wrong row, so it fails and does not skip.
 func (self *maildnsPrivate) openStore(t testing.TB) context.Context {
 	t.Helper()

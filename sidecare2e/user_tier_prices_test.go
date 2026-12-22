@@ -2,9 +2,11 @@
 
 // TIER-20's world: a stand-in for Chutes that lists the design's 16 private
 // models of 2026-12-16, Cathedral's own adapter with its guide's rooms, the
-// signed policy that admits them, and compute_provider_prices run each hour of
-// a test clock by the taskworker's registration. The catalog's store, the
-// registry, the API and the device are the real ones.
+// signed policy that admits them on a stand-in for ur.io's serving path, and
+// compute_provider_prices run each hour of a test clock by the taskworker's
+// registration. The api and the taskworker follow the policy and build the job
+// as they do in production. The catalog's store, the registry, the API and the
+// device are the real ones.
 package sidecare2e
 
 import (
@@ -17,7 +19,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -170,8 +171,8 @@ type tierPriceWorld struct {
 	seller   *tierPriceSeller
 	jobClock *sidecartest.FakeClock
 	fake     *computetest.FakeComputePolicy
-	policy   atomic.Pointer[sidecar.ComputePolicy]
-	job      *computeservice.ComputeProviderPricesJob
+	// The serving path the api and the taskworker read the signed policy and its tickets from.
+	host *computetest.FakeTicketHost
 }
 
 func newTierPriceWorld(t testing.TB, ctx context.Context, ledger *computeLedgerWorld) *tierPriceWorld {
@@ -199,25 +200,14 @@ func newTierPriceWorld(t testing.TB, ctx context.Context, ledger *computeLedgerW
 	if self.fake, err = computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Clock: self.jobClock, Seed: t.Name()}); err != nil {
 		t.Fatal(err)
 	}
-	self.signPolicy(1, nil)
+	self.host = self.fake.NewTicketHost()
+	self.publishPolicy(1, nil)
 
 	settings := computeservice.DefaultComputeProviderSettings()
 	settings.Environment = server.RequireEnv()
 	sellers := []computeservice.ComputeProviderId{self.seller.ProviderId, computeservice.ComputeProviderIdCathedral}
 	for _, seller := range sellers {
 		settings.ProviderEnvironments[seller] = []string{settings.Environment}
-	}
-	args := &computeservice.ComputeProviderRegistryArgs{Settings: settings, Db: self.env.Db, Policy: self.policy.Load, Clock: self.jobClock}
-	if err := computeservice.SetComputeProviderRegistryTestAdapters(args, map[computeservice.ComputeProviderId]computeservice.ComputeProviderConstructor{
-		self.seller.ProviderId: func(*computeservice.ComputeProviderArgs) (computeservice.ComputeProvider, error) {
-			return self.seller, nil
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	registry, err := computeservice.NewComputeProviderRegistry(args)
-	if err != nil {
-		t.Fatal(err)
 	}
 	db, err := self.env.Db()
 	if err != nil {
@@ -234,15 +224,34 @@ func newTierPriceWorld(t testing.TB, ctx context.Context, ledger *computeLedgerW
 			t.Fatalf("gate %s: %v", seller, err)
 		}
 	}
-	if self.job, err = computeservice.NewComputeProviderPricesJob(&computeservice.ComputeProviderPricesJobArgs{
-		Registry: registry, Db: db, Policy: self.policy.Load, TeeEligibility: self.eligible, Clock: self.jobClock,
-	}); err != nil {
+	t.Cleanup(controller.Testing_UseComputeTierProviders(t, sellers...))
+	run, err := controller.NewComputeProviderPricesRun(&controller.ComputeProviderPricesArgs{
+		Env: self.env, Clock: self.jobClock,
+		Registry: func(args *computeservice.ComputeProviderRegistryArgs) error {
+			return computeservice.SetComputeProviderRegistryTestAdapters(args, map[computeservice.ComputeProviderId]computeservice.ComputeProviderConstructor{
+				self.seller.ProviderId: func(*computeservice.ComputeProviderArgs) (computeservice.ComputeProvider, error) {
+					return self.seller, nil
+				},
+			})
+		},
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(work.InstallComputeProviderPrices(self.job.Run))
-	// The API filters the list by the policy and sellers its deployment holds.
-	t.Cleanup(controller.InstallComputeTierPolicy(&controller.ComputeTierPolicy{Policy: self.policy.Load, TeeEligibility: self.eligible}))
-	t.Cleanup(controller.Testing_UseComputeTierProviders(t, sellers...))
+	// An hour before the policy is confirmed writes no list.
+	if err := run(ctx); !errors.Is(err, sidecar.ErrComputePolicyUnconfirmed) {
+		t.Fatalf("compute_provider_prices ran with no confirmed policy: %v", err)
+	}
+	t.Cleanup(work.InstallComputeProviderPrices(run))
+	follower, err := self.fake.FollowerSettings(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(controller.InstallComputePolicy(ctx, &controller.ComputePolicyArgs{
+		Settings: follower, Sources: []sidecar.ComputePolicySource{self.host}, Clock: self.jobClock,
+		Open: func(context.Context) bool { return true }, TeeEligibility: self.eligible,
+	}))
+	self.awaitPolicy(ctx, 1)
 	return self
 }
 
@@ -251,9 +260,31 @@ func (self *tierPriceWorld) eligible(_ context.Context, policy *sidecar.ComputeP
 	return policy.NotAfter()
 }
 
-// Signs the policy's next version, which pins the seller's models, says which
-// are community builds and carries what the bench measured of a model's cache.
-func (self *tierPriceWorld) signPolicy(version uint64, measured map[string][]sidecar.InferBenchCache) {
+// Waits until the processes hold version, moving the clock to their next read
+// of the serving path where they hold an earlier one.
+func (self *tierPriceWorld) awaitPolicy(ctx context.Context, version uint64) {
+	t := self.t
+	t.Helper()
+	for {
+		// The follower waits on the clock again only once its pass is done.
+		if err := self.jobClock.AwaitTimers(ctx, 1); err != nil {
+			t.Fatalf("no process follows the policy: %v", err)
+		}
+		policy := controller.InstalledComputePolicy()
+		if policy != nil && policy.Version == version {
+			return
+		}
+		if policy == nil || version < policy.Version {
+			t.Fatalf("the processes hold the policy %+v, wanted version %d", policy, version)
+		}
+		self.jobClock.AdvanceTo(self.jobClock.PendingTimers()[0])
+	}
+}
+
+// Signs the policy's next version and publishes it with a ticket that names it
+// from now on. It pins the seller's models, says which are community builds and
+// carries what the bench measured of a model's cache.
+func (self *tierPriceWorld) publishPolicy(version uint64, measured map[string][]sidecar.InferBenchCache) {
 	t := self.t
 	t.Helper()
 	policy := self.fake.NewPolicy(version)
@@ -268,15 +299,12 @@ func (self *tierPriceWorld) signPolicy(version uint64, measured map[string][]sid
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifier, err := self.fake.Verifier(false)
+	batch, err := self.fake.NewBatch(&computetest.FakeTicketBatchArgs{PolicyVersion: version, Revocation: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	verified, err := verifier.Verify(signed.Document, signed.Signature, self.jobClock.Now())
-	if err != nil {
-		t.Fatalf("verify policy version %d: %v", version, err)
-	}
-	self.policy.Store(verified)
+	self.host.Publish(signed)
+	self.host.Sit(batch)
 }
 
 // Runs the hour's compute_provider_prices as the taskworker dispatches it.

@@ -65,6 +65,7 @@ func TestE2eUserHelp1(t *testing.T) {
 		fixedIn     = "1.4.0"
 	)
 	run := newSafeQualification(t, "HELP-1", "default", 1)
+	t.Cleanup(func() { run.report(t) })
 	withHelp1Desk(t, &help1DeskArgs{Name: "sam-help", StepTimeout: 8 * time.Minute}, func(t testing.TB, ctx context.Context, desk *help1Desk) {
 		privacy := watchSafePrivacy(t, desk.world, slices.Concat(help1Corpus, []string{help1Token(), userHelpPersonText, offlineText, notesText,
 			enclaveText, userHelpBuildText, userHelpMcpText, userHelpReply, fixedText})...)
@@ -403,7 +404,6 @@ func TestE2eUserHelp1(t *testing.T) {
 		}
 		privacy.check(t)
 	})
-	run.report(t)
 }
 
 func awaitUserHelp(t testing.TB, ctx context.Context, phase string, ready func() bool) {
