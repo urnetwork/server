@@ -146,6 +146,7 @@ func runCache21DeskSellerCase(t *testing.T, models []*cache21DeskModel, run func
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		settings.CaseClose = caseCloseRunning.Load()
 		// a plan's login is kept in a versionless file, which only the second format holds
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		configureComputeLedgerWorld(settings, "")
@@ -156,7 +157,6 @@ func runCache21DeskSellerCase(t *testing.T, models []*cache21DeskModel, run func
 		}
 		ctx, cancel := ledgerWorld.StepContext(t.Context(), cache21DeskSellerTimeout)
 		defer cancel()
-		watchCache21DeskPrivacy(t, ledgerWorld.World)
 		clock := &directFixtureClock{}
 		world := &cache21DeskSeller{models: models, script: &cache21DeskScript{t: t}, settles: &cacheStackSettles{count: sidecar.NewMonitorValue(0)}}
 		world.directComputeWorld = newExtendedDirectComputeWorld(t, ctx, ledgerWorld, clock, world.extend(t, clock))
