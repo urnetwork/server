@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os/exec"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,7 +44,7 @@ func runUserStart2Hosted(t *testing.T, run *userVariantRun) {
 	closing := newCaseClose(t, "START-2", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
-		world := newUserStart2Hosted(t, closing)
+		world := newUserStart2World(t, closing, userVariantHosted)
 		defer installSite1DeviceGrant(t)()
 		ctx, cancel := world.World.StepContext(t.Context(), 6*time.Minute)
 		defer cancel()
@@ -208,10 +209,11 @@ func runUserStart2Hosted(t *testing.T, run *userVariantRun) {
 // the phone is then not the laptop's: Dana refuses, and neither the laptop nor the key the api put in its place gets
 // anything.
 func TestE2eUserStart2RefusesASwappedKey(t *testing.T) {
-	reportUserCase(t, "START-2", userVariantHosted)
+	variant := userVariantOfEnv(t, userVariantHosted, userVariantStore)
+	reportUserCase(t, "START-2", variant)
 	closing := newCaseClose(t, "START-2", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world := newUserStart2Hosted(t, closing)
+		world := newUserStart2World(t, closing, variant)
 		defer installSite1DeviceGrant(t)()
 		ctx, cancel := world.World.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
@@ -220,9 +222,24 @@ func TestE2eUserStart2RefusesASwappedKey(t *testing.T) {
 		repoId := openUserStart2Phone(ctx, t, world, saved, "notes")
 		phone := world.Phone
 		phoneId := phone.app.Core().Identity().SidecarId
+		// what stands before the laptop, and what a device nobody approved is held to
+		deviceNames, statements := map[sidecar.Id]string{phoneId: "phone"}, []string{"repo_create by phone"}
+		requireNothing := requireUserStart2Closed
+		if variant == userVariantStore {
+			deviceNames[world.Nas.Binding.SidecarId] = "nas"
+			statements = append([]string{"indexer_set by nas", "sidecar_admit by nas"}, statements...)
+			requireNothing = requireUserStart2Nothing
+		}
 
 		swapped, served := swapUserStart2Key(t, world)
-		laptop, number := loginUserStart2Laptop(ctx, t, world, userVariantLaptop)
+		var laptop *userVariantNative
+		var joining *userVariantTerminal
+		var number string
+		if variant == userVariantStore {
+			laptop, joining, number = joinUserStart2Laptop(ctx, t, world, userVariantLaptop)
+		} else {
+			laptop, number = loginUserStart2Laptop(ctx, t, world, userVariantLaptop)
+		}
 		anchor, err := phone.app.Core().Anchor()
 		if err != nil {
 			t.Fatal(err)
@@ -241,8 +258,14 @@ func TestE2eUserStart2RefusesASwappedKey(t *testing.T) {
 		if served.Load() == 0 || card.SafetyNumber == number {
 			t.Fatalf("the phone shows the laptop's number after %d swapped answers", served.Load())
 		}
-		requireUserStart2Closed(ctx, t, world, laptop, repoId)
-		if state := phone.app.Core().ConfigFollower().Client().VerifiedState(); len(state.SidecarIds()) != 1 {
+		if joining != nil {
+			joining.Answer("no")
+			if words := joining.Finish(); !strings.Contains(words, "declined") {
+				t.Fatalf("the refused laptop does not keep its own storage: %q", words)
+			}
+		}
+		requireNothing(ctx, t, world, laptop, repoId)
+		if state := phone.app.Core().ConfigFollower().Client().VerifiedState(); len(state.SidecarIds()) != len(deviceNames) {
 			t.Fatalf("the network holds %d devices after the refusal", len(state.SidecarIds()))
 		}
 		closing.Effects().Refused("admission to "+world.Network.Name, "laptop")
@@ -252,22 +275,22 @@ func TestE2eUserStart2RefusesASwappedKey(t *testing.T) {
 		closing.Screens().Showed("phone", "saved note", string(file.Data))
 		closing.Screens().Says("phone", "saved note", saved)
 		closing.expect(&caseNetwork{
-			network: world.Network, client: phone.app.Core().ConfigFollower().Client(),
-			deviceNames: map[sidecar.Id]string{phoneId: "phone"},
+			network: world.Network, client: phone.app.Core().ConfigFollower().Client(), community: variant == userVariantStore,
+			deviceNames: deviceNames,
 			files: []*caseRepoFile{{
 				repo: phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())), path: userStart2SavedPath,
 				versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(saved)}},
 			}},
-			statements: []string{"repo_create by phone"},
+			statements: statements,
 		})
 		closing.finish(ctx, t)
 	})
 }
 
-// START-2's hosted services and their front, before Dana has an account.
-func newUserStart2Hosted(t testing.TB, closing *caseClose) *userVariantWorld {
+// START-2's services and their front, before Dana has an account.
+func newUserStart2World(t testing.TB, closing *caseClose, variant string) *userVariantWorld {
 	t.Helper()
-	settings := DefaultUserVariantSettings(userVariantHosted)
+	settings := DefaultUserVariantSettings(variant)
 	settings.Laptop = false // she adds it in the case
 	settings.PhoneComponents = []string{sdk.SidecarComponentEvs, sdk.SidecarComponentSockets}
 	settings.Configure = append(settings.Configure, closing.join)
@@ -278,14 +301,20 @@ func newUserStart2Hosted(t testing.TB, closing *caseClose) *userVariantWorld {
 	return world
 }
 
-// Dana's account and her phone, the network's first device, with one note in a repo of hers.
+// Dana's account and her phone, the network's first device or on Community the first beside her NAS, with one note in a
+// repo of hers.
 func openUserStart2Phone(ctx context.Context, t testing.TB, world *userVariantWorld, note string, repoName string) *sdk.Id {
 	t.Helper()
 	world.SignUp(ctx, t)
-	phone := world.NewPhone(ctx, t)
-	enrollUserStart1Phone(ctx, t, phone, 1)
-	awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
-	world.StandPhone(ctx, t)
+	if world.Settings.Variant == userVariantHosted {
+		phone := world.NewPhone(ctx, t)
+		enrollUserStart1Phone(ctx, t, phone, 1)
+		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
+		world.StandPhone(ctx, t)
+	} else {
+		world.OpenDevices(ctx, t)
+	}
+	phone := world.Phone
 	repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
 		phone.app.GetEvs().CreateRepo("general", repoName, false, callback)
 	}))
@@ -485,8 +514,8 @@ func readUserStartHead(ctx context.Context, app *sdk.Sidecar, repoId *sdk.Id, pa
 	return received.String(), err
 }
 
-// The api answers the phone's reads of any other device's identity with a whole binding of a key of its own. Answers
-// that key and how many answers it changed.
+// The api answers the phone's reads of the identity of any device its network does not hold yet with a whole binding of a
+// key of its own. Answers that key and how many answers it changed.
 func swapUserStart2Key(t testing.TB, world *userVariantWorld) ([]byte, *atomic.Int64) {
 	t.Helper()
 	phone := world.Phone.app.Core().Identity()
@@ -519,8 +548,12 @@ func swapUserStart2Key(t testing.TB, world *userVariantWorld) ([]byte, *atomic.I
 		if json.Unmarshal(body, &answer) != nil || json.Unmarshal(body, &record) != nil {
 			return nil, errors.New("api answered no identity")
 		}
-		own := strings.HasSuffix(request.URL.Path, "/"+phone.SidecarId.String()) || record.SidecarId != nil && *record.SidecarId == phone.SidecarId
-		if !own {
+		state := world.Phone.app.Core().ConfigFollower().Client().VerifiedState()
+		held := record.SidecarId != nil && state.SidecarRow(*record.SidecarId) != nil
+		if named, err := sidecar.ParseId(path.Base(request.URL.Path)); err == nil && state.SidecarRow(named) != nil {
+			held = true
+		}
+		if !held {
 			if answer["identity_public_key"], err = json.Marshal(swapped); err != nil {
 				return nil, err
 			}
