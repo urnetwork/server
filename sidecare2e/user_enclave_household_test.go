@@ -30,6 +30,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -37,7 +38,9 @@ const userEncCalendarCard = "calendar_write"
 
 func TestE2eUserEnc3(t *testing.T) {
 	qualification := readUserToolQualification(t, "ENC-3")
+	closing := newCaseClose(t, "ENC-3", nil)
 	settings := newUserEncSettings("dana-enc3")
+	settings.ConfigureWorld = closing.join
 	settings.Measured, settings.Models, settings.Timeout = newUserTeeEnclaves(t), userEncWideModels(), 9*time.Minute
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
@@ -46,6 +49,11 @@ func TestE2eUserEnc3(t *testing.T) {
 			visit   = "Fitting"
 		)
 		desk := world.desk
+		world.public.expectImportWindows(closing)
+		// no device shows a password back
+		for kind, password := range map[string]string{"calendar password": userCalendarPassword, "new calendar password": userCalendarNewPassword} {
+			closing.currentCapture().Forbid(kind, []byte(password))
+		}
 		calendar := keepUserTool3(ctx, t, world.userToolWorld, startUserToolServices(t, world.public))
 		calendar.saveOnPhone(userTool3Label, userCalendarPassword, "Personal")
 		// a stranger's words, as an invitation puts them in anyone's calendar
@@ -58,6 +66,7 @@ func TestE2eUserEnc3(t *testing.T) {
 
 		// Her desk admits the enclave, which then reads what her devices read, and may decide nothing for her.
 		room, _ := world.create(ctx, t, name, false, "--egress=auto")
+		world.expectRoomEnds(closing, room)
 		guest, target := room.room.guest.Sidecar(), room.at()
 		state := desk.core.ConfigFollower().Client().State()
 		admission, agents := sidecar.ConfigRowEnclaveAdmission(state.SidecarRow(target.SidecarId))
@@ -106,8 +115,9 @@ func TestE2eUserEnc3(t *testing.T) {
 		)...)
 		turn := phone.ask(ctx, t, secretary, book)
 		if read := turn.call(t, "week"); read.failed || !strings.Contains(read.text, "hyssop canary") || !private(secretary) || !phone.run(t, secretary).Tainted() {
-			t.Fatalf("the enclave's agent read %s, private %t", read.text, private(secretary))
+			t.Fatalf("the enclave's agent read %s, private %t, tainted by %v", read.text, private(secretary), phone.run(t, secretary).TaintReasons())
 		}
+		userEncShowed(closing, "phone", "the week the enclave's agent read", turn.call(t, "week").text, map[string]string{"invitation": "hyssop canary"})
 		if events := calendar.events(); events[visit] != nil {
 			t.Error("the event stood before Dana approved it")
 		}
@@ -286,9 +296,8 @@ func TestE2eUserEnc3(t *testing.T) {
 		runId := tailor.Run().Id()
 		qualification.interruptRead(ctx, t, world.World, world.phoneRecord.SessionReader(), world.vaultId, runId)
 		world.requireHistory(ctx, t, runId, "tansy canary")
-		values := map[string]string{"ENC-3 invitation": "hyssop canary", "ENC-3 plan": "tansy canary", "ENC-3 calendar password": userCalendarPassword,
-			"ENC-3 new calendar password": userCalendarNewPassword}
-		world.requirePrivate(t, values)
+		userEncShowed(closing, "phone", "the desktop's run", world.historyText(ctx, t, runId), map[string]string{"plan": "tansy canary"})
+		world.finishClose(ctx, t, closing, room)
 		qualification.hold()
 	})
 }
@@ -296,9 +305,12 @@ func TestE2eUserEnc3(t *testing.T) {
 // Dana's enclave holds her mailbox as her other devices do, and at its stop the mailbox moves to keys it never holds.
 func TestE2eUserEnc3Mailbox(t *testing.T) {
 	settings := newUserEncSettings("dana-enc3-mail")
+	closing, reporter := newUserImportPartClose(t, "ENC-3", settings)
+	closing.leaveOut(userEncLetterMoney, sidecartest.CaseCheckMoney)
 	settings.Mail = true
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const name, body = "mailroom", "The borage canary: come for the fitting on that day at ten."
+		world.public.expectImportWindows(closing)
 		world.saveMailPolicy(ctx, t)
 		letter := world.mail.deliver(ctx, t, &userToolLetter{From: "bo@tailor.example", Subject: "The fitting", Body: body})
 		month, uid, _ := strings.Cut(letter, "/")
@@ -308,11 +320,13 @@ func TestE2eUserEnc3Mailbox(t *testing.T) {
 			t.Fatalf("the letter's id is %q: %v", letter, err)
 		}
 		room, _ := world.create(ctx, t, name, false, "--egress=auto")
+		world.expectRoomEnds(closing, room)
 		mail, err := room.room.guest.Sidecar().Mail()
 		if err != nil {
 			t.Fatal(err)
 		}
 		var lastErr error
+		shown := ""
 		defer func() {
 			if lastErr != nil {
 				t.Logf("the enclave last read the letter: %v", lastErr)
@@ -326,6 +340,7 @@ func TestE2eUserEnc3Mailbox(t *testing.T) {
 			if !strings.Contains(read.Text, "borage canary") {
 				return false, fmt.Errorf("the enclave read the letter as %q", read.Text)
 			}
+			shown = read.Text
 			return true, nil
 		})
 		if found := room.holding(t, "borage canary", world.mail.mailbox.Address); len(found) != 0 {
@@ -334,7 +349,9 @@ func TestE2eUserEnc3Mailbox(t *testing.T) {
 		world.requireStopTakesKeys(ctx, t, name, room, map[string]sidecar.Id{"mailbox": world.mail.mailbox.MailboxId}, func() {
 			world.mail.deliver(ctx, t, &userToolLetter{From: "bo@tailor.example", Subject: "The hem", Body: "The hem is ready."})
 		})
-		world.requirePrivate(t, map[string]string{"ENC-3 letter": "borage canary"})
+		userEncShowed(closing, "the enclave", "the letter", shown, map[string]string{"letter": "borage canary"})
+		world.finishClose(ctx, t, closing, room)
+		reporter.checked = true
 	})
 	endUserImportPart(t, "ENC-3", "a network with mail has a policy document, and under one no device, the sponsor's own included, may manage an "+
 		"enclave's agents (sshDeviceGrant.authorized takes a requested grant alone, which QD-2083 gives to other members only), so no run in the "+

@@ -207,7 +207,7 @@ func newUserHome9Push(ctx context.Context, t testing.TB, home *userHome9, device
 	push := &userLifeWakePhone{
 		userRecordApprovalWake: &userRecordApprovalWake{
 			redis: host.Redis, clientId: connect.Id(identity.ClientId), settled: make(chan *pushservice.WakeSettled, 64),
-			vendor: sidecartest.NewFakeWakeVendor(sdk.SidecarPushPlatformApns, host.ClockOrReal()),
+			vendor: newCaseWakeVendor(home.World, sdk.SidecarPushPlatformApns),
 		},
 		phone: device.userSdkPhone, platform: sdk.SidecarPushPlatformApns, sidecarId: identity.SidecarId,
 	}

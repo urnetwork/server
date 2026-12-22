@@ -110,14 +110,15 @@ func help1Policy(t testing.TB, policy *sidecar.ComputePolicy, host string, versi
 	words.Private = []string{"Everything else in your workspace stays on your devices."}
 }
 
-// Runs a test at a desk of Sam's, whose network's policy names the workspace.
+// Runs a test at a desk of Sam's, whose network's policy names the workspace. The shared close ends it; the test itself
+// watches for what the network's servers may not see.
 func withHelp1Desk(t *testing.T, args *help1DeskArgs, run func(t testing.TB, ctx context.Context, desk *help1Desk)) {
 	t.Helper()
 	desk := &help1Desk{name: args.Name, rings: map[string]*sidecar.SupportLog{}, watching: make(chan struct{}, 64)}
 	settings := DefaultSafeDeskSettings()
 	settings.StepTimeout = args.StepTimeout
 	withSafeDesk(t, &safeDeskArgs{
-		Name: args.Name, Settings: settings, Port: 443,
+		Case: "HELP-1", Privacy: safeCloseWatched, Name: args.Name, Settings: settings, Port: 443,
 		Manifest: func(manifest *sidecar.InferManifest) { manifest.Support = true },
 		Policy:   func(policy *sidecar.ComputePolicy) { help1Policy(t, policy, help1Host, 1, help1Provider) },
 		Opened: func(ctx context.Context, t testing.TB, world *World) {
@@ -433,6 +434,8 @@ func (self *help1Desk) openEnclave(ctx context.Context, t testing.TB, files map[
 	self.policies = append(self.policies, policy)
 	guest := &WorldNetwork{T3Network: self.network.T3Network, Clients: []*sidecart3.T3Device{device}}
 	awaitWorldRepoKeys(t, ctx, self.world, guest, self.vaultId)
+	// no measured boot starts this enclave's daemon, whose reader is what tells it Sam's switches
+	sidecar.ReadSupportSponsorForTest(t, core, enclave.id)
 	record := bindUserMailApprovalRecord(ctx, t, device, self.vaultId)
 	gate, err := self.world.InstallApprovalGate(ctx, device)
 	if err != nil {
@@ -587,8 +590,9 @@ func help1Private(t testing.TB, what string, data []byte) {
 	}
 }
 
-// Holds that a log bundle the workspace was sent names the daemon's start and holds none of what was planted.
-func help1Bundle(t testing.TB, what string, compressed []byte) *sidecar.SupportLogBundleDocument {
+// Holds that a log bundle the workspace was sent names event, as "component.code", which its computer logged, and holds
+// none of what was planted.
+func help1Bundle(t testing.TB, what string, compressed []byte, event string) *sidecar.SupportLogBundleDocument {
 	t.Helper()
 	document, err := sidecar.SupportLogBundleOpen(compressed, sidecar.DefaultSupportSettings().BundleMaxByteCount)
 	if err != nil {
@@ -599,10 +603,10 @@ func help1Bundle(t testing.TB, what string, compressed []byte) *sidecar.SupportL
 		t.Fatal(err)
 	}
 	help1Private(t, what, encoded)
-	if !slices.ContainsFunc(document.Events, func(event *sidecar.SupportLogBundleEvent) bool {
-		return event.Component == "daemon" && event.Code == "started"
+	if !slices.ContainsFunc(document.Events, func(logged *sidecar.SupportLogBundleEvent) bool {
+		return logged.Component+"."+logged.Code == event
 	}) {
-		t.Fatalf("%s does not name the daemon's start: %s", what, encoded)
+		t.Fatalf("%s does not name %s: %s", what, event, encoded)
 	}
 	return document
 }

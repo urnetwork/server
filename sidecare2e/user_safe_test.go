@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -1533,8 +1534,15 @@ func TestE2eUserSafe3(t *testing.T) {
 		}
 		// theirs are every head alarm of the case: a device nobody lied to raises none
 		headAlarms := int(headAlarmCount.Load())
-		if err := closing.Surprises().Expect("two devices are each served a second entry at one position of acme's log, and say so at every read of it until they are taken out and switched off",
-			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+"\\b", headAlarms, headAlarms); err != nil {
+		const servedTwice = "two devices are each served a second entry at one position of acme's log, and say so at every read of it until they are taken out and switched off"
+		if err := closing.Surprises().Expect(servedTwice, sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+"\\b",
+			headAlarms, headAlarms); err != nil {
+			t.Fatal(err)
+		}
+		// and each alarm has its line in the device's log
+		if err := closing.Surprises().Expect(servedTwice, sidecartest.CaseSurpriseError,
+			`\[config\]`+regexp.QuoteMeta(team.NetworkId.String())+` run refused at \d+: (a second A_n at a position this log holds|prev_chain is not this log's A_n)$`,
+			headAlarms, headAlarms); err != nil {
 			t.Fatal(err)
 		}
 

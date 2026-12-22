@@ -244,8 +244,8 @@ func (self *WorldDnsHosts) start() error {
 	return nil
 }
 
-// The rota's service, the watcher's pager sender and the two signals RunMonitor runs, until the world closes.
-func (self *WorldDnsHosts) startMonitor() {
+// The rota's service and the watcher's pager sender, until the world closes.
+func (self *WorldDnsHosts) startPager() {
 	now := func() time.Time {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -264,6 +264,11 @@ func (self *WorldDnsHosts) startMonitor() {
 		defer cancel()
 		self.notifier.Close(ctx)
 	})
+}
+
+// The rota and the two signals RunMonitor runs, until the world closes.
+func (self *WorldDnsHosts) startMonitor() {
+	self.startPager()
 	self.signals = []monitor.Signal{
 		monitor.Testing_NewSharedMailDnsSignal(func() *dnsservice.DnsSettings { return self.dnsSettings }, &monitor.DnsCanarySettings{
 			Source: dnsservice.DnsCanarySourceSite, ApiUrl: self.world.T3().Api().ServiceOrigin("dns"), Bearer: self.world.credentials.dnsMonitorBearer,

@@ -155,6 +155,7 @@ func TestE2eUserBw12(t *testing.T) {
 		}
 		// One message rescued: the laptop opens it now, files it in Trash's Blocked, and Dana moves it out on her phone.
 		bounded.Store(false)
+		bw.restartsBw9(t)
 		laptop.Stop(ctx, t)
 		laptop.Start(ctx, t)
 		rescued := phone.awaitBw9Messages(ctx, t, "trash", slipped.Message.Subject, 1)[0]
