@@ -121,6 +121,8 @@ func settlementReadFinancialArm(
 	for index := 1; index < len(balanceIds); index++ {
 		balanceIds[index] = server.NewId()
 	}
+	// the owner sends its read bound to the contract's day
+	original = renderContractIdDays(original, fixture.contractId)
 	siblingId := server.NewId()
 	const siblingReservation = int64(17)
 	server.Tx(ctx, func(tx server.PgTx) {

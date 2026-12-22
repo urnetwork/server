@@ -538,6 +538,15 @@ func flushTransferDebitsInOwnerTurn(ctx context.Context, run *server.PgOwnedRun,
 	return
 }
 
+// Settles the escrow rows of a batch's contracts, bound to the days of the
+// batch (contract_id_day_bound.go): each contract id comes from the unnested
+// rows, so without the bound even a custom plan keeps every escrow partition.
+var transferDebitSettleEscrowsSql = `UPDATE transfer_escrow AS escrow
+       SET settled=true,settle_time=COALESCE(escrow.settle_time,clock_timestamp() AT TIME ZONE 'UTC'),payout_byte_count=entry.amount
+       FROM unnest($2::uuid[],$3::bigint[]) AS entry(contract_id,amount)
+       WHERE escrow.balance_id=$1 AND escrow.contract_id=entry.contract_id AND ` + contractIdDaysBoundSql("escrow.contract_id") + `
+           AND escrow.redis_reserved AND NOT escrow.settled`
+
 // One batch on the balance owner's admitted run. Owning the run, the batch
 // never waits between its apply and its cleanup, and no other owner of the
 // grant runs between them. SKIP LOCKED keeps the compatibility guard against
@@ -604,10 +613,7 @@ func flushTransferDebitBatch(ctx context.Context, run *server.PgOwnedRun, balanc
 			}
 			// Repair a lost metadata post from durable consumption, independently of
 			// payout eligibility. Retention may already have removed the contract row.
-			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_escrow AS escrow
-       SET settled=true,settle_time=COALESCE(escrow.settle_time,clock_timestamp() AT TIME ZONE 'UTC'),payout_byte_count=entry.amount
-       FROM unnest($2::uuid[],$3::bigint[]) AS entry(contract_id,amount)
-       WHERE escrow.balance_id=$1 AND escrow.contract_id=entry.contract_id AND escrow.redis_reserved AND NOT escrow.settled`, balanceId, ids, amounts))
+			server.RaisePgResult(tx.Exec(ctx, renderContractIdDays(transferDebitSettleEscrowsSql, ids...), balanceId, ids, amounts))
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_debit_journal SET applied=true WHERE balance_id=$1 AND contract_id=ANY($2) AND NOT applied`, balanceId, ids))
 		}, server.TxReadCommitted, &phase)
 		operation = ""

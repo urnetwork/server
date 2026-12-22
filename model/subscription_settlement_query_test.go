@@ -183,14 +183,19 @@ func TestSettlementReadAvoidsParallelStartup(t *testing.T) {
 			server.Raise(conn.QueryRow(ctx, `SELECT md5('synthetic-contract:0')::uuid`).Scan(&legacyId))
 			for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
 				server.RaisePgResult(conn.Exec(ctx, "SELECT set_config('plan_cache_mode',$1,false)", mode))
-				for _, query := range []struct{ name, sql string }{
-					{name: "legacy", sql: baseline},
-					{name: "owning", sql: settlementEscrowReadSql},
+				// With no histogram each of the owning read's two day bounds is
+				// estimated at a third of the controlled estimate.
+				for _, query := range []struct {
+					name, sql     string
+					estimatedRows float64
+				}{
+					{name: "legacy", sql: baseline, estimatedRows: 20000},
+					{name: "owning", sql: renderContractIdDays(settlementEscrowReadSql, thinId), estimatedRows: 20000 / 9},
 				} {
 					server.RaisePgResult(conn.Exec(ctx, "PREPARE settlement_read_plan(uuid) AS "+rewrite(query.sql)))
 					work := settlementReadExplain(ctx, conn, "EXECUTE settlement_read_plan('"+thinId.String()+"'::uuid)")
 					server.RaisePgResult(conn.Exec(ctx, "DEALLOCATE settlement_read_plan"))
-					if work.rows != 1 || work.estimatedRows < 20000 {
+					if work.rows != 1 || work.estimatedRows < query.estimatedRows {
 						t.Fatalf("%s/%s did not retain the controlled estimate and one-row result", mode, query.name)
 					}
 					t.Logf("%s/%s estimated_rows=%.0f rows=%d buffers=%d planned=%d launched=%d", mode, query.name,
@@ -222,7 +227,7 @@ func TestSettlementReadAvoidsParallelStartup(t *testing.T) {
 				if len(want) != geometry.rows {
 					t.Fatalf("synthetic geometry %s rows=%d want=%d", geometry.name, len(want), geometry.rows)
 				}
-				got := settlementReadRows(ctx, conn, rewrite(settlementEscrowReadSql), geometry.contractId)
+				got := settlementReadRows(ctx, conn, rewrite(renderContractIdDays(settlementEscrowReadSql, geometry.contractId)), geometry.contractId)
 				if geometry.name == "equal_expiry_mixed_prices" {
 					compare := func(a, b settlementReadRow) int { return a.balanceId.Cmp(b.balanceId) }
 					slices.SortFunc(want, compare)

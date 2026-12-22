@@ -760,8 +760,10 @@ func TestSettlementMatchesSequentialSettlement(t *testing.T) {
 				// A refusal between the second round trip's statements comes
 				// after all of them (readSettlementRowsInTx); only those may
 				// follow what the sequential settlement sent.
-				second := []string{contractParticipantStreamSql, contractParticipantExtenderSql,
-					renderContractIdDays(settlementReservationRowsSQL, contractId), settlementEscrowReadSql}
+				second := []string{}
+				for _, sql := range []string{contractParticipantStreamSql, contractParticipantExtenderSql, settlementReservationRowsSQL, settlementEscrowReadSql} {
+					second = append(second, renderContractIdDays(sql, contractId))
+				}
 				for _, statement := range batchedRaw[len(batchedRaw)-(len(got)-len(want)):] {
 					if !slices.Contains(second, statement.sql) {
 						t.Fatalf("scenario %d %+v refused (%s) after sending %s", index, scenario, sequential.Err, settlementStatementName(statement.sql))
@@ -1018,7 +1020,7 @@ func settleEscrowWithOptionsInTxSequential(ctx context.Context, tx server.PgTx, 
 	// date, ascending; take from the earlier before the later
 	result, err = tx.Query(
 		ctx,
-		settlementEscrowReadSql,
+		renderContractIdDays(settlementEscrowReadSql, contractId),
 		contractId,
 	)
 
