@@ -94,7 +94,7 @@ func newQuotaDowngradeNames(t testing.TB, name string, deviceCount int) *quotaDo
 	}
 	self.cache = cache
 	self.closes = append(self.closes, closeCache)
-	if self.network, err = self.world.AddNetwork(ctx, name, deviceCount, nil); err != nil {
+	if self.network, err = self.world.AddNetworkBeforeMove(ctx, name, deviceCount, nil); err != nil {
 		self.close()
 		t.Fatal(err)
 	}
