@@ -26,6 +26,7 @@ TestE2eUserTier20Page	site	mmm/ur.io/react
 TestE2eUserStart1	host-table	store5
 TestE2eUserStart2	host-table	store5
 TestE2eUserStore1	host-table	store5
+TestE2eUserSafe3	host-table	store5
 TestE2eUserInst1	host-table	store5
 TestE2eUserInst2	host-table	store5
 TestE2eUserInst3	host-table	store5
