@@ -248,11 +248,46 @@ func (self *dueStack) role(model string) *dueRole {
 	return &dueRole{stack: self, model: model, count: len(self.calls(model))}
 }
 
-// The requests a model has had, oldest first.
+// What the Harness asks an agent's own model to do with a delivery whose task, in the person's words, names a file the
+// agent read or wrote, or asks for a report (§31.9).
+const dueGrading = "Grade the result. Take the person's words first"
+
+// Whether a request is that one, which no turn of the agent's conversation answers.
+func dueGrades(request *sidecar.InferRequest) bool {
+	if len(request.Messages) == 0 {
+		return false
+	}
+	last := request.Messages[len(request.Messages)-1]
+	return last.Role == sidecar.InferRoleUser && strings.Contains(last.Text(), dueGrading)
+}
+
+// Scripts a model's grade of one delivery, before it: every criterion met, each with a quote of the result, or of the
+// source where facts are graded.
+func dueGrade(t testing.TB, scripts *computetest.ScriptedModel, model, result, source string) {
+	t.Helper()
+	rows := []map[string]any{}
+	for _, category := range []string{"delivery", "shape", "faithfulness", "consistency", "usability", "finish"} {
+		quote := result
+		if category == "faithfulness" {
+			quote = source
+		}
+		rows = append(rows, map[string]any{"category": category, "criterion": "It does what was asked", "met": true, "evidence": quote})
+	}
+	grade, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := scripts.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: dueGrading},
+		Text: []string{string(grade)}, Usage: &sidecar.InferUsage{InputTokens: 90, OutputTokens: 12}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The requests of a model's agents, oldest first.
 func (self *dueStack) calls(model string) []*sidecar.InferRequest {
 	requests := []*sidecar.InferRequest{}
 	for _, call := range self.model.Calls() {
-		if call.Name == model {
+		if call.Name == model && !dueGrades(call.Request) {
 			requests = append(requests, call.Request)
 		}
 	}
@@ -437,7 +472,7 @@ func (self *dueDesk) files(t testing.TB, path string) []string {
 func (self *dueDesk) workspaceHolds(t testing.TB, path, text string) {
 	t.Helper()
 	if texts := self.files(t, path); !slices.Contains(texts, text) {
-		t.Fatalf("the agents' folders hold %s as %q", path, texts)
+		t.Fatalf("the agents' folders hold %s as %q\n%s", path, texts, self.tails())
 	}
 }
 

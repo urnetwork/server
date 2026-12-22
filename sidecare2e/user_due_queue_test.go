@@ -173,23 +173,31 @@ func (self *dueDesk) waitingOn(prefix, row string) map[string]sidecar.HarnessWai
 	return causes
 }
 
-// Waits until Dana's phone shows this many of the lead's children in each state.
-func (self *dueDesk) phoneCounts(ctx context.Context, t testing.TB, parent string, want map[string]int) {
+// Waits until Dana's phone lists each of these children below the lead, waiting. A child whose model has yet to answer
+// waits too, so the state alone tells no queued child from one at work.
+func (self *dueDesk) phoneShowsQueued(ctx context.Context, t testing.TB, parent string, queued map[string]sidecar.HarnessWaitCause) {
 	t.Helper()
+	states, shown := map[string]string{}, false
+	defer func() {
+		if !shown {
+			t.Logf("the phone last showed %v", states)
+		}
+	}()
 	awaitPassiveVaultT3(t, ctx, "the queued children on Dana's phone", func(context.Context) (bool, error) {
 		listed := readUserBotAgentsJson[sidecar.AgentList](t, self.phone.Agents().List)
-		states := map[string]int{}
+		waiting := 0
+		clear(states)
 		for _, entry := range listed.Agents {
-			if entry != nil && entry.Parent == parent && entry.State != "" {
-				states[entry.State]++
+			if entry == nil || entry.Parent != parent {
+				continue
+			}
+			states[entry.Name] = entry.State
+			if _, ok := queued[entry.Name]; ok && entry.State == string(sidecar.AgentStateWaiting) {
+				waiting++
 			}
 		}
-		for state, count := range want {
-			if states[state] != count {
-				return false, nil
-			}
-		}
-		return true, nil
+		shown = waiting == len(queued)
+		return shown, nil
 	})
 }
 
@@ -335,7 +343,7 @@ func TestE2eUserDue13(t *testing.T) {
 			len(waitingExtras) != due13ExtraCount || len(queued) != len(waitingParts)+len(waitingExtras) {
 			t.Fatalf("%v wait for a place", queued)
 		}
-		desk.phoneCounts(ctx, t, due13Lead, map[string]int{string(sidecar.AgentStateWorking): due13Backstop, string(sidecar.AgentStateWaiting): len(queued)})
+		desk.phoneShowsQueued(ctx, t, due13Lead, queued)
 		desk.interruptStore(t)
 
 		// 2: as parts end, the waiting parts start and no extra does
@@ -560,8 +568,12 @@ func TestE2eUserDue13Jobs(t *testing.T) {
 		}
 		planned := role.turn(t, "", dueCall(t, "plan", "work_plan", plan))
 		searched := role.turn(t, "", searches...)
-		later := role.turn(t, "", dueWrite(t, "write-appendix", appendix, "# Appendix\n"))
-		first := role.turn(t, "", dueWrite(t, "write-summary", summary, "# Summary\n"))
+		// only a job takes one of the places (§34.6)
+		write := func(id, path, content string) *computetest.ScriptedToolCall {
+			return dueCall(t, id, "write", map[string]any{"path": path, "content": content, "background": true})
+		}
+		later := role.turn(t, "", write("write-appendix", appendix, "# Appendix\n"))
+		first := role.turn(t, "", write("write-summary", summary, "# Summary\n"))
 		if err := desk.view.Prompt(id, "Write the summary, then its appendix, in 2 hours. It is for "+desk.privacy.word("DUE-13 summary reader")); err != nil {
 			t.Fatal(err)
 		}
