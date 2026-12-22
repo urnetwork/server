@@ -104,6 +104,10 @@ func TestE2eUserHimp14Budget(t *testing.T) {
 		}
 		harness.SetHost(userBotFileWorkspace(t.TempDir()))
 		desk := newUserReviewTerminal(t, ctx, directory, "dana-budget", core)
+		// the laptop saves a program over its own record's verified head
+		if err := devices.approval.records[0].PrepareDirectWrites(ctx); err != nil {
+			t.Fatal(err)
+		}
 		programs, err := core.ProgramStore()
 		if err != nil {
 			t.Fatal(err)

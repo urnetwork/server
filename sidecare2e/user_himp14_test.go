@@ -709,7 +709,7 @@ func TestE2eUserHimp14(t *testing.T) {
 			t.Errorf("an edit of the refined run outlived it:\n%s", said)
 		}
 
-		dana.services.requireNoSecret(desk.events.shown(), session.text, dana.logged())
+		// the calendar's app password is the one secret of this world, which no issuer made
 		dana.requireNoCredential(desk.events.shown(), session.text, dana.logged())
 		private := dana.services.secrets()
 		private["the app password"], private["the planted address"], private["the notes"] = userCalendarPassword, himp14Address, himp14Notes
