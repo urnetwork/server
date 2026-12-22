@@ -660,6 +660,11 @@ type ExchangeSettings struct {
 	// process applies drops the pair at once; a close elsewhere is seen at
 	// the next refresh. 30 s (owner, 2026-12-18; CPUOPT20.md §1), was 5 s.
 	ContractManagerCheckTimeout time.Duration
+	// The most goroutines the process keeps waiting for a next background
+	// refresh of a packet allowance (resident_contract_refreshers.go). It
+	// bounds what waits, not the refreshes in flight: one that finds none
+	// waiting starts its own. Non-positive keeps none.
+	ContractRefreshMaxIdleCount int
 	// Retained for settings compatibility only; ignored. Packet allowance is
 	// always Redis-only, even if a caller keeps this obsolete flag enabled.
 	ContractHoleCompatibilityFallback bool
@@ -903,6 +908,9 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 		DrainDbWaitMaxPause:          15 * time.Minute,
 
 		ContractManagerCheckTimeout: 30 * time.Second,
+		// several times the refreshes a process has in flight at once: hundreds
+		// a second, each a Redis read of a few milliseconds
+		ContractRefreshMaxIdleCount: 32,
 
 		StreamPollTimeout: 60 * time.Second,
 
@@ -1045,6 +1053,9 @@ type Exchange struct {
 	beforeLocalForwardAttachForTest func(*Resident)
 	beforeForwardDialForTest        func(ExchangeHeader)
 
+	// the residents' goroutines for packet allowance refreshes; nil in an
+	// exchange a test builds without newExchange
+	contractRefreshers *residentContractRefreshers
 	// in-process delivery of transports to local residents; nil while
 	// EnableLocalTransport is off (resident_local_transport.go)
 	localTransport *exchangeLocalTransport
@@ -1200,6 +1211,7 @@ func newExchange(
 		routes:                routes,
 		settings:              settings,
 		timerSweep:            timersweep.New(timersweep.DefaultTick),
+		contractRefreshers:    newResidentContractRefreshers(cancelCtx, settings.ContractRefreshMaxIdleCount),
 		memoryOwnerLedger:     settings.MemoryOwnerLedger,
 		payloadOwnerLedger:    settings.payloadOwnerLedger,
 		sdkPayloadOwnerLedger: settings.SDKPayloadOwnerLedger,
@@ -3169,6 +3181,9 @@ func (self *Exchange) Close() {
 	self.connectionWorkerLock.Lock()
 	self.connectionWorkersClosed = true
 	self.connectionWorkerLock.Unlock()
+	if self.contractRefreshers != nil {
+		self.contractRefreshers.closeWorkers()
+	}
 	if self.localTransport != nil {
 		self.localTransport.closeWorkers()
 	}
@@ -3209,6 +3224,9 @@ func (self *Exchange) WaitForIdle(ctx context.Context) bool {
 	go func() {
 		self.residentWorkers.Wait()
 		self.connectionWorkers.Wait()
+		if self.contractRefreshers != nil {
+			self.contractRefreshers.workers.Wait()
+		}
 		if self.localTransport != nil {
 			self.localTransport.workers.Wait()
 		}
@@ -5250,6 +5268,7 @@ func newResidentDuringAdmission(
 		clientId,
 		exchange.settings,
 	)
+	residentContractManager.refreshers = exchange.contractRefreshers
 
 	// a contract this resident's client closes drops the pair's cached packet
 	// allowance in this process's residents of it (dropContractAllowance)
