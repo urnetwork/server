@@ -685,7 +685,9 @@ func (self *userReviewDesk) judge(ctx context.Context, t testing.TB, release *us
 				var tool, id string
 				var failed bool
 				if !event.Decode("toolName", &tool) || !event.Decode("toolCallId", &id) || !event.Decode("isError", &failed) || failed {
-					t.Fatalf("the call %s to %s failed", id, tool)
+					var result json.RawMessage
+					event.Decode("result", &result)
+					t.Fatalf("the call %s to %s failed: %s", id, tool, result)
 				}
 				switch {
 				case tool == "write" && id == "save" && len(delivery.cards) == 0:

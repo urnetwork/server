@@ -223,6 +223,10 @@ func (self *ComputeServerStripe) TierCheckout(ctx context.Context, request *side
 	if err != nil {
 		return nil, err
 	}
+	now, err := self.now()
+	if err != nil {
+		return nil, err
+	}
 	metadata := computeStripeTierMetadata(request)
 	subscriptionMetadata := map[string]string{}
 	for key, value := range metadata {
@@ -258,7 +262,7 @@ func (self *ComputeServerStripe) TierCheckout(ctx context.Context, request *side
 		Metadata:   metadata,
 		SuccessURL: stripe.String(config.SuccessUrl),
 		CancelURL:  stripe.String(config.CancelUrl),
-		ExpiresAt:  stripe.Int64(server.NowUtc().Add(self.settings.CheckoutExpireTime).Unix()),
+		ExpiresAt:  stripe.Int64(now.Add(self.settings.CheckoutExpireTime).Unix()),
 	}
 	session, err := client.V1CheckoutSessions.Create(ctx, params)
 	if err != nil {
@@ -345,9 +349,13 @@ func (self *ComputeServerStripe) tierChange(ctx context.Context, client *stripe.
 // The first compute month starts now when moving from Pro. Stripe credits the unused
 // Pro period and bills the full tier month, even for a yearly Pro subscription.
 func (self *ComputeServerStripe) updateTier(ctx context.Context, client *stripe.Client, config *ComputeStripeConfig, request *sidecarcontroller.ComputeStripeTierRequest, subscription *stripe.Subscription, priceCents int64, from string, upgrade bool) (*sidecarcontroller.ComputeStripeTierAnswer, error) {
+	now, err := self.now()
+	if err != nil {
+		return nil, err
+	}
 	metadata := computeStripeTierMetadata(request)
 	metadata[computeStripeMetadataTierFrom] = from
-	metadata[computeStripeMetadataTierChange] = strconv.FormatInt(server.NowUtc().UnixMilli(), 10)
+	metadata[computeStripeMetadataTierChange] = strconv.FormatInt(now.UnixMilli(), 10)
 	proration := computeStripeProrationNone
 	if upgrade {
 		proration = computeStripeProrationAlways

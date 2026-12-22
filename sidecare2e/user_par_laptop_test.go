@@ -41,6 +41,8 @@ type userParDeskSettings struct {
 	ShownTimeout time.Duration
 	// One read of the store while its block is down.
 	OutageTimeout time.Duration
+	// How long the laptop's claim on a run holds where the case has a calendar.
+	CalendarClaim time.Duration
 }
 
 func defaultUserParDeskSettings() *userParDeskSettings {
@@ -48,6 +50,7 @@ func defaultUserParDeskSettings() *userParDeskSettings {
 		CaseTimeout:   6 * time.Minute,
 		ShownTimeout:  60 * time.Second,
 		OutageTimeout: 20 * time.Second,
+		CalendarClaim: 48 * time.Hour,
 	}
 }
 
@@ -312,7 +315,11 @@ func (self *userParDesk) enrollOwn(ctx context.Context, t testing.TB, args *user
 func (self *userParDesk) policy(args *userParDeskArgs, settings *sidecar.SidecarSettings, name string) {
 	settings.UserRoot = userStoreLabelRoot
 	if self.calendar != nil && strings.HasSuffix(name, "-0") {
-		settings.Clock = self.calendar
+		// the Harness's own: the servers hold the device's signed writes and tokens to the real one
+		settings.Harness.SetClockForTest(self.calendar)
+		// a day's jump leaves no time for the renewals a day would hold, and a lease that lapsed closes its agent
+		claim := self.settings.CalendarClaim
+		settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = claim, claim
 	}
 	if self.compute != nil {
 		self.compute.configureDevice("", settings)
@@ -531,17 +538,23 @@ func (self *userParMachine) open(ctx context.Context, t testing.TB, name, model 
 		agent.parent = t.TempDir()
 		self.harness.SetHost(userBotFileWorkspace(agent.parent))
 	}
-	id, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q}`, name, model))
-	if err != nil {
-		t.Fatalf("open %s from the app: %v", name, err)
-	}
-	agent.id, agent.HarnessAgent = id, userBotFileAgent(t, self.core, id)
 	if self.container == nil {
+		id, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q}`, name, model))
+		if err != nil {
+			t.Fatalf("open %s from the app: %v", name, err)
+		}
+		agent.id, agent.HarnessAgent = id, userBotFileAgent(t, self.core, id)
 		agent.workspace = checkUserBotFileWorkspace(t, agent.parent, true)
 	} else {
+		// an enclave's agents are its own Harness's to open, in the profile no app's request names
+		opened, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Model: model, Profile: sidecar.HarnessProfileEnclave})
+		if err != nil {
+			t.Fatalf("open %s in the enclave: %v", name, err)
+		}
+		agent.id, agent.HarnessAgent = opened.Id().String(), opened
 		agent.workspace = self.container.root
 	}
-	agent.feed = newUserParFeed(ctx, self.desk.settings, id)
+	agent.feed = newUserParFeed(ctx, self.desk.settings, agent.id)
 	agent.closeFeed = sync.OnceFunc(self.view.AddListener(agent.feed).Close)
 	return agent
 }
@@ -920,6 +933,23 @@ func (self *userParDesk) planned(t testing.TB, turns ...*computetest.ScriptedTur
 	script := self.script(t, append([]*computetest.ScriptedTurn{plan}, turns...)...)
 	script.first++
 	return script
+}
+
+// Scripts what agent answers when the strong harness asks it to account for the changes it didn't commit (§36.10), once
+// for its run: it files them as the person's to commit, at repository, a path of its workspace.
+func (self *userParDesk) leaves(t testing.TB, agent *userParAgent, repository string, paths ...string) {
+	t.Helper()
+	filed := fmt.Sprintf("filed-%d", self.turnCount)
+	arguments, err := json.Marshal(map[string]any{"threads": []map[string]any{{
+		"kind": "work", "title": "Commit the changes", "why": "The person commits them after a look", "next": "Look them over and commit them",
+		"where": map[string]any{"repository": repository, "paths": paths},
+	}}})
+	if err != nil {
+		t.Fatalf("write what %s leaves: %v", agent.Name(), err)
+	}
+	self.script(t,
+		agent.told("aren't committed", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{{Id: filed, Name: sidecar.HarnessToolThreadFile, Arguments: string(arguments)}}}),
+		agent.after(filed, &computetest.ScriptedTurn{Text: []string{"I left the changes for you to commit."}}))
 }
 
 // The one request the stretch's index-th turn answered.

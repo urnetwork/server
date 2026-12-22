@@ -33,6 +33,7 @@ func runUserPayEnclaveKeeper(t *testing.T) {
 		t := world.t
 		buyer := world.buyer(ctx, "pay3-keeper")
 		device := buyer.Owner()
+		createUserPayVault(ctx, world.World, buyer)
 		owner := device.Sidecar().Identity()
 		client := world.client(device)
 		network := owner.NetworkId
@@ -235,7 +236,16 @@ func runUserPayEnclaveKeeper(t *testing.T) {
 		checkIndexer()
 		const paid = computeLedgerCredit / 100
 		before := wallet().BalanceNanoUsd
-		world.settleInference(ctx, device, paid)
+		call, err := world.prepareInference(ctx, device, paid)
+		if err != nil {
+			t.Fatalf("the paid call after recovery: %v", err)
+		}
+		// Redis stamped the hold with the real time. The call ends by the ledger's clock, days ahead of it, so that its
+		// repeat is inside the settlement window.
+		call.Outcome.EndTime, call.Outcome.SettleTime = world.clock.Now(), world.clock.Now()
+		if err := world.reportInference(ctx, call, true); err != nil {
+			t.Fatal(err)
+		}
 		world.book(ctx, network, 1)
 		if wallet().BalanceNanoUsd != before-paid {
 			t.Fatal("paid inference failed after recovery")
@@ -380,7 +390,7 @@ func (self *payEnclaves) keeperDevice(ctx context.Context, client *sidecar.Compu
 	id := original.Ref.EnclaveId
 	first, err := store.Read(ctx, id)
 	if err != nil || first == nil || first.File != nil {
-		t.Fatal("unexpected earlier settings")
+		t.Fatalf("unexpected earlier settings: %+v, %v", first, err)
 	}
 	target := sidecar.EnclaveLifecycleTarget{EnclaveId: id, Incarnation: original.Ref.Incarnation, SidecarId: sidecar.NewId()}
 	owner := sponsor.Identity().SidecarId

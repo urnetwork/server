@@ -134,9 +134,10 @@ type computeEnclaveWorld struct {
 	extension *enclaveWorldExtension
 
 	brokerLock sync.Mutex
-	// The current broker's copy of every network's configuration, and of its standing.
+	// The current broker's copy of every network's configuration.
 	callers *sidecar.AclGateCache
-	abuse   *model.NetworkAbuseGate
+	// The current broker's copy of every network's abuse standing.
+	standings *model.NetworkAbuseGate
 }
 
 // What a case changes of its rooms and its sponsors. A nil member changes nothing.
@@ -271,18 +272,18 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 		return err
 	}
 	defer closeCache()
-	abuse := model.NewAbuseGate(ctx, nil, nil)
-	defer abuse.Close()
+	standings := model.NewAbuseGate(ctx, nil, nil)
+	defer standings.Close()
 	func() {
 		self.brokerLock.Lock()
 		defer self.brokerLock.Unlock()
-		self.callers, self.abuse = cache, abuse
+		self.callers, self.standings = cache, standings
 	}()
 	settings := computehost.DefaultHostSettings()
 	settings.Compute.Providers = self.providers
 	return computehost.RunHost(ctx, settings, &computehost.HostDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
-		Clusters:  self.clusters(), Env: self.env,
+		Clusters:  self.clusters(), Env: self.env, Abuse: standings,
 		SecretFile: func(name string) ([]byte, error) {
 			if name != "compute-providers.yml" {
 				return nil, fmt.Errorf("the enclave world did not supply %s", name)
@@ -292,7 +293,6 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 		ProviderHttpClient: &http.Client{Transport: self.rooms},
 		Enclaves:           self.installation(),
 		RegionLookup:       self.callerRegion(),
-		Abuse:              abuse,
 		ServiceTokens:      self.t3.ServiceTokens(), StatusListener: listeners.status, WarpStatus: &router.WarpStatusState{},
 	}, 0)
 }
@@ -305,14 +305,10 @@ func (self *computeEnclaveWorld) installation() *computeservice.ComputeEnclaveIn
 	}
 }
 
-// Places the world's own callers. A broker that cannot place a caller launches nothing, and this process has no geo
-// database.
+// Places the world's own callers, which reach the ingress over loopback. A broker that cannot place a caller launches
+// nothing, and this process has no geo database.
 func (self *computeEnclaveWorld) callerRegion() computeservice.ComputeRegionLookup {
-	proxy, err := netip.ParseAddrPort(self.t3.Api().Settings().RemoteAddr)
-	if err != nil {
-		self.t.Errorf("the address the world's callers come from: %v", err)
-	}
-	return directFixtureRegion{address: proxy.Addr()}
+	return directFixtureRegion{address: netip.AddrFrom4([4]byte{127, 0, 0, 1})}
 }
 
 // Points a device or a guest at the broker, polling a launch often enough for a test.
@@ -924,40 +920,19 @@ type enclaveSponsor struct {
 	retired      []sidecar.EnclaveLifecycleTarget
 }
 
-// Waits for the broker's current run to know the network's devices and its standing. It answers a network's first launch
-// unavailable while it reads them. A world attached to another compute world's broker waits for its callers itself.
-func (self *computeEnclaveWorld) awaitCallers(ctx context.Context, network *WorldNetwork) {
-	self.t.Helper()
-	callers, abuse := func() (*sidecar.AclGateCache, *model.NetworkAbuseGate) {
-		self.brokerLock.Lock()
-		defer self.brokerLock.Unlock()
-		return self.callers, self.abuse
-	}()
-	if callers == nil {
-		return
-	}
-	self.awaitProjection(ctx, "broker", callers, network.Clients[len(network.Clients)-1])
-	interval := time.NewTicker(100 * time.Millisecond)
-	defer interval.Stop()
-	for {
-		standing, loaded := abuse.Standing(connect.Id(network.NetworkId))
-		if loaded && standing.Known() && standing != sidecar.AbuseStandingSuspended {
-			return
-		}
-		select {
-		case <-interval.C:
-		case <-ctx.Done():
-			self.t.Fatalf("the broker never read %s's standing: %q, %v", network.NetworkId, standing, ctx.Err())
-		}
-	}
-}
-
 // Adds a funded network of one member's two devices, each able to launch with the other's approval.
 func (self *computeEnclaveWorld) addSponsor(ctx context.Context, name string) (laptop, phone *enclaveSponsor) {
 	self.t.Helper()
 	network := self.addNetwork(ctx, name, 2, self.configureEnclaveDevice)
 	self.paidLot(ctx, sidecar.Id(network.NetworkId), 20*computeLedgerCredit)
-	self.awaitCallers(ctx, network)
+	self.brokerLock.Lock()
+	callers, standings := self.callers, self.standings
+	self.brokerLock.Unlock()
+	if callers != nil {
+		// a world attached to another compute world's broker waits for its callers itself
+		self.awaitProjection(ctx, "broker", callers, network.Clients[len(network.Clients)-1])
+		self.awaitStanding(ctx, standings, sidecar.Id(network.NetworkId))
+	}
 	approval := newComputeBudgetApproval(ctx, self.computeLedgerWorld, network)
 	phoneGate, err := self.InstallApprovalGate(ctx, approval.approver)
 	if err != nil {
@@ -966,6 +941,25 @@ func (self *computeEnclaveWorld) addSponsor(ctx context.Context, name string) (l
 	laptop = self.newSponsor(ctx, approval.requester, approval.approver, approval.records[0], approval.records[1], approval.gate)
 	phone = self.newSponsor(ctx, approval.approver, approval.requester, approval.records[1], approval.records[0], phoneGate)
 	return laptop, phone
+}
+
+// Waits for the broker to hold a network's abuse standing. It answers a network it has not loaded yet with a 503 and
+// loads it, so the first launch would be left for the keeper to ask for again.
+func (self *computeEnclaveWorld) awaitStanding(ctx context.Context, standings *model.NetworkAbuseGate, networkId sidecar.Id) {
+	self.t.Helper()
+	interval := time.NewTicker(100 * time.Millisecond)
+	defer interval.Stop()
+	for {
+		standing, loaded := standings.Standing(connect.Id(networkId))
+		if loaded && standing.Known() && standing != sidecar.AbuseStandingSuspended {
+			return
+		}
+		select {
+		case <-interval.C:
+		case <-ctx.Done():
+			self.t.Fatalf("the broker never loaded the network's standing, last %q (loaded %t): %v", standing, loaded, ctx.Err())
+		}
+	}
 }
 
 func (self *computeEnclaveWorld) newSponsor(ctx context.Context, device, approver *sidecart3.T3Device, record, approves *sidecar.SidecarRecord, gate *sidecar.ApprovalGate) *enclaveSponsor {

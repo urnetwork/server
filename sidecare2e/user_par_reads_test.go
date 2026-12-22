@@ -51,6 +51,9 @@ func testUserParEarlyReads(ctx context.Context, t testing.TB, desk *userParDesk,
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: planPrompt}, Stall: stall,
 			ToolCalls: []*computetest.ScriptedToolCall{early, write("write-b", "notes/b.md", copied)}},
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, ToolCallId: "write-b", ToolResultText: wrote}, Text: []string{planAnswer}})
+	if strength == sidecar.HarnessStrengthStrong {
+		desk.leaves(t, agent, "notes", "b.md")
+	}
 	from := agent.prompt(t, planPrompt)
 	events := agent.feed.await(t, "the held response's read to start and end", func(events []*sidecar.HarnessEvent) bool {
 		return 0 <= userParIndex(events, from, sidecar.HarnessEventToolExecutionEnd, "read-a")

@@ -181,6 +181,8 @@ func withParRemote(t *testing.T, timeout time.Duration, open func(ctx context.Co
 		stack.harness(t).SetHost(userBotFileWorkspace(stack.workspace))
 		stack.methods = append(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.DaemonComputeDisclosureMethods(nil)...)
 		stack.openDesktop(ctx, t, gitBinary, executable, binDir)
+		defer stack.reportRuns(t)
+		stack.turnReviewOff(ctx, t)
 		run(t, ctx, remote)
 	})
 }
@@ -304,13 +306,13 @@ func (self *parSellers) checkCalls(t testing.TB, label string, before parSellerC
 		t.Fatalf("%s: engy took %d calls, SayGM %d and the third %d, want %d, %d and none",
 			label, now.engy-before.engy, now.saygm-before.saygm, now.third, engy, saygm)
 	}
-	if authorized := int(self.compute.authorizeCount.Load()); authorized != now.engy+now.saygm {
-		t.Fatalf("%s: the broker authorized %d calls and the sellers took %d", label, authorized, now.engy+now.saygm)
-	}
 	for _, seller := range []*computetest.FakeInferenceProvider{self.engy, self.saygm, self.third} {
 		if refusals := seller.Refusals(); len(refusals) != 0 {
 			t.Fatalf("%s: %s refused a request the case never scripted: %+v", label, seller.Host(), refusals[0])
 		}
+	}
+	if authorized := int(self.compute.authorizeCount.Load()); authorized != now.engy+now.saygm {
+		t.Fatalf("%s: the broker authorized %d calls and the sellers took %d", label, authorized, now.engy+now.saygm)
 	}
 	for _, call := range slices.Concat(self.engy.Calls(), self.saygm.Calls()) {
 		if call.DeclaredModel != directFixtureModelPart {
@@ -704,10 +706,7 @@ func parSellerAlone(ctx context.Context, t testing.TB, sellers *parSellers, besi
 		if hedge == sidecar.HarnessHedgeOn {
 			sellers.saygm.Script(parSellerTurn(answer, 200))
 		}
-		starting := sellers.openTerminal(ctx, t, "program", "run", program.Id.String())
-		starting.await(ctx, t, "Run program")
-		starting.send(t, "y")
-		started := parStartedAgent.FindStringSubmatch(starting.finish(ctx, t))
+		started := parStartedAgent.FindStringSubmatch(sellers.openTerminal(ctx, t, "program", "run", program.Id.String()).finish(ctx, t))
 		if started == nil {
 			t.Fatal("ur program run named no agent")
 		}
@@ -818,6 +817,8 @@ func parSellerLedger(ctx context.Context, t testing.TB, sellers *parSellers, bes
 		}
 		return balance.BalanceNanoUsd == parSellerFunding-total, nil
 	})
+	// the broker's job writes the settled charges a person reads, which nothing here runs by itself
+	sellers.compute.bookNetworks(ctx, sellers.laptop.Sidecar().Identity().NetworkId)
 	counted, amounts := 0, map[int64]int{}
 	for _, amount := range charges {
 		amounts[amount]++

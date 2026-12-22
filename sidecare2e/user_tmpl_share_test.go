@@ -257,9 +257,10 @@ func tmpl18Export(t testing.TB, dana *tmplWorld, program *sidecar.Program) {
 	if err := json.Unmarshal(members[index].Data, &manifest); err != nil {
 		t.Fatal(err)
 	}
-	entries, _ := openTemplateRelease(t, sidecar.ProgramTemplateReleaseForTest())
-	if manifest.Kind != sidecar.ProgramKindTemplate || !slices.Contains(entries, manifest.Template) || manifest.Template.Id != "guardrails" || manifest.Template.Version != "1.0" || manifest.Template.Sha256 == "" {
-		t.Fatalf("the export names %s %+v, the release ships %+v", manifest.Kind, manifest.Template, entries)
+	_, archives := openTemplateRelease(t, sidecar.ProgramTemplateReleaseForTest())
+	shipped := templateReleaseEntry{Id: "guardrails", Version: "1.0", Sha256: archives["guardrails"].digest}
+	if manifest.Kind != sidecar.ProgramKindTemplate || manifest.Template != shipped {
+		t.Fatalf("the export names %s %+v, the release ships %+v", manifest.Kind, manifest.Template, shipped)
 	}
 }
 

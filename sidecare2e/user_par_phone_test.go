@@ -22,7 +22,6 @@ type userParPhone struct {
 	desk   *userParDesk
 	view   *sdk.SidecarHarness
 	laptop string
-	remove func()
 }
 
 // Enrolls the phone, admits it from the laptop, and opens the laptop's Harness on it.
@@ -47,17 +46,14 @@ func (self *userParDesk) openPhone(ctx context.Context, t testing.TB) *userParPh
 	if err != nil {
 		t.Fatalf("serve the laptop's Harness to the phone: %v", err)
 	}
-	phone.remove, err = phone.app.Core().InstallDeviceSshRoster(func(dialCtx context.Context, _, deviceId sidecar.Id) (net.Conn, error) {
+	phone.app.Core().UseDeviceSshDialForTest(t, func(_ context.Context, _, deviceId sidecar.Id) (net.Conn, error) {
 		if "device:"+deviceId.String() != phone.laptop {
 			return nil, sidecar.ErrRemoteHarnessUnavailable
 		}
 		caller, host := net.Pipe()
 		go endpoint.Serve(ctx, host)
 		return caller, nil
-	}, nil)
-	if err != nil {
-		t.Fatalf("list the laptop on the phone: %v", err)
-	}
+	})
 	phone.follow(t)
 	if err := phone.view.Watch(phone.laptop, `{"level":"all"}`); err != nil {
 		t.Fatalf("watch the laptop from the phone: %v", err)
@@ -116,7 +112,6 @@ func (self *userParPhone) leave() {
 func (self *userParPhone) close(t testing.TB) {
 	t.Helper()
 	self.leave()
-	self.remove()
 	self.userSdkPhone.close(t)
 }
 

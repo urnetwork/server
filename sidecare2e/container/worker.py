@@ -66,6 +66,9 @@ STOP_SECONDS = 60
 # What a site's index.html and its pages load. Its videos, documents and other languages would only fill the worker's memory.
 SITE_PARTS = ("index.html", "favicon.svg", "assets", "fonts", "images")
 SITE_BUNDLE, SITE_ENVIRONMENT = "site.tar", "UR_SITE_BUNDLE"
+# The folder of ur.io's scripts beside the server checkout, and those a release's test runs.
+RELEASE_SCRIPTS = SERVER.parent / "mmm/ur.io/astro/public/app"
+RELEASE_SCRIPT_NAMES = ("install.sh", "uninstall.sh", "uninstall.ps1")
 
 
 class Settings(argparse.Namespace):
@@ -274,6 +277,12 @@ class Build:
             command += ["-replace", f"api_hosts_v1.json={HOST_TABLES / table / 'api_hosts_v1.json'}"]
         return self.make(name, command, sidecar, {})
 
+    def release_scripts(self):
+        """ur.io's scripts, served beside the release's `ur`, where a test that installs or removes one reads them."""
+        found = {name: RELEASE_SCRIPTS / name for name in RELEASE_SCRIPT_NAMES if (RELEASE_SCRIPTS / name).is_file()}
+        self.files.update(found)
+        return set(found)
+
     def overlay(self, table):
         """Puts one of the suite's host tables in the place of Sidecar's."""
         if not table:
@@ -349,7 +358,7 @@ class Build:
             if need == "release-ur":
                 built = self.release_command_line(value)
                 self.manifest["inputs"].setdefault(name, {})["UR_E2E_RELEASE_UR"] = built
-                names.add(built["file"])
+                names |= {built["file"]} | self.release_scripts()
                 continue
             if need == "variable":
                 variable, _, text = value.partition("=")

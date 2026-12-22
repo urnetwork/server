@@ -106,6 +106,8 @@ func newUserTierPlanSite(ctx context.Context, t testing.TB, stack *dnsCertsStack
 	if err := world.VerifyNetwork(ctx, network, pro, settings.Tls); err != nil {
 		t.Fatal(err)
 	}
+	// api installs this at its start: without it every network counts as on probation, which has one endpoint
+	world.T3().OnClose(itBridgeInstallAbuseStanding(world.T3().Context()))
 	policy := strings.TrimSuffix(worldAclPolicy(defaultWorldSmokeMailSettings().AclGrants...), "}") +
 		fmt.Sprintf(`, "requests": [{"src": ["autogroup:member"], "dst": ["dns:%s", "sock:tls/443/%s"], "allow": ["publish", "listen"], `+
 			`"maxExpiry": "%dd", "approver": ["autogroup:self"], "evidence": ["device"]}]}`, userTierPlanLabel, userTierPlanLabel, userTierPlanPublish/(24*time.Hour))

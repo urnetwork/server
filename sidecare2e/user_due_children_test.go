@@ -225,6 +225,10 @@ func TestE2eUserDue11(t *testing.T) {
 		testsDone := tests.role.turn(t, "The checks are written.")
 		docsDone := docs.role.turn(t, "The docs are written.")
 		examplesDone := examples.role.turn(t, "The examples are written.")
+		merging := role.turn(t, "", dueCall(t, "merging", "work_plan", plan.with(map[string]string{"docs": "done", "tests": "done", "examples": "done", "merge": "doing"})))
+		merged := role.turn(t, "", dueWrite(t, "merge", due11Guide, guide),
+			dueCall(t, "merged", "work_plan", plan.with(map[string]string{"docs": "done", "tests": "done", "examples": "done", "merge": "done"})))
+		delivered := role.turn(t, "The guide is written.")
 		for _, turn := range []*dueTurn{fixturesPlanned, fixturesDelivered, fixturesDone, testsDelivered, testsDone, docsDelivered, docsDone, examplesPlanned, examplesDone} {
 			turn.stall.Release()
 		}
@@ -243,10 +247,6 @@ func TestE2eUserDue11(t *testing.T) {
 		}
 
 		// the lead merges in its own window and delivers by 3:50
-		merging := role.turn(t, "", dueCall(t, "merging", "work_plan", plan.with(map[string]string{"docs": "done", "tests": "done", "examples": "done", "merge": "doing"})))
-		merged := role.turn(t, "", dueWrite(t, "merge", due11Guide, guide),
-			dueCall(t, "merged", "work_plan", plan.with(map[string]string{"docs": "done", "tests": "done", "examples": "done", "merge": "done"})))
-		delivered := role.turn(t, "The guide is written.")
 		answers := dueText(role.request(ctx, t, merging))
 		for _, child := range []*due11Child{docs, tests, examples} {
 			if !strings.Contains(answers, "are written.") || !strings.Contains(answers, child.name) {
@@ -369,6 +369,10 @@ func TestE2eUserDue11Replan(t *testing.T) {
 		if card := desk.card(t, short.id); card.Fit.Fits || card.Fit.EstimateMinutes != 15 {
 			t.Fatalf("%s's draft fits as %+v", short.name, card.Fit)
 		}
+		grown := plan
+		grown.Steps = slices.Clone(plan.Steps)
+		grown.Steps[0].Estimate = 15
+		counted := role.turn(t, "", dueCall(t, "counted", "work_plan", grown))
 		said.stall.Release()
 		short.role.request(ctx, t, told)
 		desk.phoneShowsBlocked(ctx, t, short.name, why)
@@ -378,10 +382,6 @@ func TestE2eUserDue11Replan(t *testing.T) {
 		}
 
 		// the lead counts the examples whole, sees its own first pass run past the deadline and cuts the tour
-		grown := plan
-		grown.Steps = slices.Clone(plan.Steps)
-		grown.Steps[0].Estimate = 15
-		counted := role.turn(t, "", dueCall(t, "counted", "work_plan", grown))
 		if heard := dueText(role.request(ctx, t, counted)); !strings.Contains(heard, why) {
 			t.Fatalf("the lead never hears why the examples are missing:\n%s", heard)
 		}
@@ -422,15 +422,15 @@ func TestE2eUserDue11Replan(t *testing.T) {
 		if card := desk.card(t, long.id); !card.Fit.Fits {
 			t.Fatalf("%s's plan fits as %+v", long.name, card.Fit)
 		}
+		merged := role.turn(t, "", dueWrite(t, "merge", due11Guide, due11GuideText))
+		finished := role.turn(t, "", dueCall(t, "merged", "work_plan", cut.with(map[string]string{"examples": "done", "merge": "done"}).noted(notes)))
+		delivered := role.turn(t, "The guide is written, without its tour.")
 		done.stall.Release()
 		if err := long.agent.WaitForIdle(ctx); err != nil {
 			t.Fatal(err)
 		}
 
 		// the lead delivers in time, the tour left for later with its reason
-		merged := role.turn(t, "", dueWrite(t, "merge", due11Guide, due11GuideText))
-		finished := role.turn(t, "", dueCall(t, "merged", "work_plan", cut.with(map[string]string{"examples": "done", "merge": "done"}).noted(notes)))
-		delivered := role.turn(t, "The guide is written, without its tour.")
 		if heard := dueText(role.request(ctx, t, merged)); !strings.Contains(heard, "The examples are written.") {
 			t.Fatalf("the lead merges without the examples:\n%s", heard)
 		}

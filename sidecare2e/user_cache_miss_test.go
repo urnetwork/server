@@ -215,21 +215,27 @@ func TestE2eUserCache19(t *testing.T) {
 			t.Error("the tool load did not change the tools the seller was sent")
 		}
 
-		// The run's record holds the same labels, in its assistant messages, on the device and on Dana's other one.
-		recorded := []string{}
+		// The run's record holds the same labels, in its assistant messages, on the device and on Dana's other one. The
+		// compaction's branch copies the turns it keeps (§7.4), each the same message again and no new call.
+		recorded, seen := []string{}, map[string]bool{}
 		for _, node := range self.openRecord(ctx).Nodes {
 			if node.Body == nil {
 				t.Fatal("an entry of the signed run is away")
 			}
 			entry := &struct {
-				Message struct {
-					SidecarUsage struct {
-						Call *sidecar.InferUsage `json:"call"`
-					} `json:"sidecarUsage"`
-				} `json:"message"`
+				Message json.RawMessage `json:"message"`
 			}{}
-			if json.Unmarshal(node.Body.GetItem(), entry) == nil && entry.Message.SidecarUsage.Call != nil && entry.Message.SidecarUsage.Call.CacheMiss != nil {
-				recorded = append(recorded, cache19Label(entry.Message.SidecarUsage.Call.CacheMiss))
+			message := &struct {
+				SidecarUsage struct {
+					Call *sidecar.InferUsage `json:"call"`
+				} `json:"sidecarUsage"`
+			}{}
+			if json.Unmarshal(node.Body.GetItem(), entry) != nil || json.Unmarshal(entry.Message, message) != nil || seen[string(entry.Message)] {
+				continue
+			}
+			seen[string(entry.Message)] = true
+			if message.SidecarUsage.Call != nil && message.SidecarUsage.Call.CacheMiss != nil {
+				recorded = append(recorded, cache19Label(message.SidecarUsage.Call.CacheMiss))
 			}
 		}
 		if !slices.Equal(recorded, labels) {
