@@ -156,6 +156,10 @@ func publishUserPay6Host(ctx context.Context, t testing.TB, network *WorldNetwor
 	}
 	// what the phone's approval sheet signs once Sam confirms it
 	pin := phone.Follower().Client().Pin()
+	// the laptop judges the approval on its own copy of the log, and refuses one signed on a later copy (§16.6)
+	if _, err := network.Owner().Follower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+		t.Fatalf("Sam's laptop did not follow the log to his phone's %d: %v", pin.GetVersion(), err)
+	}
 	requestSha256, payloadSha256 := request.Sha256(), request.Action.PayloadSha256()
 	body, err := proto.MarshalOptions{Deterministic: true}.Marshal(&protocol.ApprovalDecision{
 		ApprovalId: bytes.Clone(request.Request.GetApprovalId()), RequestSha256: requestSha256[:], PayloadSha256: payloadSha256[:],
@@ -180,6 +184,10 @@ func publishUserPay6Host(ctx context.Context, t testing.TB, network *WorldNetwor
 	case outcome.State != sidecar.ApprovalOutcomeDone:
 		return errors.Join(outcome.Err, errors.New("the publish's grant did not activate"))
 	}
+	// the grant is the log's new head, which the laptop must hold for its next save or approval to be judged against
+	if err := network.Owner().Follower().Client().CatchUp(ctx); err != nil {
+		t.Fatalf("Sam's laptop did not follow the grant of %s it filed: %v", host, err)
+	}
 	return nil
 }
 
@@ -197,7 +205,8 @@ const userPay6ProductId = "supporter_monthly_26"
 func openUserPay6AppStore(t testing.TB, world *World, network *WorldNetwork, name string) *userPay6AppStore {
 	t.Helper()
 	settings := computetest.DefaultFakeStoresSettings()
-	stores, err := computetest.NewFakeStores(&computetest.FakeStoresArgs{Settings: settings, Seed: t.Name(), Clock: sidecar.RealClock{}})
+	// the seed numbers the transactions, and Apple gives no two accounts one number
+	stores, err := computetest.NewFakeStores(&computetest.FakeStoresArgs{Settings: settings, Seed: t.Name() + " " + name, Clock: sidecar.RealClock{}})
 	if err != nil {
 		t.Fatal(err)
 	}
