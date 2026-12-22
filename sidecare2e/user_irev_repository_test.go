@@ -237,6 +237,14 @@ func userReviewCall(t testing.TB, id, name string, args map[string]any) []*compu
 	return []*computetest.ScriptedToolCall{{Id: id, Name: name, Arguments: string(raw)}}
 }
 
+// What the worker understood, which it writes down on every new prompt
+// before it may change anything (§33.6).
+func userReviewPlan(t testing.TB, id, goal string) []*computetest.ScriptedToolCall {
+	t.Helper()
+	return userReviewCall(t, id, sidecar.AgentToolWorkPlan, map[string]any{"goal": goal, "done": "The person has what she asked for.", "first_pass": []string{"work"},
+		"deadline": "none was given", "steps": []map[string]string{{"id": "work", "title": "Do what was asked", "state": string(sidecar.AgentWorkDoing)}}})
+}
+
 // Starts an agent with only the tools the case needs, as its program would
 // name them, and finds it by name in Dana's app.
 func (self *userReviewRepository) open(t testing.TB, ctx context.Context, desk *userReviewTerminal, spec *sidecar.HarnessAgentSpec) sidecar.HarnessAgent {
@@ -308,8 +316,7 @@ func (self *userReviewRepository) repair(t testing.TB, ctx context.Context) {
 	mentor := func(advice string) *computetest.ScriptedTurn {
 		return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevGrok}, Text: []string{self.private[advice]}}
 	}
-	first := worker("", userReviewCall(t, "plan", sidecar.AgentToolWorkPlan, map[string]any{"goal": "Repair the check, " + self.private["plan"],
-		"steps": []map[string]string{{"id": "repair", "title": "Repair", "state": "doing"}}}))
+	first := worker("", userReviewPlan(t, "plan", "Repair the check, "+self.private["plan"]))
 	first.Match.UserText = prompt
 	done := worker("after", nil)
 	done.Text = []string{answer}
@@ -397,7 +404,7 @@ func (self *userReviewRepository) remembers(t testing.TB, ctx context.Context) {
 	after := strings.NewReplacer("21\n", "22\n", "41\n", "42\n").Replace(before)
 	self.laptop.reviewer(t, ctx, name, irevGemma, "", "", irevFree, "y")
 	agent := self.open(t, ctx, self.laptop, &sidecar.HarnessAgentSpec{Name: name, Model: irevQwen, Profile: sidecar.HarnessProfileLocal,
-		Tools: []string{"read", "write", "edit", sidecar.HarnessToolMemoryNote}})
+		Tools: []string{"read", "write", "edit", sidecar.HarnessToolMemoryNote, sidecar.AgentToolWorkPlan}})
 	defer agent.Close()
 	worker := func(after string, calls []*computetest.ScriptedToolCall) *computetest.ScriptedTurn {
 		return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevQwen, ToolCallId: after}, Reasoning: []string{self.private["reasoning"]}, ToolCalls: calls}
@@ -405,21 +412,23 @@ func (self *userReviewRepository) remembers(t testing.TB, ctx context.Context) {
 	pass := func() *computetest.ScriptedTurn {
 		return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevGemma}, Text: []string{irevPass}}
 	}
-	remember := worker("", userReviewCall(t, "remember", sidecar.HarnessToolMemoryNote, map[string]any{"text": "Keep every total in whole euros",
+	plan := worker("", userReviewPlan(t, "plan-first", "Save the April sheet, "+self.private["plan"]))
+	plan.Match.UserText = first
+	remember := worker("plan-first", userReviewCall(t, "remember", sidecar.HarnessToolMemoryNote, map[string]any{"text": "Keep every total in whole euros",
 		"why": "The ledger is " + self.private["preference"], "how": "Round before saving", "source": "latest"}))
-	remember.Match.UserText = first
 	saved := worker("save", nil)
 	saved.Text = []string{"The April sheet is saved."}
 	self.run(t, ctx, self.laptop, agent, first, []*computetest.ScriptedTurn{
-		remember, worker("remember", userReviewCall(t, "save", "write", map[string]any{"path": "april.json", "content": before})), saved, pass(),
+		plan, remember, worker("remember", userReviewCall(t, "save", "write", map[string]any{"path": "april.json", "content": before})), saved, pass(),
 	})
 
-	look := worker("", userReviewCall(t, "look", "read", map[string]any{"path": "april.json"}))
-	look.Match.UserText = next
+	plan = worker("", userReviewPlan(t, "plan-next", "Correct the April sheet, "+self.private["plan"]))
+	plan.Match.UserText = next
 	done := worker("correct", nil)
 	done.Text = []string{answer}
 	turn, calls := self.run(t, ctx, self.laptop, agent, next, []*computetest.ScriptedTurn{
-		look,
+		plan,
+		worker("plan-next", userReviewCall(t, "look", "read", map[string]any{"path": "april.json"})),
 		worker("look", userReviewCall(t, "correct", "edit", map[string]any{"path": "april.json", "edits": []map[string]string{
 			{"oldText": "21\n", "newText": "22\n"}, {"oldText": "41\n", "newText": "42\n"}}})),
 		done, pass(),

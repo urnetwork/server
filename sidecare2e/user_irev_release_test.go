@@ -457,9 +457,7 @@ func (self *userReviewMailbox) script(t testing.TB, release *userReviewRelease, 
 	}
 	if !scheduled {
 		// A run with no signed schedule writes down what it understood before it changes a file.
-		plan := turn(&computetest.ScriptedMatch{Model: irevWorker}, "", userReviewCall(t, irevPlanCall, sidecar.AgentToolWorkPlan, map[string]any{
-			"goal": "The release note is sent.", "done": "The recipient has the note.", "first_pass": []string{"send"}, "deadline": "none was given",
-			"steps": []map[string]string{{"id": "send", "title": "Send the release note", "state": string(sidecar.AgentWorkDoing)}}})...)
+		plan := turn(&computetest.ScriptedMatch{Model: irevWorker}, "", userReviewPlan(t, irevPlanCall, "The release note is sent.")...)
 		plan.Usage = &sidecar.InferUsage{InputTokens: 120, OutputTokens: 19}
 		if err := self.model.Script(plan); err != nil {
 			t.Fatal(err)
@@ -830,7 +828,7 @@ type userReviewLeft struct {
 // watching. Its held send keeps the whole seven days.
 func (self *userReviewDesk) unscheduled(ctx context.Context, t testing.TB, release *userReviewRelease) *userReviewLeft {
 	t.Helper()
-	tools := []string{"mail_send", "write"}
+	tools := []string{"mail_send", "write", sidecar.AgentToolWorkPlan}
 	lead, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: release.name + "-lead", Model: irevWorker, Tools: tools})
 	if err != nil {
 		t.Fatal(err)

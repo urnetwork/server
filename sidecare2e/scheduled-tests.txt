@@ -264,7 +264,10 @@ user stack default sidecare2e TestE2eUserTmpl16
 user stack default sidecare2e TestE2eUserTmpl17
 user stack default sidecare2e TestE2eUserTmpl18
 user stack default sidecare2e TestE2eUserTmpl19
+user stack default sidecare2e TestE2eUserIrev7
+user stack default sidecare2e TestE2eUserIrev9
 user stack default sidecare2e TestE2eUserIrev11
+user stack default sidecare2e TestE2eUserIrev12
 user stack default sidecare2e TestE2eUserCache6
 user stack hosted sidecare2e TestE2eUserFl6
 user stack default sidecare2e TestE2eUserFl7
@@ -274,6 +277,7 @@ user stack default sidecare2e TestE2eUserCache20
 user stack default sidecare2e TestE2eUserImp2
 user stack default sidecare2e TestE2eUserImp15Review
 user stack default sidecare2e TestE2eUserImp15Release
+user stack default sidecare2e TestE2eUserImp16Review
 user stack default sidecare2e TestE2eUserImp16Release
 user stack default sidecare2e TestE2eUserImp17Review
 user stack default sidecare2e TestE2eUserImp19Terminal

@@ -105,6 +105,20 @@ func TestE2eUserCache8(t *testing.T) {
 		codex := startUserCache8Codex(t, ctx, cli, transcript, "3f6ab3ac-84d2-4f05-a511-000000000081")
 		chat := newUserCache8Chat(t, ctx, cli)
 
+		// what the device had measured after each call, shown where a draw goes wrong
+		measured := []string{}
+		measure := func() {
+			samples, err := sidecar.InferTeeFirstTokensForTest(dana.running)
+			if err != nil {
+				t.Fatal(err)
+			}
+			call := world.last()
+			line := fmt.Sprintf("call %d: %s, %d bytes, held %s; the device has", len(world.seller.service.Calls()), call.InstanceId, len(call.Body), call.Ended.Sub(call.Started))
+			for _, sample := range samples {
+				line += fmt.Sprintf(" %s at %s in band %d,", sample.Latency, sample.Target.InstanceId, sample.Band)
+			}
+			measured = append(measured, line)
+		}
 		steps := map[string]int{}
 		kept := map[string]*computetest.FakeTeeCall{}
 		// one call of each harness's conversation, on the machine that has its prefix
@@ -117,6 +131,7 @@ func TestE2eUserCache8(t *testing.T) {
 				} else {
 					chat.call(t, ctx, userTeeModel, userCache8Head, steps[harness])
 				}
+				measure()
 				call, before := world.last(), kept[harness]
 				if before != nil && call.InstanceId != before.InstanceId {
 					t.Fatalf("%s's call %d went to %s, its prefix is on %s", harness, steps[harness], call.InstanceId, before.InstanceId)
@@ -133,6 +148,7 @@ func TestE2eUserCache8(t *testing.T) {
 			draws++
 			world.answer(&computetest.FakeTeeTurn{Text: "Step 1 is done."})
 			chat.call(t, ctx, userTeeModel, "Answer Dana in one word.", 1)
+			measure()
 			return world.last().InstanceId
 		}
 
@@ -153,18 +169,8 @@ func TestE2eUserCache8(t *testing.T) {
 		}
 		drew := func(when string, want string) {
 			t.Helper()
-			before, err := sidecar.InferTeeFirstTokensForTest(dana.running)
-			if err != nil {
-				t.Fatal(err)
-			}
 			if got := short(); got != want {
-				for _, sample := range before {
-					t.Logf("the device had %s at %s in band %d, on chip %x", sample.Latency, sample.Target.InstanceId, sample.Band, sample.Target.Chip)
-				}
-				for index, call := range world.seller.service.Calls() {
-					t.Logf("call %d: %s, %d bytes, held %s", index+1, call.InstanceId, len(call.Body), call.Ended.Sub(call.Started))
-				}
-				t.Fatalf("a call with a short head %s drew %s, and %s is the faster machine", when, got, want)
+				t.Fatalf("a call with a short head %s drew %s, and %s is the faster machine\n%s", when, got, want, strings.Join(measured, "\n"))
 			}
 		}
 		both()
