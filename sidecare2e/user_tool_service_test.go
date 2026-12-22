@@ -169,7 +169,7 @@ func runUserTool4(t *testing.T, qualification *userToolQualification) {
 		}
 		desk, app := world.desk, world.phone.app
 		phone := openUserToolHandheld(t, app)
-		tablet := openUserSdkPhone(ctx, t, world.space, world.network.NetworkId, world.network.OwnerUserId, sdk.SidecarComponentEvs)
+		tablet := openUserToolTablet(ctx, t, world)
 		defer tablet.close(t)
 		userFindAdmitPhone(ctx, t, desk.device, tablet.app)
 		services.install(ctx, tablet.app.Core())
@@ -257,6 +257,16 @@ func runUserTool4(t *testing.T, qualification *userToolQualification) {
 		slate.model.check(t)
 		qualification.hold()
 	})
+}
+
+// Dana's tablet: an install of its own beside her phone, so its space and API
+// are its own too. On the phone's space, the token the phone's device refreshes
+// while the tablet starts would refuse the tablet's start.
+func openUserToolTablet(ctx context.Context, t testing.TB, world *userToolWorld) *userSdkPhone {
+	t.Helper()
+	space := newUserStart5EntryPhoneSpace(t, world.World)
+	t.Cleanup(space.Close)
+	return openUserSdkPhone(ctx, t, space, world.network.NetworkId, world.network.OwnerUserId, sdk.SidecarComponentEvs)
 }
 
 // The agent's request on the phone, answered by a sign-in there. A first
@@ -445,7 +455,7 @@ func rotateUserTool4OnTwo(ctx context.Context, t testing.TB, world *userToolWorl
 	if early := lapsed(); early != 0 {
 		t.Fatalf("%d calls carried a lapsed token before any lapsed", early)
 	}
-	services.clock.Advance(2 * time.Hour)
+	services.employerClock.Advance(2 * time.Hour)
 	stop := employer.StopAfterApplying(&computetest.FakeOauthStopMatch{GrantType: "refresh_token"})
 	desk.script(
 		userTool4Call(t, &computetest.ScriptedMatch{UserText: both}, "desk-again", userTool4Studio, http.MethodGet, "/v1/notes/note-1", nil),
@@ -566,6 +576,7 @@ func replaceUserTool4Lost(ctx context.Context, t testing.TB, world *userToolWorl
 		for _, offer := range offers {
 			left = append(left, offer.Label)
 		}
+		slices.Sort(left)
 		return slices.Equal(left, []string{"google-studio", "outlook", userTool4Studio}), nil
 	})
 }

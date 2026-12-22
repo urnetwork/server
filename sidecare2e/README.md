@@ -166,18 +166,14 @@ The receipt verifies one `TestE2eUserWeb1Chromium` run and the browser success m
 
 Run this case on Linux with the worker's private PostgreSQL, Redis, and MinIO. The worker uses a loopback-only namespace with empty IPv4 and IPv6 route tables. Use the private portable resource environment described above and an executable scratch directory for `TMPDIR`, where the test copies its stock EVS executables. The launcher sources `test-env.sh` so the stock processes inherit legitimate attestation for the one leased Redis endpoint they use.
 
-Make two disposable sibling source trees. Each tree contains the repositories named in [the stock workspace pins](testdata/life6-stock/workspaces.tsv) at their exact clean Git revisions. Build under the unprivileged worker in the route-free namespace with the installed Go 1.27.4 toolchain and a populated offline Go module cache. Write each artifact directory outside both source trees. Use absolute paths for the roots, artifacts, and binary below.
+Make two disposable sibling source trees. Each tree contains the repositories named in [the stock workspace pins](testdata/life6-stock/workspaces.tsv) at their exact clean Git revisions. Build under the unprivileged worker in the route-free namespace with the installed Go 1.27.5 toolchain and a populated offline Go module cache. Write each artifact directory outside both source trees. Use absolute paths for the roots, artifacts, and binary below.
 
 ```sh
-stock_fixture=sidecare2e/testdata/life6-stock
-cp -- "$stock_fixture/newer.go.work" "$newer_root/life6.go.work"
-cp -- "$stock_fixture/newer.go.work.sum" "$newer_root/life6.go.work.sum"
-
 sidecare2e/life6-stock-private.sh build older "$older_root" "$older_artifact"
 sidecare2e/life6-stock-private.sh build newer "$newer_root" "$newer_artifact"
 ```
 
-Both builds use the stock `./cli/evs` entry point and record Git revisions before and after the build, selected packages, build information, and executable checksums. The older build uses the committed module replacements. The newer build uses the pinned sibling workspace above. The run checks both source manifests for each artifact and the newer workspace checksums. Keep the complete artifact directories with their receipts.
+Both builds use the stock `./cli/evs` entry point and record Git revisions before and after the build, selected packages, build information, and executable checksums. Each build uses the module replacements its Server commit holds, which name the sibling repositories. The run checks both source manifests for each artifact. Keep the complete artifact directories with their receipts.
 
 Build the test from the current paired Server checkout and its normal paired Go workspace in the same route-free environment. Then run the exact selector via the fixture launcher. The receipt root must already exist.
 
@@ -190,7 +186,11 @@ sidecare2e/life6-stock-private.sh run \
   "$fixture_env" "$test_binary" "$older_artifact" "$newer_artifact" "$receipt_root"
 ```
 
-The private fixture owns the stores and their teardown. The test joins each EVS process before starting the next version and reads all acknowledged signed versions from a second enrolled device after each transition. This replay covers one EVS block on format 1, including its rollback. Mixed application versions, format activation, and the other blocks are separate LIFE-6 coverage.
+The private fixture owns the stores and their teardown. The test joins each EVS process before starting the next version and reads all acknowledged signed versions from a second enrolled device after each transition. This replay covers one EVS block on format 1, including its rollback.
+
+`TestE2eUserLife6` runs that replay, the activation of format 2 and a rollout of two `ur` releases in one phase. The [container runner](container/README.md) takes its artifacts from the file that `--inputs` names, one line for each variable: `UR_LIFE6_OLDER_BINARY` and `UR_LIFE6_NEWER_BINARY`, two `ur` builds of different Sidecar commits, and the four `UR_LIFE6_EVS_*` settings above.
+
+`TestE2eUserLife6FormatTurnOn` takes one more artifact in `UR_LIFE6_BEFORE_FORMAT_BINARY`: an `ur` built from the `before-format` pins, the last commits without the `enclaves` feature, with [store5's host table](testdata/store5/api_hosts_v1.json) over Sidecar's through Go's `-overlay`. Build it from the tree's `sidecar/cli` for Linux with `CGO_ENABLED=0`.
 
 ## Scheduling with systemd
 
