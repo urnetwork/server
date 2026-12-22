@@ -108,7 +108,8 @@ func newPar15Outside(t testing.TB, clock sidecar.Clock) *par15Outside {
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(par15Root(t, google.Hosts()[0], google.RootCAs(), google.DialContext))
-	roots.AddCert(par15Root(t, par15CalendarHost, calendar.RootCAs(), calendar.DialContext))
+	// the CalDAV host answers only once an account names it, on the authority of the hosts that always do
+	roots.AddCert(par15Root(t, calendar.Hosts()[0], calendar.RootCAs(), calendar.DialContext))
 	return &par15Outside{parallel: parallel, google: google, calendar: calendar, roots: roots, line: line,
 		services: par15GoogleDefinition(t, google), exit: sidecar.NewId(), hosts: map[string]int{}}
 }
@@ -342,6 +343,10 @@ func newPar15Laptop(t testing.TB, ctx context.Context, world *directComputeWorld
 	if err := infer.InstallOnDevice(); err != nil {
 		t.Fatal(err)
 	}
+	// her phone shows a disclosure from the same signed policy
+	if err := callers[1].InstallOnDevice(); err != nil {
+		t.Fatal(err)
+	}
 	broker := &par15SearchBroker{}
 	if err := core.InstallWebSearchDeploymentForTest(&sidecar.WebSearchDeploymentTestArgs{
 		PolicyStore: caller.policyDevice.Store, PolicyGate: caller.policyDevice.Gate, Pricing: broker, Broker: broker,
@@ -428,6 +433,9 @@ func (self *par15Laptop) note(t testing.TB, ctx context.Context, text string) {
 // Signs in to Google as Dana does, then takes its API away.
 func (self *par15Laptop) connectGoogle(t testing.TB, ctx context.Context, outside *par15Outside) {
 	t.Helper()
+	awaitPassiveVaultT3(t, ctx, "the laptop's format-2 admission", func(context.Context) (bool, error) {
+		return self.core.EvsClient().Format2Admitted(), nil
+	})
 	connector, err := self.core.Connector()
 	if err != nil {
 		t.Fatal(err)
@@ -549,7 +557,8 @@ func par15Holds(t testing.TB, results map[string]*par15Result, want map[string]p
 func runPar15Attended(t *testing.T, stock *parDeskStock) {
 	t.Helper()
 	executable := parDeskExecutable(t)
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	// a connection and a calendar link are versionless records
+	runUserPay7Compute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		outside := newPar15Outside(t, world.clock)
 		privacy := world.T3().Net().Capture()

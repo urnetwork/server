@@ -253,7 +253,12 @@ func TestE2eCaseDeviceSleepsWakesAndMoves(t *testing.T) {
 		}
 		show := func(what string) {
 			t.Helper()
-			file := userFindRead(ctx, t, phone.app.GetEvs(), repoId, path, 0)
+			// evs's cache learns of a push after its reply (§11.9), so the phone may show the version before it for a moment
+			var file *sdk.SidecarBytes
+			userRecoveryWait(ctx, t, "the phone's "+what, func() (bool, error) {
+				file = userFindRead(ctx, t, phone.app.GetEvs(), repoId, path, 0)
+				return file.Version == int64(len(bodies)), nil
+			})
 			closing.Screens().Showed("phone", what, string(file.Data))
 			closing.Screens().Says("phone", what, bodies[len(bodies)-1])
 			if string(file.Data) != bodies[len(bodies)-1] {

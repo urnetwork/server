@@ -18,6 +18,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -64,12 +65,15 @@ type caseLease struct {
 	What string
 	// The whole of a key.
 	Pattern *regexp.Regexp
+	// The longest a lease runs past its holder's last beat (§9.5). A device that stops says nothing: its lease lapses, so
+	// one that ends later than this once every device and block has closed is held by nobody and is left.
+	Lifetime time.Duration
 }
 
-// A socket listener renews its lease while it lives and removes it as it closes (§9.8). An evs subscription is not
-// here: it stands for seven days, so that a sleeping device is hinted.
+// A socket listener renews its lease while it lives, and it lapses 45 s after its device stops (§9.5's Lease). An evs
+// subscription is not here: it stands for seven days, so that a sleeping device is hinted.
 func defaultCaseLeases() []*caseLease {
-	return []*caseLease{{What: "a socket listener's lease", Pattern: regexp.MustCompile(`^\{sg_[^}]+\}ix$`)}}
+	return []*caseLease{{What: "a socket listener's lease", Pattern: regexp.MustCompile(`^\{sg_[^}]+\}ix$`), Lifetime: 45 * time.Second}}
 }
 
 // Every planned user case, with its priority.
@@ -94,6 +98,29 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 	closeSettings.Leftovers.RootDirectories = []string{os.TempDir()}
 	// a test container runs nothing else as this user, and a device test's daemon may have left its parent
 	closeSettings.Leftovers.CountOrphans = os.Getenv("UR_S12_PUBLIC_SDK") == "1"
+	// Each is started once a process, by whichever case needs it first, and never ends.
+	closeSettings.Leftovers.SharedGoroutines = append(closeSettings.Leftovers.SharedGoroutines,
+		&sidecartest.CaseSharedGoroutine{
+			Frame: "server/model/client_close_model.go", Rest: "chan receive",
+			Reason: "the workers a process starts at its first client removal, which wait for the next",
+		},
+		&sidecartest.CaseSharedGoroutine{
+			Frame: "server/model.startConnectDayWriteWorkers", Rest: "chan receive",
+			Reason: "the workers a process starts at its first connection, which write each network's day",
+		},
+		&sidecartest.CaseSharedGoroutine{
+			Frame: "server/model.enqueueFindProviders2Sample", Rest: "chan receive",
+			Reason: "the worker a process starts at its first provider search, which writes the samples",
+		},
+		&sidecartest.CaseSharedGoroutine{
+			Frame: "server/connect.(*providerLivenessLeaseWriter).run", Rest: "select",
+			Reason: "the writer a process starts at its first provider, on a context of its own",
+		},
+		&sidecartest.CaseSharedGoroutine{
+			Frame: "connect.poolStats", Rest: "chan receive",
+			Reason: "the loop the message pools start when a process first uses them",
+		},
+	)
 	return &caseCloseSettings{
 		Close:   closeSettings,
 		Privacy: sidecartest.DefaultCasePrivacySettings(),
@@ -125,6 +152,8 @@ type caseClose struct {
 	leasesErr error
 	// read from the stores once every device and block has closed
 	closedReads []func(ctx context.Context)
+	// the networks that keep their store on a device of their own
+	communities []*sidecartest.SchemaGuardCommunityNetwork
 }
 
 // The close of the case that is running, nil where it makes none. A process runs one case at a time: its log and its
@@ -415,6 +444,18 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 			t.Fatal(err)
 		}
 	}
+	// a key a service keeps for itself, in the one Redis key its design gives it: a listener's lease key, which its
+	// listener is answered (D-SOCK-23), and the edges' daily keys (mx-1, tls-2)
+	if err := capture.ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassHandler, WorldBlockSockets+" response body"); err != nil {
+		t.Fatal(err)
+	}
+	for _, each := range [][2]string{
+		{"socket_ticket_lease_key", "redis {sg_"}, {"K_mxc_day", "redis {vhk}mx:"}, {"tls_visitor_fleet_daily", "redis {vhk}tls:"},
+	} {
+		if err := capture.ExpectCredential(each[0], sidecartest.PrivacyClassRedis, each[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := sidecart3.CaptureStores(world.T3().Net(), nil); err != nil {
 		t.Fatalf("the stores' capture: %v", err)
 	}
@@ -476,7 +517,9 @@ func (self *caseClose) turnOnWorld(t testing.TB) {
 			if err != nil {
 				return nil, nil, err
 			}
-			return &sidecartest.SchemaGuardStores{Blobs: world.T3().Net().Host().Blobs, RedisKeys: keys}, nil, nil
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			return &sidecartest.SchemaGuardStores{Blobs: world.T3().Net().Host().Blobs, RedisKeys: keys}, self.communities, nil
 		})
 	}
 	self.Leftovers().Gone("lease", self.leasesLeft)
@@ -511,7 +554,7 @@ func (self *caseClose) finish(ctx context.Context, t testing.TB) {
 	self.CheckWorld(ctx)
 }
 
-// Every lease that has not ended, by its key and its holder.
+// Every lease that runs on past its lifetime, by its key and its holder.
 func (self *caseClose) readLeases(ctx context.Context) (leases []string, returnErr error) {
 	keys, err := sidecart3.RedisKeyNames(ctx, nil)
 	if err != nil {
@@ -525,7 +568,7 @@ func (self *caseClose) readLeases(ctx context.Context) (leases []string, returnE
 						continue
 					}
 					holders, err := client.ZRangeByScore(ctx, key, &redis.ZRangeBy{
-						Min: fmt.Sprintf("(%d", server.NowUtc().UnixMilli()), Max: "+inf",
+						Min: fmt.Sprintf("(%d", server.NowUtc().Add(lease.Lifetime).UnixMilli()), Max: "+inf",
 					}).Result()
 					server.Raise(err)
 					for _, holder := range holders {
@@ -790,6 +833,10 @@ type caseNetwork struct {
 	// every device the network admitted, a revoked one too
 	deviceNames map[sidecar.Id]string
 	files       []*caseRepoFile
+	// the least each meter drew beyond the files' bytes on evs, by its name: mail on mx, a mailbox's entries on evs
+	draws map[string]int64
+	// a Community network: its files and its log are on a device of its own
+	community bool
 	// every signed statement of its log, as "<type> by <device>", in the log's order, a repo of a kind of its own as
 	// "repo_create(vault) by <device>"
 	statements []string
@@ -807,8 +854,19 @@ type caseFileWrite struct {
 	byteCount  int
 }
 
+// Holds the stores to nothing of a Community network: no object, log, repo or key of it, of its sidecars or of repoIds.
+func (self *caseClose) keepsItsOwnStore(network *sidecart3.T3Network, sidecarIds []sidecar.Id, repoIds ...sidecar.Id) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.communities = append(self.communities, &sidecartest.SchemaGuardCommunityNetwork{
+		NetworkId: sidecar.Id(network.NetworkId), SidecarIds: sidecarIds, RepoIds: repoIds, MemberIds: []sidecar.Id{network.MemberId()},
+	})
+	self.settings.Close.NoObjectsReason = "a Community network keeps its files, its log and its keys on a device of its own"
+}
+
 // Holds the close to what the case did on each of its networks: each device admitted once, each write one version, the
-// bytes drawn at least those written, and the log's statements. A case with more to say adds its own beside these.
+// bytes drawn at least those written, or on Community none, and the log's statements. A case with more to say adds its
+// own beside these.
 func (self *caseClose) expect(networks ...*caseNetwork) {
 	effects := self.Effects()
 	t3Networks := []*sidecart3.T3Network{}
@@ -851,7 +909,23 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 				}
 				return keys, nil
 			})
-			ledger.DrawsAtLeast(sidecar.QuotaMeterEvs+" "+name, name, written)
+		}
+		if each.community {
+			repoIds := []sidecar.Id{}
+			for _, file := range each.files {
+				repoIds = append(repoIds, file.repo.RepoId())
+			}
+			self.keepsItsOwnStore(each.network, slices.Collect(maps.Keys(each.deviceNames)), repoIds...)
+			ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+name, name)
+		} else {
+			draws := map[string]int64{}
+			maps.Copy(draws, each.draws)
+			if 0 < len(each.files) {
+				draws[sidecar.QuotaMeterEvs] += written
+			}
+			for meter, least := range draws {
+				ledger.DrawsAtLeast(meter+" "+name, name, least)
+			}
 		}
 		record := self.authorityRecord(name, each.client, each.deviceNames)
 		for _, statement := range each.statements {

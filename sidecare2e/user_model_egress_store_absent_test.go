@@ -1,0 +1,15 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && !sidecar_native_s5
+
+package sidecare2e
+
+import (
+	"testing"
+
+	"github.com/urnetwork/sidecar"
+)
+
+// The store variant's NAS is a stock `ur` device (user_variant_absent_test.go).
+func runUserModel9Store(t *testing.T, _ string, _ sidecar.InferLocalEngine, qualification *userPlanQualification) {
+	t.Helper()
+	t.Fatalf("%s on %s needs a Linux build with tags=sidecar_native_s5", qualification.name, qualification.variant)
+}

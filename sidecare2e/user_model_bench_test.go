@@ -25,12 +25,14 @@ import (
 )
 
 const (
-	userModel10Strong   = directFixtureOther
-	userModel10Near     = "fixture-near"
-	userModel10Weak     = directFixtureModelPart
-	userModel10Window   = 16 * 1024
-	userModel10MaxOut   = 500
-	userModel10Day      = "2026-12-21"
+	userModel10Strong = directFixtureOther
+	userModel10Near   = "fixture-near"
+	userModel10Weak   = directFixtureModelPart
+	userModel10Window = 16 * 1024
+	userModel10MaxOut = 500
+	userModel10Day    = "2026-12-21"
+	// A build under test carries no release of its own to pin.
+	userModel10Harness  = "sidecar-fixture-r1"
 	userModel10Workflow = "Read the whole task, change one file, then check it."
 	userModel10Pack     = `{"effort":"off","workflow":"` + userModel10Workflow + `","examples":["Rename a field: read it, edit it, run the check.","Fix a total: find the sum, correct it, run the check."]}`
 	userModel10Cost     = 40_000_000
@@ -46,7 +48,7 @@ type userModel10Bench struct {
 // The pins of one model's measurement at one serving.
 func userModel10Pins(model, quantization string) harnessbench.Provenance {
 	return harnessbench.Provenance{
-		Serving: harnessbench.ServingPin{Provider: "engy", Quantization: quantization}, HarnessVersion: sidecar.Version,
+		Serving: harnessbench.ServingPin{Provider: "engy", Quantization: quantization}, HarnessVersion: userModel10Harness,
 		Model: "engy-" + model + "-off", ModelVersion: model + "-r1", FixtureVersion: "bench-fixtures-r1",
 		Milestone: harnessbench.MilestoneM11, Billing: harnessbench.BillingMetered,
 	}
@@ -200,7 +202,7 @@ func TestE2eUserModel10(t *testing.T) {
 				return bench.observe(request.Trial, solved || (gain && request.Enabled)), nil
 			}
 		}
-		pack, err := harnessbench.NewTeacherRelease("fixture", sidecar.Version, nil).Measure(ctx, calibrated, "teacher_pack",
+		pack, err := harnessbench.NewTeacherRelease("fixture", userModel10Harness, nil).Measure(ctx, calibrated, "teacher_pack",
 			func(_ context.Context, request harnessbench.TeacherRequest) (harnessbench.TeacherCandidate, error) {
 				training = request.TrainingIds
 				return harnessbench.TeacherCandidate{Content: userModel10Pack, CostNanoUsd: userModel10Cost}, nil

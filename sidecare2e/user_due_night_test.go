@@ -120,6 +120,42 @@ func (self *dueNight) schedule(ctx context.Context, t testing.TB, name, model st
 	return program, *filed.ScheduleId, at
 }
 
+// Waits until the occurrence's first request reaches the model, or fails with the scheduler's word on why it never ran.
+func (self *dueNight) started(ctx context.Context, t testing.TB, schedule sidecar.Id, first *dueTurn) {
+	t.Helper()
+	sheet, err := self.stack.laptop.Sidecar().ProgramSchedules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := ""
+	defer func() {
+		if t.Failed() {
+			t.Logf("the schedule last read %s", state)
+		}
+	}()
+	awaitPassiveVaultT3(t, ctx, "the start of the scheduled run", func(ctx context.Context) (bool, error) {
+		select {
+		case <-first.stall.Reached():
+			return true, nil
+		default:
+		}
+		rows, err := sheet.List(ctx)
+		if err != nil {
+			return false, err
+		}
+		for _, row := range rows {
+			if row.ScheduleId == nil || *row.ScheduleId != schedule {
+				continue
+			}
+			state = fmt.Sprintf("%q, waiting on %q, next at %s, last run %q", row.State, row.WaitsOn, row.NextRun, row.LastOutcome)
+			if row.LastOutcome != "" && row.LastOutcome != sidecar.ProgramScheduleRunning {
+				return false, fmt.Errorf("the scheduled run ended %q with no model call", row.LastOutcome)
+			}
+		}
+		return false, nil
+	})
+}
+
 // Waits for the scheduler's own word on how the occurrence ended.
 func (self *dueNight) ended(ctx context.Context, t testing.TB, schedule sidecar.Id, want string) {
 	t.Helper()
@@ -156,7 +192,7 @@ func (self *dueNight) run(ctx context.Context, t testing.TB, name, model string,
 		dueCall(t, name+"-done", "work_plan", plan.with(map[string]string{"sort": "done"})))
 	last := script.turn(t, "The notes are sorted.")
 	self.stack.clock.advanceTo(t, at)
-	script.request(ctx, t, first)
+	self.started(ctx, t, schedule, first)
 	var agent sidecar.HarnessAgent
 	for _, open := range self.harness.Agents() {
 		if open.Name() == name {
@@ -194,7 +230,8 @@ func (self *dueNight) run(ctx context.Context, t testing.TB, name, model string,
 		}
 		for _, row := range list.All {
 			if row.Id == program.Id {
-				return row.LastRun != nil && !row.LastRun.Before(at.Add(-time.Second)), nil
+				// the program is new tonight, so any run it shows is this one
+				return row.LastRun != nil, nil
 			}
 		}
 		return false, nil

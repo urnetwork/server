@@ -31,7 +31,7 @@ const (
 // The window's two local models, which differ only in the harness they are measured for.
 func parWindowModels() []*sidecar.InferManifestModel {
 	lean := parModel("lean", 32*1024)
-	lean.HarnessStrength = sidecar.HarnessStrengthWeak
+	lean.HarnessStrength, lean.Measured, lean.MeasuredOn = sidecar.HarnessStrengthWeak, true, "2026-12-14"
 	return []*sidecar.InferManifestModel{parModel("window", 32*1024), lean}
 }
 
