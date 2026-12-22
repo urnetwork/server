@@ -936,7 +936,11 @@ func (self *userPlanDevice) modelCalls(t testing.TB, ctx context.Context, vault 
 	if _, err := reader.FetchBodies(ctx, vault, nil); err != nil {
 		t.Fatal(err)
 	}
+	// a reader has each device's stream in order, and the streams as they came
 	entries, _ := reader.EntriesOfKinds(vault, 0, sidecar.RecordKindModelCall)
+	slices.SortStableFunc(entries, func(a, b *sidecar.RecordReadEntry) int {
+		return cmp.Compare(a.Header.Header.GetTimeMillis(), b.Header.Header.GetTimeMillis())
+	})
 	calls := []*protocol.ModelCallBody{}
 	for _, entry := range entries {
 		body := &protocol.ModelCallBody{}
