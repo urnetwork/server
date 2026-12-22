@@ -213,19 +213,11 @@ func (self *maildnsFix) due(ctx context.Context, t testing.TB, at time.Time, net
 func (self *maildnsFix) failRepair(ctx context.Context, t testing.TB, at time.Time, networkIds ...server.Id) []WorldDnsAlarm {
 	t.Helper()
 	at = self.due(ctx, t, at, networkIds...)
-	hosts, root := self.hosts, self.world.dnssec.root
-	before := len(hosts.Alarms())
-	job := model.NewMailDnsJob(model.NewMailDnsReader(root))
-	log := job.Alarm
-	job.Alarm = func(reason string, page bool) {
-		log(reason, page)
-		hosts.stateLock.Lock()
-		defer hosts.stateLock.Unlock()
-		hosts.alarms = append(hosts.alarms, WorldDnsAlarm{At: at, Reason: reason, Page: page})
-	}
+	before := len(self.hosts.Alarms())
+	job := self.hosts.checkJob(at)
 	var pass *model.MailDnsPass
 	for refused := 0; refused < 2; {
-		next, err := job.Run(ctx, root, pass, at)
+		next, err := job.Run(ctx, self.world.dnssec.root, pass, at)
 		if err != nil {
 			if next == nil || !next.Repair {
 				t.Fatalf("the check at %v failed before its repairs: %v", at, err)
@@ -236,7 +228,7 @@ func (self *maildnsFix) failRepair(ctx context.Context, t testing.TB, at time.Ti
 		}
 		pass = next
 	}
-	return hosts.Alarms()[before:]
+	return self.hosts.Alarms()[before:]
 }
 
 // The first pass, which takes every zone into the job, then a check of networkIds.
