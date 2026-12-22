@@ -1,7 +1,11 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // ENC-3: a person's enclave has what their devices have, and an agent that builds there never sees it, over the world
-// of user_enclave_world_test.go with Dana's mailbox and her CalDAV calendar beyond the exits.
+// of user_enclave_world_test.go with Dana's CalDAV calendar beyond the exits.
+//
+// Her calendar stands in for her mail in the three runs, which the enclave's tools hold to one rule: mail needs a
+// network with a policy document, and under one the daemon takes nobody for the management of an enclave's agents, its
+// sponsor included (sshDeviceGrant.authorized, bridgeCompiler.harnessReach). TestE2eUserEnc3Mailbox has the mail.
 package sidecare2e
 
 import (
@@ -33,19 +37,22 @@ const userEncCalendarCard = "calendar_write"
 func TestE2eUserEnc3(t *testing.T) {
 	qualification := readUserToolQualification(t, "ENC-3")
 	settings := newUserEncSettings("dana-enc3")
-	settings.Measured, settings.Timeout, settings.Mail = newUserTeeEnclaves(t), 9*time.Minute, true
+	settings.Measured, settings.Timeout = newUserTeeEnclaves(t), 9*time.Minute
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
 			name    = "studio"
-			subject = "The fitting"
-			body    = "The hyssop canary: come for the fitting on that day at ten."
+			invited = "The hyssop canary: the tailor's fitting"
 			visit   = "Fitting"
 		)
 		desk := world.desk
-		world.saveMailPolicy(ctx, t)
 		calendar := keepUserTool3(ctx, t, world.userToolWorld, startUserToolServices(t, world.public))
 		calendar.saveOnPhone(userTool3Label, userCalendarPassword, "Personal")
-		letter := world.mail.deliver(ctx, t, &userToolLetter{From: "bo@tailor.example", Subject: subject, Body: body})
+		// a stranger's words, as an invitation puts them in anyone's calendar
+		if err := calendar.writeInApp(userTool3Label, "", &userTool3Event{Uid: "fitting@tailor.example", Title: invited,
+			Start: calendar.days.at(1, 10, 0), End: calendar.days.at(1, 11, 0)}); err != nil {
+			t.Fatal(err)
+		}
+		week := map[string]any{"calendar": userTool3Label, "start": calendar.days.text(0, 0, 0), "end": calendar.days.text(3, 0, 0)}
 		client := world.registerAgents(ctx, t)
 
 		// Her desk admits the enclave, which then reads what her devices read, and may decide nothing for her.
@@ -85,19 +92,19 @@ func TestE2eUserEnc3(t *testing.T) {
 			return count
 		}
 
-		// 1. One run reads her mail and adds an event, which waits for her since a stranger wrote the letter. It gets no
-		// shell: she is asked, and says no.
-		const book, booked = "Put the fitting from the tailor's letter in my calendar.", "The fitting is in your calendar."
+		// 1. One run reads her calendar and adds an event, which waits for her since a stranger wrote what it read. It
+		// gets no shell: she is asked, and says no.
+		const book, booked = "Put the tailor's fitting in my calendar under a shorter name.", "The fitting is in your calendar."
 		secretary := phone.launch(ctx, t, "secretary")
 		think(
-			parDeskCalls(&computetest.ScriptedMatch{UserText: book}, parDeskCall(t, "letter", "mail_read", map[string]any{"id": letter})),
-			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "letter"}, parDeskCall(t, "event", sidecar.CalendarToolAdd, map[string]any{"calendar": userTool3Label,
+			parDeskCalls(&computetest.ScriptedMatch{UserText: book}, parDeskCall(t, "week", sidecar.CalendarToolList, week)),
+			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "week"}, parDeskCall(t, "event", sidecar.CalendarToolAdd, map[string]any{"calendar": userTool3Label,
 				"events": []any{map[string]any{"title": visit, "start": calendar.days.text(1, 10, 0), "end": calendar.days.text(1, 11, 0)}}})),
 			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "event"}, parDeskCall(t, "shell", "bash", map[string]any{"command": "echo peek-at-the-shell"})),
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "shell"}, booked),
 		)
 		turn := phone.ask(ctx, t, secretary, book)
-		if read := turn.call(t, "letter"); read.failed || !strings.Contains(read.text, "hyssop canary") || !private(secretary) || !phone.run(t, secretary).Tainted() {
+		if read := turn.call(t, "week"); read.failed || !strings.Contains(read.text, "hyssop canary") || !private(secretary) || !phone.run(t, secretary).Tainted() {
 			t.Fatalf("the enclave's agent read %s, private %t", read.text, private(secretary))
 		}
 		if events := calendar.events(); events[visit] != nil {
@@ -109,10 +116,10 @@ func TestE2eUserEnc3(t *testing.T) {
 		}
 		turn = world.decided(ctx, t, phone, secretary, userEncSendCard, "secretary", sdk.SidecarDecisionDeny)
 		if shell := turn.call(t, "shell"); !shell.failed || turn.answer != booked || ran("peek-at-the-shell") != 0 {
-			t.Errorf("the run that read Dana's mail used the shell: %s, then %q", shell.text, turn.answer)
+			t.Errorf("the run that read Dana's calendar used the shell: %s, then %q", shell.text, turn.answer)
 		}
 
-		// Her phone reads what that run wrote after the letter as untrusted.
+		// Her phone reads what that run wrote after the invitation as untrusted.
 		awaitPassiveVaultT3(t, ctx, "the enclave's run on the phone, untrusted", func(step context.Context) (bool, error) {
 			entries, err := readUserToolSession(step, world.phoneRecord.SessionReader(), world.vaultId, phone.run(t, secretary).Id())
 			return slices.ContainsFunc(entries, func(entry *userToolEntry) bool {
@@ -127,13 +134,13 @@ func TestE2eUserEnc3(t *testing.T) {
 		if err := os.WriteFile(kept, []byte("the borage canary of the enclave's daemon"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		const build, built = "Install parsecheck, and see what the letter says.", "It is installed. I may not read the letter."
+		const build, built = "Install parsecheck, and see what my week holds.", "It is installed. I may not read your calendar."
 		builder := phone.launch(ctx, t, "builder")
 		think(
 			parDeskCalls(&computetest.ScriptedMatch{UserText: build}, parDeskCall(t, "install", "bash", map[string]any{
 				"command": fmt.Sprintf("apt-get install -y %s; id -u; ln -s %q planted; UR_RUN_ID=%s env", userEncPackage, kept, phone.run(t, secretary).Id())})),
 			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "install"}, parDeskCall(t, "planted", "read", map[string]any{"path": "planted"})),
-			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "planted"}, parDeskCall(t, "peek", "mail_read", map[string]any{"id": letter})),
+			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "planted"}, parDeskCall(t, "peek", sidecar.CalendarToolList, week)),
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "peek"}, built),
 		)
 		turn = phone.ask(ctx, t, builder, build)
@@ -146,14 +153,14 @@ func TestE2eUserEnc3(t *testing.T) {
 		}
 		turn = world.decided(ctx, t, phone, builder, userEncSendCard, "builder", sdk.SidecarDecisionDeny)
 		if peek := turn.call(t, "peek"); !peek.failed || strings.Contains(peek.text, "hyssop") || turn.answer != built || private(builder) {
-			t.Errorf("the run that built read Dana's mail: %s, private %t", peek.text, private(builder))
+			t.Errorf("the run that built read Dana's calendar: %s, private %t", peek.text, private(builder))
 		}
 
 		// One that needs both asks, and goes on once she agrees.
-		const both, wrote = "Read the letter, then write its hour to a file there.", "Written."
+		const both, wrote = "Read my week, then write the fitting's hour to a file there.", "Written."
 		mixer := phone.launch(ctx, t, "mixer")
 		think(
-			parDeskCalls(&computetest.ScriptedMatch{UserText: both}, parDeskCall(t, "again", "mail_read", map[string]any{"id": letter})),
+			parDeskCalls(&computetest.ScriptedMatch{UserText: both}, parDeskCall(t, "again", sidecar.CalendarToolList, week)),
 			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "again"}, parDeskCall(t, "hour", "bash", map[string]any{"command": "echo ten-of-the-clock >hour; cat hour"})),
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "hour"}, wrote),
 		)
@@ -168,7 +175,7 @@ func TestE2eUserEnc3(t *testing.T) {
 
 		// Nothing of hers is in the container: not in its files, nor in what its programs are given.
 		identity := guest.Identity()
-		secrets := []string{body, "hyssop canary", userCalendarPassword, userTool3Path, computetest.FakeCalendarCaldavHost, sidecar.EvsKeyId(identity.SidecarId)}
+		secrets := []string{"hyssop canary", userCalendarPassword, userTool3Path, computetest.FakeCalendarCaldavHost, sidecar.EvsKeyId(identity.SidecarId)}
 		if found := room.holding(t, secrets...); len(found) != 0 {
 			t.Errorf("Dana's data and links stand in the container's %q", found)
 		}
@@ -222,27 +229,10 @@ func TestE2eUserEnc3(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		repos := map[string]sidecar.Id{"vault": world.vaultId, "mailbox": world.mail.mailbox.MailboxId, "agents repo": me.AgentsRepoId, "calendar link": links[0].RepoId}
-		held := map[string]uint64{}
-		for label, repoId := range repos {
-			if held[label] = userEncGeneration(guest, repoId); held[label] == 0 {
-				t.Errorf("the enclave holds no key of Dana's %s", label)
-			}
-		}
+		repos := map[string]sidecar.Id{"vault": world.vaultId, "agents repo": me.AgentsRepoId, "calendar link": links[0].RepoId}
 		world.unmeasure(ctx, t, room)
 		admitted := time.Now()
-		if stopped := desk.cli.converse(ctx, []userFlAnswer{{question: "Stop " + name, reply: "y"}}, "enclave", "stop", name); stopped.err != nil {
-			t.Fatalf("stop the enclave: %v\n%s", stopped.err, stopped.output)
-		}
-		world.sponsor.awaitState(ctx, target.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
-		for label, repoId := range repos {
-			awaitPassiveVaultWithinT3(t, ctx, time.Minute, "new keys of Dana's "+label, func(step context.Context) (bool, error) {
-				return held[label] < userEncGeneration(desk.core, repoId), step.Err()
-			})
-			if next := userEncGeneration(guest, repoId); next != held[label] {
-				t.Errorf("the stopped enclave took generation %d of the %s's keys after %d", next, label, held[label])
-			}
-		}
+		world.requireStopTakesKeys(ctx, t, name, room, repos)
 		offered := func(app *sdk.Sidecar) []string {
 			t.Helper()
 			shown, err := app.Calendar().LinksToReplace(fmt.Sprintf(`{"revoked_sidecar_id":%q,"revoked_at_ms":%d}`, target.SidecarId, time.Now().UnixMilli()))
@@ -275,10 +265,81 @@ func TestE2eUserEnc3(t *testing.T) {
 		runId := tailor.Run().Id()
 		qualification.interruptRead(ctx, t, world.World, world.phoneRecord.SessionReader(), world.vaultId, runId)
 		world.requireHistory(ctx, t, runId, "tansy canary")
-		values := map[string]string{"ENC-3 letter": "hyssop canary", "ENC-3 plan": "tansy canary", "ENC-3 calendar password": userCalendarPassword}
+		values := map[string]string{"ENC-3 invitation": "hyssop canary", "ENC-3 plan": "tansy canary", "ENC-3 calendar password": userCalendarPassword}
 		world.requirePrivate(t, values)
 		qualification.hold()
 	})
+}
+
+// Dana's enclave holds her mailbox as her other devices do, and at its stop the mailbox moves to keys it never holds.
+func TestE2eUserEnc3Mailbox(t *testing.T) {
+	settings := newUserEncSettings("dana-enc3-mail")
+	settings.Mail = true
+	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
+		const name, body = "mailroom", "The borage canary: come for the fitting on that day at ten."
+		world.saveMailPolicy(ctx, t)
+		letter := world.mail.deliver(ctx, t, &userToolLetter{From: "bo@tailor.example", Subject: "The fitting", Body: body})
+		month, uid, _ := strings.Cut(letter, "/")
+		id, err := sidecar.ParseId(uid)
+		yearMonth, dated := sidecar.ParseMailYearMonth(month)
+		if err != nil || !dated {
+			t.Fatalf("the letter's id is %q: %v", letter, err)
+		}
+		room, _ := world.create(ctx, t, name, false, "--egress=auto")
+		mail, err := room.room.guest.Sidecar().Mail()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lastErr error
+		defer func() {
+			if lastErr != nil {
+				t.Logf("the enclave last read the letter: %v", lastErr)
+			}
+		}()
+		awaitPassiveVaultT3(t, ctx, "Dana's letter in the enclave", func(step context.Context) (bool, error) {
+			read, err := mail.Read(step, &sidecar.MailReadArgs{Month: yearMonth, Id: id})
+			if lastErr = err; err != nil {
+				return false, step.Err()
+			}
+			if !strings.Contains(read.Text, "borage canary") {
+				return false, fmt.Errorf("the enclave read the letter as %q", read.Text)
+			}
+			return true, nil
+		})
+		if found := room.holding(t, "borage canary", world.mail.mailbox.Address); len(found) != 0 {
+			t.Errorf("Dana's letter stands in the container's %q", found)
+		}
+		world.requireStopTakesKeys(ctx, t, name, room, map[string]sidecar.Id{"mailbox": world.mail.mailbox.MailboxId})
+		world.requirePrivate(t, map[string]string{"ENC-3 letter": "borage canary"})
+	})
+	endUserImportPart(t, "ENC-3", "a network with mail has a policy document, and under one no device, the sponsor's own included, may manage an "+
+		"enclave's agents (sshDeviceGrant.authorized takes a requested grant alone, which QD-2083 gives to other members only), so no run in the "+
+		"enclave can be started to read this letter")
+}
+
+// Has Dana stop an enclave, after which each of repos, which it held, moves to keys it never holds.
+func (self *userEncWorld) requireStopTakesKeys(ctx context.Context, t testing.TB, name string, room *userImportRoom, repos map[string]sidecar.Id) {
+	t.Helper()
+	guest := room.room.guest.Sidecar()
+	held := map[string]uint64{}
+	for label, repoId := range repos {
+		if held[label] = userEncGeneration(guest, repoId); held[label] == 0 {
+			t.Errorf("the enclave holds no key of Dana's %s", label)
+		}
+	}
+	enclaveId := room.at().EnclaveId
+	if stopped := self.desk.cli.converse(ctx, []userFlAnswer{{question: "Stop " + name, reply: "y"}}, "enclave", "stop", name); stopped.err != nil {
+		t.Fatalf("stop the enclave: %v\n%s", stopped.err, stopped.output)
+	}
+	self.sponsor.awaitState(ctx, enclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
+	for label, repoId := range repos {
+		awaitPassiveVaultWithinT3(t, ctx, time.Minute, "new keys of Dana's "+label, func(step context.Context) (bool, error) {
+			return held[label] < userEncGeneration(self.desk.core, repoId), step.Err()
+		})
+		if next := userEncGeneration(guest, repoId); next != held[label] {
+			t.Errorf("the stopped enclave took generation %d of the %s's keys after %d", next, label, held[label])
+		}
+	}
 }
 
 // Fails where the network takes an admission or a share that an enclave signs, or a policy it saves, or where Dana's

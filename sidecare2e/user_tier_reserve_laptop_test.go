@@ -93,7 +93,7 @@ func (self *tierReserveLaptop) pushAgain() (string, error) {
 }
 
 // Clones the store's repo afresh beside the laptop's own, holds files to what that clone has, and answers its head.
-func (self *tierReserveWorld) download(laptop *tierReserveLaptop, name string, files map[string][]byte) string {
+func (self *tierReserveWorld) download(device string, laptop *tierReserveLaptop, name string, files map[string][]byte) string {
 	self.t.Helper()
 	dir := filepath.Join(filepath.Dir(laptop.cloneDir), name)
 	laptop.run("clone", "--quiet", laptop.url, dir)
@@ -102,7 +102,7 @@ func (self *tierReserveWorld) download(laptop *tierReserveLaptop, name string, f
 		if err != nil {
 			self.t.Fatalf("a downloaded repo lacks a stored file: %v", err)
 		}
-		self.opened("a download on the laptop", path, body, want)
+		self.opened(device, path, body, want)
 	}
 	return laptop.run("-C", dir, "rev-parse", "HEAD")
 }
