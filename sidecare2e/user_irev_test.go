@@ -23,7 +23,9 @@ import (
 // IREV-12. The coach is the mentor and the delivery check is the reviewer in
 // every name and text the release shows, and no picker pair holds a reviewer.
 func TestE2eUserIrev12(t *testing.T) {
+	requireUserSdkFixture(t)
 	qualification := qualifyUserReview(t, "IREV-12", 2)
+	closing := closeUserReview(t, "IREV-12", "the device's own models charge nothing")
 	checkUserReviewTypes(t)
 	models := []*sidecar.InferManifestModel{}
 	for _, name := range []string{"writer", "mentor", "grader"} {
@@ -45,8 +47,9 @@ func TestE2eUserIrev12(t *testing.T) {
 		checkUserReviewManifest(t, ctx, stack.app)
 		qualification.checkpoint(t, stack.world)
 		checkUserReviewTools(t, ctx, stack, desk, "dana-both")
+		finishUserReview(ctx, t, closing, "dana's laptop", desk.shown(), map[string]string{"a prompt": irevGoal})
 		qualification.finish(t)
-	})
+	}, closing.join)
 }
 
 // Distinct local families on the release resolver. No shell grants, remote
@@ -220,7 +223,9 @@ func TestE2eUserIrev8(t *testing.T) {
 // delivery reviewer there is no final mentor or rubric call beside it. The
 // same worker with review off still has its mentor judge the delivery.
 func TestE2eUserIrev11(t *testing.T) {
+	requireUserSdkFixture(t)
 	qualification := qualifyUserReview(t, "IREV-11", 2)
+	closing := closeUserReview(t, "IREV-11", "the device's own models charge nothing")
 	worker := computetest.ScriptedManifestModel("writer")
 	worker.Family = "synthetic-writer"
 	mentor := computetest.ScriptedManifestModel("mentor")
@@ -234,11 +239,13 @@ func TestE2eUserIrev11(t *testing.T) {
 			t.Fatal(err)
 		}
 		qualification.checkpoint(t, stack.world)
-		runUserMentorReview(t, ctx, stack, view, workspace, "dana-judged", true)
+		shown := runUserMentorReview(t, ctx, stack, view, workspace, "dana-judged", true)
 		qualification.checkpoint(t, stack.world)
-		runUserMentorReview(t, ctx, stack, view, workspace, "dana-coached", false)
+		shown += runUserMentorReview(t, ctx, stack, view, workspace, "dana-coached", false)
+		finishUserReview(ctx, t, closing, "dana's laptop", shown, map[string]string{
+			"a prompt": irevResearch, "a file's text": irevSourceText, "a mentor's advice": irevAskAdvice, "an answer": irevAnswer})
 		qualification.finish(t)
-	})
+	}, closing.join)
 }
 
 // A private SDK fixture with no external receiver, relay or provisioned
@@ -840,7 +847,8 @@ func TestE2eUserIrev6(t *testing.T) {
 func TestE2eUserIrev7(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := qualifyUserReview(t, "IREV-7", 2)
-	runUserReviewFloors(t, userReviewRuntimeDirectory(t), qualification)
+	closing := closeUserReview(t, "IREV-7", "the case holds the company to its count of checks and the paid broker to no call at all")
+	runUserReviewFloors(t, closing, userReviewRuntimeDirectory(t), qualification)
 	qualification.finish(t)
 }
 
