@@ -61,8 +61,6 @@ TestE2eUserStart1EnrollmentResumesAfterEachCut	host-table	store5
 TestE2eUserStart1RefusesAnotherGenesis	host-table	store5
 TestE2eUserStart2	host-table	store5
 TestE2eUserStart2RefusesASwappedKey	host-table	store5
-TestE2eUserStart2RefusesForgedKeys	host-table	store5
-TestE2eUserStart2SelfAdmitOffNeedsAnAdmin	host-table	store5
 TestE2eUserStart3	host-table	store5
 TestE2eUserStart4	host-table	store5
 TestE2eUserStart4ClosesWhatThePhoneHadOpen	host-table	store5
