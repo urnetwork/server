@@ -402,7 +402,7 @@ func (self *bwApp) AwaitMessages(ctx context.Context, t testing.TB, inbox int, s
 		folder sidecar.MailFolder
 		want   int
 	}{{folder: sidecar.MailFolderInbox, want: inbox}, {folder: sidecar.MailFolderSpam, want: spam}} {
-		self.home.await(ctx, t, fmt.Sprintf("the %s's %s", self.Name, folder.folder), func() error {
+		self.home.await(ctx, t, fmt.Sprintf("the %s's mail folder %d", self.Name, folder.folder), func() error {
 			entries, err := listBwMessages(ctx, mail, folder.folder)
 			if err == nil && len(entries) != folder.want {
 				err = fmt.Errorf("it holds %d messages, not %d", len(entries), folder.want)

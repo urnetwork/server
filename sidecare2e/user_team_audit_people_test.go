@@ -5,8 +5,8 @@
 // through an outage of most of a day, and Ana and Ben are each mailed once about every new way in.
 //
 // The rules and the service settings are signed heads of the network's own log (DESIGN.md 7.9), which the server cannot
-// read and so logs no admin event for: Gil's device reads who signed those there. A plan bought and an agent's approval
-// write no admin event either, and are left out here.
+// read and so logs no admin event for: Gil's device reads who signed those there. A person's yes to an agent is an entry
+// of the member's own record, which the server cannot read either.
 package sidecare2e
 
 import (
@@ -16,6 +16,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -168,6 +170,7 @@ func TestE2eUserTeam8GilReadsEveryAct(t *testing.T) {
 		clock := sidecartest.NewFakeClock(server.NowUtc())
 		sink := openWorldAuditSink(t, clock)
 		webhookId := people.changeRoles(ctx, t, sink)
+		people.startCheckout(ctx, t)
 		people.openWaysIn(ctx, t)
 		rules, settings := people.changeWhatIsSigned(ctx, t)
 		people.revokeSpare(ctx, t)
@@ -318,6 +321,40 @@ func (self *userTeam8People) changeRoles(ctx context.Context, t testing.TB, sink
 		t.Errorf("Gil's app added a webhook: %s, %v", answer, err)
 	}
 	return webhookId
+}
+
+// Ana opens a checkout of the Team plan in her app, which is the change of billing the server makes for her.
+func (self *userTeam8People) startCheckout(ctx context.Context, t testing.TB) {
+	t.Helper()
+	customers := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"cus_fixture_audited_team","object":"customer"}`)
+	}))
+	defer customers.Close()
+	origin, err := url.Parse(customers.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	store := &computeLedgerStripeFixture{route: &computeLedgerStripeRoute{api: origin, fake: origin, local: transport}}
+	private := startUserPay6TeamStripe(store, self.team.NetworkId, make(chan url.Values, 1), make(chan map[string]any, 1))
+	defer private.Close()
+	defer server.Vault.PushSimpleResource("stripe.yml", []byte("api:\n  token: sk_test_audited_team\n"))()
+	defer installUserPay6Stripe(t, private)()
+	defer model.Testing_SetEscrowDrawOrder(true)()
+	defer model.Testing_SetTeamPrices(model.Testing_TeamPrices{
+		BaseUsd: userPay6MonthlyCents / 100, SeatUsd: userPay6MonthlyCents / 100, IncludedSeats: userPay6IncludedSeats,
+	})()
+	answer, err := self.anaPhone.Team().Checkout(`{}`)
+	opened := &struct {
+		userDecTeamAnswer
+		CheckoutUrl string `json:"checkout_url"`
+	}{}
+	if err != nil || json.Unmarshal([]byte(answer), opened) != nil || !opened.Ok || !strings.HasSuffix(opened.CheckoutUrl, userPay6StripeSession) {
+		t.Fatalf("Ana's app opens the checkout: %s, %v", answer, err)
+	}
+	self.did(ctx, t, self.byAna("Ana opens the Team plan's checkout", model.AdminEventActionBillingCheckout, nil))
 }
 
 // Every kind of way in: a provider, a domain, a delegation, a key and a person.

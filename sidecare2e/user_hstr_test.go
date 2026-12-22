@@ -614,6 +614,7 @@ var userHstrKeys = map[string][]string{
 // every screen of each locale. Their strings are the localizations checkout beside the site's, UR_SITE1_FRONTEND_ROOT,
 // as TEE-14 reads them.
 func TestE2eUserHstr2Strings(t *testing.T) {
+	reportUserCase(t, "HSTR-2", "hosted")
 	frontend := os.Getenv("UR_SITE1_FRONTEND_ROOT")
 	if frontend == "" {
 		t.Skip("the apps' strings need UR_SITE1_FRONTEND_ROOT, a site checkout with the localizations checkout beside it: not read")

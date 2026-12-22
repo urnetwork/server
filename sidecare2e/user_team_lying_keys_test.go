@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // TEAM-5's other world: the key service lies. The spec names a withheld Welcome, a replayed KeyPackage and a split
 // group. A team's groups are KeyDelivery-only (owner decision 610), so what carries those lies today is the delivery
@@ -26,6 +26,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // What the lying key service does now, each lie to the devices it names.
@@ -196,8 +197,13 @@ func (self *userTeam5Alarms) raised() ([]sidecar.Id, int) {
 // and the writer it told a claim stands is refused by the file service, then alarms on the generation it was not shown.
 func TestE2eUserTeam5LyingKeyServer(t *testing.T) {
 	requireUserSdkFixture(t)
+	qualification := qualifyUserTeam(t, "TEAM-5", 2, "")
+	closing := newCaseClose(t, "TEAM-5", nil)
+	closing.leaveOut("the case moves no metered file", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case shows no person a screen: it reads what each device holds", sidecartest.CaseCheckScreen)
+	closing.leaveOut("the case checks each signed statement as it lands", sidecartest.CaseCheckRecord)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
@@ -294,6 +300,7 @@ func TestE2eUserTeam5LyingKeyServer(t *testing.T) {
 		}
 		readUserTeam5Version(ctx, t, tabletEvs.Repo(repoId), userTeam5Version{path: path, ack: first, content: content, signer: anaId})
 		t.Log("the tablet opened nothing while its delivery was withheld, and read the ledger once it was shown")
+		qualification.checkpoint(t, world)
 
 		// Ana removes Cleo, and the service offers Cleo's old key as Ben's.
 		before, err := ana.Gkm.CurrentRepoKey(ctx, repoId)
@@ -325,6 +332,7 @@ func TestE2eUserTeam5LyingKeyServer(t *testing.T) {
 		readUserTeam5Version(ctx, t, repos[benId], userTeam5Version{path: path, ack: second, content: afterCleo, signer: anaId})
 		requireNoUserTeam5DeliveryTo(t, liar, covering.Generation(), cleoReaderKey, cleoId, tabletId)
 		t.Log("no key of the generation after Cleo's removal was sealed to the replayed ReaderKey")
+		qualification.checkpoint(t, world)
 
 		// A short-lived reader leaves, which asks each writer for a new generation: the service tells Ben his stands.
 		agents, err := team.AddTagged(ctx, ana, userTeam5AgentTag, 1)
@@ -396,6 +404,30 @@ func TestE2eUserTeam5LyingKeyServer(t *testing.T) {
 			t.Fatalf("the ledger's head is not Ana's own: %v", err)
 		}
 		t.Log("Ben's split generation reached no file, and his device alarmed on the group it was not shown")
+
+		// each write that landed is the ledger's, once, and none of Ben's forged one
+		for _, landed := range []*sidecar.EvsWriteResult{first, second, third} {
+			closing.Effects().Did(userTeam5VersionEffect, landed.PushId.String())
+		}
+		closing.Effects().Read(userTeam5VersionEffect, func(readCtx context.Context) ([]string, error) {
+			history, err := repo.History(readCtx, &sidecar.EvsReadArgs{Path: path, Fresh: true})
+			if err != nil {
+				return nil, err
+			}
+			pushIds := []string{}
+			for _, version := range history.Versions {
+				pushIds = append(pushIds, version.PushId.String())
+			}
+			return pushIds, nil
+		})
+		if _, heads := alarms.raised(); 0 < heads {
+			if err := closing.Surprises().Expect("the service told Ben a generation stands that nobody else has", sidecartest.CaseSurpriseAlarm,
+				"^"+string(sidecar.SidecarEventHeadAlarm)+"\\b", heads, heads); err != nil {
+				t.Fatal(err)
+			}
+		}
+		closing.finish(ctx, t)
+		qualification.finish(t)
 	})
 }
 
