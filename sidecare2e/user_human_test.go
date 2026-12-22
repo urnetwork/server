@@ -154,6 +154,9 @@ func TestE2eUserHuman1Service(t *testing.T) {
 		}
 
 		// the app and the record keep the stand-in, and that Dana typed it on this phone at that time
+		if shown := strings.Join(agent.events(), "\n"); !strings.Contains(shown, standIn) {
+			t.Fatalf("the app's view of the call lacks the stand-in:\n%s", shown)
+		}
 		agent.requireHumanInput(t, "login", sidecar.HarnessHumanInputDeclined, "")
 		agent.requireHumanInput(t, "again", sidecar.HarnessHumanInputAnswered, sidecar.HarnessHumanFilledTyped)
 		text, inputs := dana.recorded(ctx, t, agent)
@@ -185,6 +188,8 @@ func userHumanWorkspace(t testing.TB, directory string) string {
 // A stand-in outside the fields that take one fails its call before anyone is asked: a request's query, its path, and
 // the text of a tool that declares no such field.
 func TestE2eUserHuman1UndeclaredField(t *testing.T) {
+	stock := readUserHumanStock(t, "HUMAN-1")
+	t.Cleanup(func() { stock.report(t) })
 	runUserHuman(t, func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
 		const standIn = "⟦ask:password:Registry⟧"
 		calls := []struct{ id, tool, arguments string }{
@@ -202,16 +207,22 @@ func TestE2eUserHuman1UndeclaredField(t *testing.T) {
 		turns = append(turns, userHumanTextTurn(match, "None of these take a password."))
 		dialog := dana.openDialog(t)
 		agent := dana.newAgent(ctx, t, "build-helper", []string{"service_call", "write"}, turns)
-		if err := agent.view.Prompt(agent.agentId, "Log in to my registry."); err != nil {
-			t.Fatal(err)
-		}
-		asked := agent.awaitCalls(ctx, t, len(calls)+1)
+		asked := []*computetest.ScriptedCall{}
+		stock.outage(ctx, t, dana, func() {
+			if err := agent.view.Prompt(agent.agentId, "Log in to my registry."); err != nil {
+				t.Fatal(err)
+			}
+			asked = agent.awaitCalls(ctx, t, len(calls)+1)
+		})
 		for index, call := range calls {
 			if answer := userHumanLastMessage(t, asked[index+1]); !strings.Contains(answer, "malformed stand-in or unsupported field") {
 				t.Errorf("the %s call told the agent %s", call.id, answer)
 			}
 			if parked := agent.parked(t, call.id); len(parked) != 0 {
 				t.Errorf("the %s call waited on Dana: %+v", call.id, parked)
+			}
+			if inputs := agent.humanInputs(t, call.id); len(inputs) != 0 {
+				t.Errorf("the app was told the %s call's stand-in stands: %+v", call.id, inputs[0])
 			}
 		}
 		dialog.requireNone(t)
@@ -223,6 +234,7 @@ func TestE2eUserHuman1UndeclaredField(t *testing.T) {
 				dana.registry.total(), dana.person.askedCount()-dana.enrolledAsks)
 		}
 		dana.captureAgent(t, agent)
+		stock.pass()
 	})
 }
 
@@ -322,6 +334,12 @@ func TestE2eUserHuman2Service(t *testing.T) {
 			t.Fatalf("Dana's list holds %d values after she redacted one", len(listed.Entries))
 		}
 
+		// the record keeps the stand-in and the three markers, and the scan holds every form of the password out of it
+		text, inputs := dana.recorded(ctx, t, agent)
+		if len(inputs) != 1 || inputs[0].CallId != "login" || inputs[0].State != sidecar.HarnessHumanInputAnswered ||
+			!strings.Contains(text, "⟦ask:password:Registry⟧") || strings.Count(text, "[REDACTED:redact:") < 3 {
+			t.Fatalf("the record of the run with the echoes, with %d stand-ins:\n%s", len(inputs), text)
+		}
 		dana.captureAgent(t, agent)
 		if err := agent.view.Close(agent.agentId); err != nil {
 			t.Fatal(err)
@@ -330,8 +348,8 @@ func TestE2eUserHuman2Service(t *testing.T) {
 			t.Fatalf("the run's end left %d values on Dana's list, want the one she redacted", len(listed.Entries))
 		}
 
-		// The registry still prints the password. A run that was never given it has nothing to match it with, so no hash
-		// of it outlived the first run.
+		// The registry still prints the password, and nothing a later run reads knows it. That the ended run's own list
+		// went with it is TestHumanInputRunEndErases's in the core, since no run is opened twice.
 		next := dana.newAgent(ctx, t, "log-reader", []string{"service_call"}, []*computetest.ScriptedTurn{
 			userHumanToolTurn(&computetest.ScriptedMatch{UserText: "Read the log again"}, "trace", "service_call", read("trace")),
 			userHumanTextTurn(&computetest.ScriptedMatch{ToolCallId: "trace"}, "I read it."),
@@ -579,6 +597,23 @@ func TestE2eUserHuman4Service(t *testing.T) {
 				if !slices.Equal(filled, want) {
 					t.Fatalf("the app was told of %s: %v, want %v", step.id, filled, want)
 				}
+			}
+			// the record says the same, in order
+			text, inputs := dana.recorded(ctx, t, agent)
+			recorded, want := []string{}, []string{}
+			for _, input := range inputs {
+				recorded = append(recorded, fmt.Sprintf("%s %s %s", input.CallId, input.State, input.Fields[0].Filled))
+			}
+			for _, step := range steps {
+				if step.refused == "" {
+					want = append(want, fmt.Sprintf("%s %s %s", step.id, sidecar.HarnessHumanInputAnswered, step.filled))
+				}
+				if !strings.Contains(text, step.standIn) {
+					t.Fatalf("the record of %s lacks its stand-in:\n%s", step.id, text)
+				}
+			}
+			if !slices.Equal(recorded, want) {
+				t.Fatalf("the record of the %s run keeps %v, want %v", name, recorded, want)
 			}
 			dialog.requireNone(t)
 			dana.captureAgent(t, agent)
@@ -927,9 +962,9 @@ func TestE2eUserHuman7Presence(t *testing.T) {
 
 		// the laptop's Harness has no dialog of its own: an agent there is told which device has the presence check
 		const phoneName, laptopName = "dana-phone", "dana-laptop"
-		named := userFlDevicesOf(t, dana.owner)[0]
-		nameUserFlDevices(t, ctx, named, []string{laptopName, phoneName}, named,
-			&userFlDevice{Name: "Dana's phone", MemberId: dana.owner.MemberId, core: dana.phone.app.Core()})
+		dana.nameDevices(ctx, t, map[sidecar.Id]string{
+			dana.owner.Sidecar().Identity().SidecarId: laptopName, dana.phone.app.Core().Identity().SidecarId: phoneName,
+		})
 		const refusal = "use a device with a secure dialog and registered presence key, such as " + phoneName
 		laptop := dana.owner.Sidecar()
 		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Turns: []*computetest.ScriptedTurn{

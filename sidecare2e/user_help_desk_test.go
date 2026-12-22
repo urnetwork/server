@@ -32,8 +32,9 @@ import (
 )
 
 const (
-	// The workspace's name: the feedback service's own under the world's domain.
-	help1Host = "feedback.sidecart3.example"
+	// The workspace's name, the feedback service's own under the world's domain: the desk's, and a world's with no app.
+	help1Host       = "feedback.s12.localhost"
+	help1RunnerHost = "feedback.sidecart3.example"
 	// The one subprocessor the first notice names, and the person who answers.
 	help1Provider = "Synthetic review provider"
 	help1Author   = "Rae Fixture"
@@ -89,10 +90,10 @@ type help1Place struct {
 	gate   *sidecar.ApprovalGate
 }
 
-// Writes the support line and version of support:urnetwork's notice into policy, naming providers.
-func help1Policy(t testing.TB, policy *sidecar.ComputePolicy, version uint32, providers ...string) {
+// Writes the support line, naming host, and version of support:urnetwork's notice into policy, naming providers.
+func help1Policy(t testing.TB, policy *sidecar.ComputePolicy, host string, version uint32, providers ...string) {
 	t.Helper()
-	line := sidecar.SupportPolicyLine{Host: help1Host}
+	line := sidecar.SupportPolicyLine{Host: host}
 	for _, provider := range providers {
 		line.Subprocessors = append(line.Subprocessors, &sidecar.SupportSubprocessor{Name: provider, Purpose: "test triage", Retention: "no retention"})
 	}
@@ -116,9 +117,9 @@ func withHelp1Desk(t *testing.T, args *help1DeskArgs, run func(t testing.TB, ctx
 	settings := DefaultSafeDeskSettings()
 	settings.StepTimeout = args.StepTimeout
 	withSafeDesk(t, &safeDeskArgs{
-		Name: args.Name, Settings: settings,
+		Name: args.Name, Settings: settings, Port: 443,
 		Manifest: func(manifest *sidecar.InferManifest) { manifest.Support = true },
-		Policy:   func(policy *sidecar.ComputePolicy) { help1Policy(t, policy, 1, help1Provider) },
+		Policy:   func(policy *sidecar.ComputePolicy) { help1Policy(t, policy, help1Host, 1, help1Provider) },
 		Opened: func(ctx context.Context, t testing.TB, world *World) {
 			if args.Service {
 				desk.service = openHelp1Service(ctx, t, world)

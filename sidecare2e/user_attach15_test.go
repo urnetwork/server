@@ -15,6 +15,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -76,15 +78,16 @@ func startAttach15Daemon(ctx context.Context, t testing.TB, stack *parStack, dir
 	t.Helper()
 	home, stateRoot := filepath.Join(directory, "home"), filepath.Join(directory, "state")
 	stateDirectory := filepath.Join(stateRoot, "ur", attach15Instance)
-	models := sidecar.InferModelDirectory(sidecar.InferDesktopLocalDirectory(stateDirectory))
-	for _, path := range []string{home, stateDirectory, models} {
+	files := sidecar.InferDesktopLocalDirectory(stateDirectory)
+	models, engine := sidecar.InferModelDirectory(files), sidecar.InferEngineDirectory(files)
+	for _, path := range []string{home, stateDirectory, models, engine} {
 		if err := os.MkdirAll(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	api := stack.world.T3().Api()
 	pull, err := sidecar.NewInferPull(&sidecar.InferPullArgs{
-		ApiUrl: api.Settings().ApiOrigin, Transport: api.Transport(), Manifest: manifest, ModelDirectory: models,
+		ApiUrl: api.Settings().ApiOrigin, Transport: api.Transport(), Manifest: manifest, ModelDirectory: models, EngineDirectory: engine,
 		Device: func(context.Context) (*sidecar.InferDeviceCapabilities, error) {
 			return &sidecar.InferDeviceCapabilities{Platform: manifest.Engines[0].Platform, Class: sidecar.InferDeviceClassDesktop,
 				MemoryByteCount: 8 * 1024 * 1024 * 1024, Accelerators: []sidecar.InferAccelerator{sidecar.InferAcceleratorCpu}}, nil
@@ -169,8 +172,7 @@ func attach15Pull(ctx context.Context, t testing.TB, stack *parStack, run *parSt
 		stack.world.T3().Api().SetApiHook(nil)
 		sidecar.UseInferReleaseManifestForTest(t, stack.engine.device.Manifest())
 	}()
-	manifest := mirror.manifest()
-	manifest.Engines[0].Platform = runtime.GOOS + "/" + runtime.GOARCH
+	manifest, libraries := attach15Engine(stack, mirror)
 	file := manifest.Models[0].Files[0]
 	// a socket's path has a short bound
 	directory, err := os.MkdirTemp("", "ur-attach15-")
@@ -259,6 +261,9 @@ func attach15Pull(ctx context.Context, t testing.TB, stack *parStack, run *parSt
 	if calls, _, _ := resumed.observed(); !slices.Equal(calls, []int{0, 0, 1, 1}) {
 		t.Errorf("the resumed pull asked for the chunks %v times", calls)
 	}
+	if count := libraries.Load(); count != 1 {
+		t.Errorf("the three pulls fetched the engine's library %d times", count)
+	}
 	closing.Effects().Did(attach15Model, file.Sha256)
 	closing.Effects().Read(attach15Model, func(ctx context.Context) ([]string, error) {
 		path, err := next.pull.WholePath(ctx, file)
@@ -276,6 +281,28 @@ func attach15Pull(ctx context.Context, t testing.TB, stack *parStack, run *parSt
 	if err, exited := next.passIdle(ctx, t, clock, func() bool { return false }); !exited || err != nil || next.kept.Load() != 0 {
 		t.Errorf("the idle daemon ended %t with %v, kept %d times by a pull that was over", exited, err, next.kept.Load())
 	}
+}
+
+// The release's manifest with this laptop's engine, whose one library is served beside the model's chunks, and how often
+// that library was asked for.
+func attach15Engine(stack *parStack, mirror *userModelMirror) (*sidecar.InferManifest, *atomic.Int32) {
+	const path, library = "/attach15-engine", "Synthetic engine library, never loaded.\n"
+	digest, asked := sha256.Sum256([]byte(library)), &atomic.Int32{}
+	manifest := mirror.manifest()
+	manifest.Engines = []*sidecar.InferManifestEngine{{
+		Platform: runtime.GOOS + "/" + runtime.GOARCH, Version: manifest.Engines[0].Version,
+		Libraries: []*sidecar.InferManifestFile{{Name: "lib-attach15.so", Url: mirror.phoneApi + path, ByteCount: int64(len(library)),
+			Sha256: hex.EncodeToString(digest[:])}},
+	}}
+	stack.world.T3().Api().SetApiHook(func(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
+		if request.URL.Path != path {
+			return mirror.observe(request, serve)
+		}
+		asked.Add(1)
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, ContentLength: int64(len(library)),
+			Body: io.NopCloser(strings.NewReader(library))}, nil
+	})
+	return manifest, asked
 }
 
 // Waits for a command that ends with a failure, and answers all it showed.

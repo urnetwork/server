@@ -63,6 +63,8 @@ type inst7World struct {
 	notes string
 	// the bytes of the prompts her runs hold, the least evs drew for them
 	recordedByteCount int64
+	// the computers a person signed in with `ur`, each by an auth key of its own
+	signInCount int
 	// what the case did on another network than hers
 	others []*caseNetwork
 }
@@ -114,7 +116,17 @@ func (self *inst7World) newLaptop(t testing.TB, harnesses ...*computetest.FakeHo
 		}
 	}
 	self.laptop = laptop
+	self.signInCount += 1
 	return laptop
+}
+
+// Holds api to one kept auth key for each of signInCount sign-ins and to no other. Every case's close holds each of them
+// to one that admits nobody by now (case_close_auth_key_test.go).
+func expectInst7KeptAuthKeys(ctx context.Context, t testing.TB, signInCount int) {
+	t.Helper()
+	if kept, err := caseKeptAuthKeyCount(ctx); err != nil || kept != signInCount {
+		t.Fatalf("api keeps the answers of %d auth keys for %d sign-ins: %v", kept, signInCount, err)
+	}
 }
 
 // Tells the shared close what the case did, and runs it: the devices admitted and by whom, each session once in Dana's
@@ -138,11 +150,11 @@ func (self *inst7World) finish(ctx context.Context, t testing.TB) {
 		deviceNames: map[sidecar.Id]string{self.Owner.Sidecar().Identity().SidecarId: "first device", self.Phone.app.Core().Identity().SidecarId: "phone",
 			self.laptop.Binding.SidecarId: "laptop"},
 		statements: []string{"sidecar_admit by first device", "repo_create(vault) by first device", "sidecar_admit by phone"},
-	}
-	if 0 < self.recordedByteCount {
-		dana.draws = map[string]int64{sidecar.QuotaMeterEvs: self.recordedByteCount}
+		// a network's own repos draw a little where the case records nothing
+		draws: map[string]int64{sidecar.QuotaMeterEvs: max(1, self.recordedByteCount)},
 	}
 	self.closing.expect(append([]*caseNetwork{dana}, self.others...)...)
+	expectInst7KeptAuthKeys(ctx, t, self.signInCount)
 	self.closing.finish(ctx, t)
 }
 

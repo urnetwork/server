@@ -10,15 +10,17 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server/sidecart3"
 )
 
-// HOME-5, mail while the store is full: Dana's phone takes mail for her address and keeps it in the store her NAS holds,
-// on island in its own. The store fills while one message is on its way and stays full for the next try. The sender is
+// HOME-5, mail while the store is full: the device that holds the store takes Dana's mail, on store her NAS and on island
+// her phone. Photos fill the store while one message is on its way, and it stays full for the next try. The sender is
 // told each time to come back later, and once there is room its own retry brings the message, once.
 func TestE2eUserHome5MailWaitsWhileFull(t *testing.T) {
+	requireUserSdkFixture(t)
 	run := newUserVariantRun(t, "HOME-5", userVariantStore, userVariantIsland)
 	closing := newCaseClose(t, "HOME-5", nil)
 	closing.leaveOut("the case lists the mailbox after each delivery and counts every message in it", sidecartest.CaseCheckOnce)
@@ -30,6 +32,7 @@ func TestE2eUserHome5MailWaitsWhileFull(t *testing.T) {
 		settings.Blocks, settings.Laptop = userMailWorldBlocks(), false
 		settings.PhoneComponents = append(settings.PhoneComponents, sdk.SidecarComponentMail)
 		settings.Configure = append(settings.Configure, func(settings *WorldSettings) {
+			settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 			settings.Dnssec.Sender = defaultWorldInternetSenderSettings()
 		}, closing.join)
 		mailSettings := DefaultWorldMailSettings()
@@ -51,30 +54,44 @@ func TestE2eUserHome5MailWaitsWhileFull(t *testing.T) {
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
-		world.OpenDevices(ctx, t)
-		world.AllowMail(ctx, t)
-		if err := world.World.VerifyNetwork(ctx, &WorldNetwork{T3Network: world.Network}, false, nil); err != nil {
-			t.Fatal(err)
-		}
-		app, holder := world.Phone.app, "phone"
-		world.NameDevice(ctx, t, app.Core().Identity().SidecarId, "phone")
-		if world.Nas != nil {
-			holder = "nas"
-			world.NameDevice(ctx, t, world.Nas.Binding.SidecarId, "nas")
-		}
 
-		// 1. Dana's address takes mail from the internet on her phone.
-		address := makeUserStart1Address(ctx, t, app, "dana")
+		// 1. Dana's address takes mail from the internet on the device that holds her store, and she reads it on her phone.
+		holder, address := "phone", ""
+		var holds *sdk.Sidecar
+		if run.Variant == userVariantStore {
+			store := &userMailStore{userVariantWorld: world, setting: &userMailStoreCase{
+				name: "HOME-5", variant: userVariantStore, home: &userMailHomeSettings{Receives: true},
+			}}
+			store.openHome(ctx, t)
+			phone, closePhone := store.home.openPhone(ctx, t, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
+			defer closePhone()
+			world.Phone, mailSettings = phone, store.home.settings
+			holder, holds, address = "nas", store.keeper.app, store.home.address
+			world.NameDevice(ctx, t, holds.Core().Identity().SidecarId, holder)
+			closing.keepsItsOwnStore(world.Network, store.sidecarIds)
+		} else {
+			world.OpenDevices(ctx, t)
+			world.AllowMail(ctx, t)
+			if err := world.World.VerifyNetwork(ctx, &WorldNetwork{T3Network: world.Network}, false, nil); err != nil {
+				t.Fatal(err)
+			}
+			holds = world.Phone.app
+			address = makeUserStart1Address(ctx, t, holds, "dana")
+			closing.keepsItsOwnStore(world.Network, []sidecar.Id{holds.Core().Identity().SidecarId})
+		}
+		app := world.Phone.app
+		world.NameDevice(ctx, t, app.Core().Identity().SidecarId, "phone")
 		client, err := app.Core().Mail()
 		if err != nil {
 			t.Fatal(err)
 		}
-		// the world's mail helpers take a device for its name
-		reader := &sidecart3.T3Device{T3Sidecar: &sidecart3.T3Sidecar{Name: "phone"}}
-		if _, err := world.World.AwaitMailReceiver(ctx, reader, client, mailSettings); err != nil {
-			t.Fatal(err)
+		reader := sidecart3.NewT3AppDevice(world.Network, "phone", nil, app.Core())
+		if run.Variant == userVariantIsland {
+			if _, err := world.World.AwaitMailReceiver(ctx, reader, client, mailSettings); err != nil {
+				t.Fatal(err)
+			}
 		}
-		key, err := app.Core().TlsDeviceKey()
+		key, err := holds.Core().TlsDeviceKey()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -106,36 +123,29 @@ func TestE2eUserHome5MailWaitsWhileFull(t *testing.T) {
 		journey := newUserHome5Journey(world, run, closing)
 		journey.repoId = journey.makeRepo(ctx, t, privacy.Capture.CanaryText("photos repo name"))
 		journey.saved(ctx, t, journey.repoId, "photo-1.bin")
-		before := journey.awaitFull(ctx, t, false, holder)
+		journey.awaitFull(ctx, t, false, holder)
 		setCap := func(byteCount int64) {
 			t.Helper()
-			if world.Nas == nil {
-				userVariantResult(ctx, t, "cap the phone's store", func(callback sdk.SidecarResultCallback) { app.Storage().SetCap(byteCount, callback) })
-				return
-			}
-			if byteCount == 0 {
-				capUserHome5Nas(ctx, t, world.Nas, "none", "cap lifted")
-				return
-			}
-			capUserHome5Nas(ctx, t, world.Nas, fmt.Sprintf("%dB", byteCount), "capped at ")
+			userVariantResult(ctx, t, "cap Dana's store", func(callback sdk.SidecarResultCallback) { holds.Storage().SetCap(byteCount, callback) })
 		}
-		stored := before.StoreByteCount
-		if world.Nas != nil {
-			state, _ := userHome5NasStatus(ctx, t, world.Nas)
-			stored = state.StoreBytes
-		}
-		setCap(stored + userHome5RoomByteCount)
+		setCap(userHome5Status(ctx, t, holds).StoreByteCount + userHome5RoomByteCount)
 		waits := message("while-full", "The hall is free on Friday", privacy.Canary("mail while full"))
 		during := *waits.delivery
 		during.AfterRcpt = func() error {
 			journey.saved(ctx, t, journey.repoId, "photo-2.bin")
-			journey.awaitFull(ctx, t, true, holder)
+			if result := journey.save(ctx, t, journey.repoId, "photo-3.bin", userHome5Content(run.Seed, "one too many")); result.Ok || result.Code != "EVS_QUOTA_LIMIT" {
+				t.Fatalf("the photo past the cap was answered %+v", result)
+			}
+			if status := userHome5Status(ctx, t, holds); !status.Full || !status.HolderThis {
+				t.Fatalf("past its cap the device that holds the store shows %+v", status)
+			}
 			return nil
 		}
 		err = world.World.DeliverMail(ctx, &during, &mta)
 		if reply := mailSmtpReplyOf(err); reply == nil || reply.Code/100 != 4 || !strings.HasPrefix(err.Error(), "the DATA's end:") {
 			t.Fatalf("a store that filled as the message came answered %v", err)
 		}
+		journey.awaitFull(ctx, t, true, holder)
 		requireHome9Inbox(t, ctx, client, first.subject)
 
 		// 3. The sender's next try is told so before it sends anything.
