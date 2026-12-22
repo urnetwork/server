@@ -390,6 +390,27 @@ func (self *tmplWorld) expireDue(ctx context.Context, t testing.TB, trigger stri
 	return due
 }
 
+// Waits until count scheduled runs of repository are kept.
+func (self *tmplWorld) awaitRuns(ctx context.Context, t testing.TB, repository string, count int) {
+	t.Helper()
+	ctx, cancel := self.StepContext(ctx, 2*time.Minute)
+	defer cancel()
+	for {
+		self.host.stateLock.Lock()
+		changed := self.host.changed
+		self.host.stateLock.Unlock()
+		runs, _ := self.host.ran(repository, "")
+		if count <= len(runs) {
+			return
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatalf("%s has %d scheduled runs, want %d: %v\n%s", repository, len(runs), count, ctx.Err(), self.room.describe(ctx))
+		}
+	}
+}
+
 // The approvals the phone still shows, by id.
 func (self *tmplWorld) waiting(ctx context.Context, t testing.TB) []string {
 	t.Helper()
