@@ -486,7 +486,7 @@ func runUserHome11Island(t *testing.T, run *userVariantRun) {
 		api := world.World.T3().Api()
 		bearer := "Bearer " + api.ClientToken(old.app.Core().Identity().ClientId)
 		requireUserLife4Identity(ctx, t, api, oldId, bearer, true)
-		revokeUserOff(ctx, t, fresh.app, oldId)
+		removeUserHomeDevice(ctx, t, fresh.app, oldId)
 		requireUserLife4Identity(ctx, t, api, oldId, bearer, false)
 		userRecoveryWait(ctx, t, "the removed phone to say so", func() (bool, error) {
 			state := old.app.GetState()

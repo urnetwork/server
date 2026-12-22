@@ -369,3 +369,33 @@ func awaitUserHomePairing(ctx context.Context, t testing.TB, phone *userSdkPhone
 	})
 	return found
 }
+
+// Takes a device away on app's list as lost: the preview names it, its person's yes signs the removal, and the list then
+// shows it as revoked.
+func removeUserHomeDevice(ctx context.Context, t testing.TB, app *sdk.Sidecar, sidecarId sidecar.Id) {
+	t.Helper()
+	approvals := app.GetApprovals()
+	device := userStart2Device(app, sidecarId)
+	if device == nil {
+		t.Fatal("the app does not list the device it removes")
+	}
+	plan := userHomeAnswer(ctx, t, "preview the removal", func(callback connect.ApiCallback[*sdk.SidecarRevokePlan]) {
+		approvals.PreviewRevokeDevice(device.SidecarId, sdk.SidecarRevokeLost, 0, 0, callback)
+	})
+	if plan == nil || plan.Code != "" || plan.SidecarId == nil || plan.SidecarId.String() != sidecarId.String() {
+		t.Fatalf("the app previews another removal: %+v", plan)
+	}
+	userVariantResult(ctx, t, "remove the device", func(callback sdk.SidecarResultCallback) { approvals.RevokeDevice(plan.PlanId, nil, callback) })
+	userRecoveryWait(ctx, t, "the removed device's place on the list", func() (bool, error) {
+		devices := approvals.GetDevices()
+		if devices == nil {
+			return false, errors.New("the app has no device list")
+		}
+		for i := range devices.Len() {
+			if each := devices.Get(i); each.SidecarId != nil && each.SidecarId.String() == sidecarId.String() {
+				return each.State == sdk.SidecarDeviceRevoked, fmt.Errorf("it is %s", each.State)
+			}
+		}
+		return false, errors.New("the list has lost it")
+	})
+}

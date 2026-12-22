@@ -322,7 +322,7 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 		bearer := "Bearer " + api.ClientToken(tablet.app.Core().Identity().ClientId)
 		requireUserLife4Identity(ctx, t, api, tabletId, bearer, true)
 		tabletEvs := tablet.app.Core().CurrentStore().Evs()
-		revokeUserOff(ctx, t, sam.app, tabletId)
+		removeUserHomeDevice(ctx, t, sam.app, tabletId)
 		requireUserLife4Identity(ctx, t, api, tabletId, bearer, false)
 		requireUserHome10Cut(t, "the removed tablet's stream to the NAS", tabletWorkshop)
 		if stream, err := dialUserHome(tablet, userHome10Workshop); err == nil {
