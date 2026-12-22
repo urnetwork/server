@@ -79,6 +79,10 @@ type safeDeskArgs struct {
 	Case string
 	// The network's name.
 	Name string
+	// Runs once every device has its policy, nil for nothing.
+	Routed func(ctx context.Context, t testing.TB, desk *safeDesk)
+	// Beside the methods of each computer's daemon, nil for none.
+	Methods func(running *sidecar.Sidecar) []*sidecar.DaemonMethod
 	// Nil takes DefaultSafeDeskSettings.
 	Settings *SafeDeskSettings
 	// The world's and the network policy's changes, nil for none.
@@ -95,6 +99,12 @@ type safeDeskArgs struct {
 	Models func(models []*sidecar.InferManifestModel)
 	// Turns on Dana's mail before the desk's gate stands (user_safe_inputs_test.go).
 	Mail bool
+	// The release manifest's changes, nil for none.
+	Manifest func(manifest *sidecar.InferManifest)
+	// Runs once the world stands and before a device of Dana's does, nil for nothing.
+	Opened func(ctx context.Context, t testing.TB, world *World)
+	// The changes to one of her computers' settings by its name, nil for none.
+	Device func(name string, settings *sidecar.SidecarSettings)
 }
 
 // See the file comment.
@@ -117,7 +127,10 @@ type safeDesk struct {
 	model         *computetest.ScriptedModel
 	check         *safeDeskCheck
 	release       *computetest.FakeComputePolicy
+	signed        *computetest.FakeSignedPolicy
 	policy        *computetest.FakePolicyDevice
+	// every device's copy of the policy, the laptop's first
+	policies []*computetest.FakePolicyDevice
 	// the desktop app and the terminal on the laptop's daemon, and the terminal on the spare's
 	desktop  *sdk.Sidecar
 	terminal *userGatewayCli
@@ -129,9 +142,15 @@ type safeDesk struct {
 	// see safeDeskClock
 	limitsClock *safeDeskClock
 	mailbox     *worldSmokeMailbox
+	// Dana's approval of the mailbox's address, zero for a desk with no mail
+	addressApprovalId sidecar.Id
 	// what the network's ACL document was saved with
 	compute string
 	grants  []string
+	// safeDeskArgs.Device, for a computer enrolled later
+	device func(name string, settings *sidecar.SidecarSettings)
+	// safeDeskArgs.Methods
+	methods func(running *sidecar.Sidecar) []*sidecar.DaemonMethod
 }
 
 // The clock the laptop counts §27.8's minute and day by: from noon of the day the test began, since a test that began
@@ -186,7 +205,11 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 		if err != nil {
 			t.Fatal(err)
 		}
-		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
+		manifest := model.Manifest()
+		if args.Manifest != nil {
+			args.Manifest(manifest)
+		}
+		sidecar.UseInferReleaseManifestForTest(t, manifest)
 		world, space := newUserSdkWorld(t, func(worldSettings *WorldSettings) {
 			worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockDns}
 			if args.Mail {
@@ -207,17 +230,24 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), settings.StepTimeout)
 		defer cancel()
+		if args.Opened != nil {
+			args.Opened(ctx, t, world)
+		}
 		desk := &safeDesk{settings: settings, world: world, model: model, outside: newWorldOutside(t, nil), limitsClock: newSafeDeskClock(),
-			compute: args.Compute, grants: args.Grants, atTerminal: map[sidecar.Id]bool{}}
+			compute: args.Compute, grants: args.Grants, device: args.Device, atTerminal: map[sidecar.Id]bool{}}
 		desk.enroll(ctx, t, args, space)
 		defer desk.phone.close(t)
 		desk.installPolicy(t, args.Policy)
+		if args.Routed != nil {
+			args.Routed(ctx, t, desk)
+		}
 		desk.installCheck(ctx, t)
 		desk.installGate(ctx, t)
 		desk.outside.install(t, desk.laptop.Sidecar())
 		if err := desk.laptop.Sidecar().SetInferLocalEngine(model); err != nil {
 			t.Fatal(err)
 		}
+		desk.methods = args.Methods
 		desk.startDaemon(ctx, t, executable, space)
 		run(t, ctx, desk)
 		if closing != nil {
@@ -248,8 +278,11 @@ func (self *safeDesk) enroll(ctx context.Context, t testing.TB, args *safeDeskAr
 		// one more, which receives the network's mail
 		deviceCount, self.grants = 3, slices.Concat(defaultWorldSmokeMailSettings().AclGrants, args.Grants)
 	}
-	network, err := self.world.AddNetwork(ctx, args.Name, deviceCount, func(_ string, settings *sidecar.SidecarSettings) {
+	network, err := self.world.AddNetwork(ctx, args.Name, deviceCount, func(name string, settings *sidecar.SidecarSettings) {
 		settings.Attest.FetchBaseUrls = nil
+		if args.Device != nil {
+			args.Device(name, settings)
+		}
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -360,7 +393,7 @@ func (self *safeDesk) installPolicy(t testing.TB, change func(policy *sidecar.Co
 	if err != nil {
 		t.Fatal(err)
 	}
-	self.release = release
+	self.release, self.signed = release, signed
 	for _, core := range []*sidecar.Sidecar{self.laptop.Sidecar(), self.spare.Sidecar(), self.phone.app.Core()} {
 		device, err := release.NewDevice(&computetest.FakePolicyDeviceArgs{Release: signed})
 		if err != nil {
@@ -372,6 +405,7 @@ func (self *safeDesk) installPolicy(t testing.TB, change func(policy *sidecar.Co
 		if self.policy == nil {
 			self.policy = device
 		}
+		self.policies = append(self.policies, device)
 	}
 }
 
@@ -413,8 +447,12 @@ func (self *safeDesk) installGate(ctx context.Context, t testing.TB) {
 func (self *safeDesk) startDaemon(ctx context.Context, t testing.TB, executable string, space *sdk.NetworkSpace) {
 	t.Helper()
 	var directory string
-	self.terminal, directory = safeDeskDaemon(ctx, t, executable, self.laptop.Sidecar())
-	self.sparecli, _ = safeDeskDaemon(ctx, t, executable, self.spare.Sidecar())
+	methods := self.methods
+	if methods == nil {
+		methods = func(*sidecar.Sidecar) []*sidecar.DaemonMethod { return nil }
+	}
+	self.terminal, directory = safeDeskDaemon(ctx, t, executable, self.laptop.Sidecar(), methods(self.laptop.Sidecar())...)
+	self.sparecli, _ = safeDeskDaemon(ctx, t, executable, self.spare.Sidecar(), methods(self.spare.Sidecar())...)
 	// where the app and ur look for the laptop's daemon
 	t.Setenv("XDG_RUNTIME_DIR", directory)
 	self.desktop = self.openDesktop(ctx, t, space)

@@ -553,6 +553,12 @@ func assertUserRevokeFilesHeld(ctx context.Context, t testing.TB, files *sdk.Sid
 	if read := readUserRevokeFile(ctx, t, files, repoId, path); read.Ok || len(read.Data) != 0 {
 		t.Fatal("the lost phone still read the file")
 	}
+	assertUserRevokeWriteRefused(ctx, t, files, repoId, path)
+}
+
+// A write from the device's file view is refused.
+func assertUserRevokeWriteRefused(ctx context.Context, t testing.TB, files *sdk.SidecarEvs, repoId *sdk.Id, path string) {
+	t.Helper()
 	callback, answer := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
 	files.Write(repoId, path, []byte("Write attempted after removal\n"), sidecar.EvsVersioningOn, callback)
 	select {
@@ -648,15 +654,21 @@ func (self *userRevokeCli) close(t testing.TB) {
 	}
 }
 
+// `ur arguments...` against this laptop's daemon.
+func (self *userRevokeCli) command(ctx context.Context, arguments ...string) *exec.Cmd {
+	command := exec.CommandContext(ctx, self.binary, arguments...)
+	command.Dir = self.dir
+	command.Env = []string{"HOME=" + self.dir, "XDG_RUNTIME_DIR=" + self.dir, "XDG_CONFIG_HOME=" + self.dir, "XDG_STATE_HOME=" + self.dir, "UR_INSTANCE=revoke", "TERM=dumb"}
+	return command
+}
+
 // A real terminal gives the person's answer only after the exact lost device
 // and confirmation prompt have both appeared.
 func (self *userRevokeCli) terminal(ctx context.Context, t testing.TB, deviceId sidecar.Id, answer string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, self.binary, "devices", "revoke", deviceId.String())
-	command.Dir = self.dir
-	command.Env = []string{"HOME=" + self.dir, "XDG_RUNTIME_DIR=" + self.dir, "XDG_CONFIG_HOME=" + self.dir, "XDG_STATE_HOME=" + self.dir, "UR_INSTANCE=revoke", "TERM=dumb"}
+	command := self.command(ctx, "devices", "revoke", deviceId.String())
 	terminal, err := pty.Start(command)
 	if err != nil {
 		t.Fatal(err)

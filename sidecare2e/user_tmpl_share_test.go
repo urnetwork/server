@@ -23,6 +23,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -44,16 +45,29 @@ var tmpl18Filed = regexp.MustCompile(`Waiting for approval ([0-9a-f-]{36})`)
 // with one question from the terminal, and neither an agent's command nor any tool can.
 func TestE2eUserTmpl18Program(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-18 program", 3)
-	ran := false
+	requireUserSdkFixture(t)
+	if !inComputeTlsChild(t) {
+		if !t.Failed() {
+			qualification.ranInChild()
+		}
+		return
+	}
+	closing := closeTmpl(t, "TMPL-18", defaultPebbleCaseCloseSettings("TMPL-18"))
 	var engine *computetest.ScriptedModel
 	withProgramShareWorldOn(t, func(t testing.TB) { engine = tmplModels(t, "") }, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
-		ran = true
+		// a device's order at api's certs routes carries its service token, and the edge and the certs worker each their own
+		// key at the dns API
+		for kind, source := range map[string]string{"service_token": "api request head", "dns_internal_credential": WorldBlockDns + " request head"} {
+			if err := closing.currentCapture().ExpectCredential(kind, sidecartest.PrivacyClassHandler, source); err != nil {
+				t.Fatal(err)
+			}
+		}
 		repository := func() *templateRepository {
 			return &templateRepository{base: "1f0c", hosted: true, actions: true, files: map[string]string{"go.mod": "module api.example\n\ngo 1.27\n", "main.go": ""}}
 		}
 		first := shares.desktops[0].device
-		dana := &tmplWorld{World: world, network: &WorldNetwork{T3Network: first.Network}, directory: userReviewRuntimeDirectory(t), vault: shares.desk.vault,
-			model: engine, writer: shares.desk.writer, gate: shares.desk.gate,
+		dana := &tmplWorld{World: world, person: "Dana", closing: closing, phoneId: shares.desk.app.Core().Identity().SidecarId, network: &WorldNetwork{T3Network: first.Network}, directory: userReviewRuntimeDirectory(t), vault: shares.desk.vault,
+			model: engine, writer: shares.desk.writer, answers: shares.desk.answers, gate: shares.desk.gate,
 			host: newTemplateHost(t, tmplModel, map[string]*templateRepository{"acme/api": repository(), "acme/web": repository()})}
 		for _, desktop := range shares.desktops {
 			dana.network.Clients = append(dana.network.Clients, desktop.device)
@@ -66,6 +80,7 @@ func TestE2eUserTmpl18Program(t *testing.T) {
 					t.Fatalf("the phone's card does not name %q:\n%s", word, shown.Text)
 				}
 			}
+			dana.shows(tmplPhone, "the card of "+approvalId.String(), shown.Text, words...)
 		}
 		userProgramHarness(t, first.Sidecar(), engine)
 		installTemplateHost(t, ctx, first.Sidecar(), dana.host)
@@ -86,7 +101,9 @@ func TestE2eUserTmpl18Program(t *testing.T) {
 			!strings.Contains(string(page), "Sign in with URnetwork") || strings.Contains(string(page), "acme/api") || strings.Contains(string(page), instructions) {
 			t.Fatalf("the link's page, status %d:\n%s", response.StatusCode, page)
 		}
+		dana.shows("link", "the page anyone opens", string(page), program.Name, program.Description)
 		sam := tmpl18Sam(ctx, t, world, engine, dana.directory)
+		sam.closing = closing
 		credential, signIn, err := model.MintNetworkSignIn(ctx, sam.network.OwnerUserId, sam.network.NetworkId, "password", false)
 		if err != nil || signIn == nil || credential == "" {
 			t.Fatalf("sign Sam in: %v", err)
@@ -112,6 +129,7 @@ func TestE2eUserTmpl18Program(t *testing.T) {
 			t.Fatalf("Sam's import sheet: %+v", sheet)
 		}
 		output := sam.laptop.confirm(t, ctx, tmpl18Unchanged, "y", "program", "import", path)
+		sam.shows(tmplLaptop, "ur program import", output, tmpl18Unchanged, "Imported program ")
 		imported := tmpl18Imported(t, output)
 		sam.pushed(ctx, t)
 		row := sam.page(t, imported).Program
@@ -125,7 +143,8 @@ func TestE2eUserTmpl18Program(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if answer, err := programs.ReviewSchedule(imported.String(), string(draft)); err == nil || !strings.Contains(err.Error(), "untrusted") {
+		answer, err := programs.ReviewSchedule(imported.String(), string(draft))
+		if err == nil || !strings.Contains(err.Error(), "untrusted") {
 			t.Fatalf("the untrusted copy took a schedule: %s, %v", answer, err)
 		}
 		if rows := tmplSchedules(ctx, t, sam.laptop.core); len(rows) != 0 {
@@ -136,6 +155,7 @@ func TestE2eUserTmpl18Program(t *testing.T) {
 		if trust.Trusted || len(trust.Agents) != len(program.Agents) || trust.Agents[0].Instructions != instructions {
 			t.Fatalf("Sam's Trust shows other instructions: %+v", trust)
 		}
+		sam.shows(tmplLaptop, "the app's Trust", raw)
 		if err := programs.TrustVersion(imported.String(), trust.Version.String()); err != nil {
 			t.Fatal(err)
 		}
@@ -155,7 +175,7 @@ func TestE2eUserTmpl18Program(t *testing.T) {
 			t.Fatalf("save Sam's edit: %v", err)
 		}
 		sam.pushed(ctx, t)
-		if row := sam.page(t, imported).Program; row.TemplateOrigin != tmpl18Changed {
+		if row := sam.page(t, imported, tmpl18Changed).Program; row.TemplateOrigin != tmpl18Changed {
 			t.Fatalf("Sam's edited copy reads %q", row.TemplateOrigin)
 		}
 		again := filepath.Join(t.TempDir(), "edited.agentx")
@@ -174,15 +194,19 @@ func TestE2eUserTmpl18Program(t *testing.T) {
 		if !strings.Contains(shown.Text, "acme/web") {
 			t.Fatalf("the phone's card of the console's request:\n%s", shown.Text)
 		}
+		dana.shows(tmplPhone, "the card of the console's request", shown.Text, "acme/web")
+		dana.deliversNever("acme/web", "Install Guardrails 1.0")
 		tmpl18Agent(ctx, t, dana)
-		checkUserReviewPrivate(t, world, map[string]string{"the share id": review.ShareId, "a line of the program's instructions": strings.Split(instructions, "\n")[1],
-			"Sam's words": strings.TrimSpace(tmpl18Sams), "the repository": "acme/web"})
 		qualification.checkpoint(t, world)
+
+		const words = "Sam's words"
+		closing.settings.Privacy.UnshownKindReasons[words] = "a program's page shows whose it is, and the words stand in its signed definition"
+		tmplRecord(closing, "Sam's vault", sam.vault, nil, nil, sam.writer)
+		// the install and the share were each used once, and the console's request was turned down on the phone
+		dana.closes(ctx, t, 1, slices.Concat(tmplApproved, tmplApproved, []tmplEntry{tmplAsked, tmplAnswered}), map[string]string{"the share id": review.ShareId,
+			"a line of the program's instructions": strings.Split(instructions, "\n")[1], words: strings.TrimSpace(tmpl18Sams), "the repository": "acme/web"})
 		qualification.finish(t)
-	})
-	if !ran && !t.Failed() {
-		qualification.ranInChild()
-	}
+	}, closing.join)
 }
 
 // The case ran in a process of its own, whose own report fails unless it reached every checkpoint.
@@ -208,7 +232,7 @@ func (self *userReviewTerminal) serve(t testing.TB, groups ...[]*sidecar.DaemonM
 // Sam's laptop, on a network of his own.
 func tmpl18Sam(ctx context.Context, t testing.TB, world *World, engine *computetest.ScriptedModel, directory string) *tmplWorld {
 	t.Helper()
-	sam := &tmplWorld{World: world, directory: directory, model: engine}
+	sam := &tmplWorld{World: world, person: "Sam", directory: directory, model: engine}
 	network, err := world.AddNetwork(ctx, "sam-import", 1, sam.configure)
 	if err != nil {
 		t.Fatal(err)
@@ -272,6 +296,7 @@ func tmpl18Share(ctx context.Context, t testing.TB, dana *tmplWorld, shares *pro
 	programs := dana.laptop.app.Programs()
 	raw, err := programs.ReviewShare(program.Id.String(), "{}")
 	review := userReviewJson[sidecar.ProgramShareReview](t, raw, err)
+	dana.shows(tmplLaptop, "the share sheet", raw, review.ShareId)
 	host, path, ok := strings.Cut(strings.TrimPrefix(review.Link, "https://"), "/")
 	if !ok || !strings.HasPrefix(review.Link, "https://programs-") || path != review.ShareId || review.Description != program.Description || review.History {
 		t.Fatalf("the share sheet: %+v", review)
@@ -362,7 +387,7 @@ func tmpl18Console(ctx context.Context, t testing.TB, dana *tmplWorld) sidecar.I
 				return strings.Contains(shown, want) || strings.Contains(shown, tmpl18Question)
 			})
 		}
-		terminal.awaits(t, "the one question", tmpl18Question)
+		dana.shows("console", "the gallery's question", terminal.awaits(t, "the one question", tmpl18Question), tmpl18Question)
 	}
 	before := len(dana.pending(ctx, t))
 	gallery()
@@ -448,6 +473,7 @@ func tmpl18Agent(ctx context.Context, t testing.TB, dana *tmplWorld) {
 	if !strings.Contains(shown, sidecar.ErrProgramPersonAct.Error()) || strings.Contains(shown, "ended 0") || strings.Contains(shown, "[y/N]") {
 		t.Fatalf("the agent's ur program new was not refused:\n%s", shown)
 	}
+	dana.shows("agent's shell", "ur program new", shown, sidecar.ErrProgramPersonAct.Error())
 	if after := dana.pending(ctx, t); !slices.Equal(after, pending) || len(tmplPrograms(ctx, t, core)) != versions {
 		t.Fatalf("the agent's command left the approvals %v", after)
 	}

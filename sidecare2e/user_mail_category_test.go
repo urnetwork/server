@@ -76,9 +76,9 @@ func TestE2eUserMail2Category(t *testing.T) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
-	executable := buildUserGatewayUr(t)
 	qualification := newUserVariantRun(t, "MAIL-2", string(userVariantHosted))
 	closing := newCaseClose(t, "MAIL-2", nil)
+	executable := buildUserGatewayUr(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserMailSdkWorld(t, closing, nil)
 		defer world.Close()
@@ -133,8 +133,8 @@ func runUserMail2Category(ctx context.Context, t testing.TB, closing *caseClose,
 	if addresses := offered(); len(addresses) != 0 {
 		t.Fatalf("the provider offers %q before Sam made a category", addresses)
 	}
-	shop := makeUserMailCategory(ctx, t, sam, "phone", phone.app, userMail2ShopSite, "notebook-shop")
-	if shop.Address != "notebook-shop@"+shop.Label+"."+home.domain || shop.EntryId == "" || shop.NoVaultEntry {
+	shop := makeUserMailCategory(ctx, t, sam, "Sam's phone", phone.app, userMail2ShopSite, "notebookshop")
+	if shop.Address != "notebookshop@"+shop.Label+"."+home.domain || shop.EntryId == "" || shop.NoVaultEntry {
 		t.Fatalf("Sam's new category is %+v", shop)
 	}
 	closing.Plant(capture, "the category's address", shop.Address)
@@ -145,6 +145,7 @@ func runUserMail2Category(ctx context.Context, t testing.TB, closing *caseClose,
 	if category.CurrentAddress != shop.Address || category.Replying || category.State != "live" || len(category.AddressHistory) != 1 {
 		t.Errorf("the phone shows the category as %+v", category)
 	}
+	closing.Screens().Showed("Sam's phone", "the category", userMailJson(t, category))
 	burnerOf := func(label string) *sidecar.MailBurnerInfo {
 		t.Helper()
 		burners, err := phoneMail.Burners(ctx)
@@ -174,6 +175,7 @@ func runUserMail2Category(ctx context.Context, t testing.TB, closing *caseClose,
 			t.Fatalf("the phone drew no password: %+v", answer)
 		}
 		closing.Plant(capture, "a site's password", answer.Password)
+		closing.Screens().Showed("Sam's phone", "a drawn password", answer.Password)
 		return answer.Password
 	}
 	firstPassword := draw()
@@ -331,6 +333,9 @@ func runUserMail2Category(ctx context.Context, t testing.TB, closing *caseClose,
 	// The order, whose confirmation the agent may read.
 	home.deliver(ctx, t, shopRoute, "account", shop.Address, orderSubject, "order@"+world.dnssec.sender.Domain(), "Your marigold hardcover notebook is ready for pickup.")
 	awaitUserMailRow(ctx, t, inbox, inCategory, orderSubject)
+	if home.searches {
+		findUserMail2Order(ctx, t, home, phone.app, orderSubject, "marigold")
+	}
 
 	checkUserMail2Agent(ctx, t, home, executable, t.TempDir(), git, row.Id, []string{shop.EntryId, binder.EntryId}, map[string]string{
 		"the sign-in code": userMail2ShopCode, "the shop's password": secondPassword, "the shop's old password": firstPassword,
@@ -340,6 +345,33 @@ func runUserMail2Category(ctx context.Context, t testing.TB, closing *caseClose,
 	makeUserMail2TwoAtOnce(ctx, t, home, sam, phone, shop.Label)
 	leaveOutUserMailReads(closing)
 	home.finish(ctx, t, closing)
+}
+
+// Sam looks for a word of the order on the phone, and finds that one message.
+func findUserMail2Order(ctx context.Context, t testing.TB, home *userMailHome, phone *sdk.Sidecar, subject, word string) {
+	t.Helper()
+	order, err := home.world.AwaitMailMessage(ctx, home.laptop, home.mail, subject, nil, home.settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	search := phone.GetSearch()
+	if search == nil {
+		t.Fatal("the phone has no search")
+	}
+	search.SetForeground(true)
+	search.SetConditions(true, true, false)
+	repoId, err := sdk.IdFromBytes(order.Read.RepoId.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repos := sdk.NewIdList()
+	repos.Add(repoId)
+	var hits []*sdk.SidecarSearchHit
+	userRecoveryWait(ctx, t, "the order in the phone's search", func() (bool, error) {
+		hits = readUserFindResults(ctx, t, search, &sdk.SidecarSearchQuery{Text: word, Scope: sdk.SidecarSearchScopeLatest, RepoIds: repos, Remote: sdk.SidecarSearchRemoteOff})
+		return 0 < len(hits), nil
+	})
+	requireUserMailShopOrderHit(t, ctx, phone.Core(), order.Read.RepoId, order, hits)
 }
 
 // An agent on the laptop reads Sam's mail. The sign-in code is withheld from it, no tool of its opens the vault, and
@@ -424,7 +456,7 @@ func makeUserMail2TwoAtOnce(ctx context.Context, t testing.TB, home *userMailHom
 	if held.Ok || held.ApprovalId == "" {
 		t.Fatalf("the phone's second category did not wait for Sam: %+v", held)
 	}
-	sam.approve(ctx, t, "phone", phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "alias_create", Reads: []string{"garden-seeds"}})
+	sam.approve(ctx, t, "Sam's phone", phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "alias_create", Reads: []string{"gardenseeds"}})
 	type made struct {
 		address, label string
 		entryId        sidecar.Id
@@ -455,7 +487,7 @@ func makeUserMail2TwoAtOnce(ctx context.Context, t testing.TB, home *userMailHom
 	}
 	for _, label := range []string{onPhone.Label, laptop.label} {
 		category := awaitUserMailCategory(ctx, t, phone.app, label, 1)
-		if want := "garden-seeds@" + label + "." + home.domain; category.Sites[0].Address != want || category.Sites[0].Title != site {
+		if want := "gardenseeds@" + label + "." + home.domain; category.Sites[0].Address != want || category.Sites[0].Title != site {
 			t.Errorf("the phone shows %s as %+v", label, category.Sites[0])
 		}
 	}

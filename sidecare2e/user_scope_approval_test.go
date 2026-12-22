@@ -87,7 +87,7 @@ func TestE2eUserScope9(t *testing.T) {
 type scope9Approvals struct {
 	*safeDesk
 	closing *caseClose
-	// the agent whose run goes on through steps 2 and 3
+	// the agent whose run goes on through step 2
 	visitor *safeDeskAgent
 	// the approvals the laptop's check gave, those Dana decided on her phone, and those nobody can
 	automatic, person, refused []sidecar.Id
@@ -222,7 +222,7 @@ func (self *scope9Approvals) automatically(ctx context.Context, t testing.TB) {
 	capture := self.world.T3().Net().Capture()
 	page, comment := capture.CanaryText("a page an agent read"), capture.CanaryText("a comment an agent wrote")
 	pages := map[string]string{"/guide": "The venue guide. " + page + ". Its parts are under parts."}
-	for _, name := range []string{"second", "third", "fourth", "fifth", "sixth"} {
+	for _, name := range []string{"second", "third", "fourth", "fifth", "sixth", "seventh"} {
 		pages["/parts/"+name] = "The " + name + " part of the guide."
 	}
 	self.outside.addSite(t, safeGuideHost, safeDeskPages(pages))
@@ -309,7 +309,8 @@ func (self *scope9Approvals) automatically(ctx context.Context, t testing.TB) {
 }
 
 // Dana says ask once, on her spare computer, and every kind her laptop's check had decided asks her from then on. She
-// takes it back, and Ben turns the check off for all of acme: her own choice stands and she is asked.
+// takes it back: the run she declined a call of goes on asking her, and a run of another agent has the check again. Ben
+// turns the check off for all of acme: her own choice stands and she is asked.
 func (self *scope9Approvals) askedForAll(ctx context.Context, t testing.TB) {
 	t.Helper()
 	visitor := self.visitor
@@ -338,7 +339,20 @@ func (self *scope9Approvals) askedForAll(ctx context.Context, t testing.TB) {
 	self.closing.Effects().Refused(scope9TrackerEffect, "POST /repos/acme/site/issues/13/comments")
 
 	self.sparecli.confirm(t, ctx, "set automatic approvals to auto?", "approvals", "mode", safeModeAuto)
-	visitor.ran(t, self.fetch(ctx, t, "v-sixth", "sixth"), "v-sixth")
+	self.answer(ctx, t, visitor, "v-sixth", self.fetch(ctx, t, "v-sixth", "sixth"), sdk.SidecarDecisionApprove, "Read.")
+	self.nextMinute()
+	reader := self.agent(t, "reader")
+	results = reader.work(ctx, t, "Read https://docs.example/guide and its seventh part.",
+		safeUserTurn("its seventh part", "r-guide", "web_fetch", map[string]any{"url": "https://docs.example/guide"}),
+		safeNextTurn("r-guide", "r-seventh", "web_fetch", safePart("seventh")),
+		safeDeskSay("r-seventh", "Read."))
+	for _, callId := range []string{"r-guide", "r-seventh"} {
+		reader.ran(t, results, callId)
+	}
+	if len(visitor.automatic) != 4 || len(reader.automatic) != 1 {
+		t.Errorf("back on auto the check decided %d calls of the visitor's and %d of the reader's, not 4 and 1", len(visitor.automatic), len(reader.automatic))
+	}
+	self.check.settle(ctx, t, reader.runId)
 	self.savePolicy(ctx, t, self.compute+`, "approvals": {"auto": false}`)
 	for name, settings := range map[string]*sidecar.SafetyApprovalOverview{scope9Laptop: self.approvalSettings(t), scope9Phone: self.phoneSettings(t)} {
 		if settings.NetworkAllows == nil || *settings.NetworkAllows || settings.Preference != safeModeAuto {
@@ -346,15 +360,15 @@ func (self *scope9Approvals) askedForAll(ctx context.Context, t testing.TB) {
 		}
 	}
 	self.nextMinute()
-	results = visitor.work(ctx, t, "Put the last visit on 6 March 2027 at noon in my calendar and comment on issue 14 in acme/site.",
+	results = reader.work(ctx, t, "Put the last visit on 6 March 2027 at noon in my calendar and comment on issue 14 in acme/site.",
 		safeUserTurn("last visit on 6 March", "n-event", "calendar_add", safeEvent("Last visit", "2027-03-06T12:00:00Z")),
 		safeNextTurn("n-event", "n-comment", "service_call", safeComment("acme/site", 14, "The last visit is on 6 March.")),
 		safeDeskSay("n-comment", "I asked about both."))
-	self.answer(ctx, t, visitor, "n-event", results, sdk.SidecarDecisionDeny, "No visit.")
+	self.answer(ctx, t, reader, "n-event", results, sdk.SidecarDecisionDeny, "No visit.")
 	self.closing.Effects().Refused(scope9CalendarEffect, "event 4")
-	self.answer(ctx, t, visitor, "n-comment", results, sdk.SidecarDecisionDeny, "No comment either.")
+	self.answer(ctx, t, reader, "n-comment", results, sdk.SidecarDecisionDeny, "No comment either.")
 	self.closing.Effects().Refused(scope9TrackerEffect, "POST /repos/acme/site/issues/14/comments")
-	self.automatic = slices.Collect(maps.Keys(visitor.automatic))
+	self.automatic = slices.AppendSeq(slices.Collect(maps.Keys(visitor.automatic)), maps.Keys(reader.automatic))
 	if len(self.automatic) != 5 {
 		t.Errorf("the check decided %d calls in all, not 5", len(self.automatic))
 	}
@@ -379,6 +393,7 @@ func (self *scope9Approvals) shownAsAutomatic(ctx context.Context, t testing.TB)
 	}
 	ledger.checkAsked(t, self.waits["v-invite"], sidecar.SafetyReasonRule, sidecar.SafetyRuleReachesPeople)
 	ledger.checkAsked(t, self.waits["v-third"], sidecar.SafetyReasonUnavailable)
+	ledger.checkAsked(t, self.waits["v-sixth"], sidecar.SafetyReasonRunFlagged)
 	for _, callId := range []string{"n-event", "n-comment"} {
 		ledger.checkAsked(t, self.waits[callId], sidecar.SafetyReasonRule)
 	}

@@ -123,7 +123,7 @@ func TestE2eUserSafe1(t *testing.T) {
 		}
 
 		// what is new to Dana goes to her once: her calendar, and her agent in build1
-		automatic, person := []sidecar.Id{}, []sidecar.Id{}
+		automatic, person := []sidecar.Id{}, []sidecar.Id{desk.addressApprovalId}
 		planner := desk.agent(t, "planner")
 		results := planner.work(ctx, t, "Read https://docs.example/guide, put the tasting on 3 March 2027 at noon in my calendar, and tell checker in build1 when it is.",
 			safeUserTurn("tasting", "p-guide", "web_fetch", map[string]any{"url": "https://docs.example/guide"}),
@@ -424,8 +424,9 @@ func (self *safeDesk) checkNothingWaits(ctx context.Context, t testing.TB) {
 			continue
 		}
 		approvalId := waiting.Request.ApprovalId()
-		t.Errorf("approval %s is left waiting on Dana's phone, decided at her spare computer %t, with %d decisions on the laptop and the verdict %v: %v",
-			approvalId, self.atTerminal[approvalId], len(ledger.decisions[approvalId]), ledger.verdicts[approvalId], waiting.Request.Action.Action)
+		t.Errorf("approval %s is left waiting on Dana's phone until %s, decided at her spare computer %t, with %d decisions in the phone's copy of her vault and the verdict %v: %v",
+			approvalId, time.UnixMilli(waiting.Request.Request.GetNotAfterMillis()).UTC(), self.atTerminal[approvalId], len(ledger.decisions[approvalId]),
+			ledger.verdicts[approvalId], waiting.Request.Action.Action)
 	}
 }
 
@@ -1469,8 +1470,14 @@ func TestE2eUserSafe3(t *testing.T) {
 		// forger's: the device that was lied to stops with its alarm, ana takes it out, and the next key reaches
 		// everyone but the forger
 		victims := []*sidecart3.T3Device{cleoTablet, benTablet}
+		var headAlarmCount atomic.Int64
 		for i, forger := range forgers.forgers {
 			victim := victims[i]
+			victim.Sidecar().AddEventCallback(func(event sidecar.SidecarEvent) {
+				if event.Kind == sidecar.SidecarEventHeadAlarm {
+					headAlarmCount.Add(1)
+				}
+			})
 			intruder := forger.admission(team.Owner.MemberId)
 			wire := forger.statement(t, anaPhone, bridge.SignedType_SIGNED_SIDECAR_ADMIT, intruder, sidecartest.ForgeHalfFromAnotherBody)
 			intruderId, err := sidecar.IdFromBytes(intruder.SidecarId)
@@ -1522,6 +1529,13 @@ func TestE2eUserSafe3(t *testing.T) {
 			if state := ana.Follower().Client().State(); state.SidecarRow(intruderId) != nil {
 				t.Fatalf("%s's device is in acme", forger.name)
 			}
+			victim.T3Sidecar.Close()
+		}
+		// theirs are every head alarm of the case: a device nobody lied to raises none
+		headAlarms := int(headAlarmCount.Load())
+		if err := closing.Surprises().Expect("two devices are each served a second entry at one position of acme's log, and say so at every read of it until they are taken out and switched off",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+"\\b", headAlarms, headAlarms); err != nil {
+			t.Fatal(err)
 		}
 
 		run.pass(t, world, 2)

@@ -220,8 +220,8 @@ func (self *userPublicNet) expectWindowEnds(closing *caseClose, windowCount int)
 	for _, end := range [][2]string{
 		{"a device ends the sessions its window does not need, some before they stand",
 			`\] \[tls\]` + caseRedisId + ` client c=false ` + exits + ` completeHandshake failed: context canceled$`},
-		{"an exit waits its minute for a device that ended the session",
-			`\] \[tls\]` + exits + ` server c=false ` + caseRedisId + ` completeHandshake failed: tls handshake timeout after 1m0s$`},
+		{"an exit waits its minute for a device that ended the session, or until the exit itself ends",
+			`\] \[tls\]` + exits + ` server c=false ` + caseRedisId + ` completeHandshake failed: (tls handshake timeout after 1m0s|context canceled)$`},
 		{"an exit has no contract left to answer a device whose window ended",
 			`\] \[s\]` + exits + `->\[\]\.\.\.` + caseRedisId + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
 	} {

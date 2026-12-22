@@ -8,12 +8,17 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
+	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
@@ -83,6 +88,9 @@ func (self *thrFolderHost) connect(ctx context.Context, t testing.TB, stack *due
 		t.Fatal(err)
 	}
 	t.Cleanup(remove)
+	if notice := safetyRouteView(t, stack.phone, sidecar.ServiceCustomDisclosure); !notice.Asks || notice.Summary == "" {
+		t.Fatalf("the phone's notice for a service of Dana's own: %+v", notice)
+	}
 	if err := stack.phone.AckDisclosure(sidecar.ServiceCustomDisclosure); err != nil {
 		t.Fatalf("acknowledge what a connected service of Dana's own reads: %v", err)
 	}
@@ -296,4 +304,120 @@ func (self *dueDesk) thrFolderDrop(t testing.TB, choice *sidecar.ThreadChoice, w
 		t.Fatalf("drop: %v", err)
 	}
 	return preview
+}
+
+// What ur install wrote for a harness beside Claude Code, read from the hooks file at path: the command it put on each
+// event. The harness shares the laptop and the home of host.
+func thrFolderInstalled(t testing.TB, host *userRecordHarness, harness, path string) *userRecordHarness {
+	t.Helper()
+	written, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ur install %s wrote no hooks: %v", harness, err)
+	}
+	file := struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command string `json:"command"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}{}
+	if err := json.Unmarshal(written, &file); err != nil {
+		t.Fatalf("read %s's hooks: %v", harness, err)
+	}
+	installed := *host
+	installed.config = userRecordInstalledConfig{hookCommands: map[string]string{}, relay: host.config.relay,
+		relayArgs: []string{"mcp", "--harness", harness, "--agent", "rehearsal", "--instance", host.cli.instance}}
+	for event, groups := range file.Hooks {
+		for _, group := range groups {
+			for _, hook := range group.Hooks {
+				installed.config.hookCommands[event] = hook.Command
+			}
+		}
+	}
+	return &installed
+}
+
+// One session of an attached harness, in a process of its own as a harness has: ur tells by the ancestry of a command
+// whether a harness or Dana runs it. DEC-8's stand-in is that process: it holds ur's MCP server and runs the hooks.
+type thrFolderSession struct {
+	host    *userRecordHarness
+	id      string
+	project string
+	socket  string
+	relay   *mcpclient.ClientSession
+}
+
+// Opens the harness that host was installed for in project.
+func openThrFolderSession(ctx context.Context, t testing.TB, host *userRecordHarness, id, project string) *thrFolderSession {
+	t.Helper()
+	// a socket's path has 100 characters at most, which the test's own folder can pass
+	directory, err := os.MkdirTemp("", "thr-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(directory) })
+	self := &thrFolderSession{host: host, id: id, project: project, socket: filepath.Join(directory, "hooks.sock")}
+	args, err := json.Marshal(&userDec8ProcessArgs{ParentPid: os.Getpid(), Socket: self.socket, Relay: append([]string{host.config.relay}, host.config.relayArgs...)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := host.cli.command(ctx, program, "-test.run=^TestUserDec8HarnessProcess$")
+	command.Dir, command.Stderr = project, os.Stderr
+	command.Env = append(slices.Clone(command.Env), userDec8ProcessEnv+"="+string(args))
+	client := mcpclient.NewClient(&mcpclient.Implementation{Name: "thr-session", Version: "1"}, nil)
+	self.relay, err = client.Connect(ctx, &mcpclient.CommandTransport{Command: command}, &mcpclient.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
+	if err != nil {
+		t.Fatalf("start session %s with ur's MCP server: %v", id, err)
+	}
+	t.Cleanup(func() { self.close(t) })
+	return self
+}
+
+// Leaves the session, whose process ends with it.
+func (self *thrFolderSession) close(t testing.TB) {
+	t.Helper()
+	if self.relay == nil {
+		return
+	}
+	relay := self.relay
+	self.relay = nil
+	if err := relay.Close(); err != nil {
+		t.Errorf("leave session %s: %v", self.id, err)
+	}
+}
+
+// Has the harness run the command ur install put on one of its events, and returns what that printed.
+func (self *thrFolderSession) hook(ctx context.Context, t testing.TB, event string, fields map[string]any) string {
+	t.Helper()
+	command := self.host.config.hookCommands[event]
+	if command == "" {
+		t.Fatalf("ur install put nothing on %s: %v", event, self.host.config.hookCommands)
+	}
+	payload := map[string]any{"session_id": self.id, "cwd": self.project, "hook_event_name": event, "permission_mode": "default",
+		"transcript_path": self.host.transcriptPath(self.id)}
+	maps.Copy(payload, fields)
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", self.socket)
+	if err != nil {
+		t.Fatalf("reach session %s: %v", self.id, err)
+	}
+	defer conn.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		conn.SetDeadline(deadline)
+	}
+	if err := json.NewEncoder(conn).Encode(&userDec8HookCall{Command: command, Payload: encoded}); err != nil {
+		t.Fatal(err)
+	}
+	answer := &userDec8HookAnswer{}
+	if err := json.NewDecoder(conn).Decode(answer); err != nil || answer.Exit != 0 || answer.Stderr != "" {
+		t.Fatalf("session %s's %s hook: %v, exit %d\n%s", self.id, event, err, answer.Exit, answer.Stderr)
+	}
+	return answer.Stdout
 }

@@ -31,9 +31,11 @@ const (
 	userTeeShapeInterval = 20 * time.Millisecond
 	userTeeShapeBytes    = 1024
 	userTeeShapeGroup    = 8
+	// Of a long answer, the token no later than which the first has to be on the phone.
+	userTeeFirstBound = 5
 )
 
-// One answer of the enclave's model, a token at a time. After the first it waits for release, nil for no wait.
+// One answer of the enclave's model, a token at a time. Before the fifth it waits for release, nil for no wait.
 type userTeeSpoken struct {
 	tokens  []string
 	release chan struct{}
@@ -61,7 +63,7 @@ func (self *userTeeSpeaker) Generate(ctx context.Context, _ *sidecar.InferCall, 
 	self.speakLock.Unlock()
 	emit(&sidecar.InferEvent{Kind: sidecar.InferEventStart})
 	for index, token := range answer.tokens {
-		if index == 1 && answer.release != nil {
+		if index == userTeeFirstBound-1 && answer.release != nil {
 			select {
 			case <-answer.release:
 			case <-ctx.Done():
@@ -99,6 +101,8 @@ type userTeeRelay struct {
 
 	stateLock sync.Mutex
 	flows     []*userTeeRelayFlow
+	// The enclave is out of the device's reach until it is back.
+	away bool
 }
 
 // One write of the enclave's, as the relay saw it.
@@ -151,8 +155,16 @@ func (self *userTeeRelay) dial(_ context.Context, _ sidecar.Id, deviceId sidecar
 		flow.ended = true
 	})
 	self.stateLock.Lock()
-	self.flows = append(self.flows, flow)
+	away := self.away
+	if !away {
+		self.flows = append(self.flows, flow)
+	}
 	self.stateLock.Unlock()
+	if away {
+		device.Close()
+		flow.end()
+		return nil, errUserBot5Asleep
+	}
 	go func() {
 		defer flow.end()
 		io.Copy(enclave, near)
@@ -498,8 +510,10 @@ func TestE2eUserTee13(t *testing.T) {
 			return len(phone.events)
 		}
 
-		// Step 1: a long answer, whose model stops after its first token until the phone shows it. So the first token is
-		// there before the model has said a second, and the enclave's records go on at their rate through the silence.
+		// Step 1: a long answer, whose model stops before its fifth token until the phone shows the first. So the first is
+		// there no later than the fifth, and the enclave's records go on at their rate through the silence. It can't be asked
+		// for before the second: the Harness keeps an unfinished word until its end, since it could be the start of a
+		// credential (sidecar's harness_scrub.go).
 		story := &userTeeSpoken{tokens: []string{first}, release: make(chan struct{})}
 		for index := range 200 {
 			story.tokens = append(story.tokens, fmt.Sprintf(" word%03d", index))
@@ -510,7 +524,7 @@ func TestE2eUserTee13(t *testing.T) {
 			t.Fatal(err)
 		}
 		phone.await(ctx, t, "the first token", shows(start, sidecar.HarnessEventMessageUpdate, first))
-		if spoken := speaker.spokenCount(); spoken != 1 {
+		if spoken := speaker.spokenCount(); userTeeFirstBound <= spoken {
 			t.Errorf("the phone showed the first token after the model said %d", spoken)
 		}
 		quiet := flow.count()
