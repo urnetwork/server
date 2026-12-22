@@ -278,6 +278,8 @@ func (self *par15Outside) sign(t testing.TB, world *directComputeWorld, version 
 	policy := world.fakePolicy.NewPolicy(version)
 	policy.Direct.Providers = []*sidecar.ComputePolicyDirect{world.provider.PolicyDirect()}
 	policy.Search, policy.Services = self.line, self.services
+	// a run that used her Google connection goes on only with a model listed for such data (§25.10)
+	policy.Direct.LimitedUse = []string{strings.TrimSuffix(userPolicyTee, "-off")}
 	for _, id := range moved {
 		disclosure := policy.Disclosure(id)
 		if disclosure == nil || len(disclosure.Locales) == 0 {
