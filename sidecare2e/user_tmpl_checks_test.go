@@ -520,7 +520,7 @@ func TestE2eUserTmpl9Marks(t *testing.T) {
 		if _, critic := row(); critic.Health.NotUseful != 3 || critic.Health.Reported != 21 || !critic.Health.Paused || critic.State != "paused" || !critic.CanResume {
 			t.Fatalf("three marks in twenty-one: %s %+v", critic.State, critic.Health)
 		}
-		if shown := world.laptop.run(t, ctx, "program", "checks", "guardrails"); !regexp.MustCompile(rule + `  paused .* of 21, not useful 3\b`).MatchString(shown) {
+		if shown := world.laptop.run(t, ctx, "program", "checks", "guardrails"); !strings.Contains(shown, rule+"  Paused: 3 of 21 not useful  ") {
 			t.Fatalf("ur program checks shows:\n%s", shown)
 		}
 		qualification.checkpoint(t, world.World)
