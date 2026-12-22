@@ -757,9 +757,19 @@ func newUserStartSelectionProfile(t testing.TB, binary string, world *World, set
 func startUserStartSelectionDaemon(ctx context.Context, t testing.TB, profile *s5NativeUr) *s5NativeUr {
 	t.Helper()
 	daemonCtx, stop := context.WithCancel(ctx)
-	native := &s5NativeUr{binary: profile.binary, dir: profile.dir, env: profile.env, done: make(chan struct{}), stop: stop}
+	native := &s5NativeUr{binary: profile.binary, dir: profile.dir, env: profile.env, log: profile.log, done: make(chan struct{}), stop: stop}
 	command := native.command(daemonCtx, "daemon", "--listen=127.0.0.1")
 	command.Cancel = func() error { return command.Process.Signal(os.Interrupt) }
+	if native.log != "" {
+		kept, err := os.OpenFile(native.log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			stop()
+			t.Fatal(err)
+		}
+		// the process holds its own copy once it starts
+		defer kept.Close()
+		command.Stdout, command.Stderr = kept, kept
+	}
 	if err := command.Start(); err != nil {
 		stop()
 		t.Fatal(err)
