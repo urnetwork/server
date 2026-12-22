@@ -235,6 +235,8 @@ func TestDnsRecordsRefusesInOrder(t *testing.T) {
 			status  int
 			code    string
 			limit   string
+			// what the message says, where the case holds it
+			reason string
 		}{
 			{
 				name:     "unverified public name",
@@ -309,6 +311,27 @@ func TestDnsRecordsRefusesInOrder(t *testing.T) {
 				status: http.StatusBadRequest, code: sidecar.DnsApiCodeInvalid,
 			},
 			{
+				// the zone's own set comes to be in this write, and is the system's all the same
+				name:     "the apex's TXT as a zone's first write",
+				standing: sidecar.AbuseStandingStandard, verified: true,
+				request: func(world *testDnsRecordsWorld) *sidecar.DnsRecordsRequest {
+					return testDnsUpsert(world.apex, "TXT", `"site-verification=1"`)
+				},
+				status: http.StatusBadRequest, code: sidecar.DnsApiCodeInvalid, reason: "is the system's",
+			},
+			{
+				// the system's v=spf1 -all is 11 bytes of the set
+				name:     "990 bytes of TXT at the apex beside the system's",
+				standing: sidecar.AbuseStandingStandard, verified: true,
+				before: func(world *testDnsRecordsWorld) *sidecar.DnsRecordsRequest {
+					return testDnsUpsert("alpha."+world.apex, "TXT", `"a"`)
+				},
+				request: func(world *testDnsRecordsWorld) *sidecar.DnsRecordsRequest {
+					return testDnsUpsert(world.apex, "TXT", strings.TrimSpace(strings.Repeat(`"`+strings.Repeat("x", 198)+`" `, 5)))
+				},
+				status: http.StatusBadRequest, code: sidecar.DnsApiCodeInvalid, reason: "TXT would hold 1001 bytes, more than 1000",
+			},
+			{
 				name:     "the screen",
 				standing: sidecar.AbuseStandingStandard, verified: true,
 				request: func(world *testDnsRecordsWorld) *sidecar.DnsRecordsRequest {
@@ -358,6 +381,9 @@ func TestDnsRecordsRefusesInOrder(t *testing.T) {
 			apiError := testDnsApiError(t, err)
 			if apiError.Status != c.status || apiError.Code != c.code {
 				t.Errorf("%s: %+v, want %d %s", c.name, apiError, c.status, c.code)
+			}
+			if !strings.Contains(err.Error(), c.reason) {
+				t.Errorf("%s: refused as %v, not for %q", c.name, err, c.reason)
 			}
 			if c.limit != "" && (apiError.Refusal == nil || apiError.Refusal.LimitKey != c.limit) {
 				t.Errorf("%s: refusal %+v, want %s", c.name, apiError.Refusal, c.limit)
