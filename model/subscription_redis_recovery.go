@@ -689,7 +689,10 @@ func (self *redisContractAdmission) handOffReservation(ctx context.Context, bala
 	})
 }
 
-// Read again on each compensation attempt: compensationIds checks it only once.
+// Whether an attempt of this request reached its contract's insert. Read again
+// on each compensation attempt, since compensationIds checks it only once, and
+// by a later attempt that holds the request fence, which then finds every
+// publisher that held it before.
 func (self *redisContractAdmission) publicationHasStarted() bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
