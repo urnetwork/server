@@ -162,7 +162,7 @@ func newComputeEnclaveWorld(t testing.TB, port string, broker *computeservice.En
 
 	self.rooms = &enclaveRooms{world: self, rooms: map[string]*enclaveRoom{}}
 	self.closes = append(self.closes, self.rooms.close)
-	self.authority = &enclaveWorldAuthority{world: self, starts: map[[32]byte]bool{}}
+	self.authority = &enclaveWorldAuthority{world: self, starts: map[[32]byte]bool{}, members: map[sidecar.Id]sidecar.Id{}}
 	self.signPolicy()
 	self.admitProvider()
 	self.Block(worldBlockComputeLedger).run = self.runBroker
@@ -281,7 +281,16 @@ type enclaveWorldAuthority struct {
 	world     *computeEnclaveWorld
 	stateLock sync.Mutex
 	starts    map[[32]byte]bool
-	refusals  []string
+	// The enrolled member of each sponsor device, whose account its rooms are charged to.
+	members  map[sidecar.Id]sidecar.Id
+	refusals []string
+}
+
+// Records the member a sponsor device is enrolled under.
+func (self *enclaveWorldAuthority) enroll(device *sidecart3.T3Device) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.members[device.Sidecar().Identity().SidecarId] = device.MemberId
 }
 
 // Records a start its sponsor device confirmed for exactly this effect key.
@@ -365,9 +374,15 @@ func (self *enclaveWorldAuthority) attribution(ctx context.Context, ref computes
 	if err != nil || row == nil {
 		return computeledger.ComputeEnclaveChargeSource{}, errors.Join(computeservice.ErrEnclaveConflict, err)
 	}
+	self.stateLock.Lock()
+	member, enrolled := self.members[row.SponsorSidecarId]
+	self.stateLock.Unlock()
+	if !enrolled {
+		return computeledger.ComputeEnclaveChargeSource{}, computeservice.ErrEnclaveConflict
+	}
 	version, priceRead := int64(1), int64(1)
 	return computeledger.ComputeEnclaveChargeSource{
-		NetworkId: ref.NetworkId, EnclaveId: ref.EnclaveId, Incarnation: int64(ref.Incarnation), SidecarId: row.SponsorSidecarId,
+		NetworkId: ref.NetworkId, EnclaveId: ref.EnclaveId, Incarnation: int64(ref.Incarnation), SidecarId: row.SponsorSidecarId, MemberId: &member,
 		CatalogId: enclaveWorldShape, CatalogVersion: &version, PriceRead: &priceRead, Provider: int16(computeservice.ComputeProviderCodeCathedral),
 	}, ctx.Err()
 }
@@ -849,6 +864,7 @@ func (self *computeEnclaveWorld) newSponsor(ctx context.Context, device, approve
 		self.t.Fatal(err)
 	}
 	core := device.Sidecar()
+	self.authority.enroll(device)
 	if err := sidecar.InstallComputePolicyForTest(core, policy.Store, policy.Gate); err != nil {
 		self.t.Fatal(err)
 	}
