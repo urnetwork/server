@@ -872,60 +872,67 @@ func (self *userReviewDesk) unscheduled(ctx context.Context, t testing.TB, relea
 	return left
 }
 
-// Dana never answers. The call ends at the seven days, the run says so to the
-// agent that started it, and on the eighth day there is still nothing to
-// send. Only a schedule's run stays stopped after its failed review (QD-2192).
+// Dana never answers. The call ends at the seven days and the run says so, on
+// its feed and in its own thread. The run's deadline passed long ago, so no
+// model is asked to say more (§35.9). On the eighth day there is still nothing
+// to send.
 func (self *userReviewLeft) dropped(ctx context.Context, t testing.TB) {
 	t.Helper()
 	desk := self.desk
 	if held := desk.harness.ParkedCalls(self.parked.RunId); len(held) != 1 || held[0].Id != self.parked.Id || held[0].Outcome != "" {
 		t.Fatalf("the send wasn't held for its seven days: %+v, after the calls:\n%s", held, userReviewCalls(desk.model.Calls()[self.start:]))
 	}
-	events, unsubscribe := desk.watch(ctx)
-	defer unsubscribe()
-	turns := []*computetest.ScriptedTurn{
-		{Match: &computetest.ScriptedMatch{Model: irevWorker}, Text: []string{"The note was never sent. Nobody answered."}},
-		{Match: &computetest.ScriptedMatch{Model: irevJudge}, Text: []string{irevPass}},
-		{Match: &computetest.ScriptedMatch{Model: irevWorker}, Text: []string{"received"}},
-	}
-	for _, turn := range turns {
-		turn.Usage = &sidecar.InferUsage{InputTokens: 120, OutputTokens: 19}
-	}
+	events := make(chan *sidecar.HarnessEvent, 256)
+	defer self.child.Subscribe(func(event *sidecar.HarnessEvent) {
+		switch event.Type {
+		case sidecar.HarnessEventCallResumed, sidecar.HarnessEventMessageEnd, sidecar.HarnessEventAgentSettled:
+			select {
+			case events <- event:
+			case <-ctx.Done():
+			}
+		}
+	})()
 	start := len(desk.model.Calls())
-	if err := desk.model.Script(turns...); err != nil {
-		t.Fatal(err)
-	}
 	desk.calendar.expire(ctx, t, self.parked.Expires)
-	if resumed := desk.resumed(ctx, t, events, self.parked); resumed.Outcome != sidecar.HarnessParkedExpired {
-		t.Fatalf("the held send ended %s", resumed.Outcome)
-	}
-	for settled := 0; settled < 2; {
+	card, told, settled := "", "", false
+	for !settled {
 		select {
 		case event := <-events:
-			if event.Type == sidecar.HarnessEventAgentSettled {
-				settled++
+			switch event.Type {
+			case sidecar.HarnessEventCallResumed:
+				if item := event.ParkedCall(); item == nil || item.Id != self.parked.Id || item.RunId != self.parked.RunId || item.Outcome != sidecar.HarnessParkedExpired {
+					t.Fatalf("the held send ended as %+v", item)
+				}
+				lines, err := sidecar.HarnessEventTerminalRendering(event.Type)(event)
+				if err != nil {
+					t.Fatal(err)
+				}
+				card = strings.Join(lines, "\n")
+			case sidecar.HarnessEventMessageEnd:
+				if message := event.Message(); message != nil {
+					told += message.Text() + "\n"
+				}
+			case sidecar.HarnessEventAgentSettled:
+				settled = true
 			}
 		case <-ctx.Done():
-			t.Fatalf("wait for the run to say its send was dropped, after the calls:\n%s", userReviewCalls(desk.model.Calls()[start:]))
+			t.Fatalf("wait for the run to say its send was dropped, with the card %q and the messages %q: %v", card, told, ctx.Err())
 		}
+	}
+	if !strings.Contains(card, "mail_send") || !strings.Contains(card, string(sidecar.HarnessParkedExpired)) {
+		t.Fatalf("the run's feed says of its dropped send: %q", card)
+	}
+	if !strings.Contains(told, "mail_send") || !strings.Contains(told, "no decision came by "+self.parked.Expires.UTC().Format(time.RFC3339)) || !strings.Contains(told, "did not run") {
+		t.Fatalf("the run's thread says of its dropped send: %q", told)
 	}
 	userProgramIdle(ctx, t, self.child)
-	calls := desk.model.Calls()[start:]
-	read := func(call *computetest.ScriptedCall) string {
-		text := strings.Builder{}
-		for _, message := range call.Request.Messages {
-			text.WriteString(message.Text() + "\n")
-		}
-		return text.String()
-	}
-	if len(calls) != len(turns) || desk.model.Remaining() != 0 || !strings.Contains(read(calls[0]), "so it did not run") || !strings.Contains(read(calls[0]), "mail_send") ||
-		!strings.Contains(read(calls[2]), "The note was never sent.") {
-		t.Fatalf("the run did not say that its send was dropped:\n%s", userReviewCalls(calls))
-	}
 	through := self.parked.ParkedAt.Add(8 * 24 * time.Hour)
 	desk.calendar.advanceTo(through)
 	desk.calendar.long.AdvanceTo(through)
 	desk.delivered(ctx, t, self.release, false)
+	if len(desk.model.Calls()) != start {
+		t.Fatalf("the dropped send started a model:\n%s", userReviewCalls(desk.model.Calls()[start:]))
+	}
 }
 
 // An answer that claims a file it never wrote fails the run's own checks
