@@ -27,6 +27,8 @@ type due6Phone struct {
 	view   *sdk.SidecarHarness
 	// The laptop's Harness as the phone lists it.
 	laptop string
+	// The phone shows its runs' events, and so answers their questions.
+	watching bool
 }
 
 // Enrolls the phone on the person's root session and the laptop's clock.
@@ -133,6 +135,12 @@ func (self *due6Phone) open(ctx context.Context, t testing.TB, run *due6Run) {
 	})
 	if err := self.view.Manage(self.laptop); err != nil {
 		t.Fatalf("open the laptop's Harness on the phone: %v", err)
+	}
+	if !self.watching {
+		if err := self.view.Watch(self.laptop, `{"level":"all"}`); err != nil {
+			t.Fatalf("watch the laptop's runs from the phone: %v", err)
+		}
+		self.watching = true
 	}
 	if clock := self.clock(t, run); clock.Run != run.agent.Run().Id() {
 		t.Fatalf("the phone reads run %s, not %s", clock.Run, run.agent.Run().Id())
