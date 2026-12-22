@@ -128,6 +128,11 @@ func runCacheStackCase(t *testing.T, settings *cacheStackSettings, respond func(
 		if settings.Tee {
 			world.tee = newTeeComputeWorld(t, ctx, ledgerWorld, world.teeSettings(clock, extension))
 			world.directComputeWorld = world.tee.directComputeWorld
+			defer func() {
+				if t.Failed() {
+					world.tee.logCalls()
+				}
+			}()
 			answerTeeCalls(t, world.tee.chutes, respond)
 		} else {
 			world.directComputeWorld = newExtendedDirectComputeWorld(t, ctx, ledgerWorld, clock, extension)
