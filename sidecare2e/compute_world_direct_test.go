@@ -84,8 +84,6 @@ type directComputeWorld struct {
 	engine         *computeservice.ComputeEngine
 	serviceLog     *sidecartest.PrivacyCapture
 	authorizeCount atomic.Int64
-	// Edits what each broker start is built from, for a case with a seller of its own; nil leaves the fixture's.
-	configureEngine func(deps *computeservice.ComputeEngineDeps)
 }
 
 // Starts a fixture broker in the same world and with the same real API mounts
@@ -242,9 +240,6 @@ func (self *directComputeWorld) runDirectCompute(ctx context.Context, listeners 
 		// The production broker asks the real ledger about the request's provider.
 	}); err != nil {
 		return err
-	}
-	if self.configureEngine != nil {
-		self.configureEngine(deps)
 	}
 	engine, err := computeservice.NewComputeEngine(ctx, host, self.settings, deps)
 	if err != nil {
