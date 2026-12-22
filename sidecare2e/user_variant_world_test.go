@@ -558,10 +558,11 @@ func (self *userVariantNative) ServiceCalls(t testing.TB) []string {
 	return strings.Split(strings.TrimSpace(string(kept)), "\n")
 }
 
-// Starts the device's daemon on its profile, at first or again after Stop, and opens its keychain.
+// Starts the device's daemon on its profile, at first or again after Stop, and opens its keychain. ctx bounds the start
+// alone: the daemon runs until Stop or the test's end, whichever step opened it.
 func (self *userVariantNative) Start(ctx context.Context, t testing.TB) {
 	t.Helper()
-	self.s5NativeUr = startUserStartSelectionDaemon(ctx, t, self.profile)
+	self.s5NativeUr = startUserStartSelectionDaemon(context.WithoutCancel(ctx), t, self.profile)
 	if err := self.waitReady(ctx); err != nil {
 		t.Fatalf("the %s's daemon did not start: %v", self.Name, err)
 	}
