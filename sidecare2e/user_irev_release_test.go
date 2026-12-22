@@ -208,10 +208,6 @@ func (self *userReviewDesk) undecided(ctx context.Context, t testing.TB, id side
 // nor a command nobody typed can answer it.
 func (self *userReviewDesk) guarded(ctx context.Context, t testing.TB, parked *sidecar.HarnessParkedCall) {
 	t.Helper()
-	shown := self.decide(ctx, t, parked.ApprovalId, sidecar.SidecarActionDeliveryReview, parked.RunId, "")
-	if !strings.Contains(shown.Text, irevFinding) {
-		t.Fatal("Needs you does not say why the review failed")
-	}
 	if _, err := self.writer.ApprovalNotices().Pass(ctx); err != nil {
 		t.Fatalf("tell Dana's phone of the held send: %v", err)
 	}
@@ -233,6 +229,24 @@ func (self *userReviewDesk) guarded(ctx context.Context, t testing.TB, parked *s
 	self.request(ctx, t, parked.ApprovalId)
 }
 
+// Dana's phone shows the send that waits for her: the last draft as it would
+// leave, whom it goes to and why its review failed.
+func (self *userReviewDesk) held(ctx context.Context, t testing.TB, release *userReviewRelease, parked *sidecar.HarnessParkedCall) {
+	t.Helper()
+	shown := self.decide(ctx, t, parked.ApprovalId, sidecar.SidecarActionDeliveryReview, parked.RunId, "")
+	last := len(release.attempts) - 1
+	parts := []string{release.subject(0), release.text(last, 0), self.mailbox.Address, irevFinding}
+	for _, part := range parts {
+		if !strings.Contains(shown.Text, part) {
+			t.Fatalf("Needs you does not show %q of the held send:\n%s", part, shown.Text)
+		}
+	}
+	if strings.Contains(shown.Text, release.text(0, 0)) {
+		t.Fatalf("Needs you shows a draft that is not the held one:\n%s", shown.Text)
+	}
+	sayUserReview(irevPhone, irevNeedsYou, shown.Text, parts...)
+}
+
 // Dana's laptop, where she answers from a terminal.
 func (self *userReviewDesk) laptop(ctx context.Context, t testing.TB) *userReviewTerminal {
 	t.Helper()
@@ -248,16 +262,17 @@ func (self *userReviewDesk) laptop(ctx context.Context, t testing.TB) *userRevie
 // by pressing return, then sends it anyway.
 func (self *userReviewDesk) approve(ctx context.Context, t testing.TB, laptop *userReviewTerminal, parked *sidecar.HarnessParkedCall) {
 	t.Helper()
-	self.decide(ctx, t, parked.ApprovalId, sidecar.SidecarActionDeliveryReview, parked.RunId, "")
 	request, id := self.request(ctx, t, parked.ApprovalId), parked.ApprovalId.String()
 	awaitPassiveVaultT3(t, ctx, "the held send on Dana's laptop", func(ctx context.Context) (bool, error) {
 		return strings.Contains(laptop.run(t, ctx, "approve"), id), nil
 	})
-	if output := laptop.confirm(t, ctx, irevFinding, "", "approve", id); !strings.Contains(output, "nothing changed") {
+	output := laptop.confirm(t, ctx, irevFinding, "", "approve", id)
+	if !strings.Contains(output, "nothing changed") {
 		t.Fatalf("ur approve answered a person who only pressed return: %s", output)
 	}
 	self.undecided(ctx, t, parked.ApprovalId, "an empty answer")
-	laptop.confirm(t, ctx, self.mailbox.Address, "y", "approve", id)
+	output += laptop.confirm(t, ctx, self.mailbox.Address, "y", "approve", id)
+	sayUserReview(irevLaptop, irevApprove, output, "nothing changed", id+": "+sidecar.SidecarDecisionApprove)
 	record, err := laptop.core.Record()
 	if err != nil {
 		t.Fatal(err)
@@ -292,23 +307,26 @@ func (self *userReviewDesk) schedule(ctx context.Context, t testing.TB, name str
 	if err := self.writer.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	sheet, err := core.ProgramSchedules()
-	if err != nil {
-		t.Fatal(err)
-	}
 	pause := uint32(60)
 	runner := core.Identity().SidecarId
 	// A schedule starts on a whole minute. The lead is for the two confirmations below.
 	target := self.calendar.Now().UTC().Add(85 * time.Second).Truncate(time.Minute)
-	preview, err := sheet.Review(ctx, program.Id, &sidecar.ProgramPageScheduleRequest{
+	draft, err := json.Marshal(&sidecar.ProgramPageScheduleRequest{
 		Trigger: "once " + target.Format("2006-01-02 15:04"), Zone: "UTC", Runner: runner.String(), RunnerName: "Fixture desktop",
 		Scope: &sidecar.ProgramStandingScope{MailRecipients: []string{self.mailbox.Address}}, Tools: tools,
 		RunBudgetNanoUsd: 1_000_000, MonthBudgetNanoUsd: 10_000_000, PauseLimitMinutes: &pause,
 	})
-	if err != nil || preview == nil || preview.Approval == nil || preview.ReviewId == "" || preview.Narrows {
-		t.Fatalf("review signed schedule: %v", err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	chosen := preview.Approval
+	// the sheet and the yes on it are the desktop app's
+	programs := self.terminal.app.Programs()
+	raw, err := programs.ReviewSchedule(program.Id.String(), string(draft))
+	sheet := userReviewJson[sidecar.ProgramPageScheduleReview](t, raw, err)
+	if sheet.Approval == nil || sheet.ReviewId == "" || sheet.Narrows {
+		t.Fatalf("the schedule's sheet reads %s", raw)
+	}
+	chosen := sheet.Approval
 	if legacy {
 		words := strings.Join(chosen.Lines(), "\n")
 		if len(chosen.Agents) != 1 || chosen.Agents[0].Reviewer.Choice != "auto" || chosen.Agents[0].Reviewer.WorstCaseNanoUsd != 0 || !strings.Contains(words, irevJudge) || !strings.Contains(words, "a check") {
@@ -324,14 +342,17 @@ func (self *userReviewDesk) schedule(ctx context.Context, t testing.TB, name str
 		!slices.Equal(chosen.Scope.MailRecipients, []string{self.mailbox.Address}) || !slices.Equal(chosen.Tools, tools) {
 		t.Fatal("changed program, model, authority or delivery target")
 	}
-	pending, err := sheet.Schedule(ctx, preview.ReviewId)
-	if err != nil || pending.State != sidecar.ProgramPageStatePending || pending.ApprovalId == nil {
-		t.Fatalf("missing kind 29 decision: %v", err)
+	raw, err = programs.Schedule(sheet.ReviewId)
+	pending := userReviewJson[sidecar.ProgramPageScheduleFiled](t, raw, err)
+	if pending.State != sidecar.ProgramPageStatePending || pending.ApprovalId == nil {
+		t.Fatalf("missing kind 29 decision: %s", raw)
 	}
-	self.decide(ctx, t, *pending.ApprovalId, sidecar.SidecarActionProgramSchedule, sidecar.Id{}, sdk.SidecarDecisionApprove)
-	filed, err := sheet.Schedule(ctx, preview.ReviewId)
-	if err != nil || filed.State != sidecar.ProgramPageStateFiled || filed.ScheduleId == nil || filed.ScheduleEntryId == nil || !self.calendar.Now().Before(target) {
-		t.Fatalf("late or unsigned activation: %v", err)
+	shown := self.decide(ctx, t, *pending.ApprovalId, sidecar.SidecarActionProgramSchedule, sidecar.Id{}, sdk.SidecarDecisionApprove)
+	sayUserReview(irevPhone, irevNeedsYou, shown.Text, name, irevJudge)
+	raw, err = programs.Schedule(sheet.ReviewId)
+	filed := userReviewJson[sidecar.ProgramPageScheduleFiled](t, raw, err)
+	if filed.State != sidecar.ProgramPageStateFiled || filed.ScheduleId == nil || filed.ScheduleEntryId == nil || !self.calendar.Now().Before(target) {
+		t.Fatalf("late or unsigned activation: %s", raw)
 	}
 	if err := self.writer.Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -408,13 +429,47 @@ func (self *userReviewDesk) outcome(ctx context.Context, t testing.TB, schedule 
 // What Dana reads of the occurrence in her desktop's terminal.
 func (self *userReviewDesk) listed(ctx context.Context, t testing.TB, name string, delivery *userReviewDelivery, outcome string) {
 	t.Helper()
-	if text := self.terminal.run(t, ctx, "program", "ls", "--scheduled"); !strings.Contains(text, name) {
-		t.Fatalf("ur program ls does not list %s: %s", name, text)
+	listed := self.terminal.run(t, ctx, "program", "ls", "--scheduled")
+	if !strings.Contains(listed, name) {
+		t.Fatalf("ur program ls does not list %s: %s", name, listed)
 	}
-	page := userReviewJson[sidecar.ProgramPage](t, self.terminal.run(t, ctx, "program", "show", delivery.program.String(), "--json"), nil)
+	shown := self.terminal.run(t, ctx, "program", "show", delivery.program.String(), "--json")
+	page := userReviewJson[sidecar.ProgramPage](t, shown, nil)
 	if page.Program == nil || page.Program.Name != name || page.Schedule == nil || page.Schedule.ScheduleId == nil || *page.Schedule.ScheduleId != delivery.schedule || page.Schedule.LastOutcome != outcome {
 		t.Fatalf("ur program show has another outcome than %s: %+v", outcome, page.Schedule)
 	}
+	sayUserReview(irevDesktop, irevProgram, listed+shown, name, irevProgramGoal, outcome)
+}
+
+// What Dana reads of the same occurrence on her phone, once the runner's
+// record has reached it.
+func (self *userReviewDesk) followed(ctx context.Context, t testing.TB, name string, delivery *userReviewDelivery, outcome string) {
+	t.Helper()
+	if err := self.writer.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	shown := ""
+	awaitPassiveVaultT3(t, ctx, name+"'s end on Dana's phone", func(ctx context.Context) (bool, error) {
+		raw, err := self.app.Programs().Show(delivery.program.String())
+		if err != nil {
+			return false, nil
+		}
+		page := &sidecar.ProgramPage{}
+		if err := json.Unmarshal([]byte(raw), page); err != nil {
+			return false, err
+		}
+		shown = raw
+		return page.Schedule != nil && page.Schedule.ScheduleId != nil && *page.Schedule.ScheduleId == delivery.schedule && page.Schedule.LastOutcome == outcome, nil
+	})
+	sayUserReview(irevPhone, irevProgram, shown, name, irevProgramGoal, outcome)
+}
+
+// Runs release to its end, and reads that end on both of Dana's devices.
+func (self *userReviewDesk) ends(ctx context.Context, t testing.TB, release *userReviewRelease, outcome string) {
+	t.Helper()
+	delivery := self.deliver(ctx, t, release)
+	self.listed(ctx, t, release.name, delivery, outcome)
+	self.followed(ctx, t, release.name, delivery, outcome)
 }
 
 // The scripted models of one release. The real JSON writer provides a
@@ -622,6 +677,7 @@ func (self *userReviewDesk) deliver(ctx context.Context, t testing.TB, release *
 		t.Fatal("independent work was blocked by one parked action")
 	}
 	if delivery.parked != nil {
+		self.held(ctx, t, release, delivery.parked)
 		// The run has ended. Dana's answer must still find the actual
 		// registered action, and never revive the model instead.
 		release.answer(delivery.parked)
@@ -642,7 +698,12 @@ func (self *userReviewDesk) deliver(ctx context.Context, t testing.TB, release *
 	if len(delivery.calls) != len(turns) || self.model.Remaining() != 0 {
 		t.Fatal("a decision or receipt started new work")
 	}
-	self.delivered(ctx, t, release, release.passes() || release.outcome == sidecar.HarnessParkedRan)
+	sent := release.passes() || release.outcome == sidecar.HarnessParkedRan
+	self.delivered(ctx, t, release, sent)
+	for i := range release.count {
+		self.settle(release.subject(i), sent)
+	}
+	sayUserReview(irevDesktop, irevCards, strings.Join(slices.Concat(delivery.cards...), "\n"), irevJudge)
 	return delivery
 }
 
@@ -822,6 +883,7 @@ func (self *userReviewMailbox) delivered(ctx context.Context, t testing.TB, rele
 			!strings.Contains(got.Header("From"), self.sender) || self.copies(t, ctx, release.subject(i)) != 1 {
 			t.Fatalf("wrong reviewed message or repeated delivery: %v", err)
 		}
+		sayUserReview(irevDesktop, irevInbox, "Subject: "+got.Header("Subject")+"\n"+got.Read.Text, release.subject(i), release.text(last, i))
 	}
 }
 
@@ -868,7 +930,7 @@ func (self *userReviewDesk) unscheduled(ctx context.Context, t testing.TB, relea
 	if self.model.Remaining() != 0 {
 		t.Fatalf("the failed run left %d turns unread", self.model.Remaining())
 	}
-	self.decide(ctx, t, left.parked.ApprovalId, sidecar.SidecarActionDeliveryReview, left.parked.RunId, "")
+	self.held(ctx, t, release, left.parked)
 	return left
 }
 
@@ -930,17 +992,22 @@ func (self *userReviewLeft) dropped(ctx context.Context, t testing.TB) {
 	desk.calendar.advanceTo(through)
 	desk.calendar.long.AdvanceTo(through)
 	desk.delivered(ctx, t, self.release, false)
+	desk.settle(self.release.subject(0), false)
+	sayUserReview(irevDesktop, irevRuns, card+"\n"+told, "mail_send", "did not run")
 	if len(desk.model.Calls()) != start {
 		t.Fatalf("the dropped send started a model:\n%s", userReviewCalls(desk.model.Calls()[start:]))
 	}
 }
+
+// What Dana asks of the agent whose answers fail its own checks.
+const irevCountTask = "Count the April rows."
 
 // An answer that claims a file it never wrote fails the run's own checks
 // until its three attempts are used. The reviewer still judges the third,
 // and its fail starts no fourth.
 func (self *userReviewMailbox) exhausted(t testing.TB, ctx context.Context, name string) {
 	t.Helper()
-	const prompt = "Count the April rows."
+	shown := &strings.Builder{}
 	self.choose(t, name)
 	id, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q,"tools":["read"]}`, name, irevWorker))
 	if err != nil {
@@ -967,13 +1034,14 @@ func (self *userReviewMailbox) exhausted(t testing.TB, ctx context.Context, name
 	}
 	events, unsubscribe := watchUserBotFileEvents(ctx, self.view)
 	defer unsubscribe()
-	if err := self.view.Prompt(id, prompt); err != nil {
+	if err := self.view.Prompt(id, irevCountTask); err != nil {
 		t.Fatal(err)
 	}
 	reviews := 0
 	for {
 		select {
 		case line := <-events:
+			shown.WriteString(line + "\n")
 			event := &sidecar.HarnessEvent{}
 			if err := json.Unmarshal([]byte(line), event); err != nil {
 				t.Fatal(err)
@@ -1001,6 +1069,7 @@ func (self *userReviewMailbox) exhausted(t testing.TB, ctx context.Context, name
 						t.Fatalf("call %d went to %s: %v", i+1, call.Name, call.Err)
 					}
 				}
+				sayUserReview(irevPhone, irevRuns, shown.String(), irevCountTask, irevRecount, irevFailed)
 				return
 			}
 		case <-ctx.Done():

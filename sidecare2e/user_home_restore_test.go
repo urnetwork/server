@@ -50,8 +50,9 @@ func TestE2eUserHome6PrivateExportRestore(t *testing.T) {
 	runUserHomeBackup(t, false, nil)
 }
 
-// Restores the user's actual signed EVS file history on a fresh offline disk.
-func TestE2eUserHome6(t *testing.T) {
+// Restores the user's actual signed EVS file history on a fresh offline disk, from the fixture's own inventory. The
+// export a person makes is TestE2eUserHome6's.
+func TestE2eUserHome6SignedHistoryRestore(t *testing.T) {
 	runUserHomeBackup(t, true, newUserHome6Qualification(t))
 }
 

@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // ENC-3's hosted prerequisites run on ordinary admitted devices on the real-DNS
 // checkout. A synthetic crossing request exercises the shipped approval path.
@@ -29,6 +29,7 @@ import (
 // Dana's private mail stays in her account. Her second device reviews the
 // exact simulated build crossing from the already tainted mail run.
 func TestE2eUserEnc3HostedCrossingConsent(t *testing.T) {
+	qualification := newUserVariantRun(t, "ENC-3", "default")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserMailWorld(t)
 		defer world.Close()
@@ -71,8 +72,10 @@ func TestE2eUserEnc3HostedCrossingConsent(t *testing.T) {
 		}
 		t.Log("Lee's builder verified the report signed by Lee's phone")
 		checkUserEnc3CrossingConsent(ctx, t, world, dana, danaRunId, privateMarker)
+		userEncRestartVaults(t, world, qualification)
 		checkUserEnc3Mailbox(ctx, t, leeMcp, lee.MailboxId, buildSubject, buildBody, privateMarker)
-		t.Log("Dana's signed crossing approval stayed unspent and Lee's mailbox stayed isolated")
+		qualification.Complete()
+		t.Log("Dana's signed approval let one crossing through and Lee's mailbox stayed isolated")
 	})
 }
 
@@ -405,13 +408,13 @@ func checkUserEnc3CrossingConsent(ctx context.Context, t testing.TB, world *Worl
 	if err != nil {
 		t.Fatal(err)
 	}
-	effectRan := false
+	crossings := 0
 	action.Effect = userCalendarEffect(func(context.Context, []byte) ([]byte, error) {
-		effectRan = true
-		return nil, sidecar.ErrSidecarEffectNotDone
+		crossings += 1
+		return []byte("crossed"), nil
 	})
 	var pending *sidecar.ApprovalPendingError
-	if err := running.Authorize(ctx, action, nil); !errors.As(err, &pending) || pending == nil || effectRan {
+	if err := running.Authorize(ctx, action, nil); !errors.As(err, &pending) || pending == nil || crossings != 0 {
 		t.Fatalf("the crossing did not wait for Dana's decision: %v", err)
 	}
 	ledger, err := approvalLedger.State(pending.ApprovalId)
@@ -465,12 +468,16 @@ func checkUserEnc3CrossingConsent(ctx context.Context, t testing.TB, world *Worl
 	if err := gate.Inbox().Poll(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := running.Authorize(ctx, action, nil); !errors.Is(err, sidecar.ErrApprovalNoLookup) || effectRan {
-		t.Fatalf("the stock gate should hold the approved crossing at the absent effect lookup: %v", err)
+	if err := running.Authorize(ctx, action, nil); err != nil || crossings != 1 {
+		t.Fatalf("the crossing Dana approved ran %d times: %v", crossings, err)
 	}
 	ledger, err = approvalLedger.State(item.ApprovalId)
-	if err != nil || ledger == nil || len(ledger.Decisions) != 1 || len(ledger.Reserves) != 0 || len(ledger.Outcomes) != 0 {
-		t.Fatalf("the ledger did not keep one phone decision and zero uses: %v", err)
+	if err != nil || ledger == nil || len(ledger.Decisions) != 1 || len(ledger.Reserves) != 1 || len(ledger.Outcomes) != 1 {
+		t.Fatalf("the ledger did not keep one phone decision and its one use: %v", err)
+	}
+	// her one yes is spent, whatever the desktop asks for next
+	if err := running.Authorize(ctx, action, nil); crossings != 1 {
+		t.Fatalf("one approval let %d crossings through: %v", crossings, err)
 	}
 	decision, err := sidecar.ParseStoredApprovalDecision(ledger.Decisions[0])
 	if err != nil || !decision.Binds(request) || !bytes.Equal(decision.Signed.GetSignerId(), phoneId.Bytes()) ||

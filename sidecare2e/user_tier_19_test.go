@@ -262,6 +262,31 @@ func (self *userTierStorageOwner) tierErasePaper(ctx context.Context, papers *ti
 	}
 }
 
+// The app may add nothing either, and is told that a payment lifts it: a suspended store refuses as storage the person can
+// pay to write to again (server's networkStorageSuspendedRefusal), and the app's own warning names the balance.
+func (self *userTierStorageOwner) tierAppRefused(ctx context.Context, repoId sidecar.Id) {
+	self.t.Helper()
+	appId, err := sdk.ParseId(repoId.String())
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	type answer struct {
+		result *sdk.SidecarResult
+		err    error
+	}
+	answers := make(chan *answer, 1)
+	self.phone.app.GetEvs().Write(appId, "late-from-the-phone.txt", []byte("one more file\n"), "",
+		s12SdkCallback(func(result *sdk.SidecarResult, err error) { answers <- &answer{result: result, err: err} }))
+	select {
+	case got := <-answers:
+		if got.err != nil || got.result == nil || got.result.Ok || got.result.Code != "EVS_QUOTA_PAYMENT" {
+			self.t.Fatalf("the read-only store answered the app's new file with %+v, %v", got.result, got.err)
+		}
+	case <-ctx.Done():
+		self.t.Fatalf("the app's write to the read-only store: %v", ctx.Err())
+	}
+}
+
 // Every file of paths reads back whole from the repo.
 func (self *userTierStorageOwner) tierReadAll(ctx context.Context, repoId sidecar.Id, paths ...string) {
 	self.t.Helper()
@@ -343,8 +368,8 @@ func (self *tierStorageMember) checkWarning(t testing.TB, world *userTierStorage
 	}
 }
 
-// ur says the same to whoever may buy.
-func (self *tierStorageMember) checkCliWarning(ctx context.Context, t testing.TB, deleteTime time.Time) {
+// ur says the same to whoever may buy. Returns what it printed.
+func (self *tierStorageMember) checkCliWarning(ctx context.Context, t testing.TB, deleteTime time.Time) string {
 	t.Helper()
 	text, err := self.laptop.ur(ctx, "compute", "status")
 	if err != nil {
@@ -354,6 +379,7 @@ func (self *tierStorageMember) checkCliWarning(ctx context.Context, t testing.TB
 	if strings.Contains(text, due) != self.mayBuy || strings.Contains(text, "ur storage migrate") != self.mayBuy {
 		t.Fatalf("%s's ur compute status, due %s:\n%s", self.name, deleteTime, text)
 	}
+	return text
 }
 
 // Delivers the account mail and returns who got a deletion warning of days, checking what each says.
