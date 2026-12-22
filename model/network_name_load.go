@@ -17,16 +17,19 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/urnetwork/server"
+
+	"github.com/urnetwork/server/search"
 )
 
 type NetworkNameLoadSettings struct {
 	// The longest the start of a service that checks names waits for them
 	// before it serves. Its container is given up when it does not answer
-	// within two minutes of its start, and the rest of the start can take 20
+	// within two minutes of its start, and the rest of the start takes a few
 	// seconds, so the wait stays well under that: a process that cannot load
 	// the names still serves everything else.
 	StartTimeout time.Duration
@@ -37,7 +40,7 @@ type NetworkNameLoadSettings struct {
 
 func DefaultNetworkNameLoadSettings() *NetworkNameLoadSettings {
 	return &NetworkNameLoadSettings{
-		StartTimeout: 75 * time.Second,
+		StartTimeout: 90 * time.Second,
 		CheckTimeout: 10 * time.Second,
 	}
 }
@@ -63,4 +66,45 @@ func awaitNetworkNames(ctx context.Context) {
 	if !waitForNetworkNames(ctx, networkNameLoadSettings.CheckTimeout) {
 		server.Raise(fmt.Errorf("the network names are not loaded: %w", server.DbContextDoneError))
 	}
+}
+
+// Testing_FailedNetworkNameLoad replaces the network name search with one that
+// can read nothing from the database index, so its load fails for good, and
+// makes the waits for the names short. Returns the func that restores both.
+func Testing_FailedNetworkNameLoad(ctx context.Context) (restore func()) {
+	failedSearch := search.NewSearchLocal(ctx, &failedLoadSearch{Search: newNetworkNameSearchDb()}, search.DefaultSearchLocalSettings())
+	previousNetworkNameSearch, previousSettings := networkNameSearch, networkNameLoadSettings
+	networkNameSearch = func() *search.SearchLocal {
+		return failedSearch
+	}
+	networkNameLoadSettings = &NetworkNameLoadSettings{
+		StartTimeout: 10 * time.Millisecond,
+		CheckTimeout: 10 * time.Millisecond,
+	}
+	return func() {
+		networkNameSearch, networkNameLoadSettings = previousNetworkNameSearch, previousSettings
+		failedSearch.Close()
+	}
+}
+
+var errFailedLoadSearch = errors.New("the test's database index fails every read")
+
+type failedLoadSearch struct {
+	search.Search
+}
+
+func (self *failedLoadSearch) CurrentSearchUpdatePosition(ctx context.Context) search.SearchUpdatePosition {
+	panic(errFailedLoadSearch)
+}
+
+func (self *failedLoadSearch) OrderedSearchValues(ctx context.Context, startValueId server.Id, limit int) []*search.SearchValue {
+	panic(errFailedLoadSearch)
+}
+
+func (self *failedLoadSearch) AnyAround(ctx context.Context, query string, distance int) bool {
+	panic(errFailedLoadSearch)
+}
+
+func (self *failedLoadSearch) AroundIdsRaw(ctx context.Context, query string, distance int, options ...any) map[server.Id]*search.SearchResult {
+	panic(errFailedLoadSearch)
 }
