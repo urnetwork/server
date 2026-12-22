@@ -186,7 +186,9 @@ func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedger
 	extension.deps = teeWorldInTurn(world.addBrokerDeps, extension.deps)
 	extension.caller = teeWorldInTurn(func(args *sidecar.EnrolledDirectInferTestArgs) {
 		args.BrokerHttp = world.front.HttpClient()
-		args.Tee = &sidecar.EnrolledTeeInferTestArgs{EvidenceRoots: world.net.RootCAs(), Settings: world.evidence.AttestSettings()}
+		args.Tee = &sidecar.EnrolledTeeInferTestArgs{
+			EvidenceRoots: world.net.RootCAs(), Settings: world.evidence.AttestSettings(), TunnelHttp: args.BrokerHttp,
+		}
 		if settings.Clock != nil {
 			args.Clock, args.Tee.Clock = clock, clock
 		}
