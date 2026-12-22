@@ -291,3 +291,7 @@ user stack default sidecare2e TestE2eUserTmpl14
 user stack default sidecare2e TestE2eUserTmpl14Finders
 user stack default sidecare2e TestE2eUserTmpl14Weekly
 user stack default sidecare2e TestE2eUserTmpl15
+
+# TMPL-1's gallery runs on the real product. TMPL-1 to TMPL-5 themselves are not run, and their other parts stand on a
+# stand-in for the missing template host, so neither has a row: a row says that a variant qualified.
+user stack hosted sidecare2e TestE2eUserTmpl1Gallery
