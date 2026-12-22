@@ -213,6 +213,10 @@ type WorldSettings struct {
 	// Records what evs's block tells its operator: each request's transfer, each usage batch and each over-limit list it
 	// reads (sidecart3.NewEvsUsageRecorder), and fails those calls where a test arms it. nil: nothing recorded.
 	EvsUsage *sidecart3.EvsUsageRecorder
+	// How far a push's time may stand from evs's clock (evsservice.EvsSettings.PushTimeBound and SealTimeBound). 0
+	// keeps evs's own. A scenario that moves its devices' calendar by hours, while the services stay on real time,
+	// gives the longest it moves.
+	EvsPushTimeBound time.Duration
 	// sidecar.yml's acl_contract_gate switch (ACL-M4-01): on, connect's CreateContract consults §8.10's contract gate,
 	// which the T3World installs over api's gate cache as api's process does when the switch is on at its start. false,
 	// as production ships the switch.
