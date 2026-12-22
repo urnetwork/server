@@ -637,7 +637,8 @@ func (self *safeForgerFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // Dials name as dialer while sockets hands out what this forger mints: tickets with no true MAC, which only the holder
-// of the listener's lease key makes, and the listener's registration with one true half. Every dial fails.
+// of the listener's lease key makes, and the listener's registration with one true half. Every dial finds no
+// way in, and the same dial with what api truly minted does.
 func (self *safeForger) mintTickets(ctx context.Context, t testing.TB, front *safeForgerFront, dialer *sidecart3.T3Device, listener *sidecart3.T3Device, name string) {
 	t.Helper()
 	claim := func(mutation sidecartest.ForgeMutation) func(ticket *sidecar.SocketFindTicket) error {
@@ -709,11 +710,18 @@ func (self *safeForger) mintTickets(ctx context.Context, t testing.TB, front *sa
 		if served := front.serve(nil); served == 0 {
 			t.Fatalf("%s minted %s for no dial", self.name, what)
 		}
-		if err == nil {
-			t.Fatalf("%s dialed %s with %s from %s", dialer.Name, name, what, self.name)
+		if !errors.Is(err, sidecar.ErrSocketNoListener) {
+			t.Fatalf("%s dialed %s with %s from %s: want no way in, got %v", dialer.Name, name, what, self.name, err)
 		}
-		t.Logf("%s dials with %s from %s: %v", dialer.Name, what, self.name, err)
 	}
+	// the listener was there all along: the same dial with what api truly minted reaches it
+	openCtx, cancel := context.WithTimeout(ctx, self.owner.settings.AttemptTimeout)
+	defer cancel()
+	conn, err := dialer.Sidecar().Dial(openCtx, name, nil)
+	if err != nil {
+		t.Fatalf("%s dials %s with its true ticket after %s's: %v", dialer.Name, name, self.name, err)
+	}
+	conn.Close()
 }
 
 // Serves device's next read of the log one entry more, body, at the position after the true tip, as a taken-over api
