@@ -34,15 +34,18 @@ const (
 	inst7WriteTwo     = "Write these changes to 2 harnesses' files and seal them?"
 	inst7RemoveAll    = "Apply these changes and remove the selected install metadata for this instance?"
 	inst7DisclosureAt = "Engy runs this model outside a TEE."
+	// The models Dana chose for her harnesses herself, each in a setting that --default takes for the gateway's.
+	inst7OwnHaiku = "claude-haiku-5"
+	inst7OwnCodex = "gpt-5.6"
 	// How long one command of Dana's may take, her answers included.
 	inst7CommandTimeout = 90 * time.Second
 )
 
 // What Dana's harnesses hold before ur is on her laptop, by path under her home.
 var inst7Own = map[string]string{
-	".claude/settings.json": "{\n  \"theme\": \"dark\",\n  \"env\": {\"EDITOR\": \"vi\"},\n  \"permissions\": {\"allow\": [\"Read\"], \"deny\": [\"Read(.env)\"]}\n}\n",
+	".claude/settings.json": "{\n  \"theme\": \"dark\",\n  \"env\": {\"EDITOR\": \"vi\", \"ANTHROPIC_DEFAULT_HAIKU_MODEL\": \"" + inst7OwnHaiku + "\"},\n  \"permissions\": {\"allow\": [\"Read\"], \"deny\": [\"Read(.env)\"]}\n}\n",
 	".claude.json":          "{\n  \"numStartups\": 12,\n  \"mcpServers\": {\n    \"tickets\": {\"type\": \"stdio\", \"command\": \"tickets-mcp\", \"args\": []}\n  }\n}\n",
-	".codex/config.toml":    "# Dana's own\nmodel = \"gpt-5.6\" # the big one\n\n[tui]\nnotifications = true\n",
+	".codex/config.toml":    "# Dana's own\nmodel = \"" + inst7OwnCodex + "\" # the big one\n\n[tui]\nnotifications = true\n",
 	".cursor/hooks.json":    "{\n  \"version\": 1,\n  \"hooks\": {\n    \"stop\": [{\"command\": \"notify-send done\"}]\n  }\n}\n",
 }
 
@@ -155,6 +158,22 @@ func (self *inst7Gateway) requireHome(t testing.TB, what string, kept ...string)
 			continue
 		}
 		t.Errorf("%s left %s as %q, want %q", what, path, content, self.home[path])
+	}
+}
+
+// Fails unless the harness's own settings name the model Dana chose there, or once the gateway is its default, don't.
+func (self *inst7Gateway) requireOwnModel(t testing.TB, harness string, named bool) {
+	t.Helper()
+	path, model := ".claude/settings.json", inst7OwnHaiku
+	if harness == userFlCodex {
+		path, model = ".codex/config.toml", inst7OwnCodex
+	}
+	content, err := os.ReadFile(filepath.Join(self.laptop.cli.home, path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(content), `"`+model+`"`) != named {
+		t.Fatalf("%s names Dana's own model %s: %t, want %t:\n%s", path, model, !named, named, content)
 	}
 }
 
@@ -333,6 +352,8 @@ func TestE2eUserInst7(t *testing.T) {
 		if seals := world.seals(t); !slices.Equal(seals, []string{userFlClaude, userFlCodex}) {
 			t.Fatalf("the install sealed %v", seals)
 		}
+		world.requireOwnModel(t, userFlClaude, true)
+		world.requireOwnModel(t, userFlCodex, true)
 
 		// A call from each harness, each in its own run.
 		world.converseThroughGateway(t, ctx, userFlClaude, "dana-claude", "Fix the header.", "ur", "claude")
@@ -361,6 +382,8 @@ func TestE2eUserInst7(t *testing.T) {
 			{question: "Pick the ones to set up:", until: inst7RowsEnd, reply: ""},
 			{question: inst7WriteTwo, reply: "y"},
 		}, "install", "--gateway", "--default")
+		world.requireOwnModel(t, userFlClaude, false)
+		world.requireOwnModel(t, userFlCodex, false)
 		world.converseThroughGateway(t, ctx, userFlClaude, "dana-claude-default", "Fix the menu.", "claude")
 		world.converseThroughGateway(t, ctx, userFlCodex, "dana-codex-default", "Fix the logo.", "codex")
 		calls["dana-claude-default"], calls["dana-codex-default"] = cacheStackMarkedModel, cacheStackBreakpointModel
@@ -396,6 +419,7 @@ func TestE2eUserInst11(t *testing.T) {
 			laptop.cli.setModels(t, ctx, "--harness="+userFlClaude, "--tier="+tier, model)
 		}
 		laptop.install(t, ctx, userFlClaude, "--gateway", "--default")
+		world.requireOwnModel(t, userFlClaude, false)
 
 		// Codex by an earlier ur at another path, which is gone since.
 		earlier := *laptop.cli
