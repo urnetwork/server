@@ -138,7 +138,7 @@ func TestE2eUserDue24(t *testing.T) {
 		second.finish(ctx, t, app, build1)
 
 		// Step 3: a short check waits for nobody's data.
-		third := app.openScouts(ctx, t, build1, "short-check", both, dueScoutStep("three", short))
+		third := app.openScoutsWithin(ctx, t, build1, "short-check", "2 hours", both, dueScoutStep("three", short))
 		load(build1, hosts.CpuTarget)
 		third.plan.release()
 		at(third, "three", build2)
@@ -147,7 +147,7 @@ func TestE2eUserDue24(t *testing.T) {
 
 		// Also: with room on both, a short check goes to the emptier host and a
 		// long one stays with its data.
-		fourth := app.openScouts(ctx, t, build1, "short-and-long", both, dueScoutStep("four", short), dueScoutStep("five", long))
+		fourth := app.openScoutsWithin(ctx, t, build1, "short-and-long", "2 hours", both, dueScoutStep("four", short), dueScoutStep("five", long))
 		load(build1, .5)
 		load(build2, .1)
 		fourth.plan.release()

@@ -251,6 +251,8 @@ type WorldSettings struct {
 	EvsStore func(store sidecar.BlobStore) sidecar.BlobStore
 	// An opt-in bounded mxedge receiver wake hold with its native identity resolver.
 	MailWakeHold time.Duration
+	// A local mirror of the listing feeds that mxedge's router refuses senders by. Empty reads no feed.
+	MailListingDirectory string
 	// Supplies the router's own dialer for a startup Find while the receiver is absent.
 	mailWakeDialReady chan *sidecar.SocketEdgeDialer
 	// Whether the world's keys are the T3World's FakeGkm, its deliveries reaching each device and the config repo's
@@ -303,6 +305,9 @@ type WorldSettings struct {
 	SmtpFixtureMx *sidecartest.MxWorld
 	// Whether the world's private Internet MX also sends verified feedback-loop reports.
 	mailFeedbackLoop bool
+	// Whether the platform listener asks api of each role mail if it is a notice, as mxedge's does where its host holds the
+	// platform listener's bearer.
+	roleMailNotices bool
 	// Wraps each stream tlsedge opens to a listener, for a scenario that reads what the edge passes on. nil leaves it.
 	TlsEdgeStream worldTlsEdgeStream
 	// How the world signs the DNS path above its root (world_mail_dns_test.go).
