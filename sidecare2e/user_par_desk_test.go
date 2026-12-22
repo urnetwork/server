@@ -89,6 +89,7 @@ type parDesk struct {
 	app        *sdk.Sidecar
 	view       *sdk.SidecarHarness
 	core       *sidecar.Sidecar
+	daemon     *sidecar.Daemon
 	harness    *sidecar.Harness
 	workspaces string
 }
@@ -148,7 +149,7 @@ func newParDesk(t testing.TB, ctx context.Context, executable string, core *side
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &parDesk{app: app, view: view, core: core, harness: harness, workspaces: workspaces,
+	return &parDesk{app: app, view: view, core: core, daemon: daemon, harness: harness, workspaces: workspaces,
 		cli: &userGatewayCli{executable: executable, home: home, instance: parDeskInstance, env: []string{
 			"HOME=" + home, "XDG_RUNTIME_DIR=" + directory, "XDG_STATE_HOME=" + filepath.Join(directory, "state"),
 			"XDG_CONFIG_HOME=" + filepath.Join(directory, "config"), "UR_INSTANCE=" + parDeskInstance,
