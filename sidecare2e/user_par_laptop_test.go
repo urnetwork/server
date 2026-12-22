@@ -527,11 +527,18 @@ type userParAgent struct {
 func (self *userParMachine) open(ctx context.Context, t testing.TB, name, model string) *userParAgent {
 	t.Helper()
 	agent := &userParAgent{machine: self, model: model}
+	spec := fmt.Sprintf(`{"name":%q,"model":%q}`, name, model)
 	if self.container == nil {
 		agent.parent = t.TempDir()
 		self.harness.SetHost(userBotFileWorkspace(agent.parent))
+	} else {
+		// a daemon opens agents of the local profile alone: the enclave opens its own, and the app joins it by name
+		if _, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Model: model}); err != nil {
+			t.Fatalf("open %s in its enclave: %v", name, err)
+		}
+		spec = fmt.Sprintf(`{"name":%q}`, name)
 	}
-	id, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q}`, name, model))
+	id, err := self.view.NewAgent(spec)
 	if err != nil {
 		t.Fatalf("open %s from the app: %v", name, err)
 	}
