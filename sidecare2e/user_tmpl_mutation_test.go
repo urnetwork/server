@@ -400,5 +400,6 @@ func TestE2eUserTmpl12Weekly(t *testing.T) {
 func TestE2eUserTmpl12(t *testing.T) {
 	t.Skip("not run: TestE2eUserTmpl12Notes holds step 1 and both Holds lines, and TestE2eUserTmpl12Weekly what the weekly run does in private for steps 2 to 4 and that a mark suppresses nothing. " +
 		"Missing in the product: an implementation of sidecar.ProgramTemplateProvider, so no shipped build installs or runs a template and nothing records a full run's score from one week to the next; " +
-		"and the pull requests a finished run's kept result becomes, with each test's mutant and coverage change, step 3's \"Changes checks:\" proposal to ignore a mutant and the Also's rule from a mark")
+		"and the pull requests a finished run's kept result becomes, with each test's mutant and coverage change, step 3's \"Changes checks:\" proposal to ignore a mutant and the Also's rule from a mark. " +
+		"Python's row, a bare `cosmic-ray exec`, has no session to run and leaves no report its reader knows")
 }
