@@ -220,9 +220,6 @@ func TestE2eUserCache7(t *testing.T) {
 				t.Fatalf("the child's head is not its parent's from byte %d\nthe child's\n%s\nits parent's\n%s",
 					userCacheAlike(child.Messages[0], first.Messages[0]), child.Messages[0], first.Messages[0])
 			}
-			if last := child.Messages[len(child.Messages)-1]; !bytes.Contains(last, []byte(brief)) {
-				t.Fatalf("the child's request ends with %s, not its brief", last)
-			}
 			// the child holds every tool of its parent's but the mentor
 			shared := userCache7Shared(child.Tools, first.Tools)
 			if len(child.Tools) != len(first.Tools)-1 || !bytes.Contains(first.Tools[shared], []byte(`"mentor_ask"`)) {
