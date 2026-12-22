@@ -122,16 +122,23 @@ func TestE2eUserTmpl11Gate(t *testing.T) {
 
 		// the preview shows the whole change to her workflow before anything is filed
 		preview := world.desk.run(t, ctx, "program", "new", "--template=ci-gate", "--repo="+pipeline, "--dry-run")
-		for _, text := range []string{"merge  .github/workflows/ci.yml", "needs: [ur-checks, changes, unit-tests]", "# The pipeline's own checks.", "new  pytest.toml"} {
+		for _, text := range []string{"merge  .github/workflows/ci.yml", "needs: [ur-checks, changes, unit-tests]", "new  pytest.toml"} {
 			if !strings.Contains(preview, text) {
 				t.Fatalf("the gate's preview lacks %q:\n%s", text, preview)
 			}
+		}
+		// as a diff, which takes no line of hers away
+		if removed := regexp.MustCompile(`(?m)^- .*$`).FindAllString(preview, -1); removed != nil {
+			t.Fatalf("the gate's preview removes %q:\n%s", removed, preview)
 		}
 		result := world.install(ctx, "ci-gate", pipeline)
 		if result.Findings != 0 || !slices.Equal(world.enclave.commands("ci-gate"), []string{"uv run --locked pytest --junitxml=tests.xml"}) {
 			t.Fatalf("the gate's first run in the enclave: %+v, %v", result, world.enclave.commands("ci-gate"))
 		}
 		world.merge(ctx, pipeline, result.Branch)
+		if files, err := world.git.Files(ctx, pipeline, "main"); err != nil || !strings.HasPrefix(files[".github/workflows/ci.yml"], tmpl11Pipeline) {
+			t.Fatalf("the gate left the pipeline's workflow as: %v\n%s", err, files[".github/workflows/ci.yml"])
+		}
 		world.requireGate(pipeline)
 
 		// step 1: the forge counts the skipped job as green, and the gate does not
