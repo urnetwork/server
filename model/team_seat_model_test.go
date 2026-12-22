@@ -168,7 +168,7 @@ func TestTeamSeatLastSeatHasOneTaker(t *testing.T) {
 		args := make([]*AcceptNetworkMemberInviteArgs, count)
 		callers := make([]*session.ClientSession, count)
 		for i := range count {
-			_, _, email, invitee := testTeamPersonalNetwork(t, self.ctx, "racer")
+			_, _, email, invitee := testTeamPersonalNetwork(t, self.ctx, fmt.Sprintf("racer%d", i))
 			args[i], callers[i] = &AcceptNetworkMemberInviteArgs{InviteBearer: self.invite(t, email, NetworkMemberRoleMember).InviteBearer}, invitee
 		}
 		results := make([]*AcceptNetworkMemberInviteResult, count)
