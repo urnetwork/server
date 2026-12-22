@@ -223,19 +223,6 @@ func runUserNet6Island(t *testing.T, run *userVariantRun) {
 	})
 }
 
-// The row ask shows once the host says it waits for its first list's confirmation, or the last one asked for by when it
-// must: until the host reads its person's acknowledgment again (AcknowledgmentRecheckInterval) it names that.
-func net6AskUnconfirmed(ask func() *sidecar.ListenersAppDevice) *sidecar.ListenersAppDevice {
-	settings := sidecar.DefaultListenersSettings()
-	deadline := time.Now().Add(settings.AcknowledgmentRecheckInterval + settings.AskMinInterval)
-	for {
-		asked := time.Now()
-		if row := ask(); row.Waiting == "device" || deadline.Before(asked) {
-			return row
-		}
-	}
-}
-
 // The entry of device at port over TCP, whoever sees it.
 func net6PortEntry(device *sidecar.ListenersAppDevice, port uint16) *sidecar.ListenersAppEntry {
 	for _, entry := range device.Entries {
