@@ -42,6 +42,8 @@ type userModelPullLink struct {
 	available int
 	cut       chan struct{}
 	cutOnce   sync.Once
+	// Runs once in place of the cut: the link holds, and what fails is on the phone.
+	full func()
 
 	stateLock  sync.Mutex
 	chunkCalls []int
@@ -80,11 +82,26 @@ func newUserModelMirror(ctx context.Context, t testing.TB, world *World) *userMo
 	pattern := []byte("Synthetic model bytes for checksum verification.\n")
 	data := bytes.Repeat(pattern, userLocalModelFileSize/len(pattern)+1)
 	data = data[:userLocalModelFileSize]
+	server.UseLocalBlobStoreForTest(t, t.TempDir(), "user-model-local", 2*userLocalModelFileSize)
+	index := seedUserModelFile(ctx, t, data)
+	mirror := &userModelMirror{
+		index:    index,
+		path:     "/compute/models/" + index.FileSha256(),
+		phoneApi: world.T3().Api().Settings().ApiOrigin,
+	}
+	world.T3().Api().SetApiHook(mirror.observe)
+	t.Cleanup(func() { world.T3().Api().SetApiHook(nil) })
+	sidecar.UseInferReleaseManifestForTest(t, mirror.manifest())
+	return mirror
+}
+
+// Puts one model's file in the mirror's store as the release job does.
+func seedUserModelFile(ctx context.Context, t testing.TB, data []byte) *sidecar.InferModelIndex {
+	t.Helper()
 	index, err := sidecar.InferModelIndexBuild(bytes.NewReader(data), userLocalModelChunkSize, sidecar.DefaultInferSettings())
 	if err != nil {
 		t.Fatal(err)
 	}
-	server.UseLocalBlobStoreForTest(t, t.TempDir(), "user-model-local", 2*userLocalModelFileSize)
 	store := server.NewComputeModelBlobStore(nil)
 	staging := t.TempDir()
 	for i := range index.ChunkCount() {
@@ -109,15 +126,7 @@ func newUserModelMirror(ctx context.Context, t testing.TB, world *World) *userMo
 	}); err != nil {
 		t.Fatal(err)
 	}
-	mirror := &userModelMirror{
-		index:    index,
-		path:     "/compute/models/" + index.FileSha256(),
-		phoneApi: world.T3().Api().Settings().ApiOrigin,
-	}
-	world.T3().Api().SetApiHook(mirror.observe)
-	t.Cleanup(func() { world.T3().Api().SetApiHook(nil) })
-	sidecar.UseInferReleaseManifestForTest(t, mirror.manifest())
-	return mirror
+	return index
 }
 
 // A valid release entry for the phone's built-in host. Every URL stays on the
@@ -202,6 +211,10 @@ func (self *userModelMirror) observe(request *http.Request, serve func() (*http.
 		case <-request.Context().Done():
 			return nil, request.Context().Err()
 		}
+		if link.full != nil {
+			link.full()
+			return serve()
+		}
 		link.stateLock.Lock()
 		link.cuts += 1
 		link.stateLock.Unlock()
@@ -281,7 +294,7 @@ func (self *userLocalModelHost) Load(path string, _ string) (int64, error) {
 	return 1, nil
 }
 
-// Answers a real local workspace read, then a separate offline prompt.
+// Answers a real local workspace read, then a separate prompt.
 func (self *userLocalModelHost) Generate(handle int64, request string, listener sdk.SidecarLocalInferenceListener) error {
 	if handle != 1 {
 		return errors.New("the app gave the fake engine an unknown model handle")
@@ -305,9 +318,9 @@ func (self *userLocalModelHost) Generate(handle int64, request string, listener 
 		events = append(events, &sidecar.InferEvent{Kind: sidecar.InferEventText, Text: "I read the workspace note."})
 	case 3:
 		if !strings.Contains(request, self.second) {
-			return errors.New("the second offline request lost the person's prompt")
+			return errors.New("the second request lost the person's prompt")
 		}
-		events = append(events, &sidecar.InferEvent{Kind: sidecar.InferEventText, Text: "I can still answer offline."})
+		events = append(events, &sidecar.InferEvent{Kind: sidecar.InferEventText, Text: "I can still answer."})
 	default:
 		return errors.New("the fake engine received an unscripted call")
 	}

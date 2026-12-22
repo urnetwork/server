@@ -157,6 +157,7 @@ func TestE2eUserStart5HostedAppFixture(t *testing.T) {
 		closing.inboxMessages(core.Mail, subject)
 		closing.expect(&caseNetwork{
 			network: network.T3Network, client: core.ConfigFollower().Client(),
+			draws:       map[string]int64{sidecar.QuotaMeterMx: int64(len(subject + body))},
 			deviceNames: map[sidecar.Id]string{ownerId: "laptop", mailReceiverId: "mail receiver", core.Identity().SidecarId: "recovered phone"},
 			files: []*caseRepoFile{{repo: core.EvsClient().Repo(data.repoId), path: userRecoveryPath,
 				versions: []*caseFileWrite{{"laptop", len(userRecoveryFile)}}}},

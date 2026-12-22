@@ -671,6 +671,13 @@ var strictExpRoutes = map[string]bool{
 	// §7.6's SCIM queue for the indexer ServiceSettings.scim_signer names; every other client token is refused 403 by
 	// the model (QD-829)
 	"GET /sidecar/scim-changes": true,
+	// How an egress window finds its exit (owner decision 797, later than §7.4's "no provider route"): SidecarEgress
+	// asks find-providers2 for the best available exit, and provider-locations for the country a person chose. Both are
+	// Public reads that answer a caller with no credential, so a sidecar's token gains nothing here that a stranger
+	// lacks, and refused them it reaches no page, search, calendar or connected service. Off forwardOnlyRoutes: a
+	// forwarding client opens no egress window
+	"POST /network/find-providers2":   true,
+	"GET /network/provider-locations": true,
 	// §18.7's wake token (SDK-M8-09)
 	"POST /sidecar/push-token": true,
 	// §6.16's summons of a silent own app host (PROTO-M8-02)
