@@ -220,9 +220,14 @@ func (self *mailDnsCheck) operatorFault() bool {
 	return self.Reason == mailDnsSpfTarget || self.Reason == mailDnsManagedTarget
 }
 
-// Require repeated failures separated by the retry interval appropriate to the finding.
+// A person's own fault that lasts. An operators' fault never counts as one, however long it stands.
 func (self *mailDnsCheck) persistent(settings *MailDnsSettings) bool {
-	if self.operatorFault() || self.firstFail == nil || self.failCount < 2 {
+	return !self.operatorFault() && self.standing(settings)
+}
+
+// Require repeated failures separated by the retry interval appropriate to the finding.
+func (self *mailDnsCheck) standing(settings *MailDnsSettings) bool {
+	if self.firstFail == nil || self.failCount < 2 {
 		return false
 	}
 	minimum := settings.FirstRetry
@@ -242,13 +247,15 @@ func (self *mailDnsCheck) prompt(settings *MailDnsSettings, admin bool) string {
 	if self.State == "bogus" && self.kind != "custom" && !self.operatorFault() {
 		return "ours"
 	}
-	if self.State == "propagating" && self.FixedBy != "" {
+	// A device's or a person's fix shows until the name servers agree. The server's own repair asks no one for anything
+	// (CO-87), and stands in the history alone.
+	if self.State == "propagating" && self.FixedBy != "" && self.FixedBy != "server" {
 		return "checking"
 	}
-	if !self.persistent(settings) {
+	if !self.standing(settings) {
 		return "hidden"
 	}
-	if self.kind != "custom" && !self.key() {
+	if self.operatorFault() || self.kind != "custom" && !self.key() {
 		return "ours"
 	}
 	if !admin {
