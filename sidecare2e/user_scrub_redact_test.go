@@ -462,6 +462,12 @@ func TestE2eUserScrub13(t *testing.T) {
 				userRedactTerminal(ctx, t, desktop.cli, "harness", "show", run.redactRunId().String())
 			}
 			var listed *sidecar.RedactionListView
+			defer func() {
+				if listed != nil && listed.RescanPending {
+					entryCount, unread := userRedactUnread(desktop.writer, desk.vaultId)
+					t.Logf("the desktop holds %d entries of the vault, of which it cannot read %v", entryCount, unread)
+				}
+			}()
 			awaitPassiveVaultT3(t, ctx, "the rescan of what the desktop holds", func(ctx context.Context) (bool, error) {
 				if err := desktop.writer.Reader().Sync(ctx, desk.vaultId); err != nil {
 					return false, err
