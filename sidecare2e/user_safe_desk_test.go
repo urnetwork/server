@@ -1011,6 +1011,25 @@ func (self *safeDeskAgent) decide(ctx context.Context, t testing.TB, callId stri
 	return request
 }
 
+// Whether a phone's text shows the request a laptop's text does. A calendar write takes its approval on the calendar's
+// cards alone, which the phone draws and the laptop's line points to, so there each field of the action is compared.
+func safeSameRequest(kind string, laptop string, phone string) bool {
+	if kind != "calendar_write" {
+		return laptop == phone
+	}
+	shown, fieldCount := strings.Split(phone, "\n"), 0
+	for _, line := range strings.Split(laptop, "\n") {
+		if name, _, isField := strings.Cut(strings.TrimPrefix(line, "  "), ": "); !strings.HasPrefix(line, "  ") || !isField || strings.Contains(name, " ") {
+			continue
+		}
+		if !slices.Contains(shown, line) {
+			return false
+		}
+		fieldCount++
+	}
+	return 0 < fieldCount && strings.Contains(phone, ".card: ")
+}
+
 // The request behind wait as Dana's phone reads and shows it.
 func (self *safeDesk) request(ctx context.Context, t testing.TB, wait *safeDeskWait) *sidecar.StoredApprovalRequest {
 	t.Helper()
@@ -1021,7 +1040,7 @@ func (self *safeDesk) request(ctx context.Context, t testing.TB, wait *safeDeskW
 		t.Fatal(err)
 	}
 	shown := awaitUserRecordApprovalItem(ctx, t, self.phone.app.GetApprovals(), wait.ApprovalId)
-	if wait.Kind != "" && (shown.Action != wait.Kind || shown.Text != wait.Text) {
+	if wait.Kind != "" && (shown.Action != wait.Kind || !safeSameRequest(wait.Kind, wait.Text, shown.Text)) {
 		t.Fatalf("Dana's phone shows %s %q where her laptop shows %s %q", shown.Action, shown.Text, wait.Kind, wait.Text)
 	}
 	pending, err := self.phoneRecord.Approvals().Pending(ctx)
