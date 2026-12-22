@@ -155,6 +155,8 @@ type userDay4Room struct {
 
 func openUserDay4Room(ctx context.Context, t testing.TB, churn *churnLoadCase, team *WorldTeam, sponsor *userDay4Person) *userDay4Room {
 	t.Helper()
+	// an enclave's settings live in its sponsor's vault, and its access comes with it (DESIGN-COMPUTE §11.4)
+	makeUserDayTeamVault(ctx, t, sponsor.device.device, sponsor.member.MemberId)
 	builder := &merge7Team{WorldTeam: team}
 	room := &userDay4Room{machine: builder.enroll(ctx, t, sponsor.member.Name+"-enclave", sponsor.member), sponsor: sponsor,
 		path: churn.evsPath(sponsor.device), repoId: churn.team.evs.repoId}

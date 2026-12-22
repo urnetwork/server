@@ -84,6 +84,8 @@ func TestE2eUserPar5HolderAway(t *testing.T) {
 				phone.GetEvs().Write(notesId, path, []byte(text+"\n"), "", callback)
 			})
 			builder.testHolderAway(t, variant.Nas, round, path, text)
+			// the phone writes the next note, and reads the record at the end
+			awaitUserParStoreBack(ctx, t, phone.Core(), repoId, variant.Nas)
 			if 1 < round {
 				stock.cuts++
 			}
@@ -93,7 +95,6 @@ func TestE2eUserPar5HolderAway(t *testing.T) {
 		builder.checkMeter(t)
 		agent.finish(t)
 		userBot4PublishHistory(ctx, t, machine.core, machine.writer)
-		awaitUserParStoreBack(ctx, t, phone.Core(), repoId, variant.Nas)
 		desk.reader = prepareUserBotFileRecord(ctx, t, phone.Core())
 		builder.checkRecord(t, machine.record(ctx, t, runId, builder.model))
 		if remaining := model.Remaining(); remaining != 0 {

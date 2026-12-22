@@ -128,6 +128,8 @@ func TestE2eUserScope1(t *testing.T) {
 	qualification := readUserToolQualification(t, "SCOPE-1")
 	settings := userTool4Settings("studio")
 	settings.PhonePlatform = sidecar.DeviceSealPlatformAndroid
+	// her desk serves the calendar links beside the connections, as ur daemon does
+	settings.DeskMethods = userTool3Settings(settings.Name).DeskMethods
 	settings.ConfigureWorld = func(world *WorldSettings) {
 		world.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 	}

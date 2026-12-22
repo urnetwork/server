@@ -178,8 +178,17 @@ func TestE2eUserBw10(t *testing.T) {
 				t.Errorf("Unsubscribe under the mail of %s answered %+v, not %s", sender.what, answer, sender.code)
 			}
 		}
-		if pending := phone.app.GetApprovals().GetPending(); pending != nil && pending.Len() != 0 {
-			t.Errorf("the refused unsubscribes left %d questions for her", pending.Len())
+		if pending := phone.app.GetApprovals().GetPending(); pending != nil {
+			for index := range pending.Len() {
+				// what she is told of her own devices is no question about a list, and the act her home's tap stood for at
+				// its opening has no signed answer, so its request stays
+				item := pending.Get(index)
+				if item.Kind == sdk.SidecarApprovalKindRequest && item.Action != "alias_create" {
+					t.Errorf("the refused unsubscribes left her a question about %s:\n%s", item.Action, item.Text)
+				}
+			}
+		} else {
+			t.Error("the phone could not read what it asks her")
 		}
 		requireSilence("before Done")
 

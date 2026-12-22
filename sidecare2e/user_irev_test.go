@@ -512,8 +512,10 @@ func (self *userReviewCalendar) Now() time.Time {
 	return time.Now().Add(time.Duration(self.offset.Load()))
 }
 
+// Moves the clock to at, by the monotonic reading that at may carry and by its date: the two drift apart, and a
+// deadline that is reached by one alone still reads as ahead to whoever compares by the other.
 func (self *userReviewCalendar) advanceTo(at time.Time) {
-	self.offset.Store(int64(time.Until(at)))
+	self.offset.Store(int64(max(time.Until(at), time.Until(at.Round(0)))))
 }
 
 // Ordinary short timers still follow elapsed time on the local host.
@@ -540,7 +542,7 @@ func (self *userReviewCalendar) expire(ctx context.Context, t testing.TB, at tim
 		pending, added := self.long.WatchTimers()
 		for _, deadline := range pending {
 			if deadline.Equal(at) {
-				self.advanceTo(at)
+				self.advanceTo(deadline)
 				self.long.AdvanceTo(at)
 				return
 			}
@@ -817,12 +819,12 @@ func TestE2eUserIrev7(t *testing.T) {
 	qualification.finish(t)
 }
 
-// IREV-10 whole. Its sending template and the runs of an installed template
-// need parts the product does not have.
+// IREV-10 whole. The runs of its pull-request template need parts the product
+// does not have, and the design keeps a template from sending a digest.
 func TestE2eUserIrev10(t *testing.T) {
 	t.Skip("not run: TestE2eUserIrev10Switches holds the setups and their approvals, the saved program on its schedule, the launched and attended agents, the chat, Dana's switches and an agent's tries at them. " +
-		"Missing in the product: a release template whose step sends a digest, since the release ships guardrails, ci-gate, dead-code, evals, mutation and properties; " +
-		"an implementation of sidecar.ProgramTemplateProvider, so no shipped build installs or runs a template; " +
+		"The case also asks for a template whose step sends a digest, which DESIGN-COMPUTE 29.10 rules out: a template's approval reaches its repositories and no mail, calendar or other service. " +
+		"Missing in the product: an implementation of sidecar.ProgramTemplateProvider, so no shipped build installs or runs a template; " +
 		"and a reviewer in an installed template's own scheduled run, which keeps its result and delivers nothing")
 }
 

@@ -224,8 +224,8 @@ func TestE2eUserPick11(t *testing.T) {
 		world.publishBench(t, ctx, results, seats...)
 		checkTag("With the bench", phone, sidecar.PickerOps, "27×", userPick11NextPriceDate, userPickTeeMeasuredDate)
 		checkTag("With the bench", desktop, sidecar.PickerOps, "36×", userPickPriceDate, userPickTeeMeasuredDate)
-		show(phone.terminal(t, ctx), phone, sidecar.PickerOps, "27×", "Measured ", "8 tasks, 3 rounds each", "Prices of Jan 12")
-		show(cli, desktop, sidecar.PickerOps, "36×", "Measured ", userPickPrices)
+		show(phone.terminal(t, ctx), phone, sidecar.PickerOps, "27×", "Measured Jan 14 · 8 tasks, 3 rounds each", "Prices of Jan 12")
+		show(cli, desktop, sidecar.PickerOps, "36×", "Measured Jan 14, 2027 · 8 tasks, 3 rounds each", userPickPrices)
 		if *runs != asked || asked != 48 {
 			t.Errorf("the bench ran %d times, %d of them for the pickers", *runs, *runs-asked)
 		}

@@ -23,8 +23,10 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -141,13 +143,19 @@ func completeUserDay1Release(ctx context.Context, t testing.TB, stack *dnsCertsS
 		t.Fatalf("the desktop did not see Cleo's signed admission: %v", err)
 	}
 
+	// who the app was told to expect, once its address is published: until then it lets nobody in
+	var visitor atomic.Pointer[userWebRoomVisitor]
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodGet || request.URL.Path != "/refresh" {
 			http.NotFound(w, request)
 			return
 		}
-		if _, err := request.Cookie("__Host-ur-session"); err == nil || request.Header.Get("Authorization") != "" {
+		if _, err := request.Cookie("__Host-ur-session"); err == nil {
 			http.Error(w, "unexpected browser credentials on the app", http.StatusBadRequest)
+			return
+		}
+		if !visitor.Load().admitted(request, time.Now()) {
+			http.Error(w, "the desktop's front names no signed-in Cleo", http.StatusUnauthorized)
 			return
 		}
 		command := exec.CommandContext(request.Context(), "/bin/sh", userDayAppPath)
@@ -172,10 +180,19 @@ func completeUserDay1Release(ctx context.Context, t testing.TB, stack *dnsCertsS
 	if err := world.AwaitSockets(ctx, desktop, stack.settings.Tls); err != nil {
 		t.Fatal(err)
 	}
-	component, closePublisher := prepareUserDay1Publisher(ctx, t, world, desktop, "")
+	// a daemon's state directory is private to its account, which the visitor key's delivery checks
+	state := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(state, "tls", desktop.Sidecar().Identity().NetworkId.String())
+	component, closePublisher := prepareUserDay1Publisher(ctx, t, world, desktop, directory)
 	defer closePublisher()
-	publication, approvalId, leaf := publishUserDay1App(ctx, t, stack, team.WorldNetwork, desktop, component, phone, writer, phoneRecord, gate, vaultId,
-		strings.TrimPrefix(origin.URL, "http://"))
+	target := strings.TrimPrefix(origin.URL, "http://")
+	publication, approvalId, leaf := publishUserDay1App(ctx, t, stack, team.WorldNetwork, desktop, component, phone, writer, phoneRecord, gate, vaultId, target)
+	visitor.Store(&userWebRoomVisitor{team: team, userId: member.UserId, service: &sidecar.TlsVisitorService{
+		Directory: directory, Name: publication.Name, LocalAddress: target, Origin: publication.Url,
+	}})
 	defer func() {
 		if err := desktop.Sidecar().UnpublishTls(ctx, userDay1PublishHost, 443, sidecar.SidecarActConfirmed); err != nil {
 			t.Errorf("close the daily publish: %v", err)
@@ -819,7 +836,7 @@ func verifyUserDay1MemberVisit(ctx context.Context, t testing.TB, stack *dnsCert
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, 256))
 	if err != nil || response.StatusCode != http.StatusOK || response.Header.Get("X-Release-Commit") != commit || string(body) != period+"\n" {
-		t.Fatalf("the Team member did not receive the reviewed checkout's exact output: status %d, %v", response.StatusCode, err)
+		t.Fatalf("the Team member did not receive the reviewed checkout's exact output: status %d, %q, %v", response.StatusCode, body, err)
 	}
 }
 

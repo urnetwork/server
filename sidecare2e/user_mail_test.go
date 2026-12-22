@@ -32,10 +32,13 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 )
 
-func newUserMailWorld(t testing.TB) *World {
+func newUserMailWorld(t testing.TB, configure ...func(*WorldSettings)) *World {
 	t.Helper()
 	settings := DefaultWorldSettings()
 	settings.Blocks = userMailWorldBlocks()
+	for _, change := range configure {
+		change(settings)
+	}
 	return NewWorld(t, settings)
 }
 
