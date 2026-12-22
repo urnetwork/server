@@ -20,6 +20,7 @@ package search
 // state of the index, however long the search takes.
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -33,6 +34,14 @@ type localValue struct {
 	// the value is the text of the block from textStart to textEnd
 	textStart uint32
 	textEnd   uint32
+}
+
+// The order of the values in a block: by the value id, then by the variant.
+func (self *localValue) compare(value *localValue) int {
+	if d := self.valueId.Cmp(value.valueId); d != 0 {
+		return d
+	}
+	return cmp.Compare(self.valueVariant, value.valueVariant)
 }
 
 // Aliases that are the prefixes of one piece of a value, one for each length
@@ -54,8 +63,8 @@ func (self localRun) alias(length int) int {
 	return int(self.longestAlias) + int(self.longestLength) - length
 }
 
-// A part of the index. Never changes once it is built, so any number of
-// searches can read it without a lock.
+// A part of the index. Never changes once a write has put it in the index, so
+// any number of searches can read it without a lock.
 type localBlock struct {
 	// in value id order, then variant order
 	values []localValue
@@ -63,6 +72,9 @@ type localBlock struct {
 	runs []localRun
 	// the values, one after the other
 	text string
+	// the block's number in the index of the values by their text
+	// (localNearIndex), where there is one. Searches do not read it
+	number uint32
 }
 
 // Where the values of the value id are: from and to are equal when the block
@@ -235,6 +247,15 @@ func newLocalRuns(value string, aliases []SearchAlias) []localRun {
 	return runs
 }
 
+// What a write did to the blocks: the blocks after it are in the place of the
+// block before it. There is no block before it when the write only added blocks,
+// and none after it when it removed the block's last value. Neither is there
+// when it changed nothing.
+type localChange struct {
+	before *localBlock
+	after  []*localBlock
+}
+
 // The blocks of an index, in value id order. No block is empty, and the values
 // of one value id are all in one block. Not safe for concurrent use. A copy of
 // the list stays as it was when later writes change the list.
@@ -264,19 +285,21 @@ func (self localBlocks) has(value *SearchValue) bool {
 
 // Sets the value of a variant of a value id. The other variants stay. A block
 // that gets more than blockValueCount values is cut in two.
-func (self *localBlocks) set(value *SearchValue, aliases []SearchAlias, blockValueCount int) {
+func (self *localBlocks) set(value *SearchValue, aliases []SearchAlias, blockValueCount int) localChange {
 	blocks := *self
 	runs := newLocalRuns(value.Value, aliases)
 
 	if len(blocks) == 0 {
 		builder := newLocalBlockBuilder(1, len(runs), len(value.Value))
 		builder.addValue(value, runs)
-		*self = append(blocks, builder.build())
-		return
+		block := builder.build()
+		*self = append(blocks, block)
+		return localChange{after: []*localBlock{block}}
 	}
 
 	blockIndex := blocks.find(value.ValueId)
 	block := blocks[blockIndex]
+	before := block
 	from, found := block.find(value.ValueId, value.ValueVariant)
 	to := from
 	if found {
@@ -303,55 +326,112 @@ func (self *localBlocks) set(value *SearchValue, aliases []SearchAlias, blockVal
 			cut = block.middle()
 		}
 	}
+	after := []*localBlock{block}
 	if 0 < cut {
-		blocks[blockIndex] = block.part(0, cut)
-		*self = slices.Insert(blocks, blockIndex+1, block.part(cut, len(block.values)))
-	} else {
-		blocks[blockIndex] = block
+		after = []*localBlock{block.part(0, cut), block.part(cut, len(block.values))}
 	}
+	blocks[blockIndex] = after[0]
+	*self = slices.Insert(blocks, blockIndex+1, after[1:]...)
+	return localChange{before: before, after: after}
+}
+
+// Adds values after all the others, as a first load does. They are in the order
+// of the values in a block, and each value id is after the last one of the index.
+// The blocks are the ones that set leaves for the same values, one after the
+// other. But set makes a block anew for each value, and this makes it once.
+func (self *localBlocks) addAfter(values []*SearchValue, runsOf func(value string) []localRun, blockValueCount int) (change localChange) {
+	// the end of the values from start that still go into a block with count
+	// values. The values of one value id stay together
+	blockEnd := func(start int, count int) int {
+		end := start
+		for end < len(values) {
+			idEnd := end + 1
+			for idEnd < len(values) && values[idEnd].ValueId == values[end].ValueId {
+				idEnd += 1
+			}
+			if 0 < count && blockValueCount < count+idEnd-end {
+				break
+			}
+			count += idEnd - end
+			end = idEnd
+		}
+		return end
+	}
+
+	// the block that the next values go into, with the values it has
+	open := &localBlock{}
+	if blockCount := len(*self); 0 < blockCount {
+		if last := (*self)[blockCount-1]; 0 < blockEnd(0, len(last.values)) {
+			open = last
+			change.before = last
+			*self = (*self)[:blockCount-1]
+		}
+	}
+	for start := 0; start < len(values); {
+		end := blockEnd(start, len(open.values))
+		valueRuns := make([][]localRun, 0, end-start)
+		runCount, textLength := len(open.runs), len(open.text)
+		for _, value := range values[start:end] {
+			runs := runsOf(value.Value)
+			valueRuns = append(valueRuns, runs)
+			runCount += len(runs)
+			textLength += len(value.Value)
+		}
+		builder := newLocalBlockBuilder(len(open.values)+end-start, runCount, textLength)
+		builder.addValues(open, 0, len(open.values))
+		for i, value := range values[start:end] {
+			builder.addValue(value, valueRuns[i])
+		}
+		change.after = append(change.after, builder.build())
+		open = &localBlock{}
+		start = end
+	}
+	*self = append(*self, change.after...)
+	return
 }
 
 // Removes one variant of a value id. The other variants stay.
-func (self *localBlocks) removeVariant(valueId server.Id, valueVariant int) {
+func (self *localBlocks) removeVariant(valueId server.Id, valueVariant int) localChange {
 	blocks := *self
 	if len(blocks) == 0 {
-		return
+		return localChange{}
 	}
 
 	blockIndex := blocks.find(valueId)
-	block := blocks[blockIndex]
-	valueIndex, found := block.find(valueId, valueVariant)
+	valueIndex, found := blocks[blockIndex].find(valueId, valueVariant)
 	if !found {
-		return
+		return localChange{}
 	}
-	if len(block.values) == 1 {
-		*self = slices.Delete(blocks, blockIndex, blockIndex+1)
-		return
-	}
-	builder := newLocalBlockBuilder(len(block.values)-1, len(block.runs), len(block.text))
-	builder.addValues(block, 0, valueIndex)
-	builder.addValues(block, valueIndex+1, len(block.values))
-	blocks[blockIndex] = builder.build()
+	return self.removeValues(blockIndex, valueIndex, valueIndex+1)
 }
 
 // Removes all variants of a value id.
-func (self *localBlocks) remove(valueId server.Id) {
+func (self *localBlocks) remove(valueId server.Id) localChange {
 	blocks := *self
 	if len(blocks) == 0 {
-		return
+		return localChange{}
 	}
 
 	blockIndex := blocks.find(valueId)
-	block := blocks[blockIndex]
-	from, to := block.valueRange(valueId)
-	switch to - from {
-	case 0:
-	case len(block.values):
-		*self = slices.Delete(blocks, blockIndex, blockIndex+1)
-	default:
-		builder := newLocalBlockBuilder(len(block.values)-(to-from), len(block.runs), len(block.text))
-		builder.addValues(block, 0, from)
-		builder.addValues(block, to, len(block.values))
-		blocks[blockIndex] = builder.build()
+	from, to := blocks[blockIndex].valueRange(valueId)
+	if from == to {
+		return localChange{}
 	}
+	return self.removeValues(blockIndex, from, to)
+}
+
+// Removes values of a block, up to but not including the value at to, and the
+// block when they are all it has.
+func (self *localBlocks) removeValues(blockIndex int, from int, to int) localChange {
+	blocks := *self
+	block := blocks[blockIndex]
+	if to-from == len(block.values) {
+		*self = slices.Delete(blocks, blockIndex, blockIndex+1)
+		return localChange{before: block}
+	}
+	builder := newLocalBlockBuilder(len(block.values)-(to-from), len(block.runs), len(block.text))
+	builder.addValues(block, 0, from)
+	builder.addValues(block, to, len(block.values))
+	blocks[blockIndex] = builder.build()
+	return localChange{before: block, after: []*localBlock{blocks[blockIndex]}}
 }
