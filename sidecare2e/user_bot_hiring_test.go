@@ -86,6 +86,7 @@ func TestE2eUserBot2HostedHiring(t *testing.T) {
 // BOT-2's journey. verifyRecord also reads its runs back from the signed record; schedule is nil outside one.
 func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedule, closing *caseClose) {
 	t.Helper()
+	requireUserSdkFixture(t)
 	closing.leaveOut("the case settles each paid call to the nano-USD, on the ledger and on Dana's own charge (checkBotHiringCharge, checkBotHiringTeeCharge)", sidecartest.CaseCheckMoney)
 	childRead, childRepeat := computetest.NewScriptedStall(0), computetest.NewScriptedStall(0)
 	defer childRead.Release()
@@ -97,13 +98,11 @@ func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedul
 		public.addSite(botHiringPageHost, netip.MustParseAddr("203.0.113.90"), map[string]*computetest.FakeWebPage{
 			botHiringPagePath: userTool2Page(`<!doctype html><html lang="en"><title>Field note</title><p>` + botHiringPageText + `</p></html>`),
 		})
-		worldSettings := DefaultWorldSettings()
-		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-		closing.join(worldSettings)
-		configureComputeLedgerWorld(worldSettings, "")
-		public.configureWorld(worldSettings)
-		ledgerWorld := attachComputeLedgerWorld(t, NewWorld(t, worldSettings))
-		defer ledgerWorld.Close()
+		// a device finds its exits through an api it can dial, which the SDK's world has
+		hosted, space := newUserSdkWorld(t, public.configureWorld, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") }, closing.join)
+		defer hosted.Close()
+		defer space.Close()
+		ledgerWorld := attachComputeLedgerWorld(t, hosted)
 		if err := ledgerWorld.Start(worldBlockComputeLedger); err != nil {
 			t.Fatalf("start compute: %v", err)
 		}
@@ -142,7 +141,7 @@ func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedul
 		callers := world.addTeeCallers(ctx, "dana-bot-hiring", 2)
 		laptop, phone := callers[0], callers[1]
 		running, infer := laptop.device.Sidecar(), laptop.EnrolledDirectInferTest
-		if err := errors.Join(infer.InstallOnDevice(), running.SetInferLocalEngine(script)); err != nil {
+		if err := errors.Join(infer.InstallOnDevice(), phone.InstallOnDevice(), running.SetInferLocalEngine(script)); err != nil {
 			t.Fatalf("install the enrolled local, direct and TEE router: %v", err)
 		}
 		public.awaitPolicy(ctx, running)
@@ -264,9 +263,7 @@ func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedul
 			world.authorizeCount.Load() != 0 || len(world.provider.Calls()) != 0 {
 			t.Fatal("the direct reviewer started before Dana acknowledged the disclosure")
 		}
-		if err := phone.acknowledge(ctx); err != nil {
-			t.Fatalf("acknowledge the provider's signed disclosure from Dana's phone: %v", err)
-		}
+		acknowledgeBotHiring(ctx, t, phone.device.Sidecar())
 		awaitPassiveVaultT3(t, ctx, "the lead to hear that the direct reviewer started", func(context.Context) (bool, error) {
 			return trace.answered(lead, botHiringReadyAnswer), nil
 		})
@@ -713,6 +710,30 @@ type botHiringSkill struct{ *sidecar.AgentsHarnessSkill }
 // The short system message.
 func (self botHiringSkill) Text(_ sidecar.HarnessProfile) (string, error) {
 	return "Assign the review tasks and give Dana the combined result.", nil
+}
+
+// Dana opens the direct provider's text on her phone and accepts the version it shows her, as the app's AckDisclosure does.
+func acknowledgeBotHiring(ctx context.Context, t testing.TB, phone *sidecar.Sidecar) {
+	t.Helper()
+	list, err := phone.ComputeDisclosures(ctx, "en")
+	if err != nil {
+		t.Fatalf("open the disclosures on Dana's phone: %v", err)
+	}
+	for _, shown := range list.Disclosures {
+		if shown.Id != directFixtureDisclosure {
+			continue
+		}
+		if shown.Acknowledged != 0 || len(shown.Exposed) == 0 {
+			t.Fatalf("the provider's text before Dana accepted it: %+v", shown)
+		}
+		if err := phone.AckComputeDisclosureShown(ctx, sidecar.ComputeDisclosureShown{
+			Id: shown.Id, Version: shown.Version, Revision: shown.Revision, Locale: shown.Locale,
+		}, sidecar.SidecarActConfirmed); err != nil {
+			t.Fatalf("accept the provider's disclosure on Dana's phone: %v", err)
+		}
+		return
+	}
+	t.Fatalf("Dana's phone shows no text for %s", directFixtureDisclosure)
 }
 
 // A Harness on running with the device's own tools and its remote models, and the trace of its calls.
