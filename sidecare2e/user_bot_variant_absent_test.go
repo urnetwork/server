@@ -4,4 +4,6 @@ package sidecare2e
 
 import "testing"
 
+func runUserBot3Variant(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
+
 func runUserBot4Variant(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }

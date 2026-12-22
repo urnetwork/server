@@ -33,6 +33,10 @@ import (
 // exact run and records its findings. Dana independently reopens both runs.
 func TestE2eUserBot3(t *testing.T) {
 	requireUserSdkFixture(t)
+	if os.Getenv("SIDECAR_E2E_VARIANT") == userVariantStore {
+		runUserBot3Variant(t, newUserVariantRun(t, "BOT-3", userVariantStore))
+		return
+	}
 	run := readUserBot3Qualification(t)
 	if run != nil {
 		t.Cleanup(func() { run.report(t) })

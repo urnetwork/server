@@ -125,13 +125,18 @@ type userBot3Agent struct {
 // Registers name on the host, waits until every device can write its inbox, and opens its run in the host's Harness.
 func openUserBot3Agent(ctx context.Context, t testing.TB, host *sidecart3.T3Device, name, peer string, keys func(repoIds ...sidecar.Id)) *userBot3Agent {
 	t.Helper()
-	client := userBotAgentsClient(t, host)
+	return openUserBot3AgentIn(ctx, t, host.Sidecar(), userBotAgentsClient(t, host), name, peer, keys)
+}
+
+// The same in a running sidecar's own Harness, whichever app or device runs it.
+func openUserBot3AgentIn(ctx context.Context, t testing.TB, core *sidecar.Sidecar, client *sidecar.AgentsClient, name, peer string,
+	keys func(repoIds ...sidecar.Id)) *userBot3Agent {
+	t.Helper()
 	card, err := client.Register(ctx, &sidecar.AgentRegisterArgs{Name: name, Harness: "ur-harness test", Model: computetest.ScriptedModelDefaultName})
 	if err != nil || string(card.Name) != name {
 		t.Fatalf("register the %s: %v", name, err)
 	}
 	keys(card.AgentsRepoId, card.InboxRepoId)
-	core := host.Sidecar()
 	prepareUserBotFileRecord(ctx, t, core)
 	talker := newUserBot3Talker(t, peer)
 	if err := core.SetInferLocalEngine(talker); err != nil {
