@@ -287,7 +287,7 @@ func TestE2eUserDue27(t *testing.T) {
 		checkDue27Gate(ctx, t, build, stock, code)
 		checkDue27Scope(ctx, t, build, code)
 	}, func(secret string) map[string]string {
-		return map[string]string{"login.py": due27Code(secret), "test_login.py": due27Tests}
+		return map[string]string{"go.mod": due27Module("login"), "login.go": due27Code(secret), "login_test.go": due27Tests}
 	})
 	stock.finish()
 }
@@ -303,7 +303,7 @@ func TestE2eUserDue28(t *testing.T) {
 		checkDue28Slices(ctx, t, build, stock, secret)
 		checkDue28Snapshot(ctx, t, build, zone)
 	}, func(secret string) map[string]string {
-		return map[string]string{"handler.py": due28Handler(secret, nil), "test_handler.py": due28Tests()}
+		return map[string]string{"go.mod": due27Module("handler"), "handler.go": due28Handler(secret, nil), "handler_test.go": due28Tests()}
 	})
 	stock.finish()
 }

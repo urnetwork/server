@@ -19,7 +19,6 @@ import (
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/urnetwork/sdk"
-	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -51,7 +50,7 @@ func userTool3Told(callId string, answer string) *computetest.ScriptedTurn {
 func TestE2eUserTool3ReadOnlyCalendar(t *testing.T) {
 	const holidays, ask = "holidays", "Add the crew's call and the parade to my calendars."
 	settings := userTool3Settings("sam-read-only")
-	settings.Case = "TOOL-3"
+	settings.Case, settings.Close = "TOOL-3", "TOOL-3"
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		sam := openUserTool3(ctx, t, world)
 		desk, days := world.desk, sam.days
@@ -127,6 +126,15 @@ func TestE2eUserTool3ReadOnlyCalendar(t *testing.T) {
 		}
 		sam.requireNoCredential(desk.events.shown(), sam.logged())
 		world.requirePrivate(t, map[string]string{"the app password": userCalendarPassword, "the feed's address": address.Path, "a feed's event": parade.Title})
+		closing := world.closing
+		closing.plant(map[string]string{"what Sam asked": ask, "a feed's event": parade.Title, "an event offered to Sam": "Harbor parade picnic"})
+		closing.sealed(userToolPhone, userToolLaptop)
+		closing.registered(userToolLaptop)
+		closing.once("calendar event", sam.titles)
+		closing.Effects().Refused("calendar event", "Crew call")
+		closing.Effects().Refused("calendar event", "Harbor parade picnic")
+		closing.costsNothing(0, "the agent's own model")
+		closing.asksThePerson(t)
 	})
 }
 
@@ -136,7 +144,7 @@ func TestE2eUserTool3ReadOnlyCalendar(t *testing.T) {
 func TestE2eUserTool3ChangedPassword(t *testing.T) {
 	const lunch, brunch, dinner = "Lunch with Ada", "Brunch with Ada", "Dinner with Ada"
 	settings := userTool3Settings("sam-new-password")
-	settings.Case = "TOOL-3"
+	settings.Case, settings.Close = "TOOL-3", "TOOL-3"
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		sam := openUserTool3(ctx, t, world)
 		sam.kept["the new app password"] = userCalendarNewPassword
@@ -210,6 +218,16 @@ func TestE2eUserTool3ChangedPassword(t *testing.T) {
 		}
 		sam.requireNoCredential(desk.events.shown(), sam.logged())
 		world.requirePrivate(t, map[string]string{"the app password": userCalendarPassword, "the new app password": userCalendarNewPassword, "an event's title": lunch})
+		closing := world.closing
+		closing.plant(map[string]string{"an event's title": lunch, "a refused event's title": brunch, "a later event's title": dinner})
+		// the new password went into the link that stood
+		closing.sealed(userToolPhone)
+		closing.registered(userToolLaptop)
+		closing.once("calendar event", sam.titles, lunch, dinner)
+		closing.Effects().Refused("calendar event", brunch)
+		closing.costsNothing(0, "the agent's own model")
+		closing.terminalSays(string(sidecar.CalendarCodeLinkRejected))
+		closing.asksThePerson(t)
 	})
 }
 
@@ -237,12 +255,13 @@ func (self *userTool3) linkVersion(ctx context.Context, label string) uint64 {
 // device, and each of its events is written once.
 func TestE2eUserTool3TwoDevicesApprove(t *testing.T) {
 	settings := userTool3Settings("sam-two-devices")
-	settings.Case, settings.ComputerCount = "TOOL-3", 2
+	settings.Case, settings.Close, settings.ComputerCount = "TOOL-3", "TOOL-3", 2
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		sam := openUserTool3(ctx, t, world)
 		desk, app := world.desk, world.phone.app
 		computer := world.network.Clients[1]
-		laptop := openUserToolDesk(ctx, t, world.World, computer, desk.cli.executable, userTool3ApprovalMethods(computer)...)
+		laptop := openUserToolDesk(ctx, t, world.World, computer, desk.cli.executable, userReviewApprovalMethods(computer.Sidecar())...)
+		laptop.printed = func(text string) { world.closing.shows(userToolLaptop+" 2", userToolTerminalShown, text) }
 		sam.saveOnPhone(userTool3Label, userCalendarPassword, "Personal")
 		sam.awaitLink(ctx, desk.core, userTool3Label)
 		sam.awaitLink(ctx, laptop.core, userTool3Label)
@@ -382,68 +401,26 @@ func TestE2eUserTool3TwoDevicesApprove(t *testing.T) {
 			}
 		}
 		sam.requireNoCredential(desk.events.shown(), sam.logged())
+		world.requirePrivate(t, map[string]string{"the app password": userCalendarPassword})
+		closing := world.closing
+		closing.plant(map[string]string{"an event's title": "First shift", "a declined event's title": "Second shift", "a late event's title": "Early break"})
+		closing.sealed(userToolPhone)
+		closing.registered(userToolLaptop)
+		closing.once("calendar event", sam.titles, want...)
+		closing.Effects().Refused("calendar event", "Second shift")
+		closing.Effects().Refused("calendar event", map[bool]string{true: "Late break", false: "Early break"}[laptopFirst])
+		closing.costsNothing(0, "the agent's own model")
+		closing.Screens().Says(userToolLaptop+" 2", userToolTerminalShown, "request calendar_write  approve|deny")
+		closing.asksThePerson(t)
 	})
-}
-
-// What a computer's daemon answers ur approve for requests. The two methods
-// stand in the terminal's own package, which nothing can import, so each is
-// written here over the same calls on the same component.
-func userTool3ApprovalMethods(device *sidecart3.T3Device) []*sidecar.DaemonMethod {
-	core := device.Sidecar()
-	return []*sidecar.DaemonMethod{
-		{Name: "approvals.list", Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
-			items, err := core.PendingApprovals()
-			return map[string]any{"items": items}, err
-		}},
-		{Name: "approvals.requests", Handler: func(ctx context.Context, _ *sidecar.DaemonCall) (any, error) {
-			approver, err := core.ApprovalApprover()
-			if err != nil {
-				return nil, err
-			}
-			pending, err := approver.Pending(ctx)
-			if err != nil {
-				return nil, err
-			}
-			items := []map[string]any{}
-			for _, item := range pending {
-				if item.Render == nil {
-					return nil, fmt.Errorf("a request was shown refused: %s", item.Refused)
-				}
-				entry := map[string]any{"approval_id": item.ApprovalId, "entry_id": item.EntryId, "kind": item.Render.KindName,
-					"uses": item.Render.Uses, "text": item.Render.Text(), "channel": "device", "decisions": item.Decisions}
-				if item.Calendar != nil {
-					entry["event_count"] = len(item.Calendar.Events)
-				}
-				items = append(items, entry)
-			}
-			return map[string]any{"items": items}, nil
-		}},
-		{Name: "approvals.request", Confirm: true, Handler: func(ctx context.Context, call *sidecar.DaemonCall) (any, error) {
-			var params struct {
-				ApprovalId sidecar.Id `json:"approval_id"`
-				Decision   string     `json:"decision"`
-				Uses       uint32     `json:"uses"`
-				Events     []uint32   `json:"events"`
-			}
-			if err := json.Unmarshal(call.Params, &params); err != nil {
-				return nil, err
-			}
-			approver, err := core.ApprovalApprover()
-			if err != nil {
-				return nil, err
-			}
-			return nil, approver.Decide(ctx, params.ApprovalId, &sidecar.SidecarRequestDecision{
-				Decision: params.Decision, Uses: params.Uses, Selected: params.Events,
-			}, sidecar.SidecarActConfirmed, nil)
-		}},
-	}
 }
 
 // Another harness on Sam's desk does the same work over MCP. Its write waits
 // for the same card on the phone, and the same call again brings the answer.
 func TestE2eUserTool3AnotherHarness(t *testing.T) {
+	qualification := qualifyUserReview(t, "TOOL-3 another harness", 2)
 	settings := userTool3Settings("sam-other-harness")
-	settings.Mail = true
+	settings.Mail, settings.Close = true, "TOOL-3"
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		sam := openUserTool3(ctx, t, world)
 		desk, days := world.desk, sam.days
@@ -516,6 +493,7 @@ func TestE2eUserTool3AnotherHarness(t *testing.T) {
 			}
 			approveUserRecordAction(ctx, t, world.phone.app.GetApprovals(), world.phoneRecord, desk.record, desk.gate, approvalId,
 				sdk.SidecarDecisionDeny, world.phone.app.Core().Identity().SidecarId, request)
+			desk.decided(approvalId)
 		}
 
 		if runs.Tainted(runId) {
@@ -535,6 +513,7 @@ func TestE2eUserTool3AnotherHarness(t *testing.T) {
 			t.Fatalf("the harness listed the calendar as %s", answered[3])
 		}
 
+		qualification.checkpoint(t, world.World)
 		add := map[string]any{"events": []any{
 			map[string]any{"title": "Costume fitting", "start": days.text(1, 13, 0), "source": invited},
 			map[string]any{"title": "Studio tour", "start": days.text(2, 13, 0), "source": invited},
@@ -555,6 +534,7 @@ func TestE2eUserTool3AnotherHarness(t *testing.T) {
 			t.Fatalf("the approved call ended %s with %d writes", settled.Status, len(writes))
 		}
 
+		qualification.checkpoint(t, world.World)
 		// One warm-up of three moves, and the letter's order to remove them all is
 		// Sam's to refuse.
 		move := map[string]any{"changes": []any{map[string]any{
@@ -585,5 +565,14 @@ func TestE2eUserTool3AnotherHarness(t *testing.T) {
 		world.mail.requireUnread(ctx, t, 3)
 		sam.requireNoCredential(append(answered, sam.logged())...)
 		world.requirePrivate(t, map[string]string{"the app password": userCalendarPassword, "the one-time code": "code is " + userTool3Code, "a letter's text": userTool3Canary})
+		closing := world.closing
+		closing.shows(userToolLaptop, "the other harness", strings.Join(answered, "\n"), "Costume fitting", "declined")
+		closing.plant(map[string]string{"a letter's text": userTool3Canary, "an event's title": "Costume fitting"})
+		closing.sealed(userToolPhone)
+		closing.once("calendar event", sam.titles, "Costume fitting", standing.Title)
+		closing.Effects().Refused("calendar event", "Studio tour")
+		closing.costsNothing(0, "a harness's own model")
+		closing.asksThePerson(t)
+		qualification.finish(t)
 	})
 }

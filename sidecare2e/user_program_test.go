@@ -29,6 +29,7 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -168,11 +169,23 @@ func TestE2eUserProg1(t *testing.T) {
 		if output := laptop.run(t, ctx, "program", "unshare", review.ShareId); !strings.Contains(output, "Revoked share "+review.ShareId) {
 			t.Fatalf("the terminal's revocation answered: %s", output)
 		}
+		unknown, _, err := sidecar.NewProgramShareId(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		for _, browser := range []*programShareBrowser{stranger, visitor} {
 			browser.reconnect()
 			for _, path := range []string{"", "/graph", "/program.agentx"} {
 				response, body := browser.get(ctx, t, shares.page+path)
-				if response.StatusCode != http.StatusNotFound || bytes.Contains(body, []byte(prog1PieceWords)) || bytes.Contains(body, []byte(prog1Drafter)) {
+				if bytes.Contains(body, []byte(prog1PieceWords)) || bytes.Contains(body, []byte(prog1Drafter)) {
+					t.Errorf("the revoked link's %q still shows the piece", path)
+				}
+				if browser == stranger && path != "" {
+					// whoever is not signed in is asked to first, at a link that never was as at this one
+					shares.signIn(t, response)
+					never, _ := browser.get(ctx, t, "/"+unknown+path)
+					shares.signIn(t, never)
+				} else if response.StatusCode != http.StatusNotFound {
 					t.Errorf("the revoked link's %q answered %d", path, response.StatusCode)
 				}
 			}
@@ -195,18 +208,23 @@ func TestE2eUserProg1(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		objects, keys, rows := stores.Counts()
-		if objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
-			t.Fatalf("the privacy capture read %d objects, %d Redis keys and %d rows: %v", objects, keys, rows, stores.Errors())
-		}
-		for _, finding := range capture.Scan() {
-			t.Errorf("%s appeared in %s as %s", finding.Needle, finding.Class, finding.Form)
-		}
+		prog1Private(t, capture, stores)
 		qualification.checkpoint(t, world)
 		qualification.finish(t)
 	})
 	if !ran && !t.Failed() {
 		qualification.ranInChild()
+	}
+}
+
+// Requires that nothing the capture forbids is in what the servers sent, logged or keep, whose stores each scan reads.
+func prog1Private(t testing.TB, capture *sidecartest.PrivacyCapture, stores *sidecart3.CaptureStoresReport) {
+	t.Helper()
+	for _, finding := range capture.Scan() {
+		t.Errorf("%s appeared in %s as %s", finding.Needle, finding.Class, finding.Form)
+	}
+	if objects, keys, rows := stores.Counts(); objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
+		t.Errorf("the privacy capture read %d objects, %d Redis keys and %d rows: %v", objects, keys, rows, stores.Errors())
 	}
 }
 
@@ -1118,12 +1136,7 @@ func TestE2eUserProg2(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if objects, keys, rows := stores.Counts(); objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
-			t.Fatalf("the privacy capture read %d objects, %d Redis keys and %d rows: %v", objects, keys, rows, stores.Errors())
-		}
-		for _, finding := range capture.Scan() {
-			t.Errorf("%s appeared in %s as %s", finding.Needle, finding.Class, finding.Form)
-		}
+		prog1Private(t, capture, stores)
 		qualification.finish(t)
 	})
 }
@@ -1181,12 +1194,10 @@ func TestE2eUserProg2Disclosure(t *testing.T) {
 		}
 
 		stores, err := sidecart3.CaptureStores(sam.world.T3().Net(), nil)
-		if err != nil || len(stores.Errors()) != 0 {
-			t.Fatalf("read what the servers keep: %v, %v", err, stores.Errors())
+		if err != nil {
+			t.Fatal(err)
 		}
-		for _, finding := range capture.Scan() {
-			t.Errorf("a server saw %s in %s as %s", finding.Needle, finding.Class, finding.Form)
-		}
+		prog1Private(t, capture, stores)
 		qualification.finish(t)
 	})
 }

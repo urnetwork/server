@@ -856,7 +856,7 @@ func openUserBot5Phone(ctx context.Context, t testing.TB, space *sdk.NetworkSpac
 }
 
 // Ben, another member of Dana's team, with one admitted device.
-func addUserBot5Member(ctx context.Context, t testing.TB, world *World, team *WorldTeam, desktop *sidecart3.T3Device) *sidecar.Sidecar {
+func addUserBot5Member(ctx context.Context, t testing.TB, world *World, team *WorldTeam, desktop *sidecart3.T3Device) (*WorldTeamMember, *sidecart3.T3Device) {
 	t.Helper()
 	person, err := world.NewPerson(ctx, "ben-bot5")
 	if err != nil {
@@ -877,7 +877,7 @@ func addUserBot5Member(ctx context.Context, t testing.TB, world *World, team *Wo
 	if err != nil {
 		t.Fatal(err)
 	}
-	return devices[0].Sidecar()
+	return ben, devices[0]
 }
 
 // Every device reads the log through the newest registration any of them filed.
@@ -914,8 +914,67 @@ func refuseUserBot5Stream(ctx context.Context, t testing.TB, link *userBot5Link,
 	}
 }
 
-// In a Team another member tries: Ben's device lists none of Dana's harnesses and opens none, by her desktop's id or
-// its run's. Dana's own phone, in the same Team, drives the desktop as at home.
+// The desktop answers nothing of another member's: its harness is in none of the member's lists, and the member neither
+// manages it nor attaches to its run, by their exact ids.
+func refuseUserBot5Member(ctx context.Context, t testing.TB, member *sidecar.Sidecar, harness string, runId sidecar.Id, when string) {
+	t.Helper()
+	list, err := member.RemoteHarnessSnapshot(ctx, "", false)
+	if err != nil || len(list.Harnesses) != 0 {
+		t.Fatalf("%s another member's device lists Dana's desktop: %+v, %v", when, list, err)
+	}
+	if view, err := member.OpenHarnessManagement(ctx, harness); err == nil {
+		view.Close()
+		t.Fatalf("%s another member's device manages Dana's desktop", when)
+	}
+	if session, err := member.AttachRemoteHarness(ctx, harness, runId); err == nil {
+		session.Close()
+		t.Fatalf("%s another member's device attaches to the run on Dana's desktop", when)
+	}
+}
+
+// Dana's phone reads Ben's signed request from the Team's record, shows whose device asks for what, and approves it.
+func approveUserBot5Management(ctx context.Context, t testing.TB, phone *sdk.Sidecar, record *sidecar.SidecarRecord,
+	approvalId, teamRecordId, requesterId sidecar.Id) *sidecar.StoredApprovalRequest {
+	t.Helper()
+	var request *sidecar.StoredApprovalRequest
+	awaitPassiveVaultT3(t, ctx, "Ben's request on Dana's phone", func(ctx context.Context) (bool, error) {
+		items, err := record.Approvals().Pending(ctx)
+		if err != nil {
+			return false, err
+		}
+		for _, item := range items {
+			if item.Refused != nil {
+				return false, fmt.Errorf("a request of %s's was refused: %w", item.WriterSidecarId, item.Refused)
+			}
+			if item.Request.ApprovalId() != approvalId {
+				continue
+			}
+			if item.LogId != teamRecordId || item.WriterSidecarId != requesterId {
+				return false, fmt.Errorf("the request stands in %s, by %s", item.LogId, item.WriterSidecarId)
+			}
+			request = item.Request
+			return true, nil
+		}
+		return false, nil
+	})
+	shown := awaitUserRecordApprovalItem(ctx, t, phone.GetApprovals(), approvalId)
+	if shown.Kind != sdk.SidecarApprovalKindRequest || shown.Uses != 1 || !strings.Contains(shown.Text, "manage existing agents") ||
+		!strings.Contains(shown.Text, "cannot launch agents") {
+		t.Fatalf("Dana's phone did not show what Ben asks for: %+v", shown)
+	}
+	s12SdkResult(ctx, t, "let Ben manage the desktop's agents", func(callback sdk.SidecarResultCallback) {
+		phone.GetApprovals().Decide(shown.ApprovalId, sdk.SidecarDecisionApprove, callback)
+	})
+	if err := record.Flush(ctx); err != nil {
+		t.Fatalf("publish Dana's decision: %v", err)
+	}
+	return request
+}
+
+// In a Team another member tries. The Team's document replaces the default that lets a person's own devices in
+// (DESIGN-COMPUTE 7.10, QD-2006), so the desktop answers no device, Dana's phone and Ben's laptop alike. Once a rule
+// lets members ask, Ben's request opens nothing until Dana, whose desktop it is, approves it on her phone. Then Ben sees
+// the agents' ids and states and may launch nothing and attach to nothing (QD-2083), until Dana takes it back.
 func TestE2eUserBot5OtherMember(t *testing.T) {
 	reportUserCase(t, "BOT-5", "node")
 	requireUserSdkFixture(t)
@@ -925,7 +984,7 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		world, space := newUserSdkWorld(t)
 		defer world.Close()
 		defer space.Close()
-		ctx, cancel := world.StepContext(t.Context(), 3*time.Minute)
+		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
 		settings := DefaultWorldTeamSettings()
 		settings.Name = "dana-bot5-team"
@@ -944,7 +1003,37 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		if _, err := createWorldMemberVault(ctx, team.WorldNetwork); err != nil {
 			t.Fatal(err)
 		}
-		prepareUserBotFileRecord(ctx, t, core)
+		member, laptop := addUserBot5Member(ctx, t, world, team, desktop)
+		ben := laptop.Sidecar()
+
+		// a request to another member waits in the Team's record: Dana's devices take it in and answer there, and Ben
+		// reads the answer
+		teamRecordId := createUserDayTeamRepo(ctx, t, team, desktop, protocol.RepoKind_REPO_KIND_TEAM_RECORD).RepoId()
+		for _, grant := range []struct {
+			memberId sidecar.Id
+			role     protocol.RepoGrantRole
+		}{
+			{memberId: team.Owner.MemberId, role: protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER},
+			{memberId: member.MemberId, role: protocol.RepoGrantRole_REPO_GRANT_ROLE_READER},
+		} {
+			if _, err := team.Grant(ctx, desktop, teamRecordId, grant.memberId, grant.role); err != nil {
+				t.Fatalf("grant the Team's record as %s: %v", grant.role, err)
+			}
+		}
+		makeUserDayTeamVault(ctx, t, laptop, member.MemberId)
+		syncUserBot5(ctx, t, core, phone.app.Core(), ben)
+		recordKey, err := worldKeysAwaitGeneration(ctx, desktop, teamRecordId, 1, defaultWorldKeysSettings())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := worldKeysAwaitGeneration(ctx, laptop, teamRecordId, 1, defaultWorldKeysSettings()); err != nil {
+			t.Fatal(err)
+		}
+		userBot4AwaitVaultGeneration(ctx, t, phone.app.Core(), phone.app.Core().Identity().SidecarId, teamRecordId, recordKey)
+		desktopRecord := prepareUserBotFileRecord(ctx, t, core)
+		phoneRecord := prepareUserBotFileRecord(ctx, t, phone.app.Core())
+		benRecord, _ := userDayTeamRecord(ctx, t, laptop)
+
 		if err := core.SetInferLocalEngine(model); err != nil {
 			t.Fatal(err)
 		}
@@ -963,39 +1052,93 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		registerUserBot5DaemonKey(ctx, t, core)
 		link := newUserBot5Link(ctx, t, core)
 		phoneView := newUserBot5Device(ctx, t, phone.app, link.desktopId)
-		ben := addUserBot5Member(ctx, t, world, team, desktop)
 		registerUserBot5DaemonKey(ctx, t, ben)
 		for _, device := range []*sidecar.Sidecar{phone.app.Core(), ben} {
 			device.UseDeviceSshDialForTest(t, link.dial(device.Identity().SidecarId))
 		}
 		syncUserBot5(ctx, t, core, phone.app.Core(), ben)
 
-		list, err := ben.RemoteHarnessSnapshot(ctx, "", false)
-		if err != nil || len(list.Harnesses) != 0 {
-			t.Fatalf("another member's device lists Dana's desktop: %+v, %v", list, err)
+		// the Team's document stands from its first device on, and under one no default lets a device in
+		acl, err := core.ConfigFollower().Client().State().Acl()
+		if err != nil || !acl.HasDocument() {
+			t.Fatalf("the Team has no document of its own: %v", err)
 		}
-		if view, err := ben.OpenHarnessManagement(ctx, phoneView.harness); err == nil {
-			view.Close()
-			t.Fatal("another member's device manages Dana's desktop")
-		}
-		if session, err := ben.AttachRemoteHarness(ctx, phoneView.harness, runId); err == nil {
+		refuseUserBot5Member(ctx, t, ben, phoneView.harness, runId, "under the Team's first document")
+		if session, err := phoneView.core.AttachRemoteHarness(ctx, phoneView.harness, runId); err == nil {
 			session.Close()
-			t.Fatal("another member's device attaches to the run on Dana's desktop")
+			t.Fatal("under a Team's document Dana's phone attached to her desktop by the default the document replaces")
 		}
 
-		acl, err := phoneView.core.ConfigFollower().Client().State().Acl()
+		// the Team lets a member ask the owner of a device
+		policy := userBot4Json(t, map[string]any{"requests": []map[string]any{{
+			"src": []string{"autogroup:member"}, "dst": []string{"sidecar:" + link.desktopId.String()}, "allow": []string{"ssh"},
+			"approver": []string{"autogroup:dst-owner"}, "evidence": []string{"device"}, "maxExpiry": "1h",
+		}}})
+		if _, err := team.SaveAclPolicy(ctx, desktop, policy); err != nil {
+			t.Fatalf("save the Team's rule for managing a device's agents: %v", err)
+		}
+		syncUserBot5(ctx, t, core, phone.app.Core(), ben)
+		refuseUserBot5Member(ctx, t, ben, phoneView.harness, runId, "before Ben asks")
+		gate, err := world.InstallApprovalGate(ctx, laptop)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if acl.HasDocument() && !acl.AllowsDeviceHarnessAttach(sidecar.AclSidecarSubject(phoneView.id), sidecar.AclSidecarSubject(link.desktopId), "agent", time.Now()) {
-			t.Skip("not built: a Team's first device files its starting document, and under a document no rule lets a member's own device " +
-				"attach to their desktop's Harness, as DESIGN-COMPUTE 16.5's ssh row and QD-1417 say it may (AclState.AllowsDeviceHarnessAttach " +
-				"answers for the implicit document alone, and acl_team_start.hujson has no enclaves block)")
+		defer sidecar.NewAclGrantFiler(ben, laptop.Follower().AclEngine()).Register()()
+		expires := time.Now().Add(30 * time.Minute).Truncate(time.Millisecond)
+		var pending *sidecar.ApprovalPendingError
+		if err := ben.RequestHarnessManagement(ctx, link.desktopId, expires); !errors.As(err, &pending) {
+			t.Fatalf("Ben's request did not wait for Dana: %v", err)
 		}
-		if listed := phoneView.agents(t); len(listed) != 1 || listed[0].Id != agent.Id() || listed[0].Run != runId {
-			t.Fatalf("Dana's phone did not discover her desktop's run in the Team: %+v", listed)
+		if err := benRecord.Flush(ctx); err != nil {
+			t.Fatalf("send Ben's request: %v", err)
 		}
-		phoneView.attach(ctx, t, runId.String(), agent.Id().String())
-		refuseUserBot5Stream(ctx, t, link, phoneView, ben.Identity().SidecarId, runId.String())
+		if err := desktopRecord.Ingester().Ingest(ctx, teamRecordId); err != nil {
+			t.Fatalf("take Ben's request into the Team's record: %v", err)
+		}
+		if err := desktopRecord.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		refuseUserBot5Member(ctx, t, ben, phoneView.harness, runId, "before Dana answers")
+		request := approveUserBot5Management(ctx, t, phone.app, phoneRecord, pending.ApprovalId, teamRecordId, ben.Identity().SidecarId)
+		if err := gate.Inbox().Poll(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := ben.RequestHarnessManagement(ctx, link.desktopId, expires); err != nil {
+			t.Fatalf("spend Dana's approval: %v", err)
+		}
+		syncUserBot5(ctx, t, core, phone.app.Core(), ben)
+
+		// Ben manages, and nothing more
+		view, err := ben.OpenHarnessManagement(ctx, phoneView.harness)
+		if err != nil {
+			t.Fatalf("manage Dana's desktop with her approval: %v", err)
+		}
+		defer view.Close()
+		agents, err := view.Agents(ctx)
+		if err != nil || len(agents) != 1 || agents[0] != (sidecar.HarnessManageAgent{Id: agent.Id(), Status: agents[0].Status}) {
+			t.Fatalf("Ben sees more than the ids and states of Dana's agents: %+v, %v", agents, err)
+		}
+		if id, err := view.Launch(ctx, &sidecar.HarnessAgentSpec{Name: "ben-visitor", Model: computetest.ScriptedModelDefaultName}); err == nil {
+			t.Fatalf("Ben launched %s on Dana's desktop", id)
+		}
+		if session, err := ben.AttachRemoteHarness(ctx, phoneView.harness, runId); err == nil {
+			session.Close()
+			t.Fatal("Dana's approval to manage let Ben attach to the run")
+		}
+		if list, err := ben.RemoteHarnessSnapshot(ctx, "", false); err != nil || len(list.Harnesses) != 0 {
+			t.Fatalf("Dana's approval listed her devices to Ben: %+v, %v", list, err)
+		}
+
+		// Dana takes it back: the open view ends too
+		grantId := sidecar.AclGrantId(pending.ApprovalId, request.Action.PayloadSha256())
+		if err := sidecar.NewAclGrantFiler(core, desktop.Follower().AclEngine()).Revoke(ctx, grantId[:], sidecar.SidecarActConfirmed, nil); err != nil {
+			t.Fatalf("take Ben's grant back: %v", err)
+		}
+		syncUserBot5(ctx, t, core, phone.app.Core(), ben)
+		if agents, err := view.Agents(ctx); err == nil {
+			t.Fatalf("the view Ben had open still answers: %+v", agents)
+		}
+		view.Close()
+		refuseUserBot5Member(ctx, t, ben, phoneView.harness, runId, "after Dana took it back")
 	})
 }

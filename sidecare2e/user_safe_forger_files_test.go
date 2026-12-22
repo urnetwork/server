@@ -135,15 +135,25 @@ func (self *safeForgerCase) openOldKeys(ctx context.Context, t testing.TB, repoI
 		if err != nil {
 			t.Fatal(err)
 		}
-		// a signer may have left since, and then only the state it signed at names its key
+		// a signer may have left since, and then the state it signed at names its key, or, once the log's bases have
+		// left that state behind, the oldest rows the owner keeps of it, as a reader of an old statement takes it
 		signedAt, err := config.State().At(key.Auth())
-		if err != nil {
+		retained := err == nil
+		if !retained && !errors.Is(err, sidecar.ErrGkmAuthNotRetained) {
 			t.Fatal(err)
 		}
 		identityKey := func(signerId sidecar.Id) ([]byte, error) {
-			if publicKey, err := sidecar.GkmIdentityKeys(signedAt)(signerId); err == nil {
+			var publicKey []byte
+			var err error
+			if retained {
+				publicKey, err = sidecar.GkmIdentityKeys(signedAt)(signerId)
+			} else {
+				publicKey, err = sidecar.EvsUnjudgedSignerKey(config.State(), signerId, key.Auth())
+			}
+			if err == nil {
 				return publicKey, nil
 			}
+			// a holder who joined later may have delivered it
 			return sidecar.GkmIdentityKeys(config.State())(signerId)
 		}
 		generation, err := sidecar.ParseGenRotate(encoded, key.GroupId(), generationNumber, identityKey)

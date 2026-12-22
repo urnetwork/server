@@ -30,8 +30,8 @@ const (
 	userScrub15Purpose   = "He checks the staging run."
 	userScrub15Answer    = "The staging desk answered."
 	userScrub15Second    = "The second box answered too."
-	// what a marker of the token's own rule starts with
-	userScrub15Marker = "[REDACTED:github-pat:"
+	// what a marker starts with on the laptop, which never asked about the token: Dana gave it the string herself
+	userScrub15Marker = "[REDACTED:redact:"
 )
 
 // The names a provider's private reasoning has in a run or a transcript.
@@ -290,7 +290,7 @@ func TestE2eUserScrub15(t *testing.T) {
 			}
 		}
 		output, err := native.run(ctx, "redactions")
-		if err != nil || !strings.Contains(output, "kept on this device alone") || !strings.Contains(output, "github-pat") || !strings.Contains(output, " redact") || strings.Contains(output, token) {
+		if err != nil || !strings.Contains(output, "kept on this device alone") || !strings.Contains(output, "  redact (redact)  redact") || strings.Contains(output, token) {
 			t.Errorf("ur redactions: %v\n%s", err, output)
 		}
 		outageUserScrub15(ctx, t, world, record, vaultId, run)
