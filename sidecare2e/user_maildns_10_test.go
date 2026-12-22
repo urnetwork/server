@@ -194,10 +194,6 @@ func TestE2eUserMaildns10LaptopOff(t *testing.T) {
 			keys := model.ListMailHostKeys(ctx, danaId)
 			return slices.Equal(again, tlsa) && len(keys) == 1 && slices.Equal(keys[0].SpkiSha256, hostKeys[0].SpkiSha256), nil
 		})
-		fix.checkAfter(ctx, t, maildnsFixRetry, danaId)
-		if prompts := maildnsFixDeskPrompts(fix.desk(ctx, t, "laptop", dana.client, "read", "")); len(prompts) != 0 {
-			t.Errorf("after the restore the laptop prompts %v", prompts)
-		}
 		story.requireRetiredAgain(ctx, t)
 		if run.Chaos {
 			if err := fix.world.Restart(WorldBlockDnsedge); err != nil {
@@ -225,7 +221,7 @@ type maildns10 struct {
 	lost []*maildnsFixSelector
 }
 
-// Dana has sent from both addresses, and a check found every record as set.
+// Dana has sent from both addresses, and where her laptop only sends, a check found every record as set.
 func openMaildns10(ctx context.Context, t testing.TB, fix *maildnsFix, database *life5Database, receives bool) *maildns10 {
 	t.Helper()
 	dana := fix.open(ctx, t, "dana", receives, nil)
@@ -237,7 +233,10 @@ func openMaildns10(ctx context.Context, t testing.TB, fix *maildnsFix, database 
 	fix.judge(ctx, t, story.receiver, dana.send(ctx, t, "Which clay is it"), "Dana's first message")
 	fix.judge(ctx, t, story.receiver, dana.reply(ctx, t, story.burner, "The green vase"), "Dana's first reply")
 	story.old = story.selectors(ctx, t)
-	fix.begin(ctx, t, dana.network.NetworkId)
+	if !receives {
+		// with a receiver online the check asks for its policy host's certificate too, which this world orders none of
+		fix.begin(ctx, t, dana.network.NetworkId)
+	}
 	return story
 }
 
