@@ -147,6 +147,16 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 	}
 }
 
+// The settings of a case whose certificates come from the local ACME server.
+func defaultPebbleCaseCloseSettings(caseId string) *caseCloseSettings {
+	settings := defaultCaseCloseSettings(caseId)
+	settings.Close.Leftovers.SharedGoroutines = append(settings.Close.Leftovers.SharedGoroutines, &sidecartest.CaseSharedGoroutine{
+		Frame: "pebble/v2/va.VAImpl.processTasks", Rest: "chan receive",
+		Reason: "the validation loop of the local ACME server, which its library gives no way to end",
+	})
+	return settings
+}
+
 // One case's close, its world and what it hears of it.
 type caseClose struct {
 	*sidecartest.CaseClose

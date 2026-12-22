@@ -31,7 +31,7 @@ import (
 
 // Sam moves two retained revisions to the NAS, returns after a listener
 // outage, and admits a tablet that verifies the same history on the same disk.
-func TestE2eUserHome3(t *testing.T) {
+func TestE2eUserHome3SignedDiskHolder(t *testing.T) {
 	requireLoopbackOnly(t, "the private holder scenario")
 	const (
 		afterPhoneCache      = "after the phone caches revision one"
