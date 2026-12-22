@@ -45,12 +45,12 @@ if (test) {
 // The host grants a lock and hears when its holder is done with it, or is told by this thread's end.
 const locks = {
   async request(name, options, callback) {
-    const {granted, id} = await ask("lock", {name, ifAvailable: options.ifAvailable === true});
+    const {granted, lock} = await ask("lock", {name, ifAvailable: options.ifAvailable === true});
     if (!granted) return callback(null);
     try {
       return await callback({name, mode: "exclusive"});
     } finally {
-      parentPort.postMessage({host: "unlock", lock: id});
+      parentPort.postMessage({host: "unlock", lock});
     }
   },
 };

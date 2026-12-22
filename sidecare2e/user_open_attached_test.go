@@ -275,6 +275,16 @@ func open8Attached(counts string) *regexp.Regexp {
 	return regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(open8Line+open6Path+" at ") + `\d\d:\d\d` + regexp.QuoteMeta(": "+counts+" lines. Don't undo it unless they ask.") + `$`)
 }
 
+// The title of a draft of a file on a disk, which has no shorter name than its whole path: cut where a thread's title
+// ends.
+func open7DraftTitle(path string) string {
+	title := []rune("Draft of " + path + ", not saved")
+	if limit := sidecar.DefaultThreadSettings().TitleMaxCharCount; limit < len(title) {
+		return string(title[:limit-1]) + "…"
+	}
+	return string(title)
+}
+
 // OPEN-7, step 4: Dana has the notes open in place in her own editor when her Claude Code session writes them. Nothing
 // can hold that write, so her daemon keeps it, and offers it once her editor closes over it.
 func TestE2eUserOpen7Attached(t *testing.T) {
@@ -310,7 +320,7 @@ func TestE2eUserOpen7Attached(t *testing.T) {
 		window.press(t, "d"+userPar12Enter)
 		window.ended(ctx, t)
 		claude.want(t, "after her editor", open6Path, mine)
-		draft := open6Left(t, laptop.awaitWork(ctx, t, stack, 1))
+		draft := open6LeftAs(t, laptop.awaitWork(ctx, t, stack, 1), open7DraftTitle(claude.path(open6Path)))
 		if edited, held := stack.heldDraft(ctx, t, draft.Id); held == nil || edited != theirs {
 			t.Errorf("the session's version is kept as %q, want %q", edited, theirs)
 		}
@@ -375,7 +385,7 @@ func TestE2eUserOpen8Attached(t *testing.T) {
 			len(preview.Conflicts) != 1 || preview.Conflicts[0].Path != open6Path || preview.Conflicts[0].Reason != mcp.RestoreReasonForeign {
 			t.Errorf("the restore of the session's run would change %+v", preview)
 		}
-		applied := claude.restore(t, map[string]any{"run_id": runId.String(), "preview_id": preview.PreviewId})
+		applied := claude.restore(t, map[string]any{"run_id": runId.String(), "dry_run": false, "preview_id": preview.PreviewId})
 		if applied.Status != "applied" || !slices.Equal(applied.Restored, []string{open8PlanPath}) || len(applied.Conflicts) != 0 {
 			t.Errorf("the restore of the session's run changed %+v", applied)
 		}
@@ -397,14 +407,16 @@ func (self *open8Claude) restore(t testing.TB, args map[string]any) *userRestore
 	t.Helper()
 	reply := self.session.tool(t, "run_restore", args)
 	var result struct {
-		IsError    bool              `json:"isError"`
-		Structured *userRestoreReply `json:"structuredContent"`
+		IsError    bool `json:"isError"`
+		Structured struct {
+			Data *userRestoreReply `json:"data"`
+		} `json:"structuredContent"`
 	}
 	if reply.Refusal != "" {
 		t.Fatalf("run_restore %v was refused: %s", args, reply.Refusal)
 	}
-	if err := json.Unmarshal(reply.Result, &result); err != nil || result.IsError || result.Structured == nil {
+	if err := json.Unmarshal(reply.Result, &result); err != nil || result.IsError || result.Structured.Data == nil {
 		t.Fatalf("run_restore %v answered %s: %v", args, reply.Result, err)
 	}
-	return result.Structured
+	return result.Structured.Data
 }

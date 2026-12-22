@@ -244,8 +244,8 @@ func (self *WorldDnsHosts) start() error {
 	return nil
 }
 
-// The rota's service, the watcher's pager sender and the two signals RunMonitor runs, until the world closes.
-func (self *WorldDnsHosts) startMonitor() {
+// The rota's service and the watcher's pager sender, until the world closes.
+func (self *WorldDnsHosts) startPager() {
 	now := func() time.Time {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -264,6 +264,11 @@ func (self *WorldDnsHosts) startMonitor() {
 		defer cancel()
 		self.notifier.Close(ctx)
 	})
+}
+
+// The rota and the two signals RunMonitor runs, until the world closes.
+func (self *WorldDnsHosts) startMonitor() {
+	self.startPager()
 	self.signals = []monitor.Signal{
 		monitor.Testing_NewSharedMailDnsSignal(func() *dnsservice.DnsSettings { return self.dnsSettings }, &monitor.DnsCanarySettings{
 			Source: dnsservice.DnsCanarySourceSite, ApiUrl: self.world.T3().Api().ServiceOrigin("dns"), Bearer: self.world.credentials.dnsMonitorBearer,
@@ -655,11 +660,9 @@ func (self *WorldDnsHosts) AddVerifiedDomain(ctx context.Context, credential str
 	return nil
 }
 
-// One whole pass of production's mail records job at now, each step from the last as the taskworker chains them: the
-// networks whose checks are due, then the repairs.
-func (self *WorldDnsHosts) RunCheck(ctx context.Context, now time.Time) error {
-	root := self.world.dnssec.root
-	job := model.NewMailDnsJob(model.NewMailDnsReader(root))
+// Production's mail records job against the world's zones and routers, its alarms kept as raised at now.
+func (self *WorldDnsHosts) checkJob(now time.Time) *model.MailDnsJob {
+	job := model.NewMailDnsJob(model.NewMailDnsReader(self.world.dnssec.root))
 	job.Interfaces = func(int) []server.ServicesMailInterface {
 		return []server.ServicesMailInterface{{Interface: self.world.settings.LbName, Ipv4: self.world.settings.LbAddress, Ipv6: self.settings.RouterIpv6, Router: true}}
 	}
@@ -670,9 +673,16 @@ func (self *WorldDnsHosts) RunCheck(ctx context.Context, now time.Time) error {
 		defer self.stateLock.Unlock()
 		self.alarms = append(self.alarms, WorldDnsAlarm{At: now, Reason: reason, Page: page})
 	}
+	return job
+}
+
+// One whole pass of production's mail records job at now, each step from the last as the taskworker chains them: the
+// networks whose checks are due, then the repairs.
+func (self *WorldDnsHosts) RunCheck(ctx context.Context, now time.Time) error {
+	job := self.checkJob(now)
 	var pass *model.MailDnsPass
 	for range self.settings.CheckStepMaxCount {
-		next, err := job.Run(ctx, root, pass, now)
+		next, err := job.Run(ctx, self.world.dnssec.root, pass, now)
 		if err != nil {
 			return err
 		}

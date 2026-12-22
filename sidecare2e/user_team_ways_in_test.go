@@ -268,6 +268,8 @@ func userTeam3ServerAddress(ctx context.Context, t testing.TB, closing *caseClos
 	service[3], own[2], own[3] = 53, own[2]+1, 7
 	if words, err := rack.run(ctx, "tun", "ip", netip.AddrFrom4(service).String()); err == nil {
 		t.Errorf("the server took an address of the team's services:\n%s", words)
+	} else if !strings.Contains(words+err.Error(), "holds the network's services") {
+		t.Errorf("ur tun ip refused an address of the team's services without saying so: %v\n%s", err, words)
 	}
 	address := netip.AddrFrom4(own).String()
 	if words, err := rack.run(ctx, "tun", "ip", address); err != nil || !strings.Contains(words, address) {
@@ -373,7 +375,9 @@ func TestE2eUserTeam3EnclaveJoinsUnderBen(t *testing.T) {
 		if !acl.ConfigSigner(laptopId, ben.MemberId) || acl.ConfigSigner(target.SidecarId, ben.MemberId) {
 			t.Error("the enclave holds the authority of its sponsor's devices")
 		}
-		userTeam3AssignAddresses(ctx, t, ana, laptopId, target.SidecarId)
+		// it took its own address as it started, and Ana gives Ben's laptop another
+		userTeam3AssignAddresses(ctx, t, ana, laptopId)
+		requireUserTeam3DeviceAddress(ctx, t, ana, laptopId, target.SidecarId)
 		clients, err := worldNetworkActiveClientIds(ctx, team.NetworkId)
 		if err != nil || len(clients) != 4 {
 			t.Errorf("the team has %d clients, want Ana's, Ben's two and the enclave's: %v", len(clients), err)
@@ -409,4 +413,43 @@ func newUserTeam3Sponsor(ctx context.Context, world *computeEnclaveWorld, team *
 	world.awaitStanding(ctx, standings, networkId)
 	approval := newComputeBudgetApproval(ctx, world.computeLedgerWorld, &WorldNetwork{T3Network: team.T3Network, Clients: devices})
 	return world.newSponsor(ctx, approval.requester, approval.approver, approval.records[0], approval.records[1], approval.gate)
+}
+
+// The admin's laptop reads an address of the team's devices for each of ids, no two the same, from the signed log.
+func requireUserTeam3DeviceAddress(ctx context.Context, t testing.TB, admin *sidecart3.T3Device, ids ...sidecar.Id) {
+	t.Helper()
+	follower := admin.Follower()
+	held := map[uint32]sidecar.Id{}
+	userRecoveryWait(ctx, t, "the devices' addresses in the team's log", func() (bool, error) {
+		state, head, _, err := follower.Client().ReadMemberView(ctx)
+		if err != nil {
+			return false, err
+		}
+		rows, err := sidecar.NewBridgeLedgerHeadRows(head, nil)
+		if err != nil {
+			return false, err
+		}
+		ledger, err := sidecar.OpenBridgeLedger(rows, &sidecar.BridgeLedgerReader{State: state, RepoKeyAt: follower.RepoKeyAt})
+		if err != nil {
+			return false, err
+		}
+		clear(held)
+		for _, id := range ids {
+			address := ledger.Address(id)
+			if address == nil {
+				return false, nil
+			}
+			held[address.HostBits] = id
+		}
+		return true, nil
+	})
+	if len(held) != len(ids) {
+		t.Errorf("%d devices share %d addresses", len(ids), len(held))
+	}
+	for bits, id := range held {
+		// the block's lower half is the devices', and its first /24 the services'
+		if bits < 1<<8 || 1<<15 <= bits {
+			t.Errorf("%s holds the address %d.%d of the block, which is no device's", id, bits>>8, bits&0xff)
+		}
+	}
 }

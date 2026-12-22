@@ -290,6 +290,8 @@ func TestE2eUserTool3ModelOfEachKind(t *testing.T) {
 
 		closing, name := world.closing, world.network.Name
 		closing.plant(map[string]string{"a letter's text": userTool3Canary, "an event's title": titles[0]})
+		closing.sealed(userToolPhone)
+		closing.registered(slices.Repeat([]string{userToolLaptop}, len(kinds))...)
 		closing.once("calendar event", sam.titles, titles...)
 		client := world.client(world.network.Owner())
 		awaitPassiveVaultT3(t, ctx, "the ledger to settle the seller's calls", func(ctx context.Context) (bool, error) {

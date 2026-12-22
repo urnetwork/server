@@ -250,7 +250,7 @@ func TestE2eUserHelp1Service(t *testing.T) {
 			safeDeskSay("s-report", "Support has it."))
 		report := help1SentOf(t, builder.ran(t, results, "s-report").Text).queued(t)
 		buildEntry := help1Filed(ctx, t, desk.desktop, "", "builder: "+userHelpBuildText)
-		help1Bundle(t, "the log the workspace was sent", service.attachment(ctx, t, buildEntry))
+		help1Bundle(t, "the log the workspace was sent", service.attachment(ctx, t, buildEntry), "daemon.started")
 		if item, body := service.shown(ctx, t, buildEntry); item.Tier != string(sidecar.SupportTierAgent) || body.ClientRef != report ||
 			body.Text != userHelpBuildText || body.Sender.Agent != "builder" || body.Sender.Where != "this device" || body.Sender.Tainted {
 			t.Fatalf("the workspace holds the agent's report as %+v from %+v", item, body.Sender)

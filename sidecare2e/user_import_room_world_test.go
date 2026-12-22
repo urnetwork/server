@@ -64,6 +64,8 @@ type userImportRoomWorldSettings struct {
 	ApprovalTimeout time.Duration
 	// Turns on the person's mail.
 	Mail bool
+	// Grants their policy has from its first save, beside the mail's.
+	MailGrants []string
 	// Signs the person in to a ChatGPT plan at their desk.
 	Plan bool
 	// Lets the desk's classifier decide what its gate gives it.
@@ -163,7 +165,7 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	tool := defaultUserToolWorldSettings()
 	tool.Name, tool.Timeout = settings.Name, settings.Timeout
 	tool.StartCompute = self.startCompute
-	tool.Mail, tool.Person, tool.Models = settings.Mail, settings.Person, settings.Models
+	tool.Mail, tool.MailGrants, tool.Person, tool.Models = settings.Mail, settings.MailGrants, settings.Person, settings.Models
 	tool.ConfigureWorld = func(world *WorldSettings) {
 		world.AutoApprovals = settings.Auto
 		if settings.ConfigureWorld != nil {
@@ -759,7 +761,7 @@ func (self *userImportRoomWorld) finishClose(ctx context.Context, t testing.TB, 
 	}
 	self.expectUnanswered(t, closing, rooms...)
 	closing.Effects().Read("enclave", func(context.Context) ([]string, error) { return made(self.everyRoom()), nil })
-	self.expectKeptAuthKeys(t)
+	self.expectEnrollmentKeys(t)
 	closing.leaveOut("the case moves none of the transfer ledger, and reads its compute charges where it makes any", sidecartest.CaseCheckMoney)
 	closing.leaveOut("each launch reads the enclave's admission in the log against the broker's row", sidecartest.CaseCheckRecord)
 	closing.finish(ctx, t)

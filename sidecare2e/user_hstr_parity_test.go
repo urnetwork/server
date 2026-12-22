@@ -183,7 +183,7 @@ func hstr17Rows(days *userTool3Days) []*hstr17Row {
 			hstr17Step: &hstr17Step{command: "rg -n lantern {url}/app", name: "rg", args: map[string]any{"args": []string{"-n", "lantern", "{url}/app"}}}},
 		{line: "ur grep [-inF] <pattern> [path]", tier: read, first: []*hstr17Step{week},
 			hstr17Step: &hstr17Step{command: "grep -in LANTERN notes/week.md", name: "grep", args: map[string]any{"args": []string{"-in", "LANTERN", "notes/week.md"}}}},
-		{line: "ur find <pattern> [--path <path>]", tier: read, first: []*hstr17Step{week},
+		{line: "ur find <glob or words> [--path <path>]", tier: read, first: []*hstr17Step{week},
 			hstr17Step: &hstr17Step{command: "find '*.md' --path notes", name: "find", args: map[string]any{"pattern": "*.md", "path": "notes"}}},
 		{line: "ur ls [path]", tier: read, first: []*hstr17Step{week}, hstr17Step: &hstr17Step{command: "ls notes", name: "ls", args: map[string]any{"path": "notes"}}},
 		{line: "ur open <path or words>", tier: read, first: []*hstr17Step{week},

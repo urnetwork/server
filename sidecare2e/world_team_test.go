@@ -87,6 +87,9 @@ type WorldTeamSettings struct {
 	RoleMirrorPollInterval time.Duration
 	// How long a tagged admission lives, its not_after from its filing: 30 days, inside §7.8's 90.
 	TaggedAdmissionLife time.Duration
+	// The team has no directory until the test files it with fileDirectory: a team whose logs do not exist yet keeps
+	// recording, each member in their own vault (RECORD.md's D-RECORD-4).
+	LateDirectory bool
 	// Makes the team of the person's own network, on the team tier: a case whose person does both in the app. nil posts
 	// team-create and grants the tier (World.createTeam).
 	Create func(ctx context.Context, person *WorldPerson, networkName string) (*model.CreateNetworkTeamResult, error)
@@ -365,8 +368,10 @@ func (self *World) AddTeamNetwork(ctx context.Context, settings *WorldTeamSettin
 			return nil, fmt.Errorf("%s's first ACL document: %w", settings.Name, err)
 		}
 	}
-	if err := team.fileDirectory(ctx, clients[0]); err != nil {
-		return nil, err
+	if !settings.LateDirectory {
+		if err := team.fileDirectory(ctx, clients[0]); err != nil {
+			return nil, err
+		}
 	}
 	return team, nil
 }
