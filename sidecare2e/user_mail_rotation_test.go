@@ -46,6 +46,8 @@ func TestE2eUserMail3Rotation(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserMailSdkWorld(t, closing, func(settings *WorldSettings) {
 			settings.Blocks = append(settings.Blocks, WorldBlockSmtpedge)
+			// Sam makes five addresses here in one day, and Community takes three. The limit has cases of its own.
+			settings.T3.SidecarLimits.LimitKeyValues["mail_burner_creates_per_day"] = 10
 		})
 		defer world.Close()
 		defer space.Close()
