@@ -340,7 +340,7 @@ func closeUserDay1(ctx context.Context, t testing.TB, closing *caseClose, networ
 	screens.Reads("phone", "the day's spend", func(context.Context) (string, error) {
 		return phone.app.Compute().Spend(`{"by":"agent"}`)
 	})
-	screens.Says("phone", "the day's spend", strconv.FormatInt(userDaySpent, 10), string(sidecar.ComputeChargeKindWebSearch))
+	screens.Says("phone", "the day's spend", strconv.FormatInt(userDaySpent, 10), string(sidecar.ComputeChargeKindWebSearch.Service()))
 	closing.leaveOut("the desktop reads the day's signed steps from Dana's record as it writes the digest, each with its signer and in order",
 		sidecartest.CaseCheckRecord)
 	closing.finish(ctx, t)
