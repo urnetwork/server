@@ -132,7 +132,7 @@ func bw13Held(ctx context.Context, t testing.TB, device *bwApp) []string {
 	for _, folder := range []sidecar.MailFolder{sidecar.MailFolderAll, sidecar.MailFolderInbox, sidecar.MailFolderSpam, sidecar.MailFolderTrash} {
 		entries, err := listBwMessages(ctx, mail, folder)
 		if err != nil {
-			t.Fatalf("list the %s's %s: %v", device.Name, folder, err)
+			t.Fatalf("list the %s's mail folder %d: %v", device.Name, folder, err)
 		}
 		for _, entry := range entries {
 			subjects = append(subjects, entry.Entry.GetSubject())

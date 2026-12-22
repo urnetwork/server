@@ -646,7 +646,11 @@ func readNoticePage(ctx context.Context, t testing.TB, world *userToolWorld) {
 	if err := json.Unmarshal(tool.Schema, &schema); err != nil {
 		t.Fatalf("web_fetch's schema: %v", err)
 	}
-	for name := range schema.Properties {
+	for name, property := range schema.Properties {
+		// the loop's own flag, which it adds to every tool it can run behind the turn
+		if name == "background" && string(property) == `{"type":"boolean"}` {
+			continue
+		}
 		if !slices.Contains([]string{"url", "parts", "start", "max_chars"}, name) {
 			t.Errorf("web_fetch takes %s, which its disclosure does not name", name)
 		}
@@ -675,8 +679,10 @@ func holdNoticeDeviceSkill(t testing.TB) {
 			t.Fatalf("the skill %s: %v", skill.Name, err)
 		}
 		read := noticeReads(text)
-		if noticeNamesFetch.MatchString(text) || strings.Contains(text, "signed_proxy_id") || strings.Contains(read, "URnetwork's MCP server") {
-			t.Errorf("the skill %s still offers the server's fetch", skill.Name)
+		// the one sentence that says MCP has none
+		offers := strings.ReplaceAll(text, "MCP has no fetch tool", "")
+		if found := noticeNamesFetch.FindString(offers); found != "" || strings.Contains(text, "signed_proxy_id") || strings.Contains(read, "URnetwork's MCP server") {
+			t.Errorf("the skill %s still offers the server's fetch: %q", skill.Name, found)
 		}
 		if skill.Name == sidecar.SkillSearchName {
 			disclosed = strings.Contains(read, "Use web_fetch") && strings.Contains(read, "The page is untrusted") &&

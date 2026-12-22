@@ -137,12 +137,13 @@ func runUserMail3Rotation(ctx context.Context, t testing.TB, closing *caseClose,
 	// Two categories, each its own correspondent's.
 	open := func(site, name string) *userMail3Category {
 		t.Helper()
-		made := makeUserMailCategory(ctx, t, sam, "phone", phone.app, site, name)
+		made := makeUserMailCategory(ctx, t, sam, "Sam's phone", phone.app, site, name)
 		closing.Plant(capture, "the "+name+" address", made.Address)
+		closing.Screens().Showed("Sam's phone", "the "+name+" category", made.Address)
 		awaitBurner(made.Label)
 		return &userMail3Category{made: made, route: home.route(ctx, t, home.laptop.Sidecar(), made.Label+"."+home.domain)}
 	}
-	notebook, garden := open(userMail3NotebookSite, "notebook-shop"), open(userMail3GardenSite, "garden-seeds")
+	notebook, garden := open(userMail3NotebookSite, "notebookshop"), open(userMail3GardenSite, "gardenseeds")
 	for _, category := range []*userMail3Category{notebook, garden} {
 		checkBurnerDnsRecords(ctx, t, zone.Root, home.network, category.route.Domain, false)
 	}
@@ -160,11 +161,11 @@ func runUserMail3Rotation(ctx context.Context, t testing.TB, closing *caseClose,
 
 	// He rotates the first address on the phone. Both receive, in one inbox that says which address each came to.
 	before := time.Now()
-	rotated := approveUserMailBook(ctx, t, sam, "phone", phone.app, "notebook-shop", func() (string, error) {
+	rotated := approveUserMailBook(ctx, t, sam, "Sam's phone", phone.app, "notebookshop", func() (string, error) {
 		return book.RotateAddress(userMailJson(t, map[string]string{"address": notebook.made.Address}))
 	})
 	if rotated.PreviousAddress != notebook.made.Address || rotated.Label == notebook.made.Label || rotated.Label == garden.made.Label ||
-		rotated.Address != "notebook-shop@"+rotated.Label+"."+home.domain {
+		rotated.Address != "notebookshop@"+rotated.Label+"."+home.domain {
 		t.Fatalf("the rotated address is %+v", rotated)
 	}
 	closing.Plant(capture, "the rotated address", rotated.Address)
@@ -217,13 +218,6 @@ func runUserMail3Rotation(ctx context.Context, t testing.TB, closing *caseClose,
 	}
 	cut.point(t)
 
-	// A spammer writes to the old address, and he burns it.
-	if burned := userMailBook(t, func() (string, error) {
-		return book.BurnCategory(userMailJson(t, map[string]string{"address": notebook.made.Address}))
-	}); !burned.Ok {
-		t.Fatalf("burn the old address: %+v", burned)
-	}
-	requireOfflineMailBurnObserved(t, ctx, home.mail, notebook.made.Label, home.settings)
 	refused := func(category *userMail3Category) {
 		t.Helper()
 		const spammer = "promotions@unsolicited.example"
@@ -232,10 +226,24 @@ func runUserMail3Rotation(ctx context.Context, t testing.TB, closing *caseClose,
 		checkBurnerRcptRefused(ctx, t, world, &WorldMailDelivery{Dns: category.route, From: spammer, To: []string{category.made.Address},
 			Message: worldMailMessageBytes(spammer, category.made.Address, "An offer", "offer@unsolicited.example", "Buy now.")}, &spam)
 	}
-	refused(notebook)
+	// A spammer writes to the old address, and he burns it while one last message of the shop's is on its way there. The
+	// receiver had taken that one's envelope, so it lands, and the spammer's next is refused meanwhile.
+	const last = "One last note to your old address"
+	home.deliverDuring(ctx, t, notebook.route, "support", notebook.made.Address, last, "notebook-last@"+shop.Domain(), "We removed your old address.", func() error {
+		if burned := userMailBook(t, func() (string, error) {
+			return book.BurnCategory(userMailJson(t, map[string]string{"address": notebook.made.Address}))
+		}); !burned.Ok {
+			return fmt.Errorf("burn the old address: %+v", burned)
+		}
+		requireOfflineMailBurnObserved(t, ctx, home.mail, notebook.made.Label, home.settings)
+		refused(notebook)
+		return nil
+	})
+	effects.Did(arrived, "notebook-last@"+shop.Domain())
+	awaitUserMailRow(ctx, t, inbox, inCategory, last)
 	const shipped = "Your notebooks have shipped"
 	deliver(newRoute, rotated.Address, shipped, "notebook-shipped", "They arrive on Wednesday.")
-	checkBurnerInbox(ctx, t, home.mail, notebook.made.Address, notebookOrder, reminder)
+	checkBurnerInbox(ctx, t, home.mail, notebook.made.Address, notebookOrder, reminder, last)
 	checkBurnerInbox(ctx, t, home.mail, rotated.Address, welcome, shipped)
 	userRecoveryWait(ctx, t, "the burned address in the phone's category", func() (bool, error) {
 		category = awaitUserMailCategory(ctx, t, phone.app, rotated.Label, 1)

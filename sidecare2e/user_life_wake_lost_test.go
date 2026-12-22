@@ -57,6 +57,10 @@ func (self *life7Network) addPhone(ctx context.Context, t testing.TB, world *Wor
 	if _, err := device.app.Core().ConfigFollower().Client().WaitFor(ctx, self.network.Owner().Follower().Client().Pin().GetVersion()); err != nil {
 		t.Fatal(err)
 	}
+	// a repo older than the phone: the laptop hands the phone its key once it is let in
+	awaitPassiveVaultT3(t, ctx, name+"'s key for the reports", func(context.Context) (bool, error) {
+		return device.app.Core().GkmRepoKeyHeld(self.repoId), nil
+	})
 	phone := openLife7Phone(ctx, t, world, device, name, platform)
 	phone.lease(ctx, t, self.repoId, "reports")
 	return phone
@@ -149,7 +153,12 @@ func TestE2eUserLife7TwoNetworks(t *testing.T) {
 			network.phone.rest(ctx, t)
 		}
 		bodies := map[*life7Network]string{home: "The stove is mended.", work: "The workshop starts at nine."}
-		files, done := map[*life7Network]*sidecar.EvsFileInfo{}, make(chan func(), len(networks))
+		type written struct {
+			network *life7Network
+			file    *sidecar.EvsFileInfo
+			err     error
+		}
+		files, done := map[*life7Network]*sidecar.EvsFileInfo{}, make(chan written, len(networks))
 		for _, network := range networks {
 			evs, err := network.network.Owner().EvsClient()
 			if err != nil {
@@ -157,16 +166,15 @@ func TestE2eUserLife7TwoNetworks(t *testing.T) {
 			}
 			go func() {
 				file, err := life7Write(ctx, evs.Repo(network.repoId), bodies[network])
-				done <- func() {
-					if err != nil {
-						t.Fatalf("write %s's report: %v", network.name, err)
-					}
-					files[network] = file
-				}
+				done <- written{network: network, file: file, err: err}
 			}()
 		}
 		for range networks {
-			(<-done)()
+			report := <-done
+			if report.err != nil {
+				t.Fatalf("write %s's report: %v", report.network.name, report.err)
+			}
+			files[report.network] = report.file
 		}
 		for _, network := range networks {
 			network.phone.wantReport(ctx, t, network.repoId, files[network], pushservice.WakeSettledSent, 1)
