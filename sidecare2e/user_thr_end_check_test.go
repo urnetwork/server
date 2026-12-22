@@ -7,7 +7,6 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
