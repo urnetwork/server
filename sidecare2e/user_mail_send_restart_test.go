@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/mail"
 	"os"
@@ -209,7 +210,7 @@ func TestE2eUserMailSendAcrossEdgeRestart(t *testing.T) {
 		if err := world.Restart(WorldBlockSmtpedge); err != nil {
 			t.Fatalf("restarting the SMTP edge before it writes the envelope: %v", err)
 		}
-		result := awaitUserMailControlSend(ctx, t, control, *queued.SendId, settings.Mail)
+		result := awaitUserMailControlSend(ctx, t, world, owner, control, *queued.SendId, settings.Mail)
 		if result.Domain != shop.Domain() || sidecar.SmtpTlsLevel(result.TlsLevel) != sidecar.SmtpTlsLevelDane {
 			t.Fatalf("the restarted edge did not deliver to the authenticated MX: %+v", result)
 		}
@@ -429,7 +430,7 @@ func submitApprovedUserMail(ctx context.Context, t testing.TB, control *sidecar.
 }
 
 // Polls the application's durable per-domain result across the edge restart.
-func awaitUserMailControlSend(ctx context.Context, t testing.TB, control *sidecar.DaemonClient, sendId sidecar.Id, settings *WorldMailSettings) *sidecar.DaemonMailDomainOutcome {
+func awaitUserMailControlSend(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, control *sidecar.DaemonClient, sendId sidecar.Id, settings *WorldMailSettings) *sidecar.DaemonMailDomainOutcome {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, settings.Timeout)
 	defer cancel()
@@ -448,7 +449,12 @@ func awaitUserMailControlSend(ctx context.Context, t testing.TB, control *sideca
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("the application's send result did not become sent: %+v, %v (%v)", reply, err, ctx.Err())
+			lines := slices.DeleteFunc(world.SidecarLogLines(device.Name), func(line string) bool {
+				return !strings.Contains(line, "smtp") && !strings.Contains(line, "mail")
+			})
+			last, _ := json.Marshal(reply)
+			t.Fatalf("the application's send result did not become sent: %s, %v (%v); %s's mail lines:\n%s",
+				last, err, ctx.Err(), device.Name, strings.Join(lines, "\n"))
 		case <-time.After(settings.RetryInterval):
 		}
 	}
