@@ -85,8 +85,8 @@ type directComputeWorld struct {
 	serviceLog     *sidecartest.PrivacyCapture
 	authorizeCount atomic.Int64
 	// What a case adds to the broker from its next start on, such as the enclave routes it serves.
-	edits []func(host *sidecarhost.ServiceHost, deps *computeservice.ComputeEngineDeps, test *computeservice.ComputeEngineTestDeps)
-	extension      *directComputeExtension
+	edits     []func(host *sidecarhost.ServiceHost, deps *computeservice.ComputeEngineDeps, test *computeservice.ComputeEngineTestDeps)
+	extension *directComputeExtension
 }
 
 // What a case adds to the direct world before its broker starts. A nil member adds nothing.
