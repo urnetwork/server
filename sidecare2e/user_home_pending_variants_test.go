@@ -12,7 +12,3 @@ func runUserHome9Island(t *testing.T, run *userVariantRun) {
 func runUserHome9Store(t *testing.T, run *userVariantRun) {
 	t.Skipf("%s on %s: the journey is not written yet", run.Case, run.Variant)
 }
-
-func runUserHome11Island(t *testing.T, run *userVariantRun) {
-	t.Skipf("%s on %s: the journey is not written yet", run.Case, run.Variant)
-}

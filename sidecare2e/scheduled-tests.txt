@@ -281,6 +281,7 @@ user stack default sidecare2e TestE2eUserModel5
 user stack default sidecare2e TestE2eUserModel5ProviderLeaves
 user stack store sidecare2e TestE2eUserHome10 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome10 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome11 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserLife2
 user stack hosted sidecare2e TestE2eUserWeb6
 user stack two-versions sidecare2e TestE2eUserLife6
