@@ -816,9 +816,17 @@ func enrollUserStartSelectionNetwork(ctx context.Context, t testing.TB, native *
 // The signed binding the API holds for the device a native `ur` says it is in the network.
 func readUserStartSelectionBinding(ctx context.Context, t testing.TB, native *s5NativeUr, networkId server.Id, name string) *sidecar.SidecarIdentityBinding {
 	t.Helper()
+	return awaitUserStartSelectionBinding(ctx, t, func(ctx context.Context) ([]userStartSelectionStatus, error) {
+		return readUserStartSelectionNetworks(ctx, native)
+	}, networkId, name)
+}
+
+// The binding of the device whose daemon answers read, once it names one in the network.
+func awaitUserStartSelectionBinding(ctx context.Context, t testing.TB, read func(ctx context.Context) ([]userStartSelectionStatus, error), networkId server.Id, name string) *sidecar.SidecarIdentityBinding {
+	t.Helper()
 	var deviceId sidecar.Id
 	if err := s5Wait(ctx, func() error {
-		status, err := readUserStartSelectionNetworks(ctx, native)
+		status, err := read(ctx)
 		if err != nil {
 			return err
 		}

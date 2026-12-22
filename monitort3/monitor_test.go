@@ -42,12 +42,35 @@ func TestT3MonitorSourceWithoutARole(t *testing.T) {
 	if err := source.SetReadable(t.Context(), "compute_charge", false); !errors.Is(err, ErrT3MonitorSourceNoRole) {
 		t.Fatal(err)
 	}
-	outage := errors.New("synthetic outage")
-	source.SetOutage(outage)
-	if _, err := source.PostgreSQL(t.Context(), "SELECT 1"); !errors.Is(err, outage) || len(source.Queries()) != 1 {
-		t.Fatalf("%d queries: %v", len(source.Queries()), err)
-	}
 	if err := source.Close(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A fault acts on the queries it names, in the order planned, as often as it was asked to, and counts them.
+func TestT3MonitorSourceFaults(t *testing.T) {
+	source, err := NewT3MonitorSource(t.Context(), &T3MonitorSourceSettings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outage := errors.New("synthetic outage")
+	charges := source.AddFault(T3MonitorFaultArgs{Part: "charges */", Count: 2, Err: outage})
+	all := source.AddFault(T3MonitorFaultArgs{})
+	for i, want := range []struct {
+		query string
+		err   error
+	}{
+		{query: "/* charges */ SELECT 1", err: outage},
+		{query: "/* charges-schema */ SELECT 1", err: ErrT3MonitorFault},
+		{query: "/* charges */ SELECT 1", err: outage},
+		{query: "/* charges */ SELECT 1", err: ErrT3MonitorFault},
+	} {
+		if _, err := source.PostgreSQL(t.Context(), want.query); !errors.Is(err, want.err) {
+			t.Errorf("query %d: %v, want %v", i+1, err, want.err)
+		}
+	}
+	all.Clear()
+	if source.take("SELECT 1") != nil || charges.ActedCount() != 2 || all.ActedCount() != 2 || len(source.Queries()) != 5 {
+		t.Fatalf("the faults acted %d and %d times on %d queries", charges.ActedCount(), all.ActedCount(), len(source.Queries()))
 	}
 }

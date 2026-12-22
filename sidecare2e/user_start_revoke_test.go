@@ -76,6 +76,10 @@ func runUserHostedRevoke(t *testing.T, laptopApp bool) {
 		}
 		ctx, cancel := world.StepContext(t.Context(), stepTimeout)
 		defer cancel()
+		if err := closing.Surprises().Expect("removing the lost phone ends its sessions, and one the laptop was still opening with it logs so",
+			sidecartest.CaseSurpriseError, `^\[tls\].* completeHandshake failed: context canceled$`, 0, 4); err != nil {
+			t.Fatal(err)
+		}
 		network, err := world.AddNetwork(ctx, "dana-lost-phone", 1, nil)
 		if err != nil {
 			world.FailProgress(t, "open Dana's hosted network", err, nil)
@@ -129,6 +133,8 @@ func runUserHostedRevoke(t *testing.T, laptopApp bool) {
 		for _, files := range []*sdk.SidecarEvs{phoneFiles, witness} {
 			checkUserRevokeFile(t, readUserRevokeFile(ctx, t, files, sdkRepo, path), initial, survivor.SidecarId, before)
 		}
+		closing.Screens().Showed("lost phone", "note before the loss", string(readUserRevokeFile(ctx, t, phoneFiles, sdkRepo, path).Data))
+		closing.Screens().Says("lost phone", "note before the loss", beforeLine)
 		oldKey, err := laptop.Gkm.CurrentRepoKey(ctx, repoId)
 		if err != nil || oldKey == nil || phone.app.Core().GkmHeldKey(repoId, oldKey.Generation()) == nil {
 			t.Fatalf("the phone did not hold the pre-revocation generation: %v", err)
@@ -227,7 +233,7 @@ func runUserHostedRevoke(t *testing.T, laptopApp bool) {
 		if len(chain) != 1 || chain[0].header.Kind != protocol.EvsRecordKind_EVS_RECORD_CHECKPOINT {
 			t.Fatal("the new write did not leave a signed checkpoint under the removal generation")
 		}
-		checkUserRevokeFile(t, readUserRevokeFile(ctx, t, witness, sdkRepo, path), latest, survivor.SidecarId, after)
+		checkUserRevokeFile(t, awaitUserRevokeFile(ctx, t, witness, sdkRepo, path, latest), latest, survivor.SidecarId, after)
 		t.Logf("the independent app verified commit %d under removal generation %d after signed revocation %d", latest.Version, key.Generation(), revokedAt)
 		if laptopApp {
 			checkUserStart4Generation(ctx, t, owner, repoId, oldKey, key, lost.SidecarId, observer.app.Core().Identity().SidecarId)
@@ -514,6 +520,18 @@ func readUserRevokeFile(ctx context.Context, t testing.TB, files *sdk.SidecarEvs
 		t.Fatal(ctx.Err())
 		return nil
 	}
+}
+
+// The app's file once it shows ack's version: evs's cache learns of a push after its reply (§11.9), so an ordinary read
+// may show the version before it for a moment.
+func awaitUserRevokeFile(ctx context.Context, t testing.TB, files *sdk.SidecarEvs, repoId *sdk.Id, path string, ack *sidecar.EvsWriteResult) *sdk.SidecarBytes {
+	t.Helper()
+	var read *sdk.SidecarBytes
+	userRecoveryWait(ctx, t, fmt.Sprintf("the app's file at version %d", ack.PathVersion), func() (bool, error) {
+		read = readUserRevokeFile(ctx, t, files, repoId, path)
+		return !read.Ok || int64(ack.PathVersion) <= read.Version, nil
+	})
+	return read
 }
 
 // Checks both the contents and the exact signed version of the writer's file.

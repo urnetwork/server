@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -71,6 +72,13 @@ type userImportRoomWorld struct {
 	// The name the Get under way was given, and each import's by its enclave.
 	importing string
 	names     map[sidecar.Id]string
+	// What the room image ships and the release read of each pack (user_import_placed_test.go).
+	imageSkills map[string]string
+	switches    []sidecar.ProgramImportSwitchesForTest
+	// Each card an import's Get, update or removal put on the phone, until takeCards.
+	asked []*sdk.SidecarApprovalItem
+	// Dana's two devices' verified policy.
+	policies []*computetest.FakePolicyDevice
 }
 
 func defaultUserImportRoomWorldSettings() *userImportRoomWorldSettings {
@@ -206,7 +214,7 @@ func (self *userImportRoomWorld) roomExtension(world *computeLedgerWorld) *encla
 		client:     world.apiClient,
 		configure: func(room *enclaveRoom, settings *sidecar.SidecarSettings) {
 			made := &userImportRoom{world: self, room: room, served: make(chan struct{})}
-			if err := errors.Join(made.prepare(self.executable), made.configure(settings)); err != nil {
+			if err := errors.Join(made.prepare(self.executable), made.placeImageSkills(), made.configure(settings)); err != nil {
 				world.t.Errorf("prepare %s: %v", room.id, err)
 			}
 			self.stateLock.Lock()
@@ -281,6 +289,7 @@ func (self *userImportRoomWorld) chooseModels(ctx context.Context, t testing.TB)
 		if err := policy.Fetcher.Fetch(ctx); err != nil {
 			t.Fatal(err)
 		}
+		self.policies = append(self.policies, policy)
 		infer, err := sidecar.NewEnrolledDirectInferForTest(&sidecar.EnrolledDirectInferTestArgs{
 			Device: core, Policy: policy.Gate, PolicyStore: policy.Store, BrokerHttp: self.compute.apiClient(),
 			Egress:        &directFixtureEgress{provider: self.compute.provider, exitId: sidecar.NewId()},
@@ -455,7 +464,7 @@ func (self *userImportRoomSource) Decide(ctx context.Context, canonical []byte) 
 	if verdict == "" {
 		verdict = sdk.SidecarDecisionApprove
 	}
-	if err := self.world.decideOnPhone(ctx, pending.ApprovalId, verdict, nil); err != nil {
+	if err := self.world.decideOnPhone(ctx, pending.ApprovalId, verdict, self.world.keepCard); err != nil {
 		return nil, err
 	}
 	decision, err := self.record.Approvals().Decision(ctx, pending.ApprovalId)
@@ -471,7 +480,10 @@ func (self *userImportRoomSource) Decide(ctx context.Context, canonical []byte) 
 var _ sidecar.ProgramImportRoomsForTest = (*userImportRoomWorld)(nil)
 
 func (self *userImportRoomWorld) ImportImage() *sidecar.ProgramImportImageForTest {
-	return &sidecar.ProgramImportImageForTest{Root: sidecar.ProgramSha256(self.enclaves.image.PayloadRootSha256)}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return &sidecar.ProgramImportImageForTest{Root: sidecar.ProgramSha256(self.enclaves.image.PayloadRootSha256),
+		Skills: slices.Sorted(maps.Keys(self.imageSkills)), Switches: slices.Clone(self.switches)}
 }
 
 func (self *userImportRoomWorld) ReserveImport(ctx context.Context, claim sidecar.ProgramImportClaimForTest) (sidecar.ProgramImportLeaseForTest, error) {
@@ -554,20 +566,8 @@ func (self *userImportRoomWorld) bind(ctx context.Context, binding sidecar.Progr
 	return errors.New("the binding names no room")
 }
 
-// What IMP-9 and IMP-12 to IMP-19 ask of a room, which no case here has built.
+// What a case may ask of a room that none here has built.
 var errUserImportRoomUnbuilt = errors.New("this world's rooms do not do that")
-
-func (self *userImportRoomWorld) ImportArchive(context.Context, sidecar.EnclaveLifecycleTarget, sidecar.Id, sidecar.ProgramSha256, int64) ([]byte, error) {
-	return nil, errUserImportRoomUnbuilt
-}
-
-func (self *userImportRoomWorld) RestoreImport(context.Context, sidecar.EnclaveLifecycleTarget, sidecar.ProgramSha256) (sidecar.ProgramSha256, error) {
-	return sidecar.ProgramSha256{}, errUserImportRoomUnbuilt
-}
-
-func (self *userImportRoomWorld) EraseImport(context.Context, sidecar.EnclaveLifecycleTarget, sidecar.ProgramSha256) error {
-	return errUserImportRoomUnbuilt
-}
 
 func (self *userImportRoomWorld) ImportRepository(context.Context, sidecar.ProgramImportBindingForTest, sidecar.Id) (sidecar.ProgramImportRepositoryForTest, error) {
 	return nil, errUserImportRoomUnbuilt

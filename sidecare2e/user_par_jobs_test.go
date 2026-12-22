@@ -186,7 +186,7 @@ func (self *userParBuilder) testSlowTests(t testing.TB) {
 	defer second.Release()
 	defer third.Release()
 	base := self.desk.versions(self.ctx, t, self.repoId, "README.md")["README.md"]
-	started := self.desk.script(t, self.prompted(prompt, userParBash("tests", command, `,"timeout_s":1800`)))
+	started := self.desk.planned(t, self.prompted(prompt, userParBash("tests", command, `,"timeout_s":1800`)))
 	from := self.prompt(t, prompt)
 	gate.await(self.ctx, t)
 	head := self.desk.canary("ok example.com/build1/parse 0.21s")
@@ -288,7 +288,7 @@ func (self *userParBuilder) testStopped(t testing.TB) {
 	bridge, stopping := computetest.NewScriptedStall(0), computetest.NewScriptedStall(0)
 	defer bridge.Release()
 	defer stopping.Release()
-	self.desk.script(t, self.prompted(prompt, userParBash("soak", command, `,"background":true`)),
+	self.desk.planned(t, self.prompted(prompt, userParBash("soak", command, `,"background":true`)),
 		self.after("soak", &computetest.ScriptedTurn{Stall: bridge, ToolCalls: []*computetest.ScriptedToolCall{userParEvsRead("meanwhile", self.repoId, "README.md")}}))
 	from := self.prompt(t, prompt)
 	job := self.awaitJob(t, from, "soak", "the soak to start as a job", userParJobStarted)
@@ -332,7 +332,7 @@ func (self *userParBuilder) testNine(t testing.TB) {
 	}
 	stall := computetest.NewScriptedStall(0)
 	defer stall.Release()
-	script := self.desk.script(t, self.prompted(prompt, calls...),
+	script := self.desk.planned(t, self.prompted(prompt, calls...),
 		self.after(ids[count-1], &computetest.ScriptedTurn{Stall: stall, Text: []string{"Nine reads are under way."}}))
 	from := self.prompt(t, prompt)
 	self.awaitStall(self.ctx, t, stall)
@@ -377,7 +377,7 @@ func (self *userParBuilder) testEndedTurn(t testing.TB) {
 	const prompt, command = "Check the build in the background, and tell me when it's done.", "go build ./..."
 	const waiting, answer = "The build is running. I'll tell you when it ends.", "The build is done."
 	gate := self.machine.container.hold(t, command)
-	script := self.desk.script(t, self.prompted(prompt, userParBash("build", command, `,"background":true`)),
+	script := self.desk.planned(t, self.prompted(prompt, userParBash("build", command, `,"background":true`)),
 		self.after("build", &computetest.ScriptedTurn{Text: []string{waiting}}),
 		self.told("Job result\n", &computetest.ScriptedTurn{Text: []string{answer}}))
 	from := self.prompt(t, prompt)
@@ -405,7 +405,7 @@ func (self *userParBuilder) testHardStop(t testing.TB) {
 	gate := self.machine.container.hold(t, command)
 	stall := computetest.NewScriptedStall(0)
 	defer stall.Release()
-	script := self.desk.script(t, self.prompted(prompt, userParBash("vet", command, `,"timeout_s":8`)),
+	script := self.desk.planned(t, self.prompted(prompt, userParBash("vet", command, `,"timeout_s":8`)),
 		self.next(&computetest.ScriptedTurn{Stall: stall, Text: []string{"Vet is still going."}}))
 	from := self.prompt(t, prompt)
 	gate.await(self.ctx, t)
@@ -442,7 +442,7 @@ func (self *userParBuilder) testWaits(t testing.TB) {
 	gates := map[string]*userParGate{"one": container.hold(t, "cat one.txt"), "two": container.hold(t, "cat two.txt")}
 	bridge := computetest.NewScriptedStall(0)
 	defer bridge.Release()
-	self.desk.script(t, self.prompted(prompt, userParBash("one", "cat one.txt", `,"background":true`), userParBash("two", "cat two.txt", `,"background":true`)),
+	self.desk.planned(t, self.prompted(prompt, userParBash("one", "cat one.txt", `,"background":true`), userParBash("two", "cat two.txt", `,"background":true`)),
 		self.after("two", &computetest.ScriptedTurn{Stall: bridge, ToolCalls: []*computetest.ScriptedToolCall{userParEvsRead("while", self.repoId, "README.md")}}))
 	from := self.prompt(t, prompt)
 	jobIds := map[string]string{}
@@ -527,7 +527,7 @@ func (self *userParBuilder) testBehind(t testing.TB) {
 	stall := computetest.NewScriptedStall(0)
 	defer stall.Release()
 	note := self.desk.canary("the tables are generated") + "\n"
-	script := self.desk.script(t, self.prompted(prompt, userParBash("generate", command, `,"background":true`)),
+	script := self.desk.planned(t, self.prompted(prompt, userParBash("generate", command, `,"background":true`)),
 		self.after("generate", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{
 			userParJobCall("note", "edit", fmt.Sprintf(`{"path":"README.md","edits":[{"oldText":%q,"newText":%q}]}`, "build1 checks the parser", "build1 checks the parser. "+strings.TrimSpace(note)))}}),
 		self.next(&computetest.ScriptedTurn{Stall: stall, Text: []string{"The note is in."}}))

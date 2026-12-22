@@ -305,6 +305,9 @@ func (self *cacheStackWorld) addDana(ctx context.Context, name string, count int
 		if err == nil {
 			err = record.BindMemberReplica(caller.device.Follower().Client(), running.EvsClient())
 		}
+		if err == nil {
+			err = record.PrepareDirectWrites(ctx)
+		}
 		if err != nil {
 			self.t.Fatalf("bind the record on %s: %v", caller.device.Name, err)
 		}

@@ -157,8 +157,10 @@ func TestComputeDirectOverrunAsksAndPauses(t *testing.T) {
 			t.Fatalf("two overruns after the answer left %+v", status)
 		}
 
-		// Five calls, each charged whole and once whatever the network answered.
-		world.book(ctx, laptop.networkId(), 5)
+		// Five calls, each charged whole and once whatever the network answered, and the other network's one.
+		if booked := world.bookNetworks(ctx, laptop.networkId(), bystander.networkId()); booked != 5+1 {
+			t.Fatalf("%d charges were booked, want five and the other network's one", booked)
+		}
 		charges := world.chargesByOperation(ctx, laptop.device)
 		total, past := int64(0), int64(0)
 		for _, charge := range charges {
