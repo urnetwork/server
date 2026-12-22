@@ -192,9 +192,14 @@ type dueStack struct {
 	world    *World
 	network  *WorldNetwork
 	laptop   *sidecart3.T3Device
-	phone    *sdk.Sidecar
-	space    *sdk.NetworkSpace
-	model    *computetest.ScriptedModel
+	// her enclave where the case has one, its repository in this container's /workspace
+	build *sidecart3.T3Device
+	phone *sdk.Sidecar
+	// the phone under the app, and how its app opens on the test's clock
+	device    *userSdkPhone
+	openPhone func(testing.TB, *userSdkPhone) *sdk.Sidecar
+	space     *sdk.NetworkSpace
+	model     *computetest.ScriptedModel
 	// the answers scripted so far, over every model
 	scripted int
 	clock    *dueClock
@@ -216,6 +221,10 @@ type dueOptions struct {
 	Harness func(settings *sidecar.HarnessSettings)
 	// The zone the devices' own processes read. Nil takes Dana's, as on a desktop.
 	ProcessZone *time.Location
+	// Whether the network's phones may be woken.
+	Wake bool
+	// Whether Dana has an enclave, build1, with a repository in it.
+	Build bool
 }
 
 // The manifest's models: a strong worker, a strong one whose estimates run a
@@ -270,7 +279,11 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+			if options.Wake {
+				settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
+			}
+		})
 		defer world.Close()
 		defer space.Close()
 		privacy := newDuePrivacy(t, world)
@@ -295,15 +308,20 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 			t.Fatalf("enable Dana's hosted record vault: %v", err)
 		}
 		laptop := network.Owner()
+		var build *sidecart3.T3Device
+		if options.Build {
+			build = addDueBuild(ctx, t, network, adjust)
+		}
 		root := session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()
-		phone := openUserSdkPhoneWithApp(ctx, t, space, root, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+		openPhone := func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings, adjust)
 			if err != nil {
 				t.Fatalf("open Dana's phone on the test clock: %v", err)
 			}
 			return app
-		}, sdk.SidecarComponentEvs)
+		}
+		phone := openUserSdkPhoneWithApp(ctx, t, space, root, openPhone, sdk.SidecarComponentEvs)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, laptop, phone.app)
 		vaultId, err := createWorldMemberVault(ctx, network)
@@ -315,15 +333,25 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 		if _, err := core.ConfigFollower().Client().WaitFor(ctx, laptop.Follower().Client().Pin().GetVersion()); err != nil {
 			t.Fatalf("follow Dana's member vault on the phone: %v", err)
 		}
-		for _, device := range []*sidecar.Sidecar{core, laptop.Sidecar()} {
+		devices := []*sidecar.Sidecar{core, laptop.Sidecar()}
+		if build != nil {
+			devices = append(devices, build.Sidecar())
+		}
+		for _, device := range devices {
 			if err := device.SetInferLocalEngine(model); err != nil {
 				t.Fatal(err)
 			}
 		}
-		run(t, ctx, &dueStack{settings: settings, world: world, network: network, laptop: laptop, phone: phone.app, space: space, model: model,
+		run(t, ctx, &dueStack{settings: settings, world: world, network: network, laptop: laptop, build: build, phone: phone.app, device: phone, openPhone: openPhone,
+			space: space, model: model,
 			clock: clock, start: start, vaultId: vaultId, zonePath: zonePath,
 			phoneRecord: prepareUserBotFileRecord(ctx, t, core), laptopRecord: prepareUserBotFileRecord(ctx, t, laptop.Sidecar()),
 			privacy: privacy, qualification: qualification})
+		for _, call := range model.Calls() {
+			if call.Turn < 0 {
+				t.Errorf("a call to %s had no scripted answer:\n%s", call.Name, dueTail(call.Request))
+			}
+		}
 		if left := model.Remaining(); left != 0 {
 			t.Errorf("the run left %d of its scripted answers unused", left)
 		}
@@ -434,11 +462,25 @@ func (self *dueScript) turn(t testing.TB, text string, calls ...*computetest.Scr
 	if text != "" {
 		scripted.Text = []string{text}
 	}
-	if err := self.stack.model.Script(scripted); err != nil {
+	self.add(t, scripted)
+	return turn
+}
+
+// Adds an answer that never comes: the call ends with failure instead.
+func (self *dueScript) fail(t testing.TB, failure *sidecar.InferError) *dueTurn {
+	t.Helper()
+	turn := &dueTurn{index: self.stack.scripted, stall: computetest.NewScriptedStall(0)}
+	self.add(t, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: self.model}, Stall: turn.stall, Fail: failure})
+	return turn
+}
+
+// Puts a turn at the end of the script.
+func (self *dueScript) add(t testing.TB, turn *computetest.ScriptedTurn) {
+	t.Helper()
+	if err := self.stack.model.Script(turn); err != nil {
 		t.Fatal(err)
 	}
 	self.stack.scripted++
-	return turn
 }
 
 // Waits until the model holds this turn's request and returns that request.

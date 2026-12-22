@@ -19,6 +19,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // The login bug of DUE-1 to DUE-4, its fix and the test and note beside it.
@@ -95,22 +96,36 @@ func (self *dueEvents) read() ([]*sidecar.HarnessEvent, <-chan struct{}, error) 
 	return slices.Clone(self.received), self.changed, self.failure
 }
 
+// What Dana chooses for an agent she opens.
+type dueChoice struct {
+	Name   string   `json:"name"`
+	Model  string   `json:"model"`
+	Mentor string   `json:"mentor,omitempty"`
+	Tools  []string `json:"tools"`
+}
+
 // Opens a named agent on the phone and puts the broken login code in its workspace.
 func (self *dueStack) openPhoneAgent(ctx context.Context, t testing.TB, name, model string, tools ...string) (*dueAgent, func()) {
+	t.Helper()
+	return self.openPhoneChoice(ctx, t, &dueChoice{Name: name, Model: model, Tools: tools})
+}
+
+// The same with everything Dana chooses for it.
+func (self *dueStack) openPhoneChoice(ctx context.Context, t testing.TB, choice *dueChoice) (*dueAgent, func()) {
 	t.Helper()
 	parent := t.TempDir()
 	view, err := self.phone.NewHarness(fmt.Sprintf(`{"workspace_directory":%q,"mobile":true}`, parent))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return self.openAgent(ctx, t, view, self.phone.Core(), parent, name, model, tools...)
+	return self.openAgent(ctx, t, view, self.phone.Core(), parent, choice)
 }
 
 // Opens a named agent through an app's view of core's Harness, whose workspaces are made in parent.
-func (self *dueStack) openAgent(ctx context.Context, t testing.TB, view *sdk.SidecarHarness, core *sidecar.Sidecar, parent, name, model string,
-	tools ...string) (*dueAgent, func()) {
+func (self *dueStack) openAgent(ctx context.Context, t testing.TB, view *sdk.SidecarHarness, core *sidecar.Sidecar, parent string,
+	choice *dueChoice) (*dueAgent, func()) {
 	t.Helper()
-	spec, err := json.Marshal(map[string]any{"name": name, "model": model, "tools": tools})
+	spec, err := json.Marshal(choice)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,6 +232,34 @@ func (self *dueAgent) change(t testing.TB, change map[string]any) sidecar.Harnes
 		t.Fatal(err)
 	}
 	return next
+}
+
+// Changes the deadline defaults in Settings › Agents, as app shows them, and returns the new ones.
+func dueChangeDefaults(t testing.TB, app *sdk.Sidecar, change func(*sidecar.HarnessDeadlineDefaults)) sidecar.HarnessDeadlineDefaults {
+	t.Helper()
+	preferences := app.HarnessPreferences()
+	raw, err := preferences.Instructions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shown sidecar.HarnessInstructions
+	if err := json.Unmarshal([]byte(raw), &shown); err != nil || shown.Deadline == nil {
+		t.Fatalf("Settings shows no deadline defaults: %v", err)
+	}
+	before, err := json.Marshal(shown.Deadline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := *shown.Deadline
+	change(&changed)
+	next, err := json.Marshal(changed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := preferences.SetDeadlineDefaults(shown.VaultId.String(), string(before), string(next), true); err != nil {
+		t.Fatalf("change the defaults in Settings: %v", err)
+	}
+	return changed
 }
 
 // Whether event is a deadline event with this due time and source.
@@ -592,28 +635,7 @@ func TestE2eUserDue2(t *testing.T) {
 // proposes the same way.
 func TestE2eUserDue2Cap(t *testing.T) {
 	withDueStack(t, func(t testing.TB, ctx context.Context, stack *dueStack) {
-		preferences := stack.phone.HarnessPreferences()
-		raw, err := preferences.Instructions()
-		if err != nil {
-			t.Fatal(err)
-		}
-		var shown sidecar.HarnessInstructions
-		if err := json.Unmarshal([]byte(raw), &shown); err != nil || shown.Deadline == nil {
-			t.Fatalf("Settings shows no deadline defaults: %v", err)
-		}
-		before, err := json.Marshal(shown.Deadline)
-		if err != nil {
-			t.Fatal(err)
-		}
-		lowered := *shown.Deadline
-		lowered.ProposalCapMinutes = 60
-		next, err := json.Marshal(lowered)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := preferences.SetDeadlineDefaults(shown.VaultId.String(), string(before), string(next), true); err != nil {
-			t.Fatalf("lower the cap in Settings: %v", err)
-		}
+		lowered := dueChangeDefaults(t, stack.phone, func(defaults *sidecar.HarnessDeadlineDefaults) { defaults.ProposalCapMinutes = 60 })
 		awaitPassiveVaultT3(t, ctx, "the lower cap on Sam's laptop", func(ctx context.Context) (bool, error) {
 			current, err := stack.laptop.Sidecar().HarnessInstructions(ctx)
 			return err == nil && current.Deadline != nil && *current.Deadline == lowered, nil
@@ -929,5 +951,635 @@ func TestE2eUserDue3Weak(t *testing.T) {
 		}
 		stop(agent, last)
 		closeAgent()
+	})
+}
+
+// DUE-4's plan: DUE-3's, its first pass estimated to end just after 3:14.
+func dueDeliveryPlan(goal string) duePlan {
+	plan := dueOrderPlan("3:40 pm")
+	plan.Goal, plan.Estimate = goal, 15
+	for i := range plan.FirstPass {
+		plan.Steps[i].Estimate = 5
+	}
+	return plan
+}
+
+// Waits for the run's one first_pass event and returns its result.
+func (self *dueAgent) firstPass(ctx context.Context, t testing.TB) sidecar.HarnessPassResult {
+	t.Helper()
+	var result sidecar.HarnessPassResult
+	event, _ := self.await(ctx, t, "the first pass", func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventFirstPass })
+	var stage string
+	if !event.Decode("first_pass", &result) || !event.Decode("stage", &stage) || stage != "delivered" || result.Stage != "delivered" || result.Index != 0 {
+		t.Fatalf("first_pass says %q with %+v", stage, result)
+	}
+	return result
+}
+
+// How many first_pass events the run has sent.
+func (self *dueAgent) firstPasses(t testing.TB) int {
+	t.Helper()
+	received, _, err := self.events.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, event := range received {
+		if event.Type == sidecar.HarnessEventFirstPass {
+			count++
+		}
+	}
+	return count
+}
+
+// DUE-4. The first pass is delivered as soon as its checks pass, read by the mentor, told to her phone once, and only
+// then does the first later item come. A first pass whose checks fail is none of these.
+func TestE2eUserDue4(t *testing.T) {
+	executable := dueTerminal(t)
+	withDueOptions(t, &dueOptions{Wake: true}, func(t testing.TB, ctx context.Context, stack *dueStack) {
+		desktop, closeDesktop := stack.desktop(ctx, t, executable)
+		defer closeDesktop()
+		phone, closePhone := stack.sleepPhone(ctx, t)
+		defer closePhone()
+		const name = "dana-delivery"
+		choice := &dueChoice{Name: name, Model: dueWorker, Mentor: dueMentor, Tools: []string{"read", "write", "work_plan"}}
+		agent, closeAgent := desktop.openChoice(ctx, t, choice)
+		defer closeAgent()
+		stack.clock.advanceTo(t, stack.start)
+		script, mentor := stack.script(dueWorker), stack.script(dueMentor)
+		word := stack.privacy.word("Dana's request")
+		plan := dueDeliveryPlan("Fix the login bug " + word)
+		first := script.turn(t, "", dueCall(t, "plan", "work_plan", plan))
+		if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes. "+word); err != nil {
+			t.Fatal(err)
+		}
+		script.request(ctx, t, first)
+		done := plan.with(map[string]string{"1": "done", "2": "done", "3": "done"})
+		last := script.turn(t, "", dueWrite(t, "fix", dueLoginPath, dueLoginFixed), dueWrite(t, "test", dueTestPath, dueTestText),
+			dueWrite(t, "note", dueNotePath, dueNoteText), dueCall(t, "done", "work_plan", done))
+		first.stall.Release()
+		script.request(ctx, t, last)
+		if len(agent.card(t).Results) != 0 {
+			t.Fatal("the first pass was delivered before its last step ended")
+		}
+
+		// at 3:14 the last step ends and the checks pass: the mentor reads the checked state before anyone hears of it
+		stack.clock.advanceTo(t, stack.at(14))
+		opinion := "The fix compares the right way, and the empty password is covered. " + stack.privacy.word("the mentor's opinion")
+		review := mentor.turn(t, opinion)
+		report := script.turn(t, "The right password signs in again.")
+		last.stall.Release()
+		asked := mentor.request(ctx, t, review)
+		if text := dueText(asked); !strings.Contains(text, "Review this first pass against the person's request.") || !strings.Contains(text, plan.Done) {
+			t.Fatalf("the mentor was asked:\n%s", dueTail(asked))
+		}
+		if len(asked.Tools) != 0 {
+			t.Fatalf("the mentor was given %d tools", len(asked.Tools))
+		}
+		if report.taken() || agent.firstPasses(t) != 0 || len(agent.card(t).Results) != 0 {
+			t.Fatal("the first pass was shown before the mentor read it")
+		}
+		phone.wantNone(ctx, t)
+
+		// what stood on the laptop's card at the moment the phone's vendor was asked to wake it
+		harness, err := stack.laptop.Sidecar().Harness()
+		if err != nil {
+			t.Fatal(err)
+		}
+		atWake := make(chan *sidecar.HarnessRunCard, 1)
+		phone.vendor.SetHook(func(ctx context.Context, _ *sidecartest.FakeWakeSubmission) {
+			at, err := harness.RunCard(ctx, agent.agent.Id(), agent.agent.Run().Id())
+			if err != nil {
+				at = &sidecar.HarnessRunCard{}
+			}
+			select {
+			case atWake <- at:
+			default:
+			}
+		})
+		review.stall.Release()
+		script.request(ctx, t, report)
+		result := agent.firstPass(ctx, t)
+		due := agent.deadline(t).Due
+		if result.Checks != "passed" || !result.Notice || result.Checkpoint == "" || !strings.Contains(result.Review, opinion) ||
+			result.At.In(stack.start.Location()).Format("3:04 pm") != "3:14 pm" || !result.At.Before(due) {
+			t.Fatalf("the first pass was delivered as %+v, due %s", result, due)
+		}
+		card := agent.card(t)
+		if len(card.Results) != 1 || card.Results[0].Checkpoint != result.Checkpoint || card.Done != plan.Done || !slices.Equal(card.FirstPass, plan.FirstPass) ||
+			card.Clock.LaterKept != 0 {
+			t.Fatalf("the card shows %+v for %q", card.Results, card.Done)
+		}
+		if line := card.Clock.CardLine(card.At); !strings.HasPrefix(line, "First pass ready") {
+			t.Fatalf("the card reads %q", line)
+		}
+		shown := desktop.terminal(ctx, t, "", "", "harness", "deadline", name)
+		for _, want := range []string{"First pass ready", "First pass\nFix the comparison", "First pass · delivered at 3:14 pm · passed · " + result.Detail, "Review · ", opinion} {
+			if !strings.Contains(shown, want) {
+				t.Fatalf("the terminal shows no %q:\n%s", want, shown)
+			}
+		}
+
+		// one content-free wake reaches the phone after the card, and the woken phone finds the result in her vault
+		phone.awaitSummons(ctx, t)
+		if at := <-atWake; len(at.Results) != 1 || at.Results[0].Checkpoint != result.Checkpoint {
+			t.Fatalf("the phone was woken with %+v on the card", at.Results)
+		}
+		if now := stack.clock.Now(); !now.Before(due) {
+			t.Fatalf("the phone was woken at %s, due %s", now, due)
+		}
+		if step := agent.steps(t)["4"]; step.State != sidecar.AgentWorkTodo {
+			t.Fatalf("a later item is %s before the agent ended its turn", step.State)
+		}
+		phone.wake(ctx, t)
+		writer := stack.laptop.Sidecar().Identity().SidecarId
+		found := phone.read(ctx, t, agent)
+		if results := dueWantPasses(t, found, writer, "delivered"); !results[0].At.Equal(result.At) || !strings.Contains(results[0].Review, opinion) {
+			t.Fatalf("the woken phone reads %+v", results[0])
+		}
+		firstFiles := map[string]string{dueLoginPath: dueLoginFixed, dueTestPath: dueTestText, dueNotePath: dueNoteText}
+		if checkpoints := dueRecordedCheckpoints(t, found, writer); len(checkpoints) != 1 {
+			t.Fatalf("the first pass has %d checkpoints", len(checkpoints))
+		} else {
+			checkpoints[0].want(t, firstFiles)
+		}
+
+		// the agent ends its turn, and each later item comes as a follow-up on the last checked state
+		kept := done.with(map[string]string{"4": "done"})
+		refactor := script.turn(t, "", dueWrite(t, "session", dueSessionPath, dueSessionText), dueCall(t, "refactored", "work_plan", kept))
+		report.stall.Release()
+		if text := dueTail(script.request(ctx, t, refactor)); !strings.Contains(text, "Work on just this agreed later item.") || !strings.Contains(text, "Refactor the auth package") {
+			t.Fatalf("after the first pass the agent was asked:\n%s", text)
+		}
+		shorter := script.turn(t, "The auth package is shorter.")
+		refactor.stall.Release()
+		script.request(ctx, t, shorter)
+		docs := script.turn(t, "", dueWrite(t, "page", dueDocsPath, dueDocsText), dueCall(t, "written", "work_plan", kept.with(map[string]string{"5": "done"})))
+		shorter.stall.Release()
+		if text := dueTail(script.request(ctx, t, docs)); !strings.Contains(text, "Document signing in") {
+			t.Fatalf("after the first later item the agent was asked:\n%s", text)
+		}
+		written := script.turn(t, "The page is written.")
+		docs.stall.Release()
+		script.request(ctx, t, written)
+		written.stall.Release()
+		if err := agent.agent.WaitForIdle(ctx); err != nil {
+			t.Fatal(err)
+		}
+		view := stack.recorded(ctx, t, stack.laptopRecord, stack.phoneRecord, agent.agent)
+		results := dueWantPasses(t, view, writer, "delivered", "kept", "kept")
+		for _, later := range results[1:] {
+			if later.Review != "" || later.Notice || !later.At.After(result.At) {
+				t.Fatalf("a later item came to %+v", later)
+			}
+		}
+		checkpoints := dueRecordedCheckpoints(t, view, writer)
+		if len(checkpoints) != 3 {
+			t.Fatalf("the run has %d checkpoints, want the first pass and two later items", len(checkpoints))
+		}
+		firstFiles[dueSessionPath] = dueSessionText
+		checkpoints[1].want(t, firstFiles)
+		firstFiles[dueDocsPath] = dueDocsText
+		checkpoints[2].want(t, firstFiles)
+		if count := agent.firstPasses(t); count != 1 {
+			t.Fatalf("the run sent %d first_pass events", count)
+		}
+		phone.wantSummons(ctx, t)
+
+		stack.failedFirstPass(ctx, t, desktop, plan)
+		phone.wantSummons(ctx, t)
+	})
+}
+
+// DUE-4's second run. It leaves a file that doesn't parse beside the fix, so the checks on its first pass fail until
+// Dana stops it.
+func (self *dueStack) failedFirstPass(ctx context.Context, t testing.TB, desktop *dueDesktop, plan duePlan) {
+	t.Helper()
+	const broken = "auth/logout.go"
+	agent, closeAgent := desktop.openChoice(ctx, t, &dueChoice{Name: "dana-unchecked", Model: dueWorker, Mentor: dueMentor, Tools: []string{"read", "write", "work_plan"}})
+	defer closeAgent()
+	script, mentor := self.script(dueWorker), self.script(dueMentor)
+	plan.Deadline = "in 40 minutes"
+	first := script.turn(t, "", dueCall(t, "second-plan", "work_plan", plan))
+	if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes."); err != nil {
+		t.Fatal(err)
+	}
+	script.request(ctx, t, first)
+	done := plan.with(map[string]string{"1": "done", "2": "done", "3": "done"})
+	last := script.turn(t, "", dueWrite(t, "second-fix", dueLoginPath, dueLoginFixed), dueWrite(t, "second-test", dueTestPath, dueTestText),
+		dueWrite(t, "second-note", dueNotePath, dueNoteText), dueWrite(t, "second-broken", broken, "package auth\n\nfunc Logout() {\n"),
+		dueCall(t, "second-done", "work_plan", done))
+	first.stall.Release()
+	script.request(ctx, t, last)
+	early := script.turn(t, "", dueCall(t, "second-early", "work_plan", done.with(map[string]string{"4": "doing"})))
+	last.stall.Release()
+	script.request(ctx, t, early)
+	report := script.turn(t, "The right password signs in again.")
+	early.stall.Release()
+	if refused := dueAnswer(t, script.request(ctx, t, report), "second-early"); !strings.Contains(refused, "finish the first pass first: the checks are open") {
+		t.Fatalf("a later step beside failed checks answered %q", refused)
+	}
+
+	// the agent ends its turn: it is told what failed and stays on the first pass, and the mentor helps with that alone
+	advice := mentor.turn(t, "Close the function's body.")
+	repair := script.turn(t, "I will close it.")
+	report.stall.Release()
+	if text := dueTail(script.request(ctx, t, repair)); !strings.Contains(text, "Check failed. Repair the result before delivering it.") ||
+		!strings.Contains(text, broken+":") || strings.Contains(text, "agreed later item") {
+		t.Fatalf("after its checks failed the agent was asked:\n%s", text)
+	}
+	if text := dueText(mentor.request(ctx, t, advice)); strings.Contains(text, "Review this first pass against the person's request.") {
+		t.Fatal("the mentor's delivery consult came for a first pass whose checks failed")
+	}
+	if stopped := agent.change(t, map[string]any{"stop": true}); !stopped.Stopped || !stopped.FirstReady.IsZero() {
+		t.Fatalf("the unchecked run ended as %+v", stopped)
+	}
+	repair.stall.Release()
+	advice.stall.Release()
+	if err := agent.agent.WaitForIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	card := agent.card(t)
+	if line := card.Clock.CardLine(card.At); len(card.Results) != 0 || agent.firstPasses(t) != 0 || strings.Contains(line, "First pass ready") {
+		t.Fatalf("a first pass whose checks failed shows %q with %+v", line, card.Results)
+	}
+	for id, step := range agent.steps(t) {
+		if step.Later && step.State != sidecar.AgentWorkTodo {
+			t.Fatalf("later step %s is %s", id, step.State)
+		}
+	}
+	view := self.recorded(ctx, t, self.laptopRecord, self.phoneRecord, agent.agent)
+	writer := self.laptop.Sidecar().Identity().SidecarId
+	dueWantPasses(t, view, writer)
+	if checkpoints := dueRecordedCheckpoints(t, view, writer); len(checkpoints) != 0 {
+		t.Fatalf("a first pass whose checks failed has %d checkpoints", len(checkpoints))
+	}
+}
+
+// DUE-4, also. A mentor that never answers holds nothing up: the first pass is delivered on its checks alone and its
+// card says so. With the notice off in Settings the card still shows and the phone sleeps on, until it is on again.
+func TestE2eUserDue4Alone(t *testing.T) {
+	executable := dueTerminal(t)
+	withDueOptions(t, &dueOptions{Wake: true}, func(t testing.TB, ctx context.Context, stack *dueStack) {
+		desktop, closeDesktop := stack.desktop(ctx, t, executable)
+		defer closeDesktop()
+		phone, closePhone := stack.sleepPhone(ctx, t)
+		defer closePhone()
+		stack.clock.advanceTo(t, stack.start)
+		script, mentor := stack.script(dueWorker), stack.script(dueMentor)
+
+		// runs the login fix to its delivery and end, and returns the result the card shows
+		var runs []sidecar.HarnessAgent
+		deliver := func(name string, late bool) sidecar.HarnessPassResult {
+			choice := &dueChoice{Name: name, Model: dueWorker, Tools: []string{"read", "write", "work_plan"}}
+			if late {
+				choice.Mentor = dueMentor
+			}
+			agent, closeAgent := desktop.openChoice(ctx, t, choice)
+			defer closeAgent()
+			plan := dueDeliveryPlan("Fix the login bug")
+			plan.Deadline, plan.Later, plan.Steps = "in 40 minutes", nil, plan.Steps[:3]
+			first := script.turn(t, "", dueCall(t, name+"-plan", "work_plan", plan))
+			if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes."); err != nil {
+				t.Fatal(err)
+			}
+			script.request(ctx, t, first)
+			last := script.turn(t, "", dueWrite(t, name+"-fix", dueLoginPath, dueLoginFixed), dueWrite(t, name+"-test", dueTestPath, dueTestText),
+				dueWrite(t, name+"-note", dueNotePath, dueNoteText),
+				dueCall(t, name+"-done", "work_plan", plan.with(map[string]string{"1": "done", "2": "done", "3": "done"})))
+			first.stall.Release()
+			script.request(ctx, t, last)
+			var missing *dueTurn
+			if late {
+				missing = mentor.fail(t, &sidecar.InferError{Code: sidecar.InferErrorEngineFailed, Message: "the call passed its time limit"})
+			}
+			report := script.turn(t, "The right password signs in again.")
+			last.stall.Release()
+			if late {
+				mentor.request(ctx, t, missing)
+				missing.stall.Release()
+			}
+			script.request(ctx, t, report)
+			result := agent.firstPass(ctx, t)
+			card := agent.card(t)
+			if len(card.Results) != 1 || card.Results[0].Checkpoint != result.Checkpoint || !strings.HasPrefix(card.Clock.CardLine(card.At), "First pass ready") {
+				t.Fatalf("the card shows %q with %+v", card.Clock.CardLine(card.At), card.Results)
+			}
+			shown := desktop.terminal(ctx, t, "", "", "harness", "deadline", name)
+			if !strings.Contains(shown, "· passed · "+result.Detail) || strings.Contains(shown, "Review · The mentor review did not arrive.") != late {
+				t.Fatalf("the terminal shows:\n%s", shown)
+			}
+			report.stall.Release()
+			if err := agent.agent.WaitForIdle(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if count := agent.firstPasses(t); count != 1 {
+				t.Fatalf("the run sent %d first_pass events", count)
+			}
+			runs = append(runs, agent.agent)
+			return result
+		}
+
+		dueChangeDefaults(t, desktop.app, func(defaults *sidecar.HarnessDeadlineDefaults) { defaults.NotifyFirstPass = false })
+		if result := deliver("dana-quiet", true); result.Notice || result.Checks != "passed" || result.Review != "The mentor review did not arrive." {
+			t.Fatalf("with no mentor and no notice the first pass was delivered as %+v", result)
+		}
+		phone.wantNone(ctx, t)
+		dueChangeDefaults(t, desktop.app, func(defaults *sidecar.HarnessDeadlineDefaults) { defaults.NotifyFirstPass = true })
+		if result := deliver("dana-told", false); !result.Notice || result.Checks != "passed" || result.Review != "" {
+			t.Fatalf("with the notice on again the first pass was delivered as %+v", result)
+		}
+		phone.awaitSummons(ctx, t)
+		phone.wake(ctx, t)
+		for _, run := range runs {
+			dueWantPasses(t, stack.recorded(ctx, t, stack.laptopRecord, stack.phoneRecord, run), stack.laptop.Sidecar().Identity().SidecarId, "delivered")
+		}
+	})
+}
+
+// DUE-4, also. A later item that changes the first pass's own work brings the mentor back for the final delivery, but
+// only while the run's cap has a consult left.
+func TestE2eUserDue4FinalReview(t *testing.T) {
+	options := &dueOptions{Harness: func(settings *sidecar.HarnessSettings) { settings.MentorConsultCount = 2 }}
+	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
+		agent, closeAgent := stack.openPhoneChoice(ctx, t, &dueChoice{Name: "dana-final", Model: dueWorker, Mentor: dueMentor, Tools: []string{"read", "write", "work_plan"}})
+		defer closeAgent()
+		stack.clock.advanceTo(t, stack.start)
+		script, mentor := stack.script(dueWorker), stack.script(dueMentor)
+		plan := duePlan{Goal: "Fix the login bug", Done: "The right password signs in.", FirstPass: []string{"fix"}, Deadline: "in 40 minutes", Estimate: 9,
+			Later: []dueLater{{Text: "Name the arguments", Why: "Easier to read.", Kind: "do"}, {Text: "Shorten the comment", Why: "Easier to read.", Kind: "do"}},
+			Steps: []dueStep{
+				{Id: "fix", Title: "Fix the comparison", State: "doing", Pass: 1, Estimate: 9, Makes: []string{dueLoginPath}},
+				{Id: "names", Title: "Name the arguments", State: "todo", Pass: "later", Estimate: 3, Makes: []string{dueLoginPath}},
+				{Id: "comment", Title: "Shorten the comment", State: "todo", Pass: "later", Estimate: 3, Makes: []string{dueLoginPath}},
+			}}
+		first := script.turn(t, "", dueCall(t, "plan", "work_plan", plan))
+		if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes."); err != nil {
+			t.Fatal(err)
+		}
+		script.request(ctx, t, first)
+		done := plan.with(map[string]string{"fix": "done"})
+		fix := script.turn(t, "", dueWrite(t, "fix", dueLoginPath, dueLoginFixed), dueCall(t, "fixed", "work_plan", done))
+		first.stall.Release()
+		script.request(ctx, t, fix)
+		const opinion, again = "The comparison is right.", "The new names read well."
+		review := mentor.turn(t, opinion)
+		report := script.turn(t, "The right password signs in again.")
+		fix.stall.Release()
+		mentor.request(ctx, t, review)
+		review.stall.Release()
+		script.request(ctx, t, report)
+
+		// the first item rewrites the fix's own code: once its checks pass the mentor reads what the run delivers now
+		named := strings.ReplaceAll(strings.ReplaceAll(dueLoginFixed, "password, want", "given, want"), "password == want", "given == want")
+		names := script.turn(t, "", dueWrite(t, "names", dueLoginPath, named), dueCall(t, "named", "work_plan", done.with(map[string]string{"names": "done"})))
+		report.stall.Release()
+		script.request(ctx, t, names)
+		renamed := script.turn(t, "The arguments have better names.")
+		names.stall.Release()
+		script.request(ctx, t, renamed)
+		final := mentor.turn(t, again)
+		short := strings.Replace(named, "Reports whether", "Whether", 1)
+		comment := script.turn(t, "", dueWrite(t, "comment", dueLoginPath, short),
+			dueCall(t, "shortened", "work_plan", done.with(map[string]string{"names": "done", "comment": "done"})))
+		renamed.stall.Release()
+		if text := dueText(mentor.request(ctx, t, final)); !strings.Contains(text, "A later item changed the first pass's own work.") {
+			t.Fatal("the mentor was not told that the delivery changed")
+		}
+		if comment.taken() {
+			t.Fatal("the next item came before the mentor read the changed delivery")
+		}
+		final.stall.Release()
+
+		// the second item changes it once more, with no consult left
+		script.request(ctx, t, comment)
+		ended := script.turn(t, "The comment is shorter.")
+		comment.stall.Release()
+		script.request(ctx, t, ended)
+		ended.stall.Release()
+		if err := agent.agent.WaitForIdle(ctx); err != nil {
+			t.Fatal(err)
+		}
+		agent.workspaceHolds(t, dueLoginPath, short)
+		view := stack.recorded(ctx, t, stack.phoneRecord, stack.laptopRecord, agent.agent)
+		results := dueWantPasses(t, view, stack.phone.Core().Identity().SidecarId, "delivered", "kept", "kept")
+		if !strings.Contains(results[0].Review, opinion) || !strings.Contains(results[1].Review, again) || results[2].Review != "" {
+			t.Fatalf("the run's deliveries carry the reviews %q, %q and %q", results[0].Review, results[1].Review, results[2].Review)
+		}
+	})
+}
+
+// DUE-5's plan on build1: the fix first, then three items the agent ranked, the refactor last.
+func dueBuildPlan() duePlan {
+	return duePlan{
+		Goal: "Fix the login bug", Done: "The right password signs in and make test passes.", FirstPass: []string{"fix"}, Deadline: "in 40 minutes", Estimate: 6,
+		Later: []dueLater{
+			{Text: "Test an empty password", Why: "Nothing covers it.", Kind: "do"},
+			{Text: "Document signing in", Why: "New people ask how it works.", Kind: "do"},
+			{Text: "Refactor the auth package", Why: "Shorter code for the next change.", Kind: "do"},
+		},
+		Steps: []dueStep{
+			{Id: "fix", Title: "Fix the comparison", State: "doing", Pass: 1, Estimate: 6, Makes: []string{dueBuildLogin}},
+			{Id: "empty", Title: "Test an empty password", State: "todo", Pass: "later", Estimate: 2, Makes: []string{dueBuildEmpty}},
+			{Id: "docs", Title: "Document signing in", State: "todo", Pass: "later", Estimate: 3, Makes: []string{dueBuildDocs}},
+			{Id: "refactor", Title: "Refactor the auth package", State: "todo", Pass: "later", Estimate: 4, Makes: []string{dueBuildLogin}},
+		},
+	}
+}
+
+// Asks the enclave's agent for the login fix under plan, and returns the turn that holds its first pass, checked once released.
+func (self *dueAgent) beginBuild(ctx context.Context, t testing.TB, script *dueScript, plan duePlan) *dueTurn {
+	t.Helper()
+	first := script.turn(t, "", dueCall(t, "plan", "work_plan", plan))
+	if err := self.view.Prompt(self.id, "Fix the login bug in 40 minutes."); err != nil {
+		t.Fatal(err)
+	}
+	script.request(ctx, t, first)
+	fix := script.turn(t, "", dueCall(t, "fix", "bash", map[string]string{"command": dueShellWrite(dueBuildLogin, dueBuildFixed)}),
+		dueCall(t, "fixed", "work_plan", plan.with(map[string]string{"fix": "done"})))
+	first.stall.Release()
+	script.request(ctx, t, fix)
+	return fix
+}
+
+// Ends the agent's answer before, and plays the next later item: it must be the one titled title, and it writes one file.
+func (self *dueAgent) buildLater(ctx context.Context, t testing.TB, script *dueScript, before *dueTurn, plan duePlan, title, id, name, text string) *dueTurn {
+	t.Helper()
+	write := script.turn(t, "", dueCall(t, id+"-write", "bash", map[string]string{"command": dueShellWrite(name, text)}),
+		dueCall(t, id+"-done", "work_plan", plan))
+	before.stall.Release()
+	if asked := dueTail(script.request(ctx, t, write)); !strings.Contains(asked, "Work on just this agreed later item.") || !strings.Contains(asked, title) {
+		t.Fatalf("instead of %q the agent was asked:\n%s", title, asked)
+	}
+	last := script.turn(t, title+": done.")
+	write.stall.Release()
+	script.request(ctx, t, last)
+	return last
+}
+
+// The run's later_step events in order.
+func (self *dueAgent) laterSteps(t testing.TB) []sidecar.HarnessPassResult {
+	t.Helper()
+	received, _, err := self.events.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var results []sidecar.HarnessPassResult
+	for _, event := range received {
+		if event.Type != sidecar.HarnessEventLaterStep {
+			continue
+		}
+		var result sidecar.HarnessPassResult
+		if !event.Decode("later_step", &result) {
+			t.Fatal("a later_step event holds no result")
+		}
+		results = append(results, result)
+	}
+	return results
+}
+
+// DUE-5. Each later item starts from the last checkpoint and stays only if the enclave's own tests still pass. One that
+// breaks them is put back, and the delivery is always the last state that passed.
+func TestE2eUserDue5(t *testing.T) {
+	executable := dueTerminal(t)
+	withDueOptions(t, &dueOptions{Build: true}, func(t testing.TB, ctx context.Context, stack *dueStack) {
+		machine, closeMachine := stack.daemonOf(ctx, t, executable, stack.build.Sidecar())
+		defer closeMachine()
+		const name = "build-login"
+		agent, closeAgent := machine.openAgent(ctx, t, name, dueWorker, "bash", "work_plan")
+		defer closeAgent()
+		stack.clock.advanceTo(t, stack.start)
+		script, plan := stack.script(dueWorker), dueBuildPlan()
+		fix := agent.beginBuild(ctx, t, script, plan)
+
+		// Dana drags the refactor before the docs while the first pass is open
+		card := agent.card(t)
+		if _, err := agent.view.MovePlanStep(agent.id, card.Clock.Run.String(), int64(card.Clock.Revision), int64(card.WorkRevision), "refactor", "docs", false); err != nil {
+			t.Fatalf("reorder the later items: %v", err)
+		}
+		ranked := []string{}
+		for _, item := range agent.card(t).Later {
+			ranked = append(ranked, item.Text)
+		}
+		if !slices.Equal(ranked, []string{"Test an empty password", "Refactor the auth package", "Document signing in"}) {
+			t.Fatalf("the plan view ranks %q", ranked)
+		}
+		plan.Steps[2], plan.Steps[3] = plan.Steps[3], plan.Steps[2]
+
+		done := plan.with(map[string]string{"fix": "done"})
+		report := script.turn(t, "The right password signs in again.")
+		fix.stall.Release()
+		script.request(ctx, t, report)
+		first := agent.firstPass(ctx, t)
+		dueWantTree(ctx, t, first.Branch, map[string]string{dueBuildLogin: dueBuildFixed})
+
+		// a new test is kept, a refactor that breaks TestLogin is not, and the docs go on top of the test
+		done = done.with(map[string]string{"empty": "done"})
+		empty := agent.buildLater(ctx, t, script, report, done, "Test an empty password", "empty", dueBuildEmpty, dueBuildNoEmpty)
+		done = done.with(map[string]string{"refactor": "done"})
+		refactor := agent.buildLater(ctx, t, script, empty, done, "Refactor the auth package", "refactor", dueBuildLogin, dueBuildRefactor)
+		if steps := agent.laterSteps(t); len(steps) != 1 || steps[0].Stage != "kept" || steps[0].Index != 1 || steps[0].Checks != "passed" {
+			t.Fatalf("the added test came to %+v", steps)
+		}
+		done = done.with(map[string]string{"docs": "done"})
+		docs := agent.buildLater(ctx, t, script, refactor, done, "Document signing in", "docs", dueBuildDocs, dueDocsText)
+		docs.stall.Release()
+		if err := agent.agent.WaitForIdle(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		// she reads the results on her laptop: what was kept, what was not and which test says why
+		view := stack.recorded(ctx, t, prepareUserBotFileRecord(ctx, t, stack.build.Sidecar()), stack.laptopRecord, agent.agent)
+		results := dueWantPasses(t, view, stack.build.Sidecar().Identity().SidecarId, "delivered", "kept", "tried, not kept", "kept")
+		for i, result := range results[1:] {
+			if result.Index != i+1 {
+				t.Fatalf("result %d is of later item %d", i+1, result.Index)
+			}
+		}
+		if tried := results[2]; tried.Checks != "failed" || !strings.Contains(tried.Detail, "TestLogin") {
+			t.Fatalf("the reverted refactor's result does not name the test: %+v", tried)
+		}
+		steps := agent.laterSteps(t)
+		if len(steps) != 3 {
+			t.Fatalf("the run sent %d later_step events", len(steps))
+		}
+		for i, step := range steps {
+			if step.Checkpoint != results[i+1].Checkpoint || step.Stage != results[i+1].Stage {
+				t.Fatalf("later_step %d says %+v, the record %+v", i+1, step, results[i+1])
+			}
+		}
+		shown := machine.terminal(ctx, t, "", "", "harness", "deadline", name)
+		for _, want := range []string{"First pass · delivered at ", "Later item 1 · kept at ", "Later item 2 · tried, not kept at ", "TestLogin", "Later item 3 · kept at "} {
+			if !strings.Contains(shown, want) {
+				t.Fatalf("the terminal shows no %q:\n%s", want, shown)
+			}
+		}
+
+		// each state stands on the one before that passed, and the refactor only on its own branch
+		parent := func(branch string) string { return dueGit(ctx, t, "rev-parse", branch+"^") }
+		commit := func(branch string) string { return dueGit(ctx, t, "rev-parse", branch) }
+		if parent(results[1].Branch) != commit(results[0].Branch) || parent(results[2].Branch) != commit(results[1].Branch) || parent(results[3].Branch) != commit(results[1].Branch) {
+			t.Fatal("a later item did not start from the last checkpoint that passed")
+		}
+		dueWantTree(ctx, t, results[2].Branch, map[string]string{dueBuildLogin: dueBuildRefactor, dueBuildEmpty: dueBuildNoEmpty})
+		delivered := results[3].Branch
+		dueWantTree(ctx, t, delivered, map[string]string{dueBuildLogin: dueBuildFixed, dueBuildEmpty: dueBuildNoEmpty, dueBuildDocs: dueDocsText})
+		take := filepath.Join(t.TempDir(), "take")
+		dueGit(ctx, t, "clone", "-q", "--branch", delivered, "--", dueBuildRoot, take)
+		dueIn(ctx, t, take, "make", "test")
+		if files := dueIn(ctx, t, dueBuildRoot, "git", "show", "main:"+dueBuildLogin); files+"\n" != dueBuildBroken {
+			t.Fatal("the run moved Dana's own branch")
+		}
+		if left, err := filepath.Glob("/tmp/ur-later-*"); err != nil || len(left) != 0 {
+			t.Fatalf("the later items left %q behind: %v", left, err)
+		}
+	})
+}
+
+// DUE-5, also. An item that changes the first pass's own work is offered on a branch of its own, though its checks pass,
+// and one still open at the deadline is put back.
+func TestE2eUserDue5Offered(t *testing.T) {
+	executable := dueTerminal(t)
+	withDueOptions(t, &dueOptions{Build: true}, func(t testing.TB, ctx context.Context, stack *dueStack) {
+		machine, closeMachine := stack.daemonOf(ctx, t, executable, stack.build.Sidecar())
+		defer closeMachine()
+		agent, closeAgent := machine.openAgent(ctx, t, "build-names", dueWorker, "bash", "work_plan")
+		defer closeAgent()
+		stack.clock.advanceTo(t, stack.start)
+		script, plan := stack.script(dueWorker), dueBuildPlan()
+		plan.Later = []dueLater{{Text: "Name the arguments", Why: "Easier to read.", Kind: "do"}, plan.Later[1]}
+		names := plan.Steps[3]
+		names.Id, names.Title = "names", "Name the arguments"
+		plan.Steps = []dueStep{plan.Steps[0], names, plan.Steps[2]}
+		fix := agent.beginBuild(ctx, t, script, plan)
+		report := script.turn(t, "The right password signs in again.")
+		fix.stall.Release()
+		script.request(ctx, t, report)
+		first := agent.firstPass(ctx, t)
+		done := plan.with(map[string]string{"fix": "done", "names": "done"})
+		named := agent.buildLater(ctx, t, script, report, done, "Name the arguments", "names", dueBuildLogin, dueBuildNamed)
+
+		// the docs are still being written when 40 minutes are over
+		docs := script.turn(t, "", dueCall(t, "docs-write", "bash", map[string]string{"command": dueShellWrite(dueBuildDocs, dueDocsText)}))
+		named.stall.Release()
+		script.request(ctx, t, docs)
+		stack.clock.advanceTo(t, agent.deadline(t).Due.Add(time.Minute))
+		docs.stall.Release()
+		if err := agent.agent.WaitForIdle(ctx); err != nil {
+			t.Fatal(err)
+		}
+		view := stack.recorded(ctx, t, prepareUserBotFileRecord(ctx, t, stack.build.Sidecar()), stack.laptopRecord, agent.agent)
+		results := dueWantPasses(t, view, stack.build.Sidecar().Identity().SidecarId, "delivered", "tried, not kept", "tried, not kept")
+		if offered := results[1]; !strings.Contains(offered.Detail, "Offer this change separately.") {
+			t.Fatalf("the change to the first pass's own work came to %+v", offered)
+		}
+		dueWantTree(ctx, t, results[1].Branch, map[string]string{dueBuildLogin: dueBuildNamed})
+		if late := results[2]; late.Checks != "failed" || !strings.Contains(late.Detail, "stopped before the checks could finish") {
+			t.Fatalf("the item open at the deadline came to %+v", late)
+		}
+		if clock := agent.deadline(t); clock.LaterKept != 0 || clock.Phase != "stop" {
+			t.Fatalf("the run ended in %s with %d later items kept", clock.Phase, clock.LaterKept)
+		}
+		dueWantTree(ctx, t, first.Branch, map[string]string{dueBuildLogin: dueBuildFixed})
 	})
 }

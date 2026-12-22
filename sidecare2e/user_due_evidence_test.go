@@ -237,3 +237,35 @@ func dueWantPasses(t testing.TB, view *sidecar.SessionRunView, writer sidecar.Id
 	}
 	return results
 }
+
+// One checked state of a run's outputs, as its record keeps it.
+type dueCheckpoint struct {
+	Branch string            `json:"branch"`
+	Files  map[string][]byte `json:"files"`
+}
+
+// The run's checked states in order.
+func dueRecordedCheckpoints(t testing.TB, view *sidecar.SessionRunView, writer sidecar.Id) []dueCheckpoint {
+	t.Helper()
+	var checkpoints []dueCheckpoint
+	for _, data := range dueRecordedEntries(t, view, writer, "ur_checked_outputs") {
+		var checkpoint dueCheckpoint
+		if err := json.Unmarshal(data, &checkpoint); err != nil {
+			t.Fatal(err)
+		}
+		checkpoints = append(checkpoints, checkpoint)
+	}
+	return checkpoints
+}
+
+// Fails unless the checkpoint holds exactly these files.
+func (self dueCheckpoint) want(t testing.TB, files map[string]string) {
+	t.Helper()
+	same := len(self.Files) == len(files)
+	for name, text := range files {
+		same = same && string(self.Files[name]) == text
+	}
+	if !same {
+		t.Fatalf("the checkpoint on %s holds %q, want %q", self.Branch, self.Files, files)
+	}
+}

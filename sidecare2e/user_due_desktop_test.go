@@ -23,6 +23,7 @@ import (
 // The laptop's daemon with the two views its person has of it.
 type dueDesktop struct {
 	stack  *dueStack
+	core   *sidecar.Sidecar
 	daemon *sidecar.Daemon
 	app    *sdk.Sidecar
 	cli    *userGatewayCli
@@ -44,12 +45,17 @@ func dueTerminal(t *testing.T) string {
 // Runs the laptop's daemon with the methods the released one serves its person's app and terminal.
 func (self *dueStack) desktop(ctx context.Context, t testing.TB, executable string) (*dueDesktop, func()) {
 	t.Helper()
+	return self.daemonOf(ctx, t, executable, self.laptop.Sidecar())
+}
+
+// The same on another machine of Dana's.
+func (self *dueStack) daemonOf(ctx context.Context, t testing.TB, executable string, core *sidecar.Sidecar) (*dueDesktop, func()) {
+	t.Helper()
 	directory := t.TempDir()
 	state := filepath.Join(directory, "state", "ur", self.settings.Instance)
 	if err := os.MkdirAll(state, 0700); err != nil {
 		t.Fatal(err)
 	}
-	core := self.laptop.Sidecar()
 	daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{Instance: self.settings.Instance, Home: directory, StateDirectory: state,
 		Version: sidecar.Version, SocketPath: filepath.Join(directory, "ur", self.settings.Instance+".sock"), Local: sidecar.DefaultSidecarSettings().LocalSettings})
 	if err != nil {
@@ -74,7 +80,7 @@ func (self *dueStack) desktop(ctx context.Context, t testing.TB, executable stri
 		<-done
 		t.Fatal(err)
 	}
-	desktop := &dueDesktop{stack: self, daemon: daemon, app: app, cli: &userGatewayCli{executable: executable, home: directory,
+	desktop := &dueDesktop{stack: self, core: core, daemon: daemon, app: app, cli: &userGatewayCli{executable: executable, home: directory,
 		instance: self.settings.Instance, env: []string{
 			"HOME=" + directory, "XDG_RUNTIME_DIR=" + directory, "XDG_STATE_HOME=" + filepath.Join(directory, "state"),
 			"XDG_CONFIG_HOME=" + directory, "UR_INSTANCE=" + self.settings.Instance, "TERM=dumb", "TZ=" + self.zonePath,
@@ -91,9 +97,14 @@ func (self *dueStack) desktop(ctx context.Context, t testing.TB, executable stri
 // Opens a named agent from the desktop app and gives its workspace the login code.
 func (self *dueDesktop) openAgent(ctx context.Context, t testing.TB, name, model string, tools ...string) (*dueAgent, func()) {
 	t.Helper()
+	return self.openChoice(ctx, t, &dueChoice{Name: name, Model: model, Tools: tools})
+}
+
+// The same with everything Dana chooses for it.
+func (self *dueDesktop) openChoice(ctx context.Context, t testing.TB, choice *dueChoice) (*dueAgent, func()) {
+	t.Helper()
 	parent := t.TempDir()
-	core := self.stack.laptop.Sidecar()
-	harness, err := core.Harness()
+	harness, err := self.core.Harness()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +113,7 @@ func (self *dueDesktop) openAgent(ctx context.Context, t testing.TB, name, model
 	if err != nil {
 		t.Fatal(err)
 	}
-	return self.stack.openAgent(ctx, t, view, core, parent, name, model, tools...)
+	return self.stack.openAgent(ctx, t, view, self.core, parent, choice)
 }
 
 // What ur prints for args in Dana's terminal, her answer given at its prompt where it asks one.
