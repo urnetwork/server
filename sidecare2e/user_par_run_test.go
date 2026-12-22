@@ -422,6 +422,10 @@ func (self *parEngine) markersWithLock(request *sidecar.InferRequest) (own strin
 			continue
 		}
 		text := strings.TrimSpace(message.Text())
+		if strings.Contains(text, sidecar.HarnessUntrustedBegin+" (from memory)") {
+			// what an earlier run verified comes with that run's prompt, which opens nothing here (§33.7)
+			continue
+		}
 		for marker := range self.markerScripts {
 			if !strings.Contains(text, marker) || marker == own || slices.Contains(others, marker) {
 				continue
