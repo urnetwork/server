@@ -1671,13 +1671,8 @@ func runUserTier25(t *testing.T, missedHourCount int) {
 		acme.checkReadOnly(ctx, libraryId, library[0])
 
 		// 3. Hour by hour until the store is deleted.
-		end := world.runDown(ctx, acme, jobs, mailbox, campaignId, balance.reserveNanoUsd, deletedAt, missedHourCount)
+		end := world.runDown(ctx, acme, jobs, mailbox, []sidecar.Id{libraryId, campaignId}, balance.reserveNanoUsd, deletedAt, missedHourCount)
 		qualification.outage(t, world)
-		for _, repoId := range []sidecar.Id{libraryId, campaignId} {
-			if object := jobs.repo(ctx, networkId, repoId); object.GetState() != protocol.EvsRepoState_EVS_REPO_SHREDDED {
-				t.Fatalf("the suspended store kept a repo as %s", object.GetState())
-			}
-		}
 		if !slices.Equal(end.warnedDays, []int{14, 7, 1}) {
 			t.Fatalf("the warnings of the suspension that ended the store came %v days ahead", end.warnedDays)
 		}
