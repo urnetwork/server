@@ -125,7 +125,8 @@ func due10GoesOn(ctx context.Context, t testing.TB, desk *due6Desk, prompt strin
 			if due6Time(moved.Due) != "3:55 pm" || moved.Phase == "Overdue" || !moved.GraceEnd.IsZero() || run.clock(t).Phase == "Overdue" {
 				t.Errorf("15 minutes more moved the deadline to %s, %s", due6Time(moved.Due), moved.Phase)
 			}
-			if shown := run.awaitPhase(ctx, t, "first pass"); !shown.Due.Equal(moved.Due) || !shown.GraceEnd.IsZero() {
+			// 13 of the 55 minutes are left, less than the 30% in which nothing later starts
+			if shown := run.awaitPhase(ctx, t, "finalize"); !shown.Due.Equal(moved.Due) || !shown.GraceEnd.IsZero() {
 				t.Errorf("the app shows the moved deadline as %+v", shown)
 			}
 		}, calls: due6Calls(due6Write(t, "music", "music.json", `{"music":["cello"]}`))},
