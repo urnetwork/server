@@ -573,9 +573,12 @@ func newUserCacheNetwork(t testing.TB, ctx context.Context, world *directCompute
 // A device's Harness on clock, with the fewest retries the settings allow. The seller keeps every request it reads, so a
 // repeated one fails a case's count.
 func userCacheHarnessSettings(settings *sidecar.SidecarSettings, clock sidecar.Clock) {
-	if settings.Harness == nil {
-		settings.Harness = sidecar.DefaultHarnessSettings()
+	// a copy, since the devices of a world start from the same settings and each has a clock of its own
+	harness := *sidecar.DefaultHarnessSettings()
+	if settings.Harness != nil {
+		harness = *settings.Harness
 	}
+	settings.Harness = &harness
 	settings.Harness.RetryCount = 1
 	settings.Harness.SetClockForTest(clock)
 	// An open run renews its session's lease every 30 seconds of the Harness's clock, which a case moves by minutes at

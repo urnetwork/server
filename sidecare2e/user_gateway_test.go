@@ -728,9 +728,9 @@ func TestE2eUserGate3(t *testing.T) {
 		burst.release()
 		burstCut.release()
 		for _, session := range sessions {
-			session.answers = append(session.answers, session.read(waits[session.name].reply()))
+			session.answers, session.restartCount = append(session.answers, session.read(waits[session.name].reply())), 1
 		}
-		sessions[0].answers = append(sessions[0].answers, joined.reply().response(t))
+		sessions[0].answers, sessions[0].restartCount = append(sessions[0].answers, joined.reply().response(t)), 2
 		callCount := 7
 		desk.awaitProviderCalls(callCount)
 
