@@ -188,10 +188,12 @@ func runPar17Charges(t *testing.T) {
 		if held, err := sam.policyDevice.Gate.PolicyCurrent(); err != nil || !bytes.Equal(signed.Document, held.Document()) {
 			t.Fatalf("the laptop did not take the signed test policy: %v", err)
 		}
+		// a run takes its session's claim in the member's own vault before it starts
+		prepareUserBotFileRecord(ctx, t, sam.device.Sidecar())
 		desk := newParDesk(t, ctx, executable, sam.device.Sidecar())
 		desk.cli.confirm(t, ctx, "Send the run transcript to", "harness", "mentor", par17PaidMentor, "--default")
 		agent, workspace := desk.agent(t, map[string]any{"name": "sam-paid", "model": userPolicyTee, "tools": []string{sidecar.AgentToolWorkPlan}})
-		events, closeEvents := desk.watch(ctx, agent)
+		events, closeEvents := desk.watch(t, ctx, agent)
 		defer closeEvents()
 		if err := desk.view.Prompt(agent.Id().String(), prompt); err != nil {
 			t.Fatal(err)
@@ -214,20 +216,16 @@ func runPar17Charges(t *testing.T) {
 		if consults != 3 || charged != 3*par17MentorCharge || model.Remaining() != 0 {
 			t.Fatalf("the mentor line shows %d consults at %d nano-USD, with %d turns unplayed", consults, charged, model.Remaining())
 		}
-		shown, run := "", uint64(0)
+		var shown strings.Builder
+		terminal, run := sidecar.NewHarnessTerminalRenderer(&sidecar.HarnessTerminalRendererArgs{Out: &shown}), uint64(0)
 		for _, event := range events.seen {
-			if event.Type != sidecar.HarnessEventUsage {
-				continue
+			terminal.Render(ctx, event)
+			if event.Type == sidecar.HarnessEventUsage {
+				event.Decode("runNanoUsd", &run)
 			}
-			lines, err := sidecar.HarnessEventTerminalRendering(event.Type)(event)
-			if err != nil {
-				t.Fatal(err)
-			}
-			shown = strings.Join(lines, "\n")
-			event.Decode("runNanoUsd", &run)
 		}
-		if !strings.Contains(shown, "mentor 3 consults, $0.12") || run != 3*par17MentorCharge+4*par17WorkerCharge {
-			t.Fatalf("the terminal's last meter reads %q at %d nano-USD for the run", shown, run)
+		if !strings.Contains(shown.String(), "mentor 3 consults, $0.12") || run != 3*par17MentorCharge+4*par17WorkerCharge {
+			t.Fatalf("the terminal shows %d nano-USD for the run and reads\n%s", run, shown.String())
 		}
 		desk.close(t, agent, workspace)
 	})

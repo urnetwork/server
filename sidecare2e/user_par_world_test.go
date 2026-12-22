@@ -212,6 +212,8 @@ func openParPhoneView(ctx context.Context, t testing.TB, stack *parStack) *parPh
 	}
 	result := &parPhoneView{view: view, laptop: "device:" + desk.Identity().SidecarId.String()}
 	cores := []*sidecar.Sidecar{desk, phone}
+	// a device that has heard of a newer config than it has verified reviews no key
+	syncUserBot5(ctx, t, cores...)
 	registerUserParKey(ctx, t, stack.view, desk, cores)
 	registerUserParKey(ctx, t, view, phone, cores)
 	phoneId, networkId := phone.Identity().SidecarId, desk.Identity().NetworkId
@@ -221,18 +223,22 @@ func openParPhoneView(ctx context.Context, t testing.TB, stack *parStack) *parPh
 	if err != nil {
 		t.Fatalf("serve the laptop's Harness to the phone: %v", err)
 	}
-	remove, err := phone.InstallDeviceSshRoster(func(_ context.Context, _, deviceId sidecar.Id) (net.Conn, error) {
+	phone.UseDeviceSshDialForTest(t, func(dialCtx context.Context, _, deviceId sidecar.Id) (net.Conn, error) {
 		if "device:"+deviceId.String() != result.laptop {
 			return nil, sidecar.ErrRemoteHarnessUnavailable
 		}
-		caller, host := net.Pipe()
+		// both ends of an SSH handshake write first, which a net.Pipe never finishes
+		caller, host, err := userBot5Stream(dialCtx)
+		if err != nil {
+			return nil, err
+		}
 		go endpoint.Serve(ctx, host)
 		return caller, nil
-	}, nil)
-	if err != nil {
-		t.Fatalf("list the laptop on the phone: %v", err)
+	})
+	// the phone opens nothing on a configuration that moves meanwhile, so it first reads the one the laptop stands at
+	if _, err := phone.ConfigFollower().Client().WaitFor(ctx, desk.ConfigFollower().Client().Pin().GetVersion()); err != nil {
+		t.Fatalf("read the network's configuration on the phone: %v", err)
 	}
-	t.Cleanup(remove)
 	if err := view.Manage(result.laptop); err != nil {
 		t.Fatalf("open the laptop's Harness from the phone: %v", err)
 	}

@@ -174,6 +174,12 @@ func (self *userTierStorageWorld) tierSuspendedHour(ctx context.Context, network
 	self.t.Helper()
 	self.clock.AdvanceTo(self.clock.Now().Truncate(time.Hour).Add(time.Hour))
 	jobs.run(ctx)
+	if self.storageDeletedAt(ctx, networkId) != nil {
+		// the hour that deleted the store has nothing left to charge for
+		runPay3NativeWalletJob(ctx, self.t, work.ComputeJobStorage)
+		self.book(ctx, sidecar.Id(networkId), 0)
+		return
+	}
 	self.bookHour(ctx, networkId)
 	runPay3NativeWalletJob(ctx, self.t, work.ComputeJobSuspend)
 }
@@ -279,11 +285,14 @@ type tierStorageMember struct {
 	mayBuy bool
 }
 
-func openTierStorageMember(ctx context.Context, t testing.TB, member *WorldTeamMember, name string, mayBuy bool) *tierStorageMember {
+func openTierStorageMember(ctx context.Context, t testing.TB, world *userTierStorageWorld, member *WorldTeamMember, name string, mayBuy bool) *tierStorageMember {
 	t.Helper()
 	device := member.Devices()[0]
+	laptop := openTierLaptop(ctx, t, device)
+	// the app counts the days to a deletion by the ledger's days
+	sdk.SetSidecarComputeClockForTest(t, laptop.compute, world.clock)
 	return &tierStorageMember{
-		name: name, email: member.Email, laptop: openTierLaptop(ctx, t, device), mayBuy: mayBuy,
+		name: name, email: member.Email, laptop: laptop, mayBuy: mayBuy,
 		hints: &pay3NoticeDevice{id: connect.Id(device.Sidecar().Identity().ClientId), redis: model.NewSidecarPushRedis(nil)},
 	}
 }
@@ -347,7 +356,7 @@ func (self *tierStorageMember) checkCliWarning(ctx context.Context, t testing.TB
 }
 
 // Delivers the account mail and returns who got a deletion warning of days, checking what each says.
-func tierDeliverWarnings(ctx context.Context, t testing.TB, mailbox *pay3BillingMailbox, days int64) []string {
+func tierDeliverWarnings(ctx context.Context, t testing.TB, mailbox *pay3BillingMailbox, days int64, deleteTime time.Time) []string {
 	t.Helper()
 	mailSession := session.Testing_CreateClientSession(ctx, nil)
 	defer mailSession.Cancel()
@@ -355,16 +364,17 @@ func tierDeliverWarnings(ctx context.Context, t testing.TB, mailbox *pay3Billing
 	if _, err := controller.DeliverAccountMessages(&controller.DeliverAccountMessagesArgs{}, mailSession); err != nil {
 		t.Fatalf("deliver the account mail: %v", err)
 	}
-	recipients, unit := []string{}, " days"
+	recipients, lead := []string{}, fmt.Sprintf("in %d days", days)
 	if days == 1 {
-		unit = " day"
+		lead = "tomorrow"
 	}
+	when := fmt.Sprintf("deleted %s, on %s", lead, deleteTime.UTC().Format("January 2, 2006"))
 	for _, message := range mailbox.messages[sent:] {
 		if message.kind != computeledger.ComputeNoticeStorageDelete {
 			continue
 		}
-		if !strings.Contains(message.body, "read-only") || !strings.Contains(message.body, "migration wizard") || !strings.Contains(message.body, strconv.FormatInt(days, 10)+unit) {
-			t.Fatalf("the warning %d days ahead reads %q", days, message.body)
+		if !strings.Contains(message.body, "read-only") || !strings.Contains(message.body, "migration wizard") || !strings.Contains(message.body, when) {
+			t.Fatalf("the warning %d days ahead does not say %q: %q", days, when, message.body)
 		}
 		recipients = append(recipients, message.recipient)
 	}

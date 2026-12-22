@@ -148,9 +148,11 @@ var edgeRoleSmtpedge = &edgeRoleBlock{
 		"NewAbuseHardDenySnapshot": {"NewAbuseHardDenySnapshot", "new:newAbuseHardDenySnapshot"},
 		"GetSmtpGateFacts":         {"GetSmtpGateFacts"},
 		"GetMailBreakerState":      {"GetMailBreakerState"},
-		"Pro":                      {"Pro"},
-		"NetworkTierFree":          {},
-		"NewAbuseSmtpSink":         {"NewAbuseSmtpSink", "abuseSmtpSink.RequestSmtpSuspension"},
+		// the Community fact, from the limits api answers: no SQL
+		"AclGateCommunityTierOfQuota": {},
+		"Pro":                         {"Pro"},
+		"NetworkTierFree":             {},
+		"NewAbuseSmtpSink":            {"NewAbuseSmtpSink", "abuseSmtpSink.RequestSmtpSuspension"},
 		// the X-UR-Ref keys, from the block's vault: no SQL
 		"LoadSmtpXUrRefKeyFile": {"LoadSmtpXUrRefKeyFile"},
 	},
@@ -166,8 +168,7 @@ var edgeRoleSmtpedge = &edgeRoleBlock{
 		"getNetworkLiveAliasesInTx":       "GetSmtpGateFactsWithSettings",
 		"GetNetworkVerifiedDomains":       "GetSmtpGateFactsWithSettings",
 		"getDnsCustomHostRowsInTx":        "GetSmtpGateFactsWithSettings with strict_envelope on, DnsStrictMxHostRows' where clause",
-		"NetworkDowngradeTime":            "GetSmtpGateFactsWithSettings",
-		"loadNetworkTierWithConn":         "GetSmtpGateFactsWithSettings, through NetworkDowngradeTime",
+		"loadNetworkTierWithConn":         "Pro, the gate's paid fact",
 		"loadProNetworkWithConn":          "loadNetworkTierWithConn in a binary without MG6, planned here",
 		"GetMailBreakerRows":              "GetMailBreakerState",
 		"loadAbuseHardDeny":               "the hard-deny snapshot's load",
@@ -1453,6 +1454,7 @@ func TestEdgeRoleSmtpedgeRunsUnderItsGrants(t *testing.T) {
 				// no table the block does not read
 				`SELECT 1 FROM network_user LIMIT 1`,
 				`SELECT 1 FROM mail_direct_mx LIMIT 1`,
+				`SELECT 1 FROM subscription_renewal LIMIT 1`,
 				// no object of its own
 				`CREATE TABLE edge_role_probe (probe int)`,
 			})

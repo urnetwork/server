@@ -27,6 +27,7 @@ import (
 // The same caller retries both authorizations after the broker restarts.
 // A local Harness turn must still write the requested checklist.
 func TestE2eUserPay7BrokerStop(t *testing.T) {
+	qualification := readTierQualification(t, "PAY-7", "default", 1)
 	runUserPay7Compute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		model := newUserBotFileModel(t, nil)
@@ -81,12 +82,18 @@ func TestE2eUserPay7BrokerStop(t *testing.T) {
 			t.Fatal("the fresh calls reused their request identity, nonce or sealed payee")
 		}
 		world.requireStoppedAuthorizations(ctx, caller, freshInference, freshSearch)
+		if qualification.chaos {
+			world.restartPayBroker(ctx, caller, qualification)
+			requireUserPayStopped(ctx, t, computeservice.NewComputeChainStop(db), userPayGammaConfig(t), incident)
+			world.requireStoppedAuthorizations(ctx, caller, freshInference, freshSearch)
+		}
 		after, err := client.Balance(ctx)
 		if err != nil || after == nil || after.Version != funded.Version || after.BalanceNanoUsd != funded.BalanceNanoUsd ||
 			after.AvailableNanoUsd != funded.AvailableNanoUsd || after.HeldNanoUsd != 0 {
 			t.Fatalf("a paused authorization or local turn changed the wallet: %+v, %v", after, err)
 		}
 	})
+	qualification.finish(t)
 }
 
 // The stop lands while a paid answer streams to Dana's Harness. That answer ends and is charged as it would have been,
@@ -94,6 +101,7 @@ func TestE2eUserPay7BrokerStop(t *testing.T) {
 // operators clear it the paid model answers again.
 func TestE2eUserPay7Harness(t *testing.T) {
 	requireLoopbackOnly(t, "the PAY-7 Harness")
+	qualification := readTierQualification(t, "PAY-7", "default", 1)
 	runUserPay7Compute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		companies := newUserReviewCompanies(t, world)
@@ -200,6 +208,9 @@ func TestE2eUserPay7Harness(t *testing.T) {
 		if after := requireWallet(funded.BalanceNanoUsd); after.Version != funded.Version {
 			t.Fatalf("the plan and the local model moved the wallet from %+v to %+v", funded, after)
 		}
+		if qualification.chaos {
+			world.restartPayBroker(ctx, caller, qualification)
+		}
 		requireUserPayStopped(ctx, t, stop, userPayGammaConfig(t), incident)
 
 		clearUserPayIncident(ctx, t, stop, incident)
@@ -212,6 +223,7 @@ func TestE2eUserPay7Harness(t *testing.T) {
 		checkUserDirectCharge(t, ctx, world, caller, world.keptDirectCall(caller, 2))
 		requireWallet(directFixtureFunding - 2*directFixtureCharge)
 	})
+	qualification.finish(t)
 }
 
 // The direct compute world with evs taking versionless files, which a plan's sign-in is kept in.

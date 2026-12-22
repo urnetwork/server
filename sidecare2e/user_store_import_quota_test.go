@@ -299,7 +299,7 @@ func TestE2eUserStore3(t *testing.T) {
 
 		capture := world.T3().Net().Capture()
 		closing.Plant(capture, "imported note", strings.TrimSpace(tipNote))
-		log := reader.run("-C", full, "log", "--format=%an %s", "refs/heads/main")
+		log := reader.run("-C", full, "log", "--format=%an %s", sidecar.EvsGitRefOfName(branch))
 		closing.Screens().Showed("reader", "exported log", log)
 		closing.Screens().Says("reader", "exported log", strings.TrimSpace(tipNote), strings.TrimSpace(userStoreImportNote(0)))
 		closing.Screens().Showed("laptop", "import at the cap", unfinished)
@@ -331,7 +331,7 @@ func TestE2eUserStore3(t *testing.T) {
 			},
 			statements: []string{
 				"sidecar_admit by first device", "sidecar_admit by first device", "repo_create by phone", "repo_grant by first device",
-				"repo_create by phone", "repo_grant by first device", "repo_admin by first device", "sidecar_admit by first device",
+				"repo_create by phone", "repo_grant by first device", "sidecar_admit by first device", "repo_admin by first device",
 			},
 		})
 		closing.finish(ctx, t)

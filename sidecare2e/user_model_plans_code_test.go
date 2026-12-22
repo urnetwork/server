@@ -182,9 +182,8 @@ func TestE2eUserModel8(t *testing.T) {
 		}
 		requireUserPlanReferrer(t, plans)
 		plans.checkUnnamed(t)
-		plans.checkTokens(t, map[string][]byte{
-			"Sam's record":        userPlanRecord(t, ctx, phone, sam.vault),
-			"the agents' context": userPlanContext(t, grok),
+		plans.checkTokens(t, userPlanRecord(t, ctx, phone, sam.vault), map[string][]byte{
+			userPlanContextSource: userPlanContext(t, grok),
 			"the terminal":        []byte(transcript),
 		})
 		qualification.complete()
@@ -195,6 +194,7 @@ func TestE2eUserModel8(t *testing.T) {
 // login's place only after Sam was shown both names.
 func TestE2eUserModel8Accounts(t *testing.T) {
 	requireUserSdkFixture(t)
+	qualification := readUserPlanQualification(t, "MODEL-8", 1, "default")
 	executable := buildUserGatewayUr(t)
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -282,6 +282,7 @@ func TestE2eUserModel8Accounts(t *testing.T) {
 			}
 		}
 		answerBoth("after both sign-ins")
+		qualification.at(t, ctx, plans, 0, server)
 		plans.lapsed(func() {
 			renewals := userPlanRenewals(issuer)
 			answerBoth("once the token lapsed")
@@ -336,7 +337,8 @@ func TestE2eUserModel8Accounts(t *testing.T) {
 		}
 		requireUserPlanReferrer(t, plans)
 		runUserPlanAgent(t, ctx, app, phone, grok, userPlanGrokModel)
-		plans.checkTokens(t, map[string][]byte{"Sam's record": userPlanRecord(t, ctx, phone, sam.vault)})
+		plans.checkTokens(t, userPlanRecord(t, ctx, phone, sam.vault))
+		qualification.complete()
 	})
 }
 
@@ -407,6 +409,9 @@ func requireUserPlanReferrer(t testing.TB, plans *userPlanWorld) {
 		t.Fatalf("the company took %d requests of devices and %d answers of the person", devices, answers)
 	}
 }
+
+// How a scan names what the plan's models were sent.
+const userPlanContextSource = "the agents' context"
 
 // Everything the plan's models were sent: the agents' whole context.
 func userPlanContext(t testing.TB, api *computetest.FakePlanApi) []byte {

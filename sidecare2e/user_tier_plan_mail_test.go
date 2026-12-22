@@ -9,6 +9,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"net/http"
 	"net/netip"
@@ -67,6 +68,15 @@ func newUserTierPlanMailWorld(t testing.TB) (*World, *sdk.NetworkSpace, *WorldDn
 		settings.Dnssec.Sender = defaultWorldInternetSenderSettings()
 		// the switch dns.yml turns on with custom domains' mail: the edge answers their delegated selectors
 		settings.AdjustDns = func(settings *dnsservice.DnsSettings) { settings.Delegated.Enabled = true }
+		// the edge charges a connection once its verifier has let MAIL through, the record after EHLO's
+		settings.SmtpFixtureVerifier = func(context.Context) sidecar.SmtpProofVerifier {
+			return sidecartest.NewFakeSmtpProofVerifier(&sidecartest.FakeSmtpProofScript{HoldAfterClientRecords: 3, MailForwardedAtClientRecord: 5})
+		}
+		// a send that does not go prints why each of its attempts was held, which the sender logs at level 2
+		settings.DumpLogLineCount = 200000
+		device := *cmp.Or(settings.T3.Sidecar, sidecart3.DefaultT3SidecarSettings())
+		device.MaxLogLevel = 2
+		settings.T3.Sidecar = &device
 	})
 	hosts, err := world.StartDnsHosts(nil)
 	if err != nil {
@@ -172,6 +182,7 @@ func newUserTierPlanMail(ctx context.Context, t testing.TB, world *World, space 
 	if alias == nil || !alias.Known {
 		t.Fatalf("%s's address %s did not open", name, localPart)
 	}
+	check(world.AwaitSockets(ctx, laptop, nil))
 	return self
 }
 
@@ -207,7 +218,9 @@ func (self *userTierPlanMail) awaitSend(ctx context.Context, t testing.TB, sendI
 		}
 		select {
 		case <-waitCtx.Done():
-			t.Fatalf("the app's send stayed at %+v: %v\n%s", last, waitCtx.Err(), strings.Join(self.world.SidecarLogLines(self.network.Owner().Name), "\n"))
+			lines := slices.DeleteFunc(self.world.SidecarLogLines(self.network.Owner().Name), func(line string) bool { return !strings.Contains(line, "[smtp]") })
+			t.Fatalf("the app's send stayed at %+v: %v; today %+v, %d connections to the correspondent\n%s", last, waitCtx.Err(),
+				self.status(ctx, t).Today, self.world.dnssec.sender.Mx().Connections(), strings.Join(lines, "\n"))
 		case <-time.After(self.settings.RetryInterval):
 		}
 	}

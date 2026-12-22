@@ -87,6 +87,9 @@ func newCache21DeskPlan(t testing.TB, world *directComputeWorld) *cache21DeskPla
 func (self *cache21DeskPlan) connect(ctx context.Context, t testing.TB, caller *directComputeCaller) {
 	t.Helper()
 	core := caller.device.Sidecar()
+	awaitPassiveVaultT3(t, ctx, "the device's leave to keep a plan's login", func(context.Context) (bool, error) {
+		return core.EvsClient().Format2Admitted(), nil
+	})
 	signin, err := caller.ReviewPlansForTest(self.issuer, cache21DeskPlanPerson)
 	if err != nil {
 		t.Fatal(err)
@@ -123,7 +126,7 @@ func (self *cache21DeskPlan) connect(ctx context.Context, t testing.TB, caller *
 
 // The plan as a route a run takes.
 func (self *cache21DeskPlan) route() *cache21DeskRoute {
-	return &cache21DeskRoute{api: sidecar.InferApiResponses, part: cache21DeskPlanModel, low: cache21DeskPlanLow, high: cache21DeskPlanHigh,
+	return &cache21DeskRoute{personal: true, api: sidecar.InferApiResponses, part: cache21DeskPlanModel, low: cache21DeskPlanLow, high: cache21DeskPlanHigh,
 		cache: self.cache, remaining: self.api.Remaining, script: func(answers ...*cache21DeskAnswer) error {
 			turns := []computetest.FakePlanTurn{}
 			for _, answer := range answers {

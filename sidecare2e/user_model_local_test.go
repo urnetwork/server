@@ -32,8 +32,8 @@ import (
 // Downloads a recommended local model, interrupts it twice, and runs the
 // downloaded model through the SDK Harness with no remote request or charge, in
 // grace, in suspension and past every budget. A run starts only under a vault
-// claim (QD-1759, QD-2094), so the member's vault exists before the chat, and
-// TestE2eUserModel1ExistingVaultOffline holds what the phone does offline.
+// claim (QD-1759, QD-2094), so the member's vault exists before the chat.
+// TestE2eUserModel1ExistingVaultOffline has the chat that goes on offline.
 func TestE2eUserModel1(t *testing.T) {
 	qualification := readUserModel1Qualification(t)
 	if qualification != nil {
@@ -150,11 +150,6 @@ func TestE2eUserModel1(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() {
-			if err := harness.Close(agentId); err != nil {
-				t.Errorf("close the local Harness agent: %v", err)
-			}
-		}()
 		entries, err := os.ReadDir(workspace)
 		if err != nil || len(entries) != 1 || !entries[0].IsDir() {
 			t.Fatalf("the app did not create one private workspace: %v", err)
@@ -228,6 +223,10 @@ func TestE2eUserModel1(t *testing.T) {
 		}
 		if err := record.Flush(ctx); err != nil {
 			t.Fatalf("land the local run in the member's vault: %v", err)
+		}
+		// Sam closes the chat before the vault's outage below, which outlasts the claim an open one holds (QD-2094).
+		if err := harness.Close(agentId); err != nil {
+			t.Fatalf("close the local Harness agent: %v", err)
 		}
 		verifyUserModelVault(ctx, t, world, network, vaultId, runId, phone.Core().Identity().SidecarId, host, qualification)
 		t.Log("the independent vault reader verified the full contexts and zero-cost local calls")

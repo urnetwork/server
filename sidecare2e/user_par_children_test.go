@@ -311,7 +311,7 @@ func parWaitResult(t testing.TB, request *sidecar.InferRequest, callId string) (
 			Settled []*parAnswer `json:"settled"`
 			Working []string     `json:"working"`
 		}{}
-		if err := json.Unmarshal([]byte(message.Text()), &out); err != nil {
+		if err := json.Unmarshal([]byte(parResultText(message)), &out); err != nil {
 			t.Fatalf("read %s's result: %v", callId, err)
 		}
 		return out.Settled, out.Working

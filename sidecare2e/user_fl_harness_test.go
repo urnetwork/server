@@ -383,10 +383,11 @@ type userFlSession struct {
 	decoder   *json.Decoder
 	complaint bytes.Buffer
 	closeOnce sync.Once
-	// Its model calls and ur tools so far, for what the vendor, the TEE model
-	// and the record each have to hold.
-	asks  int
-	tools []string
+	// Its model calls so far, the ur tools it called and those that answered, for
+	// what the vendor, the TEE model and the record each have to hold.
+	asks     int
+	tools    []string
+	answered []string
 }
 
 // Starts a harness as the person types its command, in the project folder.
@@ -459,7 +460,19 @@ func (self *userFlSession) tool(t testing.TB, name string, args map[string]any) 
 	t.Helper()
 	self.asks++
 	self.tools = append(self.tools, name)
-	return self.call(t, &userFlHarnessCall{Op: "tool", Tool: name, Args: args})
+	reply := self.call(t, &userFlHarnessCall{Op: "tool", Tool: name, Args: args})
+	var result struct {
+		IsError bool `json:"isError"`
+	}
+	if reply.Refusal == "" {
+		if err := json.Unmarshal(reply.Result, &result); err != nil {
+			t.Fatalf("read the answer of %s: %v", name, err)
+		}
+		if !result.IsError {
+			self.answered = append(self.answered, name)
+		}
+	}
+	return reply
 }
 
 // The recorded model runs a command in the harness's own shell.
@@ -491,6 +504,8 @@ func (self *userFlSession) close(t testing.TB) {
 		self.input.Close()
 		if waitErr := self.cmd.Wait(); err != nil || reply.Error != "" || waitErr != nil {
 			t.Errorf("leave %s %s: %v, %q, %v\n%s", self.binary, self.sessionId, err, reply.Error, waitErr, self.complaint.String())
+		} else if t.Failed() {
+			t.Logf("%s %s said:\n%s", self.binary, self.sessionId, self.complaint.String())
 		}
 	})
 }
@@ -523,16 +538,18 @@ func newUserFlPhone(t testing.TB, ctx context.Context, executable string, device
 
 // One run's card as the app lists it (§7.12).
 type userFlCard struct {
-	Id        string `json:"id"`
-	Device    string `json:"device"`
-	Harness   string `json:"harness"`
-	Session   string `json:"session"`
-	Project   string `json:"project"`
-	State     string `json:"state"`
-	Position  int    `json:"position"`
-	Reason    string `json:"reason"`
-	AfterTurn bool   `json:"after_turn"`
-	Result    string `json:"result"`
+	Id      string `json:"id"`
+	Device  string `json:"device"`
+	Harness string `json:"harness"`
+	Session string `json:"session"`
+	Project string `json:"project"`
+	State   string `json:"state"`
+	// The session's device has read the task and answered.
+	Acknowledged bool   `json:"acknowledged"`
+	Position     int    `json:"position"`
+	Reason       string `json:"reason"`
+	AfterTurn    bool   `json:"after_turn"`
+	Result       string `json:"result"`
 }
 
 // Every run the phone's app shows.
@@ -564,6 +581,22 @@ func (self *userFlPhone) await(t testing.TB, ctx context.Context, run, state str
 	return found
 }
 
+// Waits until the session's device has read the task and queued it, and the
+// phone's card says so. The phone alone shows a task as queued from the start.
+func (self *userFlPhone) awaitQueued(t testing.TB, ctx context.Context, run string) userFlCard {
+	t.Helper()
+	var found userFlCard
+	awaitUserHelp(t, ctx, "the session's device queues "+run, func() bool {
+		for _, card := range self.cards(t) {
+			if card.Id == run {
+				found = card
+			}
+		}
+		return found.Acknowledged && found.State == "queued"
+	})
+	return found
+}
+
 // One offer as the app's Offers lists it.
 type userFlOffer struct {
 	Id         string `json:"id"`
@@ -574,6 +607,7 @@ type userFlOffer struct {
 	Project    string `json:"project"`
 	Session    string `json:"session"`
 	Effort     string `json:"effort"`
+	Busy       bool   `json:"busy"`
 	Disclosure *struct {
 		Id           string `json:"id"`
 		Version      uint32 `json:"version"`
@@ -611,6 +645,24 @@ func (self *userFlPhone) awaitOffers(t testing.TB, ctx context.Context, sessionI
 		return slices.Equal(seen, sessionIds)
 	})
 	return offers
+}
+
+// Waits until the phone shows the session at work, and answers that offer. An
+// offer stands for what the person saw, so one of the session while it was idle
+// is stale once it works.
+func (self *userFlPhone) awaitBusy(t testing.TB, ctx context.Context, sessionId string) userFlOffer {
+	t.Helper()
+	var found userFlOffer
+	awaitUserHelp(t, ctx, "the phone shows "+sessionId+" at work", func() bool {
+		for _, offer := range self.offers(t) {
+			if offer.Session == sessionId && offer.Busy {
+				found = offer
+				return true
+			}
+		}
+		return false
+	})
+	return found
 }
 
 // The authored texts of the two harness disclosures, as the policy carries them.

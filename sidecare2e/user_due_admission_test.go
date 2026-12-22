@@ -248,15 +248,10 @@ func due23Use(line string) int64 {
 	return 0
 }
 
-// Launch one agent on host from Dana's laptop.
-func (self *due23Case) launch(t testing.TB, host *dueHostDevice, name, prompt string, tools ...string) sidecar.HarnessAgent {
+// Launch one agent on host from Dana's laptop, and prompt it.
+func (self *due23Case) launch(ctx context.Context, t testing.TB, host *dueHostDevice, name, prompt string, tools ...string) sidecar.HarnessAgent {
 	t.Helper()
-	agentId, err := self.app.view.Launch(self.names[host], due23Args(t, map[string]any{
-		"name": name, "model": computetest.ScriptedModelDefaultName, "instructions": prompt, "tools": tools}))
-	if err != nil {
-		t.Fatalf("launch %s on the %s: %v", name, host.name, err)
-	}
-	return host.agent(t, agentId)
+	return host.agent(t, self.app.launch(ctx, t, host, name, prompt, tools...))
 }
 
 // DUE-23. Dana's agent on build1, her enclave of 32 GB, starts jobs, and one on
@@ -391,7 +386,7 @@ func (self *due23Case) checkJobs(ctx context.Context, t testing.TB, private stri
 	}
 
 	// Nothing like it was ever measured on Dana's hosts, so the first runs alone.
-	agent := self.launch(t, self.build1, "dana-checks", prompt, "bash", sidecar.HarnessToolJobWait)
+	agent := self.launch(ctx, t, self.build1, "dana-checks", prompt, "bash", sidecar.HarnessToolJobWait)
 	first.await(ctx, t, "its first commands")
 	self.memory(ctx, t, 14*due23Gib)
 	first.release()
@@ -530,9 +525,9 @@ func (self *due23Case) writers(t testing.TB, prefix string, count int) ([]*due23
 		page := due23Repo + "/pages/" + name + ".md"
 		usage := &sidecar.InferUsage{InputTokens: 40, OutputTokens: 8}
 		for _, turn := range []*computetest.ScriptedTurn{
-			{Match: &computetest.ScriptedMatch{UserText: task}, Stall: writer.started, Usage: usage, ToolCalls: []*computetest.ScriptedToolCall{
+			{Match: &computetest.ScriptedMatch{AfterUserText: task}, Stall: writer.started, Usage: usage, ToolCalls: []*computetest.ScriptedToolCall{
 				{Id: "write-" + name, Name: "write", Arguments: due23Args(t, map[string]any{"path": page, "content": "The page of " + name + ".\n"})}}},
-			{Match: &computetest.ScriptedMatch{ToolCallId: "write-" + name}, Stall: writer.ended, Usage: usage, Text: []string{name + " is written."}},
+			{Match: &computetest.ScriptedMatch{AfterToolCallId: "write-" + name}, Stall: writer.ended, Usage: usage, Text: []string{name + " is written."}},
 		} {
 			if err := self.depot.model.Script(turn); err != nil {
 				t.Fatal(err)
@@ -577,7 +572,7 @@ func due23Script(t testing.TB, model *computetest.ScriptedModel, prefix, prompt 
 		turn.stall = computetest.NewScriptedStall(0)
 		scripted := &computetest.ScriptedTurn{Stall: turn.stall, Usage: &sidecar.InferUsage{InputTokens: 40, OutputTokens: 8}}
 		if i == 0 {
-			scripted.Match = &computetest.ScriptedMatch{UserText: prompt}
+			scripted.Match = &computetest.ScriptedMatch{AfterUserText: prompt}
 		}
 		if turn.name != "" {
 			turn.calls = []*computetest.ScriptedToolCall{{Id: fmt.Sprintf("%s-%02d", prefix, i), Name: turn.name, Arguments: turn.args}}
@@ -682,7 +677,7 @@ func (self *due23Case) checkCopies(ctx context.Context, t testing.TB, private fu
 	turns := []*dueCapacityTurn{clone, launch, firstEnd, fetch, merge, thirdCopy, secondEnd, thirdEnd, end}
 	prompt := "Write the three pages. " + private("DUE-23 writers prompt")
 	due23Script(t, model, "due23-writers", prompt, turns)
-	lead := self.launch(t, self.depot, "dana-writers", prompt, "read", "write", sidecar.HarnessToolGit, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait, sidecar.HarnessToolJobWait)
+	lead := self.launch(ctx, t, self.depot, "dana-writers", prompt, "read", "write", sidecar.HarnessToolGit, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait, sidecar.HarnessToolJobWait)
 
 	// Step 2: two copies take 40 of the 50 free. The third would leave less
 	// than the 10 of the reserve.
@@ -776,7 +771,7 @@ func (self *due23Case) checkWriterCap(ctx context.Context, t testing.TB, remote 
 	turns = append(turns, last)
 	const prompt = "Write the notes."
 	due23Script(t, model, "due23-notes", prompt, turns)
-	lead := self.launch(t, self.depot, "dana-notes", prompt, "read", "write", sidecar.HarnessToolGit, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait, sidecar.HarnessToolJobStop)
+	lead := self.launch(ctx, t, self.depot, "dana-notes", prompt, "read", "write", sidecar.HarnessToolGit, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait, sidecar.HarnessToolJobStop)
 	clone.await(ctx, t, "the clone of the notes")
 	clone.release()
 	launch.await(ctx, t, "its writers")

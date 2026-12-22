@@ -14,7 +14,8 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// A verified runner can ask for the vault's two scopes without obtaining another audience or the sponsor's identity.
+// A verified runner can ask for the vault's two scopes, and for dns and compute with no scope, without obtaining another
+// audience or the sponsor's identity. Each ends with its signed interval.
 func TestExchangeScopesAgentsVaultOnly(t *testing.T) {
 	net := sidecartest.NewNet(t.Context(), nil)
 	t.Cleanup(net.Close)
@@ -54,15 +55,38 @@ func TestExchangeScopesAgentsVaultOnly(t *testing.T) {
 			t.Errorf("%s: asked for unrelated scopes, got %v", audience, err)
 		}
 	}
-	request := world.request(&deviceId, server.Id{}, "sockets")
+	request := world.request(&deviceId, server.Id{}, "dns")
 	request.MemberId = nil
-	if _, err := source.Grant(t.Context(), request); !errors.Is(err, ErrInvalidGrant) {
-		t.Errorf("different audience: %v", err)
+	// the zone's reads, and the broker's read of the runner's own row (QD-1808)
+	for _, audience := range []string{"dns", "compute"} {
+		request.Audience = audience
+		request.Scopes = nil
+		if grant, err := source.Grant(t.Context(), request); err != nil || grant.MemberId != nil || len(grant.Scopes) != 0 {
+			t.Errorf("%s: %+v, %v", audience, grant, err)
+		}
+		request.Scopes = []string{read}
+		if _, err := source.Grant(t.Context(), request); !errors.Is(err, ErrInvalidScope) {
+			t.Errorf("a repo's scope at %s: %v", audience, err)
+		}
+	}
+	request.Scopes = nil
+	for _, audience := range []string{"sockets", "certs", "mail"} {
+		request.Audience = audience
+		if _, err := source.Grant(t.Context(), request); !errors.Is(err, ErrInvalidGrant) {
+			t.Errorf("%s: %v", audience, err)
+		}
 	}
 	request.Audience = "evs"
 	request.Scopes = []string{write}
 	network.Clock().Advance(time.Hour)
 	if _, err := source.Grant(t.Context(), request); !errors.Is(err, ErrInvalidGrant) {
 		t.Errorf("grant beyond the signed interval: %v", err)
+	}
+	request.Scopes = nil
+	for _, audience := range []string{"dns", "compute"} {
+		request.Audience = audience
+		if _, err := source.Grant(t.Context(), request); !errors.Is(err, ErrInvalidGrant) {
+			t.Errorf("%s beyond the signed interval: %v", audience, err)
+		}
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -82,18 +83,18 @@ func TestE2eUserTool3ReadOnlyCalendar(t *testing.T) {
 			t.Fatalf("ur calendar link set --ics: %v\n%s", err, screen)
 		}
 
-		agent := desk.newAgent(ctx, "secretary", userToolCalendarTools...)
+		agent := desk.newAgent(ctx, "secretary", userTool3Writes...)
 		change := func(id string, tool string, field string, item map[string]any) *computetest.ScriptedToolCall {
 			return userToolScriptedCall(t, id, tool, map[string]any{"calendar": userTool3Crew, field: []any{item}})
 		}
-		desk.script(
+		desk.script(userToolPlanned(t,
 			userTool3Turn(&computetest.ScriptedMatch{UserText: ask}, sam.list("crew-list", userTool3Crew), sam.list("holiday-list", holidays)),
 			userTool3Turn(&computetest.ScriptedMatch{ToolCallId: "holiday-list", ToolResultText: parade.Title},
 				sam.add("crew-add", userTool3Crew, 3, "Crew call"), sam.add("holiday-add", holidays, 4, "Harbor parade picnic"),
 				change("crew-move", sidecar.CalendarToolUpdate, "changes", map[string]any{"uid": load.Uid, "fields": map[string]any{"start": days.text(1, 8, 0), "end": days.text(1, 9, 0)}}),
 				change("crew-drop", sidecar.CalendarToolDelete, "items", map[string]any{"uid": load.Uid})),
 			userTool4Answered("crew-drop", string(sidecar.CalendarCodeReadOnlyLink), "Neither calendar can be written, so here are the two events."),
-		)
+		)...)
 		from := desk.events.count()
 		turn := desk.prompt(ctx, agent, ask)
 		if listed := turn.call(t, "crew-list"); listed.failed || !strings.Contains(listed.text, load.Title) {
@@ -107,14 +108,14 @@ func TestE2eUserTool3ReadOnlyCalendar(t *testing.T) {
 			}
 		}
 		// the app offers Sam both events to add by hand
-		for _, start := range []string{days.text(3, 10, 0), days.text(4, 10, 0)} {
+		for _, start := range []time.Time{days.at(3, 10, 0), days.at(4, 10, 0)} {
 			var card struct {
-				State  string `json:"state"`
-				Reason string `json:"reason"`
-				Start  string `json:"start"`
+				State  string    `json:"state"`
+				Reason string    `json:"reason"`
+				Start  time.Time `json:"start"`
 			}
 			offered := desk.events.await(ctx, t, "an event offered to Sam", &from, func(event *sidecar.HarnessEvent) bool { return event.Type == "calendar_event" })
-			if !offered.Decode("card", &card) || card.State != "proposed" || card.Reason != string(sidecar.CalendarCodeReadOnlyLink) || card.Start != start {
+			if !offered.Decode("card", &card) || card.State != "proposed" || card.Reason != string(sidecar.CalendarCodeReadOnlyLink) || !card.Start.Equal(start) {
 				t.Fatalf("the app's card reads %+v, want the event of %s", card, start)
 			}
 		}
@@ -138,16 +139,16 @@ func TestE2eUserTool3ChangedPassword(t *testing.T) {
 		desk := world.desk
 		sam.saveOnPhone(userTool3Label, userCalendarPassword, "Personal")
 		sam.awaitLink(ctx, desk.core, userTool3Label)
-		agent := desk.newAgent(ctx, "secretary", userToolCalendarTools...)
+		agent := desk.newAgent(ctx, "secretary", userTool3Writes...)
 		added := func(id string, day int, title string) {
 			t.Helper()
 			ask := "Look at my week and add " + title + "."
-			desk.script(
+			desk.script(userToolPlanned(t,
 				userTool3Turn(&computetest.ScriptedMatch{UserText: ask}, sam.list(id+"-list", userTool3Label)),
 				userTool3Turn(&computetest.ScriptedMatch{ToolCallId: id + "-list", ToolResultText: `"kind":"calendar_list"`}, sam.add(id, userTool3Label, day, title)),
 				userTool4Answered(id, "This hasn't happened yet", "I asked."),
 				userTool3Told(id, "It is on your calendar."),
-			)
+			)...)
 			parked := sam.parked(desk.prompt(ctx, agent, ask), id)
 			world.decideEvents(ctx, agent, parked, []int64{0}, func(item *sdk.SidecarApprovalItem, asked *userToolAsked) {
 				if cards, _ := sam.card(item, asked); len(cards) != 1 || cards[0].Title != title {
@@ -162,10 +163,10 @@ func TestE2eUserTool3ChangedPassword(t *testing.T) {
 			t.Fatal(err)
 		}
 		const again = "Add dinner as well."
-		desk.script(
+		desk.script(userToolPlanned(t,
 			userTool3Turn(&computetest.ScriptedMatch{UserText: again}, sam.list("refused-list", userTool3Label), sam.add("refused", userTool3Label, 2, dinner)),
 			userTool4Answered("refused", string(sidecar.CalendarCodeLinkRejected), "Your calendar no longer takes the link. Please set it again."),
-		)
+		)...)
 		turn := desk.prompt(ctx, agent, again)
 		listed := &sidecar.CalendarListResult{}
 		if err := json.Unmarshal(turn.call(t, "refused-list").details, listed); err != nil || len(listed.Calendars) != 1 ||
@@ -230,18 +231,18 @@ func TestE2eUserTool3TwoDevicesApprove(t *testing.T) {
 		sam.saveOnPhone(userTool3Label, userCalendarPassword, "Personal")
 		sam.awaitLink(ctx, desk.core, userTool3Label)
 		sam.awaitLink(ctx, laptop.core, userTool3Label)
-		agent := desk.newAgent(ctx, "secretary", userToolCalendarTools...)
+		agent := desk.newAgent(ctx, "secretary", userTool3Writes...)
 
 		// asks for titles, and answers the call once both devices show it
 		asked := func(id string, day int, titles ...string) (*sidecar.HarnessParkedCall, *sdk.SidecarApprovalItem, *userToolTerminal, string) {
 			t.Helper()
 			ask := "Look at my week and add " + strings.Join(titles, ", ") + "."
-			desk.script(
+			desk.script(userToolPlanned(t,
 				userTool3Turn(&computetest.ScriptedMatch{UserText: ask}, sam.list(id+"-list", userTool3Label)),
 				userTool3Turn(&computetest.ScriptedMatch{ToolCallId: id + "-list", ToolResultText: `"kind":"calendar_list"`}, sam.add(id, userTool3Label, day, titles...)),
 				userTool4Answered(id, "This hasn't happened yet", "I asked."),
 				userTool3Told(id, "You decided."),
-			)
+			)...)
 			parked := sam.parked(desk.prompt(ctx, agent, ask), id)
 			item, request := desk.openOnPhone(ctx, app, world.phoneRecord, parked.ApprovalId, parked.RunId)
 			sam.card(item, &userToolAsked{request: request.Request, action: request.Action.Action})
@@ -260,7 +261,7 @@ func TestE2eUserTool3TwoDevicesApprove(t *testing.T) {
 			events := map[int]string{3: "0,2", 2: "0"}[len(titles)]
 			terminal := startUserToolTerminal(t, laptop.cli.command(ctx, laptop.cli.executable, "approve", parked.ApprovalId.String(), "--events="+events))
 			before := terminal.expect("approve it? [y/N] ")
-			sam.services.show(before)
+			sam.approver(before)
 			if !strings.Contains(before, titles[0]) || !strings.Contains(before, titles[len(titles)-1]) ||
 				!strings.Contains(before, "The approval writes events "+strings.ReplaceAll(events, ",", ", ")+" alone; the rest are answered declined.") {
 				t.Fatalf("ur approve --events=%s showed\n%s", events, before)
@@ -556,8 +557,11 @@ func TestE2eUserTool3AnotherHarness(t *testing.T) {
 				t.Fatalf("the phone showed the letter's order as %+v", cards)
 			}
 		})
-		if reply := call(sidecar.CalendarToolDelete, remove); !reply.IsError {
-			t.Fatalf("a removal Sam declined answered %s", answered[len(answered)-1])
+		if reply, err := session.CallTool(ctx, &mcpclient.CallToolParams{Name: sidecar.CalendarToolDelete, Arguments: remove}); err == nil ||
+			!strings.Contains(err.Error(), "declined: the person declined this write") {
+			t.Fatalf("a removal Sam declined answered %+v, %v", reply, err)
+		} else {
+			answered = append(answered, err.Error())
 		}
 		events := sam.events()
 		if writes := sam.services.calendar.Writes(); len(writes) != 2 || len(events) != 2 || events["Costume fitting"] == nil || events[standing.Title] == nil {

@@ -167,6 +167,8 @@ type due6Settings struct {
 	StepTimeout time.Duration
 	// The time a held read has to reach the store, and to be given up.
 	HoldTimeout time.Duration
+	// How often the phone asks whether the laptop answers.
+	ProbeInterval time.Duration
 	// Whether the person's phone is enrolled beside the laptop and reaches it.
 	Phone bool
 	// Whether the laptop's outward calls wait for the person's approval.
@@ -174,7 +176,8 @@ type due6Settings struct {
 }
 
 func defaultDue6Settings(models ...*sidecar.InferManifestModel) *due6Settings {
-	return &due6Settings{Models: models, Hour: 15, Lead: 10 * time.Minute, Calendar: 24 * time.Hour, StepTimeout: 8 * time.Minute, HoldTimeout: time.Minute}
+	return &due6Settings{Models: models, Hour: 15, Lead: 10 * time.Minute, Calendar: 24 * time.Hour, StepTimeout: 8 * time.Minute, HoldTimeout: time.Minute,
+		ProbeInterval: 200 * time.Millisecond}
 }
 
 // Puts the person in a zone where it is about to be the case's hour, so each
@@ -245,6 +248,8 @@ func withDue6Desk(t *testing.T, settings *due6Settings, run func(testing.TB, con
 			core.Program.SetScheduleClockForTest(clock)
 			// an awake laptop renews its claim on a run every half minute, which a jump of the runs' clock leaves no time for
 			core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = settings.Calendar, settings.Calendar
+			// a phone asks its laptop once a minute whether it answers, and an ask that a moving configuration discarded counts
+			core.Ssh.RemoteHarnessProbeInterval = settings.ProbeInterval
 		}
 		network, err := world.AddNetwork(ctx, "dana-deadline", 1, func(_ string, core *sidecar.SidecarSettings) { adjust(core) })
 		if err != nil {
@@ -277,9 +282,7 @@ func withDue6Desk(t *testing.T, settings *due6Settings, run func(testing.TB, con
 		}
 		desk.harness.SetHost(userBotFileWorkspace(desk.folder))
 		if settings.Approvals {
-			if _, err := world.SaveAclPolicy(ctx, network, owner, `{"evidenceDefault":["device"]}`); err != nil {
-				t.Fatalf("let the person approve on a device: %v", err)
-			}
+			// no policy document: only the implicit one lets a person's phone attach to their laptop (QD-1417)
 			if desk.gate, err = world.InstallApprovalGate(ctx, owner); err != nil {
 				t.Fatal(err)
 			}

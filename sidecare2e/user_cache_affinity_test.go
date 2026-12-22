@@ -22,7 +22,7 @@ import (
 
 const (
 	userCache8Calls = 10
-	// The most draws in which two machines each answer once: one of them misses all of them once in 2^39 runs.
+	// The most draws the machine not yet measured can miss: it misses all of them once in 2^40 runs.
 	userCache8Draws = 40
 	// A Chat Completions harness that names no session.
 	userCache8Harness = "cline"
@@ -38,7 +38,7 @@ type userCache8Chat struct {
 func newUserCache8Chat(t testing.TB, ctx context.Context, cli *userGatewayCli) *userCache8Chat {
 	t.Helper()
 	// the runner makes the harness's grant before it starts the harness
-	if output, err := cli.command(ctx, cli.executable, "gateway", "run", userCache8Harness, "--", "true").CombinedOutput(); err != nil {
+	if output, err := cli.command(ctx, cli.executable, "gateway", "run", userCache8Harness, "--", "/bin/true").CombinedOutput(); err != nil {
 		t.Logf("ur gateway run ended as its child did: %v, %s", err, output)
 	}
 	status := cli.status(t, ctx)
@@ -93,7 +93,7 @@ func TestE2eUserCache8(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readUserCacheStockRun(t, "CACHE-8")
 	transcript := userCache8Transcript(t)
-	runUserCacheTeeCase(t, &userTeeWorldArgs{Instances: userTeeMachines(2), CacheLifetime: 20 * time.Minute}, func(ctx context.Context, world *userCacheTeeWorld) {
+	runUserCacheTeeCase(t, &userTeeWorldArgs{Instances: userTeeMachines(2), CacheLifetime: 20 * time.Minute, SharedClock: true}, func(ctx context.Context, world *userCacheTeeWorld) {
 		t := world.t
 		dana := world.addPerson(ctx, "dana-cache-gateway")
 		router, err := dana.running.InferRouter()
@@ -105,6 +105,21 @@ func TestE2eUserCache8(t *testing.T) {
 		codex := startUserCache8Codex(t, ctx, cli, transcript, "3f6ab3ac-84d2-4f05-a511-000000000081")
 		chat := newUserCache8Chat(t, ctx, cli)
 
+		// the machines the device has measured, and what it had after each call, shown where a draw goes wrong
+		known, measured := map[string]bool{}, []string{}
+		measure := func() {
+			samples, err := sidecar.InferTeeFirstTokensForTest(dana.running)
+			if err != nil {
+				t.Fatal(err)
+			}
+			call := world.last()
+			line := fmt.Sprintf("call %d: %s, %d bytes, held %s; the device has", len(world.seller.service.Calls()), call.InstanceId, len(call.Body), call.Ended.Sub(call.Started))
+			for _, sample := range samples {
+				known[sample.Target.InstanceId] = true
+				line += fmt.Sprintf(" %s at %s in band %d,", sample.Latency, sample.Target.InstanceId, sample.Band)
+			}
+			measured = append(measured, line)
+		}
 		steps := map[string]int{}
 		kept := map[string]*computetest.FakeTeeCall{}
 		// one call of each harness's conversation, on the machine that has its prefix
@@ -117,6 +132,7 @@ func TestE2eUserCache8(t *testing.T) {
 				} else {
 					chat.call(t, ctx, userTeeModel, userCache8Head, steps[harness])
 				}
+				measure()
 				call, before := world.last(), kept[harness]
 				if before != nil && call.InstanceId != before.InstanceId {
 					t.Fatalf("%s's call %d went to %s, its prefix is on %s", harness, steps[harness], call.InstanceId, before.InstanceId)
@@ -133,34 +149,37 @@ func TestE2eUserCache8(t *testing.T) {
 			draws++
 			world.answer(&computetest.FakeTeeTurn{Text: "Step 1 is done."})
 			chat.call(t, ctx, userTeeModel, "Answer Dana in one word.", 1)
+			measure()
 			return world.last().InstanceId
 		}
 
 		both()
-		drawn := map[string]bool{}
-		for len(drawn) < 2 {
-			if draws == userCache8Draws {
-				t.Fatalf("%d calls with a short head all drew %v", draws, drawn)
-			}
-			drawn[short()] = true
-		}
-		// Both machines' first tokens are measured now, so a draw takes the faster one, while a kept machine stays kept.
 		first, other := kept["codex"].InstanceId, world.args.Instances[0].Id
 		if other == first {
 			other = world.args.Instances[1].Id
 		}
-		drew := func(want string) {
-			if got := short(); got != want {
-				t.Fatalf("a call with a short head drew %s, and %s is the faster machine", got, want)
-			}
-		}
+		// Codex's machine turns slow. The device compares two machines by the first token each last gave it at a prompt's
+		// length, so once it has measured both a short head draws the faster, while a kept machine stays kept. The other
+		// harness may have drawn Codex's machine, which leaves the second to a short head.
 		world.slow = map[string]time.Duration{first: userCacheTeeSlow}
 		both()
-		drew(other)
-		world.slow = map[string]time.Duration{other: userCacheTeeSlow}
-		drew(other) // the device knows only now that it slowed
+		for len(known) < 2 {
+			if draws == userCache8Draws {
+				t.Fatalf("%d calls with a short head left a machine the device had not measured\n%s", draws, strings.Join(measured, "\n"))
+			}
+			short()
+		}
+		drew := func(when string, want string) {
+			t.Helper()
+			if got := short(); got != want {
+				t.Fatalf("a call with a short head %s drew %s, and %s is the faster machine\n%s", when, got, want, strings.Join(measured, "\n"))
+			}
+		}
+		drew("while Codex's machine is slow", other)
+		world.slow = map[string]time.Duration{other: 2 * userCacheTeeSlow}
+		drew("before the device knows the other slowed", other)
 		both()
-		drew(first)
+		drew("once it knows", first)
 		world.slow = map[string]time.Duration{}
 		for steps["codex"] < userCache8Calls {
 			both()

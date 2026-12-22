@@ -36,7 +36,10 @@ const (
 type templateArchive struct {
 	// agentx.json, whose digests pack writes again.
 	manifest map[string]any
-	files    map[string][]byte
+	// The digest of agentx.json as shipped, which is the hash a program made from the template carries. A row of the
+	// release's manifest holds the whole archive's instead.
+	digest string
+	files  map[string][]byte
 }
 
 // One row of a release's manifest.
@@ -139,7 +142,11 @@ func openTemplateRelease(t testing.TB, release fs.FS) ([]templateReleaseEntry, m
 			}
 			if header.Name != "agentx.json" {
 				archive.files[header.Name] = content
-			} else if err := json.Unmarshal(content, &archive.manifest); err != nil {
+				continue
+			}
+			digest := sha256.Sum256(content)
+			archive.digest = hex.EncodeToString(digest[:])
+			if err := json.Unmarshal(content, &archive.manifest); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -414,11 +421,13 @@ type templateChecker struct {
 	templateGuest
 }
 
-// See sidecar.ProgramTemplateChecker.
+// See sidecar.ProgramTemplateChecker: the tree, and the template, release and model that run on it.
 func (self *templateChecker) Base(ctx context.Context) (*sidecar.ProgramTemplateRunBase, error) {
 	self.host.stateLock.Lock()
 	defer self.host.stateLock.Unlock()
-	return &sidecar.ProgramTemplateRunBase{Scope: self.checkout.Scope, Files: maps.Clone(self.host.repositories[self.checkout.Scope.Repository].files)}, ctx.Err()
+	checkout := self.checkout
+	return &sidecar.ProgramTemplateRunBase{Scope: checkout.Scope, Files: maps.Clone(self.host.repositories[checkout.Scope.Repository].files),
+		Cell: sidecar.ProgramTemplateCell{Template: checkout.Template, Manifest: checkout.ReleaseSha256, Model: checkout.Scope.Model}}, ctx.Err()
 }
 
 // See sidecar.ProgramTemplateChecker.
@@ -514,25 +523,6 @@ func (self *templateHost) ran(repository, tool string) (runs []sidecar.ProgramTe
 		}
 	}
 	return runs, versions
-}
-
-// Waits until count scheduled runs of a repository are kept.
-func (self *templateHost) awaitRuns(ctx context.Context, t testing.TB, repository string, count int) {
-	t.Helper()
-	for {
-		self.stateLock.Lock()
-		changed := self.changed
-		self.stateLock.Unlock()
-		if runs, _ := self.ran(repository, ""); count <= len(runs) {
-			return
-		}
-		select {
-		case <-changed:
-		case <-ctx.Done():
-			runs, _ := self.ran(repository, "")
-			t.Fatalf("%s has %d scheduled runs, want %d: %v", repository, len(runs), count, ctx.Err())
-		}
-	}
 }
 
 // Installs the host on a device, under a signed policy of its own. The device launches no enclave here.

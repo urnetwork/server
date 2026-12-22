@@ -292,7 +292,7 @@ sending_addresses:
 	}
 	// the gate's memory as a first preamble's miss fills it, by the gate's own loads, run here before the row's first
 	// preamble: the model's facts for the network, and §21.5's breaker
-	self.gate.load(networkId, clock.Now())
+	<-self.gate.refresh(networkId, clock.Now())
 	self.gate.loadBreaker()
 	facts, ok := self.gate.Facts(networkId)
 	if !ok || facts.Label != label || len(facts.ReportToken) != 26 || facts.MailEnableTime.IsZero() ||

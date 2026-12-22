@@ -391,7 +391,12 @@ func (self *userToolServices) signInAtDesk(ctx context.Context, desk *userToolDe
 		page       = "Sign in at:"
 	)
 	terminal := startUserToolTerminal(self.t, desk.cli.command(ctx, desk.cli.executable, args...))
-	defer func() { self.show(terminal.screen()) }()
+	defer func() {
+		self.show(terminal.screen())
+		if self.t.Failed() {
+			self.t.Logf("ur %s ran at a desk that reads itself as %s", strings.Join(args, " "), userToolStanding(ctx, desk.core))
+		}
+	}()
 	for {
 		_, asked := terminal.expectAny(secret, question, disclosure, page)
 		switch asked {
@@ -409,6 +414,25 @@ func (self *userToolServices) signInAtDesk(ctx context.Context, desk *userToolDe
 			return terminal.wait()
 		}
 	}
+}
+
+// What a device's verified state says of it, for a failure to name: a refusal at the terminal says only that the device
+// does not approve.
+func userToolStanding(ctx context.Context, core *sidecar.Sidecar) string {
+	state := core.ConfigFollower().Client().State()
+	acl, err := state.Acl()
+	if err != nil {
+		return err.Error()
+	}
+	identity := core.Identity()
+	admission := state.Sidecar(identity.SidecarId)
+	if admission == nil {
+		return "admitted nowhere"
+	}
+	views, err := core.ConnectionViews(ctx)
+	return fmt.Sprintf("version %d, consented %t, approval-capable %t, tags %d, ephemeral %t, capabilities %d, revoked at %d, %d connections, %v",
+		core.ConfigFollower().Client().Pin().GetVersion(), acl.ConsentedFor(identity.SidecarId, admission.MemberId), acl.ApprovalCapable(identity.SidecarId),
+		len(admission.TagIds), admission.Ephemeral, admission.Row.GetCapabilities(), admission.Row.GetRevokedAt(), len(views), err)
 }
 
 // How a sign-in ended, as the app heard it.
@@ -475,6 +499,11 @@ func (self *userToolServices) connectInApp(ctx context.Context, app *sdk.Sidecar
 func (self *userToolServices) awaitConnection(ctx context.Context, core *sidecar.Sidecar, label string, check func(*sidecar.ConnectionView) bool) *sidecar.ConnectionView {
 	self.t.Helper()
 	var view *sidecar.ConnectionView
+	defer func() {
+		if self.t.Failed() {
+			self.t.Logf("the device that waited for %s reads itself as %s, and the connection as %+v", label, userToolStanding(ctx, core), view)
+		}
+	}()
 	awaitPassiveVaultT3(self.t, ctx, "the connection "+label+" on another device", func(step context.Context) (bool, error) {
 		read, err := core.ConnectionViewByLabel(step, label)
 		if err != nil {

@@ -31,7 +31,7 @@ func TestE2eUserCache7Messages(t *testing.T) {
 	)
 	model := &userCacheFormsModel{id: "fixture-messages", family: "synthetic-m", api: sidecar.InferApiMessages,
 		cache: userCacheFormsMarked(map[time.Duration]int64{5 * time.Minute: 125, time.Hour: 200})}
-	parentTools := []string{"read", "ls", "grep", "find", "write", "edit", sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait}
+	parentTools := []string{"read", "ls", "grep", "find", "write", sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait}
 	childTools := []string{"find", "grep", "ls", "read"}
 	held, err := json.Marshal(childTools)
 	if err != nil {
@@ -40,6 +40,10 @@ func TestE2eUserCache7Messages(t *testing.T) {
 	var parentTurns, childTurns atomic.Int64
 	respond := func(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn {
 		answer := &computetest.FakeInferenceTurn{Usage: &computetest.FakeInferenceUsage{OutputTokens: 16}}
+		if userCacheIsReview(call.Body) {
+			answer.Deltas = []string{irevPass}
+			return answer
+		}
 		// a child is told its brief and nothing of its parent's conversation
 		isParent, step := bytes.Contains(call.Body, []byte(task)), int64(0)
 		if isParent {
@@ -49,9 +53,12 @@ func TestE2eUserCache7Messages(t *testing.T) {
 		}
 		switch {
 		case isParent && step == 1:
+			// a run writes what it understood before it launches anyone
+			answer.ToolCalls = []*computetest.ScriptedToolCall{{Id: "plan-1", Name: sidecar.AgentToolWorkPlan, Arguments: userCache7Plan}}
+		case isParent && step == 2:
 			answer.ToolCalls = []*computetest.ScriptedToolCall{{Id: "launch-1", Name: sidecar.HarnessToolAgentLaunch,
 				Arguments: fmt.Sprintf(`{"name":"helper","model":%q,"instructions":%q,"tools":%s}`, model.name(), brief, held)}}
-		case isParent && step == 2:
+		case isParent && step == 3:
 			answer.ToolCalls = []*computetest.ScriptedToolCall{{Id: "wait-1", Name: sidecar.HarnessToolAgentWait, Arguments: `{"agent":"helper"}`}}
 		case !isParent && step == 1:
 			answer.ToolCalls = []*computetest.ScriptedToolCall{{Id: "write-1", Name: "write", Arguments: `{"path":"outside.txt","content":"not the helper's to write"}`}}
@@ -67,9 +74,10 @@ func TestE2eUserCache7Messages(t *testing.T) {
 		if reason, _ := dana.deliver(t, ctx, agent, task); reason != sidecar.HarnessStopEnded {
 			t.Fatalf("the run ended as %q", reason)
 		}
-		calls := world.provider.Calls()
-		if len(calls) != 5 || len(world.provider.Refusals()) != 0 {
-			t.Fatalf("%d calls reached the seller and it refused %d", len(calls), len(world.provider.Refusals()))
+		made := world.provider.Calls()
+		calls := slices.DeleteFunc(slices.Clone(made), func(call *computetest.FakeInferenceCall) bool { return userCacheIsReview(call.Body) })
+		if len(calls) != 6 || len(made) != len(calls)+1 || len(world.provider.Refusals()) != 0 {
+			t.Fatalf("%d calls and %d reviews reached the seller and it refused %d, the last call\n%s", len(calls), len(made)-len(calls), len(world.provider.Refusals()), made[len(made)-1].Body)
 		}
 		requests, helper := make([]*userCacheFormsRequest, len(calls)), []int{}
 		for index, call := range calls {
@@ -86,13 +94,17 @@ func TestE2eUserCache7Messages(t *testing.T) {
 			t.Fatalf("the parent lists %v, %v", listed, err)
 		}
 
-		// the parent launches, waits and answers, and its child asks twice meanwhile
+		// the parent plans, launches, waits and answers, and its child asks twice meanwhile
 		if len(helper) != 2 || helper[0] == 0 {
 			t.Fatalf("the child made the calls %v of %d", helper, len(calls))
 		}
 		parent, child, refused := requests[0], requests[helper[0]], requests[helper[1]]
-		if child.head != parent.head || !slices.Equal(child.blocks[:child.head+1], parent.blocks[:parent.head+1]) || !strings.Contains(child.blocks[child.head+1], brief) {
-			t.Fatal("the child's request is not its parent's head and its own brief")
+		heads := [][]byte{[]byte(strings.Join(child.blocks[:child.head+1], "\n")), []byte(strings.Join(parent.blocks[:parent.head+1], "\n"))}
+		if !bytes.Equal(heads[0], heads[1]) {
+			t.Fatalf("the child's head is not its parent's from byte %d\nthe child's\n%s\nits parent's\n%s", userCacheAlike(heads[0], heads[1]), heads[0], heads[1])
+		}
+		if !bytes.Contains(calls[helper[0]].Body, []byte(brief)) {
+			t.Fatalf("the child's request does not hold its brief\n%s", calls[helper[0]].Body)
 		}
 		shared := len(parent.members["tools"])
 		for _, block := range parent.blocks[:parent.head+1] {
@@ -107,7 +119,7 @@ func TestE2eUserCache7Messages(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dana.workspace, "outside.txt")); !os.IsNotExist(err) {
 			t.Fatalf("the child's refused call wrote its file: %v", err)
 		}
-		requireUserDirectCalls(t, world, len(calls))
+		requireUserDirectCalls(t, world, len(made))
 		agent.Close()
 		stock.finish()
 	})

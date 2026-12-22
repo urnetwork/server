@@ -482,6 +482,8 @@ func newUserTierStorageOwner(ctx context.Context, t testing.TB, world *userTierS
 	network := userStoreNetwork(ctx, t, world.World, 1)
 	laptop := network.Owner()
 	phone := openUserSdkPhone(ctx, t, world.space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
+	// the phone counts the days to a deletion by the ledger's days
+	sdk.SetSidecarComputeClockForTest(t, phone.app.Compute(), world.clock)
 	userFindAdmitPhone(ctx, t, laptop, phone.app)
 	world.awaitApiProjection(ctx, laptop)
 	world.credit(ctx, network.NetworkId, computemodel.ComputeLotKindSubscription, world.storage.GrantNanoUsd)
@@ -644,6 +646,8 @@ type userTierStorageBalance struct {
 	// The bytes the last hour charged for, and what the first hour cost, which had no reserve to draw.
 	heldByteCount int64
 	firstNanoUsd  int64
+	// What the hours so far cost together.
+	chargedNanoUsd int64
 }
 
 // Follows owner's balance from what it holds now, before the store's first hour.
@@ -665,6 +669,7 @@ func (self *userTierStorageBalance) hour(ctx context.Context) {
 	}
 	self.nanoUsd -= charge + target - self.reserveNanoUsd
 	self.drawnNanoUsd += min(charge, self.reserveNanoUsd)
+	self.chargedNanoUsd += charge
 	self.reserveNanoUsd = target
 	owner.checkReserve(ctx, self.heldByteCount, target, self.drawnNanoUsd)
 	if balance := owner.world.appBalance(owner.phone.app); balance.BalanceNanoUsd != self.nanoUsd || balance.AvailableNanoUsd != self.nanoUsd {

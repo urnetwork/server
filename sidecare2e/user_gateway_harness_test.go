@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/urnetwork/sidecar"
 )
@@ -353,6 +354,12 @@ func (self *userGateHarnessProcess) callMcp(ctx context.Context, order *userGate
 		return nil
 	}
 	result, err := session.CallTool(ctx, &mcpclient.CallToolParams{Name: order.Tool, Arguments: json.RawMessage(order.Body)})
+	var refusal *jsonrpc.Error
+	if errors.As(err, &refusal) {
+		// the tool's own refusal, which a harness shows its model
+		reply.Status, reply.Body = http.StatusBadGateway, refusal.Message
+		return nil
+	}
 	if err != nil {
 		return err
 	}

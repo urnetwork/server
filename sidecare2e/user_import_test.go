@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -173,7 +174,7 @@ func TestE2eUserImp1Featured(t *testing.T) {
 			t.Fatal(err)
 		}
 		for name, app := range map[string]*sdk.Sidecar{"the phone": world.phone.app, "the desktop app": world.desk.app} {
-			if again := detect(app); !reflect.DeepEqual(again, page) {
+			if again := detect(app); !sameUserImportReview(again, page) {
 				t.Fatalf("%s shows another page of stackpack: %+v", name, again)
 			}
 		}
@@ -223,7 +224,12 @@ func TestE2eUserImp1Featured(t *testing.T) {
 		// 4: no notice shows again, for this skill or the next, and each asks its one question
 		for index, name := range names[:2] {
 			picker := world.openPicker(ctx, t, lines)
-			picker.press(strings.Repeat("\x1b[B", index) + "\r")
+			// a key pressed before the list is drawn again is dropped, as a hand can't press one that soon
+			for _, next := range names[1 : index+1] {
+				picker.press("\x1b[B")
+				picker.terminal.expect("› " + next + " · ")
+			}
+			picker.press("\r")
 			if before := picker.terminal.expect("Import " + name + " into its own enclave? [y/N]"); strings.Contains(before, "Before importing") {
 				t.Fatalf("%s shows the disclosure again", name)
 			}
@@ -246,10 +252,8 @@ type userImportPicker struct {
 // Opens it and waits for a row of each card printed as lines.
 func (self *userImportWorld) openPicker(ctx context.Context, t testing.TB, lines []string) *userImportPicker {
 	t.Helper()
-	picker := &userImportPicker{t: t, terminal: startUserToolTerminal(t, self.desk.cli.command(ctx, self.desk.cli.executable, "import"))}
-	if err := pty.Setsize(picker.terminal.file, &pty.Winsize{Rows: 120, Cols: 240}); err != nil {
-		t.Fatal(err)
-	}
+	cli := self.desk.cli.withKeys()
+	picker := &userImportPicker{t: t, terminal: startUserToolTerminalSized(t, cli.command(ctx, cli.executable, "import"), &pty.Winsize{Rows: 120, Cols: 240})}
 	picker.terminal.expect("Featured skills")
 	for _, line := range lines {
 		words := strings.Split(line, "  ")
@@ -447,7 +451,7 @@ func TestE2eUserImp2(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s's review of %s: %v", name, link, err)
 				}
-				if review := readUserImportReview(t, answer); !reflect.DeepEqual(review, reviews[market.Name]) {
+				if review := readUserImportReview(t, answer); !sameUserImportReview(review, reviews[market.Name]) {
 					t.Fatalf("%s shows another review of %s:\n%s", name, link, answer)
 				}
 			}
@@ -586,6 +590,19 @@ func repackUserImport(t testing.TB, archive []byte, change func(manifest map[str
 	return packed.Bytes()
 }
 
+// Whether two references say the same. Their values are a protocol message, which only proto.Equal compares.
+func sameUserImportReference(a *sidecar.ProgramImportReference, b *sidecar.ProgramImportReference) bool {
+	aRest, bRest := *a, *b
+	aRest.Fields, bRest.Fields = nil, nil
+	return proto.Equal(a.Fields, b.Fields) && reflect.DeepEqual(&aRest, &bRest)
+}
+
+func sameUserImportReview(a *sidecar.ProgramPackReview, b *sidecar.ProgramPackReview) bool {
+	aRest, bRest := *a, *b
+	aRest.Reference, bRest.Reference = nil, nil
+	return sameUserImportReference(a.Reference, b.Reference) && reflect.DeepEqual(&aRest, &bRest)
+}
+
 // What a receiver checks of an import somebody sent: Sam's review fetches the commit the file names, never the head it
 // has now, and shows nothing where the bytes there aren't the ones Dana reviewed; a file that holds more than the
 // reference, or a reference no review makes, is refused before anything is fetched.
@@ -621,7 +638,7 @@ func TestE2eUserImp3Reference(t *testing.T) {
 			t.Fatalf("review what Dana shared: %v", err)
 		}
 		review := readUserImportReview(t, answer)
-		if !reflect.DeepEqual(review.Reference, sent) {
+		if !sameUserImportReference(review.Reference, sent) {
 			t.Fatalf("Sam's review shows %s, want Dana's %+v", answer, sent)
 		}
 		var sheet struct {

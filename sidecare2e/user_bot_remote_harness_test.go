@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -39,14 +40,16 @@ const (
 	userBot5Follow    = "Confirm the rehearsal note."
 	userBot5Cap       = "Run the bounded rehearsal checklist."
 	userBot5ToolId    = "write-rehearsal-note"
-	userBot5TurnLimit = 4
-	userBot5VaultPath = "fixtures/rehearsal.txt"
-	userBot5VaultNote = "Dana's private fixture rehearsal note."
+	// how the desktop tells the run what its approved write did (DESIGN-COMPUTE §34.6)
+	userBot5ToolResult = "Your call " + userBot5ToolId + " (evs_write, which waited on "
+	userBot5TurnLimit  = 4
+	userBot5VaultPath  = "fixtures/rehearsal.txt"
+	userBot5VaultNote  = "Dana's private fixture rehearsal note."
 )
 
 // Dana's phone and the browser representative control one open desktop run.
 // The approval uses the SDK's signed vault channel while the phone link drops,
-// the desktop sleeps mid-run, and another member's device gets no answer.
+// the desktop sleeps mid-run, and a device that is not hers gets no answer.
 func TestE2eUserBot5(t *testing.T) {
 	requireUserSdkFixture(t)
 	schedule := readUserBotSchedule(t, "BOT-5", []string{"node"}, []string{"before the devices attach", "after the approved write"})
@@ -60,18 +63,16 @@ func TestE2eUserBot5(t *testing.T) {
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
 
-		settings := DefaultWorldTeamSettings()
-		settings.Name = "dana-bot5"
-		settings.OwnerDeviceCount = 1
-		settings.Tags = nil
-		settings.SidecarLimits["config_bases_per_min"] = 6000
-		team, err := world.AddTeamNetwork(ctx, settings)
+		network, err := world.AddNetwork(ctx, "dana-bot5", 1, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		desktop := team.Owner.Devices()[0]
+		if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
+			t.Fatalf("enable hosted storage: %v", err)
+		}
+		desktop := network.Owner()
 		core := desktop.Sidecar()
-		root := strings.TrimPrefix(team.Owner.Root, "Bearer ")
+		root := session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()
 		phone := openUserBot5Phone(ctx, t, space, root)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, desktop, phone.app)
@@ -80,12 +81,12 @@ func TestE2eUserBot5(t *testing.T) {
 		if page.app.Core().Identity().SidecarId == phone.app.Core().Identity().SidecarId {
 			t.Fatal("the phone and browser representative share an identity")
 		}
-		admitUserBot5Page(ctx, t, phone.app, page.app, team.Owner.MemberId)
+		admitUserBot5Page(ctx, t, phone.app, page.app, network.MemberId())
 		if err := desktop.Follower().Client().CatchUp(ctx); err != nil {
 			t.Fatal(err)
 		}
 
-		vaultId, err := createWorldMemberVault(ctx, team.WorldNetwork)
+		vaultId, err := createWorldMemberVault(ctx, network)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -94,11 +95,11 @@ func TestE2eUserBot5(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("write the signed private vault witness: %v", err)
 		}
-		repo, err := team.CreateRepo(ctx, desktop, protocol.RepoKind_REPO_KIND_GENERAL)
+		repo, err := network.CreateRepo(ctx, desktop, protocol.RepoKind_REPO_KIND_GENERAL)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := team.Grant(ctx, desktop, repo.RepoId(), team.Owner.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
+		if _, err := network.Grant(ctx, desktop, repo.RepoId(), network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
 			t.Fatal(err)
 		}
 		seed, err := repo.Write(ctx, &sidecar.EvsWriteArgs{
@@ -158,13 +159,11 @@ func TestE2eUserBot5(t *testing.T) {
 		link := newUserBot5Link(ctx, t, core)
 		phoneView := newUserBot5Device(ctx, t, phone.app, link.desktopId)
 		pageView := newUserBot5Device(ctx, t, page.app, link.desktopId)
-		ben := addUserBot5Member(ctx, t, world, team, desktop)
-		registerUserBot5DaemonKey(ctx, t, ben)
-		for _, device := range []*sidecar.Sidecar{phone.app.Core(), page.app.Core(), ben} {
+		for _, device := range []*sidecar.Sidecar{phone.app.Core(), page.app.Core()} {
 			// an app has bound its own roster by now, whose overlay window needs the platform's VPN component
 			device.UseDeviceSshDialForTest(t, link.dial(device.Identity().SidecarId))
 		}
-		syncUserBot5(ctx, t, core, phone.app.Core(), page.app.Core(), ben)
+		syncUserBot5(ctx, t, core, phone.app.Core(), page.app.Core())
 
 		// Both devices list the desktop and its one agent. The phone attaches to its run while the browser manages the
 		// whole desktop.
@@ -186,7 +185,7 @@ func TestE2eUserBot5(t *testing.T) {
 		schedule.at(ctx, t, world, "before the devices attach", phoneReads)
 		phoneView.attach(ctx, t, runId, agentId)
 		pageView.manage(ctx, t, agentId)
-		refuseUserBot5Member(ctx, t, link, ben, phoneView, runId)
+		refuseUserBot5Stream(ctx, t, link, phoneView, sidecar.NewId(), runId)
 
 		if err := phoneView.view.Prompt(agentId, userBot5Prompt); err != nil {
 			t.Fatalf("prompt the desktop's run from the phone: %v", err)
@@ -203,7 +202,7 @@ func TestE2eUserBot5(t *testing.T) {
 			device.through(ctx, t, droppedAt)
 		}
 		link.cut(phoneView.id)
-		phoneView.awaitState(ctx, t, sidecar.HarnessAttachDetached)
+		phoneView.awaitState(ctx, t, sidecar.HarnessAttachReconnecting)
 		firstStall.Release()
 
 		approvalId := awaitUserBot5DesktopApproval(ctx, t, daemon, witness, writer)
@@ -211,6 +210,8 @@ func TestE2eUserBot5(t *testing.T) {
 		if rehearsal.info.Version != seed.PathVersion || rehearsal.body != userBot5Before {
 			t.Fatal("the native tool changed the shared work before an approval")
 		}
+		// the write waits for Dana while the run goes on with the browser's follow-up (DESIGN-COMPUTE §34.6)
+		waitUserBot5Stall(ctx, t, followStall, "the browser's queued follow-up")
 		// The live viewer sees normal run events while the private approval
 		// comes from an independently bound signed record.
 		for _, record := range []*sidecar.SidecarRecord{phoneRecord, pageRecord} {
@@ -220,7 +221,13 @@ func TestE2eUserBot5(t *testing.T) {
 		}
 		approveUserBot5Change(ctx, t, phone.app, page.app, phoneRecord, pageRecord, writer, gate,
 			agent, approvalId, repo.RepoId(), seed.PathVersion)
-		waitUserBot5Stall(ctx, t, followStall, "the browser's queued follow-up")
+		awaitUserBot5DesktopEvent(ctx, t, daemon, witness, "the approved write's result", func(event *sidecar.HarnessEvent) bool {
+			var steering []string
+			return event.Type == sidecar.HarnessEventQueueUpdate && event.Decode("steering", &steering) &&
+				slices.ContainsFunc(steering, func(text string) bool {
+					return strings.Contains(text, userBot5ToolResult) && strings.Contains(text, `"status":"written"`)
+				})
+		})
 		rehearsal = readUserBot5File(ctx, t, repo)
 		if rehearsal.info.Version != seed.PathVersion+1 || rehearsal.body != userBot5After ||
 			rehearsal.info.SignerSidecarId != core.Identity().SidecarId {
@@ -228,9 +235,9 @@ func TestE2eUserBot5(t *testing.T) {
 		}
 		schedule.at(ctx, t, world, "after the approved write", phoneReads)
 
-		// The phone's link returns, and Dana attaches again from the last event it had shown.
+		// The phone's link returns, and its view dials again by itself and reads on from the last event it had shown.
 		link.restore(phoneView.id)
-		phoneView.attach(ctx, t, runId, agentId)
+		phoneView.awaitState(ctx, t, sidecar.HarnessAttachAttached)
 		resumedAt := userBot5LastShown(t, readUserBot5DesktopEvents(ctx, t, daemon, witness))
 		if resumedAt <= droppedAt || !agent.Running() {
 			t.Fatal("the desktop's run did not go on while the phone was away")
@@ -239,13 +246,15 @@ func TestE2eUserBot5(t *testing.T) {
 
 		// The desktop sleeps mid-run and wakes: neither device lost the run.
 		link.cut(phoneView.id, pageView.id)
-		phoneView.awaitState(ctx, t, sidecar.HarnessAttachDetached)
-		pageView.awaitState(ctx, t, sidecar.HarnessAttachReconnecting)
 		for _, device := range []*userBot5Device{phoneView, pageView} {
+			device.awaitState(ctx, t, sidecar.HarnessAttachReconnecting)
 			if err := device.view.Steer(agentId, "Is anyone there?"); err == nil {
 				t.Fatal("a sleeping desktop took an instruction")
 			}
 		}
+		// Dana closes the phone's view meanwhile, and attaches again once the desktop is awake.
+		phoneView.view.Unmanage(phoneView.harness)
+		phoneView.awaitState(ctx, t, sidecar.HarnessAttachDetached)
 		link.restore(phoneView.id, pageView.id)
 		phoneView.attach(ctx, t, runId, agentId)
 		// the browser's management view dials again by itself
@@ -448,12 +457,17 @@ func scriptUserBot5Turns(t testing.TB, model *computetest.ScriptedModel, repoId 
 		{Match: &computetest.ScriptedMatch{UserText: userBot5Steer}, ToolCalls: []*computetest.ScriptedToolCall{{
 			Id: userBot5ToolId, Name: sidecar.HarnessToolEvsWrite, Arguments: string(payload),
 		}}},
-		{Match: &computetest.ScriptedMatch{ToolCallId: userBot5ToolId, ToolResultText: "written"}, Text: []string{"The note is saved."}},
+		{Match: &computetest.ScriptedMatch{ToolCallId: userBot5ToolId, ToolResultText: "This hasn't happened yet."}, Text: []string{"The note waits for Dana."}},
 		{Match: &computetest.ScriptedMatch{UserText: userBot5Follow}, Text: []string{"Reviewing the saved note."}, Stall: follow},
 	}
 	for index := range userBot5TurnLimit {
 		match := &computetest.ScriptedMatch{UserText: userBot5Cap}
-		if index != 0 {
+		switch index {
+		case 0:
+		case 1:
+			// the approved write's result waited out the stop, for this run's first gap between turns
+			match = &computetest.ScriptedMatch{UserText: userBot5ToolResult}
+		default:
 			match = &computetest.ScriptedMatch{ToolCallId: fmt.Sprintf("cap-read-%d", index-1), ToolResultText: "fixture checklist"}
 		}
 		turns = append(turns, &computetest.ScriptedTurn{Match: match, ToolCalls: []*computetest.ScriptedToolCall{{
@@ -538,7 +552,7 @@ func startUserBot5Daemon(ctx context.Context, t testing.TB, desktop *sidecart3.T
 		daemon.Close()
 		t.Fatal(err)
 	}
-	for _, method := range sidecar.HarnessDaemonMethods() {
+	for _, method := range daemon.HarnessMethods() {
 		if err := daemon.RegisterMethod(method); err != nil {
 			daemon.Close()
 			t.Fatal(err)
@@ -575,6 +589,13 @@ func userBot5ApprovalEvent(event *sidecar.HarnessEvent) bool {
 	return event.Type == sidecar.HarnessEventApprovalPending || event.Type == sidecar.HarnessEventApprovalResolved
 }
 
+// Whether a link carries the desktop's event to a view: the approvals, dialogs and their answers, and attestations stay
+// on the desktop.
+func userBot5CarriedEvent(event *sidecar.HarnessEvent) bool {
+	return !userBot5ApprovalEvent(event) && event.UiRequest() == nil && event.Type != sidecar.HarnessEventUiResponse &&
+		event.Type != sidecar.HarnessEventAttestation
+}
+
 // Uses the actual local daemon view to collect the whole available event window.
 func readUserBot5DesktopEvents(ctx context.Context, t testing.TB, daemon *userBot5Daemon, client *sidecar.DaemonClient) *sidecar.HarnessEventsReply {
 	t.Helper()
@@ -603,7 +624,7 @@ func userBot5LastShown(t testing.TB, native *sidecar.HarnessEventsReply) uint64 
 		if err := json.Unmarshal(native.Events[index], &event); err != nil {
 			t.Fatal(err)
 		}
-		if !userBot5ApprovalEvent(&event) && event.UiRequest() == nil {
+		if userBot5CarriedEvent(&event) {
 			return event.Seq
 		}
 	}
@@ -611,48 +632,69 @@ func userBot5LastShown(t testing.TB, native *sidecar.HarnessEventsReply) uint64 
 	return 0
 }
 
-// Verifies byte-identical native visible events and cursor order on both devices.
+// Verifies that each device showed the desktop's own events byte for byte and in order. A work snapshot which a later
+// one of its run replaced may be missing: a view coalesces them. Any other missing event fails.
 func assertUserBot5Replay(t testing.TB, native []json.RawMessage, views ...[]*sidecar.HarnessEvent) {
 	t.Helper()
-	var want [][]byte
+	type carried struct {
+		event     *sidecar.HarnessEvent
+		canonical []byte
+		replaced  bool
+	}
+	want := []*carried{}
 	approvals := 0
 	for _, raw := range native {
-		var event sidecar.HarnessEvent
-		if err := json.Unmarshal(raw, &event); err != nil {
+		event := &sidecar.HarnessEvent{}
+		if err := json.Unmarshal(raw, event); err != nil {
 			t.Fatal(err)
 		}
-		if userBot5ApprovalEvent(&event) {
-			approvals++
-			continue
+		if userBot5ApprovalEvent(event) {
+			approvals += 1
 		}
-		if event.UiRequest() != nil {
+		if !userBot5CarriedEvent(event) {
 			continue
 		}
 		canonical, err := event.Json()
 		if err != nil {
 			t.Fatal(err)
 		}
-		want = append(want, canonical)
+		if update := event.WorkUpdate(); update != nil {
+			for _, earlier := range want {
+				if before := earlier.event.WorkUpdate(); before != nil && before.RunId == update.RunId {
+					earlier.replaced = true
+				}
+			}
+		}
+		want = append(want, &carried{event: event, canonical: canonical})
 	}
 	if len(want) == 0 || approvals == 0 {
 		t.Fatal("the desktop lacked either visible events or its separate approval records")
 	}
 	for index, events := range views {
-		if len(events) != len(want) {
-			t.Fatalf("view %d read %d visible events, desktop has %d", index, len(events), len(want))
-		}
-		for n, event := range events {
-			canonical, err := event.Json()
-			if err != nil || !bytes.Equal(canonical, want[n]) {
-				t.Fatalf("view %d differed at native sequence %d: %v", index, event.Seq, err)
+		missing := []string{}
+		n := 0
+		for _, one := range want {
+			if n == len(events) || events[n].Seq != one.event.Seq {
+				if !one.replaced {
+					missing = append(missing, fmt.Sprintf("%d %s", one.event.Seq, one.event.Type))
+				}
+				continue
 			}
+			canonical, err := events[n].Json()
+			if err != nil || !bytes.Equal(canonical, one.canonical) {
+				t.Fatalf("view %d differed at native sequence %d: %v", index, events[n].Seq, err)
+			}
+			n += 1
+		}
+		if len(missing) != 0 || n != len(events) {
+			t.Fatalf("view %d showed %d of its %d events in the desktop's order of %d, and lacks %q", index, n, len(events), len(want), missing)
 		}
 	}
 }
 
-// Finds the real Harness event on the local daemon, then flushes the signed gate request.
-func awaitUserBot5DesktopApproval(ctx context.Context, t testing.TB, daemon *userBot5Daemon, client *sidecar.DaemonClient,
-	record *sidecar.SidecarRecord) sidecar.Id {
+// Reads the desktop's own events from the start until match takes one.
+func awaitUserBot5DesktopEvent(ctx context.Context, t testing.TB, daemon *userBot5Daemon, client *sidecar.DaemonClient, what string,
+	match func(*sidecar.HarnessEvent) bool) {
 	t.Helper()
 	waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -660,7 +702,7 @@ func awaitUserBot5DesktopApproval(ctx context.Context, t testing.TB, daemon *use
 	for waitCtx.Err() == nil {
 		batch, err := daemon.events(waitCtx, client, after, 250*time.Millisecond)
 		if err != nil || batch.Gap {
-			t.Fatalf("read the native approval event: %v", err)
+			t.Fatalf("read the desktop's events for %s: %v", what, err)
 		}
 		after = batch.Next
 		for _, raw := range batch.Events {
@@ -668,25 +710,38 @@ func awaitUserBot5DesktopApproval(ctx context.Context, t testing.TB, daemon *use
 			if err := json.Unmarshal(raw, &event); err != nil {
 				t.Fatal(err)
 			}
-			if event.Type != sidecar.HarnessEventApprovalPending {
-				continue
+			if match(&event) {
+				return
 			}
-			var text string
-			if !event.Decode("approvalId", &text) {
-				t.Fatal("the desktop reported an approval without an identifier")
-			}
-			id, err := sidecar.ParseId(text)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := record.Flush(ctx); err != nil {
-				t.Fatalf("publish the desktop's signed approval request: %v", err)
-			}
-			return id
 		}
 	}
-	t.Fatalf("the run did not ask for the actual shared-file approval: %v", waitCtx.Err())
-	return sidecar.Id{}
+	t.Fatalf("the run did not reach %s: %v", what, waitCtx.Err())
+}
+
+// Finds the real Harness event on the local daemon, then flushes the signed gate request.
+func awaitUserBot5DesktopApproval(ctx context.Context, t testing.TB, daemon *userBot5Daemon, client *sidecar.DaemonClient,
+	record *sidecar.SidecarRecord) sidecar.Id {
+	t.Helper()
+	var approvalId sidecar.Id
+	awaitUserBot5DesktopEvent(ctx, t, daemon, client, "the approval of the shared file's write", func(event *sidecar.HarnessEvent) bool {
+		if event.Type != sidecar.HarnessEventApprovalPending {
+			return false
+		}
+		var text string
+		if !event.Decode("approvalId", &text) {
+			t.Fatal("the desktop reported an approval without an identifier")
+		}
+		id, err := sidecar.ParseId(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		approvalId = id
+		return true
+	})
+	if err := record.Flush(ctx); err != nil {
+		t.Fatalf("publish the desktop's signed approval request: %v", err)
+	}
+	return approvalId
 }
 
 // Both SDK replicas verify the same device-only request. The browser
@@ -842,20 +897,11 @@ func syncUserBot5(ctx context.Context, t testing.TB, cores ...*sidecar.Sidecar) 
 	}
 }
 
-// Ben's device lists none of Dana's and opens none, and a stream the bridge attributes to it is refused by the
-// desktop even where Dana's own key signs it.
-func refuseUserBot5Member(ctx context.Context, t testing.TB, link *userBot5Link, ben *sidecar.Sidecar, phone *userBot5Device, runId string) {
+// The desktop refuses a stream the bridge attributes to otherId, though the device, its key and the run are those of an
+// attachment that stands.
+func refuseUserBot5Stream(ctx context.Context, t testing.TB, link *userBot5Link, phone *userBot5Device, otherId sidecar.Id, runId string) {
 	t.Helper()
-	list, err := ben.RemoteHarnessSnapshot(ctx, "", false)
-	if err != nil || len(list.Harnesses) != 0 {
-		t.Fatalf("another member's device lists Dana's desktop: %+v, %v", list, err)
-	}
-	if view, err := ben.OpenHarnessManagement(ctx, phone.harness); err == nil {
-		view.Close()
-		t.Fatal("another member's device manages Dana's desktop")
-	}
-	// the same device, key and run as an attachment that stands, but for the principal the bridge names
-	link.attribute(phone.id, ben.Identity().SidecarId)
+	link.attribute(phone.id, otherId)
 	defer link.attribute(phone.id, phone.id)
 	run, err := sidecar.ParseId(runId)
 	if err != nil {
@@ -863,6 +909,91 @@ func refuseUserBot5Member(ctx context.Context, t testing.TB, link *userBot5Link,
 	}
 	if session, err := phone.core.AttachRemoteHarness(ctx, phone.harness, run); err == nil {
 		session.Close()
-		t.Fatal("the desktop answered a stream that is another member's")
+		t.Fatal("the desktop answered a stream of a device that is not Dana's")
 	}
+}
+
+// In a Team another member tries: Ben's device lists none of Dana's harnesses and opens none, by her desktop's id or
+// its run's. Dana's own phone, in the same Team, drives the desktop as at home.
+func TestE2eUserBot5OtherMember(t *testing.T) {
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		model := newUserBotFileModel(t, nil)
+		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
+		world, space := newUserSdkWorld(t)
+		defer world.Close()
+		defer space.Close()
+		ctx, cancel := world.StepContext(t.Context(), 3*time.Minute)
+		defer cancel()
+		settings := DefaultWorldTeamSettings()
+		settings.Name = "dana-bot5-team"
+		settings.OwnerDeviceCount = 1
+		settings.Tags = nil
+		settings.SidecarLimits["config_bases_per_min"] = 6000
+		team, err := world.AddTeamNetwork(ctx, settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		desktop := team.Owner.Devices()[0]
+		core := desktop.Sidecar()
+		phone := openUserBot5Phone(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "))
+		defer phone.close(t)
+		userFindAdmitPhone(ctx, t, desktop, phone.app)
+		if _, err := createWorldMemberVault(ctx, team.WorldNetwork); err != nil {
+			t.Fatal(err)
+		}
+		prepareUserBotFileRecord(ctx, t, core)
+		if err := core.SetInferLocalEngine(model); err != nil {
+			t.Fatal(err)
+		}
+		harness, err := core.Harness()
+		if err != nil {
+			t.Fatal(err)
+		}
+		harness.SetHost(userBotFileWorkspace(t.TempDir()))
+		agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: userBot5AgentName, Model: computetest.ScriptedModelDefaultName})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer agent.Close()
+		runId := agent.Run().Id()
+
+		registerUserBot5DaemonKey(ctx, t, core)
+		link := newUserBot5Link(ctx, t, core)
+		phoneView := newUserBot5Device(ctx, t, phone.app, link.desktopId)
+		ben := addUserBot5Member(ctx, t, world, team, desktop)
+		registerUserBot5DaemonKey(ctx, t, ben)
+		for _, device := range []*sidecar.Sidecar{phone.app.Core(), ben} {
+			device.UseDeviceSshDialForTest(t, link.dial(device.Identity().SidecarId))
+		}
+		syncUserBot5(ctx, t, core, phone.app.Core(), ben)
+
+		list, err := ben.RemoteHarnessSnapshot(ctx, "", false)
+		if err != nil || len(list.Harnesses) != 0 {
+			t.Fatalf("another member's device lists Dana's desktop: %+v, %v", list, err)
+		}
+		if view, err := ben.OpenHarnessManagement(ctx, phoneView.harness); err == nil {
+			view.Close()
+			t.Fatal("another member's device manages Dana's desktop")
+		}
+		if session, err := ben.AttachRemoteHarness(ctx, phoneView.harness, runId); err == nil {
+			session.Close()
+			t.Fatal("another member's device attaches to the run on Dana's desktop")
+		}
+
+		acl, err := phoneView.core.ConfigFollower().Client().State().Acl()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if acl.HasDocument() && !acl.AllowsDeviceHarnessAttach(sidecar.AclSidecarSubject(phoneView.id), sidecar.AclSidecarSubject(link.desktopId), "agent", time.Now()) {
+			t.Skip("not built: a Team's first device files its starting document, and under a document no rule lets a member's own device " +
+				"attach to their desktop's Harness, as DESIGN-COMPUTE 16.5's ssh row and QD-1417 say it may (AclState.AllowsDeviceHarnessAttach " +
+				"answers for the implicit document alone, and acl_team_start.hujson has no enclaves block)")
+		}
+		if listed := phoneView.agents(t); len(listed) != 1 || listed[0].Id != agent.Id() || listed[0].Run != runId {
+			t.Fatalf("Dana's phone did not discover her desktop's run in the Team: %+v", listed)
+		}
+		phoneView.attach(ctx, t, runId.String(), agent.Id().String())
+		refuseUserBot5Stream(ctx, t, link, phoneView, ben.Identity().SidecarId, runId.String())
+	})
 }

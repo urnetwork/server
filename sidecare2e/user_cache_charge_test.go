@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"slices"
 	"strings"
@@ -95,7 +96,8 @@ func runUserCache12(t *testing.T) {
 		world.heldDirect(ctx, dana, 0)
 
 		charges := cache12Charges(t, ctx, world, dana)
-		runs := []*cache12Sum{checkCache12Charges(t, world, charges[cacheStackMarkedModel], calls), checkCache12TeeCharges(t, world, charges[teeWorldModel])}
+		runs := []*cache12Sum{checkCache12Charges(t, world, charges[cache12CatalogId(cacheStackMarkedModel)], calls),
+			checkCache12TeeCharges(t, world, charges[cache12CatalogId(teeWorldModel)])}
 		charged := &cache12Sum{}
 		for _, run := range runs {
 			charged.join(run)
@@ -129,7 +131,12 @@ func cache12Amount(settings *cacheStackSettings, usage *computetest.FakeInferenc
 	return quotient.Int64()
 }
 
-// Every charge Dana sees by its model, in the order they were settled.
+// The catalog's id of model, which a charge names: the model without its effort.
+func cache12CatalogId(model string) string {
+	return strings.TrimSuffix(model, "-off")
+}
+
+// Every charge Dana sees by its catalog id, in no order: calls are settled together, whichever came first.
 func cache12Charges(t testing.TB, ctx context.Context, world *cacheStackWorld, dana *directComputeCaller) map[string][]*sidecar.ComputeChargeRow {
 	t.Helper()
 	view, err := world.client(dana.device).Charges(ctx, "")
@@ -140,13 +147,14 @@ func cache12Charges(t testing.TB, ctx context.Context, world *cacheStackWorld, d
 	for _, row := range view.Charges {
 		charges[row.Charge.CatalogId] = append(charges[row.Charge.CatalogId], row.Charge)
 	}
-	for _, rows := range charges {
-		slices.SortStableFunc(rows, func(a, b *sidecar.ComputeChargeRow) int { return a.SettleTime.Compare(b.SettleTime) })
+	if len(charges) != 2 {
+		t.Fatalf("Dana's two runs are charged to %d models: %v", len(charges), slices.Collect(maps.Keys(charges)))
 	}
 	return charges
 }
 
-// Each of the marked run's charges against the provider's count of its call, in the order they were made, and their sum.
+// The marked run's calls, each against the one charge that counts what the provider counted of it, and the charges' sum.
+// Every call carries one turn more than the last, so no two count the same.
 func checkCache12Charges(t testing.TB, world *cacheStackWorld, charges []*sidecar.ComputeChargeRow, calls []*computetest.FakeInferenceCall) *cache12Sum {
 	t.Helper()
 	if len(charges) != len(calls) {
@@ -154,13 +162,27 @@ func checkCache12Charges(t testing.TB, world *cacheStackWorld, charges []*sideca
 	}
 	sum := &cache12Sum{}
 	shortWrites, longWrites, reads := 0, 0, 0
-	for index, charge := range charges {
-		call := calls[index]
-		usage, units := call.Usage, charge.Units
-		if charge.Kind != sidecar.ComputeChargeKindInference || units.InputTokens != int64(usage.InputTokens) || units.OutputTokens != int64(usage.OutputTokens) ||
-			units.CachedTokens != int64(usage.CachedInputTokens) || units.CacheWriteTokens != int64(usage.CacheWriteTokens)+int64(usage.CacheLongWriteTokens) ||
-			units.CacheWriteLongTokens != int64(usage.CacheLongWriteTokens) {
-			t.Fatalf("charge %d counts %+v, the provider counted %+v", index+1, units, usage)
+	left := slices.Clone(charges)
+	for index, call := range calls {
+		usage := call.Usage
+		counts := func(charge *sidecar.ComputeChargeRow) bool {
+			units := charge.Units
+			return charge.Kind == sidecar.ComputeChargeKindInference && units.InputTokens == int64(usage.InputTokens) && units.OutputTokens == int64(usage.OutputTokens) &&
+				units.CachedTokens == int64(usage.CachedInputTokens) && units.CacheWriteTokens == int64(usage.CacheWriteTokens)+int64(usage.CacheLongWriteTokens) &&
+				units.CacheWriteLongTokens == int64(usage.CacheLongWriteTokens)
+		}
+		at := slices.IndexFunc(left, counts)
+		if at < 0 {
+			counted := []string{}
+			for _, charge := range left {
+				counted = append(counted, fmt.Sprintf("%+v", charge.Units))
+			}
+			t.Fatalf("no charge counts what the provider counted of call %d, %+v: %s", index+1, usage, strings.Join(counted, ", "))
+		}
+		charge := left[at]
+		units := charge.Units
+		if left = slices.Delete(left, at, at+1); slices.ContainsFunc(left, counts) {
+			t.Fatalf("two charges count what the provider counted of call %d: %+v", index+1, units)
 		}
 		want := cache12Amount(world.settings, usage)
 		if charge.AmountNanoUsd != want || charge.AbsorbedNanoUsd != 0 {

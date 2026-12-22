@@ -7,9 +7,11 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +42,8 @@ type userPar12Session struct {
 	relay *sidecar.AttachedHarnessRelay
 	name  string
 	model string
+	// what each of the session's hooks shows of it
+	hook sidecar.AttachedHarnessHook
 
 	stateLock sync.Mutex
 	recorded  []sidecar.AttachedTaskOrigin
@@ -51,33 +55,50 @@ type userPar12Harness struct {
 	binary, client, version string
 	project                 string
 	readOnly                bool
+	// The model its session runs, "recorded" where empty.
+	model string
 }
 
 func openUserPar12Session(ctx context.Context, t testing.TB, host *sidecar.AttachedHarnessHost, laptop *sidecar.Sidecar, pid int, harness *userPar12Harness) *userPar12Session {
 	t.Helper()
 	networkId := laptop.Identity().NetworkId
 	process := sidecar.ProcessIdentity{Pid: pid, StartMillis: 91}
-	session := &userPar12Session{host: host, name: "recorded-" + harness.binary, model: "harness/" + harness.binary + "/recorded",
+	model := cmp.Or(harness.model, "recorded")
+	session := &userPar12Session{host: host, name: "recorded-" + harness.binary, model: "harness/" + harness.binary + "/" + model,
 		relay: &sidecar.AttachedHarnessRelay{NetworkId: networkId, Binary: harness.binary, Agent: harness.binary, Client: harness.client,
 			Version: harness.version, Process: process, Current: func() bool { return true }}}
 	permission := "ask"
 	if harness.readOnly {
 		permission = "plan"
 	}
-	if err := host.Observe(ctx, session.relay, &sidecar.AttachedHarnessHook{
+	session.hook = sidecar.AttachedHarnessHook{
 		NetworkId: networkId, Process: process, Binary: harness.binary, Version: harness.version, Session: session.name,
 		Project: harness.project, Directory: t.TempDir(), Permission: permission, ReadOnly: harness.readOnly,
-		Model: "recorded", Effort: "high", Start: true, Paths: []string{"hook"},
+		Model: model, Effort: "high",
 		RecordStart: func(_ context.Context, origin sidecar.AttachedTaskOrigin) error {
 			session.stateLock.Lock()
 			defer session.stateLock.Unlock()
 			session.recorded = append(session.recorded, origin)
 			return nil
 		},
-	}); err != nil {
+	}
+	// its first hook, inside a turn its own person started
+	start := session.hook
+	start.Start, start.Paths = true, []string{"hook"}
+	if err := host.Observe(ctx, session.relay, &start); err != nil {
 		t.Fatalf("open the recorded %s session: %v", harness.binary, err)
 	}
 	return session
+}
+
+// The session's next hook: its turn's end where idle, else one inside a turn.
+func (self *userPar12Session) show(ctx context.Context, t testing.TB, idle bool) {
+	t.Helper()
+	hook := self.hook
+	hook.Idle = idle
+	if err := self.host.Observe(ctx, self.relay, &hook); err != nil {
+		t.Fatalf("the %s session's hook: %v", self.relay.Binary, err)
+	}
 }
 
 // The runs the session's record says it started, in order.
@@ -104,10 +125,11 @@ func (self *userPar12Session) look(ctx context.Context, t testing.TB) {
 	}
 }
 
-// The session's turn is over: it takes the next run, which must be this one, and
-// answers it.
+// The session's turn is over: it takes the next run, which must be this one,
+// answers it in a turn of its own and ends that turn.
 func (self *userPar12Session) work(ctx context.Context, t testing.TB, run, task, answer string) {
 	t.Helper()
+	self.show(ctx, t, true)
 	delivery, err := self.host.Next(ctx, self.relay, self.name, "hook", true)
 	if err != nil || delivery == nil {
 		t.Fatalf("the idle %s session took no run: %v", self.relay.Binary, err)
@@ -115,8 +137,20 @@ func (self *userPar12Session) work(ctx context.Context, t testing.TB, run, task,
 	if delivery.Thread.String() != run || !strings.HasSuffix(delivery.Text, task) || delivery.NewSession {
 		t.Fatalf("the idle session took %+v, want %s %q", delivery, run, task)
 	}
+	self.show(ctx, t, false)
+	self.look(ctx, t)
+	self.show(ctx, t, true)
 	if err := self.host.Complete(ctx, self.relay, self.name, "hook", delivery.Thread, answer, "completed", ""); err != nil {
 		t.Fatalf("answer %q: %v", task, err)
+	}
+}
+
+// The session's turn is over and no run is left for it.
+func (self *userPar12Session) rest(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.show(ctx, t, true)
+	if delivery, err := self.host.Next(ctx, self.relay, self.name, "hook", true); err != nil || delivery != nil {
+		t.Fatalf("the idle %s session with nothing queued took %+v: %v", self.relay.Binary, delivery, err)
 	}
 }
 
@@ -288,15 +322,20 @@ func (self *userPar12Command) wait(ctx context.Context, t testing.TB) {
 // userPar12Desk is Sam's two devices with the harnesses' terms accepted: a phone
 // that sends runs, and the laptop the sessions are open on.
 type userPar12Desk struct {
-	world   *World
-	host    *sidecar.AttachedHarnessHost
-	device  *sidecart3.T3Device
-	laptop  *sidecar.Sidecar
-	phone   *userPar12Runs
+	world  *World
+	host   *sidecar.AttachedHarnessHost
+	device *sidecart3.T3Device
+	laptop *sidecar.Sidecar
+	phone  *userPar12Runs
+	// The device the phone's app and terminal run on.
+	sender  *sidecart3.T3Device
 	app     *sdk.Sidecar
 	cli     *userGatewayCli
 	vaultId sidecar.Id
 }
+
+// The harness PAR-12 sends most of its runs to.
+var userPar12Claude = &userPar12Harness{binary: "claude", client: "claude-code", version: "2.1.334", project: "notes"}
 
 // The harness that documents no way to start another session (section 7.12), in
 // its read-only mode.
@@ -313,15 +352,46 @@ func (self *userPar12Desk) open(ctx context.Context, t testing.TB, pid int, harn
 	}
 }
 
+// A session's claim is renewed at the store every 30 s, and one that finds it
+// away ends the session (QD-2094). A run that adds an outage, which lasts as
+// long as EVS takes to drain, holds the claim past it: what is judged there is
+// the queue. Every other run keeps the defaults.
+func userPar12Outage(settings *sidecar.SidecarSettings) {
+	if os.Getenv("SIDECAR_E2E_CHAOS") != "1" {
+		return
+	}
+	if settings.Harness == nil {
+		settings.Harness = sidecar.DefaultHarnessSettings()
+	}
+	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = userParClaim, userParClaim
+	settings.Harness.SessionClaimRenewAfter = userParClaim / 2
+}
+
 func withUserPar12Desk(t *testing.T, name string, run func(context.Context, testing.TB, *userPar12Desk)) {
+	t.Helper()
+	withExtendedUserPar12Desk(t, name, &directComputeExtension{device: userPar12Outage}, run)
+}
+
+// The same desk in a world with what extension adds.
+func withExtendedUserPar12Desk(t *testing.T, name string, extension *directComputeExtension, run func(context.Context, testing.TB, *userPar12Desk)) {
+	t.Helper()
+	withUserPar12Harnesses(t, name, extension, []*userPar12Harness{userPar12Claude, userPar12Copilot}, run)
+}
+
+// The same desk for sessions of these harnesses, each one's terms accepted.
+func withUserPar12Harnesses(t *testing.T, name string, extension *directComputeExtension, harnesses []*userPar12Harness, run func(context.Context, testing.TB, *userPar12Desk)) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	disclosures := readSafetySettingsDisclosureFixture(t)
 	executable := buildUserGatewayUr(t)
 	// no commit of any ledger: a recording proves nothing about the live path
-	sidecar.OpenAttachedReleaseForTest(t, strings.Repeat("f", 40), sidecar.AttachedReleasePathForTest{Binary: "claude", Version: "2.1.334", Path: "hook"},
-		sidecar.AttachedReleasePathForTest{Binary: "copilot", Version: "1.0.118", Path: "hook"})
-	runSafetyDisclosureWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
+	paths, terms := []sidecar.AttachedReleasePathForTest{}, []string{}
+	for _, harness := range harnesses {
+		paths = append(paths, sidecar.AttachedReleasePathForTest{Binary: harness.binary, Version: harness.version, Path: "hook"})
+		terms = append(terms, "harness:"+harness.binary)
+	}
+	sidecar.OpenAttachedReleaseForTest(t, strings.Repeat("f", 40), paths...)
+	runExtendedSafetyDisclosureWorld(t, extension, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
 		network, vaultId := addSafetyDisclosurePair(ctx, t, world, name)
 		laptop, phone := network.Owner(), network.Clients[1]
 		policies := []*computetest.FakePolicyDevice{}
@@ -342,21 +412,24 @@ func withUserPar12Desk(t *testing.T, name string, run func(context.Context, test
 			t.Fatal(err)
 		}
 		awaitWorldRepoKeys(t, ctx, world.World, network, me.AgentsRepoId, me.InboxRepoId)
-		for _, binary := range []string{"claude", "copilot"} {
-			registration, err := userBotAgentsClient(t, laptop).Register(ctx, &sidecar.AgentRegisterArgs{Name: binary, Harness: binary, Model: "recorded"})
+		for _, harness := range harnesses {
+			registration, err := userBotAgentsClient(t, laptop).Register(ctx, &sidecar.AgentRegisterArgs{Name: harness.binary, Harness: harness.binary, Model: "recorded"})
 			if err != nil {
 				t.Fatal(err)
 			}
 			awaitWorldRepoKeys(t, ctx, world.World, network, registration.InboxRepoId)
 		}
 		methods := append(sidecar.DaemonComputeDisclosureMethods(nil), userFlRunMethods()...)
+		methods = append(methods, sidecar.HarnessInstructionsDaemonMethods(func(ctx context.Context, call *sidecar.DaemonCall) bool {
+			return call.Sidecar.HarnessAncestor(ctx, int(call.Hello.PeerPid))
+		})...)
 		app := net6SdkApp(t, ctx, phone.Sidecar(), append(methods, sidecar.HarnessDaemonMethods()...))
 		// Sam reads each notice before accepting it
 		shown, err := app.Disclosures()
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, id := range []string{"harness:claude", "harness:copilot"} {
+		for _, id := range terms {
 			if !strings.Contains(shown, strconv.Quote(id)) {
 				t.Fatalf("the phone shows no notice for %s", id)
 			}
@@ -372,11 +445,11 @@ func withUserPar12Desk(t *testing.T, name string, run func(context.Context, test
 			}
 			covered := 0
 			for _, view := range list.Disclosures {
-				if view.Covered && (view.Id == "harness:claude" || view.Id == "harness:copilot") {
+				if view.Covered && slices.Contains(terms, view.Id) {
 					covered++
 				}
 			}
-			return covered == 2, nil
+			return covered == len(terms), nil
 		})
 		// a session is claimed under the laptop's own right to write its record
 		userProgramWriter(ctx, t, laptop)
@@ -387,7 +460,7 @@ func withUserPar12Desk(t *testing.T, name string, run func(context.Context, test
 		if err := host.BindQueue(sidecar.NewHarnessSessionQueue(nil)); err != nil {
 			t.Fatal(err)
 		}
-		run(ctx, t, &userPar12Desk{world: world.World, host: host, device: laptop, laptop: laptop.Sidecar(), phone: &userPar12Runs{runs: app.HarnessRuns()}, app: app, vaultId: vaultId,
+		run(ctx, t, &userPar12Desk{world: world.World, host: host, device: laptop, laptop: laptop.Sidecar(), phone: &userPar12Runs{runs: app.HarnessRuns()}, sender: phone, app: app, vaultId: vaultId,
 			cli: newUserModelPolicyCli(t, ctx, executable, laptop.Sidecar(), userFlRunMethods()...)})
 		// an open session's offer is a file with no versions, which only format 2 takes
 	}, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")

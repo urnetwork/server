@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -92,6 +93,28 @@ func (self *cache21Desk) agent(spec *sidecar.HarnessAgentSpec) sidecar.HarnessAg
 	return userBotFileAgent(self.t, self.device.Sidecar(), agentId)
 }
 
+// Starts Dana's agent on a Harness that runs commands in the agents' container, and opens it in the app by its name: the
+// daemon's own start serves agents on her machine alone.
+func (self *cache21Desk) enclaveAgent(ctx context.Context, spec *sidecar.HarnessAgentSpec) sidecar.HarnessAgent {
+	self.t.Helper()
+	harness, err := self.device.Sidecar().Harness()
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	agent, err := harness.NewAgent(ctx, spec)
+	if err != nil {
+		self.t.Fatalf("start %s: %v", spec.Name, err)
+	}
+	encoded, err := json.Marshal(map[string]string{"name": spec.Name})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	if agentId, err := self.view.NewAgent(string(encoded)); err != nil || agentId != agent.Id().String() {
+		self.t.Fatalf("the app did not open %s: %q, %v", spec.Name, agentId, err)
+	}
+	return agent
+}
+
 // What the app showed of one prompt, to the agent's settling: its own events, and its children's among them.
 type cache21DeskTurn struct {
 	events []*sidecar.HarnessEvent
@@ -131,6 +154,8 @@ func (self *cache21Desk) settled(ctx context.Context, agent sidecar.HarnessAgent
 				if err := json.Unmarshal([]byte(line), &end); err != nil || end.StopReason != sidecar.HarnessStopEnded {
 					self.t.Fatalf("%s did not finish its turn: %s", agent.Name(), line)
 				}
+				// the run says it settled a moment before it takes the next prompt
+				userCacheAwaitIdle(self.t, ctx, agent)
 				return turn
 			}
 		case <-ctx.Done():
@@ -146,6 +171,42 @@ func (self *cache21DeskTurn) types() string {
 		types = append(types, string(event.Type))
 	}
 	return strings.Join(types, " ")
+}
+
+// What each tool of the turn answered, the children's too, and every error an agent ended on, cut short: a failed case
+// says from it which step went wrong.
+func (self *cache21DeskTurn) results() string {
+	const shown = 400
+	cut := func(raw []byte) []byte { return raw[:min(len(raw), shown)] }
+	results := []string{}
+	for _, event := range self.events {
+		var name, reason, problem string
+		var failed bool
+		var result json.RawMessage
+		message := event.Message()
+		switch {
+		case event.Type == sidecar.HarnessEventToolExecutionEnd && event.Decode("toolName", &name) && event.Decode("result", &result):
+			event.Decode("isError", &failed)
+			results = append(results, fmt.Sprintf("%s (failed %t): %s", name, failed, cut(result)))
+		case event.Type == sidecar.HarnessEventAgentSettled && event.Decode("stopReason", &reason) && reason != sidecar.HarnessStopEnded:
+			results = append(results, fmt.Sprintf("agent %s settled: %s", event.Agent, reason))
+		case event.Type == sidecar.HarnessEventMessageEnd && message != nil && json.Unmarshal(message.Field("errorMessage"), &problem) == nil && problem != "":
+			results = append(results, fmt.Sprintf("agent %s was answered with an error: %s", event.Agent, cut([]byte(problem))))
+		}
+	}
+	return strings.Join(results, "\n")
+}
+
+// Every tool agent called did its work: a call the Harness refused would leave the turn's answers in place and prove
+// nothing.
+func (self *cache21DeskTurn) worked(t testing.TB, agent sidecar.HarnessAgent) {
+	t.Helper()
+	for _, event := range self.of(agent, sidecar.HarnessEventToolExecutionEnd) {
+		var failed bool
+		if !event.Decode("isError", &failed) || failed {
+			t.Fatalf("a tool of %s did not do its work:\n%s", agent.Name(), self.results())
+		}
+	}
 }
 
 // The turn's events of one type from agent.
@@ -205,6 +266,12 @@ func (self *cache21Desk) close(agent sidecar.HarnessAgent) {
 		self.t.Fatalf("close %s: %v", agent.Name(), err)
 	}
 	checkUserBotFileWorkspace(self.t, self.workspaces, false)
+}
+
+// Keeps what the hosted EVS is asked and answers from here on, for the privacy check at the end. No device has a store yet.
+func watchCache21DeskPrivacy(t testing.TB, world *World) {
+	t.Helper()
+	captureUserRecordEvs(t, world, world.T3().Net().Capture(), sidecartest.NewPrivacyCapture())
 }
 
 // Scans what the hosted services held for the canaries the case planted.

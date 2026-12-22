@@ -78,7 +78,13 @@ func (self *World) revocations() *sidecar.RevocationChecker {
 // (sidecar.AclGateApiSource, QD-680), at api's origin in process.
 func (self *World) projectionSource(caller server.InternalGateCaller) (sidecar.AclGateSource, error) {
 	bearer := self.bearer(caller)
-	return sidecar.NewAclGateApiSource(self.apiOrigin(), self.apiClient(), func() (string, error) { return bearer, nil }, nil)
+	source, err := sidecar.NewAclGateApiSource(self.apiOrigin(), self.apiClient(), func() (string, error) { return bearer, nil }, nil)
+	if err != nil {
+		return nil, err
+	}
+	// as each block that asks api has it, or its gate would refuse a Community network for want of the tier
+	source.CommunityTier = model.AclGateCommunityTier
+	return source, nil
 }
 
 // The block named name, its run composed for the world.
@@ -166,11 +172,15 @@ func (self *World) runEvs(ctx context.Context, listeners *worldBlockListeners) e
 		settings.Usage = sidecar.DefaultQuotaUsageBatcherSettings()
 		settings.Usage.WindowTimeout = window
 	}
+	clusters := self.clusters()
+	if wrap := self.settings.EvsStore; wrap != nil {
+		clusters.BlobStore = wrap(clusters.BlobStore)
+	}
 	deps := &evshost.HostDeps{
 		AuthState:      evsservice.NewAclEvsAuthState(cache, self.revocations()),
 		GateViews:      evsservice.NewAclGateViews(cache),
 		ReceiptKeys:    self.credentials.receiptKeys,
-		Clusters:       self.clusters(),
+		Clusters:       clusters,
 		ClockCheck:     sidecartest.NewFakeClockCheck(nil),
 		Quota:          quota,
 		ServiceTokens:  self.t3.ServiceTokens(),
@@ -414,7 +424,7 @@ func (self *World) runSmtpedge(ctx context.Context, listeners *worldBlockListene
 		return err
 	}
 	resolver := sidecar.NewSmtpMxDnsResolver(world, anchors, nil, sidecar.RealClock{})
-	mxResolver, err := newWorldSmtpMxResolver(self.dnssec, resolver)
+	mxResolver, err := newWorldSmtpMxResolver(self.dnssec.As("smtpedge"), resolver)
 	if err != nil {
 		listeners.close()
 		return err

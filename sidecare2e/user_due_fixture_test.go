@@ -44,12 +44,14 @@ type dueSettings struct {
 	// How long a device's claim on a run lasts. A device that is awake renews it every half minute, which a jump of
 	// the runs' clock leaves no time for, so it outlasts every jump a case makes.
 	SessionClaim time.Duration
-	Instance     string
+	// How soon a phone dials its laptop again after a moving configuration cost it the link, a minute unless set.
+	ProbeInterval time.Duration
+	Instance      string
 }
 
 func defaultDueSettings() *dueSettings {
 	return &dueSettings{Lead: 10 * time.Minute, StepTimeout: 8 * time.Minute, TerminalTimeout: 45 * time.Second,
-		SessionClaim: 24 * time.Hour, Instance: "due"}
+		SessionClaim: 24 * time.Hour, ProbeInterval: 200 * time.Millisecond, Instance: "due"}
 }
 
 // Real time moved forward by the test. A wait for a time fires when the moved
@@ -57,6 +59,9 @@ func defaultDueSettings() *dueSettings {
 // the calendar never expires a request that is under way.
 type dueClock struct {
 	sidecar.RealClock
+
+	// when the clock was made, which every reading counts from
+	base time.Time
 
 	stateLock sync.Mutex
 	offset    time.Duration
@@ -70,14 +75,21 @@ type dueWait struct {
 }
 
 func newDueClock() *dueClock {
-	return &dueClock{waits: map[*dueWait]bool{}}
+	return &dueClock{base: time.Now(), waits: map[*dueWait]bool{}}
 }
 
 // The moved time.
 func (self *dueClock) Now() time.Time {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	return time.Now().Add(self.offset)
+	return self.nowWithLock()
+}
+
+// Counts from base by the monotonic clock alone. The Harness measures a run in process, by monotonic readings, and a
+// test moves this clock by the times it reads from the app, which hold the wall time alone. A host that sets its wall
+// clock in between would move the two apart.
+func (self *dueClock) nowWithLock() time.Time {
+	return self.base.Add(time.Since(self.base) + self.offset)
 }
 
 // The moved reading of a real time.
@@ -115,10 +127,10 @@ func (self *dueClock) AfterFuncAt(at time.Time, call func()) func() bool {
 
 // Sets the wait's timer for the time left on the moved clock.
 func (self *dueClock) armWithLock(wait *dueWait) {
-	left := max(0, wait.at.Sub(time.Now().Add(self.offset)))
+	left := max(0, wait.at.Sub(self.nowWithLock()))
 	wait.timer = time.AfterFunc(left, func() {
 		self.stateLock.Lock()
-		due := self.waits[wait] && !time.Now().Add(self.offset).Before(wait.at)
+		due := self.waits[wait] && !self.nowWithLock().Before(wait.at)
 		if due {
 			delete(self.waits, wait)
 		}
@@ -135,7 +147,7 @@ func (self *dueClock) advanceTo(t testing.TB, at time.Time) {
 	t.Helper()
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	move := at.Sub(time.Now().Add(self.offset))
+	move := at.Sub(self.nowWithLock())
 	if move < 0 {
 		t.Fatalf("the test's clock already passed %s by %s", at.Format(time.TimeOnly), -move)
 	}
@@ -143,6 +155,19 @@ func (self *dueClock) advanceTo(t testing.TB, at time.Time) {
 	for wait := range self.waits {
 		wait.timer.Stop()
 		self.armWithLock(wait)
+	}
+}
+
+// The time between two readings is the same by the wall clock as by the monotonic one, before and after a move.
+func TestDueClockKeepsWallAndMonotonicTogether(t *testing.T) {
+	clock := newDueClock()
+	first := clock.Now()
+	for _, move := range []time.Duration{0, 4 * time.Minute, 3 * time.Hour} {
+		clock.advanceTo(t, clock.Now().Round(0).Add(move+time.Second))
+		next := clock.Now()
+		if within, shown := next.Sub(first), next.Round(0).Sub(first.Round(0)); within != shown || within < move {
+			t.Fatalf("after %s the run counts %s and the app shows %s", move, within, shown)
+		}
 	}
 }
 
@@ -228,9 +253,10 @@ type dueStack struct {
 	start    time.Time
 	vaultId  sidecar.Id
 	zonePath string
-	// each device's writer and reader of the record in Dana's vault
+	// each device's writer and reader of the record in Dana's vault, the enclave's where the case has one
 	phoneRecord  *sidecar.SidecarRecord
 	laptopRecord *sidecar.SidecarRecord
+	buildRecord  *sidecar.SidecarRecord
 	privacy      *duePrivacy
 	// nil where no scheduler asked for the run
 	qualification *dueQualification
@@ -340,6 +366,10 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 			core.Harness.SetClockForTest(clock)
 			core.Program.SetScheduleClockForTest(clock)
 			core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = settings.SessionClaim, settings.SessionClaim
+			// a device that can't renew its claim gives the run up at once (QD-2094), so no renewal falls due while a case has
+			// the record's store down
+			core.Harness.SessionClaimRenewAfter = settings.SessionClaim / 2
+			core.Ssh.RemoteHarnessProbeInterval = settings.ProbeInterval
 			if options.Harness != nil {
 				options.Harness(core.Harness)
 			}
@@ -390,10 +420,15 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 				t.Fatal(err)
 			}
 		}
+		var buildRecord *sidecar.SidecarRecord
+		if build != nil {
+			// its Harness claims each run in Dana's vault too
+			buildRecord = prepareUserBotFileRecord(ctx, t, build.Sidecar())
+		}
 		run(t, ctx, &dueStack{settings: settings, world: world, network: network, laptop: laptop, build: build, container: container, phone: phone.app, device: phone, openPhone: openPhone,
 			space: space, model: model,
 			clock: clock, start: start, vaultId: vaultId, zonePath: zonePath,
-			phoneRecord: prepareUserBotFileRecord(ctx, t, core), laptopRecord: prepareUserBotFileRecord(ctx, t, laptop.Sidecar()),
+			phoneRecord: prepareUserBotFileRecord(ctx, t, core), laptopRecord: prepareUserBotFileRecord(ctx, t, laptop.Sidecar()), buildRecord: buildRecord,
 			privacy: privacy, qualification: qualification})
 		for _, call := range model.Calls() {
 			if call.Turn < 0 {
@@ -506,7 +541,20 @@ func (self *dueStack) script(model string) *dueScript {
 // Adds the next answer: its tool calls, or its last words where it has none.
 func (self *dueScript) turn(t testing.TB, text string, calls ...*computetest.ScriptedToolCall) *dueTurn {
 	t.Helper()
-	turn := &dueTurn{index: self.stack.scripted, stall: computetest.NewScriptedStall(0)}
+	return self.held(t, 0, text, calls...)
+}
+
+// The same, held once its first words are out. A laptop starts no later work's answer beside a first pass's that has not
+// begun, as it can't yet tell what sharing its engine costs that one (§35.13).
+func (self *dueScript) begun(t testing.TB, text string, calls ...*computetest.ScriptedToolCall) *dueTurn {
+	t.Helper()
+	return self.held(t, 1, text, calls...)
+}
+
+// Adds an answer held after this many of its pieces.
+func (self *dueScript) held(t testing.TB, pieces int, text string, calls ...*computetest.ScriptedToolCall) *dueTurn {
+	t.Helper()
+	turn := &dueTurn{index: self.stack.scripted, stall: computetest.NewScriptedStall(pieces)}
 	scripted := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: self.model}, ToolCalls: calls, Stall: turn.stall,
 		Usage: &sidecar.InferUsage{InputTokens: 90, OutputTokens: 12}}
 	if text != "" {

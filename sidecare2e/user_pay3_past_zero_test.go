@@ -38,11 +38,13 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 	runUserToolSearchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld, search *userToolSearch) {
 		desk, computer, networkId := world.desk, world.network.Owner(), world.network.NetworkId
 		addUserTool2Sites(world.public)
-		search.open(ctx, world)
-		workspace := filepath.Join(filepath.Dir(desk.cli.home), "work")
-		if err := os.WriteFile(filepath.Join(workspace, userPay3NotesFile), []byte(userPay3Notes+"\n"), 0o600); err != nil {
-			t.Fatal(err)
+		// The rules that opened her mail replaced her network's first ones, which let each member search.
+		grants := append(defaultWorldSmokeSettings().Mail.AclGrants, `{ "src": ["autogroup:member"], "dst": ["compute:search"], "allow": ["query"] }`)
+		if _, err := world.SaveAclPolicy(ctx, world.network, computer, worldAclPolicy(grants...)); err != nil {
+			t.Fatalf("grant the members' searches: %v", err)
 		}
+		world.awaitApiProjection(ctx, computer)
+		search.open(ctx, world)
 		requireState := func(state sidecar.ComputeAccountState, balance int64) {
 			t.Helper()
 			shown := &sidecar.ComputeBalance{}
@@ -52,8 +54,11 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 			}
 		}
 
-		// The day's work spends every credit. No enclave runs, so the account has no hour of grace.
-		world.settleInference(ctx, computer, userTool1Credits*computeLedgerCredit)
+		// The day's work on both computers, each inside its own $20 a day, spends every credit. No enclave runs, so the
+		// account has no hour of grace.
+		day := world.settings.DefaultDeviceDayNanoUsd
+		world.settleInference(ctx, world.network.Clients[1], day)
+		world.settleInference(ctx, computer, userTool1Credits*computeLedgerCredit-day)
 		world.reviewSuspensions(ctx)
 		requireState(sidecar.ComputeAccountStateSuspended, 0)
 		run.at(0, func() {
@@ -64,6 +69,11 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 
 		agent := desk.newAgent(ctx, "lantern-keeper", "read", sidecar.HarnessToolMailList, sidecar.HarnessToolMailRead,
 			sidecar.WebFetchToolName, sidecar.WebSearchToolName)
+		// Dana puts her notes in the agent's own folder.
+		folder := checkUserBotFileWorkspace(t, filepath.Join(filepath.Dir(desk.cli.home), "work"), true)
+		if err := os.WriteFile(filepath.Join(folder, userPay3NotesFile), []byte(userPay3Notes+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		ask := "Read " + userPay3NotesFile + ", my newest letter and " + userTool2Origin + userTool2Guide + ", then search for the lighting hour."
 		next := func(match *computetest.ScriptedMatch, id string, tool string, args map[string]any) *computetest.ScriptedTurn {
 			return userTool3Turn(match, userToolScriptedCall(t, id, tool, args))
@@ -77,6 +87,8 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 				map[string]any{"objective": userTool1Objective, "queries": []string{userTool1Query}}),
 			userTool4Answered("search", userPay3RanOut, userPay3ZeroAnswer),
 		)
+		// The answer to a task that names a file is graded on the same local model.
+		dueGrade(t, desk.model.ScriptedModel, computetest.ScriptedModelDefaultName, userPay3ZeroAnswer, userPay3Notes)
 		turn := desk.prompt(ctx, agent, ask)
 		if turn.answer != userPay3ZeroAnswer || len(turn.parked) != 0 {
 			t.Fatalf("the agent on the local model answered %q with %d parked calls", turn.answer, len(turn.parked))

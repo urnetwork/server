@@ -33,6 +33,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
+	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -210,7 +211,20 @@ func openTierLaptop(ctx context.Context, t testing.TB, device *sidecart3.T3Devic
 	if err := daemon.AddSidecar(device.Sidecar().Identity().NetworkId, device.Sidecar()); err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range sidecar.DaemonComputeMethods(nil) {
+	// The person at the laptop asks, not an agent, so the daemon answers what only a person is shown.
+	backends := &sidecar.DaemonComputeBackends{
+		Personal: func(_ context.Context, call *sidecar.DaemonCall) bool { return call.Agent == nil },
+	}
+	running := device.Sidecar()
+	// What the app asks to know that it is online with this daemon, and which network it follows.
+	status := &sidecar.DaemonMethod{Name: "status", Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
+		identity, status := running.Identity(), running.Status()
+		return map[string]any{"networks": []map[string]any{{
+			"network_id": identity.NetworkId, "sidecar_id": identity.SidecarId,
+			"state": status.State, "reason": status.Reason, "generation": status.Generation,
+		}}}, nil
+	}}
+	for _, method := range append(sidecar.DaemonComputeMethods(backends), sidecar.DaemonEventsMethod(daemon.Events()), status) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
@@ -226,6 +240,9 @@ func openTierLaptop(ctx context.Context, t testing.TB, device *sidecart3.T3Devic
 		t.Fatal(err)
 	}
 	t.Cleanup(app.Close)
+	awaitPassiveVaultT3(t, ctx, "the laptop's app to be online with its daemon", func(context.Context) (bool, error) {
+		return app.GetState() == string(sidecar.SidecarStateOnline), nil
+	})
 	return &tierLaptop{t: t, app: app, compute: app.Compute(), binary: binary, dir: dir, instance: instance}
 }
 
@@ -276,6 +293,24 @@ type tierPaygoPage struct {
 	CheckoutUrl           string `json:"checkout_url"`
 	// A refusal's words, in place of the rest.
 	refusal string
+}
+
+// A model call held and settled for amount. Redis stamps the hold by the wall
+// clock, which a case's months leave behind, so the call ends and settles by the
+// ledger's clock.
+func (self *tierMoneyWorld) settleInference(ctx context.Context, device *sidecart3.T3Device, amount int64) *computeledger.ComputeSettleRequest {
+	self.t.Helper()
+	settlement, err := self.prepareInference(ctx, device, amount)
+	if err != nil {
+		self.t.Fatalf("hold the model call: %v", err)
+	}
+	self.clock.AdvanceTo(settlement.Outcome.EndTime)
+	settlement.Outcome.EndTime = self.clock.Now().UTC()
+	settlement.Outcome.SettleTime = settlement.Outcome.EndTime
+	if err := self.reportInference(ctx, settlement, true); err != nil {
+		self.t.Fatal(err)
+	}
+	return settlement
 }
 
 // ur.io's compute page for a signed-in person: a GET with no change, else the
