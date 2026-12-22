@@ -1473,6 +1473,28 @@ func TestE2eUserFile5Search(t *testing.T) {
 			t.Errorf("the search was paid for as %+v", counts)
 		}
 		search.book(ctx, world.network.NetworkId, 1)
+		world.closing.registered(userToolLaptop)
+		world.closing.causes(sidecartest.CaseSurpriseError, "the world gives the signer no refill account, so its hourly refill has none to draw on",
+			`compute_search_float's pass failed`, 1, 1)
+		installUserFilePolicy(ctx, t, search, world.phone.app.Core())
 		search.closes(ctx, world, map[string]string{"what she asked": prompt, "the query": userTool1Query})
 	})
+}
+
+// Gives a device the search world's signed policy, as its fetch from the policy's hosts does: without one it shows no
+// approval settings.
+func installUserFilePolicy(ctx context.Context, t testing.TB, search *userToolSearch, core *sidecar.Sidecar) {
+	t.Helper()
+	policy, err := search.policies.NewDevice(&computetest.FakePolicyDeviceArgs{
+		Release: search.signed, Sources: []sidecar.ComputePolicySource{search.tickets}, Clock: search.clock,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.Fetcher.Fetch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := sidecar.InstallComputePolicyForTest(core, policy.Store, policy.Gate); err != nil {
+		t.Fatal(err)
+	}
 }
