@@ -1,4 +1,4 @@
-//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // MERGE-4 (QD-1522, QD-1530, QD-1583, QD-1618): a release reviewer compares the modules this checkout names with those
 // its binaries hold, and an operator asks for a baseline release by its seals. sidecar/check's

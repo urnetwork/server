@@ -97,7 +97,7 @@ func runMerge6(t *testing.T, name string, checkpointCount int, body func(ctx con
 		// each bearer in the head of a request to the server that checks it: api's certs routes take a service token, and
 		// the dns API the keys of the edge, of the certs worker and of the monitor
 		for kind, source := range map[string]string{"service_token": "api request head", "dns_internal_credential": WorldBlockDns + " request head"} {
-			if err := stack.T3().Net().Capture().ExpectCredential(kind, sidecartest.PrivacyClassHandler, source); err != nil {
+			if err := stack.World.T3().Net().Capture().ExpectCredential(kind, sidecartest.PrivacyClassHandler, source); err != nil {
 				t.Fatal(err)
 			}
 		}
