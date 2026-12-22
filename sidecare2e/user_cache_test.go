@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,12 +24,19 @@ import (
 // the model that fell twelve points under its week and for the one under 80%, from the models' sums alone.
 func TestE2eUserCache6(t *testing.T) {
 	stock := readUserCacheStockRun(t, "CACHE-6")
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
-		checkUserCacheReleases(world.t, ctx, world, stock)
-		checkUserCacheFleet(world.t, ctx, world)
-		stock.finish()
+	closing := newUserCacheClose(t, stock)
+	bench := &userCacheFormsModel{id: "fixture-bench", family: "synthetic-b", api: sidecar.InferApiChatCompletions, cache: userCacheFormsAutomatic()}
+	var answered atomic.Int64
+	respond := func(*computetest.FakeInferenceCall) *computetest.FakeInferenceTurn {
+		stop := (answered.Add(1) - 1) % userCacheBenchCallCount
+		return &computetest.FakeInferenceTurn{Deltas: []string{fmt.Sprintf(userCacheBenchAnswer, stop)}, Usage: &computetest.FakeInferenceUsage{OutputTokens: 14}}
+	}
+	runUserCacheFormsCase(t, newUserCacheFormsSeller([]*userCacheFormsModel{bench}, respond), time.Time{}, func(ctx context.Context, world *userCacheFormsWorld) {
+		checkUserCacheReleases(world.t, ctx, world, closing, stock, bench)
+		checkUserCacheFleet(world.t, ctx, world.directComputeWorld, closing)
+		closing.finish(ctx, world.t)
+		stock.finish(world.t)
 	})
-	stock.report(t)
 }
 
 // The windows CACHE-9's journeys rest on, without a world. The direct burst inherits its salt and key until the strict

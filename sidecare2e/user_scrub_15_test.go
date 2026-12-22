@@ -10,7 +10,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -56,9 +55,10 @@ func userScrub15Token() string {
 	return "ghp_" + strings.Join([]string{"Rk3Vn8Tq5Zd1", "Mb6Yw2Hs9Lc4", "Xp7Gf0Ja5Ue3"}, "")
 }
 
-// Fails for each form of the token that text holds.
-func (self *userScrub15World) checkClean(t testing.TB, what string, text []byte) {
+// Fails for each form of the token that the export holds, as written and with its encoded values opened.
+func (self *userScrub15World) checkClean(t testing.TB, what string, written []byte) {
 	t.Helper()
+	text := append(slices.Clone(written), openedUserScrub15Lines(t, written)...)
 	capture := sidecartest.NewPrivacyCapture()
 	capture.Forbid("the redacted token", []byte(self.token))
 	capture.Add(sidecartest.PrivacyClassExport, what, text)
@@ -349,7 +349,7 @@ func checkUserScrub15Lines(t testing.TB, data []byte, runId sidecar.Id, token st
 				t.Errorf("line %d is masked and still carries %s", index+1, name)
 			}
 		}
-		if text := fmt.Sprint(fields["fields"]); !strings.Contains(text, "[REDACTED:") || strings.Contains(text, token) {
+		if text := openedUserScrub15Lines(t, []byte(line)); !strings.Contains(text, "[REDACTED:") || strings.Contains(text, token) {
 			t.Errorf("line %d says it is masked and is not", index+1)
 		}
 	}

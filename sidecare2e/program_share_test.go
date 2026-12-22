@@ -60,6 +60,9 @@ type programShareWorld struct {
 	space    *sdk.NetworkSpace
 	desk     *userReviewDesk
 	desktops []*programShareDesktop
+	// Dana's network, and the space her apps sign in through
+	network *WorldNetwork
+	space   *sdk.NetworkSpace
 	// The origin the front signs visitors in through, and the authority its certificate verifies by.
 	issuer      *url.URL
 	issuerRoots *x509.CertPool
@@ -149,7 +152,7 @@ func withProgramShareWorldOn(t *testing.T, models func(testing.TB), body func(te
 		if err != nil {
 			t.Fatal(err)
 		}
-		shares := &programShareWorld{stack: stack, space: space, issuer: issuer, issuerRoots: x509.NewCertPool()}
+		shares := &programShareWorld{stack: stack, network: network, space: space, issuer: issuer, issuerRoots: x509.NewCertPool()}
 		if !shares.issuerRoots.AppendCertsFromPEM(authority) {
 			t.Fatal("the private issuer has no certificate authority")
 		}
