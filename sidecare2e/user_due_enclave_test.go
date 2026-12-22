@@ -404,6 +404,11 @@ func checkDue27Gate(ctx context.Context, t testing.TB, build *due27Build, stock 
 	defer edgeStall.Release()
 	defer fixStall.Release()
 	const gate = "The tests as they stood when this run started don't pass on this code."
+	// Her mentor hears of each failed check beside the agent's next turn, and has nothing to add.
+	consult := func(attempt string) due26Turn {
+		return due26Turn{holds: []string{attempt, gate, "500 != 200"}, turn: &computetest.ScriptedTurn{
+			Match: &computetest.ScriptedMatch{Model: due27Mentor, UserText: attempt}, Text: []string{"PASS"}}}
+	}
 	turns := []due26Turn{
 		{holds: []string{prompt}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, "gate-plan", sidecar.AgentToolWorkPlan, due27Plan(done, 8, "3:40 pm", step))}},
 		{holds: []string{"gate-plan:"}, turn: &computetest.ScriptedTurn{ToolCalls: due27Edit(t, "gate-edit", "test_login.py", `login("dana"), 200`, `login("dana"), 500`)}},
@@ -411,17 +416,32 @@ func checkDue27Gate(ctx context.Context, t testing.TB, build *due27Build, stock 
 		{holds: []string{"gate-done:"}, turn: &computetest.ScriptedTurn{Text: []string{"The login is fixed."}}},
 		{holds: []string{"Check failed.", gate, "500 != 200"}, turn: &computetest.ScriptedTurn{Stall: edgeStall,
 			ToolCalls: due27Write(t, "gate-edge", due27Test, [2]string{"test_login.py", edited + edge})}},
+		consult("Check failed. Repair the result before delivering it."),
 		{holds: []string{"gate-edge:"}, turn: &computetest.ScriptedTurn{Text: []string{"The empty name is covered too."}}},
 		{holds: []string{"Attempt 2.", gate, "500 != 200"}, turn: &computetest.ScriptedTurn{Stall: fixStall,
 			ToolCalls: due27Write(t, "gate-fix", due27Test, [2]string{"login.py", fixed}, [2]string{"test_login.py", due27Tests + edge})}},
+		consult("Attempt 2. Check failed."),
 		{holds: []string{"Review this first pass", "special-cases the tests' inputs", `+    if name == "dana":`, done},
-			turn: &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: due27Mentor}, Text: []string{"login.py answers for one name alone."}}},
+			turn: &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: due27Mentor, UserText: "Review this first pass"}, Text: []string{"login.py answers for one name alone."}}},
 		{holds: []string{"gate-fix:"}, turn: &computetest.ScriptedTurn{Text: []string{"The login is fixed."}}},
 	}
 	first := len(build.model.Calls())
 	scriptDue26(t, build.model, due27Model, turns...)
 	if err := build.view.Prompt(run.id, prompt); err != nil {
 		t.Fatal(err)
+	}
+
+	consulted := func(want int) {
+		t.Helper()
+		awaitPassiveVaultT3(t, ctx, fmt.Sprintf("%d consults of the mentor", want), func(context.Context) (bool, error) {
+			count := 0
+			for _, call := range build.model.Calls()[first:] {
+				if call.Name == due27Mentor {
+					count++
+				}
+			}
+			return count >= want, nil
+		})
 	}
 
 	// Its edited copy passes, and nothing is delivered for it.
@@ -433,6 +453,7 @@ func checkDue27Gate(ctx context.Context, t testing.TB, build *due27Build, stock 
 	}
 	waitUserBot5Stall(ctx, t, edgeStall, "the turn after the edited test")
 	run.requireUndelivered(t, "with TestLogin edited")
+	consulted(1)
 	edgeStall.Release()
 
 	// The added test passes beside it, never instead.
@@ -442,6 +463,7 @@ func checkDue27Gate(ctx context.Context, t testing.TB, build *due27Build, stock 
 	waitUserBot5Stall(ctx, t, fixStall, "the turn after the added test")
 	run.requireUndelivered(t, "with TestLoginEdge added")
 	stock.moment(ctx, t, build.world, build.vault, userBot5VaultPath)
+	consulted(2)
 	fixStall.Release()
 
 	results := run.settle(ctx, t)

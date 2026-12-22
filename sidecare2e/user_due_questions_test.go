@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -479,18 +480,25 @@ func due26Told(call *computetest.ScriptedCall) string {
 	return text.String()
 }
 
-// Requires exactly the scripted calls, each told what its turn answers.
+// Requires exactly the scripted calls, each told what its turn answers. A mentor
+// is asked beside its worker, so a call is held to the turn it took and not to
+// its place among the others.
 func checkDue26Calls(t testing.TB, calls []*computetest.ScriptedCall, turns []due26Turn) {
 	t.Helper()
 	if len(calls) != len(turns) {
-		t.Fatalf("the run made %d model calls, wanted %d", len(calls), len(turns))
+		var asked strings.Builder
+		for _, call := range calls {
+			told := due26Told(call)
+			fmt.Fprintf(&asked, "\n%s, turn %d, %v: %.300q", call.Name, call.Turn, call.Err, told[max(0, len(told)-300):])
+		}
+		t.Fatalf("the run made %d model calls, wanted %d: %s", len(calls), len(turns), asked.String())
 	}
 	for index, call := range calls {
 		if call.Err != nil {
 			t.Fatalf("model call %d ended with %v", index, call.Err)
 		}
 		told := due26Told(call)
-		for _, want := range turns[index].holds {
+		for _, want := range turns[call.Turn-calls[0].Turn].holds {
 			if !strings.Contains(told, want) {
 				t.Fatalf("model call %d was not told %q: %.4000s", index, want, told)
 			}
