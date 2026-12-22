@@ -121,7 +121,13 @@ type userPar12Console struct {
 // that name.
 func (self *userParStack) openConsole(ctx context.Context, t testing.TB, agent string) *userPar12Console {
 	t.Helper()
-	console := startUserPar12Console(t, self.terminal.command(ctx, self.terminal.executable, "harness", "--agent", agent, "--model", computetest.ScriptedModelDefaultName), agent)
+	return openUserPar12Console(ctx, t, agent, self.terminal.command(ctx, self.terminal.executable, "harness", "--agent", agent, "--model", computetest.ScriptedModelDefaultName))
+}
+
+// Opens a window that runs command, which is ur harness on that agent.
+func openUserPar12Console(ctx context.Context, t testing.TB, agent string, command *exec.Cmd) *userPar12Console {
+	t.Helper()
+	console := startUserPar12Console(t, command, agent)
 	console.await(ctx, t, "an empty prompt", func(screen *userPar12Screen) bool {
 		return screen.prompt() == "> " && screen.holds("[Session]")
 	})

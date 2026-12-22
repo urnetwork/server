@@ -1282,13 +1282,18 @@ func TestE2eUserTier19Team(t *testing.T) {
 		if object := jobs.repo(ctx, networkId, repoId); object.GetState() != protocol.EvsRepoState_EVS_REPO_SHREDDED {
 			t.Fatalf("the deleted store kept the repo as %s", object.GetState())
 		}
+		// evs may answer from a repo's state for 5 s. The shred waited that out on the case's clock, which evs does not
+		// run on, so evs starts again, and refuses the store by what became of it.
+		if err := world.Restart(WorldBlockEvs); err != nil {
+			t.Fatal(err)
+		}
 		client, err := ana.laptop.EvsClient()
 		if err != nil {
 			t.Fatal(err)
 		}
 		var body bytes.Buffer
-		if _, err := client.Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: library[0], Fresh: true}, &body); err == nil || body.Len() != 0 {
-			t.Fatalf("the deleted store still gives %d bytes: %v", body.Len(), err)
+		if _, err := client.Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: library[0], Fresh: true}, &body); !sidecar.IsEvsRefusal(err, protocol.EvsRefusalCode_EVS_REFUSAL_SHREDDING) || body.Len() != 0 {
+			t.Fatalf("the deleted store answered a read with %d bytes: %v", body.Len(), err)
 		}
 		if amount, _, absorbed := world.charged(ctx, networkId); absorbed != 0 || amount <= hour || hour+reserve < amount || unpaid && amount != hour+reserve {
 			t.Fatalf("acme's storage cost %d nano-USD with %d unpaid, want an hour's %d and no more than the %d set aside", amount, absorbed, hour, reserve)

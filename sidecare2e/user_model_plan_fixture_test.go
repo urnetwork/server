@@ -223,6 +223,12 @@ type userPlanWorld struct {
 	store     userPlanStore
 	// The folder each app the SDK opened keeps its store and its record in (watchApp).
 	appFolders []string
+	// What answers a TEE model's call past the router. Nil leaves the devices none.
+	teePath sidecar.InferRemotePath
+	// Which local model each device class has as its own. Nil keeps the product's.
+	localDefaults []*sidecar.InferLocalDefault
+	// What a case changes in a device before it enrolls, by the device's name. Nil changes nothing.
+	adjust func(name string, settings *sidecar.SidecarSettings)
 }
 
 // Where the people of a case keep their content, which a case takes away once.
@@ -278,6 +284,17 @@ func newUserPlanWorld(t testing.TB, ctx context.Context, world *directComputeWor
 	t.Helper()
 	companies := newUserReviewCompanies(t, world)
 	companies.install(t, world, false)
+	self := openUserPlanWorld(t, ctx, world, companies)
+	// The models a host recommends are real ones, which no container runs: the scripted one stands in for them.
+	self.localDefaults = []*sidecar.InferLocalDefault{
+		{Name: userPolicyLocal, DeviceClasses: []sidecar.InferDeviceClass{sidecar.InferDeviceClassDesktop}},
+	}
+	return self
+}
+
+// The world of companies that the world's signed policy already names.
+func openUserPlanWorld(t testing.TB, ctx context.Context, world *directComputeWorld, companies *userReviewCompanies) *userPlanWorld {
+	t.Helper()
 	self := &userPlanWorld{directComputeWorld: world, companies: companies, hosts: map[string]netip.AddrPort{}, store: &userPlanHostedStore{world: world.World}}
 	listener := func(host string, dial func(context.Context, string, string) (net.Conn, error)) {
 		t.Helper()
@@ -339,9 +356,11 @@ func (self *userPlanWorld) configure(name string, settings *sidecar.SidecarSetti
 	settings.Oauth.Seal.SyncInterval = 2 * time.Second
 	// A list read before a device is online is read again within a case's waits, not a minute later.
 	settings.Infer.RemoteCatalogFailureRetryInterval = time.Second
-	// The models a host recommends are real ones, which no container runs: the scripted one stands in for them.
-	settings.Infer.LocalDefaults = []*sidecar.InferLocalDefault{
-		{Name: userPolicyLocal, DeviceClasses: []sidecar.InferDeviceClass{sidecar.InferDeviceClassDesktop}},
+	if self.localDefaults != nil {
+		settings.Infer.LocalDefaults = self.localDefaults
+	}
+	if self.adjust != nil {
+		self.adjust(name, settings)
 	}
 }
 
@@ -383,7 +402,7 @@ func (self *userPlanWorld) installCore(t testing.TB, ctx context.Context, name s
 	}
 	infer, err := sidecar.NewEnrolledDirectInferForTest(&sidecar.EnrolledDirectInferTestArgs{
 		Device: core, Policy: policy.Gate, PolicyStore: policy.Store, BrokerHttp: self.apiClient(),
-		ProviderRoots: self.provider.RootCAs(), Marks: directFixtureMarks{device: core},
+		ProviderRoots: self.provider.RootCAs(), Marks: directFixtureMarks{device: core}, TeePath: self.teePath,
 		// as a device's own daemon does, or every paid call's hold would stay open
 		SettleAtBroker: true,
 	})
@@ -418,7 +437,9 @@ func (self *userPlanWorld) installCore(t testing.TB, ctx context.Context, name s
 
 // A person with their devices and vault.
 type userPlanPerson struct {
-	member  *WorldTeamMember
+	member *WorldTeamMember
+	// Their own network, for a person alone on one.
+	network *WorldNetwork
 	vault   sidecar.Id
 	devices []*userPlanDevice
 }
@@ -482,7 +503,7 @@ func (self *userPlanWorld) enrollAlone(t testing.TB, ctx context.Context, name s
 		t.Fatal(err)
 	}
 	self.ledger.allowNetwork(network.Owner().Sidecar().Identity().NetworkId)
-	return self.settle(t, ctx, &userPlanPerson{}, network.Clients, local)
+	return self.settle(t, ctx, &userPlanPerson{network: network}, network.Clients, local)
 }
 
 // Opens the person's vault and record on each of their devices.
@@ -919,6 +940,11 @@ func (self *userPlanWorld) checkSecrets(t testing.TB, tokens [][]byte, extras ..
 		t.Fatal(err)
 	}
 	capture := self.T3().Net().Capture()
+	// a listener's lease key, which the service keeps in the lease itself (DESIGN D-SOCK-23) and nowhere else: a NAS
+	// that serves its network's store registers listeners
+	if err := capture.ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassRedis, "redis {sg_"); err != nil {
+		t.Fatal(err)
+	}
 	for _, token := range tokens {
 		capture.AddSecret("plan token", token)
 		self.serviceLog.AddSecret("plan token", token)

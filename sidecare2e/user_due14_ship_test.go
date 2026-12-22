@@ -338,21 +338,21 @@ func TestE2eUserDue14(t *testing.T) {
 		dana.works(ctx, t, string(due14Drifting), due14Want{minutes: 15, drift: 2})
 
 		// nothing of Dana's runs is in what the bench read or wrote, nor at any service
-		encoded, err := json.Marshal([]any{steady, drifting, world.policy.Policy})
+		encoded, err := json.Marshal(world.policy.Policy)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(encoded), dana.canary) {
-			t.Fatal("Dana's report reached the bench's")
+		if strings.Contains(fmt.Sprintf("%+v\n%+v\n%s", *steady, *drifting, encoded), dana.canary) {
+			t.Error("Dana's report reached the bench's")
 		}
 		for _, finding := range append(privacy.Scan(), world.serviceLog.Scan()...) {
 			t.Errorf("Dana's private text %s appeared in %s as %s", finding.Needle, finding.Class, finding.Form)
 		}
 		if left := dana.folders(t); len(left) != 0 {
-			t.Fatalf("Dana's closed agents left %v", left)
+			t.Errorf("Dana's closed agents left %v", left)
 		}
 		if left := model.Remaining(); left != 0 {
-			t.Fatalf("%d scripted answers were never asked for", left)
+			t.Errorf("%d scripted answers were never asked for", left)
 		}
 	})
 	if stock != nil {

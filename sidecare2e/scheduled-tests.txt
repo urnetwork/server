@@ -101,6 +101,7 @@ user stack hosted sidecare2e TestE2eUserStore1
 user stack store sidecare2e TestE2eUserStore1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserStore1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBot1
+user stack island sidecare2e TestE2eUserBot1 tags=sidecar_native_s5
 user stack recorded sidecare2e TestE2eUserGate1 TestE2eUserGate1LongSession TestE2eUserGate1PlannedRestart
 user stack recorded sidecare2e TestE2eUserGate2 TestE2eUserGate2Transcript
 user stack default sidecare2e TestE2eUserGate3
@@ -392,6 +393,7 @@ user stack default sidecare2e TestE2eUserTmpl10
 user stack default sidecare2e TestE2eUserTmpl10Guardrails
 user stack default sidecare2e TestE2eUserTmpl7Refused
 user stack default sidecare2e TestE2eUserTmpl9Update
+user stack default sidecare2e TestE2eUserCache1
 user stack default sidecare2e TestE2eUserCache2
 user stack default sidecare2e TestE2eUserCache3
 user stack default sidecare2e TestE2eUserCache3Redaction
@@ -441,6 +443,16 @@ user stack default sidecare2e TestE2eUserInst16 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserInst17 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserInst17 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst18 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst21 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst22 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst22Team tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst23 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst24 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst25 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserInst26 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserInst26 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst27 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst23Gateway
 user stack node sidecare2e TestE2eUserInst20
 user stack headless sidecare2e TestE2eUserInst20
 
@@ -455,10 +467,12 @@ user stack default sidecare2e TestE2eUserPar1Budget
 user stack default sidecare2e TestE2eUserPar1Classifier
 user stack default sidecare2e TestE2eUserPar1Disclosure
 user stack default sidecare2e TestE2eUserPar1Scheduled
+user stack default sidecare2e TestE2eUserPar2
 user stack default sidecare2e TestE2eUserPar2Timeout
 user stack default sidecare2e TestE2eUserPar3
 user stack default sidecare2e TestE2eUserPar4
 user stack default sidecare2e TestE2eUserPar5
+user stack default sidecare2e TestE2eUserPar5HolderAway tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserPar6Spread
 user stack default sidecare2e TestE2eUserPar8
 user stack default sidecare2e TestE2eUserPar9
@@ -466,6 +480,7 @@ user stack default sidecare2e TestE2eUserPar9Instance
 user stack default sidecare2e TestE2eUserPar9Plan
 user stack default sidecare2e TestE2eUserPar10
 user stack hosted sidecare2e TestE2eUserPar11StoreRead
+user stack default sidecare2e TestE2eUserPar12
 user stack default sidecare2e TestE2eUserPar12Sdk
 user stack default sidecare2e TestE2eUserPar12BusySession
 user stack default sidecare2e TestE2eUserPar13
@@ -475,6 +490,10 @@ user stack default sidecare2e TestE2eUserUpd1 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserUpd2 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserUpd3 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserUpd4 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserUpd5 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserUpd6 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserUpd7 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserUpd8 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserPar15
 user stack default sidecare2e TestE2eUserPar15Enclave
 user stack default sidecare2e TestE2eUserPar15Image
@@ -486,6 +505,11 @@ user stack default sidecare2e TestE2eUserInst12 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst13 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst9 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst10 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserPick1 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick2 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick3 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick4 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick5 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserSafe1Limits
 user stack default sidecare2e TestE2eUserSafe1InputChanged
 user stack default sidecare2e TestE2eUserSafe1Race
