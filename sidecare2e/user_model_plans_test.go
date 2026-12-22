@@ -133,30 +133,20 @@ func TestE2eUserModel7(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// The token lapses and all four call at once. One device renews while the rest wait for it.
+		// The token lapses and all four call at once: each is refused before any of them can renew. One does.
 		called, renewed := len(userPlanCalls(t, chat)), userPlanRenewals(issuer)
 		answer(4)
 		plans.lapsed(func() {
-			stop := issuer.Oauth().StopAfterApplying(&computetest.FakeOauthStopMatch{GrantType: "refresh_token"})
-			defer stop.Release()
-			done := make(chan error, 1)
-			go func() { done <- askAll() }()
-			select {
-			case <-stop.Reached():
-			case err := <-done:
-				t.Fatalf("the devices ended with no renewal: %v", err)
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
+			if err := chat.RefuseTogether(4); err != nil {
+				t.Fatal(err)
 			}
-			userRecoveryWait(ctx, t, "every device's refused call", func() (bool, error) {
-				refused := len(userPlanCalls(t, chat)) - called
-				return refused >= 4, fmt.Errorf("%d devices were refused", refused)
-			})
-			stop.Release()
-			if err := <-done; err != nil {
+			if err := askAll(); err != nil {
 				t.Fatalf("a device did not take the shared renewal: %v", err)
 			}
 		})
+		if count := len(userPlanCalls(t, chat)) - called; count != 8 {
+			t.Fatalf("four devices made %d calls as the token lapsed, not one refused and one answered each", count)
+		}
 		if count := userPlanRenewals(issuer) - renewed; count != 1 || len(issuer.Oauth().RepeatedPresentations()) != 0 {
 			t.Fatalf("%d renewals served the four devices, with %d tokens spent twice", count, len(issuer.Oauth().RepeatedPresentations()))
 		}
