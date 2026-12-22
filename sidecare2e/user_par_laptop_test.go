@@ -41,6 +41,8 @@ type userParDeskSettings struct {
 	ShownTimeout time.Duration
 	// One read of the store while its block is down.
 	OutageTimeout time.Duration
+	// How long the laptop's claim on a run holds where the case has a calendar.
+	CalendarClaim time.Duration
 }
 
 func defaultUserParDeskSettings() *userParDeskSettings {
@@ -48,6 +50,7 @@ func defaultUserParDeskSettings() *userParDeskSettings {
 		CaseTimeout:   6 * time.Minute,
 		ShownTimeout:  60 * time.Second,
 		OutageTimeout: 20 * time.Second,
+		CalendarClaim: 48 * time.Hour,
 	}
 }
 
@@ -314,6 +317,9 @@ func (self *userParDesk) policy(args *userParDeskArgs, settings *sidecar.Sidecar
 	if self.calendar != nil && strings.HasSuffix(name, "-0") {
 		// the Harness's own: the servers hold the device's signed writes and tokens to the real one
 		settings.Harness.SetClockForTest(self.calendar)
+		// a day's jump leaves no time for the renewals a day would hold, and a lease that lapsed closes its agent
+		claim := self.settings.CalendarClaim
+		settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = claim, claim
 	}
 	if self.compute != nil {
 		self.compute.configureDevice("", settings)
