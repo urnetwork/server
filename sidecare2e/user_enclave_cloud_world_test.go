@@ -105,6 +105,8 @@ type userEnc5Sam struct {
 	invites []string
 	// every answer an app or a control session was given, scanned at the end
 	answers bytes.Buffer
+	// the newest create or resume of each stack, by its id
+	creates map[string]*userEnc5Create
 }
 
 // What adjusts Sam's devices past the two clouds: ENC-6's enclaves; nil for none.
@@ -115,7 +117,7 @@ type userEnc5Adjust func(name string, settings *sidecar.SidecarSettings)
 func newUserEnc5Sam(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, name string, before bool, adjust userEnc5Adjust) *userEnc5Sam {
 	t.Helper()
 	sam := &userEnc5Sam{
-		world: world, space: space, clock: &userEnc5Clock{},
+		world: world, space: space, clock: &userEnc5Clock{}, creates: map[string]*userEnc5Create{},
 		gcp: sidecartest.NewFakeGcp(&sidecartest.FakeGcpArgs{
 			Project: userEnc5Project, ProjectNumber: userEnc5ProjectNumber, OauthClientId: userEnc5OauthClient, Clock: sidecar.RealClock{},
 		}),
@@ -154,7 +156,7 @@ func (self *userEnc5Sam) configure(settings *sidecar.SidecarSettings) {
 		sidecar.CloudKindIndexerEnclave: "projects/ur-images-test/global/images/family/ur-enclave",
 		sidecar.CloudKindAgentsEnclave:  "projects/ur-images-test/global/images/family/ur-enclave",
 	}
-	cloud.Gcp.OperationPollInterval = 0
+	cloud.Gcp.OperationPollInterval = time.Millisecond
 	cloud.Clouds[sidecar.CloudGcp].EndpointUrls = self.gcp.EndpointUrls()
 	cloud.Clouds[sidecar.CloudAws].EndpointUrls = self.aws.EndpointUrls()
 	cloud.Aws.TemplateUrl = userEnc5Template
@@ -500,11 +502,41 @@ type userEnc5Create struct {
 	// the first callback's stack, which the app keeps to resume by
 	stack *sdk.Id
 	steps []string
+	// done once the create failed, its cause the refusal
+	over context.Context
+	fail context.CancelCauseFunc
+}
+
+// A create device hears of, of a stack once one is named.
+func newUserEnc5Create(device *userEnc5Device, stack *sdk.Id) *userEnc5Create {
+	create := &userEnc5Create{device: device, heard: make(chan *sdk.SidecarCloudResource, 1024), stack: stack}
+	create.over, create.fail = context.WithCancelCause(context.Background())
+	return create
 }
 
 // Keeps each step.
 func (self *userEnc5Create) CloudProgress(resource *sdk.SidecarCloudResource) {
+	if resource.State == "failed" {
+		self.fail(fmt.Errorf("the create on Sam's %s failed: %s %s", self.device.name, resource.Code, resource.Message))
+	}
 	self.heard <- resource
+}
+
+// ctx, done as well once the create failed, so a wait for what the create does next ends with the refusal.
+func (self *userEnc5Create) live(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	stop := context.AfterFunc(self.over, func() { cancel(context.Cause(self.over)) })
+	return ctx, func() {
+		stop()
+		cancel(nil)
+	}
+}
+
+// Makes create the newest one of its stack.
+func (self *userEnc5Sam) keepCreate(create *userEnc5Create) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.creates[create.stack.String()] = create
 }
 
 // The next step heard.
@@ -562,17 +594,19 @@ func (self *userEnc5Create) failed(ctx context.Context, t testing.TB, code strin
 // Sam confirms a plan. The first callback names the stack.
 func (self *userEnc5Device) create(ctx context.Context, t testing.TB, planId *sdk.Id) *userEnc5Create {
 	t.Helper()
-	create := &userEnc5Create{device: self, heard: make(chan *sdk.SidecarCloudResource, 1024)}
+	create := newUserEnc5Create(self, nil)
 	self.app.CloudSetup().Create(planId, create)
 	if first := create.next(ctx, t); first.ResourceId == nil || first.State != "creating" {
 		t.Fatalf("the create on Sam's %s began with %+v", self.name, first)
 	}
+	self.sam.keepCreate(create)
 	return create
 }
 
 // Sam picks up a create by the stack its first callback named.
 func (self *userEnc5Device) resume(stack *sdk.Id) *userEnc5Create {
-	resumed := &userEnc5Create{device: self, heard: make(chan *sdk.SidecarCloudResource, 1024), stack: stack}
+	resumed := newUserEnc5Create(self, stack)
+	self.sam.keepCreate(resumed)
 	self.app.CloudSetup().Resume(stack, resumed)
 	return resumed
 }
@@ -692,6 +726,14 @@ func (self *userEnc5Sam) startup(cloud string, stackId sidecar.Id) string {
 // Waits for the stack's VM and what it starts with, other than a value already read.
 func (self *userEnc5Sam) awaitStartup(ctx context.Context, t testing.TB, cloud string, stackId sidecar.Id, already string) string {
 	t.Helper()
+	self.stateLock.Lock()
+	create := self.creates[stackId.String()]
+	self.stateLock.Unlock()
+	if create != nil {
+		live, cancel := create.live(ctx)
+		defer cancel()
+		ctx = live
+	}
 	for {
 		if text := self.startup(cloud, stackId); text != "" && text != already {
 			self.stateLock.Lock()
@@ -704,7 +746,7 @@ func (self *userEnc5Sam) awaitStartup(ctx context.Context, t testing.TB, cloud s
 		select {
 		case <-time.After(50 * time.Millisecond):
 		case <-ctx.Done():
-			t.Fatalf("%s started no VM of the stack with an invite: %v", cloud, ctx.Err())
+			t.Fatalf("%s started no VM of the stack with an invite: %v", cloud, context.Cause(ctx))
 		}
 	}
 }

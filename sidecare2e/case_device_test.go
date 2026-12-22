@@ -48,6 +48,9 @@ type casePhone struct {
 	settings *casePhoneSettings
 	log      *sidecartest.CaseLog
 	link     *sidecartest.CaseLink
+	dial     *connect.ClientStrategySettings
+	// The phone's own clock from its app's next open on, real time when nil.
+	clock sidecar.Clock
 	// the network it stood on when it slept, empty while awake
 	sleptOn string
 }
@@ -78,10 +81,9 @@ func openCasePhone(ctx context.Context, t testing.TB, world *World, closing *cas
 	space := sdk.NewNetworkSpaceWithUrls(t.Context(), world.settings.T3.Sidecar.ApiOrigin, world.T3().Exchange().PlatformUrl(), dial)
 	t.Cleanup(space.Close)
 	root := session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()
-	return &casePhone{
-		userSdkPhone: openUserSdkPhoneWithApp(ctx, t, space, root, openCaseLinkedApp(dial), components...),
-		name:         name, settings: settings, log: log, link: link,
-	}
+	phone := &casePhone{name: name, settings: settings, log: log, link: link, dial: dial}
+	phone.userSdkPhone = openUserSdkPhoneWithApp(ctx, t, space, root, phone.open, components...)
+	return phone
 }
 
 // Waits until the app says it is paused, or not.
@@ -100,19 +102,27 @@ func (self *casePhone) awaitPaused(ctx context.Context, t testing.TB, paused boo
 	}
 }
 
-// Opens a phone's app with its core on the phone's own link: the core dials with settings of its own, and not with its
-// network space's.
-func openCaseLinkedApp(dial *connect.ClientStrategySettings) func(testing.TB, *userSdkPhone) *sdk.Sidecar {
-	return func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
-		t.Helper()
-		app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings,
-			func(settings *sidecar.SidecarSettings) { settings.Connect.ClientStrategySettings = dial })
-		if err != nil {
-			t.Fatalf("open the phone's app on its link: %v", err)
-		}
-		hearCaseApp(t, app)
-		return app
+// Opens the phone's app with its core on the phone's own link and clock: the core dials with settings of its own, and
+// not with its network space's.
+func (self *casePhone) open(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+	t.Helper()
+	app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings,
+		func(settings *sidecar.SidecarSettings) {
+			settings.Connect.ClientStrategySettings = self.dial
+			if self.clock != nil {
+				settings.Clock = self.clock
+			}
+		})
+	if err != nil {
+		t.Fatalf("open the phone's app on its link: %v", err)
 	}
+	hearCaseApp(t, app)
+	return app
+}
+
+// Sets the phone's clock, which its app reads from its next open on.
+func (self *casePhone) setClock(clock sidecar.Clock) {
+	self.clock = clock
 }
 
 func (self *casePhone) refuse(t testing.TB, call string, why string) {

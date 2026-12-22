@@ -1586,14 +1586,16 @@ func (self *userTeeAgent) await(ctx context.Context, after int) *userTeeTurn {
 
 // The app's listener: every event it was given, by agent.
 type userTeeEvents struct {
-	t         testing.TB
+	t testing.TB
+	// Which of the person's devices shows them.
+	device    string
 	stateLock sync.Mutex
 	agents    map[string][]*sidecar.HarnessEvent
 	changed   chan struct{}
 }
 
 func newUserTeeEvents(t testing.TB) *userTeeEvents {
-	return &userTeeEvents{t: t, agents: map[string][]*sidecar.HarnessEvent{}, changed: make(chan struct{})}
+	return &userTeeEvents{t: t, device: userTeeLaptop, agents: map[string][]*sidecar.HarnessEvent{}, changed: make(chan struct{})}
 }
 
 // See sdk.SidecarHarnessListener.
@@ -1604,7 +1606,7 @@ func (self *userTeeEvents) OnEvent(line string) {
 		return
 	}
 	if closing := caseCloseRunning.Load(); closing != nil {
-		closing.Screens().Showed(userTeeLaptop, userTeeView, line)
+		closing.Screens().Showed(self.device, userTeeView, line)
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

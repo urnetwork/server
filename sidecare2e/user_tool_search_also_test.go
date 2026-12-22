@@ -104,8 +104,9 @@ func userToolSearchAlarms(t testing.TB, kind string) float64 {
 }
 
 // Someone's client asks for a payment to an address of their own and settles
-// it themselves, with no search. Their network pays for it, and URnetwork
-// reviews it while the network's search goes on.
+// it themselves, with no search. Their network pays for it, URnetwork reviews
+// it while the network's search goes on, and the member's own device finds no
+// search behind the charge and disputes it, once.
 func TestE2eUserTool1PaysItself(t *testing.T) {
 	settings := defaultUserToolWorldSettings()
 	settings.Name = "mallory-lanterns"
@@ -126,10 +127,10 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		requestId := sidecar.NewId()
+		requestId, claimed := sidecar.NewId(), sidecar.NewId()
 		answer := &protocol.ComputeSearchAuthorizeResponse{}
 		userTool1Authorize(ctx, t, world, core, &protocol.ComputeSearchAuthorizeRequest{
-			CatalogVersion: 1, RequestId: requestId.Bytes(), Attempt: 1, SealedPayee: sealed,
+			CatalogVersion: 1, RequestId: requestId.Bytes(), AgentId: claimed.Bytes(), Attempt: 1, SealedPayee: sealed,
 			Amount: amount, Asset: search.line.Asset[:], Network: search.line.Network,
 		}, answer)
 		signed, err := sidecar.WebSearchOpenAuthorization(answerKey, answer.GetSealedAuthorization())
@@ -152,6 +153,33 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 			charges[0].Kind != sidecar.ComputeChargeKindWebSearch {
 			t.Fatalf("the network that paid itself was charged %+v", charges)
 		}
+
+		// The member's device finds no search in the record behind the charge. The
+		// charge is disputed once however often the device checks, and stands
+		// until a person decides.
+		check, err := desk.core.WebSearchChargeCheck()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if result, err := check.Check(ctx); err != nil || result.ChargesRead != 1 || result.Failed != 0 || result.Unverified != 0 || result.Truncated {
+				t.Fatalf("the device's check of its charges: %+v, %v", result, err)
+			}
+		}
+		if mismatches, err := desk.core.InferChargeMismatches(); err != nil || len(mismatches) != 1 || mismatches[0].RequestId != requestId ||
+			mismatches[0].Name != sidecar.WebSearchToolName || mismatches[0].ChargedSearches != 1 || !mismatches[0].Disputed {
+			t.Fatalf("the device shows the charge as %+v, %v", mismatches, err)
+		}
+		if held, err := search.count(ctx, `SELECT count(*) FROM compute_dispute WHERE request_id = $1 AND network_id = $2 AND charge_id = $3 AND state = $4`,
+			requestId, world.network.NetworkId, charges[0].ChargeId, int16(computemodel.ComputeDisputeStateOpen)); err != nil || held != 1 {
+			t.Fatalf("%d disputes hold the charge, %v", held, err)
+		}
+		if disputes, err := search.count(ctx, `SELECT count(*) FROM compute_dispute`); err != nil || disputes != 1 {
+			t.Fatalf("the check left %d disputes, %v", disputes, err)
+		}
+		if standing := userTool1Charges(t, desk); len(standing) != 1 || standing[0].AmountNanoUsd != userToolSearchPrice {
+			t.Fatalf("the dispute alone changed the charge: %+v", standing)
+		}
 		flags, err := computemodel.ComputeSearchFlagsOf(world.env, ctx, world.network.NetworkId)
 		if err != nil || len(flags) != 1 || !flags[0].Open() || flags[0].Reason != computemodel.ComputeSearchFlagReasonOutOfBand ||
 			!bytes.Equal(flags[0].Payee, own[:]) || flags[0].SidecarId != core.Identity().SidecarId {
@@ -171,6 +199,9 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 		search.book(ctx, world.network.NetworkId, 1)
 		if charges := userTool1Charges(t, desk); len(charges) != 2 {
 			t.Fatalf("a payment and a search made %d charges", len(charges))
+		}
+		if result, err := check.Check(ctx); err != nil || len(result.Disputed) != 0 || result.Failed != 0 {
+			t.Fatalf("a search from the terminal was disputed: %+v, %v", result, err)
 		}
 		if flags, err := computemodel.ComputeSearchFlagsOf(world.env, ctx, world.network.NetworkId); err != nil || len(flags) != 1 || !flags[0].Open() {
 			t.Fatalf("the payment's review came to %+v, %v", flags, err)

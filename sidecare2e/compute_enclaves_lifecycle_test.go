@@ -208,8 +208,8 @@ func TestComputeEnclaveResumedByAnotherDevice(t *testing.T) {
 		if err == nil || review == nil {
 			t.Fatalf("the interrupted launch finished: %+v", review)
 		}
-		abandoned := phone.saved(ctx, review.EnclaveId, 1)
-		if abandoned == nil || abandoned.Step != sidecar.EnclaveStepAdmitted || abandoned.SidecarId == nil {
+		abandoned := phone.awaitSaved(ctx, review.EnclaveId, 1, sidecar.EnclaveStepAdmitted)
+		if abandoned.SidecarId == nil {
 			t.Fatalf("the phone reads the interrupted launch as %+v", abandoned)
 		}
 		target := sidecar.EnclaveLifecycleTarget{EnclaveId: review.EnclaveId, Incarnation: 1, SidecarId: *abandoned.SidecarId}

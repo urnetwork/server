@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -73,48 +74,86 @@ func spendReviewFixture(ledger *sidecar.BudgetLedger, day *sidecar.ComputeBudget
 	return ledger.Settle(id, amount)
 }
 
-// At worker dispatch the two holds must already be present. Charge the
-// same agent's other synthetic work and the worker's own receipt before
-// returning to the reviewer. Neither may use the held thirty cents.
+// The most one call can cost at the published prices.
+const irevCallMost = 150_000_000
+
+// Carries the calls of one agent, and counts them on its day as the device's
+// paid path does: each holds its most before it is sent, and is settled at its
+// charge. The reviewer's two checks are held before the first of them, so what
+// the worker finds left is without the thirty cents, and it spends the rest.
 type userReviewBudgetPath struct {
 	backend *userBot8ScriptedTeePath
 	ledger  *sidecar.BudgetLedger
 	day     *sidecar.ComputeBudget
 	run     sidecar.Id
 	active  sidecar.Id
+	// what each of the worker's calls costs, in order
+	charges []uint64
 	calls   atomic.Int32
 }
 
 // Reuse the admitted policy, scripted evidence, and counted model turns.
 func (self *userReviewBudgetPath) Infer(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
-	index := self.calls.Add(1)
+	index := int(self.calls.Add(1)) - 1
 	request := call.Request
 	if request == nil || request.RunId == nil || *request.RunId != self.run || request.AgentId == nil || *request.AgentId != self.active || call.Name != userPolicyTee {
-		return fmt.Errorf("dispatch %d was for a different run, agent or model", index)
+		return fmt.Errorf("dispatch %d was for a different run, agent or model", index+1)
 	}
 	room := self.ledger.Room(self.day)
-	switch index {
-	case 1:
-		if room != 1_700_000_000 {
-			return fmt.Errorf("expected the two outstanding holds before work, room %d", room)
+	if index < len(self.charges) {
+		left := uint64(0)
+		for _, charge := range self.charges[index:] {
+			left += charge
 		}
-		if err := spendReviewFixture(self.ledger, self.day, 1_550_000_000); err != nil {
+		if room != left {
+			return fmt.Errorf("the worker's call %d found %d left, want %d beside the two held checks", index+1, room, left)
+		}
+		id := sidecar.NewId()
+		if err := self.ledger.Hold(id, []*sidecar.ComputeBudget{self.day}, irevCallMost); err != nil {
 			return err
 		}
-	case 2:
-		if room != 0 || request.ToolChoice != "none" || len(request.Tools) != 0 {
-			return fmt.Errorf("unreserved or tool-bearing reviewer, room %d", room)
+		// settled once its charge is known, before the run hears of it and calls again
+		var settled error
+		err := self.backend.Infer(ctx, call, func(event *sidecar.InferEvent) {
+			if event.Kind == sidecar.InferEventUsage {
+				settled = self.ledger.Settle(id, self.charges[index])
+			}
+			emit(event)
+		})
+		return errors.Join(err, settled)
+	}
+	if index != len(self.charges) {
+		return fmt.Errorf("extra model dispatch %d", index+1)
+	}
+	if room != 0 || request.ToolChoice != "none" || len(request.Tools) != 0 {
+		return fmt.Errorf("unreserved or tool-bearing reviewer, room %d", room)
+	}
+	return self.backend.Infer(ctx, call, emit)
+}
+
+// The worker's day of work: it reads one count a call and answers with the
+// last, which leaves nothing of $1.70. Then the reviewer reads the answer.
+func userReviewBudgetScript(t testing.TB) (turns []*computetest.ScriptedTurn, charges []uint64, files map[string]string) {
+	t.Helper()
+	files = map[string]string{}
+	match := &computetest.ScriptedMatch{Model: userPolicyTee, UserText: irevGoal}
+	for count := 1; count <= 11; count++ {
+		id, path := fmt.Sprintf("count-%d", count), fmt.Sprintf("april-%02d.txt", count)
+		files[path] = fmt.Sprintf("Shelf %d has %d boxes.\n", count, 3*count)
+		turns = append(turns, &computetest.ScriptedTurn{Match: match, ToolCalls: []*computetest.ScriptedToolCall{{Id: id, Name: "read", Arguments: fmt.Sprintf(`{"path":%q}`, path)}}})
+		match = &computetest.ScriptedMatch{Model: userPolicyTee, AfterToolCallId: id}
+	}
+	turns = append(turns, &computetest.ScriptedTurn{Match: match, Text: []string{irevTotal}})
+	for index, turn := range turns {
+		charge := uint64(irevCallMost)
+		if index == 0 {
+			charge = 50_000_000
 		}
-	default:
-		return fmt.Errorf("extra model dispatch %d", index)
+		charges = append(charges, charge)
+		turn.Usage = &sidecar.InferUsage{InputTokens: 13, OutputTokens: 5, ChargeNanoUsd: charge}
 	}
-	if err := self.backend.Infer(ctx, call, emit); err != nil {
-		return err
-	}
-	if index == 1 {
-		return spendReviewFixture(self.ledger, self.day, 150_000_000)
-	}
-	return nil
+	reviewer := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: userPolicyTee}, Text: []string{irevPass}, Usage: &sidecar.InferUsage{InputTokens: 120, OutputTokens: 30, ChargeNanoUsd: 40_000_000}}
+	return append(turns, reviewer), charges, files
 }
 
 // The device's own count of one agent's day, as `ur compute budget` prints it
@@ -139,12 +178,14 @@ func (self *userReviewTerminal) agentDay(t testing.TB, ctx context.Context, name
 	return rows[index]
 }
 
+// What Dana gives as her reason to raise the day.
+const irevRaise = "Room for the independent review"
+
 // The app's half of a budget raise: kind 21 filed for a person to decide on
 // another of their devices, which sees the whole raise and refuses it.
-func declineUserReviewRaise(t testing.TB, ctx context.Context, world *directComputeWorld, desk *userReviewTerminal, requester, approver *sidecart3.T3Device, day *sidecar.ComputeBudgetRow) {
+func declineUserReviewRaise(t testing.TB, ctx context.Context, closing *caseClose, desk *userReviewTerminal, requester, approver *sidecart3.T3Device, day *sidecar.ComputeBudgetRow) {
 	t.Helper()
-	const summary = "Room for the independent review"
-	raw, err := json.Marshal(&sidecar.ComputeBudgetRaiseArgs{AgentId: &day.SubjectId, Period: "day", AmountNanoUsd: 10_000_000_000, CurrentNanoUsd: day.CapNanoUsd, Summary: summary})
+	raw, err := json.Marshal(&sidecar.ComputeBudgetRaiseArgs{AgentId: &day.SubjectId, Period: "day", AmountNanoUsd: 10_000_000_000, CurrentNanoUsd: day.CapNanoUsd, Summary: irevRaise})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,9 +221,12 @@ func declineUserReviewRaise(t testing.TB, ctx context.Context, world *directComp
 		return nil
 	}
 	item := find()
-	if item == nil || item.Render == nil || item.Render.Summary != summary || !strings.Contains(item.Render.Text(), "$10.00") {
+	if item == nil || item.Render == nil || item.Render.Summary != irevRaise || !strings.Contains(item.Render.Text(), "$10.00") {
 		t.Fatal("the other device did not show the raise and its amount")
 	}
+	closing.Plant(closing.currentCapture(), "a request's reason", irevRaise)
+	closing.Screens().Showed("dana's phone", "the raise", item.Render.Text())
+	closing.Screens().Says("dana's phone", "the raise", irevRaise, "$10.00")
 	if err := approvals.Decide(ctx, *pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionDeny}, sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("refuse the raise: %v", err)
 	}
@@ -222,18 +266,18 @@ func gateUserReviewDevices(t testing.TB, ctx context.Context, world *World, requ
 // Harness keeps its separate active agent and run.
 func TestE2eUserIrev9(t *testing.T) {
 	requireUserSdkFixture(t)
-	directory := userReviewRuntimeDirectory(t)
 	qualification := qualifyUserReview(t, "IREV-9", 3)
+	closing := closeUserReview(t, "IREV-9", "the case reads the agent's day to the cent after each step, and the paid broker takes no call")
+	directory := userReviewRuntimeDirectory(t)
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
-		evidence := installBotHiringTee(t, ctx, world)
+		installBotHiringTee(t, ctx, world)
 		publishUserReviewBudget(t, ctx, world)
 		// the new price restarted the broker, and callers read its new projection
 		world.awaitBroker(ctx)
-		worker := userBot4Turn(userPolicyTee, irevGoal, "The total is 4.")
-		worker.Usage.ChargeNanoUsd = 150_000_000
-		reviewer := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: userPolicyTee}, Text: []string{irevPass}, Usage: &sidecar.InferUsage{InputTokens: 120, OutputTokens: 30, ChargeNanoUsd: 40_000_000}}
-		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Turns: []*computetest.ScriptedTurn{worker, reviewer}})
+		turns, charges, files := userReviewBudgetScript(t)
+		evidence := newUserModelTeePathOf(t, ctx, world.clock, len(turns))
+		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Turns: turns})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -245,7 +289,7 @@ func TestE2eUserIrev9(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		path := &userReviewBudgetPath{ledger: ledger, backend: &userBot8ScriptedTeePath{evidence: evidence, model: model, policy: world.policy}}
+		path := &userReviewBudgetPath{ledger: ledger, charges: charges, backend: &userBot8ScriptedTeePath{evidence: evidence, model: model, policy: world.policy}}
 		infer, err := sidecar.NewEnrolledDirectInferForTest(&sidecar.EnrolledDirectInferTestArgs{
 			Device: core, Policy: dana.policyDevice.Gate, PolicyStore: dana.policyDevice.Store,
 			BrokerHttp: world.apiClient(), Egress: dana.egress, ProviderRoots: world.provider.RootCAs(),
@@ -261,14 +305,17 @@ func TestE2eUserIrev9(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		harness.SetHost(userBotFileWorkspace(t.TempDir()))
+		workspace := t.TempDir()
+		harness.SetHost(userBotFileWorkspace(workspace))
 		desk := newUserReviewTerminal(t, ctx, directory, "dana-budget", core)
-		// opens the agent in the app, its reviewer chosen in the terminal first, and
-		// brings its day to what is left
+		// opens the agent in the app, its reviewer chosen in the terminal first and
+		// the counts in its folder, and brings its day to what is left
 		open := func(name string, spent uint64, left string) sidecar.HarnessAgent {
 			t.Helper()
 			desk.confirm(t, ctx, "Up to $0.15 a check. The run holds $0.30 at its start.", "y", "harness", "reviewer", userPolicyTee, "--agent="+name)
-			agent := desk.open(t, name, userPolicyTee)
+			folder := desk.openIn(t, workspace, name, userPolicyTee)
+			agent := folder.agent
+			folder.write(t, files)
 			view := desk.agentDay(t, ctx, name, "$5.00")
 			if view.SubjectId == agent.Id() || view.CapNanoUsd != 5_000_000_000 {
 				t.Fatalf("%s's day counts its active Harness agent instead of its registration", name)
@@ -296,7 +343,7 @@ func TestE2eUserIrev9(t *testing.T) {
 		// both things it offered are there to take: a raise a person decides, and
 		// the switch, and neither changed anything by itself
 		day := desk.agentDay(t, ctx, short, "$0.10")
-		declineUserReviewRaise(t, ctx, world, desk, dana.device, phone, day)
+		declineUserReviewRaise(t, ctx, closing, desk, dana.device, phone, day)
 		desk.agentDay(t, ctx, short, "$0.10")
 		desk.confirm(t, ctx, `Turn off independent review for new runs of agent "`+short+`"?`, "y", "harness", "reviewer", "none", "--agent="+short)
 		raw, err := desk.view.Reviewers()
@@ -310,12 +357,23 @@ func TestE2eUserIrev9(t *testing.T) {
 		qualification.checkpoint(t, world.World)
 		agent = open(exact, 3_000_000_000, "$2.00")
 		// the terminal the prompt is typed in carries the reviewer's own line
-		output := desk.prompt(t, ctx, exact, irevGoal, "The total is 4.", "reviewer 1 check, $0.04")
+		output := desk.prompt(t, ctx, exact, irevGoal, irevTotal, "reviewer 1 check, $0.04")
 		turn = desk.turn(t, ctx, agent)
 		var price uint64
 		var verdict sidecar.HarnessReviewVerdict
-		if turn.reason != sidecar.HarnessStopEnded || turn.starts != 1 || turn.checks != 1 || path.calls.Load() != 2 {
+		if turn.reason != sidecar.HarnessStopEnded || turn.starts != 1 || turn.checks != 1 || int(path.calls.Load()) != len(turns) {
 			t.Fatalf("reviewed run %s, %q, %d starts, %d checks, %d dispatches", turn.reason, turn.message, turn.starts, turn.checks, path.calls.Load())
+		}
+		// the meter counts down the agent's own day, which the two checks were held on
+		// first
+		for _, left := range []string{"$0.05 | budget left $1.65 (day)", "$1.55 | budget left $0.15 (day)"} {
+			if !strings.Contains(output, left) {
+				t.Errorf("the terminal's meter never showed %q:\n%s", left, output)
+			}
+		}
+		// and the run itself spent all of the $1.70 they left
+		if !slices.Contains(turn.charges, 1_700_000_000) {
+			t.Fatalf("the app's meter counted the run at %v", turn.charges)
 		}
 		if !turn.reviews[0].Decode("cost", &price) || price != 40_000_000 || !turn.reviews[0].Decode("verdict", &verdict) || !verdict.Pass {
 			t.Fatal("the app's check has no price or did not pass")
@@ -327,12 +385,15 @@ func TestE2eUserIrev9(t *testing.T) {
 		// twenty-six cents of the two holds came back
 		qualification.checkpoint(t, world.World)
 		desk.agentDay(t, ctx, exact, "$0.26")
-		userBot4ModelCalls(t, "the worker and the paid check", model, 2)
+		userBot4ModelCalls(t, "the worker and the paid check", model, len(turns))
 		if model.Remaining() != 0 {
 			t.Fatal("unconsumed review reply")
 		}
-		checkUserModel4EvidenceTrace(t, evidence, 2, nil, nil)
+		checkUserModel4EvidenceTrace(t, evidence, int32(len(turns)), make([]error, len(turns))...)
 		requireUserDirectCalls(t, world, 0)
+		closing.Screens().Showed("dana's laptop", "ur harness", output)
+		closing.Screens().Says("dana's laptop", "ur harness", irevTotal, "reviewer 1 check, $0.04")
+		finishUserReview(ctx, t, closing, "dana's laptop", desk.shown(), map[string]string{"a prompt": irevGoal, "an answer": irevTotal})
 		qualification.finish(t)
-	})
+	}, closing.join)
 }
