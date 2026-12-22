@@ -1157,20 +1157,18 @@ func TestE2eUserOvr5Window(t *testing.T) {
 // nothing and pause nothing, and the provider's line counts them. The next day's brings one more notice, whose Stop using
 // stops SayGM for the network. In Model providers Ana changes her answer with no question open.
 func TestE2eUserOvr6(t *testing.T) {
-	runUserOvr(t, "OVR-6", defaultUserOvrSettings(), func(ctx context.Context, world *userOvrWorld) {
+	runUserOvr(t, "OVR-6", userOvrClosedSettings(), func(ctx context.Context, world *userOvrWorld) {
 		t := world.t
 		acme := world.openTeam(ctx, "acme-kept", &userOvrTeamSettings{})
 		ana, cleo := acme.ana, acme.cleo
-		notices := userOvrNotices(t, ana.devices()...)
-		member := userOvrNotices(t, cleo.devices()...)
-		noticed := func(label string, count int64) {
+		noticed := func(label string, count int) {
 			t.Helper()
-			for index, device := range ana.devices() {
-				if got := notices[index].Load(); got != count {
+			for _, device := range ana.devices() {
+				if got := world.notices.of(device); got != count {
 					t.Errorf("%s: %s raised %d notices, want %d", label, device.Name, got, count)
 				}
 			}
-			if got := member[0].Load(); count < got {
+			if got := world.notices.of(cleo.caller.device); count < got {
 				t.Errorf("%s: Cleo's laptop raised %d notices, more than the %d of those who answer", label, got, count)
 			}
 		}
@@ -1190,9 +1188,11 @@ func TestE2eUserOvr6(t *testing.T) {
 			}
 		}
 
-		// 1. Ana keeps SayGM in the morning, and three calls run past in the afternoon.
-		morning := userOvrTomorrow()
-		acme.advanceDay(ctx, morning)
+		// 1. Ana keeps SayGM, and three calls run past later that day. It is the devices' own day, since a device that
+		// starts again asks its own clock which day it is.
+		morning := world.computeLedgerWorld.clock.Now().UTC()
+		later := min(5*time.Hour, morning.Truncate(24*time.Hour).AddDate(0, 0, 1).Sub(morning)/2)
+		world.advanceTo(morning)
 		runsPast("build-helper")
 		hears()
 		acme.checkQuestion(ctx, "in the morning", "saygm", "in_use", true, 1, userOvrPastBudget)
@@ -1200,7 +1200,7 @@ func TestE2eUserOvr6(t *testing.T) {
 		acme.checkQuestion(ctx, "after Ana's answer", "saygm", "kept", false, 1, userOvrPastBudget)
 		noticed("after Ana's answer", 1)
 		wakes := userOvrWakes(ctx, t, ana.devices()...)
-		world.advanceTo(morning.Add(5 * time.Hour))
+		world.advanceTo(morning.Add(later))
 		for index, name := range []string{"test-runner", "doc-writer", "lint-fixer"} {
 			runsPast(name)
 			if index == 0 {
@@ -1214,7 +1214,11 @@ func TestE2eUserOvr6(t *testing.T) {
 		for _, watch := range wakes {
 			watch.requireHints(ctx, t, 1)
 		}
-		ana.checkPrints(ctx, []string{"SayGM (saygm)  kept  4 overruns in 30 days, $7.80 past budget", "answered by ", ", 3 overruns since"}, "compute", "providers")
+		// Her phone's app starts again that day. It reads the same overruns, and tells her of none a second time.
+		world.startPhoneAgain(ctx, ana)
+		acme.checkQuestion(ctx, "after her phone's app started again", "saygm", "kept", false, 4, 4*userOvrPastBudget)
+		noticed("after her phone's app started again", 2)
+		ana.checkPrints(ctx, []string{"SayGM (saygm)  kept  4 overruns in 30 days, $7.80 past budget", "answered by you at ", ", 3 overruns since"}, "compute", "providers")
 		if shown := ana.checkPrints(ctx, nil, "status"); strings.Contains(shown, "SayGM") {
 			t.Errorf("ur status asks Ana what she has answered:\n%s", shown)
 		}
@@ -1226,7 +1230,7 @@ func TestE2eUserOvr6(t *testing.T) {
 		}
 
 		// 2. The next day's overrun brings one more.
-		acme.advanceDay(ctx, morning.AddDate(0, 0, 1))
+		acme.advanceDay(ctx, userOvrTomorrow())
 		runsPast("release-notes")
 		hears()
 		acme.checkQuestion(ctx, "the next day", "saygm", "kept", false, 5, 5*userOvrPastBudget)
@@ -1277,7 +1281,10 @@ func TestE2eUserOvr6(t *testing.T) {
 		if shown := ana.checkPrints(ctx, seen[:1], "compute", "charges"); strings.Count(shown, seen[0]) != len(seen) {
 			t.Errorf("Ana's ur compute charges has %d of %d overruns:\n%s", strings.Count(shown, seen[0]), len(seen), shown)
 		}
-		checkUserPayPrivacy(t, world.World, world.serviceLog, userOvrPastPrompt, userOvrPastAnswer, "The build is green.")
+		world.end(ctx, []string{userOvrPastPrompt, userOvrPastAnswer, "The build is green."}, &userOvrEnd{people: []*userOvrPerson{ana, cleo},
+			saygm: "stopped", engy: "in use", charges: append(userOvrPastCharges(len(names)), userOvrCharge{model: "engy-" + userOvrFlash, amount: userOvrSmallCharge, count: 1}),
+			// the six that ran past, harbor-notes and harbor-watch
+			statements: slices.Concat(userOvrTeamLog(), userOvrAgentsLog("Cleo", 8)), alarms: map[string]int{userOvrAlarmMismatch: 6}})
 	})
 }
 
@@ -1286,10 +1293,9 @@ func TestE2eUserOvr6(t *testing.T) {
 // uses it again, and engy pauses for Sam. The five counters say what the rows do, by provider and model alone, and so do
 // the dashboard's nine panels, across a restart of the broker.
 func TestE2eUserOvr7(t *testing.T) {
-	settings := defaultUserOvrSettings()
-	// three networks enroll, one of them a team
-	settings.Timeout = 8 * time.Minute
+	settings := userOvrClosedSettings()
 	settings.OwnKeys = true
+	var panels *userOvrPanels
 	runUserOvr(t, "OVR-7", settings, func(ctx context.Context, world *userOvrWorld) {
 		t := world.t
 		dana, sam := world.openAlone(ctx, "dana-counted"), world.openAlone(ctx, "sam-counted")
@@ -1437,18 +1443,30 @@ func TestE2eUserOvr7(t *testing.T) {
 			t.Fatalf("the hours hold %d and %d direct charges, want 9 and 3", len(early), len(late))
 		}
 		keep, stop, resume, pause := [2]string{"saygm", "keep"}, [2]string{"saygm", "stop"}, [2]string{"saygm", "resume"}, [2]string{"engy", "pause"}
-		if !world.checkPanels(ctx, series, []*userOvrReading{
+		panels = &userOvrPanels{series: series, forbidden: forbidden, readings: []*userOvrReading{
 			// harbor's second call is on a series older than the hour, sampled for 57 minutes of it: one to the hour's start
 			// and half a sample past the last are added
 			{at: 2 * time.Hour, rows: early, older: earlier, settled: 8 + 58.5/57, answers: map[[2]string]float64{keep: 1, stop: 1, resume: 1, pause: 1}},
 			{at: minutes * time.Minute, rows: late, older: older, settled: 3, answers: map[[2]string]float64{keep: 0, stop: 0, resume: 1, pause: 1}},
-		}, forbidden) && !t.Failed() {
-			checkUserPayPrivacy(t, world.World, world.serviceLog, userOvrPastPrompt, answer)
-			t.Skip("not run: step 3 alone, the nine panels evaluated by promtool. " + monitort3.T3PromtoolVariable +
-				" names no pinned promtool 3.5.0 for Linux in the test image. The files it would check are in this log.")
+		}}
+		panels.check(t)
+		small := func(model string, count int) userOvrCharge {
+			return userOvrCharge{model: model, amount: userOvrSmallCharge, count: count}
 		}
-		checkUserPayPrivacy(t, world.World, world.serviceLog, userOvrPastPrompt, answer)
+		world.end(ctx, []string{userOvrPastPrompt, answer},
+			&userOvrEnd{people: []*userOvrPerson{dana}, saygm: "kept", engy: "in use",
+				charges:    append(userOvrPastCharges(1), small("saygm-"+userOvrFlash, 2), small("engy-"+userOvrFlash, 2)),
+				statements: slices.Concat(userOvrVaultLog("dana-counted"), userOvrAgentsLog("dana-counted", 3)), alarms: map[string]int{userOvrAlarmMismatch: 1}},
+			&userOvrEnd{people: []*userOvrPerson{sam}, saygm: "in use", engy: "paused", charges: []userOvrCharge{
+				{model: userOvrDayWork, amount: userOvrDayWorkCharge, count: 2}, {model: "engy-" + userOvrR2, amount: 3 * userOvrCent, count: 1},
+				{model: "other", amount: 126 * userOvrCent, count: 1}, {model: "engy-" + userOvrR2, amount: userOvrPastCharge, count: 1},
+			}, statements: slices.Concat(userOvrVaultLog("sam-counted"), userOvrAgentsLog("sam-counted", 3)), alarms: map[string]int{userOvrAlarmMismatch: 2, userOvrAlarmSubstitution: 1}},
+			&userOvrEnd{people: []*userOvrPerson{ana, cleo}, saygm: "in use", engy: "in use", charges: append(userOvrPastCharges(1), small("saygm-"+userOvrFlash, 1)),
+				statements: slices.Concat(userOvrTeamLog(), userOvrAgentsLog("Cleo", 2)), alarms: map[string]int{userOvrAlarmMismatch: 1}})
 	})
+	// Without the pinned promtool this part alone is not run, and the runner takes the case for not run. All else of it
+	// has been judged by then, but what the close reads as the test ends.
+	t.Run("Panels", func(t *testing.T) { panels.evaluate(t) })
 }
 
 // The monitor reads the last hour's charges as a role that only reads. It says nothing before the ledger's migration,
@@ -1459,9 +1477,10 @@ func TestE2eUserOvr8(t *testing.T) {
 	if monitort3.DefaultT3MonitorSourceSettings().AdminUrl == "" {
 		t.Skip("not run: " + monitort3.T3MonitorAdminUrlVariable + " names no administrator of this Postgres, who alone may make the monitor's read-only role")
 	}
-	settings := defaultUserOvrSettings()
-	// four people enroll
-	settings.Timeout = 8 * time.Minute
+	userOvrMonitorDeployed(t)
+	settings := userOvrClosedSettings()
+	// three networks' receipts fail at each seller, which the broker counts by the seller's own key
+	settings.OwnKeys = true
 	runUserOvr(t, "OVR-8", settings, func(ctx context.Context, world *userOvrWorld) {
 		t := world.t
 		dana, sam, lee, ida := world.openAlone(ctx, "dana-watched"), world.openAlone(ctx, "sam-watched"), world.openAlone(ctx, "lee-watched"), world.openAlone(ctx, "ida-watched")
@@ -1577,7 +1596,21 @@ func TestE2eUserOvr8(t *testing.T) {
 		}
 		forbidden := append(userOvrIdForms(rows, dana, sam, lee, ida), "dana-watched", "sam-watched", "lee-watched", "ida-watched")
 		watch.checkNames(ctx, alerts, forbidden)
-		checkUserPayPrivacy(t, world.World, world.serviceLog, userOvrPastPrompt, userOvrPastAnswer)
+		runs := func(count int, more ...userOvrCharge) []userOvrCharge {
+			return append(more, userOvrCharge{model: userOvrDayWork, amount: userOvrDayWorkCharge, count: count})
+		}
+		ends := []*userOvrEnd{}
+		for _, person := range []*userOvrPerson{dana, sam} {
+			ends = append(ends, &userOvrEnd{people: []*userOvrPerson{person}, saygm: "paused", engy: "in use", charges: runs(3,
+				userOvrCharge{model: "saygm-" + userOvrR2, amount: 85 * userOvrCent, count: 1}, userOvrCharge{model: "saygm-" + userOvrEarlier, amount: 80 * userOvrCent, count: 1},
+				userOvrCharge{model: "engy-" + userOvrR2, amount: 2455 * userOvrCent, count: 1}),
+				statements: slices.Concat(userOvrVaultLog(person.name), userOvrAgentsLog(person.name, 3)), alarms: map[string]int{userOvrAlarmMismatch: 3}})
+		}
+		world.end(ctx, []string{userOvrPastPrompt, userOvrPastAnswer}, append(ends,
+			&userOvrEnd{people: []*userOvrPerson{lee}, saygm: "in use", engy: "in use", charges: userOvrPastCharges(1),
+				statements: slices.Concat(userOvrVaultLog(lee.name), userOvrAgentsLog(lee.name, 1)), alarms: map[string]int{userOvrAlarmMismatch: 1, userOvrAlarmReceipts: 1}},
+			&userOvrEnd{people: []*userOvrPerson{ida}, saygm: "in use", engy: "in use", charges: runs(1, userOvrCharge{model: "engy-" + userOvrR2, amount: 5105 * userOvrCent, count: 1}),
+				statements: slices.Concat(userOvrVaultLog(ida.name), userOvrAgentsLog(ida.name, 1)), alarms: map[string]int{userOvrAlarmMismatch: 1, userOvrAlarmReceipts: 1}})...)
 	})
 }
 
@@ -1585,7 +1618,7 @@ func TestE2eUserOvr8(t *testing.T) {
 // write one answer: she stops SayGM on /dev/tty, reading what moves and what stops, and her phone uses it again. A script,
 // a process under Claude Code and Cleo change nothing.
 func TestE2eUserOvr9(t *testing.T) {
-	runUserOvr(t, "OVR-9", defaultUserOvrSettings(), func(ctx context.Context, world *userOvrWorld) {
+	runUserOvr(t, "OVR-9", userOvrClosedSettings(), func(ctx context.Context, world *userOvrWorld) {
 		t := world.t
 		acme := world.openTeam(ctx, "acme-terminal", &userOvrTeamSettings{})
 		ana, cleo := acme.ana, acme.cleo
@@ -1675,11 +1708,8 @@ func TestE2eUserOvr9(t *testing.T) {
 		if since := at.Sub(world.computeLedgerWorld.clock.Now()).Abs(); saygm.State != "stopped" || saygm.AnsweredBy == nil || *saygm.AnsweredBy != laptop || time.Hour < since {
 			t.Errorf("Ana's phone shows %+v, want stopped on her laptop %s just now", saygm, laptop)
 		}
-		if saygm.AnsweredByName == nil || saygm.AnsweredByName.Text == "" {
-			t.Errorf("Ana's phone names nobody who stopped SayGM: %+v", saygm.AnsweredByName)
-		} else {
-			ana.checkPrints(ctx, []string{"SayGM (saygm)  stopped", "answered by " + saygm.AnsweredByName.Text + " at " + at.Format(time.RFC3339) + ", 0 overruns since"}, "compute", "providers")
-		}
+		ana.phone.checkAnsweredBy(ctx, "you")
+		ana.checkPrints(ctx, []string{"SayGM (saygm)  stopped", "answered by you at " + at.Format(time.RFC3339) + ", 0 overruns since"}, "compute", "providers")
 		cleo.runServed(ctx, cleo.open("harbor-watch", userOvrEngyFlash), userOvrEngyFlash, world.provider, userOvrAnswer("The build is green."))
 		if err := ana.phone.compute.AnswerOverrun("saygm", "resume"); err != nil {
 			t.Fatalf("Ana uses SayGM again on her phone: %v", err)
@@ -1695,7 +1725,10 @@ func TestE2eUserOvr9(t *testing.T) {
 		if shown := cleo.checkPrints(ctx, nil, "compute", "charges"); strings.Contains(shown, "SayGM charged") || strings.Contains(shown, "build-helper") {
 			t.Errorf("Cleo's ur compute charges lists Ana's:\n%s", shown)
 		}
-		checkUserPayPrivacy(t, world.World, world.serviceLog, userOvrPastPrompt, userOvrPastAnswer, "The build is green.", "The notes are sorted.")
+		world.end(ctx, []string{userOvrPastPrompt, userOvrPastAnswer, "The build is green.", "The notes are sorted."}, &userOvrEnd{people: []*userOvrPerson{ana, cleo},
+			saygm: "in use", engy: "in use", charges: append(userOvrPastCharges(1), userOvrCharge{model: "engy-" + userOvrFlash, amount: userOvrSmallCharge, count: 1},
+				userOvrCharge{model: "saygm-" + userOvrFlash, amount: userOvrSmallCharge, count: 1}),
+			statements: slices.Concat(userOvrTeamLog(), userOvrAgentsLog("Ana", 1), userOvrAgentsLog("Cleo", 2)), alarms: map[string]int{userOvrAlarmMismatch: 1}})
 	})
 }
 
@@ -1704,7 +1737,7 @@ func TestE2eUserOvr9(t *testing.T) {
 // state alone. A second overrun pauses SayGM, whose next request is never made. Cleo's agent reads what it spent, and
 // never the question. SayGM is sent no more than before, and the broker's rows hold what §2.8 lists.
 func TestE2eUserOvr10(t *testing.T) {
-	settings := defaultUserOvrSettings()
+	settings := userOvrClosedSettings()
 	// eight people enroll, each with a laptop, a vault and an app
 	settings.Timeout = 9 * time.Minute
 	runUserOvr(t, "OVR-10", settings, func(ctx context.Context, world *userOvrWorld) {
@@ -1780,10 +1813,31 @@ func TestE2eUserOvr10(t *testing.T) {
 			t.Errorf("the broker keeps the question as %+v, want Ben's Keep using", question)
 		}
 		acme.checkStates(ctx, roles, "kept", 2)
+		for _, person := range roles {
+			switch _, saygm := person.overruns(ctx, "saygm"); {
+			case person == ben:
+				person.checkAnsweredBy(ctx, "you")
+			case person.readsAll:
+				// by his device's opaque id: a device names another member only where the network's policy does (§9.13)
+				if saygm.AnsweredBy == nil || *saygm.AnsweredBy != ben.core().Identity().SidecarId || saygm.AnsweredByName == nil || saygm.AnsweredByName.Text == "you" {
+					t.Errorf("%s, %s, reads that SayGM was answered by %v, %+v", person.name, person.role, saygm.AnsweredBy, saygm.AnsweredByName)
+				}
+			case saygm.AnsweredBy != nil || saygm.AnsweredByName != nil:
+				t.Errorf("%s, %s, reads who decided: %+v", person.name, person.role, saygm)
+			}
+		}
 
 		// SayGM's requests say the same as before its overrun, and name no one.
 		cleo.runServed(ctx, cleo.open("harbor-notes", userOvrSaygmFlash), userOvrSaygmFlash, world.saygm, userOvrAnswer("The notes are sorted."))
 		acme.checkRequests(ctx, before, roles)
-		checkUserPayPrivacy(t, world.World, world.serviceLog, userOvrPastPrompt, userOvrPastAnswer, ask, said, "The notes are sorted.")
+		people := []*userOvrPerson{}
+		for _, person := range roles {
+			people = append(people, person.userOvrPerson)
+		}
+		world.end(ctx, []string{userOvrPastPrompt, userOvrPastAnswer, ask, said, "The notes are sorted."}, &userOvrEnd{people: append(people, cleo),
+			saygm: "kept", engy: "in use", charges: append(userOvrPastCharges(2), userOvrCharge{model: "engy-" + userOvrEarlier, amount: userOvrEarlierWorst, count: 1},
+				userOvrCharge{model: "engy-" + userOvrFlash, amount: userOvrSmallCharge, count: 3}, userOvrCharge{model: "saygm-" + userOvrFlash, amount: userOvrSmallCharge, count: 1}),
+			statements: slices.Concat(userOvrTeamLog(), userOvrAdmitLog(6), []string{"admin_set by Ana's laptop"}, userOvrVaultLog("Ben", "Fay", "Gil", "Dee", "Ivy", "Noa"),
+				userOvrAgentsLog("Cleo", 5)), alarms: map[string]int{userOvrAlarmMismatch: 2}})
 	})
 }

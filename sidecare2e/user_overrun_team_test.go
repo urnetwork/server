@@ -275,6 +275,20 @@ func (self *userOvrWorld) openPhone(name string, caller *directComputeCaller) *u
 	return &userOvrPhone{userOvrScreen: screen, caller: caller}
 }
 
+// Ends the app on a person's phone and opens it again on what the phone keeps, as its system does many times in a day.
+func (self *userOvrWorld) startPhoneAgain(ctx context.Context, person *userOvrPerson) {
+	t := self.t
+	t.Helper()
+	device := person.phone.caller.device
+	if err := device.Restart(ctx); err != nil {
+		t.Fatalf("start %s's phone again: %v", person.name, err)
+	}
+	if _, err := device.EvsClient(); err != nil {
+		t.Fatal(err)
+	}
+	person.phone = self.openPhone(person.name, self.attachDirectCaller(ctx, device))
+}
+
 // The app on a device no person of the case sits at, which hears nothing the test asks after.
 func (self *userOvrTeam) app(device *sidecart3.T3Device) *sdk.SidecarCompute {
 	self.world.t.Helper()
