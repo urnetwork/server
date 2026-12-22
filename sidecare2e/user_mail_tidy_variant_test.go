@@ -481,6 +481,8 @@ func (self *userMail6Home) addEvent(ctx context.Context, t testing.TB, invitatio
 	prize := self.message(ctx, t, self.Handset, "spam", userMail6Prize)
 	prepareUserBotFileRecord(ctx, t, self.Handset.app.Core())
 	record := prepareUserBotFileRecord(ctx, t, self.Receiver.app.Core())
+	// Sam's own addresses are made, so the laptop's gate stands with no tap of this world's before it, as an agent needs
+	self.Receiver.app.Core().InstallGate(self.Receiver.stock)
 	station := openUserToolHandheld(t, self.Receiver.app)
 	for _, name := range station.harness.Tools().Names(sidecar.HarnessProfileLocal) {
 		for _, word := range []string{"spam", "unsubscribe", "verdict"} {
