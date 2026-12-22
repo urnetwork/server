@@ -30,7 +30,6 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
-	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
 // Prompts the agent once and requires an answer from machines nobody names, labeled so, region the seller's claim.
