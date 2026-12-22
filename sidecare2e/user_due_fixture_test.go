@@ -44,12 +44,14 @@ type dueSettings struct {
 	// How long a device's claim on a run lasts. A device that is awake renews it every half minute, which a jump of
 	// the runs' clock leaves no time for, so it outlasts every jump a case makes.
 	SessionClaim time.Duration
-	Instance     string
+	// How soon a phone dials its laptop again after a moving configuration cost it the link, a minute unless set.
+	ProbeInterval time.Duration
+	Instance      string
 }
 
 func defaultDueSettings() *dueSettings {
 	return &dueSettings{Lead: 10 * time.Minute, StepTimeout: 8 * time.Minute, TerminalTimeout: 45 * time.Second,
-		SessionClaim: 24 * time.Hour, Instance: "due"}
+		SessionClaim: 24 * time.Hour, ProbeInterval: 200 * time.Millisecond, Instance: "due"}
 }
 
 // Real time moved forward by the test. A wait for a time fires when the moved
@@ -334,6 +336,7 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 			core.Harness.SetClockForTest(clock)
 			core.Program.SetScheduleClockForTest(clock)
 			core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = settings.SessionClaim, settings.SessionClaim
+			core.Ssh.RemoteHarnessProbeInterval = settings.ProbeInterval
 			if options.Harness != nil {
 				options.Harness(core.Harness)
 			}

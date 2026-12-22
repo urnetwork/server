@@ -310,13 +310,23 @@ func TestE2eUserDue1Phone(t *testing.T) {
 
 		run := &due6Run{name: name, agentId: agent.id, agent: agent.agent}
 		phone := (&due6Desk{core: stack.laptop.Sidecar(), view: agent.view}).reachFrom(ctx, t, stack.device)
+		shown := &dueEvents{changed: make(chan struct{})}
+		subscription := phone.view.AddListener(shown)
+		defer func() {
+			if received, _, err := shown.read(); t.Failed() {
+				t.Logf("what the phone was shown, %v:\n%s", err, dueTrail(received))
+			}
+			subscription.Close()
+		}()
 		phone.open(ctx, t, run)
+		connected := func() { dueConnected(ctx, t, phone, run) }
 		if card := phone.card(t, run); !card.Clock.Due.Equal(asked) || !strings.Contains(card.Clock.CardLine(card.At), "first pass in about 9 min · due 3:20 pm") {
 			t.Fatalf("the phone's card reads %q", card.Clock.CardLine(card.At))
 		}
 
 		// each tap moves the laptop's run, whose event names her and whose next request counts to it
 		extended := asked.Add(15 * time.Minute)
+		connected()
 		if clock := phone.tap(t, run, sidecar.HarnessDeadlineChange{Extend: 15 * time.Minute}); !clock.Due.Equal(extended) || clock.Source != sidecar.HarnessDeadlinePerson {
 			t.Fatalf("the phone's Extend answered %s (%s)", clock.Due, clock.Source)
 		}
@@ -335,6 +345,7 @@ func TestE2eUserDue1Phone(t *testing.T) {
 			t.Fatalf("after the phone's Extend the laptop's card reads %q", card.Clock.CardLine(card.At))
 		}
 		later := requested.Truncate(time.Minute).Add(45 * time.Minute)
+		connected()
 		if clock := phone.tap(t, run, sidecar.HarnessDeadlineChange{Due: later}); !clock.Due.Equal(later) {
 			t.Fatalf("the phone's Change answered %s", clock.Due)
 		}
@@ -342,6 +353,7 @@ func TestE2eUserDue1Phone(t *testing.T) {
 		last := script.turn(t, "", dueWrite(t, "never", dueNotePath, dueNoteText))
 		again.stall.Release()
 		dueWantMeter(t, script.request(ctx, t, last), "6 of 45 min · first pass 0 of 3 · about 9 min for it")
+		connected()
 		if clock := phone.tap(t, run, sidecar.HarnessDeadlineChange{Stop: true}); !clock.Stopped {
 			t.Fatal("the phone's Stop now left the run open")
 		}
@@ -357,6 +369,24 @@ func TestE2eUserDue1Phone(t *testing.T) {
 			dueBound{Due: extended, Source: sidecar.HarnessDeadlinePerson}, dueBound{Due: later, Source: sidecar.HarnessDeadlinePerson},
 			dueBound{Due: later, Source: sidecar.HarnessDeadlinePerson, Stopped: true})
 	})
+}
+
+// Waits until Dana's phone shows the laptop's run. While it dials the laptop again its reads are refused, and she taps
+// nothing on a card that is not there.
+func dueConnected(ctx context.Context, t testing.TB, phone *due6Phone, run *due6Run) {
+	t.Helper()
+	refused := 0
+	awaitPassiveVaultT3(t, ctx, "the laptop's run on the phone", func(context.Context) (bool, error) {
+		_, err := phone.view.RunCard(run.agentId)
+		if errors.Is(err, sidecar.ErrHarnessRpcRefused) {
+			refused++
+			return false, nil
+		}
+		return err == nil, err
+	})
+	if refused != 0 {
+		t.Logf("the phone read the run after %d refusals", refused)
+	}
 }
 
 // Fails unless the workspace's file holds exactly text.
@@ -3654,7 +3684,7 @@ func dueTrail(received []*sidecar.HarnessEvent) string {
 		if wait := event.Wait(); wait != nil {
 			fmt.Fprintf(&trail, " %s %s %q", wait.Phase, wait.Row, wait.On)
 		}
-		for _, name := range []string{"name", "child", "toolName", "isError", "stopReason", "errorMessage"} {
+		for _, name := range []string{"name", "child", "toolName", "isError", "stopReason", "errorMessage", "state"} {
 			if value := event.Field(name); len(value) != 0 {
 				fmt.Fprintf(&trail, " %s %s", name, value)
 			}
