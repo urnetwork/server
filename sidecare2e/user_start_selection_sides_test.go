@@ -496,7 +496,8 @@ func runUserStart7Removed(ctx context.Context, t testing.TB, closing *caseClose,
 		}
 		return ""
 	}
-	const removed = "revoked (signed)"
+	// the laptop's client at acme went with it, so no token of its own reads the removal in the log: acme refuses it
+	const removed = "unenrolled (refused)"
 	screen := ""
 	if err := s5Wait(wait, func() error {
 		networks, err := readUserStartSelectionNetworks(wait, restarted)
@@ -514,7 +515,7 @@ func runUserStart7Removed(ctx context.Context, t testing.TB, closing *caseClose,
 	}); err != nil {
 		t.Errorf("the daemon does not say that acme removed the laptop: %v", err)
 	}
-	if own := line(screen, personal); strings.Contains(own, "revoked") {
+	if own := line(screen, personal); strings.Contains(own, "unenrolled") {
 		t.Errorf("ur status says of her own network %q", own)
 	}
 	closing.Screens().Showed("Cleo's laptop", "status", screen)
