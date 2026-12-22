@@ -73,6 +73,30 @@ func TestTaskworkerMainSizesMessagePoolsBeforeRun(t *testing.T) {
 	}
 }
 
+// The taskworker service's main applies the taskworker's GOGC and soft memory
+// limit before it serves
+// (taskworker.TestApplyRuntimeSettingsSetsTaskworkerGcPercentAndMemoryLimit
+// tests what it applies). Before 2026-12-22 main applied none, and every
+// taskworker process ran at GOGC 100 (server CPUOPT21.md, do now 3).
+func TestTaskworkerMainAppliesRuntimeSettings(t *testing.T) {
+	source, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainStart := strings.Index(string(source), "func main()")
+	if mainStart < 0 {
+		t.Fatal("main function not found")
+	}
+	mainSource := string(source[mainStart:])
+	applyIndex := strings.Index(mainSource, "taskworker.ApplyRuntimeSettings()")
+	if applyIndex < 0 {
+		t.Fatal("production main does not apply the taskworker's runtime settings")
+	}
+	if runIndex := strings.Index(mainSource, "taskworker.Run("); runIndex < 0 || runIndex < applyIndex {
+		t.Fatal("production main runs the taskworker before it applies its runtime settings")
+	}
+}
+
 // The taskworker command serves the loopback pprof listener. A start that
 // serves needs Postgres and Redis, so the wiring is read from main.go's syntax
 // tree, as the connect command's test reads it.

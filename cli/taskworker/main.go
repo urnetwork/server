@@ -83,6 +83,9 @@ Options:
 	if err != nil {
 		panic(err)
 	}
+	// GOGC 400 under an 8 GiB soft memory limit, before the process builds its
+	// working set (server CPUOPT21.md do now 3, taskworker/runtime_settings.go)
+	taskworker.ApplyRuntimeSettings()
 	// the PgBouncer instances directly on the blocks the rollout lists, nginx's
 	// single port on the rest (server db_pgbouncer_path_rollout.go); init-tasks,
 	// which returns above, keeps the single port

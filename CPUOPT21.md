@@ -1039,6 +1039,25 @@ edge-8 would take it further.
   larger goal, and the action text that says not to raise GOGC was written for the proxy hosts. The heap-limit signal
   (26.13, 0.95 of the limit) should read about 0.5 at the edges.
 
+### Do now 3, built 12-22: taskworker GOGC 400 under an 8 GiB limit (item 15)
+
+- **What it does.** The taskworker service sets both at start, in code as the api and gossip do
+  (`taskworker/runtime_settings.go`). A GOGC or GOMEMLIMIT in the service's environment wins. `init-tasks`,
+  `platform-auth-issue` and `cli/all` keep the runtime's defaults.
+- **The limit, checked on 12-22.** Heap goals at GOGC 100 were 1.5-2.0 GiB in a typical process and 7-8.6 GiB at the
+  largest (score export, export nights, an epoch's close), so the live heap peaks near 4.3 GiB. At those peaks the
+  limit paces the collector about as often as GOGC 100 did; goals over 5.3 GiB were 0.1-0.7% of the process-minutes.
+  The limit also keeps the allocated heap under the 8 GiB of the monitor's worker-memory signal (2.12), so a larger
+  limit would need that signal changed first.
+- **Expected:** 0.57 of the 0.78 GC cores (12-22 06:00Z), and about +2.5 GB a process.
+- **Measure after the roll,** on day-old processes at the same clock hour, `job="taskworker"`:
+  - `go_gc_gogc_percent` reads 400 and `go_gc_gomemlimit_bytes` 8589934592 on all 12;
+  - `rate(go_cpu_classes_gc_total_cpu_seconds_total)` summed: from 0.78 to about 0.2 cores;
+  - `rate(go_gc_duration_seconds_count)`: from a cycle every 11-28 s to one every 50-110 s;
+  - `process_resident_memory_bytes`: at most about 9 GB a process.
+- **Back:** set `GOGC=100` in the service's env_vars if a process's GC share of its CPU rises above today's 6.6%. That
+  would mean the limit paces it (`go_memstats_next_gc_bytes` holding at 7-8 GiB).
+
 ## What round 3 did not check
 
 - **One connect profile.** It covers 1 of 30 blocks for 30 s, in a quiet hour with no GC cycle in it, and g2 is known
