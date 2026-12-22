@@ -553,6 +553,18 @@ func TestE2eUserHome3(t *testing.T) {
 	})
 }
 
+// Logs each change that waits on the phone.
+func (self *home3Store) logWaiting(t testing.TB) {
+	t.Helper()
+	entries, err := self.core().EvsClient().QueueWaiting(false)
+	if err != nil {
+		t.Logf("list what waits on the phone: %v", err)
+	}
+	for _, entry := range entries {
+		t.Logf("waiting on the phone: a %s change of repo %s, Sam's own %t, at %q", entry.Kind, entry.RepoId, entry.RepoId == sidecar.Id(self.repoId.Bytes()), entry.Paths)
+	}
+}
+
 // Both devices say two changes wait for nas, which is away, and neither shows the migration bar.
 func (self *home3Store) checkWaiting(ctx context.Context, t testing.TB, closing *caseClose) {
 	t.Helper()
@@ -564,6 +576,7 @@ func (self *home3Store) checkWaiting(ctx context.Context, t testing.TB, closing 
 	}
 	if queue, err := self.core().EvsClient().QueueStatus(); err != nil || queue.Text != "2 changes waiting for nas" {
 		t.Errorf("with the NAS off the phone's sync status is %+v, %v", queue, err)
+		self.logWaiting(t)
 	} else {
 		closing.Screens().Showed("phone", "sync status", queue.Text)
 		closing.Screens().Says("phone", "sync status", "2 changes waiting for nas")
@@ -878,6 +891,7 @@ func TestE2eUserHome3TwoClaimants(t *testing.T) {
 		}
 		if status := homeStorageStatus(ctx, t, app); status.HolderReachable || status.QueuedCount != 1 || status.HolderId == nil || status.HolderId.String() != nasId.String() {
 			t.Errorf("with only the claimant on the phone's storage screen reads %+v", status)
+			store.logWaiting(t)
 		}
 		store.plugIn(ctx, t)
 		if run.Chaos {
