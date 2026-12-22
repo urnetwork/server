@@ -185,10 +185,34 @@ type AddAuthMethodResult struct {
 
 type AddAuthMethodError struct {
 	// `WalletAuthErrorCodeSignatureMismatch` for a wallet signature that does
-	// not verify for its address, "" for every other refusal. Added after
-	// `Message`; older clients ignore it.
+	// not verify for its address, `AddAuthErrorCodeSignInInUse` for a sign-in of
+	// another account, "" for every other refusal. Added after `Message`; older
+	// clients ignore it.
 	Code    string `json:"code,omitempty"`
 	Message string `json:"message"`
+}
+
+// The sign-in belongs to another account. Neither account changes: the caller
+// keeps its network with everything paid on it, and adds another sign-in.
+const AddAuthErrorCodeSignInInUse = "sign_in_in_use"
+
+type signInInUseError struct {
+	message string
+}
+
+func (self *signInInUseError) Error() string {
+	return self.message
+}
+
+func addAuthRefused(err error) *AddAuthMethodResult {
+	refusal := &AddAuthMethodError{
+		Message: PeelStatusPrefix(err.Error()),
+	}
+	var inUse *signInInUseError
+	if errors.As(err, &inUse) {
+		refusal.Code = AddAuthErrorCodeSignInInUse
+	}
+	return &AddAuthMethodResult{Error: refusal}
 }
 
 // Each add spends one of the account's daily adds (AccountActionAddAuth), and
@@ -263,11 +287,7 @@ func AddAuth(
 			)
 		})
 		if err != nil {
-			return &AddAuthMethodResult{
-				Error: &AddAuthMethodError{
-					Message: PeelStatusPrefix(err.Error()),
-				},
-			}, nil
+			return addAuthRefused(err), nil
 		}
 
 		return &AddAuthMethodResult{}, nil
@@ -315,11 +335,7 @@ func AddAuth(
 			)
 		})
 		if err != nil {
-			return &AddAuthMethodResult{
-				Error: &AddAuthMethodError{
-					Message: PeelStatusPrefix(err.Error()),
-				},
-			}, nil
+			return addAuthRefused(err), nil
 		}
 
 		return &AddAuthMethodResult{}, nil
@@ -346,11 +362,7 @@ func AddAuth(
 			}, nil
 		}
 		if err != nil {
-			return &AddAuthMethodResult{
-				Error: &AddAuthMethodError{
-					Message: PeelStatusPrefix(err.Error()),
-				},
-			}, nil
+			return addAuthRefused(err), nil
 		}
 		return &AddAuthMethodResult{}, nil
 	}
@@ -1053,7 +1065,7 @@ func addWalletAuthInTxAdded(
 		}
 	})
 	if conflictUserId != nil {
-		err = errors.New("409 This wallet is already linked to another account.")
+		err = &signInInUseError{message: "409 This wallet is already linked to another account."}
 		return
 	}
 	if !alreadyBound && sameChainBound {
@@ -1082,7 +1094,7 @@ func addWalletAuthInTxAdded(
 		addWalletAuth.UserId,
 	).Scan(&legacyHolder))
 	if legacyHolder {
-		err = errors.New("409 This wallet is already linked to another account.")
+		err = &signInInUseError{message: "409 This wallet is already linked to another account."}
 		return
 	}
 

@@ -236,7 +236,6 @@ Refusals, in the order they are checked:
 | `asset_unavailable` | the coin is off, or not configured |
 | `plan_unavailable` | the coin does not sell the plan (`monthly` included), or no price is configured |
 | `item_unavailable` | the coin does not sell the item; no price is configured; the price is over the per-invoice cap |
-| `guest_sign_in_required` | plans only: the network has no sign-in method |
 | `offer_unavailable` | `yearly_onboarding` while the welcome offer is not redeemable |
 | `rate_limited` | more than 10 intents a minute for this network (shared with `/solana/payment-intent`) |
 | `asset_unavailable` | the coin cannot be quoted now: fewer than two fresh rates, rates more than 3% apart, the scanner or its source lagging (such a coin is in `unavailable_assets`, not `assets`), the address pool empty, too many open invoices |

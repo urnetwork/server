@@ -56,7 +56,7 @@ const GammaSubnetCaveat = "Dissolving a subnet destroys its gamma."
 
 // Error codes of the Gamma endpoints, beside the shared PurchaseErrorCode*
 // ones (asset_unavailable, invalid_request, plan_unavailable,
-// item_unavailable, offer_unavailable, guest_sign_in_required, rate_limited,
+// item_unavailable, offer_unavailable, rate_limited,
 // start_failed, invalid_email).
 const (
 	// the deposit holds less gamma than the price (also a skipped spend)
@@ -608,12 +608,6 @@ func createGammaPaymentIntent(args *CreateGammaPaymentIntentArgs, clientSession 
 	}
 
 	offerApplied := false
-	// a plan, and a data pack delivered to the account, land on the caller's
-	// network (purchase_guest_guard.go); a code is redeemed wherever its
-	// buyer chooses
-	if (plan != "" || delivery == model.CryptoDeliveryAccount) && refuseGuestPurchase(clientSession) {
-		return gammaIntentError(PurchaseErrorCodeGuestSignInRequired, purchaseGuestSignInRequiredMessage), nil
-	}
 	if plan != "" {
 		if plan == model.SolanaPlanYearlyOnboarding {
 			if EligibleOnboardingOffer(clientSession, networkId) == nil {

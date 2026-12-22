@@ -753,20 +753,13 @@ func TestCryptoStatusTokens(t *testing.T) {
 	connect.AssertEqual(t, cryptoLoadIntentForToken(context.Background(), server.NewId().String(), "bad"), (*model.CryptoPaymentIntent)(nil))
 }
 
-// ----- the endpoints' early refusals: the kill switch, the plan rules, the
-// guest guard and the limiter -----
-
-func cryptoTestHasAuthMethod(t testing.TB, hasAuth bool) {
-	previous := purchaseHasAnyAuthMethod
-	purchaseHasAnyAuthMethod = func(ctx context.Context, userId server.Id) bool { return hasAuth }
-	t.Cleanup(func() { purchaseHasAnyAuthMethod = previous })
-}
+// ----- the endpoints' early refusals: the kill switch, the plan rules and the
+// limiter -----
 
 func TestCryptoIntentEarlyRefusals(t *testing.T) {
 	config := cryptoTestConfig()
 	config.Assets[model.CryptoAssetZec].Enabled = false
 	cryptoTestEnable(t, config, map[string]*fakeCryptoWallet{model.CryptoAssetXmr: newFakeCryptoWallet(model.CryptoAssetXmr)})
-	cryptoTestHasAuthMethod(t, false)
 	clientSession := solanaTestPaymentSession(server.NewId())
 
 	refusal := func(args *CreateCryptoPaymentIntentArgs) string {
@@ -788,8 +781,6 @@ func TestCryptoIntentEarlyRefusals(t *testing.T) {
 	// monthly is card only, even when the config lists it
 	connect.AssertEqual(t, refusal(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanMonthly}), PurchaseErrorCodePlanUnavailable)
 	connect.AssertEqual(t, refusal(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: "data_2tib"}), PurchaseErrorCodeItemUnavailable)
-	// a legacy guest network buys no plan
-	connect.AssertEqual(t, refusal(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanYearly}), PurchaseErrorCodeGuestSignInRequired)
 
 	// without sign-in: data packs only
 	dataRefusal := func(args *CreateDataCryptoPaymentIntentArgs) string {

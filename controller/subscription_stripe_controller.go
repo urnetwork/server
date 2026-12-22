@@ -2435,14 +2435,6 @@ func StripeCreatePaymentIntent(
 	args *StripeCreatePaymentIntentArgs,
 	session *session.ClientSession,
 ) (*StripeCreatePaymentIntentResult, error) {
-	if refuseGuestPurchase(session) {
-		return &StripeCreatePaymentIntentResult{
-			Error: &StripeCreatePaymentIntentArgsErr{
-				Code:    PurchaseErrorCodeGuestSignInRequired,
-				Message: purchaseGuestSignInRequiredMessage,
-			},
-		}, nil
-	}
 
 	// a step that failed: the cause is logged, and the client gets the code and
 	// the plain message (the cause can carry Stripe's or the database's words)
@@ -3085,14 +3077,6 @@ func StripeCreateCheckoutSession(
 	args *StripeCreateCheckoutSessionArgs,
 	clientSession *session.ClientSession,
 ) (*StripeCreateCheckoutSessionResult, error) {
-	if refuseGuestPurchase(clientSession) {
-		return &StripeCreateCheckoutSessionResult{
-			Error: &StripeCreateCheckoutSessionError{
-				Code:    PurchaseErrorCodeGuestSignInRequired,
-				Message: purchaseGuestSignInRequiredMessage,
-			},
-		}, nil
-	}
 
 	uiMode, ok := stripeCheckoutUiMode(args.UiMode)
 	if !ok {

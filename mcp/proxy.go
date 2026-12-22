@@ -86,10 +86,6 @@ func settleFetchPayment(clientSession *session.ClientSession, payment string) (*
 	if !controller.X402Enabled() {
 		return nil, fmt.Errorf("payments are not enabled")
 	}
-	// nothing is verified or settled for a guest network
-	if err := controller.X402RefuseGuest(clientSession); err != nil {
-		return nil, err
-	}
 
 	// the payment is for one of the skus fetch quotes: the Team month at the
 	// proxy cap once x402 sells it, or a data pack (owner 2026-12-18: "Team

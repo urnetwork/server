@@ -206,10 +206,18 @@ type SubscriptionBalanceResult struct {
 	 * or seedphrase sign-in): a legacy guest network. Read from the live auth
 	 * tables on every call, so it is right after a token refresh (which signs
 	 * every jwt without the guest_mode claim) and turns false the moment a
-	 * login method is added with AddAuth. A client must not sell a plan to a
-	 * guest network, because nothing can sign back in to it.
+	 * login method is added with AddAuth.
 	 */
 	Guest bool `json:"guest"`
+	// GuestCanPay - with Guest: every purchase takes a guest's payment, and the
+	// client asks for a sign-in after it (purchase_guest.go). A server without
+	// this field still refuses it.
+	GuestCanPay bool `json:"guest_can_pay,omitempty"`
+	// PaidWithoutSignIn - the network has something paid, and nothing that signs
+	// back in to it: no wallet, seedphrase, SSO or confirmed email or phone. The
+	// client asks for a sign-in right after the payment and at every start, until
+	// this is gone. An added email or phone counts once its code was entered.
+	PaidWithoutSignIn bool `json:"paid_without_sign_in,omitempty"`
 
 	// ----- the onboarding plan fields (onboarding_controller.go DecoratePlan) -----
 	// PriceTier is the caller's regional price tier (display estimate unless the
@@ -343,6 +351,8 @@ func SubscriptionBalance(session *session.ClientSession) (*SubscriptionBalanceRe
 		})
 	}
 
+	guest := isGuestNetwork(session, model.HasAnyAuthMethod)
+
 	return &SubscriptionBalanceResult{
 		PlanLabel:              model.PlanLabel(isPro, founder),
 		Founder:                founder,
@@ -353,7 +363,9 @@ func SubscriptionBalance(session *session.ClientSession) (*SubscriptionBalanceRe
 		Subscriptions:          subscriptions,
 		ActiveTransferBalances: transferBalanceSummary.ActiveTransferBalances,
 		UpdateTime:             server.NowUtc(),
-		Guest:                  isGuestNetwork(session, model.HasAnyAuthMethod),
+		Guest:                  guest,
+		GuestCanPay:            guest,
+		PaidWithoutSignIn:      paidWithoutSignIn(session, markets, transferBalanceSummary.ActiveTransferBalances),
 		PaymentPastDue:         paymentPastDueForNetwork(session.Ctx, session.ByJwt.NetworkId, stripeDunningNow(), stripeDunningSettingsFunc()),
 	}, nil
 }
@@ -401,8 +413,6 @@ func isGuestNetwork(
 // the code and fall back to `Message`, which every refusal still carries, so a
 // client older than a code reads the refusal as before.
 const (
-	// the network has no login method; add one (AddAuth) before buying
-	PurchaseErrorCodeGuestSignInRequired = "guest_sign_in_required"
 	// the network already has an active Pro subscription; nothing was charged
 	PurchaseErrorCodeAlreadySubscribed = "already_subscribed"
 	// the plan cannot be sold now: no price or product is configured for it
@@ -468,34 +478,9 @@ const (
 	PurchaseErrorCodeSandboxPurchase = "sandbox_purchase"
 )
 
-const purchaseGuestSignInRequiredMessage = "Add a sign-in to your account before buying a plan."
-
 // The message of a payment that could not be started. The cause is logged, not
 // sent: it can carry Stripe's or the database's own words.
 const purchaseStartFailedMessage = "Could not start the payment. Please try again."
-
-// The auth-method lookup, model.HasAnyAuthMethod. Replaceable only by hermetic
-// tests, which answer the lookup without a database. Production never mutates
-// it.
-var purchaseHasAnyAuthMethod = model.HasAnyAuthMethod
-
-// Reports whether the session's network must not start a checkout or a
-// payment intent: a legacy guest network has no login method, so nothing could
-// sign back in to the plan it bought. Current apps convert a guest in place
-// before checkout; this covers the builds from before that.
-//
-// Only the server-created checkouts and intents call this. A store-verified
-// purchase (verify-play-purchase, verify-apple-transaction) and every webhook
-// still credit a guest network: the store has already taken the money.
-func refuseGuestPurchase(session *session.ClientSession) bool {
-	if !isGuestNetwork(session, purchaseHasAnyAuthMethod) {
-		return false
-	}
-	if glog.V(1) {
-		glog.Infof("[sub]refused a purchase for guest network %s\n", session.ByJwt.NetworkId)
-	}
-	return true
-}
 
 type CoinbaseWebhookArgs struct {
 	Event *CoinbaseEvent `json:"event"`
@@ -3957,14 +3942,6 @@ func CreateSolanaPaymentIntent(
 	intent *SolanaPaymentIntentArgs,
 	clientSession *session.ClientSession,
 ) (*SolanaPaymentIntentResult, error) {
-	if refuseGuestPurchase(clientSession) {
-		return &SolanaPaymentIntentResult{
-			Error: &SolanaPaymentIntentError{
-				Code:    PurchaseErrorCodeGuestSignInRequired,
-				Message: purchaseGuestSignInRequiredMessage,
-			},
-		}, nil
-	}
 	// the per-network budget shared with POST /pay/crypto/intent (decision
 	// 13: this endpoint had no limit)
 	if !allowNetworkIntent(clientSession.ByJwt.NetworkId) {

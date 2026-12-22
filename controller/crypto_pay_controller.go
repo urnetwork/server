@@ -850,11 +850,6 @@ func CreateCryptoPaymentIntent(
 		reuse:           cryptoReusesNetworkInvoice(clientSession),
 		showsRefundCode: args.ShowsRefundCode,
 	}
-	// a plan and a data pack alike land on the caller's network
-	// (purchase_guest_guard.go)
-	if refuseGuestPurchase(clientSession) {
-		return cryptoIntentError(PurchaseErrorCodeGuestSignInRequired, purchaseGuestSignInRequiredMessage), nil
-	}
 	if plan != "" {
 		if plan == model.SolanaPlanYearlyOnboarding {
 			if EligibleOnboardingOffer(clientSession, networkId) == nil {
@@ -976,11 +971,8 @@ func CreateDataCryptoPaymentIntent(
 
 	if !codeDelivery {
 		networkId, storedName := model.FindNetworkByName(clientSession.Ctx, networkName)
-		if networkId == nil {
+		if networkId == nil || expiringDestination(clientSession.Ctx, *networkId) {
 			return cryptoIntentError(PurchaseErrorCodeNetworkNotFound, fmt.Sprintf("No network named %s", networkName)), nil
-		}
-		if refuseGuestDestination(clientSession.Ctx, *networkId) {
-			return cryptoIntentError(PurchaseErrorCodeGuestSignInRequired, purchaseGuestNetworkMessage), nil
 		}
 		// the data lands on the network: no code, and nothing to email. A new
 		// invoice every time: a name is no credential, so the network's open
