@@ -1601,8 +1601,19 @@ func TestE2eUserTier24(t *testing.T) {
 // TIER-25. A network that deletes data and stops paying keeps its retention paid. acme holds 200 GB with 9.86 credits
 // set aside, deletes a 50 GB repo and spends the rest of its balance. The deleted bytes stay charged for the 7 days
 // they are kept. The store goes read-only at suspension, warns at 14, 7 and 1 days and is deleted 30 days on. Every
-// hour of it comes out of the reserve, the balance never falls below zero, and what is left goes back to it.
+// hour of it comes out of the reserve, the balance never falls below zero, and with every hour charged nothing is left.
 func TestE2eUserTier25(t *testing.T) {
+	runUserTier25(t, 0)
+}
+
+// TIER-25 where the worker is down for three hours of the 30 days. An hour no run reached is not charged afterwards
+// (§48.11), so the reserve still holds those hours at the deletion, and what is left goes back to the balance.
+func TestE2eUserTier25MissedHours(t *testing.T) {
+	runUserTier25(t, 3)
+}
+
+// TIER-25 with missedHourCount hours of the last suspension that no worker charges.
+func runUserTier25(t *testing.T, missedHourCount int) {
 	requireUserSdkFixture(t)
 	binary := requireUserTierStorageCli(t)
 	qualification := readUserTierStorageQualification(t, "TIER-25")
@@ -1660,7 +1671,7 @@ func TestE2eUserTier25(t *testing.T) {
 		acme.checkReadOnly(ctx, libraryId, library[0])
 
 		// 3. Hour by hour until the store is deleted.
-		end := world.runDown(ctx, acme, jobs, mailbox, campaignId, balance.reserveNanoUsd, deletedAt)
+		end := world.runDown(ctx, acme, jobs, mailbox, campaignId, balance.reserveNanoUsd, deletedAt, missedHourCount)
 		qualification.outage(t, world)
 		for _, repoId := range []sidecar.Id{libraryId, campaignId} {
 			if object := jobs.repo(ctx, networkId, repoId); object.GetState() != protocol.EvsRepoState_EVS_REPO_SHREDDED {
@@ -1673,11 +1684,22 @@ func TestE2eUserTier25(t *testing.T) {
 
 		// The next hour returns what the reserve still holds, and nothing of the storage was ever unpaid.
 		before := world.reserve(ctx, networkId).AmountNanoUsd + world.appBalance(acme.phone.app).BalanceNanoUsd
-		world.passHour(ctx, networkId)
+		if missedHourCount == 0 {
+			// the reserve was 720 hours, all of them charged
+			if before != 0 {
+				t.Fatalf("%d nano-USD were left at deletion with every hour charged", before)
+			}
+			world.clock.AdvanceTo(world.clock.Now().Truncate(time.Hour).Add(time.Hour))
+			runPay3NativeWalletJob(ctx, t, work.ComputeJobStorage)
+			world.book(ctx, sidecar.Id(networkId), 0)
+		} else {
+			world.passHour(ctx, networkId)
+		}
 		left := world.stored(ctx, networkId)
 		reserve, after := world.reserve(ctx, networkId), world.appBalance(acme.phone.app)
-		if reserve.AmountNanoUsd != world.reservePrice(left) || after.BalanceNanoUsd != before-reserve.AmountNanoUsd-world.hourPrice(left) || after.BalanceNanoUsd <= 0 {
-			t.Fatalf("at deletion %d nano-USD were left: the reserve holds %d and the balance %d", before, reserve.AmountNanoUsd, after.BalanceNanoUsd)
+		if charge := min(before, world.hourPrice(left)); reserve.AmountNanoUsd != min(before-charge, world.reservePrice(left)) ||
+			after.BalanceNanoUsd != before-charge-reserve.AmountNanoUsd || (0 < after.BalanceNanoUsd) != (0 < missedHourCount) {
+			t.Fatalf("at deletion %d nano-USD were left: the reserve holds %d and the balance %d for %d bytes", before, reserve.AmountNanoUsd, after.BalanceNanoUsd, left)
 		}
 		amount, _, absorbed := world.charged(ctx, networkId)
 		if absorbed != 0 || amount != reserve.DrawnNanoUsd+balance.firstNanoUsd {
