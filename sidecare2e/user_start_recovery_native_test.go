@@ -327,9 +327,10 @@ func awaitUserStart5NativeWraps(t testing.TB, ctx context.Context, network *Worl
 
 const userStart5NativeCodeHeader = "Your new recovery code, shown this once. Write it down and keep it apart from this device:"
 
-func rotateUserStart5Native(t testing.TB, ctx context.Context, native *s5NativeUr) ([]byte, []byte) {
+// Makes a new code with `ur keychain recovery-rotate flags...` and a yes: its words, and its key's hash.
+func rotateUserStart5Native(t testing.TB, ctx context.Context, native *s5NativeUr, flags ...string) ([]byte, []byte) {
 	t.Helper()
-	stdio, terminal, err := runUserStart5NativeTerminal(ctx, t, native, []string{"keychain", "recovery-rotate"},
+	stdio, terminal, err := runUserStart5NativeTerminal(ctx, t, native, append([]string{"keychain", "recovery-rotate"}, flags...),
 		userStart5NativePrompt{"rotate the recovery code?", []byte("y"), false})
 	defer clear(terminal)
 	defer clear(stdio)

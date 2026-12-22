@@ -365,6 +365,7 @@ func NewApiHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSe
 		Canaries:       canaries,
 		ReadyStore:     canaries,
 		CanaryVerdicts: canaries,
+		MailShared:     canaries,
 		// certs' CAA canaries for a strong-mode custom host's probe (DNS-M6-05)
 		CaaCanaries: NewCaaCanaries(),
 		// the custom-host map for lbmap and the edges' route probes (DNS-M6-03)

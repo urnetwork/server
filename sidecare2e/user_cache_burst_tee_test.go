@@ -148,6 +148,7 @@ func (self *userCache9Program) awaitScheduled(ctx context.Context, t testing.TB,
 func TestE2eUserCache9(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readUserCacheStockRun(t, "CACHE-9")
+	closing := newUserCacheClose(t, stock)
 	args := &userTeeWorldArgs{
 		Instances: userTeeMachines(2), CacheLifetime: userCache9Resident, RoutingKey: true, FirstTokenP95: userCacheTeeSlow / 2, SharedClock: true,
 		// a laptop that is awake renews its claim on a run every 30 seconds, and the clock passes 20 minutes in one step
@@ -185,6 +186,7 @@ func TestE2eUserCache9(t *testing.T) {
 			if 0 < run {
 				world.seller.clock.Advance(time.Minute)
 			}
+			stock.at(uint64(run), userCache9Runs+2, func() { world.cut(ctx, dana) })
 			if run == userCache9Parent {
 				world.answerReview()
 				world.answer(&computetest.FakeTeeTurn{ToolCalls: []*computetest.FakeTeeToolCall{
@@ -279,15 +281,20 @@ func TestE2eUserCache9(t *testing.T) {
 				world.slow[machine.Id] = 2 * userCacheTeeSlow
 			}
 		}
+		stock.at(userCache9Runs, userCache9Runs+2, func() { world.cut(ctx, dana) })
 		seventh, seventhLink := alone("the seventh run", calls[0].InstanceId, func() { suite.run(ctx, t) }, link)
+		stock.at(userCache9Runs+1, userCache9Runs+2, func() { world.cut(ctx, dana) })
 		alone("the next day's scheduled run", seventh, func() {
 			world.seller.clock.Advance(due.Sub(world.seller.clock.Now()) + time.Second)
 			suite.awaitScheduled(ctx, t, dana.running)
 		}, link, seventhLink)
 
-		world.requireLedger(ctx, directFixtureFunding, dana)
-		world.requirePrivate(map[string]string{"the program's instructions": userCache9Case, "a brief": userCache9Brief})
-		stock.finish()
+		if err := dana.writer.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		suite.showRun(ctx, t, closing, dana.running, roots[userCache9Parent].Run().Id())
+		// the suite's calls, the seventh run's and the next day's; the reviewer's call is in its verdict
+		world.finish(ctx, closing, dana, len(calls)+2, map[string]string{"the program's instructions": userCache9Case, "a brief": userCache9Brief}, nil)
+		stock.finish(t)
 	})
-	stock.report(t)
 }

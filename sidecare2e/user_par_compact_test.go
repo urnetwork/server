@@ -48,6 +48,8 @@ type parLongTask struct {
 
 	model     *computetest.ScriptedModel
 	summaries *computetest.ScriptedModel
+	// the case's schedule, nil where the task passes none of its checkpoints
+	schedule *parStockRun
 }
 
 // Writes count files of byteCount into the agent's workspace, each opening and ending with text of its own.
@@ -242,11 +244,11 @@ func parSummaryAhead(ctx context.Context, t testing.TB, stack *parStack, task *p
 		t.Fatal(err)
 	}
 	// each request is held in turn, so what the app shows before it was decided before it
-	prepared, swapped := 0, 0
-	for i, hold := range holds {
-		awaitParStall(ctx, t, hold, fmt.Sprintf("request %d", i+1))
-		if prepared == 0 && len(task.summaries.Calls()) == 1 {
-			prepared = i
+	prepared, swapped, next := 0, 0, 0
+	for ; prepared == 0 && next < count; next++ {
+		awaitParStall(ctx, t, holds[next], fmt.Sprintf("request %d", next+1))
+		if len(task.summaries.Calls()) == 1 {
+			prepared = next
 			task.events.await(ctx, t, "the compaction's start", task.agent.Id(), 1, func(event *sidecar.HarnessEvent) bool {
 				return event.Type == sidecar.HarnessEventCompactionStart
 			})
@@ -258,12 +260,18 @@ func parSummaryAhead(ctx context.Context, t testing.TB, stack *parStack, task *p
 			summaryHeld.Release()
 			task.awaitSummary(ctx, t, stack)
 		}
-		if swapped == 0 && parCountIn(parLastRequest(t, task.model), task.summary) == 1 {
-			swapped = i
-		}
-		hold.Release()
+		holds[next].Release()
 	}
-	task.events.await(ctx, t, "the phone's last answer", task.agent.Id(), 1, parSaid("Every page is read."))
+	task.schedule.checkpoint(ctx, t, stack, func() {
+		for ; next < count; next++ {
+			awaitParStall(ctx, t, holds[next], fmt.Sprintf("request %d", next+1))
+			if swapped == 0 && parCountIn(parLastRequest(t, task.model), task.summary) == 1 {
+				swapped = next
+			}
+			holds[next].Release()
+		}
+		task.events.await(ctx, t, "the phone's last answer", task.agent.Id(), 1, parSaid("Every page is read."))
+	})
 	if err := task.agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -318,8 +326,10 @@ func parSummaryHeld(ctx context.Context, t testing.TB, stack *parStack, task *pa
 	if held := task.held(calls[count-1].Request); len(held) != count-1 || parCountIn(calls[count-1].Request, task.summary) != 0 {
 		t.Fatalf("the request past the trigger held %d whole pages, want %d", len(held), count-1)
 	}
-	summaryHeld.Release()
-	task.events.await(ctx, t, "the answer after the wait", task.agent.Id(), 1, parSaid("Every held page is read."))
+	task.schedule.checkpoint(ctx, t, stack, func() {
+		summaryHeld.Release()
+		task.events.await(ctx, t, "the answer after the wait", task.agent.Id(), 1, parSaid("Every held page is read."))
+	})
 	if err := task.agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
