@@ -320,6 +320,13 @@ func TestE2eUserTeam3EnclaveJoinsUnderBen(t *testing.T) {
 		t := world.t
 		settings := DefaultWorldTeamSettings()
 		settings.Name, settings.OwnerDeviceCount, settings.Tags = "managed-team", 1, nil
+		// the rules a network starts with
+		settings.Grants = []string{
+			`{"src": ["autogroup:member", "autogroup:untagged"], "dst": ["*"], "allow": ["*"]}`,
+			`{"src": ["autogroup:member"], "dst": ["evs:*"], "allow": ["write", "admin"]}`,
+			`{"src": ["autogroup:member"], "dst": ["compute:search"], "allow": ["query"]}`,
+			`{"src": ["autogroup:member"], "dst": ["compute:enclave"], "allow": ["create"]}`,
+		}
 		settings.SidecarLimits["config_bases_per_min"] = 6000
 		settings.OwnerDeviceSettings = world.configureEnclaveDevice
 		team, err := world.AddTeamNetwork(ctx, settings)

@@ -68,13 +68,13 @@ func runUserTeam1InTheApp(ctx context.Context, world *computeLedgerStripeFixture
 	})()
 
 	// 1. Ana signs in on her new phone, makes her network a team there and pays at Stripe's page.
-	ana, deviceCredential := &userTeam1AppPerson{}, ""
+	ana := &userTeam1AppPerson{}
 	settings := DefaultWorldTeamSettings()
 	settings.Name, settings.OwnerDeviceCount, settings.Tags = "ana-studio", 1, nil
 	settings.SidecarLimits["config_bases_per_min"] = 6000
 	settings.Create = func(ctx context.Context, person *WorldPerson, networkName string) (*model.CreateNetworkTeamResult, error) {
 		ana.WorldPerson = person
-		ana.phone, ana.close, deviceCredential = signInUserTeam1Phone(ctx, t, world.World, person.PersonalRoot)
+		ana.phone, ana.close = signInUserTeam1Phone(ctx, t, world.World, person.PersonalRoot)
 		return createUserTeam1InTheApp(ctx, world, ana.phone, person, networkName), nil
 	}
 	team, err := world.AddTeamNetwork(ctx, settings)
@@ -83,12 +83,9 @@ func runUserTeam1InTheApp(ctx context.Context, world *computeLedgerStripeFixture
 	}
 	defer ana.close()
 	laptop := team.Owner.Devices()[0]
-	// the phone enrolls with its own client, and the person's sign-in goes on taking the Team screen's calls
-	ana.phone.space.GetApi().SetByJwt(deviceCredential)
 	enrollUserSdkPhone(ctx, t, ana.phone)
 	userFindAdmitPhone(ctx, t, laptop, ana.phone.app)
 	ana.member = team.Owner
-	ana.phone.space.GetApi().SetByJwt(strings.TrimPrefix(team.Owner.Root, "Bearer "))
 	ana.config = userTeam1PhoneConfig(ctx, t, ana)
 
 	// 2. She invites Ben as an Admin and Cleo as a Member. Each opens the link on their own phone and joins.
@@ -184,21 +181,25 @@ func runUserTeam1InTheApp(ctx context.Context, world *computeLedgerStripeFixture
 	qualification.finish(t)
 }
 
-// A new phone signed in as root, its app open and not yet enrolled, with the Team screen on the person's sign-in, and the
-// credential of the phone's own client.
-func signInUserTeam1Phone(ctx context.Context, t testing.TB, world *World, root string) (*userSdkPhone, func(), string) {
+// A new phone signed in as root, its app open and not yet enrolled. As in the app, the person's sign-in stays beside the
+// phone's own client and in the phone's store, where the app keeps the one a new team answers in its place.
+func signInUserTeam1Phone(ctx context.Context, t testing.TB, world *World, root string) (*userSdkPhone, func()) {
 	t.Helper()
 	root = strings.TrimPrefix(root, "Bearer ")
+	store := sdk.NewAsyncLocalState(t.TempDir())
+	if err := store.GetLocalState().SetByJwt(root); err != nil {
+		t.Fatal(err)
+	}
 	space := newUserStart5EntryPhoneSpace(t, world)
-	phone := newUserSdkPhone(ctx, t, space, root, openUserSdkApp, sdk.SidecarComponentEvs)
-	own := space.GetApi().GetByJwt()
-	// the phone's own client registered with this space; the person's sign-in is what the Team routes take
 	space.GetApi().SetByJwt(root)
+	phone := newUserSdkPhone(ctx, t, space, root, openUserSdkApp, sdk.SidecarComponentEvs)
+	space.GetApi().SetNetworkCredentialStore(store.GetLocalState())
 	phone.app.Team().SetApi(space.GetApi())
 	return phone, func() {
 		phone.close(t)
 		space.Close()
-	}, own
+		store.Close()
+	}
 }
 
 // Ana's two taps: the team, then its plan at Stripe's own page, which her invoice pays.
@@ -329,7 +330,7 @@ func acceptUserTeam1Link(t testing.TB, phone *userSdkPhone, link string) *userTe
 // A person's app refuses a link and says why.
 func refuseUserTeam1Link(ctx context.Context, t testing.TB, world *World, closing *caseClose, person *userTeam1AppPerson, link, what, message string) {
 	t.Helper()
-	phone, closePhone, _ := signInUserTeam1Phone(ctx, t, world, person.PersonalRoot)
+	phone, closePhone := signInUserTeam1Phone(ctx, t, world, person.PersonalRoot)
 	defer closePhone()
 	refused := acceptUserTeam1Link(t, phone, link)
 	if refused.Ok || refused.Message != message || refused.MemberId != (server.Id{}) {
@@ -351,7 +352,7 @@ func joinUserTeam1InTheApp(ctx context.Context, t testing.TB, world *World, team
 	defer received.Erase()
 	wantRole, _ := worldTeamServerRole(invite.Role)
 	member, root := func() (*WorldTeamMember, string) {
-		phone, closePhone, _ := signInUserTeam1Phone(ctx, t, world, person.PersonalRoot)
+		phone, closePhone := signInUserTeam1Phone(ctx, t, world, person.PersonalRoot)
 		defer closePhone()
 		accepted := acceptUserTeam1Link(t, phone, invite.Link)
 		if !accepted.Ok || accepted.NetworkId != team.NetworkId || accepted.InvitedRole != string(wantRole) {

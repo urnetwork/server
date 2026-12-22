@@ -45,25 +45,22 @@ const (
 // client, listener and reads end, and his laptop knows it was signed out.
 func TestE2eUserTeam2MovesDeeAndCutsOffEd(t *testing.T) {
 	requireUserSdkFixture(t)
-	t.Setenv("WARP_DOMAIN", userTeamIdpDomain)
 	qualification := qualifyUserTeam(t, "TEAM-2", 2, "")
 	closing := newCaseClose(t, "TEAM-2", nil)
 	closing.leaveOut("the case moves people and reads one small file", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the case reads each signature in the network's own log", sidecartest.CaseCheckRecord)
 	closing.leaveOut("each membership, role and removal is read where it lands", sidecartest.CaseCheckOnce)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		settings := DefaultWorldSettings()
-		settings.NetworkCount = 0
-		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets}
-		settings.CaseClose = closing
-		settings.T3 = sidecart3.DefaultT3WorldSettings()
-		settings.T3.Domain = userTeamIdpDomain
-		settings.T3.Sidecar.ApiOrigin = "https://api." + userTeamIdpDomain
-		settings.T3.Sidecar.AuthOrigin = "https://auth." + userTeamIdpDomain
-		settings.T3.Sidecar.ServiceOriginFormat = "https://%s." + userTeamIdpDomain
-		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
-		world := NewWorld(t, settings)
+		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+			settings.NetworkCount = 0
+			settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets}
+			settings.CaseClose = closing
+			settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+		})
 		defer world.Close()
+		defer space.Close()
+		// the provider sends people back to this world's api
+		t.Setenv("WARP_DOMAIN", strings.TrimPrefix(world.apiOrigin(), "https://api."))
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
 		defer cancel()
 
@@ -274,8 +271,8 @@ func (self *userTeam2Leaver) admitDee(ctx context.Context, t testing.TB) *WorldT
 		t.Error("Dee's own password opened a team that requires its provider")
 	}
 	back := &controller.NetworkSwitchResult{}
-	status, _, err := self.world.T3().Api().Call(ctx, http.MethodPost, "/auth/network-switch", member.Root, &controller.NetworkSwitchArgs{NetworkId: person.PersonalNetworkId})
-	if err != nil || status == http.StatusOK && back.ByJwt != "" {
+	status, answer, err := self.world.T3().Api().Call(ctx, http.MethodPost, "/auth/network-switch", member.Root, &controller.NetworkSwitchArgs{NetworkId: person.PersonalNetworkId})
+	if err != nil || status == http.StatusOK && (json.Unmarshal(answer, back) != nil || back.ByJwt != "") {
 		t.Errorf("the team's provider opened Dee's own network: %d, %v", status, err)
 	}
 	return member
