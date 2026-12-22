@@ -72,6 +72,7 @@ type mailBurnerLifecycleScenario struct {
 }
 
 func runMailBurnerReplyAndReplacement(t *testing.T, scenario mailBurnerLifecycleScenario) {
+	closing := newCaseClose(t, "MAIL-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		worldSettings := DefaultWorldSettings()
 		// a reply that does not arrive prints why each of its attempts was held, which the sender logs at level 2
@@ -81,6 +82,7 @@ func runMailBurnerReplyAndReplacement(t *testing.T, scenario mailBurnerLifecycle
 		sidecarSettings.MaxLogLevel = 2
 		worldSettings.T3.Sidecar = &sidecarSettings
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockSmtpedge, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
+		joinUserMailWorld(closing, worldSettings)
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
@@ -225,6 +227,7 @@ func runMailBurnerReplyAndReplacement(t *testing.T, scenario mailBurnerLifecycle
 			deliverOfflineMailBeforeDataRetries(t, ctx, world, &WorldMailDelivery{
 				Dns: route, From: support, To: []string{burner.Address}, Message: message, AfterRcpt: afterRcpt,
 			}, settings.Mail)
+			closing.Effects().Did(userMail1ListEffect, messageId)
 			got, err := world.AwaitMailMessage(ctx, owner, ownerMail, subject, nil, settings.Mail)
 			if err != nil || got.Entry.Entry.GetAddress() != burner.Address || got.Header("Message-ID") != "<"+messageId+">" ||
 				!strings.Contains(got.Header("From"), support) || strings.TrimSpace(got.Read.Text) != body {
@@ -251,6 +254,7 @@ func runMailBurnerReplyAndReplacement(t *testing.T, scenario mailBurnerLifecycle
 			if err != nil || sent == nil || sent.SendId == (sidecar.Id{}) || !sent.SentCopy || len(sent.Recipients) != 1 || sent.Recipients[0].Outcome != sidecar.MailSendQueued {
 				t.Fatalf("queueing the burner reply: %v", err)
 			}
+			closing.Effects().Did(userMail4TakenEffect, userMailTakenKey(subject, shop.Domain()))
 			awaitBurnerSendResult(ctx, t, world, owner, ownerMail, sent.SendId, shop.Domain(), settings.Mail)
 			if approvals != nil {
 				awaitBurnerSendResult(ctx, t, world, receiver, receiverMail, sent.SendId, shop.Domain(), settings.Mail)
@@ -267,8 +271,9 @@ func runMailBurnerReplyAndReplacement(t *testing.T, scenario mailBurnerLifecycle
 		checkBurnerDnsRecords(ctx, t, zone.Root, network, oldRoute.Domain, false)
 		const first = "Your notebook order"
 		firstId := "order@" + shop.Domain()
-		firstMail := deliver(old, oldRoute, first, firstId, "", "Your order is ready to ship.", nil)
-		oldReplyId, oldSelector := answer(old, oldRoute, "Re: "+first, "Please send the shipping date.", firstId, 0)
+		capture := world.T3().Net().Capture()
+		firstMail := deliver(old, oldRoute, first, firstId, "", "Your order is ready to ship. "+capture.CanaryText("the shop's message"), nil)
+		oldReplyId, oldSelector := answer(old, oldRoute, "Re: "+first, "Please send the shipping date. "+capture.CanaryText("Sam's reply"), firstId, 0)
 		checkBurnerDnsRecords(ctx, t, zone.Root, network, oldRoute.Domain, true)
 		const response = "Support confirms your shipping date"
 		responseMail := deliver(old, oldRoute, response, userMail3SupportAnswerId+"@"+shop.Domain(), oldReplyId, "We will ship the notebook on Monday.", nil)
@@ -369,6 +374,18 @@ func runMailBurnerReplyAndReplacement(t *testing.T, scenario mailBurnerLifecycle
 		checkBurnerDnsRecords(ctx, t, zone.Root, network, oldRoute.Domain, false)
 		checkBurnerDnsRecords(ctx, t, zone.Root, network, newRoute.Domain, true)
 		lookup(old)
+		sentCopy, err := world.AwaitMailMessage(ctx, owner, ownerMail, "Re: "+first, nil, settings.Mail)
+		if err != nil {
+			t.Fatalf("Sam's own copy of his reply: %v", err)
+		}
+		closing.Screens().Showed("Sam's laptop", "the shop's message", firstMail.Read.Text)
+		closing.Screens().Says("Sam's laptop", "the shop's message", "Your order is ready to ship.")
+		closing.Screens().Showed("Sam's laptop", "his reply", sentCopy.Read.Text)
+		closing.Screens().Says("Sam's laptop", "his reply", "Please send the shipping date.")
+		closing.Effects().Read(userMail1ListEffect, userMailListed(ownerMail, sidecar.MailFolderInbox, ""))
+		closing.Effects().Read(userMail4TakenEffect, userMailTaken(shop.Mx()))
+		leaveOutUserMailReads(closing)
+		closing.finish(ctx, t)
 		if scenario.qualification != nil {
 			scenario.qualification.finish(t, world)
 		}
