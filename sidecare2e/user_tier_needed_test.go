@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -142,7 +143,8 @@ func runUserTierNeeded(t *testing.T) {
 		}
 		// the gateway's caller waits too, and is offered nothing
 		status, body := gateway.ask(ctx, t, directFixtureModel, "Summarize the synthetic notes.")
-		if status == 200 || strings.Contains(body, "Compute Pro") || strings.Contains(body, "$") {
+		if status != http.StatusTooManyRequests || !strings.Contains(body, string(sidecar.InferErrorInsufficientQuota)) ||
+			strings.Contains(body, "Compute Pro") || strings.Contains(body, "$") {
 			t.Fatalf("the gateway answered a held call %d %s", status, body)
 		}
 		mac.requireNotNeeded(ctx, t, sidecar.ComputeActionSearch)
@@ -187,7 +189,7 @@ func runUserTierNeeded(t *testing.T) {
 		}
 		choice = refuse()
 		mac.requireNeeded(ctx, t, sidecar.ComputeActionModel)
-		if sheet := openUserTierSheet(t, mac.app, sidecar.ComputeActionModel, true, true); sheet.Sheet != "tiers" || sheet.Plan != "pro" {
+		if sheet := openUserTierSheet(t, mac.app, sidecar.ComputeActionModel, userTierDirectMac); sheet.Sheet != "tiers" || sheet.Plan != "pro" {
 			t.Fatalf("Dana's sheet is %+v, want the plans with Compute Pro chosen", sheet)
 		}
 		if err := mac.app.Compute().NotNow(sidecar.ComputeActionModel); err != nil {
@@ -197,8 +199,9 @@ func runUserTierNeeded(t *testing.T) {
 		for range 2 {
 			dismiss(refuse())
 		}
-		// the third that day is the gateway's
-		if status, body := gateway.ask(ctx, t, directFixtureModel, "Summarize the synthetic notes."); status == 200 || strings.Contains(body, "$") {
+		// the third that day is the gateway's, whose caller is told how to fix it and no price
+		if status, body := gateway.ask(ctx, t, directFixtureModel, "Summarize the synthetic notes."); status != http.StatusTooManyRequests ||
+			!strings.Contains(body, tier14Fix) || strings.Contains(body, "$") {
 			t.Fatalf("the gateway answered with no balance %d %s", status, body)
 		}
 		mac.requireNotNeeded(ctx, t, sidecar.ComputeActionSearch)
