@@ -435,6 +435,9 @@ func (self *t3SidecarHost) HostCredentialStores() []sidecar.SidecarHostCredentia
 type t3SidecarPlatform struct {
 	api      *T3Api
 	exchange *exchangePlatform
+	// what the device's client generations dial the exchange with, nil for the exchange's own; a device on a link of its
+	// own has one (T3DeviceLink)
+	clientStrategy *connect.ClientStrategy
 }
 
 func (self *t3SidecarPlatform) ApiTransport() http.RoundTripper {
@@ -471,9 +474,13 @@ func (self *t3SidecarPlatform) OpenClient(ctx context.Context, args *sidecar.Sid
 	transportSettings := *args.PlatformTransportSettings
 	// no dns carrier, as the exchange's own clients dial none
 	transportSettings.DnsPort = 0
+	clientStrategy := self.clientStrategy
+	if clientStrategy == nil {
+		clientStrategy = self.exchange.clientStrategy
+	}
 	transport := connect.NewPlatformTransportWithTargetMode(
 		ctx,
-		self.exchange.clientStrategy,
+		clientStrategy,
 		client.RouteManager(),
 		self.exchange.platformUrl,
 		args.Auth,
@@ -645,7 +652,12 @@ func StartT3Sidecar(ctx context.Context, net *sidecartest.Net, name string, t3Ap
 	}
 	settings.Log = logger
 	settings.KeychainSettings.AutoLockTimeout = 0
-	settings.Connect.Platform = &t3SidecarPlatform{api: t3Api, exchange: exchange.platform}
+	platform := &t3SidecarPlatform{api: t3Api, exchange: exchange.platform}
+	if linked, ok := settings.Connect.Platform.(*t3LinkPlatform); ok {
+		settings.Connect.Platform = linked.over(platform)
+	} else {
+		settings.Connect.Platform = platform
+	}
 
 	var backend sidecar.SidecarStoreBackend
 	if t3Settings.StoreBackendForDevice != nil {

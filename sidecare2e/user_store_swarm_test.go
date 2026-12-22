@@ -221,15 +221,6 @@ func (self *userStore5Swarm) onPhone() *sidecar.EvsRepo {
 	return self.world.Phone.app.Core().EvsClient().Repo(sidecar.Id(self.repoId.Bytes()))
 }
 
-// Waits until a device holds the repo's keys.
-func (self *userStore5Swarm) awaitRepo(ctx context.Context, t testing.TB, native *userVariantNative) {
-	t.Helper()
-	userRecoveryWait(ctx, t, "Dana's repo on "+native.Name, func() (bool, error) {
-		_, err := native.run(ctx, "evs", "ls", self.repoId.String())
-		return err == nil, err
-	})
-}
-
 // One more commit of an agent's on its own branch: a line of notes, or byteCount bytes no compression shrinks.
 func (self *userStore5Swarm) commit(ctx context.Context, t testing.TB, agent *userStore5Agent, byteCount int) {
 	t.Helper()

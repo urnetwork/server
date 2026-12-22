@@ -290,5 +290,6 @@ func TestE2eUserTier14Closed(t *testing.T) {
 	t.Skip("not run: compute_needed never leaves the device that made the call. ComputeClient.Needed emits it to the apps " +
 		"connected to that device at that moment, the event stream starts a new reader at its newest event, and neither " +
 		"server's push nor sdk/sidecar_push.go has a kind for it, so a closed app gets no notification and an app that " +
-		"opens later has no sheet to open on (DESIGN-COMPUTE §48.15)")
+		"opens later has no sheet to open on (DESIGN-COMPUTE §48.15). A phone's wakes carry mail, team, evs, core and " +
+		"support alone (DESIGN §18.7), so a wake for compute is for the design to add first")
 }
