@@ -227,6 +227,7 @@ user stack default sidecare2e TestE2eUserDue6Behind
 user stack default sidecare2e TestE2eUserDue7
 user stack default sidecare2e TestE2eUserDue8
 user stack default sidecare2e TestE2eUserDue9
+user stack default sidecare2e TestE2eUserDue9Attached
 user stack default sidecare2e TestE2eUserDue9Windows
 user stack default sidecare2e TestE2eUserDue10
 user stack default sidecare2e TestE2eUserDue10Person
