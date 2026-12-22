@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,7 @@ import (
 
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -54,10 +56,6 @@ func runUserTierNeeded(t *testing.T) {
 		if err := mac.core.SetInferLocalEngine(local); err != nil {
 			t.Fatal(err)
 		}
-		approvals, err := iphone.core.ApprovalApprover()
-		if err != nil {
-			t.Fatal(err)
-		}
 		gate, err := world.InstallApprovalGate(ctx, mac.device)
 		if err != nil {
 			t.Fatal(err)
@@ -77,27 +75,14 @@ func runUserTierNeeded(t *testing.T) {
 			t.Fatalf("at its daily budget the run offered %v: %q", choice.Options, choice.Message)
 		}
 		agent.answer(ctx, t, choice, sidecar.HarnessFailureRaiseBudget)
-		// the raise waits for Dana on her phone, as kind 21; she declines it and the run stops where it was
+		// the raise waits for Dana in her phone's app, as kind 21; she declines it there and the run stops where it was
 		agent.next(ctx, t, sidecar.HarnessEventApprovalPending)
-		mac.flushRecord(ctx, t)
-		var raise *sidecar.SidecarRequestItem
-		userRecoveryWait(ctx, t, "the budget raise on Dana's phone", func() (bool, error) {
-			items, err := approvals.Pending(ctx)
-			if err != nil || len(items) != 1 || items[0].Render == nil {
-				return false, err
-			}
-			raise = items[0]
-			return true, nil
+		raise := newCasePerson(world.closing, "dana", nil).decline(ctx, t, iphone.name, iphone.app, &casePersonCard{
+			Kind: sdk.SidecarApprovalKindRequest, Action: "compute_budget_raise", Reads: []string{"Raise agent ", "to $10.00 a day, from $5.00"},
 		})
-		text := raise.Render.Text()
-		if raise.Render.Kind != sidecar.SidecarActionComputeBudgetRaise || !slices.Contains(raise.Decisions, sidecar.SidecarDecisionApprove) ||
-			strings.Contains(text, "Compute Pro") {
-			t.Fatalf("Dana's phone shows kind %d with %v: %s", raise.Render.Kind, raise.Decisions, text)
+		if !raise.Decisions.Contains(sdk.SidecarDecisionApprove) || strings.Contains(raise.Text, "Compute Pro") {
+			t.Fatalf("Dana's phone shows the raise %+v", raise)
 		}
-		if err := approvals.Decide(ctx, raise.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionDeny}, sidecar.SidecarActConfirmed, nil); err != nil {
-			t.Fatalf("Dana declines the raise: %v", err)
-		}
-		iphone.flushRecord(ctx, t)
 		if err := gate.Inbox().Poll(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -142,7 +127,8 @@ func runUserTierNeeded(t *testing.T) {
 		}
 		// the gateway's caller waits too, and is offered nothing
 		status, body := gateway.ask(ctx, t, directFixtureModel, "Summarize the synthetic notes.")
-		if status == 200 || strings.Contains(body, "Compute Pro") || strings.Contains(body, "$") {
+		if status != http.StatusTooManyRequests || !strings.Contains(body, string(sidecar.InferErrorInsufficientQuota)) ||
+			strings.Contains(body, "Compute Pro") || strings.Contains(body, "$") {
 			t.Fatalf("the gateway answered a held call %d %s", status, body)
 		}
 		mac.requireNotNeeded(ctx, t, sidecar.ComputeActionSearch)
@@ -187,7 +173,7 @@ func runUserTierNeeded(t *testing.T) {
 		}
 		choice = refuse()
 		mac.requireNeeded(ctx, t, sidecar.ComputeActionModel)
-		if sheet := openUserTierSheet(t, mac.app, sidecar.ComputeActionModel, true, true); sheet.Sheet != "tiers" || sheet.Plan != "pro" {
+		if sheet := openUserTierSheet(t, mac.app, sidecar.ComputeActionModel, userTierDirectMac); sheet.Sheet != "tiers" || sheet.Plan != "pro" {
 			t.Fatalf("Dana's sheet is %+v, want the plans with Compute Pro chosen", sheet)
 		}
 		if err := mac.app.Compute().NotNow(sidecar.ComputeActionModel); err != nil {
@@ -197,8 +183,9 @@ func runUserTierNeeded(t *testing.T) {
 		for range 2 {
 			dismiss(refuse())
 		}
-		// the third that day is the gateway's
-		if status, body := gateway.ask(ctx, t, directFixtureModel, "Summarize the synthetic notes."); status == 200 || strings.Contains(body, "$") {
+		// the third that day is the gateway's, whose caller is told how to fix it and no price
+		if status, body := gateway.ask(ctx, t, directFixtureModel, "Summarize the synthetic notes."); status != http.StatusTooManyRequests ||
+			!strings.Contains(body, tier14Fix) || strings.Contains(body, "$") {
 			t.Fatalf("the gateway answered with no balance %d %s", status, body)
 		}
 		mac.requireNotNeeded(ctx, t, sidecar.ComputeActionSearch)
@@ -269,18 +256,6 @@ func (self *userTierDevice) spendAgentDay(ctx context.Context, t testing.TB, nam
 	}
 	if err := spendReviewFixture(ledger, day, spent); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// Publishes what this device recorded, so the person's other devices read it now.
-func (self *userTierDevice) flushRecord(ctx context.Context, t testing.TB) {
-	t.Helper()
-	record, err := self.core.Record()
-	if err == nil {
-		err = record.Flush(ctx)
-	}
-	if err != nil {
-		t.Fatalf("publish %s's record: %v", self.name, err)
 	}
 }
 

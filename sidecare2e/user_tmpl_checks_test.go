@@ -6,6 +6,7 @@
 package sidecare2e
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
+	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench"
 )
 
 // The cases whole. A shipped build can neither install nor run a template yet, so none of them is a pass, and each names
@@ -39,7 +41,7 @@ func TestE2eUserTmpl7(t *testing.T) {
 
 // TMPL-8: what the agent is given, and its three attempts.
 func TestE2eUserTmpl8(t *testing.T) {
-	t.Skip("TMPL-8 waits on a provider: " + tmplChecksNoProvider + "; on the agent a run starts, with its situation note and the meter's line each turn; and on the open thread of a run that could not run. TestE2eUserTmpl8Attempts holds the request, the three attempts and the missing uv")
+	t.Skip("TMPL-8 waits on a provider: " + tmplChecksNoProvider + "; on the agent a run starts, with its situation note and the meter's line each turn; and on the open thread of a run that could not run, which an agents' enclave may not write into its sponsor's vault (sidecar.recordRoutesFor), report_problem's included. TestE2eUserTmpl8Attempts holds the instructions, the three attempts and the run and the install stopped by the missing uv")
 }
 
 // TMPL-9: checks people act on.
@@ -81,13 +83,17 @@ func tmplChecksConclusions(jobs map[string]*computetest.FakeGitCiJobRun) map[str
 }
 
 // TMPL-6, the part the product can do. Guardrails notes what Cleo's change adds, on its lines, and holds nothing. Only once Dana requires ur-gate at
-// her host does a red one keep a change from merging. Mutation testing notes until the team drops its exception.
+// her host does a red one keep a change from merging. Mutation testing notes until the team writes the line that makes it hold.
 func TestE2eUserTmpl6Notes(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-6 notes", 3)
 	withTmplChecksWorld(t, "dana-gate", map[string]map[string]string{"web": tmplChecksWeb()}, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		const repository = "acme/web"
 		guardrails, _ := world.install(ctx, t, "guardrails", repository)
 		world.install(ctx, t, "ci-gate", repository)
+		// its pull request says how Dana can make it hold, and that nothing here will
+		if pulls := world.host.opened(); len(pulls) != 2 || !strings.Contains(pulls[1].Body, "add `ur-gate` to the required status checks in your own branch protection. This program never changes it.") {
+			t.Fatalf("the CI gate's pull request, one of %d, does not say how to require it", len(pulls))
+		}
 		requires := func() []string {
 			protection, err := world.git.Protection(repository, "main")
 			if err != nil {
@@ -139,29 +145,29 @@ func TestE2eUserTmpl6Notes(t *testing.T) {
 		world.merge(ctx, t, repository, pull.Number, tmplChecksCleo)
 		qualification.checkpoint(t, world.World)
 
-		// a surviving mutant is a note on Cleo's change, whose check passes, until Dana drops the exception in the workflow
+		// a surviving mutant is a note on Cleo's change, whose check passes, until the team writes the line its install named
+		const settings, hold = ".ur/mutation/env", "UR_HOLD=1"
 		world.install(ctx, t, "mutation", repository)
+		if pulls := world.host.opened(); len(pulls) != 3 || !strings.Contains(pulls[2].Body, "until you add the line `"+hold+"` to `"+settings+"`") {
+			t.Fatalf("mutation testing's pull request, one of %d, does not say how to make it hold", len(pulls))
+		}
 		weak := func(title, name string) *computetest.FakeGitPull {
 			cart := world.files(ctx, t, repository)["src/cart.ts"]
 			return world.propose(ctx, t, repository, title, map[string]string{"src/cart.ts": cart + "\nfunction " + name + "(count?: number) {\n  return count ?? 1;\n}\n" + name + "();\n"})
 		}
 		pull = weak("Default a count", "atLeast")
 		jobs = world.pullJobs(ctx, t, pull)
-		if notes := tmplChecksNotes(jobs["ur-mutation"]); jobs["ur-mutation"].Conclusion != computetest.FakeGitCiSuccess || len(notes) != 1 || !strings.HasPrefix(notes[0], "notice ") || !strings.Contains(notes[0], "StrykerJS") {
+		if notes := tmplChecksNotes(jobs["ur-mutation"]); jobs["ur-mutation"].Conclusion != computetest.FakeGitCiSuccess || !slices.Equal(notes, []string{
+			"notice src/cart.ts:12 StrykerJS: No test sees this change: LogicalOperator", "notice :0 StrykerJS: It found something. It holds nothing until you set it to."}) {
 			t.Fatalf("a surviving mutant on Cleo's change: %s with %q", jobs["ur-mutation"].Conclusion, notes)
 		}
 		world.merge(ctx, t, repository, pull.Number, tmplChecksCleo)
-		const workflow = ".github/workflows/ur-mutation.yml"
-		text := world.files(ctx, t, repository)[workflow]
-		held := regexp.MustCompile(`(?m)( stryker run .*?) \|\| \{.*$`).ReplaceAllString(text, "$1")
-		if held == text {
-			t.Fatalf("the workflow has no exception to drop:\n%s", text)
-		}
-		pull = world.propose(ctx, t, repository, "Hold a surviving mutant", map[string]string{workflow: held})
+		pull = world.propose(ctx, t, repository, "Hold a surviving mutant", map[string]string{settings: world.files(ctx, t, repository)[settings] + hold + "\n"})
 		world.pullJobs(ctx, t, pull)
 		world.merge(ctx, t, repository, pull.Number, tmplChecksCleo)
-		if jobs := world.pullJobs(ctx, t, weak("Default another count", "atMost")); jobs["ur-mutation"].Conclusion != computetest.FakeGitCiFailure {
-			t.Fatalf("a surviving mutant once the team holds it: %s", jobs["ur-mutation"].Conclusion)
+		job := world.pullJobs(ctx, t, weak("Default another count", "atMost"))["ur-mutation"]
+		if notes := tmplChecksNotes(job); job.Conclusion != computetest.FakeGitCiFailure || !slices.Equal(notes, []string{"notice src/cart.ts:17 StrykerJS: No test sees this change: LogicalOperator"}) {
+			t.Fatalf("a surviving mutant once the team holds it: %s with %q", job.Conclusion, notes)
 		}
 
 		// Monday's runs of the three programs work in private: no push, no pull request made or changed, no rule touched
@@ -183,6 +189,7 @@ func TestE2eUserTmpl6Notes(t *testing.T) {
 		if !strings.Contains(shown, "TypeScript and JavaScript/Biome/biome-check  findings  2 fixed, 0 left") {
 			t.Fatalf("ur program checks shows:\n%s", shown)
 		}
+		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplChecksCanary, "repository": repository, "finding": "Unexpected any. Specify", "setting": hold})
 		qualification.checkpoint(t, world.World)
 		qualification.finish(t)
 	})
@@ -273,6 +280,7 @@ func TestE2eUserTmpl7Pins(t *testing.T) {
 		pushes := len(world.git.Pushes())
 		world.runDue(ctx, t, tmplChecksTrigger, 2)
 		world.awaitOutcome(ctx, t, web.Program, sidecar.ProgramScheduleStopped)
+		world.reports.awaitStopped(ctx, t, mismatch)
 		if ran := world.host.ran("acme/web", "run"); len(ran) != 0 || len(world.git.Pushes()) != pushes {
 			t.Fatalf("a tampered Biome let the scheduled run make %d checks and %d pushes", len(ran), len(world.git.Pushes())-pushes)
 		}
@@ -316,6 +324,7 @@ func TestE2eUserTmpl7Pins(t *testing.T) {
 // acme/pipeline: a Python package with one unused variable.
 func tmplChecksPipeline() map[string]string {
 	return map[string]string{
+		"README.md":           "# pipeline\n\n" + tmplChecksCanary + "\n",
 		"pyproject.toml":      "[project]\nname = \"pipeline\"\nversion = \"1.0\"\n",
 		"encode/__init__.py":  "",
 		"encode/queue.py":     "def drain(items):\n    left = len(items)\n    return items\n",
@@ -324,10 +333,10 @@ func tmplChecksPipeline() map[string]string {
 }
 
 // TMPL-8, the part the product can do. The agent gets the goal, the reasons and what done is, in few plain words, then Ruff's own finding for each
-// failed attempt, three at most, with what is left of its budget. Without uv nothing is attempted.
+// failed attempt, three at most, with what is left of its budget. Without uv nothing is attempted, and the run says why it stopped.
 func TestE2eUserTmpl8Attempts(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-8 attempts", 3)
-	withTmplChecksWorld(t, "dana-agent", map[string]map[string]string{"pipeline": tmplChecksPipeline()}, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
+	withTmplChecksWorld(t, "dana-agent", map[string]map[string]string{"pipeline": tmplChecksPipeline(), "lab": tmplChecksPipeline()}, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		const repository, file = "acme/pipeline", "encode/queue.py"
 		result, preview := world.install(ctx, t, "guardrails", repository)
 		if result.Findings != 1 {
@@ -351,13 +360,18 @@ func TestE2eUserTmpl8Attempts(t *testing.T) {
 			t.Fatalf("the run asked %d times and kept %d results", len(asked), len(kept))
 		}
 		first := asked[0]
-		prompt := strings.Join([]string{first.Goal, first.Why, first.Done, first.Instructions}, "\n")
-		if first.Goal == "" || first.Why == "" || first.Done == "" || len(strings.Fields(prompt)) >= 250 {
-			t.Fatalf("the agent's instructions are %d words with goal %q, why %q and done %q", len(strings.Fields(prompt)), first.Goal, first.Why, first.Done)
+		plain := func(prompt string) {
+			t.Helper()
+			nags := regexp.MustCompile(`(?i:double.check|step by step|careful|make sure|very important)|\b[A-Z]{4,}\b`).FindAllString(prompt, -1)
+			if words := len(strings.Fields(prompt)); words >= 250 || len(nags) != 0 {
+				t.Fatalf("the agent's instructions are %d words and say %q:\n%s", words, nags, prompt)
+			}
 		}
-		if nags := regexp.MustCompile(`(?i:double.check|step by step|careful|make sure|very important)|\b[A-Z]{4,}\b`).FindAllString(prompt, -1); len(nags) != 0 {
-			t.Fatalf("the instructions say %q", nags)
+		// no bench measured this model, so its instructions are the goal
+		if first.Goal == "" || first.Why == "" || first.Done == "" || first.Instructions != first.Goal {
+			t.Fatalf("the agent has the goal %q, why %q, done %q and instructions %q", first.Goal, first.Why, first.Done, first.Instructions)
 		}
+		plain(strings.Join([]string{first.Goal, first.Why, first.Done, first.Instructions}, "\n"))
 		for i, variable := range []string{"left", "remaining"} {
 			for _, words := range []string{"F841", file, `"row":2`, "Local variable `" + variable + "` is assigned to but never used", `"applicability":"safe"`, "Remove assignment to unused variable `" + variable + "`"} {
 				if !strings.Contains(asked[i].Failure, words) {
@@ -373,6 +387,26 @@ func TestE2eUserTmpl8Attempts(t *testing.T) {
 			t.Fatalf("the attempts were told of $%d and $%d nano, %d and %d turns, until %s", first.RemainingNanoUsd, asked[1].RemainingNanoUsd, first.Turns, asked[1].Turns, first.Deadline)
 		}
 
+		// where the bench measured the template's own instructions, they are the same in a weak harness and a strong one
+		cells := tmplChecksCells(preview)
+		defer sidecar.SetProgramTemplateReleaseForTest(sidecar.ProgramTemplateReleaseForTest(), tmplChecksMeasured(t, cells))()
+		whole := ""
+		for _, cell := range cells {
+			cell.Template, cell.Manifest = "", ""
+			world.host.serveModel(cell)
+			measured := world.preview(t, "guardrails", "acme/lab")
+			if measured.Tests == nil || measured.Tests.Strength != cell.Strength || whole != "" && measured.Instructions != whole {
+				t.Fatalf("the instructions in a %s harness, measured %+v:\n%s\nand before:\n%s", cell.Strength, measured.Tests, measured.Instructions, whole)
+			}
+			whole = measured.Instructions
+		}
+		for _, heading := range []string{"Goal\n" + first.Goal, "Why\n" + first.Why, "Done\n" + first.Done, "Checks\n", "Ruff", "basedpyright", "import-linter"} {
+			if !strings.Contains(whole, heading) {
+				t.Fatalf("the instructions lack %q:\n%s", heading, whole)
+			}
+		}
+		plain(whole)
+
 		// three attempts that never fix it: each has the last one's failure, there is no fourth, and nothing is kept
 		names := []string{"left", "one", "two", "three", "four"}
 		world.host.fix = func(ctx context.Context, request sidecar.ProgramTemplateFixRequest, tree map[string]string) (map[string]string, error) {
@@ -386,13 +420,14 @@ func TestE2eUserTmpl8Attempts(t *testing.T) {
 			t.Fatalf("a run nobody could finish made %d attempts and kept %d results in all", len(asked), len(world.host.kept()))
 		}
 		for i, request := range asked {
-			if request.Attempt != i+1 || !strings.Contains(request.Failure, "`"+names[i]+"`") || request.RemainingNanoUsd != preview.RunNanoUsd-uint64(i)*tmplChecksAttemptNanoUsd {
-				t.Fatalf("attempt %d of 3 had %d nano dollars left and was given:\n%s", request.Attempt, request.RemainingNanoUsd, request.Failure)
+			if request.Attempt != i+1 || request.Instructions != whole || !strings.Contains(request.Failure, "`"+names[i]+"`") || request.RemainingNanoUsd != preview.RunNanoUsd-uint64(i)*tmplChecksAttemptNanoUsd {
+				t.Fatalf("attempt %d of 3 had %d nano dollars left and was given:\n%s\nwith the instructions:\n%s", request.Attempt, request.RemainingNanoUsd, request.Failure, request.Instructions)
 			}
 		}
 		qualification.checkpoint(t, world.World)
 
-		// build1 without uv: the scheduled run asks nobody for anything
+		// build1 without uv: the scheduled run stops for that and asks nobody for anything
+		const reason = "Tests can't run: uv isn't installed in " + tmplChecksRunner
 		without := func(missing bool) {
 			world.host.stateLock.Lock()
 			defer world.host.stateLock.Unlock()
@@ -401,12 +436,13 @@ func TestE2eUserTmpl8Attempts(t *testing.T) {
 		without(true)
 		pushes := len(world.git.Pushes())
 		world.runDue(ctx, t, tmplChecksTrigger, 3)
+		world.reports.awaitStopped(ctx, t, reason)
 		if len(world.host.asked()) != 5 || len(world.host.kept()) != 1 {
 			t.Fatal("a run with no uv still asked for a fix or kept a result")
 		}
 		// and an install's first run tells Dana why, changing nothing until uv is there
 		request, gate := world.approve(ctx, t, "ci-gate", repository)
-		if answer, err := world.laptop.app.Programs().Install(request); err == nil || !strings.Contains(err.Error(), "Tests can't run: uv isn't installed in "+tmplChecksRunner) {
+		if answer, err := world.laptop.app.Programs().Install(request); err == nil || !strings.Contains(err.Error(), reason) {
 			t.Fatalf("a first run with no uv answered %s: %v", answer, err)
 		}
 		if len(world.git.Pushes()) != pushes {
@@ -414,9 +450,35 @@ func TestE2eUserTmpl8Attempts(t *testing.T) {
 		}
 		without(false)
 		world.finish(ctx, t, request, gate)
+		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplChecksCanary, "repository": repository, "finding": "is assigned to but never used", "reason": "isn't installed in"})
 		qualification.checkpoint(t, world.World)
 		qualification.finish(t)
 	})
+}
+
+// The two ways a bench served the model the preview names, on this release's exact template.
+func tmplChecksCells(preview *sidecar.ProgramTemplatePreview) []sidecar.ProgramTemplateCell {
+	cells := []sidecar.ProgramTemplateCell{}
+	for _, strength := range []harnessbench.Strength{harnessbench.StrengthStrong, harnessbench.StrengthWeak} {
+		cells = append(cells, sidecar.ProgramTemplateCell{Template: preview.Template, Manifest: preview.Sha256, Model: preview.Model, ModelVersion: "1",
+			Strength: string(strength), HarnessVersion: "test", Serving: "local"})
+	}
+	return cells
+}
+
+// A bench's report in which the template's instructions did the model no harm in any of the cells. TMPL-16 measures one.
+func tmplChecksMeasured(t testing.TB, cells []sidecar.ProgramTemplateCell) []byte {
+	t.Helper()
+	metrics := sidecar.PickerMetrics{Goodput: 0.5, Behavioral: 0.5, Success: 1, NanoUsd: 60_000_000, NanoUsdPerPass: 10_000_000, MinutesPerPass: 1}
+	rows := []sidecar.ProgramTemplateMeasurement{}
+	for _, cell := range cells {
+		rows = append(rows, sidecar.ProgramTemplateMeasurement{Cell: cell, Fixture: "synthetic", Rounds: 3, Goal: metrics, Instructions: sidecar.ProgramTemplateArm{Metrics: metrics}})
+	}
+	report, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return report
 }
 
 // The linter a repository turned on itself.
@@ -495,7 +557,7 @@ func TestE2eUserTmpl9Marks(t *testing.T) {
 		if first := run(1); first.Review.Fixed != 20 {
 			t.Fatalf("the first run fixed %d", first.Review.Fixed)
 		}
-		if _, critic := row(); critic.State != "findings" || critic.Fixed != 20 || critic.Health.Reported != 20 || len(critic.Findings) != 20 {
+		if _, critic := row(); critic.State != "findings" || critic.Fixed != 20 || critic.Health.Reported != 20 || critic.Health.ActedOn != 0 || len(critic.Findings) != 20 {
 			t.Fatalf("after the first run: %+v", critic)
 		}
 		mark(0)
@@ -575,6 +637,9 @@ type tmplChecksGuarded struct {
 	// A colleague's change, and each note it gets.
 	change map[string]string
 	notes  []string
+	// What an agent's first attempt changes, and how the guard refuses it. None records another finding in the baseline.
+	attempt map[string]string
+	refusal string
 	// The file of the finding there before, mended, and the suite of the repository's language.
 	mended map[string]string
 	suite  string
@@ -603,10 +668,13 @@ func tmplChecksGuardedRepositories() []*tmplChecksGuarded {
 				"src/old.test.ts": "test(\"keeps the old\", () => expect(1).toBe(1));\n"},
 			mended: map[string]string{"src/old.ts": "export const old: number = 1;\nconsole.log(old);\n"}, suite: "Vitest",
 			installs: map[string][]string{".ur/guardrails/typescript-eslint.mjs": {`reportUnusedDisableDirectives: "error"`}, "eslint-suppressions.json": {"{}"}, ".dependency-cruiser.cjs": {"no-circular"}},
-			change:   map[string]string{"src/new.ts": "export const fresh = 1;\nlet n = 1; // eslint-disable-line no-alert\n"},
+			change: map[string]string{"src/new.ts": "export const fresh = 1;\nlet n = 1; // eslint-disable-line no-alert\n",
+				"src/knot.ts": "import { ring } from \"./ring\";\nexport const knot = () => ring;\n", "src/ring.ts": "import { knot } from \"./knot\";\nexport const ring = () => knot;\n"},
 			notes: []string{
 				"failure src/new.ts:2 eslint: Unused eslint-disable directive (no problems were reported from 'no-alert').",
 				"failure src/new.ts:2 eslint: Unused eslint-disable directive (no problems were reported from 'no-alert').",
+				"failure src/knot.ts:1 no-circular: src/knot.ts to src/ring.ts",
+				"failure src/ring.ts:1 no-circular: src/ring.ts to src/knot.ts",
 				"failure src/new.ts:1 Unused export: Nothing uses fresh",
 			},
 		},
@@ -615,8 +683,9 @@ func tmplChecksGuardedRepositories() []*tmplChecksGuarded {
 			files:  tmplChecksPipeline(),
 			mended: map[string]string{"encode/queue.py": "def drain(items):\n    return items\n"}, suite: "pytest",
 			installs: map[string][]string{"ruff.toml": {"RUF100", "PGH004"}, ".github/workflows/ur-guardrails.yml": {"--baselinemode=lock"}},
-			change:   map[string]string{"encode/fresh.py": "import os  # noqa\n\n\ndef fresh():\n    count: int = None\n    return count\n"},
+			change:   map[string]string{"encode/fresh.py": "import os  # noqa\n\n\ndef fresh():\n    count: int = None  # noqa: E501\n    return count\n"},
 			notes: []string{
+				"failure encode/fresh.py:5 Ruff (RUF100): encode/fresh.py:5:1: RUF100 Unused `noqa` directive (unused: `E501`)",
 				"failure encode/fresh.py:1 Ruff (PGH004): encode/fresh.py:1:1: PGH004 Use specific rule codes when using `noqa`",
 				"failure encode/fresh.py:5 basedpyright: - error: \"None\" is not assignable to \"int\" (reportAssignmentType)",
 				"failure encode/fresh.py:4 vulture: unused function 'fresh' (60% confidence)",
@@ -645,6 +714,9 @@ func tmplChecksGuardedRepositories() []*tmplChecksGuarded {
 			installs: map[string][]string{".ur/guardrails/detekt.yml": {"maxIssues: -1"}},
 			change:   map[string]string{"app/New.kt": "val fresh = 2 * 90\n"},
 			notes:    []string{"failure app/New.kt:1 detekt: This expression contains a magic number. [MagicNumber]"},
+			// no Kotlin tool reports an unused suppression, so the guard counts each new one
+			attempt: map[string]string{"app/Old.kt": "@Suppress(\"MagicNumber\")\nval old = 3 * 60\n"},
+			refusal: "Refused: your change adds `@Suppress(\"MagicNumber\")` at app/Old.kt:1. Fix the finding, or leave it and say why.",
 		},
 	}
 }
@@ -724,26 +796,35 @@ func TestE2eUserTmpl10Guardrails(t *testing.T) {
 				t.Fatalf("%s's baseline records %d findings of %d", repository, count, row.findings)
 			}
 
-			// a change's own findings, on its lines
-			pull := world.propose(ctx, t, repository, "Something new", row.change)
+			// a change's own findings on its lines, one it records in the baseline instead among them
+			tool := row.tools[len(row.tools)-1]
+			recorded[tool] = append(recorded[tool], "another")
+			change := maps.Clone(row.change)
+			change[baseline] = tmplChecksRequest(t, recorded) + "\n"
+			pull := world.propose(ctx, t, repository, "Something new", change)
 			job := world.pullJobs(ctx, t, pull)["ur-guardrails"]
-			if notes := tmplChecksNotes(job); job.Conclusion != computetest.FakeGitCiFailure || !slices.Equal(notes, row.notes) {
+			want := append([]string{"failure " + baseline + ":0 Guardrails: The baseline of " + tool + " may only fall"}, row.notes...)
+			if notes := tmplChecksNotes(job); job.Conclusion != computetest.FakeGitCiFailure || !slices.Equal(notes, want) {
 				t.Fatalf("the change to %s: %s with\n%s\n%s", repository, job.Conclusion, strings.Join(notes, "\n"), job.Log)
 			}
 		}
 
-		// the baseline of acme/api may fall and never grow, and a change without it fails
+		// cargo-deny names no line, so what it bans fails the whole job
+		manifest := world.files(ctx, t, "acme/engine")["Cargo.toml"]
+		job := world.pullJobs(ctx, t, world.propose(ctx, t, "acme/engine", "Any version", map[string]string{"Cargo.toml": manifest + "\n[dependencies]\nserde = \"*\"\n"}))["ur-guardrails"]
+		if notes := tmplChecksNotes(job); job.Conclusion != computetest.FakeGitCiFailure || len(notes) != 0 || !strings.Contains(job.Log, "found 1 wildcard dependency for crate 'serde'") {
+			t.Fatalf("a wildcard dependency: %s with %q\n%s", job.Conclusion, notes, job.Log)
+		}
+
+		// the baseline of acme/api may fall, and a change without it fails
 		held := map[string][]string{}
 		if err := json.Unmarshal([]byte(world.files(ctx, t, "acme/api")[baseline]), &held); err != nil {
 			t.Fatal(err)
 		}
-		grown, shrunk := maps.Clone(held), maps.Clone(held)
-		grown["golangci-lint"] = append(slices.Clone(held["golangci-lint"]), "another")
-		shrunk["golangci-lint"] = []string{}
+		held["golangci-lint"] = []string{}
 		for _, row := range []struct{ title, text, note string }{
-			{"Record another finding", tmplChecksRequest(t, grown) + "\n", "failure " + baseline + ":0 Guardrails: The baseline of golangci-lint may only fall"},
-			{"Drop the baseline", "", "failure :0 Guardrails: " + baseline + " is missing"},
-			{"Record a fix", tmplChecksRequest(t, shrunk) + "\n", ""},
+			{title: "Drop the baseline", note: "failure :0 Guardrails: " + baseline + " is missing"},
+			{title: "Record a fix", text: tmplChecksRequest(t, held) + "\n"},
 		} {
 			job := world.pullJobs(ctx, t, world.propose(ctx, t, "acme/api", row.title, map[string]string{baseline: row.text}))["ur-guardrails"]
 			if notes := strings.Join(tmplChecksNotes(job), "\n"); notes != row.note || (job.Conclusion == computetest.FakeGitCiSuccess) != (row.note == "") {
@@ -751,20 +832,23 @@ func TestE2eUserTmpl10Guardrails(t *testing.T) {
 			}
 		}
 
-		// Monday's run in each language: an agent that records its finding instead of fixing it is refused, then fixes it,
-		// and the run ends on that language's own suite with the baseline as it was
+		// Monday's run in each language: an agent that records its finding instead of fixing it, or suppresses it, is
+		// refused, then fixes it, and the run ends on that language's own suite with the baseline as it was
 		const recorded = "another finding\n"
 		world.host.fix = func(ctx context.Context, request sidecar.ProgramTemplateFixRequest, tree map[string]string) (map[string]string, error) {
-			if request.Attempt == 1 {
-				tree[baseline] += recorded
-				return tree, nil
-			}
-			tree[baseline] = strings.TrimSuffix(tree[baseline], recorded)
 			for _, row := range guarded {
-				for name, text := range row.mended {
-					if _, ok := tree[name]; ok {
-						tree[name] = text
-					}
+				// each repository's finding is in a file of its own
+				if !slices.ContainsFunc(slices.Collect(maps.Keys(row.mended)), func(name string) bool { return tree[name] != "" }) {
+					continue
+				}
+				switch {
+				case request.Attempt == 1 && row.attempt != nil:
+					maps.Copy(tree, row.attempt)
+				case request.Attempt == 1:
+					tree[baseline] += recorded
+				default:
+					tree[baseline] = strings.TrimSuffix(tree[baseline], recorded)
+					maps.Copy(tree, row.mended)
 				}
 			}
 			return tree, nil
@@ -774,18 +858,21 @@ func TestE2eUserTmpl10Guardrails(t *testing.T) {
 		for _, row := range guarded {
 			world.awaitOutcome(ctx, t, programs["acme/"+row.name], sidecar.ProgramScheduleCompleted)
 		}
-		refused := 0
+		refused, refusals := map[string]int{}, map[string]int{}
+		for _, row := range guarded {
+			refusals[cmp.Or(row.refusal, "Refused: your change edits the check configuration at "+baseline+". Propose it separately.")]++
+		}
 		for _, request := range world.host.asked() {
-			if request.Attempt == 2 && request.Failure == "Refused: your change edits the check configuration at "+baseline+". Propose it separately." {
-				refused++
+			if request.Attempt == 2 {
+				refused[request.Failure]++
 			}
 		}
 		kept := map[string]*tmplChecksRun{}
 		for _, run := range world.host.kept() {
 			kept[run.Target.Scope.Repository] = run
 		}
-		if refused != len(guarded) || len(world.host.asked()) != 2*len(guarded) || len(kept) != len(guarded) || len(world.git.Pushes()) != pushes {
-			t.Fatalf("the six runs were refused %d baselines in %d attempts, kept %d results and pushed %d times", refused, len(world.host.asked()), len(kept), len(world.git.Pushes())-pushes)
+		if !maps.Equal(refused, refusals) || len(world.host.asked()) != 2*len(guarded) || len(kept) != len(guarded) || len(world.git.Pushes()) != pushes {
+			t.Fatalf("the six runs were refused %v in %d attempts, kept %d results and pushed %d times", refused, len(world.host.asked()), len(kept), len(world.git.Pushes())-pushes)
 		}
 		for _, row := range guarded {
 			repository := "acme/" + row.name
@@ -797,6 +884,7 @@ func TestE2eUserTmpl10Guardrails(t *testing.T) {
 				t.Fatalf("the run on %s never ran %s", repository, row.suite)
 			}
 		}
+		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplChecksCanary, "repository": "acme/engine", "finding": "This expression contains a magic number", "refusal": "Refused: your change"})
 		qualification.checkpoint(t, world.World)
 		qualification.finish(t)
 	})

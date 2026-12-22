@@ -26,7 +26,7 @@ import (
 // device-pinned TLS stand in for ACME issuance.
 func TestE2eQuotaDowngradeAndRenewal(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		names := newQuotaDowngradeNames(t, "quota-renewal", 1)
+		names := newQuotaDowngradeNames(t, "quota-renewal", 1, nil)
 		defer names.close()
 		ctx, world, network := names.ctx, names.world, names.network
 		renew := func() {
@@ -66,9 +66,11 @@ type quotaDowngradeNames struct {
 	closes  []func()
 }
 
-func newQuotaDowngradeNames(t testing.TB, name string, deviceCount int) *quotaDowngradeNames {
+// The network of name on deviceCount devices, in a world of its own that closing hears unless it is nil.
+func newQuotaDowngradeNames(t testing.TB, name string, deviceCount int, closing *caseClose) *quotaDowngradeNames {
 	t.Helper()
 	settings := DefaultWorldSettings()
+	settings.CaseClose = closing
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockTlsedge, WorldBlockDns, WorldBlockDnsedge}
 	settings.T3 = sidecart3.DefaultT3WorldSettings()
 	settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal

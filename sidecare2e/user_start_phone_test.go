@@ -6,65 +6,46 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"io"
+	"maps"
 	"net/http"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	serverapi "github.com/urnetwork/server/api"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// START-1 on Community: Dana signs up in the app and her phone is the network's first device, which signs the genesis
-// and holds the only store. With chaos the answer to her enrollment's binding is lost once.
-func runUserStart1Island(t *testing.T, run *userVariantRun) {
+// START-1: Dana signs up in the app and her phone is the network's first device, which signs the genesis and holds the
+// only keys. On hosted api keeps the log and the services keep her sealed content; on Community her phone keeps both on
+// an island of its own. With chaos the answers to both requests of her enrollment are lost once.
+func runUserStart1(t *testing.T, run *userVariantRun) {
+	t.Helper()
 	cuts := []string{}
 	if run.Chaos {
-		cuts = append(cuts, userStart1BindPath)
+		cuts = append(cuts, userStart1MintPath, userStart1BindPath)
 	}
-	runUserStart1IslandPhone(t, run, cuts)
-}
-
-// The two requests of an enrollment: the phone's own client, minted by the app's, and its signed binding.
-const (
-	userStart1MintPath = "/network/auth-client"
-	userStart1BindPath = "/sidecar/bind"
-)
-
-// START-1's cut enrollment on its own: api records the binding and its answer is lost, Dana taps again where the app
-// says it failed, and the network ends with one client and one sidecar id.
-func TestE2eUserStart1IslandEnrollmentResumesAfterTheBind(t *testing.T) {
-	runUserStart1IslandPhone(t, nil, []string{userStart1BindPath})
-}
-
-// The same after the mint, whose lost answer leaves a client no one holds.
-func TestE2eUserStart1IslandEnrollmentResumesAfterTheMint(t *testing.T) {
-	t.Skip("not run: a repeated POST /network/auth-client makes a second client, since api takes a child's client_public_key, " +
-		"which would name the first one, only with forward_only")
-	runUserStart1IslandPhone(t, nil, []string{userStart1MintPath})
-}
-
-func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cuts []string) {
-	t.Helper()
 	closing := newCaseClose(t, "START-1", nil)
+	hosted := run.Variant == userVariantHosted
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
-		settings := DefaultUserVariantSettings(userVariantIsland)
-		settings.Blocks = userMailWorldBlocks()
-		settings.PhoneComponents = []string{sdk.SidecarComponentEvs, sdk.SidecarComponentMail}
-		settings.Configure = append(settings.Configure, func(settings *WorldSettings) {
-			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
-		}, closing.join)
-		world := newUserVariantBase(t, settings)
-		ctx, cancel := world.World.StepContext(t.Context(), 5*time.Minute)
+		world := newUserStart1Base(t, closing, run.Variant)
+		ctx, cancel := world.World.StepContext(t.Context(), 6*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
 		networkId := world.Network.NetworkId
@@ -91,15 +72,13 @@ func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cuts []string) 
 			}
 			acted += 1
 		}
-		if run != nil {
-			run.AddFaults(acted)
-		}
+		run.AddFaults(acted)
 		want := userEnrollmentCount{identities: 1, bindings: 1, children: 1}
 		requireUserEnrollmentCount(ctx, t, networkId, want)
 		world.StandPhone(ctx, t)
 		core := phone.app.Core()
 		original := core.Identity()
-		binding := requireUserStart1IslandGenesis(ctx, t, world, phone)
+		binding := requireUserStart1Genesis(ctx, t, world, phone)
 		token := requireUserStart1Token(ctx, t, world, phone, binding)
 
 		// what Dana keeps to herself
@@ -120,7 +99,7 @@ func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cuts []string) 
 		}
 		privacy.Capture.Forbid("recovery words", words)
 		keyHash := userStart5SubmittedKeyHash(t, words)
-		userRecoveryWait(ctx, t, "the island's signed binding of the recovery code", func() (bool, error) {
+		userRecoveryWait(ctx, t, "the phone's signed binding of the recovery code", func() (bool, error) {
 			row := core.ConfigFollower().Client().VerifiedState().CurrentBinding(world.Network.MemberId())
 			return row != nil && bytes.Equal(row.GetKeySha256(), keyHash) && bytes.Equal(row.GetSigner(), original.SidecarId.Bytes()), nil
 		})
@@ -143,13 +122,17 @@ func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cuts []string) 
 		userVariantResult(ctx, t, "write a note", func(callback sdk.SidecarResultCallback) {
 			phone.app.GetEvs().Write(repoId, "note.txt", []byte(note), "", callback)
 		})
-		kept := func(t testing.TB) {
+		same := func(t testing.TB) {
 			t.Helper()
 			identity := phone.app.Core().Identity()
 			if identity == nil || identity.SidecarId != original.SidecarId || identity.ClientId != original.ClientId || identity.Generation != original.Generation ||
 				!bytes.Equal(identity.IdentityPublicKey, original.IdentityPublicKey) {
 				t.Fatal("the reopened app has another identity")
 			}
+		}
+		kept := func(t testing.TB) {
+			t.Helper()
+			same(t)
 			if file := userFindRead(ctx, t, phone.app.GetEvs(), repoId, "note.txt", 0); string(file.Data) != note {
 				t.Fatal("the reopened app lost Dana's note")
 			}
@@ -167,8 +150,12 @@ func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cuts []string) 
 		phone.app = openUserSdkApp(t, phone)
 		s12SdkResult(ctx, t, "unlock with no network", func(callback sdk.SidecarResultCallback) { phone.app.Unlock("", callback) })
 		userRecoveryWait(ctx, t, "the app's enrolled core with no network", func() (bool, error) { return phone.app.Core() != nil && phone.app.Core().Identity() != nil, nil })
-		world.StandPhone(ctx, t)
-		kept(t)
+		same(t)
+		if !hosted {
+			// her own store is on the phone, so all of it is there; what hosted keeps she reads again once she is back
+			world.StandPhone(ctx, t)
+			kept(t)
+		}
 		closing.Screens().Showed("phone", "state with no network", phone.app.GetState())
 		closing.Screens().Says("phone", "state with no network", string(sidecar.SidecarStateOffline))
 		if state := phone.app.GetState(); state == string(sidecar.SidecarStateOnline) || state == string(sidecar.SidecarStateUnenrolled) {
@@ -176,6 +163,7 @@ func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cuts []string) 
 		}
 		world.Ingress.SetOffline(userVariantPhone, false)
 		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
+		world.StandPhone(ctx, t)
 		kept(t)
 		requireUserEnrollmentCount(ctx, t, networkId, want)
 		if minted := len(world.Ingress.Calls(userVariantPhone, "api", "/network/auth-client")); minted != opened {
@@ -183,16 +171,24 @@ func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cuts []string) 
 		}
 		requireUserStart1Push(ctx, t, binding.ClientId, pushToken)
 
-		// The server never had a say in the genesis: it was asked for none, and holds no log, content or key. That is
-		// also Community's answer to an api that serves another genesis than the network's.
-		if calls := world.Ingress.Calls(userVariantPhone, "api", "/network/config"); len(calls) != 0 {
-			t.Errorf("the island's phone asked api for its config: %+v", calls)
-		}
-		if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
-			t.Errorf("the island's content left the phone: %+v", calls)
-		}
-		if tip := world.HostedTip(ctx, t); tip != 0 {
-			t.Errorf("api holds a log to %d", tip)
+		tip := world.HostedTip(ctx, t)
+		content := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...)
+		if hosted {
+			if tip == 0 || len(content) == 0 {
+				t.Errorf("api holds a log to %d and the services took %d requests", tip, len(content))
+			}
+		} else {
+			// The server never had a say in the genesis: it was asked for none, and holds no log, content or key. That is
+			// also Community's answer to an api that serves another genesis than the network's.
+			if calls := world.Ingress.Calls(userVariantPhone, "api", "/network/config"); len(calls) != 0 {
+				t.Errorf("the island's phone asked api for its config: %+v", calls)
+			}
+			if len(content) != 0 {
+				t.Errorf("the island's content left the phone: %+v", content)
+			}
+			if tip != 0 {
+				t.Errorf("api holds a log to %d", tip)
+			}
 		}
 		privacy.Check(ctx, t)
 
@@ -214,10 +210,10 @@ func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cuts []string) 
 		})
 		closing.Screens().Says("phone", "addresses", address)
 		closing.expect(&caseNetwork{
-			network: world.Network, client: phone.app.Core().ConfigFollower().Client(), community: true,
+			network: world.Network, client: phone.app.Core().ConfigFollower().Client(), community: !hosted,
 			deviceNames: map[sidecar.Id]string{original.SidecarId: "phone"},
 			files: []*caseRepoFile{{repo: phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())), path: "note.txt",
-				versions: []*caseFileWrite{{"phone", len(note)}}}},
+				versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(note)}}}},
 			statements: []string{"recovery_bind by phone", "key_register by phone", "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone",
 				"repo_create(vault) by phone", "repo_create by phone"},
 		})
@@ -232,11 +228,247 @@ func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cuts []string) 
 		if phone.app.GetSidecarId() != nil {
 			t.Fatal("the app shows an identity whose key it lost")
 		}
-		requireUserEnrollmentCount(ctx, t, networkId, want)
-		if run != nil {
-			run.Complete()
+		// it offers her the recovery code, and the 12 words she kept bring back the same device and all it holds
+		if result := submitUserStart1RecoveryWords(ctx, t, phone.app, []byte("not the words Dana wrote down")); result.Ok {
+			t.Fatal("other words opened the phone")
 		}
+		if result := submitUserStart1RecoveryWords(ctx, t, phone.app, words); !result.Ok {
+			t.Fatalf("Dana's recovery code did not open her phone: %s (%s)", result.Message, result.Code)
+		}
+		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
+		world.StandPhone(ctx, t)
+		kept(t)
+		requireUserEnrollmentCount(ctx, t, networkId, want)
+		run.Complete()
 	})
+}
+
+// The two requests of an enrollment: the phone's own client, minted by the app's, and its signed binding.
+const (
+	userStart1MintPath = "/network/auth-client"
+	userStart1BindPath = "/sidecar/bind"
+)
+
+// START-1's services, their front and Dana's app before she has an account.
+func newUserStart1Base(t testing.TB, closing *caseClose, variant string) *userVariantWorld {
+	t.Helper()
+	settings := DefaultUserVariantSettings(variant)
+	settings.Laptop = false // her phone is the network's first device
+	settings.Blocks = userMailWorldBlocks()
+	settings.PhoneComponents = []string{sdk.SidecarComponentEvs, sdk.SidecarComponentMail}
+	settings.Configure = append(settings.Configure, func(settings *WorldSettings) {
+		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
+	}, closing.join)
+	return newUserVariantBase(t, settings)
+}
+
+// The enrollment cut after each of its requests: the first answer of every one the phone makes, from the mint to the
+// network's first config, never arrives. Dana taps again where the app says it failed, and the network ends with one
+// client, one sidecar id and one genesis, the phone's.
+func TestE2eUserStart1EnrollmentResumesAfterEachCut(t *testing.T) {
+	variant := userVariantOfEnv(t, userVariantHosted, userVariantIsland)
+	reportUserCase(t, "START-1", variant)
+	closing := newCaseClose(t, "START-1", nil)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		world := newUserStart1Base(t, closing, variant)
+		ctx, cancel := world.World.StepContext(t.Context(), 5*time.Minute)
+		defer cancel()
+		world.SignUp(ctx, t)
+		phone := world.NewPhone(ctx, t)
+		cuts := world.Ingress.AddFault(userVariantFault{Device: userVariantPhone, FirstOfEach: true})
+		// the mint and the binding each fail a tap; what the app reads before them may fail one more each
+		taps := enrollUserStart1Phone(ctx, t, phone, 8)
+		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
+		world.StandPhone(ctx, t)
+		cut := cuts.Stop()
+		lost := map[string]bool{}
+		for _, call := range world.Ingress.Calls(userVariantPhone, "", "") {
+			if call.Fault == "lost" {
+				lost[call.Method+" "+call.Path] = true
+			}
+		}
+		t.Logf("%d taps enrolled the phone after %d lost answers: %v", taps, cut, slices.Sorted(maps.Keys(lost)))
+		want := []string{http.MethodPost + " " + userStart1MintPath, http.MethodPost + " " + userStart1BindPath}
+		if variant == userVariantHosted {
+			want = append(want, http.MethodPost+" /network/config/projection")
+		}
+		for _, call := range want {
+			if !lost[call] {
+				t.Errorf("the answer to %s was not lost", call)
+			}
+		}
+		requireUserEnrollmentCount(ctx, t, world.Network.NetworkId, userEnrollmentCount{identities: 1, bindings: 1, children: 1})
+		requireUserStart1Genesis(ctx, t, world, phone)
+		closeUserStart1Note(ctx, t, closing, world, phone)
+	})
+}
+
+// The api answers with another genesis than the network's, one a whole key of its own signed for the same network and
+// member. The phone, anchored on what it signed itself, refuses it: it raises the alarm, judges nothing on that log and
+// enrolls nowhere else. With an honest api again it stands where it was.
+func TestE2eUserStart1RefusesAnotherGenesis(t *testing.T) {
+	reportUserCase(t, "START-1", userVariantHosted)
+	closing := newCaseClose(t, "START-1", nil)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		world := newUserStart1Base(t, closing, userVariantHosted)
+		ctx, cancel := world.World.StepContext(t.Context(), 5*time.Minute)
+		defer cancel()
+		world.SignUp(ctx, t)
+		phone := world.NewPhone(ctx, t)
+		enrollUserSdkPhone(ctx, t, phone)
+		world.StandPhone(ctx, t)
+		original := phone.app.Core().Identity()
+		anchor, err := phone.app.Core().Anchor()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := phone.app.CloseAndWait(ctx); err != nil {
+			t.Fatalf("close the app: %v", err)
+		}
+
+		if err := closing.Surprises().Expect("the api serves another genesis, which the phone must raise on each page that carries it",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+"\\b", 1, 1000); err != nil {
+			t.Fatal(err)
+		}
+		another := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, world.NetworkId(), world.Network.MemberId(), sidecar.NewId())
+		served := serveUserStart1Genesis(t, world, another.SignedGenesis())
+		phone.app = openUserSdkApp(t, phone)
+		alarms := make(chan string, 16)
+		sub := phone.app.AddEventListener(userSdkEventListener(func(event *sdk.SidecarEvent) {
+			if event.Kind == string(sidecar.SidecarEventHeadAlarm) {
+				select {
+				case alarms <- event.HeadAlarm:
+				default:
+				}
+			}
+		}))
+		defer sub.Close()
+		s12SdkResult(ctx, t, "unlock against the other genesis", func(callback sdk.SidecarResultCallback) { phone.app.Unlock("", callback) })
+		userRecoveryWait(ctx, t, "the phone's refusal of the other genesis", func() (bool, error) {
+			core := phone.app.Core()
+			if core == nil || core.ConfigFollower() == nil {
+				return false, nil
+			}
+			return core.ConfigFollower().Status().State == sidecar.SidecarConfigFollowerRefused, nil
+		})
+		if served.Load() == 0 {
+			t.Fatal("the api never served the other genesis")
+		}
+		select {
+		case alarm := <-alarms:
+			if alarm != string(sidecar.SidecarHeadAlarmFork) {
+				t.Errorf("the phone raised %q for another genesis", alarm)
+			}
+		case <-ctx.Done():
+			t.Fatal("the phone raised no alarm for another genesis")
+		}
+		core := phone.app.Core()
+		if held, err := core.Anchor(); err != nil || !bytes.Equal(held.GenesisSha256, anchor.GenesisSha256) {
+			t.Fatalf("the phone moved off its own genesis: %v", err)
+		}
+		if _, err := core.ConfigFollower().WaitStanding(ctx); !errors.Is(err, sidecar.ErrSidecarConfigRefused) {
+			t.Fatalf("the phone judges by a refused log: %v", err)
+		}
+		callback, results := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
+		phone.app.GetEvs().CreateRepo("general", "on another genesis", false, callback)
+		if answer := <-results; answer.Error == nil && answer.Result != nil && answer.Result.Ok {
+			t.Error("the phone made a repo on a refused log")
+		}
+		if identity := core.Identity(); identity.SidecarId != original.SidecarId || identity.ClientId != original.ClientId {
+			t.Error("the other genesis changed the phone's identity")
+		}
+		requireUserEnrollmentCount(ctx, t, world.Network.NetworkId, userEnrollmentCount{identities: 1, bindings: 1, children: 1})
+
+		// the api is honest again
+		if err := phone.app.CloseAndWait(ctx); err != nil {
+			t.Fatalf("close the app that refused: %v", err)
+		}
+		world.World.T3().Api().SetApiHook(nil)
+		phone.app = openUserSdkApp(t, phone)
+		s12SdkResult(ctx, t, "unlock against the honest api", func(callback sdk.SidecarResultCallback) { phone.app.Unlock("", callback) })
+		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
+		world.StandPhone(ctx, t)
+		requireUserStart1Genesis(ctx, t, world, phone)
+		closeUserStart1Note(ctx, t, closing, world, phone)
+	})
+}
+
+// Every page of the log api answers names signedGenesis as the network's, until its hook is taken away. Answers how
+// many did.
+func serveUserStart1Genesis(t testing.TB, world *userVariantWorld, signedGenesis []byte) *atomic.Int64 {
+	t.Helper()
+	served := &atomic.Int64{}
+	api := world.World.T3().Api()
+	api.SetApiHook(func(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
+		reply, err := serve()
+		if err != nil || request.Method != http.MethodGet || request.URL.Path != "/network/config/projection" || reply.StatusCode != http.StatusOK {
+			return reply, err
+		}
+		body, err := io.ReadAll(reply.Body)
+		reply.Body.Close()
+		page := map[string]json.RawMessage{}
+		if err != nil || json.Unmarshal(body, &page) != nil {
+			return nil, errors.New("api answered no page of the log")
+		}
+		if page["genesis"], err = json.Marshal(signedGenesis); err != nil {
+			return nil, err
+		}
+		if body, err = json.Marshal(page); err != nil {
+			return nil, err
+		}
+		reply.Body = io.NopCloser(bytes.NewReader(body))
+		reply.ContentLength = int64(len(body))
+		reply.Header.Set("Content-Length", strconv.Itoa(len(body)))
+		served.Add(1)
+		return reply, nil
+	})
+	t.Cleanup(func() { api.SetApiHook(nil) })
+	return served
+}
+
+// Dana writes one note on her enrolled phone, and the case ends with it: its shared close.
+func closeUserStart1Note(ctx context.Context, t testing.TB, closing *caseClose, world *userVariantWorld, phone *userSdkPhone) {
+	t.Helper()
+	capture := world.World.T3().Net().Capture()
+	note := capture.CanaryText("Dana's note")
+	closing.Plant(capture, "note", note)
+	repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
+		phone.app.GetEvs().CreateRepo("general", "notes", false, callback)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	userVariantResult(ctx, t, "write a note", func(callback sdk.SidecarResultCallback) {
+		phone.app.GetEvs().Write(repoId, "note.txt", []byte(note), "", callback)
+	})
+	file := userFindRead(ctx, t, phone.app.GetEvs(), repoId, "note.txt", 0)
+	closing.Screens().Showed("phone", "note", string(file.Data))
+	closing.Screens().Says("phone", "note", note)
+	closing.expect(&caseNetwork{
+		network: world.Network, client: phone.app.Core().ConfigFollower().Client(), community: world.Settings.Variant != userVariantHosted,
+		deviceNames: map[sidecar.Id]string{phone.app.Core().Identity().SidecarId: "phone"},
+		files: []*caseRepoFile{{repo: phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())), path: "note.txt",
+			versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(note)}}}},
+		statements: []string{"repo_create by phone"},
+	})
+	closing.finish(ctx, t)
+}
+
+// Dana types words where the app that lost its key asks for her recovery code.
+func submitUserStart1RecoveryWords(ctx context.Context, t testing.TB, app *sdk.Sidecar, words []byte) *sdk.SidecarResult {
+	t.Helper()
+	callback, results := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
+	app.UnlockWithRecoveryCode(bytes.Clone(words), callback)
+	select {
+	case answer := <-results:
+		if answer.Error != nil || answer.Result == nil {
+			t.Fatalf("the app did not answer the recovery code: %v", answer.Error)
+		}
+		return answer.Result
+	case <-ctx.Done():
+		t.Fatalf("the app did not answer the recovery code: %v", ctx.Err())
+		return nil
+	}
 }
 
 // The states the app went through, each once in a row.
@@ -297,8 +529,9 @@ func enrollUserStart1Phone(ctx context.Context, t testing.TB, phone *userSdkPhon
 	}
 }
 
-// The phone's island names it as the network's first device, and Dana as its owner; api knows its binding alone.
-func requireUserStart1IslandGenesis(ctx context.Context, t testing.TB, world *userVariantWorld, phone *userSdkPhone) *model.SidecarCurrentClient {
+// The genesis the phone follows names it as the network's first device and Dana as its owner, under the phone's own key;
+// api knows the phone's one binding.
+func requireUserStart1Genesis(ctx context.Context, t testing.TB, world *userVariantWorld, phone *userSdkPhone) *model.SidecarCurrentClient {
 	t.Helper()
 	core := phone.app.Core()
 	identity, state := core.Identity(), core.ConfigFollower().Client().VerifiedState()
@@ -308,7 +541,7 @@ func requireUserStart1IslandGenesis(ctx context.Context, t testing.TB, world *us
 		!bytes.Equal(genesis.GetOwnerMemberId(), memberId.Bytes()) || !bytes.Equal(genesis.GetOwnerIdentityPublicKey(), identity.IdentityPublicKey) ||
 		len(members) != 1 || members[0] != memberId || len(sidecars) != 1 || sidecars[0] != identity.SidecarId ||
 		state.Member(memberId).GetRole() != bridge.MemberRole_MEMBER_ROLE_OWNER {
-		t.Fatal("the island's genesis does not name Dana and her phone alone")
+		t.Fatal("the network's genesis does not name Dana and her phone alone")
 	}
 	bindings, err := model.GetSidecarCurrentClients(ctx, []server.Id{server.Id(identity.SidecarId)})
 	if err != nil {
@@ -345,8 +578,33 @@ func requireUserStart1Token(ctx context.Context, t testing.TB, world *userVarian
 			t.Fatalf("%s answered the phone's token %d", path, status)
 		}
 	}
+	// and every other route server's own table keeps from a sidecar's token
+	refused := 0
+	for _, route := range serverapi.Routes() {
+		if !route.RefusesStrictExpCredentials() {
+			continue
+		}
+		path := userStart1RouteNoise.Replace(userStart1RouteParameter.ReplaceAllString(route.Pattern(), server.NewId().String()))
+		status, _, err := api.Call(ctx, route.Method(), path, "Bearer "+token, nil)
+		if err != nil {
+			t.Fatalf("call %s %s: %v", route.Method(), path, err)
+		}
+		if status != http.StatusForbidden {
+			t.Errorf("%s %s answered the phone's token %d", route.Method(), path, status)
+		}
+		refused += 1
+	}
+	if refused < 100 {
+		t.Fatalf("server's table keeps only %d routes from a sidecar's token", refused)
+	}
 	return token
 }
+
+// A route pattern's parameters and its escaped characters, which an address has none of.
+var (
+	userStart1RouteParameter = regexp.MustCompile(`\([^()]*\)`)
+	userStart1RouteNoise     = strings.NewReplacer(`\`, "", "$", "", "^", "", "?", "")
+)
 
 // Burner's first run: mail on, then Dana's address, which she approves where the app asks her to.
 func makeUserStart1Address(ctx context.Context, t testing.TB, app *sdk.Sidecar, localPart string) string {

@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -106,6 +107,8 @@ type userImportRoomWorld struct {
 
 	stateLock sync.Mutex
 	rooms     map[*enclaveRoom]*userImportRoom
+	// What stands for the rooms' disks, removed once the world has closed: a case reads a room's files after it ended.
+	directories []string
 	// What the phone answers a Get's approval, approve where empty.
 	getVerdict string
 	// Whether the rooms made now are the person's own agents' enclaves and no import's.
@@ -139,6 +142,7 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	t.Helper()
 	self := &userImportRoomWorld{settings: settings, markers: filepath.Join(t.TempDir(), "markers"),
 		rooms: map[*enclaveRoom]*userImportRoom{}, names: map[sidecar.Id]string{}}
+	t.Cleanup(func() { self.removeDirectories(t) })
 	openUserFlHarnessPaths(t)
 	logToolFailures(t)
 	self.newGitHost(t)
@@ -166,6 +170,32 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 			t.Errorf("the git host was asked for what it doesn't serve: %v", err)
 		}
 	})
+}
+
+// A directory of the rooms' own.
+func (self *userImportRoomWorld) newDirectory(prefix string) (string, error) {
+	directory, err := os.MkdirTemp("", prefix)
+	if err != nil {
+		return "", err
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.directories = append(self.directories, directory)
+	return directory, nil
+}
+
+func (self *userImportRoomWorld) removeDirectories(t testing.TB) {
+	t.Helper()
+	directories := func() []string {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return slices.Clone(self.directories)
+	}()
+	for _, directory := range directories {
+		if err := os.RemoveAll(directory); err != nil {
+			t.Errorf("remove a room's disk: %v", err)
+		}
+	}
 }
 
 // Logs why each tool call of the process failed, until the test ends: the harness that made the call is not told.
@@ -274,6 +304,7 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 	}
 	self.compute = newExtendedDirectComputeWorld(t, ctx, world, &directFixtureClock{}, &directComputeExtension{
 		policy: func(policy *sidecar.ComputePolicy) {
+			self.enclaves.pinRooms(policy)
 			// what a person reads before their first import, and Cathedral's notice as it is once its rooms are offered
 			for id, version := range map[string]uint32{userImportRoomDisclosure: 1, userImportRoomProviderText: 2} {
 				policy.Disclosures = slices.DeleteFunc(policy.Disclosures, func(line *sidecar.ComputePolicyDisclosure) bool { return line.Id == id })
@@ -611,6 +642,55 @@ func (self *userImportRoomWorld) ownRoom(ctx context.Context, t testing.TB, name
 	defer room.stateLock.Unlock()
 	room.target = target
 	return room
+}
+
+// Accounts, in the close of the case that is running, for what the end of an enclave leaves in the logs of the devices
+// that knew it: one that was still opening a session with it gives that session up, and one that still had something to
+// send it gets no contract for it. Call it while rooms run.
+func (self *userImportRoomWorld) expectRoomEnds(closing *caseClose, rooms ...*userImportRoom) {
+	self.t.Helper()
+	ids := []string{}
+	for _, room := range rooms {
+		identity := room.room.guest.Sidecar().Identity()
+		if identity == nil {
+			self.t.Fatalf("the room %s has no identity to know its sessions by", room.room.id)
+		}
+		ids = append(ids, identity.ClientId.String())
+	}
+	// at most one from each device of each person's
+	gone, mostCount := "("+strings.Join(ids, "|")+")", 2*len(rooms)*(1+len(self.people))
+	for _, end := range [][2]string{
+		{"a device was still opening a session with an enclave that stopped or was removed",
+			`^\[tls\]` + caseRedisId + ` client c=false ` + gone + ` completeHandshake failed: context canceled$`},
+		{"a device still had something to send an enclave that stopped or was removed",
+			`^\[s\]` + caseRedisId + `->\[\]\.\.\.` + gone + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
+	} {
+		if err := closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, mostCount); err != nil {
+			self.t.Fatal(err)
+		}
+	}
+}
+
+// The last step of a case with a close: the provider made rooms and no others, each once. The case itself reads its charges
+// and its signed entries.
+func (self *userImportRoomWorld) finishClose(ctx context.Context, t testing.TB, closing *caseClose, rooms ...*userImportRoom) {
+	t.Helper()
+	made := func(rooms []*userImportRoom) []string {
+		names := []string{}
+		for _, room := range rooms {
+			target := room.at()
+			names = append(names, fmt.Sprintf("%s start %d", target.EnclaveId, target.Incarnation))
+		}
+		return names
+	}
+	for _, name := range made(rooms) {
+		closing.Effects().Did("enclave", name)
+	}
+	closing.Effects().Read("enclave", func(context.Context) ([]string, error) { return made(self.everyRoom()), nil })
+	self.expectKeptAuthKeys(t)
+	closing.leaveOut("the case moves none of the transfer ledger, and reads its compute charges where it makes any", sidecartest.CaseCheckMoney)
+	closing.leaveOut("each launch reads the enclave's admission in the log against the broker's row", sidecartest.CaseCheckRecord)
+	closing.finish(ctx, t)
 }
 
 func (self *userImportRoomWorld) ownRooms() bool {

@@ -2,7 +2,9 @@
 package bgreader
 
 import (
+	"errors"
 	"io"
+	"os"
 	"sync"
 
 	"github.com/jackc/pgx/v5/internal/iobufpool"
@@ -29,7 +31,7 @@ type readResult struct {
 }
 
 // Start starts the backgrounder reader. If the background reader is already running this is a no-op. The background
-// reader will stop automatically when the underlying reader returns an error.
+// reader will stop automatically when the underlying reader returns an error, of which Read returns all but a deadline's.
 func (r *BGReader) Start() {
 	r.cond.L.Lock()
 	defer r.cond.L.Unlock()
@@ -76,7 +78,19 @@ func (r *BGReader) bgRead() {
 		*buf = (*buf)[:n]
 
 		r.cond.L.Lock()
-		r.readResults = append(r.readResults, readResult{buf: buf, err: err})
+		// urnetwork: a deadline ended this read, which says nothing about the stream. pgconn sets one when a query's
+		// context ends and clears it with the query, so the error may not be kept: the query may already have its
+		// whole reply, and then the next one on this connection would fail with it. The reader stops, and Read reads
+		// for itself: a deadline still set ends that read at once with the same error.
+		deadline := errors.Is(err, os.ErrDeadlineExceeded)
+		switch {
+		case !deadline:
+			r.readResults = append(r.readResults, readResult{buf: buf, err: err})
+		case 0 < n:
+			r.readResults = append(r.readResults, readResult{buf: buf})
+		default:
+			iobufpool.Put(buf)
+		}
 		if r.status == StatusStopping || err != nil {
 			r.status = StatusStopped
 			keepReading = false
@@ -91,20 +105,19 @@ func (r *BGReader) Read(p []byte) (int, error) {
 	r.cond.L.Lock()
 	defer r.cond.L.Unlock()
 
-	if len(r.readResults) > 0 {
-		return r.readFromReadResults(p)
-	}
+	for {
+		if len(r.readResults) > 0 {
+			return r.readFromReadResults(p)
+		}
 
-	// There are no unread background read results and the background reader is stopped.
-	if r.status == StatusStopped {
-		return r.r.Read(p)
-	}
+		// There are no unread background read results and the background reader is stopped.
+		if r.status == StatusStopped {
+			return r.r.Read(p)
+		}
 
-	// Wait for results from the background reader
-	for len(r.readResults) == 0 {
+		// Wait for results from the background reader, or for it to stop without one at a deadline.
 		r.cond.Wait()
 	}
-	return r.readFromReadResults(p)
 }
 
 // readBackgroundResults reads a result previously read by the background reader. r.cond.L must be held.

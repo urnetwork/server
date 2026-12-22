@@ -330,7 +330,6 @@ func buyUserPayStorePacks(ctx context.Context, world *computeLedgerStripeFixture
 	world.t.Helper()
 	appleReport := newUserPayAppleReport(world, team.NetworkId, productId)
 	play := world.markets.Play
-	playSettings := computetest.DefaultFakeStoresSettings().Play
 	purchaseToken, err := play.Subscribe(&computetest.FakePlayPurchase{
 		ProductId: productId, BasePlanId: "monthly", ObfuscatedAccountId: team.NetworkId.String(),
 	})
@@ -338,61 +337,80 @@ func buyUserPayStorePacks(ctx context.Context, world *computeLedgerStripeFixture
 		world.t.Fatal(err)
 	}
 	reportWithSdk := newUserPaySdkReporter(ctx, world, team.Owner.Root)
-	type purchase struct {
-		path, noticePath, noticeType string
-		market, finalize             string
-		report                       any
-		notices                      *computetest.FakeStoreNotifications
-	}
-	for _, paid := range []purchase{
-		{userPayAppleReportPath, "/apple/notification", "SUBSCRIBED/INITIAL_BUY", "app_store", sdk.SidecarComputeFinalizeFinish,
-			appleReport, world.markets.AppStore.Notifications()},
-		{userPayPlayReportPath, "/pay/play", fmt.Sprintf("subscriptionNotification.%d", computetest.FakePlaySubscriptionPurchased), "google_play", sdk.SidecarComputeFinalizeAcknowledge,
-			&controller.VerifyPlayPurchaseArgs{PackageName: playSettings.PackageName, ProductId: productId, PurchaseToken: purchaseToken}, play.Notifications()},
+	for _, paid := range []*userPayStorePeriod{
+		newUserPayApplePeriod(world, "SUBSCRIBED/INITIAL_BUY", appleReport),
+		newUserPayPlayPeriod(world, computetest.FakePlaySubscriptionPurchased, productId, purchaseToken),
 	} {
-		notice := paid.notices.Last(paid.noticeType)
-		if notice == nil {
-			world.t.Fatalf("the store did not emit %s", paid.noticeType)
-		}
-		paid.notices.SetEndpoint(world.apiOrigin()+paid.noticePath, world.apiClient())
-		report := func(ctx context.Context, bearer string) (string, error) {
-			return postUserPayStoreReport(ctx, world, paid.path, bearer, paid.report)
-		}
-		notify := func(ctx context.Context) error {
-			status, err := paid.notices.Deliver(ctx, notice.Id)
-			if err == nil && status != http.StatusOK {
-				err = fmt.Errorf("%s returned HTTP %d", paid.noticePath, status)
-			}
-			return err
-		}
-		if status, err := report(ctx, cleo.PersonalRoot); err != nil || status != controller.VerifyPurchaseStatusWrongNetwork {
-			world.t.Fatalf("%s report from another network: %q, %v", paid.noticeType, status, err)
-		}
-		raceCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		var group sync.WaitGroup
-		var status string
-		var reportErr, noticeErr error
-		raceErr := waitForUserPayCreditRace(raceCtx, world, team.NetworkId, func() {
-			group.Go(func() { status, reportErr = report(raceCtx, team.Owner.Root) })
-			group.Go(func() { noticeErr = notify(raceCtx) })
-		})
-		if raceErr != nil {
-			cancel()
-		}
-		group.Wait()
-		cancel()
-		if raceErr != nil || reportErr != nil || noticeErr != nil ||
-			(status != controller.VerifyPurchaseStatusCredited && status != controller.VerifyPurchaseStatusAlreadyCredited) {
-			world.t.Fatalf("%s race: credit fence %v, report %q (%v), notification %v", paid.noticeType, raceErr, status, reportErr, noticeErr)
-		}
-		if err := notify(ctx); err != nil {
-			world.t.Fatalf("%s replay: %v", paid.noticeType, err)
-		}
-		reportWithSdk(paid.report, paid.market, paid.finalize)
+		creditUserPayStorePeriod(ctx, world, team, cleo, paid, reportWithSdk)
 	}
 	if consumed := play.ConsumeCount(); consumed != 0 {
 		world.t.Fatalf("Play recorded %d consumes for a subscription", consumed)
 	}
+}
+
+// One paid period of a store's plan: the proof the app reports, and the store's own notice of it.
+type userPayStorePeriod struct {
+	path, noticePath, noticeType string
+	market, finalize             string
+	report                       any
+	notices                      *computetest.FakeStoreNotifications
+}
+
+func newUserPayApplePeriod(world *computeLedgerStripeFixture, noticeType string, report *controller.VerifyAppleTransactionArgs) *userPayStorePeriod {
+	return &userPayStorePeriod{path: userPayAppleReportPath, noticePath: "/apple/notification", noticeType: noticeType, market: "app_store",
+		finalize: sdk.SidecarComputeFinalizeFinish, report: report, notices: world.markets.AppStore.Notifications()}
+}
+
+func newUserPayPlayPeriod(world *computeLedgerStripeFixture, noticeType int, productId string, purchaseToken string) *userPayStorePeriod {
+	return &userPayStorePeriod{path: userPayPlayReportPath, noticePath: "/pay/play", noticeType: fmt.Sprintf("subscriptionNotification.%d", noticeType),
+		market: "google_play", finalize: sdk.SidecarComputeFinalizeAcknowledge, notices: world.markets.Play.Notifications(),
+		report: &controller.VerifyPlayPurchaseArgs{PackageName: computetest.DefaultFakeStoresSettings().Play.PackageName, ProductId: productId, PurchaseToken: purchaseToken}}
+}
+
+// Credits one paid period to the Team: another network's report of it is refused, the app's report and the store's notice
+// race at the ledger's fence, and both come again.
+func creditUserPayStorePeriod(ctx context.Context, world *computeLedgerStripeFixture, team *WorldTeam, cleo *WorldPerson, paid *userPayStorePeriod,
+	reportWithSdk func(any, string, string)) {
+	world.t.Helper()
+	notice := paid.notices.Last(paid.noticeType)
+	if notice == nil {
+		world.t.Fatalf("the store did not emit %s", paid.noticeType)
+	}
+	paid.notices.SetEndpoint(world.apiOrigin()+paid.noticePath, world.apiClient())
+	report := func(ctx context.Context, bearer string) (string, error) {
+		return postUserPayStoreReport(ctx, world, paid.path, bearer, paid.report)
+	}
+	notify := func(ctx context.Context) error {
+		status, err := paid.notices.Deliver(ctx, notice.Id)
+		if err == nil && status != http.StatusOK {
+			err = fmt.Errorf("%s returned HTTP %d", paid.noticePath, status)
+		}
+		return err
+	}
+	if status, err := report(ctx, cleo.PersonalRoot); err != nil || status != controller.VerifyPurchaseStatusWrongNetwork {
+		world.t.Fatalf("%s report from another network: %q, %v", paid.noticeType, status, err)
+	}
+	raceCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	var group sync.WaitGroup
+	var status string
+	var reportErr, noticeErr error
+	raceErr := waitForUserPayCreditRace(raceCtx, world.env, team.NetworkId, func() {
+		group.Go(func() { status, reportErr = report(raceCtx, team.Owner.Root) })
+		group.Go(func() { noticeErr = notify(raceCtx) })
+	})
+	if raceErr != nil {
+		cancel()
+	}
+	group.Wait()
+	cancel()
+	if raceErr != nil || reportErr != nil || noticeErr != nil ||
+		(status != controller.VerifyPurchaseStatusCredited && status != controller.VerifyPurchaseStatusAlreadyCredited) {
+		world.t.Fatalf("%s race: credit fence %v, report %q (%v), notification %v", paid.noticeType, raceErr, status, reportErr, noticeErr)
+	}
+	if err := notify(ctx); err != nil {
+		world.t.Fatalf("%s replay: %v", paid.noticeType, err)
+	}
+	reportWithSdk(paid.report, paid.market, paid.finalize)
 }
 
 // The app's SDK reaches only the two report routes on the already-mounted API.
@@ -481,15 +499,26 @@ func newUserPaySdkReporter(ctx context.Context, world *computeLedgerStripeFixtur
 
 func newUserPayAppleReport(world *computeLedgerStripeFixture, networkId server.Id, productId string) *controller.VerifyAppleTransactionArgs {
 	world.t.Helper()
-	apple := world.markets.AppStore
-	transaction, err := apple.Subscribe(&computetest.FakeApplePurchase{
+	return signUserPayAppleReport(world, subscribeUserPayApple(world, networkId, productId).TransactionId)
+}
+
+// Dana's phone subscribes to the plan in the App Store, for her network.
+func subscribeUserPayApple(world *computeLedgerStripeFixture, networkId server.Id, productId string) *computetest.FakeAppleTransaction {
+	world.t.Helper()
+	transaction, err := world.markets.AppStore.Subscribe(&computetest.FakeApplePurchase{
 		ProductId: productId, SubscriptionGroupId: "urnetwork_pro", Payer: "dana-app-store", AppAccountToken: networkId.String(),
 		Price: 14_990,
 	})
 	if err != nil {
 		world.t.Fatal(err)
 	}
-	signed, err := apple.SignedTransaction(transaction.TransactionId)
+	return transaction
+}
+
+// The app's report of one App Store transaction, as the store signed it.
+func signUserPayAppleReport(world *computeLedgerStripeFixture, transactionId string) *controller.VerifyAppleTransactionArgs {
+	world.t.Helper()
+	signed, err := world.markets.AppStore.SignedTransaction(transactionId)
 	if err != nil {
 		world.t.Fatal(err)
 	}
@@ -596,15 +625,15 @@ func checkUserPayClosedPurchase(ctx context.Context, world *computeLedgerStripeF
 	}
 }
 
-// Wait until both mounted routes are blocked on the Team's production ledger
-// fence. Releasing it lets the report and notification finish in either order.
-func waitForUserPayCreditRace(ctx context.Context, world *computeLedgerStripeFixture, networkId server.Id, launch func()) error {
-	db, err := world.env.Db()
+// Waits until both requests launch starts are blocked on the network's production ledger fence. Releasing it lets them
+// finish in either order.
+func waitForUserPayCreditRace(ctx context.Context, env operator.Env, networkId server.Id, launch func()) error {
+	db, err := env.Db()
 	if err != nil {
 		return err
 	}
 	return db.Tx(ctx, func(tx operator.DbTx) error {
-		return holdUserPayFence(ctx, tx, world.env, networkId, 2, launch)
+		return holdUserPayFence(ctx, tx, env, networkId, 2, launch)
 	}, operator.DbIsolationReadCommitted, operator.DbRetryNone)
 }
 
