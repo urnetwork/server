@@ -7,6 +7,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
@@ -221,6 +222,24 @@ func userCacheFormsHarnessMethods(running *sidecar.Sidecar) []*sidecar.DaemonMet
 	})
 }
 
+// How many of their first bytes two texts share.
+func userCacheAlike(a []byte, b []byte) int {
+	count := 0
+	for count < min(len(a), len(b)) && a[count] == b[count] {
+		count++
+	}
+	return count
+}
+
+// What an independent review's instruction says. A launched child's delivery always gets one, in a request of its own that
+// repeats the child's brief.
+const userCacheReviewText = "Independently judge the delivery."
+
+// Whether body is an independent review's request.
+func userCacheIsReview(body []byte) bool {
+	return bytes.Contains(body, []byte(userCacheReviewText))
+}
+
 // Turns the independent reviewer on for name's deliveries, as Dana confirms it from the quote.
 func (self *userCacheFormsDevice) reviewBy(t testing.TB, name string, reviewer *userCacheFormsModel) {
 	t.Helper()
@@ -274,7 +293,8 @@ func (self *userCacheFormsDevice) deliver(t testing.TB, ctx context.Context, age
 	t.Helper()
 	events := make(chan *sidecar.HarnessEvent, 1024)
 	defer agent.Subscribe(func(event *sidecar.HarnessEvent) {
-		if event.Type == sidecar.HarnessEventReview || event.Type == sidecar.HarnessEventAgentSettled {
+		// an agent's listeners hear its children too
+		if event.Agent == agent.Id().String() && (event.Type == sidecar.HarnessEventReview || event.Type == sidecar.HarnessEventAgentSettled) {
 			events <- event
 		}
 	})()

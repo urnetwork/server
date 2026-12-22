@@ -670,10 +670,11 @@ func (self *userPlanChat) settled(ctx context.Context, answer string) error {
 		case sidecar.HarnessEventUiRequest, sidecar.HarnessEventApprovalPending:
 			return fmt.Errorf("%s asked something with %s: %s", self.name, event.Type, userPlanQuestion(event))
 		case sidecar.HarnessEventAgentSettled:
-			reason := ""
+			reason, message := "", ""
 			event.Decode("stopReason", &reason)
+			event.Decode("errorMessage", &message)
 			if reason != sidecar.HarnessStopEnded || shown != answer {
-				return fmt.Errorf("%s ended %q with %q, want %q", self.name, reason, shown, answer)
+				return fmt.Errorf("%s ended %q (%s) with %q, want %q", self.name, reason, message, shown, answer)
 			}
 			return nil
 		}

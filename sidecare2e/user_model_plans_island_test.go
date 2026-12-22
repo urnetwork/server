@@ -3,6 +3,8 @@
 package sidecare2e
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -24,7 +26,11 @@ func TestE2eUserModel7Island(t *testing.T) {
 		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings,
-				func(settings *sidecar.SidecarSettings) { plans.configure("", settings) })
+				func(settings *sidecar.SidecarSettings) {
+					plans.configure("", settings)
+					// An island takes a login's record once its owner turned format 2 on, as the hosted worlds' file does.
+					settings.Storage.Format2 = true
+				})
 			if err != nil {
 				t.Fatalf("open the SDK app: %v", err)
 			}
@@ -46,6 +52,17 @@ func TestE2eUserModel7Island(t *testing.T) {
 				t.Fatalf("%s keeps its content on %s", name, mode)
 			}
 			apps, islands = append(apps, app), append(islands, plans.installCore(t, ctx, name, app.Core(), nil))
+		}
+		// An island a moment old does not know yet that it takes format 2.
+		for _, island := range islands {
+			userRecoveryWait(ctx, t, island.Name+" to stand on its own store", func() (bool, error) {
+				client := island.Sidecar().EvsClient()
+				if client == nil {
+					return false, errors.New("it has no store client yet")
+				}
+				admitted, known := client.Format2Gate()
+				return admitted, fmt.Errorf("it takes format 2: %t, known: %t", admitted, known)
+			})
 		}
 		laptop, phone := islands[0], islands[1]
 		chat, issuer := plans.companies.chat, plans.companies.browser

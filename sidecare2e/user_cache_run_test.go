@@ -139,6 +139,7 @@ func TestE2eUserCache1(t *testing.T) {
 
 		calls := seller.called(agent.Id())
 		if len(calls) != userCache1Turns || seller.model.Remaining() != 0 {
+			seller.trace(t, agent.Id())
 			t.Fatalf("the run sent %d requests with %d turns left, want %d and none", len(calls), seller.model.Remaining(), userCache1Turns)
 		}
 		requests := make([]*userCacheBlocks, len(calls))
@@ -282,8 +283,11 @@ func userCache1Approve(t testing.TB, ctx context.Context, dana *userCacheNetwork
 	}
 	approver = approver.ForHost(sidecar.ApprovalHostAppLocal)
 	items, err := approver.Pending(ctx)
-	if err != nil || len(items) != 1 || items[0].Render == nil || !items[0].Render.Whole() || !strings.Contains(items[0].Render.Meaning, path) {
+	if err != nil || len(items) != 1 || items[0].Render == nil {
 		t.Fatalf("Dana's other device shows %d waiting approvals, want the note's: %v", len(items), err)
+	}
+	if shown := items[0].Render.Text(); !items[0].Render.Whole() || !strings.Contains(shown, path) {
+		t.Fatalf("Dana's other device does not show her the whole write of %s:\n%s", path, shown)
 	}
 	if err := approver.Decide(ctx, items[0].ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove},
 		sidecar.SidecarActConfirmed, nil); err != nil {

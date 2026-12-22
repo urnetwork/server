@@ -76,6 +76,11 @@ func TestE2eUserImp6(t *testing.T) {
 
 		// 3. a harness that joins later is refused by name, with the alternate, and nothing is made
 		rooms := len(world.enclaves.rooms.all())
+		// 5, as far as a plan's model named by hand: an import takes none
+		if output, errorOutput, err := world.desk.run(ctx, "import", source, "--dry-run", "--harness", "codex", "--model", userPlanChatGptModel); err == nil ||
+			!strings.Contains(errorOutput, sidecar.ErrProgramImportChanged.Error()) {
+			t.Fatalf("an import's review on a plan's model: %v\n%s%s", err, output, errorOutput)
+		}
 		for harness, says := range map[string]string{
 			"grok": "Not yet: Grok Build runs imports from the first release after its conformance run passes. Codex runs this one", "copilot": "Not yet: GitHub Copilot CLI runs imports from the first release after its conformance run passes. Codex runs this one",
 			"gemini": "Not yet: waits for the gateway to serve Gemini CLI. Codex runs this one",
@@ -97,7 +102,8 @@ func TestE2eUserImp6(t *testing.T) {
 	})
 	endUserImportPart(t, "IMP-6", "no release has a gateway installer or a conformance run for Grok Build, GitHub Copilot CLI or Antigravity "+
 		"(mcp.PlanHarnessInstall takes claude and codex alone), so step 4 and the Also have nothing to run; the broker refuses an agents' enclave "+
-		"its model calls (computeservice/engine.go), so the turns here ran on the room host's local model in place of the approved one")
+		"its model calls (computeservice/engine.go), so the turns here ran on the room host's local model in place of the approved one; and "+
+		"Dana holds no signed-in ChatGPT plan in this world, so step 5's scan of the room for its token isn't made")
 }
 
 // IMP-8: an import asks Dana before a word of it reaches another agent, and what does reach one says where it is from.

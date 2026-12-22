@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -74,14 +75,14 @@ func (self *tmplEnclave) report(notice sidecar.ProgramScheduleNotice) {
 	}
 }
 
-// Its reports so far as words, and whether one of them is a schedule it gave up.
+// Its reports so far as words, and whether one of them is a schedule it gave up. One that only waits for a read is not.
 func (self *tmplEnclave) reported() (string, bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	words, refused := []string{}, false
 	for _, notice := range self.notices {
 		words = append(words, fmt.Sprintf("%s: %s due %s, next %s, %v", notice.ScheduleId, notice.Result.Outcome, notice.Result.Due.UTC(), notice.Result.Next.UTC(), notice.Err))
-		refused = refused || notice.Err != nil && notice.ScheduleId != (sidecar.Id{})
+		refused = refused || notice.ScheduleId != (sidecar.Id{}) && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
 	}
 	return strings.Join(words, "\n"), refused
 }
@@ -92,7 +93,7 @@ func withTmplWorld(t *testing.T, name string, store sidecart3.T3WorldStore, repo
 	requireUserSdkFixture(t)
 	directory := userReviewRuntimeDirectory(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		engine := tmplModels(t)
+		engine := tmplModels(t, "")
 		settings := DefaultWorldSettings()
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.NetworkStore = store
@@ -320,6 +321,14 @@ func (self *tmplWorld) version(ctx context.Context, t testing.TB, program sideca
 		t.Fatal(err)
 	}
 	return version
+}
+
+// Waits out the laptop's push of what was just saved: a program's readers see a version once its stream is pushed.
+func (self *tmplWorld) pushed(ctx context.Context, t testing.TB) {
+	t.Helper()
+	if err := self.writer.Flush(ctx); err != nil {
+		t.Fatalf("push what the laptop saved: %v", err)
+	}
 }
 
 // The page the app shows of a program.

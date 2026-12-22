@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/mcp"
@@ -94,6 +95,11 @@ func TestE2eUserModel2(t *testing.T) {
 			t.Fatal(err)
 		}
 		awaitWorldRepoKeys(t, ctx, world.World, network, vaultId)
+		// a chat opens only under a claim in the vault its device records to, and seals its entries there
+		record, _ := bindUserModel2Record(t, owner)
+		if err := record.PrepareDirectWrites(ctx); err != nil {
+			t.Fatalf("prepare the terminal's signed vault stream: %v", err)
+		}
 		var vaultRead *userModel2VaultRead
 		if devices == 2 {
 			vaultRead = newUserModel2VaultRead(ctx, t, network, vaultId)
@@ -281,29 +287,29 @@ func newUserModel2VaultRead(ctx context.Context, t testing.TB, network *WorldNet
 	if writerId == readerId || !admitted || memberId != owner.MemberId || !auth.Reads(vaultId, readerId) {
 		t.Fatal("the separate device did not have its own signed access to Dana's vault")
 	}
-	records := make([]*sidecar.SidecarRecord, 0, len(network.Clients))
-	var repo *sidecar.EvsRepo
-	for _, device := range network.Clients {
-		evs, err := device.EvsClient()
-		if err != nil {
-			t.Fatal(err)
-		}
-		record, err := device.Sidecar().Record()
-		if err == nil {
-			err = record.BindMemberReplica(device.Follower().Client(), evs)
-		}
-		if err != nil {
-			t.Fatalf("bind the MODEL-2 vault on %s: %v", device.Name, err)
-		}
-		if device == peer {
-			repo = evs.Repo(vaultId)
-		}
-		records = append(records, record)
+	writer, err := owner.Sidecar().Record()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := records[0].PrepareDirectWrites(ctx); err != nil {
-		t.Fatalf("prepare the terminal's signed vault stream: %v", err)
+	reader, evs := bindUserModel2Record(t, peer)
+	return &userModel2VaultRead{vaultId: vaultId, writerId: writerId, writer: writer, reader: reader, repo: evs.Repo(vaultId)}
+}
+
+// Opens the device's record on its member's vault, as its daemon does.
+func bindUserModel2Record(t testing.TB, device *sidecart3.T3Device) (*sidecar.SidecarRecord, *sidecar.EvsClient) {
+	t.Helper()
+	evs, err := device.EvsClient()
+	if err != nil {
+		t.Fatal(err)
 	}
-	return &userModel2VaultRead{vaultId: vaultId, writerId: writerId, writer: records[0], reader: records[1], repo: repo}
+	record, err := device.Sidecar().Record()
+	if err == nil {
+		err = record.BindMemberReplica(device.Follower().Client(), evs)
+	}
+	if err != nil {
+		t.Fatalf("bind the MODEL-2 vault on %s: %v", device.Name, err)
+	}
+	return record, evs
 }
 
 // The separately enrolled device identifies the signed answer and its exact
@@ -421,8 +427,8 @@ type userModelTerminalTraffic struct {
 }
 
 // What the device asked the compute broker for, but for model files, counted
-// apart, and its own balance, which an enrolled device reads whenever it
-// connects, whatever model it uses.
+// apart, and the balance and the overruns, which an enrolled device reads
+// together whenever it connects, whatever model it uses.
 func (self *userModelTerminalTraffic) brokerRequests() []string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -432,7 +438,8 @@ func (self *userModelTerminalTraffic) brokerRequests() []string {
 func (self *userModelTerminalTraffic) observeBroker(request *http.Request) {
 	path := request.URL.Path
 	if !strings.HasPrefix(path, "/v1/") && !strings.HasPrefix(path, "/compute/") ||
-		strings.HasPrefix(path, "/compute/models/") || path == "/compute/balance" {
+		strings.HasPrefix(path, "/compute/models/") ||
+		request.Method == http.MethodGet && (path == "/compute/balance" || path == "/compute/overruns") {
 		return
 	}
 	self.stateLock.Lock()

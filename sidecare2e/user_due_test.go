@@ -1502,8 +1502,11 @@ func TestE2eUserDue6Behind(t *testing.T) {
 				if shown := desk.ur(ctx, t, "", "harness", "deadline", run.agentId); !strings.Contains(shown, "Overdue 4 min") {
 					t.Fatalf("ur harness deadline showed %q", shown)
 				}
-				if shown := desk.ur(ctx, t, "y", "harness", "deadline", run.agentId, "remove"); !strings.Contains(shown, "No deadline") {
+				if shown := desk.ur(ctx, t, "y", "harness", "deadline", run.agentId, "remove"); !strings.Contains(shown, " · no deadline · ") {
 					t.Fatalf("ur harness deadline remove showed %q", shown)
+				}
+				if shown := desk.ur(ctx, t, "", "harness", "deadline", run.agentId); !strings.Contains(shown, "No deadline") || strings.Contains(shown, "Overdue") {
+					t.Fatalf("ur harness deadline showed %q once it was removed", shown)
 				}
 			}, calls: due6Calls(
 				due6Write(t, "seating", "seating.json", `{"tables":1}`),
@@ -2335,7 +2338,8 @@ func TestE2eUserDue17(t *testing.T) {
 		// value repeats, so a capture that holds one of them holds a report.
 		laptop, desktop, build1 := world.hosts["laptop"], world.hosts["desktop"], world.hosts["build1"]
 		all := []*dueHostDevice{laptop, desktop, build1}
-		loads := map[*dueHostDevice]float64{laptop: .5, desktop: .2, build1: .1}
+		// The laptop is warm, so it takes new work only below half its cores.
+		loads := map[*dueHostDevice]float64{laptop: .4, desktop: .2, build1: .1}
 		startLoads := maps.Clone(loads)
 		for i, host := range all {
 			model, available := private("DUE-17 "+host.name+" CPU"), 20*gib+int64(987_654_321+i*1_010_101)
@@ -2449,9 +2453,9 @@ func TestE2eUserDue17(t *testing.T) {
 		if since := dueHostSample(loaded, build1).At.Sub(changed); since > interval+late {
 			t.Fatalf("build1's load was reported %s after it changed", since)
 		}
-		// 36.1 of 53 cores: 4 physical and 4 threads, 8, and 32 physical and 32
+		// 35.6 of 53 cores: 4 physical and 4 threads, 8, and 32 physical and 32
 		// threads, a thread counting as a quarter of a core.
-		lines := []string{"CPU 68% on 3 hosts"}
+		lines := []string{"CPU 67% on 3 hosts"}
 		for _, host := range all {
 			sample := host.host.reading()
 			lines = append(lines, fmt.Sprintf("Host %s · CPU %.0f%% · memory %d of %d MiB", host.id(), sample.Load*100,
@@ -3381,8 +3385,10 @@ func TestE2eUserDue20(t *testing.T) {
 			}
 		}
 		one, shown := planned("one-host", 1, design(), cut)
-		if one[0].Fit.EstimateMinutes != 90 || one[0].Fit.Fits || firstPass(one[0]) != 1+shardCount ||
-			!strings.Contains(shown[0], dueCutRequest) || !strings.Contains(shown[0], "The forecast is 60 min behind.") {
+		// The minute under way counts as used, so the 150 minutes forecast miss
+		// the 90 that are left by 60 and what the agent took to plan.
+		if behind := one[0].Fit.BehindMinutes; one[0].Fit.EstimateMinutes != 90 || one[0].Fit.Fits || behind < 60 || behind > 61 || firstPass(one[0]) != 1+shardCount ||
+			!strings.Contains(shown[0], dueCutRequest) || !strings.Contains(shown[0], fmt.Sprintf("The forecast is %d min behind.", behind)) {
 			t.Fatalf("one host planned %+v and asked:\n%s", one[0].Fit, shown[0])
 		}
 		if one[1].Fit.EstimateMinutes != 50 || !one[1].Fit.Fits || firstPass(one[1]) != 1+cores || len(one[1].Fit.Cuts) != shardCount-cores ||

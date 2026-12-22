@@ -450,6 +450,17 @@ func (self *userToolStation) awaitTurn(ctx context.Context, agent sidecar.Harnes
 	}
 }
 
+// The last message an agent's model read here.
+func (self *userToolStation) lastRead() string {
+	self.t.Helper()
+	calls := self.model.Calls()
+	if len(calls) == 0 || len(calls[len(calls)-1].Request.Messages) == 0 {
+		self.t.Fatal("no model has read a message")
+	}
+	messages := calls[len(calls)-1].Request.Messages
+	return messages[len(messages)-1].Text()
+}
+
 func (self *userToolStation) parkedCall(event *sidecar.HarnessEvent) *sidecar.HarnessParkedCall {
 	self.t.Helper()
 	call := event.ParkedCall()
