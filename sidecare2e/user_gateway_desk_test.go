@@ -88,7 +88,6 @@ func publishUserGateCatalog(t testing.TB, ctx context.Context, world *directComp
 		t.Fatalf("fixture catalog: %v", err)
 	}
 	version := versions[0]
-	worst := int64(0)
 	for _, model := range version.Answer.Models {
 		model.Tools = true
 		if model.Kind != protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_DIRECT {
@@ -98,13 +97,18 @@ func publishUserGateCatalog(t testing.TB, ctx context.Context, world *directComp
 		if model.Model == directFixtureOther {
 			model.ContextWindow = userGateLongWindow
 		}
-		worst = max(worst, (model.ContextWindow*model.InputNanoUsdPerMillion+model.MaxOutput*model.OutputNanoUsdPerMillion)/1_000_000)
-	}
-	for _, exposure := range version.Exposures {
-		exposure.WorstCaseNanoUsd = worst
 	}
 	for _, change := range changes {
 		change(version.Answer)
+	}
+	worst := int64(0)
+	for _, model := range version.Answer.Models {
+		if model.Kind == protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_DIRECT {
+			worst = max(worst, (model.ContextWindow*model.InputNanoUsdPerMillion+model.MaxOutput*model.OutputNanoUsdPerMillion)/1_000_000)
+		}
+	}
+	for _, exposure := range version.Exposures {
+		exposure.WorstCaseNanoUsd = worst
 	}
 	version.Version++
 	version.PublishedTime = world.clock.Now()

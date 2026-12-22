@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -50,6 +51,16 @@ type userGateSession struct {
 	read  func(reply *userGateHarnessReply) *userGateResponseAnswer
 
 	answers []*userGateResponseAnswer
+}
+
+// Gives every direct model the same window. An open call reserves its provider's costliest worst case in its agent's day,
+// so beside a model of a million-token window three open calls of one harness would hold its whole starting budget.
+func narrowUserGateWindows(answer *protocol.InferCatalogAnswer) {
+	for _, model := range answer.Models {
+		if model.Kind == protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_DIRECT {
+			model.ContextWindow = userGateWindow
+		}
+	}
 }
 
 // The answers one prompt gets from the provider, each held until release and different from every other.

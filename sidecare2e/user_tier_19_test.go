@@ -288,6 +288,36 @@ func openTierStorageMember(ctx context.Context, t testing.TB, member *WorldTeamM
 	}
 }
 
+// The Owner and the Billing admin see the network's storage in the app and with ur. A Member's view holds what counts to
+// them alone, and storage counts to the network.
+func (self *tierStorageMember) checkStorageSpend(ctx context.Context, t testing.TB, world *userTierStorageWorld, amount, hours int64) {
+	t.Helper()
+	cli := func(args ...string) string {
+		text, err := self.laptop.ur(ctx, args...)
+		if err != nil {
+			t.Fatalf("%s's ur %v: %v, %s", self.name, args, err, text)
+		}
+		return text
+	}
+	if self.mayBuy {
+		world.checkTierStorageSpend(ctx, self.laptop.compute, cli, amount, hours)
+		return
+	}
+	word, err := self.laptop.compute.Spend(`{"by":"member"}`)
+	for label, view := range map[string]*sidecar.ComputeSpendView{
+		"app":              tierDecode[sidecar.ComputeSpendView](t, self.name+"'s app", word, err),
+		"ur compute spend": tierDecode[sidecar.ComputeSpendView](t, self.name+"'s ur", cli("compute", "spend", "--by=member", "--json"), nil),
+	} {
+		if len(view.Lines) != 0 || view.HeldNanoUsd != 0 || view.AllTotal == nil || view.AllTotal.AmountNanoUsd != 0 || view.AllTotal.Count != 0 {
+			t.Fatalf("%s's %s shows %d lines and %+v of a store that counts to the network", self.name, label, len(view.Lines), view.AllTotal)
+		}
+	}
+	charges, err := self.laptop.compute.Charges(`{}`)
+	if page := tierDecode[sidecar.ComputeChargesView](t, self.name+"'s charges", charges, err); len(page.Charges) != 0 || page.NextCursor != "" {
+		t.Fatalf("%s sees %d of the network's charges", self.name, len(page.Charges))
+	}
+}
+
 // The app of whoever may buy says the store is due for deletion in days and offers the wizard; no one else's does.
 func (self *tierStorageMember) checkWarning(t testing.TB, world *userTierStorageWorld, days int64) {
 	t.Helper()

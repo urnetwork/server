@@ -181,7 +181,8 @@ func openUserToolDesk(ctx context.Context, t testing.TB, world *World, device *s
 	}}
 	for _, method := range slices.Concat(
 		[]*sidecar.DaemonMethod{status, sidecar.DaemonEventsMethod(self.daemon.Events())},
-		sidecar.HarnessDaemonMethods(), sidecar.DaemonFetchMethods(nil), sidecar.DaemonWebSearchMethods(nil),
+		// over the daemon's own networks, as ur daemon registers them: without them no caller passes for the person
+		self.daemon.HarnessMethods(), sidecar.DaemonFetchMethods(nil), sidecar.DaemonWebSearchMethods(nil),
 		sidecar.DaemonComputeMethods(nil), sidecar.DaemonComputeTermsMethods(nil), sidecar.DaemonComputeDisclosureMethods(nil),
 		methods,
 	) {
