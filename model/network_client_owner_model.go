@@ -1113,7 +1113,7 @@ const (
 	clientForwardOnlyMinterMessage  = "A forwarding client is minted by its sidecar's own client, with its proof."
 	clientForwardOnlyKeyMessage     = "A forwarding client needs its 32-byte client_public_key."
 	clientForwardOnlyUnboundMessage = "A forwarding client's source must be a bound sidecar client."
-	clientPublicKeyMarkMessage      = "A client_public_key is taken only for a new forwarding client."
+	clientPublicKeyMarkMessage      = "A client_public_key is taken only for a new forwarding client or a sidecar's new child client."
 	clientPublicKeyMismatchMessage  = "The client_public_key is not the client's."
 )
 
@@ -1121,13 +1121,15 @@ const (
 // mark row), with no lock held: a message to refuse with, or, for a repeat
 // whose key an active forwarding child of the source already holds, that
 // client, which the mint then reissues. A child of a forwarding client inherits
-// the mark and names no key. A read that fails is the caller's error.
+// the mark and names no key. An app's enrollment names its sidecar's key the
+// same way, so a mint whose answer was lost does not leave a second client
+// (checkKeyedChildMint). A read that fails is the caller's error.
 func checkForwardOnlyMint(ctx context.Context, authClient *AuthNetworkClientArgs, clientSession *session.ClientSession) (reuseClientId *server.Id, message string, returnErr error) {
 	if !authClient.ForwardOnly {
-		if authClient.ClientPublicKey != nil {
-			return nil, clientPublicKeyMarkMessage, nil
+		if authClient.ClientPublicKey == nil {
+			return nil, "", nil
 		}
-		return nil, "", nil
+		return checkKeyedChildMint(ctx, authClient, clientSession)
 	}
 	if authClient.ClientId != nil {
 		// a reissue: its marks and key are checked against the client's own in
@@ -1157,17 +1159,56 @@ func checkForwardOnlyMint(ctx context.Context, authClient *AuthNetworkClientArgs
 	if _, err := GetClientBindingKey(ctx, *sourceClientId); err != nil {
 		return nil, clientForwardOnlyUnboundMessage, nil
 	}
-	existing, err := getForwardOnlyChildByKey(ctx, networkId, *sourceClientId, authClient.ClientPublicKey)
+	existing, err := getKeyedChild(ctx, networkId, *sourceClientId, authClient.ClientPublicKey, true)
 	if err != nil {
 		return nil, "", err
 	}
 	return existing, "", nil
 }
 
-// The key a new client's owner row stores: a new forwarding client's, nil for
-// every other client, a forwarding client's child included.
-func forwardOnlyMintKey(authClient *AuthNetworkClientArgs, parentMarks clientMarks) []byte {
-	if !authClient.ForwardOnly || parentMarks.forwardOnly {
+// A key on a mint without forward_only: the ClientKey of the sidecar an app
+// enrolls (§5.6's sdk host row), which a device client's own token mints as its
+// new child with both of a sidecar's marks. A repeat for the same key answers
+// the client the first one made. Any other request naming a key is refused.
+func checkKeyedChildMint(ctx context.Context, authClient *AuthNetworkClientArgs, clientSession *session.ClientSession) (reuseClientId *server.Id, message string, returnErr error) {
+	sourceClientId := authClient.SourceClientId
+	callerClientId := clientSession.ByJwt.ClientId
+	if authClient.ClientId != nil || sourceClientId == nil || callerClientId == nil || *sourceClientId != *callerClientId ||
+		!authClient.AdminRefused || !authClient.StrictExp || authClient.EgressWindow || authClient.ProvideIntent || authClient.ProxyConfig != nil ||
+		len(authClient.ClientPublicKey) != ed25519.PublicKeySize {
+		return nil, clientPublicKeyMarkMessage, nil
+	}
+	if !keyedChildrenLinked() {
+		// no row can hold the key: the client is minted without it, and its
+		// binding gives api the key
+		return nil, "", nil
+	}
+	networkId := clientSession.ByJwt.NetworkId
+	sourceForwardOnly, err := ClientForwardOnly(ctx, networkId, *sourceClientId)
+	if err != nil {
+		return nil, "", err
+	}
+	if sourceForwardOnly {
+		return nil, clientPublicKeyMarkMessage, nil
+	}
+	existing, err := getKeyedChild(ctx, networkId, *sourceClientId, authClient.ClientPublicKey, false)
+	if err != nil {
+		return nil, "", err
+	}
+	return existing, "", nil
+}
+
+// Whether this binary has the columns a child's key and forward_only are kept
+// in, MG1's and MG8's.
+func keyedChildrenLinked() bool {
+	return server.SidecarMg1Linked() && server.SidecarMg8Linked()
+}
+
+// The key a new client's owner row stores: the one its mint named, which
+// checkForwardOnlyMint admits only for a new forwarding client or a sidecar's
+// child. Nil for every other client, a forwarding client's child included.
+func childMintKey(authClient *AuthNetworkClientArgs, parentMarks clientMarks) []byte {
+	if parentMarks.forwardOnly || !keyedChildrenLinked() {
 		return nil
 	}
 	return bytes.Clone(authClient.ClientPublicKey)
@@ -1185,9 +1226,10 @@ func refuseReissuedClientPublicKeyInTx(ctx context.Context, tx server.PgTx, auth
 	return ""
 }
 
-// The newest active forwarding child of sourceClientId that holds key, nil for
-// none. The source's children share its device, so the read is the device's.
-func getForwardOnlyChildByKey(ctx context.Context, networkId server.Id, sourceClientId server.Id, key []byte) (clientId *server.Id, returnErr error) {
+// The newest active child of sourceClientId that holds key, a forwarding client
+// or none as forwardOnly says, nil for none. The source's children share its
+// device, so the read is the device's.
+func getKeyedChild(ctx context.Context, networkId server.Id, sourceClientId server.Id, key []byte, forwardOnly bool) (clientId *server.Id, returnErr error) {
 	if r := server.HandleError(func() {
 		server.Db(ctx, func(conn server.PgConn) {
 			result, err := conn.Query(
@@ -1203,7 +1245,7 @@ func getForwardOnlyChildByKey(ctx context.Context, networkId server.Id, sourceCl
 						network_client.network_id = $1 AND
 						network_client.source_client_id = $2 AND
 						network_client.active = true AND
-						network_client_owner.forward_only = true AND
+						COALESCE(network_client_owner.forward_only, false) = $4 AND
 						network_client_owner.client_public_key = $3
 					ORDER BY network_client.create_time DESC, network_client.client_id DESC
 					LIMIT 1
@@ -1211,6 +1253,7 @@ func getForwardOnlyChildByKey(ctx context.Context, networkId server.Id, sourceCl
 				networkId,
 				sourceClientId,
 				key,
+				forwardOnly,
 			)
 			server.WithPgResult(result, err, func() {
 				if result.Next() {
@@ -1221,7 +1264,7 @@ func getForwardOnlyChildByKey(ctx context.Context, networkId server.Id, sourceCl
 			})
 		})
 	}); r != nil {
-		return nil, fmt.Errorf("forwarding client by key: %v", r)
+		return nil, fmt.Errorf("child client by key: %v", r)
 	}
 	return
 }

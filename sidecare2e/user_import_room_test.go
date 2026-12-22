@@ -433,11 +433,14 @@ func (self *userImportRoom) work(change int) {
 func (self *userImportRoom) observe(target sidecar.EnclaveLifecycleTarget, period string) (*sidecar.ProgramImportObservationForTest, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if self.target != target || self.install == nil || self.runId == (sidecar.Id{}) {
-		return nil, errors.New("the room runs no such import")
+	if self.target != target || self.install == nil {
+		return nil, errors.New("the room holds no such import")
 	}
 	if self.room.state() == "deleted" {
 		return self.stoppedWithLock(period), nil
+	}
+	if self.runId == (sidecar.Id{}) {
+		return nil, errors.New("the room runs no such import")
 	}
 	run, err := self.room.guest.Sidecar().Runs()
 	if errors.Is(err, sidecar.ErrSidecarStoreLocked) {

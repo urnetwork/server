@@ -1299,6 +1299,25 @@ func (self *enclaveSponsor) saved(ctx context.Context, enclaveId sidecar.Id, inc
 	return read.File.Incarnation(incarnation)
 }
 
+// The incarnation as another device of the sponsor saved it at step, once this device reads that: the store's read may
+// answer from evs's cache, which the save has not reached yet.
+func (self *enclaveSponsor) awaitSaved(ctx context.Context, enclaveId sidecar.Id, incarnation uint64, step int) *sidecar.EnclaveProvisionState {
+	self.world.t.Helper()
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		state := self.saved(ctx, enclaveId, incarnation)
+		if state != nil && state.Step == step {
+			return state
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			self.world.t.Fatalf("incarnation %d never reached the sponsor's other device at step %d, last %+v: %v", incarnation, step, state, ctx.Err())
+		}
+	}
+}
+
 // The sidecar's row in this device's newest verified config, or nil.
 func (self *enclaveSponsor) row(ctx context.Context, sidecarId sidecar.Id) *bridge.SidecarRow {
 	self.world.t.Helper()

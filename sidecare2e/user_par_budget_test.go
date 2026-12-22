@@ -32,6 +32,7 @@ func TestE2eUserPar1Budget(t *testing.T) {
 		agent := desk.laptop.open(ctx, t, "cleo-site", userParDeskModelName(model))
 
 		const prompt, answer = "Check every page of the site.", "I have the budget, so I went on."
+		desk.private(prompt, answer)
 		const amount = 5 * computeLedgerCredit
 		reason := desk.canary("The site has more pages than I planned for")
 		raise, err := json.Marshal(map[string]any{"period": "day", "amount_usd": json.Number("5.00"), "reason": reason})
