@@ -7,9 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os/exec"
 	"path"
 	"slices"
@@ -18,6 +20,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/miekg/dns"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
@@ -155,11 +159,11 @@ func runUserStart2Hosted(t *testing.T, run *userVariantRun) {
 		requireUserStart2Repo(ctx, t, phone.app, journey.repoId, laptop.Binding.SidecarId)
 		userRecoveryWait(ctx, t, "the laptop's note on the phone", func() (bool, error) {
 			// the repo's key reaches the phone a moment after the repo
-			_, err := readUserStart2New(ctx, phone.app, journey.repoId)
+			_, err := readUserStartHead(ctx, phone.app, journey.repoId, userStart2NewPath)
 			return err == nil, err
 		})
 		if run.Chaos {
-			run.AddFaults(loseUserStart2Evs(ctx, t, world, journey.repoId))
+			run.AddFaults(loseUserStart2Evs(ctx, t, world, journey.repoId, userStart2NewPath))
 		}
 		file := userFindRead(ctx, t, phone.app.GetEvs(), journey.repoId, userStart2NewPath, 0)
 		if string(file.Data) != note || file.SignerSidecarId == nil || file.SignerSidecarId.String() != laptop.Binding.SidecarId.String() {
@@ -169,8 +173,7 @@ func runUserStart2Hosted(t *testing.T, run *userVariantRun) {
 		// its name on both devices, and its private name on the laptop
 		world.NameDevice(ctx, t, laptop.Binding.SidecarId, "dana-laptop")
 		requireUserStart2Name(ctx, t, world, laptop, "dana-laptop")
-		t.Log("not run: the phone resolves dana-laptop's private name, since its VPN component's forwarder is handed no name zone " +
-			"(sdk/device_sidecar_forward.go) and its setup message carries none (ForwardingHandOff)")
+		requireUserStart2PhoneName(ctx, t, world, laptop, "dana-laptop", echo)
 
 		// the second machine still has nothing, and no login's token left its process
 		requireUserStart2Closed(ctx, t, world, second, repoId)
@@ -198,7 +201,8 @@ func runUserStart2Hosted(t *testing.T, run *userVariantRun) {
 				{repo: files.Repo(sidecar.Id(repoId.Bytes())), path: userStart2SavedPath, versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(saved)}}},
 				{repo: files.Repo(sidecar.Id(journey.repoId.Bytes())), path: userStart2NewPath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(note)}}},
 			},
-			statements: []string{"repo_create by phone", "sidecar_admit by phone", "key_register by laptop", "key_revoke by laptop", "repo_create by laptop"},
+			statements: []string{"repo_create by phone", "sidecar_admit by phone", "key_register by laptop", "key_revoke by laptop", "repo_create by laptop",
+				"bridge_address by laptop", "bridge_map by laptop"},
 		})
 		closing.finish(ctx, t)
 		run.Complete()
@@ -402,7 +406,7 @@ func dialUserStart2(ctx context.Context, t testing.TB, app *sdk.Sidecar, words s
 
 // One stream to the laptop's socket through sockets, and its words back.
 func exchangeUserStart2(sockets *sdk.SidecarSockets, words string) error {
-	stream, err := openUserStart2Stream(sockets, words)
+	stream, err := openUserStartStream(sockets, userStart2SocketName, words)
 	if err != nil {
 		return err
 	}
@@ -410,11 +414,11 @@ func exchangeUserStart2(sockets *sdk.SidecarSockets, words string) error {
 }
 
 // A stream to the laptop's socket that carried words there and back, and stays open.
-func openUserStart2Stream(sockets *sdk.SidecarSockets, words string) (*sdk.Socket, error) {
+func openUserStartStream(sockets *sdk.SidecarSockets, name string, words string) (*sdk.Socket, error) {
 	if sockets == nil {
 		return nil, errors.New("the app shows no sockets")
 	}
-	stream, err := sockets.Dial(userStart2SocketName, userStart2StreamTimeout.Milliseconds())
+	stream, err := sockets.Dial(name, userStart2StreamTimeout.Milliseconds())
 	if err != nil {
 		return nil, err
 	}
@@ -466,6 +470,48 @@ func requireUserStart2NoAuthenticator(ctx context.Context, t testing.TB, closing
 	}
 }
 
+// The laptop serves the program at target in Dana's private network, and her phone's VPN component answers the laptop's
+// name with the address it is served on. A name nobody has does not exist there.
+func requireUserStart2PhoneName(ctx context.Context, t testing.TB, world *userVariantWorld, laptop *userVariantNative, name string, target string) {
+	t.Helper()
+	words, err := laptop.run(ctx, "bridge", "expose", ":80="+target)
+	if err != nil {
+		t.Fatalf("serve a program of the laptop's in the private network: %v\n%s", err, words)
+	}
+	_, exposed, _ := strings.Cut(words, "exposed    ")
+	shown, _, _ := strings.Cut(exposed, ",")
+	endpoint, err := netip.ParseAddrPort(shown)
+	if err != nil {
+		t.Fatalf("the laptop does not say where it serves the program: %q", words)
+	}
+	block, err := endpoint.Addr().Prefix(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	component, zone, resolver := startNet1PhonePath(ctx, t, world), net1Zone(ctx, t, world.Phone), net1AddressAt(block, 53)
+	settings := defaultUserNetSettings()
+	waitCtx, cancel := context.WithTimeout(ctx, settings.StepTimeout)
+	defer cancel()
+	if err := s5Wait(waitCtx, func() error {
+		answer, err := askNet1Name(waitCtx, component.tun.DialContext, resolver, name+"."+zone, dns.TypeA)
+		if err != nil {
+			return fmt.Errorf("%w, with the VPN component at %+v", err, component.status(sidecar.Id(world.Network.NetworkId)))
+		}
+		if len(answer.Answer) != 1 {
+			return fmt.Errorf("%s answers %v", name, answer)
+		}
+		if row, ok := answer.Answer[0].(*dns.A); !ok || row.A.String() != endpoint.Addr().String() {
+			return fmt.Errorf("%s answers %v, not %s", name, answer.Answer, endpoint.Addr())
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the laptop's private name on the phone: %v", err)
+	}
+	if answer, err := askNet1Name(ctx, component.tun.DialContext, resolver, "nobody."+zone, dns.TypeA); err != nil || answer.Rcode != dns.RcodeNameError {
+		t.Errorf("a name nobody has answers %v, %v on the phone", answer, err)
+	}
+}
+
 // The network the phone verified lists the laptop's new repo, made and administered by the laptop, and gives the phone
 // its content. The app has no list of repos of its own to ask (sdk SidecarEvs).
 func requireUserStart2Repo(ctx context.Context, t testing.TB, app *sdk.Sidecar, repoId *sdk.Id, laptopId sidecar.Id) {
@@ -487,30 +533,30 @@ func requireUserStart2Repo(ctx context.Context, t testing.TB, app *sdk.Sidecar, 
 }
 
 // evs goes away while the phone reads and comes back with everything it held.
-func loseUserStart2Evs(ctx context.Context, t testing.TB, world *userVariantWorld, repoId *sdk.Id) int {
+func loseUserStart2Evs(ctx context.Context, t testing.TB, world *userVariantWorld, repoId *sdk.Id, path string) int {
 	t.Helper()
 	if err := world.World.Stop(WorldBlockEvs); err != nil {
 		t.Fatal(err)
 	}
 	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if content, err := readUserStart2New(readCtx, world.Phone.app, repoId); err == nil || content != "" {
+	if content, err := readUserStartHead(readCtx, world.Phone.app, repoId, path); err == nil || content != "" {
 		t.Fatalf("the phone read %d bytes from an evs that is off: %v", len(content), err)
 	}
 	if err := world.World.Start(WorldBlockEvs); err != nil {
 		t.Fatal(err)
 	}
 	userRecoveryWait(ctx, t, "the phone's read after evs came back", func() (bool, error) {
-		_, err := readUserStart2New(ctx, world.Phone.app, repoId)
+		_, err := readUserStartHead(ctx, world.Phone.app, repoId, path)
 		return err == nil, err
 	})
 	return 1
 }
 
 // The laptop's new file as the phone's own client reads it at the services now.
-func readUserStart2New(ctx context.Context, app *sdk.Sidecar, repoId *sdk.Id) (string, error) {
+func readUserStartHead(ctx context.Context, app *sdk.Sidecar, repoId *sdk.Id, path string) (string, error) {
 	var received bytes.Buffer
-	_, err := app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())).ReadHead(ctx, &sidecar.EvsReadArgs{Path: userStart2NewPath, Fresh: true}, &received)
+	_, err := app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())).ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &received)
 	return received.String(), err
 }
 

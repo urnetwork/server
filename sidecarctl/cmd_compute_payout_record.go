@@ -7,11 +7,15 @@
 // balance shows the payment, it marks the same row credited, with the dollars the provider credited (--credited-usd,
 // the paid dollars where it is not given; a TAO payment's provider prices it at its own TAO price).
 //
-// It refuses before it writes anything: gamma's method, whose payments gamma's top-up records (GAMMA-M12-07); a
-// provider compute_gamma.yml does not list as a prepaid account, or an env without the file; a payment paid in the
-// future; and an env other than the one WARP_ENV names, or a binary that does not link MG-C2. A payment recorded again
-// under the same provider, method and reference writes nothing and says so, and one recorded again with other dollars
-// is refused. It never writes a credit the operator did not ask for, and no command holds, asks for or prints a key.
+// A gamma payment is recorded by its top-up (GAMMA-M12-07), never here. `<env> <provider> --method=gamma
+// --ref=<the spend's extrinsic hash> --credited [--credited-usd=<x>]` marks one credited once the provider's balance
+// shows the spend, at 0 dollars where the provider never credited it and the operator gave it up.
+//
+// It refuses before it writes anything: a gamma payment no top-up recorded; a payment by another method to a provider
+// compute_gamma.yml does not list as a prepaid account; an env without the file; a payment paid in the future; and an
+// env other than the one WARP_ENV names, or a binary that does not link MG-C2. A payment recorded again under the same
+// provider, method and reference writes nothing and says so, and one recorded again with other dollars is refused. It
+// never writes a credit the operator did not ask for, and no command holds, asks for or prints a key.
 
 package main
 
@@ -38,7 +42,7 @@ const computePayoutRecordWords = "compute payout record"
 func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   computePayoutRecordWords,
-		usage:   "<env> <provider> --method=card|tao|usdc --usd=<dollars> --ref=<reference> --by=<operator> --reason=<text> [--paid-at=<RFC 3339 time>] [--credited [--credited-usd=<dollars>]]",
+		usage:   "<env> <provider> --method=card|tao|usdc --usd=<dollars> --ref=<reference> --by=<operator> --reason=<text> [--paid-at=<RFC 3339 time>] [--credited [--credited-usd=<dollars>]] | <env> <provider> --method=gamma --ref=<spend> --credited [--credited-usd=<dollars>]",
 		summary: "Record a payment made to a prepaid compute provider in the env WARP_ENV names, and mark it credited once the provider's balance shows it.",
 		run: func(args []string, out io.Writer) error {
 			return sidecarctlServerCall(func() error {
@@ -151,18 +155,22 @@ func parseComputePayoutRecordLine(args []string) (*computePayoutRecordLine, erro
 	method, known := model.ParseComputePaymentMethod(*methodWord)
 	switch {
 	case !known:
-		return nil, sidecarctlUsageErrorf("--method is card, tao or usdc")
-	case method == model.ComputePaymentMethodGamma:
-		return nil, sidecarctlUsageErrorf("gamma's payments are recorded by its top-up (sidecarctl compute treasury topup), never by hand")
+		return nil, sidecarctlUsageErrorf("--method is card, tao, usdc or, to mark a top-up's spend credited, gamma")
+	case method == model.ComputePaymentMethodGamma && (!*credited || *usd != "" || *by != "" || *reason != "" || *paidAt != ""):
+		return nil, sidecarctlUsageErrorf("gamma's payments are recorded by its top-up (sidecarctl compute treasury topup), never by hand: --method=gamma takes --ref, --credited and --credited-usd alone")
 	}
 	line.method = method
-	if line.amountNanoUsd, err = parseComputeLedgerUsd(*usd); err != nil {
-		return nil, sidecarctlUsageErrorf("--usd: %v", err)
+	required := map[string]string{"--ref": *reference}
+	if method != model.ComputePaymentMethodGamma {
+		required["--by"], required["--reason"] = *by, *reason
+		if line.amountNanoUsd, err = parseComputeLedgerUsd(*usd); err != nil {
+			return nil, sidecarctlUsageErrorf("--usd: %v", err)
+		}
+		if line.amountNanoUsd <= 0 {
+			return nil, sidecarctlUsageErrorf("--usd: a payment pays more than nothing")
+		}
 	}
-	if line.amountNanoUsd <= 0 {
-		return nil, sidecarctlUsageErrorf("--usd: a payment pays more than nothing")
-	}
-	for name, given := range map[string]string{"--ref": *reference, "--by": *by, "--reason": *reason} {
+	for name, given := range required {
 		if strings.TrimSpace(given) == "" {
 			return nil, sidecarctlUsageErrorf("%s is required", name)
 		}
@@ -210,6 +218,18 @@ func runComputePayoutRecord(args []string, settings *computePayoutRecordSettings
 	}
 	if config == nil {
 		return fmt.Errorf("%s has no %s, so no provider there takes a recorded payment; nothing was written", line.env, computeservice.GammaTreasuryConfigFileName)
+	}
+	if line.method == model.ComputePaymentMethodGamma {
+		payment, err := model.ComputePaymentByReference(env, ctx, int16(line.code), line.method, line.reference)
+		if err != nil {
+			return fmt.Errorf("read the top-up's payment: %w", err)
+		}
+		if payment == nil {
+			return fmt.Errorf("no top-up recorded a gamma payment to %s under %+q; nothing was written", line.provider, line.reference)
+		}
+		fmt.Fprintf(out, "Payment %s, gamma to %s in %s, $%s, paid %s\n", payment.PaymentId, line.provider, line.env,
+			computePayoutStatusUsd(payment.AmountNanoUsd), payment.PaidTime.UTC().Format(time.RFC3339Nano))
+		return creditComputePayout(ctx, env, line, payment, now, out)
 	}
 	if listed := config.Provider(line.provider); listed == nil || listed.Method != computeservice.ComputeProviderPaymentApiKey {
 		return fmt.Errorf("%s lists no prepaid account at %s, so no payment to it is recorded by hand; nothing was written", computeservice.GammaTreasuryConfigFileName, line.provider)
@@ -261,6 +281,12 @@ func runComputePayoutRecord(args []string, settings *computePayoutRecordSettings
 		}
 		return nil
 	}
+	return creditComputePayout(ctx, env, line, payment, now, out)
+}
+
+// Marks payment credited at now for the dollars line gives, else those paid, and prints which credit stands: a payment
+// keeps its first.
+func creditComputePayout(ctx context.Context, env operator.Env, line *computePayoutRecordLine, payment *model.ComputePayment, now time.Time, out io.Writer) error {
 	creditedNanoUsd := payment.AmountNanoUsd
 	if line.creditedNanoUsd != nil {
 		creditedNanoUsd = *line.creditedNanoUsd

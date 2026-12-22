@@ -131,6 +131,7 @@ func parSellerExtension(t testing.TB, engine *parEngine) *directComputeExtension
 		},
 		device: func(core *sidecar.SidecarSettings) {
 			core.UserRoot = userStoreLabelRoot
+			parHoldRuns(core)
 		},
 	}
 }

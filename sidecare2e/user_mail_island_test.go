@@ -19,6 +19,7 @@ const (
 	userMail2LibraryHost = "reading-room.example"
 	userMail2LibrarySite = "https://" + userMail2LibraryHost + "/join"
 	userMail2LibraryCode = "417736"
+	userMail2GardenSite  = "https://garden-seeds.example/join"
 )
 
 // MAIL-2 on a phone that keeps its own store. It is offline when Dana signs up, so she makes the category, its label
@@ -317,11 +318,20 @@ func TestE2eUserMail2Paired(t *testing.T) {
 
 		pairUserMailIslands(ctx, t, phone, nas)
 		withholds("paired", notConsented)
+		// Sam is asked for a category, thinks again and cancels: no address is made for it, now or later.
+		canceled := userMailBook(t, func() (string, error) {
+			return book.CreateCategory(userMailJson(t, map[string]string{"site": userMail2GardenSite}))
+		})
+		if canceled.Ok || canceled.ApprovalId == "" || canceled.Address != "" {
+			t.Fatalf("the category Sam then cancels answered %+v", canceled)
+		}
+		sam.decline(ctx, t, "Sam's phone", phone, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "alias_create", Reads: []string{"gardenseeds"}})
 		made := makeUserMailCategory(ctx, t, sam, "Sam's phone", phone, userMail2BinderSite, "bindershop")
 		if made.Address != "bindershop@"+made.Label+"."+home.domain {
 			t.Fatalf("the paired phone's category is %+v", made)
 		}
 		closing.Plant(capture, "the category's address", made.Address)
+		// the NAS holds this one and its own, and none for what Sam canceled
 		want := []string{kept.Label, made.Label}
 		slices.Sort(want)
 		if got := labels(); !slices.Equal(got, want) {

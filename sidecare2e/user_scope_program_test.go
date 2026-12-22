@@ -77,8 +77,8 @@ func TestE2eUserScope10(t *testing.T) {
 
 		cleo := &scope10Desk{name: scope10CleoDesk, terminal: world.terminal, writer: world.writer, vault: world.vault, engine: world.model}
 		cleo.terminal.serve(t, sidecar.ProgramImportDaemonMethods(cleo.terminal.daemon))
-		imported := cleo.importFile(ctx, t, path)
-		cleo.trust(ctx, t, imported)
+		imported := cleo.importFile(ctx, t, path, scope10RunAgents())
+		cleo.trust(ctx, t, imported, scope10RunAgents())
 		qualification.checkpoint(t, world.world)
 
 		scope10Scheduled(ctx, t, world, cleo.version(ctx, t, imported).Program)
@@ -147,7 +147,7 @@ func (self *scope10Desk) begin(ctx context.Context, t testing.TB) sidecar.Id {
 		t.Fatalf("%s starts with %d programs", self.name, len(versions))
 	}
 	opened, err := json.Marshal(map[string]any{"name": scope10Lead, "model": irevWorker,
-		"tools": []string{"read", sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait}})
+		"tools": []string{"read", sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,12 +172,13 @@ func (self *scope10Desk) begin(ctx context.Context, t testing.TB) sidecar.Id {
 	}
 	stall := computetest.NewScriptedStall(0)
 	defer stall.Release()
-	first := call(&computetest.ScriptedMatch{AfterUserText: scope10Name}, "launch-doors", sidecar.HarnessToolAgentLaunch, helper(scope10Doors, scope10DoorsTask))
-	first.Stall = stall
+	// the Harness holds a prompt's first launch until the plan says what was understood
+	first := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevWorker, AfterUserText: scope10Name}, ToolCalls: userReviewPlan(t, "plan-stage", scope10Name), Stall: stall}
 	// a helper answers unattended, so this device's default review reads its answer once
 	reviewed := func() *computetest.ScriptedTurn { return say(&computetest.ScriptedMatch{Model: irevJudge}, irevPass) }
 	turns := []*computetest.ScriptedTurn{
 		first,
+		call(&computetest.ScriptedMatch{AfterToolCallId: "plan-stage"}, "launch-doors", sidecar.HarnessToolAgentLaunch, helper(scope10Doors, scope10DoorsTask)),
 		call(&computetest.ScriptedMatch{AfterToolCallId: "launch-doors"}, "launch-sound", sidecar.HarnessToolAgentLaunch, helper(scope10Sound, scope10SoundTask)),
 		call(&computetest.ScriptedMatch{AfterToolCallId: "launch-sound"}, "wait-doors", sidecar.HarnessToolAgentWait, map[string]any{"agent": scope10Doors}),
 		call(&computetest.ScriptedMatch{AfterToolCallId: "wait-doors"}, "wait-sound", sidecar.HarnessToolAgentWait, map[string]any{"agent": scope10Sound}),
@@ -272,6 +273,45 @@ func (self *scope10Desk) begin(ctx context.Context, t testing.TB) sidecar.Id {
 	return program.Id
 }
 
+// An agent of Dana's program as her file names it.
+type scope10FileAgent struct {
+	name         string
+	tools        []string
+	instructions string
+}
+
+// The agents of the version Dana's edit leaves. That program has no first prompt of its own, so hers stands under the
+// entry agent's instructions.
+func scope10EditedAgents() []scope10FileAgent {
+	return []scope10FileAgent{
+		{name: scope10Lead, tools: []string{"mail_send"}, instructions: scope10LeadInstructions + "\n\n" + scope10Prompt},
+		{name: scope10Sound, tools: []string{"read"}, instructions: scope10SoundInstruction},
+	}
+}
+
+// Those agents and the helper that only her run launched, which a file or a link of the program takes along.
+func scope10RunAgents() []scope10FileAgent {
+	return append(scope10EditedAgents(), scope10FileAgent{name: scope10Doors, tools: []string{"read"}, instructions: scope10DoorsTask})
+}
+
+// The names of agents.
+func scope10Names(agents []scope10FileAgent) []string {
+	names := []string{}
+	for _, agent := range agents {
+		names = append(names, agent.name)
+	}
+	return names
+}
+
+// The names a review sheet of an export or a share shows.
+func scope10SheetNames(agents []sidecar.ProgramExportSheetAgent) []string {
+	names := []string{}
+	for _, agent := range agents {
+		names = append(names, agent.Name)
+	}
+	return names
+}
+
 // Dana gives the program its instructions, its mail tool and a second agent: another version of hers.
 func (self *scope10Desk) edit(ctx context.Context, t testing.TB, id sidecar.Id) {
 	t.Helper()
@@ -329,10 +369,10 @@ func checkScope10History(t testing.TB, data []byte, answers ...string) {
 	}
 }
 
-// 2. Cleo reviews the file in her app and imports it at her terminal. She sees each agent, its tools and that the history
+// 2. Cleo reviews the file in her app and imports it at her terminal. She sees each of agents, its tools and that the history
 // stays in the file. Her vault gains the definition alone, untrusted, and nothing of it runs or is scheduled. It answers
 // the program she has now.
-func (self *scope10Desk) importFile(ctx context.Context, t testing.TB, path string) sidecar.Id {
+func (self *scope10Desk) importFile(ctx context.Context, t testing.TB, path string, agents []scope10FileAgent) sidecar.Id {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -347,8 +387,9 @@ func (self *scope10Desk) importFile(ctx context.Context, t testing.TB, path stri
 		sheet.Sha256 != source || sheet.Trusted || sheet.Schedule != nil || !sheet.History.InFile || sheet.History.ByteCount == 0 || sheet.History.Imported || !sheet.History.Untrusted {
 		t.Fatalf("the import sheet: %+v", sheet)
 	}
-	if len(sheet.Agents) != 2 || sheet.Agents[0].Name != scope10Lead || !slices.Equal(sheet.Agents[0].Tools, []string{"mail_send"}) ||
-		sheet.Agents[1].Name != scope10Sound || !slices.Equal(sheet.Agents[1].Tools, []string{"read"}) || sheet.Agents[0].ModelRefused || sheet.Agents[1].ModelRefused {
+	if !slices.EqualFunc(sheet.Agents, agents, func(shown sidecar.ProgramImportSheetAgent, want scope10FileAgent) bool {
+		return shown.Name == want.name && slices.Equal(shown.Tools, want.tools) && !shown.ModelRefused
+	}) {
 		t.Fatalf("the import sheet's agents: %+v", sheet.Agents)
 	}
 
@@ -391,7 +432,7 @@ func (self *scope10Desk) importFile(ctx context.Context, t testing.TB, path stri
 	}
 	page := self.page(t, id)
 	if row := page.Program; row.Trusted || row.Kind != sidecar.ProgramKindImported || row.Source != source || row.Name != scope10Name || row.Favorite ||
-		len(page.Nodes) != 2 || len(page.Runs) != 0 || page.Schedule != nil || slices.Contains(page.Actions, "schedule") || !slices.Contains(page.Actions, "trust") {
+		len(page.Nodes) != len(agents) || len(page.Runs) != 0 || page.Schedule != nil || slices.Contains(page.Actions, "schedule") || !slices.Contains(page.Actions, "trust") {
 		t.Fatalf("the imported program's page: %+v, %+v", row, page)
 	}
 	if count := len(self.engine.Calls()) - callCount; count != 0 || len(harness.Agents()) != agentCount || len(tmplSchedules(ctx, t, self.terminal.core)) != 0 {
@@ -413,16 +454,18 @@ var scope10RunKinds = []sidecar.RecordKind{sidecar.RecordKindProgram, sidecar.Re
 
 // Cleo reads each agent's instructions as Dana wrote them, and trusts the program at her terminal, or in the app of a
 // phone.
-func (self *scope10Desk) trust(ctx context.Context, t testing.TB, id sidecar.Id) {
+func (self *scope10Desk) trust(ctx context.Context, t testing.TB, id sidecar.Id, agents []scope10FileAgent) {
 	t.Helper()
 	raw, err := self.terminal.app.Programs().ReviewTrust(id.String())
 	reading := userReviewJson[sidecar.ProgramTrustReview](t, raw, err)
-	// the file has no first prompt of its own: Dana's stands under the entry agent's instructions
-	if reading.Trusted || len(reading.Agents) != 2 || reading.Agents[0].Name != scope10Lead || reading.Agents[0].Instructions != scope10LeadInstructions+"\n\n"+scope10Prompt ||
-		reading.Agents[1].Name != scope10Sound || reading.Agents[1].Instructions != scope10SoundInstruction {
+	if reading.Trusted || !slices.EqualFunc(reading.Agents, agents, func(shown sidecar.ProgramTrustAgent, want scope10FileAgent) bool {
+		return shown.Name == want.name && shown.Instructions == want.instructions
+	}) {
 		t.Fatalf("the instructions Cleo reads: %+v", reading.Agents)
 	}
-	sayUserReview(self.name, "the program's instructions", reading.Agents[0].Instructions+"\n"+reading.Agents[1].Instructions, scope10LeadInstructions, scope10SoundInstruction)
+	for i, agent := range reading.Agents {
+		sayUserReview(self.name, "the instructions of "+agent.Name, agent.Instructions, agents[i].instructions)
+	}
 	if self.onPhone() {
 		if err := self.terminal.app.Programs().TrustVersion(id.String(), reading.Version.String()); err != nil {
 			t.Fatalf("trust the program in the app: %v", err)
@@ -599,16 +642,16 @@ func TestE2eUserScope10Share(t *testing.T) {
 
 		visitor := shares.browser(t, world, "")
 		response, page := visitor.get(ctx, t, shares.page)
-		for _, want := range []string{scope10Name, scope10Description, "<dt>Agents</dt><dd>2</dd>", "Sign in with URnetwork"} {
+		for _, want := range []string{scope10Name, scope10Description, "<dt>Agents</dt><dd>3</dd>", "Sign in with URnetwork"} {
 			if response.StatusCode != http.StatusOK || !strings.Contains(string(page), want) {
 				t.Fatalf("the link's page lacks %q, status %d:\n%s", want, response.StatusCode, page)
 			}
 		}
-		checkScope10Hidden(t, "the page of a visitor with no account", page, scope10Lead, scope10Sound, irevWorker)
+		checkScope10Hidden(t, "the page of a visitor with no account", page, scope10Lead, scope10Sound, scope10Doors, irevWorker)
 		for _, path := range []string{"/graph", "/program.agentx"} {
 			response, page := visitor.get(ctx, t, shares.page+path)
 			shares.signIn(t, response)
-			checkScope10Hidden(t, path+" without an account", page, scope10Lead, scope10Sound, irevWorker)
+			checkScope10Hidden(t, path+" without an account", page, scope10Lead, scope10Sound, scope10Doors, irevWorker)
 		}
 
 		sam := tmpl18Sam(ctx, t, world, engine, directory)
@@ -619,7 +662,7 @@ func TestE2eUserScope10Share(t *testing.T) {
 		}
 		browser := shares.browser(t, world, credential)
 		response, page = browser.open(ctx, t, shares.page+"/graph")
-		for _, want := range []string{scope10Lead, "Stage lead", scope10Sound, "Sound checker", irevWorker, "Import", "Download"} {
+		for _, want := range []string{scope10Lead, "Stage lead", scope10Sound, "Sound checker", scope10Doors, irevWorker, "Import", "Download"} {
 			if response.StatusCode != http.StatusOK || !strings.Contains(string(page), want) {
 				t.Fatalf("the graph lacks %q, status %d:\n%s", want, response.StatusCode, page)
 			}
@@ -634,7 +677,7 @@ func TestE2eUserScope10Share(t *testing.T) {
 		if err := os.WriteFile(path, file, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		cleo.trust(ctx, t, cleo.importFile(ctx, t, path))
+		cleo.trust(ctx, t, cleo.importFile(ctx, t, path, scope10RunAgents()), scope10RunAgents())
 		if engine.Remaining() != 0 {
 			t.Fatalf("%d scripted turns were not asked for", engine.Remaining())
 		}
@@ -651,7 +694,7 @@ func TestE2eUserScope10Share(t *testing.T) {
 // page shows none of the program's instructions or history, nor any of words.
 func checkScope10Hidden(t testing.TB, name string, page []byte, words ...string) {
 	t.Helper()
-	for _, private := range append(words, scope10LeadInstructions, scope10SoundInstruction, scope10LeadAnswer, scope10DoorsAnswer, scope10SoundAnswer) {
+	for _, private := range append(words, scope10LeadInstructions, scope10SoundInstruction, scope10DoorsTask, scope10LeadAnswer, scope10DoorsAnswer, scope10SoundAnswer) {
 		if strings.Contains(string(page), private) {
 			t.Fatalf("%s shows %q:\n%s", name, private, page)
 		}
@@ -666,7 +709,7 @@ func (self *scope10Desk) share(ctx context.Context, t testing.TB, shares *progra
 	review := userReviewJson[sidecar.ProgramShareReview](t, raw, err)
 	host, path, ok := strings.Cut(strings.TrimPrefix(review.Link, "https://"), "/")
 	if !ok || !strings.HasPrefix(host, "programs-") || path != review.ShareId || review.Name != scope10Name || review.Description != scope10Description || !review.History ||
-		len(review.Agents) != 2 || review.Audience != "anyone" {
+		!slices.Equal(scope10SheetNames(review.Agents), scope10Names(scope10RunAgents())) || review.Audience != "anyone" {
 		t.Fatalf("the share sheet: %+v", review)
 	}
 	raw, err = programs.Share(review.ReviewId)

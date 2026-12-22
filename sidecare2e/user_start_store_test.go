@@ -164,11 +164,11 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 		requireUserStart2Repo(ctx, t, phone.app, journey.repoId, laptop.Binding.SidecarId)
 		userRecoveryWait(ctx, t, "the laptop's note on the phone", func() (bool, error) {
 			// the repo's key reaches the phone a moment after the repo
-			_, err := readUserStart2New(ctx, phone.app, journey.repoId)
+			_, err := readUserStartHead(ctx, phone.app, journey.repoId, userStart2NewPath)
 			return err == nil, err
 		})
 		if run.Chaos {
-			run.AddFaults(loseUserStart2Store(ctx, t, world, journey.repoId))
+			run.AddFaults(loseUserStart2Store(ctx, t, world, journey.repoId, userStart2NewPath))
 		}
 		file := userFindRead(ctx, t, phone.app.GetEvs(), journey.repoId, userStart2NewPath, 0)
 		if string(file.Data) != note || file.SignerSidecarId == nil || file.SignerSidecarId.String() != laptop.Binding.SidecarId.String() {
@@ -178,8 +178,7 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 		// its name on both devices, and its private name on the laptop
 		world.NameDevice(ctx, t, laptop.Binding.SidecarId, "dana-laptop")
 		requireUserStart2Name(ctx, t, world, laptop, "dana-laptop")
-		t.Log("not run: the phone resolves dana-laptop's private name, since its VPN component's forwarder is handed no name zone " +
-			"(sdk/device_sidecar_forward.go) and its setup message carries no label")
+		requireUserStart2PhoneName(ctx, t, world, laptop, "dana-laptop", echo)
 
 		// the second machine still has nothing, and the services hold no log, content or key of this network
 		requireUserStart2Nothing(ctx, t, world, second, repoId)
@@ -211,7 +210,7 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 				{repo: files.Repo(sidecar.Id(journey.repoId.Bytes())), path: userStart2NewPath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(note)}}},
 			},
 			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "repo_create by phone", "sidecar_admit by phone",
-				"key_register by laptop", "key_revoke by laptop", "repo_create by laptop"},
+				"key_register by laptop", "key_revoke by laptop", "repo_create by laptop", "bridge_address by laptop", "bridge_map by laptop"},
 		})
 		closing.finish(ctx, t)
 		run.Complete()
@@ -416,20 +415,20 @@ func callUserStart2Mcp(ctx context.Context, capture *sidecartest.PrivacyCapture,
 }
 
 // The NAS goes away while the phone reads and comes back with everything it held.
-func loseUserStart2Store(ctx context.Context, t testing.TB, world *userVariantWorld, repoId *sdk.Id) int {
+func loseUserStart2Store(ctx context.Context, t testing.TB, world *userVariantWorld, repoId *sdk.Id, path string) int {
 	t.Helper()
 	world.Nas.Stop()
 	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var received bytes.Buffer
-	if file, err := world.Phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())).ReadHead(readCtx, &sidecar.EvsReadArgs{Path: userStart2NewPath, Fresh: true}, &received); err == nil {
+	if file, err := world.Phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())).ReadHead(readCtx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &received); err == nil {
 		t.Fatalf("the phone read version %d from a NAS that is off", file.Version)
 	}
 	world.Nas.Start(ctx, t)
 	world.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 	userRecoveryWait(ctx, t, "the store after the NAS came back", func() (bool, error) {
 		received.Reset()
-		_, err := world.Phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())).ReadHead(ctx, &sidecar.EvsReadArgs{Path: userStart2NewPath, Fresh: true}, &received)
+		_, err := world.Phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())).ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &received)
 		return err == nil, nil
 	})
 	return 1

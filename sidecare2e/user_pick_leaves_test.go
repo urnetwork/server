@@ -353,28 +353,35 @@ func TestE2eUserPick14(t *testing.T) {
 			if calls := world.tee.chutes.Calls(); len(calls) != index+1 {
 				t.Fatalf("after %s Chutes has %d calls", run.name, len(calls))
 			}
-			// a request is kept as its handler ends, which for the call itself may be a moment after the run has its answer
+			// A run prepares its call, and as the answer ends the call that may follow (D-CACHE-21), each by the name of the
+			// model at its effort. A request is kept as its handler ends, which may be a moment after the run has its answer.
+			prepares := func() []*protocol.InferPrepareRequest {
+				named := []*protocol.InferPrepareRequest{}
+				for _, body := range capture.Bodies(sidecartest.PrivacyClassHandler, worldBlockComputeLedger+" request body")[prepared:] {
+					request := &protocol.InferPrepareRequest{}
+					if proto.Unmarshal(body, request) == nil && request.GetModel() == userPickQwen {
+						named = append(named, request)
+					}
+				}
+				return named
+			}
 			requests := []userPick14Request{}
-			userRecoveryWait(ctx, t, "the broker to have relayed "+run.name+"'s call", func() (bool, error) {
+			userRecoveryWait(ctx, t, "the broker to have relayed "+run.name+"'s call and prepared the next", func() (bool, error) {
+				named := len(prepares())
 				requests = append(requests, ingress.since(t)...)
-				return slices.ContainsFunc(requests, func(request userPick14Request) bool {
+				return 2 <= named && slices.ContainsFunc(requests, func(request userPick14Request) bool {
 					return request.service == worldBlockComputeLedger && strings.HasSuffix(request.path, "/v1/infer")
-				}), nil
+				}), fmt.Errorf("it prepared %d calls on %s and was asked for %v", named, userPickQwen, requests)
 			})
 			shapes = append(shapes, userPick14Broker(requests))
-			named := 0
-			for _, body := range capture.Bodies(sidecartest.PrivacyClassHandler, worldBlockComputeLedger+" request body")[prepared:] {
-				request := &protocol.InferPrepareRequest{}
-				if proto.Unmarshal(body, request) != nil || request.GetModel() != userPickTeeQwen {
-					continue
-				}
-				named++
+			named := prepares()
+			if len(named) != 2 {
+				t.Errorf("%s prepared %d calls on %s, want its own and the next", run.name, len(named), userPickQwen)
+			}
+			for _, request := range named {
 				if len(request.ProtoReflect().GetUnknown()) != 0 {
 					t.Errorf("%s's prepare holds fields the broker does not know: %x", run.name, request.ProtoReflect().GetUnknown())
 				}
-			}
-			if named != 1 {
-				t.Errorf("%s prepared %d calls on %s", run.name, named, userPickTeeQwen)
 			}
 		}
 		if len(shapes[1]) == 0 || !slices.Equal(shapes[1], shapes[2]) {
@@ -402,21 +409,38 @@ func TestE2eUserPick14(t *testing.T) {
 			t.Errorf("the bench ran %d times more", *runs-benched)
 		}
 
-		// Also: Ana reads her Team's record, which has Dana's calls and none of her picks. Dana's vault is not hers to read.
+		// Also: Ana reads her Team's record, which has what each of Dana's runs cost and none of her picks. The calls
+		// themselves are in Dana's vault alone (RECORD.md 6.3), which is not Ana's to read.
 		world.checkCalls(t, ctx, closing, phone.device, team.vault, called, called, called)
-		calls := 0
-		for _, entry := range team.entries(t, ctx, desktop.device.T3Device) {
-			if entry.Header.Kind() == sidecar.RecordKindModelCall {
-				calls++
+		record, err := desktop.device.Sidecar().Record()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var entries []*sidecar.RecordReadEntry
+		userRecoveryWait(ctx, t, "what Dana's three runs cost in the Team's record", func() (bool, error) {
+			if err := record.Flush(ctx); err != nil {
+				return false, err
 			}
+			entries = team.entries(t, ctx, desktop.device.T3Device)
+			kinds, costs := map[sidecar.RecordKind]int{}, map[string]bool{}
+			for _, entry := range entries {
+				kinds[entry.Header.Kind()]++
+				cost := &protocol.RunCostBody{}
+				if entry.Header.Kind() != sidecar.RecordKindCost || proto.Unmarshal(entry.Body, cost) != nil || len(cost.GetUsage()) != 1 {
+					continue
+				}
+				if usage := cost.GetUsage()[0]; usage.GetModel() == userPickQwen && usage.GetCalls() == 1 {
+					costs[string(entry.Header.Header.GetRunId())] = true
+				}
+			}
+			return len(costs) == 3, fmt.Errorf("it holds %v, with one call on %s in %d runs", kinds, userPickQwen, len(costs))
+		})
+		for _, entry := range entries {
 			for _, secret := range []string{pair, userPickGemma26b, string(sidecar.PickerHardBug), string(sidecar.PickerQuickFix), userPickProjected} {
 				if bytes.Contains(entry.Body, []byte(secret)) || bytes.Contains(entry.SignedBytes, []byte(secret)) {
 					t.Errorf("a %s entry of the Team's record holds %q", entry.Header.Kind(), secret)
 				}
 			}
-		}
-		if calls < 3 {
-			t.Errorf("the Team's record has %d of Dana's calls", calls)
 		}
 		admin, err := team.admin.EvsClient()
 		if err != nil {

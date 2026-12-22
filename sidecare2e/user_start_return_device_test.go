@@ -48,11 +48,9 @@ type userStart6Place struct {
 // Runs a case with Cleo's laptop in it, on one release of ur: in acme on hosted, in her own network on the store.
 func runUserStart6(t *testing.T, host int, act func(ctx context.Context, t testing.TB, closing *caseClose, place *userStart6Place)) {
 	run := newUserVariantRun(t, "START-6", userVariantHosted, userVariantStore)
+	closing := newCaseClose(t, "START-6", nil)
 	kit := newReleaseKit(t, host)
 	release := kit.promote(t, updMake(t, kit, kit.pair(t, 1), updRelease2, nil, nil))
-	// the test's own folder is there before the close looks at what the case leaves
-	t.TempDir()
-	closing := newCaseClose(t, "START-6", nil)
 	e2eTestEnv().Run(t, func(outer testing.TB) {
 		tb := &inst1Scope{TB: outer}
 		defer tb.close()
@@ -134,13 +132,14 @@ func (self *userStart6Team) atClose(laptop *userStart6Laptop, written int, state
 		files: []*caseRepoFile{{repo: self.repo, path: userStart6SharedPath, versions: []*caseFileWrite{{deviceName: "Cleo's laptop", byteCount: written}}}},
 		statements: append([]string{
 			"repo_create(directory) by Ana's laptop", "member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
-			"repo_create by Ana's laptop", "repo_grant by Ana's laptop", "sidecar_admit by Cleo's desktop", "sidecar_admit by Cleo's desktop",
+			"repo_create by Ana's laptop", "repo_grant by Ana's laptop", "sidecar_admit by Cleo's desktop",
 		}, statements...),
 	}
 }
 
-// START-6, also: another device of Cleo's removes the laptop while it is closed. The laptop learns so when it opens, keeps the notes
-// it had read, and gets nothing written since.
+// START-6, also: another device of Cleo's removes the laptop while it is closed. The laptop learns so when it opens, keeps
+// the notes it had read, and gets nothing written since. Its client went with it, so it has no token to read the removal
+// in the log with: it says that it is refused and in no network, and says revoked only where it could check that itself.
 func TestE2eUserStart6Removed(t *testing.T) {
 	runUserStart6(t, 142, func(ctx context.Context, t testing.TB, closing *caseClose, place *userStart6Place) {
 		laptop := place.laptop
@@ -152,12 +151,16 @@ func TestE2eUserStart6Removed(t *testing.T) {
 		place.mark()
 		laptop.unit(ctx, t, "start")
 		laptop.unlockWith(ctx, t, 0, userStart6OldPass)
-		const removed = "revoked (signed)"
+		removed := ""
 		screen := laptop.awaitStatus(ctx, t, "that the laptop was removed", func(screen string) bool {
-			return strings.Contains(screen, removed) || strings.Contains(screen, "unenrolled (")
+			for _, words := range []string{"revoked (signed)", "unenrolled (refused)"} {
+				if strings.Contains(screen, words) {
+					removed = words
+				}
+			}
+			return removed != ""
 		})
 		closing.Screens().Showed("Cleo's laptop", "status", screen)
-		updSays(t, "ur status", screen, removed)
 
 		// the clone she had stays hers, and neither git nor ur brings it anything
 		if read := laptop.git(ctx, t, 0, "show", "main:"+userStart6SharedPath); read != userStart6Shared {
@@ -279,6 +282,10 @@ func TestE2eUserStart6OtherHardware(t *testing.T) {
 		on.unit(ctx, t, "stop")
 
 		written := place.notes(&userStart6Note{kind: "shared notes", path: userStart6SharedPath, content: userStart6Shared})
+		// the sign-in the new laptop refused used no key, which stands for the five minutes it has
+		if err := closing.expectUnspentAuthKeys(1, "a sign-in the laptop refused has used no key"); err != nil {
+			t.Fatal(err)
+		}
 		closing.Screens().Says("Cleo's new laptop", "sign-in", asks)
 		closing.expect(place.close(written))
 	})

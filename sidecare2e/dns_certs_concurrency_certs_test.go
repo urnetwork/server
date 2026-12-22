@@ -86,6 +86,8 @@ type dnsCertsStack struct {
 	// the internal bearers the dns API's verify file holds beside the edge's
 	certsBearer   string
 	monitorBearer string
+	// the map loader's beside each lb interface, for a case that loads the custom-host map there
+	lbmapBearer string
 	// what the edge's signatures verify under, once the dns blocks stand
 	Keys     *dnsCertsZoneKeys
 	Resolver *dnsCertsResolver
@@ -150,6 +152,9 @@ func startDnsCertsOnWorld(t testing.TB, settings *dnsCertsSettings, world *World
 	if self.monitorBearer, err = dnsCertsBearer(); err != nil {
 		t.Fatal(err)
 	}
+	if self.lbmapBearer, err = dnsCertsBearer(); err != nil {
+		t.Fatal(err)
+	}
 	world.credentials.dnsMonitorBearer = self.monitorBearer
 	verifyLines := []string{}
 	for _, caller := range []struct {
@@ -160,6 +165,7 @@ func startDnsCertsOnWorld(t testing.TB, settings *dnsCertsSettings, world *World
 		{name: "dnsedge-1", class: dnsservice.DnsCallerEdge, bearer: world.credentials.dnsBearer},
 		{name: "certs", class: dnsservice.DnsCallerCerts, bearer: self.certsBearer},
 		{name: "monitor", class: dnsservice.DnsCallerMonitor, bearer: self.monitorBearer},
+		{name: "lbmap", class: dnsservice.DnsCallerLbmap, bearer: self.lbmapBearer},
 	} {
 		digest := sha256.Sum256([]byte(caller.bearer))
 		verifyLines = append(verifyLines, fmt.Sprintf("%s: {class: %s, sha256: [%s]}", caller.name, caller.class, hex.EncodeToString(digest[:])))
