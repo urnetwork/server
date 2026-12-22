@@ -37,10 +37,7 @@ var errUserEnc6StoreStillHeld = errors.New("move the store before deleting its h
 // stack. The cloud adapter, recorded attestation verdicts and disk handoff are fixture inputs where the SDK wizard,
 // enclave admission and storage migration are pending.
 func TestE2eUserEnc6(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the private cloud lifecycle fixture requires a namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "the private cloud lifecycle fixture")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
