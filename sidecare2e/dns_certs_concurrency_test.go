@@ -1247,7 +1247,7 @@ func dnsCertsPublish(t testing.TB, ctx context.Context, stack *dnsCertsStack, se
 	if err != nil {
 		world.FailProgress(t, device.Name+"'s tls/ listen", err, nil)
 	}
-	publisher.echo = dnsCertsServeTls(device, listener, publisher.ServerName, publisher.answer, settings.Tls)
+	publisher.echo = dnsCertsServeTls(device, listener, []string{publisher.ServerName}, publisher.answer, settings.Tls)
 	world.T3().OnClose(func() {
 		listener.Close()
 		publisher.echo.Wait()

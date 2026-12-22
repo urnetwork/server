@@ -38,8 +38,14 @@ type userToolTerminal struct {
 // Starts command with its input, output and errors on the terminal.
 func startUserToolTerminal(t testing.TB, command *exec.Cmd) *userToolTerminal {
 	t.Helper()
+	return startUserToolTerminalSized(t, command, nil)
+}
+
+// startUserToolTerminal with a window of size from the start, nil for one that has none.
+func startUserToolTerminalSized(t testing.TB, command *exec.Cmd, size *pty.Winsize) *userToolTerminal {
+	t.Helper()
 	self := &userToolTerminal{t: t, command: command, monitor: connect.NewMonitor()}
-	file, err := pty.Start(command)
+	file, err := pty.StartWithSize(command, size)
 	if err != nil {
 		t.Fatalf("open the terminal: %v", err)
 	}
@@ -139,6 +145,23 @@ func (self *userToolTerminal) answer(line string) {
 	if _, err := io.WriteString(self.file, line+"\n"); err != nil {
 		self.t.Fatalf("answer the terminal: %v", err)
 	}
+}
+
+// Presses keys, with no Enter of its own.
+func (self *userToolTerminal) press(keys string) {
+	self.t.Helper()
+	if _, err := io.WriteString(self.file, keys); err != nil {
+		self.t.Fatalf("press %q at the terminal: %v", keys, err)
+	}
+}
+
+// Ends the command as a lost terminal does, in the middle of whatever it asks.
+func (self *userToolTerminal) kill() {
+	self.t.Helper()
+	if err := self.command.Process.Kill(); err != nil {
+		self.t.Fatalf("end the command: %v", err)
+	}
+	_ = self.command.Wait()
 }
 
 // Waits for the command to end and answers all its terminal showed.
