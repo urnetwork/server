@@ -51,8 +51,7 @@ func runUserDoc(t *testing.T, test *userDocCase) {
 	kit := newReleaseKit(t, test.Host)
 	release := kit.promote(t, userDocRelease(t, kit, releaseKitFirst, test.Stamp))
 	variant := run.Variant
-	// a case whose variants are the visitor's browsers has the hosted world too
-	if slices.Contains([]string{"default", "node", "headless"}, variant) {
+	if variant == "default" {
 		variant = userVariantHosted
 	}
 	e2eTestEnv().Run(t, func(tb testing.TB) {

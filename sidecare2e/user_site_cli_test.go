@@ -4,14 +4,12 @@ package sidecare2e
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"net"
 	"net/http"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -404,8 +402,7 @@ func TestE2eUserSite7(t *testing.T) {
 	requireSite7Ledger(t, "ledger-projected.json", before)
 	requireSite7Ledger(t, "ledger-measured.json", writeSite7Ledger(t, site, before, results))
 
-	runUserDoc(t, &userDocCase{Name: "SITE-7", Host: 151, Variants: []string{"node", "headless"}, Act: func(ctx context.Context, tb testing.TB, world *userOffWorld, _ *userVariantPrivacy) {
-		variant := cmp.Or(os.Getenv("SIDECAR_E2E_VARIANT"), "node")
+	runSite7(t, func(ctx context.Context, tb testing.TB, world *userOffWorld, variant string) {
 		copied := ""
 		for index, state := range []struct {
 			what, folder, title, note string
@@ -456,5 +453,36 @@ func TestE2eUserSite7(t *testing.T) {
 			tb.Errorf("what the box copies does not end with Claude Code set up:\n%s", rest)
 		}
 		laptop.AwaitStorage(ctx, tb, sidecar.StorageModeHosted)
-	}})
+	})
+}
+
+// Stands the hosted world up with Dana signed up on her phone, a release on ur.io, and every host of the table in reach.
+// The variant is the visitor's browser.
+func runSite7(t *testing.T, visit func(ctx context.Context, t testing.TB, world *userOffWorld, variant string)) {
+	t.Helper()
+	run := newUserVariantRun(t, "SITE-7", "node", "headless")
+	kit := newReleaseKit(t, 151)
+	release := kit.promote(t, kit.release(t, releaseKitFirst, nil))
+	e2eTestEnv().Run(t, func(tb testing.TB) {
+		privacy := newUserVariantPrivacy(tb)
+		world := newUserOffWorld(t, tb, kit, release, DefaultUserVariantSettings(userVariantHosted))
+		list, err := sidecar.SidecarHostListV1()
+		if err != nil {
+			tb.Fatal(err)
+		}
+		for _, entry := range list.Hosts {
+			world.Ingress.Reach(true, entry.Host)
+		}
+		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
+		defer cancel()
+		world.SignUp(ctx, tb)
+		world.OpenDevices(ctx, tb)
+		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
+		visit(ctx, tb, world, run.Variant)
+		if tb.Failed() {
+			tb.FailNow()
+		}
+		privacy.Check(ctx, tb)
+		run.Complete()
+	})
 }
