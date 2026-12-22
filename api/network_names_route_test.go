@@ -28,7 +28,7 @@ func TestNameChecksAreTriedAgainWhenTheNamesNeverLoad(t *testing.T) {
 		status int
 	}{
 		{method: http.MethodPost, path: "/auth/network-check", body: `{"network_name":"harbor-lantem-8"}`, status: http.StatusServiceUnavailable},
-		{method: http.MethodGet, path: "/clock", status: http.StatusOK},
+		{method: http.MethodGet, path: "/robots.txt", status: http.StatusOK},
 	} {
 		r := httptest.NewRequest(c.method, c.path, strings.NewReader(c.body))
 		r.RemoteAddr = "198.51.100.41:4000"

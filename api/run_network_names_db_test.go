@@ -88,7 +88,7 @@ func TestRunServesAllButNameChecksWithoutTheNetworkNames(t *testing.T) {
 					retryAfter string
 				}{
 					{method: "GET", path: "/status", status: http.StatusOK},
-					{method: "GET", path: "/clock", status: http.StatusOK},
+					{method: "GET", path: "/robots.txt", status: http.StatusOK},
 					{method: "POST", path: "/auth/network-check", body: `{"network_name":"harbor-lantem-8"}`, status: http.StatusServiceUnavailable, retryAfter: "3"},
 					{
 						method:     "POST",
