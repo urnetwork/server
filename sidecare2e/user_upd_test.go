@@ -22,6 +22,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// What a statement older than one seen before is refused with.
 const updOlderStatement = "refused: ur.io sent an older release statement than one already seen"
 
 // UPD-1. The daemon finds 0.4.3 at the minute it drew; Dana reads one preview, answers y and types her password; and
@@ -65,6 +66,10 @@ func TestE2eUserUpd1(t *testing.T) {
 		updRestart(ctx, tb, on)
 		var checked *updState
 		if err := s5Wait(ctx, func() error {
+			// the count is read first, so a request of the minute itself never reads as early
+			if early := len(kit.Site.RequestsSince(asked)); early != 0 && time.Now().Add(offset).Before(due) {
+				tb.Fatalf("the daemon sent %d requests before its minute, %s", early, due)
+			}
 			if checked = updStateOf(tb, on, ""); checked.CheckedAt.Before(due) {
 				return fmt.Errorf("the last check was at %s, and the next is due at %s", checked.CheckedAt, checked.NextCheckAt)
 			}
@@ -78,12 +83,10 @@ func TestE2eUserUpd1(t *testing.T) {
 		read := []string{}
 		for _, request := range kit.Site.RequestsSince(asked) {
 			read = append(read, path.Base(request.Path))
-			if at := request.At.Add(offset); at.Before(due) {
-				tb.Errorf("the daemon read %s at %s, before its minute, %s", request.Path, at, due)
-			}
 		}
 		slices.Sort(read)
-		if want := []string{"SHA256SUMS", "SHA256SUMS.mldsa", "SHA256SUMS.sig", "latest.json"}; !slices.Equal(read, want) {
+		// the last asks whether another pair of release keys follows the one ur has, and none does (§45.7)
+		if want := []string{"SHA256SUMS", "SHA256SUMS.mldsa", "SHA256SUMS.sig", "latest.json", "release-keys-2.json"}; !slices.Equal(read, want) {
 			tb.Errorf("the daily check read %q, want %q", read, want)
 		}
 		if err := kit.Site.CheckAnonymous(asked, "dana", on.Binding.SidecarId.String()); err != nil {
@@ -112,7 +115,7 @@ func TestE2eUserUpd1(t *testing.T) {
 		on.Do(ctx, tb, 0, "sudo", "-k")
 		steps := len(on.RootSteps())
 		installed := userOffFiles(tb, on, "/usr/local", nil)
-		updSays(tb, "No", on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{updQuestion(updRelease2, updRelease3), "n"}), "Nothing changed.")
+		updSays(tb, "No", on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "n"}), "Nothing changed.")
 		if changes, ran := userOffChanges(installed, userOffFiles(tb, on, "/usr/local", nil)), on.RootSteps()[steps:]; len(changes) != 0 || len(ran) != 0 {
 			tb.Errorf("after No: %q, and sudo ran %q", changes, ran)
 		}
@@ -124,7 +127,7 @@ func TestE2eUserUpd1(t *testing.T) {
 		if err != nil {
 			tb.Fatal(err)
 		}
-		screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{updQuestion(updRelease2, updRelease3), "y"}, userOffAnswer{updPasswordPrompt, updPassword})
+		screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "y"}, userOffAnswer{Asked: updPasswordPrompt, Typed: updPassword})
 		tb.Logf("ur update:\n%s", screen)
 		preview := updPreviewOf(tb, screen, updRelease2, updRelease3)
 		updSays(tb, "the preview", preview.Text, "a script install ("+updLink, "signed by both release keys", updRelease2+"'s folder is kept",
@@ -155,35 +158,31 @@ func TestE2eUserUpd1(t *testing.T) {
 			tb.Errorf("the update touched what names ur: %q", changes)
 		}
 
-		// also: sam's status says when his daemon takes it
+		// 4, second half. the session goes on through the old daemon
 		waits := "daemon:     the daemon runs " + updRelease2 + "; ur is " + updRelease3 + ": it restarts when idle\n"
-		updSays(tb, "sam's ur status", updAs(ctx, tb, on, "sam", 0, "ur", "status"), waits)
 		updSays(tb, "dana's ur status", on.Do(ctx, tb, 0, "ur", "status"), waits)
-
-		// 4, second half. the session goes on through the old daemon, which sees the new release and waits for it to end
 		updSays(tb, "evs_repos after the switch", session.Call(ctx, tb, "evs_repos"), vault.RepoId().String())
-		if err := s5Wait(ctx, func() error {
+
+		// also: sam's status says when his daemon takes it, and it does at its own idle minute, while Dana's sees the new
+		// release too and waits for her session to end
+		quiet := on.Now()
+		updSays(tb, "sam's ur status", updAs(ctx, tb, on, "sam", 0, "ur", "status"), waits)
+		updIdleRestart(ctx, tb, on, "sam", daemons["sam"], quiet)
+		updPass(ctx, tb, on, 0, func() error {
 			if !strings.Contains(updService(on, "", "log"), "another release of ur is at "+updLink+": this daemon restarts on it at its next idle minute") {
-				return errors.New("the daemon has not looked at the link")
+				return errors.New("Dana's daemon has not looked at the link")
 			}
 			return nil
-		}); err != nil {
-			tb.Fatal(err)
-		}
+		})
 		if now := updService(on, "", "pid"); now != daemons[""] {
 			tb.Errorf("the daemon restarted under an open session: %s, then %s", daemons[""], now)
 		}
-		closed := time.Now()
+		quiet = on.Now()
 		session.Close(ctx, tb)
-		updAwaitRestart(ctx, tb, on, "", daemons[""])
-		if idle := time.Since(closed); idle < time.Minute {
-			tb.Errorf("the daemon restarted %s after its last session, before its idle minute was over", idle)
-		}
-		updAwaitRestart(ctx, tb, on, "sam", daemons["sam"])
-		for person := range daemons {
-			if !strings.Contains(updService(on, person, "log"), "restarting through the unit: another release of ur is at "+updLink+", and this daemon had its idle minute") {
-				tb.Errorf("the daemon of %q gives another reason for its restart", person)
-			}
+		updIdleRestart(ctx, tb, on, "", daemons[""], quiet)
+		// her services judge a request by its date
+		if err := on.SetClockOffset(0); err != nil {
+			tb.Fatal(err)
 		}
 		world.release = next
 		updUnlock(ctx, tb, on)
@@ -214,11 +213,12 @@ func TestE2eUserUpd2(t *testing.T) {
 	for _, broken := range []computetest.FakeReleaseBreak{
 		computetest.FakeReleaseNoMldsaSignature, computetest.FakeReleaseOtherRsaKey, computetest.FakeReleaseOtherMldsaContext, computetest.FakeReleaseOtherStatement, computetest.FakeReleaseOtherArtifacts,
 	} {
-		refusals = append(refusals, &refusal{string(broken), updMake(t, kit, pair, updRelease3, nil, func(args *computetest.FakeReleaseArgs) { args.Break = broken }),
-			strings.ReplaceAll(releaseKitRefusals[broken], releaseKitSecond, updRelease3)})
+		refusals = append(refusals, &refusal{what: string(broken),
+			release: updMake(t, kit, pair, updRelease3, nil, func(args *computetest.FakeReleaseArgs) { args.Break = broken }),
+			words:   strings.ReplaceAll(releaseKitRefusals[broken], releaseKitSecond, updRelease3)})
 	}
 	stub := computetest.FakeReleaseStub(&computetest.FakeReleaseStubArgs{Version: updRelease3})
-	refusals = append(refusals, &refusal{"the published keys replaced", updMake(t, kit, attacker, updRelease3, stub, nil), "signed by release keys this ur can't reach from its own"})
+	refusals = append(refusals, &refusal{what: "the published keys replaced", release: updMake(t, kit, attacker, updRelease3, stub, nil), words: "signed by release keys this ur can't reach from its own"})
 	good := updMake(t, kit, pair, updRelease3, nil, nil)
 	e2eTestEnv().Run(t, func(tb testing.TB) {
 		privacy := newUserVariantPrivacy(tb)
@@ -281,7 +281,7 @@ func TestE2eUserUpd2(t *testing.T) {
 			changed <- err
 			return computer.Action{}
 		})
-		yes := userOffAnswer{updQuestion(updRelease2, updRelease3), "y"}
+		yes := userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "y"}
 		screen := on.At(ctx, tb, 1, []string{"ur", "update"}, yes)
 		select {
 		case err := <-changed:
@@ -337,18 +337,19 @@ func TestE2eUserUpd3(t *testing.T) {
 	pair := kit.pair(t, 1)
 	const day = 24 * time.Hour
 	now := time.Now().UTC().Truncate(time.Second)
-	// the computer's clock starts two days back, when 0.4.5's statement still holds; the statements the case only serves
-	// have no archive of their own
+	// the computer's clock starts a day before 0.4.5's statement expires, which was signed more than 90 days ago, so a
+	// clock 90 days back is behind and not yet before the signing; the statements the case only serves have no archive
+	// of their own
 	signed := func(at time.Duration, until time.Duration) func(args *computetest.FakeReleaseArgs) {
 		return func(args *computetest.FakeReleaseArgs) { args.Signed, args.Expires = now.Add(at), now.Add(until) }
 	}
 	served := func(version string) *computetest.FakeReleaseProgram {
 		return computetest.FakeReleaseStub(&computetest.FakeReleaseStubArgs{Version: version})
 	}
-	first := kit.promote(t, updMake(t, kit, pair, updRelease3, nil, signed(-63*day, -3*time.Hour)))
-	oldest := updMake(t, kit, pair, updRelease2, served(updRelease2), signed(-64*day, day))
-	older := updMake(t, kit, pair, updRelease4, served(updRelease4), signed(-62*day, -day-time.Hour))
-	newest := updMake(t, kit, pair, updRelease5, nil, signed(-61*day, -day))
+	first := kit.promote(t, updMake(t, kit, pair, updRelease3, nil, signed(-103*day, -40*day-3*time.Hour)))
+	oldest := updMake(t, kit, pair, updRelease2, served(updRelease2), signed(-104*day, -39*day))
+	older := updMake(t, kit, pair, updRelease4, served(updRelease4), signed(-102*day, -41*day-time.Hour))
+	newest := updMake(t, kit, pair, updRelease5, nil, signed(-101*day, -41*day))
 	e2eTestEnv().Run(t, func(tb testing.TB) {
 		privacy := newUserVariantPrivacy(tb)
 		world := newUserOffWorld(t, tb, kit, first, DefaultUserVariantSettings(userVariantHosted))
@@ -357,7 +358,7 @@ func TestE2eUserUpd3(t *testing.T) {
 		world.SignUp(ctx, tb)
 		world.OpenDevices(ctx, tb)
 		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
-		on := world.LayOut(tb, "debian", computetest.FakeInstallByScript, &computer.Args{Others: []string{"sam"}, ClockOffset: -2 * day, ClockMoves: true})
+		on := world.LayOut(tb, "debian", computetest.FakeInstallByScript, &computer.Args{Others: []string{"sam"}, ClockOffset: -42 * day, ClockMoves: true})
 		updInstall(ctx, tb, on, computer.SudoFree)
 		on.Do(ctx, tb, 0, "ur", "install-daemon")
 		clock := func(offset time.Duration) {
@@ -383,7 +384,11 @@ func TestE2eUserUpd3(t *testing.T) {
 		for _, before := range []struct {
 			what string
 			act  func()
-		}{{"the replay", func() {}}, {"a restart", func() { updRestart(ctx, tb, on) }}, {"a reboot", func() { updReboot(ctx, tb, on) }}} {
+		}{
+			{what: "the replay", act: func() {}},
+			{what: "a restart", act: func() { updRestart(ctx, tb, on) }},
+			{what: "a reboot", act: func() { updReboot(ctx, tb, on) }},
+		} {
 			before.act()
 			if state := updStateOf(tb, on, ""); state.Floor != updRelease5 {
 				tb.Errorf("after %s the floor is %q, want %s", before.what, state.Floor, updRelease5)
@@ -412,7 +417,7 @@ func TestE2eUserUpd3(t *testing.T) {
 		expired := "The newest release statement ur can find expired on " + newest.Expires.Format(time.DateOnly) + ", so ur can't confirm it's up to date."
 		updSaysNot(tb, "the preview before the expiry", planned.Text+planned.Notes, "expired on")
 		updSays(tb, "ur status past the expiry", on.Do(ctx, tb, 0, "ur", "status"), "update:     "+expired+"\n", "update:     ur "+updRelease5+" is out (this is "+updRelease3+"): ur update\n")
-		screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{updQuestion(updRelease3, updRelease5), "y"})
+		screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease3, updRelease5), Typed: "y"})
 		tb.Logf("ur update past the expiry:\n%s", screen)
 		preview := updPreviewOf(tb, screen, updRelease3, updRelease5)
 		if preview.Text != planned.Text {
@@ -502,7 +507,7 @@ func TestE2eUserUpd4(t *testing.T) {
 		update := func(from string, to string, exit int) (string, *updPreview) {
 			tb.Helper()
 			steps := len(on.RootSteps())
-			screen := on.At(ctx, tb, exit, []string{"ur", "update"}, userOffAnswer{updQuestion(from, to), "y"})
+			screen := on.At(ctx, tb, exit, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(from, to), Typed: "y"})
 			tb.Logf("ur update from %s to %s:\n%s", from, to, screen)
 			preview := updPreviewOf(tb, screen, from, to)
 			ran := on.RootSteps()[steps:]
@@ -563,7 +568,7 @@ func TestE2eUserUpd4(t *testing.T) {
 
 		// 3. back to 0.4.2, and 0.4.4 again
 		steps := len(on.RootSteps())
-		screen = on.At(ctx, tb, 0, []string{"ur", "update", "--rollback"}, userOffAnswer{"Roll ur " + updRelease4 + " back to " + updRelease2 + "?", "y"})
+		screen = on.At(ctx, tb, 0, []string{"ur", "update", "--rollback"}, userOffAnswer{Asked: "Roll ur " + updRelease4 + " back to " + updRelease2 + "?", Typed: "y"})
 		updSays(tb, "the rollback", screen, "ur is "+updRelease2+" again.")
 		for _, step := range on.RootSteps()[steps:] {
 			updSays(tb, "the rollback's preview", screen, "    sudo "+step+"\n")

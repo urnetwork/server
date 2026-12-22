@@ -349,6 +349,14 @@ func (self *dueHostDesk) terminal(ctx context.Context, t testing.TB, prompt stri
 	return strings.ReplaceAll(shown.String(), "\r\n", "\n")
 }
 
+// Turn off the independent review of launched agents' answers, as their person
+// does. It is on unless she says otherwise, IREV's cases cover it (§49.10), and
+// its calls would take the answers scripted for the agents.
+func (self *dueHostDesk) skipReview(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.terminal(ctx, t, "Turn off independent review for unattended runs?", "harness", "reviewer", "none", "--default")
+}
+
 // One surface's Harness view and every event it was delivered, in order.
 type dueHostView struct {
 	name string

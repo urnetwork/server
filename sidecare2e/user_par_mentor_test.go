@@ -19,6 +19,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// Sam's models, the task, and the words the mentor, the worker and the finished run say.
 const (
 	par17Worker = "local-writer-off"
 	// a stronger worker with step reviews at their default, off, which plans before it writes
@@ -32,8 +33,10 @@ const (
 	par17Missing  = "The mentor review did not arrive."
 )
 
+// The days whose notes the worker reads, in order.
 var par17Days = []string{"monday", "tuesday", "wednesday", "thursday", "friday"}
 
+// Each day's note.
 var par17Notes = map[string]string{
 	"monday": "Monday: agree the menu.", "tuesday": "Tuesday: call the supplier.", "wednesday": "Wednesday: print the cards.",
 	"thursday": "Thursday: set the tables.", "friday": "Friday: open the doors.",
@@ -110,6 +113,7 @@ type par17Laptop struct {
 	report chan struct{}
 }
 
+// Opens the laptop's Harness on both models, with the week's notes in its workspace.
 func newPar17Laptop(t testing.TB, ctx context.Context, executable string, stack *userBot7Stack) *par17Laptop {
 	t.Helper()
 	core := stack.owner.Sidecar()

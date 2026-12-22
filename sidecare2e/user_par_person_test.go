@@ -169,6 +169,7 @@ func runUserPar11(ctx context.Context, t testing.TB, rig *userPar11Rig, qualific
 	rig.link.set(true, 0)
 	running.release(t)
 	checkUserPar11Turns(t, &userPar11FirstTask, running.finished(ctx, t, agentId))
+	running.pace(t, agentId)
 	reading := readUserPar11Run(ctx, t, rig, runId)
 	reading.checkPrefix(t, &userPar11FirstTask)
 	// the plan and each turn before the one that stalled
@@ -176,6 +177,7 @@ func runUserPar11(ctx context.Context, t testing.TB, rig *userPar11Rig, qualific
 		t.Fatalf("the phone shows %d calls of a laptop cut off after %d", len(reading.callIds), userPar11FirstTask.stallAt)
 	}
 	running.kill(t)
+	rig.input.Away = true
 	running = startUserPar11Laptop(ctx, t, rig.input)
 	defer func() { running.close(t) }()
 	if refused, _ := rig.link.set(true, 0); refused == 0 {
@@ -198,6 +200,9 @@ func runUserPar11(ctx context.Context, t testing.TB, rig *userPar11Rig, qualific
 		t.Fatal(err)
 	}
 	checkUserPar11Turns(t, &userPar11SecondTask, running.finished(ctx, t, secondAgentId))
+	if longest := running.pace(t, secondAgentId); userPar11StoreDelay <= longest {
+		t.Errorf("a turn stood still for %v, as long as one answer of the slowed store", longest)
+	}
 	early := readUserPar11Run(ctx, t, rig, secondRunId)
 	early.checkPrefix(t, &userPar11SecondTask)
 	if _, slowed := rig.link.set(false, 0); slowed == 0 {

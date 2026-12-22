@@ -222,7 +222,7 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 			if err := phoneAgent.WaitForIdle(ctx); err != nil {
 				t.Fatal(err)
 			}
-			phoneRecordTurns = append(phoneRecordTurns, userBotFileTurn{userBot1HostPrompt, userBot1HostAnswer, phoneHostSteps, hostTurn})
+			phoneRecordTurns = append(phoneRecordTurns, userBotFileTurn{prompt: userBot1HostPrompt, answer: userBot1HostAnswer, steps: phoneHostSteps, events: hostTurn})
 		}
 		if !noProcess.release(t) {
 			t.Fatal("something started a process while the phone's agent worked")
@@ -360,13 +360,13 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 			desktopHost := checkUserBotFileEvents(ctx, t, desktopEvents, desktopHostSteps, userBot1HostAnswer, verifyRecord)
 			checkUserBotFileRender(t, output, desktopHostSteps, desktopHost.tools)
 			host.checkUntouched(t)
-			desktopRecordTurns = append(desktopRecordTurns, userBotFileTurn{userBot1HostPrompt, userBot1HostAnswer, desktopHostSteps, desktopHost})
+			desktopRecordTurns = append(desktopRecordTurns, userBotFileTurn{prompt: userBot1HostPrompt, answer: userBot1HostAnswer, steps: desktopHostSteps, events: desktopHost})
 		}
 
 		output = runUserBotFileTerminal(ctx, t, terminal, desktopAgent.Name(), stalePrompt, staleAnswer)
 		desktopStale := checkUserBotFileEvents(ctx, t, desktopEvents, staleSteps, staleAnswer, verifyRecord)
 		checkUserBotFileRender(t, output, staleSteps, desktopStale.tools)
-		desktopRecordTurns = append(desktopRecordTurns, userBotFileTurn{stalePrompt, staleAnswer, staleSteps, desktopStale})
+		desktopRecordTurns = append(desktopRecordTurns, userBotFileTurn{prompt: stalePrompt, answer: staleAnswer, steps: staleSteps, events: desktopStale})
 		standingTip, standingWrite := verifyDesktop()
 		if standingTip != desktopTip || desktopModel.Remaining() != 0 || desktopModel.Saw([]byte(userBot1HostCanary)) || verifyRecord && standingWrite.PushId != desktopWrite.PushId {
 			t.Fatal("the refused stale write moved the signed Git tip or left the script unfinished")
@@ -408,6 +408,7 @@ const (
 	userBotFileCheckpointCount
 )
 
+// A scheduled hosted run of BOT-1: its seed and mode, and the outages it saw.
 type userBotFileStockRun struct {
 	seed        uint64
 	chaos       bool
@@ -416,6 +417,7 @@ type userBotFileStockRun struct {
 	completed   bool
 }
 
+// The schedule the environment names, nil where it names none.
 func readUserBotFileStockRun(t testing.TB) *userBotFileStockRun {
 	t.Helper()
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
@@ -432,6 +434,7 @@ func readUserBotFileStockRun(t testing.TB) *userBotFileStockRun {
 	return &userBotFileStockRun{seed: seed, chaos: chaos == "1"}
 }
 
+// Whether the run has its outage at checkpoint.
 func (self *userBotFileStockRun) selects(checkpoint uint64) bool {
 	return self != nil && self.chaos && self.seed%userBotFileCheckpointCount == checkpoint
 }
@@ -455,6 +458,7 @@ func (self *userBotFileStockRun) report(t testing.TB) {
 		strconv.FormatUint(self.seed, 10), self.chaos, self.cuts)
 }
 
+// The version of the plan an outage must leave as it was.
 type userBotFileWitness struct {
 	checkpoint string
 	content    string
@@ -544,6 +548,7 @@ func userBotFileWriteArgs(repoId sidecar.Id, version int64, content, message str
 	return map[string]any{"repo": repoId.String(), "path": userBotFilePath, "base_version": version, "content": content, "message": message}
 }
 
+// The app's Harness agent the sdk named.
 func userBotFileAgent(t testing.TB, core *sidecar.Sidecar, agentId string) sidecar.HarnessAgent {
 	t.Helper()
 	harness, err := core.Harness()
@@ -561,6 +566,7 @@ func userBotFileAgent(t testing.TB, core *sidecar.Sidecar, agentId string) sidec
 	return agent
 }
 
+// The open run's own directory under parent, or, with open false, that no run left one.
 func checkUserBotFileWorkspace(t testing.TB, parent string, open bool) string {
 	t.Helper()
 	entries, err := os.ReadDir(parent)
@@ -1004,6 +1010,7 @@ func verifyUserBotFileCommit(ctx context.Context, t testing.TB, git *userStoreGi
 	return tip, info
 }
 
+// Exports the repo's main branch as a bare Git repo, and names its tip.
 func exportUserBotFileTip(ctx context.Context, t testing.TB, repo *sidecar.EvsRepo) (archive, tip string) {
 	t.Helper()
 	archive = filepath.Join(t.TempDir(), "verified.git")

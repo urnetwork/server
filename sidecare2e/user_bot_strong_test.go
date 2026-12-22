@@ -44,15 +44,19 @@ const (
 	userBot8AfterPlan   = "after the planned run"
 	userBot8IndexEffect = "a sorted index"
 
-	userBot8Frontier   = "frontier-model"
-	userBot8Day        = "2026-12-21"
-	userBot8PageHost   = "workshop.notes.example"
-	userBot8NextHost   = "next.notes.example"
-	userBot8PageUrl    = "https://" + userBot8PageHost + "/today"
-	userBot8PageText   = "The workshop meets by the north door."
-	userBot8AfterFirst = "after the unmeasured models"
-	userBot8AfterBench = "after the bench's policy"
-	userBot8PageEffect = "an opened page"
+	userBot8Frontier = "frontier-model"
+	userBot8Day      = "2026-12-21"
+	// What one run on the laptop may spend, below the day's budget, in nano-USD.
+	userBot8RunBudget = 1_000_000_000
+	// The design's own meter line with every part it may show, DESIGN-COMPUTE §7.4: no turn ends with a longer one.
+	userBot8MeterByteCount = 264
+	userBot8PageHost       = "workshop.notes.example"
+	userBot8NextHost       = "next.notes.example"
+	userBot8PageUrl        = "https://" + userBot8PageHost + "/today"
+	userBot8PageText       = "The workshop meets by the north door."
+	userBot8AfterFirst     = "after the unmeasured models"
+	userBot8AfterBench     = "after the bench's policy"
+	userBot8PageEffect     = "an opened page"
 )
 
 // The members a person's or an agent's request might name a strength by. None is one.
@@ -167,7 +171,7 @@ func checkUserBot8PhoneMeters(t testing.TB, result userBot8PromptResult, turnCap
 	for index, meter := range result.meters {
 		text := meter.Text()
 		if !strings.HasPrefix(text, fmt.Sprintf("[sidecar] turn %d of %d | ", index+1, turnCap)) || !strings.Contains(text, " | local, no charge | ") || strings.Contains(text, "budget left") ||
-			strings.Contains(text, "\n") || 200 < len(text) {
+			strings.Contains(text, "\n") || userBot8MeterByteCount < len(text) {
 			t.Fatalf("turn %d ends with %q", index+1, text)
 		}
 		if index < len(results) && (!strings.HasSuffix(results[index], "\n"+text) || strings.Count(results[index], "[sidecar] turn ") != 1) {
@@ -645,7 +649,11 @@ func (self *userBot7Dana) release(ctx context.Context, t testing.TB, model strin
 	if family == "" {
 		family = "synthetic-" + part
 	}
-	built, err := sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{Clock: world.clock}).Build(&sidecar.ComputePolicyBuildArgs{
+	// Dana's laptop reads the seller's transport and the vendors' microcode floors, which this world's policy already has,
+	// so the sitting signs them again
+	settings := sidecar.DefaultComputePolicyBuildSettings()
+	settings.TeeTransportSignable, settings.SellerPolicySignable = true, true
+	built, err := sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{Settings: settings, Clock: world.clock}).Build(&sidecar.ComputePolicyBuildArgs{
 		Previous: world.policy.Policy, Changes: &sidecar.ComputePolicyChangeSet{Models: []*sidecar.ComputePolicyModelChange{{
 			Provider: userTeeProvider, Model: part, Family: family, ProviderModelId: row.ProviderModelId,
 			HarnessStrength: strength, Measured: true, MeasuredOn: userBot8Day,
@@ -767,10 +775,10 @@ func (self *userBot8Run) prompt(ctx context.Context, t testing.TB, dana *userBot
 	t.Helper()
 	shown := dana.prompt(ctx, t, self.agent, text, sidecar.HarnessStopEnded)
 	self.script.requireDone()
-	self.metered = dana.checkMeters(t, self.script, shown, self.metered, 0)
+	self.metered = dana.checkMeters(t, self.script, shown, self.metered, userBot8RunBudget)
 	for _, event := range shown {
 		if meter := event.TurnMeter(); meter != nil {
-			if meter.BudgetLeft == nil || meter.BudgetLeft.Period != "day" || 200 < len(meter.Text()) {
+			if meter.BudgetLeft == nil || meter.BudgetLeft.Period != "run" || userBot8MeterByteCount < len(meter.Text()) {
 				t.Errorf("%s's turn ends with %q", self.agent.Name(), meter.Text())
 			}
 			self.meters = append(self.meters, meter)
@@ -783,7 +791,9 @@ func (self *userBot8Run) prompt(ctx context.Context, t testing.TB, dana *userBot
 // address of the next. Both strengths wait for her there with the same words on her phone, and she says no.
 func openUserBot8Page(ctx context.Context, t testing.TB, dana *userBot7Dana, name, model string, strength sidecar.HarnessStrength) *userBot8Run {
 	t.Helper()
-	agent, _ := dana.open(t, map[string]any{"name": name, "model": model, "hedge": sidecar.HarnessHedgeOff})
+	// both strengths take the same budget, under which a weak run's cap is 1,000 turns (Q-HARN-32)
+	agent, _ := dana.open(t, map[string]any{"name": name, "model": model, "hedge": sidecar.HarnessHedgeOff,
+		"budget": map[string]any{"run": float64(userBot8RunBudget) / 1e9}})
 	run := &userBot8Run{agent: agent, script: dana.script(t, model, name)}
 	run.script.strong = strength == sidecar.HarnessStrengthStrong
 	prompt, next, page, launch := userBot8PagePrompt(name), userBot8NextUrl(name), name+"-page", name+"-launch"

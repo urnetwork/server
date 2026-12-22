@@ -46,16 +46,24 @@ func DefaultWorldDnsSettings() *WorldDnsSettings {
 }
 
 // device, the network's config writer, saves source as the network's ACL document (sidecart3's
-// T3Network.SaveAclPolicy), synced at the base's pin at every gate the world's syncs wait on. A base api refuses 429,
-// past §7.9's config_bases_per_min the world's limits hold (one a minute), is planned and saved again once its
-// retry_after has passed, as a person runs `ur acl push` again, within WorldSettings.RateLimitWaitTimeout.
+// T3Network.SaveAclPolicy), synced at the base's pin at every gate the world's syncs wait on, within
+// WorldSettings.RateLimitWaitTimeout.
 func (self *World) SaveAclPolicy(ctx context.Context, network *WorldNetwork, device *sidecart3.T3Device, source string) (*bridge.AuthPin, error) {
-	ctx, cancel := context.WithTimeout(ctx, self.settings.RateLimitWaitTimeout)
+	return saveWorldBase(ctx, self.settings.RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+		return network.SaveAclPolicy(ctx, device, []byte(source))
+	})
+}
+
+// Saves a base of a network's configuration. One api refuses 429, past §7.9's config_bases_per_min the world's limits
+// hold (one a minute), is planned and saved again once its retry_after has passed, as a person runs `ur acl push`
+// again, for at most timeout.
+func saveWorldBase(ctx context.Context, timeout time.Duration, save func(ctx context.Context) (*bridge.AuthPin, error)) (*bridge.AuthPin, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	for {
-		pin, err := network.SaveAclPolicy(ctx, device, []byte(source))
+		pin, err := save(ctx)
 		var apiErr *sidecar.SidecarApiError
-		if err == nil || !errors.As(err, &apiErr) || apiErr.Status != http.StatusTooManyRequests {
+		if err == nil || !errors.As(err, &apiErr) || apiErr.Status != http.StatusTooManyRequests || apiErr.RetryAfterMs == 0 {
 			return pin, err
 		}
 		select {
