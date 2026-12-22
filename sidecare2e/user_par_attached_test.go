@@ -17,7 +17,6 @@ import (
 
 	"github.com/creack/pty"
 	"github.com/urnetwork/sdk"
-	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -290,7 +289,6 @@ func (self *userPar12Command) wait(ctx context.Context, t testing.TB) {
 type userPar12Desk struct {
 	world   *World
 	host    *sidecar.AttachedHarnessHost
-	device  *sidecart3.T3Device
 	laptop  *sidecar.Sidecar
 	phone   *userPar12Runs
 	app     *sdk.Sidecar
@@ -378,6 +376,8 @@ func withUserPar12Desk(t *testing.T, name string, run func(context.Context, test
 			}
 			return covered == 2, nil
 		})
+		// a session is claimed under the laptop's own right to write its record
+		userProgramWriter(ctx, t, laptop)
 		host, err := laptop.Sidecar().NewAttachedHarnessHost()
 		if err != nil {
 			t.Fatal(err)
@@ -385,7 +385,7 @@ func withUserPar12Desk(t *testing.T, name string, run func(context.Context, test
 		if err := host.BindQueue(sidecar.NewHarnessSessionQueue(nil)); err != nil {
 			t.Fatal(err)
 		}
-		run(ctx, t, &userPar12Desk{world: world.World, host: host, device: laptop, laptop: laptop.Sidecar(), phone: &userPar12Runs{runs: app.HarnessRuns()}, app: app, vaultId: vaultId,
+		run(ctx, t, &userPar12Desk{world: world.World, host: host, laptop: laptop.Sidecar(), phone: &userPar12Runs{runs: app.HarnessRuns()}, app: app, vaultId: vaultId,
 			cli: newUserModelPolicyCli(t, ctx, executable, laptop.Sidecar(), userFlRunMethods()...)})
 	})
 }

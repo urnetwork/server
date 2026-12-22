@@ -214,6 +214,15 @@ func (self *userParModel) onResult(callId string, turn func(result string) *comp
 	})
 }
 
+// One answer to a prompt that writes: the agent notes what it understood, and
+// then plays turn. A prompt's first write waits for that note (DESIGN-COMPUTE.md
+// §33.6), so every model is told to make it first.
+func (self *userParModel) onWork(t testing.TB, planId, text string, turn *computetest.ScriptedTurn) {
+	t.Helper()
+	self.onText(text, userParCalls("", userParPlan(t, planId, text)))
+	self.onResult(planId, func(string) *computetest.ScriptedTurn { return turn })
+}
+
 // Says what a failed case's model was asked: a tool's refusal reaches only it.
 func (self *userParModel) explain(t testing.TB) {
 	if !t.Failed() {
@@ -313,6 +322,15 @@ func userParCalls(text string, calls ...*computetest.ScriptedToolCall) *computet
 		turn.Text = []string{text}
 	}
 	return turn
+}
+
+// The call that notes what the agent understood of one prompt: a plan of one step.
+func userParPlan(t testing.TB, callId, goal string) *computetest.ScriptedToolCall {
+	t.Helper()
+	return &computetest.ScriptedToolCall{Id: callId, Name: sidecar.AgentToolWorkPlan, Arguments: string(userProgramJson(t, map[string]any{
+		"goal": goal, "done": "It is written and saved.", "deadline": "in an hour", "first_pass": []string{"work"},
+		"steps": []map[string]any{{"id": "work", "title": goal, "state": "doing"}},
+	}))}
 }
 
 // userParWaits is every wait event a Harness emitted, in order.
