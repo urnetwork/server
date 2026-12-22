@@ -16,6 +16,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -43,6 +44,9 @@ const (
 	// The devices, as the close names them.
 	userScrubListLaptop = "laptop"
 	userScrubListPhone  = "phone"
+
+	// How long the desk of a remote case keeps its claim on a run, past the longest move of its clock twice over.
+	userScrubListClaim = 18 * 24 * time.Hour
 
 	// What a run's own check of its result opens with, a request no script of a case answers.
 	userScrubListGrade = "Grade the result."
@@ -115,10 +119,15 @@ func runUserScrubList(t *testing.T, args *userScrubListArgs, run func(ctx contex
 		if args.remote {
 			dana.seller.configureDirectDevice(name, device)
 			harness := *device.Harness
-			// an awake laptop renews its claim on a run every half minute, which a jump of its clock leaves no time for
-			harness.SessionClaimDuration, harness.SessionClaimMaxDuration = userParClaim, userParClaim
-			harness.SessionClaimRenewAfter = userParClaim / 2
+			// api and the hosted vault stay on their own time when the desk's clock moves by days, and the vault refuses a
+			// renewal dated ahead of it, so no claim on a run falls due before the clock is back
+			harness.SessionClaimDuration, harness.SessionClaimMaxDuration = userScrubListClaim, userScrubListClaim
+			harness.SessionClaimRenewAfter = userScrubListClaim / 2
 			device.Harness = &harness
+			// nor can api give the desk a token of that later week in place of its seven-day one, which is still good at api
+			refresh := *device.TokenRefreshSettings
+			refresh.RefreshWindowStart, refresh.RefreshWindowEnd = 2, 2
+			device.TokenRefreshSettings = &refresh
 		}
 		ingest, scrub := *device.Ingest, *device.Ingest.Scrub
 		// the test's own process is no shell of Dana's
@@ -353,6 +362,59 @@ func (self *userScrubListDana) reads(ctx context.Context, t testing.TB, agent si
 	self.prompt(ctx, t, agent, asked, sidecar.HarnessStopEnded)
 }
 
+// A Claude Code of Dana's that a case records: the hooks and the relay ur installed, started by a process of its own. The
+// test is Dana's app too, so a hook the test itself started would make the app a harness's process, and the list
+// refuses those.
+type userScrubListClaude struct {
+	recorded *userRecordHarness
+	process  *userGateHarness
+}
+
+// Starts Claude Code on what ur installed for recorded.
+func openUserScrubListClaude(ctx context.Context, t testing.TB, recorded *userRecordHarness) *userScrubListClaude {
+	t.Helper()
+	bin := filepath.Join(recorded.cli.home, ".local", "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	launcher := &userGatewayCli{executable: filepath.Join(bin, "ur"), home: recorded.cli.home, instance: recorded.cli.instance, env: slices.Clone(recorded.cli.env)}
+	installUserGateHarnesses(t, launcher)
+	return &userScrubListClaude{recorded: recorded, process: startUserGateHarness(t, ctx, launcher, "claude", "claude", "--settings", recorded.settingsPath)}
+}
+
+// A command as Claude Code starts it, in the session's project.
+func (self *userScrubListClaude) inProject(command ...string) []string {
+	return append([]string{"/bin/sh", "-c", `cd "$0" && exec "$@"`, self.recorded.project}, command...)
+}
+
+// Runs the hook ur installed for event, with the fields Claude Code gives it.
+func (self *userScrubListClaude) reports(t testing.TB, sessionId, event string, fields map[string]any) {
+	t.Helper()
+	words := strings.Fields(self.recorded.config.hookCommands[event])
+	if !slices.Equal(words, []string{self.recorded.cli.executable, "hook", userRecordHarnessName, "--instance", self.recorded.cli.instance}) {
+		t.Fatalf("the %s hook does not name the installed executable and instance: %v", event, words)
+	}
+	payload := map[string]any{"session_id": sessionId, "cwd": self.recorded.project, "hook_event_name": event, "permission_mode": "default",
+		"transcript_path": self.recorded.transcriptPath(sessionId)}
+	maps.Copy(payload, fields)
+	data, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := self.process.call(&userGateHarnessOrder{Op: "run", Argv: self.inProject(words...), Body: string(data)})
+	if reply.Status != 0 || reply.Body != "" {
+		t.Fatalf("the %s hook ended with %d and %d bytes of output", event, reply.Status, len(reply.Body))
+	}
+}
+
+// The names of the tools the session has of ur's relay.
+func (self *userScrubListClaude) tools(t testing.TB) []string {
+	t.Helper()
+	config := self.recorded.config
+	reply := self.process.mcp(self.inProject(append([]string{config.relay}, config.relayArgs...)...), "", "")
+	return strings.Fields(reply.Body)
+}
+
 // Has the services' capture look for each value: none of them may ever see one (check 1).
 func (self *userScrubListDana) forbid(values map[string]string) {
 	for name, value := range values {
@@ -571,6 +633,35 @@ func (self *userScrubListDana) history(ctx context.Context, t testing.TB, answer
 			Body: entry.Body})
 	}
 	return items
+}
+
+// What Dana's phone opens of a recorded session's run, by kind, once it holds an entry of each kind.
+func (self *userScrubListDana) recorded(ctx context.Context, t testing.TB, runId sidecar.Id, kinds ...sidecar.RecordKind) map[sidecar.RecordKind]string {
+	t.Helper()
+	if err := self.desk.record.Flush(ctx); err != nil {
+		t.Fatalf("publish the desk's record: %v", err)
+	}
+	texts := map[sidecar.RecordKind]string{}
+	reader := self.phoneRecord.Reader()
+	awaitPassiveVaultT3(t, ctx, "the phone to read the recorded session", func(step context.Context) (bool, error) {
+		if err := reader.Sync(step, self.vaultId); err != nil {
+			return false, err
+		}
+		clear(texts)
+		rows, _ := reader.EntriesOfKinds(self.vaultId, 0, kinds...)
+		for _, row := range rows {
+			if !bytes.Equal(row.Header.Header.GetRunId(), runId.Bytes()) {
+				continue
+			}
+			body := row.BodyBytes()
+			if len(body) == 0 {
+				return false, nil
+			}
+			texts[row.Kind()] += string(body)
+		}
+		return len(texts) == len(kinds), nil
+	})
+	return texts
 }
 
 // What the desk's app has shown since the event from, a line an event.

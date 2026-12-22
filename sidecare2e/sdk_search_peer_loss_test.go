@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_s12_archive
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 package sidecare2e
 
@@ -31,9 +31,8 @@ import (
 )
 
 // Run with the tags and private environment of
-// TestE2eSdkSearchMoreThroughDesignatedMember, plus sidecar_s12_archive and
-// a paired Sidecar with the EVS archive test hook. Each branch enrolls its own
-// app and two native member devices. Closing a peer preserves its designation.
+// TestE2eSdkSearchMoreThroughDesignatedMember. Each branch enrolls its own app
+// and two native member devices. Closing a peer preserves its designation.
 func TestE2eSdkSearchMorePeerLoss(t *testing.T) {
 	t.Run("alternate", func(t *testing.T) { runS12SdkPeerLoss(t, false) })
 	t.Run("archive", func(t *testing.T) { runS12SdkPeerLoss(t, true) })

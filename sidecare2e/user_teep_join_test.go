@@ -48,6 +48,8 @@ const (
 	userTeepEvidenceRate = "the device's TEE evidence reads are past their rate"
 	// How her device refuses a model that no catalog of hers lists.
 	userTeepUnlisted = "the model does not resolve in the catalog"
+	// What ur infer says of the same model, which asks the catalog for it by name.
+	userTeepUnlistedInfer = "no such model in the catalog"
 )
 
 // Chutes' account paid in gamma: the configuration the broker runs under, the operator's venue and chain, and Chutes'
@@ -70,6 +72,11 @@ type userTeepTreasury struct {
 	behind time.Duration
 }
 
+// A laptop that is awake renews its claim on a run every few seconds, and these cases pass minutes in one step.
+func userTeepLongClaim(settings *sidecar.HarnessSettings) {
+	settings.SessionClaimDuration, settings.SessionClaimMaxDuration = time.Hour, time.Hour
+}
+
 // A world whose broker pays Chutes in gamma, and whose gate has not passed.
 func (self *userTeepTreasury) args(t testing.TB, says ...string) *userTeeWorldArgs {
 	t.Helper()
@@ -80,7 +87,7 @@ func (self *userTeepTreasury) args(t testing.TB, says ...string) *userTeeWorldAr
 	args := userTeepArgs(&userTeeWorldArgs{
 		Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, SharedClock: true, Ungated: true, GammaHost: origin.Hostname(),
 	}, says...)
-	args.Deps = self.install
+	args.Deps, args.Harness = self.install, userTeepLongClaim
 	return args
 }
 
@@ -168,6 +175,20 @@ func (self *userTeepTreasury) install(world *userTeeWorld, deps *computeservice.
 		}
 		return contents, err
 	}
+}
+
+// Lets the one-use nonces of every admission fetched ahead lapse, before the configuration moves the account. The broker
+// holds an admission to the account it was prepared under and answers one of another account with nothing, which a
+// device cannot tell from an answer that does not open: a call within the nonces' life of the move ends tee_unverified.
+func (self *userTeepTreasury) passNonces() {
+	self.pass(self.world.seller.service.Settings().NonceLifetime)
+}
+
+// Passes duration for the broker, the provider and her devices alike: a provider paid in gamma takes a request the broker
+// signed for ten seconds. The broker's clock goes first, so whoever the time wakes finds it moved.
+func (self *userTeepTreasury) pass(duration time.Duration) {
+	self.world.clock.Advance(duration)
+	self.world.seller.clock.Advance(duration)
 }
 
 // Starts the broker again under what install gives it now, which is no fault of the case's chaos.
@@ -535,7 +556,7 @@ func runUserTeep11(t *testing.T) {
 		// Step 2: Dana's list holds the other seller's model, and a call that names Chutes' is refused.
 		dana.awaitEntry(ctx, userTeepOtherModel, "offered", userTeepOffered)
 		dana.requireOtherAlone(ctx)
-		dana.requireInferRefused(ctx, userTeeModel, sidecar.InferErrorModelRefused, userTeepUnlisted)
+		dana.requireInferRefused(ctx, userTeeModel, sidecar.InferErrorModelRefused, userTeepUnlistedInfer)
 		world.reached("the refusal before the gate")
 
 		// Step 3: the test spend is credited, so the gate passes with no agreement. A policy and a catalog admit Chutes, the
@@ -600,7 +621,7 @@ func runUserTeep11(t *testing.T) {
 		treasury.raise(ctx)
 		treasury.restartAndRead(ctx, false, dana)
 		world.scriptPriced("The lease waited.")
-		world.seller.clock.Advance(wait)
+		treasury.pass(wait)
 		if turn := waiting.await(ctx, after); turn.failure != "" || turn.answer != "The lease waited." {
 			t.Fatalf("the waiting agent ended with %q, %q", turn.answer, turn.failure)
 		}
@@ -624,7 +645,7 @@ func runUserTeep11(t *testing.T) {
 			t.Fatalf("the objection left Chutes at status %v", status)
 		}
 		dana.awaitEntry(ctx, userTeeModel, "gone", func(entry *sidecar.InferModelsEntry) bool { return entry == nil })
-		dana.requireInferRefused(ctx, userTeeModel, sidecar.InferErrorModelRefused, userTeepUnlisted)
+		dana.requireInferRefused(ctx, userTeeModel, sidecar.InferErrorModelRefused, userTeepUnlistedInfer)
 		stall.Release()
 		if turn := agent.await(ctx, running); turn.failure != "" || turn.answer != "It ends as it would." {
 			t.Fatalf("the running call ended with %q, %q", turn.answer, turn.failure)
@@ -669,6 +690,7 @@ func TestE2eUserTeep11Evidence(t *testing.T) {
 	const window = 10 * time.Minute
 	args := userTeepArgs(&userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, SharedClock: true},
 		answer, "It shuts at nine.", "The lease waited.")
+	args.Harness = userTeepLongClaim
 	runUserTeeCaseOf(t, "TEEP-11", args, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
 		plantUserTeepWords(prompt, answer)
@@ -761,6 +783,7 @@ func TestE2eUserTeep11Fallback(t *testing.T) {
 		if treasury.usdc, err = computetest.NewFakeTeeAuthority(&computetest.FakeTeeAuthorityArgs{Service: service, AccountId: userTeepAccount, UnitId: userTeepUnit}); err != nil {
 			t.Fatal(err)
 		}
+		treasury.passNonces()
 		treasury.restart(ctx, dana)
 		// past the hour in which the desk would name each gamma payment again
 		desk := newUserTeepDesk(t, world, treasury.usdc, 2*time.Hour, 0)
@@ -799,6 +822,7 @@ func TestE2eUserTeep11Fallback(t *testing.T) {
 		treasury.chain.Disarm(computetest.FakeGammaFaultUncredited)
 		treasury.usdc = nil
 		treasury.raise(ctx)
+		treasury.passNonces()
 		treasury.restartAndRead(ctx, false, dana)
 		agent.requirePriced(ctx, "And tomorrow?", "Back on gamma.")
 
@@ -901,7 +925,7 @@ func TestE2eUserTeep11Unpaid(t *testing.T) {
 		}
 		dana.awaitEntry(ctx, userTeeModel, "gone", func(entry *sidecar.InferModelsEntry) bool { return entry == nil })
 		dana.requireOtherAlone(ctx)
-		dana.requireInferRefused(ctx, userTeeModel, sidecar.InferErrorModelRefused, userTeepUnlisted)
+		dana.requireInferRefused(ctx, userTeeModel, sidecar.InferErrorModelRefused, userTeepUnlistedInfer)
 		agent.requireRefused(ctx, "Is it open still?", sidecar.InferErrorModelRefused, userTeepUnlisted)
 		treasury.requireGammaAlone(ctx)
 		world.reached("the models' leave")

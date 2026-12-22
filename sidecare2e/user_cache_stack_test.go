@@ -531,7 +531,7 @@ func (self *cacheStackRun) report(t testing.TB) {
 		t.Fatalf("%s completed=%t and verified %d cuts, want %d", self.name, self.completed, self.faults, wantFaults)
 	}
 	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`,
-		self.name, strconv.FormatUint(self.seed, 10), self.chaos, self.faults)
+		userCaseOf(self.name), strconv.FormatUint(self.seed, 10), self.chaos, self.faults)
 }
 
 // The broker's log holds none of a call's content, each under the name a finding is reported by.

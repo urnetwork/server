@@ -374,5 +374,6 @@ func (self *parStack) checkPrivacy(t testing.TB) {
 func (self *parStack) canary(label string) string {
 	text := self.privacy.CanaryText(label)
 	self.authorization.Forbid(label, []byte(text))
+	self.planted = append(self.planted, &parPlanted{label: label, text: text})
 	return text
 }

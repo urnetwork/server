@@ -30,6 +30,8 @@ import (
 type userEncSource struct {
 	*userImportRoomSource
 	egress *sidecar.EnclaveEgress
+	// Take the egress acts' lookups off the desk's gate, which reserves no use of an act without one.
+	unregister []func()
 
 	stateLock sync.Mutex
 	// The network's exits by the names Dana gives them.
@@ -62,7 +64,8 @@ func newUserEncSource(source *userImportRoomSource) (*userEncSource, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &userEncSource{userImportRoomSource: source, egress: egress, exits: map[string]sidecar.Id{}}, nil
+	return &userEncSource{userImportRoomSource: source, egress: egress, exits: map[string]sidecar.Id{},
+		unregister: []func(){filer.Register(), egress.Register()}}, nil
 }
 
 func (self *userEncSource) DeviceEgress() *sidecar.EnclaveEgress { return self.egress }
@@ -166,6 +169,9 @@ func runUserEncWorld(t *testing.T, settings *userImportRoomWorldSettings, run fu
 			t.Fatalf("the desk's enclave egress: %v", err)
 		}
 		sources[source.device.Sidecar()] = made
+		for _, unregister := range made.unregister {
+			t.Cleanup(unregister)
+		}
 		return made
 	}
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
@@ -437,6 +443,29 @@ func (self *userEncWorld) file(ctx context.Context, t testing.TB, name string) *
 		t.Fatalf("read %s's settings: %+v, %v", name, read, err)
 	}
 	return read.File
+}
+
+// Why a case whose few letters draw on the mail meter alone leaves the money check out of its close.
+const userEncLetterMoney = "a few letters of a few hundred bytes are all the case moves; TIER-3 and MAIL-4 hold mail's draw to its ledger"
+
+// Keeps what one of Dana's devices showed as what, for the close. Each of private, by its kind, stands there and is for
+// her devices alone.
+func userEncShowed(closing *caseClose, device, what, shown string, private map[string]string) {
+	capture := closing.currentCapture()
+	closing.Screens().Showed(device, what, shown)
+	for kind, text := range private {
+		closing.Plant(capture, kind, text)
+		closing.Screens().Says(device, what, text)
+	}
+}
+
+// The room of an incarnation that served no agent, under the target it was made for.
+func (self *userEncWorld) madeRoom(made *enclaveRoom, target sidecar.EnclaveLifecycleTarget) *userImportRoom {
+	room := self.roomOf(made)
+	room.stateLock.Lock()
+	defer room.stateLock.Unlock()
+	room.target = target
+	return room
 }
 
 // The person's own cards of their enclaves, as their app lists them.
@@ -842,7 +871,11 @@ func (self *userEncPhone) check(t testing.TB) {
 	}
 	for index, call := range self.model.Calls() {
 		if call.Err != nil {
-			t.Errorf("model call %d in the enclave: %v", index+1, call.Err)
+			asked := ""
+			if messages := call.Request.Messages; len(messages) != 0 {
+				asked = messages[len(messages)-1].Text()
+			}
+			t.Errorf("model call %d in the enclave: %v, asked %.500q", index+1, call.Err, asked)
 		}
 	}
 }
