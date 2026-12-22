@@ -389,7 +389,8 @@ func withUserPar12Desk(t *testing.T, name string, run func(context.Context, test
 		}
 		run(ctx, t, &userPar12Desk{world: world.World, host: host, device: laptop, laptop: laptop.Sidecar(), phone: &userPar12Runs{runs: app.HarnessRuns()}, app: app, vaultId: vaultId,
 			cli: newUserModelPolicyCli(t, ctx, executable, laptop.Sidecar(), userFlRunMethods()...)})
-	})
+		// an open session's offer is a file with no versions, which only format 2 takes
+	}, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 }
 
 // PAR-12's busy sessions as far as a run can wait for one: a run its sender
