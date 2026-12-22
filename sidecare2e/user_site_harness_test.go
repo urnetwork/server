@@ -275,6 +275,24 @@ func TestE2eUserSite3(t *testing.T) {
 }
 
 func runUserSite3Hosted(t testing.TB) {
+	self, ctx, pageSettings, privacy := openUserSite3(t)
+	// Sam's calendar, whose link the phone saves.
+	self.calendar = self.openCalendar(ctx, t, self.public)
+	self.openPage(ctx, t, pageSettings)
+	run := self.meet(ctx, t)
+	self.goOnOnPhone(ctx, t, run)
+	self.closeMidRun(ctx, t)
+	self.revokePage(ctx, t)
+
+	privacy.Capture.Forbid("Sam's ask", []byte(userSite3Ask))
+	privacy.Capture.Forbid("the meeting", []byte(userSite3Meeting))
+	privacy.Capture.Forbid("the calendar's password", []byte(userCalendarPassword))
+	privacy.Check(ctx, t)
+}
+
+// Sam's network with the laptop, the phone and the vault its chats are recorded in, and the page's settings.
+func openUserSite3(t testing.TB) (*userSite3, context.Context, *sitePageSettings, *userVariantPrivacy) {
+	t.Helper()
 	browser, phoneModel := newUserSite3Models(t)
 	sidecar.UseInferReleaseManifestForTest(t, browser.Manifest())
 	public := newUserPublicNet(t, nil)
@@ -286,10 +304,10 @@ func runUserSite3Hosted(t testing.TB) {
 	self := &userSite3{public: public, browser: browser, keep: pageSettings.keepCredentials(settings)}
 	self.userVariantWorld = newUserVariantBase(t, settings)
 	ctx, cancel := self.World.StepContext(t.Context(), 8*time.Minute)
-	defer cancel()
+	userVariantCleanup(t, cancel)
 	compute := attachComputeLedgerWorld(t, self.World)
 	public.start(ctx, self.World)
-	defer public.close()
+	userVariantCleanup(t, public.close)
 	if err := compute.Start(worldBlockComputeLedger); err != nil {
 		t.Fatal(err)
 	}
@@ -300,19 +318,7 @@ func runUserSite3Hosted(t testing.TB) {
 	self.vaultId = makeUserPlanVault(ctx, t, core, self.Network.MemberId())
 	self.phone.open(ctx, t, self.vaultId)
 	awaitUserPlanVault(ctx, t, "phone", core, self.vaultId)
-
-	// Sam's calendar, whose link the phone saves.
-	self.calendar = self.openCalendar(ctx, t, public)
-	self.openPage(ctx, t, pageSettings)
-	run := self.meet(ctx, t)
-	self.goOnOnPhone(ctx, t, run)
-	self.closeMidRun(ctx, t)
-	self.revokePage(ctx, t)
-
-	privacy.Capture.Forbid("Sam's ask", []byte(userSite3Ask))
-	privacy.Capture.Forbid("the meeting", []byte(userSite3Meeting))
-	privacy.Capture.Forbid("the calendar's password", []byte(userCalendarPassword))
-	privacy.Check(ctx, t)
+	return self, ctx, pageSettings, privacy
 }
 
 // A calendar at its provider with one appointment of Sam's in the week, and its link saved on the phone.

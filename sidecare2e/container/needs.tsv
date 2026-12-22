@@ -124,6 +124,7 @@ TestE2eUserUpd8	release-ur	store5
 TestE2eUserSite1	host-table	store5
 TestE2eSitePageBecomesADevice	host-table	store5
 TestE2eUserSite3	host-table	store5
+TestE2eUserSite3Desktop	host-table	store5
 TestE2eUserSite4	host-table	store5
 TestE2eUserUpd9	host-table	store5
 TestE2eUserUpd9	release-ur	store5
