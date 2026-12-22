@@ -25,8 +25,9 @@ import (
 // provider transport, direct settlement handoff and wallet's running rate.
 // The wallet worker and signed Stripe webhook are real.
 func TestE2eUserPay3WalletInferenceAfterBrokerRestart(t *testing.T) {
+	run := readUserPayRun(t, "PAY-3", 1)
 	requireLoopbackOnly(t, "the inference restart fixture")
-	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		// Keep signed provider and authorization timestamps on their own clock.
 		broker := newDirectComputeWorld(t, ctx, world.computeLedgerWorld)
@@ -194,6 +195,7 @@ func TestE2eUserPay3WalletInferenceAfterBrokerRestart(t *testing.T) {
 		}
 
 		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: initialCredits})
+		run.at(0, func() { world.restartBlock(WorldBlockEvs) })
 		// Synthetic metered spend leaves exactly enough for the model's worst-case hold.
 		world.settleInference(ctx, device, firstSpend)
 		world.book(ctx, networkId, 1)
@@ -291,4 +293,5 @@ func TestE2eUserPay3WalletInferenceAfterBrokerRestart(t *testing.T) {
 		}
 		t.Logf("The open hold survived the low-balance restart. Fresh brokers refused model calls in grace and suspension. After capture and restart, one signed 70-input, 20-output-token turn booked %d nano-USD with zero held.", directFixtureCharge)
 	})
+	run.qualify(t, childOutput, ranChild)
 }

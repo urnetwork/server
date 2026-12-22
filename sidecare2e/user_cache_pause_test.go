@@ -301,7 +301,7 @@ func runUserCache15(t *testing.T) {
 	stock := readCacheStackRun(t, "CACHE-15")
 	settings := defaultCacheStackSettings()
 	settings.Tee = true
-	settings.Priors = []sidecar.ComputePolicyCachePrior{{TaskType: "code", Observations: cache15PriorCount, WaitReturns: cache15PriorReturns}}
+	settings.Priors = []sidecar.ComputePolicyCachePrior{{TaskType: string(sidecar.PickerBuild), Observations: cache15PriorCount, WaitReturns: cache15PriorReturns}}
 	settings.PolicyLifetime = 48 * time.Hour
 	model := &cache15Model{slow: make(chan *computetest.ScriptedStall, 1)}
 	runCacheStackCase(t, settings, model.respond, func(ctx context.Context, world *cacheStackWorld) {
@@ -382,7 +382,7 @@ func newCache15Case(ctx context.Context, world *cacheStackWorld, stock *cacheSta
 	return fixture
 }
 
-// A new agent of Dana's, whose tasks are code. Its waits have no history of their own.
+// A new agent of Dana's, whose tasks are builds. Its waits have no history of their own.
 func (self *cache15Case) agent(ctx context.Context, name string) *cache15Agent {
 	self.t.Helper()
 	return self.agentOn(ctx, name, cacheStackMarkedModel)
@@ -391,7 +391,7 @@ func (self *cache15Case) agent(ctx context.Context, name string) *cache15Agent {
 func (self *cache15Case) agentOn(ctx context.Context, name string, model string) *cache15Agent {
 	self.t.Helper()
 	agent, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
-		Name: name, Task: "code", Model: model, Tools: []string{cache15BuildTool, cache15PublishTool, sidecar.HarnessToolJobWait},
+		Name: name, Task: string(sidecar.PickerBuild), Model: model, Tools: []string{cache15BuildTool, cache15PublishTool, sidecar.HarnessToolJobWait},
 	})
 	if err != nil {
 		self.t.Fatal(err)
@@ -531,7 +531,7 @@ func (self *cache15Case) idle(ctx context.Context, agent *cache15Agent) {
 func (self *cache15Case) checkTee(ctx context.Context) {
 	t, chutes := self.t, self.world.tee.chutes
 	t.Helper()
-	const minutes, turnCount = 25, 3
+	const minutes, count = 25, 5
 	agent := self.agentOn(ctx, "sealed-build", teeWorldModel)
 	waits := cache15Waits(agent)
 	started := self.clock.Now()
@@ -556,8 +556,8 @@ func (self *cache15Case) checkTee(ctx context.Context) {
 		self.idle(ctx, agent)
 	}
 	calls := chutes.Calls()
-	if len(calls) != turnCount+2 || len(self.world.provider.Calls()) != 0 {
-		t.Fatalf("the run inside verified hardware made %d calls, want %d", len(calls), turnCount+2)
+	if len(calls) != count || len(self.world.provider.Calls()) != 0 {
+		t.Fatalf("the run inside verified hardware made %d calls, want %d", len(calls), count)
 	}
 	for index, call := range calls {
 		if call.Err != nil {
