@@ -80,9 +80,6 @@ func TestE2eUserTmpl18Program(t *testing.T) {
 
 		// Dana's link: its page says what the program is, to anyone, and its file is Sam's once he signed in
 		review := tmpl18Share(ctx, t, dana, shares, program)
-		capture := world.T3().Net().Capture()
-		capture.Forbid("the share id", []byte(review.ShareId))
-		capture.Forbid("the program's instructions", []byte(instructions))
 		shares.serve(ctx, t, world, shares.desktops[0])
 		response, page := shares.browser(t, world, "").get(ctx, t, shares.page)
 		if response.StatusCode != http.StatusOK || !strings.Contains(string(page), program.Name) || !strings.Contains(string(page), program.Description) ||
@@ -178,6 +175,8 @@ func TestE2eUserTmpl18Program(t *testing.T) {
 			t.Fatalf("the phone's card of the console's request:\n%s", shown.Text)
 		}
 		tmpl18Agent(ctx, t, dana)
+		checkUserReviewPrivate(t, world, map[string]string{"the share id": review.ShareId, "a line of the program's instructions": strings.Split(instructions, "\n")[1],
+			"Sam's words": strings.TrimSpace(tmpl18Sams), "the repository": "acme/web"})
 		qualification.checkpoint(t, world)
 		qualification.finish(t)
 	})

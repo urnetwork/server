@@ -490,6 +490,7 @@ func TestE2eUserTmpl16Bench(t *testing.T) {
 		if text := runner.laptop.run(t, ctx, "program", "templates"); strings.Contains(text, "In our tests") {
 			t.Fatalf("the shipped terminal, whose release has no measurement, shows figures:\n%s", text)
 		}
+		checkUserReviewPrivate(t, world, map[string]string{"the repository": "acme/api", "a line of its AGENTS.md": "Write short commits.", "an agent's command": "bin/thread flaky"})
 		qualification.checkpoint(t, world)
 		if model.Remaining() != 0 {
 			t.Fatal("a scripted turn was never asked for")
@@ -702,6 +703,7 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 		if versions := world.host.scheduled("acme/web", "golangci-lint"); len(versions) != 0 || len(world.host.delivered("acme/web")) != 1 {
 			t.Fatalf("the copy she changed ran under the approval of the one she installed: golangci-lint at %v", versions)
 		}
+		checkUserReviewPrivate(t, world.World, map[string]string{"the repository": "acme/api", "her words": strings.TrimSpace(tmpl17Hers), "the rule": tmpl17Rule, "the finding": "response body must be closed"})
 		qualification.checkpoint(t, world.World)
 		qualification.finish(t)
 	})
@@ -782,6 +784,7 @@ func TestE2eUserTmpl19Enclave(t *testing.T) {
 			t.Fatalf("a run past its window started: %+v", runs)
 		}
 		world.nothingLocal(ctx, t)
+		checkUserReviewPrivate(t, world.World, map[string]string{"the repository": "acme/api", "the repository on no defined host": "acme/notes", "a line of its source": "module notes.example"})
 		qualification.checkpoint(t, world.World)
 		qualification.finish(t)
 	})
