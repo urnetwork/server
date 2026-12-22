@@ -161,6 +161,10 @@ TestE2eUserUpd12	host-table	store5
 TestE2eUserUpd12	release-ur	store5
 TestE2eUserUpd13	host-table	store5
 TestE2eUserUpd13	release-ur	store5
+TestE2eUserHstr19	source	sidecar/harness_strength_prompt.go
+TestE2eUserHstr19	source	sidecar/harness_ur.go
+TestE2eUserHstr19	source	sidecar/infer_settings.go
+TestE2eUserHstr19	source	sidecar/agents_summary.go
 TestE2eUserMail1	host-table	store5
 TestE2eUserMail2	host-table	store5
 TestE2eUserMail3	host-table	store5
