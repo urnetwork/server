@@ -36,6 +36,8 @@ TestE2eUserPay4Laptop	host-table	web1-browser
 TestE2eUserTier18	site	mmm/ur.io/react
 TestE2eUserTier20Page	site	mmm/ur.io/react
 TestE2eUserStart1	host-table	store5
+TestE2eUserStart1EnrollmentResumesAfterEachCut	host-table	store5
+TestE2eUserStart1RefusesAnotherGenesis	host-table	store5
 TestE2eUserStart2	host-table	store5
 TestE2eUserStore1	host-table	store5
 TestE2eUserSafe3	host-table	store5
