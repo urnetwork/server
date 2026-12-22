@@ -539,7 +539,8 @@ func NewHostAuthState(ctx context.Context, host *sidecar.ServiceHost, computeSet
 // not run, and a paid network whose log api has not adopted has no entry 0 at proj/, so its load fails and its callers
 // are answered 503 until the adoption lands. Each load reads the billing tier at the source.
 func hostLocalStore(ctx context.Context, networkId sidecar.Id) (local bool, returnErr error) {
-	if !model.GetNetworkLogLocalSettings().CommunityLocal {
+	settings := model.GetNetworkLogLocalSettings()
+	if !settings.CommunityLocal && !settings.Unknown {
 		return false, nil
 	}
 	var tier model.NetworkTier
@@ -547,6 +548,9 @@ func hostLocalStore(ctx context.Context, networkId sidecar.Id) (local bool, retu
 		tier = model.ReadNetworkTier(ctx, server.Id(networkId), nil)
 	}); r != nil {
 		return false, errors.New("the network's tier did not read")
+	}
+	if tier == model.NetworkTierFree && settings.Unknown {
+		return false, model.ErrNetworkLogLocalUnknown
 	}
 	return tier == model.NetworkTierFree, nil
 }
