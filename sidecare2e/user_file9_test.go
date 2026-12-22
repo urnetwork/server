@@ -381,5 +381,5 @@ func TestE2eUserFile9Enclave(t *testing.T) {
 // Step 2. ur.io's page Worker is a member device with its own copy of the names, but its build has none of the files'
 // finds: the sidecar's file_find*.go and file_names_cache.go leave out sidecar_http, and the sdk's sidecar_files*.go js.
 func TestE2eUserFile9InTheBrowser(t *testing.T) {
-	t.Skip("ur.io's page Worker has no file find: sidecar/file_find*.go and file_names_cache.go are !sidecar_http and sdk/sidecar_files*.go is !js; its 32 MiB of names is set (ApplyWorkerEvsSettings) and nothing reads it")
+	t.Skip("ur.io offers no find yet: its page Worker holds the finder and its 32 MiB of names (file_names_cache.go, in the sidecar_page build), but no operation of sdk/js/cmd/sidecarwasm, sdk/js/sidecarworker or the site's loader.js calls Sidecar.FindFiles, and the site has no view of one")
 }
