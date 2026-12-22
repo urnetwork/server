@@ -129,6 +129,10 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 			Frame: "connect.poolStats", Rest: "chan receive",
 			Reason: "the loop the message pools start when a process first uses them",
 		},
+		&sidecartest.CaseSharedGoroutine{
+			Frame: "connect.(*AddrGenerator).run", Rest: "select",
+			Reason: "the two pools of local addresses a process opens at its first tunnel, one a family, which every later one draws from",
+		},
 	)
 	return &caseCloseSettings{
 		Close:   closeSettings,
@@ -241,17 +245,24 @@ func newCaseCloseFor(t testing.TB, reporter sidecartest.CaseReporter, caseId str
 	}
 	self := &caseClose{settings: settings}
 	self.captureServiceLog(t, reporter)
-	for _, root := range settings.Close.Leftovers.RootDirectories {
-		if relative, err := filepath.Rel(root, self.logDir); err == nil {
-			settings.Close.Leftovers.SharedPathReasons[relative] = "the close's own copy of the services' log, which it removes last"
-		}
-	}
+	self.sharePath(self.logDir, "the close's own copy of the services' log, which it removes last")
 	self.CaseClose = sidecartest.NewCaseClose(reporter, caseId, settings.Close)
 	self.listenServices(t)
 	self.recordRun()
 	previous := caseCloseRunning.Swap(self)
 	reporter.Cleanup(func() { caseCloseRunning.Store(previous) })
 	return self
+}
+
+// Keeps path out of what the case left behind, for the reason given: something of the process's own, made during the case.
+// Call it before the case ends.
+func (self *caseClose) sharePath(path string, reason string) {
+	leftovers := self.settings.Close.Leftovers
+	for _, root := range leftovers.RootDirectories {
+		if relative, err := filepath.Rel(root, path); err == nil {
+			leftovers.SharedPathReasons[relative] = reason
+		}
+	}
 }
 
 // Copies every line the services write to files of the close's own, beside stderr, until the test's last cleanup. The

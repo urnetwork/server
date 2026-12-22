@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 )
 
 // MERGE-10: Dana's network keeps its publishes where the issuer reads them, so no address her visitors are sent with
@@ -151,7 +152,7 @@ func merge10CommunitySite(ctx context.Context, t testing.TB, world *mergeTlsWorl
 	if result, err := network.Owner().Sidecar().PublishTls(ctx, publish); result != nil || !errors.As(err, &pending) {
 		t.Fatalf("%s is published with nobody's approval: %+v, %v", publish.Host, result, err)
 	}
-	publish.Decision = approveUserPay6Publish(ctx, t, network, publish.Host, pending.ApprovalId)
+	publish.Decision = approveUserPay6Publish(ctx, t, network, pending.ApprovalId, publish.Host, protocol.AclAudience_ACL_AUDIENCE_MEMBERS, publish.Audience)
 	result, err := publisher.publishTls(ctx, publish)
 	if err != nil {
 		t.Fatalf("publish %s once approved: %v", publish.Host, err)
