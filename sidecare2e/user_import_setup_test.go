@@ -420,14 +420,14 @@ func TestE2eUserImp5Wake(t *testing.T) {
 			if err := world.press(t, pack.Name, "stop"); err != nil {
 				t.Fatalf("stop the import: %v", err)
 			}
-			if page := world.installed(t, pack.Name); page.Live == nil || page.Live.Talk || len(page.Live.Actions) != 0 && page.Live.Actions[0].Action == "stop" {
-				t.Errorf("the stopped import's page reads %+v", page.Live)
+			target := room.at()
+			world.sponsor.awaitState(ctx, target.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
+			if page := world.installed(t, pack.Name); page.Phase != "stopped" || page.Live == nil || page.Live.Talk || len(page.Live.Actions) != 0 {
+				t.Errorf("the stopped import's page reads %s, %+v", page.Phase, page.Live)
 			}
 			if state := room.room.state(); state != "deleted" {
 				t.Fatalf("the stopped import's machine is %s", state)
 			}
-			target := room.at()
-			world.sponsor.awaitState(ctx, target.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
 			until := meter.window(ctx, t, target).RunningUntil
 			if until.IsZero() {
 				t.Fatal("the broker has no end of the stopped import's running time")
@@ -476,6 +476,7 @@ func TestE2eUserImp5Wake(t *testing.T) {
 		if err := second.wakeByPerson(ctx); err == nil {
 			t.Fatal("the import started from another snapshot")
 		}
+		world.sponsor.awaitState(ctx, second.at().EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
 		third := world.newestRoom(t, installed.Reference.Enclave)
 		if third != second && third.room.state() != "deleted" {
 			t.Errorf("the refused start left its machine %s", third.room.state())
@@ -502,6 +503,7 @@ func TestE2eUserImp5RunWakes(t *testing.T) {
 		if err := world.press(t, pack.Name, "stop"); err != nil {
 			t.Fatalf("stop the import: %v", err)
 		}
+		world.sponsor.awaitState(ctx, first.at().EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
 		rooms := len(world.enclaves.rooms.all())
 		nothingStarts := func() error {
 			if count := len(world.enclaves.rooms.all()); count != rooms {
