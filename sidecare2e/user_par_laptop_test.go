@@ -454,7 +454,9 @@ func (self *userParMachine) source(ctx context.Context, t testing.TB, pathTexts 
 func (self *userParMachine) keep(t testing.TB, clone, person, message string) {
 	t.Helper()
 	self.git.run("-C", clone, "add", "--all")
-	self.git.run("-C", clone, "-c", "user.name="+person, "-c", "user.email="+strings.ToLower(person)+"@people.example", "commit", "--quiet", "--message", message)
+	// the store takes a commit from the device that pushes it, which a clone nobody mounted has to be told
+	self.git.run("-C", clone, "-c", "user.name="+person, "-c", "user.email="+strings.ToLower(person)+"@people.example",
+		"-c", "committer.name=Dana's sidecar", "-c", "committer.email="+self.git.committerEmail, "commit", "--quiet", "--message", message)
 	self.git.run("-C", clone, "push", "--quiet", "origin", "HEAD")
 }
 
