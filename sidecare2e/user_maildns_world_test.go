@@ -111,6 +111,9 @@ func runMaildnsSet(t *testing.T, caseId string, settings *maildnsSetSettings, se
 	closing.leaveOut("mail records draw on no balance", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the platform writes its own records, which no device signs", sidecartest.CaseCheckRecord)
 	closing.leaveOut("the case holds the app and ur to the states api answers, at each step", sidecartest.CaseCheckScreen)
+	if !settings.Certs {
+		closing.leaveOut("no mail is on and nobody writes anything of their own: every record of the case is public", sidecartest.CaseCheckPrivacy)
+	}
 	if expect != nil {
 		if err := expect(closing); err != nil {
 			t.Fatal(err)
@@ -382,6 +385,10 @@ func (self *maildnsSetNetwork) checkRefused(ctx context.Context, t testing.TB, w
 	t.Helper()
 	root, now := self.set.root(), time.Now()
 	job, alarms := model.NewMailDnsJob(model.NewMailDnsReader(root)), []WorldDnsAlarm{}
+	job.Interfaces = func(int) []server.ServicesMailInterface {
+		settings := self.set.world.settings
+		return []server.ServicesMailInterface{{Interface: settings.LbName, Ipv4: settings.LbAddress, Ipv6: settings.LbIpv6Address, Router: true}}
+	}
 	log := job.Alarm
 	job.Alarm = func(reason string, page bool) {
 		log(reason, page)
@@ -487,6 +494,8 @@ type maildnsSetNetwork struct {
 	apex   string
 	// where receivers send this network's reports, <token>@<report host>
 	reports string
+	// the sign-in of a device that nothing runs, where the network has no laptop
+	device string
 }
 
 type maildnsSetNetworkArgs struct {
@@ -604,6 +613,15 @@ func (self *maildnsSetNetwork) startLaptop(ctx context.Context, t testing.TB, re
 	mailSettings.Send.ResolverFactory = func() (*sidecar.MailSenderResolver, error) {
 		return &sidecar.MailSenderResolver{Doh: party, Anchors: anchors, DialAuthority: party.DialAuthority}, nil
 	}
+	// its receiver looks for its own record at the world's name servers, as often as somebody reads the mail records
+	receiverDoh := mailSettings.Receive.ResolverFactory
+	mailSettings.Receive.ResolverFactory = func() (*sidecar.MailReceiverResolver, error) {
+		receiver, err := receiverDoh()
+		if err == nil {
+			receiver.DialAuthority = party.DialAuthority
+		}
+		return receiver, err
+	}
 	_, err = self.laptop.Sidecar().MailWith(mailSettings)
 	check(err)
 	self.mail, err = world.StartMail(ctx, self.laptop, receive, mail)
@@ -633,7 +651,8 @@ func (self *maildnsSet) addAccount(ctx context.Context, t testing.TB, name strin
 	deviceId, clientId := server.NewId(), server.NewId()
 	model.Testing_CreateDevice(ctx, network.NetworkId, deviceId, clientId, name+"'s laptop", "")
 	self.networks = append(self.networks, account)
-	return account, "Bearer " + owner.Client(deviceId, clientId).Testing_Sign()
+	account.device = "Bearer " + owner.Client(deviceId, clientId).Testing_Sign()
+	return account, account.device
 }
 
 // The device of credential reads the network's label, which api draws at the first read. status is api's.
@@ -727,10 +746,14 @@ func (self *maildnsSetNetwork) lastCheck(ctx context.Context, t testing.TB) time
 	return last
 }
 
-// What api answers of the network's mail records.
+// What api answers a device of the network about its mail records.
 func (self *maildnsSetNetwork) answer(ctx context.Context, t testing.TB) *model.MailRecords {
 	t.Helper()
-	return userTeamDomainCall[model.MailRecords](t, ctx, self.world, http.MethodGet, "/mail/records", self.root, nil)
+	device := self.device
+	if self.laptop != nil {
+		device = self.laptop.Bearer()
+	}
+	return userTeamDomainCall[model.MailRecords](t, ctx, self.world, http.MethodGet, "/mail/records", device, nil)
 }
 
 // One domain's screen: its prompt, and each record's state by "owner TYPE", with why where it has a reason.
@@ -879,12 +902,12 @@ func (self *maildnsSet) on(apex string, reports string, scope bool) maildnsSetRe
 }
 
 // What answers with mail off at the names that mail on alone writes: the wildcard's SPF where a TXT is asked, and
-// nothing for a key or an address.
+// nothing for a key. Their addresses are the edge's, as every name's of the zone.
 func maildnsSetGone(apex string) maildnsSetRecords {
 	none := maildnsSetTxt("v=spf1 -all")
 	return maildnsSetRecords{
 		"_smtp._tls." + apex + " TXT": none, "_mta-sts." + apex + " TXT": none, "selector._domainkey." + apex + " TXT": none,
-		"_25._tcp.mx." + apex + " TLSA": {}, "mx." + apex + " A": {}, "b." + apex + " MX": {"0 ."}, "b." + apex + " TXT": none,
+		"_25._tcp.mx." + apex + " TLSA": {}, "b." + apex + " MX": {"0 ."}, "b." + apex + " TXT": none,
 	}
 }
 
@@ -1400,19 +1423,43 @@ func (self *maildnsSetNetwork) turnOff(ctx context.Context, t testing.TB) {
 	}
 }
 
-// The internet's shop writes to address, and the laptop reads the letter in its inbox.
-func (self *maildnsSetNetwork) receive(ctx context.Context, t testing.TB, address string, route *WorldMailDns, subject string) {
+// A letter that a laptop took.
+type maildnsSetLetter struct {
+	Subject   string
+	MessageId string
+}
+
+// A letter from the world's shop reaches address, and the laptop shows it. Its subject and body are private text that
+// the close looks for everywhere else.
+func (self *maildnsSetNetwork) receive(ctx context.Context, t testing.TB, address string, route *WorldMailDns) *maildnsSetLetter {
 	t.Helper()
 	world, settings, shop := self.set.world, self.set.settings.Mail.Mail, self.set.world.dnssec.sender
+	capture := self.set.closing.currentCapture()
+	letter, body := &maildnsSetLetter{Subject: capture.CanaryText("mail subject")}, capture.CanaryText("mail body")
+	letter.MessageId = letter.Subject[:16] + "@" + shop.Domain()
 	from := shop.Address("support")
-	message, err := shop.Message(ctx, worldSenderAligned, from, address, subject, strings.ReplaceAll(subject, " ", ".")+"@"+shop.Domain(), "About your order.")
+	message, err := shop.Message(ctx, worldSenderAligned, from, address, letter.Subject, letter.MessageId, body)
 	if err != nil {
 		t.Fatal(err)
 	}
 	deliverOfflineMailBeforeDataRetries(t, ctx, world, &WorldMailDelivery{Dns: route, From: from, To: []string{address}, Message: message}, settings)
-	if _, err := world.AwaitMailMessage(ctx, self.laptop, self.mail, subject, nil, settings); err != nil {
-		t.Fatalf("%s's laptop does not read %q: %v", self.name, subject, err)
+	got, err := world.AwaitMailMessage(ctx, self.laptop, self.mail, letter.Subject, nil, settings)
+	if err != nil || strings.TrimSpace(got.Read.Text) != body {
+		t.Fatalf("%s's laptop does not read its letter: %v", self.name, err)
 	}
+	self.set.closing.Screens().Showed(self.name+"'s laptop", "mail", got.Header("Subject")+"\n"+got.Read.Text)
+	return letter
+}
+
+// Opens the owner's own address, and answers it once a letter came there.
+func (self *maildnsSetNetwork) openAddress(ctx context.Context, t testing.TB) string {
+	t.Helper()
+	alias, err := self.mail.CreateAlias(ctx, &sidecar.MailAliasCreateArgs{LocalPart: self.name})
+	if err != nil || alias == nil || !alias.Known {
+		t.Fatalf("%s has no address: %+v, %v", self.name, alias, err)
+	}
+	self.receive(ctx, t, alias.Address, self.route(ctx, t, self.domain))
+	return alias.Address
 }
 
 // Where the internet sends the mail of domain, once the laptop's key is in DNS.

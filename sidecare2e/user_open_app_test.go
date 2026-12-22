@@ -80,9 +80,16 @@ func (self *open6Notes) write(ctx context.Context, t testing.TB, path, text stri
 	return userProgramWrite(ctx, t, self.repo, path, []byte(text)).PathVersion
 }
 
-// Waits until a device that came to the repo after its key was made can read it.
-func (self *open6Notes) awaitReader(ctx context.Context, t testing.TB, device string, core *sidecar.Sidecar) {
+// Waits until a device that came to the repo after its key was made can read it, and holds the grant to write it, which
+// comes to it by itself: until then the device's own check refuses what the store would serve.
+func (self *open6Notes) awaitReader(ctx context.Context, t testing.TB, stack *userParStack, device string, core *sidecar.Sidecar) {
 	t.Helper()
+	notes := sidecar.AclResource{Kind: sidecar.AclResourceRepo, RepoId: self.repo.RepoId()}
+	awaitPassiveVaultT3(t, ctx, "the grant of the notes on the "+device, func(context.Context) (bool, error) {
+		engine := core.ConfigFollower().AclEngine()
+		return engine != nil && engine.State() != nil &&
+			engine.Check(sidecar.AclSidecarSubject(core.Identity().SidecarId), protocol.AclAction_ACL_ACTION_WRITE, notes, stack.clock.Now()).Allowed, nil
+	})
 	awaitPassiveVaultT3(t, ctx, "the notes' key on the "+device, func(ctx context.Context) (bool, error) {
 		_, _, err := userProgramRead(ctx, core.EvsClient().Repo(self.repo.RepoId()), open6Path)
 		if errors.Is(err, sidecar.ErrGkmUnavailable) || errors.Is(err, sidecar.ErrGkmKeyMissing) {
@@ -115,6 +122,17 @@ func (self *open6Notes) fill(ctx context.Context, t testing.TB, from, to int) {
 			t.Fatalf("add %d plans to the notes: %v", len(batch), err)
 		}
 	}
+}
+
+// Fails unless the file is a new one with text: its one version has the number of the commit that made it, since a
+// path's versions start past its ref's and never again from 1.
+func (self *open6Notes) wantNew(ctx context.Context, t testing.TB, when, path, text string) uint64 {
+	t.Helper()
+	held, signed := self.head(ctx, t, path)
+	if signed.Version != signed.CommitVersion || held != text {
+		t.Errorf("%s, %s is at version %d of commit %d with %q, want a new file with %q", when, path, signed.Version, signed.CommitVersion, held, text)
+	}
+	return signed.Version
 }
 
 // Fails unless the file is at version with text.
@@ -311,6 +329,7 @@ type open6Screen struct {
 	device string
 	// the session the file is opened from, "" for none
 	agent   string
+	app     *sdk.Sidecar
 	view    *sdk.FileEditorViewController
 	changed chan struct{}
 }
@@ -331,7 +350,7 @@ func (self *open6Screen) OnFileEditorChanged() {
 // Opens the editor's screen on the phone's app as it runs now. host is the platform's share sheet and folder picker.
 func openOpen6Screen(t testing.TB, device string, phone *userSdkPhone, host sdk.SidecarFileHost) *open6Screen {
 	t.Helper()
-	screen := &open6Screen{device: device, view: phone.device.OpenFileEditorViewController(), changed: make(chan struct{}, 1)}
+	screen := &open6Screen{device: device, app: phone.app, view: phone.device.OpenFileEditorViewController(), changed: make(chan struct{}, 1)}
 	if !phone.app.Files().AttachEditorWithHost(screen.view, open6Member{}, host) {
 		t.Fatalf("the %s's app refused its file editor", device)
 	}
@@ -378,11 +397,17 @@ func (self *open6Screen) settle(ctx context.Context, t testing.TB, what string) 
 func (self *open6Screen) open(ctx context.Context, t testing.TB, address, draftId string) *open6View {
 	t.Helper()
 	self.view.Show(address, self.agent, true)
-	if view := self.settle(ctx, t, "the card of "+address); view.Cards == nil || len(view.Cards.Cards) != 1 || view.Cards.Cards[0].Path != address {
+	view := self.await(ctx, t, "the end of the card of "+address, func(view *open6View) bool { return !view.Busy })
+	if view.Failed {
+		// the screen says only that it failed
+		cards, err := (&open6Files{device: self.device, app: self.app}).cards(t, sidecar.FileOpenArgs{Path: address, AgentId: self.agent})
+		t.Fatalf("the card of %s failed on the %s, whose app then answers %+v, %v", address, self.device, cards, err)
+	}
+	if view.Cards == nil || len(view.Cards.Cards) != 1 || view.Cards.Cards[0].Path != address {
 		t.Fatalf("the %s shows no one card for %s: %+v", self.device, address, view.Cards)
 	}
 	self.view.Choose(address, draftId)
-	view := self.settle(ctx, t, "opening "+address)
+	view = self.settle(ctx, t, "opening "+address)
 	if view.Revision == nil || view.Revision.Path != address {
 		t.Fatalf("the %s's editor did not open %s: %+v", self.device, address, view.Revision)
 	}
@@ -425,9 +450,14 @@ func (self *userParStack) reopenPhone(ctx context.Context, t testing.TB, between
 	self.phone.app = openUserSdkApp(t, self.phone)
 	s12SdkResult(ctx, t, "unlock the phone's app again", func(callback sdk.SidecarResultCallback) { self.phone.app.Unlock("", callback) })
 	awaitUserSdkState(ctx, t, self.phone.app, sidecar.SidecarStateOnline, "")
-	awaitPassiveVaultT3(t, ctx, "EVS on the phone's reopened app", func(context.Context) (bool, error) {
-		evs := self.phone.app.Core().EvsClient()
-		return evs != nil && evs.Format2Admitted(), nil
+	awaitPassiveVaultT3(t, ctx, "EVS and the network's policy on the phone's reopened app", func(context.Context) (bool, error) {
+		core := self.phone.app.Core()
+		evs, follower := core.EvsClient(), core.ConfigFollower()
+		if evs == nil || !evs.Format2Admitted() || follower == nil {
+			return false, nil
+		}
+		engine, _ := follower.StandingPolicy()
+		return engine != nil && engine.State() != nil, nil
 	})
 	self.phoneRecord = userBot5ApprovalReplica(ctx, t, self.phone.app, self.laptop, self.vaultId)
 }

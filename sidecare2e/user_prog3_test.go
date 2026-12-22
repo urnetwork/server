@@ -107,8 +107,12 @@ func (self *prog3World) openSupport(ctx context.Context, t testing.TB) *prog3Sta
 		step["state"] = "done"
 	}
 	steps[answered]["state"] = "doing"
-	turns = append(turns, &dueCapacityTurn{name: sidecar.AgentToolWorkPlan, args: plan()}, &dueCapacityTurn{text: "Next caller."})
+	turns = append(turns, &dueCapacityTurn{name: sidecar.AgentToolWorkPlan, args: plan()})
 	scriptDueCapacityTurns(t, self.model, prog3SupportName, prog1Start, turns)
+	// a program's run goes on in a fresh session once steps finish, and is told its plan there
+	next := []*dueCapacityTurn{{text: "Next caller."}}
+	scriptDueCapacityTurns(t, self.model, prog3SupportName+"-next", goal, next)
+	turns = append(turns, next...)
 	program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: "Caller support", Description: "Answers whoever calls.",
 		Entry: prog3SupportName, Agents: []sidecar.ProgramAgent{prog3Agent(prog3SupportName, "Support", "Answer every caller.", sidecar.AgentToolWorkPlan, "read")}}
 	self.save(ctx, t, program)
@@ -195,7 +199,7 @@ func (self *prog3Standing) staysAStub(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 	listed := prog3Answer(t, world.model, turns[0].calls[0].Id)
-	if !strings.Contains(listed, self.agent) || !strings.Contains(listed, prog3MigrationName) || !strings.Contains(listed, `"stub"`) {
+	if !strings.Contains(listed, "\nname: "+self.agent+"\n") || !strings.Contains(listed, prog3MigrationName+" (") || !strings.Contains(listed, "1 agents' text is withheld as stubs") {
 		t.Errorf("the reader's list names no agent of the program as a stub:\n%s", listed)
 	}
 	for _, call := range world.model.Calls() {
@@ -314,7 +318,10 @@ func (self *prog3Migration) script(t testing.TB) {
 	self.plan.state("done", "step-02")
 	self.plan.state("doing", prog3RepoStep)
 	turns[prog3TurnSecond] = planned()
-	turns[prog3TurnHalf] = listed(0, prog3RepoCount/2, true)
+	// it looks who else is at work with its first repos, since an agent that only reports is stopped for making no progress
+	turns[prog3TurnHalf] = &dueCapacityTurn{calls: []*computetest.ScriptedToolCall{
+		dueCall(t, "migration-others", sidecar.AgentToolList, map[string]any{}),
+		{Id: "migration-half", Name: sidecar.AgentToolWorkItems, Arguments: self.items(t, 0, prog3RepoCount/2, true)}}}
 	turns[prog3TurnLimits] = &dueCapacityTurn{calls: self.overLimits(t)}
 	turns[prog3TurnRest] = listed(prog3RepoCount/2, prog3RepoCount, true)
 	for i := range 8 {
@@ -332,11 +339,11 @@ func (self *prog3Migration) script(t testing.TB) {
 
 // What a report may not hold, each call over one limit alone, and what the agent is told.
 var prog3Refusals = []struct{ id, reason string }{
-	{"over-title", "the step title must be one line of at most 120 characters"},
-	{"over-steps", "steps can contain at most 100 entries"},
-	{"over-items", "items can contain at most 500 entries"},
-	{"over-total", "an item total must be an integer from 1 to 10000"},
-	{"bare-percentage", "send a goal and steps, or goal null to clear the plan"},
+	{"over-title", `"steps" item member "title" must have at most 120 characters`},
+	{"over-steps", `"steps" must have at most 100 items`},
+	{"over-items", `"items" must have at most 500 items`},
+	{"over-total", `"total" must be at most 10000`},
+	{"bare-percentage", `needs the required member "goal"`},
 }
 
 func (self *prog3Migration) overLimits(t testing.TB) []*computetest.ScriptedToolCall {
@@ -594,7 +601,7 @@ func (self *prog3Migration) waits(ctx context.Context, t testing.TB) {
 func (self *prog3Migration) checkerPlan(t testing.TB) string {
 	t.Helper()
 	plan := &dueCapacityPlan{Goal: "Check the moved repos " + self.world.privacy.Canary("the checker's goal"), Done: "Every group was built.", FirstPass: []string{"groups"}, Deadline: "1 hour"}
-	for i, state := range []string{"done", "doing", "todo"} {
+	for i, state := range []string{"doing", "todo", "todo"} {
 		plan.Steps = append(plan.Steps, dueCapacityStep{Id: fmt.Sprintf("group-%d", i+1), Title: fmt.Sprintf("Build group %d", i+1), State: state, Estimate: 10, Makes: []string{}})
 	}
 	return plan.json(t)

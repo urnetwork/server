@@ -20,6 +20,9 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// What the program's one agent is told to do.
+const userPickNightly = "Say which of last night's tests failed."
+
 // The desktop's terminal, whose daemon also serves the person's programs.
 func (self *userPickSeat) consoleTerminal(t testing.TB, ctx context.Context) *userGatewayCli {
 	t.Helper()
@@ -189,7 +192,7 @@ func (self *userPickSeat) schedule(t testing.TB, ctx context.Context, cli *userG
 	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Source: sidecar.RecordSourceApprover, Confirmed: true, Program: &sidecar.Program{
 		Id: program.id, Kind: sidecar.ProgramKindPrompt, Name: name, Description: "Runs the night's tests", Entry: name, Trusted: true,
 		Agents: []sidecar.ProgramAgent{{Role: "Tester", Spec: sidecar.HarnessAgentSpec{
-			Name: name, Profile: sidecar.HarnessProfileLocal, Model: model, Task: string(task), Instructions: "Say which of last night's tests failed.",
+			Name: name, Profile: sidecar.HarnessProfileLocal, Model: model, Task: string(task), Instructions: userPickNightly,
 			// turns off the independent review every program starts with (§49.10), which IREV's cases read
 			Tools: tools, Reviewer: &sidecar.HarnessReviewer{Model: "auto"},
 			// the case holds the run's one answer, which is no reason to ask for it twice

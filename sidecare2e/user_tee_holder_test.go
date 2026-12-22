@@ -132,8 +132,8 @@ func TestE2eUserTee3(t *testing.T) {
 	})
 }
 
-// She chats on a model with no TEE too, on her phone, once she took what its provider can see: the message's badge is
-// that label alone and the call's record names nobody. The call is charged once, beside what the seller's cost her.
+// She chats on a model with no TEE too, on her phone, once she read there what its provider can see and took it: the
+// message's badge is that label alone and the call's record names nobody. The call is charged once, beside what the seller's cost her.
 func checkUserTeeNoHolder(ctx context.Context, world *userTeeWorld, dana *userTeePerson) {
 	t := world.t
 	t.Helper()
@@ -146,6 +146,12 @@ func checkUserTeeNoHolder(ctx context.Context, world *userTeeWorld, dana *userTe
 		t.Fatal(err)
 	}
 	phone := dana.openPhone(ctx)
+	encoded, err := phone.app.Disclosures()
+	list := userReviewJson[sidecar.ComputeDisclosureList](t, encoded, err)
+	index := slices.IndexFunc(list.Disclosures, func(view *sidecar.ComputeDisclosureView) bool { return view.Id == directFixtureDisclosure })
+	if index < 0 || !list.Disclosures[index].Asks || list.Disclosures[index].Covered || list.Disclosures[index].Summary == "" {
+		t.Fatalf("her phone does not ask before the first call with no TEE: %s", encoded)
+	}
 	if err := phone.app.AckDisclosure(directFixtureDisclosure); err != nil {
 		t.Fatal(err)
 	}

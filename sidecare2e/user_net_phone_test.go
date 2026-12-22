@@ -219,7 +219,7 @@ func TestE2eUserNet1Phone(t *testing.T) {
 	closing := newCaseClose(t, "NET-1", nil)
 	settings := DefaultUserVariantSettings(run.Variant)
 	settings.Phone, settings.Laptop = true, false
-	settings.Configure = append(settings.Configure, closing.join)
+	settings.Configure = append(settings.Configure, closing.join, allowUserNetSaves)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), caseBound("NET-1"))
@@ -297,7 +297,6 @@ func closeNet1Pair(ctx context.Context, t testing.TB, world *userVariantWorld, c
 		deviceNames: map[sidecar.Id]string{
 			server.Binding.SidecarId: name, world.Phone.app.Core().Identity().SidecarId: "phone",
 		},
-		statements: []string{"bridge_address by " + name, "bridge_map by " + name, "bridge_map by " + name},
 	}
 	admits := 2
 	for _, native := range more {
@@ -315,6 +314,7 @@ func closeNet1Pair(ctx context.Context, t testing.TB, world *userVariantWorld, c
 	for range admits {
 		network.statements = append(network.statements, "sidecar_admit by "+owner)
 	}
+	network.statements = append(network.statements, "bridge_address by "+name, "bridge_map by "+name, "bridge_map by "+name)
 	closing.expect(network)
 	closing.finish(ctx, t)
 }
@@ -344,7 +344,7 @@ func TestE2eUserNet1Tun(t *testing.T) {
 	closing := newCaseClose(t, "NET-1", nil)
 	settings := DefaultUserVariantSettings(run.Variant)
 	settings.Phone, settings.Laptop = true, true
-	settings.Configure = append(settings.Configure, closing.join)
+	settings.Configure = append(settings.Configure, closing.join, allowUserNetSaves)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), caseBound("NET-1"))
@@ -385,9 +385,8 @@ func TestE2eUserNet1Tun(t *testing.T) {
 			t.Fatalf("a program on the laptop opens the server's page: %v\n%s", err, laptop.recentLogs())
 		}
 		holdNet1Names(ctx, t, dial, net1Zone(ctx, t, world.Phone), address)
-		word := world.World.T3().Net().Capture().CanaryText("net1 tun login")
-		if printed, err := served.login(ctx, net.JoinHostPort(address.String(), "22"), "echo", word); err != nil || strings.TrimSpace(printed) != word {
-			t.Fatalf("log in to the server: %v %q", err, printed)
+		if err := served.awaitLogin(ctx, net.JoinHostPort(address.String(), "22"), world.World.T3().Net().Capture().CanaryText("net1 tun login")); err != nil {
+			t.Fatalf("log in to the server: %v\n%s", err, laptop.recentLogs())
 		}
 		if route := ip("route", "get", "100.127.255.7"); !strings.Contains(route, other) {
 			t.Errorf("the other VPN lost its own range: %q", route)

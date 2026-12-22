@@ -43,6 +43,16 @@ func runUserFind1(t *testing.T, run *userVariantRun) {
 		journey := &userFind1Journey{userFindWorld: world, docs: world.makeRepo(ctx, t, "docs"), code: world.makeRepo(ctx, t, "code")}
 		journey.searchEverything(ctx, t)
 		journey.searchBlind(ctx, t)
+		world.loseStore(ctx, t, journey.docs, func() {
+			// the phone's own index answers with the store away
+			listed := []string{}
+			for _, item := range journey.shown(ctx, t, "harbor", 50) {
+				listed = append(listed, item.name)
+			}
+			if slices.Sort(listed); !slices.Equal(listed, journey.scan("harbor")) {
+				t.Fatalf("with its store away the phone's search shows %q, the scan %q", listed, journey.scan("harbor"))
+			}
+		})
 		journey.moveIndex(ctx, t)
 		session, end := openUserBot3LaptopMcp(ctx, t, world.Laptop.s5NativeUr)
 		defer end()
@@ -121,9 +131,7 @@ func (self *userFind1Journey) searchEverything(ctx context.Context, t testing.TB
 	self.docs.write(ctx, t, "notes/tide.md", "Tide tables for the spring.\n")
 	self.code.write(ctx, t, "src/master.go", "package port\n\n// HarborMaster counts the boats.\nfunc HarborMaster() int { return 3 }\n")
 	address := makeUserStart1Address(ctx, t, self.Phone.app, "dana")
-	if words, err := self.Laptop.run(ctx, "mail", "enable"); err != nil {
-		t.Fatalf("ur mail enable on the laptop: %v\n%s", err, words)
-	}
+	enableUserFindMail(ctx, t, self.Laptop)
 	body := "The fee for the harbors rises in May, says " + self.privacy.Canary("message") + ".\n"
 	self.mail = map[string]string{userFindMailTitle: body}
 	to := sdk.NewStringList()
@@ -467,9 +475,7 @@ func (self *userFind1Journey) searchUnindexed(ctx context.Context, t testing.TB,
 	if output, err := self.Laptop.run(ctx, "rg", "-l", "HarborMaster", self.code.url); err != nil {
 		t.Fatalf("read the code on the laptop: %v\n%s", err, output)
 	}
-	if output, err := self.Laptop.run(ctx, "evs", "index", self.code.id.String(), "off"); err != nil {
-		t.Fatalf("ur evs index off: %v\n%s", err, output)
-	}
+	answerUserFind(ctx, t, self.Laptop, "evs", "index", self.code.id.String(), "off").Finish()
 	excluded := func(coverage []*sidecar.SearchToolCoverage) bool {
 		return slices.ContainsFunc(coverage, func(row *sidecar.SearchToolCoverage) bool {
 			return row.RepoId == self.code.id.String() && row.State == sidecar.SearchExcludedIndexOff

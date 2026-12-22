@@ -38,11 +38,13 @@ var himp12Free = []string{"args", "arguments", "details", "parameters", "data", 
 // come after Pi's and which a Pi reader passes over.
 var himp12Added = map[string][]string{
 	"event":               {"agent", "seq", "enclave"},
+	"event/agent_end":     {"check", "checkDetail"},
 	"event/agent_settled": {"agent", "seq", "enclave", "stopReason"},
-	"message/assistant":   {"errorMessage", "durationMs", "thinkingLevel"},
-	"message/toolResult":  {"details"},
+	"message/user":        {"personMessage", "sidecarQuestionStartsPrompt"},
+	"message/assistant":   {"errorMessage", "durationMs", "thinkingLevel", "sidecarUsage"},
+	"message/toolResult":  {"details", "turnMeter"},
 	"entry/session":       {"parentSession"},
-	"entry/model_change":  {"previousModelId", "changedBy"},
+	"entry/model_change":  {"previousModelId", "changedBy", "harnessSource", "harnessStrength"},
 }
 
 // The repository's files as this build was made from them.
@@ -209,11 +211,13 @@ func readHimp12Goldens(t *testing.T, source string, kind string, name string) hi
 	return goldens
 }
 
-// Fails unless raw has the goldens' shape: each object holds the members every golden of its kind holds, in the goldens'
-// order, and no member the goldens and himp12Added don't name. Answers raw's own kind.
+// Fails unless raw has the goldens' shape: each object holds the members every golden of its kind holds, and no member
+// the goldens and himp12Added don't name. An event's and an RPC line's stand in the goldens' order too. An exported
+// entry's don't: the record keeps each entry as RFC 8785 JSON, whose members are sorted (DESIGN-COMPUTE §24.5), and the
+// export writes it as kept. Answers raw's own kind.
 func (self himp12Goldens) check(t testing.TB, kind string, raw json.RawMessage) string {
 	t.Helper()
-	own := ""
+	own, ordered := "", kind != "entry"
 	if err := himp12Walk(kind, raw, func(kind string, names []string) {
 		if own == "" {
 			own = kind
@@ -228,7 +232,7 @@ func (self himp12Goldens) check(t testing.TB, kind string, raw json.RawMessage) 
 			known = append(known, golden...)
 			theirs := slices.DeleteFunc(slices.Clone(golden), func(name string) bool { return !slices.Contains(names, name) })
 			ours := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return !slices.Contains(golden, name) })
-			if !slices.Equal(theirs, ours) {
+			if ordered && !slices.Equal(theirs, ours) {
 				t.Errorf("a %s has its members in the order %v, and Pi's %v", kind, ours, theirs)
 			}
 		}
@@ -350,7 +354,7 @@ func TestE2eUserHimp12(t *testing.T) {
 	lineGoldens := readHimp12Goldens(t, source, "line", "rpc/responses.jsonl")
 
 	settings := newUserEncSettings("dana-himp12")
-	settings.Measured, settings.Timeout = newUserTeeEnclaves(t), 9*time.Minute
+	settings.Measured, settings.Models, settings.Timeout = newUserTeeEnclaves(t), userEncWideModels(), 9*time.Minute
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
 			name   = "dev"
@@ -378,10 +382,10 @@ func TestE2eUserHimp12(t *testing.T) {
 		}
 
 		// 2. Dana's own terminal attaches to the enclave, whose Harness answers and runs her agent.
-		if err := phone.model.Script(
-			parDeskCalls(&computetest.ScriptedMatch{AfterUserText: ask}, parDeskCall(t, "where", "bash", map[string]any{"command": "quincewhere"})),
+		if err := phone.model.Script(append(
+			userEncPlannedCalls(t, &computetest.ScriptedMatch{AfterUserText: ask}, "Name the machine", parDeskCall(t, "where", "bash", map[string]any{"command": "quincewhere"})),
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "where"}, answer),
-		); err != nil {
+		)...); err != nil {
 			t.Fatal(err)
 		}
 		dials := link.count()
@@ -406,10 +410,13 @@ func TestE2eUserHimp12(t *testing.T) {
 			t.Errorf("the enclave's agent answered %q after %s", turn.answer, turn.call(t, "where").text)
 		}
 
-		// Its container ran what the agent asked for and nothing else: no harness is a process there.
+		// Its container ran what the agent asked for and nothing else but the Harness's own look at what is there, a fixed
+		// command that lists the programs and starts none (DESIGN-COMPUTE §31.9): no harness is a process there.
 		commands := []string{}
 		for _, run := range room.system.started() {
-			commands = append(commands, run.command)
+			if !strings.Contains(run.command, "compgen -c | sort -u") {
+				commands = append(commands, run.command)
+			}
 		}
 		if len(commands) != 1 || !strings.Contains(commands[0], "quincewhere") {
 			t.Errorf("the agents' container ran %q before Dana started anything there", commands)
@@ -524,10 +531,10 @@ func TestE2eUserHimp12(t *testing.T) {
 			t.Errorf("the exported session holds %v:\n%s", kinds, session)
 		}
 
-		// Her bot's list names the ur Harness alone, with its version and whether its link is up.
+		// Her bot's list names the ur Harness alone, with its version and whether its link is up, which only a live list asks.
 		scout := desk.newAgent(ctx, "scout", sidecar.AgentToolWorkPlan, sidecar.HarnessToolList)
 		desk.script(userToolPlanned(t,
-			parDeskCalls(&computetest.ScriptedMatch{UserText: hosts}, parDeskCall(t, "hosts", sidecar.HarnessToolList, map[string]any{})),
+			parDeskCalls(&computetest.ScriptedMatch{UserText: hosts}, parDeskCall(t, "hosts", sidecar.HarnessToolList, map[string]any{"live": true})),
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "hosts"}, listed),
 		)...)
 		list := desk.prompt(ctx, scout, hosts).call(t, "hosts")

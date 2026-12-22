@@ -645,6 +645,12 @@ func TestE2eUserTee2(t *testing.T) {
 	const narrow = "prepare covers 4 of 10 instances, fewer than the required 5"
 	args := userTeeFastWorldArgs(machines, fast, "the case reads the narrowed run's refusal (requireTeepRefusalsRecorded), and TestE2eUserTee2ThreeMachines the calls of 300 runs such as these (requireServedRecorded)",
 		"Done.", string(sidecar.InferErrorTeeUnverified), narrow)
+	declare := args.Close
+	args.Close = func(closing *caseClose) {
+		declare(closing)
+		closing.settings.DropTraffic = true
+		closing.leaveOut("the traffic of 2,000 runs is more than the container's 9 GB of memory hold; TestE2eUserTee2ThreeMachines scans that of 300 runs such as these", sidecartest.CaseCheckPrivacy)
+	}
 	runUserTeeCase(t, 2, args, func(ctx context.Context, world *userTeeWorld) {
 		dana := world.addPerson(ctx, "user-tee-2-dana")
 		gateway := dana.openGateway(ctx)

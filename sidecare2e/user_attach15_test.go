@@ -36,6 +36,9 @@ const (
 	attach15KeptChunks = 2
 	attach15Model      = "the model on Dana's laptop"
 	attach15Summaries  = "the summaries of Dana's sessions"
+	// the messages a compaction signs: the model's answer, and the summary the session goes on from
+	attach15AnswerType  = "ur-harness-compaction"
+	attach15SummaryType = "ur-harness-compaction-summary"
 )
 
 // See the file's comment.
@@ -179,7 +182,8 @@ func attach15Pull(ctx context.Context, t testing.TB, stack *parStack, run *parSt
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(directory)
+	// the case's close reads the model there
+	t.Cleanup(func() { os.RemoveAll(directory) })
 	clock := sidecartest.NewFakeClock(sidecar.RealClock{}.Now())
 
 	// two chunks pass and the third hangs on the line
@@ -372,7 +376,7 @@ func attach15Compactions(ctx context.Context, t testing.TB, stack *parStack, run
 				return nil, err
 			}
 			for _, node := range signed.Nodes {
-				if attach15KeepsSummary(node, task.summary) {
+				if attach15KeepsSummary(node, attach15SummaryType, task.summary) {
 					kept = append(kept, task.summary)
 				}
 			}
@@ -485,16 +489,17 @@ func attach15Exchanges(request *sidecar.InferRequest) (calls, results []string) 
 	return calls, results
 }
 
-// Whether a signed node is the one a compaction left its summary in, on a branch or as an entry of its own.
-func attach15KeepsSummary(node *sidecar.SessionReadNode, summary string) bool {
-	return node.Body != nil && strings.Contains(string(node.Body.GetItem()), summary) &&
-		(node.Body.GetType() == uint32(sidecar.SessionNodeCustomMessage) || node.Body.GetType() == uint32(sidecar.SessionNodeCompaction))
+// Whether a signed node is a message of a compaction's, of customType, with the summary: the summary its session goes on
+// from, or the model's own answer, which is kept whole beside the conversation.
+func attach15KeepsSummary(node *sidecar.SessionReadNode, customType string, summary string) bool {
+	return node.Body != nil && node.Body.GetType() == uint32(sidecar.SessionNodeCustomMessage) &&
+		strings.Contains(string(node.Body.GetItem()), `"customType":"`+customType+`"`) && strings.Contains(string(node.Body.GetItem()), summary)
 }
 
 // The signed session keeps the call, its result and the summary, whatever the context gave up.
 func attach15CheckRecord(ctx context.Context, t testing.TB, stack *parStack, task *parLongTask) {
 	t.Helper()
-	exchange, pages, summaries := 0, 0, 0
+	exchange, pages, answers, summaries := 0, 0, 0, 0
 	for _, node := range task.signed(ctx, t, stack).Nodes {
 		if node.Body == nil {
 			continue
@@ -506,11 +511,15 @@ func attach15CheckRecord(ctx context.Context, t testing.TB, stack *parStack, tas
 				pages++
 			}
 		}
-		if attach15KeepsSummary(node, task.summary) {
+		if attach15KeepsSummary(node, attach15AnswerType, task.summary) {
+			answers++
+		}
+		if attach15KeepsSummary(node, attach15SummaryType, task.summary) {
 			summaries++
 		}
 	}
-	if exchange < 2 || pages == 0 || summaries != 1 {
-		t.Errorf("the signed session %s keeps %d messages of its read, %d with the page, and %d summaries", task.agent.Name(), exchange, pages, summaries)
+	if exchange < 2 || pages != 1 || answers != 1 || summaries != 1 {
+		t.Errorf("the signed session %s keeps %d messages of its read, %d with the page, %d answers that sum it up and %d summaries",
+			task.agent.Name(), exchange, pages, answers, summaries)
 	}
 }

@@ -63,7 +63,7 @@ func TestE2eUserScope9(t *testing.T) {
 	closing := newCaseClose(t, "SCOPE-9", nil)
 	closing.leaveOut("the agents' model runs on Dana's own laptop, so nothing is bought", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the case holds every decision her phone verified to the device that signed it (checkAutomatic, checkPerson)", sidecartest.CaseCheckRecord)
-	withSafeDesk(t, &safeDeskArgs{Name: "acme", Team: true, Policy: safeTrackerPolicy, Compute: safeDeskServicesAcl()}, func(t testing.TB, ctx context.Context, desk *safeDesk) {
+	withSafeDesk(t, &safeDeskArgs{Name: "acme", Team: true, Policy: safeTrackerPolicy, Compute: safeDeskServicesAcl(), World: closing.join}, func(t testing.TB, ctx context.Context, desk *safeDesk) {
 		approvals := &scope9Approvals{safeDesk: desk, closing: closing}
 		approvals.deviceOnly(ctx, t)
 		run.pass(t, desk.world, 0)
@@ -290,7 +290,10 @@ func (self *scope9Approvals) automatically(ctx context.Context, t testing.TB) {
 	if writes := tracker.taken(); len(writes) != 1 {
 		t.Fatalf("the invitation went out before Dana decided: %+v", writes)
 	}
-	self.answer(ctx, t, visitor, "v-invite", results, sdk.SidecarDecisionApprove, "Mia is invited.")
+	invited := self.answer(ctx, t, visitor, "v-invite", results, sdk.SidecarDecisionApprove, "Mia is invited.")
+	if auto := invited.Action.Action.GetAuto(); !slices.Equal(auto.GetRules(), []uint32{uint32(sidecar.SafetyRuleReachesPeople)}) {
+		t.Errorf("the invitation Dana signed names the rules %v, not that it reaches people", auto.GetRules())
+	}
 	self.closing.Effects().Did(scope9TrackerEffect, "POST /repos/acme/site/invitations")
 
 	// no classifier on the laptop: she is asked, and the check decides again once it is back
@@ -354,6 +357,9 @@ func (self *scope9Approvals) askedForAll(ctx context.Context, t testing.TB) {
 	}
 	self.check.settle(ctx, t, reader.runId)
 	self.savePolicy(ctx, t, self.compute+`, "approvals": {"auto": false}`)
+	if _, err := self.phone.app.Core().ConfigFollower().Client().WaitFor(ctx, self.laptop.Follower().Client().Pin().GetVersion()); err != nil {
+		t.Fatalf("follow Ben's change on the phone: %v", err)
+	}
 	for name, settings := range map[string]*sidecar.SafetyApprovalOverview{scope9Laptop: self.approvalSettings(t), scope9Phone: self.phoneSettings(t)} {
 		if settings.NetworkAllows == nil || *settings.NetworkAllows || settings.Preference != safeModeAuto {
 			t.Errorf("after Ben turned the check off %s shows %+v", name, settings)
@@ -391,15 +397,15 @@ func (self *scope9Approvals) shownAsAutomatic(ctx context.Context, t testing.TB)
 			t.Errorf("Dana's vault holds a decision of the refused %s", approvalId)
 		}
 	}
-	ledger.checkAsked(t, self.waits["v-invite"], sidecar.SafetyReasonRule, sidecar.SafetyRuleReachesPeople)
 	ledger.checkAsked(t, self.waits["v-third"], sidecar.SafetyReasonUnavailable)
 	ledger.checkAsked(t, self.waits["v-sixth"], sidecar.SafetyReasonRunFlagged)
 	for _, callId := range []string{"n-event", "n-comment"} {
 		ledger.checkAsked(t, self.waits[callId], sidecar.SafetyReasonRule)
 	}
-	for _, callId := range []string{"a-fifth", "a-event", "a-comment"} {
+	// the invitation's own rule and Dana's own choice come before the check, which files nothing on them
+	for _, callId := range []string{"v-invite", "a-fifth", "a-event", "a-comment"} {
 		if verdict := ledger.verdicts[self.waits[callId].ApprovalId]; verdict != nil {
-			t.Errorf("the check filed %v on a call Dana had asked to see", verdict)
+			t.Errorf("the check filed %v on %s, which it was not to read", verdict, callId)
 		}
 	}
 
@@ -529,13 +535,14 @@ func (self *scope9Approvals) fetch(ctx context.Context, t testing.TB, callId str
 	return results
 }
 
-// Dana decides on her phone a call that waited for her.
-func (self *scope9Approvals) answer(ctx context.Context, t testing.TB, agent *safeDeskAgent, callId string, results map[string]*safeDeskResult, verdict string, say string) {
+// Dana decides on her phone a call that waited for her. Answers the request as her phone read it.
+func (self *scope9Approvals) answer(ctx context.Context, t testing.TB, agent *safeDeskAgent, callId string, results map[string]*safeDeskResult, verdict string, say string) *sidecar.StoredApprovalRequest {
 	t.Helper()
 	wait := agent.asked(t, results, callId)
 	self.waits[callId] = wait
-	agent.decide(ctx, t, callId, verdict, say)
+	request := agent.decide(ctx, t, callId, verdict, say)
 	self.person = append(self.person, wait.ApprovalId)
+	return request
 }
 
 // Dana approves asked on her phone, and it is done then, once however often it is tried.
