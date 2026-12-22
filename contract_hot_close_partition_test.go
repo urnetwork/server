@@ -135,8 +135,8 @@ func TestContractCloseSetDaysFollowTheirContracts(t *testing.T) {
 			}
 		}
 
-		// a close from before the triggers, of a day without a leaf, as the
-		// completion copies it
+		// a close from before the triggers, of a day without a leaf, that an
+		// origin unlink's rewrite of its destination captures
 		closeAt := func(contractId Id, at time.Time) {
 			testInsertContractRows(t, ctx, contractId, false)
 			contractHotCloseFillTestExec(t, ctx, `UPDATE transfer_contract SET outcome = 'canceled', close_time = $2 WHERE contract_id = $1`, contractId, at)
@@ -144,7 +144,7 @@ func TestContractCloseSetDaysFollowTheirContracts(t *testing.T) {
 		unleafed := testContractIdAt(now.AddDate(0, 0, -30))
 		closeAt(unleafed, now.AddDate(0, 0, -30))
 		contractHotCloseFillTestExec(t, ctx, ContractHotCloseOperatorSql)
-		contractHotCloseFillTestExec(t, ctx, `INSERT INTO contract_close_set (`+contractCloseSetColumns+`) SELECT `+contractCloseSetColumns+` FROM transfer_contract WHERE contract_id = $1`, unleafed)
+		contractHotCloseFillTestExec(t, ctx, `UPDATE transfer_contract SET destination_id = $2 WHERE contract_id = $1`, unleafed, NewId())
 		current := testContractIdAt(now)
 		testInsertContractRows(t, ctx, current, true)
 		kept := testContractIdAt(keptDay)

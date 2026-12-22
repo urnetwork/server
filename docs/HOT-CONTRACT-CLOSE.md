@@ -460,14 +460,17 @@ then, lower the fillfactor for the next leaves.
 - **The load gets heavier before it gets lighter.** From the triggers to the drop, a close
   writes the ten indexes and the side tables. The state row's rollback takes 30 s, the
   triggers' a 500 ms lock.
-- **An epoch's window becomes one primary key lookup per contract.** The first epoch close on
-  the side path is compared with the previous statement's time before the drop, while that
-  statement can still run.
+- **An epoch's window becomes one primary key lookup per contract.** Locally, 300,000 closes
+  with warm caches took 2.0 s from the side tables and 0.6 s before, about 5 µs more a
+  contract. An hour of Main, about 2.4M closes in 15 to 20 s, should then take 25 to 30 s; the
+  precompute pauses past 60 s. The first slices on the side path are compared with the previous
+  statement's time before the second drop, while that statement can still run.
 - **Dropping a day of the close set needs ACCESS EXCLUSIVE on its parent**, since a DEFAULT
   partition rules out a concurrent detach, and every close queues behind the request. The drop
   refuses while an old transaction holds a lock there and waits no longer than the contract
   steps' lock bound. A reaper batch can hold its lock longer than that, so drops may need several
   tries. The first one is due 16 days after the triggers.
-- **An origin unlink after the triggers captures closed contracts from days without a leaf.**
-  Their rows go to DEFAULT and leave with their contracts.
+- **Some closes from days without a leaf go to DEFAULT**: those the completion copies, and those
+  an origin unlink captures when it rewrites a closed contract's destination. They leave with
+  their contracts.
 - **A day in which the reaper keeps a contract stays whole**, as the contract day does.
