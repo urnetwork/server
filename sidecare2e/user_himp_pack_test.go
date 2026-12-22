@@ -255,7 +255,16 @@ func (self *himp10Dana) open(ctx context.Context, t testing.TB, name, model stri
 	}
 	events, stop := watchUserBotFileEvents(ctx, view)
 	t.Cleanup(stop)
-	id, err := view.NewAgent(fmt.Sprintf(`{"name":%q,"model":"engy-%s-off","tools":["read","edit",%q,%q]}`, name, model, sidecar.HarnessToolSkillRead, sidecar.AgentToolWorkPlan))
+	tools := []string{"read", "edit", sidecar.HarnessToolSkillRead, sidecar.AgentToolWorkPlan}
+	if model != himp10Strong {
+		// a weak agent reads a skill by a command
+		tools = append(tools, "ur")
+	}
+	spec, err := json.Marshal(map[string]any{"name": name, "model": "engy-" + model + "-off", "tools": tools})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := view.NewAgent(string(spec))
 	if err != nil {
 		t.Fatalf("open %s from the app: %v", name, err)
 	}
@@ -388,7 +397,7 @@ func (self *himp10Dana) testWeak(ctx context.Context, t testing.TB) {
 			loaded = append(loaded, himp10LogSkill)
 		}
 		bodies := self.ask(ctx, t, self.open(ctx, t, "dana-"+model, model, nil), prompt, answer,
-			[]*computetest.ScriptedToolCall{userBot9Call(t, "skill", sidecar.HarnessToolSkillRead, map[string]any{"name": himp10LogSkill})})
+			[]*computetest.ScriptedToolCall{userBot7Ur(t, "skill", "ur skills read "+himp10LogSkill)})
 		checkHimp10Request(t, model+"'s first request", bodies[0], admitted)
 		checkHimp10Request(t, model+"'s request after it asked for a skill", bodies[1], admitted, loaded...)
 	}

@@ -45,6 +45,8 @@ const (
 	maildnsManagedReportHost = "rpt.reports.example"
 
 	maildnsManagedDay = 24 * time.Hour
+	// What each provider writes in the mail of its reports.
+	maildnsManagedReportText = "Questions about this report reach Dorothea at the postmaster desk."
 )
 
 type maildnsManagedSettings struct {
@@ -56,7 +58,8 @@ type maildnsManagedSettings struct {
 	// The most a daily check, and an hourly one, comes after its time: a twentieth of the wait.
 	DailyJitter time.Duration
 	RetryJitter time.Duration
-	// the reports sent at a time
+	// The reports sent at a time: half the 8 sessions the mail edge takes from one sender's network, since a session that
+	// ended can still count as the next one opens.
 	DeliveryCount int
 	// how often a watched domain's policy is read
 	WatchInterval time.Duration
@@ -73,7 +76,7 @@ func defaultMaildnsManagedSettings() *maildnsManagedSettings {
 		CheckNowInterval: time.Minute,
 		DailyJitter:      72 * time.Minute,
 		RetryJitter:      3 * time.Minute,
-		DeliveryCount:    8,
+		DeliveryCount:    4,
 		WatchInterval:    50 * time.Millisecond,
 		ReporterDomains:  []string{"mailbox-two.example", "mailbox-three.example"},
 	}
@@ -139,8 +142,16 @@ func runMaildnsManaged(t *testing.T, caseId string, settings *maildnsManagedSett
 		defer cancel()
 		acme := &maildnsManaged{settings: settings, run: run, world: world, domainOwners: map[string]string{}}
 		defer acme.close(t)
+		// the report host reads the counts of a report and seals its mail (DESIGN §14.8, D-SMTP-23), so nothing of the
+		// servers' may hold what a provider wrote beside them
+		const reportText = "the text of a report's mail"
+		closing.Plant(closing.currentCapture(), reportText, maildnsManagedReportText)
+		closing.settings.Privacy.UnshownKindReasons[reportText] = "a provider sends it to the report host, and the apps show what the reports count"
 		acme.open(ctx, t)
 		story(ctx, t, acme)
+		if acme.reportCount == 0 {
+			t.Fatal("no report reached the report host, so the close looks for a text nobody sent")
+		}
 		closing.finish(ctx, t)
 	})
 }
@@ -151,6 +162,8 @@ func (self *maildnsManagedSettings) configureWorld(settings *WorldSettings) {
 	settings.NetworkCount = 0
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockMxedgePlatform, WorldBlockDns, WorldBlockDnsedge}
 	settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+	// the check reads each mx host's A and AAAA
+	settings.LbIpv6Router = true
 	hosts := *settings.Hosts
 	hosts.CaseTimeout = self.CaseTimeout
 	hosts.MxReportHost, hosts.SmtpReportHost = maildnsManagedReportHost, maildnsManagedReportHost
@@ -255,18 +268,25 @@ func (self *maildnsManaged) openPerson(ctx context.Context, t testing.TB, name s
 	}))
 	t.Cleanup(subscription.Close)
 
-	// The app's mail binds once the device's admission stands, with no event for it.
+	person.awaitRecords(ctx, t)
+	return person
+}
+
+// Waits until the person's app reads the network's mail records: its mail binds once the device's admission stands,
+// with no event for it.
+func (self *maildnsManagedPerson) awaitRecords(ctx context.Context, t testing.TB) {
+	t.Helper()
 	mailSettings := DefaultWorldMailSettings()
 	bindCtx, cancel := context.WithTimeout(ctx, mailSettings.Timeout)
 	defer cancel()
 	for {
-		answer := person.readRecords(bindCtx, t, person.phone.app.GetMail().GetMailRecords)
+		answer := self.readRecords(bindCtx, t, self.phone.app.GetMail().GetMailRecords)
 		if answer.Ok {
-			return person
+			return
 		}
 		select {
 		case <-bindCtx.Done():
-			t.Fatalf("%s's app never read the Team's mail records: %s (%s)", name, answer.Message, answer.Code)
+			t.Fatalf("%s's app never read the network's mail records: %s (%s)", self.name, answer.Message, answer.Code)
 		case <-time.After(mailSettings.RetryInterval):
 		}
 	}
@@ -394,6 +414,14 @@ func (self *maildnsManagedCard) actions() []string {
 	return slices.DeleteFunc(self.lines(), func(action string) bool { return strings.HasPrefix(action, "check.") })
 }
 
+// The newest action of the domain's history, or "" where the card shows none.
+func (self *maildnsManagedCard) newest() string {
+	if actions := self.actions(); 0 < len(actions) {
+		return actions[0]
+	}
+	return ""
+}
+
 // Every line of the domain's history, newest first.
 func (self *maildnsManagedCard) lines() []string {
 	lines := []string{}
@@ -421,10 +449,7 @@ func (self *maildnsManagedCard) want(t testing.TB, what string, management strin
 	if row != nil {
 		got = row.Type + " " + row.State + " " + row.Reason
 	}
-	newest := ""
-	if actions := self.actions(); 0 < len(actions) {
-		newest = actions[0]
-	}
+	newest := self.newest()
 	if self.Management != management || self.Stage != stage || self.Hold != hold || strings.TrimSpace(got) != record || newest != action {
 		t.Fatalf("%s: want management %q, stage %q, hold %q, _dmarc %q and history %q first: %s", what, management, stage, hold, record, action, self)
 	}
@@ -760,19 +785,20 @@ func (self *maildnsManaged) policyWriteCount(ctx context.Context, t testing.TB) 
 }
 
 // Reads domain's policy again and again as a receiver of its mail that keeps no answer. stop ends it, and holds that
-// the domain always had a record, at least as strict as floor.
+// the domain always had a record, at least as strict as floor. The read underway at stop is finished first, so even the
+// shortest watch holds one.
 func (self *maildnsManaged) watchPolicy(ctx context.Context, t testing.TB, domain string, floor string) (stop func()) {
 	t.Helper()
-	watchCtx, cancel := context.WithCancel(ctx)
+	stopping := make(chan struct{})
 	ended := make(chan struct{})
 	readCount := 0
 	faults := []string{}
 	go func() {
 		defer close(ended)
 		for {
-			found, err := self.receiver.Discover(watchCtx, domain)
+			found, err := self.receiver.Discover(ctx, domain)
 			switch {
-			case watchCtx.Err() != nil:
+			case ctx.Err() != nil:
 				return
 			case err != nil:
 				faults = append(faults, err.Error())
@@ -781,7 +807,9 @@ func (self *maildnsManaged) watchPolicy(ctx context.Context, t testing.TB, domai
 			}
 			readCount++
 			select {
-			case <-watchCtx.Done():
+			case <-ctx.Done():
+				return
+			case <-stopping:
 				return
 			case <-time.After(self.settings.WatchInterval):
 			}
@@ -789,7 +817,7 @@ func (self *maildnsManaged) watchPolicy(ctx context.Context, t testing.TB, domai
 	}()
 	return func() {
 		t.Helper()
-		cancel()
+		close(stopping)
 		<-ended
 		if readCount == 0 || len(faults) != 0 {
 			t.Fatalf("%s was not always at %s or stricter: %d of %d reads: %v", domain, floor, len(faults), readCount, faults)
@@ -882,7 +910,7 @@ func (self *maildnsManaged) report(ctx context.Context, t testing.TB, domain str
 			self.reportCount++
 			deliveries <- &delivery{feed: feed, args: &sidecartest.DmarcReportArgs{
 				Recipient: self.reportAddress, ReportId: fmt.Sprintf("maildns-%s-%d", domain, self.reportCount),
-				Begin: self.today.AddDate(0, 0, -day), Records: records(day, reporter),
+				Begin: self.today.AddDate(0, 0, -day), Records: records(day, reporter), Text: maildnsManagedReportText,
 			}}
 		}
 	}

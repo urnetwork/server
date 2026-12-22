@@ -47,6 +47,8 @@ func runUserFind1Team(t *testing.T, run *userVariantRun) {
 		settings.OwnerDeviceCount = 1
 		settings.Tags = nil
 		settings.SidecarLimits["config_bases_per_min"] = 6000
+		// with a directory a member's note goes there, not in their vault
+		settings.LateDirectory = true
 		team, err := world.AddTeamNetwork(ctx, settings)
 		if err != nil {
 			t.Fatalf("create the team: %v", err)
@@ -56,14 +58,23 @@ func runUserFind1Team(t *testing.T, run *userVariantRun) {
 		ben := joinTeamAuditMember(ctx, t, world, team, ana, "ben", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
 		journey := &userFind1TeamJourney{
 			world: world, team: team, front: front,
-			danaNote: writeUserFindVaultNote(ctx, t, dana.Devices()[0], dana.MemberId, team.DirectoryId(), "The harbor wall is mine, says "+privacy.Canary("own note")),
-			benNote:  writeUserFindVaultNote(ctx, t, ben.Devices()[0], ben.MemberId, team.DirectoryId(), "The harbor wall is Ben's, says "+privacy.Canary("shared note")),
+			danaNote: writeUserFindVaultNote(ctx, t, dana.Devices()[0], dana.MemberId, "The harbor wall is mine, says "+privacy.Canary("own note")),
+			benNote:  writeUserFindVaultNote(ctx, t, ben.Devices()[0], ben.MemberId, "The harbor wall is Ben's, says "+privacy.Canary("shared note")),
+		}
+		if err := team.fileDirectory(ctx, ana); err != nil {
+			t.Fatal(err)
 		}
 		phone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(dana.Root, "Bearer "), sdk.SidecarComponentEvs)
 		defer phone.close(t)
 		journey.phone = phone
 		journey.searchParked(ctx, t, ana, dana)
 		journey.consent(ctx, t, dana)
+		loseUserFindEvs(t, world, run, func() {
+			// the phone finds the note in its own copy or says it cannot search, and never that there is none
+			if found, err := journey.search(ctx, journey.danaNote); err == nil && len(found.Hits) != 1 {
+				t.Fatalf("with evs away the phone shows %d hits: %+v", len(found.Hits), found.Status)
+			}
+		})
 		journey.readShared(ctx, t, ben)
 		privacy.Check(ctx, t)
 		run.Complete()
@@ -89,7 +100,7 @@ type userFindVaultNote struct {
 }
 
 // Files text as a note in the member's new vault.
-func writeUserFindVaultNote(ctx context.Context, t testing.TB, device *sidecart3.T3Device, memberId sidecar.Id, directoryId sidecar.Id, text string) *userFindVaultNote {
+func writeUserFindVaultNote(ctx context.Context, t testing.TB, device *sidecart3.T3Device, memberId sidecar.Id, text string) *userFindVaultNote {
 	t.Helper()
 	evs, err := device.EvsClient()
 	if err != nil {
@@ -106,7 +117,7 @@ func writeUserFindVaultNote(ctx context.Context, t testing.TB, device *sidecart3
 		t.Fatal(err)
 	}
 	writerId := device.Sidecar().Identity().SidecarId
-	awaitUserFindKeys(ctx, t, evs, writerId, config.State(), vault.RepoId(), directoryId)
+	awaitUserFindKeys(ctx, t, evs, writerId, config.State(), vault.RepoId(), sidecar.Id{})
 	record, err := device.Sidecar().Record()
 	if err != nil {
 		t.Fatal(err)
@@ -120,8 +131,11 @@ func writeUserFindVaultNote(ctx context.Context, t testing.TB, device *sidecart3
 	filed, err := record.Writer().Append(&sidecar.RecordDraft{
 		Kind: sidecar.RecordKindNote, Source: sidecar.RecordSourceAgent, NoSession: true, Body: &protocol.CoordinationBody{Text: text},
 	})
-	if err != nil || len(filed) != 1 || filed[0].LogId != vault.RepoId() || filed[0].Spooled {
-		t.Fatalf("file the note of %s: %+v, %v", device.Name, filed, err)
+	if err != nil || len(filed) != 1 {
+		t.Fatalf("file the note of %s: %d entries, %v", device.Name, len(filed), err)
+	}
+	if filed[0].LogId != vault.RepoId() || filed[0].Spooled {
+		t.Fatalf("the note of %s is not in the vault %s: %+v", device.Name, vault.RepoId(), filed[0])
 	}
 	if err := record.Land(ctx, filed); err != nil {
 		t.Fatalf("land the note of %s: %v", device.Name, err)

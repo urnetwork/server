@@ -492,9 +492,32 @@ func (self *userStore1Journey) stopHolder(ctx context.Context, t testing.TB) fun
 	}
 }
 
-// Dana's phone lets her devices read another repo and not write it: the laptop clones it, and its push is refused.
+// What a network without a policy allows, less what it gives Dana's devices on every repo of hers, which would let each
+// of them write any: each repo is then for whom its grants name.
+func userStore1PolicyByGrants(t testing.TB) string {
+	t.Helper()
+	const (
+		everyRepo = `{ "src": ["autogroup:member"], "dst": ["evs:*"], "allow": ["write", "admin"] },`
+		onRepos   = `"route", "read", "write", "admin", "deposit", "send"] }`
+	)
+	policy := userVariantCommunityPolicy(t, string(sidecar.AclImplicitPolicySource()))
+	if strings.Count(policy, everyRepo) != 1 || strings.Count(policy, onRepos) != 1 {
+		t.Fatal("the starting policy has another shape")
+	}
+	return strings.Replace(strings.Replace(policy, everyRepo, "", 1), onRepos, `"route"] }`, 1)
+}
+
+// Dana's policy leaves each repo to its grants, and her phone lets her devices read another repo and not write it: the
+// laptop clones it, and its push is refused.
 func (self *userStore1Journey) pushWithoutTheRight(ctx context.Context, t testing.TB, closing *caseClose) {
 	t.Helper()
+	version := self.world.savePolicy(ctx, t, []byte(userStore1PolicyByGrants(t)))
+	if _, err := self.world.Phone.app.Core().ConfigFollower().Client().WaitFor(ctx, version); err != nil {
+		t.Fatalf("the phone follows Dana's policy: %v", err)
+	}
+	for _, native := range []*userVariantNative{self.world.Laptop, self.desktop} {
+		native.AwaitConfig(ctx, t, version)
+	}
 	repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a second repo", func(callback sdk.SidecarResultCallback) {
 		self.world.Phone.app.GetEvs().CreateRepo("general", "reference", false, callback)
 	}))
@@ -504,6 +527,7 @@ func (self *userStore1Journey) pushWithoutTheRight(ctx context.Context, t testin
 	self.world.Grant(ctx, t, repoId, self.world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_READER)
 	reference := *self
 	reference.repoId = repoId
+	reference.awaitRepo(ctx, t, self.world.Laptop)
 	clone := reference.clone(ctx, t, self.world.Laptop)
 	clone.commit(ctx, t, "reference.txt", "written by a reader\n", "Write as a reader")
 	output, err := clone.try(ctx, "push", "origin", "HEAD:refs/heads/main")

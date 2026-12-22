@@ -4,10 +4,10 @@
 // through RunHost behind HTTPS, and in each room the broker creates the stock enclave guest with a Sidecar of its own,
 // which enrolls, joins and answers over the overlay like any other.
 //
-// The stand-ins are the parties outside URnetwork and the parts no deployment has filled yet: Cathedral's API, which
-// boots a room's guest in this process, and the broker's authority, offer and deployment check, for which the product
-// has interfaces and no implementation. A room runs no container here, so its Harness is a service that only stays up,
-// and its SSH server proves the host key and admits nobody.
+// The stand-ins are the parties outside URnetwork, Cathedral's API, which boots a room's guest in this process, and,
+// unless a case installs the deployment's own (install), the broker's authority, offer and deployment check. A room runs
+// no container here, so its Harness is a service that only stays up, and its SSH server proves the host key and admits
+// nobody.
 
 package sidecare2e
 
@@ -42,6 +42,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computeledger "github.com/urnetwork/sidecar/controller"
+	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -155,6 +156,8 @@ type computeEnclaveWorld struct {
 	verified atomic.Pointer[sidecar.ComputePolicy]
 	// What a case's rooms and sponsors do otherwise. Nil changes nothing.
 	extension *enclaveWorldExtension
+	// The broker's installation, read at each run of its block. Nil is the stand-in authority's.
+	install func() *computeservice.ComputeEnclaveInstallation
 
 	brokerLock sync.Mutex
 	// The current broker's copy of every network's configuration.
@@ -208,8 +211,36 @@ func newComputeEnclaveWorld(t testing.TB, port string, broker *computeservice.En
 	if err := self.Start(worldBlockComputeLedger); err != nil {
 		t.Fatalf("start the enclave broker: %v", err)
 	}
+	self.runBudgetLoops()
 	ready = true
 	return self
+}
+
+// Runs the loops that allot evs its writes, as taskworker does in production. Without them evs never folds a repo whose
+// keys a revocation turns, so a stopped enclave's repos take no new key and its next start waits for one.
+func (self *computeEnclaveWorld) runBudgetLoops() {
+	self.t.Helper()
+	ctx, cancel := context.WithCancel(self.t3.Context())
+	var running sync.WaitGroup
+	self.closes = append(self.closes, func() {
+		cancel()
+		running.Wait()
+	})
+	host := self.t3.Host()
+	for _, clusterId := range host.Blobs.MetadataClusterIds() {
+		loop, err := evsservice.NewBudgetLoop(host, clusterId, enclaveWorldDrive{}, nil, nil)
+		if err != nil {
+			self.t.Fatalf("make the write budget's loop of %s: %v", clusterId, err)
+		}
+		running.Go(func() { loop.Run(ctx) })
+	}
+}
+
+// The one drive of the world's file store, which wears nothing.
+type enclaveWorldDrive struct{}
+
+func (enclaveWorldDrive) ReadDriveCounters(context.Context, string) (*evsservice.DriveCounterReading, error) {
+	return &evsservice.DriveCounterReading{Drives: []*evsservice.DriveCounter{{DriveId: "enclave-world"}}}, nil
 }
 
 // Cathedral's rooms and the broker's authorities over a ledger world. Its broker, policy and providers are the caller's.
@@ -364,6 +395,9 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 
 // What the broker's host installs for its enclave routes.
 func (self *computeEnclaveWorld) installation() *computeservice.ComputeEnclaveInstallation {
+	if self.install != nil {
+		return self.install()
+	}
 	return &computeservice.ComputeEnclaveInstallation{
 		Authority: self.authority, Attribution: self.authority.attribution, Cathedral: self.cathedral,
 		AuthorizeDeployment: self.authority.deployment, Settings: self.broker,
@@ -394,8 +428,8 @@ func (self *computeEnclaveWorld) record(ctx context.Context, networkId sidecar.I
 	return row
 }
 
-// The broker's independent authorities, which no deployment supplies yet: the offer it sells, the approval or the
-// person's start behind each launch, and the machine the rooms run on.
+// The broker's independent authorities as a stand-in for the deployment's own (computehost.NewEnclaveInstallation): the
+// offer it sells, the approval or the person's start behind each launch, and the machine the rooms run on.
 type enclaveWorldAuthority struct {
 	world     *computeEnclaveWorld
 	stateLock sync.Mutex
@@ -548,7 +582,8 @@ type enclaveRoom struct {
 	stateLock sync.Mutex
 	status    string
 	deletes   int
-	// Whether the guest had ended before the provider was first asked to delete its room.
+	// When the provider was first asked to delete the room, and whether its guest had ended before.
+	deletedAt  time.Time
 	endedFirst bool
 	// The loopback address of the room's SSH server, empty while none serves.
 	sshAddress string
@@ -777,6 +812,7 @@ func (self *enclaveRoom) delete() {
 		defer self.stateLock.Unlock()
 		self.deletes += 1
 		if self.deletes == 1 {
+			self.deletedAt = time.Now()
 			select {
 			case <-self.done:
 				self.endedFirst = true
@@ -1413,6 +1449,25 @@ func (self *enclaveSponsor) awaitState(ctx context.Context, enclaveId sidecar.Id
 		case <-tick.C:
 		case <-ctx.Done():
 			t.Fatalf("the enclave is %v, not %v: %v\n%s", last.GetState(), state, ctx.Err(), self.world.rooms.describe())
+		}
+	}
+}
+
+// Waits until the broker has destroyed an ended incarnation's room, a step after it shows its state.
+func (self *enclaveSponsor) awaitDestroyed(ctx context.Context, target sidecar.EnclaveLifecycleTarget) {
+	t := self.world.t
+	t.Helper()
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		record := self.world.record(ctx, self.networkId(), target)
+		if record != nil && record.VmGone {
+			return
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			t.Fatalf("the broker never destroyed the ended room: %+v: %v\n%s", record, ctx.Err(), self.world.rooms.describe())
 		}
 	}
 }

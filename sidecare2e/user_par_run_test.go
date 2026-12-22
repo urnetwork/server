@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -35,7 +36,14 @@ type parStackSettings struct {
 	Laptop func(settings *sidecar.SidecarSettings)
 	// Changes the world's settings, as a case's shared close does to join it.
 	ConfigureWorld []func(*WorldSettings)
+	// Takes the vault the log names as Dana's, whichever device made it. Her phone makes one by itself where it finds none
+	// (record_approval_app.go), at the moment the fixture makes hers, and her devices write to the first in the log. Off,
+	// the fixture's own is taken.
+	FirstVault bool
 }
+
+// A private text of the case, by the label it was planted under.
+type parPlanted struct{ label, text string }
 
 // The time a case takes here is that of enrollment and signed writes, so four minutes stays well inside 10.3's ten.
 func defaultParStackSettings() *parStackSettings {
@@ -80,6 +88,8 @@ type parStack struct {
 
 	privacy       *sidecartest.PrivacyCapture
 	authorization *sidecartest.PrivacyCapture
+	// every private text of the case, in the order it was planted
+	planted []*parPlanted
 }
 
 // Runs one case on its own world, with the qualification's fault schedule where one was asked for.
@@ -105,6 +115,7 @@ func withParStack(t *testing.T, settings *parStackSettings, run func(t testing.T
 		network, err := world.AddNetwork(ctx, "dana", 1, func(_ string, core *sidecar.SidecarSettings) {
 			core.UserRoot = userStoreLabelRoot
 			core.Attest.FetchBaseUrls = nil
+			parHoldRuns(core)
 			if settings.Laptop != nil {
 				settings.Laptop(core)
 			}
@@ -116,10 +127,15 @@ func withParStack(t *testing.T, settings *parStackSettings, run func(t testing.T
 			t.Fatalf("prepare Dana's hosted plan: %v", err)
 		}
 		laptop := network.Owner()
-		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
+		root := session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()
+		phone := openUserSdkPhoneWithApp(ctx, t, space, root, openParPhoneApp, sdk.SidecarComponentEvs)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, laptop, phone.app)
-		vaultId, err := createWorldMemberVault(ctx, network)
+		makeVault := createWorldMemberVault
+		if settings.FirstVault {
+			makeVault = parFirstVault
+		}
+		vaultId, err := makeVault(ctx, network)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -142,6 +158,35 @@ func withParStack(t *testing.T, settings *parStackSettings, run func(t testing.T
 		stack.turnReviewOff(ctx, t)
 		run(t, ctx, stack)
 	})
+}
+
+// The vault of the network's owner: the first in the log, whichever of their devices filed it. The laptop files one where
+// none stands, and takes its own away again, unwritten, where the phone's came first, as RecordVault.Ensure does.
+func parFirstVault(ctx context.Context, network *WorldNetwork) (sidecar.Id, error) {
+	owner := network.Owner()
+	client := owner.Follower().Client()
+	named := func() (sidecar.Id, bool) { return sidecar.NewRecordAuthView(client.State()).Vault(owner.MemberId) }
+	if vaultId, ok := named(); ok {
+		return vaultId, nil
+	}
+	made, err := createWorldMemberVault(ctx, network)
+	if err != nil {
+		return sidecar.Id{}, err
+	}
+	// a state that holds this one holds every one before it
+	if err := client.CatchUp(ctx); err != nil {
+		return sidecar.Id{}, err
+	}
+	vaultId, ok := named()
+	if !ok {
+		return sidecar.Id{}, fmt.Errorf("the log names no vault of the owner after %s was made", made)
+	}
+	if vaultId != made {
+		if err := owner.Sidecar().EvsClient().Repo(made).Delete(ctx, true); err != nil {
+			return sidecar.Id{}, fmt.Errorf("take the later vault away: %w", err)
+		}
+	}
+	return vaultId, nil
 }
 
 // The ur command under test and a directory of its own on the PATH, with git's remote helper beside it.

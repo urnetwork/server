@@ -533,7 +533,9 @@ func runDowngradeGraceStep(
 		peek = loadDowngradeGraceRowInTx(ctx, tx, networkId)
 		peekHostedLog = networkKeepsHostedLogInTx(ctx, tx, networkId)
 	})
-	if !change && peek.kind == "" && now.Before(kindDeadline) && deps.ReadEndReason != nil && (peek.endTime != nil || peekHostedLog) {
+	// a Pro change period's kind goes with its row below, so a fall that follows one is asked for as any other
+	unread := peek.kind == "" || peek.kind == NetworkDowngradeGraceKindChange
+	if !change && unread && now.Before(kindDeadline) && deps.ReadEndReason != nil && (peek.endTime != nil || peekHostedLog) {
 		reason, err := deps.ReadEndReason(ctx, networkId)
 		if err != nil {
 			glog.Infof("[quota][grace]%s end reason not read yet: %s\n", networkId, err)

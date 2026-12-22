@@ -79,7 +79,6 @@ func runUserMail3Rotation(ctx context.Context, t testing.TB, closing *caseClose,
 	support := shop.Address("support")
 	capture := world.T3().Net().Capture()
 	effects := closing.Effects()
-	const arrived, answered = "a message in Sam's mailbox", "a reply at the shops' server"
 	zone, err := worldDeviceZone(ctx, home.laptop)
 	if err != nil {
 		t.Fatal(err)
@@ -110,7 +109,7 @@ func runUserMail3Rotation(ctx context.Context, t testing.TB, closing *caseClose,
 	deliver := func(route *WorldMailDns, address, subject, id, body string) {
 		t.Helper()
 		home.deliver(ctx, t, route, "support", address, subject, id+"@"+shop.Domain(), body)
-		effects.Did(arrived, id+"@"+shop.Domain())
+		effects.Did(userMail1ListEffect, id+"@"+shop.Domain())
 		if _, err := world.AwaitMailMessage(ctx, home.laptop, home.mail, subject, nil, home.settings); err != nil {
 			t.Fatalf("%q did not reach Sam: %v", subject, err)
 		}
@@ -123,7 +122,7 @@ func runUserMail3Rotation(ctx context.Context, t testing.TB, closing *caseClose,
 			t.Fatalf("queue the reply %q: %+v, %v", subject, sent, err)
 		}
 		awaitBurnerSendResult(ctx, t, world, home.laptop, home.mail, sent.SendId, shop.Domain(), home.settings)
-		effects.Did(answered, subject)
+		effects.Did(userMail4TakenEffect, userMailTakenKey(subject, shop.Domain()))
 		replies++
 		transactions := shop.Mx().Transactions()
 		if len(transactions) != replies {
@@ -218,13 +217,6 @@ func runUserMail3Rotation(ctx context.Context, t testing.TB, closing *caseClose,
 	}
 	cut.point(t)
 
-	// A spammer writes to the old address, and he burns it.
-	if burned := userMailBook(t, func() (string, error) {
-		return book.BurnCategory(userMailJson(t, map[string]string{"address": notebook.made.Address}))
-	}); !burned.Ok {
-		t.Fatalf("burn the old address: %+v", burned)
-	}
-	requireOfflineMailBurnObserved(t, ctx, home.mail, notebook.made.Label, home.settings)
 	refused := func(category *userMail3Category) {
 		t.Helper()
 		const spammer = "promotions@unsolicited.example"
@@ -233,10 +225,24 @@ func runUserMail3Rotation(ctx context.Context, t testing.TB, closing *caseClose,
 		checkBurnerRcptRefused(ctx, t, world, &WorldMailDelivery{Dns: category.route, From: spammer, To: []string{category.made.Address},
 			Message: worldMailMessageBytes(spammer, category.made.Address, "An offer", "offer@unsolicited.example", "Buy now.")}, &spam)
 	}
-	refused(notebook)
+	// A spammer writes to the old address, and he burns it while one last message of the shop's is on its way there. The
+	// receiver had taken that one's envelope, so it lands, and the spammer's next is refused meanwhile.
+	const last = "One last note to your old address"
+	home.deliverDuring(ctx, t, notebook.route, "support", notebook.made.Address, last, "notebook-last@"+shop.Domain(), "We removed your old address.", func() error {
+		if burned := userMailBook(t, func() (string, error) {
+			return book.BurnCategory(userMailJson(t, map[string]string{"address": notebook.made.Address}))
+		}); !burned.Ok {
+			return fmt.Errorf("burn the old address: %+v", burned)
+		}
+		requireOfflineMailBurnObserved(t, ctx, home.mail, notebook.made.Label, home.settings)
+		refused(notebook)
+		return nil
+	})
+	effects.Did(userMail1ListEffect, "notebook-last@"+shop.Domain())
+	awaitUserMailRow(ctx, t, inbox, inCategory, last)
 	const shipped = "Your notebooks have shipped"
 	deliver(newRoute, rotated.Address, shipped, "notebook-shipped", "They arrive on Wednesday.")
-	checkBurnerInbox(ctx, t, home.mail, notebook.made.Address, notebookOrder, reminder)
+	checkBurnerInbox(ctx, t, home.mail, notebook.made.Address, notebookOrder, reminder, last)
 	checkBurnerInbox(ctx, t, home.mail, rotated.Address, welcome, shipped)
 	userRecoveryWait(ctx, t, "the burned address in the phone's category", func() (bool, error) {
 		category = awaitUserMailCategory(ctx, t, phone.app, rotated.Label, 1)
@@ -299,28 +305,8 @@ func runUserMail3Rotation(ctx context.Context, t testing.TB, closing *caseClose,
 		t.Errorf("a reply from the burned address answered %v", err)
 	}
 
-	effects.Read(arrived, func(ctx context.Context) ([]string, error) {
-		page, err := home.mail.List(ctx, &sidecar.MailListArgs{Folder: sidecar.MailFolderInbox, Limit: home.settings.ListEntryCount})
-		if err != nil {
-			return nil, err
-		}
-		ids := []string{}
-		for _, entry := range page.Entries {
-			ids = append(ids, entry.Entry.GetMessageId())
-		}
-		return ids, nil
-	})
-	effects.Read(answered, func(context.Context) ([]string, error) {
-		subjects := []string{}
-		for _, transaction := range shop.Mx().Transactions() {
-			message, err := mail.ReadMessage(bytes.NewReader(transaction.Message))
-			if err != nil {
-				return nil, err
-			}
-			subjects = append(subjects, message.Header.Get("Subject"))
-		}
-		return subjects, nil
-	})
+	effects.Read(userMail1ListEffect, userMailListed(home.mail, sidecar.MailFolderInbox, ""))
+	effects.Read(userMail4TakenEffect, userMailTaken(shop.Mx()))
 	leaveOutUserMailReads(closing)
 	home.finish(ctx, t, closing)
 }

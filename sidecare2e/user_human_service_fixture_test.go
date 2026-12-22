@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -488,6 +489,41 @@ func runUserHumanWorld(t *testing.T, provider bool, adjust func(*sidecar.Sidecar
 		run(ctx, t, dana)
 		dana.checkPrivate(ctx, t)
 	})
+}
+
+// Names Dana's devices in her network's configuration, and waits until both read it. A base api refuses for its rate
+// is saved again over the head the first try pushed, so the edit replaces a device's name: one that added it again
+// would name the device twice, and no device reads a name from such a table.
+func (self *userHumanWorld) nameDevices(ctx context.Context, t testing.TB, names map[sidecar.Id]string) {
+	t.Helper()
+	config := self.owner.Follower().Client()
+	pin, err := saveWorldBase(ctx, DefaultWorldSettings().RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+		return config.ConfirmedWriter().SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
+			table, err := head.Names()
+			if err != nil {
+				return nil, err
+			}
+			table.Names = slices.DeleteFunc(table.Names, func(row *protocol.ConfigName) bool {
+				sidecarId, err := sidecar.IdFromBytes(row.GetSidecarId())
+				return err == nil && names[sidecarId] != ""
+			})
+			for _, sidecarId := range slices.SortedFunc(maps.Keys(names), sidecar.Id.Cmp) {
+				table.Names = append(table.Names, &protocol.ConfigName{SidecarId: sidecarId.Bytes(), Name: names[sidecarId]})
+			}
+			encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(table)
+			if err != nil {
+				return nil, err
+			}
+			return head.WithFile(sidecar.ConfigHeadNamesPath, encoded)
+		})
+	})
+	if err != nil {
+		t.Fatalf("name Dana's devices %v: %v", names, err)
+	}
+	if _, err := config.WaitFor(ctx, pin.GetVersion()); err != nil {
+		t.Fatalf("the laptop did not verify the devices' names: %v", err)
+	}
+	self.catchUp(ctx, t)
 }
 
 // The phone's parent credential, as Dana's sign-in on it would leave.

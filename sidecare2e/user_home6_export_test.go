@@ -100,8 +100,14 @@ func (self *userHome6Holder) export(ctx context.Context, t testing.TB, dir strin
 		words, err := nas.run(ctx, "storage", "export", dir)
 		return words, err == nil
 	}
-	storage := self.world.Phone.app.Storage()
-	result := userDecAnswer(ctx, t, "export the phone's store", func(callback sdk.SidecarResultCallback) { storage.Export(dir, callback) })
+	return exportUserHome6InApp(ctx, t, self.world.Phone.app, dir)
+}
+
+// The same in an app on Sam's phone, whether it holds the store or his NAS does.
+func exportUserHome6InApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, dir string) (string, bool) {
+	t.Helper()
+	storage := app.Storage()
+	result := userDecAnswer(ctx, t, "export from the phone", func(callback sdk.SidecarResultCallback) { storage.Export(dir, callback) })
 	state := &struct {
 		Export *struct {
 			State            string `json:"state"`
@@ -217,6 +223,40 @@ func copyUserHome6(t testing.TB, files map[string][]byte) string {
 	return dir
 }
 
+// Puts Sam's note and photos in the store, from his phone: the note, its file's name, and the photos' names.
+func fillUserHome6(ctx context.Context, t testing.TB, journey *userHome5Journey, privacy *userVariantPrivacy) (note string, fileName string, names []string) {
+	t.Helper()
+	journey.repoId = journey.makeRepo(ctx, t, privacy.Capture.CanaryText("photos repo name"))
+	note, fileName = privacy.Canary("travel note"), privacy.Canary("file name")+".txt"
+	if result := journey.save(ctx, t, journey.repoId, fileName, []byte(note)); !result.Ok {
+		t.Fatalf("save the note: %+v", result)
+	}
+	for index := range userHome6FileCount {
+		names = append(names, fmt.Sprintf("photo-%d.bin", index+1))
+		journey.saved(ctx, t, journey.repoId, names[index])
+	}
+	return note, fileName, names
+}
+
+// Sam's network as the close asks for it: his devices, and each file written once by his phone.
+func userHome6Network(journey *userHome5Journey, paths []string) *caseNetwork {
+	world, core := journey.world, journey.world.Phone.app.Core()
+	repo := core.EvsClient().Repo(sidecar.Id(journey.repoId.Bytes()))
+	sam := &caseNetwork{network: world.Network, client: core.ConfigFollower().Client(), community: true,
+		deviceNames: map[sidecar.Id]string{core.Identity().SidecarId: "phone"},
+		statements:  []string{"repo_create by phone", "repo_grant by phone"}}
+	if world.Nas != nil {
+		sam.deviceNames[world.Nas.Binding.SidecarId] = "nas"
+		sam.statements = append([]string{"indexer_set by nas", "sidecar_admit by nas"}, sam.statements...)
+	}
+	for _, path := range paths {
+		sam.files = append(sam.files, &caseRepoFile{repo: repo, path: path, versions: []*caseFileWrite{
+			{deviceName: "phone", byteCount: len(journey.landed[journey.repoId.String()+"/"+path][0])},
+		}})
+	}
+	return sam
+}
+
 // HOME-6: Sam exports the store his NAS holds, or on island his phone, to a USB disk. The disk is too small, so the
 // export stops, the holder goes off, and once there is room it goes on where it stopped. The export opens for nobody
 // without his keys, an altered, missing or added file is found, and so is a neighbour's export. Reading it in on a new
@@ -234,24 +274,8 @@ func TestE2eUserHome6(t *testing.T) {
 		defer cancel()
 		journey := &userHome5Journey{world: world, run: run, closing: closing, landed: map[string][][]byte{}}
 		holder, disk := &userHome6Holder{world: world}, newUserHome6Disk(t)
-		journey.repoId = journey.makeRepo(ctx, t, privacy.Capture.CanaryText("photos repo name"))
-		note, fileName := privacy.Canary("travel note"), privacy.Canary("file name")+".txt"
-		if result := journey.save(ctx, t, journey.repoId, fileName, []byte(note)); !result.Ok {
-			t.Fatalf("save the note: %+v", result)
-		}
-		names := []string{}
-		for index := range userHome6FileCount {
-			names = append(names, fmt.Sprintf("photo-%d.bin", index+1))
-			journey.saved(ctx, t, journey.repoId, names[index])
-		}
+		note, fileName, names := fillUserHome6(ctx, t, journey, privacy)
 		phone := world.Phone
-		if run.Variant == userVariantStore {
-			// the phone holds no store, so it writes none
-			result := userDecAnswer(ctx, t, "export from the phone", func(callback sdk.SidecarResultCallback) { phone.app.Storage().Export(disk.dir, callback) })
-			if files := userDecFiles(t, disk.dir); result.Ok || result.Code != sidecar.StorageRefusalNotDriver || len(files) != 0 {
-				t.Fatalf("a phone that holds no store exported %+v with %d files", result, len(files))
-			}
-		}
 
 		// the disk is smaller than the store: the export stops and says why, and what it wrote is no export
 		tries := 1
@@ -367,27 +391,14 @@ func TestE2eUserHome6(t *testing.T) {
 			journey.requireLanded(ctx, t, journey.repoId, name)
 		}
 		closing.Screens().Showed("phone", "note", fileName+"\n"+string(userFindRead(ctx, t, phone.app.GetEvs(), journey.repoId, fileName, 0).Data))
+		closing.Screens().Says("phone", "note", fileName, note)
 
 		// sealed: nothing Sam wrote, no name of his either, can be read off the disk
 		privacy.Capture.AddDirectory(sidecartest.PrivacyClassExport, disk.dir)
 		requireUserHome5Local(ctx, t, world)
 		privacy.Check(ctx, t)
-		phoneId := phone.app.Core().Identity().SidecarId
-		deviceNames := map[sidecar.Id]string{phoneId: "phone"}
-		statements := []string{"repo_create by phone", "repo_grant by phone"}
-		if world.Nas != nil {
-			deviceNames[world.Nas.Binding.SidecarId] = "nas"
-			statements = append([]string{"indexer_set by nas", "sidecar_admit by nas"}, statements...)
-		}
-		files := []*caseRepoFile{}
-		for _, name := range append([]string{fileName}, names...) {
-			files = append(files, &caseRepoFile{repo: repo, path: name, versions: []*caseFileWrite{
-				{deviceName: "phone", byteCount: len(journey.landed[journey.repoId.String()+"/"+name][0])},
-			}})
-		}
 		closing.expect(
-			&caseNetwork{network: world.Network, client: phone.app.Core().ConfigFollower().Client(), community: true,
-				deviceNames: deviceNames, files: files, statements: statements},
+			userHome6Network(journey, append([]string{fileName}, names...)),
 			&caseNetwork{network: neighbor.Network, client: neighbor.Phone.app.Core().ConfigFollower().Client(), community: true,
 				deviceNames: map[sidecar.Id]string{neighbor.Phone.app.Core().Identity().SidecarId: "the neighbour's phone"},
 				unwritten:   "a neighbour's network, whose export Sam only tried"},
@@ -456,9 +467,90 @@ func TestE2eUserHome6Restore(t *testing.T) {
 		"(sidecar/island_recovery_authority.go, sidecar/island_recovery_detached_checkpoint.go) and no command or screen")
 }
 
-// HOME-6's third Also: Sam's phone exports the store his NAS holds, to a disk of the phone's.
+// HOME-6's third Also: Sam's phone exports the store his NAS holds, to a disk of the phone's. The disk fills up, the NAS
+// goes off, and once both are back the phone goes on where it stopped. The export is whole on both devices.
 func TestE2eUserHome6ThroughTheHolder(t *testing.T) {
-	t.Skip("a device cannot export a store another device holds yet: sidecar/storage_export.go fails closed with " +
-		"ErrStorageExportIncomplete, since the holder's store routes freeze no snapshot and refuse every caller until the log's " +
-		"consent rows land. TestE2eUserHome6 holds that the phone is refused and writes nothing")
+	run := newUserVariantRun(t, "HOME-6", userVariantStore)
+	closing := newCaseClose(t, "HOME-6", nil)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		privacy := newUserVariantPrivacy(t)
+		settings := DefaultUserVariantSettings(run.Variant)
+		settings.Laptop = false
+		settings.Configure = append(settings.Configure, closing.join)
+		world := newUserVariantWorld(t, settings)
+		ctx, cancel := world.World.StepContext(t.Context(), 7*time.Minute)
+		defer cancel()
+		journey := &userHome5Journey{world: world, run: run, closing: closing, landed: map[string][][]byte{}}
+		disk, app := newUserHome6Disk(t), world.Phone.app
+		note, fileName, names := fillUserHome6(ctx, t, journey, privacy)
+
+		// the phone's disk is smaller than the NAS's store
+		disk.leave(t, userHome6SmallRoomByteCount)
+		words, done := exportUserHome6InApp(ctx, t, app, disk.dir)
+		if done || !strings.Contains(words, sidecar.StorageRefusalFolder) || !strings.Contains(words, "disk is full") {
+			t.Fatalf("an export to a disk with %d bytes free says %q", userHome6SmallRoomByteCount, words)
+		}
+		closing.Screens().Showed("phone", "export", words)
+		closing.Screens().SaysError("phone", "export", "disk is full", "make room")
+		disk.clear(t)
+		directory := userHome6Directory(t, disk.dir)
+		if words, whole := checkUserHome6InApp(ctx, t, app, disk.dir); whole {
+			t.Fatalf("an export that stopped checks whole: %s", words)
+		}
+
+		// Sam takes one more photo and the NAS goes off: the phone says so, and the folder keeps what it had
+		names = append(names, "later-1.bin")
+		journey.saved(ctx, t, journey.repoId, names[len(names)-1])
+		before := userDecFiles(t, disk.dir)
+		store := &par15Store{world: world, run: run, repoId: journey.repoId}
+		store.away(ctx, t)
+		away := userDecAnswer(ctx, t, "export with the NAS off", func(callback sdk.SidecarResultCallback) { app.Storage().Export(disk.dir, callback) })
+		if away.Ok || !strings.Contains(away.Message, sidecar.EvsHolderOfflineCode) {
+			t.Fatalf("with the NAS off an export from the phone answers %+v", away)
+		}
+		if after := userDecFiles(t, disk.dir); !maps.EqualFunc(before, after, bytes.Equal) {
+			t.Error("an export with the NAS off changed what the disk held")
+		}
+		store.back(ctx, t)
+		repo := app.Core().EvsClient().Repo(sidecar.Id(journey.repoId.Bytes()))
+		var history *sidecar.EvsHistory
+		journey.awaitReached(ctx, t, "the phone to reach the NAS again", func(ctx context.Context) (err error) {
+			history, err = repo.History(ctx, &sidecar.EvsReadArgs{Path: names[len(names)-1], Fresh: true, NoWait: true})
+			return err
+		})
+
+		// it goes on in the same directory, and holds the photo taken meanwhile
+		words, done = exportUserHome6InApp(ctx, t, app, disk.dir)
+		if !done || !strings.Contains(words, "already there") {
+			t.Fatalf("the export with room says %q", words)
+		}
+		if after := userHome6Directory(t, disk.dir); after != directory {
+			t.Fatalf("the resumed export went to %s, not on in %s", after, directory)
+		}
+		exported := userDecFiles(t, disk.dir)
+		requireUserHome6Whole(t, disk.dir, directory, world.NetworkId(), sidecar.Id(journey.repoId.Bytes()), history.HeadVersion, exported)
+		if words, whole := checkUserHome6InApp(ctx, t, app, disk.dir); !whole {
+			t.Fatalf("the finished export does not check whole on the phone: %s", words)
+		}
+		holder := &userHome6Holder{world: world}
+		if words, whole := holder.check(ctx, t, disk.dir); !whole {
+			t.Fatalf("the phone's export does not check whole on the NAS: %s", words)
+		}
+		if after := userDecFiles(t, disk.dir); !maps.EqualFunc(exported, after, bytes.Equal) {
+			t.Error("checking the export changed it")
+		}
+		for _, name := range names {
+			journey.requireLanded(ctx, t, journey.repoId, name)
+		}
+		closing.Screens().Showed("phone", "note", fileName+"\n"+string(userFindRead(ctx, t, app.GetEvs(), journey.repoId, fileName, 0).Data))
+		closing.Screens().Says("phone", "note", fileName, note)
+
+		// sealed, as the NAS's own export is
+		privacy.Capture.AddDirectory(sidecartest.PrivacyClassExport, disk.dir)
+		requireUserHome5Local(ctx, t, world)
+		privacy.Check(ctx, t)
+		closing.expect(userHome6Network(journey, append([]string{fileName}, names...)))
+		closing.finish(ctx, t)
+		run.Complete()
+	})
 }

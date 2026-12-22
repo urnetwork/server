@@ -311,7 +311,7 @@ func openUserScope14Device(ctx context.Context, t testing.TB, service *userScope
 	client, log := openUserHelpClient(t, ctx, core, policy.store, check, service.clientFrom(source), source, func(args *sidecar.SupportClientArgs) {
 		args.Sources.Tokens = &userScope14Token{core: core, domain: service.domain}
 	})
-	app := openUserHelpApp(t, ctx, core, client, policy.registry, acks, check, userScope14LogsMethod(client))
+	app := openUserHelpApp(t, ctx, core, client, policy.registry, acks, check, userScope14LogsMethod(client), userScope14ResendMethod(client))
 	return &userScope14Device{userSafetySupportDevice: userSafetySupportDevice{device: device, app: app, client: client, check: check}, log: log}
 }
 
@@ -330,6 +330,20 @@ func userScope14LogsMethod(client *sidecar.SupportClient) *sidecar.DaemonMethod 
 		}
 		document, err := sidecar.SupportLogBundleOpen(compressed, client.Settings().BundleDocumentMaxByteCount)
 		return map[string]any{"document": document}, err
+	}}
+}
+
+// The person's own act on a message not sent, as ur daemon answers it (cli/cmd_support_conversation.go).
+func userScope14ResendMethod(client *sidecar.SupportClient) *sidecar.DaemonMethod {
+	return &sidecar.DaemonMethod{Name: "support.resend", Network: true, Confirm: true, Handler: func(ctx context.Context, call *sidecar.DaemonCall) (any, error) {
+		request := &struct {
+			ClientRef string `json:"client_ref"`
+		}{}
+		if err := json.Unmarshal(call.Params, request); err != nil {
+			return nil, err
+		}
+		result, err := client.Resend(ctx, request.ClientRef)
+		return client.SendAnswer(sidecar.SupportSurfacePerson, result, err)
 	}}
 }
 
@@ -603,6 +617,7 @@ func TestE2eUserScope14(t *testing.T) {
 			t.Fatalf("the preview does not show the log's %d events: %v, %s", manifest.Events, err, preview)
 		}
 		screens.Showed("Cleo's laptop", "the log to send", preview)
+		screens.Says("Cleo's laptop", "the log to send", "daemon", "started")
 		if shown := service.show(ctx, t, entry); shown.Seq != 1 || len(service.bucket.contents()) != 0 {
 			t.Fatalf("the agent's message or its log left before Cleo answered: %+v", shown)
 		}
@@ -771,8 +786,9 @@ func TestE2eUserScope14(t *testing.T) {
 			}
 		}
 
-		// Her third message meets the limit of her address, and waits. The counter is the only place that knows the address,
-		// under a salt, and both go a day after the first message.
+		// Her third message meets the limit of her address. It is never queued past one (DESIGN-COMPUTE §28.14): her phone
+		// keeps it as not sent. The counter is the only place that knows the address, under a salt, and both go a day after
+		// the first message.
 		counterKey, salt := service.requireCounter(t, userScope14PhoneSource, "2")
 		later := userHelpPersonSend(t, phone.app, userScope14Later)
 		if later.Result == nil || later.Result.Outcome != sidecar.SupportOutcomeQueued {
@@ -782,9 +798,24 @@ func TestE2eUserScope14(t *testing.T) {
 			_ = phone.client.Wake(ctx)
 			return string(service.redis.Dump()[counterKey]) == "3"
 		})
-		if listed, _ := service.list(ctx, t); len(listed) != 1 {
-			t.Fatalf("the service took a message past the address's limit: %d entries", len(listed))
+		requireUnsent := func(when string) {
+			t.Helper()
+			awaitUserHelp(t, ctx, "the unsent message "+when, func() bool {
+				_ = phone.client.Wake(ctx)
+				unsent, err := phone.client.Outbox(ctx)
+				return err == nil && len(unsent) == 1 && unsent[0].ClientRef == later.Result.ClientRef && unsent[0].Text == userScope14Later && unsent[0].State == "not_sent"
+			})
+			if listed, _ := service.list(ctx, t); len(listed) != 1 {
+				t.Fatalf("the service took a message past the address's limit, %s: %d entries", when, len(listed))
+			}
 		}
+		requireUnsent("at the limit")
+		unsent, err := phone.app.Support().Conversation("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		screens.Showed("Cleo's phone", "the message not sent", unsent)
+		screens.Says("Cleo's phone", "the message not sent", "not_sent", later.Result.ClientRef)
 		requireKept := func(when string, want bool) {
 			t.Helper()
 			for _, key := range []string{counterKey, "{fbsalt}"} {
@@ -797,11 +828,24 @@ func TestE2eUserScope14(t *testing.T) {
 		requireKept("a second before the day ends", true)
 		service.redisClock.Advance(time.Second)
 		requireKept("once the day has ended", false)
-		awaitUserHelp(t, ctx, "the later message, on a new day", func() bool {
+		requireUnsent("on a new day, before she sends it again")
+		if answer, err := phone.app.Support().Resend(later.Result.ClientRef); err != nil || !strings.Contains(answer, `"queued"`) {
+			t.Fatalf("Cleo sends her message again: %s, %v", answer, err)
+		}
+		awaitUserHelp(t, ctx, "the later message, sent again", func() bool {
 			_ = phone.client.Wake(ctx)
 			listed, _ := service.list(ctx, t)
 			return len(listed) == 2
 		})
+		sent := ""
+		awaitUserHelp(t, ctx, "the later message on Cleo's phone", func() bool {
+			_ = phone.client.Wake(ctx)
+			var err error
+			sent, err = phone.app.Support().Conversation("")
+			return err == nil && strings.Contains(sent, userScope14Later)
+		})
+		screens.Showed("Cleo's phone", "the message sent again", sent)
+		screens.Says("Cleo's phone", "the message sent again", userScope14Later)
 		if nextKey, nextSalt := service.requireCounter(t, userScope14PhoneSource, "1"); nextKey == counterKey || bytes.Equal(nextSalt, salt) {
 			t.Error("the next day's counter can be joined to the last day's")
 		}
@@ -819,7 +863,7 @@ func TestE2eUserScope14(t *testing.T) {
 		for _, source := range []string{userScope14LaptopSource, userScope14PhoneSource, userScope14AnaSource} {
 			capture.Forbid("a support sender's address", []byte(source))
 		}
-		for kind, text := range map[string]string{"Cleo's message": userScope14Person, "the agent's message": userScope14Agent, "support's reply": userScope14Reply} {
+		for kind, text := range map[string]string{"Cleo's message": userScope14Person, "Cleo's later message": userScope14Later, "the agent's message": userScope14Agent, "support's reply": userScope14Reply} {
 			closing.Plant(capture, kind, text)
 			// the service reads the conversation whole, which the notice says and support-1 lists
 			if err := capture.Declare("support-1", kind, sidecartest.PrivacyClassPostgres); err != nil {
@@ -838,7 +882,7 @@ func TestE2eUserScope14(t *testing.T) {
 			draws:       map[string]int64{sidecar.QuotaMeterEvs: 1},
 			statements: []string{
 				"repo_create(directory) by Ana's laptop", "repo_create(team_record) by Ana's laptop", "repo_grant by Ana's laptop",
-				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop", "sidecar_admit by Ana's laptop", "repo_create(vault) by Cleo's laptop",
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop", "sidecar_admit by Cleo's laptop", "repo_create(vault) by Cleo's laptop",
 			},
 		})
 		closing.finish(ctx, t)
@@ -851,9 +895,9 @@ func userScope14ClientRefs(ctx context.Context) (refs []string, returnErr error)
 	server.HandleError(func() {
 		server.Db(ctx, func(conn server.PgConn) {
 			result, err := conn.Query(ctx, `
-				SELECT body->>'client_ref' FROM feedback_entry WHERE body IS NOT NULL
+				SELECT client_ref FROM feedback_entry WHERE client_ref IS NOT NULL
 				UNION ALL
-				SELECT body->>'client_ref' FROM feedback_event WHERE event_type = 'followup' AND body IS NOT NULL
+				SELECT client_ref FROM feedback_event WHERE event_type = 'followup' AND client_ref IS NOT NULL
 			`)
 			server.WithPgResult(result, err, func() {
 				for result.Next() {

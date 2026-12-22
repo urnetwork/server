@@ -57,6 +57,8 @@ type cacheStackSettings struct {
 	HarnessClock bool
 	// Edits each device's settings before it starts, after the world's own changes; nil leaves them.
 	Device func(world *cacheStackWorld, device *sidecar.SidecarSettings)
+	// Edits, after Device, the settings of the first device alone, which is the one she works on; nil leaves them.
+	Laptop func(device *sidecar.SidecarSettings)
 	// Whether the world has a model inside verified hardware beside the provider's two (teeComputeWorld). Its instances
 	// each keep a cache by themselves, for the prices above but a write's, which costs what any input does.
 	Tee bool
@@ -244,6 +246,7 @@ func (self *cacheStackWorld) extend(t testing.TB, clock *directFixtureClock,
 				settings.Device(self, device)
 			}
 		},
+		laptop: settings.Laptop,
 		provider: func(args *computetest.FakeInferenceProviderArgs) {
 			args.Apis = []sidecar.InferApiForm{sidecar.InferApiMessages, sidecar.InferApiResponses}
 			args.Caches, args.Respond = caches, respond
@@ -524,7 +527,7 @@ func (self *cacheStackRun) report(t testing.TB) {
 		t.Fatalf("%s completed=%t and verified %d cuts, want %d", self.name, self.completed, self.faults, wantFaults)
 	}
 	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`,
-		self.name, strconv.FormatUint(self.seed, 10), self.chaos, self.faults)
+		userCaseOf(self.name), strconv.FormatUint(self.seed, 10), self.chaos, self.faults)
 }
 
 // The broker's log holds none of a call's content, each under the name a finding is reported by.

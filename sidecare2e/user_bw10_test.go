@@ -126,6 +126,9 @@ func TestE2eUserBw10(t *testing.T) {
 		bw.Chaos(t)
 
 		// 1 and 2. Each card's button and its reason, in the wizard or from the message's own menu.
+		// She looks from the menu before she opens the wizard: an open batch is finished first, and has no room for a
+		// card of a message's own.
+		rareCard := phone.previewBw9(ctx, t, phone.awaitBw9Messages(ctx, t, rare.folder, rare.subject, 2)[0])
 		cards := map[string]*sdk.SidecarBlockCard{}
 		for _, card := range bwCards(phone.Batch(ctx, t)) {
 			cards[card.Key] = card
@@ -143,7 +146,7 @@ func TestE2eUserBw10(t *testing.T) {
 			latest[sender.key] = held[0]
 			card := cards[sender.key]
 			if sender == rare {
-				card = phone.previewBw9(ctx, t, held[0])
+				card = rareCard
 			}
 			if card == nil {
 				t.Errorf("the wizard has no card for %s", sender.what)
@@ -175,8 +178,17 @@ func TestE2eUserBw10(t *testing.T) {
 				t.Errorf("Unsubscribe under the mail of %s answered %+v, not %s", sender.what, answer, sender.code)
 			}
 		}
-		if pending := phone.app.GetApprovals().GetPending(); pending != nil && pending.Len() != 0 {
-			t.Errorf("the refused unsubscribes left %d questions for her", pending.Len())
+		if pending := phone.app.GetApprovals().GetPending(); pending != nil {
+			for index := range pending.Len() {
+				// what she is told of her own devices is no question about a list, and the act her home's tap stood for at
+				// its opening has no signed answer, so its request stays
+				item := pending.Get(index)
+				if item.Kind == sdk.SidecarApprovalKindRequest && item.Action != "alias_create" {
+					t.Errorf("the refused unsubscribes left her a question about %s:\n%s", item.Action, item.Text)
+				}
+			}
+		} else {
+			t.Error("the phone could not read what it asks her")
 		}
 		requireSilence("before Done")
 

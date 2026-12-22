@@ -33,6 +33,13 @@ package controller
 //	               granted by its one-label hosts, and a Team scope's device
 //	               by its own scope's hosts alone (TLS-M6-03), so a device
 //	               granted only on a scope host holds no network set
+//	program share  §13.9's program hosts take no grant: a member's own scope's
+//	               device that may serve their shares there, by the gates' own
+//	               evidence (AclGateSnapshot.ProgramShareEvidence), is granted
+//	               the scope's pair in a network verified and not suspended.
+//	               The pair opens no listener by itself. A sharing member's
+//	               device with no scope and no grant stays refused, and is
+//	               told what an admin gives it (TlsCertSubject.NeedsScope)
 //	identifier set sidecar.TlsIdentifierSet over certs.yml's root, the
 //	               network's label and its live aliases
 //	               (model.GetNetworkTlsCertNames), the set POST /dns/key-record
@@ -515,8 +522,13 @@ func (self *tlsCertSubjectSource) subject(ctx context.Context, principal *sideca
 	if err != nil {
 		return nil, err
 	}
+	if !granted && scoped {
+		if granted, err = self.sharesPrograms(snapshot, networkId, sidecarId, scope, now); err != nil {
+			return nil, err
+		}
+	}
 	if !granted {
-		return &TlsCertSubject{IdentityPublicKey: identityPublicKey}, nil
+		return &TlsCertSubject{IdentityPublicKey: identityPublicKey, NeedsScope: !scoped && tlsCertMayShare(snapshot, networkId, sidecarId, now)}, nil
 	}
 	return self.grantedSubject(ctx, networkId, identityPublicKey, scope, scoped)
 }
@@ -642,6 +654,41 @@ func tlsCertIdentityKey(snapshot *sidecar.AclGateSnapshot, sidecarId sidecar.Id)
 		}
 	}
 	return nil
+}
+
+// Whether the Team lets the sidecar's member share programs, whatever
+// certificate the device may hold: the member of a device with no scope keeps
+// none of the network's own set for it (§13.9).
+func tlsCertMayShare(snapshot *sidecar.AclGateSnapshot, networkId sidecar.Id, sidecarId sidecar.Id, now time.Time) bool {
+	evidence := snapshot.ProgramShareEvidence(networkId, sidecarId, now)
+	if evidence == nil {
+		return false
+	}
+	label, err := sidecar.ProgramCommunityShareHost(evidence.Member, sidecar.StorageStoreRef{Mode: sidecar.StorageModeHosted}, nil)
+	return err == nil && evidence.Holds(label)
+}
+
+// Whether the sidecar may serve its member's program shares under the scope at
+// now (the file header's program share row): the gates' own evidence for the
+// host, and §13.9's verified network in good standing.
+func (self *tlsCertSubjectSource) sharesPrograms(snapshot *sidecar.AclGateSnapshot, networkId sidecar.Id, sidecarId sidecar.Id, scope sidecar.AclScope, now time.Time) (bool, error) {
+	evidence := snapshot.ProgramShareEvidence(networkId, sidecarId, now)
+	if evidence == nil || evidence.Scope != scope {
+		return false, nil
+	}
+	label, err := sidecar.ProgramCommunityShareHost(evidence.Member, sidecar.StorageStoreRef{Mode: sidecar.StorageModeHosted}, nil)
+	if err != nil || !evidence.Holds(label+"."+scope.Label) {
+		return false, nil
+	}
+	if self.abuse == nil {
+		return false, fmt.Errorf("%w: the network's standing is not loaded", ErrTlsCertSubjectUnavailable)
+	}
+	standing, standingLoaded := self.abuse.Standing(connect.Id(networkId))
+	verified, verifiedLoaded := self.abuse.Verified(connect.Id(networkId))
+	if !standingLoaded || !verifiedLoaded {
+		return false, fmt.Errorf("%w: the network's standing is not loaded", ErrTlsCertSubjectUnavailable)
+	}
+	return verified && standing.Known() && standing != sidecar.AbuseStandingSuspended, nil
 }
 
 // Whether the gate holds an active smtp/ or tls/ grant of the network for the

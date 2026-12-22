@@ -223,16 +223,35 @@ func (self *parClock) advance(step time.Duration) {
 }
 
 // Gives the laptop's Harness a clock of its own, since the services refuse the proofs of a device whose clock runs ahead.
-// The case moves it in one step, as no real clock moves, so each session's claim, which the step would end, outlasts it.
+// The case moves it in one step, as no real clock moves, and each run's claim outlasts the step (parHoldRuns).
 func parHarnessClock(clock *parClock) func(core *sidecar.SidecarSettings) {
 	return func(core *sidecar.SidecarSettings) {
-		if core.Harness == nil {
-			core.Harness = sidecar.DefaultHarnessSettings()
-		}
 		core.Harness.SetClockForTest(clock)
-		core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = time.Hour, time.Hour
-		core.Harness.SessionClaimRenewAfter = 30 * time.Minute
 	}
+}
+
+// How long Dana's devices hold a run they have claimed: past any case, its outage and any step of its clock.
+const parRunClaim = time.Hour
+
+// Has a device hold its runs through the case. By QD-2094 a run whose claim is not renewed ends at once, and at the
+// release's 30 s between renewals one falls within an outage by chance, which would end the run the case follows.
+func parHoldRuns(core *sidecar.SidecarSettings) {
+	if core.Harness == nil {
+		core.Harness = sidecar.DefaultHarnessSettings()
+	}
+	core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = parRunClaim, parRunClaim
+	core.Harness.SessionClaimRenewAfter = parRunClaim / 2
+}
+
+// Dana's phone app, which holds its runs as her laptop does.
+func openParPhoneApp(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+	t.Helper()
+	app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, parHoldRuns)
+	if err != nil {
+		t.Fatalf("open the SDK app: %v", err)
+	}
+	hearCaseApp(t, app)
+	return app
 }
 
 // The phone's view of the laptop's Harness: the app in process, over device SSH to the laptop's own endpoint, as PAR-2's
@@ -355,5 +374,6 @@ func (self *parStack) checkPrivacy(t testing.TB) {
 func (self *parStack) canary(label string) string {
 	text := self.privacy.CanaryText(label)
 	self.authorization.Forbid(label, []byte(text))
+	self.planted = append(self.planted, &parPlanted{label: label, text: text})
 	return text
 }

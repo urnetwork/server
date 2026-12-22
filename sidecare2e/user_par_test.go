@@ -245,7 +245,8 @@ func userParBash(id, command, more string) *computetest.ScriptedToolCall {
 // they are for, and a launch past the run's backstop waits for a free place.
 func TestE2eUserPar6(t *testing.T) {
 	run := parStockRunFor(t, "PAR-6", 2)
-	settings := defaultParStackSettings()
+	closing := newParCaseClose(t, "PAR-6", parFreeModels)
+	settings := parClosingSettings(closing)
 	// forty children beside four other runs, which a busy host takes over seven minutes for, inside 10.3's ten
 	settings.Timeout = 9*time.Minute + 30*time.Second
 	clock := newParClock()
@@ -259,6 +260,7 @@ func TestE2eUserPar6(t *testing.T) {
 		parWaitSets(ctx, t, stack, clock)
 		stack.engine.check(t)
 		stack.checkPrivacy(t)
+		stack.finishCase(ctx, t, closing, nil)
 		if run != nil {
 			run.completed = true
 		}
@@ -268,9 +270,11 @@ func TestE2eUserPar6(t *testing.T) {
 // PAR-6 on remote models: children launched together spread over their model's machines and the alternate Dana named.
 func TestE2eUserPar6Spread(t *testing.T) {
 	run := parStockRunFor(t, "PAR-6", 1)
-	withParInstances(t, 5*time.Minute, func(t testing.TB, ctx context.Context, instances *parInstances) {
+	closing := newParCaseClose(t, "PAR-6", parOwnLedger)
+	withParInstances(t, closing, 5*time.Minute, func(t testing.TB, ctx context.Context, instances *parInstances) {
 		parChildrenSpread(ctx, t, instances, run)
 		instances.checkServices(t)
+		instances.finishCase(ctx, t, closing, nil)
 		if run != nil {
 			run.completed = true
 		}
@@ -281,12 +285,10 @@ func TestE2eUserPar6Spread(t *testing.T) {
 // with every merge checked.
 func TestE2eUserPar7(t *testing.T) {
 	schedule := parStockRunFor(t, "PAR-7", 2)
-	settings := defaultParStackSettings()
+	closing := newParCaseClose(t, "PAR-7", parFreeModels)
+	settings := parClosingSettings(closing)
 	settings.Timeout = 8 * time.Minute
 	settings.Laptop = func(core *sidecar.SidecarSettings) {
-		if core.Harness == nil {
-			core.Harness = sidecar.DefaultHarnessSettings()
-		}
 		core.Harness.WorkspaceDesktopByteCount = parWorkspaceByteCount
 	}
 	withParStack(t, settings, func(t testing.TB, ctx context.Context, stack *parStack) {
@@ -299,6 +301,7 @@ func TestE2eUserPar7(t *testing.T) {
 		parWritersSparse(ctx, t, stack)
 		stack.engine.check(t)
 		stack.checkPrivacy(t)
+		stack.finishCase(ctx, t, closing, nil)
 		if schedule != nil {
 			schedule.completed = true
 		}
@@ -308,7 +311,8 @@ func TestE2eUserPar7(t *testing.T) {
 // PAR-8: a release's plan runs as a graph once Dana chooses Go, and its program keeps the graph for the next run.
 func TestE2eUserPar8(t *testing.T) {
 	run := parStockRunFor(t, "PAR-8", 2)
-	settings := defaultParStackSettings()
+	closing := newParCaseClose(t, "PAR-8", parFreeModels)
+	settings := parClosingSettings(closing)
 	settings.Timeout = 6 * time.Minute
 	withParStack(t, settings, func(t testing.TB, ctx context.Context, stack *parStack) {
 		parPlanRuns(ctx, t, stack, run)
@@ -316,6 +320,7 @@ func TestE2eUserPar8(t *testing.T) {
 		parPlanChain(ctx, t, stack)
 		stack.engine.check(t)
 		stack.checkPrivacy(t)
+		stack.finishCase(ctx, t, closing, nil)
 		if run != nil {
 			run.completed = true
 		}
@@ -326,7 +331,8 @@ func TestE2eUserPar8(t *testing.T) {
 // more; the figures it waits by, the charges and the record are each provider's own.
 func TestE2eUserPar9(t *testing.T) {
 	run := parStockRunFor(t, "PAR-9", 2)
-	withParSellers(t, 9*time.Minute, func(t testing.TB, ctx context.Context, sellers *parSellers) {
+	closing := newParCaseClose(t, "PAR-9", parOwnLedger)
+	withParSellers(t, closing, 9*time.Minute, func(t testing.TB, ctx context.Context, sellers *parSellers) {
 		parSellerNames(ctx, t, sellers)
 		agent := sellers.open(t, "observatory", `,"tools":["read"]`)
 		run.checkpoint(ctx, t, sellers.parStack, func() { parSellerMoves(ctx, t, sellers, agent) })
@@ -340,6 +346,8 @@ func TestE2eUserPar9(t *testing.T) {
 		parSellerLedger(ctx, t, sellers)
 		parSellerRecord(ctx, t, sellers, agent, []string{parSaygmModel, parEngyModel, parSaygmModel, parEngyModel, parSaygmModel, parSaygmModel, parSaygmModel})
 		sellers.checkServices(t)
+		const cut = "the other provider's answer came first, and this one was cut before its first token"
+		sellers.finishCase(ctx, t, closing, map[string]string{"PAR-9 late answer": cut, "PAR-9 unread copy": cut, "PAR-9 measured late answer": cut})
 		if run != nil {
 			run.completed = true
 		}
@@ -349,9 +357,11 @@ func TestE2eUserPar9(t *testing.T) {
 // PAR-9 on a model with several machines: a refused call moves to another of them before any alternate.
 func TestE2eUserPar9Instance(t *testing.T) {
 	run := parStockRunFor(t, "PAR-9", 1)
-	withParInstances(t, 5*time.Minute, func(t testing.TB, ctx context.Context, instances *parInstances) {
+	closing := newParCaseClose(t, "PAR-9", parOwnLedger)
+	withParInstances(t, closing, 5*time.Minute, func(t testing.TB, ctx context.Context, instances *parInstances) {
 		parInstanceFirst(ctx, t, instances, run)
 		instances.checkServices(t)
+		instances.finishCase(ctx, t, closing, nil)
 		if run != nil {
 			run.completed = true
 		}
@@ -361,15 +371,19 @@ func TestE2eUserPar9Instance(t *testing.T) {
 // PAR-9 on a subscription, whose models have one provider and take no alternate.
 func TestE2eUserPar9Plan(t *testing.T) {
 	qualification := readUserPlanQualification(t, "PAR-9", 2, "default")
+	closing := newParCaseClose(t, "PAR-9", parPlanLedger)
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
-	withParSubscriptions(t, func(ctx context.Context, plans *userPlanWorld) { parPlanAlone(ctx, plans, executable, qualification) })
+	withParSubscriptions(t, closing, func(ctx context.Context, plans *userPlanWorld) {
+		parPlanAlone(ctx, plans, executable, qualification, closing)
+	})
 }
 
 // PAR-10: a long task's summary is ready before its context needs it, on Sam's phone and in a weak harness.
 func TestE2eUserPar10(t *testing.T) {
 	run := parStockRunFor(t, "PAR-10", 2)
-	settings := defaultParStackSettings()
+	closing := newParCaseClose(t, "PAR-10", parFreeModels)
+	settings := parClosingSettings(closing)
 	settings.Timeout = 8 * time.Minute
 	settings.Models = parWindowModels()
 	withParStack(t, settings, func(t testing.TB, ctx context.Context, stack *parStack) {
@@ -397,6 +411,7 @@ func TestE2eUserPar10(t *testing.T) {
 		parLeanTrims(ctx, t, stack)
 		stack.engine.check(t)
 		stack.checkPrivacy(t)
+		stack.finishCase(ctx, t, closing, nil)
 		if run != nil {
 			run.completed = true
 		}

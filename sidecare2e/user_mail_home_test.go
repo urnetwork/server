@@ -35,6 +35,8 @@ type userMailHome struct {
 	root       string
 	components []string
 	admit      func(ctx context.Context, t testing.TB, phone *userSdkPhone)
+	// The laptop indexes the mail it takes in, as an app does by itself, so Sam can search it.
+	searches bool
 	// What the case's close asks of a network that keeps its own store. Nil for a hosted one.
 	kept func(ctx context.Context, t testing.TB, closing *caseClose)
 }
@@ -214,6 +216,12 @@ func (self *userMailHome) route(ctx context.Context, t testing.TB, core *sidecar
 // Sends one message to address as the shop's own server does, and tries again as that server would.
 func (self *userMailHome) deliver(ctx context.Context, t testing.TB, route *WorldMailDns, local, address, subject, messageId, body string) {
 	t.Helper()
+	self.deliverDuring(ctx, t, route, local, address, subject, messageId, body, nil)
+}
+
+// As deliver, with what happens once the receiver has taken the envelope and before it has the message. Nil is nothing.
+func (self *userMailHome) deliverDuring(ctx context.Context, t testing.TB, route *WorldMailDns, local, address, subject, messageId, body string, during func() error) {
+	t.Helper()
 	sender := self.world.dnssec.sender
 	from := sender.Address(local)
 	message, err := sender.Message(ctx, worldSenderAligned, from, address, subject, messageId, body)
@@ -222,7 +230,7 @@ func (self *userMailHome) deliver(ctx context.Context, t testing.TB, route *Worl
 	}
 	source := *self.settings
 	source.SenderAddress, source.SenderHelo = sender.Source(worldSenderAligned), sender.settings.MtaHost
-	deliverOfflineMailBeforeDataRetries(t, ctx, self.world, &WorldMailDelivery{Dns: route, From: from, To: []string{address}, Message: message}, &source)
+	deliverOfflineMailBeforeDataRetries(t, ctx, self.world, &WorldMailDelivery{Dns: route, From: from, To: []string{address}, Message: message, AfterRcpt: during}, &source)
 }
 
 // A new phone of Sam's, admitted from his laptop, on which he turned on approvals by his face. The answer ends the
@@ -578,12 +586,11 @@ func newUserMailSdkWorld(t testing.TB, closing *caseClose, adjust func(*WorldSet
 	t.Helper()
 	return newUserSdkWorld(t, func(settings *WorldSettings) {
 		settings.Blocks = userMailWorldBlocks()
-		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		settings.Dnssec.Sender = defaultWorldInternetSenderSettings()
 		if adjust != nil {
 			adjust(settings)
 		}
-		closing.join(settings)
+		joinUserMailWorld(closing, settings)
 	})
 }
 
@@ -621,9 +628,3 @@ func (self *userMailCut) point(t testing.TB) {
 
 // How long the owner's decision keeps a rotated address.
 const userMailRotationKeep = 30 * 24 * time.Hour
-
-// What the close leaves out in the MAIL cases whose steps already read it.
-func leaveOutUserMailReads(closing *caseClose) {
-	closing.leaveOut("each step reads the message, the entry or the record on the device that made it and on another", sidecartest.CaseCheckRecord)
-	closing.leaveOut("the messages are a few hundred bytes each; TIER-3 and MAIL-4 hold mail's draw to its ledger", sidecartest.CaseCheckMoney)
-}

@@ -246,15 +246,14 @@ func (self *bw6Team) shares(t testing.TB, repoId sidecar.Id) []sidecar.Id {
 	return subjects
 }
 
-// What the Team's log has on block sets so far: how often each statement stands in it, as "evs_share by phone". Any of
-// Dana's devices may be the one that files it, whichever comes first, and nobody else.
-func (self *bw6Team) blockStatements(ctx context.Context, t testing.TB) map[string]int {
+// The statements of the Team's log so far, in its order, by the names the close knows them by.
+func (self *bw6Team) logStatements(ctx context.Context, t testing.TB) []string {
 	t.Helper()
 	client := self.Owner.Follower().Client()
 	if err := client.CatchUp(ctx); err != nil {
 		t.Fatal(err)
 	}
-	counts := map[string]int{}
+	statements := []string{}
 	for _, read := range client.BridgeEntries(1, client.Pin().GetVersion()) {
 		entry, signed, create := &bridge.AuthEntry{}, &bridge.Signed{}, &protocol.RepoCreate{}
 		if err := proto.Unmarshal(read.EntryBytes, entry); err != nil {
@@ -266,54 +265,68 @@ func (self *bw6Team) blockStatements(ctx context.Context, t testing.TB) map[stri
 		if err := proto.Unmarshal(entry.GetBody(), signed); err != nil {
 			t.Fatalf("entry %d's statement: %v", read.N, err)
 		}
-		kind := ""
-		switch bridge.SignedType(signed.GetType()) {
-		case bridge.SignedType_SIGNED_REPO_CREATE:
-			if err := proto.Unmarshal(signed.GetBody(), create); err != nil {
-				t.Fatalf("entry %d's repo: %v", read.N, err)
-			}
-			if create.GetKind() == protocol.RepoKind_REPO_KIND_SECRET {
-				kind = "repo_create(secret)"
-			}
-		case bridge.SignedType_SIGNED_EVS_SHARE:
-			kind = "evs_share"
-		case bridge.SignedType_SIGNED_REPO_REVOKE:
-			kind = "repo_revoke"
-		}
-		if kind == "" {
-			continue
-		}
 		signerId, err := sidecar.IdFromBytes(signed.GetSignerId())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if signerId != self.Receiver.sidecarId && signerId != self.Handset.sidecarId {
-			t.Errorf("%s was filed by %s, which is no device of Dana's with her mail", kind, self.deviceNames[signerId])
+		signedType := bridge.SignedType(signed.GetType())
+		kind := strings.ToLower(strings.TrimPrefix(signedType.String(), "SIGNED_"))
+		if signedType == bridge.SignedType_SIGNED_REPO_CREATE {
+			if err := proto.Unmarshal(signed.GetBody(), create); err != nil {
+				t.Fatalf("entry %d's repo: %v", read.N, err)
+			}
+			if create.GetKind() != protocol.RepoKind_REPO_KIND_GENERAL {
+				kind += "(" + strings.ToLower(strings.TrimPrefix(create.GetKind().String(), "REPO_KIND_")) + ")"
+			}
 		}
-		counts[kind+" by "+self.deviceNames[signerId]]++
+		statements = append(statements, kind+" by "+self.deviceNames[signerId])
 	}
-	return counts
+	return statements
+}
+
+// The statements of statements that are on block sets, each held to be filed by one of Dana's devices with her mail.
+func bw6BlockStatements(t testing.TB, statements []string) []string {
+	t.Helper()
+	blocks := []string{}
+	for _, statement := range statements {
+		kind, signer, _ := strings.Cut(statement, " by ")
+		if !slices.Contains([]string{"repo_create(secret)", "evs_share", "repo_revoke"}, kind) {
+			continue
+		}
+		if signer != "laptop" && signer != "phone" {
+			t.Errorf("%s was filed by %q, which is no device of Dana's with her mail", kind, signer)
+		}
+		blocks = append(blocks, statement)
+	}
+	return blocks
 }
 
 // Holds the log to want statements of each kind on block sets, whichever of Dana's devices filed them, and none beside.
 func (self *bw6Team) checkBlockStatements(ctx context.Context, t testing.TB, want map[string]int) {
 	t.Helper()
-	counts := self.blockStatements(ctx, t)
+	blocks := bw6BlockStatements(t, self.logStatements(ctx, t))
 	filed := map[string]int{}
-	for statement, count := range counts {
+	for _, statement := range blocks {
 		kind, _, _ := strings.Cut(statement, " ")
-		filed[kind] += count
+		filed[kind]++
 	}
 	if !maps.Equal(filed, want) {
-		t.Errorf("the log has %v on Dana's block set, not %v", counts, want)
+		t.Errorf("the log has %v on Dana's block set, not %v", blocks, want)
 	}
 }
 
-// Holds the close to what the case did on the Team.
+// Holds the close to what the case did on the Team. Dana's devices make her repos and file her block set's statements
+// beside what her first device does, so the log's own order of them stands, once it has each as often as the case did.
 func (self *bw6Team) close(ctx context.Context, t testing.TB) {
 	t.Helper()
-	for statement, count := range self.blockStatements(ctx, t) {
-		self.statements = append(self.statements, slices.Repeat([]string{statement}, count)...)
+	logged := self.logStatements(ctx, t)
+	self.statements = append(self.statements, bw6BlockStatements(t, logged)...)
+	if slices.Equal(slices.Sorted(slices.Values(logged)), slices.Sorted(slices.Values(self.statements))) {
+		self.statements = logged
+	}
+	if self.draws[sidecar.QuotaMeterEvs] == 0 {
+		// a hosted mailbox keeps what the MX took on evs
+		self.draws[sidecar.QuotaMeterEvs] = 1
 	}
 	self.closing.expect(&caseNetwork{
 		network: self.Network, client: self.Owner.Follower().Client(), deviceNames: self.deviceNames,

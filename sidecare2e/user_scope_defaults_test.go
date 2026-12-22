@@ -16,6 +16,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -68,23 +70,27 @@ func TestE2eUserScope12(t *testing.T) {
 		ctx, cancel := world.World.StepContext(t.Context(), 6*time.Minute)
 		defer cancel()
 
-		// 1. Ana makes acme, Ben is its Admin, and Sam, who has a phone, adds a desktop.
+		// 1. Ana makes acme, Ben is its Admin, and Sam, whose phone joined by his invitation, adds a desktop from it.
 		team, sam, ben, side := inst9Acme(ctx, t, &inst7World{userVariantWorld: world})
 		ana := team.Owner.Devices()[0]
 		benComputer := userScope12Computer(t, team, ben)
 		phone := openUserSdkPhoneWithRoot(ctx, t, world.Space, strings.TrimPrefix(sam.Root, "Bearer "), sdk.SidecarComponentEvs)
 		t.Cleanup(func() { phone.close(t) })
 		phoneIdentity := phone.app.Core().Identity()
-		approveUserStartSelectionDevice(ctx, t, ana, &sidecar.SidecarIdentityBinding{
-			SidecarId: phoneIdentity.SidecarId, IdentityPublicKey: phoneIdentity.IdentityPublicKey,
-		}, sam.MemberId)
+		if _, err := team.FileStatement(ctx, ana, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
+			NetworkId: team.NetworkId.Bytes(), SidecarId: phoneIdentity.SidecarId.Bytes(), IdentityPublicKey: phoneIdentity.IdentityPublicKey,
+			IdentityAlg: model.SidecarIdentityAlgDouble, MemberId: sam.MemberId.Bytes(),
+			Capabilities: uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED),
+		}); err != nil {
+			t.Fatalf("admit Sam's invited phone: %v", err)
+		}
 		if _, err := phone.app.Core().ConfigFollower().WaitStanding(ctx); err != nil {
 			t.Fatalf("Sam's phone does not stand: %v", err)
 		}
 		desktop := side.openNative(ctx, t, "desktop")
-		bens := *side
-		bens.Phone = ben
-		bens.FileStatement(ctx, t, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
+		sams := *side
+		sams.Phone = phone
+		sams.FileStatement(ctx, t, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
 			NetworkId: team.NetworkId.Bytes(), SidecarId: desktop.Binding.SidecarId.Bytes(), IdentityPublicKey: desktop.Binding.IdentityPublicKey,
 			IdentityAlg: model.SidecarIdentityAlgDouble, MemberId: sam.MemberId.Bytes(),
 		})
@@ -125,7 +131,9 @@ func TestE2eUserScope12(t *testing.T) {
 		requireUserScope12Asks(ctx, t, screens, desktop, phone, notes, plan, sam.MemberId)
 		requireUserScope12Notices(ctx, t, screens, team, benComputer)
 
-		// 3. The later format was in no first head. Ben turns it on from his phone, which names who will pause.
+		// 3. The later format was in no first head. Ben turns it on from his phone, which names who will pause. api lists
+		// them to a device as it comes online and then hourly, and Sam's desktop is newer than what Ben's phone last read.
+		reopenUserScope12App(ctx, t, ben.app)
 		offered := awaitUserScope12Format(ctx, t, ben.app, func(feature *sdk.SidecarAuthFeature) bool {
 			return feature.MayTurnOn && feature.PausingKnown && 0 < feature.PausingSidecarIds.Len()
 		})
@@ -199,7 +207,7 @@ func TestE2eUserScope12(t *testing.T) {
 			statements: []string{
 				"repo_create(directory) by " + userScope12Ana, "member_admit by " + userScope12Ana, "sidecar_admit by " + userScope12Ana,
 				"admin_set by " + userScope12Ana, "sidecar_admit by " + userScope12Ben, "member_admit by " + userScope12Ana,
-				"sidecar_admit by " + userScope12Ana, "sidecar_admit by " + userScope12Phone,
+				"sidecar_admit by " + userScope12Ana, "sidecar_admit by " + userScope12Sam,
 				"repo_create by " + userScope12Ana, "repo_grant by " + userScope12Ana,
 				"repo_create(vault) by " + userScope12Sam, "repo_create(vault) by " + userScope12Ben,
 			},
@@ -252,6 +260,15 @@ func requireUserScope12App(ctx context.Context, t testing.TB, screens *sidecarte
 	}
 	screens.Showed(name, "the network's formats", strings.Join(words, "\n"))
 	screens.Says(name, "the network's formats", "agent_repos on true", userScope12Format+" on false")
+}
+
+// The person puts the app away, which ends its connection, and opens it again.
+func reopenUserScope12App(ctx context.Context, t testing.TB, app *sdk.Sidecar) {
+	t.Helper()
+	app.SetForeground(false)
+	awaitUserSdkState(ctx, t, app, sidecar.SidecarStateOffline, "")
+	app.SetForeground(true)
+	awaitUserSdkState(ctx, t, app, sidecar.SidecarStateOnline, "")
 }
 
 // The later format as app shows it, once ready holds: api's answer reaches a device a moment after it stands.
@@ -315,14 +332,17 @@ func requireUserScope12Asks(ctx context.Context, t testing.TB, screens *sidecart
 	}); err != nil || written.Status != "written" {
 		t.Fatalf("Sam's agent keeps a plan: %+v, %v", written, err)
 	}
+	// one session, as a harness keeps it: a request is asked once a run
+	session, closeSession := openUserBot3LaptopMcp(ctx, t, desktop.s5NativeUr)
+	defer closeSession()
 	ask := func() *userRecordHarnessWriteReply {
 		t.Helper()
 		asked := &userRecordHarnessWriteReply{}
-		refusal, err := callUserStartSelectionMcp(ctx, desktop.s5NativeUr, desktop.dir, "evs_write", map[string]any{
+		readUserRecordMcp(ctx, t, session, "evs_write", map[string]any{
 			"repo": notes.RepoId().String(), "path": userScope12RulesPath, "content": "Answer in short sentences.\n", "base_version": 0,
 		}, asked)
-		if err != nil || refusal != nil || asked.Status != "approval_pending" || asked.ApprovalId == "" {
-			t.Fatalf("an agent's change of its own instructions answers %+v: %v %+v", asked, err, refusal)
+		if asked.Status != "approval_pending" || asked.ApprovalId == "" {
+			t.Fatalf("an agent's change of its own instructions answers %+v", asked)
 		}
 		return asked
 	}
@@ -333,9 +353,16 @@ func requireUserScope12Asks(ctx context.Context, t testing.TB, screens *sidecart
 	if _, err := notes.ReadHead(ctx, &sidecar.EvsReadArgs{Path: userScope12RulesPath, Fresh: true}, io.Discard); !errors.Is(err, sidecar.ErrEvsPathAbsent) {
 		t.Errorf("the instructions changed before Sam's yes: %v", err)
 	}
-	waiting, err := desktop.run(ctx, "approve")
-	if err != nil || !strings.Contains(waiting, asked.ApprovalId) {
-		t.Errorf("ur approve on Sam's desktop does not list what waits for him: %v\n%s", err, waiting)
+	waiting := ""
+	if err := s5Wait(ctx, func() error {
+		// his record shows the request a moment after it is filed
+		var err error
+		if waiting, err = desktop.run(ctx, "approve"); err != nil || !strings.Contains(waiting, asked.ApprovalId) {
+			return fmt.Errorf("ur approve on Sam's desktop does not list what waits for him: %v\n%s", err, waiting)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	screens.Showed(userScope12Desk, "what waits for Sam", waiting)
 	screens.Says(userScope12Desk, "what waits for Sam", asked.ApprovalId)
@@ -447,14 +474,15 @@ func requireUserScope12Held(ctx context.Context, t testing.TB, screens *sidecart
 	if _, err := notes.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, io.Discard); !errors.Is(err, sidecar.ErrEvsPathAbsent) {
 		t.Errorf("a held desktop's write reached the repo: %v", err)
 	}
-	var read struct {
-		Content string `json:"content"`
+	// Sam's own read: an agent's waits too, since the device cannot say what the network's models rule is now
+	exported := filepath.Join(t.TempDir(), "notes.git")
+	if report, err := desktop.run(ctx, "evs", "export", notes.RepoId().String(), exported); err != nil {
+		t.Fatalf("Sam exports his notes on the held desktop: %v\n%s", err, report)
 	}
-	if refusal, err := callUserStartSelectionMcp(ctx, desktop.s5NativeUr, desktop.dir, "evs_read", map[string]any{
-		"repo": notes.RepoId().String(), "path": userScope12PlanPath,
-	}, &read); err != nil || refusal != nil || !strings.Contains(read.Content, plan) {
-		t.Errorf("a held desktop cannot read what it holds: %v %+v", err, refusal)
+	read, err := exec.CommandContext(ctx, "git", "-C", exported, "show", sidecar.EvsGitRefOfName(sidecar.EvsMainRefName)+":"+userScope12PlanPath).Output()
+	if err != nil || string(read) != plan {
+		t.Errorf("a held desktop cannot read what it holds: %v", err)
 	}
-	screens.Showed(userScope12Desk, "its plan while it is held", read.Content)
+	screens.Showed(userScope12Desk, "its plan while it is held", string(read))
 	screens.Says(userScope12Desk, "its plan while it is held", plan)
 }

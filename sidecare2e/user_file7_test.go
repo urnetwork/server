@@ -21,13 +21,15 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// A value in a GitHub token's form that no one was ever given, the index'th of the case.
+// A value in the form GitHub's tokens had before their ghp prefix, which no one was ever given, the index'th of the case.
+// A token of today's form never reaches the history: the laptop's scanner knows it and seals the words without it. This
+// one has only its forty digits, so it stays until Dana says what it is.
 func userFile7Token(index uint64) string {
-	const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	const digits = "0123456789abcdef"
 	random := rand.New(rand.NewPCG(7, index))
-	token := []byte("ghp" + "_")
-	for range 36 {
-		token = append(token, letters[random.IntN(len(letters))])
+	token := make([]byte, 40)
+	for at := range token {
+		token[at] = digits[random.IntN(len(digits))]
 	}
 	return string(token)
 }
@@ -39,6 +41,7 @@ func TestE2eUserFile7(t *testing.T) {
 		sidecartest.CaseCheckOnce:   "the redaction is one value on Dana's list, which the case reads",
 	}}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
 		desk, closing := reach.desk, reach.closing
+		reach.keepHistory(t)
 		capture := closing.currentCapture()
 		token, toolToken := userFile7Token(1), userFile7Token(2)
 		const toolKind = "a token in a tool's result"
@@ -55,7 +58,7 @@ func TestE2eUserFile7(t *testing.T) {
 		ops.save(ctx, t, named, "An export.\n")
 		app.save(ctx, t, "notes/plan.md", "The plan.\n")
 		app.save(ctx, t, linked, "A build log.\n")
-		app.save(ctx, t, "config/owl.txt", "api = "+toolToken+"\n")
+		app.save(ctx, t, "config/owl.txt", "owl = "+toolToken+"\n")
 
 		agent := desk.newAgent(ctx, "dana-keys", sidecar.HarnessToolEvsRead)
 		prompt := "Rotate " + token + " before the heron launch. It is in " + ops.url("keys/ghp-backup.txt") + " and the plan is " + app.url("notes/plan.md") +
@@ -76,7 +79,14 @@ func TestE2eUserFile7(t *testing.T) {
 			return matches
 		}
 		const words = "rotate heron launch"
-		awaitPassiveVaultT3(t, ctx, "the three files Dana named by what she said", func(context.Context) (bool, error) { return len(history(words)) == 3, nil })
+		led := []string{"nothing yet"}
+		awaitPassiveVaultT3(t, ctx, "the three files Dana named by what she said", func(context.Context) (bool, error) {
+			if now := userFoundPaths(&sidecar.FileFindResult{Files: history(words)}); !slices.Equal(now, led) {
+				led = now
+				t.Logf("what Dana said leads to %v", led)
+			}
+			return len(led) == 3, nil
+		})
 
 		// 2. Her terminal names both repos before she confirms: the one a link led to, and the one no history mentions.
 		warnings := []string{"Also in a file's name in " + app.remote + ". The name will stay the same.", "Also in a file's name in " + ops.remote + ". The name will stay the same."}
@@ -123,7 +133,7 @@ func TestE2eUserFile7(t *testing.T) {
 
 		// the files keep their names until Dana renames one
 		for repo, path := range map[*userFileRepo]string{ops: named, app: linked} {
-			if _, err := repo.repo.ReadVersion(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &bytes.Buffer{}); err != nil {
+			if _, err := repo.repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &bytes.Buffer{}); err != nil {
 				t.Errorf("the redaction took a file from %s: %v", repo.remote, err)
 			}
 		}

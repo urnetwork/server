@@ -34,6 +34,7 @@ import (
 const (
 	notice13Code       = "482913"
 	notice13LinkSecret = "9fk2Lq81zXw3"
+	notice13Link       = "https://desk.example/sign-in/" + notice13LinkSecret
 	notice13Number     = "31415"
 	notice13Ordinary   = "harbour"
 	notice13NotePath   = "plans/harbour-day.txt"
@@ -42,7 +43,7 @@ const (
 
 // Each thing a person or an agent might type to find a sign-in message by its secret.
 func notice13SecretQueries() []string {
-	return []string{notice13Code, notice13LinkSecret, "sign-in code " + notice13Code, "token=" + notice13LinkSecret, notice13Code[:5]}
+	return []string{notice13Code, notice13LinkSecret, "sign-in code " + notice13Code, "sign-in/" + notice13LinkSecret, notice13Code[:5]}
 }
 
 // How the store's requests from one device to read one repo's files are counted.
@@ -95,16 +96,51 @@ func checkNotice13NoSecret(t testing.TB, what string, text string) {
 	}
 }
 
-// An agent on Dana's desk, on the daemon's own MCP server.
+// An agent on Dana's desk: its MCP tools, and the daemon its shell's ur commands ask.
 type notice13Agent struct {
-	session *mcpclient.ClientSession
-	leave   func()
+	session   *mcpclient.ClientSession
+	control   *sidecar.DaemonClient
+	networkId sidecar.Id
+	// Dana lets models read her sign-in mail, so a message found by its own words may show its link.
+	linkShown bool
+	leave     func()
 }
 
 func openNotice13Agent(ctx context.Context, t testing.TB, desk *sidecart3.T3Device) *notice13Agent {
 	t.Helper()
-	session, _, _, leave := userCalendarMcpSession(ctx, t, desk, false)
-	return &notice13Agent{session: session, leave: leave}
+	networkId := desk.Sidecar().Identity().NetworkId
+	control, closeDaemon := dialPassiveVaultT3(t, ctx, networkId, desk.Sidecar())
+	session, _, _, leaveMcp := userCalendarMcpSession(ctx, t, desk, false)
+	return &notice13Agent{session: session, control: control, networkId: networkId, leave: func() {
+		leaveMcp()
+		closeDaemon()
+	}}
+}
+
+// One page of a search asked with args into answer. Answers the whole reply as the agent has it.
+type notice13Ask func(ctx context.Context, t testing.TB, args map[string]any, answer *sidecar.SearchToolResult) string
+
+// Asks with the search tool.
+func (self *notice13Agent) askMcp(ctx context.Context, t testing.TB, args map[string]any, answer *sidecar.SearchToolResult) string {
+	t.Helper()
+	return self.call(ctx, t, "search", args, answer)
+}
+
+// Asks as `ur search` does in the agent's shell.
+func (self *notice13Agent) askShell(ctx context.Context, t testing.TB, args map[string]any, answer *sidecar.SearchToolResult) string {
+	t.Helper()
+	params := map[string]any{"network": self.networkId.String()}
+	for name, value := range args {
+		params[name] = value
+	}
+	var reply json.RawMessage
+	if err := self.control.Call(ctx, sidecar.DaemonMethodSearch, params, false, &reply); err != nil {
+		t.Fatalf("the agent's ur search with %v: %v", args, err)
+	}
+	if err := json.Unmarshal(reply, answer); err != nil {
+		t.Fatalf("the agent's ur search answered %s: %v", reply, err)
+	}
+	return string(reply)
 }
 
 // Calls a tool and decodes its data into out. Answers the whole reply as the agent has it.
@@ -112,7 +148,7 @@ func (self *notice13Agent) call(ctx context.Context, t testing.TB, name string, 
 	t.Helper()
 	reply, err := self.session.CallTool(ctx, &mcpclient.CallToolParams{Name: name, Arguments: args})
 	if err != nil || reply == nil || reply.IsError {
-		t.Fatalf("the agent's %s: %+v, %v", name, reply, err)
+		t.Fatalf("the agent's %s with %v: %+v, %v", name, args, reply, err)
 	}
 	encoded, err := json.Marshal(reply)
 	if err != nil {
@@ -143,13 +179,17 @@ type notice13Found struct {
 }
 
 // Searches for query, outside mail included, and reads every page.
-func (self *notice13Agent) search(ctx context.Context, t testing.TB, query string) *notice13Found {
+func (self *notice13Agent) search(ctx context.Context, t testing.TB, ask notice13Ask, query string) *notice13Found {
 	t.Helper()
 	found := &notice13Found{SubjectSnippets: map[string]string{}}
 	args := map[string]any{"query": query, "untrusted": "include", "wait_ms": 20_000}
 	for range 20 {
 		answer := &sidecar.SearchToolResult{}
-		checkNotice13NoSecret(t, "a search for "+query, strings.ReplaceAll(self.call(ctx, t, "search", args, answer), query, ""))
+		shown := strings.ReplaceAll(ask(ctx, t, args, answer), query, "")
+		if self.linkShown {
+			shown = strings.ReplaceAll(shown, notice13Link, "")
+		}
+		checkNotice13NoSecret(t, "a search for "+query, shown)
 		for _, hit := range answer.Hits {
 			if hit.Stub || hit.Indexer != "" || hit.Open == nil {
 				t.Errorf("a search for %s shows a hit without its text: %+v", query, hit)
@@ -201,6 +241,8 @@ type notice13World struct {
 	screens *sidecartest.CaseScreens
 	desk    *sidecart3.T3Device
 	reads   *notice13Reads
+	// Her mailbox and the folder, which her phone searches.
+	repoIds *sdk.IdList
 	// The laptop, as the phone names the one it asked.
 	indexerName string
 	// Each message's subject and the start of its own words.
@@ -247,43 +289,63 @@ func (self *notice13World) settleDesk(ctx context.Context, t testing.TB) {
 type notice13Sight struct {
 	// Her mcp_mail switch.
 	Mail bool
-	// The desk keeps the entries of a list, and her sign_in_mail switch keeps sign-in mail from models.
-	Withheld bool
+	// The desk keeps the entries of a list, which hold the start of each message.
+	Listed bool
+	// Her sign_in_mail switch lets models read sign-in mail.
+	SignInAllowed bool
 }
 
 // A new session of the desk's agent searches for the ordinary words, for each secret and for a plain number. Meanwhile
 // the desk reads nothing of the mailbox from the store.
+//
+// The search tool refuses a whole result that shows mail from outside: a hit's document key reads as a token, and
+// QD-2160 excuses the key only on a member's own hit. So the agent sees her mail by its shell's ur search, which shapes
+// a hit the same way, and asks the tool for the secrets and for what is left once her mail is kept from it.
 func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when string, sight *notice13Sight) {
 	t.Helper()
 	self.settleDesk(ctx, t)
 	agent := openNotice13Agent(ctx, t, self.desk)
 	defer agent.leave()
+	agent.linkShown = sight.SignInAllowed
 	before := self.reads.count.Load()
 	want := map[string]string{}
 	if sight.Mail {
 		for subject, words := range self.subjectWords {
-			want[subject] = words
+			want[subject] = ""
+			if sight.Listed {
+				want[subject] = words
+			}
 		}
-		if sight.Withheld {
+		switch {
+		case !sight.Listed:
+		case sight.SignInAllowed:
+			want[self.linkSubject] += " " + notice13Link
+		default:
 			want[self.codeSubject] = "a sign-in code from " + self.domain + " (withheld)"
 			want[self.linkSubject] = "a sign-in link from " + self.domain + " (withheld)"
 		}
 	}
-	found := agent.search(ctx, t, notice13Ordinary)
+	ask := agent.askMcp
+	if sight.Mail {
+		ask = agent.askShell
+	}
+	found := agent.search(ctx, t, ask, notice13Ordinary)
 	if len(found.SubjectSnippets) != len(want) || !slices.Equal(found.Paths, []string{notice13NotePath}) {
 		t.Errorf("%s, a search for %s shows %q and the files %q", when, notice13Ordinary, found.SubjectSnippets, found.Paths)
 	}
 	for subject, words := range want {
-		if snippet, shown := found.SubjectSnippets[subject]; !shown || !strings.HasPrefix(snippet, words) {
+		if snippet, shown := found.SubjectSnippets[subject]; !shown || !strings.HasPrefix(snippet, words) || words == "" && snippet != "" {
 			t.Errorf("%s, the hit of %q reads %q, want %q", when, subject, snippet, words)
 		}
 	}
-	for _, query := range notice13SecretQueries() {
-		if found := agent.search(ctx, t, query); len(found.SubjectSnippets) != 0 || len(found.Paths) != 0 {
-			t.Errorf("%s, a search for %s finds %q and %q", when, query, found.SubjectSnippets, found.Paths)
+	for way, ask := range map[string]notice13Ask{"the search tool": agent.askMcp, "ur search": agent.askShell} {
+		for _, query := range notice13SecretQueries() {
+			if found := agent.search(ctx, t, ask, query); len(found.SubjectSnippets) != 0 || len(found.Paths) != 0 {
+				t.Errorf("%s, %s for %s finds %q and %q", when, way, query, found.SubjectSnippets, found.Paths)
+			}
 		}
 	}
-	numbered := agent.search(ctx, t, notice13Number)
+	numbered := agent.search(ctx, t, ask, notice13Number)
 	if _, shown := numbered.SubjectSnippets[self.walkSubject]; shown != sight.Mail || (sight.Mail && len(numbered.SubjectSnippets) != 1) {
 		t.Errorf("%s, a search for %s shows %q", when, notice13Number, numbered.SubjectSnippets)
 	}
@@ -292,13 +354,14 @@ func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when st
 	}
 }
 
-// Dana searches on her phone, by itself and asking the laptop: her words find her mail, and no secret finds any.
+// Dana searches her mailbox and the folder on her phone, by itself and asking the laptop: her words find her mail, and
+// no secret finds any. The laptop answers for both repos each time, so neither secret matches there either.
 func (self *notice13World) checkPhone(ctx context.Context, t testing.TB, when string) {
 	t.Helper()
 	search := self.home.phone.app.GetSearch()
 	ask := func(ctx context.Context, query string, served bool) ([]*sdk.SidecarSearchHit, string) {
 		t.Helper()
-		request := &sdk.SidecarSearchQuery{Text: query, Scope: sdk.SidecarSearchScopeCached, Remote: sdk.SidecarSearchRemoteOff}
+		request := &sdk.SidecarSearchQuery{Text: query, RepoIds: self.repoIds, Scope: sdk.SidecarSearchScopeCached, Remote: sdk.SidecarSearchRemoteOff}
 		if served {
 			request.Scope, request.Remote = sdk.SidecarSearchScopeAll, ""
 		}
@@ -330,14 +393,15 @@ func (self *notice13World) checkPhone(ctx context.Context, t testing.TB, when st
 		userRecoveryWait(ctx, t, "a whole search "+where, func() (bool, error) {
 			s12SdkResult(ctx, t, "sync the phone's index", func(callback sdk.SidecarResultCallback) { search.RunBackgroundSync(5_000, callback) })
 			hits, problem := ask(ctx, notice13Ordinary, served)
-			titles := []string{}
+			titles, laptopCount := []string{}, 0
 			for _, hit := range hits {
-				if served && hit.By != self.indexerName {
-					return false, fmt.Errorf("%q is not the laptop's hit", hit.Title)
+				titles = append(titles, hit.Title+" by "+hit.By)
+				if hit.By == self.indexerName {
+					laptopCount++
 				}
-				titles = append(titles, hit.Title)
 			}
-			if problem != "" || len(hits) != len(self.subjectWords)+1 {
+			// a hit the phone knows as well as the laptop does keeps the phone's own name
+			if problem != "" || len(hits) != len(self.subjectWords)+1 || served != (0 < laptopCount) {
 				return false, fmt.Errorf("it shows %q: %s", titles, problem)
 			}
 			for _, hit := range hits {
@@ -348,10 +412,18 @@ func (self *notice13World) checkPhone(ctx context.Context, t testing.TB, when st
 			}
 			return true, nil
 		})
+		// the phone asks another device only so often, and a search past that is one the laptop has not answered
 		for _, query := range notice13SecretQueries() {
-			if hits, problem := ask(ctx, query, served); problem != "" || len(hits) != 0 {
-				t.Errorf("%s, a search for %s finds %d: %s", where, query, len(hits), problem)
-			}
+			userRecoveryWait(ctx, t, "an answer "+where+" to a search for "+query, func() (bool, error) {
+				hits, problem := ask(ctx, query, served)
+				if problem != "" {
+					return false, fmt.Errorf("%s", problem)
+				}
+				if len(hits) != 0 {
+					t.Errorf("%s, a search for %s finds %d", where, query, len(hits))
+				}
+				return true, nil
+			})
 		}
 	}
 }
@@ -428,13 +500,14 @@ func TestE2eUserNotice13(t *testing.T) {
 		}
 
 		// The code comes far below the words a hit shows, and the link's secret is what the index leaves out, so neither
-		// message gives itself away.
+		// message gives itself away. The link keeps its secret in its path: an answer that holds "token=" and such a
+		// value is refused whole, as a credential's, even where Dana lets models read the link.
 		const codeSubject, linkSubject, walkSubject = "Your harbour desk account", "Your harbour desk page", "Sunday along the harbour"
 		const codeWords, linkWords, walkWords = "Welcome to the harbour desk.", "The harbour desk opened a page for you:", "We meet at the harbour wall"
 		domain := world.dnssec.sender.Domain()
 		padding := strings.Repeat("The desk answers from nine until five on weekdays. ", 12)
 		home.deliverText(ctx, t, "accounts", codeSubject, codeWords+" "+padding+"\r\nYour sign-in code is "+notice13Code+". It ends in ten minutes.")
-		home.deliverText(ctx, t, "accounts", linkSubject, linkWords+" https://desk.example/sign-in?token="+notice13LinkSecret+" is yours alone.")
+		home.deliverText(ctx, t, "accounts", linkSubject, linkWords+" "+notice13Link+" is yours alone.")
 		home.deliverText(ctx, t, "walks", walkSubject, walkWords+", table "+notice13Number+", at ten.")
 
 		stopIndexer := hostTierIndexer(ctx, t, home.team.WorldNetwork, laptop)
@@ -463,14 +536,22 @@ func TestE2eUserNotice13(t *testing.T) {
 			indexerName = indexers.Get(0).Name
 			return indexerName != "", nil
 		})
+		repoIds := sdk.NewIdList()
+		for _, repoId := range []sidecar.Id{home.mailboxId, folder.RepoId()} {
+			id, err := sdk.IdFromBytes(repoId.Bytes())
+			if err != nil {
+				t.Fatal(err)
+			}
+			repoIds.Add(id)
+		}
 		dana := &notice13World{
-			home: home, screens: closing.Screens(), desk: desk, reads: countNotice13Reads(t, world, desk, home.mailboxId), indexerName: indexerName, domain: domain,
+			home: home, screens: closing.Screens(), desk: desk, reads: countNotice13Reads(t, world, desk, home.mailboxId), repoIds: repoIds, indexerName: indexerName, domain: domain,
 			subjectWords: map[string]string{codeSubject: codeWords, linkSubject: linkWords, walkSubject: walkWords},
 			codeSubject:  codeSubject, linkSubject: linkSubject, walkSubject: walkSubject,
 		}
 
-		// 1. Nobody has listed the mail on the desk, so a hit goes by its own words. Then the agent lists it, and the
-		// entries that leaves name what the hits do not.
+		// 1. Nobody has listed the mail on the desk, so a hit is its subject alone and goes by that. Then the agent lists
+		// it, and the entries that leaves name what the hits do not, and show how each message starts.
 		dana.checkAgent(ctx, t, "before a list", &notice13Sight{Mail: true})
 		agent := openNotice13Agent(ctx, t, desk)
 		listed, reply := agent.list(ctx, t)
@@ -481,7 +562,7 @@ func TestE2eUserNotice13(t *testing.T) {
 				t.Errorf("the agent's list holds %q as %+v, want its sign-in %q", subject, message, class)
 			}
 		}
-		dana.checkAgent(ctx, t, "after a list", &notice13Sight{Mail: true, Withheld: true})
+		dana.checkAgent(ctx, t, "after a list", &notice13Sight{Mail: true, Listed: true})
 		dana.checkPhone(ctx, t, "with sign-in mail withheld")
 
 		// 2. She lets models read her sign-in mail: an agent's list then shows the link whole, and still no search finds
@@ -490,11 +571,11 @@ func TestE2eUserNotice13(t *testing.T) {
 			return key.SignInMailMode() == sidecar.HarnessSignInMailAllow
 		})
 		allowed := openNotice13Agent(ctx, t, desk)
-		if _, reply := allowed.list(ctx, t); !strings.Contains(reply, notice13LinkSecret) {
+		if _, reply := allowed.list(ctx, t); !strings.Contains(reply, notice13Link) {
 			t.Errorf("the agent's list still withholds the link Dana allowed: %s", reply)
 		}
 		allowed.leave()
-		dana.checkAgent(ctx, t, "with sign-in mail allowed", &notice13Sight{Mail: true})
+		dana.checkAgent(ctx, t, "with sign-in mail allowed", &notice13Sight{Mail: true, Listed: true, SignInAllowed: true})
 		dana.checkPhone(ctx, t, "with sign-in mail allowed")
 
 		// She keeps her mail from every agent. Files are still found, and her own codes are still hers to see.

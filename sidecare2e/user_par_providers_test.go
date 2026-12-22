@@ -131,6 +131,7 @@ func parSellerExtension(t testing.TB, engine *parEngine) *directComputeExtension
 		},
 		device: func(core *sidecar.SidecarSettings) {
 			core.UserRoot = userStoreLabelRoot
+			parHoldRuns(core)
 		},
 	}
 }
@@ -150,7 +151,7 @@ func (self *parRemote) sellers() *parSellers {
 }
 
 // Runs a case with Dana's laptop, its daemon and her two surfaces over the compute world open makes.
-func withParRemote(t *testing.T, timeout time.Duration, open func(ctx context.Context, ledger *computeLedgerWorld, engine *parEngine) *parRemote,
+func withParRemote(t *testing.T, closing *caseClose, timeout time.Duration, open func(ctx context.Context, ledger *computeLedgerWorld, engine *parEngine) *parRemote,
 	run func(t testing.TB, ctx context.Context, remote *parRemote)) {
 	t.Helper()
 	requireUserSdkFixture(t)
@@ -166,6 +167,7 @@ func withParRemote(t *testing.T, timeout time.Duration, open func(ctx context.Co
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		configureComputeLedgerWorld(settings, "")
 		settings.T3.Sidecar.DeviceClock = clock
+		closing.join(settings)
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer world.Close()
 		if err := world.Start(worldBlockComputeLedger); err != nil {
@@ -195,9 +197,9 @@ func withParRemote(t *testing.T, timeout time.Duration, open func(ctx context.Co
 }
 
 // Runs the case over the three sellers.
-func withParSellers(t *testing.T, timeout time.Duration, run func(t testing.TB, ctx context.Context, sellers *parSellers)) {
+func withParSellers(t *testing.T, closing *caseClose, timeout time.Duration, run func(t testing.TB, ctx context.Context, sellers *parSellers)) {
 	t.Helper()
-	withParRemote(t, timeout, func(ctx context.Context, ledger *computeLedgerWorld, engine *parEngine) *parRemote {
+	withParRemote(t, closing, timeout, func(ctx context.Context, ledger *computeLedgerWorld, engine *parEngine) *parRemote {
 		extension := parSellerExtension(ledger.t, engine)
 		// the same model is listed in a TEE too, under another label, and no case here may call it
 		sellers := extension.policy
@@ -368,6 +370,9 @@ func (self *parSellers) checkHedgeWait(t testing.TB, label string, agent sidecar
 	// the wait starts just after its call does, and its deadline counts from the call
 	if delay := last.Deadline.Sub(last.Started); delay < want-500*time.Millisecond || want+slack < delay {
 		t.Fatalf("%s: the hedge waited %s, want %s", label, delay, want)
+	}
+	if lasted := time.Duration(last.DurationMs) * time.Millisecond; lasted < want-500*time.Millisecond {
+		t.Fatalf("%s: the copy went after %s, before the %s it was to wait", label, lasted, want)
 	}
 }
 

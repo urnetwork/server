@@ -34,7 +34,7 @@ import (
 const (
 	thr16Refused  = "choose one folder below the disk root, other than the home folder"
 	thr16Person   = "no harness process among its ancestors"
-	thr16Terminal = "nothing changed: this needs a terminal"
+	thr16Terminal = "this needs a terminal"
 	thr16Asks     = "Watch this folder for open work?"
 )
 
@@ -86,7 +86,7 @@ func openThr16Work(ctx context.Context, t testing.TB, desk *dueDesk, team *thr16
 	self := &thr16Work{desk: desk, team: team, host: openThrFolderHost(t, "dana"), name: "invoices-" + word("the repository's name"),
 		branch: "vat-" + word("the branch's name"), file: "settings-" + word("the file's path") + ".env", secret: word("the secret in the uncommitted file"),
 		cloudBranch: "totals-" + word("the enclave's branch"), cloudTitle: "Totals by month " + word("the enclave's title"),
-		cloudQuestion: "Should the old totals go, " + word("the enclave's question") + "?",
+		cloudQuestion: "Should I drop the old totals, " + word("the enclave's question") + "?",
 		laptopId:      desk.laptop.Sidecar().Identity().SidecarId, cloudId: desk.build.Sidecar().Identity().SidecarId}
 	if err := self.host.AddRepository(ctx, &computetest.FakeGitRepositoryArgs{Owner: "dana", Name: self.name, Private: true,
 		Files: map[string]string{"README.md": "Invoices, one a line.\n"}}); err != nil {
@@ -262,7 +262,7 @@ func (self *thr16Work) run(ctx context.Context, t testing.TB, model string, outs
 	if where := changes.body.GetWhere(); where.GetRepository() != self.checkout.dir || !slices.Equal(where.GetPaths(), []string{self.file}) || where.GetCount() != 1 {
 		t.Errorf("the thread of the uncommitted file is at %+v", where)
 	}
-	if !changes.body.GetFound() || !strings.Contains(changes.body.GetTitle(), self.name) {
+	if !changes.body.GetFound() || changes.body.GetTitle() != "main: 1 file not committed" || changes.body.GetWhere().GetBranch() != "main" {
 		t.Errorf("the thread of the uncommitted file reads %+v", changes.body)
 	}
 	for what, thread := range filed {
@@ -283,6 +283,11 @@ func (self *thr16Work) enclaveRun(ctx context.Context, t testing.TB, model strin
 		t.Fatal(err)
 	}
 	harness.SetHost(userBotFileWorkspace(t.TempDir()))
+	// her repository's tests pass, so the run's own checks have nothing to send its agent back for
+	if err := os.WriteFile(filepath.Join(desk.container.Workspace(), dueBuildLogin), []byte(dueBuildFixed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	desk.container.git(ctx, t, "commit", "--quiet", "--all", "--message", "Compare the passwords the right way round")
 	agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "totals", Model: model, Tools: []string{"bash", sidecar.HarnessToolThreadFile}})
 	if err != nil {
 		t.Fatalf("open an agent in Dana's enclave: %v", err)

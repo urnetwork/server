@@ -69,8 +69,6 @@ type userWeb1Settings struct {
 	TerminalTimeout time.Duration
 	// The certificate side.
 	Certs *dnsCertsSettings
-	// hosted alone: Dana's Team pays, which a document's standing publish takes (§8.5).
-	Pro bool
 	// store alone: Dana never proved the address she signed up with.
 	Unverified bool
 	// The edge holds the issuer's charge keys, so a site's visitors can pay for their own data.
@@ -263,7 +261,7 @@ func (self *userWeb1World) openNetwork(ctx context.Context, t testing.TB) {
 	self.Network, self.Owner = team.WorldNetwork.T3Network, team.WorldNetwork.Owner()
 	self.Credential = strings.TrimPrefix(team.Owner.Root, "Bearer ")
 	self.age(ctx, t)
-	if err := self.World.VerifyNetwork(ctx, team.WorldNetwork, self.settings.Pro, self.settings.Certs.Tls); err != nil {
+	if err := self.World.VerifyNetwork(ctx, team.WorldNetwork, false, self.settings.Certs.Tls); err != nil {
 		t.Fatal(err)
 	}
 	invite, err := team.Invite(ctx, team.Owner, self.Owner, cleo.Email, bridge.MemberRole_MEMBER_ROLE_MEMBER)
@@ -327,8 +325,9 @@ func (self *userWeb1World) openVault(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := record.PrepareDirectWrites(ctx); err != nil {
-		t.Fatal(err)
+	// her Team's other logs reach the phone with their keys, one after the other
+	if err := s5Wait(ctx, func() error { return record.PrepareDirectWrites(ctx) }); err != nil {
+		t.Fatalf("prepare the phone's record: %v", err)
 	}
 	self.Laptop.AwaitConfig(ctx, t, core.ConfigFollower().Client().Pin().GetVersion())
 }
