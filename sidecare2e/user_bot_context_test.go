@@ -320,7 +320,7 @@ func TestE2eUserBot4(t *testing.T) {
 		mobileCalls := userBot4ModelCalls(t, "manual compaction", mobileModel, 4)
 		userBot4Flush(ctx, t, phoneRecord)
 		manualRun, manualCalls := userBot4Rebuild(ctx, t, witnessRecord, vaultId, continuedRunId, phoneId, bot4PhoneModel, 2)
-		userBot4Compaction(t, manualRun, bot4ManualSummary)
+		userBot4Compaction(t, manualRun, false, bot4ManualSummary)
 		// the summary takes the place of the model's turns and keeps the person's words (DESIGN-COMPUTE §33.9, Q-INTENT-6)
 		userBot4CallContains(t, manualCalls[len(manualCalls)-1], []string{bot4ManualSummary, bot4ContinuePrompt, bot4ManualPrompt},
 			[]string{bot4FirstAnswer, bot4SecondAnswer, bot4ContinueReply})
@@ -371,7 +371,7 @@ func TestE2eUserBot4(t *testing.T) {
 		userBot4Flush(ctx, t, desktopRecord)
 		longRunId := longRun.Run().Id()
 		longView, longCalls := userBot4Rebuild(ctx, t, witnessRecord, vaultId, longRunId, desktopId, bot4DeskModel, 2)
-		userBot4Compaction(t, longView, bot4AutoSummary)
+		userBot4Compaction(t, longView, true, bot4AutoSummary)
 		userBot4CallContains(t, longCalls[0], []string{longPrompt}, nil)
 		userBot4CallContains(t, longCalls[len(longCalls)-1], []string{bot4AutoSummary, bot4LongTail, bot4LongNext},
 			[]string{longPrompt[:2*sidecar.DefaultHarnessSettings().PersonExcerptCharCount]})
@@ -990,15 +990,30 @@ func userBot4Parent(t testing.TB, view *sidecar.SessionRunView, parentRunId, par
 	}
 }
 
-// A signed compaction node retains the summary while the older nodes remain readable.
-func userBot4Compaction(t testing.TB, view *sidecar.SessionRunView, summary string) {
+// The signed node that keeps a compaction's summary, the older nodes staying readable. A run's own compaction appends
+// it as a message on a branch of the record, and one on a context taken over from another run writes Pi's compaction
+// entry, since no branch hangs from another run's nodes.
+func userBot4Compaction(t testing.TB, view *sidecar.SessionRunView, branched bool, summary string) {
 	t.Helper()
-	if !slices.ContainsFunc(view.Nodes, func(node *sidecar.SessionReadNode) bool {
-		return node.Invalid == nil && node.State == sidecar.RecordEntryLive && node.Body.GetType() == uint32(sidecar.SessionNodeCompaction) &&
-			bytes.Contains(node.Body.GetItem(), []byte(summary))
-	}) {
-		t.Fatal("the verified record has no signed compaction node with the model's summary")
+	nodeType, mark := sidecar.SessionNodeCompaction, `"type":"compaction"`
+	if branched {
+		nodeType, mark = sidecar.SessionNodeCustomMessage, `"customType":"ur-harness-compaction-summary"`
 	}
+	kept := []string{}
+	for _, node := range view.Nodes {
+		if node.Invalid != nil || node.State != sidecar.RecordEntryLive {
+			continue
+		}
+		item := node.Body.GetItem()
+		if !bytes.Contains(item, []byte(summary)) {
+			continue
+		}
+		if node.Body.GetType() == uint32(nodeType) && bytes.Contains(item, []byte(mark)) {
+			return
+		}
+		kept = append(kept, fmt.Sprintf("type %d: %.300s", node.Body.GetType(), item))
+	}
+	t.Fatalf("the verified record has no signed %s node with the model's summary, which these hold: %q", mark, kept)
 }
 
 // Translates an ordinary SDK request to its JSON form.
