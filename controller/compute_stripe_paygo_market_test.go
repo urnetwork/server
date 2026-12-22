@@ -197,6 +197,32 @@ func TestComputePaygoMarketFailedInvoiceReversesItsBlock(t *testing.T) {
 	})
 }
 
+// A declined threshold invoice that a later card pays gives the sale back, its block paid and never reversed: the market's
+// own retry on the new card is what the product hears of.
+func TestComputePaygoMarketRetriedInvoicePaysItsBlock(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		market := newTestComputePaygoMarket(tb, 0, 1, computetest.FakeStripeCardDeclines)
+		market.step()
+		market.deliver("invoice.payment_failed", true)
+		if state := market.read(); state.State != sidecarmodel.ComputePaygoStateSuspended || state.FirstPaid {
+			tb.Fatalf("after the failure: %+v", state)
+		}
+		if err := market.account.SetCard(&computetest.FakeStripeCard{Label: "new", Behavior: computetest.FakeStripeCardSucceeds}); err != nil {
+			tb.Fatal(err)
+		}
+		if paid, err := market.account.Retry(market.account.Invoices()[0].Id); err != nil || !paid {
+			tb.Fatalf("the retry on the new card: %t %v", paid, err)
+		}
+		market.deliver("invoice.paid", true)
+		if state := market.read(); state.State != sidecarmodel.ComputePaygoStateOn || !state.FirstPaid {
+			tb.Fatalf("after the retry: %+v", state)
+		}
+		if bound, paid := market.blocks(); bound != 1 || paid != 1 || market.balance() != market.settings.PaygoBlockNanoUsd {
+			tb.Fatalf("%d blocks bound and %d paid, the balance %d", bound, paid, market.balance())
+		}
+	})
+}
+
 // A Team's one period invoice carries its base, its seats and the block, and reaches the Team's own reader too.
 func TestComputePaygoMarketTeamInvoiceCarriesSeatsAndBlocks(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
