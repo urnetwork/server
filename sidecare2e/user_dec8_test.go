@@ -243,9 +243,14 @@ func installUserDec8(ctx context.Context, t testing.TB, spelled *userDec8Harness
 			t.Errorf("ur %v answered %v: %s", args, err, output)
 		}
 	}
-	for _, args := range [][]string{{"install"}, {"install", "--all", "--dry-run"}} {
+	// the list names Claude Code by its settings folder alone, which no unattended install takes
+	for _, listing := range []struct {
+		args []string
+		says string
+	}{{args: []string{"install"}, says: "ur install claude"}, {args: []string{"install", "--all", "--dry-run"}, says: "Nothing set up; nothing written."}} {
+		args := listing.args
 		output, _ := runUserCliWithoutTty(host.cli.command(ctx, executable, args...))
-		if !bytes.Contains(bytes.ToLower(output), []byte("claude")) || bytes.Contains(output, []byte("ur install "+spelled.harness)) || bytes.Contains(output, []byte(spelled.label)) {
+		if !bytes.Contains(output, []byte(listing.says)) || bytes.Contains(output, []byte("ur install "+spelled.harness)) || bytes.Contains(output, []byte(spelled.label)) {
 			t.Errorf("ur %v offers %s: %s", args, spelled.label, output)
 		}
 	}
@@ -671,6 +676,7 @@ func TestE2eUserDec8(t *testing.T) {
 			if status, err := gate.Inbox().Status(approvals[install.harness]); err != nil || status.State != sidecar.ApprovalStatusPending || status.UsedCount != 0 {
 				t.Errorf("%s's outward call stands %+v: %v", install.label, status, err)
 			}
+			closing.Screens().Says("Dana's other device", install.label+"'s turn", dec8Prompt, dec8Asked, dec8Found)
 			closing.Screens().Showed("Dana's other device", install.label+"'s turn", strings.Join(append(slices.Clone(recorded.prompts), string(lookups[0].GetInput()), string(lookups[0].GetOutput())), "\n"))
 		}
 		qualification.checkpoint(t, world)
