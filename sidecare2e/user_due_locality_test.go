@@ -74,6 +74,7 @@ func TestE2eUserDue24(t *testing.T) {
 		app := newDueHostView(t, "build1", build1.openDesk(ctx, t, "due24").app)
 		app.registerKey(t)
 		app.openSessions(ctx, t, build2)
+		app.forgetTasks(t)
 		both := []*dueHostDevice{build1, build2}
 		load := func(host *dueHostDevice, load float64) {
 			t.Helper()
