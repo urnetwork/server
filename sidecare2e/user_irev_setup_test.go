@@ -5,6 +5,7 @@
 package sidecare2e
 
 import (
+	"context"
 	"testing"
 
 	"github.com/urnetwork/sdk"
@@ -16,6 +17,10 @@ import (
 type userReviewSetup struct {
 	// The computers' own settings.
 	device func(*sidecar.SidecarSettings)
+	// The sites the devices reach through a volunteer's exit.
+	sites func(*userPublicNet)
+
+	public *userPublicNet
 }
 
 // Applies the case's settings to one computer's.
@@ -23,6 +28,26 @@ func (self *userReviewSetup) configure(settings *sidecar.SidecarSettings) {
 	if self != nil && self.device != nil {
 		self.device(settings)
 	}
+}
+
+// What the world must know before it stands.
+func (self *userReviewSetup) world(t testing.TB) []func(*WorldSettings) {
+	t.Helper()
+	if self == nil || self.sites == nil {
+		return nil
+	}
+	self.public = newUserPublicNet(t, nil)
+	self.sites(self.public)
+	return []func(*WorldSettings){self.public.configureWorld}
+}
+
+// Opens the exits once the world stands, and answers what closes them.
+func (self *userReviewSetup) start(ctx context.Context, world *World) func() {
+	if self == nil || self.public == nil {
+		return func() {}
+	}
+	self.public.start(ctx, world)
+	return self.public.close
 }
 
 // Chooses an agent's reviewer in the app: what the sheet shows, then the
