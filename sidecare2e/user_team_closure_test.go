@@ -331,7 +331,7 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool, qualifi
 				t.Fatal(err)
 			}
 		}
-		deleted, clients := closeUserTeam9Network(ctx, t, world, space, team, ben)
+		deleted, clients := closeUserTeam9Network(ctx, t, world, space, team, ben, amount)
 		if verifyContinuity {
 			if head, err := model.GetNetworkAclHead(ctx, team.NetworkId); err != nil || head != nil {
 				t.Fatalf("the deleted Team retained its published authorization head: %v", err)
@@ -715,9 +715,10 @@ func refuseUserTeam9Socket(ctx context.Context, t testing.TB, device *sidecart3.
 	})
 }
 
-// Ben deletes the Team in the app. The account of record that owned it goes with it, and its compute balance is closed.
+// Ben deletes the Team in the app. The account of record that owned it goes with it, and its compute balance is closed
+// on forfeited, the part no card gets back.
 func closeUserTeam9Network(ctx context.Context, t testing.TB, world *computeLedgerStripeFixture, space *sdk.NetworkSpace,
-	team *WorldTeam, owner *WorldTeamMember,
+	team *WorldTeam, owner *WorldTeamMember, forfeited int64,
 ) (*model.DeletedNetwork, int64) {
 	t.Helper()
 	claims, err := session.ParseByJwt(ctx, strings.TrimPrefix(owner.Root, "Bearer "))
@@ -745,7 +746,7 @@ func closeUserTeam9Network(ctx context.Context, t testing.TB, world *computeLedg
 		t.Fatalf("Ben's deletion did not remove the Team and its membership: %+v", removed.Error)
 	}
 	account, err := computemodel.ComputeAccountGet(world.env, ctx, team.NetworkId)
-	if err != nil || account == nil || account.State != computemodel.ComputeAccountStateClosed || account.SettledNanoUsd != 0 {
+	if err != nil || account == nil || account.State != computemodel.ComputeAccountStateClosed || account.SettledNanoUsd != forfeited {
 		t.Fatalf("the deletion did not close the Team's compute balance: %+v, %v", account, err)
 	}
 	return &model.DeletedNetwork{NetworkId: team.NetworkId, UserIds: []server.Id{ownerOfRecord}}, clients
