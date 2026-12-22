@@ -123,6 +123,9 @@ func (self *userBot14Dana) writeInstructions(t testing.TB) {
 	if err := command.Wait(); err != nil || !strings.Contains(printed.String(), self.standing) {
 		t.Fatalf("ur harness instructions printed %q, %v", printed.String(), err)
 	}
+	if self.desk.closing != nil {
+		self.desk.closing.Screens().Showed("laptop", "ur harness instructions", printed.String())
+	}
 }
 
 // The agent's files are as they stood, but for what the case itself changed.
@@ -518,9 +521,20 @@ func (self *userBot14Dana) undo(t testing.TB) {
 	})
 }
 
+// The shared close of one of BOT-14's cases at the desk.
+func newUserBot14Close(t *testing.T) *userParDeskClose {
+	t.Helper()
+	return newUserParDeskClose(t, "BOT-14", "default", &userParDeskReads{
+		Once:   "the models' script holds each turn to one request, and a turn left over fails the desk (withUserParDesk)",
+		Money:  "the models run on Dana's own machines and the world has no broker, so nothing can be charged",
+		Record: "Dana's second device opens the signed runs and checks their calls and what was decided in them (userParDesk.recorded)",
+		Screen: "each step compares the phone's card, the app, the console or the program's page with what the agent asked, decided and kept",
+	})
+}
+
 // Dana's words lead each run of hers: what an agent understood of them, what it asks her, and what it keeps.
 func TestE2eUserBot14(t *testing.T) {
-	args := &userParDeskArgs{Who: "dana", Models: userBot14Models(), Device: func(settings *sidecar.SidecarSettings) {
+	args := &userParDeskArgs{Who: "dana", Close: newUserBot14Close(t), Models: userBot14Models(), Device: func(settings *sidecar.SidecarSettings) {
 		settings.Skill.StatusMinInterval = time.Second
 	}}
 	withUserParDesk(t, "BOT-14", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
