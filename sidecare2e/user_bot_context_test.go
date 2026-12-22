@@ -187,8 +187,15 @@ func TestE2eUserBot4(t *testing.T) {
 
 		qualification.checkVaultAt(ctx, t, world, bot4BeforeContinue, phoneView, phoneRecord, sourceView, sourceCalls, bot4SecondAnswer)
 		spec := sidecar.SessionContinueSpec{RunId: sourceRunId, Name: "dana-train-rehearsal", Model: bot4PhoneModel}
-		preview := userBot4Decode[sidecar.SessionContinuePlan](t, func() (string, error) {
-			return phoneView.ContinuePlan(userBot4Json(t, &spec))
+		userBot4HeldByDesktop(ctx, t, phoneView, &spec, desktopId)
+		// Dana closes the conversation at her desk, and the phone sees it free
+		source.Close()
+		var preview *sidecar.SessionContinuePlan
+		awaitPassiveVaultT3(t, ctx, "the desktop's release of its conversation", func(context.Context) (bool, error) {
+			preview = userBot4Decode[sidecar.SessionContinuePlan](t, func() (string, error) {
+				return phoneView.ContinuePlan(userBot4Json(t, &spec))
+			})
+			return !preview.Live, nil
 		})
 		if preview.RunId != sourceRunId || preview.NodeId != tipId || preview.WriterSidecarId != desktopId ||
 			preview.Model != bot4PhoneModel || preview.PreviousModel != bot4DeskModel || preview.PreviousModelHere ||
@@ -293,22 +300,17 @@ func TestE2eUserBot4(t *testing.T) {
 		userBot4CallContains(t, forkCalls[0], []string{bot4FirstAnswer, bot4ForkPrompt}, []string{bot4SecondPrompt, bot4SecondAnswer})
 		qualification.checkVaultAt(ctx, t, world, bot4AfterFork, phoneView, phoneRecord, forkRun, forkCalls, bot4ForkReply)
 
-		// The run view lists signed sessions. Its current SDK has no full-text session search.
-		sizes = userBot4Decode[sidecar.SessionSizes](t, func() (string, error) { return secondView.Runs("{}") })
+		// the app's session search, over what this device holds, answers the conversation the phrase was said in alone
+		found := userBot4Decode[sidecar.SessionSearchResult](t, func() (string, error) {
+			return secondView.SearchRunsForMember(phoneCore.Identity().NetworkId.String(), desktop.MemberId.String(),
+				userBot4Json(t, map[string]string{"query": bot4Phrase}))
+		})
 		var phraseRunIds []sidecar.Id
-		for _, run := range sizes.Runs {
-			view, err := phoneRecord.SessionReader().Open(ctx, vaultId, run.RunId)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if slices.ContainsFunc(view.Nodes, func(node *sidecar.SessionReadNode) bool {
-				return node.Invalid == nil && bytes.Contains(node.Body.GetItem(), []byte(bot4Phrase))
-			}) {
-				phraseRunIds = append(phraseRunIds, run.RunId)
-			}
+		for _, run := range found.Runs {
+			phraseRunIds = append(phraseRunIds, run.RunId)
 		}
-		if !slices.Equal(phraseRunIds, []sidecar.Id{sourceRunId}) {
-			t.Fatal("the phrase did not identify the original signed conversation")
+		if found.Incomplete != nil || !slices.Equal(phraseRunIds, []sidecar.Id{sourceRunId}) {
+			t.Fatalf("the phrase found runs %v, wanted the original conversation %s: %+v", phraseRunIds, sourceRunId, found.Incomplete)
 		}
 
 		if err := secondView.Compact(continuedAgentText, "Keep Dana's rehearsal decision."); err != nil {
@@ -375,6 +377,32 @@ func TestE2eUserBot4(t *testing.T) {
 		userBot4Crash(ctx, t, phone, phoneId, witnessRecord, vaultId)
 		qualification.finish(t, world)
 	})
+}
+
+// While the desktop has the conversation open, the phone's list names it as the one using it, the preview reads live and
+// a continue is refused, so two harnesses never write one run.
+func userBot4HeldByDesktop(ctx context.Context, t testing.TB, phone *sdk.SidecarHarness, spec *sidecar.SessionContinueSpec, desktopId sidecar.Id) {
+	t.Helper()
+	want := []string{"device:" + desktopId.String()}
+	awaitPassiveVaultT3(t, ctx, "the desktop's claim in the phone's session list", func(context.Context) (bool, error) {
+		sizes := userBot4Decode[sidecar.SessionSizes](t, func() (string, error) { return phone.Runs("{}") })
+		at := slices.IndexFunc(sizes.Runs, func(run *sidecar.SessionRunSize) bool { return run.RunId == spec.RunId })
+		if at < 0 {
+			return false, errors.New("the phone's list lost the desktop's conversation")
+		}
+		run := sizes.Runs[at]
+		if run.Open {
+			return false, errors.New("the phone shows the desktop's conversation as its own open one")
+		}
+		return run.ClaimKnown && slices.Equal(run.ClaimedBy, want), nil
+	})
+	held := userBot4Decode[sidecar.SessionContinuePlan](t, func() (string, error) { return phone.ContinuePlan(userBot4Json(t, spec)) })
+	if !held.Live {
+		t.Fatalf("the phone's preview does not show the desktop's open conversation as live: %+v", held)
+	}
+	if runId, err := phone.Continue(userBot4Json(t, spec)); runId != "" || !errors.Is(err, sidecar.ErrSessionContinueLive) {
+		t.Fatalf("the phone continued a conversation the desktop has open: %q, %v", runId, err)
+	}
 }
 
 const (
