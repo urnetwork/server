@@ -720,6 +720,10 @@ func (self *dueHostWorld) openPhone(ctx context.Context, t testing.TB) (*userSdk
 	if _, err := core.ConfigFollower().Client().WaitFor(ctx, owner.Follower().Client().Pin().GetVersion()); err != nil {
 		t.Fatalf("follow Dana's signed network on her phone: %v", err)
 	}
+	// The laptop hands an admitted phone the vault's key a moment later.
+	awaitPassiveVaultT3(t, ctx, "the key of Dana's vault on her phone", func(context.Context) (bool, error) {
+		return core.GkmRepoKeyHeld(self.vaultId), nil
+	})
 	view := newDueHostView(t, "phone", phone.app)
 	view.record = prepareUserBotFileRecord(ctx, t, core)
 	view.registerKey(t)

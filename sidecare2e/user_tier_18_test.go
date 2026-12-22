@@ -5,6 +5,8 @@ package sidecare2e
 
 import (
 	"bytes"
+	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -334,18 +336,38 @@ func (self *tierSite) requireStill(t testing.TB, width int, height int) {
 		pictures = append(pictures, page.draw(`[data-stage-row]`))
 		page.close()
 	}
-	if differ := tierPicturesDiffer(t, pictures[0], pictures[1]); differ != "" {
+	if differ := tierPicturesDiffer(t, pictures[0], pictures[1], tierPictureStep); differ != "" {
 		t.Fatalf("two visits at %d px draw the stack differently: %s", width, differ)
+	}
+	name := fmt.Sprintf("testdata/tier/stack-%d.png", width)
+	differ := "there is none"
+	if baseline, err := tierBaselines.ReadFile(name); err == nil {
+		differ = tierPicturesDiffer(t, baseline, pictures[0], tierBaselineStep)
+	}
+	if differ != "" {
+		// The log is all a container's run leaves, so the picture goes into it.
+		t.Errorf("at %d px the settled stack is not its baseline %s: %s; drawn: %s", width, name, differ, base64.StdEncoding.EncodeToString(pictures[0]))
 	}
 }
 
-// The most a channel of one pixel, of 255, may differ between two drawings of
-// one page: Chromium's rasterizer rounds an edge now one way and now the
-// other. A part that moved, or was missing, differs by far more.
-const tierPictureStep = 2
+// The settled stack at each size, as someone looked at it and found it right.
+// A change to the stack's drawing replaces them.
+//
+//go:embed testdata/tier
+var tierBaselines embed.FS
 
-// Says how two pictures differ, or nothing.
-func tierPicturesDiffer(t testing.TB, first []byte, second []byte) string {
+const (
+	// The most a channel of one pixel, of 255, may differ between two drawings
+	// of one page: Chromium's rasterizer rounds an edge now one way and now the
+	// other. A part that moved, or was missing, differs by far more.
+	tierPictureStep = 2
+	// The same against a baseline, which another machine may have drawn: the
+	// site's own rule for one pixel, 64 over its channels.
+	tierBaselineStep = 21
+)
+
+// Says how two pictures differ by more than step in a channel, or nothing.
+func tierPicturesDiffer(t testing.TB, first []byte, second []byte, step int) string {
 	t.Helper()
 	if bytes.Equal(first, second) {
 		return ""
@@ -365,9 +387,9 @@ func tierPicturesDiffer(t testing.TB, first []byte, second []byte) string {
 	}
 	changed, most := image.Rectangle{}, 0
 	for i, value := range pictures[0].Pix {
-		if step := max(int(value), int(pictures[1].Pix[i])) - min(int(value), int(pictures[1].Pix[i])); tierPictureStep < step {
+		if apart := max(int(value), int(pictures[1].Pix[i])) - min(int(value), int(pictures[1].Pix[i])); step < apart {
 			x, y := i%pictures[0].Stride/4, i/pictures[0].Stride
-			changed, most = changed.Union(image.Rect(x, y, x+1, y+1)), max(most, step)
+			changed, most = changed.Union(image.Rect(x, y, x+1, y+1)), max(most, apart)
 		}
 	}
 	if most == 0 {
