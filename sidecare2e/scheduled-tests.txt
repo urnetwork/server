@@ -613,3 +613,4 @@ user stack default sidecare2e TestE2eUserNotice5
 user stack default sidecare2e TestE2eUserNotice4
 user stack default sidecare2e TestE2eUserNotice3
 user stack default sidecare2e TestE2eUserNotice2
+user stack default sidecare2e TestE2eUserNotice1
