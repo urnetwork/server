@@ -54,6 +54,8 @@ func TestE2eUserPay1Used(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		// Each device's app opens its record and its approvals.
+		userPayBudgetApprovals(ctx, ledger, laptop.device, phone.device)
 		harness, err := laptop.device.Sidecar().Harness()
 		if err != nil {
 			t.Fatal(err)

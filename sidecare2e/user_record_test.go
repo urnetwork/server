@@ -651,7 +651,7 @@ func (self *userRecordHarness) install(ctx context.Context, t testing.TB) {
 	}
 	relay := config.McpServers["ur"]
 	if settings.Model != "personal-model" || config.NumStartups != 7 || relay.Command != self.cli.executable ||
-		!slices.Equal(relay.Args, []string{"mcp", "--agent", "rehearsal", "--instance", self.cli.instance}) {
+		!slices.Equal(relay.Args, []string{"mcp", "--harness", userRecordHarnessName, "--agent", "rehearsal", "--instance", self.cli.instance}) {
 		t.Fatalf("the installer lost the personal settings or wrote the wrong relay argv: %v", relay.Args)
 	}
 	self.config = userRecordInstalledConfig{relay: relay.Command, relayArgs: relay.Args, hookCommands: map[string]string{}}

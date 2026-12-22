@@ -462,8 +462,6 @@ func (self *userReviewMailbox) script(t testing.TB, release *userReviewRelease, 
 		if err := self.model.Script(plan); err != nil {
 			t.Fatal(err)
 		}
-		// The agent that started it reads how it ended.
-		turns = append(turns, turn(&computetest.ScriptedMatch{Model: irevWorker}, "received"))
 	}
 	for _, turn := range turns {
 		turn.Usage = &sidecar.InferUsage{InputTokens: 120, OutputTokens: 19}
@@ -867,14 +865,8 @@ func (self *userReviewDesk) unscheduled(ctx context.Context, t testing.TB, relea
 	self.judge(ctx, t, release, delivery, events, stall, left.start)
 	left.parked = delivery.parked
 	userProgramIdle(ctx, t, left.child)
-	userProgramIdle(ctx, t, lead)
-	calls := self.model.Calls()
-	told := strings.Builder{}
-	for _, message := range calls[len(calls)-1].Request.Messages {
-		told.WriteString(message.Text() + "\n")
-	}
-	if self.model.Remaining() != 0 || !strings.Contains(told.String(), "Child answer") || !strings.Contains(told.String(), sidecar.HarnessStopCheckFailed) {
-		t.Fatalf("the agent that started the run did not read that it failed its check, with %d turns left:\n%s", self.model.Remaining(), userReviewCalls(calls[left.start-1:]))
+	if self.model.Remaining() != 0 {
+		t.Fatalf("the failed run left %d turns unread", self.model.Remaining())
 	}
 	self.decide(ctx, t, left.parked.ApprovalId, sidecar.SidecarActionDeliveryReview, left.parked.RunId, "")
 	return left

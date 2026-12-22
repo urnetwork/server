@@ -380,6 +380,9 @@ func (self *userPlanChat) failed(t testing.TB, ctx context.Context, text string)
 			if reason != sidecar.HarnessStopError || said == "" {
 				t.Fatalf("%s ended %q (%s), having asked %q", self.name, reason, message, said)
 			}
+			if err := self.idle(ctx); err != nil {
+				t.Fatal(err)
+			}
 			return said
 		}
 	}

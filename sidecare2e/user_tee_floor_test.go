@@ -178,7 +178,7 @@ func TestE2eUserTee10(t *testing.T) {
 		agent.requireRefused(ctx, "Run one more.", sidecar.InferErrorTeeUnverified, raised)
 		dana.requireInferRefused(ctx, userTeeModel, sidecar.InferErrorTeeUnverified, raised)
 
-		world.requireScriptSpent()
+		world.requireScriptSpent(0)
 		if calls := dana.modelCalls(ctx); len(calls) != 3 {
 			world.t.Fatalf("the record holds %d model calls, wanted the three answered: %s", len(calls), dana.recordState())
 		}
