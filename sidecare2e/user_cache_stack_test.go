@@ -322,6 +322,14 @@ func (self *cacheStackWorld) addDana(ctx context.Context, name string, count int
 		self.t.Fatal(err)
 	}
 	publishUserDirectDisclosure(self.t, ctx, self.directComputeWorld, callers[0], 2)
+	if self.tee != nil {
+		// the broker follows the newest signed policy, as Dana's devices do
+		newest, err := callers[0].policyDevice.Gate.PolicyCurrent()
+		if err != nil {
+			self.t.Fatal(err)
+		}
+		self.tee.verified.Store(newest)
+	}
 	return callers, records
 }
 
