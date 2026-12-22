@@ -1,0 +1,701 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// Dana's own hosts, for DUE-16 to DUE-24. Every device is enrolled in the
+// hosted world and runs its real Harness, daemon, record and SSH attach
+// endpoint. Four things are stand-ins: each machine's counters (dueHost), the
+// model's words (ScriptedModel), the time the Harness reads, and the bridge
+// that carries a verified flow between two devices, here a loopback socket.
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/creack/pty"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// How often the shared Harness clock catches up with real time.
+const dueClockTick = 20 * time.Millisecond
+
+// The devices one test opens, in order. The first bootstraps the network.
+type dueHostWorldSettings struct {
+	Name    string
+	Hosts   []*dueHostSettings
+	Timeout time.Duration
+	// Each host's scripted model's window in tokens, zero for its default.
+	ContextWindow int64
+	// Whether the network keeps its agents repo, which an agent launched on
+	// another host is checked against.
+	Agents bool
+	// Adjusts one host's Sidecar before it starts.
+	Configure func(host string, settings *sidecar.SidecarSettings)
+}
+
+// The laptop alone, with the spec's five minutes for one leg.
+func defaultDueHostWorldSettings(name string) *dueHostWorldSettings {
+	return &dueHostWorldSettings{Name: name, Hosts: []*dueHostSettings{defaultDueHostSettings("laptop")}, Timeout: 5 * time.Minute}
+}
+
+// One of Dana's hosts.
+type dueHostDevice struct {
+	name    string
+	device  *sidecart3.T3Device
+	host    *dueHost
+	model   *computetest.ScriptedModel
+	harness *sidecar.Harness
+	record  *sidecar.SidecarRecord
+	// The parent of its agents' workspaces.
+	workspaces string
+	links      *dueHostLinks
+}
+
+// The hosted world, Dana's network in it, and her hosts.
+type dueHostWorld struct {
+	settings *dueHostWorldSettings
+	world    *World
+	space    *sdk.NetworkSpace
+	network  *WorldNetwork
+	vaultId  sidecar.Id
+	// Zero unless the settings ask for it.
+	agentsRepoId sidecar.Id
+	clock        *sidecartest.FakeClock
+	started      time.Time
+	hosts        map[string]*dueHostDevice
+	privacy      *sidecartest.PrivacyCapture
+	links        *dueHostLinks
+}
+
+// Opens the world, runs the test and closes everything it opened.
+func runDueHostWorld(t *testing.T, settings *dueHostWorldSettings, run func(testing.TB, context.Context, *dueHostWorld)) {
+	t.Helper()
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		models := map[string]*computetest.ScriptedModel{}
+		for _, host := range settings.Hosts {
+			served := computetest.ScriptedManifestModel(computetest.ScriptedModelDefault)
+			if settings.ContextWindow > 0 {
+				served.ContextWindow = settings.ContextWindow
+			}
+			model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{served}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			models[host.Name] = model
+		}
+		sidecar.UseInferReleaseManifestForTest(t, models[settings.Hosts[0].Name].Manifest())
+		world, space := newUserSdkWorld(t)
+		defer world.Close()
+		defer space.Close()
+		ctx, cancel := world.StepContext(t.Context(), settings.Timeout)
+		defer cancel()
+		self := &dueHostWorld{
+			settings: settings, world: world, space: space, hosts: map[string]*dueHostDevice{},
+			privacy: world.T3().Net().Capture(), links: newDueHostLinks(),
+		}
+		self.started = time.Now().UTC().Truncate(time.Second)
+		self.clock = sidecartest.NewFakeClock(self.started)
+		stop := self.runClock()
+		defer stop()
+
+		hosts := map[string]*dueHost{}
+		names := map[string]string{}
+		for i, host := range settings.Hosts {
+			hosts[host.Name] = newDueHost(host)
+			names[fmt.Sprintf("%s-%d", settings.Name, i)] = host.Name
+		}
+		network, err := world.AddNetwork(ctx, settings.Name, len(settings.Hosts), func(name string, sidecarSettings *sidecar.SidecarSettings) {
+			sidecarSettings.Attest.FetchBaseUrls = nil
+			if sidecarSettings.Harness == nil {
+				sidecarSettings.Harness = sidecar.DefaultHarnessSettings()
+			}
+			sidecarSettings.Harness.SetClockForTest(self.clock)
+			hosts[names[name]].install(sidecarSettings)
+			if settings.Configure != nil {
+				settings.Configure(names[name], sidecarSettings)
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		self.network = network
+		if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
+			t.Fatalf("enable Dana's hosted vault: %v", err)
+		}
+		if self.vaultId, err = createWorldMemberVault(ctx, network); err != nil {
+			t.Fatal(err)
+		}
+		repoIds := []sidecar.Id{self.vaultId}
+		if settings.Agents {
+			registration, err := userBotAgentsClient(t, network.Owner()).RegisterMe(ctx, nil)
+			if err != nil || registration == nil {
+				t.Fatalf("prepare Dana's agents repo: %v", err)
+			}
+			self.agentsRepoId = registration.AgentsRepoId
+			repoIds = append(repoIds, self.agentsRepoId)
+		}
+		awaitWorldRepoKeys(t, ctx, world, network, repoIds...)
+		for i, host := range settings.Hosts {
+			self.hosts[host.Name] = self.openHost(ctx, t, host.Name, network.Clients[i], hosts[host.Name], models[host.Name])
+		}
+		run(t, ctx, self)
+	})
+}
+
+// Keep the Harness's clock moving at the real pace between the test's jumps,
+// so a wait on it behaves as on a person's machine.
+func (self *dueHostWorld) runClock() func() {
+	done, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		ticker := time.NewTicker(dueClockTick)
+		defer ticker.Stop()
+		last := time.Now()
+		for {
+			select {
+			case <-ticker.C:
+				now := time.Now()
+				self.clock.Advance(now.Sub(last))
+				last = now
+			case <-done:
+				return
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-stopped
+	}
+}
+
+// Move the Harness's clock on to minute, counted from the world's start or
+// from at. It never moves back.
+func (self *dueHostWorld) minute(at time.Time, minute int) {
+	self.clock.AdvanceTo(at.Add(time.Duration(minute) * time.Minute))
+}
+
+// The device's real Harness over its enrolled Sidecar, vault and model.
+func (self *dueHostWorld) openHost(ctx context.Context, t testing.TB, name string, device *sidecart3.T3Device,
+	host *dueHost, model *computetest.ScriptedModel) *dueHostDevice {
+	t.Helper()
+	core := device.Sidecar()
+	opened := &dueHostDevice{name: name, device: device, host: host, model: model, workspaces: t.TempDir(), links: self.links}
+	opened.record = prepareUserBotFileRecord(ctx, t, core)
+	if self.settings.Agents {
+		userBotAgentsClient(t, device)
+		if _, err := core.AgentStatus(); err != nil {
+			t.Fatalf("open the %s's agent status: %v", name, err)
+		}
+	}
+	if err := core.SetInferLocalEngine(model); err != nil {
+		t.Fatal(err)
+	}
+	harness, err := core.Harness()
+	if err != nil {
+		t.Fatal(err)
+	}
+	harness.SetHost(userBotFileWorkspace(opened.workspaces))
+	opened.harness = harness
+	return opened
+}
+
+// The device's id.
+func (self *dueHostDevice) id() sidecar.Id { return self.device.Sidecar().Identity().SidecarId }
+
+// The agent the person's surface opened on this host.
+func (self *dueHostDevice) agent(t testing.TB, agentId string) sidecar.HarnessAgent {
+	t.Helper()
+	return userBotFileAgent(t, self.device.Sidecar(), agentId)
+}
+
+// Dana's desktop app and her terminal, both over the host's one daemon.
+type dueHostDesk struct {
+	app *sdk.Sidecar
+	cli *userGatewayCli
+}
+
+// Start the daemon `ur daemon` runs for this device, then open both surfaces.
+func (self *dueHostDevice) openDesk(ctx context.Context, t testing.TB, instance string) *dueHostDesk {
+	t.Helper()
+	executable := os.Getenv("UR_START3_CLI")
+	if executable == "" {
+		t.Skip("requires the built ur CLI in UR_START3_CLI")
+	}
+	directory, err := os.MkdirTemp("", "due-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(directory) })
+	state := filepath.Join(directory, "state", "ur", instance)
+	for _, path := range []string{state, filepath.Join(directory, "ur")} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{
+		Instance: instance, Home: directory, StateDirectory: state, Version: sidecar.Version,
+		SocketPath: filepath.Join(directory, "ur", instance+".sock"), Local: sidecar.DefaultSidecarSettings().LocalSettings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	core := self.device.Sidecar()
+	if err := daemon.AddSidecar(core.Identity().NetworkId, core); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range sidecar.HarnessDaemonMethods() {
+		if err := daemon.RegisterMethod(method); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- daemon.Run() }()
+	t.Cleanup(func() {
+		daemon.Close()
+		if err := <-done; err != nil {
+			t.Errorf("close the %s daemon: %v", self.name, err)
+		}
+	})
+	t.Setenv("XDG_RUNTIME_DIR", directory)
+	settings := sdk.DefaultSidecarSettings()
+	settings.Instance = instance
+	app, err := sdk.NewSidecarRemote(nil, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Close)
+	return &dueHostDesk{app: app, cli: &userGatewayCli{executable: executable, home: directory, instance: instance, env: []string{
+		"HOME=" + directory, "XDG_RUNTIME_DIR=" + directory, "XDG_STATE_HOME=" + filepath.Join(directory, "state"),
+		"XDG_CONFIG_HOME=" + directory, "UR_INSTANCE=" + instance, "TERM=dumb",
+	}}}
+}
+
+// Run ur in a terminal and answer yes to prompt, or to nothing where prompt
+// is empty. The answer is what the terminal showed.
+func (self *dueHostDesk) terminal(ctx context.Context, t testing.TB, prompt string, args ...string) string {
+	t.Helper()
+	command := self.cli.command(ctx, self.cli.executable, args...)
+	terminal, err := pty.Start(command)
+	if err != nil {
+		t.Fatalf("open a terminal for ur %v: %v", args, err)
+	}
+	defer terminal.Close()
+	var shown bytes.Buffer
+	answered := prompt == ""
+	buffer := make([]byte, 4096)
+	for {
+		n, readErr := terminal.Read(buffer)
+		shown.Write(buffer[:n])
+		if !answered && strings.Contains(shown.String(), prompt) {
+			if _, err := terminal.WriteString("y\n"); err != nil {
+				command.Process.Kill()
+				command.Wait()
+				t.Fatalf("answer ur %v: %v", args, err)
+			}
+			answered = true
+		}
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) && !errors.Is(readErr, syscall.EIO) {
+				command.Process.Kill()
+				command.Wait()
+				t.Fatalf("read ur %v: %v", args, readErr)
+			}
+			break
+		}
+	}
+	if err := command.Wait(); err != nil || !answered {
+		t.Fatalf("ur %v ended without its confirmation or failed: %v\n%s", args, err, shown.String())
+	}
+	return strings.ReplaceAll(shown.String(), "\r\n", "\n")
+}
+
+// One surface's Harness view and every event it was delivered, in order.
+type dueHostView struct {
+	name string
+	view *sdk.SidecarHarness
+	// The device's own signed replica of the vault, where it holds one.
+	record *sidecar.SidecarRecord
+
+	stateLock sync.Mutex
+	events    []*sidecar.HarnessEvent
+	invalid   error
+	changed   chan struct{}
+}
+
+// Open the app's Harness and listen before anything runs.
+func newDueHostView(t testing.TB, name string, app *sdk.Sidecar) *dueHostView {
+	t.Helper()
+	view, err := app.NewHarness("{}")
+	if err != nil {
+		t.Fatalf("open the Harness on the %s: %v", name, err)
+	}
+	self := &dueHostView{name: name, view: view, changed: make(chan struct{})}
+	subscription := view.AddListener(userBotFileListener(self.take))
+	t.Cleanup(subscription.Close)
+	return self
+}
+
+// Keep one delivered event and wake whoever waits.
+func (self *dueHostView) take(line string) {
+	event := &sidecar.HarnessEvent{}
+	err := json.Unmarshal([]byte(line), event)
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if err != nil {
+		self.invalid = errors.Join(self.invalid, err)
+	} else {
+		self.events = append(self.events, event)
+	}
+	close(self.changed)
+	self.changed = make(chan struct{})
+}
+
+// Every event so far of one type.
+func (self *dueHostView) eventsOf(kind sidecar.HarnessEventType) []*sidecar.HarnessEvent {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.eventsOfWithLock(kind)
+}
+
+// See eventsOf.
+func (self *dueHostView) eventsOfWithLock(kind sidecar.HarnessEventType) []*sidecar.HarnessEvent {
+	var events []*sidecar.HarnessEvent
+	for _, event := range self.events {
+		if event.Type == kind {
+			events = append(events, event)
+		}
+	}
+	return events
+}
+
+// Wait until this surface showed count events of kind, and return them all.
+func (self *dueHostView) await(ctx context.Context, t testing.TB, kind sidecar.HarnessEventType, count int) []*sidecar.HarnessEvent {
+	t.Helper()
+	return self.awaitWhere(ctx, t, fmt.Sprintf("%d %s events", count, kind), func(event *sidecar.HarnessEvent) bool { return event.Type == kind }, count)
+}
+
+// Wait until count of this surface's events match, and return the matches.
+func (self *dueHostView) awaitWhere(ctx context.Context, t testing.TB, what string, match func(*sidecar.HarnessEvent) bool, count int) []*sidecar.HarnessEvent {
+	t.Helper()
+	for {
+		self.stateLock.Lock()
+		var events []*sidecar.HarnessEvent
+		types := map[sidecar.HarnessEventType]int{}
+		for _, event := range self.events {
+			types[event.Type]++
+			if match(event) {
+				events = append(events, event)
+			}
+		}
+		invalid, changed := self.invalid, self.changed
+		self.stateLock.Unlock()
+		if invalid != nil {
+			t.Fatalf("the %s received an unreadable event: %v", self.name, invalid)
+		}
+		if len(events) >= count {
+			return events
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatalf("the %s never showed %s, it has %d and received %v: %v", self.name, what, len(events), types, ctx.Err())
+		}
+	}
+}
+
+// The run card this surface shows.
+func (self *dueHostView) card(t testing.TB, agentId string) *sidecar.HarnessRunCard {
+	t.Helper()
+	text, err := self.view.RunCard(agentId)
+	if err != nil {
+		t.Fatalf("open the run card on the %s: %v", self.name, err)
+	}
+	card := &sidecar.HarnessRunCard{}
+	if err := json.Unmarshal([]byte(text), card); err != nil {
+		t.Fatal(err)
+	}
+	return card
+}
+
+// Register the device's attach key as its person does, from the shown preview.
+func (self *dueHostView) registerKey(t testing.TB) {
+	t.Helper()
+	text, err := self.view.PreviewRemoteKey()
+	if err != nil {
+		t.Fatalf("preview the %s's attach key: %v", self.name, err)
+	}
+	var key sidecar.HarnessRemoteKeyPreview
+	if err := json.Unmarshal([]byte(text), &key); err != nil {
+		t.Fatal(err)
+	}
+	if err := self.view.RegisterRemoteKey(key.Reference, true); err != nil {
+		t.Fatalf("register the %s's attach key: %v", self.name, err)
+	}
+}
+
+// The person's private links between her devices. One address per device,
+// reached only by a dial that names its own caller, as the bridge's flow does.
+type dueHostLinks struct {
+	stateLock sync.Mutex
+	endpoints map[sidecar.Id]*dueHostEndpoint
+	bytes     int64
+}
+
+// One device's served address.
+type dueHostEndpoint struct {
+	core   *sidecar.Sidecar
+	asleep bool
+	conns  map[net.Conn]bool
+	served *sidecar.SshDeviceEndpoint
+	// Closed by the one dial a test asked to have refused.
+	refused chan struct{}
+}
+
+// One accepted connection and the device at its other end.
+type dueHostConn struct {
+	net.Conn
+	links     *dueHostLinks
+	networkId sidecar.Id
+	caller    sidecar.Id
+}
+
+// Count what crosses, so a test can tell that a link carried its samples.
+func (self *dueHostConn) Write(data []byte) (int, error) {
+	n, err := self.Conn.Write(data)
+	self.links.stateLock.Lock()
+	self.links.bytes += int64(n)
+	self.links.stateLock.Unlock()
+	return n, err
+}
+
+var errDueHostUnreachable = errors.New("the scripted device does not answer")
+
+// No device is reachable until it is joined.
+func newDueHostLinks() *dueHostLinks {
+	return &dueHostLinks{endpoints: map[sidecar.Id]*dueHostEndpoint{}}
+}
+
+// Make core reachable by Dana's other devices, and let it dial them.
+func (self *dueHostLinks) join(t testing.TB, core *sidecar.Sidecar) {
+	t.Helper()
+	identity := core.Identity()
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.endpoints[identity.SidecarId] = &dueHostEndpoint{core: core, conns: map[net.Conn]bool{}}
+	}()
+	remove, err := core.InstallSshRoster(self.dialFrom(identity.SidecarId), nil, nil)
+	if err != nil {
+		t.Fatalf("open the device's attach roster: %v", err)
+	}
+	t.Cleanup(remove)
+}
+
+// A sleeping device drops its connections and takes no new one. The answer is
+// how many it dropped.
+func (self *dueHostLinks) sleep(device sidecar.Id, asleep bool) int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	endpoint := self.endpoints[device]
+	endpoint.asleep = asleep
+	if !asleep {
+		return 0
+	}
+	dropped := len(endpoint.conns)
+	for conn := range endpoint.conns {
+		conn.Close()
+		delete(endpoint.conns, conn)
+	}
+	return dropped
+}
+
+// Refuse the next dial to device, and close the returned channel once it was.
+func (self *dueHostLinks) refuse(device sidecar.Id) <-chan struct{} {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	refused := make(chan struct{})
+	self.endpoints[device].refused = refused
+	return refused
+}
+
+// The receiving device takes the caller from the connection it was handed.
+func (self *dueHostLinks) flow(ctx context.Context, conn net.Conn) (sidecar.Id, sidecar.AclSubject, error) {
+	bound, ok := conn.(*dueHostConn)
+	if !ok || ctx.Err() != nil {
+		return sidecar.Id{}, sidecar.AclSubject{}, errDueHostUnreachable
+	}
+	return bound.networkId, sidecar.AclSidecarSubject(bound.caller), nil
+}
+
+// The endpoint a connected device serves, opened on its first connection.
+func (self *dueHostLinks) endpoint(device sidecar.Id) (*dueHostEndpoint, error) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	endpoint := self.endpoints[device]
+	if endpoint == nil || endpoint.asleep {
+		return nil, errDueHostUnreachable
+	}
+	if endpoint.refused != nil {
+		close(endpoint.refused)
+		endpoint.refused = nil
+		return nil, errDueHostUnreachable
+	}
+	if endpoint.served == nil {
+		served, err := endpoint.core.NewSshDeviceEndpoint(self.flow)
+		if err != nil {
+			return nil, err
+		}
+		endpoint.served = served
+	}
+	return endpoint, nil
+}
+
+// One caller's dial. Both ends live in this process.
+func (self *dueHostLinks) dialFrom(caller sidecar.Id) sidecar.SshDeviceDial {
+	return func(ctx context.Context, networkId sidecar.Id, device sidecar.Id) (net.Conn, error) {
+		endpoint, err := self.endpoint(device)
+		if err != nil {
+			return nil, err
+		}
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return nil, err
+		}
+		defer listener.Close()
+		client, err := (&net.Dialer{}).DialContext(ctx, "tcp", listener.Addr().String())
+		if err != nil {
+			return nil, err
+		}
+		server, err := listener.Accept()
+		if err != nil {
+			client.Close()
+			return nil, err
+		}
+		bound := &dueHostConn{Conn: server, links: self, networkId: networkId, caller: caller}
+		self.stateLock.Lock()
+		if endpoint.asleep {
+			self.stateLock.Unlock()
+			client.Close()
+			server.Close()
+			return nil, errDueHostUnreachable
+		}
+		endpoint.conns[server] = true
+		self.stateLock.Unlock()
+		go func() {
+			defer func() {
+				self.stateLock.Lock()
+				delete(endpoint.conns, server)
+				self.stateLock.Unlock()
+			}()
+			endpoint.served.Serve(context.WithoutCancel(ctx), bound)
+		}()
+		return client, nil
+	}
+}
+
+// Dana's phone, admitted to her network, with its attach key registered and
+// its private links open.
+func (self *dueHostWorld) openPhone(ctx context.Context, t testing.TB) (*userSdkPhone, *dueHostView) {
+	t.Helper()
+	phone := openUserSdkPhone(ctx, t, self.space, self.network.NetworkId, self.network.OwnerUserId, sdk.SidecarComponentEvs)
+	t.Cleanup(func() { phone.close(t) })
+	owner := self.network.Owner()
+	userFindAdmitPhone(ctx, t, owner, phone.app)
+	core := phone.app.Core()
+	if _, err := core.ConfigFollower().Client().WaitFor(ctx, owner.Follower().Client().Pin().GetVersion()); err != nil {
+		t.Fatalf("follow Dana's signed network on her phone: %v", err)
+	}
+	view := newDueHostView(t, "phone", phone.app)
+	view.record = prepareUserBotFileRecord(ctx, t, core)
+	view.registerKey(t)
+	self.links.join(t, core)
+	return phone, view
+}
+
+// Attach the phone to the run the host shows, and watch it.
+func (self *dueHostView) attach(ctx context.Context, t testing.TB, host *dueHostDevice, agent sidecar.HarnessAgent) {
+	t.Helper()
+	name := "device:" + host.id().String()
+	attached, err := self.view.Attach(name, agent.Run().Id().String())
+	if err != nil {
+		t.Fatalf("attach the %s to the %s: %v", self.name, host.name, err)
+	}
+	if attached != agent.Id().String() {
+		t.Fatalf("the %s attached to agent %s, want %s", self.name, attached, agent.Id())
+	}
+	if err := self.view.Watch(name, "{}"); err != nil {
+		t.Fatalf("watch the %s from the %s: %v", host.name, self.name, err)
+	}
+}
+
+// Open the private control link to one of Dana's other hosts and show here
+// everything its agents do.
+func (self *dueHostView) manage(t testing.TB, host *dueHostDevice) string {
+	t.Helper()
+	name := "device:" + host.id().String()
+	if err := self.view.Manage(name); err != nil {
+		t.Fatalf("manage the %s from the %s: %v", host.name, self.name, err)
+	}
+	if err := self.view.Watch(name, `{"level":"all"}`); err != nil {
+		t.Fatalf("watch the %s from the %s: %v", host.name, self.name, err)
+	}
+	return name
+}
+
+// Wait until count calls of the run have been shown waiting for resource on
+// host, each by a wait event of row K-97 with cause host.
+func (self *dueHostView) awaitHostWaits(ctx context.Context, t testing.TB, host *dueHostDevice, resource string, after, count int) {
+	t.Helper()
+	on := "host " + host.id().String() + ": " + resource
+	self.awaitWhere(ctx, t, fmt.Sprintf("%d waits for %s", after+count, on), func(event *sidecar.HarnessEvent) bool {
+		return dueHostWait(event, on)
+	}, after+count)
+}
+
+// How many waits for resource on host this surface has shown so far.
+func (self *dueHostView) hostWaits(host *dueHostDevice, resource string) int {
+	on := "host " + host.id().String() + ": " + resource
+	count := 0
+	for _, event := range self.eventsOf(sidecar.HarnessEventWait) {
+		if dueHostWait(event, on) {
+			count++
+		}
+	}
+	return count
+}
+
+// The start of one capacity wait that names on.
+func dueHostWait(event *sidecar.HarnessEvent, on string) bool {
+	record := event.Wait()
+	return record != nil && record.Phase == sidecar.HarnessWaitPhaseStart && record.Row == "K-97" &&
+		record.Cause == sidecar.HarnessWaitHost && record.On == on
+}
+
+// Move the Harness's clock past one sampling interval, and wait until host
+// was read at the new time and the read changed its Harness.
+func (self *dueHostWorld) sample(ctx context.Context, t testing.TB, host *dueHostDevice) {
+	t.Helper()
+	// The second read proves that the first was handed on.
+	for range 2 {
+		count := host.host.measureCount()
+		self.clock.Advance(sidecar.DefaultHarnessSettings().Hosts.SampleInterval)
+		host.host.awaitMeasure(ctx, t, count)
+	}
+}
