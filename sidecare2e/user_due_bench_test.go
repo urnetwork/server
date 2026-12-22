@@ -399,7 +399,7 @@ func (self *due29Bench) trial(ctx context.Context, trial harnessbench.DeadlineTr
 			watch.add(event)
 		},
 	}
-	spec := &sidecar.HarnessAgentSpec{Name: "bench", Model: self.model.name + "-off", Tools: []string{"read", "write", sidecar.AgentToolWorkPlan}}
+	spec := &sidecar.HarnessAgentSpec{Name: "bench", Model: "local-" + self.model.name + "-off", Tools: []string{"read", "write", sidecar.AgentToolWorkPlan}}
 	workspace, profile := "", harnessbench.ProfileLocal
 	if due29Enclave(trial.Trial.TaskId) {
 		container, held := self.container(directory)

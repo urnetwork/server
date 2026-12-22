@@ -31,6 +31,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
 	computemodel "github.com/urnetwork/sidecar/model"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/work"
 
 	"github.com/urnetwork/server"
@@ -448,6 +449,16 @@ func (self *userTierStorageOwner) createRepo(ctx context.Context, name string) s
 	userStoreCatchUp(ctx, self.t, self.phone)
 	awaitWorldRepoKeys(self.t, ctx, self.world.World, self.network, repoId)
 	return repoId
+}
+
+// Creates a repo at the laptop, which alone may delete it: a repo's admin is the device that made it.
+func (self *userTierStorageOwner) createLaptopRepo(ctx context.Context) sidecar.Id {
+	self.t.Helper()
+	repo, err := self.network.CreateRepo(ctx, self.laptop, protocol.RepoKind_REPO_KIND_GENERAL)
+	if err != nil {
+		self.t.Fatalf("create a repo at the laptop: %v", err)
+	}
+	return repo.RepoId()
 }
 
 // The network holds one storage reserve: amount set aside for held bytes, of which the hours have drawn so far.

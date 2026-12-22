@@ -183,6 +183,7 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 	worldSettings.NetworkCount = 0
 	worldSettings.T3 = sidecart3.DefaultT3WorldSettings()
 	worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
+	worldSettings.CaseClose = caseCloseRunning.Load()
 	for _, configure := range settings.Configure {
 		configure(worldSettings)
 	}
