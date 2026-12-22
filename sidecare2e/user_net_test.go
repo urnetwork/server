@@ -101,7 +101,7 @@ func TestE2eUserNet3(t *testing.T) {
 		// With a network's first bridge each device's own listing says it stands before anybody asks for anything.
 		case3.openOnly(ctx, t, open)
 		for _, native := range []*userVariantNative{laptop, target} {
-			awaitUserNetListing(ctx, t, native, []string{"(enforcing_document)", "  block      100."})
+			awaitUserNetListing(ctx, t, native, []string{"(enforcing_doc)", "  block      100."})
 		}
 
 		// 1. Ben maps a port of his laptop to a program he runs, which the network's policy lets its people reach.
@@ -354,7 +354,7 @@ func TestE2eUserNet2(t *testing.T) {
 			`{ "src": ["autogroup:member"], "dst": ["ip:192.168.0.0/16"], "allow": ["route"], "approver": ["autogroup:admin"], "maxExpiry": "30d" }`,
 		), office1, office2, home)
 		for _, native := range []*userVariantNative{office1, office2, home} {
-			awaitUserNetListing(ctx, t, native, []string{"(enforcing_document)", "  block      100."})
+			awaitUserNetListing(ctx, t, native, []string{"(enforcing_doc)", "  block      100."})
 		}
 		route := func(prefix string, office *userVariantNative, state string) string {
 			owner := office.Binding.SidecarId.String()
