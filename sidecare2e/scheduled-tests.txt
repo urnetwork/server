@@ -416,6 +416,7 @@ user stack default sidecare2e TestE2eUserTmpl15
 user stack default sidecare2e TestE2eUserTier6 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier6X402 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier7 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier8 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier9 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier9EarlyEnds tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst1 tags=sidecar_native_s5
@@ -485,3 +486,4 @@ user stack default sidecare2e TestE2eUserHuman7Presence
 user stack default sidecare2e TestE2eUserHuman8
 user stack default sidecare2e TestE2eUserHuman9Unattended
 user stack default sidecare2e TestE2eUserHuman10Service
+user stack default sidecare2e TestE2eUserTier10 tags=sidecar_native_s5
