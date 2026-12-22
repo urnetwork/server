@@ -1,4 +1,4 @@
-//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // What a plan case's last scan reads of a device that is an app the SDK opened. The T3 world keeps only the logs of the
 // devices it enrolls itself, and their stores are in memory.

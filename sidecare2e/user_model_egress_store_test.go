@@ -33,6 +33,11 @@ func (self *userPlanNasStore) start(t testing.TB, ctx context.Context) {
 }
 
 // See userPlanStore.
+func (self *userPlanNasStore) readsOn() bool {
+	return false
+}
+
+// See userPlanStore.
 func (self *userPlanNasStore) requireAway(t testing.TB, err error) {
 	t.Helper()
 	if !errors.Is(err, sidecar.ErrEvsHolderOffline) {

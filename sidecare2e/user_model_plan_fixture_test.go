@@ -230,6 +230,8 @@ type userPlanStore interface {
 	start(t testing.TB, ctx context.Context)
 	// What a device's read answers while it is away.
 	requireAway(t testing.TB, err error)
+	// Whether a device reads its own content all the same, from a store of its own.
+	readsOn() bool
 }
 
 // The hosted store: api's evs block.
@@ -255,6 +257,11 @@ func (self *userPlanHostedStore) start(t testing.TB, ctx context.Context) {
 	if self.world.Block(WorldBlockEvs).RunCount() != 2 {
 		t.Fatal("storage did not come back once")
 	}
+}
+
+// See userPlanStore.
+func (self *userPlanHostedStore) readsOn() bool {
+	return false
 }
 
 // See userPlanStore.
@@ -981,7 +988,7 @@ func readUserPlanQualification(t *testing.T, name string, checkpoints int, varia
 }
 
 // Takes storage away at the checkpoint this seed names and brings it back: device reads its person's logins before,
-// is refused meanwhile, and reads the same ones after.
+// meets the outage as its store has it, and reads the same ones after.
 func (self *userPlanQualification) at(t testing.TB, ctx context.Context, world *userPlanWorld, checkpoint int, device *userPlanDevice) {
 	t.Helper()
 	if self == nil || !self.chaos || self.checkpoint != checkpoint {
@@ -998,10 +1005,12 @@ func (self *userPlanQualification) at(t testing.TB, ctx context.Context, world *
 	world.store.stop(t)
 	var body bytes.Buffer
 	_, err = evs.Repo(vault).ReadHead(ctx, &sidecar.EvsReadArgs{Path: sidecar.MemberHarnessConfigPath, Fresh: true, MaxByteCount: 1024 * 1024}, &body)
-	if err == nil || body.Len() != 0 {
+	if readsOn := world.store.readsOn(); (err == nil) != readsOn || (body.Len() != 0) != readsOn {
 		t.Fatalf("a read answered %d bytes with storage away: %v", body.Len(), err)
 	}
-	world.store.requireAway(t, err)
+	if err != nil {
+		world.store.requireAway(t, err)
+	}
 	world.store.start(t, ctx)
 	userRecoveryWait(ctx, t, "the same logins after the outage", func() (bool, error) {
 		after, err := device.Sidecar().PlanViews(ctx)

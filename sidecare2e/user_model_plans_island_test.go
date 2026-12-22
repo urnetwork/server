@@ -14,10 +14,19 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// Each device's own store. URnetwork's storage has no part in it, so an island reads on while that is away.
+type userPlanIslandStore struct{ userPlanHostedStore }
+
+// See userPlanStore.
+func (self *userPlanIslandStore) readsOn() bool {
+	return true
+}
+
 // MODEL-7 on Community with no shared store, where each device is an island. Dana signs in on her laptop, her phone is
 // offered nothing of that login and signs in for itself, each renews its own, and ending one leaves the other.
 func TestE2eUserModel7Island(t *testing.T) {
 	requireUserSdkFixture(t)
+	qualification := readUserPlanQualification(t, "MODEL-7", 1, "default")
 	executable := buildUserGatewayUr(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		var plans *userPlanWorld
@@ -47,6 +56,7 @@ func TestE2eUserModel7Island(t *testing.T) {
 			t.Fatal(err)
 		}
 		plans = newUserPlanWorld(t, ctx, newDirectComputeWorld(t, ctx, compute))
+		plans.store = &userPlanIslandStore{userPlanHostedStore{world: home.World}}
 		home.SignUp(ctx, t)
 		apps, islands := []*sdk.Sidecar{}, []*userPlanDevice{}
 		for _, name := range names {
@@ -125,6 +135,7 @@ func TestE2eUserModel7Island(t *testing.T) {
 			t.Fatalf("the company's logins for two islands: %+v", grants)
 		}
 		answer("with a login each", laptop, phone)
+		qualification.at(t, ctx, plans, 0, laptop)
 
 		// Each renews its own, and neither presents the other's token.
 		renewed := userPlanRenewals(issuer)
@@ -149,6 +160,7 @@ func TestE2eUserModel7Island(t *testing.T) {
 			t.Fatal("a plan's call reached the broker")
 		}
 		plans.checkUnnamed(t)
-		plans.checkTokens(t, map[string][]byte{})
+		plans.checkTokens(t)
+		qualification.complete()
 	})
 }
