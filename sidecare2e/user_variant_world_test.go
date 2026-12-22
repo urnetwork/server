@@ -44,6 +44,7 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // Dana's two `ur` devices, as the front's log names them.
@@ -200,21 +201,21 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 		worldSettings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
 		// Community's rules at api, which are off by default and which no block's config turns on: without them the
 		// exchange looks for this network's log at api and gives its devices no token. Restored once the world closed.
-		t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
+		userVariantCleanup(t, model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
 	}
 	world := NewWorld(t, worldSettings)
-	t.Cleanup(world.Close)
+	userVariantCleanup(t, world.Close)
 	if err := ingress.serve(world.T3().Api().Transport(), world.T3().Exchange().PlatformUrl()); err != nil {
 		t.Fatal(err)
 	}
 
 	// a url-only space otherwise looks for extenders in public DNS
 	previousExtenders := sdk.SetExtenderNetworkClientEnabled(false)
-	t.Cleanup(func() { sdk.SetExtenderNetworkClientEnabled(previousExtenders) })
+	userVariantCleanup(t, func() { sdk.SetExtenderNetworkClientEnabled(previousExtenders) })
 	strategy := connect.DefaultClientStrategySettings()
 	strategy.EnableResilient = false
 	space := sdk.NewNetworkSpaceWithUrls(t.Context(), client.ApiUrl, client.PlatformUrl, strategy)
-	t.Cleanup(space.Close)
+	userVariantCleanup(t, space.Close)
 	return &userVariantWorld{World: world, Space: space, Settings: settings, Ingress: ingress, Now: time.Now, binary: binary, mailbox: newUserStart1SignupMailbox(t)}
 }
 
@@ -385,7 +386,7 @@ func (self *userVariantWorld) newApp(ctx context.Context, t testing.TB) *userSdk
 		components = append(components, sdk.SidecarComponentSockets)
 	}
 	phone := newUserSdkPhone(ctx, t, self.Space, self.Credential, openApp, components...)
-	t.Cleanup(func() { phone.close(t) })
+	userVariantCleanup(t, func() { phone.close(t) })
 	return phone
 }
 
@@ -505,15 +506,23 @@ func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name 
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	userVariantCleanup(t, func() { os.RemoveAll(dir) })
 	native := &userVariantNative{Name: name, world: self, profile: &s5NativeUr{binary: self.binary, dir: dir, log: filepath.Join(dir, "daemon.log"), env: []string{
 		"PATH=" + writeUserVariantServiceManager(t, dir) + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TMPDIR=" + dir, "UR_INSTANCE=s5",
 		"XDG_RUNTIME_DIR=" + dir, "XDG_STATE_HOME=" + dir, "XDG_CONFIG_HOME=" + dir, "XDG_CACHE_HOME=" + dir,
 		"HTTPS_PROXY=" + self.Ingress.proxyFor(t, name), connect.ExtraRootCAFileEnv + "=" + self.Ingress.RootPath,
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + filepath.Join(dir, "no-session-bus"),
 	}}}
+	if caseCloseRunning.Load() != nil {
+		// what the device's daemon logs is looked through with the rest of the case, and may hold no word of Dana's either
+		self.World.T3().Net().Capture().AddSource(func() []*sidecartest.PrivacyItem {
+			return []*sidecartest.PrivacyItem{{Class: sidecartest.PrivacyClassLog, Name: name + "'s `ur` daemon", Open: func() (io.ReadCloser, error) {
+				return os.Open(native.profile.log)
+			}}}
+		})
+	}
 	native.Start(ctx, t)
-	t.Cleanup(func() { native.close() })
+	userVariantCleanup(t, func() { native.close() })
 	return native
 }
 
@@ -741,7 +750,7 @@ func (self *userVariantNative) Terminal(ctx context.Context, t testing.TB, argum
 	terminal := &userVariantTerminal{t: t, native: self, name: fmt.Sprintf("ur %s on the %s", strings.Join(arguments, " "), self.Name), ctx: callCtx,
 		command: command, file: file, done: make(chan struct{}), changed: make(chan struct{}, 1)}
 	go terminal.read()
-	t.Cleanup(func() {
+	userVariantCleanup(t, func() {
 		cancel()
 		<-terminal.done
 	})
