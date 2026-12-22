@@ -225,24 +225,24 @@ func TestE2eReleaseKitBoundsEveryDownload(t *testing.T) {
 	byteCount := int64(len(second.Files[archive]))
 	const kept = "before it was verified, and ur stopped reading there"
 	for _, test := range []struct {
-		fault computetest.FakeFileFault
+		fault *computetest.FakeFileFault
 		name  string
 		// what ur update and install.sh say of it; install.sh reads no ML-DSA-87 signature and no key statement
 		update  string
 		install string
 	}{
-		{computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, "latest.json", "latest.json passed its limit of 64 KiB " + kept, "latest.json exceeds its limit of 65536 bytes"},
-		{computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, "SHA256SUMS", "SHA256SUMS passed its limit of 1 MiB " + kept, "SHA256SUMS exceeds its limit of 1048576 bytes"},
-		{computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, "SHA256SUMS.sig", "SHA256SUMS.sig passed its limit of 16 KiB " + kept, "SHA256SUMS.sig exceeds its limit of 16384 bytes"},
-		{computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, "SHA256SUMS.mldsa", "SHA256SUMS.mldsa passed its limit of 16 KiB " + kept, ""},
-		{computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, "release-keys-2.json", "release-keys-2.json passed its limit of 64 KiB " + kept, ""},
-		{computetest.FakeFileFault{Kind: computetest.FakeFilePadded, ByteCount: 4096}, archive, archive + " passed its listed size, ", archive + " exceeds its limit of "},
-		{computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, archive, archive + " passed its listed size, ", archive + " exceeds its limit of "},
-		{computetest.FakeFileFault{Kind: computetest.FakeFileShort, At: byteCount - 1}, archive, archive + " does not match its signed sum", archive + " does not match ur " + releaseKitSecond + "'s signed SHA256SUMS"},
-		{computetest.FakeFileFault{Kind: computetest.FakeFileCut, At: byteCount / 2}, archive, "cannot download " + archive, "cannot download " + archive},
+		{&computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, "latest.json", "latest.json passed its limit of 64 KiB " + kept, "latest.json exceeds its limit of 65536 bytes"},
+		{&computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, "SHA256SUMS", "SHA256SUMS passed its limit of 1 MiB " + kept, "SHA256SUMS exceeds its limit of 1048576 bytes"},
+		{&computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, "SHA256SUMS.sig", "SHA256SUMS.sig passed its limit of 16 KiB " + kept, "SHA256SUMS.sig exceeds its limit of 16384 bytes"},
+		{&computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, "SHA256SUMS.mldsa", "SHA256SUMS.mldsa passed its limit of 16 KiB " + kept, ""},
+		{&computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, "release-keys-2.json", "release-keys-2.json passed its limit of 64 KiB " + kept, ""},
+		{&computetest.FakeFileFault{Kind: computetest.FakeFilePadded, ByteCount: 4096}, archive, archive + " passed its listed size, ", archive + " exceeds its limit of "},
+		{&computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, archive, archive + " passed its listed size, ", archive + " exceeds its limit of "},
+		{&computetest.FakeFileFault{Kind: computetest.FakeFileShort, At: byteCount - 1}, archive, archive + " does not match its signed sum", archive + " does not match ur " + releaseKitSecond + "'s signed SHA256SUMS"},
+		{&computetest.FakeFileFault{Kind: computetest.FakeFileCut, At: byteCount / 2}, archive, "cannot download " + archive, "cannot download " + archive},
 	} {
 		test.fault.Address = kit.Site.Address(test.name)
-		fault, err := kit.Site.AddFault(&test.fault)
+		fault, err := kit.Site.AddFault(test.fault)
 		if err != nil {
 			t.Fatal(err)
 		}
