@@ -647,7 +647,11 @@ func (self *userBot7Dana) release(ctx context.Context, t testing.TB, model strin
 	if family == "" {
 		family = "synthetic-" + part
 	}
-	built, err := sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{Clock: world.clock}).Build(&sidecar.ComputePolicyBuildArgs{
+	// Dana's laptop reads the seller's transport and the vendors' microcode floors, which this world's policy already has,
+	// so the sitting signs them again
+	settings := sidecar.DefaultComputePolicyBuildSettings()
+	settings.TeeTransportSignable, settings.SellerPolicySignable = true, true
+	built, err := sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{Settings: settings, Clock: world.clock}).Build(&sidecar.ComputePolicyBuildArgs{
 		Previous: world.policy.Policy, Changes: &sidecar.ComputePolicyChangeSet{Models: []*sidecar.ComputePolicyModelChange{{
 			Provider: userTeeProvider, Model: part, Family: family, ProviderModelId: row.ProviderModelId,
 			HarnessStrength: strength, Measured: true, MeasuredOn: userBot8Day,
