@@ -63,7 +63,7 @@ func runUserImportDesk(t *testing.T, caseId string, settings *userImportWorldSet
 			t.Fatal(err)
 		}
 		t.Cleanup(remove)
-		world.public.expectWindowEnds(closing, userImportWindowCount)
+		world.public.expectImportWindows(closing)
 		desk := &userImportDesk{userImportWorld: world, provider: installUserImportProvider(ctx, t, world.desk), closing: closing}
 		run(ctx, t, desk)
 		desk.finishClose(ctx, t)
@@ -368,14 +368,6 @@ func (self *userImportProvider) Decide(ctx context.Context, canonical []byte) (*
 		return nil, err
 	}
 	action.Effect = enclaveUnapprovedEffect{}
-	changed := make(chan struct{}, 1)
-	remove := self.desk.gate.Inbox().AddUpdateCallback(func(sidecar.Id) {
-		select {
-		case changed <- struct{}{}:
-		default:
-		}
-	})
-	defer remove()
 	var pending *sidecar.ApprovalPendingError
 	if err := self.desk.core.Authorize(ctx, action, nil); !errors.As(err, &pending) {
 		return nil, fmt.Errorf("the desk decided an import by itself: %w", err)
@@ -388,16 +380,19 @@ func (self *userImportProvider) Decide(ctx context.Context, canonical []byte) (*
 	if err := self.desk.record.Flush(ctx); err != nil {
 		return nil, err
 	}
+	poll := time.NewTicker(100 * time.Millisecond)
+	defer poll.Stop()
 	for {
 		decision, err := self.desk.record.Approvals().Decision(ctx, pending.ApprovalId)
-		if err != nil {
-			return nil, err
-		}
-		if decision != nil {
+		if err == nil {
 			return decision.Signed, nil
 		}
+		// the log answers so until her answer is in it
+		if !errors.Is(err, sidecar.ErrRecordApprovalPending) {
+			return nil, err
+		}
 		select {
-		case <-changed:
+		case <-poll.C:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}

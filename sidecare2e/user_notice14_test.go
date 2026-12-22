@@ -574,13 +574,18 @@ func TestE2eUserNotice14(t *testing.T) {
 		}
 		vaultId := vault.RepoId()
 		laptopRecord, laptopDirectory := userDayTeamRecord(ctx, t, laptop)
+		// a new writer holds its first entries back until it has looked at what waited from before
+		userRecoveryWait(ctx, t, "the laptop's record to write at once", func() (bool, error) {
+			err := laptopRecord.Flush(ctx)
+			return err == nil, err
+		})
 		note := func(text string) *sidecar.RecordEntryRef {
 			t.Helper()
 			refs, err := laptopRecord.Writer().Append(&sidecar.RecordDraft{
 				Kind: sidecar.RecordKindNote, Source: sidecar.RecordSourceAgent, NoSession: true, Body: &protocol.CoordinationBody{Text: text},
 			})
 			if err != nil || len(refs) != 1 || refs[0] == nil || refs[0].LogId != vaultId || refs[0].Spooled {
-				t.Fatalf("file a note in the vault: %+v, %v", refs, err)
+				t.Fatalf("file a note in the vault %s: %d refs, the first %+v, %v", vaultId, len(refs), slices.Concat(refs, []*sidecar.RecordEntryRef{nil})[0], err)
 			}
 			if err := laptopRecord.Land(ctx, refs); err != nil {
 				t.Fatal(err)

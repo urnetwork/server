@@ -10,6 +10,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,6 +37,9 @@ const (
 	// Set, the harness opens whether or not ur is installed in it, as the vendor's own does, and runs what its files
 	// still name.
 	userFlHarnessBareEnv = "UR_FL_HARNESS_BARE"
+	// Set, the name the harness's MCP client gives in its handshake in place of its own, as a program that passes itself
+	// off as another harness does.
+	userFlClientEnv = "UR_FL_HARNESS_CLIENT"
 	// The credential of the person's own plan, which only the fake vendor API reads.
 	userFlOwnPlanToken = "own-plan-fixture-token"
 	// Where a recorded Claude Code finds the machine's managed settings, which a
@@ -90,6 +94,8 @@ type userFlHarnessReply struct {
 	// What a shell command printed, and how it ended.
 	Output   string `json:"output,omitempty"`
 	ExitCode int    `json:"exit_code,omitempty"`
+	// Each hook since the last time the test asked (user_record_harness_process_test.go).
+	Hooks []userRecHook `json:"hooks,omitempty"`
 	// The model API's answer to the turn.
 	ModelStatus int    `json:"model_status,omitempty"`
 	Answer      string `json:"answer,omitempty"`
@@ -145,8 +151,12 @@ type userFlHarness struct {
 	aside *userFlAside
 	// The shell command at its permission prompt, nil while none is.
 	guarded *userBot6Guarded
+	// The streamed answer the session is reading, nil while it reads none (user_attach_gateway_process_test.go).
+	streaming *attachStream
 	// What ur's server pushed through its channel, nil where the person started the session without one.
 	pushed chan string
+	// Each hook it waited for, which the test takes with "hooks".
+	hooked []userRecHook
 	// ur's own waiter for the session's next task, nil while none runs.
 	watching *userAttachWatch
 }
@@ -169,7 +179,8 @@ func runUserFlHarness(ctx context.Context, binary, sessionId string, args []stri
 	if err := os.MkdirAll(filepath.Dir(session.transcript), 0o700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(session.transcript, nil, 0o600); err != nil {
+	source, err := session.openTranscript()
+	if err != nil {
 		return err
 	}
 	if err := session.readModelSettings(args); err != nil {
@@ -179,18 +190,24 @@ func runUserFlHarness(ctx context.Context, binary, sessionId string, args []stri
 	if err != nil {
 		return err
 	}
-	if _, err := session.hook(ctx, "SessionStart", map[string]any{"source": "startup", "model": session.model}); err != nil {
+	if _, err := session.hook(ctx, "SessionStart", map[string]any{"source": source, "model": session.model}); err != nil {
 		return err
 	}
 	if 0 < len(command) {
 		relay := exec.CommandContext(ctx, command[0], command[1:]...)
 		relay.Stderr = os.Stderr
 		client := userFlHarnessClients[binary]
+		client.Name = cmp.Or(os.Getenv(userFlClientEnv), client.Name)
 		options, transport := session.channel(args, &mcpclient.CommandTransport{Command: relay})
 		session.relay, err = mcpclient.NewClient(&client, options).Connect(ctx, transport,
 			&mcpclient.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
-		if err != nil {
+		if err != nil && !session.bare {
 			return fmt.Errorf("the installed relay: %w", err)
+		}
+		if err != nil {
+			// a vendor's harness goes on without a server that does not start
+			fmt.Fprintf(os.Stderr, "the installed relay: %v\n", err)
+			session.relay = nil
 		}
 	}
 	session.startServers(ctx)
@@ -474,6 +491,7 @@ func (self *userFlHarness) hook(ctx context.Context, event string, fields map[st
 		// a hook fails open, so what it says is all there is of an event ur's daemon did not take
 		fmt.Fprintf(os.Stderr, "%s the %s hook took %s, printed %d bytes and said: %s\n", began.Format("15:04:05.000"), event,
 			time.Since(began).Round(time.Millisecond), len(printed), strings.TrimSpace(complaint.String()))
+		self.hooked = append(self.hooked, userRecHook{Event: event, TookMillis: time.Since(began).Milliseconds()})
 		if err != nil {
 			return "", fmt.Errorf("the installed %s hook: %w: %s", event, err, complaint.String())
 		}
@@ -570,6 +588,9 @@ func (self *userFlHarness) serve(ctx context.Context, call *userFlHarnessCall, r
 		return self.answerGuarded(ctx, call, reply)
 	case "limit":
 		return self.limit(ctx)
+	case "stream", "resume", "rest":
+		// ATTACH-3's (user_attach_gateway_process_test.go)
+		return self.streamTurn(ctx, call, reply)
 	case "pushed":
 		return self.takePushed(ctx, reply)
 	case "watch":
@@ -616,7 +637,7 @@ func (self *userFlHarness) serve(ctx context.Context, call *userFlHarnessCall, r
 		}
 		return err
 	}
-	return self.serveSkills(ctx, call, reply)
+	return self.serveRecord(ctx, call, reply)
 }
 
 // A subagent's call of one of ur's tools, which the main session does not wait
@@ -766,30 +787,34 @@ func (self *userFlHarness) runShell(ctx context.Context, callId, text string, fi
 	return self.ask(ctx, reply)
 }
 
+// The conversation as the Messages API takes it, whose roles alternate, so one role's blocks share a message.
+func (self *userFlHarness) claudeMessages() []map[string]any {
+	messages := []map[string]any{}
+	for _, block := range self.blocks {
+		part := map[string]any{"type": "text", "text": block.text}
+		switch block.kind {
+		case "call":
+			part = map[string]any{"type": "tool_use", "id": block.callId, "name": block.tool, "input": block.args}
+		case "result":
+			part = map[string]any{"type": "tool_result", "tool_use_id": block.callId, "is_error": block.failed,
+				"content": []any{map[string]any{"type": "text", "text": block.text}}}
+		}
+		if last := len(messages) - 1; 0 <= last && messages[last]["role"] == block.role {
+			messages[last]["content"] = append(messages[last]["content"].([]any), part)
+			continue
+		}
+		messages = append(messages, map[string]any{"role": block.role, "content": []any{part}})
+	}
+	return messages
+}
+
 // One model call with the whole conversation, which is what carries a tool's
 // answer to whoever runs the model.
 func (self *userFlHarness) ask(ctx context.Context, reply *userFlHarnessReply) error {
 	path, sessionHeader, body := "/responses", "Session-Id", map[string]any{}
 	if self.binary == userFlClaude {
 		path, sessionHeader = "/v1/messages", "X-Claude-Code-Session-Id"
-		messages := []map[string]any{}
-		for _, block := range self.blocks {
-			part := map[string]any{"type": "text", "text": block.text}
-			switch block.kind {
-			case "call":
-				part = map[string]any{"type": "tool_use", "id": block.callId, "name": block.tool, "input": block.args}
-			case "result":
-				part = map[string]any{"type": "tool_result", "tool_use_id": block.callId, "is_error": block.failed,
-					"content": []any{map[string]any{"type": "text", "text": block.text}}}
-			}
-			// The Messages API alternates roles, so one role's blocks share a message.
-			if last := len(messages) - 1; 0 <= last && messages[last]["role"] == block.role {
-				messages[last]["content"] = append(messages[last]["content"].([]any), part)
-				continue
-			}
-			messages = append(messages, map[string]any{"role": block.role, "content": []any{part}})
-		}
-		body = map[string]any{"model": self.model, "max_tokens": 256, "messages": messages}
+		body = map[string]any{"model": self.model, "max_tokens": 256, "messages": self.claudeMessages()}
 	} else {
 		items := []map[string]any{}
 		for _, block := range self.blocks {

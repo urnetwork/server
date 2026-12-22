@@ -44,8 +44,8 @@ func TestE2eUserStart6HostedNativeReturnsWithQueuedEdit(t *testing.T) {
 	runUserStartReturn(t, false, nil)
 }
 
-// The returning laptop also reads two independently signed edits sealed while it was away.
-func TestE2eUserStart6(t *testing.T) {
+// START-6's EVS outages: the returning laptop also reads two independently signed edits sealed while it was away.
+func TestE2eUserStart6QueuedEdit(t *testing.T) {
 	stock := readUserStart6Qualification(t)
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })

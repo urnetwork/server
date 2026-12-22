@@ -102,8 +102,8 @@ func userCache2HeadNamed(name string) bool {
 	return false
 }
 
-// A copy of the release's goldens and notes, which this case may write.
-func userCache2Goldens(t testing.TB) string {
+// The folder of the Sidecar module the release is built from, as a developer asks the toolchain for it.
+func userCache2Module(t testing.TB) string {
 	t.Helper()
 	locate := exec.CommandContext(t.Context(), "go", "list", "-mod=readonly", "-m", "-f", "{{.Dir}}", userCache2Package)
 	locate.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off")
@@ -111,8 +111,14 @@ func userCache2Goldens(t testing.TB) string {
 	if err != nil {
 		t.Fatalf("find the Sidecar module: %v", err)
 	}
+	return strings.TrimSpace(string(found))
+}
+
+// A copy of the release's goldens and notes, which this case may write.
+func userCache2Goldens(t testing.TB) string {
+	t.Helper()
 	golden := t.TempDir()
-	if err := os.CopyFS(golden, os.DirFS(filepath.Join(strings.TrimSpace(string(found)), "testdata", "harness_heads"))); err != nil {
+	if err := os.CopyFS(golden, os.DirFS(filepath.Join(userCache2Module(t), "testdata", "harness_heads"))); err != nil {
 		t.Fatal(err)
 	}
 	return golden

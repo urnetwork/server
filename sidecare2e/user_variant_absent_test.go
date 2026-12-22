@@ -14,6 +14,12 @@ func failUserVariantAbsent(t *testing.T, run *userVariantRun) {
 
 func runUserStart1(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
 
+func runUserNet6Island(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
+
+func runUserStart2Hosted(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
+
 func runUserStart2Store(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
 
 func runUserStore1Native(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
+
+func runUserStore2Folder(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
