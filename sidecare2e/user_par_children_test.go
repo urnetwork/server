@@ -148,7 +148,7 @@ func parChildrenAnswer(ctx context.Context, t testing.TB, stack *parStack, run *
 	if waiting := phone.questions(t, agent); len(waiting) != 0 {
 		t.Fatal("the child's question waited on the lead")
 	}
-	if entry := stack.phoneAgent(ctx, t, "api-docs", nil); entry.Run != asked.RunId.String() || entry.Parent != "release" {
+	if entry := stack.phoneAgent(ctx, t, "api-docs", nil); entry.Run != parIdHex(asked.RunId) || entry.Parent != "release" {
 		t.Fatalf("the phone does not name the asking run: %+v", entry)
 	}
 	phone.answer(t, asked, 0)
@@ -633,7 +633,7 @@ func parClerkApproved(ctx context.Context, t testing.TB, stack *parStack, gate *
 		strings.Contains(shown.Text, lead.Run().Id().String()) || strings.Contains(shown.Text, lead.Id().String()) {
 		t.Fatalf("Dana's phone does not show the request as the clerk's own: %s", shown.Text)
 	}
-	if entry := stack.phoneAgent(ctx, t, "clerk", nil); entry.Run != clerk.Run().Id().String() || entry.Parent != lead.Name() {
+	if entry := stack.phoneAgent(ctx, t, "clerk", nil); entry.Run != parIdHex(clerk.Run().Id()) || entry.Parent != lead.Name() {
 		t.Fatalf("the phone does not name the requesting run: %+v", entry)
 	}
 	if asked := stack.events.of(lead.Id(), func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventApprovalPending }); len(asked) != 0 {
