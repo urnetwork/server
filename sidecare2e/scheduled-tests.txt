@@ -237,7 +237,11 @@ user stack store sidecare2e TestE2eUserMail7WrongPasswords tags=sidecar_native_s
 user stack hosted sidecare2e TestE2eUserMail7LargeMailbox tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail7LargeMailbox tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserRec4
-user stack store sidecare2e TestE2eUserHome6
+user stack store sidecare2e TestE2eUserHome5 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome5 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome6 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome6 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome6SignedHistoryRestore
 user stack hosted sidecare2e TestE2eUserWeb4
 user stack default sidecare2e TestE2eUserHelp1
 user stack hosted sidecare2e TestE2eUserStart6 tags=sidecar_native_s5
