@@ -110,6 +110,12 @@ func (self *tmplChecksReports) awaitStopped(ctx context.Context, t testing.TB, r
 // Runs body over acme's repositories, given by name with their files.
 func withTmplChecksWorld(t *testing.T, name string, repositories map[string]map[string]string, body func(context.Context, testing.TB, *tmplChecksWorld)) {
 	t.Helper()
+	runTmplChecksWorld(t, name, repositories, false, body)
+}
+
+// The same people. own leaves the deployment's half to the product's own provider (user_tmpl_own_world_test.go).
+func runTmplChecksWorld(t *testing.T, name string, repositories map[string]map[string]string, own bool, body func(context.Context, testing.TB, *tmplChecksWorld)) {
+	t.Helper()
 	requireUserSdkFixture(t)
 	directory := userReviewRuntimeDirectory(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -127,6 +133,7 @@ func withTmplChecksWorld(t *testing.T, name string, repositories map[string]map[
 		self := &tmplChecksWorld{World: world, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}, suites: map[string]bool{},
 			reports: tmplChecksReports{noticed: make(chan struct{}, 1)}}
 		self.addRepositories(ctx, t, repositories)
+		self.host.own = own
 		if self.network, err = world.AddNetwork(ctx, name, 2, self.configure); err != nil {
 			t.Fatal(err)
 		}
@@ -202,9 +209,14 @@ func (self *tmplChecksWorld) addRunner(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var container sidecar.HarnessContainer = &userReviewContainer{directory: folder}
+	if self.host.own {
+		// the product's own provider names the directory each command runs in
+		container = sidecar.NewHarnessProcessContainerForTest(t, folder)
+	}
 	devices, err := self.network.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Name: "dana-" + tmplChecksRunner, Count: 1, Settings: func(name string, settings *sidecar.SidecarSettings) {
 		self.configure(name, settings)
-		if err := settings.Harness.SetContainerForTest(&userReviewContainer{directory: folder}); err != nil {
+		if err := settings.Harness.SetContainerForTest(container); err != nil {
 			t.Errorf("give %s its container: %v", name, err)
 		}
 	}})
@@ -281,6 +293,9 @@ func (self *tmplChecksHost) installOn(ctx context.Context, t testing.TB, core *s
 	}
 	if err := sidecar.InstallComputePolicyForTest(core, policy.Store, policy.Gate); err != nil {
 		t.Fatal(err)
+	}
+	if self.own {
+		return
 	}
 	store, err := core.EnclaveSettingsStore()
 	if err != nil {
