@@ -52,11 +52,7 @@ func forbidUserScrub18Entry(desk *userParDesk, t testing.TB, token string, entry
 	}
 	hash := sha256.Sum256([]byte(token))
 	secrets := map[string][]byte{"the token": []byte(token), "the token's hash": hash[:], "the token's keyed hash": keyed,
-		"the token's marker": []byte(userScrubMarkerOf(entry))}
-	// a value she redacts herself has no kind, and its rule says only that she did
-	if entry.Rule != string(sidecar.ScrubClassRedact) {
-		secrets["the token's kind"] = []byte(entry.Rule)
-	}
+		"the token's kind": []byte(userScrub18Rule), "the token's marker": []byte(userScrubMarkerOf(entry))}
 	for label, value := range secrets {
 		forbidUserScrub18(desk, label, value)
 	}
