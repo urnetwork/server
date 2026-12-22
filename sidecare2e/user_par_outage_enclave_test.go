@@ -16,6 +16,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// Dana's enclave, and the notice of its provider that she reads before her agent uses it.
 const (
 	par15RoomName       = "build1"
 	par15RoomDisclosure = "enclave:" + string(computeservice.ComputeProviderIdReference)
@@ -93,14 +94,10 @@ func TestE2eUserPar15Enclave(t *testing.T) {
 			Exposed: []string{"What the enclave's provider could see."}, Private: []string{"What the enclave's provider can't see."}}}}}
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		const note, prompt, answer = "Fennel canary", "Rosemary canary: check the parser on build1.", "The parser holds on build1."
-		if err := world.desk.app.AckDisclosure(userImportRoomProviderText); err != nil {
-			t.Fatalf("Continue on %s: %v", userImportRoomProviderText, err)
-		}
+		world.readsNotice(t, userImportRoomProviderText)
 		room := world.launchAgents(ctx, t, par15RoomName)
 		settings.Measured.measure(ctx, t, world, room)
-		if err := world.desk.app.AckDisclosure(par15RoomDisclosure); err != nil {
-			t.Fatalf("Continue on %s: %v", par15RoomDisclosure, err)
-		}
+		world.readsNotice(t, par15RoomDisclosure)
 		guest, desk := room.room.guest.Sidecar(), world.desk.core
 		(&par15RoomEdge{}).install(ctx, t, guest)
 		// the check Dana's image has and her laptop doesn't
@@ -127,7 +124,7 @@ func TestE2eUserPar15Enclave(t *testing.T) {
 		}
 		want := sidecar.SshExecResult{Stdout: "checked " + note + "\n", Stderr: "one case skipped\n", ExitCode: 3}
 		if err := json.Unmarshal(remote.details, result); err != nil || *result != want {
-			t.Errorf("ssh_exec in %s answered %+v (%v), wanted %+v", par15RoomName, result, err, want)
+			t.Errorf("ssh_exec in %s answered %q (%v), wanted %+v; the relay carried %s", par15RoomName, remote.text, err, want, relay.told())
 		}
 		if turn.answer != answer || len(turn.parked) != 0 {
 			t.Errorf("the run ended with %q and %d parked calls", turn.answer, len(turn.parked))

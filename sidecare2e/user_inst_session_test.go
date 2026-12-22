@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -31,6 +32,7 @@ import (
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// The recorded harnesses, by the names their programs run under.
 const (
 	inst1Claude = "claude"
 	inst1Codex  = "codex"
@@ -55,8 +57,15 @@ type inst1Script struct {
 	Prompt    string         `json:"prompt,omitempty"`
 	Tool      string         `json:"tool,omitempty"`
 	Args      map[string]any `json:"args,omitempty"`
+	// The person leaves the session open after the turn, until its standard input ends.
+	Stay bool `json:"stay,omitempty"`
 	// Codex alone: the person opens /hooks, trusts what is there now and leaves.
 	Trust bool `json:"trust,omitempty"`
+
+	// What the test holds the session's run to beside its prompt and its call: the note the call writes, and the events
+	// its hooks tell, nil where the test does not count them.
+	note   string
+	events []string
 }
 
 // One hook command a session ran: the file that named it, on which event, and what it printed.
@@ -106,6 +115,7 @@ type inst1Hook struct {
 	command string
 }
 
+// One session of a recorded harness: what its files gave it and what it has done.
 type inst1Harness struct {
 	name       string
 	home       string
@@ -161,6 +171,11 @@ func (self *inst1Harness) run(ctx context.Context) error {
 	}
 	if self.script.Tool != "" {
 		if err := self.call(ctx, relay); err != nil {
+			return errors.Join(err, relay.Close())
+		}
+	}
+	if self.script.Stay {
+		if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
 			return errors.Join(err, relay.Close())
 		}
 	}

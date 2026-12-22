@@ -1,0 +1,209 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+package sidecare2e
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computer"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// The host of the table that Dana's laptop cannot reach.
+const userDocLostHost = "dns.store-five.example"
+
+var userDocLoginPrompt = regexp.MustCompile(`If it does not open, open:\n\n  (\S+)\n\nApprove only if the page shows this code:\n\n  (\S+)\n`)
+
+// Waits until the instance's one network is in state, for reason where that is not empty, as ur status shows it.
+func (self *userOffComputer) AwaitState(ctx context.Context, t testing.TB, state sidecar.SidecarState, reason sidecar.SidecarStateReason) {
+	t.Helper()
+	if err := s5Wait(ctx, func() error {
+		if now, why, err := self.networkState(ctx); err != nil {
+			return err
+		} else if now != string(state) || reason != "" && why != string(reason) {
+			return fmt.Errorf("it is %s %s", now, why)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("%s: the network is not %s: %v", self.Name, state, err)
+	}
+}
+
+func (self *userOffComputer) networkState(ctx context.Context) (string, string, error) {
+	var status struct {
+		Networks []struct {
+			State  string `json:"state"`
+			Reason string `json:"reason"`
+		} `json:"networks"`
+	}
+	if err := self.call(ctx, "status", struct{}{}, &status); err != nil {
+		return "", "", err
+	}
+	if len(status.Networks) != 1 {
+		return "", "", fmt.Errorf("it is in %d networks", len(status.Networks))
+	}
+	return status.Networks[0].State, status.Networks[0].Reason, nil
+}
+
+// `ur setup` for an instance whose keys are lost: the person agrees to start over, approves the sign-in in the browser
+// and answers what is left. Answers the screen.
+func (self *userOffComputer) SetUpAgain(ctx context.Context, t testing.TB) string {
+	t.Helper()
+	terminal := self.Open(ctx, t, self.urCommand("setup")...)
+	self.Expect(ctx, t, terminal, "start over as a new device? [y/N] ")
+	self.Type(t, terminal, "y")
+	self.Expect(ctx, t, terminal, "Approve only if the page shows this code:\r\n\r\n")
+	self.Expect(ctx, t, terminal, "\r\n")
+	prompt := userDocLoginPrompt.FindStringSubmatch(terminal.Screen())
+	if prompt == nil {
+		t.Fatalf("%s: ur setup shows no page and code: %q", self.Name, terminal.Screen())
+	}
+	if page := answerInst7Consent(ctx, t, self.World.userVariantWorld, self.Name, prompt[1], self.World.Credential, true); page != prompt[2] {
+		t.Fatalf("%s: the page shows the code %q and the terminal %q", self.Name, page, prompt[2])
+	}
+	return self.finishLogin(ctx, t, terminal)
+}
+
+// Dana's laptop has a locked instance, one whose keys are gone, a state folder others may open, a clock three minutes
+// fast and a host out of reach. ur doctor names all of it, narrows the modes on her yes and touches nothing else; the
+// commands it names bring both instances back.
+func TestE2eUserInst24(t *testing.T) {
+	runUserDoc(t, &userDocCase{Name: "INST-24", Host: 124, Variants: []string{"default"}, Act: func(ctx context.Context, t testing.TB, world *userOffWorld, privacy *userVariantPrivacy) {
+		on := world.NewComputer(ctx, t, "laptop", computetest.FakeInstallByScript, &computer.Args{ClockMoves: true})
+		work := *on
+		work.Instance = "work"
+		for _, instance := range []*userOffComputer{on, &work} {
+			instance.SignIn(ctx, t)
+			approveUserStartSelectionDevice(ctx, t, world.Owner, instance.Binding, world.Network.MemberId())
+			instance.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		}
+		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 0))
+
+		// the second instance's keys went with a file, and the daemon starts without them
+		networkId := world.Network.NetworkId.String()
+		lost := *work.Binding
+		on.Do(ctx, t, 0, "systemctl", "--user", "stop", "ur@work.service")
+		on.Do(ctx, t, 0, "rm", work.State()+"/net/"+networkId+"/keychain.wrap")
+		on.Do(ctx, t, 0, "systemctl", "--user", "start", "ur@work.service")
+		work.AwaitState(ctx, t, sidecar.SidecarStateUnenrolled, sidecar.SidecarReasonKeystoreLost)
+		on.Do(ctx, t, 0, "ur", "lock")
+		on.AwaitState(ctx, t, sidecar.SidecarStateLocked, "")
+		document := on.State() + "/sidecar.json"
+		on.Do(ctx, t, 0, "chmod", "0755", on.State())
+		on.Do(ctx, t, 0, "chmod", "0644", document)
+		// a little over the three minutes, for the time a command takes
+		if err := on.SetClockOffset(3*time.Minute + 20*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		world.Ingress.Reach(false, userDocLostHost)
+
+		// 1. Each problem with what fixes it.
+		open := []string{on.State() + " is open to others.", document + " is open to others."}
+		named := []string{
+			"The clock is 3 minutes ahead of the API's time. Check system time settings.",
+			"Cannot reach " + userDocLostHost + ". Check the network or proxy.",
+			"This instance is locked. Run ur unlock.",
+			"This device is no longer enrolled in network " + networkId + " (keystore_lost). Run ur --instance=work setup.",
+		}
+		fails := []string{named[0], named[1], named[2], open[0], open[1], named[3]}
+		var screen string
+		requireUserOffIdle(t, on, "ur doctor and a no", func() { screen = on.Doctor(ctx, t, 1, userOffAnswer{"Apply these 2 fixes? [y/N] ", "n"}) })
+		requireUserDocFails(t, on, screen, fails...)
+		if want := []string{"Narrow " + on.State() + " to 0700", "Narrow " + document + " to 0600", ""}; !strings.Contains(screen, "\n"+userDocProposed+"\n"+strings.Join(want, "\n")) {
+			t.Errorf("the preview is not the two modes alone:\n%s", screen)
+		}
+
+		// 2. Dana's yes narrows the two, and that is all that changes.
+		daemons, writes, execs, tree := on.daemons(t), len(on.Writes()), len(on.Execs()), userOffTree(t, on)
+		screen = on.Doctor(ctx, t, 1, userOffAnswer{"Apply these 2 fixes? [y/N] ", "y"})
+		requireUserDocSays(t, on, screen, "✓ Fixed "+open[0], "✓ Fixed "+open[1])
+		for name, want := range map[string]fs.FileMode{on.State(): 0o700, document: 0o600} {
+			if info, err := os.Stat(on.Host(name)); err != nil || info.Mode().Perm() != want {
+				t.Errorf("%s is %v, want %v: %v", name, info.Mode().Perm(), want, err)
+			}
+		}
+		for _, write := range on.Writes()[writes:] {
+			if !daemons[write.Pid] && !userOffUnitAsked(&write) && (write.Kind != "chmod" || write.Path != on.State() && write.Path != document) {
+				t.Errorf("ur doctor asked for %s %s", write.Kind, write.Path)
+			}
+		}
+		for _, change := range userOffChanges(tree, userOffTree(t, on)) {
+			if change != "changed "+on.State() {
+				t.Errorf("ur doctor changed the computer: %s", change)
+			}
+		}
+		if ran := on.UrRan(execs); !slices.Equal(ran, []string{"ur doctor"}) {
+			t.Errorf("ur ran as %q, want ur doctor alone", ran)
+		}
+		on.AwaitState(ctx, t, sidecar.SidecarStateLocked, "")
+		work.AwaitState(ctx, t, sidecar.SidecarStateUnenrolled, sidecar.SidecarReasonKeystoreLost)
+		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 1), named...)
+
+		// 3. The clock and the network are Dana's own to set right, and the two commands do the rest.
+		if err := on.SetClockOffset(0); err != nil {
+			t.Fatal(err)
+		}
+		world.Ingress.Reach(true, userDocLostHost)
+		on.Unlock(ctx, t)
+		on.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		screen = work.SetUpAgain(ctx, t)
+		if !strings.Contains(screen, "This device lost its keys for network ") || !strings.Contains(screen, "ur devices revoke "+lost.SidecarId.String()+"\n") {
+			t.Errorf("ur setup does not say what starting over costs, or how to remove the old device:\n%s", screen)
+		}
+		work.Binding = awaitUserStartSelectionBinding(ctx, t, work.networks, world.Network.NetworkId, work.Name)
+		if work.Binding.SidecarId == lost.SidecarId {
+			t.Error("the instance whose keys are lost came back as the same device")
+		}
+		approveUserStartSelectionDevice(ctx, t, world.Owner, work.Binding, world.Network.MemberId())
+		work.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		screen = on.DoctorIdle(ctx, t, 0)
+		requireUserDocFails(t, on, screen)
+		passes := userDocLines(screen, "✓")
+		for _, check := range []string{"Sign-in and keys", "State permissions"} {
+			if count := len(slices.DeleteFunc(slices.Clone(passes), func(line string) bool { return line != check })); count != 2 {
+				t.Errorf("ur doctor passes %q for %d of the two instances:\n%s", check, count, screen)
+			}
+		}
+		// Dana's phone shows both, and the old device until she revokes it
+		if err := s5Wait(ctx, func() error {
+			for _, id := range []sidecar.Id{on.Binding.SidecarId, work.Binding.SidecarId, lost.SidecarId} {
+				if userStart2Device(world.Phone.app, id) == nil {
+					return fmt.Errorf("it does not list %s", id)
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Errorf("Dana's phone: %v", err)
+		}
+		if state := world.Phone.app.GetState(); state != string(sidecar.SidecarStateOnline) {
+			t.Errorf("Dana's phone is %s", state)
+		}
+
+		// Also: an older app on the computer keeps a network credential that any program of Dana's could read.
+		secret := privacy.Canary("the older app's credential")
+		const store = "/.local/state/urnetwork/.by/.auth_state"
+		if err := on.WriteFile(on.Home()+store, []byte(`{"version":1,"by_jwt":"`+secret+`"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		const update = "Update the app holding a readable network credential."
+		screen = on.DoctorIdle(ctx, t, 1)
+		requireUserDocFails(t, on, screen, update, update)
+		if strings.Contains(screen, secret) {
+			t.Error("ur doctor shows the older app's credential")
+		}
+		// the updated app keeps it no longer
+		if err := os.Remove(on.Host(on.Home() + store)); err != nil {
+			t.Fatal(err)
+		}
+		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 0))
+	}})
+}

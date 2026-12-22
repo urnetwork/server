@@ -39,7 +39,7 @@ const (
 	userBot7LoopWindow = 512 * 1024
 	// The person's credit, and the budget she gives the paid run, to the cent.
 	userBot7Funding   = 5_000_000_000
-	userBot7RunBudget = 150_000_000
+	userBot7RunBudget = 200_000_000
 	// Every call's input after the first, but its last tokens, is read from the seller's cache.
 	userBot7CachedTokens = 5888
 	userBot7InputTokens  = 6000
@@ -66,6 +66,9 @@ type userBot7Script struct {
 	name string
 	// Whether its agent's harness is a strong one, whose prompts are capped at 100 turns.
 	strong bool
+	// Whether its agent is a weak one that spends credit under no run budget. The run's budget is what lifts a weak
+	// run's cap to 1,000 turns (Q-HARN-32), so without one it keeps a strong run's.
+	unbudgeted bool
 	// The model's window, zero for the world's weak model's.
 	window uint64
 
@@ -612,6 +615,8 @@ func userBot7MeterPattern(turnCap string, stallLimit int) *regexp.Regexp {
 var (
 	userBot7WeakMeter   = userBot7MeterPattern("1,000", 30)
 	userBot7StrongMeter = userBot7MeterPattern("100", 10)
+	// a weak run's own limit of turns without progress, under a strong run's cap
+	userBot7UnbudgetedMeter = userBot7MeterPattern("100", 30)
 )
 
 // Holds the meters the app showed to what the model read at each turn's end and to what the calls used, from the turn
@@ -627,8 +632,11 @@ func (self *userBot7Dana) checkMeters(t testing.TB, script *userBot7Script, even
 		window = 131072
 	}
 	pattern, turnCap := userBot7WeakMeter, 1000
-	if script.strong {
+	switch {
+	case script.strong:
 		pattern, turnCap = userBot7StrongMeter, 100
+	case script.unbudgeted:
+		pattern, turnCap = userBot7UnbudgetedMeter, 100
 	}
 	index := from
 	for _, event := range events {

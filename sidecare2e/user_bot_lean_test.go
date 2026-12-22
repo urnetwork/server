@@ -22,6 +22,9 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// The call that plans the rename.
+const userBot7PlanCall = "rename-plan"
+
 // Dana uses the real SDK and native file tools. A separate enrolled identity
 // reads the signed run through EVS, including the fixture changelog's taint.
 func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
@@ -51,7 +54,7 @@ func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
 			t.Fatal(err)
 		}
 		modelName := computetest.ScriptedModelDefaultName
-		agentId, err := harnessView.NewAgent(fmt.Sprintf(`{"name":"dana-api-notes","model":%q,"tools":["read","edit"]}`, modelName))
+		agentId, err := harnessView.NewAgent(fmt.Sprintf(`{"name":"dana-api-notes","model":%q,"tools":["read","edit",%q]}`, modelName, sidecar.AgentToolWorkPlan))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -74,8 +77,13 @@ func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
 			}
 		}
 
-		turns := []*computetest.ScriptedTurn{}
-		match := &computetest.ScriptedMatch{UserText: prompt}
+		// the laptop's own model is a strong one, which says what it understood before its first write. It does so at
+		// once: five turns without a plan bring it a reminder.
+		plan := userBot1PlanStep(userBot7PlanCall, "Rename the old API in the notes")
+		expected[plan.id] = plan.result
+		turns := []*computetest.ScriptedTurn{{Match: &computetest.ScriptedMatch{UserText: prompt},
+			ToolCalls: []*computetest.ScriptedToolCall{userBot7Call(t, plan.id, plan.name, plan.args)}}}
+		match := &computetest.ScriptedMatch{ToolCallId: plan.id, ToolResultText: plan.result}
 		for offset := 0; offset < readCount; offset += batchSize {
 			calls := []*computetest.ScriptedToolCall{}
 			for index := offset + 1; index <= offset+batchSize; index++ {
@@ -127,7 +135,7 @@ func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
 			firstTools = append(firstTools, tool.Name)
 		}
 		slices.Sort(firstTools)
-		if !slices.Equal(firstTools, []string{"edit", "read"}) {
+		if !slices.Equal(firstTools, []string{"edit", "read", sidecar.AgentToolWorkPlan}) {
 			t.Fatalf("the actual first request's explicitly selected tools were %v", firstTools)
 		}
 		view, rebuilt := userBot4Rebuild(ctx, t, reader, stack.vaultId, runId, writerId, modelName, len(turns))
@@ -249,7 +257,10 @@ func checkUserBot7WorkspaceEvents(ctx context.Context, t testing.TB, events <-ch
 					t.Fatalf("the SDK did not deliver a successful typed workspace result: %s", line)
 				}
 				wantName := "read"
-				if id == "rename-note" {
+				switch id {
+				case userBot7PlanCall:
+					wantName = sidecar.AgentToolWorkPlan
+				case "rename-note":
 					wantName = "edit"
 				}
 				text := result.Content[0].Text()
@@ -268,6 +279,8 @@ func checkUserBot7WorkspaceEvents(ctx context.Context, t testing.TB, events <-ch
 					t.Fatalf("the SDK did not receive scripted local usage for call %d", usageCount+1)
 				}
 				usageCount++
+			case sidecar.HarnessEventAutoRetryStart, sidecar.HarnessEventUiRequest:
+				t.Fatalf("the workspace run tried a call again or asked the person after %d usage events: %s", usageCount, line)
 			case sidecar.HarnessEventMessageEnd:
 				message := event.Message()
 				answered = answered || message != nil && message.Role() == sidecar.HarnessPiRoleAssistant && message.Text() == answer
@@ -429,9 +442,13 @@ func checkUserBot7PageTaint(ctx context.Context, t testing.TB, stack *userBot7St
 		t.Fatal("the scripted model's second request was empty")
 	}
 	result := messages[len(messages)-1]
-	if result.Role != sidecar.InferRoleTool || result.ToolCallId != fetchId ||
-		result.Text() != sidecar.HarnessUntrustedText("tool "+tool2Name, pageText) {
+	if result.Role != sidecar.InferRoleTool || result.ToolCallId != fetchId || len(result.Parts) != 2 ||
+		result.Parts[0].Text != sidecar.HarnessUntrustedText("tool "+tool2Name, pageText) {
 		t.Fatal("the model did not receive the exact fixture page inside the untrusted fence")
+	}
+	// the Harness's own line on the turn stands outside the fence, and nothing else does
+	if meter := result.Parts[1].Text; !strings.HasPrefix(meter, "\n[sidecar] turn 1 of ") || strings.Count(meter, "\n") != 1 {
+		t.Fatalf("the fenced page is followed by %q", meter)
 	}
 	requests := web.Requests()
 	if len(requests) != 1 || requests[0].Host != host || requests[0].Path != path ||

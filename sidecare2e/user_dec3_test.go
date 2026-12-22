@@ -1,0 +1,453 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// DEC-3 (QD-1763, QD-1766, QD-1786): only a Team invites, a name an admin gives an auth key reaches the other admin
+// through the network's encrypted config and no server, and the seats the Team screen shows are the seats the invoice
+// bills. Ana and Ben run one team from their phones, beside Sam, who has a personal network. The team first runs on a
+// gift month with no subscription, then on the base Ana buys through Checkout, then one seat past it.
+
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+var userDec3Checkpoints = []string{"the key is named", "the seats are billed"}
+
+// What the app's Team screen draws from its state.
+type userDecTeam struct {
+	Team         bool   `json:"team"`
+	Tier         string `json:"tier"`
+	InviteNotice string `json:"invite_notice"`
+	Members      []struct {
+		MemberId string `json:"member_id"`
+	} `json:"members"`
+	AuthKeys []*userDecTeamKey `json:"auth_keys"`
+	Seats    *struct {
+		Paid int64 `json:"paid"`
+		Used int64 `json:"used"`
+	} `json:"seats"`
+}
+
+type userDecTeamKey struct {
+	AuthKeyId string `json:"auth_key_id"`
+	Name      string `json:"name"`
+}
+
+func (self *userDecTeam) keyNames() map[string]string {
+	names := map[string]string{}
+	for _, key := range self.AuthKeys {
+		names[key.AuthKeyId] = key.Name
+	}
+	return names
+}
+
+// What a Team action answers.
+type userDecTeamAnswer struct {
+	Ok          bool   `json:"ok"`
+	Code        string `json:"code"`
+	Message     string `json:"message"`
+	Invite      string `json:"invite"`
+	AuthKeyId   string `json:"auth_key_id"`
+	AuthKey     string `json:"auth_key"`
+	NameUnsaved string `json:"name_unsaved"`
+}
+
+func userDecTeamAct(t testing.TB, what string, answer string, err error) *userDecTeamAnswer {
+	t.Helper()
+	decoded := &userDecTeamAnswer{}
+	if err != nil || json.Unmarshal([]byte(answer), decoded) != nil {
+		t.Fatalf("%s was answered %q: %v", what, answer, err)
+	}
+	return decoded
+}
+
+// Refreshes the Team screen until it shows what the step waits for.
+func awaitUserDecTeam(ctx context.Context, t testing.TB, app *sdk.Sidecar, what string, shows func(team *userDecTeam) bool) *userDecTeam {
+	t.Helper()
+	team := &userDecTeam{}
+	var last string
+	wait, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	poll := time.NewTicker(250 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		state, err := app.Team().State()
+		if err != nil {
+			t.Fatalf("read the Team screen for %s: %v", what, err)
+		}
+		last, team = state, &userDecTeam{}
+		if err := json.Unmarshal([]byte(state), team); err != nil {
+			t.Fatalf("the Team screen's state does not parse: %v", err)
+		}
+		if shows(team) {
+			return team
+		}
+		app.Team().Refresh()
+		select {
+		case <-wait.Done():
+			t.Fatalf("the Team screen never showed %s: %s", what, last)
+		case <-poll.C:
+		}
+	}
+}
+
+// A person's phone in a space of its own, whose app is signed in as root for the calls a person makes.
+func openUserDecTeamPhone(ctx context.Context, t testing.TB, world *World, root string) (*userSdkPhone, func()) {
+	t.Helper()
+	space := newUserStart5EntryPhoneSpace(t, world)
+	phone := openUserSdkPhoneWithRoot(ctx, t, space, root, sdk.SidecarComponentEvs)
+	// the phone's own client registered with this space; the person's sign-in is what the Team routes take
+	space.GetApi().SetByJwt(root)
+	phone.app.Team().SetApi(space.GetApi())
+	return phone, func() {
+		phone.close(t)
+		space.Close()
+	}
+}
+
+// The seats as they are billed today: a live subscription pays for the base's included seats whoever uses them, every
+// member active in the seat window is used and metered, and without a subscription nothing is paid or metered. Owner
+// decision 929's seats, bought up front and kept until removed, change the read and the invoice together: when they
+// land, this one function and userDecSeatInvoice change with them.
+type userDecSeats struct {
+	paid    int64
+	used    int64
+	metered int64
+}
+
+func userDecSeatsAsBilled(subscribed bool, active int64) *userDecSeats {
+	seats := &userDecSeats{used: active}
+	if subscribed {
+		seats.paid, seats.metered = userPay6IncludedSeats, active
+	}
+	return seats
+}
+
+// What the fixture's processor bills for a period of those seats, in cents: the base, and each seat past it.
+func userDecSeatInvoice(seats *userDecSeats) int64 {
+	return userPay6MonthlyCents * (1 + max(0, seats.metered-seats.paid))
+}
+
+// Sees every request the API answers, and keeps the bodies of the auth key's own route.
+type userDecApiRequests struct {
+	stateLock sync.Mutex
+	secret    string
+	carried   []string
+	authKeys  []string
+}
+
+func (self *userDecApiRequests) hook(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
+	var body []byte
+	if request.Body != nil {
+		var err error
+		if body, err = io.ReadAll(request.Body); err != nil {
+			return nil, err
+		}
+		request.Body.Close()
+		request.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	self.stateLock.Lock()
+	if strings.Contains(request.URL.String()+string(body), self.secret) {
+		self.carried = append(self.carried, request.Method+" "+request.URL.Path)
+	}
+	if request.Method == http.MethodPost && request.URL.Path == "/network/auth-keys" {
+		self.authKeys = append(self.authKeys, string(body))
+	}
+	self.stateLock.Unlock()
+	return serve()
+}
+
+// DEC-3.
+func TestE2eUserDec3(t *testing.T) {
+	requireUserSdkFixture(t)
+	qualification := readUserTierSheetQualification(t, "DEC-3", userDec3Checkpoints...)
+	closing := newUserTierClose(t, "DEC-3")
+	var space *sdk.NetworkSpace
+	storeClock := &directFixtureClock{}
+	childOutput, ranChild := runComputeLedgerStripeWithClock(t, nil, func(t testing.TB) *computeLedgerWorld {
+		return userTierStoreWorld(&space)(t, closing)
+	}, storeClock, func(ctx context.Context, world *computeLedgerStripeFixture) {
+		runUserDec3(ctx, world, storeClock, closing, qualification)
+	})
+	if ranChild {
+		reportUserTierClose(t, childOutput)
+	}
+	qualification.report(t, childOutput, ranChild)
+}
+
+func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeClock *directFixtureClock, closing *caseClose, qualification *userTierSheetQualification) {
+	t := world.t
+	t.Helper()
+	defer model.Testing_SetTeamPrices(model.Testing_TeamPrices{
+		BaseUsd: userPay6MonthlyCents / 100, SeatUsd: userPay6MonthlyCents / 100, IncludedSeats: userPay6IncludedSeats,
+	})()
+
+	// 1. Sam's own network: the people picker has nobody to offer, says why, and no invitation leaves it.
+	samNetwork, err := world.AddNetwork(ctx, "sam", 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	samRoot := session.NewByJwt(samNetwork.NetworkId, samNetwork.OwnerUserId, "sam", false, false).Testing_Sign()
+	sam, closeSam := openUserDecTeamPhone(ctx, t, world.World, samRoot)
+	defer closeSam()
+	userFindAdmitPhone(ctx, t, samNetwork.Owner(), sam.app)
+	const teamOnly = "Create a team to add people"
+	personal := awaitUserDecTeam(ctx, t, sam.app, "Sam's personal network", func(team *userDecTeam) bool { return team.Tier != "" })
+	if personal.Team || len(personal.Members) != 0 || personal.InviteNotice != teamOnly || personal.Seats != nil {
+		t.Errorf("Sam's people picker shows %+v, not himself alone and %q", personal, teamOnly)
+	}
+	closing.Screens().Showed("Sam's phone", "add people", personal.InviteNotice)
+	closing.Screens().Says("Sam's phone", "add people", teamOnly)
+	answer, err := sam.app.Team().Invite(`{"email":"kim@people.example"}`)
+	if refused := userDecTeamAct(t, "Sam's invitation", answer, err); refused.Ok || refused.Code != "upgrade" || refused.Invite != "" {
+		t.Errorf("a personal network's invitation answered %+v", refused)
+	}
+	if invites := userDecInviteCount(ctx, samNetwork.NetworkId); invites != 0 {
+		t.Errorf("Sam's personal network holds %d invitations", invites)
+	}
+
+	// Ana's team, on its gift month: her desktop made it, and she and Ben, an Admin, each carry a phone.
+	settings := DefaultWorldTeamSettings()
+	settings.Name, settings.OwnerDeviceCount, settings.Tags = "ana-team", 1, nil
+	settings.SidecarLimits["config_bases_per_min"] = 6000
+	team, err := world.AddTeamNetwork(ctx, settings)
+	if err != nil {
+		t.Fatalf("open Ana's team: %v", err)
+	}
+	desktop := team.Owner.Devices()[0]
+	ana, closeAna := openUserDecTeamPhone(ctx, t, world.World, strings.TrimPrefix(team.Owner.Root, "Bearer "))
+	defer closeAna()
+	userFindAdmitPhone(ctx, t, desktop, ana.app)
+	benPerson, err := world.NewPerson(ctx, "ben")
+	if err != nil {
+		t.Fatal(err)
+	}
+	benInvite, err := team.Invite(ctx, team.Owner, desktop, benPerson.Email, bridge.MemberRole_MEMBER_ROLE_ADMIN)
+	if err != nil {
+		t.Fatalf("invite Ben as an Admin: %v", err)
+	}
+	received, err := sidecar.ParseMemberInvite(benInvite.Link, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer received.Erase()
+	ben, err := team.Accept(ctx, benPerson, benInvite)
+	if err != nil {
+		t.Fatalf("Ben accepts: %v", err)
+	}
+	if _, err := team.AdmitMember(ctx, desktop, ben); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := team.SetAdmins(ctx, desktop, []*WorldTeamMember{ben}); err != nil {
+		t.Fatal(err)
+	}
+	if err := team.AwaitServerRole(ctx, ben, model.NetworkMemberRoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	benPhone, closeBen := openUserDecTeamPhone(ctx, t, world.World, strings.TrimPrefix(ben.Root, "Bearer "))
+	defer closeBen()
+	admitUserTeam1Phone(ctx, t, team, ben, benInvite, received, benPhone, nil)
+	admins := map[string]*sdk.Sidecar{"Ana's phone": ana.app, "Ben's phone": benPhone.app}
+
+	// 2. Ana names a key on her phone. Ben's phone shows the name from the config it follows.
+	const keyName = "Night build runners"
+	requests := &userDecApiRequests{secret: keyName}
+	world.T3().Api().SetApiHook(requests.hook)
+	defer world.T3().Api().SetApiHook(nil)
+	answer, err = ana.app.Team().CreateAuthKey(`{"name":"` + keyName + `","duration_seconds":86400,"max_uses":5}`)
+	key := userDecTeamAct(t, "Ana's new auth key", answer, err)
+	if !key.Ok || key.AuthKey == "" || key.AuthKeyId == "" || key.NameUnsaved != "" {
+		t.Fatalf("Ana's named auth key answered ok %t, code %q, %s, name unsaved: %q", key.Ok, key.Code, key.Message, key.NameUnsaved)
+	}
+	for device, app := range admins {
+		awaitUserDecTeam(ctx, t, app, device+"'s name of the key", func(team *userDecTeam) bool {
+			// the keys the team's computers enrolled with are listed too, and no one named those
+			names := team.keyNames()
+			return team.InviteNotice == "" && names[key.AuthKeyId] == keyName && !slices.ContainsFunc(team.AuthKeys, func(listed *userDecTeamKey) bool {
+				return listed.AuthKeyId != key.AuthKeyId && listed.Name != ""
+			})
+		})
+		closing.Screens().Showed(device, "auth keys", keyName)
+		closing.Screens().Says(device, "auth keys", keyName)
+	}
+	rows := userDecAuthKeyRows(ctx, team.NetworkId)
+	kept := slices.IndexFunc(rows, func(row string) bool { return strings.Contains(row, key.AuthKeyId) })
+	if kept < 0 || slices.ContainsFunc(rows, func(row string) bool { return strings.Contains(row, keyName) || strings.Contains(row, `"name"`) }) {
+		t.Errorf("of the team's %d keys the server keeps Ana's at %d, or one that is named", len(rows), kept)
+	}
+	func() {
+		requests.stateLock.Lock()
+		defer requests.stateLock.Unlock()
+		if len(requests.authKeys) != 1 || strings.Contains(requests.authKeys[0], "name") || len(requests.carried) != 0 {
+			t.Errorf("the API was sent %q for one key, and its name in %v", requests.authKeys, requests.carried)
+		}
+	}()
+	qualification.checkpoint(ctx, world.computeLedgerWorld, userDec3Checkpoints[0], world.client(desktop), nil)
+
+	// 3. The seats of the gift month: both admins at work, nothing bought, nothing on the meter.
+	now := server.NowUtc()
+	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	requireUserDecSeats(ctx, t, admins, userDecSeatsAsBilled(false, 2))
+	if _, err := model.RollupTeamServiceUsage(ctx, day, nil, 100, day.AddDate(0, 0, 1).Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if reports := model.GetStripeMeterReports(ctx, team.NetworkId, day); len(reports) != 0 || model.GetLiveTeamSubscription(ctx, team.NetworkId) != nil {
+		t.Errorf("a team that bought nothing has %d meter reports", len(reports))
+	}
+
+	// The gift ends and Ana buys the base, whose three seats she and Ben do not fill.
+	if err := worldEndQuotaProBalance(ctx, team.NetworkId, server.NowUtc().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	model.UpdateProNetwork(ctx, team.NetworkId)
+	model.Testing_ExpireNetworkTierCache(ctx, team.NetworkId)
+	requireUserHomeDowngradeTier(ctx, t, team.NetworkId, model.NetworkTierFree)
+	func() {
+		// the first invoice writes a team credit, which api sells only once every draw site orders it last
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		payUserPay6TeamInvoice(ctx, world, team.NetworkId, team.Owner.Root)
+	}()
+	requireUserHomeDowngradeTier(ctx, t, team.NetworkId, model.NetworkTierTeam)
+	subscription := model.GetLiveTeamSubscription(ctx, team.NetworkId)
+	account, err := world.stripe.OpenPaygoAccount(&computetest.FakeStripePaygoArgs{
+		CustomerId: subscription.CustomerId, TeamNetworkId: team.NetworkId.String(), Seats: 1,
+		TeamSubscriptionId: subscription.SubscriptionId, TeamPeriodEnd: subscription.AnchorTime,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the screens and the meter are read at one count of people, and the processor bills what the meter reported
+	requireBilled := func(day time.Time, active int64) {
+		t.Helper()
+		seats := userDecSeatsAsBilled(true, active)
+		requireUserDecSeats(ctx, t, admins, seats)
+		requireUserPay6SeatMeter(ctx, t, team.NetworkId, day, seats.metered)
+		if err := account.SetSeats(seats.metered); err != nil {
+			t.Fatal(err)
+		}
+		storeClock.Advance(max(0, account.PeriodEnd().Sub(storeClock.Now())))
+		if _, err := account.Renew(); err != nil {
+			t.Fatal(err)
+		}
+		invoices := account.Invoices()
+		if invoice := invoices[len(invoices)-1]; invoice.Seats != seats.used || invoice.Amount != userDecSeatInvoice(seats) {
+			t.Errorf("the invoice bills %d seats at %d cents where the screens show %d used of %d", invoice.Seats, invoice.Amount, seats.used, seats.paid)
+		}
+	}
+	requireBilled(day, 2)
+
+	// 1 and 3. Ben invites Cleo from his phone, Dee follows, and the fourth person at work is one seat past the base.
+	cleoPerson, err := world.NewPerson(ctx, "cleo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err = benPhone.app.Team().InviteForMember(ben.MemberId.String(), `{"email":"`+cleoPerson.Email+`","role":"member"}`)
+	invited := userDecTeamAct(t, "Ben's invitation", answer, err)
+	if !invited.Ok || invited.Invite == "" {
+		t.Fatalf("the Admin's invitation answered code %q: %s", invited.Code, invited.Message)
+	}
+	parsed, err := sidecar.ParseMemberInvite(invited.Invite, nil)
+	if err != nil {
+		t.Fatalf("Cleo opens Ben's invitation: %v", err)
+	}
+	defer parsed.Erase()
+	cleo, err := team.Accept(ctx, cleoPerson, &WorldTeamInvite{Email: cleoPerson.Email, Role: bridge.MemberRole_MEMBER_ROLE_MEMBER, InviteId: parsed.InviteId(), invite: parsed})
+	if err != nil {
+		t.Fatalf("Cleo accepts Ben's invitation: %v", err)
+	}
+	if _, err := team.AdmitMember(ctx, desktop, cleo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := team.AddMemberDevices(ctx, cleo, nil, 1); err != nil {
+		t.Fatal(err)
+	}
+	dee := addUserPay6Member(ctx, t, team, "dee", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
+	requireBilled(day.AddDate(0, 0, 1), 4)
+	qualification.checkpoint(ctx, world.computeLedgerWorld, userDec3Checkpoints[1], world.client(desktop), nil)
+
+	// Ben ends the key Ana named, and its name leaves the config with it.
+	answer, err = benPhone.app.Team().RevokeAuthKey(`{"auth_key_id":"` + key.AuthKeyId + `"}`)
+	if revoked := userDecTeamAct(t, "Ben's revocation of the key", answer, err); !revoked.Ok {
+		t.Errorf("ending the key answered code %q: %s", revoked.Code, revoked.Message)
+	}
+	for device, app := range admins {
+		awaitUserDecTeam(ctx, t, app, device+" without the key", func(team *userDecTeam) bool {
+			names, ok := app.Core().AuthKeyNames()
+			_, listed := team.keyNames()[key.AuthKeyId]
+			return !listed && ok && len(names) == 0
+		})
+	}
+
+	closing.Plant(world.T3().Net().Capture(), "auth key name", keyName)
+	idOf := func(app *sdk.Sidecar) sidecar.Id { return app.Core().Identity().SidecarId }
+	closing.expect(
+		&caseNetwork{
+			network: samNetwork.T3Network, client: samNetwork.Owner().Follower().Client(),
+			deviceNames: map[sidecar.Id]string{samNetwork.Owner().Sidecar().Identity().SidecarId: "desktop", idOf(sam.app): "phone"},
+			statements:  []string{"sidecar_admit by desktop"},
+		},
+		&caseNetwork{
+			network: team.T3Network, client: desktop.Follower().Client(),
+			deviceNames: map[sidecar.Id]string{
+				desktop.Sidecar().Identity().SidecarId: "Ana's desktop", idOf(ana.app): "Ana's phone", idOf(benPhone.app): "Ben's phone",
+				cleo.Devices()[0].Sidecar().Identity().SidecarId: "Cleo's laptop", dee.Devices()[0].Sidecar().Identity().SidecarId: "Dee's laptop",
+			},
+			statements: []string{
+				"repo_create(directory) by Ana's desktop", "sidecar_admit by Ana's desktop",
+				"member_admit by Ana's desktop", "admin_set by Ana's desktop", "sidecar_admit by Ana's desktop",
+				"member_admit by Ana's desktop", "sidecar_admit by Ana's desktop",
+				"member_admit by Ana's desktop", "sidecar_admit by Ana's desktop",
+			},
+		},
+	)
+	closing.finish(ctx, t)
+}
+
+// Both admins' screens show the seats of one moment.
+func requireUserDecSeats(ctx context.Context, t testing.TB, admins map[string]*sdk.Sidecar, want *userDecSeats) {
+	t.Helper()
+	for device, app := range admins {
+		awaitUserDecTeam(ctx, t, app, device+"'s seats", func(team *userDecTeam) bool {
+			return team.Seats != nil && team.Seats.Paid == want.paid && team.Seats.Used == want.used
+		})
+	}
+}
+
+func userDecInviteCount(ctx context.Context, networkId server.Id) (count int) {
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `SELECT COUNT(*) FROM network_invite WHERE network_id = $1`, networkId).Scan(&count))
+	})
+	return
+}
+
+// Every column of the network's auth keys, as the server holds them.
+func userDecAuthKeyRows(ctx context.Context, networkId server.Id) (rows []string) {
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(ctx, `SELECT to_jsonb(network_auth_key)::text FROM network_auth_key WHERE network_id = $1`, networkId)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var row string
+				server.Raise(result.Scan(&row))
+				rows = append(rows, row)
+			}
+		})
+	})
+	return
+}

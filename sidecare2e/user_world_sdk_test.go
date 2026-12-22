@@ -60,9 +60,8 @@ func enrollUserSdkPhone(ctx context.Context, t testing.TB, phone *userSdkPhone) 
 	awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
 }
 
-// A phone signed in to root's network with its app open and unlocked, before its person enrolls it.
-func newUserSdkPhone(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, root string,
-	openApp func(testing.TB, *userSdkPhone) *sdk.Sidecar, components ...string) *userSdkPhone {
+// Signs a phone in to root's account: its parent client, and the device the app runs on it.
+func signInUserSdkDevice(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, root string) *sdk.DeviceLocal {
 	t.Helper()
 	phoneApi := space.GetApi()
 	previous := phoneApi.GetByJwt()
@@ -84,6 +83,14 @@ func newUserSdkPhone(ctx context.Context, t testing.TB, space *sdk.NetworkSpace,
 	if err != nil {
 		t.Fatalf("open the SDK phone: %v", err)
 	}
+	return device
+}
+
+// A phone signed in to root's network with its app open and unlocked, before its person enrolls it.
+func newUserSdkPhone(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, root string,
+	openApp func(testing.TB, *userSdkPhone) *sdk.Sidecar, components ...string) *userSdkPhone {
+	t.Helper()
+	device := signInUserSdkDevice(ctx, t, space, root)
 	settings := sdk.DefaultSidecarSettings()
 	settings.HostClass = sdk.SidecarHostClassIos
 	settings.StateDir = t.TempDir()

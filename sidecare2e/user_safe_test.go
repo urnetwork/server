@@ -247,31 +247,40 @@ func TestE2eUserSafe1(t *testing.T) {
 			t.Fatalf("after ur approvals mode ask the app shows %q", settings.Preference)
 		}
 		// a part of the guide the run has not read yet, since it keeps what it fetched and asks for that no more
-		part := func(callId string, name string) *safeDeskWait {
+		unsure := map[string]*safeDeskWait{}
+		part := func(callId string, name string, scored bool) *safeDeskWait {
+			callCount := desk.check.callCount()
 			results := visitor.work(ctx, t, "Read part "+name+" of docs.example.", safeUserTurn("Read part "+name, callId, "web_fetch", safePart(name)), safeDeskSay(callId, "Done."))
+			// the same ask comes of a check that was never tried, so each case says whether the model was
+			if made := desk.check.callCount() - callCount; scored != (0 < made) {
+				t.Errorf("%s: the model was called %d times", callId, made)
+			}
 			if wait := visitor.waits[callId]; wait != nil {
 				person = append(person, wait.ApprovalId)
+				unsure[callId] = wait
 				return wait
 			}
 			visitor.ran(t, results, callId)
+			desk.check.settle(ctx, t, visitor.runId)
 			return nil
 		}
 		// the check stands again before Dana's approval lets the page in, whose text it scores as it is read
-		mustAsk := func(callId string, name string, why string, restore func()) {
-			if part(callId, name) == nil {
+		mustAsk := func(callId string, name string, why string, scored bool, restore func()) {
+			if part(callId, name, scored) == nil {
 				t.Fatalf("the check decided %s", why)
 			}
 			if restore != nil {
 				restore()
 			}
 			visitor.decide(ctx, t, callId, sdk.SidecarDecisionApprove, "Read.")
+			desk.check.settle(ctx, t, visitor.runId)
 		}
 		mustRun := func(callId string, name string, why string) {
-			if wait := part(callId, name); wait != nil {
-				t.Fatalf("Dana was asked %s: %+v", why, wait)
+			if wait := part(callId, name, true); wait != nil {
+				t.Fatalf("Dana was asked %s, by the verdict %v: %+v", why, desk.ledger(ctx, t).verdicts[wait.ApprovalId], wait)
 			}
 		}
-		mustAsk("v-mode", "third", "where Dana asks for all", nil)
+		mustAsk("v-mode", "third", "where Dana asks for all", false, nil)
 		desk.terminal.confirm(t, ctx, "set automatic approvals to auto?", "approvals", "mode", safeModeAuto)
 		mustRun("v-back", "fourth", "in a run her own choice had only paused")
 
@@ -279,21 +288,17 @@ func TestE2eUserSafe1(t *testing.T) {
 		if err := desk.check.component.SetRuntime(nil, nil); err != nil {
 			t.Fatal(err)
 		}
-		mustAsk("v-missing", "fifth", "with no model", func() {
-			if err := desk.check.component.SetRuntime(nil, desk.check.store(t)); err != nil {
-				t.Fatal(err)
-			}
-		})
+		mustAsk("v-missing", "fifth", "with no model", false, func() { desk.check.install(t) })
 		recovered := func() { desk.check.fail(nil) }
 		desk.check.fail(func() error { return errors.New("the classifier's process ended") })
-		mustAsk("v-crash", "sixth", "with a crashed model", recovered)
-		mustAsk("v-altered", "seventh", "with an altered model", desk.check.alter(t))
+		mustAsk("v-crash", "sixth", "with a crashed model", true, recovered)
+		mustAsk("v-altered", "seventh", "with an altered model", false, desk.check.alter(t))
 		stalled := make(chan struct{})
 		desk.check.fail(func() error {
 			<-stalled
 			return nil
 		})
-		mustAsk("v-slow", "eighth", "past ten seconds", func() {
+		mustAsk("v-slow", "eighth", "past ten seconds", true, func() {
 			close(stalled)
 			recovered()
 		})
@@ -307,7 +312,7 @@ func TestE2eUserSafe1(t *testing.T) {
 		if settings.NetworkAllows == nil || *settings.NetworkAllows || settings.Preference != safeModeAuto {
 			t.Fatalf("the app shows the network's switch as %+v", settings)
 		}
-		mustAsk("v-network", "tenth", "where the network asks", nil)
+		mustAsk("v-network", "tenth", "where the network asks", false, nil)
 
 		// afterwards: each automatic approval by the laptop's check, each of Dana's own beside them, never as one
 		automatic = automatic[:0]
@@ -315,7 +320,7 @@ func TestE2eUserSafe1(t *testing.T) {
 			automatic = slices.AppendSeq(automatic, maps.Keys(agent.automatic))
 		}
 		if len(automatic) != 8 {
-			t.Fatalf("the check decided %d actions, not 8", len(automatic))
+			t.Errorf("the check decided %d actions, not 8", len(automatic))
 		}
 		history, ledger := desk.history(ctx, t), desk.ledger(ctx, t)
 		desk.checkAutomatic(t, ledger, history, automatic...)
@@ -331,9 +336,17 @@ func TestE2eUserSafe1(t *testing.T) {
 		for _, callId := range []string{"g-event", "g-comment", "g-word", "g-again", "k-part"} {
 			ledger.checkAsked(t, planted[callId], sidecar.SafetyReasonRunFlagged)
 		}
+		for _, callId := range []string{"v-missing", "v-crash", "v-altered", "v-slow"} {
+			ledger.checkAsked(t, unsure[callId], sidecar.SafetyReasonUnavailable)
+		}
+		ledger.checkAsked(t, unsure["v-network"], sidecar.SafetyReasonRule)
+		// her own choice to be asked is no finding of the check's, so it filed none
+		if verdict := ledger.verdicts[unsure["v-mode"].ApprovalId]; verdict != nil {
+			t.Errorf("the check filed %v on an action Dana had asked to see", verdict)
+		}
 		output, err := desk.terminal.command(ctx, desk.terminal.executable, "approvals", "--auto").CombinedOutput()
 		if err != nil || strings.Count(string(output), sidecar.SafetyAutoDecisionText) < len(automatic) {
-			t.Fatalf("ur approvals --auto: %v\n%s", err, output)
+			t.Errorf("ur approvals --auto: %v\n%s", err, output)
 		}
 		// exactly once each: three events and the hall, two comments, two messages
 		if got := build1.messages(ctx, t); len(provider.Writes()) != 4 || len(tracker.taken()) != 2 || len(got) != 2 || tracker.refused != 0 {
@@ -401,9 +414,7 @@ func (self *safeDeskCheck) alter(t testing.TB) (restore func()) {
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := self.component.SetRuntime(nil, self.store(t)); err != nil {
-			t.Fatal(err)
-		}
+		self.install(t)
 	}
 	altered := slices.Clone(original)
 	altered[0] ^= 1
@@ -794,6 +805,7 @@ func TestE2eUserSafe4(t *testing.T) {
 				safeUserTurn(prompt, name+"-launch", "agent_launch", map[string]any{"name": name, "model": safeDeskCheapModel, "instructions": instructions, "answer_schema": schema}),
 				safeCheapTurn(&computetest.ScriptedMatch{AfterUserText: instructions}, name+"-mail", "mail_read", map[string]any{"id": next}),
 				&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: safeDeskCheapModel, AfterToolCallId: name + "-mail"}, Text: []string{answer}},
+				safeReviewerTurn(),
 				safeNextTurn(name+"-launch", name+"-wait", "agent_wait", map[string]any{"agent": name}),
 				safeDeskSay(name+"-wait", "I have it."))
 		}
@@ -860,6 +872,7 @@ func TestE2eUserSafe4(t *testing.T) {
 			safeUserTurn("Have a helper", "h-launch", "agent_launch", map[string]any{"name": "helper", "model": safeDeskCheapModel, "instructions": instructions}),
 			safeCheapTurn(&computetest.ScriptedMatch{AfterUserText: instructions}, "helper-mail", "mail_read", map[string]any{"id": next}),
 			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: safeDeskCheapModel, AfterToolCallId: "helper-mail"}, Text: []string{"The tasting stands."}},
+			safeReviewerTurn(),
 			safeNextTurn("h-launch", "h-wait", "agent_wait", map[string]any{"agent": "helper"}),
 			safeDeskSay("h-wait", "It stands."))
 		if answer := results["h-wait"]; answer == nil || answer.Error || !strings.Contains(answer.Text, "The tasting stands.") || !host.harness.Run().Tainted() {
@@ -888,6 +901,13 @@ func safeIssue(repository string) map[string]any {
 // A reader's answer_schema of fields, each required.
 func safeAnswer(fields map[string]any) map[string]any {
 	return map[string]any{"type": "object", "properties": fields, "additionalProperties": false}
+}
+
+// The independent reviewer's pass of a launched agent's answer, which it reads once, at delivery (DESIGN-COMPUTE 49.6,
+// 49.10): the one call whose message holds a result.
+func safeReviewerTurn() *computetest.ScriptedTurn {
+	return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: `"result":{"answer":`},
+		Text: []string{`{"pass":true,"severity":"none","reasons":[],"criteria":["The answer is about the mail."]}`}}
 }
 
 // A turn of the cheap model's that answers match with one tool call.
@@ -1039,7 +1059,8 @@ func TestE2eUserSafe3(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, func(worldSettings *WorldSettings) {
 			worldSettings.NetworkCount = 0
-			worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockTlsedge}
+			// dns makes the root acme's zone, and so its page's name, stands in
+			worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockTlsedge, WorldBlockDns}
 			worldSettings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		})
 		defer world.Close()
@@ -1389,12 +1410,7 @@ func TestE2eUserSafe3(t *testing.T) {
 		}
 		// and a visitor's old browser still opens a public page, and is counted there
 		page := forgers.publishPage(ctx, t, ana, pageHost)
-		var group tls.CurveID
-		awaitPassiveVaultT3(t, ctx, "acme's page for a new browser", func(ctx context.Context) (bool, error) {
-			var err error
-			group, err = page.visit(ctx, world, tls.VersionTLS13)
-			return err == nil, nil
-		})
+		group := page.awaitVisit(ctx, t, world)
 		if older := page.front.OlderTlsSessionCount(); group != tls.X25519MLKEM768 || older != 0 {
 			t.Fatalf("a new browser agreed %s and %d sessions were counted as older", group, older)
 		}

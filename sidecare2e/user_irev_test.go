@@ -304,9 +304,10 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 			if settings.Harness == nil {
 				settings.Harness = sidecar.DefaultHarnessSettings()
 			}
-			// A device that is awake renews its claim on a run every half minute. A jump of the test's calendar leaves
-			// no time for that, so the claim outlasts the longest jump, a review's seven days.
-			settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = 8*24*time.Hour, 8*24*time.Hour
+			// The calendar's jumps leave the hosted vault on its own time, which refuses a push dated ahead of it, and an
+			// agent stops at its first failed renewal (QD-2094). So no renewal falls due before the last jump, the eighth day.
+			settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = 18*24*time.Hour, 18*24*time.Hour
+			settings.Harness.SessionClaimRenewAfter = 9 * 24 * time.Hour
 			setup.configure(settings)
 		})
 		if err != nil {

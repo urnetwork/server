@@ -8,7 +8,9 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"crypto/tls"
+	"crypto/x509/pkix"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
@@ -86,13 +89,20 @@ func (self *userVariantFaultRun) Stop() int {
 	return self.acted
 }
 
+// How a front serves.
 type userVariantIngressSettings struct {
 	// The most calls kept, the oldest dropped first and counted.
 	CallMaxCount int
+	// How long the front's certificate holds, longer for a device whose clock a case moves on.
+	CertificateLifetime time.Duration
+	// Given the head and body of each request a service gets from a device, but for the platform's sockets; nil for none.
+	// They hold the device's credentials, so a case keeps nothing of them past its end.
+	Tee func(device string, head []byte, body []byte)
 }
 
+// The settings of a world whose devices share the machine's clock.
 func DefaultUserVariantIngressSettings() *userVariantIngressSettings {
-	return &userVariantIngressSettings{CallMaxCount: 20000}
+	return &userVariantIngressSettings{CallMaxCount: 20000, CertificateLifetime: time.Hour}
 }
 
 type userVariantIngress struct {
@@ -148,7 +158,11 @@ func newUserVariantIngress(t testing.TB, client *sidecar.SidecarSettings, settin
 		t.Fatalf("bind the variant world's private TLS port: %v", err)
 	}
 	self.address = listener.Addr().String()
-	certificate, rootPath := s12SdkCertificate(t, names)
+	root, rootKey, err := newS12SdkAuthority(pkix.Name{}, settings.CertificateLifetime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificate, rootPath := signS12SdkCertificate(t, names, root, rootKey)
 	self.RootPath = rootPath
 	server := httptest.NewUnstartedServer(self)
 	server.Listener.Close()
@@ -287,6 +301,17 @@ func (self *userVariantIngress) sent(device string, byteCount int64) {
 	}
 }
 
+// Lets devices reach hosts of the table through their proxies, or no longer. A host this world runs no service for then
+// answers a TLS handshake, which is all that a check of the hosts asks of it, and no request.
+func (self *userVariantIngress) Reach(reached bool, hosts ...string) {
+	_, port, _ := net.SplitHostPort(self.address)
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	for _, host := range hosts {
+		self.authorities[net.JoinHostPort(host, port)] = reached
+	}
+}
+
 // Puts a fault on the calls it matches.
 func (self *userVariantIngress) AddFault(fault userVariantFault) *userVariantFaultRun {
 	run := &userVariantFaultRun{ingress: self, fault: fault}
@@ -368,9 +393,25 @@ func (self *userVariantIngress) ServeHTTP(writer http.ResponseWriter, request *h
 		platform.ServeHTTP(writer, request)
 		return
 	}
-	forwarded := request.Clone(request.Context())
-	forwarded.RequestURI = ""
+	forwarded, err := caseIngressRequest(writer, request)
+	if err != nil {
+		call.Status = http.StatusInternalServerError
+		http.Error(writer, "the front cannot answer while it reads the request", call.Status)
+		return
+	}
 	forwarded.URL.Scheme, forwarded.URL.Host = "https", strings.TrimSuffix(request.Host, ":443")
+	if self.settings.Tee != nil {
+		head := &bytes.Buffer{}
+		fmt.Fprintf(head, "%s %s%s\n", request.Method, request.Host, request.URL.RequestURI())
+		request.Header.Write(head)
+		body, err := io.ReadAll(request.Body)
+		if err != nil {
+			// the device went away while it sent
+			panic(http.ErrAbortHandler)
+		}
+		self.settings.Tee(call.Device, head.Bytes(), body)
+		forwarded.Body = io.NopCloser(bytes.NewReader(body))
+	}
 	reply, err := api.RoundTrip(forwarded)
 	if err != nil {
 		call.Status = http.StatusBadGateway
@@ -397,9 +438,9 @@ func (self *userVariantIngress) proxyFor(t testing.TB, device string) string {
 	t.Helper()
 	proxy := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		self.stateLock.Lock()
-		offline := self.offline[device]
+		offline, reached := self.offline[device], self.authorities[request.Host]
 		self.stateLock.Unlock()
-		if request.Method != http.MethodConnect || !self.authorities[request.Host] {
+		if request.Method != http.MethodConnect || !reached {
 			self.keep(&userVariantCall{Device: device, Method: request.Method, Path: request.URL.Path, Status: http.StatusForbidden, Fault: "origin"})
 			http.Error(writer, errUserVariantOrigin.Error(), http.StatusForbidden)
 			return

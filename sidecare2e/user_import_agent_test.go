@@ -114,7 +114,7 @@ func TestE2eUserImp8(t *testing.T) {
 	// her network allows automatic approvals; she turns them on herself, last
 	settings.Auto = true
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
-		const declined, broadcast, question, sent = "Take the rate-limit notes from me, dawdler.", "Everyone: the build is green, larkspur.", "Which limits does it need, sorrel?", "The rate limits are in the notes, marigold."
+		const declined, broadcast, sent = "Take the rate-limit notes from me, dawdler.", "Everyone: the build is green, larkspur.", "The rate limits are in the notes, marigold."
 		const automatic = "The tests pass on the branch, columbine."
 		laptop := world.registerAgents(ctx, t, "planner")
 		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
@@ -142,16 +142,10 @@ func TestE2eUserImp8(t *testing.T) {
 		room.requireRefused(ctx, t)
 		requireNoMessages(ctx, t, laptop, "planner", checker)
 
-		// 3, as far as its question: what another of her agents asks the import reaches it with nothing to approve
-		// an agent has its card from its first call of the agents' tools
-		room.tool(ctx, t, "agent_inbox", map[string]any{})
+		// an agent has its card, and so the name it writes under, from its first call of the agents' tools
+		room.tool(ctx, t, "agent_inbox", map[string]any{"unread_only": true})
 		room.requireAnswered(ctx, t)
 		importAgent := world.importAgent(ctx, t, laptop, room)
-		world.sendFromDesk(ctx, t, laptop, "planner", importAgent, question)
-		room.tool(ctx, t, "agent_inbox", map[string]any{})
-		if reply := room.requireAnswered(ctx, t); !strings.Contains(string(reply.Result), question) {
-			t.Fatalf("the import's inbox answered %s", reply.Result)
-		}
 		if pending := world.importCards(); len(pending) != 0 {
 			t.Fatalf("reading its inbox left %d cards", len(pending))
 		}
@@ -177,19 +171,20 @@ func TestE2eUserImp8(t *testing.T) {
 		if err := world.desk.app.AckDisclosure(safeDeskAutoNotice); err != nil {
 			t.Fatalf("turn on automatic approvals: %v", err)
 		}
-		room.tool(ctx, t, "agent_send", map[string]any{"to": checker, "subject": "Tests", "body": automatic})
-		card = world.importCard(ctx, t, "agent_send", checker, automatic)
+		room.tool(ctx, t, "agent_send", map[string]any{"to": "planner", "subject": "Tests", "body": automatic})
+		card = world.importCard(ctx, t, "agent_send", "planner", automatic)
 		room.requireWaits(ctx, t)
-		requireNoMessages(ctx, t, laptop, checker)
+		requireNotDelivered(ctx, t, laptop, "planner", automatic)
 		if made := classifier.check.callCount(); made != 0 {
 			t.Fatalf("the classifier scored an import's message %d times", made)
 		}
 		world.answerCard(ctx, t, card, sdk.SidecarDecisionDeny)
 		room.requireRefused(ctx, t)
-		requireNoMessages(ctx, t, laptop, checker)
+		requireNotDelivered(ctx, t, laptop, "planner", automatic)
 	})
-	endUserImportPart(t, "IMP-8", "the enclave's Harness has no driver for an import's Claude Code or Codex (DESIGN-COMPUTE 43.11), so nothing starts "+
-		"the import on the laptop agent's question or carries its answer back (step 3), and agent_launch, a tool of the Harness alone, is not among an import's tools (step 2)")
+	endUserImportPart(t, "IMP-8", "an agent in an enclave has no inbox, since the network's log refuses its agent repo until evs_member is built "+
+		"(AclState.checkRepoCreate, CACL-M14-01), and the enclave's Harness has no driver for an import's Claude Code or Codex (DESIGN-COMPUTE 43.11), "+
+		"so the laptop agent's question cannot reach the import nor its answer come back (step 3), and agent_launch, a tool of the Harness alone, is not among an import's tools (step 2)")
 }
 
 // IMP-10: outside its own branch an import writes nothing Dana did not approve on the exact card, however she writes
@@ -199,16 +194,23 @@ func TestE2eUserImp10(t *testing.T) {
 	// one parked call is left past its limit
 	settings.ApprovalTimeout, settings.Timeout = 90*time.Second, 8*time.Minute
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
+		const guide = "Ask before you order, verbena.\n"
 		const content, late, mail = "Rate limits: 100 a minute, saffron.\n", "Rate limits: none at all, bramble.\n", "The order is in, and thank you, juniper."
 		notes, err := world.network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 		if err != nil {
 			t.Fatalf("create the notes repo: %v", err)
 		}
-		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
+		awaitWorldRepoKeys(t, ctx, world.World, world.network, notes)
 		evs, err := world.desk.device.EvsClient()
 		if err != nil {
 			t.Fatal(err)
 		}
+		if _, err := evs.Repo(notes).Write(ctx, &sidecar.EvsWriteArgs{Path: "guide.md", Content: strings.NewReader(guide), Size: int64(len(guide))}); err != nil {
+			t.Fatalf("write Dana's guide: %v", err)
+		}
+		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
+		// the room reaches out, as its settings say: until its daemon applied them it reads no file (DESIGN-COMPUTE 7.8)
+		(&par15RoomEdge{}).install(ctx, t, room.room.guest.Sidecar())
 		standing := func(path string) string {
 			t.Helper()
 			var content bytes.Buffer
@@ -236,13 +238,16 @@ func TestE2eUserImp10(t *testing.T) {
 		if standing("limits.md") != content {
 			t.Fatal("the approved write is not the one that stands")
 		}
-		// a read needs nobody, and what it answers is in a tainted run
-		room.tool(ctx, t, "evs_read", map[string]any{"repo": notes.String(), "path": "limits.md"})
-		if reply := room.requireAnswered(ctx, t); !strings.Contains(string(reply.Result), "saffron") {
-			t.Fatalf("the import's read answered %s", reply.Result)
+		// a read needs nobody, and what it answers is marked untrusted, in a tainted run
+		room.tool(ctx, t, "evs_read", map[string]any{"repo": notes.String(), "path": "guide.md"})
+		if reply, failed := room.awaitAnswer(ctx, t); failed || !strings.Contains(string(reply.Result), "verbena") || !strings.Contains(string(reply.Result), "untrusted") {
+			t.Errorf("the import's read answered %s%s", reply.Refusal, reply.Result)
+		}
+		if pending := world.importCards(); len(pending) != 0 {
+			t.Errorf("a read left %d cards", len(pending))
 		}
 		if runs, err := room.room.guest.Sidecar().Runs(); err != nil || !runs.Tainted(room.runId) {
-			t.Fatalf("the import read a file in a run that is not tainted (%v)", err)
+			t.Errorf("the import read a file in a run that is not tainted (%v)", err)
 		}
 
 		// 2. mail waits all the same, whoever it is to, and the import is told
@@ -271,7 +276,8 @@ func TestE2eUserImp10(t *testing.T) {
 		}
 	})
 	endUserImportPart(t, "IMP-10", "programImportRepository, which reads whether a branch is protected and whose it is, has no implementation, "+
-		"so a push to the import's own branch is held too and step 3 cannot pass")
+		"so a push to the import's own branch is held too and step 3 cannot pass; and the shipped enclave daemon applies no network settings but none "+
+		"(cli/cmd_enclave_daemon.go), so this test applied the import's for it, without which every read of a file is refused")
 }
 
 // IMP-7's first step: the import is in Dana's harness list by its name, and its page lists each of its commands with
