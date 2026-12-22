@@ -222,6 +222,8 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 	strategy := connect.DefaultClientStrategySettings()
 	strategy.EnableResilient = false
 	space := sdk.NewNetworkSpaceWithUrls(t.Context(), client.ApiUrl, client.PlatformUrl, strategy)
+	// as an app's space has one: a phone's VPN component keeps its posture there
+	sdk.SetNetworkSpaceStorageForTest(t, space, t.TempDir())
 	userVariantCleanup(t, space.Close)
 	return &userVariantWorld{World: world, Space: space, Settings: settings, Ingress: ingress, Now: time.Now, binary: binary, mailbox: newUserStart1SignupMailbox(t)}
 }
