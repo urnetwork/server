@@ -41479,12 +41479,15 @@ Use these aggregate, identity-free metrics:
 - `urnetwork_proxy_device_memory_tracked_used_bytes` is live budget-accounted
   use, not RSS; allocator/runtime and bounded NAT endpoint memory remain outside
   that tracked sum. It is the devices' own memory plus, once a process, what
-  they share. Each device's own total has the process's pools and its network
-  space's extender directory in it, and a process without the shared metric
-  below still sums the pools once per device.
+  they share. Each device's own total has the process's pools, the API requests
+  that outlived their device and its network space's extender directory in it,
+  and a process without the shared metric below still sums the pools once per
+  device.
 - `urnetwork_proxy_device_memory_tracked_shared_bytes` is that shared part:
   what the process's message, send-item, decoded-Pack and QUIC pools hold free,
-  and what the extender directory of each network space with a device holds.
+  what API requests in flight hold whose device has closed, until the space's
+  next device takes them over, and what the extender directory of each network
+  space with a device holds.
   It is zero with no device installed. Tracked use less it is the devices' own
   memory, the part their targets cover.
 
