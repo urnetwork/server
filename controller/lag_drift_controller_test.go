@@ -18,7 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/lagdrift"
@@ -1415,13 +1417,21 @@ func TestLagDriftSettings(t *testing.T) {
 func TestLagDriftMetrics(t *testing.T) {
 	counted := testutil.ToFloat64(lagDriftRunOutcomesCounter.WithLabelValues(LagDriftRunOutcomeCounted, LagDriftStopConverged))
 	none := testutil.ToFloat64(lagDriftRunOutcomesCounter.WithLabelValues(LagDriftRunOutcomeReportsMissing, "none"))
-	observations := testutil.CollectAndCount(lagDriftProcessingHistogram)
+	// the histogram's observations, which starts its series
+	observations := func() uint64 {
+		metric := &dto.Metric{}
+		if err := lagDriftProcessingHistogram.WithLabelValues().(prometheus.Histogram).Write(metric); err != nil {
+			t.Fatal(err)
+		}
+		return metric.GetHistogram().GetSampleCount()
+	}
+	observed := observations()
 	finishToComplete := 1500 * time.Millisecond
 	countLagDriftRunCompleted(LagDriftRunOutcomeCounted, LagDriftStopConverged, &finishToComplete)
 	countLagDriftRunCompleted(LagDriftRunOutcomeReportsMissing, "", nil)
 	connect.AssertEqual(t, testutil.ToFloat64(lagDriftRunOutcomesCounter.WithLabelValues(LagDriftRunOutcomeCounted, LagDriftStopConverged)), counted+1)
 	connect.AssertEqual(t, testutil.ToFloat64(lagDriftRunOutcomesCounter.WithLabelValues(LagDriftRunOutcomeReportsMissing, "none")), none+1)
-	connect.AssertEqual(t, testutil.CollectAndCount(lagDriftProcessingHistogram), observations)
+	connect.AssertEqual(t, observations(), observed+1)
 
 	networkId := server.NewId()
 	reasons := testutil.ToFloat64(lagDriftVerdictReasonsCounter.WithLabelValues(LagDriftVerdictDisagree, LagDriftReasonRegionOutside))

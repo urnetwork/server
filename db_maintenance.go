@@ -1005,6 +1005,45 @@ func dbMaintenanceSampleLoad(ctx context.Context) (load dbMaintenanceLoad, err e
 	return
 }
 
+// How often DbSaturation samples the load, and how far apart. One sample is
+// noisy: on 2026-12-22 two of twelve on a healthy primary were over the bound
+// with a median of 26 (52 and 55 backends).
+const (
+	dbSaturationSamples = 5
+	dbSaturationPause   = 500 * time.Millisecond
+)
+
+// Returns why optional work that runs for hours should wait now, or "" when it
+// may go on: the median of a few samples has as many backends on a cpu as stop
+// a rebuild (DefaultDbMaintenanceMaxRunningBackends).
+func DbSaturation(ctx context.Context) (string, error) {
+	return dbSaturation(ctx, dbMaintenanceSampleLoad, dbSaturationPause)
+}
+
+func dbSaturation(ctx context.Context, sampleLoad func(ctx context.Context) (dbMaintenanceLoad, error), pause time.Duration) (string, error) {
+	runningBackends := []int{}
+	for {
+		load, err := sampleLoad(ctx)
+		if err != nil {
+			return "", err
+		}
+		runningBackends = append(runningBackends, load.runningBackends)
+		if len(runningBackends) == dbSaturationSamples {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return "", context.Cause(ctx)
+		case <-time.After(pause):
+		}
+	}
+	slices.Sort(runningBackends)
+	if median := runningBackends[dbSaturationSamples/2]; DefaultDbMaintenanceMaxRunningBackends <= median {
+		return fmt.Sprintf("%d backends running on cpu (limit %d)", median, DefaultDbMaintenanceMaxRunningBackends), nil
+	}
+	return "", nil
+}
+
 // Heap and toast of the table and every member of its partition tree
 // (pg_partition_tree lists nothing for a table that is not partitioned; a
 // partitioned member has no storage of its own).
