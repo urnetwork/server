@@ -56,7 +56,8 @@ type maildnsManagedSettings struct {
 	// The most a daily check, and an hourly one, comes after its time: a twentieth of the wait.
 	DailyJitter time.Duration
 	RetryJitter time.Duration
-	// the reports sent at a time
+	// The reports sent at a time: half the 8 sessions the mail edge takes from one sender's network, since a session that
+	// ended can still count as the next one opens.
 	DeliveryCount int
 	// how often a watched domain's policy is read
 	WatchInterval time.Duration
@@ -73,7 +74,7 @@ func defaultMaildnsManagedSettings() *maildnsManagedSettings {
 		CheckNowInterval: time.Minute,
 		DailyJitter:      72 * time.Minute,
 		RetryJitter:      3 * time.Minute,
-		DeliveryCount:    8,
+		DeliveryCount:    4,
 		WatchInterval:    50 * time.Millisecond,
 		ReporterDomains:  []string{"mailbox-two.example", "mailbox-three.example"},
 	}
