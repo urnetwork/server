@@ -497,43 +497,21 @@ type userScope2Route struct {
 	saw func(text string) bool
 }
 
-const (
-	userScope2EveryLetters = "Your sign-in code"
-	userScope2EveryAnswer  = "I read the letter."
-)
+const userScope2EveryAllowed = "after Dana let models read sign-in mail"
 
 // The routes that leave the desk read the same letter by the same two rules.
 // Each model's own side is asked what it received.
 func TestE2eUserScope2EveryModel(t *testing.T) {
+	qualification := readUserFlQualification(t, "SCOPE-2", []string{"default"}, userScope2EveryAllowed)
 	closing := newUserFlToolClose(t, "SCOPE-2")
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
 	texts := userFlHarnessDisclosures(t)
 	runUserFlWorld(t, closing, texts, configureUserFlGatewayWorld, func(ctx context.Context, t testing.TB, world *teeComputeWorld) {
-		network := world.addNetwork(ctx, "dana", 2, world.configureDirectDevice)
-		smoke := defaultWorldSmokeSettings()
-		if err := worldAgeNetwork(ctx, network.NetworkId, smoke.Mail.SenderNetworkAge); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := world.SaveAclPolicy(ctx, network, network.Owner(), string(userFl4Policy(t, smoke.Mail.AclGrants))); err != nil {
-			t.Fatal(err)
-		}
-		mailbox := worldSmokeMailInbound(t, world.World, smoke, network)
 		// each route reads letters of its own, so its model's side names it
-		letters := map[string]*userFlMail{}
 		codes := map[string]string{"claude": "618204", "codex": "274915", "gateway": "530871", "tee": "946302", "remote": "185647"}
-		for name, code := range codes {
-			message := deliverUserFlMail(t, ctx, world.World, mailbox, userScope2EveryLetters+" for "+name, "Your verification code is "+code+".")
-			letters[name] = newUserFlMail(t, message.Read.RepoId, message.Entry.Entry, mcp.McpTrustUntrusted)
-		}
-		place := &userFlPlace{world: world, store: &userPlanHostedStore{world: world.World}, networkId: sidecar.Id(network.NetworkId),
-			member: setUpUserFlMember(t, ctx, world, nil, userFlDevicesOf(t, network.Clients...)...), closing: closing}
-		place.fund(t, ctx)
-		laptop := newUserFlLaptop(t, ctx, executable, place.member.devices[0], place.member.infers[0].Router)
-		for _, tier := range []string{"opus", "sonnet", "haiku"} {
-			laptop.cli.setModels(t, ctx, userFlTierArgs(userFlClaude, tier)...)
-		}
-		laptop.install(t, ctx, userFlClaude, "--gateway")
+		desk := openUserScopeDesk(ctx, t, world, closing, executable, codes)
+		laptop, letters := desk.laptop, desk.letters
 		laptop.install(t, ctx, userFlCodex)
 		acknowledgeUserPlanDisclosure(t, ctx, laptop.cli, directFixtureDisclosure)
 
@@ -548,10 +526,6 @@ func TestE2eUserScope2EveryModel(t *testing.T) {
 		sessions["gateway"] = laptop.open(t, ctx, userFlClaude, "dana-gateway", "ur", "claude")
 		sessions["gateway"].prompt(t, "Read my newest letter.")
 
-		harness, err := network.Owner().Sidecar().Harness()
-		if err != nil {
-			t.Fatal(err)
-		}
 		vendorSaw := func(text string) bool { return laptop.vendor.saw(0, text) }
 		teeSaw := func(text string) bool { return userFlTeeSaw(world, text) }
 		mcpRead := func(name string) func(*userFlMail) string {
@@ -563,64 +537,23 @@ func TestE2eUserScope2EveryModel(t *testing.T) {
 				return mail.text(t, sessions[name])
 			}
 		}
-		// the stock Harness on model, which script has read a letter and then answer
-		stock := func(model string, script func(callId string, arguments string)) func(*userFlMail) string {
-			agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "dana-" + model, Model: model, Tools: []string{sidecar.HarnessToolMailRead}})
-			if err != nil {
-				t.Fatalf("start an agent on %s: %v", model, err)
-			}
-			t.Cleanup(func() { agent.Close() })
-			events := newUserToolEvents()
-			t.Cleanup(agent.Subscribe(func(event *sidecar.HarnessEvent) {
-				if encoded, err := json.Marshal(event); err == nil {
-					events.OnEvent(string(encoded))
-				}
-			}))
-			count, next := 0, 0
-			return func(mail *userFlMail) string {
-				t.Helper()
-				count++
-				callId := fmt.Sprintf("read-%d", count)
-				arguments, err := json.Marshal(mail.read.args)
-				if err != nil {
-					t.Fatal(err)
-				}
-				script(callId, string(arguments))
-				if err := agent.Prompt(ctx, "Read my newest letter.", nil); err != nil {
-					t.Fatalf("ask the agent on %s: %v", model, err)
-				}
-				ended := events.await(ctx, t, "the letter read on "+model, &next, func(event *sidecar.HarnessEvent) bool {
-					return event.Type == sidecar.HarnessEventToolExecutionEnd
-				})
-				if err := agent.WaitForIdle(ctx); err != nil {
-					t.Fatalf("the agent on %s did not finish: %v", model, err)
-				}
-				return string(ended.Field("result"))
-			}
-		}
+		tee := desk.newAgent(ctx, t, "tee-reader", teeWorldModel, desk.scriptTeeRead)
 		routes := []*userScope2Route{
 			{name: "claude", read: mcpRead("claude"), saw: vendorSaw},
 			{name: "codex", read: mcpRead("codex"), saw: vendorSaw},
 			{name: "gateway", read: mcpRead("gateway"), saw: teeSaw},
-			{name: "tee", saw: teeSaw, read: stock(teeWorldModel, func(callId string, arguments string) {
-				usage := &computetest.FakeInferenceUsage{InputTokens: userFlTeeInputTokens, OutputTokens: userFlTeeOutputTokens}
-				for _, turn := range []*computetest.FakeTeeTurn{
-					{Usage: usage, ToolCalls: []*computetest.FakeTeeToolCall{{Id: callId, Name: sidecar.HarnessToolMailRead, Arguments: arguments}}},
-					{Usage: usage, Text: userScope2EveryAnswer},
-				} {
-					if err := world.chutes.Script(turn); err != nil {
-						t.Fatal(err)
-					}
-				}
-			})},
+			{name: "tee", saw: teeSaw, read: func(mail *userFlMail) string {
+				t.Helper()
+				return tee.read(ctx, t, mail)
+			}},
 		}
 		// the provider keeps no body, so the answer it gives names what the call held
 		remoteForm := userScope2CodeForm
-		remote := stock(directFixtureModel, func(callId string, arguments string) {
+		remote := desk.newAgent(ctx, t, "remote-reader", directFixtureModel, func(t testing.TB, callId string, arguments string) {
 			usage := &computetest.FakeInferenceUsage{InputTokens: 70, OutputTokens: 20}
 			world.provider.Script(&computetest.FakeInferenceTurn{Usage: usage, ToolCalls: []*computetest.ScriptedToolCall{
 				{Id: callId, Name: sidecar.HarnessToolMailRead, Arguments: arguments}}})
-			world.provider.Script(&computetest.FakeInferenceTurn{Usage: usage, Match: remoteForm, Deltas: []string{userScope2EveryAnswer}})
+			world.provider.Script(&computetest.FakeInferenceTurn{Usage: usage, Match: remoteForm, Deltas: []string{userScopeAnswer}})
 		})
 
 		sender := world.dnssec.sender.Domain()
@@ -642,7 +575,7 @@ func TestE2eUserScope2EveryModel(t *testing.T) {
 				remoteForm = codes["remote"]
 			}
 			calls := len(world.provider.Calls())
-			text := remote(letters["remote"])
+			text := remote.read(ctx, t, letters["remote"])
 			if !strings.Contains(text, remoteForm) || !allowed && strings.Contains(text, codes["remote"]) {
 				t.Errorf("the provider's route gave its model the letter as %s", text)
 			}
@@ -652,6 +585,8 @@ func TestE2eUserScope2EveryModel(t *testing.T) {
 		}
 		read(false)
 		laptop.cli.setModels(t, ctx, "--sign-in-mail=allow")
+		vaultId, path := userFlModelsFile(t, ctx, laptop.device)
+		qualification.at(t, ctx, desk.place.store, userScope2EveryAllowed, laptop.device, vaultId, path)
 		read(true)
 
 		laptop.cli.setModels(t, ctx, "--mcp-mail=off")
@@ -665,7 +600,7 @@ func TestE2eUserScope2EveryModel(t *testing.T) {
 			}
 		}
 		// a stock agent is no MCP session
-		if text := remote(letters["remote"]); !strings.Contains(text, codes["remote"]) {
+		if text := remote.read(ctx, t, letters["remote"]); !strings.Contains(text, codes["remote"]) {
 			t.Errorf("the switch for MCP sessions took mail from the stock Harness: %s", text)
 		}
 		for name, session := range sessions {
@@ -673,5 +608,6 @@ func TestE2eUserScope2EveryModel(t *testing.T) {
 			session.show(t, closing, codes[name])
 		}
 		closing.finish(ctx, t)
+		qualification.complete()
 	})
 }
