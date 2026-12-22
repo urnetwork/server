@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 package sidecare2e
 
@@ -35,9 +35,11 @@ const (
 	team7CaaCustomerAccount = "https://" + team7CaaIssuer + "/acme/acct/customer"
 )
 
-// A direct companion for the server-side strong CAA requirement. Pebble does
-// not check accounturi, and this test does not claim issuer or edge coverage.
+// A direct companion for the server-side strong CAA requirement and the route
+// check at every edge after it. Pebble does not check accounturi, and this test
+// does not claim issuer coverage.
 func TestE2eUserTeam7HostedStrongCaaConfiguration(t *testing.T) {
+	qualification := qualifyUserTeam(t, "TEAM-7", 1, "")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := defaultDnsCertsSettings()
 		settings.NetworkCount = 1
@@ -278,7 +280,10 @@ func TestE2eUserTeam7HostedStrongCaaConfiguration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the worker did not remove its own signed canary from the DNS edge: %v", err)
 		}
-		t.Logf("team7-caa final default %s probe and two authorities; activated=1 refused=1 signed canary removed; map committed; edge readiness false", probe.ProbeWindow)
+		t.Logf("team7-caa final default %s probe and two authorities; activated=1 refused=1 signed canary removed; map committed", probe.ProbeWindow)
+		qualification.checkpoint(t, world)
+		checkUserTeamDomainEveryEdge(t, ctx, stack, team, team7CaaGood)
+		qualification.finish(t)
 	})
 }
 
