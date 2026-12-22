@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -35,13 +36,18 @@ import (
 // The barrier each file content a device opens passes, its key <sidecar id>:<git blob id>.
 const userFindOpenedBarrier = "evs.reconstruct.opened"
 
+// The barrier each search request passes before it goes to an indexer, its key the first repo it names.
+const userFindAskedBarrier = "search.remote.asked"
+
 // How ur rg ends a search with no match, after ripgrep's own empty output.
 const userFindNoMatch = "exit 1 (no match)\n"
 
-// The contents the devices of this process opened, in order. Safe for concurrent use.
+// The contents the devices of this process opened, in order, and the repos they asked an indexer about. Safe for
+// concurrent use.
 type userFindOpened struct {
 	stateLock sync.Mutex
 	keys      []string
+	asked     []string
 }
 
 // Watches every device of this process until the test ends.
@@ -49,15 +55,24 @@ func watchUserFindOpened(t testing.TB) *userFindOpened {
 	t.Helper()
 	self := &userFindOpened{}
 	sidecar.SetTestHooks(&sidecar.TestHooks{Barrier: func(name string, key string) {
-		if name != userFindOpenedBarrier {
-			return
-		}
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		self.keys = append(self.keys, key)
+		switch name {
+		case userFindOpenedBarrier:
+			self.keys = append(self.keys, key)
+		case userFindAskedBarrier:
+			self.asked = append(self.asked, key)
+		}
 	}})
 	t.Cleanup(func() { sidecar.SetTestHooks(nil) })
 	return self
+}
+
+// The first repo of each request to an indexer so far.
+func (self *userFindOpened) askedOf() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.asked)
 }
 
 // Where the contents opened from now on begin.
@@ -128,6 +143,8 @@ type userFindSettings struct {
 	Timeout time.Duration
 	// Dana's network has mail, and she has an address.
 	Mail bool
+	// How each app opens, nil for openUserSdkApp.
+	OpenApp func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar
 }
 
 func DefaultUserFindSettings() *userFindSettings {
@@ -151,6 +168,7 @@ func newUserFindWorld(t testing.TB, run *userVariantRun, settings *userFindSetti
 		name = run.Variant
 	}
 	variant := DefaultUserVariantSettings(name)
+	variant.OpenApp = settings.OpenApp
 	if settings.Mail {
 		variant.PhoneComponents = append(variant.PhoneComponents, sdk.SidecarComponentMail)
 		self.userVariantWorld = newUserVariantMailWorld(t, variant)
@@ -266,7 +284,49 @@ func userFindGit(args ...string) *userFindCall {
 	return &userFindCall{name: sidecar.HarnessToolGit, writes: true, args: map[string]any{"args": append([]string{"-C", userBot1CloneDir}, args...)}}
 }
 
-// What ur rg printed, apart from the Harness's own lines.
+// The timings in --json's end and summary lines, which no two searches share.
+var userFindJsonTiming = regexp.MustCompile(`"(?:nanos|secs)":[0-9]+|"human":"[0-9.]+s"`)
+
+// A line of rg's output, with a mark in place of each timing where it is one of --json's.
+func userFindUntimed(line string) string {
+	if !strings.HasPrefix(line, `{"type":"end",`) && !strings.HasPrefix(line, `{"data":{"elapsed_total":`) {
+		return line
+	}
+	return userFindJsonTiming.ReplaceAllString(line, "timing")
+}
+
+// The same for a whole output.
+func userFindUntimedText(text string) string {
+	untimed := strings.Builder{}
+	for line := range strings.Lines(text) {
+		untimed.WriteString(userFindUntimed(line))
+	}
+	return untimed.String()
+}
+
+var userFindJsonPrinted = regexp.MustCompile(`"bytes_printed":[0-9]+`)
+
+// ripgrep's --json as it prints it over files whose names are longer or shorter: it counts the bytes of what it
+// printed for each file, and of all files.
+func userFindRenamedJson(text string) string {
+	printed, all := 0, 0
+	renamed := strings.Builder{}
+	for line := range strings.Lines(text) {
+		switch {
+		case strings.HasPrefix(line, `{"type":"end",`):
+			line = userFindJsonPrinted.ReplaceAllString(line, fmt.Sprintf(`"bytes_printed":%d`, printed))
+			printed, all = 0, all+printed
+		case strings.HasPrefix(line, `{"data":{"elapsed_total":`):
+			line = userFindJsonPrinted.ReplaceAllString(line, fmt.Sprintf(`"bytes_printed":%d`, all))
+		default:
+			printed += len(line)
+		}
+		renamed.WriteString(userFindUntimed(line))
+	}
+	return renamed.String()
+}
+
+// What ur rg printed, apart from the Harness's own lines and --json's timings.
 func userFindRgText(call *userToolCall) (string, []string) {
 	text, notices := strings.Builder{}, []string{}
 	for line := range strings.Lines(call.text) {
@@ -274,7 +334,7 @@ func userFindRgText(call *userToolCall) (string, []string) {
 			notices = append(notices, strings.TrimSpace(line))
 			continue
 		}
-		text.WriteString(line)
+		text.WriteString(userFindUntimed(line))
 	}
 	return text.String(), notices
 }
@@ -418,6 +478,9 @@ func userFindRipgrep(ctx context.Context, t testing.TB, dir string, url string, 
 	command.Stdout, command.Stderr = &output, &errorOutput
 	err := command.Run()
 	text := strings.ReplaceAll(output.String(), dir, url)
+	if slices.Contains(args, "--json") {
+		text = userFindRenamedJson(text)
+	}
 	var exit *exec.ExitError
 	switch {
 	case err == nil:

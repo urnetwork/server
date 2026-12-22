@@ -95,6 +95,7 @@ func runUserHstr(t *testing.T, args *userHstrArgs, run func(ctx context.Context,
 	}
 	runUserBot7(t, bot, func(ctx context.Context, t testing.TB, dana *userBot7Dana) {
 		self := &userHstrDana{userBot7Dana: dana}
+		serveUserHarnessShow(t, self.desk.daemon, self.desk.core)
 		if len(args.plan) != 0 {
 			self.joinPlan(ctx, t, args)
 		}
@@ -382,9 +383,10 @@ func (self *userHstrDana) sent(t testing.TB, run *userHstrRun) []*userHstrReques
 	return requests
 }
 
-// What Dana asks the agent the nth time.
+// What Dana asks the agent the nth time. It names no file, since the Harness has the model grade an answer whose source
+// the task names, in a call of its own (graded).
 func (self *userHstrRun) prompt(number int) string {
-	return fmt.Sprintf("Count the jars in %s for %s, time %d.", userHstrJarsFile, self.name, number)
+	return fmt.Sprintf("Count the jars for %s, time %d.", self.name, number)
 }
 
 // Dana asks the agent to count the jars. Its model reads the file with calls beside it, and answers.
@@ -426,11 +428,39 @@ func (self *userHstrDana) count(ctx context.Context, t testing.TB, run *userHstr
 	run.take(shown)
 	run.requests = self.sent(t, run)[before:]
 	if len(run.requests) != 2 {
+		for index, request := range run.requests {
+			t.Logf("request %d of %s ends with %s", index+1, run.name, request.body[max(0, len(request.body)-2000):])
+		}
 		t.Fatalf("%s's prompt made %d requests of its model, want two", run.name, len(run.requests))
 	}
 	if !strings.Contains(run.requests[0].body, prompt) || strings.Contains(run.requests[0].body, jar) || !strings.Contains(run.requests[1].body, jar) {
 		t.Fatalf("%s's model was not sent the prompt and then the file", run.name)
 	}
+}
+
+// Dana asks the plan's model for what one named file holds, and the Harness has it grade its own answer against that
+// file. Answers the three requests, the last of them the grade's.
+func (self *userHstrDana) graded(ctx context.Context, t testing.TB, run *userHstrRun) []*userHstrRequest {
+	t.Helper()
+	read := userBot7Call(t, run.name+"-read-named", "read", map[string]any{"path": userHstrJarsFile})
+	usage := computetest.FakeInferenceUsage{InputTokens: userBot7InputTokens, CachedInputTokens: userBot7CachedTokens, OutputTokens: userBot7OutputTokens}
+	modelId, before := self.planModelId(t, run.model), len(self.planRequests(t))
+	if err := os.WriteFile(filepath.Join(run.folder, userHstrJarsFile), []byte("blue\ngreen\namber\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := self.plans.companies.chat.Script(
+		computetest.FakePlanTurn{Model: modelId, ToolCalls: []computetest.FakePlanToolCall{{Id: read.Id, Name: read.Name, Arguments: read.Arguments}}, Usage: usage},
+		computetest.FakePlanTurn{Model: modelId, TextDeltas: []string{userHstrAnswer}, Usage: usage},
+		computetest.FakePlanTurn{Model: modelId, TextDeltas: []string{"[]"}, Usage: usage},
+	); err != nil {
+		t.Fatal(err)
+	}
+	self.prompt(ctx, t, run.agent, fmt.Sprintf("Count the jars in %s for %s.", userHstrJarsFile, run.name), sidecar.HarnessStopEnded)
+	requests := self.planRequests(t)[before:]
+	if left := self.plans.companies.chat.Remaining(); left != 0 || len(requests) != 3 || !strings.Contains(requests[2].body, "Grade the result.") {
+		t.Fatalf("%s's answer from a named file made %d requests and left %d, want a grade as the third", run.name, len(requests), left)
+	}
+	return requests
 }
 
 // Keeps the meters the app showed, and the calls it showed failing.
@@ -474,6 +504,10 @@ func (self *userHstrDana) checkCard(ctx context.Context, t testing.TB, run *user
 	})
 	if index == -1 || states[index].Strength != run.strength {
 		t.Errorf("the app's card of %s says %+v, want a %s harness", run.name, states, run.strength)
+	}
+	// the terminal reads the run from the person's record
+	if err := self.desk.record.Flush(ctx); err != nil {
+		t.Fatal(err)
 	}
 	title := map[sidecar.HarnessStrength]string{sidecar.HarnessStrengthStrong: "Strong harness", sidecar.HarnessStrengthWeak: "Weak harness"}[run.strength]
 	shown := self.desk.mustRun(ctx, "harness", "show", run.agent.Run().Id().String())

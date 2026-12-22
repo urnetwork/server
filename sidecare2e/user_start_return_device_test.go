@@ -1,7 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
-// START-6's other ways for a laptop to come back (INTEGRATION.md 10.10): the team removed it while it was closed, and its
-// state folder was put on another computer. The team and the laptop are user_start_return_month_test.go's.
+// START-6's other ways for a laptop to come back (INTEGRATION.md 10.10): it was removed while it was closed, and its state
+// folder was put on another computer. The team and the laptop are user_start_return_month_test.go's, and the network on
+// her NAS user_start_return_store_test.go's.
 
 package sidecare2e
 
@@ -18,30 +19,108 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// Runs a case with acme and Cleo's laptop in it, on one release of ur.
-func runUserStart6(t *testing.T, host int, act func(ctx context.Context, t testing.TB, closing *caseClose, sent *userStart6Sent, team *userStart6Team, laptop *userStart6Laptop)) {
-	run := newUserVariantRun(t, "START-6", userVariantHosted)
+// Cleo's laptop in its network, whichever store that has, with the clone of the notes on it.
+type userStart6Place struct {
+	world  *userOffWorld
+	laptop *userStart6Laptop
+	repo   *sidecar.EvsRepo
+	mode   sidecar.StorageMode
+	// another device of Cleo's, which removes the laptop, and its name
+	remover string
+	remove  func()
+	// writes a file under a new key of the notes, on another device
+	write func(path string, content string)
+	// remembers what the laptop has sent so far, and holds that it has sent nothing since
+	mark  func()
+	quiet func(when string)
+	// the laptop's row in the network's log, as another device reads it
+	row func() *bridge.SidecarRow
+	// the notes and the network of the case at its close, and the statements since the laptop joined
+	notes func(notes ...*userStart6Note) int
+	close func(written int, statements ...string) *caseNetwork
+}
+
+// Runs a case with Cleo's laptop in it, on one release of ur: in acme on hosted, in her own network on the store.
+func runUserStart6(t *testing.T, host int, act func(ctx context.Context, t testing.TB, closing *caseClose, place *userStart6Place)) {
+	run := newUserVariantRun(t, "START-6", userVariantHosted, userVariantStore)
 	kit := newReleaseKit(t, host)
 	release := kit.promote(t, updMake(t, kit, kit.pair(t, 1), updRelease2, nil, nil))
 	// the test's own folder is there before the close looks at what the case leaves
 	t.TempDir()
 	closing := newCaseClose(t, "START-6", nil)
-	sent := &userStart6Sent{}
 	e2eTestEnv().Run(t, func(outer testing.TB) {
 		tb := &inst1Scope{TB: outer}
 		defer tb.close()
-		world := newUserOffWorld(t, tb, kit, release, userStart6Settings(sent))
+		sent := &userStart6Sent{}
+		settings := userStart6Settings(sent)
+		if run.Variant == userVariantStore {
+			settings = userStart6StoreSettings()
+		}
+		world := newUserOffWorld(t, tb, kit, release, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 7*time.Minute)
 		defer cancel()
-		team := openUserStart6Team(ctx, tb, world)
-		act(ctx, tb, closing, sent, team, team.openLaptop(ctx, tb, nil))
+		place := &userStart6Place{world: world}
+		if run.Variant == userVariantStore {
+			home := openUserStart6Store(ctx, tb, world, nil)
+			home.cut(ctx, tb, run)
+			place.laptop, place.repo, place.mode, place.remover = home.on, home.repo, sidecar.StorageModeNetwork, "Cleo's NAS"
+			place.remove = func() { home.revoke(ctx, tb, home.on.Binding.SidecarId) }
+			place.write = func(path string, content string) { home.rotateAndWrite(ctx, tb, path, content) }
+			place.mark = func() { home.mark(ctx, tb) }
+			place.quiet = func(when string) { home.quiet(ctx, tb, when) }
+			place.row = func() *bridge.SidecarRow {
+				home.holds(ctx, tb)
+				return home.config.VerifiedState().SidecarRow(home.on.Binding.SidecarId)
+			}
+			place.notes = func(notes ...*userStart6Note) int {
+				return closeUserStart6Notes(closing, world.World, "Cleo's phone", home.repo, notes...)
+			}
+			place.close = func(written int, statements ...string) *caseNetwork {
+				return home.atClose(ctx, tb, written, nil, statements...)
+			}
+		} else {
+			team := openUserStart6Team(ctx, tb, world)
+			laptop := team.openLaptop(ctx, tb, nil)
+			cutUserStart(tb, run, world.World, WorldBlockEvs)
+			place.laptop, place.repo, place.mode, place.remover = laptop, team.repo, sidecar.StorageModeHosted, "Cleo's desktop"
+			place.remove = func() { team.remove(ctx, tb, laptop) }
+			place.write = func(path string, content string) {
+				team.position(ctx, tb)
+				team.rotateAndWrite(ctx, tb, path, content)
+			}
+			place.mark = sent.clear
+			place.quiet = func(when string) { sent.requireNothing(tb, when) }
+			place.row = func() *bridge.SidecarRow {
+				team.position(ctx, tb)
+				return team.ana.Follower().Client().State().SidecarRow(laptop.Binding.SidecarId)
+			}
+			place.notes = func(notes ...*userStart6Note) int { return team.closeNotes(closing, notes...) }
+			place.close = func(written int, statements ...string) *caseNetwork {
+				return team.atClose(laptop, written, statements...)
+			}
+		}
+		act(ctx, tb, closing, place)
 		closing.finish(ctx, tb)
 	})
 	run.Complete()
+}
+
+// Cleo's desktop removes her laptop, which she lost.
+func (self *userStart6Team) remove(ctx context.Context, t testing.TB, laptop *userStart6Laptop) {
+	t.Helper()
+	desktop := self.desktop.Sidecar()
+	plan, err := desktop.PreviewDeviceRevoke(ctx, laptop.Binding.SidecarId, sidecar.DeviceRevokeLost, time.Time{}, 0)
+	if err != nil {
+		t.Fatalf("Cleo's desktop previews the laptop's removal: %v", err)
+	}
+	if _, err := desktop.RevokeDevicePlan(ctx, plan.PlanId, nil, sidecar.SidecarActConfirmed, nil); err != nil {
+		t.Fatalf("Cleo's desktop removes the laptop: %v", err)
+	}
 }
 
 // The network of the case at its close: acme, whose log holds what set it up and then the statements named.
@@ -55,33 +134,26 @@ func (self *userStart6Team) atClose(laptop *userStart6Laptop, written int, state
 		files: []*caseRepoFile{{repo: self.repo, path: userStart6SharedPath, versions: []*caseFileWrite{{deviceName: "Cleo's laptop", byteCount: written}}}},
 		statements: append([]string{
 			"repo_create(directory) by Ana's laptop", "member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
-			"repo_create by Ana's laptop", "repo_grant by Ana's laptop", "sidecar_admit by Cleo's desktop",
+			"repo_create by Ana's laptop", "repo_grant by Ana's laptop", "sidecar_admit by Cleo's desktop", "sidecar_admit by Cleo's desktop",
 		}, statements...),
 	}
 }
 
-// START-6, also: Cleo's desktop removes the laptop while it is closed. The laptop learns so when it opens, keeps the notes
-// it had read, and gets nothing the team wrote since.
+// START-6, also: another device of Cleo's removes the laptop while it is closed. The laptop learns so when it opens, keeps the notes
+// it had read, and gets nothing written since.
 func TestE2eUserStart6Removed(t *testing.T) {
-	runUserStart6(t, 142, func(ctx context.Context, t testing.TB, closing *caseClose, sent *userStart6Sent, team *userStart6Team, laptop *userStart6Laptop) {
+	runUserStart6(t, 142, func(ctx context.Context, t testing.TB, closing *caseClose, place *userStart6Place) {
+		laptop := place.laptop
 		laptop.unit(ctx, t, "stop")
-		desktop := team.desktop.Sidecar()
-		plan, err := desktop.PreviewDeviceRevoke(ctx, laptop.Binding.SidecarId, sidecar.DeviceRevokeLost, time.Time{}, 0)
-		if err != nil {
-			t.Fatalf("Cleo's desktop previews the laptop's removal: %v", err)
-		}
-		if _, err := desktop.RevokeDevicePlan(ctx, plan.PlanId, nil, sidecar.SidecarActConfirmed, nil); err != nil {
-			t.Fatalf("Cleo's desktop removes the laptop: %v", err)
-		}
-		const awayPath, away = "meeting-1.txt", "What acme wrote once Cleo's laptop was gone\n"
-		team.position(ctx, t)
-		team.rotateAndWrite(ctx, t, awayPath, away)
+		place.remove()
+		const awayPath, away = "meeting-1.txt", "What was written once Cleo's laptop was gone\n"
+		place.write(awayPath, away)
 
-		sent.clear()
+		place.mark()
 		laptop.unit(ctx, t, "start")
 		laptop.unlockWith(ctx, t, 0, userStart6OldPass)
 		const removed = "revoked (signed)"
-		screen := laptop.awaitStatus(ctx, t, "that the laptop is out of acme", func(screen string) bool {
+		screen := laptop.awaitStatus(ctx, t, "that the laptop was removed", func(screen string) bool {
 			return strings.Contains(screen, removed) || strings.Contains(screen, "unenrolled (")
 		})
 		closing.Screens().Showed("Cleo's laptop", "status", screen)
@@ -97,7 +169,7 @@ func TestE2eUserStart6Removed(t *testing.T) {
 		}
 		t.Logf("the removed laptop's fetch ends with %d:\n%s%s", fetched.Exit, fetched.Stdout, fetched.Stderr)
 		laptop.requireRefused(ctx, t, "the removed laptop", "git", "-C", laptop.notes, "show", "refs/remotes/origin/"+userStart6AwayRef+":"+awayPath)
-		laptop.requireRefused(ctx, t, "the removed laptop", "ur", "evs", "log", team.repo.RepoId().String(), "--ref="+userStart6AwayRef, awayPath)
+		laptop.requireRefused(ctx, t, "the removed laptop", "ur", "evs", "log", place.repo.RepoId().String(), "--ref="+userStart6AwayRef, awayPath)
 		laptop.requireRefused(ctx, t, "the removed laptop", "git", "clone", "--quiet", "--branch="+userStart6AwayRef, laptop.address, laptop.Home()+"/again")
 		if err := filepath.WalkDir(laptop.Host(laptop.Home()), func(name string, entry fs.DirEntry, err error) error {
 			if err != nil || !entry.Type().IsRegular() {
@@ -115,16 +187,16 @@ func TestE2eUserStart6Removed(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		sent.requireNothing(t, "once it was removed")
-		if row := team.ana.Follower().Client().State().SidecarRow(laptop.Binding.SidecarId); row != nil && row.GetRevokedAt() == 0 {
-			t.Errorf("the laptop still stands in acme: %+v", row)
+		place.quiet("once it was removed")
+		if row := place.row(); row == nil || row.GetRevokedAt() == 0 {
+			t.Errorf("the laptop still stands in its network: %+v", row)
 		}
 		laptop.unit(ctx, t, "stop")
 
-		written := team.closeNotes(closing, &userStart6Note{kind: "shared notes", path: userStart6SharedPath, content: userStart6Shared},
+		written := place.notes(&userStart6Note{kind: "shared notes", path: userStart6SharedPath, content: userStart6Shared},
 			&userStart6Note{kind: "meeting", path: awayPath, content: away, ref: userStart6AwayRef})
 		closing.Screens().Says("Cleo's laptop", "status", removed)
-		closing.expect(team.atClose(laptop, written, "sidecar_admit by Cleo's desktop", "sidecar_revoke by Cleo's desktop"))
+		closing.expect(place.close(written, "sidecar_revoke by "+place.remover))
 	})
 }
 
@@ -148,15 +220,16 @@ func (self *userStart6Laptop) loginAgain(ctx context.Context, t testing.TB, exit
 // START-6, also: Cleo puts a backup of the laptop's state folder on a new laptop. It does not run as the old one until she
 // signs in with --replace, which makes it the same device under a client of its own and ends the old laptop.
 func TestE2eUserStart6OtherHardware(t *testing.T) {
-	runUserStart6(t, 143, func(ctx context.Context, t testing.TB, closing *caseClose, sent *userStart6Sent, team *userStart6Team, laptop *userStart6Laptop) {
+	runUserStart6(t, 143, func(ctx context.Context, t testing.TB, closing *caseClose, place *userStart6Place) {
+		laptop, networkId := place.laptop, server.Id(place.world.NetworkId())
 		backup := filepath.Join(t.TempDir(), "backup")
 		laptop.unit(ctx, t, "stop")
 		laptop.copyOut(ctx, t, backup, ".")
 		laptop.unit(ctx, t, "start")
 		laptop.unlockWith(ctx, t, 0, userStart6OldPass)
-		laptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		laptop.AwaitStorage(ctx, t, place.mode)
 
-		on := &userStart6Laptop{userOffComputer: team.world.LayOut(t, "new laptop", computetest.FakeInstallByScript, nil), team: team, address: laptop.address}
+		on := &userStart6Laptop{userOffComputer: place.world.LayOut(t, "new laptop", computetest.FakeInstallByScript, nil), address: laptop.address}
 		if err := on.WriteFile("/etc/machine-id", []byte(strings.Repeat("0", 31)+"2\n"), 0o444); err != nil {
 			t.Fatal(err)
 		}
@@ -166,7 +239,7 @@ func TestE2eUserStart6OtherHardware(t *testing.T) {
 		on.unit(ctx, t, "start")
 		on.unlockWith(ctx, t, 0, userStart6OldPass)
 		on.AwaitState(ctx, t, sidecar.SidecarStateUnenrolled, "")
-		on.requireRefused(ctx, t, "the restored laptop", "ur", "evs", "log", team.repo.RepoId().String(), userStart6SharedPath)
+		on.requireRefused(ctx, t, "the restored laptop", "ur", "evs", "log", place.repo.RepoId().String(), userStart6SharedPath)
 
 		const asks = "restored or copied state: enroll with --replace"
 		screen := on.loginAgain(ctx, t, 1)
@@ -175,8 +248,8 @@ func TestE2eUserStart6OtherHardware(t *testing.T) {
 		on.AwaitState(ctx, t, sidecar.SidecarStateUnenrolled, "")
 
 		on.loginAgain(ctx, t, 0, "--replace")
-		on.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
-		on.Binding = awaitUserStartSelectionBinding(ctx, t, on.networks, team.NetworkId, on.Name)
+		on.AwaitStorage(ctx, t, place.mode)
+		on.Binding = awaitUserStartSelectionBinding(ctx, t, on.networks, networkId, on.Name)
 		if on.Binding.SidecarId != laptop.Binding.SidecarId || on.Binding.Generation != laptop.Binding.Generation+1 || on.Binding.ClientId == laptop.Binding.ClientId {
 			t.Errorf("the replacement is bound as %s generation %d on client %s, and the old laptop was %s generation %d on client %s", on.Binding.SidecarId,
 				on.Binding.Generation, on.Binding.ClientId, laptop.Binding.SidecarId, laptop.Binding.Generation, laptop.Binding.ClientId)
@@ -187,8 +260,8 @@ func TestE2eUserStart6OtherHardware(t *testing.T) {
 			t.Errorf("the new laptop reads the notes as %q", read)
 		}
 
-		// the old laptop is no device of acme's any more, and what it writes goes nowhere
-		sent.clear()
+		// the old laptop is no device of the network's any more, and what it writes goes nowhere
+		place.mark()
 		laptop.unit(ctx, t, "restart")
 		laptop.unlockWith(ctx, t, 0, userStart6OldPass)
 		laptop.AwaitState(ctx, t, sidecar.SidecarStateUnenrolled, sidecar.SidecarReasonRefused)
@@ -198,15 +271,15 @@ func TestE2eUserStart6OtherHardware(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Logf("the old laptop's push ends with %d:\n%s%s", late.Exit, late.Stdout, late.Stderr)
-		sent.requireNothing(t, "once the new one took its place")
-		if devices := model.GetSidecarIdentity(ctx, team.NetworkId, server.Id(on.Binding.SidecarId), 0); devices == nil || devices.Status != model.SidecarIdentityStatusActive {
+		place.quiet("once the new one took its place")
+		if devices := model.GetSidecarIdentity(ctx, networkId, server.Id(on.Binding.SidecarId), 0); devices == nil || devices.Status != model.SidecarIdentityStatusActive {
 			t.Errorf("the replaced device does not stand at api: %+v", devices)
 		}
 		laptop.unit(ctx, t, "stop")
 		on.unit(ctx, t, "stop")
 
-		written := team.closeNotes(closing, &userStart6Note{kind: "shared notes", path: userStart6SharedPath, content: userStart6Shared})
+		written := place.notes(&userStart6Note{kind: "shared notes", path: userStart6SharedPath, content: userStart6Shared})
 		closing.Screens().Says("Cleo's new laptop", "sign-in", asks)
-		closing.expect(team.atClose(laptop, written, "sidecar_admit by Cleo's desktop"))
+		closing.expect(place.close(written))
 	})
 }

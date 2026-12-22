@@ -69,19 +69,16 @@ func checkUserMail2Passkey(t testing.TB, publicKey string, authenticatorData, cl
 	}
 }
 
-// MAIL-2 as Sam does it on the phone: the phone's password provider offers no category for the shop, so he makes one
-// there by his face, signs up with a password and a passkey, and takes the code from its chip. A second shop joins the
-// category, the first password is rotated, and the laptop signs in. An agent on the laptop sees none of it. Then his
-// two devices make a category for the same site at once.
+// MAIL-2 as Sam does it on the phone, on the hosted store.
 func TestE2eUserMail2Category(t *testing.T) {
 	requireUserSdkFixture(t)
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("requires stock git")
 	}
-	executable := buildUserGatewayUr(t)
 	qualification := newUserVariantRun(t, "MAIL-2", string(userVariantHosted))
 	closing := newCaseClose(t, "MAIL-2", nil)
+	executable := buildUserGatewayUr(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserMailSdkWorld(t, closing, nil)
 		defer world.Close()
@@ -90,249 +87,261 @@ func TestE2eUserMail2Category(t *testing.T) {
 		defer cancel()
 		cut := &userMailCut{run: qualification, world: world, points: 4, blocks: []string{WorldBlockEvs, WorldBlockMxedge, WorldBlockSockets}}
 		home := openUserMailHome(ctx, t, world, space, "sam-shop-category", &userMailHomeSettings{Receives: true})
-		phone, closePhone := home.openPhone(ctx, t, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
-		defer closePhone()
-		sam := newCasePerson(closing, "sam", nil)
-		book, inbox := phone.app.GetMail().Book(), phone.app.GetMail().Inbox()
-		phoneMail, err := phone.app.Core().Mail()
-		if err != nil {
-			t.Fatal(err)
-		}
-		capture := world.T3().Net().Capture()
-
-		// The shop's form. Sam's vault knows no login there and offers no category, so he takes a new one.
-		fill := func(call func(string) (string, error), request any) *userMailBookAnswer {
-			t.Helper()
-			return userMailBook(t, func() (string, error) { return call(userMailJson(t, request)) })
-		}
-		shopOrigin := map[string]any{"origin": "https://" + userMail2ShopHost, "max": 8}
-		if known := fill(book.FillLogins, shopOrigin); !known.Ok || known.Accounts == nil || len(known.Accounts.Logins) != 0 {
-			t.Fatalf("a new phone already offers a login at the shop: %+v", known)
-		}
-		offered := func() []string {
-			t.Helper()
-			answer := fill(book.FillCategories, map[string]any{"max": 8})
-			var categories struct {
-				Ready     bool
-				Addresses []string
-			}
-			if !answer.Ok || json.Unmarshal(answer.Categories, &categories) != nil || !categories.Ready {
-				t.Fatalf("the phone's provider offers no categories: %+v", answer)
-			}
-			return categories.Addresses
-		}
-		if addresses := offered(); len(addresses) != 0 {
-			t.Fatalf("the provider offers %q before Sam made a category", addresses)
-		}
-		shop := makeUserMailCategory(ctx, t, sam, "phone", phone.app, userMail2ShopSite, "notebook-shop")
-		if shop.Address != "notebook-shop@"+shop.Label+"."+home.domain || shop.EntryId == "" || shop.NoVaultEntry {
-			t.Fatalf("Sam's new category is %+v", shop)
-		}
-		closing.Plant(capture, "the category's address", shop.Address)
-		if addresses := offered(); !slices.Equal(addresses, []string{shop.Address}) {
-			t.Fatalf("the provider offers %q, not the category Sam made", addresses)
-		}
-		category := awaitUserMailCategory(ctx, t, phone.app, shop.Label, 1)
-		if category.CurrentAddress != shop.Address || category.Replying || category.State != "live" || len(category.AddressHistory) != 1 {
-			t.Errorf("the phone shows the category as %+v", category)
-		}
-		burnerOf := func(label string) *sidecar.MailBurnerInfo {
-			t.Helper()
-			burners, err := phoneMail.Burners(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			index := slices.IndexFunc(burners, func(burner *sidecar.MailBurnerInfo) bool { return burner.Label == label })
-			if index < 0 {
-				t.Fatalf("the phone holds no burner %s", label)
-			}
-			return burners[index]
-		}
-		zone, err := worldDeviceZone(ctx, home.laptop)
-		if err != nil {
-			t.Fatal(err)
-		}
-		checkBurnerDnsRecords(ctx, t, zone.Root, home.network, shop.Label+"."+home.domain, false)
-		awaitBurnerRecipient(ctx, t, home.mail, burnerOf(shop.Label), home.settings)
-
-		cut.point(t)
-
-		// He signs up with a password the phone draws and a passkey.
-		draw := func() string {
-			t.Helper()
-			answer := fill(book.GeneratePassword, map[string]any{"policy": map[string]any{"length": 24, "classes": []string{"lowercase", "uppercase", "digits"}}})
-			if len(answer.Password) != 24 {
-				t.Fatalf("the phone drew no password: %+v", answer)
-			}
-			closing.Plant(capture, "a site's password", answer.Password)
-			return answer.Password
-		}
-		firstPassword := draw()
-		if saved := fill(book.PutEntry, map[string]any{"entry_id": shop.EntryId, "username": shop.Address, "password": firstPassword}); !saved.Ok {
-			t.Fatalf("save the shop's password: %+v", saved)
-		}
-		var passkey struct {
-			Ok           bool
-			Code         string
-			Registration *struct {
-				Id       string
-				Response struct{ PublicKey string }
-			}
-			Assertion *struct {
-				Id       string
-				Response struct{ AuthenticatorData, ClientDataJSON, Signature string }
-			}
-		}
-		text := func(value string) string { return base64.RawURLEncoding.EncodeToString([]byte(value)) }
-		userMailAnswer(t, &passkey, func() (string, error) {
-			return book.CreatePasskey(userMailJson(t, map[string]any{"entry_id": shop.EntryId, "rp_id": userMail2ShopHost, "user_handle": text("sam-1"),
-				"user_name": shop.Address, "challenge": text("the shop's first challenge"), "origin": "https://" + userMail2ShopHost, "user_verified": true}))
-		})
-		if !passkey.Ok || passkey.Registration == nil {
-			t.Fatalf("the phone made no passkey for the shop: %s", passkey.Code)
-		}
-		credentialId, publicKey := passkey.Registration.Id, passkey.Registration.Response.PublicKey
-
-		// Mail to Sam's own address is in All inboxes. The shop's is in its category alone.
-		const ownSubject, codeSubject, orderSubject = "Your library card", "Verify your notebook shop signup", "Your notebook order"
-		home.deliver(ctx, t, home.route(ctx, t, home.laptop.Sidecar(), home.domain), "library", home.address, ownSubject, "card@"+world.dnssec.sender.Domain(), "Your card is ready.")
-		shopRoute := home.route(ctx, t, home.laptop.Sidecar(), shop.Label+"."+home.domain)
-		home.deliver(ctx, t, shopRoute, "account", shop.Address, codeSubject, "verify@"+world.dnssec.sender.Domain(), "Your verification code is "+userMail2ShopCode+".")
-		inCategory := userMailJson(t, map[string]any{"folder": "inbox", "burner_labels": []string{shop.Label}})
-		row := awaitUserMailRow(ctx, t, inbox, inCategory, codeSubject)
-		if row.Code != userMail2ShopCode || row.BurnerLabel != shop.Label || row.Address != shop.Address {
-			t.Errorf("the category's row is %+v", row)
-		}
-		awaitUserMailRow(ctx, t, inbox, `{"folder":"inbox","inboxes":true}`, ownSubject)
-		if subjects := userMailSubjects(t, inbox, `{"folder":"inbox","inboxes":true}`); !slices.Equal(subjects, []string{ownSubject}) {
-			t.Errorf("All inboxes shows %q", subjects)
-		}
-		if subjects := userMailSubjects(t, inbox, inCategory); !slices.Equal(subjects, []string{codeSubject}) {
-			t.Errorf("the category's inbox shows %q", subjects)
-		}
-		codes := userMailBook(t, func() (string, error) { return book.Codes(0) })
-		if !codes.Ok || len(codes.Codes) != 1 || codes.Codes[0].Code != userMail2ShopCode || codes.Codes[0].Address != shop.Address ||
-			!strings.HasSuffix(row.Id, codes.Codes[0].MessageId) {
-			t.Errorf("the phone's code chips are %s", userMailJson(t, codes))
-		}
-		closing.Screens().Showed("Sam's phone", "the code chip", userMailJson(t, codes.Codes))
-		closing.Screens().Says("Sam's phone", "the code chip", userMail2ShopCode)
-
-		cut.point(t)
-
-		// A second shop in the same category keeps its own password and one-time auth.
-		binderPassword := draw()
-		binder := fill(book.PutEntry, map[string]any{"address": shop.Address, "title": userMail2BinderSite, "urls": []string{userMail2BinderSite},
-			"username": shop.Address, "password": binderPassword, "notes": "Send binders to the rehearsal studio.",
-			"totp": map[string]any{"secret_base32": userMail2BinderTotp, "algorithm": "sha1", "digits": 6, "period": 30}})
-		if !binder.Ok || binder.EntryId == "" || binder.EntryId == shop.EntryId || !binder.Entry.HasTotp {
-			t.Fatalf("the second shop's entry is %s", userMailJson(t, binder))
-		}
-		for _, site := range awaitUserMailCategory(ctx, t, phone.app, shop.Label, 2).Sites {
-			if first := site.EntryId == shop.EntryId; site.Address != shop.Address || !site.HasPassword || site.HasPasskey != first || site.HasTotp == first {
-				t.Errorf("a site's card is %+v", site)
-			}
-		}
-
-		// He rotates the shop's password. The old one is dated in that site's notes and kept in its history.
-		const ownNote = "Pick up notebooks on Thursdays."
-		if noted := fill(book.PutEntry, map[string]any{"entry_id": shop.EntryId, "notes": ownNote}); !noted.Ok {
-			t.Fatalf("write the shop's note: %+v", noted)
-		}
-		secondPassword := draw()
-		rotatedOn := time.Now()
-		rotated := fill(book.PutEntry, map[string]any{"entry_id": shop.EntryId, "password": secondPassword, "rotate": true})
-		if !rotated.Ok || rotated.Entry == nil || rotated.Entry.Password != secondPassword {
-			t.Fatalf("rotate the shop's password: %+v", rotated)
-		}
-		lines := strings.Split(rotated.Entry.Notes, "\n")
-		if len(lines) != 2 || lines[0] != ownNote || !strings.Contains(lines[1], firstPassword) ||
-			!strings.HasPrefix(lines[1], rotatedOn.Format(time.DateOnly)) && !strings.HasPrefix(lines[1], time.Now().Format(time.DateOnly)) {
-			t.Errorf("the shop's notes after the rotation are %q", rotated.Entry.Notes)
-		}
-		shopEntryId, err := sidecar.ParseId(shop.EntryId)
-		if err != nil {
-			t.Fatal(err)
-		}
-		binderEntryId, err := sidecar.ParseId(binder.EntryId)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var onLaptop *protocol.VaultEntry
-		userRecoveryWait(ctx, t, "the rotated password on the laptop", func() (bool, error) {
-			entry, err := home.mail.VaultEntry(ctx, shopEntryId)
-			onLaptop = entry
-			return err == nil && entry.GetPassword() == secondPassword, err
-		})
-		if !slices.Equal(onLaptop.GetPasswordHistory(), []string{firstPassword}) || onLaptop.GetNotes() != rotated.Entry.Notes {
-			t.Errorf("the laptop holds %d earlier passwords and the notes %q", len(onLaptop.GetPasswordHistory()), onLaptop.GetNotes())
-		}
-		if other, err := home.mail.VaultEntry(ctx, binderEntryId); err != nil || other.GetPassword() != binderPassword || len(other.GetPasswordHistory()) != 0 ||
-			other.GetNotes() != "Send binders to the rehearsal studio." {
-			t.Errorf("the second shop's entry changed with the first's: %v", err)
-		}
-
-		cut.point(t)
-
-		// The laptop signs in at each shop with that shop's login and nothing of the other's.
-		for _, site := range []struct {
-			host, password string
-			entryId        sidecar.Id
-		}{{userMail2ShopHost, secondPassword, shopEntryId}, {userMail2BinderHost, binderPassword, binderEntryId}} {
-			origin := "https://" + site.host
-			logins, err := home.mail.FillLogins(ctx, &sidecar.MailFillQuery{Origin: origin, Max: 8})
-			if err != nil || len(logins.Logins) != 1 || logins.Logins[0].EntryId != site.entryId {
-				t.Errorf("the laptop's logins at %s are %s, %v", site.host, userMailJson(t, logins), err)
-				continue
-			}
-			login, err := home.mail.FillCredential(ctx, &sidecar.MailFillSelection{EntryId: site.entryId, Origin: origin})
-			if err != nil || login.Username != shop.Address || login.Password != site.password {
-				t.Errorf("the laptop's login at %s did not fill: %v", site.host, err)
-			}
-		}
-		if _, err := home.mail.FillCredential(ctx, &sidecar.MailFillSelection{EntryId: shopEntryId, Origin: "https://" + userMail2BinderHost}); err == nil {
-			t.Error("the laptop filled the first shop's password at the second")
-		}
-		oneTime := fill(book.FillCredential, map[string]any{"entry_id": binder.EntryId, "origin": "https://" + userMail2BinderHost, "code": true})
-		if !oneTime.Ok || oneTime.Credential == nil || len(oneTime.Credential.OneTimeCode) != 6 || oneTime.Credential.Password != "" {
-			t.Errorf("the second shop's one-time code filled as %+v", oneTime)
-		}
-		userMailAnswer(t, &passkey, func() (string, error) {
-			return book.GetPasskeyAssertion(userMailJson(t, map[string]any{"entry_id": shop.EntryId, "rp_id": userMail2ShopHost, "challenge": text("the shop's second challenge"),
-				"origin": "https://" + userMail2ShopHost, "user_verified": true, "allow_credentials": []string{credentialId}}))
-		})
-		if !passkey.Ok || passkey.Assertion == nil || passkey.Assertion.Id != credentialId {
-			t.Fatalf("the passkey did not sign in: %s", passkey.Code)
-		}
-		checkUserMail2Passkey(t, publicKey, passkey.Assertion.Response.AuthenticatorData, passkey.Assertion.Response.ClientDataJSON, passkey.Assertion.Response.Signature)
-		var elsewhere struct {
-			Ok   bool
-			Code string
-		}
-		userMailAnswer(t, &elsewhere, func() (string, error) {
-			return book.GetPasskeyAssertion(userMailJson(t, map[string]any{"entry_id": shop.EntryId, "rp_id": userMail2BinderHost, "challenge": text("another shop's challenge"),
-				"origin": "https://" + userMail2BinderHost, "user_verified": true}))
-		})
-		if elsewhere.Ok || elsewhere.Code != "MAIL_PASSKEY_SITE" {
-			t.Errorf("another site got %+v for the shop's passkey", elsewhere)
-		}
-
-		cut.point(t)
-
-		// The order, whose confirmation the agent may read.
-		home.deliver(ctx, t, shopRoute, "account", shop.Address, orderSubject, "order@"+world.dnssec.sender.Domain(), "Your marigold hardcover notebook is ready for pickup.")
-		awaitUserMailRow(ctx, t, inbox, inCategory, orderSubject)
-
-		checkUserMail2Agent(ctx, t, home, executable, t.TempDir(), git, row.Id, []string{shop.EntryId, binder.EntryId}, map[string]string{
-			"the sign-in code": userMail2ShopCode, "the shop's password": secondPassword, "the shop's old password": firstPassword,
-			"the second shop's password": binderPassword, "the one-time auth's secret": userMail2BinderTotp, "a passkey": credentialId,
-		})
-
-		makeUserMail2TwoAtOnce(ctx, t, home, sam, phone, shop.Label)
-		leaveOutUserMailReads(closing)
-		closing.finish(ctx, t)
+		runUserMail2Category(ctx, t, closing, cut, home, executable, git)
 		qualification.Complete()
 	})
+}
+
+// The phone's password provider offers no category for the shop, so he makes one there by his face, signs up with a
+// password and a passkey, and takes the code from its chip. A second shop joins the category, the first password is
+// rotated, and the laptop signs in. An agent on the laptop sees none of it. Then his two devices make a category for
+// the same site at once.
+func runUserMail2Category(ctx context.Context, t testing.TB, closing *caseClose, cut *userMailCut, home *userMailHome, executable, git string) {
+	t.Helper()
+	world := home.world
+	phone, closePhone := home.openPhone(ctx, t, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
+	defer closePhone()
+	sam := newCasePerson(closing, "sam", nil)
+	book, inbox := phone.app.GetMail().Book(), phone.app.GetMail().Inbox()
+	phoneMail, err := phone.app.Core().Mail()
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := world.T3().Net().Capture()
+
+	// The shop's form. Sam's vault knows no login there and offers no category, so he takes a new one.
+	fill := func(call func(string) (string, error), request any) *userMailBookAnswer {
+		t.Helper()
+		return userMailBook(t, func() (string, error) { return call(userMailJson(t, request)) })
+	}
+	shopOrigin := map[string]any{"origin": "https://" + userMail2ShopHost, "max": 8}
+	if known := fill(book.FillLogins, shopOrigin); !known.Ok || known.Accounts == nil || len(known.Accounts.Logins) != 0 {
+		t.Fatalf("a new phone already offers a login at the shop: %+v", known)
+	}
+	offered := func() []string {
+		t.Helper()
+		answer := fill(book.FillCategories, map[string]any{"max": 8})
+		var categories struct {
+			Ready     bool
+			Addresses []string
+		}
+		if !answer.Ok || json.Unmarshal(answer.Categories, &categories) != nil || !categories.Ready {
+			t.Fatalf("the phone's provider offers no categories: %+v", answer)
+		}
+		return categories.Addresses
+	}
+	if addresses := offered(); len(addresses) != 0 {
+		t.Fatalf("the provider offers %q before Sam made a category", addresses)
+	}
+	shop := makeUserMailCategory(ctx, t, sam, "Sam's phone", phone.app, userMail2ShopSite, "notebookshop")
+	if shop.Address != "notebookshop@"+shop.Label+"."+home.domain || shop.EntryId == "" || shop.NoVaultEntry {
+		t.Fatalf("Sam's new category is %+v", shop)
+	}
+	closing.Plant(capture, "the category's address", shop.Address)
+	if addresses := offered(); !slices.Equal(addresses, []string{shop.Address}) {
+		t.Fatalf("the provider offers %q, not the category Sam made", addresses)
+	}
+	category := awaitUserMailCategory(ctx, t, phone.app, shop.Label, 1)
+	if category.CurrentAddress != shop.Address || category.Replying || category.State != "live" || len(category.AddressHistory) != 1 {
+		t.Errorf("the phone shows the category as %+v", category)
+	}
+	closing.Screens().Showed("Sam's phone", "the category", userMailJson(t, category))
+	burnerOf := func(label string) *sidecar.MailBurnerInfo {
+		t.Helper()
+		burners, err := phoneMail.Burners(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		index := slices.IndexFunc(burners, func(burner *sidecar.MailBurnerInfo) bool { return burner.Label == label })
+		if index < 0 {
+			t.Fatalf("the phone holds no burner %s", label)
+		}
+		return burners[index]
+	}
+	zone, err := worldDeviceZone(ctx, home.laptop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkBurnerDnsRecords(ctx, t, zone.Root, home.network, shop.Label+"."+home.domain, false)
+	awaitBurnerRecipient(ctx, t, home.mail, burnerOf(shop.Label), home.settings)
+
+	cut.point(t)
+
+	// He signs up with a password the phone draws and a passkey.
+	draw := func() string {
+		t.Helper()
+		answer := fill(book.GeneratePassword, map[string]any{"policy": map[string]any{"length": 24, "classes": []string{"lowercase", "uppercase", "digits"}}})
+		if len(answer.Password) != 24 {
+			t.Fatalf("the phone drew no password: %+v", answer)
+		}
+		closing.Plant(capture, "a site's password", answer.Password)
+		closing.Screens().Showed("Sam's phone", "a drawn password", answer.Password)
+		return answer.Password
+	}
+	firstPassword := draw()
+	if saved := fill(book.PutEntry, map[string]any{"entry_id": shop.EntryId, "username": shop.Address, "password": firstPassword}); !saved.Ok {
+		t.Fatalf("save the shop's password: %+v", saved)
+	}
+	var passkey struct {
+		Ok           bool
+		Code         string
+		Registration *struct {
+			Id       string
+			Response struct{ PublicKey string }
+		}
+		Assertion *struct {
+			Id       string
+			Response struct{ AuthenticatorData, ClientDataJSON, Signature string }
+		}
+	}
+	text := func(value string) string { return base64.RawURLEncoding.EncodeToString([]byte(value)) }
+	userMailAnswer(t, &passkey, func() (string, error) {
+		return book.CreatePasskey(userMailJson(t, map[string]any{"entry_id": shop.EntryId, "rp_id": userMail2ShopHost, "user_handle": text("sam-1"),
+			"user_name": shop.Address, "challenge": text("the shop's first challenge"), "origin": "https://" + userMail2ShopHost, "user_verified": true}))
+	})
+	if !passkey.Ok || passkey.Registration == nil {
+		t.Fatalf("the phone made no passkey for the shop: %s", passkey.Code)
+	}
+	credentialId, publicKey := passkey.Registration.Id, passkey.Registration.Response.PublicKey
+
+	// Mail to Sam's own address is in All inboxes. The shop's is in its category alone.
+	const ownSubject, codeSubject, orderSubject = "Your library card", "Verify your notebook shop signup", "Your notebook order"
+	home.deliver(ctx, t, home.route(ctx, t, home.laptop.Sidecar(), home.domain), "library", home.address, ownSubject, "card@"+world.dnssec.sender.Domain(), "Your card is ready.")
+	shopRoute := home.route(ctx, t, home.laptop.Sidecar(), shop.Label+"."+home.domain)
+	home.deliver(ctx, t, shopRoute, "account", shop.Address, codeSubject, "verify@"+world.dnssec.sender.Domain(), "Your verification code is "+userMail2ShopCode+".")
+	inCategory := userMailJson(t, map[string]any{"folder": "inbox", "burner_labels": []string{shop.Label}})
+	row := awaitUserMailRow(ctx, t, inbox, inCategory, codeSubject)
+	if row.Code != userMail2ShopCode || row.BurnerLabel != shop.Label || row.Address != shop.Address {
+		t.Errorf("the category's row is %+v", row)
+	}
+	awaitUserMailRow(ctx, t, inbox, `{"folder":"inbox","inboxes":true}`, ownSubject)
+	if subjects := userMailSubjects(t, inbox, `{"folder":"inbox","inboxes":true}`); !slices.Equal(subjects, []string{ownSubject}) {
+		t.Errorf("All inboxes shows %q", subjects)
+	}
+	if subjects := userMailSubjects(t, inbox, inCategory); !slices.Equal(subjects, []string{codeSubject}) {
+		t.Errorf("the category's inbox shows %q", subjects)
+	}
+	codes := userMailBook(t, func() (string, error) { return book.Codes(0) })
+	if !codes.Ok || len(codes.Codes) != 1 || codes.Codes[0].Code != userMail2ShopCode || codes.Codes[0].Address != shop.Address ||
+		!strings.HasSuffix(row.Id, codes.Codes[0].MessageId) {
+		t.Errorf("the phone's code chips are %s", userMailJson(t, codes))
+	}
+	closing.Screens().Showed("Sam's phone", "the code chip", userMailJson(t, codes.Codes))
+	closing.Screens().Says("Sam's phone", "the code chip", userMail2ShopCode)
+
+	cut.point(t)
+
+	// A second shop in the same category keeps its own password and one-time auth.
+	binderPassword := draw()
+	binder := fill(book.PutEntry, map[string]any{"address": shop.Address, "title": userMail2BinderSite, "urls": []string{userMail2BinderSite},
+		"username": shop.Address, "password": binderPassword, "notes": "Send binders to the rehearsal studio.",
+		"totp": map[string]any{"secret_base32": userMail2BinderTotp, "algorithm": "sha1", "digits": 6, "period": 30}})
+	if !binder.Ok || binder.EntryId == "" || binder.EntryId == shop.EntryId || !binder.Entry.HasTotp {
+		t.Fatalf("the second shop's entry is %s", userMailJson(t, binder))
+	}
+	for _, site := range awaitUserMailCategory(ctx, t, phone.app, shop.Label, 2).Sites {
+		if first := site.EntryId == shop.EntryId; site.Address != shop.Address || !site.HasPassword || site.HasPasskey != first || site.HasTotp == first {
+			t.Errorf("a site's card is %+v", site)
+		}
+	}
+
+	// He rotates the shop's password. The old one is dated in that site's notes and kept in its history.
+	const ownNote = "Pick up notebooks on Thursdays."
+	if noted := fill(book.PutEntry, map[string]any{"entry_id": shop.EntryId, "notes": ownNote}); !noted.Ok {
+		t.Fatalf("write the shop's note: %+v", noted)
+	}
+	secondPassword := draw()
+	rotatedOn := time.Now()
+	rotated := fill(book.PutEntry, map[string]any{"entry_id": shop.EntryId, "password": secondPassword, "rotate": true})
+	if !rotated.Ok || rotated.Entry == nil || rotated.Entry.Password != secondPassword {
+		t.Fatalf("rotate the shop's password: %+v", rotated)
+	}
+	lines := strings.Split(rotated.Entry.Notes, "\n")
+	if len(lines) != 2 || lines[0] != ownNote || !strings.Contains(lines[1], firstPassword) ||
+		!strings.HasPrefix(lines[1], rotatedOn.Format(time.DateOnly)) && !strings.HasPrefix(lines[1], time.Now().Format(time.DateOnly)) {
+		t.Errorf("the shop's notes after the rotation are %q", rotated.Entry.Notes)
+	}
+	shopEntryId, err := sidecar.ParseId(shop.EntryId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binderEntryId, err := sidecar.ParseId(binder.EntryId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var onLaptop *protocol.VaultEntry
+	userRecoveryWait(ctx, t, "the rotated password on the laptop", func() (bool, error) {
+		entry, err := home.mail.VaultEntry(ctx, shopEntryId)
+		onLaptop = entry
+		return err == nil && entry.GetPassword() == secondPassword, err
+	})
+	if !slices.Equal(onLaptop.GetPasswordHistory(), []string{firstPassword}) || onLaptop.GetNotes() != rotated.Entry.Notes {
+		t.Errorf("the laptop holds %d earlier passwords and the notes %q", len(onLaptop.GetPasswordHistory()), onLaptop.GetNotes())
+	}
+	if other, err := home.mail.VaultEntry(ctx, binderEntryId); err != nil || other.GetPassword() != binderPassword || len(other.GetPasswordHistory()) != 0 ||
+		other.GetNotes() != "Send binders to the rehearsal studio." {
+		t.Errorf("the second shop's entry changed with the first's: %v", err)
+	}
+
+	cut.point(t)
+
+	// The laptop signs in at each shop with that shop's login and nothing of the other's.
+	for _, site := range []struct {
+		host, password string
+		entryId        sidecar.Id
+	}{{userMail2ShopHost, secondPassword, shopEntryId}, {userMail2BinderHost, binderPassword, binderEntryId}} {
+		origin := "https://" + site.host
+		logins, err := home.mail.FillLogins(ctx, &sidecar.MailFillQuery{Origin: origin, Max: 8})
+		if err != nil || len(logins.Logins) != 1 || logins.Logins[0].EntryId != site.entryId {
+			t.Errorf("the laptop's logins at %s are %s, %v", site.host, userMailJson(t, logins), err)
+			continue
+		}
+		login, err := home.mail.FillCredential(ctx, &sidecar.MailFillSelection{EntryId: site.entryId, Origin: origin})
+		if err != nil || login.Username != shop.Address || login.Password != site.password {
+			t.Errorf("the laptop's login at %s did not fill: %v", site.host, err)
+		}
+	}
+	if _, err := home.mail.FillCredential(ctx, &sidecar.MailFillSelection{EntryId: shopEntryId, Origin: "https://" + userMail2BinderHost}); err == nil {
+		t.Error("the laptop filled the first shop's password at the second")
+	}
+	oneTime := fill(book.FillCredential, map[string]any{"entry_id": binder.EntryId, "origin": "https://" + userMail2BinderHost, "code": true})
+	if !oneTime.Ok || oneTime.Credential == nil || len(oneTime.Credential.OneTimeCode) != 6 || oneTime.Credential.Password != "" {
+		t.Errorf("the second shop's one-time code filled as %+v", oneTime)
+	}
+	userMailAnswer(t, &passkey, func() (string, error) {
+		return book.GetPasskeyAssertion(userMailJson(t, map[string]any{"entry_id": shop.EntryId, "rp_id": userMail2ShopHost, "challenge": text("the shop's second challenge"),
+			"origin": "https://" + userMail2ShopHost, "user_verified": true, "allow_credentials": []string{credentialId}}))
+	})
+	if !passkey.Ok || passkey.Assertion == nil || passkey.Assertion.Id != credentialId {
+		t.Fatalf("the passkey did not sign in: %s", passkey.Code)
+	}
+	checkUserMail2Passkey(t, publicKey, passkey.Assertion.Response.AuthenticatorData, passkey.Assertion.Response.ClientDataJSON, passkey.Assertion.Response.Signature)
+	var elsewhere struct {
+		Ok   bool
+		Code string
+	}
+	userMailAnswer(t, &elsewhere, func() (string, error) {
+		return book.GetPasskeyAssertion(userMailJson(t, map[string]any{"entry_id": shop.EntryId, "rp_id": userMail2BinderHost, "challenge": text("another shop's challenge"),
+			"origin": "https://" + userMail2BinderHost, "user_verified": true}))
+	})
+	if elsewhere.Ok || elsewhere.Code != "MAIL_PASSKEY_SITE" {
+		t.Errorf("another site got %+v for the shop's passkey", elsewhere)
+	}
+
+	cut.point(t)
+
+	// The order, whose confirmation the agent may read.
+	home.deliver(ctx, t, shopRoute, "account", shop.Address, orderSubject, "order@"+world.dnssec.sender.Domain(), "Your marigold hardcover notebook is ready for pickup.")
+	awaitUserMailRow(ctx, t, inbox, inCategory, orderSubject)
+
+	checkUserMail2Agent(ctx, t, home, executable, t.TempDir(), git, row.Id, []string{shop.EntryId, binder.EntryId}, map[string]string{
+		"the sign-in code": userMail2ShopCode, "the shop's password": secondPassword, "the shop's old password": firstPassword,
+		"the second shop's password": binderPassword, "the one-time auth's secret": userMail2BinderTotp, "a passkey": credentialId,
+	})
+
+	makeUserMail2TwoAtOnce(ctx, t, home, sam, phone, shop.Label)
+	leaveOutUserMailReads(closing)
+	home.finish(ctx, t, closing)
 }
 
 // An agent on the laptop reads Sam's mail. The sign-in code is withheld from it, no tool of its opens the vault, and
@@ -417,7 +426,7 @@ func makeUserMail2TwoAtOnce(ctx context.Context, t testing.TB, home *userMailHom
 	if held.Ok || held.ApprovalId == "" {
 		t.Fatalf("the phone's second category did not wait for Sam: %+v", held)
 	}
-	sam.approve(ctx, t, "phone", phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "alias_create", Reads: []string{"garden-seeds"}})
+	sam.approve(ctx, t, "Sam's phone", phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "alias_create", Reads: []string{"gardenseeds"}})
 	type made struct {
 		address, label string
 		entryId        sidecar.Id
@@ -448,7 +457,7 @@ func makeUserMail2TwoAtOnce(ctx context.Context, t testing.TB, home *userMailHom
 	}
 	for _, label := range []string{onPhone.Label, laptop.label} {
 		category := awaitUserMailCategory(ctx, t, phone.app, label, 1)
-		if want := "garden-seeds@" + label + "." + home.domain; category.Sites[0].Address != want || category.Sites[0].Title != site {
+		if want := "gardenseeds@" + label + "." + home.domain; category.Sites[0].Address != want || category.Sites[0].Title != site {
 			t.Errorf("the phone shows %s as %+v", label, category.Sites[0])
 		}
 	}

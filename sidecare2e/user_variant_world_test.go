@@ -81,6 +81,9 @@ type userVariantSettings struct {
 	Pass string
 	// How long a statement the phone files may take to land.
 	StatementLife time.Duration
+	// The folder a `ur` device's own lies in, by the device's name, for a case that fills one device's disk. A device
+	// it does not name has the temp folder.
+	NativeParents map[string]string
 }
 
 func DefaultUserVariantSettings(variant string) *userVariantSettings {
@@ -408,6 +411,10 @@ func (self *userVariantWorld) newApp(ctx context.Context, t testing.TB) *userSdk
 		phone.presence = newUserHumanAuthenticator(t)
 		return openApp(t, phone)
 	}, components...)
+	if closing := caseCloseRunning.Load(); closing != nil {
+		// once the app has closed below
+		userVariantCleanup(t, func() { closing.readHeldStores("the phone", phone.settings.StateDir) })
+	}
 	userVariantCleanup(t, func() { phone.close(t) })
 	return phone
 }
@@ -524,7 +531,7 @@ func (self *userVariantWorld) openNative(ctx context.Context, t testing.TB, name
 // terminal. LoginNative or OpenLaptop's own key enrolls it. The front's log and faults know it by name.
 func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name string) *userVariantNative {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "ur-variant-")
+	dir, err := os.MkdirTemp(self.Settings.NativeParents[name], "ur-variant-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -542,6 +549,10 @@ func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name 
 				return os.Open(native.profile.log)
 			}}}
 		})
+	}
+	if closing := caseCloseRunning.Load(); closing != nil {
+		// after the daemon's end below and before its folder's above
+		userVariantCleanup(t, func() { closing.readHeldStores("the "+name, dir) })
 	}
 	native.Start(ctx, t)
 	userVariantCleanup(t, func() { native.close() })

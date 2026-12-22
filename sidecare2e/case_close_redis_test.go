@@ -55,6 +55,8 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 		"those that can do each thing a search asks for",
 		`\{provider_(hard_exclusions(:[0-9]+:[0-9]+)?|capability_(dualstack|tcp)|post_quantum_positive|modern)\}`)
 	earlier("model/search_provider_stats_model.go: how often each provider came up in an hour's searches", `search_provider_match(\.[0-9]+|_periods)`)
+	earlier("model/egress_index.go: the providers whose latest checks keep them out of every search, whole and by shard",
+		`\{provider_hard_exclusions(:[0-9]+:[0-9]+)?\}`)
 	earlier("model/network_client_resident_model.go: a client's resident", `ncr_`+caseRedisId)
 	earlier("model/subscription_model.go: a network's plan and balances",
 		`pro_versioned:`+caseRedisId+`|\{account_balance_`+caseRedisId+`\}(np|npbc)`)

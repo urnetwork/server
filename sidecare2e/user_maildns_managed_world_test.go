@@ -124,7 +124,7 @@ func runMaildnsManaged(t *testing.T, caseId string, settings *maildnsManagedSett
 	run := newSafeQualification(t, caseId, "hosted", 1)
 	t.Cleanup(func() { run.report(t) })
 	closing := newCaseClose(t, caseId, nil)
-	closing.leaveOut("each step reads the zone's version, which one write of the managed record moves by one", sidecartest.CaseCheckOnce)
+	closing.leaveOut("each step counts the writes of managed records in the zone's journal, which one step moves by one", sidecartest.CaseCheckOnce)
 	closing.leaveOut("managing a policy, its checks and the reports it reads draw on no balance", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the case changes no signed configuration, and reads the Team's admin events itself", sidecartest.CaseCheckRecord)
 	closing.leaveOut("the case holds each view the app reads to the state, the policy and the history it names", sidecartest.CaseCheckScreen)
@@ -146,7 +146,7 @@ func runMaildnsManaged(t *testing.T, caseId string, settings *maildnsManagedSett
 // authorization the operators' own DNS host publishes.
 func (self *maildnsManagedSettings) configureWorld(settings *WorldSettings) {
 	settings.NetworkCount = 0
-	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
+	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockMxedgePlatform, WorldBlockDns, WorldBlockDnsedge}
 	settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 	hosts := *settings.Hosts
 	hosts.CaseTimeout = self.CaseTimeout
@@ -387,16 +387,22 @@ func (self *maildnsManagedCard) dmarc() *sdk.SidecarMailRecord {
 
 // The actions of the domain's history, newest first.
 func (self *maildnsManagedCard) actions() []string {
-	actions := []string{}
+	// what the checks read is in the same list, each change as check.<state>
+	return slices.DeleteFunc(self.lines(), func(action string) bool { return strings.HasPrefix(action, "check.") })
+}
+
+// Every line of the domain's history, newest first.
+func (self *maildnsManagedCard) lines() []string {
+	lines := []string{}
 	for i := range self.History.Len() {
-		actions = append(actions, self.History.Get(i).Action)
+		lines = append(lines, self.History.Get(i).Action)
 	}
-	return actions
+	return lines
 }
 
 func (self *maildnsManagedCard) String() string {
 	text := fmt.Sprintf("%s in %s's app: management %q, stage %q, hold %q, prompt %q, departed %d, history %v",
-		self.Domain, self.reader, self.Management, self.Stage, self.Hold, self.Prompt, self.Departed, self.actions())
+		self.Domain, self.reader, self.Management, self.Stage, self.Hold, self.Prompt, self.Departed, self.lines())
 	if row := self.dmarc(); row != nil {
 		text += fmt.Sprintf(", %s %s %s/%s want %q have %q", row.Owner, row.Type, row.State, row.Reason, row.Want, row.Have)
 	}
@@ -733,15 +739,17 @@ func (self *maildnsManaged) awaitManagedPolicy(ctx context.Context, t testing.TB
 	return text
 }
 
-// The version of the Team's zone, which every write of a record in it moves by one.
-func (self *maildnsManaged) zoneVersion(ctx context.Context, t testing.TB) int64 {
+// How many times a managed record of the network was written or taken away, from the zone's journal: the people's devices
+// write keys of theirs into the same zone at any time.
+func (self *maildnsManaged) policyWriteCount(ctx context.Context, t testing.TB) int {
 	t.Helper()
-	var version int64
-	maildnsManagedTx(ctx, t, "read the zone's version", func(tx server.PgTx) {
-		server.Raise(tx.QueryRow(ctx, `SELECT version FROM network_dns_zone WHERE network_id = $1 AND root = $2`,
-			self.networkId, self.world.dnssec.root).Scan(&version))
+	var writeCount int
+	maildnsManagedTx(ctx, t, "count the policies written", func(tx server.PgTx) {
+		server.Raise(tx.QueryRow(ctx, `
+			SELECT count(*) FROM dns_zone_journal WHERE network_id = $1 AND root = $2 AND strpos(diff::text, '._dmarc.') > 0
+		`, self.networkId, self.world.dnssec.root).Scan(&writeCount))
 	})
-	return version
+	return writeCount
 }
 
 // Reads domain's policy again and again as a receiver of its mail that keeps no answer. stop ends it, and holds that

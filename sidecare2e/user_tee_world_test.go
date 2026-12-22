@@ -632,6 +632,9 @@ type userTeeWorld struct {
 	local *computetest.ScriptedModel
 	// The policy the broker holds: the newest published, verified as a deployment verifies it.
 	verified atomic.Pointer[sidecar.ComputePolicy]
+	// Until when a pinned seller's gate passes for the hour's prices (installPrices); nil where the operator's word stands
+	// for each one the policy pins.
+	gateUntil computeservice.ComputeCatalogTeeEligibility
 	// How many times the broker was cut and came back (cut).
 	faults int
 	// When the case began, its world's start included.

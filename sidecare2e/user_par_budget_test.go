@@ -20,7 +20,7 @@ import (
 // Cleo's agent asks for a larger budget and goes on. Her approval on the phone raises it at the broker, once.
 func TestE2eUserPar1Budget(t *testing.T) {
 	const model = "asking"
-	args := &userParDeskArgs{Who: "cleo", Team: true, Compute: true, Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)}}
+	args := &userParDeskArgs{Who: "cleo", Roomy: true, Team: true, Compute: true, Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)}}
 	withUserParDesk(t, "PAR-1", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		const path = "docs/setup.md"
 		repoId := desk.team.repo(ctx, t, desk, map[string]string{path: desk.canary("Setup: install the tools") + "\n"})
