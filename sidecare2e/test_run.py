@@ -253,6 +253,7 @@ class UserQualificationTest(unittest.TestCase):
                  ("            user_pay_test.go:95: the charge opened\n", {"OutputType": "error-continue"}),
                  ("            user_pay_test.go:96: the charge stayed open\n", {"OutputType": "error-continue"}),
                  ("            user_pay_test.go:97: the case ended\n", {"OutputType": "error-continue"}),
+                 *((f"    user_pay_test.go:88: check {number} failed\n", {"OutputType": "error"}) for number in range(1, 4)),
                  ("    user_pay_test.go:90: the world closed\n", {}))
         events = [self.event("start"), self.event("run", Test=self.name),
                   *(self.event("output", Test=self.name, Output=line, **marks) for line, marks in lines),
@@ -261,7 +262,8 @@ class UserQualificationTest(unittest.TestCase):
             log = Path(directory) / "events.jsonl"
             log.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
             _, _, problems, _ = verify_events(log, self.package, [self.name])
-        self.assertEqual(f"{self.name} failed: the case's own process: exit status 1 | the charge stayed open | the case ended", problems[0])
+        self.assertEqual(f"{self.name} failed: the case's own process: exit status 1 | check 1 failed | check 2 failed | "
+                         "the charge stayed open | the case ended", problems[0])
 
     def test_the_launcher_keeps_the_walls_shards_are_planned_for(self):
         launcher = USER_TESTS.parent.parent / "sidecar-e2e.sh"
@@ -315,7 +317,11 @@ class UserQualificationTest(unittest.TestCase):
                         selection = select_tests("nightly", users)[0]
                         self.assertEqual(["TestE2eWorldSmoke"], selection[("sidecare2e", False)])
                         self.assertEqual(["TestE2eOutsidePartiesTeam"], selection[("sidecare2e", True)])
-                for row in (f"{user.splitlines()[1]} tags=sidecar_native_s5", package.replace("nightly", "full")):
+                # Two lanes' rows of one phase: with a tag that every user phase has, and in a row with another test.
+                web = user.splitlines()[1]
+                schedule.write_text(f"{user}\n{package}\n{web} tags=sidecar_native_s5\n{web} TestE2eUserWeb1Again\n", encoding="utf-8")
+                self.assertEqual({**once[1], ("TestE2eUserWeb1Again", "hosted"): ()}, select_tests("full", users)[1])
+                for row in (f"{web} tags=sidecar_page_console", package.replace("nightly", "full")):
                     schedule.write_text(f"{user}\n{package}\n{row}\n", encoding="utf-8")
                     with self.subTest(row=row), self.assertRaises(ValueError):
                         select_tests("full", users)
@@ -329,13 +335,15 @@ class UserQualificationTest(unittest.TestCase):
                 for row in (prefix + "tags=", prefix + "tags=sidecar_native_s5,", prefix + "tags=-overlay",
                             prefix + "tags=sidecar_native_s5,sidecar_native_s5",
                             prefix + "tags=sidecar_native_s5 tags=sidecar_page_console",
-                            prefix + "TestE2eUserFind1 tags=sidecar_native_s5",
                             prefix + "tags=sidecar_native_s5\n" + prefix + "tags=sidecar_other",
                             "nightly stack - sidecare2e TestE2eWorldSmoke tags=sidecar_native_s5"):
                     with self.subTest(row=row):
                         schedule.write_text(row + "\n", encoding="utf-8")
                         with self.assertRaises(ValueError):
                             select_tests("smoke", users)
+                schedule.write_text(prefix + "TestE2eUserFind1 tags=sidecar_page_console\n", encoding="utf-8")
+                self.assertEqual({(test, "hosted"): ("sidecar_page_console",) for test in ("TestE2eUserWeb1", "TestE2eUserFind1")},
+                                 select_tests("smoke", users)[1])
 
 
 if __name__ == "__main__":

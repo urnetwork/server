@@ -101,6 +101,9 @@ func TestE2eUserDue24(t *testing.T) {
 		// ready, and frees a place within three seconds. The step starts there.
 		// Half an interval after a report, the next one falls inside the wait.
 		first := app.openScouts(ctx, t, build1, "first-build", both, dueScoutStep("one", long))
+		// What an agent's call takes is measured on a quiet build1 first. Else
+		// all of the load that follows would count as the call's own.
+		world.sample(ctx, t, build1)
 		load(build1, hosts.CpuTarget)
 		world.clock.Advance(hosts.SampleInterval / 2)
 		first.plan.release()
@@ -135,7 +138,7 @@ func TestE2eUserDue24(t *testing.T) {
 		second.finish(ctx, t, app, build1)
 
 		// Step 3: a short check waits for nobody's data.
-		third := app.openScouts(ctx, t, build1, "short-check", both, dueScoutStep("three", short))
+		third := app.openScoutsWithin(ctx, t, build1, "short-check", "2 hours", both, dueScoutStep("three", short))
 		load(build1, hosts.CpuTarget)
 		third.plan.release()
 		at(third, "three", build2)
@@ -144,7 +147,7 @@ func TestE2eUserDue24(t *testing.T) {
 
 		// Also: with room on both, a short check goes to the emptier host and a
 		// long one stays with its data.
-		fourth := app.openScouts(ctx, t, build1, "short-and-long", both, dueScoutStep("four", short), dueScoutStep("five", long))
+		fourth := app.openScoutsWithin(ctx, t, build1, "short-and-long", "2 hours", both, dueScoutStep("four", short), dueScoutStep("five", long))
 		load(build1, .5)
 		load(build2, .1)
 		fourth.plan.release()

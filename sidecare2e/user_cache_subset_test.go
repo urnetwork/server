@@ -25,6 +25,7 @@ import (
 func TestE2eUserCache7Messages(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readUserCacheStockRun(t, "CACHE-7")
+	closing := newUserCacheClose(t, stock)
 	const (
 		task  = "Have a helper read the fixture tide log, then tell me its total."
 		brief = "Read tide.txt and give its total."
@@ -67,10 +68,11 @@ func TestE2eUserCache7Messages(t *testing.T) {
 		}
 		return answer
 	}
-	runUserCacheFormsCase(t, userCacheFormsOptions([]*userCacheFormsModel{model}, respond), time.Time{}, func(ctx context.Context, world *directComputeWorld) {
+	runUserCacheFormsCase(t, newUserCacheFormsSeller([]*userCacheFormsModel{model}, respond), time.Time{}, func(ctx context.Context, world *userCacheFormsWorld) {
 		t := world.t
 		dana := newUserCacheFormsDevice(t, ctx, world, "dana-cache-messages")
 		agent := dana.newAgent(t, "dana-tides", model, parentTools, map[string]string{"tide.txt": "The fixture tide log: 20 and 22.\n"})
+		stock.at(0, 2, func() { world.cut(ctx, "Dana's prompt", dana) })
 		if reason, _ := dana.deliver(t, ctx, agent, task); reason != sidecar.HarnessStopEnded {
 			t.Fatalf("the run ended as %q", reason)
 		}
@@ -119,9 +121,14 @@ func TestE2eUserCache7Messages(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dana.workspace, "outside.txt")); !os.IsNotExist(err) {
 			t.Fatalf("the child's refused call wrote its file: %v", err)
 		}
-		requireUserDirectCalls(t, world, len(made))
+		stock.at(1, 2, func() { world.cut(ctx, "the bill", dana) })
+		world.checkCharges(ctx, map[*userCacheFormsDevice][]*computetest.FakeInferenceCall{dana: made})
+		// the reviewer's call is in its verdict
+		dana.requireRecord(t, ctx, len(calls))
 		agent.Close()
-		stock.finish()
+		closing.Screens().Says(userTeeLaptop, userTeeView, "The tide log adds up to 42.", "That tool is unavailable")
+		world.requirePrivate(closing, map[string]string{"the task": task, "a brief": brief, "the answer": "The tide log adds up to 42."}, nil)
+		closing.finish(ctx, t)
+		stock.finish(t)
 	})
-	stock.report(t)
 }

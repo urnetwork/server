@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -644,6 +645,48 @@ func TestDefaultTestEnvReleaseFailFastRejectsRecoveredFailure(t *testing.T) {
 		var exitErr *exec.ExitError
 		if contextErr != nil || !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || !strings.Contains(string(output), "release fail-fast attempt=1") || strings.Contains(string(output), "release fail-fast attempt=2") || !strings.Contains(string(output), "--- FAIL: TestDefaultTestEnvReleaseFailFastRejectsRecoveredFailure") {
 			t.Fatalf("%s did not fail exactly its first attempt: err=%v context=%v output=%s", mode, err, contextErr, output)
+		}
+	}
+}
+
+// The end-to-end runner quotes a failed test by the lines go test -json marks as
+// its errors. A wrapped assertion must be one, and what the fixtures log after
+// it must not.
+func TestDefaultTestEnvReleaseFailFastMarksTheAssertion(t *testing.T) {
+	if mode := os.Getenv("URNETWORK_RELEASE_MARK_CHILD"); mode != "" {
+		runRetryTestEnv(t, DefaultTestEnv(), func(tb testing.TB) {
+			defer tb.Log("fixture closed")
+			switch mode {
+			case "error":
+				tb.Error("fixture assertion failure")
+			case "errorf":
+				tb.Errorf("fixture %s failure", "assertion")
+			case "fatal":
+				tb.Fatal("fixture assertion failure")
+			case "fatalf":
+				tb.Fatalf("fixture %s failure", "assertion")
+			}
+		})
+		return
+	}
+	t.Setenv("WARP_TEST_ENV_FAIL_FAST", "1")
+	for _, mode := range []string{"error", "errorf", "fatal", "fatalf"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestDefaultTestEnvReleaseFailFastMarksTheAssertion$", "-test.v=test2json")
+		cmd.Env = append(os.Environ(), "URNETWORK_RELEASE_MARK_CHILD="+mode)
+		output, err := cmd.CombinedOutput()
+		cancel()
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+			t.Fatalf("%s did not fail its test: err=%v output=%q", mode, err, output)
+		}
+		// The testing package opens an error's line with ^O and closes it with ^N.
+		if !regexp.MustCompile(`(?m)^\x0f    test_util_test\.go:\d+: fixture assertion failure\x0e$`).Match(output) {
+			t.Errorf("%s did not mark its own line as the error: %q", mode, output)
+		}
+		// A fatal assertion's goroutine is ending as its defers log, so Go names panic.go for their line.
+		if !regexp.MustCompile(`(?m)^    \w+\.go:\d+: fixture closed$`).Match(output) {
+			t.Errorf("%s marked a fixture's line, or lost it: %q", mode, output)
 		}
 	}
 }

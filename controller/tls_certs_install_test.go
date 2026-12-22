@@ -218,6 +218,9 @@ type tlsInstallTestWorld struct {
 	aliases map[sidecar.Id][]string
 	// by sidecar: the Team scope its device holds its set in (TLS-M6-03)
 	scopes map[sidecar.Id]sidecar.AclScope
+	// the networks whose log a local store holds, each with its active sidecars' identity keys by client
+	locals   map[sidecar.Id]map[sidecar.Id][]byte
+	localErr error
 	// the names reads, as "<network>:<allocate>"
 	nameReads []string
 	namesErr  error
@@ -235,6 +238,7 @@ func newTlsInstallTestWorld(t *testing.T) *tlsInstallTestWorld {
 		labels:       map[sidecar.Id]string{},
 		aliases:      map[sidecar.Id][]string{},
 		scopes:       map[sidecar.Id]sidecar.AclScope{},
+		locals:       map[sidecar.Id]map[sidecar.Id][]byte{},
 	}
 	// the routes start with nothing installed, as a process does
 	SetTlsCerts(nil)
@@ -278,6 +282,10 @@ func newTlsInstallTestWorld(t *testing.T) *tlsInstallTestWorld {
 			return world.labels[networkId], world.aliases[networkId], nil
 		},
 		ScopeOf: world.scopeOf,
+		LocalDevice: func(ctx context.Context, principal *sidecar.Principal) (bool, []byte, error) {
+			identityKeys, local := world.locals[sidecar.Id(principal.NetworkId)]
+			return local, identityKeys[sidecar.Id(principal.ClientId)], world.localErr
+		},
 	}, settings)
 	world.install.Testing_SetLog(func(format string, arguments ...any) {
 		world.lines = append(world.lines, fmt.Sprintf(format, arguments...))
@@ -656,6 +664,52 @@ func TestTlsCertsInstallSubjectIsTheProjections(t *testing.T) {
 	}
 	if world.states.callbackCount() != 0 {
 		t.Fatal("an install callback was left registered")
+	}
+}
+
+// On Community, whose log no gate holds, any active sidecar client of a verified network in standing orders its
+// network's set, and no projection is asked for (D-TLS-16; owner decision 816).
+func TestTlsCertsInstallSubjectOnCommunityIsAVerifiedNetworksSidecar(t *testing.T) {
+	world := newTlsInstallTestWorld(t)
+	network := world.network("home")
+	laptop, revoked := network.device(nil), network.device(nil)
+	world.locals[network.networkId] = map[sidecar.Id][]byte{laptop.clientId: laptop.identityKey.PublicKey()}
+	networkId := connect.Id(network.networkId)
+	world.on = true
+	if !world.install.Sync(world.ctx) {
+		t.Fatalf("not installed: %q", world.lines)
+	}
+
+	refused := func(when string, device *tlsTestDevice, status string) {
+		t.Helper()
+		if _, err := world.order(device); !tlsTestStatus(err, status) {
+			t.Fatalf("an order %s answered %v, not %s", when, err, status)
+		}
+	}
+	world.abuse.Set(networkId, sidecar.AbuseStandingStandard, false)
+	refused("of an unverified network", laptop, "403")
+	world.abuse.Set(networkId, sidecar.AbuseStandingSuspended, true)
+	refused("of a suspended network", laptop, "403")
+	world.abuse.Unload(networkId)
+	refused("with no standing loaded", laptop, "503")
+	world.abuse.Set(networkId, sidecar.AbuseStandingStandard, true)
+	refused("of a sidecar that is active no more", revoked, "403")
+	world.localErr = errors.New("postgres is away")
+	refused("with nobody known to hold the log", laptop, "503")
+	world.localErr = nil
+	if len(world.nameReads) != 0 || len(world.store.Rows()) != 0 {
+		t.Fatalf("a refused order read names %v or wrote a row", world.nameReads)
+	}
+
+	result, err := world.order(laptop)
+	if err != nil || result.State != sidecar.TlsCertStateQueued {
+		t.Fatalf("an order of a verified Community network: %+v, %v", result, err)
+	}
+	if rows := world.store.Rows(); len(rows) != 1 || rows[0].SidecarId != laptop.sidecarId {
+		t.Fatalf("the order wrote %d rows", len(rows))
+	}
+	if world.states.askedCount(network.networkId) != 0 {
+		t.Fatal("an order on Community asked for a projection api does not hold")
 	}
 }
 

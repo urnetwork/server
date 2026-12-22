@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,8 +33,9 @@ type dueQualification struct {
 	completed bool
 }
 
-// A case's own tests carry its number: TestE2eUserDue1 and TestE2eUserDue1LocalTime are both DUE-1.
-var dueTestName = regexp.MustCompile(`^TestE2eUserDue([1-9][0-9]*)`)
+// A case's own tests carry its number: TestE2eUserDue1 and TestE2eUserDue1LocalTime are both DUE-1. The THR cases that
+// run at the same desk are named alike: TestE2eUserThr13 is THR-13.
+var dueTestName = regexp.MustCompile(`^TestE2eUser(Due|Thr)([1-9][0-9]*)`)
 
 // Reads the scheduler's settings, nil where a developer runs the test by hand.
 func readDueQualification(t *testing.T) *dueQualification {
@@ -45,13 +47,16 @@ func readDueQualification(t *testing.T) *dueQualification {
 		return nil
 	}
 	name := dueTestName.FindStringSubmatch(t.Name())
+	if name == nil {
+		name = userHstrTestName.FindStringSubmatch(t.Name())
+	}
 	seedText := os.Getenv(worldBurstSeedEnv)
 	seed, err := strconv.ParseUint(seedText, 10, 64)
 	if name == nil || leg != "stack" || variant != "default" || (chaos != "0" && chaos != "1") ||
 		err != nil || strconv.FormatUint(seed, 10) != seedText {
 		t.Fatal("the DUE cases need the default stack variant, an explicit chaos mode and a canonical decimal seed")
 	}
-	return &dueQualification{name: "DUE-" + name[1], variant: variant, seed: seed, chaos: chaos == "1"}
+	return &dueQualification{name: strings.ToUpper(name[1]) + "-" + name[2], variant: variant, seed: seed, chaos: chaos == "1"}
 }
 
 // Prints the run's receipt after everything of the test has passed.
@@ -225,7 +230,33 @@ func dueRecordedPasses(t testing.TB, view *sidecar.SessionRunView, writer sideca
 	return results
 }
 
-// Fails unless the record holds results of exactly these stages, each with its checkpoint, and returns them.
+// Fails unless the record kept each result's checkpoint before the result that names it.
+func dueWantCheckpointsFirst(t testing.TB, view *sidecar.SessionRunView, results []sidecar.HarnessPassResult) {
+	t.Helper()
+	kept := map[string]bool{}
+	for _, node := range view.Nodes {
+		entry := &sidecar.HarnessPiEntry{}
+		if err := json.Unmarshal(node.Body.GetItem(), entry); err != nil {
+			t.Fatal(err)
+		}
+		var custom string
+		if entry.Type() != sidecar.HarnessPiEntryCustom || json.Unmarshal(entry.Field("customType"), &custom) != nil {
+			continue
+		}
+		switch custom {
+		case "ur_checked_outputs":
+			kept[entry.Id()] = true
+		case "ur_pass_result":
+			if !kept[results[0].Checkpoint] {
+				t.Fatalf("the record tells of %s before its checkpoint", results[0].Stage)
+			}
+			results = results[1:]
+		}
+	}
+}
+
+// Fails unless the record holds results of exactly these stages, each with its checkpoint kept before it, and returns
+// them.
 func dueWantPasses(t testing.TB, view *sidecar.SessionRunView, writer sidecar.Id, stages ...string) []sidecar.HarnessPassResult {
 	t.Helper()
 	results := dueRecordedPasses(t, view, writer)
@@ -236,6 +267,7 @@ func dueWantPasses(t testing.TB, view *sidecar.SessionRunView, writer sidecar.Id
 	if !same {
 		t.Fatalf("the record keeps the results %+v, want %v", results, stages)
 	}
+	dueWantCheckpointsFirst(t, view, results)
 	return results
 }
 

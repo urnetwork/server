@@ -15,6 +15,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -243,6 +244,86 @@ func TestNoEgressEnrollmentIsExemptFromTheSessionCap(t *testing.T) {
 	})
 }
 
+// The arguments of a sidecar's own mint with the no-egress declaration, which
+// needs strict_exp (QD-1699), so its network must be in preview.
+func noEgressSidecarArgs() *AuthNetworkClientArgs {
+	return &AuthNetworkClientArgs{Description: "sidecar", DeviceSpec: "test", DeclaresNoEgress: true, StrictExp: true}
+}
+
+// Lists the network in preview_networks, where strict_exp clients exist.
+func (self *sessionCapTestNetwork) pushPreview(t testing.TB) {
+	t.Helper()
+	t.Cleanup(server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n", self.networkId)))
+}
+
+// QD-1699: a top-level mint that declares no egress without strict_exp is
+// refused and leaves no client and no session, on any credential, while the
+// same mint with strict_exp is admitted and exempt from the session cap for its
+// life. A client made before the rule keeps its marks at a re-auth, and its
+// session counts.
+func TestTopLevelNoEgressMintNeedsStrictExp(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		defer session.Testing_SetSessionCreationEnabled(true)()
+		ctx := t.Context()
+		network := newSessionCapTestNetwork(t, ctx)
+		network.pushPreview(t)
+		clientCount := func() (count int) {
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM network_client WHERE network_id = $1`, network.networkId).Scan(&count))
+			})
+			return
+		}
+		sessions := liveSessionCount(t, ctx, network.networkId)
+		for _, caller := range []*session.ClientSession{network.signin, network.apiKeySession} {
+			for _, args := range []*AuthNetworkClientArgs{
+				{Description: "sidecar", DeviceSpec: "test", DeclaresNoEgress: true},
+				{Description: "sidecar", DeviceSpec: "test", DeclaresNoEgress: true, AdminRefused: true},
+			} {
+				result, err := AuthNetworkClient(args, caller)
+				if err != nil || result == nil || result.Error == nil || result.Error.Message != clientNoEgressStrictExpMessage ||
+					result.ClientId != nil || result.ByClientJwt != nil {
+					t.Fatalf("a no-egress mint without strict_exp: %+v %v", result, err)
+				}
+			}
+		}
+		if clients, now := clientCount(), liveSessionCount(t, ctx, network.networkId); clients != 0 || now != sessions {
+			t.Fatal("the refused mints left clients", clients, "and sessions", now, "of", sessions)
+		}
+
+		strict, strictClaims := sessionCapTestClient(t, ctx, func() (*AuthNetworkClientResult, error) {
+			return AuthNetworkClient(noEgressSidecarArgs(), network.apiKeySession)
+		})
+		if live, exempt := sessionCapScores(t, ctx, network.networkId, *strictClaims.SessionId); live == 0 || exempt != live {
+			t.Fatal("the strict client's session is exempt until", exempt, "not its horizon", live)
+		}
+
+		// a client whose row holds the declaration alone, as one minted before
+		// the rule, is not exempt, whichever path records it
+		var exemptForLife bool
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client_owner SET strict_exp = false WHERE client_id = $1`, strict))
+			var err error
+			exemptForLife, err = clientCapExemptForLifeInTx(ctx, tx, strict)
+			server.Raise(err)
+		})
+		if exemptForLife {
+			t.Fatal("a no-egress client without strict_exp is exempt")
+		}
+		server.Raise(session.UpdateSessionCapExemption(ctx, network.networkId, *strictClaims.SessionId, time.Time{}))
+		mirrorClientCapSessionExemption(ctx, network.networkId, strict, false, false)
+		if _, exempt := sessionCapScores(t, ctx, network.networkId, *strictClaims.SessionId); exempt != 0 {
+			t.Fatal("the mirror recorded an exemption until", exempt)
+		}
+		// and a re-auth of it is no new mint
+		renewed, err := AuthNetworkClient(&AuthNetworkClientArgs{ClientId: &strict, Description: "sidecar", DeviceSpec: "test"}, network.apiKeySession)
+		if err != nil || renewed.Error != nil || renewed.ClientId == nil || *renewed.ClientId != strict {
+			t.Fatalf("the earlier client's re-auth: %+v %v", renewed, err)
+		}
+	})
+}
+
 // A top-level client an API key mints with the no-egress declaration is
 // exempt too, the client the create cap's count skips; a child of it carries
 // its session and keeps the exemption; at an enforced cap such a client is
@@ -254,8 +335,9 @@ func TestNoEgressTopLevelClientIsExemptFromTheSessionCap(t *testing.T) {
 		defer session.Testing_SetSessionCreationEnabled(true)()
 		ctx := t.Context()
 		network := newSessionCapTestNetwork(t, ctx)
+		network.pushPreview(t)
 		declared, declaredClaims := sessionCapTestClient(t, ctx, func() (*AuthNetworkClientResult, error) {
-			return AuthNetworkClient(&AuthNetworkClientArgs{Description: "sidecar", DeviceSpec: "test", DeclaresNoEgress: true}, network.apiKeySession)
+			return AuthNetworkClient(noEgressSidecarArgs(), network.apiKeySession)
 		})
 		_, plainClaims := sessionCapTestClient(t, ctx, func() (*AuthNetworkClientResult, error) {
 			return AuthNetworkClient(&AuthNetworkClientArgs{Description: "client", DeviceSpec: "test"}, network.apiKeySession)
@@ -293,7 +375,7 @@ func TestNoEgressTopLevelClientIsExemptFromTheSessionCap(t *testing.T) {
 			t.Fatal("a client that declares egress at the cap", err)
 		}
 		_, lateClaims := sessionCapTestClient(t, ctx, func() (*AuthNetworkClientResult, error) {
-			return AuthNetworkClient(&AuthNetworkClientArgs{Description: "sidecar", DeviceSpec: "test", DeclaresNoEgress: true}, network.apiKeySession)
+			return AuthNetworkClient(noEgressSidecarArgs(), network.apiKeySession)
 		})
 		if _, lateExempt := sessionCapScores(t, ctx, network.networkId, *lateClaims.SessionId); lateExempt == 0 {
 			t.Fatal("a declared client admitted at the cap is counted")
@@ -313,8 +395,9 @@ func TestIntentStateKeepsANoEgressClientExempt(t *testing.T) {
 		defer Testing_SetProviderIntentShadowSampling(true)()
 		ctx := t.Context()
 		network := newSessionCapTestNetwork(t, ctx)
+		network.pushPreview(t)
 		declared, declaredClaims := sessionCapTestClient(t, ctx, func() (*AuthNetworkClientResult, error) {
-			return AuthNetworkClient(&AuthNetworkClientArgs{Description: "sidecar", DeviceSpec: "test", DeclaresNoEgress: true}, network.apiKeySession)
+			return AuthNetworkClient(noEgressSidecarArgs(), network.apiKeySession)
 		})
 		plain, plainClaims := sessionCapTestClient(t, ctx, func() (*AuthNetworkClientResult, error) {
 			return AuthNetworkClient(&AuthNetworkClientArgs{Description: "client", DeviceSpec: "test"}, network.apiKeySession)

@@ -96,11 +96,11 @@ def test_selection(mode, users):
             tests.pop()
         if cadence == "user" and tests[-1].startswith("tags="):
             extra_tags = tuple(tests.pop().removeprefix("tags=").split(","))
-            if (len(tests) != 1 or len(extra_tags) != len(set(extra_tags)) or
+            if (not tests or len(extra_tags) != len(set(extra_tags)) or
                     any(not re.fullmatch(r"sidecar_[a-z][a-z0-9_]*", tag) for tag in extra_tags)):
                 raise ValueError(f"invalid user build tags at row {line_number}")
             # A row that names a tag every user phase has says nothing new.
-            extra_tags = tuple(tag for tag in extra_tags if tag not in USER_BUILD_TAGS)
+            extra_tags = tuple(tag for tag in extra_tags if tag not in (*USER_BUILD_TAGS, NATIVE_BUILD_TAG))
         if (leg != "stack" or not tests or not re.fullmatch(r"[a-z0-9_]+(?:/[a-z0-9_]+)*", package) or
                 any(not re.fullmatch(r"Test[A-Z0-9][A-Za-z0-9_]*", name) for name in tests)):
             raise ValueError(f"invalid test inventory row {line_number}")
@@ -108,10 +108,11 @@ def test_selection(mode, users):
             for test in tests:
                 key = (test, variant)
                 planned = planned_test(users, test)
-                if (package != "sidecare2e" or planned is None or
-                        variant not in planned.stack or key in qualified):
-                    raise ValueError(f"invalid or duplicate user qualifier at row {line_number}: {test} {variant}")
-                qualified[key] = extra_tags
+                if package != "sidecare2e" or planned is None or variant not in planned.stack:
+                    raise ValueError(f"invalid user qualifier at row {line_number}: {test} {variant}")
+                # Two lanes can each write a phase's row, and a merge keeps both. They are one where they ask for one build.
+                if set(qualified.setdefault(key, extra_tags)) != set(extra_tags):
+                    raise ValueError(f"two builds of one user qualifier at row {line_number}: {test} {variant}")
             continue
         if cadence not in {"nightly", "full"} or variant != "-" or any(name.startswith("TestE2eUser") for name in tests):
             raise ValueError(f"invalid test inventory row {line_number}")
@@ -209,7 +210,7 @@ def verify_events(log, package, required, qualification=None):
         counts[name] = Counter()
     problems = []
     qualifications = []
-    last_words, errors, details = defaultdict(lambda: deque(maxlen=3)), {}, defaultdict(lambda: deque(maxlen=2))
+    last_words, errors, details = defaultdict(lambda: deque(maxlen=3)), defaultdict(list), defaultdict(lambda: deque(maxlen=2))
     with log.open(encoding="utf-8") as stream:
         for line_number, line in enumerate(stream, 1):
             try:
@@ -225,9 +226,9 @@ def verify_events(log, package, required, qualification=None):
                 words = re.match(r"(?:\s+[^\s:]+\.go:\d+: |(?=panic: ))(?!SIDECAR_E2E_)(.*)", str(event.get("Output", "")))
                 if words:
                     last_words[event.get("Test")].append(words[1])
-                    # Go marks an error as one, but a test inside TestEnv.Run logs its errors like any other line.
+                    # Go marks a failed assertion as an error, among the lines a test's fixtures log as they close.
                     if event.get("OutputType") == "error" or words[1].startswith("panic: "):
-                        errors.setdefault(event.get("Test"), words[1])
+                        errors[event.get("Test")].append(words[1])
                     # A case that runs itself again in a process of its own reports that one's output inside its error.
                     elif event.get("OutputType") == "error-continue":
                         details[event.get("Test")].append(words[1])
@@ -278,7 +279,7 @@ def verify_events(log, package, required, qualification=None):
                 problems.append(f"{label} {action} out of order at line {line_number}")
             counts[name][action] += 1
             if action in {"fail", "skip"} and name in last_words:
-                said = [errors[name], *details[name]] if name in errors else last_words[name]
+                said = [*errors[name][:3], *details[name]] if name in errors else last_words[name]
                 problems.append(f"{name} {'failed' if action == 'fail' else 'skipped'}: {' | '.join(said)}")
 
     expected_parent = set(required)
