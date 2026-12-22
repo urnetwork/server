@@ -4,10 +4,10 @@ package model
 // (authExtenderBudget). An extender carries many people's sign-ins from one
 // address: the budgets of an address alone are server.ExtenderLimitFanOut times
 // as high for it, an account's and a code's limits are the same from every
-// address, and creating an account has budgets of the ordinary size, which its
-// sign-ins don't spend. The directory's
-// snapshot is synthetic (Testing_SetKnownExtenderAddresses) and every address is
-// a documentation address.
+// address, and creating an account has budgets of its own as high, which its
+// sign-ins don't spend. The directory's snapshot is synthetic
+// (Testing_SetKnownExtenderAddresses) and every address is a documentation
+// address.
 
 import (
 	"context"
@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
@@ -84,7 +86,7 @@ func testWrongCodesUntilRefused(t testing.TB, ctx context.Context, address strin
 // An extender's address looks up fanOut times as many different emails as
 // another address, whatever value the config gives the fan-out, and is then
 // refused with the same 429. A neighbor has its own budget. The sign-ups at an
-// extender have a budget of the ordinary size, which its lookups leave whole.
+// extender have a budget as high, which its lookups leave whole.
 func TestUserAuthAttemptFansOutAnExtendersLookupBudget(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -107,7 +109,7 @@ func TestUserAuthAttemptFansOutAnExtendersLookupBudget(t *testing.T) {
 		}{
 			{what: "an extender", address: "192.0.2.10:40000", settings: settings, want: 60},
 			{what: "a neighbor", address: "192.0.2.11:40000", settings: settings, want: 3},
-			{what: "a sign-up at the extender after its lookups", address: "192.0.2.10:40001", settings: signUpSettings, want: 3},
+			{what: "a sign-up at the extender after its lookups", address: "192.0.2.10:40001", settings: signUpSettings, want: 60},
 			{what: "another extender with another fan-out", address: "192.0.2.18:40000", settings: otherSettings, want: 15},
 			{what: "a third extender without a fan-out", address: "192.0.2.26:40000", settings: offSettings, want: 3},
 		} {
@@ -115,8 +117,13 @@ func TestUserAuthAttemptFansOutAnExtendersLookupBudget(t *testing.T) {
 				t.Errorf("%s: %d different emails before the refusal, want %d", c.what, got, c.want)
 			}
 		}
-		if budget := defaultUserAuthAttemptSettings().extenderBudget; budget.factor != server.ExtenderLimitFanOut() || budget.factor != 20 {
-			t.Errorf("the production fan-out is %d, the process's %d, want 20", budget.factor, server.ExtenderLimitFanOut())
+		for what, budget := range map[string]authExtenderBudget{
+			"sign-in": defaultUserAuthAttemptSettings().extenderBudget,
+			"sign-up": createExtenderBudget(server.ExtenderLimitFanOut()),
+		} {
+			if budget.factor != server.ExtenderLimitFanOut() || budget.factor != 20 {
+				t.Errorf("the production %s fan-out is %d, the process's %d, want 20", what, budget.factor, server.ExtenderLimitFanOut())
+			}
 		}
 	})
 }
@@ -143,7 +150,7 @@ func TestUserAuthAttemptFansOutAnExtendersIdentityLessAttempts(t *testing.T) {
 			{what: "another extender of its network", address: "192.0.2.11:40000", attempt: UserAuthAttempt, want: 0},
 			{what: "a neighbor", address: "192.0.2.12:40000", attempt: UserAuthAttempt, want: 0},
 			{what: "a stranger", address: "192.0.2.20:40000", attempt: UserAuthAttempt, want: ordinary},
-			{what: "a sign-up at another extender", address: "192.0.2.26:40000", attempt: userAuthCreateAttempt, want: ordinary},
+			{what: "a sign-up at another extender", address: "192.0.2.26:40000", attempt: userAuthCreateAttempt, want: fannedOut},
 			{what: "a sign-in there", address: "192.0.2.26:40001", attempt: UserAuthAttempt, want: fannedOut},
 		} {
 			if got := testAttemptsUntilRefused(t, ctx, c.address, c.attempt, 200); got != c.want {
@@ -355,12 +362,12 @@ func TestAuthLoginWithPasswordAccountLimitIsTheSameAtAnExtender(t *testing.T) {
 	})
 }
 
-// People go on creating accounts through a busy extender, as many as at any
-// other address: after 50 sign-ins of each kind there, five email sign-ups go
-// through and the sixth is refused, and four attempts without an email are
-// admitted and the fifth is refused. In the count they share with sign-ins at an
-// ordinary address, an extender's sign-ins would have left them none.
-func TestSignUpsThroughABusyExtenderHaveAnOrdinaryBudgetOfTheirOwn(t *testing.T) {
+// People go on creating accounts through a busy extender, where another address
+// is refused: after 50 sign-ins of each kind there, ten email sign-ups go
+// through, past the five of an address, and then 99 attempts without an email.
+// In the count they share with sign-ins at an ordinary address, an extender's
+// sign-ins would have left them none. Every account is counted.
+func TestSignUpsThroughABusyExtenderHaveABudgetOfTheirOwn(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer testKnownExtenders("192.0.2.10")()
@@ -374,7 +381,16 @@ func TestSignUpsThroughABusyExtenderHaveAnOrdinaryBudgetOfTheirOwn(t *testing.T)
 				t.Fatalf("sign-in %d without an email through the extender was refused", i+1)
 			}
 		}
-		for _, address := range []string{"192.0.2.10:40001", "198.51.100.10:40001"} {
+		createdBefore := testutil.ToFloat64(extenderSignupsCounter.WithLabelValues(extenderSignupCreated))
+		for _, c := range []struct {
+			address  string
+			created  int
+			attempts int
+		}{
+			{address: "192.0.2.10:40001", created: 10, attempts: 20*AttemptFailedCountThreshold - 1},
+			{address: "198.51.100.10:40001", created: NetworkCreateDailyLimit, attempts: AttemptFailedCountThreshold - 1},
+		} {
+			address := c.address
 			clientSession := authAttemptTestSession(ctx, address)
 			defer clientSession.Cancel()
 			created := 0
@@ -399,26 +415,29 @@ func TestSignUpsThroughABusyExtenderHaveAnOrdinaryBudgetOfTheirOwn(t *testing.T)
 				}
 				created += 1
 			}
-			if created != 5 {
-				t.Errorf("%s: %d email sign-ups before the refusal, want 5", address, created)
+			if created != c.created {
+				t.Errorf("%s: %d email sign-ups of ten went through, want %d", address, created, c.created)
 			}
-			if got := testAttemptsUntilRefused(t, ctx, address, userAuthCreateAttempt, 100); got != AttemptFailedCountThreshold-1 {
-				t.Errorf("%s: %d sign-ups without an email before the refusal, want %d", address, got, AttemptFailedCountThreshold-1)
+			if got := testAttemptsUntilRefused(t, ctx, address, userAuthCreateAttempt, 200); got != c.attempts {
+				t.Errorf("%s: %d sign-ups without an email before the refusal, want %d", address, got, c.attempts)
 			}
+		}
+		if created := testutil.ToFloat64(extenderSignupsCounter.WithLabelValues(extenderSignupCreated)) - createdBefore; created != 10 {
+			t.Errorf("%v accounts counted as created through extenders, want 10", created)
 		}
 	})
 }
 
-// Creating an account at an extender's address has no fan-out: once the address
-// has named 20 emails in sign-ups, NetworkCreate is refused there, while a
-// sign-in is not.
-func TestNetworkCreateHasTheOrdinaryBudgetAtAnExtender(t *testing.T) {
+// Creating an account at an extender's address has the fan-out: the address may
+// name 400 emails in sign-ups, 20 times another's, and NetworkCreate is refused
+// after them, while a sign-in is not.
+func TestNetworkCreateHasTheFanOutAtAnExtender(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer testKnownExtenders("192.0.2.10")()
 		clientSession := authAttemptTestSession(ctx, "192.0.2.10:40000")
 		defer clientSession.Cancel()
-		for i := range defaultUserAuthAttemptSettings().lookupLimit {
+		for i := range 20 * defaultUserAuthAttemptSettings().lookupLimit {
 			userAuth := emailClaimTestAddress("signup")
 			if _, allow := userAuthCreateAttempt(&userAuth, clientSession); !allow {
 				t.Fatalf("sign-up %d was refused", i+1)

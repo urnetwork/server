@@ -21,10 +21,13 @@ import (
 //   - connect's admission (ConnectionRateLimitSettings.ExtenderLimitFanOut);
 //   - the public front (nginx.LimitSettings.ExtenderLimitFanOut);
 //   - the sign-in and code limits of an address (model.UserAuthAttempt,
-//     model.AuthVerify).
+//     model.AuthVerify);
+//   - how many accounts an address creates (model.checkNetworkCreateRateLimit),
+//     where the extenders of one address range, and those of one owner, have a
+//     limit together too.
 //
 // The limits of one account and of one client are the same behind an extender
-// as anywhere, and so are the limits on creating accounts and on purchases.
+// as anywhere, and so are the limits on purchases.
 //
 // The operator sets it in the config resource `extender.yml`, which the config
 // repository keeps as config/<env>/extender.yml, beside the activation budgets

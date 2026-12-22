@@ -25,8 +25,8 @@
 // budgets kept for an address alone, the lookup budget and that of the attempts
 // with no user auth, are server.ExtenderLimitFanOut times as high for it
 // (authExtenderBudget). An account's limits are the same from every address. An
-// attempt that creates an account (userAuthCreateAttempt) has budgets of the
-// same size everywhere; at a known extender's address sign-ins don't spend them.
+// attempt that creates an account (userAuthCreateAttempt) has the same fan-out in
+// budgets of its own, which the sign-ins there don't spend.
 package model
 
 import (
@@ -164,10 +164,6 @@ func defaultUserAuthAttemptSettings() userAuthAttemptSettings {
 	}
 }
 
-// Whether an account created at a known extender's address has the fan-out too
-// (createExtenderBudget). Off: it has as many attempts as at any other address.
-const authExtenderCreateFansOut = false
-
 // The budget of a known extender's address (KnownExtenderAddressLoaded), beside
 // an address's ordinary one. The zero value is no such budget: the address is
 // limited as any other.
@@ -194,19 +190,15 @@ func signInExtenderBudget(fanOut int) authExtenderBudget {
 	return authExtenderBudget{keyPrefix: "extender.", factor: fanOut}
 }
 
-// A known extender's budget for creating accounts: as large as an address's,
-// unless authExtenderCreateFansOut, but spent by nothing else. In the ordinary
-// history, which sign-ins spend too, the many sign-ins of an extender would leave
-// it none.
+// A known extender's budget for creating accounts, fanOut times an address's
+// (owner, 2026-12-22) and spent by nothing else, so that the many sign-ins of an
+// extender leave it whole. How many accounts an extender makes in a day is
+// checkNetworkCreateRateLimit's.
 func createExtenderBudget(fanOut int) authExtenderBudget {
 	if fanOut <= 1 {
 		return authExtenderBudget{}
 	}
-	factor := 1
-	if authExtenderCreateFansOut {
-		factor = fanOut
-	}
-	return authExtenderBudget{keyPrefix: "extender_create.", factor: factor}
+	return authExtenderBudget{keyPrefix: "extender_create.", factor: fanOut}
 }
 
 // Whether the budget is the caller's. A caller known only by a stored hash, and
@@ -301,7 +293,11 @@ func userAuthCreateAttempt(
 ) (userAuthAttemptId UserAuthAttemptId, allow bool) {
 	settings := defaultUserAuthAttemptSettings()
 	settings.extenderBudget = createExtenderBudget(server.ExtenderLimitFanOut())
-	return userAuthAttempt(userAuth, clientSession, settings)
+	userAuthAttemptId, allow = userAuthAttempt(userAuth, clientSession, settings)
+	if !allow {
+		noteExtenderSignupOf(clientSession, extenderSignupRefusedAttempts)
+	}
+	return
 }
 
 func userAuthAttempt(

@@ -60,15 +60,16 @@ func TestKnownExtenderAddressNeverStartsTheFirstLoad(t *testing.T) {
 // knownExtenderSnapshotMaxAge, and then every address is an ordinary one again.
 func TestKnownExtenderAddressEndsWithAnOldSnapshot(t *testing.T) {
 	ip := netip.MustParseAddr("192.0.2.80")
+	owner := server.NewId()
 	loadTime := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	snapshot := &extenderAddressCacheSnapshot{
-		knownPrefixes: map[netip.Prefix]bool{knownExtenderPrefix(ip): true},
+		knownPrefixes: map[netip.Prefix]server.Id{knownExtenderPrefix(ip): owner},
 		loadTime:      loadTime,
 	}
-	if !snapshot.knownExtender(ip, loadTime.Add(knownExtenderSnapshotMaxAge)) {
-		t.Error("not known at the snapshot's oldest trusted age")
+	if ownerNetworkId, known := snapshot.knownExtender(ip, loadTime.Add(knownExtenderSnapshotMaxAge)); !known || ownerNetworkId != owner {
+		t.Errorf("at the snapshot's oldest trusted age the owner is %s/%t, want %s", ownerNetworkId, known, owner)
 	}
-	if snapshot.knownExtender(ip, loadTime.Add(knownExtenderSnapshotMaxAge+time.Nanosecond)) {
+	if _, known := snapshot.knownExtender(ip, loadTime.Add(knownExtenderSnapshotMaxAge+time.Nanosecond)); known {
 		t.Error("known past the snapshot's oldest trusted age")
 	}
 }
@@ -78,7 +79,7 @@ func TestKnownExtenderAddressEndsWithAnOldSnapshot(t *testing.T) {
 // knownExtenderReachedWithin. An address nothing reached for longer stays
 // tagged with its extender, as before, but is an ordinary address to the
 // limits. Two extenders in one /64 are both known, though a third address of it
-// is tagged with neither.
+// is tagged with neither; the limits of an owner take the one of the lower id.
 func TestKnownExtenderAddressIsAnActiveOneThatWasReachedLately(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -96,8 +97,12 @@ func TestKnownExtenderAddressIsAnActiveOneThatWasReachedLately(t *testing.T) {
 		unreached := testKnownExtender(ctx, "known-unreached", true, address("192.0.2.103", true, long, &long))
 		testKnownExtender(ctx, "known-inactive-address", true, address("192.0.2.104", false, long, &lately))
 		testKnownExtender(ctx, "known-inactive-extender", false, address("192.0.2.105", true, long, &lately))
-		testKnownExtender(ctx, "known-sharing-1", true, address("2001:db8:101::10", true, long, &lately))
-		testKnownExtender(ctx, "known-sharing-2", true, address("2001:db8:101::20", true, long, &lately))
+		sharing1 := testKnownExtender(ctx, "known-sharing-1", true, address("2001:db8:101::10", true, long, &lately))
+		sharing2 := testKnownExtender(ctx, "known-sharing-2", true, address("2001:db8:101::20", true, long, &lately))
+		sharingOwner := sharing1.NetworkId
+		if sharing2.NetworkId.Less(sharingOwner) {
+			sharingOwner = sharing2.NetworkId
+		}
 
 		Testing_ResetExtenderAddressCache()
 		Testing_RefreshExtenderAddressCache()
@@ -115,6 +120,9 @@ func TestKnownExtenderAddressIsAnActiveOneThatWasReachedLately(t *testing.T) {
 			if got := KnownExtenderAddress(netip.MustParseAddr(ip)); got != want {
 				t.Errorf("%s is a known extender's: %t, want %t", ip, got, want)
 			}
+		}
+		if owner, _ := knownExtenderOwnerLoaded(netip.MustParseAddr("2001:db8:101::30")); owner != sharingOwner {
+			t.Errorf("the shared /64's owner is %s, want %s", owner, sharingOwner)
 		}
 		if extenderId, found := ActiveExtenderIdForAddress(netip.MustParseAddr("192.0.2.103")); !found || extenderId != unreached.ExtenderId {
 			t.Errorf("the unreached extender's address is tagged %s/%t, want %s/true", extenderId, found, unreached.ExtenderId)
