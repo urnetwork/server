@@ -194,10 +194,7 @@ func TestCryptoCoinbaseCoinsWaitForTheirEntry(t *testing.T) {
 // a Coinbase coin it names is on mainnet with the coin's own defaults, and
 // one it leaves out is dormant until the release that switches it on.
 func TestCryptoMainConfigReadsTheCoinbaseCoins(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "config", "main", "crypto_pay.yml"))
-	if err != nil {
-		t.Skipf("config/main is not beside the server checkout: %s", err)
-	}
+	data := server.Testing_ConfigCheckoutFile(t, "main/crypto_pay.yml")
 	config := cryptoTestParseConfig(t, string(data))
 	for _, asset := range cryptoPayCoinbaseAssets {
 		if assetConfig := config.Asset(asset); assetConfig != nil {

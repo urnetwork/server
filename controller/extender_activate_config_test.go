@@ -132,7 +132,7 @@ activation:
 // each. The checked-in file parses, every key it holds is in range, and it
 // gives these budgets.
 func TestExtenderActivateConfigFile(t *testing.T) {
-	data := testConfigRepoFile(t, filepath.Join("main", "extender.yml"))
+	data := server.Testing_ConfigCheckoutFile(t, "main/extender.yml")
 
 	pop := server.Config.PushSimpleResource(extenderActivateConfigResourceName, data)
 	defer pop()

@@ -17,6 +17,7 @@ import (
 // provider whose place it withdrew or moved out of Quality until it connected
 // again.
 func TestRelistingManyConnectionsKeepsEverySubscriberMark(t *testing.T) {
+	server.UseIpDbFileForTest(t, syntheticGeoLite2Database)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		const providerCount = 150

@@ -331,7 +331,11 @@ func testDistinctKeys(keys [][]byte) bool {
 	return true
 }
 
+// The exits connect from documentation addresses (RFC 5737), and some moves look
+// an address up: the synthetic database answers, whatever the config home has.
 func testUniqueExitEnv(t testing.TB, providers func() []*testExitProvider) func() {
+	t.Helper()
+	useSyntheticIpDb(t)
 	// the sweep's clock stands still unless a test moves it, so each sweep
 	// decides at exactly the now the test passes
 	frozen := server.NowUtc()

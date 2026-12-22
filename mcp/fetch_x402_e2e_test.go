@@ -431,6 +431,11 @@ func TestFetchX402PaymentRequiredPayRetrySucceeds(t *testing.T) {
 			{Sku: "data_256gib", Data: 256 * model.Gib, PriceUsd: 0.75, Rails: []string{model.DataRailX402}},
 			{Sku: "data_1tib", Data: model.Tib, PriceUsd: 3, Rails: []string{model.DataRailX402}},
 		})()
+		// and how long a pack lasts: without a pro.yml it would end as it starts
+		proConfig := model.Pro()
+		previousDataCodeDuration := proConfig.DataCodeDuration
+		proConfig.DataCodeDuration = 365 * 24 * time.Hour
+		defer func() { proConfig.DataCodeDuration = previousDataCodeDuration }()
 		// the plans' hosted proxy caps as production has them
 		defer model.Testing_SetProxyClientLimits(1, 20)()
 

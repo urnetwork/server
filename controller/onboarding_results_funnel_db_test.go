@@ -175,6 +175,7 @@ func TestOnboardingResultsRollupWritesTheCleanFunnelAndTheTriggeredExposure(t *t
 // 2026-11-28 on stay out of every funnel and experiment count. This pins the
 // rule as it is; nothing changes it.
 func TestUnverifiedSignUpsStayOutOfTheOnboardingResults(t *testing.T) {
+	server.UseIpDbFileForTest(t, syntheticGeoLite2Database)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {

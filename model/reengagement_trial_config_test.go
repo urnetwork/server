@@ -1,7 +1,6 @@
 package model
 
 import (
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -16,7 +15,7 @@ import (
 // the scan opens no trial episode outside a running test
 // (controller.reengagementTrialTestRunning), and an episode keeps its arm.
 func TestReengagementTrialStreamHasItsTest(t *testing.T) {
-	data := configRepoFile(t, filepath.Join("main", "reengagement.yml"))
+	data := server.Testing_ConfigCheckoutFile(t, "main/reengagement.yml")
 	var y reengagementYaml
 	if err := yaml.Unmarshal(data, &y); err != nil {
 		t.Fatal(err)

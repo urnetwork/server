@@ -2,8 +2,6 @@ package model
 
 import (
 	"math"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -285,27 +283,13 @@ func TestTemplateId(t *testing.T) {
 	connect.AssertEqual(t, false, ok)
 }
 
-// configRepoFile is a file of the config repo: URNETWORK_CONFIG_ROOT (a
-// worktree, say) or the checkout next to the server's.
-func configRepoFile(t *testing.T, rel string) []byte {
-	root := os.Getenv("URNETWORK_CONFIG_ROOT")
-	if root == "" {
-		root = filepath.Join("..", "..", "config")
-	}
-	data, err := os.ReadFile(filepath.Join(root, rel))
-	if err != nil {
-		t.Skipf("config repo not next to the server checkout: %s", err)
-	}
-	return data
-}
-
 // TestOnboardingRegistryFile parses the checked-in config/main/onboarding.yml
-// when the config repo sits next to the server checkout (or at
-// URNETWORK_CONFIG_ROOT), pinning what the program ships with. It holds before
-// and after the 2026-11 registry change (the launch experiments voided, the
-// restart drafted), so the two repos merge in either order.
+// of the config checkout (server.Testing_ConfigCheckoutFile), pinning what the
+// program ships with. It holds before and after the 2026-11 registry change (the
+// launch experiments voided, the restart drafted), so the two repos merge in
+// either order.
 func TestOnboardingRegistryFile(t *testing.T) {
-	data := configRepoFile(t, filepath.Join("main", "onboarding.yml"))
+	data := server.Testing_ConfigCheckoutFile(t, "main/onboarding.yml")
 	var y onboardingYaml
 	connect.AssertEqual(t, nil, yaml.Unmarshal(data, &y))
 	rawCount := len(y.Onboarding.Experiments)
@@ -422,14 +406,7 @@ func TestOnboardingRegistryFile(t *testing.T) {
 // 2026-12-21, growth guardrail G8 "Cap at 20%, welcome offer aside"; config
 // 83da210), 50% before, and its W test goes on as reengage_winback_2.
 func TestReengagementConfigFile(t *testing.T) {
-	root := os.Getenv("URNETWORK_CONFIG_ROOT")
-	if root == "" {
-		root = filepath.Join("..", "..", "config")
-	}
-	data, err := os.ReadFile(filepath.Join(root, "main", "reengagement.yml"))
-	if err != nil {
-		t.Skipf("no reengagement.yml in the config repo: %s", err)
-	}
+	data := server.Testing_ConfigCheckoutFile(t, "main/reengagement.yml")
 	var y reengagementYaml
 	connect.AssertEqual(t, nil, yaml.Unmarshal(data, &y))
 	rawHighlights := len(y.Reengagement.Highlights)
@@ -472,21 +449,15 @@ func TestReengagementConfigFile(t *testing.T) {
 		connect.AssertEqual(t, w.AppleOfferUrl, c.WinbackAppleOfferUrl())
 		connect.AssertEqual(t, false, w.AppleOfferUrl == AppleWinbackOfferUrlPrefix+"6836386014")
 	}
-	welcomePercentOff := 25
-	if data, err := os.ReadFile(filepath.Join(root, "main", "onboarding.yml")); err == nil {
-		var onboarding onboardingYaml
-		connect.AssertEqual(t, nil, yaml.Unmarshal(data, &onboarding))
-		welcomePercentOff = onboarding.Onboarding.Offer.PercentOff
-	}
-	if data, err := os.ReadFile(filepath.Join(root, "all", "pro.yml")); err == nil {
-		var pro proConfigYaml
-		connect.AssertEqual(t, nil, yaml.Unmarshal(data, &pro))
-		tiers := parseProPriceTiers(pro.Pro.PriceTiers)
-		connect.AssertEqual(t, true, 1 < len(tiers))
-		enabled := *c
-		enabled.WinbackOffer.Enabled = true
-		connect.AssertEqual(t, "", enabled.winbackOfferRefusal(welcomePercentOff, tiers))
-	}
+	var onboarding onboardingYaml
+	connect.AssertEqual(t, nil, yaml.Unmarshal(server.Testing_ConfigCheckoutFile(t, "main/onboarding.yml"), &onboarding))
+	var pro proConfigYaml
+	connect.AssertEqual(t, nil, yaml.Unmarshal(server.Testing_ConfigCheckoutFile(t, "all/pro.yml"), &pro))
+	tiers := parseProPriceTiers(pro.Pro.PriceTiers)
+	connect.AssertEqual(t, true, 1 < len(tiers))
+	enabled := *c
+	enabled.WinbackOffer.Enabled = true
+	connect.AssertEqual(t, "", enabled.winbackOfferRefusal(onboarding.Onboarding.Offer.PercentOff, tiers))
 	// the W experiment: a holdout, and the mailed split offer against none.
 	// reengage_winback_1, whose offer arm was 50%, stops at 2026-12-22 and
 	// reengage_winback_2 goes on from then with the same arms and the 20%
@@ -542,7 +513,7 @@ func TestReengagementConfigFile(t *testing.T) {
 // that scan to reengage_lapsed_2's 80/20. A scan that no running test covers
 // would mail the whole stream, so a later one must still find the test.
 func TestReengagementLapsedTestStaysEvenPastDecember2(t *testing.T) {
-	data := configRepoFile(t, filepath.Join("main", "reengagement.yml"))
+	data := server.Testing_ConfigCheckoutFile(t, "main/reengagement.yml")
 	var y reengagementYaml
 	connect.AssertEqual(t, nil, yaml.Unmarshal(data, &y))
 	c := newReengagementConfig(&y.Reengagement)
