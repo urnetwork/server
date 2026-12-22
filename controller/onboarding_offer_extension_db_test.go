@@ -182,7 +182,7 @@ func TestExtensionWelcomeOfferCallsLeaveTheCheckoutBudget(t *testing.T) {
 // tiers while the offer can be redeemed, and all ask the full year's price once
 // it expired or was used. The network is in the in-app experiment's holdout.
 func TestExtensionWelcomeOfferCostsTheSameEveryWayToPay(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {

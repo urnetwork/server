@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"fmt"
+	"maps"
 	"net/http"
 	"sort"
 	"strings"
@@ -19,7 +20,6 @@ import (
 	"github.com/urnetwork/server/onboarding"
 	"github.com/urnetwork/server/reengagement"
 	"github.com/urnetwork/server/session"
-	"github.com/urnetwork/server/task"
 )
 
 // The results side of the onboarding program (mmm/onboarding/PLAN.md
@@ -28,7 +28,7 @@ import (
 //   - the server-written outcome events (trial.converted, trial.cancelled,
 //     refund, retention.d7, retention.d30), written by the store notification
 //     handlers and the nightly rollup, idempotent per network and name
-//   - the nightly OnboardingResultsRollup task (02:00 UTC): the trial outcome
+//   - the nightly rollup in steps (onboarding_results_steps.go): the trial outcome
 //     backstop, the onboarding_results_daily recompute over the last
 //     `results.rollup_days` cohort days one day at a time with the retention
 //     events each day's networks are due, the guardrail check with
@@ -44,7 +44,7 @@ var onboardingResultsRollupTotal = prometheus.NewCounterVec(prometheus.CounterOp
 	Namespace: "urnetwork",
 	Subsystem: "onboarding",
 	Name:      "results_rollup_total",
-	Help:      "Nightly results rollup runs by result: ok, failed.",
+	Help:      "Nightly results rollup by result: ok, a pass that ended; failed, a step that failed.",
 }, []string{"result"})
 
 var onboardingResultsRows = prometheus.NewGauge(prometheus.GaugeOpts{
@@ -220,11 +220,6 @@ type OnboardingResultsRollupResult struct {
 // every run hit the limit before it wrote a row, so onboarding_results_daily
 // and the guardrails that read it stopped at the 2026-12-12 run.
 type OnboardingResultsRollupSettings struct {
-	// how long one run of the task may take before the task framework cancels
-	// it (task.MaxTime). A run recomputes the whole window (3 million networks
-	// on 2026-12-21), writes up to RetentionEventsPerRun events and coarsens
-	// up to 10 minutes of connect.day events, so an hour leaves it room.
-	MaxTime time.Duration
 	// the most networks one facts load names (model.LoadOnboardingCohortFacts):
 	// a cohort day's networks are loaded in batches of this many, so no
 	// statement names a day's whole wave.
@@ -250,7 +245,6 @@ type OnboardingResultsRollupSettings struct {
 
 func DefaultOnboardingResultsRollupSettings() *OnboardingResultsRollupSettings {
 	return &OnboardingResultsRollupSettings{
-		MaxTime:                    1 * time.Hour,
 		FactsBatchSize:             50000,
 		RetentionEventsPerRun:      200000,
 		PrunedEventsPerRun:         100000,
@@ -260,52 +254,20 @@ func DefaultOnboardingResultsRollupSettings() *OnboardingResultsRollupSettings {
 	}
 }
 
-const onboardingResultsRollupTaskKey = "onboarding_results_rollup"
-
-// ScheduleOnboardingResultsRollup schedules the nightly task once. A pending
-// task under the key keeps the earlier run time and takes the longer limit,
-// so the taskworker's start raises a task scheduled before the limit existed.
-func ScheduleOnboardingResultsRollup(clientSession *session.ClientSession, tx server.PgTx, at time.Time) {
-	task.ScheduleTaskInTx(
-		tx,
-		OnboardingResultsRollup,
-		&OnboardingResultsRollupArgs{},
-		clientSession,
-		task.RunOnce(onboardingResultsRollupTaskKey),
-		task.RunAt(at),
-		task.MaxTime(DefaultOnboardingResultsRollupSettings().MaxTime),
-	)
-}
-
-// OnboardingResultsRollup is the nightly task body. Idempotent: every step
-// either writes an event the network does not have yet or replaces the rows of
-// the cohort window it recomputed.
+// OnboardingResultsRollup was the nightly task until the steps replaced it
+// (onboarding_results_steps.go). A row of it that an earlier release scheduled
+// ends here: it does nothing and is not scheduled again.
 func OnboardingResultsRollup(
 	args *OnboardingResultsRollupArgs,
 	clientSession *session.ClientSession,
-) (result *OnboardingResultsRollupResult, returnErr error) {
-	result, returnErr = RunOnboardingResultsRollup(clientSession.Ctx, args.From, args.To)
-	if returnErr != nil {
-		onboardingResultsRollupTotal.WithLabelValues("failed").Inc()
-	} else {
-		onboardingResultsRollupTotal.WithLabelValues("ok").Inc()
-	}
-	return
+) (*OnboardingResultsRollupResult, error) {
+	return &OnboardingResultsRollupResult{}, nil
 }
 
-func OnboardingResultsRollupPost(
-	args *OnboardingResultsRollupArgs,
-	result *OnboardingResultsRollupResult,
-	clientSession *session.ClientSession,
-	tx server.PgTx,
-) error {
-	ScheduleOnboardingResultsRollup(clientSession, tx, onboarding.NextRollupAt(server.NowUtc()))
-	return nil
-}
-
-// RunOnboardingResultsRollup does the rollup for the cohort days [from, to]
-// (zero bounds mean the configured window ending yesterday). Shared by the task
-// and `bringyourctl onboarding rollup`.
+// RunOnboardingResultsRollup does the rollup for the cohort days [from, to] in
+// one run (zero bounds mean the configured window ending yesterday):
+// `bringyourctl onboarding rollup`. The nightly rollup runs in steps
+// (onboarding_results_steps.go).
 func RunOnboardingResultsRollup(ctx context.Context, from time.Time, to time.Time) (result *OnboardingResultsRollupResult, returnErr error) {
 	return runOnboardingResultsRollup(ctx, from, to, DefaultOnboardingResultsRollupSettings())
 }
@@ -364,42 +326,25 @@ func runOnboardingResultsRollup(ctx context.Context, from time.Time, to time.Tim
 	result.TrialBackstops = runTrialBackstop(ctx, now)
 
 	// 2. each cohort day, newest first
-	loadFacts := func(cohort []*model.NetworkOnboarding) map[server.Id]*onboarding.NetworkFacts {
-		if settings.FactsBatchSize <= 0 || len(cohort) <= settings.FactsBatchSize {
-			return model.LoadOnboardingCohortFacts(ctx, cohort)
-		}
-		facts := make(map[server.Id]*onboarding.NetworkFacts, len(cohort))
-		for i := 0; i < len(cohort); i += settings.FactsBatchSize {
-			for networkId, f := range model.LoadOnboardingCohortFacts(ctx, cohort[i:min(i+settings.FactsBatchSize, len(cohort))]) {
-				facts[networkId] = f
-			}
-		}
-		return facts
-	}
 	// the retention events this run may still write; negative: no limit
 	retentionLeft := -1
 	if 0 < settings.RetentionEventsPerRun {
 		retentionLeft = settings.RetentionEventsPerRun
 	}
 	for day := to; !day.Before(from); day = day.Add(-24 * time.Hour) {
-		cohort := model.ListNetworkOnboardingCohort(ctx, day, day.Add(24*time.Hour))
-		facts := loadFacts(cohort)
-		rows := buildOnboardingResultsRows(config, cohort, facts, now)
-		if err := model.ReplaceOnboardingResults(ctx, day, day, rows, now); err != nil {
+		recomputed, err := recomputeOnboardingResultsDay(ctx, config, day, now, settings.FactsBatchSize, retentionLeft)
+		if err != nil {
 			return result, err
 		}
-		result.CohortNetworks += len(cohort)
-		result.Rows += len(rows)
+		result.CohortNetworks += recomputed.Networks
+		result.Rows += recomputed.Rows
 		result.Days += 1
-
-		// the retention events of the networks whose windows closed
-		written, queued, deferred := writeRetentionEvents(ctx, cohort, facts, now, retentionLeft)
-		result.RetentionEvents += written
-		result.DeferredRetentionEvents += deferred
+		result.RetentionEvents += recomputed.RetentionEvents
+		result.DeferredRetentionEvents += recomputed.DeferredRetentionEvents
 		if 0 <= retentionLeft {
 			// a queued event whose batch failed is spent too: a run tries at
 			// most the limit
-			retentionLeft -= queued
+			retentionLeft -= recomputed.queuedRetentionEvents
 		}
 	}
 	onboardingResultsCohortNetworks.Set(float64(result.CohortNetworks))
@@ -420,6 +365,38 @@ func runOnboardingResultsRollup(ctx context.Context, from time.Time, to time.Tim
 		from.Format("2006-01-02"), to.Format("2006-01-02"),
 		result.Days, result.CohortNetworks, result.Rows, result.RetentionEvents, result.DeferredRetentionEvents, result.TrialBackstops, result.GuardrailPauses, result.PrunedEvents, result.CoarsenedConnectDays, result.DurationSeconds)
 	return result, nil
+}
+
+// What recomputing one cohort day did.
+type onboardingResultsDay struct {
+	Networks                int
+	Rows                    int
+	RetentionEvents         int
+	DeferredRetentionEvents int
+	queuedRetentionEvents   int
+}
+
+// recomputeOnboardingResultsDay recomputes one cohort day: its networks, their
+// facts in loads of factsBatchSize networks (non-positive: one load), the
+// day's rows in one transaction, and then at most retentionLimit of the
+// retention events its networks are due (negative: all).
+func recomputeOnboardingResultsDay(ctx context.Context, config *model.OnboardingConfig, day time.Time, now time.Time, factsBatchSize int, retentionLimit int) (recomputed onboardingResultsDay, returnErr error) {
+	cohort := model.ListNetworkOnboardingCohort(ctx, day, day.Add(24*time.Hour))
+	if factsBatchSize <= 0 {
+		factsBatchSize = max(1, len(cohort))
+	}
+	facts := make(map[server.Id]*onboarding.NetworkFacts, len(cohort))
+	for i := 0; i < len(cohort); i += factsBatchSize {
+		maps.Copy(facts, model.LoadOnboardingCohortFacts(ctx, cohort[i:min(i+factsBatchSize, len(cohort))]))
+	}
+	rows := buildOnboardingResultsRows(config, cohort, facts, now)
+	if err := model.ReplaceOnboardingResults(ctx, day, day, rows, now); err != nil {
+		return recomputed, err
+	}
+	recomputed.Networks = len(cohort)
+	recomputed.Rows = len(rows)
+	recomputed.RetentionEvents, recomputed.queuedRetentionEvents, recomputed.DeferredRetentionEvents = writeRetentionEvents(ctx, cohort, facts, now, retentionLimit)
+	return recomputed, nil
 }
 
 // connectDaysWithin counts the distinct connection days in [cohort, cohort+days).

@@ -44,6 +44,7 @@ type proxyCountsLocationRow struct {
 	arinQualityVerified bool
 	arinEpoch           int64
 	arinOldNonQuality   bool
+	arinOldVerified     bool
 	arinOldEpoch        int64
 }
 
@@ -62,6 +63,7 @@ func proxyCountsConnectionLocation(t testing.TB, ctx context.Context, connection
 				arin_quality_verified,
 				arin_database_build_epoch,
 				arin_old_non_quality,
+				arin_old_quality_verified,
 				arin_old_database_build_epoch
 			FROM network_client_location
 			WHERE connection_id = $1
@@ -75,6 +77,7 @@ func proxyCountsConnectionLocation(t testing.TB, ctx context.Context, connection
 			&row.arinQualityVerified,
 			&row.arinEpoch,
 			&row.arinOldNonQuality,
+			&row.arinOldVerified,
 			&row.arinOldEpoch,
 		))
 	})
@@ -92,8 +95,10 @@ func proxyCountsWriteMark(ctx context.Context, clientId server.Id) {
 // Canada as a verified subscriber, and the probe sees its users' traffic leave
 // from another country. The connect announce of the reverted connect build
 // recorded the system of the network it connects from. Two probes store the
-// probed location, and nothing else: no judgement and no mark, and the live
-// connection keeps its own facts and place.
+// probed location and list the live connection in the exit's country (owner
+// decision 2026-12-18), and nothing else: no judgement and no mark, and the
+// connection keeps the facts of its own address, the verified subscriber
+// included.
 func TestSubmitProviderEgressLocationJudgesNoExit(t *testing.T) {
 	requireGeoLite2Database(t)
 
@@ -154,8 +159,9 @@ func TestSubmitProviderEgressLocationJudgesNoExit(t *testing.T) {
 		if egress == nil {
 			t.Fatal("the probe stored no location")
 		}
-		if location := model.GetLocation(ctx, egress.LocationId); location == nil || location.CountryLocationId == city.CountryLocationId {
-			t.Fatalf("the fixture's exit %+v is in the connection's country", location)
+		exit := model.GetLocation(ctx, egress.LocationId)
+		if exit == nil || exit.LocationType != model.LocationTypeCountry || exit.CountryLocationId == city.CountryLocationId {
+			t.Fatalf("the fixture's exit %+v is not a country other than the connection's", exit)
 		}
 
 		server.Redis(ctx, func(r server.RedisClient) {
@@ -167,8 +173,12 @@ func TestSubmitProviderEgressLocationJudgesNoExit(t *testing.T) {
 				}
 			}
 		})
-		if after := proxyCountsConnectionLocation(t, ctx, connectionId); after != before {
-			t.Fatalf("the probe rewrote the live connection: %+v, was %+v", after, before)
+		// a place known to its country only stores the country for the city too
+		want := before
+		want.cityLocationId = exit.CountryLocationId
+		want.countryLocationId = exit.CountryLocationId
+		if after := proxyCountsConnectionLocation(t, ctx, connectionId); after != want {
+			t.Fatalf("the live connection after the probes: %+v, want %+v", after, want)
 		}
 	})
 }

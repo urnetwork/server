@@ -131,6 +131,9 @@ Options:
 	// GOGC 300 where that limit is at least 16 GiB (the lb edges), the
 	// runtime's elsewhere (the proxy hosts); the limit stays the guard
 	proxy.ApplyHostGcPercent()
+	// the api's 256 MiB score page cache at that same limit, the model's 64
+	// MiB elsewhere
+	proxy.ApplyHostScorePageCache()
 
 	// the PgBouncer instances directly on the blocks the rollout lists, nginx's
 	// single port on the rest (server db_pgbouncer_path_rollout.go)

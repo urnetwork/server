@@ -4,7 +4,7 @@ package controller
 // (model/solana_shopify_order_model.go): idempotent on the signature, one
 // payment per order, and on the record for the receiver leg.
 //
-// Needs the test database (server.DefaultTestEnv) and pro.yml.
+// Needs the test database (server.DefaultTestEnv).
 
 import (
 	"context"
@@ -21,7 +21,7 @@ import (
 // a second signature for the same order is refused, and the receiver leg's
 // on-record check names it, so it is never read again.
 func TestSolanaShopifyOrderPaymentsAreKeptOncePerOrder(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		blockTime := time.Date(2026, 11, 13, 10, 15, 2, 0, time.UTC)

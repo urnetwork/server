@@ -83,9 +83,6 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stripe/stripe-go/v85"
-	"github.com/stripe/stripe-go/v85/customer"
-	"github.com/stripe/stripe-go/v85/paymentmethod"
-	"github.com/stripe/stripe-go/v85/subscription"
 
 	"github.com/urnetwork/glog"
 
@@ -200,13 +197,14 @@ func stripeCardCheckFlow(sub *stripe.Subscription) string {
 	return stripeCardCheckFlowCheckout
 }
 
-// stripeSubscriptionInTrial reports whether the subscription is in its trial,
-// so its card has not been charged yet.
+// stripeSubscriptionInTrial reports whether the subscription is in its free
+// trial, so its card has not been charged yet.
 func stripeSubscriptionInTrial(sub *stripe.Subscription, now time.Time) bool {
 	return sub != nil &&
 		sub.Status == stripe.SubscriptionStatusTrialing &&
 		0 < sub.TrialEnd &&
-		now.Before(time.Unix(sub.TrialEnd, 0))
+		now.Before(time.Unix(sub.TrialEnd, 0)) &&
+		stripePaidAheadInvoice(sub.Metadata, sub.TrialEnd) == ""
 }
 
 // The HTTP status of a Stripe api error; 0 for any other error.
@@ -226,7 +224,7 @@ func stripeErrorStatus(err error) int {
 // before the new card lands would refuse a good card. Checkout collects its
 // card before it makes the subscription, so for its trial the customer's
 // default is what Stripe would charge when the subscription names none. nil
-// when there is none, or Stripe no longer knows it. stripe.Key must be set.
+// when there is none, or Stripe no longer knows it.
 func stripeSubscriptionCard(sub *stripe.Subscription, customerFallback bool) (*stripe.PaymentMethod, error) {
 	if sub == nil {
 		return nil, nil
@@ -248,7 +246,7 @@ func stripeSubscriptionCard(sub *stripe.Subscription, customerFallback bool) (*s
 		// expanded: the object is all there
 		return paymentMethod, nil
 	}
-	read, err := paymentmethod.Get(paymentMethod.ID, nil)
+	read, err := stripeClient().PaymentMethods.Get(paymentMethod.ID, nil)
 	if err != nil {
 		if stripeErrorStatus(err) == http.StatusNotFound {
 			return nil, nil
@@ -261,7 +259,7 @@ func stripeSubscriptionCard(sub *stripe.Subscription, customerFallback bool) (*s
 // stripeCustomerDefaultCard is the invoice default payment method of the
 // subscription's customer, nil for none. The customer is read from Stripe,
 // with that payment method expanded, unless the subscription carries it
-// expanded already. stripe.Key must be set.
+// expanded already.
 func stripeCustomerDefaultCard(sub *stripe.Subscription) (*stripe.PaymentMethod, error) {
 	if sub.Customer == nil || sub.Customer.ID == "" {
 		return nil, nil
@@ -271,7 +269,7 @@ func stripeCustomerDefaultCard(sub *stripe.Subscription) (*stripe.PaymentMethod,
 		// only the id: read it
 		params := &stripe.CustomerParams{}
 		params.AddExpand("invoice_settings.default_payment_method")
-		read, err := customer.Get(sub.Customer.ID, params)
+		read, err := stripeClient().Customers.Get(sub.Customer.ID, params)
 		if err != nil {
 			if stripeErrorStatus(err) == http.StatusNotFound {
 				return nil, nil
@@ -329,7 +327,7 @@ const stripeIdempotentReplayedHeader = "Idempotent-Replayed"
 // of the calls that refuse the same card at once (the webhook and the app's
 // report land together), Stripe applies one: that call counts, logs and goes
 // on, and the others get Stripe's replay, or its conflict while the first is
-// in flight, and stop there. stripe.Key must be set.
+// in flight, and stop there.
 func stripeRefuseTrialCard(sub *stripe.Subscription, card *stripe.PaymentMethod, reason string) error {
 	flow := stripeCardCheckFlow(sub)
 	if sub.Metadata == nil {
@@ -344,7 +342,7 @@ func stripeRefuseTrialCard(sub *stripe.Subscription, card *stripe.PaymentMethod,
 		// an empty value unsets it: the subscription keeps no card to charge
 		params.DefaultPaymentMethod = stripe.String("")
 	}
-	updated, err := subscription.Update(sub.ID, params)
+	updated, err := stripeClient().Subscriptions.Update(sub.ID, params)
 	if err != nil {
 		var stripeErr *stripe.Error
 		if errors.As(err, &stripeErr) && stripeErr.Code == stripe.ErrorCodeIdempotencyKeyInUse {
@@ -380,9 +378,8 @@ func stripeRefuseTrialCard(sub *stripe.Subscription, card *stripe.PaymentMethod,
 // stripeDetachRefusedCard detaches a refused card from its customer, so no
 // subscription or invoice of the customer can charge it. Best effort: the
 // refusal stands either way, and the subscription no longer names the card.
-// stripe.Key must be set.
 func stripeDetachRefusedCard(subscriptionId string, paymentMethodId string) {
-	if _, err := paymentmethod.Detach(paymentMethodId, nil); err != nil {
+	if _, err := stripeClient().PaymentMethods.Detach(paymentMethodId, nil); err != nil {
 		glog.Warningf("[stripe]card check: could not detach the refused card of subscription %s: %s\n", subscriptionId, err)
 	}
 }
@@ -391,14 +388,15 @@ func stripeDetachRefusedCard(subscriptionId string, paymentMethodId string) {
 // sheet to try a new card in (Checkout's, or a sheet attached): left trialing
 // without a card it would try to charge at the trial's end. A subscription
 // already ended is left alone, and one that ended under a stale read is not
-// an error. stripe.Key must be set.
+// an error.
 func stripeCancelRefusedTrial(sub *stripe.Subscription) error {
 	switch sub.Status {
 	case stripe.SubscriptionStatusCanceled, stripe.SubscriptionStatusIncompleteExpired:
 		return nil
 	}
-	if _, err := subscription.Cancel(sub.ID, nil); err != nil {
-		if read, readErr := subscription.Get(sub.ID, nil); readErr == nil && read != nil {
+	stripeApi := stripeClient()
+	if _, err := stripeApi.Subscriptions.Cancel(sub.ID, nil); err != nil {
+		if read, readErr := stripeApi.Subscriptions.Get(sub.ID, nil); readErr == nil && read != nil {
 			switch read.Status {
 			case stripe.SubscriptionStatusCanceled, stripe.SubscriptionStatusIncompleteExpired:
 				// another pass ended it
@@ -418,7 +416,7 @@ func stripeCancelRefusedTrial(sub *stripe.Subscription) error {
 // refusal (owner, 2026-12-05: a refused check must not leave the credit or the
 // trial in place). The stripe_invoice ledger keeps the invoice, so nothing
 // credits it again. Idempotent: a window already ended and a subscription
-// already canceled are left as they are. stripe.Key must be set.
+// already canceled are left as they are.
 func stripeRevokeRefusedTrialCredit(ctx context.Context, sub *stripe.Subscription, invoiceId string) error {
 	flow := stripeCardCheckFlow(sub)
 	endedNetworkIds := model.EndReconciledEntitlementForTransactions(
@@ -458,6 +456,9 @@ const (
 // that starts it.
 const stripeInvoiceBillingReasonSubscriptionCreate = "subscription_create"
 
+// The invoice of a change to a subscription: another plan, or a moved charge.
+const stripeInvoiceBillingReasonSubscriptionUpdate = "subscription_update"
+
 // stripeInvoiceTrialCardGate decides whether an invoice of sub may be credited
 // now. Only a $0 invoice is gated: a paid one charged its card. Nothing is
 // written to Stripe before the subscription is known to be ours and the
@@ -496,7 +497,7 @@ const stripeInvoiceBillingReasonSubscriptionCreate = "subscription_create"
 // A refusal made now reads credited() again once its stamp is on: a credit
 // that landed meanwhile is revoked. An error means the trial could not be
 // judged: credit nothing now and try again. A refused or revoked decision
-// with an error is still one. stripe.Key must be set.
+// with an error is still one.
 func stripeInvoiceTrialCardGate(
 	sub *stripe.Subscription,
 	invoice *StripeEventInvoiceObject,

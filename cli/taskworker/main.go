@@ -9,6 +9,7 @@ import (
 	"github.com/docopt/docopt-go"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/platformauth"
 	"github.com/urnetwork/server/taskworker"
 )
@@ -83,6 +84,12 @@ Options:
 	if err != nil {
 		panic(err)
 	}
+	// GOGC 400 under an 8 GiB soft memory limit, before the process builds its
+	// working set (server CPUOPT21.md do now 3, taskworker/runtime_settings.go)
+	taskworker.ApplyRuntimeSettings()
+	// 128 MiB of checked client-key records instead of the model's 32 MiB
+	// (server CPUOPT21.md do now 6)
+	model.ResizeStClientKeyRecordCache(model.ServiceStClientKeyRecordCacheMaxByteCount)
 	// the PgBouncer instances directly on the blocks the rollout lists, nginx's
 	// single port on the rest (server db_pgbouncer_path_rollout.go); init-tasks,
 	// which returns above, keeps the single port

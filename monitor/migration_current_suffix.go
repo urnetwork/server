@@ -1286,6 +1286,13 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// agent sign-up, agent keys, per-key day usage, x402 purchases and x402
 		// Team periods, versioned by its position
 		[]snMainnetMigrationContract{agentAccountsMigrationContract()},
+		// the latency split's stored share of a reliability block, versioned by
+		// its position
+		[]snMainnetMigrationContract{clientReliabilityLatencyShareMigrationContract()},
+		// the daily free grant's progress, versioned by its position
+		[]snMainnetMigrationContract{transferBalanceGrantProgressMigrationContract()},
+		// what a Gamma purchase waits for, versioned by its position
+		[]snMainnetMigrationContract{gammaSecondPurchaseMigrationContract()},
 	))
 })
 

@@ -108,7 +108,7 @@ func x402AgentTestPurchaseCount(tb testing.TB, ctx context.Context, transaction 
 }
 
 func TestX402AgentSkusOnTheDatabase(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()
 		t := tb
@@ -219,7 +219,7 @@ func TestX402AgentSkusOnTheDatabase(t *testing.T) {
 // A paid agent sign-up skips the per-source limit, under its own daily
 // budget; a free one is under the limit, unchanged (AGENT-1 step 2; Q-AG-3).
 func TestAgentPaidSignupSkipsThePerSourceLimit(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()
 		t := tb
@@ -300,7 +300,7 @@ func asAgentSignupRefusal(err error, target **agentSignupRefusal) bool {
 // nothing; the paid sign-ups' budget refuses before anything moves (owner
 // 2026-12-18: "Yes, 402 before sign-in"; Q-AG-3).
 func TestX402PurchaseWithoutAnAccountMakesOneAgentNetwork(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()
 		t := tb

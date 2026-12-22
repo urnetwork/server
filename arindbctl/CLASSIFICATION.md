@@ -577,6 +577,15 @@ last token, so immediately replaying it cannot re-attest after invalidation.
 The token identifies a write; it is not an authorization credential or a
 historical replay ledger. Only a new lookup and a fresh write can re-attest.
 
+A write that changes only the place a live connection is listed at, after an
+egress probe in another country or after a derivation, supplies fresh tokens and
+sets no fact (`placeOnlyLocationWriteTokens`). The facts come from the
+connection's own address, which such a write leaves as it is, so the row keeps
+what it holds: the fact stays, and a row without it gains none. Known limit:
+after a probe in another country the traffic leaves from another address than the
+one these facts describe. That address is not judged here, nor when the
+connection connects again.
+
 This covers old server `0b8e758d` upserts, schema-750 writers that explicitly set
 the boolean but know no token, and direct updates that do not participate in the
 protocol. Even an identical or ancillary legacy update revokes the fact; value

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -376,15 +377,16 @@ func (self *cryptoTestCoinbaseRates) FetchExchangeRates(ctx context.Context, cur
 // two fresh answers that agree is unavailable, and it never asks a source.
 func TestCryptoListedRatesAreJudgedFromTheCacheAlone(t *testing.T) {
 	config := cryptoTestParseConfig(t, cryptoTestMainConfigWithCoinbaseCoins())
-	fetches := 0
+	// a quote asks its sources at once
+	var fetches atomic.Int64
 	previousFetchers := cryptoRateFetchers
 	cryptoRateFetchers = map[string]cryptoRateFetch{
 		cryptoRateSourceKraken: func(ctx context.Context, asset string) (float64, *time.Time, error) {
-			fetches += 1
+			fetches.Add(1)
 			return 0, nil, errors.New("synthetic: down")
 		},
 		cryptoRateSourceCoinbase: func(ctx context.Context, asset string) (float64, *time.Time, error) {
-			fetches += 1
+			fetches.Add(1)
 			return 100, nil, nil
 		},
 	}
@@ -397,7 +399,7 @@ func TestCryptoListedRatesAreJudgedFromTheCacheAlone(t *testing.T) {
 	// cold: not judged, and no source asked
 	available, _ := cryptoCachedRateAvailable(config, model.CryptoAssetBtc, now)
 	connect.AssertEqual(t, available, true)
-	connect.AssertEqual(t, fetches, 0)
+	connect.AssertEqual(t, fetches.Load(), int64(0))
 	// a quote asks: one source down leaves one fresh answer, too few
 	quote, reason := cryptoQuoteRate(context.Background(), config, model.CryptoAssetBtc)
 	connect.AssertEqual(t, quote == nil, true)
@@ -481,7 +483,6 @@ func TestCryptoCoinbaseCoinsUnavailableUntilConfigured(t *testing.T) {
 	connect.AssertEqual(t, cryptoTestAssetNames(balance.CryptoAssets), []string{model.CryptoAssetUsdcSolana, model.CryptoAssetZec, model.CryptoAssetXmr, model.CryptoAssetSol})
 	connect.AssertEqual(t, cryptoTestAssetNames(balance.CryptoUnavailableAssets), []string{model.CryptoAssetTao, model.CryptoAssetBtc, model.CryptoAssetEth})
 	// a refused coin is refused at the intent too
-	cryptoTestHasAuthMethod(t, true)
 	intent, err := CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetBtc, ItemId: StripeItemData1Tib}, solanaTestPaymentSession(server.NewId()))
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, intent.Error.Code, PurchaseErrorCodeAssetUnavailable)

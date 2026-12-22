@@ -155,7 +155,6 @@ func stripeCardHoldTestCheckout(t testing.TB, clientSession *session.ClientSessi
 func TestStripeCardTestingBurstRefusesTheNetworkAndAddressBehindIt(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		cryptoTestHasAuthMethod(t, true)
 		api := newStripeCardHoldTestApi(t)
 		tester := newStripeCardHoldTestNetwork(t, ctx, "cardholdtester", "198.51.100.120:40001")
 
@@ -234,7 +233,6 @@ func TestStripeCardTestingBurstRefusesTheNetworkAndAddressBehindIt(t *testing.T)
 func TestStripeFreeTrialsAreCappedPerNetworkAndAddressPerDay(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		cryptoTestHasAuthMethod(t, true)
 		api := newStripeCardHoldTestApi(t)
 		const address = "198.51.100.130:40001"
 
@@ -287,7 +285,6 @@ func TestStripeFreeTrialsAreCappedPerNetworkAndAddressPerDay(t *testing.T) {
 func TestStripeCardPurchasesAreCappedPerAddressPerDay(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		cryptoTestHasAuthMethod(t, true)
 		api := newStripeCardHoldTestApi(t)
 		const address = "198.51.100.140:40001"
 

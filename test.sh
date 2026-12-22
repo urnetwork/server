@@ -207,6 +207,51 @@ if [[ "$(uname -s)" != Linux &&
     echo "test.sh: the six public native-fee roots are left out of ./model and ./controller: their sn verifier runs only on Linux, and this host is $(uname -s)" >&2
 fi
 
+# The tests of ./stmonitor create roles and databases as an administrator and
+# fail without a PostgreSQL that is there for it (STMONITOR_TEST_ADMIN_URL). The
+# release gate names its own. Otherwise it is the throwaway pair the run tests on
+# (WARP_TEST_ENV_THROWAWAY_SERVICES), or a pair started for this one command and
+# removed after it. It is never the shared PostgreSQL of the local environment.
+# Only the command gets the URL. The status is the command's, also when it fails
+# or the run is interrupted.
+run_with_stmonitor_services() (
+    source "$script_dir/local/throwaway/lib.sh" || exit $?
+    directory="${WARP_TEST_ENV_THROWAWAY_SERVICES:-}"
+    if [[ -z "$directory" ]]; then
+        directory="$(mktemp -d)" || exit $?
+        trap 'remove_stmonitor_services "$directory" "$?"' EXIT
+        trap 'exit 129' HUP
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        "$script_dir/local/throwaway/up.sh" "$directory" </dev/null >&2 || exit $?
+        # the tests dial only what test-env.sh attested, here this pair in place
+        # of the services the rest of the run uses
+        unset WARP_TEST_ENV_SUITE_PROXY_STATE_DIR WARP_TEST_ENV_PORTABLE_ROOT
+        export WARP_TEST_ENV_THROWAWAY_SERVICES="$directory"
+        source "$script_dir/test-env.sh" || exit $?
+    fi
+    throwaway_read_admin_url "$directory" || exit $?
+    export STMONITOR_TEST_ADMIN_URL="$THROWAWAY_ADMIN_URL"
+    "$@"
+)
+
+# Ends run_with_stmonitor_services: a pair that cannot be removed fails a
+# command that passed. Without an owner token up.sh started nothing, or removed
+# it itself.
+remove_stmonitor_services() {
+    local directory="$1"
+    local status="$2"
+    trap '' HUP INT TERM
+    if [[ -e "$directory/owner" ]]; then
+        if ! "$script_dir/local/throwaway/down.sh" "$directory" </dev/null >&2 && [[ "$status" == 0 ]]; then
+            status=1
+        fi
+    elif [[ -d "$directory" ]]; then
+        rmdir -- "$directory"
+    fi
+    exit "$status"
+}
+
 test_directories="$(./test-dirs.sh -race "$@")" || exit $?
 while IFS= read -r d; do
     [[ -n "$d" ]] || continue
@@ -227,6 +272,8 @@ while IFS= read -r d; do
         if [[ "$d" == ./stmonitor && -n "${WARP_TEST_ENV_STMONITOR_FIXTURE+set}" ]]; then
             source "$script_dir/local/release-gate-services.sh" || exit $?
             package_launcher=(release_gate_stmonitor_command)
+        elif [[ "$d" == ./stmonitor ]]; then
+            package_launcher=(run_with_stmonitor_services)
         elif [[ "$d" == ./tools/competition-qa-capacity-guard ]]; then
             guard_dir=$(pwd -P) || exit $?
             if command -v sha256sum >/dev/null 2>&1; then

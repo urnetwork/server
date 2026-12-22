@@ -476,9 +476,9 @@ var byRoute = map[string]Entry{
 	"POST /pay/gamma/claim": {Policy: moneyIdempotencyPolicy(router.IdempotencyScopeCaller)},
 	// a gift order paid from the account's Gamma deposit. Second operation: a
 	// second order, which voids the first order's purchase while it is open,
-	// so the deposit pays one; while the first's spend is in flight it is
-	// refused (payment_in_progress), and once the first is paid it is a second
-	// purchase, charged too when the deposit covers it. The answer, the order
+	// so the deposit pays one; while the first's spend is in flight, or once it
+	// is paid, it is a second purchase, charged after it when the deposit covers
+	// it. The answer, the order
 	// and its purchase, commits with the purchase (gammaPurchaseStart.issue),
 	// as /pay/gamma/intent's: a copy that ends after its commit leaves the
 	// order for its repeats, and one that ended before it committed no

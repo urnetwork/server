@@ -323,8 +323,9 @@ func TestEveryAccountEmailCarriesItsFeedbackIdTags(t *testing.T) {
 	}
 }
 
-// A sign-in code and a security notice carry no unsubscribe: no header, no
-// footer link, and SendEmail as before.
+// A sign-in code, a security notice and the hosted proxy port 25 warning are
+// sent and carry no unsubscribe: no header, no footer link, and SendEmail as
+// before.
 func TestTransactionalEmailsCarryNoUnsubscribe(t *testing.T) {
 	t.Setenv("WARP_DOMAIN", emailUnsubscribeTestDomain)
 	withAccountEmailSenderTestConfig(t, &EmailConfig{CompanySenderEmail: accountEmailSenderTestConfigSender})
@@ -332,6 +333,7 @@ func TestTransactionalEmailsCarryNoUnsubscribe(t *testing.T) {
 		&AuthVerifyTemplate{VerifyCode: "SYNTHETIC1"},
 		&AuthPasswordResetTemplate{ResetCode: "SYNTHETIC2"},
 		&AuthPasswordSetTemplate{},
+		hostedProxySmtpWarningSample(),
 	} {
 		endpoint := newAwsEndpoint(t, "text/xml", accountEmailSenderTestSendEmailResponse)
 		gate := &emailUnsubscribeTestGate{allow: true}

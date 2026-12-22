@@ -573,6 +573,7 @@ func TestCompetitionSubmissionUploadIsBoundedByTimeout(t *testing.T) {
 		round := fixture.openStagingRound(t, ctx)
 		patch := fixture.patch(t, "hung-upload")
 
+		fixtureArchiveTimeout := fixture.store.submissionArchiveTimeout
 		fixture.store.submissionArchiveTimeout = 0
 		var defaultBound time.Duration
 		fixture.probe.duringUpload = func(uploadCtx context.Context, _ *CanonicalPatch) error {
@@ -616,8 +617,10 @@ func TestCompetitionSubmissionUploadIsBoundedByTimeout(t *testing.T) {
 		}
 
 		// Once the store answers again, the resubmission uploads again and is
-		// admitted as a new job.
+		// admitted as a new job. Its upload is real disk writes and syncs, so it
+		// gets the fixture's own bound back, not the hung upload's short one.
 		fixture.probe.duringUpload = nil
+		fixture.store.submissionArchiveTimeout = fixtureArchiveTimeout
 		job, hit, err = fixture.store.Enqueue(
 			ctx, fixture.settings, round.RoundId, patch, "miner-a", testApiImageDigest(),
 		)

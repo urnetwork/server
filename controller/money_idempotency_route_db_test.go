@@ -145,7 +145,7 @@ type moneyTestGammaIntent struct {
 // codes, one of them in the answer the buyer never got. With its key the
 // resend is answered with the first intent, and the deposit pays once.
 func TestGammaCodeIntentResentWithKeyIsChargedOnce(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -250,7 +250,7 @@ func moneyTestGammaClaims(t testing.TB, ctx context.Context, networkId server.Id
 // bought a second plan period with the payer's gamma. With its key the resend
 // is answered with the first claim.
 func TestGammaPlanClaimResentWithKeyBuysOnePeriod(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -290,7 +290,7 @@ func TestGammaPlanClaimResentWithKeyBuysOnePeriod(t *testing.T) {
 // hand) is answered with the claim it made: one signed challenge claims once
 // for each plan.
 func TestGammaPlanClaimSentAgainBuysOnePeriod(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -438,7 +438,7 @@ func TestStripeCheckoutSessionResentWithKeyStartsOnce(t *testing.T) {
 // subscription and canceled the first as an abandoned sheet, so the secret in
 // the first answer stopped working.
 func TestStripePaymentSheetResentWithKeyStartsOnce(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -461,7 +461,7 @@ func TestStripePaymentSheetResentWithKeyStartsOnce(t *testing.T) {
 // A data pack's checkout without signing in, resent, made a second payable
 // session.
 func TestPayDataCheckoutResentWithKeyStartsOnce(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -635,7 +635,7 @@ func TestSubscriptionCreatePaymentIdResentWithKeyMakesOneId(t *testing.T) {
 // the app lost the unique amount its first answer quoted. With its key the
 // resend is answered with that quote.
 func TestSolanaPaymentIntentResentWithKeyAnswersItsQuote(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -656,7 +656,7 @@ func TestSolanaPaymentIntentResentWithKeyAnswersItsQuote(t *testing.T) {
 
 // The same for a data pack bought with Solana Pay without signing in.
 func TestPayDataSolanaIntentResentWithKeyAnswersItsQuote(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -678,7 +678,7 @@ func TestPayDataSolanaIntentResentWithKeyAnswersItsQuote(t *testing.T) {
 // A crypto invoice for the account, resent, was handed out again with a new
 // status token; with its key the resend is answered with the first answer.
 func TestCryptoIntentResentWithKeyAnswersItsInvoice(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -699,7 +699,7 @@ func TestCryptoIntentResentWithKeyAnswersItsInvoice(t *testing.T) {
 // A data pack bought as a code with crypto is a new invoice per request: a
 // resend made a second invoice, a second amount to pay for one code.
 func TestDataCryptoIntentResentWithKeyMakesOneInvoice(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -741,7 +741,7 @@ func TestVerifyStripeCheckoutResentWithKeyAnswersTheCredit(t *testing.T) {
 // A gift order paid with Gamma, resent, made a second order and intent and
 // voided the first intent, leaving the first order pending.
 func TestGiftGammaIntentResentWithKeyMakesOneOrder(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -781,7 +781,7 @@ type moneyTestGiftCheckout struct {
 // lost, makes a new order, and Stripe refuses its session under the key for
 // the other order: no second payable session is ever made for one request.
 func TestGiftCheckoutResentWithKeyStartsOnce(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -841,7 +841,7 @@ func TestGiftCheckoutResentWithKeyStartsOnce(t *testing.T) {
 // A gift order paid with a coin, resent, made a second order and invoice. Its
 // keys are scoped as the gift checkout's.
 func TestGiftCryptoIntentResentWithKeyMakesOneOrder(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -944,7 +944,7 @@ func TestSnClaimRelayClaimNowResentWithKeyAnswersTheRequest(t *testing.T) {
 // A re-quote resent moved the invoice's expiry again; with its key the resend
 // is answered with the first re-quote, and the invoice is not replaced.
 func TestCryptoRequoteResentWithKeyAnswersTheRequote(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -998,7 +998,7 @@ func TestVerifyPlayPurchaseResentWithKeyAnswersTheCredit(t *testing.T) {
 // record), or once the copy itself read the clock (without it), so the order
 // is fixed either way.
 func TestGammaCodeIntentCopyInFlightIsChargedOnce(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -1037,7 +1037,7 @@ func TestGammaCodeIntentCopyInFlightIsChargedOnce(t *testing.T) {
 // makes no intent: it is never run under the first request's key, nor
 // answered with its intent.
 func TestGammaCodeIntentKeyReusedForOtherRequestMakesNothing(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -1074,7 +1074,7 @@ func TestGammaCodeIntentKeyReusedForOtherRequestMakesNothing(t *testing.T) {
 // the key), so the deposit pays once. Before, the run again recorded a second
 // intent, which the biller also charged.
 func TestGammaCodeIntentRunAgainUnderItsKeyIsChargedOnce(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -1129,7 +1129,7 @@ func TestGammaCodeIntentRunAgainUnderItsKeyIsChargedOnce(t *testing.T) {
 // open intent again, and two copies without a key sent together find it under
 // the purchase's lock. One intent, which the deposit pays once.
 func TestGammaAccountIntentResentWithKeyIsOneIntent(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -1154,7 +1154,7 @@ func TestGammaAccountIntentResentWithKeyIsOneIntent(t *testing.T) {
 // can pay, each charge once, and each paid purchase is credited once; the
 // rest stay unpaid until they expire.
 func TestGammaCodeIntentsAgainAndTogetherNeverOverspendTheDeposit(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -1204,7 +1204,7 @@ func TestGammaCodeIntentsAgainAndTogetherNeverOverspendTheDeposit(t *testing.T) 
 // code that the deposit also paid. The answer now commits with the intent,
 // and the repeat, sent once the claim's time ended, is answered with it.
 func TestGammaCodeIntentCommittedBeforeItsCopyEndedAnswersItsRepeat(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -1255,7 +1255,7 @@ func TestGammaCodeIntentCommittedBeforeItsCopyEndedAnswersItsRepeat(t *testing.T
 // error, and the answer of the repeat that holds the key stands for every
 // later repeat. One intent.
 func TestGammaCodeIntentCopyThatEndedBeforeItsCommitIsTakenOver(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {

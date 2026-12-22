@@ -28,8 +28,9 @@ import (
 
 func init() {
 	server.OnWarmup(server.WarmupTargetNetworkNameSearch, func() {
+		// starts the load; a service that checks names waits for it with
+		// WaitForNetworkNames
 		networkNameSearch()
-		//.WaitForInitialSync(context.Background())
 	})
 	server.OnReset(func() {
 		networkNameSearch().Close()
@@ -674,7 +675,7 @@ func networkCreateWithSeedphraseSettings(
 	// email/SSO/wallet paths use the existing auth rate limit. The input is
 	// valid by this point, so a slot is only ever spent on a submission that
 	// would otherwise create an account.
-	userAuthAttemptId, allow := UserAuthAttempt(userAuth, clientSession)
+	userAuthAttemptId, allow := userAuthCreateAttempt(userAuth, clientSession)
 	if !allow {
 		return nil, userAuthAttemptId.refusal(userAuth)
 	}
@@ -1743,13 +1744,15 @@ func IndexNetworkNameInTx(ctx context.Context, tx server.PgTx, networkId server.
 // character.
 //
 // The search keeps each name's skeleton in memory only (createNetworkNameSearch).
-// Until a process's search has loaded, it answers from the database index,
-// which has the names alone: the skeleton is then compared with the names, not
-// with their skeletons.
+// Until this process's search has loaded, the rule waits for it, and raises when
+// that takes too long (awaitNetworkNames): it is never answered from the
+// database index, which has the names without their skeletons and reads about a
+// million entries for each query.
 func networkNameNearAnotherNetwork(ctx context.Context, networkName string, exceptNetworkId *server.Id) bool {
 	if reservedNetworkName(networkName) {
 		return true
 	}
+	awaitNetworkNames(ctx)
 	queries := []string{networkName}
 	if skeleton := lookalike.Skeleton(networkName); skeleton != networkName {
 		queries = append(queries, skeleton)

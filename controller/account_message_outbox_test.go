@@ -9,6 +9,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -495,27 +501,134 @@ func TestAccountMessageTemplatesDecodeAndRender(t *testing.T) {
 	}
 }
 
+// The names of the templates the model writes to the outbox: every string
+// constant its sources name ...TemplateName. Read from the sources, so a
+// template added to the model is under test without being listed here. A message
+// written with a name of another kind fails, since this would not find it.
+func modelAccountMessageTemplateNames(t *testing.T) map[string]string {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join("..", "model", "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]string{}
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		source, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(source), "TemplateName") {
+			continue
+		}
+		fileSet := token.NewFileSet()
+		file, err := parser.ParseFile(fileSet, path, source, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			switch v := node.(type) {
+			case *ast.GenDecl:
+				if v.Tok != token.CONST {
+					return true
+				}
+				for _, spec := range v.Specs {
+					constants := spec.(*ast.ValueSpec)
+					for i, constant := range constants.Names {
+						if !strings.HasSuffix(constant.Name, "TemplateName") {
+							continue
+						}
+						var literal *ast.BasicLit
+						if i < len(constants.Values) {
+							literal, _ = constants.Values[i].(*ast.BasicLit)
+						}
+						if literal == nil || literal.Kind != token.STRING {
+							t.Errorf("%s: %s is not a string literal", fileSet.Position(constant.Pos()), constant.Name)
+							continue
+						}
+						name, err := strconv.Unquote(literal.Value)
+						if err != nil {
+							t.Fatal(err)
+						}
+						names[constant.Name] = name
+					}
+				}
+			case *ast.KeyValueExpr:
+				// a message's template: a constant above, or the templateName
+				// a function was given
+				key, ok := v.Key.(*ast.Ident)
+				if !ok || key.Name != "TemplateName" {
+					return true
+				}
+				value, ok := v.Value.(*ast.Ident)
+				if !ok || value.Name != "templateName" && !strings.HasSuffix(value.Name, "TemplateName") {
+					t.Errorf("%s: name the template with a ...TemplateName constant", fileSet.Position(v.Pos()))
+				}
+			}
+			return true
+		})
+	}
+	if len(names) < 10 {
+		t.Fatalf("found only %d templates", len(names))
+	}
+	return names
+}
+
 // The templates the model writes itself are registered under the names it
 // writes, the security notices among them: a name the delivery task does not
 // know is never sent.
 func TestModelAccountMessageTemplatesAreRegistered(t *testing.T) {
-	for _, templateName := range []string{
-		model.AuthPasswordSetTemplateName,
-		model.NetworkWelcomeTemplateName,
-		model.EmbedRequestTemplateName,
-		model.SecurityPayoutWalletTemplateName,
-		model.SecuritySignInTemplateName,
-		model.SecurityApiKeyTemplateName,
-		model.NetworkSmtpWarningTemplateName,
-	} {
+	for constant, templateName := range modelAccountMessageTemplateNames(t) {
 		template, err := decodeAccountMessageTemplate(templateName, "{}")
 		if err != nil {
-			t.Fatalf("%s: %v", templateName, err)
+			t.Errorf("%s: %v", constant, err)
+			continue
 		}
 		if template.Name() != templateName {
-			t.Fatalf("model template %s decodes as %s", templateName, template.Name())
+			t.Errorf("%s: %s decodes as %s", constant, templateName, template.Name())
 		}
 	}
+}
+
+// A network's first hosted proxy SMTP attempt owes its admin the port 25
+// warning, and the delivery's production sender takes it: one SES call to the
+// admin's sign-in address, with no unsubscribe link, and the message is done.
+// The model writes the message by its template's name alone, so a name the
+// sender refuses would leave the network banned on a repeat with no warning.
+func TestAccountMessageOutboxDeliversTheHostedProxySmtpWarning(t *testing.T) {
+	withAccountEmailSenderTestConfig(t, &EmailConfig{CompanySenderEmail: accountEmailSenderTestConfigSender})
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		networkId := server.NewId()
+		recipient := model.Testing_CreateNetwork(ctx, networkId, "smtpwarningmail", server.NewId())
+		attempt := model.RecordNetworkSmtpAttempt(ctx, networkId, server.NowUtc(), model.DefaultNetworkBanWarningSettings())
+		if attempt.Outcome != model.NetworkSmtpAttemptWarned {
+			t.Fatalf("the first attempt is %s, want a warning", attempt.Outcome)
+		}
+		if count := outboxMessageCount(t, ctx, networkId); count != 1 {
+			t.Fatalf("the warning owes %d messages, want 1", count)
+		}
+
+		endpoint := newAwsEndpoint(t, "text/xml", accountEmailSenderTestSendEmailResponse)
+		delivery := deliverAccountMessagesAt(ctx, endpoint.sender(5*time.Second), server.NowUtc())
+		if delivery.sentCount != 1 || delivery.retryCount != 0 || delivery.abandonCount != 0 || endpoint.requestCount.Load() != 1 {
+			t.Fatalf("sent %d, retried %d, gave up %d in %d SES calls; want the warning sent in one", delivery.sentCount, delivery.retryCount, delivery.abandonCount, endpoint.requestCount.Load())
+		}
+		form := accountEmailTestCall(t, endpoint)
+		if form.Get("Action") != "SendEmail" || form.Get("Destination.ToAddresses.member.1") != recipient {
+			t.Fatalf("SES call %s to %q, want SendEmail to %q", form.Get("Action"), form.Get("Destination.ToAddresses.member.1"), recipient)
+		}
+		if tags := accountEmailTestTags(form); tags["ses:feedback-id-a"] != model.NetworkSmtpWarningTemplateName || tags["ses:feedback-id-b"] != "notice" {
+			t.Errorf("tags %v, want the warning's template and the notice class", tags)
+		}
+		for _, part := range []string{"Message.Body.Text.Data", "Message.Body.Html.Data"} {
+			if body := form.Get(part); body == "" || strings.Contains(body, "/email/unsubscribe/") {
+				t.Errorf("%s is empty or carries an unsubscribe link", part)
+			}
+		}
+	})
 }
 
 // The delivery task delivers what is due through the message sender and

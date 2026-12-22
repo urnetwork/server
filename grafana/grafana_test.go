@@ -782,6 +782,9 @@ func TestSubscriptionsDashboardUsesFreshPrivacySafeLedgerSnapshot(t *testing.T) 
 		"urnetwork_subscription_revenue_refresh_failures",
 		"urnetwork_subscription_family_grant_accounts",
 		"urnetwork_subscription_family_grants",
+		"urnetwork_free_grant_complete_day_start_timestamp_seconds",
+		"urnetwork_free_grant_complete_delay_seconds",
+		"urnetwork_free_grant_networks",
 	} {
 		if !strings.Contains(document, metric) {
 			t.Errorf("subscriptions dashboard does not cover %s", metric)
@@ -2305,6 +2308,7 @@ func TestProxyMemoryDescriptorsRemainInMetricInventory(t *testing.T) {
 		"urnetwork_proxy_devices_live",
 		"urnetwork_proxy_device_memory_target_bytes",
 		"urnetwork_proxy_device_memory_tracked_used_bytes",
+		"urnetwork_proxy_device_memory_tracked_shared_bytes",
 		"urnetwork_proxy_platform_transport_budget_bytes",
 		"urnetwork_proxy_platform_transport_used_bytes",
 		"urnetwork_proxy_platform_transports_max",
@@ -2353,6 +2357,7 @@ func TestProxyDashboardCoversPrivateDeviceMemoryTargets(t *testing.T) {
 	for _, required := range []string{
 		"max by (block, host, instance)",
 		"urnetwork_proxy_device_memory_tracked_used_bytes",
+		"- (urnetwork_proxy_device_memory_tracked_shared_bytes",
 		"clamp_min(urnetwork_proxy_device_memory_target_bytes",
 	} {
 		if !strings.Contains(usage.Targets[0].Expr, required) {

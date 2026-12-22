@@ -59,17 +59,31 @@ func TestClientRemovedResubscribeClosesDevicesRemovedWhileUnsubscribed(t *testin
 		defer cancel()
 		// the broker stands for the cluster's sockets; the flags are Redis's
 		broker := redisshardtest.NewBroker()
+		broker.SetFailOpen(true)
 		settings := DefaultClientRemovedSettings()
+		// each opened device's own flag read, once it is over
+		installReads := make(chan server.Id, 2)
+		settings.isClientRemoved = func(ctx context.Context, clientId server.Id) bool {
+			defer func() {
+				installReads <- clientId
+			}()
+			return model.IsClientRemoved(ctx, clientId)
+		}
 		settings.Notices = clientRemovedTestNotices(broker, newClientRemovedTestFlags())
 		settings.Notices.ReadRemovedClientIds = nil
 		settings.Notices.Subscription.MinReconnectTimeout = 10 * time.Millisecond
 		settings.Notices.Subscription.MaxReconnectTimeout = 10 * time.Millisecond
 		fixture := newClientRemovedTestFixture(t, ctx, settings)
 		defer fixture.close()
-		waitClientRemovedTestSubscribed(t, broker)
 		clientA, clientB := server.NewId(), server.NewId()
 		a1 := fixture.open(server.NewId(), clientA)
 		b1 := fixture.open(server.NewId(), clientB)
+		// every read of the live flags ends before the removal, so that only
+		// the next subscription's can find it
+		for range cap(installReads) {
+			<-installReads
+		}
+		startClientRemovedTestSubscriptions(t, broker, 2)
 
 		broker.SetFailOpen(true)
 		broker.Migrate(clientRemovedTestChannels(broker)...)

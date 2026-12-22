@@ -25,9 +25,9 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// Skips a test that needs pro.yml where it is absent.
-func MoneyIdempotencyTestSkipWithoutProYml(t testing.TB) {
-	skipWithoutProYml(t)
+// Gives the test a product spec of its own until it ends (installSyntheticPro).
+func MoneyIdempotencyTestInstallSyntheticPro(t testing.TB) {
+	installSyntheticPro(t)
 }
 
 // Resets the per-address, per-network, gift and claim limiters, so a test's
@@ -101,6 +101,44 @@ func (self *MoneyIdempotencyTestGamma) FundDeposit(depositHotkey string, units u
 	})
 }
 
+// Moves the Gamma clock on.
+func (self *MoneyIdempotencyTestGamma) Advance(d time.Duration) {
+	self.fixture.now = self.fixture.now.Add(d)
+}
+
+// How many spends were submitted since the last mined block.
+func (self *MoneyIdempotencyTestGamma) Submitted() int {
+	return len(self.fixture.sim.submitted)
+}
+
+// The pool loses the submitted spends, and their era runs out.
+func (self *MoneyIdempotencyTestGamma) LoseSpends() {
+	self.fixture.sim.drop = true
+	self.fixture.sim.mine()
+	self.fixture.sim.drop = false
+	self.fixture.sim.advance(int(self.fixture.settings.EraPeriod) + 2)
+}
+
+// The network's paid Gamma plan terms, oldest first: when each starts, and when its
+// paid time ends.
+func (self *MoneyIdempotencyTestGamma) PlanTerms(networkId server.Id) (terms [][2]time.Time) {
+	server.Db(self.fixture.ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			self.fixture.ctx,
+			`SELECT start_time, end_time FROM subscription_renewal WHERE network_id = $1 AND market = 'gamma' ORDER BY start_time`,
+			networkId,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var startTime, endTime time.Time
+				server.Raise(result.Scan(&startTime, &endTime))
+				terms = append(terms, [2]time.Time{startTime, endTime.Add(-manualPaymentGracePeriod)})
+			}
+		})
+	})
+	return
+}
+
 // What the hotkey has spent at our service: the chain's GammaSpent total.
 func (self *MoneyIdempotencyTestGamma) Spent(hotkey string) uint64 {
 	return self.fixture.sim.spentTotal(self.fixture.settings.ServiceHotkey, gammaTestAccount(self.t, hotkey))
@@ -142,7 +180,6 @@ func MoneyIdempotencyTestUseStripe(t testing.TB, url string) {
 	previousPublishableKey := stripePublishableKey
 	previousCheckoutUrls := stripeCheckoutUrls
 	previousSkus := stripeSkus
-	previousKey := stripe.Key
 	previousBackend := stripe.GetBackend(stripe.APIBackend)
 
 	stripeApiBaseUrl = url
@@ -161,7 +198,6 @@ func MoneyIdempotencyTestUseStripe(t testing.TB, url string) {
 		skus[fmt.Sprintf("prod_synthetic_%s", sku.Sku)] = &Sku{BalanceByteCountHumanReadable: fmt.Sprintf("%db", int64(sku.Data))}
 	}
 	stripeSkus = func() map[string]*Sku { return skus }
-	stripe.Key = "sk_test_money_idempotency"
 	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
 		URL:               stripe.String(url),
 		MaxNetworkRetries: stripe.Int64(0),
@@ -183,7 +219,6 @@ func MoneyIdempotencyTestUseStripe(t testing.TB, url string) {
 		stripePublishableKey = previousPublishableKey
 		stripeCheckoutUrls = previousCheckoutUrls
 		stripeSkus = previousSkus
-		stripe.Key = previousKey
 		stripe.SetBackend(stripe.APIBackend, previousBackend)
 		for _, priceKey := range priceKeys {
 			stripeTierPriceCache.Delete(priceKey)

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/nginx"
 )
 
@@ -173,63 +174,24 @@ type FrontServerSettings struct {
 	startedObserverForTest func()
 }
 
-// A new instance on every call, with its own nginx front defaults, the front's
-// requests identified for the identity limit by their bearer tokens
+// A new instance on every call, with its own nginx front settings, the public
+// ones (nginx.PublicFrontSettings: the api's partner notification and sign-in
+// callback paths counted on their own by TLS version, and TLS 1.2 kept on the
+// api's names, every other name being TLS 1.3 only), the front's requests
+// identified for the identity limit by their bearer tokens
 // (frontRequestIdentifier), which only an interface whose rate_limit turns
-// the identity limit on asks for, its api connections counted by key
-// exchange, the api's partner notification and sign-in callback paths
-// counted on their own by TLS version, and TLS 1.2 kept on the api's names,
-// every other name being TLS 1.3 only.
+// the identity limit on asks for, the directory's known extenders
+// (model.KnownExtenderAddress) allowed what the config gives them
+// (server.ExtenderLimitFanOut), and its api connections counted by key
+// exchange. A setting that nginx has too belongs in nginx.PublicFrontSettings,
+// where the parity harness compares it
+// (TestFrontDefaultSettingsAddOnlyConnectsOwnToThePublicOnes).
 func DefaultFrontServerSettings() *FrontServerSettings {
-	frontSettings := nginx.DefaultFrontSettings()
+	frontSettings := nginx.PublicFrontSettings()
 	frontSettings.Limit.IdentifyRequest = newFrontRequestIdentifier().identify
+	frontSettings.Limit.KnownExtender = model.KnownExtenderAddress
+	frontSettings.Limit.ExtenderLimitFanOut = server.ExtenderLimitFanOut()
 	frontSettings.Tls.ApiConnectionObserver = countFrontApiKeyExchange
-	// the api routes that outside senders call, each counted on its own in
-	// urnetwork_front_tls_requests_total, so the TLS version each sender
-	// negotiates shows before the front's oldest version is raised: the
-	// payment and store notifications, the email events, the x402 purchase,
-	// and the sign-in callbacks a browser posts or is sent back to. Every one
-	// is a route of the api (TestFrontTlsVersionCountPathsAreApiRoutes)
-	frontSettings.Tls.VersionCountPaths = []string{
-		"/pay/stripe",
-		"/pay/coinbase",
-		"/pay/circle",
-		"/account/circle-wallet",
-		"/pay/play",
-		"/pay/solana",
-		"/pay/alchemy",
-		"/apple/notification",
-		"/updates/brevo",
-		"/x402/purchase",
-		"/auth/apple/callback",
-		"/auth/google/callback",
-		"/auth/microsoft/callback",
-		"/auth/x/callback",
-	}
-	// the api's names keep TLS 1.2, for every path, while its TLS 1.2 clients
-	// are found and told; every other name, connect's included, is TLS 1.3
-	// only (owner, 2026-12-07: "1.3 where nothing breaks; keep 1.2 on api for
-	// now"). TestFrontDefaultSettingsKeepTls12OnTheApiAlone pins it
-	frontSettings.Tls.ApiTakesTls12 = true
-	// the carve-out once the api goes TLS 1.3 only (ApiTakesTls12 false), and
-	// not looked at until then: the partner notification paths, the only
-	// requests a connection of TLS 1.2 is then answered for, on the api's env
-	// name alone, <env>-api.<domain> (main-api.bringyour.com on main). The
-	// App Store's notifications are to be sent there first, since Apple
-	// states only TLS 1.2 or later; the others may be moved there by their
-	// consoles alone. Every one is a counted path, so its sender's version
-	// shows (TestFrontTls12PathsAreCountedApiRoutes)
-	frontSettings.Tls.Tls12Paths = []string{
-		"/pay/stripe",
-		"/pay/coinbase",
-		"/pay/circle",
-		"/account/circle-wallet",
-		"/pay/play",
-		"/pay/solana",
-		"/pay/alchemy",
-		"/apple/notification",
-		"/updates/brevo",
-	}
 	return &FrontServerSettings{
 		Front:                     frontSettings,
 		SocketsPerPort:            4,

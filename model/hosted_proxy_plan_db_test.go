@@ -3,9 +3,14 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/connect"
 
@@ -98,6 +103,103 @@ func hostedProxyTestCheck(t testing.TB, ctx context.Context, name string, userSe
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, removed.Error == nil, true)
 	}
+}
+
+// A pro.yml without a launch time, as it is until the owner names one, changes
+// nothing: networks old and new, with Pro, with an Embed allowance and with
+// neither, create, replace and use hosted proxies as before the rule, under the
+// same caps and the same features, and the answers have no field of it.
+func TestHostedProxiesAreAsBeforeWithoutALaunchTime(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer Testing_ClearNetworkClientLimitCache()
+		defer Testing_SetProxyClientCreatesPerMinute(0, 0)()
+		ctx := context.Background()
+		c := Pro()
+		free, pro := c.Free, c.Pro
+		c.Free.HttpsProxy, c.Free.SocksProxy, c.Free.WireguardProxy = true, false, false
+		c.Pro.HttpsProxy, c.Pro.SocksProxy, c.Pro.WireguardProxy = true, true, true
+		defer func() { c.Free, c.Pro = free, pro }()
+
+		var parsed proConfigYaml
+		if err := yaml.Unmarshal([]byte("enforce_features: true\n"), &parsed); err != nil {
+			t.Fatal(err)
+		}
+		launchTime := parseCommunityHostedProxiesLaunchTime(parsed.CommunityHostedProxies)
+		connect.AssertEqual(t, launchTime.IsZero(), true)
+		defer Testing_SetCommunityHostedProxiesLaunchTime(launchTime)()
+
+		fields := func(value any) []string {
+			t.Helper()
+			valueJson, err := json.Marshal(value)
+			connect.AssertEqual(t, err, nil)
+			byName := map[string]json.RawMessage{}
+			connect.AssertEqual(t, json.Unmarshal(valueJson, &byName), nil)
+			return slices.Sorted(maps.Keys(byName))
+		}
+
+		for _, enforceFeatures := range []bool{false, true} {
+			for _, network := range []struct {
+				name string
+				// how long ago the network was created
+				age      time.Duration
+				embed    bool
+				pro      bool
+				maxCount int
+			}{
+				{"a new free network", 0, false, false, 1},
+				{"an old free network", 1000 * 24 * time.Hour, false, false, 1},
+				{"an Embed allowance", 1000 * 24 * time.Hour, true, false, 3},
+				{"Pro", 0, false, true, 2},
+			} {
+				func() {
+					name := fmt.Sprintf("%s, features enforced %t", network.name, enforceFeatures)
+					defer Testing_SetEnforceFeatures(enforceFeatures)()
+					networkId, userSession := testProxyLimitNetwork(ctx)
+					hostedProxyTestSetNetworkCreateTime(ctx, networkId, server.NowUtc().Add(-network.age))
+					if network.embed {
+						server.Raise(SetNetworkTopLevelClientLimit(ctx, networkId, 3))
+					}
+					if network.pro {
+						testProxyLimitAddPro(t, ctx, networkId)
+						connect.AssertEqual(t, UpdateProNetwork(ctx, networkId), true)
+					}
+
+					restoreLimits := Testing_SetProxyClientLimits(1, 2)
+					var proxy *AuthNetworkClientResult
+					for range network.maxCount {
+						proxy = testAuthProxyClient(t, userSession)
+						if proxy.Error != nil {
+							t.Fatalf("%s: a proxy under the cap was refused: %+v", name, proxy.Error)
+						}
+						connect.AssertEqual(t, fields(proxy), []string{"by_client_jwt", "client_id", "proxy_config_result"})
+					}
+					// the cap refuses, as before, and not the plan
+					over := testAuthProxyClient(t, userSession)
+					restoreLimits()
+					if over.Error == nil || !over.Error.ClientLimitExceeded {
+						t.Fatalf("%s: a proxy over the cap: %+v", name, over)
+					}
+					connect.AssertEqual(t, slices.Contains(fields(over.Error), "reason"), false)
+
+					func() {
+						defer Testing_LiftProxyClientLimits()()
+						hostedProxyTestCheck(t, ctx, name, userSession, proxy, "", time.Time{})
+					}()
+					listed, err := GetNetworkProxies(userSession)
+					connect.AssertEqual(t, err, nil)
+					connect.AssertEqual(t, fields(listed.Plan), []string{"pro", "pro_features_enforced"})
+
+					// SOCKS and WireGuard stay Pro's, also with an Embed allowance
+					for _, feature := range []string{FeatureSocksProxy, FeatureWireguardProxy} {
+						want := network.pro || !enforceFeatures
+						connect.AssertEqual(t, ProxyFeatureAllowed(ctx, proxy.ProxyConfigResult.ProxyId, feature), want)
+						connect.AssertEqual(t, NetworkFeatureAllowed(ctx, networkId, feature), want)
+					}
+					connect.AssertEqual(t, NetworkHostedProxiesWithoutPro(ctx, networkId, server.NowUtc()), HostedProxies{})
+				}()
+			}
+		}
+	})
 }
 
 // Both gates and the plan answer agree for a network without Pro at each edge of

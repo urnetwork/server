@@ -98,7 +98,8 @@ func reliabilityExpiredAssertRows(t testing.TB, ctx context.Context, tx server.P
 // Exercise the actual checkpoint's chosen ranges on a loaded cohort. The old
 // code produces the same final providers by scanning the intervening gap twice;
 // it must fail the work oracle. No planner method is disabled. This is local
-// workload evidence, not a Main plan or CPU attribution.
+// workload evidence, not a Main plan or CPU attribution. The rows are inserted
+// as the drain writes them, each block by address hash and client.
 func TestReliabilityRunningExpiredWindowLoadedBound(t *testing.T) {
 	if testing.Short() {
 		t.Skip("3.06-million-row expired reliability window control")
@@ -117,7 +118,8 @@ func TestReliabilityRunningExpiredWindowLoadedBound(t *testing.T) {
 					md5('synthetic-provider-'||provider::text)::uuid,
 					1,1,CASE WHEN provider%17=0 THEN 0 ELSE 1 END,
 					client_reliability_valid(0,1,1,0,CASE WHEN provider%17=0 THEN 0 ELSE 1 END,$1)
-				FROM generate_series(1,36) block CROSS JOIN generate_series(1,85000) provider`,
+				FROM generate_series(1,36) block CROSS JOIN generate_series(1,85000) provider
+				ORDER BY 1,2,4`,
 				ReliabilityAllowDisconnectCountPerBlock))
 			// Independent old-only and gap-only providers must be absent from the
 			// final window. Invalid observations in the current window must remain.
@@ -196,8 +198,13 @@ func TestReliabilityRunningExpiredWindowLoadedBound(t *testing.T) {
 						}
 						t.Logf("expired_running mode=%s form=%s parity=true rows=%d ranges=%d current_only=%t examined=%.0f buffers=%.0f aggregate_ms=%.3f checkpoint_ms=%.3f",
 							mode, form.name, form.rows, len(recorder.ranges), currentOnly, examined, buffers, elapsed, checkpointMillis)
-						if !currentOnly || examined > 510004 {
-							t.Fatal("expired-window checkpoint scanned history outside its current six-block window")
+						validOnlyLimit, observedLimit := reliabilityObservationExaminedLimits(ctx, tx, 31, 37)
+						limit := validOnlyLimit
+						if form.lookback != networkWindowLookbackIndex {
+							limit = observedLimit
+						}
+						if !currentOnly || limit < examined {
+							t.Fatalf("expired-window checkpoint scanned history outside its current six-block window: examined=%.0f/%.0f", examined, limit)
 						}
 						window := readReliabilityRunningWindow(ctx, tx, form.lookback)
 						if window.minBlockNumber != 31 || window.maxBlockNumber != 37 || window.lastRecomputeBlock != 37 ||

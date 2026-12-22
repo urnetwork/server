@@ -640,10 +640,12 @@ var deletedNetworkKeptTables = map[string]string{
 	"stripe_refund":                    deletedNetworkKeepFinancial,
 	"subscription_payment":             deletedNetworkKeepFinancial,
 	"subscription_renewal":             deletedNetworkKeepFinancial,
+	"team_x402_period":                 deletedNetworkKeepFinancial,
 	"test_balance_drain":               deletedNetworkKeepFinancial,
 	"transfer_balance":                 deletedNetworkKeepFinancial,
 	"transfer_balance_code":            deletedNetworkKeepFinancial,
 	"transfer_escrow_sweep":            deletedNetworkKeepFinancial,
+	"x402_purchase":                    deletedNetworkKeepFinancial,
 
 	"audit_contract_event":           deletedNetworkKeepSettlement,
 	"audit_extender_event":           deletedNetworkKeepSettlement,

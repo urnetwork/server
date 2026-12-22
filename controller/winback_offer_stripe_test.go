@@ -95,6 +95,9 @@ func installWinbackStripeTestEnv(t testing.TB) *winbackStripeTestEnv {
 		}
 		env.writeJson(w, http.StatusOK, body)
 	})
+	mux.HandleFunc("POST /v1/customers", func(w http.ResponseWriter, r *http.Request) {
+		env.writeJson(w, http.StatusOK, map[string]any{"id": "cus_winback_" + server.NewId().String(), "object": "customer"})
+	})
 	mux.HandleFunc("POST /v1/ephemeral_keys", func(w http.ResponseWriter, r *http.Request) {
 		env.writeJson(w, http.StatusOK, map[string]any{"id": "ephkey_winback", "object": "ephemeral_key", "secret": "ek_winback_secret"})
 	})
@@ -143,6 +146,9 @@ func installWinbackStripeTestEnv(t testing.TB) *winbackStripeTestEnv {
 		promo := env.addPromotionCode(id, form.Get("customer"), 0)
 		env.writeJson(w, http.StatusOK, promo)
 	})
+	mux.HandleFunc("GET /v1/invoices/{id}", func(w http.ResponseWriter, r *http.Request) {
+		env.writeJson(w, http.StatusNotFound, map[string]any{"error": map[string]any{"type": "invalid_request_error", "code": "resource_missing", "message": "No such invoice"}})
+	})
 	mux.HandleFunc("GET /v1/coupons/{id}", func(w http.ResponseWriter, r *http.Request) {
 		env.writeJson(w, http.StatusOK, map[string]any{"id": r.PathValue("id"), "object": "coupon", "percent_off": env.couponPercentOff(r.PathValue("id")), "duration": "once", "valid": true})
 	})
@@ -155,11 +161,16 @@ func installWinbackStripeTestEnv(t testing.TB) *winbackStripeTestEnv {
 	testServer := httptest.NewServer(mux)
 
 	previousToken := stripeApiToken
+	previousTokenFunc := stripeApiTokenFunc
+	previousBaseUrl := stripeApiBaseUrl
 	previousPublishableKey := stripePublishableKey
 	previousBackend := stripe.GetBackend(stripe.APIBackend)
 	previousBaseUrl := stripeApiBaseUrl
 	stripeApiBaseUrl = testServer.URL
 	stripeApiToken = func() string { return "sk_test_winback" }
+	// the raw reads too, so no test of these reaches Stripe itself
+	stripeApiTokenFunc = stripeApiToken
+	stripeApiBaseUrl = testServer.URL
 	stripePublishableKey = func() string { return "pk_test_winback" }
 	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
 		URL:               stripe.String(testServer.URL),
@@ -177,6 +188,8 @@ func installWinbackStripeTestEnv(t testing.TB) *winbackStripeTestEnv {
 	}
 	t.Cleanup(func() {
 		stripeApiToken = previousToken
+		stripeApiTokenFunc = previousTokenFunc
+		stripeApiBaseUrl = previousBaseUrl
 		stripePublishableKey = previousPublishableKey
 		stripeApiBaseUrl = previousBaseUrl
 		stripe.SetBackend(stripe.APIBackend, previousBackend)

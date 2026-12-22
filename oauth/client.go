@@ -473,12 +473,31 @@ func validateCimdUrl(documentUrl *url.URL) error {
 	}
 	// a hostname is resolved by the dialer below, which re-checks the address
 	if addr, err := netip.ParseAddr(host); err == nil {
-		if !publicAddr(addr) {
+		if !cimdTarget(addr, documentUrl.Port()) {
 			return fmt.Errorf("%w: refusing a private client_id", ErrInvalidClientMeta)
 		}
 	}
 
 	return nil
+}
+
+// Whether an address is this host's own or its site's; replaced in tests.
+var cimdOwnNetworkAddr = server.IsOwnNetworkAddr
+
+// Reports whether a client id metadata document may be fetched from an address
+// and port. The hosts beside this one have public ipv6 addresses, on which
+// they serve each other and not the internet, so of our own site only the
+// https port is a target: our public names answer there, for everyone. A port
+// is empty where the url names none.
+func cimdTarget(addr netip.Addr, port string) bool {
+	if !publicAddr(addr) {
+		return false
+	}
+	if port == "" || port == "443" {
+		return true
+	}
+	own, err := cimdOwnNetworkAddr(addr)
+	return err == nil && !own
 }
 
 // Reports whether an address is a public internet host a client id metadata
@@ -540,12 +559,16 @@ func cimdHttpClient() *http.Client {
 	dialer.Resolver = cimdResolver
 	if !cimdAllowPrivateTargets {
 		dialer.ControlContext = func(ctx context.Context, network string, address string, c syscall.RawConn) error {
-			addrPort, err := netip.ParseAddrPort(address)
+			host, port, err := net.SplitHostPort(address)
 			if err != nil {
 				return err
 			}
-			if !publicAddr(addrPort.Addr()) {
-				return fmt.Errorf("refusing a connection to the private address %s", addrPort.Addr())
+			addr, err := netip.ParseAddr(host)
+			if err != nil {
+				return err
+			}
+			if !cimdTarget(addr, port) {
+				return fmt.Errorf("refusing a connection to the private address %s", addr)
 			}
 			return nil
 		}
@@ -556,7 +579,7 @@ func cimdHttpClient() *http.Client {
 		Transport: &http.Transport{
 			TLSClientConfig: cimdTlsClientConfig,
 			DialContext: func(ctx context.Context, network string, addr string) (net.Conn, error) {
-				host, _, err := net.SplitHostPort(addr)
+				host, port, err := net.SplitHostPort(addr)
 				if err != nil {
 					return nil, err
 				}
@@ -566,7 +589,7 @@ func cimdHttpClient() *http.Client {
 						return nil, err
 					}
 					for _, ip := range ips {
-						if !publicAddr(ip) {
+						if !cimdTarget(ip, port) {
 							return nil, fmt.Errorf("refusing a private address for %s", host)
 						}
 					}

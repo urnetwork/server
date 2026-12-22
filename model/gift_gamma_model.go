@@ -14,7 +14,9 @@ package model
 // and neither voids a purchase whose spend is in flight: a pending charge in
 // a spend batch (signed or submitted, which can still land) or a spent charge
 // not yet credited, since a spend that lands for a voided intent is never
-// credited. The caller refuses instead (payment_in_progress).
+// credited. A gift started anew meanwhile waits for that one (WaitBeside), and
+// replaces it if its charge fails (EndGammaPurchaseWaits); a cancel, and the same
+// gift asked for again, are refused (payment_in_progress).
 //
 // A voided intent is never charged. The biller makes a charge only for an
 // open intent (CreateGammaCharge, which share-locks the intent, so it is
@@ -29,6 +31,7 @@ package model
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/urnetwork/server"
@@ -38,29 +41,36 @@ import (
 // coin rails' gift item.
 const GammaGiftItem = "gift_pro_year"
 
-// HasGammaGiftChargeInFlight reports whether a gift purchase of the network
-// has a spend in flight: a pending charge in a spend batch, or a spent charge
-// whose intent is not yet credited. A new gift purchase is refused meanwhile;
-// VoidOpenGammaGiftIntentsInTx decides again under its locks.
-func HasGammaGiftChargeInFlight(ctx context.Context, networkId server.Id) (inFlight bool) {
+// ListGammaGiftIntentsInFlight are the network's gift purchases with a spend in
+// flight: a pending charge in a spend batch, or a spent charge whose intent is not
+// yet credited. VoidOpenGammaGiftIntentsInTx decides again under its locks.
+func ListGammaGiftIntentsInFlight(ctx context.Context, networkId server.Id) (intents []*GammaPaymentIntent) {
 	server.Db(ctx, func(conn server.PgConn) {
-		server.Raise(conn.QueryRow(
+		result, err := conn.Query(
 			ctx,
 			`
-				SELECT EXISTS (
+				SELECT `+gammaPaymentIntentColumns+`
+				FROM gamma_payment_intent
+				WHERE network_id = $1
+				  AND item = $2
+				  AND credited_at IS NULL
+				  AND voided_at IS NULL
+				  AND EXISTS (
 					SELECT 1
-					FROM gamma_payment_intent
-					INNER JOIN gamma_charge ON gamma_charge.intent_id = gamma_payment_intent.intent_id
-					WHERE gamma_payment_intent.network_id = $1
-					  AND gamma_payment_intent.item = $2
-					  AND gamma_payment_intent.credited_at IS NULL
-					  AND gamma_payment_intent.voided_at IS NULL
+					FROM gamma_charge
+					WHERE gamma_charge.intent_id = gamma_payment_intent.intent_id
 					  AND `+gammaChargeInFlightSql+`
-				)
+				  )
+				ORDER BY create_time, intent_id
 			`,
 			networkId,
 			GammaGiftItem,
-		).Scan(&inFlight))
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				intents = append(intents, scanGammaPaymentIntent(result))
+			}
+		})
 	})
 	return
 }
@@ -144,21 +154,41 @@ func ListGammaGiftOrders(ctx context.Context, networkId server.Id, now time.Time
 // VoidOpenGammaGiftIntentsInTx voids the network's open gift purchases (item
 // gift_pro_year, neither credited nor voided), in the caller's ReadCommitted
 // transaction, which records the network's new gift purchase: it locks them
-// and their charges first. When any has a spend in flight, it writes nothing
-// and reports inFlight: none may be voided, and the new purchase is refused.
-// Plan and data purchases are never touched. The voided intents are returned.
+// and their charges first. One with a spend in flight is never voided: with beside
+// the others are and the new purchase waits for it, without it nothing is written
+// and the new purchase is refused. Plan and data purchases are never touched. The
+// voided intents, and those in flight, are returned.
 //
 // The network's gift purchases are serialized by an advisory lock held to
 // the end of the caller's transaction: of two made at once, the second reads
 // the first's intent once it is committed, and voids it.
-func VoidOpenGammaGiftIntentsInTx(tx server.PgTx, ctx context.Context, networkId server.Id, now time.Time) (voided []server.Id, inFlight bool) {
+func VoidOpenGammaGiftIntentsInTx(tx server.PgTx, ctx context.Context, networkId server.Id, now time.Time, beside bool) (voided []server.Id, inFlight []server.Id) {
+	lockGammaGiftPurchasesInTx(tx, ctx, networkId)
+	// a statement after the lock: its snapshot is taken once the lock is held
+	intentIds := lockOpenGammaGiftIntentsInTx(tx, ctx, networkId, nil)
+	inFlight = lockGammaGiftChargesInFlightInTx(tx, ctx, intentIds)
+	if 0 < len(inFlight) && !beside {
+		return nil, inFlight
+	}
+	voided = slices.DeleteFunc(intentIds, func(intentId server.Id) bool {
+		return slices.Contains(inFlight, intentId)
+	})
+	voidGammaGiftIntentsInTx(tx, ctx, voided, now)
+	return voided, inFlight
+}
+
+// Serializes the network's gift purchases to the end of the transaction.
+func lockGammaGiftPurchasesInTx(tx server.PgTx, ctx context.Context, networkId server.Id) {
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`/* gamma-gift-purchase-lock */ SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
 		"gamma-gift-purchase:"+networkId.String(),
 	))
-	// a statement after the lock: its snapshot is taken once the lock is held
-	intentIds := []server.Id{}
+}
+
+// Locks the network's open gift intents (neither credited nor voided), only those of
+// intentIds when it is not nil.
+func lockOpenGammaGiftIntentsInTx(tx server.PgTx, ctx context.Context, networkId server.Id, intentIds []server.Id) (openIntentIds []server.Id) {
 	result, err := tx.Query(
 		ctx,
 		`
@@ -168,26 +198,32 @@ func VoidOpenGammaGiftIntentsInTx(tx server.PgTx, ctx context.Context, networkId
 			  AND item = $2
 			  AND credited_at IS NULL
 			  AND voided_at IS NULL
+			  AND ($3::uuid[] IS NULL OR intent_id = ANY($3))
 			ORDER BY intent_id
 			FOR UPDATE
 		`,
 		networkId,
 		GammaGiftItem,
+		intentIds,
 	)
 	server.WithPgResult(result, err, func() {
 		for result.Next() {
 			var intentId server.Id
 			server.Raise(result.Scan(&intentId))
-			intentIds = append(intentIds, intentId)
+			openIntentIds = append(openIntentIds, intentId)
 		}
 	})
-	if len(intentIds) == 0 {
-		return nil, false
-	}
-	if voidGammaGiftIntentsInTx(tx, ctx, intentIds, now) {
-		return nil, true
-	}
-	return intentIds, false
+	return
+}
+
+// Voids those of the network's gift intents that are open and have no spend in
+// flight, under the network's gift purchase lock.
+func voidGammaGiftsNotInFlightInTx(tx server.PgTx, ctx context.Context, networkId server.Id, intentIds []server.Id, now time.Time) {
+	openIntentIds := lockOpenGammaGiftIntentsInTx(tx, ctx, networkId, intentIds)
+	inFlight := lockGammaGiftChargesInFlightInTx(tx, ctx, openIntentIds)
+	voidGammaGiftIntentsInTx(tx, ctx, slices.DeleteFunc(openIntentIds, func(intentId server.Id) bool {
+		return slices.Contains(inFlight, intentId)
+	}), now)
 }
 
 // What cancelling an order's gift purchase did (CancelGammaGiftIntent).
@@ -239,26 +275,24 @@ func CancelGammaGiftIntent(ctx context.Context, intentId server.Id, now time.Tim
 			outcome = GammaGiftCancelClosed
 			return
 		}
-		if voidGammaGiftIntentsInTx(tx, ctx, []server.Id{intentId}, now) {
+		if 0 < len(lockGammaGiftChargesInFlightInTx(tx, ctx, []server.Id{intentId})) {
 			outcome = GammaGiftCancelInFlight
 			return
 		}
+		voidGammaGiftIntentsInTx(tx, ctx, []server.Id{intentId}, now)
 		outcome = GammaGiftCancelVoided
 	}, server.TxReadCommitted)
 	return
 }
 
-// Voids open gift intents the caller has locked (FOR UPDATE), in its
-// ReadCommitted transaction: their charges are locked, each read as committed
-// now. When any has a spend in flight, nothing is written and true is
-// returned. Otherwise every charge that can still be charged is voided (a
-// pending charge in no batch, or a skipped or failed one, which keeps its old
-// batch id), and then the intents.
-func voidGammaGiftIntentsInTx(tx server.PgTx, ctx context.Context, intentIds []server.Id, now time.Time) (inFlight bool) {
+// Which of the open gift intents the caller has locked (FOR UPDATE) have a spend in
+// flight, in its ReadCommitted transaction: their charges are locked, each read as
+// committed now.
+func lockGammaGiftChargesInFlightInTx(tx server.PgTx, ctx context.Context, intentIds []server.Id) (inFlight []server.Id) {
 	result, err := tx.Query(
 		ctx,
 		`
-			SELECT `+gammaChargeInFlightSql+`
+			SELECT intent_id, `+gammaChargeInFlightSql+`
 			FROM gamma_charge
 			WHERE intent_id = ANY($1)
 			ORDER BY reference
@@ -268,14 +302,22 @@ func voidGammaGiftIntentsInTx(tx server.PgTx, ctx context.Context, intentIds []s
 	)
 	server.WithPgResult(result, err, func() {
 		for result.Next() {
+			var intentId server.Id
 			var chargeInFlight bool
-			server.Raise(result.Scan(&chargeInFlight))
-			inFlight = inFlight || chargeInFlight
+			server.Raise(result.Scan(&intentId, &chargeInFlight))
+			if chargeInFlight {
+				inFlight = append(inFlight, intentId)
+			}
 		}
 	})
-	if inFlight {
-		return true
-	}
+	return
+}
+
+// Voids open gift intents none of which has a spend in flight
+// (lockGammaGiftChargesInFlightInTx, in the same transaction): every charge that
+// can still be charged (a pending charge in no batch, or a skipped or failed one,
+// which keeps its old batch id), and then the intents.
+func voidGammaGiftIntentsInTx(tx server.PgTx, ctx context.Context, intentIds []server.Id, now time.Time) {
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`
@@ -300,5 +342,4 @@ func voidGammaGiftIntentsInTx(tx server.PgTx, ctx context.Context, intentIds []s
 		intentIds,
 		now,
 	))
-	return false
 }

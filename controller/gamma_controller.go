@@ -22,6 +22,7 @@ package controller
 // spender, and the customer's coldkey can move its gamma away at any time).
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -56,7 +57,7 @@ const GammaSubnetCaveat = "Dissolving a subnet destroys its gamma."
 
 // Error codes of the Gamma endpoints, beside the shared PurchaseErrorCode*
 // ones (asset_unavailable, invalid_request, plan_unavailable,
-// item_unavailable, offer_unavailable, guest_sign_in_required, rate_limited,
+// item_unavailable, offer_unavailable, rate_limited,
 // start_failed, invalid_email).
 const (
 	// the deposit holds less gamma than the price (also a skipped spend)
@@ -79,6 +80,10 @@ const (
 	GammaErrorCodeMintLiquidityExceeded = "mint_liquidity_exceeded"
 	// a mint that would mint less than its minimum fails (SlippageTooHigh)
 	GammaErrorCodeMintSlippage = "mint_slippage"
+	// another Gamma payment of the account is still being processed: a second
+	// purchase ended waiting for it, or an earlier gift can't be left or asked for
+	// again yet
+	GammaErrorCodePaymentInProgress = "payment_in_progress"
 )
 
 // The plans and data items gamma sells. Monthly too: gamma can renew.
@@ -96,6 +101,15 @@ const gammaStateFreshness = 3 * time.Minute
 
 // The most open purchases one account may have.
 const gammaMaxOpenIntentsPerNetwork = 10
+
+// How long a second purchase waits for the one that is being charged. A charge
+// takes about a minute; one that never lands is known only once its era is over,
+// after 13 minutes.
+const gammaBesideWaitLimit = 5 * time.Minute
+
+// The biller ends no wait this close to its limit: the api may tell the time a
+// little later, and has then said already that nothing was taken.
+const gammaBesideWaitMargin = 15 * time.Second
 
 // ----- the services document -----
 
@@ -490,24 +504,17 @@ func gammaIntentError(code string, message string) *GammaPaymentIntentResult {
 
 const gammaUnavailableMessage = "Paying with Gamma is temporarily unavailable."
 
-// A plan paid with Gamma never charges for days another Pro subscription
-// pays for (the owner, 2026-11-11): beside one that renews, a Gamma Pro
-// purchase and Gamma renewal are refused, as card checkout is refused beside a
-// renewing Gamma plan (stripeNewSubscriptionRefusal).
-const gammaOtherProRenewsPurchaseMessage = "You already have a Pro subscription that renews, so no Gamma payment was started: paying with Gamma as well would charge you twice for the same days. Cancel that subscription, then pay with Gamma once it has ended."
-const gammaOtherProRenewsSettingsMessage = "You have another Pro subscription that renews, so Gamma renewal was not turned on: both would charge you for the same days. Cancel that subscription, then turn Gamma renewal on once it has ended."
-
-// a plan intent the biller holds while another Pro subscription pays for the
-// days it would buy (gammaPlanHold)
-const gammaPlanCoveredMessage = "Another Pro subscription pays for these days, so this Gamma payment is not charged while it runs. It is charged only if that subscription ends before this payment expires."
+// the status of a renewal or seat upgrade the biller holds while another Pro
+// subscription pays for the days it would buy (gammaPlanHold)
+const gammaPlanCoveredMessage = "Another Pro subscription pays for these days, so this automatic Gamma payment is not charged while it runs."
 
 // A Gamma plan is never charged beside another Gamma plan charge for the same
-// days (the owner, 2026-11-11). A plan purchase is refused while another Gamma
-// plan charge of the network is being made: a renewal, a seat upgrade or
-// another plan purchase in a spend batch cannot be voided safely, since its
-// spend may still land. Once it is paid, a plan can be bought again (an
-// upgrade starts at once, as before).
-const gammaPlanChargingPurchaseMessage = "A Gamma payment for your Pro plan is being charged now (its renewal, an upgrade at your client limit, or a plan you bought), so no Gamma payment was started: paying for a plan as well would charge you twice for the same days. Check again in a few minutes, once it is paid."
+// days (the owner, 2026-11-11), and a payment is never refused (the owner,
+// 2026-12-22). A plan or a gift bought anew while another one is being charged, whose
+// spend may still land, waits for it and is charged right after; a plan's days come
+// after that one's. This is the status of one whose wait took too long
+// (gammaBesideWaitLimit).
+const gammaBesideWaitEndedMessage = "Your last payment with Gamma is taking longer than usual, so this one was canceled. Nothing was taken for it. Try again in a few minutes, or pay another way."
 
 // the status of a plan intent held while another Gamma plan charge of the
 // network is in flight (gammaPlanHold)
@@ -521,21 +528,6 @@ const gammaPlanPaidSinceMessage = "Another Gamma payment for your Pro plan was p
 // network is open (gammaPlanHold); automatic intents hand out no status
 // token, so this is for operators
 const gammaPlanReplacedMessage = "A Gamma plan purchase of this account is open and replaces this automatic charge: it waits while the purchase is open, is voided once the purchase is paid, and goes ahead only if the purchase expires unpaid."
-
-// gammaOtherProRenews reports whether a Pro subscription of the network other
-// than a plan paid with gamma renews or still bills, by card checkout's own
-// rule (stripeNewSubscriptionRefusal) with gamma left out: a recorded window
-// of Stripe, the App Store or Google Play that covers now (a manual grant, an
-// x402 month or a one-time crypto year never renews), the subscription behind
-// its last Stripe window still billing, or a live subscription of its Stripe
-// customer.
-func gammaOtherProRenews(clientSession *session.ClientSession) bool {
-	markets := model.GetActiveSubscriptionRenewalMarkets(clientSession.Ctx, clientSession.ByJwt.NetworkId, model.SubscriptionTypeSupporter)
-	if subscriptionMarketsBlockNewPurchase(markets, false) {
-		return true
-	}
-	return stripeNetworkHasBillingSubscription(clientSession)
-}
 
 // CreateGammaPaymentIntent answers POST /pay/gamma/intent. A purchase's
 // answer is recorded in the transaction that writes it (gammaPurchaseStart.issue),
@@ -632,12 +624,6 @@ func createGammaPaymentIntent(args *CreateGammaPaymentIntentArgs, clientSession 
 	}
 
 	offerApplied := false
-	// a plan, and a data pack delivered to the account, land on the caller's
-	// network (purchase_guest_guard.go); a code is redeemed wherever its
-	// buyer chooses
-	if (plan != "" || delivery == model.CryptoDeliveryAccount) && refuseGuestPurchase(clientSession) {
-		return gammaIntentError(PurchaseErrorCodeGuestSignInRequired, purchaseGuestSignInRequiredMessage), nil
-	}
 	if plan != "" {
 		if plan == model.SolanaPlanYearlyOnboarding {
 			if EligibleOnboardingOffer(clientSession, networkId) == nil {
@@ -648,12 +634,6 @@ func createGammaPaymentIntent(args *CreateGammaPaymentIntentArgs, clientSession 
 	}
 	if !allowNetworkIntent(networkId) {
 		return gammaIntentError(PurchaseErrorCodeRateLimited, "Too many payment attempts. Try again in a minute."), nil
-	}
-	if plan != "" && gammaOtherProRenews(clientSession) {
-		// Pro paid elsewhere renews: a Gamma plan beside it would charge the
-		// customer twice for the same days (an open one is not handed out
-		// again either)
-		return gammaIntentError(PurchaseErrorCodeAlreadySubscribed, gammaOtherProRenewsPurchaseMessage), nil
 	}
 
 	var priceUsd, regularUsd float64
@@ -722,6 +702,25 @@ func gammaKeyedReference(providerKey string) []byte {
 	return digest[:]
 }
 
+// The purchase as an object of its request's idempotency key.
+const gammaPurchaseKeyObject = "gamma-purchase"
+
+// gammaStartedAnew reports whether a purchase is a second one beside intents of the
+// same item that are being charged: a request with an idempotency key of its own, as
+// every new purchase of a client has. Without a key it is taken for the same purchase
+// asked for again, and so is one that names a coldkey, which asks for a deposit
+// hotkey that coldkey can use.
+func gammaStartedAnew(clientSession *session.ClientSession, coldkey string, intents ...*model.GammaPaymentIntent) bool {
+	key := providerIdempotencyKey(clientSession.Ctx, gammaPurchaseKeyObject)
+	if key == "" || coldkey != "" {
+		return false
+	}
+	reference := gammaKeyedReference(key)
+	return !slices.ContainsFunc(intents, func(intent *model.GammaPaymentIntent) bool {
+		return bytes.Equal(intent.Reference, reference)
+	})
+}
+
 // gammaColdkeyArg is a request's coldkey, trimmed: "" for none, and ok = false
 // for one that is not an SS58 address.
 func gammaColdkeyArg(coldkey string) (string, bool) {
@@ -778,10 +777,13 @@ type gammaPurchaseStart struct {
 	hotkey   *model.GammaDepositHotkey
 	open     *model.GammaPaymentIntent
 	// the open purchase of the same item that is not handed out again, since
-	// another plan was paid after it was made; nil for none
+	// another plan was paid after it was made, or it is being charged and this is a
+	// second one; nil for none
 	passedOver *model.GammaPaymentIntent
-	now        time.Time
-	settings   *gammaIssueSettings
+	// the account's purchases that are being charged, which a new one waits for
+	beside   []server.Id
+	now      time.Time
+	settings *gammaIssueSettings
 }
 
 // Tunables of a purchase's issue (gammaPurchaseStart.issue).
@@ -810,9 +812,9 @@ func defaultGammaIssueSettings() *gammaIssueSettings {
 // hotkey (for a coldkey, one it can mint into); minting, which a deposit that
 // cannot already pay needs; the open purchase of the same item and delivery
 // account, from the same hotkey, which is handed out again rather than a
-// second intent the deposit would also pay; for a plan, no other Gamma plan
-// charge of the network in flight; and the open purchases' limit. The start,
-// to issue, or the refusal.
+// second intent the deposit would also pay; for a plan, the Gamma plan charges of
+// the network in flight, which a new purchase waits for; and the open purchases'
+// limit. The start, to issue, or the refusal.
 func gammaStartPurchase(clientSession *session.ClientSession, view *gammaView, purchase *gammaPurchase) (*gammaPurchaseStart, *GammaPaymentIntentResult) {
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
@@ -840,23 +842,26 @@ func gammaStartPurchase(clientSession *session.ClientSession, view *gammaView, p
 	if purchase.delivery == model.CryptoDeliveryAccount {
 		open = model.GetOpenGammaPaymentIntentForReuse(ctx, networkId, hotkey.Hotkey, purchase.item, purchase.delivery, now)
 	}
+	var beside []server.Id
 	if slices.Contains(gammaKnownPlans, purchase.item) {
-		// another Gamma plan charge of the network in flight (a renewal, a
-		// seat upgrade, another plan) cannot be voided: its spend may land.
-		// Asking again for the purchase being charged hands it back.
-		var exclude *server.Id
-		var since *time.Time
-		if open != nil {
-			exclude, since = &open.IntentId, &open.CreateTime
-		}
-		charging, paidSince := model.GetGammaPlanChargeState(ctx, networkId, gammaKnownPlans, exclude, since)
-		if charging {
-			return nil, gammaIntentError(PurchaseErrorCodeAlreadySubscribed, gammaPlanChargingPurchaseMessage)
-		}
-		if paidSince {
-			// another plan was paid after the open one was made, so that one
-			// is never charged: this is a new purchase
+		charging := model.ListChargingGammaPlanIntents(ctx, networkId, gammaKnownPlans)
+		if open != nil && !gammaHandOutOpenPlan(clientSession, purchase, open, charging) {
 			passedOver, open = open, nil
+		} else if open == nil {
+			// it may be charged from another deposit hotkey of the account
+			for _, intent := range charging {
+				if intent.Purpose != model.GammaPurposePurchase || intent.Item != purchase.item || !gammaHandOutOpenPlan(clientSession, purchase, intent, charging) {
+					continue
+				}
+				if intentHotkey := model.GetGammaDepositHotkey(ctx, intent.Hotkey); intentHotkey != nil {
+					open, hotkey = intent, intentHotkey
+				}
+			}
+		}
+		if open == nil {
+			for _, intent := range charging {
+				beside = append(beside, intent.IntentId)
+			}
 		}
 	}
 	start := &gammaPurchaseStart{
@@ -865,6 +870,7 @@ func gammaStartPurchase(clientSession *session.ClientSession, view *gammaView, p
 		hotkey:     hotkey,
 		open:       open,
 		passedOver: passedOver,
+		beside:     beside,
 		now:        now,
 		settings:   defaultGammaIssueSettings(),
 	}
@@ -875,6 +881,24 @@ func gammaStartPurchase(clientSession *session.ClientSession, view *gammaView, p
 		return nil, gammaIntentError(PurchaseErrorCodeRateLimited, "Too many open Gamma payments. Pay or let one expire first.")
 	}
 	return start, nil
+}
+
+// gammaHandOutOpenPlan reports whether a plan purchase is the open one of the same
+// plan asked for again. charging are the network's plan intents that are being
+// charged. One of them may be the open one, which is handed out until a request is a
+// second purchase (gammaStartedAnew); the welcome offer is sold once.
+// Another one, that the open one was not made beside, ends it once it is paid, and
+// one paid since has ended it: a purchase started anew is then a new one.
+func gammaHandOutOpenPlan(clientSession *session.ClientSession, purchase *gammaPurchase, open *model.GammaPaymentIntent, charging []*model.GammaPaymentIntent) bool {
+	ends := false
+	for _, intent := range charging {
+		if intent.IntentId == open.IntentId {
+			return purchase.item == model.SolanaPlanYearlyOnboarding || !gammaStartedAnew(clientSession, purchase.coldkey, open)
+		}
+		ends = ends || !slices.Contains(open.BesideIntentIds, intent.IntentId)
+	}
+	_, paidSince := model.GetGammaPlanChargeState(clientSession.Ctx, open.NetworkId, gammaKnownPlans, gammaWithBeside(open), &open.CreateTime)
+	return !paidSince && !(ends && gammaStartedAnew(clientSession, purchase.coldkey, open))
 }
 
 // gammaIssueStep is what a purchase does in the ReadCommitted transaction that
@@ -1039,7 +1063,7 @@ func (self *gammaPurchaseStart) issue(
 	purchase := self.purchase
 	reference := gammaNewReference()
 	keyedReference := false
-	if key := providerIdempotencyKey(ctx, "gamma-purchase"); key != "" {
+	if key := providerIdempotencyKey(ctx, gammaPurchaseKeyObject); key != "" {
 		reference = gammaKeyedReference(key)
 		keyedReference = true
 	}
@@ -1073,6 +1097,7 @@ func (self *gammaPurchaseStart) issue(
 		madeAfter = &self.passedOver.CreateTime
 	}
 	intent.Reusable = purchase.delivery == model.CryptoDeliveryAccount
+	intent.WaitBeside(self.beside, gammaBesideWaitLimit)
 	// the new intent's answer, read before its transaction, which holds a
 	// connection: what it reads (the deposit, and a plan's holds, which leave
 	// the intent itself out) is not what the transaction writes
@@ -1253,7 +1278,7 @@ func gammaIntentResult(
 	status := gammaStatusResult(clientSession, view, intent, now)
 	remaining := amount
 	if hotkey.DepositBalance != nil {
-		remaining = max(0, amount-*hotkey.DepositBalance)
+		remaining = max(0, amount-max(0, *hotkey.DepositBalance-gammaTakenBefore(clientSession.Ctx, intent)))
 	}
 	gammaPerTao := uint64(0)
 	if view.terms != nil && view.mint == gammaReady {
@@ -1280,7 +1305,7 @@ func gammaIntentResult(
 		mintDailyCap = gammaFormatUnits(gammaDailyCapFor(amount))
 		command += " --daily-spend-cap-gamma " + mintDailyCap
 	}
-	expiresAt := intent.ExpiresAt
+	expiresAt := intent.PayableUntil(now)
 	result := &GammaPaymentIntentResult{
 		IntentId:             intent.IntentId.String(),
 		StatusToken:          token,
@@ -1389,7 +1414,7 @@ func gammaStatusResult(clientSession *session.ClientSession, view *gammaView, in
 		plan, itemId = intent.Item, ""
 	}
 	amount := intent.AmountGamma()
-	expiresAt := intent.ExpiresAt
+	expiresAt := intent.PayableUntil(now)
 	result := &GammaPaymentStatusResult{
 		IntentId:         intent.IntentId.String(),
 		Purpose:          intent.Purpose,
@@ -1419,6 +1444,14 @@ func gammaStatusResult(clientSession *session.ClientSession, view *gammaView, in
 		}
 		if hotkey.DepositDailyCap != nil {
 			result.DailyCapGamma = gammaFormatUnits(*hotkey.DepositDailyCap)
+		}
+	}
+	if before := gammaTakenBefore(ctx, intent); 0 < before {
+		if 0 <= balance {
+			balance = max(0, balance-before)
+		}
+		if 0 <= spendable {
+			spendable = max(0, spendable-before)
 		}
 	}
 	if 0 <= balance {
@@ -1454,6 +1487,9 @@ func gammaStatusResult(clientSession *session.ClientSession, view *gammaView, in
 	if !intent.ExpiresAt.After(now) {
 		result.Status = gammaStatusExpired
 		result.Error = &CryptoPaymentError{Code: PurchaseErrorCodeQuoteExpired, Message: "The payment expired before the deposit could pay it."}
+		if intent.Waiting() {
+			result.Error = &CryptoPaymentError{Code: GammaErrorCodePaymentInProgress, Message: gammaBesideWaitEndedMessage}
+		}
 		return result
 	}
 	if hold := gammaPlanHold(ctx, intent, now); hold != "" {
@@ -1501,6 +1537,15 @@ func gammaStatusResult(clientSession *session.ClientSession, view *gammaView, in
 		result.Status = gammaStatusConfirming
 	}
 	return result
+}
+
+// gammaTakenBefore is what the purchases a waiting one was made beside still take
+// from its deposit: gamma it can't be paid with. Zero for one that doesn't wait.
+func gammaTakenBefore(ctx context.Context, intent *model.GammaPaymentIntent) int64 {
+	if !intent.Waiting() {
+		return 0
+	}
+	return model.SumPendingGammaCharges(ctx)[intent.Hotkey]
 }
 
 // gammaSkipError is a skipped charge's error: why the deposit could not pay
@@ -1595,16 +1640,12 @@ func SetGammaSettings(args *GammaSettingsArgs, clientSession *session.ClientSess
 		}
 		settings.MonthlyLimit = &units
 	}
-	if args.AutoRenew != nil && *args.AutoRenew && gammaOtherProRenews(clientSession) {
-		// a Gamma plan renewing beside Pro paid elsewhere would charge the
-		// customer twice for the same days; nothing in the request is applied
-		result := gammaSettingsResult(clientSession, model.GetGammaSwitchedOffChargesInFlight(clientSession.Ctx, clientSession.ByJwt.NetworkId))
-		result.Error = &CryptoPaymentError{Code: PurchaseErrorCodeAlreadySubscribed, Message: gammaOtherProRenewsSettingsMessage}
-		return result, nil
-	}
 	// what was already being charged, read under the account's row lock: a
 	// spend batch made after this sees the switch off
 	inFlight := model.SetGammaAccountSettings(clientSession.Ctx, clientSession.ByJwt.NetworkId, settings, gammaNow())
+	if settings.AutoRenew != nil {
+		otherPlanRenewalChanged(clientSession.Ctx, clientSession.ByJwt.NetworkId, model.SubscriptionMarketGamma, "", *settings.AutoRenew)
+	}
 	return gammaSettingsResult(clientSession, inFlight), nil
 }
 
