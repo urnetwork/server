@@ -380,7 +380,7 @@ func runUserCache13(t *testing.T) {
 	executable := buildUserGatewayUr(t)
 	base := &directFixtureClock{}
 	clock := newCacheStackClock(base)
-	settings := cache13WorldSettings(base, clock)
+	settings := cache13WorldSettings(t, base, clock)
 	runTeeComputeCase(t, settings, func(ctx context.Context, world *teeComputeWorld) {
 		fixture := newCache13Case(ctx, world, clock, executable)
 		fixture.standing(ctx, cache13LongTokens)
@@ -402,7 +402,8 @@ func runUserCache13(t *testing.T) {
 }
 
 // The provider keeps prefixes on each instance, and the signed policy measured the model's attempts and first tokens.
-func cache13WorldSettings(base *directFixtureClock, clock *cacheStackClock) *teeComputeWorldSettings {
+func cache13WorldSettings(t testing.TB, base *directFixtureClock, clock *cacheStackClock) *teeComputeWorldSettings {
+	t.Helper()
 	settings := defaultTeeComputeWorldSettings()
 	settings.Clock = base
 	settings.ContextWindow, settings.MaxOutput = 131_072, 2_048
@@ -418,7 +419,9 @@ func cache13WorldSettings(base *directFixtureClock, clock *cacheStackClock) *tee
 	}
 	settings.Direct = &directComputeExtension{device: func(device *sidecar.SidecarSettings) {
 		device.Harness.SetClockForTest(clock)
-		device.Harness.SetContainerForTest(&cache13Container{})
+		if err := device.Harness.SetContainerForTest(&cache13Container{}); err != nil {
+			t.Fatal(err)
+		}
 		device.ModelsKey.InstructionsMaxByteCount = 1 << 20
 	}}
 	return settings
