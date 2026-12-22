@@ -137,11 +137,13 @@ func testLegacyExportQuery[T any](self *testLegacyExport, sql string, args ...an
 // (ProviderUsageArchiveKeepsSql).
 func (self *testLegacyExport) fill(from time.Time, to time.Time, count int, outcome string) (ids []Id) {
 	self.t.Helper()
-	return self.fillClosed(from, to, count, outcome, nil)
+	return self.fillClosed(from, to, count, outcome, nil, "")
 }
 
-// As fill, closed at closed when it is not nil.
-func (self *testLegacyExport) fillClosed(from time.Time, to time.Time, count int, outcome string, closed *time.Time) (ids []Id) {
+// As fill, closed at closed when it is not nil, each with usage as its snapshot
+// when that is not empty ("null" for none). A snapshot is immutable, so it
+// comes with the insert.
+func (self *testLegacyExport) fillClosed(from time.Time, to time.Time, count int, outcome string, closed *time.Time, usage string) (ids []Id) {
 	self.t.Helper()
 	step := to.Sub(from) / time.Duration(count)
 	Tx(self.ctx, func(tx PgTx) {
@@ -157,7 +159,7 @@ func (self *testLegacyExport) fillClosed(from time.Time, to time.Time, count int
 					CASE WHEN $4::text IN ('open', 'unresolved') THEN NULL ELSE coalesce($5::timestamp, create_time + interval '30 minutes') END,
 					$4::text = 'unresolved',
 					CASE WHEN $4::text IN ('open', 'unresolved') THEN NULL ELSE $4::text END,
-					CASE WHEN $4::text IN ('canceled', 'open', 'unresolved') THEN NULL ELSE jsonb_build_object('version', 1, 'byte_count', used, 'providers', jsonb_build_array(jsonb_build_object('client_id', gen_random_uuid(), 'network_id', gen_random_uuid(), 'byte_count', used))) END,
+					CASE WHEN $4::text IN ('canceled', 'open', 'unresolved') THEN NULL WHEN $6::text != '' THEN nullif($6::text::jsonb, 'null'::jsonb) ELSE jsonb_build_object('version', 1, 'byte_count', used, 'providers', jsonb_build_array(jsonb_build_object('client_id', gen_random_uuid(), 'network_id', gen_random_uuid(), 'byte_count', used))) END,
 					gen_random_uuid(), i %% 2 = 0
 				FROM minted
 				RETURNING contract_id
@@ -173,7 +175,7 @@ func (self *testLegacyExport) fillClosed(from time.Time, to time.Time, count int
 				INSERT INTO contract_extender (contract_id, extender_id, party, client_id, network_id) SELECT contract_id, gen_random_uuid(), 'source', gen_random_uuid(), gen_random_uuid() FROM minted WHERE i %% 50 = 0
 			)
 			SELECT contract_id FROM minted ORDER BY contract_id`, testLegacyExportIdSql("at.at")),
-			from.UTC(), step.Microseconds(), count, outcome, closed,
+			from.UTC(), step.Microseconds(), count, outcome, closed, usage,
 		)
 		WithPgResult(result, err, func() {
 			for result.Next() {
@@ -188,7 +190,12 @@ func (self *testLegacyExport) fillClosed(from time.Time, to time.Time, count int
 
 func (self *testLegacyExport) one(at time.Time, outcome string) Id {
 	self.t.Helper()
-	return self.fill(at, at.Add(time.Second), 1, outcome)[0]
+	return self.oneWithUsage(at, outcome, "")
+}
+
+func (self *testLegacyExport) oneWithUsage(at time.Time, outcome string, usage string) Id {
+	self.t.Helper()
+	return self.fillClosed(at, at.Add(time.Second), 1, outcome, nil, usage)[0]
 }
 
 // What the fixture's contracts are, and where each must be after the export.
@@ -276,8 +283,7 @@ func (self *testLegacyExport) populate() *testLegacyExportWorld {
 		world.reaped = append(world.reaped, id)
 	}
 	for i := range 3 {
-		id := self.one(self.fromWeek.Add(time.Duration(i+1)*time.Hour+13*time.Minute), "settled")
-		self.exec(`UPDATE transfer_contract SET provider_usage = $2::jsonb WHERE contract_id = $1`, id, testUsageOfNoBytes)
+		id := self.oneWithUsage(self.fromWeek.Add(time.Duration(i+1)*time.Hour+13*time.Minute), "settled", testUsageOfNoBytes)
 		testReapContract(self.t, self.ctx, id)
 		world.reapedWithoutUsage = append(world.reapedWithoutUsage, id)
 	}
@@ -304,7 +310,7 @@ func (self *testLegacyExport) analyze() {
 func (self *testLegacyExport) closedAt(minted time.Time, closed time.Time) Id {
 	self.t.Helper()
 	closed = closed.UTC()
-	return self.fillClosed(minted, minted.Add(time.Second), 1, "settled", &closed)[0]
+	return self.fillClosed(minted, minted.Add(time.Second), 1, "settled", &closed, "")[0]
 }
 
 func (self *testLegacyExport) snapshot(world *testLegacyExportWorld) {

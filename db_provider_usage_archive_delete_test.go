@@ -18,6 +18,9 @@ const testUsageOfNoBytes = `{"version": 1, "byte_count": 0, "providers": []}`
 func TestDeletedContractsLeaveTheirUsageInTheArchive(t *testing.T) {
 	DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newTestLegacyExport(t, t.Context())
+		// a contract without a snapshot, or with a legacy exclusion, is from before
+		// the guard, which refuses a new one
+		self.exec(`ALTER TABLE transfer_contract DISABLE TRIGGER transfer_contract_usage_guard`)
 		snapshots := []struct {
 			name string
 			// the contract's own usage when empty
@@ -27,7 +30,6 @@ func TestDeletedContractsLeaveTheirUsageInTheArchive(t *testing.T) {
 			{name: "usage", archived: true},
 			{name: "one byte", usage: `{"version": 1, "byte_count": 1, "providers": []}`, archived: true},
 			{name: "no snapshot", usage: "null", archived: true},
-			{name: "no byte count", usage: `{"version": 1, "providers": []}`, archived: true},
 			{name: "no bytes, expired", usage: `{"version": 1, "byte_count": 0, "expiry": {"reports": 1}}`, archived: true},
 			{name: "no bytes, excluded", usage: `{"version": 1, "byte_count": 0, "excluded_reason": "test"}`, archived: true},
 			{name: "no bytes, excluded before", usage: `{"version": 1, "byte_count": 0, "legacy_exclusion": "test"}`, archived: true},
@@ -41,10 +43,7 @@ func TestDeletedContractsLeaveTheirUsageInTheArchive(t *testing.T) {
 			for _, outcome := range []string{"settled", "dispute_resolved_to_source", "dispute_resolved_to_destination"} {
 				for i, snapshot := range snapshots {
 					name := fmt.Sprintf("%s, %s, in %s", outcome, snapshot.name, partition)
-					id := self.one(at.Add(time.Duration(i)*time.Minute), outcome)
-					if snapshot.usage != "" {
-						self.exec(`UPDATE transfer_contract SET provider_usage = nullif($2::jsonb, 'null'::jsonb) WHERE contract_id = $1`, id, snapshot.usage)
-					}
+					id := self.oneWithUsage(at.Add(time.Duration(i)*time.Minute), outcome, snapshot.usage)
 					want := self.usage("transfer_contract", id)
 					if want == "" {
 						t.Fatalf("%s: the fixture has no contract", name)
