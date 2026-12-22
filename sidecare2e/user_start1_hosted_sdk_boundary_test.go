@@ -1,8 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// A phone's signed child binding is not a first owner's local authority.
-// This exercises the boundary in the real SDK fixture, not an Island service or
-// the positive START-1 journey.
+// A phone's signed child binding is not a first owner's authority over a hosted
+// network, whose genesis api holds. On an island the phone signs its own
+// (user_start_island_test.go).
 package sidecare2e
 
 import (
@@ -23,10 +23,10 @@ import (
 	"github.com/urnetwork/sidecar"
 )
 
-// The same Community phone gets a bound child and reads the empty production
-// log on each app open. It may not treat either fact as permission to create a
+// The phone of a network on a compute plan gets a bound child and reads the empty
+// production log on each app open. It may not treat either fact as permission to create a
 // recovery code or make itself an owner.
-func TestStart1IslandSdkChildRemainsUnadmittedWithoutGenesis(t *testing.T) {
+func TestStart1HostedSdkChildRemainsUnadmittedWithoutGenesis(t *testing.T) {
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		mailbox := newUserStart1SignupMailbox(t)
@@ -38,6 +38,9 @@ func TestStart1IslandSdkChildRemainsUnadmittedWithoutGenesis(t *testing.T) {
 		network, credential := signUpUserStart1(ctx, t, world, space, mailbox)
 		if model.NetworkTierOfFresh(ctx, network.NetworkId) != model.NetworkTierFree {
 			t.Fatal("the newly verified account did not start on Community")
+		}
+		if err := sidecart3.GrantComputePlan(ctx, network.NetworkId, 30*24*time.Hour); err != nil {
+			t.Fatalf("put the account on a compute plan: %v", err)
 		}
 		requireUserEnrollmentCount(ctx, t, network.NetworkId, userEnrollmentCount{})
 		assertUserStart1NoAuthority(ctx, t, network.NetworkId)
