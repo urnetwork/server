@@ -67,6 +67,8 @@ type userImportRoomWorldSettings struct {
 	Disclosures []*sidecar.ComputePolicyDisclosure
 	// A provider that gives evidence, which the policy lists beside the rooms'.
 	Measured *userTeeEnclaves
+	// Lets the person's own devices run commands in the rooms over SSH.
+	Commands bool
 }
 
 type userImportRoomWorld struct {
