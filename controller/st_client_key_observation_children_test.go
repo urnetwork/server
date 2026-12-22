@@ -7,10 +7,14 @@ package controller
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -136,31 +140,94 @@ func TestStClientKeyObservationsRefuseAnotherClientsChild(t *testing.T) {
 			tb.Fatalf("a batch of top-level clients was not observed: %v", err)
 		}
 
+		// a reader that takes every member form gets the child's own result: the
+		// signed statement of any client without a served history, and nothing of
+		// the child's key, history, network or parent
 		before := testutil.ToFloat64(clientKeyHistoryChildRefusalCounter)
-		if responses, err := reader.ReadBatch(tb.Context(), batch(other.parent, other.child), protocol.MaxClientKeyObservationBatchResponseBytes); err == nil {
-			tb.Fatalf("a batch naming another network's child client was served (%d responses)", len(responses))
+		requests := batch(other.parent, other.child)
+		responses, err = reader.ReadBatch(tb.Context(), requests, protocol.MaxClientKeyObservationBatchResponseBytes)
+		if err != nil || len(responses) != 2 {
+			tb.Fatalf("a batch naming another network's child client was not answered per client: %v", err)
+		}
+		for index, request := range requests {
+			member, err := protocol.DecodeClientKeyObservationMember(responses[index], uint64(len(responses[index])))
+			if err != nil {
+				tb.Fatal(err)
+			}
+			if server.Id(request.ClientID) == other.parent {
+				if member.History == nil || len(member.History.History) != 1 {
+					tb.Fatalf("the top-level device beside the child was not served: %s", responses[index])
+				}
+				continue
+			}
+			if member.Unserved == nil || member.History != nil || member.Absence != nil || member.Crowded {
+				tb.Fatalf("another network's child client was not answered as unserved: %s", responses[index])
+			}
+			envelope, err := protocol.DecodeClientKeyEvidence(member.Unserved.Unserved, fixture.domain, protocol.ClientKeyUnservedEvidenceKind)
+			if err != nil {
+				tb.Fatal(err)
+			}
+			unserved, err := protocol.DecodeClientKeyUnservedObservation(envelope.Payload)
+			if err != nil {
+				tb.Fatal(err)
+			}
+			if err := unserved.Verify(fixture.domain, request, fixture.root); err != nil {
+				tb.Fatal(err)
+			}
+			if unserved.Reason != protocol.ClientKeyUnservedNoServedHistory {
+				tb.Fatalf("the child's reason %q differs from that of any client without a served history", unserved.Reason)
+			}
+			// the ids and the key in each form the decoded statement could hold
+			for name, secret := range map[string][]byte{"network": other.networkId[:], "user": other.userId[:], "parent": other.parent[:], "public key": bytes.Repeat([]byte{22}, 32)} {
+				encoded, err := json.Marshal([][]byte{secret})
+				if err != nil {
+					tb.Fatal(err)
+				}
+				forms := [][]byte{secret, []byte(hex.EncodeToString(secret)), bytes.Trim(encoded, "[]\"")}
+				if len(secret) == 16 {
+					forms = append(forms, []byte(server.Id(secret).String()))
+				}
+				array := make([]string, len(secret))
+				for i, value := range secret {
+					array[i] = strconv.Itoa(int(value))
+				}
+				forms = append(forms, []byte(strings.Join(array, ",")))
+				for _, form := range forms {
+					if bytes.Contains(envelope.Payload, form) || bytes.Contains(member.Unserved.Unserved, form) {
+						tb.Fatalf("the child's statement holds its %s", name)
+					}
+				}
+			}
 		}
 		if refused := testutil.ToFloat64(clientKeyHistoryChildRefusalCounter); refused != before+1 {
 			tb.Fatalf("the child refusal was counted %v times", refused-before)
 		}
-	})
-}
 
-// A window client may observe its own history: it names only its own network.
-func TestStClientKeyObservationServesAChildItself(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
-		fixture, _, _ := newStClientKeyHistoryControllerFixture(tb)
-		other := newStClientKeyObservationOtherNetwork(tb)
-		reader, err := validator.NewHTTPClientKeyHistoryReader(stClientKeyObservationTestEndpoint(tb).URL, func() string { return other.childJwt.Testing_Sign() })
+		// a reader of an earlier version is refused whole, as before
+		encoded, err := json.Marshal(protocol.ClientKeyObservationBatchRequest{Requests: requests, MaximumResponseBytes: protocol.MaxClientKeyObservationBatchResponseBytes})
 		if err != nil {
 			tb.Fatal(err)
 		}
-		encoded, err := reader.Read(tb.Context(), stClientKeyObservationTestRequest(other.child, fixture.boundary, 4), protocol.MaxClientKeyHistoryResponseBytes)
+		request, err := http.NewRequestWithContext(tb.Context(), http.MethodPost, stClientKeyBatchTestEndpoint(tb).URL+"/sn/client-key/observations", bytes.NewReader(encoded))
 		if err != nil {
-			tb.Fatalf("a child client could not observe itself: %v", err)
+			tb.Fatal(err)
 		}
-		if response, err := protocol.DecodeClientKeyHistoryResponse(encoded, protocol.MaxClientKeyHistoryResponseBytes); err != nil || len(response.History) != 1 {
-			tb.Fatalf("the child's own history differs: %v", err)
+		request.Header.Set("Authorization", "Bearer "+credential.Testing_Sign())
+		request.Header.Set("Content-Type", "application/json")
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			tb.Fatal(err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			tb.Fatal(err)
+		}
+		if response.StatusCode != http.StatusNotFound || bytes.Contains(body, []byte(`"responses"`)) {
+			tb.Fatalf("an earlier reader's batch naming another network's child client was not refused whole: %d", response.StatusCode)
+		}
+		if refused := testutil.ToFloat64(clientKeyHistoryChildRefusalCounter); refused != before+2 {
+			tb.Fatalf("the child refusals were counted %v times", refused-before)
 		}
 	})
 }
