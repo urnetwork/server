@@ -37,7 +37,6 @@ import (
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -115,6 +114,8 @@ type safeDesk struct {
 	sparecli *userGatewayCli
 	harness  *sdk.SidecarHarness
 	events   *safeDeskEvents
+	// the requests Dana decided at her spare computer's terminal; every other decision of hers is her phone's
+	atTerminal map[sidecar.Id]bool
 	// see safeDeskClock
 	limitsClock *safeDeskClock
 	mailbox     *worldSmokeMailbox
@@ -190,7 +191,7 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 		ctx, cancel := world.StepContext(t.Context(), settings.StepTimeout)
 		defer cancel()
 		desk := &safeDesk{settings: settings, world: world, model: model, outside: newWorldOutside(t, nil), limitsClock: newSafeDeskClock(),
-			compute: args.Compute, grants: args.Grants}
+			compute: args.Compute, grants: args.Grants, atTerminal: map[sidecar.Id]bool{}}
 		desk.enroll(ctx, t, args, space)
 		defer desk.phone.close(t)
 		desk.installPolicy(t, args.Policy)
@@ -439,76 +440,9 @@ func safeDeskStatusMethod(running *sidecar.Sidecar) *sidecar.DaemonMethod {
 	}}
 }
 
-// One request as ur approve reads it (cli/cmd_approve_request.go, whose methods live in the command's own package).
-type safeDeskRequestItem struct {
-	ApprovalId *sidecar.Id `json:"approval_id,omitempty"`
-	EntryId    sidecar.Id  `json:"entry_id"`
-	Kind       string      `json:"kind,omitempty"`
-	Uses       uint32      `json:"uses,omitempty"`
-	Text       string      `json:"text,omitempty"`
-	Refused    string      `json:"refused,omitempty"`
-	Channel    string      `json:"channel,omitempty"`
-	Decisions  []string    `json:"decisions"`
-	EventCount int         `json:"event_count,omitempty"`
-}
-
 // The methods ur approve calls, over running's own approver, as ur daemon registers them.
 func safeDeskApproveMethods(running *sidecar.Sidecar) []*sidecar.DaemonMethod {
-	return []*sidecar.DaemonMethod{
-		{Name: "approvals.list", Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
-			items, err := running.PendingApprovals()
-			return map[string]any{"items": items}, err
-		}},
-		{Name: "approvals.requests", Handler: func(ctx context.Context, _ *sidecar.DaemonCall) (any, error) {
-			approver, err := running.ApprovalApprover()
-			if err != nil {
-				return nil, err
-			}
-			pending, err := approver.Pending(ctx)
-			if err != nil {
-				return nil, err
-			}
-			items := []*safeDeskRequestItem{}
-			for _, request := range pending {
-				item := &safeDeskRequestItem{EntryId: request.EntryId, Refused: request.Refused, Decisions: request.Decisions}
-				switch request.Channel {
-				case protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE:
-					item.Channel = "device"
-				case protocol.ApprovalChannel_APPROVAL_CHANNEL_PRESENCE:
-					item.Channel = "presence"
-				}
-				if request.Render != nil {
-					approvalId := request.ApprovalId
-					item.ApprovalId, item.Kind, item.Uses, item.Text = &approvalId, request.Render.KindName, request.Render.Uses, request.Render.Text()
-				}
-				if request.Calendar != nil {
-					item.EventCount = len(request.Calendar.Events)
-				}
-				items = append(items, item)
-			}
-			return map[string]any{"items": items}, nil
-		}},
-		{Name: "approvals.request", Confirm: true, Handler: func(ctx context.Context, call *sidecar.DaemonCall) (any, error) {
-			params := struct {
-				ApprovalId sidecar.Id `json:"approval_id"`
-				Decision   string     `json:"decision"`
-				Uses       uint32     `json:"uses,omitempty"`
-				Events     *[]uint32  `json:"events,omitempty"`
-			}{}
-			if err := json.Unmarshal(call.Params, &params); err != nil {
-				return nil, err
-			}
-			approver, err := running.ApprovalApprover()
-			if err != nil {
-				return nil, err
-			}
-			decision := &sidecar.SidecarRequestDecision{Decision: params.Decision, Uses: params.Uses}
-			if params.Events != nil {
-				decision.Selected = append([]uint32{}, *params.Events...)
-			}
-			return nil, approver.Decide(ctx, params.ApprovalId, decision, sidecar.SidecarActConfirmed, nil)
-		}},
-	}
+	return append(userReviewApprovalMethods(running), sidecar.DaemonApprovalListMethod(running.PendingApprovals))
 }
 
 // The methods the app's Continue and ur harness continue call, over running's own history, as ur daemon registers them
@@ -1097,6 +1031,56 @@ func (self *safeDeskAgent) decide(ctx context.Context, t testing.TB, callId stri
 		t.Fatalf("the call %s ended %q after Dana's %s", callId, self.outcomes[callId], verdict)
 	}
 	return request
+}
+
+// Dana reads the request at a terminal of her spare computer and decides it there with ur approve; the agent then answers
+// what became of the call with say. With nobody at a terminal the same command decides nothing.
+func (self *safeDeskAgent) decideAtTerminal(ctx context.Context, t testing.TB, callId string, verdict string, say string) {
+	t.Helper()
+	desk, wait := self.desk, self.waits[callId]
+	if err := desk.laptopRecord.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := desk.spareRecord.Reader().Sync(ctx, desk.vaultId); err != nil {
+		t.Fatal(err)
+	}
+	// each line of the request before its state, which only a reader of the record knows whole
+	lines := strings.Split(wait.Text, "\n")
+	state := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, "expires ") })
+	if state <= 0 {
+		t.Fatalf("the app shows a request with no state: %q", wait.Text)
+	}
+	for index, line := range lines {
+		lines[index] = sidecar.ApprovalPrintable(line)
+	}
+	args, outcome := []string{"approve", wait.ApprovalId.String()}, sidecar.HarnessParkedRan
+	if verdict == sdk.SidecarDecisionDeny {
+		args, outcome = append(args, "--deny"), sidecar.HarnessParkedDenied
+	}
+	if output, err := runUserCliWithoutTty(desk.sparecli.command(ctx, desk.sparecli.executable, args...)); err == nil {
+		t.Fatalf("ur approve decided with nobody at a terminal: %s", output)
+	}
+	if _, err := desk.spareRecord.Approvals().Decision(ctx, wait.ApprovalId); !errors.Is(err, sidecar.ErrRecordApprovalPending) {
+		t.Fatalf("after ur approve with nobody at a terminal the request is no longer undecided: %v", err)
+	}
+	if err := desk.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: "Your call " + callId}, Text: []string{say}}); err != nil {
+		t.Fatal(err)
+	}
+	command := desk.sparecli.command(ctx, desk.sparecli.executable, args...)
+	if output, err := answerUserCliPrompt(t, command, strings.Join(lines[:state], "\n"), verdict+" it? [y/N] ", "y", nil); err != nil {
+		t.Fatalf("ur approve on Dana's spare computer: %v\n%s", err, output)
+	}
+	if err := desk.spareRecord.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	desk.atTerminal[wait.ApprovalId] = true
+	if err := desk.gate.Inbox().Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	self.settled(ctx, t)
+	if self.outcomes[callId] != outcome {
+		t.Fatalf("the call %s ended %q after Dana's %s at her terminal", callId, self.outcomes[callId], verdict)
+	}
 }
 
 // Whether a phone's text shows the request a laptop's text does: the same lines, its state's also saying that the kept
