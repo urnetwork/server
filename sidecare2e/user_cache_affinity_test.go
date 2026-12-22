@@ -35,6 +35,7 @@ type userCache8Chat struct {
 	token   string
 }
 
+// Has ur grant the harness a key from a terminal and gives the harness it.
 func newUserCache8Chat(t testing.TB, ctx context.Context, cli *userGatewayCli) *userCache8Chat {
 	t.Helper()
 	// the runner makes the harness's grant before it starts the harness
@@ -54,16 +55,23 @@ func newUserCache8Chat(t testing.TB, ctx context.Context, cli *userGatewayCli) *
 	return &userCache8Chat{baseUrl: fmt.Sprintf("http://127.0.0.1:%d/v1", status.Listener.Port), token: strings.TrimSpace(string(token))}
 }
 
-// Sends the count-th request of the conversation that starts with system.
-func (self *userCache8Chat) call(t testing.TB, ctx context.Context, model string, system string, count int) {
+// What a conversation of the Chat Completions harness starts with.
+type userCache8Conversation struct {
+	system string
+	tool   string
+	start  string
+}
+
+// Sends the count-th request of conversation and returns the answer.
+func (self *userCache8Chat) call(t testing.TB, ctx context.Context, model string, conversation userCache8Conversation, count int) string {
 	t.Helper()
-	messages := []map[string]any{{"role": "system", "content": system}, {"role": "user", "content": "Start on the harbour notes."}}
+	messages := []map[string]any{{"role": "system", "content": conversation.system}, {"role": "user", "content": conversation.start}}
 	for step := 1; step < count; step++ {
 		messages = append(messages, map[string]any{"role": "assistant", "content": fmt.Sprintf("Step %d is done.", step)},
 			map[string]any{"role": "user", "content": fmt.Sprintf("Go on with step %d.", step+1)})
 	}
 	body, err := json.Marshal(map[string]any{"model": model, "messages": messages, "tools": []any{map[string]any{"type": "function", "function": map[string]any{
-		"name": "read_note", "description": "Reads one note.", "parameters": map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}}},
+		"name": conversation.tool, "description": "Reads one note.", "parameters": map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}}},
 	}}}})
 	if err != nil {
 		t.Fatal(err)
@@ -85,6 +93,7 @@ func (self *userCache8Chat) call(t testing.TB, ctx context.Context, model string
 	if err != nil || response.StatusCode != http.StatusOK || !bytes.Contains(answer, []byte("is done.")) {
 		t.Fatalf("%s's call %d answered %s, %q, %v", userCache8Harness, count, response.Status, answer, err)
 	}
+	return string(answer)
 }
 
 // Two machines serve the TEE model. Codex's calls keep one by the run its process holds; the other harness's keep one
@@ -92,6 +101,7 @@ func (self *userCache8Chat) call(t testing.TB, ctx context.Context, model string
 func TestE2eUserCache8(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readUserCacheStockRun(t, "CACHE-8")
+	closing := newUserCacheClose(t, stock)
 	transcript := userCache8Transcript(t)
 	runUserCacheTeeCase(t, &userTeeWorldArgs{Instances: userTeeMachines(2), CacheLifetime: 20 * time.Minute, SharedClock: true}, func(ctx context.Context, world *userCacheTeeWorld) {
 		t := world.t
@@ -120,6 +130,11 @@ func TestE2eUserCache8(t *testing.T) {
 			}
 			measured = append(measured, line)
 		}
+		talk := func(conversation userCache8Conversation, count int) {
+			t.Helper()
+			closing.Screens().Showed(userTeeLaptop, userCache8Harness+"'s own window", chat.call(t, ctx, userTeeModel, conversation, count))
+		}
+		harbour := userCache8Conversation{system: userCache8Head, tool: "read_note", start: "Start on the harbour notes."}
 		steps := map[string]int{}
 		kept := map[string]*computetest.FakeTeeCall{}
 		// one call of each harness's conversation, on the machine that has its prefix
@@ -130,7 +145,7 @@ func TestE2eUserCache8(t *testing.T) {
 				if harness == "codex" {
 					codex.call(t, ctx, userTeeModel)
 				} else {
-					chat.call(t, ctx, userTeeModel, userCache8Head, steps[harness])
+					talk(harbour, steps[harness])
 				}
 				measure()
 				call, before := world.last(), kept[harness]
@@ -148,7 +163,7 @@ func TestE2eUserCache8(t *testing.T) {
 		short := func() string {
 			draws++
 			world.answer(&computetest.FakeTeeTurn{Text: "Step 1 is done."})
-			chat.call(t, ctx, userTeeModel, "Answer Dana in one word.", 1)
+			talk(userCache8Conversation{system: "Answer Dana in one word.", tool: harbour.tool, start: harbour.start}, 1)
 			measure()
 			return world.last().InstanceId
 		}
@@ -181,8 +196,22 @@ func TestE2eUserCache8(t *testing.T) {
 		both()
 		drew("once it knows", first)
 		world.slow = map[string]time.Duration{}
-		for steps["codex"] < userCache8Calls {
+		for between := uint64(0); steps["codex"] < userCache8Calls; between++ {
+			stock.at(between, userCache8Calls-3, func() { world.cut(ctx, dana) })
 			both()
+		}
+		// one more call of the other harness's, which starts another conversation
+		start := func(conversation userCache8Conversation) *computetest.FakeTeeCall {
+			t.Helper()
+			world.answer(&computetest.FakeTeeTurn{Text: "Step 1 is done."})
+			talk(conversation, 1)
+			return world.last()
+		}
+		// the system text and tools are the head: what Dana asks first is not of it
+		again := start(userCache8Conversation{system: harbour.system, tool: harbour.tool, start: "Start on the lighthouse notes."})
+		if head := uint64(len(harbour.system) / userCacheFormsTokenBytes); again.InstanceId != kept[userCache8Harness].InstanceId || again.Usage.CachedInputTokens < head {
+			t.Fatalf("a second conversation under one head went to %s and read %d tokens of the head's %d, which are on %s", again.InstanceId,
+				again.Usage.CachedInputTokens, head, kept[userCache8Harness].InstanceId)
 		}
 
 		pairs := dana.pairs()
@@ -202,13 +231,26 @@ func TestE2eUserCache8(t *testing.T) {
 			t.Fatalf("the kept run is not Codex's process's: %+v, %v", run, err)
 		}
 		codex.end(t)
-
-		if calls, records := len(world.seller.service.Calls()), len(world.seller.service.Records().All()); calls != 2*userCache8Calls+draws || records != calls {
-			t.Fatalf("%d calls reached the machines and %d were billed, %d were made", calls, records, 2*userCache8Calls+draws)
+		// under another tool it is another head, which keeps a pair of its own
+		start(userCache8Conversation{system: harbour.system, tool: "write_note", start: harbour.start})
+		heads := map[string]bool{}
+		for _, pair := range dana.pairs() {
+			if strings.HasPrefix(pair.Conversation, "head:") {
+				heads[pair.Conversation] = true
+			}
 		}
-		world.requireLedger(ctx, directFixtureFunding, dana)
-		world.requirePrivate(map[string]string{"a prompt": "Go on with step", "a head": "Read the fixture's notes in order", "an answer": "Step 1 is done."})
-		stock.finish()
+		if len(heads) != 2 || !heads[pairs[byHead].Conversation] || len(dana.pairs()) != 3 {
+			t.Fatalf("a head of other tools left the device the heads %v in %d pairs", heads, len(dana.pairs()))
+		}
+
+		made := 2*userCache8Calls + draws + 2
+		if calls, records := len(world.seller.service.Calls()), len(world.seller.service.Records().All()); calls != made || records != calls {
+			t.Fatalf("%d calls reached the machines and %d were billed, %d were made", calls, records, made)
+		}
+		showUserCache8Status(t, ctx, closing, cli, userTeeLaptop, "codex", userCache8Harness)
+		const reason = "only the harnesses' own windows show what Dana typed and what they add to it, and the stand-ins for them have none"
+		world.finish(ctx, closing, dana, made, map[string]string{"a prompt": "Go on with step", "a head": "Read the fixture's notes in order", "an answer": "Step 1 is done."},
+			map[string]string{"a prompt": reason, "a head": reason})
+		stock.finish(t)
 	})
-	stock.report(t)
 }

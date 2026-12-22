@@ -98,11 +98,12 @@ func (self *userParSite) testApproved(t testing.TB) {
 	const prompt = "Tidy the site's docs, and add the review rule to AGENTS.md."
 	rule := self.pathTexts["AGENTS.md"] + self.desk.canary("Have Ben review each page") + "\n"
 	setup, faq := self.desk.canary("Setup, tidied")+"\n", self.desk.canary("FAQ, tidied")+"\n"
+	self.desk.private(prompt)
 	first, second := computetest.NewScriptedStall(0), computetest.NewScriptedStall(0)
 	defer first.Release()
 	defer second.Release()
 	script := self.desk.planned(t,
-		self.prompted(prompt, userParEvsRead("read-setup", self.repoId, "docs/setup.md"), userParEvsList("list", self.repoId, "docs"),
+		self.prompted(prompt, userParEvsRead("read-setup", self.repoId, "docs/setup.md"), userParEvsList("list", self.repoId, ""),
 			userParEvsWrite("rule", self.repoId, "AGENTS.md", rule, self.versions["AGENTS.md"])),
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: self.model, ToolCallId: "rule", ToolResultText: "This hasn't happened yet."}, Stall: first,
 			ToolCalls: []*computetest.ScriptedToolCall{userParEvsWrite("tidy-setup", self.repoId, "docs/setup.md", setup, self.versions["docs/setup.md"]),
@@ -115,7 +116,7 @@ func (self *userParSite) testApproved(t testing.TB) {
 	parked := self.checkParked(t, from, "rule")
 	// the request went with all three results while the approval waits
 	results := userParResults(t, script.request(t, 1), "read-setup", "list", "rule")
-	if !strings.Contains(results[0].Text(), strings.TrimSpace(self.pathTexts["docs/setup.md"])) || !strings.Contains(results[1].Text(), "faq.md") {
+	if !strings.Contains(results[0].Text(), strings.TrimSpace(self.pathTexts["docs/setup.md"])) || !strings.Contains(results[1].Text(), `"docs"`) || !strings.Contains(results[1].Text(), `"AGENTS.md"`) {
 		t.Fatal("the reads beside the parked write did not end with their results")
 	}
 	self.checkFile(t, "AGENTS.md", self.pathTexts["AGENTS.md"])
@@ -128,9 +129,9 @@ func (self *userParSite) testApproved(t testing.TB) {
 	for _, path := range []string{"docs/setup.md", "docs/faq.md"} {
 		self.checkLanded(t, path, map[string]string{"docs/setup.md": setup, "docs/faq.md": faq}[path])
 	}
-	// nothing was ordered behind the parked call
+	// nothing was ordered behind the parked call, which itself comes after the listing of the files it changes
 	for _, wait := range userParWaitsOf(self.feed.shown(), from) {
-		if wait.start.Cause == sidecar.HarnessWaitKey {
+		if wait.start.Cause == sidecar.HarnessWaitKey && !(wait.start.CallId == "rule" && strings.HasPrefix(wait.start.On, "call list ")) {
 			t.Fatalf("%s waited on %s while the write was parked", wait.start.CallId, wait.start.On)
 		}
 	}
@@ -203,6 +204,7 @@ func (self *userParSite) testDenied(t testing.TB) {
 func (self *userParSite) testChanged(t testing.TB) {
 	t.Helper()
 	const prompt, answer = "Add a rule on image text to AGENTS.md too.", "The rule on image text is in."
+	self.desk.private(prompt, answer)
 	mine := self.pathTexts["AGENTS.md"] + self.desk.canary("Describe every image") + "\n"
 	bens := self.pathTexts["AGENTS.md"] + self.desk.canary("Link the style guide") + "\n"
 	before := self.versions["AGENTS.md"]
@@ -321,6 +323,7 @@ func (self *userParSite) checkRecord(t testing.TB) {
 func (self *userParSite) testExpired(t testing.TB) {
 	t.Helper()
 	const prompt, answer = "Add a rule on page titles to AGENTS.md.", "Nobody answered, so AGENTS.md has no rule on titles."
+	self.desk.private(prompt, answer)
 	standing := self.desk.read(self.ctx, t, self.repoId, "AGENTS.md").body
 	self.desk.script(t, self.prompted(prompt, userParEvsWrite("titles", self.repoId, "AGENTS.md", standing+self.desk.canary("Title every page")+"\n", self.versions["AGENTS.md"])),
 		self.after("titles", &computetest.ScriptedTurn{Text: []string{"It waits on your approval."}}))

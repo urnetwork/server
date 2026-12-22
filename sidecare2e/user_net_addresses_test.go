@@ -35,7 +35,7 @@ import (
 
 // A name and its chosen address survive a device restart. During a block cycle
 // the name changes to the new address and both addresses serve until drain ends.
-func TestE2eUserNet1(t *testing.T) {
+func TestE2eUserNet1Names(t *testing.T) {
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
 	variant, variantSet := os.LookupEnv("SIDECAR_E2E_VARIANT")
 	chaosMode, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")

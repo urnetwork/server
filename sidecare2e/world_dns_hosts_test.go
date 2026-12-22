@@ -254,7 +254,9 @@ func (self *WorldDnsHosts) startMonitor() {
 		self.notifier.Close(ctx)
 	})
 	self.signals = []monitor.Signal{
-		monitor.Testing_NewSharedMailDnsSignal(func() *dnsservice.DnsSettings { return self.dnsSettings }),
+		monitor.Testing_NewSharedMailDnsSignal(func() *dnsservice.DnsSettings { return self.dnsSettings }, &monitor.DnsCanarySettings{
+			Source: dnsservice.DnsCanarySourceSite, ApiUrl: self.world.T3().Api().ServiceOrigin("dns"), Bearer: self.world.credentials.dnsMonitorBearer,
+		}, self.world.apiClient()),
 		monitor.NewLogErrorsSignal(),
 	}
 }
@@ -368,8 +370,9 @@ func (self *WorldDnsHosts) delegateSender() error {
 	if !delegated {
 		return nil
 	}
+	// the server's address, for the zones whose delegation carries no glue; one under example. has written it already
 	address := self.settings.SenderServer.Address
-	if err := self.internet.Registry().AddRecord("example.", self.settings.SenderServer.Name, "A", address.String()); err != nil {
+	if err := self.internet.Registry().ReplaceRecord("example.", self.settings.SenderServer.Name, "A", address.String()); err != nil {
 		return err
 	}
 	self.internet.Network().Add(netip.AddrPortFrom(address, worldDnsPort), "", sidecartest.FakeDnsAuthorityFunc(

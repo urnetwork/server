@@ -44,7 +44,7 @@ func withParSubscriptions(t *testing.T, run func(ctx context.Context, plans *use
 	})
 }
 
-func parPlanAlone(ctx context.Context, plans *userPlanWorld, executable string) {
+func parPlanAlone(ctx context.Context, plans *userPlanWorld, executable string, qualification *userPlanQualification) {
 	t := plans.t
 	t.Helper()
 	dana := plans.enrollAlone(t, ctx, "dana-one-provider", 1, nil)
@@ -52,6 +52,7 @@ func parPlanAlone(ctx context.Context, plans *userPlanWorld, executable string) 
 	terminal := laptop.terminal(t, ctx, executable)
 	connectUserPlanChatGpt(t, ctx, plans, terminal, plans.companies.name, "connect")
 	awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop)
+	qualification.at(t, ctx, plans, 0, laptop)
 	models := terminal.planRun(t, ctx, "models")
 	for _, name := range []string{userPlanChatGptModel, parPlanModelAtEngy} {
 		if !strings.Contains(models, name) {
@@ -65,6 +66,8 @@ func parPlanAlone(ctx context.Context, plans *userPlanWorld, executable string) 
 			t.Fatalf("naming %s as an alternate of %s ended %v:\n%s", pair[1], pair[0], err, shown)
 		}
 	}
+
+	qualification.at(t, ctx, plans, 1, laptop)
 
 	app := laptop.app(t, ctx)
 	agent := newUserPlanChat(t, ctx, app, laptop, "one-provider", userPlanChatGptModel)
@@ -80,4 +83,5 @@ func parPlanAlone(ctx context.Context, plans *userPlanWorld, executable string) 
 		t.Fatalf("the refused call reached the company %d times, engy %d and the broker %d, want the company once alone",
 			calls, len(plans.provider.Calls()), plans.authorizeCount.Load())
 	}
+	qualification.complete()
 }

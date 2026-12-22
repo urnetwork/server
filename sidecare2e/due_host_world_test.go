@@ -46,6 +46,8 @@ type dueHostWorldSettings struct {
 	Timeout time.Duration
 	// Each host's scripted model's window in tokens, zero for its default.
 	ContextWindow int64
+	// The models each host serves beside its default one.
+	Models []*sidecar.InferManifestModel
 	// Whether the network keeps its agents repo and its agents sign what they
 	// record, which an agent launched on another host is checked against. The
 	// shipped default signs nothing until M6's rollout, and refuses that launch.
@@ -95,11 +97,17 @@ func runDueHostWorld(t *testing.T, settings *dueHostWorldSettings, run func(test
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		models := map[string]*computetest.ScriptedModel{}
 		for _, host := range settings.Hosts {
-			served := computetest.ScriptedManifestModel(computetest.ScriptedModelDefault)
-			if settings.ContextWindow > 0 {
-				served.ContextWindow = settings.ContextWindow
+			served := []*sidecar.InferManifestModel{computetest.ScriptedManifestModel(computetest.ScriptedModelDefault)}
+			for _, model := range settings.Models {
+				copied := *model
+				served = append(served, &copied)
 			}
-			model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{served}})
+			if settings.ContextWindow > 0 {
+				for _, model := range served {
+					model.ContextWindow = settings.ContextWindow
+				}
+			}
+			model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: served})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -879,7 +887,13 @@ func (self *dueHostWorld) sample(ctx context.Context, t testing.TB, host *dueHos
 // says only that it refused, so a failure adds what the host itself met.
 func (self *dueHostView) launch(ctx context.Context, t testing.TB, host *dueHostDevice, name, prompt string, tools ...string) string {
 	t.Helper()
-	spec := map[string]any{"name": name, "model": computetest.ScriptedModelDefaultName, "instructions": "You work for Dana."}
+	return self.launchModel(ctx, t, host, computetest.ScriptedModelDefaultName, name, prompt, tools...)
+}
+
+// The same with the model the agent runs on.
+func (self *dueHostView) launchModel(ctx context.Context, t testing.TB, host *dueHostDevice, model, name, prompt string, tools ...string) string {
+	t.Helper()
+	spec := map[string]any{"name": name, "model": model, "instructions": "You work for Dana."}
 	if len(tools) != 0 {
 		spec["tools"] = tools
 	}
