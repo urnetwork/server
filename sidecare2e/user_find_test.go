@@ -106,6 +106,17 @@ func TestE2eUserFind1Corpus(t *testing.T) {
 	})
 }
 
+// FIND-2: a phone asks its person's own indexers, then a team's, for older mail and files, on a hosted store and on her
+// own NAS.
+func TestE2eUserFind2(t *testing.T) {
+	runUserFind2(t, newUserVariantRun(t, "FIND-2", userVariantHosted, userVariantStore))
+}
+
+// FIND-2's lying indexer: the phone's own check names it, and a false match goes once a device with the text looked.
+func TestE2eUserFind2Lies(t *testing.T) {
+	runUserFind2Lies(t, newUserVariantRun(t, "FIND-2", userVariantHosted, userVariantStore))
+}
+
 // FIND-3: an agent searches a repository of 5,000 files with rg and with grep, and gets what each program prints.
 func TestE2eUserFind3(t *testing.T) {
 	runUserFind3(t, newUserVariantRun(t, "FIND-3", "default"))

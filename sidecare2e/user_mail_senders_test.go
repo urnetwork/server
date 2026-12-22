@@ -241,7 +241,9 @@ func runUserMail1Senders(ctx context.Context, t testing.TB, closing *caseClose, 
 	banned := netip.MustParseAddrPort(userMail1BannerSource)
 	capture := world.T3().Net().Capture()
 	words := func(kind string) string { return capture.CanaryText(kind) }
-	file := []byte("%PDF-1.4 " + words("a mailed file"))
+	const mailedFile = "a mailed file"
+	closing.settings.Privacy.UnshownKindReasons[mailedFile] = "no surface opens an attached file: each lists its name, type and size, which the case reads"
+	file := []byte("%PDF-1.4 " + words(mailedFile))
 	attachedText := "The signed lease is attached. " + words("a mailed text")
 	attachedHeaders, attachedBody := userMail1AttachedBody(attachedText, "lease.pdf", file)
 	forwardedText := "I am passing this on. " + words("a forwarded text")
@@ -312,7 +314,12 @@ func runUserMail1Senders(ctx context.Context, t testing.TB, closing *caseClose, 
 		effects.Did(userMail1ListEffect, mail.messageId)
 	}
 
-	// A deposit whose evidence is another message's, from a receiver that was taken over: its claims count for nothing.
+	// A deposit whose evidence is another message's, from a receiver that was taken over: its claims count for nothing,
+	// and the device that takes it in warns of that receiver.
+	if err := closing.Surprises().Expect("the receiver that was taken over deposits what it never received", sidecartest.CaseSurpriseAlarm,
+		"^"+string(sidecar.SidecarEventMailReceiverAlarm)+`\b`, 1, 1); err != nil {
+		t.Fatal(err)
+	}
 	tampered := &userMail1Mail{
 		name: "message with another's evidence", kind: worldSenderDmarcFail, from: sender.Address("bank"),
 		body: "Confirm your account. " + words("a tampered text"), subject: "Sam's mail 7", messageId: "sender-7@" + sender.Domain(),
