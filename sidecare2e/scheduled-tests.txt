@@ -271,6 +271,7 @@ user stack default sidecare2e TestE2eUserHelp1
 user stack hosted sidecare2e TestE2eUserStart6 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail8
 user stack hosted sidecare2e TestE2eUserMaildns18
+user stack store sidecare2e TestE2eUserMaildns18 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMaildns19
 user stack hosted sidecare2e TestE2eUserMaildns20
 user stack hosted sidecare2e TestE2eUserMaildns21
