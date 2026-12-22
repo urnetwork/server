@@ -1562,32 +1562,40 @@ func (self *retryTB) Failed() bool {
 	return self.failed
 }
 
+// Each method that logs is a helper, so a failure names the test's own line
+// and not one of this file.
 func (self *retryTB) Error(args ...any) {
+	self.TB.Helper()
 	self.TB.Log(args...)
 	self.Fail()
 }
 
 func (self *retryTB) Errorf(format string, args ...any) {
+	self.TB.Helper()
 	self.TB.Logf(format, args...)
 	self.Fail()
 }
 
 func (self *retryTB) Fatal(args ...any) {
+	self.TB.Helper()
 	self.TB.Log(args...)
 	self.FailNow()
 }
 
 func (self *retryTB) Fatalf(format string, args ...any) {
+	self.TB.Helper()
 	self.TB.Logf(format, args...)
 	self.FailNow()
 }
 
 func (self *retryTB) Skip(args ...any) {
+	self.TB.Helper()
 	self.TB.Log(args...)
 	self.SkipNow()
 }
 
 func (self *retryTB) Skipf(format string, args ...any) {
+	self.TB.Helper()
 	self.TB.Logf(format, args...)
 	self.SkipNow()
 }

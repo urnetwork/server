@@ -531,8 +531,9 @@ func userBot5AttachHeader(daemon *userBot5Daemon, peer *sidecar.Sidecar) (*sidec
 	if _, err := rand.Read(exchangeHash[:]); err != nil {
 		return nil, err
 	}
+	desktopId := daemon.desktop.Sidecar().Identity().SidecarId
 	statement, err := sidecar.NewHarnessAttachOrigin(&sidecar.HarnessAttachOriginArgs{
-		NetworkId: identity.NetworkId, SidecarId: identity.SidecarId, Mode: sidecar.HarnessAttachModeCarried,
+		NetworkId: identity.NetworkId, SidecarId: identity.SidecarId, DeviceSidecarId: desktopId, Mode: sidecar.HarnessAttachModeCarried,
 		ExchangeHash: exchangeHash[:], Origin: sidecar.HarnessPersonOrigin(),
 	})
 	if err != nil {
@@ -544,7 +545,7 @@ func userBot5AttachHeader(daemon *userBot5Daemon, peer *sidecar.Sidecar) (*sidec
 	}
 	state := daemon.desktop.Follower().VerifiedState()
 	header, err := sidecar.VerifyHarnessAttachOrigin(signed, ed25519.PublicKey(state.IdentityKey(identity.SidecarId)), &sidecar.HarnessAttachExpect{
-		NetworkId: daemon.desktop.Sidecar().Identity().NetworkId, SidecarId: identity.SidecarId, ExchangeHash: exchangeHash[:],
+		NetworkId: daemon.desktop.Sidecar().Identity().NetworkId, SidecarId: identity.SidecarId, DeviceSidecarId: desktopId, ExchangeHash: exchangeHash[:],
 	})
 	if err != nil {
 		return nil, err

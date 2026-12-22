@@ -117,6 +117,10 @@ func withProgramShareWorld(t *testing.T, body func(testing.TB, context.Context, 
 		if err := writer.PrepareDirectWrites(ctx); err != nil {
 			t.Fatal(err)
 		}
+		// the note the phone reads to know it opened the desktop's own vault
+		if _, err := first.Sidecar().EvsClient().Repo(vault).Write(ctx, &sidecar.EvsWriteArgs{Path: userBot5VaultPath, Content: strings.NewReader(userBot5VaultNote), Size: int64(len(userBot5VaultNote))}); err != nil {
+			t.Fatal(err)
+		}
 		other, err := second.Sidecar().Record()
 		if err != nil {
 			t.Fatal(err)
