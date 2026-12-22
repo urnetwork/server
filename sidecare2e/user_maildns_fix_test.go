@@ -91,6 +91,8 @@ func newMaildnsFixWorld(t testing.TB, run *userVariantRun, closing *caseClose, a
 		}
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		settings.Dnssec.Sender = defaultWorldInternetSenderSettings()
+		// the check reads each mx host's A and AAAA
+		settings.LbIpv6Router = true
 		// dns.yml with a report host, customers' mail domains, and the lb's address sending with its PTR
 		settings.AdjustDns = func(dnsSettings *dnsservice.DnsSettings) {
 			for _, records := range dnsSettings.RootRecords {

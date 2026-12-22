@@ -151,6 +151,8 @@ func (self *maildnsManagedSettings) configureWorld(settings *WorldSettings) {
 	settings.NetworkCount = 0
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockMxedgePlatform, WorldBlockDns, WorldBlockDnsedge}
 	settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+	// the check reads each mx host's A and AAAA
+	settings.LbIpv6Router = true
 	hosts := *settings.Hosts
 	hosts.CaseTimeout = self.CaseTimeout
 	hosts.MxReportHost, hosts.SmtpReportHost = maildnsManagedReportHost, maildnsManagedReportHost
