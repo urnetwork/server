@@ -381,3 +381,5 @@ user stack default sidecare2e TestE2eUserPar13BusySession
 user stack default sidecare2e TestE2eUserInst8 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst12 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst13 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst9 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst10 tags=sidecar_native_s5
