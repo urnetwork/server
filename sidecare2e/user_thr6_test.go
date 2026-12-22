@@ -36,6 +36,9 @@ const (
 	thr6Notes    = "release-notes"
 	thr6Poster   = "poster-colors"
 
+	// the name Sam gave his laptop
+	thr6Laptop = "sam-laptop"
+
 	// what the person alone may read of a session's words
 	thr6Private = "the walnut drawer"
 	thr6Bump    = "Should I bump the version too?"
@@ -99,6 +102,7 @@ func openThr6Work(ctx context.Context, t testing.TB, desk *thrDesk) *thr6Work {
 	t.Helper()
 	self := &thr6Work{thrDesk: desk, till: desk.clone(ctx, "till", "marc"), site: desk.clone(ctx, "site"), poster: desk.clone(ctx, "poster"), threads: map[string]string{}}
 	desk.host.connect(ctx, desk.desk, "sam")
+	desk.nameDevices(ctx, thr6Laptop, "sam-phone")
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
@@ -458,8 +462,8 @@ func (self *thr6Work) idle(ctx context.Context, t testing.TB) {
 	self.clock.advanceTo(t, self.clock.Now().Add(2*time.Minute))
 	review := self.want(ctx, t, "once the session was idle for an hour", 1, 3)
 	question, group := thrTitleRow(t, review, thr6Bump)
-	if question == nil || group != "waiting" || question.Kind != "question" || question.Next != "answer in the session" || question.WaitsOn != "person" ||
-		!strings.HasPrefix(question.Source, "Codex on ") {
+	if question == nil || group != "repository" || question.Kind != "question" || question.Next != "answer in the session" || question.WaitsOn != "person" ||
+		question.Source != "Codex on "+thr6Laptop {
 		t.Fatalf("Codex's question reads\n%s", thrLeftText(review))
 	}
 	if row, _ := thrBranchRow(t, review, self.site, thr6Notes); row == nil || row.WaitsOn != "person" {
@@ -561,7 +565,7 @@ func (self *thr6Work) endsAsking(ctx context.Context, t testing.TB) {
 	})
 	session.close()
 	review := self.want(ctx, t, "after Codex's session", 1, 5)
-	if row, group := thrTitleRow(t, review, thr6Hours); row == nil || group != "waiting" || !strings.HasPrefix(row.Source, "Codex on ") {
+	if row, group := thrTitleRow(t, review, thr6Hours); row == nil || group != "repository" || row.Source != "Codex on "+thr6Laptop {
 		t.Fatalf("the question Codex ended with reads\n%s", thrLeftText(review))
 	}
 	if passed := self.clock.Now().Sub(before); 10*time.Minute < passed {

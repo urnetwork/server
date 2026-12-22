@@ -493,17 +493,17 @@ func (self *userTeam8People) changeWhatIsSigned(ctx context.Context, t testing.T
 	return rules, &userTeam8Signed{version: version, signerId: self.anaTerminal.Binding.SidecarId}
 }
 
-// Ana revokes Ben's lost laptop at her terminal.
+// Ben revokes the laptop he lost at his terminal, which takes no other member's device: ur admin removes a member.
 func (self *userTeam8People) revokeSpare(ctx context.Context, t testing.TB) {
 	t.Helper()
 	spareId := self.benSpare.Sidecar().Identity().SidecarId
 	self.team.Retire(self.benSpare)
-	revoking := self.anaTerminal.Terminal(ctx, t, "devices", "revoke", spareId.String())
+	revoking := self.benTerminal.Terminal(ctx, t, "devices", "revoke", spareId.String())
 	revoking.Await("Revoke it?")
 	revoking.Await("[y/N] ")
 	revoking.Answer("yes")
 	revoking.Finish()
-	self.did(ctx, t, self.signedBy("Ana revokes Ben's lost laptop", "config.sidecar_revoke", self.anaTerminal.Binding.SidecarId, server.Id(spareId)))
+	self.did(ctx, t, self.signedBy("Ben revokes his lost laptop", "config.sidecar_revoke", self.benTerminal.Binding.SidecarId, server.Id(spareId)))
 }
 
 // Gil pages through the log on his phone. It names every act once, in order, under who did it, and no address, and its
@@ -682,6 +682,9 @@ type userTeam8RecordRow struct {
 func (self *userTeam8People) checkBensNextRun(ctx context.Context, t testing.TB) {
 	t.Helper()
 	privateTitle, _ := checkTeamAuditRecord(ctx, t, self.team, self.ana, self.ben, self.gilLaptop, false)
+	const kind = "a session's title"
+	self.closing.settings.Privacy.UnshownKindReasons[kind] = "it is in Ben's own vault, and the case reads what Gil is shown, which must not hold it"
+	self.closing.Plant(self.closing.currentCapture(), kind, privateTitle)
 	mcp, _, _, closeMcp := userCalendarMcp(ctx, t, self.gilLaptop)
 	defer closeMcp()
 	var page struct {

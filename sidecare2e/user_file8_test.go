@@ -59,6 +59,7 @@ func TestE2eUserFile8(t *testing.T) {
 	}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
 		reach.useModels(t, models)
 		desk, closing := reach.desk, reach.closing
+		reach.keepHistory(t)
 		closing.Plant(closing.currentCapture(), "a prompt", userFile8NotesPrompt)
 
 		// the other computer of Dana's writes the repo, so the laptop has read none of its files
@@ -86,7 +87,7 @@ func TestE2eUserFile8(t *testing.T) {
 		desk.script(userToolPlanned(t,
 			userFileStep(&computetest.ScriptedMatch{UserText: scrape}, userToolScriptedCall(t, "fetch", sidecar.WebFetchToolName, map[string]any{"url": userFile8PageUrl, "parts": []string{sidecar.WebFetchPartText}})),
 			userFileStep(&computetest.ScriptedMatch{ToolCallId: "fetch", ToolResultText: userFile8PageText},
-				userToolScriptedCall(t, "save", sidecar.HarnessToolEvsWrite, map[string]any{"repo": app.id.String(), "path": userFile8ScrapePath, "content": userFile8PageText + "\n", "message": "Save the page"})),
+				userToolScriptedCall(t, "save", sidecar.HarnessToolEvsWrite, map[string]any{"repo": app.id.String(), "path": userFile8ScrapePath, "content": userFile8PageText + "\n", "base_version": 0, "message": "Save the page"})),
 			userFileSays(&computetest.ScriptedMatch{ToolCallId: "save", ToolResultText: "written"}, "Saved."),
 		)...)
 		if turn := desk.prompt(ctx, scraper, scrape); turn.call(t, "save").failed || !scraper.Run().Tainted() {

@@ -653,7 +653,7 @@ func startUserRecordApprovalWake(ctx context.Context, t testing.TB, world *World
 		t.Fatalf("lease Dana's approval notices: %v", err)
 	}
 	host := world.T3().Host()
-	vendor := sidecartest.NewFakeWakeVendor(pushservice.WakePlatformApns, host.ClockOrReal())
+	vendor := newCaseWakeVendor(world, pushservice.WakePlatformApns)
 	wake := &userRecordApprovalWake{
 		redis: host.Redis, clientId: connect.Id(phone.Core().Identity().ClientId), token: token, vendor: vendor,
 		settled: make(chan *pushservice.WakeSettled, 64),

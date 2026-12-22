@@ -587,8 +587,9 @@ func help1Private(t testing.TB, what string, data []byte) {
 	}
 }
 
-// Holds that a log bundle the workspace was sent names the daemon's start and holds none of what was planted.
-func help1Bundle(t testing.TB, what string, compressed []byte) *sidecar.SupportLogBundleDocument {
+// Holds that a log bundle the workspace was sent names event, as "component.code", which its computer logged, and holds
+// none of what was planted.
+func help1Bundle(t testing.TB, what string, compressed []byte, event string) *sidecar.SupportLogBundleDocument {
 	t.Helper()
 	document, err := sidecar.SupportLogBundleOpen(compressed, sidecar.DefaultSupportSettings().BundleMaxByteCount)
 	if err != nil {
@@ -599,10 +600,10 @@ func help1Bundle(t testing.TB, what string, compressed []byte) *sidecar.SupportL
 		t.Fatal(err)
 	}
 	help1Private(t, what, encoded)
-	if !slices.ContainsFunc(document.Events, func(event *sidecar.SupportLogBundleEvent) bool {
-		return event.Component == "daemon" && event.Code == "started"
+	if !slices.ContainsFunc(document.Events, func(logged *sidecar.SupportLogBundleEvent) bool {
+		return logged.Component+"."+logged.Code == event
 	}) {
-		t.Fatalf("%s does not name the daemon's start: %s", what, encoded)
+		t.Fatalf("%s does not name %s: %s", what, event, encoded)
 	}
 	return document
 }

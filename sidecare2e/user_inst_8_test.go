@@ -319,6 +319,6 @@ func TestE2eUserInst8(t *testing.T) {
 			draws:      map[string]int64{sidecar.QuotaMeterEvs: int64(len(script.Prompt))},
 			statements: []string{"sidecar_admit by first device", "sidecar_admit by phone", "repo_create(vault) by first device", "sidecar_admit by phone"},
 		})
-		expectInst7KeptAuthKeys(ctx, t, closing, 2)
+		expectInst7KeptAuthKeys(ctx, t, 2)
 	})
 }
