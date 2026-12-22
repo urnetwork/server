@@ -22,8 +22,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/miekg/dns"
+
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/dnsservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 
@@ -311,8 +314,7 @@ func TestDnsRecordsRefusesInOrder(t *testing.T) {
 				status: http.StatusBadRequest, code: sidecar.DnsApiCodeInvalid,
 			},
 			{
-				// the zone's own set comes to be in this write, and is the system's all the same
-				name:     "the apex's TXT as a zone's first write",
+				name:     "a TXT at the apex, where the system's SPF is",
 				standing: sidecar.AbuseStandingStandard, verified: true,
 				request: func(world *testDnsRecordsWorld) *sidecar.DnsRecordsRequest {
 					return testDnsUpsert(world.apex, "TXT", `"site-verification=1"`)
@@ -394,6 +396,35 @@ func TestDnsRecordsRefusesInOrder(t *testing.T) {
 			if world.serial(t, ctx) != serial {
 				t.Errorf("%s: a refusal wrote", c.name)
 			}
+		}
+	})
+}
+
+// A label from before its zone was drawn with it gets the zone's set in its first write, which may not take the place of
+// the set's own SPF at the apex: refused, nothing lands, and the next write makes the zone whole.
+func TestDnsRecordsFirstWriteKeepsTheSystemsApex(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		world := newTestDnsRecordsWorld(t, ctx, sidecar.AbuseStandingStandard, true)
+		server.Tx(ctx, func(tx server.PgTx) {
+			for _, table := range []string{"network_dns_record", "network_dns_zone"} {
+				server.RaisePgResult(tx.Exec(ctx, `DELETE FROM `+table+` WHERE network_id = $1`, world.networkId))
+			}
+		})
+		serial := world.serial(t, ctx)
+		_, err := world.write(ctx, testDnsUpsert(world.apex, "TXT", `"site-verification=1"`))
+		if apiError := testDnsApiError(t, err); apiError.Status != http.StatusBadRequest || !strings.Contains(err.Error(), "is the system's") {
+			t.Fatalf("a first write took the apex's TXT: %v", err)
+		}
+		if world.serial(t, ctx) != serial {
+			t.Fatal("the refusal wrote")
+		}
+		if _, err := world.write(ctx, testDnsUpsert("alpha."+world.apex, "TXT", `"a"`)); err != nil {
+			t.Fatal(err)
+		}
+		set := testDnsSnapshotRows(t, ctx, world.root)[dnsservice.DnsRecordKey{Owner: world.apex, Type: dns.TypeTXT}]
+		if len(set.Rdata) != 1 || set.Rdata[0] != `"v=spf1 -all"` {
+			t.Fatalf("the zone's first set holds %+v at its apex", set)
 		}
 	})
 }
