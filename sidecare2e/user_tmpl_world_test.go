@@ -73,7 +73,11 @@ func withTmplWorld(t *testing.T, name string, store sidecart3.T3WorldStore, repo
 		defer cancel()
 		self := &tmplWorld{World: world, directory: directory, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())},
 			host: newTemplateHost(t, tmplModel, repositories)}
-		network, err := world.AddNetwork(ctx, name, 2, self.configure)
+		add := world.AddNetwork
+		if store == sidecart3.T3WorldStoreLocal {
+			add = world.AddNetworkBeforeMove
+		}
+		network, err := add(ctx, name, 2, self.configure)
 		if err != nil {
 			t.Fatal(err)
 		}
