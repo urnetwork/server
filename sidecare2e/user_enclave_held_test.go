@@ -33,6 +33,7 @@ func TestE2eUserEnc3Held(t *testing.T) {
 			written = "It is written."
 		)
 		desk := world.desk
+		world.registerAgents(ctx, t)
 		calendar := keepUserTool3(ctx, t, world.userToolWorld, startUserToolServices(t, world.public))
 		calendar.saveOnPhone(userTool3Label, userCalendarPassword, "Personal")
 		if err := calendar.writeInApp(userTool3Label, "", &userTool3Event{Uid: "fitting@tailor.example", Title: invited,

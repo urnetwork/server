@@ -92,6 +92,8 @@ func TestE2eUserEnc1(t *testing.T) {
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const name, second, exit = "atlas-bench", "night-bench", "kitchen"
 		desk, rooms, meter := world.desk, world.enclaves.rooms, newUserImportMeter(t, world.userImportRoomWorld)
+		// the bot tab's first run, which opens the repo her agents share: an enclave may not (DESIGN-COMPUTE §20.4)
+		world.registerAgents(ctx, t)
 
 		// 1. She sees what there is and what it costs. Not now on the provider's disclosure leaves nothing behind.
 		if offers := desk.mustRun(ctx, "enclave", "create", "--machines"); !strings.Contains(offers, sidecar.EnclaveProviderCathedral+"  "+enclaveWorldShape) ||
@@ -165,7 +167,7 @@ func TestE2eUserEnc1(t *testing.T) {
 				}
 			}
 		}
-		if text, err := os.ReadFile(room.path("work/lily")); err != nil || strings.TrimSpace(string(text)) != "lily-42" {
+		if text, err := os.ReadFile(room.path("lily")); err != nil || strings.TrimSpace(string(text)) != "lily-42" {
 			t.Errorf("her shell worked outside the container: %q, %v", text, err)
 		}
 		if ran := room.system.rootRuns(); len(ran) != 1 || !strings.Contains(sessions["root"].output, room.system.guest) {
