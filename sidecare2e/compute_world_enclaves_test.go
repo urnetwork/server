@@ -195,6 +195,11 @@ func attachComputeEnclaveWorld(t testing.TB, world *computeLedgerWorld, apiOrigi
 	return self
 }
 
+// What an hour of the shape costs a person: Cathedral's price with the price list's 1.20 markup.
+func (self *computeEnclaveWorld) hourNanoUsd() int64 {
+	return self.cathedral.Templates[0].HourNanoUsd / 10 * 12
+}
+
 // Signs a policy with Cathedral's as-offered disclosure in effect and seats its tickets.
 func (self *computeEnclaveWorld) signPolicy() {
 	self.t.Helper()
@@ -378,7 +383,7 @@ func (self *enclaveWorldAuthority) EnclaveOffer(ctx context.Context, caller *com
 			ShapeId: template.ShapeId, Label: sidecar.ComputeLabelNone, VcpuCount: template.VcpuCount, MemoryByteCount: template.MemoryByteCount,
 			DiskByteCount: template.DiskGib * 1024 * 1024 * 1024, HourNanoGamma: template.HourNanoUsd,
 		},
-		PricePerHourNanoUsd: enclaveWorldHourNanoUsd, Tier: "pro", Egress: sidecar.EnclaveEgressAuto,
+		PricePerHourNanoUsd: self.world.hourNanoUsd(), Tier: "pro", Egress: sidecar.EnclaveEgressAuto,
 	}, ctx.Err()
 }
 
@@ -1046,7 +1051,7 @@ func (self *enclaveSponsor) requireRunning(ctx context.Context, enclaveId sideca
 	}
 	record := self.world.record(ctx, self.networkId(), target)
 	if record == nil || record.State != protocol.EnclaveState_ENCLAVE_STATE_RUNNING || record.SponsorSidecarId != self.device.Sidecar().Identity().SidecarId ||
-		record.PricePerHourNanoUsd != enclaveWorldHourNanoUsd || record.VmGone {
+		record.PricePerHourNanoUsd != self.world.hourNanoUsd() || record.VmGone {
 		t.Fatalf("incarnation %d at the broker: %+v", incarnation, record)
 	}
 	if room := self.world.rooms.of(target.SidecarId); room == nil || room.id != record.VmId {
@@ -1130,7 +1135,7 @@ func (self *enclaveSponsor) awaitState(ctx context.Context, enclaveId sidecar.Id
 
 // See sidecar.EnclaveShapeSource.
 func (self *enclaveSponsor) EnclaveShapes(ctx context.Context) ([]*sidecar.EnclaveShape, error) {
-	return []*sidecar.EnclaveShape{{Provider: sidecar.EnclaveProviderCathedral, ShapeId: enclaveWorldShape, HourNanoUsd: enclaveWorldHourNanoUsd}}, ctx.Err()
+	return []*sidecar.EnclaveShape{{Provider: sidecar.EnclaveProviderCathedral, ShapeId: enclaveWorldShape, HourNanoUsd: self.world.hourNanoUsd()}}, ctx.Err()
 }
 
 // See sidecar.EnclaveIndexerQuoteHost: these tests launch agents' enclaves alone.
@@ -1140,7 +1145,7 @@ func (self *enclaveSponsor) QuoteIndexer(ctx context.Context, networkId sidecar.
 
 func (self *enclaveSponsor) Quote(ctx context.Context, review sidecar.EnclaveLaunchReview) (sidecar.EnclaveLaunchQuote, error) {
 	return sidecar.EnclaveLaunchQuote{
-		Provider: sidecar.EnclaveProviderCathedral, HourNanoUsd: enclaveWorldHourNanoUsd, StoppedIncarnation: review.Incarnation - 1, Store: review.Store,
+		Provider: sidecar.EnclaveProviderCathedral, HourNanoUsd: self.world.hourNanoUsd(), StoppedIncarnation: review.Incarnation - 1, Store: review.Store,
 	}, ctx.Err()
 }
 

@@ -387,6 +387,9 @@ func (self *userImportRoom) observe(target sidecar.EnclaveLifecycleTarget, perio
 	if self.target != target || self.install == nil || self.runId == (sidecar.Id{}) {
 		return nil, errors.New("the room runs no such import")
 	}
+	if self.room.state() == "deleted" {
+		return self.stoppedWithLock(period), nil
+	}
 	run, err := self.room.guest.Sidecar().Runs()
 	if err != nil {
 		return nil, err
