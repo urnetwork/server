@@ -153,6 +153,7 @@ func TestE2eUserAttach3(t *testing.T) {
 		if !strings.Contains(removed, "revoked    grant ") || strings.Contains(strings.ToLower(removed), "mail") {
 			t.Fatalf("the uninstall says:\n%s", removed)
 		}
+		world.closing.Screens().Says("laptop", "ur uninstall claude --gateway", "revoked    grant ", attach3Sealed+plain.seal.ConfigSha256)
 		if after := laptop.cli.status(t, ctx); after.Listener.Serving || len(after.Grants.Grants) != 0 {
 			t.Fatalf("taking the gateway out left %+v", after)
 		}
@@ -212,6 +213,7 @@ func TestE2eUserAttach3(t *testing.T) {
 		if !strings.Contains(output, "kept: changed since ur wrote it") || !strings.Contains(output, edited) {
 			t.Fatalf("the uninstall does not name the skill it keeps:\n%s", output)
 		}
+		world.closing.Screens().Says("laptop", "ur uninstall claude", "kept: changed since ur wrote it", edited)
 		world.requireHome(t, "ur uninstall claude", edited)
 		if kept, err := os.ReadFile(edited); err != nil || string(kept) != string(content) {
 			t.Fatalf("Dana's skill reads %q: %v", kept, err)
@@ -316,6 +318,11 @@ func requireAttach3Resend(t testing.TB, ctx context.Context, world *inst7Gateway
 	if err != nil || info.Version != 1 || held.String() != attach3Content {
 		t.Fatalf("the phone reads the note as %q at version %+v: %v", held.String(), info, err)
 	}
+	// one for the broken stream with its resend, one for the turn after the tool
+	world.closing.Effects().Did(inst7CallEffect, attach3Session)
+	world.closing.Effects().Did(inst7CallEffect, attach3Session)
+	world.closing.Screens().Showed("laptop", "the answer after the broken stream", ended.Answer)
+	world.closing.Screens().Says("laptop", "the answer after the broken stream", attach3Closing)
 	run := world.runs(t, ctx)[attach3Session]
 	if run == nil || len(run.Calls) != 2 {
 		t.Fatalf("the session's run holds %+v", run)
