@@ -374,7 +374,8 @@ func (self *teeComputeWorld) requireNothingSent(ctx context.Context, caller *dir
 	self.heldDirect(ctx, caller, 0)
 }
 
-// Binds the member replica of each caller's record, and gives the first's record and the last's reader.
+// Binds the member replica of each caller's record, and gives the first's record and the last's reader. The first's
+// record reads its vault's head before any run: a run whose first entries wait in the spool records no model call at all.
 func (self *teeComputeWorld) bindRecords(callers []*directComputeCaller) (*sidecar.SidecarRecord, *sidecar.RecordReader) {
 	self.t.Helper()
 	records := make([]*sidecar.SidecarRecord, 0, len(callers))
@@ -388,6 +389,9 @@ func (self *teeComputeWorld) bindRecords(callers []*directComputeCaller) (*sidec
 			self.t.Fatal(err)
 		}
 		records = append(records, record)
+	}
+	if err := records[0].PrepareDirectWrites(self.t.Context()); err != nil {
+		self.t.Fatal(err)
 	}
 	return records[0], records[len(records)-1].Reader()
 }

@@ -188,10 +188,12 @@ func runPar17Charges(t *testing.T) {
 		if held, err := sam.policyDevice.Gate.PolicyCurrent(); err != nil || !bytes.Equal(signed.Document, held.Document()) {
 			t.Fatalf("the laptop did not take the signed test policy: %v", err)
 		}
+		// a run takes its session's claim in the member's own vault before it starts
+		prepareUserBotFileRecord(ctx, t, sam.device.Sidecar())
 		desk := newParDesk(t, ctx, executable, sam.device.Sidecar())
 		desk.cli.confirm(t, ctx, "Send the run transcript to", "harness", "mentor", par17PaidMentor, "--default")
 		agent, workspace := desk.agent(t, map[string]any{"name": "sam-paid", "model": userPolicyTee, "tools": []string{sidecar.AgentToolWorkPlan}})
-		events, closeEvents := desk.watch(ctx, agent)
+		events, closeEvents := desk.watch(t, ctx, agent)
 		defer closeEvents()
 		if err := desk.view.Prompt(agent.Id().String(), prompt); err != nil {
 			t.Fatal(err)

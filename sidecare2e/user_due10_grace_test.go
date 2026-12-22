@@ -338,9 +338,14 @@ func (self *due6Desk) schedule(ctx context.Context, t testing.TB, program *sidec
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
-		t.Fatalf("save the program: %v", err)
-	}
+	awaitPassiveVaultT3(t, ctx, "the saved program", func(ctx context.Context) (bool, error) {
+		_, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true})
+		if errors.Is(err, sidecar.ErrProgramJournalUnavailable) {
+			// the run before it wrote its last entry while this version was signed, and nothing was saved: its writer saves it again
+			return false, nil
+		}
+		return err == nil, err
+	})
 	if err := self.record.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}

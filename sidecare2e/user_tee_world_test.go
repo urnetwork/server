@@ -1017,10 +1017,31 @@ func (self *userTeeWorld) newPerson(ctx context.Context, name string, network *W
 	self.t.Helper()
 	person := &userTeePerson{world: self, name: name, network: network, device: network.Owner(), running: network.Owner().Sidecar()}
 	person.vaultId, person.writer, person.reader = gatewaySessionRecords(self.t, ctx, self.World, network)
+	person.runRecords(ctx)
 	person.open(ctx)
 	return person
 }
 
+// Runs each of the person's devices' records as its daemon's follower does, and waits until the laptop's has read the
+// vault's head: a run that starts before then keeps its entries in the spool and records none of its model calls.
+func (self *userTeePerson) runRecords(ctx context.Context) {
+	self.world.t.Helper()
+	for _, client := range self.network.Clients {
+		running := client.Sidecar()
+		record, err := running.Record()
+		if err == nil {
+			_, err = running.AddComponent(sidecar.NewRecordComponent(record))
+		}
+		if err != nil {
+			self.world.t.Fatalf("run the record of %s: %v", client.Name, err)
+		}
+	}
+	if err := self.writer.PrepareDirectWrites(ctx); err != nil {
+		self.world.t.Fatalf("read the head of %s's vault: %v", self.name, err)
+	}
+}
+
+// A device as directComputeWorld configures it, on the seller's clock, trusting the stand-in seller's evidence.
 func (self *userTeeWorld) configureTeeDevice(name string, settings *sidecar.SidecarSettings) {
 	self.configureDirectDevice(name, settings)
 	settings.Clock = self.seller.clock
