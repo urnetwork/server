@@ -246,7 +246,7 @@ func TestE2eUserPar6(t *testing.T) {
 	run := parStockRunFor(t, "PAR-6")
 	settings := defaultParStackSettings()
 	clock := newParClock()
-	settings.Laptop = func(core *sidecar.SidecarSettings) { core.Clock = clock }
+	settings.Clock = clock
 	withParStack(t, settings, func(t testing.TB, ctx context.Context, stack *parStack) {
 		parChildrenAnswer(ctx, t, stack, run)
 		run.checkpoint(ctx, t, stack, func() { parBackstop(ctx, t, stack) })

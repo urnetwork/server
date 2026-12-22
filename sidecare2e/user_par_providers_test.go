@@ -82,8 +82,8 @@ func newParSeller(t testing.TB, clock *directFixtureClock, signer *directFixture
 	return &directFixtureSeller{id: id, provider: provider}
 }
 
-// The direct world's changes: the sellers, the policy's figures and texts, and the laptop's clock and local model.
-func parSellerExtension(t testing.TB, clock *parClock, engine *parEngine) *directComputeExtension {
+// The direct world's changes: the sellers, the policy's figures and texts, and the laptop's local model.
+func parSellerExtension(t testing.TB, engine *parEngine) *directComputeExtension {
 	return &directComputeExtension{
 		balanceMicroUsd: parSellerBalance,
 		provider: func(args *computetest.FakeInferenceProviderArgs) {
@@ -131,7 +131,6 @@ func parSellerExtension(t testing.TB, clock *parClock, engine *parEngine) *direc
 		},
 		device: func(core *sidecar.SidecarSettings) {
 			core.UserRoot = userStoreLabelRoot
-			core.Clock = clock
 		},
 	}
 }
@@ -151,7 +150,7 @@ func (self *parRemote) sellers() *parSellers {
 }
 
 // Runs a case with Dana's laptop, its daemon and her two surfaces over the compute world open makes.
-func withParRemote(t *testing.T, timeout time.Duration, open func(ctx context.Context, ledger *computeLedgerWorld, clock *parClock, engine *parEngine) *parRemote,
+func withParRemote(t *testing.T, timeout time.Duration, open func(ctx context.Context, ledger *computeLedgerWorld, engine *parEngine) *parRemote,
 	run func(t testing.TB, ctx context.Context, remote *parRemote)) {
 	t.Helper()
 	requireUserSdkFixture(t)
@@ -161,12 +160,20 @@ func withParRemote(t *testing.T, timeout time.Duration, open func(ctx context.Co
 	}
 	executable, binDir := parExecutable(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world := newComputeLedgerWorld(t)
+		clock, engine := newParClock(), newParEngine(t, []*sidecar.InferManifestModel{parModel("par", 200*1024)})
+		// newComputeLedgerWorld's world with the laptop on the case's clock, which only the world's settings can give it
+		settings := DefaultWorldSettings()
+		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		configureComputeLedgerWorld(settings, "")
+		settings.T3.Sidecar.DeviceClock = clock
+		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer world.Close()
+		if err := world.Start(worldBlockComputeLedger); err != nil {
+			t.Fatalf("start compute: %v", err)
+		}
 		ctx, cancel := world.StepContext(t.Context(), timeout)
 		defer cancel()
-		clock, engine := newParClock(), newParEngine(t, []*sidecar.InferManifestModel{parModel("par", 200*1024)})
-		remote := open(ctx, world, clock, engine)
+		remote := open(ctx, world, engine)
 		remote.clock = clock
 		if err := remote.caller.InstallOnDevice(); err != nil {
 			t.Fatal(err)
@@ -190,8 +197,8 @@ func withParRemote(t *testing.T, timeout time.Duration, open func(ctx context.Co
 // Runs the case over the three sellers.
 func withParSellers(t *testing.T, timeout time.Duration, run func(t testing.TB, ctx context.Context, sellers *parSellers)) {
 	t.Helper()
-	withParRemote(t, timeout, func(ctx context.Context, ledger *computeLedgerWorld, clock *parClock, engine *parEngine) *parRemote {
-		extension := parSellerExtension(ledger.t, clock, engine)
+	withParRemote(t, timeout, func(ctx context.Context, ledger *computeLedgerWorld, engine *parEngine) *parRemote {
+		extension := parSellerExtension(ledger.t, engine)
 		// the same model is listed in a TEE too, under another label, and no case here may call it
 		sellers := extension.policy
 		extension.policy = func(policy *sidecar.ComputePolicy) {
