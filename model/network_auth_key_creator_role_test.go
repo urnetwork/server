@@ -15,6 +15,7 @@ package model
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"testing"
 
@@ -265,6 +266,68 @@ func TestADemotedAdminsPreApprovedKeyIsRefused(t *testing.T) {
 		connect.AssertEqual(t, again.ApprovalState, NetworkEnrollApprovalStateApproved)
 		connect.AssertEqual(t, self.appendedCount, 2)
 		connect.AssertEqual(t, readTeamEnrollKeyUseCount(t, self.ctx, authKeyId), 2)
+	})
+}
+
+// The device a pre-approved key enrolled files its own admission only while the key's creator still holds the key: an
+// Admin's may, not once a signed AdminSet demoted the Admin, again once promoted back, and never once the creator is
+// removed. It is asked at the filing, whatever the role was when the device enrolled.
+func TestADemotedAdminsPreApprovedDeviceFilesNoAdmission(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newCreatorRoleTeam(t)
+		bearer, _ := newTeamEnrollAuthKey(t, self.creatorSession, &CreateAuthKeyArgs{Tags: []string{teamEnrollTagHex}, PreApproved: true, Ephemeral: true})
+		result, err := self.enroll(t, bearer, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record := testSidecarBindingRecord(t, self.networkId, server.NewId(), testSidecarKey(t), 1)
+		record.ClientId = result.ClientId
+		if outcome, _ := BindSidecarIdentity(self.ctx, record, server.NowUtc()); outcome != SidecarBindAppended {
+			t.Fatalf("the binding: %v", outcome)
+		}
+		tagId, err := hex.DecodeString(teamEnrollTagHex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		admitBytes, err := proto.Marshal(&protocol.SidecarAdmit{
+			NetworkId:         sidecar.Id(self.networkId).Bytes(),
+			SidecarId:         sidecar.Id(record.SidecarId).Bytes(),
+			IdentityPublicKey: record.IdentityPublicKey,
+			TagIds:            [][]byte{tagId},
+			Ephemeral:         true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		delegationId, keyId := sha256.Sum256([]byte("synthetic delegation")), sha256.Sum256([]byte("synthetic delegation key"))
+		signed, err := proto.Marshal(&bridge.Signed{
+			Type:     uint32(bridge.SignedType_SIGNED_SIDECAR_ADMIT),
+			SignerId: delegationId[:],
+			KeyId:    keyId[:],
+			Body:     admitBytes,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireFiles := func(when string, want bool) {
+			t.Helper()
+			if files, err := ClientFilesOwnAdmission(self.ctx, self.networkId, result.ClientId, signed); err != nil || files != want {
+				t.Errorf("%s the device files its admission: %t (%v), want %t", when, files, err, want)
+			}
+		}
+		requireFiles("while the creator is an Admin", true)
+		if files, err := ClientFilesOwnAdmission(self.ctx, server.NewId(), result.ClientId, signed); err != nil || files {
+			t.Errorf("the device files into another network: %t (%v)", files, err)
+		}
+		self.setCreatorAdmin(t, false)
+		requireFiles("once the creator is a Member", false)
+		self.setCreatorAdmin(t, true)
+		requireFiles("once the creator is an Admin again", true)
+		self.land(t, bridge.SignedType_SIGNED_MEMBER_REVOKE, &bridge.MemberRevoke{
+			Header:   self.world.Header(),
+			MemberId: sidecar.Id(self.creator.MemberId).Bytes(),
+		})
+		requireFiles("once the creator is removed", false)
 	})
 }
 
