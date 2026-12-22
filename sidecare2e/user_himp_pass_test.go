@@ -620,10 +620,11 @@ func measureHimp2(t *testing.T, name string, pins harnessbench.Provenance, slip 
 		for _, pair := range report.Measurement.Pairs {
 			measured += pair.Base.SpentNanoUsd + pair.Candidate.SpentNanoUsd
 		}
-		if report.Sessions != 3 || report.Probes != 2 || measured == 0 || measured != report.Measurement.SpentNanoUsd {
-			t.Errorf("%s counts %d sessions, %d probes and %d nano-USD of measuring, and its runs spent %d", name, report.Sessions, report.Probes, report.Measurement.SpentNanoUsd, measured)
+		if report.Sessions != 3 || report.Probes != 2 || len(bench.probes) != 2 || measured == 0 || measured != report.Measurement.SpentNanoUsd {
+			t.Fatalf("%s counts %d sessions, %d probes and %d nano-USD of measuring, and its runs spent %d", name, report.Sessions, report.Probes, report.Measurement.SpentNanoUsd, measured)
 		}
-		himpLines(t, report, fmt.Sprintf("Protocol spend: 3 sessions and 2 probes, $%.4f", float64(report.ProtocolNanoUsd)/1e9),
+		probed := bench.probes[0].run.spent + bench.probes[1].run.spent
+		himpLines(t, report, fmt.Sprintf("Protocol spend: 3 sessions, $%.4f, and 2 probes, $%.4f", float64(report.ProtocolNanoUsd)/1e9, float64(probed)/1e9),
 			fmt.Sprintf("Measuring, apart from it: 120 runs on the held-out tasks, $%.4f", float64(measured)/1e9))
 		bench.check(t, report)
 		*measure = himpMeasure{bench: bench, pass: pass, report: report}
