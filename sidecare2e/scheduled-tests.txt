@@ -301,6 +301,7 @@ user stack default sidecare2e TestE2eUserTmpl10
 user stack default sidecare2e TestE2eUserTmpl10Guardrails
 user stack default sidecare2e TestE2eUserTmpl7Refused
 user stack default sidecare2e TestE2eUserTmpl9Update
+user stack default sidecare2e TestE2eUserCache3
 user stack default sidecare2e TestE2eUserCache3Redaction
 user stack default sidecare2e TestE2eUserCache4
 user stack default sidecare2e TestE2eUserCache5
