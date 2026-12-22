@@ -650,8 +650,8 @@ func TestE2eUserTmpl17(t *testing.T) {
 		world.expireDue(ctx, t, api.Schedule, tmpl17Trigger)
 		reported(ctx, t)
 		world.awaitSchedule(ctx, t, api.Program, "the schedule still to wait past its due time", held)
-		if runs, _ := world.host.ran("acme/api", ""); len(runs) != 1 || len(world.host.delivered("acme/api")) != 1 {
-			t.Fatalf("a run started before the update's approval: %+v", runs)
+		if versions := world.host.scheduled("acme/api", "golangci-lint"); !slices.Equal(versions, []string{before}) || len(world.host.delivered("acme/api")) != 1 {
+			t.Fatalf("a run started before the update's approval: golangci-lint ran at %v", versions)
 		}
 
 		// approved, the first run moves the checks in a pull request of their own, with no fix
@@ -671,11 +671,12 @@ func TestE2eUserTmpl17(t *testing.T) {
 		if moved.Program.Template.Version != "1.1" || world.page(t, api.Program).TemplateUpdate != nil || len(world.waiting(ctx, t)) != 0 {
 			t.Fatalf("the updated program is at %s, or something still waits", moved.Program.Template.Version)
 		}
-		if runs, _ := world.host.ran("acme/api", ""); len(runs) != 1 {
-			t.Fatalf("the run that waited started beside the update's own: %+v", runs)
+		// the Monday that waited may start now, and then only as 1.1
+		if versions := world.host.scheduled("acme/api", "golangci-lint"); versions[0] != before || slices.Contains(versions[1:], before) || len(world.host.delivered("acme/api")) != 2 {
+			t.Fatalf("after the update golangci-lint ran at %v, over %d deliveries", versions, len(world.host.delivered("acme/api")))
 		}
-		if runs, _ := world.host.ran("acme/web", ""); len(runs) != 0 || len(world.host.delivered("acme/web")) != 1 {
-			t.Fatal("the copy she changed ran under the approval of the one she installed")
+		if versions := world.host.scheduled("acme/web", "golangci-lint"); len(versions) != 0 || len(world.host.delivered("acme/web")) != 1 {
+			t.Fatalf("the copy she changed ran under the approval of the one she installed: golangci-lint at %v", versions)
 		}
 		qualification.checkpoint(t, world.World)
 		qualification.finish(t)
