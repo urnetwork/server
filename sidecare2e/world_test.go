@@ -308,6 +308,8 @@ type WorldSettings struct {
 	// Changes the world's dns.yml, which the dns blocks start with and World.StartDnsHosts gives api: a report host,
 	// sending addresses, a reverse zone. nil leaves the harness's.
 	AdjustDns func(settings *dnsservice.DnsSettings)
+	// What tlsedge binds paying visitors on. nil: a block with no charge keys mounted, which binds none.
+	TlsEdgeCharge *worldTlsEdgeCharge
 	// Extra lines indented under sidecar in sidecar.yml. Defaults declare the authorization features of the shared
 	// build. A scenario can replace these lines to model a different feature declaration.
 	SidecarYamlLines []string
