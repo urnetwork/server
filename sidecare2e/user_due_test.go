@@ -632,7 +632,9 @@ func TestE2eUserDue3(t *testing.T) {
 		done := plan.with(map[string]string{"1": "done", "2": "doing"})
 		write := script.begun(t, "Now the comparison.", dueWrite(t, "fix", dueLoginPath, dueLoginFixed), dueCall(t, "fixed", "work_plan", done))
 		fix.stall.Release()
-		script.request(ctx, t, write)
+		if launched := dueAnswer(t, script.request(ctx, t, write), "check"); !strings.Contains(launched, `"launched"`) {
+			t.Fatalf("the first pass's own child answered %q", launched)
+		}
 		checkChild := agent.child(ctx, t, "check")
 		agent.await(ctx, t, "the pass-1 child's wait for a core", func(event *sidecar.HarnessEvent) bool { return dueCoreWait(event, checkChild) })
 		if look.taken() {
@@ -3633,9 +3635,30 @@ func (self *dueAgent) await(ctx context.Context, t testing.TB, what string, foun
 		select {
 		case <-changed:
 		case <-ctx.Done():
-			t.Fatalf("wait for %s: %v", what, ctx.Err())
+			t.Fatalf("wait for %s: %v, after\n%s", what, ctx.Err(), dueTrail(received))
 		}
 	}
+}
+
+// What a run's agents did, for a failure to read: each event with its agent, and a wait or an end with its cause.
+func dueTrail(received []*sidecar.HarnessEvent) string {
+	var trail strings.Builder
+	for _, event := range received {
+		if event.Type == sidecar.HarnessEventMessageUpdate || event.Type == sidecar.HarnessEventWorkUpdate {
+			continue
+		}
+		fmt.Fprintf(&trail, "%s %s", event.Agent, event.Type)
+		if wait := event.Wait(); wait != nil {
+			fmt.Fprintf(&trail, " %s %s %q", wait.Phase, wait.Row, wait.On)
+		}
+		for _, name := range []string{"name", "child", "toolName", "isError", "stopReason", "errorMessage"} {
+			if value := event.Field(name); len(value) != 0 {
+				fmt.Fprintf(&trail, " %s %s", name, value)
+			}
+		}
+		trail.WriteByte('\n')
+	}
+	return trail.String()
 }
 
 // The plan's steps on the run's card, by id.
