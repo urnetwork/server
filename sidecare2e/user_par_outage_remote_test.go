@@ -119,6 +119,7 @@ func runPar15Remote(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		parDeskExplain(t, model)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		world, space := newUserSdkWorld(t)
 		defer world.Close()
