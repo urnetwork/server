@@ -66,9 +66,10 @@ func TestE2eUserDue24(t *testing.T) {
 		for _, host := range world.hosts {
 			world.links.join(t, host.device.Sidecar())
 		}
-		dana := newDueHostView(t, "laptop", laptop.openDesk(ctx, t, "due24-laptop").app)
+		desk := laptop.openDesk(ctx, t, "due24-laptop")
+		desk.skipReview(ctx, t)
+		dana := newDueHostView(t, "laptop", desk.app)
 		dana.registerKey(t)
-		dana.skipReview(t)
 		dana.manage(t, build1)
 		app := newDueHostView(t, "build1", build1.openDesk(ctx, t, "due24").app)
 		app.registerKey(t)

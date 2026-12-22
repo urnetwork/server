@@ -2839,7 +2839,7 @@ func TestE2eUserDue18(t *testing.T) {
 		desk := laptop.openDesk(ctx, t, "due18")
 		app := newDueHostView(t, "laptop", desk.app)
 		app.registerKey(t)
-		app.skipReview(t)
+		desk.skipReview(ctx, t)
 		world.links.join(t, laptop.device.Sidecar())
 		world.links.join(t, build1.device.Sidecar())
 		app.manage(t, build1)
@@ -3299,9 +3299,10 @@ func TestE2eUserDue19(t *testing.T) {
 		for _, host := range world.hosts {
 			world.links.join(t, host.device.Sidecar())
 		}
-		app := newDueHostView(t, "build1", build1.openDesk(ctx, t, "due19").app)
+		desk := build1.openDesk(ctx, t, "due19")
+		desk.skipReview(ctx, t)
+		app := newDueHostView(t, "build1", desk.app)
 		app.registerKey(t)
-		app.skipReview(t)
 		app.openSessions(ctx, t, build2)
 		both := []*dueHostDevice{build1, build2}
 		load := func(host *dueHostDevice, load float64) {
@@ -3413,9 +3414,10 @@ func TestE2eUserDue20(t *testing.T) {
 		for _, host := range all {
 			world.links.join(t, host.device.Sidecar())
 		}
-		app := newDueHostView(t, "build1", build1.openDesk(ctx, t, "due20").app)
+		desk := build1.openDesk(ctx, t, "due20")
+		desk.skipReview(ctx, t)
+		app := newDueHostView(t, "build1", desk.app)
 		app.registerKey(t)
-		app.skipReview(t)
 
 		design := func() *dueCapacityPlan {
 			plan := &dueCapacityPlan{Goal: "A working crawl", Done: "Every shard is written", FirstPass: []string{"The crawl runs"}, Deadline: "100 minutes",
