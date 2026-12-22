@@ -864,6 +864,8 @@ func subtractH3FullTunReceive(
 		SendPackDeadlineDropCount:              end.SendPackDeadlineDropCount - start.SendPackDeadlineDropCount,
 		ResendQueueUnackedItemCount:            end.ResendQueueUnackedItemCount - start.ResendQueueUnackedItemCount,
 		ReceiveQueueEvictionNoticeOverflow:     end.ReceiveQueueEvictionNoticeOverflow - start.ReceiveQueueEvictionNoticeOverflow,
+		ReceiveImmediateInOrderCount:           end.ReceiveImmediateInOrderCount - start.ReceiveImmediateInOrderCount,
+		ReceiveGapTimeoutCount:                 end.ReceiveGapTimeoutCount - start.ReceiveGapTimeoutCount,
 		SendEvictionResendCount:                end.SendEvictionResendCount - start.SendEvictionResendCount,
 		AckHandoffDropCount:                    end.AckHandoffDropCount - start.AckHandoffDropCount,
 		AckHandoffQueueFullCount:               end.AckHandoffQueueFullCount - start.AckHandoffQueueFullCount,
