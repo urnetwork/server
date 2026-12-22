@@ -3611,6 +3611,9 @@ func (self *dueStack) openAgent(ctx context.Context, t testing.TB, view *sdk.Sid
 	opened.events = &dueEvents{changed: make(chan struct{})}
 	subscription := view.AddListener(opened.events)
 	return opened, func() {
+		if received, _, err := opened.events.read(); t.Failed() {
+			t.Logf("what the run did, %v:\n%s", err, dueTrail(received))
+		}
 		subscription.Close()
 		if err := view.Close(id); err != nil {
 			t.Errorf("close Dana's agent: %v", err)
@@ -3635,7 +3638,7 @@ func (self *dueAgent) await(ctx context.Context, t testing.TB, what string, foun
 		select {
 		case <-changed:
 		case <-ctx.Done():
-			t.Fatalf("wait for %s: %v, after\n%s", what, ctx.Err(), dueTrail(received))
+			t.Fatalf("wait for %s: %v", what, ctx.Err())
 		}
 	}
 }
