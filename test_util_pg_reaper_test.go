@@ -4,6 +4,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,6 +25,11 @@ func newTestPgDbReaperFixture(ctx context.Context) (string, int64, func()) {
 			Raise(err)
 		}, OptReadWrite())
 	}
+}
+
+// Sweeps one database, if its name is that of a test database old enough.
+func dropOrphanedTestPgDb(ctx context.Context, datname string, cutoffMillis int64) bool {
+	return isTestPgDbNameBefore(datname, cutoffMillis) && sweepTestPgDbs(ctx, []string{datname}) == 1
 }
 
 // Force the discovery/use race: the candidate is already known when its live
@@ -88,8 +94,9 @@ func TestTestPgDbReaperFixtureIsYoungToRealSweepers(t *testing.T) {
 	})
 }
 
-// Force a sweep to win after all fixture connections close but before its own
-// teardown drop. Both owners must complete without a spurious missing-db error.
+// Force a sweep to win after all fixture connections close but before the end of
+// its own teardown. Both owners must complete without a spurious missing-db
+// error.
 func TestTestPgDbTeardownToleratesReaperAfterLeaseRelease(t *testing.T) {
 	var reaperWon atomic.Bool
 	testEnv := &TestEnv{
@@ -145,4 +152,46 @@ func TestTestPgDbReaperRejectsUnsafeOrYoungCandidates(t *testing.T) {
 			t.Errorf("reaped unsafe or young candidate %q", datname)
 		}
 	}
+}
+
+// No session can be on a template, so its owner lock is what protects it: while
+// the lock is held no sweep takes it, whatever its age, and once the lock is
+// gone the next sweep does, however young it is.
+func TestTestPgDbReaperTakesATemplateOnlyFromAnEndedOwner(t *testing.T) {
+	(&TestEnv{}).Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithTimeout(context.Background(), testPgDropBound)
+		defer cancel()
+		cutoffMillis := NowUtc().Add(testPgDbOrphanAge).UnixMilli()
+		var owner testPgDatabases
+		owner.stateLock.Lock()
+		owner.connectWithLock(ctx, testPgDbAdminConfiguration(safePool.open().Config().ConnConfig), testPgServer{
+			user: Vault.RequireSimpleResource(DefaultPgVaultResourceName).RequireString("user"),
+		})
+		owner.makeTemplateWithLock(ctx, func(string) {})
+		template := owner.template.datname
+		owner.stateLock.Unlock()
+		defer func() {
+			if !owner.connection.IsClosed() {
+				owner.close(ctx)
+			}
+		}()
+		if slices.Contains(findOrphanedTestPgDbs(ctx, cutoffMillis), template) {
+			t.Fatal("the sweep would drop the template of a live process")
+		}
+
+		closePgConnection(ctx, owner.connection)
+		exists := func() (exists bool) {
+			Db(ctx, func(conn PgConn) {
+				Raise(conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)`, template).Scan(&exists))
+			})
+			return
+		}
+		// another process's sweep may take it first
+		if !slices.Contains(findOrphanedTestPgDbs(ctx, 0), template) && exists() {
+			t.Fatal("the sweep left the template of an ended process")
+		}
+		if sweepTestPgDbs(ctx, []string{template}) != 1 || exists() {
+			t.Fatal("the ended process's template was not dropped")
+		}
+	})
 }

@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/server"
 )
 
 // Tests of the tunnel client: the dial path, the https-only allowlist and the
@@ -106,7 +107,7 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("SSL_CERT_FILE", caPath)
 
-	code := m.Run()
+	code := server.RunTests(m)
 	os.RemoveAll(dir)
 	os.Exit(code)
 }
