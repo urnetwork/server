@@ -243,6 +243,8 @@ func ManageMailDmarc(args *MailDnsManageArgs, clientSession *session.ClientSessi
 }
 
 // Bind the chosen groups and ownership parameters to the approved HTTPS endpoint.
+// The signature covers the query as sent without its sig and key, which is what a
+// Domain Connect host verifies, so key names the public key beside the signature.
 func (self *MailDnsConnectHost) signedUrl(provider *MailDnsProvider, custom *mailDnsCustom, groups []string) (string, error) {
 	base, err := url.Parse(provider.ApplyBase)
 	if err != nil || base.Scheme != "https" || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" || provider.Id == "" {
@@ -254,7 +256,6 @@ func (self *MailDnsConnectHost) signedUrl(provider *MailDnsProvider, custom *mai
 	values.Set("net", strings.TrimSuffix(custom.apex, "."+custom.root))
 	values.Set("acme", custom.token)
 	values.Set("tok", custom.policy.ReportToken)
-	values.Set("key", "_dck1")
 	parameters := values.Encode()
 	hash := sha256.Sum256([]byte(parameters))
 	signature, err := rsa.SignPKCS1v15(rand.Reader, self.SigningKey, crypto.SHA256, hash[:])
@@ -262,7 +263,7 @@ func (self *MailDnsConnectHost) signedUrl(provider *MailDnsProvider, custom *mai
 		return "", err
 	}
 	base.Path = strings.TrimSuffix(base.Path, "/") + "/v2/domainTemplates/providers/bringyour.com/services/mail/apply"
-	base.RawQuery = parameters + "&sig=" + url.QueryEscape(base64.StdEncoding.EncodeToString(signature))
+	base.RawQuery = parameters + "&sig=" + url.QueryEscape(base64.StdEncoding.EncodeToString(signature)) + "&key=_dck1"
 	return base.String(), nil
 }
 

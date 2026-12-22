@@ -1,0 +1,43 @@
+package computehost
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/server"
+)
+
+// The block opens {cmpa}'s instance from its own vault file, with what it keeps, and none where the vault holds none.
+func TestComputeAdmissionsRedisOpensFromTheVault(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		if admissions, persistence, closeAdmissions := openAdmissionsRedis(); admissions != nil || persistence != nil || closeAdmissions != nil {
+			t.Fatal("a vault without the file opened an admissions instance")
+		}
+		contents, release := server.Testing_LeaseRedisDb(ctx, t.Name())
+		defer release()
+		defer server.Vault.PushSimpleResource(HostAdmissionsRedisFileName, contents)()
+		admissions, persistence, closeAdmissions := openAdmissionsRedis()
+		if admissions == nil {
+			t.Fatal("the vault's file opened no admissions instance")
+		}
+		defer closeAdmissions()
+		if set, err := admissions.SetIfAbsent(ctx, "{example}ticket", []byte("held"), time.Minute); err != nil || !set {
+			t.Fatalf("write to the admissions instance: %t, %v", set, err)
+		}
+		found := true
+		server.Redis(ctx, func(client server.RedisClient) {
+			count, err := client.Exists(ctx, "{example}ticket").Result()
+			server.Raise(err)
+			found = 0 < count
+		})
+		if found {
+			t.Fatal("the platform's Redis holds an admission")
+		}
+		if _, err := persistence(ctx); err != nil {
+			t.Fatalf("the admissions instance did not say what it keeps: %v", err)
+		}
+	})
+}
