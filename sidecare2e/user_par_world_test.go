@@ -10,7 +10,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime/pprof"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -102,6 +104,13 @@ func (self *parStockRun) checkpoint(ctx context.Context, t testing.TB, stack *pa
 	if !ok || refusal.Status != http.StatusServiceUnavailable || !refusal.RefusesNothing() || body.Len() != 0 {
 		t.Fatalf("Dana's device did not see EVS's retryable refusal at checkpoint %d: %v", index, err)
 	}
+	began := time.Now()
+	defer func() {
+		// before the case's own cleanup releases what its agents wait for
+		if t.Failed() {
+			t.Logf("with EVS stopped %s after the stretch began, the device waited in:\n%s", time.Since(began).Round(time.Millisecond), parHarnessStacks())
+		}
+	}()
 	during()
 	if _, available := block.Status(); available || block.RunCount() != runs {
 		t.Fatal("the EVS block did not stay stopped through the checkpoint")
@@ -114,6 +123,21 @@ func (self *parStockRun) checkpoint(ctx context.Context, t testing.TB, stack *pa
 	}
 	self.cuts++
 	return true
+}
+
+// Where the Harness's goroutines wait, equal stacks counted once, for a failed case's log.
+func parHarnessStacks() string {
+	var profile bytes.Buffer
+	if err := pprof.Lookup("goroutine").WriteTo(&profile, 1); err != nil {
+		return err.Error()
+	}
+	stacks := []string{}
+	for _, stack := range strings.Split(profile.String(), "\n\n") {
+		if strings.Contains(stack, "sidecar.(*harness") || strings.Contains(stack, "sidecar.(*Harness") {
+			stacks = append(stacks, stack)
+		}
+	}
+	return strings.Join(stacks, "\n\n")
 }
 
 // The laptop's clock: real time, plus what the case has advanced it by, so ten minutes of waiting pass in a step
