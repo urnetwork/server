@@ -18,8 +18,8 @@ type computePromoResult struct {
 	err        error
 }
 
-// Starts both API calls together and joins them before inspecting the ledger.
-func redeemComputePromoTogether(ctx context.Context, code string, clients [2]*sidecar.ComputeClient) [2]computePromoResult {
+// Starts both API calls together, each device's with its own code, and joins them before inspecting the ledger.
+func redeemComputePromoTogether(ctx context.Context, codes [2]string, clients [2]*sidecar.ComputeClient) [2]computePromoResult {
 	var ready, done sync.WaitGroup
 	ready.Add(len(clients))
 	start := make(chan struct{})
@@ -28,7 +28,7 @@ func redeemComputePromoTogether(ctx context.Context, code string, clients [2]*si
 		done.Go(func() {
 			ready.Done()
 			<-start
-			results[index].redemption, results[index].err = client.Redeem(ctx, code)
+			results[index].redemption, results[index].err = client.Redeem(ctx, codes[index])
 		})
 	}
 	ready.Wait()
@@ -78,7 +78,7 @@ func TestComputePromoConcurrentRedemption(t *testing.T) {
 		shared := world.addNetwork(ctx, "promo-device-race", 2, nil)
 		sharedClients := [2]*sidecar.ComputeClient{world.client(shared.Owner()), world.client(shared.Clients[1])}
 		retryCode := world.promo(ctx, amount)
-		retries := redeemComputePromoTogether(ctx, retryCode.Code, sharedClients)
+		retries := redeemComputePromoTogether(ctx, [2]string{retryCode.Code, retryCode.Code}, sharedClients)
 		for index, result := range retries {
 			if result.err != nil || result.redemption == nil {
 				t.Fatalf("same-network request %d: %+v, %v", index, result.redemption, result.err)
@@ -93,7 +93,7 @@ func TestComputePromoConcurrentRedemption(t *testing.T) {
 		right := world.addNetwork(ctx, "promo-right", 1, nil)
 		competitors := [2]*sidecar.ComputeClient{world.client(left.Owner()), world.client(right.Owner())}
 		oneUse := world.promo(ctx, amount)
-		results := redeemComputePromoTogether(ctx, oneUse.Code, competitors)
+		results := redeemComputePromoTogether(ctx, [2]string{oneUse.Code, oneUse.Code}, competitors)
 		winners := 0
 		for index, result := range results {
 			if result.err == nil && result.redemption != nil {
