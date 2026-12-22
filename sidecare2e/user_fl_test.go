@@ -245,7 +245,7 @@ func TestE2eUserFl1(t *testing.T) {
 			}
 		}
 		stack.member.checkOrigins(t, ctx)
-		requireUserDirectCalls(t, stack.world, 0)
+		requireUserFlBrokerIdle(t, stack.world)
 
 		// 4. Off again, from the terminal.
 		phone.cli.setModels(t, ctx, "--tee-only=off")
@@ -262,7 +262,7 @@ func TestE2eUserFl1(t *testing.T) {
 			t.Fatal("a session holds a task it was never sent")
 		}
 		stack.member.checkOrigins(t, ctx, first.Id, second.Id)
-		requireUserDirectCalls(t, stack.world, 0)
+		requireUserFlBrokerIdle(t, stack.world)
 		checkUserFlPrivacy(t, stack.world.World, capture)
 		qualification.complete()
 	})
@@ -318,11 +318,10 @@ func TestE2eUserFl2(t *testing.T) {
 	executable := buildUserGatewayUr(t)
 	openUserFlHarnessPaths(t)
 	texts := userFlHarnessDisclosures(t)
-	runSafetyDisclosureWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
-		publishUserFlTeeModel(t, ctx, world)
+	runUserFlWorld(t, texts, nil, func(ctx context.Context, t testing.TB, world *teeComputeWorld) {
 		team := newUserFlTeam(t, ctx, world, executable)
 		devices := team.join(t, ctx, world, "bob", "bob-phone", "bob-laptop", "bob-old-laptop")
-		bob := setUpUserFlMember(t, ctx, world, texts, newUserFlTeePath(t), devices...)
+		bob := setUpUserFlMember(t, ctx, world, nil, devices...)
 		phone, laptop, old := newUserFlPhone(t, ctx, executable, devices[0]), newUserFlLaptop(t, ctx, executable, devices[1], nil), devices[2]
 		laptop.install(t, ctx, userFlClaude)
 		laptop.install(t, ctx, userFlCodex)
@@ -430,7 +429,7 @@ func TestE2eUserFl2(t *testing.T) {
 			}
 		}
 		bob.checkOrigins(t, ctx, first.Id, second.Id, third.Id)
-		requireUserDirectCalls(t, world, 0)
+		requireUserFlBrokerIdle(t, world)
 		checkUserFlPrivacy(t, world.World, capture)
 		qualification.complete()
 	})
@@ -490,7 +489,7 @@ func TestE2eUserFl3(t *testing.T) {
 			t.Fatal("the session received the refused task")
 		}
 		stack.member.checkOrigins(t, ctx, started)
-		requireUserDirectCalls(t, stack.world, 0)
+		requireUserFlBrokerIdle(t, stack.world)
 		checkUserFlPrivacy(t, stack.world.World, capture)
 		qualification.complete()
 	})
@@ -510,8 +509,7 @@ func TestE2eUserFl4(t *testing.T) {
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
 	texts := userFlHarnessDisclosures(t)
-	runUserFlGatewayWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
-		publishUserFlTeeModel(t, ctx, world)
+	runUserFlWorld(t, texts, configureUserFlGatewayWorld, func(ctx context.Context, t testing.TB, world *teeComputeWorld) {
 		capture := world.T3().Net().Capture()
 		fileText := "Harpsichord rehearsal in the east hall " + capture.CanaryText("a file's text")
 		mailText := "The private rehearsal room is room 614. " + capture.CanaryText("a message's text")
@@ -532,9 +530,9 @@ func TestE2eUserFl4(t *testing.T) {
 		}
 		message := newUserFlMail(t, rehearsal)
 		signIn := newUserFlMail(t, deliverUserFlMail(t, ctx, world.World, mailbox, "Your sign-in code", "Your sign-in code is "+code+"."))
-		tee := newUserFlTeePath(t)
-		member := setUpUserFlMember(t, ctx, world, texts, tee, network.Clients...)
+		member := setUpUserFlMember(t, ctx, world, nil, network.Clients...)
 		world.ledger.allowNetwork(sidecar.Id(network.NetworkId))
+		world.paidLot(ctx, sidecar.Id(network.NetworkId), world.teeSettings.FundingNanoUsd)
 		document := newUserFlDocument(t, ctx, world.World, network, fileText)
 
 		laptop := newUserFlLaptop(t, ctx, executable, network.Owner(), member.infers[0].Router)
@@ -564,9 +562,7 @@ func TestE2eUserFl4(t *testing.T) {
 
 		// 3. The same calls from a session started with ur claude.
 		const gatewayCalls = 7
-		if err := tee.model.Script(userFlTeeTurns(gatewayCalls)...); err != nil {
-			t.Fatal(err)
-		}
+		scriptUserFlTeeCalls(t, world, gatewayCalls)
 		vendorCalls := laptop.vendor.count()
 		gateway := laptop.open(t, ctx, userFlClaude, "dana-gateway", "ur", "claude")
 		if reply := gateway.prompt(t, "Where is the rehearsal?"); reply.Answer != userFlTeeAnswer {
@@ -582,7 +578,7 @@ func TestE2eUserFl4(t *testing.T) {
 		if text := signIn.text(t, gateway); strings.Contains(text, code) || !strings.HasPrefix(text, "a sign-in code from ") || !strings.HasSuffix(text, "(withheld)") {
 			t.Fatalf("the sign-in code was not withheld: %q", text)
 		}
-		if tee.model.Saw([]byte(code)) {
+		if userFlTeeSaw(world, code) {
 			t.Fatal("the TEE model was given a withheld sign-in code")
 		}
 		laptop.cli.setModels(t, ctx, "--sign-in-mail=allow")
@@ -593,7 +589,7 @@ func TestE2eUserFl4(t *testing.T) {
 		if text := signIn.text(t, gateway); strings.Contains(text, code) {
 			t.Fatal("the sign-in code is given after Dana withheld it again")
 		}
-		tee.checkSession(t, gateway, fileText, mailText, code)
+		checkUserFlTeeCalls(t, ctx, world, gateway, fileText, mailText, code)
 		if calls := laptop.vendor.count(); calls != vendorCalls {
 			t.Fatalf("the gateway session sent the vendor's API %d requests", calls-vendorCalls)
 		}
@@ -616,7 +612,6 @@ func TestE2eUserFl4(t *testing.T) {
 		own.close(t)
 		gateway.close(t)
 		member.checkSessions(t, ctx, 0, 1, gateway.asks, own, gateway)
-		requireUserDirectCalls(t, world, 0)
 		checkUserFlPrivacy(t, world.World, capture)
 		qualification.complete()
 	})
@@ -636,16 +631,15 @@ func TestE2eUserFl5(t *testing.T) {
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
 	texts := userFlHarnessDisclosures(t)
-	runUserFlGatewayWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
-		publishUserFlTeeModel(t, ctx, world)
+	runUserFlWorld(t, texts, configureUserFlGatewayWorld, func(ctx context.Context, t testing.TB, world *teeComputeWorld) {
 		capture := world.T3().Net().Capture()
 		report := "The quarterly plan moves to the north office " + capture.CanaryText("a team file's text")
 		const reportPath = "reports/plan.txt"
 		team := newUserFlTeam(t, ctx, world, executable)
 		devices := team.join(t, ctx, world, "bob", "bob-laptop", "bob-phone")
-		tee := newUserFlTeePath(t)
-		bob := setUpUserFlMember(t, ctx, world, texts, tee, devices...)
+		bob := setUpUserFlMember(t, ctx, world, nil, devices...)
 		world.ledger.allowNetwork(sidecar.Id(team.NetworkId))
+		world.paidLot(ctx, sidecar.Id(team.NetworkId), world.teeSettings.FundingNanoUsd)
 		if _, err := team.ana.EvsClient(); err != nil {
 			t.Fatal(err)
 		}
@@ -687,16 +681,14 @@ func TestE2eUserFl5(t *testing.T) {
 		laptop.vendor.checkBlind(t, own.asks, report)
 
 		// 2. The same read through the gateway.
-		if err := tee.model.Script(userFlTeeTurns(2)...); err != nil {
-			t.Fatal(err)
-		}
+		scriptUserFlTeeCalls(t, world, 2)
 		gateway := laptop.open(t, ctx, userFlCodex, "bob-gateway", "codex", "--profile", "ur")
 		if reply := gateway.prompt(t, "What does the plan say?"); reply.Answer != userFlTeeAnswer {
 			t.Fatalf("the gateway session's model answered %q", reply.Answer)
 		}
 		read(gateway)
 		qualification.at(t, ctx, world.World, userFl5Gateway, laptop.device, vaultId, path)
-		tee.checkSession(t, gateway, report)
+		checkUserFlTeeCalls(t, ctx, world, gateway, report)
 		own.toolRefused(t, call, userFlFloorText, remedy, report)
 		laptop.vendor.checkBlind(t, own.asks, report)
 
@@ -710,7 +702,6 @@ func TestE2eUserFl5(t *testing.T) {
 		own.close(t)
 		gateway.close(t)
 		bob.checkSessions(t, ctx, 0, 1, gateway.asks, own, gateway)
-		requireUserDirectCalls(t, world, 0)
 		checkUserFlPrivacy(t, world.World, capture)
 		qualification.complete()
 	})

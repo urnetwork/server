@@ -27,7 +27,6 @@ import (
 
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -158,12 +157,11 @@ func (self *userFlQualification) report(t *testing.T) {
 		self.name, self.variant, self.seed, self.chaos, self.faults)
 }
 
-// A TEE model at Chutes: the enrolled router chooses it and checks the policy,
-// and this path stands for the attested instance, answering from a script.
+// Dana's own agent's model at Chutes: the enrolled router chooses it and checks
+// the policy, and this path stands for the attested instance, so that what the
+// broker is asked for is the harness tasks' alone.
 type userFlTeePath struct {
-	model     *computetest.ScriptedModel
-	stateLock sync.Mutex
-	calls     []string
+	model *computetest.ScriptedModel
 }
 
 func newUserFlTeePath(t testing.TB) *userFlTeePath {
@@ -178,12 +176,9 @@ func newUserFlTeePath(t testing.TB) *userFlTeePath {
 // Runs one call the router let through, its attestation before any token.
 func (self *userFlTeePath) Infer(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
 	provider := call.Policy.Provider(call.Entry.Provider)
-	if call.Name != userPolicyTee || provider == nil || len(provider.Profiles) != 1 || call.Policy.ProfileRevoked(provider.Profiles[0].Id) {
-		return &sidecar.InferError{Code: sidecar.InferErrorTeeUnverified, Model: call.Name, Message: "the recorded instance serves one model of one profile"}
+	if call.Name != teeWorldModel || provider == nil || len(provider.Profiles) == 0 || call.Policy.ProfileRevoked(provider.Profiles[0].Id) {
+		return &sidecar.InferError{Code: sidecar.InferErrorTeeUnverified, Model: call.Name, Message: "the recorded instance serves one model of a listed profile"}
 	}
-	self.stateLock.Lock()
-	self.calls = append(self.calls, call.Name)
-	self.stateLock.Unlock()
 	profile := provider.Profiles[0]
 	evidence, key := sha256.Sum256([]byte(userTeeEvidence)), sha256.Sum256([]byte(userTeeKeyLabel))
 	attested := false
@@ -202,50 +197,52 @@ func (self *userFlTeePath) Infer(ctx context.Context, call *sidecar.InferCall, e
 	})
 }
 
-// How many calls the TEE model took.
-func (self *userFlTeePath) count() int {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	return len(self.calls)
+// Runs one case over the hosted world: the config log's blocks and the case's
+// own, the compute broker, a direct seller, and Chutes with its attested
+// machines. The signed policy carries the harness disclosures, as a release's.
+func runUserFlWorld(t *testing.T, texts []*sidecar.ComputePolicyDisclosure, configure func(*WorldSettings), run func(context.Context, testing.TB, *teeComputeWorld)) {
+	t.Helper()
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		settings := DefaultWorldSettings()
+		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		settings.T3 = sidecart3.DefaultT3WorldSettings()
+		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 60
+		if configure != nil {
+			configure(settings)
+		}
+		configureComputeLedgerWorld(settings, "")
+		ledger := attachComputeLedgerWorld(t, NewWorld(t, settings))
+		defer ledger.Close()
+		if err := ledger.Start(worldBlockComputeLedger); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := ledger.StepContext(t.Context(), 5*time.Minute)
+		defer cancel()
+		tee := defaultTeeComputeWorldSettings()
+		// a coding harness's tier takes only a model that calls tools
+		tee.CatalogModel = func(row *protocol.InferCatalogModel) { row.Tools = true }
+		tee.ContextWindow, tee.MaxOutput = 200_000, 8192
+		tee.Direct = &directComputeExtension{policy: func(policy *sidecar.ComputePolicy) {
+			policy.Disclosures = append(policy.Disclosures, texts...)
+		}}
+		world := newTeeComputeWorld(t, ctx, ledger, tee)
+		defer func() {
+			if t.Failed() {
+				world.logCalls()
+			}
+		}()
+		run(ctx, t, world)
+	})
 }
 
-// Lists the TEE model in the broker's signed catalog as one that calls tools,
-// as every tier of a coding harness needs.
-func publishUserFlTeeModel(t testing.TB, ctx context.Context, world *directComputeWorld) {
+// Checks that no harness task made the broker prepare, authorize or relay a
+// call, and that no seller was sent one.
+func requireUserFlBrokerIdle(t testing.TB, world *teeComputeWorld) {
 	t.Helper()
-	db, err := world.env.Db()
-	if err != nil {
-		t.Fatal(err)
+	requireUserDirectCalls(t, world.directComputeWorld, 0)
+	if prepared, sealed, calls := len(world.faults.PreparedCounts()), len(world.faults.Envelopes()), len(world.chutes.Calls()); prepared+sealed+calls != 0 {
+		t.Fatalf("the broker prepared %d TEE calls and relayed %d, and Chutes took %d", prepared, sealed, calls)
 	}
-	gate, _ := computeservice.ComputeProviderGateOf(computeservice.ComputeProviderIdChutes)
-	if _, err := computeservice.NewComputeProviderStore(db, world.settings.Providers).RecordGate(ctx, computeservice.ComputeProviderIdChutes,
-		&computeservice.ComputeProviderGateResult{Gate: gate, Passed: true, By: "private fixture operator", Evidence: "scripted local provider"},
-		world.clock.Now()); err != nil {
-		t.Fatalf("record the private deployment's provider gate: %v", err)
-	}
-	store := computeservice.NewComputeCatalogStore(db, world.settings.Broker)
-	versions, err := store.Newest(ctx, 1)
-	if err != nil || len(versions) != 1 {
-		t.Fatalf("read the broker's catalog: %v", err)
-	}
-	version := versions[0]
-	version.Version += 1
-	version.PublishedTime = world.clock.Now()
-	version.Answer.Version, version.Answer.PublishedMs = version.Version, version.PublishedTime.UnixMilli()
-	provider := world.policy.Policy.Provider("chutes")
-	version.Answer.Models = append(version.Answer.Models, &protocol.InferCatalogModel{
-		Provider: "chutes", Model: "testmodel", ProviderModelId: provider.ProviderModelId("testmodel"),
-		Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE, Label: string(provider.Label),
-		Efforts: []string{"off"}, DefaultEffort: "off", ContextWindow: 200_000, MaxOutput: 8192, Modalities: []string{"text"}, Tools: true,
-		InputNanoUsdPerMillion: 1_000_000_000, OutputNanoUsdPerMillion: 1_000_000_000,
-	})
-	if err := store.Publish(ctx, version); err != nil {
-		t.Fatal(err)
-	}
-	if err := world.Restart(worldBlockComputeLedger); err != nil {
-		t.Fatal(err)
-	}
-	world.awaitBroker(ctx)
 }
 
 // One member's devices and what the person set up on them.
@@ -258,8 +255,9 @@ type userFlMember struct {
 
 // Gives the devices the member's vault and its keys, a record bound to it, the
 // member's own agent and the verified policy. The first device creates what
-// the rest then join.
-func setUpUserFlMember(t testing.TB, ctx context.Context, world *directComputeWorld, texts []*sidecar.ComputePolicyDisclosure, tee sidecar.InferRemotePath, devices ...*sidecart3.T3Device) *userFlMember {
+// the rest then join. A nil recorded leaves the devices the product's own path
+// to Chutes' machines.
+func setUpUserFlMember(t testing.TB, ctx context.Context, world *teeComputeWorld, recorded *userFlTeePath, devices ...*sidecart3.T3Device) *userFlMember {
 	t.Helper()
 	member := &userFlMember{devices: devices}
 	for _, device := range devices {
@@ -284,7 +282,7 @@ func setUpUserFlMember(t testing.TB, ctx context.Context, world *directComputeWo
 		t.Fatalf("register the member's own agent: %v", err)
 	}
 	awaitUserFlKeys(t, ctx, devices, me.AgentsRepoId, me.InboxRepoId)
-	member.infers = attachUserFlPolicy(t, ctx, world, texts, tee, devices...)
+	member.infers = attachUserFlPolicy(t, ctx, world, recorded, devices...)
 	return member
 }
 
@@ -302,7 +300,7 @@ func awaitUserFlKeys(t testing.TB, ctx context.Context, devices []*sidecart3.T3D
 
 // Dana's phone and laptop. The phone is the device that founded her network.
 type userFlStack struct {
-	world  *directComputeWorld
+	world  *teeComputeWorld
 	member *userFlMember
 	phone  *userFlPhone
 	laptop *userFlLaptop
@@ -323,8 +321,7 @@ func runUserFlStack(t *testing.T, run func(testing.TB, context.Context, *userFlS
 		t.Fatal(err)
 	}
 	sidecar.UseInferReleaseManifestForTest(t, local.Manifest())
-	runSafetyDisclosureWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
-		publishUserFlTeeModel(t, ctx, world)
+	runUserFlWorld(t, texts, nil, func(ctx context.Context, t testing.TB, world *teeComputeWorld) {
 		network := world.addNetwork(ctx, "dana", 1, world.configureDirectDevice)
 		laptops, err := network.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Name: "dana-laptop", Count: 1, Settings: world.configureDirectDevice})
 		if err != nil {
@@ -337,7 +334,7 @@ func runUserFlStack(t *testing.T, run func(testing.TB, context.Context, *userFlS
 		tee := newUserFlTeePath(t)
 		phone, laptop := network.Owner(), laptops[0]
 		stack := &userFlStack{world: world, tee: tee, local: local,
-			member: setUpUserFlMember(t, ctx, world, texts, tee, phone, laptop)}
+			member: setUpUserFlMember(t, ctx, world, tee, phone, laptop)}
 		if err := phone.Sidecar().SetInferLocalEngine(local); err != nil {
 			t.Fatal(err)
 		}
@@ -356,7 +353,7 @@ type userFlTeam struct {
 	anaCli *userGatewayCli
 }
 
-func newUserFlTeam(t testing.TB, ctx context.Context, world *directComputeWorld, executable string) *userFlTeam {
+func newUserFlTeam(t testing.TB, ctx context.Context, world *teeComputeWorld, executable string) *userFlTeam {
 	t.Helper()
 	settings := DefaultWorldTeamSettings()
 	settings.Name = "acme"
@@ -373,7 +370,7 @@ func newUserFlTeam(t testing.TB, ctx context.Context, world *directComputeWorld,
 }
 
 // Bob joins by Ana's invite and enrolls each device under its own name.
-func (self *userFlTeam) join(t testing.TB, ctx context.Context, world *directComputeWorld, name string, deviceNames ...string) []*sidecart3.T3Device {
+func (self *userFlTeam) join(t testing.TB, ctx context.Context, world *teeComputeWorld, name string, deviceNames ...string) []*sidecart3.T3Device {
 	t.Helper()
 	person, err := world.NewPerson(ctx, name)
 	if err != nil {
@@ -830,7 +827,7 @@ func (self *userFlStack) askAgent(t testing.TB, ctx context.Context, prompt stri
 	}
 	defer harness.Close()
 	sources.Bind(harness)
-	agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "dana-helper", Model: userPolicyTee, Tools: []string{"harness_run", sidecar.AgentToolSend}})
+	agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "dana-helper", Model: teeWorldModel, Tools: []string{"harness_run", sidecar.AgentToolSend}})
 	if err != nil {
 		t.Fatalf("start Dana's agent on the TEE model: %v", err)
 	}

@@ -611,40 +611,36 @@ func userFlHarnessDisclosures(t *testing.T) []*sidecar.ComputePolicyDisclosure {
 	return texts
 }
 
-// Publishes a policy that carries the harness disclosures, and gives each
-// device the verified policy, the paid route to the private broker and its
-// router with a TEE path, as an enrolled release has them.
-func attachUserFlPolicy(t testing.TB, ctx context.Context, world *directComputeWorld, texts []*sidecar.ComputePolicyDisclosure, tee sidecar.InferRemotePath, devices ...*sidecart3.T3Device) []*sidecar.EnrolledDirectInferTest {
+// Gives each device the verified policy in its own store, its transport to the
+// private broker, and its router with the path to Chutes' attested machines,
+// or with recorded in that path's place.
+func attachUserFlPolicy(t testing.TB, ctx context.Context, world *teeComputeWorld, recorded *userFlTeePath, devices ...*sidecart3.T3Device) []*sidecar.EnrolledDirectInferTest {
 	t.Helper()
-	policy := world.fakePolicy.NewPolicy(2)
-	policy.Direct.Providers = []*sidecar.ComputePolicyDirect{world.provider.PolicyDirect()}
-	policy.Disclosures = append(policy.Disclosures, texts...)
-	signed, err := world.fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fetchers := []*computetest.FakePolicyDevice{}
-	for _, device := range devices {
-		store, err := device.Sidecar().LocalStore().Directory("attest", "attest")
-		if err != nil {
-			t.Fatal(err)
-		}
-		fetcher, err := world.fakePolicy.NewDevice(&computetest.FakePolicyDeviceArgs{Store: store, Sources: []sidecar.ComputePolicySource{world.tickets}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		fetchers = append(fetchers, fetcher)
-	}
-	publishSafetyRoutePolicy(ctx, t, world, signed, fetchers...)
 	infers := []*sidecar.EnrolledDirectInferTest{}
-	for i, device := range devices {
-		world.awaitCaller(ctx, device)
+	for _, device := range devices {
 		running := device.Sidecar()
-		infer, err := sidecar.NewEnrolledDirectInferForTest(&sidecar.EnrolledDirectInferTestArgs{
-			Device: running, Policy: fetchers[i].Gate, PolicyStore: fetchers[i].Store, BrokerHttp: world.apiClient(),
+		store, err := running.LocalStore().Directory("attest", "attest")
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy, err := world.fakePolicy.NewDevice(&computetest.FakePolicyDeviceArgs{Store: store, Sources: []sidecar.ComputePolicySource{world.tickets}})
+		if err == nil {
+			err = policy.Fetcher.Fetch(ctx)
+		}
+		if err != nil {
+			t.Fatalf("give %s the signed policy: %v", device.Name, err)
+		}
+		world.awaitCaller(ctx, device)
+		args := &sidecar.EnrolledDirectInferTestArgs{
+			Device: running, Policy: policy.Gate, PolicyStore: policy.Store, BrokerHttp: world.apiClient(),
 			Egress: &directFixtureEgress{provider: world.provider, exitId: sidecar.NewId()}, ProviderRoots: world.provider.RootCAs(),
-			Marks: directFixtureMarks{device: running}, TeePath: tee,
-		})
+			Marks: directFixtureMarks{device: running},
+		}
+		world.extension.caller(args)
+		if recorded != nil {
+			args.Tee, args.TeePath = nil, recorded
+		}
+		infer, err := sidecar.NewEnrolledDirectInferForTest(args)
 		if err == nil {
 			err = infer.InstallOnDevice()
 		}
