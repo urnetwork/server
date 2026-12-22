@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -596,8 +597,9 @@ func readUserTeam9File(ctx context.Context, t testing.TB, repo *sidecar.EvsRepo,
 }
 
 // Files the encrypted socket key and ordinary private listen/dial ACL before
-// Ben starts a live listener on the successor device.
-func openUserTeam9Socket(ctx context.Context, t testing.TB, world *World, team *WorldTeam, admin, host *sidecart3.T3Device) *sidecar.SocketListener {
+// Ben starts a live listener on the successor device. The saved ACL replaces
+// the Team's, so a Team with grants of its own passes them along.
+func openUserTeam9Socket(ctx context.Context, t testing.TB, world *World, team *WorldTeam, admin, host *sidecart3.T3Device, teamGrants ...string) *sidecar.SocketListener {
 	t.Helper()
 	writer := admin.Follower().Client().ConfirmedWriter()
 	if writer == nil {
@@ -619,7 +621,7 @@ func openUserTeam9Socket(ctx context.Context, t testing.TB, world *World, team *
 	if err := team.Sync(ctx, pin.GetVersion()); err != nil {
 		t.Fatal(err)
 	}
-	policy := worldAclPolicy(fmt.Sprintf(`{"src":["autogroup:member"],"dst":["sock:%s"],"allow":["listen","dial"]}`, userTeam9SocketName))
+	policy := worldAclPolicy(append(slices.Clone(teamGrants), fmt.Sprintf(`{"src":["autogroup:member"],"dst":["sock:%s"],"allow":["listen","dial"]}`, userTeam9SocketName))...)
 	if _, err := team.SaveAclPolicy(ctx, admin, policy); err != nil {
 		t.Fatal(err)
 	}
