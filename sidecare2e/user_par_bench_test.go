@@ -529,12 +529,12 @@ func newPar16Host(t testing.TB, ctx context.Context, style par16Style, profile h
 // release's.
 func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile harnessbench.Profile, container sidecar.HarnessContainer, on, off *sidecar.InferManifestModel, tools ...*sidecar.HarnessToolSpec) *par16Host {
 	t.Helper()
-	return newPar16HostWith(t, ctx, style, profile, container, nil, on, off)
+	return newPar16HostWith(t, ctx, style, profile, container, nil, on, off, tools...)
 }
 
 // The same with what configure changes of the Harness's arguments before it is built, where it isn't nil.
 func newPar16HostWith(t testing.TB, ctx context.Context, style par16Style, profile harnessbench.Profile, container sidecar.HarnessContainer,
-	configure func(host *par16Host, args *sidecar.HarnessArgs), on, off *sidecar.InferManifestModel) *par16Host {
+	configure func(host *par16Host, args *sidecar.HarnessArgs), on, off *sidecar.InferManifestModel, tools ...*sidecar.HarnessToolSpec) *par16Host {
 	t.Helper()
 	clock := sidecar.RealClock{}
 	host := &par16Host{t: t, style: style, profile: profile, parent: t.TempDir(), events: make(chan *sidecar.HarnessEvent, 4096), running: map[string]time.Time{}}
