@@ -97,7 +97,8 @@ def paths(names):
 def golangci():
     config = read(".golangci.yml")
     only = option("--enable-only")
-    enabled = {only} if only else {"errcheck"} | set(re.findall(r"^\s+- (\w+)\s*$", config, re.M))
+    off = "".join(re.findall(r"^\s+disable:\n((?:\s+- \w+\s*\n)+)", config, re.M))
+    enabled = {only} if only else ({"errcheck"} | set(re.findall(r"^\s+- (\w+)\s*$", config, re.M))) - set(re.findall(r"- (\w+)", off))
     files = sources(".go")
     issues = []
 
@@ -122,6 +123,13 @@ def golangci():
         lines = changed(base)
         issues = [issue for issue in issues if (issue["Pos"]["Filename"], issue["Pos"]["Line"]) in lines]
     issues.sort(key=lambda issue: (issue["Pos"]["Filename"], issue["Pos"]["Line"], issue["FromLinter"]))
+    # its display limits hide the rest without a word, 50 of a linter and 3 of one text, unless they are 0
+    most, alike = int(option("--max-issues-per-linter") or 50), int(option("--max-same-issues") or 3)
+    found, issues = issues, []
+    for issue in found:
+        same = [other for other in issues if other["FromLinter"] == issue["FromLinter"]]
+        if (not most or len(same) < most) and (not alike or len([other for other in same if other["Text"] == issue["Text"]]) < alike):
+            issues.append(issue)
     if option("--output.text.path"):
         text(["%s:%d:1: %s (%s)" % (issue["Pos"]["Filename"], issue["Pos"]["Line"], issue["Text"], issue["FromLinter"]) for issue in issues], 1 if issues else 0)
     finish({"Issues": issues or None, "Report": {}}, issues)
@@ -255,8 +263,14 @@ def sarif(tool, results):
 
 
 def go():
-    files = sources("_test.go")
+    if ARGS[0] == "fix":
+        # nothing here is older than the language it is written in
+        return
+    files, everything = sources("_test.go"), sources(".go")
     red = {name for name, _, _ in matches(files, r"t\.Fatal\(")}
+    # a test that calls a function of its package's that no file declares does not compile
+    declared = {match[1] for _, _, match in matches(everything, r"^func (\w+)\(")} | {"func", "if", "for", "switch", "len", "string"}
+    red |= {name for name, lines in files for line in lines for word in re.findall(r"(?<![\w.])([a-z]\w*)\(", line) if word not in declared}
     for name, number, match in matches(files, r"^func (Test\w+)\("):
         event = {"Package": "acme.example/api/" + (os.path.dirname(name) or "."), "Test": match[1]}
         print(json.dumps({"Action": "run", **event}))
@@ -277,10 +291,14 @@ def main():
             text(["%s:%d:1: %s (%s)" % (item["location"]["file"], item["location"]["line"], item["message"], item["code"]) for item in found], 1 if found else 0)
         for item in found:
             print(json.dumps(item))
+        for _ in matches(sources(".go"), r"^// staticcheck stops here$"):
+            # it dies in the middle of a line, with the code it ends with when it found something
+            print('{"code":"SA4006","severity":"err', end="")
+            sys.exit(1)
         finish(None, found)
     elif TOOL == "deadcode":
         deadcode()
-    elif TOOL == "Go":
+    elif TOOL in ("Go", "go fix"):
         go()
     elif TOOL == "Biome":
         biome()

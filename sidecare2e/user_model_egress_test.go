@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 
@@ -275,6 +276,75 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	plans.checkUnnamed(t)
 	plans.checkTokens(t, userPlanRecord(t, ctx, laptop, place.vault))
 	qualification.complete()
+}
+
+// ur.io has no address of its own, so it does not offer this device. A plan Dana leaves on this device leaves there by
+// one exit of URnetwork's, beside her laptop's calls by its own address, and the country she then picks holds for both.
+// Nothing changes a choice without her yes at a terminal. A native device stands in for the page's Worker
+// (sidecar.PlanPageHostForTest).
+func TestE2eUserModel9Page(t *testing.T) {
+	requireUserSdkFixture(t)
+	qualification := readUserPlanQualification(t, "MODEL-9", 1, "hosted")
+	executable := buildUserGatewayUr(t)
+	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
+		t := world.t
+		plans := newUserPlanWorld(t, ctx, world)
+		dana := plans.enrollAlone(t, ctx, "dana-web", 2, nil)
+		laptop, browser := dana.devices[0], dana.devices[1]
+		terminal, chat := laptop.terminal(t, ctx, executable), plans.companies.chat
+		page := &userDec10Page{host: browser.Sidecar().PlanPageHostForTest(ctx)}
+		defer page.host.Close()
+		for device, refused := range map[*userPlanDevice]sidecar.ModelEgressRefusal{laptop: "", browser: sidecar.ModelEgressRefusedPage} {
+			choices, err := device.Sidecar().ModelEgresses()
+			if err != nil {
+				t.Fatal(err)
+			}
+			offered := map[sidecar.ModelEgress]sidecar.ModelEgressRefusal{}
+			for _, choice := range choices {
+				offered[choice.Egress] = choice.RefusedBy
+			}
+			if want := map[sidecar.ModelEgress]sidecar.ModelEgressRefusal{sidecar.ModelEgressDevice: refused, sidecar.ModelEgressAuto: ""}; !maps.Equal(offered, want) {
+				t.Fatalf("%s offers %v, want %v", device.Name, offered, want)
+			}
+		}
+
+		connectUserPlanChatGpt(t, ctx, plans, terminal, plans.companies.name, "connect")
+		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop, browser)
+		atLaptop := &userModel7Asker{name: "the laptop", exit: laptop.leaf.device, ask: askUserModel7AtTerminal(ctx, terminal)}
+		onUrIo := &userModel7Asker{name: "ur.io", exits: plans.providers, ask: askUserModel7On(ctx, browser)}
+		askUserModel7Together(t, chat, "with nothing chosen", 1, atLaptop, onUrIo)
+		// She names this device herself. It means the laptop's own address there, and ur.io keeps the exit it had.
+		setUserModel9AtTerminal(t, ctx, terminal, userModel9Default, "unset", sidecar.ModelEgressDevice)
+		chosen := map[string]sidecar.ModelEgress{userModel9Default: sidecar.ModelEgressDevice}
+		awaitUserModel9(t, ctx, chosen, laptop, browser)
+		askUserModel7Together(t, chat, "with this device chosen", 1, atLaptop, onUrIo)
+		// list checks that the page says why it does not offer this device
+		if listed, _ := page.list(t, ctx); listed[sidecar.PlanIdChatGpt] == nil || listed[sidecar.PlanIdChatGpt]["exit"] != string(sidecar.ModelEgressAuto) {
+			t.Fatalf("ur.io's plans with this device chosen: %v", listed)
+		}
+		qualification.at(t, ctx, plans, 0, laptop)
+
+		// An agent's command has no terminal to say yes at.
+		if output, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "models", "set", "--egress=auto:ca")); err == nil || !strings.Contains(string(output), "nothing changed") {
+			t.Fatalf("ur models set with no terminal: %v\n%s", err, output)
+		}
+		requireUserModel9(t, ctx, chosen, laptop, browser)
+
+		setUserModel9AtTerminal(t, ctx, terminal, sidecar.PlanIdChatGpt, "unset", "auto:ca")
+		chosen[sidecar.PlanIdChatGpt] = "auto:ca"
+		awaitUserModel9(t, ctx, chosen, laptop, browser)
+		atLaptop.exit, atLaptop.exits = nil, plans.providersIn("ca")
+		askUserModel7Together(t, chat, "from Canada", 1, atLaptop)
+		onUrIo.exit = atLaptop.exit
+		askUserModel7Together(t, chat, "from Canada on both", 1, atLaptop, onUrIo)
+
+		if world.authorizeCount.Load() != 0 || len(world.provider.Calls()) != 0 {
+			t.Fatal("a plan's call reached the broker")
+		}
+		plans.checkUnnamed(t)
+		plans.checkTokens(t, map[string][]byte{"what ur.io was told": page.told.Bytes()})
+		qualification.complete()
+	})
 }
 
 // One laptop holds two of Dana's networks. Each keeps its own choice.

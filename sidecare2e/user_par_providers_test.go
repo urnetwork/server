@@ -665,9 +665,8 @@ func (self *parSellers) awaitClosed(ctx context.Context, t testing.TB, seller *c
 
 // Step 3's long prompt: the catalog says nothing of 40K tokens, so the copy waits the device's own thirty seconds,
 // and engy, which answers first, is the one kept.
-func parSellerLongPrompt(ctx context.Context, t testing.TB, sellers *parSellers) {
+func parSellerLongPrompt(ctx context.Context, t testing.TB, sellers *parSellers, agent sidecar.HarnessAgent) {
 	t.Helper()
-	agent := sellers.open(t, "archive", "")
 	before, answer := sellers.counts(), sellers.canary("PAR-9 long answer")
 	slow, engyHeld := parSellerHeld(parSellerTurn(answer, 200))
 	quick, saygmHeld := parSellerHeld(parSellerTurn(sellers.canary("PAR-9 unread copy"), 200))

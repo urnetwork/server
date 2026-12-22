@@ -31,6 +31,9 @@ import (
 // BOT-6. Claude completes a locally allowed shell call, and Codex closes with
 // its shell request still pending. Dana opens both signed records on her phone.
 func TestE2eUserBot6HostedRecorded(t *testing.T) {
+	const afterClaude, afterCodex = "after Claude's session closed", "after Codex's session closed"
+	schedule := readUserBotSchedule(t, "BOT-6", []string{"recorded-harnesses"}, []string{afterClaude, afterCodex})
+	t.Cleanup(func() { schedule.report(t) })
 	requireUserSdkFixture(t)
 	gitPath, err := exec.LookPath("git")
 	if err != nil {
@@ -200,7 +203,24 @@ func TestE2eUserBot6HostedRecorded(t *testing.T) {
 				t.Log("the phone verified the waiting session closed without a tool result or file change")
 			}
 			t.Logf("%s: verified a named external model, pending shell permission, and closure on the phone", scenario.harness)
+			checkpoint := afterCodex
+			if scenario.allow {
+				checkpoint = afterClaude
+			}
+			schedule.at(ctx, t, world, checkpoint, func(ctx context.Context) (string, error) {
+				if err := reader.Sync(ctx, vaultId); err != nil {
+					return "", err
+				}
+				read := []string{}
+				for _, entry := range reader.Entries(vaultId) {
+					if bytes.Equal(entry.Header.Header.GetRunId(), run.RunId.Bytes()) {
+						read = append(read, entry.EntryId.String())
+					}
+				}
+				return strings.Join(read, " "), nil
+			})
 		}
+		schedule.finish(t)
 
 		stores, err := sidecart3.CaptureStores(world.T3().Net(), nil)
 		if err != nil {
