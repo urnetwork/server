@@ -188,6 +188,7 @@ func TestE2eUserModel4(t *testing.T) {
 // The seller bills more than the most the call could take. Dana pays none of
 // it past her hold, however often the broker settles it.
 func TestE2eUserModel4PastTheHold(t *testing.T) {
+	reportUserCase(t, "MODEL-4", "default")
 	settings := userModel4Settings(3)
 	// An answer past the hold still fits the model's window, so the chat does not compact and ask again.
 	settings.OutputMicroUsdPerMillion = 20 * settings.InputMicroUsdPerMillion

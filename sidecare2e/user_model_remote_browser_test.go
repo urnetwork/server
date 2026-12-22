@@ -24,6 +24,7 @@ import (
 // JSON the key origin's frame passes. The WebAssembly build and the tab's own
 // screen are outside this test.
 func TestE2eUserModel3Browser(t *testing.T) {
+	reportUserCase(t, "MODEL-3", "default")
 	runUserModelPhoneCase(t, func(ctx context.Context, world *directComputeWorld, space *sdk.NetworkSpace) {
 		t := world.t
 		phone := openUserModelPhone(ctx, t, world, space, "dana-remote-browser")
