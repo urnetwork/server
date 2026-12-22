@@ -457,7 +457,9 @@ func (self *thr12Home) restore(ctx context.Context, t testing.TB) {
 	desk.clock.advanceTo(t, desk.clock.Now().Add(10*24*time.Hour))
 	review := thrWorkReview(t, desk.app)
 	dropped := func(what string, found func(row *sidecar.ThreadReviewRow) bool) string {
-		return thrWorkRow(t, review, what, func(row *sidecar.ThreadReviewRow) bool { return row.State == "dropped" && row.What == what && found(row) }).Id
+		return thrWorkRow(t, review, what, func(row *sidecar.ThreadReviewRow) bool {
+			return row.State == "dropped" && row.What == what && found(row)
+		}).Id
 	}
 	worktree := dropped("worktree", func(row *sidecar.ThreadReviewRow) bool { return row.Worktree == self.cache.dir })
 	stash := dropped("stash", func(*sidecar.ThreadReviewRow) bool { return true })
