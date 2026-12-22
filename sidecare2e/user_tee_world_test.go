@@ -373,6 +373,7 @@ type userTeeIngress struct {
 	narrow   func(*protocol.InferPrepareAnswer)
 	relist   func(*protocol.InferCatalogAnswer)
 	lose     func() bool
+	front    func(http.Handler) http.Handler
 }
 
 func newUserTeeIngress(t testing.TB, seller *userTeeSeller) *userTeeIngress {
@@ -430,6 +431,13 @@ func (self *userTeeIngress) setLose(lose func() bool) {
 	self.lose = lose
 }
 
+// Puts front before the broker from here on, as a broker that lies about a call; nil takes it away.
+func (self *userTeeIngress) setFront(front func(http.Handler) http.Handler) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.front = front
+}
+
 // See http.Handler.
 func (self *userTeeIngress) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	if request.Host != "compute."+self.domain {
@@ -455,10 +463,13 @@ func (self *userTeeIngress) ServeHTTP(writer http.ResponseWriter, request *http.
 		}
 		forwarded.Body = io.NopCloser(bytes.NewReader(body))
 	}
-	lb := &worldLb{block: self.block}
+	var lb http.Handler = &worldLb{block: self.block}
 	self.stateLock.Lock()
-	narrow, relist, lose := self.narrow, self.relist, self.lose
+	narrow, relist, lose, front := self.narrow, self.relist, self.lose, self.front
 	self.stateLock.Unlock()
+	if front != nil {
+		lb = front(lb)
+	}
 	if lose != nil && request.URL.Path == "/v1/infer" {
 		recorder := httptest.NewRecorder()
 		lb.ServeHTTP(recorder, forwarded)
@@ -1563,14 +1574,16 @@ func (self *userTeeAgent) await(ctx context.Context, after int) *userTeeTurn {
 
 // The app's listener: every event it was given, by agent.
 type userTeeEvents struct {
-	t         testing.TB
+	t testing.TB
+	// Which of the person's devices shows them.
+	device    string
 	stateLock sync.Mutex
 	agents    map[string][]*sidecar.HarnessEvent
 	changed   chan struct{}
 }
 
 func newUserTeeEvents(t testing.TB) *userTeeEvents {
-	return &userTeeEvents{t: t, agents: map[string][]*sidecar.HarnessEvent{}, changed: make(chan struct{})}
+	return &userTeeEvents{t: t, device: userTeeLaptop, agents: map[string][]*sidecar.HarnessEvent{}, changed: make(chan struct{})}
 }
 
 // See sdk.SidecarHarnessListener.
@@ -1581,7 +1594,7 @@ func (self *userTeeEvents) OnEvent(line string) {
 		return
 	}
 	if closing := caseCloseRunning.Load(); closing != nil {
-		closing.Screens().Showed(userTeeLaptop, userTeeView, line)
+		closing.Screens().Showed(self.device, userTeeView, line)
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
