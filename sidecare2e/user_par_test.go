@@ -278,7 +278,9 @@ func TestE2eUserPar11(t *testing.T) {
 // run's other calls go on without it.
 func TestE2eUserPar11StoreRead(t *testing.T) {
 	withUserParStack(t, "dana-par-11-read", func(t testing.TB, ctx context.Context, stack *userParStack) {
+		qualification := userParQualificationFor(t, "PAR-11", []string{"hosted"}, userParBeforeRun)
 		lead := stack.agent(ctx, t, "par-reader", sidecar.HarnessToolEvsRead, sidecar.HarnessToolJobWait)
+		qualification.at(t, stack.world, userParBeforeRun)
 		stack.meetStoreAndJob(ctx, t, lead)
 		stack.closeAgents()
 		for _, record := range stack.waits.all() {
@@ -287,6 +289,7 @@ func TestE2eUserPar11StoreRead(t *testing.T) {
 			}
 		}
 		stack.waits.check(t)
+		qualification.report(t)
 	})
 }
 
@@ -354,13 +357,16 @@ func TestE2eUserPar12(t *testing.T) {
 // PAR-12's same acts from the desktop app, over the SDK, while its first run is held.
 func TestE2eUserPar12Sdk(t *testing.T) {
 	withUserParStack(t, "sam-par-12-sdk", func(t testing.TB, ctx context.Context, stack *userParStack) {
+		qualification := userParQualificationFor(t, "PAR-12", []string{"default"}, userParBeforeRun)
 		view, err := stack.desk.NewHarness(`{}`)
 		if err != nil {
 			t.Fatal(err)
 		}
+		qualification.at(t, stack.world, userParBeforeRun)
 		stack.actBeside(ctx, t, view, "par12-desk")
 		stack.closeAgents()
 		stack.waits.check(t)
+		qualification.report(t)
 	}, userPar12Settings)
 }
 
@@ -509,12 +515,14 @@ func TestE2eUserPar13(t *testing.T) {
 // clock, and its meter shows how much ran at once and no waits.
 func TestE2eUserPar13NoWaits(t *testing.T) {
 	withUserParStack(t, "dana-par-13-no-waits", func(t testing.TB, ctx context.Context, stack *userParStack) {
+		qualification := userParQualificationFor(t, "PAR-13", []string{"default"}, userParBeforeRun)
 		runs := &userParRunLog{}
 		defer stack.harness.Subscribe(runs.take)()
 		const first, second = "Say hello.", "Say it again."
 		stack.model.onText(first, userParText("Hello."))
 		stack.model.onText(second, userParText("Hello again."))
 		agent := stack.agent(ctx, t, "par-quick", sidecar.HarnessToolEvsRead)
+		qualification.at(t, stack.world, userParBeforeRun)
 		resume := stack.clock.Hold()
 		defer resume()
 		stack.prompt(ctx, t, agent, first)
@@ -536,6 +544,7 @@ func TestE2eUserPar13NoWaits(t *testing.T) {
 		}
 		stack.closeAgents()
 		stack.waits.check(t)
+		qualification.report(t)
 	})
 }
 
@@ -549,6 +558,7 @@ func TestE2eUserPar13BusySession(t *testing.T) {
 	model := newUserParModel(t, sidecar.RealClock{})
 	sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 	withUserPar12Desk(t, "dana-par-13-session", func(ctx context.Context, t testing.TB, desk *userPar12Desk) {
+		qualification := userParQualificationFor(t, "PAR-13", []string{"default"}, userParBeforeRun)
 		copilot, closeCopilot := desk.open(ctx, t, 74, userPar12Copilot)
 		defer closeCopilot()
 		userProgramWriter(ctx, t, desk.device)
@@ -578,6 +588,7 @@ func TestE2eUserPar13BusySession(t *testing.T) {
 			return userParCalls("", &computetest.ScriptedToolCall{Id: "await-run", Name: "harness_run_wait", Arguments: fmt.Sprintf(`{"run":%q,"timeout":45}`, run)})
 		})
 		model.onResult("await-run", func(string) *computetest.ScriptedTurn { return userParText("The atlas is counted.") })
+		qualification.at(t, desk.world, userParBeforeRun)
 		stack.prompt(ctx, t, agent, prompt)
 		wait := waits.start(ctx, t, "K-40", "await-run")
 		if wait.Cause != sidecar.HarnessWaitSession || wait.Holds != sidecar.HarnessWaitHoldsAgent || wait.Deadline.IsZero() || wait.RunId != agent.Run().Id() {
@@ -605,6 +616,7 @@ func TestE2eUserPar13BusySession(t *testing.T) {
 		stack.closeAgents()
 		waits.check(t)
 		register.checkRecords(t, waits.all())
+		qualification.report(t)
 	})
 }
 

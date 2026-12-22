@@ -411,6 +411,9 @@ func (self *userParWaits) check(t testing.TB) []string {
 	return slices.Sorted(maps.Keys(rows))
 }
 
+// Where an Also case's chaos run loses EVS.
+const userParBeforeRun = "before the case's first prompt"
+
 // userParQualification is a scheduled run of a case: its variant and seed, and
 // the added fault of a chaos run, one EVS outage at a checkpoint the seed picks.
 type userParQualification struct {

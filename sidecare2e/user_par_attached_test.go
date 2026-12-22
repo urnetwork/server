@@ -22,6 +22,10 @@ import (
 )
 
 const (
+	// where a chaos run may lose EVS
+	userPar12BeforeQueue = "before the busy sessions are sent any run"
+	userPar12BeforeIdle  = "after the busy sessions' turns ended"
+
 	// what a queued run's card says when its sender chose to queue it, and when
 	// nothing its sender picks could have started it beside the busy turn
 	userPar12Waits   = "waiting for the session to finish its turn"
@@ -283,6 +287,7 @@ func (self *userPar12Command) wait(ctx context.Context, t testing.TB) {
 // userPar12Desk is Sam's two devices with the harnesses' terms accepted: a phone
 // that sends runs, and the laptop the sessions are open on.
 type userPar12Desk struct {
+	world   *World
 	host    *sidecar.AttachedHarnessHost
 	device  *sidecart3.T3Device
 	laptop  *sidecar.Sidecar
@@ -369,7 +374,7 @@ func withUserPar12Desk(t *testing.T, name string, run func(context.Context, test
 		if err := host.BindQueue(sidecar.NewHarnessSessionQueue(nil)); err != nil {
 			t.Fatal(err)
 		}
-		run(ctx, t, &userPar12Desk{host: host, device: laptop, laptop: laptop.Sidecar(), phone: &userPar12Runs{runs: app.HarnessRuns()}, app: app, vaultId: vaultId,
+		run(ctx, t, &userPar12Desk{world: world.World, host: host, device: laptop, laptop: laptop.Sidecar(), phone: &userPar12Runs{runs: app.HarnessRuns()}, app: app, vaultId: vaultId,
 			cli: newUserModelPolicyCli(t, ctx, executable, laptop.Sidecar(), userFlRunMethods()...)})
 	})
 }
@@ -381,10 +386,13 @@ func withUserPar12Desk(t *testing.T, name string, run func(context.Context, test
 // never handed a run, and the idle session takes each once, in order.
 func TestE2eUserPar12BusySession(t *testing.T) {
 	withUserPar12Desk(t, "sam-par-12-busy", func(ctx context.Context, t testing.TB, desk *userPar12Desk) {
+		qualification := userParQualificationFor(t, "PAR-12", []string{"default"}, userPar12BeforeQueue, userPar12BeforeIdle)
 		claude, closeClaude := desk.open(ctx, t, 73, &userPar12Harness{binary: "claude", client: "claude-code", version: "2.1.334", project: "notes"})
 		defer closeClaude()
 		copilot, closeCopilot := desk.open(ctx, t, 74, userPar12Copilot)
 		defer closeCopilot()
+
+		qualification.at(t, desk.world, userPar12BeforeQueue)
 
 		// queued by choice, with one tap to start it instead
 		const tidy = "Tidy the notes' index."
@@ -444,6 +452,7 @@ func TestE2eUserPar12BusySession(t *testing.T) {
 		if runs := append(claude.started(), copilot.started()...); len(runs) != 0 {
 			t.Fatalf("a busy session started %v", runs)
 		}
+		qualification.at(t, desk.world, userPar12BeforeIdle)
 		claude.work(ctx, t, chosen, tidy, "The index is tidy.")
 		copilot.work(ctx, t, picked, count, "Forty pages.")
 		copilot.work(ctx, t, queued, outline, "Three parts.")
@@ -459,5 +468,6 @@ func TestE2eUserPar12BusySession(t *testing.T) {
 		if runs := copilot.started(); len(runs) != 3 {
 			t.Fatalf("the session's record names the runs %v", runs)
 		}
+		qualification.report(t)
 	})
 }
