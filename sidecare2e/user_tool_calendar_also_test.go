@@ -130,11 +130,11 @@ func TestE2eUserTool3ReadOnlyCalendar(t *testing.T) {
 	})
 }
 
-// The provider takes a new password and the old link is refused: nothing is
-// asked or written until Sam saves the link again, and what stood is not
-// written twice.
+// The provider takes a new password and the old link is refused: a write Sam
+// approves after that fails and says why, and nothing is asked or written until
+// Sam saves the link again. What stood is not written twice.
 func TestE2eUserTool3ChangedPassword(t *testing.T) {
-	const lunch, dinner = "Lunch with Ada", "Dinner with Ada"
+	const lunch, brunch, dinner = "Lunch with Ada", "Brunch with Ada", "Dinner with Ada"
 	settings := userTool3Settings("sam-new-password")
 	settings.Case = "TOOL-3"
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
@@ -144,28 +144,39 @@ func TestE2eUserTool3ChangedPassword(t *testing.T) {
 		sam.saveOnPhone(userTool3Label, userCalendarPassword, "Personal")
 		sam.awaitLink(ctx, desk.core, userTool3Label)
 		agent := desk.newAgent(ctx, "secretary", userTool3Writes...)
-		added := func(id string, day int, title string) {
+		// Sam asks for one event, reads it on the phone and approves it once
+		// before has run.
+		approved := func(id string, day int, title string, told string, before func()) {
 			t.Helper()
 			ask := "Look at my week and add " + title + "."
 			desk.script(userToolPlanned(t,
 				userTool3Turn(&computetest.ScriptedMatch{UserText: ask}, sam.list(id+"-list", userTool3Label)),
 				userTool3Turn(&computetest.ScriptedMatch{ToolCallId: id + "-list", ToolResultText: `"kind":"calendar_list"`}, sam.add(id, userTool3Label, day, title)),
 				userTool4Answered(id, "This hasn't happened yet", "I asked."),
-				userTool3Told(id, "It is on your calendar."),
+				userTool3Told(id, told),
 			)...)
 			parked := sam.parked(desk.prompt(ctx, agent, ask), id)
+			before()
 			world.decideEvents(ctx, agent, parked, []int64{0}, func(item *sdk.SidecarApprovalItem, asked *userToolAsked) {
 				if cards, _ := sam.card(item, asked); len(cards) != 1 || cards[0].Title != title {
 					t.Fatalf("the phone showed %+v for %s", cards, title)
 				}
 			})
+		}
+		added := func(id string, day int, title string) {
+			t.Helper()
+			approved(id, day, title, "It is on your calendar.", func() {})
 			sam.requireStates(sam.told(), "added")
 		}
 		added("lunch", 1, lunch)
 
-		if err := sam.services.calendar.SetPassword(userTool3Account, userCalendarNewPassword); err != nil {
-			t.Fatal(err)
-		}
+		// The password changes while a request waits on the phone.
+		approved("brunch", 3, brunch, "Your calendar no longer takes the link, so nothing was added.", func() {
+			if err := sam.services.calendar.SetPassword(userTool3Account, userCalendarNewPassword); err != nil {
+				t.Fatal(err)
+			}
+		})
+		sam.requireStates(sam.told(), "failed:"+string(sidecar.CalendarCodeLinkRejected))
 		const again = "Add dinner as well."
 		desk.script(userToolPlanned(t,
 			userTool3Turn(&computetest.ScriptedMatch{UserText: again}, sam.list("refused-list", userTool3Label), sam.add("refused", userTool3Label, 2, dinner)),
@@ -194,7 +205,7 @@ func TestE2eUserTool3ChangedPassword(t *testing.T) {
 		})
 		added("dinner", 2, dinner)
 		writes, events := sam.services.calendar.Writes(), sam.events()
-		if len(writes) != 2 || len(events) != 2 || events[lunch] == nil || events[dinner] == nil {
+		if len(writes) != 2 || len(events) != 2 || events[lunch] == nil || events[dinner] == nil || events[brunch] != nil {
 			t.Fatalf("Sam's calendar holds %d events after %d writes", len(events), len(writes))
 		}
 		sam.requireNoCredential(desk.events.shown(), sam.logged())

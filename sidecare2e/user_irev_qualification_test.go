@@ -15,7 +15,9 @@ import (
 // One scheduled run of a case. Outside the runner it injects nothing and
 // prints nothing, and the case's own checks are the same either way.
 type userReviewQualification struct {
-	name      string
+	name string
+	// the stack variant the case's row names
+	variant   string
 	seed      string
 	scheduled bool
 	chaos     bool
@@ -32,17 +34,23 @@ type userReviewQualification struct {
 // checkpointCount points, and reports once the whole test has passed.
 func qualifyUserReview(t *testing.T, name string, checkpointCount int) *userReviewQualification {
 	t.Helper()
+	return qualifyUserReviewOn(t, name, "default", checkpointCount)
+}
+
+// The same for a case whose row names another variant.
+func qualifyUserReviewOn(t *testing.T, name string, planned string, checkpointCount int) *userReviewQualification {
+	t.Helper()
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
 	variant, variantSet := os.LookupEnv("SIDECAR_E2E_VARIANT")
 	chaos, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
-	run := &userReviewQualification{name: name, count: checkpointCount}
+	run := &userReviewQualification{name: name, variant: planned, count: checkpointCount}
 	if !legSet && !variantSet && !chaosSet {
 		return run
 	}
 	run.seed = os.Getenv(worldBurstSeedEnv)
 	seed, err := strconv.ParseUint(run.seed, 10, 64)
-	if leg != "stack" || variant != "default" || chaos != "0" && chaos != "1" || err != nil || strconv.FormatUint(seed, 10) != run.seed || checkpointCount < 1 {
-		t.Fatalf("%s runs on the default stack variant with an explicit chaos mode and a decimal seed", name)
+	if leg != "stack" || variant != planned || chaos != "0" && chaos != "1" || err != nil || strconv.FormatUint(seed, 10) != run.seed || checkpointCount < 1 {
+		t.Fatalf("%s runs on the %s stack variant with an explicit chaos mode and a decimal seed", name, planned)
 	}
 	run.scheduled, run.chaos, run.at = true, chaos == "1", int(seed%uint64(checkpointCount))
 	t.Cleanup(func() { run.report(t) })
@@ -97,6 +105,6 @@ func (self *userReviewQualification) report(t *testing.T) {
 	}
 	// A further test names itself after its case, as in "TMPL-7 refused", and the runner knows the case.
 	name, _, _ := strings.Cut(self.name, " ")
-	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`,
-		name, self.seed, self.chaos, self.faults)
+	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":%q,"seed":%q,"chaos":%t,"faults":%d}`,
+		name, self.variant, self.seed, self.chaos, self.faults)
 }

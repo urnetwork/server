@@ -16,12 +16,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 )
@@ -60,6 +62,12 @@ type dueHostShell struct {
 	root   string
 	events *os.File
 	gates  map[string]*os.File
+	// Count a worker that was over before its first line was read as begun.
+	// Off, only its end counts.
+	lateBegins bool
+	// How long await waits before it logs once what the Harness waits for.
+	// Zero logs nothing. The wait itself goes on either way.
+	quiet time.Duration
 
 	stateLock sync.Mutex
 	commands  []*dueShellCommand
@@ -155,6 +163,10 @@ func (self *dueHostShell) heard(line string) {
 		self.begun[thread.name]++
 		self.threads[thread] = true
 		self.peak = max(self.peak, len(self.threads))
+	case fields[0] == "begin" && self.lateBegins:
+		// Let go at once, it was over before this line was read. It began,
+		// but it runs no longer.
+		self.begun[thread.name]++
 	case fields[0] == "end":
 		self.ended[thread.name]++
 		delete(self.threads, thread)
@@ -290,9 +302,30 @@ func (self *dueHostShell) state() (*dueShellState, <-chan struct{}, error) {
 	return state, self.changed, self.invalid
 }
 
+// The goroutines inside the Harness now, equal ones counted together, so that
+// a queue that stands still shows which of its calls holds it up.
+func dueHarnessStacks() string {
+	const width = 48 << 10
+	var all strings.Builder
+	if err := pprof.Lookup("goroutine").WriteTo(&all, 1); err != nil {
+		return err.Error()
+	}
+	kept := slices.DeleteFunc(strings.Split(all.String(), "\n\n"), func(stack string) bool {
+		return !strings.Contains(stack, "urnetwork/sidecar.(*harness") && !strings.Contains(stack, "urnetwork/sidecar.(*Harness")
+	})
+	text := strings.Join(kept, "\n\n")
+	return text[:min(len(text), width)]
+}
+
 // Wait until the shell's state is as wanted.
 func (self *dueHostShell) await(ctx context.Context, t testing.TB, what string, want func(*dueShellState) bool) *dueShellState {
 	t.Helper()
+	var quiet <-chan time.Time
+	if self.quiet > 0 {
+		timer := time.NewTimer(self.quiet)
+		defer timer.Stop()
+		quiet = timer.C
+	}
 	for {
 		state, changed, err := self.state()
 		if err != nil {
@@ -303,6 +336,10 @@ func (self *dueHostShell) await(ctx context.Context, t testing.TB, what string, 
 		}
 		select {
 		case <-changed:
+		case <-quiet:
+			// The world is still whole here. After ctx ends nobody waits any more.
+			t.Logf("the enclave is still without %s: %d commands started, %d running, %d threads. The Harness's goroutines:\n%s", what,
+				len(state.Commands), len(state.running()), len(state.Threads), dueHarnessStacks())
 		case <-ctx.Done():
 			t.Fatalf("the enclave never had %s: %d commands started, %d running, %d threads: %v", what, len(state.Commands),
 				len(state.running()), len(state.Threads), ctx.Err())

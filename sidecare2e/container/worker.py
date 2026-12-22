@@ -33,6 +33,7 @@ import run as runner  # noqa: E402  the plan is run.py's own, on both sides of t
 
 HOST_TABLES = CONTAINER.parent / "testdata"
 PLATFORM = {"GOOS": "linux", "GOARCH": "arm64", "CGO_ENABLED": "0"}
+PAGE_PLATFORM = {"GOOS": "js", "GOARCH": "wasm", "CGO_ENABLED": "0"}
 GO_FLAGS = "-mod=readonly -trimpath"
 LINK_FLAGS = "-s -w"
 # These take most of a build's time and memory, which --unoptimized trades for slower tests.
@@ -71,7 +72,8 @@ STOP_SECONDS = 60
 SITE_PARTS = ("index.html", "favicon.svg", "assets", "fonts", "images")
 SITE_BUNDLE, SITE_ENVIRONMENT = "site.tar", "UR_SITE_BUNDLE"
 # The folder of ur.io's scripts beside the server checkout, and those a release's test runs.
-RELEASE_SCRIPTS = SERVER.parent / "mmm/ur.io/astro/public/app"
+RELEASE_REPOSITORY = "mmm"
+RELEASE_SCRIPTS = SERVER.parent / RELEASE_REPOSITORY / "ur.io/astro/public/app"
 RELEASE_SCRIPT_NAMES = ("install.sh", "uninstall.sh", "uninstall.ps1")
 
 
@@ -107,6 +109,7 @@ def sha256(path):
 
 NEED_VALUES = {
     "host-table": r"[a-z0-9-]+",
+    "js-program": r"[A-Z][A-Z0-9_]*=[a-z][a-z0-9_/-]*",
     "module-test": r"[a-z][a-z0-9_/-]*",
     "test-binary": r"[A-Z][A-Z0-9_]*=[a-z][a-z0-9_/-]*",
     "release-ur": r"[a-z0-9-]+",
@@ -159,6 +162,7 @@ def read_inputs(path):
         if len(words) != 3 or not re.fullmatch(r"Test[A-Za-z0-9]+", words[0]) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", words[1]):
             raise ValueError(f"invalid input at row {number} of {path}")
         name, variable, value = words
+        # Path drops the `/./`, so this looks for the place the variable will name.
         if value.startswith("/") and not Path(value).exists():
             raise ValueError(f"no input {value} for {name}")
         inputs.setdefault(name, {})[variable] = value
@@ -178,6 +182,14 @@ def checkouts(go):
             else:
                 raise ValueError(f"the worker cannot place the replacement {replacement['New']['Path']}")
     return module, paths
+
+
+def served_checkouts(plan, needs):
+    """The checkouts beside the server's that its go.mod does not name and the plan's cases read: a web site's, and the
+    one that holds ur.io's scripts."""
+    names = {value.partition("/")[0] if need == "site" else RELEASE_REPOSITORY for phase in plan if "command" in phase
+             for name in phase["required"] for need, value, _ in needs.get(name, []) if need in ("site", "release-ur")}
+    return {name: (SERVER.parent / name).resolve() for name in sorted(names) if (SERVER.parent / name).is_dir()}
 
 
 def revision(path):
@@ -317,10 +329,20 @@ class Build:
             shutil.copy(source.parent / embedded[1], page / "main.go")
             self.files["page.go.txt"] = page / "main.go"
             self.manifest["page"] = {"source": "page.go.txt",
-                                     **self.compile("page.wasm", page, "build", str(page / "main.go"),
-                                                    target={"GOOS": "js", "GOARCH": "wasm", "CGO_ENABLED": "0"})}
+                                     **self.compile("page.wasm", page, "build", str(page / "main.go"), target=PAGE_PLATFORM)}
+        return {"page.go.txt", "page.wasm", self.node_runtime()}
+
+    def node_runtime(self):
+        """What the toolchain gives Node to run a js/wasm build, where the go stand-in's GOROOT says it is."""
+        if "goroot/lib/wasm" not in self.files:
             self.files["goroot/lib/wasm"] = Path(output([self.go, "env", "GOROOT"]).strip()) / "lib/wasm"
-        return {"page.go.txt", "page.wasm", "goroot/lib/wasm"}
+        return "goroot/lib/wasm"
+
+    def js_program(self, repository, path, tags):
+        """A program of a checkout built for a page, which a case runs in Node."""
+        words = ["-tags", tags] if tags else []
+        return self.compile("-".join(filter(None, [path.replace("/", "."), tags.replace(",", ".")])) + ".wasm", self.paths[repository],
+                            "build", f"-ldflags={LINK_FLAGS}", *words, f"./{path}", target=PAGE_PLATFORM)
 
     def site_bundle(self, value):
         """The web site in the folder value beside the server checkout, built on its first use. The suite has one.
@@ -389,6 +411,11 @@ class Build:
                 continue
             variable, _, target = value.rpartition("=")
             repository, _, target_path = self.sibling(target)
+            if need == "js-program":
+                built = self.js_program(repository, target_path, need_tags)
+                self.manifest["inputs"].setdefault(name, {})[variable] = built
+                names |= {built["file"], self.node_runtime()}
+                continue
             built = self.test_binary(repository, target_path, need_tags)
             names.add(built["file"])
             if need == "test-binary":
@@ -407,14 +434,16 @@ class Build:
         return repository, self.paths[repository], path
 
     def give(self, name, variable, value):
-        """Hands a test an artifact this host made: a file with its checksum, a folder, or a plain value."""
+        """Hands a test an artifact this host made: a file with its checksum, a folder, a place inside a folder that goes
+        with it (`/made/release/./site`), or a plain value."""
         if not value.startswith("/"):
             self.manifest["inputs"].setdefault(name, {})[variable] = {"value": value}
             return set()
-        served, path = f"inputs/{name}/{variable}/{Path(value).name}", Path(value).resolve()
+        given, _, inside = value.partition("/./")
+        served, path = f"inputs/{name}/{variable}/{Path(given).name}", Path(given).resolve()
         self.files[served] = path
         self.manifest["inputs"].setdefault(name, {})[variable] = (
-            {"folder": served} if path.is_dir() else {"file": served, "sha256": sha256(path)})
+            {"folder": f"{served}/{inside}".rstrip("/")} if path.is_dir() else {"file": served, "sha256": sha256(path)})
         return {served}
 
     def shard_files(self, phases):
@@ -591,6 +620,8 @@ def run_shard(settings, campaign, index, count, stopping):
     finally:
         subprocess.run(["docker", "rm", "--force", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         if slot:
+            # The driver goes on to other shards, and its line would still name it as the holder.
+            slot.truncate(0)
             slot.close()
     seconds = round(time.monotonic() - started, 1)
     say(f"shard {shard} exit {status} in {seconds}s")
@@ -706,12 +737,14 @@ def main(settings):
     folder = Path(tempfile.mkdtemp(prefix=f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{settings.mode}-", dir=root))
     say(f"{settings.mode} logs in {folder}")
     image = output(["docker", "image", "inspect", "--format", "{{.Id}}", settings.image]).strip()
+    needs = read_needs()
+    paths.update(served_checkouts(plan, needs))
     tips = {name: revision(path) for name, path in sorted(paths.items())}
     build_folder = settings.binaries or root / "binaries"
     build_folder.mkdir(parents=True, exist_ok=True)
     with open(build_folder / ".lock", "w", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        build = Build(go, build_folder.resolve(), module, paths, read_needs(),
+        build = Build(go, build_folder.resolve(), module, paths, needs,
                       read_inputs(settings.inputs) if settings.inputs else None, settings.unoptimized)
         for phase in plan:
             if "command" in phase:

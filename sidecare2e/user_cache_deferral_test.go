@@ -364,11 +364,50 @@ func checkCache25Record(ctx context.Context, t testing.TB, desk *cache21Desk, se
 	return runId
 }
 
+// Each call of either leg is charged once, for what its provider counted of it at the catalog's prices, and nothing else
+// left Dana's balance.
+func checkCache25Charges(ctx context.Context, t testing.TB, world *cacheStackWorld, dana *directComputeCaller) {
+	t.Helper()
+	checkCache11Charges(t, ctx, world, dana, cache25TurnCount, 2*cache25TurnCount)
+	wanted, charged := map[string][]int64{}, map[string][]int64{}
+	for _, call := range world.provider.Calls() {
+		id := cache12CatalogId(cacheStackMarkedModel)
+		wanted[id] = append(wanted[id], cache12Amount(world.settings, call.Usage))
+	}
+	for _, call := range world.tee.chutes.Calls() {
+		id := cache12CatalogId(teeWorldModel)
+		wanted[id] = append(wanted[id], cache12Amount(world.settings, call.Usage))
+	}
+	spent := int64(0)
+	for id, rows := range cache12Charges(t, ctx, world, dana) {
+		for _, row := range rows {
+			if row.Kind != sidecar.ComputeChargeKindInference || row.AbsorbedNanoUsd != 0 {
+				t.Fatalf("a charge of another kind, or one partly absorbed: %+v", row)
+			}
+			charged[id] = append(charged[id], row.AmountNanoUsd)
+			spent += row.AmountNanoUsd
+		}
+	}
+	// calls settle together, whichever came first
+	for _, amounts := range []map[string][]int64{wanted, charged} {
+		for _, list := range amounts {
+			slices.Sort(list)
+		}
+	}
+	if !maps.EqualFunc(wanted, charged, slices.Equal[[]int64]) {
+		t.Fatalf("Dana was charged %v, her calls come to %v", charged, wanted)
+	}
+	balance, err := world.client(dana.device).Balance(ctx)
+	if err != nil || balance.BalanceNanoUsd != world.settings.FundingNanoUsd-spent {
+		t.Fatalf("the balance is %+v, %v, want the funding less %d", balance, err, spent)
+	}
+}
+
 // Dana's Claude Code defers forty MCP tools and loads two on its fourth call, once on a provider that speaks its own
 // API and once on a model in a TEE.
 func TestE2eUserCache25(t *testing.T) {
 	stock := readCache21DeskStock(t, "CACHE-25")
-	closing := newCache21DeskClose(t, "CACHE-25", "the case holds each call's charge to its provider's prices and to the ledger (checkCache11Charges)")
+	closing := newCache21DeskClose(t, "CACHE-25", "the case holds each call's charge to what its provider counted at the catalog's prices, and Dana's balance to their sum (checkCache25Charges)")
 	closing.leaveOut("Dana reads Claude Code's own screen, and the case holds each reply it was given to the model's (runCache11Session)", sidecartest.CaseCheckScreen)
 	transcript := userGate2Transcript(t)
 	executable := buildUserGatewayUr(t)
@@ -411,7 +450,7 @@ func TestE2eUserCache25(t *testing.T) {
 			check(t, session, calls)
 			stock.at(ctx, desk, checkCache25Record(ctx, t, desk, session.Id), uint64(leg), 2)
 		}
-		checkCache11Charges(t, ctx, world, callers[0], cache25TurnCount, world.callCount())
+		checkCache25Charges(ctx, t, world, callers[0])
 		closing.finish(ctx, t)
 		stock.finish(t)
 	})
