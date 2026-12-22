@@ -187,13 +187,6 @@ func TestE2eUserPar15(t *testing.T) {
 	}
 }
 
-// PAR-15 step 4's ssh_exec that works on a laptop with no ssh of its own.
-func TestE2eUserPar15Enclave(t *testing.T) {
-	t.Skip("PAR-15 step 4's ssh_exec needs an enclave guest that takes a laptop's commands: InstallCommands (sidecar's ssh_command_linux.go) " +
-		"takes only a container systemd-nspawn runs in a build with ur_enclave, and each SSH session needs a quote the laptop's compute policy admits, " +
-		"while the enclaves world's rooms (compute_world_enclaves_test.go) run no container, quote nothing and let nobody in over SSH")
-}
-
 // PAR-16. The bench times each model's work and waits on real runs, turns off for each what hurts it, and Dana's next run
 // takes the settings from the signed policy.
 func TestE2eUserPar16(t *testing.T) {
@@ -249,14 +242,16 @@ func userParBash(id, command, more string) *computetest.ScriptedToolCall {
 func TestE2eUserPar6(t *testing.T) {
 	run := parStockRunFor(t, "PAR-6")
 	settings := defaultParStackSettings()
+	// forty children beside four other runs
+	settings.Timeout = 8 * time.Minute
 	clock := newParClock()
-	settings.Clock = clock
+	settings.Laptop = parHarnessClock(clock)
 	withParStack(t, settings, func(t testing.TB, ctx context.Context, stack *parStack) {
 		parChildrenAnswer(ctx, t, stack, run)
 		run.checkpoint(ctx, t, stack, func() { parBackstop(ctx, t, stack) })
 		parChildrenDepth(ctx, t, stack)
 		parChildrenTrust(ctx, t, stack)
-		// the ten minutes come last: past them the laptop's clock runs ahead of the services'
+		// the ten minutes come last: past them the Harness's clock runs ahead of the laptop's
 		parWaitSets(ctx, t, stack, clock)
 		stack.engine.check(t)
 		stack.checkPrivacy(t)

@@ -903,6 +903,11 @@ func (self *userParDesk) recorded(ctx context.Context, t testing.TB, runId sidec
 		message := userBotFileSignedMessage(t, node)
 		switch message.Role() {
 		case sidecar.HarnessPiRoleAssistant:
+			// a read that starts before its response ends is journaled ahead of it on a side branch, and the response
+			// holds the call as it does any other (§34.5)
+			if message.StopReason() == sidecar.HarnessPiStopPending {
+				continue
+			}
 			for _, call := range message.ToolCalls() {
 				record.callCounts[call.Id]++
 			}

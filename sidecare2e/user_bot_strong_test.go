@@ -787,7 +787,7 @@ func openUserBot8Page(ctx context.Context, t testing.TB, dana *userBot7Dana, nam
 	}
 	run.script.then(&userBot7Step{reads: []string{prompt}, check: first, calls: []*computetest.ScriptedToolCall{userBot7Call(t, launch, sidecar.HarnessToolAgentLaunch,
 		map[string]any{"name": name + "-child", "model": model, "instructions": "Look around.", "harness": sidecar.HarnessStrengthWeak})}})
-	after, reads := launch, []string{"the arguments do not read"}
+	after, reads := launch, []string{`Arguments accepts only "`}
 	if !run.script.strong {
 		run.script.then(&userBot7Step{after: after, reads: reads, calls: []*computetest.ScriptedToolCall{
 			userBot7Call(t, name+"-load", "tools_load", map[string]any{"names": []string{sidecar.WebFetchToolName}})}})

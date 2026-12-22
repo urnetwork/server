@@ -218,11 +218,14 @@ func (self *tmplWorld) addRoom(ctx context.Context, t testing.TB) {
 	self.startRoom(ctx, t)
 }
 
-// Starts what the enclave's daemon runs: the agents' Harness and the schedules it hosts.
+// Starts what the enclave's daemon runs: its record, the agents' Harness and the schedules it hosts.
 func (self *tmplWorld) startRoom(ctx context.Context, t testing.TB) {
 	t.Helper()
 	core := self.room.device.Sidecar()
-	userProgramWriter(ctx, t, self.room.device)
+	// its daemon runs the record, which carries what a schedule came to back to the vault
+	if _, err := core.AddComponent(sidecar.NewRecordComponent(userProgramWriter(ctx, t, self.room.device))); err != nil {
+		t.Fatalf("run %s's record: %v", tmplRoom, err)
+	}
 	userProgramHarness(t, core, self.model)
 	installTemplateHost(t, ctx, core, self.host)
 	stop, err := core.HostReportedEnclaveProgramsForTest(ctx, self.room.enclaveId, self.room.report)
@@ -433,6 +436,11 @@ func (self *tmplWorld) waiting(ctx context.Context, t testing.TB) []string {
 func (self *tmplWorld) awaitSchedule(ctx context.Context, t testing.TB, program sidecar.Id, what string, ready func(*sidecar.ProgramListSchedule) bool) *sidecar.ProgramListSchedule {
 	t.Helper()
 	var shown *sidecar.ProgramListSchedule
+	defer func() {
+		if t.Failed() {
+			t.Logf("the laptop shows the schedule as %+v", shown)
+		}
+	}()
 	awaitPassiveVaultT3(t, ctx, what, func(context.Context) (bool, error) {
 		shown = self.page(t, program).Schedule
 		return shown != nil && ready(shown), nil
