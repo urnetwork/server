@@ -96,9 +96,10 @@ func TestE2eUserTier15(t *testing.T) {
 		networkId := sidecar.Id(mailbox.Network.NetworkId)
 		world.ledger.allowNetwork(networkId)
 		root := session.NewByJwt(mailbox.Network.NetworkId, mailbox.Network.OwnerUserId, "sam", false, false).Testing_Sign()
+		person := newUserHumanAuthenticator(t)
 		phone := openUserSdkPhoneWithApp(ctx, t, space, root, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
-			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings,
+			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, person, phone.settings,
 				func(settings *sidecar.SidecarSettings) { world.configureDirectDevice("", settings) })
 			if err != nil {
 				t.Fatalf("open Sam's app: %v", err)
@@ -158,8 +159,13 @@ func TestE2eUserTier15(t *testing.T) {
 			t.Fatalf("the first suggestions are %s, want Burner then Bot", word)
 		}
 		run.checkpointBroker(ctx, world, 0, 2, mailbox.Reader)
-		// Burner's first run: his address, on his device, which he approves on it
+		// Burner's first run: his address, on his device, which he approves on it with his face or fingerprint
+		(&userHumanWorld{phone: phone, owner: mailbox.Reader, person: person}).registerPresence(ctx, t)
+		enrolledAsks := person.askedCount()
 		makeTier15Address(ctx, t, phone.app, "sam-choir")
+		if person.askedCount() <= enrolledAsks {
+			t.Fatal("Sam's address was approved without asking for his face or fingerprint")
+		}
 
 		// the third takes their place, and opens the plan sheet with Compute Mini chosen
 		world.endFixturePlan(ctx, networkId)
