@@ -96,7 +96,7 @@ func (self *userEncWorld) prompted(ctx context.Context, t testing.TB, runId side
 func TestE2eUserEnc2(t *testing.T) {
 	qualification := readUserToolQualification(t, "ENC-2")
 	settings := newUserEncSettings("dana-enc2")
-	settings.Measured, settings.Timeout = newUserTeeEnclaves(t), 9*time.Minute
+	settings.Measured, settings.SignsAgents, settings.Timeout = newUserTeeEnclaves(t), true, 9*time.Minute
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
 			name     = "build1"
