@@ -5,8 +5,7 @@ package controller
 // the choice it was made with, whichever caller hands it out again, reads its
 // status or requotes it; a credit that lost to one that unlinked the invoice
 // makes nothing; and the unlink moves the email that carries a data code to
-// the code's own key. Needs the test database (server.DefaultTestEnv) and
-// pro.yml.
+// the code's own key. Needs the test database (server.DefaultTestEnv).
 
 import (
 	"context"
@@ -29,7 +28,7 @@ import (
 // and never to a caller it is handed out to again; once it is credited the
 // status shows it no more: the invoice keeps only its keyed hash.
 func TestCryptoInvoiceKeepsItsRefundCodeChoice(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		wallet, taskSession := cryptoUnlinkTestRail(t, ctx)
@@ -106,7 +105,7 @@ func TestCryptoInvoiceKeepsItsRefundCodeChoice(t *testing.T) {
 // one-shot would: the invoice no longer names a network, which an invoice
 // never credited would be refused for.
 func TestCryptoCreditAfterTheUnlinkMakesNothing(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		wallet, taskSession := cryptoUnlinkTestRail(t, ctx)
@@ -135,7 +134,7 @@ func TestCryptoCreditAfterTheUnlinkMakesNothing(t *testing.T) {
 // unlink job unlinks the invoice once final, so the outbox no longer names
 // the invoice; the email is still owed once.
 func TestCryptoUnlinkRekeysTheCodeEmail(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		wallet, taskSession := cryptoUnlinkTestRail(t, ctx)

@@ -130,7 +130,7 @@ func TestX402PaymentRequiredQuotesEveryNetwork(t *testing.T) {
 // agent and a human are always quoted the same number for the same thing; there is no
 // second price to forget to update.
 func TestX402RefusesToQuoteBadSku(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	t.Setenv("WARP_DOMAIN", "x402.example")
 
 	c := &X402Config{
@@ -169,7 +169,7 @@ func TestX402RefusesToQuoteBadSku(t *testing.T) {
 // TestX402PricesComeFromProYml pins the single source of truth: an agent must never be
 // quoted a different price than a human buying the same thing.
 func TestX402PricesComeFromProYml(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	c := &X402Config{
 		Enabled:     true,

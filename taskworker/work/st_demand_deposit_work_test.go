@@ -297,6 +297,64 @@ func TestStSyncChainSchedulesTheUsageStep(t *testing.T) {
 	})
 }
 
+// A usage precompute's chain ends after its last attempt, however often it was
+// told to look again, and the next sync turn starts a new one at attempt 0: the
+// chain looks at least hourly, so an epoch's read ahead runs through more than
+// one chain.
+func TestStLedgerV2PrecomputeChainStartsAgainAfterItsLastAttempt(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(tb testing.TB) {
+		ctx := tb.Context()
+		stDemandDbSetup(ctx)
+		owner := session.NewLocalClientSession(ctx, "", nil)
+		defer owner.Cancel()
+		cfg := ledgerV2WorkConfig()
+		controller.SetStConfig(cfg)
+		controller.SetStClient(&stDemandWorkV1Chain{})
+		controller.SetStLedgerV2Client(&ledgerV2WorkChain{})
+		defer func() {
+			controller.SetStConfig(nil)
+			controller.SetStClient(nil)
+			controller.SetStLedgerV2Client(nil)
+		}()
+		key := cfg.DeploymentKey()
+		stDemandSeedSyncTurn(ctx, key)
+		function := task.NewTaskTarget(StLedgerV2UsageStep).TargetFunctionName()
+		syncTurn := func() {
+			runProjectionAuditTask(tb, owner, newAsyncMaintenanceCase(StSyncChain, StSyncChainPost, &StSyncChainArgs{DeploymentKey: string(key)}), true)
+		}
+		precomputes := func() []string {
+			return slices.DeleteFunc(pendingStArgs(tb, ctx, function), func(step string) bool {
+				return !strings.HasPrefix(step, controller.StLedgerV2UsageStepPrecompute+" ")
+			})
+		}
+		settings := DefaultStLedgerV2UsageStepSettings()
+		lookAgain := server.NowUtc().Add(time.Hour)
+		finish := func(attempt int) {
+			args := &StLedgerV2UsageStepArgs{DeploymentKey: string(key), Kind: controller.StLedgerV2UsageStepPrecompute, Epoch: 7, Attempt: attempt}
+			stUsageStepFinish(tb, ctx, owner, args, &StLedgerV2UsageStepResult{Retry: true, RetryAt: &lookAgain}, settings)
+		}
+		syncTurn()
+		for _, c := range []struct {
+			attempt int
+			want    []string
+		}{
+			{settings.MaxAttempts - 2, []string{fmt.Sprintf("%s 7 attempt %d", controller.StLedgerV2UsageStepPrecompute, settings.MaxAttempts-1)}},
+			{settings.MaxAttempts - 1, []string{}},
+		} {
+			finish(c.attempt)
+			if got := precomputes(); !slices.Equal(got, c.want) {
+				tb.Fatalf("after attempt %d of %d the chain holds %v, want %v", c.attempt, settings.MaxAttempts, got, c.want)
+			}
+		}
+		syncTurn()
+		if got, want := precomputes(), []string{controller.StLedgerV2UsageStepPrecompute + " 7 attempt 0"}; !slices.Equal(got, want) {
+			tb.Fatalf("the sync turn after the chain's end started %v, want %v", got, want)
+		}
+	})
+}
+
 // stLateEntrySheet is a published sheet whose entries, one per epoch, key signed for the
 // deployment of chainId and netuid.
 func stLateEntrySheet(tb testing.TB, key *ecdsa.PrivateKey, chainId uint64, netuid uint16, epochs ...uint64) []byte {

@@ -145,6 +145,21 @@ const (
 	// dispute. Written once per invoice by the credit path, for the webhook and
 	// the reconciler alike (controller stripeCreditInvoicePaidInTx), for support.
 	PaymentReconcileActionCreditWithheld = "credit_withheld"
+	// A new Stripe subscription was credited while another subscription covered
+	// the network, so the customer pays for the same days twice. The checkout
+	// refuses that when it is made, but two checkouts opened before either was
+	// paid can both be paid. Evidence is the new subscription's first invoice;
+	// network_id is the network; details name the new subscription and the
+	// market of the other one. Written once per invoice by the credit
+	// (controller stripeCreditInvoicePaidInTx). Nothing is refunded or canceled:
+	// an operator settles it with the customer.
+	PaymentReconcileActionSecondSubscription = "second_subscription"
+	// PaymentReconcileActionOtherRenewalLeftOn: a coin plan was credited while a
+	// Stripe, Google Play or Gamma plan of the network renewed, and the server
+	// could not turn that renewal off for an hour, so the customer may be charged
+	// again. Evidence is the network and the day of the credit; written once per
+	// day and store (controller TurnOffOtherRenewals), which goes on trying.
+	PaymentReconcileActionOtherRenewalLeftOn = "other_renewal_left_on"
 )
 
 // PaymentReconcileStoreAll is the store label for run-level rows (heartbeat).
@@ -886,6 +901,63 @@ func GetReconcileSubscriptionRenewalsInConn(connOwner server.PgConn,
 		})
 	})
 	return renewals
+}
+
+// renewalCreditTimeSql is when the payment of the aliased supporter renewal was
+// credited. A term bought while paid days are still running starts after them
+// (PaidProCoverEndInTx), so its start can be long after its payment. The term's
+// Pro balance is inserted with the renewal, and a balance id leads with the
+// millisecond it was made (server.ContractIdTime). A renewal without the
+// balance of its window has its start.
+func renewalCreditTimeSql(renewal string) string {
+	return fmt.Sprintf(`LEAST(%[1]s.start_time, (
+		SELECT min(to_timestamp(
+			('x' || substr(replace(credit_balance.balance_id::text, '-', ''), 1, 12))::bit(48)::bigint / 1000.0
+		) AT TIME ZONE 'UTC')
+		FROM transfer_balance credit_balance
+		WHERE credit_balance.network_id = %[1]s.network_id
+		  AND credit_balance.pro
+		  AND credit_balance.start_time = %[1]s.start_time
+		  AND credit_balance.end_time = %[1]s.end_time
+	))`, renewal)
+}
+
+// GetRenewalCreditTimeInConn is when the renewal's payment was credited, at
+// most its start (renewalCreditTimeSql).
+func GetRenewalCreditTimeInConn(
+	connOwner server.PgConn,
+	ctx context.Context,
+	market SubscriptionMarket,
+	renewal *ReconcileSubscriptionRenewal,
+) time.Time {
+	creditTime := renewal.StartTime
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+			SELECT `+renewalCreditTimeSql("renewal")+`
+			FROM subscription_renewal renewal
+			WHERE renewal.network_id = $1
+			  AND renewal.subscription_type = $2
+			  AND renewal.market = $3
+			  AND renewal.transaction_id = $4
+			  AND renewal.start_time = $5
+			  AND renewal.end_time = $6
+			`,
+			renewal.NetworkId,
+			SubscriptionTypeSupporter,
+			market,
+			renewal.TransactionId,
+			renewal.StartTime,
+			renewal.EndTime,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&creditTime))
+			}
+		})
+	})
+	return creditTime
 }
 
 // GetOpenReconcileSubscriptionRenewalsForNetworkInConn is the network's

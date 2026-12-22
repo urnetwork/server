@@ -1,4 +1,4 @@
-package server_test
+package monitor
 
 import (
 	"context"
@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/monitor"
 )
 
 const extenderMigrationMonitorLastVersion = 674
@@ -21,10 +21,10 @@ var extenderMigrationMonitorRemovedArtifacts = map[int]int{
 	666: server.WritePathMigrationVersion(server.WritePathConnectionClientExtenderIndexDrop),
 }
 
-// The monitor's unit tests pin the version catalog. This regression executes
-// its actual SQL against the published migration stream and damaged schemas;
-// a catalog entry backed by a constant true cannot satisfy these controls.
-// The PublishedMigration prefix keeps it in the existing private server DB suite.
+// The monitor's other unit tests pin the version catalog. This regression
+// executes its actual SQL, in production's batches, against the published
+// migration stream and damaged schemas; a catalog entry backed by a constant
+// true cannot satisfy these controls.
 func TestPublishedMigrationMonitorExtenderArtifacts(t *testing.T) {
 	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -34,7 +34,7 @@ func TestPublishedMigrationMonitorExtenderArtifacts(t *testing.T) {
 		for version := 661; version <= extenderMigrationMonitorLastVersion; version++ {
 			server.ApplyDbMigrationsUpTo(ctx, version)
 			server.MaintenanceDb(ctx, func(conn server.PgConn) {
-				tx, err := conn.Begin(ctx)
+				tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -123,7 +123,7 @@ func TestPublishedMigrationMonitorExtenderArtifacts(t *testing.T) {
 		} {
 			t.Logf("schema fault: %s", fault.name)
 			server.MaintenanceDb(ctx, func(conn server.PgConn) {
-				tx, err := conn.Begin(ctx)
+				tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -144,13 +144,13 @@ func TestPublishedMigrationMonitorExtenderArtifacts(t *testing.T) {
 
 // Checks every extender artifact and the exact dependent-fault set at this head,
 // returning the live artifact row for additional version-specific assertions.
-func checkPublishedMigrationMonitor(t testing.TB, ctx context.Context, tx server.PgTx, version int, missing []int) monitor.Row {
+func checkPublishedMigrationMonitor(t testing.TB, ctx context.Context, tx server.PgTx, version int, missing []int) Row {
 	t.Helper()
-	source := &extenderMigrationMonitorSource{tx: tx}
-	alerts, err := monitor.NewMigrationsSignal().Run(ctx, monitor.SignalSettings{
+	source := &publishedMigrationMonitorSource{snMainnetMigrationTxSource: snMainnetMigrationTxSource{tx: tx}}
+	alerts, err := NewMigrationsSignal().Run(ctx, SignalSettings{
 		Environment: "local",
 		Source:      source,
-		Hosts:       []monitor.HostSettings{{Name: "disposable-pg", Roles: []string{"pg-primary"}}},
+		Hosts:       []HostSettings{{Name: "disposable-pg", Roles: []string{"pg-primary"}}},
 	})
 	if err != nil {
 		t.Fatalf("version %d migration monitor: %v", version, err)
@@ -169,7 +169,7 @@ func checkPublishedMigrationMonitor(t testing.TB, ctx context.Context, tx server
 				wantPresent = false
 			}
 		}
-		if got := source.artifacts[artifactVersion-589]; got != fmt.Sprint(wantPresent) {
+		if got := source.artifacts[artifactVersion-589]; got != publishedMigrationMonitorPresence(wantPresent) {
 			t.Fatalf("version %d artifact v%d presence = %q, want %t", version, artifactVersion, got, wantPresent)
 		}
 	}
@@ -209,39 +209,43 @@ func checkPublishedMigrationMonitor(t testing.TB, ctx context.Context, tx server
 	return source.artifacts
 }
 
-type extenderMigrationMonitorSource struct {
-	tx        server.PgTx
-	artifacts monitor.Row
+// An artifact's presence as the census renders it.
+func publishedMigrationMonitorPresence(present bool) string {
+	if present {
+		return "t"
+	}
+	return "f"
 }
 
-func (s *extenderMigrationMonitorSource) PostgreSQL(ctx context.Context, query string) ([]monitor.Row, error) {
-	rows, err := s.tx.Query(ctx, query)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var result []monitor.Row
-	for rows.Next() {
-		values, err := rows.Values()
-		if err != nil {
-			return nil, err
-		}
-		row := make(monitor.Row, len(values))
-		for i, value := range values {
-			row[i] = fmt.Sprint(value)
-		}
-		result = append(result, row)
-	}
-	if strings.Contains(query, "FROM migration_audit") && len(result) == 1 {
-		s.artifacts = result[0]
-	}
-	return result, rows.Err()
+// Runs the signal's census, in production's batches, on the transaction that
+// holds the schema under test, and keeps the artifact row it returned.
+//
+// The whole census is one statement of over 4 MB. A backend that plans it holds
+// about 11 GB and answers no process signal for over a minute, which every DROP
+// DATABASE of the server then waits for (2026-12-22, two of these tests on a
+// shared PostgreSQL: drops of 60 to 119 s). A census without the marker of a
+// batched one is refused.
+type publishedMigrationMonitorSource struct {
+	snMainnetMigrationTxSource
+	artifacts Row
 }
 
-func (*extenderMigrationMonitorSource) Redis(context.Context, monitor.HostSettings, int, ...string) (string, error) {
+func (self *publishedMigrationMonitorSource) PostgreSQL(ctx context.Context, query string) ([]Row, error) {
+	census := strings.Contains(query, "FROM migration_audit")
+	if census && migrationCensusFromContext(ctx) == nil {
+		return nil, fmt.Errorf("the whole migration census is not sent as one statement")
+	}
+	rows, err := self.snMainnetMigrationTxSource.PostgreSQL(ctx, query)
+	if err == nil && census && len(rows) == 1 {
+		self.artifacts = rows[0]
+	}
+	return rows, err
+}
+
+func (*publishedMigrationMonitorSource) Redis(context.Context, HostSettings, int, ...string) (string, error) {
 	return "", fmt.Errorf("migration monitor unexpectedly queried Redis")
 }
 
-func (*extenderMigrationMonitorSource) Host(context.Context, monitor.HostSettings, string) (string, error) {
+func (*publishedMigrationMonitorSource) Host(context.Context, HostSettings, string) (string, error) {
 	return "", fmt.Errorf("migration monitor unexpectedly queried a remote host")
 }

@@ -5,8 +5,8 @@ package controller
 // and 8241; owner queue OQ-26), the credit made exactly once, every refusal,
 // a Helius redelivery or a reconcile run racing or following the credit, two
 // commits racing, a digest that no longer matches, and the credit rolled back
-// with its record. Needs the test database (server.DefaultTestEnv) and
-// pro.yml; the pure pieces are in crypto_pay_operator_usdc_test.go.
+// with its record. Needs the test database (server.DefaultTestEnv); the
+// pure pieces are in crypto_pay_operator_usdc_test.go.
 
 import (
 	"context"
@@ -168,7 +168,7 @@ func cryptoUsdcHasRefusal(plan *CryptoUsdcCreditPlan, refusal string) bool {
 // and no tool could credit it. Once the owner approves, `crypto credit-usdc`
 // credits it, once.
 func TestCryptoUsdcOverpaidMemolessPaymentStaysUncreditedUntilTheOperatorCredit(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()
@@ -216,7 +216,7 @@ func TestCryptoUsdcOverpaidMemolessPaymentStaysUncreditedUntilTheOperatorCredit(
 // digest writes nothing first; after the credit, a Helius redelivery and a
 // reconcile run credit nothing more, and the same commit again is refused.
 func TestCryptoOperatorUsdcCreditCreditsAnOverpaidMemolessPaymentOnce(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()
@@ -306,7 +306,7 @@ func TestCryptoOperatorUsdcCreditCreditsAnOverpaidMemolessPaymentOnce(t *testing
 // Every refusal writes nothing: the invoice stays open, the record stays,
 // and the network gets no Pro.
 func TestCryptoOperatorUsdcCreditRefusals(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
@@ -462,7 +462,7 @@ func TestCryptoOperatorUsdcCreditRefusals(t *testing.T) {
 // next reconcile run, as the reconciler clears any record of a credited
 // signature.
 func TestCryptoOperatorUsdcCreditRacesCreditOnce(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()
@@ -533,7 +533,7 @@ func TestCryptoOperatorUsdcCreditRacesCreditOnce(t *testing.T) {
 // dry run and the commit moves the expiry, and the old digest is refused
 // with nothing written. A new dry run's digest credits.
 func TestCryptoOperatorUsdcCreditDigestMismatchRefuses(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
@@ -563,7 +563,7 @@ func TestCryptoOperatorUsdcCreditDigestMismatchRefuses(t *testing.T) {
 // resolves a record no longer there is rolled back whole, with nothing
 // written, and the same credit with its record commits both.
 func TestCryptoUsdcCreditRollsBackWithoutItsRecord(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})

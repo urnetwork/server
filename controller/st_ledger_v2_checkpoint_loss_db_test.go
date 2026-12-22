@@ -9,6 +9,11 @@ package controller
 // commit window, and then the root is missed: with the newest checkpoint
 // damaged or the store away, although the epoch's checkpoints were still
 // stored; with all of them gone, unnoticed until the next batch, hours later.
+//
+// And two more (COREREVIEW, 2026-12-22): with its newest two checkpoints
+// unreadable an epoch was not read at all, though older ones were stored; and a
+// damaged one was never replaced, so a read ahead that paused after each slow
+// slice read the same slice every time.
 
 import (
 	"context"
@@ -32,6 +37,8 @@ type ledgerV2CheckpointOutage struct {
 	// the listings and gets that still fail; negative fails for ever
 	failLists int
 	failGets  int
+	// the checkpoints that can never be got while the store answers
+	bad map[string]bool
 }
 
 var errLedgerV2TestStoreAway = errors.New("the object store does not answer")
@@ -45,6 +52,9 @@ func (self *ledgerV2CheckpointOutage) List(ctx context.Context, keyPrefix string
 }
 
 func (self *ledgerV2CheckpointOutage) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+	if self.bad[key] {
+		return nil, errLedgerV2TestStoreAway
+	}
 	if self.failGets != 0 && strings.Contains(key, "/usage-checkpoint/") {
 		self.failGets--
 		return nil, errLedgerV2TestStoreAway
@@ -287,6 +297,126 @@ func TestStLedgerV2UnreadableCheckpointStoreIsNotAnEmptyOne(t *testing.T) {
 		}
 		if minutes := f.minutes(); !slices.Equal(minutes, []int{14, 16, 18}) {
 			t.Fatalf("once the store answers the build read minutes %v", minutes)
+		}
+	})
+}
+
+// Epoch 2's stored checkpoints, oldest first.
+func (self *ledgerV2CheckpointLoss) stored(store server.BlobStore) []string {
+	self.t.Helper()
+	objects, err := store.List(self.ctx, store.Prefix()+"/st/v2/usage-checkpoint/2/")
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	keys := []string{}
+	for _, object := range objects {
+		keys = append(keys, object.Key)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+func (self *ledgerV2CheckpointLoss) copyObject(from server.BlobStore, to server.BlobStore, key string) {
+	self.t.Helper()
+	object, err := from.Get(self.ctx, key)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	defer object.Close()
+	data, err := io.ReadAll(object)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	path := filepath.Join(self.t.TempDir(), "object")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		self.t.Fatal(err)
+	}
+	if err := to.Put(self.ctx, key, path, "application/octet-stream"); err != nil {
+		self.t.Fatal(err)
+	}
+}
+
+// Checkpoints that cannot be got while the store answers are passed over like
+// damaged ones: the build resumes from the newest it can get, to the build in
+// one snapshot, and only with none left does it read the epoch from its start.
+func TestStLedgerV2UnreadableCheckpointsDoNotStopTheBuild(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		f := newLedgerV2CheckpointLoss(t)
+		saved := server.NewLocalBlobStore(t.TempDir(), "test")
+		SetStLedgerV2ObjectStore(saved)
+		f.precompute(240)
+		f.precompute(275)
+		f.minutes()
+		stored := f.stored(saved)
+		if len(stored) != 7 {
+			t.Fatalf("%d checkpoints stored, want one for each slice", len(stored))
+		}
+		for _, c := range []struct {
+			bad     []string
+			minutes []int
+			alerts  []string
+		}{
+			{stored[:7], []int{0, 2, 4, 6, 8, 10, 12, 14, 16, 18}, []string{"v2_usage_read_from_start epoch 2"}},
+			{stored[5:], []int{10, 12, 14, 16, 18}, []string{}},
+		} {
+			f.epochAlerts()
+			// a copy for each case: the build saves the rest too
+			store := server.NewLocalBlobStore(t.TempDir(), "test")
+			for _, key := range stored {
+				f.copyObject(saved, store, key)
+			}
+			away := &ledgerV2CheckpointOutage{BlobStore: store, bad: map[string]bool{}}
+			for _, key := range c.bad {
+				away.bad[key] = true
+			}
+			SetStLedgerV2ObjectStore(away)
+			build, err := f.build()
+			if err != nil || !ledgerV2SameBuild(build, f.reference) {
+				t.Fatalf("with %d checkpoints unreadable the build differs from the build in one snapshot: %v", len(c.bad), err)
+			}
+			if minutes := f.minutes(); !slices.Equal(minutes, c.minutes) {
+				t.Fatalf("with %d checkpoints unreadable the build read minutes %v, want %v", len(c.bad), minutes, c.minutes)
+			}
+			if alerts := f.epochAlerts(); !slices.Equal(alerts, c.alerts) {
+				t.Fatalf("with %d checkpoints unreadable: alerts %v, want %v", len(c.bad), alerts, c.alerts)
+			}
+			if after := f.stored(store); len(after) != 10 {
+				t.Fatalf("with %d checkpoints unreadable %d are stored after the build, want one for each slice", len(c.bad), len(after))
+			}
+		}
+	})
+}
+
+// A read ahead that pauses after each slow slice saves a damaged checkpoint
+// again once it has read that far, so it goes on from there.
+func TestStLedgerV2PrecomputeReplacesADamagedCheckpoint(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		f := newLedgerV2CheckpointLoss(t)
+		store := server.NewLocalBlobStore(t.TempDir(), "test")
+		SetStLedgerV2ObjectStore(store)
+		// every slice is slow: each run reads one
+		settings := *stLedgerV2EpochReadSettings()
+		settings.PrecomputeSlowSlice, settings.PrecomputeSlowDelay = time.Nanosecond, time.Minute
+		withLedgerV2EpochReadSettings(t, &settings)
+		for i, head := range []uint64{240, 275} {
+			f.precompute(head)
+			if minutes := f.minutes(); !slices.Equal(minutes, []int{2 * i}) {
+				t.Fatalf("run %d read minutes %v", i, minutes)
+			}
+		}
+		damaged := filepath.Join(t.TempDir(), "damaged")
+		if err := os.WriteFile(damaged, []byte("not a checkpoint"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stored := f.stored(store)
+		if err := store.Put(f.ctx, stored[len(stored)-1], damaged, "application/octet-stream"); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []int{2, 4, 6} {
+			f.precompute(275)
+			if minutes := f.minutes(); !slices.Equal(minutes, []int{want}) {
+				t.Fatalf("after the damage a run read minutes %v, want %d", minutes, want)
+			}
 		}
 	})
 }

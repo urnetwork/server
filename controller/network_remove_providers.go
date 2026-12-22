@@ -312,6 +312,10 @@ type playCancellationContext struct {
 // by the (soon nonexistent) customer.
 const playCancellationTypeDeveloperStopPayments = "DEVELOPER_REQUESTED_STOP_PAYMENTS"
 
+// Only the next renewal stops, and the customer can restore the subscription in
+// Google Play (crypto_other_plan.go).
+const playCancellationTypeUserStopRenewals = "USER_REQUESTED_STOP_RENEWALS"
+
 // playCancelDeletionSubscriptions stops the renewal of every Google Play
 // subscription that still renews. This is cancel, not revoke: the paid period
 // is neither refunded nor cut short, matching the Stripe deletion, which
@@ -343,19 +347,28 @@ func playCancelDeletionSubscriptions(ctx context.Context, purchaseTokens []strin
 			continue
 		}
 
-		_, err = playApiPost(
-			ctx,
-			playSubscriptionUrl(playPackageNameFunc(), purchaseToken)+":cancel",
-			&playCancelSubscriptionRequest{
-				CancellationContext: &playCancellationContext{
-					CancellationType: playCancellationTypeDeveloperStopPayments,
-				},
-			},
-			playApiRawBody,
-		)
-		if err != nil {
-			return fmt.Errorf("cancel Google Play subscription: %w", err)
+		if err := playCancelSubscription(ctx, purchaseToken, playCancellationTypeDeveloperStopPayments); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// playCancelSubscription stops the renewal of a Google Play subscription. What is
+// paid for stays until it expires.
+func playCancelSubscription(ctx context.Context, purchaseToken string, cancellationType string) error {
+	_, err := playApiPost(
+		ctx,
+		playSubscriptionUrl(playPackageNameFunc(), purchaseToken)+":cancel",
+		&playCancelSubscriptionRequest{
+			CancellationContext: &playCancellationContext{
+				CancellationType: cancellationType,
+			},
+		},
+		playApiRawBody,
+	)
+	if err != nil {
+		return fmt.Errorf("cancel Google Play subscription: %w", err)
 	}
 	return nil
 }

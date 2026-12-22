@@ -64,7 +64,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 	"github.com/stripe/stripe-go/v85"
-	stripecheckout "github.com/stripe/stripe-go/v85/checkout/session"
 
 	"github.com/urnetwork/glog"
 
@@ -413,11 +412,10 @@ func stripeCheckoutCyclingOpenSessions(ctx context.Context, failure *stripeCardF
 // Expires the session at Stripe. A session that is no longer open is not an
 // error once Stripe says it expired.
 func stripeCheckoutCyclingExpire(ctx context.Context, checkoutSessionId string) error {
-	stripe.Key = stripeApiToken()
 	params := &stripe.CheckoutSessionExpireParams{}
 	params.Context = ctx
 	params.IdempotencyKey = stripe.String("checkout-cycling-expire-" + checkoutSessionId)
-	expired, err := stripecheckout.Expire(checkoutSessionId, params)
+	expired, err := stripeClient().CheckoutSessions.Expire(checkoutSessionId, params)
 	if err != nil {
 		return err
 	}

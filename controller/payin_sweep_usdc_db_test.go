@@ -2,8 +2,8 @@ package controller
 
 // Database-backed test of the pay-in sweep's USDC leg end to end: a USDC
 // payment credited by the Helius webhook is a pay-in of its week, and the
-// sweep takes it in. Needs the test database (server.DefaultTestEnv) and
-// pro.yml; the hermetic sweep tests are in payin_sweep_test.go.
+// sweep takes it in. Needs the test database (server.DefaultTestEnv); the
+// hermetic sweep tests are in payin_sweep_test.go.
 
 import (
 	"context"
@@ -24,7 +24,7 @@ import (
 // USDC in for the week's send. When the sweep read receipts alone, a USDC
 // pay-in was never counted and never sent.
 func TestPayinSweepTakesInWebhookCreditedUsdc(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()

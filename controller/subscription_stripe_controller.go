@@ -20,12 +20,8 @@ import (
 	"github.com/urnetwork/server/session"
 
 	"github.com/stripe/stripe-go/v85"
-	"github.com/stripe/stripe-go/v85/customer"
-	"github.com/stripe/stripe-go/v85/ephemeralkey"
 
-	stripesession "github.com/stripe/stripe-go/v85/billingportal/session"
-	stripecheckout "github.com/stripe/stripe-go/v85/checkout/session"
-	"github.com/stripe/stripe-go/v85/subscription"
+	stripeclient "github.com/stripe/stripe-go/v85/client"
 	stripewebhook "github.com/stripe/stripe-go/v85/webhook"
 )
 
@@ -44,6 +40,22 @@ var stripeApiToken = sync.OnceValue(func() string {
 	c := server.Vault.RequireSimpleResource("stripe.yml").Parse()
 	return c["api"].(map[string]any)["token"].(string)
 })
+
+// A Stripe API client for stripeApiToken(). Every stripe-go call goes through a
+// client, which carries its own key. The package-level functions of stripe-go
+// send stripe.Key, one variable of the process that they read without a lock
+// inside each call: a request that sets it changes the key of every other
+// request still on its way.
+func stripeClient() *stripeclient.API {
+	return stripeClientForToken(stripeApiToken())
+}
+
+// A Stripe API client for apiToken. It is cheap enough to make for each call:
+// nil backends are the ones stripe-go shares across the process (its HTTP
+// client, retries and timeouts, or what stripe.SetBackend put there).
+func stripeClientForToken(apiToken string) *stripeclient.API {
+	return stripeclient.New(apiToken, nil)
+}
 
 var stripePublishableKey = sync.OnceValue(func() string {
 	c := server.Vault.RequireSimpleResource("stripe.yml").Parse()
@@ -586,6 +598,12 @@ func StripeWebhook(
 		glog.Infof("type: customer.subscription.trial_will_end")
 
 		return stripeHandleSubscriptionTrialWillEnd(stripeWebhook.Data.Object, clientSession)
+
+	} else if stripeWebhook.Type == "customer.subscription.updated" && stripeWebhook.Data != nil {
+
+		// the customer canceled or resumed a card plan in Stripe's billing portal
+		cryptoOtherPlanStripeUpdated(stripeWebhook.Data.Object, clientSession)
+		return &StripeWebhookResult{}, nil
 
 	}
 	// else IGNORE the event and answer 200. This is load-bearing: the endpoint
@@ -1402,6 +1420,7 @@ func stripeCreditInvoicePaidInTx(
 	)
 	// the period's data: the full Pro grant for the cycle it starts
 	model.GrantProCycleInTx(tx, ctx, networkId)
+	stripeRecordSecondSubscriptionInTx(tx, ctx, credit, invoice, server.NowUtc())
 
 	// the ledger row is new: this invoice is a new payment, posted once the
 	// transaction commits
@@ -1410,6 +1429,47 @@ func stripeCreditInvoicePaidInTx(
 	})
 
 	return true, nil
+}
+
+// stripeRecordSecondSubscriptionInTx records for an operator, once per invoice,
+// a new subscription that starts while another one bills the network: the
+// customer pays for the same days twice. stripeNewSubscriptionRefusal refuses
+// that when a checkout is made, so two checkouts opened before either was paid
+// can both be paid, and only the credit sees the second. It runs after the
+// credit's own rows and under the network's cycle lock
+// (model.OtherBillingProMarketInTx), so of two credits at once the later one
+// finds the earlier. The credit stands: nothing is refunded or canceled here. A
+// renewal, a plan switch and a window that is already over record nothing.
+func stripeRecordSecondSubscriptionInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	credit *stripeInvoiceCredit,
+	invoice *StripeEventInvoiceObject,
+	now time.Time,
+) {
+	if invoice.BillingReason != stripeInvoiceBillingReasonSubscriptionCreate {
+		return
+	}
+	if !now.Before(credit.paidEndTime) {
+		return
+	}
+	networkId := credit.networkId
+	otherMarket := model.OtherBillingProMarketInTx(tx, ctx, networkId, model.SubscriptionMarketStripe, invoice.Id, now)
+	if otherMarket == "" {
+		return
+	}
+	model.AddPaymentReconciliationEventOnceInTx(tx, ctx, &model.PaymentReconciliationEvent{
+		RunId:     server.NewId(),
+		Store:     model.SubscriptionMarketStripe,
+		NetworkId: &networkId,
+		Action:    model.PaymentReconcileActionSecondSubscription,
+		Evidence:  invoice.Id,
+		Details: map[string]any{
+			"subscription": credit.subscriptionId,
+			"other_market": otherMarket,
+		},
+	})
+	glog.Warningf("[sub]invoice %s starts a second subscription beside a %s one; credited, and recorded for an operator\n", invoice.Id, otherMarket)
 }
 
 // ----- refunds / disputes (UPGRADE.md §2 S7) -----
@@ -2347,7 +2407,7 @@ func StripeCreatePaymentIntent(
 	// check if user has a stripe customer id
 	stripeCustomerId, _ := model.GetStripeCustomer(session)
 
-	stripe.Key = stripeApiToken()
+	stripeApi := stripeClient()
 
 	if stripeCustomerId == nil {
 		// create a new stripe customer
@@ -2356,7 +2416,7 @@ func StripeCreatePaymentIntent(
 		// from the request's: a run again under the request's key gets the
 		// same objects (provider_idempotency.go)
 		stripeSetIdempotencyKey(session.Ctx, params, "customer")
-		result, err := customer.New(params)
+		result, err := stripeApi.Customers.New(params)
 		if err != nil {
 			return startFailed("create the stripe customer", err), nil
 		}
@@ -2375,7 +2435,7 @@ func StripeCreatePaymentIntent(
 	}
 	stripeSetIdempotencyKey(session.Ctx, ekparams, "ephemeral-key")
 
-	ek, err := ephemeralkey.New(ekparams)
+	ek, err := stripeApi.EphemeralKeys.New(ekparams)
 	if err != nil {
 		return startFailed("create the stripe ephemeral key", err), nil
 	}
@@ -2424,7 +2484,7 @@ func StripeCreatePaymentIntent(
 		}
 		stripeSetIdempotencyKey(session.Ctx, params, "subscription-"+string(subPrice.Type))
 
-		sub, err := subscription.New(params)
+		sub, err := stripeApi.Subscriptions.New(params)
 		if err != nil {
 			return startFailed("create the stripe subscription", err), nil
 		}
@@ -2546,7 +2606,7 @@ func StripeCreateCustomerPortal(
 		}, nil
 	}
 
-	stripe.Key = stripeApiToken()
+	stripeApi := stripeClient()
 
 	params := &stripe.BillingPortalSessionParams{
 		Customer:  stripe.String(stripeCustomerId),
@@ -2564,13 +2624,13 @@ func StripeCreateCustomerPortal(
 		}
 	}
 
-	result, err := stripesession.New(params)
+	result, err := stripeApi.BillingPortalSessions.New(params)
 	if err != nil && params.FlowData != nil {
 		// the portal's configuration may not offer the flow; its home still
 		// lists the payment method and the open invoices
 		glog.Warningf("[stripe]could not create the payment method update session for network %s, opening the portal home: %v\n", networkId, err)
 		params.FlowData = nil
-		result, err = stripesession.New(params)
+		result, err = stripeApi.BillingPortalSessions.New(params)
 	}
 
 	if err != nil {
@@ -3007,8 +3067,6 @@ func StripeCreateCheckoutSession(
 		return stripeCheckoutError(refusal.Code, refusal.Message), nil
 	}
 
-	stripe.Key = stripeApiToken()
-
 	switch args.ItemId {
 
 	case StripeItemProMonthly, StripeItemProYearly:
@@ -3090,7 +3148,7 @@ func StripeCreateCheckoutSession(
 	// a run again under the request's key gets the same session
 	// (provider_idempotency.go)
 	stripeSetIdempotencyKey(clientSession.Ctx, params, "checkout-session")
-	checkoutSession, err := stripecheckout.New(params)
+	checkoutSession, err := stripeClient().CheckoutSessions.New(params)
 	if err != nil {
 		glog.Errorf("[stripe]could not create checkout session for %s: %s\n", args.ItemId, err)
 		return stripeCheckoutError(PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again."), nil
