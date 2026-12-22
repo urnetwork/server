@@ -150,7 +150,7 @@ func publishUserPay6Host(ctx context.Context, t testing.TB, network *WorldNetwor
 	if _, err := authorize(nil); !errors.As(err, &pending) {
 		t.Fatalf("the publish of %s did not wait for Sam: %v", host, err)
 	}
-	outcome, err := authorize(approveUserPay6Publish(ctx, t, network, pending.ApprovalId, host))
+	outcome, err := authorize(approveUserPay6Publish(ctx, t, network, pending.ApprovalId, host, protocol.AclAudience_ACL_AUDIENCE_PUBLIC, "public"))
 	switch {
 	case err != nil:
 		return err
@@ -166,10 +166,10 @@ func publishUserPay6Host(ctx context.Context, t testing.TB, network *WorldNetwor
 	return nil
 }
 
-// Sam reads the laptop's request to publish host in his phone's app and approves it there. Answers what the phone
-// signed, once the laptop holds the log it was signed on: the laptop judges the approval on its own copy, and refuses
-// one signed on a later copy (§16.6).
-func approveUserPay6Publish(ctx context.Context, t testing.TB, network *WorldNetwork, approvalId sidecar.Id, host string) *bridge.Signed {
+// Sam reads the laptop's request to publish host for audience, called word, in his phone's app and approves it there.
+// Answers what the phone signed, once the laptop holds the log it was signed on: the laptop judges the approval on its
+// own copy, and refuses one signed on a later copy (§16.6).
+func approveUserPay6Publish(ctx context.Context, t testing.TB, network *WorldNetwork, approvalId sidecar.Id, host string, audience protocol.AclAudience, word string) *bridge.Signed {
 	t.Helper()
 	laptop, phone := network.Owner(), network.Clients[1]
 	ledger, err := laptop.Sidecar().ApprovalLedger()
@@ -190,9 +190,8 @@ func approveUserPay6Publish(ctx context.Context, t testing.TB, network *WorldNet
 	defer phone.Sidecar().InstallApproverLog(carried)()
 	approvals := sdk.NewSidecarApprovalsForTest(t, phone.Sidecar())
 	card := awaitUserRecordApprovalItem(ctx, t, approvals, approvalId)
-	audience := fmt.Sprintf("audience: %d (public)", protocol.AclAudience_ACL_AUDIENCE_PUBLIC)
 	if card.Kind != sdk.SidecarApprovalKindRequest || card.Action != "publish" || card.Refused != "" || card.Uses != 1 || card.Channel != "device" ||
-		!card.Decisions.Contains(sdk.SidecarDecisionApprove) || !strings.Contains(card.Text, "host: "+host+"\n") || !strings.Contains(card.Text, audience) {
+		!card.Decisions.Contains(sdk.SidecarDecisionApprove) || !strings.Contains(card.Text, "host: "+host+"\n") || !strings.Contains(card.Text, fmt.Sprintf("audience: %d (%s)", audience, word)) {
 		t.Fatalf("Sam's phone does not show the publish of %s for his answer: %+v", host, card)
 	}
 	s12SdkResult(ctx, t, "approve the publish on the phone", func(callback sdk.SidecarResultCallback) {

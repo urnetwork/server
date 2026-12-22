@@ -275,6 +275,16 @@ func worldTlsEdgeSettings(hostsSettings *e2eHostsSettings) *tlsedgeservice.TlsEd
 	return tlsEdge
 }
 
+// How a world's tlsedge binds the visitors who pay for their own connections (§13.7).
+type worldTlsEdgeCharge struct {
+	// The public chg- keys the block's mounted file holds, read as the block starts and each ReloadInterval after.
+	Keys           func() (*sidecar.TlsChargeGrantKeys, error)
+	ReloadInterval time.Duration
+	// Told the block's clients each time it made them, for a case that answers a bind in the block's place. nil tells
+	// no one.
+	Clients func(clients []*sidecar.SocketEdgeClient)
+}
+
 // One run of an edge block's platform client source, as its main builds it on the edge bearer: api's edge client
 // route through T3Api for clientCount clients of block on the world's edge host at slot 0, each client's jwt and
 // sockets token minted in urnetwork-edge. It runs until the returned end, which the run calls once its Run has
@@ -325,6 +335,10 @@ func (self *World) runTlsedge(ctx context.Context, listeners *worldBlockListener
 func (self *World) runTlsedgeAtSlot(ctx context.Context, listeners *worldBlockListeners, slot int) error {
 	hostsSettings := self.HostsSettings()
 	tlsEdge := worldTlsEdgeSettings(hostsSettings)
+	charge := self.settings.TlsEdgeCharge
+	if charge != nil {
+		tlsEdge.ChargeKeysReloadInterval = charge.ReloadInterval
+	}
 	settings := tlsedgehost.DefaultHostSettings(tlsEdge)
 	settings.Run = hostsSettings.Run
 	source, endSource, err := self.edgeClientSourceAtSlot("tlsedge", tlsEdge.Clients, slot)
@@ -344,7 +358,7 @@ func (self *World) runTlsedgeAtSlot(ctx context.Context, listeners *worldBlockLi
 		Source: source,
 		Store:  model.NewTlsEdgeStore(nil),
 		NewClients: func(ctx context.Context) (tlsedgehost.HostClients, error) {
-			pool, err := sidecar.NewEdgeClientPool(ctx, &sidecar.EdgeClientPoolArgs{
+			pool, err := tlsedgehost.NewEdgeClients(ctx, sidecar.EdgeClientPoolArgs{
 				Source:   source,
 				Platform: self.t3.Platform(),
 				Settings: settings.Clients,
@@ -352,6 +366,9 @@ func (self *World) runTlsedgeAtSlot(ctx context.Context, listeners *worldBlockLi
 			})
 			if err != nil {
 				return nil, err
+			}
+			if charge != nil && charge.Clients != nil {
+				charge.Clients(pool.Clients())
 			}
 			return pool, nil
 		},
@@ -380,6 +397,9 @@ func (self *World) runTlsedgeAtSlot(ctx context.Context, listeners *worldBlockLi
 				return stream, nil
 			}, nil
 		},
+	}
+	if charge != nil {
+		deps.ChargeKeys = charge.Keys
 	}
 	return tlsedgehost.Run(ctx, &tlsedgehost.RunOptions{StatusListener: listeners.status, Listeners: listeners.direct, Settings: settings, Deps: deps})
 }
