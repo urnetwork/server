@@ -1234,7 +1234,7 @@ func TestE2eUserTier19Team(t *testing.T) {
 		}
 
 		// 4. The balance stays out for 31 days.
-		warned, deletedAt := []int64{}, (*time.Time)(nil)
+		warned, deletedAt, unpaid := []int64{}, (*time.Time)(nil), false
 		for hours := range int64(31 * 24) {
 			hints := []int{}
 			for _, person := range people {
@@ -1249,6 +1249,7 @@ func TestE2eUserTier19Team(t *testing.T) {
 			if deletedAt = world.storageDeletedAt(ctx, networkId); deletedAt != nil {
 				break
 			}
+			unpaid = unpaid || !paid
 			left := (int64(deleteTime.Sub(now)) + int64(24*time.Hour) - 1) / int64(24*time.Hour)
 			if recipients := tierDeliverWarnings(ctx, t, mailbox, left, *deleteTime); len(recipients) != 0 {
 				if !slices.Equal(recipients, billing) {
@@ -1289,7 +1290,7 @@ func TestE2eUserTier19Team(t *testing.T) {
 		if _, err := client.Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: library[0], Fresh: true}, &body); err == nil || body.Len() != 0 {
 			t.Fatalf("the deleted store still gives %d bytes: %v", body.Len(), err)
 		}
-		if amount, _, absorbed := world.charged(ctx, networkId); absorbed != 0 || amount <= hour || hour+reserve < amount {
+		if amount, _, absorbed := world.charged(ctx, networkId); absorbed != 0 || amount <= hour || hour+reserve < amount || unpaid && amount != hour+reserve {
 			t.Fatalf("acme's storage cost %d nano-USD with %d unpaid, want an hour's %d and no more than the %d set aside", amount, absorbed, hour, reserve)
 		}
 		closing.finish(ctx, t)
