@@ -671,7 +671,7 @@ func newUserVariantMailWorld(t testing.TB, settings *userVariantSettings) *userV
 
 // The recovery world of a variant: every device open, and newUserRecoveryWorld's movable calendar under api's log. An
 // island's or a store's log keeps its holder's own clock, which no calendar here moves.
-func newUserVariantRecoveryWorld(t testing.TB, settings *userVariantSettings) (*userVariantWorld, *userRecoveryClock) {
+func newUserVariantRecoveryWorld(t testing.TB, settings *userVariantSettings) (*userVariantWorld, *caseWorldClock) {
 	t.Helper()
 	world, clock := newUserVariantRecoveryBase(t, settings)
 	ctx, cancel := world.World.StepContext(t.Context(), settings.OpenTimeout)
@@ -682,7 +682,7 @@ func newUserVariantRecoveryWorld(t testing.TB, settings *userVariantSettings) (*
 }
 
 // newUserVariantRecoveryWorld before Dana signs up.
-func newUserVariantRecoveryBase(t testing.TB, settings *userVariantSettings) (*userVariantWorld, *userRecoveryClock) {
+func newUserVariantRecoveryBase(t testing.TB, settings *userVariantSettings) (*userVariantWorld, *caseWorldClock) {
 	t.Helper()
 	world := newUserVariantBase(t, settings)
 	clock := installUserRecoveryClock(t, world.World)

@@ -128,6 +128,7 @@ func openUserSdkApp(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 	if err != nil {
 		t.Fatalf("open the SDK app: %v", err)
 	}
+	hearCaseApp(t, app)
 	return app
 }
 
