@@ -184,6 +184,8 @@ func openTierApp(ctx context.Context, t testing.TB, device *sidecart3.T3Device, 
 	if err := daemon.AddSidecar(identity.NetworkId, running); err != nil {
 		t.Fatal(err)
 	}
+	// ur daemon attaches each device it runs, so the app hears its events
+	t.Cleanup(daemon.Events().Attach(running))
 	methods := sidecar.DaemonComputeMethods(&sidecar.DaemonComputeBackends{
 		Personal: func(context.Context, *sidecar.DaemonCall) bool { return true },
 	})
