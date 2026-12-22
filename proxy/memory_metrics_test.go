@@ -10,9 +10,18 @@ import (
 	"github.com/urnetwork/sdk"
 )
 
+// The samples of devices that share no network space.
+func memoryMetricsTestSamples(deviceUsages []*sdk.DeviceLocalMemoryUsage) []proxyDeviceMemorySample {
+	samples := []proxyDeviceMemorySample{}
+	for _, deviceUsage := range deviceUsages {
+		samples = append(samples, proxyDeviceMemorySample{deviceUsage: deviceUsage, networkSpace: &sdk.NetworkSpace{}})
+	}
+	return samples
+}
+
 // Preserves each device's contribution to capacity and pending admission.
 func TestAggregateProxyDeviceMemoryUsagePreservesCarrierSaturationSignal(t *testing.T) {
-	usage := aggregateProxyDeviceMemoryUsage([]*sdk.DeviceLocalMemoryUsage{
+	usage := aggregateProxyDeviceMemoryUsage(memoryMetricsTestSamples([]*sdk.DeviceLocalMemoryUsage{
 		{
 			TargetByteCount:                   24 * 1024 * 1024,
 			TotalByteCount:                    7 * 1024 * 1024,
@@ -36,7 +45,7 @@ func TestAggregateProxyDeviceMemoryUsagePreservesCarrierSaturationSignal(t *test
 			PlatformTransportPendingH1Bytes:   0,
 			PlatformTransportPreemptedH3Count: 2,
 		},
-	})
+	}))
 
 	if usage.DeviceCount != 2 ||
 		usage.TargetByteCount != 48*1024*1024 ||
@@ -49,6 +58,51 @@ func TestAggregateProxyDeviceMemoryUsagePreservesCarrierSaturationSignal(t *test
 		usage.PlatformPendingH1ByteCount != 3*1024*1024 ||
 		usage.PlatformSlotFullPendingH1DeviceCount != 1 {
 		t.Fatalf("aggregate usage = %+v", usage)
+	}
+}
+
+// What the devices share is counted once and apart from their own memory: the
+// pools once for the process, and a directory once for each space, whatever
+// number of its devices reports it. The devices are sampled in turn, so the
+// aggregate takes the most any of them saw, and a closed device, which counts
+// none of its space's directory, takes nothing from it. Two directories of one
+// size are two. A process with no device reports neither.
+func TestAggregateProxyDeviceMemoryUsageTakesWhatDevicesShareOnce(t *testing.T) {
+	device := func(networkSpace *sdk.NetworkSpace, ownByteCount int64, poolByteCount int64, directoryByteCount int64) proxyDeviceMemorySample {
+		return proxyDeviceMemorySample{
+			networkSpace: networkSpace,
+			deviceUsage: &sdk.DeviceLocalMemoryUsage{
+				MessagePoolRetainedByteCount:     poolByteCount - 3,
+				SendItemPoolRetainedByteCount:    1,
+				DecodedPackPoolRetainedByteCount: 1,
+				QuicFreeListRetainedByteCount:    1,
+				ExtenderDirectoryByteCount:       directoryByteCount,
+				TotalByteCount:                   ownByteCount + poolByteCount + directoryByteCount,
+			},
+		}
+	}
+	first, second := &sdk.NetworkSpace{}, &sdk.NetworkSpace{}
+	for _, test := range []struct {
+		name       string
+		samples    []proxyDeviceMemorySample
+		own, share sdk.ByteCount
+	}{
+		{"no device", nil, 0, 0},
+		{"one space", []proxyDeviceMemorySample{
+			device(first, 1000, 5000, 700), {}, device(first, 200, 5010, 720), device(first, 30, 4990, 710),
+		}, 1230, 5010 + 720},
+		{"one space, one device closed", []proxyDeviceMemorySample{
+			device(first, 1000, 5000, 700), device(first, 0, 5000, 0),
+		}, 1000, 5000 + 700},
+		{"two spaces", []proxyDeviceMemorySample{
+			device(first, 1000, 5000, 700), device(second, 200, 5000, 700), device(first, 30, 5000, 700),
+		}, 1230, 5000 + 700 + 700},
+	} {
+		usage := aggregateProxyDeviceMemoryUsage(test.samples)
+		if usage.SharedByteCount != test.share || usage.UsedByteCount != test.own+test.share {
+			t.Errorf("%s: %d bytes used and %d shared, want %d of the devices' own and %d shared",
+				test.name, usage.UsedByteCount, usage.SharedByteCount, test.own, test.share)
+		}
 	}
 }
 
@@ -103,6 +157,7 @@ func TestProxyDeviceMemoryMetricsCollectsOneSnapshot(t *testing.T) {
 		DeviceCount:                          1,
 		TargetByteCount:                      24 * 1024 * 1024,
 		UsedByteCount:                        7 * 1024 * 1024,
+		SharedByteCount:                      2 * 1024 * 1024,
 		PlatformBudgetByteCount:              6 * 1024 * 1024,
 		PlatformUsedByteCount:                2 * 1024 * 1024,
 		PlatformMaxTransportCount:            16,
@@ -129,6 +184,7 @@ func TestProxyDeviceMemoryMetricsCollectsOneSnapshot(t *testing.T) {
 		DeviceCount:                2,
 		TargetByteCount:            48 * 1024 * 1024,
 		UsedByteCount:              10 * 1024 * 1024,
+		SharedByteCount:            3 * 1024 * 1024,
 		PlatformBudgetByteCount:    12 * 1024 * 1024,
 		PlatformUsedByteCount:      3 * 1024 * 1024,
 		PlatformMaxTransportCount:  32,
@@ -172,6 +228,7 @@ func TestProxyDeviceMemoryMetricsCollectsOneSnapshot(t *testing.T) {
 		devicesLiveDesc:                                      1,
 		proxyDeviceMemoryTargetBytesDesc:                     24 * 1024 * 1024,
 		proxyDeviceMemoryUsedBytesDesc:                       7 * 1024 * 1024,
+		proxyDeviceMemorySharedBytesDesc:                     2 * 1024 * 1024,
 		proxyPlatformTransportBudgetBytesDesc:                6 * 1024 * 1024,
 		proxyPlatformTransportUsedBytesDesc:                  2 * 1024 * 1024,
 		proxyPlatformTransportMaxDesc:                        16,
@@ -189,7 +246,7 @@ func TestProxyDeviceMemoryMetricsCollectsOneSnapshot(t *testing.T) {
 		proxyPlatformTransportSlotFullH3PreemptionsDesc:      2,
 	})
 
-	metricChannel = make(chan prometheus.Metric, 18)
+	metricChannel = make(chan prometheus.Metric, 19)
 	metrics.Collect(metricChannel)
 	close(metricChannel)
 	snapshot = nil
@@ -200,6 +257,7 @@ func TestProxyDeviceMemoryMetricsCollectsOneSnapshot(t *testing.T) {
 		devicesLiveDesc:                                      2,
 		proxyDeviceMemoryTargetBytesDesc:                     48 * 1024 * 1024,
 		proxyDeviceMemoryUsedBytesDesc:                       10 * 1024 * 1024,
+		proxyDeviceMemorySharedBytesDesc:                     3 * 1024 * 1024,
 		proxyPlatformTransportBudgetBytesDesc:                12 * 1024 * 1024,
 		proxyPlatformTransportUsedBytesDesc:                  3 * 1024 * 1024,
 		proxyPlatformTransportMaxDesc:                        32,
@@ -233,7 +291,7 @@ func TestAggregateProxyDeviceMemoryUsageJoinsHandoffAndWindowAtOwner(t *testing.
 		{"unknown-window", 1, 0, false, false, 1, 0, 0, 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			usage := aggregateProxyDeviceMemoryUsage([]*sdk.DeviceLocalMemoryUsage{
+			usage := aggregateProxyDeviceMemoryUsage(memoryMetricsTestSamples([]*sdk.DeviceLocalMemoryUsage{
 				{
 					PlatformTransportMaxCount: 16, PlatformTransportUsedCount: 16,
 					PlatformTransportPendingH1Count: 2, PlatformTransportPendingH1Bytes: 512 * 1024,
@@ -249,7 +307,7 @@ func TestAggregateProxyDeviceMemoryUsageJoinsHandoffAndWindowAtOwner(t *testing.
 					ProviderWindowKnown: true, ProviderWindowMinSatisfied: true,
 				},
 				nil,
-			})
+			}))
 			if usage.PlatformSlotFullPendingH1DeviceCount != 1 ||
 				usage.PlatformSlotFullHandoffDeviceCount != test.handoff ||
 				usage.PlatformSlotFullHandoffUnsatisfied != test.handoffUnsatisfied ||
@@ -277,7 +335,7 @@ func TestProxyDeviceMemoryAdmissionMetricsHaveFixedCardinalityAndReset(t *testin
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(families) != 18 {
+		if len(families) != 19 {
 			t.Fatalf("families=%d for devices=%d", len(families), devices)
 		}
 		for _, family := range families {
@@ -300,10 +358,10 @@ func TestProxyDeviceMemoryAdmissionMetricsHaveFixedCardinalityAndReset(t *testin
 
 // Reports actual configured targets, including deliberate non-default devices.
 func TestAggregateProxyDeviceMemoryUsagePreservesConfiguredTargets(t *testing.T) {
-	usage := aggregateProxyDeviceMemoryUsage([]*sdk.DeviceLocalMemoryUsage{
+	usage := aggregateProxyDeviceMemoryUsage(memoryMetricsTestSamples([]*sdk.DeviceLocalMemoryUsage{
 		{TargetByteCount: 32 * 1024 * 1024},
 		{TargetByteCount: 48 * 1024 * 1024},
-	})
+	}))
 	if usage.DeviceCount != 2 || usage.TargetByteCount != 80*1024*1024 {
 		t.Fatalf("configured targets were replaced by a fixed default: %+v", usage)
 	}
