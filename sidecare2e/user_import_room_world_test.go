@@ -51,6 +51,8 @@ type userImportRoomWorldSettings struct {
 	// fixture's price and a release's grid.
 	ProviderHourNanoUsd int64
 	ChargeInterval      time.Duration
+	// Adjusts the hosted services before they start.
+	ConfigureWorld func(*WorldSettings)
 	// How long a request of the desk's waits for its decision; zero for a release's.
 	ApprovalTimeout time.Duration
 	// Turns on the person's mail.
@@ -109,7 +111,12 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	tool.Name, tool.Timeout = settings.Name, settings.Timeout
 	tool.StartCompute = self.startCompute
 	tool.Mail = settings.Mail
-	tool.ConfigureWorld = func(world *WorldSettings) { world.AutoApprovals = settings.Auto }
+	tool.ConfigureWorld = func(world *WorldSettings) {
+		world.AutoApprovals = settings.Auto
+		if settings.ConfigureWorld != nil {
+			settings.ConfigureWorld(world)
+		}
+	}
 	tool.ConfigureComputer = self.configureComputer
 	runUserToolWorld(t, tool, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		self.userToolWorld, self.t, self.executable = world, t, world.desk.cli.executable
