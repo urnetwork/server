@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -193,6 +194,10 @@ func runUserPar11Laptop(t *testing.T) {
 	input := &userPar11Input{}
 	if err := json.Unmarshal(first, input); err != nil {
 		t.Fatal(err)
+	}
+	// what it tries again and why, which the case shows only where it ends early
+	if err := flag.Set("v", "1"); err != nil {
+		t.Fatalf("raise the laptop's log level: %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -558,6 +563,8 @@ type userPar11Link struct {
 	restored chan struct{}
 	refused  int
 	slowed   int
+	// what the device was last answered, for a case that fails
+	answers []string
 }
 
 // Puts the link in front of the running EVS block. What reaches the block and
@@ -570,7 +577,50 @@ func newUserPar11Link(t testing.TB, world *World, deviceId sidecar.Id, privacy *
 	if err := errors.Join(api.ServeService(block.service, nil), api.ServeService(block.service, link)); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			link.stateLock.Lock()
+			defer link.stateLock.Unlock()
+			t.Logf("the store last answered the device:\n%s", strings.Join(link.answers, "\n"))
+		}
+	})
 	return link
+}
+
+// userPar11Answer notes an answer's status and, of a refusal, its first bytes.
+type userPar11Answer struct {
+	http.ResponseWriter
+	status  int
+	refusal []byte
+}
+
+func (self *userPar11Answer) WriteHeader(status int) {
+	self.status = status
+	self.ResponseWriter.WriteHeader(status)
+}
+
+func (self *userPar11Answer) Write(data []byte) (int, error) {
+	if self.status == 0 {
+		self.status = http.StatusOK
+	}
+	if room := 80 - len(self.refusal); http.StatusBadRequest <= self.status && 0 < room {
+		self.refusal = append(self.refusal, data[:min(room, len(data))]...)
+	}
+	return self.ResponseWriter.Write(data)
+}
+
+// A streamed answer goes on as it comes.
+func (self *userPar11Answer) Flush() {
+	http.NewResponseController(self.ResponseWriter).Flush()
+}
+
+func (self *userPar11Link) note(r *http.Request, answer *userPar11Answer) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.answers = append(self.answers, fmt.Sprintf("%s %s %s %d %q", time.Now().UTC().Format("15:04:05.000"), r.Method, r.URL.Path, answer.status, answer.refusal))
+	if extra := len(self.answers) - 40; 0 < extra {
+		self.answers = slices.Delete(self.answers, 0, extra)
+	}
 }
 
 // Whose request it is, by the sidecar its service token was minted for.
@@ -597,6 +647,9 @@ func (self *userPar11Link) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		self.store.ServeHTTP(w, r)
 		return
 	}
+	answer := &userPar11Answer{ResponseWriter: w}
+	defer self.note(r, answer)
+	w = answer
 	self.stateLock.Lock()
 	cut, delay, restored := self.cut && strings.Contains(r.URL.Path, self.cutRepo), self.delay, self.restored
 	if cut {
@@ -663,7 +716,10 @@ func (self *userPar11SlowAnswer) Write(data []byte) (int, error) {
 }
 
 // The proxy flushes through the wrapper.
-func (self *userPar11SlowAnswer) Unwrap() http.ResponseWriter { return self.ResponseWriter }
+func (self *userPar11SlowAnswer) Flush() {
+	self.once.Do(self.wait)
+	http.NewResponseController(self.ResponseWriter).Flush()
+}
 
 // What a run did as its own device told it: every call once and in order, each
 // request made with no wait on the store.

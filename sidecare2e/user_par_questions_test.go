@@ -180,11 +180,12 @@ func (self *userParNotes) testWorkingOn(t testing.TB) {
 		defer stall.Release()
 		stalls = append(stalls, stall)
 	}
-	links := []*computetest.ScriptedToolCall{}
+	links, paths := []*computetest.ScriptedToolCall{}, []string{}
 	for _, name := range []string{"2.2", "2.3", "2.4"} {
+		paths = append(paths, "notes/"+name+".md")
 		links = append(links, userParEdit("link-"+name, "notes/"+name+".md", "(old/install.md)", "(docs/install.md)"))
 	}
-	script := self.desk.planned(t,
+	script := self.desk.plannedFiles(t, paths,
 		self.prompted(prompt, release.call(t, "ask-release")),
 		self.after("ask-release", &computetest.ScriptedTurn{Stall: stalls[0], ToolCalls: links}),
 		self.after("link-2.4", &computetest.ScriptedTurn{Stall: stalls[1], ToolCalls: []*computetest.ScriptedToolCall{userParRead("read-2.4", "notes/2.4.md")}}),
@@ -384,8 +385,10 @@ func testUserParAskAndWait(ctx context.Context, t testing.TB, desk *userParDesk,
 		len(result.Answers) != 1 || !slices.Equal(result.Answers[0].Choices, []int{1}) {
 		t.Fatalf("ask_person returned %q", call.text)
 	}
-	if results := userParResults(t, script.request(t, 1), "ask"); results[0].Text() != call.text || len(userParHeard(script.request(t, 1), userParAnswered)) != 0 {
-		t.Fatal("the answer did not reach the model once, as the call's result")
+	// the Harness's own line on the run's use follows a request's last result
+	given, _, _ := strings.Cut(userParResults(t, script.request(t, 1), "ask")[0].Text(), "\n[sidecar] turn ")
+	if heard := userParHeard(script.request(t, 1), userParAnswered); given != call.text || len(heard) != 0 {
+		t.Fatalf("the model got the answer as %q in its call's result, wanted %q, and as the messages %q", given, call.text, heard)
 	}
 	agent.finish(t)
 }

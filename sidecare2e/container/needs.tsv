@@ -8,6 +8,14 @@
 # variable: NAME=value, for a setting of the worker's own programs or stores.
 TestE2eUserStore3	host-table	store5
 TestE2eUserStore5	host-table	store5
+TestE2eUserUpd1	release-ur	store5
+TestE2eUserUpd1	host-table	store5
+TestE2eUserUpd2	release-ur	store5
+TestE2eUserUpd2	host-table	store5
+TestE2eUserUpd3	release-ur	store5
+TestE2eUserUpd3	host-table	store5
+TestE2eUserUpd4	release-ur	store5
+TestE2eUserUpd4	host-table	store5
 TestE2eUserSite2	module-test	sidecar/sidecartest/computetest
 TestE2eUserSite3	module-test	sidecar/sidecartest/computetest	sidecar_testhooks
 TestE2eUserModel2	test-binary	UR_MODEL2_ENGINE=sidecar
@@ -28,6 +36,9 @@ TestE2eUserStart2	host-table	store5
 TestE2eUserStore1	host-table	store5
 TestE2eUserSafe3	host-table	store5
 TestE2eUserFl4	host-table	store5
+TestE2eUserBot1	host-table	store5
+TestE2eUserBot3	host-table	store5
+TestE2eUserBot4	host-table	store5
 TestE2eUserFl5	host-table	store5
 TestE2eUserInst1	host-table	store5
 TestE2eUserInst2	host-table	store5

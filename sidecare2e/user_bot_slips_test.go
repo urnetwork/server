@@ -838,7 +838,7 @@ func TestE2eUserBot9CutAnswers(t *testing.T) {
 		cut := agent.prompted(prompt, userBot9Call(t, "cut-first", "write", map[string]any{"path": "story.md", "content": first}),
 			&computetest.ScriptedToolCall{Id: "cut-second", Name: "write", Arguments: `{"path":"more.md","content":"the second half beg`})
 		cut.Usage = full
-		desk.plannedMakes(t, []string{"story.md", "more.md"}, cut,
+		desk.plannedFiles(t, []string{"story.md", "more.md"}, cut,
 			agent.after("cut-second", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{
 				userBot9Call(t, "first-half", "write", map[string]any{"path": "story.md", "content": first})}}),
 			agent.after("first-half", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{

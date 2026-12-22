@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -476,6 +477,38 @@ func runRetryTestEnv(t *testing.T, testEnv *TestEnv, callback func(testing.TB)) 
 			return func() {}
 		},
 	)
+}
+
+// What a fixture registers to end before the teardown runs once the callback is over, the newest first, while the
+// environment still stands, and one that ends its goroutine keeps none of the others from running.
+func TestRunEndsFixturesBeforeTheTeardown(t *testing.T) {
+	events := []string{}
+	record := func(event string) func() {
+		return func() { events = append(events, event) }
+	}
+	retryTestEnv(0).runWithSetup(t, func(tb testing.TB) {
+		environment := tb.(interface{ BeforeTeardown(end func()) })
+		environment.BeforeTeardown(record("world"))
+		environment.BeforeTeardown(record("device"))
+		events = append(events, "callback")
+	}, func() error { return nil }, func() func() { return record("teardown") })
+	if want := []string{"callback", "device", "world", "teardown"}; !slices.Equal(events, want) {
+		t.Fatalf("the run went %v, want %v", events, want)
+	}
+
+	events = nil
+	tb := &retryTB{TB: t}
+	tb.BeforeTeardown(record("world"))
+	tb.BeforeTeardown(runtime.Goexit)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tb.runBeforeTeardown()
+	}()
+	<-done
+	if !slices.Equal(events, []string{"world"}) {
+		t.Fatalf("after an end that ended its goroutine the rest ran %v", events)
+	}
 }
 
 // Retry-policy fixtures must consume their synthetic attempt records before

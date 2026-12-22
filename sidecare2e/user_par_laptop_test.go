@@ -903,6 +903,11 @@ func (self *userParDesk) recorded(ctx context.Context, t testing.TB, runId sidec
 		message := userBotFileSignedMessage(t, node)
 		switch message.Role() {
 		case sidecar.HarnessPiRoleAssistant:
+			// a read that starts before its response ends is journaled ahead of it on a side branch, and the response
+			// holds the call as it does any other (§34.5)
+			if message.StopReason() == sidecar.HarnessPiStopPending {
+				continue
+			}
 			for _, call := range message.ToolCalls() {
 				record.callCounts[call.Id]++
 			}
@@ -977,21 +982,17 @@ func (self *userParDesk) script(t testing.TB, turns ...*computetest.ScriptedTurn
 // strong harness holds a new prompt's first write until it has (§33.6). The turns count from the one after the plan.
 func (self *userParDesk) planned(t testing.TB, turns ...*computetest.ScriptedTurn) *userParScript {
 	t.Helper()
-	return self.plannedMakes(t, nil, turns...)
+	return self.plannedFiles(t, []string{}, turns...)
 }
 
-// planned with the files its one step makes. Three turns that change others have the strong harness note that they are
-// outside the first pass.
-func (self *userParDesk) plannedMakes(t testing.TB, makes []string, turns ...*computetest.ScriptedTurn) *userParScript {
+// planned, for work of several turns on files: the plan names them, as the strong harness steers back an agent that
+// works outside its plan for some turns (§35.8).
+func (self *userParDesk) plannedFiles(t testing.TB, paths []string, turns ...*computetest.ScriptedTurn) *userParScript {
 	t.Helper()
 	first, planId := turns[0].Match, fmt.Sprintf("plan-%d", self.turnCount)
-	step := map[string]any{"id": "work", "title": "Do what was asked", "state": string(sidecar.AgentWorkDoing)}
-	if 0 < len(makes) {
-		step["makes"] = makes
-	}
 	arguments, err := json.Marshal(map[string]any{
 		"goal": first.UserText, "done": "The person has what they asked for", "first_pass": []string{"work"}, "deadline": "in an hour",
-		"steps": []map[string]any{step},
+		"steps": []map[string]any{{"id": "work", "title": "Do what was asked", "state": sidecar.AgentWorkDoing, "makes": paths}},
 	})
 	if err != nil {
 		t.Fatalf("write the plan of %q: %v", first.UserText, err)

@@ -267,6 +267,11 @@ func (self *userGateClaudeDay) searchWeb(ctx context.Context, t testing.TB) {
 	request.tools = []string{"mcp__ur__web_search"}
 	request.turns = (&userGateMessageAnswer{calls: []*userGateMessageCall{{id: "toolu_search_1", name: "mcp__ur__web_search", input: string(arguments)}}}).turns(found.Body)
 	self.answer(t, self.claude.call(request.order(t)), "Use what you found.")
+	const excerpt = "Synthetic excerpt"
+	if !strings.Contains(envelope.Data.Text, excerpt) {
+		t.Fatalf("the search found no page's excerpt: %s", envelope.Data.Text)
+	}
+	self.answered[len(self.answered)-1].searched = excerpt
 }
 
 // The MCP server ur put into Claude Code's own settings.
@@ -379,16 +384,23 @@ func (self *userGateClaudeDay) checkRecord(ctx context.Context, t testing.TB) {
 	for _, answer := range self.answered {
 		call := self.desk.recordedCall(answer.id)
 		if call.body.GetRoute() != "direct" || call.body.GetModel() != directFixtureModel || int64(call.body.GetReportedMicroUsd())*1000 != userGateTurnCharge ||
-			!call.body.GetContext().GetExact() || self.desk.recordedRun(answer.id) != runId {
-			t.Fatalf("Claude Code's call is recorded as %v", call.body)
+			call.body.GetContext().GetExact() != (answer.searched == "") || self.desk.recordedRun(answer.id) != runId {
+			t.Errorf("Claude Code's call for %q is recorded as %v", answer.contains[0], call.body)
 		}
 		text := self.desk.recordedContext(call)
+		// a search's results are never kept (DESIGN-COMPUTE 21.7, 24.9): a stub stands where Claude Code quoted them
+		if stubbed := strings.Contains(text, strings.TrimSuffix(sidecar.SessionSearchStubText(nil), "]")); stubbed != (answer.searched != "") {
+			t.Errorf("the recorded context of %q holds a search's stub: %t", answer.contains[0], stubbed)
+		}
+		if answer.searched != "" && strings.Contains(text, answer.searched) {
+			t.Errorf("the recorded context of %q holds the search's results", answer.contains[0])
+		}
 		if strings.Contains(text, "cc_version") {
-			t.Fatal("the record holds Claude Code's attribution block")
+			t.Errorf("the recorded context of %q holds Claude Code's attribution block", answer.contains[0])
 		}
 		for _, part := range answer.contains {
 			if !strings.Contains(text, part) {
-				t.Fatalf("the recorded context of %q lacks %q", answer.contains[0], part)
+				t.Errorf("the recorded context of %q lacks %q", answer.contains[0], part)
 			}
 		}
 	}

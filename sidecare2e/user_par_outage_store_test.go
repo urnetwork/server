@@ -26,6 +26,10 @@ const (
 	par15StorePath = "plan.md"
 	// where the seed may restart the NAS once more
 	par15StoreCuts = 3
+	// past the 45 seconds a peer may be silent and the dial after them
+	par15StoreSilence = 90 * time.Second
+	// past the case's end
+	par15StoreClaim = time.Hour
 )
 
 type par15Store struct {
@@ -35,22 +39,23 @@ type par15Store struct {
 	tablet *sidecar.Sidecar
 }
 
-// The NAS goes off, and the phone learns it: only the store's holder answers a fresh read, whose first try may still go
-// out on the connection the NAS left.
+// The NAS goes off, and the phone learns it: only the store's holder answers a fresh read. The first read may still go out
+// on a stream the NAS left, which the phone gives up once its peer has been silent for that long.
 func (self *par15Store) away(ctx context.Context, t testing.TB) {
 	t.Helper()
 	self.world.Nas.Stop()
 	repo := self.world.Phone.app.Core().EvsClient().Repo(sidecar.Id(self.repoId.Bytes()))
-	awaitPassiveVaultT3(t, ctx, "the phone to find the NAS off", func(ctx context.Context) (bool, error) {
-		_, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: par15StorePath, Fresh: true, NoWait: true}, io.Discard)
-		if err == nil {
-			return false, errors.New("a fresh read answered with the NAS off")
+	offlineCtx, cancel := context.WithTimeout(ctx, par15StoreSilence)
+	defer cancel()
+	for {
+		_, err := repo.ReadHead(offlineCtx, &sidecar.EvsReadArgs{Path: par15StorePath, Fresh: true, NoWait: true}, io.Discard)
+		if errors.Is(err, sidecar.ErrEvsHolderOffline) {
+			return
 		}
-		if errors.Is(err, sidecar.ErrSocketReset) {
-			return false, nil
+		if !errors.Is(err, sidecar.ErrSocketReset) {
+			t.Fatalf("a fresh read with the NAS off answered %v", err)
 		}
-		return errors.Is(err, sidecar.ErrEvsHolderOffline), err
-	})
+	}
 }
 
 func (self *par15Store) back(ctx context.Context, t testing.TB) {
@@ -145,6 +150,20 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(run.Variant)
 		settings.Laptop = false
+		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+			t.Helper()
+			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, func(settings *sidecar.SidecarSettings) {
+				// a release's claim on a run ends at the first renewal the store's holder does not answer (QD-2094), within half
+				// a minute, so what R-HARN-13 has a run do meanwhile shows only while a longer one lasts
+				settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = par15StoreClaim, par15StoreClaim
+				settings.Harness.SessionClaimRenewAfter = par15StoreClaim / 2
+			})
+			if err != nil {
+				t.Fatalf("open the app: %v", err)
+			}
+			hearCaseApp(t, app)
+			return app
+		}
 		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 6*time.Minute)
 		defer cancel()

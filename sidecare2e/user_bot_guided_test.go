@@ -34,6 +34,8 @@ const (
 	bot8LongPrefix     = "Workshop attendance ledger. "
 	bot8CompactSummary = "The workshop is in the rehearsal room."
 	bot8CapAgent       = "sam-long-notes"
+	// A line of the skill that the short prompt of a weak harness leaves out.
+	userBot8FullSkill = "Your summaries stay in your person's"
 )
 
 // Supplies a controllable clock and write notifications for one phone.
@@ -180,8 +182,8 @@ func userBot8GuidedRequest(request *sidecar.InferRequest, prompt string) error {
 
 // Checks the full system guidance and the person's prompt in the model's input.
 func userBot8GuidedText(request *sidecar.InferRequest, prompt string) error {
-	if !userBot8HasText(request, sidecar.InferRoleSystem, "who you are: an agent of your person") ||
-		!userBot8HasText(request, sidecar.InferRoleSystem, "Your summaries stay in your person's") ||
+	if !userBot8HasText(request, sidecar.InferRoleSystem, "who you are: your member's agent") ||
+		!userBot8HasText(request, sidecar.InferRoleSystem, userBot8FullSkill) ||
 		!userBot8HasText(request, sidecar.InferRoleSystem, "Only your person") ||
 		!userBot8HasText(request, sidecar.InferRoleSystem, bot8Instructions) ||
 		!userBot8HasText(request, sidecar.InferRoleUser, prompt) {
@@ -296,26 +298,9 @@ type userBot8PromptResult struct {
 	lines []string
 }
 
-// Checks a completed prompt's terminal event, tool completions and local usage.
+// Runs one prompt to its end, and checks how it ended, its tool completions and its local usage.
 func userBot8Prompt(t testing.TB, ctx context.Context, view *sdk.SidecarHarness, agent sidecar.HarnessAgent,
 	prompt string, wantTurns int, wantStop string) userBot8PromptResult {
-	t.Helper()
-	return observeUserBot8Prompt(t, ctx, view, agent, prompt, userBot8PromptExpectation{
-		starts: wantTurns, completed: wantTurns, stop: wantStop,
-	})
-}
-
-// The public events expected when a phone prompt settles.
-type userBot8PromptExpectation struct {
-	starts       int
-	completed    int
-	stop         string
-	errorMessage string
-}
-
-// Observes settlement even when journaling stops the prompt before a model call.
-func observeUserBot8Prompt(t testing.TB, ctx context.Context, view *sdk.SidecarHarness, agent sidecar.HarnessAgent,
-	prompt string, want userBot8PromptExpectation) userBot8PromptResult {
 	t.Helper()
 	id := agent.Id().String()
 	events := make(chan string, 256)
@@ -383,9 +368,8 @@ func observeUserBot8Prompt(t testing.TB, ctx context.Context, view *sdk.SidecarH
 				var stop, message string
 				var aborted bool
 				event.Decode("errorMessage", &message)
-				if !event.Decode("stopReason", &stop) || stop != want.stop || !event.Decode("aborted", &aborted) ||
-					aborted || starts != want.starts || ends != want.completed || usageCount != want.completed ||
-					message != want.errorMessage {
+				if !event.Decode("stopReason", &stop) || stop != wantStop || !event.Decode("aborted", &aborted) ||
+					aborted || starts != wantTurns || ends != wantTurns || usageCount != wantTurns || message != "" {
 					t.Fatalf("settled with %q, aborted=%t, starts=%d, ends=%d, usage=%d: %s", stop, aborted, starts, ends, usageCount, line)
 				}
 				if err := agent.WaitForIdle(ctx); err != nil {

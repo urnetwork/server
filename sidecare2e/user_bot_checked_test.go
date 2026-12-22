@@ -257,7 +257,7 @@ func (self *userBot10Night) testClaims(ctx context.Context, t testing.TB) {
 	phoneFeed := newUserParFeed(ctx, desk.settings, agent.id)
 	defer self.phone.view.AddListener(phoneFeed).Close()
 
-	script := desk.plannedMakes(t, []string{"sum.go", "area.go"}, self.failing(t, agent, func(call *computetest.ScriptedToolCall) *computetest.ScriptedTurn {
+	script := desk.plannedFiles(t, []string{"sum.go", "area.go"}, self.failing(t, agent, func(call *computetest.ScriptedToolCall) *computetest.ScriptedTurn {
 		return agent.prompted(prompt, call)
 	}, "sum", "sum.go", "return a - b")...)
 	from := agent.prompt(t, prompt)

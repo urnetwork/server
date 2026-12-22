@@ -5,6 +5,7 @@ package sidecare2e
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -23,20 +24,28 @@ type userFlDocument struct {
 	write     *sidecar.EvsWriteResult
 	read      *userFlToolCall
 	search    *userFlToolCall
+	// What a hit says found it, and how the search covered the file's repo.
+	source string
+	state  string
 }
 
-// The laptop, which runs the relay, writes the file in a repo of its own and
-// indexes it. Only this new repo is searched.
+// The laptop, which runs the relay, writes the file in a repo of its own, and
+// only this new repo is searched. On a hosted store the laptop indexes the
+// file's words. An index needs storage format 2, which a store a device holds
+// takes only once its owner turns it on (SidecarStorageSettings.Format2, and
+// no command does), so there ur finds the file by its name (DESIGN 11.14's
+// off row).
 func (self *userFlPlace) newDocument(t testing.TB, ctx context.Context, text string) *userFlDocument {
 	t.Helper()
 	laptop := self.member.devices[0]
 	repoId := self.share(t, ctx)
 	running := laptop.Sidecar()
 	writer := running.EvsClient()
-	awaitPassiveVaultT3(t, ctx, "the signed index format", func(context.Context) (bool, error) {
-		return writer.Format2Admitted(), nil
-	})
-	if laptop.t3 != nil {
+	indexed := laptop.t3 != nil
+	if indexed {
+		awaitPassiveVaultT3(t, ctx, "the signed index format", func(context.Context) (bool, error) {
+			return writer.Format2Admitted(), nil
+		})
 		// an app binds both itself, as its replica opens
 		if err := running.BindSearchWrites(writer); err != nil {
 			t.Fatal(err)
@@ -57,22 +66,27 @@ func (self *userFlPlace) newDocument(t testing.TB, ctx context.Context, text str
 		info.SignerSidecarId != signerId || info.PushId != write.PushId {
 		t.Fatalf("verify the private document: %v", err)
 	}
-	running.SetSearchConditions(true, true, false)
-	running.SetSearchForeground(true)
-	window, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if err := running.RunSearchBackgroundSync(window); err != nil {
-		t.Fatal(err)
+	query, source, state := "room", "content", sidecar.SearchExcludedUnbuilt
+	if indexed {
+		query, source, state = "harpsichord", "index", "searched"
+		running.SetSearchConditions(true, true, false)
+		running.SetSearchForeground(true)
+		window, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if err := running.RunSearchBackgroundSync(window); err != nil {
+			t.Fatal(err)
+		}
+		awaitPassiveVaultT3(t, ctx, "the private signed index", func(context.Context) (bool, error) {
+			status, err := running.GetSearchStatus(&repoId)
+			return status != nil && status.IndexOn && status.FormatSupported && status.Uncovered == 0 && len(status.Excluded) == 0, err
+		})
 	}
-	awaitPassiveVaultT3(t, ctx, "the private signed index", func(context.Context) (bool, error) {
-		status, err := running.GetSearchStatus(&repoId)
-		return status != nil && status.IndexOn && status.FormatSupported && status.Uncovered == 0 && len(status.Excluded) == 0, err
-	})
 	return &userFlDocument{
+		source: source, state: state,
 		networkId: self.networkId, repoId: repoId, signerId: signerId, text: text, write: write,
 		read: &userFlToolCall{name: "evs_read", args: map[string]any{"repo": repoId.String(), "path": path}},
 		search: &userFlToolCall{name: "search", args: map[string]any{
-			"query": "harpsichord", "scope": "repo", "repos": []string{repoId.String()}, "latest": true, "verify": "local", "wait_ms": 3000,
+			"query": query, "scope": "repo", "repos": []string{repoId.String()}, "latest": true, "verify": "local", "wait_ms": 3000,
 		}},
 	}
 }
@@ -96,20 +110,32 @@ func (self *userFlDocument) check(t testing.TB, session *userFlSession) {
 	session.toolAnswer(t, self.search, &search)
 	result := &search.Data
 	if !result.Status.Complete || result.Status.TooBroad || len(result.Hits) != 1 {
-		t.Fatal("the signed search did not yield one hit")
+		t.Fatalf("the search yielded %d hits of the file, %+v, over %s", len(result.Hits), result.Status, userFlCoverage(result))
 	}
 	hit := result.Hits[0]
 	if hit == nil || hit.Stub || hit.Network != self.networkId.String() || hit.RepoId != self.repoId.String() ||
-		hit.Ref == "" || hit.Source != "index" || hit.Indexer != "" || hit.Match != "confirmed" || hit.Version != self.write.PathVersion ||
+		hit.Ref == "" || hit.Source != self.source || hit.Indexer != "" || hit.Match != "confirmed" || hit.Version != self.write.PathVersion ||
 		hit.Open == nil || hit.Open.Tool != "evs_read" || hit.Open.Arguments["path"] != self.read.args["path"] || len(hit.Doc.Key) != 32 {
-		t.Fatal("the search hit did not open the same verified local version")
+		t.Fatalf("the search hit did not open the same verified local version: %+v", hit)
 	}
 	for _, row := range result.Coverage {
-		if row != nil && row.RepoId == hit.RepoId && row.RefId == hit.Ref && row.State == "searched" && row.IndexedThrough >= self.write.Version {
+		if row != nil && row.RepoId == hit.RepoId && row.RefId == hit.Ref && row.State == self.state &&
+			(self.source != "index" || row.IndexedThrough >= self.write.Version) {
 			return
 		}
 	}
-	t.Fatal("the delivered search hit had no matching signed coverage")
+	t.Fatalf("the delivered search hit had no matching coverage: %s", userFlCoverage(result))
+}
+
+// How a search covered each repo, for a failure to explain itself.
+func userFlCoverage(result *sidecar.SearchToolResult) string {
+	rows := []string{}
+	for _, row := range result.Coverage {
+		if row != nil {
+			rows = append(rows, fmt.Sprintf("%+v", *row))
+		}
+	}
+	return strings.Join(rows, "; ")
 }
 
 // The ordinary W grant still works without a gateway handle. Verify the
