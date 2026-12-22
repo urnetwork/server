@@ -130,9 +130,14 @@ func withTmplChecksWorld(t *testing.T, name string, repositories map[string]map[
 	})
 }
 
+// The schedules and their runs alone move: the world gives each device the servers' time, which its signed writes and
+// proofs are held to.
 func (self *tmplChecksWorld) configure(_ string, settings *sidecar.SidecarSettings) {
 	settings.Attest.FetchBaseUrls = nil
-	settings.Clock = self.calendar
+	settings.Harness.SetClockForTest(self.calendar)
+	settings.Program.SetScheduleClockForTest(self.calendar)
+	// a run's claim is renewed every half minute, which a week's jump leaves no time for
+	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = tmplChecksRunnerLife, tmplChecksRunnerLife
 }
 
 // Makes acme's repositories, with Dana its owner and Cleo a colleague who may push branches, and a CI runner that has
