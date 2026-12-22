@@ -26,9 +26,10 @@ import (
 
 // PaidProCoverEndInTx is when the Pro the network has paid for at `now` ends:
 // the latest paid end of its supporter renewals in every market, never before
-// `now`. A renewal counts when it carries revenue or is a gift year, as for a
-// gift's own queue (giftPaidCoverSql): a free trial, a free grant and a billing
-// hold pay for no day, and delay nothing. Its grace doesn't count, since it
+// `now`. A renewal counts when somebody paid for its days (proRenewalRow.paidFor):
+// it carries revenue, is a gift year, or gives back days that were paid for. A free
+// trial, a free grant and a billing hold pay for no day, and delay nothing. Its
+// grace doesn't count, since it
 // pays for no day either, and the cycles are cut from paid periods. A term that
 // waits for its start counts, so a second waits for the first.
 //
@@ -57,7 +58,7 @@ func GetPaidProCoverEnd(ctx context.Context, networkId server.Id, now time.Time)
 func paidProCoverEnd(rows []proRenewalRow, now time.Time) time.Time {
 	end := now
 	for _, row := range rows {
-		if row.netRevenue <= 0 && row.market != SubscriptionMarketGift {
+		if !row.paidFor() {
 			continue
 		}
 		if paidEndTime, paid := row.paidEnd(); paid && end.Before(paidEndTime) {
