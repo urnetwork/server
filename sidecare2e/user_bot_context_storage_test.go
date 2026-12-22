@@ -33,7 +33,7 @@ const (
 	// each prompt's bytes, and the prompts of the run Dana later erases, which frees more than one run fills
 	userBot4SharePromptByteCount = 16 * 1024
 	userBot4ShareLargestCount    = 3
-	userBot4ShareNote     = "The rehearsal key is with the stage manager.\n"
+	userBot4ShareNote            = "The rehearsal key is with the stage manager.\n"
 )
 
 // One run's prompt: seeded words no compression shortens much, few enough to fit the phone's model.
