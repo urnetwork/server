@@ -1,0 +1,133 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// PAY-3's work past zero: with the balance spent and the account suspended, Dana's agent on the local model still reads
+// a file of the laptop, her mail and a web page. Its web search and her terminal's are refused by name with nothing
+// paid, and the top-up serves the next one.
+
+package sidecare2e
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sidecar"
+	computeledger "github.com/urnetwork/sidecar/controller"
+	computemodel "github.com/urnetwork/sidecar/model"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+const (
+	userPay3NotesFile   = "shelf-notes.txt"
+	userPay3Notes       = "The lantern oil stands on the lowest shelf."
+	userPay3Letter      = "The spare wicks arrive with the morning ferry."
+	userPay3RanOut      = "web search: " + sidecar.WebSearchCodeInsufficientQuota + ": the compute balance ran out"
+	userPay3ZeroAnswer  = "I read the notes, the letter and the guide. Search is out of credit."
+	userPay3TopUpDollar = 5
+)
+
+func TestE2eUserPay3PastZero(t *testing.T) {
+	run := readUserPayRun(t, "PAY-3", 1)
+	settings := defaultUserToolWorldSettings()
+	settings.Name, settings.Mail, settings.Timeout = "dana-past-zero", true, 8*time.Minute
+	settings.ConfigureWorld = func(world *WorldSettings) { world.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000 }
+	runUserToolSearchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld, search *userToolSearch) {
+		desk, computer, networkId := world.desk, world.network.Owner(), world.network.NetworkId
+		addUserTool2Sites(world.public)
+		search.open(ctx, world)
+		workspace := filepath.Join(filepath.Dir(desk.cli.home), "work")
+		if err := os.WriteFile(filepath.Join(workspace, userPay3NotesFile), []byte(userPay3Notes+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		requireState := func(state sidecar.ComputeAccountState, balance int64) {
+			t.Helper()
+			shown := &sidecar.ComputeBalance{}
+			body, err := desk.app.Compute().Balance()
+			if err != nil || json.Unmarshal([]byte(body), shown) != nil || shown.State != state || shown.BalanceNanoUsd != balance || shown.HeldNanoUsd != 0 {
+				t.Fatalf("the desktop app shows %s, %v, want %s with %s", body, err, state, sidecar.ComputeMoneyText(balance))
+			}
+		}
+
+		// The day's work spends every credit. No enclave runs, so the account has no hour of grace.
+		world.settleInference(ctx, computer, userTool1Credits*computeLedgerCredit)
+		world.reviewSuspensions(ctx)
+		requireState(sidecar.ComputeAccountStateSuspended, 0)
+		run.at(0, func() {
+			world.restartBlock(worldBlockComputeLedger)
+			search.awaitCaller(ctx, computer)
+		})
+		letterId := world.mail.deliver(ctx, t, &userToolLetter{From: "stores@ferry.example", Subject: "Your order", Body: userPay3Letter})
+
+		agent := desk.newAgent(ctx, "lantern-keeper", "read", sidecar.HarnessToolMailList, sidecar.HarnessToolMailRead,
+			sidecar.WebFetchToolName, sidecar.WebSearchToolName)
+		ask := "Read " + userPay3NotesFile + ", my newest letter and " + userTool2Origin + userTool2Guide + ", then search for the lighting hour."
+		next := func(match *computetest.ScriptedMatch, id string, tool string, args map[string]any) *computetest.ScriptedTurn {
+			return userTool3Turn(match, userToolScriptedCall(t, id, tool, args))
+		}
+		desk.script(
+			next(&computetest.ScriptedMatch{UserText: ask}, "notes", "read", map[string]any{"path": userPay3NotesFile}),
+			next(&computetest.ScriptedMatch{ToolCallId: "notes", ToolResultText: userPay3Notes}, "inbox", sidecar.HarnessToolMailList, map[string]any{"unread": true}),
+			next(&computetest.ScriptedMatch{ToolCallId: "inbox", ToolResultText: "Your order"}, "letter", sidecar.HarnessToolMailRead, map[string]any{"id": letterId}),
+			userTool2Fetch(t, &computetest.ScriptedMatch{ToolCallId: "letter", ToolResultText: userPay3Letter}, "guide", userTool2Origin+userTool2Guide),
+			next(&computetest.ScriptedMatch{ToolCallId: "guide", ToolResultText: "guided walk"}, "search", sidecar.WebSearchToolName,
+				map[string]any{"objective": userTool1Objective, "queries": []string{userTool1Query}}),
+			userTool4Answered("search", userPay3RanOut, userPay3ZeroAnswer),
+		)
+		turn := desk.prompt(ctx, agent, ask)
+		if turn.answer != userPay3ZeroAnswer || len(turn.parked) != 0 {
+			t.Fatalf("the agent on the local model answered %q with %d parked calls", turn.answer, len(turn.parked))
+		}
+		for _, id := range []string{"notes", "inbox", "letter", "guide"} {
+			if call := turn.call(t, id); call.failed {
+				t.Fatalf("%s failed past zero: %s", id, call.text)
+			}
+		}
+		if refused := turn.call(t, "search"); !refused.failed || !strings.Contains(refused.text, userPay3RanOut) {
+			t.Fatalf("the search past zero shows %q", refused.text)
+		}
+		userTool1RefusedTerminal(ctx, t, desk, userPay3RanOut)
+		if printed := desk.mustRun(ctx, "compute", "status"); !strings.Contains(printed, string(sidecar.ComputeAccountStateSuspended)) {
+			t.Fatalf("ur compute status does not say the account is suspended:\n%s", printed)
+		}
+		counts, err := search.issued(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if settled := len(search.parallel.Settlements()); counts.issued != 0 || settled != 0 {
+			t.Fatalf("a refused search was signed %d times and paid %d times", counts.issued, settled)
+		}
+		requireState(sidecar.ComputeAccountStateSuspended, 0)
+
+		// The top-up serves the same agent's next search, charged once.
+		const topUp = userPay3TopUpDollar * computeLedgerCredit
+		credited, err := computeledger.ComputeCreditLot(world.env, ctx, world.settings, &computeledger.ComputeCreditRequest{
+			NetworkId: networkId, Kind: computemodel.ComputeLotKindPurchase, Market: computemodel.ComputeMarketStripe,
+			MarketRef: "pi_past_zero_" + networkId.String(), AmountNanoUsd: topUp,
+		})
+		if err != nil || !credited.Credited || !credited.Projected {
+			t.Fatalf("Dana's top-up: %+v, %v", credited, err)
+		}
+		requireState(sidecar.ComputeAccountStateActive, topUp)
+		search.parallel.Script(userTool1Results())
+		again := "Search for the lighting hour again."
+		desk.script(userTool1Turns(t, "again", again, userTool1Excerpt, userTool1Answer)...)
+		turn = desk.prompt(ctx, agent, again)
+		checkUserTool1Card(t, userTool1Card(t, turn.call(t, "again")))
+		if settled := search.finalize(ctx, 0); settled.issued != 1 || settled.settled != 1 {
+			t.Fatalf("one search after the top-up left the authorizations %+v", settled)
+		}
+		search.bringLedger()
+		world.bookNetworks(ctx, networkId)
+		requireState(sidecar.ComputeAccountStateActive, topUp-userToolSearchPrice)
+		search.requirePrivate(ctx, world, map[string]string{
+			"the prompt": ask, "the laptop's file": userPay3Notes, "the letter": userPay3Letter,
+			"the query": userTool1Query, "the objective": userTool1Objective, "a result": userTool1Excerpt,
+			"the agent's answer": userPay3ZeroAnswer,
+		})
+	})
+	run.qualify(t, nil, false)
+}

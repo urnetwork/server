@@ -279,6 +279,76 @@ func TestE2eUserDue1Terminal(t *testing.T) {
 	})
 }
 
+// DUE-1, also. The run is on Dana's laptop and she is away from it: her phone shows its clock, and what she taps there
+// is her own word on the laptop.
+func TestE2eUserDue1Phone(t *testing.T) {
+	executable := dueTerminal(t)
+	withDueStack(t, func(t testing.TB, ctx context.Context, stack *dueStack) {
+		desktop, closeDesktop := stack.desktop(ctx, t, executable)
+		defer closeDesktop()
+		const name = "dana-away"
+		agent, closeAgent := desktop.openAgent(ctx, t, name, dueWorker, "read", "write", "work_plan")
+		defer closeAgent()
+		stack.clock.advanceTo(t, stack.start)
+		script := stack.script(dueWorker)
+		first := script.turn(t, "", dueCall(t, "plan", "work_plan", dueLoginPlan("3:20 pm")))
+		if err := agent.view.Prompt(agent.id, "Fix the login bug in 20 minutes."); err != nil {
+			t.Fatal(err)
+		}
+		script.request(ctx, t, first)
+		wait := script.turn(t, "", dueCall(t, "look", "read", map[string]string{"path": dueLoginPath}))
+		first.stall.Release()
+		sent := dueText(script.request(ctx, t, wait))
+		asked := agent.deadline(t).Due
+
+		run := &due6Run{name: name, agentId: agent.id, agent: agent.agent}
+		phone := (&due6Desk{core: stack.laptop.Sidecar(), view: agent.view}).reachFrom(ctx, t, stack.device)
+		phone.open(ctx, t, run)
+		if card := phone.card(t, run); !card.Clock.Due.Equal(asked) || !strings.Contains(card.Clock.CardLine(card.At), "first pass in about 9 min · due 3:20 pm") {
+			t.Fatalf("the phone's card reads %q", card.Clock.CardLine(card.At))
+		}
+
+		// each tap moves the laptop's run, whose event names her and whose next request counts to it
+		extended := asked.Add(15 * time.Minute)
+		if clock := phone.tap(t, run, sidecar.HarnessDeadlineChange{Extend: 15 * time.Minute}); !clock.Due.Equal(extended) || clock.Source != sidecar.HarnessDeadlinePerson {
+			t.Fatalf("the phone's Extend answered %s (%s)", clock.Due, clock.Source)
+		}
+		agent.await(ctx, t, "the extended deadline's event", func(event *sidecar.HarnessEvent) bool {
+			return dueDeadlineEvent(event, extended, sidecar.HarnessDeadlinePerson)
+		})
+		if now := dueText(script.sent(t, wait)); now != sent {
+			t.Fatal("the change reached a request already sent")
+		}
+		again := script.turn(t, "", dueCall(t, "look-again", "read", map[string]string{"path": dueLoginPath}))
+		wait.stall.Release()
+		dueWantMeter(t, script.request(ctx, t, again), "0 of 35 min · first pass 0 of 3 · about 9 min for it")
+		if card := agent.card(t); !strings.Contains(card.Clock.CardLine(card.At), "due 3:35 pm") {
+			t.Fatalf("after the phone's Extend the laptop's card reads %q", card.Clock.CardLine(card.At))
+		}
+		later := agent.deadline(t).Requested.Truncate(time.Minute).Add(45 * time.Minute)
+		if clock := phone.tap(t, run, sidecar.HarnessDeadlineChange{Due: later}); !clock.Due.Equal(later) {
+			t.Fatalf("the phone's Change answered %s", clock.Due)
+		}
+		last := script.turn(t, "", dueWrite(t, "never", dueNotePath, dueNoteText))
+		again.stall.Release()
+		dueWantMeter(t, script.request(ctx, t, last), "0 of 45 min · first pass 0 of 3 · about 9 min for it")
+		if clock := phone.tap(t, run, sidecar.HarnessDeadlineChange{Stop: true}); !clock.Stopped {
+			t.Fatal("the phone's Stop now left the run open")
+		}
+		if err := agent.agent.WaitForIdle(ctx); err != nil {
+			t.Fatal(err)
+		}
+		last.stall.Release()
+		agent.await(ctx, t, "the stopped run's end", func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventAgentSettled })
+		agent.workspaceHolds(t, dueNotePath, "# Changes\n")
+
+		view := stack.recorded(ctx, t, stack.laptopRecord, phone.record, agent.agent)
+		dueWantBounds(t, view, stack.laptop.Sidecar().Identity().SidecarId, dueBound{Due: asked, Source: sidecar.HarnessDeadlinePerson},
+			dueBound{Due: extended, Source: sidecar.HarnessDeadlinePerson}, dueBound{Due: later, Source: sidecar.HarnessDeadlinePerson},
+			dueBound{Due: later, Source: sidecar.HarnessDeadlinePerson, Stopped: true})
+	})
+}
+
 // Fails unless the workspace's file holds exactly text.
 func (self *dueAgent) workspaceHolds(t testing.TB, path, text string) {
 	t.Helper()

@@ -107,7 +107,7 @@ func runUserCache14(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		app := openCacheStackApp(t, ctx, cli)
+		app := openCacheStackApp(t, ctx, cli, running)
 
 		programs, err := running.ProgramStore()
 		if err != nil {

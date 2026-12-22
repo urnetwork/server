@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -81,8 +82,8 @@ func newParSeller(t testing.TB, clock *directFixtureClock, signer *directFixture
 	return &directFixtureSeller{id: id, provider: provider}
 }
 
-// The direct world's changes: the sellers, the policy's figures and texts, and the laptop's clock.
-func parSellerExtension(t testing.TB, clock *parClock) *directComputeExtension {
+// The direct world's changes: the sellers, the policy's figures and texts, and the laptop's clock and local model.
+func parSellerExtension(t testing.TB, clock *parClock, engine *parEngine) *directComputeExtension {
 	return &directComputeExtension{
 		balanceMicroUsd: parSellerBalance,
 		provider: func(args *computetest.FakeInferenceProviderArgs) {
@@ -126,6 +127,7 @@ func parSellerExtension(t testing.TB, clock *parClock) *directComputeExtension {
 			}
 			// each call settles as the release settles it, through the broker's own route
 			args.Settlement, args.SettleAtBroker = nil, true
+			args.Engine, args.Manifest = engine, engine.device.Manifest()
 		},
 		device: func(core *sidecar.SidecarSettings) {
 			core.UserRoot = userStoreLabelRoot
@@ -149,7 +151,7 @@ func (self *parRemote) sellers() *parSellers {
 }
 
 // Runs a case with Dana's laptop, its daemon and her two surfaces over the compute world open makes.
-func withParRemote(t *testing.T, timeout time.Duration, open func(ctx context.Context, ledger *computeLedgerWorld, clock *parClock) *parRemote,
+func withParRemote(t *testing.T, timeout time.Duration, open func(ctx context.Context, ledger *computeLedgerWorld, clock *parClock, engine *parEngine) *parRemote,
 	run func(t testing.TB, ctx context.Context, remote *parRemote)) {
 	t.Helper()
 	requireUserSdkFixture(t)
@@ -163,13 +165,13 @@ func withParRemote(t *testing.T, timeout time.Duration, open func(ctx context.Co
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), timeout)
 		defer cancel()
-		clock := newParClock()
-		remote := open(ctx, world, clock)
+		clock, engine := newParClock(), newParEngine(t, []*sidecar.InferManifestModel{parModel("par", 200*1024)})
+		remote := open(ctx, world, clock, engine)
 		remote.clock = clock
 		if err := remote.caller.InstallOnDevice(); err != nil {
 			t.Fatal(err)
 		}
-		stack := &parStack{world: world.World, laptop: remote.caller.device, engine: newParEngine(t, []*sidecar.InferManifestModel{parModel("par", 200*1024)}),
+		stack := &parStack{world: world.World, laptop: remote.caller.device, engine: engine,
 			gate: &parEvsGate{}, privacy: world.T3().Net().Capture(), authorization: sidecartest.NewPrivacyCapture()}
 		remote.stack = stack
 		captureUserRecordEvs(t, world.World, stack.privacy, stack.authorization, stack.gate.wrap)
@@ -186,18 +188,30 @@ func withParRemote(t *testing.T, timeout time.Duration, open func(ctx context.Co
 // Runs the case over the three sellers.
 func withParSellers(t *testing.T, timeout time.Duration, run func(t testing.TB, ctx context.Context, sellers *parSellers)) {
 	t.Helper()
-	withParRemote(t, timeout, func(ctx context.Context, ledger *computeLedgerWorld, clock *parClock) *parRemote {
-		extension := parSellerExtension(ledger.t, clock)
+	withParRemote(t, timeout, func(ctx context.Context, ledger *computeLedgerWorld, clock *parClock, engine *parEngine) *parRemote {
+		extension := parSellerExtension(ledger.t, clock, engine)
 		// the same model is listed in a TEE too, under another label, and no case here may call it
 		sellers := extension.policy
 		extension.policy = func(policy *sidecar.ComputePolicy) {
 			sellers(policy)
 			policy.Provider("chutes").Models = []*sidecar.ComputePolicyModel{{Model: directFixtureModelPart, ProviderModelId: parTeeModelId}}
 		}
-		extension.models = func(context.Context, *directComputeWorld) []*protocol.InferCatalogModel {
+		// the broker lists a TEE model only under a policy it verified
+		var verified atomic.Pointer[sidecar.ComputePolicy]
+		extension.deps = func(deps *computeservice.ComputeEngineDeps) { deps.Policy = verified.Load }
+		extension.models = func(_ context.Context, world *directComputeWorld) []*protocol.InferCatalogModel {
+			verifier, err := world.fakePolicy.Verifier(false)
+			if err != nil {
+				ledger.t.Fatal(err)
+			}
+			policy, err := verifier.Verify(world.policy.Document, world.policy.Signature, world.clock.Now())
+			if err != nil {
+				ledger.t.Fatal(err)
+			}
+			verified.Store(policy)
 			return []*protocol.InferCatalogModel{{
 				Provider: "chutes", Model: directFixtureModelPart, ProviderModelId: parTeeModelId,
-				Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE, Label: string(sidecar.ComputeLabelAp),
+				Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE, Label: string(sidecar.ComputeLabelAp), ServingCodeUnmeasured: true,
 				Efforts: []string{"off"}, DefaultEffort: "off", ContextWindow: parSellerWindow, MaxOutput: parSellerOutput,
 				InputNanoUsdPerMillion: 1_000_000_000, OutputNanoUsdPerMillion: 1_000_000_000, Modalities: []string{"text"}, Tools: true,
 			}}
@@ -361,11 +375,12 @@ func (self *parSellers) acknowledge(ctx context.Context, t testing.TB, id string
 // Dana's change of her models key in the terminal, which shows it before her yes.
 func (self *parSellers) setModels(ctx context.Context, t testing.TB, shown string, args ...string) {
 	t.Helper()
-	output, err := answerUserCliPrompt(t, self.terminal.command(ctx, self.terminal.executable, append([]string{"models", "set"}, args...)...),
-		shown, "set the models key?", "y", nil)
-	if err != nil {
-		t.Fatalf("ur models set %v: %q, %v", args, output, err)
+	terminal := self.openTerminal(ctx, t, append([]string{"models", "set"}, args...)...)
+	if asked := terminal.await(ctx, t, "set the models key?"); !strings.Contains(asked, shown) {
+		t.Fatalf("ur models set %v asked before it showed %q:\n%s", args, shown, asked)
 	}
+	terminal.send(t, "y")
+	terminal.finish(ctx, t)
 }
 
 // The same change refused after Dana's yes, with the reason shown.

@@ -23,7 +23,8 @@ import (
 // with a signed Billing Admin and two independently invited Members. A
 // synthetic running rate supplies the floor for the real suspension worker.
 func TestE2eUserPay3TeamNotices(t *testing.T) {
-	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	run := readUserPayRun(t, "PAY-3", 1)
+	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		mailbox := &pay3BillingMailbox{}
 		previousSender := controller.GetAWSMessageSender()
@@ -146,6 +147,7 @@ func TestE2eUserPay3TeamNotices(t *testing.T) {
 			return wallet
 		}
 		initialIntent, _ := world.purchase(ctx, owner, &sidecar.ComputeCheckoutArgs{Credits: initialCredits})
+		run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 		wallet := readWallet(sidecar.ComputeAccountStateActive, initialBalance)
 		requireEmptyMail()
 		watches := observePay3Devices(ctx, world, devices...)
@@ -254,5 +256,6 @@ func TestE2eUserPay3TeamNotices(t *testing.T) {
 		observeTransition(sidecar.ComputeAccountStateActive, recoveryBalance)
 		requireEmptyMail()
 	})
+	run.qualify(t, childOutput, ranChild)
 	t.Log("the devices of the Owner, Billing Admin and two ordinary members observed each wallet transition once. The Owner and Billing Admin each received one email per billing notice")
 }
