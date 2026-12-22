@@ -548,7 +548,7 @@ team_prices:
 	firstCents := max(1, int(userPay6MonthlyCents*anchor.Sub(started)/anchor.AddDate(0, 1, 0).Sub(anchor)))
 	invoices <- userPay6Invoice(networkId, customerId, started, anchor, firstCents)
 	event := map[string]any{
-		"id": "evt_fixture_team_first", "type": "invoice.paid", "created": started.Unix(),
+		"id": "evt_fixture_team_first", "object": "event", "type": "invoice.paid", "created": started.Unix(),
 		"data": map[string]any{"object": controller.StripeEventInvoiceObject{
 			Id: userPay6FirstInvoice, Total: firstCents, Customer: customerId, Currency: "usd", BillingReason: "subscription_create",
 		}},
