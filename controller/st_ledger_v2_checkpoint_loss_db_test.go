@@ -322,7 +322,8 @@ func (self *ledgerV2CheckpointLoss) stored(store server.BlobStore) []string {
 func TestStLedgerV2UnreadableCheckpointsDoNotStopTheBuild(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newLedgerV2CheckpointLoss(t)
-		store := server.NewLocalBlobStore(t.TempDir(), "test")
+		saved := t.TempDir()
+		store := server.NewLocalBlobStore(saved, "test")
 		SetStLedgerV2ObjectStore(store)
 		f.precompute(240)
 		f.precompute(275)
@@ -340,6 +341,12 @@ func TestStLedgerV2UnreadableCheckpointsDoNotStopTheBuild(t *testing.T) {
 			{stored[5:], []int{10, 12, 14, 16, 18}, []string{}},
 		} {
 			f.epochAlerts()
+			// a copy for each case: the build saves the rest too
+			copied := t.TempDir()
+			if err := os.CopyFS(copied, os.DirFS(saved)); err != nil {
+				t.Fatal(err)
+			}
+			store := server.NewLocalBlobStore(copied, "test")
 			away := &ledgerV2CheckpointOutage{BlobStore: store, bad: map[string]bool{}}
 			for _, key := range c.bad {
 				away.bad[key] = true
@@ -355,10 +362,8 @@ func TestStLedgerV2UnreadableCheckpointsDoNotStopTheBuild(t *testing.T) {
 			if alerts := f.epochAlerts(); !slices.Equal(alerts, c.alerts) {
 				t.Fatalf("with %d checkpoints unreadable: alerts %v, want %v", len(c.bad), alerts, c.alerts)
 			}
-			// the build saved the rest too, which the next case must not find
-			added := slices.DeleteFunc(f.stored(store), func(key string) bool { return slices.Contains(stored, key) })
-			if _, err := store.(server.ReapableBlobStore).RemoveObjects(f.ctx, added); err != nil || len(added) != 3 {
-				t.Fatalf("removed the %d checkpoints the build added: %v", len(added), err)
+			if after := f.stored(store); len(after) != 10 {
+				t.Fatalf("with %d checkpoints unreadable %d are stored after the build, want one for each slice", len(c.bad), len(after))
 			}
 		}
 	})
