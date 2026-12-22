@@ -42,6 +42,11 @@ type userToolDesk struct {
 	gate   *sidecar.ApprovalGate
 	daemon *sidecar.Daemon
 	cli    *userGatewayCli
+	// For the shared close of a case in the TOOL world: what a command printed, what the phone showed of a request, and
+	// each request the person decided there. Nil where the case makes none.
+	printed func(text string)
+	carded  func(text string)
+	decided func(approvalId sidecar.Id)
 }
 
 // Where agents run for a person: a device's stock Harness over a scripted
@@ -373,6 +378,10 @@ func (self *userToolDesk) run(ctx context.Context, args ...string) (string, stri
 	var output, errorOutput bytes.Buffer
 	command.Stdout, command.Stderr = &output, &errorOutput
 	err := command.Run()
+	if self.printed != nil {
+		// a terminal shows what was typed, too
+		self.printed("$ ur " + strings.Join(args, " ") + "\n" + output.String() + errorOutput.String())
+	}
 	return output.String(), errorOutput.String(), err
 }
 
@@ -506,6 +515,9 @@ func (self *userToolDesk) openOnPhone(ctx context.Context, phone *sdk.Sidecar, p
 		self.t.Fatalf("publish the desk's request: %v", err)
 	}
 	shown := awaitUserRecordApprovalItem(ctx, self.t, phone.GetApprovals(), approvalId)
+	if self.carded != nil {
+		self.carded(shown.Text)
+	}
 	pending, err := phoneRecord.Approvals().Pending(ctx)
 	if err != nil {
 		self.t.Fatal(err)
@@ -530,6 +542,9 @@ func (self *userToolDesk) decideOnPhone(ctx context.Context, agent sidecar.Harne
 	from := self.events.count()
 	approveUserRecordAction(ctx, self.t, phone.GetApprovals(), phoneRecord, self.record, self.gate, parked.ApprovalId, verdict,
 		phone.Core().Identity().SidecarId, request)
+	if self.decided != nil {
+		self.decided(parked.ApprovalId)
+	}
 	turn := self.awaitTurn(ctx, agent, from)
 	if len(turn.ended) != 1 || turn.ended[0].Id != parked.Id {
 		self.t.Fatalf("the decided call did not end once: %+v", turn.ended)
