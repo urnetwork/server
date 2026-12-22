@@ -886,7 +886,8 @@ was omitted entirely; enumerating only existing rules cannot detect that error.
 The permanent major-cloud control contains public ARIN policy handles and
 synthetic addresses/organizations, never private provider IDs, real provider
 IPs, hostnames or secrets. It requires the selected Config artifact through
-`ARIN_REVIEWED_RULES_PATH` or an adjacent Config checkout; missing input fails
+`ARIN_REVIEWED_RULES_PATH` or a Config checkout, the one
+`URNETWORK_TEST_CONFIG_DIR` names or the adjacent one; missing input fails
 rather than silently skipping CI coverage. An optional broader offline
 review input's version-one JSON contains `expectations` with `org_handle`,
 `rule_name`, and `non_quality`. Run it against both the old and candidate rules

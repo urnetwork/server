@@ -2,12 +2,12 @@ package model
 
 import (
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"testing"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/onboarding"
 )
 
@@ -107,7 +107,7 @@ func TestOnboardingRegistryBaseRateRule(t *testing.T) {
 }
 
 // mmm/ONBOARDING-RETENTION.md P3, pinned on the checked-in config/main
-// onboarding.yml (URNETWORK_CONFIG_ROOT, or the checkout next to the server's),
+// onboarding.yml (server.Testing_ConfigCheckoutFile),
 // as the registry stands (owner 2026-12-21, "Test follows the config"): a test
 // that is not done decides on a metric both of its arms can reach, and keeps
 // registryBaseRateProblem's base_rate rule. email_sequence_2 was to decide on
@@ -120,7 +120,7 @@ func TestOnboardingRegistryBaseRateRule(t *testing.T) {
 // pro_start_d1_14d at the mailed arm's interim rate, 0.0012. offer_screen_2
 // had no base_rate.
 func TestOnboardingRegistryRestartsCanDecide(t *testing.T) {
-	data := configRepoFile(t, filepath.Join("main", "onboarding.yml"))
+	data := server.Testing_ConfigCheckoutFile(t, "main/onboarding.yml")
 	var y onboardingYaml
 	if err := yaml.Unmarshal(data, &y); err != nil {
 		t.Fatal(err)

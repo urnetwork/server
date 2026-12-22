@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"maps"
 	"net"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -1360,15 +1359,13 @@ func TestLivenessTestDisposableClusterNodeRefusesTunnelPortsAndOtherHosts(t *tes
 
 // One read pipelined across every shard of a real Redis cluster: each shard is
 // one slot on whichever node holds it, and a missing, current or lapsed lease
-// is judged as on one node. It runs only against a disposable local cluster
-// that WARP_TEST_REDIS_CLUSTER names by one master's loopback host:port, as
-// TestRedisShardSubscriptionFollowsSlotMigration does, and refuses a cluster
-// with more than six nodes or any stored key.
+// is judged as on one node. The cluster is the test's own
+// (server.Testing_RedisCluster), or a disposable local one that
+// WARP_TEST_REDIS_CLUSTER names by one master's loopback host:port, as for
+// TestRedisShardSubscriptionFollowsSlotMigration, and one with more than six
+// nodes or any stored key is refused.
 func TestProviderLivenessExclusionsPipelineAcrossClusterShards(t *testing.T) {
-	authority := os.Getenv("WARP_TEST_REDIS_CLUSTER")
-	if authority == "" {
-		t.Skip("WARP_TEST_REDIS_CLUSTER names no disposable local cluster")
-	}
+	authority := server.Testing_RedisCluster(t)
 	host, port, err := net.SplitHostPort(authority)
 	if err != nil || (host != "127.0.0.1" && host != "localhost") {
 		t.Fatalf("WARP_TEST_REDIS_CLUSTER=%s is not a loopback host:port", authority)

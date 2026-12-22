@@ -1,11 +1,9 @@
 // Prospective guards preserve historical definitions and bind source to the
-// elected winner. The optional SQL test owns a completely isolated database.
+// elected winner. The SQL tests own a completely isolated database.
 package server
 
 import (
 	"context"
-	"os"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -24,51 +22,32 @@ func TestCompetitionWinnerReviewMigrationPreservesLegacyAndBindsWinner(t *testin
 	}
 }
 
-// No ports, host paths, main configuration, or existing database are used.
+// No host paths, main configuration, or existing database are used.
 // SQL exceptions force wrong-winner/deadline/fallback cases without timing luck.
 func TestCompetitionWinnerReviewDatabaseGuards(t *testing.T) {
 	testCompetitionWinnerReviewDatabaseGuards(t, competitionWinnerReviewMigration(), winnerReviewSqlAssertions)
 }
 
-// Each caller installs only into its own fresh, networkless fixture database.
+// Each caller installs only into its own fresh database on the test's server,
+// which no migration has touched: the fixture's tables stand in for the
+// competition tables. Each of the three parts is one simple query, as a
+// migration is.
 func testCompetitionWinnerReviewDatabaseGuards(t *testing.T, migration, assertions string) {
 	t.Helper()
-	if os.Getenv("COMPETITION_WINNER_REVIEW_SQL_TEST") != "true" {
-		t.Skip("set COMPETITION_WINNER_REVIEW_SQL_TEST=true for isolated PostgreSQL guards")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	name := "competition-winner-guard-" + strings.ReplaceAll(NewId().String(), "-", "")
-	run := func(input string, args ...string) ([]byte, error) {
-		command := exec.CommandContext(ctx, "sudo", append([]string{"-n", "docker"}, args...)...)
-		command.Stdin = strings.NewReader(input)
-		return command.CombinedOutput()
-	}
-	output, err := run("", "run", "--pull=never", "--detach", "--rm", "--name", name, "--network", "none", "--memory", "512m", "--cpus", "1", "--pids-limit", "128", "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-e", "POSTGRES_DB=competition_test_winner", "postgres:18")
-	if err != nil {
-		t.Fatalf("isolated PostgreSQL start: %s %v", output, err)
-	}
-	t.Cleanup(func() {
-		cleanup, stop := context.WithTimeout(context.Background(), 15*time.Second)
-		defer stop()
-		_ = exec.CommandContext(cleanup, "sudo", "-n", "docker", "rm", "--force", "--volumes", name).Run()
+	(&TestEnv{ApplyDbMigrations: false}).Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		_, conn := testContractOtherDatabase(t, context.WithoutCancel(ctx))
+		for _, part := range []struct{ name, sql string }{
+			{"fixture", winnerReviewSqlFixture},
+			{"migration", migration},
+			{"assertions", assertions},
+		} {
+			if _, err := conn.PgConn().Exec(ctx, part.sql).ReadAll(); err != nil {
+				t.Fatalf("SQL winner authority regression: %s: %v", part.name, err)
+			}
+		}
 	})
-	for {
-		// The image's initialization server accepts Unix sockets before the
-		// requested database exists. TCP plus a real query proves final startup.
-		if _, err = run("", "exec", name, "psql", "--host=localhost", "-U", "postgres", "-d", "competition_test_winner", "--no-psqlrc", "--command=SELECT 1"); err == nil {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatal("isolated PostgreSQL startup timeout")
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-	output, err = run(winnerReviewSqlFixture+migration+assertions, "exec", "--interactive", name, "psql", "--host=localhost", "-U", "postgres", "-d", "competition_test_winner", "--no-psqlrc", "--set=ON_ERROR_STOP=1")
-	if err != nil {
-		t.Fatalf("SQL winner authority regression: %s %v", output, err)
-	}
 }
 
 const winnerReviewSqlFixture = `

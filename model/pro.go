@@ -453,7 +453,10 @@ func parseProPriceTiers(ys []proPriceTierYaml) []*ProPriceTier {
 	return tiers
 }
 
-var proConfig = sync.OnceValue(func() *ProConfig {
+var proConfig = sync.OnceValue(loadProConfig)
+
+// Parses pro.yml, or returns the inert spec where there is none.
+func loadProConfig() *ProConfig {
 	// OPTIONAL. An environment without pro.yml must not fail to boot — a partial deploy
 	// or an env that has not been updated should degrade to "nothing is enforced", not
 	// take the process down.
@@ -509,7 +512,7 @@ var proConfig = sync.OnceValue(func() *ProConfig {
 		DataCodeSkus:             skus,
 		ValidatorDataGrant:       parseValidatorDataGrant(y.ValidatorGrant),
 	}
-})
+}
 
 // Pro returns the parsed product spec (cached; parsed once from pro.yml).
 func Pro() *ProConfig {
