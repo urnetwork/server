@@ -135,6 +135,8 @@ type userPar11Line struct {
 	Ready   bool                  `json:"ready,omitempty"`
 	Stalled bool                  `json:"stalled,omitempty"`
 	Event   *sidecar.HarnessEvent `json:"event,omitempty"`
+	// when the laptop had the event
+	At time.Time `json:"at,omitzero"`
 }
 
 // userPar11Keys is the laptop's platform keychain: each secret is on the disk
@@ -264,7 +266,7 @@ func runUserPar11Laptop(t *testing.T) {
 		t.Fatal(err)
 	}
 	harness.SetHost(userBotFileWorkspace(input.WorkDirectory))
-	defer harness.Subscribe(func(event *sidecar.HarnessEvent) { tell(&userPar11Line{Event: event}) })()
+	defer harness.Subscribe(func(event *sidecar.HarnessEvent) { tell(&userPar11Line{Event: event, At: time.Now()}) })()
 
 	daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{
 		Instance: userPar11Instance, Home: input.Home, StateDirectory: filepath.Join(input.Home, "state"), Version: sidecar.Version,
@@ -352,7 +354,7 @@ type userPar11Laptop struct {
 	stalled   bool
 	ended     bool
 	events    []*sidecar.HarnessEvent
-	// when each event came
+	// when the laptop had each event
 	times []time.Time
 }
 
@@ -409,7 +411,7 @@ func (self *userPar11Laptop) read(reader *os.File) {
 			self.ready, self.stalled = self.ready || line.Ready, self.stalled || line.Stalled
 			if line.Event != nil {
 				self.events = append(self.events, line.Event)
-				self.times = append(self.times, time.Now())
+				self.times = append(self.times, line.At)
 			}
 		}
 		self.ended = err != nil
@@ -488,28 +490,33 @@ func (self *userPar11Laptop) finished(ctx context.Context, t testing.TB, agentId
 	return self.of(agentId)
 }
 
-// The agent's longest pause between two events, each of a second or more shown.
+// The agent's longest pause between two of its events, each of a second or more
+// shown. A running prompt samples its hosts on a timer, which is no sign that it
+// goes on.
 func (self *userPar11Laptop) pace(t testing.TB, agentId string) (longest time.Duration) {
 	t.Helper()
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	pauses := []string{}
 	var first, last time.Time
-	var before sidecar.HarnessEventType
+	before := ""
 	for i, event := range self.events {
-		if event.Agent != agentId {
+		if event.Agent != agentId || event.Type == sidecar.HarnessEventHosts {
 			continue
 		}
-		at := self.times[i]
+		at, what := self.times[i], string(event.Type)
+		if wait := event.Wait(); wait != nil {
+			what = fmt.Sprintf("%s %s %s", what, wait.Row, wait.Cause)
+		}
 		if first.IsZero() {
 			first, last = at, at
 		}
 		pause := at.Sub(last)
 		if time.Second <= pause {
-			pauses = append(pauses, fmt.Sprintf("%v at %v from %s to %s", pause, last.Sub(first), before, event.Type))
+			pauses = append(pauses, fmt.Sprintf("%v at %v from %s to %s", pause, last.Sub(first), before, what))
 		}
 		longest = max(longest, pause)
-		last, before = at, event.Type
+		last, before = at, what
 	}
 	t.Logf("%s took %v, its longest pause %v: %q", agentId, last.Sub(first), longest, pauses)
 	return longest
