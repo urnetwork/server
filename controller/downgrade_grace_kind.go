@@ -30,9 +30,9 @@ type MarketEndReason string
 
 const (
 	MarketEndReasonCustomerCancel        MarketEndReason = model.DowngradeGraceEndReasonCustomerCancel
-	MarketEndReasonPaymentFailed         MarketEndReason = model.DowngradeGraceEndReasonPaymentFailed
+	MarketEndReasonPaymentFailed         MarketEndReason = "payment_failed"
 	MarketEndReasonPaymentDisputed       MarketEndReason = "payment_disputed"
-	MarketEndReasonBillingRetryExhausted MarketEndReason = model.DowngradeGraceEndReasonBillingRetryExhausted
+	MarketEndReasonBillingRetryExhausted MarketEndReason = "billing_retry_exhausted"
 	MarketEndReasonPriceIncreaseDeclined MarketEndReason = "price_increase_declined"
 	MarketEndReasonOneTimeEnded          MarketEndReason = "one_time_ended"
 	MarketEndReasonProductUnavailable    MarketEndReason = "product_unavailable"

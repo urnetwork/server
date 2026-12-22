@@ -2,7 +2,7 @@
 {{define "why"}}{{if .PlanChange}}We sent this to your billing contacts because hosted storage is changing on Pro.{{else}}Sent to the billing contacts of a network whose {{.FromPlan}} plan
 ended while it still keeps hosted storage.{{end}}{{end}}
 {{define "content"}}
-{{if .PlanChange}}Pro now stores data on your devices. Use the migration wizard to move your hosted copies to your devices, or choose a compute plan to keep them hosted.{{else}}{{if .Chosen}}Your {{.FromPlan}} plan was canceled{{else}}Your {{.FromPlan}} plan ended{{if .PaymentFailed}} because the payment didn't go through{{end}}{{end}}, and Community plans keep no hosted storage.{{end}}
+{{if .PlanChange}}Pro now stores data on your devices. Use the migration wizard to move your hosted copies to your devices, or choose a compute plan to keep them hosted.{{else}}{{if .Chosen}}Your {{.FromPlan}} plan was canceled{{else}}Your {{.FromPlan}} plan ended{{end}}, and Community plans keep no hosted storage.{{end}}
 Your network's hosted copies ({{.HostedSize}}) are deleted on {{.DeletionDay}}.
 
 The copies on your own devices are not touched. To keep the hosted copies,

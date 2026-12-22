@@ -571,11 +571,6 @@ func sidecarMg2GraceWarningMigrations() []any {
 			SET LOCAL lock_timeout = '2s';
 			ALTER TABLE network_quota_state ADD COLUMN grace_change_time timestamp NULL
 		`),
-		// A lapse's market said that the payment did not go through, which its warnings then name. NULL claims nothing.
-		newSqlMigration(`
-			SET LOCAL lock_timeout = '2s';
-			ALTER TABLE network_quota_state ADD COLUMN grace_payment_failed boolean NULL
-		`),
 	}
 }
 
