@@ -188,7 +188,7 @@ def verify_events(log, package, required, qualification=None):
         counts[name] = Counter()
     problems = []
     qualifications = []
-    last_words = {}
+    last_words, errors, world_errors = {}, {}, {}
     with log.open(encoding="utf-8") as stream:
         for line_number, line in enumerate(stream, 1):
             try:
@@ -201,9 +201,15 @@ def verify_events(log, package, required, qualification=None):
                 continue
             action = event["Action"]
             if action == "output":
-                words = re.match(r"(?:\s+[^\s:]+\.go:\d+: |(?=panic: ))(.*)", str(event.get("Output", "")))
+                words = re.match(r"(?:\s+([^\s:]+\.go):\d+: |(?=panic: ))(.*)", str(event.get("Output", "")))
                 if words:
-                    last_words[event.get("Test")] = words[1]
+                    name = event.get("Test")
+                    last_words[name] = words[2]
+                    # A test inside TestEnv.Run logs each error from that wrapper's file, which Go does not mark as one.
+                    if words[1] == "test_util.go":
+                        world_errors.setdefault(name, words[2])
+                    elif words[1] is None or event.get("OutputType") == "error":
+                        errors.setdefault(name, words[2])
             if action == "output" and qualification is not None:
                 output = event.get("Output", "")
                 marker = (re.fullmatch(r"\s*(?:[^\s:]+\.go:\d+:\s+)?SIDECAR_E2E_QUALIFICATION(?:[ \t]+(.*))?\s*", output)
@@ -250,8 +256,10 @@ def verify_events(log, package, required, qualification=None):
             if not ordered:
                 problems.append(f"{label} {action} out of order at line {line_number}")
             counts[name][action] += 1
-            if action in {"fail", "skip"} and name in last_words:
-                problems.append(f"{name} {'failed' if action == 'fail' else 'skipped'}: {last_words[name]}")
+            if action == "fail" and name in last_words:
+                problems.append(f"{name} failed: {world_errors.get(name) or errors.get(name) or last_words[name]}")
+            if action == "skip" and name in last_words:
+                problems.append(f"{name} skipped: {last_words[name]}")
 
     expected_parent = set(required)
     for name, outcomes in counts.items():
