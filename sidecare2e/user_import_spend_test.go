@@ -197,8 +197,11 @@ func (self *userImportMeter) requireBills(ctx context.Context, t testing.TB, bil
 			t.Fatalf("ur compute spend --by=enclave prints no %q:\n%s", want, printed)
 		}
 	}
-	if view.AllTotal == nil || view.AllTotal.AmountNanoUsd != total || billed != total || cost*12 != billed*10 {
-		t.Fatalf("the view's total is %+v, and the ledger's %d for what cost %d; the enclaves' time is %d", view.AllTotal, billed, cost, total)
+	// the hour's price is the provider's with the 1.20 markup, and each charge's cost is rounded up by itself
+	providerHour, secondsPerHour := world.enclaves.cathedral.Templates[0].HourNanoUsd, int64(time.Hour/time.Second)
+	wantCost := total / second * ((providerHour + secondsPerHour - 1) / secondsPerHour)
+	if view.AllTotal == nil || view.AllTotal.AmountNanoUsd != total || billed != total || cost != wantCost || world.enclaves.hourNanoUsd()*10 != providerHour*12 {
+		t.Fatalf("the view's total is %+v, and the ledger's %d for what cost %d, want %d; the enclaves' time is %d", view.AllTotal, billed, cost, wantCost, total)
 	}
 }
 
