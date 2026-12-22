@@ -593,7 +593,12 @@ func (self *tmplChecksChecker) note(check sidecar.ProgramTemplateCheck, data []b
 		}{}
 		json.Unmarshal(data, &report)
 		for _, issue := range report.Issues {
-			add(rule+"/"+issue.FromLinter, issue.Pos.Filename, issue.Pos.Line, issue.Text)
+			// a check of one linter alone counts for that check, as the product counts it
+			name := rule
+			if issue.FromLinter != check.Tool {
+				name += "/" + issue.FromLinter
+			}
+			add(name, issue.Pos.Filename, issue.Pos.Line, issue.Text)
 		}
 	case "json":
 		report := []struct {
