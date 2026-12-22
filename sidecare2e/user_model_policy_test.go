@@ -433,6 +433,13 @@ func installUserModelPolicyRouter(t testing.TB, ctx context.Context, world *dire
 // the signed labels and policy reasons from the enrolled device's catalog.
 func newUserModelPolicyCli(t testing.TB, ctx context.Context, executable string, running *sidecar.Sidecar, extra ...*sidecar.DaemonMethod) *userGatewayCli {
 	t.Helper()
+	cli, _ := newUserModelPolicyDaemon(t, ctx, executable, running, extra...)
+	return cli
+}
+
+// The terminal with the daemon it talks to, for a case that adds another of the person's networks.
+func newUserModelPolicyDaemon(t testing.TB, ctx context.Context, executable string, running *sidecar.Sidecar, extra ...*sidecar.DaemonMethod) (*userGatewayCli, *sidecar.Daemon) {
+	t.Helper()
 	directory, err := os.MkdirTemp("", "ur-model-policy-")
 	if err != nil {
 		t.Fatal(err)
@@ -472,7 +479,7 @@ func newUserModelPolicyCli(t testing.TB, ctx context.Context, executable string,
 	return &userGatewayCli{executable: executable, home: home, instance: instance, env: []string{
 		"HOME=" + home, "XDG_RUNTIME_DIR=" + directory, "XDG_STATE_HOME=" + stateRoot, "XDG_CONFIG_HOME=" + filepath.Join(directory, "config"),
 		"UR_INSTANCE=" + instance, "PATH=" + filepath.Dir(executable), "TERM=dumb",
-	}}
+	}}, daemon
 }
 
 func saveUserModelPolicy(t testing.TB, ctx context.Context, team *WorldTeam, ana *sidecart3.T3Device, floor sidecar.ComputeLabel, providers ...string) {

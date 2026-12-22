@@ -41,6 +41,10 @@ try {
   // Both tables must be present in the first response. Neither analytics
   // nor client-side navigation is needed to display them.
   const context = await browser.newContext({ javaScriptEnabled: false, serviceWorkers: "block" });
+  // The server bundles the site's dependencies on the first request, which a
+  // busy machine takes longer over than Playwright's 30 seconds. The test's
+  // own deadline still bounds both pages.
+  context.setDefaultNavigationTimeout(90_000);
   await context.route("**/*", route => {
     const request = route.request();
     const navigation = request.isNavigationRequest() && request.method() === "GET";
