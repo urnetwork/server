@@ -819,6 +819,28 @@ func (self *userVariantTerminal) Finish() string {
 	return words
 }
 
+// Finish of a command that may ask some of offers on its way, each with a [y/N] the person answers no. Which are asked
+// depends on what the device knows by then: a login on Community offers the recovery code's binding once the device's
+// own island stands (D-CORE-25). Any other question is left standing, and fails by the command's own limit.
+func (self *userVariantTerminal) FinishDeclining(offers ...string) string {
+	self.t.Helper()
+	declined := 0
+	for {
+		screen := self.screen()
+		shown := screen[min(self.seen+declined, len(screen)):]
+		if slices.ContainsFunc(offers, func(offer string) bool { return strings.HasSuffix(shown, offer+" [y/N] ") }) {
+			declined += len(shown)
+			self.Answer("no")
+			continue
+		}
+		select {
+		case <-self.changed:
+		case <-self.done:
+			return self.Finish()
+		}
+	}
+}
+
 // Waits for the command to end, whichever way.
 func (self *userVariantTerminal) End() (string, error) {
 	self.t.Helper()
