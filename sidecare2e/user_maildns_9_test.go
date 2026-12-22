@@ -131,14 +131,14 @@ func TestE2eUserMaildns9(t *testing.T) {
 		if taken := len(shop.Mx().Transactions()); taken != before {
 			t.Fatalf("the shop took %d messages while one name server lacked the reply's key", taken-before)
 		}
-		if outcome := maildns9Outcome(ctx, t, phone, sendId); outcome != string(sidecar.SmtpOutcomeDeferred) && outcome != string(sidecar.SmtpOutcomeQueued) {
+		if outcome := maildns9Outcome(ctx, t, phone, sendId); outcome != sdk.SidecarSendOutcomeDeferred && outcome != sdk.SidecarSendOutcomeQueued {
 			t.Errorf("while its key is on the way the reply reads %q", outcome)
 		}
 		late.Remove()
 		fix.awaitServed(ctx, t, burnt.Owner, burnt.Value)
 		reply := sam.taken(ctx, t, sendId, subject, before)
 		fix.requireSigned(t, fix.judge(ctx, t, receiver, reply, "the reply from Sam's burner"), burnt)
-		if outcome := maildns9Outcome(ctx, t, phone, sendId); outcome != string(sidecar.SmtpOutcomeSent) {
+		if outcome := maildns9Outcome(ctx, t, phone, sendId); outcome != sdk.SidecarSendOutcomeSent {
 			t.Errorf("the reply the shop took reads %q on the phone", outcome)
 		}
 

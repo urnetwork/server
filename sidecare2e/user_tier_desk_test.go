@@ -57,8 +57,14 @@ type tierDesk struct {
 // child process. The parent alone prints the runner's qualification line.
 func runTierDesk(t *testing.T, caseId string, configure func(*WorldSettings), run func(context.Context, *tierDesk)) {
 	t.Helper()
+	runTierDeskAs(t, readTierDeskRun(t, caseId, "default", 1), configure, run)
+}
+
+// The same world for a run that is already read, such as one that is only a
+// part of its case.
+func runTierDeskAs(t *testing.T, qualification *tierDeskRun, configure func(*WorldSettings), run func(context.Context, *tierDesk)) {
+	t.Helper()
 	requireUserSdkFixture(t)
-	qualification := readTierDeskRun(t, caseId, "default", 1)
 	var space *sdk.NetworkSpace
 	clock := sidecartest.NewFakeClock(time.Now().UTC().Truncate(time.Second))
 	child, parent := runComputeLedgerStripeWithClock(t, nil, func(t testing.TB) *computeLedgerWorld {
@@ -354,6 +360,8 @@ type tierDeskRun struct {
 	wantFaults int
 	faults     int
 	completed  bool
+	// Whether this is only a part of its case, which then prints no line.
+	part bool
 }
 
 // What the Stripe fixture's child tells its parent.
@@ -420,7 +428,7 @@ func (self *tierDeskRun) report(t *testing.T, child []byte, parent bool) {
 
 // The runner's line, for a case the runner started.
 func (self *tierDeskRun) log(t testing.TB) {
-	if self.seed != "" {
+	if self.seed != "" && !self.part {
 		t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":%q,"seed":%q,"chaos":%t,"faults":%d}`,
 			self.caseId, self.variant, self.seed, self.chaos, self.wantFaults)
 	}

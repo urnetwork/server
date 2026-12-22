@@ -327,8 +327,9 @@ func (self *userWeb1World) openVault(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := record.PrepareDirectWrites(ctx); err != nil {
-		t.Fatal(err)
+	// her Team's other logs reach the phone with their keys, one after the other
+	if err := s5Wait(ctx, func() error { return record.PrepareDirectWrites(ctx) }); err != nil {
+		t.Fatalf("prepare the phone's record: %v", err)
 	}
 	self.Laptop.AwaitConfig(ctx, t, core.ConfigFollower().Client().Pin().GetVersion())
 }

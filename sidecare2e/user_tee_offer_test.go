@@ -757,9 +757,12 @@ func TestE2eUserTee6CloudRegions(t *testing.T) {
 // is given that account's price for the enclave, with the label, who holds the machine and what they could do, and with
 // nothing picked. The apps sort it into the providers' offers.
 func TestE2eUserTee6OwnCloudRow(t *testing.T) {
-	clouds := &userEnc5Sam{clock: &userEnc5Clock{}, aws: sidecartest.NewFakeAws(time.Now, userEnc5Template), gcp: sidecartest.NewFakeGcp(&sidecartest.FakeGcpArgs{
-		Project: userEnc5Project, ProjectNumber: userEnc5ProjectNumber, OauthClientId: userEnc5OauthClient, Clock: sidecar.RealClock{},
-	})}
+	clouds := &userEnc5Sam{
+		clock: &userEnc5Clock{}, creates: map[string]*userEnc5Create{}, aws: sidecartest.NewFakeAws(time.Now, userEnc5Template),
+		gcp: sidecartest.NewFakeGcp(&sidecartest.FakeGcpArgs{
+			Project: userEnc5Project, ProjectNumber: userEnc5ProjectNumber, OauthClientId: userEnc5OauthClient, Clock: sidecar.RealClock{},
+		}),
+	}
 	args := &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, Cloud: func(settings *sidecar.CloudSettings) {
 		clouds.configure(&sidecar.SidecarSettings{Cloud: settings})
 	}, Close: func(closing *caseClose) {

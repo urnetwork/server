@@ -36,7 +36,6 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
-	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -55,15 +54,15 @@ func configureUserDay1Release(settings *WorldSettings) {
 }
 
 // Dana's two devices are owners of one ordinary hosted Team.
-func newUserDay1ReleaseTeam(ctx context.Context, t testing.TB, stack *dnsCertsStack) *WorldTeam {
+func newUserDay1ReleaseTeam(ctx context.Context, t testing.TB, stack *dnsCertsStack, compute *userDay1Compute) *WorldTeam {
 	t.Helper()
 	world := stack.World
 	settings := DefaultWorldTeamSettings()
 	settings.Name = "dana-release"
 	settings.Tags = nil
 	settings.SidecarLimits["config_bases_per_min"] = 6000
-	settings.OwnerDeviceSettings = func(_ string, settings *sidecar.SidecarSettings) {
-		settings.UserRoot = userStoreLabelRoot
+	settings.OwnerDeviceSettings = func(name string, settings *sidecar.SidecarSettings) {
+		compute.deviceSettings(name, settings)
 		settings.Tls.CertsResource = world.T3().Api().ServiceOrigin("certs")
 	}
 	team, err := world.AddTeamNetwork(ctx, settings)
@@ -77,7 +76,7 @@ func newUserDay1ReleaseTeam(ctx context.Context, t testing.TB, stack *dnsCertsSt
 		t.Fatal(err)
 	}
 	policy := `{"evidenceDefault":["device"],"grants":[` + defaultWorldSmokeMailSettings().AclGrants[0] +
-		`],"requests":[{"src":["autogroup:member"],"dst":["dns:refresh","sock:tls/443/refresh"],` +
+		`,{"src":["autogroup:member"],"dst":["compute:search"],"allow":["query"]}],"requests":[{"src":["autogroup:member"],"dst":["dns:refresh","sock:tls/443/refresh"],` +
 		`"allow":["publish","listen"],"maxExpiry":"24h","approver":["autogroup:self"],"evidence":["device"]}]}`
 	if _, err := world.SaveAclPolicy(ctx, team.WorldNetwork, team.WorldNetwork.Owner(), policy); err != nil {
 		t.Fatal(err)
@@ -132,10 +131,10 @@ func enrollUserDay1ReleaseReader(ctx context.Context, t testing.TB, world *World
 }
 
 // The new workstation's member-only app follows the link received by a
-// separately enrolled Team member.
+// separately enrolled Team member. The desktop's approval gate serves the night too.
 func completeUserDay1Release(ctx context.Context, t testing.TB, stack *dnsCertsStack, team *WorldTeam, desktop *sidecart3.T3Device,
 	member *WorldTeamMember, cleo *sidecart3.T3Device, checkout *userStoreGitDevice, phone *sdk.Sidecar, phoneRecord *sidecar.SidecarRecord,
-	vaultId sidecar.Id, commit, period, mailCanary string) *userDay1ReleaseDigest {
+	vaultId sidecar.Id, commit, period, mailCanary string) (*userDay1ReleaseDigest, *sidecar.ApprovalGate) {
 	t.Helper()
 	world := stack.World
 	if key, err := desktop.Follower().Client().WaitFor(ctx, cleo.Follower().Client().Pin().GetVersion()); err != nil || key == nil {
@@ -190,7 +189,7 @@ func completeUserDay1Release(ctx context.Context, t testing.TB, stack *dnsCertsS
 	return &userDay1ReleaseDigest{
 		Url: link, PublishApproval: approvalId.String(), PublishGrant: hex.EncodeToString(publication.GrantId),
 		Certificate: hex.EncodeToString(leafHash[:]), MailboxEntry: receiptId.String(), SentCopy: sentId.String(),
-	}
+	}, gate
 }
 
 // Installs and removes the stock desktop TLS component and its effect lookup together.
@@ -884,38 +883,4 @@ func installUserDay1Issuer(t testing.TB) func() {
 	}
 	keys = append(keys, oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetId))
 	return oauth.Testing_SetSignerKeys(keys...)
-}
-
-// The fixture launches one due callback after the other device proves the
-// digest absent, then that device verifies its only signed path version.
-func fileUserDay1NightDigest(ctx context.Context, t testing.TB, reader *sidecar.EvsRepo, writerId sidecar.Id, file func() *sidecar.EvsWriteResult) {
-	t.Helper()
-	night := time.Date(2026, time.November, 2, 21, 0, 0, 0, time.UTC)
-	clock := sidecartest.NewFakeClock(night.Add(-time.Minute))
-	var wrote *sidecar.EvsWriteResult
-	stop := clock.AfterFuncAt(night, func() {
-		if wrote != nil || !clock.Now().Equal(night) {
-			t.Fatal("the nightly digest ran outside its single due occurrence")
-		}
-		wrote = file()
-	})
-	defer stop()
-	clock.Advance(30 * time.Second)
-	if _, err := reader.ReadHead(ctx, &sidecar.EvsReadArgs{Path: userDayDigestPath, MaxByteCount: 4096, Fresh: true}, io.Discard); !errors.Is(err, sidecar.ErrEvsPathAbsent) || wrote != nil {
-		t.Fatalf("the independent phone saw a digest before its due occurrence: %v", err)
-	}
-	clock.AdvanceTo(night)
-	clock.Advance(time.Minute)
-	if wrote == nil {
-		t.Fatal("the nightly occurrence never filed its digest")
-	}
-	history, err := reader.History(ctx, &sidecar.EvsReadArgs{Path: userDayDigestPath, Fresh: true})
-	if err != nil || history == nil || !history.Whole || len(history.Versions) != 1 {
-		t.Fatalf("the independent phone did not verify exactly one signed digest version: %v", err)
-	}
-	version := history.Versions[0]
-	if version.SignerSidecarId != writerId || version.PushId != wrote.PushId || version.Version != wrote.PathVersion || version.CommitVersion != wrote.Version {
-		t.Fatal("the sole signed digest version did not come from the desktop's due callback")
-	}
-	t.Log("the phone verified one signed digest from the due callback after the daytime release and purchase")
 }
