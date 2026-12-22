@@ -226,7 +226,7 @@ func withDue6Desk(t *testing.T, settings *due6Settings, run func(testing.TB, con
 		}
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		clock := newDue6Clock()
-		world, space := newUserSdkWorld(t, func(world *WorldSettings) { world.T3.Sidecar.DeviceClock = clock })
+		world, space := newUserSdkWorld(t)
 		defer world.Close()
 		defer space.Close()
 		hold := &due6Hold{repoReads: map[string]*due6HeldRead{}}
@@ -235,11 +235,13 @@ func withDue6Desk(t *testing.T, settings *due6Settings, run func(testing.TB, con
 		defer cancel()
 		adjust := func(core *sidecar.SidecarSettings) {
 			core.Attest.FetchBaseUrls = nil
-			core.Clock = clock
 			if core.Harness == nil {
 				core.Harness = sidecar.DefaultHarnessSettings()
 			}
-			// an awake laptop renews its claim on a run every half minute, which a jump of its clock leaves no time for
+			// the runs and their schedules alone move: the services hold a device's proofs and writes to their own time
+			core.Harness.SetClockForTest(clock)
+			core.Program.SetScheduleClockForTest(clock)
+			// an awake laptop renews its claim on a run every half minute, which a jump of the runs' clock leaves no time for
 			core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = settings.Calendar, settings.Calendar
 		}
 		network, err := world.AddNetwork(ctx, "dana-deadline", 1, func(_ string, core *sidecar.SidecarSettings) { adjust(core) })
