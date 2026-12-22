@@ -1524,12 +1524,12 @@ func TestE2eUserOpen8(t *testing.T) {
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		strong := stack.agent(ctx, t, open8Strong, sidecar.HarnessToolEvsRead)
 		other := stack.agent(ctx, t, open8Other, sidecar.HarnessToolEvsRead)
-		weak, err := stack.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: open8Weak, Model: userParDeskModelName(open8Model), Tools: []string{sidecar.HarnessToolEvsRead}})
+		weak, err := stack.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: open8Weak, Model: userParDeskModelName(open8Model), Tools: []string{"tools_load", sidecar.HarnessToolEvsRead}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		stack.readNotes(ctx, t, notes, strong, "Read the notes before the build.", "Three desks")
-		stack.readNotes(ctx, t, notes, weak, "Read the notes before the plan.", "Three desks")
+		stack.loadsAndReadsNotes(ctx, t, notes, weak, "Read the notes before the plan.", "Three desks")
 		if told := stack.nextTold(ctx, t, other, "Say when the mail is quiet."); len(told) != 0 {
 			t.Errorf("the mail agent heard of a save before any: %q", told)
 		}
