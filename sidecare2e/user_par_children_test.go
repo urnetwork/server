@@ -411,7 +411,7 @@ func parWaitSets(ctx context.Context, t testing.TB, stack *parStack, clock *parC
 }
 
 // Step 6: forty children launch at once, those past the backstop queue as waits on an agent, and none is refused.
-func parBackstop(ctx context.Context, t testing.TB, stack *parStack) {
+func parBackstop(ctx context.Context, t testing.TB, stack *parStack, run *parStockRun) {
 	t.Helper()
 	const count, backstop = 40, 32
 	ask := stack.canary("PAR-6 fan-out prompt")
@@ -473,13 +473,15 @@ func parBackstop(ctx context.Context, t testing.TB, stack *parStack) {
 		return entry.Parent == "reader" && entry.State == string(sidecar.AgentStateWaiting)
 	})
 	// each child that ends lets exactly one waiting child start
-	for index, i := range atWork[:count-backstop] {
-		holds[i].Release()
-		awaitPassiveVaultT3(t, ctx, "a waiting child's start", func(context.Context) (bool, error) {
-			_, left := working()
-			return len(left) == count-backstop-index-1, nil
-		})
-	}
+	run.checkpoint(ctx, t, stack, func() {
+		for index, i := range atWork[:count-backstop] {
+			holds[i].Release()
+			awaitPassiveVaultT3(t, ctx, "a waiting child's start", func(context.Context) (bool, error) {
+				_, left := working()
+				return len(left) == count-backstop-index-1, nil
+			})
+		}
+	})
 	for _, hold := range holds {
 		hold.Release()
 	}

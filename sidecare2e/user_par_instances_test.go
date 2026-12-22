@@ -98,7 +98,7 @@ func (self *parInstances) attested(ctx context.Context, t testing.TB, agent side
 
 // PAR-6's spread: children launched together on a remote model each get a place of their own, on the model's other
 // machines, or at the provider Dana named where the first has no room, with no wait before any of them.
-func parChildrenSpread(ctx context.Context, t testing.TB, instances *parInstances) {
+func parChildrenSpread(ctx context.Context, t testing.TB, instances *parInstances, run *parStockRun) {
 	t.Helper()
 	instances.acknowledge(ctx, t, directFixtureDisclosure)
 	instances.acknowledge(ctx, t, "inference:saygm")
@@ -163,10 +163,12 @@ func parChildrenSpread(ctx context.Context, t testing.TB, instances *parInstance
 		t.Fatalf("Chutes took %d calls at %d machines, want one at each of %d", calls, len(at), sealedCount)
 	}
 	instances.checkCalls(t, "four children beside each other", before, openCount, openCount/2)
-	for _, hold := range slices.Concat(sealedHolds, openHolds) {
-		hold.Release()
-	}
-	instances.events.await(ctx, t, "the lead's answer after its children", agent.Id(), 1, parSaid("All seven parts are in."))
+	run.checkpoint(ctx, t, instances.parStack, func() {
+		for _, hold := range slices.Concat(sealedHolds, openHolds) {
+			hold.Release()
+		}
+		instances.events.await(ctx, t, "the lead's answer after its children", agent.Id(), 1, parSaid("All seven parts are in."))
+	})
 	if err := agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +223,7 @@ func parChildrenSpread(ctx context.Context, t testing.TB, instances *parInstance
 
 // PAR-9's first place to move: a machine with no room gives way to another machine of the same model at once, though
 // Dana named an alternate, and the run goes on there.
-func parInstanceFirst(ctx context.Context, t testing.TB, instances *parInstances) {
+func parInstanceFirst(ctx context.Context, t testing.TB, instances *parInstances, run *parStockRun) {
 	t.Helper()
 	instances.setModels(ctx, t, parTeeSecondModel, "--alternate="+teeWorldModel+"="+parTeeSecondModel)
 	agent := instances.openOn(t, "vault-room", teeWorldModel, `,"tools":["read"]`)
@@ -239,7 +241,7 @@ func parInstanceFirst(ctx context.Context, t testing.TB, instances *parInstances
 	ask("first sealed")
 	first := instances.tee.chutes.Calls()[0].InstanceId
 	instances.tee.chutes.Instance(first).SetCapacity(-1)
-	ask("moved sealed")
+	run.checkpoint(ctx, t, instances.parStack, func() { ask("moved sealed") })
 	calls := instances.tee.chutes.Calls()
 	if len(calls) != 2 || calls[1].InstanceId == first || len(instances.tee.chutes.Refusals()) != 1 {
 		t.Fatalf("the refused call left %d answers and %d refusals at Chutes, want another machine's answer after one refusal",
