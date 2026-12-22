@@ -266,7 +266,7 @@ func newUserBot5Device(ctx context.Context, t testing.TB, app *sdk.Sidecar, desk
 	return device
 }
 
-// The app's listener. An approval, or a dialog of any kind, must never come over the link.
+// The app's listener. An approval, a dialog of any kind or an attestation must never come over the link.
 func (self *userBot5Device) OnEvent(eventJson string) {
 	event := &sidecar.HarnessEvent{}
 	err := json.Unmarshal([]byte(eventJson), event)
@@ -286,7 +286,7 @@ func (self *userBot5Device) OnEvent(eventJson string) {
 		self.states = append(self.states, state)
 		return
 	}
-	if event.Enclave != self.harness || userBot5ApprovalEvent(event) || event.UiRequest() != nil {
+	if event.Enclave != self.harness || !userBot5CarriedEvent(event) {
 		self.broken = errors.New("the link carried " + string(event.Type) + " from " + event.Enclave)
 		return
 	}
@@ -341,6 +341,13 @@ func (self *userBot5Device) through(ctx context.Context, t testing.TB, until uin
 	return shown
 }
 
+// The link states this device has shown.
+func (self *userBot5Device) shown() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.states)
+}
+
 // The last event this device has shown.
 func (self *userBot5Device) last() uint64 {
 	self.stateLock.Lock()
@@ -355,7 +362,7 @@ func (self *userBot5Device) last() uint64 {
 func (self *userBot5Device) attach(ctx context.Context, t testing.TB, runId string, agentId string) {
 	t.Helper()
 	if attached, err := self.view.Attach(self.harness, runId); err != nil || attached != agentId {
-		t.Fatalf("attach to the desktop's run: %q, %v", attached, err)
+		t.Fatalf("attach to the desktop's run: %q, %v, link states %v", attached, err, self.shown())
 	}
 	self.watch(ctx, t, agentId)
 }

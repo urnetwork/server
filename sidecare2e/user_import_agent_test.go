@@ -108,8 +108,12 @@ func TestE2eUserImp6(t *testing.T) {
 
 // IMP-8: an import asks Dana before a word of it reaches another agent, and what does reach one says where it is from.
 func TestE2eUserImp8(t *testing.T) {
-	runUserImportRoomWorld(t, defaultUserImportRoomWorldSettings(), func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
+	settings := defaultUserImportRoomWorldSettings()
+	// her network allows automatic approvals; she turns them on herself, last
+	settings.Auto = true
+	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		const declined, broadcast, question, sent = "Take the rate-limit notes from me, dawdler.", "Everyone: the build is green, larkspur.", "Which limits does it need, sorrel?", "The rate limits are in the notes, marigold."
+		const automatic = "The tests pass on the branch, columbine."
 		laptop := world.registerAgents(ctx, t, "planner", "checker")
 		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
 
@@ -159,6 +163,23 @@ func TestE2eUserImp8(t *testing.T) {
 		if pending := world.importCards(); len(pending) != 0 {
 			t.Fatalf("%d cards still wait", len(pending))
 		}
+
+		// Also: with automatic approvals on, an import's message is hers to decide all the same, and no classifier reads it
+		classifier := &safeDesk{settings: DefaultSafeDeskSettings(), laptop: world.desk.device}
+		classifier.installCheck(ctx, t)
+		if err := world.desk.app.AckDisclosure(safeDeskAutoNotice); err != nil {
+			t.Fatalf("turn on automatic approvals: %v", err)
+		}
+		room.tool(ctx, t, "agent_send", map[string]any{"to": "checker", "subject": "Tests", "body": automatic})
+		card = world.importCard(ctx, t, "agent_send", "checker", automatic)
+		room.requireWaits(ctx, t)
+		requireNoMessages(ctx, t, laptop, "checker")
+		if made := classifier.check.callCount(); made != 0 {
+			t.Fatalf("the classifier scored an import's message %d times", made)
+		}
+		world.answerCard(ctx, t, card, sdk.SidecarDecisionDeny)
+		room.requireRefused(ctx, t)
+		requireNoMessages(ctx, t, laptop, "checker")
 	})
 	endUserImportPart(t, "IMP-8", "the enclave's Harness has no driver for an import's Claude Code or Codex (DESIGN-COMPUTE 43.11), so nothing starts "+
 		"the import on the laptop agent's question or carries its answer back (step 3), and agent_launch, a tool of the Harness alone, is not among an import's tools (step 2)")
@@ -202,30 +223,44 @@ func TestE2eUserImp10(t *testing.T) {
 		if standing("limits.md") != "" {
 			t.Fatal("the file was written before Dana decided")
 		}
+		written := world.recordedCall(ctx, t, room, card, "evs_write")
 		world.answerCard(ctx, t, card, sdk.SidecarDecisionApprove)
 		room.requireAnswered(ctx, t)
 		if standing("limits.md") != content {
 			t.Fatal("the approved write is not the one that stands")
 		}
-		// a read needs nobody
+		// a read needs nobody, and what it answers is in a tainted run
 		room.tool(ctx, t, "evs_read", map[string]any{"repo": notes.String(), "path": "limits.md"})
 		if reply := room.requireAnswered(ctx, t); !strings.Contains(string(reply.Result), "saffron") {
 			t.Fatalf("the import's read answered %s", reply.Result)
+		}
+		if runs, err := room.room.guest.Sidecar().Runs(); err != nil || !runs.Tainted(room.runId) {
+			t.Fatalf("the import read a file in a run that is not tainted (%v)", err)
 		}
 
 		// 2. mail waits all the same, whoever it is to, and the import is told
 		room.tool(ctx, t, "mail_send", map[string]any{"from_alias": "dana@mail.example", "to": []string{"bo@shop.example"}, "subject": "The order", "text": mail})
 		card = world.importCard(ctx, t, "mail_send", "bo@shop.example", mail)
 		room.requireWaits(ctx, t)
+		sent := world.recordedCall(ctx, t, room, card, "mail_send")
 		world.answerCard(ctx, t, card, sdk.SidecarDecisionDeny)
 		room.requireRefused(ctx, t)
 
 		// 4. a call left past its limit never runs, whatever is decided after
 		room.tool(ctx, t, "evs_write", map[string]any{"repo": notes.String(), "path": "late.md", "content": late, "base_version": 0})
-		world.importCard(ctx, t, "evs_write", "late.md", late)
+		card = world.importCard(ctx, t, "evs_write", "late.md", late)
+		left := world.recordedCall(ctx, t, room, card, "evs_write")
 		room.requireRefused(ctx, t)
+		if err := world.decideLate(ctx, card, sdk.SidecarDecisionApprove); err == nil {
+			t.Fatal("the phone took an approval of a call past its limit")
+		}
+
+		// Also: her record keeps each of the three with what became of it
+		world.requireRecorded(ctx, t, room, written, sidecar.ApprovalStatusSpent)
+		world.requireRecorded(ctx, t, room, sent, sidecar.ApprovalStatusDenied)
+		world.requireRecorded(ctx, t, room, left, sidecar.ApprovalStatusExpired)
 		if standing("late.md") != "" {
-			t.Fatal("a call nobody decided wrote its file")
+			t.Fatal("a call nobody decided in time wrote its file")
 		}
 	})
 	endUserImportPart(t, "IMP-10", "programImportRepository, which reads whether a branch is protected and whose it is, has no implementation, "+

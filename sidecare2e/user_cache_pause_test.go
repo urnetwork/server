@@ -29,6 +29,8 @@ const (
 	cache15BuildTool   = "fixture_build"
 	cache15PublishTool = "fixture_publish"
 	cache15Path        = "AGENTS.md"
+	// How the Harness's own message of an ended job opens. It comes beside the answer job_wait gave.
+	cache15Notice = "Job result"
 	// The prior every pause of these runs starts from: a person answers within 8 minutes nine times in ten.
 	cache15PriorReturns = 9
 	cache15PriorCount   = 10
@@ -38,7 +40,8 @@ const (
 	cache15PingAfter = 270 * time.Second
 	// What the calls around a wait may take on the wire.
 	cache15Slack = 25 * time.Second
-	// A clock step shorter than any head's life, so a renewal nobody expects would still go out in time.
+	// How the clock moves over a wait nobody renews. A renewal timed there shows in the clock's own count of them,
+	// whether or not a step this long let it go out before the head's end.
 	cache15Step = 4 * time.Minute
 )
 
@@ -177,17 +180,31 @@ type cache15Model struct {
 	slow chan *computetest.ScriptedStall
 }
 
-// A Chat Completions request's last message as a Messages request carries it: a tool's answer is a block of the user's.
+// What a Chat Completions request says since the model's last answer, as a Messages request carries it: one message of
+// the user's, a tool's answer a block of it like the words beside it.
 func cache15ChatMessage(body []byte) *cache15Message {
 	request := &cache11ChatBody{}
 	if json.Unmarshal(body, request) != nil || len(request.Messages) == 0 {
 		return nil
 	}
-	last := request.Messages[len(request.Messages)-1]
-	if last.Role != "tool" {
-		return &cache15Message{Role: last.Role, Content: last.Content}
+	blocks := []map[string]any{}
+	for at := len(request.Messages) - 1; 0 <= at && request.Messages[at].Role != "assistant" && request.Messages[at].Role != "system"; at-- {
+		message := request.Messages[at]
+		if message.Role == "tool" {
+			blocks = append(blocks, map[string]any{"type": "tool_result", "tool_use_id": message.ToolCallId, "content": message.Content})
+			continue
+		}
+		parts, text := []map[string]any{}, ""
+		if json.Unmarshal(message.Content, &text) == nil {
+			parts = append(parts, map[string]any{"type": "text", "text": text})
+		} else if json.Unmarshal(message.Content, &parts) != nil {
+			return nil
+		}
+		slices.Reverse(parts)
+		blocks = append(blocks, parts...)
 	}
-	content, err := json.Marshal([]map[string]any{{"type": "tool_result", "tool_use_id": last.ToolCallId, "content": last.Content}})
+	slices.Reverse(blocks)
+	content, err := json.Marshal(blocks)
 	if err != nil {
 		return nil
 	}
@@ -266,7 +283,7 @@ func (self *cache15Model) respond(call *computetest.FakeInferenceCall) *computet
 		turn := answer("I have thought about it.")
 		turn.Stall = self.stall()
 		return turn
-	case strings.Contains(said, "Note scene"):
+	case strings.Contains(said, "Note scene"), strings.Contains(said, cache15Notice):
 		return answer("Noted.")
 	}
 	return nil
@@ -548,9 +565,10 @@ func (self *cache15Case) idle(ctx context.Context, agent *cache15Agent) {
 func (self *cache15Case) checkTee(ctx context.Context) {
 	t, chutes := self.t, self.world.tee.chutes
 	t.Helper()
-	const minutes, count = 25, 5
+	const minutes = 25
+	count := 5
 	agent := self.agentOn(ctx, "sealed-build", teeWorldModel)
-	waits := cache15Waits(agent)
+	waits, renewals := cache15Waits(agent), self.clock.renewals()
 	started := self.clock.Now()
 	self.prompt(ctx, agent, fmt.Sprintf("Start the %d-minute build and wait for it.", minutes))
 	self.takeTime(ctx, agent, time.Minute)
@@ -562,15 +580,24 @@ func (self *cache15Case) checkTee(ctx context.Context) {
 	for end := started.Add(minutes*time.Minute - 2*cache15Slack); end.After(self.clock.Now()); {
 		self.clock.Advance(min(cache15Step, end.Sub(self.clock.Now())))
 	}
-	if held, _ := self.clock.between(self.clock.Now(), self.clock.Now().Add(cache15PingAfter)); len(chutes.Calls()) != 2 || len(held) != 1 {
-		t.Fatalf("inside verified hardware the wait made %d calls and holds %d timers, want the 2 before it and the build's", len(chutes.Calls()), len(held))
+	if len(chutes.Calls()) != 2 {
+		t.Fatalf("inside verified hardware the wait made %d calls, want only the 2 before it", len(chutes.Calls()))
 	}
 	self.clock.AdvanceTo(started.Add(minutes*time.Minute + 2*cache15Slack))
 	self.idle(ctx, agent)
+	if resumed := chutes.Calls(); len(resumed) < 3 || !bytes.Contains(resumed[2].Body, []byte(cache15Notice)) {
+		// the build's notice came once that call had gone, and starts one more
+		self.idle(ctx, agent)
+		count++
+	}
 	for index, gap := range []time.Duration{11 * time.Minute, 38 * time.Minute} {
 		self.clock.Advance(gap)
 		self.prompt(ctx, agent, fmt.Sprintf("Note scene %d.", index+1))
 		self.idle(ctx, agent)
+	}
+	// each wait ended its series before the run went on, so the count is whole
+	if timed := self.clock.renewals() - renewals; timed != 0 {
+		t.Fatalf("inside verified hardware %d renewals were timed, want none", timed)
 	}
 	calls := chutes.Calls()
 	if len(calls) != count || len(self.world.provider.Calls()) != 0 {
@@ -706,7 +733,7 @@ func (self *cache15Case) checkBuilds(ctx context.Context) {
 		name := fmt.Sprintf("the %d-minute build", scenario.minutes)
 		count := len(self.world.provider.Calls())
 		agent := self.agent(ctx, fmt.Sprintf("build-%d", scenario.minutes))
-		waits := cache15Waits(agent)
+		waits, renewals := cache15Waits(agent), self.clock.renewals()
 		started := self.clock.Now()
 		self.prompt(ctx, agent, fmt.Sprintf("Start the %d-minute build and wait for it.", scenario.minutes))
 		// the answer that begins the wait takes a minute, so a renewal timed from its end would come too late
@@ -733,8 +760,17 @@ func (self *cache15Case) checkBuilds(ctx context.Context) {
 		count = len(asked) + scenario.pings + 1
 		self.world.settles.await(t, ctx, count)
 		self.idle(ctx, agent)
+		after := count - 1
+		if !bytes.Contains(self.world.provider.Calls()[after].Body, []byte(cache15Notice)) {
+			// the build's notice came once that call had gone, and starts one more
+			count++
+			self.idle(ctx, agent)
+		}
+		if timed := self.clock.renewals() - renewals; timed != scenario.pings {
+			t.Fatalf("%s: %d renewals were timed, want %d", name, timed, scenario.pings)
+		}
 		calls := self.calls(ctx, count)
-		resumed, pings := calls[count-1], calls[len(asked):count-1]
+		resumed, pings := calls[after], calls[len(asked):after]
 		if !bytes.Contains(resumed.Body, []byte("The programme built.")) {
 			t.Fatalf("%s: the agent went on without its result", name)
 		}

@@ -523,25 +523,6 @@ func (self *templateHost) ran(repository, tool string) (runs []sidecar.ProgramTe
 	return runs, versions
 }
 
-// Waits until count scheduled runs of a repository are kept.
-func (self *templateHost) awaitRuns(ctx context.Context, t testing.TB, repository string, count int) {
-	t.Helper()
-	for {
-		self.stateLock.Lock()
-		changed := self.changed
-		self.stateLock.Unlock()
-		if runs, _ := self.ran(repository, ""); count <= len(runs) {
-			return
-		}
-		select {
-		case <-changed:
-		case <-ctx.Done():
-			runs, _ := self.ran(repository, "")
-			t.Fatalf("%s has %d scheduled runs, want %d: %v", repository, len(runs), count, ctx.Err())
-		}
-	}
-}
-
 // Installs the host on a device, under a signed policy of its own. The device launches no enclave here.
 func installTemplateHost(t testing.TB, ctx context.Context, core *sidecar.Sidecar, host *templateHost) {
 	t.Helper()

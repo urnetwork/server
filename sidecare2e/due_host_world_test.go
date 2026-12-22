@@ -118,6 +118,11 @@ func runDueHostWorld(t *testing.T, settings *dueHostWorldSettings, run func(test
 		self.clock = sidecartest.NewFakeClock(self.started)
 		stop := self.runClock()
 		defer stop()
+		t.Cleanup(func() {
+			if t.Failed() {
+				t.Logf("how the last links between Dana's devices ended:\n%s", self.links.trail())
+			}
+		})
 
 		hosts := map[string]*dueHost{}
 		names := map[string]string{}
@@ -393,14 +398,19 @@ func (self *dueHostView) trail() string {
 	return strings.Join(lines, "\n")
 }
 
-// The last lines a host logged, which say why it refused another device.
+// The last lines a host logged of its own work, which say why it refused
+// another device. The transport's own lines are left out.
 func dueLogTrail(lines []string) string {
-	const count, width = 40, 400
+	const count, width = 60, 400
 	var kept []string
-	for _, line := range lines[max(0, len(lines)-count):] {
-		kept = append(kept, line[:min(len(line), width)])
+	for _, line := range lines {
+		text := strings.TrimSpace(line)
+		if text == "" || strings.HasPrefix(text, "[r]") || strings.HasPrefix(text, "[cr]") || strings.HasPrefix(text, "[sm]") || strings.HasPrefix(text, "[s]") {
+			continue
+		}
+		kept = append(kept, text[:min(len(text), width)])
 	}
-	return strings.Join(kept, "\n")
+	return strings.Join(kept[max(0, len(kept)-count):], "\n")
 }
 
 // The last calls a host's model took, one line each: the turn it answered with,
@@ -524,6 +534,24 @@ type dueHostLinks struct {
 	stateLock sync.Mutex
 	endpoints map[sidecar.Id]*dueHostEndpoint
 	bytes     int64
+	// How the last links ended, for a failed case.
+	endings []string
+}
+
+// Keep why a device ended a link another one dialed.
+func (self *dueHostLinks) note(device, caller sidecar.Id, err error) {
+	const kept = 20
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.endings = append(self.endings, fmt.Sprintf("%s from %s: %v", device, caller, err))
+	self.endings = self.endings[max(0, len(self.endings)-kept):]
+}
+
+// How the last links ended, one line each.
+func (self *dueHostLinks) trail() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return strings.Join(self.endings, "\n")
 }
 
 // One device's served address.
@@ -702,7 +730,9 @@ func (self *dueHostLinks) dialFrom(caller sidecar.Id) sidecar.SshDeviceDial {
 				delete(endpoint.conns, server)
 				self.stateLock.Unlock()
 			}()
-			endpoint.served.Serve(context.WithoutCancel(ctx), bound)
+			if err := endpoint.served.Serve(context.WithoutCancel(ctx), bound); err != nil {
+				self.note(device, caller, err)
+			}
 		}()
 		return client, nil
 	}
@@ -802,10 +832,15 @@ func (self *dueHostWorld) sample(ctx context.Context, t testing.TB, host *dueHos
 	}
 }
 
-// Launch an agent on a host this surface manages, as its person does. A host
+// Launch an agent on a host this surface manages and prompt it, as its person
+// does: the launch only makes the agent, and the prompt starts its work. A host
 // says only that it refused, so a failure adds what the host itself met.
-func (self *dueHostView) launch(ctx context.Context, t testing.TB, host *dueHostDevice, spec map[string]any) string {
+func (self *dueHostView) launch(ctx context.Context, t testing.TB, host *dueHostDevice, name, prompt string, tools ...string) string {
 	t.Helper()
+	spec := map[string]any{"name": name, "model": computetest.ScriptedModelDefaultName, "instructions": "You work for Dana."}
+	if len(tools) != 0 {
+		spec["tools"] = tools
+	}
 	encoded, err := json.Marshal(spec)
 	if err != nil {
 		t.Fatal(err)
@@ -817,7 +852,10 @@ func (self *dueHostView) launch(ctx context.Context, t testing.TB, host *dueHost
 			t.Fatal(invalid)
 		}
 		_, reason := host.harness.NewAgent(ctx, local)
-		t.Fatalf("launch an agent on the %s: %v; the same agent started on it answers: %v", host.name, err, reason)
+		t.Fatalf("launch %s on the %s: %v; the same agent started on it answers: %v", name, host.name, err, reason)
+	}
+	if err := self.view.Prompt(agentId, prompt); err != nil {
+		t.Fatalf("prompt %s on the %s: %v", name, host.name, err)
 	}
 	return agentId
 }

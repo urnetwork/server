@@ -16,12 +16,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
 const (
@@ -32,6 +34,8 @@ const (
 	userCache1BatchReminder = "Make the calls that don't depend on each other in one response."
 	userCache1MeterPrefix   = "[sidecar] turn "
 	userCache1Turns         = 14
+	// The turn that finishes the fix, after which the Harness has it graded.
+	userCache1Checked = 8
 )
 
 // The salt's line that heads each remote request, as the request's JSON holds it.
@@ -46,7 +50,9 @@ func TestE2eUserCache1(t *testing.T) {
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		clock, otherClock := &directFixtureClock{}, &userCache1TokyoClock{}
-		seller := newUserCacheSeller(t, clock, nil)
+		// a TEE seller's instance has no timer: it keeps a prefix until load evicts it (DESIGN-COMPUTE §50.9), and the clock
+		// moves 40 minutes here
+		seller := newUserCacheSeller(t, clock, func(settings *computetest.FakePrefixCacheSettings) { settings.Lifetime = 24 * time.Hour })
 		publishUserCacheListing(t, ctx, world, nil)
 		dana := newUserCacheNetwork(t, ctx, world, "dana-cache-head", 2, func(index int, settings *sidecar.SidecarSettings) {
 			if index == 0 {
@@ -109,6 +115,8 @@ func TestE2eUserCache1(t *testing.T) {
 				"Fix total.sh and tell the team"),
 			userCacheTool(t, "note", "evs_write", payload),
 			userCacheText("Fixed. The team's note waits for your approval."))
+		// once the note waits, the Harness has the finished fix graded in a conversation of its own
+		seller.passCheck(t, "echo $((a + b))")
 		// the app has no control that attaches a picture, so this prompt goes to the same Harness directly
 		if err := agent.Prompt(ctx, "It prints this. total.sh, total_test.sh and expected.txt are all of it.", [][]byte{picture}); err != nil {
 			t.Fatal(err)
@@ -137,7 +145,19 @@ func TestE2eUserCache1(t *testing.T) {
 			userCacheText("The test passes now."))
 		userCachePrompt(t, ctx, view, agent, events, "Check it once more.")
 
-		calls := seller.called(agent.Id())
+		calls, prefixes, checks := []*userCacheCall{}, [][]byte{}, []int{}
+		records := seller.cache.Records()
+		for i, call := range seller.called(agent.Id()) {
+			if call.Check {
+				checks = append(checks, i)
+				continue
+			}
+			calls, prefixes = append(calls, call), append(prefixes, records[i].Prefix)
+		}
+		if !slices.Equal(checks, []int{userCache1Checked}) || seller.checks.Remaining() != 0 {
+			seller.trace(t, agent.Id())
+			t.Fatalf("the Harness graded the fix after requests %v, want once after request %d", checks, userCache1Checked)
+		}
 		if len(calls) != userCache1Turns || seller.model.Remaining() != 0 {
 			seller.trace(t, agent.Id())
 			t.Fatalf("the run sent %d requests with %d turns left, want %d and none", len(calls), seller.model.Remaining(), userCache1Turns)
@@ -157,9 +177,8 @@ func TestE2eUserCache1(t *testing.T) {
 				t.Fatalf("the seller's cache served nothing of request %d", i+1)
 			}
 		}
-		records := seller.cache.Records()
 		for i := 1; i < len(calls); i += 1 {
-			if !bytes.HasPrefix(records[i].Prefix, records[i-1].Prefix) {
+			if !bytes.HasPrefix(prefixes[i], prefixes[i-1]) {
 				t.Fatalf("request %d's bytes do not start with request %d's", i+1, i)
 			}
 		}

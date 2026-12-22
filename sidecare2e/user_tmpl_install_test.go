@@ -145,8 +145,9 @@ func tmplInstallArchives(program []byte) map[string][2]int {
 
 // TMPL-1's gallery. The desktop app, the phone and the terminal list the release's six templates and nothing else.
 // The program they ship in holds each byte for byte as its manifest names it, and a copy with one byte of Guardrails
-// changed lists the other five.
+// changed lists the other five. Under chaos the vault host restarts between the desktop's gallery and the phone's.
 func TestE2eUserTmpl1Gallery(t *testing.T) {
+	variant := newUserVariantRun(t, "TMPL-1", userVariantHosted)
 	withUserReviewDevices(t, 1, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
 		mail.host(ctx, t, func(review *userReviewDesk) {
 			desk := &tmplInstallDesk{userReviewDesk: review}
@@ -156,6 +157,12 @@ func TestE2eUserTmpl1Gallery(t *testing.T) {
 				t.Fatal(err)
 			}
 			checkTmplInstallGallery(t, "the desktop app", raw, "")
+			if variant.Chaos {
+				if err := mail.world.Restart(WorldBlockEvs); err != nil {
+					t.Fatal(err)
+				}
+				variant.AddFaults(1)
+			}
 			if raw, err = desk.app.Programs().Templates(); err != nil {
 				t.Fatal(err)
 			}
@@ -201,6 +208,7 @@ func TestE2eUserTmpl1Gallery(t *testing.T) {
 			checkTmplInstallGallery(t, "ur with a changed archive", string(output), "guardrails")
 		})
 	})
+	variant.Complete()
 }
 
 // TMPL-1's preview on the stand-in. The desktop app, a second device's app and the terminal show one plan for
@@ -451,7 +459,8 @@ func TestE2eUserTmpl3Verdict(t *testing.T) {
 			t.Fatalf("the kept result fixed %d, left %d after %d attempts with %d tests", review.Fixed, review.Left, review.Attempts, len(tests))
 		}
 
-		run = desk.occur(ctx, t, desk.install(ctx, t, "dead-code", old, "every 1h"), sidecar.ProgramScheduleStopped, nothing, nothing, nothing)
+		// The calendar is hours past the world's own time, at which this schedule is signed: its first run lies past both.
+		run = desk.occur(ctx, t, desk.install(ctx, t, "dead-code", old, "every 6h"), sidecar.ProgramScheduleStopped, nothing, nothing, nothing)
 		desk.says(t, "the sweep's result", run.notice.Err.Error(), "Check failed: deadcode 2\n")
 	})
 }

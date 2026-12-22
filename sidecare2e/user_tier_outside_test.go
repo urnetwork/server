@@ -14,6 +14,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/handler"
@@ -28,9 +29,10 @@ const (
 	userTierSearchPrice       = 100_000_000
 	userTierEnclaveDisclosure = "enclave:" + sidecar.EnclaveProviderCathedral
 
-	// the hour of the fixture's machine, and 730 of them: the month a start sets aside
+	// the hour of the fixture's machine, and the 30 days of them a start sets aside: $4.32 on cpu-1 (DESIGN-COMPUTE
+	// §48.13), while a plan's month of credit is the average month's 730 hours
 	userTierEnclaveHour  = 6_000_000
-	userTierEnclaveMonth = 730 * userTierEnclaveHour
+	userTierEnclaveMonth = 30 * 24 * userTierEnclaveHour
 )
 
 // Paid web search: the gateway and chain beyond URnetwork, and the policy line and price it is offered at. The case
@@ -247,8 +249,20 @@ func (self *userTierSheets) openEnclaves(ctx context.Context, person *userTierPe
 	if err != nil {
 		t.Fatal(err)
 	}
-	self.broker.edits = append(self.broker.edits, func(_ *sidecar.ServiceHost, _ *computeservice.ComputeEngineDeps, test *computeservice.ComputeEngineTestDeps) {
+	self.broker.edits = append(self.broker.edits, func(_ *sidecar.ServiceHost, deps *computeservice.ComputeEngineDeps, test *computeservice.ComputeEngineTestDeps) {
 		test.Enclaves = broker
+		// the block serves the enclaves' routes where this build has their tables
+		deps.GroupLinked = func(group computeservice.ComputeMigrationGroup) bool {
+			switch group {
+			case computeservice.ComputeMigrationGroupC1:
+				return server.SidecarMgC1Linked()
+			case computeservice.ComputeMigrationGroupC2:
+				return server.SidecarMgC2Linked()
+			case computeservice.ComputeMigrationGroupC3:
+				return server.SidecarMgC3Linked()
+			}
+			return false
+		}
 	})
 	if err := self.Restart(worldBlockComputeLedger); err != nil {
 		t.Fatal(err)

@@ -220,10 +220,7 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 		prompt := "When are the harbor lanterns lit?"
 		desk.script(append(userTool1Turns(t, "first", prompt, "This hasn't happened yet", "I asked to search."),
 			userTool3Told("first", "Search is not on for this network yet."))...)
-		from := desk.events.count()
-		if err := desk.view.Prompt(agent.Id().String(), prompt); err != nil {
-			t.Fatal(err)
-		}
+		from := desk.send(ctx, agent, prompt)
 		next := from
 		asked := desk.events.await(ctx, t, "the app to show the disclosure", &next, func(event *sidecar.HarnessEvent) bool {
 			return event.Type == sidecar.HarnessEventUiRequest
@@ -456,12 +453,21 @@ func userTool1Settled(ctx context.Context, t testing.TB, world *userToolWorld, s
 	if len(rows) != len(paid) {
 		t.Fatalf("the app shows %d charges for %d paid searches", len(rows), len(paid))
 	}
-	// each card's search, a failed one's too, has its charge
+	// each card's search, a failed one's too, has its charge, which names the
+	// agent as Dana's network registered it
+	registered := []sidecar.Id{}
+	for _, agent := range agents {
+		card, err := userBotAgentsClient(t, desk.device).Card(ctx, sidecar.AgentName(agent.Name()))
+		if err != nil {
+			t.Fatalf("read the card of %s: %v", agent.Name(), err)
+		}
+		registered = append(registered, card.Card.AgentId)
+	}
 	charged := 0
 	for id, payments := range userTool1Payments(t, desk) {
 		last := payments[len(payments)-1]
 		row := rows[last.RequestId]
-		if row == nil || row.AgentId == nil || !slices.ContainsFunc(agents, func(agent sidecar.HarnessAgent) bool { return agent.Id() == *row.AgentId }) ||
+		if row == nil || row.AgentId == nil || !slices.Contains(registered, *row.AgentId) ||
 			row.StartTime.Unix() != last.MinuteS {
 			t.Fatalf("the card of %s names no charge: %+v, %+v", id, last, row)
 		}

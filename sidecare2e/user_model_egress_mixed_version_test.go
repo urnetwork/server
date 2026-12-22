@@ -16,6 +16,7 @@ import (
 // The current app can read and edit its known settings without discarding a newer writer's opaque field.
 func TestE2eUserModel9MixedVersionSignedVault(t *testing.T) {
 	requireUserSdkFixture(t)
+	qualification := readUserPlanQualification(t, "MODEL-9", 1, "hosted")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
@@ -133,6 +134,7 @@ func TestE2eUserModel9MixedVersionSignedVault(t *testing.T) {
 			}
 		}
 		requireSettings("before the supported edit", false)
+		qualification.at(t, ctx, &userPlanWorld{store: &userPlanHostedStore{world: world}}, 0, &userPlanDevice{Name: laptop.Name, core: laptopCore})
 		if err := models.SetSettings(`{"tee_only":true}`); err != nil {
 			t.Fatalf("save tee_only through the phone's app: %v", err)
 		}
@@ -158,5 +160,6 @@ func TestE2eUserModel9MixedVersionSignedVault(t *testing.T) {
 			t.Fatal("the refused change moved the signed member-vault head")
 		}
 		requireSettings("after the refused edit", true)
+		qualification.complete()
 	})
 }

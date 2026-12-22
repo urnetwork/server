@@ -210,7 +210,7 @@ func TestE2eUserModel7(t *testing.T) {
 		qualification.at(t, ctx, plans, 2, laptop)
 
 		// The spend screen counts calls and tokens with no amount, and no balance moved.
-		requireUserPlanSpend(t, ctx, terminal, laptop, dana.vault)
+		requireUserPlanSpend(t, ctx, terminal, dana.vault, laptop, phone)
 		unmoved, err := world.client(laptop.T3Device).Balance(ctx)
 		if err != nil || unmoved.BalanceNanoUsd != funded.BalanceNanoUsd || unmoved.HeldNanoUsd != funded.HeldNanoUsd || unmoved.Version != funded.Version {
 			t.Fatalf("the plan moved the compute balance from %+v to %+v: %v", funded, unmoved, err)
@@ -277,6 +277,7 @@ func TestE2eUserModel7Enclave(t *testing.T) {
 // app does. Then the signed policy turns the plan off, and no device calls the company until it is on again.
 func TestE2eUserModel7LostRenewal(t *testing.T) {
 	requireUserSdkFixture(t)
+	qualification := readUserPlanQualification(t, "MODEL-7", 1, "default")
 	executable := buildUserGatewayUr(t)
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -344,6 +345,7 @@ func TestE2eUserModel7LostRenewal(t *testing.T) {
 			}
 		}
 		answerAll("after the new sign-in")
+		qualification.at(t, ctx, plans, 0, laptop)
 
 		// The policy turns the plan off. Its models leave the list and nothing reaches the company.
 		requests := len(chat.Requests()) + len(issuer.Requests())
@@ -374,6 +376,7 @@ func TestE2eUserModel7LostRenewal(t *testing.T) {
 		}
 		runUserPlanAgent(t, ctx, app, phone, chat, userPlanChatGptModel)
 		plans.checkTokens(t, userPlanRecord(t, ctx, phone, dana.vault))
+		qualification.complete()
 	})
 }
 
@@ -381,6 +384,7 @@ func TestE2eUserModel7LostRenewal(t *testing.T) {
 // more, and the company hears nothing.
 func TestE2eUserModel7Leave(t *testing.T) {
 	requireUserSdkFixture(t)
+	qualification := readUserPlanQualification(t, "MODEL-7", 1, "default")
 	executable := buildUserGatewayUr(t)
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -405,6 +409,7 @@ func TestE2eUserModel7Leave(t *testing.T) {
 			t.Fatalf("the company's logins: %+v", grants)
 		}
 		shared := userPlanLogin(t, ctx, cleo.devices[1], sidecar.PlanIdChatGpt)
+		qualification.at(t, ctx, plans, 0, cleo.devices[0])
 
 		// No app or command starts a member's own Leave yet, so the device's core runs the act its screen will.
 		leave, err := dana.devices[0].Sidecar().ConnectionLeave()
@@ -448,6 +453,9 @@ func TestE2eUserModel7Leave(t *testing.T) {
 		if grants[1].Ended || len(issuer.Requests())+len(chat.Requests()) != requests {
 			t.Fatalf("Cleo's removal told the company something: %+v, %d requests", grants[1], len(issuer.Requests())+len(chat.Requests())-requests)
 		}
+		plans.checkUnnamed(t)
+		plans.checkTokens(t)
+		qualification.complete()
 	})
 }
 
@@ -541,11 +549,30 @@ func requireUserPlanSources(t testing.TB, api *computetest.FakePlanApi, skip int
 	}
 }
 
-// ur compute spend shows the plan's calls and tokens as the record holds them, and no amount for them.
-func requireUserPlanSpend(t testing.TB, ctx context.Context, terminal *userGatewayCli, device *userPlanDevice, vault sidecar.Id) {
+// ur compute spend on device shows the plan's calls and tokens of all the person's devices, as the record holds them, and no
+// amount for them.
+func requireUserPlanSpend(t testing.TB, ctx context.Context, terminal *userGatewayCli, vault sidecar.Id, device *userPlanDevice, others ...*userPlanDevice) {
 	t.Helper()
+	for _, other := range others {
+		other.modelCalls(t, ctx, vault)
+	}
+	calls := device.modelCalls(t, ctx, vault)
+	record, err := device.Sidecar().Record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writers := map[string]bool{}
+	entries, _ := record.Reader().EntriesOfKinds(vault, 0, sidecar.RecordKindModelCall)
+	for _, entry := range entries {
+		writers[string(entry.Header.Header.GetWriterSidecarId())] = true
+	}
+	for _, one := range append(others, device) {
+		if !writers[string(one.Sidecar().Identity().SidecarId.Bytes())] {
+			t.Fatalf("%s reads no model call of %s", device.Name, one.Name)
+		}
+	}
 	want := sidecar.PlanUsageCount{}
-	for _, call := range device.modelCalls(t, ctx, vault) {
+	for _, call := range calls {
 		if call.Route == sidecar.RecordModelCallRoutePlan {
 			want.Calls++
 			want.Tokens += call.InputTokens + call.OutputTokens

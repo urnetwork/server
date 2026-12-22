@@ -167,7 +167,7 @@ func TestE2eUserTier26(t *testing.T) {
 			}
 			for _, bytes := range retained {
 				elapsed := hour.at.Sub(bytes.acted)
-				if bytes.gone != 0 && bytes.uncounted == 0 && tierReserveByteCount(bytes.segments) <= before.heldBytes+arrived-hour.heldBytes {
+				if bytes.gone != 0 && bytes.uncounted == 0 && tierReserveByteCount(bytes.segments)-tierReserveRecordByteCount <= before.heldBytes+arrived-hour.heldBytes {
 					bytes.uncounted = elapsed
 					t.Logf("%s left the count at %s: %d bytes to %d, %d nano-USD of the reserve to %d",
 						bytes.what, elapsed.Truncate(time.Minute), before.heldBytes, hour.heldBytes, before.amount, hour.amount)
@@ -309,12 +309,14 @@ func TestE2eUserTier27(t *testing.T) {
 		stored = world.awaitStored(ctx, network.NetworkId)
 		second := world.nextHour(ctx, network.NetworkId)
 		charge := world.settings.StorageNanoUsd(stored, world.settings.StorageChargeInterval)
-		if second.heldBytes != stored || second.target != world.storageTarget(stored) || second.drawn != charge || second.amount != first.amount-charge {
-			t.Fatalf("the hour left the reserve %+v, want %d less %d drawn, short of %d", second, first.amount, charge, world.storageTarget(stored))
+		if second.heldBytes != stored || second.target != world.storageTarget(stored) || second.drawn != charge || second.amount != first.amount || second.settled != first.amount+left-charge {
+			t.Fatalf("the hour left the reserve %+v, want the %d it had, short of %d, with the hour's %d paid by the balance", second, first.amount, world.storageTarget(stored), charge)
 		}
+		// the balance pays the hour, so the reserve keeps what it had
+		unspent := left - charge
 		balance := tierReserveAppBalance(t, phone.app)
-		if balance.AvailableNanoUsd != left || balance.StorageReserve == nil || balance.StorageReserve.Funded || balance.StorageReserve.AmountNanoUsd != second.amount {
-			t.Fatalf("the app reads %+v with the reserve %+v, want 0.40 credits beside an unfunded reserve", balance, balance.StorageReserve)
+		if balance.AvailableNanoUsd != unspent || balance.StorageReserve == nil || balance.StorageReserve.Funded || balance.StorageReserve.AmountNanoUsd != second.amount {
+			t.Fatalf("the app reads %+v with the reserve %+v, want 0.40 credits less the hour beside an unfunded reserve", balance, balance.StorageReserve)
 		}
 		requireListed := func(want bool) {
 			t.Helper()
@@ -339,7 +341,7 @@ func TestE2eUserTier27(t *testing.T) {
 		}
 
 		// step 2: another 30 GB stop on the laptop with nothing sent
-		writes := world.countWrites(nil)
+		writes := world.countWrites(projectId, nil)
 		if printed, err := laptop.push(world.path("films"), world.content(tierReserve30Gb)); err == nil || !strings.Contains(printed, "(QUOTA_PAYMENT)") {
 			t.Fatalf("the second upload was not refused by the balance (%v):\n%s", err, printed)
 		}
@@ -348,6 +350,7 @@ func TestE2eUserTier27(t *testing.T) {
 		}
 		// a small file passes the phone's own check, so EVS is what refuses it, and the phone offers more compute
 		asked := watchTierReserveEvents(t, phone.app.Core(), sidecar.SidecarEventComputeNeeded)
+		writes = world.countWrites(folderId, nil)
 		evs := phone.app.GetEvs()
 		callback, answer := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
 		evs.Write(appFolderId, world.path("notes"), world.content(200_000), "", callback)
@@ -385,13 +388,13 @@ func TestE2eUserTier27(t *testing.T) {
 		enablePay3Meter(ctx, market, network, client)
 		runPayMockTopupWorker(ctx, market, "charged")
 		requirePay3Meter(ctx, market, client, "on", 1)
-		if balance := tierReserveAppBalance(t, phone.app); balance.AvailableNanoUsd != left+pay3Block {
-			t.Fatalf("the block left %+v, want 5.40 credits available", balance)
+		if balance := tierReserveAppBalance(t, phone.app); balance.AvailableNanoUsd != unspent+pay3Block {
+			t.Fatalf("the block left %+v, want its 5 credits beside %d", balance, unspent)
 		}
 		stored = world.awaitStored(ctx, network.NetworkId)
 		third := world.nextHour(ctx, network.NetworkId)
 		charge = world.settings.StorageNanoUsd(stored, world.settings.StorageChargeInterval)
-		if third.heldBytes != stored || third.amount != world.storageTarget(stored) || third.drawn != charge || third.settled != second.settled+pay3Block-charge {
+		if third.heldBytes != stored || third.amount != world.storageTarget(stored) || third.drawn != second.drawn+charge || third.settled != second.settled+pay3Block-charge {
 			t.Fatalf("the hour after the block is %+v, want the whole reserve of %d bytes from %d", third, stored, second.settled+pay3Block)
 		}
 		if balance := tierReserveAppBalance(t, phone.app); balance.StorageReserve == nil || !balance.StorageReserve.Funded || balance.AvailableNanoUsd != third.settled-third.amount {
@@ -511,7 +514,7 @@ func TestE2eUserTier28(t *testing.T) {
 
 		// Cleo's 40 GB need 1.97 credits, more than is left: her laptop refuses before anything is sent
 		asked := watchTierReserveEvents(t, cleoLaptop.Sidecar(), sidecar.SidecarEventComputeNeeded)
-		writes := world.countWrites(nil)
+		writes := world.countWrites(repo.RepoId(), nil)
 		_, written, err := world.upload(ctx, tierReserveRepo(t, cleoLaptop, repo.RepoId()), world.path("reports"), tierReserve40Gb, "")
 		requireTierReserveUnfunded(t, written, err)
 		if writes.Load() != 0 {
@@ -638,7 +641,7 @@ func TestE2eUserTier29(t *testing.T) {
 		// the 40 GB copy: its estimate stands before the first byte leaves the laptop
 		estimates := watchTierReserveEvents(t, device.Sidecar(), sidecar.SidecarEventStorageEstimate)
 		var estimated string
-		writes := world.countWrites(func() { estimated = awaitTierReserveEvent(ctx, t, "the estimate before the upload", estimates) })
+		writes := world.countWrites(repoId, func() { estimated = awaitTierReserveEvent(ctx, t, "the estimate before the upload", estimates) })
 		var printed string
 		sent := world.added(ctx, repoId, func() { printed, err = laptop.push(world.path("films"), world.content(tierReserve40Gb)) })
 		if err != nil || strings.Count(printed, world.estimate(40, sent)) != 1 || strings.Count(printed, "This adds about") != 1 {

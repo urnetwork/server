@@ -589,6 +589,9 @@ func sendTierBurst(ctx context.Context, t testing.TB, world *World, mail *mailNe
 					errs[i] = window.Err()
 				case <-time.After(time.Until(at)):
 					messages[i], errs[i] = sendTierMessage(window, world, mail, settings, i, at, false)
+					if errs[i] != nil {
+						errs[i] = fmt.Errorf("%w, %v after the burst began, the indexer's receiver then %s", errs[i], time.Since(start), tierReceiverStatus(ctx, mail))
+					}
 				}
 			}
 		})
@@ -604,6 +607,15 @@ func sendTierBurst(ctx context.Context, t testing.TB, world *World, mail *mailNe
 	}
 	t.Logf("accepted %d first-attempt SMTP transactions in %v", count, time.Since(start))
 	return messages
+}
+
+// What the indexer's receiver says of itself, which tells a refusal by an indexer that stopped serving from the rest.
+func tierReceiverStatus(ctx context.Context, mail *mailNetwork) string {
+	status, err := mail.ReceiverMail.Status(ctx)
+	if err != nil {
+		return err.Error()
+	}
+	return fmt.Sprintf("%+v", status.Receiver)
 }
 
 // Track each subject on its own mailbox and measure when the indexer first returns it.
@@ -710,6 +722,7 @@ func requireTierRemote(ctx context.Context, t testing.TB, phone *sidecar.Sidecar
 	if err != nil {
 		t.Fatal(err)
 	}
+	asked := time.Now()
 	stream, err := client.Search(window, &sidecar.MailSearchArgs{Text: strings.Fields(message.subject)[0], More: true})
 	if err != nil {
 		t.Fatal(err)
@@ -719,14 +732,14 @@ func requireTierRemote(ctx context.Context, t testing.TB, phone *sidecar.Sidecar
 	for {
 		page, progress, done, err := stream.Next()
 		if err != nil || progress.TooBroad || progress.FallbackReason != "" {
-			t.Fatalf("search more failed: %v, %+v, the indexer holding %s", err, progress, tierArchiveStatus(receiver, progress.Excluded))
+			t.Fatalf("search more failed after %v: %v, %+v, the indexer holding %s", time.Since(asked), err, progress, tierArchiveStatus(receiver, progress.Excluded))
 		}
 		hits = append(hits, page...)
 		if done {
 			if progress.Remote != sidecar.SearchRemoteStateAnswered || progress.RemoteBy == nil || *progress.RemoteBy != choices[0].SidecarId {
 				t.Fatalf("unexpected search more source: %+v", progress)
 			}
-			t.Logf("the named indexer returned %d mail hits", len(hits))
+			t.Logf("the named indexer returned %d mail hits in %v", len(hits), time.Since(asked))
 			break
 		}
 	}

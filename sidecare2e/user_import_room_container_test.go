@@ -123,8 +123,9 @@ func installUserImportRoomHarness(instance string, harness string, grant *sideca
 	if err != nil {
 		return err
 	}
+	// no agent, as none was asked for: the tokens then name the grant's own
 	gateway := &mcp.HarnessGateway{
-		NetworkId: grant.NetworkId, Port: grant.Port, Agent: grant.Agent, Tiers: grant.Tiers,
+		NetworkId: grant.NetworkId, Port: grant.Port, Tiers: grant.Tiers,
 		StreamIdleTimeoutMillis: sidecar.DefaultGatewaySettings().HarnessStreamIdleTimeout.Milliseconds(),
 	}
 	for _, model := range grant.Models {
@@ -197,7 +198,12 @@ func (self *userImportRoomSystem) Run(_ context.Context, command *sidecar.Enclav
 			dir = filepath.Join(self.root, name)
 		}
 	}
-	cmd := exec.Command(argv[0], argv[1:]...)
+	found, err := userImportRoomProgram(argv[0], command.Env)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(found, argv[1:]...)
+	cmd.Args[0] = argv[0]
 	cmd.Dir, cmd.Env = dir, slices.Clone(command.Env)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = command.Stdin, command.Stdout, command.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -209,6 +215,26 @@ func (self *userImportRoomSystem) Run(_ context.Context, command *sidecar.Enclav
 	run := &userParRun{command: strings.Join(argv, " "), process: cmd.Process.Pid, done: make(chan struct{})}
 	self.userParContainer.runs = append(self.userParContainer.runs, run)
 	return &userParProcess{cmd: cmd, run: run}, nil
+}
+
+// The program a name means inside the container: on the path of the command's own environment, not of this process.
+func userImportRoomProgram(name string, environ []string) (string, error) {
+	if strings.Contains(name, "/") {
+		return name, nil
+	}
+	search := ""
+	for _, entry := range environ {
+		if value, found := strings.CutPrefix(entry, "PATH="); found {
+			search = value
+		}
+	}
+	for _, dir := range filepath.SplitList(search) {
+		file := filepath.Join(dir, name)
+		if info, err := os.Stat(file); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return file, nil
+		}
+	}
+	return "", fmt.Errorf("the room has no %s on %q", name, search)
 }
 
 // Who dialed the room's socket, by the kernel's word, as the enclave's build reads it.

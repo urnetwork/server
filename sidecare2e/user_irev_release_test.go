@@ -547,16 +547,21 @@ func checkUserReviewDelivery(t testing.TB, call *computetest.ScriptedCall, relea
 	}
 }
 
-// What the attempt after a failed review starts from: the task, the evidence
-// and the reviewer's reasons as marked data, and none of the first attempt.
-func checkUserReviewRetry(t testing.TB, first, retry *computetest.ScriptedCall, release *userReviewRelease) {
-	t.Helper()
-	var task string
-	for _, message := range first.Request.Messages {
+// The last message a call's request has from its user.
+func userReviewAsked(call *computetest.ScriptedCall) string {
+	asked := ""
+	for _, message := range call.Request.Messages {
 		if message.Role == sidecar.InferRoleUser {
-			task = message.Text()
+			asked = message.Text()
 		}
 	}
+	return asked
+}
+
+// What the attempt after a failed review starts from: the task, the evidence
+// and the reviewer's reasons as marked data, and none of the first attempt.
+func checkUserReviewRetry(t testing.TB, task string, retry *computetest.ScriptedCall, release *userReviewRelease) {
+	t.Helper()
 	var text strings.Builder
 	for _, message := range retry.Request.Messages {
 		if message.Role == sidecar.InferRoleAssistant || message.Role == sidecar.InferRoleTool {
@@ -564,8 +569,11 @@ func checkUserReviewRetry(t testing.TB, first, retry *computetest.ScriptedCall, 
 		}
 		text.WriteString(message.Text() + "\n")
 	}
-	if task == "" || !strings.Contains(text.String(), task) || !strings.Contains(text.String(), "Attempt 2.") || strings.Contains(text.String(), release.text(0, 0)) {
-		t.Fatal("the retry lost its task or read the first draft")
+	if task == "" || !strings.Contains(text.String(), task) || !strings.Contains(text.String(), "Attempt 2.") {
+		t.Fatalf("the retry lost its task %q:\n%s", task, text.String())
+	}
+	if strings.Contains(text.String(), release.text(0, 0)) {
+		t.Fatalf("the retry read the first draft:\n%s", text.String())
 	}
 	section := func(source string) string {
 		t.Helper()
@@ -743,7 +751,13 @@ func (self *userReviewDesk) judge(ctx context.Context, t testing.TB, release *us
 					}
 				}
 				if 1 < len(release.attempts) {
-					checkUserReviewRetry(t, calls[0], calls[3], release)
+					// A schedule's first request ends with what it was asked. One that keeps a clock of its own ends with
+					// the clock's line, so its task is the one it was launched with.
+					asked := irevProgramTask
+					if delivery.schedule != (sidecar.Id{}) {
+						asked = userReviewAsked(calls[0])
+					}
+					checkUserReviewRetry(t, asked, calls[3], release)
 				}
 				checkUserReviewRunMeter(t, delivery.meter, len(release.attempts))
 				if !release.passes() {
