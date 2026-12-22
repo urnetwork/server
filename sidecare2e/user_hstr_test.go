@@ -108,10 +108,9 @@ func TestE2eUserHstr1(t *testing.T) {
 		plan: []computetest.FakePlanModel{
 			{Id: userHstrAstraId, Visible: true, ContextWindow: userHstrPlanWindow, Efforts: efforts},
 			{Id: userHstrSolId, Visible: true, ContextWindow: userHstrPlanWindow, Efforts: efforts},
-			// the policy says nothing of this one
 			{Id: userHstrLunaId, Visible: true, ContextWindow: userHstrPlanWindow, Efforts: efforts},
 		},
-		planModels: []*sidecar.PlanModel{{ModelId: userHstrAstraId, Frontier: true}, {ModelId: userHstrSolId}}}
+		planModels: []*sidecar.PlanModelStrength{{ModelId: userHstrAstraId, Frontier: true}}}
 	runUserHstr(t, args, func(ctx context.Context, t testing.TB, dana *userHstrDana) {
 		account := dana.client(dana.network.Owner())
 		opening, err := account.Balance(ctx)
@@ -137,8 +136,8 @@ func TestE2eUserHstr1(t *testing.T) {
 			return userBot7Call(t, id, sidecar.HarnessToolAgentLaunch, map[string]any{"name": id + "-child", "model": model, "instructions": "Look around.", "harness": sidecar.HarnessStrengthStrong})
 		}
 
-		// 1 and 2. The policy's frontier mark starts GPT-6.2 Astra weak. The others start strong, the one the policy says
-		// nothing of too.
+		// 1 and 2. The policy's frontier mark starts GPT-6.2 Astra weak. The others start strong, the plan's that the policy
+		// says nothing of too.
 		dana.checkListed(ctx, t, astra, &userBot7Listed{strength: sidecar.HarnessStrengthWeak, frontier: true})
 		for _, model := range []string{sol, luna, qwen} {
 			dana.checkListed(ctx, t, model, &userBot7Listed{strength: sidecar.HarnessStrengthStrong})
@@ -159,11 +158,11 @@ func TestE2eUserHstr1(t *testing.T) {
 		}
 		schedule.at(ctx, t, dana.World, userHstr1AfterDefaults, dana.reread(frontier))
 
-		// 3 and 4. The bench's measurements are signed into the next policy. Each open run keeps its harness.
+		// 3 and 4. The bench's measurements are signed into the next policy, which has nothing to say of the undecided
+		// model. Each open run keeps its harness.
 		dana.revise(ctx, t, func(policy *sidecar.ComputePolicy) {
 			setUserHstrPlanModels(t, policy,
-				&sidecar.PlanModel{ModelId: userHstrAstraId, Frontier: true, HarnessStrength: astraStrength, Measured: astraMeasured, MeasuredOn: userHstrDay},
-				&sidecar.PlanModel{ModelId: userHstrSolId, HarnessStrength: solStrength, Measured: solMeasured})
+				&sidecar.PlanModelStrength{ModelId: userHstrAstraId, Frontier: true, HarnessStrength: astraStrength, Measured: astraMeasured, MeasuredOn: userHstrDay})
 			setUserHstrTeeModel(t, policy, userHstrQwenId, func(row *sidecar.ComputePolicyModel) {
 				row.HarnessStrength, row.Measured, row.MeasuredOn = qwenStrength, qwenMeasured, userHstrDay
 			})
@@ -633,7 +632,8 @@ func TestE2eUserHstr4(t *testing.T) {
 			{Id: userHstrLunaId, Visible: true, ContextWindow: userHstrPlanWindow, Efforts: []string{"low", "medium", "high"}},
 			{Id: userHstrPlainId, Visible: true, ContextWindow: userHstrPlanWindow},
 		},
-		planModels: []*sidecar.PlanModel{{ModelId: userHstrLunaId, HarnessSettings: &sidecar.HarnessModelSettings{MeasuredOn: userHstrDay, Effort: sidecar.InferEffortHigh}}}}
+		planModels: []*sidecar.PlanModelStrength{{ModelId: userHstrLunaId, HarnessStrength: sidecar.HarnessStrengthStrong, Measured: true, MeasuredOn: userHstrDay,
+			HarnessSettings: &sidecar.HarnessModelSettings{MeasuredOn: userHstrDay, Effort: sidecar.InferEffortHigh}}}}
 	runUserHstr(t, args, func(ctx context.Context, t testing.TB, dana *userHstrDana) {
 		account := dana.client(dana.network.Owner())
 		opening, err := account.Balance(ctx)
@@ -683,7 +683,11 @@ func TestE2eUserHstr4(t *testing.T) {
 
 		// The record keeps each call's effort, and ur harness show prints it.
 		for _, run := range runs {
-			dana.checkRecord(ctx, t, run, "default", "")
+			source, measuredOn := "default", ""
+			if strings.HasPrefix(run.model, sidecar.PlanIdChatGpt+"-"+userHstrLunaId+"-") {
+				source, measuredOn = "measurement", userHstrDay
+			}
+			dana.checkRecord(ctx, t, run, source, measuredOn)
 			dana.checkEfforts(ctx, t, run)
 		}
 		schedule.at(ctx, t, dana.World, userHstr4AfterRuns, dana.reread(runs[1]))

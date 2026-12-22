@@ -62,8 +62,8 @@ type userHstrArgs struct {
 	tee     *teeComputeWorldSettings
 	// The models OpenAI's API lists to Dana's login. None leaves her without a plan.
 	plan []computetest.FakePlanModel
-	// What the first signed policy says of them.
-	planModels []*sidecar.PlanModel
+	// What the first signed policy says of them, a row for each it marks or measured.
+	planModels []*sidecar.PlanModelStrength
 	// See userBot7Args.
 	outputNanoUsd  uint64
 	fundingNanoUsd int64
@@ -162,7 +162,7 @@ func (self *userHstrDana) revise(ctx context.Context, t testing.TB, change func(
 }
 
 // Makes the plan's line say models of its models, in place of what it said.
-func setUserHstrPlanModels(t testing.TB, policy *sidecar.ComputePolicy, models ...*sidecar.PlanModel) {
+func setUserHstrPlanModels(t testing.TB, policy *sidecar.ComputePolicy, models ...*sidecar.PlanModelStrength) {
 	t.Helper()
 	lines := []map[string]any{}
 	if err := json.Unmarshal(policy.Plans, &lines); err != nil {
@@ -172,9 +172,9 @@ func setUserHstrPlanModels(t testing.TB, policy *sidecar.ComputePolicy, models .
 	if index == -1 {
 		t.Fatal("the policy names no ChatGPT plan")
 	}
-	delete(lines[index], "models")
+	delete(lines[index], "model_strengths")
 	if len(models) != 0 {
-		lines[index]["models"] = models
+		lines[index]["model_strengths"] = models
 	}
 	raw, err := json.Marshal(lines)
 	if err != nil {
@@ -490,7 +490,7 @@ func (self *userHstrDana) checkRecord(ctx context.Context, t testing.TB, run *us
 	if err := self.desk.record.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	entries := checkUserBot8Record(ctx, t, &userBot8Recorded{reader: self.phoneRecord.SessionReader(), vaultId: self.vaultId,
+	entries := checkUserBot8Record(ctx, t, &userBot8Recorded{device: "phone", screen: "the record of " + run.name, closing: self.closing, reader: self.phoneRecord.SessionReader(), vaultId: self.vaultId,
 		writerId: self.desk.core.Identity().SidecarId, runId: run.agent.Run().Id(), strength: run.strength, meters: run.meters})
 	for _, each := range entries {
 		if each.entry.Type() != sidecar.HarnessPiEntryModelChange {
