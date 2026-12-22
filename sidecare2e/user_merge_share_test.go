@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -358,6 +359,36 @@ func merge14Scan(ctx context.Context, t testing.TB, world *World, team *merge14T
 	}
 }
 
+// Runs body on a share world whose member makeMember makes, where what a Team falls to when it lapses has no endpoint at
+// all.
+func withMerge14World(t *testing.T, makeMember func(context.Context, testing.TB, *dnsCertsStack, func(string, *sidecar.SidecarSettings)) *programShareMember,
+	body func(testing.TB, context.Context, *World, *programShareWorld)) {
+	t.Helper()
+	requireUserSdkFixture(t)
+	// as withProgramShareWorldOn, a process of its own for the fixture's authority
+	if !inComputeTlsChild(t) {
+		return
+	}
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		engine, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{computetest.ScriptedManifestModel(irevWorker)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sidecar.UseInferReleaseManifestForTest(t, engine.Manifest())
+		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+			t.Setenv("SSL_CERT_FILE", os.Getenv(connect.ExtraRootCAFileEnv))
+			configureUserDay1Release(settings)
+			settings.T3.SidecarLimits.LimitKeyValues["tls_endpoints"] = 0
+		})
+		defer world.Close()
+		defer space.Close()
+		defer installUserDay1Issuer(t)()
+		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
+		defer cancel()
+		runProgramShareWorld(ctx, t, startDnsCertsOnWorld(t, defaultDnsCertsSettings(), world), space, makeMember, body)
+	})
+}
+
 // MERGE-14. Dana, a member of a Team with a scope of her own, shares a program. Its host needs no other service, grant or
 // endpoint, the Team's lapse leaves it up, and no ordinary listener takes it. Anyone reads the description; the graph and
 // the file ask a sign-in, any account's under anyone and a member's under team, and off withdraws the share and refuses a
@@ -366,22 +397,11 @@ func TestE2eUserMerge14(t *testing.T) {
 	qualification := qualifyUserReview(t, "MERGE-14", 3)
 	ran := false
 	var team *merge14Team
-	withProgramShareWorldOf(t, &programShareWorldArgs{
-		Models: func(t testing.TB) {
-			engine, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{computetest.ScriptedManifestModel(irevWorker)}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			sidecar.UseInferReleaseManifestForTest(t, engine.Manifest())
-		},
-		// what the Team falls to when it lapses has no endpoint at all
-		Settings: func(settings *WorldSettings) { settings.T3.SidecarLimits.LimitKeyValues["tls_endpoints"] = 0 },
-		Member: func(ctx context.Context, t testing.TB, stack *dnsCertsStack, device func(string, *sidecar.SidecarSettings)) *programShareMember {
-			team = newMerge14Team(ctx, t, stack, device)
-			return &programShareMember{
-				network: &WorldNetwork{T3Network: team.T3Network, Clients: team.dana.Devices()}, root: strings.TrimPrefix(team.dana.Root, "Bearer "),
-			}
-		},
+	withMerge14World(t, func(ctx context.Context, t testing.TB, stack *dnsCertsStack, device func(string, *sidecar.SidecarSettings)) *programShareMember {
+		team = newMerge14Team(ctx, t, stack, device)
+		return &programShareMember{
+			network: &WorldNetwork{T3Network: team.T3Network, Clients: team.dana.Devices()}, root: strings.TrimPrefix(team.dana.Root, "Bearer "),
+		}
 	}, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
 		ran = true
 		defer team.installPublishedNames()()

@@ -84,10 +84,32 @@ func withProgramShareWorld(t *testing.T, body func(testing.TB, context.Context, 
 }
 
 // The same world with the release manifest models installs. A device reads the manifest once, as its router starts, so
-// it is there before the first device.
-func withProgramShareWorldOn(t *testing.T, models func(testing.TB), body func(testing.TB, context.Context, *World, *programShareWorld)) {
+// it is there before the first device. Each of configure changes the world's settings before it starts, as a case's
+// close does to join it.
+func withProgramShareWorldOn(t *testing.T, models func(testing.TB), body func(testing.TB, context.Context, *World, *programShareWorld), configure ...func(*WorldSettings)) {
 	t.Helper()
-	withProgramShareWorldOf(t, &programShareWorldArgs{Models: models}, body)
+	requireUserSdkFixture(t)
+	// a front's issuer client reads the process's system roots once, so the fixture's authority needs a process of its own
+	if !inComputeTlsChild(t) {
+		return
+	}
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		models(t)
+		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+			t.Setenv("SSL_CERT_FILE", os.Getenv(connect.ExtraRootCAFileEnv))
+			configureUserDay1Release(settings)
+			for _, change := range configure {
+				change(settings)
+			}
+		})
+		defer world.Close()
+		defer space.Close()
+		defer installUserDay1Issuer(t)()
+		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
+		defer cancel()
+		stack := startDnsCertsOnWorld(t, defaultDnsCertsSettings(), world)
+		runProgramShareWorld(ctx, t, stack, space, newProgramShareMember, body)
+	})
 }
 
 // Who shares in a share world: the network whose Clients are their two desktops, and their session in it.
@@ -95,17 +117,6 @@ type programShareMember struct {
 	network *WorldNetwork
 	// Their network credential, with no scheme.
 	root string
-}
-
-// What a share world is made with.
-type programShareWorldArgs struct {
-	// Installs the release manifest, before the first device.
-	Models func(testing.TB)
-	// Adjusts the world past what a share needs. nil leaves it.
-	Settings func(*WorldSettings)
-	// Makes the member's network, old enough and verified to publish, under its policy, each of their two desktops with
-	// device applied. nil makes Dana's own.
-	Member func(ctx context.Context, t testing.TB, stack *dnsCertsStack, device func(string, *sidecar.SidecarSettings)) *programShareMember
 }
 
 // Dana's own network and its owner's session.
@@ -129,79 +140,58 @@ func newProgramShareMember(ctx context.Context, t testing.TB, stack *dnsCertsSta
 	return &programShareMember{network: network, root: session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()}
 }
 
-// Runs body on a share world made with args.
-func withProgramShareWorldOf(t *testing.T, args *programShareWorldArgs, body func(testing.TB, context.Context, *World, *programShareWorld)) {
+// Runs body on the share world of the member makeMember makes: a network old enough and verified to publish, under its
+// policy, each of the two desktops with device applied.
+func runProgramShareWorld(ctx context.Context, t testing.TB, stack *dnsCertsStack, space *sdk.NetworkSpace,
+	makeMember func(ctx context.Context, t testing.TB, stack *dnsCertsStack, device func(string, *sidecar.SidecarSettings)) *programShareMember,
+	body func(testing.TB, context.Context, *World, *programShareWorld)) {
 	t.Helper()
-	requireUserSdkFixture(t)
-	// a front's issuer client reads the process's system roots once, so the fixture's authority needs a process of its own
-	if !inComputeTlsChild(t) {
-		return
-	}
-	e2eTestEnv().Run(t, func(t testing.TB) {
-		args.Models(t)
-		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
-			t.Setenv("SSL_CERT_FILE", os.Getenv(connect.ExtraRootCAFileEnv))
-			configureUserDay1Release(settings)
-			if args.Settings != nil {
-				args.Settings(settings)
-			}
-		})
-		defer world.Close()
-		defer space.Close()
-		defer installUserDay1Issuer(t)()
-		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
-		defer cancel()
-		stack := startDnsCertsOnWorld(t, defaultDnsCertsSettings(), world)
-		makeMember := args.Member
-		if makeMember == nil {
-			makeMember = newProgramShareMember
-		}
-		member := makeMember(ctx, t, stack, func(_ string, settings *sidecar.SidecarSettings) {
-			settings.UserRoot = userStoreLabelRoot
-			settings.Tls.CertsResource = world.T3().Api().ServiceOrigin("certs")
-			// each pass is the test's own, so none falls between a revocation and the request that must see it
-			settings.Program.ShareServeRefreshInterval = time.Hour
-		})
-		network := member.network
-		phone := openUserSdkPhoneWithRoot(ctx, t, space, member.root, sdk.SidecarComponentEvs)
-		defer phone.close(t)
-		first, second := network.Clients[0], network.Clients[1]
-		userFindAdmitPhone(ctx, t, first, phone.app)
-		vault, writer, _ := gatewaySessionRecords(t, ctx, world, network)
-		if err := writer.PrepareDirectWrites(ctx); err != nil {
-			t.Fatal(err)
-		}
-		// the note the phone reads to know it opened the desktop's own vault
-		if _, err := first.Sidecar().EvsClient().Repo(vault).Write(ctx, &sidecar.EvsWriteArgs{Path: userBot5VaultPath, Content: strings.NewReader(userBot5VaultNote), Size: int64(len(userBot5VaultNote))}); err != nil {
-			t.Fatal(err)
-		}
-		other, err := second.Sidecar().Record()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := other.PrepareDirectWrites(ctx); err != nil {
-			t.Fatal(err)
-		}
-
-		issuer, err := url.Parse(first.Settings.AuthUrl)
-		if err != nil || issuer.Scheme != "https" || issuer.Hostname() != "auth.s12.localhost" {
-			t.Fatalf("the desktops have no private loopback issuer: %v", err)
-		}
-		authority, err := os.ReadFile(os.Getenv(connect.ExtraRootCAFileEnv))
-		if err != nil {
-			t.Fatal(err)
-		}
-		shares := &programShareWorld{stack: stack, network: network, space: space, issuer: issuer, issuerRoots: x509.NewCertPool()}
-		if !shares.issuerRoots.AppendCertsFromPEM(authority) {
-			t.Fatal("the private issuer has no certificate authority")
-		}
-		gates := shares.startDesktops(ctx, t, world, network)
-		shares.desk = &userReviewDesk{
-			userReviewMailbox: &userReviewMailbox{app: phone.app, vault: vault, gate: gates[0]},
-			writer:            writer, answers: userBot5ApprovalReplica(ctx, t, phone.app, first, vault),
-		}
-		body(t, ctx, world, shares)
+	world := stack.World
+	member := makeMember(ctx, t, stack, func(_ string, settings *sidecar.SidecarSettings) {
+		settings.UserRoot = userStoreLabelRoot
+		settings.Tls.CertsResource = world.T3().Api().ServiceOrigin("certs")
+		// each pass is the test's own, so none falls between a revocation and the request that must see it
+		settings.Program.ShareServeRefreshInterval = time.Hour
 	})
+	network := member.network
+	phone := openUserSdkPhoneWithRoot(ctx, t, space, member.root, sdk.SidecarComponentEvs)
+	defer phone.close(t)
+	first, second := network.Clients[0], network.Clients[1]
+	userFindAdmitPhone(ctx, t, first, phone.app)
+	vault, writer, _ := gatewaySessionRecords(t, ctx, world, network)
+	if err := writer.PrepareDirectWrites(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// the note the phone reads to know it opened the desktop's own vault
+	if _, err := first.Sidecar().EvsClient().Repo(vault).Write(ctx, &sidecar.EvsWriteArgs{Path: userBot5VaultPath, Content: strings.NewReader(userBot5VaultNote), Size: int64(len(userBot5VaultNote))}); err != nil {
+		t.Fatal(err)
+	}
+	other, err := second.Sidecar().Record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.PrepareDirectWrites(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	issuer, err := url.Parse(first.Settings.AuthUrl)
+	if err != nil || issuer.Scheme != "https" || issuer.Hostname() != "auth.s12.localhost" {
+		t.Fatalf("the desktops have no private loopback issuer: %v", err)
+	}
+	authority, err := os.ReadFile(os.Getenv(connect.ExtraRootCAFileEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shares := &programShareWorld{stack: stack, network: network, space: space, issuer: issuer, issuerRoots: x509.NewCertPool()}
+	if !shares.issuerRoots.AppendCertsFromPEM(authority) {
+		t.Fatal("the private issuer has no certificate authority")
+	}
+	gates := shares.startDesktops(ctx, t, world, network)
+	shares.desk = &userReviewDesk{
+		userReviewMailbox: &userReviewMailbox{app: phone.app, vault: vault, gate: gates[0]},
+		writer:            writer, answers: userBot5ApprovalReplica(ctx, t, phone.app, first, vault),
+	}
+	body(t, ctx, world, shares)
 }
 
 // Starts what each desktop of network serves a share with, as ur daemon does: its approval gate, its sockets, the
