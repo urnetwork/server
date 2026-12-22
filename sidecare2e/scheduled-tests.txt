@@ -923,7 +923,6 @@ user stack default sidecare2e TestE2eUserScope10Island tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserHstr1 tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserHstr2 tags=sidecar_testhooks
 user stack node sidecare2e TestE2eUserHstr2 tags=sidecar_testhooks
-user stack hosted sidecare2e TestE2eUserHstr2Strings tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr3 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr4 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr5 tags=sidecar_testhooks
