@@ -21,6 +21,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -503,6 +504,18 @@ func (self *userImportRoomWorld) stopAtEndedRoom(ctx context.Context, stop func(
 		case <-ctx.Done():
 			return
 		}
+	}
+}
+
+// Dana opens the notice id in her desk's app and continues: the app takes no answer to a text it never showed.
+func (self *userImportRoomWorld) readsNotice(t testing.TB, id string) {
+	t.Helper()
+	list, err := self.desk.app.Disclosures()
+	if err != nil || !strings.Contains(list, strconv.Quote(id)) {
+		t.Fatalf("the desk's app lists no notice %s: %v", id, err)
+	}
+	if err := self.desk.app.AckDisclosure(id); err != nil {
+		t.Fatalf("Continue on %s: %v", id, err)
 	}
 }
 
