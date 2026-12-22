@@ -321,8 +321,9 @@ func TestFileClustersCloseEndsIdleConnections(t *testing.T) {
 	if _, err := cluster.Head(t.Context(), "none/object"); !errors.Is(err, sidecar.ErrBlobNotFound) {
 		t.Fatalf("a HEAD of an object the store does not hold: %v", err)
 	}
-	if _, err := cluster.Get(t.Context(), "none/object"); !errors.Is(err, sidecar.ErrBlobNotFound) {
-		t.Fatalf("a GET of an object the store does not hold: %v", err)
+	// a body at its client's own pace takes the paced client, any other request the capped one
+	if _, err := cluster.Get(sidecar.WithBlobClientPaced(t.Context()), "none/object"); !errors.Is(err, sidecar.ErrBlobNotFound) {
+		t.Fatalf("a client-paced GET of an object the store does not hold: %v", err)
 	}
 	if takenCount, _ := host.counts(); takenCount != 2 {
 		t.Fatalf("the host took %d connections, not the capped client's one and the paced one's", takenCount)
