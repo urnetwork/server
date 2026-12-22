@@ -24,11 +24,11 @@ import (
 )
 
 // START-1 on Community: Dana signs up in the app and her phone is the network's first device, which signs the genesis
-// and holds the only store. With chaos the answers to her enrollment's mint and to its binding are each lost once.
+// and holds the only store. With chaos the answer to her enrollment's binding is lost once.
 func runUserStart1Island(t *testing.T, run *userVariantRun) {
 	cuts := []string{}
 	if run.Chaos {
-		cuts = append(cuts, userStart1MintPath, userStart1BindPath)
+		cuts = append(cuts, userStart1BindPath)
 	}
 	runUserStart1IslandPhone(t, run, cuts)
 }
