@@ -170,6 +170,8 @@ func TestE2eUserPar15Enclave(t *testing.T) {
 		if !agent.Run().Tainted() {
 			t.Error("the enclave's output did not taint the run")
 		}
+		// her laptop sends a short run's record within DepositInterval, 5 min; it sends it now
+		userBot4Flush(ctx, t, world.desk.record)
 		qualification.interruptRead(ctx, t, world.World, world.phoneRecord.SessionReader(), world.vaultId, runId)
 		world.requireHistory(ctx, t, runId, note)
 		world.requirePrivate(t, map[string]string{"PAR-15 command input": note, "PAR-15 prompt": "Rosemary canary"})
