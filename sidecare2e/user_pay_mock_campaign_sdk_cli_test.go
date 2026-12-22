@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -28,10 +27,7 @@ func TestE2eUserPay2MockCampaignSdkCli(t *testing.T) {
 	if !filepath.IsAbs(binary) {
 		t.Fatal(nativePublicTlsBinaryEnv + " must be an absolute path")
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&(net.FlagLoopback|net.FlagUp) != net.FlagLoopback|net.FlagUp {
-		t.Fatal("the native payment fixture requires a namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "the native payment fixture")
 	hosts, err := sidecar.SidecarHostListV1()
 	if err != nil {
 		t.Fatal(err)

@@ -3,7 +3,6 @@
 package sidecare2e
 
 import (
-	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -17,10 +16,7 @@ import (
 // TestE2eUserPay2TermsConsent exercises a team's compute terms through the
 // mounted API with enrolled devices and a private synthetic publication.
 func TestE2eUserPay2TermsConsent(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("the PAY-2 consent fixture needs an isolated, up loopback interface: %v", err)
-	}
+	requireLoopbackOnly(t, "the PAY-2 consent fixture")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		first := computemodel.ComputeTermsClauseText{
 			Clause:  computemodel.ComputeTermsClauseWebSearch,

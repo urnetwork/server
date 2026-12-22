@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -38,10 +37,7 @@ func TestPay2NativeRefundAndTermsCompanion(t *testing.T) {
 	if !filepath.IsAbs(binary) {
 		t.Fatal(nativePublicTlsBinaryEnv + " must be an absolute path")
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&(net.FlagLoopback|net.FlagUp) != net.FlagLoopback|net.FlagUp {
-		t.Fatalf("the native payment fixture requires a namespace with only loopback up: %v", err)
-	}
+	requireLoopbackOnly(t, "the native payment fixture")
 	hosts, err := sidecar.SidecarHostListV1()
 	if err != nil {
 		t.Fatal(err)
