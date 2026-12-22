@@ -116,7 +116,7 @@ func TestE2eUserImp6(t *testing.T) {
 				}
 			}
 			world.talks(ctx, t, closing, room)
-			room.requireHourToken(ctx, t, run.harness)
+			room.requireHourTokens(ctx, t, run.harness)
 			room.requireNoCredential(t)
 			// 5. nor does anything of her plan enter the enclave
 			room.requireNoPlan(ctx, t)
