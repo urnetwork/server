@@ -884,7 +884,14 @@ func (self *userPay4Bot) read(ctx context.Context, match func(message *sidecar.I
 	t := self.t
 	t.Helper()
 	if _, stop, message := awaitUserPay4End(t, ctx, self.events); stop != sidecar.HarnessStopEnded {
-		t.Fatalf("the Bot stopped with %s and %q", stop, message)
+		read := []string{}
+		if calls := self.model.Calls(); 0 < len(calls) && calls[len(calls)-1].Request != nil {
+			messages := calls[len(calls)-1].Request.Messages
+			for _, message := range messages[max(0, len(messages)-4):] {
+				read = append(read, fmt.Sprintf("%s: %q", message.Role, message.Text()))
+			}
+		}
+		t.Fatalf("the Bot stopped with %s and %q, having read last:\n%s", stop, message, strings.Join(read, "\n"))
 	}
 	if err := self.lead.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)

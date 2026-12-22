@@ -201,13 +201,26 @@ func TestE2eUserModel3Phone(t *testing.T) {
 			t.Fatal(err)
 		}
 		var tool struct {
-			Data sidecar.ComputeBalanceToolAnswer `json:"data"`
+			Data struct {
+				Balance sidecar.ComputeBalanceToolAnswer `json:"balance"`
+			} `json:"data"`
 		}
-		if err := json.Unmarshal(structured, &tool); err != nil || tool.Data.State != sidecar.ComputeAccountStateActive || !tool.Data.CanPay ||
+		// The fixture's credit is under the amount an account counts as low.
+		if err := json.Unmarshal(structured, &tool); err != nil || tool.Data.Balance.State != sidecar.ComputeAccountStateLow || !tool.Data.Balance.CanPay ||
 			bytes.Contains(encoded, []byte(strconv.FormatInt(directFixtureFunding-spent, 10))) {
 			t.Fatalf("the agent's view of the balance: %s, %v", encoded, err)
 		}
 
+		// Her agent's enrollment moved the network's settings on, and a stop is confirmed against the ones the app shows.
+		if err := phone.app.Compute().AnswerOverrun("engy", "stop"); err == nil {
+			t.Fatal("the app stopped the provider on what it showed before the settings changed")
+		}
+		if err := phone.core.ConfigFollower().Client().CatchUp(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if status := engy(overruns()); !status.Open || !status.StopPreview.Complete("engy") || len(status.StopPreview.Models) != 2 {
+			t.Fatalf("the app cannot show what stopping the provider changes: %+v, %+v", status, status.StopPreview)
+		}
 		if err := phone.app.Compute().AnswerOverrun("engy", "stop"); err != nil {
 			t.Fatalf("Dana's answer in the app: %v", err)
 		}

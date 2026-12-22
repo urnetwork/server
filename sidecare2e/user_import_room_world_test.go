@@ -11,6 +11,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -29,6 +30,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 
 	"github.com/urnetwork/server/session"
@@ -219,6 +221,18 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 	self.enclaves.policy, self.enclaves.signed, self.enclaves.tickets = self.compute.fakePolicy, self.compute.policy, self.compute.tickets
 	self.enclaves.providers = self.compute.settings.Providers
 	self.enclaves.admitProvider()
+	// the device hears only that a launch was not taken, so a failed test shows what the broker's log says of it
+	serviceLog := self.compute.serviceLog
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		for _, line := range serviceLog.Bodies(sidecartest.PrivacyClassLog, "compute") {
+			if bytes.Contains(line, []byte("enclave")) {
+				t.Logf("the broker's log: %s", bytes.TrimSpace(line))
+			}
+		}
+	})
 	self.tee = installBotHiringTee(t, ctx, self.compute)
 	publishUserReviewBudget(t, ctx, self.compute)
 	self.compute.awaitBroker(ctx)
@@ -227,6 +241,7 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 // Adds the enclave world's parts to a run of the broker.
 func (self *userImportRoomWorld) installEnclaveRoutes(deps *computeservice.ComputeEngineDeps) {
 	deps.EnclaveInstallation = self.enclaves.installation()
+	deps.RegionLookup = userImportRoomRegion{fixture: deps.RegionLookup, sockets: self.enclaves.callerRegion()}
 	deps.EnclaveRecoveryHeld = func(context.Context) bool { return false }
 	deps.GroupLinked = func(group computeservice.ComputeMigrationGroup) bool {
 		return group == computeservice.ComputeMigrationGroupC1 || group == computeservice.ComputeMigrationGroupC2 || group == computeservice.ComputeMigrationGroupC3
@@ -243,6 +258,20 @@ func (self *userImportRoomWorld) installEnclaveRoutes(deps *computeservice.Compu
 	client := *provider
 	client.Transport = userImportRoomTransport{rooms: self.enclaves.rooms, other: provider.Transport}
 	deps.ProviderHttpClient = &client
+}
+
+// Places the compute fixture's own callers, and Dana's devices and rooms, which reach the broker over loopback. A broker
+// that cannot place a caller launches nothing.
+type userImportRoomRegion struct {
+	fixture computeservice.ComputeRegionLookup
+	sockets computeservice.ComputeRegionLookup
+}
+
+func (self userImportRoomRegion) Region(addr netip.Addr) (*computeservice.ComputeRegion, error) {
+	if region, err := self.fixture.Region(addr); err == nil {
+		return region, nil
+	}
+	return self.sockets.Region(addr)
 }
 
 // The broker's outbound client: Cathedral's API is the rooms', and every other host the compute fixture's.
