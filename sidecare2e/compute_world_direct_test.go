@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -75,6 +76,8 @@ func (self *directFixtureClock) Advance(duration time.Duration) {
 type directFixtureSeller struct {
 	id       computeservice.ComputeProviderId
 	provider *computetest.FakeInferenceProvider
+	// The hotkey URnetwork's calls to this seller are signed with, which the seller trusts. nil: the one engy's are.
+	key *computetest.FakeBtauthSigner
 }
 
 // The seller's line in the policy.
@@ -134,8 +137,9 @@ type directComputeExtension struct {
 	models func(context.Context, *directComputeWorld) []*protocol.InferCatalogModel
 	// The broker's adapters in place of the registered ones.
 	adapters func(*computetest.FakeInferenceProvider) (map[computeservice.ComputeProviderId]computeservice.ComputeProviderConstructor, error)
-	// Edits each enrolled device's settings before it starts.
+	// Edits each enrolled device's settings before it starts. laptop then edits those of a network's first device alone.
 	device func(*sidecar.SidecarSettings)
+	laptop func(*sidecar.SidecarSettings)
 	// Edits the dependencies of each broker run, and each caller's fixture.
 	deps   func(*computeservice.ComputeEngineDeps)
 	caller func(*sidecar.EnrolledDirectInferTestArgs)
@@ -160,7 +164,10 @@ func newDirectComputeWorldWithClock(t testing.TB, ctx context.Context, world *co
 // The same world with what extension adds.
 func newExtendedDirectComputeWorld(t testing.TB, ctx context.Context, world *computeLedgerWorld, clock *directFixtureClock, extension *directComputeExtension) *directComputeWorld {
 	t.Helper()
-	signer := &directFixtureSigner{key: computetest.NewFakeBtauthSigner(t.Name(), "private spending hotkey")}
+	signer := &directFixtureSigner{
+		key:     computetest.NewFakeBtauthSigner(t.Name(), "private spending hotkey"),
+		sellers: map[computeservice.ComputeProviderId]*computetest.FakeBtauthSigner{},
+	}
 	providerArgs := &computetest.FakeInferenceProviderArgs{
 		Clock: clock, Seed: t.Name(), Senders: []*computetest.FakeBtauthSigner{signer.key},
 		Models: []*computetest.FakeInferenceModel{
@@ -189,8 +196,12 @@ func newExtendedDirectComputeWorld(t testing.TB, ctx context.Context, world *com
 	}
 	for _, seller := range sellers {
 		world.closes = append(world.closes, seller.provider.Close)
-		seller.provider.SetBalance(signer.key.Hotkey(), balance)
-		signer.sellers = append(signer.sellers, seller.id)
+		key := seller.key
+		if key == nil {
+			key = signer.key
+		}
+		seller.provider.SetBalance(key.Hotkey(), balance)
+		signer.sellers[seller.id] = key
 	}
 	fakePolicy, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Clock: clock, Seed: t.Name()})
 	if err != nil {
@@ -620,6 +631,10 @@ func (self *directComputeWorld) configureDirectDevice(name string, settings *sid
 	if self.extension != nil && self.extension.device != nil {
 		self.extension.device(settings)
 	}
+	// a network numbers its devices from 0
+	if self.extension != nil && self.extension.laptop != nil && strings.HasSuffix(name, "-0") {
+		self.extension.laptop(settings)
+	}
 }
 
 // Uses the existing enrolled device, vault and verified policy with the private provider transport.
@@ -681,9 +696,20 @@ func (self *directComputeCaller) acknowledge(ctx context.Context) error {
 }
 
 type directFixtureSigner struct {
+	// engy's hotkey, and each other seller's
 	key     *computetest.FakeBtauthSigner
-	sellers []computeservice.ComputeProviderId
+	sellers map[computeservice.ComputeProviderId]*computetest.FakeBtauthSigner
 	sign    atomic.Int64
+	// the signatures of the broker's own usage lookups, which sign counts too
+	lookup atomic.Int64
+}
+
+// The hotkey of provider's calls, nil for a provider this world does not have.
+func (self *directFixtureSigner) keyOf(provider computeservice.ComputeProviderId) *computetest.FakeBtauthSigner {
+	if provider == computeservice.ComputeProviderIdEngy {
+		return self.key
+	}
+	return self.sellers[provider]
 }
 
 // The local run store supplies real marks for CLI and Harness calls. The
@@ -707,10 +733,11 @@ func (self directFixtureMarks) BindingMarks(_ context.Context, binding *sidecar.
 
 // Returns only the synthetic hotkey the fixture provider trusts.
 func (self *directFixtureSigner) Hotkey(provider computeservice.ComputeProviderId) (*computeservice.ComputeHotkey, error) {
-	if provider != computeservice.ComputeProviderIdEngy && !slices.Contains(self.sellers, provider) {
+	key := self.keyOf(provider)
+	if key == nil {
 		return nil, errors.New("no private fixture hotkey for provider")
 	}
-	return &computeservice.ComputeHotkey{Ss58: self.key.Hotkey(), PublicKey: self.key.PublicKey(), Scheme: self.key.Scheme()}, nil
+	return &computeservice.ComputeHotkey{Ss58: key.Hotkey(), PublicKey: key.PublicKey(), Scheme: key.Scheme()}, nil
 }
 
 // Signs what the stock broker and adapter send, tracking call signatures.
@@ -719,7 +746,11 @@ func (self *directFixtureSigner) SignBtauth(_ context.Context, provider computes
 		return nil, err
 	}
 	self.sign.Add(1)
-	return self.key.SignMessage(message)
+	// btauth/1's third line is the method, and the one GET the broker sends is its lookup
+	if lines := strings.SplitN(string(message), "\n", 4); len(lines) == 4 && lines[2] == http.MethodGet {
+		self.lookup.Add(1)
+	}
+	return self.keyOf(provider).SignMessage(message)
 }
 
 type directFixtureRegion struct{ address netip.Addr }

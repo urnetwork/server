@@ -57,6 +57,7 @@ func TestE2eWorldDnsHosts(t *testing.T) {
 			}}
 		}
 		worldSettings.Hosts.DnsNsGlue = map[string][]string{"ns1": {"192.0.2.53", "2001:db8::53"}, "ns2": {"198.51.100.53", "2001:db8:1::53"}}
+		worldSettings.LbIpv6Router = true
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
@@ -212,9 +213,6 @@ func TestE2eWorldDnsHosts(t *testing.T) {
 		records := userTeamDomainCall[model.MailRecords](t, ctx, world, http.MethodGet, "/mail/records", owner.Bearer(), nil)
 		recordStates := map[string]string{}
 		for _, listed := range records.Domains {
-			if listed.Domain != domain {
-				continue
-			}
 			for _, record := range listed.Records {
 				recordStates[record.Type+" "+record.Owner] = record.State + " " + record.Reason
 			}
@@ -223,6 +221,20 @@ func TestE2eWorldDnsHosts(t *testing.T) {
 		for _, name := range []string{"NS ur._domainkey.", "CNAME _smtp._tls.", "CNAME mta-sts.", "CNAME _acme-challenge.mta-sts.", "MX "} {
 			if state, ok := recordStates[name+domain+"."]; !ok || !strings.HasPrefix(state, "ok ") {
 				t.Fatalf("the check read %s%s as %q of %v", name, domain, state, recordStates)
+			}
+		}
+		// the zone's own mail host, whose address of each family the edges answer from the routers they probe
+		for _, address := range []struct {
+			rrtype uint16
+			want   netip.Addr
+		}{{rrtype: dns.TypeA, want: worldSettings.LbAddress}, {rrtype: dns.TypeAAAA, want: worldSettings.LbIpv6Address}} {
+			key := dns.TypeToString[address.rrtype] + " mx." + apex + "."
+			if state := recordStates[key]; !strings.HasPrefix(state, "ok ") {
+				t.Fatalf("the check read %s as %q of %v", key, state, recordStates)
+			}
+			answer, err := internet.Resolver(worldDnsPublicResolver).Resolve(ctx, "mx."+apex, address.rrtype)
+			if err != nil || len(answer.Answer) == 0 || !strings.HasSuffix(answer.Answer[0].String(), "\t"+address.want.String()) {
+				t.Fatalf("a sender finds %s at %v: %v", key, answer, err)
 			}
 		}
 		if findings := worldDnsFindings(hosts); len(findings) != 0 {
@@ -346,12 +358,12 @@ func TestE2eWorldDnsHosts(t *testing.T) {
 	})
 }
 
-// What the checks of a world with no DNS fault must not have found: a page of the mail records job, or an answer that
-// a validating resolver refused.
+// What the checks of a world with no DNS fault must not have found: a page of the mail records job, any alarm of it where
+// the world's routers have both families, or an answer that a validating resolver refused.
 func worldDnsFindings(hosts *WorldDnsHosts) []string {
 	findings := []string{}
 	for _, alarm := range hosts.Alarms() {
-		if alarm.Page {
+		if alarm.Page || hosts.world.settings.LbIpv6Router {
 			findings = append(findings, alarm.Reason)
 		}
 	}
@@ -373,6 +385,7 @@ func TestE2eWorldRetryingMta(t *testing.T) {
 		worldSettings.NetworkCount = 1
 		worldSettings.ClientsPerNetwork = 2
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
+		worldSettings.LbIpv6Router = true
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)

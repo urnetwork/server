@@ -401,12 +401,14 @@ func (self *userToolDesk) fileLines(from int) []string {
 func TestE2eUserOpen3(t *testing.T) {
 	withUserOpenDesk(t, "OPEN-3", &userParDeskArgs{Who: "dana-open-3", Models: userOpenModels("lead", "hand")}, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		const (
-			keep   = "Keep my list in notes/123.md."
+			keep   = "Keep my list for today."
 			hire   = "Compare both price lists, and have a helper add them up."
 			brief  = "Add up the prices of both lists."
 			added  = "Both lists add up to 41."
 			ending = "The helper's sum is in: 41."
-			saved  = "Saved notes/123.md · +1"
+			// what the reviewer of a child's delivery says of a good one
+			verdict = `{"pass":true,"severity":"none","reasons":[],"criteria":["It adds up the prices of both lists"]}`
+			saved   = "Saved notes/123.md · +1"
 		)
 		lead := desk.laptop.open(ctx, t, "dana-lead", userParDeskModelName("lead"))
 		list := "# Today\n" + desk.canary("Buy oats") + "\nCall the printer\n"
@@ -461,7 +463,9 @@ func TestE2eUserOpen3(t *testing.T) {
 			lead.prompted(hire, userBot9Call(t, "hire", sidecar.HarnessToolAgentLaunch, map[string]any{"name": "price-helper", "model": userParDeskModelName("hand"), "instructions": brief})),
 			waits,
 			lead.told("Child answer", userBot12Said(ending)))
-		desk.script(t, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: userParDeskModelName("hand"), AfterUserText: brief}, Text: []string{added}, Stall: adding})
+		desk.script(t,
+			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: userParDeskModelName("hand"), AfterUserText: brief}, Text: []string{added}, Stall: adding},
+			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: `"result":{"answer":"` + added + `"}`}, Text: []string{verdict}})
 		working := lead.prompt(t, hire)
 		lead.awaitStall(ctx, t, comparing)
 		lead.awaitStall(ctx, t, adding)
@@ -827,7 +831,7 @@ func TestE2eUserOpen4Enclave(t *testing.T) {
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
 			name   = "build1"
-			ask    = "Leave the build's report in out/report.txt."
+			ask    = "Leave what the build said beside its output."
 			path   = "out/report.txt"
 			report = "The fennel canary build passed.\nNothing else to do.\n"
 			host   = "enclave:" + name
@@ -846,18 +850,20 @@ func TestE2eUserOpen4Enclave(t *testing.T) {
 		}
 		phone := world.manage(ctx, t, room, name)
 		builder := phone.launch(ctx, t, "builder")
-		if err := phone.model.Script(
-			parDeskCalls(&computetest.ScriptedMatch{UserText: ask}, parDeskCall(t, "report", "bash", map[string]any{
+		if err := phone.model.Script(append(
+			userEncPlannedCalls(t, &computetest.ScriptedMatch{UserText: ask}, ask, parDeskCall(t, "report", "bash", map[string]any{
 				"command": "mkdir -p out && printf '" + strings.ReplaceAll(report, "\n", `\n`) + "' > " + path})),
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "report"}, "The report is there."),
-		); err != nil {
+		)...); err != nil {
 			t.Fatal(err)
 		}
-		if answered := phone.ask(ctx, t, builder, ask); answered.answer != "The report is there." || answered.call(t, "report").failed {
-			t.Fatalf("the enclave's agent answered %q", answered.answer)
+		answered := phone.ask(ctx, t, builder, ask)
+		if shell := readUserEncShell(t, answered, "report"); shell.ExitCode == nil || *shell.ExitCode != 0 || answered.answer != "The report is there." {
+			t.Fatalf("the enclave's agent wrote the report as %+v and answered %q", shell, answered.answer)
 		}
 		built := phone.run(t, builder)
-		file := room.path("work/" + path)
+		// the agent's commands and its files' names both start at its container's root
+		file := room.path(path)
 		holds := func(want string) {
 			t.Helper()
 			if text, err := os.ReadFile(file); err != nil || string(text) != want {
@@ -888,14 +894,18 @@ func TestE2eUserOpen4Enclave(t *testing.T) {
 		checkUserOpenGone(t, temp)
 
 		// Nothing past the agent's own files opens, however it is written.
-		outside := room.path("outside.txt")
+		outside := filepath.Join(t.TempDir(), "outside.txt")
 		if err := os.WriteFile(outside, []byte("not the agent's\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(outside, room.path("work/out/link.txt")); err != nil {
+		if err := os.Symlink(outside, room.path("out/link.txt")); err != nil {
 			t.Fatal(err)
 		}
-		for _, words := range []string{"/etc/passwd", "../outside.txt", "out/../../outside.txt", "out/link.txt"} {
+		above, err := filepath.Rel(room.path("."), outside)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, words := range []string{"/etc/passwd", outside, above, "out/../" + above, "out/link.txt"} {
 			command := desk.cli.command(ctx, desk.cli.executable, "open", "--host="+host, words)
 			command.Env = editors.environ(command.Env, "VISUAL="+editors.path(userOpenVisual))
 			window := startUserPar12Console(t, command, "Dana's shell")

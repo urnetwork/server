@@ -109,6 +109,7 @@ func (self *userTeePerson) openPhone(ctx context.Context) *userTeePerson {
 		t.Fatalf("open the app on %s: %v", phone.name, err)
 	}
 	t.Cleanup(phone.app.Close)
+	hearCaseApp(t, phone.app)
 	if phone.view, err = phone.app.NewHarness("{}"); err != nil {
 		t.Fatalf("open the Harness on %s: %v", phone.name, err)
 	}

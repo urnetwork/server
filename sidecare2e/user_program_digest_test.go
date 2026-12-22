@@ -358,8 +358,9 @@ func (self *prog2Sam) comesTo(ctx context.Context, t testing.TB, program *sideca
 func (self *prog2Sam) scriptDigest(t testing.TB, day, summary string) {
 	t.Helper()
 	plan := func(call, state string) *computetest.ScriptedToolCall {
-		return dueCall(t, day+"-"+call, sidecar.AgentToolWorkPlan, map[string]any{"goal": prog2Goal, "steps": []map[string]any{
-			{"id": "read", "title": "Read the unread mail", "state": state}, {"id": "save", "title": "Save the digest", "state": state}}})
+		return dueCall(t, day+"-"+call, sidecar.AgentToolWorkPlan, map[string]any{"goal": prog2Goal, "done": "The summary is in the vault.",
+			"first_pass": []string{"read", "save"}, "deadline": "in 30 minutes", "steps": []map[string]any{
+				{"id": "read", "title": "Read the unread mail", "state": state}, {"id": "save", "title": "Save the digest", "state": state}}})
 	}
 	prog1Script(t, self.engine, prog2Digest,
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: prog1Start}, ToolCalls: []*computetest.ScriptedToolCall{
@@ -611,14 +612,20 @@ func (self *userProg2Tool) call(ctx context.Context, args []byte) (*sidecar.Harn
 	return &sidecar.HarnessToolResult{Text: string(encoded), Trust: sidecar.HarnessToolTrusted}, nil
 }
 
-// Opens the same public MCP catalog as TOOL-3, with a synthetic process table
-// pointing at the actual Harness run registered just before this connection.
+// userProg2McpOver a device of the world.
 func userProg2Mcp(ctx context.Context, t testing.TB, device *sidecart3.T3Device, process sidecar.ProcessIdentity, agent string, runId sidecar.Id) (*mcpclient.ClientSession, func()) {
 	t.Helper()
-	running := device.Sidecar()
+	return userProg2McpOver(ctx, t, device.Sidecar(), device.Settings, device.Follower().AclEngine(), process, agent, runId)
+}
+
+// Opens the same public MCP catalog as TOOL-3 over a running core, with a synthetic process table
+// pointing at the actual Harness run registered just before this connection.
+func userProg2McpOver(ctx context.Context, t testing.TB, running *sidecar.Sidecar, coreSettings *sidecar.SidecarSettings, engine *sidecar.AclEngine,
+	process sidecar.ProcessIdentity, agent string, runId sidecar.Id) (*mcpclient.ClientSession, func()) {
+	t.Helper()
 	relay := sidecar.ProcessIdentity{Pid: process.Pid + 1, StartMillis: process.StartMillis + 1}
-	settings := mcp.NewMcpServerSettings(device.Settings, sidecar.Version)
-	settings.Clock = sidecartest.NewFakeClock(device.Settings.ClockOrReal().Now())
+	settings := mcp.NewMcpServerSettings(coreSettings, sidecar.Version)
+	settings.Clock = sidecartest.NewFakeClock(coreSettings.ClockOrReal().Now())
 	settings.Processes = userCalendarProcessTable{
 		process.Pid: {Identity: process, Name: "digest-test"},
 		relay.Pid:   {Identity: relay, Name: "ur", ParentPid: process.Pid},
@@ -627,7 +634,7 @@ func userProg2Mcp(ctx context.Context, t testing.TB, device *sidecart3.T3Device,
 	if evs == nil {
 		t.Fatal("the enrolled runner has no EVS client for the MCP notebook")
 	}
-	daemon := &agentsMcpDaemon{networkId: running.Identity().NetworkId, network: mcp.McpEvsNetworkOf(running, device.Follower().AclEngine(), evs)}
+	daemon := &agentsMcpDaemon{networkId: running.Identity().NetworkId, network: mcp.McpEvsNetworkOf(running, engine, evs)}
 	server := mcp.NewMcpServer(daemon, settings)
 	server.Binder().SetConfigCheck(func(context.Context, string, string) (bool, error) { return false, nil })
 	bound, err := server.Binder().RunForPid(ctx, daemon.network, relay.Pid)

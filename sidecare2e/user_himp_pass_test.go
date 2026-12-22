@@ -40,6 +40,8 @@ func runHimpBench(t *testing.T, name string, run func(t *testing.T, ctx context.
 	t.Helper()
 	enclaves := newHimpEnclaves(t, name)
 	synctest.Test(t, func(t *testing.T) {
+		// what waits on the provider was made on this clock, so it ends on it
+		defer enclaves.provider.Close()
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		run(t, ctx, enclaves)
@@ -225,8 +227,13 @@ func (self *himpDana) fault(ctx context.Context, t testing.TB, run *userVariantR
 	run.AddFaults(1)
 }
 
-// Fails if anything of Dana's is in what the bench's sessions read or its reports print.
-func (self *himpDana) absent(t testing.TB, bench *himpBench, reports ...*search.Report) {
+// What only Dana's laptop knows: her note, its path, her vault and her sidecar.
+func (self *himpDana) private() []string {
+	return []string{self.canary, "mine/limits", self.caller.vaultId.String(), self.caller.device.Sidecar().Identity().SidecarId.String()}
+}
+
+// Fails if anything private is in what the bench's sessions read or its reports print.
+func himpAbsent(t testing.TB, private []string, bench *himpBench, reports ...*search.Report) {
 	t.Helper()
 	text := &strings.Builder{}
 	for _, session := range bench.sessions {
@@ -235,9 +242,9 @@ func (self *himpDana) absent(t testing.TB, bench *himpBench, reports ...*search.
 	for _, report := range reports {
 		text.WriteString(strings.Join(report.Lines(), "\n"))
 	}
-	for _, private := range []string{self.canary, "mine/limits", self.caller.vaultId.String(), self.caller.device.Sidecar().Identity().SidecarId.String()} {
-		if strings.Contains(text.String(), private) {
-			t.Errorf("Dana's %s reached the bench's search", private)
+	for _, needle := range private {
+		if strings.Contains(text.String(), needle) {
+			t.Errorf("Dana's %s reached the bench's search", needle)
 		}
 	}
 }
@@ -485,7 +492,8 @@ func testHimp1(t *testing.T) {
 	if t.Failed() {
 		t.FailNow()
 	}
-	outer := t
+	var admitted *sidecar.ComputePolicyModelChange
+	var private []string
 	runHimpLaptop(t, "HIMP-1", version, func(ctx context.Context, t testing.TB, dana *himpDana, signed *computetest.FakeSignedPolicy) {
 		before := himpRow(t, bench.surface, version, himpBefore)
 		released := dana.release(ctx, t, signed, before)
@@ -495,23 +503,10 @@ func testHimp1(t *testing.T) {
 			t.Fatalf("Dana's run under the last release reads:\n%s", said)
 		}
 
-		// later passes run while her laptop holds runs, a record and settings of her own
-		var later *himpBench
-		var laterPass *search.Pass
-		var laterReports []*search.Report
-		var passes sync.WaitGroup
-		passes.Go(func() {
-			runHimpBench(outer, "himp-1-later", func(t *testing.T, ctx context.Context, enclaves *himpEnclaves) {
-				later = newHimpBench(t, enclaves, "himp-1-later", himpPins(himpWorkerModel, version), himpBodies(), himpLints())
-				defer later.close()
-				laterPass, laterReports = himpLaterPasses(t, ctx, later)
-			})
-		})
-		defer passes.Wait()
 		dana.fault(ctx, t, run)
 
 		// the admitted change is in the next signed policy, whole, and in her next run
-		admitted := himpNextRow(before, himpMeasured)
+		admitted = himpNextRow(before, himpMeasured)
 		manifest, err := pass.Propose(report, himpMeasured, admitted)
 		if err != nil || len(manifest) != 0 {
 			t.Fatalf("the change leaves %+v for a manifest: %v", manifest, err)
@@ -533,20 +528,30 @@ func testHimp1(t *testing.T) {
 			t.Fatalf("the note comes with no failed write:\n%s", heard)
 		}
 
-		passes.Wait()
-		if outer.Failed() || later == nil || len(laterReports) != 2 {
-			t.Fatal("the later passes did not finish")
+		private = dana.private()
+		himpAbsent(t, private, bench, report)
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+
+	// Later passes run in the process that held her runs, her record and her settings, and her files are still on its disk.
+	// Her laptop has closed: the suite's hooks are the whole process's, and no channel of theirs may cross two clocks.
+	runHimpBench(t, "himp-1-later", func(t *testing.T, ctx context.Context, enclaves *himpEnclaves) {
+		later := newHimpBench(t, enclaves, "himp-1-later", himpPins(himpWorkerModel, version), himpBodies(), himpLints())
+		defer later.close()
+		laterPass, laterReports := himpLaterPasses(t, ctx, later)
+		if len(laterReports) != 2 {
+			t.Fatalf("%d later passes finished", len(laterReports))
 		}
-		// neither later pass has anything for the policy, whatever its composer called it
+		// neither has anything for the policy, whatever its composer called it
 		for _, found := range laterReports {
 			row := himpNextRow(admitted, "2026-12-21")
 			if _, err := laterPass.Propose(found, "2026-12-21", row); err == nil || *row.Amplifiers != *admitted.Amplifiers {
 				t.Errorf("the pass %s changes the row: %v", found.Pass, err)
 			}
 		}
-		dana.catalog(ctx, t, admitted)
-		dana.absent(t, bench, report)
-		dana.absent(t, later, laterReports...)
+		himpAbsent(t, private, later, laterReports...)
 	})
 	if !t.Failed() {
 		run.Complete()
@@ -741,7 +746,7 @@ func testHimp2(t *testing.T) {
 			}
 		}
 		for _, measure := range []*himpMeasure{costly, cheap, unmeasured} {
-			dana.absent(t, measure.bench, measure.report)
+			himpAbsent(t, dana.private(), measure.bench, measure.report)
 		}
 	})
 	if !t.Failed() {
@@ -953,7 +958,7 @@ func testHimp3(t *testing.T) {
 				t.Fatal("Dana's run lacks the signed row's paragraph")
 			}
 		}
-		dana.absent(t, bench, report)
+		himpAbsent(t, dana.private(), bench, report)
 	})
 	if !t.Failed() {
 		run.Complete()

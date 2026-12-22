@@ -217,6 +217,43 @@ func TestPayoutRecordWritesTheRow(t *testing.T) {
 	}
 }
 
+// A gamma payment, which only its top-up records, is marked credited by its spend: once, at the dollars the provider
+// credited or at nothing where it never did. A spend no top-up recorded writes nothing.
+func TestPayoutRecordCreditsATopUpsSpend(t *testing.T) {
+	world := newPayoutRecordTestWorld(t)
+	for _, reference := range []string{"0x01", "0x02"} {
+		world.store.payments = append(world.store.payments, &model.ComputePayment{
+			PaymentId: operator.Id{byte(len(world.store.payments) + 1)}, Provider: int16(computeservice.ComputeProviderCodeEngy), Method: model.ComputePaymentMethodGamma,
+			AmountNanoUsd: 100 * model.ComputeCreditNanoUsd, Reference: reference, RecordedBy: "operator-a", Reason: "balance page",
+			PaidTime: world.now.Add(-48 * time.Hour), RecordTime: world.now.Add(-48 * time.Hour),
+		})
+	}
+	credited, lost := world.store.payments[0], world.store.payments[1]
+	out, err := world.run("local", "engy", "--method=gamma", "--ref=0x01", "--credited", "--credited-usd=99.5")
+	if err != nil || !credited.Credited() || *credited.CreditedNanoUsd != 99*model.ComputeCreditNanoUsd+500_000_000 || !credited.CreditedTime.Equal(world.now) || lost.Credited() {
+		t.Fatalf("the credited spend: %v, %q, %+v", err, out, credited)
+	}
+	if out, err = world.run("local", "engy", "--method=gamma", "--ref=0x01", "--credited"); err != nil || !strings.Contains(out, "credited already: $99.5") {
+		t.Fatalf("credited again: %v, %q", err, out)
+	}
+	if out, err = world.run("local", "engy", "--method=gamma", "--ref=0x02", "--credited", "--credited-usd=0"); err != nil || !lost.Credited() || *lost.CreditedNanoUsd != 0 {
+		t.Fatalf("the spend given up: %v, %q, %+v", err, out, lost)
+	}
+	for _, args := range [][]string{
+		{"local", "engy", "--method=gamma", "--ref=0x03", "--credited"},
+		{"local", "engy", "--method=gamma", "--ref=0x01"},
+		{"local", "engy", "--method=gamma", "--credited"},
+		{"local", "engy", "--method=gamma", "--ref=0x03", "--credited", "--usd=10", "--by=operator-a", "--reason=balance page"},
+	} {
+		if out, err := world.run(args...); err == nil {
+			t.Errorf("%q: accepted, %q", args, out)
+		}
+	}
+	if len(world.store.payments) != 2 {
+		t.Errorf("a credit recorded a payment: %+v", world.store.payments)
+	}
+}
+
 // --reason, --by and --ref are each required, and a line without one opens nothing.
 func TestPayoutRecordAsksForAReason(t *testing.T) {
 	world := newPayoutRecordTestWorld(t)

@@ -382,6 +382,10 @@ func (self *maildnsSetNetwork) checkRefused(ctx context.Context, t testing.TB, w
 	t.Helper()
 	root, now := self.set.root(), time.Now()
 	job, alarms := model.NewMailDnsJob(model.NewMailDnsReader(root)), []WorldDnsAlarm{}
+	job.Interfaces = func(int) []server.ServicesMailInterface {
+		settings := self.set.world.settings
+		return []server.ServicesMailInterface{{Interface: settings.LbName, Ipv4: settings.LbAddress, Ipv6: settings.LbIpv6Address, Router: true}}
+	}
 	log := job.Alarm
 	job.Alarm = func(reason string, page bool) {
 		log(reason, page)
@@ -487,6 +491,8 @@ type maildnsSetNetwork struct {
 	apex   string
 	// where receivers send this network's reports, <token>@<report host>
 	reports string
+	// the sign-in of a device that nothing runs, where the network has no laptop
+	device string
 }
 
 type maildnsSetNetworkArgs struct {
@@ -633,7 +639,8 @@ func (self *maildnsSet) addAccount(ctx context.Context, t testing.TB, name strin
 	deviceId, clientId := server.NewId(), server.NewId()
 	model.Testing_CreateDevice(ctx, network.NetworkId, deviceId, clientId, name+"'s laptop", "")
 	self.networks = append(self.networks, account)
-	return account, "Bearer " + owner.Client(deviceId, clientId).Testing_Sign()
+	account.device = "Bearer " + owner.Client(deviceId, clientId).Testing_Sign()
+	return account, account.device
 }
 
 // The device of credential reads the network's label, which api draws at the first read. status is api's.
@@ -727,10 +734,14 @@ func (self *maildnsSetNetwork) lastCheck(ctx context.Context, t testing.TB) time
 	return last
 }
 
-// What api answers of the network's mail records.
+// What api answers a device of the network about its mail records.
 func (self *maildnsSetNetwork) answer(ctx context.Context, t testing.TB) *model.MailRecords {
 	t.Helper()
-	return userTeamDomainCall[model.MailRecords](t, ctx, self.world, http.MethodGet, "/mail/records", self.root, nil)
+	device := self.device
+	if self.laptop != nil {
+		device = self.laptop.Bearer()
+	}
+	return userTeamDomainCall[model.MailRecords](t, ctx, self.world, http.MethodGet, "/mail/records", device, nil)
 }
 
 // One domain's screen: its prompt, and each record's state by "owner TYPE", with why where it has a reason.
@@ -870,8 +881,7 @@ func (self *maildnsSet) on(apex string, reports string, scope bool) maildnsSetRe
 		apex + " MX": mx, "*." + apex + " MX": mx, "b." + apex + " MX": mx,
 		apex + " TXT": maildnsSetTxt("v=spf1 -all"), "*." + apex + " TXT": maildnsSetTxt("v=spf1 -all"),
 		"mx." + apex + " TXT": maildnsSetTxt("v=spf1 -all"),
-		// the lb has no IPv6 address here
-		"mx." + apex + " A": {self.world.settings.LbAddress.String()}, "mx." + apex + " AAAA": {},
+		"mx." + apex + " A":   {self.world.settings.LbAddress.String()}, "mx." + apex + " AAAA": {self.world.settings.LbIpv6Address.String()},
 		"b." + apex + " TXT":          maildnsSetTxt("v=spf1 include:_spf." + self.rootDomain() + " ~all"),
 		"_dmarc." + apex + " TXT":     maildnsSetTxt(maildnsSetPolicy(reports, scope)),
 		"_smtp._tls." + apex + " TXT": maildnsSetTxt("v=TLSRPTv1; rua=mailto:" + reports),
@@ -880,12 +890,12 @@ func (self *maildnsSet) on(apex string, reports string, scope bool) maildnsSetRe
 }
 
 // What answers with mail off at the names that mail on alone writes: the wildcard's SPF where a TXT is asked, and
-// nothing for a key or an address.
+// nothing for a key. Their addresses are the edge's, as every name's of the zone.
 func maildnsSetGone(apex string) maildnsSetRecords {
 	none := maildnsSetTxt("v=spf1 -all")
 	return maildnsSetRecords{
 		"_smtp._tls." + apex + " TXT": none, "_mta-sts." + apex + " TXT": none, "selector._domainkey." + apex + " TXT": none,
-		"_25._tcp.mx." + apex + " TLSA": {}, "mx." + apex + " A": {}, "b." + apex + " MX": {"0 ."}, "b." + apex + " TXT": none,
+		"_25._tcp.mx." + apex + " TLSA": {}, "b." + apex + " MX": {"0 ."}, "b." + apex + " TXT": none,
 	}
 }
 
