@@ -105,7 +105,8 @@ func TestE2eUserCache1(t *testing.T) {
 		seller.script(t, userCacheTool(t, "read-1", "read", map[string]any{"path": "total.sh"}),
 			userCacheTool(t, "read-2", "read", map[string]any{"path": "total_test.sh"}),
 			userCacheTool(t, "read-3", "read", map[string]any{"path": "expected.txt"}),
-			userCacheTool(t, "fix", "edit", map[string]any{"path": "total.sh", "edits": []any{map[string]any{"oldText": "a - b", "newText": "a + b"}}}),
+			userCachePlanned(t, userCacheTool(t, "fix", "edit", map[string]any{"path": "total.sh", "edits": []any{map[string]any{"oldText": "a - b", "newText": "a + b"}}}),
+				"Fix total.sh and tell the team"),
 			userCacheTool(t, "note", "evs_write", payload),
 			userCacheText("Fixed. The team's note waits for your approval."))
 		// the app has no control that attaches a picture, so this prompt goes to the same Harness directly
@@ -121,6 +122,7 @@ func TestE2eUserCache1(t *testing.T) {
 		userCache1Approve(t, ctx, dana, gate, sharedPath)
 		events.until(t, ctx, sidecar.HarnessEventCallResumed)
 		userCacheRequireSettled(t, "the approved note", events.until(t, ctx, sidecar.HarnessEventAgentSettled))
+		userCacheAwaitIdle(t, ctx, agent)
 		if written, _, err := userProgramRead(ctx, shared, sharedPath); err != nil || string(written) != sharedAfter {
 			t.Fatalf("the approved note reads %q, %v", written, err)
 		}
@@ -128,7 +130,8 @@ func TestE2eUserCache1(t *testing.T) {
 		// turns 10 to 14: 33 minutes later the summary it owes, then the last checks
 		clock.Advance(33 * time.Minute)
 		seller.script(t, userCacheTool(t, "check-1", "grep", map[string]any{"pattern": "a \\+ b", "path": "total.sh"}),
-			userCacheTool(t, "summary", "agent_summary", map[string]any{"text": "total.sh adds again, and the team's note says to run check.sh."}),
+			userCachePlanned(t, userCacheTool(t, "summary", "agent_summary", map[string]any{"text": "total.sh adds again, and the team's note says to run check.sh."}),
+				"Check total.sh once more"),
 			userCacheTool(t, "check-2", "read", map[string]any{"path": "total.sh"}),
 			userCacheTool(t, "check-3", "ls", map[string]any{"path": "."}),
 			userCacheText("The test passes now."))

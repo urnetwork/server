@@ -41,11 +41,15 @@ type dueSettings struct {
 	Lead            time.Duration
 	StepTimeout     time.Duration
 	TerminalTimeout time.Duration
-	Instance        string
+	// How long a device's claim on a run lasts. A device that is awake renews it every half minute, which a jump of
+	// the runs' clock leaves no time for, so it outlasts every jump a case makes.
+	SessionClaim time.Duration
+	Instance     string
 }
 
 func defaultDueSettings() *dueSettings {
-	return &dueSettings{Lead: 10 * time.Minute, StepTimeout: 8 * time.Minute, TerminalTimeout: 45 * time.Second, Instance: "due"}
+	return &dueSettings{Lead: 10 * time.Minute, StepTimeout: 8 * time.Minute, TerminalTimeout: 45 * time.Second,
+		SessionClaim: 24 * time.Hour, Instance: "due"}
 }
 
 // Real time moved forward by the test. A wait for a time fires when the moved
@@ -328,6 +332,7 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 			// the runs and their schedules alone move, since the services hold a device's proofs and writes to their own time
 			core.Harness.SetClockForTest(clock)
 			core.Program.SetScheduleClockForTest(clock)
+			core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = settings.SessionClaim, settings.SessionClaim
 			if options.Harness != nil {
 				options.Harness(core.Harness)
 			}
@@ -605,6 +610,6 @@ func dueWantMeter(t testing.TB, request *sidecar.InferRequest, want string) {
 	t.Helper()
 	line := dueMeter(t, request)
 	if !slices.Contains(strings.Split(line, " | "), want) {
-		t.Fatalf("the meter line reads %q, want %q", line, want)
+		t.Fatalf("the meter line reads %q, want %q:\n%s", line, want, dueTail(request))
 	}
 }

@@ -308,6 +308,23 @@ func (self *tierDesk) advance(duration time.Duration) {
 	}
 }
 
+// Charges device's network amount for a completed model call that ends now on
+// the ledger's clock. Redis starts the call on the machine's own time, which
+// the ledger's may be days ahead of.
+func (self *tierDesk) spendCall(ctx context.Context, device *sidecart3.T3Device, amount int64) {
+	t := self.t
+	t.Helper()
+	settlement, err := self.prepareInference(ctx, device, amount)
+	if err != nil {
+		t.Fatalf("a model call of %d: %v", amount, err)
+	}
+	self.clock.AdvanceTo(settlement.Outcome.EndTime)
+	settlement.Outcome.EndTime, settlement.Outcome.SettleTime = self.clock.Now(), self.clock.Now()
+	if err := self.reportInference(ctx, settlement, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Moves to the first hour of the next UTC day, by which the ledger counts what
 // a network and its payer load.
 func (self *tierDesk) nextDay() {

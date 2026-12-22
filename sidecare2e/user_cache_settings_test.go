@@ -116,8 +116,12 @@ func cache16Answer(call *computetest.FakeInferenceCall) *computetest.FakeInferen
 func (self *cache16World) enroll(ctx context.Context, executable string) {
 	t := self.t
 	t.Helper()
-	callers, _ := self.addDana(ctx, "dana-cache-longer", 2)
+	callers, records := self.addDana(ctx, "dana-cache-longer", 2)
 	self.dana, self.phone = callers[0], callers[1]
+	// an agent asks a person only from a turn its signed record already holds
+	if err := records[0].PrepareDirectWrites(ctx); err != nil {
+		t.Fatal(err)
+	}
 	running := self.dana.device.Sidecar()
 	var err error
 	if self.harness, err = running.Harness(); err != nil {
@@ -277,7 +281,16 @@ func (self *cache16World) question(ctx context.Context, agent sidecar.HarnessAge
 	t := self.t
 	t.Helper()
 	cards := []*sidecar.HarnessQuestionRequest{}
+	settled := len(self.screen.of(sidecar.HarnessEventAgentSettled))
 	userRecoveryWait(ctx, t, "the app to show the agent's question", func() (bool, error) {
+		if settled < len(self.screen.of(sidecar.HarnessEventAgentSettled)) {
+			for _, event := range self.screen.of(sidecar.HarnessEventToolExecutionEnd) {
+				var result json.RawMessage
+				event.Decode("result", &result)
+				t.Logf("a tool answered %.600s", result)
+			}
+			t.Fatalf("%s went on without asking Dana", agent.Name())
+		}
 		raw, err := self.view.PendingQuestions(agent.Id().String(), agent.Run().Id().String())
 		if err != nil {
 			return false, err

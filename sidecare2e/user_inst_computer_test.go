@@ -66,8 +66,18 @@ func (self *userOffComputer) State() string {
 	return self.Home() + "/.local/state/ur/default"
 }
 
-// Lays a computer out with the harnesses' own files in the home and ur installed from the promoted release.
+// A computer with the harnesses' own files in the home and ur installed from the promoted release.
 func (self *userOffWorld) NewComputer(ctx context.Context, t testing.TB, name string, method computetest.FakeInstallMethod, args *computer.Args, harnesses ...string) *userOffComputer {
+	t.Helper()
+	on := self.LayOut(t, name, method, args, harnesses...)
+	if result, err := on.Install(ctx, self.release); err != nil {
+		t.Fatalf("install ur on the %s: %v\n%+v", name, err, result)
+	}
+	return on
+}
+
+// The computer before ur is on it.
+func (self *userOffWorld) LayOut(t testing.TB, name string, method computetest.FakeInstallMethod, args *computer.Args, harnesses ...string) *userOffComputer {
 	t.Helper()
 	if args == nil {
 		args = &computer.Args{}
@@ -99,9 +109,6 @@ func (self *userOffWorld) NewComputer(ctx context.Context, t testing.TB, name st
 	// the services through the computer's own proxy, and ur.io and GitHub as the kit has them
 	on.Env = on.Environ(append(on.Harness.Environ(), "HTTPS_PROXY="+self.Ingress.proxyFor(t, name), "NO_PROXY="+strings.Join(self.kit.Site.Hosts(), ","),
 		connect.ExtraRootCAFileEnv+"=/etc/ssl/certs/ca-certificates.crt")...)
-	if result, err := on.Install(ctx, self.release); err != nil {
-		t.Fatalf("install ur on the %s: %v\n%+v", name, err, result)
-	}
 	return on
 }
 

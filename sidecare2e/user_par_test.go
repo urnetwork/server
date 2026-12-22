@@ -54,7 +54,7 @@ func TestE2eUserPar2(t *testing.T) {
 		phone := desk.openPhone(ctx, t)
 		defer phone.close(t)
 		notes := &userParNotes{userParAgent: desk.laptop.open(ctx, t, "dana-notes", userParDeskModelName(strong)), ctx: ctx, desk: desk, phone: phone,
-			repoId: desk.repo(ctx, t, pathTexts), pathTexts: pathTexts, idCalls: map[string]*sidecar.HarnessQuestionRequest{}}
+			repoId: desk.laptop.source(ctx, t, pathTexts), pathTexts: pathTexts, idCalls: map[string]*sidecar.HarnessQuestionRequest{}}
 		desk.laptop.clone(ctx, t, notes.repoId, notes.workspace)
 		notes.phoneFeed = newUserParFeed(ctx, desk.settings, notes.id)
 		defer phone.view.AddListener(notes.phoneFeed).Close()
@@ -115,7 +115,7 @@ func TestE2eUserPar4(t *testing.T) {
 		for index := 1; index <= 5; index++ {
 			pathTexts[fmt.Sprintf("list-%d.md", index)] = desk.canary(fmt.Sprintf("list %d of the garden", index)) + "\n"
 		}
-		repoId := desk.repo(ctx, t, pathTexts)
+		repoId := desk.laptop.source(ctx, t, pathTexts)
 		for _, strength := range []sidecar.HarnessStrength{sidecar.HarnessStrengthStrong, sidecar.HarnessStrengthWeak} {
 			testUserParEarlyReads(ctx, t, desk, repoId, pathTexts, strength, userParDeskModelName(strengthNames[strength]))
 			desk.outage(ctx, t, repoId, "a.md")
@@ -135,7 +135,7 @@ func TestE2eUserPar5(t *testing.T) {
 		}}
 	withUserParDesk(t, "PAR-5", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		readme := desk.canary("build1 checks the parser") + "\n"
-		repoId := desk.repo(ctx, t, map[string]string{
+		repoId := desk.build.source(ctx, t, map[string]string{
 			"README.md": readme, "go.mod": "module example.com/build1\n\ngo 1.27\n", "main.go": "package main\n\nfunc main() {}\n",
 		})
 		desk.build.clone(ctx, t, repoId, container.root)
