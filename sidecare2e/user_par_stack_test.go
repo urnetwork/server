@@ -250,11 +250,13 @@ func userParAsked(call *sidecar.InferCall) []*sidecar.InferMessage {
 	return asked
 }
 
-// The result of callId among what the call asks.
+// What callId's tool answered, among what the call asks, without the line on the
+// run's turns and waits that the Harness puts after a batch's last result.
 func userParResult(call *sidecar.InferCall, callId string) (string, bool) {
 	for _, message := range userParAsked(call) {
 		if message.Role == sidecar.InferRoleTool && message.ToolCallId == callId {
-			return message.Text(), true
+			result, _, _ := strings.Cut(message.Text(), "\n[sidecar] turn ")
+			return result, true
 		}
 	}
 	return "", false

@@ -755,7 +755,8 @@ func TestE2eUserPay4Bot(t *testing.T) {
 			t.Fatalf("after Dana's yes the Bot reads its budget as:\n%s", text)
 		}
 
-		// A child on the paid model spends the lead's run.
+		// A child on the paid model spends the lead's run. A launched child is unattended, so Dana turns its review off.
+		turnOffUserBotReview(ctx, t, core)
 		settlement := devices.settleInOrder()
 		devices.provider.Script(userPay4AgentTurn("Nine boxes."))
 		launch := func(name, budget string) string {
@@ -780,11 +781,11 @@ func TestE2eUserPay4Bot(t *testing.T) {
 		child := children[index]
 		events, unsubscribeChild := userPay4Events(ctx, child)
 		defer unsubscribeChild()
-		if text := bot.told(ctx, "Child answer", func() {
-			if err := child.Prompt(ctx, "Count the second shelf.", nil); err != nil {
-				t.Fatalf("ask the child for another count: %v", err)
-			}
-		}); !strings.Contains(text, `"`+sidecar.HarnessStopError+`"`) {
+		// A child that stopped has no answer to bring, so the Bot asks after it.
+		if err := child.Prompt(ctx, "Count the second shelf.", nil); err != nil {
+			t.Fatalf("ask the child for another count: %v", err)
+		}
+		if text := bot.ask(ctx, "How did the second shelf go?", "second-shelf", sidecar.HarnessToolAgentWait, `{"agent":"dana-counter"}`); !strings.Contains(text, `"stop_reason":"`+sidecar.HarnessStopError+`"`) {
 			t.Fatalf("the child spent past its parent's run:\n%s", text)
 		}
 		if _, stop, message := awaitUserPay4End(t, ctx, events); stop != sidecar.HarnessStopError ||
