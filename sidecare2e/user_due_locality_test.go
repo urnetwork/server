@@ -136,9 +136,9 @@ func TestE2eUserDue24(t *testing.T) {
 
 		// Also: with room on both, a short check goes to the emptier host and a
 		// long one stays with its data.
+		fourth := app.openScouts(ctx, t, build1, "short-and-long", both, dueScoutStep("four", short), dueScoutStep("five", long))
 		load(build1, .5)
 		load(build2, .1)
-		fourth := app.openScouts(ctx, t, build1, "short-and-long", both, dueScoutStep("four", short), dueScoutStep("five", long))
 		fourth.plan.release()
 		at(fourth, "four", build2)
 		at(fourth, "five", build1)
