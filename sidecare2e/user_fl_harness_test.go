@@ -357,8 +357,15 @@ func (self *userGatewayCli) setModels(t testing.TB, ctx context.Context, args ..
 // Installs ur into a harness from the terminal, confirming the one preview.
 func (self *userFlLaptop) install(t testing.TB, ctx context.Context, binary string, more ...string) string {
 	t.Helper()
-	ended := self.cli.converse(ctx, []userFlAnswer{{question: "write these changes to " + binary + "'s files and record its config seal?", reply: "y"}},
-		append([]string{"install", binary}, more...)...)
+	ctx, cancel := context.WithTimeout(ctx, userGateCommandTimeout)
+	defer cancel()
+	answers := []userFlAnswer{{question: "write these changes to " + binary + "'s files and record its config seal?", reply: "y"}}
+	if slices.Contains(more, "--gateway") {
+		// a gateway's session may search the web, which asks once while the person is there to read it
+		answers = append([]userFlAnswer{{question: "search:parallel · version 1 · asks before the first search", until: "or anything else for Not now: ",
+			reply: sidecar.HarnessDisclosureAcknowledgment}}, answers...)
+	}
+	ended := self.cli.converse(ctx, answers, append([]string{"install", binary}, more...)...)
 	if ended.err != nil || !strings.Contains(ended.output, "installed in "+binary+"; its config is sealed as ") {
 		t.Fatalf("ur install %s %v: %v\n%s", binary, more, ended.err, ended.output)
 	}

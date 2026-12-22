@@ -1,6 +1,6 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// What FL-4 and FL-5 share: the mail and signed file formats their world adds,
+// What FL-4 and FL-5 share: the mail their world adds,
 // Chutes' answers and what they cost, the answers ur's tools gave a recorded session, and what
 // the member's other device reads of both sessions in the vault.
 package sidecare2e
@@ -30,12 +30,10 @@ const (
 	userFlTeeOutputTokens = 6
 )
 
-// The blocks and the signed file formats that a case with mail and searched
-// files adds to the hosted world.
+// The blocks that a case with mail adds to the hosted world.
 func configureUserFlGatewayWorld(settings *WorldSettings) {
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
 	settings.Dnssec.Sender = defaultWorldInternetSenderSettings()
-	settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 }
 
 // As many of the TEE model's answers as a session makes model calls.
