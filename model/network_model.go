@@ -675,7 +675,7 @@ func networkCreateWithSeedphraseSettings(
 	// email/SSO/wallet paths use the existing auth rate limit. The input is
 	// valid by this point, so a slot is only ever spent on a submission that
 	// would otherwise create an account.
-	userAuthAttemptId, allow := UserAuthAttempt(userAuth, clientSession)
+	userAuthAttemptId, allow := userAuthCreateAttempt(userAuth, clientSession)
 	if !allow {
 		return nil, userAuthAttemptId.refusal(userAuth)
 	}
