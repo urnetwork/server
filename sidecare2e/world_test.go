@@ -147,7 +147,6 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
@@ -208,6 +207,9 @@ type WorldSettings struct {
 	// The storage format evs's block runs as, which evs.yml names (QD-854): format 2, production's from M10's release;
 	// format 1 runs a rollback's block, its guard refusing format-2 pushes.
 	EvsInstanceFormat uint32
+	// Records what evs's block tells its operator: each request's transfer, each usage batch and each over-limit list it
+	// reads (sidecart3.NewEvsUsageRecorder), and fails those calls where a test arms it. nil: nothing recorded.
+	EvsUsage *sidecart3.EvsUsageRecorder
 	// sidecar.yml's acl_contract_gate switch (ACL-M4-01): on, connect's CreateContract consults §8.10's contract gate,
 	// which the T3World installs over api's gate cache as api's process does when the switch is on at its start. false,
 	// as production ships the switch.
@@ -232,8 +234,6 @@ type WorldSettings struct {
 	// production's block does (server.SidecarIdentityClientsResolver), so a hint by sidecar id reaches its sidecar's
 	// client: true. false gives the block no resolver, so it loses every hint by sidecar id.
 	GkmHintResolver bool
-	// Told what each request moved across evs, by part, as the block's meter counted it (evshost.HostDeps). nil: none.
-	EvsTransferRecorder evsservice.TransferMeterRecorder
 	// An opt-in bounded mxedge receiver wake hold with its native identity resolver.
 	MailWakeHold time.Duration
 	// Supplies the router's own dialer for a startup Find while the receiver is absent.

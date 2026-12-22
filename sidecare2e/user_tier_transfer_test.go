@@ -2,7 +2,7 @@
 
 // What crosses evs, for the TIER cases that check the transfer balance against it (TIER-21). Three counts of the same
 // bytes meet here: the front's, which reads each body on its way between a device and evs once TLS has ended; the
-// meter's own, by part (evshost.HostDeps.TransferRecorder); and what §20.6's usage batches debited the network, as the
+// meter's own, by part (sidecart3.EvsUsageRecorder); and what §20.6's usage batches debited the network, as the
 // ledger holds it. A case passes only where the three agree to the byte.
 
 package sidecare2e
@@ -20,8 +20,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
+
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/protocol"
 
 	"github.com/urnetwork/server"
@@ -47,44 +48,28 @@ func (self userTierTransferCount) minus(earlier userTierTransferCount) userTierT
 	}
 }
 
-// The meter's counts by network, as it told them (evsservice.TransferMeterRecorder).
+// What evs's block told its operator (10.8 item 17), summed by part for one network.
 type userTierTransferMeter struct {
-	stateLock sync.Mutex
-	networks  map[server.Id]*userTierTransferCount
-	requests  map[server.Id]int
+	*sidecart3.EvsUsageRecorder
 }
 
 func newUserTierTransferMeter() *userTierTransferMeter {
-	return &userTierTransferMeter{networks: map[server.Id]*userTierTransferCount{}, requests: map[server.Id]int{}}
+	return &userTierTransferMeter{EvsUsageRecorder: sidecart3.NewEvsUsageRecorder(nil)}
 }
 
-func (self *userTierTransferMeter) RecordTransfer(record *evsservice.TransferMeterRecord) {
-	if record.Reseed {
-		return
+// The network's bytes and requests so far, a re-seed's left out as its balance leaves them out.
+func (self *userTierTransferMeter) of(networkId server.Id) (count userTierTransferCount, requests int) {
+	for _, record := range self.Transfers(connect.Id(networkId)) {
+		if record.Reseed {
+			continue
+		}
+		count.requestHead += record.RequestHeadByteCount
+		count.requestBody += record.RequestBodyByteCount
+		count.responseHead += record.ResponseHeadByteCount
+		count.responseBody += record.ResponseBodyByteCount
+		requests++
 	}
-	networkId := server.Id(record.NetworkId)
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	count := self.networks[networkId]
-	if count == nil {
-		count = &userTierTransferCount{}
-		self.networks[networkId] = count
-	}
-	count.requestHead += record.RequestHeadByteCount
-	count.requestBody += record.RequestBodyByteCount
-	count.responseHead += record.ResponseHeadByteCount
-	count.responseBody += record.ResponseBodyByteCount
-	self.requests[networkId]++
-}
-
-// The network's bytes and requests so far.
-func (self *userTierTransferMeter) of(networkId server.Id) (userTierTransferCount, int) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	if count := self.networks[networkId]; count != nil {
-		return *count, self.requests[networkId]
-	}
-	return userTierTransferCount{}, 0
+	return count, requests
 }
 
 // The front between the devices and evs. It passes each request on, counts the bodies that cross it by the token's
@@ -375,7 +360,10 @@ func (self *userTierStorageWorld) settleTransfer(ctx context.Context, meter *use
 		if count.total() < evs {
 			self.t.Fatalf("evs debited the network %d bytes for the %d that crossed", evs, count.total())
 		}
-		if evs == count.total() && len(waiting) == 0 {
+		if reported, _ := meter.Reported(connect.Id(networkId)); evs == count.total() && evs == reported && len(waiting) == 0 {
+			if err := meter.Complete(); err != nil {
+				self.t.Fatal(err)
+			}
 			total := int64(0)
 			for _, byteCount := range debited {
 				total += byteCount
