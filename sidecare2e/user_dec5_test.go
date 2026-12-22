@@ -257,8 +257,16 @@ func TestE2eUserDec5(t *testing.T) {
 		}
 		laptop := team.Owner.Devices()[0]
 		networkId := sidecar.Id(team.NetworkId)
+		// a Team starts under a document, and the direct admission is for a network whose Owner keeps none
+		if pin, err := userDecSaveHead(ctx, laptop, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
+			return head.WithFile(sidecar.ConfigHeadPolicyPath, nil)
+		}); err != nil {
+			t.Fatalf("take the Team's starting document away: %v", err)
+		} else if err := team.Sync(ctx, pin.GetVersion()); err != nil {
+			t.Fatal(err)
+		}
 		if acl, err := laptop.Follower().Client().State().Acl(); err != nil || acl.HasDocument() {
-			t.Fatalf("the network already has a policy document: %v", err)
+			t.Fatalf("the network still has a policy document: %v", err)
 		}
 		repo, err := team.CreateRepo(ctx, laptop, protocol.RepoKind_REPO_KIND_GENERAL)
 		if err != nil {

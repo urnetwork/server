@@ -364,12 +364,13 @@ func TestE2eUserDec1(t *testing.T) {
 			t.Fatal("the app names the device whose keys it lost")
 		}
 		lost := home.startOverFiles(t, false)
-		// the app offers the recovery code first, and hers finds no keychain to open
+		// the app offers the recovery code first; it stands in for a lost store item, and hers still has its item, so
+		// the code cannot bring back a keychain that is gone
 		answers := make(chan *sdk.SidecarResult, 1)
 		home.app.UnlockWithRecoveryCode(words, s12SdkCallback(func(result *sdk.SidecarResult, err error) { answers <- result }))
 		select {
 		case result := <-answers:
-			if result == nil || result.Ok || result.Code != sdk.SidecarCodeRecoveryUnlockKeychainLost {
+			if result == nil || result.Ok || result.Code != sdk.SidecarCodeRecoveryUnlockUnavailable {
 				t.Errorf("the recovery code answered %+v for a keychain that is gone", result)
 			}
 		case <-ctx.Done():
@@ -466,7 +467,11 @@ func TestE2eUserDec1(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("deliver the new device's admission to the second phone: %v", err)
 		}
-		dana.approve(ctx, t, "second phone", second.app, &casePersonCard{Kind: sdk.SidecarApprovalKindAdmission})
+		safetyNumber, err := home.app.Core().SafetyNumber()
+		if err != nil || safetyNumber == "" {
+			t.Fatalf("the new device shows no safety number: %v", err)
+		}
+		dana.approve(ctx, t, "second phone", second.app, &casePersonCard{Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{safetyNumber}})
 		if _, err := home.app.Core().ConfigFollower().WaitStanding(ctx); err != nil {
 			t.Fatalf("the approved phone did not verify its network: %v", err)
 		}
