@@ -6,6 +6,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/miekg/dns"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -154,6 +156,144 @@ func TestE2eUserMaildns1(t *testing.T) {
 		}
 		set.outage(ctx, t, off)
 	})
+}
+
+// How long after its publication a receiver's key goes live: two of its TLSA's TTLs.
+const maildnsSetKeyLive = 10 * time.Minute
+
+// MAILDNS-2. Mail turned on from the app on the laptop writes the zone's whole set, and the check finds it as a sender
+// does: every record at both name servers, the policy that the receivers serve, and the key that a STARTTLS meets. A
+// new key is in DNS before it serves; a laptop that is off is coverage and no fault; and mail turned off leaves none of
+// it. A network that never paid has no policy, by design.
+func TestE2eUserMaildns2(t *testing.T) {
+	settings := maildnsSetMailSettings()
+	runMaildnsSet(t, "MAILDNS-2", settings, []string{userVariantHosted, userVariantStore}, nil, func(ctx context.Context, t testing.TB, set *maildnsSet) {
+		// 1. Dana, whose network has paid, turns mail on in the app on her laptop, which becomes the receiver.
+		dana := set.addNetwork(ctx, t, "dana", &maildnsSetNetworkArgs{Receive: true, Verified: true, Pro: !set.store()})
+		publisher := dana.certify(ctx, t)
+		dana.openApps(ctx, t)
+		desk := dana.openDesk(ctx, t)
+		s12SdkResult(ctx, t, "turns Dana's mail on", desk.EnableNetworkMail)
+		s12SdkResult(ctx, t, "makes Dana's laptop the receiver", func(callback sdk.SidecarResultCallback) { desk.SetReceiverEnabled(true, callback) })
+		on := dana.awaitOn(ctx, t)
+		set.wantServed(ctx, t, "with mail on", on)
+		set.wantSmall(ctx, t, on)
+
+		// 2. A letter is there before the check comes. Once the writes' window has passed, the check reads the set, the
+		// policy and the key as a sender does, and touches no mail.
+		alias, err := dana.mail.CreateAlias(ctx, &sidecar.MailAliasCreateArgs{LocalPart: "dana"})
+		if err != nil || alias == nil || !alias.Known {
+			t.Fatalf("Dana has no address: %+v, %v", alias, err)
+		}
+		dana.receive(ctx, t, alias.Address, dana.route(ctx, t, dana.domain), "Your receipt")
+		letters := dana.inbox(ctx, t)
+		set.wantPolicy(ctx, t, dana.domain)
+		keys := dana.laptop.Sidecar().MailReceiverKeys()
+		first, _, err := keys.TlsKeys()
+		if err != nil || first == nil {
+			t.Fatalf("the laptop has no key: %v", err)
+		}
+		dana.wantServedKey(ctx, t, "with mail on", first)
+		set.elapse(ctx, t, settings.Window)
+		set.check(ctx, t, "the check with mail on", dana)
+		dana.wantScreen(ctx, t, "the check with mail on", dana.domain, "hidden", maildnsSetOk(on))
+
+		// 3. The laptop takes a new key. The authority is out of reach meanwhile, so the new key's record is there, and
+		// checked two of its TTLs later, while the old key still serves.
+		if err := set.stack.Worker.Stop(); err != nil {
+			t.Fatal(err)
+		}
+		if err := publisher.Component.CertManager().RotateTlsKey(ctx, sidecar.TlsKeyRotationRequest); err != nil {
+			t.Fatal(err)
+		}
+		_, second, err := keys.TlsKeys()
+		if err != nil || second == nil {
+			t.Fatalf("the laptop has no new key: %v", err)
+		}
+		firstPin, secondPin := first.SpkiSha256(), second.SpkiSha256()
+		both := maildnsSetTlsa("mx."+dana.apex, firstPin[:], secondPin[:])
+		set.wantServed(ctx, t, "with a new key to come", both)
+		set.elapse(ctx, t, maildnsSetKeyLive)
+		dana.nextCheck(ctx, t, 0)
+		dana.wantServedKey(ctx, t, "two TTLs after the new key's record", first)
+		dana.wantScreen(ctx, t, "two TTLs after the new key's record", dana.domain, "hidden", maildnsSetOk(on))
+		if err := set.stack.Worker.Start(); err != nil {
+			t.Fatal(err)
+		}
+		dana.awaitServedKey(ctx, t, second)
+		on = on.with(maildnsSetTlsa("mx."+dana.apex, secondPin[:]))
+		set.wantServed(ctx, t, "with the new key serving", on)
+		set.elapse(ctx, t, settings.Window)
+		set.check(ctx, t, "the check of the new key", dana)
+		dana.wantScreen(ctx, t, "the check of the new key", dana.domain, "hidden", maildnsSetOk(on))
+		if after := dana.inbox(ctx, t); !slices.Equal(after, letters) {
+			t.Errorf("Dana's inbox held %q before the checks, and holds %q", letters, after)
+		}
+
+		// Also: Eve's network never paid. Its zone names no policy, by design, for which the app offers to verify.
+		eve := set.addNetwork(ctx, t, "eve", &maildnsSetNetworkArgs{Receive: true})
+		eve.openApps(ctx, t)
+		eveOn := eve.enable(ctx, t)
+		policy := "_mta-sts." + eve.apex + " TXT"
+		set.wantServed(ctx, t, "a network that never paid", eveOn.with(maildnsSetRecords{policy: maildnsSetTxt("v=spf1 -all")}))
+		set.elapse(ctx, t, settings.Window)
+		set.check(ctx, t, "the check of a network that never paid", eve)
+		states := maildnsSetOk(eveOn)
+		states[policy] = "by_design network_unverified"
+		eve.wantScreen(ctx, t, "the check of a network that never paid", eve.domain, "hidden", states)
+
+		// Also: Dana's laptop is off. Her records stand, and two checks a day apart find no receiver, and no fault.
+		dana.turnOff(ctx, t)
+		states = maildnsSetOk(on)
+		states["_25._tcp.mx."+dana.apex+" TLSA"] = "by_design no_receiver"
+		states["_mta-sts."+dana.apex+" TXT"] = "by_design no_receiver"
+		for _, what := range []string{"the first check with the laptop off", "the second check with the laptop off"} {
+			set.elapse(ctx, t, settings.DailyCheck)
+			set.check(ctx, t, what, dana)
+			dana.wantScreen(ctx, t, what, dana.domain, "hidden", states)
+		}
+
+		// 4. Dana turns mail off on her phone.
+		s12SdkResult(ctx, t, "turns Dana's mail off", dana.phone.phone.app.GetMail().DisableNetworkMail)
+		off := maildnsSetOff(dana.apex, dana.reports)
+		set.wantServed(ctx, t, "with mail off", off.with(maildnsSetGone(dana.apex)))
+		set.elapse(ctx, t, settings.Window)
+		set.check(ctx, t, "the check with mail off", dana)
+		dana.wantScreen(ctx, t, "the check with mail off", dana.domain, "hidden", maildnsSetOk(off))
+		set.outage(ctx, t, off)
+	})
+}
+
+// Holds a sender's STARTTLS at the domain's mail host to key.
+func (self *maildnsSetNetwork) wantServedKey(ctx context.Context, t testing.TB, what string, key *sidecar.TlsDeviceKey) {
+	t.Helper()
+	want := key.SpkiSha256()
+	if served, err := self.set.servedKey(ctx, self.domain); err != nil || !bytes.Equal(served, want[:]) {
+		t.Errorf("%s: a sender meets the key %x at %s, not %x: %v", what, served, self.domain, want, err)
+	}
+}
+
+// Has the certs worker pass until the domain's mail host serves key, on the certificate ordered for it.
+func (self *maildnsSetNetwork) awaitServedKey(ctx context.Context, t testing.TB, key *sidecar.TlsDeviceKey) {
+	t.Helper()
+	settings := self.set.settings.Mail.Mail
+	ctx, cancel := context.WithTimeout(ctx, settings.Timeout)
+	defer cancel()
+	want := key.SpkiSha256()
+	for {
+		if _, err := dnsCertsKick(ctx, "tls_cert_orders"); err != nil {
+			t.Fatal(err)
+		}
+		served, err := self.set.servedKey(ctx, self.domain)
+		if err == nil && bytes.Equal(served, want[:]) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("the laptop never served its new key %x, last %x: %v (%s)", want, served, err, self.set.stack.DescribeCerts())
+		case <-time.After(settings.RetryInterval):
+		}
+	}
 }
 
 // Whether both hold the same names with the same values.
