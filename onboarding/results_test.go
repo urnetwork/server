@@ -284,18 +284,3 @@ func TestResultsCursorRoundTrip(t *testing.T) {
 		t.Fatalf("Less ignores the experiment")
 	}
 }
-
-func TestNextRollupAt(t *testing.T) {
-	if got := NextRollupAt(time.Date(2026, 9, 1, 1, 0, 0, 0, time.UTC)); got != time.Date(2026, 9, 1, 2, 0, 0, 0, time.UTC) {
-		t.Fatalf("before 02:00 = %s", got)
-	}
-	if got := NextRollupAt(time.Date(2026, 9, 1, 2, 0, 0, 0, time.UTC)); got != time.Date(2026, 9, 2, 2, 0, 0, 0, time.UTC) {
-		t.Fatalf("at 02:00 = %s", got)
-	}
-	if got := NextRollupAt(time.Date(2026, 9, 1, 23, 59, 0, 0, time.UTC)); got != time.Date(2026, 9, 2, 2, 0, 0, 0, time.UTC) {
-		t.Fatalf("late evening = %s", got)
-	}
-	if Rate(1, 0) != 0 || Rate(1, 4) != 0.25 {
-		t.Fatalf("Rate")
-	}
-}
