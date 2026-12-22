@@ -25,6 +25,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/pushservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
@@ -55,7 +56,7 @@ func openLife7Phone(ctx context.Context, t testing.TB, world *World, device *cas
 		userLifeWakePhone: &userLifeWakePhone{
 			userRecordApprovalWake: &userRecordApprovalWake{
 				redis: host.Redis, clientId: connect.Id(identity.ClientId), settled: make(chan *pushservice.WakeSettled, 256),
-				vendor: sidecartest.NewFakeWakeVendor(platform, host.ClockOrReal()),
+				vendor: newCaseWakeVendor(world, platform),
 			},
 			phone: device.userSdkPhone, platform: platform, sidecarId: identity.SidecarId,
 		},
@@ -483,6 +484,14 @@ func TestE2eUserLife7EachNotice(t *testing.T) {
 			t.Fatal(err)
 		}
 		repoId := repo.RepoId()
+		// a request for a repo is answered by the repo's admins alone: Sam makes the two phones its admins beside the laptop
+		for _, phone := range phones {
+			if _, err := team.FileStatement(ctx, laptop, bridge.SignedType_SIGNED_REPO_ADMIN, &protocol.RepoAdmin{
+				RepoId: repoId.Bytes(), SidecarId: phone.sidecarId.Bytes(), Change: protocol.RepoAdminChange_REPO_ADMIN_CHANGE_ADD,
+			}); err != nil {
+				t.Fatalf("make the %s an admin of the repo: %v", phone.name, err)
+			}
+		}
 		laptopRecord, laptopDirectory := userDayTeamRecord(ctx, t, laptop)
 		if _, err := laptopDirectory.AnnounceRepo(ctx, &sidecar.DirectoryRepoAnnounceArgs{
 			RepoId: repoId, DisplayName: "Firing log", Private: true, Confirmed: true,
@@ -530,17 +539,19 @@ func TestE2eUserLife7EachNotice(t *testing.T) {
 			phone.showMail(ctx, t, closing, alias.Address)
 		}
 
-		// 2. Ben asks to read the repo. Either phone may answer; the one that comes second shows nothing to answer.
+		// 2. Ben asks to read the repo. Each phone shows Sam the one request; the answer on one clears the other's.
 		for _, phone := range phones {
 			phone.leaseRequests(ctx, t, team.DirectoryId(), repoId)
 			phone.rest(ctx, t)
 		}
 		request := life7AskForRepo(ctx, t, world, ben, repoId)
 		isDirectory := func(hint *protocol.PushHint) bool { return hint.GetTopic() == sidecar.PushTopicEvs(team.DirectoryId()) }
+		directories := []*sidecar.DirectoryClient{}
 		for index, phone := range phones {
 			phone.awaitWake(ctx, t, "Ben's request", sdk.SidecarWakeClassEvs, isDirectory)
 			phone.reopen(ctx, t)
 			directory := phone.bindDirectory(ctx, t, world, repoId, benMember.MemberId)
+			directories = append(directories, directory)
 			if err := directory.Sync(ctx); err != nil {
 				t.Fatalf("%s reads the directory at its wake: %v", phone.name, err)
 			}
@@ -558,6 +569,11 @@ func TestE2eUserLife7EachNotice(t *testing.T) {
 		}
 		if _, err := worldKeysAwaitGeneration(ctx, ben, repoId, 1, defaultWorldKeysSettings()); err != nil {
 			t.Fatalf("Ben was let in and has no key for the repo: %v", err)
+		}
+		for index, phone := range phones {
+			awaitPassiveVaultT3(t, ctx, phone.name+"'s card to go once Ben's request was answered", func(ctx context.Context) (bool, error) {
+				return phone.cards(t, sdk.SidecarApprovalKindAccessRequest) == 0, directories[index].Sync(ctx)
+			})
 		}
 
 		// 3. Somebody enters Sam's recovery code on a device of theirs.

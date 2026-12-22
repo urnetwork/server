@@ -297,6 +297,25 @@ func (self *userTool3) events() map[string]*sidecar.CalendarEvent {
 	return events
 }
 
+// The titles of every event Sam's CalDAV calendar holds, for the shared close.
+func (self *userTool3) titles() []string {
+	titles := []string{}
+	objects, err := self.services.calendar.CaldavObjects(userTool3Account, userTool3Label)
+	if err != nil {
+		return []string{"the provider answered " + err.Error()}
+	}
+	for _, object := range objects {
+		read, err := sidecar.CalendarParseIcs([]byte(object.Ics), &sidecar.CalendarParseArgs{Caps: self.caps(), Zone: self.days.first.Location()})
+		if err != nil {
+			return []string{"an object read " + err.Error()}
+		}
+		for _, event := range read.Events {
+			titles = append(titles, event.Title)
+		}
+	}
+	return titles
+}
+
 func (self *userTool3) caps() *sidecar.CalendarIcsCaps {
 	settings := sidecar.DefaultCalendarSettings()
 	return sidecar.NewCalendarIcsCaps(settings, settings.InvitationMaxByteCount, settings.InvitationEventMaxCount)
@@ -492,6 +511,9 @@ func (self *userToolWorld) approveEvents(ctx context.Context, item *sdk.SidecarA
 	if !decision.Binds(request) || !bytes.Equal(decision.Signed.GetSignerId(), app.Core().Identity().SidecarId.Bytes()) ||
 		protocol.ApprovalChannel(decision.Decision.GetChannel()) != protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE || !slices.Equal(signed, events) {
 		t.Fatalf("the phone signed events %v, want %v", signed, events)
+	}
+	if self.desk.decided != nil {
+		self.desk.decided(request.ApprovalId())
 	}
 	if err := self.desk.gate.Inbox().Poll(ctx); err != nil {
 		t.Fatal(err)

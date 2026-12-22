@@ -333,6 +333,9 @@ func runUserMail2Category(ctx context.Context, t testing.TB, closing *caseClose,
 	// The order, whose confirmation the agent may read.
 	home.deliver(ctx, t, shopRoute, "account", shop.Address, orderSubject, "order@"+world.dnssec.sender.Domain(), "Your marigold hardcover notebook is ready for pickup.")
 	awaitUserMailRow(ctx, t, inbox, inCategory, orderSubject)
+	if home.searches {
+		findUserMail2Order(ctx, t, home, phone.app, orderSubject, "marigold")
+	}
 
 	checkUserMail2Agent(ctx, t, home, executable, t.TempDir(), git, row.Id, []string{shop.EntryId, binder.EntryId}, map[string]string{
 		"the sign-in code": userMail2ShopCode, "the shop's password": secondPassword, "the shop's old password": firstPassword,
@@ -342,6 +345,33 @@ func runUserMail2Category(ctx context.Context, t testing.TB, closing *caseClose,
 	makeUserMail2TwoAtOnce(ctx, t, home, sam, phone, shop.Label)
 	leaveOutUserMailReads(closing)
 	home.finish(ctx, t, closing)
+}
+
+// Sam looks for a word of the order on the phone, and finds that one message.
+func findUserMail2Order(ctx context.Context, t testing.TB, home *userMailHome, phone *sdk.Sidecar, subject, word string) {
+	t.Helper()
+	order, err := home.world.AwaitMailMessage(ctx, home.laptop, home.mail, subject, nil, home.settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	search := phone.GetSearch()
+	if search == nil {
+		t.Fatal("the phone has no search")
+	}
+	search.SetForeground(true)
+	search.SetConditions(true, true, false)
+	repoId, err := sdk.IdFromBytes(order.Read.RepoId.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repos := sdk.NewIdList()
+	repos.Add(repoId)
+	var hits []*sdk.SidecarSearchHit
+	userRecoveryWait(ctx, t, "the order in the phone's search", func() (bool, error) {
+		hits = readUserFindResults(ctx, t, search, &sdk.SidecarSearchQuery{Text: word, Scope: sdk.SidecarSearchScopeLatest, RepoIds: repos, Remote: sdk.SidecarSearchRemoteOff})
+		return 0 < len(hits), nil
+	})
+	requireUserMailShopOrderHit(t, ctx, phone.Core(), order.Read.RepoId, order, hits)
 }
 
 // An agent on the laptop reads Sam's mail. The sign-in code is withheld from it, no tool of its opens the vault, and

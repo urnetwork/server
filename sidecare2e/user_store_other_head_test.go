@@ -5,10 +5,10 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"io"
 	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +31,7 @@ func TestE2eUserStore1OtherHead(t *testing.T) {
 	}
 	closing := newCaseClose(t, "STORE-1", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
+		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(run.Variant)
 		settings.Phone, settings.Laptop = true, true
 		settings.Configure = append(settings.Configure, closing.join)
@@ -71,7 +72,7 @@ func TestE2eUserStore1OtherHead(t *testing.T) {
 		stored := keepUserStoreObjects(ctx, t, world.World, sidecar.Id(journey.repoId.Bytes()))
 
 		// the laptop's push, which the phone reads
-		const read, other = "what the laptop wrote\n", "what the desktop wrote\n"
+		read, other := privacy.Canary("the laptop's note")+"\n", privacy.Canary("the desktop's note")+"\n"
 		first.commit(ctx, t, journey.fileName, read, "Write on the laptop")
 		first.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
 		if run.Chaos {
@@ -82,6 +83,9 @@ func TestE2eUserStore1OtherHead(t *testing.T) {
 		}
 		if file := userFindRead(ctx, t, evs, journey.repoId, journey.fileName, 0); string(file.Data) != read {
 			t.Fatalf("the phone reads %q", file.Data)
+		} else {
+			closing.Screens().Showed("phone", "notes", string(file.Data))
+			closing.Screens().Says("phone", "notes", read)
 		}
 
 		// evs as it was before that push, and the desktop's own on top of it
@@ -97,13 +101,16 @@ func TestE2eUserStore1OtherHead(t *testing.T) {
 		desktop.AwaitStorage(ctx, t, world.mode())
 		second.commit(ctx, t, journey.fileName, other, "Write on the desktop")
 		second.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+		closing.Screens().Showed(desktop.Name, "notes", second.run(ctx, t, "show", "HEAD:"+journey.fileName))
+		closing.Screens().Says(desktop.Name, "notes", strings.TrimSpace(other))
 
 		// the phone shows neither the other history nor an old answer as the newest, and says why
 		answer := userStoreReadHead(ctx, t, evs, journey.repoId, journey.fileName)
-		if answer.Ok || answer.Code == "" || bytes.Contains(answer.Data, []byte(other)) {
+		if answer.Ok || 0 < len(answer.Data) {
 			t.Errorf("the phone took the other history: %+v", answer)
 		}
-		closing.Screens().Showed("phone", "notes", fmt.Sprintf("%s\n%s", answer.Code, answer.Message))
+		closing.Screens().Showed("phone", "notes after the alarm", answer.Message)
+		closing.Screens().Says("phone", "notes after the alarm", "does not extend")
 		select {
 		case alarm := <-alarms:
 			if alarm.HeadAlarm != string(sidecar.SidecarHeadAlarmFork) || alarm.RepoId == nil || alarm.RepoId.String() != journey.repoId.String() ||
@@ -116,8 +123,11 @@ func TestE2eUserStore1OtherHead(t *testing.T) {
 
 		// git on the laptop keeps the history it has
 		output, err := first.try(ctx, "fetch", "origin")
-		t.Logf("git fetch on the laptop: %v\n%s", err, output)
+		if err == nil {
+			t.Errorf("git on the laptop fetched the other history:\n%s", output)
+		}
 		closing.Screens().Showed(laptop.Name, "fetch", output)
+		closing.Screens().Says(laptop.Name, "fetch", "another history of the repo")
 		if head, want := first.run(ctx, t, "rev-parse", "origin/main"), first.head(ctx, t); head != want {
 			t.Errorf("the laptop's git moved to %s from %s", head, want)
 		}
@@ -125,10 +135,9 @@ func TestE2eUserStore1OtherHead(t *testing.T) {
 			t.Errorf("the laptop took the desktop's commit of the other history: %s", output)
 		}
 
+		privacy.Check(ctx, t)
 		closing.leaveOut("the case put evs back to before a push that evs had taken, so what the store holds is not what its devices did",
 			sidecartest.CaseCheckOnce)
-		// the app words the refusal from its code
-		closing.Screens().Says("phone", "notes", answer.Code)
 		core := world.Phone.app.Core()
 		closing.expect(&caseNetwork{
 			network: world.Network, client: core.ConfigFollower().Client(),
