@@ -264,6 +264,10 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 		return err
 	}
 	defer closeCache()
+	proxy, err := netip.ParseAddrPort(self.t3.Api().Settings().RemoteAddr)
+	if err != nil {
+		return err
+	}
 	settings := computehost.DefaultHostSettings()
 	settings.Compute.Providers = self.providers
 	return computehost.RunHost(ctx, settings, &computehost.HostDeps{
@@ -276,8 +280,10 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 			return []byte("cathedral:\n  api_key: " + enclaveWorldApiKey + "\n"), nil
 		},
 		ProviderHttpClient: &http.Client{Transport: self.rooms},
-		Enclaves:           self.installation(),
-		ServiceTokens:      self.t3.ServiceTokens(), StatusListener: listeners.status, WarpStatus: &router.WarpStatusState{},
+		// a broker that cannot place its caller launches nothing, and this process has no geo database
+		RegionLookup:  directFixtureRegion{address: proxy.Addr()},
+		Enclaves:      self.installation(),
+		ServiceTokens: self.t3.ServiceTokens(), StatusListener: listeners.status, WarpStatus: &router.WarpStatusState{},
 	}, 0)
 }
 
