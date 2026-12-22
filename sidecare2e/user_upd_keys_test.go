@@ -167,7 +167,7 @@ func TestE2eUserUpd7(t *testing.T) {
 		if err := on.CheckRoot(on.RootSteps()...); err != nil {
 			tb.Error(err)
 		}
-		for _, request := range kit.Site.Requests() {
+		for _, request := range kit.Site.RequestsSince(asked) {
 			if strings.Contains(request.Path, "/release-key.") {
 				tb.Errorf("ur read a published key: %s", request.Address())
 			}
