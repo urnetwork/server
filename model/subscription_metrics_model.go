@@ -228,6 +228,9 @@ type SubscriptionMetricsSnapshot struct {
 	// of the organizer's subscription)
 	FamilyGrantAccounts int64
 	FamilyGrantsStarted map[string]int64
+	// the latest day of the daily free grant that every network got
+	// (free_grant_day_model.go), nil before the first
+	FreeGrantDay *FreeGrantDay
 }
 
 // The subscriptions snapshot's tunables.
@@ -1156,6 +1159,8 @@ func LoadSubscriptionMetricsSnapshotWithSettings(ctx context.Context, now time.T
 				snapshot.UncreditedOldestAgeSeconds[rail] = oldestAgeSeconds
 			}
 		})
+
+		snapshot.FreeGrantDay = latestCompleteFreeGrantDay(ctx, conn)
 	})
 
 	// the revenue, as its own step: a failure there leaves the numbers above

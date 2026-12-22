@@ -12,11 +12,13 @@ import (
 )
 
 // Run the actual serialized body, discard its completion, then let the worker
-// replay that same pending row. A separate task is still a distinct grant.
+// replay that same pending row. A separate task leaves distinctGrants times the
+// expected rows: 2 where another task is another grant, 1 where the grant is the
+// day's, whoever runs it.
 func assertTransferGrantTaskReplay[A, R any](t testing.TB, owner *session.ClientSession,
 	body func(A, *session.ClientSession) (R, error),
 	post func(A, R, *session.ClientSession, server.PgTx) error,
-	args A, kind string, expectedRows int, expectedBytes int64,
+	args A, kind string, expectedRows int, expectedBytes int64, distinctGrants int,
 ) {
 	ctx := owner.Ctx
 	target := task.NewTaskTargetWithPost(body, post)
@@ -61,7 +63,7 @@ func assertTransferGrantTaskReplay[A, R any](t testing.TB, owner *session.Client
 	if _, _, err := target.RunSpecific(ctx, task.GetTasks(ctx, newId)[newId]); err != nil {
 		t.Fatal(kind, "distinct grant failed", err)
 	}
-	verify(2)
+	verify(distinctGrants)
 }
 
 // The Pro grant is keyed by network and cycle (pro_grant_cycle), so neither a
@@ -165,9 +167,8 @@ func TestRecurringGrantTasksDoNotDuplicateCommittedBodyOnReplay(t *testing.T) {
 		owner := session.NewLocalClientSession(ctx, "", nil)
 		defer owner.Cancel()
 		assertTransferGrantTaskReplay(t, owner, RefreshFreeTransferBalances, RefreshFreeTransferBalancesPost,
-			&RefreshFreeTransferBalancesArgs{}, model.GrantKindFree, 4, 400)
-		// one daily grant a network for each of the two runs, the replayed one
-		// and the distinct one
+			&RefreshFreeTransferBalancesArgs{}, model.GrantKindFree, 4, 400, 1)
+		// one daily grant a network, from the first of the three runs
 		for _, id := range []server.Id{freeId, proId, referrerId, refereeId} {
 			server.Db(ctx, func(conn server.PgConn) {
 				var rows int
@@ -175,14 +176,14 @@ func TestRecurringGrantTasksDoNotDuplicateCommittedBodyOnReplay(t *testing.T) {
 				var conferring bool
 				server.Raise(conn.QueryRow(ctx, `SELECT count(*),COALESCE(sum(start_balance_byte_count),0),COALESCE(bool_or(pro OR paid),false)
 					FROM transfer_balance WHERE network_id=$1 AND grant_kind=$2`, id, model.GrantKindFree).Scan(&rows, &total, &conferring))
-				if rows != 2 || total != 200 || conferring {
+				if rows != 1 || total != 100 || conferring {
 					t.Errorf("network %s (pro %t): daily grants rows=%d bytes=%d, pro or paid %t", id, id == proId, rows, total, conferring)
 				}
 			})
 		}
 		assertProCycleGrantTaskReplay(t, owner, proId, 400)
 		assertTransferGrantTaskReplay(t, owner, RefreshReferralTransferBalances, RefreshReferralTransferBalancesPost,
-			&RefreshReferralTransferBalancesArgs{}, model.GrantKindReferral, 2, 500)
+			&RefreshReferralTransferBalancesArgs{}, model.GrantKindReferral, 2, 500, 2)
 	})
 }
 

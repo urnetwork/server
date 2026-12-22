@@ -3285,20 +3285,33 @@ func refreshTransferBalances(opts docopt.Opts) {
 	ctx := context.Background()
 	clientSession := session.NewLocalClientSession(ctx, "0.0.0.0:0", nil)
 
-	// run all three grants (free daily, pro per subscription cycle, referral
-	// period)
-	controller.RefreshFreeTransferBalances(
-		&controller.RefreshFreeTransferBalancesArgs{},
-		clientSession,
-	)
+	// Goes on with, or repairs, what the scheduled runs give; a second run of the
+	// command adds nothing. An extra gift is `balance grant`.
+	//
+	// The day's free grant: go on with a day that stopped, or read a complete
+	// day again and grant what is missing.
+	if day := controller.RefreshFreeTransferBalancesIfIdle(clientSession); day != nil {
+		fmt.Printf(
+			"free grant of %s: %d networks scanned, %d granted, %d repaired\n",
+			day.StartTime.Format(time.DateOnly),
+			day.ScannedCount,
+			day.GrantedCount,
+			day.RepairedCount,
+		)
+	} else {
+		fmt.Printf("free grant: nothing done. The daily run is due, running or waiting for a retry and goes on by itself, or pro.yml has no amount\n")
+	}
+	// the Pro cycles that are due, each once
 	controller.RefreshProCycleTransferBalances(
 		&controller.RefreshProCycleTransferBalancesArgs{},
 		clientSession,
 	)
-	controller.RefreshReferralTransferBalances(
-		&controller.RefreshReferralTransferBalancesArgs{},
-		clientSession,
-	)
+	// the referral grant, only when it ran out and no run is scheduled
+	if controller.RefreshReferralTransferBalancesIfLapsed(clientSession) {
+		fmt.Printf("referral grant: granted a new period\n")
+	} else {
+		fmt.Printf("referral grant: nothing done. The period is granted, a run is scheduled, or pro.yml has no amount\n")
+	}
 }
 
 func modelMigrateProvideMode(opts docopt.Opts) {

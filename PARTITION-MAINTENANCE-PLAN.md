@@ -680,7 +680,8 @@ bound) and §2.4l warns while it holds the horizon.
 | `CloseExpiredContracts` | Keyset pages of 256, one short transaction per contract, cursor checkpoint | seconds per page | paged (the model) |
 | `RemoveCompletedContracts`, orphan sweeps, close-evidence retention, net-escrow reconcile, flush and settlement chains, client reap, rollups, `TaskCleanup`, audit retention | 1k-50k-row batches, each committed | seconds per batch | paged |
 | `RemoveOldClientLocationReliabilities` | One unbatched DELETE on the 132 GB table, MaxTime 2 min | under its MaxTime | fits (Part B batches it) |
-| `RefreshFreeTransferBalances`, `SweepProviderAuditEvents`, `DeriveLocations` ingest cursors, `RebuildPointsLeaderboard`, `ExportStats` | One transaction or statement each | 60-80 s (`ExportStats`); the others unmeasured, estimated minutes | fits; §2.4l shows any that do not |
+| `RefreshFreeTransferBalances`, `CheckFreeTransferBalances`, `refresh-transfer-balances` (free grant) | Pages of 5,000 networks, one transaction per page, the day's cursor in `transfer_balance_grant_progress` (until 12-22 one transaction for the whole day, which ran past 20 minutes) | seconds per page | paged |
+| `SweepProviderAuditEvents`, `DeriveLocations` ingest cursors, `RebuildPointsLeaderboard`, `ExportStats` | One transaction or statement each | 60-80 s (`ExportStats`); the others unmeasured, estimated minutes | fits; §2.4l shows any that do not |
 | Tasks with MaxTime of 15 minutes or less; claims, heartbeats, startup scheduling | Bounded by deadline-derived statement timeouts | seconds | fits |
 | stmonitor | Its own observer role, 60 s budgets | under 60 s | fits; not an application role |
 | `db migrate` | One transaction per SQL migration; online migrations' concurrent builds; code migrations | seconds; a concurrent build on a large table takes hours | online migrations exempted per session; a long SQL migration starts with `SET LOCAL transaction_timeout = 0` |

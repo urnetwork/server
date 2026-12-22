@@ -150,6 +150,9 @@ func TestAddRefreshTransferBalanceRecordsGrantKind(t *testing.T) {
 
 		connect.AssertEqual(t, AddRefreshTransferBalance(ctx, freeNetworkId), nil)
 		connect.AssertEqual(t, AddRefreshTransferBalance(ctx, proNetworkId), nil)
+		// a second refresh adds nothing
+		connect.AssertEqual(t, AddRefreshTransferBalance(ctx, freeNetworkId), nil)
+		connect.AssertEqual(t, AddRefreshTransferBalance(ctx, proNetworkId), nil)
 
 		freeTransferBalances := model.GetActiveTransferBalances(ctx, freeNetworkId)
 		connect.AssertEqual(t, len(freeTransferBalances), 1)

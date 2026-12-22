@@ -90,6 +90,26 @@ func claimTransferGrantRunInTx(ctx context.Context, tx server.PgTx, kind GrantKi
 	return result.RowsAffected() == 1
 }
 
+// HasTransferGrantRun reports whether a recorded run of the kind granted a window
+// that contains now.
+func HasTransferGrantRun(ctx context.Context, kind GrantKind, now time.Time) (exists bool) {
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(
+			ctx,
+			`
+				SELECT EXISTS (
+					SELECT 1
+					FROM transfer_balance_grant_run
+					WHERE grant_kind = $1 AND start_time <= $2 AND $2 < end_time
+				)
+			`,
+			kind,
+			now,
+		).Scan(&exists))
+	})
+	return
+}
+
 // How long a grant of the kind stays valid past the end of its period, i.e. its
 // overlap with the next grant of the kind. false for no kind or a kind this binary
 // does not know.

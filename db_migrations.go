@@ -12542,6 +12542,13 @@ var migrations = []any{
 	// bound. The running release never reads it. Apply before deploying the
 	// taskworker that writes and reads it.
 	newSqlMigration(clientReliabilityLatencyShareSchemaSql),
+
+	// The daily free grant's progress (transfer_balance_grant_progress_schema.go,
+	// model/free_grant_day_model.go): one new empty table, created only when
+	// absent, under a five-second lock bound. Nothing existing is locked or
+	// rewritten, and the running release never reads it. Apply before deploying
+	// the taskworker that grants the day in batches.
+	newSqlMigration(transferBalanceGrantProgressSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

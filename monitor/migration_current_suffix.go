@@ -1286,6 +1286,8 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// agent sign-up, agent keys, per-key day usage, x402 purchases and x402
 		// Team periods, versioned by its position
 		[]snMainnetMigrationContract{agentAccountsMigrationContract()},
+		// the daily free grant's progress, versioned by its position
+		[]snMainnetMigrationContract{transferBalanceGrantProgressMigrationContract()},
 	))
 })
 

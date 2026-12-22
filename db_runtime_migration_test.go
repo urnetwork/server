@@ -174,13 +174,17 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // (client_reliability_latency_share_schema.go): a nullable column on
 // client_reliability that the taskworker that ships with it writes on every
 // reliability drain of a treated subnet and every reliability sum reads; a
-// head without it fails those statements, so it takes no allowance. Binaries
-// require the full head 1079. Pinned to this list: whoever appends migration
-// 1080 updates this test, and decides there whether binaries with it run
-// against a head without it.
+// head without it fails those statements, so it takes no allowance. Then the
+// daily free grant's progress, 1080
+// (transfer_balance_grant_progress_schema.go): a new empty table that the
+// taskworker that ships with it reads and writes on every batch of the daily
+// free grant; a head without it grants no network its day, so it takes no
+// allowance. Binaries require the full head 1080. Pinned to this list: whoever
+// appends migration 1081 updates this test, and decides there whether binaries
+// with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1079 || required != 1079 {
-		t.Fatalf("%d migrations require head %d, want 1079 requiring 1079", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1080 || required != 1080 {
+		t.Fatalf("%d migrations require head %d, want 1080 requiring 1080", count, required)
 	}
 }
 
