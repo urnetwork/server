@@ -249,6 +249,9 @@ user stack default sidecare2e TestE2eUserTool3ChangedPassword
 user stack default sidecare2e TestE2eUserTool3ReadOnlyCalendar
 user stack default sidecare2e TestE2eUserTool3TwoDevicesApprove
 user stack default sidecare2e TestE2eUserTool4
+user stack default sidecare2e TestE2eUserTool4Enclave
+user stack default sidecare2e TestE2eUserTool4PartialGrant
+user stack default sidecare2e TestE2eUserTool4RotationAnswerLost
 user stack hosted sidecare2e TestE2eUserTeam6
 user stack default sidecare2e TestE2eUserTier16
 user stack default sidecare2e TestE2eUserTier17
