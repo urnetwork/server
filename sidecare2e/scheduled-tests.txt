@@ -3,6 +3,7 @@
 # Qualified user variants use cadence user, leg stack, the named variant, and package sidecare2e.
 nightly stack - sidecare2e TestE2eEveryHostRunsInOneProcessAndStopsClean
 nightly stack - sidecare2e TestE2eWorldSmokeUnderTheContractGate
+nightly stack - sidecare2e TestE2eWorldGitHost
 nightly stack - sidecare2e TestE2eControlPlaneConcurrencyQuota
 
 # Package coverage for the API, controllers, worker, and block hosts.
@@ -52,16 +53,20 @@ user stack hosted sidecare2e TestE2eUserTeam4
 user stack hosted sidecare2e TestE2eUserFind1
 user stack hosted sidecare2e TestE2eUserNet1
 user stack hosted sidecare2e TestE2eUserStore1
+user stack store sidecare2e TestE2eUserStore1 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserStore1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBot1
 user stack recorded sidecare2e TestE2eUserGate1
 user stack hosted sidecare2e TestE2eUserMail1
 user stack hosted sidecare2e TestE2eUserStart2
+user stack store sidecare2e TestE2eUserStart2 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserRec2
 user stack hosted sidecare2e TestE2eUserMail4
 user stack hosted sidecare2e TestE2eUserWeb1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam1
 user stack hosted sidecare2e TestE2eUserTeam5
 user stack hosted sidecare2e TestE2eUserStart1
+user stack island sidecare2e TestE2eUserStart1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserRec3
 user stack default sidecare2e TestE2eUserPay1
 user stack hosted sidecare2e TestE2eUserLife5
@@ -117,7 +122,26 @@ user stack hosted sidecare2e TestE2eUserNet4
 user stack hosted sidecare2e TestE2eUserStore4
 user stack default sidecare2e TestE2eUserPay4
 user stack default sidecare2e TestE2eUserPay5
+user stack default sidecare2e TestE2eUserPay6
+user stack default sidecare2e TestE2eUserPay7
 user stack hosted sidecare2e TestE2eUserStore5 tags=sidecar_native_s5,sidecar_page_console
 user stack fixture sidecare2e TestE2eUserNet5
 user stack default sidecare2e TestE2eUserModel6
 user stack hosted sidecare2e TestE2eUserTeam6
+user stack default sidecare2e TestE2eUserCache11
+user stack default sidecare2e TestE2eUserCache12
+user stack default sidecare2e TestE2eUserCache13
+user stack default sidecare2e TestE2eUserCache14
+user stack default sidecare2e TestE2eUserCache15
+user stack hosted sidecare2e TestE2eUserFl1
+user stack hosted sidecare2e TestE2eUserFl2
+user stack hosted sidecare2e TestE2eUserFl3
+user stack hosted sidecare2e TestE2eUserFl4
+user stack hosted sidecare2e TestE2eUserFl5
+user stack default sidecare2e TestE2eUserIrev1
+user stack default sidecare2e TestE2eUserIrev2
+user stack default sidecare2e TestE2eUserIrev3
+user stack default sidecare2e TestE2eUserIrev4
+user stack default sidecare2e TestE2eUserIrev5
+user stack default sidecare2e TestE2eUserIrev6
+user stack default sidecare2e TestE2eUserCache6

@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -57,6 +56,7 @@ func TestE2eUserStart7(t *testing.T) {
 
 // Exercises the one laptop's actual native network selection, desktop search and signed logout.
 func runUserStartSelection(t *testing.T, verifyRestartWrite bool, qualification *userStart7Qualification) {
+	closing := newCaseClose(t, "START-7", nil)
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
 	if binary == "" {
 		t.Skip("set " + nativePublicTlsBinaryEnv + " to the private fixture's ur binary")
@@ -64,10 +64,7 @@ func runUserStartSelection(t *testing.T, verifyRestartWrite bool, qualification 
 	if !filepath.IsAbs(binary) {
 		t.Fatal(nativePublicTlsBinaryEnv + " must be an absolute path")
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&(net.FlagLoopback|net.FlagUp) != net.FlagLoopback|net.FlagUp {
-		t.Fatal("the native fixture requires a namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "the native fixture")
 	hosts, err := sidecar.SidecarHostListV1()
 	if err != nil {
 		t.Fatal(err)
@@ -97,6 +94,7 @@ func runUserStartSelection(t *testing.T, verifyRestartWrite bool, qualification 
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
+		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
@@ -380,6 +378,50 @@ func runUserStartSelection(t *testing.T, verifyRestartWrite bool, qualification 
 		if qualification != nil {
 			qualification.finish(t, world)
 		}
+
+		capture := world.T3().Net().Capture()
+		closing.Plant(capture, "personal note", personalTerm)
+		closing.Plant(capture, "personal note's update", personalUpdateTerm)
+		closing.Plant(capture, "work notes", workTerm)
+		screens := closing.Screens()
+		screens.Reads("Cleo's work device", "work notes", func(ctx context.Context) (string, error) {
+			var content bytes.Buffer
+			_, err := workReader.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &content)
+			return content.String(), err
+		})
+		screens.Says("Cleo's work device", "work notes", workBody)
+		screens.Showed("Cleo's laptop", "work logout", logout)
+		screens.Says("Cleo's laptop", "work logout", "logged out")
+		personalFiles := []*caseRepoFile{{repo: personalRepo, path: path, versions: []*caseFileWrite{
+			{"Cleo's desktop", len(personalBody)}, {"Cleo's desktop", len(personalUpdate)},
+		}}}
+		workFiles := []*caseRepoFile{{repo: workReader, path: path, versions: []*caseFileWrite{{"Ana's laptop", len(workBody)}}}}
+		if verifyRestartWrite {
+			// The restarted laptop's note is measured by the version it left: the text is the step's own.
+			personalFiles = append(personalFiles, &caseRepoFile{repo: personalRepo, path: restartedPath,
+				versions: []*caseFileWrite{{"Cleo's laptop", 1}}})
+			workFiles = append(workFiles, &caseRepoFile{repo: workReader, path: restartedPath,
+				versions: []*caseFileWrite{{"Ana's laptop", len(workAfterStop)}}})
+		}
+		closing.expect(&caseNetwork{
+			network: personal.T3Network, client: personal.Owner().Follower().Client(),
+			deviceNames: map[sidecar.Id]string{personalSigner: "Cleo's desktop", personalBinding.SidecarId: "Cleo's laptop"},
+			files:       personalFiles,
+			statements: []string{
+				"repo_create by Cleo's desktop", "repo_grant by Cleo's desktop", "sidecar_admit by Cleo's desktop",
+			},
+		}, &caseNetwork{
+			network: work.T3Network, client: workConfig,
+			deviceNames: map[sidecar.Id]string{
+				workSigner: "Ana's laptop", workReaderCore.Identity().SidecarId: "Cleo's work device", workBinding.SidecarId: "Cleo's laptop",
+			},
+			files: workFiles,
+			statements: []string{
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop", "repo_create by Ana's laptop", "repo_grant by Ana's laptop",
+				"sidecar_admit by Cleo's work device", "sidecar_revoke by Cleo's laptop",
+			},
+		})
+		closing.finish(ctx, t)
 	})
 }
 
@@ -768,29 +810,35 @@ func enrollUserStartSelectionNetwork(ctx context.Context, t testing.TB, native *
 	if enrollmentErr != nil {
 		t.Fatalf("enroll Cleo's laptop in %s: %v", network.Name, enrollmentErr)
 	}
+	return readUserStartSelectionBinding(enrollCtx, t, native, network.NetworkId, network.Name)
+}
+
+// The signed binding the API holds for the device a native `ur` says it is in the network.
+func readUserStartSelectionBinding(ctx context.Context, t testing.TB, native *s5NativeUr, networkId server.Id, name string) *sidecar.SidecarIdentityBinding {
+	t.Helper()
 	var deviceId sidecar.Id
-	if err := s5Wait(enrollCtx, func() error {
-		status, err := readUserStartSelectionNetworks(enrollCtx, native)
+	if err := s5Wait(ctx, func() error {
+		status, err := readUserStartSelectionNetworks(ctx, native)
 		if err != nil {
 			return err
 		}
 		for _, entry := range status {
-			if entry.NetworkId == sidecar.Id(network.NetworkId) && entry.SidecarId != nil {
+			if entry.NetworkId == sidecar.Id(networkId) && entry.SidecarId != nil {
 				deviceId = *entry.SidecarId
 				return nil
 			}
 		}
-		return fmt.Errorf("native status has no device for %s", network.Name)
+		return fmt.Errorf("native status has no device for %s", name)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	bound := model.GetSidecarIdentity(ctx, network.NetworkId, server.Id(deviceId), 0)
+	bound := model.GetSidecarIdentity(ctx, networkId, server.Id(deviceId), 0)
 	if bound == nil {
-		t.Fatalf("the API holds no durable binding for Cleo's native %s device", network.Name)
+		t.Fatalf("the API holds no durable binding for the native %s device", name)
 	}
 	binding, err := sidecar.VerifySidecarIdentityBinding(bound.Binding)
-	if err != nil || binding == nil || binding.SidecarId != deviceId || binding.NetworkId != sidecar.Id(network.NetworkId) {
-		t.Fatalf("Cleo's native %s binding did not verify: %v", network.Name, err)
+	if err != nil || binding == nil || binding.SidecarId != deviceId || binding.NetworkId != sidecar.Id(networkId) {
+		t.Fatalf("the native %s binding did not verify: %v", name, err)
 	}
 	return binding
 }

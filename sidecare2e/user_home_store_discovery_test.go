@@ -29,10 +29,7 @@ import (
 // An enrolled tablet discovers and reads from the same NAS registration that
 // accepted the laptop's sealed object before the tablet existed.
 func TestE2eUserHome3LateTabletDiscoversPrivateHolder(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the private tablet discovery fixture requires a namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "the private tablet discovery fixture")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.T3 = sidecart3.DefaultT3WorldSettings()

@@ -1,12 +1,16 @@
 import json
+import re
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from run import SEED_LIMIT, USER_TESTS, package_plan, shard_plan, user_inventory, user_plan, verify_events
+from run import SEED_LIMIT, USER_TESTS, WALL_MINUTES, package_plan, phase_minutes, run_package, shard_plan
+from run import source_revisions, source_tips
 from run import test_selection as select_tests
+from run import user_inventory, user_plan, verify_events
 
 
 class UserQualificationTest(unittest.TestCase):
@@ -124,6 +128,88 @@ class UserQualificationTest(unittest.TestCase):
                 store, = user_plan(options, "go", "example.test", users, qualified, 42)
                 self.assertIn("unavailable", store)
                 self.assertNotIn("command", store)
+
+    def test_an_also_case_runs_under_its_planned_case(self):
+        users = user_inventory(USER_TESTS)
+        with tempfile.TemporaryDirectory() as directory:
+            schedule = Path(directory) / "scheduled-tests.txt"
+            with patch("run.SCHEDULED_TESTS", schedule):
+                schedule.write_text("user stack hosted sidecare2e TestE2eUserBot1\n"
+                                    "user stack hosted sidecare2e TestE2eUserBot1LostPhone\n"
+                                    "user stack default sidecare2e TestE2eUserBot10LostPhone\n", encoding="utf-8")
+                _, qualified = select_tests("smoke", users)
+                options = SimpleNamespace(mode="nightly", leg="stack", test=None, variant=None)
+                phases = [phase for phase in user_plan(options, "go", "example.test", users, qualified, 42) if "command" in phase]
+                self.assertEqual({("BOT-1", "TestE2eUserBot1"), ("BOT-1", "TestE2eUserBot1LostPhone"),
+                                  ("BOT-10", "TestE2eUserBot10LostPhone")},
+                                 {(phase["case"], phase["required"][0]) for phase in phases})
+                options = SimpleNamespace(mode="smoke", leg=None, test=None, variant=None)
+                smoke = [phase["required"][0] for phase in user_plan(options, "go", "example.test", users, qualified, 42)]
+                self.assertIn("TestE2eUserBot1", smoke)
+                self.assertNotIn("TestE2eUserBot1LostPhone", smoke)
+                for name in ("TestE2eUserBot1lostphone", "TestE2eUserBot1_LostPhone", "TestE2eUserUnplanned1"):
+                    schedule.write_text(f"user stack hosted sidecare2e {name}\n", encoding="utf-8")
+                    with self.subTest(name=name), self.assertRaises(ValueError):
+                        select_tests("smoke", users)
+
+    def test_the_checked_in_schedule_is_valid(self):
+        users = user_inventory(USER_TESTS)
+        for mode in WALL_MINUTES:
+            with self.subTest(mode=mode):
+                self.assertTrue(select_tests(mode, users)[1])
+
+    def test_a_phase_that_cannot_run_takes_none_of_a_shards_time(self):
+        plan = [{"minutes": 10, "unavailable": "no"}, {"minutes": 10}, {"minutes": 10, "unavailable": "no"}, {"minutes": 5},
+                {"minutes": 5}]
+        shards = [shard_plan(plan, (index, 2)) for index in (1, 2)]
+        self.assertEqual([10, 10], [sum(map(phase_minutes, shard)) for shard in shards])
+        self.assertEqual(len(plan), sum(map(len, shards)))
+
+    def test_a_skip_or_a_failure_names_its_reason(self):
+        for action, output, reason in (
+                ("skip", "    user_enclave_test.go:9: requires a cloud account\n", "skipped: requires a cloud account"),
+                ("fail", "    test_util.go:15: no reply reached the shop\n", "failed: no reply reached the shop"),
+                ("fail", "panic: the world did not close\n", "failed: panic: the world did not close")):
+            events = [self.event("start"), self.event("run", Test=self.name),
+                      self.event("output", Test=self.name, Output=output),
+                      self.event("output", Test=self.name, Output=f"--- {action.upper()}: {self.name} (0.00s)\n"),
+                      self.event(action, Test=self.name), self.event("pass")]
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as directory:
+                log = Path(directory) / "events.jsonl"
+                log.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
+                _, _, problems, _ = verify_events(log, self.package, [self.name])
+                self.assertEqual(f"{self.name} {reason}", problems[0])
+
+    def test_the_launcher_keeps_the_walls_shards_are_planned_for(self):
+        launcher = USER_TESTS.parent.parent / "sidecar-e2e.sh"
+        units = {"m": 1, "h": 60}
+        walls = {mode: int(count) * units[unit] for mode, count, unit in
+                 re.findall(r"^ +(\w+)\) deadline=([0-9]+)([mh]) ;;$", launcher.read_text(encoding="utf-8"), re.M)}
+        self.assertEqual(WALL_MINUTES, walls)
+
+    def test_an_archive_pin_keeps_the_state_of_its_checkout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory).resolve()
+            for name in ("server", "connect", "sdk", "sidecar"):
+                (workspace / name).mkdir()
+            revision = "a" * 40
+            (workspace / "pins.tsv").write_text(f"connect\t{revision}\tclean\nsdk\t{revision}\tmodified\n"
+                                                f"sidecar\t{revision}\n", encoding="utf-8")
+            checkouts = [workspace / name for name in ("connect", "sdk", "sidecar")]
+            with patch("run.Path.cwd", return_value=workspace / "server"):
+                receipts = {Path(path).name: receipt for path, receipt in source_revisions(checkouts).items()}
+        pin = {"revision": revision, "source": "archive pin"}
+        self.assertEqual({"connect": {**pin, "modified": False}, "sdk": {**pin, "modified": True}, "sidecar": pin}, receipts)
+
+    def test_gives_each_test_the_repo_tips_it_replays_from(self):
+        tips = source_tips({"/work/server": {"revision": "a" * 40, "source": "git", "modified": True},
+                            "/work/sidecar": {"revision": "b" * 40, "source": "archive pin"}, "/work/connect": {}})
+        self.assertEqual("connect@unknown server@{}+modified sidecar@{}".format("a" * 40, "b" * 40), tips)
+        phase = {"log_prefix": "tips", "package": self.package, "required": [], "environment": {"SIDECAR_E2E_SEED": "42"},
+                 "command": [sys.executable, "-c", "import os; print(os.environ['SIDECAR_E2E_TIPS'], os.environ['SIDECAR_E2E_SEED'])"]}
+        with tempfile.TemporaryDirectory() as directory:
+            run_package(Path(directory), phase, tips)
+            self.assertEqual(tips + " 42\n", (Path(directory) / "tips.jsonl").read_text(encoding="utf-8"))
 
     def test_rejects_malformed_user_tag_qualifiers(self):
         users = user_inventory(USER_TESTS)

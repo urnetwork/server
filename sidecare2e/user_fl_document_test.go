@@ -1,6 +1,6 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// FL-4 reads a signed file, its current index hit and a mail message through the same running relay.
+// FL-4 reads a signed file and its current index hit through each session's relay.
 package sidecare2e
 
 import (
@@ -15,19 +15,19 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 )
 
-// The same arguments are used before binding a process, on the gateway and after revocation.
+// One document and the same two calls for it, whichever session makes them.
 type userFlDocument struct {
 	networkId sidecar.Id
 	repoId    sidecar.Id
 	signerId  sidecar.Id
 	text      string
 	write     *sidecar.EvsWriteResult
-	read      map[string]any
-	search    map[string]any
+	read      *userFlToolCall
+	search    *userFlToolCall
 }
 
 // The writer and local indexer belong to the enrolled device running the relay. Only this new repo is searched.
-func newUserFlDocument(t testing.TB, ctx context.Context, world *World, network *WorldNetwork) *userFlDocument {
+func newUserFlDocument(t testing.TB, ctx context.Context, world *World, network *WorldNetwork, text string) *userFlDocument {
 	t.Helper()
 	owner := network.Owner()
 	repoId, err := network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
@@ -47,7 +47,6 @@ func newUserFlDocument(t testing.TB, ctx context.Context, world *World, network 
 		t.Fatal(err)
 	}
 	const path = "room.txt"
-	const text = "Harpsichord rehearsal in the east hall"
 	repo := writer.Repo(repoId)
 	write, err := repo.Write(ctx, &sidecar.EvsWriteArgs{
 		Path: path, Content: strings.NewReader(text), Size: int64(len(text)), Versioning: sidecar.EvsVersioningOn,
@@ -75,15 +74,15 @@ func newUserFlDocument(t testing.TB, ctx context.Context, world *World, network 
 	})
 	return &userFlDocument{
 		networkId: network.NetworkId, repoId: repoId, signerId: signerId, text: text, write: write,
-		read: map[string]any{"repo": repoId.String(), "path": path},
-		search: map[string]any{
+		read: &userFlToolCall{name: "evs_read", args: map[string]any{"repo": repoId.String(), "path": path}},
+		search: &userFlToolCall{name: "search", args: map[string]any{
 			"query": "harpsichord", "scope": "repo", "repos": []string{repoId.String()}, "latest": true, "verify": "local", "wait_ms": 3000,
-		},
+		}},
 	}
 }
 
 // A credential refusal, a miss, an incomplete index or a hit for another ref all fail the positive control.
-func (self *userFlDocument) check(t testing.TB, ctx context.Context, session *userEnc3McpRelay, other string) {
+func (self *userFlDocument) check(t testing.TB, session *userFlSession) {
 	t.Helper()
 	var read struct {
 		Trust mcp.McpTrust
@@ -93,12 +92,12 @@ func (self *userFlDocument) check(t testing.TB, ctx context.Context, session *us
 			SignerId string `json:"signer_id"`
 		}
 	}
-	userEnc3McpResult(ctx, t, session, "evs_read", self.read, other, &read)
+	session.toolAnswer(t, self.read, &read)
 	if read.Trust != mcp.McpTrustOwn || read.Data.Content != self.text || read.Data.Version != self.write.PathVersion || read.Data.SignerId != self.signerId.String() {
 		t.Fatal("the enrolled device's signed file is missing")
 	}
 	var search struct{ Data sidecar.SearchToolResult }
-	userEnc3McpResult(ctx, t, session, "search", self.search, other, &search)
+	session.toolAnswer(t, self.search, &search)
 	result := &search.Data
 	if !result.Status.Complete || result.Status.TooBroad || len(result.Hits) != 1 {
 		t.Fatal("the signed search did not yield one hit")
@@ -106,7 +105,7 @@ func (self *userFlDocument) check(t testing.TB, ctx context.Context, session *us
 	hit := result.Hits[0]
 	if hit == nil || hit.Stub || hit.Network != self.networkId.String() || hit.RepoId != self.repoId.String() ||
 		hit.Ref == "" || hit.Source != "index" || hit.Indexer != "" || hit.Match != "confirmed" || hit.Version != self.write.PathVersion ||
-		hit.Open == nil || hit.Open.Tool != "evs_read" || hit.Open.Arguments["path"] != self.read["path"] || len(hit.Doc.Key) != 32 {
+		hit.Open == nil || hit.Open.Tool != "evs_read" || hit.Open.Arguments["path"] != self.read.args["path"] || len(hit.Doc.Key) != 32 {
 		t.Fatal("the search hit did not open the same verified local version")
 	}
 	for _, row := range result.Coverage {
@@ -118,7 +117,7 @@ func (self *userFlDocument) check(t testing.TB, ctx context.Context, session *us
 }
 
 // The ordinary W grant still works without a gateway handle. Verify the committed push on the other admitted device.
-func checkUserFlWrite(t testing.TB, ctx context.Context, world *World, session *userEnc3McpRelay, network *WorldNetwork, other string) {
+func checkUserFlWrite(t testing.TB, ctx context.Context, world *World, session *userFlSession, network *WorldNetwork) {
 	t.Helper()
 	repoId, err := network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 	if err != nil {
@@ -134,9 +133,9 @@ func checkUserFlWrite(t testing.TB, ctx context.Context, world *World, session *
 			PushId  string `json:"push_id"`
 		}
 	}
-	userEnc3McpResult(ctx, t, session, "evs_write", map[string]any{
+	session.toolAnswer(t, &userFlToolCall{name: "evs_write", args: map[string]any{
 		"repo": repoId.String(), "path": path, "content": text, "base_version": 0,
-	}, other, &wrote)
+	}}, &wrote)
 	pushId, err := sidecar.ParseId(wrote.Data.PushId)
 	if err != nil || pushId == (sidecar.Id{}) || wrote.Data.Status != "written" || wrote.Data.Version != 1 {
 		t.Fatal("the read floor interfered with an authorized independent write")

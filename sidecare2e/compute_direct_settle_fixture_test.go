@@ -1,0 +1,303 @@
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// CTEST-M12-07's callers whose settlements take the shipped path. The device's
+// keeper posts each receipt to the broker's settle route. The broker prices it,
+// charges the ledger and forgets the call, with nothing delivered by hand.
+
+package sidecare2e
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
+	computeledger "github.com/urnetwork/sidecar/controller"
+	computemodel "github.com/urnetwork/sidecar/model"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+
+	"github.com/urnetwork/server/core"
+	"github.com/urnetwork/server/sidecarhost"
+	"github.com/urnetwork/server/sidecart3"
+)
+
+// The broker's settle route through the caller's own authenticated client, which exists only once its router does.
+type directSettleRoute struct {
+	client  atomic.Pointer[sidecar.ComputeServiceClient]
+	limit   int
+	refused atomic.Int64
+}
+
+// See sidecar.InferDirectSettleBroker.
+func (self *directSettleRoute) Settle(ctx context.Context, request *protocol.InferSettleRequest) (*protocol.InferSettleAnswer, error) {
+	client := self.client.Load()
+	if client == nil {
+		return nil, errors.New("the settling caller has no broker client yet")
+	}
+	answer := &protocol.InferSettleAnswer{}
+	if err := client.Post(ctx, "/v1/infer/settle", request, answer, self.limit); err != nil {
+		self.refused.Add(1)
+		return nil, err
+	}
+	return answer, nil
+}
+
+// Records each call the device kept and the charge its first settlement answered, beside the shipped keeper.
+type directSettledEvents struct {
+	directFixtureEvents
+	keeper *sidecar.InferDirectSettlementKeeper
+
+	chargeLock sync.Mutex
+	charges    map[sidecar.Id]*sidecar.InferDirectCharge
+}
+
+// See sidecar.InferDirectSettlement.
+func (self *directSettledEvents) Keep(ctx context.Context, call *sidecar.InferDirectCall) *sidecar.InferDirectCharge {
+	self.directFixtureEvents.Keep(ctx, call)
+	charge := self.keeper.Keep(ctx, call)
+	self.chargeLock.Lock()
+	defer self.chargeLock.Unlock()
+	self.charges[call.OpKey] = charge
+	return charge
+}
+
+// What the device was shown for the call of opKey, nil where the broker had not settled it by the call's end.
+func (self *directSettledEvents) charge(opKey sidecar.Id) *sidecar.InferDirectCharge {
+	self.chargeLock.Lock()
+	defer self.chargeLock.Unlock()
+	return self.charges[opKey]
+}
+
+// An enrolled device whose direct calls settle themselves.
+type directSettledCaller struct {
+	*directComputeCaller
+	events *directSettledEvents
+	route  *directSettleRoute
+	// Moves the keeper's retries, which no real minute paces.
+	retry *sidecartest.FakeClock
+}
+
+// One agent of a settling caller, with the run its calls name.
+type directSettledAgent struct {
+	caller  *directSettledCaller
+	agentId sidecar.Id
+	runId   sidecar.Id
+}
+
+// Runs a case whose broker, ledger and provider share one clock, so an operation starts and settles on it.
+func runComputeDirectSettledCase(t *testing.T, run func(context.Context, *directComputeWorld)) {
+	t.Helper()
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ledger := newComputeLedgerWorld(t)
+		defer ledger.Close()
+		ctx, cancel := ledger.StepContext(t.Context(), 5*time.Minute)
+		defer cancel()
+		run(ctx, newDirectComputeWorldWithClock(t, ctx, ledger, &directFixtureClock{schedule: ledger.clock, scheduleStart: ledger.clock.Now()}))
+	})
+}
+
+// The settlement request the shipped keeper sends for call, which a case repeats by hand.
+func directSettleRequest(call *sidecar.InferDirectCall) *protocol.InferSettleRequest {
+	return &protocol.InferSettleRequest{
+		Model: call.Name, CatalogVersion: call.CatalogVersion, RequestId: call.RequestId.Bytes(), OpKey: call.OpKey.Bytes(),
+		Nonce: call.Nonce, BodySha256: call.BodySha256, SettlementTag: call.SettlementTag, SettlementEpoch: call.SettlementEpoch,
+		Receipt: call.Receipt,
+	}
+}
+
+// Enrolls a funded network whose devices all confirmed the provider's disclosure and settle through the broker.
+func (self *directComputeWorld) addSettledCallers(ctx context.Context, name string, count int) []*directSettledCaller {
+	self.t.Helper()
+	callers := make([]*directSettledCaller, 0, count)
+	for _, caller := range self.addCallers(ctx, name, count) {
+		settled := self.attachSettledCaller(ctx, caller)
+		self.confirmDirect(ctx, settled.directComputeCaller)
+		callers = append(callers, settled)
+	}
+	return callers
+}
+
+// Gives an enrolled caller a second router over the same policy, whose settlement is the shipped keeper.
+func (self *directComputeWorld) attachSettledCaller(ctx context.Context, caller *directComputeCaller) *directSettledCaller {
+	self.t.Helper()
+	device := caller.device.Sidecar()
+	settings := caller.device.Settings.Infer
+	route := &directSettleRoute{limit: settings.DirectSettleAnswerMaxByteCount}
+	retry := sidecartest.NewFakeClock(self.clock.Now())
+	keeperCtx, stopKeeper := context.WithCancel(self.t3.Context())
+	self.closes = append(self.closes, stopKeeper)
+	keeper, err := sidecar.NewInferDirectSettlementKeeper(keeperCtx, &sidecar.InferDirectSettlementKeeperArgs{
+		Settings: settings, Broker: route, Clock: retry,
+	})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	events := &directSettledEvents{keeper: keeper, charges: map[sidecar.Id]*sidecar.InferDirectCharge{}}
+	infer, err := sidecar.NewEnrolledDirectInferForTest(&sidecar.EnrolledDirectInferTestArgs{
+		Device: device, Policy: caller.policyDevice.Gate, PolicyStore: caller.policyDevice.Store, BrokerHttp: self.apiClient(),
+		Egress: caller.egress, ProviderRoots: self.provider.RootCAs(), Settlement: events, Reporter: events,
+		Marks: directFixtureMarks{device: device},
+	})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	route.client.Store(infer.Broker)
+	return &directSettledCaller{
+		directComputeCaller: &directComputeCaller{
+			device: caller.device, EnrolledDirectInferTest: infer, keeps: &events.directFixtureEvents,
+			policyDevice: caller.policyDevice, egress: caller.egress,
+		},
+		events: events, route: route, retry: retry,
+	}
+}
+
+// Names a new agent of the device and the run it works in.
+func (self *directSettledCaller) newAgent(ctx context.Context) (*directSettledAgent, error) {
+	agent := &directSettledAgent{caller: self, agentId: sidecar.NewId(), runId: sidecar.NewId()}
+	runs, err := self.device.Sidecar().Runs()
+	if err != nil {
+		return nil, err
+	}
+	if err := runs.Create(ctx, &sidecar.RunFile{RunId: agent.runId, Harness: "compute-direct"}); err != nil {
+		return nil, err
+	}
+	return agent, nil
+}
+
+// One of the agent's calls to the fixture's declared model.
+func (self *directSettledAgent) call(ctx context.Context) directFixtureResult {
+	request := directFixtureRequest()
+	request.RunId, request.AgentId = &self.runId, &self.agentId
+	return callDirect(ctx, self.caller.directComputeCaller, request)
+}
+
+// The enrolled device's network.
+func (self *directSettledCaller) networkId() sidecar.Id {
+	return self.device.Sidecar().Identity().NetworkId
+}
+
+// Budget lines by who a call is for. The broker reads only the default agent and device budgets itself; a member's cap
+// is a policy budget (C§16.4), which reaches the ledger through these lines.
+type directBudgetCaps struct {
+	agentNanoUsd  int64
+	deviceNanoUsd int64
+	memberNanoUsd int64
+}
+
+// The day's lines binding one call.
+func (self *directBudgetCaps) lines(subjects *computeledger.ComputeBudgetSubjects) []*computemodel.ComputeBudgetLine {
+	lines := []*computemodel.ComputeBudgetLine{}
+	add := func(subjectId *sidecar.Id, budget string, capNanoUsd int64) {
+		if subjectId != nil {
+			lines = append(lines, &computemodel.ComputeBudgetLine{
+				SubjectId: *subjectId, Budget: budget, Period: computemodel.ComputeBudgetPeriodDay, CapNanoUsd: capNanoUsd,
+			})
+		}
+	}
+	add(subjects.AgentId, computemodel.ComputeBudgetAgent, self.agentNanoUsd)
+	add(&subjects.SidecarId, computemodel.ComputeBudgetCeiling, self.deviceNanoUsd)
+	add(subjects.MemberId, "member", self.memberNanoUsd)
+	return lines
+}
+
+// What one subject was charged and still has reserved today, as the projection counts it.
+func (self *directComputeWorld) budgetCount(ctx context.Context, networkId sidecar.Id, subjectId sidecar.Id, budget string) (charged int64, reserved int64) {
+	self.t.Helper()
+	redis, err := self.env.Redis()
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	day, err := computemodel.ComputeBudgetPeriodField(computemodel.ComputeBudgetPeriodDay, self.computeLedgerWorld.clock.Now())
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	read := func(prefix string) int64 {
+		value, found, err := redis.HashGet(ctx, computemodel.ComputeBudgetKey(networkId, subjectId), prefix+budget+":"+day)
+		if err != nil {
+			self.t.Fatal(err)
+		}
+		if !found {
+			return 0
+		}
+		count := int64(0)
+		if _, err := fmt.Sscan(string(value), &count); err != nil {
+			self.t.Fatalf("read the %s counter %q: %v", budget, value, err)
+		}
+		return count
+	}
+	return read("c:"), read("r:")
+}
+
+// The minute job over the broker's stores, provider and public keys, on a taskworker whose clock has already reached the
+// end of the provider's window. Calls just made are then due, and it meets their devices' own settlements.
+func (self *directComputeWorld) settleJobAhead(ahead time.Duration) *computeservice.ComputeDirectSettleJob {
+	self.t.Helper()
+	host := sidecarhost.NewServiceHost(self.t3.Context(), &sidecarhost.ServiceHostOptions{
+		Postgres: true, Blobs: self.clusters(), Clock: self.computeLedgerWorld.clock.WithOffset(ahead), ServiceTokens: self.t3.ServiceTokens(),
+	})
+	env, err := core.NewProcessEnv("taskworker", host)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	job, err := computeservice.NewComputeDirectSettleJob(&computeservice.ComputeDirectSettleJobArgs{
+		Env: env, Providers: self.engine.Providers(), Hotkeys: self.signer, Ledger: self.ledger, Settings: self.settings.Broker,
+	})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	return job
+}
+
+// Scripts count turns that all stop at their own barrier after the first delta.
+func (self *directComputeWorld) scriptStalled(count int, usage *computetest.FakeInferenceUsage) []*computetest.ScriptedStall {
+	stalls := make([]*computetest.ScriptedStall, 0, count)
+	for range count {
+		stall := computetest.NewScriptedStall(1)
+		turn := directFixtureTurn()
+		turn.Stall, turn.Usage = stall, usage
+		self.provider.Script(turn)
+		stalls = append(stalls, stall)
+	}
+	return stalls
+}
+
+// Waits for every barrier to hold a call the provider accepted.
+func (self *directComputeWorld) awaitStalled(ctx context.Context, stalls []*computetest.ScriptedStall) {
+	self.t.Helper()
+	for index, stall := range stalls {
+		select {
+		case <-stall.Reached():
+		case <-ctx.Done():
+			self.t.Fatalf("only %d of %d calls reached the provider: %v", index, len(stalls), ctx.Err())
+		}
+	}
+}
+
+// The device's charges by operation, every page read.
+func (self *computeLedgerWorld) chargesByOperation(ctx context.Context, device *sidecart3.T3Device) map[sidecar.Id]*sidecar.ComputeChargeRow {
+	self.t.Helper()
+	charges := map[sidecar.Id]*sidecar.ComputeChargeRow{}
+	for cursor := ""; ; {
+		page, err := self.client(device).Charges(ctx, cursor)
+		if err != nil {
+			self.t.Fatal(err)
+		}
+		for _, row := range page.Charges {
+			if _, repeated := charges[row.Charge.ChargeId]; repeated {
+				self.t.Fatalf("the operation %s was charged twice", row.Charge.ChargeId)
+			}
+			charges[row.Charge.ChargeId] = row.Charge
+		}
+		if page.NextCursor == "" {
+			return charges
+		}
+		cursor = page.NextCursor
+	}
+}

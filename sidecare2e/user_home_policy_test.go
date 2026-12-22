@@ -40,10 +40,7 @@ func TestE2eUserHome10PrivateHolderPolicy(t *testing.T) {
 // keeps an independently admitted reader for the signed continuation.
 func runUserHome10PrivateHolderPolicy(t *testing.T, withSignedContinuation bool, stock *userHome10StockRun) {
 	t.Helper()
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the private holder policy scenario needs a namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "the private holder policy scenario")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.T3 = sidecart3.DefaultT3WorldSettings()

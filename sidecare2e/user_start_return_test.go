@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -56,6 +55,7 @@ func TestE2eUserStart6(t *testing.T) {
 
 // Restarts the same native profile across real policy and key changes in its private Team.
 func runUserStartReturn(t *testing.T, verifyPeerEdits bool, stock *userStart6Qualification) {
+	closing := newCaseClose(t, "START-6", nil)
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
 	if binary == "" {
 		t.Skip("set " + nativePublicTlsBinaryEnv + " to the private fixture's ur binary")
@@ -63,10 +63,7 @@ func runUserStartReturn(t *testing.T, verifyPeerEdits bool, stock *userStart6Qua
 	if !filepath.IsAbs(binary) {
 		t.Fatal(nativePublicTlsBinaryEnv + " must be an absolute path")
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&(net.FlagLoopback|net.FlagUp) != net.FlagLoopback|net.FlagUp {
-		t.Fatal("the native fixture requires a namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "the native fixture")
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("requires stock git")
@@ -99,6 +96,7 @@ func runUserStartReturn(t *testing.T, verifyPeerEdits bool, stock *userStart6Qua
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		settings.KeyResyncInterval = time.Second
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
+		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
 		if stock != nil {
@@ -326,6 +324,51 @@ func runUserStartReturn(t *testing.T, verifyPeerEdits bool, stock *userStart6Qua
 		if stock != nil {
 			stock.finish(t, world)
 		}
+
+		capture := world.T3().Net().Capture()
+		closing.Plant(capture, "shared notes", strings.TrimSpace(firstContent))
+		closing.Plant(capture, "draft", strings.TrimSpace(draft))
+		screens := closing.Screens()
+		showUserStartReturnFile := func(what string, refName []byte, path string, body string) {
+			screens.Reads("Ana's laptop", what, func(ctx context.Context) (string, error) {
+				var content bytes.Buffer
+				_, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{RefName: refName, Path: path, Fresh: true}, &content)
+				return content.String(), err
+			})
+			screens.Says("Ana's laptop", what, body)
+		}
+		showUserStartReturnFile("shared notes", nil, firstPath, firstContent)
+		showUserStartReturnFile("draft", ownedRef, draftPath, draft)
+		effects := closing.Effects()
+		effects.Did("draft", fmt.Sprintf("version %d", read.Version))
+		effects.Read("draft", func(ctx context.Context) ([]string, error) {
+			history, err := repo.History(ctx, &sidecar.EvsReadArgs{RefName: ownedRef, Path: draftPath, Fresh: true})
+			if err != nil {
+				return nil, err
+			}
+			keys := []string{}
+			for _, version := range history.Versions {
+				keys = append(keys, fmt.Sprintf("version %d", version.Version))
+			}
+			return keys, nil
+		})
+		written := len(firstContent) + len(draft)
+		for index := range peerNotes {
+			written += len(fmt.Sprintf("Cleo's meeting note from her other device, part %d\n", index+1))
+		}
+		closing.expect(&caseNetwork{
+			network: team.T3Network, client: owner.Follower().Client(),
+			deviceNames: map[sidecar.Id]string{
+				owner.Sidecar().Identity().SidecarId: "Ana's laptop", binding.SidecarId: "Cleo's laptop",
+				otherDevices[0].Sidecar().Identity().SidecarId: "Cleo's other device",
+			},
+			files: []*caseRepoFile{{repo: repo, path: firstPath, versions: []*caseFileWrite{{"Cleo's laptop", written}}}},
+			statements: []string{
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop", "repo_create by Ana's laptop", "repo_grant by Ana's laptop",
+				"sidecar_admit by Cleo's other device",
+			},
+		})
+		closing.finish(ctx, t)
 	})
 }
 
