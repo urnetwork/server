@@ -148,6 +148,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
+	"github.com/urnetwork/sidecar/mxedgeservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
@@ -249,6 +250,11 @@ type WorldSettings struct {
 	// Wraps the store evs's block serves from, for a case that needs its purge to delete: the private MinIO names no
 	// build that passed the settle cases, which the purge waits for (§19.6). nil leaves the world's.
 	EvsStore func(store sidecar.BlobStore) sidecar.BlobStore
+	// TCP to a Team's own direct MX as the internet reaches it, for a case that stands in for the internet: mxedge's
+	// router then runs its prober (mxedgehost.RouterDeps.DirectMxStore), paced by DirectMx where a case names one. nil
+	// runs none, since no device of a world has a public address.
+	DirectMxDial func(ctx context.Context, address netip.AddrPort) (net.Conn, error)
+	DirectMx     *mxedgeservice.MxDirectMxSettings
 	// An opt-in bounded mxedge receiver wake hold with its native identity resolver.
 	MailWakeHold time.Duration
 	// Supplies the router's own dialer for a startup Find while the receiver is absent.

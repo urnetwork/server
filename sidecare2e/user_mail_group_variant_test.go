@@ -16,6 +16,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,6 +63,14 @@ func (self *userMail5Person) screen() string {
 	return self.Name + "'s phone"
 }
 
+// One of the Team's tag:mail devices, and its mail.
+type userMail5Receiver struct {
+	Name       string
+	Device     *sidecart3.T3Device
+	Mail       *sidecar.MailClient
+	SpkiSha256 []byte
+}
+
 type userMail5Team struct {
 	*userVariantWorld
 	settings *bwHomeSettings
@@ -71,6 +80,10 @@ type userMail5Team struct {
 	Domains  bwDomains
 	Dns      *WorldMailDns
 	team     *WorldTeam
+
+	// The devices that take the network's mail, and what a case sets of each before it starts.
+	Receivers      []*userMail5Receiver
+	adjustReceiver func(name string, settings *sidecar.SidecarSettings)
 
 	Ana *userMail5Person
 	// Ana herself, who reads each card on her phone before she answers it.
@@ -139,7 +152,7 @@ func runUserMail5(t *testing.T) {
 		ctx, cancel := self.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
 		self.Hand = newCasePerson(bw.closing, "ana", nil)
-		self.openTeam(ctx, t)
+		self.openTeam(ctx, t, 1)
 
 		// 1. a group, someone new, a customer, two answers and somebody later
 		ben := self.join(ctx, t, "ben")
@@ -165,8 +178,8 @@ func runUserMail5(t *testing.T) {
 	})
 }
 
-// The Team, its receiver, and Ana's laptop and phone with her own address.
-func (self *userMail5Team) openTeam(ctx context.Context, t testing.TB) {
+// The Team, its receivers, and Ana's laptop and phone with her own address.
+func (self *userMail5Team) openTeam(ctx context.Context, t testing.TB, receiverCount int) {
 	t.Helper()
 	self.Domains = serveBwDomains(t, self.World, self.settings.Sender, self.settings.Domains...)
 	settings := DefaultWorldTeamSettings()
@@ -191,21 +204,18 @@ func (self *userMail5Team) openTeam(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 
-	indexers, err := team.AddTagged(ctx, computer, "mail", 1)
-	if err != nil {
-		t.Fatalf("admit the studio's mail indexer: %v", err)
-	}
+	self.admitReceivers(ctx, t, receiverCount)
 	if _, err := userDecSaveHead(ctx, computer, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
 		return userDecSettingsHead(computer, head, func(settings *protocol.ServiceSettings) {
 			settings.TeamMail = protocol.TeamMailMode_TEAM_MAIL_MODE_INDEXERS
 		})
 	}); err != nil {
-		t.Fatalf("have the studio's mail taken by its indexer alone: %v", err)
+		t.Fatalf("have the studio's mail taken by its indexers alone: %v", err)
 	}
-	indexer := indexers[0]
-	self.named(indexer.Sidecar().Identity().SidecarId, "the indexer")
-	designateUserMailIndexer(ctx, t, self.World, team, computer, indexer.Sidecar().Identity().SidecarId)
-	self.signed("Ana's computer", "sidecar_admit", "indexer_set")
+	for _, receiver := range self.Receivers {
+		designateUserMailIndexer(ctx, t, self.World, team, computer, receiver.Device.Sidecar().Identity().SidecarId)
+		self.signed("Ana's computer", "indexer_set")
+	}
 
 	side := self.sideOf(self.Ana)
 	self.Laptop = side.AddNative(ctx, t, "laptop")
@@ -231,24 +241,63 @@ func (self *userMail5Team) openTeam(ctx context.Context, t testing.TB) {
 		t.Fatalf("ur id create ana printed %q", words)
 	}
 
-	if _, err := self.World.InstallApprovalGate(ctx, indexer); err != nil {
+	keys := [][]byte{}
+	for _, receiver := range self.Receivers {
+		self.receive(ctx, t, receiver)
+		keys = append(keys, receiver.SpkiSha256)
+	}
+	if self.Dns, err = self.World.AwaitMailDns(ctx, domain, keys, nil); err != nil {
 		t.Fatal(err)
 	}
-	mail, err := self.World.StartMail(ctx, indexer, true, self.settings.Mail)
+}
+
+// Ana's computer admits count devices as tag:mail.
+func (self *userMail5Team) admitReceivers(ctx context.Context, t testing.TB, count int) {
+	t.Helper()
+	tagId, ok := self.team.TagId("mail")
+	if !ok {
+		t.Fatal("the studio's document names no tag:mail")
+	}
+	devices, err := self.team.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{
+		Root: self.team.Owner.Root, Tags: []string{hex.EncodeToString(tagId.Bytes())}, Count: count, Settings: self.adjustReceiver,
+	})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("enroll the studio's mail indexers: %v", err)
 	}
-	if _, err := self.World.AwaitMailReceiver(ctx, indexer, mail, self.settings.Mail); err != nil {
-		t.Fatal(err)
+	if err := self.team.AdmitTaggedDevices(ctx, self.Ana.Computer, "mail", devices); err != nil {
+		t.Fatalf("admit the studio's mail indexers: %v", err)
 	}
-	key, err := indexer.Sidecar().TlsDeviceKey()
+	for index, device := range devices {
+		receiver := &userMail5Receiver{Name: "the indexer", Device: device}
+		if 1 < count {
+			receiver.Name = fmt.Sprintf("indexer %d", index+1)
+		}
+		self.Receivers = append(self.Receivers, receiver)
+		self.named(device.Sidecar().Identity().SidecarId, receiver.Name)
+		self.signed("Ana's computer", "sidecar_admit")
+	}
+}
+
+// Has a receiver's daemon, just started, take the network's mail.
+func (self *userMail5Team) receive(ctx context.Context, t testing.TB, receiver *userMail5Receiver) {
+	t.Helper()
+	if _, err := self.World.InstallApprovalGate(ctx, receiver.Device); err != nil {
+		t.Fatalf("%s's approvals: %v", receiver.Name, err)
+	}
+	mail, err := self.World.StartMail(ctx, receiver.Device, true, self.settings.Mail)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("%s's mail: %v", receiver.Name, err)
 	}
-	spki := key.SpkiSha256()
-	if self.Dns, err = self.World.AwaitMailDns(ctx, domain, [][]byte{spki[:]}, nil); err != nil {
-		t.Fatal(err)
+	receiver.Mail = mail
+	if _, err := self.World.AwaitMailReceiver(ctx, receiver.Device, mail, self.settings.Mail); err != nil {
+		t.Fatalf("%s's receiver: %v", receiver.Name, err)
 	}
+	key, err := receiver.Device.Sidecar().TlsDeviceKey()
+	if err != nil {
+		t.Fatalf("%s's TLS key: %v", receiver.Name, err)
+	}
+	digest := key.SpkiSha256()
+	receiver.SpkiSha256 = digest[:]
 }
 
 func (self *userMail5Team) named(sidecarId sidecar.Id, name string) {
