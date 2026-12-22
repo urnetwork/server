@@ -1,0 +1,244 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+// UPD-13: hosts that send without end. Every file ur update and install.sh read stops at its cap or its signed size
+// (user_upd_computer_test.go).
+
+package sidecare2e
+
+import (
+	"errors"
+	"fmt"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sidecar/sidecartest/computer"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// A file that goes on past its end, and what ur and install.sh say of it.
+type upd13Fault struct {
+	kind computetest.FakeFileFaultKind
+	// The file's name.
+	name string
+	// The most ur may write of it: its cap, or an archive's listed size. install.sh reads one byte more to know.
+	most int64
+	// What each says; install.sh reads no ML-DSA-87 signature and no key statement.
+	update  string
+	install string
+}
+
+// A command that may write no file past most bytes: the kernel refuses the byte after them, and the command fails otherwise
+// than the case wants.
+func upd13Bounded(most int64, argv ...string) []string {
+	return append([]string{"prlimit", "--fsize=" + strconv.FormatInt(most, 10)}, argv...)
+}
+
+// What ran of a download that was refused: anything as root, anything that unpacks, and any program of the release's.
+func upd13Unpacked(on *userOffComputer, from int, version string) []string {
+	return on.Ran(from, func(exec *computer.Exec) bool {
+		return exec.Root || slices.Contains([]string{"sudo", "tar", "gzip", "install", "cp", "mv", "ln"}, path.Base(exec.Path)) ||
+			strings.HasPrefix(exec.Path, updFolder+version+"/") || strings.HasPrefix(exec.Path, on.Home()+"/.cache/") || strings.HasPrefix(exec.Path, "/tmp/")
+	})
+}
+
+// UPD-13. The hosts Dana's ur update and install.sh read from send files that go on past their size or never end. Each
+// download stops at its cap or its signed size, names the file, and leaves nothing; from honest hosts both then go on.
+func TestE2eUserUpd13(t *testing.T) {
+	run := newUserVariantRun(t, "UPD-13", "default")
+	kit := newReleaseKit(t, 133)
+	pair := kit.pair(t, 1)
+	old := kit.promote(t, updMake(t, kit, pair, updRelease2, nil, nil))
+	next := updMake(t, kit, pair, updRelease3, nil, nil)
+	archive := releaseKitArchive(updRelease3)
+	listed := int64(len(next.Files[archive]))
+	const kept = "before it was verified, and ur stopped reading there"
+	documents := []*upd13Fault{
+		{computetest.FakeFileEndless, "latest.json", 64 * 1024, "latest.json passed its limit of 64 KiB " + kept, "latest.json exceeds its limit of 65536 bytes"},
+		{computetest.FakeFileEndless, "SHA256SUMS", 1024 * 1024, "SHA256SUMS passed its limit of 1 MiB " + kept, "SHA256SUMS exceeds its limit of 1048576 bytes"},
+		{computetest.FakeFileEndless, "SHA256SUMS.sig", 16 * 1024, "SHA256SUMS.sig passed its limit of 16 KiB " + kept, "SHA256SUMS.sig exceeds its limit of 16384 bytes"},
+		{computetest.FakeFileEndless, "SHA256SUMS.mldsa", 16 * 1024, "SHA256SUMS.mldsa passed its limit of 16 KiB " + kept, ""},
+		{computetest.FakeFileEndless, "release-keys-2.json", 64 * 1024, "release-keys-2.json passed its limit of 64 KiB " + kept, ""},
+	}
+	exceeds := fmt.Sprintf("%s exceeds its limit of %d bytes", archive, listed)
+	archives := []*upd13Fault{
+		{computetest.FakeFilePadded, archive, listed, "" + archive + " passed its listed size, ", exceeds},
+		{computetest.FakeFileEndless, archive, listed, "" + archive + " passed its listed size, ", exceeds},
+		{computetest.FakeFileShort, archive, listed, "" + archive + " does not match its signed sum", archive + " does not match ur " + updRelease3 + "'s signed SHA256SUMS"},
+	}
+	settings := DefaultUserVariantSettings(userVariantHosted)
+	settings.Ingress.CertificateLifetime = 2 * upd8DayCount * upd8Day
+	e2eTestEnv().Run(t, func(tb testing.TB) {
+		privacy := newUserVariantPrivacy(tb)
+		world := newUserOffWorld(t, tb, kit, old, settings)
+		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
+		defer cancel()
+		world.SignUp(ctx, tb)
+		world.OpenDevices(ctx, tb)
+		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
+		on := updSetUp(ctx, tb, world, "debian", &computer.Args{ClockMoves: true})
+		// so that no check of her daemon's meets a fault meant for hers
+		on.Do(ctx, tb, 0, "ur", "update", "--daily", "off")
+		fresh := world.LayOut(tb, "fresh debian", computetest.FakeInstallByScript, &computer.Args{})
+		kit.promote(t, next)
+		fault := func(test *upd13Fault) *computetest.FakeFileFault {
+			tb.Helper()
+			made := &computetest.FakeFileFault{Kind: test.kind, Address: kit.Site.Address(test.name)}
+			switch test.kind {
+			case computetest.FakeFilePadded:
+				made.ByteCount = 4096
+			case computetest.FakeFileShort:
+				made.At = listed - 1
+			}
+			made, err := kit.Site.AddFault(made)
+			if err != nil {
+				tb.Fatal(err)
+			}
+			return made
+		}
+		asked := len(kit.Site.Requests())
+
+		// one command of hers, which must fail with words and leave the computer as it was
+		installed := releaseKitInstalled(t, on.FakeReleaseComputer)
+		refused := func(test *upd13Fault, argv ...string) {
+			tb.Helper()
+			what := fmt.Sprintf("ur %s with %s %s", strings.Join(argv[1:], " "), test.name, test.kind)
+			made := fault(test)
+			execs, writes := len(on.Execs()), len(on.Writes())
+			screen := on.At(ctx, tb, 1, upd13Bounded(test.most, argv...))
+			tb.Logf("%s:\n%s", what, screen)
+			updSays(tb, what, screen, test.update)
+			updSaysNot(tb, what, screen, userOffNoQuestion)
+			if acted := made.Acted(); acted != 1 {
+				tb.Errorf("%s: it was sent %d times, want once", what, acted)
+			}
+			if ran := upd13Unpacked(on, execs, updRelease3); len(ran) != 0 {
+				tb.Errorf("%s: %q ran", what, ran)
+			}
+			if changes := userOffChanges(installed, releaseKitInstalled(t, on.FakeReleaseComputer)); len(changes) != 0 {
+				tb.Errorf("%s changed what is installed: %q", what, changes)
+			}
+			for name := range releaseKitCached(t, on.FakeReleaseComputer) {
+				tb.Errorf("%s: %s is kept", what, name)
+			}
+			// an archive that was begun was there to remove; a longer length is refused before the first byte
+			opened, removed := false, false
+			for _, write := range on.Writes()[writes:] {
+				if path.Base(write.Path) == archive {
+					opened = opened || write.Kind == "open"
+					removed = opened && write.Kind == "unlink"
+				}
+			}
+			if begins := test.name == archive && test.kind != computetest.FakeFilePadded; opened != begins || removed != begins {
+				tb.Errorf("%s: the archive was begun %t and removed %t, want %t", what, opened, removed, begins)
+			}
+			kit.Site.ClearFaults()
+		}
+		// 1. what is read before anything is verified
+		for _, test := range documents {
+			refused(test, "ur", "update", "--check")
+			refused(test, "ur", "update")
+		}
+		// 2. the archive, whose size the signed statement lists; also: one byte short, it fails its sum
+		for _, test := range archives {
+			refused(test, "ur", "update")
+		}
+
+		// her daemon's own check stops the same way, and the one after it, from an honest host, goes on
+		made, since := fault(documents[0]), on.Now()
+		on.Do(ctx, tb, 0, "ur", "update", "--daily", "on")
+		// lets time pass until her daemon has checked again since a moment
+		checked := func(since time.Time) *updState {
+			tb.Helper()
+			var state *updState
+			ran := func() bool {
+				state = updStateOf(tb, on, "")
+				return state.CheckedAt.After(since)
+			}
+			updPass(ctx, tb, on, 2*time.Minute, func() error {
+				if !ran() && state.NextCheckAt.IsZero() {
+					return errors.New("no minute is drawn")
+				}
+				return nil
+			})
+			if !state.CheckedAt.After(since) {
+				updPass(ctx, tb, on, max(0, state.NextCheckAt.Sub(on.Now())), func() error {
+					if !ran() {
+						return fmt.Errorf("the check drawn for %s has not run", state.NextCheckAt)
+					}
+					return nil
+				})
+			}
+			return state
+		}
+		state := checked(since)
+		if state.Result != "refused: "+documents[0].update || made.Acted() != 1 {
+			tb.Errorf("the daemon's check of a latest.json without end says %q, sent %d times", state.Result, made.Acted())
+		}
+		kit.Site.ClearFaults()
+		if state = checked(state.CheckedAt); state.Result != "newer "+updRelease3 {
+			tb.Errorf("the daemon's next check says %q", state.Result)
+		}
+		if err := on.SetClockOffset(0); err != nil {
+			tb.Fatal(err)
+		}
+		// what ur read so far, before curl's requests, whose name is its own
+		if err := kit.Site.CheckAnonymous(asked, "dana", on.Binding.SidecarId.String()); err != nil {
+			tb.Error(err)
+		}
+
+		// 3. install.sh on a computer without ur, from the same hosts
+		before := releaseKitInstalled(t, fresh.FakeReleaseComputer)
+		temporary := userOffFiles(tb, fresh, "/tmp", nil)
+		script := []string{"/bin/sh", "-c", "curl -fsSL " + computetest.FakeReleaseScriptUrl + "/install.sh | sh"}
+		for _, test := range slices.Concat(documents, archives) {
+			if test.install == "" {
+				continue
+			}
+			what := fmt.Sprintf("install.sh with %s %s", test.name, test.kind)
+			made, execs := fault(test), len(fresh.Execs())
+			words := fresh.Do(ctx, tb, 1, upd13Bounded(test.most+1, script...)...)
+			tb.Logf("%s:\n%s", what, words)
+			updSays(tb, what, words, "install.sh: refused: "+test.install+"\n", "install.sh: nothing was installed\n")
+			if acted := made.Acted(); acted != 1 {
+				tb.Errorf("%s: it was sent %d times, want once", what, acted)
+			}
+			if ran := upd13Unpacked(fresh, execs, updRelease3); len(ran) != 0 {
+				tb.Errorf("%s: %q ran", what, ran)
+			}
+			if changes := userOffChanges(before, releaseKitInstalled(t, fresh.FakeReleaseComputer)); len(changes) != 0 {
+				tb.Errorf("%s changed the computer: %q", what, changes)
+			}
+			if left := userOffChanges(temporary, userOffFiles(tb, fresh, "/tmp", nil)); len(left) != 0 {
+				tb.Errorf("%s left %q", what, left)
+			}
+			kit.Site.ClearFaults()
+		}
+
+		// honest hosts again: her check and update go on, and so does the fresh computer's install
+		updSays(tb, "ur update --check", on.Do(ctx, tb, 2, "ur", "update", "--check"), "ur "+updRelease3+" is out (this is "+updRelease2+")")
+		screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{updQuestion(updRelease2, updRelease3), "y"})
+		updSays(tb, "ur update", screen, "ur is "+updRelease3+" now.")
+		updRuns(ctx, tb, on, updRelease3)
+		updKeeps(tb, on, updRelease2, updRelease3)
+		fresh.Do(ctx, tb, 0, script...)
+		updRuns(ctx, tb, fresh, updRelease3)
+		updKeeps(tb, fresh, updRelease3)
+		releaseKitDiscard(t, fresh.FakeReleaseComputer)
+
+		// and the computer is still hers
+		world.release = next
+		updRestart(ctx, tb, on)
+		updUnlock(ctx, tb, on)
+		on.AwaitListed(ctx, tb, true)
+		on.RequireLive(tb)
+		if err := on.CheckRoot(on.RootSteps()...); err != nil {
+			tb.Error(err)
+		}
+		privacy.Check(ctx, tb)
+		run.Complete()
+	})
+}

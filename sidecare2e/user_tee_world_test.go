@@ -321,8 +321,9 @@ var userTeeTrust struct {
 	roots       []byte
 }
 
-// The person's machine trusts the private ingress and the seller's test authority, and nothing else is changed: the
-// device's own TLS checks both as it would the public ones.
+// The person's machine trusts the private ingress and the test authorities of the seller and of the hardware vendors, whose
+// service she reaches inside the broker's tunnel, and nothing else is changed: the device's own TLS checks each as it would
+// the public ones.
 func installUserTeeTrust(t testing.TB, seller *userTeeSeller) tls.Certificate {
 	t.Helper()
 	userTeeTrust.once.Do(func() {
@@ -331,8 +332,12 @@ func installUserTeeTrust(t testing.TB, seller *userTeeSeller) tls.Certificate {
 		if err != nil {
 			t.Fatal(err)
 		}
+		vendors, err := computetest.FakeTlsRootPem(userTeeSeed, computetest.FakeTlsServiceTee)
+		if err != nil {
+			t.Fatal(err)
+		}
 		userTeeTrust.certificate = certificate
-		userTeeTrust.roots = append(root, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: seller.root(t).Raw})...)
+		userTeeTrust.roots = slices.Concat(root, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: seller.root(t).Raw}), vendors)
 	})
 	path := filepath.Join(t.TempDir(), "roots.pem")
 	if err := os.WriteFile(path, userTeeTrust.roots, 0o600); err != nil {

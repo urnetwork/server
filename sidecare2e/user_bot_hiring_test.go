@@ -291,7 +291,7 @@ func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedul
 			direct.Id().String(): directFixtureModel, tee.Id().String(): userPolicyTee,
 		})
 		trace.requireAnswer(t, lead, botHiringCombinedAnswer)
-		checkBotHiringGraph(t, ctx, phoneAgents, billingAgentId)
+		checkBotHiringGraph(t, ctx, phoneAgents, budgetIdentity.SidecarId, billingAgentId, direct, reader, tee)
 		schedule.at(ctx, t, world.World, botHiringAfterCombined, phoneReads)
 
 		prompt("Stop the TEE reviewer and recheck the note.")
@@ -954,27 +954,43 @@ func checkBotHiringCharge(t testing.TB, ctx context.Context, world *directComput
 	t.Fatal("the member's durable charge did not name the direct child")
 }
 
-func checkBotHiringGraph(t testing.TB, ctx context.Context, phone *sidecar.AgentsClient, chargedChildId sidecar.Id) {
+// Dana's phone draws each of the lead's launches, from the child's own card, which her laptop signed. An edge is trusted
+// as all the child's entry is, its status too (IC-12), so a tainted child's need not be.
+func checkBotHiringGraph(t testing.TB, ctx context.Context, phone *sidecar.AgentsClient, hostId sidecar.Id, chargedChildId sidecar.Id,
+	children ...sidecar.HarnessAgent) {
 	t.Helper()
-	graph, err := phone.Graph(ctx, &sidecar.AgentsGraphArgs{Agent: botHiringLead})
-	if err != nil {
-		t.Fatalf("read the agent graph from Dana's independent device: %v", err)
-	}
-	var childNames []string
-	for _, edge := range graph.Edges {
-		if edge.Kind == sidecar.AgentsGraphEdgeLaunch && edge.From == botHiringLead && edge.Trusted {
-			childNames = append(childNames, edge.To)
+	launches := map[string]bool{}
+	awaitPassiveVaultT3(t, ctx, "the lead's launches on Dana's phone", func(ctx context.Context) (bool, error) {
+		graph, err := phone.Graph(ctx, &sidecar.AgentsGraphArgs{Agent: botHiringLead})
+		if err != nil {
+			return false, err
 		}
+		clear(launches)
+		for _, edge := range graph.Edges {
+			if edge.Kind == sidecar.AgentsGraphEdgeLaunch && edge.From == botHiringLead {
+				launches[edge.To] = edge.Trusted
+			}
+		}
+		return len(children) <= len(launches), nil
+	})
+	if len(launches) != len(children) {
+		t.Errorf("the phone's graph draws the lead's launches %v, of %d", launches, len(children))
 	}
-	slices.Sort(childNames)
-	if !slices.Equal(childNames, []string{botHiringDirect, botHiringReader, botHiringTee}) {
-		t.Fatalf("the peer graph's signed launch edges were %v", childNames)
-	}
-	card, err := phone.Card(ctx, sidecar.AgentName(botHiringDirect))
-	if err != nil || card == nil || card.Card == nil || card.Card.AgentId == (sidecar.Id{}) || card.Card.Parent != sidecar.AgentName(botHiringLead) {
-		t.Fatalf("the independent device could not verify the direct child's card: %v", err)
-	}
-	if card.Card.AgentId != chargedChildId {
-		t.Fatalf("the billed registered agent %s does not match the signed card %s", chargedChildId, card.Card.AgentId)
+	for _, child := range children {
+		trusted, drawn := launches[child.Name()]
+		if !drawn || !trusted && !child.Run().Tainted() {
+			t.Errorf("the phone's graph draws the launch of %s %t, trusted %t, its run tainted %t", child.Name(), drawn, trusted, child.Run().Tainted())
+		}
+		card, err := phone.Card(ctx, sidecar.AgentName(child.Name()))
+		if err != nil {
+			t.Fatalf("read %s's card on Dana's phone: %v", child.Name(), err)
+		}
+		if card.Card.AgentId == (sidecar.Id{}) || card.Card.Parent != sidecar.AgentName(botHiringLead) ||
+			card.Card.SidecarId != hostId || card.WriterSidecarId != hostId {
+			t.Errorf("%s's signed card names another launch: %+v, written by %s", child.Name(), card.Card, card.WriterSidecarId)
+		}
+		if child.Name() == botHiringDirect && card.Card.AgentId != chargedChildId {
+			t.Errorf("the billed agent %s is not the signed card's %s", chargedChildId, card.Card.AgentId)
+		}
 	}
 }

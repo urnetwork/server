@@ -250,6 +250,9 @@ func TestE2eUserDec5(t *testing.T) {
 		teamSettings.Name = "dec-harbor"
 		teamSettings.OwnerDeviceCount = 1
 		teamSettings.Tags = nil
+		// the root the devices' labels are under, once they ask for them
+		labeled := func(_ string, settings *sidecar.SidecarSettings) { settings.UserRoot = userStoreLabelRoot }
+		teamSettings.OwnerDeviceSettings = labeled
 		teamSettings.SidecarLimits["config_bases_per_min"] = 6000
 		team, err := world.AddTeamNetwork(ctx, teamSettings)
 		if err != nil {
@@ -323,7 +326,7 @@ func TestE2eUserDec5(t *testing.T) {
 		}
 		saveTags(inventory)
 		servers, err := team.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{
-			Root: team.Owner.Root, Tags: []string{hex.EncodeToString(tagId.Bytes())}, Count: 3, Name: "server",
+			Root: team.Owner.Root, Tags: []string{hex.EncodeToString(tagId.Bytes())}, Count: 3, Name: "server", Settings: labeled,
 		})
 		if err != nil {
 			t.Fatalf("enroll the servers: %v", err)

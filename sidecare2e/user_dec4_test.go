@@ -356,7 +356,9 @@ func TestE2eUserDec4(t *testing.T) {
 		moved := bytes.Replace(list("choir", "The choir's winter dates", listHost+"/choir/ana", both...),
 			[]byte(listHost+"/choir/ana"), []byte(listHost+"/other/ana"), 1)
 		firstNews := deliver("news", newsSubject, list("news", newsSubject, listHost+"/news/first", both...))
-		const latestSubject = newsSubject + ", corrected"
+		// a list is offered its Unsubscribe once it has written three times, and only on its latest message
+		const secondSubject, latestSubject = newsSubject + ", again", newsSubject + ", corrected"
+		deliver("news", secondSubject, list("news", secondSubject, listHost+"/news/first", both...))
 		latestNews := deliver("news", latestSubject, list("news", latestSubject, listHost+"/news/latest", both...))
 		for _, tap := range []struct {
 			name    string
