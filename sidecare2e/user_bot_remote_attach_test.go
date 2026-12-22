@@ -20,6 +20,7 @@ import (
 	"github.com/urnetwork/sidecar"
 )
 
+// What the desktop answers another member's device.
 var errUserBot5OtherMember = errors.New("the device is not a consented device of this desktop's member")
 
 // The fixture's transport ends here. The shipped verifier checks a fresh,

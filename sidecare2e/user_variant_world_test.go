@@ -381,6 +381,17 @@ func (self *userVariantWorld) newApp(ctx context.Context, t testing.TB) *userSdk
 	if openApp == nil {
 		openApp = openUserSdkApp
 	}
+	if closing := caseCloseRunning.Load(); closing != nil && self.Phone == nil {
+		// the apps log where this process does, so a case whose only device is a phone has its log looked through too
+		self.World.T3().Net().Capture().AddSource(func() []*sidecartest.PrivacyItem {
+			log, err := closing.readServiceLog()
+			if err != nil {
+				t.Errorf("read the apps' log: %v", err)
+				return nil
+			}
+			return []*sidecartest.PrivacyItem{{Class: sidecartest.PrivacyClassLog, Name: "the apps", Body: log}}
+		})
+	}
 	components := slices.Clone(self.Settings.PhoneComponents)
 	if self.Settings.Variant != userVariantHosted && !slices.Contains(components, sdk.SidecarComponentSockets) {
 		// the shipped app always runs sockets, through which it finds and reaches a store on another device

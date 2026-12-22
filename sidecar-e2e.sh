@@ -3,7 +3,7 @@
 set -u
 
 usage() {
-    printf 'usage: %s smoke|nightly|full private-environment.sh log-directory [--leg stack|live] [--shard i/n] [--test CASE] [--variant VARIANT] [--seed SEED]\n' "$0" >&2
+    printf 'usage: %s smoke|nightly|full private-environment.sh log-directory [--leg stack|live] [--shard i/n] [--test CASE]... [--variant VARIANT] [--seed SEED]\n' "$0" >&2
 }
 
 if (( $# < 3 )); then

@@ -388,7 +388,10 @@ func (self *tierMonthHost) startNext(ctx context.Context, target sidecar.Enclave
 	if err != nil {
 		return err
 	}
+	// Nobody signs a keeper's start, and the broker refuses one that carries an
+	// approval, so it says nothing of the month: the person's choice stands.
 	request.Kept = true
+	request.Authorization, request.ApprovedAction, request.ReserveMonth = nil, nil, nil
 	if _, err := self.rooms.rooms.Start(ctx, request); err != nil {
 		return err
 	}
@@ -432,9 +435,14 @@ func openTierMonth(ctx context.Context, world *tierDesk, name string) *tierMonth
 	registry := self.discloseSeller(ctx)
 
 	// The intervals begin on the ledger's ten-minute grid, so that each figure
-	// below is exact to the second.
+	// below is exact to the second. A model call ends on the machine's own time
+	// and takes a ledger that is behind it along, off the grid, so the ledger
+	// starts further ahead than a case may last.
 	grid := world.settings.EnclaveInterval
-	world.advance(world.clock.Now().Truncate(grid).Add(grid).Sub(world.clock.Now()))
+	if grid <= tierDeskCaseTimeMax {
+		t.Fatalf("a case of %s could catch up with a ledger %s ahead", tierDeskCaseTimeMax, grid)
+	}
+	world.advance(world.clock.Now().Truncate(grid).Add(2 * grid).Sub(world.clock.Now()))
 	store, err := self.device.Sidecar().EnclaveSettingsStore()
 	if err != nil {
 		t.Fatal(err)

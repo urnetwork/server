@@ -440,6 +440,10 @@ func (self *userImportRoom) observe(target sidecar.EnclaveLifecycleTarget, perio
 		return self.stoppedWithLock(period), nil
 	}
 	run, err := self.room.guest.Sidecar().Runs()
+	if errors.Is(err, sidecar.ErrSidecarStoreLocked) {
+		// a stopping guest has signed itself out, and its machine still ends; the owner takes this for no running import
+		return self.stoppedWithLock(period), nil
+	}
 	if err != nil {
 		return nil, err
 	}

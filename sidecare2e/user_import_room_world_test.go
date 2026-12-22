@@ -21,6 +21,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -29,6 +30,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -124,6 +126,7 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	self := &userImportRoomWorld{settings: settings, markers: filepath.Join(t.TempDir(), "markers"),
 		rooms: map[*enclaveRoom]*userImportRoom{}, names: map[sidecar.Id]string{}}
 	openUserFlHarnessPaths(t)
+	logToolFailures(t)
 	self.newGitHost(t)
 	tool := defaultUserToolWorldSettings()
 	tool.Name, tool.Timeout = settings.Name, settings.Timeout
@@ -148,6 +151,25 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 		if err := self.git.Err(); err != nil {
 			t.Errorf("the git host was asked for what it doesn't serve: %v", err)
 		}
+	})
+}
+
+// Logs why each tool call of the process failed, until the test ends: the harness that made the call is not told.
+func logToolFailures(t testing.TB) {
+	var lock sync.Mutex
+	ended := false
+	mcp.SetTestToolFailed(func(name string, err error) {
+		lock.Lock()
+		defer lock.Unlock()
+		if !ended {
+			t.Logf("%s failed: %v", name, err)
+		}
+	})
+	t.Cleanup(func() {
+		mcp.SetTestToolFailed(nil)
+		lock.Lock()
+		defer lock.Unlock()
+		ended = true
 	})
 }
 
@@ -506,6 +528,18 @@ func (self *userImportRoomWorld) stopAtEndedRoom(ctx context.Context, stop func(
 	}
 }
 
+// Dana opens the notice id in her desk's app and continues: the app takes no answer to a text it never showed.
+func (self *userImportRoomWorld) readsNotice(t testing.TB, id string) {
+	t.Helper()
+	list, err := self.desk.app.Disclosures()
+	if err != nil || !strings.Contains(list, strconv.Quote(id)) {
+		t.Fatalf("the desk's app lists no notice %s: %v", id, err)
+	}
+	if err := self.desk.app.AckDisclosure(id); err != nil {
+		t.Fatalf("Continue on %s: %v", id, err)
+	}
+}
+
 // Launches an agents' enclave of the person's own from the desk, approved on the phone, and answers its running room.
 func (self *userImportRoomWorld) launchAgents(ctx context.Context, t testing.TB, name string) *userImportRoom {
 	t.Helper()
@@ -727,7 +761,14 @@ func (self *userImportRoomWorld) ObserveImport(ctx context.Context, target sidec
 		return nil, errors.New("the import has no room")
 	}
 	seen, err := room.observe(target, period)
-	return seen, errors.Join(err, ctx.Err())
+	if err != nil {
+		return nil, err
+	}
+	// the room's way out applies the mode its sponsor holds, as it opens each connection (openWay); unread, it is unknown
+	if egress, err := self.egressOf(ctx, room); err == nil {
+		seen.Egress = sidecar.EnclaveEgressMode(egress)
+	}
+	return seen, ctx.Err()
 }
 
 func (self *userImportRoomWorld) BindImportPayments(ctx context.Context, binding sidecar.ProgramImportBindingForTest, payments sidecar.ProgramImportPaymentsForTest) error {

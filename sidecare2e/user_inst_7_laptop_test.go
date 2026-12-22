@@ -1,6 +1,6 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
-// Dana's computers as INST-8 to INST-13 find them: a fixture home (computetest.FakeHome) with the harnesses a case
+// Dana's computers as INST-9, INST-10, INST-12 and INST-13 find them: a fixture home (computetest.FakeHome) with the harnesses a case
 // names, the stock `ur` on its PATH and no daemon, so the commands she types start their own, as on a computer fresh
 // out of its box. Her browser is a stand-in for xdg-open that keeps the address `ur` gave it, and the case answers the
 // consent page there as she would. claude and codex are recorded harnesses (user_fl_harness_process_test.go).
@@ -242,6 +242,13 @@ func (self *inst7Laptop) answerConsent(ctx context.Context, t testing.TB, creden
 	if err := os.Remove(self.address); err != nil {
 		t.Fatal(err)
 	}
+	return answerInst7Consent(ctx, t, self.world, self.Name, address, credential, approve)
+}
+
+// Answers the consent page a sign-in opened at address on the computer called name, signed in there as credential's
+// person, and follows its redirect back. Answers the code the page shows.
+func answerInst7Consent(ctx context.Context, t testing.TB, world *userVariantWorld, name string, address string, credential string, approve bool) string {
+	t.Helper()
 	page, err := url.Parse(address)
 	if err != nil {
 		t.Fatal(err)
@@ -253,11 +260,11 @@ func (self *inst7Laptop) answerConsent(ctx context.Context, t testing.TB, creden
 		CodeChallenge: query.Get("code_challenge"), CodeChallengeMethod: query.Get("code_challenge_method"),
 		DpopJkt: query.Get("dpop_jkt"), AuthorizationDetails: query.Get("authorization_details"),
 	}
-	api := self.world.World.T3().Api()
+	api := world.World.T3().Api()
 	var consent oauth.ConsentResult
 	site1LoginCall(t, ctx, api, http.MethodPost, "/oauth/consent", "Bearer "+credential, request, &consent)
 	if consent.AdminCommand == nil || consent.AdminCommand.Path != "/network/auth-keys" || consent.AdminCommand.ConsentCode == "" {
-		t.Fatalf("the page shows another command than the %s's sign-in: %+v", self.Name, consent.AdminCommand)
+		t.Fatalf("the page shows another command than the %s's sign-in: %+v", name, consent.AdminCommand)
 	}
 	callback, err := url.Parse(request.RedirectUri)
 	if err != nil {
@@ -280,12 +287,12 @@ func (self *inst7Laptop) answerConsent(ctx context.Context, t testing.TB, creden
 	}
 	response, err := http.DefaultClient.Do(redirect)
 	if err != nil {
-		t.Fatalf("follow the page's redirect to the %s: %v", self.Name, err)
+		t.Fatalf("follow the page's redirect to the %s: %v", name, err)
 	}
 	defer response.Body.Close()
 	shown, err := io.ReadAll(response.Body)
 	if err != nil || response.StatusCode != http.StatusOK || strings.Contains(string(shown), "ur has what it needs") != approve {
-		t.Fatalf("the browser's last page on the %s: %s, %s, %v", self.Name, response.Status, shown, err)
+		t.Fatalf("the browser's last page on the %s: %s, %s, %v", name, response.Status, shown, err)
 	}
 	return consent.AdminCommand.ConsentCode
 }

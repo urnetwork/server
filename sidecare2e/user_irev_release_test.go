@@ -872,35 +872,58 @@ func (self *userReviewDesk) unscheduled(ctx context.Context, t testing.TB, relea
 	return left
 }
 
-// Dana never answers. The call ends at the seven days and the run says so on
-// its own feed, with no model asked to say it (QD-2192). On the eighth day
-// there is still nothing to send.
+// Dana never answers. The call ends at the seven days and the run says so, on
+// its feed and in its own thread. The run's deadline passed long ago, so no
+// model is asked to say more (§35.9). On the eighth day there is still nothing
+// to send.
 func (self *userReviewLeft) dropped(ctx context.Context, t testing.TB) {
 	t.Helper()
 	desk := self.desk
-	events, unsubscribe := desk.watch(ctx)
-	defer unsubscribe()
+	if held := desk.harness.ParkedCalls(self.parked.RunId); len(held) != 1 || held[0].Id != self.parked.Id || held[0].Outcome != "" {
+		t.Fatalf("the send wasn't held for its seven days: %+v, after the calls:\n%s", held, userReviewCalls(desk.model.Calls()[self.start:]))
+	}
+	events := make(chan *sidecar.HarnessEvent, 256)
+	defer self.child.Subscribe(func(event *sidecar.HarnessEvent) {
+		switch event.Type {
+		case sidecar.HarnessEventCallResumed, sidecar.HarnessEventMessageEnd, sidecar.HarnessEventAgentSettled:
+			select {
+			case events <- event:
+			case <-ctx.Done():
+			}
+		}
+	})()
 	start := len(desk.model.Calls())
 	desk.calendar.expire(ctx, t, self.parked.Expires)
-	said := ""
-	for said == "" {
+	card, told, settled := "", "", false
+	for !settled {
 		select {
 		case event := <-events:
-			item := event.ParkedCall()
-			if event.Type != sidecar.HarnessEventCallResumed || item == nil || item.Id != self.parked.Id || item.RunId != self.parked.RunId || item.Outcome != sidecar.HarnessParkedExpired {
-				t.Fatalf("the held send ended with %s: %+v", event.Type, item)
+			switch event.Type {
+			case sidecar.HarnessEventCallResumed:
+				if item := event.ParkedCall(); item == nil || item.Id != self.parked.Id || item.RunId != self.parked.RunId || item.Outcome != sidecar.HarnessParkedExpired {
+					t.Fatalf("the held send ended as %+v", item)
+				}
+				lines, err := sidecar.HarnessEventTerminalRendering(event.Type)(event)
+				if err != nil {
+					t.Fatal(err)
+				}
+				card = strings.Join(lines, "\n")
+			case sidecar.HarnessEventMessageEnd:
+				if message := event.Message(); message != nil {
+					told += message.Text() + "\n"
+				}
+			case sidecar.HarnessEventAgentSettled:
+				settled = true
 			}
-			lines, err := sidecar.HarnessEventTerminalRendering(event.Type)(event)
-			if err != nil {
-				t.Fatal(err)
-			}
-			said = strings.Join(lines, "\n")
 		case <-ctx.Done():
-			t.Fatalf("wait for the run to say its send was dropped: %v", ctx.Err())
+			t.Fatalf("wait for the run to say its send was dropped, with the card %q and the messages %q: %v", card, told, ctx.Err())
 		}
 	}
-	if !strings.Contains(said, "mail_send") || !strings.Contains(said, string(sidecar.HarnessParkedExpired)) {
-		t.Fatalf("the run says of its dropped send: %q", said)
+	if !strings.Contains(card, "mail_send") || !strings.Contains(card, string(sidecar.HarnessParkedExpired)) {
+		t.Fatalf("the run's feed says of its dropped send: %q", card)
+	}
+	if !strings.Contains(told, "mail_send") || !strings.Contains(told, "no decision came by "+self.parked.Expires.UTC().Format(time.RFC3339)) || !strings.Contains(told, "did not run") {
+		t.Fatalf("the run's thread says of its dropped send: %q", told)
 	}
 	userProgramIdle(ctx, t, self.child)
 	through := self.parked.ParkedAt.Add(8 * 24 * time.Hour)

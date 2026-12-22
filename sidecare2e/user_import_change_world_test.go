@@ -147,7 +147,8 @@ func (self *userImportRoomWorld) openWay(ctx context.Context, t testing.TB, room
 		}
 		return public.Tunnel(ctx, host, addrs[:1])
 	}
-	way := &userImportRoomWay{room: room, ca: room.path("etc/way.pem")}
+	// beside the settings its install sealed, as a file more among them holds the import's next turn
+	way := &userImportRoomWay{room: room, ca: room.path("run/way.pem")}
 	if way.proxy, err = sidecartest.NewInterceptingProxy(nil, settings); err != nil {
 		t.Fatal(err)
 	}
@@ -275,6 +276,11 @@ func (self *userImportRoomWorld) RestoreImport(ctx context.Context, target sidec
 	// the owner compares what is there with what Dana's import was installed with, and nothing of another starts
 	if found := sidecar.ProgramSha256(sha256.Sum256(next.archive)); found != snapshot {
 		return found, nil
+	}
+	// a gateway grant is the daemon's and in no snapshot, so this incarnation's makes its own before the files it names it
+	// in are put back as they were
+	if _, err := next.exec(ctx, next.install.Environment, next.install.Command...); err != nil {
+		return sidecar.ProgramSha256{}, fmt.Errorf("the woken import's gateway grant: %w", err)
 	}
 	reader := tar.NewReader(bytes.NewReader(next.archive))
 	for {
