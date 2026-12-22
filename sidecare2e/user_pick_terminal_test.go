@@ -28,11 +28,15 @@ const (
 
 var userPick13Shell = regexp.MustCompile(`harness ([0-9]+)`)
 
-// Adds figures to the release this case ships, beside the ones the PICK cases share.
+// Adds figures to the release this case ships, beside the ones the PICK cases share. One of a combination they share takes
+// its place, since a release has one projection of each.
 func addUserPickFigures(t *testing.T, task sidecar.PickerTask, figures ...userPickFigure) {
 	t.Helper()
 	shared := userPickFigures[task]
-	userPickFigures[task] = slices.Concat(shared, figures)
+	kept := slices.DeleteFunc(slices.Clone(shared), func(held userPickFigure) bool {
+		return slices.ContainsFunc(figures, func(figure userPickFigure) bool { return figure.combination == held.combination })
+	})
+	userPickFigures[task] = append(kept, figures...)
 	t.Cleanup(func() { userPickFigures[task] = shared })
 }
 
