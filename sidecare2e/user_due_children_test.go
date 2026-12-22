@@ -246,9 +246,7 @@ func TestE2eUserDue11(t *testing.T) {
 			}
 			desk.workspaceHolds(t, child.path, child.text)
 		}
-		if meter := dueMeter(t, examples.role.request(ctx, t, examplesDone)); !strings.Contains(meter, "0 of 15 min") {
-			t.Fatalf("%s worked on %q", examples.name, meter)
-		}
+		desk.wantCount(t, examples.role.request(ctx, t, examplesDone), desk.card(t, examples.id).Clock.Requested, 15, "")
 
 		// the lead merges in its own window and delivers by 3:50
 		answers := dueText(role.request(ctx, t, merging))
