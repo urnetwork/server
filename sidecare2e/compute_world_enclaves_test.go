@@ -110,7 +110,8 @@ func runComputeEnclaveTest(t *testing.T, configure func(*computeservice.EnclaveO
 		return
 	}
 	tlsConfig := computeBudgetTLS(t)
-	timeout := computeTlsChildTimeout(t)
+	// the world's blocks drain before this process may end
+	timeout := max(computeTlsChildTimeout(t)-30*time.Second, 30*time.Second)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		listener, port := listenForComputeBudget(t)
 		defer listener.Close()
@@ -1077,11 +1078,36 @@ func (self *enclaveSponsor) newSpec(name string) sidecar.EnclaveLaunchSpec {
 func (self *enclaveSponsor) mustLaunch(ctx context.Context, spec sidecar.EnclaveLaunchSpec) sidecar.EnclaveLifecycleTarget {
 	t := self.world.t
 	t.Helper()
-	review, err := self.launch(ctx, spec)
+	launchCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	// the device waits out a joining time for a guest that ended, whose reason it cannot know
+	go self.world.rooms.watchBoots(launchCtx, len(self.world.rooms.all()), cancel)
+	review, err := self.launch(launchCtx, spec)
 	if err != nil {
-		t.Fatalf("launch %s: %v\n%s", spec.Name, err, self.world.rooms.describe())
+		t.Fatalf("launch %s: %v (%v)\n%s", spec.Name, err, context.Cause(launchCtx), self.world.rooms.describe())
 	}
 	return self.requireRunning(ctx, review.EnclaveId, review.Incarnation)
+}
+
+// Ends a launch once the guest of a room made after the first before has ended.
+func (self *enclaveRooms) watchBoots(ctx context.Context, before int, end context.CancelCauseFunc) {
+	interval := time.NewTicker(200 * time.Millisecond)
+	defer interval.Stop()
+	for {
+		for _, room := range self.all()[before:] {
+			select {
+			case <-room.done:
+				end(fmt.Errorf("%s's guest ended: %w", room.id, room.bootErr))
+				return
+			default:
+			}
+		}
+		select {
+		case <-interval.C:
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 // What each room's guest came to, for a failure.
