@@ -1,6 +1,7 @@
 # What a user test needs in the worker beyond its build tags: exact Go test, need, value, build tags (tab-separated).
 # host-table: build the test and `ur` with testdata/<value>/api_hosts_v1.json over Sidecar's, and add that table's hosts.
 # module-test: the case runs this package's tests through `go test`, from the binary built with these tags.
+# release-ur: the `ur` a test stamps into a release of its own, with testdata/<value>/api_hosts_v1.json; UR_E2E_RELEASE_UR.
 # test-binary: VARIABLE=package. The case runs that package's own test binary, built with these tags, by its path.
 TestE2eUserStore5	host-table	store5
 TestE2eUserSite2	module-test	sidecar/sidecartest/computetest
@@ -19,3 +20,12 @@ TestE2eUserPay4Laptop	host-table	store5
 TestE2eUserStart1	host-table	store5
 TestE2eUserStart2	host-table	store5
 TestE2eUserStore1	host-table	store5
+TestE2eUserInst1	host-table	store5
+TestE2eUserInst1LaterRelease	host-table	store5
+TestE2eUserInst2	host-table	store5
+TestE2eUserInst3	host-table	store5
+TestE2eUserInst4	host-table	store5
+TestE2eUserInst5	host-table	store5
+TestE2eUserInst6	host-table	store5
+TestE2eUserInst1LaterRelease	release-ur	store5
+TestE2eUserInst4	release-ur	store5
