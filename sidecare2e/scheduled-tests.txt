@@ -805,6 +805,12 @@ user stack default sidecare2e TestE2eUserNotice4
 user stack default sidecare2e TestE2eUserNotice3
 user stack default sidecare2e TestE2eUserNotice2
 user stack default sidecare2e TestE2eUserNotice1
+user stack default sidecare2e TestE2eUserScope11
+user stack default sidecare2e TestE2eUserScope12 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserScope13
+user stack default sidecare2e TestE2eUserScope14
+user stack default sidecare2e TestE2eUserScope15
+user stack default sidecare2e TestE2eUserScope15Fixture
 user stack default sidecare2e TestE2eUserHimp1
 user stack default sidecare2e TestE2eUserHimp2
 user stack default sidecare2e TestE2eUserHimp3
