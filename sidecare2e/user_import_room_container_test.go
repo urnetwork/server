@@ -123,8 +123,9 @@ func installUserImportRoomHarness(instance string, harness string, grant *sideca
 	if err != nil {
 		return err
 	}
+	// no agent, as none was asked for: the tokens then name the grant's own
 	gateway := &mcp.HarnessGateway{
-		NetworkId: grant.NetworkId, Port: grant.Port, Agent: grant.Agent, Tiers: grant.Tiers,
+		NetworkId: grant.NetworkId, Port: grant.Port, Tiers: grant.Tiers,
 		StreamIdleTimeoutMillis: sidecar.DefaultGatewaySettings().HarnessStreamIdleTimeout.Milliseconds(),
 	}
 	for _, model := range grant.Models {
