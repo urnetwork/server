@@ -238,7 +238,7 @@ func TestE2eUserTool4Enclave(t *testing.T) {
 		// Dana stops the enclave, which signs itself out as its daemon does at a
 		// stop (DESIGN-COMPUTE §11.4), and then loses a tablet. Her devices take the
 		// two in that order, so once the tablet's offer stands the stop made none.
-		tablet := openUserSdkPhone(ctx, t, world.space, world.network.NetworkId, world.network.OwnerUserId, sdk.SidecarComponentEvs)
+		tablet := openUserToolTablet(ctx, t, world)
 		defer tablet.close(t)
 		userFindAdmitPhone(ctx, t, desk.device, tablet.app)
 		services.install(ctx, tablet.app.Core())
