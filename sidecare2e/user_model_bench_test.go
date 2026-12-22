@@ -2,8 +2,9 @@
 
 // MODEL-10: what URnetwork's bench decides about three models, and what a person then gets of it. The bench's own rules
 // decide from its runs' rows, which three scripted models give; the decisions are signed into the compute policy, and a
-// person's device verifies it, lists the models and runs one. The bench host itself, with its task fixtures and its probe
-// of each provider, lives in a private repository that is not written yet, so no row here comes from a Harness run.
+// person's device verifies it, lists the models and runs one. The bench host itself, with its task fixtures, lives in a
+// private repository that is not written yet, so no row here comes from a Harness run. user_model_probe_test.go holds the
+// probe that comes before a measurement.
 package sidecare2e
 
 import (
@@ -84,7 +85,12 @@ func (self *userModel10Bench) run(taskId string, limit harnessbench.RunLimit, pa
 // Runs a scripted model as many times as the bench asks. A weak harness costs a quarter less.
 func (self *userModel10Bench) compare(ctx context.Context, model string, passes func(task, round int, weak bool) bool) (harnessbench.PairedComparison, error) {
 	self.asked = nil
-	return harnessbench.RunPairs(ctx, userModel10Pins(model, "fp8"), self.controls(), func(ctx context.Context, request harnessbench.PairRequest) ([]harnessbench.Round, error) {
+	return harnessbench.RunPairs(ctx, userModel10Pins(model, "fp8"), self.controls(), self.rounds(passes))
+}
+
+// The rounds the bench asks for, of a model that passes as passes says.
+func (self *userModel10Bench) rounds(passes func(task, round int, weak bool) bool) harnessbench.PairRunner {
+	return func(ctx context.Context, request harnessbench.PairRequest) ([]harnessbench.Round, error) {
 		self.asked = append(self.asked, request)
 		rounds := []harnessbench.Round{}
 		for number := request.FirstRound; number < request.FirstRound+request.RoundCount; number++ {
@@ -101,7 +107,7 @@ func (self *userModel10Bench) compare(ctx context.Context, model string, passes 
 			}
 		}
 		return rounds, ctx.Err()
-	})
+	}
 }
 
 // One calibration or held-out run, whose useful share is all of a passing run's work.
@@ -339,12 +345,6 @@ func TestE2eUserModel10(t *testing.T) {
 		}
 		qualification.complete()
 	})
-}
-
-// The probe that comes before a bench run, and the router's answer to a failed one.
-func TestE2eUserModel10Probe(t *testing.T) {
-	t.Skip("not run: no probe of a model at a provider exists (DESIGN-COMPUTE 31.4, R-AMP-2, D-AMP-3): the bench host is in a private repository that is not written, " +
-		"the signed policy has no field for a failed probe, and the router has no rule that keeps a model's Harness runs from a provider whose probe failed")
 }
 
 // Adds the third model, gives all three a window a Harness prompt fits, and signs the changes into the next policy.

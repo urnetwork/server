@@ -501,6 +501,7 @@ user stack hosted sidecare2e TestE2eUserModel9Page
 user stack hosted sidecare2e TestE2eUserModel9SettingsControl
 user stack hosted sidecare2e TestE2eUserModel9TwoNetworks
 user stack default sidecare2e TestE2eUserModel10
+user stack default sidecare2e TestE2eUserModel10Probe
 user stack default sidecare2e TestE2eUserTool1
 user stack default sidecare2e TestE2eUserTool1ChainSourcesDisagree
 user stack default sidecare2e TestE2eUserTool1DailyCapTogether
