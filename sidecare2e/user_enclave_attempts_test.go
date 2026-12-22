@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -506,10 +508,18 @@ func (self *userEnc7Desk) testMentorPicks(ctx context.Context, t testing.TB, age
 		t.Fatal(err)
 	}
 	before := len(self.consults(t, agent, userBot11Mentor))
+	// what the terminal prints of this request: it first shows the run so far, then the request as Sam typed it and as
+	// the run took it
+	since := func(output string) string {
+		if parts := strings.SplitN(output, prompt, 3); len(parts) == 3 {
+			return parts[2]
+		}
+		return ""
+	}
 	race := self.race(ctx, t, prompt, changes, func() string {
 		go func() {
 			output, err := userBotFileTerminalUntil(ctx, self.desk.build.cli, agent.Name(), prompt, func(output string) bool {
-				_, rest, found := strings.Cut(output, "Attempt 3 · ")
+				_, rest, found := strings.Cut(since(output), "Attempt 3 · ")
 				return found && strings.Contains(rest, "Checked: ")
 			})
 			terminal <- printed{output: output, err: err}
@@ -520,7 +530,8 @@ func (self *userEnc7Desk) testMentorPicks(ctx context.Context, t testing.TB, age
 	// not the first that passed, which is what the run would keep unasked
 	winner := passing[1]
 	judge := computetest.NewScriptedStall(0)
-	self.turns(t, userBot11Advice(userBot11Mentor, fmt.Sprint(winner.index), judge), userEnc7Reports(), userBot11Advice(userBot11Mentor, "PASS", nil))
+	// the mentor had its one last look at this agent's work in step 1
+	self.turns(t, userBot11Advice(userBot11Mentor, fmt.Sprint(winner.index), judge), userEnc7Reports())
 	self.release(ctx, t, race)
 	agent.awaitStall(ctx, t, judge)
 	asked := self.consults(t, agent, userBot11Mentor)[before:]
@@ -558,8 +569,9 @@ func (self *userEnc7Desk) testMentorPicks(ctx context.Context, t testing.TB, age
 		case try.pass:
 			status, cost = "passed", "$0.01"
 		}
-		if line := fmt.Sprintf("Attempt %d · %s · %s", try.index, status, cost); strings.Count(shown.output, line) != 1 {
-			t.Errorf("ur harness does not print %q once\n%.4000q", line, shown.output)
+		output := since(shown.output)
+		if line := fmt.Sprintf("Attempt %d · %s · %s", try.index, status, cost); strings.Count(output, line) != 1 {
+			t.Errorf("ur harness does not print %q once\n%q", line, output[max(0, len(output)-4000):])
 		}
 	}
 }
@@ -664,7 +676,7 @@ func (self *userEnc7Desk) testCard(ctx context.Context, t testing.TB) {
 	leave(started)
 
 	pick := card(desk.laptop, false)
-	programs := desk.laptop.app.Programs()
+	programs := self.signedInApp(ctx, t).Programs()
 	if err := programs.SetSingleAttempt(program.Id.String(), pick.Version.String(), true, false); err == nil {
 		t.Error("the card changed without Sam's yes")
 	}
@@ -684,6 +696,36 @@ func (self *userEnc7Desk) testCard(ctx context.Context, t testing.TB) {
 	started = start(prompt)
 	self.checkMended(t, self.checkSingle(t, started.Agent.String(), started.Run, userBot11Worker, from, len(turns)))
 	leave(started)
+}
+
+// Sam's app on her laptop, signed in as she is and opened at the laptop's daemon on her network, which a change on a
+// program's card needs.
+func (self *userEnc7Desk) signedInApp(ctx context.Context, t testing.TB) *sdk.Sidecar {
+	t.Helper()
+	desk := self.desk
+	// the installed app looks for the daemon of the default instance
+	home := desk.laptop.cli.home
+	instance := sdk.DefaultSidecarSettings().Instance
+	if err := os.Symlink(desk.laptop.cli.instance+".sock", filepath.Join(home, "ur", instance+".sock")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", home)
+	api := desk.space.GetApi()
+	previous := api.GetByJwt()
+	defer api.SetByJwt(previous)
+	api.SetByJwt(session.NewByJwt(desk.network.NetworkId, desk.network.OwnerUserId, "sam", false, false).Testing_Sign())
+	signedIn, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "Sam's laptop", DeviceSpec: "synthetic laptop"})
+	if err != nil || signedIn == nil || signedIn.Error != nil || signedIn.ByClientJwt == "" {
+		t.Fatalf("sign the laptop's app in: %+v, %v", signedIn, err)
+	}
+	api.SetByJwt(signedIn.ByClientJwt)
+	app := api.OpenDesktopSidecar(nil)
+	if app == nil {
+		t.Fatalf("the signed-in app does not open the laptop's daemon, whose device is %+v and enrolled as %+v",
+			desk.laptop.core.Status(), desk.laptop.core.Enrollment())
+	}
+	t.Cleanup(app.Close)
+	return app
 }
 
 // Sam asks for a fix in her enclave: three attempts, the passing one kept, the mentor's choice where two pass, one where
