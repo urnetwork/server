@@ -5,6 +5,7 @@ nightly stack - sidecare2e TestE2eEveryHostRunsInOneProcessAndStopsClean
 nightly stack - sidecare2e TestE2eWorldSmokeUnderTheContractGate
 nightly stack - sidecare2e TestE2eWorldGitHost
 nightly stack - sidecare2e TestE2eOutsidePartiesTeam TestE2eOutsidePartiesSupport
+nightly stack - sidecare2e TestE2eWorldGitHost TestE2eWorldGitHostConnection
 nightly stack - sidecare2e TestE2eControlPlaneConcurrencyQuota
 
 # Package coverage for the API, controllers, worker, and block hosts.
