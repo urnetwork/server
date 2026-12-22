@@ -13,7 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -177,10 +177,10 @@ func (self *due27Run) settle(ctx context.Context, t testing.TB) []sidecar.Harnes
 	self.await(ctx, t, "the settled run", func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventAgentSettled })
 	results := due27Results(self.seen)
 	self.away.take(t, self.link, self.agent)
-	if away := due27Results(self.away.events); !slices.Equal(away, results) {
+	if away := due27Results(self.away.events); !reflect.DeepEqual(away, results) {
 		t.Fatalf("the laptop showed %+v, build1 %+v", away, results)
 	}
-	if card := self.card(t); !slices.Equal(card.Results, results) {
+	if card := self.card(t); !reflect.DeepEqual(card.Results, results) {
 		t.Fatalf("the card holds %+v, the events %+v", card.Results, results)
 	}
 	return results

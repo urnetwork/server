@@ -35,7 +35,7 @@ import (
 // for an absolute time ends when either reaches it, so a job's cutoff fires at
 // the run's deadline without the test waiting for it.
 type due6Clock struct {
-	userRecoveryClock
+	*caseWorldClock
 	stateLock sync.Mutex
 	waits     map[*due6Wait]time.Time
 }
@@ -45,8 +45,9 @@ type due6Wait struct {
 	stop func() bool
 }
 
-func newDue6Clock() *due6Clock {
-	return &due6Clock{waits: map[*due6Wait]time.Time{}}
+func newDue6Clock(t testing.TB) *due6Clock {
+	t.Helper()
+	return &due6Clock{caseWorldClock: newCaseWorldClock(t, nil), waits: map[*due6Wait]time.Time{}}
 }
 
 // See sidecar.ClockAt.
@@ -208,7 +209,7 @@ func withDue6Desk(t *testing.T, settings *due6Settings, run func(testing.TB, con
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		clock := newDue6Clock()
+		clock := newDue6Clock(t)
 		world, space := newUserSdkWorld(t, func(world *WorldSettings) { world.T3.Sidecar.DeviceClock = clock })
 		defer world.Close()
 		defer space.Close()
