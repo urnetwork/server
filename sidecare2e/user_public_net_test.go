@@ -569,6 +569,9 @@ func useUserPublicNetRoots(t testing.TB) {
 			t.Fatal(err)
 		}
 		roots = append(roots, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: resolver.root.Raw})...)
+		// the world's own ingress too, which a device's broker client dials
+		ingress, _ := userSdkWorldAuthority(t)
+		roots = append(roots, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ingress.Raw})...)
 		// kept past this test, for the process's one read
 		dir, err := os.MkdirTemp("", "user-public-net-")
 		if err != nil {

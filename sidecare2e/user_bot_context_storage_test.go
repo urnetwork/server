@@ -103,10 +103,15 @@ func TestE2eUserBot4Storage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		vaultId, err := createWorldMemberVault(ctx, network)
+		// Dana's phone starts her history, so it administers the vault and may erase in it
+		memberId := network.Owner().MemberId
+		vault, err := core.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
+			Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true,
+		})
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("make Dana's vault on her phone: %v", err)
 		}
+		vaultId := vault.RepoId()
 		awaitWorldRepoKeys(t, ctx, world, network, repoId, vaultId)
 		if _, err := core.ConfigFollower().Client().WaitFor(ctx, laptop.Follower().Client().Pin().GetVersion()); err != nil {
 			t.Fatal(err)

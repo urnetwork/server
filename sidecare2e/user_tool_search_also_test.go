@@ -228,7 +228,7 @@ func TestE2eUserTool1DailyCapTogether(t *testing.T) {
 		search.admit(ctx, second)
 		desks := []*userToolDesk{world.desk, openUserToolDesk(ctx, t, world.World, second, world.desk.cli.executable)}
 		if _, err := world.SaveAclPolicy(ctx, world.network, world.network.Owner(),
-			fmt.Sprintf(`{"compute":{"search":{"enabled":true,"modes":["fast"],"day_max":%d}}}`, dayMax)); err != nil {
+			userToolSearchCap(t, dayMax)); err != nil {
 			t.Fatalf("cap the network's searches: %v", err)
 		}
 		for _, desk := range desks {

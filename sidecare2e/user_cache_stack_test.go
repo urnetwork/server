@@ -304,7 +304,13 @@ func (self *cacheStackWorld) extend(t testing.TB, clock *directFixtureClock,
 // device's router is installed on it, and the provider's disclosure is published and not yet acknowledged.
 func (self *cacheStackWorld) addDana(ctx context.Context, name string, count int) ([]*directComputeCaller, []*sidecar.SidecarRecord) {
 	self.t.Helper()
-	callers := self.addCallersWithFunding(ctx, name, count, self.settings.FundingNanoUsd)
+	var callers []*directComputeCaller
+	if self.tee != nil {
+		// Dana, who owns the network, also signs its compute policy: a call may go to a machine whose place is unproved
+		callers = self.tee.addTeeCallers(ctx, name, count)
+	} else {
+		callers = self.addCallersWithFunding(ctx, name, count, self.settings.FundingNanoUsd)
+	}
 	records := []*sidecar.SidecarRecord{}
 	for _, caller := range callers {
 		running := caller.device.Sidecar()
