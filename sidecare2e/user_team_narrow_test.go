@@ -82,9 +82,12 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 		qualification.checkpoint(t, narrow.world)
 
 		// Ben asks whether contractors reach build1's port 22, on his own terminal, over the rules in force.
-		allowed := narrow.ask(ctx, t, true, userTeam4ShellPort)
+		allowed := narrow.ask(ctx, t, true, narrow.portCheck(userTeam4ShellPort))
 		narrow.closing.Screens().Showed("ben's laptop", "ur acl test", allowed)
 		narrow.closing.Screens().Says("ben's laptop", "ur acl test", "1 tests, 1 checks passed")
+		for _, name := range []string{userTeam4ShellSocket, userTeam4NotesSocket} {
+			narrow.ask(ctx, t, true, "sock:"+name+"#dial")
+		}
 		narrow.checkRuleNamed(ctx, t)
 		narrow.checkMatrix(ctx, t, true)
 
@@ -103,11 +106,11 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 		}
 		pushing.Answer("yes")
 		words, err := pushing.End()
-		if err == nil || !strings.Contains(words, "moved since the preview") {
+		if err == nil || !strings.Contains(words, "the config ref or its policy changed") {
 			t.Fatalf("Ben's save over Ana's: %v\n%s", err, words)
 		}
 		narrow.closing.Screens().Showed("ben's laptop", "ur acl push over a newer head", words)
-		narrow.closing.Screens().Says("ben's laptop", "ur acl push over a newer head", "moved since the preview", "Run the ACL preview again")
+		narrow.closing.Screens().Says("ben's laptop", "ur acl push over a newer head", "the config ref or its policy changed", "Run the ACL preview again")
 		if now := narrow.ana.Follower().Client().Pin().GetVersion(); now != anaPin.GetVersion() {
 			t.Fatalf("the refused save moved the log from %d to %d", anaPin.GetVersion(), now)
 		}
@@ -435,13 +438,18 @@ func (self *userTeam4Narrow) reachesSocket(rules *userTeam4Rules, subject string
 	return subject == userTeam4Contractors && (rules.open || name == userTeam4NotesSocket)
 }
 
+// The members the rules name by email.
+func (self *userTeam4Narrow) subjects() *sidecar.AclWriterSubjects {
+	return &sidecar.AclWriterSubjects{Members: map[string]sidecar.Id{
+		strings.ToLower(self.cleo.Email): self.cleo.MemberId, strings.ToLower(self.fay.Email): self.fay.MemberId,
+	}}
+}
+
 // An admin saves rules on a phone or laptop of the app: the preview, then exactly it.
 func (self *userTeam4Narrow) saveAs(ctx context.Context, t testing.TB, admin *sidecart3.T3Device, rules *userTeam4Rules) *bridge.AuthPin {
 	t.Helper()
 	source := []byte(self.document(t, rules))
-	subjects := &sidecar.AclWriterSubjects{Members: map[string]sidecar.Id{
-		strings.ToLower(self.cleo.Email): self.cleo.MemberId, strings.ToLower(self.fay.Email): self.fay.MemberId,
-	}}
+	subjects := self.subjects()
 	plan, err := admin.Sidecar().PlanAclPolicyWithSubjects(ctx, source, subjects)
 	if err != nil {
 		t.Fatalf("%s previews the rules: %v", admin.Name, err)
@@ -497,16 +505,16 @@ func userTeam4SavedAt(t testing.TB, words string) uint64 {
 	return version
 }
 
-// Whether contractors reach port on build1, as Ben asks `ur acl test` on his terminal: his question as the only test of
-// the rules in force. What it says, which names what he asked.
-func (self *userTeam4Narrow) ask(ctx context.Context, t testing.TB, open bool, port uint16) string {
+// Whether contractors hold what check names, as Ben asks `ur acl test` on his terminal: his question as the only test of
+// the rules in force. What it says.
+func (self *userTeam4Narrow) ask(ctx context.Context, t testing.TB, open bool, check string) string {
 	t.Helper()
 	question := func(list string) string {
 		document := map[string]any{}
 		if err := json.Unmarshal([]byte(self.document(t, &userTeam4Rules{open: open, desktop: !open})), &document); err != nil {
 			t.Fatal(err)
 		}
-		document["tests"] = []map[string]any{{"src": "group:" + userTeam4Contractors, list: []string{self.portCheck(port)}}}
+		document["tests"] = []map[string]any{{"src": "group:" + userTeam4Contractors, list: []string{check}}}
 		encoded, err := json.Marshal(document)
 		if err != nil {
 			t.Fatal(err)
@@ -1165,12 +1173,15 @@ func (self *userTeam4Narrow) checkLeftSignature(ctx context.Context, t testing.T
 
 	source := []byte(self.document(t, &userTeam4Rules{open: true, desktop: true}))
 	before := self.ana.Follower().Client().Pin().GetVersion()
-	plan, err := self.fayPhone.Sidecar().PlanAclPolicy(ctx, source)
-	if err == nil {
-		_, err = self.fayPhone.Sidecar().SaveAclPolicy(ctx, source, plan.Digest, sidecar.SidecarActConfirmed)
+	if _, err := self.fayPhone.Follower().Client().WaitFor(ctx, before); err != nil {
+		t.Fatal(err)
 	}
+	plan, err := self.fayPhone.Sidecar().PlanAclPolicyWithSubjects(ctx, source, self.subjects())
 	if err == nil {
-		t.Fatal("Fay's phone saved rules after she left the admins")
+		_, err = self.fayPhone.Sidecar().SaveAclPolicyWithSubjects(ctx, source, plan.Digest, sidecar.SidecarActConfirmed, self.subjects())
+	}
+	if !errors.Is(err, sidecar.ErrConfigWriterNotWriter) {
+		t.Fatalf("Fay's phone saves rules after she left the admins: %v", err)
 	}
 	if err := self.ana.Follower().Client().CatchUp(ctx); err != nil {
 		t.Fatal(err)
