@@ -37,15 +37,19 @@ import (
 	"github.com/urnetwork/glog"
 )
 
+// The smallest memory limit in bytes that takes the settings which spend memory
+// for CPU: GOGC 300 and the larger score page cache (host_score_page_cache.go).
+// 16 GiB is below the edges' 24 GiB Go limit and far above the proxy hosts'
+// 9000 MiB.
+const hostLargeMemoryLimit = 16 * 1024 * 1024 * 1024
+
 type HostGcPercentSettings struct {
 	// The GOGC of a process whose memory limit is at least MinMemoryLimit.
 	// 300 is where the heap-paced cycle of the edge processes meets the
 	// runtime's forced two-minute cycle on 2026-12-21.
 	GcPercent int
-	// The smallest memory limit in bytes that takes GcPercent. 16 GiB is
-	// below the edges' 24 GiB Go limit and far above the proxy hosts' 9000
-	// MiB. Nonpositive takes GcPercent at any limit; a process still needs a
-	// Go limit.
+	// The smallest memory limit in bytes that takes GcPercent. Nonpositive
+	// takes GcPercent at any limit; a process still needs a Go limit.
 	MinMemoryLimit int64
 }
 
@@ -53,7 +57,7 @@ type HostGcPercentSettings struct {
 func DefaultHostGcPercentSettings() *HostGcPercentSettings {
 	return &HostGcPercentSettings{
 		GcPercent:      300,
-		MinMemoryLimit: 16 * 1024 * 1024 * 1024,
+		MinMemoryLimit: hostLargeMemoryLimit,
 	}
 }
 
@@ -135,14 +139,20 @@ func applyHostGcPercent(
 // true; or false when it keeps the runtime's. A cap that is unreadable or
 // unlimited (0) leaves the Go limit to decide.
 func hostGcPercent(goMemoryLimit int64, cgroupCap int64, cgroupCapErr error, settings *HostGcPercentSettings) (int, bool) {
-	// no Go limit: nothing holds a raised GOGC under the cap
-	if goMemoryLimit <= 0 || goMemoryLimit == math.MaxInt64 {
-		return 0, false
-	}
-	if hostGcMemoryLimit(goMemoryLimit, cgroupCap, cgroupCapErr) < settings.MinMemoryLimit {
+	if !hostMemoryLimitAtLeast(settings.MinMemoryLimit, goMemoryLimit, cgroupCap, cgroupCapErr) {
 		return 0, false
 	}
 	return settings.GcPercent, true
+}
+
+// Whether the process has a Go memory limit, and it and a known container cap
+// are both at least minMemoryLimit. Without a Go limit nothing holds a larger
+// heap under the cap.
+func hostMemoryLimitAtLeast(minMemoryLimit int64, goMemoryLimit int64, cgroupCap int64, cgroupCapErr error) bool {
+	if goMemoryLimit <= 0 || goMemoryLimit == math.MaxInt64 {
+		return false
+	}
+	return minMemoryLimit <= hostGcMemoryLimit(goMemoryLimit, cgroupCap, cgroupCapErr)
 }
 
 // The smaller of the Go memory limit and a known container cap.

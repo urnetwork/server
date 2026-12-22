@@ -40,6 +40,10 @@ type scriptedLoadSearch struct {
 	searchCount atomic.Int64
 }
 
+func (self *scriptedLoadSearch) CurrentSearchUpdatePosition(ctx context.Context) SearchUpdatePosition {
+	return SearchUpdatePosition{}
+}
+
 func (self *scriptedLoadSearch) OrderedSearchValues(ctx context.Context, startValueId server.Id, limit int) []*SearchValue {
 	for i, value := range self.values {
 		if startValueId.Cmp(value.ValueId) < 0 {
