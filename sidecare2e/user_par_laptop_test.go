@@ -449,6 +449,15 @@ func (self *userParMachine) source(ctx context.Context, t testing.TB, pathTexts 
 	return repoId
 }
 
+// Commits and pushes what an agent left in a clone, as its person does before closing it: the laptop keeps the folder of
+// an agent whose work is nowhere else.
+func (self *userParMachine) keep(t testing.TB, clone, person, message string) {
+	t.Helper()
+	self.git.run("-C", clone, "add", "--all")
+	self.git.run("-C", clone, "-c", "user.name="+person, "-c", "user.email="+strings.ToLower(person)+"@people.example", "commit", "--quiet", "--message", message)
+	self.git.run("-C", clone, "push", "--quiet", "origin", "HEAD")
+}
+
 // One file of a repo as the witness device reads it from the store.
 type userParFile struct {
 	info *sidecar.EvsFileInfo

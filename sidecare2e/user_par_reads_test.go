@@ -181,6 +181,7 @@ func testUserParEarlyReads(ctx context.Context, t testing.TB, desk *userParDesk,
 	}
 	userParResults(t, lacked.request(t, 1), "lacked", "read-after")
 
+	desk.laptop.keep(t, filepath.Join(agent.workspace, "notes"), "Sam", "Keep the garden's notes")
 	runId := agent.Run().Id()
 	agent.finish(t)
 	checkUserParEarlyRecord(ctx, t, desk.laptop, runId, model, append([]string{"read-a", "cut-read"}, listIds...), "cut-read", strings.TrimSpace(pathTexts["a.md"]))
