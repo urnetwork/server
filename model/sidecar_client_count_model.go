@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -57,7 +58,9 @@ import (
 //     connected clients stay; and admits the client again when the entry lapsed, the
 //     resident having had no transport for a whole ttl, a refusal closing the resident
 //     (RefreshNetworkSidecarClient);
-//   - the resident's close removes it (RemoveNetworkSidecarClient).
+//   - the resident's close removes it (RemoveNetworkSidecarClient);
+//   - the client's own removal from the network takes it at once, whichever connection
+//     wrote it (addSidecarClientsRemovedPostCommit).
 //
 // A release and a removal each remove the entry only while it still holds the expiry their
 // own connection last wrote, so a newer connection of the client, a replacing resident's or
@@ -96,12 +99,16 @@ type SidecarClientCountSettings struct {
 	KeyTtl time.Duration
 	// The most expired entries one write removes, so a write's work stays bounded.
 	PruneLimit int64
+	// The most removed clients one write takes from the set, a removal of more taking them
+	// in turns.
+	RemoveBatchCount int
 }
 
 func DefaultSidecarClientCountSettings() *SidecarClientCountSettings {
 	return &SidecarClientCountSettings{
-		KeyTtl:     48 * time.Hour,
-		PruneLimit: 64,
+		KeyTtl:           48 * time.Hour,
+		PruneLimit:       64,
+		RemoveBatchCount: 1024,
 	}
 }
 
@@ -374,6 +381,42 @@ func RemoveNetworkSidecarClient(ctx context.Context, networkId server.Id, client
 		if err != nil && err != server.RedisNil {
 			panic(err)
 		}
+	})
+}
+
+// After a removal of the network's clients commits, takes their entries from its set, so a
+// removed sidecar's place is free for the next one at once: the enrollment or the connection
+// the person makes room for. The removal closes the clients' transports (CLIENTCLOSE.md),
+// but a resident ends only at its idle ttl, and one whose sidecar had already gone kept the
+// entry until it lapsed, up to ExchangeResidentTtl after its last refresh, with every
+// enrollment at the limit refused until then.
+//
+// A removed client can no longer connect, so its entry goes whatever expiry it holds. The
+// clients are the removal's own and their descendants, a device's sidecar child among them;
+// one with no entry is passed over. As with the peer registrations (releaseRemovedClientSlot),
+// a poll that races the removal can put an entry back until the transport close stops its
+// resident's polls, and it then lapses on its own.
+func addSidecarClientsRemovedPostCommit(ctx context.Context, tx server.PgTx, networkId server.Id, clientIds []server.Id) {
+	if !SidecarClientCountingOn() || len(clientIds) == 0 {
+		return
+	}
+	members := make([]any, 0, len(clientIds))
+	for _, clientId := range clientIds {
+		members = append(members, string(clientId.Bytes()))
+	}
+	batchCount := max(1, sidecarClientCountSettings.RemoveBatchCount)
+	server.AddTxPostCommit(tx, "sidecar_clients_removed/"+server.NewId().String(), func() any {
+		removedCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), server.TxPostCommitTimeout)
+		defer cancel()
+		// the removal committed whatever this does: a failure leaves the entries to lapse
+		server.HandleError(func() {
+			server.Redis(removedCtx, func(r server.RedisClient) {
+				for batch := range slices.Chunk(members, batchCount) {
+					server.Raise(r.ZRem(removedCtx, networkSidecarConnectedKey(networkId), batch...).Err())
+				}
+			})
+		})
+		return nil
 	})
 }
 
