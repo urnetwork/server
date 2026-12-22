@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 package sidecare2e
 
@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -189,12 +190,30 @@ func TestE2eUserNet5(t *testing.T) {
 		defer removeOutside()
 		outsideSdk := userNet5Sdk(t, ctx, outside, func() *sidecar.BridgeDiscoveryComponent { return outsideDiscovery })
 
+		// The same devices at a terminal, by the stock `ur`.
+		hostUr := userNet5Terminal(t, ctx, host, func() *sidecar.BridgeDiscoveryComponent { return hostDiscovery })
+		viewerUr := userNet5Terminal(t, ctx, viewer, viewerDiscovery.Load)
+
 		awaitUserNet5Lan(t, ctx, hostSdk, func(phone *sidecar.DaemonBridgeLanDevice) bool {
 			return phone.Address == lanAddress.String() && phone.Name == "FixturePhone" && phone.Model == "SyntheticPhone" && phone.Share == ""
 		})
+		// The two devices meet first, which a watch's own round trip leaves out.
+		if err := registerNet6Rpc(t, ctx, viewer, nil).EnsureHello(ctx, host.t3.Sidecar().Identity().ClientId); err != nil {
+			t.Fatalf("B reaches A: %v", err)
+		}
+		defer func() {
+			if t.Failed() {
+				if component := viewerDiscovery.Load(); component != nil {
+					t.Logf("B's view: %+v", component.View())
+				}
+				if wire := viewer.currentWire(); wire != nil {
+					t.Logf("B's routes: %+v", wire.bridge.DiscoveryRoutes())
+				}
+			}
+		}()
 		awaitUserNet5Browse(t, ctx, viewer, resolver, userNet5Control)
 
-		state := userNet5Share(t, ctx, hostSdk, true)
+		state := userNet5Share(t, ctx, hostSdk)
 		idText, pending := strings.CutPrefix(state, "approval_pending:")
 		if !pending {
 			t.Fatalf("the share must wait for a signed decision without a standing route: %q", state)
@@ -206,11 +225,8 @@ func TestE2eUserNet5(t *testing.T) {
 		awaitUserNet5Browse(t, ctx, viewer, resolver, userNet5Control)
 		approveUserNet5Share(t, ctx, world, host, approvalId, lanPrefix)
 
-		share := func(approvalId sidecar.Id) *sidecar.DaemonBridgeLanDevice {
+		shared := func(approvalId sidecar.Id) *sidecar.DaemonBridgeLanDevice {
 			t.Helper()
-			if state := userNet5Share(t, ctx, hostSdk, true); state != "active" {
-				t.Fatalf("the confirmed share returned %q", state)
-			}
 			phone := awaitUserNet5Lan(t, ctx, hostSdk, func(phone *sidecar.DaemonBridgeLanDevice) bool {
 				return phone.Share == "active" && phone.RuleId != ""
 			})
@@ -274,7 +290,10 @@ func TestE2eUserNet5(t *testing.T) {
 			return endpoint
 		}
 
-		phone := share(approvalId)
+		if state := userNet5Share(t, ctx, hostSdk); state != "active" {
+			t.Fatalf("the confirmed share returned %q", state)
+		}
+		phone := shared(approvalId)
 		awaitUserNet5Browse(t, ctx, viewer, resolver, userNet5Control)
 		savePolicy(retainedRoute, allPorts)
 		ruleIdText := phone.RuleId
@@ -282,6 +301,11 @@ func TestE2eUserNet5(t *testing.T) {
 			return phone.Share == "active" && phone.RuleId == ruleIdText && phone.SharedAddress != "" && !phone.RouteClosed
 		})
 		firstEndpoint := checkPhone(phone, "FixturePhone", "1")
+		listed := userNet5Words(t, ctx, viewerUr, "bridge", "devices")
+		if !strings.Contains(listed, "host       "+userNet5Host+"\n") ||
+			!strings.Contains(listed, fmt.Sprintf("           FixturePhone %s %s\n", userNet5Service, firstEndpoint)) {
+			t.Fatalf("ur bridge devices on B lists no phone:\n%s", listed)
+		}
 		firstPorts := runUserNet5Session(t, ctx, host, viewer, lanPrefix, control, firstEndpoint, "first")
 		if qualification != nil {
 			t.Log("NET-5 verified the first negotiated TCP and QUIC sessions")
@@ -296,9 +320,7 @@ func TestE2eUserNet5(t *testing.T) {
 		checkScheduledResponder(userNet5FirstSession, "FixturePhone", "1", firstEndpoint)
 
 		hide := "FixturePhone." + userNet5Service
-		s12SdkResult(ctx, t, "hide the pairing record", func(callback sdk.SidecarResultCallback) {
-			hostSdk.Set(sdk.SidecarDiscoveryHide, hide, callback)
-		})
+		userNet5Words(t, ctx, hostUr, "bridge", "discovery", "hide", hide)
 		awaitUserNet5Browse(t, ctx, viewer, resolver, userNet5Control)
 		s12SdkResult(ctx, t, "unhide the pairing record", func(callback sdk.SidecarResultCallback) {
 			hostSdk.Set(sdk.SidecarDiscoveryUnhide, hide, callback)
@@ -354,7 +376,7 @@ func TestE2eUserNet5(t *testing.T) {
 		}
 		checkScheduledResponder(userNet5ViewerReturned, "FixturePhoneV2", "2", secondEndpoint)
 
-		userNet5Share(t, ctx, hostSdk, false)
+		hostUr.confirm(t, ctx, "Stop sharing "+userNet5Phone+"?", "bridge", "unshare", userNet5Phone)
 		ruleId, err := hex.DecodeString(phone.RuleId)
 		if err != nil {
 			t.Fatal(err)
@@ -371,7 +393,8 @@ func TestE2eUserNet5(t *testing.T) {
 			t.Log("NET-5 verified the signed route withdrawal and the surviving control")
 		}
 
-		phone = share(sidecar.Id{})
+		hostUr.confirm(t, ctx, "Share it?", "bridge", "share", userNet5Phone)
+		phone = shared(sidecar.Id{})
 		ruleIdText = phone.RuleId
 		phone = awaitUserNet5Lan(t, ctx, hostSdk, func(phone *sidecar.DaemonBridgeLanDevice) bool {
 			return phone.Share == "active" && phone.RuleId == ruleIdText && phone.SharedAddress != "" && !phone.RouteClosed
@@ -392,6 +415,9 @@ func TestE2eUserNet5(t *testing.T) {
 		awaitUserNet5Browse(t, ctx, viewer, resolver)
 		if reply := userNet5List(t, ctx, viewerSdk); len(reply.Remote) != 0 {
 			t.Fatalf("B's SDK kept remote instances after losing A: %+v", reply.Remote)
+		}
+		if lost := userNet5Words(t, ctx, viewerUr, "bridge", "devices"); strings.Contains(lost, "host       ") {
+			t.Fatalf("ur bridge devices on B keeps a lost host:\n%s", lost)
 		}
 		awaitUserNet5Browse(t, ctx, outside, resolver)
 		if upstreamQueries.Load() != 0 {
@@ -540,6 +566,36 @@ func userNet5Sdk(t testing.TB, ctx context.Context, peer *itBridgeDevice, compon
 	return discovery
 }
 
+// peer's own terminal: the stock `ur` against a daemon that holds peer's discovery.
+func userNet5Terminal(t testing.TB, ctx context.Context, peer *itBridgeDevice, component func() *sidecar.BridgeDiscoveryComponent) *userGatewayCli {
+	t.Helper()
+	binary := os.Getenv(nativePublicTlsBinaryEnv)
+	if binary == "" {
+		t.Fatal("NET-5 needs the stock ur binary via " + nativePublicTlsBinaryEnv)
+	}
+	cli := newUserGatewayCli(t, ctx, binary, peer.t3.Sidecar(), nil)
+	for _, method := range sidecar.NewDaemonBridgeDiscovery(&sidecar.DaemonBridgeDiscoveryArgs{
+		Component: func(_ sidecar.Id, _ *sidecar.Sidecar) *sidecar.BridgeDiscoveryComponent { return component() },
+	}).Methods() {
+		if err := cli.daemon.RegisterMethod(method); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return cli
+}
+
+// What `ur` prints for a command that takes no confirmation.
+func userNet5Words(t testing.TB, ctx context.Context, cli *userGatewayCli, args ...string) string {
+	t.Helper()
+	step, cancel := context.WithTimeout(ctx, userGateCommandTimeout)
+	defer cancel()
+	words, err := cli.command(step, cli.executable, args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("ur %v: %v\n%s", args, err, words)
+	}
+	return string(words)
+}
+
 func userNet5List(t testing.TB, ctx context.Context, discovery *sdk.SidecarDiscovery) *sidecar.DaemonBridgeDevicesReply {
 	t.Helper()
 	callback, answer := connect.NewBlockingApiCallback[*sdk.SidecarBytes](ctx)
@@ -560,14 +616,14 @@ func userNet5List(t testing.TB, ctx context.Context, discovery *sdk.SidecarDisco
 	return nil
 }
 
-func userNet5Share(t testing.TB, ctx context.Context, discovery *sdk.SidecarDiscovery, share bool) string {
+func userNet5Share(t testing.TB, ctx context.Context, discovery *sdk.SidecarDiscovery) string {
 	t.Helper()
 	callback, answer := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
-	discovery.Share(userNet5Phone, share, callback)
+	discovery.Share(userNet5Phone, true, callback)
 	select {
 	case result := <-answer:
 		if result.Error != nil || result.Result == nil || !result.Result.Ok {
-			t.Fatalf("confirm share=%t through the SDK: error=%v reply=%+v", share, result.Error, result.Result)
+			t.Fatalf("share the phone through the SDK: error=%v reply=%+v", result.Error, result.Result)
 		}
 		return result.Result.Value
 	case <-ctx.Done():

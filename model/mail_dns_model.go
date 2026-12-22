@@ -250,10 +250,14 @@ func (self *mailDnsCheck) prompt(settings *MailDnsSettings, admin bool) string {
 	if self.State == "bogus" && self.kind != "custom" && !self.operatorFault() {
 		return "ours"
 	}
-	// A device's or a person's fix shows until the name servers agree. The server's own repair asks no one for anything
+	// A person's fix shows until the name servers agree, and a device's own where the fault had lasted long enough to
+	// prompt someone: a key put back before that prompted no one. The server's own repair asks no one for anything
 	// (CO-87), and stands in the history alone.
-	if self.State == "propagating" && self.FixedBy != "" && self.FixedBy != "server" {
+	if self.State == "propagating" && (self.FixedBy == "person" || self.FixedBy == "device" && self.standing(settings)) {
 		return "checking"
+	}
+	if self.State == "propagating" {
+		return "hidden"
 	}
 	if !self.standing(settings) {
 		return "hidden"

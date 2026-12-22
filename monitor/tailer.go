@@ -386,13 +386,9 @@ func peerConnectionTeardownStalledStage(line string) string {
 var logClasses = []logClass{
 	// NewMailDnsJob emits only this reason for a tripped repair breaker, with
 	// the record of the network's set that many networks need and their count.
-	// Accept its glog error directly or in warpctl's source envelope. Each
-	// record is a fault of its own.
+	// Each record is a fault of its own.
 	{name: "mail-dns-repair-breaker", services: []string{"taskworker"},
-		re: regexp.MustCompile(
-			`^(?:E[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6} +[0-9]+ mail_dns_job_model\.go:[1-9][0-9]*\] ` +
-				`|(?:\[[A-Za-z0-9._-]+\])?\[taskworker\](?:\[g[0-9]+\])?(?:\[cid:[0-9a-f]{12}\])?\[E\]` +
-				logTimestampRe.String() + `\[mail_dns_job_model\.go:[1-9][0-9]*\])` + mailDnsBreakerRe.String() + `$`),
+		re:            mailDnsJobLineRe("E", mailDnsBreakerRe.String()),
 		sample:        func(line string) string { return mailDnsBreakerRe.FindString(line) },
 		groupBy:       func(line string) string { return mailDnsBreakerRe.FindStringSubmatch(line)[1] },
 		rateThreshold: 1, tier: tierPage, playbook: "SIGNALS.md §34.1",
@@ -401,6 +397,29 @@ var logClasses = []logClass{
 		context:   "Repeated diagnostics may describe the same fault. The count measures lines.",
 		action:    "Keep the blocked repairs on hold. Check the writer and expected record set for a shared fault.",
 		verify:    "Identify the fault, then run sidecarctl mail-records release with the sample's record and count. Verify the next pass against the expected records.",
+	},
+	// The same job's two warnings, which hold no name.
+	{name: "mail-dns-repair-failing", services: []string{"taskworker"},
+		re:            mailDnsJobLineRe("W", `\[maildns\] network_repair_failed`),
+		sample:        func(string) string { return "[maildns] network_repair_failed" },
+		frame:         func(string) string { return "" },
+		rateThreshold: 1, tier: tierWarn, playbook: "SIGNALS.md §34.1",
+		meaning:   "One network's mail records could not be written twice in a row.",
+		mechanism: "The write of the network's own records was refused or failed. The pass keeps its place there and tries again every 30 seconds.",
+		context:   "The networks after it in the pass wait for their repairs meanwhile. One line is logged for each pass that stands there.",
+		action:    "Read the taskworker's error beside the line and repair the write's cause: a restore in progress, the zone's state or the database.",
+		verify:    "Require a pass that ends without the line, and the network's records reading ok at the next check.",
+	},
+	{name: "mail-dns-edge-unserved", services: []string{"taskworker"},
+		re:            mailDnsJobLineRe("W", `\[maildns\] edge_disagreement`),
+		sample:        func(string) string { return "[maildns] edge_disagreement" },
+		frame:         func(string) string { return "" },
+		rateThreshold: 1, tier: tierWarn, playbook: "SIGNALS.md §34.1",
+		meaning:   "A name server did not serve a mail record that stands in its network's zone.",
+		mechanism: "The zone's row is right, so the records job writes nothing. An edge lags, holds a partial zone or answers from another one.",
+		context:   "One line is logged for each record of each check. Right after a zone's change the check waits for caches and logs none.",
+		action:    "Compare the edges' serials and their answers for one network's records at each name server, then have the edge that differs reload.",
+		verify:    "Require the next check of the records to read ok at every name server.",
 	},
 	// The fixed webhook refusal header owns classification before arbitrary
 	// loader-error details can match a generic resource or transport class.
