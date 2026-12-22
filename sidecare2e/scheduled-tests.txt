@@ -164,6 +164,7 @@ user stack hosted sidecare2e TestE2eUserStart3
 user stack hosted sidecare2e TestE2eUserRec5
 user stack hosted sidecare2e TestE2eUserWeb2 tags=sidecar_native_s5
 user stack recorded-harnesses sidecare2e TestE2eUserBot6
+user stack default sidecare2e TestE2eUserBot12
 user stack hosted sidecare2e TestE2eUserLife4
 user stack fake-provider sidecare2e TestE2eUserEnc1
 user stack hosted sidecare2e TestE2eUserStart4
@@ -391,6 +392,7 @@ user stack default sidecare2e TestE2eUserTmpl10
 user stack default sidecare2e TestE2eUserTmpl10Guardrails
 user stack default sidecare2e TestE2eUserTmpl7Refused
 user stack default sidecare2e TestE2eUserTmpl9Update
+user stack default sidecare2e TestE2eUserCache1
 user stack default sidecare2e TestE2eUserCache2
 user stack default sidecare2e TestE2eUserCache3
 user stack default sidecare2e TestE2eUserCache3Redaction
@@ -464,10 +466,12 @@ user stack default sidecare2e TestE2eUserPar1Budget
 user stack default sidecare2e TestE2eUserPar1Classifier
 user stack default sidecare2e TestE2eUserPar1Disclosure
 user stack default sidecare2e TestE2eUserPar1Scheduled
+user stack default sidecare2e TestE2eUserPar2
 user stack default sidecare2e TestE2eUserPar2Timeout
 user stack default sidecare2e TestE2eUserPar3
 user stack default sidecare2e TestE2eUserPar4
 user stack default sidecare2e TestE2eUserPar5
+user stack default sidecare2e TestE2eUserPar5HolderAway tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserPar6Spread
 user stack default sidecare2e TestE2eUserPar8
 user stack default sidecare2e TestE2eUserPar9
@@ -475,6 +479,7 @@ user stack default sidecare2e TestE2eUserPar9Instance
 user stack default sidecare2e TestE2eUserPar9Plan
 user stack default sidecare2e TestE2eUserPar10
 user stack hosted sidecare2e TestE2eUserPar11StoreRead
+user stack default sidecare2e TestE2eUserPar12
 user stack default sidecare2e TestE2eUserPar12Sdk
 user stack default sidecare2e TestE2eUserPar12BusySession
 user stack default sidecare2e TestE2eUserPar13

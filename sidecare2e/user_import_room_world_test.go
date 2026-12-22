@@ -740,7 +740,14 @@ func (self *userImportRoomWorld) ObserveImport(ctx context.Context, target sidec
 		return nil, errors.New("the import has no room")
 	}
 	seen, err := room.observe(target, period)
-	return seen, errors.Join(err, ctx.Err())
+	if err != nil {
+		return nil, err
+	}
+	// the room's way out applies the mode its sponsor holds, as it opens each connection (openWay); unread, it is unknown
+	if egress, err := self.egressOf(ctx, room); err == nil {
+		seen.Egress = sidecar.EnclaveEgressMode(egress)
+	}
+	return seen, ctx.Err()
 }
 
 func (self *userImportRoomWorld) BindImportPayments(ctx context.Context, binding sidecar.ProgramImportBindingForTest, payments sidecar.ProgramImportPaymentsForTest) error {
