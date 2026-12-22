@@ -404,7 +404,7 @@ func TestUnpaidCoinInvoiceAndDataPackLeaveTheOtherPlanAlone(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, invoice.Error, (*CryptoPaymentError)(nil))
 		connect.AssertEqual(t, len(otherRenewalsTestPending(ctx, networkId)), 0)
-		cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET create_time = create_time - interval '3 days', quote_expires_at = quote_expires_at - interval '3 days' WHERE network_id = $1`, networkId)
+		cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET create_time = create_time - interval '3 days', expires_at = expires_at - interval '3 days' WHERE network_id = $1`, networkId)
 		_, err = CryptoPaymentStatus(&CryptoPaymentStatusArgs{IntentId: invoice.IntentId, StatusToken: invoice.StatusToken}, clientSession)
 		connect.AssertEqual(t, err, nil)
 
