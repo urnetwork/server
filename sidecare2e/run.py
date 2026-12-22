@@ -168,6 +168,13 @@ def source_revisions(checkouts):
     return revisions
 
 
+def source_tips(sources):
+    """Every checkout's tip in one line, which a user case's close writes into its replay record (INTEGRATION.md 10.3)."""
+    return " ".join("{}@{}{}".format(Path(path).resolve().name, receipt.get("revision", "unknown"),
+                                     "+modified" if receipt.get("modified") else "")
+                    for path, receipt in sorted(sources.items()))
+
+
 def unique_json_object(pairs):
     result = dict(pairs)
     if len(result) != len(pairs):
@@ -351,10 +358,10 @@ def shard_plan(plan, shard):
     return [plan[position] for position in sorted(selected)]
 
 
-def run_package(run_dir, phase):
+def run_package(run_dir, phase, tips):
     prefix = phase["log_prefix"]
     log = run_dir / f"{prefix}.jsonl"
-    env = {**os.environ, **phase.get("environment", {})}
+    env = {**os.environ, "SIDECAR_E2E_TIPS": tips, **phase.get("environment", {})}
     started = time.monotonic()
     with log.open("wb") as stdout, (run_dir / f"{prefix}.stderr").open("wb") as stderr:
         result = subprocess.run(phase["command"], stdout=stdout, stderr=stderr, check=False, env=env)
@@ -457,7 +464,7 @@ def main(options):
                 outcome = {"package": phase["package"], "status": "not run", "problems": [phase["unavailable"]]}
             else:
                 print(f"Running {label}", flush=True)
-                outcome = run_package(run_dir, phase)
+                outcome = run_package(run_dir, phase, source_tips(sources))
             outcome["required"] = phase["required"]
             outcome["required_for_exit"] = phase.get("required_for_exit", True)
             outcome["leg"] = phase.get("leg", "stack")
