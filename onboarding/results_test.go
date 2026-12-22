@@ -284,3 +284,9 @@ func TestResultsCursorRoundTrip(t *testing.T) {
 		t.Fatalf("Less ignores the experiment")
 	}
 }
+
+func TestRate(t *testing.T) {
+	if Rate(1, 0) != 0 || Rate(1, 4) != 0.25 {
+		t.Fatalf("Rate")
+	}
+}
