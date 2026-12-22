@@ -117,6 +117,10 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 			Reason: "the writer a process starts at its first provider, on a context of its own",
 		},
 		&sidecartest.CaseSharedGoroutine{
+			Frame: "server/model.(*salesPaymentNoticeQueue).run", Rest: "chan receive",
+			Reason: "the worker a process starts at its first payment, which posts the sales notices",
+		},
+		&sidecartest.CaseSharedGoroutine{
 			Frame: "connect.poolStats", Rest: "chan receive",
 			Reason: "the loop the message pools start when a process first uses them",
 		},

@@ -1099,10 +1099,12 @@ func TestE2eUserTier19(t *testing.T) {
 		if warning := world.appStorageWarning(dana.phone.app); warning == nil || warning.DaysLeft != 10 {
 			t.Fatalf("on day 20 the app says %+v, want 10 days", warning)
 		}
-		world.tierTopUp(ctx, networkId, "tier-19-day-20", 10*computeLedgerCredit)
+		// Enough for the 30 days set aside anew and the days after.
+		const topUp = 20 * computeLedgerCredit
+		world.tierTopUp(ctx, networkId, "tier-19-day-20", topUp)
 		runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
 		shown = world.appBalance(dana.phone.app)
-		if shown.State != sidecar.ComputeAccountStateActive || shown.BalanceNanoUsd != 10*computeLedgerCredit || shown.StorageDeleteTime != nil ||
+		if shown.State != sidecar.ComputeAccountStateActive || shown.BalanceNanoUsd != topUp || shown.StorageDeleteTime != nil ||
 			world.appStorageWarning(dana.phone.app) != nil {
 			t.Fatalf("after the top-up the app shows %+v", shown)
 		}
