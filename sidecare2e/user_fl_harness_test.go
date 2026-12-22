@@ -273,11 +273,10 @@ func newUserFlLaptop(t testing.TB, ctx context.Context, executable string, devic
 	return laptop
 }
 
-// One question a command asks on its terminal, and what the person types. The
-// person answers at the prompt's end, which is a yes-or-no unless until says.
+// One yes-or-no question a command asks on its terminal, and what the person
+// types.
 type userFlAnswer struct {
 	question string
-	until    string
 	reply    string
 }
 
@@ -306,30 +305,19 @@ func (self *userGatewayCli) converse(ctx context.Context, answers []userFlAnswer
 		n, readErr := terminal.Read(buffer)
 		output.Write(buffer[:n])
 		for {
-			shown, prompt, reply := output.Bytes()[read:], yesOrNo, "n"
-			asked := 0
-			if 0 < len(answers) {
-				if answers[0].until != "" {
-					prompt = answers[0].until
-				}
-				asked, reply = bytes.Index(shown, []byte(answers[0].question)), answers[0].reply
-			}
-			if asked < 0 {
+			asked, _, prompted := bytes.Cut(output.Bytes()[read:], []byte(yesOrNo))
+			if !prompted {
 				break
 			}
-			end := bytes.Index(shown[asked:], []byte(prompt))
-			if end < 0 {
-				break
-			}
-			if len(answers) == 0 {
-				problems = append(problems, fmt.Errorf("ur %v asked more than the person expected", args))
+			read += len(asked) + len(yesOrNo)
+			reply := "n"
+			if 0 < len(answers) && bytes.Contains(asked, []byte(answers[0].question)) {
+				reply, answers = answers[0].reply, answers[1:]
 			} else {
-				answers = answers[1:]
+				problems = append(problems, fmt.Errorf("ur %v asked what the person did not expect: %s", args, asked[max(0, len(asked)-160):]))
 			}
-			read += asked + end + len(prompt)
 			if _, err := terminal.WriteString(reply + "\n"); err != nil {
 				problems = append(problems, fmt.Errorf("answer ur %v: %w", args, err))
-				break
 			}
 		}
 		if readErr != nil {
@@ -364,9 +352,9 @@ func (self *userGatewayCli) setModels(t testing.TB, ctx context.Context, args ..
 // Installs ur into a harness from the terminal, confirming the one preview.
 func (self *userFlLaptop) install(t testing.TB, ctx context.Context, binary string, more ...string) string {
 	t.Helper()
-	ended := self.cli.converse(ctx, []userFlAnswer{{question: "Write these changes to 1 harness's files and seal them?", reply: "y"}},
+	ended := self.cli.converse(ctx, []userFlAnswer{{question: "write these changes to " + binary + "'s files and record its config seal?", reply: "y"}},
 		append([]string{"install", binary}, more...)...)
-	if ended.err != nil || !strings.Contains(ended.output, binary+" set up, sealed ") {
+	if ended.err != nil || !strings.Contains(ended.output, "installed in "+binary+"; its config is sealed as ") {
 		t.Fatalf("ur install %s %v: %v\n%s", binary, more, ended.err, ended.output)
 	}
 	return ended.output

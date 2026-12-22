@@ -42,7 +42,7 @@ func TestE2eUserModel7(t *testing.T) {
 		t.Fatal(err)
 	}
 	sidecar.UseInferReleaseManifestForTest(t, local.Manifest())
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
 		team := plans.newTeam(t, ctx, "cellar-team")
@@ -243,7 +243,7 @@ func TestE2eUserModel7(t *testing.T) {
 func TestE2eUserModel7LostRenewal(t *testing.T) {
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
 		dana := plans.enrollAlone(t, ctx, "dana-renewal", 2, nil)
@@ -346,7 +346,7 @@ func TestE2eUserModel7LostRenewal(t *testing.T) {
 func TestE2eUserModel7Leave(t *testing.T) {
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
 		team := plans.newTeam(t, ctx, "leaving-team")
