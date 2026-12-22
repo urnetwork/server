@@ -5677,6 +5677,70 @@
     },
     {
       "type": "timeseries",
+      "title": "tokens signed with a revoked key, last 10 minutes",
+      "description": "Refused tokens that a key listed under jwt.yml's revoked_public_keys signed, by service (session/by_jwt_revoked_key.go; alert RevokedKeyTokens). A request that passes connect's front counts there and at the api. Beside it, every refused token checked against a revoked key, by result: match, no_match, and limited, not checked because the process had used up the second's checks, so while limited is above zero the first count is a lower bound.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "interval": "1m",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 318
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (service) (increase(urnetwork_auth_jwt_rejections_total{env=\"$env\",cause=\"revoked_key\"}[10m]))",
+          "refId": "A",
+          "legendFormat": "refused / {{service}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (result) (increase(urnetwork_auth_jwt_revoked_key_checks_total{env=\"$env\"}[10m]))",
+          "refId": "B",
+          "legendFormat": "checks / {{result}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
       "title": "\u00a74 exhaustion refusals by payer bucket / min (largest 5)",
       "datasource": {
         "type": "prometheus",
@@ -5686,7 +5750,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 318
+        "y": 326
       },
       "fieldConfig": {
         "defaults": {
@@ -5747,7 +5811,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 318
+        "y": 326
       },
       "fieldConfig": {
         "defaults": {
@@ -5800,7 +5864,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 318
+        "y": 326
       },
       "fieldConfig": {
         "defaults": {

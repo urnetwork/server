@@ -1,7 +1,8 @@
 // The sign-in token key panels of the signals dashboard (PQ plan G3,
 // session/TOKEN-HS512.md): who each key verifies for, by algorithm and kid,
 // and the classical tokens whose apps have not swapped them for HS512, by app,
-// which the owner counts before setting the classical stop date.
+// which the owner counts before setting the classical stop date. And the tokens
+// that revoked keys signed (session/by_jwt_revoked_key.go).
 package grafana
 
 import (
@@ -43,4 +44,31 @@ func TestSignInTokenKeyPanelsCountByKidAndByApp(t *testing.T) {
 			t.Errorf("%q has unit %q, want ops", title, panel.FieldConfig.Defaults.Unit)
 		}
 	}
+}
+
+// The panel shows the count the alert RevokedKeyTokens reads, by service, and
+// the checks beside it: while some are limited, an empty first query doesn't
+// mean that no revoked key signed a token.
+func TestRevokedKeyPanelShowsRefusalsAndChecks(t *testing.T) {
+	const title = "tokens signed with a revoked key, last 10 minutes"
+	dashboard := readTestDashboard(t, "signals.json")
+	for _, panel := range dashboard.Panels {
+		if panel.Title != title {
+			continue
+		}
+		expressions := []string{}
+		for _, target := range panel.Targets {
+			expressions = append(expressions, target.Expr)
+		}
+		for _, want := range []string{
+			`sum by (service) (increase(urnetwork_auth_jwt_rejections_total{env="$env",cause="revoked_key"}[10m]))`,
+			`sum by (result) (increase(urnetwork_auth_jwt_revoked_key_checks_total{env="$env"}[10m]))`,
+		} {
+			if !slices.Contains(expressions, want) {
+				t.Errorf("%q lacks %q", title, want)
+			}
+		}
+		return
+	}
+	t.Fatalf("signals dashboard lacks the %q panel", title)
 }

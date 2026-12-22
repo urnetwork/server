@@ -356,6 +356,9 @@ const (
 	// a token signed with an ECDSA or RSA key after the classical stop
 	// (byJwtKeyringSettings.classicalKeyStopTime)
 	AuthRejectionClassicalKey AuthRejectionCause = "classical_key"
+	// a token no held key verifies and a revoked key signed
+	// (by_jwt_revoked_key.go)
+	AuthRejectionRevokedKey AuthRejectionCause = "revoked_key"
 )
 
 // AuthLegacyAcceptCause is the bounded reason a credential was accepted only
@@ -402,15 +405,23 @@ const (
 	AuthKeyUnnamed AuthKeyState = "unnamed"
 )
 
-var authRejectionCounter = prometheus.NewCounterVec(
-	prometheus.CounterOpts{
-		Namespace: "urnetwork",
-		Subsystem: "auth",
-		Name:      "jwt_rejections_total",
-		Help:      "Credential rejections partitioned by a bounded cause class",
-	},
-	[]string{"cause"},
-)
+var authRejectionCounter = newAuthRejectionCounter()
+
+// The cause revoked_key starts at zero: an alert reads its increase, and a
+// series that begins at its first count shows none.
+func newAuthRejectionCounter() *prometheus.CounterVec {
+	counter := prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: "urnetwork",
+			Subsystem: "auth",
+			Name:      "jwt_rejections_total",
+			Help:      "Credential rejections partitioned by a bounded cause class",
+		},
+		[]string{"cause"},
+	)
+	counter.WithLabelValues(string(AuthRejectionRevokedKey))
+	return counter
+}
 
 var authLegacyAcceptCounter = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
@@ -638,7 +649,10 @@ func parseByJwtForAudience(ctx context.Context, keyring *byJwtKeyring, jwtSigned
 	byJwt, verification, err := parseByJwtSignedVerification(keyring, jwtSigned)
 	if err != nil {
 		// the caller-facing error stays opaque; the reason (malformed token
-		// vs bad signature) is only visible server-side
+		// vs bad signature vs a revoked key's) is only visible server-side
+		if keyring.signedWithRevokedKey(jwtSigned) {
+			return nil, rejectByJwt(AuthRejectionRevokedKey, "a revoked key signed it")
+		}
 		return nil, rejectByJwt(AuthRejectionSignature, "parse err = %v", err)
 	}
 	keyringNow := keyring.settings.now()

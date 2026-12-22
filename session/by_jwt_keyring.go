@@ -48,6 +48,11 @@
 // the previous set held raises the removal generation, which ends every
 // remembered verification at once; gaining keys ends none.
 //
+// Revoked keys. jwt.yml may also name public keys whose tokens must never be
+// accepted again (`revoked_public_keys`, by_jwt_revoked_key.go). They verify
+// nothing: they only give the refusal of a token one of them signed a cause of
+// its own.
+//
 // Signing. A shared secret signs from its `sign_from`; of several, the one
 // whose `sign_from` is latest at or before now. A shared secret without one only
 // verifies. Without a signing shared secret, the classical order: the first
@@ -130,6 +135,9 @@ type byJwtKeyringSettings struct {
 	keyPaths func() ([]string, error)
 	// the vault shared secrets (jwt.yml `hs512_keys`); nil reads none
 	secretKeys func() ([]byJwtSecretKeySource, error)
+	// the pem public keys whose tokens are never accepted again (jwt.yml
+	// `revoked_public_keys`); nil reads none
+	revokedPublicKeys func() ([]string, error)
 	// the vault files of a key path, newest version first
 	resourcePaths  func(keyPath string) ([]string, error)
 	now            func() time.Time
@@ -163,6 +171,11 @@ type byJwtKeyringSettings struct {
 	// bounded by its share of the entry count. 16: twice the api's 8 threads,
 	// so lookups rarely wait on one another.
 	verifiedCacheShardCount int
+	// the most refused tokens a second a process checks against a revoked key,
+	// each one signature verification (by_jwt_revoked_key.go). 20: far above
+	// the refusals a process sees in ordinary use, and a small part of one core
+	// (BenchmarkRevokedKeyCheck). Non-positive checks none.
+	revokedKeyMaxChecksPerSecond int
 }
 
 func defaultByJwtKeyringSettings() *byJwtKeyringSettings {
@@ -191,17 +204,32 @@ func defaultByJwtKeyringSettings() *byJwtKeyringSettings {
 			}
 			return jwtYml.Hs512Keys, nil
 		},
+		revokedPublicKeys: func() ([]string, error) {
+			resource, err := server.Vault.SimpleResource("jwt.yml")
+			if err != nil {
+				return nil, err
+			}
+			var jwtYml struct {
+				RevokedPublicKeys []string `yaml:"revoked_public_keys"`
+			}
+			if err := resource.UnmarshalYamlE(&jwtYml); err != nil {
+				// the decoder's error can quote a value of jwt.yml
+				return nil, errors.New("jwt.yml revoked_public_keys is not a list of pem public keys")
+			}
+			return jwtYml.RevokedPublicKeys, nil
+		},
 		resourcePaths:  server.Vault.ResourcePaths,
 		now:            time.Now,
 		rereadInterval: byJwtKeyRereadInterval,
 		signingDelay:   byJwtKeySigningDelay,
 		// not set yet: the owner sets it after counting the apps that cannot
 		// swap (PQ plan G3)
-		classicalKeyStopTime:       time.Time{},
-		appVerificationMaxSeries:   400,
-		verifiedCacheMaxEntryCount: 64 * 1024,
-		verifiedCacheMaxEntryAge:   10 * time.Minute,
-		verifiedCacheShardCount:    16,
+		classicalKeyStopTime:         time.Time{},
+		appVerificationMaxSeries:     400,
+		verifiedCacheMaxEntryCount:   64 * 1024,
+		verifiedCacheMaxEntryAge:     10 * time.Minute,
+		verifiedCacheShardCount:      16,
+		revokedKeyMaxChecksPerSecond: 20,
 	}
 }
 
@@ -224,6 +252,8 @@ type byJwtKeyring struct {
 	verifiedCache *byJwtVerifiedCache
 	// the label sets of urnetwork_auth_jwt_app_verifications_total
 	appVerificationCounts *byJwtAppVerificationCounts
+	// which refused tokens are checked against a revoked key
+	revokedKeyChecks *byJwtRevokedKeyChecks
 }
 
 func newByJwtKeyring(settings *byJwtKeyringSettings) *byJwtKeyring {
@@ -231,6 +261,9 @@ func newByJwtKeyring(settings *byJwtKeyringSettings) *byJwtKeyring {
 		settings:              settings,
 		verifiedCache:         newByJwtVerifiedCache(settings),
 		appVerificationCounts: newByJwtAppVerificationCounts(authAppVerificationCounter, settings.appVerificationMaxSeries),
+		revokedKeyChecks: &byJwtRevokedKeyChecks{
+			maxChecksPerSecond: settings.revokedKeyMaxChecksPerSecond,
+		},
 	}
 }
 
@@ -377,11 +410,22 @@ func (self *byJwtKey) verificationKey() any {
 	return self.publicKey
 }
 
-// The algorithm a private key signs and verifies with: its curve's ES algorithm
-// for an ECDSA key, RS512 for an RSA key, and none for any other key.
+// The algorithm a private key signs and verifies with: its public key's.
 func byJwtKeyAlgorithm(privateKey crypto.PrivateKey) string {
 	switch v := privateKey.(type) {
 	case *ecdsa.PrivateKey:
+		return byJwtPublicKeyAlgorithm(&v.PublicKey)
+	case *rsa.PrivateKey:
+		return byJwtPublicKeyAlgorithm(&v.PublicKey)
+	}
+	return ""
+}
+
+// The algorithm a public key verifies: its curve's ES algorithm for an ECDSA
+// key, RS512 for an RSA key, and none for any other key.
+func byJwtPublicKeyAlgorithm(publicKey crypto.PublicKey) string {
+	switch v := publicKey.(type) {
+	case *ecdsa.PublicKey:
 		switch v.Curve.Params().N.BitLen() {
 		case 256:
 			return byJwtAlgorithmEs256
@@ -390,7 +434,7 @@ func byJwtKeyAlgorithm(privateKey crypto.PrivateKey) string {
 		case 521:
 			return byJwtAlgorithmEs512
 		}
-	case *rsa.PrivateKey:
+	case *rsa.PublicKey:
 		return byJwtAlgorithmRs512
 	}
 	return ""
@@ -450,6 +494,9 @@ type byJwtKeys struct {
 	// the listed key files held under each key path, so a reread that cannot
 	// resolve the path keeps them
 	keyPathKeys map[string][]*byJwtKey
+	// what jwt.yml lists as revoked; nil when it was never read. None of them
+	// is in the fields above, so none verifies a token.
+	revokedKeys *byJwtRevokedKeys
 	// raised whenever an installed set drops a key the set before it verified
 	// with (`byJwtKeyring.setKeys`); a verification remembered under an older
 	// generation no longer answers
@@ -725,6 +772,12 @@ func readByJwtKeys(settings *byJwtKeyringSettings, previous *byJwtKeys) (*byJwtK
 			keys.algorithmKeys[key.algorithm] = append(keys.algorithmKeys[key.algorithm], key)
 		}
 	}
+
+	var previousRevokedKeys *byJwtRevokedKeys
+	if previous != nil {
+		previousRevokedKeys = previous.revokedKeys
+	}
+	keys.revokedKeys = readByJwtRevokedKeys(settings, previousRevokedKeys)
 	return keys, nil
 }
 
@@ -756,6 +809,7 @@ func (self *byJwtKeys) withKeys(addedKeys ...*byJwtKey) *byJwtKeys {
 		pathKeys:              self.pathKeys,
 		pathFailedModifyTimes: self.pathFailedModifyTimes,
 		keyPathKeys:           self.keyPathKeys,
+		revokedKeys:           self.revokedKeys,
 	}
 	for _, key := range addedKeys {
 		if _, ok := keys.kidKeys[key.kid]; !ok && key.kid != "" {
