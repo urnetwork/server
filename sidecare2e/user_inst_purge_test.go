@@ -169,8 +169,8 @@ func (self *userOffComputer) AwaitUnlisted(ctx context.Context, t testing.TB) {
 // network's store. No flag deletes a store: the laptop's goes by two typed answers, and the desktop's not at all.
 //
 // store: the laptop had an island with a repo of Sam's and then joined the desktop's store, so its own island is still on
-// it alone and the phone, which uses that store too, lists it. island: the laptop's island is the store in use, whose export ur offers;
-// each island keeps its own log, so the account's device list is where the phone sees the laptop go.
+// it alone and the phone, which uses that store too, lists it. island: the laptop's island is the store in use, whose
+// export ur offers; each island keeps its own log, so the account's device list is where the phone sees the laptop go.
 func TestE2eUserInst17(t *testing.T) {
 	run := newUserVariantRun(t, "INST-17", userVariantStore, userVariantIsland)
 	kit := newReleaseKit(t, 117)
