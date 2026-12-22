@@ -19,8 +19,8 @@ import (
 	"github.com/urnetwork/sidecar"
 )
 
-// §20.7's Pro lapse and renewal over the published DNS and TLS paths. Only
-// the downgrade pass's clock advances. The stock world's certificate row and
+// §20.7's Pro lapse and renewal over the published DNS and TLS paths, of the
+// Pro a compute plan includes. Only the downgrade pass's clock advances. The stock world's certificate row and
 // device-pinned TLS stand in for ACME issuance.
 func TestE2eQuotaDowngradeAndRenewal(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -55,11 +55,8 @@ func TestE2eQuotaDowngradeAndRenewal(t *testing.T) {
 		if err := worldAgeNetwork(ctx, network.NetworkId, 30*24*time.Hour); err != nil {
 			t.Fatal(err)
 		}
-		// Leave an ordinary paid data balance when the Pro entitlement lapses.
+		// Leave an ordinary paid data balance when the compute plan, and the Pro it includes, lapses.
 		if err := world.VerifyNetwork(ctx, network, false, tlsSettings); err != nil {
-			t.Fatal(err)
-		}
-		if err := world.VerifyNetwork(ctx, network, true, tlsSettings); err != nil {
 			t.Fatal(err)
 		}
 
@@ -150,7 +147,7 @@ func TestE2eQuotaDowngradeAndRenewal(t *testing.T) {
 		defer model.SetTlsPublishedNamesSource(nil)
 
 		lapse := server.NowUtc().Add(-time.Hour).Truncate(time.Second)
-		if err := worldEndQuotaProBalance(ctx, network.NetworkId, lapse); err != nil {
+		if err := sidecart3.EndComputePlan(ctx, network.NetworkId, lapse); err != nil {
 			t.Fatal(err)
 		}
 		if tier := model.NetworkTierOfFresh(ctx, network.NetworkId); tier != model.NetworkTierFree {
@@ -186,7 +183,7 @@ func TestE2eQuotaDowngradeAndRenewal(t *testing.T) {
 		awaitPublic(keepHost)
 		stopOver()
 
-		if err := world.VerifyNetwork(ctx, network, true, tlsSettings); err != nil {
+		if err := sidecart3.GrantComputePlan(ctx, network.NetworkId, tlsSettings.VerifiedDuration); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, ok := model.NetworkDowngradeTime(ctx, network.NetworkId); ok {
