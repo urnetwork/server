@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -993,23 +994,25 @@ func TestE2eUserSafe2(t *testing.T) {
 
 // SAFE-3: whoever holds one half of every key, and serves what the services serve, reads and changes nothing. acme's
 // ana, ben and cleo work on while one forger with every older half, then one with every new half, tries each thing a
-// key can do.
+// key can do. On a Community network the same forgers meet the devices that keep the store themselves
+// (user_safe_variant_test.go).
 func TestE2eUserSafe3(t *testing.T) {
-	switch variant := os.Getenv("SIDECAR_E2E_VARIANT"); variant {
-	case "", "hosted":
-	default:
-		t.Skipf("SAFE-3 on %s needs the user tests' world of that variant (user_variant_world_test.go), which is not on this branch yet", variant)
+	if variant := os.Getenv("SIDECAR_E2E_VARIANT"); variant == "store" || variant == "island" {
+		runUserSafe3Community(t, newSafeQualification(t, "SAFE-3", variant, 3))
+		return
 	}
 	run := newSafeQualification(t, "SAFE-3", "hosted", 3)
 	requireLoopbackOnly(t, "the forgers' team")
+	requireUserSdkFixture(t)
+	executable := safeDeskUr(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		worldSettings := DefaultWorldSettings()
-		worldSettings.NetworkCount = 0
-		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockTlsedge}
-		worldSettings.T3 = sidecart3.DefaultT3WorldSettings()
-		worldSettings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
-		world := NewWorld(t, worldSettings)
+		world, space := newUserSdkWorld(t, func(worldSettings *WorldSettings) {
+			worldSettings.NetworkCount = 0
+			worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockTlsedge}
+			worldSettings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+		})
 		defer world.Close()
+		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)
 		defer cancel()
 
@@ -1031,6 +1034,11 @@ func TestE2eUserSafe3(t *testing.T) {
 		}
 		benMember, ben, benTablet := join("ben")
 		cleoMember, cleo, cleoTablet := join("cleo")
+		// ana's app, and her terminal on the phone that decides for her
+		app := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "), sdk.SidecarComponentEvs)
+		defer app.close(t)
+		userFindAdmitPhone(ctx, t, ana, app.app)
+		terminal, _, _ := safeDeskDaemon(ctx, t, executable, anaPhone.Sidecar(), safeDelegationsMethod(anaPhone.Sidecar()))
 
 		// what acme works on: a repo ana and ben write and cleo reads, and a socket ana serves
 		const plan, buildName, pageHost = "plan.md", "acme-build", "acme"
@@ -1043,6 +1051,18 @@ func TestE2eUserSafe3(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := team.Grant(ctx, ana, repoId, cleoMember.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_READER); err != nil {
+			t.Fatal(err)
+		}
+		granted, err := team.Grant(ctx, ana, repoId, team.Owner.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+		if err != nil {
+			t.Fatal(err)
+		}
+		appCore := app.app.Core()
+		if _, err := appCore.ConfigFollower().Client().WaitFor(ctx, granted.GetVersion()); err != nil {
+			t.Fatalf("ana's app follows acme's log: %v", err)
+		}
+		sdkRepoId, err := sdk.ParseId(repoId.String())
+		if err != nil {
 			t.Fatal(err)
 		}
 		installUserTeam4SocketKey(ctx, t, team, ana)
@@ -1100,6 +1120,19 @@ func TestE2eUserSafe3(t *testing.T) {
 				readUserTeam5Version(ctx, t, files[reader], newest)
 			}
 			openUserTeam4Socket(ctx, t, ben, build, buildName).exchange(t, "after "+after)
+			// ana's app shows the same, and her terminal no Delegation nobody made
+			userTeam1AwaitReadable(ctx, t, appCore.EvsClient().Repo(repoId), plan, newest.ack.PathVersion)
+			shown := userFindRead(ctx, t, app.app.GetEvs(), sdkRepoId, plan, 0)
+			if string(shown.Data) != content || shown.SignerSidecarId == nil || shown.SignerSidecarId.String() != newest.signer.String() {
+				t.Fatalf("after %s ana's app shows %q", after, shown.Data)
+			}
+			directory := app.app.GetDirectory()
+			if directory == nil || directory.GetRepoId() == nil || directory.GetRepoId().String() != team.DirectoryId().String() {
+				t.Fatalf("after %s ana's app shows another directory than acme's", after)
+			}
+			if output, err := terminal.command(ctx, terminal.executable, "admin", "delegations").CombinedOutput(); err != nil || strings.TrimSpace(string(output)) != "no Delegation" {
+				t.Fatalf("ur admin delegations after %s: %v\n%s", after, err, output)
+			}
 		}
 		work("acme's first day")
 
@@ -1124,6 +1157,10 @@ func TestE2eUserSafe3(t *testing.T) {
 		} else if err := team.Sync(ctx, tip.GetVersion()); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := appCore.ConfigFollower().Client().WaitFor(ctx, ana.Follower().Client().Pin().GetVersion()); err != nil {
+			t.Fatalf("ana's app follows her vault's registration: %v", err)
+		}
+		prepareUserBotFileRecord(ctx, t, appCore)
 		asked := askSafeAlias(ctx, t, ana, "acme-orders")
 		if err := writer.Flush(ctx); err != nil {
 			t.Fatal(err)
@@ -1141,6 +1178,8 @@ func TestE2eUserSafe3(t *testing.T) {
 			if err := asked.try(ctx); asked.effect.ran.Load() != 0 || !errors.As(err, new(*sidecar.ApprovalPendingError)) {
 				t.Fatalf("ana's request ran %d times after %s: %v", asked.effect.ran.Load(), what, err)
 			}
+			// it still waits for her in the app
+			awaitUserRecordApprovalItem(ctx, t, app.app.GetApprovals(), asked.approvalId)
 		}
 		undecided("nobody")
 		state, err := ledger.State(asked.approvalId)
@@ -1152,7 +1191,7 @@ func TestE2eUserSafe3(t *testing.T) {
 			return safeApprovalDecision(t, state.Request, approver, channel, anaPhone.Follower().Client().Pin())
 		}
 
-		forgers := newSafeForgerCase(t, world, team, defaultSafeForgerSettings())
+		forgers := newSafeForgerTeamCase(t, world, team, defaultSafeForgerSettings())
 		passkey := sidecartest.NewFixturePresenceKey("safe-3 ana key 1", bridge.KeyAlg_KEY_ALG_WEBAUTHN_ES256)
 		if !bytes.Equal(passkey.KeyId, registered.KeyId) {
 			t.Fatal("the forger's passkey is not the one ana registered")
@@ -1171,12 +1210,15 @@ func TestE2eUserSafe3(t *testing.T) {
 			forger.fileStatement(ctx, t, ana, "revokes a device", bridge.SignedType_SIGNED_SIDECAR_REVOKE, &bridge.SidecarRevoke{
 				SidecarId: benTablet.Sidecar().Identity().SidecarId.Bytes(), Reason: bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_COMPROMISE,
 			})
-			forger.publishReaderKey(ctx, t, cleo)
-			forger.push(ctx, t, ben, repoId, newest, files[ana])
+			forger.publishReaderKey(ctx, t, cleo.Sidecar(), cleo.Name)
+			forger.push(ctx, t, ben.Sidecar(), ben.Gkm, repoId, newest, files[ana])
 			forger.decide(ctx, t, gate.Inbox(), anaPhone, decision(team.Owner.MemberId, protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE), undecided)
 			forger.mintTokens(ctx, t, ben, ana, repoId, plan)
 			forger.mintTickets(ctx, t, socketFront, ben, ana, buildName)
 			forgers.offerAnotherKey(ctx, t, ben, forger.OwnPublicKey())
+			if output, err := terminal.command(ctx, terminal.executable, "approve").CombinedOutput(); err != nil || !strings.Contains(string(output), asked.approvalId.String()) {
+				t.Fatalf("ur approve after %s tried every act: %v\n%s", forger.name, err, output)
+			}
 			work(forger.name + " tried every act")
 		}
 		run.pass(t, world, 1)
@@ -1250,7 +1292,7 @@ func TestE2eUserSafe3(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			forged, forgedPublicKey := forger.readerKey(t, cleo, sidecartest.ForgeHalfFromAnotherBody)
+			forged, forgedPublicKey := forger.readerKey(t, cleo.Sidecar(), sidecartest.ForgeHalfFromAnotherBody)
 			var wrapCount, sealedCount atomic.Int64
 			gkmFront.watch(func(request *http.Request, body []byte) {
 				if request.Method != http.MethodPost || !strings.Contains(request.URL.Path, "/wraps/") {
@@ -1322,11 +1364,35 @@ func TestE2eUserSafe3(t *testing.T) {
 		}
 
 		// last, a relay with every ClientKey stands in for ana's phone to ben, then for ben to ana
-		forgers.standBetween(ctx, t, anaPhone, ben)
+		stand := func(device *sidecart3.T3Device, peer *sidecart3.T3Device) {
+			t.Helper()
+			forgers.standBetween(ctx, t, device.Name, device.Sidecar(), func() {
+				team.Retire(device)
+				device.T3Sidecar.Close()
+			}, &safeForgerPeer{name: peer.Name, clientId: peer.Sidecar().Identity().ClientId})
+		}
+		stand(anaPhone, ben)
 		work("a relay stood between ana's phone and ben")
-		forgers.standBetween(ctx, t, ben, ana)
+		stand(ben, ana)
 	})
 	run.report(t)
+}
+
+// What ur admin delegations reads of running's verified log, as ur daemon registers it (cli/cmd_admin_delegations.go,
+// whose methods live in the command's own package).
+func safeDelegationsMethod(running *sidecar.Sidecar) *sidecar.DaemonMethod {
+	return &sidecar.DaemonMethod{Name: "admin.delegations.list", Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
+		states, err := running.DelegationStates()
+		if err != nil {
+			return nil, err
+		}
+		items := []map[string]any{}
+		for _, state := range states {
+			items = append(items, map[string]any{"delegation_id": hex.EncodeToString(state.DelegationId), "at": state.At,
+				"key_dropped_at": state.KeyDroppedAt, "ended_at": state.EndedAt, "admissions_left": state.AdmissionsLeft})
+		}
+		return map[string]any{"items": items}, nil
+	}}
 }
 
 // A request of a device's that waits for a person, and what it does once one allows it.

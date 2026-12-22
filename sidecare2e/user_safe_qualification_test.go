@@ -46,19 +46,27 @@ func newSafeQualification(t testing.TB, name string, variant string, pointCount 
 // the same stores, as a deploy does, and the journey goes on.
 func (self *safeQualification) pass(t testing.TB, world *World, point int) {
 	t.Helper()
+	self.passThrough(t, point, func() {
+		before := world.Block(WorldBlockEvs).RunCount()
+		if err := world.Restart(WorldBlockEvs); err != nil {
+			world.FailProgress(t, "evs starts again", err, nil)
+		}
+		if after := world.Block(WorldBlockEvs).RunCount(); after != before+1 {
+			t.Fatalf("evs ran %d times before its outage and %d after", before, after)
+		}
+	})
+}
+
+// pass with an outage of the case's own, which holds itself that it happened and ended.
+func (self *safeQualification) passThrough(t testing.TB, point int, outage func()) {
+	t.Helper()
 	if point < 0 || self.pointCount <= point {
 		t.Fatalf("%s has no point %d", self.Case, point)
 	}
 	if !self.Chaos || point != self.point {
 		return
 	}
-	before := world.Block(WorldBlockEvs).RunCount()
-	if err := world.Restart(WorldBlockEvs); err != nil {
-		world.FailProgress(t, "evs starts again", err, nil)
-	}
-	if after := world.Block(WorldBlockEvs).RunCount(); after != before+1 {
-		t.Fatalf("evs ran %d times before its outage and %d after", before, after)
-	}
+	outage()
 	self.Faults++
 }
 
