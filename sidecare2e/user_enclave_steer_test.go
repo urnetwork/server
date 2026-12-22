@@ -159,8 +159,11 @@ func TestE2eUserEnc2(t *testing.T) {
 		awaitPassiveVaultT3(t, ctx, "the suite to run in the enclave", func(step context.Context) (bool, error) { return 0 < suites(), step.Err() })
 
 		// While it runs, the link drops and comes back, and the other agent's command stops at the limit it has.
-		dropped := phone.relay.drop()
-		awaitPassiveVaultT3(t, ctx, "the phone's link to come back", func(step context.Context) (bool, error) { return dropped < phone.relay.count(), step.Err() })
+		before := phone.relay.count()
+		if phone.relay.drop() == 0 {
+			t.Error("the phone had no link to the enclave to lose")
+		}
+		awaitPassiveVaultT3(t, ctx, "the phone's link to come back", func(step context.Context) (bool, error) { return before < phone.relay.count(), step.Err() })
 		phone.awaitState(ctx, t, sidecar.HarnessAttachAttached)
 		think(
 			parDeskCalls(&computetest.ScriptedMatch{UserText: "Check the one case."},
