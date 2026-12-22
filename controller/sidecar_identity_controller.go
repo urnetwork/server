@@ -22,6 +22,7 @@ package controller
 // (§17.9's target row).
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -68,6 +69,15 @@ func (self *sidecarIdentityRefusal) HttpErrorResultBody() any {
 // which JSON carries in standard base64.
 type SidecarBindArgs struct {
 	Binding []byte `json:"binding"`
+	// a new team member's first device alone (§7.5's invite block)
+	InviteJoin *SidecarInviteJoinWire `json:"invite_join,omitempty"`
+}
+
+// The invite a device joins its team by, and the MAC it made with the link's
+// one-time secret, which api never holds.
+type SidecarInviteJoinWire struct {
+	InviteId server.Id `json:"invite_id"`
+	Mac      []byte    `json:"mac"`
 }
 
 // POST /sidecar/bind's answer: the generation api recorded for the client.
@@ -103,6 +113,14 @@ func SidecarBind(bind *SidecarBindArgs, clientSession *session.ClientSession) (*
 	if clientId != *clientSession.ByJwt.ClientId || networkId != clientSession.ByJwt.NetworkId {
 		return invalid("The binding names another client or network than the token's.")
 	}
+	var join *model.SidecarInviteJoin
+	if bind.InviteJoin != nil {
+		// a device joins once, as a member of a team, with a MAC of SHA-256's length
+		if clientSession.ByJwt.MemberId == nil || binding.Generation != 1 || bind.InviteJoin.InviteId == (server.Id{}) || len(bind.InviteJoin.Mac) != sha256.Size {
+			return invalid("The invite's join is invalid.")
+		}
+		join = &model.SidecarInviteJoin{InviteId: bind.InviteJoin.InviteId, Mac: bind.InviteJoin.Mac}
+	}
 	outcome, generation := model.BindSidecarIdentity(
 		clientSession.Ctx,
 		&model.SidecarBindingRecord{
@@ -113,6 +131,7 @@ func SidecarBind(bind *SidecarBindArgs, clientSession *session.ClientSession) (*
 			ClientPublicKey:   binding.ClientPublicKey,
 			IdentityPublicKey: binding.IdentityPublicKey,
 			SignedBinding:     bind.Binding,
+			InviteJoin:        join,
 		},
 		server.NowUtc(),
 	)
@@ -120,7 +139,7 @@ func SidecarBind(bind *SidecarBindArgs, clientSession *session.ClientSession) (*
 	case model.SidecarBindAppended, model.SidecarBindRetried:
 		if outcome == model.SidecarBindAppended && generation == 1 {
 			// a new device waits for one of its member's others to let it in: they look now, not at their hourly sync
-			hintSidecarMemberDevices(clientSession.Ctx, clientSession.ByJwt, server.Id(binding.SidecarId))
+			hintSidecarMemberDevices(clientSession.Ctx, clientSession.ByJwt, server.Id(binding.SidecarId), join != nil)
 		}
 		return &SidecarBindResult{Generation: generation}, nil
 	case model.SidecarBindSidecarRevoked:
@@ -156,6 +175,8 @@ type GetSidecarIdentityResult struct {
 	Binding []byte `json:"binding"`
 	// By sidecar_id: a page of bindings, newest first, at most 64.
 	Bindings [][]byte `json:"bindings,omitempty"`
+	// By sidecar_id, to its own network alone: the invite it joined its team by.
+	InviteJoin *SidecarInviteJoinWire `json:"invite_join,omitempty"`
 }
 
 // GET /sidecar/identity/<sidecar_id> and GET /sidecar/identity?client_id=<id>.
@@ -206,6 +227,9 @@ func GetSidecarIdentity(lookup *GetSidecarIdentityArgs, clientSession *session.C
 	}
 	if lookup.SidecarId != nil {
 		result.Bindings = view.Bindings
+		if view.InviteJoin != nil {
+			result.InviteJoin = &SidecarInviteJoinWire{InviteId: view.InviteJoin.InviteId, Mac: view.InviteJoin.Mac}
+		}
 	}
 	return result, nil
 }

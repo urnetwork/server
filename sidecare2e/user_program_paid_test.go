@@ -38,6 +38,7 @@ type prog2Paid struct {
 	home    *time.Location
 	evening time.Time
 	program *sidecar.Program
+	vault   sidecar.Id
 	// the last thing each run said as it ended
 	stops chan string
 }
@@ -105,9 +106,11 @@ func (self *prog2Paid) save(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: self.program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
+	saved, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: self.program, Source: sidecar.RecordSourceApprover, Confirmed: true})
+	if err != nil {
 		t.Fatalf("save the program: %v", err)
 	}
+	self.vault = saved.LogId
 	if err := self.approvals.records[0].Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -146,11 +149,13 @@ func (self *prog2Paid) schedule(ctx context.Context, t testing.TB, runNanoUsd ui
 		}
 		return card != nil && card.Render != nil, err
 	})
-	for _, words := range append(says, "Agent "+prog2PaidName+": model "+directFixtureModel) {
+	says = append(says, "Agent "+prog2PaidName+": model "+directFixtureModel)
+	for _, words := range says {
 		if !strings.Contains(card.Render.Text(), words) {
 			t.Errorf("the phone's card does not say %q:\n%s", words, card.Render.Text())
 		}
 	}
+	sayUserReview(prog2Phone, "the card of "+prog2PaidName, card.Render.Text(), says...)
 	if err := self.approvals.approvals.Decide(ctx, *pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("approve the schedule on the phone: %v", err)
 	}
@@ -196,6 +201,16 @@ func (self *prog2Paid) morning(ctx context.Context, t testing.TB, days int, outc
 	if made := len(self.world.provider.Calls()) - before; made != calls {
 		t.Fatalf("the run that came to %s made %d calls, want %d", outcome, made, calls)
 	}
+	raw, err := self.app.Programs().Show(self.program.Id.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sayUserReview(prog2Laptop, "the digest's page", raw, fmt.Sprintf(`"last_outcome":%q`, outcome))
+	if closing := caseCloseRunning.Load(); closing != nil {
+		for i := range calls {
+			closing.Effects().Did(prog2CallEffect, fmt.Sprintf("call %d", before+i+1))
+		}
+	}
 }
 
 // What the runs said as they ended, since the last time it was asked.
@@ -219,4 +234,28 @@ func (self *prog2Paid) script(t testing.TB, call string, turns int) {
 			Usage: &computetest.FakeInferenceUsage{InputTokens: 8000, OutputTokens: 400}},
 		directFixtureTurn(),
 	}[:turns]...)
+}
+
+// What the close reads of the disclosure: every call the provider took, the notes as Sam's phone opens them, and the
+// three times he approved the schedule.
+func (self *prog2Paid) closes(t testing.TB, closing *caseClose) {
+	t.Helper()
+	closing.Effects().Read(prog2CallEffect, func(context.Context) ([]string, error) {
+		calls := []string{}
+		for i := range self.world.provider.Calls() {
+			calls = append(calls, fmt.Sprintf("call %d", i+1))
+		}
+		return calls, nil
+	})
+	phone := self.phone.Sidecar()
+	closing.Screens().Reads(prog2Phone, "the notes", func(ctx context.Context) (string, error) {
+		var content strings.Builder
+		_, err := phone.EvsClient().Repo(self.repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: par15NotesPath, Fresh: true}, &content)
+		return content.String(), err
+	})
+	closing.Screens().Says(prog2Phone, "the notes", par15NotesFact)
+	whole := progApproval(tmplLaptop)
+	tmplRecord(closing, "Sam's vault", self.vault, map[sidecar.Id]string{
+		self.core.Identity().SidecarId: tmplLaptop, phone.Identity().SidecarId: tmplPhone,
+	}, slices.Concat(whole, whole, whole), self.approvals.records...)
 }
