@@ -362,10 +362,12 @@ func (self *ProjectionExchangeScopeSource) Grant(ctx context.Context, request *E
 		return self.grantUnadmitted(ctx, snapshot, request)
 	}
 	sidecarId := sidecar.Id(*request.SidecarId)
-	// An agents' incarnation can request only evs and gkm scopes, on its verified vault and the config's r. The
-	// table below checks each scope and the tagged subject carries no member identity.
+	// An agents' incarnation can request only evs and gkm scopes, on its verified vault and the config's r, and dns,
+	// whose zone read answers any admitted sidecar (§12.8): with no zone it knows no private name, so its exits, which
+	// must refuse those, open nothing (DESIGN-COMPUTE §11.8). The table below checks each scope and the tagged subject
+	// carries no member identity.
 	if !exchangeSidecarStanding(state, snapshot.Acl, sidecarId, now) &&
-		!(aclAudience != 0 && snapshot.Acl.HoldsSponsorVault(sidecarId, now)) {
+		!((aclAudience != 0 || request.Audience == "dns") && snapshot.Acl.HoldsSponsorVault(sidecarId, now)) {
 		return nil, fmt.Errorf("%w: the client's sidecar is not admitted", ErrInvalidGrant)
 	}
 
