@@ -180,8 +180,10 @@ func TestE2eUserBw10(t *testing.T) {
 		}
 		if pending := phone.app.GetApprovals().GetPending(); pending != nil {
 			for index := range pending.Len() {
-				// what she is told of her own devices is no question about a list
-				if item := pending.Get(index); item.Kind == sdk.SidecarApprovalKindRequest {
+				// what she is told of her own devices is no question about a list, and the act her home's tap stood for at
+				// its opening has no signed answer, so its request stays
+				item := pending.Get(index)
+				if item.Kind == sdk.SidecarApprovalKindRequest && !slices.Contains(bwOwnActs(), sidecar.SidecarActionKind(item.Action)) {
 					t.Errorf("the refused unsubscribes left her a question about %s:\n%s", item.Action, item.Text)
 				}
 			}
