@@ -341,17 +341,33 @@ func (self *userFlPlace) checkTeeCalls(t testing.TB, ctx context.Context, sessio
 	price := (userFlTeeInputTokens*world.teeSettings.InputMicroUsdPerMillion + userFlTeeOutputTokens*world.teeSettings.OutputMicroUsdPerMillion) / 1000
 	balance, err := client.Balance(ctx)
 	if err != nil || balance.HeldNanoUsd != 0 || balance.BalanceNanoUsd != self.openingNanoUsd-int64(session.asks)*price {
-		t.Fatalf("the network's balance after the gateway's %d calls at %d of %d: %+v, %v", session.asks, price, self.openingNanoUsd, balance, err)
+		t.Errorf("the network's balance after the gateway's %d calls at %d of %d: %+v, %v", session.asks, price, self.openingNanoUsd, balance, err)
 	}
-	charges, err := client.Charges(ctx, "")
-	if err != nil || len(charges.Charges) != session.asks {
-		t.Fatalf("the network's charges: %+v, %v, want %d", charges, err, session.asks)
+	read := self.charges
+	if read == nil {
+		read = session.laptop.device.charges
 	}
-	for _, row := range charges.Charges {
-		if row.Charge.AmountNanoUsd != price {
-			t.Fatalf("a gateway call was charged %d nano-USD, want %d", row.Charge.AmountNanoUsd, price)
-		}
+	if charges := read(t, ctx); !slices.Equal(charges, slices.Repeat([]int64{price}, session.asks)) {
+		t.Errorf("the network was charged %v nano-USD, want %d for each of the gateway's %d calls", charges, price, session.asks)
 	}
+}
+
+// What each of the network's charges came to, as this device reads them.
+func (self *userFlDevice) charges(t testing.TB, ctx context.Context) []int64 {
+	t.Helper()
+	client, err := self.Sidecar().ComputeClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := client.Charges(ctx, "")
+	if err != nil || page.NextCursor != "" {
+		t.Fatalf("%s reads the network's charges: %+v, %v", self.Name, page, err)
+	}
+	amounts := []int64{}
+	for _, row := range page.Charges {
+		amounts = append(amounts, row.Charge.AmountNanoUsd)
+	}
+	return amounts
 }
 
 // The arguments of the setting that names one tier's model.

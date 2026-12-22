@@ -25,6 +25,9 @@ import (
 type userToolWorldSettings struct {
 	// The person's network name.
 	Name string
+	// The case a further test belongs to, whose last run on the desk the phone
+	// then reads. Empty for a case's own test, which reads its session itself.
+	Case string
 	// The person's enrolled computers. The desk is the first.
 	ComputerCount int
 	// Turns on the network's mail, which a computer behind the desk's receives and
@@ -37,6 +40,10 @@ type userToolWorldSettings struct {
 	ConfigureWorld func(*WorldSettings)
 	// Adjusts each computer before it enrolls, after the ledger's own.
 	ConfigureComputer func(name string, settings *sidecar.SidecarSettings)
+	// Opens the person where they are a member of a team: the network as their own
+	// computers follow it, and the credential their phone signs in with. Nil makes
+	// them the owner of a network of their own.
+	Person func(ctx context.Context, t testing.TB, world *computeLedgerWorld, configure func(string, *sidecar.SidecarSettings)) (*WorldNetwork, string)
 	// Starts the compute block. Nil starts the ledger's own.
 	StartCompute func(ctx context.Context, t testing.TB, world *computeLedgerWorld, public *userPublicNet)
 	// The components the phone's app runs.
@@ -73,6 +80,10 @@ type userToolWorld struct {
 func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ctx context.Context, t testing.TB, world *userToolWorld)) {
 	t.Helper()
 	requireUserSdkFixture(t)
+	var qualification *userToolQualification
+	if settings.Case != "" {
+		qualification = readUserToolQualification(t, settings.Case)
+	}
 	executable := userToolDeskExecutable(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		manifest, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: settings.Models})
@@ -108,18 +119,28 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 			t.Fatal(err)
 		}
 
-		self.network = self.addNetwork(ctx, settings.Name, computerCount, func(name string, device *sidecar.SidecarSettings) {
+		configureComputer := func(name string, device *sidecar.SidecarSettings) {
 			self.configureDevice(name, device)
 			device.Attest.FetchBaseUrls = nil
 			if settings.ConfigureComputer != nil {
 				settings.ConfigureComputer(name, device)
 			}
-		})
+		}
+		root := ""
+		if settings.Person != nil {
+			self.network, root = settings.Person(ctx, t, self.computeLedgerWorld, configureComputer)
+		} else {
+			self.network = self.addNetwork(ctx, settings.Name, computerCount, configureComputer)
+		}
 		computer := self.network.Owner()
 		if settings.Mail {
 			self.mail = openUserToolMail(ctx, t, self.computeLedgerWorld, self.network)
 		}
-		self.phone = openUserSdkPhone(ctx, t, space, self.network.NetworkId, self.network.OwnerUserId, phoneComponents...)
+		if root != "" {
+			self.phone = openUserSdkPhoneWithRoot(ctx, t, space, root, phoneComponents...)
+		} else {
+			self.phone = openUserSdkPhone(ctx, t, space, self.network.NetworkId, self.network.OwnerUserId, phoneComponents...)
+		}
 		defer self.phone.close(t)
 		userFindAdmitPhone(ctx, t, computer, self.phone.app)
 		if self.vaultId, err = createWorldMemberVault(ctx, self.network); err != nil {
@@ -145,6 +166,31 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 		self.desk = openUserToolDesk(ctx, t, base, computer, executable, methods...)
 		run(ctx, t, self)
 		self.desk.model.check(t)
+		if settings.Case != "" {
+			self.readLastRun(ctx, t, qualification)
+			qualification.hold()
+		}
+	})
+}
+
+// Reads the desk's last run on the phone up to the agent's last answer, once
+// the hosted store is back where a chaos run cut it.
+func (self *userToolWorld) readLastRun(ctx context.Context, t testing.TB, qualification *userToolQualification) {
+	t.Helper()
+	last := self.desk.last
+	if last == nil || last.answer == "" {
+		t.Fatal("no agent of the desk's answered, so the phone has no run to read")
+	}
+	if err := self.desk.record.Flush(ctx); err != nil {
+		t.Fatalf("publish the session: %v", err)
+	}
+	reader, runId := self.phoneRecord.SessionReader(), last.agent.Run().Id()
+	qualification.interruptRead(ctx, t, self.World, reader, self.vaultId, runId)
+	awaitPassiveVaultT3(t, ctx, "the phone to read what "+last.agent.Name()+" answered", func(step context.Context) (bool, error) {
+		entries, err := readUserToolSession(step, reader, self.vaultId, runId)
+		return slices.ContainsFunc(entries, func(entry *userToolEntry) bool {
+			return entry.message.Role() == sidecar.HarnessPiRoleAssistant && strings.Contains(entry.message.Text(), last.answer)
+		}), err
 	})
 }
 

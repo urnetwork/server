@@ -23,7 +23,7 @@ import (
 
 // Dana's new device follows the actual household admission, reads existing
 // mail with its own native client and keeps the resulting MCP run's taint.
-func TestE2eUserEnc3(t *testing.T) {
+func TestE2eUserEnc3HouseholdMail(t *testing.T) {
 	requireLoopbackOnly(t, "ENC-3")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserMailWorld(t)

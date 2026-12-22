@@ -1,7 +1,8 @@
 #!/usr/bin/python3 -I
 """Claude Code on a test's computer (UPD-1): one session, open until its input ends. It reads ur's hooks and server from
-its person's own files, starts the server as they name it, and calls one of its tools for each line it is given. Every
-hook it ran and every answer is a line of JSON."""
+its person's own files, starts the server as they name it, and calls one of its tools for each line it is given, or, for a
+line that starts with !, runs the rest of it in its own shell (UPD-10). Every hook it ran and every answer is a line of
+JSON."""
 import json, os, re, subprocess, sys, uuid
 
 HOME = os.environ["HOME"]
@@ -42,6 +43,15 @@ def ask(method, params):
     sys.exit("ur's server ended")
 
 
+def shell(command, number):
+    """The agent's own shell, as Claude Code starts one: a session of its own, with no terminal and nothing to read."""
+    call = dict(tool_name="Bash", tool_use_id=f"shell-{number}", tool_input=dict(command=command))
+    hook("PreToolUse", "Bash", **call)
+    ended = subprocess.run(["/bin/sh", "-c", command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    say(tool="Bash", exit=ended.returncode, text=ended.stdout)
+    hook("PostToolUse", "Bash", tool_response=dict(stdout=ended.stdout, stderr=""), **call)
+
+
 def send(**fields):
     relay.stdin.write(json.dumps(dict(fields, jsonrpc="2.0")) + "\n")
     relay.stdin.flush()
@@ -57,8 +67,11 @@ opened = ask("initialize", dict(protocolVersion="2025-06-18", capabilities={}, c
 send(method="notifications/initialized", params={})
 tools = [tool["name"] for tool in ask("tools/list", {}).get("result", {}).get("tools", [])]
 say(server=opened.get("result", {}).get("serverInfo"), relay=relay.pid, tools=tools)
-for line in sys.stdin:
+for number, line in enumerate(sys.stdin):
     name = line.strip()
+    if name.startswith("!"):
+        shell(name[1:], number)
+        continue
     hook("PreToolUse", f"mcp__ur__{name}", tool_name=f"mcp__ur__{name}", tool_use_id=str(ask.number), tool_input={})
     answer = ask("tools/call", dict(name=name, arguments={}))
     result = answer.get("result", {})

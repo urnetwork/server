@@ -38,6 +38,11 @@ package controller
 //	invoice.payment_failed of a plan       the billing contacts told and the tier in its retry
 //	                                       (ComputeMonthlyPaymentFailed); Stripe's billing retry follows
 //	invoice.voided, .marked_uncollectible  acknowledged, so Pro's dunning never reads a compute invoice
+//	customer.subscription.updated of a tier
+//	                                       whether it renews, as Stripe holds it now (tierUpdated): one set to cancel at
+//	                                       its period's end keeps its tier until then, and brings no next grant. One
+//	                                       delivered before the tier is recorded finds nothing to say it on, so the
+//	                                       completion and the paid invoice, which record it, read the same at their end
 //	customer.subscription.deleted          monthly off and the tier ended (ComputeMonthlyEnded)
 //
 // A plan's invoice names compute by its subscription's metadata, which Stripe snapshots onto it
@@ -599,7 +604,7 @@ func (self *ComputeServerStripe) renewWebhook(ctx context.Context, event *Stripe
 			return true, sidecarcontroller.ComputeMonthlyPaymentFailed(self.deps.Env(), ctx, self.deps.Ledger, subscriptionId, invoice.Id)
 		}
 		return true, nil
-	case "customer.subscription.deleted":
+	case "customer.subscription.updated", "customer.subscription.deleted":
 		subscription := &struct {
 			Id       string            `json:"id"`
 			Metadata map[string]string `json:"metadata"`
@@ -611,9 +616,55 @@ func (self *ComputeServerStripe) renewWebhook(ctx context.Context, event *Stripe
 		if !self.deps.Active() {
 			return true, errComputeStripeInactive
 		}
+		if event.Type == "customer.subscription.updated" {
+			return true, self.tierUpdated(ctx, subscription.Id)
+		}
 		return true, sidecarcontroller.ComputeMonthlyEnded(self.deps.Env(), ctx, self.deps.Ledger, subscription.Id)
 	}
 	return false, nil
+}
+
+// The state of a tier's subscription as Stripe holds it, 0 for one that runs no more or not yet, whose own events say
+// so. A cancellation set for later than its item's period leaves that period's renewal.
+func computeStripeTierState(subscription *stripe.Subscription) sidecarmodel.ComputeTierState {
+	switch subscription.Status {
+	case stripe.SubscriptionStatusPastDue:
+		return sidecarmodel.ComputeTierStateRetry
+	case stripe.SubscriptionStatusActive, stripe.SubscriptionStatusTrialing:
+	default:
+		return 0
+	}
+	ending := subscription.CancelAtPeriodEnd
+	if subscription.CancelAt != 0 && subscription.Items != nil {
+		for _, item := range subscription.Items.Data {
+			ending = ending || item != nil && subscription.CancelAt <= item.CurrentPeriodEnd
+		}
+	}
+	if ending {
+		return sidecarmodel.ComputeTierStateEnding
+	}
+	return sidecarmodel.ComputeTierStateActive
+}
+
+// customer.subscription.updated of a tier, and the end of each event that records one (see the file header). Events come
+// late and in any order, so what it records is the subscription read now, never the event's copy.
+func (self *ComputeServerStripe) tierUpdated(ctx context.Context, subscriptionId string) error {
+	client, err := self.client()
+	if err != nil {
+		return err
+	}
+	subscription, err := client.V1Subscriptions.Retrieve(ctx, subscriptionId, nil)
+	if computeStripeGone(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("compute stripe: the tier's subscription %s: %w", subscriptionId, err)
+	}
+	state := computeStripeTierState(subscription)
+	if state == 0 {
+		return nil
+	}
+	return sidecarcontroller.ComputeMonthlyStateChanged(self.deps.Env(), ctx, self.deps.Ledger, subscriptionId, state)
 }
 
 // The payer hash of intent's card, nil where it has none or the ledger holds no key.
@@ -714,7 +765,10 @@ func (self *ComputeServerStripe) monthlySubscribed(ctx context.Context, raw json
 	if err := self.replacePro(ctx, renewal.networkId); err != nil {
 		return err
 	}
-	return self.endReplacedPro(ctx, renewal.networkId, subscriptionId)
+	if err := self.endReplacedPro(ctx, renewal.networkId, subscriptionId); err != nil {
+		return err
+	}
+	return self.tierUpdated(ctx, subscriptionId)
 }
 
 // Cancels networkId's Pro subscriptions on Stripe at once, Stripe prorating the unused part as the customer's credit,
@@ -959,7 +1013,10 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 	if err != nil {
 		return err
 	}
-	return self.endReplacedPro(ctx, renewal.networkId, subscriptionId)
+	if err := self.endReplacedPro(ctx, renewal.networkId, subscriptionId); err != nil {
+		return err
+	}
+	return self.tierUpdated(ctx, subscriptionId)
 }
 
 // What an upgrade's prorated invoice credits: the new tier's grant less the old tier's for the part of the month,

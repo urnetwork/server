@@ -133,7 +133,7 @@ func (self *dueStack) openMail(ctx context.Context, t testing.TB) (mail *sidecar
 	self.gate = gate
 	// a mail comes at the time its program's run reads
 	received := *settings.Mail
-	received.PushTime = self.clock.moved
+	received.Ingest = func(ingest *sidecar.MailIngestSettings) { ingest.SetPushTimeForTest(self.clock.moved) }
 	if mail, err = self.world.StartMail(ctx, self.laptop, false, &received); err != nil {
 		t.Fatal(err)
 	}

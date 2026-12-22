@@ -65,7 +65,7 @@ func (self *userImportCreate) clear() (*protocol.EnclaveCreateRequest, *protocol
 	return request, action
 }
 
-// The routes of the broker's that name each enclave, by the enclave: "GET /v1/enclaves/*/evidence".
+// The routes of the broker's that name each enclave, by the enclave's id as a path spells it: "GET /v1/enclaves/*/evidence".
 func userImportRoutes(t testing.TB, log []string) map[string]map[string]bool {
 	t.Helper()
 	routes := map[string]map[string]bool{}
@@ -109,18 +109,30 @@ func (self *userImportRoomWorld) historyText(ctx context.Context, t testing.TB, 
 	return text.String()
 }
 
+// The test as its close's reporter. The close drops what it found where the case was skipped, and a case that ends with
+// endUserImportPart has run the steps the close judges: once the close has read the world, a finding fails it.
+type userImportPartReporter struct {
+	*testing.T
+	checked bool
+}
+
+func (self *userImportPartReporter) Skipped() bool {
+	return !self.checked && self.T.Skipped()
+}
+
 // IMP-20: through the whole life of an import, URnetwork's servers see an enclave like any other and sealed writes. What it
 // was made from, what Dana types to it and what it answers reach no request, answer, store, log or metric of theirs.
 func TestE2eUserImp20(t *testing.T) {
-	closing := newCaseClose(t, "IMP-20", nil)
+	reporter := &userImportPartReporter{T: t}
+	closing := newCaseCloseFor(t, reporter, "IMP-20", nil)
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Packs = []string{computetest.FakePackStack, computetest.FakePackDocs, computetest.FakePackInfra}
 	settings.ProviderHourNanoUsd, settings.ChargeInterval = 30_000_000_000, time.Second
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, dana *userImportRoomWorld) {
-		const stack, source, plain = computetest.FakePackStack, "stackpack/stackpack", "build1"
+		const stack, source, plain, stopped = computetest.FakePackStack, "stackpack/stackpack", "build1", "build2"
 		const docs, infra = computetest.FakePackDocs, computetest.FakePackInfra
-		const keepsHost = "host:" + computetest.FakePackAddedHost
+		const keepsSetup, keepsHost = "setup", "host:" + computetest.FakePackAddedHost
 		capture := closing.currentCapture()
 		sam := dana.addPerson(ctx, t, "sam")
 		defer sam.phone.close(t)
@@ -146,7 +158,8 @@ func TestE2eUserImp20(t *testing.T) {
 		closing.Plant(capture, "import's source", source)
 		closing.Plant(capture, "import's commit", first)
 		closing.Plant(capture, "import's name", stack)
-		room := dana.get(ctx, t, stack, source, "--harness", "claude")
+		// she turns the pack's setup script on, which is off until a person does, and keeps it on the update that changes it
+		room := dana.get(ctx, t, stack, source, "--harness", "claude", "--on", keepsSetup)
 		dana.takeCards(t, userImportCreateCard)
 		// an agents' enclave of Dana's own, which her import should look like
 		other := dana.launchAgents(ctx, t, plain)
@@ -191,11 +204,11 @@ func TestE2eUserImp20(t *testing.T) {
 		commits := dana.push(ctx, t, stack, 0, 2)
 		second := commits[1]
 		closing.Plant(capture, "import's commit", second)
-		change := dana.changes(t, stack, keepsHost)
+		change := dana.changes(t, stack, keepsSetup, keepsHost)
 		if change.After == nil || change.After.Reference.Fields.Commit != second {
 			t.Fatalf("the update's changes: %+v", change)
 		}
-		if err := dana.update(stack, change, false, keepsHost); err != nil {
+		if err := dana.update(stack, change, false, keepsSetup, keepsHost); err != nil {
 			t.Fatalf("update %s: %v\n%s", stack, err, dana.enclaves.rooms.describe())
 		}
 		dana.takeCards(t, userImportCreateCard)
@@ -214,10 +227,16 @@ func TestE2eUserImp20(t *testing.T) {
 		dana.takeCards(t, userImportDeleteCard)
 		dana.requireGone(ctx, t, updated)
 		dana.sponsor.change(ctx, other.at(), true)
+		dana.takeCards(t, userImportDeleteCard)
+		// the update stopped the import's first room, so a second enclave of Dana's own is stopped too
+		another := dana.launchAgents(ctx, t, stopped)
+		dana.takeCards(t, userImportCreateCard)
+		dana.sponsor.change(ctx, another.at(), false)
+		dana.sponsor.awaitState(ctx, another.at().EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
 
-		// 1. the broker was sent three creates of one shape, provider and price, each kept as the same row
+		// 1. the broker was sent creates of one shape, provider and price, each kept as the same row
 		creates := userImportCreates(t, capture)
-		rooms := map[string]*userImportRoom{plain: other, "the import": room, "the updated import": updated}
+		rooms := map[string]*userImportRoom{plain: other, stopped: another, "the import": room, "the updated import": updated}
 		if len(creates) != len(rooms) {
 			t.Fatalf("the broker was sent %d creates, want %d", len(creates), len(rooms))
 		}
@@ -225,7 +244,10 @@ func TestE2eUserImp20(t *testing.T) {
 		wantRequest, wantAction := creates[other.at().EnclaveId].clear()
 		wantRow := dana.enclaves.record(ctx, networkId, other.at())
 		routes := userImportRoutes(t, capture.RequestLog(""))
-		wantRoutes := routes[other.at().EnclaveId.String()]
+		wantRoutes := map[string]bool{}
+		for _, own := range []*userImportRoom{other, another} {
+			maps.Copy(wantRoutes, routes[sidecar.EvsKeyId(own.at().EnclaveId)])
+		}
 		if wantAction.GetEnclave().GetShape() != enclaveWorldShape || wantAction.GetEnclave().GetProvider() != sidecar.EnclaveProviderCathedral ||
 			wantAction.GetEnclave().GetPricePerHour() != uint64(dana.enclaves.hourNanoUsd()) || wantRow == nil || len(wantRoutes) == 0 {
 			t.Fatalf("the broker's create of %s: %v, row %+v, routes %v", plain, wantAction, wantRow, wantRoutes)
@@ -244,9 +266,13 @@ func TestE2eUserImp20(t *testing.T) {
 				row.PricePerHourNanoUsd != wantRow.PricePerHourNanoUsd || row.SponsorSidecarId != wantRow.SponsorSidecarId {
 				t.Errorf("the broker holds %+v for %s, and %+v for %s", row, name, wantRow, plain)
 			}
-			for route := range routes[made.at().EnclaveId.String()] {
+			took := routes[sidecar.EvsKeyId(made.at().EnclaveId)]
+			if len(took) == 0 {
+				t.Errorf("the recorder holds no call of the broker's that names %s", name)
+			}
+			for route := range took {
 				if !wantRoutes[route] {
-					t.Errorf("%s took the broker's %s, and %s took %v", name, route, plain, slices.Sorted(maps.Keys(wantRoutes)))
+					t.Errorf("%s took the broker's %s, and Dana's own enclaves took %v", name, route, slices.Sorted(maps.Keys(wantRoutes)))
 				}
 			}
 		}
@@ -283,6 +309,7 @@ func TestE2eUserImp20(t *testing.T) {
 		closing.leaveOut("requireRunning reads each enclave's admission in the log against the broker's row", sidecartest.CaseCheckRecord)
 		// 2. and the scan: none of the planted words is in anything a server took, answered, kept, logged or counted
 		closing.finish(ctx, t)
+		reporter.checked = true
 	})
 	endUserImportPart(t, "IMP-20", "programImportRepository, which pushes an import's branch and opens its pull request, has no implementation, so step 1 opens none; "+
 		"and the broker refuses an agents' enclave its model calls (computeservice/engine.go), so no gateway call of an import is there to compare with another enclave's")

@@ -159,12 +159,12 @@ func TestE2eUserTee10(t *testing.T) {
 		// Sound machines again, and the run goes on. A day later the cache still holds the collateral it had, so her device
 		// asks Intel itself.
 		world.listFloorMachines("sound")
-		agent := dana.newAgent("next-errand", userTeeModel, sidecar.HarnessHedgeOff)
-		agent.requireServed(ctx, "Run the errand now.", "Done.", userTeeRegion)
+		dana.newAgent("next-errand", userTeeModel, sidecar.HarnessHedgeOff).requireServed(ctx, "Run the errand now.", "Done.", userTeeRegion)
 		before, _ := world.intelFetches()
 		world.seller.clock.Advance(25 * time.Hour)
 		dana.fetchPolicy(ctx)
-		agent.requireServed(ctx, "Run tomorrow's errand.", "Done again.", userTeeRegion)
+		// the clock passes the day in one step, past the last run's claim on its session, so this is a new run
+		dana.newAgent("tomorrow", userTeeModel, sidecar.HarnessHedgeOff).requireServed(ctx, "Run tomorrow's errand.", "Done again.", userTeeRegion)
 		if own, _ := world.intelFetches(); own <= before {
 			world.t.Fatal("with the cache's copy over a day old her device did not ask Intel itself")
 		}
@@ -193,7 +193,7 @@ func TestE2eUserTee10(t *testing.T) {
 // there her device reads the VM's report itself, refuses it by name, deletes the VM and admits nothing.
 func TestE2eUserTee10OwnCloudEnclave(t *testing.T) {
 	const stateCount = 8
-	qualification := readUserTeeQualification(t, 10)
+	qualification := readUserTeeQualification(t, "TEE-10")
 	restartAt := -1
 	if qualification != nil {
 		if qualification.chaos {

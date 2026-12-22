@@ -21,6 +21,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -29,6 +30,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -71,6 +73,20 @@ type userImportRoomWorldSettings struct {
 	Measured *userTeeEnclaves
 	// Lets the person's own devices run commands in the rooms over SSH.
 	Commands bool
+	// The egress of a room the person launches for their own agents, empty for the launch's default.
+	Egress string
+	// Answers a person's enclave provision source in place of their own, which imports nothing then. Nil for their own.
+	Source func(*userImportRoomSource) sidecar.EnclaveProvisionSource
+	// Adjusts the broker's enclave settings before it starts.
+	Broker func(*computeservice.EnclaveOrchestratorSettings)
+	// Opens the person as a member of a team (userToolWorldSettings.Person).
+	Person func(ctx context.Context, t testing.TB, world *computeLedgerWorld, configure func(string, *sidecar.SidecarSettings)) (*WorldNetwork, string)
+	// The one shape the rooms have; empty for the shared fixture's.
+	Shape string
+	// Adjusts a room's guest before it boots, after the world's own.
+	Guest func(*sidecar.SidecarSettings)
+	// Starts the network's indexer in a room launched as one.
+	StartIndexer func(ctx context.Context, room *enclaveRoom, joined *sidecar.EnclaveGuestJoined, address netip.Addr) (*sidecar.EnclaveDaemonIndexer, error)
 }
 
 type userImportRoomWorld struct {
@@ -124,11 +140,12 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	self := &userImportRoomWorld{settings: settings, markers: filepath.Join(t.TempDir(), "markers"),
 		rooms: map[*enclaveRoom]*userImportRoom{}, names: map[sidecar.Id]string{}}
 	openUserFlHarnessPaths(t)
+	logToolFailures(t)
 	self.newGitHost(t)
 	tool := defaultUserToolWorldSettings()
 	tool.Name, tool.Timeout = settings.Name, settings.Timeout
 	tool.StartCompute = self.startCompute
-	tool.Mail = settings.Mail
+	tool.Mail, tool.Person = settings.Mail, settings.Person
 	tool.ConfigureWorld = func(world *WorldSettings) {
 		world.AutoApprovals = settings.Auto
 		if settings.ConfigureWorld != nil {
@@ -148,6 +165,25 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 		if err := self.git.Err(); err != nil {
 			t.Errorf("the git host was asked for what it doesn't serve: %v", err)
 		}
+	})
+}
+
+// Logs why each tool call of the process failed, until the test ends: the harness that made the call is not told.
+func logToolFailures(t testing.TB) {
+	var lock sync.Mutex
+	ended := false
+	mcp.SetTestToolFailed(func(name string, err error) {
+		lock.Lock()
+		defer lock.Unlock()
+		if !ended {
+			t.Logf("%s failed: %v", name, err)
+		}
+	})
+	t.Cleanup(func() {
+		mcp.SetTestToolFailed(nil)
+		lock.Lock()
+		defer lock.Unlock()
+		ended = true
 	})
 }
 
@@ -215,8 +251,21 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 	}
 	broker := computeservice.DefaultEnclaveOrchestratorSettings()
 	broker.ReviewInterval = time.Second
+	if self.settings.Broker != nil {
+		self.settings.Broker(broker)
+	}
 	self.enclaves = attachComputeEnclaveWorld(t, world, origin, broker)
 	self.enclaves.extension = self.roomExtension(world)
+	if shape := self.settings.Shape; shape != "" {
+		// the world prices and offers the first of Cathedral's templates
+		index := slices.IndexFunc(self.enclaves.cathedral.Templates, func(template *computeservice.ComputeCathedralTemplate) bool { return template.ShapeId == shape })
+		if index < 0 {
+			t.Fatalf("Cathedral has no template of %s", shape)
+		}
+		templates := slices.Clone(self.enclaves.cathedral.Templates)
+		templates[0], templates[index] = templates[index], templates[0]
+		self.enclaves.cathedral.Templates = templates
+	}
 	if price := self.settings.ProviderHourNanoUsd; 0 < price {
 		self.enclaves.cathedral.Templates[0].HourNanoUsd = price
 	}
@@ -337,6 +386,9 @@ func (self *userImportRoomWorld) roomExtension(world *computeLedgerWorld) *encla
 			if err := errors.Join(made.prepare(self.executable), made.placeImageSkills(), made.configure(settings)); err != nil {
 				world.t.Errorf("prepare %s: %v", room.id, err)
 			}
+			if self.settings.Guest != nil {
+				self.settings.Guest(settings)
+			}
 			self.stateLock.Lock()
 			defer self.stateLock.Unlock()
 			self.rooms[room] = made
@@ -363,9 +415,14 @@ func (self *userImportRoomWorld) roomExtension(world *computeLedgerWorld) *encla
 		takeOverCards: func(ctx context.Context, _ *enclaveRoom, binding *sidecar.EnclaveSshBinding) error {
 			return binding.TakeOverCards(ctx)
 		},
+		startIndexer: self.settings.StartIndexer,
 		source: func(sponsor *enclaveSponsor) sidecar.EnclaveProvisionSource {
 			person := self.personOf(sponsor.device)
-			return sidecar.NewProgramImportSourceForTest(world.t, &userImportRoomSource{enclaveSponsor: sponsor, world: person}, person)
+			source := &userImportRoomSource{enclaveSponsor: sponsor, world: person}
+			if self.settings.Source != nil {
+				return self.settings.Source(source)
+			}
+			return sidecar.NewProgramImportSourceForTest(world.t, source, person)
 		},
 	}
 }
@@ -506,9 +563,30 @@ func (self *userImportRoomWorld) stopAtEndedRoom(ctx context.Context, stop func(
 	}
 }
 
+// Dana opens the notice id in her desk's app and continues: the app takes no answer to a text it never showed.
+func (self *userImportRoomWorld) readsNotice(t testing.TB, id string) {
+	t.Helper()
+	list, err := self.desk.app.Disclosures()
+	if err != nil || !strings.Contains(list, strconv.Quote(id)) {
+		t.Fatalf("the desk's app lists no notice %s: %v", id, err)
+	}
+	if err := self.desk.app.AckDisclosure(id); err != nil {
+		t.Fatalf("Continue on %s: %v", id, err)
+	}
+}
+
 // Launches an agents' enclave of the person's own from the desk, approved on the phone, and answers its running room.
 func (self *userImportRoomWorld) launchAgents(ctx context.Context, t testing.TB, name string) *userImportRoom {
 	t.Helper()
+	spec := self.sponsor.newSpec(name)
+	spec.Egress = self.settings.Egress
+	var target sidecar.EnclaveLifecycleTarget
+	self.makeOwn(func() { target = self.sponsor.mustLaunch(ctx, spec) })
+	return self.ownRoom(ctx, t, name, target)
+}
+
+// Has the rooms made while run runs be the person's own agents' enclaves.
+func (self *userImportRoomWorld) makeOwn(run func()) {
 	set := func(own bool) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -516,7 +594,12 @@ func (self *userImportRoomWorld) launchAgents(ctx context.Context, t testing.TB,
 	}
 	set(true)
 	defer set(false)
-	target := self.sponsor.mustLaunch(ctx, self.sponsor.newSpec(name))
+	run()
+}
+
+// The room of the person's own running enclave, once it serves.
+func (self *userImportRoomWorld) ownRoom(ctx context.Context, t testing.TB, name string, target sidecar.EnclaveLifecycleTarget) *userImportRoom {
+	t.Helper()
 	room := self.roomAt(target)
 	if room == nil {
 		t.Fatalf("%s has no room", name)
@@ -727,7 +810,14 @@ func (self *userImportRoomWorld) ObserveImport(ctx context.Context, target sidec
 		return nil, errors.New("the import has no room")
 	}
 	seen, err := room.observe(target, period)
-	return seen, errors.Join(err, ctx.Err())
+	if err != nil {
+		return nil, err
+	}
+	// the room's way out applies the mode its sponsor holds, as it opens each connection (openWay); unread, it is unknown
+	if egress, err := self.egressOf(ctx, room); err == nil {
+		seen.Egress = sidecar.EnclaveEgressMode(egress)
+	}
+	return seen, ctx.Err()
 }
 
 func (self *userImportRoomWorld) BindImportPayments(ctx context.Context, binding sidecar.ProgramImportBindingForTest, payments sidecar.ProgramImportPaymentsForTest) error {

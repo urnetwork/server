@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// The enclave Bash hold and its private timing fixture from CO-57. The
-// fixture drives a native Harness with scripted calls to two in-process jobs.
+// The private timing fixture of CO-57 behind ENC-2, whose own test runs the
+// enclave's Bash. The fixture drives a native Harness with scripted calls to two in-process jobs.
 package sidecare2e
 
 import (
@@ -19,12 +19,6 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
-
-// The original signed-report selector can run while the enclave profile and
-// its Bash runner are still being built.
-func TestE2eUserEnc2BashTimeoutHold(t *testing.T) {
-	t.Skip("ENC-2 Bash timeout hold is pending the production enclave Harness profile and Bash tool")
-}
 
 const (
 	userEnc2TimingToolName = "fixture_enc2_command"

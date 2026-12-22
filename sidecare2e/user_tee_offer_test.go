@@ -187,6 +187,50 @@ func userTeeOfferMethod[Params any](name string, confirm bool, run func(context.
 	}}
 }
 
+// The enclave methods of ur daemon that running's host backs: what it offers, a review, a create and the cards.
+func userTeeOfferMethods(running *sidecar.Sidecar) []*sidecar.DaemonMethod {
+	type network struct {
+		Name string `json:"name"`
+	}
+	type launch struct {
+		Spec   sidecar.EnclaveLaunchSpec    `json:"spec"`
+		Review *sidecar.EnclaveLaunchReview `json:"review"`
+	}
+	return []*sidecar.DaemonMethod{
+		userTeeOfferMethod("enclave.machines", false, func(ctx context.Context, _ *network) (any, error) {
+			launcher, err := running.EnclaveLauncher()
+			if err != nil {
+				return nil, err
+			}
+			return launcher.Machines(ctx)
+		}),
+		userTeeOfferMethod("enclave.launch_plan", false, func(ctx context.Context, params *launch) (any, error) {
+			launcher, err := running.EnclaveLauncher()
+			if err != nil {
+				return nil, err
+			}
+			return launcher.Plan(ctx, params.Spec)
+		}),
+		userTeeOfferMethod("enclave.launch", true, func(ctx context.Context, params *launch) (any, error) {
+			launcher, err := running.EnclaveLauncher()
+			if err != nil {
+				return nil, err
+			}
+			if params.Review == nil {
+				return nil, sidecar.ErrHarnessPersonOnly
+			}
+			if err := launcher.Launch(ctx, params.Spec, *params.Review, sidecar.SidecarActConfirmed); err != nil {
+				return nil, err
+			}
+			return map[string]any{"enclave_id": params.Review.EnclaveId}, nil
+		}),
+		userTeeOfferMethod("enclave.list", false, func(ctx context.Context, params *network) (any, error) {
+			cards, err := running.EnclaveSummaries(ctx, params.Name, "")
+			return map[string]any{"cards": cards}, err
+		}),
+	}
+}
+
 // Puts the offers on the person's laptop, for her app, her terminal and her agents.
 func (self *userTeePerson) openOffers(ctx context.Context) *userTeeOffers {
 	t := self.world.t
@@ -215,46 +259,7 @@ func (self *userTeePerson) openOffers(ctx context.Context) *userTeeOffers {
 	}
 	t.Cleanup(remove)
 
-	type network struct {
-		Name string `json:"name"`
-	}
-	type launch struct {
-		Spec   sidecar.EnclaveLaunchSpec    `json:"spec"`
-		Review *sidecar.EnclaveLaunchReview `json:"review"`
-	}
-	for _, method := range []*sidecar.DaemonMethod{
-		userTeeOfferMethod("enclave.machines", false, func(ctx context.Context, _ *network) (any, error) {
-			launcher, err := self.running.EnclaveLauncher()
-			if err != nil {
-				return nil, err
-			}
-			return launcher.Machines(ctx)
-		}),
-		userTeeOfferMethod("enclave.launch_plan", false, func(ctx context.Context, params *launch) (any, error) {
-			launcher, err := self.running.EnclaveLauncher()
-			if err != nil {
-				return nil, err
-			}
-			return launcher.Plan(ctx, params.Spec)
-		}),
-		userTeeOfferMethod("enclave.launch", true, func(ctx context.Context, params *launch) (any, error) {
-			launcher, err := self.running.EnclaveLauncher()
-			if err != nil {
-				return nil, err
-			}
-			if params.Review == nil {
-				return nil, sidecar.ErrHarnessPersonOnly
-			}
-			if err := launcher.Launch(ctx, params.Spec, *params.Review, sidecar.SidecarActConfirmed); err != nil {
-				return nil, err
-			}
-			return map[string]any{"enclave_id": params.Review.EnclaveId}, nil
-		}),
-		userTeeOfferMethod("enclave.list", false, func(ctx context.Context, params *network) (any, error) {
-			cards, err := self.running.EnclaveSummaries(ctx, params.Name, "")
-			return map[string]any{"cards": cards}, err
-		}),
-	} {
+	for _, method := range userTeeOfferMethods(self.running) {
 		if err := self.cli.daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
